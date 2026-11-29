@@ -44,8 +44,17 @@ An instant, featherweight Markdown scratchpad. &nbsp;[日本語](README.ja.md)
 
 ---
 
+### Local-First AI Models
+
+One-click downloadable offline GGUF models with SHA-256 verification and automatic 0 MB idle sleep:
+
+- **[`syki-ghost`](https://huggingface.co/youshinh/syki-ghost)** (`v3.1`, 178 MB, [MIT](LICENSE)) — Ultra-fast Japanese inline autocomplete (Ghost Text)
+- **[`syki-decision`](https://huggingface.co/youshinh/syki-decision)** (`v1.1`, 57.83 MiB, [Gemma Terms of Use](https://ai.google.dev/gemma/terms)) — Local intent & action decision router
+
+---
+
 ### License
 
 [MIT](LICENSE)
 
-syki-decision is derived from Google's Gemma 3 (FunctionGemma 270M) and is provided under and subject to the Gemma Terms of Use (https://ai.google.dev/gemma/terms).
+[`syki-decision`](https://huggingface.co/youshinh/syki-decision) is derived from Google's Gemma 3 (FunctionGemma 270M) and is provided under and subject to the Gemma Terms of Use (https://ai.google.dev/gemma/terms).

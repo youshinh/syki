@@ -44,8 +44,17 @@
 
 ---
 
+### ローカル AI モデル
+
+設定画面からワンクリック導入可能（SHA-256 検証・待機時 RAM 0 MB 自動休眠対応）：
+
+- **[`syki-ghost`](https://huggingface.co/youshinh/syki-ghost)**（`v3.1`, 178 MB, [MIT](LICENSE)）— 超高速・日本語入力予測（Ghost Text）モデル
+- **[`syki-decision`](https://huggingface.co/youshinh/syki-decision)**（`v1.1`, 57.83 MiB, [Gemma Terms of Use](https://ai.google.dev/gemma/terms)）— ローカル意図ルーティング（Decision Router）モデル
+
+---
+
 ### ライセンス
 
 [MIT](LICENSE)
 
-syki-decision is derived from Google's Gemma 3 (FunctionGemma 270M) and is provided under and subject to the Gemma Terms of Use (https://ai.google.dev/gemma/terms).
+[`syki-decision`](https://huggingface.co/youshinh/syki-decision) is derived from Google's Gemma 3 (FunctionGemma 270M) and is provided under and subject to the Gemma Terms of Use (https://ai.google.dev/gemma/terms).
