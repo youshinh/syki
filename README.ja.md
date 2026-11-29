@@ -47,3 +47,5 @@
 ### ライセンス
 
 [MIT](LICENSE)
+
+syki-decision is derived from Google's Gemma 3 (FunctionGemma 270M) and is provided under and subject to the Gemma Terms of Use (https://ai.google.dev/gemma/terms).

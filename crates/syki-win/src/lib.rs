@@ -3,6 +3,7 @@
 pub mod assets;
 pub mod assets_store;
 pub mod clipboard;
+pub mod decision;
 pub mod dialogs;
 pub mod ext_store;
 pub mod ghost;

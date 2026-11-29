@@ -937,6 +937,18 @@ pub struct DecisionConfig {
     pub max_tokens: Option<u32>,
     #[serde(default)]
     pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub model_path: Option<String>,
+    #[serde(default)]
+    pub runtime_path: Option<String>,
+    #[serde(default)]
+    pub threads: Option<usize>,
+    #[serde(default)]
+    pub side_effect_temp: Option<f64>,
+    #[serde(default)]
+    pub side_effect_threshold: Option<f64>,
+    #[serde(default)]
+    pub verify_sha256: Option<bool>,
 }
 
 impl DecisionConfig {
@@ -1072,7 +1084,9 @@ fn normalize_decision_llm_config(raw: &LlmConfig, fallback_cfg: Option<&LlmConfi
     let base_lower = cfg.base_url.trim().to_ascii_lowercase();
 
     if cfg.provider.trim().is_empty() {
-        if base_lower.contains("11434") || base_lower.contains("ollama") {
+        if crate::decision::is_syki_decision_target(&cfg.provider, &cfg.base_url, &cfg.model) {
+            cfg.provider = "syki-decision".to_string();
+        } else if base_lower.contains("11434") || base_lower.contains("ollama") {
             cfg.provider = "ollama".to_string();
         } else if model_lower.starts_with("gemini-")
             || base_lower.contains("generativelanguage.googleapis.com")
@@ -1088,20 +1102,26 @@ fn normalize_decision_llm_config(raw: &LlmConfig, fallback_cfg: Option<&LlmConfi
     }
 
     if cfg.base_url.trim().is_empty() {
-        if model_lower.starts_with("jev-") {
-            if let Some(fb) = fallback_cfg {
-                if !fb.base_url.trim().is_empty() {
-                    cfg.base_url = fb.base_url.trim().trim_end_matches('/').to_string();
+        if cfg.provider.eq_ignore_ascii_case("syki-decision") {
+            cfg.base_url = crate::decision::DECISION_PRESET_BASE_URL.to_string();
+        } else {
+            if model_lower.starts_with("jev-") {
+                if let Some(fb) = fallback_cfg {
+                    if !fb.base_url.trim().is_empty() {
+                        cfg.base_url = fb.base_url.trim().trim_end_matches('/').to_string();
+                    }
                 }
             }
-        }
-        if cfg.base_url.trim().is_empty() {
-            cfg.base_url = cfg.resolved_base_url();
+            if cfg.base_url.trim().is_empty() {
+                cfg.base_url = cfg.resolved_base_url();
+            }
         }
     }
 
     if cfg.model.trim().is_empty() {
-        if cfg.provider.eq_ignore_ascii_case("gemini") {
+        if cfg.provider.eq_ignore_ascii_case("syki-decision") {
+            cfg.model = crate::decision::DECISION_MODEL_ID.to_string();
+        } else if cfg.provider.eq_ignore_ascii_case("gemini") {
             cfg.model = "gemini-decision-1".to_string();
         } else {
             cfg.model = cfg.resolved_model();
@@ -1403,6 +1423,32 @@ pub fn query_decision_sync(
     timeout: Duration,
     cancel_flag: Option<&AtomicBool>,
 ) -> DecisionResult {
+    query_decision_sync_with_options(
+        req_id,
+        prompt,
+        choices,
+        fallback,
+        cfg,
+        &DecisionConfig::default(),
+        timeout,
+        cancel_flag,
+        None,
+    )
+}
+
+/// Synchronously calls the Decision model with full `DecisionConfig` options and `data_dir`.
+#[allow(clippy::too_many_arguments)]
+pub fn query_decision_sync_with_options(
+    req_id: &str,
+    prompt: &str,
+    choices: &[DecisionChoice],
+    fallback: &str,
+    cfg: &LlmConfig,
+    decision_cfg: &DecisionConfig,
+    timeout: Duration,
+    cancel_flag: Option<&AtomicBool>,
+    data_dir: Option<&Path>,
+) -> DecisionResult {
     if cancel_flag.map(|f| f.load(Ordering::SeqCst)).unwrap_or(false) {
         return DecisionResult {
             req_id: req_id.to_string(),
@@ -1411,6 +1457,20 @@ pub fn query_decision_sync(
             by: "cancelled".to_string(),
             ok: false,
         };
+    }
+
+    if crate::decision::is_syki_decision_target(&cfg.provider, &cfg.base_url, &cfg.model) {
+        return crate::decision::query_syki_decision_sync(
+            req_id,
+            prompt,
+            choices,
+            fallback,
+            cfg,
+            decision_cfg,
+            timeout,
+            cancel_flag,
+            data_dir,
+        );
     }
 
     let valid_ids: Vec<&str> = choices.iter().map(|c| c.id.as_str()).collect();
@@ -1537,6 +1597,32 @@ pub fn query_decision_async(
     cancel_registry: Option<Arc<LlmCancelRegistry>>,
     sender: Option<EventSender>,
 ) {
+    query_decision_async_with_data_dir(
+        req_id,
+        prompt,
+        choices,
+        fallback,
+        config_json,
+        default_config_json,
+        cancel_registry,
+        sender,
+        None,
+    );
+}
+
+/// Asynchronously invokes the Decision model with an explicit `data_dir` for managed local models.
+#[allow(clippy::too_many_arguments)]
+pub fn query_decision_async_with_data_dir(
+    req_id: String,
+    prompt: String,
+    choices: Vec<DecisionChoice>,
+    fallback: String,
+    config_json: String,
+    default_config_json: String,
+    cancel_registry: Option<Arc<LlmCancelRegistry>>,
+    sender: Option<EventSender>,
+    data_dir: Option<PathBuf>,
+) {
     let cancel_flag = cancel_registry.as_ref().map(|r| r.register(&req_id));
     std::thread::spawn(move || {
         let _guard = CancelGuard {
@@ -1545,18 +1631,29 @@ pub fn query_decision_async(
         };
         let decision_cfg = DecisionConfig::from_json_str(&config_json);
         let timeout = decision_cfg.resolved_timeout();
-        let action_llm_cfg = decision_cfg.to_llm_config();
+        let mut action_llm_cfg = decision_cfg.to_llm_config();
+        if action_llm_cfg.model.trim().is_empty()
+            && decision_cfg
+                .model_path
+                .as_deref()
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false)
+        {
+            action_llm_cfg.provider = "syki-decision".to_string();
+        }
         let default_llm_cfg = LlmConfig::from_json_str(&default_config_json);
 
         let res = match resolve_decision_config(&action_llm_cfg, &default_llm_cfg) {
-            Some(resolved_cfg) => query_decision_sync(
+            Some(resolved_cfg) => query_decision_sync_with_options(
                 &req_id,
                 &prompt,
                 &choices,
                 &fallback,
                 &resolved_cfg,
+                &decision_cfg,
                 timeout,
                 cancel_flag.as_deref(),
+                data_dir.as_deref(),
             ),
             None => DecisionResult {
                 req_id: req_id.clone(),

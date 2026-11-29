@@ -866,7 +866,7 @@ impl CoreState {
                 };
 
                 let sender = self.event_sender.lock().expect("event_sender mutex").clone();
-                llm::query_decision_async(
+                llm::query_decision_async_with_data_dir(
                     req_id,
                     combined_prompt,
                     choices,
@@ -875,6 +875,7 @@ impl CoreState {
                     default_cfg_json,
                     Some(Arc::clone(&self.llm_cancel)),
                     sender,
+                    Some(self.env.data_dir.clone()),
                 );
                 RpcResponse::ok(&req.id, json!(true))
             }
@@ -1029,6 +1030,34 @@ impl CoreState {
 
             "stopGhostServer" => {
                 crate::ghost::stop_ghost_server();
+                RpcResponse::ok(&req.id, json!(true))
+            }
+
+            "getDecisionStatus" => RpcResponse::ok(
+                &req.id,
+                crate::decision::get_decision_status(&self.env.data_dir),
+            ),
+
+            "installDecisionAsync" => {
+                let req_id = param_str(&req.params, 0, "reqId").unwrap_or_default();
+                let data_dir = self.env.data_dir.clone();
+                let sender = self.event_sender.lock().expect("event_sender mutex").clone();
+                crate::decision::install_decision_async(data_dir, req_id, sender);
+                RpcResponse::ok(&req.id, json!(true))
+            }
+
+            "cancelDecisionInstall" => {
+                crate::decision::cancel_decision_install();
+                RpcResponse::ok(&req.id, json!(true))
+            }
+
+            "removeDecision" => match crate::decision::remove_decision(&self.env.data_dir) {
+                Ok(()) => RpcResponse::ok(&req.id, json!(true)),
+                Err(e) => RpcResponse::err(&req.id, e),
+            },
+
+            "stopDecisionServer" => {
+                crate::decision::stop_decision_server();
                 RpcResponse::ok(&req.id, json!(true))
             }
 

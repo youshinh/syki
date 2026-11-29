@@ -75,6 +75,11 @@
     'cancelGhostInstall',
     'removeGhost',
     'stopGhostServer',
+    'getDecisionStatus',
+    'installDecisionAsync',
+    'cancelDecisionInstall',
+    'removeDecision',
+    'stopDecisionServer',
     'queryVisionAsync',
     'generateImageAsync',
     'processDroppedMedia',
@@ -192,6 +197,11 @@
       case 'ghost:install':
         if (typeof win.__onGhostInstall === 'function') {
           win.__onGhostInstall(p.reqId, p.stage, p.state, p.done, p.total, p.message);
+        }
+        break;
+      case 'decision:install':
+        if (typeof win.__onDecisionInstall === 'function') {
+          win.__onDecisionInstall(p.reqId, p.stage, p.state, p.done, p.total, p.message);
         }
         break;
       case 'cli:result':

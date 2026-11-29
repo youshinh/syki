@@ -1,0 +1,1664 @@
+//! Managed local Decision Router runtime (`syki-decision-v1-IQ3_XXS.gguf` + `llama-server.exe`).
+//!
+//! Implements the exact training/evaluation protocol for `syki-decision-v1`:
+//! - Raw `POST /completion` endpoint (never `/v1/chat/completions`)
+//! - Fixed-prefix `<DECIDE>` prompt layout maximizing `cache_prompt: true`
+//! - Dynamic GBNF `grammar` generation for `1..=16` choices (`0-9`, `A-F`)
+//! - Temperature-scaled probability calibration + side-effect guard (`send_agent`, `run_cli`)
+//! - SHA-256 verification and `-t 8` default threading for `llama-server.exe`
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::Digest;
+use syki_core::rpc::RpcEvent;
+
+use crate::ghost::{GHOST_RUNTIME_SHA256, GHOST_RUNTIME_SIZE, GHOST_RUNTIME_URL};
+use crate::llm::{DecisionChoice, DecisionConfig, DecisionResult, LlmConfig};
+use crate::rpc_dispatch::EventSender;
+
+pub const DECISION_MODEL_ID: &str = "syki-decision-v1.1";
+pub const DECISION_MODEL_VERSION: &str = "v1.1";
+pub const DECISION_MODEL_FILE: &str = "syki-decision-v1.1-IQ3_XXS-imat.gguf";
+pub const DECISION_MODEL_URL: &str =
+    "https://huggingface.co/youshinh/syki-decision/resolve/main/syki-decision-v1.1-IQ3_XXS-imat.gguf";
+pub const DECISION_MODEL_SHA256: &str =
+    "0b3c907f23936d45768f52645cef763abb65212fb8045d6204ad11f928c568b1";
+pub const DECISION_MODEL_SIZE: u64 = 60_642_272;
+
+pub const DECISION_RUNTIME_FILE: &str = "llama-server.exe";
+pub const DECISION_RUNTIME_URL: &str = GHOST_RUNTIME_URL;
+pub const DECISION_RUNTIME_SHA256: &str = GHOST_RUNTIME_SHA256;
+pub const DECISION_RUNTIME_SIZE: u64 = GHOST_RUNTIME_SIZE;
+
+pub const DECISION_PRESET_BASE_URL: &str = "syki-decision://local";
+
+pub const DECISION_DEFAULT_THREADS: usize = 8;
+pub const DECISION_DEFAULT_SIDE_EFFECT_TEMP: f64 = 1.5;
+pub const DECISION_DEFAULT_SIDE_EFFECT_THRESHOLD: f64 = 0.75;
+
+pub const DECISION_LICENSE_NOTICE: &str = "syki-decision is derived from Google's Gemma 3 (FunctionGemma 270M) and is provided under and subject to the Gemma Terms of Use (https://ai.google.dev/gemma/terms).";
+
+const IDLE_SLEEP_SECS: u64 = 300;
+const HEALTH_POLL_TIMEOUT_MS: u64 = 15_000;
+const SEL_MAX_CHARS: usize = 90;
+
+static INSTALL_CANCELLED: AtomicBool = AtomicBool::new(false);
+static INSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+static IDLE_WATCHER_STARTED: AtomicBool = AtomicBool::new(false);
+
+struct DecisionServerState {
+    child: Option<Child>,
+    port: u16,
+    last_used: Instant,
+    model_path: Option<PathBuf>,
+}
+
+fn server_state() -> &'static Mutex<DecisionServerState> {
+    static STATE: OnceLock<Mutex<DecisionServerState>> = OnceLock::new();
+    STATE.get_or_init(|| {
+        Mutex::new(DecisionServerState {
+            child: None,
+            port: 0,
+            last_used: Instant::now(),
+            model_path: None,
+        })
+    })
+}
+
+fn verified_sha256_cache() -> &'static Mutex<Option<(PathBuf, u64, String)>> {
+    static CACHE: OnceLock<Mutex<Option<(PathBuf, u64, String)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+/// Returns `true` when the config targets `syki-decision-v1` (either managed sidecar or explicit URL).
+pub fn is_syki_decision_target(provider: &str, base_url: &str, model: &str) -> bool {
+    let p = provider.trim().to_ascii_lowercase();
+    if p == "syki-decision" || p == "syki-decision-v1" {
+        return true;
+    }
+    let b = base_url.trim().to_ascii_lowercase();
+    if b == DECISION_PRESET_BASE_URL || b.starts_with("syki-decision://") {
+        return true;
+    }
+    let m = model.trim().to_ascii_lowercase();
+    m == "syki-decision"
+        || m == "syki-decision-v1"
+        || m.starts_with("syki-decision-v1")
+}
+
+/// Returns the standard 8 `syki` intent choices matching training data.
+pub fn standard_syki_choices() -> Vec<DecisionChoice> {
+    vec![
+        DecisionChoice {
+            id: "ask_ai".to_string(),
+            description: "質問回答・説明・相談・一般的な調査（迷う場合の安全な既定）".to_string(),
+        },
+        DecisionChoice {
+            id: "edit_note".to_string(),
+            description: "選択範囲やノート本文の書き換え・要約・翻訳・校正・整形".to_string(),
+        },
+        DecisionChoice {
+            id: "diagram".to_string(),
+            description: "Mermaid図・フローチャート・シーケンス図・構成図の作成".to_string(),
+        },
+        DecisionChoice {
+            id: "search_semantic".to_string(),
+            description: "過去メモ・ノートの意味検索（曖昧な記憶や話題から探す）".to_string(),
+        },
+        DecisionChoice {
+            id: "search_grep".to_string(),
+            description: "文字列・ファイル名・変数名・エラーコード等の完全一致検索".to_string(),
+        },
+        DecisionChoice {
+            id: "send_agent".to_string(),
+            description: "外部コーディングエージェントへ実装・調査・修正タスクを送信（副作用あり）".to_string(),
+        },
+        DecisionChoice {
+            id: "run_cli".to_string(),
+            description: "シェル・CLIコマンドやスクリプトの実行（副作用あり）".to_string(),
+        },
+        DecisionChoice {
+            id: "infographic".to_string(),
+            description: "インフォグラフィック・視覚的な1枚サマリーや図解カードの作成".to_string(),
+        },
+    ]
+}
+
+/// UI context fields serialized into `[UI]` and optional `[SEL]`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DecisionUiContext {
+    pub src: String,
+    pub sel: bool,
+    pub file: String,
+    pub content: bool,
+    pub pane: String,
+    pub agent: bool,
+    pub sel_text: String,
+}
+
+impl Default for DecisionUiContext {
+    fn default() -> Self {
+        Self {
+            src: "input".to_string(),
+            sel: false,
+            file: "none".to_string(),
+            content: false,
+            pane: "none".to_string(),
+            agent: false,
+            sel_text: String::new(),
+        }
+    }
+}
+
+/// History item serialized into `[H]`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DecisionHistoryItem {
+    pub query: String,
+    pub chosen_id: String,
+    #[serde(default)]
+    pub corrected_from: Option<String>,
+}
+
+/// Maps 0..15 to `'0'..'9' | 'A'..'F'`.
+pub fn choice_index_to_char(idx: usize) -> Result<char, String> {
+    match idx {
+        0..=9 => Ok((b'0' + idx as u8) as char),
+        10..=15 => Ok((b'A' + (idx - 10) as u8) as char),
+        _ => Err(format!("choice count out of range (max 16): index {idx}")),
+    }
+}
+
+/// Maps `'0'..'9' | 'A'..'F' | 'a'..'f'` to `0..15`.
+pub fn char_to_choice_index(ch: char) -> Option<usize> {
+    match ch {
+        '0'..='9' => Some((ch as u8 - b'0') as usize),
+        'A'..='F' => Some(10 + (ch as u8 - b'A') as usize),
+        'a'..='f' => Some(10 + (ch as u8 - b'a') as usize),
+        _ => None,
+    }
+}
+
+/// Generates dynamic GBNF grammar for `K` choices (`1 <= K <= 16`).
+pub fn build_dynamic_grammar(num_choices: usize) -> Result<String, String> {
+    if num_choices == 0 || num_choices > 16 {
+        return Err(format!(
+            "num_choices must be between 1 and 16, got {num_choices}"
+        ));
+    }
+    if num_choices <= 10 {
+        Ok(format!("root ::= [0-{}]", num_choices - 1))
+    } else {
+        let hex = choice_index_to_char(num_choices - 1)?;
+        Ok(format!("root ::= [0-9A-{hex}]"))
+    }
+}
+
+fn normalize_src(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "input" | "bar_text" | "text" => "input".to_string(),
+        "palette" | "command_palette" => "palette".to_string(),
+        "voice" | "mic" => "voice".to_string(),
+        "plugin" => "plugin".to_string(),
+        _ => "input".to_string(),
+    }
+}
+
+fn normalize_pane(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "none" | "closed" | "" => "none".to_string(),
+        "preview" => "preview".to_string(),
+        "chat" => "chat".to_string(),
+        "agent" | "terminal" => "agent".to_string(),
+        _ => "none".to_string(),
+    }
+}
+
+fn normalize_single_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn format_history_ref(choices: &[DecisionChoice], id_or_idx: &str) -> String {
+    let trimmed = id_or_idx.trim();
+    if let Some(pos) = choices.iter().position(|c| c.id == trimmed) {
+        if let Ok(ch) = choice_index_to_char(pos) {
+            return ch.to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
+/// Builds the exact `<DECIDE>` prompt expected by `syki-decision-v1`.
+pub fn build_syki_decision_prompt(
+    choices: &[DecisionChoice],
+    ui: &DecisionUiContext,
+    history: &[DecisionHistoryItem],
+    user_input: &str,
+) -> Result<String, String> {
+    if choices.is_empty() || choices.len() > 16 {
+        return Err(format!(
+            "choices length must be 1..=16, got {}",
+            choices.len()
+        ));
+    }
+
+    let mut out = String::from("<DECIDE>\n[CHOICES]\n");
+    for (idx, c) in choices.iter().enumerate() {
+        let key = choice_index_to_char(idx)?;
+        let id = c.id.trim();
+        let desc = c.description.trim();
+        if desc.is_empty() {
+            out.push_str(&format!("{key}: {id}\n"));
+        } else {
+            out.push_str(&format!("{key}: {id} - {desc}\n"));
+        }
+    }
+
+    let src = normalize_src(&ui.src);
+    let sel_flag = if ui.sel { 1 } else { 0 };
+    let file_val = {
+        let f = ui.file.trim();
+        if f.is_empty() {
+            "none".to_string()
+        } else {
+            normalize_single_line(f)
+        }
+    };
+    let content_flag = if ui.content { 1 } else { 0 };
+    let pane = normalize_pane(&ui.pane);
+    let agent_flag = if ui.agent { 1 } else { 0 };
+
+    out.push_str(&format!(
+        "[UI] src={src} sel={sel_flag} file={file_val} content={content_flag} pane={pane} agent={agent_flag}\n"
+    ));
+
+    if ui.sel {
+        let sel_clean = normalize_single_line(&ui.sel_text);
+        if !sel_clean.is_empty() {
+            let truncated: String = sel_clean.chars().take(SEL_MAX_CHARS).collect();
+            out.push_str(&format!("[SEL] {truncated}\n"));
+        }
+    }
+
+    if !history.is_empty() {
+        out.push_str("[H]\n");
+        for item in history {
+            let q = normalize_single_line(&item.query).replace('"', "'");
+            let chosen = format_history_ref(choices, &item.chosen_id);
+            if let Some(ref wrong) = item.corrected_from {
+                let wrong_ref = format_history_ref(choices, wrong);
+                out.push_str(&format!(
+                    "- \"{q}\" -> {chosen} (corrected from {wrong_ref})\n"
+                ));
+            } else {
+                out.push_str(&format!("- \"{q}\" -> {chosen}\n"));
+            }
+        }
+    }
+
+    out.push_str("[Q]\n");
+    out.push_str(user_input.trim());
+    out.push_str("\n[OUT]\n");
+    Ok(out)
+}
+
+/// Converts either a raw `<DECIDE>` prompt, a legacy `intent_router.js` `[UI State]` payload,
+/// or a plain user query into the exact `<DECIDE>` prompt.
+pub fn resolve_syki_decision_prompt(
+    raw_input: &str,
+    choices: &[DecisionChoice],
+) -> Result<String, String> {
+    let trimmed = raw_input.trim_start();
+    if trimmed.starts_with("<DECIDE>\n") && raw_input.ends_with("[OUT]\n") {
+        return Ok(raw_input.to_string());
+    }
+    if trimmed.starts_with("<DECIDE>\n") && trimmed.trim_end().ends_with("[OUT]") {
+        return Ok(format!("{}\n", raw_input.trim_end()));
+    }
+
+    if trimmed.contains("[UI State]") && trimmed.contains("[User Input]") {
+        let (ui, history, user_q) = parse_legacy_ui_payload(trimmed);
+        return build_syki_decision_prompt(choices, &ui, &history, &user_q);
+    }
+
+    build_syki_decision_prompt(choices, &DecisionUiContext::default(), &[], raw_input)
+}
+
+fn extract_quoted_field(line: &str, key: &str) -> Option<String> {
+    let needle = format!("{key}=\"");
+    let start = line.find(&needle)? + needle.len();
+    let rest = &line[start..];
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
+}
+
+fn extract_token_field(line: &str, key: &str) -> Option<String> {
+    let needle = format!("{key}=");
+    let start = line.find(&needle)? + needle.len();
+    let rest = &line[start..];
+    let end = rest
+        .find(|c: char| c == ',' || c.is_whitespace())
+        .unwrap_or(rest.len());
+    Some(rest[..end].to_string())
+}
+
+fn parse_legacy_ui_payload(raw: &str) -> (DecisionUiContext, Vec<DecisionHistoryItem>, String) {
+    let mut ui = DecisionUiContext::default();
+    let mut history = Vec::new();
+    let mut user_lines = Vec::new();
+
+    #[derive(Copy, Clone, PartialEq, Eq)]
+    enum Section {
+        None,
+        History,
+        UserInput,
+    }
+    let mut sec = Section::None;
+
+    for line in raw.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("[UI State]") {
+            sec = Section::None;
+            if let Some(v) = extract_token_field(rest, "source") {
+                ui.src = normalize_src(&v);
+            }
+            if let Some(v) = extract_token_field(rest, "hasSelection") {
+                ui.sel = v.starts_with("true");
+            }
+            if let Some(v) = extract_quoted_field(rest, "selectionPreview") {
+                ui.sel_text = v;
+            }
+            if let Some(v) = extract_quoted_field(rest, "activeFile") {
+                ui.file = v;
+            }
+            if let Some(v) = extract_token_field(rest, "hasContent") {
+                ui.content = v == "true";
+            }
+            if let Some(v) = extract_token_field(rest, "rightPane") {
+                ui.pane = normalize_pane(&v);
+            }
+            if let Some(v) = extract_token_field(rest, "agentRunning") {
+                ui.agent = v == "true";
+            }
+            continue;
+        }
+        if t == "[Recent History]" {
+            sec = Section::History;
+            continue;
+        }
+        if t == "[User Input]" {
+            sec = Section::UserInput;
+            continue;
+        }
+        match sec {
+            Section::History => {
+                if let Some(item) = parse_history_line(t) {
+                    history.push(item);
+                }
+            }
+            Section::UserInput => user_lines.push(line),
+            Section::None => {}
+        }
+    }
+
+    (ui, history, user_lines.join("\n").trim().to_string())
+}
+
+fn parse_history_line(line: &str) -> Option<DecisionHistoryItem> {
+    let rest = line.strip_prefix("- \"")?;
+    let quote_end = rest.find("\" -> ")?;
+    let query = rest[..quote_end].to_string();
+    let after = rest[quote_end + 5..].trim();
+    if let Some(corr_idx) = after.find(" (corrected from ") {
+        let chosen_id = after[..corr_idx].trim().to_string();
+        let wrong_part = after[corr_idx + " (corrected from ".len()..]
+            .trim_end_matches(')')
+            .trim()
+            .to_string();
+        Some(DecisionHistoryItem {
+            query,
+            chosen_id,
+            corrected_from: Some(wrong_part),
+        })
+    } else {
+        Some(DecisionHistoryItem {
+            query,
+            chosen_id: after.to_string(),
+            corrected_from: None,
+        })
+    }
+}
+
+/// Returns `true` if the choice ID represents a side-effecting action.
+pub fn is_side_effect_choice_id(id: &str) -> bool {
+    matches!(id.trim(), "send_agent" | "run_cli")
+}
+
+/// Evaluates `completion_probabilities` with temperature `temp` and enforces the side-effect guard.
+/// Returns `(selected_choice_id, reason_note, guarded)`.
+pub fn apply_side_effect_guard(
+    raw_token: &str,
+    probs_by_choice: &[Option<f64>],
+    choices: &[DecisionChoice],
+    fallback_id: &str,
+    temp: f64,
+    threshold: f64,
+) -> (String, String, bool) {
+    let k = choices.len();
+    let raw_idx = raw_token.trim().chars().next().and_then(char_to_choice_index);
+
+    // Build temperature-scaled log-probabilities over valid 0..K choices.
+    let safe_temp = if temp.is_finite() && temp > 0.0 {
+        temp
+    } else {
+        DECISION_DEFAULT_SIDE_EFFECT_TEMP
+    };
+    let mut scaled = vec![f64::NEG_INFINITY; k];
+    let mut has_any_prob = false;
+    for i in 0..k {
+        if let Some(logp) = probs_by_choice.get(i).copied().flatten() {
+            if logp.is_finite() {
+                scaled[i] = logp / safe_temp;
+                has_any_prob = true;
+            }
+        }
+    }
+
+    if !has_any_prob {
+        if let Some(idx) = raw_idx.filter(|&i| i < k) {
+            return (
+                choices[idx].id.clone(),
+                format!("raw_idx={idx}"),
+                false,
+            );
+        }
+        return (
+            fallback_id.to_string(),
+            "invalid_token_fallback".to_string(),
+            false,
+        );
+    }
+
+    let max_logit = scaled
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .fold(f64::NEG_INFINITY, f64::max);
+    let mut exps = vec![0.0_f64; k];
+    let mut sum = 0.0_f64;
+    for i in 0..k {
+        if scaled[i].is_finite() {
+            let e = (scaled[i] - max_logit).exp();
+            exps[i] = e;
+            sum += e;
+        }
+    }
+    let probs: Vec<f64> = if sum > 0.0 {
+        exps.into_iter().map(|e| e / sum).collect()
+    } else {
+        vec![0.0; k]
+    };
+
+    let top_idx = raw_idx.filter(|&i| i < k).unwrap_or_else(|| {
+        probs
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .map(|(i, _)| i)
+            .unwrap_or(0)
+    });
+    let top_id = &choices[top_idx].id;
+    let top_prob = probs[top_idx];
+
+    if is_side_effect_choice_id(top_id) && top_prob < threshold {
+        // Pick highest-probability non-side-effect choice, else fallback_id / choices[0].
+        let safe_idx = (0..k)
+            .filter(|&i| !is_side_effect_choice_id(&choices[i].id))
+            .max_by(|&a, &b| probs[a].total_cmp(&probs[b]));
+
+        let safe_id = if let Some(si) = safe_idx {
+            if probs[si] > 0.0 {
+                choices[si].id.clone()
+            } else if !fallback_id.trim().is_empty() {
+                fallback_id.to_string()
+            } else {
+                choices[0].id.clone()
+            }
+        } else if !fallback_id.trim().is_empty() {
+            fallback_id.to_string()
+        } else {
+            choices[0].id.clone()
+        };
+
+        return (
+            safe_id.clone(),
+            format!(
+                "side_effect_guard(raw={top_id}, p={top_prob:.3}<{threshold:.2}, T={safe_temp:.2})->{safe_id}"
+            ),
+            true,
+        );
+    }
+
+    (
+        top_id.clone(),
+        format!("p={top_prob:.3}, T={safe_temp:.2}"),
+        false,
+    )
+}
+
+/// Extracts per-choice logprobs from llama.cpp `/completion` `completion_probabilities`.
+pub fn extract_choice_logprobs(resp: &Value, num_choices: usize) -> Vec<Option<f64>> {
+    let mut out = vec![None; num_choices];
+    let Some(first) = resp
+        .get("completion_probabilities")
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.first())
+    else {
+        return out;
+    };
+
+    // Format A: llama.cpp modern (`top_logprobs`: [{token, logprob}, ...])
+    // Format B: llama.cpp legacy (`probs`: [{tok_str, prob}, ...])
+    let entries = first
+        .get("top_logprobs")
+        .and_then(|v| v.as_array())
+        .or_else(|| first.get("probs").and_then(|v| v.as_array()));
+
+    if let Some(arr) = entries {
+        for item in arr {
+            let tok = item
+                .get("token")
+                .or_else(|| item.get("tok_str"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let trimmed = tok.trim();
+            if trimmed.chars().count() != 1 {
+                continue;
+            }
+            let Some(ch) = trimmed.chars().next() else {
+                continue;
+            };
+            let Some(idx) = char_to_choice_index(ch) else {
+                continue;
+            };
+            if idx >= num_choices {
+                continue;
+            }
+            let logp = item
+                .get("logprob")
+                .and_then(|v| v.as_f64())
+                .or_else(|| {
+                    item.get("prob")
+                        .and_then(|v| v.as_f64())
+                        .map(|p| if p > 0.0 { p.ln() } else { -100.0 })
+                });
+            if let Some(lp) = logp {
+                if out[idx].map(|prev| lp > prev).unwrap_or(true) {
+                    out[idx] = Some(lp);
+                }
+            }
+        }
+    } else if let Some(tok) = first.get("token").and_then(|v| v.as_str()) {
+        if let Some(idx) = tok.trim().chars().next().and_then(char_to_choice_index) {
+            if idx < num_choices {
+                if let Some(lp) = first.get("logprob").and_then(|v| v.as_f64()) {
+                    out[idx] = Some(lp);
+                }
+            }
+        }
+    }
+
+    out
+}
+
+/// Computes SHA-256 hex digest of a file and verifies against `expected_sha256`.
+pub fn verify_file_sha256(path: &Path, expected_sha256: &str) -> Result<String, String> {
+    let meta = std::fs::metadata(path)
+        .map_err(|e| format!("failed to stat {}: {e}", path.display()))?;
+    let size = meta.len();
+
+    if let Ok(cache) = verified_sha256_cache().lock() {
+        if let Some((ref cached_path, cached_size, ref cached_hash)) = *cache {
+            if cached_path == path
+                && cached_size == size
+                && cached_hash.eq_ignore_ascii_case(expected_sha256)
+            {
+                return Ok(cached_hash.clone());
+            }
+        }
+    }
+
+    let mut file = std::fs::File::open(path)
+        .map_err(|e| format!("failed to open {}: {e}", path.display()))?;
+    let mut hasher = sha2::Sha256::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let actual: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+
+    if !actual.eq_ignore_ascii_case(expected_sha256.trim()) {
+        return Err(format!(
+            "SHA-256 mismatch for {}: expected {}, got {}",
+            path.display(),
+            expected_sha256.trim(),
+            actual
+        ));
+    }
+
+    if let Ok(mut cache) = verified_sha256_cache().lock() {
+        *cache = Some((path.to_path_buf(), size, actual.clone()));
+    }
+    Ok(actual)
+}
+
+fn exe_dir() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+}
+
+pub fn resolve_model_path(data_dir: Option<&Path>, explicit: Option<&str>) -> Option<PathBuf> {
+    if let Some(p) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        let pb = PathBuf::from(p);
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    if let Ok(env_p) = std::env::var("SYKI_DECISION_MODEL_PATH") {
+        let pb = PathBuf::from(env_p.trim());
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    let mut candidates = Vec::new();
+    if let Some(ed) = exe_dir() {
+        candidates.push(ed.join("decision").join(DECISION_MODEL_FILE));
+        candidates.push(ed.join("models").join(DECISION_MODEL_FILE));
+    }
+    if let Some(dd) = data_dir {
+        candidates.push(dd.join("decision").join(DECISION_MODEL_FILE));
+        candidates.push(dd.join("models").join(DECISION_MODEL_FILE));
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+pub fn resolve_runtime_path(data_dir: Option<&Path>, explicit: Option<&str>) -> Option<PathBuf> {
+    if let Some(p) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        let pb = PathBuf::from(p);
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    if let Ok(env_p) = std::env::var("SYKI_DECISION_RUNTIME_PATH") {
+        let pb = PathBuf::from(env_p.trim());
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    let mut candidates = Vec::new();
+    if let Some(ed) = exe_dir() {
+        candidates.push(ed.join("decision").join(DECISION_RUNTIME_FILE));
+        candidates.push(ed.join("ghost").join(DECISION_RUNTIME_FILE));
+    }
+    if let Some(dd) = data_dir {
+        candidates.push(dd.join("decision").join(DECISION_RUNTIME_FILE));
+        candidates.push(dd.join("ghost").join(DECISION_RUNTIME_FILE));
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn pick_ephemeral_port() -> Result<u16, String> {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| format!("failed to allocate decision port: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("failed to inspect decision port: {e}"))?
+        .port();
+    drop(listener);
+    Ok(port)
+}
+
+fn ensure_idle_watcher() {
+    if IDLE_WATCHER_STARTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    std::thread::spawn(|| loop {
+        std::thread::sleep(Duration::from_secs(30));
+        let mut st = server_state().lock().unwrap_or_else(|e| e.into_inner());
+        if st.child.is_some() && st.last_used.elapsed() >= Duration::from_secs(IDLE_SLEEP_SECS) {
+            if let Some(mut child) = st.child.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            st.port = 0;
+            st.model_path = None;
+        }
+    });
+}
+
+/// Stops the managed `syki-decision` sidecar process if running.
+pub fn stop_decision_server() {
+    let mut st = server_state().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(mut child) = st.child.take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    st.port = 0;
+    st.model_path = None;
+}
+
+pub fn decision_dir(data_dir: &Path) -> PathBuf {
+    if let Some(ed) = exe_dir() {
+        let portable = ed.join("decision");
+        if portable.join(DECISION_MODEL_FILE).is_file() {
+            return portable;
+        }
+    }
+    data_dir.join("decision")
+}
+
+/// Returns installation and runtime status for `syki-decision-v1`.
+pub fn get_decision_status(data_dir: &Path) -> Value {
+    let dir = decision_dir(data_dir);
+    let model_installed = resolve_model_path(Some(data_dir), None).is_some();
+    let runtime_installed = resolve_runtime_path(Some(data_dir), None).is_some();
+    let installed = model_installed && runtime_installed;
+
+    let (running, port) = {
+        let mut st = server_state().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref mut child) = st.child {
+            match child.try_wait() {
+                Ok(None) => (true, st.port),
+                _ => {
+                    st.child = None;
+                    st.port = 0;
+                    st.model_path = None;
+                    (false, 0)
+                }
+            }
+        } else {
+            (false, 0)
+        }
+    };
+
+    json!({
+        "id": DECISION_MODEL_ID,
+        "version": DECISION_MODEL_VERSION,
+        "installed": installed,
+        "runtimeInstalled": runtime_installed,
+        "modelInstalled": model_installed,
+        "installing": INSTALL_IN_PROGRESS.load(Ordering::Acquire),
+        "running": running,
+        "port": port,
+        "dir": dir.to_string_lossy(),
+        "modelFile": DECISION_MODEL_FILE,
+        "modelUrl": DECISION_MODEL_URL,
+        "modelSha256": DECISION_MODEL_SHA256,
+        "modelSize": DECISION_MODEL_SIZE,
+        "runtimeSize": DECISION_RUNTIME_SIZE,
+        "totalSize": DECISION_MODEL_SIZE + if runtime_installed { 0 } else { DECISION_RUNTIME_SIZE },
+        "presetBaseUrl": DECISION_PRESET_BASE_URL,
+        "license": "Gemma Terms of Use",
+        "licenseNotice": DECISION_LICENSE_NOTICE,
+        "recommended": {
+            "threads": DECISION_DEFAULT_THREADS,
+            "sideEffectTemp": DECISION_DEFAULT_SIDE_EFFECT_TEMP,
+            "sideEffectThreshold": DECISION_DEFAULT_SIDE_EFFECT_THRESHOLD,
+        }
+    })
+}
+
+pub fn cancel_decision_install() {
+    INSTALL_CANCELLED.store(true, Ordering::Release);
+}
+
+pub fn remove_decision(data_dir: &Path) -> Result<(), String> {
+    stop_decision_server();
+    let dir = data_dir.join("decision");
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn download_with_sha256<F>(
+    url: &str,
+    expected_sha256: &str,
+    expected_size: u64,
+    dest_tmp: Option<&Path>,
+    mut on_progress: F,
+) -> Result<Option<Vec<u8>>, String>
+where
+    F: FnMut(u64, u64),
+{
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(15))
+        .timeout_read(Duration::from_secs(60))
+        .build();
+    let resp = agent
+        .get(url)
+        .set("User-Agent", "syki-decision-installer/0.1")
+        .call()
+        .map_err(|e| format!("download failed: {e}"))?;
+    let total = resp
+        .header("Content-Length")
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(expected_size);
+
+    let mut reader = resp.into_reader();
+    let mut hasher = sha2::Sha256::new();
+    let mut done = 0u64;
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut mem_buf = if dest_tmp.is_none() {
+        Vec::with_capacity(total as usize)
+    } else {
+        Vec::new()
+    };
+    let mut file = match dest_tmp {
+        Some(p) => Some(std::fs::File::create(p).map_err(|e| e.to_string())?),
+        None => None,
+    };
+
+    let mut last_emit = Instant::now();
+    loop {
+        if INSTALL_CANCELLED.load(Ordering::Acquire) {
+            drop(file);
+            if let Some(p) = dest_tmp {
+                let _ = std::fs::remove_file(p);
+            }
+            return Err("__CANCELED__".to_string());
+        }
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                hasher.update(&buf[..n]);
+                if let Some(ref mut f) = file {
+                    if let Err(e) = f.write_all(&buf[..n]) {
+                        drop(file);
+                        if let Some(p) = dest_tmp {
+                            let _ = std::fs::remove_file(p);
+                        }
+                        return Err(format!("write failed: {e}"));
+                    }
+                } else {
+                    mem_buf.extend_from_slice(&buf[..n]);
+                }
+                done += n as u64;
+                if last_emit.elapsed() >= Duration::from_millis(120) {
+                    on_progress(done, total);
+                    last_emit = Instant::now();
+                }
+            }
+            Err(e) => {
+                drop(file);
+                if let Some(p) = dest_tmp {
+                    let _ = std::fs::remove_file(p);
+                }
+                return Err(format!("read failed: {e}"));
+            }
+        }
+    }
+    on_progress(done, total);
+    drop(file);
+
+    if !expected_sha256.is_empty() {
+        let got = format!("{:x}", hasher.finalize());
+        if !got.eq_ignore_ascii_case(expected_sha256) {
+            if let Some(p) = dest_tmp {
+                let _ = std::fs::remove_file(p);
+            }
+            return Err(format!(
+                "SHA-256 verification failed (expected {expected_sha256}, got {got})"
+            ));
+        }
+    }
+
+    if dest_tmp.is_none() {
+        Ok(Some(mem_buf))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Downloads and verifies `syki-decision-v1-IQ3_XXS.gguf` (and `llama-server.exe` if absent).
+pub fn install_decision_async(data_dir: PathBuf, req_id: String, sender: Option<EventSender>) {
+    if INSTALL_IN_PROGRESS
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        if let Some(ref tx) = sender {
+            tx(RpcEvent {
+                topic: "decision:install".to_string(),
+                payload: json!({
+                    "reqId": req_id,
+                    "stage": "init",
+                    "state": "error",
+                    "done": 0,
+                    "total": 0,
+                    "message": "Already installing syki-decision"
+                }),
+            });
+        }
+        return;
+    }
+
+    INSTALL_CANCELLED.store(false, Ordering::Release);
+    std::thread::spawn(move || {
+        struct ResetGuard;
+        impl Drop for ResetGuard {
+            fn drop(&mut self) {
+                INSTALL_IN_PROGRESS.store(false, Ordering::Release);
+            }
+        }
+        let _guard = ResetGuard;
+
+        let emit = |stage: &str, state: &str, done: u64, total: u64, message: &str| {
+            if let Some(ref tx) = sender {
+                tx(RpcEvent {
+                    topic: "decision:install".to_string(),
+                    payload: json!({
+                        "reqId": req_id,
+                        "stage": stage,
+                        "state": state,
+                        "done": done,
+                        "total": total,
+                        "message": message
+                    }),
+                });
+            }
+        };
+
+        let dir = data_dir.join("decision");
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            emit("init", "error", 0, 0, &e.to_string());
+            return;
+        }
+
+        let need_runtime = resolve_runtime_path(Some(&data_dir), None).is_none();
+        let need_model = !dir.join(DECISION_MODEL_FILE).is_file();
+        let grand_total = (if need_runtime { DECISION_RUNTIME_SIZE } else { 0 })
+            + (if need_model { DECISION_MODEL_SIZE } else { 0 });
+        let mut base_done = 0u64;
+
+        if need_runtime {
+            emit("runtime", "progress", 0, grand_total, "llama-server");
+            match download_with_sha256(
+                DECISION_RUNTIME_URL,
+                DECISION_RUNTIME_SHA256,
+                DECISION_RUNTIME_SIZE,
+                None,
+                |d, _| emit("runtime", "progress", base_done + d, grand_total, "llama-server"),
+            ) {
+                Ok(Some(zip_bytes)) => {
+                    if let Err(e) = crate::speech::extract_zip_filtered(
+                        &zip_bytes,
+                        &dir,
+                        &["llama-server.exe", "*.dll", "LICENSE*"],
+                    ) {
+                        emit("runtime", "error", base_done, grand_total, &e);
+                        return;
+                    }
+                    if !dir.join(DECISION_RUNTIME_FILE).is_file() {
+                        emit(
+                            "runtime",
+                            "error",
+                            base_done,
+                            grand_total,
+                            "llama-server.exe not found in runtime archive",
+                        );
+                        return;
+                    }
+                    base_done += DECISION_RUNTIME_SIZE;
+                }
+                Ok(None) => {}
+                Err(e) if e == "__CANCELED__" => {
+                    emit("runtime", "canceled", base_done, grand_total, "");
+                    return;
+                }
+                Err(e) => {
+                    emit("runtime", "error", base_done, grand_total, &e);
+                    return;
+                }
+            }
+        }
+
+        if need_model {
+            let tmp_model = dir.join(format!("{DECISION_MODEL_FILE}.part"));
+            let final_model = dir.join(DECISION_MODEL_FILE);
+            emit(
+                "model",
+                "progress",
+                base_done,
+                grand_total,
+                DECISION_MODEL_FILE,
+            );
+            match download_with_sha256(
+                DECISION_MODEL_URL,
+                DECISION_MODEL_SHA256,
+                DECISION_MODEL_SIZE,
+                Some(&tmp_model),
+                |d, _| emit("model", "progress", base_done + d, grand_total, DECISION_MODEL_FILE),
+            ) {
+                Ok(_) => {
+                    if let Err(e) = std::fs::rename(&tmp_model, &final_model) {
+                        let _ = std::fs::remove_file(&tmp_model);
+                        emit("model", "error", base_done, grand_total, &e.to_string());
+                        return;
+                    }
+                }
+                Err(e) if e == "__CANCELED__" => {
+                    emit("model", "canceled", base_done, grand_total, "");
+                    return;
+                }
+                Err(e) => {
+                    emit("model", "error", base_done, grand_total, &e);
+                    return;
+                }
+            }
+        }
+
+        emit("done", "done", grand_total, grand_total, "ready");
+    });
+}
+
+/// Ensures the managed `syki-decision` `llama-server.exe` is running and returns `/completion` URL.
+pub fn ensure_running_completion_url(
+    data_dir: Option<&Path>,
+    model_path_opt: Option<&str>,
+    runtime_path_opt: Option<&str>,
+    threads_opt: Option<usize>,
+    verify_sha256: bool,
+) -> Result<String, String> {
+    ensure_idle_watcher();
+
+    let model = resolve_model_path(data_dir, model_path_opt)
+        .ok_or_else(|| format!("{DECISION_MODEL_FILE} not found"))?;
+    let runtime = resolve_runtime_path(data_dir, runtime_path_opt)
+        .ok_or_else(|| format!("{DECISION_RUNTIME_FILE} not found"))?;
+
+    {
+        let mut st = server_state().lock().unwrap_or_else(|e| e.into_inner());
+        let port = st.port;
+        let same_model = st.model_path.as_ref() == Some(&model);
+        let mut reuse_port = None;
+        if let Some(ref mut child) = st.child {
+            if matches!(child.try_wait(), Ok(None)) && port > 0 && same_model {
+                reuse_port = Some(port);
+            } else {
+                let _ = child.kill();
+                let _ = child.wait();
+                st.child = None;
+            }
+        }
+        if let Some(p) = reuse_port {
+            st.last_used = Instant::now();
+            return Ok(format!("http://127.0.0.1:{p}/completion"));
+        }
+        st.port = 0;
+        st.model_path = None;
+    }
+
+    if verify_sha256 {
+        verify_file_sha256(&model, DECISION_MODEL_SHA256)?;
+    }
+
+    let port = pick_ephemeral_port()?;
+    let threads = threads_opt
+        .filter(|&t| t > 0)
+        .or_else(|| {
+            std::env::var("SYKI_DECISION_THREADS")
+                .ok()
+                .and_then(|s| s.trim().parse::<usize>().ok())
+                .filter(|&t| t > 0)
+        })
+        .unwrap_or(DECISION_DEFAULT_THREADS);
+
+    let mut cmd = Command::new(&runtime);
+    cmd.current_dir(runtime.parent().unwrap_or_else(|| Path::new(".")))
+        .arg("-m")
+        .arg(&model)
+        .arg("--host")
+        .arg("127.0.0.1")
+        .arg("--port")
+        .arg(port.to_string())
+        .arg("-ngl")
+        .arg("0")
+        .arg("-t")
+        .arg(threads.to_string())
+        .arg("-np")
+        .arg("1")
+        .arg("-c")
+        .arg("2048")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("failed to launch syki-decision runtime: {e}"))?;
+
+    let health_url = format!("http://127.0.0.1:{port}/health");
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_millis(500))
+        .build();
+    let deadline = Instant::now() + Duration::from_millis(HEALTH_POLL_TIMEOUT_MS);
+    let mut ready = false;
+    while Instant::now() < deadline {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(format!("syki-decision exited early with status {status}"));
+        }
+        if let Ok(resp) = agent.get(&health_url).call() {
+            if resp.status() == 200 {
+                ready = true;
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(60));
+    }
+
+    if !ready {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("syki-decision timed out waiting for server health".to_string());
+    }
+
+    let mut st = server_state().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(mut old) = st.child.take() {
+        let _ = old.kill();
+        let _ = old.wait();
+    }
+    st.child = Some(child);
+    st.port = port;
+    st.last_used = Instant::now();
+    st.model_path = Some(model);
+
+    Ok(format!("http://127.0.0.1:{port}/completion"))
+}
+
+fn resolve_completion_endpoint(
+    cfg: &LlmConfig,
+    decision_cfg: &DecisionConfig,
+    data_dir: Option<&Path>,
+) -> Result<String, String> {
+    let base = cfg.base_url.trim().trim_end_matches('/');
+    if base.starts_with("http://") || base.starts_with("https://") {
+        if base.ends_with("/completion") {
+            return Ok(base.to_string());
+        }
+        return Ok(format!("{base}/completion"));
+    }
+    ensure_running_completion_url(
+        data_dir,
+        decision_cfg.model_path.as_deref(),
+        decision_cfg.runtime_path.as_deref(),
+        decision_cfg.threads,
+        decision_cfg.verify_sha256.unwrap_or(true),
+    )
+}
+
+fn shared_http_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_millis(2000))
+            .timeout_read(Duration::from_secs(30))
+            .timeout_write(Duration::from_secs(5))
+            .build()
+    })
+}
+
+/// Executes a synchronous `syki-decision-v1` routing query via raw `POST /completion`.
+#[allow(clippy::too_many_arguments)]
+pub fn query_syki_decision_sync(
+    req_id: &str,
+    raw_prompt: &str,
+    choices: &[DecisionChoice],
+    fallback: &str,
+    cfg: &LlmConfig,
+    decision_cfg: &DecisionConfig,
+    timeout: Duration,
+    cancel_flag: Option<&AtomicBool>,
+    data_dir: Option<&Path>,
+) -> DecisionResult {
+    if cancel_flag.map(|f| f.load(Ordering::SeqCst)).unwrap_or(false) {
+        return DecisionResult {
+            req_id: req_id.to_string(),
+            choice_id: fallback.to_string(),
+            reason: Some("cancelled before request".to_string()),
+            by: "cancelled".to_string(),
+            ok: false,
+        };
+    }
+
+    let prompt = match resolve_syki_decision_prompt(raw_prompt, choices) {
+        Ok(p) => p,
+        Err(e) => {
+            return DecisionResult {
+                req_id: req_id.to_string(),
+                choice_id: fallback.to_string(),
+                reason: Some(e),
+                by: "fallback".to_string(),
+                ok: false,
+            };
+        }
+    };
+
+    let grammar = match build_dynamic_grammar(choices.len()) {
+        Ok(g) => g,
+        Err(e) => {
+            return DecisionResult {
+                req_id: req_id.to_string(),
+                choice_id: fallback.to_string(),
+                reason: Some(e),
+                by: "fallback".to_string(),
+                ok: false,
+            };
+        }
+    };
+
+    let endpoint = match resolve_completion_endpoint(cfg, decision_cfg, data_dir) {
+        Ok(u) => u,
+        Err(e) => {
+            return DecisionResult {
+                req_id: req_id.to_string(),
+                choice_id: fallback.to_string(),
+                reason: Some(e),
+                by: "fallback".to_string(),
+                ok: false,
+            };
+        }
+    };
+
+    let body = json!({
+        "prompt": prompt,
+        "n_predict": 1,
+        "temperature": 0.0,
+        "n_probs": 16,
+        "cache_prompt": true,
+        "grammar": grammar,
+    });
+
+    let agent = shared_http_agent();
+    let resp = match agent
+        .post(&endpoint)
+        .timeout(timeout)
+        .set("Content-Type", "application/json")
+        .send_string(&body.to_string())
+    {
+        Ok(r) => r,
+        Err(e) => {
+            let msg = e.to_string();
+            let by = if msg.to_ascii_lowercase().contains("timed out") {
+                "timeout"
+            } else {
+                "fallback"
+            };
+            return DecisionResult {
+                req_id: req_id.to_string(),
+                choice_id: fallback.to_string(),
+                reason: Some(msg),
+                by: by.to_string(),
+                ok: false,
+            };
+        }
+    };
+
+    if cancel_flag.map(|f| f.load(Ordering::SeqCst)).unwrap_or(false) {
+        return DecisionResult {
+            req_id: req_id.to_string(),
+            choice_id: fallback.to_string(),
+            reason: Some("cancelled".to_string()),
+            by: "cancelled".to_string(),
+            ok: false,
+        };
+    }
+
+    let raw_str = match resp.into_string() {
+        Ok(s) => s,
+        Err(e) => {
+            return DecisionResult {
+                req_id: req_id.to_string(),
+                choice_id: fallback.to_string(),
+                reason: Some(format!("read completion error: {e}")),
+                by: "fallback".to_string(),
+                ok: false,
+            };
+        }
+    };
+
+    let val: Value = match serde_json::from_str(&raw_str) {
+        Ok(v) => v,
+        Err(e) => {
+            return DecisionResult {
+                req_id: req_id.to_string(),
+                choice_id: fallback.to_string(),
+                reason: Some(format!("parse completion error: {e}")),
+                by: "fallback".to_string(),
+                ok: false,
+            };
+        }
+    };
+
+    let content = val
+        .get("content")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let logprobs = extract_choice_logprobs(&val, choices.len());
+    let temp = decision_cfg
+        .side_effect_temp
+        .unwrap_or(DECISION_DEFAULT_SIDE_EFFECT_TEMP);
+    let threshold = decision_cfg
+        .side_effect_threshold
+        .unwrap_or(DECISION_DEFAULT_SIDE_EFFECT_THRESHOLD);
+
+    let (choice_id, note, guarded) =
+        apply_side_effect_guard(content, &logprobs, choices, fallback, temp, threshold);
+
+    DecisionResult {
+        req_id: req_id.to_string(),
+        choice_id,
+        reason: Some(note),
+        by: if guarded {
+            "guard".to_string()
+        } else {
+            "model".to_string()
+        },
+        ok: true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dynamic_grammar_supports_1_to_16_choices() {
+        assert_eq!(build_dynamic_grammar(1).unwrap(), "root ::= [0-0]");
+        assert_eq!(build_dynamic_grammar(8).unwrap(), "root ::= [0-7]");
+        assert_eq!(build_dynamic_grammar(10).unwrap(), "root ::= [0-9]");
+        assert_eq!(build_dynamic_grammar(11).unwrap(), "root ::= [0-9A-A]");
+        assert_eq!(build_dynamic_grammar(12).unwrap(), "root ::= [0-9A-B]");
+        assert_eq!(build_dynamic_grammar(16).unwrap(), "root ::= [0-9A-F]");
+        assert!(build_dynamic_grammar(0).is_err());
+        assert!(build_dynamic_grammar(17).is_err());
+    }
+
+    #[test]
+    fn prompt_builder_matches_training_spec_and_truncates_sel_to_90_chars() {
+        let choices = standard_syki_choices();
+        let long_sel = "あ".repeat(120);
+        let ui = DecisionUiContext {
+            src: "voice".to_string(),
+            sel: true,
+            file: "scripts/deploy.sh".to_string(),
+            content: true,
+            pane: "preview".to_string(),
+            agent: true,
+            sel_text: long_sel,
+        };
+        let history = vec![DecisionHistoryItem {
+            query: "ビジュアルにして".to_string(),
+            chosen_id: "infographic".to_string(),
+            corrected_from: Some("diagram".to_string()),
+        }];
+
+        let prompt = build_syki_decision_prompt(
+            &choices,
+            &ui,
+            &history,
+            "次の比較表も同じようにビジュアルにして",
+        )
+        .unwrap();
+
+        assert!(prompt.starts_with("<DECIDE>\n[CHOICES]\n0: ask_ai - "));
+        assert!(prompt.contains("[UI] src=voice sel=1 file=scripts/deploy.sh content=1 pane=preview agent=1\n"));
+        let sel_line = prompt
+            .lines()
+            .find(|l| l.starts_with("[SEL] "))
+            .expect("missing [SEL]");
+        assert_eq!(sel_line.strip_prefix("[SEL] ").unwrap().chars().count(), 90);
+        assert!(prompt.contains("[H]\n- \"ビジュアルにして\" -> 7 (corrected from 2)\n"));
+        assert!(prompt.ends_with("[Q]\n次の比較表も同じようにビジュアルにして\n[OUT]\n"));
+    }
+
+    #[test]
+    fn prompt_builder_omits_sel_and_history_when_absent() {
+        let choices = standard_syki_choices();
+        let ui = DecisionUiContext {
+            src: "palette".to_string(),
+            sel: false,
+            file: "notes/daily.md".to_string(),
+            content: false,
+            pane: "none".to_string(),
+            agent: false,
+            sel_text: "should be omitted when sel=0".to_string(),
+        };
+        let prompt = build_syki_decision_prompt(&choices, &ui, &[], "テスト質問").unwrap();
+        assert!(!prompt.contains("[SEL]"));
+        assert!(!prompt.contains("[H]"));
+        assert!(prompt.ends_with("[OUT]\n"));
+    }
+
+    #[test]
+    fn side_effect_guard_blocks_low_confidence_side_effect_and_allows_high_confidence() {
+        let choices = standard_syki_choices();
+        // Case 1: index 6 (run_cli) is top-1 with logprob -0.5, index 0 (ask_ai) has -0.8
+        // With T=1.5: exp(-0.5/1.5)=0.7165, exp(-0.8/1.5)=0.5866 -> p(6) ~ 0.55 < 0.85 -> fallback to ask_ai
+        let mut probs = vec![Some(-10.0); 8];
+        probs[0] = Some(-0.8);
+        probs[6] = Some(-0.5);
+        let (chosen, reason, guarded) =
+            apply_side_effect_guard("6", &probs, &choices, "ask_ai", 1.5, 0.85);
+        assert!(guarded, "expected guard to trigger: {reason}");
+        assert_eq!(chosen, "ask_ai");
+
+        // Case 2: index 5 (send_agent) is very confident (-0.01 vs -8.0) -> p ~ 0.995 >= 0.85 -> allowed
+        let mut high_probs = vec![Some(-10.0); 8];
+        high_probs[0] = Some(-8.0);
+        high_probs[5] = Some(-0.01);
+        let (chosen2, _reason2, guarded2) =
+            apply_side_effect_guard("5", &high_probs, &choices, "ask_ai", 1.5, 0.85);
+        assert!(!guarded2);
+        assert_eq!(chosen2, "send_agent");
+    }
+
+    #[test]
+    fn legacy_payload_resolves_into_decide_prompt() {
+        let choices = standard_syki_choices();
+        let legacy = "[UI State] source=bar_text, hasSelection=true(12ch), selectionPreview=\"hello world\", activeFile=\"a.md\", hasContent=true, rightPane=chat, agentRunning=false\n\n[Recent History]\n- \"図にして\" -> 7 (corrected from 2)\n\n[User Input]\n要約して";
+        let prompt = resolve_syki_decision_prompt(legacy, &choices).unwrap();
+        assert!(prompt.contains("[UI] src=input sel=1 file=a.md content=1 pane=chat agent=0\n"));
+        assert!(prompt.contains("[SEL] hello world\n"));
+        assert!(prompt.contains("[H]\n- \"図にして\" -> 7 (corrected from 2)\n"));
+        assert!(prompt.ends_with("[Q]\n要約して\n[OUT]\n"));
+    }
+
+    #[test]
+    fn query_syki_decision_sync_sends_raw_completion_and_guards_side_effects() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let handle = std::thread::spawn(move || {
+            for idx in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut raw = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let header_end;
+                loop {
+                    let n = stream.read(&mut tmp).unwrap();
+                    assert!(n > 0, "unexpected EOF reading headers");
+                    raw.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = pos + 4;
+                        break;
+                    }
+                }
+                let header_str = String::from_utf8_lossy(&raw[..header_end]).to_string();
+                assert!(header_str.starts_with("POST /completion "));
+                let content_len: usize = header_str
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        if k.trim().eq_ignore_ascii_case("content-length") {
+                            v.trim().parse().ok()
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(0);
+                while raw.len() < header_end + content_len {
+                    let n = stream.read(&mut tmp).unwrap();
+                    assert!(n > 0, "unexpected EOF reading body");
+                    raw.extend_from_slice(&tmp[..n]);
+                }
+                let req_json: Value =
+                    serde_json::from_slice(&raw[header_end..header_end + content_len]).unwrap();
+                assert_eq!(req_json["n_predict"], 1);
+                assert_eq!(req_json["temperature"], 0.0);
+                assert_eq!(req_json["n_probs"], 16);
+                assert_eq!(req_json["cache_prompt"], true);
+                assert!(req_json["prompt"].as_str().unwrap().ends_with("[OUT]\n"));
+
+                let resp_json = if idx == 0 {
+                    assert_eq!(req_json["grammar"], "root ::= [0-7]");
+                    json!({
+                        "content": "6",
+                        "completion_probabilities": [{
+                            "token": "6",
+                            "top_logprobs": [
+                                {"token": "6", "logprob": -0.5},
+                                {"token": "0", "logprob": -0.7}
+                            ]
+                        }]
+                    })
+                } else {
+                    assert_eq!(req_json["grammar"], "root ::= [0-9A-B]");
+                    json!({
+                        "content": "B",
+                        "completion_probabilities": [{
+                            "token": "B",
+                            "top_logprobs": [
+                                {"token": "B", "logprob": -0.05},
+                                {"token": "0", "logprob": -4.0}
+                            ]
+                        }]
+                    })
+                };
+                let body = resp_json.to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+
+        let cfg = LlmConfig {
+            provider: "syki-decision".to_string(),
+            base_url: format!("http://127.0.0.1:{port}"),
+            model: "syki-decision-v1".to_string(),
+            ..Default::default()
+        };
+        let dcfg = DecisionConfig::default();
+
+        // 1) 8 choices: low-confidence run_cli (6) is guarded -> ask_ai (0)
+        let choices8 = standard_syki_choices();
+        let res1 = query_syki_decision_sync(
+            "r1",
+            "rm -rf の危険性を教えて",
+            &choices8,
+            "ask_ai",
+            &cfg,
+            &dcfg,
+            Duration::from_secs(5),
+            None,
+            None,
+        );
+        assert!(res1.ok);
+        assert_eq!(res1.choice_id, "ask_ai");
+        assert_eq!(res1.by, "guard");
+
+        // 2) 12 choices: dynamic grammar [0-9A-B], selects choice 11 ("B")
+        let choices12: Vec<DecisionChoice> = (0..12)
+            .map(|i| DecisionChoice {
+                id: format!("opt_{i}"),
+                description: format!("Option {i}"),
+            })
+            .collect();
+        let res2 = query_syki_decision_sync(
+            "r2",
+            "select option 11",
+            &choices12,
+            "opt_0",
+            &cfg,
+            &dcfg,
+            Duration::from_secs(5),
+            None,
+            None,
+        );
+        assert!(res2.ok);
+        assert_eq!(res2.choice_id, "opt_11");
+        assert_eq!(res2.by, "model");
+
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn manifest_constants_and_status_lifecycle_in_temp_dir() {
+        assert_eq!(DECISION_MODEL_SHA256.len(), 64);
+        assert!(DECISION_MODEL_URL.starts_with("https://huggingface.co/youshinh/syki-decision/"));
+
+        let tmp_dir = std::env::temp_dir().join(format!("syki_dec_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let st = get_decision_status(&tmp_dir);
+        assert_eq!(st["id"], "syki-decision-v1.1");
+        assert_eq!(st["installed"], false);
+        assert_eq!(st["modelSize"], DECISION_MODEL_SIZE);
+        assert_eq!(st["license"], "Gemma Terms of Use");
+        assert_eq!(st["recommended"]["threads"], 8);
+
+        let ddir = tmp_dir.join("decision");
+        std::fs::create_dir_all(&ddir).unwrap();
+        std::fs::write(ddir.join(DECISION_RUNTIME_FILE), b"dummy").unwrap();
+        std::fs::write(ddir.join(DECISION_MODEL_FILE), b"dummy").unwrap();
+        let st2 = get_decision_status(&tmp_dir);
+        assert_eq!(st2["installed"], true);
+
+        remove_decision(&tmp_dir).unwrap();
+        assert!(!ddir.exists());
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+}

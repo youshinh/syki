@@ -14155,6 +14155,134 @@ OUTPUT FORMAT:
     }
   })();
 
+  let decisionInstallReqId = '';
+  let decisionDownloading = false;
+
+  function applySykiDecisionPreset(persistNow) {
+    const routerEl = document.getElementById('cfg-action-intent-router');
+    const urlEl = document.getElementById('cfg-action-base-url');
+    const modEl = document.getElementById('cfg-action-model');
+    const keyEl = document.getElementById('cfg-action-api-key');
+    if (routerEl) routerEl.checked = true;
+    if (urlEl) urlEl.value = 'syki-decision://local';
+    if (modEl) modEl.value = 'syki-decision-v1.1';
+    if (keyEl) keyEl.value = '';
+    if (!config.action) config.action = {};
+    config.action.intentRouter = true;
+    config.action.baseUrl = 'syki-decision://local';
+    config.action.model = 'syki-decision-v1.1';
+    config.action.apiKey = '';
+    if (persistNow) {
+      saveConfig();
+      if (typeof refreshStatusAi === 'function') refreshStatusAi();
+    }
+  }
+
+  async function refreshDecisionLocalUi() {
+    const statusEl = document.getElementById('decision-local-status');
+    const installBtn = document.getElementById('btn-decision-install');
+    const useBtn = document.getElementById('btn-decision-use');
+    const cancelBtn = document.getElementById('btn-decision-cancel');
+    const removeBtn = document.getElementById('btn-decision-remove');
+    const progEl = document.getElementById('decision-local-progress');
+    if (!statusEl || !window.backend || !window.backend.getDecisionStatus) return;
+    try {
+      const st = await window.backend.getDecisionStatus();
+      const installed = !!(st && st.installed);
+      const installing = decisionDownloading || !!(st && st.installing);
+      const isActivePreset = !!(config.action &&
+        (String(config.action.baseUrl || '').toLowerCase().startsWith('syki-decision://') ||
+          String(config.action.model || '').toLowerCase().startsWith('syki-decision')));
+      if (installBtn) installBtn.hidden = installed || installing;
+      if (useBtn) useBtn.hidden = !installed || installing || isActivePreset;
+      if (cancelBtn) cancelBtn.hidden = !installing;
+      if (removeBtn) removeBtn.hidden = !installed || installing;
+      if (progEl) progEl.hidden = !installing;
+      if (!installing) {
+        if (installed) {
+          const runText = st.running ? `稼働中 (port ${st.port})` : '待機中 (ルーティング時に自動起動 / アイドル時 0MB 休眠)';
+          statusEl.textContent = isActivePreset
+            ? `インストール済み・利用中 — ${runText}`
+            : `インストール済み — ${runText}`;
+        } else {
+          statusEl.textContent = `未インストール（合計約 ${formatGhostBytes(st.totalSize || 62070592)} / SHA-256 検証付き）`;
+        }
+      }
+    } catch (e) {
+      statusEl.textContent = `状態確認エラー: ${e && e.message ? e.message : e}`;
+    }
+  }
+
+  window.__onDecisionInstall = function (reqId, stage, state, done, total, message) {
+    if (decisionInstallReqId && reqId && reqId !== decisionInstallReqId) return;
+    const statusEl = document.getElementById('decision-local-status');
+    const progEl = document.getElementById('decision-local-progress');
+    if (state === 'progress') {
+      decisionDownloading = true;
+      const pct = total > 0 ? Math.min(100, Math.round((done * 100) / total)) : 0;
+      if (progEl) { progEl.hidden = false; progEl.value = pct; }
+      if (statusEl) {
+        const label = stage === 'runtime' ? 'ランタイム取得中' : 'モデル取得中';
+        statusEl.textContent = `${label} (${pct}% — ${formatGhostBytes(done)} / ${formatGhostBytes(total)})`;
+      }
+      return;
+    }
+    decisionDownloading = false;
+    decisionInstallReqId = '';
+    if (progEl) progEl.hidden = true;
+    if (state === 'done') {
+      applySykiDecisionPreset(true);
+      showMessage('syki-decision v1.1 のインストールが完了し、意図ルーティングを有効化しました', 3500);
+      refreshDecisionLocalUi();
+    } else if (state === 'canceled') {
+      if (statusEl) statusEl.textContent = 'ダウンロードをキャンセルしました';
+      refreshDecisionLocalUi();
+    } else {
+      if (statusEl) statusEl.textContent = `インストール失敗: ${message || 'unknown error'}`;
+      refreshDecisionLocalUi();
+    }
+  };
+
+  (function bindDecisionLocalButtons() {
+    const installBtn = document.getElementById('btn-decision-install');
+    const useBtn = document.getElementById('btn-decision-use');
+    const cancelBtn = document.getElementById('btn-decision-cancel');
+    const removeBtn = document.getElementById('btn-decision-remove');
+    if (installBtn) {
+      installBtn.onclick = async () => {
+        if (!window.backend || !window.backend.installDecisionAsync) return;
+        decisionInstallReqId = 'decision_' + Date.now();
+        decisionDownloading = true;
+        refreshDecisionLocalUi();
+        const statusEl = document.getElementById('decision-local-status');
+        if (statusEl) statusEl.textContent = 'ダウンロード準備中...';
+        await window.backend.installDecisionAsync(decisionInstallReqId);
+      };
+    }
+    if (useBtn) {
+      useBtn.onclick = () => {
+        applySykiDecisionPreset(true);
+        showMessage('意図ルーティングを syki-decision v1.1 (ローカル) に切り替えました', 2500);
+        refreshDecisionLocalUi();
+      };
+    }
+    if (cancelBtn) {
+      cancelBtn.onclick = async () => {
+        if (window.backend && window.backend.cancelDecisionInstall) {
+          await window.backend.cancelDecisionInstall();
+        }
+      };
+    }
+    if (removeBtn) {
+      removeBtn.onclick = async () => {
+        if (!window.backend || !window.backend.removeDecision) return;
+        await window.backend.removeDecision();
+        showMessage('syki-decision を削除しました', 2500);
+        refreshDecisionLocalUi();
+      };
+    }
+  })();
+
   function openSettings() {
     const ctrl = ensureSettingsModal();
     const scrapDirEl = document.getElementById('cfg-scrap-dir');
@@ -14163,6 +14291,7 @@ OUTPUT FORMAT:
     }
     if (ctrl) ctrl.open();
     refreshGhostLocalUi();
+    refreshDecisionLocalUi();
   }
 
   function closeSettings() {

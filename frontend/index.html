@@ -1289,17 +1289,34 @@
               </label>
               <small data-i18n="actionIntentRouterHint">Uses the Decision Model (~360ms, 0 output tokens) with screen state and recent history to jump straight to the right action.</small>
             </div>
+            <div id="decision-local-box" class="form-group" style="padding: 10px 12px; border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-field); margin-bottom: 10px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                <div>
+                  <strong>syki-decision v1.1</strong>
+                  <small style="display:block; color: var(--text-muted);">意図ルーティング専用ローカルモデル (57.8 MB / <a href="https://ai.google.dev/gemma/terms" target="_blank" rel="noopener noreferrer">Gemma Terms of Use</a> / 約18–68ms・自動休眠)</small>
+                </div>
+                <div style="display:flex; gap:6px; align-items:center;">
+                  <button type="button" id="btn-decision-install" class="btn btn-primary btn-sm">ダウンロードして使う</button>
+                  <button type="button" id="btn-decision-use" class="btn btn-sm" hidden>syki-decision に切替</button>
+                  <button type="button" id="btn-decision-cancel" class="btn btn-sm" hidden>キャンセル</button>
+                  <button type="button" id="btn-decision-remove" class="btn btn-sm" hidden>削除</button>
+                </div>
+              </div>
+              <div id="decision-local-status" style="margin-top:6px; font-size:12px; color: var(--text-muted);">確認中...</div>
+              <progress id="decision-local-progress" max="100" value="0" style="width:100%; height:6px; margin-top:6px;" hidden></progress>
+            </div>
             <details class="ai-override-box">
               <summary><span data-i18n="aiOverrideSummary">Connection &amp; model override</span><span class="ai-override-badge"></span></summary>
               <div class="ai-override-body">
                 <div class="form-group">
                   <label for="cfg-action-base-url" data-i18n="apiBaseUrlLabel">API Base URL:</label>
-                  <input type="text" id="cfg-action-base-url" placeholder="https://generativelanguage.googleapis.com (blank = inherit text model)">
+                  <input type="text" id="cfg-action-base-url" placeholder="syki-decision://local or https://generativelanguage.googleapis.com">
                 </div>
                 <div class="form-group">
                   <label for="cfg-action-model" data-i18n="modelNameLabel">Model Name:</label>
-                  <input type="text" id="cfg-action-model" list="action-model-suggestions" placeholder="gemini-decision-1">
+                  <input type="text" id="cfg-action-model" list="action-model-suggestions" placeholder="syki-decision-v1.1">
                   <datalist id="action-model-suggestions">
+                    <option value="syki-decision-v1.1">syki-decision v1.1 (Local / ~18–68ms CPU)</option>
                     <option value="gemini-decision-1">Gemini Decision 1 (Google / 0-output-token)</option>
                     <option value="jev-latest">JEV Latest (TypeSafe)</option>
                     <option value="gpt-6-luna">GPT-6 Luna (OpenAI Decisions)</option>
