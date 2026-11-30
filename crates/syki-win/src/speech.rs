@@ -199,11 +199,44 @@ fn catalog_runtime_whisper() -> CatalogPart {
     }
 }
 
+fn catalog_runtime_sherpa() -> CatalogPart {
+    CatalogPart {
+        id: "sherpa-onnx-v2.0.3-win-x64",
+        kind: "runtime",
+        role: "runtime",
+        title: "sherpa-onnx 実行ファイル (v2.0.3 / Windows x64 CPU)",
+        note: "Nemotron 3.5 ストリーミングASR対応エンジン(約30MB)",
+        url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-win-x64-shared-MT-Release-no-tts.tar.bz2".into(),
+        sha256: "e1536db1fcd1dde829f3cf26dfdbf60909aee6984983f6cd16b03b1352ac43fc".into(),
+        size: 30_850_705,
+        entry: "sherpa-onnx.exe".into(),
+        is_zip: false,
+        extract_patterns: &[
+            "sherpa-onnx-v2.0.3-win-x64-shared-MT-Release-no-tts/bin/sherpa-onnx.exe",
+            "sherpa-onnx-v2.0.3-win-x64-shared-MT-Release-no-tts/bin/onnxruntime.dll",
+            "sherpa-onnx-v2.0.3-win-x64-shared-MT-Release-no-tts/bin/onnxruntime_providers_shared.dll",
+        ],
+    }
+}
+
 fn catalog_asr_models() -> Vec<CatalogPart> {
     let mk = |id: &'static str, title: &'static str, note: &'static str, url: String, sha: &'static str, size: u64, file: &'static str| CatalogPart {
         id, kind: "model", role: "asr", title, note, url, sha256: sha.into(), size, entry: file.into(), is_zip: false, extract_patterns: &[]
     };
     vec![
+        CatalogPart {
+            id: "nemotron-3.5-asr-ja-dialogue",
+            kind: "model",
+            role: "asr",
+            title: "Nemotron 3.5 ASR ja-dialogue (対話・相づち特化)",
+            note: "DeNA調整の日本語ストリーミングASR。相づち・雑音耐性に優れる。約438MB",
+            url: "https://huggingface.co/youshinh/nemotron-3.5-asr-streaming-0.6b-ja-dialogue-onnx/resolve/main/nemotron-3.5-asr-streaming-0.6b-ja-dialogue-560ms-int8.zip".into(),
+            sha256: "8a6e477fb97154ddafeca5e6a43f25d351f783f783d906a832984addfb840c7f".into(),
+            size: 459_417_428,
+            entry: "nemotron-3.5-asr-ja-dialogue/encoder.int8.onnx".into(),
+            is_zip: true,
+            extract_patterns: &["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"],
+        },
         mk("haas-ja-v1.0-q8_0", "Haas-ja v1.0 量子化版(q8_0・推奨)", "日本語特化の超高速・高精度ストリーミング対応ASRモデル。約626MB",
            "https://huggingface.co/sakasegawa/Haas-ja-v1.0-GGUF/resolve/main/Haas-616M-ja-v1.0-Q8_0.gguf".into(),
            "cd5f60b2f1c411404b83fca4a65e3ce30a26d9e951b6a346529e65f22758afeb", 656_381_472, "Haas-616M-ja-v1.0-Q8_0.gguf"),
@@ -255,6 +288,10 @@ fn selected_whisper_model_id(cfg: &Value) -> String {
     raw.to_string()
 }
 
+fn uses_sherpa_onnx(model_id: &str) -> bool {
+    model_id == "nemotron-3.5-asr-ja-dialogue"
+}
+
 fn uses_speech_cpp(model_id: &str, cfg: &Value) -> bool {
     if model_id.starts_with("haas-") {
         return true;
@@ -268,6 +305,16 @@ fn uses_speech_cpp(model_id: &str, cfg: &Value) -> bool {
         return u.to_ascii_lowercase().ends_with(".gguf");
     }
     false
+}
+
+fn runtime_for_model(model_id: &str, cfg: &Value) -> CatalogPart {
+    if uses_sherpa_onnx(model_id) {
+        catalog_runtime_sherpa()
+    } else if uses_speech_cpp(model_id, cfg) {
+        catalog_runtime_speech()
+    } else {
+        catalog_runtime_whisper()
+    }
 }
 
 fn resolve_model_part(cfg: &Value) -> Option<CatalogPart> {
@@ -305,11 +352,7 @@ fn resolve_model_part(cfg: &Value) -> Option<CatalogPart> {
 fn resolve_part_for(which: &str, cfg: &Value) -> Option<CatalogPart> {
     if which == "runtime" {
         let mid = selected_whisper_model_id(cfg);
-        return Some(if uses_speech_cpp(&mid, cfg) {
-            catalog_runtime_speech()
-        } else {
-            catalog_runtime_whisper()
-        });
+        return Some(runtime_for_model(&mid, cfg));
     }
     if which == "model" {
         return resolve_model_part(cfg);
@@ -322,6 +365,13 @@ fn resolve_part_for(which: &str, cfg: &Value) -> Option<CatalogPart> {
 
 fn part_entry_path(dir: &Path, part: &CatalogPart) -> PathBuf {
     dir.join(&part.entry)
+}
+
+fn part_extract_dir(dir: &Path, part: &CatalogPart) -> PathBuf {
+    match Path::new(&part.entry).parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => dir.join(parent),
+        _ => dir.to_path_buf(),
+    }
 }
 
 fn part_status_json(dir: &Path, part: &CatalogPart) -> Value {
@@ -355,11 +405,7 @@ pub fn get_speech_status(data_dir: &Path, voice_config_json: &str) -> Value {
     let dir = speech_dir(data_dir);
     let cfg: Value = serde_json::from_str(voice_config_json).unwrap_or_else(|_| json!({}));
     let mid = selected_whisper_model_id(&cfg);
-    let rt = if uses_speech_cpp(&mid, &cfg) {
-        catalog_runtime_speech()
-    } else {
-        catalog_runtime_whisper()
-    };
+    let rt = runtime_for_model(&mid, &cfg);
     let rt_installed = part_entry_path(&dir, &rt).is_file();
 
     let model_installed = if mid == "custom-path" {
@@ -600,9 +646,40 @@ pub fn install_speech_part_async(
         }
 
         if part.is_zip {
-            if let Err(e) = extract_zip_filtered(&zip_buf, &dir, part.extract_patterns) {
+            let dest_dir = part_extract_dir(&dir, &part);
+            if let Err(e) = std::fs::create_dir_all(&dest_dir) {
+                emit("error", done, total, &e.to_string());
+                return;
+            }
+            if let Err(e) = extract_zip_filtered(&zip_buf, &dest_dir, part.extract_patterns) {
                 emit("error", done, total, &e);
                 return;
+            }
+        } else if part.url.ends_with(".tar.bz2") {
+            drop(tmp_file);
+            let mut tar_cmd = Command::new("tar");
+            tar_cmd
+                .arg("-xjf")
+                .arg(&tmp_path)
+                .arg("-C")
+                .arg(&dir)
+                .arg("--strip-components=2");
+            for pat in part.extract_patterns {
+                tar_cmd.arg(pat);
+            }
+            let out = tar_cmd.creation_flags(CREATE_NO_WINDOW).output();
+            let _ = std::fs::remove_file(&tmp_path);
+            match out {
+                Ok(o) if o.status.success() => {}
+                Ok(o) => {
+                    let stderr = String::from_utf8_lossy(&o.stderr);
+                    emit("error", done, total, &format!("展開に失敗しました: {stderr}"));
+                    return;
+                }
+                Err(e) => {
+                    emit("error", done, total, &format!("tar 実行失敗: {e}"));
+                    return;
+                }
             }
         } else {
             drop(tmp_file);
@@ -622,9 +699,16 @@ pub fn remove_speech_part(data_dir: &Path, which: &str, voice_config_json: &str)
     let dir = speech_dir(data_dir);
     let cfg: Value = serde_json::from_str(voice_config_json).unwrap_or_else(|_| json!({}));
     if let Some(part) = resolve_part_for(which, &cfg) {
-        let p = part_entry_path(&dir, &part);
-        if p.exists() {
-            std::fs::remove_file(p).map_err(|e| e.to_string())?;
+        if let Some(parent) = Path::new(&part.entry).parent().filter(|p| !p.as_os_str().is_empty()) {
+            let sub = dir.join(parent);
+            if sub.exists() {
+                std::fs::remove_dir_all(sub).map_err(|e| e.to_string())?;
+            }
+        } else {
+            let p = part_entry_path(&dir, &part);
+            if p.exists() {
+                std::fs::remove_file(p).map_err(|e| e.to_string())?;
+            }
         }
         return Ok(());
     }
@@ -801,6 +885,32 @@ fn parse_speech_json_output(raw: &str) -> String {
     raw.trim().to_string()
 }
 
+fn sherpa_language_code(lang: &str) -> &str {
+    match lang.trim() {
+        "" | "auto" => "auto",
+        "ja" | "ja-JP" | "ja-JA" => "ja-JP",
+        "en" | "en-US" => "en-US",
+        other => other,
+    }
+}
+
+fn parse_sherpa_json_output(stdout: &str, stderr: &str) -> String {
+    for stream in [stderr, stdout] {
+        for line in stream.lines().rev() {
+            let trimmed = line.trim();
+            if !trimmed.starts_with('{') {
+                continue;
+            }
+            if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+                if let Some(t) = val.get("text").and_then(|v| v.as_str()) {
+                    return t.trim().to_string();
+                }
+            }
+        }
+    }
+    String::new()
+}
+
 fn ensure_wav_input_if_needed(audio_path: &Path) -> (PathBuf, Option<PathBuf>) {
     let is_wav = std::fs::File::open(audio_path)
         .ok()
@@ -850,8 +960,15 @@ pub fn transcribe_local_with_config(
 ) -> Result<String, String> {
     let dir = speech_dir(data_dir);
     let mid = selected_whisper_model_id(cfg);
-    let use_speech = uses_speech_cpp(&mid, cfg);
-    let engine = dir.join(if use_speech { "speech.exe" } else { "whisper-cli.exe" });
+    let use_sherpa = uses_sherpa_onnx(&mid);
+    let use_speech = !use_sherpa && uses_speech_cpp(&mid, cfg);
+    let engine = dir.join(if use_sherpa {
+        "sherpa-onnx.exe"
+    } else if use_speech {
+        "speech.exe"
+    } else {
+        "whisper-cli.exe"
+    });
     let model_path = if mid == "custom-path" {
         PathBuf::from(
             cfg.pointer("/whisper/modelPath")
@@ -883,7 +1000,32 @@ pub fn transcribe_local_with_config(
 
     let mut cmd = Command::new(&engine);
     cmd.current_dir(&dir);
-    if use_speech {
+    if use_sherpa {
+        let model_dir = model_path.parent().unwrap_or(&dir);
+        let encoder = model_dir.join("encoder.int8.onnx");
+        let decoder = model_dir.join("decoder.int8.onnx");
+        let joiner = model_dir.join("joiner.int8.onnx");
+        let tokens = model_dir.join("tokens.txt");
+        if !encoder.is_file() || !decoder.is_file() || !joiner.is_file() || !tokens.is_file() {
+            if let Some(tmp) = cleanup_wav {
+                let _ = std::fs::remove_file(tmp);
+            }
+            return Err("local speech engine/model not installed".to_string());
+        }
+        let raw_lang = cfg
+            .pointer("/whisper/language")
+            .and_then(|v| v.as_str())
+            .unwrap_or("ja");
+        let sherpa_lang = sherpa_language_code(raw_lang);
+        let sherpa_threads = if threads > 0 { threads } else { 4 };
+        cmd.arg(format!("--encoder={}", encoder.to_string_lossy()))
+            .arg(format!("--decoder={}", decoder.to_string_lossy()))
+            .arg(format!("--joiner={}", joiner.to_string_lossy()))
+            .arg(format!("--tokens={}", tokens.to_string_lossy()))
+            .arg(format!("--language={sherpa_lang}"))
+            .arg(format!("--num-threads={sherpa_threads}"))
+            .arg(&input_path);
+    } else if use_speech {
         cmd.arg("asr").arg(&model_path);
         let vad = dir.join("silero-vad-309K-v6.2-F32.gguf");
         let has_vad = vad.is_file();
@@ -938,7 +1080,10 @@ pub fn transcribe_local_with_config(
         return Err(format!("local speech failed: {stderr}"));
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
-    if use_speech {
+    if use_sherpa {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        Ok(parse_sherpa_json_output(&stdout, &stderr))
+    } else if use_speech {
         Ok(parse_speech_json_output(&stdout))
     } else {
         Ok(stdout.trim().to_string())
@@ -1707,6 +1852,23 @@ mod tests {
 
         let with_regions = r#"{"text":"","regions":[{"text":"一行目"},{"text":"二行目"}]}"#;
         assert_eq!(parse_speech_json_output(with_regions), "一行目\n二行目");
+    }
+
+    #[test]
+    fn nemotron_ja_dialogue_uses_sherpa_runtime_and_parses_stderr_json() {
+        let cfg = json!({ "whisper": { "model": "nemotron-3.5-asr-ja-dialogue" } });
+        let status = get_speech_status(Path::new("."), &cfg.to_string());
+        assert_eq!(status["runtime"]["part"]["id"], "sherpa-onnx-v2.0.3-win-x64");
+        let models = status["models"].as_array().unwrap();
+        assert!(models.iter().any(|m| m["part"]["id"] == "nemotron-3.5-asr-ja-dialogue"));
+
+        assert_eq!(sherpa_language_code("ja"), "ja-JP");
+        assert_eq!(sherpa_language_code(""), "auto");
+        assert_eq!(sherpa_language_code("en"), "en-US");
+
+        let stderr = "Start to create recognizer\nRecognizer created in 1.4 s\n{ \"text\": \"うん、なるほど。 \", \"tokens\": [] }\n";
+        assert_eq!(parse_sherpa_json_output("", stderr), "うん、なるほど。");
+        assert_eq!(parse_sherpa_json_output("", "{ \"text\": \"\" }"), "");
     }
 
     #[test]
