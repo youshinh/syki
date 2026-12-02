@@ -14,6 +14,12 @@
   <img src="img/poster_spec.svg" width="440" alt="syki primitives">
 </p>
 
+<p align="center">
+  <a href="https://youtu.be/Oflt-sd5Lps">
+    <img src="img/video_thumb_ja.png" width="720" alt="syki 紹介動画を見る">
+  </a>
+</p>
+
 ---
 
 ### コアコンセプト

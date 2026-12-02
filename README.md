@@ -14,6 +14,12 @@ An instant, featherweight Markdown scratchpad. &nbsp;[日本語](README.ja.md)
   <img src="img/poster_spec.svg" width="440" alt="syki primitives">
 </p>
 
+<p align="center">
+  <a href="https://youtu.be/EKQ3n2gvK8s">
+    <img src="img/video_thumb_en.png" width="720" alt="Watch syki product film">
+  </a>
+</p>
+
 ---
 
 ### Core Concept
