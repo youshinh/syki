@@ -14955,7 +14955,7 @@ OUTPUT FORMAT:
       installBtn.addEventListener('click', async () => {
         if (!window.backend || !window.backend.installPiiFilterAsync) return;
         piiFilterDownloading = true;
-        statusEl.textContent = 'Layer 2 (syki-filter): ダウンロード開始中...';
+        statusEl.textContent = t('piiFilterStatusDownloading');
         installBtn.classList.add('hidden');
         if (cancelBtn) cancelBtn.classList.remove('hidden');
         if (removeBtn) removeBtn.classList.add('hidden');
@@ -14982,17 +14982,17 @@ OUTPUT FORMAT:
           if (ev.state === 'progress') {
             piiFilterDownloading = true;
             const pct = ev.total > 0 ? Math.min(100, Math.round((ev.done / ev.total) * 100)) : 0;
-            statusEl.textContent = `Layer 2 (syki-filter): ダウンロード中 (${ev.stage}: ${pct}%)`;
+            statusEl.textContent = `${t('piiFilterStatusDownloading')} (${ev.stage}: ${pct}%)`;
           } else if (ev.state === 'done') {
             piiFilterDownloading = false;
             refreshPiiFilterLocalUi();
           } else if (ev.state === 'canceled') {
             piiFilterDownloading = false;
-            statusEl.textContent = 'Layer 2 (syki-filter): キャンセルされました';
+            statusEl.textContent = t('piiFilterStatusCanceled');
             refreshPiiFilterLocalUi();
           } else if (ev.state === 'error') {
             piiFilterDownloading = false;
-            statusEl.textContent = `Layer 2 (syki-filter): エラー (${ev.message || 'failed'})`;
+            statusEl.textContent = `${t('piiFilterStatusError')} (${ev.message || 'failed'})`;
             refreshPiiFilterLocalUi();
           }
         });
@@ -15000,7 +15000,7 @@ OUTPUT FORMAT:
     }
 
     if (!window.backend || !window.backend.getPiiModelStatus) {
-      statusEl.textContent = 'Layer 2 (syki-filter): バックエンド未接続';
+      statusEl.textContent = t('piiFilterStatusNoBackend');
       return;
     }
     try {
@@ -15015,16 +15015,16 @@ OUTPUT FORMAT:
       if (cancelBtn) cancelBtn.classList.add('hidden');
       if (st && st.available) {
         const mb = st.size_bytes ? (st.size_bytes / (1024 * 1024)).toFixed(1) : '127.4';
-        statusEl.textContent = `Layer 2 (syki-filter): 導入済み (${mb} MiB${st.installed ? '' : ' / Dev'})`;
+        statusEl.textContent = `${t('piiFilterStatusInstalled')} (${mb} MiB${st.installed ? '' : ' / Dev'})`;
         installBtn.classList.add('hidden');
         if (removeBtn) removeBtn.classList.toggle('hidden', !st.installed);
       } else {
-        statusEl.textContent = 'Layer 2 (syki-filter): 未導入（youshinh/syki-filter）';
+        statusEl.textContent = t('piiFilterStatusNotInstalled');
         installBtn.classList.remove('hidden');
         if (removeBtn) removeBtn.classList.add('hidden');
       }
     } catch (e) {
-      statusEl.textContent = 'Layer 2 (syki-filter): 状態取得エラー';
+      statusEl.textContent = t('piiFilterStatusError');
     }
   }
 

@@ -1141,28 +1141,28 @@
           <div id="pane-model" class="settings-pane hidden">
             <div id="cfg-pii-mask-box" class="form-group" data-basic style="margin-top: 4px; margin-bottom: 14px; padding: 12px; border: 1px solid var(--border-color); border-radius: 6px;">
               <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px;">
-                <strong style="font-size: 13px;">クラウド送信前の機密マスキング</strong>
+                <strong style="font-size: 13px;" data-i18n="piiMaskTitle">クラウド送信前の機密マスキング</strong>
                 <select id="cfg-pii-preset" class="form-select" style="width: auto; min-width: 170px;">
-                  <option value="strict">厳格（すべて保護・推奨）</option>
-                  <option value="standard">標準（連絡先・ID）</option>
-                  <option value="minimal">最小（秘密情報のみ）</option>
-                  <option value="custom">カスタム</option>
+                  <option value="strict" data-i18n="piiPresetStrict">厳格（すべて保護・推奨）</option>
+                  <option value="standard" data-i18n="piiPresetStandard">標準（連絡先・ID）</option>
+                  <option value="minimal" data-i18n="piiPresetMinimal">最小（秘密情報のみ）</option>
+                  <option value="custom" data-i18n="piiPresetCustom">カスタム</option>
                 </select>
               </div>
               <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px 14px; font-size: 12px;">
-                <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-key" style="flex-shrink: 0; margin: 0;" checked><span>秘密情報（APIキー・パスワード）</span></label>
-                <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-entities" style="flex-shrink: 0; margin: 0;" checked><span>固有名詞（人物・組織・案件）</span></label>
-                <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-contact" style="flex-shrink: 0; margin: 0;" checked><span>連絡先・所在地（メール・電話・住所）</span></label>
-                <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-id" style="flex-shrink: 0; margin: 0;" checked><span>識別番号・ID（マイナンバー・顧客ID等）</span></label>
-                <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-fin" style="flex-shrink: 0; margin: 0;" checked><span>金額・数値（円・USD・見積額）</span></label>
+                <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-key" style="flex-shrink: 0; margin: 0;" checked><span data-i18n="piiGroupKey">秘密情報（APIキー・パスワード）</span></label>
+                <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-entities" style="flex-shrink: 0; margin: 0;" checked><span data-i18n="piiGroupEntities">固有名詞（人物・組織・案件）</span></label>
+                <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-contact" style="flex-shrink: 0; margin: 0;" checked><span data-i18n="piiGroupContact">連絡先・所在地（メール・電話・住所）</span></label>
+                <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-id" style="flex-shrink: 0; margin: 0;" checked><span data-i18n="piiGroupId">識別番号・ID（マイナンバー・顧客ID等）</span></label>
+                <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-fin" style="flex-shrink: 0; margin: 0;" checked><span data-i18n="piiGroupFin">金額・数値（円・USD・見積額）</span></label>
               </div>
-              <small style="display: block; margin-top: 8px; opacity: 0.8;">固有名詞・所在地・IDがすべてOFFのときは Layer 2（syki-pii）推論を自動スキップします。</small>
+              <small style="display: block; margin-top: 8px; opacity: 0.8;" data-i18n="piiLayer2Hint">固有名詞・所在地・IDがすべてOFFのときは Layer 2（syki-filter）推論を自動スキップします。</small>
               <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border-color); flex-wrap: wrap;">
-                <span id="pii-filter-status" style="font-size: 11px; opacity: 0.85;">Layer 2 (syki-filter): 確認中...</span>
+                <span id="pii-filter-status" style="font-size: 11px; opacity: 0.85;" data-i18n="piiFilterStatusChecking">Layer 2 (syki-filter): 確認中...</span>
                 <div style="display: flex; gap: 6px;">
-                  <button type="button" id="btn-pii-filter-install" class="btn-secondary" style="font-size: 11px; padding: 3px 8px;">syki-filter を導入 (127MB)</button>
-                  <button type="button" id="btn-pii-filter-cancel" class="btn-secondary hidden" style="font-size: 11px; padding: 3px 8px;">キャンセル</button>
-                  <button type="button" id="btn-pii-filter-remove" class="btn-secondary hidden" style="font-size: 11px; padding: 3px 8px;">削除</button>
+                  <button type="button" id="btn-pii-filter-install" class="btn-secondary" style="font-size: 11px; padding: 3px 8px;" data-i18n="piiFilterInstallBtn">syki-filter を導入 (127MB)</button>
+                  <button type="button" id="btn-pii-filter-cancel" class="btn-secondary hidden" style="font-size: 11px; padding: 3px 8px;" data-i18n="btnCancel">キャンセル</button>
+                  <button type="button" id="btn-pii-filter-remove" class="btn-secondary hidden" style="font-size: 11px; padding: 3px 8px;" data-i18n="btnDelete">削除</button>
                 </div>
               </div>
             </div>
@@ -1879,18 +1879,18 @@
     <div id="pii-confirm-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pii-confirm-title">
       <div class="modal-card" style="max-width: 560px; width: 92vw; max-height: 85vh; display: flex; flex-direction: column;">
         <div class="modal-header">
-          <h3 id="pii-confirm-title">機密マスク確認</h3>
+          <h3 id="pii-confirm-title" data-i18n="piiConfirmTitle">機密マスク確認</h3>
           <button id="btn-pii-confirm-close" class="btn-icon" type="button">✕</button>
         </div>
         <div class="modal-body" style="flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;">
           <div id="pii-confirm-summary" style="font-size: 13px; font-weight: 600;"></div>
           <div id="pii-confirm-list" style="max-height: 180px; overflow-y: auto; border: 1px solid var(--border-color); border-radius: 6px; padding: 6px 8px; background: var(--bg-input); font-size: 12px; display: flex; flex-direction: column; gap: 4px;"></div>
-          <div style="font-size: 11px; color: var(--text-muted);">送信テキスト:</div>
+          <div style="font-size: 11px; color: var(--text-muted);" data-i18n="piiConfirmPreviewLabel">送信テキスト:</div>
           <pre id="pii-confirm-preview" style="max-height: 160px; overflow-y: auto; margin: 0; padding: 8px; border: 1px solid var(--border-color); border-radius: 6px; background: var(--bg-input); font-size: 12px; white-space: pre-wrap; word-break: break-word;"></pre>
         </div>
         <div class="modal-footer" style="display: flex; justify-content: flex-end; gap: 8px;">
-          <button id="btn-pii-confirm-cancel" class="btn-secondary" type="button">キャンセル</button>
-          <button id="btn-pii-confirm-send" class="btn-primary" type="button">送信</button>
+          <button id="btn-pii-confirm-cancel" class="btn-secondary" type="button" data-i18n="btnCancel">キャンセル</button>
+          <button id="btn-pii-confirm-send" class="btn-primary" type="button" data-i18n="piiConfirmSend">送信</button>
         </div>
       </div>
     </div>

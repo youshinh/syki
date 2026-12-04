@@ -235,6 +235,16 @@ const PM = require('./pii_masker.js');
   const report = PM.unmaskTextWithReport('要約: 既出[組織A]のみ言及。', colRes.mappings);
   assert.deepEqual(report.missingTokens, ['[組織B]']);
   assert.equal(report.restoredCount, 0);
+
+  // Test English international phone, USD amount, and alphanumeric order ID.
+  const enInput = 'Invoice $12,500 for ORD-2026-551, call +1-555-0199 or (555) 123-4567.';
+  const enRes = PM.maskText(enInput);
+  assert.equal(enRes.hitCount, 4);
+  assert.ok(enRes.maskedText.includes('[金額A]'));
+  assert.ok(enRes.maskedText.includes('[番号A]'));
+  assert.ok(enRes.maskedText.includes('[電話A]'));
+  assert.ok(enRes.maskedText.includes('[電話B]'));
+  assert.equal(PM.unmaskText(enRes.maskedText, enRes.mappings), enInput);
 })();
 
 // 8. Layer 2 model outputs: BIO labels, unknown-genre fallback, offset recovery, minScore, and presets
