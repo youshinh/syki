@@ -1,0 +1,852 @@
+//! Local Layer 2 PII span extraction engine using ONNX Runtime (`ort` load-dynamic) + `tokenizers`.
+//! Implements SPEC_SYKI_PII.md v0.3: UTF-8 canonical offsets, UTF-16 JS boundary conversion,
+//! sliding-window center-weighted logit merge, BIO repair, honorific trimming, and Fail-Closed errors.
+
+use ort::environment::Environment;
+use ort::session::Session;
+use ort::value::Tensor;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use tokenizers::Tokenizer;
+
+pub const PII_MODEL_ID: &str = "youshinh/syki-filter";
+pub const PII_MODEL_FILE: &str = "model_int8_full.onnx";
+pub const PII_MODEL_URL: &str =
+    "https://huggingface.co/youshinh/syki-filter/resolve/main/model_int8_full.onnx";
+pub const PII_MODEL_SHA256: &str =
+    "a5aa9e8254a8e570bd85ad684ec7f76ee55258bfdc326e1ed9a9c975426926b0";
+pub const PII_MODEL_SIZE: u64 = 133_613_962;
+
+pub const PII_TOKENIZER_FILE: &str = "tokenizer.json";
+pub const PII_TOKENIZER_URL: &str =
+    "https://huggingface.co/youshinh/syki-filter/resolve/main/tokenizer.json";
+
+pub const PII_MANIFEST_FILE: &str = "manifest.json";
+pub const PII_MANIFEST_URL: &str =
+    "https://huggingface.co/youshinh/syki-filter/resolve/main/manifest.json";
+
+pub const ORT_RUNTIME_URL: &str =
+    "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-win-x64-1.23.2.zip";
+
+const DEFAULT_TAU: f32 = 0.50;
+const MAX_SEQ_LEN: usize = 512;
+const STRIDE: usize = 128;
+
+const ID2LABEL: [&str; 9] = [
+    "O", "B-ORG", "I-ORG", "B-PER", "I-PER", "B-LOC", "I-LOC", "B-ID", "I-ID",
+];
+
+const PER_HONORIFICS: [&str; 10] = [
+    "様", "さん", "氏", "殿", "先生", "部長", "課長", "社長", "くん", "ちゃん",
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PiiSpan {
+    pub start: usize,
+    pub end: usize,
+    pub text: String,
+    pub label: String,
+    pub score: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PiiModelStatus {
+    pub available: bool,
+    pub installed: bool,
+    pub downloading: bool,
+    pub onnxruntime_ready: bool,
+    pub size_bytes: u64,
+    pub model_path: Option<String>,
+    pub tokenizer_path: Option<String>,
+    pub sha256: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PiiManifest {
+    sha256: Option<String>,
+    tau: Option<f32>,
+}
+
+struct LoadedPiiEngine {
+    session: Session,
+    tokenizer: Tokenizer,
+    _model_path: PathBuf,
+    _tokenizer_path: PathBuf,
+    _sha256: String,
+    tau: f32,
+}
+
+static ENGINE_STATE: OnceLock<Mutex<Option<LoadedPiiEngine>>> = OnceLock::new();
+static ORT_ENV: OnceLock<Result<Environment, String>> = OnceLock::new();
+static INSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+static INSTALL_CANCELLED: AtomicBool = AtomicBool::new(false);
+
+fn ensure_ort_env(data_dir: &Path) -> Result<Environment, String> {
+    let res = ORT_ENV.get_or_init(|| {
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        if let Ok(env_path) = std::env::var("SYKI_ORT_DLL_PATH") {
+            if !env_path.trim().is_empty() {
+                candidates.push(PathBuf::from(env_path));
+            }
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                candidates.push(dir.join("onnxruntime.dll"));
+            }
+        }
+        candidates.push(data_dir.join("pii").join("onnxruntime.dll"));
+        candidates.push(PathBuf::from("onnxruntime.dll"));
+
+        for p in &candidates {
+            if p.is_file() {
+                if let Ok(builder) = ort::init_from(p) {
+                    if let Ok(env) = builder.build() {
+                        return Ok(env);
+                    }
+                }
+            }
+        }
+        ort::init()
+            .build()
+            .map_err(|e| format!("Failed to initialize ONNX Runtime environment: {e}"))
+    });
+    res.clone()
+}
+
+fn resolve_model_paths(data_dir: &Path) -> Option<(PathBuf, PathBuf, Option<PathBuf>)> {
+    let prod_dir = data_dir.join("pii");
+    let prod_model = prod_dir.join("model_int8_full.onnx");
+    let prod_tok = prod_dir.join("tokenizer.json");
+    if prod_model.is_file() && prod_tok.is_file() {
+        let manifest = prod_dir.join("manifest.json");
+        return Some((
+            prod_model,
+            prod_tok,
+            manifest.is_file().then_some(manifest),
+        ));
+    }
+
+    // Dev workspace fallback (bilingual v1.1 preferred, stage2 fallback)
+    for (m, t) in [
+        (
+            "tools/pii/artifacts/bilingual_modernbert/onnx/model_int8_full.onnx",
+            "tools/pii/artifacts/bilingual_modernbert/best/tokenizer.json",
+        ),
+        (
+            "tools/pii/artifacts/stage2_modernbert/onnx/model_int8_full.onnx",
+            "tools/pii/artifacts/stage2_modernbert/best/tokenizer.json",
+        ),
+    ] {
+        let dev_model = PathBuf::from(m);
+        let dev_tok = PathBuf::from(t);
+        if dev_model.is_file() && dev_tok.is_file() {
+            return Some((dev_model, dev_tok, None));
+        }
+    }
+    None
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    let bytes = fs::read(path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+fn load_engine(data_dir: &Path) -> Result<LoadedPiiEngine, String> {
+    let env = ensure_ort_env(data_dir)?;
+    let (model_path, tokenizer_path, manifest_path) =
+        resolve_model_paths(data_dir).ok_or_else(|| "Layer 2 PII model not installed".to_string())?;
+
+    let actual_sha = sha256_file(&model_path)?;
+    let mut tau = DEFAULT_TAU;
+    if let Some(mpath) = manifest_path {
+        let raw = fs::read_to_string(&mpath)
+            .map_err(|e| format!("Failed to read manifest {}: {e}", mpath.display()))?;
+        let manifest: PiiManifest = serde_json::from_str(&raw)
+            .map_err(|e| format!("Invalid PII manifest: {e}"))?;
+        if let Some(expected) = manifest.sha256 {
+            if !expected.eq_ignore_ascii_case(&actual_sha) {
+                return Err("PII model SHA-256 mismatch (Fail-Closed)".to_string());
+            }
+        }
+        if let Some(t) = manifest.tau {
+            tau = t;
+        }
+    }
+
+    let tokenizer = Tokenizer::from_file(&tokenizer_path)
+        .map_err(|e| format!("Failed to load tokenizer: {e}"))?;
+
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(1, 8))
+        .unwrap_or(4);
+
+    let session = Session::builder(&env)
+        .map_err(|e| format!("ORT session builder error: {e}"))?
+        .with_intra_threads(threads)
+        .map_err(|e| format!("ORT thread config error: {e}"))?
+        .commit_from_file(&model_path)
+        .map_err(|e| format!("Failed to load ONNX model: {e}"))?;
+
+    Ok(LoadedPiiEngine {
+        session,
+        tokenizer,
+        _model_path: model_path,
+        _tokenizer_path: tokenizer_path,
+        _sha256: actual_sha,
+        tau,
+    })
+}
+
+fn is_ort_dll_available(data_dir: &Path) -> bool {
+    if let Ok(env_path) = std::env::var("SYKI_ORT_DLL_PATH") {
+        if !env_path.trim().is_empty() && Path::new(&env_path).is_file() {
+            return true;
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            if dir.join("onnxruntime.dll").is_file() {
+                return true;
+            }
+        }
+    }
+    data_dir.join("pii").join("onnxruntime.dll").is_file() || Path::new("onnxruntime.dll").is_file()
+}
+
+pub fn get_status(data_dir: &Path) -> PiiModelStatus {
+    let prod_installed = data_dir.join("pii").join(PII_MODEL_FILE).is_file()
+        && data_dir.join("pii").join(PII_TOKENIZER_FILE).is_file();
+    let downloading = INSTALL_IN_PROGRESS.load(Ordering::Acquire);
+    let ort_ready = is_ort_dll_available(data_dir);
+
+    match resolve_model_paths(data_dir) {
+        Some((m, t, _)) => {
+            let size_bytes = fs::metadata(&m).map(|md| md.len()).unwrap_or(0);
+            let sha = sha256_file(&m).ok();
+            PiiModelStatus {
+                available: true,
+                installed: prod_installed,
+                downloading,
+                onnxruntime_ready: ort_ready,
+                size_bytes,
+                model_path: Some(m.to_string_lossy().into_owned()),
+                tokenizer_path: Some(t.to_string_lossy().into_owned()),
+                sha256: sha,
+                error: None,
+            }
+        }
+        None => PiiModelStatus {
+            available: false,
+            installed: false,
+            downloading,
+            onnxruntime_ready: ort_ready,
+            size_bytes: 0,
+            model_path: None,
+            tokenizer_path: None,
+            sha256: None,
+            error: Some("Layer 2 PII model not installed".to_string()),
+        },
+    }
+}
+
+fn download_with_progress<F>(
+    url: &str,
+    expected_sha256: Option<&str>,
+    dest_tmp: Option<&Path>,
+    mut on_progress: F,
+) -> Result<Option<Vec<u8>>, String>
+where
+    F: FnMut(u64, u64),
+{
+    let resp = ureq::get(url)
+        .set("User-Agent", "syki-filter-installer/1.0")
+        .call()
+        .map_err(|e| format!("HTTP GET {url} failed: {e}"))?;
+
+    let total = resp
+        .header("Content-Length")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
+
+    let mut reader = resp.into_reader();
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65536];
+    let mut downloaded = 0u64;
+    let mut mem_buf: Option<Vec<u8>> = if dest_tmp.is_none() {
+        Some(Vec::new())
+    } else {
+        None
+    };
+    let mut file = match dest_tmp {
+        Some(p) => Some(fs::File::create(p).map_err(|e| format!("Create {}: {e}", p.display()))?),
+        None => None,
+    };
+
+    loop {
+        if INSTALL_CANCELLED.load(Ordering::Acquire) {
+            drop(file);
+            if let Some(p) = dest_tmp {
+                let _ = fs::remove_file(p);
+            }
+            return Err("__CANCELED__".to_string());
+        }
+        let n = reader.read(&mut buf).map_err(|e| format!("Read stream failed: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        if let Some(f) = file.as_mut() {
+            use std::io::Write;
+            f.write_all(&buf[..n]).map_err(|e| format!("Write failed: {e}"))?;
+        }
+        if let Some(v) = mem_buf.as_mut() {
+            v.extend_from_slice(&buf[..n]);
+        }
+        downloaded += n as u64;
+        on_progress(downloaded, total);
+    }
+
+    if let Some(expected) = expected_sha256 {
+        let actual = format!("{:x}", hasher.finalize());
+        if !actual.eq_ignore_ascii_case(expected) {
+            drop(file);
+            if let Some(p) = dest_tmp {
+                let _ = fs::remove_file(p);
+            }
+            return Err(format!("SHA-256 mismatch: expected {expected}, got {actual}"));
+        }
+    }
+
+    Ok(mem_buf)
+}
+
+pub fn cancel_install() -> bool {
+    if INSTALL_IN_PROGRESS.load(Ordering::Acquire) {
+        INSTALL_CANCELLED.store(true, Ordering::Release);
+        true
+    } else {
+        false
+    }
+}
+
+pub fn remove_pii_filter(data_dir: &Path) -> Result<(), String> {
+    if let Some(mutex) = ENGINE_STATE.get() {
+        if let Ok(mut guard) = mutex.lock() {
+            *guard = None;
+        }
+    }
+    let dir = data_dir.join("pii");
+    for fname in [PII_MODEL_FILE, PII_TOKENIZER_FILE, PII_MANIFEST_FILE] {
+        let p = dir.join(fname);
+        if p.is_file() {
+            fs::remove_file(&p).map_err(|e| format!("Failed to remove {}: {e}", p.display()))?;
+        }
+    }
+    Ok(())
+}
+
+pub fn install_pii_filter_async(
+    req_id: String,
+    data_dir: PathBuf,
+    sender: Option<crate::rpc_dispatch::EventSender>,
+) {
+    use serde_json::json;
+    use syki_core::rpc::RpcEvent;
+
+    if INSTALL_IN_PROGRESS
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        if let Some(ref tx) = sender {
+            tx(RpcEvent {
+                topic: "pii:install".to_string(),
+                payload: json!({
+                    "reqId": req_id,
+                    "stage": "init",
+                    "state": "error",
+                    "done": 0,
+                    "total": 0,
+                    "message": "Already installing syki-filter"
+                }),
+            });
+        }
+        return;
+    }
+
+    INSTALL_CANCELLED.store(false, Ordering::Release);
+    std::thread::spawn(move || {
+        struct ResetGuard;
+        impl Drop for ResetGuard {
+            fn drop(&mut self) {
+                INSTALL_IN_PROGRESS.store(false, Ordering::Release);
+            }
+        }
+        let _guard = ResetGuard;
+
+        let emit = |stage: &str, state: &str, done: u64, total: u64, message: &str| {
+            if let Some(ref tx) = sender {
+                tx(RpcEvent {
+                    topic: "pii:install".to_string(),
+                    payload: json!({
+                        "reqId": req_id,
+                        "stage": stage,
+                        "state": state,
+                        "done": done,
+                        "total": total,
+                        "message": message
+                    }),
+                });
+            }
+        };
+
+        let dir = data_dir.join("pii");
+        if let Err(e) = fs::create_dir_all(&dir) {
+            emit("init", "error", 0, 0, &e.to_string());
+            return;
+        }
+
+        if !is_ort_dll_available(&data_dir) {
+            emit("runtime", "progress", 0, PII_MODEL_SIZE, "onnxruntime.dll");
+            match download_with_progress(ORT_RUNTIME_URL, None, None, |_, _| {}) {
+                Ok(Some(zip_bytes)) => {
+                    if let Err(e) = crate::speech::extract_zip_filtered(
+                        &zip_bytes,
+                        &dir,
+                        &["onnxruntime.dll", "onnxruntime_providers_shared.dll"],
+                    ) {
+                        emit("runtime", "error", 0, PII_MODEL_SIZE, &e);
+                        return;
+                    }
+                }
+                Ok(None) => {}
+                Err(e) if e == "__CANCELED__" => {
+                    emit("runtime", "canceled", 0, PII_MODEL_SIZE, "");
+                    return;
+                }
+                Err(e) => {
+                    emit("runtime", "error", 0, PII_MODEL_SIZE, &e);
+                    return;
+                }
+            }
+        }
+
+        for (fname, url) in [
+            (PII_MANIFEST_FILE, PII_MANIFEST_URL),
+            (PII_TOKENIZER_FILE, PII_TOKENIZER_URL),
+        ] {
+            let tmp = dir.join(format!(".{fname}.tmp"));
+            emit("metadata", "progress", 0, PII_MODEL_SIZE, fname);
+            match download_with_progress(url, None, Some(&tmp), |_, _| {}) {
+                Ok(_) => {
+                    let dest = dir.join(fname);
+                    let _ = fs::remove_file(&dest);
+                    if let Err(e) = fs::rename(&tmp, &dest) {
+                        let _ = fs::remove_file(&tmp);
+                        emit("metadata", "error", 0, PII_MODEL_SIZE, &e.to_string());
+                        return;
+                    }
+                }
+                Err(e) if e == "__CANCELED__" => {
+                    emit("metadata", "canceled", 0, PII_MODEL_SIZE, "");
+                    return;
+                }
+                Err(e) => {
+                    emit("metadata", "error", 0, PII_MODEL_SIZE, &e);
+                    return;
+                }
+            }
+        }
+
+        let model_tmp = dir.join(".syki-filter.onnx.tmp");
+        emit("model", "progress", 0, PII_MODEL_SIZE, PII_MODEL_FILE);
+        match download_with_progress(
+            PII_MODEL_URL,
+            Some(PII_MODEL_SHA256),
+            Some(&model_tmp),
+            |done, total| {
+                let tot = if total > 0 { total } else { PII_MODEL_SIZE };
+                emit("model", "progress", done, tot, PII_MODEL_FILE);
+            },
+        ) {
+            Ok(_) => {
+                let dest = dir.join(PII_MODEL_FILE);
+                let _ = fs::remove_file(&dest);
+                if let Err(e) = fs::rename(&model_tmp, &dest) {
+                    let _ = fs::remove_file(&model_tmp);
+                    emit("model", "error", 0, PII_MODEL_SIZE, &e.to_string());
+                    return;
+                }
+            }
+            Err(e) if e == "__CANCELED__" => {
+                emit("model", "canceled", 0, PII_MODEL_SIZE, "");
+                return;
+            }
+            Err(e) => {
+                emit("model", "error", 0, PII_MODEL_SIZE, &e);
+                return;
+            }
+        }
+
+        if let Some(mutex) = ENGINE_STATE.get() {
+            if let Ok(mut guard) = mutex.lock() {
+                *guard = None;
+            }
+        }
+        emit("done", "done", PII_MODEL_SIZE, PII_MODEL_SIZE, "");
+    });
+}
+
+pub fn build_byte_to_utf16_map(text: &str) -> HashMap<usize, usize> {
+    let mut map = HashMap::with_capacity(text.len() + 1);
+    map.insert(0, 0);
+    let mut b = 0usize;
+    let mut u16_pos = 0usize;
+    for ch in text.chars() {
+        b += ch.len_utf8();
+        u16_pos += ch.len_utf16();
+        map.insert(b, u16_pos);
+    }
+    map
+}
+
+fn softmax_slice(logits: &[f32]) -> Vec<f32> {
+    let max_v = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let mut exps: Vec<f32> = logits.iter().map(|&v| (v - max_v).exp()).collect();
+    let sum: f32 = exps.iter().sum();
+    if sum > 0.0 {
+        for v in &mut exps {
+            *v /= sum;
+        }
+    }
+    exps
+}
+
+pub fn repair_bio_sequence(tags: &[String]) -> Vec<String> {
+    let mut repaired = Vec::with_capacity(tags.len());
+    let mut prev_label: Option<&str> = None;
+    for tag in tags {
+        if tag == "O" {
+            repaired.push("O".to_string());
+            prev_label = None;
+            continue;
+        }
+        if let Some((prefix, label)) = tag.split_once('-') {
+            if prefix == "I" && prev_label != Some(label) {
+                repaired.push(format!("B-{label}"));
+            } else {
+                repaired.push(tag.clone());
+            }
+            prev_label = Some(label);
+        } else {
+            repaired.push("O".to_string());
+            prev_label = None;
+        }
+    }
+    repaired
+}
+
+pub fn trim_span_edges_and_honorifics(
+    text: &str,
+    mut byte_start: usize,
+    mut byte_end: usize,
+    label: &str,
+) -> (usize, usize) {
+    if byte_end <= byte_start || byte_end > text.len() {
+        return (byte_start, byte_end);
+    }
+    if let Some(sub) = text.get(byte_start..byte_end) {
+        let ltrimmed = sub.trim_start_matches(|c: char| c.is_whitespace());
+        byte_start += sub.len() - ltrimmed.len();
+        let rtrimmed = ltrimmed.trim_end_matches(|c: char| c.is_whitespace());
+        byte_end = byte_start + rtrimmed.len();
+    }
+    if label == "PER" && byte_end > byte_start {
+        if let Some(mut sub) = text.get(byte_start..byte_end) {
+            loop {
+                let mut trimmed = false;
+                for h in PER_HONORIFICS {
+                    if sub.ends_with(h) && sub.len() > h.len() {
+                        byte_end -= h.len();
+                        sub = &sub[..sub.len() - h.len()];
+                        trimmed = true;
+                        break;
+                    }
+                }
+                if !trimmed {
+                    break;
+                }
+            }
+        }
+    }
+    (byte_start, byte_end)
+}
+
+fn run_window_logits(session: &mut Session, ids: &[u32], mask: &[u32]) -> Result<Vec<Vec<f32>>, String> {
+    let seq_len = ids.len();
+    let ids_i64: Vec<i64> = ids.iter().map(|&x| x as i64).collect();
+    let mask_i64: Vec<i64> = mask.iter().map(|&x| x as i64).collect();
+
+    let ids_tensor = Tensor::from_array(([1usize, seq_len], ids_i64))
+        .map_err(|e| format!("Tensor input_ids error: {e}"))?;
+    let mask_tensor = Tensor::from_array(([1usize, seq_len], mask_i64))
+        .map_err(|e| format!("Tensor attention_mask error: {e}"))?;
+
+    let outputs = session
+        .run(ort::inputs![
+            "input_ids" => ids_tensor,
+            "attention_mask" => mask_tensor,
+        ])
+        .map_err(|e| format!("ORT inference failed: {e}"))?;
+
+    let (shape, data) = outputs["logits"]
+        .try_extract_tensor::<f32>()
+        .map_err(|e| format!("Failed to extract logits: {e}"))?;
+
+    if shape.len() != 3 || shape[0] != 1 || shape[1] as usize != seq_len || shape[2] as usize != ID2LABEL.len() {
+        return Err(format!("Unexpected logits shape: {:?}", shape));
+    }
+    let num_labels = ID2LABEL.len();
+    let mut rows = Vec::with_capacity(seq_len);
+    for t in 0..seq_len {
+        let base = t * num_labels;
+        rows.push(data[base..base + num_labels].to_vec());
+    }
+    Ok(rows)
+}
+
+pub fn extract_pii_spans(data_dir: &Path, text: &str) -> Result<Vec<PiiSpan>, String> {
+    if text.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mutex = ENGINE_STATE.get_or_init(|| Mutex::new(None));
+    let mut guard = mutex
+        .lock()
+        .map_err(|_| "PII engine mutex poisoned".to_string())?;
+    if guard.is_none() {
+        *guard = Some(load_engine(data_dir)?);
+    }
+    let engine = guard.as_mut().expect("engine initialized");
+
+    let enc = engine
+        .tokenizer
+        .encode(text, true)
+        .map_err(|e| format!("Tokenizer encode failed: {e}"))?;
+
+    let all_ids = enc.get_ids();
+    let all_mask = enc.get_attention_mask();
+    let all_offsets = enc.get_offsets();
+    let total_len = all_ids.len();
+
+    let mut token_probs: Vec<(usize, usize, Vec<f32>)> = Vec::new();
+
+    if total_len <= MAX_SEQ_LEN {
+        let logits = run_window_logits(&mut engine.session, all_ids, all_mask)?;
+        for (i, &(s, e)) in all_offsets.iter().enumerate() {
+            if e > s {
+                token_probs.push((s, e, softmax_slice(&logits[i])));
+            }
+        }
+    } else {
+        // Sliding window with center-weighted logit integration
+        let step = MAX_SEQ_LEN.saturating_sub(STRIDE).max(1);
+        let mut span_acc: HashMap<(usize, usize), (Vec<f32>, f32)> = HashMap::new();
+        let mut ordered_keys: Vec<(usize, usize)> = Vec::new();
+
+        let mut start_idx = 0usize;
+        while start_idx < total_len {
+            let end_idx = (start_idx + MAX_SEQ_LEN).min(total_len);
+            let win_ids = &all_ids[start_idx..end_idx];
+            let win_mask = &all_mask[start_idx..end_idx];
+            let win_offsets = &all_offsets[start_idx..end_idx];
+            let logits = run_window_logits(&mut engine.session, win_ids, win_mask)?;
+            let center = win_ids.len() as f32 / 2.0;
+
+            for (i, &(s, e)) in win_offsets.iter().enumerate() {
+                if e <= s {
+                    continue;
+                }
+                let dist = (i as f32 - center).abs();
+                let weight = (1.0 - dist / center.max(1.0)).max(0.1);
+                let key = (s, e);
+                if let Some((acc_l, acc_w)) = span_acc.get_mut(&key) {
+                    for (a, &b) in acc_l.iter_mut().zip(logits[i].iter()) {
+                        *a += b * weight;
+                    }
+                    *acc_w += weight;
+                } else {
+                    ordered_keys.push(key);
+                    let weighted: Vec<f32> = logits[i].iter().map(|&v| v * weight).collect();
+                    span_acc.insert(key, (weighted, weight));
+                }
+            }
+            if end_idx == total_len {
+                break;
+            }
+            start_idx += step;
+        }
+
+        ordered_keys.sort_unstable();
+        for key in ordered_keys {
+            if let Some((acc_l, acc_w)) = span_acc.remove(&key) {
+                let avg: Vec<f32> = acc_l.into_iter().map(|v| v / acc_w).collect();
+                token_probs.push((key.0, key.1, softmax_slice(&avg)));
+            }
+        }
+    }
+
+    // Decode probabilities -> BIO tags
+    let mut raw_tags = Vec::with_capacity(token_probs.len());
+    let mut non_o_scores = Vec::with_capacity(token_probs.len());
+    for (_, _, probs) in &token_probs {
+        let s_non_o = 1.0 - probs[0];
+        non_o_scores.push(s_non_o);
+        if s_non_o < engine.tau {
+            raw_tags.push("O".to_string());
+        } else {
+            let best_id = (1..ID2LABEL.len())
+                .max_by(|&a, &b| probs[a].partial_cmp(&probs[b]).unwrap_or(std::cmp::Ordering::Equal))
+                .unwrap_or(0);
+            raw_tags.push(ID2LABEL[best_id].to_string());
+        }
+    }
+
+    let tags = repair_bio_sequence(&raw_tags);
+    let b2u16 = build_byte_to_utf16_map(text);
+
+    struct RawSpan {
+        b_start: usize,
+        b_end: usize,
+        label: String,
+        min_score: f32,
+    }
+
+    let mut raw_spans: Vec<RawSpan> = Vec::new();
+    let mut cur: Option<RawSpan> = None;
+
+    for (idx, tag) in tags.iter().enumerate() {
+        let (s, e, _) = &token_probs[idx];
+        let score = non_o_scores[idx];
+        if tag == "O" {
+            if let Some(c) = cur.take() {
+                raw_spans.push(c);
+            }
+            continue;
+        }
+        if let Some((prefix, label)) = tag.split_once('-') {
+            let start_new = prefix == "B"
+                || cur.as_ref().map(|c| c.label != label).unwrap_or(true);
+            if start_new {
+                if let Some(c) = cur.take() {
+                    raw_spans.push(c);
+                }
+                cur = Some(RawSpan {
+                    b_start: *s,
+                    b_end: *e,
+                    label: label.to_string(),
+                    min_score: score,
+                });
+            } else if let Some(c) = cur.as_mut() {
+                c.b_end = c.b_end.max(*e);
+                c.min_score = c.min_score.min(score);
+            }
+        }
+    }
+    if let Some(c) = cur.take() {
+        raw_spans.push(c);
+    }
+
+    let mut out = Vec::with_capacity(raw_spans.len());
+    for sp in raw_spans {
+        let (trimmed_start, trimmed_end) =
+            trim_span_edges_and_honorifics(text, sp.b_start, sp.b_end, &sp.label);
+        if trimmed_end <= trimmed_start {
+            continue;
+        }
+        let u16_start = *b2u16
+            .get(&trimmed_start)
+            .ok_or_else(|| format!("Invalid UTF-8 boundary at start={}", trimmed_start))?;
+        let u16_end = *b2u16
+            .get(&trimmed_end)
+            .ok_or_else(|| format!("Invalid UTF-8 boundary at end={}", trimmed_end))?;
+        let span_text = text
+            .get(trimmed_start..trimmed_end)
+            .ok_or_else(|| format!("Invalid UTF-8 slice {}..{}", trimmed_start, trimmed_end))?
+            .to_string();
+        out.push(PiiSpan {
+            start: u16_start,
+            end: u16_end,
+            text: span_text,
+            label: sp.label,
+            score: (sp.min_score * 10000.0).round() / 10000.0,
+        });
+    }
+
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_utf8_to_utf16_emoji_and_japanese() {
+        let text = "🚀株式会社テスト\r\n田中様";
+        let map = build_byte_to_utf16_map(text);
+        let b_start = text.find("田中").unwrap();
+        let b_end = b_start + "田中".len();
+        let u_s = map[&b_start];
+        let u_e = map[&b_end];
+        let u16: Vec<u16> = text.encode_utf16().collect();
+        assert_eq!(String::from_utf16(&u16[u_s..u_e]).unwrap(), "田中");
+    }
+
+    #[test]
+    fn test_repair_bio_and_trim_honorifics() {
+        let repaired = repair_bio_sequence(&[
+            "O".into(),
+            "I-PER".into(),
+            "I-PER".into(),
+            "I-ORG".into(),
+        ]);
+        assert_eq!(repaired, vec!["O", "B-PER", "I-PER", "B-ORG"]);
+
+        let text = "担当者:  山田太郎様 ";
+        let s = text.find("  山田太郎様 ").unwrap();
+        let e = s + "  山田太郎様 ".len();
+        let (ts, te) = trim_span_edges_and_honorifics(text, s, e, "PER");
+        assert_eq!(&text[ts..te], "山田太郎");
+    }
+
+    #[test]
+    fn test_live_onnx_inference_if_present() {
+        let model = Path::new("../../tools/pii/artifacts/stage2_modernbert/onnx/model_int8_full.onnx");
+        let tok = Path::new("../../tools/pii/artifacts/stage2_modernbert/best/tokenizer.json");
+        if !model.is_file() || !tok.is_file() {
+            return;
+        }
+        // Point ORT to venv onnxruntime.dll if present
+        let dll = Path::new(r"C:\Users\yoush\.venv-train\Lib\site-packages\onnxruntime\capi\onnxruntime.dll");
+        if dll.is_file() {
+            std::env::set_var("SYKI_ORT_DLL_PATH", dll);
+        }
+        // Run from workspace root assumption
+        let orig_dir = std::env::current_dir().unwrap();
+        if orig_dir.ends_with("syki-win") {
+            std::env::set_current_dir("../..").unwrap();
+        }
+        let spans = extract_pii_spans(Path::new("target/test_pii_data"), "株式会社銀河ソフトの山田太郎様へ連絡").unwrap();
+        std::env::set_current_dir(orig_dir).unwrap();
+        assert!(spans.iter().any(|s| s.label == "ORG" && s.text.contains("銀河ソフト")));
+        assert!(spans.iter().any(|s| s.label == "PER" && s.text == "山田太郎"));
+    }
+}

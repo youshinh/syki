@@ -1,0 +1,604 @@
+// syki::pii_masker: deterministic local PII & sensitive-entity masking before cloud LLM calls.
+//
+// Replaces custom dictionary terms and built-in PII patterns (emails, Japanese phone numbers,
+// postal codes/addresses, 12/16-digit IDs, API keys/tokens) with non-Markdown-colliding
+// placeholders such as [組織A], [メールA], [電話A], etc., and restores them deterministically
+// from the returned mapping table.
+//
+// Cost model: loading this file only defines functions. Nothing runs until maskText/unmaskText
+// or dictionary helpers are called.
+(function (global) {
+  'use strict';
+
+  const STORAGE_KEY = 'syki_pii_dictionary_v1';
+  const SETTINGS_STORAGE_KEY = 'syki_pii_mask_settings_v1';
+
+  const CATEGORY_LABELS = {
+    org: '組織',
+    person: '人物',
+    project: '案件',
+    email: 'メール',
+    phone: '電話',
+    address: '住所',
+    id: '番号',
+    fin: '金額',
+    key: 'キー',
+    custom: 'カスタム',
+    entity: '機密'
+  };
+
+  const CATEGORY_ALIASES = {
+    per: 'person',
+    loc: 'address',
+    prj: 'project',
+    money: 'fin',
+    amount: 'fin',
+    unknown: 'entity',
+    unk: 'entity',
+    misc: 'entity',
+    pii: 'entity',
+    entity: 'entity',
+    other: 'entity'
+  };
+
+  const MASK_GROUPS = {
+    key: ['key'],
+    entities: ['person', 'org', 'project', 'custom', 'entity'],
+    contact: ['email', 'phone', 'address'],
+    id: ['id'],
+    fin: ['fin']
+  };
+
+  const MASK_PRESETS = {
+    minimal: { key: true, entities: false, contact: false, id: false, fin: false },
+    standard: { key: true, entities: false, contact: true, id: true, fin: false },
+    strict: { key: true, entities: true, contact: true, id: true, fin: true }
+  };
+
+  const LABEL_TO_CATEGORY = {};
+  Object.keys(CATEGORY_LABELS).forEach((k) => {
+    LABEL_TO_CATEGORY[CATEGORY_LABELS[k]] = k;
+  });
+
+  const PREFECTURES =
+    '北海道|青森県|岩手県|宮城県|秋田県|山形県|福島県|茨城県|栃木県|群馬県|埼玉県|千葉県|東京都|神奈川県|' +
+    '新潟県|富山県|石川県|福井県|山梨県|長野県|岐阜県|静岡県|愛知県|三重県|滋賀県|京都府|大阪府|兵庫県|' +
+    '奈良県|和歌山県|鳥取県|島根県|岡山県|広島県|山口県|徳島県|香川県|愛媛県|高知県|福岡県|佐賀県|' +
+    '長崎県|熊本県|大分県|宮崎県|鹿児島県|沖縄県';
+
+  const BUILTIN_PATTERNS = [
+    {
+      category: 'key',
+      regex: /(?<![A-Za-z0-9_])(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,}|AIza[A-Za-z0-9_-]{20,}|Bearer[ \t]+[A-Za-z0-9._~+\/=-]{12,})/g
+    },
+    {
+      category: 'email',
+      regex: /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g
+    },
+    {
+      category: 'address',
+      regex: new RegExp(
+        '(?:〒\\s*\\d{3}-\\d{4}(?:[ \\t\\u3000]+[^\\s\\r\\n、。,.()（）「」『』]{2,40})?|' +
+        '\\b\\d{3}-\\d{4}[ \\t\\u3000]+(?:' + PREFECTURES + ')[^\\s\\r\\n、。,.()（）「」『』]{2,40}|' +
+        '(?:' + PREFECTURES + ')[^\\s\\r\\n、。,.()（）「」『』]{2,30}[市区町村郡][^\\s\\r\\n、。,.()（）「」『』]*[0-9０-９]+(?:[-ー－−][0-9０-９]+)*(?:[^\\s\\r\\n、。,.()（）「」『』]{0,20})?)',
+        'g'
+      )
+    },
+    {
+      category: 'phone',
+      regex: /(?<![\dA-Za-z])(?:(?:\+81[-\s]?|0)(?:[789]0-\d{4}-\d{4}|120-\d{3}-\d{3}|800-\d{3}-\d{4}|[1-9]\d{0,3}-\d{1,4}-\d{3,4})|0[5789]0\d{8}|0120\d{6})(?![\d-])/g
+    },
+    {
+      category: 'fin',
+      regex: /(?:[¥￥]\s*[0-9０-９,，]+(?:\.[0-9０-９]+)?(?:万|億|兆)?円?|(?<![\dA-Za-z])[0-9０-９,，]+(?:\.[0-9０-９]+)?(?:万|億|兆)?円(?![A-Za-z\d])|(?<![A-Za-z])(?:USD|EUR|JPY)\s*[0-9,]+(?:\.[0-9]+)?(?:\s*(?:万|億|M|K))?|\$[0-9,]+(?:\.[0-9]+)?(?:\s*(?:M|K))?)/g
+    },
+    {
+      category: 'id',
+      regex: /(?<![\d-])(?:\d{4}(?:[-\s]?\d{4}){3}|\d{4}-\d{4}-\d{4}|\d{12})(?![\d-])/g
+    }
+  ];
+
+  function stripBioPrefix(label) {
+    return String(label || '').trim().replace(/^[BIES]-/i, '');
+  }
+
+  function normalizeCategory(category) {
+    if (typeof category !== 'string') return 'custom';
+    const trimmed = stripBioPrefix(category);
+    if (!trimmed) return 'custom';
+    const lower = trimmed.toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(CATEGORY_ALIASES, lower)) return CATEGORY_ALIASES[lower];
+    if (Object.prototype.hasOwnProperty.call(CATEGORY_LABELS, lower)) return lower;
+    if (Object.prototype.hasOwnProperty.call(LABEL_TO_CATEGORY, trimmed)) return LABEL_TO_CATEGORY[trimmed];
+    return 'custom';
+  }
+
+  function inferCategoryFromSpan(spanText) {
+    const s = String(spanText || '').trim();
+    if (!s) return 'entity';
+    if (/(?:[¥￥]\s*[0-9０-９]|[0-9０-９,，]+(?:万|億|兆)?円|(?:USD|EUR|JPY)\s*[0-9])/i.test(s)) return 'fin';
+    if (/^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(s)) return 'email';
+    if (/^(?:\+81|0)\d{1,4}[-\s]?\d{1,4}[-\s]?\d{3,4}$/.test(s)) return 'phone';
+    if (/〒|丁目|番地|号室|[都道府県].*[市区町村郡]|(?:ビル|タワー|工場|支社|支店|営業所)$/.test(s)) return 'address';
+    if (/(?:株式会社|有限会社|合同会社|一般社団法人|公益財団法人|事業部|営業部|開発部|病院|医院|大学|省|庁)$/.test(s)) return 'org';
+    if (/^[A-Za-z]{0,4}[-_]?[0-9]{4,}[A-Za-z0-9-]*$/.test(s)) return 'id';
+    return 'entity';
+  }
+
+  function normalizeExternalCategory(ext, spanText) {
+    const raw = (ext && typeof ext.category === 'string' && ext.category) ||
+      (ext && typeof ext.label === 'string' && ext.label) || '';
+    const stripped = stripBioPrefix(raw);
+    if (!stripped) return inferCategoryFromSpan(spanText);
+    const lower = stripped.toLowerCase();
+    if (lower === 'o' || lower === 'none') return null;
+    if (Object.prototype.hasOwnProperty.call(CATEGORY_ALIASES, lower)) {
+      const mapped = CATEGORY_ALIASES[lower];
+      return mapped === 'entity' ? inferCategoryFromSpan(spanText) : mapped;
+    }
+    if (Object.prototype.hasOwnProperty.call(CATEGORY_LABELS, lower)) return lower;
+    if (Object.prototype.hasOwnProperty.call(LABEL_TO_CATEGORY, stripped)) return LABEL_TO_CATEGORY[stripped];
+    return inferCategoryFromSpan(spanText);
+  }
+
+  function resolveExternalSpanRange(input, ext) {
+    if (!ext || typeof ext !== 'object') return null;
+    const hasOffsets = typeof ext.start === 'number' && typeof ext.end === 'number';
+    const rawStart = hasOffsets ? Math.max(0, Math.floor(ext.start)) : -1;
+    const rawEnd = hasOffsets ? Math.min(input.length, Math.floor(ext.end)) : -1;
+    const extText = typeof ext.text === 'string' ? ext.text : '';
+
+    if (hasOffsets && rawEnd > rawStart) {
+      if (!extText || input.slice(rawStart, rawEnd) === extText) {
+        return { start: rawStart, end: rawEnd };
+      }
+    }
+    if (extText) {
+      const searchFrom = hasOffsets && rawStart > 8 ? rawStart - 8 : 0;
+      let idx = input.indexOf(extText, searchFrom);
+      if (idx === -1 && searchFrom > 0) idx = input.indexOf(extText);
+      if (idx !== -1) {
+        return { start: idx, end: idx + extText.length };
+      }
+    }
+    return null;
+  }
+
+  function detectPreset(groups) {
+    const presetNames = Object.keys(MASK_PRESETS);
+    for (let i = 0; i < presetNames.length; i++) {
+      const name = presetNames[i];
+      const p = MASK_PRESETS[name];
+      if (
+        groups.key === p.key &&
+        groups.entities === p.entities &&
+        groups.contact === p.contact &&
+        groups.id === p.id &&
+        groups.fin === p.fin
+      ) {
+        return name;
+      }
+    }
+    return 'custom';
+  }
+
+  function normalizeMaskSettings(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    if (typeof src.preset === 'string' && Object.prototype.hasOwnProperty.call(MASK_PRESETS, src.preset) && !src.groups) {
+      const p = MASK_PRESETS[src.preset];
+      return { preset: src.preset, groups: Object.assign({}, p) };
+    }
+    const g = src.groups && typeof src.groups === 'object' ? src.groups : src;
+    const base = MASK_PRESETS.strict;
+    const groups = {
+      key: g.key !== undefined ? Boolean(g.key) : base.key,
+      entities: g.entities !== undefined ? Boolean(g.entities) : base.entities,
+      contact: g.contact !== undefined ? Boolean(g.contact) : base.contact,
+      id: g.id !== undefined ? Boolean(g.id) : base.id,
+      fin: g.fin !== undefined ? Boolean(g.fin) : base.fin
+    };
+    return {
+      preset: detectPreset(groups),
+      groups
+    };
+  }
+
+  function loadMaskSettings(storage) {
+    if (!storage || typeof storage.getItem !== 'function') return normalizeMaskSettings(null);
+    try {
+      const raw = storage.getItem(SETTINGS_STORAGE_KEY);
+      if (!raw) return normalizeMaskSettings(null);
+      return normalizeMaskSettings(JSON.parse(raw));
+    } catch (e) {
+      return normalizeMaskSettings(null);
+    }
+  }
+
+  function saveMaskSettings(storage, settings) {
+    const normalized = normalizeMaskSettings(settings);
+    if (!storage || typeof storage.setItem !== 'function') return normalized;
+    try {
+      storage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(normalized));
+    } catch (e) {
+      // Ignore storage failures.
+    }
+    return normalized;
+  }
+
+  function resolveEnabledCategories(settingsOrGroups) {
+    const norm = normalizeMaskSettings(settingsOrGroups);
+    const g = norm.groups;
+    const out = {};
+    Object.keys(MASK_GROUPS).forEach((groupName) => {
+      const enabled = Boolean(g[groupName]);
+      MASK_GROUPS[groupName].forEach((cat) => {
+        out[cat] = enabled;
+      });
+    });
+    // Unknown-genre Layer 2 spans ('entity') stay protected whenever any contextual category is enabled.
+    out.entity = Boolean(g.entities || g.contact || g.id);
+    return out;
+  }
+
+  function needsLayer2Model(settingsOrEnabled) {
+    if (!settingsOrEnabled || typeof settingsOrEnabled !== 'object') return true;
+    const enabled = Object.prototype.hasOwnProperty.call(settingsOrEnabled, 'groups') ||
+      Object.prototype.hasOwnProperty.call(settingsOrEnabled, 'entities')
+      ? resolveEnabledCategories(settingsOrEnabled)
+      : settingsOrEnabled;
+    return Boolean(
+      isCategoryEnabled(enabled, 'org') ||
+      isCategoryEnabled(enabled, 'person') ||
+      isCategoryEnabled(enabled, 'address') ||
+      isCategoryEnabled(enabled, 'id') ||
+      isCategoryEnabled(enabled, 'entity')
+    );
+  }
+
+  function indexToLabel(index) {
+    let n = index;
+    let label = '';
+    while (n >= 0) {
+      label = String.fromCharCode(65 + (n % 26)) + label;
+      n = Math.floor(n / 26) - 1;
+    }
+    return label;
+  }
+
+  function escapeRegExp(str) {
+    return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function isCategoryEnabled(enabledCategories, category) {
+    if (!enabledCategories || typeof enabledCategories !== 'object') return true;
+    if (Object.prototype.hasOwnProperty.call(enabledCategories, category)) {
+      return enabledCategories[category] !== false;
+    }
+    const label = CATEGORY_LABELS[category];
+    if (label && Object.prototype.hasOwnProperty.call(enabledCategories, label)) {
+      return enabledCategories[label] !== false;
+    }
+    return true;
+  }
+
+  function normalizeDictionary(entries) {
+    if (!Array.isArray(entries)) return [];
+    const seen = new Set();
+    const out = [];
+    for (let i = 0; i < entries.length; i++) {
+      const item = entries[i];
+      let term = '';
+      let category = 'custom';
+      if (typeof item === 'string') {
+        term = item.trim();
+      } else if (item && typeof item === 'object') {
+        if (typeof item.term === 'string') term = item.term.trim();
+        category = normalizeCategory(item.category);
+      }
+      if (!term || seen.has(term)) continue;
+      seen.add(term);
+      out.push({ term, category });
+    }
+    return out;
+  }
+
+  function loadDictionary(storage) {
+    if (!storage || typeof storage.getItem !== 'function') return [];
+    try {
+      const raw = storage.getItem(STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return normalizeDictionary(parsed);
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function saveDictionary(storage, entries) {
+    const normalized = normalizeDictionary(entries);
+    if (!storage || typeof storage.setItem !== 'function') return normalized;
+    try {
+      storage.setItem(STORAGE_KEY, JSON.stringify(normalized));
+    } catch (e) {
+      // Storage unavailable or quota exceeded; return normalized entries without throwing.
+    }
+    return normalized;
+  }
+
+  function overlapsAny(occupied, start, end) {
+    for (let i = 0; i < occupied.length; i++) {
+      const span = occupied[i];
+      if (start < span.end && end > span.start) return true;
+    }
+    return false;
+  }
+
+
+  function mergeSpans(input, spans) {
+    if (!Array.isArray(spans) || spans.length === 0) return [];
+    const valid = [];
+    for (let i = 0; i < spans.length; i++) {
+      const s = spans[i];
+      if (!s || typeof s.start !== 'number' || typeof s.end !== 'number') continue;
+      const start = Math.max(0, Math.floor(s.start));
+      const end = Math.min(input.length, Math.floor(s.end));
+      if (end <= start) continue;
+      valid.push({
+        start,
+        end,
+        category: normalizeCategory(s.category),
+        layer: typeof s.layer === 'number' ? s.layer : 1,
+        irreversible: Boolean(s.irreversible),
+        priority: typeof s.priority === 'number' ? s.priority : 0
+      });
+    }
+    if (valid.length === 0) return [];
+
+    // Sort by start ascending, then higher-priority layer (lower layer number), then longer span.
+    valid.sort((a, b) => {
+      if (a.start !== b.start) return a.start - b.start;
+      if (a.layer !== b.layer) return a.layer - b.layer;
+      return (b.end - b.start) - (a.end - a.start);
+    });
+
+    const merged = [valid[0]];
+    for (let i = 1; i < valid.length; i++) {
+      const cur = valid[i];
+      const prev = merged[merged.length - 1];
+      if (cur.start < prev.end) {
+        // Union range (max coverage) and keep higher-priority layer metadata (Layer 0 > 1 > 2).
+        prev.end = Math.max(prev.end, cur.end);
+        const curWins =
+          cur.layer < prev.layer ||
+          (cur.layer === prev.layer && cur.priority > prev.priority);
+        if (curWins) {
+          prev.category = cur.category;
+          prev.layer = cur.layer;
+          prev.irreversible = prev.irreversible || cur.irreversible;
+          prev.priority = cur.priority;
+        } else {
+          prev.irreversible = prev.irreversible || cur.irreversible;
+        }
+      } else {
+        merged.push(cur);
+      }
+    }
+
+    for (let i = 0; i < merged.length; i++) {
+      merged[i].original = input.slice(merged[i].start, merged[i].end);
+    }
+    return merged;
+  }
+
+  function maskText(text, options) {
+    if (text === null || text === undefined) {
+      return { maskedText: '', mappings: [], hitCount: 0 };
+    }
+    const input = typeof text === 'string' ? text : String(text);
+    if (input.length === 0) {
+      return { maskedText: '', mappings: [], hitCount: 0 };
+    }
+
+    const opts = options && typeof options === 'object' ? options : {};
+    const enabledCategories = opts.enabledCategories;
+    const customEntries = normalizeDictionary(opts.customEntries)
+      .filter((entry) => isCategoryEnabled(enabledCategories, entry.category))
+      .sort((a, b) => b.term.length - a.term.length);
+
+    const layer1Spans = [];
+
+    // 1. Custom dictionary entries (longest-first priority within Layer 1).
+    for (let i = 0; i < customEntries.length; i++) {
+      const entry = customEntries[i];
+      let fromIndex = 0;
+      while (fromIndex < input.length) {
+        const idx = input.indexOf(entry.term, fromIndex);
+        if (idx === -1) break;
+        const end = idx + entry.term.length;
+        if (!overlapsAny(layer1Spans, idx, end)) {
+          layer1Spans.push({ start: idx, end, category: entry.category, layer: 1, priority: 2 });
+        }
+        fromIndex = end;
+      }
+    }
+
+    // 2. Built-in regex patterns (Layer 1).
+    for (let i = 0; i < BUILTIN_PATTERNS.length; i++) {
+      const pat = BUILTIN_PATTERNS[i];
+      if (!isCategoryEnabled(enabledCategories, pat.category)) continue;
+      const re = new RegExp(pat.regex.source, pat.regex.flags);
+      let match;
+      while ((match = re.exec(input)) !== null) {
+        if (match[0].length === 0) {
+          re.lastIndex += 1;
+          continue;
+        }
+        const start = match.index;
+        const end = start + match[0].length;
+        if (!overlapsAny(layer1Spans, start, end)) {
+          layer1Spans.push({ start, end, category: pat.category, layer: 1, priority: 1 });
+        }
+      }
+    }
+
+    // 3. Merge Layer 1 spans with any external spans (Layer 0 / Layer 2).
+    const allSpans = layer1Spans.slice();
+    const minScore = typeof opts.minScore === 'number' ? opts.minScore : null;
+    if (Array.isArray(opts.externalSpans)) {
+      for (let i = 0; i < opts.externalSpans.length; i++) {
+        const ext = opts.externalSpans[i];
+        if (!ext) continue;
+        if (minScore !== null && typeof ext.score === 'number' && ext.score < minScore) continue;
+        const range = resolveExternalSpanRange(input, ext);
+        if (!range) continue;
+        const spanText = input.slice(range.start, range.end);
+        const cat = normalizeExternalCategory(ext, spanText);
+        if (!cat) continue;
+        const isIrreversible = Boolean(ext.irreversible);
+        if (!isIrreversible && !isCategoryEnabled(enabledCategories, cat)) continue;
+        allSpans.push({
+          start: range.start,
+          end: range.end,
+          category: cat,
+          layer: typeof ext.layer === 'number' ? ext.layer : 2,
+          irreversible: isIrreversible,
+          priority: typeof ext.priority === 'number' ? ext.priority : 0
+        });
+      }
+    }
+
+    const selected = mergeSpans(input, allSpans);
+    if (selected.length === 0) {
+      return { maskedText: input, mappings: [], hitCount: 0 };
+    }
+
+    const categoryCounters = Object.create(null);
+    const tokenByKey = Object.create(null);
+    const mappingsByToken = Object.create(null);
+    const mappings = [];
+    const replacements = new Array(selected.length);
+
+    // Assign deterministic tokens in document order, skipping collisions with original text.
+    for (let i = 0; i < selected.length; i++) {
+      const span = selected[i];
+      if (span.irreversible) {
+        replacements[i] = '[秘密除去]';
+        continue;
+      }
+
+      const key = span.category + '\0' + span.original;
+      let token = tokenByKey[key];
+      if (!token) {
+        let countForCat = categoryCounters[span.category] || 0;
+        const label = CATEGORY_LABELS[span.category] || CATEGORY_LABELS.custom;
+        let candidate = '';
+        do {
+          candidate = '[' + label + indexToLabel(countForCat) + ']';
+          countForCat += 1;
+        } while (
+          Object.prototype.hasOwnProperty.call(mappingsByToken, candidate) ||
+          input.indexOf(candidate) !== -1
+        );
+        categoryCounters[span.category] = countForCat;
+        token = candidate;
+        tokenByKey[key] = token;
+        const mapping = {
+          token,
+          original: span.original,
+          category: span.category,
+          count: 0
+        };
+        mappingsByToken[token] = mapping;
+        mappings.push(mapping);
+      }
+      mappingsByToken[token].count += 1;
+      replacements[i] = token;
+    }
+
+    // Apply replacements in descending start order so earlier offsets never shift.
+    let masked = input;
+    for (let i = selected.length - 1; i >= 0; i--) {
+      const span = selected[i];
+      masked = masked.slice(0, span.start) + replacements[i] + masked.slice(span.end);
+    }
+
+    return {
+      maskedText: masked,
+      mappings,
+      hitCount: selected.length
+    };
+  }
+
+  function unmaskTextWithReport(text, mappings) {
+    if (text === null || text === undefined) {
+      return { restoredText: '', restoredCount: 0, missingTokens: [] };
+    }
+    const input = typeof text === 'string' ? text : String(text);
+    if (!input || !Array.isArray(mappings) || mappings.length === 0) {
+      return { restoredText: input, restoredCount: 0, missingTokens: [] };
+    }
+
+    const tokenToOriginal = Object.create(null);
+    const tokens = [];
+    for (let i = 0; i < mappings.length; i++) {
+      const m = mappings[i];
+      if (!m || typeof m.token !== 'string' || !m.token || typeof m.original !== 'string') continue;
+      if (!Object.prototype.hasOwnProperty.call(tokenToOriginal, m.token)) {
+        tokens.push(m.token);
+      }
+      tokenToOriginal[m.token] = m.original;
+    }
+
+    if (tokens.length === 0) {
+      return { restoredText: input, restoredCount: 0, missingTokens: [] };
+    }
+
+    // Longest token first so [組織AA] is matched before [組織A].
+    tokens.sort((a, b) => b.length - a.length);
+    const seenTokens = Object.create(null);
+    let restoredCount = 0;
+    const re = new RegExp(tokens.map(escapeRegExp).join('|'), 'g');
+    const restoredText = input.replace(re, (matched) => {
+      seenTokens[matched] = true;
+      restoredCount += 1;
+      return tokenToOriginal[matched];
+    });
+
+    const missingTokens = [];
+    for (let i = 0; i < tokens.length; i++) {
+      if (!Object.prototype.hasOwnProperty.call(seenTokens, tokens[i])) {
+        missingTokens.push(tokens[i]);
+      }
+    }
+
+    return { restoredText, restoredCount, missingTokens };
+  }
+
+  function unmaskText(text, mappings) {
+    return unmaskTextWithReport(text, mappings).restoredText;
+  }
+
+  const api = {
+    STORAGE_KEY,
+    SETTINGS_STORAGE_KEY,
+    CATEGORY_LABELS,
+    MASK_GROUPS,
+    MASK_PRESETS,
+    maskText,
+    mergeSpans,
+    unmaskText,
+    unmaskTextWithReport,
+    normalizeDictionary,
+    loadDictionary,
+    saveDictionary,
+    normalizeMaskSettings,
+    loadMaskSettings,
+    saveMaskSettings,
+    resolveEnabledCategories,
+    needsLayer2Model,
+    inferCategoryFromSpan
+  };
+
+  global.PiiMasker = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})(typeof window !== 'undefined' ? window : globalThis);

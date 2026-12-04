@@ -5312,19 +5312,358 @@
   //           onFailure?(errorText) -> boolean (called after that; true = it showed the failure itself, so no toast),
   //           onFinish?(status: 'completed' | 'failed' | 'canceled') }
   // Returns the request id, or null when it cannot start.
+  function isCloudEndpoint(cfg) {
+    const c = cfg || (config && config.text) || {};
+    const base = String(c.baseUrl || '').trim().toLowerCase();
+    if (!base) return false;
+    return !(base.includes('localhost') || base.includes('127.0.0.1') || base.includes('[::1]'));
+  }
+
+  function getActivePiiMaskConfig() {
+    if (!window.PiiMasker) return { settings: null, enabledCategories: null };
+    const settings = window.PiiMasker.loadMaskSettings(typeof window.localStorage !== 'undefined' ? window.localStorage : null);
+    const enabledCategories = window.PiiMasker.resolveEnabledCategories(settings);
+    return { settings, enabledCategories };
+  }
+
+  async function extractLayer2PiiSpansAsync(raw, enabledCategories) {
+    if (!raw || !window.PiiMasker || !window.PiiMasker.needsLayer2Model(enabledCategories)) {
+      return { spans: [], error: null, ran: false };
+    }
+    try {
+      if (typeof window.sykiPiiExtractor === 'function') {
+        const res = await window.sykiPiiExtractor(raw, enabledCategories);
+        return { spans: Array.isArray(res) ? res : [], error: null, ran: true };
+      }
+      if (window.backend && typeof window.backend.extractPiiSpans === 'function') {
+        const res = await window.backend.extractPiiSpans(raw);
+        if (typeof res === 'string') {
+          const parsed = JSON.parse(res);
+          return { spans: Array.isArray(parsed) ? parsed : [], error: null, ran: true };
+        }
+        return { spans: Array.isArray(res) ? res : [], error: null, ran: true };
+      }
+      return { spans: [], error: null, ran: false };
+    } catch (e) {
+      const errMsg = e && e.message ? e.message : String(e || 'Layer 2 PII extraction failed');
+      console.warn('Layer 2 PII extraction failed (Fail-Closed):', errMsg);
+      return { spans: [], error: errMsg, ran: true };
+    }
+  }
+
+  function applyPiiMaskWithSpans(raw, llmCfg, externalSpans) {
+    if (!raw || !window.PiiMasker || !isCloudEndpoint(llmCfg)) {
+      return { prompt: raw, mappings: null, cancelled: false };
+    }
+    const { enabledCategories } = getActivePiiMaskConfig();
+    const customEntries = typeof window.localStorage !== 'undefined'
+      ? window.PiiMasker.loadDictionary(window.localStorage)
+      : [];
+    const spans = Array.isArray(externalSpans) ? externalSpans : [];
+    const res = window.PiiMasker.maskText(raw, {
+      customEntries,
+      enabledCategories,
+      externalSpans: spans
+    });
+    if (!res || !res.hitCount) {
+      return { prompt: raw, mappings: null, cancelled: false };
+    }
+    const mappings = Array.isArray(res.mappings) ? res.mappings : [];
+    const previewLines = mappings.slice(0, 8).map((m) => `- ${m.token} ← ${m.original} (${m.count}件)`);
+    if (mappings.length > 8) previewLines.push(`...他 ${mappings.length - 8} 件`);
+    if (res.hitCount > mappings.reduce((acc, m) => acc + (m.count || 0), 0)) {
+      previewLines.push('- [秘密除去]（不可逆マスク対象）');
+    }
+    const msg = `クラウド送信前に機密情報を仮名化しました（${res.hitCount}件）:\n\n${previewLines.join('\n')}\n\n仮名化した状態で送信しますか？（キャンセルで送信中止）`;
+    if (typeof window.confirm === 'function' && !window.confirm(msg)) {
+      return { prompt: raw, mappings: null, cancelled: true };
+    }
+    return { prompt: res.maskedText, mappings, cancelled: false };
+  }
+
+  function preparePromptWithPiiMask(promptPayload, llmCfg, externalSpans) {
+    const raw = String(promptPayload == null ? '' : promptPayload);
+    if (!raw || !window.PiiMasker || !isCloudEndpoint(llmCfg)) {
+      return { prompt: raw, mappings: null, cancelled: false };
+    }
+    let syncSpans = Array.isArray(externalSpans) ? externalSpans : [];
+    if (syncSpans.length === 0 && typeof window.sykiPiiExtractor === 'function') {
+      const { enabledCategories } = getActivePiiMaskConfig();
+      if (window.PiiMasker.needsLayer2Model(enabledCategories)) {
+        try {
+          const maybe = window.sykiPiiExtractor(raw, enabledCategories);
+          if (Array.isArray(maybe)) syncSpans = maybe;
+        } catch (e) { /* ignore sync hook error */ }
+      }
+    }
+    return applyPiiMaskWithSpans(raw, llmCfg, syncSpans);
+  }
+
+  function showPiiConfirmModalAsync(res) {
+    const modal = document.getElementById('pii-confirm-modal');
+    const summaryEl = document.getElementById('pii-confirm-summary');
+    const listEl = document.getElementById('pii-confirm-list');
+    const previewEl = document.getElementById('pii-confirm-preview');
+    const btnSend = document.getElementById('btn-pii-confirm-send');
+    const btnCancel = document.getElementById('btn-pii-confirm-cancel');
+    const btnClose = document.getElementById('btn-pii-confirm-close');
+    if (!modal || !summaryEl || !listEl || !previewEl || !btnSend || !btnCancel) {
+      return Promise.resolve(null);
+    }
+    const mappings = Array.isArray(res && res.mappings) ? res.mappings : [];
+    const checkboxes = [];
+    listEl.innerHTML = '';
+
+    const computeSelection = () => {
+      const activeMappings = [];
+      const uncheckedMappings = [];
+      let maskedHits = 0;
+      for (let i = 0; i < mappings.length; i++) {
+        const m = mappings[i];
+        const cb = checkboxes[i];
+        if (!cb || cb.checked) {
+          activeMappings.push(m);
+          maskedHits += (m.count || 1);
+        } else {
+          uncheckedMappings.push(m);
+        }
+      }
+      const nextText = (uncheckedMappings.length > 0 && window.PiiMasker)
+        ? window.PiiMasker.unmaskText(res.maskedText, uncheckedMappings)
+        : String(res.maskedText || '');
+      return { activeMappings, maskedHits, nextText };
+    };
+
+    const refreshPreview = () => {
+      const sel = computeSelection();
+      summaryEl.textContent = `${sel.maskedHits}/${res.hitCount}件を仮名化（外すとそのまま送信）`;
+      previewEl.textContent = sel.nextText.length > 1000 ? sel.nextText.slice(0, 1000) + '\n...' : sel.nextText;
+    };
+
+    mappings.forEach((m, idx) => {
+      const row = document.createElement('label');
+      row.style.cssText = 'display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 3px 4px; border-bottom: 1px solid var(--border-color); cursor: pointer; margin: 0;';
+      const leftWrap = document.createElement('span');
+      leftWrap.style.cssText = 'display: flex; align-items: center; gap: 6px; font-weight: 600; flex-shrink: 0;';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = true;
+      cb.dataset.piiIndex = String(idx);
+      cb.style.cssText = 'width: auto; margin: 0;';
+      cb.addEventListener('change', refreshPreview);
+      checkboxes.push(cb);
+      const tokSpan = document.createElement('span');
+      tokSpan.textContent = `${m.token} (${m.count}件)`;
+      leftWrap.appendChild(cb);
+      leftWrap.appendChild(tokSpan);
+
+      const right = document.createElement('span');
+      right.style.cssText = 'opacity: 0.85; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;';
+      right.textContent = `← ${m.original}`;
+      row.appendChild(leftWrap);
+      row.appendChild(right);
+      listEl.appendChild(row);
+    });
+
+    const irreversibleCount = res.hitCount - mappings.reduce((acc, m) => acc + (m.count || 0), 0);
+    if (irreversibleCount > 0) {
+      const row = document.createElement('div');
+      row.style.cssText = 'padding: 3px 4px; opacity: 0.85;';
+      row.textContent = `[秘密除去] × ${irreversibleCount}件（不可逆）`;
+      listEl.appendChild(row);
+    }
+
+    refreshPreview();
+    modal.classList.remove('hidden');
+    btnSend.focus();
+
+    return new Promise((resolve) => {
+      const cleanup = (accepted) => {
+        modal.classList.add('hidden');
+        btnSend.removeEventListener('click', onSend);
+        btnCancel.removeEventListener('click', onCancel);
+        if (btnClose) btnClose.removeEventListener('click', onCancel);
+        document.removeEventListener('keydown', onKey);
+        if (!accepted) {
+          resolve({ accepted: false });
+          return;
+        }
+        const sel = computeSelection();
+        resolve({ accepted: true, maskedText: sel.nextText, mappings: sel.activeMappings });
+      };
+      const onSend = () => cleanup(true);
+      const onCancel = () => cleanup(false);
+      const onKey = (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          cleanup(false);
+        }
+      };
+      btnSend.addEventListener('click', onSend);
+      btnCancel.addEventListener('click', onCancel);
+      if (btnClose) btnClose.addEventListener('click', onCancel);
+      document.addEventListener('keydown', onKey);
+    });
+  }
+
+  async function preparePromptWithPiiMaskAsync(promptPayload, llmCfg) {
+    const raw = String(promptPayload == null ? '' : promptPayload);
+    if (!raw || !window.PiiMasker || !isCloudEndpoint(llmCfg)) {
+      return { prompt: raw, mappings: null, cancelled: false };
+    }
+    const { enabledCategories } = getActivePiiMaskConfig();
+    const l2 = await extractLayer2PiiSpansAsync(raw, enabledCategories);
+    if (l2 && l2.error) {
+      // Fail-Closed: block cloud transmission if Layer 2 inspection errored
+      if (typeof showMessage === 'function') {
+        showMessage(`機密検査(Layer 2)に失敗したためクラウド送信を中止しました: ${l2.error}`, 5000);
+      }
+      return { prompt: raw, mappings: null, cancelled: true, error: l2.error };
+    }
+    const externalSpans = l2 && Array.isArray(l2.spans) ? l2.spans : [];
+    const customEntries = typeof window.localStorage !== 'undefined'
+      ? window.PiiMasker.loadDictionary(window.localStorage)
+      : [];
+    const res = window.PiiMasker.maskText(raw, {
+      customEntries,
+      enabledCategories,
+      externalSpans
+    });
+    if (!res || !res.hitCount) {
+      if (l2 && l2.ran && typeof showMessage === 'function') {
+        showMessage('PII検査完了（機密情報 0件）', 2200);
+      }
+      return { prompt: raw, mappings: null, cancelled: false };
+    }
+    const modalResult = await showPiiConfirmModalAsync(res);
+    if (modalResult === null) {
+      const mappings = Array.isArray(res.mappings) ? res.mappings : [];
+      const previewLines = mappings.slice(0, 8).map((m) => `- ${m.token} ← ${m.original} (${m.count}件)`);
+      const msg = `クラウド送信前に機密情報を仮名化しました（${res.hitCount}件）:\n\n${previewLines.join('\n')}\n\n送信しますか？`;
+      if (typeof window.confirm === 'function' && !window.confirm(msg)) {
+        return { prompt: raw, mappings: null, cancelled: true };
+      }
+      return { prompt: res.maskedText, mappings, cancelled: false };
+    }
+    if (!modalResult.accepted) {
+      return { prompt: raw, mappings: null, cancelled: true };
+    }
+    return { prompt: modalResult.maskedText, mappings: modalResult.mappings, cancelled: false };
+  }
+
+  function buildFallbackSykiApi() {
+    const syncTabFromEditor = (ed) => {
+      const curTab = getActiveTab();
+      if (curTab && ed) {
+        curTab.content = ed.value;
+        curTab.isDirty = true;
+        renderTabs();
+        updateLineNumbers();
+        updateStatusBar();
+      }
+    };
+    return {
+      editor: {
+        getText: () => {
+          const ed = getActiveEditor();
+          return ed ? ed.value : '';
+        },
+        setText: (text) => {
+          const ed = getActiveEditor();
+          if (!ed) return false;
+          ed.setSelectionRange(0, ed.value.length);
+          insertTextWithUndo(String(text == null ? '' : text), ed);
+          syncTabFromEditor(ed);
+          return true;
+        },
+        insert: (text) => {
+          const ed = getActiveEditor();
+          if (!ed) return false;
+          insertTextWithUndo(String(text == null ? '' : text), ed);
+          syncTabFromEditor(ed);
+          return true;
+        },
+        replaceSelection: (text) => {
+          const ed = getActiveEditor();
+          if (!ed) return false;
+          insertTextWithUndo(String(text == null ? '' : text), ed);
+          syncTabFromEditor(ed);
+          return true;
+        },
+        replaceRange: (from, to, text) => {
+          const ed = getActiveEditor();
+          if (!ed) return false;
+          const start = Math.max(0, Math.min(ed.value.length, Number(from) || 0));
+          const end = Math.max(start, Math.min(ed.value.length, Number(to) || 0));
+          ed.setSelectionRange(start, end);
+          insertTextWithUndo(String(text == null ? '' : text), ed);
+          syncTabFromEditor(ed);
+          return true;
+        }
+      },
+      ui: {
+        notify: (message, opts) => {
+          showMessage(String(message == null ? '' : message), (opts && opts.durationMs) || 3000);
+          return true;
+        },
+        toast: (message) => {
+          showMessage(String(message == null ? '' : message), 3000);
+          return true;
+        }
+      },
+      exec: {
+        generateImage: () => {
+          generateImageFromMermaid();
+          return true;
+        }
+      }
+    };
+  }
+
+  async function executeSykiActionPlan(planOrRaw, opts) {
+    if (!window.ActionPlan || typeof window.ActionPlan.executePlan !== 'function') {
+      return { ok: false, results: [], error: 'ActionPlan module not loaded' };
+    }
+    const api = (typeof window !== 'undefined' && window.syki) ? window.syki : buildFallbackSykiApi();
+    return window.ActionPlan.executePlan(planOrRaw, api, opts || {});
+  }
+
+  if (typeof window !== 'undefined') {
+    window.sykiActionPlan = {
+      parse: (raw) => window.ActionPlan ? window.ActionPlan.parsePlan(raw) : null,
+      validate: (plan) => window.ActionPlan ? window.ActionPlan.validatePlan(plan) : null,
+      execute: executeSykiActionPlan,
+    };
+  }
+
   function startLlmTask(opts) {
     const o = opts || {};
     if (!o.tabId || !getTab(o.tabId) || !o.anchorText || typeof o.prompt !== 'string') return null;
+
+    let effectivePrompt = o.prompt;
+    let piiMappings = Array.isArray(o.piiMappings) ? o.piiMappings : null;
+    if (o.piiMappings === undefined) {
+      const masked = preparePromptWithPiiMask(effectivePrompt, config && config.text);
+      if (masked.cancelled) {
+        applyAnchorReplacement(o.tabId, o.anchorText, o.cancelReplacement || '', o.baseline);
+        return null;
+      }
+      effectivePrompt = masked.prompt;
+      piiMappings = masked.mappings;
+    }
 
     const reqId = genReqId('llm_');
     registerPendingLLMRequest(reqId, {
       tabId: o.tabId,
       anchorId: o.anchorText,
-      prompt: o.prompt,
+      prompt: effectivePrompt,
+      piiMappings: piiMappings,
       originalText: typeof o.originalText === 'string' ? o.originalText : '',
       baseline: o.baseline,
       persistRestore: typeof o.persistRestore === 'string' ? o.persistRestore : undefined,
       isTask: true,
+      isActionPlan: !!o.isActionPlan,
       injectedNerves: Array.isArray(o.injectedNerves) ? o.injectedNerves : [],
       nerveVersion: o.nerveVersion !== undefined ? o.nerveVersion : null,
       slot: o.slot ? String(o.slot) : '',
@@ -5348,15 +5687,15 @@
     }
 
     if (window.BuiltinAI && window.BuiltinAI.isPromptAPIAvailable()) {
-      window.BuiltinAI.generateText(o.prompt).then((text) => {
+      window.BuiltinAI.generateText(effectivePrompt).then((text) => {
         if (text !== null) {
           window.__onLLMResult(reqId, text, '');
         } else {
-          dispatchLlmToBackend(reqId, o.prompt);
+          dispatchLlmToBackend(reqId, effectivePrompt);
         }
       });
     } else {
-      dispatchLlmToBackend(reqId, o.prompt);
+      dispatchLlmToBackend(reqId, effectivePrompt);
     }
     return reqId;
   }
@@ -5789,6 +6128,29 @@
       cleanedResult = cleanedResult.substring(0, cleanedResult.indexOf('<think>'));
     }
     cleanedResult = cleanedResult.trim();
+    if (!errorText && reqInfo.piiMappings && reqInfo.piiMappings.length > 0 && window.PiiMasker) {
+      if (typeof window.PiiMasker.unmaskTextWithReport === 'function') {
+        const report = window.PiiMasker.unmaskTextWithReport(cleanedResult, reqInfo.piiMappings);
+        cleanedResult = report.restoredText;
+        if (report.missingTokens && report.missingTokens.length > 0 && typeof showMessage === 'function') {
+          showMessage(`注意: 一部の仮名化プレースホルダが応答から省略されました (${report.missingTokens.join(', ')})`, 5000);
+        }
+      } else {
+        cleanedResult = window.PiiMasker.unmaskText(cleanedResult, reqInfo.piiMappings);
+      }
+    }
+    if (!errorText && reqInfo.isActionPlan && window.ActionPlan) {
+      try {
+        const parsedPlan = window.ActionPlan.parsePlan(cleanedResult);
+        executeSykiActionPlan(parsedPlan).then((execRes) => {
+          if (execRes && !execRes.ok && execRes.error) {
+            showMessage(`ActionPlan error: ${execRes.error}`, 4000);
+          }
+        }).catch(() => {});
+      } catch (planErr) {
+        // Non-plan text output falls through cleanly into the note
+      }
+    }
 
     // A picture with nothing to read: it goes into the note as a picture, not as a description of it.
     if (reqInfo.noTextImage && !errorText && isNoTextAnswer(cleanedResult)) {
@@ -8438,7 +8800,12 @@
         targetText,
         promptPayload: rawPromptPayload,
       });
-      const promptPayload = nerveApplied.promptPayload;
+      const rawPromptForRewrite = nerveApplied.promptPayload;
+      const piiRewrite = await preparePromptWithPiiMaskAsync(rawPromptForRewrite, config && config.text);
+      if (piiRewrite.cancelled) {
+        return;
+      }
+      const promptPayload = piiRewrite.prompt;
 
       const reqId = genReqId('rewrite_');
       const anchorId = `[${uniqueAnchorLabel(curTab.id, t('aiCorrectingAnchor'))}]`;
@@ -8476,6 +8843,7 @@
         originalText: originalText,
         instruction: instruction,
         prompt: promptPayload,
+        piiMappings: piiRewrite.mappings,
         targetKind: ctx.target.kind,
         baseline: baseline,
         persistRestore: originalText,
@@ -8549,9 +8917,16 @@
       promptPayload: finalPrompt,
     });
 
+    const piiAsk = await preparePromptWithPiiMaskAsync(nerveAppliedAsk.promptPayload, config && config.text);
+    if (piiAsk.cancelled) {
+      applyAnchorReplacement(curTab.id, anchorText, '', baseline);
+      return;
+    }
+
     const askReqId = startLlmTask({
       tabId: curTab.id,
-      prompt: nerveAppliedAsk.promptPayload,
+      prompt: piiAsk.prompt,
+      piiMappings: piiAsk.mappings,
       anchorText: anchorText,
       label: instruction || targetText,
       injectedNerves: nerveAppliedAsk.injectedNerves,
@@ -9882,6 +10257,7 @@ OUTPUT FORMAT:
 
     let sourceText = selectedText;
     let isFromSelection = Boolean(selectedText);
+    let isMarkdownSource = false;
     if (!sourceText) {
       let mermaidCode = extractMermaidAtCursor();
       if (!mermaidCode) {
@@ -9891,6 +10267,10 @@ OUTPUT FORMAT:
         }
       }
       sourceText = mermaidCode || '';
+    }
+    if (!sourceText && curTab && typeof curTab.content === 'string' && curTab.content.trim()) {
+      sourceText = curTab.content.trim();
+      isMarkdownSource = true;
     }
     if (!sourceText) {
       showMessage(t('noMermaidFound'), 4000);
@@ -9924,7 +10304,7 @@ OUTPUT FORMAT:
     // Insert directly below the selection or the mermaid block
     const val = editorEl.value;
     let insertPos = selEnd;
-    if (!isFromSelection) {
+    if (!isFromSelection && !isMarkdownSource) {
       const mermaidBlockIdx = val.indexOf(sourceText);
       if (mermaidBlockIdx !== -1) {
         const fenceEnd = val.indexOf('```', mermaidBlockIdx + sourceText.length);
@@ -9932,6 +10312,8 @@ OUTPUT FORMAT:
           insertPos = fenceEnd + 3;
         }
       }
+    } else if (isMarkdownSource && insertPos === 0 && val.length > 0) {
+      insertPos = val.length;
     }
 
     editorEl.setSelectionRange(insertPos, insertPos);
@@ -9955,9 +10337,11 @@ OUTPUT FORMAT:
 
     updateLLMIndicator();
 
-    const imageGenPrompt = infoPrompt && infoPrompt.buildImagePrompt
-      ? infoPrompt.buildImagePrompt(sourceText, curTab.content).prompt
-      : buildInfographicImagePrompt(sourceText, curTab.content);
+    const imageGenPrompt = (isMarkdownSource && infoPrompt && typeof infoPrompt.buildMarkdownInfographicPrompt === 'function')
+      ? infoPrompt.buildMarkdownInfographicPrompt(sourceText, { title: curTab.title || '', aspect: (config.image && config.image.aspectRatio) || '16:9' })
+      : (infoPrompt && infoPrompt.buildImagePrompt
+        ? infoPrompt.buildImagePrompt(sourceText, curTab.content).prompt
+        : buildInfographicImagePrompt(sourceText, curTab.content));
     let imageModel = (config.image && config.image.model) ? config.image.model.trim() : '';
     if (!imageModel) {
       imageModel = 'gemini-3.1-flash-lite-image';
@@ -9974,7 +10358,19 @@ OUTPUT FORMAT:
     };
 
     if (window.backend && window.backend.generateImageAsync) {
-      window.backend.generateImageAsync(reqId, imageGenPrompt, JSON.stringify(imageConfig), curTab.path || '');
+      preparePromptWithPiiMaskAsync(imageGenPrompt, imageConfig).then((piiImg) => {
+        if (piiImg && piiImg.cancelled) {
+          window.__onLLMResult(reqId, '', '送信がキャンセルされました（PII保護）');
+          return;
+        }
+        let finalPrompt = piiImg ? piiImg.prompt : imageGenPrompt;
+        if (piiImg && piiImg.mappings && piiImg.mappings.length > 0) {
+          finalPrompt += '\n\n(Note: Do not render literal bracketed placeholders such as [組織A] or [人物A] as visible text in the image.)';
+        }
+        window.backend.generateImageAsync(reqId, finalPrompt, JSON.stringify(imageConfig), curTab.path || '');
+      }).catch((err) => {
+        window.__onLLMResult(reqId, '', `PII検査エラーにより送信を中止しました: ${err && err.message ? err.message : err}`);
+      });
     } else {
       setTimeout(() => {
         window.__onLLMResult(reqId, `![Generated Diagram](https://placehold.co/800x450/252526/ffffff?text=Gemini+Infographic)`, '');
@@ -14494,6 +14890,142 @@ OUTPUT FORMAT:
     refreshGhostLocalUi();
     refreshDecisionLocalUi();
     if (typeof refreshLiteLocalUi === 'function') refreshLiteLocalUi();
+    syncPiiMaskSettingsUi();
+    refreshPiiFilterLocalUi();
+  }
+
+  let piiMaskUiBound = false;
+  function syncPiiMaskSettingsUi() {
+    if (!window.PiiMasker) return;
+    const presetEl = document.getElementById('cfg-pii-preset');
+    const keyEl = document.getElementById('cfg-pii-key');
+    const entitiesEl = document.getElementById('cfg-pii-entities');
+    const contactEl = document.getElementById('cfg-pii-contact');
+    const idEl = document.getElementById('cfg-pii-id');
+    const finEl = document.getElementById('cfg-pii-fin');
+    if (!presetEl || !keyEl || !entitiesEl || !contactEl || !idEl || !finEl) return;
+
+    const loaded = window.PiiMasker.loadMaskSettings(typeof window.localStorage !== 'undefined' ? window.localStorage : null);
+    presetEl.value = loaded.preset;
+    keyEl.checked = loaded.groups.key;
+    entitiesEl.checked = loaded.groups.entities;
+    contactEl.checked = loaded.groups.contact;
+    idEl.checked = loaded.groups.id;
+    finEl.checked = loaded.groups.fin;
+
+    if (!piiMaskUiBound) {
+      piiMaskUiBound = true;
+      presetEl.addEventListener('change', () => {
+        const p = window.PiiMasker.MASK_PRESETS[presetEl.value];
+        if (!p) return;
+        keyEl.checked = p.key;
+        entitiesEl.checked = p.entities;
+        contactEl.checked = p.contact;
+        idEl.checked = p.id;
+        finEl.checked = p.fin;
+      });
+      [keyEl, entitiesEl, contactEl, idEl, finEl].forEach((el) => {
+        el.addEventListener('change', () => {
+          const norm = window.PiiMasker.normalizeMaskSettings({
+            groups: {
+              key: keyEl.checked,
+              entities: entitiesEl.checked,
+              contact: contactEl.checked,
+              id: idEl.checked,
+              fin: finEl.checked
+            }
+          });
+          presetEl.value = norm.preset;
+        });
+      });
+    }
+  }
+
+  let piiFilterDownloading = false;
+  let piiFilterUiBound = false;
+  async function refreshPiiFilterLocalUi() {
+    const statusEl = document.getElementById('pii-filter-status');
+    const installBtn = document.getElementById('btn-pii-filter-install');
+    const cancelBtn = document.getElementById('btn-pii-filter-cancel');
+    const removeBtn = document.getElementById('btn-pii-filter-remove');
+    if (!statusEl || !installBtn) return;
+
+    if (!piiFilterUiBound) {
+      piiFilterUiBound = true;
+      installBtn.addEventListener('click', async () => {
+        if (!window.backend || !window.backend.installPiiFilterAsync) return;
+        piiFilterDownloading = true;
+        statusEl.textContent = 'Layer 2 (syki-filter): ダウンロード開始中...';
+        installBtn.classList.add('hidden');
+        if (cancelBtn) cancelBtn.classList.remove('hidden');
+        if (removeBtn) removeBtn.classList.add('hidden');
+        await window.backend.installPiiFilterAsync('pii_' + Date.now());
+      });
+      if (cancelBtn) {
+        cancelBtn.addEventListener('click', async () => {
+          if (window.backend && window.backend.cancelPiiFilterInstall) {
+            await window.backend.cancelPiiFilterInstall();
+          }
+        });
+      }
+      if (removeBtn) {
+        removeBtn.addEventListener('click', async () => {
+          if (window.backend && window.backend.removePiiFilter) {
+            await window.backend.removePiiFilter();
+            refreshPiiFilterLocalUi();
+          }
+        });
+      }
+      if (window.backend && typeof window.backend.on === 'function') {
+        window.backend.on('pii:install', (ev) => {
+          if (!ev) return;
+          if (ev.state === 'progress') {
+            piiFilterDownloading = true;
+            const pct = ev.total > 0 ? Math.min(100, Math.round((ev.done / ev.total) * 100)) : 0;
+            statusEl.textContent = `Layer 2 (syki-filter): ダウンロード中 (${ev.stage}: ${pct}%)`;
+          } else if (ev.state === 'done') {
+            piiFilterDownloading = false;
+            refreshPiiFilterLocalUi();
+          } else if (ev.state === 'canceled') {
+            piiFilterDownloading = false;
+            statusEl.textContent = 'Layer 2 (syki-filter): キャンセルされました';
+            refreshPiiFilterLocalUi();
+          } else if (ev.state === 'error') {
+            piiFilterDownloading = false;
+            statusEl.textContent = `Layer 2 (syki-filter): エラー (${ev.message || 'failed'})`;
+            refreshPiiFilterLocalUi();
+          }
+        });
+      }
+    }
+
+    if (!window.backend || !window.backend.getPiiModelStatus) {
+      statusEl.textContent = 'Layer 2 (syki-filter): バックエンド未接続';
+      return;
+    }
+    try {
+      const st = await window.backend.getPiiModelStatus();
+      piiFilterDownloading = Boolean(st && st.downloading);
+      if (piiFilterDownloading) {
+        installBtn.classList.add('hidden');
+        if (cancelBtn) cancelBtn.classList.remove('hidden');
+        if (removeBtn) removeBtn.classList.add('hidden');
+        return;
+      }
+      if (cancelBtn) cancelBtn.classList.add('hidden');
+      if (st && st.available) {
+        const mb = st.size_bytes ? (st.size_bytes / (1024 * 1024)).toFixed(1) : '127.4';
+        statusEl.textContent = `Layer 2 (syki-filter): 導入済み (${mb} MiB${st.installed ? '' : ' / Dev'})`;
+        installBtn.classList.add('hidden');
+        if (removeBtn) removeBtn.classList.toggle('hidden', !st.installed);
+      } else {
+        statusEl.textContent = 'Layer 2 (syki-filter): 未導入（youshinh/syki-filter）';
+        installBtn.classList.remove('hidden');
+        if (removeBtn) removeBtn.classList.add('hidden');
+      }
+    } catch (e) {
+      statusEl.textContent = 'Layer 2 (syki-filter): 状態取得エラー';
+    }
   }
 
   function closeSettings() {
@@ -15212,6 +15744,25 @@ OUTPUT FORMAT:
     }
     const checkUpdatesSaveCheckbox = document.getElementById('cfg-check-updates');
     if (checkUpdatesSaveCheckbox) config.general.checkUpdates = checkUpdatesSaveCheckbox.checked;
+
+    if (window.PiiMasker && typeof window.localStorage !== 'undefined') {
+      const keyEl = document.getElementById('cfg-pii-key');
+      const entitiesEl = document.getElementById('cfg-pii-entities');
+      const contactEl = document.getElementById('cfg-pii-contact');
+      const idEl = document.getElementById('cfg-pii-id');
+      const finEl = document.getElementById('cfg-pii-fin');
+      if (keyEl && entitiesEl && contactEl && idEl && finEl) {
+        window.PiiMasker.saveMaskSettings(window.localStorage, {
+          groups: {
+            key: keyEl.checked,
+            entities: entitiesEl.checked,
+            contact: contactEl.checked,
+            id: idEl.checked,
+            fin: finEl.checked
+          }
+        });
+      }
+    }
 
     // Snapshot comparison for differential / dirty updates
     const prev = openedConfigSnapshot || {};

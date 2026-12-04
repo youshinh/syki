@@ -99,6 +99,11 @@
     'generateCliCommandAsync',
     'getAvailableSkillsJSON',
     'getSkillInstruction',
+    'getPiiModelStatus',
+    'installPiiFilterAsync',
+    'cancelPiiFilterInstall',
+    'removePiiFilter',
+    'extractPiiSpans',
 
     // F07 IME & F08 Printing
     'setIMEMode',

@@ -1,0 +1,308 @@
+// Unit tests for pii_masker.js: deterministic local PII masking & restoration.
+const assert = require('node:assert/strict');
+
+global.window = global;
+const PM = require('./pii_masker.js');
+
+// ---- empty / no-hit fast path -----------------------------------------------------------------------
+(function testEmptyAndNoHitFastPath() {
+  const emptyRes = PM.maskText('');
+  assert.deepEqual(emptyRes, { maskedText: '', mappings: [], hitCount: 0 });
+
+  const nullRes = PM.maskText(null);
+  assert.deepEqual(nullRes, { maskedText: '', mappings: [], hitCount: 0 });
+
+  const plain = '今日は2026-12-04の議事録を整理します。Markdownの**太字**もそのままです。';
+  const noHit = PM.maskText(plain);
+  assert.equal(noHit.hitCount, 0);
+  assert.equal(noHit.maskedText, plain);
+  assert.deepEqual(noHit.mappings, []);
+
+  assert.equal(PM.unmaskText(null, noHit.mappings), '');
+  assert.equal(PM.unmaskText('', noHit.mappings), '');
+  assert.equal(PM.unmaskText(plain, null), plain);
+  assert.equal(PM.unmaskText(plain, []), plain);
+})();
+
+// ---- built-in regex PII detection ------------------------------------------------------------------
+(function testRegexPiiDetection() {
+  const input = [
+    '連絡先: tanaka.taro+work@example.co.jp / sub@corp.example.com',
+    '携帯: 090-1234-5678 / 固定: 03-1234-5678 / フリーダイヤル: 0120-123-456',
+    '住所: 〒100-0001 東京都千代田区千代田1-1',
+    '別住所: 大阪府大阪市北区梅田1-2-3',
+    'マイナンバー風: 123456789012 / カード風: 4111-2222-3333-4444',
+    'APIキー: sk-proj-abcdef1234567890 / ghp_1234567890abcdef1234 / AIzaSyD1234567890abcdefg',
+    'ヘッダ: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig'
+  ].join('\n');
+
+  const res = PM.maskText(input);
+  assert.equal(res.hitCount, 13);
+
+  // Ensure no raw PII remains in maskedText.
+  [
+    'tanaka.taro+work@example.co.jp',
+    'sub@corp.example.com',
+    '090-1234-5678',
+    '03-1234-5678',
+    '0120-123-456',
+    '100-0001',
+    '東京都千代田区千代田1-1',
+    '大阪府大阪市北区梅田1-2-3',
+    '123456789012',
+    '4111-2222-3333-4444',
+    'sk-proj-abcdef1234567890',
+    'ghp_1234567890abcdef1234',
+    'AIzaSyD1234567890abcdefg',
+    'eyJhbGciOiJIUzI1NiJ9'
+  ].forEach((secret) => {
+    assert.ok(!res.maskedText.includes(secret), 'PII survived masking: ' + secret);
+  });
+
+  // Check expected non-Markdown-colliding placeholders.
+  assert.ok(res.maskedText.includes('[メールA]'));
+  assert.ok(res.maskedText.includes('[メールB]'));
+  assert.ok(res.maskedText.includes('[電話A]'));
+  assert.ok(res.maskedText.includes('[電話B]'));
+  assert.ok(res.maskedText.includes('[電話C]'));
+  assert.ok(res.maskedText.includes('[住所A]'));
+  assert.ok(res.maskedText.includes('[住所B]'));
+  assert.ok(res.maskedText.includes('[番号A]'));
+  assert.ok(res.maskedText.includes('[番号B]'));
+  assert.ok(res.maskedText.includes('[キーA]'));
+  assert.ok(res.maskedText.includes('[キーB]'));
+  assert.ok(res.maskedText.includes('[キーC]'));
+  assert.ok(res.maskedText.includes('[キーD]'));
+
+  // Round-trip restoration.
+  assert.equal(PM.unmaskText(res.maskedText, res.mappings), input);
+})();
+
+// ---- custom dictionary longest-match priority & repeated-occurrence consistency --------------------
+(function testCustomDictionaryPriorityAndConsistency() {
+  const text = '株式会社〇〇開発の田中様は株式会社〇〇開発の担当者です。親会社の〇〇とも連携します。案件Xも確認。';
+  const res = PM.maskText(text, {
+    customEntries: [
+      { term: '〇〇', category: 'org' },
+      { term: '株式会社〇〇開発', category: 'org' },
+      { term: '田中', category: 'person' },
+      '案件X'
+    ]
+  });
+
+  assert.equal(res.hitCount, 5);
+  assert.equal(
+    res.maskedText,
+    '[組織A]の[人物A]様は[組織A]の担当者です。親会社の[組織B]とも連携します。[カスタムA]も確認。'
+  );
+
+  const orgA = res.mappings.find((m) => m.token === '[組織A]');
+  assert.deepEqual(orgA, {
+    token: '[組織A]',
+    original: '株式会社〇〇開発',
+    category: 'org',
+    count: 2
+  });
+
+  assert.equal(PM.unmaskText(res.maskedText, res.mappings), text);
+})();
+
+// ---- enabledCategories filtering & AA+ label rollover ----------------------------------------------
+(function testEnabledCategoriesAndLabelRollover() {
+  const emails = Array.from({ length: 28 }, (_, i) => `user${i}@example.com`).join(' ');
+  const res = PM.maskText(emails + ' 090-1111-2222', {
+    enabledCategories: { phone: false }
+  });
+
+  assert.equal(res.hitCount, 28);
+  assert.ok(res.maskedText.includes('[メールA]'));
+  assert.ok(res.maskedText.includes('[メールZ]'));
+  assert.ok(res.maskedText.includes('[メールAA]'));
+  assert.ok(res.maskedText.includes('[メールAB]'));
+  assert.ok(res.maskedText.includes('090-1111-2222'), 'disabled category must remain unmasked');
+  assert.equal(PM.unmaskText(res.maskedText, res.mappings), emails + ' 090-1111-2222');
+})();
+
+// ---- round-trip fidelity with $ patterns and nested placeholder-like strings -----------------------
+(function testRoundTripFidelityWithDollarAndTokenStrings() {
+  const input = '秘密値 $1 $& $$ と [組織B] を含む文字列と mail@example.com を送信';
+  const res = PM.maskText(input, {
+    customEntries: [
+      { term: '秘密値 $1 $& $$ と [組織B]', category: 'project' }
+    ]
+  });
+
+  assert.equal(res.hitCount, 2);
+  assert.equal(res.maskedText, '[案件A] を含む文字列と [メールA] を送信');
+
+  // Simulated cloud LLM response reordering & duplicating placeholders.
+  const cloudReply = '確認しました: [メールA] 宛てに [案件A] を共有してください（再掲: [案件A]）。';
+  const restored = PM.unmaskText(cloudReply, res.mappings);
+  assert.equal(
+    restored,
+    '確認しました: mail@example.com 宛てに 秘密値 $1 $& $$ と [組織B] を共有してください（再掲: 秘密値 $1 $& $$ と [組織B]）。'
+  );
+})();
+
+// ---- dictionary load / save / normalize with mock storage ------------------------------------------
+(function testDictionaryStorageHelpers() {
+  const map = Object.create(null);
+  const mockStorage = {
+    getItem(k) { return Object.prototype.hasOwnProperty.call(map, k) ? map[k] : null; },
+    setItem(k, v) { map[k] = String(v); }
+  };
+
+  assert.deepEqual(PM.loadDictionary(mockStorage), []);
+
+  const normalized = PM.normalizeDictionary([
+    '  株式会社テスト  ',
+    { term: '株式会社テスト', category: 'org' },
+    { term: '佐藤太郎', category: 'person' },
+    { term: '  ', category: 'org' },
+    null,
+    { term: '極秘プロジェクト', category: '案件' }
+  ]);
+  assert.deepEqual(normalized, [
+    { term: '株式会社テスト', category: 'custom' },
+    { term: '佐藤太郎', category: 'person' },
+    { term: '極秘プロジェクト', category: 'project' }
+  ]);
+
+  PM.saveDictionary(mockStorage, normalized);
+  assert.deepEqual(PM.loadDictionary(mockStorage), normalized);
+
+  // Corrupt JSON in storage must not throw.
+  mockStorage.setItem(PM.STORAGE_KEY, '{not-valid-json');
+  assert.deepEqual(PM.loadDictionary(mockStorage), []);
+
+  // Null / throwing storage must not throw.
+  assert.deepEqual(PM.loadDictionary(null), []);
+  assert.deepEqual(
+    PM.saveDictionary({ setItem() { throw new Error('QuotaExceeded'); } }, ['A']),
+    [{ term: 'A', category: 'custom' }]
+  );
+})();
+
+// ---- fin regex, placeholder collision skip, Span Merger, and missing-token report -------------
+(function testFinCollisionMergeAndReport() {
+  const input = '予算は1,200万円（税込¥1,320万）です。[組織A]と株式会社山田商事とSECRET_KEY_123を確認。';
+  const res = PM.maskText(input, {
+    customEntries: [{ term: '山田', category: 'person' }],
+    externalSpans: [
+      // Layer 0 irreversible secret
+      {
+        start: input.indexOf('SECRET_KEY_123'),
+        end: input.indexOf('SECRET_KEY_123') + 'SECRET_KEY_123'.length,
+        category: 'key',
+        layer: 0,
+        irreversible: true
+      },
+      // Layer 2 wider ORG span overlapping Layer 1 custom '山田' -> Union coverage, Layer 1 label wins unless Layer 2 is kept?
+      // Spec §3.2: Union range (株式会社山田商事), higher-priority layer label (person from Layer 1 here, or org if Layer 1 wasn't there).
+      {
+        start: input.indexOf('株式会社山田商事'),
+        end: input.indexOf('株式会社山田商事') + '株式会社山田商事'.length,
+        category: 'ORG',
+        layer: 2
+      }
+    ]
+  });
+
+  assert.ok(res.maskedText.includes('[金額A]'));
+  assert.ok(res.maskedText.includes('[金額B]'));
+  assert.ok(res.maskedText.includes('[秘密除去]'));
+  assert.ok(!res.maskedText.includes('SECRET_KEY_123'));
+  assert.ok(!res.maskedText.includes('株式会社山田商事'));
+  // Original text already contains [組織A], so if an org token were generated it must skip [組織A].
+  assert.ok(!res.mappings.some((m) => m.token === '[秘密除去]'));
+
+  // Test collision skip explicitly with ORG span when [組織A] is in input.
+  const colInput = '既出[組織A]と株式会社テストの件';
+  const colRes = PM.maskText(colInput, {
+    externalSpans: [
+      {
+        start: colInput.indexOf('株式会社テスト'),
+        end: colInput.indexOf('株式会社テスト') + '株式会社テスト'.length,
+        category: 'ORG',
+        layer: 2
+      }
+    ]
+  });
+  assert.equal(colRes.maskedText, '既出[組織A]と[組織B]の件');
+  assert.equal(PM.unmaskText(colRes.maskedText, colRes.mappings), colInput);
+
+  // Test missing token detection in unmaskTextWithReport.
+  const report = PM.unmaskTextWithReport('要約: 既出[組織A]のみ言及。', colRes.mappings);
+  assert.deepEqual(report.missingTokens, ['[組織B]']);
+  assert.equal(report.restoredCount, 0);
+})();
+
+// 8. Layer 2 model outputs: BIO labels, unknown-genre fallback, offset recovery, minScore, and presets
+{
+  const text = '株式会社アルファの佐藤様（顧客ID: C-998812）と謎のプロジェクトXについて東京都港区芝公園1-2-3で打ち合わせ。';
+  const externalSpans = [
+    // BIO prefix label
+    { start: 0, end: 8, text: '株式会社アルファ', label: 'B-ORG', score: 0.95 },
+    // Standard PER without honorific
+    { start: 9, end: 11, text: '佐藤', label: 'PER', score: 0.92 },
+    // Unknown label but heuristic rescues as id
+    { start: 18, end: 26, text: 'C-998812', label: 'UNKNOWN', score: 0.88 },
+    // Unknown label and no heuristic match -> falls back to [機密A]
+    { start: 28, end: 36, text: 'プロジェクトX', label: 'MISC', score: 0.80 },
+    // Missing/shifted offsets recovered via ext.text
+    { start: 0, end: 0, text: '東京都港区芝公園1-2-3', label: 'LOC', score: 0.90 },
+    // Low confidence filtered out when minScore is set
+    { start: 39, end: 43, text: '打ち合わせ', label: 'ORG', score: 0.30 }
+  ];
+
+  const masked = PiiMasker.maskText(text, { externalSpans, minScore: 0.5 });
+  assert.ok(masked.maskedText.includes('[組織A]の[人物A]様'));
+  assert.ok(masked.maskedText.includes('顧客ID: [番号A]'));
+  assert.ok(masked.maskedText.includes('[機密A]'));
+  assert.ok(masked.maskedText.includes('[住所A]'));
+  assert.ok(masked.maskedText.includes('打ち合わせ'), 'low score span must be skipped');
+
+  const restored = PiiMasker.unmaskText(masked.maskedText, masked.mappings);
+  assert.equal(restored, text);
+}
+
+// 9. 5-group toggles, 3 presets, persistence, and Layer 2 skip optimization
+{
+  const store = new Map();
+  const mockStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v))
+  };
+
+  // Default is strict (all ON)
+  const def = PiiMasker.loadMaskSettings(mockStorage);
+  assert.equal(def.preset, 'strict');
+  assert.equal(PiiMasker.needsLayer2Model(def), true);
+
+  // Minimal: only key ON -> Layer 2 skipped
+  const savedMin = PiiMasker.saveMaskSettings(mockStorage, { preset: 'minimal' });
+  assert.equal(savedMin.preset, 'minimal');
+  const minEnabled = PiiMasker.resolveEnabledCategories(savedMin);
+  assert.equal(minEnabled.key, true);
+  assert.equal(minEnabled.org, false);
+  assert.equal(minEnabled.fin, false);
+  assert.equal(PiiMasker.needsLayer2Model(minEnabled), false);
+
+  // Standard: contact + id ON, entities + fin OFF -> Layer 2 needed (address/id)
+  const savedStd = PiiMasker.saveMaskSettings(mockStorage, { preset: 'standard' });
+  const stdEnabled = PiiMasker.resolveEnabledCategories(savedStd);
+  assert.equal(stdEnabled.email, true);
+  assert.equal(stdEnabled.id, true);
+  assert.equal(stdEnabled.org, false);
+  assert.equal(stdEnabled.fin, false);
+  assert.equal(PiiMasker.needsLayer2Model(stdEnabled), true);
+
+  // Custom: only key + fin ON -> Layer 2 skipped (0ms regex only)
+  const savedFinOnly = PiiMasker.saveMaskSettings(mockStorage, {
+    groups: { key: true, entities: false, contact: false, id: false, fin: true }
+  });
+  assert.equal(savedFinOnly.preset, 'custom');
+  assert.equal(PiiMasker.needsLayer2Model(savedFinOnly), false);
+}
+
+console.log('pii_masker_test: all assertions passed');

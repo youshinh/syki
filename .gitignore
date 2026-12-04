@@ -8,3 +8,9 @@ node_modules/
 .env
 evals/reports/
 .agents/
+tools/pii/artifacts/
+tools/pii/data/
+tools/pii/hf_release/
+tools/pii/rust_smoke/target/
+__pycache__/
+*.pyc

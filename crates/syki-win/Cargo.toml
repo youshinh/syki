@@ -18,6 +18,8 @@ sha2.workspace = true
 ureq.workspace = true
 webview2-com.workspace = true
 windows-core.workspace = true
+ort.workspace = true
+tokenizers.workspace = true
 
 [dependencies.windows]
 workspace = true

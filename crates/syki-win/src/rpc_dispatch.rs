@@ -565,6 +565,39 @@ impl CoreState {
                 RpcResponse::ok(&req.id, json!(cancelled))
             }
 
+            "getPiiModelStatus" => {
+                let status = crate::pii::get_status(&self.env.data_dir);
+                RpcResponse::ok(&req.id, serde_json::to_value(status).unwrap_or(Value::Null))
+            }
+
+            "installPiiFilterAsync" => {
+                let req_id = param_str(&req.params, 0, "reqId")
+                    .unwrap_or_else(|| format!("pii_{}", chrono::Utc::now().timestamp_millis()));
+                let sender = self.event_sender.lock().expect("event_sender mutex").clone();
+                crate::pii::install_pii_filter_async(req_id, self.env.data_dir.clone(), sender);
+                RpcResponse::ok(&req.id, json!(true))
+            }
+
+            "cancelPiiFilterInstall" => {
+                let cancelled = crate::pii::cancel_install();
+                RpcResponse::ok(&req.id, json!(cancelled))
+            }
+
+            "removePiiFilter" => {
+                match crate::pii::remove_pii_filter(&self.env.data_dir) {
+                    Ok(()) => RpcResponse::ok(&req.id, json!(true)),
+                    Err(e) => RpcResponse::err(&req.id, e),
+                }
+            }
+
+            "extractPiiSpans" => {
+                let text = param_str(&req.params, 0, "text").unwrap_or_default();
+                match crate::pii::extract_pii_spans(&self.env.data_dir, &text) {
+                    Ok(spans) => RpcResponse::ok(&req.id, serde_json::to_value(spans).unwrap_or(Value::Null)),
+                    Err(e) => RpcResponse::err(&req.id, e),
+                }
+            }
+
             "getScrapDir" => {
                 let dir = ScrapStore::resolve_scrap_dir(&self.config_store.scrap_dir());
                 RpcResponse::ok(&req.id, json!(dir.to_string_lossy()))
