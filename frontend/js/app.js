@@ -5314,8 +5314,15 @@
   // Returns the request id, or null when it cannot start.
   function isCloudEndpoint(cfg) {
     const c = cfg || (config && config.text) || {};
+    const provider = String(c.provider || '').trim().toLowerCase();
+    if (provider === 'syki-lite' || provider === 'syki-ghost' || provider === 'syki-decision') {
+      return false;
+    }
     const base = String(c.baseUrl || '').trim().toLowerCase();
     if (!base) return false;
+    if (base.startsWith('syki-lite://') || base.startsWith('syki-ghost://') || base.startsWith('syki-decision://')) {
+      return false;
+    }
     return !(base.includes('localhost') || base.includes('127.0.0.1') || base.includes('[::1]'));
   }
 
