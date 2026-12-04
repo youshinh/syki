@@ -5399,8 +5399,21 @@
     return applyPiiMaskWithSpans(raw, llmCfg, syncSpans);
   }
 
-  function showPiiConfirmModalAsync(res) {
+  function formatPiiDestinationLabel(llmCfg) {
+    const cfg = llmCfg || (config && config.text) || {};
+    const model = String(cfg.model || 'unknown').trim();
+    const base = String(cfg.baseUrl || '').trim();
+    let host = base;
+    try {
+      if (base) host = new URL(base).host;
+    } catch (_) {}
+    const prefix = typeof t === 'function' ? t('piiConfirmDestLabel') : '送信先モデル:';
+    return host ? `${prefix} ${model} (${host})` : `${prefix} ${model}`;
+  }
+
+  function showPiiConfirmModalAsync(res, llmCfg) {
     const modal = document.getElementById('pii-confirm-modal');
+    const destEl = document.getElementById('pii-confirm-destination');
     const summaryEl = document.getElementById('pii-confirm-summary');
     const listEl = document.getElementById('pii-confirm-list');
     const previewEl = document.getElementById('pii-confirm-preview');
@@ -5409,6 +5422,9 @@
     const btnClose = document.getElementById('btn-pii-confirm-close');
     if (!modal || !summaryEl || !listEl || !previewEl || !btnSend || !btnCancel) {
       return Promise.resolve(null);
+    }
+    if (destEl) {
+      destEl.textContent = formatPiiDestinationLabel(llmCfg);
     }
     const mappings = Array.isArray(res && res.mappings) ? res.mappings : [];
     const checkboxes = [];
@@ -5536,11 +5552,12 @@
       }
       return { prompt: raw, mappings: null, cancelled: false };
     }
-    const modalResult = await showPiiConfirmModalAsync(res);
+    const modalResult = await showPiiConfirmModalAsync(res, llmCfg);
     if (modalResult === null) {
       const mappings = Array.isArray(res.mappings) ? res.mappings : [];
       const previewLines = mappings.slice(0, 8).map((m) => `- ${m.token} ← ${m.original} (${m.count}件)`);
-      const msg = `クラウド送信前に機密情報を仮名化しました（${res.hitCount}件）:\n\n${previewLines.join('\n')}\n\n送信しますか？`;
+      const destLine = formatPiiDestinationLabel(llmCfg);
+      const msg = `${destLine}\nクラウド送信前に機密情報を仮名化しました（${res.hitCount}件）:\n\n${previewLines.join('\n')}\n\n送信しますか？`;
       if (typeof window.confirm === 'function' && !window.confirm(msg)) {
         return { prompt: raw, mappings: null, cancelled: true };
       }
@@ -5550,6 +5567,26 @@
       return { prompt: raw, mappings: null, cancelled: true };
     }
     return { prompt: modalResult.maskedText, mappings: modalResult.mappings, cancelled: false };
+  }
+
+  function dispatchProtectedQueryLLM(reqId, promptPayload, llmCfg) {
+    const cfg = llmCfg || (config && config.text) || {};
+    preparePromptWithPiiMaskAsync(promptPayload, cfg).then((piiRes) => {
+      if (piiRes && piiRes.cancelled) {
+        window.__onLLMResult(reqId, '', '送信がキャンセルされました（PII保護）');
+        return;
+      }
+      const reqInfo = pendingLLMRequests.get(reqId);
+      if (reqInfo && piiRes && piiRes.mappings) {
+        reqInfo.piiMappings = piiRes.mappings;
+      }
+      const finalPrompt = piiRes ? piiRes.prompt : promptPayload;
+      Promise.resolve(window.backend.queryLLMAsync(reqId, finalPrompt, JSON.stringify(cfg))).catch((err) => {
+        window.__onLLMResult(reqId, '', String((err && err.message) || err || 'queryLLMAsync failed'));
+      });
+    }).catch((err) => {
+      window.__onLLMResult(reqId, '', `PII検査エラーにより送信を中止しました: ${err && err.message ? err.message : err}`);
+    });
   }
 
   function buildFallbackSykiApi() {
@@ -9028,7 +9065,7 @@
     }
 
     if (window.backend && window.backend.queryLLMAsync) {
-      window.backend.queryLLMAsync(reqId, promptPayload, JSON.stringify(config.text));
+      dispatchProtectedQueryLLM(reqId, promptPayload, config.text);
     } else {
       setTimeout(() => {
         window.__onLLMResult(reqId, targetText, '');
@@ -9564,7 +9601,24 @@
           apiKey: (config.cli && config.cli.apiKey) || borrowedApiKey(cliBaseUrl, [{ baseUrl: config.text.baseUrl || 'http://localhost:11434', apiKey: config.text.apiKey }]),
           systemPrompt: (config.cli && config.cli.systemPrompt) || ''
         };
-        window.backend.generateCliCommandAsync(reqID, promptText, JSON.stringify(effectiveCliConfig), JSON.stringify(contextMeta));
+        preparePromptWithPiiMaskAsync(promptText, effectiveCliConfig).then((piiCli) => {
+          if (piiCli && piiCli.cancelled) {
+            window.__aiCliGenCallbacks.delete(reqID);
+            reject(new Error('送信がキャンセルされました（PII保護）'));
+            return;
+          }
+          const origCb = window.__aiCliGenCallbacks.get(reqID);
+          if (origCb && piiCli && piiCli.mappings && piiCli.mappings.length > 0 && window.PiiMasker) {
+            window.__aiCliGenCallbacks.set(reqID, (cmd, errStr, valResult) => {
+              const restoredCmd = cmd ? window.PiiMasker.unmaskText(cmd, piiCli.mappings) : cmd;
+              origCb(restoredCmd, errStr, valResult);
+            });
+          }
+          window.backend.generateCliCommandAsync(reqID, piiCli ? piiCli.prompt : promptText, JSON.stringify(effectiveCliConfig), JSON.stringify(contextMeta));
+        }).catch((err) => {
+          window.__aiCliGenCallbacks.delete(reqID);
+          reject(err);
+        });
       });
 
       let cleanCmd = (genRes.cmd || '').trim();
@@ -10059,7 +10113,7 @@ OUTPUT FORMAT:
     });
 
     if (window.backend && window.backend.queryLLMAsync) {
-      window.backend.queryLLMAsync(reqId, promptPayload, JSON.stringify(llmCfg));
+      dispatchProtectedQueryLLM(reqId, promptPayload, llmCfg);
     } else {
       setTimeout(() => {
         const mockMermaid = '```mermaid\nflowchart TD\n  A["' + targetText.substring(0, 15).replace(/"/g, "'") + '"] --> B["分析・整理"]\n  B --> C["出力・図解"]\n```';
@@ -10418,7 +10472,7 @@ OUTPUT FORMAT:
     const promptPayload = `以下のMermaid図の構造と意味を理解し、GeminiやMidjourney等でMaterial Design 3（Action Blue, フラット単色, 白カード28px角丸, ドロップシャドウ・グラデーション禁止, Noto Sans JP）に完全準拠した美麗なインフォグラフィック図解を生成するための「英語プロンプト」を出力してください。\n\n【推奨ベースプロンプト】:\n${infoPrompt}\n\n【Mermaid図】:\n${mermaidCode}\n\n回答はプロンプト（英語）のみを引用形式で出力してください。`;
 
     if (window.backend && window.backend.queryLLMAsync) {
-      window.backend.queryLLMAsync(reqId, promptPayload, JSON.stringify(config.text));
+      dispatchProtectedQueryLLM(reqId, promptPayload, config.text);
     } else {
       setTimeout(() => {
         window.__onLLMResult(reqId, `> ${infoPrompt}`, '');
@@ -12849,11 +12903,7 @@ OUTPUT FORMAT:
       : `Summarize the following terminal output as concise Markdown bullet points:\n- Outcome and counts (pass/fail/skip)\n- Prioritize any errors or warnings with exact file names and reasons\n- Next actions (1-2 lines if needed)\nOmit verbose path listings and preamble; output only clean Markdown.\n\n\`\`\`\n${clipped}\n\`\`\``;
 
     if (window.backend && window.backend.queryLLMAsync) {
-      Promise.resolve(
-        window.backend.queryLLMAsync(reqId, promptPayload, JSON.stringify((config && config.text) || {}))
-      ).catch((err) => {
-        window.__onLLMResult(reqId, '', String((err && err.message) || err || 'queryLLMAsync failed'));
-      });
+      dispatchProtectedQueryLLM(reqId, promptPayload, (config && config.text) || {});
     } else {
       setTimeout(() => {
         const lines = clipped.split(/\r?\n/).filter((l) => l.trim()).slice(-6);
