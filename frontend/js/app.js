@@ -5576,6 +5576,43 @@
     return { prompt: modalResult.maskedText, mappings: modalResult.mappings, cancelled: false };
   }
 
+  async function resolveRoutedTextModelAsync({ inputText, instruction, opKind, promptPayload, baseCfgOverride }) {
+    const rawPrompt = String(promptPayload || '');
+    const baseTextCfg = (config && config.text) || {};
+    if (!window.ModelRouter) {
+      return {
+        tier: 'standard',
+        cfg: Object.assign({}, baseTextCfg, baseCfgOverride || {}),
+        prompt: rawPrompt
+      };
+    }
+    const sel = await window.ModelRouter.selectTextTierAsync({
+      inputText: String(inputText || ''),
+      instruction: String(instruction || ''),
+      opKind: String(opKind || 'ask'),
+      config,
+      decisionFn: (req) => queryDecisionModel({
+        input: req.input,
+        choices: req.choices,
+        fallback: req.fallback,
+        prompt: req.prompt,
+        timeoutMs: 6000
+      })
+    });
+    let resolvedCfg = window.ModelRouter.resolveTextModelConfig(config, sel.tier);
+    if (baseCfgOverride && typeof baseCfgOverride === 'object') {
+      resolvedCfg = Object.assign({}, resolvedCfg, baseCfgOverride);
+    }
+    const isJa = /[一-龠ぁ-んァ-ヶ]/.test(rawPrompt) || (config && config.general && config.general.language === 'ja');
+    const soft = window.ModelRouter.applySoftOutputLimit(resolvedCfg, rawPrompt, isJa);
+    return {
+      tier: sel.tier,
+      by: sel.by,
+      cfg: soft.cfg,
+      prompt: soft.prompt
+    };
+  }
+
   function dispatchProtectedQueryLLM(reqId, promptPayload, llmCfg) {
     const cfg = llmCfg || (config && config.text) || {};
     preparePromptWithPiiMaskAsync(promptPayload, cfg).then((piiRes) => {
@@ -5735,11 +5772,11 @@
         if (text !== null) {
           window.__onLLMResult(reqId, text, '');
         } else {
-          dispatchLlmToBackend(reqId, effectivePrompt);
+          dispatchLlmToBackend(reqId, effectivePrompt, o.llmCfg);
         }
       });
     } else {
-      dispatchLlmToBackend(reqId, effectivePrompt);
+      dispatchLlmToBackend(reqId, effectivePrompt, o.llmCfg);
     }
     return reqId;
   }
@@ -5754,9 +5791,9 @@
   }
 
   // Shared by startLlmTask's real path and its browser-preview mock path (no window.backend at all).
-  function dispatchLlmToBackend(reqId, prompt) {
+  function dispatchLlmToBackend(reqId, prompt, llmCfg) {
     if (window.backend && window.backend.queryLLMAsync) {
-      window.backend.queryLLMAsync(reqId, prompt, JSON.stringify(buildLlmRequestConfig(prompt, config.text)));
+      window.backend.queryLLMAsync(reqId, prompt, JSON.stringify(buildLlmRequestConfig(prompt, llmCfg || config.text)));
     } else {
       setTimeout(() => {
         window.__onLLMResult(reqId, `(LLM生成完了)\n> "${prompt}"\nについての回答です。`, '');
@@ -8844,8 +8881,13 @@
         targetText,
         promptPayload: rawPromptPayload,
       });
-      const rawPromptForRewrite = nerveApplied.promptPayload;
-      const piiRewrite = await preparePromptWithPiiMaskAsync(rawPromptForRewrite, config && config.text);
+      const routedRewrite = await resolveRoutedTextModelAsync({
+        inputText: targetText,
+        instruction: effectiveInstruction,
+        opKind: 'rewrite',
+        promptPayload: nerveApplied.promptPayload
+      });
+      const piiRewrite = await preparePromptWithPiiMaskAsync(routedRewrite.prompt, routedRewrite.cfg);
       if (piiRewrite.cancelled) {
         return;
       }
@@ -8904,7 +8946,7 @@
       showMessage(t('rewriteInProgress'), 3000);
 
       if (window.backend && window.backend.queryLLMAsync) {
-        window.backend.queryLLMAsync(reqId, promptPayload, JSON.stringify(config.text));
+        window.backend.queryLLMAsync(reqId, promptPayload, JSON.stringify(routedRewrite.cfg));
       } else {
         setTimeout(() => {
           window.__onLLMResult(reqId, targetText, '');
@@ -8961,7 +9003,13 @@
       promptPayload: finalPrompt,
     });
 
-    const piiAsk = await preparePromptWithPiiMaskAsync(nerveAppliedAsk.promptPayload, config && config.text);
+    const routedAsk = await resolveRoutedTextModelAsync({
+      inputText: targetText,
+      instruction,
+      opKind: isDiagramRoute ? 'mermaid' : 'ask',
+      promptPayload: nerveAppliedAsk.promptPayload
+    });
+    const piiAsk = await preparePromptWithPiiMaskAsync(routedAsk.prompt, routedAsk.cfg);
     if (piiAsk.cancelled) {
       applyAnchorReplacement(curTab.id, anchorText, '', baseline);
       return;
@@ -8971,6 +9019,7 @@
       tabId: curTab.id,
       prompt: piiAsk.prompt,
       piiMappings: piiAsk.mappings,
+      llmCfg: routedAsk.cfg,
       anchorText: anchorText,
       label: instruction || targetText,
       injectedNerves: nerveAppliedAsk.injectedNerves,
@@ -9072,7 +9121,16 @@
     }
 
     if (window.backend && window.backend.queryLLMAsync) {
-      dispatchProtectedQueryLLM(reqId, promptPayload, config.text);
+      resolveRoutedTextModelAsync({
+        inputText: targetText,
+        instruction: '',
+        opKind: 'correction',
+        promptPayload
+      }).then((routed) => {
+        dispatchProtectedQueryLLM(reqId, routed.prompt, routed.cfg);
+      }).catch(() => {
+        dispatchProtectedQueryLLM(reqId, promptPayload, config.text);
+      });
     } else {
       setTimeout(() => {
         window.__onLLMResult(reqId, targetText, '');
@@ -10120,7 +10178,17 @@ OUTPUT FORMAT:
     });
 
     if (window.backend && window.backend.queryLLMAsync) {
-      dispatchProtectedQueryLLM(reqId, promptPayload, llmCfg);
+      resolveRoutedTextModelAsync({
+        inputText: targetText,
+        instruction: 'mermaid',
+        opKind: 'mermaid',
+        promptPayload,
+        baseCfgOverride: { systemPrompt: DEGRAM_MERMAID_SYSTEM_PROMPT }
+      }).then((routed) => {
+        dispatchProtectedQueryLLM(reqId, routed.prompt, routed.cfg);
+      }).catch(() => {
+        dispatchProtectedQueryLLM(reqId, promptPayload, llmCfg);
+      });
     } else {
       setTimeout(() => {
         const mockMermaid = '```mermaid\nflowchart TD\n  A["' + targetText.substring(0, 15).replace(/"/g, "'") + '"] --> B["分析・整理"]\n  B --> C["出力・図解"]\n```';
@@ -10479,7 +10547,16 @@ OUTPUT FORMAT:
     const promptPayload = `以下のMermaid図の構造と意味を理解し、GeminiやMidjourney等でMaterial Design 3（Action Blue, フラット単色, 白カード28px角丸, ドロップシャドウ・グラデーション禁止, Noto Sans JP）に完全準拠した美麗なインフォグラフィック図解を生成するための「英語プロンプト」を出力してください。\n\n【推奨ベースプロンプト】:\n${infoPrompt}\n\n【Mermaid図】:\n${mermaidCode}\n\n回答はプロンプト（英語）のみを引用形式で出力してください。`;
 
     if (window.backend && window.backend.queryLLMAsync) {
-      dispatchProtectedQueryLLM(reqId, promptPayload, config.text);
+      resolveRoutedTextModelAsync({
+        inputText: mermaidCode,
+        instruction: 'infographic prompt',
+        opKind: 'ask',
+        promptPayload
+      }).then((routed) => {
+        dispatchProtectedQueryLLM(reqId, routed.prompt, routed.cfg);
+      }).catch(() => {
+        dispatchProtectedQueryLLM(reqId, promptPayload, config.text);
+      });
     } else {
       setTimeout(() => {
         window.__onLLMResult(reqId, `> ${infoPrompt}`, '');
@@ -12910,7 +12987,16 @@ OUTPUT FORMAT:
       : `Summarize the following terminal output as concise Markdown bullet points:\n- Outcome and counts (pass/fail/skip)\n- Prioritize any errors or warnings with exact file names and reasons\n- Next actions (1-2 lines if needed)\nOmit verbose path listings and preamble; output only clean Markdown.\n\n\`\`\`\n${clipped}\n\`\`\``;
 
     if (window.backend && window.backend.queryLLMAsync) {
-      dispatchProtectedQueryLLM(reqId, promptPayload, (config && config.text) || {});
+      resolveRoutedTextModelAsync({
+        inputText: clipped,
+        instruction: 'summarize terminal output',
+        opKind: 'summary',
+        promptPayload
+      }).then((routed) => {
+        dispatchProtectedQueryLLM(reqId, routed.prompt, routed.cfg);
+      }).catch(() => {
+        dispatchProtectedQueryLLM(reqId, promptPayload, (config && config.text) || {});
+      });
     } else {
       setTimeout(() => {
         const lines = clipped.split(/\r?\n/).filter((l) => l.trim()).slice(-6);
@@ -14465,7 +14551,7 @@ OUTPUT FORMAT:
   // Clamp every numeric settings field on blur so users see what will be saved
   // (matches the min/max/step already declared on each <input> in index.html).
   wireNumberInputClamp('cfg-auto-delay', 200, 2000, 500);
-  wireNumberInputClamp('cfg-auto-tokens', 10, 100, 30);
+  wireNumberInputClamp('cfg-auto-tokens', 5, 100, 30);
   wireNumberInputClamp('cfg-max-pipe-size', 1, 100, 10);
 
   // Send To (Explorer right-click OCR): the section only exists where the native binding does
@@ -15573,6 +15659,29 @@ OUTPUT FORMAT:
     config.text.model = document.getElementById('cfg-model').value.trim() || 'qwen2.5:latest';
     config.text.apiKey = document.getElementById('cfg-api-key').value.trim();
     config.text.systemPrompt = document.getElementById('cfg-system-prompt').value.trim();
+    const readPositiveOrZero = (id) => {
+      const el = document.getElementById(id);
+      if (!el) return 0;
+      const n = parseInt(String(el.value || '').trim(), 10);
+      return Number.isFinite(n) && n > 0 ? n : 0;
+    };
+    config.text.maxOutputChars = readPositiveOrZero('cfg-text-max-output');
+    config.text.fastMaxInputChars = readPositiveOrZero('cfg-fast-max-input');
+    config.text.forceThinkingInputChars = readPositiveOrZero('cfg-force-thinking-input');
+    config.textFast = {
+      ...(config.textFast || {}),
+      baseUrl: (document.getElementById('cfg-fast-url')?.value || '').trim(),
+      model: (document.getElementById('cfg-fast-model')?.value || '').trim(),
+      apiKey: (document.getElementById('cfg-fast-key')?.value || '').trim(),
+      maxOutputChars: readPositiveOrZero('cfg-fast-max-output')
+    };
+    config.textThinking = {
+      ...(config.textThinking || {}),
+      baseUrl: (document.getElementById('cfg-thinking-url')?.value || '').trim(),
+      model: (document.getElementById('cfg-thinking-model')?.value || '').trim(),
+      apiKey: (document.getElementById('cfg-thinking-key')?.value || '').trim(),
+      maxOutputChars: readPositiveOrZero('cfg-thinking-max-output')
+    };
 
     config.autocomplete.enabled = document.getElementById('cfg-auto-enabled').checked;
     config.autocomplete.baseUrl = document.getElementById('cfg-auto-base-url').value.trim() || 'http://localhost:11434';
@@ -15584,7 +15693,7 @@ OUTPUT FORMAT:
     }
     const saveAutoTokensEl = document.getElementById('cfg-auto-tokens');
     if (saveAutoTokensEl) {
-      config.autocomplete.maxTokens = clampNumber(saveAutoTokensEl.value, 10, 100, 30);
+      config.autocomplete.maxTokens = clampNumber(saveAutoTokensEl.value, 5, 100, 30);
     }
 
     if (!config.action) config.action = {};

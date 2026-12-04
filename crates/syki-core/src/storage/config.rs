@@ -330,9 +330,9 @@ impl ConfigValueKind {
 pub fn config_key_kind(key: &str) -> Option<ConfigValueKind> {
     use ConfigValueKind::*;
     match key {
-        "text" | "autocomplete" | "vision" | "voice" | "whisper" | "cli" | "action" | "image"
-        | "general" | "scraps" | "shortcuts" | "ocr" | "cfBridge" | "gitSync" | "semantic"
-        | "appearance" | "general.cloudConsent" | "general.toolbarLayout"
+        "text" | "textFast" | "textThinking" | "autocomplete" | "vision" | "voice" | "whisper"
+        | "cli" | "action" | "image" | "general" | "scraps" | "shortcuts" | "ocr" | "cfBridge"
+        | "gitSync" | "semantic" | "appearance" | "general.cloudConsent" | "general.toolbarLayout"
         | "general.contextMenuLayout" | "voice.refine" | "voice.realtime" | "voice.batch" => {
             Some(Object)
         }
@@ -343,7 +343,14 @@ pub fn config_key_kind(key: &str) -> Option<ConfigValueKind> {
         "appearance.look" | "appearance.accent" | "appearance.font" => Some(String),
         "appearance.fontSize" => Some(Number),
 
-        "text.baseUrl" | "text.model" | "text.apiKey" | "text.systemPrompt" => Some(String),
+        "text.provider" | "text.baseUrl" | "text.model" | "text.apiKey" | "text.systemPrompt" => Some(String),
+        "text.maxOutputChars" | "text.fastMaxInputChars" | "text.forceThinkingInputChars" => Some(Int),
+
+        "textFast.provider" | "textFast.baseUrl" | "textFast.model" | "textFast.apiKey" => Some(String),
+        "textFast.maxOutputChars" => Some(Int),
+
+        "textThinking.provider" | "textThinking.baseUrl" | "textThinking.model" | "textThinking.apiKey" => Some(String),
+        "textThinking.maxOutputChars" => Some(Int),
 
         "autocomplete.enabled" => Some(Bool),
         "autocomplete.baseUrl" | "autocomplete.model" | "autocomplete.apiKey" => Some(String),

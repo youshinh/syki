@@ -1233,6 +1233,57 @@
               <label for="cfg-api-key" data-i18n="apiKeyLabel">API Key (for cloud APIs):</label>
               <input type="password" id="cfg-api-key" placeholder="sk-... or AIzaSy... (leave empty for local models)">
             </div>
+            <div class="form-group">
+              <label for="cfg-text-max-output" data-i18n="textMaxOutputLabel">Standard Max Output Chars (0 = default 1000):</label>
+              <input type="number" id="cfg-text-max-output" min="0" max="32000" placeholder="0 = 1000">
+            </div>
+            <details class="ai-override-box" id="text-tier-routing-box" style="margin-top: 8px; margin-bottom: 10px;">
+              <summary><span data-i18n="textTierRoutingSummary">3-Tier Text Routing (Fast / Standard / Thinking)</span><span class="ai-override-badge"></span></summary>
+              <div class="ai-override-body">
+                <div class="form-group">
+                  <label for="cfg-fast-max-input" data-i18n="fastMaxInputLabel">Fast Tier Max Input Chars (0 = default 300):</label>
+                  <input type="number" id="cfg-fast-max-input" min="0" max="50000" placeholder="0 = 300">
+                </div>
+                <div class="form-group">
+                  <label for="cfg-force-thinking-input" data-i18n="forceThinkingInputLabel">Force Thinking Input Chars (0 = default 1500):</label>
+                  <input type="number" id="cfg-force-thinking-input" min="0" max="100000" placeholder="0 = 1500">
+                </div>
+                <hr style="border: 0; border-top: 1px solid var(--border-color); margin: 10px 0;">
+                <div class="form-group">
+                  <label for="cfg-fast-url" data-i18n="fastBaseUrlLabel">Fast Model API Base URL (optional):</label>
+                  <input type="text" id="cfg-fast-url" placeholder="Empty = inherit Standard">
+                </div>
+                <div class="form-group">
+                  <label for="cfg-fast-model" data-i18n="fastModelLabel">Fast Model Name (optional):</label>
+                  <input type="text" id="cfg-fast-model" placeholder="e.g. syki-lite or qwen2.5:3b">
+                </div>
+                <div class="form-group">
+                  <label for="cfg-fast-key" data-i18n="fastApiKeyLabel">Fast Model API Key (optional):</label>
+                  <input type="password" id="cfg-fast-key" placeholder="Empty = inherit Standard">
+                </div>
+                <div class="form-group">
+                  <label for="cfg-fast-max-output" data-i18n="fastMaxOutputLabel">Fast Max Output Chars (0 = default 300):</label>
+                  <input type="number" id="cfg-fast-max-output" min="0" max="32000" placeholder="0 = 300">
+                </div>
+                <hr style="border: 0; border-top: 1px solid var(--border-color); margin: 10px 0;">
+                <div class="form-group">
+                  <label for="cfg-thinking-url" data-i18n="thinkingBaseUrlLabel">Thinking Model API Base URL (optional):</label>
+                  <input type="text" id="cfg-thinking-url" placeholder="Empty = inherit Standard">
+                </div>
+                <div class="form-group">
+                  <label for="cfg-thinking-model" data-i18n="thinkingModelLabel">Thinking Model Name (optional):</label>
+                  <input type="text" id="cfg-thinking-model" placeholder="e.g. gemini-2.5-pro">
+                </div>
+                <div class="form-group">
+                  <label for="cfg-thinking-key" data-i18n="thinkingApiKeyLabel">Thinking Model API Key (optional):</label>
+                  <input type="password" id="cfg-thinking-key" placeholder="Empty = inherit Standard">
+                </div>
+                <div class="form-group">
+                  <label for="cfg-thinking-max-output" data-i18n="thinkingMaxOutputLabel">Thinking Max Output Chars (0 = unlimited):</label>
+                  <input type="number" id="cfg-thinking-max-output" min="0" max="100000" placeholder="0 = unlimited">
+                </div>
+              </div>
+            </details>
             <div class="form-group inline-group" style="margin-top: 10px;">
               <label>
                 <input type="checkbox" id="cfg-ai-correction" checked> <span data-i18n="aiCorrectionLabel">Enable AI typo & error correction (Alt+C)</span>
@@ -1288,6 +1339,10 @@
               </div>
               <div id="ghost-local-status" style="margin-top:6px; font-size:12px; color: var(--text-muted);">確認中...</div>
               <progress id="ghost-local-progress" max="100" value="0" style="width:100%; height:6px; margin-top:6px;" hidden></progress>
+            </div>
+            <div class="form-group">
+              <label for="cfg-auto-tokens" data-i18n="autoMaxTokensLabel">Ghost Text Max Tokens (5–100, default 30):</label>
+              <input type="number" id="cfg-auto-tokens" min="5" max="100" value="30">
             </div>
             <details class="ai-override-box">
               <summary><span data-i18n="aiOverrideSummary">Connection &amp; model override</span><span class="ai-override-badge"></span></summary>
@@ -2128,6 +2183,7 @@
   <script src="js/find_replace_engine.js?v=1.0.1"></script>
   <script src="js/action_plan.js?v=1.0.0"></script>
   <script src="js/pii_masker.js?v=1.0.0"></script>
+  <script src="js/model_router.js?v=1.0.0"></script>
   <script src="js/infographic_prompt.js?v=1.0.1"></script>
   <script src="js/first_run.js?v=1.0.1"></script>
   <script src="js/goto_line.js?v=1.0.1"></script>

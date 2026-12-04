@@ -184,6 +184,19 @@
       setVal('cfg-model', txtModel);
       setVal('cfg-api-key', (config.text && config.text.apiKey) || '');
       setVal('cfg-system-prompt', (config.text && config.text.systemPrompt) || '');
+      setVal('cfg-text-max-output', (config.text && config.text.maxOutputChars > 0) ? config.text.maxOutputChars : '');
+      setVal('cfg-fast-max-input', (config.text && config.text.fastMaxInputChars > 0) ? config.text.fastMaxInputChars : '');
+      setVal('cfg-force-thinking-input', (config.text && config.text.forceThinkingInputChars > 0) ? config.text.forceThinkingInputChars : '');
+      const tf = config.textFast || {};
+      setVal('cfg-fast-url', tf.baseUrl || '');
+      setVal('cfg-fast-model', tf.model || '');
+      setVal('cfg-fast-key', tf.apiKey || '');
+      setVal('cfg-fast-max-output', tf.maxOutputChars > 0 ? tf.maxOutputChars : '');
+      const tt = config.textThinking || {};
+      setVal('cfg-thinking-url', tt.baseUrl || '');
+      setVal('cfg-thinking-model', tt.model || '');
+      setVal('cfg-thinking-key', tt.apiKey || '');
+      setVal('cfg-thinking-max-output', tt.maxOutputChars > 0 ? tt.maxOutputChars : '');
 
       setChecked('cfg-inherit-to-all', config.general ? (config.general.inheritTextConnection !== false) : true);
       setVal('cfg-rewrite-history-dir', (config.general && config.general.rewriteHistoryDir) || 'history');
