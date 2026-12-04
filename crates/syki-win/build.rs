@@ -164,6 +164,8 @@ const DEFERRED_BOOT_JS: &[&str] = &[
     "js/bar_voice.js",
     "js/intent_router.js",
     "js/note_title.js",
+    "js/action_plan.js",
+    "js/pii_masker.js",
 ];
 
 const DEFERRED_BOOT_CSS: &[&str] = &[
