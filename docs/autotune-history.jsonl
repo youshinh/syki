@@ -1,0 +1,1 @@
+{"timestamp":"2026-12-04T22:24:25.506Z","commit":"779d104","ref":"main","runner":"win32-x64","composite":1.7,"typingMedianMs":16.82,"typingP95Ms":24.33,"heartbeatMaxMs":21,"bulkInsertMs":45.98,"vadOvershootMs":32.2,"anchorRoundtripMs":4.9,"scriptMs":13.08,"layoutMs":62.09,"taskMs":212.31,"findMs":0.23,"heapMb":3.74,"traceAppReadyWarmMs":null}

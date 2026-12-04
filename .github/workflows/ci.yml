@@ -93,6 +93,15 @@ jobs:
             if ([double]$p.detached.appPwsMb -gt 12.0) { throw "Detached app PWS regression: $($p.detached.appPwsMb)MB > 12MB" }
             node tools/perf/record_perf_history.mjs --in perf-latest.json --jsonl docs/perf-history.jsonl --md docs/PERF_HISTORY.md --summary "$env:GITHUB_STEP_SUMMARY"
             if ($LASTEXITCODE -ne 0) { throw "record_perf_history.mjs exited with $LASTEXITCODE" }
+            node tools/perf/autotune_bench.mjs --mode browser --out autotune-latest.json
+            if ($LASTEXITCODE -ne 0) { throw "autotune_bench.mjs exited with $LASTEXITCODE" }
+            $at = Get-Content autotune-latest.json -Raw | ConvertFrom-Json
+            Write-Host "Autotune: typingP95=$($at.browser.keyboard.typingP95Ms)ms, bulkInsert=$($at.browser.keyboard.bulkInsertMs)ms, find=$($at.browser.processing.findMs)ms, script=$($at.browser.processing.scriptMs)ms"
+            if ([double]$at.browser.keyboard.typingP95Ms -gt 45.0) { throw "Typing P95 regression: $($at.browser.keyboard.typingP95Ms)ms > 45ms" }
+            if ([double]$at.browser.keyboard.bulkInsertMs -gt 120.0) { throw "Bulk insert regression: $($at.browser.keyboard.bulkInsertMs)ms > 120ms" }
+            if ([double]$at.browser.processing.findMs -gt 5.0) { throw "Find latency regression: $($at.browser.processing.findMs)ms > 5ms" }
+            node tools/perf/record_autotune_history.mjs --in autotune-latest.json --jsonl docs/autotune-history.jsonl --md docs/AUTOTUNE_HISTORY.md --summary "$env:GITHUB_STEP_SUMMARY"
+            if ($LASTEXITCODE -ne 0) { throw "record_autotune_history.mjs exited with $LASTEXITCODE" }
           } catch {
             Write-Host "::error title=Perf Bench Fail::$($_.Exception.Message)"
             exit 1
@@ -105,8 +114,11 @@ jobs:
           name: perf-history-${{ github.sha }}
           path: |
             perf-latest.json
+            autotune-latest.json
             docs/perf-history.jsonl
             docs/PERF_HISTORY.md
+            docs/autotune-history.jsonl
+            docs/AUTOTUNE_HISTORY.md
 
       - name: Commit Perf History on Deploy
         if: (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')) || github.event_name == 'workflow_dispatch'
@@ -115,9 +127,10 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git fetch origin main 2>$null
-          git checkout origin/main -- docs/perf-history.jsonl docs/PERF_HISTORY.md 2>$null
+          git checkout origin/main -- docs/perf-history.jsonl docs/PERF_HISTORY.md docs/autotune-history.jsonl docs/AUTOTUNE_HISTORY.md 2>$null
           node tools/perf/record_perf_history.mjs --in perf-latest.json --jsonl docs/perf-history.jsonl --md docs/PERF_HISTORY.md --summary "$env:GITHUB_STEP_SUMMARY"
-          git add docs/perf-history.jsonl docs/PERF_HISTORY.md
+          node tools/perf/record_autotune_history.mjs --in autotune-latest.json --jsonl docs/autotune-history.jsonl --md docs/AUTOTUNE_HISTORY.md --summary "$env:GITHUB_STEP_SUMMARY"
+          git add docs/perf-history.jsonl docs/PERF_HISTORY.md docs/autotune-history.jsonl docs/AUTOTUNE_HISTORY.md
           $staged = git diff --cached --name-only
           if ($staged) {
             git commit -m "chore(perf): record CI startup & memory metrics [skip ci]"
