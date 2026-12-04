@@ -56,6 +56,7 @@
 
 - **[`syki-ghost`](https://huggingface.co/youshinh/syki-ghost)**（`v3.1`, 178 MB, [MIT](LICENSE)）— 超高速・日本語入力予測（Ghost Text）モデル
 - **[`syki-decision`](https://huggingface.co/youshinh/syki-decision)**（`v1.1`, 57.83 MiB, [Gemma Terms of Use](https://ai.google.dev/gemma/terms)）— ローカル意図ルーティング（Decision Router）モデル
+- **[`syki-lite`](https://huggingface.co/youshinh/syki-lite)**（`v5-qwen3`, 2.33 GiB, [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0)）— ローカル常駐アシスタント（インライン書き換え・RAG・アクション計画）モデル
 
 ---
 

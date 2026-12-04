@@ -213,6 +213,7 @@ pub fn resolve_config_with_defaults(raw_json: &str, hints: &AutoDetectHints) -> 
         set_default_if_missing(general, "tabHideDelayMs", serde_json::json!(300));
         set_default_if_missing(general, "tabHideDurationMs", serde_json::json!(250));
         set_default_if_missing(general, "rewriteHistoryDir", serde_json::json!("history"));
+        set_default_if_missing(general, "editLedger", serde_json::json!(false));
     }
 
     {
@@ -408,6 +409,7 @@ pub fn config_key_kind(key: &str) -> Option<ConfigValueKind> {
         | "general.tabDock"
         | "general.tabDockFollowOs"
         | "general.rewriteHistoryLink"
+        | "general.editLedger"
         | "general.inheritTextConnection"
         | "general.welcomeShown"
         | "general.aiChoiceMade" => Some(Bool),

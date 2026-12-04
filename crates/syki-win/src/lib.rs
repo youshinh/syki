@@ -10,6 +10,7 @@ pub mod ghost;
 pub mod host_lifecycle;
 pub mod ime;
 pub mod imgcap;
+pub mod lite_sidecar;
 pub mod llm;
 pub mod meeting_audio;
 pub mod printing;

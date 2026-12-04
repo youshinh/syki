@@ -216,6 +216,147 @@ impl CoreState {
                 }
             }
 
+            "appendEditLedger" => {
+                let enabled = self
+                    .config_store
+                    .load_resolved_json()
+                    .ok()
+                    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                    .and_then(|cfg| cfg.pointer("/general/editLedger").and_then(|v| v.as_bool()))
+                    .unwrap_or(false);
+                if !enabled {
+                    return RpcResponse::ok(&req.id, json!({ "written": false, "reason": "disabled" }));
+                }
+                let line = match req.params.get(0) {
+                    Some(Value::String(s)) => s.trim().to_string(),
+                    Some(v) if v.is_object() => v.to_string(),
+                    _ => return RpcResponse::err(&req.id, "appendEditLedger: missing JSON line"),
+                };
+                if line.is_empty() || serde_json::from_str::<Value>(&line).is_err() {
+                    return RpcResponse::err(&req.id, "appendEditLedger: invalid JSON payload");
+                }
+                let ledger_path = self.env.data_dir.join("edit_ledger.jsonl");
+                if let Some(parent) = ledger_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                match std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&ledger_path)
+                    .and_then(|mut f| std::io::Write::write_all(&mut f, format!("{line}\n").as_bytes()))
+                {
+                    Ok(_) => RpcResponse::ok(
+                        &req.id,
+                        json!({ "written": true, "path": ledger_path.to_string_lossy() }),
+                    ),
+                    Err(e) => RpcResponse::err(&req.id, format!("appendEditLedger failed: {e}")),
+                }
+            }
+
+            "getNerveState" => {
+                let tsv_path = self.env.data_dir.join("nerve.tsv");
+                let meta_path = self.env.data_dir.join("nerve_meta.json");
+                let tsv_exists = tsv_path.exists();
+                let meta_exists = meta_path.exists();
+                let tsv_str = if tsv_exists {
+                    match std::fs::read_to_string(&tsv_path) {
+                        Ok(s) => s,
+                        Err(e) => {
+                            return RpcResponse::err(&req.id, format!("getNerveState failed: {e}"))
+                        }
+                    }
+                } else {
+                    String::new()
+                };
+                let meta_str = if meta_exists {
+                    match std::fs::read_to_string(&meta_path) {
+                        Ok(s) => s,
+                        Err(e) => {
+                            return RpcResponse::err(&req.id, format!("getNerveState failed: {e}"))
+                        }
+                    }
+                } else {
+                    "{}".to_string()
+                };
+                RpcResponse::ok(
+                    &req.id,
+                    json!({
+                        "tsv": tsv_str,
+                        "metaJson": meta_str,
+                        "exists": tsv_exists || meta_exists
+                    }),
+                )
+            }
+
+            "saveNerveState" => {
+                let tsv = param_str(&req.params, 0, "tsv").unwrap_or_default();
+                let meta_raw = param_str(&req.params, 1, "metaJson").unwrap_or_default();
+                let meta_trimmed = meta_raw.trim();
+                let meta_to_write = if meta_trimmed.is_empty() {
+                    "{}"
+                } else {
+                    if serde_json::from_str::<Value>(meta_trimmed).is_err() {
+                        return RpcResponse::err(&req.id, "saveNerveState: invalid metaJson");
+                    }
+                    meta_trimmed
+                };
+
+                let history_val = match &req.params {
+                    Value::Array(arr) => arr.get(2),
+                    Value::Object(map) => map.get("historyLine"),
+                    _ => None,
+                };
+                let history_line = match history_val {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(s)) => {
+                        let t = s.trim();
+                        if t.is_empty() {
+                            None
+                        } else {
+                            if serde_json::from_str::<Value>(t).is_err() {
+                                return RpcResponse::err(
+                                    &req.id,
+                                    "saveNerveState: invalid historyLine JSON",
+                                );
+                            }
+                            Some(t.to_string())
+                        }
+                    }
+                    Some(v) if v.is_object() => Some(v.to_string()),
+                    Some(_) => {
+                        return RpcResponse::err(&req.id, "saveNerveState: invalid historyLine")
+                    }
+                };
+
+                if let Err(e) = std::fs::create_dir_all(&self.env.data_dir) {
+                    return RpcResponse::err(&req.id, format!("saveNerveState failed: {e}"));
+                }
+                if let Err(e) = std::fs::write(self.env.data_dir.join("nerve.tsv"), tsv.as_bytes())
+                {
+                    return RpcResponse::err(&req.id, format!("saveNerveState failed: {e}"));
+                }
+                if let Err(e) = std::fs::write(
+                    self.env.data_dir.join("nerve_meta.json"),
+                    meta_to_write.as_bytes(),
+                ) {
+                    return RpcResponse::err(&req.id, format!("saveNerveState failed: {e}"));
+                }
+                if let Some(line) = history_line {
+                    let history_path = self.env.data_dir.join("nerve_history.jsonl");
+                    if let Err(e) = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&history_path)
+                        .and_then(|mut f| {
+                            std::io::Write::write_all(&mut f, format!("{line}\n").as_bytes())
+                        })
+                    {
+                        return RpcResponse::err(&req.id, format!("saveNerveState failed: {e}"));
+                    }
+                }
+                RpcResponse::ok(&req.id, json!({ "saved": true }))
+            }
+
             "saveFileChecked" | "saveFileCheckedAsync" => {
                 let path = param_str(&req.params, 0, "path").unwrap_or_default();
                 let content = param_str(&req.params, 1, "content").unwrap_or_default();
@@ -823,11 +964,12 @@ impl CoreState {
                 let prompt = param_str(&req.params, 1, "prompt").unwrap_or_default();
                 let config_json = param_str(&req.params, 2, "config").unwrap_or_default();
                 let sender = self.event_sender.lock().expect("event_sender mutex").clone();
-                llm::query_llm_async_cancellable(
+                llm::query_llm_async_cancellable_with_data_dir(
                     req_id,
                     prompt,
                     config_json,
                     Some(Arc::clone(&self.llm_cancel)),
+                    Some(self.env.data_dir.clone()),
                     sender,
                 );
                 RpcResponse::ok(&req.id, json!(true))
@@ -1020,6 +1162,25 @@ impl CoreState {
 
             "cancelGhostInstall" => {
                 crate::ghost::cancel_ghost_install();
+                RpcResponse::ok(&req.id, json!(true))
+            }
+
+            "getLiteStatus" => {
+                RpcResponse::ok(&req.id, crate::lite_sidecar::get_lite_status(Some(&self.env.data_dir)))
+            }
+
+            "installLiteAsync" => {
+                let req_id = param_str(&req.params, 0, "reqId").unwrap_or_default();
+                let model = param_str(&req.params, 1, "model").unwrap_or_else(|| "syki-lite-v5".into());
+                let hf_token = param_str(&req.params, 2, "hfToken").unwrap_or_default();
+                let data_dir = self.env.data_dir.clone();
+                let sender = self.event_sender.lock().expect("event_sender mutex").clone();
+                crate::lite_sidecar::install_lite_async(data_dir, model, hf_token, req_id, sender);
+                RpcResponse::ok(&req.id, json!(true))
+            }
+
+            "cancelLiteInstall" => {
+                crate::lite_sidecar::cancel_lite_install();
                 RpcResponse::ok(&req.id, json!(true))
             }
 
@@ -2198,6 +2359,64 @@ mod tests {
         assert!(saved.ok);
         let raw = std::fs::read_to_string(root.join("qc-theme-cache.json")).unwrap();
         assert!(raw.contains("\"dark\""));
+
+        // appendEditLedger respects opt-in general.editLedger (default false)
+        let disabled = state.dispatch(&req(
+            "appendEditLedger",
+            json!([r#"{"v":1,"id":"test-1","outcome":"accepted"}"#]),
+        ));
+        assert!(disabled.ok);
+        assert_eq!(disabled.result.unwrap()["written"], false);
+        assert!(!root.join("edit_ledger.jsonl").exists());
+
+        let _ = state.dispatch(&req("saveConfig", json!([r#"{"general":{"editLedger":true}}"#])));
+        let enabled = state.dispatch(&req(
+            "appendEditLedger",
+            json!([r#"{"v":1,"id":"test-2","outcome":"edited","edit_ratio":0.25}"#]),
+        ));
+        assert!(enabled.ok);
+        assert_eq!(enabled.result.unwrap()["written"], true);
+        let ledger_raw = std::fs::read_to_string(root.join("edit_ledger.jsonl")).unwrap();
+        assert!(ledger_raw.contains("\"test-2\""));
+
+        // getNerveState empty default
+        let nerve_empty = state.dispatch(&req("getNerveState", json!([])));
+        assert!(nerve_empty.ok);
+        let nerve_empty_res = nerve_empty.result.unwrap();
+        assert_eq!(nerve_empty_res["tsv"], "");
+        assert_eq!(nerve_empty_res["metaJson"], "{}");
+        assert_eq!(nerve_empty_res["exists"], false);
+
+        // saveNerveState invalid JSON errors
+        let bad_meta = state.dispatch(&req("saveNerveState", json!(["a\tb", "{not-json"])));
+        assert!(!bad_meta.ok);
+        let bad_hist = state.dispatch(&req(
+            "saveNerveState",
+            json!(["a\tb", r#"{"v":1}"#, "{bad-hist"]),
+        ));
+        assert!(!bad_hist.ok);
+
+        // saveNerveState -> getNerveState roundtrip + nerve_history.jsonl append
+        let saved_nerve = state.dispatch(&req(
+            "saveNerveState",
+            json!([
+                "id\tname\n1\talpha",
+                r#"{"version":1,"count":1}"#,
+                r#"{"ts":"2026-12-03T00:00:00Z","op":"save"}"#
+            ]),
+        ));
+        assert!(saved_nerve.ok);
+        assert_eq!(saved_nerve.result.unwrap()["saved"], true);
+
+        let nerve_loaded = state.dispatch(&req("getNerveState", json!([])));
+        assert!(nerve_loaded.ok);
+        let nerve_loaded_res = nerve_loaded.result.unwrap();
+        assert_eq!(nerve_loaded_res["tsv"], "id\tname\n1\talpha");
+        assert_eq!(nerve_loaded_res["metaJson"], r#"{"version":1,"count":1}"#);
+        assert_eq!(nerve_loaded_res["exists"], true);
+
+        let history_raw = std::fs::read_to_string(root.join("nerve_history.jsonl")).unwrap();
+        assert!(history_raw.contains(r#""op":"save""#));
 
         let _ = std::fs::remove_dir_all(root);
     }

@@ -31,6 +31,43 @@ pub struct LlmConfig {
     pub temperature: Option<f64>,
     #[serde(default)]
     pub max_tokens: Option<u32>,
+    #[serde(default)]
+    pub two_stage_json: Option<bool>,
+    #[serde(default)]
+    pub json_schema: Option<Value>,
+}
+
+pub fn default_action_plan_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["steps"],
+        "properties": {
+            "steps": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 6,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["op", "params"],
+                    "properties": {
+                        "op": {
+                            "type": "string",
+                            "enum": [
+                                "knowledge.searchSemantic",
+                                "knowledge.notes.append",
+                                "exec.shell",
+                                "ui.diffConfirm",
+                                "exec.render.mermaidToPng"
+                            ]
+                        },
+                        "params": { "type": "object" }
+                    }
+                }
+            }
+        }
+    })
 }
 
 impl LlmConfig {
@@ -377,10 +414,24 @@ pub fn query_llm_sync_with_timeout(
     cfg: &LlmConfig,
     timeout: Duration,
 ) -> Result<String, String> {
+    query_llm_sync_with_data_dir(prompt, cfg, timeout, None)
+}
+
+/// Sends a text prompt to the configured LLM endpoint with an optional `data_dir`
+/// for resolving managed `syki-lite://local` sidecar models.
+pub fn query_llm_sync_with_data_dir(
+    prompt: &str,
+    cfg: &LlmConfig,
+    timeout: Duration,
+    data_dir: Option<&std::path::Path>,
+) -> Result<String, String> {
     let provider = cfg.resolved_provider();
-    let base = cfg.resolved_base_url();
+    let mut base = cfg.resolved_base_url();
     let model = cfg.resolved_model();
     let api_key = cfg.resolved_api_key();
+    if crate::lite_sidecar::is_syki_lite_target(&provider, &base) {
+        base = crate::lite_sidecar::ensure_lite_server(&model, data_dir)?;
+    }
     let agent = http_agent_with_timeout(timeout);
 
     let sys_prompt = cfg.system_prompt.trim();
@@ -468,6 +519,79 @@ pub fn query_llm_sync_with_timeout(
 
     // OpenAI-compatible (`/chat/completions`, works for OpenAI, Gemini OpenAI-compat, LM Studio, Strata)
     let url = resolve_openai_chat_url(&base);
+
+    // 2-stage JSON decoding (arXiv:2610.35328 Hollow Rescue mitigation):
+    // Stage A: <=24 tokens brief API selection -> Stage B: strict JSON Schema locked decoding.
+    if cfg.two_stage_json == Some(true) {
+        let mut stage_a_msgs = Vec::new();
+        if !sys_prompt.is_empty() {
+            stage_a_msgs.push(json!({ "role": "system", "content": sys_prompt }));
+        }
+        stage_a_msgs.push(json!({
+            "role": "user",
+            "content": format!(
+                "{prompt}\n\n使うAPI名(knowledge.searchSemantic, knowledge.notes.append, exec.shell, ui.diffConfirm, exec.render.mermaidToPng)だけを短く1行で挙げてください。"
+            )
+        }));
+        let mut body_a = json!({
+            "model": model,
+            "messages": stage_a_msgs,
+            "temperature": 0.0,
+            "max_tokens": 24
+        });
+        if is_local_openai_compat(&base) {
+            body_a["chat_template_kwargs"] = json!({ "enable_thinking": false });
+        }
+        let mut req_a = agent.post(&url);
+        if !api_key.is_empty() {
+            req_a = req_a.set("Authorization", &format!("Bearer {api_key}"));
+        }
+        let val_a = send_json_post(req_a, &body_a)?;
+        let hint = val_a
+            .pointer("/choices/0/message/content")
+            .and_then(|v| v.as_str())
+            .map(strip_think_tags)
+            .unwrap_or_default();
+
+        let schema = cfg.json_schema.clone().unwrap_or_else(default_action_plan_schema);
+        let mut stage_b_msgs = Vec::new();
+        if !sys_prompt.is_empty() {
+            stage_b_msgs.push(json!({ "role": "system", "content": sys_prompt }));
+        }
+        stage_b_msgs.push(json!({ "role": "user", "content": prompt }));
+        if !hint.trim().is_empty() {
+            stage_b_msgs.push(json!({ "role": "assistant", "content": hint.trim() }));
+            stage_b_msgs.push(json!({ "role": "user", "content": "上記のAPIを使って1行JSONのみを出力してください。" }));
+        }
+        let mut body_b = json!({
+            "model": model,
+            "messages": stage_b_msgs,
+            "temperature": 0.0,
+            "max_tokens": cfg.max_tokens.unwrap_or(512),
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "syki_action_plan",
+                    "strict": true,
+                    "schema": schema
+                }
+            }
+        });
+        if is_local_openai_compat(&base) {
+            body_b["chat_template_kwargs"] = json!({ "enable_thinking": false });
+        }
+        let mut req_b = agent.post(&url);
+        if !api_key.is_empty() {
+            req_b = req_b.set("Authorization", &format!("Bearer {api_key}"));
+        }
+        let val_b = send_json_post(req_b, &body_b)?;
+        return val_b
+            .pointer("/choices/0/message/content")
+            .and_then(|v| v.as_str())
+            .map(strip_think_tags)
+            .ok_or_else(|| "LLM response missing choices[0].message.content".to_string());
+    }
+
     let mut messages = Vec::new();
     if !sys_prompt.is_empty() {
         messages.push(json!({ "role": "system", "content": sys_prompt }));
@@ -485,6 +609,16 @@ pub fn query_llm_sync_with_timeout(
     }
     if let Some(m) = cfg.max_tokens {
         body["max_tokens"] = json!(m);
+    }
+    if let Some(schema) = &cfg.json_schema {
+        body["response_format"] = json!({
+            "type": "json_schema",
+            "json_schema": {
+                "name": "syki_json_output",
+                "strict": true,
+                "schema": schema
+            }
+        });
     }
     let mut req = agent.post(&url);
     if !api_key.is_empty() {
@@ -969,6 +1103,7 @@ impl DecisionConfig {
             system_prompt: String::new(),
             temperature: self.temperature,
             max_tokens: self.max_tokens,
+            ..Default::default()
         }
     }
 
@@ -1539,6 +1674,18 @@ pub fn query_llm_async_cancellable(
     cancel_registry: Option<Arc<LlmCancelRegistry>>,
     sender: Option<EventSender>,
 ) {
+    query_llm_async_cancellable_with_data_dir(req_id, prompt, config_json, cancel_registry, None, sender);
+}
+
+/// Cancellable variant of `query_llm_async` with `data_dir` for `syki-lite://local`.
+pub fn query_llm_async_cancellable_with_data_dir(
+    req_id: String,
+    prompt: String,
+    config_json: String,
+    cancel_registry: Option<Arc<LlmCancelRegistry>>,
+    data_dir: Option<std::path::PathBuf>,
+    sender: Option<EventSender>,
+) {
     let cancel_flag = cancel_registry.as_ref().map(|r| r.register(&req_id));
     std::thread::spawn(move || {
         let _guard = CancelGuard {
@@ -1560,7 +1707,12 @@ pub fn query_llm_async_cancellable(
             return;
         }
         let cfg = LlmConfig::from_json_str(&config_json);
-        let (result, error) = match query_llm_sync(&prompt, &cfg) {
+        let (result, error) = match query_llm_sync_with_data_dir(
+            &prompt,
+            &cfg,
+            Duration::from_secs(60),
+            data_dir.as_deref(),
+        ) {
             Ok(text) => {
                 if cancel_flag
                     .as_deref()

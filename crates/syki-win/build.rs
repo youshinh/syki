@@ -144,6 +144,7 @@ const DEFERRED_BOOT_JS: &[&str] = &[
     "js/comment_toggle.js",
     "js/html_comments.js",
     "js/ghost_diff.js",
+    "js/edit_ledger.js",
     "js/llm_error.js",
     "js/builtin_ai.js",
     "js/secret_strip.js",

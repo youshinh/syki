@@ -200,6 +200,7 @@
       tabHideDurationMs: 250, // 100..2000 (ms): how long the retract animation takes when the index tabs close
       rewriteHistoryDir: 'history',
       rewriteHistoryLink: true,
+      editLedger: false,
       welcomeShown: false, // the Welcome note was shown (first_run.js): written on the very first start only; false / absent = not yet
       aiChoiceMade: false, // the ask bar's one-time model choice was answered (first_run.js); false / absent = not yet
       commentStyle: 'line', // Ctrl+/ writes one <!-- --> per line ('line') or one around the lines ('block'): comment_toggle.js
@@ -5319,9 +5320,14 @@
     registerPendingLLMRequest(reqId, {
       tabId: o.tabId,
       anchorId: o.anchorText,
+      prompt: o.prompt,
+      originalText: typeof o.originalText === 'string' ? o.originalText : '',
       baseline: o.baseline,
       persistRestore: typeof o.persistRestore === 'string' ? o.persistRestore : undefined,
       isTask: true,
+      injectedNerves: Array.isArray(o.injectedNerves) ? o.injectedNerves : [],
+      nerveVersion: o.nerveVersion !== undefined ? o.nerveVersion : null,
+      slot: o.slot ? String(o.slot) : '',
       wrapResult: o.wrapResult,
       wrapError: o.wrapError,
       cancelReplacement: typeof o.cancelReplacement === 'string' ? o.cancelReplacement : '',
@@ -5355,10 +5361,19 @@
     return reqId;
   }
 
+  function buildLlmRequestConfig(prompt, baseCfg) {
+    const cfg = Object.assign({}, baseCfg || {});
+    const p = String(prompt || '');
+    if (p.includes('公開API') && p.includes('{"steps":')) {
+      cfg.twoStageJson = true;
+    }
+    return cfg;
+  }
+
   // Shared by startLlmTask's real path and its browser-preview mock path (no window.backend at all).
   function dispatchLlmToBackend(reqId, prompt) {
     if (window.backend && window.backend.queryLLMAsync) {
-      window.backend.queryLLMAsync(reqId, prompt, JSON.stringify(config.text));
+      window.backend.queryLLMAsync(reqId, prompt, JSON.stringify(buildLlmRequestConfig(prompt, config.text)));
     } else {
       setTimeout(() => {
         window.__onLLMResult(reqId, `(LLM生成完了)\n> "${prompt}"\nについての回答です。`, '');
@@ -5529,6 +5544,67 @@
       instruction: String(anchorId).replace(/^\[|\]$/g, ''),
       onCancel: () => cancelImageRead(reqId)
     });
+  }
+
+  let cachedNerveState = null;
+
+  async function ensureNerveState() {
+    if (cachedNerveState) return cachedNerveState;
+    if (!window.NerveRouter) return { nerves: [], version: 1 };
+    try {
+      if (window.backend && typeof window.backend.getNerveState === 'function') {
+        const res = await window.backend.getNerveState();
+        const meta = window.NerveRouter.parseMeta(res && res.metaJson);
+        const nerves = window.NerveRouter.parseNerveTsv((res && res.tsv) || '', meta);
+        cachedNerveState = { nerves, version: meta.version || 1 };
+        return cachedNerveState;
+      }
+    } catch (e) {
+      console.warn('getNerveState failed:', e);
+    }
+    return { nerves: [], version: 1 };
+  }
+
+  function resolveActiveSlot() {
+    const tcfg = (config && config.text) || {};
+    const provider = String(tcfg.provider || '').toLowerCase();
+    const model = String(tcfg.model || '').toLowerCase();
+    if (provider === 'syki-lite' || model.includes('syki-lite')) {
+      if (model.includes('v4') || model.includes('v5')) return '4';
+      return '3';
+    }
+    return 'C';
+  }
+
+  async function applyNerveRoutingToPrompt(opts) {
+    const o = opts || {};
+    const basePrompt = String(o.promptPayload || '');
+    if (!window.NerveRouter) {
+      return { promptPayload: basePrompt, injectedNerves: [], nerveVersion: null, slot: '' };
+    }
+    const state = await ensureNerveState();
+    const scrapDir = (config && config.scraps && config.scraps.scrapDir) || '';
+    const tabKind = window.EditLedger ? window.EditLedger.classifyTabKind(o.tabPath || '', scrapDir) : 'note';
+    const sel = window.NerveRouter.routeAndSelect({
+      nerves: state.nerves,
+      op: o.op || 'ask',
+      tabKind,
+      text: `${o.instruction || ''}\n${o.targetText || ''}`,
+      defaultSlot: resolveActiveSlot(),
+    });
+    const promptPayload = sel.injectionText
+      ? window.NerveRouter.injectBeforeUserQuery({
+          ragChunks: o.ragChunks,
+          injectionText: sel.injectionText,
+          userQuery: basePrompt,
+        })
+      : basePrompt;
+    return {
+      promptPayload,
+      injectedNerves: sel.injectedNerves,
+      nerveVersion: state.version,
+      slot: sel.slot,
+    };
   }
 
   // Register a pending LLM request together with its watchdog timer.
@@ -5817,6 +5893,23 @@
     const restoreOnly = isRollback || (reqInfo.isTask && !!errorText && !!reqInfo.restoreOnError) || (emptyAnswer && !reqInfo.isTask);
     const nothingToRestore = restoreOnly && liveText !== null && liveText.indexOf(landOn) === -1;
     if (!nothingToRestore) applyAnchorReplacement(reqInfo.tabId, landOn, replacement, reqInfo.baseline);
+    if (!nothingToRestore && window.EditLedger && config.general && config.general.editLedger === true) {
+      const cfg = llmConfigOf(reqId);
+      const edEl = reqInfo.tabId === activeTabId ? editorEl : (isSplitMode && reqInfo.tabId === secondaryTabId ? editorSecondary : null);
+      const liveAfter = edEl ? edEl.value : '';
+      window.EditLedger.trackLanding({
+        enabled: true,
+        reqId: reqId,
+        reqInfo: reqInfo,
+        aiOutput: replacement,
+        isRollback: isRollback,
+        landingIdx: liveAfter && replacement ? liveAfter.indexOf(replacement) : -1,
+        modelId: (cfg && cfg.model) || '',
+        scrapDir: (config.scraps && config.scraps.scrapDir) || '',
+        editor: edEl,
+        sink: (line) => window.backend && window.backend.appendEditLedger && window.backend.appendEditLedger(line),
+      });
+    }
     // The note the answer went into is not one the person is looking at (they moved to another note while it was out): it is said by name,
     // and the note is autosaved (nothing else would start that: the text was not typed). It stays where it was, the screen does not move.
     const notViewedTitle = (reqInfo.tabId !== activeTabId && !(isSplitMode && reqInfo.tabId === secondaryTabId)) ? (targetTab.title || '') : '';
@@ -8335,9 +8428,17 @@
       const hasJapanese = /[一-龠ぁ-んァ-ヶ]/.test(targetText);
       const isJa = hasJapanese || (config.general && config.general.language === 'ja');
       const effectiveInstruction = instruction || t('rewriteDefaultInstruction');
-      const promptPayload = isJa
+      const rawPromptPayload = isJa
         ? `以下のテキストを、次の指示に沿って自然に書き直し、書き直した後のテキストのみを出力してください。挨拶・解説・前置き・引用符などは一切含めず、書き直した本文のみを直接出力してください。\n\n【指示】:\n${effectiveInstruction}\n\n【対象テキスト】:\n${targetText}`
         : `Rewrite the following text according to the instruction below. Output ONLY the rewritten text, with no greetings, explanations, or conversational filler.\n\n[Instruction]:\n${effectiveInstruction}\n\n[Text]:\n${targetText}`;
+      const nerveApplied = await applyNerveRoutingToPrompt({
+        op: 'rewrite',
+        tabPath: curTab.path || '',
+        instruction: effectiveInstruction,
+        targetText,
+        promptPayload: rawPromptPayload,
+      });
+      const promptPayload = nerveApplied.promptPayload;
 
       const reqId = genReqId('rewrite_');
       const anchorId = `[${uniqueAnchorLabel(curTab.id, t('aiCorrectingAnchor'))}]`;
@@ -8373,10 +8474,15 @@
         scrapDir: rewriteScrapDir,
         anchorId: anchorId,
         originalText: originalText,
+        instruction: instruction,
+        prompt: promptPayload,
         targetKind: ctx.target.kind,
         baseline: baseline,
         persistRestore: originalText,
         isRewrite: true,
+        injectedNerves: nerveApplied.injectedNerves,
+        nerveVersion: nerveApplied.nerveVersion,
+        slot: nerveApplied.slot,
         onFailure: (errorText) => showAskFailure({
           tabId: curTab.id, mode: 'rewrite', target: { kind: ctx.target.kind, text: originalText, start: span.start, end: span.end }, instruction: instruction, errorText: errorText
         })
@@ -8435,11 +8541,22 @@
     updateStatusBar();
     closeInlinePromptBar();
 
+    const nerveAppliedAsk = await applyNerveRoutingToPrompt({
+      op: isDiagramRoute ? 'mermaid' : 'ask',
+      tabPath: curTab.path || '',
+      instruction,
+      targetText,
+      promptPayload: finalPrompt,
+    });
+
     const askReqId = startLlmTask({
       tabId: curTab.id,
-      prompt: finalPrompt,
+      prompt: nerveAppliedAsk.promptPayload,
       anchorText: anchorText,
       label: instruction || targetText,
+      injectedNerves: nerveAppliedAsk.injectedNerves,
+      nerveVersion: nerveAppliedAsk.nerveVersion,
+      slot: nerveAppliedAsk.slot,
       wrapResult: wrapResult,
       wrapError: wrapError,
       restoreOnError: true,
@@ -12302,14 +12419,15 @@ OUTPUT FORMAT:
     if (!curTab || !editorEl) return;
 
     const reqId = genReqId('pty_sum_');
-    const anchorId = `[${t('summarizingTerminalAnchor') || 'Summarizing terminal output...'}]`;
+    const baseLabel = t('summarizingTerminalAnchor') || 'Summarizing terminal output...';
+    const anchorId = `[${uniqueAnchorLabel(curTab.id, baseLabel)}]`;
 
     const start = editorEl.selectionStart || 0;
     const end = editorEl.selectionEnd || 0;
     const prefix = start > 0 && editorEl.value[start - 1] !== '\n' ? '\n\n' : '';
     const insertion = `${prefix}${anchorId}\n\n`;
     editorEl.setSelectionRange(start, end);
-    insertTextWithUndo(insertion);
+    insertTextWithUndo(insertion, editorEl);
 
     curTab.content = editorEl.value;
     curTab.isDirty = true;
@@ -12335,7 +12453,11 @@ OUTPUT FORMAT:
       : `Summarize the following terminal output as concise Markdown bullet points:\n- Outcome and counts (pass/fail/skip)\n- Prioritize any errors or warnings with exact file names and reasons\n- Next actions (1-2 lines if needed)\nOmit verbose path listings and preamble; output only clean Markdown.\n\n\`\`\`\n${clipped}\n\`\`\``;
 
     if (window.backend && window.backend.queryLLMAsync) {
-      window.backend.queryLLMAsync(reqId, promptPayload, JSON.stringify(config.text));
+      Promise.resolve(
+        window.backend.queryLLMAsync(reqId, promptPayload, JSON.stringify((config && config.text) || {}))
+      ).catch((err) => {
+        window.__onLLMResult(reqId, '', String((err && err.message) || err || 'queryLLMAsync failed'));
+      });
     } else {
       setTimeout(() => {
         const lines = clipped.split(/\r?\n/).filter((l) => l.trim()).slice(-6);
@@ -14283,6 +14405,85 @@ OUTPUT FORMAT:
     }
   })();
 
+  let liteDownloading = false;
+  let liteInstallReqId = '';
+
+  async function refreshLiteLocalUi() {
+    const box = document.getElementById('syki-lite-local-box');
+    const urlEl = document.getElementById('cfg-base-url');
+    const selEl = document.getElementById('cfg-text-provider');
+    const statusEl = document.getElementById('lite-local-status');
+    const installBtn = document.getElementById('btn-lite-install');
+    const cancelBtn = document.getElementById('btn-lite-cancel');
+    if (!box) return;
+    const isLite = (selEl && selEl.value === 'syki-lite') || (urlEl && urlEl.value.trim().toLowerCase().startsWith('syki-lite://'));
+    box.classList.toggle('hidden', !isLite);
+    if (!isLite) return;
+    if (installBtn) installBtn.disabled = liteDownloading;
+    if (cancelBtn) cancelBtn.classList.toggle('hidden', !liteDownloading);
+    if (!window.backend || !window.backend.getLiteStatus) return;
+    try {
+      const st = await window.backend.getLiteStatus();
+      if (!liteDownloading && statusEl && st) {
+        const rt = st.runtimeInstalled ? 'ランタイム導入済み' : 'ランタイム未導入 (自動取得可)';
+        const v3 = st.v3Installed ? 'v3: 済' : 'v3: 未';
+        const v4 = st.v4Installed ? 'v4: 済' : 'v4: 未';
+        const v5 = st.v5Installed ? 'v5: 済' : 'v5: 未';
+        statusEl.textContent = `${rt} / ${v5} / ${v4} / ${v3}`;
+      }
+    } catch (_) {}
+  }
+
+  window.__onLiteInstall = function (reqId, stage, state, done, total, message) {
+    if (liteInstallReqId && reqId && reqId !== liteInstallReqId) return;
+    const statusEl = document.getElementById('lite-local-status');
+    if (state === 'progress') {
+      const pct = total > 0 ? Math.min(99, Math.floor((done / total) * 100)) : 0;
+      const mb = Math.round((done || 0) / (1024 * 1024));
+      if (statusEl) statusEl.textContent = `ダウンロード中 (${message || stage}): ${pct}% (${mb} MB)`;
+      return;
+    }
+    liteDownloading = false;
+    if (state === 'completed') {
+      if (statusEl) statusEl.textContent = `導入完了: ${message || 'syki-lite'}（5分無通信で自動スリープ）`;
+      showMessage('syki-lite モデルのダウンロードが完了しました', 3000);
+    } else if (state === 'canceled') {
+      if (statusEl) statusEl.textContent = 'ダウンロードをキャンセルしました';
+    } else {
+      if (statusEl) statusEl.textContent = `失敗: ${message || 'unknown error'}`;
+    }
+    refreshLiteLocalUi();
+  };
+
+  (function bindLiteLocalButtons() {
+    const installBtn = document.getElementById('btn-lite-install');
+    const cancelBtn = document.getElementById('btn-lite-cancel');
+    const provSel = document.getElementById('cfg-text-provider');
+    if (provSel) provSel.addEventListener('change', () => refreshLiteLocalUi());
+    if (installBtn) {
+      installBtn.onclick = async () => {
+        if (!window.backend || !window.backend.installLiteAsync) return;
+        const modelEl = document.getElementById('cfg-model');
+        const keyEl = document.getElementById('cfg-api-key');
+        const model = (modelEl && modelEl.value.trim()) || 'syki-lite-v5';
+        const hfToken = (keyEl && keyEl.value.trim()) || '';
+        liteInstallReqId = 'lite_' + Date.now();
+        liteDownloading = true;
+        refreshLiteLocalUi();
+        const statusEl = document.getElementById('lite-local-status');
+        if (statusEl) statusEl.textContent = `ダウンロード準備中 (${model})...`;
+        await window.backend.installLiteAsync(liteInstallReqId, model, hfToken);
+      };
+    }
+    if (cancelBtn) {
+      cancelBtn.onclick = async () => {
+        if (window.backend && window.backend.cancelLiteInstall) {
+          await window.backend.cancelLiteInstall();
+        }
+      };
+    }
+  })();
+
   function openSettings() {
     const ctrl = ensureSettingsModal();
     const scrapDirEl = document.getElementById('cfg-scrap-dir');
@@ -14292,6 +14493,7 @@ OUTPUT FORMAT:
     if (ctrl) ctrl.open();
     refreshGhostLocalUi();
     refreshDecisionLocalUi();
+    if (typeof refreshLiteLocalUi === 'function') refreshLiteLocalUi();
   }
 
   function closeSettings() {
@@ -14450,6 +14652,15 @@ OUTPUT FORMAT:
       models: [
         { id: 'local-model', label: 'Currently loaded model in LM Studio' }
       ]
+    },
+    'syki-lite': {
+      baseUrl: 'syki-lite://local',
+      defaultModel: 'syki-lite-v5',
+      models: [
+        { id: 'syki-lite-v5', label: 'syki-lite v5 (Qwen3-4B / Nerve + Action JSON + RAG)' },
+        { id: 'syki-lite-v4', label: 'syki-lite v4 (Auto-Sleep CPU / Action JSON & Silent Diff)' },
+        { id: 'syki-lite-v3', label: 'syki-lite v3 (Auto-Sleep CPU / General & RAG)' }
+      ]
     }
   };
 
@@ -14467,6 +14678,8 @@ OUTPUT FORMAT:
       sel.value = 'moonshot';
     } else if (url.includes('api.mistral.ai')) {
       sel.value = 'mistral';
+    } else if (url.startsWith('syki-lite://')) {
+      sel.value = 'syki-lite';
     } else if (url.includes('11434')) {
       sel.value = 'ollama';
     } else if (url.includes('1234')) {
@@ -14483,6 +14696,7 @@ OUTPUT FORMAT:
     } else {
       sel.value = 'custom';
     }
+    if (typeof refreshLiteLocalUi === 'function') refreshLiteLocalUi();
   }
 
   function updateModelSuggestionsList(models) {

@@ -445,6 +445,8 @@ fn handle_ipc_envelope(
             system_prompt: String::new(),
             temperature: None,
             max_tokens: None,
+            two_stage_json: None,
+            json_schema: None,
         };
         let b64 = STANDARD.encode(&bytes);
         match syki_win::llm::query_vision_sync(prompt, &b64, mime, &cfg) {

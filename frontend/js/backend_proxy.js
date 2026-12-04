@@ -44,6 +44,9 @@
     'saveFileAs',
     'saveFileChecked',
     'saveFileCheckedAsync',
+    'appendEditLedger',
+    'getNerveState',
+    'saveNerveState',
     'createNoteInFolder',
     'exportPlainTextAs',
     'resolveDroppedFile',
@@ -80,6 +83,9 @@
     'cancelDecisionInstall',
     'removeDecision',
     'stopDecisionServer',
+    'getLiteStatus',
+    'installLiteAsync',
+    'cancelLiteInstall',
     'queryVisionAsync',
     'generateImageAsync',
     'processDroppedMedia',
@@ -202,6 +208,11 @@
       case 'decision:install':
         if (typeof win.__onDecisionInstall === 'function') {
           win.__onDecisionInstall(p.reqId, p.stage, p.state, p.done, p.total, p.message);
+        }
+        break;
+      case 'lite:install':
+        if (typeof win.__onLiteInstall === 'function') {
+          win.__onLiteInstall(p.reqId, p.stage, p.state, p.done, p.total, p.message);
         }
         break;
       case 'cli:result':

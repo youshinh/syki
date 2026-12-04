@@ -1165,6 +1165,7 @@
                     <option value="moonshot">Moonshot AI (Kimi / Long Context)</option>
                   </optgroup>
                   <optgroup label="Local AI (On-Device)">
+                    <option value="syki-lite">syki-lite (Local / Auto-Sleep 0MB Idle)</option>
                     <option value="ollama">Ollama (Local / http://localhost:11434)</option>
                     <option value="lmstudio">LM Studio (Local / http://localhost:1234/v1)</option>
                   </optgroup>
@@ -1192,6 +1193,14 @@
                 <option value="qwen3:latest">Qwen 3 (Ollama / Local Japanese & Coding)</option>
               </datalist>
               <small data-i18n="textModelFallbackHint">If blank: qwen2.5:latest</small>
+            </div>
+            <div id="syki-lite-local-box" class="form-group hidden" style="padding: 8px 10px; border: 1px solid var(--border-color); border-radius: 6px; margin-bottom: 10px;">
+              <div id="lite-local-status" style="font-size: 12px; margin-bottom: 6px;">syki-lite 状態を確認中...</div>
+              <div style="display: flex; gap: 8px; align-items: center;">
+                <button type="button" id="btn-lite-install" class="btn-secondary" style="padding: 4px 10px; font-size: 12px;">モデルをダウンロード (約2.3GB)</button>
+                <button type="button" id="btn-lite-cancel" class="btn-secondary hidden" style="padding: 4px 10px; font-size: 12px;">キャンセル</button>
+              </div>
+              <small style="display:block; margin-top:4px; opacity:0.8;">※ Hugging Face (youshinh/syki-lite) から認証不要でダウンロードできます（5分無通信で自動スリープ）。</small>
             </div>
             <div class="form-group">
               <label for="cfg-api-key" data-i18n="apiKeyLabel">API Key (for cloud APIs):</label>
@@ -2030,6 +2039,8 @@
   <script src="js/bulk_insert.js?v=1.0.1"></script>
   <script src="js/disk_sync.js?v=1.0.1"></script>
   <script src="js/ghost_diff.js?v=1.0.1"></script>
+  <script src="js/edit_ledger.js?v=1.0.0"></script>
+  <script src="js/nerve_router.js?v=1.0.0"></script>
   <script src="js/llm_error.js?v=1.0.1"></script>
   <script src="js/go_text.js?v=1.0.1"></script>
   <script src="js/panel_fade.js?v=1.0.1"></script>
