@@ -66,5 +66,87 @@ const MR = require('./model_router.js');
   const unlimited = MR.applySoftOutputLimit(thinkCfg, 'hello', true);
   assert.equal(unlimited.cfg.systemPrompt, '');
 
+  // 6. Unified resolveRoutePlanAsync: all local models installed
+  const allCaps = { decisionInstalled: true, liteInstalled: true, filterInstalled: true };
+  let seenChoices = [];
+  const pLite = await MR.resolveRoutePlanAsync({
+    inputText: '社内メモを要約して',
+    instruction: '',
+    opKind: 'ask',
+    config: cfgBase,
+    capabilities: allCaps,
+    isCloud: true,
+    decisionFn: async (req) => {
+      seenChoices = req.choices.map(c => c.id);
+      return { choiceId: 'local_lite', ok: true };
+    }
+  });
+  assert.ok(seenChoices.includes('local_lite'));
+  assert.ok(seenChoices.includes('standard_pii'));
+  assert.equal(pLite.target, 'local_lite');
+  assert.equal(pLite.useLocalLite, true);
+  assert.equal(pLite.piiMode, 'skip_local');
+  assert.equal(MR.resolveLocalLiteConfig(cfgBase).baseUrl, 'syki-lite://local');
+
+  // 7. Unified route: cloud clean vs cloud PII
+  const pClean = await MR.resolveRoutePlanAsync({
+    inputText: 'Rustの所有権について教えて',
+    config: cfgBase,
+    capabilities: allCaps,
+    isCloud: true,
+    decisionFn: async () => ({ choiceId: 'fast', ok: true })
+  });
+  assert.equal(pClean.target, 'fast');
+  assert.equal(pClean.piiMode, 'layer1_only');
+
+  const pPii = await MR.resolveRoutePlanAsync({
+    inputText: '山田太郎様の契約書を修正して',
+    config: cfgBase,
+    capabilities: allCaps,
+    isCloud: true,
+    decisionFn: async () => ({ choiceId: 'thinking_pii', ok: true })
+  });
+  assert.equal(pPii.target, 'thinking');
+  assert.equal(pPii.piiMode, 'layer2_filter');
+
+  // 8. Uninstalled syki-lite & syki-filter: graceful fallback
+  const noLiteNoFilter = { decisionInstalled: true, liteInstalled: false, filterInstalled: false };
+  let limitedChoices = [];
+  const pNoLite = await MR.resolveRoutePlanAsync({
+    inputText: 'hello',
+    config: cfgBase,
+    capabilities: noLiteNoFilter,
+    isCloud: true,
+    decisionFn: async (req) => {
+      limitedChoices = req.choices.map(c => c.id);
+      return { choiceId: 'local_lite', ok: true }; // even if returned, must clamp safely
+    }
+  });
+  assert.ok(!limitedChoices.includes('local_lite'));
+  assert.ok(!limitedChoices.includes('standard_pii'));
+  assert.equal(pNoLite.useLocalLite, false);
+  assert.equal(pNoLite.target, 'standard');
+  assert.equal(pNoLite.piiMode, 'layer1_only');
+
+  // 9. Uninstalled syki-decision (or failure): fail-closed PII when filter is installed
+  const pNoDec = await MR.resolveRoutePlanAsync({
+    inputText: '短い質問',
+    config: cfgBase,
+    capabilities: { decisionInstalled: false, liteInstalled: false, filterInstalled: true },
+    isCloud: true,
+    decisionFn: async () => { throw new Error('should not be called'); }
+  });
+  assert.equal(pNoDec.target, 'fast');
+  assert.equal(pNoDec.piiMode, 'layer2_filter');
+
+  const pDecErr = await MR.resolveRoutePlanAsync({
+    inputText: '短い質問',
+    config: cfgBase,
+    capabilities: allCaps,
+    isCloud: true,
+    decisionFn: async () => ({ choiceId: 'fast', ok: false })
+  });
+  assert.equal(pDecErr.piiMode, 'layer2_filter'); // fail-closed on decision failure
+
   console.log('model_router_test: all assertions passed');
 })();

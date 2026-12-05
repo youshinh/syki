@@ -5610,7 +5610,10 @@
       return { prompt: raw, mappings: null, cancelled: false };
     }
     const { enabledCategories } = getActivePiiMaskConfig();
-    const l2 = await extractLayer2PiiSpansAsync(raw, enabledCategories);
+    const skipLayer2 = Boolean(llmCfg && llmCfg._piiMode === 'layer1_only');
+    const l2 = skipLayer2
+      ? { spans: [], error: null, ran: false }
+      : await extractLayer2PiiSpansAsync(raw, enabledCategories);
     if (l2 && l2.error) {
       // Fail-Closed: block cloud transmission if Layer 2 inspection errored
       if (typeof showMessage === 'function') {
@@ -5650,51 +5653,105 @@
     return { prompt: modalResult.maskedText, mappings: modalResult.mappings, cancelled: false };
   }
 
+  let localAiCapsCache = null;
+  let localAiCapsFetchedAt = 0;
+  const LOCAL_AI_CAPS_TTL_MS = 30000;
+
+  function invalidateLocalAiCapabilitiesCache() {
+    localAiCapsCache = null;
+    localAiCapsFetchedAt = 0;
+  }
+
+  async function getLocalAiCapabilitiesAsync(forceRefresh) {
+    const now = Date.now();
+    if (!forceRefresh && localAiCapsCache && (now - localAiCapsFetchedAt) < LOCAL_AI_CAPS_TTL_MS) {
+      return localAiCapsCache;
+    }
+    const probe = async (fn) => {
+      if (typeof fn !== 'function') return false;
+      try {
+        const st = await fn();
+        return Boolean(st && (st.installed || st.ready || st.available));
+      } catch (_) {
+        return false;
+      }
+    };
+    const b = window.backend || {};
+    const [decisionInstalled, liteInstalled, filterInstalled] = await Promise.all([
+      probe(b.getDecisionStatus),
+      probe(b.getLiteStatus),
+      probe(b.getPiiModelStatus)
+    ]);
+    localAiCapsCache = { decisionInstalled, liteInstalled, filterInstalled };
+    localAiCapsFetchedAt = now;
+    return localAiCapsCache;
+  }
+
   async function resolveRoutedTextModelAsync({ inputText, instruction, opKind, promptPayload, baseCfgOverride }) {
     const rawPrompt = String(promptPayload || '');
     const baseTextCfg = (config && config.text) || {};
     if (!window.ModelRouter) {
       return {
         tier: 'standard',
+        piiMode: isCloudEndpoint(baseTextCfg) ? 'layer2_filter' : 'skip_local',
         cfg: Object.assign({}, baseTextCfg, baseCfgOverride || {}),
         prompt: rawPrompt
       };
     }
-    const sel = await window.ModelRouter.selectTextTierAsync({
-      inputText: String(inputText || ''),
-      instruction: String(instruction || ''),
-      opKind: String(opKind || 'ask'),
-      config,
-      decisionFn: async (req) => {
-        const summary = [
-          req && req.opKind ? `op=${req.opKind}` : '',
-          req && req.instruction ? `instruction=${String(req.instruction).slice(0, 300)}` : '',
-          req && req.inputText ? `input(${req.inputLen || 0} chars)=${String(req.inputText).slice(0, 300)}` : ''
-        ].filter(Boolean).join('\n');
-        const res = await queryDecisionModel({
-          input: summary,
-          choices: [
-            { id: 'fast', label: 'fast (short typo/format/simple edit)' },
-            { id: 'standard', label: 'standard (normal ask/rewrite)' },
-            { id: 'thinking', label: 'thinking (complex reasoning/multi-step/long context)' }
-          ],
-          fallback: 'standard',
-          prompt: 'Choose the best text model tier (fast, standard, or thinking) for the request.',
-          timeoutMs: 6000
-        });
-        return res && res.choiceId ? res.choiceId : 'standard';
-      }
-    });
-    let resolvedCfg = window.ModelRouter.resolveTextModelConfig(config, sel.tier);
-    if (baseCfgOverride && typeof baseCfgOverride === 'object') {
+    const capabilities = await getLocalAiCapabilitiesAsync(false);
+    const isCloud = isCloudEndpoint(baseCfgOverride ? Object.assign({}, baseTextCfg, baseCfgOverride) : baseTextCfg);
+    const plan = typeof window.ModelRouter.resolveRoutePlanAsync === 'function'
+      ? await window.ModelRouter.resolveRoutePlanAsync({
+          inputText: String(inputText || ''),
+          instruction: String(instruction || ''),
+          opKind: String(opKind || 'ask'),
+          config,
+          capabilities,
+          isCloud,
+          decisionFn: async (req) => {
+            const summary = [
+              req && req.opKind ? `op=${req.opKind}` : '',
+              req && req.instruction ? `instruction=${String(req.instruction).slice(0, 300)}` : '',
+              req && req.inputText ? `input(${req.inputLen || 0} chars)=${String(req.inputText).slice(0, 300)}` : ''
+            ].filter(Boolean).join('\n');
+            return await queryDecisionModel({
+              input: summary,
+              choices: req.choices,
+              fallback: req.fallback || 'standard',
+              prompt: 'Choose the best execution target and PII protection level for the request.',
+              timeoutMs: 6000
+            });
+          }
+        })
+      : Object.assign({ useLocalLite: false, piiMode: isCloud ? 'layer2_filter' : 'skip_local' },
+          await window.ModelRouter.selectTextTierAsync({
+            inputText: String(inputText || ''),
+            instruction: String(instruction || ''),
+            opKind: String(opKind || 'ask'),
+            config
+          }));
+
+    let resolvedCfg = plan.useLocalLite && typeof window.ModelRouter.resolveLocalLiteConfig === 'function'
+      ? window.ModelRouter.resolveLocalLiteConfig(config)
+      : window.ModelRouter.resolveTextModelConfig(config, plan.tier);
+    if (baseCfgOverride && typeof baseCfgOverride === 'object' && !plan.useLocalLite) {
       resolvedCfg = Object.assign({}, resolvedCfg, baseCfgOverride);
     }
     const isJa = /[一-龠ぁ-んァ-ヶ]/.test(rawPrompt) || (config && config.general && config.general.language === 'ja');
     const soft = window.ModelRouter.applySoftOutputLimit(resolvedCfg, rawPrompt, isJa);
+    const finalCfg = Object.assign({}, soft.cfg);
+    Object.defineProperty(finalCfg, '_piiMode', {
+      value: plan.piiMode || (isCloudEndpoint(finalCfg) ? 'layer2_filter' : 'skip_local'),
+      enumerable: false,
+      configurable: true
+    });
     return {
-      tier: sel.tier,
-      by: sel.by,
-      cfg: soft.cfg,
+      tier: plan.tier,
+      target: plan.target || plan.tier,
+      useLocalLite: Boolean(plan.useLocalLite),
+      piiMode: finalCfg._piiMode,
+      by: plan.by,
+      cfg: finalCfg,
       prompt: soft.prompt
     };
   }
@@ -15240,7 +15297,7 @@ OUTPUT FORMAT:
     if (removeBtn) {
       removeBtn.onclick = async () => {
         if (!window.backend || !window.backend.removeDecision) return;
-        await window.backend.removeDecision();
+        await window.backend.removeDecision(); invalidateLocalAiCapabilitiesCache();
         showMessage(t('decisionRemoved'), 2500);
         refreshDecisionLocalUi();
       };
@@ -15288,7 +15345,7 @@ OUTPUT FORMAT:
     liteDownloading = false;
     if (state === 'completed') {
       if (statusEl) statusEl.textContent = `導入完了: ${message || 'syki-lite'}（5分無通信で自動スリープ）`;
-      showMessage('syki-lite モデルのダウンロードが完了しました', 3000);
+      invalidateLocalAiCapabilitiesCache(); showMessage('syki-lite モデルのダウンロードが完了しました', 3000);
     } else if (state === 'canceled') {
       if (statusEl) statusEl.textContent = 'ダウンロードをキャンセルしました';
     } else {
@@ -15417,7 +15474,7 @@ OUTPUT FORMAT:
       if (removeBtn) {
         removeBtn.addEventListener('click', async () => {
           if (window.backend && window.backend.removePiiFilter) {
-            await window.backend.removePiiFilter();
+            await window.backend.removePiiFilter(); invalidateLocalAiCapabilitiesCache();
             refreshPiiFilterLocalUi();
           }
         });
@@ -15830,8 +15887,8 @@ OUTPUT FORMAT:
   const textModelField = { input: document.getElementById('cfg-model'), kind: 'text', endpoint: textEndpoint };
   [
     textModelField,
-    { input: document.getElementById('cfg-fast-model'), kind: 'text', endpoint: fastEndpoint, onFocus: () => syncTierPresetSuggestionsOnFocus('cfg-fast-provider', 'fast-model-suggestions') },
-    { input: document.getElementById('cfg-thinking-model'), kind: 'text', endpoint: thinkingEndpoint, onFocus: () => syncTierPresetSuggestionsOnFocus('cfg-thinking-provider', 'thinking-model-suggestions') },
+    { input: document.getElementById('cfg-fast-model'), kind: 'text', tier: 'fast', endpoint: fastEndpoint, onFocus: () => syncTierPresetSuggestionsOnFocus('cfg-fast-provider', 'fast-model-suggestions') },
+    { input: document.getElementById('cfg-thinking-model'), kind: 'text', tier: 'thinking', endpoint: thinkingEndpoint, onFocus: () => syncTierPresetSuggestionsOnFocus('cfg-thinking-provider', 'thinking-model-suggestions') },
     { input: document.getElementById('cfg-vision-model'), kind: 'text', endpoint: visionEndpoint },
     { input: document.getElementById('cfg-voice-model-rt'), kind: 'voice', endpoint: visionEndpoint },
     { input: document.getElementById('cfg-voice-model-bt'), kind: 'voice', endpoint: visionEndpoint },
