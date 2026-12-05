@@ -74,8 +74,6 @@ const WIN_CMD_HIDE: usize = 3;
 const WIN_CMD_FORCE_QUIT: usize = 4;
 const WIN_CMD_QUICK_CAPTURE: usize = 5;
 
-/// Thread-safe handle to push `RpcEvent`s or control the Win32 host window.
-#[derive(Clone)]
 /// Grants foreground activation permission to the already-running instance
 /// before forwarding an IPC request from a secondary launched process.
 pub fn allow_set_foreground_any() {
@@ -118,6 +116,8 @@ fn bring_window_to_foreground(hwnd: HWND) {
     }
 }
 
+/// Thread-safe handle to push `RpcEvent`s or control the Win32 host window.
+#[derive(Clone)]
 pub struct HostHandle {
     pub event_sender: EventSender,
     hwnd_raw: isize,
