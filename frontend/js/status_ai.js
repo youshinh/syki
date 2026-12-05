@@ -47,7 +47,7 @@
   // only when that module is not loaded.
   function fallbackIsLocal(baseUrl) {
     const lowerUrl = String(baseUrl == null ? '' : baseUrl).trim().toLowerCase();
-    if (lowerUrl.startsWith('syki-ghost://') || lowerUrl.startsWith('syki-decision://')) return true;
+    if (lowerUrl.startsWith('syki-lite://') || lowerUrl.startsWith('syki-ghost://') || lowerUrl.startsWith('syki-decision://')) return true;
     const host = hostOf(baseUrl);
     if (!host) return false;
     if (host === 'localhost' || host === '::1' || /\.(local|localhost)$/.test(host)) return true;

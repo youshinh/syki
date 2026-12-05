@@ -85,7 +85,9 @@
   // 172.16/12 or 192.168/16. A name that only starts like an address (10.evil.example) or hides one in the user part
   // (http://10.0.0.1@evil.example) is a public host. What cannot be read is treated as public.
   function isLocal(baseUrl) {
-    if (!String(baseUrl == null ? '' : baseUrl).trim()) return true; // nothing configured falls back to the local default
+    const raw = String(baseUrl == null ? '' : baseUrl).trim();
+    if (!raw) return true; // nothing configured falls back to the local default
+    if (/^syki-(?:lite|ghost|decision):\/\//i.test(raw)) return true;
     const p = parseBase(baseUrl);
     if (!p) return false;
     const host = p.host;

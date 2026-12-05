@@ -225,6 +225,10 @@
         /(?:要約|まとめ|サマリー|言い換|言換|summarize|summary|paraphrase|rephrase|reword|explain|clarify|elaborate|outline|解説|説明|質問|教えて)/i.test(raw)) {
       chosen = (o.uiState && o.uiState.hasSelection) ? 'edit_note' : 'ask_ai';
       by = 'decision_guard';
+    } else if ((chosen === 'send_agent' || chosen === 'run_cli') &&
+        !/(?:エージェント|agent|claude|codex|gemini|agy|ターミナル|terminal|シェル|shell|コマンド|command|\bcli\b|\bpty\b|実行して|走らせて|\brun\b|\bexec\b)/i.test(raw)) {
+      chosen = (o.uiState && o.uiState.hasSelection) ? 'edit_note' : 'ask_ai';
+      by = 'decision_guard';
     }
     const historyId = recordIntent({ text: raw, route: chosen, by }, o.storage);
     const query = (chosen === 'search_semantic' || chosen === 'search_grep')

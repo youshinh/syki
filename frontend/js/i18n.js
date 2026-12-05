@@ -1569,7 +1569,7 @@ const I18N = {
     agentRiskRun: "Run",
     agentRiskIntro: "The agent \"{agent}\" is set up to act without asking you first:",
     agentRiskFlag: "- {flag}: it runs without asking for permission to use tools or change files.",
-    agentRiskShell: "- {shell}: your instruction is handed to a shell (added after its arguments, or placed in one), so the text of the task runs as a command.",
+    agentRiskShell: "- {shell}: your instruction is handed to a shell (added after its arguments, or placed in one with {instruction}), so the text of the task runs as a command.",
     agentRiskCommand: "Command: {command}",
     agentRiskOutro: "Run it now? syki::sok asks once for this exact command line, and again when it changes in agents.yaml.",
     agentIssuesTitle: "Agent definitions to review",
@@ -1775,7 +1775,8 @@ const I18N = {
     jevTaskTimeout: "Timed out (over 15 s)",
     jevTimeout: "The run timed out (over 15 s)",
     jevBackendUnavailable: "The action backend is not available",
-    jevNoteLeft: "You moved to another note while this ran, so the result was not inserted."
+    jevNoteLeft: "You moved to another note while this ran, so the result was not inserted.",
+    btnDelete: "Delete"
   },
   ja: {
     // Header
@@ -3551,6 +3552,7 @@ const I18N = {
     jevTaskTimeout: "タイムアウト (15秒超過)",
     jevTimeout: "実行がタイムアウトしました (15秒超過)",
     jevBackendUnavailable: "アクション候補のバックエンドが利用できません",
-    jevNoteLeft: "実行中に別のノートへ移ったため、結果は挿入しませんでした。"
+    jevNoteLeft: "実行中に別のノートへ移ったため、結果は挿入しませんでした。",
+    btnDelete: "削除"
   }
 };

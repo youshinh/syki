@@ -64,6 +64,7 @@
         if (i < len && src[i] === '"') {
           i++; // skip opening quote
           let start = i;
+          let closed = false;
           while (i < len) {
             if (src[i] === '"') {
               if (i + 1 < len && src[i + 1] === '"') {
@@ -73,11 +74,15 @@
               } else {
                 cell += src.slice(start, i);
                 i++; // skip closing quote
+                closed = true;
                 break;
               }
             } else {
               i++;
             }
+          }
+          if (!closed) {
+            cell += src.slice(start, i);
           }
           // Skip any characters after closing quote until delimiter or EOL
           while (i < len && src[i] !== delim && src[i] !== '\n' && src[i] !== '\r') {
@@ -257,6 +262,17 @@
           }
           syncColGroup(state.colgroupEl, state.widths);
           syncHeaderCols(state.theadRow, state.colCount);
+          const existingRows = state.tbodyEl && state.tbodyEl.rows;
+          if (existingRows) {
+            for (let r = 0; r < existingRows.length; r++) {
+              const tr = existingRows[r];
+              for (let c = oldCount; c < state.colCount; c++) {
+                const td = document.createElement('td');
+                td.className = (c % 2 === 0) ? 'tp-col-even' : 'tp-col-odd';
+                tr.appendChild(td);
+              }
+            }
+          }
         }
 
         state.tbodyEl.insertAdjacentHTML('beforeend', buildRowsHtml(next.rows, state.colCount, prevCount + 1));
