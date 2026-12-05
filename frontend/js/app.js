@@ -5667,20 +5667,20 @@
     if (!forceRefresh && localAiCapsCache && (now - localAiCapsFetchedAt) < LOCAL_AI_CAPS_TTL_MS) {
       return localAiCapsCache;
     }
-    const probe = async (fn) => {
+    const probe = async (fn, check) => {
       if (typeof fn !== 'function') return false;
       try {
         const st = await fn();
-        return Boolean(st && (st.installed || st.ready || st.available));
+        return Boolean(st && check(st));
       } catch (_) {
         return false;
       }
     };
     const b = window.backend || {};
     const [decisionInstalled, liteInstalled, filterInstalled] = await Promise.all([
-      probe(b.getDecisionStatus),
-      probe(b.getLiteStatus),
-      probe(b.getPiiModelStatus)
+      probe(b.getDecisionStatus, (st) => st.installed || st.ready || st.available),
+      probe(b.getLiteStatus, (st) => st.installed || st.ready || st.available || (st.runtimeInstalled && (st.v5Installed || st.v4Installed || st.v3Installed))),
+      probe(b.getPiiModelStatus, (st) => st.installed || st.ready || st.available)
     ]);
     localAiCapsCache = { decisionInstalled, liteInstalled, filterInstalled };
     localAiCapsFetchedAt = now;
