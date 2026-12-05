@@ -339,6 +339,8 @@
       matchedN = nCandidates[0];
     }
 
+    const slot = o.explicitSlot || (matchedN ? matchedN.slot : (o.defaultSlot || ''));
+
     let shadowDropped = false;
     if (
       matchedN &&
@@ -350,8 +352,6 @@
       shadowDropped = true;
       matchedN = null;
     }
-
-    const slot = o.explicitSlot || (matchedN ? matchedN.slot : (o.defaultSlot || ''));
 
     // Stage 2: kind == ! restricted to determined slot or '*' and approved === true
     const bCandidates = nerves

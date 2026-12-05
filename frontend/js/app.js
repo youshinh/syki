@@ -5379,7 +5379,12 @@
     if (base.startsWith('syki-lite://') || base.startsWith('syki-ghost://') || base.startsWith('syki-decision://')) {
       return false;
     }
-    return !(base.includes('localhost') || base.includes('127.0.0.1') || base.includes('[::1]'));
+    try {
+      const host = new URL(base).hostname.toLowerCase();
+      return !(host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]' || host.endsWith('.localhost') || host.endsWith('.local'));
+    } catch (_) {
+      return true;
+    }
   }
 
   function getActivePiiMaskConfig() {
@@ -5648,13 +5653,25 @@
       instruction: String(instruction || ''),
       opKind: String(opKind || 'ask'),
       config,
-      decisionFn: (req) => queryDecisionModel({
-        input: req.input,
-        choices: req.choices,
-        fallback: req.fallback,
-        prompt: req.prompt,
-        timeoutMs: 6000
-      })
+      decisionFn: async (req) => {
+        const summary = [
+          req && req.opKind ? `op=${req.opKind}` : '',
+          req && req.instruction ? `instruction=${String(req.instruction).slice(0, 300)}` : '',
+          req && req.inputText ? `input(${req.inputLen || 0} chars)=${String(req.inputText).slice(0, 300)}` : ''
+        ].filter(Boolean).join('\n');
+        const res = await queryDecisionModel({
+          input: summary,
+          choices: [
+            { id: 'fast', label: 'fast (short typo/format/simple edit)' },
+            { id: 'standard', label: 'standard (normal ask/rewrite)' },
+            { id: 'thinking', label: 'thinking (complex reasoning/multi-step/long context)' }
+          ],
+          fallback: 'standard',
+          prompt: 'Choose the best text model tier (fast, standard, or thinking) for the request.',
+          timeoutMs: 6000
+        });
+        return res && res.choiceId ? res.choiceId : 'standard';
+      }
     });
     let resolvedCfg = window.ModelRouter.resolveTextModelConfig(config, sel.tier);
     if (baseCfgOverride && typeof baseCfgOverride === 'object') {
@@ -5678,7 +5695,8 @@
         return;
       }
       const reqInfo = pendingLLMRequests.get(reqId);
-      if (reqInfo && piiRes && piiRes.mappings) {
+      if (!reqInfo) return;
+      if (piiRes && piiRes.mappings) {
         reqInfo.piiMappings = piiRes.mappings;
       }
       const finalPrompt = piiRes ? piiRes.prompt : promptPayload;
@@ -8984,7 +9002,7 @@
           enabled: true,
           queryDecision: queryDecisionModel,
           timeoutMs: 2500,
-          stripSecrets: window.SecretStrip ? window.SecretStrip.strip : undefined
+          stripSecrets: window.SecretStrip ? window.SecretStrip.stripURLSecrets : undefined
         });
         if (routed.route === 'search_semantic') {
           closeInlinePromptBar();
@@ -18790,8 +18808,14 @@ OUTPUT FORMAT:
         clearTimeout(timer);
         resolve(res);
       });
+      const failDecision = (err) => {
+        clearTimeout(timer);
+        if (pendingDecisionRequests.delete(reqId)) {
+          resolve({ choiceId: String(fallback || ''), reason: String((err && err.message) || err), by: 'error', ok: false });
+        }
+      };
       try {
-        window.backend.queryDecisionAsync(
+        Promise.resolve(window.backend.queryDecisionAsync(
           reqId,
           actionCfg,
           defaultCfg,
@@ -18800,11 +18824,9 @@ OUTPUT FORMAT:
           String(fallback || ''),
           String(prompt || ''),
           ms
-        );
+        )).catch(failDecision);
       } catch (err) {
-        clearTimeout(timer);
-        pendingDecisionRequests.delete(reqId);
-        resolve({ choiceId: String(fallback || ''), reason: String((err && err.message) || err), by: 'error', ok: false });
+        failDecision(err);
       }
     });
   }
@@ -18848,21 +18870,32 @@ OUTPUT FORMAT:
         return bar;
       }
 
+      const editorAdapter = {
+        getText: () => (window.__sykiRPC ? (window.__sykiRPC.getBuffer().content || '') : ''),
+        setText: (text) => { if (window.__sykiRPC) window.__sykiRPC.setBuffer(String(text == null ? '' : text)); },
+        getSelection: () => (window.__sykiRPC ? (window.__sykiRPC.getSelection().text || '') : ''),
+        replaceSelection: (text) => { if (window.__sykiRPC) window.__sykiRPC.replaceSelection(String(text == null ? '' : text)); },
+        insert: (text) => { if (window.__sykiRPC) window.__sykiRPC.replaceSelection(String(text == null ? '' : text)); },
+        openTab: (opts) => (window.__sykiRPC ? window.__sykiRPC.openTab(opts) : null),
+      };
       const deps = {
         queryDecision: queryDecisionModel,
         locale: (config && config.general && config.general.language === 'en') ? 'en' : 'ja',
-        getText: () => (window.__sykiRPC ? window.__sykiRPC.getBuffer().text : ''),
-        setText: (text) => { if (window.__sykiRPC) window.__sykiRPC.writeText(text, 'set'); },
-        getSelection: () => (window.__sykiRPC ? window.__sykiRPC.getSelection().text : ''),
-        replaceSelection: (text) => { if (window.__sykiRPC) window.__sykiRPC.replaceSelection(text); },
-        insertAtCursor: (text) => { if (window.__sykiRPC) window.__sykiRPC.replaceSelection(text); },
-        openTab: (opts) => (window.__sykiRPC ? window.__sykiRPC.openTab(opts) : null),
+        editorAdapter,
+        getText: editorAdapter.getText,
+        setText: editorAdapter.setText,
+        getSelection: editorAdapter.getSelection,
+        replaceSelection: editorAdapter.replaceSelection,
+        insertAtCursor: editorAdapter.insert,
+        openTab: editorAdapter.openTab,
         toast: (msg) => { if (typeof showMessage === 'function') showMessage(String(msg || ''), 3000); },
         getTheme: () => (document.body && document.body.classList.contains('look-paper') ? 'paper' : 'ink'),
-        mountPanel: (opts) => {
+        mountPanel: (slot, opts) => {
+          const panelOpts = (opts && typeof opts === 'object') ? opts : ((slot && typeof slot === 'object') ? slot : {});
           const host = document.createElement('div');
           host.className = 'syki-plugin-panel-host';
-          host.dataset.sykiPluginPanel = (opts && opts.id) || 'panel';
+          host.dataset.sykiPluginPanel = panelOpts.id || 'panel';
+          if (typeof slot === 'string' && slot) host.dataset.sykiPluginSlot = slot;
           document.body.appendChild(host);
           return {
             host,
@@ -18915,18 +18948,20 @@ OUTPUT FORMAT:
             },
           };
         },
-        storageGet: async (key) => {
-          try {
-            const raw = localStorage.getItem('syki:plugin:storage:' + String(key));
-            return raw === null ? undefined : JSON.parse(raw);
-          } catch (_) {
-            return undefined;
-          }
-        },
-        storageSet: async (key, val) => {
-          try {
-            localStorage.setItem('syki:plugin:storage:' + String(key), JSON.stringify(val));
-          } catch (_) {}
+        storage: {
+          get: async (key) => {
+            try {
+              const raw = localStorage.getItem('syki:plugin:storage:' + String(key));
+              return raw === null ? undefined : JSON.parse(raw);
+            } catch (_) {
+              return undefined;
+            }
+          },
+          set: async (key, val) => {
+            try {
+              localStorage.setItem('syki:plugin:storage:' + String(key), JSON.stringify(val));
+            } catch (_) {}
+          },
         },
       };
 

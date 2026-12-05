@@ -93,7 +93,7 @@
       || (sameHost(slotBase, baseCfg.baseUrl) ? String(baseCfg.apiKey || '') : '');
     return {
       tier: t,
-      provider: String((slot && slot.provider) || ''),
+      provider: String((slot && slot.provider) || '').trim() || (slotBase === String(baseCfg.baseUrl || '') ? String(baseCfg.provider || '') : ''),
       baseUrl: slotBase,
       model: String((slot && slot.model) || '').trim() || String(baseCfg.model || ''),
       apiKey: slotKey,
