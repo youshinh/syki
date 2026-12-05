@@ -367,7 +367,7 @@ fn query_raw_completion_sync(prompt: &str, cfg: &LlmConfig) -> Result<String, St
                 cnt += 1;
             }
         }
-        if cnt > 0 && (sum / cnt as f64) < -1.0 {
+        if cnt > 0 && (sum / cnt as f64) < -1.1 {
             return Ok(String::new());
         }
     }
