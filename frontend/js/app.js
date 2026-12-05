@@ -5087,7 +5087,7 @@
 
   function acceptGhostSuggestion() {
     if (activeImeSuggestion) {
-      return acceptImeSuggestion();
+      if (acceptImeSuggestion()) return true;
     }
     if (!ghostSuggestion) return false;
     const currentCursor = editorEl.selectionStart;
@@ -5099,9 +5099,14 @@
     const suggestionToInsert = ghostSuggestion;
     clearGhostText();
     editorEl.setSelectionRange(currentCursor, currentCursor);
-    insertTextWithUndo(suggestionToInsert);
+    isAcceptingGhost = true;
+    try {
+      insertTextWithUndo(suggestionToInsert);
+    } finally {
+      isAcceptingGhost = false;
+    }
 
-    onEditorInput();
+    onEditorInput(editorEl, getTab(activeTabId), false);
     return true;
   }
 
@@ -5167,7 +5172,10 @@
 
     if (!config.autocomplete.enabled || isPreviewMode || isComposing) return;
 
-    const delay = Math.max(config.autocomplete.delayMs || 600, 300);
+    const baseDelay = Math.max(config.autocomplete.delayMs || 600, 300);
+    const curPrefix = editorEl.value.substring(0, editorEl.selectionStart);
+    const isBoundary = /[\n、。．，：:\s\-・はがをにでともへ]$/.test(curPrefix);
+    const delay = isBoundary ? baseDelay : baseDelay + 300;
 
     autocompleteTimer = setTimeout(() => {
       if (isComposing || isPreviewMode || !config.autocomplete.enabled) return;
@@ -7648,15 +7656,17 @@
       syncCodeBlockIMEMode(editorEl);
     }
 
-    if (e.key === 'Tab') {
+    const isTabKey = e.key === 'Tab' || (e.code === 'Tab' && !e.isComposing);
+    if (isTabKey) {
       // Ctrl+Tab is the note-switch shortcut (and Quick Actions' "move highlight"): it
       // must not indent the note it is leaving.
       if (e.ctrlKey || e.metaKey || e.altKey) return;
 
       // If ghost text / IME suggestion is active and user presses Tab (not Shift+Tab), accept completion
       if (!e.shiftKey && (ghostSuggestion || activeImeSuggestion)) {
+        e.preventDefault();
+        e.stopPropagation();
         if (acceptGhostSuggestion()) {
-          e.preventDefault();
           return;
         }
       }
@@ -15119,27 +15129,28 @@ OUTPUT FORMAT:
           }
         });
       }
-      if (window.backend && typeof window.backend.on === 'function') {
-        window.backend.on('pii:install', (ev) => {
-          if (!ev) return;
-          if (ev.state === 'progress') {
-            piiFilterDownloading = true;
-            const pct = ev.total > 0 ? Math.min(100, Math.round((ev.done / ev.total) * 100)) : 0;
-            statusEl.textContent = `${t('piiFilterStatusDownloading')} (${ev.stage}: ${pct}%)`;
-          } else if (ev.state === 'done') {
-            piiFilterDownloading = false;
-            refreshPiiFilterLocalUi();
-          } else if (ev.state === 'canceled') {
-            piiFilterDownloading = false;
-            statusEl.textContent = t('piiFilterStatusCanceled');
-            refreshPiiFilterLocalUi();
-          } else if (ev.state === 'error') {
-            piiFilterDownloading = false;
-            statusEl.textContent = `${t('piiFilterStatusError')} (${ev.message || 'failed'})`;
-            refreshPiiFilterLocalUi();
-          }
-        });
-      }
+      window.__onPiiInstall = (_reqId, stage, state, done, total, message) => {
+        if (state === 'progress') {
+          piiFilterDownloading = true;
+          const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+          statusEl.textContent = `${t('piiFilterStatusDownloading')} (${stage}: ${pct}%)`;
+        } else if (state === 'done') {
+          piiFilterDownloading = false;
+          refreshPiiFilterLocalUi();
+        } else if (state === 'canceled') {
+          piiFilterDownloading = false;
+          statusEl.textContent = t('piiFilterStatusCanceled');
+          installBtn.classList.remove('hidden');
+          if (cancelBtn) cancelBtn.classList.add('hidden');
+          if (removeBtn) removeBtn.classList.add('hidden');
+        } else if (state === 'error') {
+          piiFilterDownloading = false;
+          statusEl.textContent = `${t('piiFilterStatusError')} (${message || 'failed'})`;
+          installBtn.classList.remove('hidden');
+          if (cancelBtn) cancelBtn.classList.add('hidden');
+          if (removeBtn) removeBtn.classList.add('hidden');
+        }
+      };
     }
 
     if (!window.backend || !window.backend.getPiiModelStatus) {
@@ -15218,6 +15229,8 @@ OUTPUT FORMAT:
     gemini: {
       baseUrl: 'https://generativelanguage.googleapis.com',
       defaultModel: 'gemini-3.8-flash',
+      fastModel: 'gemini-3.5-flash-lite',
+      thinkingModel: 'gemini-4-argon',
       models: [
         { id: 'gemini-4-argon', label: 'Gemini 4 Argon (Google Cloud / Coding & Reasoning)' },
         { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Google Cloud / Fast Daily & Agentic)' },
@@ -15229,6 +15242,8 @@ OUTPUT FORMAT:
     openai: {
       baseUrl: 'https://api.openai.com/v1',
       defaultModel: 'gpt-6.1-sol',
+      fastModel: 'gpt-6-luna',
+      thinkingModel: 'gpt-6-astra',
       models: [
         { id: 'gpt-6.1-sol', label: 'GPT-6.1 Sol (OpenAI / Balanced Flagship)' },
         { id: 'gpt-6-astra', label: 'GPT-6 Astra (OpenAI / Complex Reasoning & Agents)' },
@@ -15239,6 +15254,8 @@ OUTPUT FORMAT:
     claude: {
       baseUrl: 'https://openrouter.ai/api/v1',
       defaultModel: 'anthropic/claude-sonnet-5-5',
+      fastModel: 'anthropic/claude-haiku-5-5',
+      thinkingModel: 'anthropic/claude-opus-5-5',
       models: [
         { id: 'anthropic/claude-sonnet-5-5', label: 'Claude 5.5 Sonnet (Anthropic / Coding & Writing)' },
         { id: 'anthropic/claude-haiku-5-5', label: 'Claude 5.5 Haiku (Anthropic / Ultra Fast)' },
@@ -15256,6 +15273,8 @@ OUTPUT FORMAT:
     deepseek: {
       baseUrl: 'https://api.deepseek.com/v1',
       defaultModel: 'deepseek-chat',
+      fastModel: 'deepseek-chat',
+      thinkingModel: 'deepseek-reasoner',
       models: [
         { id: 'deepseek-chat', label: 'DeepSeek-V4 (DeepSeek / High Performance & Low Cost)' },
         { id: 'deepseek-reasoner', label: 'DeepSeek-R1 (DeepSeek / Deep Reasoning)' }
@@ -15264,6 +15283,8 @@ OUTPUT FORMAT:
     qwen: {
       baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
       defaultModel: 'qwen-plus',
+      fastModel: 'qwen-turbo',
+      thinkingModel: 'qwen-max',
       models: [
         { id: 'qwen-plus', label: 'Qwen 3.6 Plus (Alibaba / Balanced)' },
         { id: 'qwen-max', label: 'Qwen Max (Alibaba / Flagship)' },
@@ -15283,6 +15304,8 @@ OUTPUT FORMAT:
     mistral: {
       baseUrl: 'https://api.mistral.ai/v1',
       defaultModel: 'mistral-large-latest',
+      fastModel: 'mistral-small-latest',
+      thinkingModel: 'mistral-large-latest',
       models: [
         { id: 'mistral-large-latest', label: 'Mistral Large (Mistral AI / Flagship)' },
         { id: 'mistral-small-latest', label: 'Mistral Small (Mistral AI / Fast)' },
@@ -15292,6 +15315,8 @@ OUTPUT FORMAT:
     openrouter: {
       baseUrl: 'https://openrouter.ai/api/v1',
       defaultModel: 'google/gemini-3.8-flash',
+      fastModel: 'google/gemini-4-hydrogen',
+      thinkingModel: 'google/gemini-4-argon',
       models: [
         { id: 'google/gemini-4-argon', label: 'Gemini 4 Argon (OpenRouter)' },
         { id: 'google/gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (OpenRouter)' },
@@ -15314,6 +15339,8 @@ OUTPUT FORMAT:
     ollama: {
       baseUrl: 'http://localhost:11434',
       defaultModel: 'gemma4:latest',
+      fastModel: 'qwen3:latest',
+      thinkingModel: 'deepseek-r1:latest',
       models: [
         { id: 'gemma4:latest', label: 'Gemma 4 (Ollama / Local Google Open Weights)' },
         { id: 'qwen3:latest', label: 'Qwen 3 (Ollama / Local Japanese & Coding)' },
@@ -15331,6 +15358,8 @@ OUTPUT FORMAT:
     'syki-lite': {
       baseUrl: 'syki-lite://local',
       defaultModel: 'syki-lite-v5',
+      fastModel: 'syki-lite-v4',
+      thinkingModel: 'syki-lite-v5',
       models: [
         { id: 'syki-lite-v5', label: 'syki-lite v5 (Qwen3-4B / Nerve + Action JSON + RAG)' },
         { id: 'syki-lite-v4', label: 'syki-lite v4 (Auto-Sleep CPU / Action JSON & Silent Diff)' },
@@ -15394,9 +15423,17 @@ OUTPUT FORMAT:
       if (!preset) return;
       const baseUrlInput = document.getElementById('cfg-base-url');
       const modelInput = document.getElementById('cfg-model');
+      const fastModelInput = document.getElementById('cfg-fast-model');
+      const thinkingModelInput = document.getElementById('cfg-thinking-model');
       if (baseUrlInput) baseUrlInput.value = preset.baseUrl;
-      if (modelInput && (!modelInput.value.trim() || val !== 'custom')) {
+      if (modelInput && val !== 'custom') {
         modelInput.value = preset.defaultModel;
+      }
+      if (fastModelInput && val !== 'custom') {
+        fastModelInput.value = preset.fastModel || preset.defaultModel || '';
+      }
+      if (thinkingModelInput && val !== 'custom') {
+        thinkingModelInput.value = preset.thinkingModel || preset.defaultModel || '';
       }
       updateModelSuggestionsList(preset.models);
       debouncedUpdateLLMProviderDetection();

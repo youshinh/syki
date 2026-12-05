@@ -350,13 +350,27 @@ fn query_raw_completion_sync(prompt: &str, cfg: &LlmConfig) -> Result<String, St
         "temperature": cfg.temperature.unwrap_or(0.0),
         "repeat_penalty": 1.05,
         "max_tokens": cfg.max_tokens.unwrap_or(24),
-        "stop": ["\n"]
+        "stop": ["\n\n"],
+        "logprobs": 1
     });
     let mut req = agent.post(&url);
     if !api_key.is_empty() {
         req = req.set("Authorization", &format!("Bearer {api_key}"));
     }
     let val = send_json_post(req, &body)?;
+    if let Some(lp_arr) = val.pointer("/choices/0/logprobs/content").and_then(|v| v.as_array()) {
+        let mut sum = 0.0_f64;
+        let mut cnt = 0usize;
+        for item in lp_arr {
+            if let Some(lp) = item.get("logprob").and_then(|v| v.as_f64()) {
+                sum += lp;
+                cnt += 1;
+            }
+        }
+        if cnt > 0 && (sum / cnt as f64) < -1.0 {
+            return Ok(String::new());
+        }
+    }
     let truncated = val
         .pointer("/choices/0/finish_reason")
         .and_then(|v| v.as_str())
@@ -753,7 +767,7 @@ pub fn autocomplete_async(
 ) {
     std::thread::spawn(move || {
         let mut cfg = LlmConfig::from_json_str(&config_json);
-        let tail: String = prefix.chars().rev().take(1200).collect::<Vec<_>>().into_iter().rev().collect();
+        let tail: String = prefix.chars().rev().take(600).collect::<Vec<_>>().into_iter().rev().collect();
         let (suggestion, error) = if crate::ghost::is_managed_ghost_target(&cfg.base_url, &cfg.model) {
             match crate::ghost::ensure_running_url(&data_dir) {
                 Ok(url) => {
@@ -2024,7 +2038,7 @@ mod tests {
             }
             let req_text = String::from_utf8_lossy(&req_buf).to_string();
             assert!(req_text.starts_with("POST /v1/completions "));
-            assert!(req_text.contains(r#""stop":["\n"]"#));
+            assert!(req_text.contains(r#""stop":["\n\n"]"#));
             assert!(req_text.contains(r#""temperature":0.0"#));
             assert!(req_text.contains(r#""max_tokens":24"#));
 
@@ -2043,6 +2057,46 @@ mod tests {
         ));
         let out = query_raw_completion_sync("明日の打ち合わせでは、", &cfg).expect("raw completion");
         assert_eq!(out, "合意を形成する。");
+        srv.join().unwrap();
+    }
+
+    #[test]
+    fn query_raw_completion_sync_suppresses_low_confidence_output() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut req_buf = Vec::new();
+            let mut chunk = [0u8; 1024];
+            loop {
+                let n = stream.read(&mut chunk).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                req_buf.extend_from_slice(&chunk[..n]);
+                if req_buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let body = r#"{"choices":[{"text":"無関係な出力。","logprobs":{"content":[{"logprob":-1.5},{"logprob":-1.2}]}}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+            stream.flush().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        });
+
+        let cfg = LlmConfig::from_json_str(&format!(
+            r#"{{"baseUrl":"http://{addr}/v1/completions","model":"syki-ghost","maxTokens":24}}"#
+        ));
+        let out = query_raw_completion_sync("テスト入力", &cfg).expect("raw completion");
+        assert_eq!(out, "");
         srv.join().unwrap();
     }
 

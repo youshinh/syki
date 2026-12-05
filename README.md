@@ -54,7 +54,7 @@ An instant, featherweight Markdown scratchpad. &nbsp;[日本語](README.ja.md)
 
 One-click downloadable offline GGUF models with SHA-256 verification and automatic 0 MB idle sleep:
 
-- **[`syki-ghost`](https://huggingface.co/youshinh/syki-ghost)** (`v3.1`, 178 MB, [MIT](LICENSE)) — Ultra-fast Japanese inline autocomplete (Ghost Text)
+- **[`syki-ghost`](https://huggingface.co/youshinh/syki-ghost)** (`v4.7`, 178 MB, [MIT](LICENSE)) — Ultra-fast Japanese inline autocomplete (Ghost Text)
 - **[`syki-decision`](https://huggingface.co/youshinh/syki-decision)** (`v1.1`, 57.83 MiB, [Gemma Terms of Use](https://ai.google.dev/gemma/terms)) — Local intent & action decision router
 - **[`syki-lite`](https://huggingface.co/youshinh/syki-lite)** (`v5-qwen3`, 2.33 GiB, [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0)) — Local-first Japanese & English assistant (inline rewrite, RAG, action planning)
 

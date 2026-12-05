@@ -1,4 +1,4 @@
-//! Managed local Ghost Text runtime (`syki-ghost-v3.1.gguf` + `llama-server.exe`).
+//! Managed local Ghost Text runtime (`syki-ghost-v4.7.gguf` + `llama-server.exe`).
 //!
 //! - Zero impact on `syki.exe` startup or binary size: nothing runs until the user
 //!   installs `syki-ghost` and triggers autocomplete.
@@ -23,13 +23,13 @@ use syki_core::rpc::RpcEvent;
 use crate::rpc_dispatch::EventSender;
 
 pub const GHOST_MODEL_ID: &str = "syki-ghost";
-pub const GHOST_MODEL_VERSION: &str = "v3.1";
-pub const GHOST_MODEL_FILE: &str = "syki-ghost-v3.1-IQ3_XXS.gguf";
+pub const GHOST_MODEL_VERSION: &str = "v4.7";
+pub const GHOST_MODEL_FILE: &str = "syki-ghost-v4.7-IQ3_XXS.gguf";
 pub const GHOST_MODEL_URL: &str =
-    "https://huggingface.co/youshinh/syki-ghost/resolve/main/syki-ghost-v3.1-IQ3_XXS.gguf";
+    "https://huggingface.co/youshinh/syki-ghost/resolve/main/syki-ghost-v4.7-IQ3_XXS.gguf";
 pub const GHOST_MODEL_SHA256: &str =
-    "3b9ffc23b43720b922e1519f5e9ff4a2d8c0f9f697d2cbbda5e11d8e55cb56f7";
-pub const GHOST_MODEL_SIZE: u64 = 186_871_104;
+    "1cb9670390d97d14639b2c184c4061b06d6252c10a86ea99178dcd407ffec4dd";
+pub const GHOST_MODEL_SIZE: u64 = 186_622_784;
 
 pub const GHOST_RUNTIME_FILE: &str = "llama-server.exe";
 pub const GHOST_RUNTIME_URL: &str =
