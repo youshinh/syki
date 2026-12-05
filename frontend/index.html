@@ -1028,17 +1028,6 @@
               </select>
               <small data-i18n="diagramDetailHint">Controls how much detail the AI includes when converting text to diagrams.</small>
             </div>
-            <div class="form-group">
-              <label for="cfg-diagram-style" data-i18n="diagramStyleLabel">Diagram visual style:</label>
-              <select id="cfg-diagram-style" class="form-select">
-                <option value="material" data-i18n="diagramStyleMaterial" selected>Material (default)</option>
-                <option value="sketchy" data-i18n="diagramStyleSketchy">Whiteboard</option>
-                <option value="editorial" data-i18n="diagramStyleEditorial">Editorial</option>
-                <option value="terminal" data-i18n="diagramStyleTerminal">Terminal</option>
-                <option value="ink" data-i18n="diagramStyleInk">Ink</option>
-              </select>
-              <small data-i18n="diagramStyleHint">The aesthetic theme used when generating infographic diagrams or AI image prompts.</small>
-            </div>
             <div class="settings-subhead" data-i18n="subheadCursor">Cursor</div>
             <div class="form-group inline-group" style="margin-top: 10px;">
               <label>
@@ -1168,122 +1157,219 @@
             </div>
             <!-- 基本AI設定 -->
             <div class="settings-section-header" data-basic>
-              <h4 data-i18n="sectionTextLLM">基本 AI 設定（テキスト・日常機能）</h4>
+              <h4 data-i18n="sectionTextLLM">文章・コマンド生成 AI</h4>
             </div>
-            <div class="form-group">
-              <label for="cfg-text-provider" data-i18n="textProviderLabel">AI Provider Preset:</label>
-              <div style="display: flex; gap: 8px;">
-                <select id="cfg-text-provider" class="form-select" style="flex: 1;">
-                  <option value="custom">-- Custom / Manual Configuration --</option>
-                  <optgroup label="Global Cloud AI">
-                    <option value="gemini">Google Gemini (Gemini 4 Argon / Hydrogen / 3.8 Flash)</option>
-                    <option value="openai">OpenAI (GPT-6.1 Sol / GPT-6 Astra)</option>
-                    <option value="claude">Anthropic Claude (Claude 5.5 / 5.2 Fable via OpenRouter)</option>
-                    <option value="openrouter">OpenRouter (Unified: Claude 5.5, Gemini 4, GPT-6...)</option>
-                    <option value="groq">Groq (Ultra High Speed / Llama 4)</option>
-                    <option value="mistral">Mistral AI (European Open Weights)</option>
-                  </optgroup>
-                  <optgroup label="Japan / Frontier">
-                    <option value="sakana">Sakana AI (EvoLLM / OpenRouter)</option>
-                  </optgroup>
-                  <optgroup label="China / Asia Top LLM">
-                    <option value="deepseek">DeepSeek (DeepSeek-V4 / R1)</option>
-                    <option value="qwen">Alibaba Qwen (Qwen 3.6 / DashScope)</option>
-                    <option value="moonshot">Moonshot AI (Kimi / Long Context)</option>
-                  </optgroup>
-                  <optgroup label="Local AI (On-Device)">
+
+            <!-- フレームA: 接続先 -->
+            <div class="ai-frame-card" data-basic>
+              <div class="ai-frame-title">
+                <span data-i18n="aiFrameConnection">1. 接続先（プロバイダ・APIキー）</span>
+              </div>
+              <div class="form-group">
+                <label for="cfg-text-provider" data-i18n="textProviderLabel">プロバイダ:</label>
+                <div style="display: flex; gap: 8px;">
+                  <select id="cfg-text-provider" class="form-select" style="flex: 1;">
+                    <option value="custom">-- Custom / Manual Configuration --</option>
+                    <optgroup label="Global Cloud AI">
+                      <option value="gemini">Google Gemini (Gemini 4 Argon / Hydrogen / 3.8 Flash)</option>
+                      <option value="openai">OpenAI (GPT-6.1 Sol / GPT-6 Astra)</option>
+                      <option value="claude">Anthropic Claude (Claude 5.5 / 5.2 Fable via OpenRouter)</option>
+                      <option value="openrouter">OpenRouter (Unified: Claude 5.5, Gemini 4, GPT-6...)</option>
+                      <option value="groq">Groq (Ultra High Speed / Llama 4)</option>
+                      <option value="mistral">Mistral AI (European Open Weights)</option>
+                    </optgroup>
+                    <optgroup label="Japan / Frontier">
+                      <option value="sakana">Sakana AI (EvoLLM / OpenRouter)</option>
+                    </optgroup>
+                    <optgroup label="China / Asia Top LLM">
+                      <option value="deepseek">DeepSeek (DeepSeek-V4 / R1)</option>
+                      <option value="qwen">Alibaba Qwen (Qwen 3.6 / DashScope)</option>
+                      <option value="moonshot">Moonshot AI (Kimi / Long Context)</option>
+                    </optgroup>
+                    <optgroup label="Local AI (On-Device)">
+                      <option value="syki-lite">syki-lite (Local / Auto-Sleep 0MB Idle)</option>
+                      <option value="ollama">Ollama (Local / http://localhost:11434)</option>
+                      <option value="lmstudio">LM Studio (Local / http://localhost:1234/v1)</option>
+                    </optgroup>
+                  </select>
+                  <button type="button" id="btn-fetch-models" class="btn-secondary" style="padding: 4px 12px; font-size: 12px; white-space: nowrap;" title="接続先から最新モデル一覧を取得">🔄 モデル取得</button>
+                </div>
+              </div>
+              <div id="syki-lite-local-box" class="form-group hidden" style="padding: 8px 10px; border: 1px solid var(--border-color); border-radius: 6px; margin-bottom: 10px;">
+                <div id="lite-local-status" style="font-size: 12px; margin-bottom: 6px;">syki-lite 状態を確認中...</div>
+                <div style="display: flex; gap: 8px; align-items: center;">
+                  <button type="button" id="btn-lite-install" class="btn-secondary" style="padding: 4px 10px; font-size: 12px;">モデルをダウンロード (約2.3GB)</button>
+                  <button type="button" id="btn-lite-cancel" class="btn-secondary hidden" style="padding: 4px 10px; font-size: 12px;">キャンセル</button>
+                </div>
+                <small style="display:block; margin-top:4px; opacity:0.8;">※ Hugging Face (youshinh/syki-lite) から認証不要でダウンロードできます（5分無通信で自動休眠）。</small>
+              </div>
+              <div class="form-group">
+                <label for="cfg-api-key" data-i18n="apiKeyLabel">APIキー（ローカルAIは空欄）:</label>
+                <input type="password" id="cfg-api-key" placeholder="sk-... / AIzaSy... (ローカルは空欄)">
+              </div>
+              <div class="form-group" style="margin-bottom: 0;">
+                <label for="cfg-base-url" data-i18n="apiBaseUrlLabel">接続先 URL（自動入力）:</label>
+                <input type="text" id="cfg-base-url" placeholder="プロバイダ選択で自動入力">
+                <small id="text-provider-detect-line" class="hidden"></small>
+              </div>
+            </div>
+
+            <!-- フレームB: 用途別モデル使い分け -->
+            <div class="ai-frame-card" data-basic>
+              <div class="ai-frame-title">
+                <span data-i18n="aiFrameTiers">2. 用途別モデル（プロバイダ選択で自動入力）</span>
+              </div>
+              <select id="cfg-text-tier-select" class="hidden" aria-hidden="true">
+                <option value="standard" selected data-i18n="textTierStandardOption">標準 (Standard) — 既定</option>
+                <option value="fast" data-i18n="textTierFastOption">軽量 (Fast) — 短文・高速</option>
+                <option value="thinking" data-i18n="textTierThinkingOption">思考 (Thinking) — 長文・推論</option>
+              </select>
+              <div class="ai-tier-tabs" id="ai-tier-tabs" role="tablist" aria-label="モデル種別">
+                <button type="button" class="ai-tier-tab active" data-tier="standard" role="tab" aria-selected="true">
+                  <span class="ai-tier-tab-name" data-i18n="tierTabStandard">標準</span>
+                  <span class="ai-tier-tab-desc" data-i18n="tierTabStandardDesc">日常・文章生成</span>
+                </button>
+                <button type="button" class="ai-tier-tab" data-tier="fast" role="tab" aria-selected="false">
+                  <span class="ai-tier-tab-name" data-i18n="tierTabFast">軽量</span>
+                  <span class="ai-tier-tab-desc" data-i18n="tierTabFastDesc">短文・コマンド</span>
+                </button>
+                <button type="button" class="ai-tier-tab" data-tier="thinking" role="tab" aria-selected="false">
+                  <span class="ai-tier-tab-name" data-i18n="tierTabThinking">思考</span>
+                  <span class="ai-tier-tab-desc" data-i18n="tierTabThinkingDesc">長文・深い推論</span>
+                </button>
+              </div>
+
+              <div id="text-tier-panel-standard">
+                <p class="ai-tier-role-hint" data-i18n="tierHintStandard">通常の文章作成・書き換え・質問応答に使われます。</p>
+                <div class="form-group">
+                  <label for="cfg-model" data-i18n="modelNameLabel">モデル名:</label>
+                  <input type="text" id="cfg-model" list="text-model-suggestions" placeholder="プロバイダ選択で自動入力">
+                  <datalist id="text-model-suggestions">
+                    <option value="gemini-4-argon">Gemini 4 Argon (Google Cloud / Coding &amp; Reasoning)</option>
+                    <option value="gemini-4-hydrogen">Gemini 4 Hydrogen (Google Cloud / Fast Daily &amp; Agentic)</option>
+                    <option value="gemini-3.8-flash">Gemini 3.8 Flash (Google Cloud / Fast &amp; High Quality)</option>
+                    <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite (Google Cloud / Fast &amp; Cost Effective)</option>
+                    <option value="gpt-6.1-sol">GPT-6.1 Sol (OpenAI / Balanced Flagship)</option>
+                    <option value="gpt-6-astra">GPT-6 Astra (OpenAI / Deep Reasoning)</option>
+                    <option value="anthropic/claude-sonnet-5-5">Claude 5.5 Sonnet (Anthropic / Coding &amp; Writing)</option>
+                    <option value="gemma4:latest">Gemma 4 (Ollama / Local Google Open Weights)</option>
+                    <option value="qwen3:latest">Qwen 3 (Ollama / Local Japanese &amp; Coding)</option>
+                  </datalist>
+                </div>
+                <details class="ai-override-box">
+                  <summary><span data-i18n="tierLimitsSummary">詳細設定（文字数上限）</span></summary>
+                  <div class="ai-override-body">
+                    <div class="form-group" style="margin-bottom: 0;">
+                      <label for="cfg-text-max-output" data-i18n="textMaxOutputLabel">最大出力文字数 (0 = 既定 1000):</label>
+                      <input type="number" id="cfg-text-max-output" min="0" max="32000" placeholder="0 = 1000">
+                    </div>
+                  </div>
+                </details>
+              </div>
+
+              <div id="text-tier-panel-fast" class="hidden">
+                <p class="ai-tier-role-hint" data-i18n="tierHintFast">短い入力（300字以下）やコマンド生成を高速に処理します。</p>
+                <div class="form-group">
+                  <label for="cfg-fast-provider" data-i18n="fastProviderLabel">軽量プロバイダ:</label>
+                  <select id="cfg-fast-provider" class="form-select">
+                    <option value="inherit">-- 標準と同じプロバイダを継承 --</option>
                     <option value="syki-lite">syki-lite (Local / Auto-Sleep 0MB Idle)</option>
-                    <option value="ollama">Ollama (Local / http://localhost:11434)</option>
-                    <option value="lmstudio">LM Studio (Local / http://localhost:1234/v1)</option>
-                  </optgroup>
-                </select>
-                <button type="button" id="btn-fetch-models" class="btn-secondary" style="padding: 4px 12px; font-size: 12px; white-space: nowrap;" title="Fetch latest models from endpoint">🔄 Fetch Models</button>
+                    <option value="gemini">Google Gemini (Gemini 3.5 Flash-Lite)</option>
+                    <option value="openai">OpenAI (GPT-6 Luna)</option>
+                    <option value="claude">Anthropic Claude (Claude 5.5 Haiku via OpenRouter)</option>
+                    <option value="groq">Groq (Ultra High Speed / Llama 4)</option>
+                    <option value="deepseek">DeepSeek (DeepSeek-V4)</option>
+                    <option value="qwen">Alibaba Qwen (Qwen Turbo)</option>
+                    <option value="mistral">Mistral AI (Mistral Small)</option>
+                    <option value="openrouter">OpenRouter</option>
+                    <option value="ollama">Ollama (Local)</option>
+                    <option value="lmstudio">LM Studio (Local)</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="cfg-fast-model" data-i18n="fastModelLabel">軽量モデル名（空欄時は標準を流用）:</label>
+                  <input type="text" id="cfg-fast-model" list="fast-model-suggestions" placeholder="プロバイダ選択で自動入力">
+                  <datalist id="fast-model-suggestions">
+                    <option value="syki-lite-v5">syki-lite v5 (Local / Qwen3-4B)</option>
+                    <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite (Google Cloud)</option>
+                    <option value="gpt-6-luna">GPT-6 Luna (OpenAI)</option>
+                  </datalist>
+                </div>
+                <details class="ai-override-box">
+                  <summary><span data-i18n="tierAdvancedOverrideSummary">詳細設定（文字数上限・別接続先）</span></summary>
+                  <div class="ai-override-body">
+                    <div class="form-group">
+                      <label for="cfg-fast-max-input" data-i18n="fastMaxInputLabel">入力文字数上限 (0 = 既定 300):</label>
+                      <input type="number" id="cfg-fast-max-input" min="0" max="50000" placeholder="0 = 300">
+                    </div>
+                    <div class="form-group">
+                      <label for="cfg-fast-max-output" data-i18n="fastMaxOutputLabel">最大出力文字数 (0 = 既定 300):</label>
+                      <input type="number" id="cfg-fast-max-output" min="0" max="32000" placeholder="0 = 300">
+                    </div>
+                    <div class="form-group">
+                      <label for="cfg-fast-url" data-i18n="fastBaseUrlLabel">別接続先 URL（空欄時は標準を継承）:</label>
+                      <input type="text" id="cfg-fast-url" placeholder="空欄 = 標準を継承">
+                    </div>
+                    <div class="form-group" style="margin-bottom: 0;">
+                      <label for="cfg-fast-key" data-i18n="fastApiKeyLabel">別 APIキー（空欄時は標準を継承）:</label>
+                      <input type="password" id="cfg-fast-key" placeholder="空欄 = 標準を継承">
+                    </div>
+                  </div>
+                </details>
+              </div>
+
+              <div id="text-tier-panel-thinking" class="hidden">
+                <p class="ai-tier-role-hint" data-i18n="tierHintThinking">長文（1500字以上）や複雑な推論が必要なときに自動で切り替わります。</p>
+                <div class="form-group">
+                  <label for="cfg-thinking-provider" data-i18n="thinkingProviderLabel">思考プロバイダ:</label>
+                  <select id="cfg-thinking-provider" class="form-select">
+                    <option value="inherit">-- 標準と同じプロバイダを継承 --</option>
+                    <option value="gemini">Google Gemini (Gemini 4 Argon)</option>
+                    <option value="openai">OpenAI (GPT-6 Astra)</option>
+                    <option value="claude">Anthropic Claude (Claude 5.5 Opus via OpenRouter)</option>
+                    <option value="deepseek">DeepSeek (DeepSeek-R1)</option>
+                    <option value="qwen">Alibaba Qwen (Qwen Max)</option>
+                    <option value="mistral">Mistral AI (Mistral Large)</option>
+                    <option value="openrouter">OpenRouter</option>
+                    <option value="ollama">Ollama (Local / DeepSeek R1)</option>
+                    <option value="syki-lite">syki-lite (Local / Auto-Sleep 0MB Idle)</option>
+                    <option value="lmstudio">LM Studio (Local)</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="cfg-thinking-model" data-i18n="thinkingModelLabel">思考モデル名（空欄時は標準を流用）:</label>
+                  <input type="text" id="cfg-thinking-model" list="thinking-model-suggestions" placeholder="プロバイダ選択で自動入力">
+                  <datalist id="thinking-model-suggestions">
+                    <option value="gemini-4-argon">Gemini 4 Argon (Google Cloud / Coding &amp; Reasoning)</option>
+                    <option value="gpt-6-astra">GPT-6 Astra (OpenAI / Deep Reasoning)</option>
+                    <option value="anthropic/claude-opus-5-5">Claude 5.5 Opus (Anthropic)</option>
+                    <option value="deepseek-reasoner">DeepSeek-R1 (DeepSeek)</option>
+                    <option value="syki-lite-v5">syki-lite v5 (Local / Qwen3-4B)</option>
+                  </datalist>
+                </div>
+                <details class="ai-override-box">
+                  <summary><span data-i18n="tierAdvancedOverrideSummary">詳細設定（文字数上限・別接続先）</span></summary>
+                  <div class="ai-override-body">
+                    <div class="form-group">
+                      <label for="cfg-force-thinking-input" data-i18n="forceThinkingInputLabel">自動切替の入力文字数 (0 = 既定 1500):</label>
+                      <input type="number" id="cfg-force-thinking-input" min="0" max="100000" placeholder="0 = 1500">
+                    </div>
+                    <div class="form-group">
+                      <label for="cfg-thinking-max-output" data-i18n="thinkingMaxOutputLabel">最大出力文字数 (0 = 無制限):</label>
+                      <input type="number" id="cfg-thinking-max-output" min="0" max="100000" placeholder="0 = 無制限">
+                    </div>
+                    <div class="form-group">
+                      <label for="cfg-thinking-url" data-i18n="thinkingBaseUrlLabel">別接続先 URL（空欄時は標準を継承）:</label>
+                      <input type="text" id="cfg-thinking-url" placeholder="空欄 = 標準を継承">
+                    </div>
+                    <div class="form-group" style="margin-bottom: 0;">
+                      <label for="cfg-thinking-key" data-i18n="thinkingApiKeyLabel">別 APIキー（空欄時は標準を継承）:</label>
+                      <input type="password" id="cfg-thinking-key" placeholder="空欄 = 標準を継承">
+                    </div>
+                  </div>
+                </details>
               </div>
             </div>
-            <div class="form-group">
-              <label for="cfg-base-url" data-i18n="apiBaseUrlLabel">API Base URL:</label>
-              <input type="text" id="cfg-base-url" placeholder="http://localhost:11434 (Ollama) or https://generativelanguage.googleapis.com">
-              <small id="text-provider-detect-line" class="hidden"></small>
-            </div>
-            <div class="form-group">
-              <label for="cfg-model" data-i18n="modelNameLabel">Model Name:</label>
-              <input type="text" id="cfg-model" list="text-model-suggestions" placeholder="gemini-4-argon, gemini-3.8-flash, gpt-6.1-sol, gemma4:latest...">
-              <datalist id="text-model-suggestions">
-                <option value="gemini-4-argon">Gemini 4 Argon (Google Cloud / Coding & Reasoning)</option>
-                <option value="gemini-4-hydrogen">Gemini 4 Hydrogen (Google Cloud / Fast Daily & Agentic)</option>
-                <option value="gemini-3.8-flash">Gemini 3.8 Flash (Google Cloud / Fast & High Quality)</option>
-                <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite (Google Cloud / Fast & Cost Effective)</option>
-                <option value="gpt-6.1-sol">GPT-6.1 Sol (OpenAI / Balanced Flagship)</option>
-                <option value="gpt-6-astra">GPT-6 Astra (OpenAI / Deep Reasoning)</option>
-                <option value="anthropic/claude-sonnet-5-5">Claude 5.5 Sonnet (Anthropic / Coding & Writing)</option>
-                <option value="gemma4:latest">Gemma 4 (Ollama / Local Google Open Weights)</option>
-                <option value="qwen3:latest">Qwen 3 (Ollama / Local Japanese & Coding)</option>
-              </datalist>
-              <small data-i18n="textModelFallbackHint">If blank: qwen2.5:latest</small>
-            </div>
-            <div id="syki-lite-local-box" class="form-group hidden" style="padding: 8px 10px; border: 1px solid var(--border-color); border-radius: 6px; margin-bottom: 10px;">
-              <div id="lite-local-status" style="font-size: 12px; margin-bottom: 6px;">syki-lite 状態を確認中...</div>
-              <div style="display: flex; gap: 8px; align-items: center;">
-                <button type="button" id="btn-lite-install" class="btn-secondary" style="padding: 4px 10px; font-size: 12px;">モデルをダウンロード (約2.3GB)</button>
-                <button type="button" id="btn-lite-cancel" class="btn-secondary hidden" style="padding: 4px 10px; font-size: 12px;">キャンセル</button>
-              </div>
-              <small style="display:block; margin-top:4px; opacity:0.8;">※ Hugging Face (youshinh/syki-lite) から認証不要でダウンロードできます（5分無通信で自動スリープ）。</small>
-            </div>
-            <div class="form-group">
-              <label for="cfg-api-key" data-i18n="apiKeyLabel">API Key (for cloud APIs):</label>
-              <input type="password" id="cfg-api-key" placeholder="sk-... or AIzaSy... (leave empty for local models)">
-            </div>
-            <div class="form-group">
-              <label for="cfg-text-max-output" data-i18n="textMaxOutputLabel">Standard Max Output Chars (0 = default 1000):</label>
-              <input type="number" id="cfg-text-max-output" min="0" max="32000" placeholder="0 = 1000">
-            </div>
-            <details class="ai-override-box" id="text-tier-routing-box" style="margin-top: 8px; margin-bottom: 10px;">
-              <summary><span data-i18n="textTierRoutingSummary">3-Tier Text Routing (Fast / Standard / Thinking)</span><span class="ai-override-badge"></span></summary>
-              <div class="ai-override-body">
-                <div class="form-group">
-                  <label for="cfg-fast-max-input" data-i18n="fastMaxInputLabel">Fast Tier Max Input Chars (0 = default 300):</label>
-                  <input type="number" id="cfg-fast-max-input" min="0" max="50000" placeholder="0 = 300">
-                </div>
-                <div class="form-group">
-                  <label for="cfg-force-thinking-input" data-i18n="forceThinkingInputLabel">Force Thinking Input Chars (0 = default 1500):</label>
-                  <input type="number" id="cfg-force-thinking-input" min="0" max="100000" placeholder="0 = 1500">
-                </div>
-                <hr style="border: 0; border-top: 1px solid var(--border-color); margin: 10px 0;">
-                <div class="form-group">
-                  <label for="cfg-fast-url" data-i18n="fastBaseUrlLabel">Fast Model API Base URL (optional):</label>
-                  <input type="text" id="cfg-fast-url" placeholder="Empty = inherit Standard">
-                </div>
-                <div class="form-group">
-                  <label for="cfg-fast-model" data-i18n="fastModelLabel">Fast Model Name (optional):</label>
-                  <input type="text" id="cfg-fast-model" placeholder="e.g. syki-lite or qwen2.5:3b">
-                </div>
-                <div class="form-group">
-                  <label for="cfg-fast-key" data-i18n="fastApiKeyLabel">Fast Model API Key (optional):</label>
-                  <input type="password" id="cfg-fast-key" placeholder="Empty = inherit Standard">
-                </div>
-                <div class="form-group">
-                  <label for="cfg-fast-max-output" data-i18n="fastMaxOutputLabel">Fast Max Output Chars (0 = default 300):</label>
-                  <input type="number" id="cfg-fast-max-output" min="0" max="32000" placeholder="0 = 300">
-                </div>
-                <hr style="border: 0; border-top: 1px solid var(--border-color); margin: 10px 0;">
-                <div class="form-group">
-                  <label for="cfg-thinking-url" data-i18n="thinkingBaseUrlLabel">Thinking Model API Base URL (optional):</label>
-                  <input type="text" id="cfg-thinking-url" placeholder="Empty = inherit Standard">
-                </div>
-                <div class="form-group">
-                  <label for="cfg-thinking-model" data-i18n="thinkingModelLabel">Thinking Model Name (optional):</label>
-                  <input type="text" id="cfg-thinking-model" placeholder="e.g. gemini-2.5-pro">
-                </div>
-                <div class="form-group">
-                  <label for="cfg-thinking-key" data-i18n="thinkingApiKeyLabel">Thinking Model API Key (optional):</label>
-                  <input type="password" id="cfg-thinking-key" placeholder="Empty = inherit Standard">
-                </div>
-                <div class="form-group">
-                  <label for="cfg-thinking-max-output" data-i18n="thinkingMaxOutputLabel">Thinking Max Output Chars (0 = unlimited):</label>
-                  <input type="number" id="cfg-thinking-max-output" min="0" max="100000" placeholder="0 = unlimited">
-                </div>
-              </div>
-            </details>
             <div class="form-group inline-group" style="margin-top: 10px;">
               <label>
                 <input type="checkbox" id="cfg-ai-correction" checked> <span data-i18n="aiCorrectionLabel">Enable AI typo & error correction (Alt+C)</span>
@@ -1327,7 +1413,7 @@
             <div id="ghost-local-box" class="form-group" style="padding: 10px 12px; border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-field); margin-bottom: 10px;">
               <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
                 <div>
-                  <strong>syki-ghost v3.1</strong>
+                  <strong>syki-ghost v4.7</strong>
                   <small style="display:block; color: var(--text-muted);">日本語入力予測専用モデル (178 MB + CPU ランタイム 24 MB・MIT / 約85ms・自動休眠)</small>
                 </div>
                 <div style="display:flex; gap:6px; align-items:center;">
@@ -1355,7 +1441,7 @@
                   <label for="cfg-auto-model" data-i18n="modelNameLabel">Model Name:</label>
                   <input type="text" id="cfg-auto-model" list="auto-model-suggestions" placeholder="syki-ghost, gemini-flash-lite-latest, qwen2.5:latest etc.">
                   <datalist id="auto-model-suggestions">
-                    <option value="syki-ghost">syki-ghost v3.1 (Local / ~85ms CPU)</option>
+                    <option value="syki-ghost">syki-ghost v4.7 (Local / ~85ms CPU)</option>
                     <option value="qwen2.5:latest">Qwen 2.5 (Ollama / Local)</option>
                     <option value="gemma4:latest">Gemma 4 (Ollama / Local)</option>
                     <option value="gemini-flash-lite-latest">Gemini Flash Lite (Google Cloud)</option>
@@ -1721,6 +1807,17 @@
             <!-- Image Generation -->
             <div class="settings-section-header" style="margin-top: 18px;">
               <h4 data-i18n="sectionImageGen">Image generation</h4>
+            </div>
+            <div class="form-group">
+              <label for="cfg-diagram-style" data-i18n="diagramStyleLabel">Diagram visual style:</label>
+              <select id="cfg-diagram-style" class="form-select">
+                <option value="material" data-i18n="diagramStyleMaterial" selected>Material (default)</option>
+                <option value="sketchy" data-i18n="diagramStyleSketchy">Whiteboard</option>
+                <option value="editorial" data-i18n="diagramStyleEditorial">Editorial</option>
+                <option value="terminal" data-i18n="diagramStyleTerminal">Terminal</option>
+                <option value="ink" data-i18n="diagramStyleInk">Ink</option>
+              </select>
+              <small data-i18n="diagramStyleHint">The aesthetic theme used when generating infographic diagrams or AI image prompts.</small>
             </div>
             <div class="form-row" style="display: flex; gap: 12px;">
               <div class="form-group" style="flex: 1;">

@@ -318,3 +318,67 @@ details.ai-override-box > summary > span:first-child {
   border-left: 2px solid var(--accent-color);
   padding-left: 8px;
 }
+
+/* AI Model Settings: Cognitive-friendly framing & tier tabs */
+.ai-frame-card {
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md, 8px);
+  padding: 12px 14px;
+  margin-bottom: 12px;
+  background: var(--bg-field, rgba(255, 255, 255, 0.02));
+}
+.ai-frame-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-bottom: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ai-tier-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.ai-tier-tab {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md, 6px);
+  background: transparent;
+  color: var(--text-color);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s, background-color 0.15s;
+}
+.ai-tier-tab:hover {
+  border-color: var(--accent-color, #4f8cff);
+}
+.ai-tier-tab.active {
+  border-color: var(--accent-color, #4f8cff);
+  background: rgba(79, 140, 255, 0.12);
+}
+.ai-tier-tab-name {
+  font-size: 12px;
+  font-weight: 600;
+}
+.ai-tier-tab-desc {
+  font-size: 10px;
+  color: var(--text-muted);
+  line-height: 1.2;
+}
+.ai-tier-role-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin: 0 0 10px 0;
+  padding: 6px 8px;
+  border-left: 2px solid var(--accent-color, #4f8cff);
+  background: rgba(79, 140, 255, 0.06);
+  border-radius: 0 4px 4px 0;
+}

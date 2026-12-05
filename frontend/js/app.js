@@ -5393,7 +5393,8 @@
     if (typeof window.confirm === 'function' && !window.confirm(msg)) {
       return { prompt: raw, mappings: null, cancelled: true };
     }
-    return { prompt: res.maskedText, mappings, cancelled: false };
+    const preservationNote = '\n\n[Important: Keep all [[...]] anonymized placeholder tokens (e.g. [[ORG_A]], [[PER_A]]) verbatim in your response without translating, altering, or omitting them.]';
+    return { prompt: res.maskedText + preservationNote, mappings, cancelled: false };
   }
 
   function preparePromptWithPiiMask(promptPayload, llmCfg, externalSpans) {
@@ -6056,12 +6057,177 @@
     }
   }
 
+  const AI_ACTIVITY_LOG_KEY = 'syki_ai_activity_log_v1';
+  const AI_ACTIVITY_LOG_MAX = 30;
+
+  function getLLMSecurityMeta(reqId, info) {
+    const isVision = typeof reqId === 'string' && (reqId.startsWith('vision_') || reqId.startsWith('ocr_'));
+    const activeCfg = isVision ? (config && config.vision) : ((config && (config.text || config.llm)) || {});
+    const modelName = (info && info.model) || (activeCfg && activeCfg.model) || '';
+    const baseUrl = String((info && info.baseUrl) || (activeCfg && activeCfg.baseUrl) || '').toLowerCase();
+    const isLocal = baseUrl.startsWith('syki-lite://') || baseUrl.includes('localhost') || baseUrl.includes('127.0.0.1');
+    let secLabel = '';
+    if (isLocal) {
+      secLabel = t('llmSecLocal') || 'Local';
+    } else {
+      const pii = (config && config.piiMask) || {};
+      const piiOn = pii.enabled !== false && (pii.key !== false || pii.entities !== false || pii.contact !== false || pii.id !== false || pii.fin !== false);
+      secLabel = piiOn ? (t('llmSecPiiOn') || 'PII Masked') : (t('llmSecPiiOff') || 'PII Off');
+    }
+    return { modelName, secLabel };
+  }
+
+  function loadAiActivityLogs() {
+    try {
+      const raw = localStorage.getItem(AI_ACTIVITY_LOG_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function recordAiActivity(reqId, reqInfo, resultText, errorText) {
+    try {
+      const list = loadAiActivityLogs();
+      const { modelName, secLabel } = getLLMSecurityMeta(reqId, reqInfo);
+      const kind = String(reqId || '').split('_')[0] || 'llm';
+      const detail = errorText
+        ? String(errorText).trim().slice(0, 300)
+        : String(resultText || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+      list.unshift({
+        ts: Date.now(),
+        kind,
+        model: modelName || '-',
+        security: secLabel || '-',
+        ok: !errorText,
+        detail
+      });
+      localStorage.setItem(AI_ACTIVITY_LOG_KEY, JSON.stringify(list.slice(0, AI_ACTIVITY_LOG_MAX)));
+    } catch (_) { /* ignore storage quota */ }
+  }
+
+  function openAiActivityLogModal() {
+    const existing = document.getElementById('ai-activity-log-modal');
+    if (existing) existing.remove();
+    const logs = loadAiActivityLogs();
+    const overlay = document.createElement('div');
+    overlay.id = 'ai-activity-log-modal';
+    overlay.className = 'modal-overlay';
+    overlay.style.zIndex = '10020';
+    const box = document.createElement('div');
+    box.className = 'modal-content';
+    box.style.maxWidth = '680px';
+    box.style.width = '92vw';
+    box.style.maxHeight = '78vh';
+    box.style.display = 'flex';
+    box.style.flexDirection = 'column';
+    const header = document.createElement('div');
+    header.style.display = 'flex';
+    header.style.justifyContent = 'space-between';
+    header.style.alignItems = 'center';
+    header.style.marginBottom = '10px';
+    const h3 = document.createElement('h3');
+    h3.style.margin = '0';
+    h3.textContent = t('aiHistoryModalTitle') || 'AI Activity & Error Log';
+    const btnRow = document.createElement('div');
+    btnRow.style.display = 'flex';
+    btnRow.style.gap = '8px';
+    const clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.className = 'btn-secondary';
+    clearBtn.textContent = t('aiHistoryClear') || 'Clear';
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'btn-secondary';
+    closeBtn.textContent = t('aiHistoryClose') || 'Close';
+    btnRow.appendChild(clearBtn);
+    btnRow.appendChild(closeBtn);
+    header.appendChild(h3);
+    header.appendChild(btnRow);
+
+    const body = document.createElement('div');
+    body.style.overflowY = 'auto';
+    body.style.flex = '1';
+    body.style.display = 'flex';
+    body.style.flexDirection = 'column';
+    body.style.gap = '8px';
+
+    const renderList = (items) => {
+      body.innerHTML = '';
+      if (!items.length) {
+        const empty = document.createElement('div');
+        empty.style.opacity = '0.75';
+        empty.style.fontSize = '12px';
+        empty.style.padding = '16px 4px';
+        empty.textContent = t('aiHistoryEmpty') || 'No AI activity recorded yet.';
+        body.appendChild(empty);
+        return;
+      }
+      items.forEach((item) => {
+        const row = document.createElement('div');
+        row.style.border = '1px solid var(--border-color)';
+        row.style.borderRadius = '6px';
+        row.style.padding = '8px 10px';
+        row.style.fontSize = '12px';
+        const top = document.createElement('div');
+        top.style.display = 'flex';
+        top.style.justifyContent = 'space-between';
+        top.style.gap = '8px';
+        top.style.marginBottom = '4px';
+        top.style.fontWeight = '600';
+        const timeStr = new Date(item.ts || Date.now()).toLocaleTimeString();
+        const statusStr = item.ok ? (t('aiHistoryStatusOk') || 'OK') : (t('aiHistoryStatusErr') || 'Error');
+        const left = document.createElement('span');
+        left.textContent = `${timeStr} · ${item.kind} · ${item.model} · ${item.security}`;
+        const right = document.createElement('span');
+        right.textContent = statusStr;
+        right.style.color = item.ok ? 'var(--accent-color, #4f8cff)' : '#ef4444';
+        top.appendChild(left);
+        top.appendChild(right);
+        const detail = document.createElement('div');
+        detail.style.opacity = '0.88';
+        detail.style.whiteSpace = 'pre-wrap';
+        detail.style.wordBreak = 'break-word';
+        detail.textContent = item.detail || '-';
+        row.appendChild(top);
+        row.appendChild(detail);
+        body.appendChild(row);
+      });
+    };
+    renderList(logs);
+
+    const closeModal = () => {
+      overlay.remove();
+      document.removeEventListener('keydown', onKey);
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') closeModal();
+    };
+    clearBtn.addEventListener('click', () => {
+      try { localStorage.removeItem(AI_ACTIVITY_LOG_KEY); } catch (_) {}
+      renderList([]);
+    });
+    closeBtn.addEventListener('click', closeModal);
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) closeModal(); });
+    document.addEventListener('keydown', onKey);
+    box.appendChild(header);
+    box.appendChild(body);
+    overlay.appendChild(box);
+    document.body.appendChild(overlay);
+  }
+
   function updateLLMIndicator() {
     if (pendingLLMRequests.size === 0) {
       statLlmIndicator.classList.add('hidden');
     } else {
       statLlmIndicator.classList.remove('hidden');
-      statLlmText.textContent = t('llmProcessingWithCount', { count: pendingLLMRequests.size });
+      const entries = Array.from(pendingLLMRequests.entries());
+      const [lastReqId, lastInfo] = entries[entries.length - 1] || [];
+      const { modelName, secLabel } = getLLMSecurityMeta(lastReqId, lastInfo);
+      const baseText = t('llmProcessingWithCount', { count: pendingLLMRequests.size });
+      const meta = [modelName, secLabel].filter(Boolean).join(' · ');
+      statLlmText.textContent = meta ? `${baseText} [${meta}]` : baseText;
     }
   }
 
@@ -6204,6 +6370,7 @@
     pendingLLMRequests.delete(reqId);
     clearPendingLLMTimer(reqId);
     updateLLMIndicator();
+    recordAiActivity(reqId, reqInfo, resultText, errorText);
 
     const targetTab = getTab(reqInfo.tabId);
     if (!targetTab) {
@@ -7046,7 +7213,8 @@
         openSettings: () => {
           openSettings();
           switchSettingsTab('model');
-        }
+        },
+        openHistory: openAiActivityLogModal
       }
     });
   }
@@ -15358,12 +15526,10 @@ OUTPUT FORMAT:
     'syki-lite': {
       baseUrl: 'syki-lite://local',
       defaultModel: 'syki-lite-v5',
-      fastModel: 'syki-lite-v4',
+      fastModel: 'syki-lite-v5',
       thinkingModel: 'syki-lite-v5',
       models: [
-        { id: 'syki-lite-v5', label: 'syki-lite v5 (Qwen3-4B / Nerve + Action JSON + RAG)' },
-        { id: 'syki-lite-v4', label: 'syki-lite v4 (Auto-Sleep CPU / Action JSON & Silent Diff)' },
-        { id: 'syki-lite-v3', label: 'syki-lite v3 (Auto-Sleep CPU / General & RAG)' }
+        { id: 'syki-lite-v5', label: 'syki-lite v5 (Qwen3-4B / Nerve + Action JSON + RAG)' }
       ]
     }
   };
@@ -15403,8 +15569,8 @@ OUTPUT FORMAT:
     if (typeof refreshLiteLocalUi === 'function') refreshLiteLocalUi();
   }
 
-  function updateModelSuggestionsList(models) {
-    const dl = document.getElementById('text-model-suggestions');
+  function updateModelSuggestionsList(models, datalistId = 'text-model-suggestions') {
+    const dl = document.getElementById(datalistId);
     if (!dl || !Array.isArray(models)) return;
     dl.innerHTML = '';
     models.forEach(m => {
@@ -15429,16 +15595,53 @@ OUTPUT FORMAT:
       if (modelInput && val !== 'custom') {
         modelInput.value = preset.defaultModel;
       }
-      if (fastModelInput && val !== 'custom') {
+      const fastProviderEl = document.getElementById('cfg-fast-provider');
+      const thinkingProviderEl = document.getElementById('cfg-thinking-provider');
+      if (fastModelInput && val !== 'custom' && (!fastProviderEl || fastProviderEl.value === 'inherit')) {
         fastModelInput.value = preset.fastModel || preset.defaultModel || '';
       }
-      if (thinkingModelInput && val !== 'custom') {
+      if (thinkingModelInput && val !== 'custom' && (!thinkingProviderEl || thinkingProviderEl.value === 'inherit')) {
         thinkingModelInput.value = preset.thinkingModel || preset.defaultModel || '';
       }
-      updateModelSuggestionsList(preset.models);
+      updateModelSuggestionsList(preset.models, 'text-model-suggestions');
+      if (!fastProviderEl || fastProviderEl.value === 'inherit') {
+        updateModelSuggestionsList(preset.models, 'fast-model-suggestions');
+      }
+      if (!thinkingProviderEl || thinkingProviderEl.value === 'inherit') {
+        updateModelSuggestionsList(preset.models, 'thinking-model-suggestions');
+      }
       debouncedUpdateLLMProviderDetection();
     });
   }
+
+  function bindTierProviderSelect(selectId, urlId, modelId, keyId, datalistId, tierKey) {
+    const selEl = document.getElementById(selectId);
+    if (!selEl) return;
+    selEl.addEventListener('change', () => {
+      const val = selEl.value;
+      const urlEl = document.getElementById(urlId);
+      const modelEl = document.getElementById(modelId);
+      const keyEl = document.getElementById(keyId);
+      if (val === 'inherit') {
+        if (urlEl) urlEl.value = '';
+        if (keyEl) keyEl.value = '';
+        const stdProvider = document.getElementById('cfg-text-provider')?.value;
+        const stdPreset = TEXT_PROVIDER_PRESETS[stdProvider];
+        if (modelEl && stdPreset && stdProvider !== 'custom') {
+          modelEl.value = stdPreset[tierKey] || stdPreset.defaultModel || '';
+          updateModelSuggestionsList(stdPreset.models, datalistId);
+        }
+        return;
+      }
+      const preset = TEXT_PROVIDER_PRESETS[val];
+      if (!preset) return;
+      if (urlEl) urlEl.value = preset.baseUrl || '';
+      if (modelEl) modelEl.value = preset[tierKey] || preset.defaultModel || '';
+      updateModelSuggestionsList(preset.models, datalistId);
+    });
+  }
+  bindTierProviderSelect('cfg-fast-provider', 'cfg-fast-url', 'cfg-fast-model', 'cfg-fast-key', 'fast-model-suggestions', 'fastModel');
+  bindTierProviderSelect('cfg-thinking-provider', 'cfg-thinking-url', 'cfg-thinking-model', 'cfg-thinking-key', 'thinking-model-suggestions', 'thinkingModel');
 
   function bindModelBaseUrlAutoFill(modelId, baseUrlId, kind, onApplied) {
     const modelEl = document.getElementById(modelId);
@@ -15483,9 +15686,27 @@ OUTPUT FORMAT:
     apiKey: settingValue('cfg-image-api-key') || borrowedApiKey(GEMINI_BASE, [visionEndpoint(), textEndpoint()])
   });
   const semanticEndpoint = () => ({ baseUrl: settingValue('cfg-semantic-base-url') || 'http://localhost:11434', apiKey: settingValue('cfg-semantic-api-key') });
+  const fastEndpoint = () => ({
+    baseUrl: settingValue('cfg-fast-url') || settingValue('cfg-base-url'),
+    apiKey: settingValue('cfg-fast-key') || settingValue('cfg-api-key')
+  });
+  const thinkingEndpoint = () => ({
+    baseUrl: settingValue('cfg-thinking-url') || settingValue('cfg-base-url'),
+    apiKey: settingValue('cfg-thinking-key') || settingValue('cfg-api-key')
+  });
+  const syncTierPresetSuggestionsOnFocus = (providerSelectId, datalistId) => {
+    const sel = document.getElementById(providerSelectId);
+    const prov = (!sel || sel.value === 'inherit') ? (document.getElementById('cfg-text-provider')?.value || '') : sel.value;
+    const preset = TEXT_PROVIDER_PRESETS[prov];
+    if (preset && Array.isArray(preset.models)) {
+      updateModelSuggestionsList(preset.models, datalistId);
+    }
+  };
   const textModelField = { input: document.getElementById('cfg-model'), kind: 'text', endpoint: textEndpoint };
   [
     textModelField,
+    { input: document.getElementById('cfg-fast-model'), kind: 'text', endpoint: fastEndpoint, onFocus: () => syncTierPresetSuggestionsOnFocus('cfg-fast-provider', 'fast-model-suggestions') },
+    { input: document.getElementById('cfg-thinking-model'), kind: 'text', endpoint: thinkingEndpoint, onFocus: () => syncTierPresetSuggestionsOnFocus('cfg-thinking-provider', 'thinking-model-suggestions') },
     { input: document.getElementById('cfg-vision-model'), kind: 'text', endpoint: visionEndpoint },
     { input: document.getElementById('cfg-voice-model-rt'), kind: 'voice', endpoint: visionEndpoint },
     { input: document.getElementById('cfg-voice-model-bt'), kind: 'voice', endpoint: visionEndpoint },
@@ -15494,7 +15715,10 @@ OUTPUT FORMAT:
     { input: document.getElementById('cfg-semantic-model'), kind: 'embed', endpoint: semanticEndpoint },
     { input: document.getElementById('cfg-cli-model'), kind: 'text', endpoint: textEndpoint }
   ].forEach(field => {
-    if (field.input) field.input.addEventListener('focus', () => ensureModelList().then(() => ModelList.refreshIfStale(field), () => {}));
+    if (field.input) field.input.addEventListener('focus', () => {
+      if (field.onFocus) field.onFocus();
+      ensureModelList().then(() => ModelList.refreshIfStale(field), () => {});
+    });
   });
 
   const btnFetchModelsEl = document.getElementById('btn-fetch-models');

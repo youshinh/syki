@@ -60,19 +60,19 @@ const PM = require('./pii_masker.js');
   });
 
   // Check expected non-Markdown-colliding placeholders.
-  assert.ok(res.maskedText.includes('[メールA]'));
-  assert.ok(res.maskedText.includes('[メールB]'));
-  assert.ok(res.maskedText.includes('[電話A]'));
-  assert.ok(res.maskedText.includes('[電話B]'));
-  assert.ok(res.maskedText.includes('[電話C]'));
-  assert.ok(res.maskedText.includes('[住所A]'));
-  assert.ok(res.maskedText.includes('[住所B]'));
-  assert.ok(res.maskedText.includes('[番号A]'));
-  assert.ok(res.maskedText.includes('[番号B]'));
-  assert.ok(res.maskedText.includes('[キーA]'));
-  assert.ok(res.maskedText.includes('[キーB]'));
-  assert.ok(res.maskedText.includes('[キーC]'));
-  assert.ok(res.maskedText.includes('[キーD]'));
+  assert.ok(res.maskedText.includes('[[MAIL_A]]'));
+  assert.ok(res.maskedText.includes('[[MAIL_B]]'));
+  assert.ok(res.maskedText.includes('[[TEL_A]]'));
+  assert.ok(res.maskedText.includes('[[TEL_B]]'));
+  assert.ok(res.maskedText.includes('[[TEL_C]]'));
+  assert.ok(res.maskedText.includes('[[ADDR_A]]'));
+  assert.ok(res.maskedText.includes('[[ADDR_B]]'));
+  assert.ok(res.maskedText.includes('[[ID_A]]'));
+  assert.ok(res.maskedText.includes('[[ID_B]]'));
+  assert.ok(res.maskedText.includes('[[KEY_A]]'));
+  assert.ok(res.maskedText.includes('[[KEY_B]]'));
+  assert.ok(res.maskedText.includes('[[KEY_C]]'));
+  assert.ok(res.maskedText.includes('[[KEY_D]]'));
 
   // Round-trip restoration.
   assert.equal(PM.unmaskText(res.maskedText, res.mappings), input);
@@ -93,12 +93,12 @@ const PM = require('./pii_masker.js');
   assert.equal(res.hitCount, 5);
   assert.equal(
     res.maskedText,
-    '[組織A]の[人物A]様は[組織A]の担当者です。親会社の[組織B]とも連携します。[カスタムA]も確認。'
+    '[[ORG_A]]の[[PER_A]]様は[[ORG_A]]の担当者です。親会社の[[ORG_B]]とも連携します。[[CUSTOM_A]]も確認。'
   );
 
-  const orgA = res.mappings.find((m) => m.token === '[組織A]');
+  const orgA = res.mappings.find((m) => m.token === '[[ORG_A]]');
   assert.deepEqual(orgA, {
-    token: '[組織A]',
+    token: '[[ORG_A]]',
     original: '株式会社〇〇開発',
     category: 'org',
     count: 2
@@ -115,32 +115,32 @@ const PM = require('./pii_masker.js');
   });
 
   assert.equal(res.hitCount, 28);
-  assert.ok(res.maskedText.includes('[メールA]'));
-  assert.ok(res.maskedText.includes('[メールZ]'));
-  assert.ok(res.maskedText.includes('[メールAA]'));
-  assert.ok(res.maskedText.includes('[メールAB]'));
+  assert.ok(res.maskedText.includes('[[MAIL_A]]'));
+  assert.ok(res.maskedText.includes('[[MAIL_Z]]'));
+  assert.ok(res.maskedText.includes('[[MAIL_AA]]'));
+  assert.ok(res.maskedText.includes('[[MAIL_AB]]'));
   assert.ok(res.maskedText.includes('090-1111-2222'), 'disabled category must remain unmasked');
   assert.equal(PM.unmaskText(res.maskedText, res.mappings), emails + ' 090-1111-2222');
 })();
 
 // ---- round-trip fidelity with $ patterns and nested placeholder-like strings -----------------------
 (function testRoundTripFidelityWithDollarAndTokenStrings() {
-  const input = '秘密値 $1 $& $$ と [組織B] を含む文字列と mail@example.com を送信';
+  const input = '秘密値 $1 $& $$ と [[ORG_B]] を含む文字列と mail@example.com を送信';
   const res = PM.maskText(input, {
     customEntries: [
-      { term: '秘密値 $1 $& $$ と [組織B]', category: 'project' }
+      { term: '秘密値 $1 $& $$ と [[ORG_B]]', category: 'project' }
     ]
   });
 
   assert.equal(res.hitCount, 2);
-  assert.equal(res.maskedText, '[案件A] を含む文字列と [メールA] を送信');
+  assert.equal(res.maskedText, '[[PRJ_A]] を含む文字列と [[MAIL_A]] を送信');
 
   // Simulated cloud LLM response reordering & duplicating placeholders.
-  const cloudReply = '確認しました: [メールA] 宛てに [案件A] を共有してください（再掲: [案件A]）。';
+  const cloudReply = '確認しました: [[MAIL_A]] 宛てに [[PRJ_A]] を共有してください（再掲: [[PRJ_A]]）。';
   const restored = PM.unmaskText(cloudReply, res.mappings);
   assert.equal(
     restored,
-    '確認しました: mail@example.com 宛てに 秘密値 $1 $& $$ と [組織B] を共有してください（再掲: 秘密値 $1 $& $$ と [組織B]）。'
+    '確認しました: mail@example.com 宛てに 秘密値 $1 $& $$ と [[ORG_B]] を共有してください（再掲: 秘密値 $1 $& $$ と [[ORG_B]]）。'
   );
 })();
 
@@ -185,7 +185,7 @@ const PM = require('./pii_masker.js');
 
 // ---- fin regex, placeholder collision skip, Span Merger, and missing-token report -------------
 (function testFinCollisionMergeAndReport() {
-  const input = '予算は1,200万円（税込¥1,320万）です。[組織A]と株式会社山田商事とSECRET_KEY_123を確認。';
+  const input = '予算は1,200万円（税込¥1,320万）です。[[ORG_A]]と株式会社山田商事とSECRET_KEY_123を確認。';
   const res = PM.maskText(input, {
     customEntries: [{ term: '山田', category: 'person' }],
     externalSpans: [
@@ -208,16 +208,16 @@ const PM = require('./pii_masker.js');
     ]
   });
 
-  assert.ok(res.maskedText.includes('[金額A]'));
-  assert.ok(res.maskedText.includes('[金額B]'));
+  assert.ok(res.maskedText.includes('[[FIN_A]]'));
+  assert.ok(res.maskedText.includes('[[FIN_B]]'));
   assert.ok(res.maskedText.includes('[秘密除去]'));
   assert.ok(!res.maskedText.includes('SECRET_KEY_123'));
   assert.ok(!res.maskedText.includes('株式会社山田商事'));
-  // Original text already contains [組織A], so if an org token were generated it must skip [組織A].
+  // Original text already contains [[ORG_A]], so if an org token were generated it must skip [[ORG_A]].
   assert.ok(!res.mappings.some((m) => m.token === '[秘密除去]'));
 
-  // Test collision skip explicitly with ORG span when [組織A] is in input.
-  const colInput = '既出[組織A]と株式会社テストの件';
+  // Test collision skip explicitly with ORG span when [[ORG_A]] is in input.
+  const colInput = '既出[[ORG_A]]と株式会社テストの件';
   const colRes = PM.maskText(colInput, {
     externalSpans: [
       {
@@ -228,22 +228,22 @@ const PM = require('./pii_masker.js');
       }
     ]
   });
-  assert.equal(colRes.maskedText, '既出[組織A]と[組織B]の件');
+  assert.equal(colRes.maskedText, '既出[[ORG_A]]と[[ORG_B]]の件');
   assert.equal(PM.unmaskText(colRes.maskedText, colRes.mappings), colInput);
 
   // Test missing token detection in unmaskTextWithReport.
-  const report = PM.unmaskTextWithReport('要約: 既出[組織A]のみ言及。', colRes.mappings);
-  assert.deepEqual(report.missingTokens, ['[組織B]']);
+  const report = PM.unmaskTextWithReport('要約: 既出[[ORG_A]]のみ言及。', colRes.mappings);
+  assert.deepEqual(report.missingTokens, ['[[ORG_B]]']);
   assert.equal(report.restoredCount, 0);
 
   // Test English international phone, USD amount, and alphanumeric order ID.
   const enInput = 'Invoice $12,500 for ORD-2026-551, call +1-555-0199 or (555) 123-4567.';
   const enRes = PM.maskText(enInput);
   assert.equal(enRes.hitCount, 4);
-  assert.ok(enRes.maskedText.includes('[金額A]'));
-  assert.ok(enRes.maskedText.includes('[番号A]'));
-  assert.ok(enRes.maskedText.includes('[電話A]'));
-  assert.ok(enRes.maskedText.includes('[電話B]'));
+  assert.ok(enRes.maskedText.includes('[[FIN_A]]'));
+  assert.ok(enRes.maskedText.includes('[[ID_A]]'));
+  assert.ok(enRes.maskedText.includes('[[TEL_A]]'));
+  assert.ok(enRes.maskedText.includes('[[TEL_B]]'));
   assert.equal(PM.unmaskText(enRes.maskedText, enRes.mappings), enInput);
 })();
 
@@ -257,7 +257,7 @@ const PM = require('./pii_masker.js');
     { start: 9, end: 11, text: '佐藤', label: 'PER', score: 0.92 },
     // Unknown label but heuristic rescues as id
     { start: 18, end: 26, text: 'C-998812', label: 'UNKNOWN', score: 0.88 },
-    // Unknown label and no heuristic match -> falls back to [機密A]
+    // Unknown label and no heuristic match -> falls back to [[PII_A]]
     { start: 28, end: 36, text: 'プロジェクトX', label: 'MISC', score: 0.80 },
     // Missing/shifted offsets recovered via ext.text
     { start: 0, end: 0, text: '東京都港区芝公園1-2-3', label: 'LOC', score: 0.90 },
@@ -266,10 +266,10 @@ const PM = require('./pii_masker.js');
   ];
 
   const masked = PiiMasker.maskText(text, { externalSpans, minScore: 0.5 });
-  assert.ok(masked.maskedText.includes('[組織A]の[人物A]様'));
-  assert.ok(masked.maskedText.includes('顧客ID: [番号A]'));
-  assert.ok(masked.maskedText.includes('[機密A]'));
-  assert.ok(masked.maskedText.includes('[住所A]'));
+  assert.ok(masked.maskedText.includes('[[ORG_A]]の[[PER_A]]様'));
+  assert.ok(masked.maskedText.includes('顧客ID: [[ID_A]]'));
+  assert.ok(masked.maskedText.includes('[[PII_A]]'));
+  assert.ok(masked.maskedText.includes('[[ADDR_A]]'));
   assert.ok(masked.maskedText.includes('打ち合わせ'), 'low score span must be skipped');
 
   const restored = PiiMasker.unmaskText(masked.maskedText, masked.mappings);
@@ -316,3 +316,12 @@ const PM = require('./pii_masker.js');
 }
 
 console.log('pii_masker_test: all assertions passed');
+
+// drift-tolerant unmasking for translated outputs
+(() => {
+  const r = PM.maskText('株式会社テストの田中太郎に100万円支払う', { customEntries: [{ term: '株式会社テスト', category: 'org' }, { term: '田中太郎', category: 'person' }] });
+  const translated = 'Pay [[ fin_a ]] to [per_a] at [[ ORG_A ]].';
+  const u = PM.unmaskTextWithReport(translated, r.mappings);
+  assert.equal(u.restoredText, 'Pay 100万円 to 田中太郎 at 株式会社テスト.');
+  assert.equal(u.missingTokens.length, 0);
+})();

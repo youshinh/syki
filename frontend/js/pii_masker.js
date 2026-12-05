@@ -27,6 +27,20 @@
     entity: '機密'
   };
 
+  const CATEGORY_TOKENS = {
+    org: 'ORG_',
+    person: 'PER_',
+    project: 'PRJ_',
+    email: 'MAIL_',
+    phone: 'TEL_',
+    address: 'ADDR_',
+    id: 'ID_',
+    fin: 'FIN_',
+    key: 'KEY_',
+    custom: 'CUSTOM_',
+    entity: 'PII_'
+  };
+
   const CATEGORY_ALIASES = {
     per: 'person',
     loc: 'address',
@@ -490,10 +504,10 @@
       let token = tokenByKey[key];
       if (!token) {
         let countForCat = categoryCounters[span.category] || 0;
-        const label = CATEGORY_LABELS[span.category] || CATEGORY_LABELS.custom;
+        const label = CATEGORY_TOKENS[span.category] || CATEGORY_TOKENS.custom;
         let candidate = '';
         do {
-          candidate = '[' + label + indexToLabel(countForCat) + ']';
+          candidate = '[[' + label + indexToLabel(countForCat) + ']]';
           countForCat += 1;
         } while (
           Object.prototype.hasOwnProperty.call(mappingsByToken, candidate) ||
@@ -553,15 +567,40 @@
       return { restoredText: input, restoredCount: 0, missingTokens: [] };
     }
 
-    // Longest token first so [組織AA] is matched before [組織A].
+    // Longest token first so [[ORG_AA]] is matched before [[ORG_A]].
     tokens.sort((a, b) => b.length - a.length);
     const seenTokens = Object.create(null);
     let restoredCount = 0;
-    const re = new RegExp(tokens.map(escapeRegExp).join('|'), 'g');
+
+    // Build flexible matchers per token so minor LLM formatting drift (spaces, casing, single brackets) still restores.
+    const innerToToken = Object.create(null);
+    const flexPatterns = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      const inner = tok.replace(/^\[+/, '').replace(/\]+$/, '').trim();
+      if (inner) {
+        innerToToken[inner.toUpperCase()] = tok;
+        flexPatterns.push('\\[\\[?\\s*' + escapeRegExp(inner) + '\\s*\\]\\]?');
+      } else {
+        flexPatterns.push(escapeRegExp(tok));
+      }
+    }
+
+    const re = new RegExp(flexPatterns.join('|'), 'gi');
     const restoredText = input.replace(re, (matched) => {
-      seenTokens[matched] = true;
-      restoredCount += 1;
-      return tokenToOriginal[matched];
+      if (Object.prototype.hasOwnProperty.call(tokenToOriginal, matched)) {
+        seenTokens[matched] = true;
+        restoredCount += 1;
+        return tokenToOriginal[matched];
+      }
+      const normInner = matched.replace(/^\[+/, '').replace(/\]+$/, '').trim().toUpperCase();
+      const canonical = innerToToken[normInner];
+      if (canonical && Object.prototype.hasOwnProperty.call(tokenToOriginal, canonical)) {
+        seenTokens[canonical] = true;
+        restoredCount += 1;
+        return tokenToOriginal[canonical];
+      }
+      return matched;
     });
 
     const missingTokens = [];

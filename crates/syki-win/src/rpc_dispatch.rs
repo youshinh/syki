@@ -487,7 +487,9 @@ impl CoreState {
 
             "openPath" => {
                 let path = param_str(&req.params, 0, "path").unwrap_or_default();
-                match dialogs::open_path_in_shell(Path::new(path.trim())) {
+                let note_dir = param_str(&req.params, 1, "noteDir").unwrap_or_default();
+                let resolved = resolve_anchor_path(&path, &note_dir);
+                match dialogs::open_path_in_shell(&resolved) {
                     Ok(()) => RpcResponse::ok(&req.id, json!(true)),
                     Err(e) => RpcResponse::err(&req.id, e),
                 }
@@ -495,7 +497,9 @@ impl CoreState {
 
             "revealPath" | "showInFileExplorer" => {
                 let path = param_str(&req.params, 0, "path").unwrap_or_default();
-                match dialogs::reveal_in_explorer(Path::new(path.trim())) {
+                let note_dir = param_str(&req.params, 1, "noteDir").unwrap_or_default();
+                let resolved = resolve_anchor_path(&path, &note_dir);
+                match dialogs::reveal_in_explorer(&resolved) {
                     Ok(()) => RpcResponse::ok(&req.id, json!(true)),
                     Err(e) => RpcResponse::err(&req.id, e),
                 }
@@ -1654,6 +1658,33 @@ fn param_value(params: &Value, idx: usize, key: &str) -> Option<Value> {
         }),
         _ => None,
     }
+}
+
+fn expand_home_tilde(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if trimmed == "~" || trimmed.starts_with("~/") || trimmed.starts_with("~\\") {
+        if let Some(home) = std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(PathBuf::from)
+        {
+            if trimmed.len() <= 2 {
+                return home;
+            }
+            return home.join(&trimmed[2..]);
+        }
+    }
+    PathBuf::from(trimmed)
+}
+
+fn resolve_anchor_path(raw: &str, note_dir: &str) -> PathBuf {
+    let path = expand_home_tilde(raw);
+    if path.is_relative() {
+        let base_trimmed = note_dir.trim();
+        if !base_trimmed.is_empty() {
+            return expand_home_tilde(base_trimmed).join(path);
+        }
+    }
+    path
 }
 
 fn param_str(params: &Value, idx: usize, key: &str) -> Option<String> {

@@ -198,6 +198,62 @@
       setVal('cfg-thinking-key', tt.apiKey || '');
       setVal('cfg-thinking-max-output', tt.maxOutputChars > 0 ? tt.maxOutputChars : '');
 
+      const inferTierProvider = (url, model) => {
+        const u = String(url || '').trim().toLowerCase();
+        const m = String(model || '').trim().toLowerCase();
+        if (!u) return 'inherit';
+        if (u.startsWith('syki-lite://')) return 'syki-lite';
+        if (u.includes('generativelanguage.googleapis.com')) return 'gemini';
+        if (u.includes('api.openai.com')) return 'openai';
+        if (u.includes('openrouter.ai')) return m.includes('claude') ? 'claude' : 'openrouter';
+        if (u.includes('groq.com')) return 'groq';
+        if (u.includes('api.deepseek.com')) return 'deepseek';
+        if (u.includes('dashscope')) return 'qwen';
+        if (u.includes('api.mistral.ai')) return 'mistral';
+        if (u.includes('11434')) return 'ollama';
+        if (u.includes('1234')) return 'lmstudio';
+        return 'inherit';
+      };
+      setVal('cfg-fast-provider', inferTierProvider(tf.baseUrl, tf.model));
+      setVal('cfg-thinking-provider', inferTierProvider(tt.baseUrl, tt.model));
+
+      const tierSelectEl = byId('cfg-text-tier-select');
+      const tierTabsEl = byId('ai-tier-tabs');
+      if (tierSelectEl) {
+        const applyTextTierPanel = () => {
+          const val = tierSelectEl.value || 'standard';
+          const panels = {
+            standard: byId('text-tier-panel-standard'),
+            fast: byId('text-tier-panel-fast'),
+            thinking: byId('text-tier-panel-thinking'),
+          };
+          Object.entries(panels).forEach(([k, el]) => {
+            if (el) el.classList.toggle('hidden', k !== val);
+          });
+          if (tierTabsEl && typeof tierTabsEl.querySelectorAll === 'function') {
+            tierTabsEl.querySelectorAll('.ai-tier-tab').forEach((btn) => {
+              const active = btn.dataset.tier === val;
+              btn.classList.toggle('active', active);
+              btn.setAttribute('aria-selected', active ? 'true' : 'false');
+            });
+          }
+        };
+        tierSelectEl.value = 'standard';
+        applyTextTierPanel();
+        if (!tierSelectEl.dataset.wired) {
+          tierSelectEl.dataset.wired = '1';
+          tierSelectEl.addEventListener('change', applyTextTierPanel);
+          if (tierTabsEl) {
+            tierTabsEl.addEventListener('click', (e) => {
+              const btn = e.target.closest('.ai-tier-tab');
+              if (!btn || !btn.dataset.tier) return;
+              tierSelectEl.value = btn.dataset.tier;
+              applyTextTierPanel();
+            });
+          }
+        }
+      }
+
       setChecked('cfg-inherit-to-all', config.general ? (config.general.inheritTextConnection !== false) : true);
       setVal('cfg-rewrite-history-dir', (config.general && config.general.rewriteHistoryDir) || 'history');
 

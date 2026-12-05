@@ -73,8 +73,11 @@
     if (/(?:\bping\b|疎通確認|疎通状態|\bcurl\b|httpステータス|ポート確認|重複除去|重複行|集計して|ワンライナー|パイプ処理|コマンド生成)/i.test(s)) {
       return { route: 'run_cli', by: 'rule', query: '' };
     }
-    if (_uiState && _uiState.hasSelection && /(?:議事録|要約|箇条書き|校正|添削|整形|清書|リライト|書き直|書き換|置き換|置換|翻訳|英訳|和訳|まとめて|整えて|直して|簡潔に|丁寧に|summarize|rewrite|proofread|translate|format|minutes)/i.test(s)) {
+    if (_uiState && _uiState.hasSelection && /(?:議事録|要約|箇条書き|校正|添削|整形|清書|リライト|言い換|言いかえ|言換|パラフレーズ|別表現|わかりやすく|分かりやすく|柔らかく|やわらかく|敬語|カジュアル|ですます|だである|短縮|短く|詳し|膨らま|追記|補完|書き直|書き換|置き換|置換|翻訳|英訳|和訳|まとめて|整えて|直して|簡潔に|丁寧に|summarize|summary|rewrite|paraphrase|rephrase|reword|polish|refine|clean\s+up|condense|shorten|expand|elaborate|simplify|formal|casual|polite|shorter|longer|proofread|translate|format|minutes)/i.test(s)) {
       return { route: 'edit_note', by: 'rule', query: '' };
+    }
+    if (_uiState && !_uiState.hasSelection && _uiState.hasEditorContent && /^(?:(?:これを|ノートを|全体を)?(?:要約|サマリー)(?:して|お願い|してください)?|(?:summarize|summary)(?:\s+(?:this|note|it))?)[。．.!！?？]*$/i.test(s)) {
+      return { route: 'ask_ai', by: 'rule', query: '' };
     }
     return null;
   }
@@ -208,10 +211,21 @@
       return { route: 'ask_ai', by: 'fallback', query: '' };
     }
 
-    const chosen = res && typeof res.choiceId === 'string' && VALID_ROUTES.has(res.choiceId)
+    let chosen = res && typeof res.choiceId === 'string' && VALID_ROUTES.has(res.choiceId)
       ? res.choiceId
       : 'ask_ai';
-    const by = (res && res.by) || 'decision';
+    let by = (res && res.by) || 'decision';
+    // Sanity guards against high-impact misroutes from the small decision model
+    if (o.uiState && o.uiState.hasSelection && (chosen === 'search_semantic' || chosen === 'search_grep') &&
+        !/(?:検索|探して|さがして|調べて|しらべて|\bgrep\b|\bsearch\b|\bfind\b)/i.test(raw)) {
+      chosen = 'edit_note';
+      by = 'decision_guard';
+    } else if (chosen === 'diagram' &&
+        !/(?:diagram|mermaid|図|チャート|フロー|シーケンス|構成|マインドマップ|er図|\bchart\b|\bflow\b|\bgraph\b|\bdraw\b)/i.test(raw) &&
+        /(?:要約|まとめ|サマリー|言い換|言換|summarize|summary|paraphrase|rephrase|reword|explain|clarify|elaborate|outline|解説|説明|質問|教えて)/i.test(raw)) {
+      chosen = (o.uiState && o.uiState.hasSelection) ? 'edit_note' : 'ask_ai';
+      by = 'decision_guard';
+    }
     const historyId = recordIntent({ text: raw, route: chosen, by }, o.storage);
     const query = (chosen === 'search_semantic' || chosen === 'search_grep')
       ? extractSearchQuery(raw)

@@ -265,18 +265,32 @@
 
   // The folder a relative link in `editor` is read against: that pane's own note (the right pane has its own), not the one that is selected.
   async function noteDirOf(bridge, editor) {
-    if (editor && typeof bridge.getNoteDirForEditor === 'function') return bridge.getNoteDirForEditor(editor);
-    return bridge.getNoteDir ? bridge.getNoteDir() : '';
+    let dir = '';
+    if (editor && typeof bridge.getNoteDirForEditor === 'function') dir = await bridge.getNoteDirForEditor(editor);
+    else if (bridge.getNoteDir) dir = await bridge.getNoteDir();
+    if (!dir && typeof bridge.getConfig === 'function') {
+      const cfg = bridge.getConfig();
+      if (cfg && cfg.scraps && cfg.scraps.scrapDir) dir = cfg.scraps.scrapDir;
+    }
+    return dir || '';
   }
 
   async function openOrReveal(target, wantOpen, bridge, editor) {
     try {
+      let cleanTarget = String(target || '').trim();
+      if (/^file:\/\/\//i.test(cleanTarget)) {
+        try { cleanTarget = decodeURIComponent(cleanTarget.slice(8)); } catch (e) { cleanTarget = cleanTarget.slice(8); }
+      } else if (/^file:\/\//i.test(cleanTarget)) {
+        try { cleanTarget = decodeURIComponent(cleanTarget.slice(7)); } catch (e) { cleanTarget = cleanTarget.slice(7); }
+      } else {
+        try { cleanTarget = decodeURIComponent(cleanTarget); } catch (e) { /* leave as-is */ }
+      }
       const noteDir = await noteDirOf(bridge, editor);
       const backend = global.backend;
       if (wantOpen) {
-        if (backend && typeof backend.openPath === 'function') await backend.openPath(target, noteDir);
+        if (backend && typeof backend.openPath === 'function') await backend.openPath(cleanTarget, noteDir);
       } else if (backend && typeof backend.revealPath === 'function') {
-        await backend.revealPath(target, noteDir);
+        await backend.revealPath(cleanTarget, noteDir);
       }
     } catch (e) {
       toast(bridge, wantOpen ? 'fanchorOpenFailed' : 'fanchorRevealFailed', { error: String((e && e.message) || e) });

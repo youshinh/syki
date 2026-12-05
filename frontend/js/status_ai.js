@@ -244,12 +244,16 @@
       const settings = el('button', 'status-ai-settings');
       settings.type = 'button';
       settings.id = 'btn-status-ai-settings';
+      const historyBtn = el('button', 'status-ai-settings');
+      historyBtn.type = 'button';
+      historyBtn.id = 'btn-status-ai-history';
       const hint = el('span', 'status-ai-esc');
       const kbd = el('kbd', null, 'Esc');
       const hintText = el('span');
       hint.appendChild(kbd);
       hint.appendChild(hintText);
       foot.appendChild(settings);
+      foot.appendChild(historyBtn);
       foot.appendChild(hint);
 
       pop.appendChild(head);
@@ -270,10 +274,14 @@
         close({ focus: false });
         if (typeof actions.openSettings === 'function') actions.openSettings();
       });
+      historyBtn.addEventListener('click', function () {
+        close({ focus: false });
+        if (typeof actions.openHistory === 'function') actions.openHistory();
+      });
       pop.addEventListener('keydown', onPopKey);
       pop.addEventListener('focusout', onFocusOut);
 
-      parts = { label: label, chip: chip, prediction: prediction, voice: voice, error: error, settings: settings, hintText: hintText };
+      parts = { label: label, chip: chip, prediction: prediction, voice: voice, error: error, settings: settings, historyBtn: historyBtn, hintText: hintText };
     }
 
     function drawSwitch(row, on, name, hintText) {
@@ -300,6 +308,11 @@
         parts.error.classList.add('hidden');
       }
       setText(parts.settings, t('askErrSettings'));
+      if (parts.historyBtn) {
+        const hasHistoryAction = !!(deps.actions && typeof deps.actions.openHistory === 'function');
+        parts.historyBtn.classList.toggle('hidden', !hasHistoryAction);
+        setText(parts.historyBtn, t('aiPopHistoryBtn'));
+      }
       setText(parts.hintText, t('aiPopClose'));
     }
 
