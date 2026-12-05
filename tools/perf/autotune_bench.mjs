@@ -41,7 +41,7 @@ function median(arr) {
 function p95(arr) {
   if (!arr.length) return 0;
   const s = arr.slice().sort((a, b) => a - b);
-  return s[Math.min(s.length - 1, Math.floor(s.length * 0.95))];
+  return s[Math.min(s.length - 1, Math.max(0, Math.ceil(s.length * 0.95) - 1))];
 }
 
 function loadParamsJson(p) {
@@ -171,8 +171,24 @@ async function runBrowserBench(paramsPath, params) {
       return mid;
     })()`);
 
+    // Warmup 3 keystrokes so first-input JIT/layout after bulk note load does not skew P95
+    for (let w = 0; w < 3; w++) {
+      await s.key('a');
+      await s.ev(`new Promise(function (r) {
+        var done = false;
+        var finish = function () { if (!done) { done = true; r(1); } };
+        requestAnimationFrame(function () { setTimeout(finish, 0); });
+        setTimeout(finish, 80);
+      })`);
+    }
+    await s.ev(`(function () {
+      window.__atHb.max = 0;
+      window.__atHb.last = performance.now();
+      return 1;
+    })()`);
+
     const typingSamples = [];
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 40; i++) {
       const k0 = performance.now();
       await s.key('a');
       await s.ev(`new Promise(function (r) {
