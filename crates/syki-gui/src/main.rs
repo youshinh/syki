@@ -19,8 +19,8 @@ use syki_core::storage::{normalize_fs_path, ConfigStore, JsonConfigStore, NoteFi
 use syki_core::APP_VERSION;
 use syki_win::rpc_dispatch::CoreState;
 use syki_win::webview_host::{
-    run_webview_host_with_handle, DynamicRouteHandler, HostHandle, WebViewHostConfig,
-    VIRTUAL_ORIGIN,
+    allow_set_foreground_any, run_webview_host_with_handle, DynamicRouteHandler, HostHandle,
+    WebViewHostConfig, VIRTUAL_ORIGIN,
 };
 
 fn try_forward_to_running_instance(env: &RuntimeEnv, startup_file: Option<&Path>) -> bool {
@@ -40,6 +40,7 @@ fn try_forward_to_running_instance(env: &RuntimeEnv, startup_file: Option<&Path>
         make_auth_envelope(&session, "activate", "", json!({}))
     };
     req.id = "forward-1".to_string();
+    allow_set_foreground_any();
     send_ipc_request(&session.pipe_name, &req).is_ok()
 }
 
