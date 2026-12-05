@@ -48,8 +48,8 @@
     const s = input.toLowerCase();
 
     while (i < s.length) {
-      // Sokuon check: double consonant like 'kk', 'tt', 'ss', 'pp' (excluding 'nn')
-      if (i + 1 < s.length && s[i] === s[i + 1] && s[i] !== 'n' && !'aeiou'.includes(s[i])) {
+      // Sokuon check: double consonant like 'kk', 'tt', 'ss', 'pp' (excluding 'nn' and non-ASCII letters)
+      if (i + 1 < s.length && s[i] === s[i + 1] && s[i] >= 'a' && s[i] <= 'z' && s[i] !== 'n' && !'aeiou'.includes(s[i])) {
         res += 'っ';
         i++;
         continue;

@@ -769,10 +769,13 @@
     pending.set(id, tabId);
     const backend = global.backend;
     const cfg = resolveVoiceConfig(bridge && bridge.getConfig ? bridge.getConfig() : {}, { profile: 'batch', timeout: MEETING_REQUEST_TIMEOUT_SEC }); // a meeting is the batch profile
+    rememberInflight(id, { tabId: tabId, base64: '', mimeType: '', timer: null, timedOut: false });
+    armWatchdog(id, cfg);
     let result;
     try {
       result = backend.stopMeetingRecordingAsync('voice_' + id, requestConfigJSON(cfg, null));
     } catch (e) {
+      dropInflight(id);
       pending.delete(id);
       removeMarker(bridge, tabId, transcribing, id);
       toast(bridge, 'voiceTranscribeUnavailable');
@@ -780,6 +783,7 @@
     }
     if (result && typeof result.catch === 'function') {
       result.catch(() => {
+        dropInflight(id);
         pending.delete(id);
         removeMarker(bridge, tabId, transcribing, id);
         toast(bridge, 'voiceTranscribeUnavailable');
@@ -905,8 +909,8 @@
     mediaRecorder = recorder;
     mediaStreamRef = stream;
 
-    recorder.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) chunks.push(ev.data); };
-    recorder.onstop = onRecorderStop;
+    recorder.ondataavailable = (ev) => { if (mediaRecorder === recorder && ev.data && ev.data.size > 0) chunks.push(ev.data); };
+    recorder.onstop = () => { if (mediaRecorder === recorder) onRecorderStop(); };
     recorder.start();
     logVoice(true);
 
@@ -966,7 +970,9 @@
   function stop() {
     if (!recording || stopping) return;
     if (activeStreamClient) {
-      try { activeStreamClient.stop(); } catch (e) {}
+      const client = activeStreamClient;
+      activeStreamClient = null;
+      try { client.stop(); } catch (e) {}
     }
     if (meetingMode) { stopping = true; finishMeeting(); return; }
     stopping = true;
@@ -983,7 +989,9 @@
   function abort() {
     if (!recording) return;
     if (activeStreamClient) {
-      try { activeStreamClient.abort(); } catch (e) {}
+      const client = activeStreamClient;
+      activeStreamClient = null;
+      try { client.abort(); } catch (e) {}
     }
     if (meetingMode) {
       const bridge = global.SykiBridge;
@@ -1005,7 +1013,13 @@
     const anchorText = currentAnchor;
     stopTracks();
     clearSilenceDetection();
-    try { if (mediaRecorder && mediaRecorder.state !== 'inactive') mediaRecorder.stop(); } catch (e) { /* ignore */ }
+    const rec = mediaRecorder;
+    mediaRecorder = null;
+    if (rec) {
+      rec.ondataavailable = null;
+      rec.onstop = null;
+      try { if (rec.state !== 'inactive') rec.stop(); } catch (e) { /* ignore */ }
+    }
     recording = false;
     stopping = false;
     chunks = [];
@@ -1166,8 +1180,11 @@
       }
       if (isMeetingRetry) {
         rememberJob(id, { refine: false, line: '', selection: '', meeting: true });
+        rememberInflight(id, { tabId: tabId, base64: '', mimeType: '', timer: null, timedOut: false });
+        armWatchdog(id, cfg);
         let result;
         try { result = backend.retryVoiceCacheAsync('voice_' + id, cachePath, requestConfigJSON(cfg, null)); } catch (e) {
+          dropInflight(id);
           pending.delete(id);
           bridge.replaceAnchor(tabId, transcribing, buildRescueAnchor(id));
           toast(bridge, 'voiceTranscribeUnavailable');
@@ -1175,6 +1192,7 @@
         }
         if (result && typeof result.catch === 'function') {
           result.catch(() => {
+            dropInflight(id);
             pending.delete(id);
             bridge.replaceAnchor(tabId, transcribing, buildRescueAnchor(id));
             toast(bridge, 'voiceTranscribeUnavailable');

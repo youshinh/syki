@@ -77,6 +77,31 @@ impl CoreState {
         self.print_preview.clone()
     }
 
+    fn resolve_default_folder_dir(&self, override_dir: Option<&str>) -> Option<PathBuf> {
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        if let Some(raw) = override_dir.map(str::trim).filter(|s| !s.is_empty()) {
+            candidates.push(ScrapStore::resolve_scrap_dir(Path::new(raw)));
+        }
+        if let Ok(raw_cfg) = self.config_store.load_raw() {
+            if let Ok(parsed) = serde_json::from_str::<Value>(&raw_cfg) {
+                if let Some(dir) = parsed
+                    .pointer("/general/defaultNoteDir")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    candidates.push(ScrapStore::resolve_scrap_dir(Path::new(dir)));
+                }
+            }
+        }
+        let scrap = ScrapStore::resolve_scrap_dir(&self.config_store.scrap_dir());
+        candidates.push(scrap.clone());
+        if let Some(parent) = scrap.parent() {
+            candidates.push(parent.to_path_buf());
+        }
+        candidates.into_iter().find(|p| p.is_dir())
+    }
+
     pub fn set_event_sender(&self, sender: EventSender) {
         *self.event_sender.lock().expect("event_sender mutex") = Some(sender);
     }
@@ -173,11 +198,15 @@ impl CoreState {
                 Err(e) => RpcResponse::err(&req.id, e),
             },
 
-            "openFolder" => match dialogs::pick_folder(None, None) {
-                Ok(Some(path)) => RpcResponse::ok(&req.id, json!(path.to_string_lossy())),
-                Ok(None) => RpcResponse::ok(&req.id, Value::Null),
-                Err(e) => RpcResponse::err(&req.id, e),
-            },
+            "openFolder" => {
+                let requested = param_str(&req.params, 0, "startDir");
+                let start_dir = self.resolve_default_folder_dir(requested.as_deref());
+                match dialogs::pick_folder(None, start_dir.as_deref()) {
+                    Ok(Some(path)) => RpcResponse::ok(&req.id, json!(path.to_string_lossy())),
+                    Ok(None) => RpcResponse::ok(&req.id, Value::Null),
+                    Err(e) => RpcResponse::err(&req.id, e),
+                }
+            }
 
             "scanFolderFiles" => {
                 let dir = param_str(&req.params, 0, "dir").unwrap_or_default();

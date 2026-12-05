@@ -112,15 +112,24 @@
     const now = params.now || new Date();
     const op = params.op || 'ask';
     const isVision = op === 'ocr';
-    const promptVal = isVision ? '[redacted:vision]' : String(params.prompt || '');
-    const inputText = String(params.inputText || '');
-    const aiOutput = String(params.aiOutput || '');
-    const finalText = String(params.finalText !== undefined ? params.finalText : aiOutput);
+    const rawPrompt = isVision ? '[redacted:vision]' : String(params.prompt || '');
+    const rawInput = String(params.inputText || '');
+    const rawAiOutput = String(params.aiOutput || '');
+    const rawFinal = String(params.finalText !== undefined ? params.finalText : rawAiOutput);
     const outcome = params.outcome || 'accepted';
     const ratio =
       typeof params.editRatio === 'number'
         ? params.editRatio
-        : editDistanceRatio(aiOutput, finalText);
+        : editDistanceRatio(rawAiOutput, rawFinal);
+    const sanitize = typeof params.sanitize === 'function' ? params.sanitize : null;
+    const clean = (s) => {
+      if (!sanitize || !s) return s;
+      try { return String(sanitize(s)); } catch (_) { return s; }
+    };
+    const promptVal = isVision ? rawPrompt : clean(rawPrompt);
+    const inputText = clean(rawInput);
+    const aiOutput = clean(rawAiOutput);
+    const finalText = clean(rawFinal);
 
     return {
       v: SCHEMA_VERSION,
@@ -171,6 +180,17 @@
     }
   }
 
+  const activeTrackers = new Set();
+
+  function flushForEditor(editor) {
+    if (!editor) return;
+    Array.from(activeTrackers).forEach((tracker) => {
+      if (tracker.editor === editor) {
+        try { tracker.finalize(null); } catch (_) {}
+      }
+    });
+  }
+
   function trackLanding(opts) {
     try {
       if (!opts || !opts.enabled) return null;
@@ -182,6 +202,7 @@
       const tabKind = classifyTabKind(reqInfo.tabPath, opts.scrapDir);
       const prompt = reqInfo.prompt || reqInfo.instruction || '';
       const modelId = opts.modelId || '';
+      const sanitize = typeof opts.sanitize === 'function' ? opts.sanitize : null;
 
       if (opts.isRollback) {
         const rec = buildRecord({
@@ -198,6 +219,7 @@
           injectedNerves: reqInfo.injectedNerves,
           nerveVersion: reqInfo.nerveVersion,
           slot: reqInfo.slot,
+          sanitize,
         });
         emitRecord(opts.sink, rec);
         return { settled: true, record: rec };
@@ -218,10 +240,12 @@
 
       let settled = false;
       let timer = null;
+      const tracker = { editor, finalize };
 
       function finalize(forcedOutcome) {
         if (settled) return;
         settled = true;
+        activeTrackers.delete(tracker);
         if (timer) clearTimeout(timer);
         if (editor && typeof editor.removeEventListener === 'function') {
           editor.removeEventListener('input', onInput);
@@ -259,6 +283,7 @@
           injectedNerves: reqInfo.injectedNerves,
           nerveVersion: reqInfo.nerveVersion,
           slot: reqInfo.slot,
+          sanitize,
         });
         emitRecord(opts.sink, rec);
       }
@@ -275,6 +300,7 @@
         } catch (_) {}
       }
 
+      if (editor) activeTrackers.add(tracker);
       if (editor && typeof editor.addEventListener === 'function') {
         editor.addEventListener('input', onInput);
       }
@@ -293,6 +319,7 @@
     classifyTabKind,
     buildRecord,
     trackLanding,
+    flushForEditor,
   };
 
   global.EditLedger = api;

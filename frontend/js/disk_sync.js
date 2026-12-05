@@ -65,7 +65,8 @@
   function planExternalChange(o) {
     const tabSig = (o && o.tabSig) || '';
     const diskSig = (o && o.diskSig) || '';
-    if (!diskSig || (tabSig && tabSig === diskSig)) return 'ignore';
+    if (!diskSig) return 'ignore';
+    if (tabSig && tabSig === diskSig) return (o && o.diskConflict) ? 'clear' : 'ignore';
     if (!(o && o.hasUnsavedText)) return 'reload';
     return tabSig ? 'conflict' : 'ignore'; // unsaved text and no memory of the file: nothing to compare, the old behaviour
   }

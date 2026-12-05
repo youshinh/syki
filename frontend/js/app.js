@@ -2185,6 +2185,7 @@
       }
     }
 
+    if (window.EditLedger && typeof window.EditLedger.flushForEditor === 'function') window.EditLedger.flushForEditor(editorEl);
     if (window.Activity) window.Activity.flushEdit(); // the stretch of writing in the note that is leaving
     activeTabId = tabId;
     const tab = getTab(tabId);
@@ -2256,6 +2257,7 @@
       }
     }
 
+    if (window.EditLedger && typeof window.EditLedger.flushForEditor === 'function') window.EditLedger.flushForEditor(editorSecondary);
     secondaryTabId = tabId;
     const tab = getTab(tabId);
     if (!tab) return;
@@ -4149,6 +4151,8 @@
 
   function renderMarkdownContentTo(rawContent, targetPane, tabObj, opts) {
     if (!targetPane) return;
+    const mermaidRenderGen = (targetPane._mermaidRenderGen || 0) + 1;
+    targetPane._mermaidRenderGen = mermaidRenderGen;
     const text = rawContent || '';
 
     if (isHtmlDocument(text, (tabObj && (tabObj.path || tabObj.title)) || '')) {
@@ -4273,11 +4277,13 @@
     const mermaidCodeBlocks = targetPane.querySelectorAll('pre code.language-mermaid');
     if (mermaidCodeBlocks.length > 0) {
       ensureMermaidLibraries().then(() => {
-        if (!window.mermaid) return;
+        if (!window.mermaid || targetPane._mermaidRenderGen !== mermaidRenderGen) return;
         const tone = applyMermaidTone();
         mermaidCodeBlocks.forEach(async (block, idx) => {
+          if (targetPane._mermaidRenderGen !== mermaidRenderGen) return;
           const diagramCode = block.textContent;
           const container = block.parentElement;
+          if (!container || !container.isConnected) return;
           container.dataset.mermaidSrc = diagramCode; // printing draws a dark-tone diagram again in the light tone (print_preview.js)
           const id = 'mermaid-svg-' + idx + '-' + Date.now();
           try {
@@ -4295,6 +4301,11 @@
                 throw firstErr;
               }
             }
+            if (targetPane._mermaidRenderGen !== mermaidRenderGen || !container.isConnected) {
+              removeMermaidLeftovers(id);
+              removeMermaidLeftovers(id + '-retry');
+              return;
+            }
             container.dataset.mermaidSrc = drawn;
             container.innerHTML = svg;
             window.MermaidTone.decorate(container, tone, t('mermaidToneToggle'), flipMermaidTone, currentLook(), {
@@ -4306,6 +4317,7 @@
           } catch (err) {
             removeMermaidLeftovers(id);
             removeMermaidLeftovers(id + '-retry');
+            if (targetPane._mermaidRenderGen !== mermaidRenderGen || !container.isConnected) return;
             const hint = '例: subgraph id["名前"] のように引用符で囲むと描画できます。';
             container.innerHTML =
               '<div class="mermaid-error" style="color:var(--coral);">' +
@@ -6232,7 +6244,10 @@
 
   function openAiActivityLogModal() {
     const existing = document.getElementById('ai-activity-log-modal');
-    if (existing) existing.remove();
+    if (existing) {
+      if (typeof existing._closeModal === 'function') existing._closeModal();
+      else existing.remove();
+    }
     const logs = loadAiActivityLogs();
     const overlay = document.createElement('div');
     overlay.id = 'ai-activity-log-modal';
@@ -6320,13 +6335,14 @@
     };
     renderList(logs);
 
+    const onKey = (e) => {
+      if (e.key === 'Escape') closeModal();
+    };
     const closeModal = () => {
       overlay.remove();
       document.removeEventListener('keydown', onKey);
     };
-    const onKey = (e) => {
-      if (e.key === 'Escape') closeModal();
-    };
+    overlay._closeModal = closeModal;
     clearBtn.addEventListener('click', () => {
       try { localStorage.removeItem(AI_ACTIVITY_LOG_KEY); } catch (_) {}
       renderList([]);
@@ -6638,6 +6654,24 @@
       const cfg = llmConfigOf(reqId);
       const edEl = reqInfo.tabId === activeTabId ? editorEl : (isSplitMode && reqInfo.tabId === secondaryTabId ? editorSecondary : null);
       const liveAfter = edEl ? edEl.value : '';
+      const piiMappingsSnapshot = Array.isArray(reqInfo.piiMappings) ? reqInfo.piiMappings.slice().sort((a, b) => ((b && b.original ? b.original.length : 0) - (a && a.original ? a.original.length : 0))) : [];
+      const ledgerSanitize = (s) => {
+        let out = String(s || '');
+        if (!out) return out;
+        for (let i = 0; i < piiMappingsSnapshot.length; i++) {
+          const m = piiMappingsSnapshot[i];
+          if (m && m.original && m.placeholder) out = out.split(m.original).join(m.placeholder);
+        }
+        if (window.PiiMasker && typeof window.PiiMasker.maskText === 'function') {
+          try {
+            const customDict = typeof window.localStorage !== 'undefined' && typeof window.PiiMasker.loadDictionary === 'function'
+              ? window.PiiMasker.loadDictionary(window.localStorage)
+              : [];
+            out = window.PiiMasker.maskText(out, { customDict }).maskedText;
+          } catch (_) {}
+        }
+        return out;
+      };
       window.EditLedger.trackLanding({
         enabled: true,
         reqId: reqId,
@@ -6648,6 +6682,7 @@
         modelId: (cfg && cfg.model) || '',
         scrapDir: (config.scraps && config.scraps.scrapDir) || '',
         editor: edEl,
+        sanitize: ledgerSanitize,
         sink: (line) => window.backend && window.backend.appendEditLedger && window.backend.appendEditLedger(line),
       });
     }
@@ -13923,13 +13958,30 @@ OUTPUT FORMAT:
       }
     });
   }
-  window.addEventListener('wheel', (e) => {
+  let wheelZoomAttached = false;
+  const onWheelZoom = (e) => {
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
       if (e.deltaY < 0) zoomIn();
       else if (e.deltaY > 0) zoomOut();
     }
-  }, { passive: false });
+  };
+  const setWheelZoomActive = (active) => {
+    if (active && !wheelZoomAttached) {
+      window.addEventListener('wheel', onWheelZoom, { passive: false });
+      wheelZoomAttached = true;
+    } else if (!active && wheelZoomAttached) {
+      window.removeEventListener('wheel', onWheelZoom, { passive: false });
+      wheelZoomAttached = false;
+    }
+  };
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Control' || e.key === 'Meta' || e.ctrlKey || e.metaKey) setWheelZoomActive(true);
+  }, { passive: true });
+  window.addEventListener('keyup', (e) => {
+    if (!e.ctrlKey && !e.metaKey) setWheelZoomActive(false);
+  }, { passive: true });
+  window.addEventListener('blur', () => setWheelZoomActive(false), { passive: true });
   if (statIme) statIme.onclick = () => toggleIME();
   initStatusAI();
 
@@ -18226,8 +18278,14 @@ OUTPUT FORMAT:
     const plan = window.DiskSync.planExternalChange({
       tabSig: tab.diskSig,
       diskSig: window.DiskSync.sum(res.content),
-      hasUnsavedText: tabHasUnsavedText(tab)
+      hasUnsavedText: tabHasUnsavedText(tab),
+      diskConflict: !!tab.diskConflict
     });
+    if (plan === 'clear') {
+      tab.diskConflict = false;
+      renderTabs();
+      return '';
+    }
     if (plan === 'reload') return adoptDiskText(tab, res.content, res.content) === 'refreshed' ? 'refreshed' : '';
     if (plan === 'conflict') {
       flagDiskConflict(tab);

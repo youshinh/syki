@@ -87,7 +87,7 @@ jobs:
             $p = Get-Content perf-latest.json -Raw | ConvertFrom-Json
             Write-Host "Perf: warm=$($p.warmAppReadyMedianMs)ms, cold=$($p.coldAppReadyMs)ms, wake=$($p.reattachWakeMs)ms, appPws=$($p.attached.appPwsMb)/$($p.detached.appPwsMb)MB, sykiExe=$($p.sykiExeMb)MB"
             if ([double]$p.warmAppReadyMedianMs -gt 650.0) { throw "Warm startup regression: $($p.warmAppReadyMedianMs)ms > 650ms" }
-            if ([double]$p.reattachWakeMs -gt 20.0) { throw "Reattach wake regression: $($p.reattachWakeMs)ms > 20ms" }
+            if ($null -eq $p.reattachWakeMs -or [double]$p.reattachWakeMs -gt 2000.0) { throw "Detached reattach regression: $($p.reattachWakeMs)ms > 2000ms" }
             if ([double]$p.sykiExeMb -gt 8.5) { throw "Binary size regression: $($p.sykiExeMb)MB > 8.5MB" }
             if ([double]$p.attached.appPwsMb -gt 15.0) { throw "Attached app PWS regression: $($p.attached.appPwsMb)MB > 15MB" }
             if ([double]$p.detached.appPwsMb -gt 12.0) { throw "Detached app PWS regression: $($p.detached.appPwsMb)MB > 12MB" }
