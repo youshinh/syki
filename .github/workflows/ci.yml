@@ -145,19 +145,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = $env:GITHUB_REF_NAME
-          $stage = "release-stage"
-          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item "target/release/syki.exe" $stage
-          Copy-Item "target/release/syki-cli.exe" $stage
-          if (Test-Path "LICENSE") { Copy-Item "LICENSE" $stage }
-          if (Test-Path "skills/syki/SKILL.md") {
-            New-Item -ItemType Directory -Force -Path "$stage/skills/syki" | Out-Null
-            Copy-Item "skills/syki/SKILL.md" "$stage/skills/syki/SKILL.md"
-          }
-          $zip = "syki-$tag-windows-x64.zip"
-          if (Test-Path $zip) { Remove-Item -Force $zip }
-          Compress-Archive -Path "$stage/*" -DestinationPath $zip -Force
+          $ver = $tag.TrimStart('v')
+          $outDir = Join-Path $PWD "dist-release"
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools/ci/package_release.ps1 -Version $ver -OutDir $outDir -SkipBuild
+          if ($LASTEXITCODE -ne 0) { throw "package_release.ps1 exited with $LASTEXITCODE" }
+          $zip = Join-Path $outDir "syki-v$ver-windows-x64.zip"
+          if (-not (Test-Path $zip)) { throw "Expected release zip not found: $zip" }
           $exists = $true
           try { gh release view $tag 2>$null | Out-Null } catch { $exists = $false }
           if ($LASTEXITCODE -ne 0) { $exists = $false }
