@@ -106,6 +106,193 @@
     return hasCustomModelConfig(config && config.textFast) || hasCustomModelConfig(config && config.textThinking);
   }
 
+  function normalizeCapabilities(raw) {
+    const c = raw && typeof raw === 'object' ? raw : {};
+    return {
+      decisionInstalled: Boolean(c.decisionInstalled),
+      liteInstalled: Boolean(c.liteInstalled),
+      filterInstalled: Boolean(c.filterInstalled)
+    };
+  }
+
+  function resolveLocalLiteConfig(config) {
+    const baseCfg = (config && config.text) || {};
+    const isAlreadyLite = String(baseCfg.provider || '').toLowerCase() === 'syki-lite'
+      || String(baseCfg.baseUrl || '').toLowerCase().startsWith('syki-lite://');
+    const model = isAlreadyLite && String(baseCfg.model || '').trim()
+      ? String(baseCfg.model).trim()
+      : 'syki-lite-v5';
+    return {
+      tier: 'local_lite',
+      provider: 'syki-lite',
+      baseUrl: 'syki-lite://local',
+      model,
+      apiKey: '',
+      systemPrompt: String(baseCfg.systemPrompt || ''),
+      maxOutputChars: 0
+    };
+  }
+
+  function buildDecisionChoices(opts) {
+    const o = opts || {};
+    const caps = normalizeCapabilities(o.capabilities);
+    const isCloud = Boolean(o.isCloud);
+    const hasTierOverride = Boolean(o.hasTierOverride);
+    const choices = [];
+
+    if (caps.liteInstalled) {
+      choices.push({
+        id: 'local_lite',
+        label: 'local_lite (local private edit, simple rewrite, RAG, no cloud transmission)'
+      });
+    }
+
+    if (hasTierOverride) {
+      choices.push({ id: 'fast', label: 'fast (short typo/format/simple edit, no PII)' });
+      choices.push({ id: 'standard', label: 'standard (normal ask/rewrite, no PII)' });
+      choices.push({ id: 'thinking', label: 'thinking (complex reasoning/multi-step/long context, no PII)' });
+      if (isCloud && caps.filterInstalled) {
+        choices.push({ id: 'fast_pii', label: 'fast_pii (short edit containing personal/confidential info -> run syki-filter)' });
+        choices.push({ id: 'standard_pii', label: 'standard_pii (normal ask/rewrite containing personal/confidential info -> run syki-filter)' });
+        choices.push({ id: 'thinking_pii', label: 'thinking_pii (complex task containing personal/confidential info -> run syki-filter)' });
+      }
+    } else {
+      choices.push({ id: 'standard', label: 'standard (normal ask/rewrite, no sensitive PII)' });
+      if (isCloud && caps.filterInstalled) {
+        choices.push({ id: 'standard_pii', label: 'standard_pii (contains personal/company/secret info -> run syki-filter)' });
+      }
+    }
+    return choices;
+  }
+
+  function defaultPiiMode(isCloud, filterInstalled) {
+    if (!isCloud) return 'skip_local';
+    return filterInstalled ? 'layer2_filter' : 'layer1_only';
+  }
+
+  function parseRouteChoice(choiceId, opts) {
+    const o = opts || {};
+    const caps = normalizeCapabilities(o.capabilities);
+    const isCloud = Boolean(o.isCloud);
+    const id = String(choiceId || '').trim().toLowerCase();
+
+    if (id === 'local_lite') {
+      if (caps.liteInstalled) {
+        return { target: 'local_lite', tier: 'local_lite', useLocalLite: true, piiMode: 'skip_local' };
+      }
+      return { target: 'standard', tier: 'standard', useLocalLite: false, piiMode: defaultPiiMode(isCloud, caps.filterInstalled) };
+    }
+
+    const piiMatch = /^(fast|standard|thinking)_pii$/.exec(id);
+    if (piiMatch) {
+      const tier = piiMatch[1];
+      return {
+        target: tier,
+        tier,
+        useLocalLite: false,
+        piiMode: defaultPiiMode(isCloud, caps.filterInstalled)
+      };
+    }
+
+    if (id === 'fast' || id === 'standard' || id === 'thinking') {
+      return {
+        target: id,
+        tier: id,
+        useLocalLite: false,
+        piiMode: isCloud ? 'layer1_only' : 'skip_local'
+      };
+    }
+
+    return null;
+  }
+
+  async function resolveRoutePlanAsync(opts) {
+    const o = opts || {};
+    const config = o.config || {};
+    const caps = normalizeCapabilities(o.capabilities);
+    const isCloud = Boolean(o.isCloud);
+    const inputLen = String(o.inputText || '').length + String(o.instruction || '').length;
+    const thresholds = resolveThresholds(config);
+    const failClosedPii = defaultPiiMode(isCloud, caps.filterInstalled);
+    const hasTierOverride = hasAnyTierOverride(config);
+
+    // 1. Force thinking tier when input exceeds threshold (fail-closed PII on cloud)
+    if (inputLen >= thresholds.forceThinkingInputChars) {
+      return {
+        target: 'thinking',
+        tier: 'thinking',
+        useLocalLite: false,
+        piiMode: failClosedPii,
+        by: 'length_force',
+        inputLen
+      };
+    }
+
+    // 2. Deterministic fast/local route for typo/grammar correction
+    if (o.opKind === 'correction') {
+      if (caps.liteInstalled) {
+        return {
+          target: 'local_lite',
+          tier: 'local_lite',
+          useLocalLite: true,
+          piiMode: 'skip_local',
+          by: 'op_correction_lite',
+          inputLen
+        };
+      }
+      return {
+        target: 'fast',
+        tier: 'fast',
+        useLocalLite: false,
+        piiMode: failClosedPii,
+        by: 'op_correction',
+        inputLen
+      };
+    }
+
+    // 3. Unified syki-decision trigger when installed & there is a meaningful routing choice
+    const choices = buildDecisionChoices({ capabilities: caps, isCloud, hasTierOverride });
+    const shouldQueryDecision = caps.decisionInstalled
+      && typeof o.decisionFn === 'function'
+      && choices.length > 1;
+
+    if (shouldQueryDecision) {
+      const fallbackId = isCloud && caps.filterInstalled ? 'standard_pii' : 'standard';
+      try {
+        const rawRes = await o.decisionFn({
+          instruction: String(o.instruction || ''),
+          inputText: String(o.inputText || ''),
+          opKind: String(o.opKind || 'ask'),
+          inputLen,
+          choices,
+          fallback: fallbackId
+        });
+        const isObj = rawRes && typeof rawRes === 'object';
+        const ok = isObj ? (rawRes.ok !== false) : Boolean(rawRes);
+        const pickedId = isObj ? rawRes.choiceId : rawRes;
+        if (ok) {
+          const parsed = parseRouteChoice(pickedId, { capabilities: caps, isCloud });
+          if (parsed) {
+            return Object.assign({}, parsed, { by: 'decision', inputLen });
+          }
+        }
+      } catch (_) {
+        // Fall through to deterministic fail-closed fallback
+      }
+    }
+
+    // 4. Deterministic fallback (fail-closed PII on cloud)
+    const fallbackTier = inputLen <= thresholds.fastMaxInputChars ? 'fast' : 'standard';
+    return {
+      target: fallbackTier,
+      tier: fallbackTier,
+      useLocalLite: false,
+      piiMode: failClosedPii,
+      by: fallbackTier === 'fast' ? 'length_fast' : 'length_standard',
+      inputLen
+    };
+  }
+
   async function selectTextTierAsync(opts) {
     const o = opts || {};
     const config = o.config || {};
@@ -167,8 +354,13 @@
     DEFAULT_MAX_OUTPUT_CHARS,
     resolveThresholds,
     resolveTextModelConfig,
+    resolveLocalLiteConfig,
     hasAnyTierOverride,
+    normalizeCapabilities,
+    buildDecisionChoices,
+    parseRouteChoice,
     selectTextTierAsync,
+    resolveRoutePlanAsync,
     applySoftOutputLimit
   };
 

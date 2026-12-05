@@ -76,5 +76,36 @@ const ModelList = require('./model_list.js');
     global.backend = origBackend;
   }
 
+  // 5. Recency sorting, legacy exclusion, snapshot collapsing, and tier priority
+  const mixed = ModelList.parse({
+    data: [
+      { id: 'gpt-3.5-turbo', created: 1677610602 },
+      { id: 'babbage-002', created: 1692634615 },
+      { id: 'gpt-4o', created: 1715367049 },
+      { id: 'gpt-5-2026-01-15', created: 1768435200 },
+      { id: 'gpt-5', created: 1768500000 },
+      { id: 'gpt-5-mini', created: 1768490000 },
+      { id: 'claude-sonnet-4-5-20250501', created_at: '2025-05-01T00:00:00Z' },
+      { id: 'claude-sonnet-4-5-20250929', created_at: '2025-09-29T00:00:00Z' },
+      { id: 'gemini-1.5-pro', created: 1710000000 },
+      { id: 'gemini-2.5-pro', created: 1750000000 }
+    ]
+  });
+  const curatedStd = ModelList.filterFor('text', mixed).map(m => m.id);
+  assert.ok(!curatedStd.includes('gpt-3.5-turbo'), 'legacy gpt-3.5 excluded');
+  assert.ok(!curatedStd.includes('babbage-002'), 'legacy babbage excluded');
+  assert.ok(!curatedStd.includes('gemini-1.5-pro'), 'legacy gemini-1.5 excluded');
+  assert.ok(!curatedStd.includes('gpt-5-2026-01-15'), 'redundant snapshot collapsed when alias exists');
+  assert.ok(curatedStd.includes('gpt-5'), 'rolling alias kept');
+  assert.ok(curatedStd.includes('claude-sonnet-4-5-20250929'), 'latest snapshot kept when no alias');
+  assert.ok(!curatedStd.includes('claude-sonnet-4-5-20250501'), 'older snapshot collapsed');
+  assert.strictEqual(curatedStd[0], 'gpt-5', 'newest model ranked first');
+
+  const curatedFast = ModelList.filterFor('text', mixed, { tier: 'fast' }).map(m => m.id);
+  assert.strictEqual(curatedFast[0], 'gpt-5-mini', 'fast tier prioritizes mini/flash');
+
+  const curatedThink = ModelList.filterFor('text', mixed, { tier: 'thinking' }).map(m => m.id);
+  assert.strictEqual(curatedThink[0], 'gemini-2.5-pro', 'thinking tier prioritizes pro/opus');
+
   console.log('model_list_test.js: all assertions passed');
 })();
