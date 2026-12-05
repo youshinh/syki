@@ -108,9 +108,6 @@
       renderScrapsSearchResults([]);
       if (seed) {
         runScrapsSearch(seed);
-      } else if (window.backend && typeof window.backend.scrapFilterOptions === 'function') {
-        // Warm the backend in-memory scrap search cache while the user starts typing.
-        Promise.resolve(window.backend.scrapFilterOptions()).catch(() => {});
       }
     }
 
