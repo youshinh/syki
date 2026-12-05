@@ -59,6 +59,7 @@
     let scrapsFilterAreaOpen = false;
     let scrapsFilterLoad = { status: 'idle', options: null, message: '' }; // the tag list of this opening of the panel
     let scrapsFilterLoadSeq = 0;
+    let scrapsJumpSeq = 0;
     let scrapsSearchFilterSent = null;  // the filter (object, or null) the list on screen was searched with
 
     function runScrapsSearch(q) {
@@ -68,12 +69,24 @@
       if (scrapsSearchResults && scrapsSearchFlattened.length === 0) {
         scrapsSearchResults.innerHTML = `<div class="scraps-search-empty">${escapeHtml(t('scrapsSearchSearching') || 'Searching...')}</div>`;
       }
-      Promise.resolve(window.backend.searchScraps(q, 100, scrapsFilterForSearch())).then((results) => {
-        if (seq === scrapsSearchSeq) renderScrapsSearchResults(results || []);
-      }).catch((err) => {
+      const handleErr = (err) => {
         console.error('searchScraps failed:', err);
-        if (seq === scrapsSearchSeq) scrapsSearchStale = false;
-      });
+        if (seq !== scrapsSearchSeq) return;
+        scrapsSearchStale = false;
+        if (scrapsSearchResults && scrapsSearchFlattened.length === 0) {
+          scrapsSearchResults.innerHTML = `<div class="scraps-search-empty">${escapeHtml(t('scrapsSearchError') || 'Search failed')}</div>`;
+        }
+      };
+      let req;
+      try {
+        req = window.backend.searchScraps(q, 100, scrapsFilterForSearch());
+      } catch (err) {
+        handleErr(err);
+        return;
+      }
+      Promise.resolve(req).then((results) => {
+        if (seq === scrapsSearchSeq) renderScrapsSearchResults(results || []);
+      }).catch(handleErr);
     }
 
     // The query or the filter was changed: the list on screen answers something else until the answer for the new one is shown. It is asked for
@@ -108,9 +121,6 @@
       renderScrapsSearchResults([]);
       if (seed) {
         runScrapsSearch(seed);
-      } else if (window.backend && typeof window.backend.scrapFilterOptions === 'function') {
-        // Warm the backend in-memory scrap search cache while the user starts typing.
-        Promise.resolve(window.backend.scrapFilterOptions()).catch(() => {});
       }
     }
 
@@ -133,6 +143,10 @@
 
     function closeScrapsSearchModal() {
       if (!scrapsSearchModal) return;
+      clearTimeout(scrapsSearchDebounceTimer);
+      scrapsSearchSeq++;
+      scrapsFilterLoadSeq++;
+      scrapsSearchStale = false;
       if (scrapsSemanticWired) closeScrapsSearchExtras();
       scrapsSearchModal.classList.add('hidden');
       const editor = getActiveEditor();
@@ -216,8 +230,14 @@
       results.forEach(res => {
         if (res.matches) {
           res.matches.forEach(m => {
+            const rawLine = m.lineNumber != null ? m.lineNumber : (m.line != null ? m.line : 1);
+            const safeLine = Number.isFinite(Number(rawLine)) ? Math.max(1, Math.trunc(Number(rawLine))) : 1;
+            const safeEndLine = m.endLine != null && Number.isFinite(Number(m.endLine))
+              ? Math.max(safeLine, Math.trunc(Number(m.endLine)))
+              : undefined;
             const normMatch = Object.assign({}, m, {
-              lineNumber: m.lineNumber != null ? m.lineNumber : (m.line != null ? m.line : 1),
+              lineNumber: safeLine,
+              endLine: safeEndLine,
               lineText: m.lineText != null ? m.lineText : (m.text != null ? m.text : '')
             });
             scrapsSearchFlattened.push({
@@ -617,6 +637,7 @@
     };
 
     async function jumpToScrap(filePath, fileName, lineNumber) {
+      const jumpId = ++scrapsJumpSeq;
       // The tab that shows THIS file (same path), never another note that only has the same name: the date-named scrap exists in every folder.
       let targetTab = findTabByPath(filePath);
       if (!targetTab) {
@@ -629,13 +650,19 @@
             console.warn('Failed to read scrap file:', e);
           }
         }
-        targetTab = createTab(fileName, content, filePath);
-        targetTab.isAutoTitle = false;
-        targetTab.isScrap = true;
+        if (jumpId !== scrapsJumpSeq) return;
+        targetTab = findTabByPath(filePath);
+        if (!targetTab) {
+          targetTab = createTab(fileName, content, filePath);
+          targetTab.isAutoTitle = false;
+          targetTab.isScrap = true;
+        }
       }
+      if (jumpId !== scrapsJumpSeq) return;
       selectTab(targetTab.id);
 
       setTimeout(() => {
+        if (jumpId !== scrapsJumpSeq) return;
         gotoLineNumber(lineNumber);
         flashEditorLine(lineNumber);
       }, 60);
