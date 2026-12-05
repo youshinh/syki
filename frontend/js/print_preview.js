@@ -22,7 +22,9 @@
         img.addEventListener('error', resolve, { once: true });
       });
     }));
-    return Promise.race([loaded, new Promise(function (resolve) { setTimeout(resolve, waitMs > 0 ? waitMs : IMAGE_WAIT_MS); })]);
+    let timer = null;
+    const timeout = new Promise(function (resolve) { timer = setTimeout(resolve, waitMs > 0 ? waitMs : IMAGE_WAIT_MS); });
+    return Promise.race([loaded, timeout]).finally(function () { if (timer !== null) clearTimeout(timer); });
   }
 
   // Draws one diagram again in the light tone, in place. Returns what restore() needs, or null when it could not be done (the

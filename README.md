@@ -25,7 +25,7 @@ An instant, featherweight Markdown scratchpad. &nbsp;[日本語](README.ja.md)
 ### Core Concept
 
 - **Membrane, not a vault.** Plain `.md`, zero lock-in.
-- **Fast & light.** ~300 ms warm start, ~10 ms tray wake, ~1 MB detached idle.
+- **Fast & light.** ~300 ms warm start, ~10 ms suspended tray wake (~1 ms Quick Capture), ~1 MB detached idle.
 - **Fast core, lazy skin.** Rust core; extend via `user.css` & `plugins/`.
 
 ---

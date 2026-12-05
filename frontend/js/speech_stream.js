@@ -40,7 +40,33 @@
     let sourceNode = null;
     let processorNode = null;
     let active = true;
+    let capturing = true;
+    let closeTimer = null;
     let transcriptAccum = '';
+
+    function cleanupAudio() {
+      capturing = false;
+      if (processorNode) {
+        try { processorNode.onaudioprocess = null; } catch (e) {}
+        try { processorNode.disconnect(); } catch (e) {}
+        processorNode = null;
+      }
+      if (sourceNode) {
+        try { sourceNode.disconnect(); } catch (e) {}
+        sourceNode = null;
+      }
+      if (audioCtx) {
+        try { audioCtx.close(); } catch (e) {}
+        audioCtx = null;
+      }
+    }
+
+    function clearCloseTimer() {
+      if (closeTimer) {
+        clearTimeout(closeTimer);
+        closeTimer = null;
+      }
+    }
 
     try {
       ws = new WebSocket(wsUrl);
@@ -50,8 +76,8 @@
     }
 
     ws.onopen = function () {
-      if (!active) {
-        ws.close();
+      if (!active || !capturing) {
+        try { ws.close(); } catch (e) {}
         return;
       }
       // Initialize audio context and processor
@@ -69,7 +95,7 @@
       processorNode = audioCtx.createScriptProcessor(bufSize, 1, 1);
 
       processorNode.onaudioprocess = function (e) {
-        if (!active || !ws || ws.readyState !== WebSocket.OPEN) return;
+        if (!capturing || !ws || ws.readyState !== WebSocket.OPEN) return;
         const channelData = e.inputBuffer.getChannelData(0);
         const pcm16 = floatTo16BitPCM(channelData);
         const b64 = base64EncodePCM(pcm16);
@@ -93,6 +119,11 @@
         } else if (msg.type === 'conversation.item.input_audio_transcription.completed') {
           const final = msg.transcript || transcriptAccum;
           onComplete(final);
+          if (!capturing) {
+            active = false;
+            clearCloseTimer();
+            if (ws) { try { ws.close(); } catch (e) {} }
+          }
         }
       } catch (err) {
         // ignore parse error
@@ -100,35 +131,38 @@
     };
 
     ws.onerror = function (ev) {
+      cleanupAudio();
+      clearCloseTimer();
       if (active) onError(ev);
+    };
+
+    ws.onclose = function () {
+      cleanupAudio();
+      clearCloseTimer();
     };
 
     return {
       stop: function () {
-        active = false;
-        if (processorNode && sourceNode) {
-          try { sourceNode.disconnect(); processorNode.disconnect(); } catch (e) {}
-        }
-        if (audioCtx) {
-          try { audioCtx.close(); } catch (e) {}
-        }
+        cleanupAudio();
         if (ws && ws.readyState === WebSocket.OPEN) {
           try {
             ws.send(JSON.stringify({ type: 'input_audio_buffer.commit' }));
           } catch (e) {}
-          setTimeout(function () {
-            try { ws.close(); } catch (e) {}
+          clearCloseTimer();
+          closeTimer = setTimeout(function () {
+            closeTimer = null;
+            active = false;
+            if (ws) { try { ws.close(); } catch (e) {} }
           }, 300);
+        } else {
+          active = false;
+          if (ws) { try { ws.close(); } catch (e) {} }
         }
       },
       abort: function () {
         active = false;
-        if (processorNode && sourceNode) {
-          try { sourceNode.disconnect(); processorNode.disconnect(); } catch (e) {}
-        }
-        if (audioCtx) {
-          try { audioCtx.close(); } catch (e) {}
-        }
+        clearCloseTimer();
+        cleanupAudio();
         if (ws) {
           try { ws.close(); } catch (e) {}
         }

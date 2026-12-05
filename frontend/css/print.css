@@ -96,7 +96,7 @@ body[data-print-pane="secondary"] #workspace #secondary-pane #secondary-preview-
 }
 
 /* Black text. A diagram is left alone (its own colours, white text on a dark node included). */
-:is(#preview-pane, #secondary-preview-pane) :is(h1, h2, h3, h4, h5, h6, p, li, td, th, blockquote, code, pre, a, em, strong, del, span, dt, dd, figcaption):not(.mermaid-card, .mermaid-card *) {
+:is(#preview-pane, #secondary-preview-pane) :where(h1, h2, h3, h4, h5, h6, p, li, td, th, blockquote, code, pre, a, em, strong, del, span, dt, dd, figcaption):where(:not(.mermaid-card, .mermaid-card *)) {
   color: #000 !important;
   background-color: transparent !important;
   text-shadow: none !important;
