@@ -212,6 +212,74 @@ body[data-print-pane="secondary"] #workspace #secondary-pane #secondary-preview-
   print-color-adjust: exact;
 }
 
+/* CSV/TSV Table Preview: force white paper & black ink regardless of dark/light theme */
+:is(#preview-pane, #secondary-preview-pane).table-mode {
+  --sheet: #ffffff !important;
+  --ink-rgb: 22 23 27 !important;
+  --text-main: #000000 !important;
+  --text-muted: #555555 !important;
+  --border-color: #777777 !important;
+}
+
+:is(#preview-pane, #secondary-preview-pane) .tp-wrap,
+:is(#preview-pane, #secondary-preview-pane) .tp-scroll {
+  display: block !important;
+  overflow: visible !important;
+  background: #fff !important;
+  border: none !important;
+}
+
+:is(#preview-pane, #secondary-preview-pane) .tp-table {
+  width: 100% !important;
+  min-width: 0 !important;
+  table-layout: auto !important;
+  border-collapse: collapse !important;
+  background: #fff !important;
+  color: #000 !important;
+}
+
+:is(#preview-pane, #secondary-preview-pane) .tp-table th,
+:is(#preview-pane, #secondary-preview-pane) .tp-table td {
+  position: static !important;
+  background-image: none !important;
+  color: #000 !important;
+  border: 0.5pt solid #777 !important;
+}
+
+:is(#preview-pane, #secondary-preview-pane) .tp-table thead th,
+:is(#preview-pane, #secondary-preview-pane) .tp-table th.tp-row-hdr {
+  background-color: #e9e9e9 !important;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+
+:is(#preview-pane, #secondary-preview-pane) .tp-table tbody td.tp-col-even {
+  background-color: #fff !important;
+}
+
+:is(#preview-pane, #secondary-preview-pane) .tp-table tbody td.tp-col-odd {
+  background-color: #f6f6f6 !important;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+
+:is(#preview-pane, #secondary-preview-pane) .tp-table tbody tr:nth-child(even) td.tp-col-even {
+  background-color: #fafafa !important;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+
+:is(#preview-pane, #secondary-preview-pane) .tp-table tbody tr:nth-child(even) td.tp-col-odd {
+  background-color: #f0f0f0 !important;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+
+:is(#preview-pane, #secondary-preview-pane) .tp-resizer,
+:is(#preview-pane, #secondary-preview-pane) .tp-more-bar {
+  display: none !important;
+}
+
 /* Images: in colour, as wide as the page at most, never taller than a page, never cut. */
 :is(#preview-pane, #secondary-preview-pane) img {
   max-width: 100% !important;

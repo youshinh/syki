@@ -692,6 +692,11 @@
     if (!deferHiddenModals) {
       renderProviderDetectLine(); // Settings > AI Models "Protocol: ...", written once when the dialog opened
       updateShortcutLabels();
+      if (typeof refreshGhostLocalUi === 'function') refreshGhostLocalUi();
+      if (typeof refreshDecisionLocalUi === 'function') refreshDecisionLocalUi();
+      if (window.SemanticSettings && typeof window.SemanticSettings.refresh === 'function') {
+        window.SemanticSettings.refresh();
+      }
     }
     // The editor's row labels are translated text: redraw them if it is open.
     if (layoutSectionOpen()) renderLayoutEditors();
@@ -1130,6 +1135,20 @@
     })();
 
     return rendererLibsLoadingPromise;
+  }
+
+  let tablePreviewLoadingPromise = null;
+  async function ensureTablePreviewLibrary() {
+    if (window.TablePreview) return;
+    if (tablePreviewLoadingPromise) return tablePreviewLoadingPromise;
+    tablePreviewLoadingPromise = loadScript('js/table_preview.js')
+      .catch((e) => {
+        console.warn('TablePreview script load error:', e);
+      })
+      .finally(() => {
+        tablePreviewLoadingPromise = null;
+      });
+    return tablePreviewLoadingPromise;
   }
 
   let mermaidLoaded = false;
@@ -3205,7 +3224,11 @@
     }
 
     if (statMode) {
-      statMode.textContent = isHtmlDocument(text, curTab ? curTab.path : '') ? 'HTML' : 'Markdown';
+      const p = curTab ? curTab.path : '';
+      if (isHtmlDocument(text, p)) statMode.textContent = 'HTML';
+      else if (/\.tsv$/i.test(p || '')) statMode.textContent = 'TSV';
+      else if (/\.csv$/i.test(p || '')) statMode.textContent = 'CSV';
+      else statMode.textContent = 'Markdown';
     }
   }
 
@@ -3297,7 +3320,9 @@
       applyViewMode();
 
       hideCursorAura(true);
-      await ensureRendererLibraries();
+      if (!isTableDocument(activeTab && (activeTab.path || activeTab.title))) {
+        await ensureRendererLibraries();
+      }
       renderPreview();
     } else {
       previewPane.innerHTML = '';
@@ -3903,6 +3928,10 @@
     return (/^<!DOCTYPE\s+html/i.test(inner) || /^<html[\s>]/i.test(inner)) ? m[1] : null;
   }
 
+  function isTableDocument(targetPath) {
+    return /\.(csv|tsv)$/i.test(String(targetPath || '').trim());
+  }
+
   function isHtmlDocument(targetContent, targetPath) {
     const filename = targetPath || '';
     if (/\.(html|htm)$/i.test(filename)) return true;
@@ -4006,6 +4035,7 @@
   }
 
   function renderHtmlPreviewTo(rawHtml, targetPane, tabObj) {
+    targetPane.classList.remove('table-mode');
     targetPane.classList.add('html-mode');
     trackOwnInput(); // see openExternalFromHtmlPreview: a page that starts running now must not ride on the input that opened it
     let frame = targetPane.querySelector('#html-preview-frame');
@@ -4128,6 +4158,7 @@
     }
 
     targetPane.classList.remove('html-mode');
+    targetPane.classList.remove('table-mode');
 
     if (!mdInstance) {
       targetPane.innerHTML = '<pre>' + escapeHtml(text) + '</pre>';
@@ -4429,14 +4460,31 @@
   }
 
   async function renderPreview() {
+    const activeTab = getActiveTab();
+    const tabPath = (activeTab && (activeTab.path || activeTab.title)) || '';
+    if (isTableDocument(tabPath)) {
+      await ensureTablePreviewLibrary();
+      if (window.TablePreview) {
+        window.TablePreview.renderTablePreview(editorEl.value, previewPane, activeTab);
+        return;
+      }
+    }
     await ensureRendererLibraries();
-    renderMarkdownContentTo(editorEl.value, previewPane, getActiveTab());
+    renderMarkdownContentTo(editorEl.value, previewPane, activeTab);
   }
 
   async function renderSecondaryPreview() {
     if (!isSplitMode || secondaryViewMode !== 'preview') return;
     const secTab = getTab(secondaryTabId) || getActiveTab();
     if (!secTab) return;
+    const tabPath = secTab.path || secTab.title || '';
+    if (isTableDocument(tabPath)) {
+      await ensureTablePreviewLibrary();
+      if (window.TablePreview) {
+        window.TablePreview.renderTablePreview(secTab.content, secondaryPreviewPane, secTab);
+        return;
+      }
+    }
     await ensureRendererLibraries();
     renderMarkdownContentTo(secTab.content, secondaryPreviewPane, secTab);
   }
@@ -7953,7 +8001,14 @@
   // it runs at start-up (applyTheme in loadLocalConfigSync), so it is on by default and not a single listener exists when it is off.
   const chromeOverlay = window.ChromeOverlay && window.ChromeOverlay.create ? window.ChromeOverlay.create({
     isEditor: (node) => node === editorEl || (!!editorSecondary && node === editorSecondary),
-    scrollers: () => [editorEl, editorSecondary, previewPane, secondaryPreviewPane],
+    scrollers: () => [
+      editorEl,
+      editorSecondary,
+      previewPane,
+      secondaryPreviewPane,
+      previewPane && previewPane.querySelector('.tp-scroll'),
+      secondaryPreviewPane && secondaryPreviewPane.querySelector('.tp-scroll')
+    ],
     // F6 stops at the strips of the index tabs on the way from the header to the status bar (the right one only while it is there), and at the
     // divider between two pages (the editors keep Tab for indenting, so Tab never reaches it; it takes the stop only while there are two pages)
     strips: () => ['tab-index-left', 'tab-index-right', 'pane-resizer'].map((id) => document.getElementById(id)).filter((el) => el && !el.hidden),
@@ -14911,16 +14966,16 @@ OUTPUT FORMAT:
       if (progEl) progEl.hidden = !installing;
       if (!installing) {
         if (installed) {
-          const runText = st.running ? `稼働中 (port ${st.port})` : '待機中 (入力時に自動起動 / アイドル時 0MB 休眠)';
+          const runText = st.running ? t('localRunningPort', { port: st.port }) : t('ghostStandby');
           statusEl.textContent = isActivePreset
-            ? `インストール済み・利用中 — ${runText}`
-            : `インストール済み — ${runText}`;
+            ? t('localInstalledActive', { state: runText })
+            : t('localInstalledInactive', { state: runText });
         } else {
-          statusEl.textContent = `未インストール（合計約 ${formatGhostBytes(st.totalSize || 212239997)} / SHA-256 検証付き）`;
+          statusEl.textContent = t('localNotInstalled', { size: formatGhostBytes(st.totalSize || 212239997) });
         }
       }
     } catch (e) {
-      statusEl.textContent = `状態確認エラー: ${e && e.message ? e.message : e}`;
+      statusEl.textContent = t('localStatusError', { err: e && e.message ? e.message : e });
     }
   }
 
@@ -14933,7 +14988,7 @@ OUTPUT FORMAT:
       const pct = total > 0 ? Math.min(100, Math.round((done * 100) / total)) : 0;
       if (progEl) { progEl.hidden = false; progEl.value = pct; }
       if (statusEl) {
-        const label = stage === 'runtime' ? 'ランタイム取得中' : 'モデル取得中';
+        const label = stage === 'runtime' ? t('localStageRuntime') : t('localStageModel');
         statusEl.textContent = `${label} (${pct}% — ${formatGhostBytes(done)} / ${formatGhostBytes(total)})`;
       }
       return;
@@ -14943,13 +14998,13 @@ OUTPUT FORMAT:
     if (progEl) progEl.hidden = true;
     if (state === 'done') {
       applySykiGhostPreset(true);
-      showMessage('syki-ghost のインストールが完了し、入力予測を有効化しました', 3500);
+      showMessage(t('ghostInstallDone'), 3500);
       refreshGhostLocalUi();
     } else if (state === 'canceled') {
-      if (statusEl) statusEl.textContent = 'ダウンロードをキャンセルしました';
+      if (statusEl) statusEl.textContent = t('localDownloadCanceled');
       refreshGhostLocalUi();
     } else {
-      if (statusEl) statusEl.textContent = `インストール失敗: ${message || 'unknown error'}`;
+      if (statusEl) statusEl.textContent = t('localInstallFailed', { err: message || 'unknown error' });
       refreshGhostLocalUi();
     }
   };
@@ -14966,14 +15021,14 @@ OUTPUT FORMAT:
         ghostDownloading = true;
         refreshGhostLocalUi();
         const statusEl = document.getElementById('ghost-local-status');
-        if (statusEl) statusEl.textContent = 'ダウンロード準備中...';
+        if (statusEl) statusEl.textContent = t('localDownloadPreparing');
         await window.backend.installGhostAsync(ghostInstallReqId);
       };
     }
     if (useBtn) {
       useBtn.onclick = () => {
         applySykiGhostPreset(true);
-        showMessage('入力予測を syki-ghost (ローカル) に切り替えました', 2500);
+        showMessage(t('ghostSwitched'), 2500);
         refreshGhostLocalUi();
       };
     }
@@ -14988,7 +15043,7 @@ OUTPUT FORMAT:
       removeBtn.onclick = async () => {
         if (!window.backend || !window.backend.removeGhost) return;
         await window.backend.removeGhost();
-        showMessage('syki-ghost を削除しました', 2500);
+        showMessage(t('ghostRemoved'), 2500);
         refreshGhostLocalUi();
       };
     }
@@ -15039,16 +15094,16 @@ OUTPUT FORMAT:
       if (progEl) progEl.hidden = !installing;
       if (!installing) {
         if (installed) {
-          const runText = st.running ? `稼働中 (port ${st.port})` : '待機中 (ルーティング時に自動起動 / アイドル時 0MB 休眠)';
+          const runText = st.running ? t('localRunningPort', { port: st.port }) : t('decisionStandby');
           statusEl.textContent = isActivePreset
-            ? `インストール済み・利用中 — ${runText}`
-            : `インストール済み — ${runText}`;
+            ? t('localInstalledActive', { state: runText })
+            : t('localInstalledInactive', { state: runText });
         } else {
-          statusEl.textContent = `未インストール（合計約 ${formatGhostBytes(st.totalSize || 62070592)} / SHA-256 検証付き）`;
+          statusEl.textContent = t('localNotInstalled', { size: formatGhostBytes(st.totalSize || 62070592) });
         }
       }
     } catch (e) {
-      statusEl.textContent = `状態確認エラー: ${e && e.message ? e.message : e}`;
+      statusEl.textContent = t('localStatusError', { err: e && e.message ? e.message : e });
     }
   }
 
@@ -15061,7 +15116,7 @@ OUTPUT FORMAT:
       const pct = total > 0 ? Math.min(100, Math.round((done * 100) / total)) : 0;
       if (progEl) { progEl.hidden = false; progEl.value = pct; }
       if (statusEl) {
-        const label = stage === 'runtime' ? 'ランタイム取得中' : 'モデル取得中';
+        const label = stage === 'runtime' ? t('localStageRuntime') : t('localStageModel');
         statusEl.textContent = `${label} (${pct}% — ${formatGhostBytes(done)} / ${formatGhostBytes(total)})`;
       }
       return;
@@ -15071,13 +15126,13 @@ OUTPUT FORMAT:
     if (progEl) progEl.hidden = true;
     if (state === 'done') {
       applySykiDecisionPreset(true);
-      showMessage('syki-decision v1.1 のインストールが完了し、意図ルーティングを有効化しました', 3500);
+      showMessage(t('decisionInstallDone'), 3500);
       refreshDecisionLocalUi();
     } else if (state === 'canceled') {
-      if (statusEl) statusEl.textContent = 'ダウンロードをキャンセルしました';
+      if (statusEl) statusEl.textContent = t('localDownloadCanceled');
       refreshDecisionLocalUi();
     } else {
-      if (statusEl) statusEl.textContent = `インストール失敗: ${message || 'unknown error'}`;
+      if (statusEl) statusEl.textContent = t('localInstallFailed', { err: message || 'unknown error' });
       refreshDecisionLocalUi();
     }
   };
@@ -15094,14 +15149,14 @@ OUTPUT FORMAT:
         decisionDownloading = true;
         refreshDecisionLocalUi();
         const statusEl = document.getElementById('decision-local-status');
-        if (statusEl) statusEl.textContent = 'ダウンロード準備中...';
+        if (statusEl) statusEl.textContent = t('localDownloadPreparing');
         await window.backend.installDecisionAsync(decisionInstallReqId);
       };
     }
     if (useBtn) {
       useBtn.onclick = () => {
         applySykiDecisionPreset(true);
-        showMessage('意図ルーティングを syki-decision v1.1 (ローカル) に切り替えました', 2500);
+        showMessage(t('decisionSwitched'), 2500);
         refreshDecisionLocalUi();
       };
     }
@@ -15116,7 +15171,7 @@ OUTPUT FORMAT:
       removeBtn.onclick = async () => {
         if (!window.backend || !window.backend.removeDecision) return;
         await window.backend.removeDecision();
-        showMessage('syki-decision を削除しました', 2500);
+        showMessage(t('decisionRemoved'), 2500);
         refreshDecisionLocalUi();
       };
     }

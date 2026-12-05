@@ -1728,6 +1728,185 @@ span.katex-error {
   background: var(--bg-md-stripe);
 }
 
+/* On-demand CSV/TSV Table Preview (Excel-style A,B,C / 1,2,3 headers, row & column tinting, theme-aware) */
+#preview-pane.table-mode,
+#workspace.split-mode #preview-pane.table-mode,
+.secondary-preview-pane.table-mode {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: calc(var(--ov-inset-top, 0px) + var(--pad-top-extra, 0px)) 0 var(--ov-inset-bottom, 0px) !important;
+}
+
+.tp-wrap {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+}
+
+.tp-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  border-top: 1px solid var(--border-color);
+  border-bottom: 1px solid var(--border-color);
+  background: var(--sheet);
+  scrollbar-width: thin;
+  scrollbar-color: rgb(var(--ink-rgb) / 0.45) transparent;
+}
+
+.markdown-body .tp-table {
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+  width: max-content;
+  min-width: 100%;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-main);
+}
+
+.markdown-body .tp-table th,
+.markdown-body .tp-table td {
+  border: none;
+  border-right: 1px solid var(--border-color);
+  border-bottom: 1px solid var(--border-color);
+  padding: 5px 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre-wrap;
+  word-break: break-word;
+  vertical-align: top;
+}
+
+.markdown-body .tp-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 5px 10px;
+  text-align: center;
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--text-main);
+  user-select: none;
+  white-space: nowrap;
+}
+
+.markdown-body .tp-table th.tp-corner {
+  left: 0;
+  z-index: 3;
+  background: linear-gradient(rgb(var(--ink-rgb) / 0.1), rgb(var(--ink-rgb) / 0.1)), var(--sheet);
+}
+
+.markdown-body .tp-table th.tp-col-hdr.tp-col-even {
+  background: linear-gradient(rgb(var(--ink-rgb) / 0.055), rgb(var(--ink-rgb) / 0.055)), var(--sheet);
+}
+
+.markdown-body .tp-table th.tp-col-hdr.tp-col-odd {
+  background: linear-gradient(rgb(var(--ink-rgb) / 0.095), rgb(var(--ink-rgb) / 0.095)), var(--sheet);
+}
+
+.markdown-body .tp-table th.tp-row-hdr {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  text-align: right;
+  font-weight: 500;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  user-select: none;
+  white-space: nowrap;
+  background: linear-gradient(rgb(var(--ink-rgb) / 0.055), rgb(var(--ink-rgb) / 0.055)), var(--sheet);
+}
+
+.markdown-body .tp-table tbody tr:nth-child(even) th.tp-row-hdr {
+  background: linear-gradient(rgb(var(--ink-rgb) / 0.09), rgb(var(--ink-rgb) / 0.09)), var(--sheet);
+}
+
+/* Subtle alternating column + row tinting (theme-aware via --ink-rgb) */
+.markdown-body .tp-table tbody td.tp-col-even {
+  background: transparent;
+}
+
+.markdown-body .tp-table tbody td.tp-col-odd {
+  background: rgb(var(--ink-rgb) / 0.032);
+}
+
+.markdown-body .tp-table tbody tr:nth-child(even) td.tp-col-even {
+  background: rgb(var(--ink-rgb) / 0.025);
+}
+
+.markdown-body .tp-table tbody tr:nth-child(even) td.tp-col-odd {
+  background: rgb(var(--ink-rgb) / 0.056);
+}
+
+.markdown-body .tp-table tbody tr:hover th.tp-row-hdr {
+  background: linear-gradient(rgb(var(--accent-rgb) / 0.18), rgb(var(--accent-rgb) / 0.18)), var(--sheet);
+  color: var(--text-main);
+}
+
+.markdown-body .tp-table tbody tr:hover td.tp-col-even {
+  background: rgb(var(--accent-rgb) / 0.10);
+}
+
+.markdown-body .tp-table tbody tr:hover td.tp-col-odd {
+  background: rgb(var(--accent-rgb) / 0.14);
+}
+
+.tp-col-label {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tp-resizer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 6px;
+  height: 100%;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.tp-resizer:hover,
+.tp-resizer.tp-resizing {
+  background: var(--pane-focus, rgba(120, 160, 255, 0.7));
+  opacity: 0.75;
+}
+
+.tp-is-resizing,
+.tp-is-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
+.tp-more-bar {
+  display: flex;
+  justify-content: center;
+  padding: 10px;
+  border-top: 1px solid var(--border-color);
+}
+
+.tp-more-btn {
+  padding: 5px 14px;
+  font-size: 12px;
+  border-radius: 4px;
+  border: 1px solid var(--border-color);
+  background: rgb(var(--ink-rgb) / 0.06);
+  color: var(--text-main);
+  cursor: pointer;
+}
+
+.tp-more-btn:hover {
+  background: rgb(var(--accent-rgb) / 0.14);
+  border-color: rgb(var(--accent-rgb) / 0.4);
+}
+
 .markdown-body hr {
   border: none;
   border-top: 1px solid var(--border-color);
