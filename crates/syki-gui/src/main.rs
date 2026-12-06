@@ -84,6 +84,10 @@ fn handle_ipc_envelope(
         handle.activate_window();
         return IpcReply::ok(req.id, json!({ "activated": true }));
     }
+    if action == "hide" || method == "ui.hide" {
+        handle.hide_to_tray();
+        return IpcReply::ok(req.id, json!({ "hidden": true }));
+    }
     if action == "new-tab" || method == "ui.new_tab" {
         handle.activate_window();
         return match eval_syki_rpc(handle, "window.__sykiRPC.newTab('', '')") {

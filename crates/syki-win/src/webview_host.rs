@@ -917,7 +917,8 @@ extern "system" fn host_wnd_proc(
                         .unwrap_or(false);
                     if !busy {
                         *state.webview.borrow_mut() = None;
-                        if let Some(ctrl) = state.controller.borrow_mut().take() {
+                        let ctrl_opt = state.controller.borrow_mut().take();
+                        if let Some(ctrl) = ctrl_opt {
                             let _ = unsafe { ctrl.Close() };
                         }
                         state.canvas.borrow_mut().detach();

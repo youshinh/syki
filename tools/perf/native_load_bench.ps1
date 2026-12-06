@@ -7,15 +7,6 @@ $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $cli = Join-Path $repo 'target\release\syki-cli.exe'
 $gui = Join-Path $repo 'target\release\syki.exe'
 
-Add-Type -TypeDefinition @"
-using System;
-using System.Runtime.InteropServices;
-public static class Win32Msg {
-  [DllImport("user32.dll", SetLastError = true)]
-  public static extern bool PostMessageW(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
-}
-"@
-
 $tmpData = Join-Path ([IO.Path]::GetTempPath()) ("syki-native-bench-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $tmpData | Out-Null
 
@@ -123,11 +114,7 @@ try {
   Start-Sleep -Milliseconds 1500
   $attachedMem = Get-TreeMem $guiProc.Id
 
-  $guiProc.Refresh()
-  $hwnd = $guiProc.MainWindowHandle
-  if ($hwnd -ne [IntPtr]::Zero) {
-    [void][Win32Msg]::PostMessageW($hwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
-  }
+  & $cli ui hide *> $null
   Start-Sleep -Milliseconds 1200
   $suspendedMem = Get-TreeMem $guiProc.Id
 
@@ -136,13 +123,7 @@ try {
   $suspendedWakeMs = Wait-AppReady 5000
 
   # Re-hide and wait past SYKI_IDLE_DETACH_MS (2500ms) for full WebView2 detach
-  if ($hwnd -eq [IntPtr]::Zero) {
-    $guiProc.Refresh()
-    $hwnd = $guiProc.MainWindowHandle
-  }
-  if ($hwnd -ne [IntPtr]::Zero) {
-    [void][Win32Msg]::PostMessageW($hwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
-  }
+  & $cli ui hide *> $null
   Start-Sleep -Milliseconds 4200
   $detachedMem = Get-TreeMem $guiProc.Id
 

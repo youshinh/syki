@@ -136,7 +136,7 @@ fn subcommand_usage(name: &str) -> &'static str {
     match name {
         "buffer" => "    syki-cli buffer get [tabId]\n    syki-cli buffer set <text|-> [tabId]\n    syki-cli buffer append <text|-> [tabId]",
         "tab" => "    syki-cli tab list\n    syki-cli tab new <title> [content]\n    syki-cli tab open <path>\n    syki-cli tab switch <tabId>\n    syki-cli tab close [tabId] [--force]\n    syki-cli tab pdf <outputPath>",
-        "ui" => "    syki-cli ui activate\n    syki-cli ui new-tab\n    syki-cli ui open <path>\n    syki-cli ui state\n    syki-cli ui set <json>\n    syki-cli ui panel <name>",
+        "ui" => "    syki-cli ui activate\n    syki-cli ui hide\n    syki-cli ui new-tab\n    syki-cli ui open <path>\n    syki-cli ui state\n    syki-cli ui set <json>\n    syki-cli ui panel <name>",
         "scrap" => "    syki-cli scrap dir\n    syki-cli scrap append <text|->\n    syki-cli scrap search <query>",
         "config" => "    syki-cli config get [key]\n    syki-cli config set <key> <value>",
         "plugin" => "    syki-cli plugin check <path>\n    syki-cli plugin list\n    syki-cli plugin status [plugin_id]\n    syki-cli plugin reload <plugin_id>\n    syki-cli plugin run <command_id> [--args <json>] [--show]",
@@ -442,6 +442,11 @@ fn dispatch_subcommand(cmd: &str, args: &[String]) -> Result<(), String> {
         "ui" => match args.first().map(String::as_str) {
             Some("activate") => {
                 let res = try_send_ipc(&env, "activate", "ui.activate", json!({}), String::new(), String::new())?;
+                println!("{res}");
+                Ok(())
+            }
+            Some("hide") => {
+                let res = try_send_ipc(&env, "hide", "ui.hide", json!({}), String::new(), String::new())?;
                 println!("{res}");
                 Ok(())
             }

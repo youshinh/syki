@@ -1420,9 +1420,13 @@
     }, delayMs);
   }
 
+  let lastStatusText = null;
+  let lastStatusCharCount = 0;
+
   function triggerMemoryTrimNow() {
     clearTimeout(memoryTrimTimer);
     if (isVoiceRecordingNow()) return;
+    lastStatusText = null;
     if (typeof htmlPreviewImgCache !== 'undefined' && htmlPreviewImgCache.clear) {
       htmlPreviewImgCache.clear();
     }
@@ -3192,8 +3196,6 @@
     return n;
   }
 
-  let lastStatusText = null;
-  let lastStatusCharCount = 0;
   function updateStatusBar() {
     const editor = getActiveEditor();
     if (!editor) return;
