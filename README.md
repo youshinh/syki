@@ -58,49 +58,9 @@ Offline GGUF · SHA-256 verified · 0 MB idle sleep.
 - **[`syki-decision`](https://huggingface.co/youshinh/syki-decision)** — Route classifier (`58 MB`, [Gemma](https://ai.google.dev/gemma/terms))
 - **[`syki-lite`](https://huggingface.co/youshinh/syki-lite)** — Local assistant (`2.3 GB`, [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0))
 
-```mermaid
-%%{init: {
-  'theme': 'base',
-  'themeVariables': {
-    'background': '#0a0a0a',
-    'primaryColor': '#141414',
-    'primaryTextColor': '#e5e5e5',
-    'primaryBorderColor': '#2a2a2a',
-    'lineColor': '#444444',
-    'secondaryColor': '#141414',
-    'tertiaryColor': '#141414',
-    'edgeLabelBackground': '#0a0a0a',
-    'fontFamily': 'ui-monospace, SFMono-Regular, Menlo, monospace',
-    'fontSize': '12px'
-  },
-  'flowchart': {
-    'curve': 'basis',
-    'nodeSpacing': 20,
-    'rankSpacing': 36
-  }
-}}%%
-
-flowchart TD
-    IN([Input]) --> PLAN[syki-decision / rules]
-
-    PLAN -->|lite| LITE[syki-lite]
-    PLAN -->|fast · std · think| GATE{Target}
-
-    GATE -->|Local| LOC[Local LLM]
-    GATE -->|Cloud| PII{PII}
-
-    PII -->|high + filter| L2[L1+L2 · Cloud]
-    PII -->|high| L1W[L1 · Confirm · Cloud]
-    PII -->|low| L1F[L1 · Cloud]
-
-    classDef base fill:#141414,stroke:#2e2e2e,stroke-width:1px,color:#d4d4d4
-    classDef term fill:#1a1a1a,stroke:#525252,stroke-width:1px,color:#ffffff
-    classDef gate fill:#0f0f0f,stroke:#3a3a3a,stroke-width:1px,color:#a3a3a3
-
-    class IN,PLAN base
-    class GATE,PII gate
-    class LITE,LOC,L2,L1W,L1F term
-```
+<p align="center">
+  <img src="img/routing.svg" width="440" alt="syki routing">
+</p>
 
 ---
 
