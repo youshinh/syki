@@ -3,21 +3,49 @@
 ## 1. `config.json` の場所と主要設定手順
 
 - **配置場所**: `%APPDATA%\syki-sok\config.json`（環境変数 `SYKI_DATA_DIR` 指定時はその配下）
-- CLI での確認・設定: `syki-cli config get` / `syki-cli info`
+- CLI での確認・設定: `syki-cli config get [key]` / `syki-cli config set <key> <value>` / `syki-cli info`
 
-### 設定例（Gemini 通常 LLM ＋ `gemini-decision-1` 判定専用モデル ＋ ローカル意味検索）
+### 設定例（3-Tier テキスト LLM ＋ ローカル `syki-decision-v1.1` ＋ `syki-ghost` ＋ PII 保護 ＋ 意味検索）
 ```json
 {
-  "llm": {
+  "text": {
     "provider": "gemini",
-    "model": "gemini-3.5-flash-lite",
-    "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
+    "baseUrl": "https://generativelanguage.googleapis.com",
+    "model": "gemini-3.8-flash",
+    "apiKey": ""
+  },
+  "textFast": {
+    "provider": "syki-lite",
+    "baseUrl": "syki-lite://local",
+    "model": "syki-lite-v5-qwen3-Q4_K_M.gguf"
+  },
+  "textThinking": {
+    "provider": "gemini",
+    "baseUrl": "https://generativelanguage.googleapis.com",
+    "model": "gemini-3.8-pro",
     "apiKey": ""
   },
   "action": {
-    "provider": "gemini",
-    "model": "gemini-decision-1",
+    "enabled": true,
+    "intentRouter": true,
+    "baseUrl": "syki-decision://local",
+    "model": "syki-decision-v1.1",
     "apiKey": ""
+  },
+  "autocomplete": {
+    "enabled": true,
+    "baseUrl": "syki-ghost://local",
+    "model": "syki-ghost",
+    "delayMs": 500,
+    "maxTokens": 30
+  },
+  "piiMask": {
+    "enabled": true,
+    "key": true,
+    "entities": true,
+    "contact": true,
+    "id": true,
+    "fin": true
   },
   "scraps": {
     "scrapDir": "",
@@ -28,15 +56,19 @@
   }
 }
 ```
-> **セキュリティ推奨**: `apiKey` は `config.json` に平文で書かず、空欄のまま環境変数（`GEMINI_API_KEY` / `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`）で渡すことを推奨します。
+> **セキュリティ推奨**: `apiKey` は `config.json` に平文で書かず、空欄のまま環境変数（`GEMINI_API_KEY` / `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`）で渡すことを推奨します。`GEMINI_API_KEY` 設定時は自動で `gemini-3.8-flash`、`OPENAI_API_KEY` 設定時は `gpt-6.1-sol` が既定補完されます。
 
-### プロバイダ別の設定パターン
-- **Google Gemini Decisions API（超高速・出力トークン 0）**:
-  - `action.model`: `"gemini-decision-1"`（自動的に `POST https://generativelanguage.googleapis.com/v1beta/decisions` + `x-goog-api-key` で呼び出される）。
-  - `flow.decide(...)` のデフォルトエンジンとして使用され、1回 ~360ms・出力トークン 0 で分類・ルーティング・合否判定を実行。
-- **その他 Decision モデル / フォールバック**:
-  - `jev-latest`（TypeSafe）/ `gpt-6-luna`（OpenAI Decisions）/ ローカル Ollama（`http://127.0.0.1:11434`, 例: `qwen2.5:7b`）にも対応。
-  - `action` が空欄なら `llm` の設定へ自動フォールバックし、両方未設定でも起動エラーにはならず `flow.decide` は `rule` → `fallback` で安全動作する。
+### ローカルモデル（マネージド・オフライン・待機時 0 MB スリープ）とクラウド設定
+- **ローカルインライン補完 (`syki-ghost`)**:
+  - `autocomplete.baseUrl`: `"syki-ghost://local"` / `autocomplete.model`: `"syki-ghost"`（v4.7, 178 MB GGUF, MIT, SHA-256 検証, confidence gate + boundary debounce, 180 秒アイドルで自動スリープ）。
+- **ローカルルーティング判定 (`syki-decision`)**:
+  - `action.baseUrl`: `"syki-decision://local"` / `action.model`: `"syki-decision-v1.1"`（58 MB GGUF, Gemma Terms of Use, 動的 GBNF UI マスク + 副作用セーフフォールバックガード, 300 秒アイドルで自動スリープ）。
+  - クラウド Decision モデルを使う場合は `action.model`: `"gemini-decision-1"`（Google Gemini Decisions API・出力トークン 0）、`jev-latest`、`gpt-6-luna`、またはローカル Ollama（`http://127.0.0.1:11434`）を指定可能。`action` 未設定時は `text` へフォールバックし、両方未設定でも `flow.decide` は `rule` → `fallback` で安全動作します。
+- **ローカルテキスト実行 (`syki-lite`)**:
+  - `text.baseUrl`（または `textFast.baseUrl`）: `"syki-lite://local"`（`syki-lite-v5-qwen3-Q4_K_M.gguf`, ~2.3 GB, Apache 2.0, ローカル完結・外部 PII 送信ゼロ, 300 秒アイドルで自動スリープ）。
+- **多層 PII 保護 (`secret_strip` + `piiMask` + `syki-filter`)**:
+  - クラウド LLM / 画像生成への送信時に、Layer 0（シークレット不可逆マスク）→ Layer 1（正規表現＋カスタム辞書の可逆仮名化）→ Layer 2（`youshinh/syki-filter` v1.1 バイリンガル ONNX INT8, 133 MB, MIT, `ORG`/`PER`/`LOC`/`ID` 抽出, Fail-Closed）の多層ガードが動作し、応答受信後にメモリ内復元テーブルで元の表記へ戻します。
+  - ローカル実行先（`syki-lite://`, `syki-ghost://`, `syki-decision://`, `localhost`, `127.0.0.1`）はクラウドマスク対象から除外されます。
 
 ---
 
@@ -46,11 +78,12 @@
 - **0ms デフォルト起動**: `user.css` が存在しない環境では fetch 0 回・DOM 操作 0 回。存在する環境のみ初期描画時に即適用（FOUC ゼロ）され、保存時にホットリロード可能。
 - **外部読み込み制限**: 厳格な CSP により `@import url("https://...")` 等の外部通信は 403 遮断される。ローカルインストール済みフォント名指定のみ使用すること。
 
-### 公式 CSS フック契約（`data-syki-part` / `data-syki-action`）
-- **領域属性 (`data-syki-part`)**:
-  `toolbar`, `tabs`, `tab-dock`, `statusbar`, `editor`, `gutter`, `preview`, `terminal`, `side-panel`, `inline-bar`, `find-bar`, `running-tasks`, `settings`
-- **ボタン属性**:
-  `data-syki-action="<id>"`, `data-priority="primary" | "secondary"`, ラベル `[data-syki-label]`
+### 公式 CSS フック契約（`data-syki-part` / プラグイン属性）
+- **領域属性 (`data-syki-part`, 全 10 箇所)**:
+  `toolbar`, `tabs`, `statusbar`, `editor`, `preview`, `terminal`, `inline-bar`, `find-bar`, `running-tasks`, `settings`
+- **プラグイン生成要素**:
+  - ツールバー／ステータスバーボタン: `.syki-plugin-btn`, `[data-plugin-action="<id>"]`, `.syki-plugin-badge`
+  - マウント済みパネル: `.syki-plugin-panel-host`, `[data-syki-plugin-slot="side-panel|floating|modal"]`
 - **保護領域**: セキュリティ承認ダイアログと緊急リセット UI は closed Shadow DOM / ネイティブダイアログで隔離されており、`user.css` で隠せない。
 
 ### 主要セマンティック変数（`tokens.css`）
@@ -65,14 +98,12 @@
 
 ## 3. 実用 `user.css` スニペット集
 
-### A. ウィンドウ幅に応じた「ミニ付箋モード」＆「ワイド3カラム」
+### A. ウィンドウ幅に応じた「ミニ付箋モード」＆「ワイド設定モーダル」
 ```css
 /* 幅 560px 未満: 画面端に寄せたミニメモモード */
 @media (max-width: 560px) {
   [data-syki-part="statusbar"],
-  [data-syki-part="tabs"],
-  [data-syki-part="toolbar"] [data-priority="secondary"],
-  [data-syki-part="toolbar"] [data-syki-label] {
+  [data-syki-part="tabs"] {
     display: none;
   }
 }

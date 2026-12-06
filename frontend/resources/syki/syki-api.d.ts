@@ -146,7 +146,9 @@ export interface SykiEventMap {
   /** Fired before CanvasHost transitions to Detached (500ms hard timeout). */
   'host:before-detach': () => void | Promise<void>;
   /** Extended v1.x: Fired when stdin is piped into `syki-cli`. */
-  'pipe:in': (e: { text: string; source?: string }) => void | Promise<void>;
+  'pipe:in': (
+    e: { text: string; source?: string }
+  ) => { handled: true; transformedText?: string } | void | Promise<{ handled: true; transformedText?: string } | void>;
 }
 
 export interface SykiEditorAPI {

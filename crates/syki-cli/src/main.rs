@@ -486,7 +486,7 @@ fn dispatch_subcommand(cmd: &str, args: &[String]) -> Result<(), String> {
                 println!("{res}");
                 Ok(())
             }
-            _ => Err("usage: syki-cli ui <activate | new-tab | open <path> | state | set <json> | panel <name>>".to_string()),
+            _ => Err("usage: syki-cli ui <activate | hide | new-tab | open <path> | state | set <json> | panel <name>>".to_string()),
         },
         "plugin" => {
             if args.first().map(String::as_str) == Some("check") {

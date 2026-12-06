@@ -1,13 +1,13 @@
-# syki 実運用レシピ集（テスト検証済み 12 パターン）
+# syki 実運用レシピ集（テスト検証済み 12 パターン ＋ 公式サンプル 4 種）
 
-以下はすべて `syki` の結合 E2E テストおよび実機 Gemini API（`gemini-decision-1` + `gemini-3.5-flash-lite`）で動作確認済みの設計パターンです。AI Agent はユーザー要望に最も近いレシピをベースにプラグインを生成してください。
+以下はすべて `syki` の結合 E2E テストおよびローカルモデル（`syki-decision-v1.1` / `syki-lite`）または実機 Gemini API（`gemini-decision-1` + `gemini-3.8-flash` 等）で動作確認済みの設計パターンです。AI Agent はユーザー要望に最も近いレシピをベースにプラグインを生成してください。
 
 ---
 
 ## レシピ 1: 音声入力 → Decision 図種別選定 → Mermaid → オフスクリーン PNG 貼付
 - **参照サンプル**: `examples/plugins/voice-to-diagram/plugin.js`
-- **権限**: `['voice', 'decision', 'llm']`
-- **流れ**: `input.voice({ signal })` → `ui.review(text)` → `flow.decide({ choices: ['flowchart','sequence','er','mindmap'], fallback: 'flowchart' })`（`gemini-decision-1` 出力トークン 0）→ `exec.llm` → `exec.render.mermaidToPng(code, { theme: syki.ui.getTheme(), signal })` → `knowledge.assets.save` → `editor.insert`
+- **権限**: `['llm', 'decision', 'voice']`
+- **流れ**: `input.voice({ signal })` → `ui.review(text)` → `flow.decide({ choices: ['flowchart','sequence','state','er'], fallback: 'flowchart' })`（`syki-decision-v1.1` または `gemini-decision-1`）→ `exec.llm` → `exec.render.mermaidToPng(code, { theme: syki.ui.getTheme(), signal })` → `knowledge.assets.save` → `editor.insert`
 
 ## レシピ 2: 設定連動・翻訳ミニバー（`ghost_diff` 差分承認）
 - **参照サンプル**: `examples/plugins/translate-bar/plugin.js`
@@ -16,7 +16,7 @@
 
 ## レシピ 3: ローカル意味検索 RAG サイドパネル（Shadow DOM 隔離）
 - **参照サンプル**: `examples/plugins/local-rag-panel/plugin.js` + `style.css`
-- **権限**: `['semantic', 'llm']`
+- **権限**: `['llm', 'semantic']`
 - **流れ**: `ui.mountPanel('side-panel', { render })` → `knowledge.searchSemantic(query, { limit: 5 })` → `exec.llm`（`stripSecrets: true` 既定）→ 出典リンク付きでパネル表示＆1クリック挿入
 
 ## レシピ 4: テスト合格まで自動修正する自己修復ループ
@@ -54,3 +54,8 @@
 ## レシピ 12: 外部 Agent / Stream Deck 連携コマンド（JSON-RPC 公開）
 - **権限**: `['semantic', 'llm']`
 - **流れ**: `sys.registerCommand({ id: 'agent.brief', title: '文脈取得', exposeRpc: true, run })` を登録。外部 Agent から `syki-cli plugin run agent.brief --args '{"topic":"..."}'` でヘッドレス呼び出しし、JSON 戻り値を直接受け取る
+
+## 公式サンプル 4: マルチモーダル外部 CLI 連携（PDF・動画・YouTube 解析／話者分離／TTS）
+- **参照サンプル**: `examples/plugins/gemini-media/plugin.js`
+- **権限**: `['shell:gemini-api']`
+- **流れ**: 選択テキストまたは先頭行からパス／URL を抽出し、`exec.shell('gemini-api', [...], { signal })` で PDF・動画・YouTube の要約、話者分離文字起こし、TTS 音声合成を実行してノートへ反映（`exposeRpc: true` で CLI からも呼出可）
