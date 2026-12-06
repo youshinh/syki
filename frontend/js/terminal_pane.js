@@ -3436,9 +3436,9 @@
         const onPassiveSel = () => captureEditorSelection();
         ed.addEventListener('select', onPassiveSel);
         ed.addEventListener('mouseup', onPassiveSel);
-        ed.addEventListener('keyup', () => {
+        ed.addEventListener('keyup', (e) => {
           if (typeof cfg.getIsComposing === 'function' && cfg.getIsComposing()) return;
-          captureEditorSelection();
+          if (e && e.shiftKey) captureEditorSelection();
         });
       }
 

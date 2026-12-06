@@ -136,8 +136,10 @@ try {
   $suspendedWakeMs = Wait-AppReady 5000
 
   # Re-hide and wait past SYKI_IDLE_DETACH_MS (2500ms) for full WebView2 detach
-  $guiProc.Refresh()
-  $hwnd = $guiProc.MainWindowHandle
+  if ($hwnd -eq [IntPtr]::Zero) {
+    $guiProc.Refresh()
+    $hwnd = $guiProc.MainWindowHandle
+  }
   if ($hwnd -ne [IntPtr]::Zero) {
     [void][Win32Msg]::PostMessageW($hwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
   }

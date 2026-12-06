@@ -3214,23 +3214,26 @@
 
     const selLength = Math.abs(end - start);
     if (selLength > 0) {
-      statSelection.textContent = t('selectionCount', { count: countChars(text.substring(Math.min(start, end), Math.max(start, end))) });
-      statSelection.classList.remove('hidden');
-    } else {
+      const selStr = t('selectionCount', { count: countChars(text.substring(Math.min(start, end), Math.max(start, end))) });
+      if (statSelection.textContent !== selStr) statSelection.textContent = selStr;
+      if (statSelection.classList.contains('hidden')) statSelection.classList.remove('hidden');
+    } else if (!statSelection.classList.contains('hidden')) {
       statSelection.classList.add('hidden');
     }
 
     const curTab = getActiveTab();
     if (curTab && statEncoding) {
-      statEncoding.textContent = curTab.encoding || 'UTF-8';
+      const enc = curTab.encoding || 'UTF-8';
+      if (statEncoding.textContent !== enc) statEncoding.textContent = enc;
     }
 
     if (statMode) {
       const p = curTab ? curTab.path : '';
-      if (isHtmlDocument(text, p)) statMode.textContent = 'HTML';
-      else if (/\.tsv$/i.test(p || '')) statMode.textContent = 'TSV';
-      else if (/\.csv$/i.test(p || '')) statMode.textContent = 'CSV';
-      else statMode.textContent = 'Markdown';
+      let modeStr = 'Markdown';
+      if (isHtmlDocument(text, p)) modeStr = 'HTML';
+      else if (/\.tsv$/i.test(p || '')) modeStr = 'TSV';
+      else if (/\.csv$/i.test(p || '')) modeStr = 'CSV';
+      if (statMode.textContent !== modeStr) statMode.textContent = modeStr;
     }
   }
 
@@ -7538,7 +7541,6 @@
       onEditorInput(editorEl, getTab(activeTabId), false);
     }
     if (agentBridge) {
-      agentBridge.captureEditorSelection();
       agentBridge.scheduleLiveLoopInstructionSync(getTab(activeTabId));
     }
     triggerCursorAuraDebounced();
@@ -7562,9 +7564,8 @@
     }
   }
 
-  editorEl.addEventListener('keyup', () => {
+  editorEl.addEventListener('keyup', (e) => {
     if (isComposing) return;
-    scheduleUpdateStatusBar();
     if (activeImeSuggestion && editorEl.selectionStart !== activeImeSuggestion.endPos) {
       clearGhostText();
     } else if (ghostSuggestion && !activeImeSuggestion && editorEl.selectionStart !== ghostTargetCursor) {
@@ -7573,8 +7574,13 @@
       clearGhostText();
     }
     if (ghostSuggestion) syncGhostScroll();
-    triggerCursorAuraDebounced();
-    syncCodeBlockIMEMode(editorEl);
+    const k = e && e.key;
+    if (k === 'ArrowLeft' || k === 'ArrowRight' || k === 'ArrowUp' || k === 'ArrowDown' ||
+        k === 'Home' || k === 'End' || k === 'PageUp' || k === 'PageDown') {
+      scheduleUpdateStatusBar();
+      triggerCursorAuraDebounced();
+      syncCodeBlockIMEMode(editorEl);
+    }
   });
   editorEl.addEventListener('click', () => {
     activePane = 'primary';
