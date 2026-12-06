@@ -85,12 +85,15 @@ jobs:
             powershell -NoProfile -ExecutionPolicy Bypass -File tools/perf/native_load_bench.ps1 -OutJson perf-latest.json
             if ($LASTEXITCODE -ne 0) { throw "native_load_bench.ps1 exited with $LASTEXITCODE" }
             $p = Get-Content perf-latest.json -Raw | ConvertFrom-Json
-            Write-Host "Perf: warm=$($p.warmAppReadyMedianMs)ms, cold=$($p.coldAppReadyMs)ms, wake=$($p.reattachWakeMs)ms, appPws=$($p.attached.appPwsMb)/$($p.detached.appPwsMb)MB, sykiExe=$($p.sykiExeMb)MB"
+            Write-Host "Perf: warm=$($p.warmAppReadyMedianMs)ms, cold=$($p.coldAppReadyMs)ms, suspWake=$($p.suspendedWakeMs)ms, reattach=$($p.reattachWakeMs)ms, appPws=$($p.attached.appPwsMb)/$($p.detached.appPwsMb)MB, totalPws=$($p.attached.totalPwsMb)/$($p.detached.totalPwsMb)MB (detProcs=$($p.detached.procs)), sykiExe=$($p.sykiExeMb)MB"
             if ([double]$p.warmAppReadyMedianMs -gt 650.0) { throw "Warm startup regression: $($p.warmAppReadyMedianMs)ms > 650ms" }
-            if ($null -eq $p.reattachWakeMs -or [double]$p.reattachWakeMs -gt 2000.0) { throw "Detached reattach regression: $($p.reattachWakeMs)ms > 2000ms" }
+            if ($null -eq $p.suspendedWakeMs -or [double]$p.suspendedWakeMs -gt 100.0) { throw "Suspended wake regression: $($p.suspendedWakeMs)ms > 100ms" }
+            if ($null -eq $p.reattachWakeMs -or [double]$p.reattachWakeMs -gt 900.0) { throw "Detached reattach regression: $($p.reattachWakeMs)ms > 900ms" }
             if ([double]$p.sykiExeMb -gt 8.5) { throw "Binary size regression: $($p.sykiExeMb)MB > 8.5MB" }
             if ([double]$p.attached.appPwsMb -gt 15.0) { throw "Attached app PWS regression: $($p.attached.appPwsMb)MB > 15MB" }
             if ([double]$p.detached.appPwsMb -gt 12.0) { throw "Detached app PWS regression: $($p.detached.appPwsMb)MB > 12MB" }
+            if ([double]$p.attached.totalPwsMb -gt 140.0) { throw "Attached total PWS regression: $($p.attached.totalPwsMb)MB > 140MB" }
+            if ([double]$p.detached.totalPwsMb -gt 15.0 -or [int]$p.detached.procs -gt 1) { throw "Detached WebView2 release regression: totalPws=$($p.detached.totalPwsMb)MB, procs=$($p.detached.procs)" }
             node tools/perf/record_perf_history.mjs --in perf-latest.json --jsonl docs/perf-history.jsonl --md docs/PERF_HISTORY.md --summary "$env:GITHUB_STEP_SUMMARY"
             if ($LASTEXITCODE -ne 0) { throw "record_perf_history.mjs exited with $LASTEXITCODE" }
             node tools/perf/autotune_bench.mjs --mode browser --out autotune-latest.json

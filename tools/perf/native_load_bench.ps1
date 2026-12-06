@@ -131,9 +131,20 @@ try {
   Start-Sleep -Milliseconds 1200
   $suspendedMem = Get-TreeMem $guiProc.Id
 
-  Start-Sleep -Milliseconds 3000
+  # Measure SuspendedLowMem wake (WebView2 still attached)
+  & $cli ui activate *> $null
+  $suspendedWakeMs = Wait-AppReady 5000
+
+  # Re-hide and wait past SYKI_IDLE_DETACH_MS (2500ms) for full WebView2 detach
+  $guiProc.Refresh()
+  $hwnd = $guiProc.MainWindowHandle
+  if ($hwnd -ne [IntPtr]::Zero) {
+    [void][Win32Msg]::PostMessageW($hwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+  }
+  Start-Sleep -Milliseconds 4200
   $detachedMem = Get-TreeMem $guiProc.Id
 
+  # Measure Detached reattach wake (WebView2 recreated from scratch)
   & $cli ui activate *> $null
   $reattachWakeMs = Wait-AppReady 15000
   $reattachedMem = Get-TreeMem $guiProc.Id
@@ -149,6 +160,7 @@ try {
     warmAppReadyMedianMs = $warmMedian
     attached = $attachedMem
     suspendedLowMem = $suspendedMem
+    suspendedWakeMs = $suspendedWakeMs
     detached = $detachedMem
     reattachWakeMs = $reattachWakeMs
     reattached = $reattachedMem
