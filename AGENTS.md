@@ -1,0 +1,50 @@
+# AGENTS.md — syki-lite 開発・性能検証ルール（並行開発エージェント共通）
+
+このリポジトリ（`syki-lite`）でコード改修・PR 作成を行うすべてのエージェントは、以下の品質・性能ゲートを遵守すること。
+
+## 1. 絶対禁止事項（ゲート改変の禁止）
+- **CI ゲートやベンチマークの閾値を緩めてパスさせてはならない**（例: `20ms` を `2000ms` に緩める等）。
+- 回帰が発生した場合は、計測スクリプトを緩めるのではなく**アプリ本体の原因を特定して修正**する。
+- 計測仕様を変更する必要がある場合（例: Suspended と Detached の分離）は、既存の厳しいゲートを維持したまま新指標を追加する。
+- CI が赤のまま `main` へマージしない。
+
+## 2. PR 作成前のローカル必須チェック（順番に実行）
+
+```powershell
+# 1. 静的契約 & JS ユニットテスト
+node evals/checks/static_contract.mjs
+node tools/run_js_tests.mjs
+
+# 2. Rust テスト & リリースビルド
+cargo test --workspace
+cargo build --release --workspace
+
+# 3. 起動速度・CLI 速度・プローブ検証（全項目 pass 必須）
+powershell -NoProfile -ExecutionPolicy Bypass -File evals/rust_and_perf_eval.ps1
+
+# 4. ネイティブ起動・メモリベンチ（WebView2 含む）
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/perf/native_load_bench.ps1
+
+# 5. UI 応答性・処理速度ベンチ
+node tools/perf/autotune_bench.mjs --mode browser
+```
+
+## 3. 性能・省メモリバジェット（回帰させてはならない基準）
+- **CLI 起動 (`cli.cold_start_ms`)**: `< 5 ms`
+- **GUI 起動**:
+  - `warmAppReadyMedianMs`: `<= 650 ms`（目標 `~350 ms` 台）
+  - `coldAppReadyMs`: 回帰させない（ローカル `< 1000 ms`、CI 上で悪化傾向を監視）
+- **復帰速度**:
+  - Suspended（トレイ常駐・WebView2 保持）からの復帰: `<= 20 ms`（CI の `syki-cli` 経由ラウンドトリップ計測は `<= 100 ms`）
+  - Detached（WebView2 破棄）からの再アタッチ: `<= 900 ms`
+- **省メモリ**:
+  - `attached.appPwsMb <= 15 MB`、`detached.appPwsMb <= 12 MB`
+  - `attached.totalPwsMb`（WebView2 含む）を不要に増やさないこと（ベースライン `~105 MB`、CI 上限 `<= 140 MB`）
+  - `detached` 遷移後は WebView2 プロセスおよび作業セットが解放されること（`detached.procs <= 1`, `detached.totalPwsMb <= 15 MB`）
+- **バイナリサイズ (`syki.exe`)**: `<= 8.5 MB`（現状 `8.04 MB` のため依存クレート・埋め込みアセット追加時は要注意）
+- **処理速度 / 応答性**:
+  - `typingP95Ms <= 45 ms`（目標 `<= 30 ms`）
+  - `heartbeatMaxMs <= 50 ms`
+  - `bulkInsertMs <= 120 ms`
+  - `findMs <= 5 ms`
+  - `onEditorInput` や `scroll` 等の高頻度イベント内に同期レイアウト計測・重い DOM 操作・同期 IPC を追加しない。

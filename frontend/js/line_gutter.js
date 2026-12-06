@@ -99,6 +99,7 @@
     s.height = 'auto';
     s.overflow = 'visible';
     s.boxSizing = 'border-box';
+    s.contain = 'layout style';
     global.document.body.appendChild(m);
     return m;
   }

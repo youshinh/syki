@@ -50,6 +50,7 @@ const entry = {
   suspendedPwsMb: bench.suspendedLowMem?.totalPwsMb ?? null,
   detachedPwsMb: bench.detached?.totalPwsMb ?? null,
   appOnlyPwsMb: bench.detached?.appPwsMb ?? bench.attached?.appPwsMb ?? null,
+  suspendedWakeMs: bench.suspendedWakeMs ?? null,
   reattachWakeMs: bench.reattachWakeMs ?? null,
 };
 
