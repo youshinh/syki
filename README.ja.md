@@ -62,7 +62,10 @@
 <p align="center">
   <img src="img/routing-ja.svg" width="440" alt="syki ルーティング">
   <br>
-  <sub><a href="https://huggingface.co/spaces/youshinh/syki-decision-demo">syki-decision — Live Demo</a></sub>
+  <sub>
+    <a href="https://huggingface.co/spaces/youshinh/syki-decision-demo">syki-decision — Live Demo</a> ·
+    <a href="https://huggingface.co/spaces/youshinh/syki-filter-demo">syki-filter — Live Demo</a>
+  </sub>
 </p>
 
 ---
