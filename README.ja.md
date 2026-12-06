@@ -50,13 +50,57 @@
 
 ---
 
-### ローカル AI モデル
+### ローカルモデル
 
-設定画面からワンクリック導入可能（SHA-256 検証・待機時 RAM 0 MB 自動休眠対応）：
+オフライン GGUF · SHA-256 検証 · 待機時 0 MB。
 
-- **[`syki-ghost`](https://huggingface.co/youshinh/syki-ghost)**（`v4.7`, 178 MB, [MIT](LICENSE)）— 超高速・日本語入力予測（Ghost Text）モデル
-- **[`syki-decision`](https://huggingface.co/youshinh/syki-decision)**（`v1.1`, 57.83 MiB, [Gemma Terms of Use](https://ai.google.dev/gemma/terms)）— ローカル意図ルーティング（Decision Router）モデル
-- **[`syki-lite`](https://huggingface.co/youshinh/syki-lite)**（`v5-qwen3`, 2.33 GiB, [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0)）— ローカル常駐アシスタント（インライン書き換え・RAG・アクション計画）モデル
+- **[`syki-ghost`](https://huggingface.co/youshinh/syki-ghost)** — インライン補完（`178 MB`, [MIT](LICENSE)）
+- **[`syki-decision`](https://huggingface.co/youshinh/syki-decision)** — ルーティング判定（`58 MB`, [Gemma](https://ai.google.dev/gemma/terms)）
+- **[`syki-lite`](https://huggingface.co/youshinh/syki-lite)** — ローカル実行（`2.3 GB`, [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0)）
+
+```mermaid
+%%{init: {
+  'theme': 'base',
+  'themeVariables': {
+    'background': '#0a0a0a',
+    'primaryColor': '#141414',
+    'primaryTextColor': '#e5e5e5',
+    'primaryBorderColor': '#2a2a2a',
+    'lineColor': '#444444',
+    'secondaryColor': '#141414',
+    'tertiaryColor': '#141414',
+    'edgeLabelBackground': '#0a0a0a',
+    'fontFamily': 'ui-monospace, SFMono-Regular, Menlo, monospace',
+    'fontSize': '12px'
+  },
+  'flowchart': {
+    'curve': 'basis',
+    'nodeSpacing': 20,
+    'rankSpacing': 36
+  }
+}}%%
+
+flowchart TD
+    IN([入力]) --> PLAN[syki-decision / ルール]
+
+    PLAN -->|lite| LITE[syki-lite]
+    PLAN -->|fast · std · think| GATE{送信先}
+
+    GATE -->|Local| LOC[ローカル LLM]
+    GATE -->|Cloud| PII{PII}
+
+    PII -->|high + filter| L2[L1+L2 · Cloud]
+    PII -->|high| L1W[L1 · 確認 · Cloud]
+    PII -->|low| L1F[L1 · Cloud]
+
+    classDef base fill:#141414,stroke:#2e2e2e,stroke-width:1px,color:#d4d4d4
+    classDef term fill:#1a1a1a,stroke:#525252,stroke-width:1px,color:#ffffff
+    classDef gate fill:#0f0f0f,stroke:#3a3a3a,stroke-width:1px,color:#a3a3a3
+
+    class IN,PLAN base
+    class GATE,PII gate
+    class LITE,LOC,L2,L1W,L1F term
+```
 
 ---
 
