@@ -453,12 +453,15 @@ pub fn get_speech_status(data_dir: &Path, voice_config_json: &str) -> Value {
 }
 
 fn zip_matches_pattern(name: &str, patterns: &[&str]) -> bool {
-    let base = name.rsplit('/').next().unwrap_or(name);
+    let norm = name.replace('\\', "/");
+    let base = norm.rsplit('/').next().unwrap_or(&norm);
     if base.is_empty() {
         return false;
     }
     patterns.iter().any(|pat| {
-        if let Some((prefix, suffix)) = pat.split_once('*') {
+        if pat.contains('/') {
+            norm.eq_ignore_ascii_case(pat)
+        } else if let Some((prefix, suffix)) = pat.split_once('*') {
             base.starts_with(prefix) && base.ends_with(suffix)
         } else {
             base.eq_ignore_ascii_case(pat)
@@ -2073,5 +2076,75 @@ mod tests {
         })
         .unwrap_err();
         assert!(err.contains("Gemini APIエラー (500)"), "unexpected err: {err}");
+    }
+
+    #[test]
+    fn extract_zip_filtered_matches_exact_subpath_when_pattern_has_slash() {
+        use std::io::Write;
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("syki_zip_subpath_{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let make_stored_zip = |entries: &[(&str, &[u8])]| -> Vec<u8> {
+            let mut body = Vec::new();
+            let mut cd = Vec::new();
+            for (name, data) in entries {
+                let off = body.len() as u32;
+                let nb = name.as_bytes();
+                body.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
+                body.extend_from_slice(&20u16.to_le_bytes());
+                body.extend_from_slice(&0u16.to_le_bytes());
+                body.extend_from_slice(&0u16.to_le_bytes());
+                body.extend_from_slice(&0u32.to_le_bytes());
+                body.extend_from_slice(&0u32.to_le_bytes());
+                body.extend_from_slice(&(data.len() as u32).to_le_bytes());
+                body.extend_from_slice(&(data.len() as u32).to_le_bytes());
+                body.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+                body.extend_from_slice(&0u16.to_le_bytes());
+                body.extend_from_slice(nb);
+                body.extend_from_slice(data);
+
+                cd.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
+                cd.extend_from_slice(&20u16.to_le_bytes());
+                cd.extend_from_slice(&20u16.to_le_bytes());
+                cd.extend_from_slice(&0u16.to_le_bytes());
+                cd.extend_from_slice(&0u16.to_le_bytes());
+                cd.extend_from_slice(&0u32.to_le_bytes());
+                cd.extend_from_slice(&0u32.to_le_bytes());
+                cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+                cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+                cd.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+                cd.extend_from_slice(&0u16.to_le_bytes());
+                cd.extend_from_slice(&0u16.to_le_bytes());
+                cd.extend_from_slice(&0u16.to_le_bytes());
+                cd.extend_from_slice(&0u16.to_le_bytes());
+                cd.extend_from_slice(&0u32.to_le_bytes());
+                cd.extend_from_slice(&off.to_le_bytes());
+                cd.extend_from_slice(nb);
+            }
+            let cd_off = body.len() as u32;
+            let cd_size = cd.len() as u32;
+            body.extend_from_slice(&cd);
+            body.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+            body.extend_from_slice(&0u16.to_le_bytes());
+            body.extend_from_slice(&0u16.to_le_bytes());
+            body.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+            body.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+            body.extend_from_slice(&cd_size.to_le_bytes());
+            body.extend_from_slice(&cd_off.to_le_bytes());
+            body.extend_from_slice(&0u16.to_le_bytes());
+            body
+        };
+
+        let zip = make_stored_zip(&[
+            ("runtimes/win-x86/native/onnxruntime.dll", b"x86-bad"),
+            ("runtimes/win-x64/native/onnxruntime.dll", b"x64-good"),
+            ("runtimes/win-arm64/native/onnxruntime.dll", b"arm64-bad"),
+        ]);
+        extract_zip_filtered(&zip, &dir, &["runtimes/win-x64/native/onnxruntime.dll"]).unwrap();
+        let extracted = std::fs::read(dir.join("onnxruntime.dll")).unwrap();
+        assert_eq!(extracted, b"x64-good");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

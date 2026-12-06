@@ -31,6 +31,9 @@ pub const PII_MANIFEST_FILE: &str = "manifest.json";
 pub const PII_MANIFEST_URL: &str =
     "https://huggingface.co/youshinh/syki-filter/resolve/main/manifest.json";
 
+pub const ORT_RUNTIME_NUGET_URL: &str =
+    "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.23.2/microsoft.ml.onnxruntime.1.23.2.nupkg";
+
 pub const ORT_RUNTIME_URL: &str =
     "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-win-x64-1.23.2.zip";
 
@@ -416,26 +419,50 @@ pub fn install_pii_filter_async(
 
         if !is_ort_dll_available(&data_dir) {
             emit("runtime", "progress", 0, PII_MODEL_SIZE, "onnxruntime.dll");
-            match download_with_progress(ORT_RUNTIME_URL, None, None, |_, _| {}) {
-                Ok(Some(zip_bytes)) => {
-                    if let Err(e) = crate::speech::extract_zip_filtered(
-                        &zip_bytes,
-                        &dir,
-                        &["onnxruntime.dll", "onnxruntime_providers_shared.dll"],
-                    ) {
-                        emit("runtime", "error", 0, PII_MODEL_SIZE, &e);
+            let runtime_sources: [(&str, [&str; 2]); 2] = [
+                (
+                    ORT_RUNTIME_NUGET_URL,
+                    [
+                        "runtimes/win-x64/native/onnxruntime.dll",
+                        "runtimes/win-x64/native/onnxruntime_providers_shared.dll",
+                    ],
+                ),
+                (
+                    ORT_RUNTIME_URL,
+                    ["onnxruntime.dll", "onnxruntime_providers_shared.dll"],
+                ),
+            ];
+            let mut runtime_ok = false;
+            let mut last_err = String::new();
+            for (url, patterns) in runtime_sources {
+                match download_with_progress(url, None, None, |done, total| {
+                    let tot = if total > 0 { total } else { 123_371_574 };
+                    emit("runtime", "progress", done, tot, "onnxruntime.dll");
+                }) {
+                    Ok(Some(zip_bytes)) => {
+                        if let Err(e) = crate::speech::extract_zip_filtered(&zip_bytes, &dir, &patterns) {
+                            last_err = e;
+                            continue;
+                        }
+                        runtime_ok = true;
+                        break;
+                    }
+                    Ok(None) => {
+                        runtime_ok = true;
+                        break;
+                    }
+                    Err(e) if e == "__CANCELED__" => {
+                        emit("runtime", "canceled", 0, PII_MODEL_SIZE, "");
                         return;
                     }
+                    Err(e) => {
+                        last_err = e;
+                    }
                 }
-                Ok(None) => {}
-                Err(e) if e == "__CANCELED__" => {
-                    emit("runtime", "canceled", 0, PII_MODEL_SIZE, "");
-                    return;
-                }
-                Err(e) => {
-                    emit("runtime", "error", 0, PII_MODEL_SIZE, &e);
-                    return;
-                }
+            }
+            if !runtime_ok {
+                emit("runtime", "error", 0, PII_MODEL_SIZE, &last_err);
+                return;
             }
         }
 
