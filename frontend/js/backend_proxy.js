@@ -244,6 +244,9 @@
       case 'speech:install':
         if (typeof win.__onSpeechInstall === 'function') win.__onSpeechInstall(p.reqId, p.state, p.done, p.total, p.message);
         break;
+      case 'pii:install':
+        if (typeof win.__onPiiInstall === 'function') win.__onPiiInstall(p.reqId, p.stage, p.state, p.done, p.total, p.message);
+        break;
       case 'scrap:appended':
         if (typeof win.onScrapAppended === 'function') win.onScrapAppended(p);
         break;

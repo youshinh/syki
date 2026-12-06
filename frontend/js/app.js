@@ -15508,6 +15508,7 @@ OUTPUT FORMAT:
           statusEl.textContent = `${t('piiFilterStatusDownloading')} (${stage}: ${pct}%)`;
         } else if (state === 'done') {
           piiFilterDownloading = false;
+          invalidateLocalAiCapabilitiesCache();
           refreshPiiFilterLocalUi();
         } else if (state === 'canceled') {
           piiFilterDownloading = false;
