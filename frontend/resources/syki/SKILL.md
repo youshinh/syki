@@ -5,7 +5,7 @@ description: Operate, configure, troubleshoot, reset, and extend syki (user.css,
 
 # syki (Token-Lean Skill)
 
-Windows-native (Rust + WebView2, `v0.2.0`) fast-boot Markdown scratchpad & workflow platform with local-first AI models (`syki-ghost`, `syki-decision-v1.1`, `syki-lite`, `syki-filter`), 3-tier routing, and layered PII protection. Core stays fast; extensions load lazily via `user.css` and `plugins/<id>/plugin.js`.
+Windows-native (Rust + WebView2, `v0.2.0`) fast-boot Markdown scratchpad & workflow platform with local-first AI models (`syki-ghost`, `syki-decision-v1.2`, `syki-lite`, `syki-filter`), 3-tier routing, and layered PII protection. Core stays fast; extensions load lazily via `user.css` and `plugins/<id>/plugin.js`.
 
 ## 1. Progressive Disclosure Routing (Read Only What's Needed)
 | Intent | Load |
@@ -19,14 +19,14 @@ Windows-native (Rust + WebView2, `v0.2.0`) fast-boot Markdown scratchpad & workf
 ## 2. Paths & Single-Source Precedence
 1. **Portable (wins)**: `<exe_dir>/user.css`, `<exe_dir>/plugins/<id>/plugin.js` (+ optional Shadow-DOM-only `style.css`)
 2. **User data**: `%APPDATA%\syki-sok\` (override: `SYKI_DATA_DIR`, instance: `SYKI_INSTANCE_ID`, default instance: `syki-sok-main`)
-3. **Managed local models**: `<data_dir>/ghost/` (`syki-ghost` v4.7), `<data_dir>/decision/` (`syki-decision-v1.1`), `<data_dir>/models/` (`syki-lite`), `<data_dir>/pii/` (`syki-filter` ONNX INT8)
+3. **Managed local models**: `<data_dir>/ghost/` (`syki-ghost` v4.7), `<data_dir>/decision/` (`syki-decision-v1.2`), `<data_dir>/models/` (`syki-lite`), `<data_dir>/pii/` (`syki-filter` ONNX INT8)
 
 ## 3. Public Extension Surface (`apiVersion: 1`)
 - **CSS hooks**:
   - `data-syki-part` (10 parts): `toolbar|tabs|statusbar|editor|preview|terminal|inline-bar|find-bar|running-tasks|settings`
   - Plugin-mounted hooks: `.syki-plugin-btn`, `[data-plugin-action="<id>"]`, `.syki-plugin-badge`, `.syki-plugin-panel-host`, `[data-syki-plugin-slot]`
   - Use `tokens.css` semantic CSS vars only.
-- **JS modules (`window.syki`)**: `editor`, `knowledge` (notes scoped to notes dir), `exec` (`llm` w/ `stripSecrets=true`, `shell(prog, args[])`, `pty`, `vision`, `generateImage`, `render.*`), `ui` (`registerAction` w/ `ActionHandle.update`, `mountPanel` Shadow DOM, `registerSettings`, `form`, `decide`, `review`, `diffConfirm`, `toast`, `getTheme`, `setToken`, `setChrome`), `flow` (`steps`, `parallel`, `decide` -> `syki-decision-v1.1` local or `gemini-decision-1` cloud, `loop` max 10), `input` (`voice`, `meeting`, `captureScreen`), `sys` (`locale`, `on`, `registerCommand` w/ `exposeRpc`, `runCommand`, `stripSecrets`, `clipboard`, `pickFile`, `storage`).
+- **JS modules (`window.syki`)**: `editor`, `knowledge` (notes scoped to notes dir), `exec` (`llm` w/ `stripSecrets=true`, `shell(prog, args[])`, `pty`, `vision`, `generateImage`, `render.*`), `ui` (`registerAction` w/ `ActionHandle.update`, `mountPanel` Shadow DOM, `registerSettings`, `form`, `decide`, `review`, `diffConfirm`, `toast`, `getTheme`, `setToken`, `setChrome`), `flow` (`steps`, `parallel`, `decide` -> `syki-decision-v1.2` local or `gemini-decision-1` cloud, `loop` max 10), `input` (`voice`, `meeting`, `captureScreen`), `sys` (`locale`, `on`, `registerCommand` w/ `exposeRpc`, `runCommand`, `stripSecrets`, `clipboard`, `pickFile`, `storage`).
 - **Allowed `permissions`**: `llm`, `decision`, `voice`, `meeting`, `vision`, `image`, `semantic`, `pty`, `shell:<prog>`.
 
 ## 4. Hard Bans (Fail Static Check / Blocked at Runtime)

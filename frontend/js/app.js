@@ -113,6 +113,18 @@
       apiKey: '',
       systemPrompt: 'You are a helpful assistant. Provide concise, accurate markdown responses.'
     },
+    textFast: {
+      baseUrl: '',
+      model: '',
+      apiKey: '',
+      maxOutputChars: 0
+    },
+    textThinking: {
+      baseUrl: '',
+      model: '',
+      apiKey: '',
+      maxOutputChars: 0
+    },
     autocomplete: {
       enabled: true,
       baseUrl: 'http://localhost:11434',
@@ -6262,20 +6274,17 @@
     const logs = loadAiActivityLogs();
     const overlay = document.createElement('div');
     overlay.id = 'ai-activity-log-modal';
-    overlay.className = 'modal-overlay';
+    overlay.className = 'modal-backdrop';
     overlay.style.zIndex = '10020';
     const box = document.createElement('div');
-    box.className = 'modal-content';
+    box.className = 'modal-card';
     box.style.maxWidth = '680px';
     box.style.width = '92vw';
     box.style.maxHeight = '78vh';
     box.style.display = 'flex';
     box.style.flexDirection = 'column';
     const header = document.createElement('div');
-    header.style.display = 'flex';
-    header.style.justifyContent = 'space-between';
-    header.style.alignItems = 'center';
-    header.style.marginBottom = '10px';
+    header.className = 'modal-header';
     const h3 = document.createElement('h3');
     h3.style.margin = '0';
     h3.textContent = t('aiHistoryModalTitle') || 'AI Activity & Error Log';
@@ -6296,10 +6305,9 @@
     header.appendChild(btnRow);
 
     const body = document.createElement('div');
+    body.className = 'modal-body';
     body.style.overflowY = 'auto';
     body.style.flex = '1';
-    body.style.display = 'flex';
-    body.style.flexDirection = 'column';
     body.style.gap = '8px';
 
     const renderList = (items) => {
@@ -15200,12 +15208,12 @@ OUTPUT FORMAT:
     const keyEl = document.getElementById('cfg-action-api-key');
     if (routerEl) routerEl.checked = true;
     if (urlEl) urlEl.value = 'syki-decision://local';
-    if (modEl) modEl.value = 'syki-decision-v1.1';
+    if (modEl) modEl.value = 'syki-decision-v1.2';
     if (keyEl) keyEl.value = '';
     if (!config.action) config.action = {};
     config.action.intentRouter = true;
     config.action.baseUrl = 'syki-decision://local';
-    config.action.model = 'syki-decision-v1.1';
+    config.action.model = 'syki-decision-v1.2';
     config.action.apiKey = '';
     if (persistNow) {
       saveConfig();
@@ -16550,6 +16558,14 @@ OUTPUT FORMAT:
         hasSavedConfig = true;
         const parsed = JSON.parse(saved);
         if (parsed.text) Object.assign(config.text, parsed.text);
+        if (parsed.textFast) {
+          if (!config.textFast) config.textFast = {};
+          Object.assign(config.textFast, parsed.textFast);
+        }
+        if (parsed.textThinking) {
+          if (!config.textThinking) config.textThinking = {};
+          Object.assign(config.textThinking, parsed.textThinking);
+        }
         if (parsed.autocomplete) Object.assign(config.autocomplete, parsed.autocomplete);
         if (parsed.vision) Object.assign(config.vision, parsed.vision);
         if (parsed.voice) Object.assign(config.voice, parsed.voice);
@@ -16620,6 +16636,14 @@ OUTPUT FORMAT:
         if (fileConfigStr) {
           const fileConfig = JSON.parse(fileConfigStr);
           if (fileConfig.text) Object.assign(config.text, fileConfig.text);
+          if (fileConfig.textFast) {
+            if (!config.textFast) config.textFast = {};
+            Object.assign(config.textFast, fileConfig.textFast);
+          }
+          if (fileConfig.textThinking) {
+            if (!config.textThinking) config.textThinking = {};
+            Object.assign(config.textThinking, fileConfig.textThinking);
+          }
           if (fileConfig.autocomplete) Object.assign(config.autocomplete, fileConfig.autocomplete);
           if (fileConfig.vision) Object.assign(config.vision, fileConfig.vision);
           if (fileConfig.voice) Object.assign(config.voice, fileConfig.voice);

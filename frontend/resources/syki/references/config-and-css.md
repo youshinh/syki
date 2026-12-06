@@ -5,7 +5,7 @@
 - **配置場所**: `%APPDATA%\syki-sok\config.json`（環境変数 `SYKI_DATA_DIR` 指定時はその配下）
 - CLI での確認・設定: `syki-cli config get [key]` / `syki-cli config set <key> <value>` / `syki-cli info`
 
-### 設定例（3-Tier テキスト LLM ＋ ローカル `syki-decision-v1.1` ＋ `syki-ghost` ＋ PII 保護 ＋ 意味検索）
+### 設定例（3-Tier テキスト LLM ＋ ローカル `syki-decision-v1.2` ＋ `syki-ghost` ＋ PII 保護 ＋ 意味検索）
 ```json
 {
   "text": {
@@ -29,7 +29,7 @@
     "enabled": true,
     "intentRouter": true,
     "baseUrl": "syki-decision://local",
-    "model": "syki-decision-v1.1",
+    "model": "syki-decision-v1.2",
     "apiKey": ""
   },
   "autocomplete": {
@@ -62,7 +62,7 @@
 - **ローカルインライン補完 (`syki-ghost`)**:
   - `autocomplete.baseUrl`: `"syki-ghost://local"` / `autocomplete.model`: `"syki-ghost"`（v4.7, 178 MB GGUF, MIT, SHA-256 検証, confidence gate + boundary debounce, 180 秒アイドルで自動スリープ）。
 - **ローカルルーティング判定 (`syki-decision`)**:
-  - `action.baseUrl`: `"syki-decision://local"` / `action.model`: `"syki-decision-v1.1"`（58 MB GGUF, Gemma Terms of Use, 動的 GBNF UI マスク + 副作用セーフフォールバックガード, 300 秒アイドルで自動スリープ）。
+  - `action.baseUrl`: `"syki-decision://local"` / `action.model`: `"syki-decision-v1.2"`（82 MB GGUF, Gemma Terms of Use, 動的 GBNF UI マスク + 副作用セーフフォールバックガード, 300 秒アイドルで自動スリープ）。
   - クラウド Decision モデルを使う場合は `action.model`: `"gemini-decision-1"`（Google Gemini Decisions API・出力トークン 0）、`jev-latest`、`gpt-6-luna`、またはローカル Ollama（`http://127.0.0.1:11434`）を指定可能。`action` 未設定時は `text` へフォールバックし、両方未設定でも `flow.decide` は `rule` → `fallback` で安全動作します。
 - **ローカルテキスト実行 (`syki-lite`)**:
   - `text.baseUrl`（または `textFast.baseUrl`）: `"syki-lite://local"`（`syki-lite-v5-qwen3-Q4_K_M.gguf`, ~2.3 GB, Apache 2.0, ローカル完結・外部 PII 送信ゼロ, 300 秒アイドルで自動スリープ）。

@@ -14,7 +14,7 @@ use syki_win::llm::{
     query_decision_sync_with_options, DecisionChoice, DecisionConfig, LlmConfig,
 };
 
-const MODEL_PATH: &str = r"G:\マイドライブ\model\syki-decision-v1.1-IQ3_XXS-imat.gguf";
+const MODEL_PATH: &str = r"G:\マイドライブ\model\syki-decision-v1.2-Q4_K_M.gguf";
 const RUNTIME_PATH: &str = r"C:\Users\yoush\tools\llama.cpp-b12818\llama-server.exe";
 
 struct ServerStopGuard;
@@ -54,16 +54,16 @@ fn live_syki_decision_e2e_routing_and_latency() {
     let cfg = LlmConfig {
         provider: "syki-decision".to_string(),
         base_url: "syki-decision://local".to_string(),
-        model: "syki-decision-v1.1".to_string(),
+        model: "syki-decision-v1.2".to_string(),
         ..Default::default()
     };
     let dcfg = DecisionConfig {
         provider: "syki-decision".to_string(),
         base_url: "syki-decision://local".to_string(),
-        model: "syki-decision-v1.1".to_string(),
+        model: "syki-decision-v1.2".to_string(),
         model_path: Some(MODEL_PATH.to_string()),
         runtime_path: Some(RUNTIME_PATH.to_string()),
-        threads: Some(8),
+        threads: Some(6),
         side_effect_temp: Some(1.5),
         side_effect_threshold: Some(0.75),
         verify_sha256: Some(true),
@@ -491,16 +491,16 @@ fn live_syki_decision_eval600_v1_1_e2e() {
     let cfg = LlmConfig {
         provider: "syki-decision".to_string(),
         base_url: "syki-decision://local".to_string(),
-        model: "syki-decision-v1.1".to_string(),
+        model: "syki-decision-v1.2".to_string(),
         ..Default::default()
     };
     let dcfg_raw = DecisionConfig {
         provider: "syki-decision".to_string(),
         base_url: "syki-decision://local".to_string(),
-        model: "syki-decision-v1.1".to_string(),
+        model: "syki-decision-v1.2".to_string(),
         model_path: Some(MODEL_PATH.to_string()),
         runtime_path: Some(RUNTIME_PATH.to_string()),
-        threads: Some(8),
+        threads: Some(6),
         side_effect_temp: Some(1.5),
         side_effect_threshold: Some(0.0),
         verify_sha256: Some(true),
@@ -631,7 +631,7 @@ fn live_syki_decision_eval600_e2e() {
         model: "syki-decision-v1".to_string(),
         model_path: Some(MODEL_PATH.to_string()),
         runtime_path: Some(RUNTIME_PATH.to_string()),
-        threads: Some(8),
+        threads: Some(6),
         side_effect_temp: Some(1.5),
         side_effect_threshold: Some(0.0),
         verify_sha256: Some(true),

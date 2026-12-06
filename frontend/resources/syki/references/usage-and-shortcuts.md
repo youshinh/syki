@@ -23,7 +23,7 @@
 | `F08` | **印刷プレビュー＆CDP PDF 出力** | `Page.printToPDF` による高品質 PDF 書き出し。`user.css` の `@media print` がそのまま効く |
 | `F10a` | **Win32 ネイティブ Quick Capture (`Ctrl+Shift+Q`)** | WebView2 不使用（~1 ms 起動）。トレイ待機（`Detached`）中でも瞬時にテキスト・音声・スクショをスクラップへ保存 |
 | `F10b` | **Win32 画面領域キャプチャ (`imgcap`)** | 画面の一部を切り出して即ノート貼付／AI OCR 入力 |
-| `F11` | **ハイブリッド AI（ローカル / クラウド）＆多層 PII 保護** | `Ctrl+L`（質問）・`Ctrl+K`（インライン書き換え＋`ghost_diff` 差分承認）・`Alt+C`（校正）・`Tab`（`syki-ghost` v4.7 補完）。3-Tier ルーティング（`syki-lite` / `textFast` / `text` / `textThinking`）、`syki-decision-v1.1`（GBNF UI マスク付き意図判定）、およびクラウド送信前の多層 PII 仮名化（`secret_strip` + `pii_masker` + `syki-filter` ONNX INT8 Fail-Closed）を内蔵 |
+| `F11` | **ハイブリッド AI（ローカル / クラウド）＆多層 PII 保護** | `Ctrl+L`（質問）・`Ctrl+K`（インライン書き換え＋`ghost_diff` 差分承認）・`Alt+C`（校正）・`Tab`（`syki-ghost` v4.7 補完）。3-Tier ルーティング（`syki-lite` / `textFast` / `text` / `textThinking`）、`syki-decision-v1.2`（GBNF UI マスク付き意図判定）、およびクラウド送信前の多層 PII 仮名化（`secret_strip` + `pii_masker` + `syki-filter` ONNX INT8 Fail-Closed）を内蔵 |
 | `F12` | **画像生成＆インフォグラフィック** | OpenAI 互換 / Gemini 画像生成モデルで図解・画像をローカルアセット保存＆自動挿入 |
 | `F13` | **ローカル意味検索 (`semindex`)** | `memmap2` + SIMD コサイン類似度検索で過去スクラップを高速 RAG 検索 |
 | `F18` | **組み込み PTY ターミナル** | `portable-pty` (ConPTY) + `xterm.js` + Git Worktree 作成ヘルパー |

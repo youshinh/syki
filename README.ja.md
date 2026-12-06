@@ -55,7 +55,7 @@
 オフライン GGUF / ONNX · SHA-256 検証 · 待機時 0 MB。
 
 - **[`syki-ghost`](https://huggingface.co/youshinh/syki-ghost)** — インライン補完（`178 MB`, [MIT](LICENSE)）
-- **[`syki-decision`](https://huggingface.co/youshinh/syki-decision)** — ルーティング判定（`58 MB`, [Gemma](https://ai.google.dev/gemma/terms)）
+- **[`syki-decision`](https://huggingface.co/youshinh/syki-decision)** — ルーティング判定（`82 MB`, [Gemma](https://ai.google.dev/gemma/terms)）
 - **[`syki-filter`](https://huggingface.co/youshinh/syki-filter)** — ローカル PII フィルタ（`133 MB`, [MIT](LICENSE)）
 - **[`syki-lite`](https://huggingface.co/youshinh/syki-lite)** — ローカル実行（`2.3 GB`, [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0)）
 

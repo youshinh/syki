@@ -24,14 +24,14 @@ use crate::ghost::{GHOST_RUNTIME_SHA256, GHOST_RUNTIME_SIZE, GHOST_RUNTIME_URL};
 use crate::llm::{DecisionChoice, DecisionConfig, DecisionResult, LlmConfig};
 use crate::rpc_dispatch::EventSender;
 
-pub const DECISION_MODEL_ID: &str = "syki-decision-v1.1";
-pub const DECISION_MODEL_VERSION: &str = "v1.1";
-pub const DECISION_MODEL_FILE: &str = "syki-decision-v1.1-IQ3_XXS-imat.gguf";
+pub const DECISION_MODEL_ID: &str = "syki-decision-v1.2";
+pub const DECISION_MODEL_VERSION: &str = "v1.2";
+pub const DECISION_MODEL_FILE: &str = "syki-decision-v1.2-Q4_K_M.gguf";
 pub const DECISION_MODEL_URL: &str =
-    "https://huggingface.co/youshinh/syki-decision/resolve/main/syki-decision-v1.1-IQ3_XXS-imat.gguf";
+    "https://huggingface.co/youshinh/syki-decision/resolve/main/syki-decision-v1.2-Q4_K_M.gguf";
 pub const DECISION_MODEL_SHA256: &str =
-    "0b3c907f23936d45768f52645cef763abb65212fb8045d6204ad11f928c568b1";
-pub const DECISION_MODEL_SIZE: u64 = 60_642_272;
+    "c9621e565d3531f4125af17d5c52f51276fbeed53cea5f0d9ff2141b571fd46b";
+pub const DECISION_MODEL_SIZE: u64 = 85_622_720;
 
 pub const DECISION_RUNTIME_FILE: &str = "llama-server.exe";
 pub const DECISION_RUNTIME_URL: &str = GHOST_RUNTIME_URL;
@@ -40,7 +40,7 @@ pub const DECISION_RUNTIME_SIZE: u64 = GHOST_RUNTIME_SIZE;
 
 pub const DECISION_PRESET_BASE_URL: &str = "syki-decision://local";
 
-pub const DECISION_DEFAULT_THREADS: usize = 8;
+pub const DECISION_DEFAULT_THREADS: usize = 6;
 pub const DECISION_DEFAULT_SIDE_EFFECT_TEMP: f64 = 1.5;
 pub const DECISION_DEFAULT_SIDE_EFFECT_THRESHOLD: f64 = 0.75;
 
@@ -1317,6 +1317,7 @@ fn shared_http_agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
         ureq::AgentBuilder::new()
+            .no_delay(true)
             .timeout_connect(Duration::from_millis(2000))
             .timeout_read(Duration::from_secs(30))
             .timeout_write(Duration::from_secs(5))
@@ -1751,11 +1752,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp_dir);
         std::fs::create_dir_all(&tmp_dir).unwrap();
         let st = get_decision_status(&tmp_dir);
-        assert_eq!(st["id"], "syki-decision-v1.1");
+        assert_eq!(st["id"], "syki-decision-v1.2");
         assert_eq!(st["installed"], false);
         assert_eq!(st["modelSize"], DECISION_MODEL_SIZE);
         assert_eq!(st["license"], "Gemma Terms of Use");
-        assert_eq!(st["recommended"]["threads"], 8);
+        assert_eq!(st["recommended"]["threads"], 6);
 
         let ddir = tmp_dir.join("decision");
         std::fs::create_dir_all(&ddir).unwrap();

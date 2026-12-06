@@ -1,6 +1,6 @@
 //! Multi-step E2E scenario tests for `syki-decision` + `syki-lite` collaboration.
 //!
-//! Exercises realistic, stateful, multi-turn workflows where `syki-decision-v1.1`
+//! Exercises realistic, stateful, multi-turn workflows where `syki-decision-v1.2`
 //! routes user intent (with `[UI]`, `[SEL]`, `[HIST]`, side-effect guards, and
 //! custom dynamic choices) and `syki-lite-v5` executes text generation, rewriting,
 //! Mermaid diagramming, CLI command generation, JSON structuring, and sanitization.
@@ -21,7 +21,7 @@ use syki_win::llm::{
     LlmConfig,
 };
 
-const DECISION_MODEL_PATH: &str = r"G:\マイドライブ\model\syki-decision-v1.1-IQ3_XXS-imat.gguf";
+const DECISION_MODEL_PATH: &str = r"G:\マイドライブ\model\syki-decision-v1.2-Q4_K_M.gguf";
 const RUNTIME_PATH: &str = r"C:\Users\yoush\tools\llama.cpp-b12818\llama-server.exe";
 
 struct BothServersStopGuard;
@@ -57,13 +57,13 @@ fn decision_configs() -> (LlmConfig, DecisionConfig) {
     let cfg = LlmConfig {
         provider: "syki-decision".to_string(),
         base_url: "syki-decision://local".to_string(),
-        model: "syki-decision-v1.1".to_string(),
+        model: "syki-decision-v1.2".to_string(),
         ..Default::default()
     };
     let dcfg = DecisionConfig {
         provider: "syki-decision".to_string(),
         base_url: "syki-decision://local".to_string(),
-        model: "syki-decision-v1.1".to_string(),
+        model: "syki-decision-v1.2".to_string(),
         model_path: Some(DECISION_MODEL_PATH.to_string()),
         runtime_path: Some(RUNTIME_PATH.to_string()),
         threads: Some(8),

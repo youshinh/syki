@@ -1,13 +1,13 @@
 # syki 実運用レシピ集（テスト検証済み 12 パターン ＋ 公式サンプル 4 種）
 
-以下はすべて `syki` の結合 E2E テストおよびローカルモデル（`syki-decision-v1.1` / `syki-lite`）または実機 Gemini API（`gemini-decision-1` + `gemini-3.8-flash` 等）で動作確認済みの設計パターンです。AI Agent はユーザー要望に最も近いレシピをベースにプラグインを生成してください。
+以下はすべて `syki` の結合 E2E テストおよびローカルモデル（`syki-decision-v1.2` / `syki-lite`）または実機 Gemini API（`gemini-decision-1` + `gemini-3.8-flash` 等）で動作確認済みの設計パターンです。AI Agent はユーザー要望に最も近いレシピをベースにプラグインを生成してください。
 
 ---
 
 ## レシピ 1: 音声入力 → Decision 図種別選定 → Mermaid → オフスクリーン PNG 貼付
 - **参照サンプル**: `examples/plugins/voice-to-diagram/plugin.js`
 - **権限**: `['llm', 'decision', 'voice']`
-- **流れ**: `input.voice({ signal })` → `ui.review(text)` → `flow.decide({ choices: ['flowchart','sequence','state','er'], fallback: 'flowchart' })`（`syki-decision-v1.1` または `gemini-decision-1`）→ `exec.llm` → `exec.render.mermaidToPng(code, { theme: syki.ui.getTheme(), signal })` → `knowledge.assets.save` → `editor.insert`
+- **流れ**: `input.voice({ signal })` → `ui.review(text)` → `flow.decide({ choices: ['flowchart','sequence','state','er'], fallback: 'flowchart' })`（`syki-decision-v1.2` または `gemini-decision-1`）→ `exec.llm` → `exec.render.mermaidToPng(code, { theme: syki.ui.getTheme(), signal })` → `knowledge.assets.save` → `editor.insert`
 
 ## レシピ 2: 設定連動・翻訳ミニバー（`ghost_diff` 差分承認）
 - **参照サンプル**: `examples/plugins/translate-bar/plugin.js`

@@ -259,6 +259,17 @@ class FakeStorage {
   // Startup order: the (keyless) local copy first, the file after it.
   assert.ok(app.indexOf('loadLocalConfigSync();\n\n    // 1. Instant Synchronous First Paint') > 0);
   assert.ok(app.indexOf('function initApp()') < app.indexOf('await syncBackendConfig();'));
+
+  // Regression: loadLocalConfigSync and syncBackendConfig must restore textFast and textThinking.
+  const localLoadStart = app.indexOf('function loadLocalConfigSync()');
+  const localLoadBody = app.slice(localLoadStart, app.indexOf('\n  }\n', localLoadStart));
+  assert.ok(localLoadBody.includes('parsed.textFast'), 'loadLocalConfigSync restores textFast');
+  assert.ok(localLoadBody.includes('parsed.textThinking'), 'loadLocalConfigSync restores textThinking');
+
+  const backendLoadStart = app.indexOf('async function syncBackendConfig()');
+  const backendLoadBody = app.slice(backendLoadStart, app.indexOf('\n  }\n', backendLoadStart));
+  assert.ok(backendLoadBody.includes('fileConfig.textFast'), 'syncBackendConfig restores textFast');
+  assert.ok(backendLoadBody.includes('fileConfig.textThinking'), 'syncBackendConfig restores textThinking');
 })();
 
 console.log('secret_strip tests passed');

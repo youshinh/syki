@@ -197,5 +197,36 @@ function makeEl(initialClasses = []) {
     assert.strictEqual(docEls['cfg-vision-base-url'].value, 'http://localhost:11434');
   }
 
-  console.log('settings_modal_test: 5 passed');
+  // 6. open() restores textFast and textThinking provider/model/url
+  {
+    const docEls = { 'settings-modal': makeEl(['hidden']) };
+    const getOrCreateEl = (id) => {
+      if (!docEls[id]) docEls[id] = makeEl();
+      return docEls[id];
+    };
+    const modal = SykiSettingsModal.create({
+      document: {
+        getElementById: (id) => getOrCreateEl(id),
+        activeElement: null,
+      },
+      window: {},
+      getConfig: () => ({
+        general: {},
+        text: { model: 'gemini-4-argon', baseUrl: 'https://generativelanguage.googleapis.com' },
+        textFast: { baseUrl: 'syki-lite://local', model: 'syki-lite-v5', apiKey: '', maxOutputChars: 300 },
+        textThinking: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-reasoner', apiKey: 'sk-test', maxOutputChars: 0 },
+        vision: { model: 'qwen3-vl:latest', baseUrl: '' },
+      }),
+      getElements: () => ({ settingsModal: getOrCreateEl('settings-modal') }),
+    });
+    modal.open();
+    assert.strictEqual(docEls['cfg-fast-provider'].value, 'syki-lite');
+    assert.strictEqual(docEls['cfg-fast-model'].value, 'syki-lite-v5');
+    assert.strictEqual(docEls['cfg-fast-url'].value, 'syki-lite://local');
+    assert.strictEqual(docEls['cfg-thinking-provider'].value, 'deepseek');
+    assert.strictEqual(docEls['cfg-thinking-model'].value, 'deepseek-reasoner');
+    assert.strictEqual(docEls['cfg-thinking-key'].value, 'sk-test');
+  }
+
+  console.log('settings_modal_test: 6 passed');
 })();
