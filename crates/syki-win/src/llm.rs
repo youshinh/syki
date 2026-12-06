@@ -1140,7 +1140,7 @@ pub struct DecisionChoice {
 }
 
 /// Structured result emitted on `llm:decisionResult`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct DecisionResult {
     pub req_id: String,
@@ -1149,6 +1149,8 @@ pub struct DecisionResult {
     pub reason: Option<String>,
     pub by: String,
     pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_prob: Option<f64>,
 }
 
 /// Thread-safe cancellation registry keyed by `req_id`.
@@ -1605,6 +1607,7 @@ pub fn query_decision_sync_with_options(
             reason: Some("cancelled before request".to_string()),
             by: "cancelled".to_string(),
             ok: false,
+            top_prob: None,
         };
     }
 
@@ -1643,6 +1646,7 @@ pub fn query_decision_sync_with_options(
             reason: Some("cancelled".to_string()),
             by: "cancelled".to_string(),
             ok: false,
+            top_prob: None,
         };
     }
 
@@ -1660,6 +1664,7 @@ pub fn query_decision_sync_with_options(
                     "model".to_string()
                 },
                 ok: true,
+                top_prob: None,
             }
         }
         Err(err) => {
@@ -1675,6 +1680,7 @@ pub fn query_decision_sync_with_options(
                 reason: Some(err),
                 by: by.to_string(),
                 ok: false,
+                top_prob: None,
             }
         }
     }
@@ -1827,20 +1833,25 @@ pub fn query_decision_async_with_data_dir(
                 reason: Some("decision model not configured".to_string()),
                 by: "fallback".to_string(),
                 ok: false,
+                top_prob: None,
             },
         };
 
         drop(_guard);
         if let Some(tx) = sender {
+            let mut payload = json!({
+                "reqId": res.req_id,
+                "choiceId": res.choice_id,
+                "reason": res.reason,
+                "by": res.by,
+                "ok": res.ok,
+            });
+            if let Some(p) = res.top_prob {
+                payload["topProb"] = json!(p);
+            }
             tx(RpcEvent {
                 topic: "llm:decisionResult".to_string(),
-                payload: json!({
-                    "reqId": res.req_id,
-                    "choiceId": res.choice_id,
-                    "reason": res.reason,
-                    "by": res.by,
-                    "ok": res.ok,
-                }),
+                payload,
             });
         }
     });

@@ -47,6 +47,8 @@
     return q || trimmed;
   }
 
+  const SEARCH_HINT_RE = /(?:検索|探して|さがして|調べて|しらべて|どこ|以前|過去|メモ|\bgrep\b|\bsearch\b|\bfind\b)/i;
+
   function matchFastRule(rawInput, _uiState) {
     const s = String(rawInput || '').trim();
     if (!s) return null;
@@ -61,6 +63,12 @@
     if (/(?:grep|完全一致).*(?:検索|探して|調べて|search|find)/i.test(s)) {
       return { route: 'search_grep', by: 'rule', query: extractSearchQuery(s) };
     }
+    if (/(?:検索|探して|さがして|調べて|しらべて|\bsearch\b|\bfind\b)/i.test(s) &&
+        (/\b[A-Z][A-Z0-9_]{2,}\b/.test(s) ||
+         /(?:^|[\s"'`])\.[a-zA-Z0-9_.-]{2,}/.test(s) ||
+         /\b[\w-]+\.(?:rs|js|ts|mjs|md|json|toml|yaml|yml|env|log|ps1|py|css|html)\b/i.test(s))) {
+      return { route: 'search_grep', by: 'rule', query: extractSearchQuery(s) };
+    }
     if (/(?:インフォグラフィック|図解画像|スライド風.*画像|画像にして|画像化して|infographic)/i.test(s)) {
       return { route: 'infographic', by: 'rule', query: '' };
     }
@@ -73,8 +81,16 @@
     if (/(?:\bping\b|疎通確認|疎通状態|\bcurl\b|httpステータス|ポート確認|重複除去|重複行|集計して|ワンライナー|パイプ処理|コマンド生成)/i.test(s)) {
       return { route: 'run_cli', by: 'rule', query: '' };
     }
-    if (_uiState && _uiState.hasSelection && /(?:議事録|要約|箇条書き|校正|添削|整形|清書|リライト|言い換|言いかえ|言換|パラフレーズ|別表現|わかりやすく|分かりやすく|柔らかく|やわらかく|敬語|カジュアル|ですます|だである|短縮|短く|詳し|膨らま|追記|補完|書き直|書き換|置き換|置換|翻訳|英訳|和訳|まとめて|整えて|直して|簡潔に|丁寧に|summarize|summary|rewrite|paraphrase|rephrase|reword|polish|refine|clean\s+up|condense|shorten|expand|elaborate|simplify|formal|casual|polite|shorter|longer|proofread|translate|format|minutes)/i.test(s)) {
+    const hasEditVerb = /(?:議事録|要約|箇条書き|校正|添削|整形|清書|リライト|言い換|言いかえ|言換|パラフレーズ|短縮|短く|書き直|書き換|置き換|置換|翻訳|英訳|和訳|summarize|summary|rewrite|paraphrase|rephrase|reword|polish|refine|clean\s+up|condense|shorten|proofread|translate|format|minutes)/i.test(s);
+    const hasExplainAsk = /(?:説明して|解説して|教えて|何をして|どういう意味|なぜ|どうして|\bexplain\b|\bwhat\s+does\b)/i.test(s);
+    if (_uiState && _uiState.hasSelection &&
+        !(hasExplainAsk && !hasEditVerb) &&
+        /(?:議事録|要約|箇条書き|校正|添削|整形|清書|リライト|言い換|言いかえ|言換|パラフレーズ|別表現|わかりやすく|分かりやすく|柔らかく|やわらかく|敬語|カジュアル|ですます|だである|短縮|短く|詳し|膨らま|追記|補完|書き直|書き換|置き換|置換|翻訳|英訳|和訳|まとめて|整えて|直して|簡潔に|丁寧に|summarize|summary|rewrite|paraphrase|rephrase|reword|polish|refine|clean\s+up|condense|shorten|expand|elaborate|simplify|formal|casual|polite|shorter|longer|proofread|translate|format|minutes)/i.test(s)) {
       return { route: 'edit_note', by: 'rule', query: '' };
+    }
+    if (_uiState && !_uiState.hasSelection && !SEARCH_HINT_RE.test(s) &&
+        /(?:たたき台|下書き|構成案|洗い出して|チェック観点|チェックリスト|要約して|まとめて|サマリーして)/.test(s)) {
+      return { route: 'ask_ai', by: 'rule', query: '' };
     }
     if (_uiState && !_uiState.hasSelection && _uiState.hasEditorContent && /^(?:(?:これを|ノートを|全体を)?(?:要約|サマリー)(?:して|お願い|してください)?|(?:summarize|summary)(?:\s+(?:this|note|it))?)[。．.!！?？]*$/i.test(s)) {
       return { route: 'ask_ai', by: 'rule', query: '' };
@@ -215,9 +231,16 @@
       ? res.choiceId
       : 'ask_ai';
     let by = (res && res.by) || 'decision';
+    const topProb = (res && typeof res.topProb === 'number' && Number.isFinite(res.topProb))
+      ? res.topProb
+      : null;
     // Sanity guards against high-impact misroutes from the small decision model
-    if (o.uiState && o.uiState.hasSelection && (chosen === 'search_semantic' || chosen === 'search_grep') &&
-        !/(?:検索|探して|さがして|調べて|しらべて|\bgrep\b|\bsearch\b|\bfind\b)/i.test(raw)) {
+    if ((chosen === 'search_semantic' || chosen === 'search_grep') &&
+        topProb !== null && topProb < 0.55 && !SEARCH_HINT_RE.test(raw)) {
+      chosen = 'ask_ai';
+      by = 'decision_guard';
+    } else if (o.uiState && o.uiState.hasSelection && (chosen === 'search_semantic' || chosen === 'search_grep') &&
+        !SEARCH_HINT_RE.test(raw)) {
       chosen = 'edit_note';
       by = 'decision_guard';
     } else if (chosen === 'diagram' &&

@@ -203,6 +203,55 @@ pub fn build_dynamic_grammar(num_choices: usize) -> Result<String, String> {
     }
 }
 
+/// Generates dynamic GBNF grammar restricted to indices where `allowed[i]` is `true`.
+/// Keeps the `[DECIDE]` prompt choices intact so KV cache prefixes remain reusable.
+pub fn build_dynamic_grammar_with_mask(allowed: &[bool]) -> Result<String, String> {
+    if allowed.is_empty() || allowed.len() > 16 {
+        return Err(format!(
+            "num_choices must be between 1 and 16, got {}",
+            allowed.len()
+        ));
+    }
+    if allowed.iter().all(|&b| b) {
+        return build_dynamic_grammar(allowed.len());
+    }
+    let mut chars = String::new();
+    for (idx, &ok) in allowed.iter().enumerate() {
+        if ok {
+            chars.push(choice_index_to_char(idx)?);
+        }
+    }
+    if chars.is_empty() {
+        return build_dynamic_grammar(allowed.len());
+    }
+    Ok(format!("root ::= [{chars}]"))
+}
+
+/// Derives an allowed-choice mask from the `[UI]` line of a `[DECIDE]` prompt.
+/// Excludes `edit_note` when `sel=0`, and excludes `infographic` when `sel=0 && content=0`.
+pub fn extract_allowed_choice_mask(prompt: &str, choices: &[DecisionChoice]) -> Vec<bool> {
+    let mut allowed = vec![true; choices.len()];
+    let Some(ui_line) = prompt.lines().find(|l| l.starts_with("[UI] ")) else {
+        return allowed;
+    };
+    let has_sel0 = ui_line.split_whitespace().any(|t| t == "sel=0");
+    let has_content0 = ui_line.split_whitespace().any(|t| t == "content=0");
+    if has_sel0 {
+        for (i, c) in choices.iter().enumerate() {
+            if c.id == "edit_note" {
+                allowed[i] = false;
+            }
+            if has_content0 && c.id == "infographic" {
+                allowed[i] = false;
+            }
+        }
+    }
+    if !allowed.iter().any(|&b| b) {
+        allowed.fill(true);
+    }
+    allowed
+}
+
 fn normalize_src(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "input" | "bar_text" | "text" => "input".to_string(),
@@ -443,6 +492,8 @@ pub fn is_side_effect_choice_id(id: &str) -> bool {
     matches!(id.trim(), "send_agent" | "run_cli")
 }
 
+const SIDE_EFFECT_SECOND_CHOICE_MIN_PROB: f64 = 0.45;
+
 /// Evaluates `completion_probabilities` with temperature `temp` and enforces the side-effect guard.
 /// Returns `(selected_choice_id, reason_note, guarded)`.
 pub fn apply_side_effect_guard(
@@ -453,10 +504,40 @@ pub fn apply_side_effect_guard(
     temp: f64,
     threshold: f64,
 ) -> (String, String, bool) {
-    let k = choices.len();
-    let raw_idx = raw_token.trim().chars().next().and_then(char_to_choice_index);
+    let allowed = vec![true; choices.len()];
+    let (chosen, note, guarded, _) = apply_side_effect_guard_with_mask(
+        raw_token,
+        probs_by_choice,
+        &allowed,
+        choices,
+        fallback_id,
+        temp,
+        threshold,
+    );
+    (chosen, note, guarded)
+}
 
-    // Build temperature-scaled log-probabilities over valid 0..K choices.
+/// Mask-aware variant of `apply_side_effect_guard`.
+/// Excludes `!allowed[i]` from probability normalization, top selection, and 2nd-choice fallback,
+/// and prefers `fallback_id` when the 2nd-best safe choice probability is below `0.45`.
+pub fn apply_side_effect_guard_with_mask(
+    raw_token: &str,
+    probs_by_choice: &[Option<f64>],
+    allowed: &[bool],
+    choices: &[DecisionChoice],
+    fallback_id: &str,
+    temp: f64,
+    threshold: f64,
+) -> (String, String, bool, Option<f64>) {
+    let k = choices.len();
+    let is_allowed = |i: usize| allowed.get(i).copied().unwrap_or(true);
+    let raw_idx = raw_token
+        .trim()
+        .chars()
+        .next()
+        .and_then(char_to_choice_index)
+        .filter(|&i| i < k && is_allowed(i));
+
     let safe_temp = if temp.is_finite() && temp > 0.0 {
         temp
     } else {
@@ -465,6 +546,9 @@ pub fn apply_side_effect_guard(
     let mut scaled = vec![f64::NEG_INFINITY; k];
     let mut has_any_prob = false;
     for i in 0..k {
+        if !is_allowed(i) {
+            continue;
+        }
         if let Some(logp) = probs_by_choice.get(i).copied().flatten() {
             if logp.is_finite() {
                 scaled[i] = logp / safe_temp;
@@ -474,17 +558,19 @@ pub fn apply_side_effect_guard(
     }
 
     if !has_any_prob {
-        if let Some(idx) = raw_idx.filter(|&i| i < k) {
+        if let Some(idx) = raw_idx {
             return (
                 choices[idx].id.clone(),
                 format!("raw_idx={idx}"),
                 false,
+                None,
             );
         }
         return (
             fallback_id.to_string(),
             "invalid_token_fallback".to_string(),
             false,
+            None,
         );
     }
 
@@ -508,10 +594,11 @@ pub fn apply_side_effect_guard(
         vec![0.0; k]
     };
 
-    let top_idx = raw_idx.filter(|&i| i < k).unwrap_or_else(|| {
+    let top_idx = raw_idx.unwrap_or_else(|| {
         probs
             .iter()
             .enumerate()
+            .filter(|(i, _)| is_allowed(*i))
             .max_by(|a, b| a.1.total_cmp(b.1))
             .map(|(i, _)| i)
             .unwrap_or(0)
@@ -520,16 +607,17 @@ pub fn apply_side_effect_guard(
     let top_prob = probs[top_idx];
 
     if is_side_effect_choice_id(top_id) && top_prob < threshold {
-        // Pick highest-probability non-side-effect choice, else fallback_id / choices[0].
         let safe_idx = (0..k)
-            .filter(|&i| !is_side_effect_choice_id(&choices[i].id))
+            .filter(|&i| is_allowed(i) && !is_side_effect_choice_id(&choices[i].id))
             .max_by(|&a, &b| probs[a].total_cmp(&probs[b]));
 
         let safe_id = if let Some(si) = safe_idx {
-            if probs[si] > 0.0 {
+            if probs[si] >= SIDE_EFFECT_SECOND_CHOICE_MIN_PROB {
                 choices[si].id.clone()
             } else if !fallback_id.trim().is_empty() {
                 fallback_id.to_string()
+            } else if probs[si] > 0.0 {
+                choices[si].id.clone()
             } else {
                 choices[0].id.clone()
             }
@@ -545,6 +633,7 @@ pub fn apply_side_effect_guard(
                 "side_effect_guard(raw={top_id}, p={top_prob:.3}<{threshold:.2}, T={safe_temp:.2})->{safe_id}"
             ),
             true,
+            Some(top_prob),
         );
     }
 
@@ -552,6 +641,7 @@ pub fn apply_side_effect_guard(
         top_id.clone(),
         format!("p={top_prob:.3}, T={safe_temp:.2}"),
         false,
+        Some(top_prob),
     )
 }
 
@@ -1254,6 +1344,7 @@ pub fn query_syki_decision_sync(
             reason: Some("cancelled before request".to_string()),
             by: "cancelled".to_string(),
             ok: false,
+            top_prob: None,
         };
     }
 
@@ -1266,11 +1357,13 @@ pub fn query_syki_decision_sync(
                 reason: Some(e),
                 by: "fallback".to_string(),
                 ok: false,
+                top_prob: None,
             };
         }
     };
 
-    let grammar = match build_dynamic_grammar(choices.len()) {
+    let allowed = extract_allowed_choice_mask(&prompt, choices);
+    let grammar = match build_dynamic_grammar_with_mask(&allowed) {
         Ok(g) => g,
         Err(e) => {
             return DecisionResult {
@@ -1279,6 +1372,7 @@ pub fn query_syki_decision_sync(
                 reason: Some(e),
                 by: "fallback".to_string(),
                 ok: false,
+                top_prob: None,
             };
         }
     };
@@ -1292,6 +1386,7 @@ pub fn query_syki_decision_sync(
                 reason: Some(e),
                 by: "fallback".to_string(),
                 ok: false,
+                top_prob: None,
             };
         }
     };
@@ -1326,6 +1421,7 @@ pub fn query_syki_decision_sync(
                 reason: Some(msg),
                 by: by.to_string(),
                 ok: false,
+                top_prob: None,
             };
         }
     };
@@ -1337,6 +1433,7 @@ pub fn query_syki_decision_sync(
             reason: Some("cancelled".to_string()),
             by: "cancelled".to_string(),
             ok: false,
+            top_prob: None,
         };
     }
 
@@ -1349,6 +1446,7 @@ pub fn query_syki_decision_sync(
                 reason: Some(format!("read completion error: {e}")),
                 by: "fallback".to_string(),
                 ok: false,
+                top_prob: None,
             };
         }
     };
@@ -1362,6 +1460,7 @@ pub fn query_syki_decision_sync(
                 reason: Some(format!("parse completion error: {e}")),
                 by: "fallback".to_string(),
                 ok: false,
+                top_prob: None,
             };
         }
     };
@@ -1379,8 +1478,15 @@ pub fn query_syki_decision_sync(
         .side_effect_threshold
         .unwrap_or(DECISION_DEFAULT_SIDE_EFFECT_THRESHOLD);
 
-    let (choice_id, note, guarded) =
-        apply_side_effect_guard(content, &logprobs, choices, fallback, temp, threshold);
+    let (choice_id, note, guarded, top_prob) = apply_side_effect_guard_with_mask(
+        content,
+        &logprobs,
+        &allowed,
+        choices,
+        fallback,
+        temp,
+        threshold,
+    );
 
     DecisionResult {
         req_id: req_id.to_string(),
@@ -1392,6 +1498,7 @@ pub fn query_syki_decision_sync(
             "model".to_string()
         },
         ok: true,
+        top_prob,
     }
 }
 
@@ -1551,7 +1658,7 @@ mod tests {
                 assert!(req_json["prompt"].as_str().unwrap().ends_with("[OUT]\n"));
 
                 let resp_json = if idx == 0 {
-                    assert_eq!(req_json["grammar"], "root ::= [0-7]");
+                    assert_eq!(req_json["grammar"], "root ::= [023456]");
                     json!({
                         "content": "6",
                         "completion_probabilities": [{
@@ -1660,5 +1767,42 @@ mod tests {
         remove_decision(&tmp_dir).unwrap();
         assert!(!ddir.exists());
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn gbnf_mask_and_side_effect_guard_exclude_masked_choices_and_prefer_fallback() {
+        let choices = standard_syki_choices();
+        let ui_no_sel = DecisionUiContext {
+            sel: false,
+            content: true,
+            ..Default::default()
+        };
+        let prompt = build_syki_decision_prompt(&choices, &ui_no_sel, &[], "test").unwrap();
+        let allowed = extract_allowed_choice_mask(&prompt, &choices);
+        assert!(!allowed[1], "edit_note must be masked when sel=0");
+        assert!(allowed[7], "infographic remains allowed when content=1");
+        assert_eq!(
+            build_dynamic_grammar_with_mask(&allowed).unwrap(),
+            "root ::= [0234567]"
+        );
+
+        // Even if llama.cpp returns pre-grammar logprobs favoring masked index 1 (edit_note)
+        // and low-confidence index 6 (run_cli), mask + 0.45 2nd-choice threshold land on ask_ai.
+        let mut probs = vec![Some(-10.0); 8];
+        probs[1] = Some(-0.01); // masked edit_note
+        probs[3] = Some(-1.4);  // search_semantic (2nd-best < 0.45)
+        probs[6] = Some(-0.5);  // run_cli (< 0.75)
+        let (chosen, reason, guarded, top_prob) = apply_side_effect_guard_with_mask(
+            "6",
+            &probs,
+            &allowed,
+            &choices,
+            "ask_ai",
+            1.5,
+            0.75,
+        );
+        assert!(guarded, "expected guard to trigger: {reason}");
+        assert_eq!(chosen, "ask_ai");
+        assert!(top_prob.is_some());
     }
 }

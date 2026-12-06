@@ -130,3 +130,50 @@ test('routeIntent: calls queryDecision for ambiguous input and falls back safely
   assert.equal(errRes.route, 'ask_ai');
   assert.equal(errRes.by, 'fallback');
 });
+
+test('matchFastRule: identifier/dotfile grep and non-selected ask_ai shortcuts', () => {
+  const symGrep = IntentRouter.matchFastRule('VPN_TIMEOUT_SEC が書かれている過去メモを探して', { hasSelection: false });
+  assert.equal(symGrep.route, 'search_grep');
+  assert.equal(symGrep.by, 'rule');
+
+  const dotGrep = IntentRouter.matchFastRule('.env.production が書かれたメモを探して', { hasSelection: false });
+  assert.equal(dotGrep.route, 'search_grep');
+
+  const draftAsk = IntentRouter.matchFastRule('リモートワーク導入の社内規定案のたたき台を作って', { hasSelection: false });
+  assert.equal(draftAsk.route, 'ask_ai');
+  assert.equal(draftAsk.by, 'rule');
+
+  const checklistAsk = IntentRouter.matchFastRule('これの監査チェック観点を洗い出して', { hasSelection: false });
+  assert.equal(checklistAsk.route, 'ask_ai');
+
+  // S3.2: explanation/question with selection should not be hijacked by "わかりやすく" -> edit_note
+  assert.equal(
+    IntentRouter.matchFastRule('このコードが何をしているか初心者向けにわかりやすく説明して', { hasSelection: true }),
+    null
+  );
+  const explicitRewrite = IntentRouter.matchFastRule('初心者向けにわかりやすく書き換えて', { hasSelection: true });
+  assert.equal(explicitRewrite.route, 'edit_note');
+});
+
+test('routeIntent: low-confidence search_semantic without search hints falls back to ask_ai', async () => {
+  const storage = makeMemoryStorage();
+  const lowRes = await IntentRouter.routeIntent({
+    input: '新しい認証設計案について整理しよう',
+    uiState: { source: 'bar_text', hasSelection: false, rightPane: 'closed', agentRunning: false },
+    enabled: true,
+    storage,
+    queryDecision: async () => ({ choiceId: 'search_semantic', by: 'model', ok: true, topProb: 0.42 })
+  });
+  assert.equal(lowRes.route, 'ask_ai');
+  assert.equal(lowRes.by, 'decision_guard');
+
+  const highRes = await IntentRouter.routeIntent({
+    input: '認証設計の件を確認したい',
+    uiState: { source: 'bar_text', hasSelection: false, rightPane: 'closed', agentRunning: false },
+    enabled: true,
+    storage,
+    queryDecision: async () => ({ choiceId: 'search_semantic', by: 'model', ok: true, topProb: 0.86 })
+  });
+  assert.equal(highRes.route, 'search_semantic');
+  assert.equal(highRes.by, 'model');
+});
