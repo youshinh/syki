@@ -1,98 +1,98 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 440 532" width="440" height="532">
-  <!-- Outer Card -->
-  <rect x="0.5" y="0.5" width="439" height="531" rx="12" fill="#090909" stroke="#1e1e1e"/>
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 582" width="100%" height="100%">
+  <!-- Outer Card (matched to img/poster_spec.svg) -->
+  <rect x="0.5" y="0.5" width="499" height="581" fill="#080808" stroke="#1c1c1c" stroke-width="1"/>
 
-  <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', 'Meiryo', sans-serif">
-    <!-- Header -->
-    <text x="32" y="34" fill="#525252" font-size="10" letter-spacing="2.5">ROUTING</text>
-    <text x="408" y="34" text-anchor="end" fill="#3f3f3f" font-size="9.5" letter-spacing="0.8">ローカル優先 · PII保護</text>
+  <!-- Header -->
+  <text x="36" y="38" fill="#5a5a5a" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Noto Sans JP', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', sans-serif" font-size="10" letter-spacing="2.8">ROUTING</text>
+  <text x="464" y="38" text-anchor="end" fill="#444444" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Noto Sans JP', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', sans-serif" font-size="9.5" letter-spacing="0.6">ローカル優先 · PII保護</text>
+  <line x1="36" y1="54" x2="464" y2="54" stroke="#151515" stroke-width="1"/>
 
-    <!-- Connectors -->
-    <g fill="none" stroke="#2e2e2e" stroke-width="1" stroke-linecap="round" stroke-linejoin="round">
-      <!-- Input -> Classifier -->
-      <path d="M220 84 V104"/>
-      <path d="M217 100 L220 104 L223 100"/>
+  <!-- Connectors -->
+  <g fill="none" stroke="#303030" stroke-width="1" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Input -> Classifier -->
+    <path d="M250 98 V120"/>
+    <path d="M246 116 L250 120 L254 116"/>
 
-      <!-- Classifier -> syki-lite / Target -->
-      <path d="M220 148 V162 H116 V194"/>
-      <path d="M113 190 L116 194 L119 190"/>
-      <path d="M220 162 H324 V194"/>
-      <path d="M321 190 L324 194 L327 190"/>
+    <!-- Classifier -> syki-lite / Target -->
+    <path d="M250 168 V182 H136 V214"/>
+    <path d="M132 210 L136 214 L140 210"/>
+    <path d="M250 182 H364 V214"/>
+    <path d="M360 210 L364 214 L368 210"/>
 
-      <!-- Target -> Local LLM / PII Gate -->
-      <path d="M324 240 V254 H116 V286"/>
-      <path d="M113 282 L116 286 L119 282"/>
-      <path d="M324 254 V286"/>
-      <path d="M321 282 L324 286 L327 282"/>
+    <!-- Target -> Local LLM / PII Gate -->
+    <path d="M364 264 V278 H136 V310"/>
+    <path d="M132 306 L136 310 L140 306"/>
+    <path d="M364 278 V310"/>
+    <path d="M360 306 L364 310 L368 306"/>
 
-      <!-- PII Gate -> Cloud Card -->
-      <path d="M324 332 V358"/>
-      <path d="M321 354 L324 358 L327 354"/>
-    </g>
-
-    <!-- Edge Labels -->
-    <g font-size="9.5" text-anchor="middle">
-      <rect x="96" y="170" width="40" height="16" fill="#090909"/>
-      <text x="116" y="181" fill="#737373">lite</text>
-
-      <rect x="266" y="170" width="116" height="16" fill="#090909"/>
-      <text x="324" y="181" fill="#737373">fast · std · think</text>
-
-      <rect x="88" y="262" width="56" height="16" fill="#090909"/>
-      <text x="116" y="273" fill="#737373">ローカル</text>
-
-      <rect x="296" y="262" width="56" height="16" fill="#090909"/>
-      <text x="324" y="273" fill="#737373">クラウド</text>
-    </g>
-
-    <!-- Node 1: Input -->
-    <rect x="170" y="56" width="100" height="28" rx="14" fill="#121212" stroke="#2a2a2a"/>
-    <text x="220" y="74" text-anchor="middle" fill="#e5e5e5" font-size="11">入力</text>
-
-    <!-- Node 2: Classifier -->
-    <rect x="100" y="106" width="240" height="42" rx="8" fill="#121212" stroke="#2e2e2e"/>
-    <text x="220" y="124" text-anchor="middle" fill="#f5f5f5" font-size="11.5">syki-decision / ルール</text>
-    <text x="220" y="139" text-anchor="middle" fill="#666666" font-size="9.5">RoutePlan · 実行先 · PII判定</text>
-
-    <!-- Node 3L: syki-lite -->
-    <rect x="32" y="196" width="168" height="44" rx="8" fill="#141414" stroke="#3d3d3d"/>
-    <text x="116" y="215" text-anchor="middle" fill="#ffffff" font-size="11.5">syki-lite</text>
-    <text x="116" y="230" text-anchor="middle" fill="#737373" font-size="9.5">ローカル完結 · PII送信ゼロ</text>
-
-    <!-- Node 3R: Target Gate -->
-    <rect x="240" y="196" width="168" height="44" rx="8" fill="#0e0e0e" stroke="#262626"/>
-    <text x="324" y="215" text-anchor="middle" fill="#d4d4d4" font-size="11.5">送信先</text>
-    <text x="324" y="230" text-anchor="middle" fill="#5c5c5c" font-size="9.5">ローカル / クラウド判定</text>
-
-    <!-- Node 4L: Local LLM -->
-    <rect x="32" y="288" width="168" height="44" rx="8" fill="#141414" stroke="#3d3d3d"/>
-    <text x="116" y="307" text-anchor="middle" fill="#ffffff" font-size="11.5">ローカル実行</text>
-    <text x="116" y="322" text-anchor="middle" fill="#737373" font-size="9.5">Ollama 等 · 外部送信なし</text>
-
-    <!-- Node 4R: PII Gate -->
-    <rect x="240" y="288" width="168" height="44" rx="8" fill="#0e0e0e" stroke="#262626"/>
-    <text x="324" y="307" text-anchor="middle" fill="#d4d4d4" font-size="11.5">PII ゲート</text>
-    <text x="324" y="322" text-anchor="middle" fill="#5c5c5c" font-size="9.5">piiLevel · syki-filter</text>
-
-    <!-- Node 5: Cloud Output Card -->
-    <rect x="32" y="360" width="376" height="132" rx="8" fill="#111111" stroke="#2e2e2e"/>
-
-    <!-- Row 1 -->
-    <text x="48" y="386" fill="#737373" font-size="10">high + filter あり</text>
-    <text x="392" y="386" text-anchor="end" fill="#ffffff" font-size="10">基本 + AIマスク → クラウド → 復元</text>
-    <line x1="48" y1="404" x2="392" y2="404" stroke="#1c1c1c"/>
-
-    <!-- Row 2 -->
-    <text x="48" y="430" fill="#737373" font-size="10">high（未導入）</text>
-    <text x="392" y="430" text-anchor="end" fill="#d4d4d4" font-size="10">基本マスク · 確認 → クラウド → 復元</text>
-    <line x1="48" y1="448" x2="392" y2="448" stroke="#1c1c1c"/>
-
-    <!-- Row 3 -->
-    <text x="48" y="474" fill="#737373" font-size="10">low（一般質問等）</text>
-    <text x="392" y="474" text-anchor="end" fill="#a3a3a3" font-size="10">基本マスクのみ → クラウド</text>
-
-    <!-- Footer -->
-    <text x="32" y="514" fill="#3a3a3a" font-size="9" letter-spacing="1.5">ZERO-EGRESS LOCAL</text>
-    <text x="408" y="514" text-anchor="end" fill="#3a3a3a" font-size="9" letter-spacing="1.5">LAYERED PII GUARD</text>
+    <!-- PII Gate -> Cloud Card -->
+    <path d="M364 360 V390"/>
+    <path d="M360 386 L364 390 L368 386"/>
   </g>
+
+  <!-- Edge Labels -->
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Noto Sans JP', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', sans-serif" font-size="9.5" text-anchor="middle" dominant-baseline="central">
+    <rect x="116" y="188" width="40" height="16" fill="#080808"/>
+    <text x="136" y="196" fill="#7a7a7a">lite</text>
+
+    <rect x="304" y="188" width="120" height="16" fill="#080808"/>
+    <text x="364" y="196" fill="#7a7a7a">fast · std · think</text>
+
+    <rect x="108" y="284" width="56" height="16" fill="#080808"/>
+    <text x="136" y="292" fill="#7a7a7a">ローカル</text>
+
+    <rect x="336" y="284" width="56" height="16" fill="#080808"/>
+    <text x="364" y="292" fill="#7a7a7a">クラウド</text>
+  </g>
+
+  <!-- Node 1: Input -->
+  <rect x="194" y="68" width="112" height="30" rx="15" fill="#111111" stroke="#2a2a2a" stroke-width="1"/>
+  <text x="250" y="83" text-anchor="middle" dominant-baseline="central" fill="#e5e5e5" font-family="'Noto Sans JP', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', 'Meiryo', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="500">入力</text>
+
+  <!-- Node 2: Classifier -->
+  <rect x="116" y="122" width="268" height="46" rx="6" fill="#101010" stroke="#2c2c2c" stroke-width="1"/>
+  <text x="250" y="139" text-anchor="middle" dominant-baseline="central" fill="#f0f0f0" font-family="'Noto Sans JP', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', 'Meiryo', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="500">syki-decision / ルール</text>
+  <text x="250" y="155" text-anchor="middle" dominant-baseline="central" fill="#6a6a6a" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Noto Sans JP', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', sans-serif" font-size="9.5">RoutePlan · 実行先 · PII判定</text>
+
+  <!-- Node 3L: syki-lite -->
+  <rect x="36" y="216" width="200" height="48" rx="6" fill="#131313" stroke="#3d3d3d" stroke-width="1"/>
+  <text x="136" y="233" text-anchor="middle" dominant-baseline="central" fill="#ffffff" font-family="'Noto Sans JP', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', 'Meiryo', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="500">syki-lite</text>
+  <text x="136" y="250" text-anchor="middle" dominant-baseline="central" fill="#7c7c7c" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Noto Sans JP', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', sans-serif" font-size="9.5">ローカル完結 · PII送信ゼロ</text>
+
+  <!-- Node 3R: Target Gate -->
+  <rect x="264" y="216" width="200" height="48" rx="6" fill="#0c0c0c" stroke="#242424" stroke-width="1"/>
+  <text x="364" y="233" text-anchor="middle" dominant-baseline="central" fill="#d4d4d4" font-family="'Noto Sans JP', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', 'Meiryo', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="500">送信先</text>
+  <text x="364" y="250" text-anchor="middle" dominant-baseline="central" fill="#5e5e5e" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Noto Sans JP', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', sans-serif" font-size="9.5">ローカル / クラウド判定</text>
+
+  <!-- Node 4L: Local LLM -->
+  <rect x="36" y="312" width="200" height="48" rx="6" fill="#131313" stroke="#3d3d3d" stroke-width="1"/>
+  <text x="136" y="329" text-anchor="middle" dominant-baseline="central" fill="#ffffff" font-family="'Noto Sans JP', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', 'Meiryo', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="500">ローカル実行</text>
+  <text x="136" y="346" text-anchor="middle" dominant-baseline="central" fill="#7c7c7c" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Noto Sans JP', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', sans-serif" font-size="9.5">Ollama 等 · 外部送信なし</text>
+
+  <!-- Node 4R: PII Gate -->
+  <rect x="264" y="312" width="200" height="48" rx="6" fill="#0c0c0c" stroke="#242424" stroke-width="1"/>
+  <text x="364" y="329" text-anchor="middle" dominant-baseline="central" fill="#d4d4d4" font-family="'Noto Sans JP', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', 'Meiryo', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="500">PII ゲート</text>
+  <text x="364" y="346" text-anchor="middle" dominant-baseline="central" fill="#5e5e5e" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Noto Sans JP', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', sans-serif" font-size="9.5">piiLevel · syki-filter 有無</text>
+
+  <!-- Node 5: Cloud Output Card -->
+  <rect x="36" y="392" width="428" height="142" rx="6" fill="#0e0e0e" stroke="#2a2a2a" stroke-width="1"/>
+
+  <!-- Row 1 -->
+  <text x="54" y="416" dominant-baseline="central" fill="#7a7a7a" font-family="'Noto Sans JP', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', 'Meiryo', -apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5">high + filter あり</text>
+  <text x="446" y="416" text-anchor="end" dominant-baseline="central" fill="#ffffff" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Noto Sans JP', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', sans-serif" font-size="10.5">基本 + AIマスク → クラウド → 復元</text>
+  <line x1="54" y1="439" x2="446" y2="439" stroke="#1a1a1a" stroke-width="1"/>
+
+  <!-- Row 2 -->
+  <text x="54" y="463" dominant-baseline="central" fill="#7a7a7a" font-family="'Noto Sans JP', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', 'Meiryo', -apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5">high（未導入）</text>
+  <text x="446" y="463" text-anchor="end" dominant-baseline="central" fill="#d4d4d4" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Noto Sans JP', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', sans-serif" font-size="10.5">基本マスク · 確認 → クラウド → 復元</text>
+  <line x1="54" y1="487" x2="446" y2="487" stroke="#1a1a1a" stroke-width="1"/>
+
+  <!-- Row 3 -->
+  <text x="54" y="510" dominant-baseline="central" fill="#7a7a7a" font-family="'Noto Sans JP', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', 'Meiryo', -apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5">low（一般質問等）</text>
+  <text x="446" y="510" text-anchor="end" dominant-baseline="central" fill="#9e9e9e" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Noto Sans JP', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', sans-serif" font-size="10.5">基本マスクのみ · 高速 → クラウド</text>
+
+  <!-- Footer -->
+  <text x="36" y="562" fill="#3c3c3c" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Noto Sans JP', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', sans-serif" font-size="9" letter-spacing="1.6">ZERO-EGRESS LOCAL</text>
+  <text x="464" y="562" text-anchor="end" fill="#3c3c3c" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Noto Sans JP', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', sans-serif" font-size="9" letter-spacing="1.6">LAYERED PII GUARD</text>
 </svg>
