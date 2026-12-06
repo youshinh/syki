@@ -3192,6 +3192,8 @@
     return n;
   }
 
+  let lastStatusText = null;
+  let lastStatusCharCount = 0;
   function updateStatusBar() {
     const editor = getActiveEditor();
     if (!editor) return;
@@ -3209,7 +3211,11 @@
 
     const curStr = t('lineCol', { line: lineNum, col: colNum });
     if (statCursor.textContent !== curStr) statCursor.textContent = curStr;
-    const charStr = t('charCount', { count: countChars(text) });
+    if (text !== lastStatusText) {
+      lastStatusText = text;
+      lastStatusCharCount = countChars(text);
+    }
+    const charStr = t('charCount', { count: lastStatusCharCount });
     if (statChars.textContent !== charStr) statChars.textContent = charStr;
 
     const selLength = Math.abs(end - start);
