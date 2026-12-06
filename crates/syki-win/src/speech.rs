@@ -1388,6 +1388,80 @@ fn transcribe_cloud(
     transcribe_cloud_bytes(data_dir, &bytes, mime_type, cfg)
 }
 
+const CLOUD_CHUNK_MAX_CONCURRENCY: usize = 4;
+
+fn transcribe_cloud_chunks_parallel<F>(chunks: Vec<Vec<u8>>, transcribe_fn: F) -> Result<String, String>
+where
+    F: Fn(&[u8]) -> Result<String, String> + Sync,
+{
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    if chunks.is_empty() {
+        return Err("話し声が検出されませんでした".to_string());
+    }
+    if chunks.len() == 1 {
+        return match transcribe_fn(&chunks[0]) {
+            Ok(t) => {
+                let trimmed = t.trim();
+                if trimmed.is_empty() {
+                    Err("話し声が検出されませんでした".to_string())
+                } else {
+                    Ok(trimmed.to_string())
+                }
+            }
+            Err(e) if is_no_speech_error(&e) => Err("話し声が検出されませんでした".to_string()),
+            Err(e) => Err(e),
+        };
+    }
+
+    let workers = CLOUD_CHUNK_MAX_CONCURRENCY.min(chunks.len());
+    let next_idx = AtomicUsize::new(0);
+    let abort = AtomicBool::new(false);
+    let slots: Vec<Mutex<Option<Result<String, String>>>> =
+        (0..chunks.len()).map(|_| Mutex::new(None)).collect();
+
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                while !abort.load(Ordering::Acquire) {
+                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                    if idx >= chunks.len() {
+                        break;
+                    }
+                    let res = transcribe_fn(&chunks[idx]);
+                    if let Err(ref e) = res {
+                        if !is_no_speech_error(e) {
+                            abort.store(true, Ordering::Release);
+                        }
+                    }
+                    *slots[idx].lock().unwrap_or_else(|e| e.into_inner()) = Some(res);
+                }
+            });
+        }
+    });
+
+    let mut parts = Vec::with_capacity(chunks.len());
+    for slot in slots {
+        let Some(res) = slot.into_inner().unwrap_or_else(|e| e.into_inner()) else {
+            continue;
+        };
+        match res {
+            Ok(t) => {
+                let trimmed = t.trim();
+                if !trimmed.is_empty() {
+                    parts.push(trimmed.to_string());
+                }
+            }
+            Err(e) if is_no_speech_error(&e) => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    if parts.is_empty() {
+        return Err("話し声が検出されませんでした".to_string());
+    }
+    Ok(parts.join("\n"))
+}
+
 fn transcribe_cloud_bytes(
     data_dir: &Path,
     audio_bytes: &[u8],
@@ -1399,26 +1473,10 @@ fn transcribe_cloud_bytes(
     }
     if audio_bytes.len() > CLOUD_WAV_CHUNK_MAX_BYTES {
         if let Some(chunks) = split_wav_pcm_chunks(audio_bytes, CLOUD_WAV_CHUNK_MAX_BYTES) {
-            let mut parts = Vec::with_capacity(chunks.len());
-            for chunk in chunks {
-                let b64 = STANDARD.encode(&chunk);
-                match transcribe_cloud_single(data_dir, &b64, "audio/wav", cfg) {
-                    Ok(t) => {
-                        let trimmed = t.trim();
-                        if !trimmed.is_empty() {
-                            parts.push(trimmed.to_string());
-                        }
-                    }
-                    Err(e) if e.contains("話し声が検出されませんでした") || e.contains("空でした") => {
-                        continue;
-                    }
-                    Err(e) => return Err(e),
-                }
-            }
-            if parts.is_empty() {
-                return Err("話し声が検出されませんでした".to_string());
-            }
-            return Ok(parts.join("\n"));
+            return transcribe_cloud_chunks_parallel(chunks, |chunk| {
+                let b64 = STANDARD.encode(chunk);
+                transcribe_cloud_single(data_dir, &b64, "audio/wav", cfg)
+            });
         }
     }
     let b64 = STANDARD.encode(audio_bytes);
@@ -1975,5 +2033,45 @@ mod tests {
         assert!(is_no_speech_error("文字起こし結果が空でした"));
         assert!(!is_no_speech_error("Gemini接続エラー: os error 10060"));
         assert!(!is_no_speech_error("Gemini APIエラー (503): unavailable"));
+    }
+
+    #[test]
+    fn transcribe_cloud_chunks_parallel_runs_concurrently_and_preserves_order() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let chunks: Vec<Vec<u8>> = (0..5).map(|i| vec![i as u8]).collect();
+        let active = AtomicUsize::new(0);
+        let max_active = AtomicUsize::new(0);
+
+        let out = transcribe_cloud_chunks_parallel(chunks, |chunk| {
+            let cur = active.fetch_add(1, Ordering::SeqCst) + 1;
+            max_active.fetch_max(cur, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            let idx = chunk[0];
+            active.fetch_sub(1, Ordering::SeqCst);
+            if idx == 2 {
+                Err("話し声が検出されませんでした".to_string())
+            } else {
+                Ok(format!("part-{idx}"))
+            }
+        })
+        .expect("should succeed");
+
+        assert!(max_active.load(Ordering::SeqCst) >= 2, "expected parallel execution");
+        assert_eq!(out, "part-0\npart-1\npart-3\npart-4");
+    }
+
+    #[test]
+    fn transcribe_cloud_chunks_parallel_propagates_non_silence_error() {
+        let chunks: Vec<Vec<u8>> = (0..4).map(|i| vec![i as u8]).collect();
+        let err = transcribe_cloud_chunks_parallel(chunks, |chunk| {
+            if chunk[0] == 1 {
+                Err("Gemini APIエラー (500): internal".to_string())
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                Ok(format!("part-{}", chunk[0]))
+            }
+        })
+        .unwrap_err();
+        assert!(err.contains("Gemini APIエラー (500)"), "unexpected err: {err}");
     }
 }

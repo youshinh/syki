@@ -17791,29 +17791,46 @@ OUTPUT FORMAT:
         hideBar();
         showMessage(count === 1 ? '録音を文字起こし中...' : `録音 ${count} 件を文字起こし中...`, 5000);
 
-        const results = [];
+        const jobs = caches.map((item) => {
+          const profile = item.kind === 'meeting' ? 'batch' : 'realtime';
+          const timeout = item.kind === 'meeting' ? 300 : 0;
+          const voiceJSON = window.VoiceInput && window.VoiceInput.configJSON
+            ? window.VoiceInput.configJSON(config, { timeout, profile })
+            : '{}';
+          let engine = '';
+          try { engine = String((JSON.parse(voiceJSON) || {}).engine || '').trim(); } catch (e) { /* ignore */ }
+          return { item, voiceJSON, isLocal: engine === 'whisper-local' };
+        });
+
+        // Cloud models run in parallel (bounded); local whisper stays serial to protect CPU/RAM.
+        const hasLocal = jobs.some(j => j.isLocal);
+        const concurrency = hasLocal ? 1 : Math.min(4, jobs.length);
+        const results = new Array(jobs.length);
         let successCount = 0;
-        for (const item of caches) {
-          try {
-            const profile = item.kind === 'meeting' ? 'batch' : 'realtime';
-            const timeout = item.kind === 'meeting' ? 300 : 0;
-            const voiceJSON = window.VoiceInput && window.VoiceInput.configJSON
-              ? window.VoiceInput.configJSON(config, { timeout, profile })
-              : '{}';
-            let text = '';
-            if (window.backend.transcribeVoiceCache) {
-              text = await window.backend.transcribeVoiceCache(item.path, voiceJSON);
+        let nextJobIdx = 0;
+
+        async function runRecoveryWorker() {
+          while (nextJobIdx < jobs.length) {
+            const idx = nextJobIdx++;
+            const { item, voiceJSON } = jobs[idx];
+            try {
+              let text = '';
+              if (window.backend.transcribeVoiceCache) {
+                text = await window.backend.transcribeVoiceCache(item.path, voiceJSON);
+              }
+              if (text && text.trim()) {
+                results[idx] = `## 録音日時: ${item.timestamp} (${item.sizeStr})\n\n${text.trim()}`;
+                successCount++;
+              } else {
+                results[idx] = `## 録音日時: ${item.timestamp} (${item.sizeStr})\n\n> （文字起こし結果が空でした）`;
+              }
+            } catch (err) {
+              results[idx] = `## 録音日時: ${item.timestamp} (${item.sizeStr})\n\n> 文字起こし失敗: ${err.message || String(err)}`;
             }
-            if (text && text.trim()) {
-              results.push(`## 録音日時: ${item.timestamp} (${item.sizeStr})\n\n${text.trim()}`);
-              successCount++;
-            } else {
-              results.push(`## 録音日時: ${item.timestamp} (${item.sizeStr})\n\n> （文字起こし結果が空でした）`);
-            }
-          } catch (err) {
-            results.push(`## 録音日時: ${item.timestamp} (${item.sizeStr})\n\n> 文字起こし失敗: ${err.message || String(err)}`);
           }
         }
+
+        await Promise.all(Array.from({ length: concurrency }, () => runRecoveryWorker()));
 
         if (results.length > 0) {
           const nowStr = new Date().toISOString().slice(0, 10);
