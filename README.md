@@ -61,6 +61,8 @@ Offline GGUF / ONNX · SHA-256 verified · 0 MB idle sleep.
 
 <p align="center">
   <img src="img/routing.svg" width="440" alt="syki routing">
+  <br>
+  <sub><a href="https://huggingface.co/spaces/youshinh/syki-decision-demo">syki-decision — Live Demo</a></sub>
 </p>
 
 ---
