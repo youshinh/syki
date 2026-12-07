@@ -110,7 +110,7 @@
     {
       category: 'fin',
       captureGroup: 1,
-      regex: /(?:単価|金額|原価|見積額|小計|合計|税込|税抜|price|unit_price|amount|cost|fee|total)(?:["'])?(?:\s*[:=：]\s*|\s*)([0-9０-９,，]+(?:\.[0-9０-９]+)?)/gi
+      regex: /(?:単価|金額|原価|見積額|小計|合計|税込|税抜|price|unit_price|amount|cost|fee|total)(?:["'])?(?:\s*[:=：]\s*|\s*)([0-9０-９]+(?:[,，][0-9０-９]+)*(?:\.[0-9０-９]+)?)/gi
     },
     {
       category: 'address',
