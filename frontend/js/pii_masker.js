@@ -22,6 +22,7 @@
     address: '住所',
     id: '番号',
     fin: '金額',
+    tech: '製造条件',
     key: 'キー',
     custom: 'カスタム',
     entity: '機密'
@@ -36,6 +37,7 @@
     address: 'ADDR_',
     id: 'ID_',
     fin: 'FIN_',
+    tech: 'TECH_',
     key: 'KEY_',
     custom: 'CUSTOM_',
     entity: 'PII_'
@@ -47,6 +49,9 @@
     prj: 'project',
     money: 'fin',
     amount: 'fin',
+    mfg: 'tech',
+    process: 'tech',
+    condition: 'tech',
     unknown: 'entity',
     unk: 'entity',
     misc: 'entity',
@@ -60,13 +65,14 @@
     entities: ['person', 'org', 'project', 'custom', 'entity'],
     contact: ['email', 'phone', 'address'],
     id: ['id'],
-    fin: ['fin']
+    fin: ['fin'],
+    tech: ['tech']
   };
 
   const MASK_PRESETS = {
-    minimal: { key: true, entities: false, contact: false, id: false, fin: false },
-    standard: { key: true, entities: false, contact: true, id: true, fin: false },
-    strict: { key: true, entities: true, contact: true, id: true, fin: true }
+    minimal: { key: true, entities: false, contact: false, id: false, fin: false, tech: false },
+    standard: { key: true, entities: false, contact: true, id: true, fin: false, tech: false },
+    strict: { key: true, entities: true, contact: true, id: true, fin: true, tech: true }
   };
 
   const LABEL_TO_CATEGORY = {};
@@ -111,6 +117,15 @@
       category: 'fin',
       captureGroup: 1,
       regex: /(?:単価|金額|原価|見積額|小計|合計|税込|税抜|price|unit_price|amount|cost|fee|total)(?:["'])?(?:\s*[:=：]\s*|\s*)([0-9０-９]+(?:[,，][0-9０-９]+)*(?:\.[0-9０-９]+)?)/gi
+    },
+    {
+      category: 'tech',
+      regex: /(?<![A-Za-z0-9_])[±＋＋\-－]?\d+(?:[.,]\d+)?(?:\s*[〜～~\-－]\s*[±＋\-－]?\d+(?:[.,]\d+)?)?(?:\s*[±＋]\s*\d+(?:[.,]\d+)?)?\s*(?:℃|°C|℉|°F|MPa|kPa|hPa|GPa|Pa|mbar|bar|psi|kgf\/cm[2²]|N\/mm[2²]|mTorr|Torr|atm|rpm|r\/min|min\^-1|kHz|MHz|GHz|Hz|mm\/min|m\/min|mm\/s|m\/s|NL\/min|ml\/min|cc\/min|L\/min|m[3³]\/h|sccm|slm|rad\/s|μm|µm|um|nm|pm|mm|cm|μg|µg|mg|kg|g\/cm[3³]|kg\/m[3³]|g\/mol|g\/L|wt%|vol%|mol%|at%|ppm|ppb|ppt|phr|mPa[·・*]s|Pa[·・*]s|cP|mol\/L|mV|kV|mA|μA|µA|kA|mW|kW|MW|mΩ|kΩ|MΩ|Ω|μF|pF|nF|mH|μH|mT|μT|mJ|kJ|MJ|kcal|cal|mAh|kWh|Wh|W\/m[·・]K|lm|lx|cd|msec|μs|µs|HRC|HRB|HV|HB|N[·・]m|kgf[·・]m|kN|mN|deg|°|ミクロン|マイクロメートル|パスカル|メガパスカル|キロパスカル|ニュートン|ジュール|ワット|ヘルツ|ボルト|アンペア|オーム|重量%|体積%)(?![A-Za-z0-9_])/g
+    },
+    {
+      category: 'tech',
+      captureGroup: 1,
+      regex: /(?:温度|炉温|金型温度|樹脂温度|加熱温度|焼成温度|乾燥温度|冷却温度|圧力|射出圧|保圧|型締力|真空度|回転数|主軸回転数|送り速度|線速度|流量|供給量|保持時間|加熱時間|焼成時間|硬化時間|乾燥時間|サイクルタイム|タクトタイム|配合比|混合比|添加量|濃度|粘度|比重|硬度|膜厚|板厚|肉厚|公差|クリアランス|ギャップ|電流|電圧|出力|周波数|湿度|露点|pH|temperature|temp|pressure|rpm|feed_rate|flow_rate|cycle_time|tact_time|thickness|tolerance|clearance|viscosity|concentration|ratio|torque|voltage|current|humidity)(?:["'])?(?:\s*[:=：]\s*|\s+)([±＋\-－]?[0-9０-９]+(?:[,，][0-9０-９]+)*(?:\.[0-9０-９]+)?(?:\s*(?:[〜～~\-－:]\s*[±＋\-－]?[0-9０-９]+(?:\.[0-9０-９]+)?)+)?(?:\s*[±＋]\s*[0-9０-９]+(?:\.[0-9０-９]+)?)?(?:\s*(?:℃|°C|MPa|kPa|Pa|rpm|Hz|mm|μm|µm|ms|s|sec|秒|分|時間|hr|hrs|%|wt%|vol%|ppm|V|A|W|N))?)/gi
     },
     {
       category: 'address',
@@ -208,7 +223,8 @@
         groups.entities === p.entities &&
         groups.contact === p.contact &&
         groups.id === p.id &&
-        groups.fin === p.fin
+        groups.fin === p.fin &&
+        groups.tech === p.tech
       ) {
         return name;
       }
@@ -223,13 +239,14 @@
       return { preset: src.preset, groups: Object.assign({}, p) };
     }
     const g = src.groups && typeof src.groups === 'object' ? src.groups : src;
-    const base = MASK_PRESETS.strict;
+    const base = (typeof src.preset === 'string' && MASK_PRESETS[src.preset]) || MASK_PRESETS.strict;
     const groups = {
       key: g.key !== undefined ? Boolean(g.key) : base.key,
       entities: g.entities !== undefined ? Boolean(g.entities) : base.entities,
       contact: g.contact !== undefined ? Boolean(g.contact) : base.contact,
       id: g.id !== undefined ? Boolean(g.id) : base.id,
-      fin: g.fin !== undefined ? Boolean(g.fin) : base.fin
+      fin: g.fin !== undefined ? Boolean(g.fin) : base.fin,
+      tech: g.tech !== undefined ? Boolean(g.tech) : base.tech
     };
     return {
       preset: detectPreset(groups),
@@ -389,18 +406,14 @@
     return out;
   }
 
-  function detectTableFinancialSpansJs(input, layer1Spans) {
-    const finHeaders = [
-      '単価', '金額', '原価', '価格', '見積', '小計', '合計', '報酬', '給与', '年俸', '月給', '日当',
-      'price', 'unit_price', 'amount', 'cost', 'fee', 'total', 'subtotal', 'salary', 'wage'
-    ];
-    const isFinHeader = (col) => {
+  function detectTableColumnSpansJs(input, layer1Spans, headers, category) {
+    const isTargetHeader = (col) => {
       const c = col.trim().replace(/^["'`]|["'`]$/g, '').toLowerCase();
-      return finHeaders.some((h) => c === h || c.includes(h));
+      return headers.some((h) => c === h || c.includes(h));
     };
     const isNumCell = (cell) => {
       const t = cell.trim();
-      return t.length > 0 && /^[0-9０-９,，.]+$/.test(t) && /[0-9０-９]/.test(t);
+      return t.length > 0 && /^[±＋\-－]?[0-9０-９,，.〜～~\s±＋]+(?:[A-Za-z℃°%μµΩ]+)?$/.test(t) && /[0-9０-９]/.test(t);
     };
 
     const lines = [];
@@ -421,11 +434,11 @@
         (line.includes('\t') ? '\t' : (line.includes(',') ? ',' : null));
       if (delim) {
         const cols = delim === '|' ? trimmed.slice(1, -1).split('|') : line.split(delim);
-        const finCols = [];
+        const targetCols = [];
         for (let c = 0; c < cols.length; c++) {
-          if (isFinHeader(cols[c])) finCols.push(c);
+          if (isTargetHeader(cols[c])) targetCols.push(c);
         }
-        if (finCols.length > 0) {
+        if (targetCols.length > 0) {
           let j = i + 1;
           while (j < lines.length) {
             const rowOff = lines[j].off;
@@ -443,7 +456,7 @@
             const cells = rowLine.slice(cellStart, rowEnd).split(delim);
             for (let c = 0; c < cells.length; c++) {
               const cell = cells[c];
-              if (finCols.indexOf(c) !== -1) {
+              if (targetCols.indexOf(c) !== -1) {
                 const ltrim = cell.replace(/^\s+/, '');
                 const lead = cell.length - ltrim.length;
                 const rtrim = ltrim.replace(/\s+$/, '');
@@ -451,7 +464,7 @@
                   const s = rowOff + cellStart + lead;
                   const e = s + rtrim.length;
                   if (!overlapsAny(layer1Spans, s, e)) {
-                    layer1Spans.push({ start: s, end: e, category: 'fin', layer: 1, priority: 1 });
+                    layer1Spans.push({ start: s, end: e, category, layer: 1, priority: 1 });
                   }
                 }
               }
@@ -465,6 +478,25 @@
       }
       i++;
     }
+  }
+
+  function detectTableFinancialSpansJs(input, layer1Spans) {
+    const finHeaders = [
+      '単価', '金額', '原価', '価格', '見積', '小計', '合計', '報酬', '給与', '年俸', '月給', '日当',
+      'price', 'unit_price', 'amount', 'cost', 'fee', 'total', 'subtotal', 'salary', 'wage'
+    ];
+    detectTableColumnSpansJs(input, layer1Spans, finHeaders, 'fin');
+  }
+
+  function detectTableTechSpansJs(input, layer1Spans) {
+    const techHeaders = [
+      '温度', '炉温', '圧力', '回転数', '送り速度', '流量', '保持時間', '焼成時間', '硬化時間',
+      '配合比', '混合比', '添加量', '濃度', '粘度', '比重', '硬度', '膜厚', '板厚', '公差',
+      '電圧', '電流', '湿度', '露点', 'ph',
+      'temperature', 'temp', 'pressure', 'rpm', 'flow_rate', 'thickness', 'tolerance',
+      'viscosity', 'concentration', 'ratio', 'torque', 'humidity'
+    ];
+    detectTableColumnSpansJs(input, layer1Spans, techHeaders, 'tech');
   }
 
   function overlapsAny(occupied, start, end) {
@@ -603,6 +635,9 @@
     }
     if (isCategoryEnabled(enabledCategories, 'fin')) {
       detectTableFinancialSpansJs(input, layer1Spans);
+    }
+    if (isCategoryEnabled(enabledCategories, 'tech')) {
+      detectTableTechSpansJs(input, layer1Spans);
     }
 
     // 3. Merge Layer 1 spans with any external spans (Layer 0 / Layer 2).

@@ -6229,7 +6229,7 @@
       secLabel = t('llmSecLocal') || 'Local';
     } else {
       const pii = (config && config.piiMask) || {};
-      const piiOn = pii.enabled !== false && (pii.key !== false || pii.entities !== false || pii.contact !== false || pii.id !== false || pii.fin !== false);
+      const piiOn = pii.enabled !== false && (pii.key !== false || pii.entities !== false || pii.contact !== false || pii.id !== false || pii.fin !== false || pii.tech !== false);
       secLabel = piiOn ? (t('llmSecPiiOn') || 'PII Masked') : (t('llmSecPiiOff') || 'PII Off');
     }
     return { modelName, secLabel };
@@ -15428,7 +15428,8 @@ OUTPUT FORMAT:
     const contactEl = document.getElementById('cfg-pii-contact');
     const idEl = document.getElementById('cfg-pii-id');
     const finEl = document.getElementById('cfg-pii-fin');
-    if (!presetEl || !keyEl || !entitiesEl || !contactEl || !idEl || !finEl) return;
+    const techEl = document.getElementById('cfg-pii-tech');
+    if (!presetEl || !keyEl || !entitiesEl || !contactEl || !idEl || !finEl || !techEl) return;
 
     const loaded = window.PiiMasker.loadMaskSettings(typeof window.localStorage !== 'undefined' ? window.localStorage : null);
     presetEl.value = loaded.preset;
@@ -15437,6 +15438,7 @@ OUTPUT FORMAT:
     contactEl.checked = loaded.groups.contact;
     idEl.checked = loaded.groups.id;
     finEl.checked = loaded.groups.fin;
+    techEl.checked = loaded.groups.tech;
 
     if (!piiMaskUiBound) {
       piiMaskUiBound = true;
@@ -15448,8 +15450,9 @@ OUTPUT FORMAT:
         contactEl.checked = p.contact;
         idEl.checked = p.id;
         finEl.checked = p.fin;
+        techEl.checked = p.tech;
       });
-      [keyEl, entitiesEl, contactEl, idEl, finEl].forEach((el) => {
+      [keyEl, entitiesEl, contactEl, idEl, finEl, techEl].forEach((el) => {
         el.addEventListener('change', () => {
           const norm = window.PiiMasker.normalizeMaskSettings({
             groups: {
@@ -15457,7 +15460,8 @@ OUTPUT FORMAT:
               entities: entitiesEl.checked,
               contact: contactEl.checked,
               id: idEl.checked,
-              fin: finEl.checked
+              fin: finEl.checked,
+              tech: techEl.checked
             }
           });
           presetEl.value = norm.preset;
@@ -16383,14 +16387,16 @@ OUTPUT FORMAT:
       const contactEl = document.getElementById('cfg-pii-contact');
       const idEl = document.getElementById('cfg-pii-id');
       const finEl = document.getElementById('cfg-pii-fin');
-      if (keyEl && entitiesEl && contactEl && idEl && finEl) {
+      const techEl = document.getElementById('cfg-pii-tech');
+      if (keyEl && entitiesEl && contactEl && idEl && finEl && techEl) {
         window.PiiMasker.saveMaskSettings(window.localStorage, {
           groups: {
             key: keyEl.checked,
             entities: entitiesEl.checked,
             contact: contactEl.checked,
             id: idEl.checked,
-            fin: finEl.checked
+            fin: finEl.checked,
+            tech: techEl.checked
           }
         });
       }

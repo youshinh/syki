@@ -363,4 +363,27 @@ console.log('pii_masker_test: all assertions passed');
   });
   assert.ok(r4.maskedText.includes('WF-1820A'));
   assert.equal(r4.mappings.filter((m) => m.category === 'person').length, 2);
+
+  // Manufacturing & process conditions (tech category) + non-false-positive guards
+  const mfgDoc = [
+    '2026-12-07 v1.2.3 会議は5分で開始。',
+    '焼成条件: 180〜200℃、圧力 0.45 MPa、主軸回転数 1200 rpm、公差 ±0.05 mm、膜厚 15.2 μm。',
+    '添加量 2.5 wt%、不純物 500 ppm、粘度 120 mPa·s、pH 6.8、焼成時間: 30分、配合比: 100:25:5。',
+    'ロット,温度,圧力\nL1,215,0.62'
+  ].join('\n');
+  const rTechOn = PiiMasker.maskText(mfgDoc);
+  assert.ok(rTechOn.maskedText.includes('2026-12-07'), 'date must not be masked');
+  assert.ok(rTechOn.maskedText.includes('v1.2.3'), 'version must not be masked');
+  assert.ok(rTechOn.maskedText.includes('5分で開始'), 'casual time must not be masked');
+  assert.ok(rTechOn.maskedText.includes('ロット,温度,圧力'), 'CSV header must stay intact');
+  ['180〜200℃', '0.45 MPa', '1200 rpm', '±0.05 mm', '15.2 μm', '2.5 wt%', '500 ppm', '120 mPa·s', '6.8', '30分', '100:25:5', '215', '0.62'].forEach((val) => {
+    assert.ok(!rTechOn.maskedText.includes(val), `expected masked tech value: ${val} in ${rTechOn.maskedText}`);
+  });
+  assert.ok(rTechOn.maskedText.includes('[[TECH_A]]'));
+
+  const rTechOff = PiiMasker.maskText('焼成温度: 180℃ 圧力 0.45 MPa', {
+    enabledCategories: { tech: false }
+  });
+  assert.ok(rTechOff.maskedText.includes('180℃'));
+  assert.ok(rTechOff.maskedText.includes('0.45 MPa'));
 })();
