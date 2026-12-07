@@ -592,6 +592,17 @@ fn report_failure(message: &str) -> ! {
 }
 
 fn main() {
+    if let Some(first) = std::env::args().nth(1) {
+        if matches!(first.as_str(), "--version" | "-V") {
+            println!("syki-cli {}", APP_VERSION);
+            return;
+        }
+        if matches!(first.as_str(), "--help" | "-h") {
+            print_top_level_help();
+            return;
+        }
+    }
+
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
     if raw_args.is_empty() && !std::io::stdin().is_terminal() {
         let env = RuntimeEnv::from_env();
