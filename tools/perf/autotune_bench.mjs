@@ -376,7 +376,7 @@ function computeScores(native, browser) {
   const memoryGuardOk =
     native.skipped || native.error
       ? true
-      : (native.attachedPwsMb <= 140.0 && native.detachedPwsMb <= Math.max(140.0, native.attachedPwsMb + 5.0));
+      : (native.attachedPwsMb <= 140.0 && native.detachedPwsMb <= 15.0);
 
   return {
     startup: round2(startupScore),

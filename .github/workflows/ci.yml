@@ -103,6 +103,7 @@ jobs:
             if ([double]$at.browser.keyboard.typingP95Ms -gt 45.0) { throw "Typing P95 regression: $($at.browser.keyboard.typingP95Ms)ms > 45ms" }
             if ([double]$at.browser.keyboard.bulkInsertMs -gt 120.0) { throw "Bulk insert regression: $($at.browser.keyboard.bulkInsertMs)ms > 120ms" }
             if ([double]$at.browser.processing.findMs -gt 5.0) { throw "Find latency regression: $($at.browser.processing.findMs)ms > 5ms" }
+            if ([double]$at.browser.keyboard.heartbeatMaxMs -gt 50.0) { throw "Heartbeat max regression: $($at.browser.keyboard.heartbeatMaxMs)ms > 50ms" }
             node tools/perf/record_autotune_history.mjs --in autotune-latest.json --jsonl docs/autotune-history.jsonl --md docs/AUTOTUNE_HISTORY.md --summary "$env:GITHUB_STEP_SUMMARY"
             if ($LASTEXITCODE -ne 0) { throw "record_autotune_history.mjs exited with $LASTEXITCODE" }
           } catch {

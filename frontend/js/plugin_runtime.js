@@ -615,7 +615,7 @@
       : function defaultImporter(url) { return import(url); };
     const policyCheck = typeof opts.policyCheck === 'function'
       ? opts.policyCheck
-      : function allowAll() { return true; };
+      : function denyByDefault() { return false; };
     const breaker = opts.breaker || createCircuitBreaker();
     const hostApi = opts.hostApi || {};
     const now = typeof opts.now === 'function'

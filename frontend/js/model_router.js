@@ -199,7 +199,7 @@
         target: id,
         tier: id,
         useLocalLite: false,
-        piiMode: isCloud ? 'layer1_only' : 'skip_local'
+        piiMode: defaultPiiMode(isCloud, caps.filterInstalled)
       };
     }
 

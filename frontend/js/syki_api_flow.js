@@ -494,7 +494,7 @@
             err.code = 'INVALID_ARGUMENT';
             throw err;
           }
-          if (!Array.isArray(argList)) {
+          if (!Array.isArray(argList) || !argList.every((a) => typeof a === 'string')) {
             const err = new TypeError('exec.shell args must be an array of strings');
             err.code = 'INVALID_ARGUMENT';
             throw err;
@@ -505,18 +505,16 @@
             signal
           );
           const decision = res && (res.decision || (typeof res.allowed === 'boolean' ? res : null));
-          const blocked = Boolean(
+          const verdict = String((decision && (decision.verdict || decision.action)) || (res && (res.verdict || res.action)) || '').toLowerCase();
+          const explicitlyAllowed = Boolean(
             res && (
-              res.allowed === false
-              || (decision && (
-                decision.allowed === false
-                || String(decision.verdict || decision.action || '').toLowerCase() === 'deny'
-                || String(decision.verdict || decision.action || '').toLowerCase() === 'ask'
-              ))
+              res.allowed === true
+              || (decision && decision.allowed === true)
+              || verdict === 'allow'
             )
           );
-          if (blocked) {
-            throw createPolicyError(decision || res);
+          if (!explicitlyAllowed) {
+            throw createPolicyError(decision || res || { allowed: false, action: 'deny', reason: 'Fail-closed: missing allow verdict' });
           }
           return res;
         });

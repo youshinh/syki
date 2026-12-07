@@ -196,6 +196,7 @@ async function testCircuitBreakerAutoIsolation() {
   const importedUrls = [];
   const host = makeFakeHost();
   const manager = Runtime.createPluginManager({
+    policyCheck: () => true,
     breaker: breaker2,
     hostApi: host.hostApi,
     importer: async (url) => {
@@ -524,6 +525,7 @@ async function testHotReloadZeroLeaks() {
   let firedEvents = [];
 
   const manager = Runtime.createPluginManager({
+    policyCheck: () => true,
     hostApi: host.hostApi,
     importer: async (url) => {
       importedUrls.push(url);
@@ -605,6 +607,18 @@ async function testHotReloadZeroLeaks() {
   for (const fn of tests) {
     await fn();
   }
+
+  // Default policyCheck must fail-closed when omitted
+  {
+    const host = makeFakeHost();
+    const mgr = Runtime.createPluginManager({
+      hostApi: host.hostApi,
+      importer: async () => ({ init() {} }),
+    });
+    const st = await mgr.loadAll([{ id: 'untrusted', name: 'Untrusted' }]);
+    assert.strictEqual(st[0].status, 'blocked');
+  }
+
   console.log('plugin_runtime_test: all ' + tests.length + ' tests passed');
 })().catch((err) => {
   console.error('plugin_runtime_test FAILED:', err);

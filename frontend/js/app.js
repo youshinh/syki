@@ -6679,14 +6679,14 @@
         if (!out) return out;
         for (let i = 0; i < piiMappingsSnapshot.length; i++) {
           const m = piiMappingsSnapshot[i];
-          if (m && m.original && m.placeholder) out = out.split(m.original).join(m.placeholder);
+          if (m && m.original && (m.token || m.placeholder)) out = out.split(m.original).join(m.token || m.placeholder);
         }
         if (window.PiiMasker && typeof window.PiiMasker.maskText === 'function') {
           try {
             const customDict = typeof window.localStorage !== 'undefined' && typeof window.PiiMasker.loadDictionary === 'function'
               ? window.PiiMasker.loadDictionary(window.localStorage)
               : [];
-            out = window.PiiMasker.maskText(out, { customDict }).maskedText;
+            out = window.PiiMasker.maskText(out, { customEntries: customDict }).maskedText;
           } catch (_) {}
         }
         return out;

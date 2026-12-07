@@ -97,7 +97,7 @@ const MR = require('./model_router.js');
     decisionFn: async () => ({ choiceId: 'fast', ok: true })
   });
   assert.equal(pClean.target, 'fast');
-  assert.equal(pClean.piiMode, 'layer1_only');
+  assert.equal(pClean.piiMode, 'layer2_filter');
 
   const pPii = await MR.resolveRoutePlanAsync({
     inputText: '山田太郎様の契約書を修正して',
