@@ -68,7 +68,7 @@
     if (!diskSig) return 'ignore';
     if (tabSig && tabSig === diskSig) return (o && o.diskConflict) ? 'clear' : 'ignore';
     if (!(o && o.hasUnsavedText)) return 'reload';
-    return 'conflict'; // unsaved text with missing tabSig must fail-safe to conflict rather than silently ignoring disk changes
+    return tabSig ? 'conflict' : 'ignore'; // unsaved text and no memory of the file: nothing to compare, the old behaviour
   }
 
   const api = { sum: sum, lf: lf, detectEol: detectEol, applyEol: applyEol, planExternalChange: planExternalChange };
