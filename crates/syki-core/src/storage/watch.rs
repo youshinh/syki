@@ -26,8 +26,40 @@ impl ActiveFileWatcher {
         let state = Arc::new(Mutex::new(WatchState::default()));
         let state_cb = Arc::clone(&state);
 
-        let last_emit = Arc::new(Mutex::new(None::<(PathBuf, std::time::Instant)>));
-        let last_emit_cb = Arc::clone(&last_emit);
+        let pending: Arc<(Mutex<Option<(PathBuf, std::time::Instant)>>, std::sync::Condvar)> =
+            Arc::new((Mutex::new(None), std::sync::Condvar::new()));
+        let pending_cb = Arc::clone(&pending);
+        let on_change_bg = Arc::clone(&on_change);
+        std::thread::spawn(move || {
+            let debounce_win = std::time::Duration::from_millis(35);
+            let (lock, cv) = &*pending_cb;
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                let Some((path, at)) = guard.clone() else {
+                    if Arc::strong_count(&pending_cb) <= 1 {
+                        break;
+                    }
+                    let (g, _) = cv
+                        .wait_timeout(guard, std::time::Duration::from_millis(200))
+                        .unwrap_or_else(|e| e.into_inner());
+                    guard = g;
+                    continue;
+                };
+                let elapsed = at.elapsed();
+                if elapsed >= debounce_win {
+                    *guard = None;
+                    drop(guard);
+                    on_change_bg(path);
+                    guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                } else {
+                    let wait_for = debounce_win - elapsed;
+                    let (g, _) = cv
+                        .wait_timeout(guard, wait_for)
+                        .unwrap_or_else(|e| e.into_inner());
+                    guard = g;
+                }
+            }
+        });
 
         let watcher =
             notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
@@ -62,18 +94,10 @@ impl ActiveFileWatcher {
                 };
 
                 if let Some(changed_path) = target {
-                    let now = std::time::Instant::now();
-                    let mut debounce = last_emit_cb.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some((prev_path, prev_at)) = debounce.as_ref() {
-                        if prev_path == &changed_path
-                            && now.duration_since(*prev_at) < std::time::Duration::from_millis(40)
-                        {
-                            return;
-                        }
-                    }
-                    *debounce = Some((changed_path.clone(), now));
-                    drop(debounce);
-                    on_change(changed_path);
+                    let (lock, cv) = &*pending;
+                    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    *guard = Some((changed_path, std::time::Instant::now()));
+                    cv.notify_one();
                 }
             })
             .map_err(|e| StorageError::Watch(e.to_string()))?;
