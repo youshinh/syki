@@ -205,6 +205,8 @@ fn handle_ipc_envelope(
             Err(e) => IpcReply::err(req.id, e.to_string()),
         }
     } else if method == "config.set" {
+        static CONFIG_SET_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _cfg_guard = CONFIG_SET_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let store = JsonConfigStore::new(env.data_dir.join("config.json"));
         if let (Some(key), Some(val)) = (
             req.params.get("key").and_then(|v| v.as_str()),
@@ -498,13 +500,26 @@ fn handle_ipc_envelope(
             env.data_dir.clone(),
             syki_win::ext_store::safe_mode_from_args(),
         );
-        let exists_on_disk = roots
-            .list_plugins()
+        let plugins_list = roots.list_plugins();
+        let found = plugins_list
             .iter()
-            .any(|p| p.get("id").and_then(|v| v.as_str()) == Some(plugin_id));
-        if !exists_on_disk {
+            .find(|p| p.get("id").and_then(|v| v.as_str()) == Some(plugin_id));
+        let Some(plugin_meta) = found else {
             let _ = eval_syki_plugins(handle, &format!("window.__sykiPlugins.remove({})", json!(plugin_id)));
             return IpcReply::err(req.id, format!("plugin not found: {plugin_id}"));
+        };
+        let content_bytes = plugin_meta
+            .get("entry")
+            .or_else(|| plugin_meta.get("path"))
+            .and_then(|v| v.as_str())
+            .and_then(|p| std::fs::read(p).ok())
+            .unwrap_or_default();
+        let decision = core.evaluate_plugin_reload_policy(plugin_id, &content_bytes);
+        if decision.verdict != syki_core::policy::PolicyVerdict::Allow {
+            return IpcReply::err(
+                req.id,
+                format!("plugin.reload denied by policy ({:?}): {}", decision.verdict, decision.reason),
+            );
         }
         let js_call = format!("window.__sykiPlugins.reload({})", json!(plugin_id));
         match eval_syki_plugins(handle, &js_call) {
@@ -520,6 +535,25 @@ fn handle_ipc_envelope(
         else {
             return IpcReply::err(req.id, "missing command_id");
         };
+        let plugin_id_param = req
+            .params
+            .get("plugin_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let expose_rpc = req
+            .params
+            .get("expose_rpc")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let decision = core.evaluate_rpc_plugin_run_policy(&plugin_id_param, command_id, expose_rpc);
+        if decision.verdict != syki_core::policy::PolicyVerdict::Allow {
+            return IpcReply::err(
+                req.id,
+                format!("plugin.run denied by policy ({:?}): {}", decision.verdict, decision.reason),
+            );
+        }
         if !req.headless {
             handle.activate_window();
         }

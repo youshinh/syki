@@ -48,3 +48,8 @@ node tools/perf/autotune_bench.mjs --mode browser
   - `bulkInsertMs <= 120 ms`
   - `findMs <= 5 ms`
   - `onEditorInput` や `scroll` 等の高頻度イベント内に同期レイアウト計測・重い DOM 操作・同期 IPC を追加しない。
+
+## 4. 設計・TDD・レビュー規約
+- **用語と設計判断の即時固定**: 新規用語・概念の採用時は即座に `GLOSSARY.md` を更新し、不可逆・複数案比較・アーキテクチャ変更・外部契約変更を伴う場合は 3 条件 ADR（Context / Decision / Consequences）を `docs/adr/` に記録する。
+- **垂直スライス Tracer-Bullet TDD**: 水平レイヤー単位のテスト後回しを禁止し、1 機能・1 変更ごとに End-to-End の薄い垂直スライスでテスト→実装→リファクタを回す。
+- **コンテキスト分離型 2 軸レビュー**: 実装と同一コンテキストでの自己レビューを禁止し、Standards 準拠軸と Spec/ADR 整合軸を独立した観点（別サブエージェントまたはクリーンセッション）で監査する。

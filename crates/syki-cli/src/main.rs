@@ -235,11 +235,8 @@ fn read_capped_stdin(limit_bytes: usize) -> Result<PipeInput, String> {
 
 fn try_send_ipc(env: &RuntimeEnv, action: &str, method: &str, params: Value, content: String, path: String) -> Result<Value, String> {
     let pipe = pipe_name_for(env);
-    if !is_pipe_available(&pipe) {
-        return Err(format!("syki GUI instance is not running on {pipe}"));
-    }
     let session = load_ipc_session(&session_file_path(env))
-        .map_err(|e| format!("failed to read ipc-session.json: {e}"))?;
+        .map_err(|_| format!("syki GUI instance is not running on {pipe}"))?;
     let mut req = make_auth_envelope(&session, action, method, params);
     req.content = content;
     req.path = path;
@@ -345,11 +342,8 @@ fn try_send_plugin_ipc(env: &RuntimeEnv, args: &[String]) -> Result<Value, Strin
     // Validate CLI arguments and JSON payload before touching the Named Pipe.
     let mut req = build_plugin_cli_envelope("", args)?;
     let pipe = pipe_name_for(env);
-    if !is_pipe_available(&pipe) {
-        return Err(format!("syki GUI instance is not running on {pipe}"));
-    }
     let session = load_ipc_session(&session_file_path(env))
-        .map_err(|e| format!("failed to read ipc-session.json: {e}"))?;
+        .map_err(|_| format!("syki GUI instance is not running on {pipe}"))?;
     req.auth = session.token;
     let reply = send_ipc_request(&session.pipe_name, &req)?;
     if reply.ok {

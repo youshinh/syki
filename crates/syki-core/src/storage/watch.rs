@@ -26,6 +26,9 @@ impl ActiveFileWatcher {
         let state = Arc::new(Mutex::new(WatchState::default()));
         let state_cb = Arc::clone(&state);
 
+        let last_emit = Arc::new(Mutex::new(None::<(PathBuf, std::time::Instant)>));
+        let last_emit_cb = Arc::clone(&last_emit);
+
         let watcher =
             notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
                 let Ok(event) = res else {
@@ -39,7 +42,7 @@ impl ActiveFileWatcher {
                 }
 
                 let target = {
-                    let guard = state_cb.lock().expect("watch state mutex");
+                    let guard = state_cb.lock().unwrap_or_else(|e| e.into_inner());
                     match (guard.target_path.as_ref(), guard.target_name_lower.as_ref()) {
                         (Some(path), Some(name)) => {
                             let matched = event.paths.iter().any(|p| {
@@ -59,6 +62,17 @@ impl ActiveFileWatcher {
                 };
 
                 if let Some(changed_path) = target {
+                    let now = std::time::Instant::now();
+                    let mut debounce = last_emit_cb.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some((prev_path, prev_at)) = debounce.as_ref() {
+                        if prev_path == &changed_path
+                            && now.duration_since(*prev_at) < std::time::Duration::from_millis(40)
+                        {
+                            return;
+                        }
+                    }
+                    *debounce = Some((changed_path.clone(), now));
+                    drop(debounce);
                     on_change(changed_path);
                 }
             })

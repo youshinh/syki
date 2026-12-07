@@ -40,20 +40,32 @@ pub fn resolve_static_asset(path: &str) -> Option<EmbeddedAsset> {
     })
 }
 
+fn asset_cache() -> &'static std::sync::RwLock<std::collections::HashMap<usize, std::sync::Arc<Vec<u8>>>> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, OnceLock, RwLock};
+    static CACHE: OnceLock<RwLock<HashMap<usize, Arc<Vec<u8>>>>> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+/// Clears cached decompressed boot assets when WebView2 detaches to reclaim working set.
+pub fn clear_asset_cache() {
+    if let Ok(mut guard) = asset_cache().write() {
+        guard.clear();
+        guard.shrink_to_fit();
+    }
+}
+
 /// Returns the uncompressed bytes of an [`EmbeddedAsset`] (decompressing gzip on the fly
 /// and caching large boot assets in memory as `Arc<Vec<u8>>`).
 pub fn decode_asset_arc(asset: EmbeddedAsset) -> std::sync::Arc<Vec<u8>> {
+    use std::io::Read;
     use std::sync::Arc;
     if !asset.is_gzip {
         return Arc::new(asset.bytes.to_vec());
     }
-    use std::collections::HashMap;
-    use std::io::Read;
-    use std::sync::{OnceLock, RwLock};
 
-    static CACHE: OnceLock<RwLock<HashMap<usize, Arc<Vec<u8>>>>> = OnceLock::new();
     let cache_key = asset.bytes.as_ptr() as usize;
-    let cache = CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    let cache = asset_cache();
     if let Ok(guard) = cache.read() {
         if let Some(hit) = guard.get(&cache_key) {
             return Arc::clone(hit);

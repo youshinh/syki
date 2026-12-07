@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
 use syki_core::rpc::{RpcEvent, RpcRequest, RpcResponse};
@@ -48,8 +49,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::host_lifecycle::{
     add_tray_icon, apply_hotkey, remove_tray_icon, show_tray_menu, trim_working_set_async,
-    CanvasHostState, HOTKEY_ID_MAIN, HOTKEY_ID_QUICKCAPTURE, TRAY_CMD_EXIT, TRAY_CMD_QUICK_CAPTURE,
-    TRAY_CMD_SHOW, WM_TRAY_ICON,
+    ActiveTaskGuard, CanvasHostState, HOTKEY_ID_MAIN, HOTKEY_ID_QUICKCAPTURE, TRAY_CMD_EXIT,
+    TRAY_CMD_QUICK_CAPTURE, TRAY_CMD_SHOW, WM_TRAY_ICON,
 };
 use crate::rpc_dispatch::EventSender;
 
@@ -123,6 +124,7 @@ pub struct HostHandle {
     hwnd_raw: isize,
     hotkey_main: Arc<Mutex<String>>,
     hotkey_qc: Arc<Mutex<String>>,
+    nav_ready: Arc<AtomicBool>,
 }
 
 impl HostHandle {
@@ -170,6 +172,13 @@ impl HostHandle {
 
     pub fn eval_js_rpc(&self, expr: &str) -> Result<serde_json::Value, String> {
         self.ensure_attached();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !self.nav_ready.load(Ordering::Acquire) {
+            if std::time::Instant::now() >= deadline {
+                return Err("WebView2 navigation not ready for eval_js_rpc".to_string());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
         let params = serde_json::json!({
             "expression": expr,
             "awaitPromise": true,
@@ -337,6 +346,10 @@ struct WindowState {
     idle_detach_ms: u32,
     detach_commit_ms: u32,
     detach_guard: Option<DetachGuard>,
+    _task_guard: ActiveTaskGuard,
+    rpc_tx: Arc<Mutex<Option<mpsc::Sender<String>>>>,
+    com_tokens: Rc<RefCell<Option<(i64, i64)>>>,
+    nav_ready: Arc<AtomicBool>,
     event_sender: Rc<RefCell<Option<EventSender>>>,
     startup_t0: std::time::Instant,
 }
@@ -566,38 +579,45 @@ fn attach_webview_controller(
     visible: bool,
     preload_override: Option<String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    // Spawn persistent 4-thread RPC worker pool BEFORE CreateCoreWebView2Controller so OS thread
-    // creation overlaps with the ~200ms WebView2 controller startup instead of delaying Navigate().
-    let rpc_for_msg = Arc::clone(&state.rpc_handler);
-    let q_for_msg = Arc::clone(&state.event_queue);
-    let hwnd_for_msg = hwnd.0 as isize;
-    let (rpc_tx, rpc_rx) = mpsc::channel::<String>();
-    let rpc_rx = Arc::new(Mutex::new(rpc_rx));
-    for _ in 0..4 {
-        let rx = Arc::clone(&rpc_rx);
-        let rpc = Arc::clone(&rpc_for_msg);
-        let q = Arc::clone(&q_for_msg);
-        std::thread::spawn(move || loop {
-            let raw_json = {
-                let guard = rx.lock().expect("rpc worker rx mutex");
-                match guard.recv() {
-                    Ok(msg) => msg,
-                    Err(_) => break,
-                }
-            };
-            let reply_json = dispatch_rpc_message(&raw_json, rpc.as_ref());
-            q.lock().expect("event_queue mutex").push_back(reply_json);
-            unsafe {
-                let _ = PostMessageW(
-                    Some(HWND(hwnd_for_msg as *mut _)),
-                    WM_APP_PUSH_EVENT,
-                    WPARAM(0),
-                    LPARAM(0),
-                );
+    // Spawn persistent 4-thread RPC worker pool ONCE per window, reusing across reattaches.
+    let rpc_tx = {
+        let mut slot = state.rpc_tx.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = slot.as_ref() {
+            Arc::new(Mutex::new(existing.clone()))
+        } else {
+            let rpc_for_msg = Arc::clone(&state.rpc_handler);
+            let q_for_msg = Arc::clone(&state.event_queue);
+            let hwnd_for_msg = hwnd.0 as isize;
+            let (tx, rx) = mpsc::channel::<String>();
+            let rpc_rx = Arc::new(Mutex::new(rx));
+            for _ in 0..4 {
+                let rx = Arc::clone(&rpc_rx);
+                let rpc = Arc::clone(&rpc_for_msg);
+                let q = Arc::clone(&q_for_msg);
+                std::thread::spawn(move || loop {
+                    let raw_json = {
+                        let guard = rx.lock().unwrap_or_else(|e| e.into_inner());
+                        match guard.recv() {
+                            Ok(msg) => msg,
+                            Err(_) => break,
+                        }
+                    };
+                    let reply_json = dispatch_rpc_message(&raw_json, rpc.as_ref());
+                    q.lock().unwrap_or_else(|e| e.into_inner()).push_back(reply_json);
+                    unsafe {
+                        let _ = PostMessageW(
+                            Some(HWND(hwnd_for_msg as *mut _)),
+                            WM_APP_PUSH_EVENT,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    }
+                });
             }
-        });
-    }
-    let rpc_tx = Arc::new(Mutex::new(rpc_tx));
+            *slot = Some(tx.clone());
+            Arc::new(Mutex::new(tx))
+        }
+    };
 
     let controller = {
         let (tx, rx) = mpsc::channel();
@@ -750,12 +770,16 @@ fn attach_webview_controller(
         )?;
     }
 
+    *state.com_tokens.borrow_mut() = Some((res_token, msg_token));
+    state.nav_ready.store(false, Ordering::Release);
+
     let preload_script = preload_override.unwrap_or_else(|| build_preload_script(&state.data_dir));
     let preload_w = CoTaskMemPWSTR::from(preload_script.as_str());
     let origin_w = CoTaskMemPWSTR::from(state.virtual_origin);
     unsafe {
         let _ = webview.AddScriptToExecuteOnDocumentCreated(*preload_w.as_ref().as_pcwstr(), None);
         webview.Navigate(*origin_w.as_ref().as_pcwstr())?;
+        state.nav_ready.store(true, Ordering::Release);
         if visible {
             let _ = SetForegroundWindow(hwnd);
             let _ = controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
@@ -916,12 +940,22 @@ extern "system" fn host_wnd_proc(
                         .map(|g| g())
                         .unwrap_or(false);
                     if !busy {
+                        state.nav_ready.store(false, Ordering::Release);
+                        if let Some((res_tok, msg_tok)) = state.com_tokens.borrow_mut().take() {
+                            if let Some(wv) = state.webview.borrow().as_ref() {
+                                unsafe {
+                                    let _ = wv.remove_WebResourceRequested(res_tok);
+                                    let _ = wv.remove_WebMessageReceived(msg_tok);
+                                }
+                            }
+                        }
                         *state.webview.borrow_mut() = None;
                         let ctrl_opt = state.controller.borrow_mut().take();
                         if let Some(ctrl) = ctrl_opt {
                             let _ = unsafe { ctrl.Close() };
                         }
                         state.canvas.borrow_mut().detach();
+                        crate::assets::clear_asset_cache();
                         crate::host_lifecycle::trim_working_set_sync();
                     }
                 }
@@ -994,14 +1028,17 @@ extern "system" fn host_wnd_proc(
             };
             let method_w = CoTaskMemPWSTR::from(req.method.as_str());
             let params_w = CoTaskMemPWSTR::from(req.params_json.as_str());
-            let tx = req.reply_tx;
+            let tx_slot = Arc::new(Mutex::new(Some(req.reply_tx)));
+            let tx_cb = Arc::clone(&tx_slot);
             let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
                 move |hr, json_pwstr| {
-                    if hr.is_err() {
-                        let _ = tx.send(Err(format!("CDP error: {hr:?}")));
-                    } else {
-                        let out = json_pwstr.to_string();
-                        let _ = tx.send(Ok(out));
+                    if let Some(tx) = tx_cb.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                        if hr.is_err() {
+                            let _ = tx.send(Err(format!("CDP error: {hr:?}")));
+                        } else {
+                            let out = json_pwstr.to_string();
+                            let _ = tx.send(Ok(out));
+                        }
                     }
                     Ok(())
                 },
@@ -1013,7 +1050,9 @@ extern "system" fn host_wnd_proc(
                     &handler,
                 )
             } {
-                // Note: if CallDevToolsProtocolMethod fails synchronously, handler isn't called.
+                if let Some(tx) = tx_slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    let _ = tx.send(Err(format!("CallDevToolsProtocolMethod error: {e}")));
+                }
                 eprintln!("CallDevToolsProtocolMethod error: {e}");
             }
             LRESULT(0)
@@ -1213,6 +1252,12 @@ pub fn run_webview_host_with_handle(
     let hotkey_main = Arc::new(Mutex::new(init_main_hk.clone()));
     let hotkey_qc = Arc::new(Mutex::new(init_qc_hk.clone()));
     let event_sender_slot: Rc<RefCell<Option<EventSender>>> = Rc::new(RefCell::new(None));
+    let task_guard = ActiveTaskGuard::new();
+    let detach_guard_fn: DetachGuard = {
+        let g = task_guard.clone();
+        Arc::new(move || g.is_active())
+    };
+    let nav_ready = Arc::new(AtomicBool::new(false));
     let boxed_state = Box::new(WindowState {
         controller: Rc::clone(&controller_slot),
         webview: Rc::clone(&webview_slot),
@@ -1228,7 +1273,11 @@ pub fn run_webview_host_with_handle(
         data_dir,
         idle_detach_ms,
         detach_commit_ms,
-        detach_guard: None,
+        detach_guard: Some(detach_guard_fn),
+        _task_guard: task_guard,
+        rpc_tx: Arc::new(Mutex::new(None)),
+        com_tokens: Rc::new(RefCell::new(None)),
+        nav_ready: Arc::clone(&nav_ready),
         event_sender: Rc::clone(&event_sender_slot),
         startup_t0,
     });
@@ -1330,6 +1379,7 @@ pub fn run_webview_host_with_handle(
             hwnd_raw,
             hotkey_main,
             hotkey_qc,
+            nav_ready: Arc::clone(&nav_ready),
         });
     }
 

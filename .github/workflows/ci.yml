@@ -43,6 +43,13 @@ jobs:
       - name: Rust Workspace Tests
         run: cargo test --workspace
 
+      - name: PII Golden Tokenizer Contract
+        shell: pwsh
+        run: |
+          $lines = Get-Content tools/pii/golden_tokenizer.jsonl | Where-Object { $_.Trim() -ne "" }
+          if ($lines.Count -lt 20) { throw "golden_tokenizer.jsonl must have >= 20 cases, got $($lines.Count)" }
+          cargo test -p syki-win pii
+
       - name: Build Release Binaries
         run: cargo build --release --workspace
 

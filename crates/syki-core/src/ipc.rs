@@ -9,19 +9,31 @@ use std::os::windows::io::FromRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use windows::core::HSTRING;
+use windows::core::{HSTRING, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE,
+    CloseHandle, GetLastError, LocalFree, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL,
+    INVALID_HANDLE_VALUE,
 };
-use windows::Win32::Storage::FileSystem::{FlushFileBuffers, PIPE_ACCESS_DUPLEX};
+use windows::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
+use windows::Win32::Security::{
+    GetTokenInformation, TokenUser, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY,
+    TOKEN_USER,
+};
+use windows::Win32::Storage::FileSystem::{
+    FlushFileBuffers, FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
+};
 use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, WaitNamedPipeW, PIPE_READMODE_BYTE,
     PIPE_TYPE_BYTE, PIPE_WAIT,
 };
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use crate::rpc::RuntimeEnv;
 use crate::storage::atomic::write_atomic_bytes;
@@ -117,26 +129,88 @@ pub fn session_file_path(env: &RuntimeEnv) -> PathBuf {
     env.data_dir.join("ipc-session.json")
 }
 
-/// Generates a per-process random hex token without pulling in a `rand` crate.
+/// Generates a per-process 256-bit cryptographically random hex token via `BCryptGenRandom`.
 pub fn generate_token() -> String {
-    use sha2::{Digest, Sha256};
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let mut hasher = Sha256::new();
-    hasher.update(nanos.to_le_bytes());
-    hasher.update(std::process::id().to_le_bytes());
-    let stack_addr = &nanos as *const u128 as usize;
-    hasher.update(stack_addr.to_le_bytes());
-    let digest = hasher.finalize();
+    let mut buf = [0u8; 32];
+    let status = unsafe { BCryptGenRandom(None, &mut buf, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+    if status.is_err() {
+        panic!("BCryptGenRandom failed: {:?}", status);
+    }
     let mut hex = String::with_capacity(64);
-    for b in digest.iter() {
+    for b in buf.iter() {
         use std::fmt::Write as _;
         let _ = write!(hex, "{b:02x}");
     }
     hex
 }
+
+struct CurrentUserPipeSecurity {
+    sd: PSECURITY_DESCRIPTOR,
+}
+
+impl CurrentUserPipeSecurity {
+    fn new() -> Result<Self, String> {
+        unsafe {
+            let mut token = HANDLE::default();
+            OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)
+                .map_err(|e| format!("OpenProcessToken failed: {e}"))?;
+            let mut needed: u32 = 0;
+            let _ = GetTokenInformation(token, TokenUser, None, 0, &mut needed);
+            let mut buf = vec![0u8; needed.max(64) as usize];
+            let res = GetTokenInformation(
+                token,
+                TokenUser,
+                Some(buf.as_mut_ptr() as *mut _),
+                buf.len() as u32,
+                &mut needed,
+            );
+            let _ = CloseHandle(token);
+            res.map_err(|e| format!("GetTokenInformation(TokenUser) failed: {e}"))?;
+
+            let token_user = &*(buf.as_ptr() as *const TOKEN_USER);
+            let mut sid_str = PWSTR::null();
+            ConvertSidToStringSidW(token_user.User.Sid, &mut sid_str)
+                .map_err(|e| format!("ConvertSidToStringSidW failed: {e}"))?;
+            let sid = sid_str.to_string().unwrap_or_default();
+            let _ = LocalFree(Some(HLOCAL(sid_str.0 as *mut _)));
+            if sid.is_empty() {
+                return Err("empty current user SID".to_string());
+            }
+
+            let sddl = HSTRING::from(format!("D:(A;;GA;;;{sid})"));
+            let mut sd = PSECURITY_DESCRIPTOR::default();
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                &sddl,
+                SDDL_REVISION_1,
+                &mut sd,
+                None,
+            )
+            .map_err(|e| format!("ConvertStringSecurityDescriptorToSecurityDescriptorW failed: {e}"))?;
+            Ok(Self { sd })
+        }
+    }
+
+    fn as_security_attributes(&self) -> SECURITY_ATTRIBUTES {
+        SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: self.sd.0,
+            bInheritHandle: false.into(),
+        }
+    }
+}
+
+impl Drop for CurrentUserPipeSecurity {
+    fn drop(&mut self) {
+        if !self.sd.0.is_null() {
+            unsafe {
+                let _ = LocalFree(Some(HLOCAL(self.sd.0)));
+            }
+            self.sd = PSECURITY_DESCRIPTOR::default();
+        }
+    }
+}
+
+unsafe impl Send for CurrentUserPipeSecurity {}
 
 pub fn save_ipc_session(path: &Path, session: &IpcSession) -> std::io::Result<()> {
     let bytes = serde_json::to_vec_pretty(session)
@@ -228,22 +302,30 @@ impl IpcPipeServer {
         let pipe_bg = pipe_name.clone();
         let handler = Arc::new(handler);
 
+        let pipe_sec = CurrentUserPipeSecurity::new()?;
         let join = std::thread::spawn(move || {
             let pipe_h = HSTRING::from(pipe_bg.as_str());
             let token_arc = Arc::new(token);
+            let mut first_instance = true;
             while !stop_bg.load(Ordering::Acquire) {
+                let mut open_mode = PIPE_ACCESS_DUPLEX;
+                if first_instance {
+                    open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
+                }
+                let sa = pipe_sec.as_security_attributes();
                 let raw_handle: HANDLE = unsafe {
                     CreateNamedPipeW(
                         &pipe_h,
-                        PIPE_ACCESS_DUPLEX,
+                        open_mode,
                         PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
                         32,
                         64 * 1024,
                         64 * 1024,
                         0,
-                        None,
+                        Some(&sa),
                     )
                 };
+                first_instance = false;
                 if raw_handle == INVALID_HANDLE_VALUE || raw_handle.is_invalid() {
                     std::thread::sleep(Duration::from_millis(20));
                     continue;
@@ -403,6 +485,7 @@ pub fn is_plugin_rpc_method(method: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_env(label: &str) -> (PathBuf, RuntimeEnv) {
         let nanos = SystemTime::now()
