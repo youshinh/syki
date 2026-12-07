@@ -83,28 +83,48 @@
   const BUILTIN_PATTERNS = [
     {
       category: 'key',
-      regex: /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|(?<![A-Za-z0-9_])(?:Bearer[ \t]+[A-Za-z0-9._~+\/=-]{12,}|sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,}|AIza[A-Za-z0-9_-]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})/g
+      regex: /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|(?<![A-Za-z0-9_])(?:Bearer[ \t]+[A-Za-z0-9._~+\/=-]{12,}|sk-[A-Za-z0-9_-]{12,}|sk_(?:live|test)_[A-Za-z0-9]{16,}|rk_(?:live|test)_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9_]{12,}|AIza[A-Za-z0-9_-]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|https:\/\/hooks\.slack\.com\/services\/T[A-Za-z0-9_]+\/B[A-Za-z0-9_]+\/[A-Za-z0-9_]+)/g
+    },
+    {
+      category: 'key',
+      captureGroup: 1,
+      regex: /(?:^|[\s,;:{(\["'])(?:[A-Za-z0-9_.\-\u3040-\u30FF\u4E00-\u9FFF]*(?:apikey|api_key|api-key|secret|password|passwd|pwd|token|authorization|private_key|access_key|credential|パスワード|暗証番号)[A-Za-z0-9_.\-\u3040-\u30FF\u4E00-\u9FFF]*)(?:["'])?(?:\s*[:=：]\s*|\s*(?:は|が)\s+)(?:"((?:[^"\\\r\n]|\\.){4,})"|'((?:[^'\\\r\n]|\\.){4,})'|((?:Bearer|Basic|Token)[ \t]+[^\s,;}\]"'\r\n]{4,})|([^\s,;}\]"'\r\n]{4,}))/gi
+    },
+    {
+      category: 'key',
+      captureGroup: 1,
+      regex: /(?:^|[\s"'`(,;。、])[A-Za-z0-9_.-]{1,64}\/([^\s/@:;"'`(),]{3,64})@(?:\/\/)?[A-Za-z0-9_.-]+(?::\d+)?(?:\/[A-Za-z0-9_.-]+)?/g
     },
     {
       category: 'email',
       regex: /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g
     },
     {
+      category: 'org',
+      regex: /(?:[(（](?:株|有|合|資|特有)[)）]|[カユ][)）]|[㈱㈲])\s*[^\s\r\n、。,.()（）「」『』]{2,30}|[^\s\r\n、。,.()（）「」『』]{2,30}(?:[(（](?:株|有|合|資)[)）]|[㈱㈲])/g
+    },
+    {
+      category: 'fin',
+      regex: /(?:[¥￥]\s*[0-9０-９,，]+(?:\.[0-9０-９]+)?(?:万|億|兆)?円?|(?:[0-9０-９,，一二三四五六七八九〇零十百千]+(?:万|億|兆))+[0-9０-９,，一二三四五六七八九〇零十百千]*(?:円|ドル)|(?<![\dA-Za-z])[0-9０-９,，]+(?:\.[0-9０-９]+)?(?:(?:万|億|兆)?円|(?:万|億|兆)?ドル)(?![A-Za-z\d])|[一二三四五六七八九〇零十百千万億兆]+円|[@＠]\s*[0-9０-９,，]+(?:\.[0-9０-９]+)?|(?<![A-Za-z])(?:USD|EUR|JPY)\s*[0-9,]+(?:\.[0-9]+)?(?:\s*(?:万|億|M|K))?|\$\s*[0-9,]+(?:\.[0-9]+)?(?:\s*(?:万|億|M|K))?)/g
+    },
+    {
+      category: 'fin',
+      captureGroup: 1,
+      regex: /(?:単価|金額|原価|見積額|小計|合計|税込|税抜|price|unit_price|amount|cost|fee|total)(?:["'])?(?:\s*[:=：]\s*|\s*)([0-9０-９,，]+(?:\.[0-9０-９]+)?)/gi
+    },
+    {
       category: 'address',
+      trimAddressTail: true,
       regex: new RegExp(
-        '(?:〒\\s*[0-9０-９]{3}[-ー－−][0-9０-９]{4}(?:[ \\t\\u3000]+[^\\s\\r\\n、。,.()（）「」『』]{2,40})?|' +
+        '(?:〒\\s*[0-9０-９]{3}[-ー－−][0-9０-９]{4}(?:[ \\t\\u3000]+(?:' + PREFECTURES + ')[^\\s\\r\\n、。,.()（）「」『』]{2,40})?|' +
         '(?<![0-9０-９])[0-9０-９]{3}[-ー－−][0-9０-９]{4}[ \\t\\u3000]+(?:' + PREFECTURES + ')[^\\s\\r\\n、。,.()（）「」『』]{2,40}|' +
-        '(?:' + PREFECTURES + ')[^\\s\\r\\n、。,.()（）「」『』]{2,30}[市区町村郡][^\\s\\r\\n、。,.()（）「」『』]*[0-9０-９]+(?:[-ー－−][0-9０-９]+)*(?:[^\\s\\r\\n、。,.()（）「」『』]{0,20})?)',
+        '(?:' + PREFECTURES + ')[^\\s\\r\\n、。,.()（）「」『』]{1,20}[市区町村郡][^\\s\\r\\n、。,.()（）「」『』]*?[0-9０-９]+(?:[-ー－−][0-9０-９]+)*(?:丁目|番地?|号)?(?:[ \\t\\u3000]*[^\\s\\r\\n、。,.()（）「」『』]{1,18}(?:ビル|マンション|ハイツ|コーポ|タワー|プラザ|アパート|棟|[0-9０-９]+階|[0-9０-９]+F|[0-9０-９]+号室))?)',
         'g'
       )
     },
     {
       category: 'phone',
-      regex: /(?<![0-9０-９A-Za-z])(?:(?:[+＋][8８][1１][-ー－−\s]?|[0０])(?:[789７８９][0０][-ー－−][0-9０-９]{4}[-ー－−][0-9０-９]{4}|[1１][2２][0０][-ー－−][0-9０-９]{3}[-ー－−][0-9０-９]{3}|[8８][0０]{2}[-ー－−][0-9０-９]{3}[-ー－−][0-9０-９]{4}|[1-9１-９][0-9０-９]{0,3}[-ー－−][0-9０-９]{1,4}[-ー－−][0-9０-９]{3,4})|[0０][5789５７８９][0０][0-9０-９]{8}|[0０][1１][2２][0０][0-9０-９]{6}|\+\d{1,3}[-\s]?\(?\d{2,4}\)?[-\s]?\d{3,4}(?:[-\s]?\d{3,4})?|\(\d{3}\)\s*\d{3}-\d{4})(?![0-9０-９-ー－−])/g
-    },
-    {
-      category: 'fin',
-      regex: /(?:[¥￥]\s*[0-9０-９,，]+(?:\.[0-9０-９]+)?(?:万|億|兆)?円?|(?<![\dA-Za-z])[0-9０-９,，]+(?:\.[0-9０-９]+)?(?:万|億|兆)?円(?![A-Za-z\d])|(?<![A-Za-z])(?:USD|EUR|JPY)\s*[0-9,]+(?:\.[0-9]+)?(?:\s*(?:万|億|M|K))?|\$[0-9,]+(?:\.[0-9]+)?(?:\s*(?:M|K))?)/g
+      regex: /(?<![0-9０-９A-Za-z])(?:(?:[+＋][8８][1１][-ー－−‐‑‒–—―\s.]?|[0０])(?:[789７８９][0０][-ー－−‐‑‒–—―.\s][0-9０-９]{4}[-ー－−‐‑‒–—―.\s][0-9０-９]{4}|[1１][2２][0０][-ー－−‐‑‒–—―.\s][0-9０-９]{3}[-ー－−‐‑‒–—―.\s][0-9０-９]{3}|[8８][0０]{2}[-ー－−‐‑‒–—―.\s][0-9０-９]{3}[-ー－−‐‑‒–—―.\s][0-9０-９]{4}|[1-9１-９][0-9０-９]{0,3}[-ー－−‐‑‒–—―.\s][0-9０-９]{1,4}[-ー－−‐‑‒–—―.\s][0-9０-９]{3,4})|[(（][0０][1-9１-９][0-9０-９]{0,3}[)）]\s*[0-9０-９]{1,4}[-ー－−‐‑‒–—―.\s]?[0-9０-９]{3,4}|[0０][1-9１-９][0-9０-９]{0,3}[(（][0-9０-９]{1,4}[)）][-ー－−‐‑‒–—―.\s]?[0-9０-９]{3,4}|[0０][5789５７８９][0０][0-9０-９]{8}|[0０][1１][2２][0０][0-9０-９]{6}|[0０][1-9１-９][0-9０-９]{8,9}|\+\d{1,3}[-\s]?\(?\d{2,4}\)?[-\s]?\d{3,4}(?:[-\s]?\d{3,4})?|\(\d{3}\)\s*\d{3}-\d{4})(?![0-9０-９A-Za-z-ー－−])/g
     },
     {
       category: 'id',
@@ -339,6 +359,114 @@
     return normalized;
   }
 
+  function trimAddressTailJs(str) {
+    const particles = ['から', 'まで', 'より', 'にて', 'の', 'で', 'に', 'へ', 'を', 'が', 'は', 'と'];
+    let end = str.length;
+    for (let i = 0; i < particles.length; i++) {
+      const idx = str.indexOf(particles[i]);
+      if (idx > 0 && /[0-9０-９]/.test(str.slice(0, idx))) {
+        if (idx < end) end = idx;
+      }
+    }
+    return end;
+  }
+
+  function normalizeVariantKeyJs(category, orig) {
+    if (category !== 'person' && category !== 'org' && category !== 'entity') return '';
+    let out = String(orig || '').replace(/[\s\u3000]+/g, '');
+    out = out.replace(/[Ａ-Ｚａ-ｚ０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0));
+    out = out.toLowerCase();
+    if (category === 'person') {
+      const honorifics = ['様', 'さん', '氏', '殿', '先生', '部長', '課長', '社長', 'くん', 'ちゃん'];
+      for (let i = 0; i < honorifics.length; i++) {
+        const h = honorifics[i];
+        if (out.endsWith(h) && out.length > h.length) {
+          out = out.slice(0, out.length - h.length);
+          break;
+        }
+      }
+    }
+    return out;
+  }
+
+  function detectTableFinancialSpansJs(input, layer1Spans) {
+    const finHeaders = [
+      '単価', '金額', '原価', '価格', '見積', '小計', '合計', '報酬', '給与', '年俸', '月給', '日当',
+      'price', 'unit_price', 'amount', 'cost', 'fee', 'total', 'subtotal', 'salary', 'wage'
+    ];
+    const isFinHeader = (col) => {
+      const c = col.trim().replace(/^["'`]|["'`]$/g, '').toLowerCase();
+      return finHeaders.some((h) => c === h || c.includes(h));
+    };
+    const isNumCell = (cell) => {
+      const t = cell.trim();
+      return t.length > 0 && /^[0-9０-９,，.]+$/.test(t) && /[0-9０-９]/.test(t);
+    };
+
+    const lines = [];
+    let off = 0;
+    const rawLines = input.split('\n');
+    for (let i = 0; i < rawLines.length; i++) {
+      const raw = rawLines[i];
+      const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+      lines.push({ off, line });
+      off += raw.length + 1;
+    }
+
+    let i = 0;
+    while (i < lines.length) {
+      const { line } = lines[i];
+      const trimmed = line.trim();
+      const delim = (trimmed.startsWith('|') && trimmed.endsWith('|')) ? '|' :
+        (line.includes('\t') ? '\t' : (line.includes(',') ? ',' : null));
+      if (delim) {
+        const cols = delim === '|' ? trimmed.slice(1, -1).split('|') : line.split(delim);
+        const finCols = [];
+        for (let c = 0; c < cols.length; c++) {
+          if (isFinHeader(cols[c])) finCols.push(c);
+        }
+        if (finCols.length > 0) {
+          let j = i + 1;
+          while (j < lines.length) {
+            const rowOff = lines[j].off;
+            const rowLine = lines[j].line;
+            const rowTrim = rowLine.trim();
+            if (!rowTrim) break;
+            if (delim === '|') {
+              if (!rowTrim.startsWith('|') || !rowTrim.endsWith('|')) break;
+              if (/^[|:\-\s\t]+$/.test(rowTrim)) { j++; continue; }
+            } else if (!rowLine.includes(delim)) {
+              break;
+            }
+            let cellStart = delim === '|' ? rowLine.indexOf('|') + 1 : 0;
+            const rowEnd = delim === '|' ? rowLine.lastIndexOf('|') : rowLine.length;
+            const cells = rowLine.slice(cellStart, rowEnd).split(delim);
+            for (let c = 0; c < cells.length; c++) {
+              const cell = cells[c];
+              if (finCols.indexOf(c) !== -1) {
+                const ltrim = cell.replace(/^\s+/, '');
+                const lead = cell.length - ltrim.length;
+                const rtrim = ltrim.replace(/\s+$/, '');
+                if (isNumCell(rtrim)) {
+                  const s = rowOff + cellStart + lead;
+                  const e = s + rtrim.length;
+                  if (!overlapsAny(layer1Spans, s, e)) {
+                    layer1Spans.push({ start: s, end: e, category: 'fin', layer: 1, priority: 1 });
+                  }
+                }
+              }
+              cellStart += cell.length + 1;
+            }
+            j++;
+          }
+          i = j;
+          continue;
+        }
+      }
+      i++;
+    }
+  }
+
   function overlapsAny(occupied, start, end) {
     for (let i = 0; i < occupied.length; i++) {
       const span = occupied[i];
@@ -447,12 +575,34 @@
           re.lastIndex += 1;
           continue;
         }
-        const start = match.index;
-        const end = start + match[0].length;
-        if (!overlapsAny(layer1Spans, start, end)) {
+        let start = match.index;
+        let matchedStr = match[0];
+        if (pat.captureGroup) {
+          let grpVal = null;
+          for (let g = 1; g < match.length; g++) {
+            if (match[g] !== undefined) {
+              grpVal = match[g];
+              break;
+            }
+          }
+          if (!grpVal) continue;
+          const relIdx = match[0].indexOf(grpVal);
+          if (relIdx === -1) continue;
+          start = match.index + relIdx;
+          matchedStr = grpVal;
+          if (pat.category === 'key' && /^(?:true|false|null|\d+)$/i.test(matchedStr)) continue;
+        }
+        let end = start + matchedStr.length;
+        if (pat.trimAddressTail) {
+          end = start + trimAddressTailJs(matchedStr);
+        }
+        if (end > start && !overlapsAny(layer1Spans, start, end)) {
           layer1Spans.push({ start, end, category: pat.category, layer: 1, priority: 1 });
         }
       }
+    }
+    if (isCategoryEnabled(enabledCategories, 'fin')) {
+      detectTableFinancialSpansJs(input, layer1Spans);
     }
 
     // 3. Merge Layer 1 spans with any external spans (Layer 0 / Layer 2).
@@ -481,13 +631,31 @@
       }
     }
 
-    const selected = mergeSpans(input, allSpans);
+    let selected = mergeSpans(input, allSpans);
+
+    // B5: Optional excludeTerms / excludePatterns filtering (except irreversible Layer 0)
+    const exTerms = Array.isArray(opts.excludeTerms) ? opts.excludeTerms : [];
+    const exRegexes = Array.isArray(opts.excludePatterns)
+      ? opts.excludePatterns.map((p) => new RegExp(p))
+      : [];
+    if (exTerms.length > 0 || exRegexes.length > 0) {
+      selected = selected.filter((sp) => {
+        if (sp.layer === 0 || sp.irreversible) return true;
+        if (exTerms.indexOf(sp.original) !== -1) return false;
+        for (let r = 0; r < exRegexes.length; r++) {
+          if (exRegexes[r].test(sp.original)) return false;
+        }
+        return true;
+      });
+    }
+
     if (selected.length === 0) {
       return { maskedText: input, mappings: [], hitCount: 0 };
     }
 
     const categoryCounters = Object.create(null);
     const tokenByKey = Object.create(null);
+    const normTokenByKey = Object.create(null);
     const mappingsByToken = Object.create(null);
     const mappings = [];
     const replacements = new Array(selected.length);
@@ -501,7 +669,9 @@
       }
 
       const key = span.category + '\0' + span.original;
-      let token = tokenByKey[key];
+      const normStr = normalizeVariantKeyJs(span.category, span.original);
+      const normKey = normStr ? span.category + '\0' + normStr : '';
+      let token = tokenByKey[key] || (normKey ? normTokenByKey[normKey] : undefined);
       if (!token) {
         let countForCat = categoryCounters[span.category] || 0;
         const label = CATEGORY_TOKENS[span.category] || CATEGORY_TOKENS.custom;
@@ -516,6 +686,7 @@
         categoryCounters[span.category] = countForCat;
         token = candidate;
         tokenByKey[key] = token;
+        if (normKey) normTokenByKey[normKey] = token;
         const mapping = {
           token,
           original: span.original,
@@ -524,22 +695,60 @@
         };
         mappingsByToken[token] = mapping;
         mappings.push(mapping);
+      } else if (!tokenByKey[key]) {
+        tokenByKey[key] = token;
       }
       mappingsByToken[token].count += 1;
       replacements[i] = token;
     }
 
+    // D1: Recall any detected org/person/entity originals across uncovered regions of `input`.
+    const finalItems = selected.map((sp, idx) => ({ start: sp.start, end: sp.end, repl: replacements[idx] }));
+    const recallEntries = mappings
+      .filter((m) => (m.category === 'org' || m.category === 'person' || m.category === 'entity') && m.original.length >= 2)
+      .sort((a, b) => b.original.length - a.original.length);
+    if (recallEntries.length > 0) {
+      const covered = selected.map((sp) => ({ start: sp.start, end: sp.end }));
+      const phRe = /\[\[[^\]]+\]\]/g;
+      let phM;
+      while ((phM = phRe.exec(input)) !== null) {
+        covered.push({ start: phM.index, end: phM.index + phM[0].length });
+      }
+      for (let r = 0; r < recallEntries.length; r++) {
+        const entry = recallEntries[r];
+        const isAsciiWord = /^[A-Za-z0-9_-]+$/.test(entry.original);
+        let pos = 0;
+        while (pos < input.length) {
+          const idx = input.indexOf(entry.original, pos);
+          if (idx === -1) break;
+          const end = idx + entry.original.length;
+          pos = end;
+          if (isAsciiWord) {
+            const bOk = idx === 0 || !/[A-Za-z0-9_]/.test(input[idx - 1]);
+            const aOk = end === input.length || !/[A-Za-z0-9_]/.test(input[end]);
+            if (!bOk || !aOk) continue;
+          }
+          if (!overlapsAny(covered, idx, end)) {
+            covered.push({ start: idx, end });
+            mappingsByToken[entry.token].count += 1;
+            finalItems.push({ start: idx, end, repl: entry.token });
+          }
+        }
+      }
+      finalItems.sort((a, b) => a.start - b.start);
+    }
+
     // Apply replacements in descending start order so earlier offsets never shift.
     let masked = input;
-    for (let i = selected.length - 1; i >= 0; i--) {
-      const span = selected[i];
-      masked = masked.slice(0, span.start) + replacements[i] + masked.slice(span.end);
+    for (let i = finalItems.length - 1; i >= 0; i--) {
+      const span = finalItems[i];
+      masked = masked.slice(0, span.start) + span.repl + masked.slice(span.end);
     }
 
     return {
       maskedText: masked,
       mappings,
-      hitCount: selected.length
+      hitCount: finalItems.length
     };
   }
 

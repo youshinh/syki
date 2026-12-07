@@ -185,8 +185,10 @@ fn load_engine(data_dir: &Path) -> Result<LoadedPiiEngine, String> {
         }
     }
 
-    let tokenizer = Tokenizer::from_file(&tokenizer_path)
+    let mut tokenizer = Tokenizer::from_file(&tokenizer_path)
         .map_err(|e| format!("Failed to load tokenizer: {e}"))?;
+    // B25: Disable tokenizer-level truncation (e.g. max_length=512) so full text enters sliding window.
+    let _ = tokenizer.with_truncation(None);
 
     let threads = std::thread::available_parallelism()
         .map(|n| n.get().clamp(1, 8))
@@ -664,6 +666,111 @@ pub fn extract_pii_spans(data_dir: &Path, text: &str) -> Result<Vec<PiiSpan>, St
     }
     let engine = guard.as_mut().expect("engine initialized");
 
+    // B4: Normalize CRLF/CR -> LF and trailing whitespace before inference, then map offsets back.
+    let norm = NormalizedTextLite::new(text);
+    if norm.text.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut raw_byte_spans = run_ner_on_text(engine, &norm.text)?;
+
+    // B17: Enumeration fallback for lines with >=4 list separators (、 / , / ，)
+    let mut line_off = 0usize;
+    for raw_line in norm.text.split_inclusive('\n') {
+        let line = raw_line.trim_end_matches(['\r', '\n']);
+        if line.matches(['、', ',', '，']).count() >= 4 && line.chars().count() <= 2000 {
+            let mut seg_start = 0usize;
+            let mut segments: Vec<(usize, &str)> = Vec::new();
+            for (idx, ch) in line.char_indices() {
+                if ch == '、' || ch == ',' || ch == '，' {
+                    segments.push((seg_start, &line[seg_start..idx]));
+                    seg_start = idx + ch.len_utf8();
+                }
+            }
+            if seg_start <= line.len() {
+                segments.push((seg_start, &line[seg_start..]));
+            }
+            for (rel_s, raw_seg) in segments {
+                let (prefix_skip, body_seg) = if rel_s == 0 {
+                    if let Some(colon) = raw_seg.find([':', '：']) {
+                        let after = colon + raw_seg[colon..].chars().next().unwrap().len_utf8();
+                        (after, &raw_seg[after..])
+                    } else {
+                        (0, raw_seg)
+                    }
+                } else {
+                    (0, raw_seg)
+                };
+                let ltrim = body_seg.trim_start();
+                let lead = body_seg.len() - ltrim.len();
+                let rtrim = ltrim.trim_end_matches(|c: char| {
+                    c.is_whitespace() || c == '。' || c == '.' || c == '；' || c == ';'
+                });
+                if rtrim.chars().count() < 2 || rtrim.chars().count() > 40 {
+                    continue;
+                }
+                let abs_s = line_off + rel_s + prefix_skip + lead;
+                let abs_e = abs_s + rtrim.len();
+                if raw_byte_spans.iter().any(|&(rs, re, _, _)| abs_s < re && rs < abs_e) {
+                    continue;
+                }
+                const CTX: &str = "出席者: ";
+                let probe = format!("{CTX}{rtrim}");
+                if let Ok(sub_spans) = run_ner_on_text(engine, &probe) {
+                    for (ss, se, lbl, sc) in sub_spans {
+                        if ss >= CTX.len()
+                            && se <= CTX.len() + rtrim.len()
+                            && (lbl == "PER" || lbl == "ORG")
+                        {
+                            let ms = abs_s + (ss - CTX.len());
+                            let me = abs_s + (se - CTX.len());
+                            if norm.text.is_char_boundary(ms)
+                                && norm.text.is_char_boundary(me)
+                                && !raw_byte_spans.iter().any(|&(rs, re, _, _)| ms < re && rs < me)
+                            {
+                                raw_byte_spans.push((ms, me, lbl, sc));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        line_off += raw_line.len();
+    }
+    raw_byte_spans.sort_by_key(|(s, e, _, _)| (*s, *e));
+
+    let b2u16 = build_byte_to_utf16_map(text);
+    let mut out = Vec::with_capacity(raw_byte_spans.len());
+    for (ns, ne, label, score) in raw_byte_spans {
+        let Some((orig_start, orig_end)) = norm.map_range(ns, ne) else {
+            continue;
+        };
+        let u16_start = *b2u16
+            .get(&orig_start)
+            .ok_or_else(|| format!("Invalid UTF-8 boundary at start={}", orig_start))?;
+        let u16_end = *b2u16
+            .get(&orig_end)
+            .ok_or_else(|| format!("Invalid UTF-8 boundary at end={}", orig_end))?;
+        let span_text = text
+            .get(orig_start..orig_end)
+            .ok_or_else(|| format!("Invalid UTF-8 slice {}..{}", orig_start, orig_end))?
+            .to_string();
+        out.push(PiiSpan {
+            start: u16_start,
+            end: u16_end,
+            text: span_text,
+            label,
+            score,
+        });
+    }
+
+    Ok(out)
+}
+
+fn run_ner_on_text(
+    engine: &mut LoadedPiiEngine,
+    text: &str,
+) -> Result<Vec<(usize, usize, String, f32)>, String> {
     let enc = engine
         .tokenizer
         .encode(text, true)
@@ -748,7 +855,6 @@ pub fn extract_pii_spans(data_dir: &Path, text: &str) -> Result<Vec<PiiSpan>, St
     }
 
     let tags = repair_bio_sequence(&raw_tags);
-    let b2u16 = build_byte_to_utf16_map(text);
 
     struct RawSpan {
         b_start: usize,
@@ -792,33 +898,122 @@ pub fn extract_pii_spans(data_dir: &Path, text: &str) -> Result<Vec<PiiSpan>, St
         raw_spans.push(c);
     }
 
-    let mut out = Vec::with_capacity(raw_spans.len());
+    let mut out: Vec<(usize, usize, String, f32)> = Vec::with_capacity(raw_spans.len());
     for sp in raw_spans {
-        let (trimmed_start, trimmed_end) =
+        let (mut ts, mut te) =
             trim_span_edges_and_honorifics(text, sp.b_start, sp.b_end, &sp.label);
-        if trimmed_end <= trimmed_start {
+        if te <= ts {
             continue;
         }
-        let u16_start = *b2u16
-            .get(&trimmed_start)
-            .ok_or_else(|| format!("Invalid UTF-8 boundary at start={}", trimmed_start))?;
-        let u16_end = *b2u16
-            .get(&trimmed_end)
-            .ok_or_else(|| format!("Invalid UTF-8 boundary at end={}", trimmed_end))?;
-        let span_text = text
-            .get(trimmed_start..trimmed_end)
-            .ok_or_else(|| format!("Invalid UTF-8 slice {}..{}", trimmed_start, trimmed_end))?
-            .to_string();
-        out.push(PiiSpan {
-            start: u16_start,
-            end: u16_end,
-            text: span_text,
-            label: sp.label,
-            score: (sp.min_score * 10000.0).round() / 10000.0,
-        });
+        if sp.label == "ID" {
+            (ts, te) = extend_id_token_boundaries_lite(text, ts, te);
+        }
+        if !text.is_char_boundary(ts) || !text.is_char_boundary(te) {
+            continue;
+        }
+        out.push((ts, te, sp.label, (sp.min_score * 10000.0).round() / 10000.0));
     }
 
-    Ok(out)
+    // Coalesce adjacent same-label spans
+    out.sort_by_key(|(s, e, _, _)| (*s, *e));
+    let mut coalesced: Vec<(usize, usize, String, f32)> = Vec::with_capacity(out.len());
+    for item in out {
+        if let Some(last) = coalesced.last_mut() {
+            if last.2 == item.2 && item.0 <= last.1 {
+                last.1 = last.1.max(item.1);
+                last.3 = last.3.min(item.3);
+                continue;
+            }
+        }
+        coalesced.push(item);
+    }
+    Ok(coalesced)
+}
+
+fn is_id_cont_byte_lite(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'-' || b == b'_'
+}
+
+fn extend_id_token_boundaries_lite(text: &str, mut s: usize, mut e: usize) -> (usize, usize) {
+    let bytes = text.as_bytes();
+    if bytes[s..e].iter().any(|b| !b.is_ascii()) {
+        return (s, e);
+    }
+    while s > 0 && is_id_cont_byte_lite(bytes[s - 1]) {
+        s -= 1;
+    }
+    while e < bytes.len() && is_id_cont_byte_lite(bytes[e]) {
+        e += 1;
+    }
+    while s < e && (bytes[s] == b'-' || bytes[s] == b'_') {
+        s += 1;
+    }
+    while e > s && (bytes[e - 1] == b'-' || bytes[e - 1] == b'_') {
+        e -= 1;
+    }
+    (s, e)
+}
+
+struct NormalizedTextLite {
+    text: String,
+    start_map: Vec<usize>,
+    end_map: Vec<usize>,
+}
+
+impl NormalizedTextLite {
+    fn new(orig: &str) -> Self {
+        let trimmed = orig.trim_end_matches(|c: char| c.is_whitespace());
+        if trimmed.is_empty() {
+            return Self {
+                text: String::new(),
+                start_map: vec![0],
+                end_map: vec![0],
+            };
+        }
+        let mut text = String::with_capacity(trimmed.len());
+        let mut start_map = Vec::with_capacity(trimmed.len() + 1);
+        let mut end_map = Vec::with_capacity(trimmed.len() + 1);
+        end_map.push(0);
+        let bytes = trimmed.as_bytes();
+        let mut idx = 0;
+        while idx < trimmed.len() {
+            let ch = trimmed[idx..].chars().next().unwrap();
+            let ch_len = ch.len_utf8();
+            if ch == '\r' {
+                let is_crlf = idx + 1 < trimmed.len() && bytes[idx + 1] == b'\n';
+                let orig_s = if is_crlf { idx + 1 } else { idx };
+                let orig_e = if is_crlf { idx + 2 } else { idx + 1 };
+                text.push('\n');
+                start_map.push(orig_s);
+                end_map.push(orig_e);
+                idx = orig_e;
+            } else {
+                let orig_s = idx;
+                let orig_e = idx + ch_len;
+                text.push(ch);
+                for _ in 0..ch_len {
+                    start_map.push(orig_s);
+                    end_map.push(orig_e);
+                }
+                idx = orig_e;
+            }
+        }
+        start_map.push(trimmed.len());
+        Self {
+            text,
+            start_map,
+            end_map,
+        }
+    }
+
+    fn map_range(&self, start: usize, end: usize) -> Option<(usize, usize)> {
+        if start >= end || end > self.text.len() {
+            return None;
+        }
+        let os = *self.start_map.get(start)?;
+        let oe = *self.end_map.get(end)?;
+        (oe > os).then_some((os, oe))
+    }
 }
 
 #[cfg(test)]

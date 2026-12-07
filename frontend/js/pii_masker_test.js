@@ -325,3 +325,42 @@ console.log('pii_masker_test: all assertions passed');
   assert.equal(u.restoredText, 'Pay 100万円 to 田中太郎 at 株式会社テスト.');
   assert.equal(u.missingTokens.length, 0);
 })();
+
+// B1, B10, B11, B3, B6, D1, B16, B5 checks
+(() => {
+  const sk = 'sk_' + 'live_' + 'AbCdEfGhIjKlMnOpQrStUvWx';
+  const r1 = PiiMasker.maskText(
+    `Pwd=Pass1234; 初期パスワードは Wood!2026 です。app_user/Ow3#nB7q@//dbhost:1521/ORCL key=${sk}`
+  );
+  assert.ok(!r1.maskedText.includes('Pass1234'));
+  assert.ok(!r1.maskedText.includes('Wood!2026'));
+  assert.ok(!r1.maskedText.includes('Ow3#nB7q'));
+  assert.ok(!r1.maskedText.includes(sk));
+
+  // B10 phones
+  const r2 = PiiMasker.maskText('TEL (03)1234-5678 / 03(1234)5678 / 0312345678 / 090.1234.5678 / 080\u20101234\u20105678');
+  assert.equal(r2.hitCount, 5);
+
+  // B11 fin + CSV column + B3 address boundary + B6 org abbrev
+  const r3 = PiiMasker.maskText(
+    '東京都渋谷区神南1-2-3の新築現場で1億2千万円、単価1200、カ）ヤマブキケンソウ\n品名,単価\nA,128000'
+  );
+  assert.ok(r3.maskedText.includes('の新築現場で'));
+  assert.ok(!r3.maskedText.includes('1億2千万円'));
+  assert.ok(!r3.maskedText.includes('1200'));
+  assert.ok(!r3.maskedText.includes('128000'));
+  assert.ok(!r3.maskedText.includes('ヤマブキケンソウ'));
+
+  // D1 recall + B16 variant unification + B5 excludeTerms
+  const r4 = PiiMasker.maskText('佐野真由美と佐野 真由美とEMILY CLARKEとWF-1820A', {
+    externalSpans: [
+      { start: 0, end: 5, label: 'PER', layer: 2, score: 0.99 },
+      { start: 6, end: 12, label: 'PER', layer: 2, score: 0.99 },
+      { start: 13, end: 25, label: 'PER', layer: 2, score: 0.99 },
+      { start: 26, end: 34, label: 'ID', layer: 2, score: 0.99 }
+    ],
+    excludeTerms: ['WF-1820A']
+  });
+  assert.ok(r4.maskedText.includes('WF-1820A'));
+  assert.equal(r4.mappings.filter((m) => m.category === 'person').length, 2);
+})();
