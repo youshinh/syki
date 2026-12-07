@@ -379,7 +379,7 @@
       const key = String(payload.reqId);
       const entry = pending.get(key);
       if (!entry || entry.settled) return false;
-      if (entry.topic && topic && entry.topic !== topic) return false;
+      if (entry.topic && topic !== entry.topic) return false;
       entry.cleanup();
       if (entry.rejectOnError && payload.error) {
         entry.reject(new Error(String(payload.error)));
@@ -425,7 +425,7 @@
     const webview = opts.webview !== undefined
       ? opts.webview
       : (targetWindow && targetWindow.chrome ? targetWindow.chrome.webview : null);
-    const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 0;
+    const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 30000;
 
     let nextSeq = 1;
     let disposed = false;

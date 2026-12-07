@@ -540,13 +540,16 @@
   // Follows the textarea's scroll, and reserves the width of its scrollbar (a textarea with a
   // scrollbar wraps that much narrower than a box without one).
   function syncLayerScroll(editor, layer) {
-    const nextTransform = 'translate(' + (-(editor.scrollLeft || 0)) + 'px, ' + (-(editor.scrollTop || 0)) + 'px)';
+    // Batch all DOM layout/scroll reads before any style writes to avoid forced reflow.
+    const scrollLeft = editor.scrollLeft || 0;
+    const scrollTop = editor.scrollTop || 0;
+    const gutter = (editor.offsetWidth || 0) - (editor.clientWidth || 0);
+    const nextTransform = 'translate(' + (-scrollLeft) + 'px, ' + (-scrollTop) + 'px)';
+    const nextRight = (gutter > 0 ? gutter : 0) + 'px';
     if (layer.lastTransform !== nextTransform) {
       layer.inner.style.transform = nextTransform;
       layer.lastTransform = nextTransform;
     }
-    const gutter = (editor.offsetWidth || 0) - (editor.clientWidth || 0);
-    const nextRight = (gutter > 0 ? gutter : 0) + 'px';
     if (layer.lastRight !== nextRight) {
       layer.el.style.right = nextRight;
       layer.lastRight = nextRight;

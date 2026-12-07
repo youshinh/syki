@@ -112,12 +112,15 @@ export default {
           return;
         }
 
+        const safeDiagramType = String(result.diagramType || 'diagram').replace(/[\r\n\[\]()]/g, ' ').trim();
+        const safePath = String(result.savedPath || '').replace(/[\r\n()]/g, '');
+        const safeCode = String(result.code || '').replace(/```/g, '\\`\\`\\`');
         const block = [
           '',
-          `![図解 (${result.diagramType})](${result.savedPath})`,
+          `![図解 (${safeDiagramType})](${safePath})`,
           '',
           '```mermaid',
-          result.code,
+          safeCode,
           '```',
           '',
         ].join('\n');

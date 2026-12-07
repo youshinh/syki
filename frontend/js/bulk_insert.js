@@ -44,6 +44,7 @@
   // Text -> the HTML that reads back as exactly that text. Line breaks stay as they are: the editor keeps them (white-space: pre-wrap),
   // and this way the command needs no <br> elements to unwrap.
   function escapeHtml(text) {
+    if (typeof text !== 'string') text = String(text == null ? '' : text);
     if (text.indexOf('&') === -1 && text.indexOf('<') === -1 && text.indexOf('>') === -1) return text;
     return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   }
@@ -52,6 +53,9 @@
   // The app relies on the `input` event (dirty mark, autosave, line numbers, the tab's copy of the text). Chromium sends one for this
   // command; where an engine sends none, exactly one is sent here, so the caller can count on it either way.
   function exec(editor, text) {
+    if (typeof text !== 'string' || !global.document || typeof global.document.execCommand !== 'function') {
+      return false;
+    }
     let seen = false;
     const mark = function () { seen = true; };
     const canListen = !!editor && typeof editor.addEventListener === 'function';

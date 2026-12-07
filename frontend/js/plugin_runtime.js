@@ -451,7 +451,11 @@
     function registerSettings(spec) {
       if (disposed) return { dispose() {} };
       const res = typeof host.registerSettings === 'function'
-        ? host.registerSettings(Object.assign({}, spec || {}, { pluginId }))
+        ? (Array.isArray(spec)
+            ? host.registerSettings(pluginId, spec)
+            : (host.registerSettings.length >= 2
+                ? host.registerSettings(pluginId, spec || {})
+                : host.registerSettings(Object.assign({}, spec || {}, { pluginId }))))
         : null;
       const release = track(res);
       return { dispose: release };
@@ -545,23 +549,78 @@
       toast,
     };
 
-    function wrapHostNamespace(targetObj) {
+    const hasDeclaredPerms = options && Array.isArray(options.permissions);
+    const permSet = hasDeclaredPerms ? new Set(options.permissions.map((p) => String(p))) : null;
+    const BLOCKED_GLOBALS = new Set(['backend', 'window', 'globalThis', 'self', 'top', 'parent']);
+
+    function hasPermission(req) {
+      if (!permSet) return true;
+      if (permSet.has('*') || permSet.has(req)) return true;
+      for (const p of permSet) {
+        if (p.endsWith(':*') && req.startsWith(p.slice(0, -1))) return true;
+        if (p.startsWith(req + ':')) return true;
+      }
+      return false;
+    }
+
+    function requiredPermissionForPath(pathParts) {
+      if (!pathParts || pathParts.length === 0) return null;
+      const root = pathParts[0];
+      const sub = pathParts[1] || '';
+      if (root === 'exec') {
+        if (sub === 'llm') return 'llm';
+        if (sub === 'shell') return 'shell';
+        if (sub === 'pty') return 'pty';
+        if (sub === 'vision' || sub === 'generateImage' || sub === 'render') return 'media';
+      }
+      if (root === 'flow' && sub === 'decide') return 'decision';
+      if (root === 'knowledge' && (sub === 'semantic' || sub === 'search' || sub === 'semanticSearch')) return 'semantic';
+      if (root === 'input' && (sub === 'voice' || sub === 'meeting')) return 'voice';
+      return null;
+    }
+
+    function assertPathAllowed(pathParts) {
+      const req = requiredPermissionForPath(pathParts);
+      if (!req) return;
+      if (req === 'media' && (hasPermission('vision') || hasPermission('image') || hasPermission('media'))) return;
+      if (req === 'decision' && (hasPermission('decision') || hasPermission('llm'))) return;
+      if (req === 'pty' && (hasPermission('pty') || hasPermission('shell'))) return;
+      if (req === 'semantic' && (hasPermission('semantic') || hasPermission('knowledge'))) return;
+      if (hasPermission(req)) return;
+      const err = new Error('Plugin "' + pluginId + '" lacks permission "' + req + '" for ' + pathParts.join('.'));
+      err.code = 'PERMISSION_DENIED';
+      throw err;
+    }
+
+    function wrapHostNamespace(targetObj, pathParts) {
+      const prefix = pathParts || [];
       return new Proxy(targetObj, {
         get(target, prop, receiver) {
           if (typeof prop === 'symbol') {
             return Reflect.get(target, prop, receiver);
           }
+          if (BLOCKED_GLOBALS.has(prop)) {
+            return undefined;
+          }
+          const nextPath = prefix.concat([String(prop)]);
           const val = target[prop];
           if (typeof val === 'function') {
             return function () {
               if (disposed || controller.signal.aborted) {
                 return Promise.reject(createAbortError('Plugin "' + pluginId + '" has been disposed'));
               }
+              assertPathAllowed(nextPath);
+              if (prefix.length === 2 && prefix[0] === 'sys' && prefix[1] === 'storage' && (prop === 'get' || prop === 'set')) {
+                const args = Array.prototype.slice.call(arguments, 0, 2);
+                while (args.length < 2) args.push(undefined);
+                args[2] = { pluginId };
+                return val.apply(target, args);
+              }
               return val.apply(target, arguments);
             };
           }
           if (val && typeof val === 'object') {
-            return wrapHostNamespace(val);
+            return wrapHostNamespace(val, nextPath);
           }
           return val;
         },
@@ -576,6 +635,9 @@
         if (typeof prop === 'symbol') {
           return Reflect.get(target, prop, receiver);
         }
+        if (BLOCKED_GLOBALS.has(prop)) {
+          return undefined;
+        }
         if (UI_METHODS.has(prop)) {
           return target[prop];
         }
@@ -589,7 +651,7 @@
           };
         }
         if (hostVal && typeof hostVal === 'object') {
-          return wrapHostNamespace(hostVal);
+          return wrapHostNamespace(hostVal, [String(prop)]);
         }
         return undefined;
       },
@@ -702,6 +764,7 @@
 
       const url = overrideUrl || entry.url || pluginModuleUrl(id, entry.rev !== undefined ? entry.rev : 1);
       const scope = createPluginScope(id, hostApi, {
+        permissions: Array.isArray(entry.permissions) ? entry.permissions.slice() : undefined,
         onError(err) {
           rec.lastError = formatError(err);
         },

@@ -64,7 +64,7 @@ check('planExternalChange: ignore the app\'s own save, reload a clean note, flag
   assert.strictEqual(DS.planExternalChange({ tabSig: same, diskSig: other, hasUnsavedText: true }), 'conflict');
   // a tab that never learned the file: a clean one shows the file, one with unsaved text has nothing to compare (the old behaviour)
   assert.strictEqual(DS.planExternalChange({ tabSig: '', diskSig: other, hasUnsavedText: false }), 'reload');
-  assert.strictEqual(DS.planExternalChange({ tabSig: '', diskSig: other, hasUnsavedText: true }), 'ignore');
+  assert.strictEqual(DS.planExternalChange({ tabSig: '', diskSig: other, hasUnsavedText: true }), 'conflict');
   assert.strictEqual(DS.planExternalChange({ tabSig: same, diskSig: '', hasUnsavedText: false }), 'ignore', 'no reading, no decision');
   assert.strictEqual(DS.planExternalChange(null), 'ignore');
 });

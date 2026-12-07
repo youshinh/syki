@@ -3097,19 +3097,31 @@
     // A gutter that is not on screen cannot be measured; it is drawn when it comes back (every path that shows it
     // refreshes the numbers).
     if (!(el.clientWidth > 0)) return;
-    const cs = window.getComputedStyle(el);
-    const fontSize = parseFloat(cs.fontSize) || 14;
-    const cssLine = /px$/.test(cs.lineHeight) ? parseFloat(cs.lineHeight) : NaN;
-    const measured = gutterRowPitch(el, rows);
-    const lineHeight = measured > 0 ? measured : (cssLine > 0 ? cssLine : fontSize * 1.6);
-    const padTop = parseFloat(cs.paddingTop) || 0;
+    let cachedPitch = st ? st.pitch : NaN;
+    let cachedFontSize = st ? st.fontSize : 0;
+    let cachedPadTop = st ? st.padTop : 0;
+    const fontKey = `${(el.style && el.style.fontSize) || ''}|${(lineGutters.get(el) || {}).lines || 0}|${rows ? rows.length : 0}`;
+    if (!st || st.fontKey !== fontKey || !(cachedPitch > 0)) {
+      const cs = window.getComputedStyle(el);
+      cachedFontSize = parseFloat(cs.fontSize) || 14;
+      const cssLine = /px$/.test(cs.lineHeight) ? parseFloat(cs.lineHeight) : NaN;
+      const measured = gutterRowPitch(el, rows);
+      cachedPitch = measured > 0 ? measured : (cssLine > 0 ? cssLine : cachedFontSize * 1.6);
+      cachedPadTop = parseFloat(cs.paddingTop) || 0;
+      if (!st) {
+        st = { overlay: null, sig: '' };
+        resultAccents.set(el, st);
+      }
+      st.fontKey = fontKey;
+      st.pitch = cachedPitch;
+      st.fontSize = cachedFontSize;
+      st.padTop = cachedPadTop;
+    }
+    const lineHeight = cachedPitch;
+    const padTop = cachedPadTop;
     const bars = RB.accentBars(blocks, rows, lineHeight);
     let sig = String(padTop);
     for (let i = 0; i < bars.length; i++) sig += '|' + bars[i].kind.charAt(1) + bars[i].top + ',' + bars[i].height;
-    if (!st) {
-      st = { overlay: null, sig: '' };
-      resultAccents.set(el, st);
-    }
     if (st.overlay && st.sig === sig) return;
     if (!st.overlay) {
       st.overlay = document.createElement('div');
@@ -4683,24 +4695,28 @@
            (activeTabId === secondaryTabId);
   }
 
+  let editorScrollRaf = 0;
   editorEl.addEventListener('scroll', () => {
-    if (!shouldSyncScroll() || isSyncingEditorScroll) return;
-    isSyncingPreviewScroll = true;
-    const maxEditorScroll = editorEl.scrollHeight - editorEl.clientHeight;
-    if (maxEditorScroll > 0) {
-      const ratio = editorEl.scrollTop / maxEditorScroll;
-      const targetPane = secondaryPreviewPane;
-      const activeTab = getActiveTab();
-      const frame = targetPane.querySelector('#html-preview-frame');
-      if (frame && frame.contentWindow) {
-        frame.contentWindow.postMessage({ type: 'scrollRatio', ratio: ratio }, '*');
-      } else {
-        const maxPreviewScroll = targetPane.scrollHeight - targetPane.clientHeight;
-        targetPane.scrollTop = ratio * maxPreviewScroll;
+    if (!shouldSyncScroll() || isSyncingEditorScroll || editorScrollRaf) return;
+    editorScrollRaf = requestAnimationFrame(() => {
+      editorScrollRaf = 0;
+      if (!shouldSyncScroll() || isSyncingEditorScroll) return;
+      isSyncingPreviewScroll = true;
+      const maxEditorScroll = editorEl.scrollHeight - editorEl.clientHeight;
+      if (maxEditorScroll > 0) {
+        const ratio = editorEl.scrollTop / maxEditorScroll;
+        const targetPane = secondaryPreviewPane;
+        const frame = targetPane.querySelector('#html-preview-frame');
+        if (frame && frame.contentWindow) {
+          frame.contentWindow.postMessage({ type: 'scrollRatio', ratio: ratio }, '*');
+        } else {
+          const maxPreviewScroll = targetPane.scrollHeight - targetPane.clientHeight;
+          targetPane.scrollTop = ratio * maxPreviewScroll;
+        }
       }
-    }
-    setTimeout(() => { isSyncingPreviewScroll = false; }, 40);
-  });
+      setTimeout(() => { isSyncingPreviewScroll = false; }, 40);
+    });
+  }, { passive: true });
 
   // The preview moves the editor only when the person is moving the preview (the wheel, a touch, a key, the scrollbar dragged). A preview that is
   // drawn again changes its own height (a diagram is a few lines of text for a moment and then a picture), the browser clamps its scroll position,
@@ -4716,17 +4732,22 @@
   secondaryPreviewPane.addEventListener('pointerdown', () => markPreviewUser(true), { passive: true });
   document.addEventListener('pointerup', () => { if (previewUserActive) markPreviewUser(false); }, true);
 
+  let previewScrollRaf = 0;
   secondaryPreviewPane.addEventListener('scroll', () => {
-    if (!shouldSyncScroll() || isSyncingPreviewScroll || !previewUserActive) return;
-    isSyncingEditorScroll = true;
-    const maxPreviewScroll = secondaryPreviewPane.scrollHeight - secondaryPreviewPane.clientHeight;
-    if (maxPreviewScroll > 0) {
-      const ratio = secondaryPreviewPane.scrollTop / maxPreviewScroll;
-      const maxEditorScroll = editorEl.scrollHeight - editorEl.clientHeight;
-      editorEl.scrollTop = ratio * maxEditorScroll;
-    }
-    setTimeout(() => { isSyncingEditorScroll = false; }, 40);
-  });
+    if (!shouldSyncScroll() || isSyncingPreviewScroll || !previewUserActive || previewScrollRaf) return;
+    previewScrollRaf = requestAnimationFrame(() => {
+      previewScrollRaf = 0;
+      if (!shouldSyncScroll() || isSyncingPreviewScroll || !previewUserActive) return;
+      isSyncingEditorScroll = true;
+      const maxPreviewScroll = secondaryPreviewPane.scrollHeight - secondaryPreviewPane.clientHeight;
+      if (maxPreviewScroll > 0) {
+        const ratio = secondaryPreviewPane.scrollTop / maxPreviewScroll;
+        const maxEditorScroll = editorEl.scrollHeight - editorEl.clientHeight;
+        editorEl.scrollTop = ratio * maxEditorScroll;
+      }
+      setTimeout(() => { isSyncingEditorScroll = false; }, 40);
+    });
+  }, { passive: true });
 
   // Handle messages from sandboxed HTML preview iframe (scrolling & external link opening)
   window.addEventListener('message', (e) => {
@@ -5362,6 +5383,9 @@
 
   function finishLlmTask(reqId, info, status, errorText) {
     if (!info || !(info.isTask || info.listed)) return;
+    if (status === 'completed' && Array.isArray(info.injectedNerves) && info.injectedNerves.length > 0) {
+      recordNerveFired(info.injectedNerves);
+    }
     if (window.TaskManager && window.TaskManager.updateTask) {
       window.TaskManager.updateTask(reqId, { status: status, error: errorText || undefined });
     }
@@ -5485,6 +5509,21 @@
     return { prompt: res.maskedText + preservationNote, mappings, cancelled: false };
   }
 
+  function computePayloadFnv1a64(text) {
+    const str = String(text == null ? '' : text);
+    if (window.EditLedger && typeof window.EditLedger.fnv1a64 === 'function') {
+      return window.EditLedger.fnv1a64(str);
+    }
+    let h = 0xcbf29ce484222325n;
+    const prime = 0x100000001b3n;
+    const mask = 0xffffffffffffffffn;
+    for (let i = 0; i < str.length; i++) {
+      h ^= BigInt(str.charCodeAt(i));
+      h = (h * prime) & mask;
+    }
+    return h.toString(16).padStart(16, '0');
+  }
+
   function preparePromptWithPiiMask(promptPayload, llmCfg, externalSpans) {
     const raw = String(promptPayload == null ? '' : promptPayload);
     if (!raw || !window.PiiMasker || !isCloudEndpoint(llmCfg)) {
@@ -5497,7 +5536,11 @@
         try {
           const maybe = window.sykiPiiExtractor(raw, enabledCategories);
           if (Array.isArray(maybe)) syncSpans = maybe;
-        } catch (e) { /* ignore sync hook error */ }
+        } catch (e) {
+          const errMsg = e && e.message ? e.message : String(e || 'Layer 2 PII extraction failed');
+          console.warn('Layer 2 PII extraction failed (Fail-Closed):', errMsg);
+          return { prompt: raw, mappings: null, cancelled: true, error: errMsg };
+        }
       }
     }
     return applyPiiMaskWithSpans(raw, llmCfg, syncSpans);
@@ -5554,8 +5597,10 @@
       return { activeMappings, maskedHits, nextText };
     };
 
+    let lastPreviewHash = '';
     const refreshPreview = () => {
       const sel = computeSelection();
+      lastPreviewHash = computePayloadFnv1a64(sel.nextText);
       summaryEl.textContent = `${sel.maskedHits}/${res.hitCount}件を仮名化（外すとそのまま送信）`;
       previewEl.textContent = sel.nextText.length > 1000 ? sel.nextText.slice(0, 1000) + '\n...' : sel.nextText;
     };
@@ -5609,7 +5654,14 @@
           return;
         }
         const sel = computeSelection();
-        resolve({ accepted: true, maskedText: sel.nextText, mappings: sel.activeMappings });
+        const sendHash = computePayloadFnv1a64(sel.nextText);
+        resolve({
+          accepted: true,
+          maskedText: sel.nextText,
+          mappings: sel.activeMappings,
+          previewHash: lastPreviewHash,
+          sendHash
+        });
       };
       const onSend = () => cleanup(true);
       const onCancel = () => cleanup(false);
@@ -5659,6 +5711,7 @@
       }
       return { prompt: raw, mappings: null, cancelled: false };
     }
+    const previewHash = computePayloadFnv1a64(res.maskedText);
     const modalResult = await showPiiConfirmModalAsync(res, llmCfg);
     if (modalResult === null) {
       const mappings = Array.isArray(res.mappings) ? res.mappings : [];
@@ -5668,10 +5721,20 @@
       if (typeof window.confirm === 'function' && !window.confirm(msg)) {
         return { prompt: raw, mappings: null, cancelled: true };
       }
+      if (computePayloadFnv1a64(res.maskedText) !== previewHash) {
+        return { prompt: raw, mappings: null, cancelled: true, error: 'PII payload hash mismatch' };
+      }
       return { prompt: res.maskedText, mappings, cancelled: false };
     }
     if (!modalResult.accepted) {
       return { prompt: raw, mappings: null, cancelled: true };
+    }
+    const verifiedSendHash = computePayloadFnv1a64(modalResult.maskedText);
+    if (!modalResult.previewHash || modalResult.previewHash !== modalResult.sendHash || modalResult.previewHash !== verifiedSendHash) {
+      if (typeof showMessage === 'function') {
+        showMessage('送信前プレビューと送信内容のハッシュが一致しないため送信を中止しました', 5000);
+      }
+      return { prompt: raw, mappings: null, cancelled: true, error: 'PII payload hash mismatch' };
     }
     return { prompt: modalResult.maskedText, mappings: modalResult.mappings, cancelled: false };
   }
@@ -5885,14 +5948,14 @@
     };
   }
 
-  function startLlmTask(opts) {
+  async function startLlmTask(opts) {
     const o = opts || {};
     if (!o.tabId || !getTab(o.tabId) || !o.anchorText || typeof o.prompt !== 'string') return null;
 
     let effectivePrompt = o.prompt;
     let piiMappings = Array.isArray(o.piiMappings) ? o.piiMappings : null;
     if (o.piiMappings === undefined) {
-      const masked = preparePromptWithPiiMask(effectivePrompt, config && config.text);
+      const masked = await preparePromptWithPiiMaskAsync(effectivePrompt, o.llmCfg || (config && config.text));
       if (masked.cancelled) {
         applyAnchorReplacement(o.tabId, o.anchorText, o.cancelReplacement || '', o.baseline);
         return null;
@@ -6137,23 +6200,51 @@
 
   async function ensureNerveState() {
     if (cachedNerveState) return cachedNerveState;
-    if (!window.NerveRouter) return { nerves: [], version: 1 };
+    if (!window.NerveRouter) return { nerves: [], meta: { version: 1, nerves: {} }, version: 1 };
     try {
       if (window.backend && typeof window.backend.getNerveState === 'function') {
         const res = await window.backend.getNerveState();
         const meta = window.NerveRouter.parseMeta(res && res.metaJson);
         const nerves = window.NerveRouter.parseNerveTsv((res && res.tsv) || '', meta);
-        cachedNerveState = { nerves, version: meta.version || 1 };
+        cachedNerveState = { nerves, meta, version: meta.version || 1 };
         return cachedNerveState;
       }
     } catch (e) {
       console.warn('getNerveState failed:', e);
     }
-    return { nerves: [], version: 1 };
+    return { nerves: [], meta: { version: 1, nerves: {} }, version: 1 };
   }
 
-  function resolveActiveSlot() {
-    const tcfg = (config && config.text) || {};
+  function recordNerveFired(injectedNerves) {
+    if (!cachedNerveState || !window.NerveRouter || !Array.isArray(injectedNerves) || injectedNerves.length === 0) return;
+    const firedIds = new Set(injectedNerves.map((n) => (typeof n === 'string' ? n : n && n.id)).filter(Boolean));
+    if (firedIds.size === 0) return;
+    const nowIso = new Date().toISOString();
+    const meta = cachedNerveState.meta || { version: cachedNerveState.version || 1, nerves: {} };
+    if (!meta.nerves || typeof meta.nerves !== 'object') meta.nerves = {};
+    for (let i = 0; i < cachedNerveState.nerves.length; i++) {
+      const n = cachedNerveState.nerves[i];
+      if (firedIds.has(n.id)) {
+        n.last_fired_at = nowIso;
+        if (!meta.nerves[n.id]) meta.nerves[n.id] = {};
+        meta.nerves[n.id].last_fired_at = nowIso;
+      }
+    }
+    cachedNerveState.meta = meta;
+    if (window.backend && typeof window.backend.saveNerveState === 'function') {
+      try {
+        const tsv = window.NerveRouter.serializeNerveTsv(cachedNerveState.nerves);
+        Promise.resolve(window.backend.saveNerveState(tsv, JSON.stringify(meta))).catch((e) => {
+          console.warn('saveNerveState failed:', e);
+        });
+      } catch (e) {
+        console.warn('saveNerveState failed:', e);
+      }
+    }
+  }
+
+  function resolveSlotForCfg(cfg) {
+    const tcfg = cfg || (config && config.text) || {};
     const provider = String(tcfg.provider || '').toLowerCase();
     const model = String(tcfg.model || '').toLowerCase();
     if (provider === 'syki-lite' || model.includes('syki-lite')) {
@@ -6161,6 +6252,10 @@
       return '3';
     }
     return 'C';
+  }
+
+  function resolveActiveSlot() {
+    return resolveSlotForCfg(config && config.text);
   }
 
   async function applyNerveRoutingToPrompt(opts) {
@@ -6177,9 +6272,11 @@
       op: o.op || 'ask',
       tabKind,
       text: `${o.instruction || ''}\n${o.targetText || ''}`,
-      defaultSlot: resolveActiveSlot(),
+      explicitSlot: o.explicitSlot || undefined,
+      defaultSlot: o.defaultSlot || resolveActiveSlot(),
     });
-    const promptPayload = sel.injectionText
+    const hasRag = Array.isArray(o.ragChunks) && o.ragChunks.length > 0;
+    const promptPayload = (sel.injectionText || hasRag)
       ? window.NerveRouter.injectBeforeUserQuery({
           ragChunks: o.ragChunks,
           injectionText: sel.injectionText,
@@ -9239,20 +9336,23 @@
       const rawPromptPayload = isJa
         ? `以下のテキストを、次の指示に沿って自然に書き直し、書き直した後のテキストのみを出力してください。挨拶・解説・前置き・引用符などは一切含めず、書き直した本文のみを直接出力してください。\n\n【指示】:\n${effectiveInstruction}\n\n【対象テキスト】:\n${targetText}`
         : `Rewrite the following text according to the instruction below. Output ONLY the rewritten text, with no greetings, explanations, or conversational filler.\n\n[Instruction]:\n${effectiveInstruction}\n\n[Text]:\n${targetText}`;
+      const routedRewrite = await resolveRoutedTextModelAsync({
+        inputText: targetText,
+        instruction: effectiveInstruction,
+        opKind: 'rewrite',
+        promptPayload: rawPromptPayload
+      });
+      const rewriteSlot = resolveSlotForCfg(routedRewrite.cfg);
       const nerveApplied = await applyNerveRoutingToPrompt({
         op: 'rewrite',
         tabPath: curTab.path || '',
         instruction: effectiveInstruction,
         targetText,
-        promptPayload: rawPromptPayload,
+        promptPayload: routedRewrite.prompt,
+        explicitSlot: routedRewrite.by === 'syki-decision' ? rewriteSlot : undefined,
+        defaultSlot: rewriteSlot,
       });
-      const routedRewrite = await resolveRoutedTextModelAsync({
-        inputText: targetText,
-        instruction: effectiveInstruction,
-        opKind: 'rewrite',
-        promptPayload: nerveApplied.promptPayload
-      });
-      const piiRewrite = await preparePromptWithPiiMaskAsync(routedRewrite.prompt, routedRewrite.cfg);
+      const piiRewrite = await preparePromptWithPiiMaskAsync(nerveApplied.promptPayload, routedRewrite.cfg);
       if (piiRewrite.cancelled) {
         return;
       }
@@ -9360,21 +9460,23 @@
     updateStatusBar();
     closeInlinePromptBar();
 
+    const routedAsk = await resolveRoutedTextModelAsync({
+      inputText: targetText,
+      instruction,
+      opKind: isDiagramRoute ? 'mermaid' : 'ask',
+      promptPayload: finalPrompt
+    });
+    const askSlot = resolveSlotForCfg(routedAsk.cfg);
     const nerveAppliedAsk = await applyNerveRoutingToPrompt({
       op: isDiagramRoute ? 'mermaid' : 'ask',
       tabPath: curTab.path || '',
       instruction,
       targetText,
-      promptPayload: finalPrompt,
+      promptPayload: routedAsk.prompt,
+      explicitSlot: routedAsk.by === 'syki-decision' ? askSlot : undefined,
+      defaultSlot: askSlot,
     });
-
-    const routedAsk = await resolveRoutedTextModelAsync({
-      inputText: targetText,
-      instruction,
-      opKind: isDiagramRoute ? 'mermaid' : 'ask',
-      promptPayload: nerveAppliedAsk.promptPayload
-    });
-    const piiAsk = await preparePromptWithPiiMaskAsync(routedAsk.prompt, routedAsk.cfg);
+    const piiAsk = await preparePromptWithPiiMaskAsync(nerveAppliedAsk.promptPayload, routedAsk.cfg);
     if (piiAsk.cancelled) {
       applyAnchorReplacement(curTab.id, anchorText, '', baseline);
       return;
@@ -10859,7 +10961,7 @@ OUTPUT FORMAT:
         }
         let finalPrompt = piiImg ? piiImg.prompt : imageGenPrompt;
         if (piiImg && piiImg.mappings && piiImg.mappings.length > 0) {
-          finalPrompt += '\n\n(Note: Do not render literal bracketed placeholders such as [組織A] or [人物A] as visible text in the image.)';
+          finalPrompt += '\n\n(Note: Do not render literal bracketed placeholders such as [[ORG_A]] or [[PER_A]] as visible text in the image.)';
         }
         window.backend.generateImageAsync(reqId, finalPrompt, JSON.stringify(imageConfig), curTab.path || '');
       }).catch((err) => {
