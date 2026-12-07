@@ -2,7 +2,7 @@
 //
 // Replaces custom dictionary terms and built-in PII patterns (emails, Japanese phone numbers,
 // postal codes/addresses, 12/16-digit IDs, API keys/tokens) with non-Markdown-colliding
-// placeholders such as [組織A], [メールA], [電話A], etc., and restores them deterministically
+// placeholders such as [[ORG_A]], [[MAIL_A]], [[TEL_A]], etc., and restores them deterministically
 // from the returned mapping table.
 //
 // Cost model: loading this file only defines functions. Nothing runs until maskText/unmaskText

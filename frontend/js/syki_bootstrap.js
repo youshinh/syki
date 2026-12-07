@@ -158,12 +158,12 @@
       onPipeIn: mediaApi.onPipeIn,
 
       storage: {
-        async get(key, fallback) {
-          const val = await core.sys.storage.get(key);
+        async get(key, fallback, opts) {
+          const val = await core.sys.storage.get(key, opts);
           return val === undefined ? fallback : val;
         },
-        async set(key, value) {
-          await core.sys.storage.set(key, value);
+        async set(key, value, opts) {
+          await core.sys.storage.set(key, value, opts);
         },
       },
     });

@@ -459,6 +459,7 @@ async function runTests() {
   // 5. PluginManager lifecycle with all 3 real plugins
   await test('platform.pluginManager.loadAll loads all 3 real plugins via dynamic import() and platform.dispose() unloads them', async () => {
     const platform = createSykiPlatform({
+      pluginManager: { policyCheck: () => true },
       editorAdapter: createFakeEditor(),
     });
 

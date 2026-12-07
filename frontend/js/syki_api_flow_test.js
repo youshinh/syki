@@ -176,6 +176,15 @@ async function runTests() {
     );
 
     const pty = await api.exec.pty.open({ shell: 'pwsh' });
+
+    // Fail-closed: missing allow verdict or unknown verdict must reject
+    const fcApi = createSykiFlowApi({
+      ...guard,
+      runProgram: async (prog) => (prog === 'empty' ? {} : { verdict: 'block', reason: 'blocked' }),
+    });
+    await assert.rejects(() => fcApi.exec.shell('empty', []), (err) => err.code === 'POLICY_DENIED');
+    await assert.rejects(() => fcApi.exec.shell('other', []), (err) => err.code === 'POLICY_DENIED');
+
     assert.strictEqual(pty.sessionId, 'pty-1');
     assert.strictEqual(guard.snapshot().active, 0);
   }

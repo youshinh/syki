@@ -87,6 +87,40 @@ impl ExtRoots {
         None
     }
 
+    /// Resolves the installed `plugins/<id>/plugin.js` file on disk (portable_dir takes precedence).
+    pub fn resolve_plugin_entry(&self, plugin_id: &str) -> Option<ResolvedFile> {
+        if self.safe_mode {
+            return None;
+        }
+        let id = plugin_id.trim();
+        if id.is_empty()
+            || id == "."
+            || id == ".."
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return None;
+        }
+        if let Some(ref portable) = self.portable_dir {
+            let p = portable.join("plugins").join(id).join("plugin.js");
+            if p.is_file() {
+                return Some(ResolvedFile {
+                    path: p,
+                    is_portable: true,
+                });
+            }
+        }
+        let d = self.data_dir.join("plugins").join(id).join("plugin.js");
+        if d.is_file() {
+            return Some(ResolvedFile {
+                path: d,
+                is_portable: false,
+            });
+        }
+        None
+    }
+
     /// Discovers installed plugins (`plugins/<id>/plugin.js`) in portable_dir (precedence)
     /// and data_dir, returning deterministic preload descriptors.
     pub fn list_plugins(&self) -> Vec<serde_json::Value> {

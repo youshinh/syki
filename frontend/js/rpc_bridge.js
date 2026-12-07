@@ -87,8 +87,9 @@
         if (req.expectedHash && req.expectedHash !== previousHash) {
           rpcFail('conflict', 'conflict: expected hash ' + req.expectedHash + ' but buffer is at ' + previousHash);
         }
-        if (req.expectedGeneration > 0 && req.expectedGeneration !== req.currentGeneration) {
-          rpcFail('conflict', 'conflict: expected generation ' + req.expectedGeneration + ' but buffer is at ' + req.currentGeneration);
+        const actualGeneration = typeof port.getGeneration === 'function' ? port.getGeneration(tab.id) : tab.generation;
+        if (req.expectedGeneration > 0 && typeof actualGeneration === 'number' && req.expectedGeneration !== actualGeneration) {
+          rpcFail('conflict', 'conflict: expected generation ' + req.expectedGeneration + ' but buffer is at ' + actualGeneration);
         }
         writeTabText(tab, req.content, req.mode, req.range);
         return { tab_id: tab.id, previous_hash: previousHash, hash: rpcHash(getTabText(tab.id)) };
@@ -161,7 +162,9 @@
         const background = !!spec.background;
         const existing = spec.path ? port.findTabByPath(spec.path) : null;
         if (existing) {
-          port.adoptDiskText(existing, typeof spec.content === 'string' ? lfText(spec.content) : undefined, spec.content);
+          if (!existing.isDirty || spec.force === true) {
+            port.adoptDiskText(existing, typeof spec.content === 'string' ? lfText(spec.content) : undefined, spec.content);
+          }
           if (!background) port.showTab(existing.id);
           return { id: existing.id, title: existing.title || '', path: existing.path || '', existing: true };
         }

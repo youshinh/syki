@@ -271,9 +271,9 @@ export interface SykiUIAPI {
 export interface SykiFlowAPI {
   steps<T>(
     initial: T,
-    steps: Array<{ label: string; run: (val: any, signal: AbortSignal) => Promise<any> }>,
+    steps: Array<{ label: string; run: (val: unknown, signal: AbortSignal) => Promise<unknown> }>,
     opts?: { progress?: ProgressHandle; signal?: AbortSignal }
-  ): Promise<any>;
+  ): Promise<unknown>;
   parallel<T extends readonly Promise<unknown>[]>(
     tasks: T
   ): Promise<{ [K in keyof T]: Awaited<T[K]> }>;

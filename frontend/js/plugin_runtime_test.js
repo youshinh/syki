@@ -196,6 +196,7 @@ async function testCircuitBreakerAutoIsolation() {
   const importedUrls = [];
   const host = makeFakeHost();
   const manager = Runtime.createPluginManager({
+    policyCheck: () => true,
     breaker: breaker2,
     hostApi: host.hostApi,
     importer: async (url) => {
@@ -524,6 +525,7 @@ async function testHotReloadZeroLeaks() {
   let firedEvents = [];
 
   const manager = Runtime.createPluginManager({
+    policyCheck: () => true,
     hostApi: host.hostApi,
     importer: async (url) => {
       importedUrls.push(url);
@@ -605,6 +607,69 @@ async function testHotReloadZeroLeaks() {
   for (const fn of tests) {
     await fn();
   }
+
+  // Default policyCheck must fail-closed when omitted
+  {
+    const host = makeFakeHost();
+    const mgr = Runtime.createPluginManager({
+      hostApi: host.hostApi,
+      importer: async () => ({ init() {} }),
+    });
+    const st = await mgr.loadAll([{ id: 'untrusted', name: 'Untrusted' }]);
+    assert.strictEqual(st[0].status, 'blocked');
+  }
+
+  // Module-exported permissions must propagate into scope and absent permissions must fail closed
+  {
+    let llmCalls = 0;
+    const mgr = Runtime.createPluginManager({
+      policyCheck: () => true,
+      hostApi: {
+        exec: {
+          llm: async () => { llmCalls += 1; return 'ok'; },
+          shell: async () => 'nope',
+        },
+        sys: {
+          registerCommand(def) { this._lastCmd = def; return { dispose() {} }; },
+        },
+      },
+      importer: async (url) => {
+        if (url.includes('with-perms')) {
+          return {
+            default: {
+              id: 'with-perms',
+              permissions: ['llm'],
+              async init(api) {
+                await api.exec.llm('hi');
+                api.sys.registerCommand({ id: 'cmd-1', exposeRpc: true, run() {} });
+                let shellBlocked = false;
+                try { await api.exec.shell('echo', ['x']); } catch (e) { shellBlocked = e && e.code === 'PERMISSION_DENIED'; }
+                assert.strictEqual(shellBlocked, true);
+              },
+            },
+          };
+        }
+        return {
+          default: {
+            id: 'no-perms',
+            async init(api) {
+              let llmBlocked = false;
+              try { await api.exec.llm('hi'); } catch (e) { llmBlocked = e && e.code === 'PERMISSION_DENIED'; }
+              assert.strictEqual(llmBlocked, true);
+            },
+          },
+        };
+      },
+    });
+    const st = await mgr.loadAll([
+      { id: 'with-perms', name: 'With Perms', url: '/__ext/r/1/plugins/with-perms/plugin.js' },
+      { id: 'no-perms', name: 'No Perms', url: '/__ext/r/1/plugins/no-perms/plugin.js' },
+    ]);
+    assert.strictEqual(st[0].status, 'active');
+    assert.strictEqual(st[1].status, 'active');
+    assert.strictEqual(llmCalls, 1);
+  }
+
   console.log('plugin_runtime_test: all ' + tests.length + ' tests passed');
 })().catch((err) => {
   console.error('plugin_runtime_test FAILED:', err);

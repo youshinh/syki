@@ -102,13 +102,36 @@ impl CoreState {
         candidates.into_iter().find(|p| p.is_dir())
     }
 
+    pub fn evaluate_plugin_reload_policy(
+        &self,
+        plugin_id: &str,
+        content_bytes: &[u8],
+    ) -> syki_core::policy::PolicyDecision {
+        self.policy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .evaluate_plugin_reload(plugin_id, content_bytes)
+    }
+
+    pub fn evaluate_rpc_plugin_run_policy(
+        &self,
+        plugin_id: &str,
+        command_id: &str,
+        expose_rpc: bool,
+    ) -> syki_core::policy::PolicyDecision {
+        self.policy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .evaluate_rpc_plugin_run(plugin_id, command_id, expose_rpc)
+    }
+
     pub fn set_event_sender(&self, sender: EventSender) {
-        *self.event_sender.lock().expect("event_sender mutex") = Some(sender);
+        *self.event_sender.lock().unwrap_or_else(|e| e.into_inner()) = Some(sender);
     }
 
     pub fn set_host_handle(&self, handle: HostHandle) {
         self.set_event_sender(handle.event_sender.clone());
-        *self.host_handle.lock().expect("host_handle mutex") = Some(handle);
+        *self.host_handle.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
     }
 
     pub fn dispatch(&self, req: &RpcRequest) -> RpcResponse {
@@ -360,12 +383,14 @@ impl CoreState {
                 if let Err(e) = std::fs::create_dir_all(&self.env.data_dir) {
                     return RpcResponse::err(&req.id, format!("saveNerveState failed: {e}"));
                 }
-                if let Err(e) = std::fs::write(self.env.data_dir.join("nerve.tsv"), tsv.as_bytes())
-                {
+                if let Err(e) = syki_core::storage::atomic::write_atomic_bytes(
+                    &self.env.data_dir.join("nerve.tsv"),
+                    tsv.as_bytes(),
+                ) {
                     return RpcResponse::err(&req.id, format!("saveNerveState failed: {e}"));
                 }
-                if let Err(e) = std::fs::write(
-                    self.env.data_dir.join("nerve_meta.json"),
+                if let Err(e) = syki_core::storage::atomic::write_atomic_bytes(
+                    &self.env.data_dir.join("nerve_meta.json"),
                     meta_to_write.as_bytes(),
                 ) {
                     return RpcResponse::err(&req.id, format!("saveNerveState failed: {e}"));
@@ -1121,6 +1146,64 @@ impl CoreState {
                 RpcResponse::ok(&req.id, json!(log))
             }
 
+            "evaluatePluginLoad" => {
+                let plugin_id = param_str(&req.params, 0, "pluginId").unwrap_or_default();
+                let id = plugin_id.trim();
+                if id.is_empty() {
+                    return RpcResponse::ok(
+                        &req.id,
+                        json!({
+                            "allowed": false,
+                            "verdict": PolicyVerdict::Deny,
+                            "reason": "pluginId is required",
+                            "sha256": ""
+                        }),
+                    );
+                }
+                let roots = crate::ext_store::ExtRoots::new(
+                    crate::ext_store::portable_dir_from_exe(),
+                    self.env.data_dir.clone(),
+                    crate::ext_store::safe_mode_from_args(),
+                );
+                let Some(resolved) = roots.resolve_plugin_entry(id) else {
+                    return RpcResponse::ok(
+                        &req.id,
+                        json!({
+                            "allowed": false,
+                            "verdict": PolicyVerdict::Deny,
+                            "reason": format!("plugin file not found: {id}"),
+                            "sha256": ""
+                        }),
+                    );
+                };
+                let Ok(bytes) = std::fs::read(&resolved.path) else {
+                    return RpcResponse::ok(
+                        &req.id,
+                        json!({
+                            "allowed": false,
+                            "verdict": PolicyVerdict::Deny,
+                            "reason": format!("failed to read plugin file: {id}"),
+                            "sha256": ""
+                        }),
+                    );
+                };
+                let sha256 = PolicyDecisionEngine::sha256_hex(&bytes);
+                let decision = self
+                    .policy
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .evaluate_plugin_load(id, &bytes);
+                RpcResponse::ok(
+                    &req.id,
+                    json!({
+                        "allowed": decision.verdict == PolicyVerdict::Allow,
+                        "verdict": decision.verdict,
+                        "reason": decision.reason,
+                        "sha256": sha256
+                    }),
+                )
+            }
+
             "approvePlugin" => {
                 let plugin_id = param_str(&req.params, 0, "pluginId").unwrap_or_default();
                 let sha256_hex = param_str(&req.params, 1, "sha256")
@@ -1393,11 +1476,26 @@ impl CoreState {
                 RpcResponse::ok(&req.id, self.pty_mgr.list_sessions())
             }
             "ptyStart" => {
+                let decision = self
+                    .policy
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .evaluate_pty_open();
+                if decision.verdict != PolicyVerdict::Allow {
+                    return RpcResponse::err(
+                        &req.id,
+                        format!("PTY denied by policy ({:?}): {}", decision.verdict, decision.reason),
+                    );
+                }
                 let preset = param_str(&req.params, 0, "preset").unwrap_or_else(|| "cmd".into());
                 let dir = param_str(&req.params, 1, "dir").unwrap_or_default();
                 let cols = param_u64(&req.params, 2, "cols").unwrap_or(100) as u16;
                 let rows = param_u64(&req.params, 3, "rows").unwrap_or(30) as u16;
-                let sender = self.event_sender.lock().expect("event_sender mutex").clone();
+                let sender = self
+                    .event_sender
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
                 match self
                     .pty_mgr
                     .start_session_with_size("", &preset, &dir, "", cols, rows, sender)
@@ -1407,13 +1505,28 @@ impl CoreState {
                 }
             }
             "ptyStartWithOptions" => {
+                let decision = self
+                    .policy
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .evaluate_pty_open();
+                if decision.verdict != PolicyVerdict::Allow {
+                    return RpcResponse::err(
+                        &req.id,
+                        format!("PTY denied by policy ({:?}): {}", decision.verdict, decision.reason),
+                    );
+                }
                 let explicit_id = param_str(&req.params, 0, "explicitId").unwrap_or_default();
                 let preset = param_str(&req.params, 1, "preset").unwrap_or_else(|| "cmd".into());
                 let dir = param_str(&req.params, 2, "dir").unwrap_or_default();
                 let label = param_str(&req.params, 3, "label").unwrap_or_default();
                 let cols = param_u64(&req.params, 6, "cols").unwrap_or(100) as u16;
                 let rows = param_u64(&req.params, 7, "rows").unwrap_or(30) as u16;
-                let sender = self.event_sender.lock().expect("event_sender mutex").clone();
+                let sender = self
+                    .event_sender
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
                 match self.pty_mgr.start_session_with_size(
                     &explicit_id,
                     &preset,
@@ -1651,11 +1764,28 @@ impl CoreState {
     }
 
     fn ensure_watcher_and_watch(&self, path: &Path) -> Result<(), String> {
-        let mut guard = self.watcher.lock().expect("watcher mutex");
+        let mut guard = self.watcher.lock().unwrap_or_else(|e| e.into_inner());
         if guard.is_none() {
-            let sender_slot = self.event_sender.lock().expect("event_sender mutex").clone();
+            let sender_slot = self
+                .event_sender
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
             let watcher = ActiveFileWatcher::start(Arc::new(move |changed_path| {
-                if let Ok(loaded) = NoteFileStore::read_note(&changed_path) {
+                let mut loaded_opt = None;
+                for attempt in 0..4 {
+                    match NoteFileStore::read_note(&changed_path) {
+                        Ok(loaded) => {
+                            loaded_opt = Some(loaded);
+                            break;
+                        }
+                        Err(_) if attempt < 3 => {
+                            std::thread::sleep(std::time::Duration::from_millis(15));
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if let Some(loaded) = loaded_opt {
                     if let Some(sender) = sender_slot.as_ref() {
                         sender(RpcEvent {
                             topic: "file:changed".to_string(),
@@ -2297,6 +2427,16 @@ mod tests {
         state.set_event_sender(Arc::new(move |ev| {
             let _ = tx.send(ev);
         }));
+
+        let denied = state.dispatch(&req(
+            "ptyStartWithOptions",
+            json!(["rpc-pty-1", "cmd", ".", "Test", "", false, 80, 24]),
+        ));
+        assert!(!denied.ok, "ptyStartWithOptions must be blocked when allow_pty is false");
+
+        let mut trust_reg = TrustRegistry::default();
+        trust_reg.allow_pty = true;
+        *state.policy.lock().unwrap_or_else(|e| e.into_inner()) = PolicyDecisionEngine::new(trust_reg);
 
         let started = state.dispatch(&req(
             "ptyStartWithOptions",

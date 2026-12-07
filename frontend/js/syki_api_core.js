@@ -609,6 +609,7 @@
 
         const record = {
           id,
+          pluginId: (typeof def.pluginId === 'string' && def.pluginId.trim()) ? def.pluginId.trim() : defaultPluginId,
           title: toText(def.title),
           shortcut: def.shortcut ? String(def.shortcut) : '',
           normalizedShortcut: shortcutRegistered ? normShortcut : '',
@@ -646,6 +647,16 @@
         if (!cmd) return false;
         cmd.run(keyEvent);
         return true;
+      },
+
+      getCommandMeta(id) {
+        const cmd = commands.get(toText(id).trim());
+        if (!cmd) return null;
+        return {
+          id: cmd.id,
+          pluginId: cmd.pluginId || defaultPluginId,
+          exposeRpc: Boolean(cmd.exposeRpc)
+        };
       },
 
       runCommand(id, args, opts) {

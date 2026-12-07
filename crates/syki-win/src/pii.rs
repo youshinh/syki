@@ -593,9 +593,10 @@ pub fn trim_span_edges_and_honorifics(
         return (byte_start, byte_end);
     }
     if let Some(sub) = text.get(byte_start..byte_end) {
-        let ltrimmed = sub.trim_start_matches(|c: char| c.is_whitespace());
+        let is_trim_ws = |c: char| matches!(c, ' ' | '\t' | '\r' | '\n' | '\u{3000}');
+        let ltrimmed = sub.trim_start_matches(is_trim_ws);
         byte_start += sub.len() - ltrimmed.len();
-        let rtrimmed = ltrimmed.trim_end_matches(|c: char| c.is_whitespace());
+        let rtrimmed = ltrimmed.trim_end_matches(is_trim_ws);
         byte_end = byte_start + rtrimmed.len();
     }
     if label == "PER" && byte_end > byte_start {
@@ -767,6 +768,58 @@ pub fn extract_pii_spans(data_dir: &Path, text: &str) -> Result<Vec<PiiSpan>, St
     Ok(out)
 }
 
+fn build_sliding_windows(
+    all_ids: &[u32],
+    all_mask: &[u32],
+    all_offsets: &[(usize, usize)],
+    max_seq_len: usize,
+    stride: usize,
+) -> Vec<(Vec<u32>, Vec<u32>, Vec<(usize, usize)>)> {
+    let total_len = all_ids.len();
+    if total_len == 0 || max_seq_len < 3 {
+        return Vec::new();
+    }
+    let has_cls = all_offsets.first().map(|&(s, e)| s == 0 && e == 0).unwrap_or(false);
+    let has_sep = total_len > 1
+        && all_offsets.last().map(|&(s, e)| s == 0 && e == 0).unwrap_or(false);
+    let cls_id = if has_cls { Some(all_ids[0]) } else { None };
+    let sep_id = if has_sep { Some(all_ids[total_len - 1]) } else { None };
+
+    let content_start = if has_cls { 1 } else { 0 };
+    let content_end = if has_sep { total_len - 1 } else { total_len };
+    let special_count = usize::from(has_cls) + usize::from(has_sep);
+    let chunk_max = max_seq_len.saturating_sub(special_count).max(1);
+    let step = chunk_max.saturating_sub(stride).max(1);
+
+    let mut windows = Vec::new();
+    let mut pos = content_start;
+    while pos < content_end {
+        let end = (pos + chunk_max).min(content_end);
+        let mut ids = Vec::with_capacity((end - pos) + special_count);
+        let mut mask = Vec::with_capacity((end - pos) + special_count);
+        let mut offsets = Vec::with_capacity((end - pos) + special_count);
+        if let Some(cid) = cls_id {
+            ids.push(cid);
+            mask.push(1);
+            offsets.push((0, 0));
+        }
+        ids.extend_from_slice(&all_ids[pos..end]);
+        mask.extend_from_slice(&all_mask[pos..end]);
+        offsets.extend_from_slice(&all_offsets[pos..end]);
+        if let Some(sid) = sep_id {
+            ids.push(sid);
+            mask.push(1);
+            offsets.push((0, 0));
+        }
+        windows.push((ids, mask, offsets));
+        if end == content_end {
+            break;
+        }
+        pos += step;
+    }
+    windows
+}
+
 fn run_ner_on_text(
     engine: &mut LoadedPiiEngine,
     text: &str,
@@ -791,18 +844,13 @@ fn run_ner_on_text(
             }
         }
     } else {
-        // Sliding window with center-weighted logit integration
-        let step = MAX_SEQ_LEN.saturating_sub(STRIDE).max(1);
+        // Sliding window with [CLS]/[SEP] re-insertion per chunk (aligned with Python tokenizer stride)
+        let windows = build_sliding_windows(all_ids, all_mask, all_offsets, MAX_SEQ_LEN, STRIDE);
         let mut span_acc: HashMap<(usize, usize), (Vec<f32>, f32)> = HashMap::new();
         let mut ordered_keys: Vec<(usize, usize)> = Vec::new();
 
-        let mut start_idx = 0usize;
-        while start_idx < total_len {
-            let end_idx = (start_idx + MAX_SEQ_LEN).min(total_len);
-            let win_ids = &all_ids[start_idx..end_idx];
-            let win_mask = &all_mask[start_idx..end_idx];
-            let win_offsets = &all_offsets[start_idx..end_idx];
-            let logits = run_window_logits(&mut engine.session, win_ids, win_mask)?;
+        for (win_ids, win_mask, win_offsets) in windows {
+            let logits = run_window_logits(&mut engine.session, &win_ids, &win_mask)?;
             let center = win_ids.len() as f32 / 2.0;
 
             for (i, &(s, e)) in win_offsets.iter().enumerate() {
@@ -823,10 +871,6 @@ fn run_ner_on_text(
                     span_acc.insert(key, (weighted, weight));
                 }
             }
-            if end_idx == total_len {
-                break;
-            }
-            start_idx += step;
         }
 
         ordered_keys.sort_unstable();
@@ -1047,6 +1091,65 @@ mod tests {
         let e = s + "  山田太郎様 ".len();
         let (ts, te) = trim_span_edges_and_honorifics(text, s, e, "PER");
         assert_eq!(&text[ts..te], "山田太郎");
+
+        let text_fw = "　\u{3000}鈴木一郎部長\u{3000}\t";
+        let (ts2, te2) = trim_span_edges_and_honorifics(text_fw, 0, text_fw.len(), "PER");
+        assert_eq!(&text_fw[ts2..te2], "鈴木一郎");
+    }
+
+    #[test]
+    fn test_build_sliding_windows_reinserts_cls_sep() {
+        // Simulate 1024-token sequence with [CLS]=101 at start and [SEP]=102 at end
+        let mut ids = vec![101u32];
+        let mut mask = vec![1u32];
+        let mut offsets = vec![(0usize, 0usize)];
+        for i in 1..=1022u32 {
+            ids.push(1000 + i);
+            mask.push(1);
+            offsets.push(((i as usize - 1) * 3, (i as usize) * 3));
+        }
+        ids.push(102);
+        mask.push(1);
+        offsets.push((0, 0));
+
+        let windows = build_sliding_windows(&ids, &mask, &offsets, MAX_SEQ_LEN, STRIDE);
+        assert!(windows.len() >= 2, "expected multiple sliding windows");
+        for (w_ids, w_mask, w_offsets) in &windows {
+            assert!(w_ids.len() <= MAX_SEQ_LEN);
+            assert_eq!(w_ids.len(), w_mask.len());
+            assert_eq!(w_ids.len(), w_offsets.len());
+            assert_eq!(w_ids.first().copied(), Some(101), "each chunk must start with [CLS]");
+            assert_eq!(w_ids.last().copied(), Some(102), "each chunk must end with [SEP]");
+            assert_eq!(w_offsets.first().copied(), Some((0, 0)));
+            assert_eq!(w_offsets.last().copied(), Some((0, 0)));
+        }
+    }
+
+    #[test]
+    fn test_golden_tokenizer_contract_if_present() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let tok_path = root.join("tools/pii/artifacts/smoke/tokenizer/tokenizer.json");
+        let golden_path = root.join("tools/pii/golden_tokenizer.jsonl");
+        if !tok_path.is_file() || !golden_path.is_file() {
+            return;
+        }
+        let tokenizer = Tokenizer::from_file(&tok_path).expect("load tokenizer.json");
+        let raw = std::fs::read_to_string(&golden_path).expect("read golden_tokenizer.jsonl");
+        let mut count = 0usize;
+        for line in raw.lines().filter(|l| !l.trim().is_empty()) {
+            let v: serde_json::Value = serde_json::from_str(line).expect("parse golden jsonl");
+            let text = v["text"].as_str().expect("text");
+            let expected_ids: Vec<u32> = v["input_ids"]
+                .as_array()
+                .expect("input_ids")
+                .iter()
+                .map(|x| x.as_u64().unwrap() as u32)
+                .collect();
+            let enc = tokenizer.encode(text, false).expect("encode");
+            assert_eq!(enc.get_ids(), expected_ids.as_slice(), "mismatch for {text}");
+            count += 1;
+        }
+        assert!(count >= 20, "expected >= 20 golden tokenizer cases, got {count}");
     }
 
     #[test]

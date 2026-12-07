@@ -1,109 +1,75 @@
 {
+  "transport": "windows_named_pipe",
   "session_example": {
     "pid": 4242,
-    "port": 49152,
-    "token": "fixture-secret-token-0123456789abcdef",
-    "started_at": "2026-09-18T10:24:00Z"
+    "pipe_name": "\\\\.\\pipe\\syki-primary",
+    "token": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   },
-  "error_codes": {
-    "unauthorized": -32000,
-    "conflict": -32001,
-    "not_found": -32002,
-    "no_selection": -32003
-  },
-  "read_only_methods": [
-    "buffer.get",
-    "buffer.get_selection",
-    "tab.list"
-  ],
-  "protected_methods": [
-    "buffer.set",
-    "tab.open",
-    "ui.set",
-    "pty.exec",
-    "ocr.run",
-    "speech.transcribe"
-  ],
+  "dacl_policy": "current_user_sid_only",
+  "first_instance_flag": "FILE_FLAG_FIRST_PIPE_INSTANCE",
   "cases": [
     {
-      "name": "read_no_auth_allowed",
-      "method": "buffer.get",
+      "name": "empty_auth_denied",
+      "action": "rpc",
+      "method": "plugin.list",
       "auth": "",
-      "expect_ok": true
+      "expect_ok": false,
+      "expect_error_contains": "unauthorized",
+      "must_not_leak": true
     },
     {
-      "name": "read_sel_no_auth_allowed",
-      "method": "buffer.get_selection",
-      "auth": "",
-      "expect_ok": true
-    },
-    {
-      "name": "tab_list_no_auth_allowed",
-      "method": "tab.list",
-      "auth": "",
-      "expect_ok": true
-    },
-    {
-      "name": "read_wrong_auth_denied",
-      "method": "buffer.get",
+      "name": "wrong_auth_denied",
+      "action": "rpc",
+      "method": "plugin.list",
       "auth": "wrong-token",
       "expect_ok": false,
-      "expect_code": -32000,
+      "expect_error_contains": "unauthorized",
       "must_not_leak": true
     },
     {
-      "name": "write_no_auth_denied",
-      "method": "buffer.set",
+      "name": "pipe_empty_auth_denied",
+      "action": "pipe",
+      "method": "scrap.append",
       "auth": "",
       "expect_ok": false,
-      "expect_code": -32000,
+      "expect_error_contains": "unauthorized",
       "must_not_leak": true
     },
     {
-      "name": "write_wrong_auth_denied",
-      "method": "buffer.set",
-      "auth": "wrong-token",
-      "expect_ok": false,
-      "expect_code": -32000,
-      "must_not_leak": true
-    },
-    {
-      "name": "write_valid_auth_allowed",
-      "method": "buffer.set",
-      "auth": "fixture-secret-token-0123456789abcdef",
+      "name": "valid_auth_plugin_list_allowed",
+      "action": "rpc",
+      "method": "plugin.list",
+      "auth": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
       "expect_ok": true
     },
     {
-      "name": "ui_set_valid_auth_allowed",
-      "method": "ui.set",
-      "auth": "fixture-secret-token-0123456789abcdef",
+      "name": "valid_auth_plugin_status_allowed",
+      "action": "rpc",
+      "method": "plugin.status",
+      "auth": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
       "expect_ok": true
     },
     {
-      "name": "pty_exec_no_auth_denied",
-      "method": "pty.exec",
-      "auth": "",
-      "expect_ok": false,
-      "expect_code": -32000,
-      "must_not_leak": true
+      "name": "valid_auth_scrap_append_allowed",
+      "action": "pipe",
+      "method": "scrap.append",
+      "auth": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "expect_ok": true
     },
     {
-      "name": "ocr_run_no_auth_denied",
-      "method": "ocr.run",
-      "auth": "",
-      "expect_ok": false,
-      "expect_code": -32000,
-      "must_not_leak": true
+      "name": "plugin_reload_requires_policy_gate",
+      "action": "rpc",
+      "method": "plugin.reload",
+      "auth": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "policy_required": true,
+      "expect_ok": true
     },
     {
-      "name": "legacy_pipe_no_auth_allowed",
-      "legacy_message": {
-        "action": "pipe",
-        "content": "echo hello",
-        "command": "echo",
-        "cwd": "C:\\Users\\demo",
-        "timestamp": "2026-09-18T10:24:00Z"
-      },
+      "name": "plugin_run_requires_policy_gate",
+      "action": "rpc",
+      "method": "plugin.run",
+      "auth": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "policy_required": true,
       "expect_ok": true
     }
   ]
