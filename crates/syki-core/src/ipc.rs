@@ -292,8 +292,35 @@ impl IpcPipeServer {
             pipe_name: pipe_name.clone(),
             token: token.clone(),
         };
-        save_ipc_session(&session_path, &session)
-            .map_err(|e| format!("failed to write ipc-session.json: {e}"))?;
+        let pipe_sec = CurrentUserPipeSecurity::new()?;
+        let initial_pipe_h = HSTRING::from(pipe_name.as_str());
+        let initial_sa = pipe_sec.as_security_attributes();
+        let initial_handle: HANDLE = unsafe {
+            CreateNamedPipeW(
+                &initial_pipe_h,
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                32,
+                64 * 1024,
+                64 * 1024,
+                0,
+                Some(&initial_sa),
+            )
+        };
+        if initial_handle == INVALID_HANDLE_VALUE || initial_handle.is_invalid() {
+            let err = unsafe { GetLastError() };
+            return Err(format!(
+                "failed to create first pipe instance {pipe_name}: win32 error {}",
+                err.0
+            ));
+        }
+
+        if let Err(e) = save_ipc_session(&session_path, &session) {
+            unsafe {
+                let _ = CloseHandle(initial_handle);
+            }
+            return Err(format!("failed to write ipc-session.json: {e}"));
+        }
 
         let stop = Arc::new(AtomicBool::new(false));
         let stop_bg = Arc::clone(&stop);
@@ -301,31 +328,29 @@ impl IpcPipeServer {
         let finished_bg = Arc::clone(&finished);
         let pipe_bg = pipe_name.clone();
         let handler = Arc::new(handler);
+        let mut pending_first_handle = Some(initial_handle.0 as usize);
 
-        let pipe_sec = CurrentUserPipeSecurity::new()?;
         let join = std::thread::spawn(move || {
             let pipe_h = HSTRING::from(pipe_bg.as_str());
             let token_arc = Arc::new(token);
-            let mut first_instance = true;
             while !stop_bg.load(Ordering::Acquire) {
-                let mut open_mode = PIPE_ACCESS_DUPLEX;
-                if first_instance {
-                    open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
-                }
-                let sa = pipe_sec.as_security_attributes();
-                let raw_handle: HANDLE = unsafe {
-                    CreateNamedPipeW(
-                        &pipe_h,
-                        open_mode,
-                        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                        32,
-                        64 * 1024,
-                        64 * 1024,
-                        0,
-                        Some(&sa),
-                    )
+                let raw_handle: HANDLE = if let Some(first_raw) = pending_first_handle.take() {
+                    HANDLE(first_raw as *mut _)
+                } else {
+                    let sa = pipe_sec.as_security_attributes();
+                    unsafe {
+                        CreateNamedPipeW(
+                            &pipe_h,
+                            PIPE_ACCESS_DUPLEX,
+                            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                            32,
+                            64 * 1024,
+                            64 * 1024,
+                            0,
+                            Some(&sa),
+                        )
+                    }
                 };
-                first_instance = false;
                 if raw_handle == INVALID_HANDLE_VALUE || raw_handle.is_invalid() {
                     std::thread::sleep(Duration::from_millis(20));
                     continue;

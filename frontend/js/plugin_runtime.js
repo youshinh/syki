@@ -549,12 +549,11 @@
       toast,
     };
 
-    const hasDeclaredPerms = options && Array.isArray(options.permissions);
-    const permSet = hasDeclaredPerms ? new Set(options.permissions.map((p) => String(p))) : null;
+    const permList = options && Array.isArray(options.permissions) ? options.permissions : [];
+    const permSet = new Set(permList.map((p) => String(p)));
     const BLOCKED_GLOBALS = new Set(['backend', 'window', 'globalThis', 'self', 'top', 'parent']);
 
     function hasPermission(req) {
-      if (!permSet) return true;
       if (permSet.has('*') || permSet.has(req)) return true;
       for (const p of permSet) {
         if (p.endsWith(':*') && req.startsWith(p.slice(0, -1))) return true;
@@ -614,6 +613,11 @@
                 const args = Array.prototype.slice.call(arguments, 0, 2);
                 while (args.length < 2) args.push(undefined);
                 args[2] = { pluginId };
+                return val.apply(target, args);
+              }
+              if (prefix.length === 1 && prefix[0] === 'sys' && prop === 'registerCommand' && arguments[0] && typeof arguments[0] === 'object') {
+                const args = Array.prototype.slice.call(arguments);
+                args[0] = Object.assign({}, arguments[0], { pluginId });
                 return val.apply(target, args);
               }
               return val.apply(target, arguments);
@@ -763,24 +767,29 @@
       }
 
       const url = overrideUrl || entry.url || pluginModuleUrl(id, entry.rev !== undefined ? entry.rev : 1);
-      const scope = createPluginScope(id, hostApi, {
-        permissions: Array.isArray(entry.permissions) ? entry.permissions.slice() : undefined,
-        onError(err) {
-          rec.lastError = formatError(err);
-        },
-      });
-
       const startedAt = now();
       if (breaker && typeof breaker.markStarting === 'function') {
         breaker.markStarting(id);
       }
 
+      let scope = null;
       try {
         const mod = await importer(url);
         const modName = (mod && mod.default && typeof mod.default.name === 'string' && mod.default.name.trim())
           ? mod.default.name.trim()
           : ((mod && typeof mod.name === 'string' && mod.name.trim()) ? mod.name.trim() : '');
         if (modName) rec.name = modName;
+        const declaredPermissions = Array.isArray(entry.permissions)
+          ? entry.permissions.slice()
+          : (mod && mod.default && Array.isArray(mod.default.permissions)
+              ? mod.default.permissions.slice()
+              : (mod && Array.isArray(mod.permissions) ? mod.permissions.slice() : []));
+        scope = createPluginScope(id, hostApi, {
+          permissions: declaredPermissions,
+          onError(err) {
+            rec.lastError = formatError(err);
+          },
+        });
         const initFn = resolveInitFn(mod);
         if (!initFn) {
           throw new Error('Plugin module does not export an init(api) function');
@@ -794,7 +803,7 @@
         rec.loadMs = Math.max(0, Math.round((now() - startedAt) * 1000) / 1000);
         rec.lastError = null;
       } catch (err) {
-        scope.dispose();
+        if (scope) scope.dispose();
         rec.status = 'error';
         rec.loadMs = Math.max(0, Math.round((now() - startedAt) * 1000) / 1000);
         rec.lastError = formatError(err);

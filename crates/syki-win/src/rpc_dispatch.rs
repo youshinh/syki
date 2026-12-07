@@ -1146,6 +1146,64 @@ impl CoreState {
                 RpcResponse::ok(&req.id, json!(log))
             }
 
+            "evaluatePluginLoad" => {
+                let plugin_id = param_str(&req.params, 0, "pluginId").unwrap_or_default();
+                let id = plugin_id.trim();
+                if id.is_empty() {
+                    return RpcResponse::ok(
+                        &req.id,
+                        json!({
+                            "allowed": false,
+                            "verdict": PolicyVerdict::Deny,
+                            "reason": "pluginId is required",
+                            "sha256": ""
+                        }),
+                    );
+                }
+                let roots = crate::ext_store::ExtRoots::new(
+                    crate::ext_store::portable_dir_from_exe(),
+                    self.env.data_dir.clone(),
+                    crate::ext_store::safe_mode_from_args(),
+                );
+                let Some(resolved) = roots.resolve_plugin_entry(id) else {
+                    return RpcResponse::ok(
+                        &req.id,
+                        json!({
+                            "allowed": false,
+                            "verdict": PolicyVerdict::Deny,
+                            "reason": format!("plugin file not found: {id}"),
+                            "sha256": ""
+                        }),
+                    );
+                };
+                let Ok(bytes) = std::fs::read(&resolved.path) else {
+                    return RpcResponse::ok(
+                        &req.id,
+                        json!({
+                            "allowed": false,
+                            "verdict": PolicyVerdict::Deny,
+                            "reason": format!("failed to read plugin file: {id}"),
+                            "sha256": ""
+                        }),
+                    );
+                };
+                let sha256 = PolicyDecisionEngine::sha256_hex(&bytes);
+                let decision = self
+                    .policy
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .evaluate_plugin_load(id, &bytes);
+                RpcResponse::ok(
+                    &req.id,
+                    json!({
+                        "allowed": decision.verdict == PolicyVerdict::Allow,
+                        "verdict": decision.verdict,
+                        "reason": decision.reason,
+                        "sha256": sha256
+                    }),
+                )
+            }
+
             "approvePlugin" => {
                 let plugin_id = param_str(&req.params, 0, "pluginId").unwrap_or_default();
                 let sha256_hex = param_str(&req.params, 1, "sha256")

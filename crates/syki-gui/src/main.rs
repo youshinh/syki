@@ -500,20 +500,13 @@ fn handle_ipc_envelope(
             env.data_dir.clone(),
             syki_win::ext_store::safe_mode_from_args(),
         );
-        let plugins_list = roots.list_plugins();
-        let found = plugins_list
-            .iter()
-            .find(|p| p.get("id").and_then(|v| v.as_str()) == Some(plugin_id));
-        let Some(plugin_meta) = found else {
+        let Some(resolved) = roots.resolve_plugin_entry(plugin_id) else {
             let _ = eval_syki_plugins(handle, &format!("window.__sykiPlugins.remove({})", json!(plugin_id)));
             return IpcReply::err(req.id, format!("plugin not found: {plugin_id}"));
         };
-        let content_bytes = plugin_meta
-            .get("entry")
-            .or_else(|| plugin_meta.get("path"))
-            .and_then(|v| v.as_str())
-            .and_then(|p| std::fs::read(p).ok())
-            .unwrap_or_default();
+        let Ok(content_bytes) = std::fs::read(&resolved.path) else {
+            return IpcReply::err(req.id, format!("failed to read plugin entry: {plugin_id}"));
+        };
         let decision = core.evaluate_plugin_reload_policy(plugin_id, &content_bytes);
         if decision.verdict != syki_core::policy::PolicyVerdict::Allow {
             return IpcReply::err(
@@ -535,19 +528,23 @@ fn handle_ipc_envelope(
         else {
             return IpcReply::err(req.id, "missing command_id");
         };
-        let plugin_id_param = req
-            .params
-            .get("plugin_id")
+        let meta_call = format!("window.__sykiPlugins.getCommandMeta({})", json!(command_id));
+        let meta = match eval_syki_plugins(handle, &meta_call) {
+            Ok(v) if !v.is_null() => v,
+            Ok(_) => return IpcReply::err(req.id, format!("unknown plugin command: {command_id}")),
+            Err(e) => return IpcReply::err(req.id, e),
+        };
+        let plugin_id_resolved = meta
+            .get("pluginId")
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .trim()
             .to_string();
-        let expose_rpc = req
-            .params
-            .get("expose_rpc")
+        let expose_rpc = meta
+            .get("exposeRpc")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        let decision = core.evaluate_rpc_plugin_run_policy(&plugin_id_param, command_id, expose_rpc);
+        let decision = core.evaluate_rpc_plugin_run_policy(&plugin_id_resolved, command_id, expose_rpc);
         if decision.verdict != syki_core::policy::PolicyVerdict::Allow {
             return IpcReply::err(
                 req.id,

@@ -19244,6 +19244,35 @@ OUTPUT FORMAT:
         },
       };
 
+      deps.pluginManager = {
+        async policyCheck(entry) {
+          if (!entry || !entry.id) return { allowed: false, reason: 'Missing plugin id' };
+          if (!window.backend || typeof window.backend.evaluatePluginLoad !== 'function') {
+            return { allowed: false, reason: 'Plugin trust policy backend unavailable' };
+          }
+          const res = await window.backend.evaluatePluginLoad(String(entry.id));
+          if (!res || typeof res !== 'object') {
+            return { allowed: false, reason: 'Invalid policy response' };
+          }
+          if (res.allowed === true) return { allowed: true };
+          const verdict = String(res.verdict || '').toLowerCase();
+          if (
+            verdict === 'ask'
+            && res.sha256
+            && typeof window.confirm === 'function'
+            && typeof window.backend.approvePlugin === 'function'
+          ) {
+            const msg = 'Plugin "' + String(entry.name || entry.id) + '" requires approval before loading.\n\n'
+              + String(res.reason || '') + '\n\nAllow and trust this plugin?';
+            if (window.confirm(msg)) {
+              await window.backend.approvePlugin(String(entry.id), String(res.sha256));
+              return { allowed: true };
+            }
+          }
+          return { allowed: false, reason: res.reason || 'Blocked by plugin trust policy' };
+        },
+      };
+
       const platform = window.SykiBootstrap.installWindowSyki(deps, window);
       pluginPlatformState = { platform, registeredCommands };
       return pluginPlatformState;
@@ -19287,6 +19316,13 @@ OUTPUT FORMAT:
           if (platform && platform.pluginManager && typeof platform.pluginManager.prune === 'function') {
             platform.pluginManager.prune(validIds);
           }
+        },
+        async getCommandMeta(commandId) {
+          const { platform } = await ensurePluginPlatform();
+          if (platform && platform.syki && platform.syki.sys && typeof platform.syki.sys.getCommandMeta === 'function') {
+            return platform.syki.sys.getCommandMeta(String(commandId));
+          }
+          return null;
         },
         async run(commandId, args) {
           const { platform, registeredCommands } = await ensurePluginPlatform();
