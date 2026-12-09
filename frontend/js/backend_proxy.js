@@ -148,6 +148,7 @@
     'checkMeetingAudioAsync',
     'startMeetingRecording',
     'stopMeetingRecordingAsync',
+    'splitMeetingRecordingAsync',
     'abortMeetingRecording',
 
     // Extension platform: PolicyDecisionEngine, Program Allowlist, QcTheme cache

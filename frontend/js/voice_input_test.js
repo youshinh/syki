@@ -579,7 +579,6 @@ function rescueAnchor(id) {
       'the button sits between the elapsed time and the ESC hint');
     const stopButton = part('.voice-stop');
     assert.strictEqual(stopButton.title, 'T:voiceStopTitle', 'a tooltip says what it does');
-    assert.strictEqual(part('.voice-stop .voice-stop-label').textContent, 'T:voiceStopLabel');
 
     let prevented = 0;
     stopButton.listeners.mousedown.forEach((fn) => fn({ preventDefault() { prevented++; } }));
@@ -1034,7 +1033,7 @@ function rescueAnchor(id) {
   {
     const makeHost = () => {
       const parts = {};
-      const part = (sel) => parts[sel] || (parts[sel] = { textContent: '' });
+      const part = (sel) => parts[sel] || (parts[sel] = { textContent: '', title: '', attrs: {}, listeners: {}, setAttribute(k, v) { this.attrs[k] = v; }, addEventListener(t, fn) { (this.listeners[t] = this.listeners[t] || []).push(fn); } });
       const host = {
         classes: new Set(['hidden']), title: '', attrs: {}, listeners: {}, recWired: false,
         classList: { add: (c) => host.classes.add(c), remove: (c) => host.classes.delete(c), contains: (c) => host.classes.has(c) },
@@ -1062,8 +1061,9 @@ function rescueAnchor(id) {
 
     await VI.start();
     assert.strictEqual(host.classes.has('hidden'), false, 'the item is shown while recording');
-    assert.strictEqual(host.part('.rec-label').textContent, 'T:voiceRecordingLabel');
-    assert.strictEqual(host.part('.rec-stop').textContent, 'T:voiceStopLabel');
+    assert.strictEqual(host.part('.rec-label').textContent, '');
+    assert.strictEqual(host.part('.rec-stop').title, 'T:voiceStopTitle');
+    assert.strictEqual(host.part('.rec-stop').attrs['aria-label'], 'T:voiceStopLabel');
     assert.strictEqual(host.part('.rec-mode').textContent, '', 'a plain dictation has no mode tag');
     assert.strictEqual(host.part('.rec-time').textContent, '0:00');
     assert.strictEqual(host.title, 'T:voiceStatusTitle');
@@ -1071,10 +1071,17 @@ function rescueAnchor(id) {
     host.listeners.mousedown.forEach((fn) => fn({ preventDefault() { prevented++; } }));
     assert.strictEqual(prevented, 1, 'pressing it keeps the focus in the note');
     assert.strictEqual(global.VoiceInput.isRecording(), true);
+    const splitBtn = host.part('.rec-split');
+    assert.strictEqual(splitBtn.title, 'T:voiceSplitTitle');
+    let stoppedParent = false;
+    splitBtn.listeners.click.forEach((fn) => fn({ stopPropagation() { stoppedParent = true; } }));
+    assert.strictEqual(stoppedParent, true, 'split click does not bubble to stop');
+    assert.strictEqual(global.VoiceInput.isRecording(), true, 'split keeps recording active');
+    assert.strictEqual(host.classes.has('hidden'), false, 'status bar stays visible after split');
     host.listeners.click.forEach((fn) => fn({}));
     assert.strictEqual(global.VoiceInput.isRecording(), false, 'a click stops the recording');
     assert.strictEqual(host.classes.has('hidden'), true, 'and the item goes away');
-    assert.ok(log.replaced.length >= 1);
+    assert.ok(log.replaced.length >= 2);
 
     // Esc (abort) hides it too, and a meeting names what is recorded
     await VI.start();

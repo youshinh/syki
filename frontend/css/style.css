@@ -5245,12 +5245,28 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   font-weight: 400;
   opacity: 0.9;
 }
+#stat-recording .rec-label:empty,
 #stat-recording .rec-mode:empty {
   display: none;
 }
+#stat-recording .rec-split,
 #stat-recording .rec-stop {
-  padding-left: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  padding: 0 5px;
   border-left: 1px solid var(--veil-45);
+  opacity: 0.9;
+  cursor: pointer;
+}
+#stat-recording .rec-split {
+  margin-left: 2px;
+}
+#stat-recording .rec-split:hover,
+#stat-recording .rec-stop:hover {
+  background: var(--veil-25);
+  opacity: 1;
 }
 @keyframes rec-blink {
   0%, 100% { opacity: 1; }

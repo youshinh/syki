@@ -527,8 +527,9 @@
 
   // ---- recording indicator (lazy CSS, no emoji) ------------------------------------------------
 
-  // The app's line icon for "stop": an outlined square.
+  // The app's line icon for "stop": an outlined square, and "split": a bar + next arrow.
   const STOP_ICON_SVG = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>';
+  const SPLIT_ICON_SVG = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" y1="5" x2="6" y2="19"/><polyline points="11 7 18 12 11 17"/></svg>';
 
   function ensureStyles() {
     if (global.document.getElementById('voice-input-styles')) return;
@@ -540,10 +541,12 @@
       'border:1px solid var(--border-color);border-radius:999px;padding:6px 12px;' +
       'font-size:12px;box-shadow:var(--shadow-indicator);}' +
       '.voice-dot{width:8px;height:8px;border-radius:50%;background:var(--crimson);animation:voice-pulse 1.2s infinite;}' +
-      '.voice-stop{display:inline-flex;align-items:center;gap:5px;background:transparent;color:inherit;font:inherit;' +
+      '.voice-stop,.voice-split{display:inline-flex;align-items:center;gap:5px;background:transparent;color:inherit;font:inherit;' +
       'line-height:1.5;border:1px solid var(--border-color);border-radius:999px;padding:1px 9px;cursor:pointer;}' +
+      '.voice-split{padding:1px 7px;}' +
       '.voice-stop:hover{border-color:var(--crimson);background:var(--crimson-16);}' +
-      '.voice-stop svg{flex:none;}' +
+      '.voice-split:hover{border-color:var(--accent-color,currentColor);background:var(--veil-25,rgba(255,255,255,0.12));}' +
+      '.voice-stop svg,.voice-split svg{flex:none;}' +
       '@keyframes voice-pulse{0%,100%{opacity:1;}50%{opacity:.35;}}' +
       '@media (prefers-reduced-motion:reduce){.voice-dot{animation:none;}}';
     global.document.head.appendChild(style);
@@ -560,9 +563,26 @@
   function showFooterIndicator(host, bridge) {
     indicatorHost = host;
     const set = (sel, text) => { const el = host.querySelector && host.querySelector(sel); if (el) el.textContent = text; };
-    set('.rec-label', tr(bridge, 'voiceRecordingLabel'));
+    set('.rec-label', '');
     set('.rec-mode', meetingMode ? tr(bridge, 'voiceMeetingTag') : '');
-    set('.rec-stop', tr(bridge, 'voiceStopLabel'));
+    const stopEl = host.querySelector && host.querySelector('.rec-stop');
+    if (stopEl) {
+      stopEl.title = tr(bridge, 'voiceStopTitle');
+      if (stopEl.setAttribute) stopEl.setAttribute('aria-label', tr(bridge, 'voiceStopLabel'));
+    }
+    const splitEl = host.querySelector && host.querySelector('.rec-split');
+    if (splitEl) {
+      splitEl.title = tr(bridge, 'voiceSplitTitle');
+      if (splitEl.setAttribute) splitEl.setAttribute('aria-label', tr(bridge, 'voiceSplitTitle'));
+      if (!splitEl.recSplitWired && typeof splitEl.addEventListener === 'function') {
+        splitEl.recSplitWired = true;
+        splitEl.addEventListener('mousedown', (ev) => { ev.preventDefault(); ev.stopPropagation(); });
+        splitEl.addEventListener('click', (ev) => {
+          if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+          splitAndContinue();
+        });
+      }
+    }
     host.title = tr(bridge, 'voiceStatusTitle');
     if (host.setAttribute) host.setAttribute('aria-label', tr(bridge, 'voiceRecordingLabel') + ' - ' + tr(bridge, 'voiceStopLabel'));
     if (!host.recWired) {
@@ -599,8 +619,14 @@
       indicatorEl.className = 'voice-indicator';
       indicatorEl.innerHTML =
         '<span class="voice-dot"></span><span class="voice-elapsed"></span><span class="voice-mode"></span>' +
-        '<button type="button" class="voice-stop">' + STOP_ICON_SVG + '<span class="voice-stop-label"></span></button>' +
+        '<button type="button" class="voice-split">' + SPLIT_ICON_SVG + '</button>' +
+        '<button type="button" class="voice-stop">' + STOP_ICON_SVG + '</button>' +
         '<span class="voice-esc"></span>';
+      const splitEl = indicatorEl.querySelector && indicatorEl.querySelector('.voice-split');
+      if (splitEl) {
+        splitEl.addEventListener('mousedown', (ev) => { ev.preventDefault(); });
+        splitEl.addEventListener('click', () => { splitAndContinue(); });
+      }
       const stopEl = indicatorEl.querySelector && indicatorEl.querySelector('.voice-stop');
       if (stopEl) {
         // A click must not take the focus (and with it the caret) away from the note; it ends the recording
@@ -614,11 +640,12 @@
     if (escEl) escEl.textContent = tr(bridge, 'voiceEscHint');
     const modeEl = indicatorEl.querySelector && indicatorEl.querySelector('.voice-mode');
     if (modeEl) modeEl.textContent = meetingMode ? tr(bridge, 'voiceMeetingTag') : '';
+    const splitEl = indicatorEl.querySelector && indicatorEl.querySelector('.voice-split');
+    if (splitEl) splitEl.title = tr(bridge, 'voiceSplitTitle');
     const stopEl = indicatorEl.querySelector && indicatorEl.querySelector('.voice-stop');
     if (stopEl) {
       stopEl.title = tr(bridge, 'voiceStopTitle');
-      const labelEl = stopEl.querySelector && stopEl.querySelector('.voice-stop-label');
-      if (labelEl) labelEl.textContent = tr(bridge, 'voiceStopLabel');
+      if (stopEl.setAttribute) stopEl.setAttribute('aria-label', tr(bridge, 'voiceStopLabel'));
     }
     indicatorStartMs = Date.now();
     updateIndicator();
@@ -967,6 +994,130 @@
     try { stream.getTracks().forEach((t) => t.stop()); } catch (e) { /* ignore */ }
   }
 
+  function splitAndContinue() {
+    if (!recording || stopping || aborting) return;
+    const bridge = global.SykiBridge;
+    const oldId = currentId;
+    const tabId = currentTabId;
+    const oldAnchor = currentAnchor;
+    if (!oldId || !bridge) return;
+
+    const transcribing = buildTranscribingAnchor(oldId);
+    const newId = genId();
+    const newAnchor = buildRecordingAnchor(newId);
+
+    if (meetingMode) {
+      const backend = global.backend;
+      if (!backend || typeof backend.splitMeetingRecordingAsync !== 'function') return;
+      if (tabId != null && typeof bridge.replaceAnchor === 'function') {
+        bridge.replaceAnchor(tabId, oldAnchor, transcribing + '\n' + newAnchor);
+      }
+      pending.set(oldId, tabId);
+      const cfg = resolveVoiceConfig(bridge.getConfig ? bridge.getConfig() : {}, { profile: 'batch', timeout: MEETING_REQUEST_TIMEOUT_SEC });
+      rememberInflight(oldId, { tabId: tabId, base64: '', mimeType: '', timer: null, timedOut: false });
+      armWatchdog(oldId, cfg);
+      currentId = newId;
+      currentAnchor = newAnchor;
+      rememberJob(newId, { refine: false, line: '', selection: '', meeting: true });
+      indicatorStartMs = Date.now();
+      updateIndicator();
+      try {
+        const res = backend.splitMeetingRecordingAsync('voice_' + oldId, requestConfigJSON(cfg, null));
+        if (res && typeof res.catch === 'function') {
+          res.catch(() => {
+            dropInflight(oldId);
+            pending.delete(oldId);
+            removeMarker(bridge, tabId, transcribing, oldId);
+            toast(bridge, 'voiceTranscribeUnavailable');
+          });
+        }
+      } catch (e) {
+        dropInflight(oldId);
+        pending.delete(oldId);
+        removeMarker(bridge, tabId, transcribing, oldId);
+        toast(bridge, 'voiceTranscribeUnavailable');
+      }
+      return;
+    }
+
+    const stream = mediaStreamRef;
+    if (!stream) return;
+    const cfg = resolveVoiceConfig(bridge.getConfig ? bridge.getConfig() : {});
+    const oldMime = usedMimeType;
+    if (activeStreamClient) {
+      const client = activeStreamClient;
+      activeStreamClient = null;
+      try { client.stop(); } catch (e) {}
+    }
+    lastStreamTranscript = '';
+
+    const oldRec = mediaRecorder;
+    const oldChunks = chunks;
+    chunks = [];
+
+    if (tabId != null && typeof bridge.replaceAnchor === 'function') {
+      bridge.replaceAnchor(tabId, oldAnchor, transcribing + '\n' + newAnchor);
+    }
+
+    currentId = newId;
+    currentAnchor = newAnchor;
+    rememberJob(newId, { refine: false, line: '', selection: '' });
+    indicatorStartMs = Date.now();
+    updateIndicator();
+
+    const finalizeOldSegment = () => {
+      pending.set(oldId, tabId);
+      const backend = global.backend;
+      if (!backend || typeof backend.transcribeAudioAsync !== 'function') {
+        pending.delete(oldId);
+        removeMarker(bridge, tabId, transcribing, oldId);
+        toast(bridge, 'voiceTranscribeUnavailable');
+        return;
+      }
+      let blob;
+      try { blob = new global.Blob(oldChunks, { type: oldMime }); } catch (e) { blob = null; }
+      if (!blob) {
+        pending.delete(oldId);
+        removeMarker(bridge, tabId, transcribing, oldId);
+        toast(bridge, 'voiceTranscribeUnavailable');
+        return;
+      }
+      blobToBase64(blob).then((base64) => {
+        rememberInflight(oldId, { tabId: tabId, base64: base64, mimeType: oldMime, timer: null, timedOut: false });
+        sendForTranscription(oldId, inflight.get(oldId), cfg);
+      }).catch(() => {
+        pending.delete(oldId);
+        dropInflight(oldId);
+        removeMarker(bridge, tabId, transcribing, oldId);
+        toast(bridge, 'voiceTranscribeUnavailable');
+      });
+    };
+
+    if (oldRec) {
+      oldRec.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) oldChunks.push(ev.data); };
+      oldRec.onstop = finalizeOldSegment;
+      try {
+        if (oldRec.state !== 'inactive') oldRec.stop();
+        else finalizeOldSegment();
+      } catch (e) {
+        finalizeOldSegment();
+      }
+    } else {
+      finalizeOldSegment();
+    }
+
+    try {
+      const nextRec = oldMime ? new global.MediaRecorder(stream, { mimeType: oldMime }) : new global.MediaRecorder(stream);
+      mediaRecorder = nextRec;
+      usedMimeType = nextRec.mimeType || oldMime || 'audio/webm';
+      nextRec.ondataavailable = (ev) => { if (mediaRecorder === nextRec && ev.data && ev.data.size > 0) chunks.push(ev.data); };
+      nextRec.onstop = () => { if (mediaRecorder === nextRec) onRecorderStop(); };
+      nextRec.start();
+    } catch (e) {
+      stop();
+    }
+  }
+
   function stop() {
     if (!recording || stopping) return;
     if (activeStreamClient) {
@@ -1302,6 +1453,7 @@
   global.VoiceInput = {
     init: init,
     toggle: toggle,
+    splitAndContinue: splitAndContinue,
     abort: abort,
     isRecording: isRecording,
     onStateChange: onStateChange,

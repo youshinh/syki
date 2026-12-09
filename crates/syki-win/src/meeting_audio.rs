@@ -303,6 +303,77 @@ impl MeetingRecorder {
             }
         });
     }
+
+    /// Snapshots and clears the accumulated audio buffers without stopping the active recording,
+    /// transcribing the completed segment asynchronously via `voice:result`.
+    pub fn split_async(
+        &self,
+        data_dir: PathBuf,
+        req_id: String,
+        voice_config_json: String,
+        sender: Option<EventSender>,
+    ) {
+        let snapshot = {
+            let guard = self.active.lock().expect("recorder mutex");
+            guard.as_ref().map(|r| {
+                let lb = std::mem::take(&mut *r.lb_samples.lock().expect("lb mutex"));
+                let lb_rate = *r.lb_rate.lock().expect("lb rate");
+                let lb_ch = *r.lb_channels.lock().expect("lb ch");
+                let mic = std::mem::take(&mut *r.mic_samples.lock().expect("mic mutex"));
+                let mic_rate = *r.mic_rate.lock().expect("mic rate");
+                let mic_ch = *r.mic_channels.lock().expect("mic ch");
+                (lb, lb_rate, lb_ch, mic, mic_rate, mic_ch)
+            })
+        };
+        std::thread::spawn(move || {
+            let Some((lb, lb_rate, lb_ch, mic, mic_rate, mic_ch)) = snapshot else {
+                if let Some(tx) = sender {
+                    tx(RpcEvent {
+                        topic: "voice:result".to_string(),
+                        payload: json!({
+                            "reqId": req_id,
+                            "text": "",
+                            "error": "no active meeting recording",
+                            "cachePath": "",
+                            "refineErr": ""
+                        }),
+                    });
+                }
+                return;
+            };
+
+            let wav = mix_streams_to_wav_16k(&lb, lb_rate, lb_ch, &mic, mic_rate, mic_ch);
+            let cache_dir = speech::voice_cache_dir(&data_dir);
+            let _ = std::fs::create_dir_all(&cache_dir);
+            let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
+            let wav_path = cache_dir.join(format!("meeting-seg-{stamp}.wav"));
+            let _ = write_atomic_bytes(&wav_path, &wav);
+
+            let trimmed_cfg = voice_config_json.trim();
+            let effective_cfg_json = if trimmed_cfg.is_empty() || trimmed_cfg == "{}" {
+                speech::resolve_voice_profile_config(&data_dir, "batch", "ja").to_string()
+            } else {
+                trimmed_cfg.to_string()
+            };
+            let (text, error, cache_out) =
+                match speech::transcribe_cached_file_with_config(&data_dir, &wav_path, &effective_cfg_json, true) {
+                    Ok(t) => (t, String::new(), String::new()),
+                    Err(e) => (String::new(), e, wav_path.to_string_lossy().into_owned()),
+                };
+            if let Some(tx) = sender {
+                tx(RpcEvent {
+                    topic: "voice:result".to_string(),
+                    payload: json!({
+                        "reqId": req_id,
+                        "text": text,
+                        "error": error,
+                        "cachePath": cache_out,
+                        "refineErr": ""
+                    }),
+                });
+            }
+        });
+    }
 }
 
 #[cfg(test)]
