@@ -182,6 +182,54 @@ function makeMockEnv() {
 
   {
     const env = makeMockEnv();
+    let approved = false;
+    let startCalls = 0;
+    env.win.confirm = () => true;
+    const backend = {
+      approvePty: async () => { approved = true; return true; },
+      ptyStartWithOptions: async (explicitId, preset, dir, label) => {
+        startCalls++;
+        if (!approved) {
+          throw new Error('PTY denied by policy (Ask): PTY creation requires explicit user approval');
+        }
+        return JSON.stringify({ id: explicitId || 'pty-approved-1', preset, dir, label });
+      },
+      ptyWrite: async () => {},
+      ptyResize: async () => {}
+    };
+    const ctrl = TP.createController({ doc: env.doc, win: env.win, backend });
+    await ctrl.openPane(env.root);
+    const s = await ctrl.startSession('shell', '/repo');
+    assert.strictEqual(approved, true);
+    assert.strictEqual(startCalls, 2);
+    assert.strictEqual(s.id, 'pty-approved-1');
+    passed++;
+    console.log('PASS: startSession prompts approval on PTY policy Ask and retries after approvePty');
+  }
+
+  {
+    const env = makeMockEnv();
+    let approveCalled = false;
+    env.win.confirm = () => false;
+    const backend = {
+      approvePty: async () => { approveCalled = true; return true; },
+      ptyStartWithOptions: async () => {
+        throw new Error('PTY denied by policy (Ask): PTY creation requires explicit user approval');
+      }
+    };
+    const ctrl = TP.createController({ doc: env.doc, win: env.win, backend });
+    await ctrl.openPane(env.root);
+    let err = null;
+    try { await ctrl.startSession('shell', '/repo'); } catch (e) { err = e; }
+    assert.ok(err && err.message.includes('PTY denied by policy'));
+    assert.strictEqual(approveCalled, false);
+    assert.strictEqual(env.disposed.length, 1);
+    passed++;
+    console.log('PASS: startSession cancels cleanly without calling approvePty when user declines');
+  }
+
+  {
+    const env = makeMockEnv();
     let count = 0;
     const backend = {
       ptyStartWithOptions: async (explicitId, preset, dir, label) => {

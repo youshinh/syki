@@ -1510,10 +1510,9 @@
         try { fitAddon.fit(); } catch (_) {}
       }
 
-      let rawInfo;
-      try {
-        rawInfo = typeof backend.ptyStartWithOptions === 'function'
-          ? await backend.ptyStartWithOptions(
+      const invokePtyStart = () => (
+        typeof backend.ptyStartWithOptions === 'function'
+          ? backend.ptyStartWithOptions(
               o.explicitId || '',
               preset || 'shell',
               dir || '',
@@ -1523,7 +1522,35 @@
               term.cols || 80,
               term.rows || 24
             )
-          : await backend.ptyStart(preset || 'shell', dir || '', term.cols || 80, term.rows || 24);
+          : backend.ptyStart(preset || 'shell', dir || '', term.cols || 80, term.rows || 24)
+      );
+
+      let rawInfo;
+      try {
+        try {
+          rawInfo = await invokePtyStart();
+        } catch (err) {
+          const msg = err && err.message ? err.message : String(err || '');
+          const isPtyPolicyAsk = msg.includes('PTY denied by policy (Ask)') || msg.includes('requires explicit user approval');
+          if (!isPtyPolicyAsk || typeof backend.approvePty !== 'function') {
+            throw err;
+          }
+          const confirmFn = typeof d.confirm === 'function'
+            ? d.confirm
+            : (win && typeof win.confirm === 'function' ? win.confirm.bind(win) : null);
+          if (!confirmFn) {
+            throw err;
+          }
+          const isEn = typeof d.getLanguage === 'function' && d.getLanguage() === 'en';
+          const promptMsg = isEn
+            ? 'Allow opening an embedded terminal (PTY)?\n(Once approved, future sessions will start without prompting.)'
+            : '組み込みターミナル (PTY) の起動を許可しますか？\n（承認すると次回以降は確認なしで起動します）';
+          if (!confirmFn(promptMsg)) {
+            throw err;
+          }
+          await backend.approvePty();
+          rawInfo = await invokePtyStart();
+        }
       } catch (err) {
         disposeSessionView({ term, wrapEl: wrap });
         throw err;

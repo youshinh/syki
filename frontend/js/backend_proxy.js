@@ -115,6 +115,7 @@
     'printSystem',
 
     // F18 Embedded PTY
+    'approvePty',
     'ptyAvailablePresets',
     'ptyClose',
     'ptyDetectGate',

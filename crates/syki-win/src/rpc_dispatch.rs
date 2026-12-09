@@ -1255,6 +1255,18 @@ impl CoreState {
                 }
             }
 
+            "approvePty" => {
+                let snapshot = {
+                    let mut engine = self.policy.lock().unwrap_or_else(|e| e.into_inner());
+                    engine.approve_pty();
+                    engine.registry().clone()
+                };
+                match self.save_trust_registry(&snapshot) {
+                    Ok(()) => RpcResponse::ok(&req.id, json!(true)),
+                    Err(e) => RpcResponse::err(&req.id, e),
+                }
+            }
+
             "saveQcThemeCache" => {
                 let snapshot_val = match &req.params {
                     Value::Array(arr) => arr.first().cloned(),
@@ -2441,9 +2453,10 @@ mod tests {
         ));
         assert!(!denied.ok, "ptyStartWithOptions must be blocked when allow_pty is false");
 
-        let mut trust_reg = TrustRegistry::default();
-        trust_reg.allow_pty = true;
-        *state.policy.lock().unwrap_or_else(|e| e.into_inner()) = PolicyDecisionEngine::new(trust_reg);
+        let approved = state.dispatch(&req("approvePty", json!([])));
+        assert!(approved.ok, "approvePty must succeed: {:?}", approved.error);
+        let saved_trust = std::fs::read_to_string(state.env.data_dir.join("trust-registry.json")).unwrap();
+        assert!(saved_trust.contains("\"allowPty\": true"), "allowPty must be persisted: {saved_trust}");
 
         let started = state.dispatch(&req(
             "ptyStartWithOptions",

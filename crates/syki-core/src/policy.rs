@@ -347,6 +347,10 @@ impl PolicyDecisionEngine {
         self.registry.plugins.insert(id.to_string(), hash);
     }
 
+    pub fn approve_pty(&mut self) {
+        self.registry.allow_pty = true;
+    }
+
     /// Enables or disables dev mode for a plugin.
     /// Returns `false` if the plugin has not been initially trusted.
     pub fn set_dev_mode(&mut self, plugin_id: &str, enabled: bool) -> bool {
@@ -590,6 +594,15 @@ mod tests {
             engine_allowed.evaluate_pty_open().verdict,
             PolicyVerdict::Allow
         );
+    }
+
+    #[test]
+    fn approve_pty_sets_allow_pty_and_allows_evaluate() {
+        let mut engine = PolicyDecisionEngine::new(TrustRegistry::default());
+        assert_eq!(engine.evaluate_pty_open().verdict, PolicyVerdict::Ask);
+        engine.approve_pty();
+        assert!(engine.registry().allow_pty);
+        assert_eq!(engine.evaluate_pty_open().verdict, PolicyVerdict::Allow);
     }
 
     #[test]
