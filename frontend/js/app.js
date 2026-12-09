@@ -698,6 +698,7 @@
     shortcutsTableDirty = true;
     renderAutosaveStatus();
     renderImeStatus();
+    renderPiiStatus();
     updateActionStatus(); // also redraws the AI item (its label and popover, in the new language)
     if (btnTogglePreview) btnTogglePreview.title = isPreviewMode ? t('edit') : t('togglePreviewTitle');
     if (btnToggleSplit) btnToggleSplit.title = t('splitViewTitle');
@@ -780,6 +781,7 @@
   const statMessage = document.getElementById('stat-message');
   const statZoom = document.getElementById('stat-zoom');
   const statIme = document.getElementById('stat-ime');
+  const statPii = document.getElementById('stat-pii');
   const statAutosave = document.getElementById('stat-autosave');
   const statEncoding = document.getElementById('stat-encoding');
   const statMode = document.getElementById('stat-mode');
@@ -5482,7 +5484,10 @@
     if (!raw || !window.PiiMasker || !isCloudEndpoint(llmCfg)) {
       return { prompt: raw, mappings: null, cancelled: false };
     }
-    const { enabledCategories } = getActivePiiMaskConfig();
+    const { settings, enabledCategories } = getActivePiiMaskConfig();
+    if (settings && settings.enabled === false) {
+      return { prompt: raw, mappings: null, cancelled: false };
+    }
     const customEntries = typeof window.localStorage !== 'undefined'
       ? window.PiiMasker.loadDictionary(window.localStorage)
       : [];
@@ -5530,8 +5535,11 @@
       return { prompt: raw, mappings: null, cancelled: false };
     }
     let syncSpans = Array.isArray(externalSpans) ? externalSpans : [];
+    const { settings, enabledCategories } = getActivePiiMaskConfig();
+    if (settings && settings.enabled === false) {
+      return { prompt: raw, mappings: null, cancelled: false };
+    }
     if (syncSpans.length === 0 && typeof window.sykiPiiExtractor === 'function') {
-      const { enabledCategories } = getActivePiiMaskConfig();
       if (window.PiiMasker.needsLayer2Model(enabledCategories)) {
         try {
           const maybe = window.sykiPiiExtractor(raw, enabledCategories);
@@ -5684,7 +5692,10 @@
     if (!raw || !window.PiiMasker || !isCloudEndpoint(llmCfg)) {
       return { prompt: raw, mappings: null, cancelled: false };
     }
-    const { enabledCategories } = getActivePiiMaskConfig();
+    const { settings, enabledCategories } = getActivePiiMaskConfig();
+    if (settings && settings.enabled === false) {
+      return { prompt: raw, mappings: null, cancelled: false };
+    }
     const skipLayer2 = Boolean(llmCfg && llmCfg._piiMode === 'layer1_only');
     const l2 = skipLayer2
       ? { spans: [], error: null, ran: false }
@@ -6326,7 +6337,12 @@
       secLabel = t('llmSecLocal') || 'Local';
     } else {
       const pii = (config && config.piiMask) || {};
-      const piiOn = pii.enabled !== false && (pii.key !== false || pii.entities !== false || pii.contact !== false || pii.id !== false || pii.fin !== false || pii.tech !== false);
+      const loadedPii = window.PiiMasker && typeof window.localStorage !== 'undefined'
+        ? window.PiiMasker.loadMaskSettings(window.localStorage)
+        : null;
+      const masterOn = loadedPii ? loadedPii.enabled !== false : pii.enabled !== false;
+      const g = (loadedPii && loadedPii.groups) || pii;
+      const piiOn = masterOn && (g.key !== false || g.entities !== false || g.contact !== false || g.id !== false || g.fin !== false || g.tech !== false);
       secLabel = piiOn ? (t('llmSecPiiOn') || 'PII Masked') : (t('llmSecPiiOff') || 'PII Off');
     }
     return { modelName, secLabel };
@@ -7309,6 +7325,39 @@
       clearGhostText();
     }
     savePersistentConfig();
+  }
+
+  function isPiiMaskActive() {
+    if (!window.PiiMasker || typeof window.localStorage === 'undefined') return true;
+    const s = window.PiiMasker.loadMaskSettings(window.localStorage);
+    if (s.enabled === false) return false;
+    const g = s.groups || {};
+    return Boolean(g.key || g.entities || g.contact || g.id || g.fin || g.tech);
+  }
+
+  function renderPiiStatus() {
+    if (!statPii) return;
+    const on = isPiiMaskActive();
+    statPii.classList.toggle('status-disabled', !on);
+    statPii.setAttribute('aria-pressed', on ? 'true' : 'false');
+    const tip = on ? t('statPiiOnTooltip') : t('statPiiOffTooltip');
+    statPii.title = tip;
+    statPii.setAttribute('aria-label', tip);
+  }
+
+  function togglePiiMask() {
+    if (!window.PiiMasker || typeof window.localStorage === 'undefined') return;
+    const current = window.PiiMasker.loadMaskSettings(window.localStorage);
+    const nextEnabled = current.enabled === false;
+    window.PiiMasker.saveMaskSettings(window.localStorage, {
+      enabled: nextEnabled,
+      groups: current.groups
+    });
+    renderPiiStatus();
+    syncPiiMaskSettingsUi();
+    if (typeof showMessage === 'function') {
+      showMessage(nextEnabled ? t('statPiiOnMsg') : t('statPiiOffMsg'), 2000);
+    }
   }
 
   function renderAutosaveStatus() {
@@ -14038,6 +14087,7 @@ OUTPUT FORMAT:
   }
 
   statEncoding.onclick = () => toggleEncoding();
+  if (statPii) statPii.onclick = () => togglePiiMask();
   if (statAutosave) statAutosave.onclick = () => toggleAutoSave();
   if (statZoom) {
     const zoomPopover = document.getElementById('zoom-popover');
@@ -15522,8 +15572,19 @@ OUTPUT FORMAT:
   }
 
   let piiMaskUiBound = false;
+  function applyPiiMaskDetailsState(enabled) {
+    const detailsEl = document.getElementById('cfg-pii-details');
+    const presetEl = document.getElementById('cfg-pii-preset');
+    if (detailsEl) {
+      detailsEl.style.opacity = enabled ? '1' : '0.45';
+      detailsEl.style.pointerEvents = enabled ? '' : 'none';
+    }
+    if (presetEl) presetEl.disabled = !enabled;
+  }
+
   function syncPiiMaskSettingsUi() {
     if (!window.PiiMasker) return;
+    const enabledEl = document.getElementById('cfg-pii-enabled');
     const presetEl = document.getElementById('cfg-pii-preset');
     const keyEl = document.getElementById('cfg-pii-key');
     const entitiesEl = document.getElementById('cfg-pii-entities');
@@ -15534,6 +15595,8 @@ OUTPUT FORMAT:
     if (!presetEl || !keyEl || !entitiesEl || !contactEl || !idEl || !finEl || !techEl) return;
 
     const loaded = window.PiiMasker.loadMaskSettings(typeof window.localStorage !== 'undefined' ? window.localStorage : null);
+    const isEnabled = loaded.enabled !== false;
+    if (enabledEl) enabledEl.checked = isEnabled;
     presetEl.value = loaded.preset;
     keyEl.checked = loaded.groups.key;
     entitiesEl.checked = loaded.groups.entities;
@@ -15541,9 +15604,15 @@ OUTPUT FORMAT:
     idEl.checked = loaded.groups.id;
     finEl.checked = loaded.groups.fin;
     techEl.checked = loaded.groups.tech;
+    applyPiiMaskDetailsState(isEnabled);
 
     if (!piiMaskUiBound) {
       piiMaskUiBound = true;
+      if (enabledEl) {
+        enabledEl.addEventListener('change', () => {
+          applyPiiMaskDetailsState(enabledEl.checked);
+        });
+      }
       presetEl.addEventListener('change', () => {
         const p = window.PiiMasker.MASK_PRESETS[presetEl.value];
         if (!p) return;
@@ -16484,6 +16553,7 @@ OUTPUT FORMAT:
     if (checkUpdatesSaveCheckbox) config.general.checkUpdates = checkUpdatesSaveCheckbox.checked;
 
     if (window.PiiMasker && typeof window.localStorage !== 'undefined') {
+      const enabledEl = document.getElementById('cfg-pii-enabled');
       const keyEl = document.getElementById('cfg-pii-key');
       const entitiesEl = document.getElementById('cfg-pii-entities');
       const contactEl = document.getElementById('cfg-pii-contact');
@@ -16492,6 +16562,7 @@ OUTPUT FORMAT:
       const techEl = document.getElementById('cfg-pii-tech');
       if (keyEl && entitiesEl && contactEl && idEl && finEl && techEl) {
         window.PiiMasker.saveMaskSettings(window.localStorage, {
+          enabled: enabledEl ? enabledEl.checked : true,
           groups: {
             key: keyEl.checked,
             entities: entitiesEl.checked,
@@ -16501,6 +16572,7 @@ OUTPUT FORMAT:
             tech: techEl.checked
           }
         });
+        renderPiiStatus();
       }
     }
 
@@ -16538,6 +16610,7 @@ OUTPUT FORMAT:
     // The status-bar toggles follow what was just saved: autosave, IME and the AI item (model label, switches).
     renderAutosaveStatus();
     renderImeStatus();
+    renderPiiStatus();
     refreshStatusAI();
     // Diagram colors: redraw the diagrams already on screen (preview panes only; nothing when unchanged).
     if (window.MermaidTone.normalizeTone(config.general.mermaidTone) !== window.MermaidTone.normalizeTone(prevGeneral.mermaidTone)) {

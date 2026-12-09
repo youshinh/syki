@@ -2002,6 +2002,23 @@ span.katex-error {
 .clickable-badge.status-disabled:hover::before {
   background: var(--shade-35);
 }
+.status-pii {
+  justify-content: center;
+  padding: 0 7px;
+}
+.status-pii svg {
+  display: block;
+  flex-shrink: 0;
+}
+.status-pii:not(.status-disabled) .pii-shield-off {
+  display: none;
+}
+.status-pii.status-disabled .pii-shield-on {
+  display: none;
+}
+.status-pii.status-disabled .pii-shield-off {
+  display: block;
+}
 /* Each button carries 3px of its own room around the pill: the gap between pills stays 12px. */
 .status-right {
   gap: 6px;

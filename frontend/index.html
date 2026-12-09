@@ -510,6 +510,7 @@
         <button type="button" id="stat-zoom" class="clickable-badge" data-i18n-title="statZoomTooltip" title="Zoom level (Click to reset)">100%</button>
         <button type="button" id="stat-ime" class="clickable-badge" style="display: none;" aria-pressed="true" data-i18n-title="statImeTooltip" title="Auto Romaji-to-Japanese conversion (IME Guardian)">IME: ON</button>
         <button type="button" id="stat-ai" class="clickable-badge status-ai" data-a11y-keep aria-haspopup="dialog" aria-expanded="false" title="AI">AI</button>
+        <button type="button" id="stat-pii" class="clickable-badge status-pii" aria-pressed="true" data-i18n-title="statPiiOnTooltip" title="クラウド送信前の機密マスキング: ON（クリックでOFF）" aria-label="クラウド送信前の機密マスキング: ON"><svg class="pii-shield-on" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg><svg class="pii-shield-off" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19.69 14a6.9 6.9 0 0 0 .31-2V5l-8-3-3.16 1.18"/><path d="M4.73 4.73 4 5v7c0 6 8 10 8 10a20.29 20.29 0 0 0 5.62-4.38"/><line x1="2" y1="2" x2="22" y2="22"/></svg></button>
         <button type="button" id="stat-autosave" class="clickable-badge" aria-pressed="true" data-i18n-title="statAutosaveTooltip" title="Autosave is enabled (Click to toggle)">Autosave: ON</button>
         <button type="button" id="stat-encoding" class="clickable-badge" data-i18n-title="statEncodingTooltip" title="Click to toggle encoding">UTF-8</button>
       </div>
@@ -1129,8 +1130,11 @@
           <!-- 2. AIモデル (AI Models: Text, Ghost Text, Vision, Image Gen) -->
           <div id="pane-model" class="settings-pane hidden">
             <div id="cfg-pii-mask-box" class="form-group" data-basic style="margin-top: 4px; margin-bottom: 14px; padding: 12px; border: 1px solid var(--border-color); border-radius: 6px;">
-              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px;">
-                <strong style="font-size: 13px;" data-i18n="piiMaskTitle">クラウド送信前の機密マスキング</strong>
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; flex-wrap: wrap;">
+                <label style="display: flex; align-items: center; gap: 8px; margin: 0; cursor: pointer;">
+                  <input type="checkbox" id="cfg-pii-enabled" style="flex-shrink: 0; margin: 0;" checked>
+                  <strong style="font-size: 13px;" data-i18n="piiMaskTitle">クラウド送信前の機密マスキング</strong>
+                </label>
                 <select id="cfg-pii-preset" class="form-select" style="width: auto; min-width: 170px;">
                   <option value="strict" data-i18n="piiPresetStrict">厳格（すべて保護・推奨）</option>
                   <option value="standard" data-i18n="piiPresetStandard">標準（連絡先・ID）</option>
@@ -1138,6 +1142,7 @@
                   <option value="custom" data-i18n="piiPresetCustom">カスタム</option>
                 </select>
               </div>
+              <div id="cfg-pii-details">
               <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px 14px; font-size: 12px;">
                 <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-key" style="flex-shrink: 0; margin: 0;" checked><span data-i18n="piiGroupKey">秘密情報（APIキー・パスワード）</span></label>
                 <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-entities" style="flex-shrink: 0; margin: 0;" checked><span data-i18n="piiGroupEntities">固有名詞（人物・組織・案件）</span></label>
@@ -1154,6 +1159,7 @@
                   <button type="button" id="btn-pii-filter-cancel" class="btn-secondary hidden" style="font-size: 11px; padding: 3px 8px;" data-i18n="btnCancel">キャンセル</button>
                   <button type="button" id="btn-pii-filter-remove" class="btn-secondary hidden" style="font-size: 11px; padding: 3px 8px;" data-i18n="btnDelete">削除</button>
                 </div>
+              </div>
               </div>
             </div>
             <!-- 基本AI設定 -->

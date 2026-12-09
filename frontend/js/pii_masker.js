@@ -234,9 +234,10 @@
 
   function normalizeMaskSettings(raw) {
     const src = raw && typeof raw === 'object' ? raw : {};
+    const enabled = src.enabled !== false;
     if (typeof src.preset === 'string' && Object.prototype.hasOwnProperty.call(MASK_PRESETS, src.preset) && !src.groups) {
       const p = MASK_PRESETS[src.preset];
-      return { preset: src.preset, groups: Object.assign({}, p) };
+      return { enabled, preset: src.preset, groups: Object.assign({}, p) };
     }
     const g = src.groups && typeof src.groups === 'object' ? src.groups : src;
     const base = (typeof src.preset === 'string' && MASK_PRESETS[src.preset]) || MASK_PRESETS.strict;
@@ -249,6 +250,7 @@
       tech: g.tech !== undefined ? Boolean(g.tech) : base.tech
     };
     return {
+      enabled,
       preset: detectPreset(groups),
       groups
     };
@@ -279,20 +281,22 @@
   function resolveEnabledCategories(settingsOrGroups) {
     const norm = normalizeMaskSettings(settingsOrGroups);
     const g = norm.groups;
+    const masterEnabled = norm.enabled !== false;
     const out = {};
     Object.keys(MASK_GROUPS).forEach((groupName) => {
-      const enabled = Boolean(g[groupName]);
+      const enabled = masterEnabled && Boolean(g[groupName]);
       MASK_GROUPS[groupName].forEach((cat) => {
         out[cat] = enabled;
       });
     });
     // Unknown-genre Layer 2 spans ('entity') stay protected whenever any contextual category is enabled.
-    out.entity = Boolean(g.entities || g.contact || g.id);
+    out.entity = masterEnabled && Boolean(g.entities || g.contact || g.id);
     return out;
   }
 
   function needsLayer2Model(settingsOrEnabled) {
     if (!settingsOrEnabled || typeof settingsOrEnabled !== 'object') return true;
+    if (settingsOrEnabled.enabled === false) return false;
     const enabled = Object.prototype.hasOwnProperty.call(settingsOrEnabled, 'groups') ||
       Object.prototype.hasOwnProperty.call(settingsOrEnabled, 'entities')
       ? resolveEnabledCategories(settingsOrEnabled)
@@ -574,6 +578,9 @@
     }
 
     const opts = options && typeof options === 'object' ? options : {};
+    if (opts.enabled === false) {
+      return { maskedText: input, mappings: [], hitCount: 0 };
+    }
     const enabledCategories = opts.enabledCategories;
     const customEntries = normalizeDictionary(opts.customEntries)
       .filter((entry) => isCategoryEnabled(enabledCategories, entry.category))

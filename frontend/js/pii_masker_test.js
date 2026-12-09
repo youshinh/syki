@@ -313,6 +313,32 @@ const PM = require('./pii_masker.js');
   });
   assert.equal(savedFinOnly.preset, 'custom');
   assert.equal(PiiMasker.needsLayer2Model(savedFinOnly), false);
+
+  // Master enabled: false disables all categories while preserving preset & groups
+  const savedDisabled = PiiMasker.saveMaskSettings(mockStorage, {
+    enabled: false,
+    preset: 'strict'
+  });
+  assert.equal(savedDisabled.enabled, false);
+  assert.equal(savedDisabled.preset, 'strict');
+  assert.equal(savedDisabled.groups.key, true);
+  const disabledCats = PiiMasker.resolveEnabledCategories(savedDisabled);
+  assert.equal(disabledCats.key, false);
+  assert.equal(disabledCats.org, false);
+  assert.equal(disabledCats.entity, false);
+  assert.equal(PiiMasker.needsLayer2Model(savedDisabled), false);
+
+  const reEnabled = PiiMasker.saveMaskSettings(mockStorage, {
+    enabled: true,
+    groups: savedDisabled.groups
+  });
+  assert.equal(reEnabled.enabled, true);
+  assert.equal(reEnabled.preset, 'strict');
+  assert.equal(PiiMasker.needsLayer2Model(reEnabled), true);
+
+  const bypassed = PiiMasker.maskText('sk-test1234567890abcdef email@example.com', { enabled: false });
+  assert.equal(bypassed.hitCount, 0);
+  assert.equal(bypassed.maskedText, 'sk-test1234567890abcdef email@example.com');
 }
 
 console.log('pii_masker_test: all assertions passed');
