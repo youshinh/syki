@@ -239,7 +239,7 @@ body.dark-theme {
 
 .tab-item .tab-select {
   flex: 1 1 auto;
-  min-width: 0;
+  min-width: max(var(--tab-hit-w), calc(var(--tab-fill-w) + 14px));
   height: 100%;
   display: flex;
   align-items: center;
@@ -6768,6 +6768,9 @@ body.tabs-top #tab-index-left .tab-item.active-secondary::before {
 body.tabs-top #tab-index-left .tab-item.is-dirty::after,
 body.tabs-top #tab-index-left .tab-item.has-conflict::after {
   left: 4px;
+}
+body.tabs-top #tab-index-left .tab-item .tab-select {
+  min-width: 0;
 }
 body.tabs-top #tab-index-left .tab-title {
   opacity: 1 !important;
