@@ -184,9 +184,9 @@
     return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
-  // Every button is out of the Tab order (Tab in the search box quotes the line), and says what it is to a screen reader.
+  // Every chip is a native button in the dialog's Tab order and announces its pressed state to screen readers.
   function chip(attr, label, pressed, extra) {
-    return '<button type="button" class="scraps-filter-chip' + (pressed ? ' on' : '') + '" tabindex="-1" aria-pressed="' + (pressed ? 'true' : 'false') + '" ' + attr + (extra || '') + '>' + esc(label) + '</button>';
+    return '<button type="button" class="scraps-filter-chip' + (pressed ? ' on' : '') + '" aria-pressed="' + (pressed ? 'true' : 'false') + '" ' + attr + (extra || '') + '>' + esc(label) + '</button>';
   }
 
   // view: { state, status: 'idle' | 'loading' | 'ready' | 'failed', options (normalized), message (why it failed) }; t(key, params) is the app's.
@@ -216,7 +216,7 @@
     }
 
     // Clear ends the period row, and is there while something is chosen. The line about notes without a date comes under the tags, when it is true.
-    const clearBtn = isActive(state) ? '<button type="button" class="scraps-filter-clear" tabindex="-1" data-filter-clear>' + esc(t('scrapsFilterClear')) + '</button>' : '';
+    const clearBtn = isActive(state) ? '<button type="button" class="scraps-filter-clear" data-filter-clear>' + esc(t('scrapsFilterClear')) + '</button>' : '';
     const undated = status === 'ready' ? undatedNotice(state, v.options) : 0;
     const note = undated > 0 ? '<div class="scraps-filter-note">' + esc(t(undated === 1 ? 'scrapsFilterUndatedOne' : 'scrapsFilterUndated', { n: undated })) + '</div>' : '';
 

@@ -370,7 +370,7 @@ body.dark-theme {
   border-bottom: 2px solid currentColor;
 }
 
-/* "+" and the All tabs button: the foot of the strip. Invisible while the strip is collapsed (still there to aim at: 12px wide). */
+/* "+" and the All tabs button: the foot of the strip. Invisible while the strip is collapsed, while keeping #btn-new-tab full strip width (>= --target-min) and focusable/clickable; expands to 3 columns when open. */
 .tab-index-foot {
   display: flex;
   flex-direction: row;
@@ -385,8 +385,8 @@ body.dark-theme {
   align-items: center;
   justify-content: center;
   flex: none;
-  width: calc(100% / 3);
-  min-width: 0;
+  width: 100%;
+  min-width: var(--target-min);
   height: var(--tab-h);
   padding: 0;
   background-color: transparent;
@@ -425,6 +425,7 @@ body.dark-theme {
   transition: opacity 0.15s ease var(--tab-delay);
 }
 .tab-index:is(:hover, :focus-within) .tab-index-btn {
+  width: calc(100% / 3);
   background-color: var(--tab-base);
 }
 .tab-index:is(:hover, :focus-within) .tab-index-btn svg {
@@ -517,6 +518,7 @@ body.tabs-pinned .tab-index .tab-item:is(:hover, :focus-visible, :focus-within, 
   pointer-events: auto !important;
 }
 body.tabs-pinned .tab-index .tab-index-btn {
+  width: calc(100% / 3);
   background-color: var(--tab-base) !important;
 }
 body.tabs-pinned .tab-index .tab-index-btn::before {
@@ -608,6 +610,7 @@ body.tabs-pinned #header #header-title {
   height: calc(var(--tab-h) + var(--rx, 0px));
 }
 .tab-index.dock-live .tab-index-btn {
+  width: calc(100% / 3);
   height: 100%;
 }
 .tab-index.dock-live[data-side="right"] .tab-item {
@@ -1991,8 +1994,8 @@ span.katex-error {
   display: inline-flex;
   align-items: center;
   flex-shrink: 0;
-  height: 24px;
-  min-width: 24px;
+  height: var(--target-min);
+  min-width: var(--target-min);
   margin: 0;
   padding: 0 9px;
   border: 0;
@@ -2004,6 +2007,34 @@ span.katex-error {
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
+}
+
+@media (max-width: 520px) {
+  #status-bar {
+    flex-wrap: wrap;
+    align-items: center;
+    row-gap: 2px;
+    column-gap: 6px;
+    padding: 4px 6px;
+    height: auto;
+    min-height: var(--ov-bottom);
+  }
+  .status-left,
+  .status-center,
+  .status-right {
+    flex-wrap: wrap;
+    flex-shrink: 1;
+    min-width: 0;
+    max-width: 100%;
+    gap: 4px 6px;
+    white-space: normal;
+  }
+  .status-right {
+    justify-content: flex-start;
+  }
+  #status-bar .clickable-badge {
+    padding: 0 7px;
+  }
 }
 .clickable-badge::before {
   content: '';
@@ -2913,15 +2944,17 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
 .settings-section-body { padding-top: 4px; }
 
 .form-group.has-hint { position: relative; }
-.form-group.has-hint > label:first-of-type { padding-right: 26px; }
+.form-group.has-hint > label:first-of-type { padding-right: 30px; }
 .form-group small.hint-collapsed { display: none; }
 .form-group.hint-open small.hint-collapsed { display: block; }
 .hint-toggle {
   position: absolute;
-  top: -1px;
+  top: -2px;
   right: 0;
-  width: 18px;
-  height: 18px;
+  width: var(--target-min);
+  height: var(--target-min);
+  min-width: var(--target-min);
+  min-height: var(--target-min);
   padding: 0;
   display: inline-flex;
   align-items: center;
@@ -3328,25 +3361,38 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   position: relative;
   flex-shrink: 0;
   width: 32px;
-  height: 18px;
+  height: var(--target-min);
+  min-width: var(--target-min);
+  min-height: var(--target-min);
   margin: 0;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  cursor: pointer;
+}
+#settings-modal input[type="checkbox"]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 3px;
+  height: 18px;
   border-radius: 9px;
   background: var(--switch-track);
-  cursor: pointer;
   transition: background 0.15s ease;
 }
 #settings-modal input[type="checkbox"]::after {
   content: "";
   position: absolute;
   left: 2px;
-  top: 2px;
+  top: 5px;
   width: 14px;
   height: 14px;
   border-radius: 50%;
   background: var(--switch-thumb);
   transition: left 0.15s ease, background 0.15s ease;
 }
-#settings-modal input[type="checkbox"]:checked {
+#settings-modal input[type="checkbox"]:checked::before {
   background: var(--accent-color);
 }
 #settings-modal input[type="checkbox"]:checked::after {
@@ -3359,10 +3405,16 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
 }
 #settings-modal .settings-adv-toggle input[type="checkbox"] {
   width: 28px;
+  height: var(--target-min);
+  border-radius: 12px;
+}
+#settings-modal .settings-adv-toggle input[type="checkbox"]::before {
+  top: 4px;
   height: 16px;
   border-radius: 8px;
 }
 #settings-modal .settings-adv-toggle input[type="checkbox"]::after {
+  top: 6px;
   width: 12px;
   height: 12px;
 }
@@ -3371,17 +3423,17 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
 }
 /* The "?" of a switch row sits just left of the switch, centred on the 36px row */
 #settings-modal .form-group.inline-group.has-hint > .hint-toggle {
-  top: 9px;
+  top: 6px;
   right: 44px;
 }
 #settings-modal .form-group.inline-group.has-hint > label {
   padding-right: 0;
 }
 #settings-modal .form-group.inline-group.has-hint > label > span {
-  margin-right: 28px;
+  margin-right: 36px;
 }
 @media (prefers-reduced-motion: reduce) {
-  #settings-modal input[type="checkbox"],
+  #settings-modal input[type="checkbox"]::before,
   #settings-modal input[type="checkbox"]::after { transition: none; }
 }
 
@@ -3630,8 +3682,8 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   cursor: pointer;
   padding: 0 4px;
   font-size: 11px;
-  height: 24px;
-  min-width: 24px;
+  height: var(--target-min);
+  min-width: var(--target-min);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -3657,8 +3709,8 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   cursor: pointer;
   padding: 0;
   font-size: 11px;
-  height: 24px;
-  width: 24px;
+  height: var(--target-min);
+  width: var(--target-min);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -3678,7 +3730,8 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   padding: 0 8px;
   border-radius: 4px;
   cursor: pointer;
-  height: 24px;
+  height: var(--target-min);
+  min-width: var(--target-min);
   white-space: nowrap;
   transition: all 0.15s ease;
 }
@@ -3686,6 +3739,22 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
 .find-replace-bar .btn-action:hover {
   background: var(--bg-btn-action-hover);
   color: var(--text-active);
+}
+
+@media (max-width: 520px) {
+  .find-replace-bar {
+    left: 8px;
+    right: 8px;
+    max-width: calc(100% - 16px);
+  }
+  .find-row,
+  .replace-row {
+    flex-wrap: wrap;
+  }
+  .find-input-wrap {
+    flex: 1 1 120px;
+    min-width: 0;
+  }
 }
 
 .modal-small {
@@ -3760,13 +3829,27 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   width: 1px;
   background: var(--border-color);
 }
-#cli-filter-badge {
+button.inline-prompt-badge {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  margin: 0;
+  font-family: inherit;
+  border-radius: 4px;
   cursor: pointer;
   user-select: none;
 }
-#cli-filter-badge:hover {
+button.inline-prompt-badge:hover:not(:disabled) {
   text-decoration: underline;
   text-underline-offset: 3px;
+}
+button.inline-prompt-badge:focus-visible {
+  outline: 2px solid var(--accent-hover);
+  outline-offset: 2px;
+}
+button.inline-prompt-badge:disabled {
+  cursor: default;
+  opacity: 0.85;
 }
 
 /* Ctrl+K rewrite mode replaces the target in place instead of inserting below it. It looks like every other panel; the label
@@ -5524,6 +5607,11 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
 }
 
 .btn-task-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--target-min);
+  min-height: var(--target-min);
   background: transparent;
   border: none;
   color: var(--text-muted);
@@ -7428,8 +7516,12 @@ body.tabs-pinned[data-view="agent"] .agent-mermaid-bar {
 
 .btn-task-action {
   flex-shrink: 0;
-  height: 20px;
-  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--target-min);
+  min-height: var(--target-min);
+  padding: 0 8px;
   border-radius: 4px;
   border: 1px solid var(--border-color);
   background: var(--bg-tab);

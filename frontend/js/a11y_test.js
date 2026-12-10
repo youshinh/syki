@@ -765,4 +765,135 @@ function makeFakeDom(lang) {
   }
 }
 
+// 10. Shared floating-bar helper: Alt+M toggle, Escape dismissal, Tab passthrough, IME guard, focus restoration
+{
+  assert.strictEqual(A11y.isFloatingBarModeToggleKey({ altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, code: 'KeyM', key: 'm' }), true);
+  assert.strictEqual(A11y.isFloatingBarModeToggleKey({ altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, code: 'KeyM', key: 'µ' }), true, 'macOS Option+M produces µ but code is KeyM');
+  assert.strictEqual(A11y.isFloatingBarModeToggleKey({ altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, code: 'Tab', key: 'Tab' }), false);
+  assert.strictEqual(A11y.isFloatingBarModeToggleKey({ altKey: true, ctrlKey: true, metaKey: false, shiftKey: false, code: 'KeyM', key: 'm' }), false);
+  assert.strictEqual(A11y.isFloatingBarModeToggleKey({ altKey: true, ctrlKey: false, metaKey: true, shiftKey: false, code: 'KeyM', key: 'm' }), false);
+  assert.strictEqual(A11y.isFloatingBarModeToggleKey({ altKey: true, ctrlKey: false, metaKey: false, shiftKey: true, code: 'KeyM', key: 'M' }), false);
+  assert.strictEqual(A11y.isFloatingBarModeToggleKey({ altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, code: 'KeyM', key: 'm', isComposing: true }), false);
+  assert.strictEqual(A11y.isFloatingBarModeToggleKey({ altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, code: 'KeyM', key: 'm', keyCode: 229 }), false);
+
+  const listeners = [];
+  let focusedEl = null;
+  const openerBtn = {
+    id: 'btn-open-bar',
+    isConnected: true,
+    getBoundingClientRect: () => ({ width: 24, height: 24 }),
+    focus() { focusedEl = openerBtn; }
+  };
+  const editorFallback = {
+    id: 'editor',
+    isConnected: true,
+    focus() { focusedEl = editorFallback; }
+  };
+  const insideInput = { id: 'inline-prompt-input' };
+  const fakeBar = {
+    contains: (node) => node === insideInput,
+    addEventListener: (type, fn) => { if (type === 'keydown') listeners.push(fn); },
+    removeEventListener: (type, fn) => {
+      const i = listeners.indexOf(fn);
+      if (i >= 0) listeners.splice(i, 1);
+    }
+  };
+  const fakeDoc = { body: {}, activeElement: openerBtn };
+  let toggled = 0;
+  let closed = 0;
+  let open = true;
+
+  const ctrl = A11y.bindFloatingBar(fakeBar, {
+    doc: fakeDoc,
+    isOpen: () => open,
+    onToggleMode: () => { toggled++; },
+    onClose: () => { closed++; }
+  });
+
+  function fireKey(props) {
+    let prevented = false;
+    let stopped = false;
+    const ev = Object.assign({
+      key: '',
+      code: '',
+      altKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      isComposing: false,
+      keyCode: 0,
+      preventDefault() { prevented = true; },
+      stopPropagation() { stopped = true; }
+    }, props);
+    listeners.slice().forEach((fn) => fn(ev));
+    return { prevented, stopped };
+  }
+
+  // Tab and Shift+Tab pass through untouched
+  const tabRes = fireKey({ key: 'Tab', code: 'Tab' });
+  assert.strictEqual(tabRes.prevented, false, 'Tab must not be intercepted');
+  assert.strictEqual(tabRes.stopped, false);
+  assert.strictEqual(toggled, 0);
+
+  const shiftTabRes = fireKey({ key: 'Tab', code: 'Tab', shiftKey: true });
+  assert.strictEqual(shiftTabRes.prevented, false, 'Shift+Tab must not be intercepted');
+  assert.strictEqual(toggled, 0);
+
+  // Alt+M toggles mode and prevents default (macOS Option character insertion)
+  const altMRes = fireKey({ altKey: true, code: 'KeyM', key: 'µ' });
+  assert.strictEqual(altMRes.prevented, true);
+  assert.strictEqual(altMRes.stopped, true);
+  assert.strictEqual(toggled, 1);
+
+  // IME composing suppresses Alt+M and Escape
+  const imeAltM = fireKey({ altKey: true, code: 'KeyM', key: 'm', isComposing: true });
+  assert.strictEqual(imeAltM.prevented, false);
+  assert.strictEqual(toggled, 1);
+
+  const imeEsc = fireKey({ key: 'Escape', code: 'Escape', keyCode: 229 });
+  assert.strictEqual(imeEsc.prevented, false);
+  assert.strictEqual(closed, 0);
+
+  // Escape dismisses bar
+  const escRes = fireKey({ key: 'Escape', code: 'Escape' });
+  assert.strictEqual(escRes.prevented, true);
+  assert.strictEqual(escRes.stopped, true);
+  assert.strictEqual(closed, 1);
+
+  // Opener focus restoration prefers remembered opener outside bar, falls back when hidden/disconnected
+  ctrl.rememberOpener(openerBtn);
+  ctrl.rememberOpener(insideInput); // inside bar is ignored
+  assert.strictEqual(ctrl.restoreFocus(editorFallback), openerBtn);
+  assert.strictEqual(focusedEl, openerBtn);
+
+  openerBtn.isConnected = false;
+  ctrl.rememberOpener(openerBtn);
+  assert.strictEqual(ctrl.restoreFocus(editorFallback), editorFallback);
+  assert.strictEqual(focusedEl, editorFallback);
+
+  ctrl.destroy();
+  assert.strictEqual(listeners.length, 0);
+  console.log('PASS: A11y.bindFloatingBar handles Alt+M, Escape, IME guards, Tab passthrough, and focus restoration.');
+}
+
+// 11. Native button markup for floating-bar badges, native Tab order for scraps filter, and updated EN/JA hints
+{
+  const indexHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
+  const scrapsHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'partials', 'scraps-search-modal.html'), 'utf8');
+
+  assert.match(indexHtml, /<button\b[^>]*type="button"[^>]*id="inline-prompt-badge"[^>]*aria-pressed="false"/, '#inline-prompt-badge must be a native button with aria-pressed');
+  assert.match(indexHtml, /<button\b[^>]*type="button"[^>]*id="cli-filter-badge"[^>]*aria-pressed="false"/, '#cli-filter-badge must be a native button with aria-pressed');
+  assert.ok(!/<button\b[^>]*id="btn-scraps-filter"[^>]*tabindex="-1"/.test(scrapsHtml), '#btn-scraps-filter must not have tabindex="-1"');
+
+  for (const lang of ['en', 'ja']) {
+    assert.ok(I18N[lang].commandBarBadgeHint.includes('Alt+M'), `${lang}.commandBarBadgeHint should mention Alt+M`);
+    assert.ok(I18N[lang].inlinePromptBadgeHint.includes('Alt+M'), `${lang}.inlinePromptBadgeHint should mention Alt+M`);
+    assert.ok(I18N[lang].askKeysHint.includes('Alt+M'), `${lang}.askKeysHint should mention Alt+M`);
+    assert.ok(I18N[lang].rewriteKeysHint.includes('Alt+M'), `${lang}.rewriteKeysHint should mention Alt+M`);
+    assert.ok(I18N[lang].scrapsSearchHint.includes('Shift+Enter') && !I18N[lang].scrapsSearchHint.includes('Tab:'), `${lang}.scrapsSearchHint should mention Shift+Enter instead of Tab`);
+    assert.ok(I18N[lang].scrapsSearchHintMeaning.includes('Shift+Enter') && !I18N[lang].scrapsSearchHintMeaning.includes('Tab:'), `${lang}.scrapsSearchHintMeaning should mention Shift+Enter instead of Tab`);
+  }
+  console.log('PASS: Floating-bar badges use native buttons, scraps filter has native Tab order, and EN/JA hints reflect Alt+M / Shift+Enter.');
+}
+
 console.log('a11y_test: all assertions passed');
