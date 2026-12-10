@@ -1140,7 +1140,6 @@ body[data-view="side"] .pane-header {
   background: transparent !important;
   color: var(--text-editor);
   border: none;
-  outline: none;
   resize: none;
   font-family: var(--editor-font-user, "Consolas", "BIZ UDGothic", "Meiryo", "Cascadia Code", monospace);
   font-size: 14px;
@@ -1152,6 +1151,11 @@ body[data-view="side"] .pane-header {
   -webkit-user-select: text !important;
   z-index: 2;
   contain: strict;
+}
+
+#editor-secondary:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
 }
 
 #editor-secondary::placeholder {
@@ -1341,7 +1345,6 @@ body[data-view="pair"] .secondary-editor-pane {
   background: transparent !important;
   color: var(--text-editor);
   border: none;
-  outline: none;
   resize: none;
   font-family: var(--editor-font-user, "Consolas", "BIZ UDGothic", "Meiryo", "Cascadia Code", monospace);
   font-size: 14px;
@@ -1353,6 +1356,11 @@ body[data-view="pair"] .secondary-editor-pane {
   -webkit-user-select: text !important;
   z-index: 2;
   contain: strict;
+}
+
+#editor:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
 }
 
 #editor::placeholder {
@@ -2871,7 +2879,6 @@ span.katex-error {
   padding: 8px 10px;
   color: var(--text-active);
   font-size: 13px;
-  outline: none;
   font-family: inherit;
 }
 
@@ -2882,7 +2889,7 @@ span.katex-error {
 }
 
 .form-group input:focus, .form-group textarea:focus {
-  border-color: var(--accent-color);
+  border-color: var(--focus-ring);
 }
 
 .form-group small {
@@ -3330,9 +3337,14 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
 #settings-modal .form-group input:focus,
 #settings-modal .form-group textarea:focus,
 #settings-modal .form-select:focus {
-  outline: none;
-  border-color: var(--accent-hover, var(--accent-color));
-  box-shadow: 0 0 0 2px var(--ring-focus-input);
+  border-color: var(--focus-ring);
+  box-shadow: none;
+}
+#settings-modal .form-group input:focus-visible,
+#settings-modal .form-group textarea:focus-visible,
+#settings-modal .form-select:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
 }
 
 /* On/off options are switches, not the operating system's check boxes. The markup is unchanged (a checkbox in a label), so the
@@ -3484,7 +3496,7 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   accent-color: var(--accent-color);
 }
 #settings-modal .settings-slider-row > input[type="range"]:focus-visible {
-  outline: 2px solid var(--accent-hover, var(--accent-color));
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 #settings-modal .settings-slider-row > input[type="range"]:disabled {
@@ -3654,12 +3666,11 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   min-width: 0;
   height: 24px;
   box-sizing: border-box;
-  outline: none;
   font-family: inherit;
 }
 
 .find-input-wrap input:focus {
-  border-color: var(--accent-color);
+  border-color: var(--focus-ring);
 }
 
 .replace-input-wrap input {
@@ -4028,7 +4039,6 @@ button.inline-prompt-badge:disabled {
   font-size: 14px;
   padding: 0;
   box-sizing: border-box;
-  outline: none;
   font-family: inherit;
   min-width: 0;
 }
@@ -4044,11 +4054,10 @@ button.inline-prompt-badge:disabled {
   letter-spacing: 0.2px;
 }
 
-#inline-prompt-input:focus,
 #inline-prompt-input:focus-visible,
-#cli-filter-input:focus,
 #cli-filter-input:focus-visible {
-  outline: none;
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
   box-shadow: none;
 }
 
@@ -4181,12 +4190,11 @@ button.inline-prompt-badge:disabled {
   border: none;
   color: var(--text-main);
   font-size: 14px;
-  outline: none;
   font-family: inherit;
 }
-.quick-pick-input:focus,
 .quick-pick-input:focus-visible {
-  outline: none;
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
 }
 .quick-pick-input::placeholder {
   color: var(--text-placeholder);
@@ -4482,7 +4490,6 @@ button.inline-prompt-badge:disabled {
   color: var(--text-main);
   font: inherit;
   font-size: 13px;
-  outline: none;
   user-select: text;
 }
 .lesson-note {
@@ -4502,7 +4509,7 @@ button.inline-prompt-badge:disabled {
 }
 .lesson-note:focus,
 .lesson-rule-input:focus {
-  border-color: var(--accent-hover, var(--accent-color));
+  border-color: var(--focus-ring);
 }
 .lesson-rules {
   display: flex;
@@ -6383,9 +6390,9 @@ button.inline-prompt-badge:disabled {
 
 
 
-/* Keyboard focus is visible everywhere (it was the browser default, about 1.3:1 on the header, and off on inputs). */
-:where(button, [role="button"], summary, a, select, [tabindex]):focus-visible {
-  outline: 2px solid var(--accent-hover);
+/* Keyboard focus is visible everywhere (unified 2px --focus-ring outline, >= 4.97:1 across all themes). */
+:where(button, [role="button"], summary, a, input, textarea, select, [tabindex]):focus-visible {
+  outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
 
@@ -6473,10 +6480,9 @@ button.inline-prompt-badge:disabled {
   color: var(--text-active);
   font-size: 13px;
   font-family: inherit;
-  outline: none;
 }
 .print-input:focus {
-  border-color: var(--accent-color);
+  border-color: var(--focus-ring);
 }
 /* two buttons in one frame, the look of the Exact | Meaning switch of the notes search */
 .print-seg {
@@ -6555,7 +6561,7 @@ button.inline-prompt-badge:disabled {
   background: var(--switch-thumb-on);
 }
 .print-switch-row > input[type="checkbox"]:focus-visible {
-  outline: 2px solid var(--accent-hover);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 .print-hint {
