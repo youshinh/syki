@@ -1,0 +1,158 @@
+// Regression tests for on-demand script loading and lazy modal hydration.
+// Fails if any of the 35 idle feature scripts or 8 hidden modal subtrees return
+// to the initial frontend/index.html payload or DEFERRED_BOOT_JS in build.rs.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const REPO_ROOT = path.resolve(__dirname, '..', '..');
+const INDEX_PATH = path.join(REPO_ROOT, 'frontend', 'index.html');
+const PARTIALS_DIR = path.join(REPO_ROOT, 'frontend', 'partials');
+const BUILD_RS_PATH = path.join(REPO_ROOT, 'crates', 'syki-win', 'build.rs');
+
+const CORE_SCRIPTS = [
+  'js/ext_css.js',
+  'js/backend_proxy.js',
+  'js/platform.js',
+  'js/i18n.js',
+  'js/ime_guardian.js',
+  'js/task_manager.js',
+  'js/bulk_insert.js',
+  'js/disk_sync.js',
+  'js/edit_ledger.js',
+  'js/nerve_router.js',
+  'js/go_text.js',
+  'js/panel_fade.js',
+  'js/chrome_overlay.js',
+  'js/chrome_layout.js',
+  'js/tab_strip.js',
+  'js/tab_overflow.js',
+  'js/view_layout.js',
+  'js/immersive_exit.js',
+  'js/line_gutter.js',
+  'js/appearance.js',
+  'js/note_title.js',
+  'js/secret_strip.js',
+  'js/note_hash.js',
+  'js/menu_a11y.js',
+  'js/combobox_a11y.js',
+  'js/a11y.js',
+  'js/rpc_bridge.js',
+  'js/app.js',
+];
+
+const IDLE_FEATURE_SCRIPTS = [
+  // Settings (6)
+  'js/settings_modal.js',
+  'js/settings_compact.js',
+  'js/speech_settings.js',
+  'js/semantic_settings.js',
+  'js/about_dialog.js',
+  'js/ext_theme_sync.js',
+  // Terminal (1)
+  'js/terminal_pane.js',
+  // Voice (4)
+  'js/voice_profiles.js',
+  'js/voice_input.js',
+  'js/bar_voice.js',
+  'js/speech_stream.js',
+  // Search (4)
+  'js/search_workbench.js',
+  'js/scraps_filter.js',
+  'js/scrap_quote.js',
+  'js/find_replace_engine.js',
+  // AI (10)
+  'js/llm_error.js',
+  'js/builtin_ai.js',
+  'js/pii_masker.js',
+  'js/model_router.js',
+  'js/infographic_prompt.js',
+  'js/intent_router.js',
+  'js/ghost_diff.js',
+  'js/status_ai.js',
+  'js/result_blocks.js',
+  'js/first_run.js',
+  // Editor Tools (10)
+  'js/goto_line.js',
+  'js/html_to_md.js',
+  'js/mermaid_tone.js',
+  'js/preview_images.js',
+  'js/drop_zones.js',
+  'js/line_operations.js',
+  'js/comment_toggle.js',
+  'js/html_comments.js',
+  'js/editor_zoom.js',
+  'js/file_anchor.js',
+];
+
+const LAZY_MODAL_IDS = [
+  'settings-modal',
+  'pii-confirm-modal',
+  'goto-line-modal',
+  'about-modal',
+  'confirm-modal',
+  'quick-pick-modal',
+  'scraps-search-modal',
+  'print-modal',
+];
+
+function countDivBalance(html) {
+  const stripped = html
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
+  let depth = 0;
+  let minDepth = 0;
+  const re = /<\/?div\b[^>]*>/gi;
+  let m;
+  while ((m = re.exec(stripped))) {
+    if (m[0].startsWith('</')) {
+      depth--;
+      if (depth < minDepth) minDepth = depth;
+    } else if (!m[0].endsWith('/>')) {
+      depth++;
+    }
+  }
+  return { depth, minDepth };
+}
+
+const indexHtml = fs.readFileSync(INDEX_PATH, 'utf8');
+const loadedScripts = [...indexHtml.matchAll(/<script\s+src="([^"]+)"/g)].map(m => m[1].split('?')[0]);
+
+// 1. Only the 28 startup-essential external scripts are in index.html
+assert.equal(loadedScripts.length, CORE_SCRIPTS.length, `Expected ${CORE_SCRIPTS.length} startup scripts in index.html, got ${loadedScripts.length}`);
+assert.deepEqual(loadedScripts, CORE_SCRIPTS, 'Core script list or load order drifted');
+assert.ok(loadedScripts.indexOf('js/backend_proxy.js') < loadedScripts.indexOf('js/platform.js'), 'backend_proxy.js must precede platform.js');
+
+// 2. None of the 35 idle feature scripts are in index.html
+assert.equal(IDLE_FEATURE_SCRIPTS.length, 35, 'Expected 35 idle feature scripts');
+for (const s of IDLE_FEATURE_SCRIPTS) {
+  assert.ok(!loadedScripts.includes(s), `Idle feature script returned to index.html: ${s}`);
+}
+
+// 3. None of the 8 lazy modal subtrees are in index.html
+for (const id of LAZY_MODAL_IDS) {
+  const re = new RegExp(`\\bid\\s*=\\s*["']${id}["']`);
+  assert.ok(!re.test(indexHtml), `Lazy modal #${id} markup returned to index.html`);
+}
+
+// 4. All 8 modal partials exist, contain their root ID, and have balanced <div> tags
+for (const id of LAZY_MODAL_IDS) {
+  const partialPath = path.join(PARTIALS_DIR, `${id}.html`);
+  assert.ok(fs.existsSync(partialPath), `Missing modal partial: ${partialPath}`);
+  const partialHtml = fs.readFileSync(partialPath, 'utf8');
+  assert.ok(new RegExp(`\\bid\\s*=\\s*["']${id}["']`).test(partialHtml), `Partial ${id}.html missing id="${id}"`);
+  const bal = countDivBalance(partialHtml);
+  assert.equal(bal.depth, 0, `Unbalanced <div> in ${id}.html (depth=${bal.depth})`);
+  assert.ok(bal.minDepth >= 0, `Negative <div> depth in ${id}.html (minDepth=${bal.minDepth})`);
+}
+
+// 5. build.rs DEFERRED_BOOT_JS does not re-introduce any of the 35 idle feature scripts
+const buildRs = fs.readFileSync(BUILD_RS_PATH, 'utf8');
+const deferredMatch = buildRs.match(/const DEFERRED_BOOT_JS:[\s\S]*?;/);
+assert.ok(deferredMatch, 'DEFERRED_BOOT_JS declaration missing in crates/syki-win/build.rs');
+for (const s of IDLE_FEATURE_SCRIPTS) {
+  assert.ok(!deferredMatch[0].includes(`"${s}"`), `Idle feature script returned to DEFERRED_BOOT_JS: ${s}`);
+}
+
+console.log('PASS: startup_lazy_loading_test (26 core scripts, 0/35 idle scripts in index.html/DEFERRED_BOOT_JS, 8/8 modal partials extracted & valid)');
