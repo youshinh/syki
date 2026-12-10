@@ -1801,6 +1801,17 @@ impl CoreState {
             }
             "ptySuggestDirs" => RpcResponse::ok(&req.id, json!(pty::suggest_dirs())),
             "ptyLaunchElevated" => {
+                let decision = self
+                    .policy
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .evaluate_pty_open();
+                if decision.verdict != PolicyVerdict::Allow {
+                    return RpcResponse::err(
+                        &req.id,
+                        format!("PTY denied by policy ({:?}): {}", decision.verdict, decision.reason),
+                    );
+                }
                 let preset = param_str(&req.params, 0, "preset").unwrap_or_else(|| "shell".into());
                 let dir = param_str(&req.params, 1, "dir").unwrap_or_default();
                 match pty::launch_elevated(&preset, &dir) {
@@ -3027,6 +3038,22 @@ mod tests {
         let history_raw = std::fs::read_to_string(root.join("nerve_history.jsonl")).unwrap();
         assert!(history_raw.contains(r#""op":"save""#));
 
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pty_launch_elevated_is_denied_when_allow_pty_is_false() {
+        let (root, state) = temp_env("pty-launch-elevated-policy");
+        let denied = state.dispatch(&req("ptyLaunchElevated", json!(["cmd", "."])));
+        assert!(
+            !denied.ok,
+            "ptyLaunchElevated must be blocked when allow_pty is false"
+        );
+        let err = denied.error.unwrap_or_default();
+        assert!(
+            err.contains("PTY denied by policy"),
+            "unexpected error message: {err}"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
