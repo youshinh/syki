@@ -177,6 +177,11 @@
   font-size: 12.5px;
 }
 
+#cfg-settings-search::placeholder {
+  color: var(--text-placeholder);
+  opacity: 1;
+}
+
 #cfg-settings-search:focus {
   outline: none;
   border-color: var(--accent-color);

@@ -1153,6 +1153,7 @@ body[data-view="side"] .pane-header {
 
 #editor-secondary::placeholder {
   color: var(--text-placeholder);
+  opacity: 1;
 }
 
 /* The right page's strip of tabs (two note pages on screen) stands on the page's right edge, left of the page's scrollbar when it has one. A page
@@ -1353,6 +1354,7 @@ body[data-view="pair"] .secondary-editor-pane {
 
 #editor::placeholder {
   color: var(--text-placeholder);
+  opacity: 1;
 }
 
 /* Preview Pane (Markdown Render - Full Text Selection Enabled) */
@@ -2010,6 +2012,8 @@ span.katex-error {
   z-index: -1;
   border-radius: 4px;
   background: var(--shade-25);
+  border: 1px solid var(--border-button);
+  box-sizing: border-box;
 }
 .clickable-badge:hover::before {
   background: var(--shade-45);
@@ -2824,6 +2828,12 @@ span.katex-error {
   font-family: inherit;
 }
 
+.form-group input::placeholder,
+.form-group textarea::placeholder {
+  color: var(--text-placeholder);
+  opacity: 1;
+}
+
 .form-group input:focus, .form-group textarea:focus {
   border-color: var(--accent-color);
 }
@@ -3044,7 +3054,10 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   cursor: pointer;
   font-size: 13px;
 }
-.btn-primary:hover { background: var(--accent-hover); }
+.btn-primary:hover {
+  background: var(--accent-hover);
+  color: var(--text-on-accent-hover);
+}
 
 .btn-secondary {
   background: var(--bg-btn);
@@ -3890,6 +3903,7 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
 #inline-prompt-input::placeholder,
 #cli-filter-input::placeholder {
   color: var(--text-placeholder);
+  opacity: 1;
 }
 
 #cli-filter-input {
@@ -3978,12 +3992,12 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  background: var(--veil-08);
-  border: 1px solid var(--veil-15);
+  background: var(--shade-25);
+  border: 1px solid var(--border-button);
   border-radius: 8px;
   padding: 1px 8px;
   font-size: 11px;
-  color: var(--text-ambient);
+  color: var(--text-on-statusbar);
   cursor: pointer;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -4002,7 +4016,7 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
 
 .ambient-pill-icon {
   font-size: 11px;
-  opacity: 0.7;
+  opacity: 1;
 }
 
 /* Quick Pick Command & Search Palette (Ctrl+Shift+P / Ctrl+P) */
@@ -4044,6 +4058,7 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
 }
 .quick-pick-input::placeholder {
   color: var(--text-placeholder);
+  opacity: 1;
 }
 
 .quick-pick-list {
@@ -4347,6 +4362,7 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
 }
 .lesson-note::placeholder {
   color: var(--text-placeholder);
+  opacity: 1;
 }
 .lesson-rule-input {
   height: 28px;
@@ -4624,6 +4640,7 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
 }
 .scraps-deep-btn:hover {
   background: var(--accent-hover);
+  color: var(--text-on-accent-hover);
 }
 .scraps-deep-btn:disabled {
   opacity: 0.6;
@@ -7075,7 +7092,7 @@ body.tabs-pinned[data-view="agent"] .secondary-agent-pane {
 .agent-launcher-btn.primary:hover {
   border-color: var(--accent-hover);
   background-color: var(--accent-hover);
-  color: var(--text-on-accent);
+  color: var(--text-on-accent-hover);
 }
 
 .agent-tab-dot {
