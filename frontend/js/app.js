@@ -718,7 +718,13 @@
     // The editor's row labels are translated text: redraw them if it is open.
     if (layoutSectionOpen()) renderLayoutEditors();
     // Icon-only buttons are named by their (translated) title: name them again.
-    if (window.A11y) window.A11y.refresh();
+    if (window.A11y) {
+      window.A11y.refresh();
+      if (typeof window.A11y.syncEditorExitHint === 'function') {
+        const exitKey = formatShortcutForDisplay((config && config.shortcuts && config.shortcuts.focusChrome) || 'F6');
+        window.A11y.syncEditorExitHint(document, exitKey);
+      }
+    }
   }
 
   // State Variables
@@ -13139,13 +13145,15 @@ OUTPUT FORMAT:
       return;
     }
 
-    // F6 / Shift+F6 by default: the focus goes round the note -> the header -> the status bar -> the note, and the bars come back
-    // for it. The same key backwards is the shortcut with Shift added (unless it already has Shift in it).
-    if (chromeOverlay && config.shortcuts && config.shortcuts.focusChrome) {
-      const chordHasShift = /(^|\+)shift(\+|$)/i.test(config.shortcuts.focusChrome);
+    // F6 / Shift+F6 by default (and as a fallback if focusChrome is cleared, so the editors never become a keyboard trap):
+    // the focus goes round the note -> the header -> the status bar -> the note, and the bars come back for it.
+    // The same key backwards is the shortcut with Shift added (unless it already has Shift in it).
+    if (chromeOverlay) {
+      const focusChromeChord = (config.shortcuts && config.shortcuts.focusChrome) || 'F6';
+      const chordHasShift = /(^|\+)shift(\+|$)/i.test(focusChromeChord);
       const backwards = e.shiftKey && !chordHasShift;
       const asPressed = backwards ? { key: e.key, code: e.code, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, shiftKey: false } : e;
-      if (matchShortcut(asPressed, config.shortcuts.focusChrome) && config.shortcuts.focusChrome && !isDialogOpen()) {
+      if (matchShortcut(asPressed, focusChromeChord) && !isDialogOpen()) {
         e.preventDefault();
         chromeOverlay.focusBar(backwards ? -1 : 1);
         return;
@@ -14560,6 +14568,9 @@ OUTPUT FORMAT:
       : baseTitle(label);
     if (btnZen) btnZen.title = titleWithKey(t('zenToggleTitle'), 'zenMode');
     if (btnFullscreen) btnFullscreen.title = titleWithKey(t('fullscreenTitle'), 'toggleFullscreen');
+    if (window.A11y && typeof window.A11y.syncEditorExitHint === 'function') {
+      window.A11y.syncEditorExitHint(document, formatShortcutForDisplay((config.shortcuts && config.shortcuts.focusChrome) || 'F6'));
+    }
   }
 
   let activeRecordingAction = null;
