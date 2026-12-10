@@ -12186,10 +12186,8 @@ OUTPUT FORMAT:
     renderQuickPickList({ announce: true });
 
     quickPickModal.classList.remove('hidden');
-    setTimeout(() => {
-      quickPickInput.focus();
-      quickPickInput.select();
-    }, 50);
+    quickPickInput.focus();
+    quickPickInput.select();
   }
 
   function closeQuickPick() {
