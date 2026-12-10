@@ -542,8 +542,9 @@ impl CoreState {
             "openPath" => {
                 let path = param_str(&req.params, 0, "path").unwrap_or_default();
                 let note_dir = param_str(&req.params, 1, "noteDir").unwrap_or_default();
-                let resolved = resolve_anchor_path(&path, &note_dir);
-                match dialogs::open_path_in_shell(&resolved) {
+                match resolve_anchor_path(&path, &note_dir)
+                    .and_then(|resolved| dialogs::open_path_in_shell(&resolved))
+                {
                     Ok(()) => RpcResponse::ok(&req.id, json!(true)),
                     Err(e) => RpcResponse::err(&req.id, e),
                 }
@@ -552,8 +553,9 @@ impl CoreState {
             "revealPath" | "showInFileExplorer" => {
                 let path = param_str(&req.params, 0, "path").unwrap_or_default();
                 let note_dir = param_str(&req.params, 1, "noteDir").unwrap_or_default();
-                let resolved = resolve_anchor_path(&path, &note_dir);
-                match dialogs::reveal_in_explorer(&resolved) {
+                match resolve_anchor_path(&path, &note_dir)
+                    .and_then(|resolved| dialogs::reveal_in_explorer(&resolved))
+                {
                     Ok(()) => RpcResponse::ok(&req.id, json!(true)),
                     Err(e) => RpcResponse::err(&req.id, e),
                 }
@@ -1854,15 +1856,22 @@ fn expand_home_tilde(raw: &str) -> PathBuf {
     PathBuf::from(trimmed)
 }
 
-fn resolve_anchor_path(raw: &str, note_dir: &str) -> PathBuf {
+fn resolve_anchor_path(raw: &str, note_dir: &str) -> Result<PathBuf, String> {
+    dialogs::validate_local_path(Path::new(raw))?;
     let path = expand_home_tilde(raw);
-    if path.is_relative() {
+    let resolved = if path.is_relative() {
         let base_trimmed = note_dir.trim();
         if !base_trimmed.is_empty() {
-            return expand_home_tilde(base_trimmed).join(path);
+            dialogs::validate_local_path(Path::new(base_trimmed))?;
+            expand_home_tilde(base_trimmed).join(path)
+        } else {
+            path
         }
-    }
-    path
+    } else {
+        path
+    };
+    dialogs::validate_local_path(&resolved)?;
+    Ok(resolved)
 }
 
 fn param_str(params: &Value, idx: usize, key: &str) -> Option<String> {
@@ -2670,6 +2679,48 @@ mod tests {
 
         let history_raw = std::fs::read_to_string(root.join("nerve_history.jsonl")).unwrap();
         assert!(history_raw.contains(r#""op":"save""#));
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn open_and_reveal_path_rpc_rejects_unc_device_and_executable_targets() {
+        let (root, state) = temp_env("anchor-path-validation");
+
+        for target in [
+            r"\\127.0.0.1\share\marker.txt",
+            "//127.0.0.1/share/marker.txt",
+            r"\\?\C:\Windows\win.ini",
+            r"C:\Windows\System32\notepad.exe",
+            "./marker.cmd",
+            "script.bat.",
+            r"C:\notes\doc.txt:stream",
+        ] {
+            let res = state.dispatch(&req(
+                "openPath",
+                json!([target, root.to_string_lossy()]),
+            ));
+            assert!(!res.ok, "openPath must reject {target}");
+        }
+
+        for target in [
+            r"\\127.0.0.1\share\marker.txt",
+            "//127.0.0.1/share/marker.txt",
+            r"\\.\pipe\test",
+        ] {
+            let res = state.dispatch(&req(
+                "revealPath",
+                json!([target, root.to_string_lossy()]),
+            ));
+            assert!(!res.ok, "revealPath must reject {target}");
+        }
+
+        // UNC noteDir combined with relative path must also be rejected
+        let unc_base = state.dispatch(&req(
+            "openPath",
+            json!(["./note.md", r"\\127.0.0.1\share"]),
+        ));
+        assert!(!unc_base.ok);
 
         let _ = std::fs::remove_dir_all(root);
     }

@@ -61,11 +61,47 @@
     return /^(https?:|mailto:)/i.test(target);
   }
 
-  // `//host/share/x.png` and `\\host\share\x.png` name a file on another machine. Windows would open such a path
-  // over SMB (and offer the user's credentials to that host), so nothing here fetches one on its own: not the
-  // hover preview, not the preview pane (preview_images.js keeps the same rule). Ctrl+click is the user's own act.
+  // `//host/share/x.png`, `\\host\share\x.png`, and `\\?\...` name a remote SMB share or Win32
+  // device path. Windows would contact that host over SMB (and offer the user's NTLM credentials),
+  // so nothing here fetches or opens one: not the hover preview, not the preview pane, and not
+  // Ctrl+click / Alt+click.
   function isNetworkPath(p) {
     return /^[\\/]{2}/.test(p);
+  }
+
+  const BLOCKED_EXECUTABLE_EXTENSIONS = new Set([
+    'exe', 'bat', 'cmd', 'com', 'ps1', 'psm1', 'psd1',
+    'vbs', 'vbe', 'js', 'jse', 'wsf', 'wsh', 'hta',
+    'lnk', 'url', 'scr', 'msi', 'msp', 'pif', 'cpl',
+    'msc', 'jar', 'reg', 'scf', 'inf', 'appref-ms',
+    'application', 'msu'
+  ]);
+
+  function isUnsafeLocalPath(p) {
+    if (typeof p !== 'string') return true;
+    if (p.indexOf('\0') !== -1) return true;
+    const trimmed = p.trim();
+    if (!trimmed) return true;
+    if (isNetworkPath(trimmed)) return true;
+    if (/^[\\/]\?\?[\\/]/.test(trimmed)) return true;
+    // Reject NTFS alternate data streams and unparsed URI schemes (colon outside drive prefix `C:`).
+    const rest = /^[a-zA-Z]:/.test(trimmed) ? trimmed.slice(2) : trimmed;
+    if (rest.indexOf(':') !== -1) return true;
+    return false;
+  }
+
+  function isBlockedExecutablePath(p) {
+    if (typeof p !== 'string') return false;
+    const trimmed = p.trim();
+    if (!trimmed) return false;
+    const sepIdx = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+    const base = sepIdx >= 0 ? trimmed.slice(sepIdx + 1) : trimmed;
+    const beforeStream = base.split(':')[0];
+    const normalized = beforeStream.replace(/[.\s]+$/, '');
+    const dotIdx = normalized.lastIndexOf('.');
+    if (dotIdx <= 0 || dotIdx === normalized.length - 1) return false;
+    const ext = normalized.slice(dotIdx + 1).toLowerCase();
+    return BLOCKED_EXECUTABLE_EXTENSIONS.has(ext);
   }
 
   // Bare web addresses in running text. ASCII only: a URL written right before Japanese text
@@ -278,14 +314,37 @@
   async function openOrReveal(target, wantOpen, bridge, editor) {
     try {
       let cleanTarget = String(target || '').trim();
+      if (/^file:\/\/[\\/]{2}/i.test(cleanTarget)) {
+        toast(bridge, wantOpen ? 'fanchorOpenFailed' : 'fanchorRevealFailed', { error: 'network or device path is not allowed' });
+        return;
+      }
       if (/^file:\/\/\//i.test(cleanTarget)) {
         try { cleanTarget = decodeURIComponent(cleanTarget.slice(8)); } catch (e) { cleanTarget = cleanTarget.slice(8); }
-      } else if (/^file:\/\//i.test(cleanTarget)) {
+      } else if (/^file:\/\/localhost[\\/]/i.test(cleanTarget)) {
+        try { cleanTarget = decodeURIComponent(cleanTarget.slice(17)); } catch (e) { cleanTarget = cleanTarget.slice(17); }
+      } else if (/^file:\/\/[a-zA-Z]:[\\/]/i.test(cleanTarget)) {
         try { cleanTarget = decodeURIComponent(cleanTarget.slice(7)); } catch (e) { cleanTarget = cleanTarget.slice(7); }
+      } else if (/^file:\/\//i.test(cleanTarget)) {
+        toast(bridge, wantOpen ? 'fanchorOpenFailed' : 'fanchorRevealFailed', { error: 'network path is not allowed' });
+        return;
       } else {
         try { cleanTarget = decodeURIComponent(cleanTarget); } catch (e) { /* leave as-is */ }
       }
+      if (isUnsafeLocalPath(cleanTarget)) {
+        toast(bridge, wantOpen ? 'fanchorOpenFailed' : 'fanchorRevealFailed', { error: 'network or unsafe path is not allowed' });
+        return;
+      }
+      if (wantOpen && isBlockedExecutablePath(cleanTarget)) {
+        toast(bridge, 'fanchorOpenFailed', { error: 'executable or script file cannot be opened directly' });
+        return;
+      }
       const noteDir = await noteDirOf(bridge, editor);
+      const isWinAbs = /^[a-zA-Z]:[\\/]/.test(cleanTarget);
+      const isUnixAbs = cleanTarget.startsWith('/');
+      if (!isWinAbs && !isUnixAbs && noteDir && isUnsafeLocalPath(noteDir)) {
+        toast(bridge, wantOpen ? 'fanchorOpenFailed' : 'fanchorRevealFailed', { error: 'network or unsafe path is not allowed' });
+        return;
+      }
       const backend = global.backend;
       if (wantOpen) {
         if (backend && typeof backend.openPath === 'function') await backend.openPath(cleanTarget, noteDir);
@@ -971,7 +1030,11 @@
       resolveLocalImageSrc: resolveLocalImageSrc,
       escapeLabel: escapeLabel,
       isImageName: isImageName,
-      hasFiles: hasFiles
+      hasFiles: hasFiles,
+      isNetworkPath: isNetworkPath,
+      isUnsafeLocalPath: isUnsafeLocalPath,
+      isBlockedExecutablePath: isBlockedExecutablePath,
+      handleEditorClick: handleEditorClick
     };
   }
 })(typeof window !== 'undefined' ? window : globalThis);
