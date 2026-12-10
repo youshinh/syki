@@ -216,9 +216,52 @@ pub fn import_asset_file(
     })
 }
 
+fn is_disallowed_image_path(path: &str) -> bool {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return true;
+    }
+    let bytes = trimmed.as_bytes();
+    // Reject UNC, mixed-slash, and Win32 device-namespace prefixes:
+    // \\, //, /\, \/, \\?\, \\.\ (and slash variants).
+    if bytes.len() >= 2
+        && (bytes[0] == b'\\' || bytes[0] == b'/')
+        && (bytes[1] == b'\\' || bytes[1] == b'/')
+    {
+        return true;
+    }
+    // Reject NT object manager device-namespace prefix: \??\ (and slash variants).
+    if bytes.len() >= 4
+        && (bytes[0] == b'\\' || bytes[0] == b'/')
+        && bytes[1] == b'?'
+        && bytes[2] == b'?'
+        && (bytes[3] == b'\\' || bytes[3] == b'/')
+    {
+        return true;
+    }
+    // Reject any parent-directory traversal component across both POSIX and Windows separators.
+    trimmed.split(['/', '\\']).any(|seg| seg == "..")
+}
+
+fn canonical_ancestor_in_roots(path: &Path, allowed_roots: &[PathBuf]) -> bool {
+    let mut cur = path.parent();
+    while let Some(dir) = cur {
+        if let Ok(canon) = std::fs::canonicalize(dir) {
+            return allowed_roots.iter().any(|root| canon.starts_with(root));
+        }
+        cur = dir.parent();
+    }
+    false
+}
+
 /// Serves `/api/image?path=<url-encoded-local-path>` for Markdown preview & hover tooltips.
-/// Rejects UNC/network share paths (`\\server\...`) and non-image extensions with 403.
-pub fn serve_local_image_route(rel_path: &str) -> Option<(u16, &'static str, Vec<u8>)> {
+/// Confines access to the canonicalized `active_note_dir` and `<app_data_dir>/assets` roots,
+/// and rejects UNC/device-namespace paths, `..` traversal, and non-image extensions with 403.
+pub fn serve_local_image_route(
+    rel_path: &str,
+    active_note_dir: Option<&Path>,
+    app_data_dir: &Path,
+) -> Option<(u16, &'static str, Vec<u8>)> {
     let (route, query) = match rel_path.split_once('?') {
         Some((r, q)) => (r, q),
         None => (rel_path, ""),
@@ -233,10 +276,7 @@ pub fn serve_local_image_route(rel_path: &str) -> Option<(u16, &'static str, Vec
         .map(|(_, v)| percent_decode_utf8(v))
         .unwrap_or_default();
     let trimmed = raw_path.trim();
-    if trimmed.is_empty()
-        || trimmed.starts_with("\\\\")
-        || trimmed.starts_with("//")
-    {
+    if is_disallowed_image_path(trimmed) {
         return Some((403, "text/plain; charset=utf-8", b"Forbidden".to_vec()));
     }
     let path = Path::new(trimmed);
@@ -255,7 +295,46 @@ pub fn serve_local_image_route(rel_path: &str) -> Option<(u16, &'static str, Vec
         "ico" => "image/x-icon",
         _ => return Some((403, "text/plain; charset=utf-8", b"Forbidden".to_vec())),
     };
-    match std::fs::read(path) {
+
+    let mut allowed_roots = Vec::new();
+    if let Some(note_dir) = active_note_dir {
+        if let Ok(canon) = std::fs::canonicalize(note_dir) {
+            allowed_roots.push(canon);
+        }
+    }
+    if let Ok(canon) = std::fs::canonicalize(app_data_dir.join("assets")) {
+        allowed_roots.push(canon);
+    }
+    if allowed_roots.is_empty() {
+        return Some((403, "text/plain; charset=utf-8", b"Forbidden".to_vec()));
+    }
+
+    let candidate = if path.is_absolute() || trimmed.starts_with('/') || trimmed.starts_with('\\') {
+        path.to_path_buf()
+    } else if let Some(note_dir) = active_note_dir {
+        note_dir.join(path)
+    } else {
+        return Some((403, "text/plain; charset=utf-8", b"Forbidden".to_vec()));
+    };
+
+    let canonical_target = match std::fs::canonicalize(&candidate) {
+        Ok(p) => p,
+        Err(_) => {
+            if canonical_ancestor_in_roots(&candidate, &allowed_roots) {
+                return Some((404, "text/plain; charset=utf-8", b"Not Found".to_vec()));
+            }
+            return Some((403, "text/plain; charset=utf-8", b"Forbidden".to_vec()));
+        }
+    };
+
+    if !allowed_roots
+        .iter()
+        .any(|root| canonical_target.starts_with(root))
+    {
+        return Some((403, "text/plain; charset=utf-8", b"Forbidden".to_vec()));
+    }
+
+    match std::fs::read(&canonical_target) {
         Ok(bytes) => Some((200, mime, bytes)),
         Err(_) => Some((404, "text/plain; charset=utf-8", b"Not Found".to_vec())),
     }
@@ -447,23 +526,115 @@ mod tests {
 
     #[test]
     fn serve_local_image_route_serves_png_and_blocks_unc_or_exe() {
-        let dir = temp_dir("img-route");
-        let img = dir.join("テスト.png");
-        std::fs::write(&img, b"PNGDATA").unwrap();
+        let note_dir = temp_dir("img-route-note");
+        let app_dir = temp_dir("img-route-app");
+        let outside_dir = temp_dir("img-route-outside");
+        let note_assets = note_dir.join("assets");
+        let app_assets = app_dir.join("assets");
+        std::fs::create_dir_all(&note_assets).unwrap();
+        std::fs::create_dir_all(&app_assets).unwrap();
 
+        let img = note_dir.join("テスト.png");
+        std::fs::write(&img, b"PNGDATA").unwrap();
+        let rel_img = note_assets.join("diagram.png");
+        std::fs::write(&rel_img, b"REL_PNG").unwrap();
+        let app_img = app_assets.join("pasted.png");
+        std::fs::write(&app_img, b"APP_PNG").unwrap();
+        let outside_img = outside_dir.join("secret.png");
+        std::fs::write(&outside_img, b"SECRET").unwrap();
+
+        // Allowed: absolute path inside active note directory
         let query = format!("/api/image?path={}", percent_encode_for_test(img.to_str().unwrap()));
-        let (status, mime, body) = serve_local_image_route(&query).expect("route matched");
+        let (status, mime, body) =
+            serve_local_image_route(&query, Some(&note_dir), &app_dir).expect("route matched");
         assert_eq!(status, 200);
         assert_eq!(mime, "image/png");
         assert_eq!(body, b"PNGDATA");
 
-        let unc = serve_local_image_route("/api/image?path=%5C%5Cevil%5Cshare%5Ca.png").unwrap();
-        assert_eq!(unc.0, 403);
-        let exe = serve_local_image_route("/api/image?path=C%3A%5CWindows%5Cnotepad.exe").unwrap();
-        assert_eq!(exe.0, 403);
-        assert!(serve_local_image_route("/api/other").is_none());
+        // Allowed: relative ./assets/... path inside active note directory
+        let rel_query = format!("/api/image?path={}", percent_encode_for_test("./assets/diagram.png"));
+        let (status, mime, body) =
+            serve_local_image_route(&rel_query, Some(&note_dir), &app_dir).expect("route matched");
+        assert_eq!(status, 200);
+        assert_eq!(mime, "image/png");
+        assert_eq!(body, b"REL_PNG");
 
-        let _ = std::fs::remove_dir_all(dir);
+        // Allowed: pasted asset inside <app_data_dir>/assets (even with no active note dir)
+        let app_query = format!("/api/image?path={}", percent_encode_for_test(app_img.to_str().unwrap()));
+        let (status, mime, body) =
+            serve_local_image_route(&app_query, None, &app_dir).expect("route matched");
+        assert_eq!(status, 200);
+        assert_eq!(mime, "image/png");
+        assert_eq!(body, b"APP_PNG");
+
+        // Blocked: paths outside active note directory and app asset root
+        let outside_query = format!(
+            "/api/image?path={}",
+            percent_encode_for_test(outside_img.to_str().unwrap())
+        );
+        assert_eq!(
+            serve_local_image_route(&outside_query, Some(&note_dir), &app_dir)
+                .unwrap()
+                .0,
+            403
+        );
+        let outside_missing = outside_dir.join("missing.png");
+        let outside_missing_query = format!(
+            "/api/image?path={}",
+            percent_encode_for_test(outside_missing.to_str().unwrap())
+        );
+        assert_eq!(
+            serve_local_image_route(&outside_missing_query, Some(&note_dir), &app_dir)
+                .unwrap()
+                .0,
+            403
+        );
+
+        // Blocked: UNC, mixed-slash, device-namespace, and parent-traversal paths
+        for blocked in [
+            r"\\evil\share\a.png",
+            "//evil/share/a.png",
+            r"/\host\share\a.png",
+            r"\/host/share/a.png",
+            r"\??\UNC\host\share\a.png",
+            r"\\?\UNC\host\share\a.png",
+            r"\\.\pipe\a.png",
+            "../img-route-outside/secret.png",
+            r"assets\..\..\secret.png",
+        ] {
+            let q = format!("/api/image?path={}", percent_encode_for_test(blocked));
+            let res = serve_local_image_route(&q, Some(&note_dir), &app_dir).unwrap();
+            assert_eq!(res.0, 403, "expected 403 for {blocked}");
+        }
+
+        // Blocked: non-image extension
+        let exe = serve_local_image_route(
+            "/api/image?path=C%3A%5CWindows%5Cnotepad.exe",
+            Some(&note_dir),
+            &app_dir,
+        )
+        .unwrap();
+        assert_eq!(exe.0, 403);
+
+        // Missing file inside allowed note directory returns 404
+        let inside_missing = note_dir.join("missing.png");
+        let inside_missing_query = format!(
+            "/api/image?path={}",
+            percent_encode_for_test(inside_missing.to_str().unwrap())
+        );
+        assert_eq!(
+            serve_local_image_route(&inside_missing_query, Some(&note_dir), &app_dir)
+                .unwrap()
+                .0,
+            404
+        );
+
+        // Non-matching route returns None
+        assert!(serve_local_image_route("/api/other", Some(&note_dir), &app_dir).is_none());
+
+        let _ = std::fs::remove_dir_all(note_dir);
+        let _ = std::fs::remove_dir_all(app_dir);
+        let _ = std::fs::remove_dir_all(outside_dir);
     }
 
     fn percent_encode_for_test(s: &str) -> String {

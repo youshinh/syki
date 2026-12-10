@@ -1,7 +1,7 @@
 //! Local STT (`speech.cpp` / `Haas-ja`), Pure-Rust PCM16 WAV encoder, and Voice Cache (#14).
 
 use std::os::windows::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -452,15 +452,50 @@ pub fn get_speech_status(data_dir: &Path, voice_config_json: &str) -> Value {
     })
 }
 
-fn zip_matches_pattern(name: &str, patterns: &[&str]) -> bool {
-    let norm = name.replace('\\', "/");
-    let base = norm.rsplit('/').next().unwrap_or(&norm);
+fn validate_safe_filename(base: &str) -> Result<(), String> {
+    if base.is_empty()
+        || base == "."
+        || base == ".."
+        || base.contains('/')
+        || base.contains('\\')
+        || base.contains(':')
+        || base.contains('\0')
+    {
+        return Err(format!("unsafe zip output filename: {base}"));
+    }
+    let mut components = Path::new(base).components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(name)), None) if name == base => Ok(()),
+        _ => Err(format!("unsafe zip output filename: {base}")),
+    }
+}
+
+fn validate_zip_entry_path(normalized: &str) -> Result<&str, String> {
+    if normalized.is_empty()
+        || normalized.starts_with('/')
+        || normalized.contains(':')
+        || normalized.contains('\0')
+        || normalized.split('/').any(|seg| seg == "..")
+    {
+        return Err(format!("unsafe zip entry path: {normalized}"));
+    }
+    let base = normalized
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("invalid zip entry filename: {normalized}"))?;
+    validate_safe_filename(base)?;
+    Ok(base)
+}
+
+fn zip_matches_pattern(normalized: &str, patterns: &[&str]) -> bool {
+    let base = normalized.rsplit('/').next().unwrap_or(normalized);
     if base.is_empty() {
         return false;
     }
     patterns.iter().any(|pat| {
         if pat.contains('/') {
-            norm.eq_ignore_ascii_case(pat)
+            normalized.eq_ignore_ascii_case(pat)
         } else if let Some((prefix, suffix)) = pat.split_once('*') {
             base.starts_with(prefix) && base.ends_with(suffix)
         } else {
@@ -482,6 +517,11 @@ pub(crate) fn extract_zip_filtered(zip_bytes: &[u8], dest_dir: &Path, patterns: 
         zip_bytes[eocd_pos + 16], zip_bytes[eocd_pos + 17], zip_bytes[eocd_pos + 18], zip_bytes[eocd_pos + 19],
     ]) as usize;
 
+    std::fs::create_dir_all(dest_dir)
+        .map_err(|e| format!("failed to create destination directory: {e}"))?;
+    let canonical_dest = std::fs::canonicalize(dest_dir)
+        .map_err(|e| format!("failed to canonicalize destination directory: {e}"))?;
+
     let mut pos = cd_offset;
     for _ in 0..total_entries {
         if pos + 46 > zip_bytes.len() || zip_bytes[pos..pos + 4] != [0x50, 0x4b, 0x01, 0x02] {
@@ -493,10 +533,18 @@ pub(crate) fn extract_zip_filtered(zip_bytes: &[u8], dest_dir: &Path, patterns: 
         let extra_len = u16::from_le_bytes([zip_bytes[pos + 30], zip_bytes[pos + 31]]) as usize;
         let comment_len = u16::from_le_bytes([zip_bytes[pos + 32], zip_bytes[pos + 33]]) as usize;
         let local_off = u32::from_le_bytes([zip_bytes[pos + 42], zip_bytes[pos + 43], zip_bytes[pos + 44], zip_bytes[pos + 45]]) as usize;
+        if pos + 46 + name_len > zip_bytes.len() {
+            return Err("truncated zip central directory entry".to_string());
+        }
         let entry_name = String::from_utf8_lossy(&zip_bytes[pos + 46..pos + 46 + name_len]).into_owned();
         pos += 46 + name_len + extra_len + comment_len;
 
-        if entry_name.ends_with('/') || !zip_matches_pattern(&entry_name, patterns) {
+        let normalized = entry_name.replace('\\', "/");
+        if normalized.ends_with('/') {
+            continue;
+        }
+        let base = validate_zip_entry_path(&normalized)?;
+        if !zip_matches_pattern(&normalized, patterns) {
             continue;
         }
         if local_off + 30 > zip_bytes.len() || zip_bytes[local_off..local_off + 4] != [0x50, 0x4b, 0x03, 0x04] {
@@ -520,8 +568,11 @@ pub(crate) fn extract_zip_filtered(zip_bytes: &[u8], dest_dir: &Path, patterns: 
             }
             other => return Err(format!("unsupported zip compression method: {other}")),
         };
-        let base = entry_name.rsplit('/').next().unwrap_or(&entry_name);
-        write_atomic_bytes(&dest_dir.join(base), &out_bytes).map_err(|e| e.to_string())?;
+        let out_path = canonical_dest.join(base);
+        if out_path.parent() != Some(canonical_dest.as_path()) {
+            return Err(format!("zip entry escapes destination directory: {normalized}"));
+        }
+        write_atomic_bytes(&out_path, &out_bytes).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -2078,63 +2129,62 @@ mod tests {
         assert!(err.contains("Gemini APIエラー (500)"), "unexpected err: {err}");
     }
 
+    fn make_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut body = Vec::new();
+        let mut cd = Vec::new();
+        for (name, data) in entries {
+            let off = body.len() as u32;
+            let nb = name.as_bytes();
+            body.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
+            body.extend_from_slice(&20u16.to_le_bytes());
+            body.extend_from_slice(&0u16.to_le_bytes());
+            body.extend_from_slice(&0u16.to_le_bytes());
+            body.extend_from_slice(&0u32.to_le_bytes());
+            body.extend_from_slice(&0u32.to_le_bytes());
+            body.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            body.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            body.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+            body.extend_from_slice(&0u16.to_le_bytes());
+            body.extend_from_slice(nb);
+            body.extend_from_slice(data);
+
+            cd.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            cd.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&off.to_le_bytes());
+            cd.extend_from_slice(nb);
+        }
+        let cd_off = body.len() as u32;
+        let cd_size = cd.len() as u32;
+        body.extend_from_slice(&cd);
+        body.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+        body.extend_from_slice(&0u16.to_le_bytes());
+        body.extend_from_slice(&0u16.to_le_bytes());
+        body.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        body.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        body.extend_from_slice(&cd_size.to_le_bytes());
+        body.extend_from_slice(&cd_off.to_le_bytes());
+        body.extend_from_slice(&0u16.to_le_bytes());
+        body
+    }
+
     #[test]
     fn extract_zip_filtered_matches_exact_subpath_when_pattern_has_slash() {
-        use std::io::Write;
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let dir = std::env::temp_dir().join(format!("syki_zip_subpath_{nanos}"));
         std::fs::create_dir_all(&dir).unwrap();
-
-        let make_stored_zip = |entries: &[(&str, &[u8])]| -> Vec<u8> {
-            let mut body = Vec::new();
-            let mut cd = Vec::new();
-            for (name, data) in entries {
-                let off = body.len() as u32;
-                let nb = name.as_bytes();
-                body.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
-                body.extend_from_slice(&20u16.to_le_bytes());
-                body.extend_from_slice(&0u16.to_le_bytes());
-                body.extend_from_slice(&0u16.to_le_bytes());
-                body.extend_from_slice(&0u32.to_le_bytes());
-                body.extend_from_slice(&0u32.to_le_bytes());
-                body.extend_from_slice(&(data.len() as u32).to_le_bytes());
-                body.extend_from_slice(&(data.len() as u32).to_le_bytes());
-                body.extend_from_slice(&(nb.len() as u16).to_le_bytes());
-                body.extend_from_slice(&0u16.to_le_bytes());
-                body.extend_from_slice(nb);
-                body.extend_from_slice(data);
-
-                cd.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
-                cd.extend_from_slice(&20u16.to_le_bytes());
-                cd.extend_from_slice(&20u16.to_le_bytes());
-                cd.extend_from_slice(&0u16.to_le_bytes());
-                cd.extend_from_slice(&0u16.to_le_bytes());
-                cd.extend_from_slice(&0u32.to_le_bytes());
-                cd.extend_from_slice(&0u32.to_le_bytes());
-                cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
-                cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
-                cd.extend_from_slice(&(nb.len() as u16).to_le_bytes());
-                cd.extend_from_slice(&0u16.to_le_bytes());
-                cd.extend_from_slice(&0u16.to_le_bytes());
-                cd.extend_from_slice(&0u16.to_le_bytes());
-                cd.extend_from_slice(&0u16.to_le_bytes());
-                cd.extend_from_slice(&0u32.to_le_bytes());
-                cd.extend_from_slice(&off.to_le_bytes());
-                cd.extend_from_slice(nb);
-            }
-            let cd_off = body.len() as u32;
-            let cd_size = cd.len() as u32;
-            body.extend_from_slice(&cd);
-            body.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
-            body.extend_from_slice(&0u16.to_le_bytes());
-            body.extend_from_slice(&0u16.to_le_bytes());
-            body.extend_from_slice(&(entries.len() as u16).to_le_bytes());
-            body.extend_from_slice(&(entries.len() as u16).to_le_bytes());
-            body.extend_from_slice(&cd_size.to_le_bytes());
-            body.extend_from_slice(&cd_off.to_le_bytes());
-            body.extend_from_slice(&0u16.to_le_bytes());
-            body
-        };
 
         let zip = make_stored_zip(&[
             ("runtimes/win-x86/native/onnxruntime.dll", b"x86-bad"),
@@ -2144,6 +2194,65 @@ mod tests {
         extract_zip_filtered(&zip, &dir, &["runtimes/win-x64/native/onnxruntime.dll"]).unwrap();
         let extracted = std::fs::read(dir.join("onnxruntime.dll")).unwrap();
         assert_eq!(extracted, b"x64-good");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extract_zip_filtered_rejects_traversal_and_absolute_entries() {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("syki_zip_traversal_{nanos}"));
+        let dest = root.join("nested").join("dest");
+        std::fs::create_dir_all(&dest).unwrap();
+
+        let cases: &[(&str, &[&str], &str)] = &[
+            (r"..\..\marker.dll", &["*.dll"], "marker.dll"),
+            (r"C:\Temp\onnxruntime.dll", &["onnxruntime.dll"], "onnxruntime.dll"),
+            (r"sub\..\..\evil.dll", &["*.dll"], "evil.dll"),
+            ("/etc/evil.dll", &["*.dll"], "evil.dll"),
+            ("safe\0evil.dll", &["*.dll"], "evil.dll"),
+            (r"\\?\C:\Temp\evil.dll", &["*.dll"], "evil.dll"),
+        ];
+
+        for (entry_name, patterns, forbidden_name) in cases {
+            let zip = make_stored_zip(&[(entry_name, b"evil-payload")]);
+            let err = extract_zip_filtered(&zip, &dest, patterns)
+                .expect_err(&format!("expected error for unsafe zip entry: {entry_name}"));
+            assert!(
+                err.contains("unsafe zip"),
+                "unexpected error for {entry_name}: {err}"
+            );
+            assert!(
+                !root.join(forbidden_name).exists(),
+                "file escaped to root for {entry_name}"
+            );
+            assert!(
+                !root.join("nested").join(forbidden_name).exists(),
+                "file escaped to parent for {entry_name}"
+            );
+            assert!(
+                !dest.join(forbidden_name).exists(),
+                "unsafe file written inside dest for {entry_name}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn extract_zip_filtered_extracts_legitimate_backslash_subpath_and_skips_directories() {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("syki_zip_backslash_ok_{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let zip = make_stored_zip(&[
+            (r"runtimes\win-x64\native\", b""),
+            ("runtimes/win-x64/native/", b""),
+            (r"runtimes\win-x64\native\onnxruntime.dll", b"win-backslash-good"),
+        ]);
+        extract_zip_filtered(&zip, &dir, &["runtimes/win-x64/native/onnxruntime.dll"]).unwrap();
+        let extracted = std::fs::read(dir.join("onnxruntime.dll")).unwrap();
+        assert_eq!(extracted, b"win-backslash-good");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
