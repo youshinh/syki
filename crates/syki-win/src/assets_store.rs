@@ -1,7 +1,7 @@
 //! Asset persistence (`saveAsset` / `importAssetFile`) for pasted images & dropped files (#05).
 
 use std::collections::{HashMap, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -13,6 +13,50 @@ pub const MAX_ASSET_BYTES: usize = 25 * 1024 * 1024;
 const ALLOWED_EXTS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "webm", "ogg", "m4a", "mp3", "wav", "pdf", "txt", "md",
 ];
+
+const BLOCKED_IMPORT_EXTS: &[&str] = &[
+    "exe",
+    "bat",
+    "cmd",
+    "com",
+    "msi",
+    "msp",
+    "msu",
+    "ps1",
+    "psm1",
+    "psd1",
+    "vbs",
+    "vbe",
+    "js",
+    "jse",
+    "wsf",
+    "wsh",
+    "hta",
+    "lnk",
+    "url",
+    "scr",
+    "pif",
+    "cpl",
+    "msc",
+    "jar",
+    "reg",
+    "scf",
+    "inf",
+    "appref-ms",
+    "application",
+    "svg",
+    "html",
+    "htm",
+    "xhtml",
+];
+
+fn is_blocked_import_ext(ext: &str) -> bool {
+    if ext.is_empty() {
+        return false;
+    }
+    let lower = ext.to_ascii_lowercase();
+    BLOCKED_IMPORT_EXTS.contains(&lower.as_str())
+}
 
 const RESERVED_WINDOWS_NAMES: &[&str] = &[
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
@@ -117,7 +161,38 @@ fn resolve_asset_root(base_dir: &str, app_data_dir: &Path) -> Result<(PathBuf, b
     if trimmed.is_empty() {
         return Ok((app_data_dir.to_path_buf(), false));
     }
+    if trimmed.contains('\0') {
+        return Err("base_dir contains NUL byte".to_string());
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 2
+        && (bytes[0] == b'\\' || bytes[0] == b'/')
+        && (bytes[1] == b'\\' || bytes[1] == b'/')
+    {
+        return Err(format!("UNC or network base_dir is not allowed: {trimmed}"));
+    }
+    if bytes.len() >= 4
+        && (bytes[0] == b'\\' || bytes[0] == b'/')
+        && bytes[1] == b'?'
+        && bytes[2] == b'?'
+        && (bytes[3] == b'\\' || bytes[3] == b'/')
+    {
+        return Err(format!("device base_dir is not allowed: {trimmed}"));
+    }
+    let rest_after_drive = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        &trimmed[2..]
+    } else {
+        trimmed
+    };
+    if rest_after_drive.contains(':') {
+        return Err(format!("invalid base_dir: {trimmed}"));
+    }
     let p = Path::new(trimmed);
+    if p.components().any(|c| matches!(c, Component::ParentDir))
+        || trimmed.split(|c| c == '/' || c == '\\').any(|seg| seg == "..")
+    {
+        return Err(format!("base_dir must not contain parent traversal: {trimmed}"));
+    }
     let abs = if p.is_absolute() {
         p.to_path_buf()
     } else {
@@ -125,6 +200,12 @@ fn resolve_asset_root(base_dir: &str, app_data_dir: &Path) -> Result<(PathBuf, b
             .map_err(|e| format!("current_dir failed: {e}"))?
             .join(p)
     };
+    if !abs.is_dir() {
+        return Err(format!(
+            "base_dir does not exist or is not a directory: {}",
+            abs.display()
+        ));
+    }
     Ok((abs, true))
 }
 
@@ -191,12 +272,20 @@ pub fn import_asset_file(
     file_name: &str,
     data_base64: &str,
 ) -> Result<AssetResult, String> {
-    let data = decode_capped_base64(data_base64, MAX_ASSET_BYTES)?;
     let sanitized = sanitize_asset_filename(file_name);
+    if let Some((_, check_ext)) = sanitized.rsplit_once('.') {
+        if is_blocked_import_ext(check_ext) {
+            return Err(format!(
+                "disallowed asset extension: {}",
+                check_ext.to_ascii_lowercase()
+            ));
+        }
+    }
     let (base, ext) = match sanitized.rfind('.') {
         Some(idx) if idx > 0 => (&sanitized[..idx], &sanitized[idx + 1..]),
         _ => (sanitized.as_str(), ""),
     };
+    let data = decode_capped_base64(data_base64, MAX_ASSET_BYTES)?;
     let (root, has_base_dir) = resolve_asset_root(base_dir, app_data_dir)?;
     let assets_dir = root.join("assets");
     std::fs::create_dir_all(&assets_dir)
@@ -432,6 +521,103 @@ mod tests {
 
         assert_eq!(sanitize_asset_filename("CON.txt"), "_CON.txt");
         assert_eq!(sanitize_asset_filename("../.."), "file");
+
+        let _ = std::fs::remove_dir_all(app_dir);
+        let _ = std::fs::remove_dir_all(note_dir);
+    }
+
+    #[test]
+    fn import_asset_file_rejects_dangerous_extensions_and_unsafe_base_dirs() {
+        let app_dir = temp_dir("imp-sec-app");
+        let note_dir = temp_dir("imp-sec-note");
+        let note_dir_str = note_dir.to_str().unwrap();
+        let b64 = STANDARD.encode(b"payload");
+
+        for blocked_name in [
+            "dropper.exe",
+            "DROPPER.EXE",
+            "script.bat",
+            "SCRIPT.BAT..  ",
+            "payload.ps1",
+            "vector.svg",
+            "page.html",
+            "page.HTM",
+            "doc.xhtml",
+            "run.cmd",
+            "run.com",
+            "setup.msi",
+            "macro.vbs",
+            "macro.vbe",
+            "code.js",
+            "code.jse",
+            "job.wsf",
+            "job.wsh",
+            "app.hta",
+            "shortcut.lnk",
+            "screen.scr",
+            "old.pif",
+            "panel.cpl",
+            "keys.reg",
+            ".exe",
+        ] {
+            let err = import_asset_file(&app_dir, note_dir_str, blocked_name, &b64)
+                .expect_err(&format!("expected {blocked_name} to be rejected"));
+            assert!(
+                err.contains("disallowed asset extension"),
+                "unexpected error for {blocked_name}: {err}"
+            );
+        }
+        assert!(
+            !note_dir.join("assets").exists(),
+            "assets dir must not be created when extension is rejected"
+        );
+
+        let traversal_dir = format!("{note_dir_str}/../outside");
+        let missing_dir = note_dir.join("does-not-exist");
+        let file_not_dir = note_dir.join("regular.txt");
+        std::fs::write(&file_not_dir, b"hi").unwrap();
+        for bad_base in [
+            r"\\evil.example\share",
+            "//evil.example/share",
+            r"\/evil.example/share",
+            r"\\?\C:\Windows",
+            r"\??\C:\Windows",
+            "../outside",
+            r"..\outside",
+            traversal_dir.as_str(),
+            missing_dir.to_str().unwrap(),
+            file_not_dir.to_str().unwrap(),
+        ] {
+            assert!(
+                import_asset_file(&app_dir, bad_base, "safe.pdf", &b64).is_err(),
+                "expected import_asset_file to reject base_dir: {bad_base:?}"
+            );
+            assert!(
+                save_asset(&app_dir, bad_base, "png", &b64).is_err(),
+                "expected save_asset to reject base_dir: {bad_base:?}"
+            );
+        }
+
+        // Safe extensions, extensionless files, and empty base_dir fallback continue to work.
+        let pdf = import_asset_file(&app_dir, note_dir_str, "report.pdf", &b64).expect("pdf");
+        assert_eq!(pdf.rel_path, "./assets/report.pdf");
+        assert!(Path::new(&pdf.abs_path).is_file());
+
+        let png = import_asset_file(&app_dir, note_dir_str, "photo.PNG", &b64).expect("png");
+        assert_eq!(png.rel_path, "./assets/photo.PNG");
+        assert!(Path::new(&png.abs_path).is_file());
+
+        let txt = import_asset_file(&app_dir, note_dir_str, "notes.txt", &b64).expect("txt");
+        assert_eq!(txt.rel_path, "./assets/notes.txt");
+        assert!(Path::new(&txt.abs_path).is_file());
+
+        let no_ext = import_asset_file(&app_dir, note_dir_str, "README", &b64).expect("no ext");
+        assert_eq!(no_ext.rel_path, "./assets/README");
+        assert!(Path::new(&no_ext.abs_path).is_file());
+
+        let fallback = import_asset_file(&app_dir, "", "fallback.txt", &b64).expect("empty base_dir");
+        assert_eq!(fallback.rel_path, "");
+        assert!(Path::new(&fallback.abs_path).starts_with(&app_dir));
 
         let _ = std::fs::remove_dir_all(app_dir);
         let _ = std::fs::remove_dir_all(note_dir);
