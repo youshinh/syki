@@ -65,6 +65,12 @@
   position: relative;
 }
 
+.skip-link:focus-visible {
+  z-index: calc(var(--z-chrome) + 50);
+  opacity: 1;
+  pointer-events: auto;
+}
+
 #header {
   position: absolute;
   top: 0;
@@ -361,7 +367,17 @@ body.zen-mode #secondary-pane-header:not(:focus-within):not([data-pin]) {
     outline-color: CanvasText;
   }
 
-  .accent-swatch:focus-visible {
+  .accent-swatch:focus-visible,
+  :where(button, [role="button"], summary, a, input, textarea, select, [tabindex]):focus-visible,
+  #editor:focus-visible,
+  #editor-secondary:focus-visible,
+  #inline-prompt-input:focus-visible,
+  #cli-filter-input:focus-visible,
+  .quick-pick-input:focus-visible,
+  #cfg-settings-search:focus-visible,
+  #settings-modal .form-group input:focus-visible,
+  #settings-modal .form-group textarea:focus-visible,
+  #settings-modal .form-select:focus-visible {
     outline-color: Highlight;
   }
 
@@ -512,16 +528,7 @@ body.zen-mode.high-contrast {
 
 /* ---- User Interface Refinements: Minimal Quiet Chrome ---------------------------------------- */
 
-/* 1. Split view: hide active pane accent line on the header */
-body[data-view="pair"] #editor-pane.pane-focused::before,
-body[data-view="pair"] #secondary-pane.pane-focused::before,
-body[data-view="side"] #editor-pane.pane-focused::before,
-body[data-view="side"] #secondary-pane.pane-focused::before {
-  height: 0 !important;
-  opacity: 0 !important;
-}
-
-/* 2. Line numbers: compact margins (inherits --linenum-a contrast token) */
+/* 1. Line numbers: compact margins (inherits --linenum-a contrast token) */
 #workspace #line-numbers,
 #workspace .secondary-editor-pane .line-numbers {
   width: 36px;

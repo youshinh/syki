@@ -657,6 +657,22 @@
 
   function translateDomSubtree(root, skipTitles) {
     if (!root || typeof root.querySelectorAll !== 'function') return;
+    const applyAttr = (el, attr, targetAttr, prop) => {
+      if (!el || typeof el.getAttribute !== 'function') return;
+      const key = el.getAttribute(attr);
+      if (!key) return;
+      const val = t(key);
+      if (val === key) return;
+      if (prop) {
+        if (el[prop] !== val) el[prop] = val;
+      } else if (el.getAttribute(targetAttr) !== val) {
+        el.setAttribute(targetAttr, val);
+      }
+    };
+    applyAttr(root, 'data-i18n', null, 'textContent');
+    if (!skipTitles) applyAttr(root, 'data-i18n-title', null, 'title');
+    applyAttr(root, 'data-i18n-placeholder', null, 'placeholder');
+    applyAttr(root, 'data-i18n-aria-label', 'aria-label', null);
     root.querySelectorAll('[data-i18n]').forEach(el => {
       const key = el.getAttribute('data-i18n');
       const val = t(key);
@@ -680,6 +696,13 @@
         el.placeholder = val;
       }
     });
+    root.querySelectorAll('[data-i18n-aria-label]').forEach(el => {
+      const key = el.getAttribute('data-i18n-aria-label');
+      const val = t(key);
+      if (val !== key && el.getAttribute('aria-label') !== val) {
+        el.setAttribute('aria-label', val);
+      }
+    });
   }
 
   let deferredModalI18nPending = false;
@@ -691,7 +714,7 @@
 
     if (deferHiddenModals) {
       deferredModalI18nPending = true;
-      const shellIds = ['toolbar', 'tab-index-left', 'tab-index-right', 'status-bar', 'editor-pane', 'secondary-pane-header'];
+      const shellIds = ['skip-to-editor', 'workspace-heading', 'voice-recovery-bar', 'toolbar', 'tab-index-left', 'tab-index-right', 'status-bar', 'editor-pane', 'secondary-pane-header'];
       for (let i = 0; i < shellIds.length; i++) {
         const el = document.getElementById(shellIds[i]);
         if (el) translateDomSubtree(el, true);
@@ -6550,9 +6573,9 @@
     box.style.flexDirection = 'column';
     const header = document.createElement('div');
     header.className = 'modal-header';
-    const h3 = document.createElement('h3');
-    h3.style.margin = '0';
-    h3.textContent = t('aiHistoryModalTitle') || 'AI Activity & Error Log';
+    const heading = document.createElement('h2');
+    heading.style.margin = '0';
+    heading.textContent = t('aiHistoryModalTitle') || 'AI Activity & Error Log';
     const btnRow = document.createElement('div');
     btnRow.style.display = 'flex';
     btnRow.style.gap = '8px';
@@ -6566,7 +6589,7 @@
     closeBtn.textContent = t('aiHistoryClose') || 'Close';
     btnRow.appendChild(clearBtn);
     btnRow.appendChild(closeBtn);
-    header.appendChild(h3);
+    header.appendChild(heading);
     header.appendChild(btnRow);
 
     const body = document.createElement('div');
@@ -18655,8 +18678,8 @@ OUTPUT FORMAT:
       const count = caches.length;
       const latest = caches[0];
       const countMsg = count === 1
-        ? `未処理の録音があります（${latest.timestamp} / ${latest.sizeStr}）`
-        : `未処理の録音が ${count} 件あります（最新: ${latest.timestamp} / ${latest.sizeStr} 等）`;
+        ? t('voiceRecoverySingle', { timestamp: latest.timestamp, size: latest.sizeStr })
+        : t('voiceRecoveryMultiple', { count: String(count), timestamp: latest.timestamp, size: latest.sizeStr });
       textEl.textContent = countMsg;
       bar.classList.remove('hidden');
 
@@ -18665,7 +18688,7 @@ OUTPUT FORMAT:
       if (btnClose) btnClose.onclick = hideBar;
 
       btnDiscard.onclick = async () => {
-        if (!(await customConfirm(`未処理の録音 ${count} 件を破棄（削除）しますか？`))) return;
+        if (!(await customConfirm(t('voiceRecoveryDiscardConfirm', { count: String(count) })))) return;
         try {
           if (window.backend.discardAllVoiceCaches) {
             await window.backend.discardAllVoiceCaches();
@@ -18674,7 +18697,7 @@ OUTPUT FORMAT:
               await window.backend.discardVoiceCache(c.path);
             }
           }
-          showMessage(t('voiceDiscardSuccess') || '録音ファイルを破棄しました', 2500);
+          showMessage(t('voiceDiscardSuccess'), 2500);
         } catch (e) {
           showMessage(String((e && e.message) || e), 4000, { important: true });
         }
@@ -18683,7 +18706,12 @@ OUTPUT FORMAT:
 
       btnTranscribe.onclick = async () => {
         hideBar();
-        showMessage(count === 1 ? '録音を文字起こし中...' : `録音 ${count} 件を文字起こし中...`, 5000);
+        showMessage(
+          count === 1
+            ? t('voiceRecoveryTranscribingOne')
+            : t('voiceRecoveryTranscribingMany', { count: String(count) }),
+          5000
+        );
 
         const jobs = caches.map((item) => {
           const profile = item.kind === 'meeting' ? 'batch' : 'realtime';
@@ -18707,19 +18735,20 @@ OUTPUT FORMAT:
           while (nextJobIdx < jobs.length) {
             const idx = nextJobIdx++;
             const { item, voiceJSON } = jobs[idx];
+            const headingLine = `## ${t('voiceRecoveryHeading', { timestamp: item.timestamp, size: item.sizeStr })}`;
             try {
               let text = '';
               if (window.backend.transcribeVoiceCache) {
                 text = await window.backend.transcribeVoiceCache(item.path, voiceJSON);
               }
               if (text && text.trim()) {
-                results[idx] = `## 録音日時: ${item.timestamp} (${item.sizeStr})\n\n${text.trim()}`;
+                results[idx] = `${headingLine}\n\n${text.trim()}`;
                 successCount++;
               } else {
-                results[idx] = `## 録音日時: ${item.timestamp} (${item.sizeStr})\n\n> （文字起こし結果が空でした）`;
+                results[idx] = `${headingLine}\n\n> ${t('voiceRecoveryEmpty')}`;
               }
             } catch (err) {
-              results[idx] = `## 録音日時: ${item.timestamp} (${item.sizeStr})\n\n> 文字起こし失敗: ${err.message || String(err)}`;
+              results[idx] = `${headingLine}\n\n> ${t('voiceRecoveryFailed', { error: err.message || String(err) })}`;
             }
           }
         }
@@ -18728,14 +18757,19 @@ OUTPUT FORMAT:
 
         if (results.length > 0) {
           const nowStr = new Date().toISOString().slice(0, 10);
-          const tabTitle = `録音復元_${nowStr}.md`;
+          const tabTitle = `${t('voiceRecoveryTabPrefix')}${nowStr}.md`;
           const body = results.join('\n\n---\n\n') + '\n';
           const tab = createTab(tabTitle, body);
           tab.isAutoTitle = false;
           tab.isDirty = true;
           armAutoSave(tab);
           renderTabs();
-          showMessage(successCount > 0 ? `録音 ${successCount} 件の文字起こしを復元しました` : '文字起こし結果が空でした', 3500);
+          showMessage(
+            successCount > 0
+              ? t('voiceRecoveryRestored', { count: String(successCount) })
+              : t('voiceRecoveryEmpty'),
+            3500
+          );
         }
       };
     } catch (e) {

@@ -272,6 +272,286 @@ const FA = require('./file_anchor.js');
   assert.deepStrictEqual(FA.segmentText('', []), []);
 })();
 
+// ---- viewport line windowing & virtualization helpers -------------------------------------------
+
+(function testCountLinesAndSliceLines() {
+  assert.strictEqual(FA.countLines(''), 0);
+  assert.strictEqual(FA.countLines('one'), 1);
+  assert.strictEqual(FA.countLines('a\nb\nc'), 3);
+  assert.strictEqual(FA.countLines('a\nb\n'), 3);
+
+  const text = 'line0\nline1\nline2\nline3\nline4';
+  assert.deepStrictEqual(FA.sliceLines(text, 0, 1), { text: 'line0\nline1', startOffset: 0, endOffset: 11 });
+  assert.deepStrictEqual(FA.sliceLines(text, 2, 3), { text: 'line2\nline3', startOffset: 12, endOffset: 23 });
+  assert.deepStrictEqual(FA.sliceLines(text, 4, 10), { text: 'line4', startOffset: 24, endOffset: 29 });
+  assert.deepStrictEqual(FA.sliceLines(text, 1, 1), { text: 'line1', startOffset: 6, endOffset: 11 });
+  assert.deepStrictEqual(FA.sliceLines('a\nb\n', 2, 2), { text: '', startOffset: 4, endOffset: 4 });
+  assert.deepStrictEqual(FA.sliceLines('', 0, 5), { text: '', startOffset: 0, endOffset: 0 });
+})();
+
+(function testComputeRowPitch() {
+  // Overflowing editor: (33640 - 20 - 20) / 1500 = 22.4
+  const pitch = FA.computeRowPitch(33640, 600, 20, 20, 1500, 22.4);
+  assert.ok(Math.abs(pitch - 22.4) < 1e-6);
+  // Slight subpixel Chromium rounding (22.0 instead of 22.4) is accepted
+  const rounded = FA.computeRowPitch(33040, 600, 20, 20, 1500, 22.4);
+  assert.ok(Math.abs(rounded - 22.0) < 1e-6);
+  // Non-overflowing editor falls back to lineHeight
+  assert.strictEqual(FA.computeRowPitch(600, 600, 20, 20, 10, 22.4), 22.4);
+  // Implausible pitch (>25% off) falls back to lineHeight
+  assert.strictEqual(FA.computeRowPitch(100000, 600, 20, 20, 1000, 22.4), 22.4);
+})();
+
+(function testComputeVisibleLineWindowUnwrapped() {
+  // 1500 unwrapped lines, rowPitch = 20px, viewport 400px (20 lines), scrolled to 2000px (line 100)
+  const mid = FA.computeVisibleLineWindow({
+    lineCount: 1500,
+    scrollTop: 2000,
+    clientHeight: 400,
+    scrollHeight: 30000,
+    lineHeight: 20,
+    padTop: 0,
+    padBottom: 0,
+    rows: null,
+    overscan: 15
+  });
+  assert.strictEqual(mid.visFirstLine, 100);
+  assert.strictEqual(mid.visLastLine, 120);
+  assert.strictEqual(mid.firstLine, 85);
+  assert.strictEqual(mid.lastLine, 135);
+  assert.strictEqual(mid.rowsBeforeFirst, 85);
+  assert.strictEqual(mid.offsetY, 1700);
+
+  // Overscan clamping at top
+  const top = FA.computeVisibleLineWindow({
+    lineCount: 1500,
+    scrollTop: 60,
+    clientHeight: 200,
+    scrollHeight: 30000,
+    lineHeight: 20,
+    overscan: 15
+  });
+  assert.strictEqual(top.firstLine, 0);
+  assert.strictEqual(top.offsetY, 0);
+  assert.strictEqual(top.lastLine, 28);
+
+  // Overscan clamping at bottom
+  const bottom = FA.computeVisibleLineWindow({
+    lineCount: 100,
+    scrollTop: 1800,
+    clientHeight: 200,
+    scrollHeight: 2000,
+    lineHeight: 20,
+    overscan: 15
+  });
+  assert.strictEqual(bottom.lastLine, 99);
+  assert.strictEqual(bottom.firstLine, 75);
+  assert.strictEqual(bottom.offsetY, 1500);
+})();
+
+(function testComputeVisibleLineWindowWrappedRows() {
+  // 10 logical lines with wrapped row counts: total = 25 rows
+  // cumulative starts: [0, 1, 4, 5, 10, 11, 13, 14, 18, 22], total 25
+  const rows = new Uint32Array([1, 3, 1, 5, 1, 2, 1, 4, 4, 3]);
+  // scrollTop = 100px, clientHeight = 80px, rowPitch = 20px => vis rows [5..9]
+  // row 5..9 falls inside line 3 (rows 5..9)
+  const win = FA.computeVisibleLineWindow({
+    lineCount: rows.length,
+    scrollTop: 100,
+    clientHeight: 80,
+    scrollHeight: 500,
+    lineHeight: 20,
+    rows: rows,
+    overscan: 2
+  });
+  assert.strictEqual(win.totalRows, 25);
+  assert.strictEqual(win.visFirstLine, 3);
+  assert.strictEqual(win.visLastLine, 3);
+  assert.strictEqual(win.firstLine, 1);
+  assert.strictEqual(win.lastLine, 5);
+  assert.strictEqual(win.rowsBeforeFirst, 1); // only line 0 (1 row) before line 1
+  assert.strictEqual(win.offsetY, 20);
+
+  // Scroll to bottom rows [20..24] => line 8 (18..21) and line 9 (22..24)
+  const winBot = FA.computeVisibleLineWindow({
+    lineCount: rows.length,
+    scrollTop: 400,
+    clientHeight: 100,
+    scrollHeight: 500,
+    lineHeight: 20,
+    rows: rows,
+    overscan: 1
+  });
+  assert.strictEqual(winBot.visFirstLine, 8);
+  assert.strictEqual(winBot.visLastLine, 9);
+  assert.strictEqual(winBot.firstLine, 7);
+  assert.strictEqual(winBot.lastLine, 9);
+  assert.strictEqual(winBot.rowsBeforeFirst, 14); // 1+3+1+5+1+2+1 = 14
+  assert.strictEqual(winBot.offsetY, 280);
+})();
+
+(function testHasPotentialWrapAndWindowCovering() {
+  assert.strictEqual(FA.hasPotentialWrap('short line\nanother', 400, 14, 4), false);
+  assert.strictEqual(FA.hasPotentialWrap('x'.repeat(50), 400, 14, 4), true); // 50 > floor(400/14)=28
+  assert.strictEqual(FA.hasPotentialWrap('\t\t\t\t\t\t\t\t', 400, 14, 4), true); // 8*4=32 > 28
+  assert.strictEqual(FA.isWindowCovering({ firstLine: 10, lastLine: 60 }, 15, 50), true);
+  assert.strictEqual(FA.isWindowCovering({ firstLine: 10, lastLine: 60 }, 9, 50), false);
+  assert.strictEqual(FA.isWindowCovering({ firstLine: 10, lastLine: 60 }, 15, 61), false);
+  assert.strictEqual(FA.isWindowCovering({ firstLine: -1, lastLine: -1 }, 0, 10), false);
+})();
+
+(function testScheduleMarksDeduplicationAndForceRefresh() {
+  const prevSetTimeout = global.setTimeout;
+  const prevClearTimeout = global.clearTimeout;
+  const prevGetById = global.document.getElementById;
+  let nextId = 1;
+  const scheduled = new Map();
+  let setCalls = 0;
+  let clearCalls = 0;
+
+  global.setTimeout = (fn, ms) => {
+    const id = nextId++;
+    setCalls++;
+    scheduled.set(id, { fn, ms });
+    return id;
+  };
+  global.clearTimeout = (id) => {
+    clearCalls++;
+    scheduled.delete(id);
+  };
+
+  try {
+    const editor = { value: 'hello [a](./a.md)' };
+    global.document.getElementById = (id) => (id === 'editor' ? editor : null);
+
+    // First schedule creates a timer
+    FA.scheduleMarks(editor, false);
+    assert.strictEqual(setCalls, 1);
+    assert.strictEqual(clearCalls, 0);
+
+    // Duplicate call with identical editor.value skips timer reset
+    FA.scheduleMarks(editor, false);
+    assert.strictEqual(setCalls, 1, 'duplicate scheduleMarks for same text must not reset timer');
+    assert.strictEqual(clearCalls, 0);
+
+    // Changed editor.value resets timer
+    editor.value = 'hello [a](./a.md) edited';
+    FA.scheduleMarks(editor, false);
+    assert.strictEqual(setCalls, 2, 'changed text must reset timer');
+    assert.strictEqual(clearCalls, 1);
+
+    // refreshMarks forces a reset even when text is unchanged
+    FA.refreshMarks();
+    assert.strictEqual(setCalls, 3, 'refreshMarks must force reschedule even for same text');
+    assert.strictEqual(clearCalls, 2);
+
+    // Drain timer cleanly
+    for (const entry of scheduled.values()) entry.fn();
+  } finally {
+    global.setTimeout = prevSetTimeout;
+    global.clearTimeout = prevClearTimeout;
+    global.document.getElementById = prevGetById;
+  }
+})();
+
+(function testVirtualizedUpdateMarksAndHitTestOffsetY() {
+  const prevCreateEl = global.document.createElement;
+  const prevCreateFrag = global.document.createDocumentFragment;
+  const prevCreateText = global.document.createTextNode;
+  const prevGetCS = global.getComputedStyle;
+  const prevLineGutter = global.LineGutter;
+
+  function makeNode(tag) {
+    return {
+      tagName: tag,
+      className: '',
+      style: {},
+      children: [],
+      attributes: {},
+      offsetTop: 0,
+      offsetHeight: 20,
+      setAttribute(k, v) { this.attributes[k] = v; },
+      appendChild(child) {
+        if (child && child.isFragment) {
+          for (const c of child.children) this.children.push(c);
+        } else {
+          this.children.push(child);
+        }
+        return child;
+      },
+      insertBefore(node) { this.children.unshift(node); return node; },
+      getClientRects() { return this._rects || []; },
+      get textContent() { return this._text || ''; },
+      set textContent(v) { this._text = v; if (v === '') this.children = []; }
+    };
+  }
+
+  global.document.createElement = (tag) => makeNode(tag);
+  global.document.createDocumentFragment = () => ({
+    isFragment: true,
+    children: [],
+    appendChild(c) { this.children.push(c); return c; }
+  });
+  global.document.createTextNode = (text) => ({ nodeType: 3, textContent: text });
+  global.getComputedStyle = () => ({
+    fontFamily: 'monospace',
+    fontSize: '14px',
+    fontWeight: '400',
+    lineHeight: '20px',
+    letterSpacing: '0px',
+    padding: '0px',
+    paddingTop: '0px',
+    paddingBottom: '0px',
+    paddingLeft: '0px',
+    paddingRight: '0px',
+    tabSize: '4',
+    whiteSpace: 'pre-wrap',
+    wordBreak: 'normal',
+    overflowWrap: 'break-word'
+  });
+  global.LineGutter = { rowsFor: () => null };
+
+  try {
+    const lines = Array.from({ length: 1500 }, (_, i) => `Line ${i}: [doc${i}](./d${i}.md)`);
+    const parent = makeNode('div');
+    const editor = {
+      value: lines.join('\n'),
+      parentElement: parent,
+      scrollTop: 10000, // line 500
+      scrollLeft: 0,
+      clientHeight: 400, // 20 lines visible: 500..520
+      scrollHeight: 30000, // 1500 * 20px
+      offsetWidth: 800,
+      clientWidth: 784
+    };
+    parent.appendChild(editor);
+
+    FA.updateMarks(editor, false);
+    const layerEl = parent.children[0];
+    const inner = layerEl.children[0];
+    const spanNodes = inner.children.filter((c) => c.tagName === 'span');
+    // Visible 21 lines + 15 overscan each side = 51 lines (far below 1500)
+    assert.strictEqual(spanNodes.length, 51, 'only viewport + overscan links should be rendered');
+    // firstLine = 485 => offsetY = 9700, scrollTop = 10000 => translate(0px, -300px)
+    assert.strictEqual(inner.style.transform, 'translate(0px, -300px)');
+
+    // Position the span for line 500 (15 lines into slice => local offsetTop = 300px, docY = 10000px)
+    const line500Span = spanNodes[15];
+    line500Span.offsetTop = 300;
+    line500Span.offsetHeight = 20;
+    line500Span._rects = [{ left: 50, right: 200, top: 10, bottom: 30 }];
+    const hit = FA.hitTest(editor, 100, 20);
+    assert.ok(hit, 'hitTest must account for layer.offsetY when filtering spans');
+    assert.strictEqual(hit.link.target, './d500.md');
+  } finally {
+    global.document.createElement = prevCreateEl;
+    global.document.createDocumentFragment = prevCreateFrag;
+    global.document.createTextNode = prevCreateText;
+    global.getComputedStyle = prevGetCS;
+    global.LineGutter = prevLineGutter;
+  }
+})();
+
 // ---- openOrReveal / handleEditorClick security validation --------------------------------------
 
 (async function testHandleEditorClickBlocksUnsafeTargets() {
