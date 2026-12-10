@@ -360,7 +360,7 @@
           <div id="cursor-aura"></div>
           <div id="ghost-overlay"></div>
           <label class="visually-hidden" for="editor" data-i18n="editorLabel">Markdown editor</label>
-          <textarea id="editor" spellcheck="false" data-i18n-placeholder="editorPlaceholder" placeholder="Type markdown here... (Press Tab to accept autocomplete, Ctrl+L for AI assist)"></textarea>
+          <textarea id="editor" spellcheck="false" aria-describedby="stat-editor-exit-hint" data-i18n-placeholder="editorPlaceholder" placeholder="Type markdown here... (Press Tab to accept autocomplete, Ctrl+L for AI assist)"></textarea>
         </div>
       </div>
 
@@ -465,7 +465,7 @@
           <div id="secondary-line-numbers" class="line-numbers"></div>
           <div id="secondary-editor-wrapper" class="editor-wrapper">
             <label class="visually-hidden" for="editor-secondary" data-i18n="editorSecondaryLabel">Secondary markdown editor</label>
-            <textarea id="editor-secondary" spellcheck="false" data-i18n-placeholder="editorSecondaryPlaceholder" placeholder="Type markdown here..."></textarea>
+            <textarea id="editor-secondary" spellcheck="false" aria-describedby="stat-editor-exit-hint" data-i18n-placeholder="editorSecondaryPlaceholder" placeholder="Type markdown here..."></textarea>
           </div>
         </div>
         <div id="secondary-preview-pane" class="markdown-body secondary-preview-pane hidden" data-syki-part="preview"></div>
@@ -499,6 +499,7 @@
         <span id="stat-cursor">Ln 1, Col 1</span>
         <span id="stat-chars">Chars: 0</span>
         <span id="stat-selection" class="hidden">(Sel: 0)</span>
+        <span id="stat-editor-exit-hint" class="editor-exit-hint visually-hidden">Tab: indent · F6: exit editor</span>
       </div>
       <div class="status-center">
         <div id="stat-ambient-container" class="hidden"></div>

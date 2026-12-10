@@ -629,10 +629,19 @@ fn main() {
         env.data_dir.clone(),
         syki_win::ext_store::safe_mode_from_args(),
     );
+    let core_for_routes = Arc::clone(&core);
+    let data_dir_for_routes = env.data_dir.clone();
     let dyn_handler: Arc<DynamicRouteHandler> = Arc::new(Box::new(move |rel| {
         preview_store
             .route_response(rel)
-            .or_else(|| syki_win::assets_store::serve_local_image_route(rel))
+            .or_else(|| {
+                let note_dir = core_for_routes.active_note_dir();
+                syki_win::assets_store::serve_local_image_route(
+                    rel,
+                    note_dir.as_deref(),
+                    &data_dir_for_routes,
+                )
+            })
             .or_else(|| ext_roots.resolve_ext_request(rel))
     }));
     let ipc_server_slot: Arc<Mutex<Option<IpcPipeServer>>> = Arc::new(Mutex::new(None));
