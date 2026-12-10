@@ -121,7 +121,12 @@ function srcsOf(md, text) {
   assert.strictEqual(r('https://example.com/a.png', '/n'), null);
   assert.strictEqual(r('http://example.com/a.png', '/n'), null);
   assert.strictEqual(r('data:image/png;base64,AAAA', '/n'), null);
-  assert.strictEqual(r('/api/image?path=x', '/n'), null);
+  assert.strictEqual(r('/api/image?path=x', '/n'), '', 'raw /api/image src from Markdown must be blocked');
+  assert.strictEqual(
+    r('/api/image?path=%2F%5C127.0.0.1%5Cshare%5Cmarker.png', '/note/dir'),
+    '',
+    'raw /api/image with mixed-slash UNC query must be blocked'
+  );
   assert.strictEqual(r('assets/a.png', '/notes'), '/notes/assets/a.png');
   assert.strictEqual(r('assets/a.png', ''), 'assets/a.png', 'an unsaved note has no folder to resolve against');
   assert.strictEqual(r('C:\\pics\\a.png', '/notes'), 'C:\\pics\\a.png');
@@ -161,8 +166,21 @@ function srcsOf(md, text) {
   assert.strictEqual(r('file:///C:/x.png', ''), 'C:/x.png');
   assert.strictEqual(r('a//b.png', '/notes'), '/notes/a//b.png', 'a double slash inside a path is not a network path');
   assert.strictEqual(PI.isNetworkPath('//h/s'), true);
+  assert.strictEqual(PI.isNetworkPath(bs + '??' + bs + 'UNC' + bs + '127.0.0.1' + bs + 'share' + bs + 'marker.png'), true);
+  assert.strictEqual(PI.isNetworkPath(bs + bs + '?' + bs + 'UNC' + bs + '127.0.0.1' + bs + 'share' + bs + 'marker.png'), true);
+  assert.strictEqual(PI.isNetworkPath(bs + bs + '.' + bs + 'pipe' + bs + 'a.png'), true);
+  assert.strictEqual(PI.isNetworkPath('/' + bs + 'host' + bs + 'share' + bs + 'a.png'), true);
+  assert.strictEqual(PI.isNetworkPath(bs + '/host/share/a.png'), true);
   assert.strictEqual(PI.isNetworkPath('/h/s'), false);
   assert.strictEqual(PI.isNetworkPath(''), false);
+
+  // Device-namespace paths and parent-directory traversal are also blocked.
+  assert.strictEqual(r(bs + '??' + bs + 'UNC' + bs + '127.0.0.1' + bs + 'share' + bs + 'marker.png', '/notes'), '');
+  assert.strictEqual(r(bs + bs + '?' + bs + 'UNC' + bs + '127.0.0.1' + bs + 'share' + bs + 'marker.png', '/notes'), '');
+  assert.strictEqual(r(bs + bs + '.' + bs + 'pipe' + bs + 'marker.png', '/notes'), '');
+  assert.strictEqual(r('../secret.png', '/notes'), '');
+  assert.strictEqual(r('assets/../../secret.png', '/notes'), '');
+  assert.strictEqual(r('assets' + bs + '..' + bs + '..' + bs + 'secret.png', 'C:' + bs + 'notes'), '');
 })();
 
 (function testNetworkPathThroughTheRealMarkdownIt() {
@@ -175,6 +193,40 @@ function srcsOf(md, text) {
     assert.strictEqual(PI.resolveLocalImagePath(imgs[0].src, ''), '', 'what markdown-it emitted (' + imgs[0].src + ') is refused');
     assert.strictEqual(PI.resolveLocalImagePath(imgs[0].src, 'C:' + bs + 'notes'), '');
   }
+})();
+
+(function testHtmlPreviewImagePathConfinement() {
+  const appSource = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const start = appSource.indexOf('function htmlPreviewImagePath(');
+  const end = appSource.indexOf('\n  function hasHtmlPreviewImages(', start);
+  assert.ok(start !== -1 && end > start, 'htmlPreviewImagePath must be present in app.js');
+  const fnSource = appSource.slice(start, end) + '\nhtmlPreviewImagePath;';
+  const htmlPreviewImagePath = vm.runInNewContext(fnSource);
+  const bs = String.fromCharCode(92);
+
+  // Allowed: relative image paths inside noteDir
+  assert.strictEqual(htmlPreviewImagePath('./assets/diagram.png', '/note/dir'), '/note/dir/assets/diagram.png');
+  assert.strictEqual(htmlPreviewImagePath('assets/diagram.png', 'C:' + bs + 'notes'), 'C:' + bs + 'notes/assets/diagram.png');
+  assert.strictEqual(htmlPreviewImagePath('diagram.svg?v=1', '/note/dir/'), '/note/dir/diagram.svg');
+
+  // Blocked: missing noteDir, absolute paths, file: URLs, parent traversal, UNC/device paths, raw /api/image
+  assert.strictEqual(htmlPreviewImagePath('./assets/diagram.png', ''), null);
+  assert.strictEqual(htmlPreviewImagePath('/outside-note-dir/marker.png', '/note/dir'), null);
+  assert.strictEqual(htmlPreviewImagePath('C:' + bs + 'outside' + bs + 'marker.png', 'C:' + bs + 'notes'), null);
+  assert.strictEqual(htmlPreviewImagePath('C:/outside/marker.png', 'C:/notes'), null);
+  assert.strictEqual(htmlPreviewImagePath('file:///outside/marker.png', '/note/dir'), null);
+  assert.strictEqual(htmlPreviewImagePath('../secret.png', '/note/dir'), null);
+  assert.strictEqual(htmlPreviewImagePath('assets/../../secret.png', '/note/dir'), null);
+  assert.strictEqual(htmlPreviewImagePath('assets/%2e%2e/secret.png', '/note/dir'), null);
+  assert.strictEqual(htmlPreviewImagePath(bs + bs + 'host' + bs + 'share' + bs + 'a.png', '/note/dir'), null);
+  assert.strictEqual(htmlPreviewImagePath('/' + bs + 'host' + bs + 'share' + bs + 'a.png', '/note/dir'), null);
+  assert.strictEqual(htmlPreviewImagePath(bs + '/host/share/a.png', '/note/dir'), null);
+  assert.strictEqual(htmlPreviewImagePath(bs + '??' + bs + 'UNC' + bs + 'host' + bs + 'share' + bs + 'a.png', '/note/dir'), null);
+  assert.strictEqual(htmlPreviewImagePath(bs + bs + '?' + bs + 'UNC' + bs + 'host' + bs + 'share' + bs + 'a.png', '/note/dir'), null);
+  assert.strictEqual(htmlPreviewImagePath(bs + bs + '.' + bs + 'pipe' + bs + 'a.png', '/note/dir'), null);
+  assert.strictEqual(htmlPreviewImagePath('/api/image?path=a.png', '/note/dir'), null);
+  assert.strictEqual(htmlPreviewImagePath('https://example.com/a.png', '/note/dir'), null);
+  assert.strictEqual(htmlPreviewImagePath('javascript:alert(1).png', '/note/dir'), null);
 })();
 
 console.log('preview_images tests passed');

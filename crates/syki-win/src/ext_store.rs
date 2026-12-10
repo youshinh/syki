@@ -313,17 +313,18 @@ pub fn content_security_policy() -> &'static str {
 }
 
 pub fn is_immutable_virtual_asset(status: u16, rel_path: &str) -> bool {
+    let route = rel_path.split('?').next().unwrap_or("").trim_start_matches('/');
     status == 200
-        && !rel_path.is_empty()
-        && rel_path != "index.html"
-        && !rel_path.starts_with("api/")
-        && !rel_path.starts_with("__ext/")
-        && (rel_path.ends_with(".js")
-            || rel_path.ends_with(".css")
-            || rel_path.ends_with(".png")
-            || rel_path.ends_with(".svg")
-            || rel_path.ends_with(".woff2")
-            || rel_path.ends_with(".ico"))
+        && !route.is_empty()
+        && route != "index.html"
+        && !route.starts_with("api/")
+        && !route.starts_with("__ext/")
+        && (route.ends_with(".js")
+            || route.ends_with(".css")
+            || route.ends_with(".png")
+            || route.ends_with(".svg")
+            || route.ends_with(".woff2")
+            || route.ends_with(".ico"))
 }
 
 fn forbidden() -> (u16, &'static str, Vec<u8>) {
@@ -595,6 +596,7 @@ mod tests {
         assert!(!is_immutable_virtual_asset(200, ""));
         assert!(!is_immutable_virtual_asset(200, "index.html"));
         assert!(!is_immutable_virtual_asset(200, "api/v1/test.js"));
+        assert!(!is_immutable_virtual_asset(200, "/api/image?path=x.svg"));
         assert!(!is_immutable_virtual_asset(200, "__ext/user.css"));
         assert!(!is_immutable_virtual_asset(200, "__ext/r/1/user.css"));
         assert!(!is_immutable_virtual_asset(200, "__ext/plugins/p1/main.js"));
