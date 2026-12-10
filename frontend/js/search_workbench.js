@@ -172,6 +172,14 @@
           closeScrapsSearchModal();
         }
       });
+      scrapsSearchModal.addEventListener('keydown', (e) => {
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          closeScrapsSearchModal();
+        }
+      });
     }
 
     if (btnSearchScraps) {
@@ -223,8 +231,8 @@
             jumpToScrap(item.filePath, item.fileName, item.match.lineNumber);
             closeScrapsSearchModal();
           }
-        } else if ((e.key === 'Tab' && !e.shiftKey) || (e.key === 'Enter' && e.shiftKey)) {
-          // Tab (or Shift+Enter): quote the chosen line into the note. Shift+Tab keeps its usual meaning.
+        } else if (e.key === 'Enter' && e.shiftKey) {
+          // Shift+Enter: quote the chosen line into the note. Tab and Shift+Tab move focus natively inside the dialog.
           // stopPropagation: focus moves to the editor below, and the key must not then reach the
           // document-level key handlers as if it had been pressed there (Shift+Enter would add a line break).
           e.preventDefault();
@@ -398,7 +406,38 @@
       if (!area) return;
       area.classList.toggle('hidden', !scrapsFilterAreaOpen);
       if (scrapsFilterAreaOpen) {
+        let focusTarget = null;
+        const active = document.activeElement;
+        if (active && typeof area.contains === 'function' && area.contains(active) && typeof active.getAttribute === 'function') {
+          if (active.hasAttribute('data-filter-period')) {
+            focusTarget = { attr: 'data-filter-period', val: active.getAttribute('data-filter-period') };
+          } else if (active.hasAttribute('data-filter-tag')) {
+            focusTarget = { attr: 'data-filter-tag', val: active.getAttribute('data-filter-tag') };
+          } else if (active.hasAttribute('data-filter-clear')) {
+            focusTarget = { clear: true };
+          }
+        }
         area.innerHTML = F.areaHtml({ state: scrapsFilterState, status: scrapsFilterLoad.status, options: scrapsFilterLoad.options, message: scrapsFilterLoad.message }, t);
+        if (focusTarget) {
+          let nextFocus = null;
+          if (focusTarget.attr && typeof area.querySelectorAll === 'function') {
+            const candidates = area.querySelectorAll('[' + focusTarget.attr + ']');
+            for (let i = 0; i < candidates.length; i++) {
+              if (candidates[i].getAttribute(focusTarget.attr) === focusTarget.val) {
+                nextFocus = candidates[i];
+                break;
+              }
+            }
+          }
+          if (!nextFocus && focusTarget.clear) {
+            nextFocus = btn;
+          }
+          if (nextFocus && !nextFocus.disabled && typeof nextFocus.focus === 'function') {
+            nextFocus.focus();
+          } else if (btn && typeof btn.focus === 'function') {
+            btn.focus();
+          }
+        }
       }
     }
 
@@ -434,11 +473,12 @@
       });
     }
 
-    // One handler for the whole row and area. The buttons are out of the Tab order (Tab in the box quotes the line) and take no keys, so after
-    // any click the caret goes back to the box, where Tab, Enter and Esc mean what they always did.
+    // One handler for the whole row and area. Pointer clicks return focus to the search input so typing can continue immediately;
+    // keyboard activations (e.detail === 0) keep focus on the activated control so screen readers announce the updated state (WCAG F55).
     function onScrapsFilterClick(e) {
       const el = e.target && e.target.closest ? e.target.closest('[data-filter-toggle],[data-filter-period],[data-filter-tag],[data-filter-clear]') : null;
-      if (scrapsSearchInput) scrapsSearchInput.focus();
+      const isPointer = !!(e && e.detail > 0);
+      if (isPointer && scrapsSearchInput) scrapsSearchInput.focus();
       if (!el || el.disabled) return;
       if (el.hasAttribute('data-filter-toggle')) {
         toggleScrapsFilterArea();
