@@ -1,0 +1,124 @@
+// Contract tests for WCAG 2.2 SC 2.5.8 (Target Size Minimum) tokens
+// and SC 1.4.10 (Reflow at 320px) CSS breakpoints, preserving Safari 15.6 compat.
+// Runs automatically via `node tools/run_js_tests.mjs`.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, '..');
+
+const tokensCss = readFileSync(path.join(repoRoot, 'frontend/css/tokens.css'), 'utf8');
+const chromeCss = readFileSync(path.join(repoRoot, 'frontend/css/chrome.css'), 'utf8');
+const styleCss = readFileSync(path.join(repoRoot, 'frontend/css/style.css'), 'utf8');
+
+function stripComments(css) {
+  return css.replace(/\/\*[\s\S]*?\*\//g, '');
+}
+
+const cleanTokens = stripComments(tokensCss);
+const cleanChrome = stripComments(chromeCss);
+const cleanStyle = stripComments(styleCss);
+
+// 1. Safari 15.6 / macOS 10.15 compatibility guardrails (no @container, :has(), color-mix())
+for (const [name, content] of [
+  ['tokens.css', cleanTokens],
+  ['chrome.css', cleanChrome],
+  ['style.css', cleanStyle],
+]) {
+  assert.ok(!/@container\b/i.test(content), `${name} must not use @container (Safari 15.6 compat)`);
+  assert.ok(!/:has\(/i.test(content), `${name} must not use :has() (Safari 15.6 compat)`);
+  assert.ok(!/color-mix\(/i.test(content), `${name} must not use color-mix() (Safari 15.6 compat)`);
+}
+
+// 2. Shared --target-min: 24px token in tokens.css :root
+assert.match(
+  cleanTokens,
+  /:root\s*\{[^}]*--target-min:\s*24px\s*;/s,
+  'tokens.css :root must define --target-min: 24px'
+);
+
+// 3. Collapsed .tab-index-foot / .tab-index-btn inert until expanded (hover, focus-within, dock-live, pinned)
+assert.match(
+  cleanStyle,
+  /\.tab-index-foot\s*\{[^}]*visibility:\s*hidden[^}]*pointer-events:\s*none/s,
+  'collapsed .tab-index-foot must be hidden and inert'
+);
+assert.match(
+  cleanStyle,
+  /\.tab-index-btn\s*\{[^}]*pointer-events:\s*none/s,
+  'collapsed .tab-index-btn must disable pointer-events'
+);
+assert.match(
+  cleanStyle,
+  /\.tab-index:is\(:hover,\s*:focus-within\)\s+\.tab-index-foot\s*\{[^}]*visibility:\s*visible/s,
+  'expanded .tab-index must restore visibility on .tab-index-foot'
+);
+assert.match(
+  cleanStyle,
+  /\.tab-index:is\(:hover,\s*:focus-within\)\s+\.tab-index-btn\s*\{[^}]*pointer-events:\s*var\(--tab-hit,\s*auto\)/s,
+  'expanded .tab-index must re-enable pointer-events on .tab-index-btn'
+);
+assert.match(
+  cleanStyle,
+  /body\.tabs-pinned\s+\.tab-index\s+\.tab-index-btn\s*\{[^}]*pointer-events:\s*var\(--tab-hit,\s*auto\)/s,
+  'pinned .tab-index must re-enable pointer-events on .tab-index-btn'
+);
+
+// 4. Settings .hint-toggle and switch checkboxes meet 24px minimum via --target-min
+assert.match(
+  cleanStyle,
+  /\.hint-toggle\s*\{[^}]*width:\s*var\(--target-min\)[^}]*height:\s*var\(--target-min\)/s,
+  '.hint-toggle must size to var(--target-min) x var(--target-min)'
+);
+assert.match(
+  cleanStyle,
+  /#settings-modal\s+input\[type="checkbox"\]\s*\{[^}]*height:\s*var\(--target-min\)/s,
+  '#settings-modal input[type="checkbox"] must expand hit height to var(--target-min)'
+);
+assert.match(
+  cleanStyle,
+  /#settings-modal\s+\.settings-adv-toggle\s+input\[type="checkbox"\]\s*\{[^}]*height:\s*var\(--target-min\)/s,
+  'compact advanced toggle checkbox must also maintain var(--target-min) height'
+);
+
+// 5. Running Tasks .btn-task-action meets 24px minimum via --target-min (no 20px height override)
+assert.ok(
+  !/\.btn-task-action\s*\{[^}]*height:\s*20px/s.test(cleanStyle),
+  '.btn-task-action must not clamp height to 20px'
+);
+assert.match(
+  cleanStyle,
+  /\.btn-task-action\s*\{[^}]*min-width:\s*var\(--target-min\)[^}]*min-height:\s*var\(--target-min\)/s,
+  '.btn-task-action must set min-width and min-height to var(--target-min)'
+);
+
+// 6. Narrow-viewport (@media (max-width: 520px)) reflow rules for #status-bar, --ov-inset-bottom, and .find-replace-bar
+assert.match(
+  cleanStyle,
+  /@media\s*\(max-width:\s*520px\)\s*\{[\s\S]*?#status-bar\s*\{[^}]*flex-wrap:\s*wrap/s,
+  'style.css must enable flex-wrap on #status-bar below 520px'
+);
+assert.match(
+  cleanChrome,
+  /@media\s*\(max-width:\s*520px\)\s*\{[\s\S]*?--ov-inset-bottom:/s,
+  'chrome.css must update --ov-inset-bottom below 520px'
+);
+assert.match(
+  cleanChrome,
+  /@media\s*\(max-width:\s*520px\)\s*\{[\s\S]*?#status-bar\s*\{[^}]*height:\s*auto/s,
+  'chrome.css must allow #status-bar height: auto below 520px'
+);
+assert.match(
+  cleanStyle,
+  /@media\s*\(max-width:\s*520px\)\s*\{[\s\S]*?\.find-replace-bar\s*\{[^}]*left:\s*8px[^}]*right:\s*8px[^}]*max-width:\s*calc\(100%\s*-\s*16px\)/s,
+  'style.css must constrain .find-replace-bar within the viewport below 520px'
+);
+assert.match(
+  cleanStyle,
+  /@media\s*\(max-width:\s*520px\)\s*\{[\s\S]*?\.find-row,\s*\.replace-row\s*\{[^}]*flex-wrap:\s*wrap/s,
+  'style.css must wrap .find-row and .replace-row below 520px'
+);
+
+console.log('PASS: shared target-size tokens, Safari 15.6 compatibility, and 520px reflow breakpoints verified.');
