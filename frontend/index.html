@@ -2127,6 +2127,7 @@
           <input type="text" id="quick-pick-input" class="quick-pick-input" placeholder="Type a command or search notes... (Esc to close)" data-i18n-placeholder="cmdPalettePlaceholder" spellcheck="false">
         </div>
         <div id="quick-pick-list" class="quick-pick-list"></div>
+        <div id="quick-pick-status" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></div>
       </div>
     </div>
 
@@ -2159,8 +2160,9 @@
           <button type="button" id="btn-scraps-status-action" class="scraps-status-btn hidden"></button>
         </div>
         <div id="scraps-search-results" class="quick-pick-list scraps-search-list">
-          <div class="scraps-search-empty" data-i18n="scrapsSearchEmpty">Type keyword to search daily scraps...</div>
+          <div class="scraps-search-empty" role="presentation" data-i18n="scrapsSearchEmpty">Type keyword to search daily scraps...</div>
         </div>
+        <div id="scraps-search-live" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></div>
         <div id="scraps-search-hint" class="scraps-search-hint" data-i18n="scrapsSearchHint">Enter: open the note &middot; Tab: insert the line at the cursor &middot; Esc: close</div>
       </div>
     </div>
@@ -2281,6 +2283,8 @@
   <script src="js/note_hash.js?v=1.0.1"></script>
   <script src="js/settings_compact.js?v=1.0.1"></script>
   <script src="js/about_dialog.js?v=1.0.1"></script>
+  <script src="js/menu_a11y.js?v=1.0.0"></script>
+  <script src="js/combobox_a11y.js?v=1.0.0"></script>
   <script src="js/a11y.js?v=1.0.1"></script>
   <script src="js/status_ai.js?v=1.0.1"></script>
   <script src="js/editor_zoom.js?v=1.0.1"></script>

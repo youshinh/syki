@@ -3051,7 +3051,7 @@
       }
     }
 
-    function openAgentTabContextMenu(e, positionFn) {
+    function openAgentTabContextMenu(e, positionFn, openerEl) {
       const menuEl = cfg.agentTabContextMenu;
       if (!menuEl || !e || !e.target || !e.target.closest) return false;
       const inAgentZone = e.target.closest('#tab-index-right, #secondary-pane-header, #secondary-agent-pane');
@@ -3061,7 +3061,12 @@
       const act = ctrl && ctrl.getActiveSession ? ctrl.getActiveSession() : null;
       agentContextMenuTargetId = (agentTabEl && agentTabEl.dataset.agentSessionId) || (act && act.id) || null;
       syncAgentContextMenuItems(agentContextMenuTargetId);
-      if (typeof positionFn === 'function') positionFn(menuEl, e.clientX, e.clientY);
+      const opener = openerEl || (doc && doc.activeElement) || null;
+      if (typeof positionFn === 'function') {
+        positionFn(menuEl, e.clientX, e.clientY, opener);
+      } else if (win.MenuA11y && typeof win.MenuA11y.openMenu === 'function') {
+        win.MenuA11y.openMenu(menuEl, { opener: opener, doc: doc });
+      }
       return true;
     }
 

@@ -2518,9 +2518,15 @@ span.katex-error {
   transition: background 0.08s ease, color 0.08s ease;
 }
 
-.menu-item:hover {
+.menu-item:hover,
+.menu-item:focus-visible {
   background: var(--bg-context-hover);
   color: var(--text-active);
+}
+
+.menu-item:focus-visible {
+  outline: 2px solid var(--accent-hover, var(--accent-color));
+  outline-offset: -2px;
 }
 
 .menu-item.disabled {
@@ -2539,7 +2545,8 @@ span.katex-error {
   color: var(--text-main);
 }
 
-.menu-item:hover .menu-icon {
+.menu-item:hover .menu-icon,
+.menu-item:focus-visible .menu-icon {
   opacity: 1;
   color: var(--text-active);
 }
@@ -2603,9 +2610,15 @@ span.katex-error {
   transition: background 0.08s ease, color 0.08s ease;
 }
 
-.submenu-item:hover {
+.submenu-item:hover,
+.submenu-item:focus-visible {
   background: var(--bg-context-hover);
   color: var(--text-active);
+}
+
+.submenu-item:focus-visible {
+  outline: 2px solid var(--accent-hover, var(--accent-color));
+  outline-offset: -2px;
 }
 
 .submenu-item.active {

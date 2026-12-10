@@ -31,7 +31,18 @@
     const scrapsSearchModal = dom.scrapsSearchModal || null;
     const scrapsSearchInput = dom.scrapsSearchInput || null;
     const scrapsSearchResults = dom.scrapsSearchResults || null;
+    const scrapsSearchLive = dom.scrapsSearchLive || (typeof document !== 'undefined' ? document.getElementById('scraps-search-live') : null);
     const btnSearchScraps = dom.btnSearchScraps || null;
+    const scrapsCombobox = (global.ComboboxA11y && typeof global.ComboboxA11y.createController === 'function' && scrapsSearchInput && scrapsSearchResults)
+      ? global.ComboboxA11y.createController({
+          input: scrapsSearchInput,
+          listbox: scrapsSearchResults,
+          statusEl: scrapsSearchLive,
+          optionSelector: '.scraps-match-item',
+          idPrefix: 'scraps-search',
+          label: 'Search results'
+        })
+      : null;
 
     // --- Feature 4: Ultra-fast Scraps In-Memory Search Modal (Ctrl+Shift+F) ---
     let scrapsSearchDebounceTimer = null;
@@ -105,6 +116,7 @@
       const seed = getSearchSeed(true);
       scrapsSearchTarget = getActiveEditor();
       scrapsSearchModal.classList.remove('hidden');
+      if (scrapsCombobox) scrapsCombobox.setExpanded(true);
       scrapsSearchSelectedIndex = 0;
       scrapsSearchFlattened = [];
       clearTimeout(scrapsSearchDebounceTimer);
@@ -148,6 +160,7 @@
       scrapsFilterLoadSeq++;
       scrapsSearchStale = false;
       if (scrapsSemanticWired) closeScrapsSearchExtras();
+      if (scrapsCombobox) scrapsCombobox.setExpanded(false);
       scrapsSearchModal.classList.add('hidden');
       const editor = getActiveEditor();
       if (editor) editor.focus();
@@ -188,17 +201,20 @@
           e.preventDefault();
           e.stopPropagation(); // one Esc closes one panel (see the ask bar)
           closeScrapsSearchModal();
-        } else if (e.key === 'ArrowDown') {
-          e.preventDefault();
+        } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || ((e.key === 'Home' || e.key === 'End') && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey)) {
           if (scrapsSearchFlattened.length > 0) {
-            scrapsSearchSelectedIndex = (scrapsSearchSelectedIndex + 1) % scrapsSearchFlattened.length;
-            updateScrapsSearchSelection();
-          }
-        } else if (e.key === 'ArrowUp') {
-          e.preventDefault();
-          if (scrapsSearchFlattened.length > 0) {
-            scrapsSearchSelectedIndex = (scrapsSearchSelectedIndex - 1 + scrapsSearchFlattened.length) % scrapsSearchFlattened.length;
-            updateScrapsSearchSelection();
+            e.preventDefault();
+            const nextIdx = (global.ComboboxA11y && typeof global.ComboboxA11y.nextActiveIndex === 'function')
+              ? global.ComboboxA11y.nextActiveIndex(scrapsSearchFlattened.length, scrapsSearchSelectedIndex, e.key)
+              : (e.key === 'ArrowDown'
+                ? (scrapsSearchSelectedIndex + 1) % scrapsSearchFlattened.length
+                : e.key === 'ArrowUp'
+                  ? (scrapsSearchSelectedIndex - 1 + scrapsSearchFlattened.length) % scrapsSearchFlattened.length
+                  : e.key === 'Home' ? 0 : scrapsSearchFlattened.length - 1);
+            if (nextIdx !== null && nextIdx >= 0) {
+              scrapsSearchSelectedIndex = nextIdx;
+              updateScrapsSearchSelection();
+            }
           }
         } else if (e.key === 'Enter' && !e.shiftKey) {
           e.preventDefault();
@@ -258,13 +274,14 @@
         if (view.leftOut > 0) noteTexts.push(t('scrapsSearchLeftOut', { n: view.leftOut }));
         (view.notes || []).forEach((n) => noteTexts.push(n));
       }
-      const notesHtml = noteTexts.map((n) => `<div class="scraps-search-note">${escapeHtml(n)}</div>`).join('');
+      const notesHtml = noteTexts.map((n) => `<div class="scraps-search-note" role="presentation">${escapeHtml(n)}</div>`).join('');
 
       if (scrapsSearchFlattened.length === 0) {
         const q = scrapsSearchInput ? scrapsSearchInput.value.trim() : '';
         // With a filter chosen the list is empty because of it: say so (the key is the filter module's decision)
         const emptyKey = window.ScrapsFilter ? window.ScrapsFilter.emptyMessageKey(scrapsSearchFilterSent, !!q) : q ? 'scrapsSearchNoResults' : 'scrapsSearchEmpty';
-        scrapsSearchResults.innerHTML = `${notesHtml}<div class="scraps-search-empty">${escapeHtml(t(emptyKey))}</div>`;
+        scrapsSearchResults.innerHTML = `${notesHtml}<div class="scraps-search-empty" role="presentation">${escapeHtml(t(emptyKey))}</div>`;
+        if (scrapsCombobox) scrapsCombobox.syncOptions(-1, { expanded: true, announce: !!q });
         return;
       }
 
@@ -301,7 +318,7 @@
       if (!view && scrapsSearchFlattened.some((item) => item.match && item.match.score > 0)) {
         const everyOnePartial = scrapsSearchFlattened.every((item) => item.match && item.match.partial);
         scrapsSearchResults.insertAdjacentHTML('afterbegin',
-          `<div class="scraps-search-note">${escapeHtml(t(everyOnePartial ? 'scrapsSearchPartialNote' : 'scrapsSearchRankedNote'))}</div>`);
+          `<div class="scraps-search-note" role="presentation">${escapeHtml(t(everyOnePartial ? 'scrapsSearchPartialNote' : 'scrapsSearchRankedNote'))}</div>`);
       }
 
       scrapsSearchResults.querySelectorAll('.scraps-match-item').forEach(el => {
@@ -314,6 +331,7 @@
           }
         };
       });
+      if (scrapsCombobox) scrapsCombobox.syncOptions(scrapsSearchSelectedIndex, { expanded: true, announce: true });
     }
 
     function updateScrapsSearchSelection() {
@@ -326,6 +344,7 @@
           el.scrollIntoView({ block: 'nearest' });
         }
       });
+      if (scrapsCombobox) scrapsCombobox.syncOptions(scrapsSearchSelectedIndex, { expanded: true, announce: false });
     }
 
     // ---- The filter row (docs/design/tag-filter-2026-10.md section 5) ----------------------------------------------------------------

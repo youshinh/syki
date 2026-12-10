@@ -247,6 +247,7 @@
     if (!doc) return;
     labelButtons(doc);
     if (applyTabs) applyTabs();
+    if (global.MenuA11y && typeof global.MenuA11y.refresh === 'function') global.MenuA11y.refresh(doc);
   }
 
   function init(doc) {
@@ -258,6 +259,7 @@
     markStatusToggles(doc);
     markTabs(doc);
     watchDialogs(doc);
+    if (global.MenuA11y && typeof global.MenuA11y.init === 'function') global.MenuA11y.init(doc);
     refresh(doc);
   }
 
