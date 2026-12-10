@@ -10355,22 +10355,80 @@
         throw new Error("CLI execution is only available in native desktop mode.");
       }
 
-      let res = null;
-      if (window.backend.runCommandFilterAsync) {
-        // True non-blocking execution via goroutine and RPC callback
-        res = await new Promise((resolve) => {
-          window.__cliCallbacks.set(reqID, (result, errStr) => {
+      const invokeCliFilterOnce = async (id) => {
+        if (window.backend.runCommandFilterAsync) {
+          let resolveWait;
+          const waitPromise = new Promise((resolve) => { resolveWait = resolve; });
+          window.__cliCallbacks.set(id, (result, errStr) => {
             if (errStr && !result) {
-              resolve({ exitCode: 1, error: errStr, output: '' });
+              resolveWait({ exitCode: 1, error: errStr, output: '' });
             } else {
-              resolve(result);
+              resolveWait(result);
             }
           });
-          window.backend.runCommandFilterAsync(reqID, cmdStr, inputContent);
-        });
-      } else {
-        // Fallback to synchronous bridge if async is unavailable
-        res = await window.backend.runCommandFilter(cmdStr, inputContent);
+          const dispatchRes = await window.backend.runCommandFilterAsync(id, cmdStr, inputContent);
+          if (dispatchRes && dispatchRes.allowed === false) {
+            window.__cliCallbacks.delete(id);
+            return dispatchRes;
+          }
+          return waitPromise;
+        }
+        return window.backend.runCommandFilter(cmdStr, inputContent);
+      };
+
+      let res = await invokeCliFilterOnce(reqID);
+
+      if (res && res.allowed === false) {
+        const decision = res.decision || null;
+        const verdict = decision && decision.verdict ? String(decision.verdict).toLowerCase() : 'deny';
+        const subject = (decision && decision.subject) || '';
+        const reason = (decision && decision.reason) || res.error || 'Blocked by security policy';
+
+        if (verdict === 'ask' && subject && typeof window.backend.approveProgram === 'function' && typeof window.confirm === 'function') {
+          const isJa = (config.general && config.general.language) === 'ja';
+          const promptMsg = isJa
+            ? `未承認プログラム「${subject}」の実行を許可しますか？\n\n理由: ${reason}\nコマンド: ${cmdStr}\n\n（承認すると信頼レジストリに保存され、次回以降は確認なしで実行できます）`
+            : `Allow executing unapproved program "${subject}"?\n\nReason: ${reason}\nCommand: ${cmdStr}\n\n(Once approved, it is saved in the trust registry for future runs.)`;
+          if (window.confirm(promptMsg)) {
+            await window.backend.approveProgram(subject);
+            const retryReqId = genReqId('cli_');
+            activeCliReqId = retryReqId;
+            res = await invokeCliFilterOnce(retryReqId);
+          } else {
+            cliBadgeVerdict = 'warn';
+            showMessage(t('cliBlockedError', { reason }), 6000, { important: true });
+            resetCliFilterUI();
+            if (cliFilterBar) cliFilterBar.classList.remove('hidden');
+            if (cliFilterInput) {
+              cliFilterInput.disabled = false;
+              cliFilterInput.value = cmdStr;
+              cliFilterInput.focus();
+              cliFilterInput.select();
+            }
+            const activeEd = getActiveEditor();
+            if (activeEd) positionCliBar(activeEd);
+            return;
+          }
+        }
+      }
+
+      if (res && res.allowed === false) {
+        const decision = res.decision || null;
+        const verdict = decision && decision.verdict ? String(decision.verdict).toLowerCase() : 'deny';
+        const reason = (decision && decision.reason) || res.error || 'Blocked by security policy';
+        cliBadgeVerdict = verdict === 'ask' ? 'warn' : 'blocked';
+        showMessage(t('cliBlockedError', { reason }), 6000, { important: true });
+        resetCliFilterUI();
+        if (cliFilterBar) cliFilterBar.classList.remove('hidden');
+        if (cliFilterInput) {
+          cliFilterInput.disabled = false;
+          cliFilterInput.value = cmdStr;
+          cliFilterInput.focus();
+          cliFilterInput.select();
+        }
+        const activeEd = getActiveEditor();
+        if (activeEd) positionCliBar(activeEd);
+        return;
       }
 
       if (!res) throw new Error("No response from CLI command.");
