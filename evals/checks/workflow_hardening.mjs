@@ -1,0 +1,252 @@
+// Static security lint checks for GitHub Actions workflow files (.github/workflows/*.{yml,yaml}).
+// Zero-dependency ESM module used by evals/checks/static_contract.mjs and tests/workflow_hardening_test.mjs.
+import fs from 'node:fs';
+import path from 'node:path';
+
+const INPUT_INTERPOLATION_RE = /\$\{\{\s*(?:github\.event\.inputs|inputs)\b[^}]*\}\}/;
+const FULL_SHA_PIN_RE = /^[^@\s]+@[0-9a-f]{40}$/i;
+
+function leadingSpaces(line) {
+  let count = 0;
+  while (count < line.length && line[count] === ' ') count++;
+  return count;
+}
+
+function stripYamlComment(value) {
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+    } else if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+    } else if (ch === '#' && !inSingle && !inDouble && (i === 0 || /\s/.test(value[i - 1]))) {
+      return value.slice(0, i).trim();
+    }
+  }
+  return value.trim();
+}
+
+function unquoteYamlScalar(value) {
+  const trimmed = value.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2)
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+export function listWorkflowFiles(repoRoot) {
+  const wfDir = path.join(repoRoot, '.github', 'workflows');
+  if (!fs.existsSync(wfDir)) return [];
+  return fs
+    .readdirSync(wfDir)
+    .filter((name) => name.endsWith('.yml') || name.endsWith('.yaml'))
+    .sort()
+    .map((name) => ({
+      name: `.github/workflows/${name}`,
+      content: fs.readFileSync(path.join(wfDir, name), 'utf8'),
+    }));
+}
+
+export function findInputInterpolationsInRun(content) {
+  const lines = content.split(/\r?\n/);
+  const violations = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+
+    const match = /^(\s*)(?:-\s+)?run\s*:\s*(.*)$/.exec(line);
+    if (!match) continue;
+
+    const keyIndent = match[1].length + (line.slice(match[1].length).startsWith('-') ? 2 : 0);
+    const rest = stripYamlComment(match[2]);
+
+    if (/^[|>][+-]?\d*$/.test(rest)) {
+      let blockIndent = null;
+      for (let j = i + 1; j < lines.length; j++) {
+        const nextLine = lines[j];
+        if (!nextLine.trim()) continue;
+        const indent = leadingSpaces(nextLine);
+        if (blockIndent === null) {
+          if (indent <= keyIndent) break;
+          blockIndent = indent;
+        } else if (indent < blockIndent) {
+          break;
+        }
+        const hit = INPUT_INTERPOLATION_RE.exec(nextLine);
+        if (hit) {
+          violations.push({ line: j + 1, expression: hit[0] });
+        }
+        i = j;
+      }
+    } else {
+      const hit = INPUT_INTERPOLATION_RE.exec(rest);
+      if (hit) {
+        violations.push({ line: i + 1, expression: hit[0] });
+      }
+    }
+  }
+
+  return violations;
+}
+
+export function validateTopLevelPermissions(content) {
+  const lines = content.split(/\r?\n/);
+  let foundPermissions = false;
+  let hasContentsRead = false;
+  const problems = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.trim() || line.trim().startsWith('#')) continue;
+    if (leadingSpaces(line) !== 0) continue;
+
+    const match = /^permissions\s*:\s*(.*)$/.exec(line);
+    if (!match) continue;
+
+    foundPermissions = true;
+    const inlineValue = unquoteYamlScalar(stripYamlComment(match[1]));
+    if (inlineValue) {
+      if (inlineValue === 'read-all') {
+        hasContentsRead = true;
+      } else if (inlineValue === 'write-all') {
+        problems.push(`line ${i + 1}: top-level permissions must not be 'write-all'`);
+      } else if (inlineValue === '{}') {
+        problems.push(`line ${i + 1}: top-level permissions must explicitly include 'contents: read'`);
+      } else {
+        problems.push(`line ${i + 1}: unsupported top-level permissions value '${inlineValue}'`);
+      }
+      continue;
+    }
+
+    for (let j = i + 1; j < lines.length; j++) {
+      const sub = lines[j];
+      if (!sub.trim() || sub.trim().startsWith('#')) continue;
+      if (leadingSpaces(sub) === 0) break;
+
+      const kv = /^\s*([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(sub);
+      if (!kv) continue;
+      const scope = kv[1];
+      const level = unquoteYamlScalar(stripYamlComment(kv[2]));
+      if (scope === 'contents' && level === 'read') {
+        hasContentsRead = true;
+      }
+      if (level === 'write') {
+        problems.push(`line ${j + 1}: top-level permission '${scope}: write' is disallowed`);
+      }
+    }
+  }
+
+  if (!foundPermissions) {
+    problems.push("missing top-level 'permissions: contents: read'");
+  } else if (!hasContentsRead) {
+    problems.push("top-level permissions must set 'contents: read'");
+  }
+
+  return problems;
+}
+
+export function findUnpinnedUses(content) {
+  const lines = content.split(/\r?\n/);
+  const violations = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+
+    const match = /^\s*(?:-\s+)?uses\s*:\s*(.+)$/.exec(line);
+    if (!match) continue;
+
+    const ref = unquoteYamlScalar(stripYamlComment(match[1]));
+    if (!ref) continue;
+    // Allow local actions (./...) and digest-pinned docker images (docker://...@sha256:...)
+    if (ref.startsWith('./')) continue;
+    if (ref.startsWith('docker://')) {
+      if (!/@sha256:[0-9a-f]{64}$/i.test(ref)) {
+        violations.push({ line: i + 1, ref });
+      }
+      continue;
+    }
+    if (!FULL_SHA_PIN_RE.test(ref)) {
+      violations.push({ line: i + 1, ref });
+    }
+  }
+
+  return violations;
+}
+
+export function checkWorkflowNoInputInjection(workflows) {
+  if (workflows.length === 0) {
+    return { ok: false, status: 'fail', detail: 'no workflow files found under .github/workflows' };
+  }
+  const hits = [];
+  for (const wf of workflows) {
+    for (const v of findInputInterpolationsInRun(wf.content)) {
+      hits.push(`${wf.name}:L${v.line} (${v.expression})`);
+    }
+  }
+  return {
+    ok: hits.length === 0,
+    status: hits.length === 0 ? 'pass' : 'fail',
+    detail:
+      hits.length === 0
+        ? `0 dispatch input interpolations in run: blocks across ${workflows.length} workflow(s)`
+        : `input interpolation in run: ${hits.join(', ')}`,
+  };
+}
+
+export function checkWorkflowTopLevelReadOnly(workflows) {
+  if (workflows.length === 0) {
+    return { ok: false, status: 'fail', detail: 'no workflow files found under .github/workflows' };
+  }
+  const hits = [];
+  for (const wf of workflows) {
+    for (const prob of validateTopLevelPermissions(wf.content)) {
+      hits.push(`${wf.name}: ${prob}`);
+    }
+  }
+  return {
+    ok: hits.length === 0,
+    status: hits.length === 0 ? 'pass' : 'fail',
+    detail:
+      hits.length === 0
+        ? `all ${workflows.length} workflow(s) enforce top-level contents: read`
+        : hits.join('; '),
+  };
+}
+
+export function checkWorkflowShaPinnedActions(workflows) {
+  if (workflows.length === 0) {
+    return { ok: false, status: 'fail', detail: 'no workflow files found under .github/workflows' };
+  }
+  const hits = [];
+  for (const wf of workflows) {
+    for (const v of findUnpinnedUses(wf.content)) {
+      hits.push(`${wf.name}:L${v.line} (${v.ref})`);
+    }
+  }
+  return {
+    ok: hits.length === 0,
+    status: hits.length === 0 ? 'pass' : 'fail',
+    detail:
+      hits.length === 0
+        ? `all remote uses: actions pinned to 40-char SHAs across ${workflows.length} workflow(s)`
+        : `unpinned action uses: ${hits.join(', ')}`,
+  };
+}
+
+export function runWorkflowHardeningChecks(repoRoot) {
+  const workflows = listWorkflowFiles(repoRoot);
+  return {
+    'ci.workflows_no_input_injection': checkWorkflowNoInputInjection(workflows),
+    'ci.workflows_top_level_read_only': checkWorkflowTopLevelReadOnly(workflows),
+    'ci.workflows_sha_pinned_actions': checkWorkflowShaPinnedActions(workflows),
+  };
+}

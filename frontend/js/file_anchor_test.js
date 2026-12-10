@@ -172,6 +172,13 @@ const FA = require('./file_anchor.js');
     '//evil.example/share/pic.png',
     bs + bs + 'evil.example' + bs + 'share' + bs + 'pic.png',
     '/' + bs + 'evil.example/share/pic.png',
+    bs + '/evil.example/share/pic.png',
+    bs + '??' + bs + 'UNC' + bs + 'evil.example' + bs + 'share' + bs + 'pic.png',
+    bs + bs + '?' + bs + 'UNC' + bs + 'evil.example' + bs + 'share' + bs + 'pic.png',
+    bs + bs + '.' + bs + 'pipe' + bs + 'pic.png',
+    '../secret.png',
+    'assets' + bs + '..' + bs + '..' + bs + 'secret.png',
+    '/api/image?path=x.png',
     '%2F%2Fevil.example/share/pic.png',
     '%5C%5Cevil.example%5Cshare%5Cpic.png',
     'file://///evil.example/share/pic.png'
@@ -265,4 +272,158 @@ const FA = require('./file_anchor.js');
   assert.deepStrictEqual(FA.segmentText('', []), []);
 })();
 
-console.log('file_anchor_test.js: all assertions passed');
+// ---- openOrReveal / handleEditorClick security validation --------------------------------------
+
+(async function testHandleEditorClickBlocksUnsafeTargets() {
+  const openPathCalls = [];
+  const revealPathCalls = [];
+  const toasts = [];
+  const prevBackend = global.backend;
+  const prevBridge = global.SykiBridge;
+
+  global.backend = {
+    openPath: async (p, dir) => { openPathCalls.push({ p, dir }); },
+    revealPath: async (p, dir) => { revealPathCalls.push({ p, dir }); }
+  };
+  global.SykiBridge = {
+    getNoteDir: async () => 'C:\\Users\\alice\\notes',
+    showMessage: (msg) => { toasts.push(msg); }
+  };
+
+  try {
+    const blockedOpenCases = [
+      'See [Check](./marker.cmd) for notes',
+      'See [Check](C:\\Windows\\System32\\notepad.exe) for notes',
+      'See [Report](<\\\\127.0.0.1\\share\\marker.txt>) for notes',
+      'See [Report](file://///127.0.0.1/share/marker.txt) for notes',
+      'See [Report](file:////127.0.0.1/share/marker.txt) for notes',
+      'See [Report](file://127.0.0.1/share/marker.txt) for notes',
+      'See [Report](//127.0.0.1/share/marker.txt) for notes',
+      'See [Report](\\/127.0.0.1/share/marker.txt) for notes',
+      'See [Report](%5C%5C127.0.0.1%5Cshare%5Cmarker.txt) for notes',
+      'See [Device](<\\\\?\\C:\\Windows\\win.ini>) for notes',
+      'See [Pipe](<\\\\.\\pipe\\test>) for notes',
+      'See [Dot](C:\\notes\\run.exe.) for notes',
+      'See [Spaces](<C:\\notes\\run.BAT. >) for notes',
+      'See [Shortcut](./launch.lnk) for notes',
+      'See [Script](./payload.ps1) for notes',
+      'See [ADS](C:\\notes\\note.txt:stream) for notes'
+    ];
+
+    for (const md of blockedOpenCases) {
+      const caret = md.indexOf('[') + 2;
+      const handled = global.FileAnchor.handleEditorClick({ value: md, selectionStart: caret }, { ctrlKey: true });
+      assert.strictEqual(handled, true, 'click on link should be handled: ' + md);
+    }
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(openPathCalls.length, 0, 'openPath must not be called for executable, UNC, device, or ADS targets');
+    assert.strictEqual(toasts.length, blockedOpenCases.length, 'each blocked open should show an error toast');
+
+    // Alt+Click reveal must also block UNC/device/ADS paths to prevent SMB NTLM leaks
+    const blockedRevealCases = [
+      'See [Report](<\\\\127.0.0.1\\share\\marker.txt>) for notes',
+      'See [Report](file://///127.0.0.1/share/marker.txt) for notes',
+      'See [Report](file://127.0.0.1/share/marker.txt) for notes',
+      'See [Device](<\\\\?\\C:\\Windows\\win.ini>) for notes',
+      'See [ADS](C:\\notes\\note.txt:stream) for notes'
+    ];
+    for (const md of blockedRevealCases) {
+      const caret = md.indexOf('[') + 2;
+      global.FileAnchor.handleEditorClick({ value: md, selectionStart: caret }, { altKey: true });
+    }
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(revealPathCalls.length, 0, 'revealPath must not be called for UNC, device, or ADS targets');
+
+    // Alt+Click reveal on a regular local file (even a script) is allowed
+    const revealOk = 'See [Script](./marker.cmd) for notes';
+    global.FileAnchor.handleEditorClick({ value: revealOk, selectionStart: revealOk.indexOf('[') + 2 }, { altKey: true });
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(revealPathCalls.length, 1);
+    assert.strictEqual(revealPathCalls[0].p, './marker.cmd');
+
+    // Ctrl+Click on safe local documents and folders continues to work
+    const allowedOpenCases = [
+      ['See [Doc](./readme.md) for notes', './readme.md'],
+      ['See [PDF](file:///C:/Users/alice/report.pdf) for notes', 'C:/Users/alice/report.pdf'],
+      ['See [Pic](./assets/photo.png) for notes', './assets/photo.png'],
+      ['See [Folder](C:\\Users\\alice\\Documents) for notes', 'C:\\Users\\alice\\Documents']
+    ];
+    for (const [md] of allowedOpenCases) {
+      const caret = md.indexOf('[') + 2;
+      global.FileAnchor.handleEditorClick({ value: md, selectionStart: caret }, { ctrlKey: true });
+    }
+    await new Promise((r) => setImmediate(r));
+    assert.deepStrictEqual(
+      openPathCalls.map((c) => c.p),
+      allowedOpenCases.map(([, expected]) => expected)
+    );
+
+    // ---- handleDrop / insertOneFile backend rejection handling ----------------------------------
+    const prevFileReader = global.FileReader;
+    const dropToasts = [];
+    const insertedChunks = [];
+    const notifyCalls = [];
+    global.FileReader = class MockFileReader {
+      readAsDataURL(file) {
+        this.result = 'data:application/octet-stream;base64,' + Buffer.from(file.content || 'abc').toString('base64');
+        if (typeof this.onload === 'function') this.onload();
+      }
+    };
+    global.backend = {
+      importAssetFile: async (_dir, name) => {
+        if (/\.(exe|bat|ps1|svg|html)$/i.test(name)) {
+          throw new Error('disallowed asset extension: ' + name.split('.').pop().toLowerCase());
+        }
+        return { relPath: './assets/' + name, fileUrl: 'file:///C:/notes/assets/' + name };
+      }
+    };
+    global.SykiBridge = {
+      getNoteDir: async () => 'C:\\Users\\alice\\notes',
+      showMessage: (msg) => { dropToasts.push(msg); },
+      insertTextWithUndo: (text) => { insertedChunks.push(text); },
+      notifyEdited: () => { notifyCalls.push(true); }
+    };
+
+    try {
+      const editor = { value: '', parentElement: null };
+      const rejectedDrop = await global.FileAnchor.handleDrop({
+        preventDefault() {},
+        dataTransfer: { types: ['Files'], files: [{ name: 'payload.exe', size: 12, content: 'MZ' }] }
+      }, editor);
+      assert.strictEqual(rejectedDrop, true);
+      assert.strictEqual(insertedChunks.length, 0, 'rejected import must not insert any markdown link');
+      assert.strictEqual(notifyCalls.length, 0, 'rejected import must not mark editor edited');
+      assert.strictEqual(dropToasts.length, 1, 'rejected import must show an error toast');
+      assert.ok(
+        dropToasts[0].includes('payload.exe') && dropToasts[0].includes('disallowed asset extension: exe'),
+        'toast should surface filename and backend rejection reason, got: ' + dropToasts[0]
+      );
+
+      const mixedDrop = await global.FileAnchor.handleDrop({
+        preventDefault() {},
+        dataTransfer: {
+          types: ['Files'],
+          files: [
+            { name: 'script.ps1', size: 10, content: 'echo 1' },
+            { name: 'report.pdf', size: 20, content: '%PDF' }
+          ]
+        }
+      }, editor);
+      assert.strictEqual(mixedDrop, true);
+      assert.strictEqual(dropToasts.length, 2, 'rejected file in mixed drop must show toast');
+      assert.ok(dropToasts[1].includes('script.ps1'), 'toast should mention rejected file name');
+      assert.deepStrictEqual(insertedChunks, ['[report.pdf](./assets/report.pdf)\n']);
+      assert.strictEqual(notifyCalls.length, 1);
+    } finally {
+      global.FileReader = prevFileReader;
+    }
+
+    console.log('file_anchor_test.js: all assertions passed');
+  } finally {
+    global.backend = prevBackend;
+    global.SykiBridge = prevBridge;
+  }
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

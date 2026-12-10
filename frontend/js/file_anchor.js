@@ -61,11 +61,53 @@
     return /^(https?:|mailto:)/i.test(target);
   }
 
-  // `//host/share/x.png` and `\\host\share\x.png` name a file on another machine. Windows would open such a path
-  // over SMB (and offer the user's credentials to that host), so nothing here fetches one on its own: not the
-  // hover preview, not the preview pane (preview_images.js keeps the same rule). Ctrl+click is the user's own act.
+  // `//host/share/x.png`, `\\host\share\x.png`, mixed-slash UNC (`/\`, `\/`), and Windows device-namespace
+  // prefixes (`\??\`, `\\?\`, `\\.\`) name a remote SMB share or Win32 device path. Windows would contact
+  // that host over SMB (and offer the user's NTLM credentials), so nothing here fetches or opens one:
+  // not the hover preview, not the preview pane (preview_images.js keeps the same rule), and not
+  // Ctrl+click / Alt+click.
   function isNetworkPath(p) {
-    return /^[\\/]{2}/.test(p);
+    const trimmed = String(p || '').trim();
+    return /^[\\/]{2}|^[\\/]\?\?[\\/]/.test(trimmed);
+  }
+
+  function hasParentTraversal(p) {
+    return String(p || '').split(/[\\/]/).includes('..');
+  }
+
+  const BLOCKED_EXECUTABLE_EXTENSIONS = new Set([
+    'exe', 'bat', 'cmd', 'com', 'ps1', 'psm1', 'psd1',
+    'vbs', 'vbe', 'js', 'jse', 'wsf', 'wsh', 'hta',
+    'lnk', 'url', 'scr', 'msi', 'msp', 'pif', 'cpl',
+    'msc', 'jar', 'reg', 'scf', 'inf', 'appref-ms',
+    'application', 'msu'
+  ]);
+
+  function isUnsafeLocalPath(p) {
+    if (typeof p !== 'string') return true;
+    if (p.indexOf('\0') !== -1) return true;
+    const trimmed = p.trim();
+    if (!trimmed) return true;
+    if (isNetworkPath(trimmed)) return true;
+    if (/^[\\/]\?\?[\\/]/.test(trimmed)) return true;
+    // Reject NTFS alternate data streams and unparsed URI schemes (colon outside drive prefix `C:`).
+    const rest = /^[a-zA-Z]:/.test(trimmed) ? trimmed.slice(2) : trimmed;
+    if (rest.indexOf(':') !== -1) return true;
+    return false;
+  }
+
+  function isBlockedExecutablePath(p) {
+    if (typeof p !== 'string') return false;
+    const trimmed = p.trim();
+    if (!trimmed) return false;
+    const sepIdx = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+    const base = sepIdx >= 0 ? trimmed.slice(sepIdx + 1) : trimmed;
+    const beforeStream = base.split(':')[0];
+    const normalized = beforeStream.replace(/[.\s]+$/, '');
+    const dotIdx = normalized.lastIndexOf('.');
+    if (dotIdx <= 0 || dotIdx === normalized.length - 1) return false;
+    const ext = normalized.slice(dotIdx + 1).toLowerCase();
+    return BLOCKED_EXECUTABLE_EXTENSIONS.has(ext);
   }
 
   // Bare web addresses in running text. ASCII only: a URL written right before Japanese text
@@ -169,7 +211,7 @@
     while ((m = LINK_RE.exec(text))) {
       if (!m[1]) continue; // not an image
       const target = m[3] !== undefined ? m[3] : (m[4] !== undefined ? m[4] : m[5]);
-      if (!target || isRemoteScheme(target) || isNetworkPath(target)) continue;
+      if (!target || isRemoteScheme(target) || isNetworkPath(target) || hasParentTraversal(target)) continue;
       out.push({ start: m.index, end: m.index + m[0].length, target: target });
       if (out.length > MAX_HOVER_LINKS) break;
     }
@@ -178,13 +220,22 @@
 
   // Resolves a link target to a URL the webview can actually load as an <img src>, reusing the
   // exact same /api/image local-file route app.js's renderPreview() uses for note preview images.
-  // '' when the target must not be fetched (a network path, see isNetworkPath).
+  // '' when the target must not be fetched (a network/device path, `..` traversal, or raw `/api/image`).
   function resolveLocalImageSrc(target, noteDir) {
-    let p = target;
-    if (/^file:\/\/\//i.test(p)) p = decodeURIComponent(p.slice(8));
-    else if (/^file:\/\//i.test(p)) p = decodeURIComponent(p.slice(7));
-    else { try { p = decodeURIComponent(p); } catch (e) { /* leave as-is */ } }
-    if (isNetworkPath(p)) return '';
+    if (!target) return '';
+    let p = String(target).trim();
+    if (!p || /^\/api\/image(?:[/?#]|$)/i.test(p)) return '';
+    if (/^file:\/\/\//i.test(p)) {
+      try { p = decodeURIComponent(p.slice(8)); } catch (e) { p = p.slice(8); }
+    } else if (/^file:\/\//i.test(p)) {
+      try { p = decodeURIComponent(p.slice(7)); } catch (e) { p = p.slice(7); }
+    } else {
+      try { p = decodeURIComponent(p); } catch (e) { /* leave as-is */ }
+    }
+    const trimmed = p.trim();
+    if (!trimmed || trimmed.indexOf('\0') !== -1 || isNetworkPath(trimmed) || hasParentTraversal(trimmed) || /^\/api\/image(?:[/?#]|$)/i.test(trimmed)) {
+      return '';
+    }
     const isWinAbs = /^[a-zA-Z]:[\\/]/.test(p);
     const isUnixAbs = p.startsWith('/');
     if (!isWinAbs && !isUnixAbs && noteDir) {
@@ -278,14 +329,37 @@
   async function openOrReveal(target, wantOpen, bridge, editor) {
     try {
       let cleanTarget = String(target || '').trim();
+      if (/^file:\/\/[\\/]{2}/i.test(cleanTarget)) {
+        toast(bridge, wantOpen ? 'fanchorOpenFailed' : 'fanchorRevealFailed', { error: 'network or device path is not allowed' });
+        return;
+      }
       if (/^file:\/\/\//i.test(cleanTarget)) {
         try { cleanTarget = decodeURIComponent(cleanTarget.slice(8)); } catch (e) { cleanTarget = cleanTarget.slice(8); }
-      } else if (/^file:\/\//i.test(cleanTarget)) {
+      } else if (/^file:\/\/localhost[\\/]/i.test(cleanTarget)) {
+        try { cleanTarget = decodeURIComponent(cleanTarget.slice(17)); } catch (e) { cleanTarget = cleanTarget.slice(17); }
+      } else if (/^file:\/\/[a-zA-Z]:[\\/]/i.test(cleanTarget)) {
         try { cleanTarget = decodeURIComponent(cleanTarget.slice(7)); } catch (e) { cleanTarget = cleanTarget.slice(7); }
+      } else if (/^file:\/\//i.test(cleanTarget)) {
+        toast(bridge, wantOpen ? 'fanchorOpenFailed' : 'fanchorRevealFailed', { error: 'network path is not allowed' });
+        return;
       } else {
         try { cleanTarget = decodeURIComponent(cleanTarget); } catch (e) { /* leave as-is */ }
       }
+      if (isUnsafeLocalPath(cleanTarget)) {
+        toast(bridge, wantOpen ? 'fanchorOpenFailed' : 'fanchorRevealFailed', { error: 'network or unsafe path is not allowed' });
+        return;
+      }
+      if (wantOpen && isBlockedExecutablePath(cleanTarget)) {
+        toast(bridge, 'fanchorOpenFailed', { error: 'executable or script file cannot be opened directly' });
+        return;
+      }
       const noteDir = await noteDirOf(bridge, editor);
+      const isWinAbs = /^[a-zA-Z]:[\\/]/.test(cleanTarget);
+      const isUnixAbs = cleanTarget.startsWith('/');
+      if (!isWinAbs && !isUnixAbs && noteDir && isUnsafeLocalPath(noteDir)) {
+        toast(bridge, wantOpen ? 'fanchorOpenFailed' : 'fanchorRevealFailed', { error: 'network or unsafe path is not allowed' });
+        return;
+      }
       const backend = global.backend;
       if (wantOpen) {
         if (backend && typeof backend.openPath === 'function') await backend.openPath(cleanTarget, noteDir);
@@ -844,8 +918,14 @@
     try {
       const dataBase64 = await fileToBase64(file);
       const res = await backend.importAssetFile(noteDir, file.name, dataBase64);
+      if (res && res.error) {
+        throw new Error(String(res.error));
+      }
       const target = (res && (res.relPath || res.fileUrl)) || '';
-      if (!target) return null;
+      if (!target) {
+        toast(bridge, 'fanchorImportFailed', { name: file.name, error: 'empty asset path' });
+        return null;
+      }
       return (image ? '!' : '') + `[${label}](${encodeLinkTarget(target)})`;
     } catch (e) {
       toast(bridge, 'fanchorImportFailed', { name: file.name, error: String((e && e.message) || e) });
@@ -971,7 +1051,11 @@
       resolveLocalImageSrc: resolveLocalImageSrc,
       escapeLabel: escapeLabel,
       isImageName: isImageName,
-      hasFiles: hasFiles
+      hasFiles: hasFiles,
+      isNetworkPath: isNetworkPath,
+      isUnsafeLocalPath: isUnsafeLocalPath,
+      isBlockedExecutablePath: isBlockedExecutablePath,
+      handleEditorClick: handleEditorClick
     };
   }
 })(typeof window !== 'undefined' ? window : globalThis);
