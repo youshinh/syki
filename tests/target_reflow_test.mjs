@@ -39,31 +39,31 @@ assert.match(
   'tokens.css :root must define --target-min: 24px'
 );
 
-// 3. Collapsed .tab-index-foot / .tab-index-btn inert until expanded (hover, focus-within, dock-live, pinned)
-assert.match(
-  cleanStyle,
-  /\.tab-index-foot\s*\{[^}]*visibility:\s*hidden[^}]*pointer-events:\s*none/s,
-  'collapsed .tab-index-foot must be hidden and inert'
+// 3. Collapsed .tab-index-foot / .tab-index-btn keeps #btn-new-tab focusable, clickable, and >= --target-min wide,
+//    expanding to 3 columns (calc(100% / 3)) on hover, focus-within, dock-live, or pinned
+assert.ok(
+  !/\.tab-index-foot\s*\{[^}]*visibility:\s*hidden/s.test(cleanStyle),
+  'collapsed .tab-index-foot must not set visibility: hidden (blocks keyboard focus and smoke tests on #btn-new-tab)'
 );
 assert.match(
   cleanStyle,
-  /\.tab-index-btn\s*\{[^}]*pointer-events:\s*none/s,
-  'collapsed .tab-index-btn must disable pointer-events'
+  /\.tab-index-btn\s*\{[^}]*width:\s*100%[^}]*min-width:\s*var\(--target-min\)/s,
+  'collapsed .tab-index-btn must span full collapsed strip width with min-width: var(--target-min)'
 );
 assert.match(
   cleanStyle,
-  /\.tab-index:is\(:hover,\s*:focus-within\)\s+\.tab-index-foot\s*\{[^}]*visibility:\s*visible/s,
-  'expanded .tab-index must restore visibility on .tab-index-foot'
+  /\.tab-index:is\(:hover,\s*:focus-within\)\s+\.tab-index-btn\s*\{[^}]*width:\s*calc\(100%\s*\/\s*3\)/s,
+  'expanded .tab-index must size .tab-index-btn to calc(100% / 3)'
 );
 assert.match(
   cleanStyle,
-  /\.tab-index:is\(:hover,\s*:focus-within\)\s+\.tab-index-btn\s*\{[^}]*pointer-events:\s*var\(--tab-hit,\s*auto\)/s,
-  'expanded .tab-index must re-enable pointer-events on .tab-index-btn'
+  /body\.tabs-pinned\s+\.tab-index\s+\.tab-index-btn\s*\{[^}]*width:\s*calc\(100%\s*\/\s*3\)/s,
+  'pinned .tab-index must size .tab-index-btn to calc(100% / 3)'
 );
 assert.match(
   cleanStyle,
-  /body\.tabs-pinned\s+\.tab-index\s+\.tab-index-btn\s*\{[^}]*pointer-events:\s*var\(--tab-hit,\s*auto\)/s,
-  'pinned .tab-index must re-enable pointer-events on .tab-index-btn'
+  /\.tab-index\.dock-live\s+\.tab-index-btn\s*\{[^}]*width:\s*calc\(100%\s*\/\s*3\)/s,
+  'dock-live .tab-index must size .tab-index-btn to calc(100% / 3)'
 );
 
 // 4. Settings .hint-toggle and switch checkboxes meet 24px minimum via --target-min

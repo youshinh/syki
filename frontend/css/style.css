@@ -370,7 +370,7 @@ body.dark-theme {
   border-bottom: 2px solid currentColor;
 }
 
-/* "+" and the All tabs button: the foot of the strip. Hidden and inert while the strip is collapsed so invisible 12px buttons are not hit targets. */
+/* "+" and the All tabs button: the foot of the strip. Invisible while the strip is collapsed, while keeping #btn-new-tab full strip width (>= --target-min) and focusable/clickable; expands to 3 columns when open. */
 .tab-index-foot {
   display: flex;
   flex-direction: row;
@@ -378,7 +378,6 @@ body.dark-theme {
   flex: none;
   height: var(--tab-h);
   width: 100%;
-  visibility: hidden;
   pointer-events: none;
 }
 .tab-index-btn {
@@ -386,8 +385,8 @@ body.dark-theme {
   align-items: center;
   justify-content: center;
   flex: none;
-  width: calc(100% / 3);
-  min-width: 0;
+  width: 100%;
+  min-width: var(--target-min);
   height: var(--tab-h);
   padding: 0;
   background-color: transparent;
@@ -395,7 +394,7 @@ body.dark-theme {
   color: var(--tab-ink);
   cursor: pointer;
   overflow: hidden;
-  pointer-events: none;
+  pointer-events: var(--tab-hit, auto);
   transition: background-color var(--tab-dur) ease var(--tab-delay);
 }
 /* The tint of the tabs: an open row is the wall colour under the accent at --tab-o, and the three buttons wear the same accent at the strength of
@@ -425,12 +424,9 @@ body.dark-theme {
   pointer-events: none;
   transition: opacity 0.15s ease var(--tab-delay);
 }
-.tab-index:is(:hover, :focus-within) .tab-index-foot {
-  visibility: visible;
-}
 .tab-index:is(:hover, :focus-within) .tab-index-btn {
+  width: calc(100% / 3);
   background-color: var(--tab-base);
-  pointer-events: var(--tab-hit, auto);
 }
 .tab-index:is(:hover, :focus-within) .tab-index-btn svg {
   opacity: 1;
@@ -521,12 +517,9 @@ body.tabs-pinned .tab-index .tab-item:is(:hover, :focus-visible, :focus-within, 
   opacity: 1 !important;
   pointer-events: auto !important;
 }
-body.tabs-pinned .tab-index .tab-index-foot {
-  visibility: visible;
-}
 body.tabs-pinned .tab-index .tab-index-btn {
+  width: calc(100% / 3);
   background-color: var(--tab-base) !important;
-  pointer-events: var(--tab-hit, auto);
 }
 body.tabs-pinned .tab-index .tab-index-btn::before {
   opacity: 0.2 !important;
@@ -615,11 +608,10 @@ body.tabs-pinned #header #header-title {
 }
 .tab-index.dock-live .tab-index-foot {
   height: calc(var(--tab-h) + var(--rx, 0px));
-  visibility: visible;
 }
 .tab-index.dock-live .tab-index-btn {
+  width: calc(100% / 3);
   height: 100%;
-  pointer-events: var(--tab-hit, auto);
 }
 .tab-index.dock-live[data-side="right"] .tab-item {
   align-self: flex-end;
@@ -6976,7 +6968,6 @@ body.tabs-top #tab-index-left .tab-index-foot {
   padding: 0 6px;
   gap: 2px;
   border-left: 1px solid rgb(var(--ink-rgb) / 0.08);
-  visibility: visible;
 }
 body.tabs-top #tab-index-left .tab-index-foot:not(.has-all-tabs) {
   display: none;
@@ -6986,7 +6977,6 @@ body.tabs-top #tab-index-left .tab-index-btn {
   height: 28px;
   background-color: transparent !important;
   border-radius: 4px;
-  pointer-events: auto;
 }
 body.tabs-top #tab-index-left .tab-index-btn::before {
   display: none;
