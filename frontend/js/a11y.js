@@ -358,6 +358,7 @@
     labelButtons(doc);
     labelRecordingControls(doc);
     if (applyTabs) applyTabs();
+    if (global.MenuA11y && typeof global.MenuA11y.refresh === 'function') global.MenuA11y.refresh(doc);
     syncEditorExitHint(doc);
   }
 
@@ -370,6 +371,7 @@
     markStatusToggles(doc);
     markTabs(doc);
     watchDialogs(doc);
+    if (global.MenuA11y && typeof global.MenuA11y.init === 'function') global.MenuA11y.init(doc);
     watchEditorFocus(doc);
     refresh(doc);
   }

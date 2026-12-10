@@ -34,6 +34,8 @@ const CORE_SCRIPTS = [
   'js/note_title.js',
   'js/secret_strip.js',
   'js/note_hash.js',
+  'js/menu_a11y.js',
+  'js/combobox_a11y.js',
   'js/a11y.js',
   'js/rpc_bridge.js',
   'js/app.js',
@@ -117,8 +119,8 @@ function countDivBalance(html) {
 const indexHtml = fs.readFileSync(INDEX_PATH, 'utf8');
 const loadedScripts = [...indexHtml.matchAll(/<script\s+src="([^"]+)"/g)].map(m => m[1].split('?')[0]);
 
-// 1. Only the 26 startup-essential external scripts are in index.html
-assert.equal(loadedScripts.length, 26, `Expected 26 startup scripts in index.html, got ${loadedScripts.length}`);
+// 1. Only the 28 startup-essential external scripts are in index.html
+assert.equal(loadedScripts.length, CORE_SCRIPTS.length, `Expected ${CORE_SCRIPTS.length} startup scripts in index.html, got ${loadedScripts.length}`);
 assert.deepEqual(loadedScripts, CORE_SCRIPTS, 'Core script list or load order drifted');
 assert.ok(loadedScripts.indexOf('js/backend_proxy.js') < loadedScripts.indexOf('js/platform.js'), 'backend_proxy.js must precede platform.js');
 

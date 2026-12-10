@@ -11805,33 +11805,50 @@ OUTPUT FORMAT:
   }
 
   let quickPickBound = false;
+  let quickPickCombobox = null;
   function bindQuickPickModalControlsOnce() {
     if (quickPickBound) return;
     const quickPickModal = getQuickPickModal();
     const quickPickInput = getQuickPickInput();
+    const quickPickList = getQuickPickList();
     if (!quickPickModal || !quickPickInput) return;
     quickPickBound = true;
+    const quickPickStatus = document.getElementById('quick-pick-status');
+    quickPickCombobox = (window.ComboboxA11y && typeof window.ComboboxA11y.createController === 'function' && quickPickList)
+      ? window.ComboboxA11y.createController({
+          input: quickPickInput,
+          listbox: quickPickList,
+          statusEl: quickPickStatus,
+          optionSelector: '.quick-pick-item',
+          idPrefix: 'quick-pick',
+          label: 'Commands'
+        })
+      : null;
     quickPickModal.addEventListener('mousedown', (e) => {
       if (e.target === quickPickModal) closeQuickPick();
     });
     quickPickInput.addEventListener('input', () => {
       quickPickSelectedIndex = 0;
-      renderQuickPickList();
+      renderQuickPickList({ announce: true });
     });
     quickPickInput.addEventListener('keydown', (e) => {
-      const quickPickList = getQuickPickList();
-      const items = quickPickList ? quickPickList.querySelectorAll('.quick-pick-item') : [];
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
+      const listEl = getQuickPickList();
+      const items = listEl ? listEl.querySelectorAll('.quick-pick-item') : [];
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || ((e.key === 'Home' || e.key === 'End') && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey)) {
+        if (isImeComposingKey(e)) return;
         if (items.length > 0) {
-          quickPickSelectedIndex = (quickPickSelectedIndex + 1) % items.length;
-          renderQuickPickList();
-        }
-      } else if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        if (items.length > 0) {
-          quickPickSelectedIndex = (quickPickSelectedIndex - 1 + items.length) % items.length;
-          renderQuickPickList();
+          e.preventDefault();
+          const nextIdx = (window.ComboboxA11y && typeof window.ComboboxA11y.nextActiveIndex === 'function')
+            ? window.ComboboxA11y.nextActiveIndex(items.length, quickPickSelectedIndex, e.key)
+            : (e.key === 'ArrowDown'
+              ? (quickPickSelectedIndex + 1) % items.length
+              : e.key === 'ArrowUp'
+                ? (quickPickSelectedIndex - 1 + items.length) % items.length
+                : e.key === 'Home' ? 0 : items.length - 1);
+          if (nextIdx !== null && nextIdx >= 0) {
+            quickPickSelectedIndex = nextIdx;
+            renderQuickPickList({ announce: false });
+          }
         }
       } else if (e.key === 'Enter') {
         if (isImeComposingKey(e)) return; // the Enter that confirms a conversion must not run the first command
@@ -12046,7 +12063,8 @@ OUTPUT FORMAT:
     quickPickSelectedIndex = 0;
     quickPickInput.value = '';
     quickPickInput.placeholder = t('cmdPalettePlaceholder');
-    renderQuickPickList();
+    if (quickPickCombobox) quickPickCombobox.setExpanded(true);
+    renderQuickPickList({ announce: true });
 
     quickPickModal.classList.remove('hidden');
     setTimeout(() => {
@@ -12056,6 +12074,7 @@ OUTPUT FORMAT:
   }
 
   function closeQuickPick() {
+    if (quickPickCombobox) quickPickCombobox.setExpanded(false);
     const quickPickModal = getQuickPickModal();
     if (quickPickModal) quickPickModal.classList.add('hidden');
     // Back to the pane the person was working in: the palette's command runs right after this and acts on the focused pane
@@ -12063,10 +12082,11 @@ OUTPUT FORMAT:
     (getActiveEditor() || editorEl).focus();
   }
 
-  function renderQuickPickList() {
+  function renderQuickPickList(opts) {
     const quickPickList = getQuickPickList();
     const quickPickInput = getQuickPickInput();
     if (!quickPickList || !quickPickInput) return;
+    const shouldAnnounce = !(opts && opts.announce === false);
     const filter = (quickPickInput.value || '').trim().toLowerCase();
 
     const matched = quickPickItems.filter(item => {
@@ -12076,7 +12096,8 @@ OUTPUT FORMAT:
 
     quickPickList.innerHTML = '';
     if (matched.length === 0) {
-      quickPickList.innerHTML = `<div style="padding: 12px 16px; color: var(--text-muted); font-size: 13px;">${t('noMatches')}</div>`;
+      quickPickList.innerHTML = `<div role="presentation" style="padding: 12px 16px; color: var(--text-muted); font-size: 13px;">${t('noMatches')}</div>`;
+      if (quickPickCombobox) quickPickCombobox.syncOptions(-1, { expanded: true, announce: shouldAnnounce });
       return;
     }
 
@@ -12089,7 +12110,7 @@ OUTPUT FORMAT:
       el.className = `quick-pick-item ${idx === quickPickSelectedIndex ? 'active' : ''}`;
       el.innerHTML = `
         <div class="quick-pick-item-main">
-          ${item.iconSvg ? `<span class="quick-pick-item-icon">${item.iconSvg}</span>` : ''}
+          ${item.iconSvg ? `<span class="quick-pick-item-icon" aria-hidden="true">${item.iconSvg}</span>` : ''}
           <div class="quick-pick-item-content">
             <div class="quick-pick-item-title">${escapeHtml(item.title)}</div>
             ${item.desc ? `<div class="quick-pick-item-desc">${escapeHtml(item.desc)}</div>` : ''}
@@ -12104,12 +12125,15 @@ OUTPUT FORMAT:
       quickPickList.appendChild(el);
     });
 
+    if (quickPickCombobox) quickPickCombobox.syncOptions(quickPickSelectedIndex, { expanded: true, announce: shouldAnnounce });
+
     // Auto-scroll selected item into view
     const activeItemEl = quickPickList.children[quickPickSelectedIndex];
     if (activeItemEl) {
       activeItemEl.scrollIntoView({ block: 'nearest' });
     }
   }
+
 
   // --- Find & Replace & Navigation ---
   let findMatches = [];
@@ -13507,8 +13531,9 @@ OUTPUT FORMAT:
     // Escape priority order: Ghost / IME suggestion -> Inline prompt -> CLI filter -> Find bar -> Modals -> Zen mode
     // (Never minimize window to prevent accidental hiding while typing/editing)
     if (e.key === 'Escape') {
-      if (contextMenu && !contextMenu.classList.contains('hidden')) {
-        contextMenu.classList.add('hidden');
+      if (isAnyContextMenuOpen()) {
+        e.preventDefault();
+        hideAllContextMenus({ restoreFocus: true });
         return;
       }
       if (activeImeSuggestion || ghostSuggestion) {
@@ -13776,7 +13801,7 @@ OUTPUT FORMAT:
 
   let submenuCloseTimer = null;
 
-  function showTabsSubmenu() {
+  function showTabsSubmenu(opts) {
     clearTimeout(submenuCloseTimer);
     const item = document.getElementById('ctx-switch-tab');
     const submenu = document.getElementById('ctx-tabs-submenu');
@@ -13784,6 +13809,7 @@ OUTPUT FORMAT:
     if (submenu.children.length === 0) return;
 
     submenu.classList.remove('hidden');
+    item.setAttribute('aria-expanded', 'true');
     const itemRect = item.getBoundingClientRect();
     const subWidth = submenu.offsetWidth || 180;
     const subHeight = submenu.offsetHeight || 160;
@@ -13803,17 +13829,28 @@ OUTPUT FORMAT:
 
     submenu.style.left = `${left}px`;
     submenu.style.top = `${top}px`;
+
+    if (window.MenuA11y) {
+      if (opts && opts.focus) {
+        window.MenuA11y.openMenu(submenu, { preferActive: true, focus: true });
+      } else {
+        window.MenuA11y.syncMenu(submenu);
+      }
+    }
   }
 
   function hideTabsSubmenu(immediate) {
     const submenu = document.getElementById('ctx-tabs-submenu');
+    const item = document.getElementById('ctx-switch-tab');
     if (!submenu) return;
     clearTimeout(submenuCloseTimer);
     if (immediate) {
       submenu.classList.add('hidden');
+      if (item) item.setAttribute('aria-expanded', 'false');
     } else {
       submenuCloseTimer = setTimeout(() => {
         submenu.classList.add('hidden');
+        if (item) item.setAttribute('aria-expanded', 'false');
       }, 180);
     }
   }
@@ -13821,10 +13858,16 @@ OUTPUT FORMAT:
   const switchTabItem = document.getElementById('ctx-switch-tab');
   const tabsSubmenuEl = document.getElementById('ctx-tabs-submenu');
   if (switchTabItem && tabsSubmenuEl) {
-    switchTabItem.addEventListener('mouseenter', showTabsSubmenu);
+    switchTabItem.addEventListener('mouseenter', () => showTabsSubmenu({ focus: false }));
     switchTabItem.addEventListener('mouseleave', () => hideTabsSubmenu(false));
     tabsSubmenuEl.addEventListener('mouseenter', () => clearTimeout(submenuCloseTimer));
     tabsSubmenuEl.addEventListener('mouseleave', () => hideTabsSubmenu(false));
+  }
+  if (window.MenuA11y && typeof window.MenuA11y.registerSubmenuHandlers === 'function') {
+    window.MenuA11y.registerSubmenuHandlers({
+      open: showTabsSubmenu,
+      close: hideTabsSubmenu
+    });
   }
 
   function syncTabsSubmenu() {
@@ -13852,6 +13895,7 @@ OUTPUT FORMAT:
 
       const check = document.createElement('span');
       check.className = 'tab-check';
+      check.setAttribute('aria-hidden', 'true');
       check.textContent = isActive ? '✓' : '';
       subItem.appendChild(check);
 
@@ -13866,8 +13910,7 @@ OUTPUT FORMAT:
 
       subItem.addEventListener('click', (e) => {
         e.stopPropagation();
-        contextMenu.classList.add('hidden');
-        hideTabsSubmenu(true);
+        hideAllContextMenus();
         if (typeof paneForSelect === 'function' && paneForSelect() === 'secondary') {
           selectSecondaryTab(tab.id);
         } else {
@@ -13877,13 +13920,25 @@ OUTPUT FORMAT:
 
       submenu.appendChild(subItem);
     });
+    if (window.MenuA11y && typeof window.MenuA11y.syncMenu === 'function') {
+      window.MenuA11y.syncMenu(submenu);
+    }
   }
 
   const tabContextMenu = document.getElementById('tab-context-menu');
   const agentTabContextMenu = document.getElementById('agent-tab-context-menu');
   const statusContextMenu = document.getElementById('status-context-menu');
 
-  function positionContextMenu(menuEl, x, y) {
+  function isAnyContextMenuOpen() {
+    if (window.MenuA11y && typeof window.MenuA11y.hasOpenMenu === 'function') {
+      return window.MenuA11y.hasOpenMenu(document);
+    }
+    const sub = document.getElementById('ctx-tabs-submenu');
+    return [contextMenu, tabContextMenu, agentTabContextMenu, statusContextMenu, sub]
+      .some((m) => m && !m.classList.contains('hidden'));
+  }
+
+  function positionContextMenu(menuEl, x, y, openerEl) {
     menuEl.classList.remove('hidden');
     const menuWidth = menuEl.offsetWidth || 220;
     const menuHeight = menuEl.offsetHeight || 300;
@@ -13909,14 +13964,24 @@ OUTPUT FORMAT:
 
     menuEl.style.left = `${left}px`;
     menuEl.style.top = `${top}px`;
+
+    if (window.MenuA11y && typeof window.MenuA11y.openMenu === 'function') {
+      window.MenuA11y.openMenu(menuEl, {
+        opener: openerEl !== undefined ? openerEl : document.activeElement
+      });
+    }
   }
 
-  function hideAllContextMenus() {
-    if (contextMenu) contextMenu.classList.add('hidden');
-    if (tabContextMenu) tabContextMenu.classList.add('hidden');
-    if (agentTabContextMenu) agentTabContextMenu.classList.add('hidden');
-    if (statusContextMenu) statusContextMenu.classList.add('hidden');
-    hideTabsSubmenu(true);
+  function hideAllContextMenus(opts) {
+    if (window.MenuA11y && typeof window.MenuA11y.closeAllMenus === 'function') {
+      window.MenuA11y.closeAllMenus(opts || {});
+    } else {
+      if (contextMenu) contextMenu.classList.add('hidden');
+      if (tabContextMenu) tabContextMenu.classList.add('hidden');
+      if (agentTabContextMenu) agentTabContextMenu.classList.add('hidden');
+      if (statusContextMenu) statusContextMenu.classList.add('hidden');
+      hideTabsSubmenu(true);
+    }
   }
 
   function summarizeTerminalOutputToLeftNote(rawOutput) {
@@ -14047,47 +14112,78 @@ OUTPUT FORMAT:
   }
   ensureAgentBridge();
 
-  window.addEventListener('contextmenu', (e) => {
-    e.preventDefault();
+  let lastKeyboardContextMenuAt = 0;
+
+  function openContextMenuForTarget(target, x, y, openerEl) {
+    const resolvedTarget = target || document.activeElement || editorEl;
+    const resolvedOpener = openerEl !== undefined ? openerEl : document.activeElement;
     if (agentBridge) agentBridge.captureEditorSelection();
-    hideAllContextMenus();
-    if (window.ChromeLayout && !window.ChromeLayout.hasVisibleItems('context')) {
-      return;
-    }
+    hideAllContextMenus({ clearOpener: false });
 
-    // 0. Right-click on Agent Tab Strip or Agent Pane
+    // 0. Right-click or keyboard context trigger on Agent Tab Strip or Agent Pane
     const bridgeForCtx = ensureAgentBridge();
-    if (isSplitMode && secondaryViewMode === 'agent' && bridgeForCtx && bridgeForCtx.openAgentTabContextMenu(e, positionContextMenu)) {
+    if (isSplitMode && secondaryViewMode === 'agent' && bridgeForCtx && bridgeForCtx.openAgentTabContextMenu({ target: resolvedTarget, clientX: x, clientY: y }, positionContextMenu, resolvedOpener)) {
       return;
     }
 
-    // 1. Right-click on Tab Item or Tab Strip
-    const tabEl = e.target.closest ? e.target.closest('.tab-item') : null;
-    const tabStripEl = e.target.closest ? e.target.closest('.tab-strip') : null;
+    // 1. Right-click or keyboard context trigger on Tab Item or Tab Strip
+    const tabEl = resolvedTarget && resolvedTarget.closest ? resolvedTarget.closest('.tab-item') : null;
+    const tabStripEl = resolvedTarget && resolvedTarget.closest ? resolvedTarget.closest('.tab-strip') : null;
     if (tabEl || tabStripEl) {
       const targetId = tabEl ? tabEl.dataset.tabId : (contextMenuTargetTabId || activeTabId);
       contextMenuTargetTabId = targetId || activeTabId;
       if (tabContextMenu) {
-        positionContextMenu(tabContextMenu, e.clientX, e.clientY);
+        positionContextMenu(tabContextMenu, x, y, resolvedOpener);
         return;
       }
     }
 
-    // 2. Right-click on Status Bar
-    const statusBarEl = e.target.closest ? e.target.closest('#status-bar') : null;
+    // 2. Right-click or keyboard context trigger on Status Bar
+    const statusBarEl = resolvedTarget && resolvedTarget.closest ? resolvedTarget.closest('#status-bar') : null;
     if (statusBarEl && statusContextMenu) {
-      positionContextMenu(statusContextMenu, e.clientX, e.clientY);
+      positionContextMenu(statusContextMenu, x, y, resolvedOpener);
       return;
     }
 
     // 3. Regular Editor / Workspace Context Menu
-    forgetContextTabUnlessOnTab(e.target);
+    if (window.ChromeLayout && !window.ChromeLayout.hasVisibleItems('context')) {
+      return;
+    }
+    forgetContextTabUnlessOnTab(resolvedTarget);
     syncTabsSubmenu();
     if (agentBridge) agentBridge.syncHarnessContextMenuItems();
     if (window.ChromeLayout && !window.ChromeLayout.hasVisibleItems('context')) {
       return;
     }
-    positionContextMenu(contextMenu, e.clientX, e.clientY);
+    positionContextMenu(contextMenu, x, y, resolvedOpener);
+  }
+
+  window.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    if (Date.now() - lastKeyboardContextMenuAt < 120) return;
+    let x = e.clientX;
+    let y = e.clientY;
+    const opener = document.activeElement;
+    if (x === 0 && y === 0 && window.MenuA11y && typeof window.MenuA11y.computeAnchorPoint === 'function') {
+      const pt = window.MenuA11y.computeAnchorPoint(e.target || opener, { width: window.innerWidth, height: window.innerHeight });
+      x = pt.x;
+      y = pt.y;
+    }
+    openContextMenuForTarget(e.target, x, y, opener);
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    const isContextKey = e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey);
+    if (!isContextKey) return;
+    e.preventDefault();
+    e.stopPropagation();
+    lastKeyboardContextMenuAt = Date.now();
+    const active = (document.activeElement && document.activeElement !== document.body) ? document.activeElement : (getActiveEditor() || editorEl);
+    const pt = (window.MenuA11y && typeof window.MenuA11y.computeAnchorPoint === 'function')
+      ? window.MenuA11y.computeAnchorPoint(active, { width: window.innerWidth, height: window.innerHeight })
+      : { x: Math.round(window.innerWidth / 2), y: Math.round(window.innerHeight / 2) };
+    openContextMenuForTarget(active, pt.x, pt.y, active);
   });
 
   window.addEventListener('click', (e) => {
