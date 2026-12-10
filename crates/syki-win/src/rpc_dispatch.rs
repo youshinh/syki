@@ -22,6 +22,47 @@ use crate::{assets_store, clipboard, dialogs, host_lifecycle, ime, llm, meeting_
 
 pub type EventSender = Arc<dyn Fn(RpcEvent) + Send + Sync>;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SemanticIndexStamp {
+    index_dir: PathBuf,
+    vec_path: PathBuf,
+    meta_path: PathBuf,
+    vec_file: FileStamp,
+    meta_file: FileStamp,
+}
+
+struct CachedSemanticIndex {
+    stamp: SemanticIndexStamp,
+    index: Arc<MmapVectorIndex>,
+}
+
+fn read_file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some(FileStamp {
+        len: meta.len(),
+        modified: meta.modified().ok(),
+    })
+}
+
+fn read_semantic_index_stamp(index_dir: &Path) -> Option<SemanticIndexStamp> {
+    let (vec_path, meta_path) = MmapVectorIndex::index_paths(index_dir);
+    let vec_file = read_file_stamp(&vec_path)?;
+    let meta_file = read_file_stamp(&meta_path)?;
+    Some(SemanticIndexStamp {
+        index_dir: index_dir.to_path_buf(),
+        vec_path,
+        meta_path,
+        vec_file,
+        meta_file,
+    })
+}
+
 /// Shared backend state for the single-window Win32 + WebView2 host.
 pub struct CoreState {
     env: RuntimeEnv,
@@ -38,6 +79,9 @@ pub struct CoreState {
     meeting: meeting_audio::MeetingRecorder,
     policy: Mutex<PolicyDecisionEngine>,
     llm_cancel: Arc<llm::LlmCancelRegistry>,
+    semantic_index: Mutex<Option<CachedSemanticIndex>>,
+    #[cfg(test)]
+    semantic_index_loads: std::sync::atomic::AtomicUsize,
 }
 
 impl CoreState {
@@ -69,7 +113,55 @@ impl CoreState {
             meeting: meeting_audio::MeetingRecorder::new(),
             policy: Mutex::new(PolicyDecisionEngine::new(trust_registry)),
             llm_cancel: Arc::new(llm::LlmCancelRegistry::new()),
+            semantic_index: Mutex::new(None),
+            #[cfg(test)]
+            semantic_index_loads: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    fn clear_semantic_index_cache(&self) {
+        let mut guard = self.semantic_index.lock().expect("semantic_index mutex");
+        *guard = None;
+    }
+
+    fn cached_semantic_index_if_fresh(
+        &self,
+        index_dir: &Path,
+    ) -> Option<(Arc<MmapVectorIndex>, SemanticIndexStamp)> {
+        let stamp = read_semantic_index_stamp(index_dir)?;
+        let guard = self.semantic_index.lock().expect("semantic_index mutex");
+        if let Some(entry) = guard.as_ref() {
+            if entry.stamp == stamp {
+                return Some((Arc::clone(&entry.index), stamp));
+            }
+        }
+        None
+    }
+
+    fn load_or_cache_semantic_index(&self, index_dir: &Path) -> Option<Arc<MmapVectorIndex>> {
+        let stamp = read_semantic_index_stamp(index_dir)?;
+        {
+            let guard = self.semantic_index.lock().expect("semantic_index mutex");
+            if let Some(entry) = guard.as_ref() {
+                if entry.stamp == stamp {
+                    return (!entry.index.is_empty()).then(|| Arc::clone(&entry.index));
+                }
+            }
+        }
+        #[cfg(test)]
+        self.semantic_index_loads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let idx = MmapVectorIndex::open_mmap(index_dir).ok()?;
+        if idx.is_empty() {
+            return None;
+        }
+        let arc = Arc::new(idx);
+        let mut guard = self.semantic_index.lock().expect("semantic_index mutex");
+        *guard = Some(CachedSemanticIndex {
+            stamp,
+            index: Arc::clone(&arc),
+        });
+        Some(arc)
     }
 
     fn save_trust_registry(&self, registry: &TrustRegistry) -> Result<(), String> {
@@ -765,11 +857,20 @@ impl CoreState {
                         .unwrap_or(false);
                 let scrap_dir = ScrapStore::resolve_scrap_dir(&self.config_store.scrap_dir());
                 let folder_missing = !scrap_dir.is_dir();
-                let report = semantic_status(&index_dir, enabled);
+                let (report, updated_time) =
+                    if let Some((idx, stamp)) = self.cached_semantic_index_if_fresh(&index_dir) {
+                        (
+                            idx.status_report(enabled, stamp.vec_file.len),
+                            stamp.vec_file.modified,
+                        )
+                    } else {
+                        let updated_time = std::fs::metadata(index_dir.join("vectors.bin"))
+                            .and_then(|m| m.modified())
+                            .ok();
+                        (semantic_status(&index_dir, enabled), updated_time)
+                    };
                 let exists = report.state == "ready";
-                let updated = std::fs::metadata(index_dir.join("vectors.bin"))
-                    .and_then(|m| m.modified())
-                    .ok()
+                let updated = updated_time
                     .map(|t| chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339())
                     .unwrap_or_default();
                 RpcResponse::ok(
@@ -809,6 +910,8 @@ impl CoreState {
                 let rebuild = param_bool(&req.params, 1, "rebuild").unwrap_or(false);
                 let scrap_dir = ScrapStore::resolve_scrap_dir(&self.config_store.scrap_dir());
                 let index_dir = self.env.data_dir.join("semindex");
+                // Drop any live cached mmap before rewriting vectors.bin on Windows.
+                self.clear_semantic_index_cache();
                 let t0 = std::time::Instant::now();
                 match build_local_semantic_index(&scrap_dir, &index_dir) {
                     Ok((files, chunks)) => {
@@ -855,11 +958,12 @@ impl CoreState {
                 let dir = self.config_store.scrap_dir();
                 let scrap_dir = ScrapStore::resolve_scrap_dir(&dir);
 
-                let idx_opt = match MmapVectorIndex::open_mmap(&index_dir) {
-                    Ok(idx) if !idx.is_empty() => Some(idx),
-                    _ => {
+                let idx_opt = match self.load_or_cache_semantic_index(&index_dir) {
+                    Some(idx) => Some(idx),
+                    None => {
+                        self.clear_semantic_index_cache();
                         let _ = build_local_semantic_index(&scrap_dir, &index_dir);
-                        MmapVectorIndex::open_mmap(&index_dir).ok().filter(|i| !i.is_empty())
+                        self.load_or_cache_semantic_index(&index_dir)
                     }
                 };
                 if let Some(idx) = idx_opt {
@@ -894,6 +998,7 @@ impl CoreState {
             }
 
             "trimMemory" => {
+                self.clear_semantic_index_cache();
                 host_lifecycle::trim_working_set_async();
                 RpcResponse::ok(&req.id, json!(true))
             }
@@ -2528,6 +2633,126 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("vector search"));
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn semantic_index_cache_reuses_invalidates_and_evicts_on_trim() {
+        use std::sync::atomic::Ordering;
+
+        let (root, state) = temp_env("sem-cache");
+        let scrap_dir = root.join("scraps");
+        std::fs::create_dir_all(&scrap_dir).unwrap();
+        std::fs::write(
+            scrap_dir.join("2026-11-21.md"),
+            "## [09:00] #rust\nZero copy AVX2 semantic index\n",
+        )
+        .unwrap();
+        state.dispatch(&req(
+            "saveConfig",
+            json!([{ "general": { "scrapDir": scrap_dir.to_string_lossy() } }]),
+        ));
+
+        // 1. Build index and verify first two searchScrapsSemantic calls open the mmap only once.
+        let upd = state.dispatch(&req("semanticUpdate", json!([{ "enabled": true }, false, true])));
+        assert!(upd.ok);
+        assert_eq!(state.semantic_index_loads.load(Ordering::SeqCst), 0);
+
+        let hit1 = state.dispatch(&req("searchScrapsSemantic", json!(["AVX2 semantic", 5])));
+        assert!(hit1.ok);
+        assert_eq!(hit1.result.unwrap()["semantic"], true);
+        assert_eq!(state.semantic_index_loads.load(Ordering::SeqCst), 1);
+
+        let first_ptr = state
+            .semantic_index
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|c| Arc::as_ptr(&c.index) as usize)
+            .expect("cache should be populated");
+
+        let hit2 = state.dispatch(&req("searchScrapsSemantic", json!(["AVX2 semantic", 5])));
+        assert!(hit2.ok);
+        assert_eq!(hit2.result.unwrap()["semantic"], true);
+        assert_eq!(
+            state.semantic_index_loads.load(Ordering::SeqCst),
+            1,
+            "second search on unchanged index must reuse cached MmapVectorIndex"
+        );
+        let second_ptr = state
+            .semantic_index
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|c| Arc::as_ptr(&c.index) as usize)
+            .expect("cache should still be populated");
+        assert_eq!(first_ptr, second_ptr);
+
+        // 2. semanticStatus reads from live cache without triggering a reload.
+        let st = state.dispatch(&req("semanticStatus", json!([{ "enabled": true }])));
+        assert!(st.ok);
+        let st_val = st.result.unwrap();
+        assert_eq!(st_val["exists"], true);
+        assert_eq!(st_val["files"], 1);
+        assert!(st_val["chunks"].as_u64().unwrap() >= 2);
+        assert_eq!(state.semantic_index_loads.load(Ordering::SeqCst), 1);
+
+        // 3. semanticUpdate clears cache before rebuild and succeeds with live cache; next search reloads.
+        std::fs::write(
+            scrap_dir.join("2026-11-22.md"),
+            "## [10:00] #perf\nQuantum espresso machine calibration\n",
+        )
+        .unwrap();
+        let upd2 = state.dispatch(&req("semanticUpdate", json!([{ "enabled": true }, true, true])));
+        assert!(upd2.ok);
+        assert!(
+            state.semantic_index.lock().unwrap().is_none(),
+            "semanticUpdate must drop cached MmapVectorIndex"
+        );
+
+        let hit3 = state.dispatch(&req("searchScrapsSemantic", json!(["Quantum espresso", 5])));
+        assert!(hit3.ok);
+        let hit3_val = hit3.result.unwrap();
+        assert_eq!(hit3_val["semantic"], true);
+        assert!(hit3_val["results"][0]["matches"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Quantum espresso"));
+        assert_eq!(state.semantic_index_loads.load(Ordering::SeqCst), 2);
+
+        // 4. External file change invalidates cache and triggers reload on next search.
+        let index_dir = state.env.data_dir.join("semindex");
+        let chunks_path = index_dir.join("chunks.jsonl");
+        let mut raw_jsonl = std::fs::read_to_string(&chunks_path).unwrap();
+        raw_jsonl = raw_jsonl.replace("Quantum espresso", "External refreshed espresso");
+        std::fs::write(&chunks_path, raw_jsonl).unwrap();
+
+        let hit4 = state.dispatch(&req("searchScrapsSemantic", json!(["Quantum espresso", 5])));
+        assert!(hit4.ok);
+        let hit4_val = hit4.result.unwrap();
+        assert_eq!(hit4_val["semantic"], true);
+        assert!(hit4_val["results"][0]["matches"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("External refreshed espresso"));
+        assert_eq!(
+            state.semantic_index_loads.load(Ordering::SeqCst),
+            3,
+            "external chunks.jsonl modification must invalidate cache"
+        );
+
+        // 5. trimMemory evicts the cached MmapVectorIndex; next search reloads.
+        let trim = state.dispatch(&req("trimMemory", json!([])));
+        assert!(trim.ok);
+        assert!(
+            state.semantic_index.lock().unwrap().is_none(),
+            "trimMemory must evict cached MmapVectorIndex"
+        );
+
+        let hit5 = state.dispatch(&req("searchScrapsSemantic", json!(["AVX2 semantic", 5])));
+        assert!(hit5.ok);
+        assert_eq!(state.semantic_index_loads.load(Ordering::SeqCst), 4);
 
         let _ = std::fs::remove_dir_all(root);
     }
