@@ -1,0 +1,1162 @@
+    <div id="settings-modal" class="modal-backdrop hidden" data-syki-part="settings">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3 data-i18n="settingsModalTitle">Editor & LLM Settings</h3>
+          <label class="settings-adv-toggle" for="cfg-show-advanced"><input type="checkbox" id="cfg-show-advanced"><span data-i18n="settingsShowAdvanced">Show advanced</span></label>
+          <button id="modal-close" class="btn-close">×</button>
+        </div>
+
+        <!-- Settings Cross-Tab Quick Search -->
+        <div class="settings-search-bar">
+          <input type="search" id="cfg-settings-search" placeholder="Search all settings (font, API key, sync...)" data-i18n-placeholder="settingsSearchPlaceholder" autocomplete="off" spellcheck="false">
+        </div>
+        
+        <!-- Settings Tabs (5 Clean Minimalist Tabs) -->
+        <div class="settings-tabs">
+          <button id="tab-btn-general" class="settings-tab-btn active" data-i18n="tabGeneral">一般</button>
+          <button id="tab-btn-model" class="settings-tab-btn" data-i18n="tabModel">AIモデル</button>
+          <button id="tab-btn-agent" class="settings-tab-btn" data-i18n="tabAgent">連携</button>
+          <button id="tab-btn-sync" class="settings-tab-btn" data-i18n="tabSync">同期</button>
+          <button id="tab-btn-shortcuts" class="settings-tab-btn" data-i18n="tabShortcuts">ショートカット</button>
+        </div>
+
+        <div class="modal-body">
+          <!-- 1. 一般 (General & Editor) -->
+          <div id="pane-general" class="settings-pane">
+            <div class="settings-section-header" data-basic>
+              <h4 data-i18n="sectionBasicGeneral">基本設定（外観・言語・保存）</h4>
+            </div>
+            <div class="form-group">
+              <label for="cfg-look" data-i18n="lookLabel">Look:</label>
+              <select id="cfg-look" class="form-select">
+                <option value="ink" data-i18n="lookInk">Ink (dark, default)</option>
+                <option value="paper" data-i18n="lookPaper">Paper (light)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="cfg-theme" id="cfg-theme-label" data-i18n="themeLabel">Accent color:</label>
+              <select id="cfg-theme" class="form-select">
+                <option value="olive" data-i18n="themeOlive">Dark Olive (default)</option>
+                <option value="blue" data-i18n="themeBlue">Classic Blue</option>
+                <option value="forest" data-i18n="themeForest">Forest Teal</option>
+                <option value="charcoal" data-i18n="themeCharcoal">Charcoal Monochrome</option>
+                <option value="vermilion" data-i18n="themeVermilion">Vermilion</option>
+                <option value="custom" data-i18n="themeCustom">Your own color</option>
+              </select>
+              <div class="accent-swatches" id="accent-swatches" role="group" aria-labelledby="cfg-theme-label">
+                <button type="button" class="accent-swatch" data-accent="olive" data-i18n-title="themeOlive" aria-pressed="false"></button>
+                <button type="button" class="accent-swatch" data-accent="blue" data-i18n-title="themeBlue" aria-pressed="false"></button>
+                <button type="button" class="accent-swatch" data-accent="forest" data-i18n-title="themeForest" aria-pressed="false"></button>
+                <button type="button" class="accent-swatch" data-accent="charcoal" data-i18n-title="themeCharcoal" aria-pressed="false"></button>
+                <button type="button" class="accent-swatch" data-accent="vermilion" data-i18n-title="themeVermilion" aria-pressed="false"></button>
+                <button type="button" class="accent-swatch accent-swatch-custom" id="accent-swatch-custom" data-accent="custom" data-i18n-title="themeCustom" aria-pressed="false"></button>
+              </div>
+              <div class="accent-custom-row hidden" id="accent-custom-row">
+                <input type="color" id="cfg-accent-custom" data-i18n-title="accentCustomPick" value="#556b2f">
+                <input type="text" id="cfg-accent-custom-hex" maxlength="7" size="9" spellcheck="false" autocomplete="off" placeholder="#rrggbb" data-i18n-title="accentCustomHex">
+              </div>
+              <small data-i18n="accentHint">Buttons, the selected tab and the highlights take this color. A color of your own gets text and tints that stay readable.</small>
+            </div>
+            <div class="form-group">
+              <label for="cfg-editor-font" data-i18n="editorFontLabel">Editor font:</label>
+              <div class="font-row">
+                <input type="text" id="cfg-editor-font" list="editor-font-list" maxlength="80" spellcheck="false" autocomplete="off" placeholder="Cascadia Code" data-i18n-placeholder="editorFontPlaceholder">
+                <button type="button" class="btn-secondary" id="btn-editor-font-default" data-i18n="editorFontDefault">Default</button>
+              </div>
+              <datalist id="editor-font-list">
+                <option value="Cascadia Code"></option>
+                <option value="Cascadia Mono"></option>
+                <option value="Consolas"></option>
+                <option value="Fira Code"></option>
+                <option value="JetBrains Mono"></option>
+                <option value="Source Code Pro"></option>
+                <option value="SF Mono"></option>
+                <option value="Menlo"></option>
+                <option value="Monaco"></option>
+                <option value="BIZ UDGothic"></option>
+                <option value="Yu Gothic"></option>
+                <option value="Meiryo"></option>
+                <option value="MS Gothic"></option>
+                <option value="HackGen"></option>
+                <option value="PlemolJP"></option>
+              </datalist>
+              <small data-i18n="editorFontHint">The name of a font installed on this computer. Empty uses the default. The size is changed with Ctrl + and Ctrl - (Ctrl 0 resets it).</small>
+            </div>
+            <div class="form-group">
+              <label for="cfg-language" data-i18n="languageLabel">Language:</label>
+              <select id="cfg-language" class="form-select">
+                <option value="ja">日本語 (Japanese)</option>
+                <option value="en">English (Default)</option>
+              </select>
+              <small data-i18n="languageImeGuardianHint">Choosing Japanese also turns on IME Guardian, in the Editor &amp; Input section below (you can turn it off there).</small>
+            </div>
+            <div class="form-group inline-group">
+              <label>
+                <input type="checkbox" id="cfg-autosave" checked> <span data-i18n="autoSaveLabel">Autosave on 1.5s pause (a new note gets a file in the folder below)</span>
+              </label>
+            </div>
+            <div class="form-group">
+              <label for="cfg-default-note-dir" data-i18n="defaultNoteDirLabel">Folder for new notes:</label>
+              <div style="display: flex; gap: 8px; align-items: center;">
+                <input type="text" id="cfg-default-note-dir" data-i18n-placeholder="defaultNoteDirPlaceholder" placeholder="(daily scraps folder)" style="flex: 1; background: var(--bg-input); color: var(--text-main); border: 1px solid var(--border-color); padding: 7px 10px; border-radius: 4px; font-size: 13px;">
+                <button id="btn-browse-note-dir" type="button" class="btn-secondary" data-i18n="btnBrowse">Browse...</button>
+              </div>
+              <small data-i18n="defaultNoteDirHint">Where autosave puts a note that has no file yet, and where the Save dialog starts for it. Empty: the daily scraps folder. A name that is taken gets -2, -3; nothing is replaced.</small>
+            </div>
+            <div class="form-group inline-group">
+              <label>
+                <input type="checkbox" id="cfg-restore-session" checked> <span data-i18n="restoreSessionLabel">Restore open tabs & unsaved notes on startup</span>
+              </label>
+            </div>
+
+            <div class="settings-section-header" style="margin-top: 18px;">
+              <h4 data-i18n="sectionAppearanceAdvanced">詳細設定：ウィンドウ・表示・起動</h4>
+            </div>
+            <div class="form-group">
+              <label for="cfg-bars" data-i18n="barsLabel">Header and status bar:</label>
+              <select id="cfg-bars" class="form-select">
+                <option value="solid" data-i18n="barsSolid">Solid</option>
+                <option value="light" data-i18n="barsLight">Light tint (see-through)</option>
+                <option value="glass" data-i18n="barsGlass">Frosted glass (blurred)</option>
+              </select>
+              <small data-i18n="barsHint">The text scrolls under the two bars. See-through lets it show faintly; frosted glass blurs it (a little more work for the graphics card).</small>
+            </div>
+            <div class="form-group inline-group">
+              <label>
+                <input type="checkbox" id="cfg-auto-hide" checked> <span data-i18n="autoHideLabel">Hide the header and status bar while writing or scrolling</span>
+              </label>
+              <small data-i18n="autoHideHint">They come back when the mouse moves, with F6, or when the status bar has something to tell you. Zen mode keeps them away until the mouse waits at the top or bottom edge.</small>
+            </div>
+            <div class="form-group">
+              <label for="cfg-split-boundary" data-i18n="splitBoundaryLabel">Divider between two pages:</label>
+              <select id="cfg-split-boundary" class="form-select">
+                <option value="dots" data-i18n="splitBoundaryDots">Gutter (shadow and dots)</option>
+                <option value="shade" data-i18n="splitBoundaryShade">Shadow only</option>
+                <option value="line" data-i18n="splitBoundaryLine">Thin line</option>
+              </select>
+              <small data-i18n="splitBoundaryHint">The divider in the middle of a split window. Drag it, or focus it and use the arrow keys, to change the widths.</small>
+            </div>
+            <div class="form-group">
+              <label for="cfg-mermaid-tone" data-i18n="mermaidToneLabel">Diagram (Mermaid) colors:</label>
+              <select id="cfg-mermaid-tone" class="form-select">
+                <option value="auto" data-i18n="mermaidToneAuto">Follow the look (default)</option>
+                <option value="dark" data-i18n="mermaidToneDark">Dark</option>
+                <option value="light" data-i18n="mermaidToneLight">Light (white background)</option>
+                <option value="neutral" data-i18n="mermaidToneNeutral">Gray (white background)</option>
+                <option value="forest" data-i18n="mermaidToneForest">Green (white background)</option>
+              </select>
+              <small data-i18n="mermaidToneHint">If a diagram is hard to read, choose a light tone. The button on each diagram in the preview switches between dark and light.</small>
+            </div>
+            <div class="form-group">
+              <label for="cfg-diagram-detail" data-i18n="diagramDetailLabel">Diagram detail level:</label>
+              <select id="cfg-diagram-detail" class="form-select">
+                <option value="simplified" data-i18n="diagramDetailSimplified">Simplified (summary, up to 7 nodes)</option>
+                <option value="balanced" data-i18n="diagramDetailBalanced" selected>Balanced (standard, up to 12 nodes, default)</option>
+                <option value="faithful" data-i18n="diagramDetailFaithful">Faithful (comprehensive, up to 20 nodes)</option>
+              </select>
+              <small data-i18n="diagramDetailHint">Controls how much detail the AI includes when converting text to diagrams.</small>
+            </div>
+            <div class="settings-subhead" data-i18n="subheadCursor">Cursor</div>
+            <div class="form-group inline-group" style="margin-top: 10px;">
+              <label>
+                <input type="checkbox" id="cfg-cursor-aura" checked> <span data-i18n="cursorAuraLabel">Subtle cursor aura on idle</span>
+              </label>
+            </div>
+            <div class="settings-subhead" data-i18n="subheadIndexTabs">Index tabs</div>
+            <div class="form-group inline-group" style="margin-top: 10px;">
+              <label>
+                <input type="checkbox" id="cfg-tab-bar-top"> <span data-i18n="tabBarTopLabel">Show tabs as a top bar</span>
+              </label>
+              <small data-i18n="tabBarTopHint">Places tabs horizontally below the header instead of at the window edge. Uncheck to restore the side edge tabs.</small>
+              <label style="display: flex; align-items: center; gap: 8px; margin-top: 8px;">
+                <input type="checkbox" id="cfg-tab-dock" checked> <span data-i18n="tabDockLabel">Magnify the index tabs under the pointer</span>
+              </label>
+              <small data-i18n="tabDockHint">The tabs at the window's edge come out wide enough to read when the pointer reaches them, and the one under the pointer comes out the furthest, like the Mac Dock. Off: they open all at once.</small>
+            </div>
+            <div class="form-group inline-group">
+              <label>
+                <input type="checkbox" id="cfg-split-view-on-startup"> <span data-i18n="splitViewOnStartupLabel">Launch in 2-pane split view by default</span>
+              </label>
+            </div>
+            <div class="form-group inline-group">
+              <label>
+                <input type="checkbox" id="cfg-tray-resident" checked> <span id="tray-resident-label-text" data-i18n="trayResidentLabel">Keep resident in background/tray on close</span>
+              </label>
+              <small id="tray-resident-os-hint" class="hidden" data-i18n="trayResidentUnsupportedHint">Not available on this platform yet; this setting currently has no effect.</small>
+            </div>
+
+            <div class="settings-section-header" style="margin-top: 18px;">
+              <h4 data-i18n="sectionEditor">詳細設定：エディタ & 入力 (IME・貼り付け)</h4>
+            </div>
+            <div class="settings-subhead" data-i18n="subheadIme">Japanese input (IME)</div>
+            <div class="form-group inline-group">
+              <label>
+                <input type="checkbox" id="cfg-ime-guardian"> <span data-i18n="imeGuardianLabel">Japanese Romaji-to-Hiragana conversion (IME Guardian)</span>
+              </label>
+              <small id="ime-guardian-os-hint" class="hidden" data-i18n="imeGuardianOsHint">Automatic input-source switching is not supported on this OS yet, so this is off by default.</small>
+            </div>
+            <div id="ime-retype-group" class="form-group inline-group hidden" style="margin-top: 10px;">
+              <label>
+                <input type="checkbox" id="cfg-ime-retype"> <span data-i18n="imeRetypeLabel">Tab leaves the kana unconfirmed so you can convert to kanji</span>
+              </label>
+              <small data-i18n="imeRetypeHint">Removes the romaji and types the same keys again through the OS input method, so the word stays unconfirmed and Space offers kanji. If the input method does not react, the hiragana is committed as before.</small>
+            </div>
+            <div id="ime-reverse-group" class="form-group inline-group hidden" style="margin-top: 10px;">
+              <label>
+                <input type="checkbox" id="cfg-ime-reverse"> <span data-i18n="imeReverseLabel">Tab retypes an English word typed with Japanese input on</span>
+              </label>
+              <small data-i18n="imeReverseHint">When you confirm an English word that was typed with Japanese input on, the keys it was typed with are shown as [Tab: hello]. Tab puts the English word in place of the kana and switches input to half-width. It only applies to words that cannot be read as romaji.</small>
+            </div>
+            <div class="settings-subhead" data-i18n="subheadPaste">Paste &amp; comments</div>
+            <div class="form-group inline-group">
+              <label>
+                <input type="checkbox" id="cfg-paste-html-md" checked> <span data-i18n="pasteHtmlMdLabel">Ctrl+V turns web, Word and Excel content into Markdown</span>
+              </label>
+              <small data-i18n="pasteHtmlMdHint">Only content with structure (tables, headings, lists, links). Code and logs from editors and terminals stay as they are. Ctrl+Shift+V always pastes as it is. When off, it is the other way round: Ctrl+V pastes plain text and Ctrl+Shift+V converts.</small>
+            </div>
+            <div class="form-group" style="margin-top: 10px;">
+              <label for="cfg-comment-style" data-i18n="commentStyleLabel">Toggle comment writes:</label>
+              <select id="cfg-comment-style" class="form-select">
+                <option value="line" data-i18n="commentStyleLine">One comment per line (Default)</option>
+                <option value="block" data-i18n="commentStyleBlock">One comment around the lines</option>
+              </select>
+              <small data-i18n="commentStyleHint">Toggle comment (Ctrl+/) hides the selected lines in HTML comments (&lt;!-- --&gt;). Commented text is hidden in the preview, and a task or slot inside a comment never runs.</small>
+            </div>
+
+            <!-- Updates and privacy: the start-up update check (general.checkUpdates) and the cloud hosts the ask bars may send text to (general.cloudConsent) -->
+            <div class="settings-section-header" style="margin-top: 18px;">
+              <h4 data-i18n="sectionUpdatesPrivacy">詳細設定：更新とプライバシー</h4>
+            </div>
+            <div class="form-group inline-group">
+              <label>
+                <input type="checkbox" id="cfg-check-updates" checked> <span data-i18n="checkUpdatesLabel">Check for updates at start-up</span>
+              </label>
+              <small data-i18n="checkUpdatesHint">About 2.5 seconds after start-up, syki::sok asks api.github.com for the number of the latest release. Nothing else is sent. Turn this off on a managed PC; you can still check by hand in About syki::sok.</small>
+            </div>
+            <div id="cfg-cloud-consent-row" class="cfg-consent-row hidden">
+              <span data-i18n="cloudConsentLabel">Cloud AI hosts you have allowed:</span>
+              <span id="cfg-cloud-consent-hosts" class="cfg-consent-hosts"></span>
+              <button type="button" id="btn-forget-cloud-consent" class="btn-secondary" data-i18n="cloudConsentForget">Forget</button>
+            </div>
+
+            <!-- Toolbar / right-click menu: which items are shown, and in what order.
+                 The rows are built (chrome_layout.js) only when this section is opened. -->
+            <div class="settings-section-header">
+              <h4 data-i18n="sectionLayout">ツールバーと右クリックメニュー</h4>
+            </div>
+            <div id="cfg-layout-details" class="settings-layout-body">
+              <small data-keep data-i18n="layoutHint">Tick an item to show it; use the arrows to reorder it within its group. Shortcuts keep working for hidden items.</small>
+              <div class="layout-block-title" data-i18n="layoutToolbar">ツールバーのアイコン</div>
+              <div id="cfg-layout-toolbar" class="layout-list"></div>
+              <div class="layout-block-title" data-i18n="layoutContext">右クリックメニュー</div>
+              <div id="cfg-layout-context" class="layout-list"></div>
+              <button type="button" id="btn-layout-reset" class="btn-secondary layout-reset" data-i18n="layoutReset">初期設定に戻す</button>
+            </div>
+          </div>
+
+          <!-- 2. AIモデル (AI Models: Text, Ghost Text, Vision, Image Gen) -->
+          <div id="pane-model" class="settings-pane hidden">
+            <div id="cfg-pii-mask-box" class="form-group" data-basic style="margin-top: 4px; margin-bottom: 14px; padding: 12px; border: 1px solid var(--border-color); border-radius: 6px;">
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; flex-wrap: wrap;">
+                <label style="display: flex; align-items: center; gap: 8px; margin: 0; cursor: pointer;">
+                  <input type="checkbox" id="cfg-pii-enabled" style="flex-shrink: 0; margin: 0;" checked>
+                  <strong style="font-size: 13px;" data-i18n="piiMaskTitle">クラウド送信前の機密マスキング</strong>
+                </label>
+                <select id="cfg-pii-preset" class="form-select" style="width: auto; min-width: 170px;">
+                  <option value="strict" data-i18n="piiPresetStrict">厳格（すべて保護・推奨）</option>
+                  <option value="standard" data-i18n="piiPresetStandard">標準（連絡先・ID）</option>
+                  <option value="minimal" data-i18n="piiPresetMinimal">最小（秘密情報のみ）</option>
+                  <option value="custom" data-i18n="piiPresetCustom">カスタム</option>
+                </select>
+              </div>
+              <div id="cfg-pii-details">
+              <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px 14px; font-size: 12px;">
+                <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-key" style="flex-shrink: 0; margin: 0;" checked><span data-i18n="piiGroupKey">秘密情報（APIキー・パスワード）</span></label>
+                <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-entities" style="flex-shrink: 0; margin: 0;" checked><span data-i18n="piiGroupEntities">固有名詞（人物・組織・案件）</span></label>
+                <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-contact" style="flex-shrink: 0; margin: 0;" checked><span data-i18n="piiGroupContact">連絡先・所在地（メール・電話・住所）</span></label>
+                <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-id" style="flex-shrink: 0; margin: 0;" checked><span data-i18n="piiGroupId">識別番号・ID（マイナンバー・顧客ID等）</span></label>
+                <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-fin" style="flex-shrink: 0; margin: 0;" checked><span data-i18n="piiGroupFin">金額・数値（円・USD・見積額）</span></label>
+                <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-tech" style="flex-shrink: 0; margin: 0;" checked><span data-i18n="piiGroupTech">製造条件・物理量（温度・圧力・寸法等）</span></label>
+              </div>
+              <small style="display: block; margin-top: 8px; opacity: 0.8;" data-i18n="piiLayer2Hint">固有名詞・所在地・IDがすべてOFFのときは Layer 2（syki-filter）推論を自動スキップします。</small>
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border-color); flex-wrap: wrap;">
+                <span id="pii-filter-status" style="font-size: 11px; opacity: 0.85;" data-i18n="piiFilterStatusChecking">Layer 2 (syki-filter): 確認中...</span>
+                <div style="display: flex; gap: 6px;">
+                  <button type="button" id="btn-pii-filter-install" class="btn-secondary" style="font-size: 11px; padding: 3px 8px;" data-i18n="piiFilterInstallBtn">syki-filter を導入 (127MB)</button>
+                  <button type="button" id="btn-pii-filter-cancel" class="btn-secondary hidden" style="font-size: 11px; padding: 3px 8px;" data-i18n="btnCancel">キャンセル</button>
+                  <button type="button" id="btn-pii-filter-remove" class="btn-secondary hidden" style="font-size: 11px; padding: 3px 8px;" data-i18n="btnDelete">削除</button>
+                </div>
+              </div>
+              </div>
+            </div>
+            <!-- 基本AI設定 -->
+            <div class="settings-section-header" data-basic>
+              <h4 data-i18n="sectionTextLLM">文章・コマンド生成 AI</h4>
+            </div>
+
+            <!-- フレームA: 接続先 -->
+            <div class="ai-frame-card" data-basic>
+              <div class="ai-frame-title">
+                <span data-i18n="aiFrameConnection">1. 接続先（プロバイダ・APIキー）</span>
+              </div>
+              <div class="form-group">
+                <label for="cfg-text-provider" data-i18n="textProviderLabel">プロバイダ:</label>
+                <div style="display: flex; gap: 8px;">
+                  <select id="cfg-text-provider" class="form-select" style="flex: 1;">
+                    <option value="custom">-- Custom / Manual Configuration --</option>
+                    <optgroup label="Global Cloud AI">
+                      <option value="gemini">Google Gemini (Gemini 4 Argon / Hydrogen / 3.8 Flash)</option>
+                      <option value="openai">OpenAI (GPT-6.1 Sol / GPT-6 Astra)</option>
+                      <option value="claude">Anthropic Claude (Claude 5.5 / 5.2 Fable via OpenRouter)</option>
+                      <option value="openrouter">OpenRouter (Unified: Claude 5.5, Gemini 4, GPT-6...)</option>
+                      <option value="groq">Groq (Ultra High Speed / Llama 4)</option>
+                      <option value="mistral">Mistral AI (European Open Weights)</option>
+                    </optgroup>
+                    <optgroup label="Japan / Frontier">
+                      <option value="sakana">Sakana AI (EvoLLM / OpenRouter)</option>
+                    </optgroup>
+                    <optgroup label="China / Asia Top LLM">
+                      <option value="deepseek">DeepSeek (DeepSeek-V4 / R1)</option>
+                      <option value="qwen">Alibaba Qwen (Qwen 3.6 / DashScope)</option>
+                      <option value="moonshot">Moonshot AI (Kimi / Long Context)</option>
+                    </optgroup>
+                    <optgroup label="Local AI (On-Device)">
+                      <option value="syki-lite">syki-lite (Local / Auto-Sleep 0MB Idle)</option>
+                      <option value="ollama">Ollama (Local / http://localhost:11434)</option>
+                      <option value="lmstudio">LM Studio (Local / http://localhost:1234/v1)</option>
+                    </optgroup>
+                  </select>
+                  <button type="button" id="btn-fetch-models" class="btn-secondary" style="padding: 4px 12px; font-size: 12px; white-space: nowrap;" data-i18n="btnFetchModels" data-i18n-title="btnFetchModelsTitle" title="接続先から最新モデル一覧を取得">🔄 モデル取得</button>
+                </div>
+              </div>
+              <div id="syki-lite-local-box" class="form-group hidden" style="padding: 8px 10px; border: 1px solid var(--border-color); border-radius: 6px; margin-bottom: 10px;">
+                <div id="lite-local-status" style="font-size: 12px; margin-bottom: 6px;">syki-lite 状態を確認中...</div>
+                <div style="display: flex; gap: 8px; align-items: center;">
+                  <button type="button" id="btn-lite-install" class="btn-secondary" style="padding: 4px 10px; font-size: 12px;">モデルをダウンロード (約2.3GB)</button>
+                  <button type="button" id="btn-lite-cancel" class="btn-secondary hidden" style="padding: 4px 10px; font-size: 12px;">キャンセル</button>
+                </div>
+                <small style="display:block; margin-top:4px; opacity:0.8;">※ Hugging Face (youshinh/syki-lite) から認証不要でダウンロードできます（5分無通信で自動休眠）。</small>
+              </div>
+              <div class="form-group">
+                <label for="cfg-api-key" data-i18n="apiKeyLabel">APIキー（ローカルAIは空欄）:</label>
+                <input type="password" id="cfg-api-key" data-i18n-placeholder="apiKeyPlaceholder" placeholder="sk-... / AIzaSy... (ローカルは空欄)">
+              </div>
+              <div class="form-group" style="margin-bottom: 0;">
+                <label for="cfg-base-url" data-i18n="apiBaseUrlLabel">接続先 URL（自動入力）:</label>
+                <input type="text" id="cfg-base-url" data-i18n-placeholder="autoFilledByProvider" placeholder="プロバイダ選択で自動入力">
+                <small id="text-provider-detect-line" class="hidden"></small>
+              </div>
+            </div>
+
+            <!-- フレームB: 用途別モデル使い分け -->
+            <div class="ai-frame-card" data-basic>
+              <div class="ai-frame-title">
+                <span data-i18n="aiFrameTiers">2. 用途別モデル（プロバイダ選択で自動入力）</span>
+              </div>
+              <select id="cfg-text-tier-select" class="hidden" aria-hidden="true">
+                <option value="standard" selected data-i18n="textTierStandardOption">標準 (Standard) — 既定</option>
+                <option value="fast" data-i18n="textTierFastOption">軽量 (Fast) — 短文・高速</option>
+                <option value="thinking" data-i18n="textTierThinkingOption">思考 (Thinking) — 長文・推論</option>
+              </select>
+              <div class="ai-tier-tabs" id="ai-tier-tabs" role="tablist" aria-label="モデル種別">
+                <button type="button" class="ai-tier-tab active" data-tier="standard" role="tab" aria-selected="true">
+                  <span class="ai-tier-tab-name" data-i18n="tierTabStandard">標準</span>
+                  <span class="ai-tier-tab-desc" data-i18n="tierTabStandardDesc">日常・文章生成</span>
+                </button>
+                <button type="button" class="ai-tier-tab" data-tier="fast" role="tab" aria-selected="false">
+                  <span class="ai-tier-tab-name" data-i18n="tierTabFast">軽量</span>
+                  <span class="ai-tier-tab-desc" data-i18n="tierTabFastDesc">短文・コマンド</span>
+                </button>
+                <button type="button" class="ai-tier-tab" data-tier="thinking" role="tab" aria-selected="false">
+                  <span class="ai-tier-tab-name" data-i18n="tierTabThinking">思考</span>
+                  <span class="ai-tier-tab-desc" data-i18n="tierTabThinkingDesc">長文・深い推論</span>
+                </button>
+              </div>
+
+              <div id="text-tier-panel-standard">
+                <p class="ai-tier-role-hint" data-i18n="tierHintStandard">通常の文章作成・書き換え・質問応答に使われます。</p>
+                <div class="form-group">
+                  <label for="cfg-model" data-i18n="modelNameLabel">モデル名:</label>
+                  <input type="text" id="cfg-model" list="text-model-suggestions" data-i18n-placeholder="autoFilledByProvider" placeholder="プロバイダ選択で自動入力">
+                  <datalist id="text-model-suggestions">
+                    <option value="gemini-4-argon">Gemini 4 Argon (Google Cloud / Coding &amp; Reasoning)</option>
+                    <option value="gemini-4-hydrogen">Gemini 4 Hydrogen (Google Cloud / Fast Daily &amp; Agentic)</option>
+                    <option value="gemini-3.8-flash">Gemini 3.8 Flash (Google Cloud / Fast &amp; High Quality)</option>
+                    <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite (Google Cloud / Fast &amp; Cost Effective)</option>
+                    <option value="gpt-6.1-sol">GPT-6.1 Sol (OpenAI / Balanced Flagship)</option>
+                    <option value="gpt-6-astra">GPT-6 Astra (OpenAI / Deep Reasoning)</option>
+                    <option value="anthropic/claude-sonnet-5-5">Claude 5.5 Sonnet (Anthropic / Coding &amp; Writing)</option>
+                    <option value="gemma4:latest">Gemma 4 (Ollama / Local Google Open Weights)</option>
+                    <option value="qwen3:latest">Qwen 3 (Ollama / Local Japanese &amp; Coding)</option>
+                  </datalist>
+                </div>
+                <details class="ai-override-box">
+                  <summary><span data-i18n="tierLimitsSummary">詳細設定（文字数上限）</span></summary>
+                  <div class="ai-override-body">
+                    <div class="form-group" style="margin-bottom: 0;">
+                      <label for="cfg-text-max-output" data-i18n="textMaxOutputLabel">最大出力文字数 (0 = 既定 1000):</label>
+                      <input type="number" id="cfg-text-max-output" min="0" max="32000" placeholder="0 = 1000">
+                    </div>
+                  </div>
+                </details>
+              </div>
+
+              <div id="text-tier-panel-fast" class="hidden">
+                <p class="ai-tier-role-hint" data-i18n="tierHintFast">短い入力（300字以下）やコマンド生成を高速に処理します。</p>
+                <div class="form-group">
+                  <label for="cfg-fast-provider" data-i18n="fastProviderLabel">軽量プロバイダ:</label>
+                  <select id="cfg-fast-provider" class="form-select">
+                    <option value="inherit" data-i18n="inheritProviderOption">-- 標準と同じプロバイダを継承 --</option>
+                    <option value="syki-lite">syki-lite (Local / Auto-Sleep 0MB Idle)</option>
+                    <option value="gemini">Google Gemini (Gemini 3.5 Flash-Lite)</option>
+                    <option value="openai">OpenAI (GPT-6 Luna)</option>
+                    <option value="claude">Anthropic Claude (Claude 5.5 Haiku via OpenRouter)</option>
+                    <option value="groq">Groq (Ultra High Speed / Llama 4)</option>
+                    <option value="deepseek">DeepSeek (DeepSeek-V4)</option>
+                    <option value="qwen">Alibaba Qwen (Qwen Turbo)</option>
+                    <option value="mistral">Mistral AI (Mistral Small)</option>
+                    <option value="openrouter">OpenRouter</option>
+                    <option value="ollama">Ollama (Local)</option>
+                    <option value="lmstudio">LM Studio (Local)</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="cfg-fast-model" data-i18n="fastModelLabel">軽量モデル名（空欄時は標準を流用）:</label>
+                  <input type="text" id="cfg-fast-model" list="fast-model-suggestions" data-i18n-placeholder="autoFilledByProvider" placeholder="プロバイダ選択で自動入力">
+                  <datalist id="fast-model-suggestions">
+                    <option value="syki-lite-v5">syki-lite v5 (Local / Qwen3-4B)</option>
+                    <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite (Google Cloud)</option>
+                    <option value="gpt-6-luna">GPT-6 Luna (OpenAI)</option>
+                  </datalist>
+                </div>
+                <details class="ai-override-box">
+                  <summary><span data-i18n="tierAdvancedOverrideSummary">詳細設定（文字数上限・別接続先）</span></summary>
+                  <div class="ai-override-body">
+                    <div class="form-group">
+                      <label for="cfg-fast-max-input" data-i18n="fastMaxInputLabel">入力文字数上限 (0 = 既定 300):</label>
+                      <input type="number" id="cfg-fast-max-input" min="0" max="50000" placeholder="0 = 300">
+                    </div>
+                    <div class="form-group">
+                      <label for="cfg-fast-max-output" data-i18n="fastMaxOutputLabel">最大出力文字数 (0 = 既定 300):</label>
+                      <input type="number" id="cfg-fast-max-output" min="0" max="32000" placeholder="0 = 300">
+                    </div>
+                    <div class="form-group">
+                      <label for="cfg-fast-url" data-i18n="fastBaseUrlLabel">別接続先 URL（空欄時は標準を継承）:</label>
+                      <input type="text" id="cfg-fast-url" data-i18n-placeholder="inheritStandardPlaceholder" placeholder="空欄 = 標準を継承">
+                    </div>
+                    <div class="form-group" style="margin-bottom: 0;">
+                      <label for="cfg-fast-key" data-i18n="fastApiKeyLabel">別 APIキー（空欄時は標準を継承）:</label>
+                      <input type="password" id="cfg-fast-key" data-i18n-placeholder="inheritStandardPlaceholder" placeholder="空欄 = 標準を継承">
+                    </div>
+                  </div>
+                </details>
+              </div>
+
+              <div id="text-tier-panel-thinking" class="hidden">
+                <p class="ai-tier-role-hint" data-i18n="tierHintThinking">長文（1500字以上）や複雑な推論が必要なときに自動で切り替わります。</p>
+                <div class="form-group">
+                  <label for="cfg-thinking-provider" data-i18n="thinkingProviderLabel">思考プロバイダ:</label>
+                  <select id="cfg-thinking-provider" class="form-select">
+                    <option value="inherit" data-i18n="inheritProviderOption">-- 標準と同じプロバイダを継承 --</option>
+                    <option value="gemini">Google Gemini (Gemini 4 Argon)</option>
+                    <option value="openai">OpenAI (GPT-6 Astra)</option>
+                    <option value="claude">Anthropic Claude (Claude 5.5 Opus via OpenRouter)</option>
+                    <option value="deepseek">DeepSeek (DeepSeek-R1)</option>
+                    <option value="qwen">Alibaba Qwen (Qwen Max)</option>
+                    <option value="mistral">Mistral AI (Mistral Large)</option>
+                    <option value="openrouter">OpenRouter</option>
+                    <option value="ollama">Ollama (Local / DeepSeek R1)</option>
+                    <option value="syki-lite">syki-lite (Local / Auto-Sleep 0MB Idle)</option>
+                    <option value="lmstudio">LM Studio (Local)</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="cfg-thinking-model" data-i18n="thinkingModelLabel">思考モデル名（空欄時は標準を流用）:</label>
+                  <input type="text" id="cfg-thinking-model" list="thinking-model-suggestions" data-i18n-placeholder="autoFilledByProvider" placeholder="プロバイダ選択で自動入力">
+                  <datalist id="thinking-model-suggestions">
+                    <option value="gemini-4-argon">Gemini 4 Argon (Google Cloud / Coding &amp; Reasoning)</option>
+                    <option value="gpt-6-astra">GPT-6 Astra (OpenAI / Deep Reasoning)</option>
+                    <option value="anthropic/claude-opus-5-5">Claude 5.5 Opus (Anthropic)</option>
+                    <option value="deepseek-reasoner">DeepSeek-R1 (DeepSeek)</option>
+                    <option value="syki-lite-v5">syki-lite v5 (Local / Qwen3-4B)</option>
+                  </datalist>
+                </div>
+                <details class="ai-override-box">
+                  <summary><span data-i18n="tierAdvancedOverrideSummary">詳細設定（文字数上限・別接続先）</span></summary>
+                  <div class="ai-override-body">
+                    <div class="form-group">
+                      <label for="cfg-force-thinking-input" data-i18n="forceThinkingInputLabel">自動切替の入力文字数 (0 = 既定 1500):</label>
+                      <input type="number" id="cfg-force-thinking-input" min="0" max="100000" placeholder="0 = 1500">
+                    </div>
+                    <div class="form-group">
+                      <label for="cfg-thinking-max-output" data-i18n="thinkingMaxOutputLabel">最大出力文字数 (0 = 無制限):</label>
+                      <input type="number" id="cfg-thinking-max-output" min="0" max="100000" placeholder="0 = 無制限">
+                    </div>
+                    <div class="form-group">
+                      <label for="cfg-thinking-url" data-i18n="thinkingBaseUrlLabel">別接続先 URL（空欄時は標準を継承）:</label>
+                      <input type="text" id="cfg-thinking-url" placeholder="空欄 = 標準を継承">
+                    </div>
+                    <div class="form-group" style="margin-bottom: 0;">
+                      <label for="cfg-thinking-key" data-i18n="thinkingApiKeyLabel">別 APIキー（空欄時は標準を継承）:</label>
+                      <input type="password" id="cfg-thinking-key" placeholder="空欄 = 標準を継承">
+                    </div>
+                  </div>
+                </details>
+              </div>
+            </div>
+            <div class="form-group inline-group" style="margin-top: 10px;">
+              <label>
+                <input type="checkbox" id="cfg-ai-correction" checked> <span data-i18n="aiCorrectionLabel">Enable AI typo & error correction (Alt+C)</span>
+              </label>
+            </div>
+            <div class="form-group inline-group">
+              <label>
+                <input type="checkbox" id="cfg-auto-enabled" checked> <span data-i18n="enableAutocomplete">Enable inline autocomplete (Ghost Text)</span>
+              </label>
+            </div>
+            <div class="form-group inline-group">
+              <label>
+                <input type="checkbox" id="cfg-paste-image-ocr" checked> <span data-i18n="pasteImageOcrLabel">Automatically transcribe pasted images (Ctrl+V) using Gemini OCR</span>
+              </label>
+            </div>
+
+            <!-- AI詳細オプション -->
+            <div class="settings-section-header" style="margin-top: 18px;">
+              <h4 data-i18n="sectionAIAdvanced">詳細設定：システムプロンプト・接続継承・書き換え履歴</h4>
+            </div>
+            <div class="form-group inline-group" style="margin-bottom: 12px;">
+              <label>
+                <input type="checkbox" id="cfg-inherit-to-all" checked> <span data-i18n="inheritToAllLabel">Inherit text LLM connection (API Key) to Vision & Image settings if empty (Dedicated image models are kept)</span>
+              </label>
+            </div>
+            <div class="form-group">
+              <label for="cfg-system-prompt" data-i18n="systemPromptLabel">System Prompt:</label>
+              <textarea id="cfg-system-prompt" rows="2" placeholder="You are a helpful assistant. Provide concise, accurate markdown responses."></textarea>
+            </div>
+            <div class="form-group inline-group" style="margin-top: 10px;">
+              <label>
+                <input type="checkbox" id="cfg-rewrite-history-link" checked> <span data-i18n="rewriteHistoryLinkOptionLabel">Insert history link after a rewrite</span>
+              </label>
+              <small data-i18n="rewriteHistoryLinkOptionHint">Adds a Markdown link to the archived history file after the rewritten text: on a line of its own under a paragraph, at the end of the line for a single line. The preview does not show it.</small>
+            </div>
+
+            <!-- Autocomplete -->
+            <div class="settings-section-header" style="margin-top: 18px;">
+              <h4 data-i18n="sectionAutocomplete">詳細設定：インライン補完 (Ghost Text) 接続上書き</h4>
+            </div>
+            <div id="ghost-local-box" class="form-group" style="padding: 10px 12px; border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-field); margin-bottom: 10px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                <div>
+                  <strong>syki-ghost v4.7</strong>
+                  <small style="display:block; color: var(--text-muted);" data-i18n="ghostLocalDesc">日本語入力予測専用モデル (178 MB + CPU ランタイム 24 MB・MIT / 約85ms・自動休眠)</small>
+                </div>
+                <div style="display:flex; gap:6px; align-items:center;">
+                  <button type="button" id="btn-ghost-install" class="btn btn-primary btn-sm" data-i18n="ghostBtnInstall">ダウンロードして使う</button>
+                  <button type="button" id="btn-ghost-use" class="btn btn-sm" data-i18n="ghostBtnUse" hidden>syki-ghost に切替</button>
+                  <button type="button" id="btn-ghost-cancel" class="btn btn-sm" data-i18n="cancel" hidden>キャンセル</button>
+                  <button type="button" id="btn-ghost-remove" class="btn btn-sm" data-i18n="localRemoveBtn" hidden>削除</button>
+                </div>
+              </div>
+              <div id="ghost-local-status" style="margin-top:6px; font-size:12px; color: var(--text-muted);" data-i18n="localCheckingStatus">確認中...</div>
+              <progress id="ghost-local-progress" max="100" value="0" style="width:100%; height:6px; margin-top:6px;" hidden></progress>
+            </div>
+            <div class="form-group">
+              <label for="cfg-auto-tokens" data-i18n="autoMaxTokensLabel">Ghost Text Max Tokens (5–100, default 30):</label>
+              <input type="number" id="cfg-auto-tokens" min="5" max="100" value="30">
+            </div>
+            <details class="ai-override-box">
+              <summary><span data-i18n="aiOverrideSummary">Connection &amp; model override</span><span class="ai-override-badge"></span></summary>
+              <div class="ai-override-body">
+                <div class="form-group">
+                  <label for="cfg-auto-base-url" data-i18n="apiBaseUrlLabel">API Base URL:</label>
+                  <input type="text" id="cfg-auto-base-url" placeholder="syki-ghost://local or http://localhost:11434">
+                </div>
+                <div class="form-group">
+                  <label for="cfg-auto-model" data-i18n="modelNameLabel">Model Name:</label>
+                  <input type="text" id="cfg-auto-model" list="auto-model-suggestions" placeholder="syki-ghost, gemini-flash-lite-latest, qwen2.5:latest etc.">
+                  <datalist id="auto-model-suggestions">
+                    <option value="syki-ghost">syki-ghost v4.7 (Local / ~85ms CPU)</option>
+                    <option value="qwen2.5:latest">Qwen 2.5 (Ollama / Local)</option>
+                    <option value="gemma4:latest">Gemma 4 (Ollama / Local)</option>
+                    <option value="gemini-flash-lite-latest">Gemini Flash Lite (Google Cloud)</option>
+                    <option value="gpt-6-luna">GPT-6 Luna (OpenAI)</option>
+                  </datalist>
+                </div>
+                <div class="form-group">
+                  <label for="cfg-auto-api-key" data-i18n="apiKeyLabel">API Key (for cloud APIs):</label>
+                  <input type="password" id="cfg-auto-api-key" placeholder="sk-... or AIzaSy... (leave empty for local models)">
+                </div>
+              </div>
+            </details>
+
+            <!-- Decision Model (syki.flow.decide) -->
+            <div class="settings-section-header" style="margin-top: 18px;">
+              <h4 data-i18n="sectionDecisionModel">Decision Model</h4>
+            </div>
+            <div class="form-group">
+              <label class="checkbox-label">
+                <input type="checkbox" id="cfg-action-intent-router" checked>
+                <span data-i18n="actionIntentRouterLabel">Auto-route AI bar &amp; voice input by intent (search / diagram / edit / agent)</span>
+              </label>
+              <small data-i18n="actionIntentRouterHint">Uses the Decision Model (~360ms, 0 output tokens) with screen state and recent history to jump straight to the right action.</small>
+            </div>
+            <div id="decision-local-box" class="form-group" style="padding: 10px 12px; border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-field); margin-bottom: 10px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                <div>
+                  <strong>syki-decision v1.2</strong>
+                  <small style="display:block; color: var(--text-muted);"><span data-i18n="decisionLocalDescPrefix">意図ルーティング専用ローカルモデル (81.7 MB / </span><a href="https://ai.google.dev/gemma/terms" target="_blank" rel="noopener noreferrer">Gemma Terms of Use</a><span data-i18n="decisionLocalDescSuffix"> / 約18–68ms・自動休眠)</span></small>
+                </div>
+                <div style="display:flex; gap:6px; align-items:center;">
+                  <button type="button" id="btn-decision-install" class="btn btn-primary btn-sm" data-i18n="ghostBtnInstall">ダウンロードして使う</button>
+                  <button type="button" id="btn-decision-use" class="btn btn-sm" data-i18n="decisionBtnUse" hidden>syki-decision に切替</button>
+                  <button type="button" id="btn-decision-cancel" class="btn btn-sm" data-i18n="cancel" hidden>キャンセル</button>
+                  <button type="button" id="btn-decision-remove" class="btn btn-sm" data-i18n="localRemoveBtn" hidden>削除</button>
+                </div>
+              </div>
+              <div id="decision-local-status" style="margin-top:6px; font-size:12px; color: var(--text-muted);" data-i18n="localCheckingStatus">確認中...</div>
+              <progress id="decision-local-progress" max="100" value="0" style="width:100%; height:6px; margin-top:6px;" hidden></progress>
+            </div>
+            <details class="ai-override-box">
+              <summary><span data-i18n="aiOverrideSummary">Connection &amp; model override</span><span class="ai-override-badge"></span></summary>
+              <div class="ai-override-body">
+                <div class="form-group">
+                  <label for="cfg-action-base-url" data-i18n="apiBaseUrlLabel">API Base URL:</label>
+                  <input type="text" id="cfg-action-base-url" placeholder="syki-decision://local or https://generativelanguage.googleapis.com">
+                </div>
+                <div class="form-group">
+                  <label for="cfg-action-model" data-i18n="modelNameLabel">Model Name:</label>
+                  <input type="text" id="cfg-action-model" list="action-model-suggestions" placeholder="syki-decision-v1.2">
+                  <datalist id="action-model-suggestions">
+                    <option value="syki-decision-v1.2">syki-decision v1.2 (Local / ~18–68ms CPU)</option>
+                    <option value="gemini-decision-1">Gemini Decision 1 (Google / 0-output-token)</option>
+                    <option value="jev-latest">JEV Latest (TypeSafe)</option>
+                    <option value="gpt-6-luna">GPT-6 Luna (OpenAI Decisions)</option>
+                    <option value="gemini-flash-lite-latest">Gemini Flash Lite (Google Cloud)</option>
+                    <option value="qwen2.5:latest">Qwen 2.5 (Ollama / Local)</option>
+                  </datalist>
+                  <small data-i18n="actionModelHint">Blank = gemini-decision-1. Decision models: gemini-decision-1 (Google), jev-latest (TypeSafe) or gpt-6-luna (OpenAI Decisions API).</small>
+                </div>
+                <div class="form-group">
+                  <label for="cfg-action-api-key" data-i18n="apiKeyLabel">API Key (for cloud APIs):</label>
+                  <input type="password" id="cfg-action-api-key" placeholder="sk-... or AIzaSy... (leave empty to reuse key)">
+                </div>
+              </div>
+            </details>
+
+            <!-- Vision OCR & Analysis -->
+            <div class="settings-section-header" style="margin-top: 18px;">
+              <h4 data-i18n="sectionVisionOCR">Image OCR & Vision</h4>
+            </div>
+            <small style="display: block; margin: 0 0 12px 0;" data-i18n="pasteImageOcrHint">When it is off, or the image model has no API setup, a pasted image is saved to assets and linked instead (like Ctrl+Shift+V).</small>
+            <div class="form-group">
+              <label for="cfg-vision-prompt" data-i18n="visionPromptLabel">Vision prompt instruction:</label>
+              <textarea id="cfg-vision-prompt" rows="2" placeholder="Transcribe the content of this image (text, diagrams, tables, code, etc.) into structured, faithful Markdown format."></textarea>
+            </div>
+            <details class="ai-override-box">
+              <summary><span data-i18n="aiOverrideSummary">Connection &amp; model override</span><span class="ai-override-badge"></span></summary>
+              <div class="ai-override-body">
+                <div class="form-group">
+                  <label for="cfg-vision-base-url" data-i18n="apiBaseUrlLabel">API Base URL:</label>
+                  <input type="text" id="cfg-vision-base-url" placeholder="https://generativelanguage.googleapis.com (Gemini) or http://localhost:11434 (Ollama)">
+                </div>
+                <div class="form-group">
+                  <label for="cfg-vision-model" data-i18n="visionModelLabel">Vision Model Name:</label>
+                  <input type="text" id="cfg-vision-model" list="vision-model-suggestions" placeholder="gemini-flash-lite-latest">
+                  <datalist id="vision-model-suggestions">
+                    <option value="gemini-3.8-flash">Gemini 3.8 Flash (Cloud / Top Multimodal OCR)</option>
+                    <option value="gemini-flash-lite-latest">Gemini Flash Lite (Cloud / Fast & Free Tier)</option>
+                    <option value="qwen3-vl:latest">Qwen 3 VL (Local Ollama / Top OCR & Diagrams)</option>
+                  </datalist>
+                </div>
+                <div class="form-group">
+                  <label for="cfg-vision-api-key" data-i18n="visionApiKeyLabel">Vision API Key (Cloud only):</label>
+                  <div style="display: flex; gap: 8px;">
+                    <input type="password" id="cfg-vision-api-key" placeholder="AIzaSy... or sk-... (leave empty for local models)" style="flex: 1;">
+                    <button type="button" class="btn-secondary btn-get-gemini-key" data-i18n="btnGetApiKey" style="padding: 4px 12px; font-size: 12px; white-space: nowrap;">Get API key ↗</button>
+                  </div>
+                </div>
+              </div>
+            </details>
+
+            <!-- Voice Input -->
+            <div class="settings-section-header" style="margin-top: 18px;">
+              <h4 data-i18n="sectionVoiceInput">Voice input</h4>
+            </div>
+            <div class="form-group" id="cfg-voice-credential-hint" data-i18n="voiceCredentialHint">Uses the API key from the image OCR settings</div>
+            <div class="voice-profile" id="voice-profile-rt">
+              <div class="settings-subhead" data-i18n="voiceProfileRealtime">Realtime: voice input, the ask / rewrite bars, dropped audio files</div>
+              <small data-i18n="voiceProfileRealtimeHint">Short recordings you wait for. A fast model suits them.</small>
+              <div class="form-group" id="speech-engine-choice-rt">
+                <label for="cfg-speech-engine-rt" data-i18n="speechEngineLabel">Engine:</label>
+                <select id="cfg-speech-engine-rt" class="form-select">
+                  <option value="gemini" data-i18n="speechEngineGemini">Gemini (cloud)</option>
+                  <option value="whisper-local" data-i18n="speechEngineWhisper">Local (speech.cpp / Haas-ja, offline)</option>
+                </select>
+              </div>
+              <div id="voice-gemini-rt">
+                <div class="form-group">
+                  <label for="cfg-voice-model-rt" data-i18n="voiceModelLabel">Voice model:</label>
+                  <input type="text" id="cfg-voice-model-rt" list="voice-model-suggestions" placeholder="gemini-3.5-transcribe">
+                  <datalist id="voice-model-suggestions">
+                    <option value="gemini-3.5-transcribe">Gemini 3.5 Transcribe (Recommended)</option>
+                    <option value="gemini-flash-lite-latest">Gemini Flash Lite (generateContent)</option>
+                  </datalist>
+                  <small data-i18n="voiceModelHint">Auto uses the Interactions API for models named ...transcribe and generateContent for all others.</small>
+                </div>
+              </div>
+              <div id="speech-whisper-rt" class="hidden">
+                <div class="form-group">
+                  <label for="cfg-speech-model-rt" data-i18n="speechModelLabel">Model</label>
+                  <select id="cfg-speech-model-rt" class="form-select"></select>
+                  <small id="speech-model-note-rt"></small>
+                  <div id="speech-model-actions-rt" style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px;">
+                    <span id="speech-model-status-rt" style="flex: 1; min-width: 160px;"></span>
+                    <button type="button" id="btn-speech-model-install-rt" class="btn-secondary" data-i18n="speechDownload">Download</button>
+                    <button type="button" id="btn-speech-model-remove-rt" class="btn-secondary hidden" data-i18n="speechRemove">Remove</button>
+                    <button type="button" id="btn-speech-model-cancel-rt" class="btn-secondary hidden" data-i18n="speechCancel">Cancel</button>
+                  </div>
+                  <progress id="speech-model-progress-rt" class="hidden" max="100" value="0" style="width: 100%; margin-top: 6px;"></progress>
+                </div>
+                <div id="speech-custom-path-rt" class="form-group hidden">
+                  <label for="cfg-speech-model-path-rt" data-i18n="speechModelPathLabel">Model file (ggml .bin):</label>
+                  <div style="display: flex; gap: 8px;">
+                    <input type="text" id="cfg-speech-model-path-rt" spellcheck="false" autocomplete="off" style="flex: 1;">
+                    <button type="button" id="btn-speech-model-browse-rt" class="btn-secondary" data-i18n="btnBrowse">Browse...</button>
+                  </div>
+                  <small data-i18n="speechModelPathHint">Choose "All Files" in the dialog to see .bin files. A Whisper model in ggml format is required.</small>
+                  <small id="speech-model-path-result-rt"></small>
+                </div>
+                <div id="speech-custom-url-rt" class="form-group hidden">
+                  <label for="cfg-speech-model-url-rt" data-i18n="speechModelUrlLabel">Model URL (https):</label>
+                  <input type="text" id="cfg-speech-model-url-rt" spellcheck="false" autocomplete="off" placeholder="https://huggingface.co/.../ggml-....bin">
+                  <label for="cfg-speech-model-sha-rt" style="margin-top: 6px;" data-i18n="speechModelShaLabel">SHA-256 (optional):</label>
+                  <input type="text" id="cfg-speech-model-sha-rt" spellcheck="false" autocomplete="off">
+                  <small data-i18n="speechModelUrlHint">Optional but recommended: the download is verified against it.</small>
+                </div>
+                <div class="form-group" style="margin-top: 8px;">
+                  <label class="checkbox-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+                    <input type="checkbox" id="cfg-speech-streaming-rt">
+                    <span data-i18n="speechStreamingLabel">ストリーミング文字起こし (発話中に逐次入力)</span>
+                  </label>
+                </div>
+                <div class="form-group" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;"><small id="speech-ready-hint-rt"></small><button type="button" id="btn-speech-quick-runtime-rt" class="btn-secondary hidden" style="font-size: 11px; padding: 2px 8px;" data-i18n="speechDownloadEngine"></button></div>
+              </div>
+            </div>
+
+            <div class="voice-profile" id="voice-profile-bt">
+              <div class="settings-subhead" data-i18n="voiceProfileBatch">Batch: meeting recording, hot folder, Mobile Capture, Mobile Drop</div>
+              <small data-i18n="voiceProfileBatchHint">Long or unattended recordings. The most accurate model suits them.</small>
+              <div class="form-group" id="speech-engine-choice-bt">
+                <label for="cfg-speech-engine-bt" data-i18n="speechEngineLabel">Engine:</label>
+                <select id="cfg-speech-engine-bt" class="form-select">
+                  <option value="gemini" data-i18n="speechEngineGemini">Gemini (cloud)</option>
+                  <option value="whisper-local" data-i18n="speechEngineWhisper">Local (speech.cpp / Haas-ja, offline)</option>
+                </select>
+              </div>
+              <div id="voice-gemini-bt">
+                <div class="form-group">
+                  <label for="cfg-voice-model-bt" data-i18n="voiceModelLabel">Voice model:</label>
+                  <input type="text" id="cfg-voice-model-bt" list="voice-model-suggestions" placeholder="gemini-3.5-transcribe">
+                  <small data-i18n="voiceModelHint">Auto uses the Interactions API for models named ...transcribe and generateContent for all others.</small>
+                </div>
+              </div>
+              <div id="speech-whisper-bt" class="hidden">
+                <div class="form-group">
+                  <label for="cfg-speech-model-bt" data-i18n="speechModelLabel">Model</label>
+                  <select id="cfg-speech-model-bt" class="form-select"></select>
+                  <small id="speech-model-note-bt"></small>
+                  <div id="speech-model-actions-bt" style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px;">
+                    <span id="speech-model-status-bt" style="flex: 1; min-width: 160px;"></span>
+                    <button type="button" id="btn-speech-model-install-bt" class="btn-secondary" data-i18n="speechDownload">Download</button>
+                    <button type="button" id="btn-speech-model-remove-bt" class="btn-secondary hidden" data-i18n="speechRemove">Remove</button>
+                    <button type="button" id="btn-speech-model-cancel-bt" class="btn-secondary hidden" data-i18n="speechCancel">Cancel</button>
+                  </div>
+                  <progress id="speech-model-progress-bt" class="hidden" max="100" value="0" style="width: 100%; margin-top: 6px;"></progress>
+                </div>
+                <div id="speech-custom-path-bt" class="form-group hidden">
+                  <label for="cfg-speech-model-path-bt" data-i18n="speechModelPathLabel">Model file (ggml .bin):</label>
+                  <div style="display: flex; gap: 8px;">
+                    <input type="text" id="cfg-speech-model-path-bt" spellcheck="false" autocomplete="off" style="flex: 1;">
+                    <button type="button" id="btn-speech-model-browse-bt" class="btn-secondary" data-i18n="btnBrowse">Browse...</button>
+                  </div>
+                  <small data-i18n="speechModelPathHint">Choose "All Files" in the dialog to see .bin files. A Whisper model in ggml format is required.</small>
+                  <small id="speech-model-path-result-bt"></small>
+                </div>
+                <div id="speech-custom-url-bt" class="form-group hidden">
+                  <label for="cfg-speech-model-url-bt" data-i18n="speechModelUrlLabel">Model URL (https):</label>
+                  <input type="text" id="cfg-speech-model-url-bt" spellcheck="false" autocomplete="off" placeholder="https://huggingface.co/.../ggml-....bin">
+                  <label for="cfg-speech-model-sha-bt" style="margin-top: 6px;" data-i18n="speechModelShaLabel">SHA-256 (optional):</label>
+                  <input type="text" id="cfg-speech-model-sha-bt" spellcheck="false" autocomplete="off">
+                  <small data-i18n="speechModelUrlHint">Optional but recommended: the download is verified against it.</small>
+                </div>
+                <div class="form-group" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;"><small id="speech-ready-hint-bt"></small><button type="button" id="btn-speech-quick-runtime-bt" class="btn-secondary hidden" style="font-size: 11px; padding: 2px 8px;" data-i18n="speechDownloadEngine"></button></div>
+              </div>
+            </div>
+
+            <div class="form-row" style="display: flex; gap: 12px;">
+              <div class="form-group" style="flex: 2;">
+                <label for="cfg-voice-language" data-i18n="voiceLanguageLabel">Language codes:</label>
+                <input type="text" id="cfg-voice-language" placeholder="ja-JP, en-US" spellcheck="false" autocomplete="off">
+                <small data-i18n="voiceLanguageHint">Comma separated. Empty = auto-detect (mixed languages work too).</small>
+              </div>
+              <div class="form-group" style="flex: 1;">
+                <label for="cfg-voice-mode" data-i18n="voiceModeLabel">Mode:</label>
+                <select id="cfg-voice-mode" class="form-select">
+                  <option value="smart" data-i18n="voiceModeSmart">Smart</option>
+                  <option value="verbatim" data-i18n="voiceModeVerbatim">Verbatim</option>
+                </select>
+                <small data-i18n="voiceModeHint">Smart drops fillers and tidies the text; Verbatim keeps every word.</small>
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="cfg-voice-vocabulary" data-i18n="voiceVocabularyLabel">Custom vocabulary:</label>
+              <textarea id="cfg-voice-vocabulary" rows="2" spellcheck="false"></textarea>
+              <small data-i18n="voiceVocabularyHint">One term per line (names, jargon). Up to 100 recommended.</small>
+            </div>
+            <div class="form-group inline-group">
+              <label>
+                <input type="checkbox" id="cfg-bar-voice" checked> <span data-i18n="barVoiceLabel">Voice button in the ask, rewrite and command bars</span>
+              </label>
+              <small data-i18n="barVoiceHint">A microphone button in the bars of Ctrl+L, Ctrl+K and Ctrl+E (AI mode). What you say goes into the box; Enter sends it. It uses the Realtime engine above.</small>
+            </div>
+            <div class="form-group inline-group hidden" id="cfg-voice-system-audio-group">
+              <label>
+                <input type="checkbox" id="cfg-voice-system-audio"> <span data-i18n="voiceSystemAudioLabel">Also record the sound this PC plays (Zoom, video)</span>
+              </label>
+              <small id="voice-meeting-consent" data-i18n="voiceSystemAudioConsent" style="color: var(--text-muted);">Other participants' voices are recorded and sent to the transcription service. Tell them first.</small>
+              <small data-i18n="voiceSystemAudioHint">Records the microphone and the sound coming out of this PC (Zoom's other participants, a video) as one recording, then transcribes it piece by piece. Nothing changes for the call: the other side hears you as before, and you keep hearing them. The other participants' voices are sent to the transcription service too (Gemini, unless the on-device engine is used), so tell everyone in the meeting first. Zoom's speaker must be the PC's default output (or "Same as System"). A long meeting can take a few minutes to transcribe after you stop.</small>
+              <div style="display: flex; align-items: center; gap: 8px; margin-top: 6px;">
+                <button type="button" id="btn-check-meeting-audio" class="btn-secondary" data-i18n="voiceMeetingCheck">Check audio devices</button>
+                <small id="meeting-audio-check-result"></small>
+              </div>
+            </div>
+            <div class="form-group inline-group">
+              <label>
+                <input type="checkbox" id="cfg-voice-refine-enabled" checked> <span data-i18n="voiceRefineLabel">Tidy the transcript with a second model</span>
+              </label>
+              <small data-i18n="voiceRefineHint">Removes fillers and self-corrections and fits the line you are on (lists, tasks, tables). With text selected, what you say is applied to the selection as an edit instruction. If it fails or is slow, the transcript is inserted as spoken.</small>
+            </div>
+            <div class="form-group">
+              <label for="cfg-voice-refine-model" data-i18n="voiceRefineModelLabel">Refine model:</label>
+              <input type="text" id="cfg-voice-refine-model" list="voice-refine-model-suggestions" placeholder="gemini-flash-lite-latest" spellcheck="false" autocomplete="off">
+              <datalist id="voice-refine-model-suggestions">
+                <option value="gemini-flash-lite-latest">Gemini Flash Lite (Fast &amp; Low Latency)</option>
+                <option value="gemini-3.8-flash">Gemini 3.8 Flash (High Quality)</option>
+                <option value="gemini-4-hydrogen">Gemini 4 Hydrogen (Fast Daily)</option>
+              </datalist>
+            </div>
+            <div class="form-group">
+              <label for="cfg-voice-prompt" data-i18n="voicePromptLabel">Transcription prompt:</label>
+              <textarea id="cfg-voice-prompt" rows="2"></textarea>
+              <small data-i18n="voicePromptHint">Used only by generateContent-style models.</small>
+            </div>
+
+            <!-- Whisper (on-device): the program and the options the two profiles share; each profile picks its engine and model above -->
+            <div id="speech-engine-block">
+              <div class="settings-section-header" style="margin-top: 18px;">
+                <h4 data-i18n="sectionSpeechEngine">Local speech (speech.cpp / Haas-ja)</h4>
+              </div>
+              <small data-i18n="speechEngineHint">Both kinds share one local speech engine and these options; each picks its own model above.</small>
+              <div id="speech-whisper-panel">
+                <div id="speech-unsupported" class="form-group hidden"><small data-i18n="speechUnsupported">On-device Whisper is only available on Windows (x64) for now.</small></div>
+                <div class="form-group">
+                  <label data-i18n="speechRuntimeLabel">Speech engine (speech.cpp)</label>
+                  <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                    <span id="speech-runtime-status" style="flex: 1; min-width: 160px;"></span>
+                    <button type="button" id="btn-speech-runtime-install" class="btn-secondary" data-i18n="speechDownload">Download</button>
+                    <button type="button" id="btn-speech-runtime-remove" class="btn-secondary hidden" data-i18n="speechRemove">Remove</button>
+                    <button type="button" id="btn-speech-runtime-cancel" class="btn-secondary hidden" data-i18n="speechCancel">Cancel</button>
+                  </div>
+                  <progress id="speech-runtime-progress" class="hidden" max="100" value="0" style="width: 100%; margin-top: 6px;"></progress>
+                </div>
+                <details id="speech-advanced" class="form-group">
+                  <summary data-i18n="speechAdvanced">Advanced</summary>
+                  <div class="form-group">
+                    <label for="cfg-speech-language" data-i18n="speechLanguageLabel">Language:</label>
+                    <input type="text" id="cfg-speech-language" placeholder="ja" spellcheck="false" autocomplete="off">
+                    <small data-i18n="speechLanguageHint">Empty = auto-detect. Examples: ja, en</small>
+                  </div>
+                  <div class="form-group">
+                    <label for="cfg-speech-prompt" data-i18n="speechPromptLabel">Initial prompt:</label>
+                    <textarea id="cfg-speech-prompt" rows="2" spellcheck="false"></textarea>
+                    <small data-i18n="speechPromptHint">Names or terms to bias recognition toward.</small>
+                  </div>
+                  <div class="form-group inline-group">
+                    <label>
+                      <input type="checkbox" id="cfg-speech-cloud-fallback"> <span data-i18n="speechCloudFallbackLabel">If Whisper fails, retry with Gemini (sends the audio out)</span>
+                    </label>
+                  </div>
+                  <div class="form-group inline-group">
+                    <label>
+                      <input type="checkbox" id="cfg-speech-diarize"> <span data-i18n="speechDiarizeLabel">Speaker identification (Diarization: label speakers in meetings)</span>
+                    </label>
+                  </div>
+                  <div id="speech-addon-row-diarize" class="form-group hidden" style="margin-left: 20px; margin-top: 2px; margin-bottom: 8px;">
+                    <small style="color: var(--text-muted);">Nemotron-3 Diarization (~106MB):</small>
+                    <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 2px;">
+                      <span id="speech-addon-status-diarize" style="font-size: 0.85em;"></span>
+                      <button type="button" id="btn-speech-addon-install-diarize" class="btn-secondary btn-sm" data-i18n="speechDownload">Download</button>
+                      <button type="button" id="btn-speech-addon-remove-diarize" class="btn-secondary btn-sm hidden" data-i18n="speechRemove">Remove</button>
+                      <button type="button" id="btn-speech-addon-cancel-diarize" class="btn-secondary btn-sm hidden" data-i18n="speechCancel">Cancel</button>
+                    </div>
+                    <progress id="speech-addon-progress-diarize" class="hidden" max="100" value="0" style="width: 100%; margin-top: 4px;"></progress>
+                  </div>
+                  <div class="form-group inline-group">
+                    <label>
+                      <input type="checkbox" id="cfg-speech-enhance"> <span data-i18n="speechEnhanceLabel">Audio enhancement (RE-USE: reduce background noise)</span>
+                    </label>
+                  </div>
+                  <div id="speech-addon-row-enhance" class="form-group hidden" style="margin-left: 20px; margin-top: 2px; margin-bottom: 8px;">
+                    <small style="color: var(--text-muted);">RE-USE (~38MB):</small>
+                    <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 2px;">
+                      <span id="speech-addon-status-enhance" style="font-size: 0.85em;"></span>
+                      <button type="button" id="btn-speech-addon-install-enhance" class="btn-secondary btn-sm" data-i18n="speechDownload">Download</button>
+                      <button type="button" id="btn-speech-addon-remove-enhance" class="btn-secondary btn-sm hidden" data-i18n="speechRemove">Remove</button>
+                      <button type="button" id="btn-speech-addon-cancel-enhance" class="btn-secondary btn-sm hidden" data-i18n="speechCancel">Cancel</button>
+                    </div>
+                    <progress id="speech-addon-progress-enhance" class="hidden" max="100" value="0" style="width: 100%; margin-top: 4px;"></progress>
+                  </div>
+                  <div class="form-group inline-group">
+                    <label>
+                      <input type="checkbox" id="cfg-speech-timestamps"> <span data-i18n="speechTimestampsLabel">Timestamps (prefix lines with [mm:ss])</span>
+                    </label>
+                  </div>
+                  <div id="speech-addon-row-vad" class="form-group hidden" style="margin-left: 20px; margin-top: 2px; margin-bottom: 8px;">
+                    <small style="color: var(--text-muted);">Silero VAD (~1.2MB):</small>
+                    <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 2px;">
+                      <span id="speech-addon-status-vad" style="font-size: 0.85em;"></span>
+                      <button type="button" id="btn-speech-addon-install-vad" class="btn-secondary btn-sm" data-i18n="speechDownload">Download</button>
+                      <button type="button" id="btn-speech-addon-remove-vad" class="btn-secondary btn-sm hidden" data-i18n="speechRemove">Remove</button>
+                      <button type="button" id="btn-speech-addon-cancel-vad" class="btn-secondary btn-sm hidden" data-i18n="speechCancel">Cancel</button>
+                    </div>
+                    <progress id="speech-addon-progress-vad" class="hidden" max="100" value="0" style="width: 100%; margin-top: 4px;"></progress>
+                  </div>
+                </details>
+                <div class="form-group">
+                  <small><span data-i18n="speechStorageDir">Stored in:</span> <span id="speech-storage-dir"></span></small>
+                </div>
+              </div>
+            </div>
+
+            <!-- Image Generation -->
+            <div class="settings-section-header" style="margin-top: 18px;">
+              <h4 data-i18n="sectionImageGen">Image generation</h4>
+            </div>
+            <div class="form-group">
+              <label for="cfg-diagram-style" data-i18n="diagramStyleLabel">Diagram visual style:</label>
+              <select id="cfg-diagram-style" class="form-select">
+                <option value="material" data-i18n="diagramStyleMaterial" selected>Material (default)</option>
+                <option value="sketchy" data-i18n="diagramStyleSketchy">Whiteboard</option>
+                <option value="editorial" data-i18n="diagramStyleEditorial">Editorial</option>
+                <option value="terminal" data-i18n="diagramStyleTerminal">Terminal</option>
+                <option value="ink" data-i18n="diagramStyleInk">Ink</option>
+              </select>
+              <small data-i18n="diagramStyleHint">The aesthetic theme used when generating infographic diagrams or AI image prompts.</small>
+            </div>
+            <div class="form-row" style="display: flex; gap: 12px;">
+              <div class="form-group" style="flex: 1;">
+                <label for="cfg-image-aspect-ratio" data-i18n="aspectRatioLabel">Aspect Ratio:</label>
+                <select id="cfg-image-aspect-ratio" style="background: var(--bg-input); color: var(--text-main); border: 1px solid var(--border-color); padding: 8px 10px; border-radius: 4px; font-size: 13px; width: 100%;">
+                  <option value="16:9">16:9 (Landscape - Default)</option>
+                  <option value="1:1">1:1 (Square)</option>
+                  <option value="4:3">4:3 (Standard)</option>
+                  <option value="3:4">3:4 (Portrait)</option>
+                  <option value="9:16">9:16 (Vertical)</option>
+                </select>
+              </div>
+              <div class="form-group" style="flex: 1;">
+                <label for="cfg-image-resolution" data-i18n="resolutionLabel">Resolution:</label>
+                <select id="cfg-image-resolution" style="background: var(--bg-input); color: var(--text-main); border: 1px solid var(--border-color); padding: 8px 10px; border-radius: 4px; font-size: 13px; width: 100%;">
+                  <option value="1024">1K (1024px - Standard)</option>
+                  <option value="512">0.5K (512px - Fast / Draft)</option>
+                  <option value="2048">2K (2048px - High Res)</option>
+                  <option value="4096">4K (4096px - Ultra High Res)</option>
+                </select>
+              </div>
+            </div>
+            <details class="ai-override-box">
+              <summary><span data-i18n="aiOverrideSummary">Connection &amp; model override</span><span class="ai-override-badge"></span></summary>
+              <div class="ai-override-body">
+                <div class="form-group">
+                  <label for="cfg-image-api-key" data-i18n="imageGenApiKeyLabel">Gemini API Key (for Image Gen):</label>
+                  <div style="display: flex; gap: 8px;">
+                    <input type="password" id="cfg-image-api-key" placeholder="(Inherit from Vision/Text) e.g. AIzaSy..." style="flex: 1;">
+                    <button type="button" class="btn-secondary btn-get-gemini-key" data-i18n="btnGetApiKey" style="padding: 4px 12px; font-size: 12px; white-space: nowrap;">Get API key ↗</button>
+                  </div>
+                </div>
+                <div class="form-group">
+                  <label for="cfg-image-model" data-i18n="imageModelLabel">Image Generation Model:</label>
+                  <input type="text" id="cfg-image-model" list="image-model-suggestions" placeholder="gemini-3.1-flash-lite-image">
+                  <datalist id="image-model-suggestions">
+                    <option value="gemini-nano-banana-2.1">Nano Banana 2.1 (Latest / Google Search Grounding)</option>
+                    <option value="gemini-3.1-flash-lite-image">Nano Banana 2 Lite (Fast & Lightweight / Recommended)</option>
+                    <option value="gemini-3.1-flash-image">Gemini 3.1 Flash Image (Nano Banana 2)</option>
+                    <option value="gemini-3-pro-image">Nano Banana Pro (High Fidelity)</option>
+                  </datalist>
+                </div>
+              </div>
+            </details>
+
+            <!-- Semantic search (frontend/js/semantic_settings.js): the switch, the embedding model, where the notes go, the index -->
+            <div class="settings-section-header" style="margin-top: 18px;">
+              <h4 data-i18n="sectionSemantic">Semantic search</h4>
+            </div>
+            <div class="form-group inline-group">
+              <label>
+                <input type="checkbox" id="cfg-semantic-enabled"> <span data-i18n="semanticEnableLabel">Turn on semantic search (experimental)</span>
+              </label>
+              <small data-i18n="semanticEnableHint">Finds notes close in meaning, even when they use other words, and gives the notes search its Meaning mode and Deep search. An index of your notes is made on this PC; to make it, the text of your notes is sent to the model below.</small>
+            </div>
+            <details class="ai-override-box">
+              <summary><span data-i18n="aiOverrideSummary">Connection &amp; model override</span><span class="ai-override-badge"></span></summary>
+              <div class="ai-override-body">
+                <div class="form-row" style="display: flex; gap: 12px;">
+                  <div class="form-group" style="flex: 2;">
+                    <label for="cfg-semantic-base-url" data-i18n="semanticBaseUrlLabel">Embedding model server:</label>
+                    <input type="text" id="cfg-semantic-base-url" placeholder="http://localhost:11434" spellcheck="false" autocomplete="off">
+                  </div>
+                  <div class="form-group" style="flex: 1;">
+                    <label for="cfg-semantic-model" data-i18n="semanticModelLabel">Embedding model:</label>
+                    <input type="text" id="cfg-semantic-model" list="semantic-model-suggestions" placeholder="bge-m3" spellcheck="false" autocomplete="off">
+                    <datalist id="semantic-model-suggestions">
+                      <option value="gemini-embedding-2">Gemini Embedding 2 (Google / Latest)</option>
+                      <option value="gemini-embedding-001">Gemini Embedding 001 (Google)</option>
+                      <option value="bge-m3">bge-m3 (Ollama, Japanese and English)</option>
+                      <option value="nomic-embed-text">nomic-embed-text (Ollama)</option>
+                      <option value="text-embedding-3-small">text-embedding-3-small (OpenAI)</option>
+                    </datalist>
+                  </div>
+                </div>
+                <div class="form-group">
+                  <label for="cfg-semantic-api-key" data-i18n="semanticApiKeyLabel">API key (cloud models only):</label>
+                  <input type="password" id="cfg-semantic-api-key" placeholder="(leave empty for a model on this PC)" data-i18n-placeholder="semanticApiKeyPlaceholder" autocomplete="off">
+                </div>
+              </div>
+            </details>
+            <div id="semantic-destination" class="semantic-dest hidden" data-keep role="status"></div>
+            <div id="semantic-consent-group" class="form-group inline-group hidden">
+              <label>
+                <input type="checkbox" id="cfg-semantic-consent"> <span id="semantic-consent-label"></span>
+              </label>
+              <small id="semantic-consent-note" data-i18n="semanticConsentNeeded">Until you allow it, semantic search does not work and nothing is sent.</small>
+            </div>
+            <div class="form-group semantic-index">
+              <label data-i18n="semanticIndexTitle">Index</label>
+              <div id="semantic-index-status" class="semantic-line" role="status"></div>
+              <div id="semantic-index-progress" class="semantic-line hidden" role="status"></div>
+              <div id="semantic-index-result" class="semantic-line hidden" role="status"></div>
+              <div class="semantic-buttons">
+                <button type="button" id="btn-semantic-update" class="btn-secondary" data-i18n="semanticUpdateNow">Update now</button>
+                <button type="button" id="btn-semantic-rebuild" class="btn-secondary" data-i18n="semanticRebuild">Rebuild</button>
+                <button type="button" id="btn-semantic-go" class="btn-secondary hidden" data-i18n="semanticGoAhead">Go ahead</button>
+                <button type="button" id="btn-semantic-cancel" class="btn-secondary hidden" data-i18n="semanticCancel">Stop</button>
+              </div>
+              <small data-i18n="semanticIndexHint">The index is kept outside your notes folder and can be deleted at any time. The same index is made by the command syki scrap index. Deep search also needs the text model (Text LLM above).</small>
+            </div>
+          </div>
+
+          <!-- 3. 連携 (Agent & CLI) -->
+          <div id="pane-agent" class="settings-pane hidden">
+            <!-- Section 1: コマンド (実行する) -->
+            <div class="settings-section-header">
+              <h4 data-i18n="sectionAgentCommands">コマンド (実行する)</h4>
+            </div>
+            <div class="form-group inline-group">
+              <label>
+                <input type="checkbox" id="cfg-cli-open-new-tab" checked> <span data-i18n="cliOpenNewTabLabel">Open CLI execution results in a new tab</span>
+              </label>
+            </div>
+            <div class="form-group" style="margin-top: 10px;">
+              <label for="cfg-cli-result-placement" data-i18n="cliResultPlacementLabel">Where the command's output goes:</label>
+              <select id="cfg-cli-result-placement" class="form-select">
+                <option value="below" data-i18n="cliResultPlacementBelow">Below the selected text (the selection stays)</option>
+                <option value="replace" data-i18n="cliResultPlacementReplace">Over the selected text (like a filter)</option>
+              </select>
+              <small data-i18n="cliResultPlacementHint">With text selected. Without a selection, and with results not opened in a tab, the output is added at the end of the note.</small>
+            </div>
+
+            <!-- Section 5: OS連携 (送る) -->
+            <div id="sendto-section" class="settings-section-header" style="margin-top: 18px;">
+              <h4 data-i18n="sectionSendTo">OS Integration (Send To)</h4>
+            </div>
+            <div id="sendto-card" class="local-ai-card" style="background: var(--veil-04); border: 1px solid var(--border-color); border-radius: 6px; padding: 12px 14px;">
+              <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+                <div style="display: flex; align-items: center; gap: 8px;">
+                  <strong style="font-size: 13px;" data-i18n="sendToLabel">Send To menu (image → OCR)</strong>
+                  <span id="sendto-status-badge" data-i18n="statusChecking" style="font-size: 11px; padding: 2px 8px; border-radius: 10px; background: var(--veil-10); color: var(--text-muted);">Checking...</span>
+                </div>
+                <div style="display: flex; gap: 6px;">
+                  <button type="button" id="btn-install-sendto" class="btn-secondary hidden" style="padding: 3px 10px; font-size: 11px;" data-i18n="btnInstallSendTo">Add</button>
+                  <button type="button" id="btn-uninstall-sendto" class="btn-secondary hidden" style="padding: 3px 10px; font-size: 11px;" data-i18n="btnUninstallSendTo">Remove</button>
+                </div>
+              </div>
+              <small data-i18n="sendToHint">Right-click an image file in Explorer → Send To → syki::sok (OCR) to extract its text into today's scrap.</small>
+              <small id="sendto-result-hint" style="display: block; margin-top: 4px; color: var(--text-muted);"></small>
+            </div>
+            <div id="filetypes-card" class="local-ai-card" style="background: var(--veil-04); border: 1px solid var(--border-color); border-radius: 6px; padding: 12px 14px; margin-top: 10px;">
+              <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+                <div style="display: flex; align-items: center; gap: 8px;">
+                  <strong style="font-size: 13px;" data-i18n="fileTypesLabel">Open text files with syki</strong>
+                  <span id="filetypes-status-badge" data-i18n="statusChecking" style="font-size: 11px; padding: 2px 8px; border-radius: 10px; background: var(--veil-10); color: var(--text-muted);">Checking...</span>
+                </div>
+                <div style="display: flex; gap: 6px;">
+                  <button type="button" id="btn-register-filetypes" class="btn-secondary hidden" style="padding: 3px 10px; font-size: 11px;" data-i18n="btnRegisterFileTypes">Register</button>
+                  <button type="button" id="btn-unregister-filetypes" class="btn-secondary hidden" style="padding: 3px 10px; font-size: 11px;" data-i18n="btnUnregisterFileTypes">Remove</button>
+                </div>
+              </div>
+              <small data-i18n="fileTypesHint">Adds syki to "Open with" and to the Default apps of Windows for .md, .txt, .log, .csv, .json, .html and other text types. Windows lets only you choose the default: after registering, Settings opens, where you pick syki for the types you want. Registered for this copy of the program: register again if you move it.</small>
+              <small id="filetypes-result-hint" style="display: block; margin-top: 4px; color: var(--text-muted);"></small>
+            </div>
+          </div>
+
+          <!-- 4. 同期 (Scraps) -->
+          <div id="pane-sync" class="settings-pane hidden">
+            <div class="settings-section-header" data-basic>
+              <h4 data-i18n="sectionScrapFolder">Daily scraps folder</h4>
+            </div>
+            <div class="form-group" data-basic>
+              <label for="cfg-scrap-dir" data-i18n="scrapDirLabel">Scrap folder (Google Drive, etc.):</label>
+              <div style="display: flex; gap: 8px; align-items: center;">
+                <input type="text" id="cfg-scrap-dir" placeholder="~/Documents/syki-sok/scraps" spellcheck="false" autocomplete="off" style="flex: 1;">
+                <button type="button" id="btn-browse-scrap-dir" class="btn-secondary" data-i18n="btnBrowse">Browse...</button>
+              </div>
+              <small data-i18n="scrapDirHint">デイリースクラップ、Quick Capture、パイプ出力の保存先フォルダです（Google Drive 等の同期フォルダも指定できます）。</small>
+            </div>
+          </div>
+
+          <!-- Shortcuts Config Pane -->
+          <div id="pane-shortcuts" class="settings-pane hidden">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+              <small id="shortcuts-hint" style="color: var(--text-muted);" data-i18n="shortcutsHint">Click a key button to record a new shortcut</small>
+              <button id="btn-reset-shortcuts" type="button" class="btn-secondary" style="padding: 4px 10px; font-size: 11px;" data-i18n="btnResetShortcuts">Reset to Defaults</button>
+            </div>
+            <div style="margin-bottom: 10px;">
+              <input type="text" id="cfg-shortcuts-filter" placeholder="Search shortcuts by name or key..." data-i18n-placeholder="shortcutsFilterPlaceholder" style="width: 100%; box-sizing: border-box; background: var(--bg-input); color: var(--text-main); border: 1px solid var(--border-color); padding: 6px 10px; border-radius: 4px; font-size: 12px;">
+            </div>
+            <div class="shortcuts-table-wrap">
+              <table class="shortcuts-table">
+                <thead>
+                  <tr>
+                    <th data-i18n="shortcutsHeaderAction">Command / Action</th>
+                    <th data-i18n="shortcutsHeaderKey">Shortcut Key</th>
+                  </tr>
+                </thead>
+                <tbody id="shortcuts-list-body">
+                  <!-- Dynamically rendered -->
+                </tbody>
+              </table>
+            </div>
+            <div style="margin-top: 10px; font-size: 11px; color: var(--text-muted); line-height: 1.4;" data-i18n="shortcutGlobalSummonDesc">
+              Global hotkey to bring syki::sok to front from anywhere
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-footer" style="display: flex; justify-content: flex-end; align-items: center;">
+          <div style="display: flex; gap: 8px;">
+            <button id="btn-save-settings" class="btn-primary" data-i18n="btnSave">Save</button>
+            <button id="btn-cancel-settings" class="btn-secondary" data-i18n="btnCancel">Cancel</button>
+          </div>
+        </div>
+      </div>
+    </div>

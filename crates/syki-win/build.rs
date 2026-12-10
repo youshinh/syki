@@ -120,54 +120,9 @@ fn minify_js_safe(src: &str) -> String {
     out
 }
 
-const DEFERRED_BOOT_JS: &[&str] = &[
-    "js/about_dialog.js",
-    "js/infographic_prompt.js",
-    "js/goto_line.js",
-    "js/terminal_pane.js",
-    "js/html_to_md.js",
-    "js/mermaid_tone.js",
-    "js/search_workbench.js",
-    "js/file_anchor.js",
-    "js/result_blocks.js",
-    "js/settings_modal.js",
-    "js/settings_compact.js",
-    "js/speech_settings.js",
-    "js/semantic_settings.js",
-    "js/speech_stream.js",
-    "js/preview_images.js",
-    "js/drop_zones.js",
-    "js/scrap_quote.js",
-    "js/scraps_filter.js",
-    "js/line_operations.js",
-    "js/find_replace_engine.js",
-    "js/comment_toggle.js",
-    "js/html_comments.js",
-    "js/ghost_diff.js",
-    "js/edit_ledger.js",
-    "js/llm_error.js",
-    "js/builtin_ai.js",
-    "js/secret_strip.js",
-    "js/first_run.js",
-    "js/editor_zoom.js",
-    "js/ime_guardian.js",
-    "js/disk_sync.js",
-    "js/bulk_insert.js",
-    "js/a11y.js",
-    "js/note_hash.js",
-    "js/go_text.js",
-    "js/ext_theme_sync.js",
-    "js/voice_profiles.js",
-    "js/task_manager.js",
-    "js/status_ai.js",
-    "js/voice_input.js",
-    "js/bar_voice.js",
-    "js/intent_router.js",
-    "js/note_title.js",
-    "js/action_plan.js",
-    "js/pii_masker.js",
-    "js/model_router.js",
-];
+// On-demand feature scripts are loaded via loadScript() on user trigger in frontend/js/app.js
+// rather than bundled into a 60ms timer-injected /__boot_deferred.js payload.
+const DEFERRED_BOOT_JS: &[&str] = &[];
 
 const DEFERRED_BOOT_CSS: &[&str] = &[
     "css/panels.css",
