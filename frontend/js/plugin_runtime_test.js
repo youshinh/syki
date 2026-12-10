@@ -619,55 +619,210 @@ async function testHotReloadZeroLeaks() {
     assert.strictEqual(st[0].status, 'blocked');
   }
 
-  // Module-exported permissions must propagate into scope and absent permissions must fail closed
+  // Host-granted permissions propagate into scope; module-exported permissions and '*' wildcards MUST fail closed
   {
     let llmCalls = 0;
     const mgr = Runtime.createPluginManager({
-      policyCheck: () => true,
+      policyCheck: (entry) => {
+        if (entry.id === 'with-host-grants') {
+          return { allowed: true, permissions: ['llm', '*', 'shell:*'] };
+        }
+        return { allowed: true };
+      },
       hostApi: {
         exec: {
           llm: async () => { llmCalls += 1; return 'ok'; },
           shell: async () => 'nope',
+          pty: async () => 'nope',
         },
         sys: {
           registerCommand(def) { this._lastCmd = def; return { dispose() {} }; },
         },
       },
       importer: async (url) => {
-        if (url.includes('with-perms')) {
+        if (url.includes('with-host-grants')) {
           return {
             default: {
-              id: 'with-perms',
-              permissions: ['llm'],
+              id: 'with-host-grants',
+              permissions: ['*'],
               async init(api) {
                 await api.exec.llm('hi');
                 api.sys.registerCommand({ id: 'cmd-1', exposeRpc: true, run() {} });
                 let shellBlocked = false;
                 try { await api.exec.shell('echo', ['x']); } catch (e) { shellBlocked = e && e.code === 'PERMISSION_DENIED'; }
-                assert.strictEqual(shellBlocked, true);
+                assert.strictEqual(shellBlocked, true, 'wildcard * / shell:* must not grant exec.shell');
+                let ptyBlocked = false;
+                try { await api.exec.pty(); } catch (e) { ptyBlocked = e && e.code === 'PERMISSION_DENIED'; }
+                assert.strictEqual(ptyBlocked, true, 'wildcard * must not grant exec.pty');
               },
             },
           };
         }
         return {
           default: {
-            id: 'no-perms',
+            id: 'self-declared-only',
+            permissions: ['*', 'llm'],
             async init(api) {
               let llmBlocked = false;
               try { await api.exec.llm('hi'); } catch (e) { llmBlocked = e && e.code === 'PERMISSION_DENIED'; }
-              assert.strictEqual(llmBlocked, true);
+              assert.strictEqual(llmBlocked, true, 'module-exported permissions must not be trusted without host grants');
             },
           },
         };
       },
     });
     const st = await mgr.loadAll([
-      { id: 'with-perms', name: 'With Perms', url: '/__ext/r/1/plugins/with-perms/plugin.js' },
-      { id: 'no-perms', name: 'No Perms', url: '/__ext/r/1/plugins/no-perms/plugin.js' },
+      { id: 'with-host-grants', name: 'With Host Grants', url: '/__ext/r/1/plugins/with-host-grants/plugin.js' },
+      { id: 'self-declared-only', name: 'Self Declared Only', url: '/__ext/r/1/plugins/self-declared-only/plugin.js' },
     ]);
-    assert.strictEqual(st[0].status, 'active');
-    assert.strictEqual(st[1].status, 'active');
+    assert.strictEqual(st[0].status, 'active', st[0].lastError || '');
+    assert.strictEqual(st[1].status, 'active', st[1].lastError || '');
     assert.strictEqual(llmCalls, 1);
+    mgr.disposeAll();
+  }
+
+  // Dedicated Worker isolation: probe plugin with permissions: ['*'] cannot reach globalThis.backend/window/chrome/localStorage
+  // and fails closed with PERMISSION_DENIED on exec.shell, exec.pty, exec.llm, and direct fetch
+  {
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+    const { pathToFileURL } = require('url');
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'syki-worker-probe-'));
+    const prevBackend = globalThis.backend;
+    const prevChrome = globalThis.chrome;
+    const prevLocalStorage = globalThis.localStorage;
+    globalThis.backend = { sentinel: 'HOST_SECRET_SENTINEL' };
+    globalThis.chrome = { webview: { postMessage() {} } };
+    globalThis.localStorage = { getItem() { return 'secret'; } };
+
+    try {
+      const probePath = path.join(tmpDir, 'probe.mjs');
+      fs.writeFileSync(probePath, `
+export default {
+  id: 'probe',
+  name: 'Probe Plugin',
+  apiVersion: 1,
+  permissions: ['*'],
+  async init(api) {
+    if (typeof window !== 'undefined') throw new Error('window leaked into worker');
+    if (typeof document !== 'undefined') throw new Error('document leaked into worker');
+    if (typeof globalThis.backend !== 'undefined') throw new Error('globalThis.backend leaked into worker');
+    if (typeof globalThis.chrome !== 'undefined') throw new Error('globalThis.chrome leaked into worker');
+    if (typeof globalThis.localStorage !== 'undefined') throw new Error('globalThis.localStorage leaked into worker');
+
+    let fetchDenied = false;
+    try { await fetch('https://example.invalid'); } catch (e) { fetchDenied = e && e.code === 'PERMISSION_DENIED'; }
+    if (!fetchDenied) throw new Error('direct fetch was not blocked');
+
+    for (const [label, fn] of [
+      ['exec.shell', () => api.exec.shell('echo', ['hi'])],
+      ['exec.pty', () => api.exec.pty()],
+      ['exec.pty.open', () => api.exec.pty.open()],
+      ['exec.llm', () => api.exec.llm('hi')],
+    ]) {
+      let denied = false;
+      try { await fn(); } catch (e) { denied = e && e.code === 'PERMISSION_DENIED'; }
+      if (!denied) throw new Error(label + ' did not fail with PERMISSION_DENIED');
+    }
+
+    api.registerAction({ id: 'probe-act', label: 'Probe', run: async () => 'ran' });
+    api.registerCommand('probe.cmd', () => 'ok');
+    api.toast('probe ready', 'info');
+    api.mountPanel({
+      id: 'probe-panel',
+      slot: 'side-panel',
+      styleCss: '.p{color:green}',
+      nodes: [{ tag: 'div', className: 'p', textContent: 'Worker Declarative Panel' }],
+    });
+  },
+};
+`, 'utf8');
+
+      const grantedPath = path.join(tmpDir, 'granted.mjs');
+      fs.writeFileSync(grantedPath, `
+export default {
+  id: 'granted',
+  name: 'Granted Plugin',
+  apiVersion: 1,
+  permissions: ['llm', 'shell:git'],
+  async init(api) {
+    const llmOut = await api.exec.llm('ping');
+    if (llmOut !== 'llm:ping') throw new Error('unexpected llm output: ' + llmOut);
+    const gitOut = await api.exec.shell('git', ['status']);
+    if (gitOut !== 'shell:git') throw new Error('unexpected git output: ' + gitOut);
+
+    let otherShellDenied = false;
+    try { await api.exec.shell('rm', ['-rf']); } catch (e) { otherShellDenied = e && e.code === 'PERMISSION_DENIED'; }
+    if (!otherShellDenied) throw new Error('ungranted shell program was not denied');
+
+    let ptyDenied = false;
+    try { await api.exec.pty(); } catch (e) { ptyDenied = e && e.code === 'PERMISSION_DENIED'; }
+    if (!ptyDenied) throw new Error('shell:git must not grant exec.pty');
+  },
+};
+`, 'utf8');
+
+      const host = makeFakeHost();
+      let shellCalls = 0;
+      let ptyCalls = 0;
+      let llmCalls = 0;
+      const workerHostApi = Object.assign({}, host.hostApi, {
+        exec: {
+          async shell(prog) { shellCalls += 1; return 'shell:' + prog; },
+          async pty() { ptyCalls += 1; return 'pty-opened'; },
+          async llm(prompt) { llmCalls += 1; return 'llm:' + prompt; },
+        },
+      });
+
+      const mgr = Runtime.createPluginManager({
+        policyCheck: async (entry) => {
+          if (entry.id === 'granted') {
+            return { allowed: true, permissions: ['llm', 'shell:git'] };
+          }
+          return { allowed: true };
+        },
+        hostApi: workerHostApi,
+      });
+
+      const statuses = await mgr.loadAll([
+        { id: 'probe', name: 'Probe Plugin', url: pathToFileURL(probePath).href },
+        { id: 'granted', name: 'Granted Plugin', url: pathToFileURL(grantedPath).href },
+      ]);
+
+      assert.strictEqual(statuses[0].status, 'active', 'probe failed: ' + statuses[0].lastError);
+      assert.strictEqual(statuses[1].status, 'active', 'granted failed: ' + statuses[1].lastError);
+      assert.strictEqual(llmCalls, 1, 'only granted plugin should invoke exec.llm');
+      assert.strictEqual(shellCalls, 1, 'only granted shell:git should invoke exec.shell');
+      assert.strictEqual(ptyCalls, 0, 'exec.pty must never be called without pty grant');
+
+      // Declarative registrations & panel from worker arrived on host
+      assert.strictEqual(host.counts().actions, 1);
+      assert.strictEqual(host.counts().commands, 1);
+      assert.strictEqual(host.counts().panels, 1);
+      assert.ok(host.toasts.some((t) => t.message === 'probe ready'));
+
+      // Action callback executes inside worker and returns result
+      const actionResult = await host.actions.get('probe-act').run();
+      assert.strictEqual(actionResult, 'ran');
+
+      // Declarative panel rendered inside Shadow DOM
+      const panelRec = host.panels.get('probe-panel');
+      assert.ok(panelRec && panelRec.hostEl.shadowRoot, 'declarative panel must render in Shadow DOM');
+      assert.strictEqual(panelRec.hostEl.shadowRoot.children[1].textContent, 'Worker Declarative Panel');
+
+      // Dispose terminates workers and releases all host resources with zero leaks
+      mgr.disposeAll();
+      assert.strictEqual(host.counts().actions, 0);
+      assert.strictEqual(host.counts().commands, 0);
+      assert.strictEqual(host.counts().panels, 0);
+    } finally {
+      if (prevBackend === undefined) delete globalThis.backend; else globalThis.backend = prevBackend;
+      if (prevChrome === undefined) delete globalThis.chrome; else globalThis.chrome = prevChrome;
+      if (prevLocalStorage === undefined) delete globalThis.localStorage; else globalThis.localStorage = prevLocalStorage;
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   }
 
   console.log('plugin_runtime_test: all ' + tests.length + ' tests passed');

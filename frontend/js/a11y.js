@@ -66,6 +66,7 @@
 
   let applyTabs = null;   // relabels the tab strip (set by markTabs)
   let lastOutside = null; // the last focused element that was not inside an open dialog
+  let lastExitShortcut = 'F6'; // the active focusChrome shortcut shown in #stat-editor-exit-hint
 
   function isVisible(el) {
     if (!el || !el.getBoundingClientRect) return false;
@@ -139,13 +140,75 @@
   }
 
   // A phrase of the UI language (the tables load before this file; the English default when they are not there).
-  function phrase(key, fallback) {
+  function phrase(key, fallback, doc) {
     let text = fallback;
     try {
-      const lang = global.document.documentElement.lang === 'ja' ? 'ja' : 'en';
-      if (typeof I18N !== 'undefined' && I18N[lang] && I18N[lang][key]) text = I18N[lang][key];
+      const targetDoc = doc || global.document;
+      const lang = targetDoc && targetDoc.documentElement && targetDoc.documentElement.lang === 'ja' ? 'ja' : 'en';
+      const dict = typeof I18N !== 'undefined' ? I18N : global.I18N;
+      if (dict && dict[lang] && dict[lang][key]) text = dict[lang][key];
     } catch (e) { /* keep the English default */ }
     return text;
+  }
+
+  function isEditorElement(el) {
+    return !!(el && (el.id === 'editor' || el.id === 'editor-secondary'));
+  }
+
+  function resolveEditorExitShortcut(shortcut) {
+    const raw = typeof shortcut === 'string' ? shortcut.trim() : '';
+    return raw || 'F6';
+  }
+
+  function ensureEditorDescribedBy(doc) {
+    const hintId = 'stat-editor-exit-hint';
+    ['editor', 'editor-secondary'].forEach(function (id) {
+      const el = doc.getElementById(id);
+      if (!el || typeof el.getAttribute !== 'function' || typeof el.setAttribute !== 'function') return;
+      const cur = String(el.getAttribute('aria-describedby') || '').trim();
+      const tokens = cur ? cur.split(/\s+/) : [];
+      if (tokens.indexOf(hintId) === -1) {
+        tokens.push(hintId);
+        el.setAttribute('aria-describedby', tokens.join(' '));
+      }
+    });
+  }
+
+  function syncEditorExitHint(doc, shortcut) {
+    doc = doc || global.document;
+    if (!doc) return '';
+    if (shortcut !== undefined) lastExitShortcut = resolveEditorExitShortcut(shortcut);
+    const key = resolveEditorExitShortcut(lastExitShortcut);
+    const text = phrase('editorExitHint', 'Tab: indent · {key}: exit editor', doc).replace('{key}', key);
+    const hint = doc.getElementById('stat-editor-exit-hint');
+    if (hint) hint.textContent = text;
+    ensureEditorDescribedBy(doc);
+    return text;
+  }
+
+  function updateEditorExitHintVisibility(doc, activeEl) {
+    doc = doc || global.document;
+    if (!doc) return false;
+    const hint = doc.getElementById('stat-editor-exit-hint');
+    if (!hint || !hint.classList) return false;
+    const target = activeEl !== undefined ? activeEl : doc.activeElement;
+    const visible = isEditorElement(target);
+    if (visible) hint.classList.remove('visually-hidden');
+    else hint.classList.add('visually-hidden');
+    return visible;
+  }
+
+  function watchEditorFocus(doc) {
+    doc.addEventListener('focusin', function (e) {
+      updateEditorExitHintVisibility(doc, e && e.target ? e.target : doc.activeElement);
+    });
+    doc.addEventListener('focusout', function (e) {
+      const next = (e && 'relatedTarget' in e && e.relatedTarget !== undefined)
+        ? e.relatedTarget
+        : (doc.activeElement === (e && e.target) ? null : doc.activeElement);
+      updateEditorExitHintVisibility(doc, next);
+    });
+    updateEditorExitHintVisibility(doc, doc.activeElement);
   }
 
   // "Close <note>" in the UI language.
@@ -214,14 +277,11 @@
     }
   }
 
-  function watchDialogs(doc) {
-    doc.addEventListener('focusin', function (e) {
-      const t = e.target;
-      if (t && t.closest && !t.closest('.modal-backdrop')) lastOutside = t;
-    });
-    doc.addEventListener('keydown', function (e) { trapTab(doc, e); }, true);
+  function watchNewDialogs(doc) {
     if (!global.MutationObserver) return;
     doc.querySelectorAll('.modal-backdrop').forEach(function (backdrop) {
+      if (backdrop.getAttribute('data-a11y-watched') === '1') return;
+      backdrop.setAttribute('data-a11y-watched', '1');
       let wasOpen = !backdrop.classList.contains('hidden');
       let opener = null;
       new global.MutationObserver(function () {
@@ -241,12 +301,24 @@
     });
   }
 
-  // Everything that depends on the current text: call again after the UI language changes.
+  function watchDialogs(doc) {
+    doc.addEventListener('focusin', function (e) {
+      const t = e.target;
+      if (t && t.closest && !t.closest('.modal-backdrop')) lastOutside = t;
+    });
+    doc.addEventListener('keydown', function (e) { trapTab(doc, e); }, true);
+    watchNewDialogs(doc);
+  }
+
+  // Everything that depends on the current text (and newly hydrated dialogs): call again after the UI language changes or a modal partial is inserted.
   function refresh(doc) {
     doc = doc || global.document;
     if (!doc) return;
+    markDialogs(doc);
+    watchNewDialogs(doc);
     labelButtons(doc);
     if (applyTabs) applyTabs();
+    syncEditorExitHint(doc);
   }
 
   function init(doc) {
@@ -258,10 +330,22 @@
     markStatusToggles(doc);
     markTabs(doc);
     watchDialogs(doc);
+    watchEditorFocus(doc);
     refresh(doc);
   }
 
-  const api = { init: init, refresh: refresh, needsLabel: needsLabel, nextTrapIndex: nextTrapIndex, neighbourIndex: neighbourIndex, trapTab: trapTab, FOCUSABLE: FOCUSABLE };
+  const api = {
+    init: init,
+    refresh: refresh,
+    needsLabel: needsLabel,
+    nextTrapIndex: nextTrapIndex,
+    neighbourIndex: neighbourIndex,
+    trapTab: trapTab,
+    syncEditorExitHint: syncEditorExitHint,
+    updateEditorExitHintVisibility: updateEditorExitHintVisibility,
+    resolveEditorExitShortcut: resolveEditorExitShortcut,
+    FOCUSABLE: FOCUSABLE
+  };
   global.A11y = api;
 
   if (typeof module !== 'undefined' && module.exports) {

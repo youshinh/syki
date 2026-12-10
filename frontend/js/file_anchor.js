@@ -918,8 +918,14 @@
     try {
       const dataBase64 = await fileToBase64(file);
       const res = await backend.importAssetFile(noteDir, file.name, dataBase64);
+      if (res && res.error) {
+        throw new Error(String(res.error));
+      }
       const target = (res && (res.relPath || res.fileUrl)) || '';
-      if (!target) return null;
+      if (!target) {
+        toast(bridge, 'fanchorImportFailed', { name: file.name, error: 'empty asset path' });
+        return null;
+      }
       return (image ? '!' : '') + `[${label}](${encodeLinkTarget(target)})`;
     } catch (e) {
       toast(bridge, 'fanchorImportFailed', { name: file.name, error: String((e && e.message) || e) });

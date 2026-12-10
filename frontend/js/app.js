@@ -654,6 +654,33 @@
   let shortcutsTableRendered = false;
   let shortcutsTableDirty = true;
 
+  function translateDomSubtree(root, skipTitles) {
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+    root.querySelectorAll('[data-i18n]').forEach(el => {
+      const key = el.getAttribute('data-i18n');
+      const val = t(key);
+      if (val !== key && el.textContent !== val) {
+        el.textContent = val;
+      }
+    });
+    if (!skipTitles) {
+      root.querySelectorAll('[data-i18n-title]').forEach(el => {
+        const key = el.getAttribute('data-i18n-title');
+        const val = t(key);
+        if (val !== key && el.title !== val) {
+          el.title = val;
+        }
+      });
+    }
+    root.querySelectorAll('[data-i18n-placeholder]').forEach(el => {
+      const key = el.getAttribute('data-i18n-placeholder');
+      const val = t(key);
+      if (val !== key && el.placeholder !== val) {
+        el.placeholder = val;
+      }
+    });
+  }
+
   let deferredModalI18nPending = false;
   function applyLanguage(opts) {
     const deferHiddenModals = !!(opts && opts.deferHiddenModals);
@@ -661,41 +688,15 @@
     const lang = (config.general && config.general.language) || 'en';
     if (document.documentElement.lang !== lang) document.documentElement.lang = lang;
 
-    const translateRoot = (root, skipTitles) => {
-      root.querySelectorAll('[data-i18n]').forEach(el => {
-        const key = el.getAttribute('data-i18n');
-        const val = t(key);
-        if (val !== key && el.textContent !== val) {
-          el.textContent = val;
-        }
-      });
-      if (!skipTitles) {
-        root.querySelectorAll('[data-i18n-title]').forEach(el => {
-          const key = el.getAttribute('data-i18n-title');
-          const val = t(key);
-          if (val !== key && el.title !== val) {
-            el.title = val;
-          }
-        });
-      }
-      root.querySelectorAll('[data-i18n-placeholder]').forEach(el => {
-        const key = el.getAttribute('data-i18n-placeholder');
-        const val = t(key);
-        if (val !== key && el.placeholder !== val) {
-          el.placeholder = val;
-        }
-      });
-    };
-
     if (deferHiddenModals) {
       deferredModalI18nPending = true;
       const shellIds = ['toolbar', 'tab-index-left', 'tab-index-right', 'status-bar', 'editor-pane', 'secondary-pane-header'];
       for (let i = 0; i < shellIds.length; i++) {
         const el = document.getElementById(shellIds[i]);
-        if (el) translateRoot(el, true);
+        if (el) translateDomSubtree(el, true);
       }
     } else {
-      translateRoot(document, false);
+      translateDomSubtree(document, false);
     }
 
     // Update status bar texts
@@ -718,7 +719,13 @@
     // The editor's row labels are translated text: redraw them if it is open.
     if (layoutSectionOpen()) renderLayoutEditors();
     // Icon-only buttons are named by their (translated) title: name them again.
-    if (window.A11y) window.A11y.refresh();
+    if (window.A11y) {
+      window.A11y.refresh();
+      if (typeof window.A11y.syncEditorExitHint === 'function') {
+        const exitKey = formatShortcutForDisplay((config && config.shortcuts && config.shortcuts.focusChrome) || 'F6');
+        window.A11y.syncEditorExitHint(document, exitKey);
+      }
+    }
   }
 
   // State Variables
@@ -791,16 +798,15 @@
   const statMode = document.getElementById('stat-mode');
 
   const contextMenu = document.getElementById('context-menu');
-  const settingsModal = document.getElementById('settings-modal');
+  // Lazy modal DOM accessors: hidden modals are hydrated on first open via ensureModalHydrated().
+  const getSettingsModal = () => document.getElementById('settings-modal');
 
   // Settings tab elements (5-tab architecture: general, model, agent, sync, shortcuts)
-  const tabBtnGeneral = document.getElementById('tab-btn-general');
-  const tabBtnText = document.getElementById('tab-btn-text'); // legacy fallback
-  const tabBtnImage = document.getElementById('tab-btn-image'); // legacy fallback
-  const tabBtnModel = document.getElementById('tab-btn-model');
-  const tabBtnAgent = document.getElementById('tab-btn-agent') || document.getElementById('tab-btn-cli');
-  const tabBtnSync = document.getElementById('tab-btn-sync') || document.getElementById('tab-btn-scraps');
-  const tabBtnShortcuts = document.getElementById('tab-btn-shortcuts');
+  const getTabBtnGeneral = () => document.getElementById('tab-btn-general');
+  const getTabBtnModel = () => document.getElementById('tab-btn-model');
+  const getTabBtnAgent = () => document.getElementById('tab-btn-agent') || document.getElementById('tab-btn-cli');
+  const getTabBtnSync = () => document.getElementById('tab-btn-sync') || document.getElementById('tab-btn-scraps');
+  const getTabBtnShortcuts = () => document.getElementById('tab-btn-shortcuts');
   const btnHelp = document.getElementById('btn-help');
   const helpUpdateBadge = document.getElementById('help-update-badge');
   const helpMenu = document.getElementById('help-menu');
@@ -809,20 +815,20 @@
   const btnHelpMenuNotes = document.getElementById('help-menu-notes');
   const btnHelpMenuAbout = document.getElementById('help-menu-about');
 
-  const paneGeneral = document.getElementById('pane-general');
-  const paneText = document.getElementById('pane-text'); // legacy fallback
-  const paneImage = document.getElementById('pane-image'); // legacy fallback
-  const paneModel = document.getElementById('pane-model');
-  const paneAgent = document.getElementById('pane-agent') || document.getElementById('pane-cli');
-  const paneSync = document.getElementById('pane-sync') || document.getElementById('pane-scraps');
-  const paneShortcuts = document.getElementById('pane-shortcuts');
-  const shortcutsListBody = document.getElementById('shortcuts-list-body');
-  const btnResetShortcuts = document.getElementById('btn-reset-shortcuts');
+  const getPaneGeneral = () => document.getElementById('pane-general');
+  const getPaneText = () => document.getElementById('pane-text'); // legacy fallback
+  const getPaneImage = () => document.getElementById('pane-image'); // legacy fallback
+  const getPaneModel = () => document.getElementById('pane-model');
+  const getPaneAgent = () => document.getElementById('pane-agent') || document.getElementById('pane-cli');
+  const getPaneSync = () => document.getElementById('pane-sync') || document.getElementById('pane-scraps');
+  const getPaneShortcuts = () => document.getElementById('pane-shortcuts');
+  const getShortcutsListBody = () => document.getElementById('shortcuts-list-body');
+  const getBtnResetShortcuts = () => document.getElementById('btn-reset-shortcuts');
 
   const btnSearchScraps = document.getElementById('btn-search-scraps');
-  const scrapsSearchModal = document.getElementById('scraps-search-modal');
-  const scrapsSearchInput = document.getElementById('scraps-search-input');
-  const scrapsSearchResults = document.getElementById('scraps-search-results');
+  const getScrapsSearchModal = () => document.getElementById('scraps-search-modal');
+  const getScrapsSearchInput = () => document.getElementById('scraps-search-input');
+  const getScrapsSearchResults = () => document.getElementById('scraps-search-results');
   let lastPipedCwd = '';
 
   // Find & Replace Elements
@@ -864,7 +870,7 @@
   const inlinePromptConsentText = document.getElementById('inline-prompt-consent-text');
   const btnInlinePromptConsentAllow = document.getElementById('btn-inline-prompt-consent-allow');
   const btnInlinePromptConsentCancel = document.getElementById('btn-inline-prompt-consent-cancel');
-  const btnForgetCloudConsent = document.getElementById('btn-forget-cloud-consent');
+  const getBtnForgetCloudConsent = () => document.getElementById('btn-forget-cloud-consent');
 
   // Command Bar Elements (Ctrl+E)
   const cliFilterBar = document.getElementById('cli-filter-bar');
@@ -875,55 +881,73 @@
   const btnCliFilterExpand = document.getElementById('btn-cli-filter-expand');
   const cliFilterPreview = document.getElementById('cli-filter-preview');
 
-  // Go to Line Elements
-  const gotoLineModal = document.getElementById('goto-line-modal');
-  const gotoLineInput = document.getElementById('goto-line-input');
-  const modalGotoClose = document.getElementById('modal-goto-close');
-  const btnGotoConfirm = document.getElementById('btn-goto-confirm');
-  const btnGotoCancel = document.getElementById('btn-goto-cancel');
+  // Go to Line Elements (lazy — hydrated on first open)
+  const getGotoLineModal = () => document.getElementById('goto-line-modal');
+  const getGotoLineInput = () => document.getElementById('goto-line-input');
+  const getModalGotoClose = () => document.getElementById('modal-goto-close');
+  const getBtnGotoConfirm = () => document.getElementById('btn-goto-confirm');
+  const getBtnGotoCancel = () => document.getElementById('btn-goto-cancel');
 
-  const quickPickModal = document.getElementById('quick-pick-modal');
-  const quickPickInput = document.getElementById('quick-pick-input');
-  const quickPickList = document.getElementById('quick-pick-list');
+  // Quick Pick Elements (lazy — hydrated on first open)
+  const getQuickPickModal = () => document.getElementById('quick-pick-modal');
+  const getQuickPickInput = () => document.getElementById('quick-pick-input');
+  const getQuickPickList = () => document.getElementById('quick-pick-list');
   const statAmbientContainer = document.getElementById('stat-ambient-container');
 
   const btnVoiceInput = document.getElementById('btn-voice-input');
   const btnQuickCapture = document.getElementById('btn-quick-capture');
-  const layoutDetailsEl = document.getElementById('cfg-layout-details');
-  const layoutToolbarHostEl = document.getElementById('cfg-layout-toolbar');
-  const layoutContextHostEl = document.getElementById('cfg-layout-context');
-  const btnLayoutReset = document.getElementById('btn-layout-reset');
+  const getLayoutDetailsEl = () => document.getElementById('cfg-layout-details');
+  const getLayoutToolbarHostEl = () => document.getElementById('cfg-layout-toolbar');
+  const getLayoutContextHostEl = () => document.getElementById('cfg-layout-context');
+  const getBtnLayoutReset = () => document.getElementById('btn-layout-reset');
 
-  // Custom In-App Confirm Dialog (Eliminates Browser 127.0.0.1 Prompt)
-  const confirmModal = document.getElementById('confirm-modal');
-  const confirmModalMessage = document.getElementById('confirm-modal-message');
-  const confirmModalSave = document.getElementById('confirm-modal-save');
-  const confirmModalDontSave = document.getElementById('confirm-modal-dontsave');
-  const confirmModalOk = document.getElementById('confirm-modal-ok');
-  const confirmModalCancel = document.getElementById('confirm-modal-cancel');
-  const confirmModalClose = document.getElementById('confirm-modal-close');
+  // Custom In-App Confirm Dialog (lazy — hydrated on first open)
+  const getConfirmModal = () => document.getElementById('confirm-modal');
+  const getConfirmModalMessage = () => document.getElementById('confirm-modal-message');
+  const getConfirmModalSave = () => document.getElementById('confirm-modal-save');
+  const getConfirmModalDontSave = () => document.getElementById('confirm-modal-dontsave');
+  const getConfirmModalOk = () => document.getElementById('confirm-modal-ok');
+  const getConfirmModalCancel = () => document.getElementById('confirm-modal-cancel');
+  const getConfirmModalClose = () => document.getElementById('confirm-modal-close');
 
   // The Save / Don't Save / Cancel dialog and customConfirm show the same modal, so only one of them can own it at a time.
   // confirmModalRelease closes the owner (as Cancel). A second request while the modal is up (a repeated Ctrl+W, key repeat, a
   // second close request) is refused instead of stacking another key listener and taking the buttons over: the first dialog would
   // be orphaned, its window listener would stay, and it would answer a later plain d / n / s / Enter, discarding a tab.
   let confirmModalRelease = null;
+  let confirmModalHydrating = false;
   // A plain d / n / s / Enter does not answer the Save dialog in its first moments: when something other than the person's own
   // keystroke opened it (an agent's tab.close while they type), the keys they were already typing would answer it unseen.
   // Clicks and Esc work at once.
   const CONFIRM_KEY_GRACE_MS = 400;
 
   function confirmModalTaken() {
+    if (confirmModalHydrating) return true;
     if (!confirmModalRelease) return false;
-    if (confirmModal && !confirmModal.classList.contains('hidden')) return true;
+    const cm = getConfirmModal();
+    if (cm && !cm.classList.contains('hidden')) return true;
     confirmModalRelease(); // the modal was hidden behind its owner's back: let go of the owner's key listener
     return false;
   }
 
   // Notepad-standard 3-option dialog: Save / Don't Save / Cancel
-  function confirmSaveDialog(title) {
+  async function confirmSaveDialog(title) {
     // Already asking: one dialog, one outcome. The extra request is answered Cancel (it does nothing); the question on screen decides.
-    if (confirmModalTaken()) return Promise.resolve('cancel');
+    if (confirmModalTaken()) return 'cancel';
+    confirmModalHydrating = true;
+    try {
+      await ensureModalHydrated('confirm-modal', 'partials/confirm-modal.html');
+    } finally {
+      confirmModalHydrating = false;
+    }
+    if (confirmModalTaken()) return 'cancel';
+    const confirmModal = getConfirmModal();
+    const confirmModalMessage = getConfirmModalMessage();
+    const confirmModalSave = getConfirmModalSave();
+    const confirmModalDontSave = getConfirmModalDontSave();
+    const confirmModalOk = getConfirmModalOk();
+    const confirmModalCancel = getConfirmModalCancel();
+    const confirmModalClose = getConfirmModalClose();
     return new Promise((resolve) => {
       if (!confirmModal || !confirmModalMessage) {
         resolve('dontsave');
@@ -1008,10 +1032,24 @@
 
   // opts (all optional): okLabel (the OK button's text), multiline (keep the message's line breaks), safeDefault (focus
   // Cancel; Enter presses the focused button and Ctrl/Cmd+Enter does nothing, so a repeated shortcut cannot confirm).
-  function customConfirm(message, opts) {
+  async function customConfirm(message, opts) {
     const o = opts || {};
     // The modal is already asking something (see confirmModalRelease): this request is declined, never stacked on top of it.
-    if (confirmModalTaken()) return Promise.resolve(false);
+    if (confirmModalTaken()) return false;
+    confirmModalHydrating = true;
+    try {
+      await ensureModalHydrated('confirm-modal', 'partials/confirm-modal.html');
+    } finally {
+      confirmModalHydrating = false;
+    }
+    if (confirmModalTaken()) return false;
+    const confirmModal = getConfirmModal();
+    const confirmModalMessage = getConfirmModalMessage();
+    const confirmModalSave = getConfirmModalSave();
+    const confirmModalDontSave = getConfirmModalDontSave();
+    const confirmModalOk = getConfirmModalOk();
+    const confirmModalCancel = getConfirmModalCancel();
+    const confirmModalClose = getConfirmModalClose();
     return new Promise((resolve) => {
       if (!confirmModal || !confirmModalMessage) {
         resolve(true);
@@ -1082,15 +1120,23 @@
   }
   let activeImeSuggestion = null;
 
-  // Lazy Script & Stylesheet Loader for Ultra-Fast Startup
+  // Lazy Script, Stylesheet, Feature Group, and Modal Fragment Loaders for Ultra-Fast Startup
+  const loadedScriptPromises = new Map();
   function loadScript(src) {
-    return new Promise((resolve, reject) => {
+    const key = String(src || '').split('?')[0];
+    if (loadedScriptPromises.has(key)) return loadedScriptPromises.get(key);
+    const promise = new Promise((resolve, reject) => {
       const script = document.createElement('script');
       script.src = src;
       script.onload = resolve;
-      script.onerror = reject;
+      script.onerror = (err) => {
+        loadedScriptPromises.delete(key);
+        reject(err);
+      };
       document.body.appendChild(script);
     });
+    loadedScriptPromises.set(key, promise);
+    return promise;
   }
 
   function loadStylesheet(href) {
@@ -1102,6 +1148,133 @@
       link.onerror = resolve;
       document.head.appendChild(link);
     });
+  }
+
+  let deferredBootCssPromise = null;
+  function ensureDeferredBootCss() {
+    const cssUrl = typeof window !== 'undefined' ? window.__bootDeferredCSS : '';
+    if (!cssUrl || window.__bootDeferredCSSLoaded) return Promise.resolve();
+    if (deferredBootCssPromise) return deferredBootCssPromise;
+    window.__bootDeferredCSSLoaded = true;
+    deferredBootCssPromise = loadStylesheet(cssUrl);
+    return deferredBootCssPromise;
+  }
+
+  // 35 on-demand idle feature scripts grouped by feature area (removed from startup index.html)
+  const FEATURE_SCRIPTS = {
+    settings: [
+      'js/settings_compact.js?v=1.0.1',
+      'js/voice_profiles.js?v=1.0.1',
+      'js/speech_settings.js?v=1.0.1',
+      'js/semantic_settings.js?v=1.0.1',
+      'js/pii_masker.js?v=1.0.0',
+      'js/mermaid_tone.js?v=1.0.1',
+      'js/settings_modal.js?v=1.0.1',
+      'js/ext_theme_sync.js?v=1.0.0',
+    ],
+    about: [
+      'js/about_dialog.js?v=1.0.1',
+    ],
+    terminal: [
+      'js/terminal_pane.js?v=1.0.0',
+    ],
+    voice: [
+      'js/voice_profiles.js?v=1.0.1',
+      'js/speech_stream.js?v=1.0.1',
+      'js/voice_input.js?v=1.0.1',
+      'js/bar_voice.js?v=1.0.1',
+    ],
+    search: [
+      'js/scrap_quote.js?v=1.0.1',
+      'js/scraps_filter.js?v=1.0.1',
+      'js/search_workbench.js?v=1.0.1',
+      'js/find_replace_engine.js?v=1.0.1',
+    ],
+    ai: [
+      'js/llm_error.js?v=1.0.1',
+      'js/builtin_ai.js?v=1.0.1',
+      'js/pii_masker.js?v=1.0.0',
+      'js/model_router.js?v=1.0.0',
+      'js/infographic_prompt.js?v=1.0.1',
+      'js/intent_router.js?v=1.0.0',
+      'js/ghost_diff.js?v=1.0.1',
+      'js/status_ai.js?v=1.0.1',
+      'js/result_blocks.js?v=1.0.1',
+      'js/first_run.js?v=1.0.1',
+    ],
+    editorTools: [
+      'js/goto_line.js?v=1.0.1',
+      'js/html_to_md.js?v=1.0.1',
+      'js/mermaid_tone.js?v=1.0.1',
+      'js/preview_images.js?v=1.0.1',
+      'js/drop_zones.js?v=1.0.1',
+      'js/line_operations.js?v=1.0.1',
+      'js/comment_toggle.js?v=1.0.1',
+      'js/html_comments.js?v=1.0.1',
+      'js/editor_zoom.js?v=1.0.1',
+      'js/file_anchor.js?v=1.1.0',
+    ],
+  };
+
+  const featureLoadPromises = new Map();
+  function ensureFeature(featureName) {
+    if (featureLoadPromises.has(featureName)) return featureLoadPromises.get(featureName);
+    const scripts = FEATURE_SCRIPTS[featureName];
+    if (!scripts || scripts.length === 0) return Promise.resolve();
+    const promise = (async () => {
+      for (let i = 0; i < scripts.length; i++) {
+        await loadScript(scripts[i]);
+      }
+      if (featureName === 'ai') {
+        initStatusAI();
+      } else if (featureName === 'editorTools') {
+        if (window.FileAnchor) {
+          if (typeof window.FileAnchor.init === 'function') window.FileAnchor.init();
+          if (typeof window.FileAnchor.scheduleMarks === 'function') window.FileAnchor.scheduleMarks();
+        }
+      }
+    })().catch((err) => {
+      featureLoadPromises.delete(featureName);
+      throw err;
+    });
+    featureLoadPromises.set(featureName, promise);
+    return promise;
+  }
+
+  const modalHydrationPromises = new Map();
+  function ensureModalHydrated(modalId, partialPath, onHydrated) {
+    const existing = document.getElementById(modalId);
+    if (existing) {
+      if (typeof onHydrated === 'function') onHydrated(existing);
+      return Promise.resolve(existing);
+    }
+    if (modalHydrationPromises.has(modalId)) return modalHydrationPromises.get(modalId);
+    const promise = (async () => {
+      await ensureDeferredBootCss();
+      const resp = await fetch(partialPath);
+      if (!resp.ok) throw new Error(`Failed to load modal partial ${partialPath}: HTTP ${resp.status}`);
+      const html = await resp.text();
+      let modalEl = document.getElementById(modalId);
+      if (!modalEl) {
+        const tpl = document.createElement('template');
+        tpl.innerHTML = html.trim();
+        const host = document.getElementById('app') || document.body;
+        host.appendChild(tpl.content);
+        modalEl = document.getElementById(modalId);
+      }
+      if (modalEl) {
+        translateDomSubtree(modalEl, false);
+        if (typeof updateShortcutLabels === 'function') updateShortcutLabels();
+        if (typeof onHydrated === 'function') onHydrated(modalEl);
+        if (window.A11y && typeof window.A11y.refresh === 'function') window.A11y.refresh();
+      }
+      return modalEl;
+    })().catch((err) => {
+      modalHydrationPromises.delete(modalId);
+      throw err;
+    });
+    modalHydrationPromises.set(modalId, promise);
+    return promise;
   }
 
   let rendererLibsLoadingPromise = null;
@@ -1121,6 +1294,7 @@
         if (!window.katex) {
           tasks.push(loadScript('vendor/katex.min.js'));
         }
+        tasks.push(ensureFeature('editorTools'));
         if (tasks.length > 0) {
           await Promise.all(tasks);
         }
@@ -2056,7 +2230,13 @@
   // Ctrl+/ (Cmd+/): the lines of the selection become HTML comments, or back. comment_toggle.js decides (style:
   // general.commentStyle, 'line' or 'block'); the edit is one undo step. Lines left alone and refusals are told.
   function executeToggleComment(editor) {
-    if (!editor || !window.CommentToggle) return;
+    if (!editor) return;
+    if (!window.CommentToggle) {
+      ensureFeature('editorTools').then(() => {
+        if (window.CommentToggle) executeToggleComment(editor);
+      }).catch(() => {});
+      return;
+    }
     const style = config.general && config.general.commentStyle === 'block' ? 'block' : 'line';
     const r = window.CommentToggle.toggleComment(editor.value, editor.selectionStart, editor.selectionEnd, style);
     if (r.status === 'refused') {
@@ -3683,6 +3863,8 @@
     updatePaneFocusClasses();
     renderTabs();
 
+    await ensureFeature('terminal');
+    ensureAgentBridge();
     const ctrl = ensureAgentController();
     if (ctrl && secondaryAgentPane) {
       await ctrl.openPane(secondaryAgentPane, {
@@ -4688,6 +4870,7 @@
         return;
       }
       try {
+        await ensureModalHydrated('print-modal', 'partials/print-modal.html');
         if (!window.PrintPreview) await loadScript('js/print_preview.js?v=1.0.1');
         if (!window.PrintPanel) await loadScript('js/print_panel.js?v=1.0.1');
         printPanelOpen = true;
@@ -4817,6 +5000,8 @@
   let ghostSuggestionSpan = null;
   let ghostPrefixText = '';
   let ghostGutter = 0;
+  let ghostGutterMeasured = false;
+  let ghostGutterRafId = 0;
   // The note the in-flight LLM suggestion was requested for (see __onAutocompleteResult).
   let pendingAutocomplete = null;
 
@@ -4857,11 +5042,34 @@
     ghostInnerEl.style.transform = `translate(${-editorEl.scrollLeft}px, ${-editorEl.scrollTop}px)`;
   }
 
-  function syncGhostGutter() {
+  function measureGhostGutter() {
+    if (!editorEl || !ghostOverlayEl) return;
     const gutter = editorEl.offsetWidth - editorEl.clientWidth;
+    ghostGutterMeasured = true;
     if (gutter === ghostGutter) return;
     ghostGutter = gutter;
     ghostOverlayEl.style.right = `${gutter}px`;
+  }
+
+  function scheduleGhostGutterSync() {
+    if (ghostGutterRafId) return;
+    const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => setTimeout(fn, 0);
+    ghostGutterRafId = raf(() => {
+      ghostGutterRafId = 0;
+      measureGhostGutter();
+    });
+  }
+
+  function syncGhostGutter() {
+    if (!ghostOverlayEl) return;
+    if (!ghostGutterMeasured) {
+      scheduleGhostGutterSync();
+      return;
+    }
+    const targetRight = `${ghostGutter}px`;
+    if (ghostOverlayEl.style.right !== targetRight) {
+      ghostOverlayEl.style.right = targetRight;
+    }
   }
 
   function clearGhostText() {
@@ -5177,6 +5385,18 @@
     return true;
   }
 
+  function hasNonWhitespaceAfterCaretOnLine(text, cursor) {
+    const len = text.length;
+    for (let i = cursor; i < len; i++) {
+      const ch = text.charCodeAt(i);
+      if (ch === 10) return false;
+      if (ch !== 32 && ch !== 9 && ch !== 13 && ch !== 0x3000 && !/\s/.test(text.charAt(i))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function checkImeSuggestion() {
     const isImeEnabled = !!(config.general && config.general.imeGuardian);
     if (!isImeEnabled || isPreviewMode || isComposing) {
@@ -5196,12 +5416,17 @@
       return false;
     }
 
-    const suggestion = guardian.getRomajiSuggestion(editorEl.value, cursor, isImeEnabled);
+    const value = editorEl.value;
+    const suggestion = guardian.getRomajiSuggestion(value, cursor, isImeEnabled);
     if (suggestion) {
       currentAutocompleteReqId = '';
       pendingAutocomplete = null;
+      if (hasNonWhitespaceAfterCaretOnLine(value, cursor)) {
+        clearGhostText();
+        return true;
+      }
       activeImeSuggestion = suggestion;
-      const textBefore = editorEl.value.substring(0, cursor);
+      const textBefore = value.substring(0, cursor);
       renderGhostText(textBefore, ` [Tab: ${suggestion.hiragana}]`);
       return true;
     } else {
@@ -5304,8 +5529,8 @@
     if (!config.autocomplete.enabled || isPreviewMode || isComposing) return;
 
     const baseDelay = Math.max(config.autocomplete.delayMs || 600, 300);
-    const curPrefix = editorEl.value.substring(0, editorEl.selectionStart);
-    const isBoundary = /[\n、。．，：:\s\-・はがをにでともへ]$/.test(curPrefix);
+    const cursorPos = editorEl.selectionStart;
+    const isBoundary = cursorPos > 0 && /[\n、。．，：:\s\-・はがをにでともへ]/.test(editorEl.value.charAt(cursorPos - 1));
     const delay = isBoundary ? baseDelay : baseDelay + 300;
 
     autocompleteTimer = setTimeout(() => {
@@ -5591,7 +5816,11 @@
     return host ? `${prefix} ${model} (${host})` : `${prefix} ${model}`;
   }
 
-  function showPiiConfirmModalAsync(res, llmCfg) {
+  async function showPiiConfirmModalAsync(res, llmCfg) {
+    await Promise.all([
+      ensureModalHydrated('pii-confirm-modal', 'partials/pii-confirm-modal.html'),
+      ensureFeature('ai')
+    ]);
     const modal = document.getElementById('pii-confirm-modal');
     const destEl = document.getElementById('pii-confirm-destination');
     const summaryEl = document.getElementById('pii-confirm-summary');
@@ -5972,7 +6201,9 @@
     if (!window.ActionPlan || typeof window.ActionPlan.executePlan !== 'function') {
       return { ok: false, results: [], error: 'ActionPlan module not loaded' };
     }
-    const api = (typeof window !== 'undefined' && window.syki) ? window.syki : buildFallbackSykiApi();
+    const api = (pluginPlatformState && pluginPlatformState.platform && pluginPlatformState.platform.syki)
+      ? pluginPlatformState.platform.syki
+      : buildFallbackSykiApi();
     return window.ActionPlan.executePlan(planOrRaw, api, opts || {});
   }
 
@@ -6972,8 +7203,22 @@
   // What to do with a file that changed on disk when the person saves: 'saveas', 'reload', 'overwrite' or 'cancel'. The same modal as
   // the close prompt, so it is never stacked on another question; no letter shortcuts, Esc cancels, and Enter presses the focused
   // button (Save as first: it destroys nothing).
-  function confirmDiskConflict(title) {
-    if (confirmModalTaken()) return Promise.resolve('cancel');
+  async function confirmDiskConflict(title) {
+    if (confirmModalTaken()) return 'cancel';
+    confirmModalHydrating = true;
+    try {
+      await ensureModalHydrated('confirm-modal', 'partials/confirm-modal.html');
+    } finally {
+      confirmModalHydrating = false;
+    }
+    if (confirmModalTaken()) return 'cancel';
+    const confirmModal = getConfirmModal();
+    const confirmModalMessage = getConfirmModalMessage();
+    const confirmModalSave = getConfirmModalSave();
+    const confirmModalDontSave = getConfirmModalDontSave();
+    const confirmModalOk = getConfirmModalOk();
+    const confirmModalCancel = getConfirmModalCancel();
+    const confirmModalClose = getConfirmModalClose();
     return new Promise((resolve) => {
       if (!confirmModal || !confirmModalMessage) {
         resolve('cancel');
@@ -7329,10 +7574,32 @@
     showMessage(t('encodingSwitched', { enc: tab.encoding }), 3000);
   }
 
-  // The AI item of the status bar (its label and its popover of switches) follows the config; see status_ai.js. Nothing
-  // happens when the module is absent.
+  // The AI item of the status bar (its label and its popover of switches) follows the config; see status_ai.js.
+  // Before status_ai.js is lazy-loaded, update the #stat-ai badge directly so startup and live language switches stay accurate.
   function refreshStatusAI() {
-    if (window.StatusAI) window.StatusAI.refresh();
+    if (window.StatusAI) {
+      window.StatusAI.refresh();
+      return;
+    }
+    const trigger = document.getElementById('stat-ai');
+    if (!trigger) return;
+    const configured = !!isLlmConfigured(false);
+    if (!configured) {
+      trigger.textContent = t('statAiNotSet');
+      trigger.title = t('statAiTitleNotSet');
+      trigger.classList.add('status-ai-unset');
+      trigger.classList.remove('status-ai-error');
+      trigger.removeAttribute('aria-haspopup');
+    } else {
+      const textCfg = (config && config.text) || {};
+      const local = !isCloudEndpoint(textCfg);
+      const model = String(textCfg.model == null ? '' : textCfg.model).trim();
+      trigger.textContent = t(local ? 'statAiLocal' : 'statAiCloud');
+      trigger.title = t(local ? 'statAiTitleLocal' : 'statAiTitleCloud', { model });
+      trigger.classList.remove('status-ai-unset', 'status-ai-error');
+      trigger.setAttribute('aria-haspopup', 'dialog');
+    }
+    trigger.setAttribute('aria-expanded', 'false');
   }
 
   // The last text prediction as the AI item shows it: 'busy' while a request is out, 'error' with the message, else 'ok'.
@@ -7353,11 +7620,26 @@
   }
 
   function isPiiMaskActive() {
-    if (!window.PiiMasker || typeof window.localStorage === 'undefined') return true;
-    const s = window.PiiMasker.loadMaskSettings(window.localStorage);
-    if (s.enabled === false) return false;
-    const g = s.groups || {};
-    return Boolean(g.key || g.entities || g.contact || g.id || g.fin || g.tech);
+    if (typeof window.localStorage === 'undefined') return true;
+    if (window.PiiMasker) {
+      const s = window.PiiMasker.loadMaskSettings(window.localStorage);
+      if (s.enabled === false) return false;
+      const g = s.groups || {};
+      return Boolean(g.key || g.entities || g.contact || g.id || g.fin || g.tech);
+    }
+    try {
+      const raw = window.localStorage.getItem('syki_pii_mask_settings_v1');
+      if (!raw) return true;
+      const s = JSON.parse(raw);
+      if (s && s.enabled === false) return false;
+      if (s && s.groups && typeof s.groups === 'object') {
+        const g = s.groups;
+        return Boolean(g.key || g.entities || g.contact || g.id || g.fin || g.tech);
+      }
+      return true;
+    } catch (_) {
+      return true;
+    }
   }
 
   function renderPiiStatus() {
@@ -7370,8 +7652,16 @@
     statPii.setAttribute('aria-label', tip);
   }
 
-  function togglePiiMask() {
-    if (!window.PiiMasker || typeof window.localStorage === 'undefined') return;
+  async function togglePiiMask() {
+    if (typeof window.localStorage === 'undefined') return;
+    if (!window.PiiMasker) {
+      try {
+        await loadScript('js/pii_masker.js?v=1.0.0');
+      } catch (_) {
+        return;
+      }
+    }
+    if (!window.PiiMasker) return;
     const current = window.PiiMasker.loadMaskSettings(window.localStorage);
     const nextEnabled = current.enabled === false;
     window.PiiMasker.saveMaskSettings(window.localStorage, {
@@ -7548,9 +7838,39 @@
   // The AI item of the status bar (status_ai.js): the popover holds Text prediction, Suggestions and Voice tidy-up as switches,
   // and the item says which model answers. Every toggle is the function the rest of the app already uses.
   let statusAiInitialized = false;
+  let statusAiBootstrapHandler = null;
+  function attachStatusAiBootstrap() {
+    const trigger = document.getElementById('stat-ai');
+    if (!trigger || statusAiBootstrapHandler || statusAiInitialized) return;
+    statusAiBootstrapHandler = async () => {
+      if (statusAiInitialized) return;
+      if (!isLlmConfigured(false)) {
+        openSettings('model');
+        return;
+      }
+      try {
+        await ensureFeature('ai');
+      } catch (e) {
+        console.warn('Failed to load AI status popover:', e);
+        return;
+      }
+      if (window.StatusAI) window.StatusAI.open();
+    };
+    trigger.addEventListener('click', statusAiBootstrapHandler);
+  }
   function initStatusAI() {
-    if (statusAiInitialized || !window.StatusAI) return;
+    if (statusAiInitialized) return;
+    if (!window.StatusAI) {
+      attachStatusAiBootstrap();
+      refreshStatusAI();
+      return;
+    }
     statusAiInitialized = true;
+    const trigger = document.getElementById('stat-ai');
+    if (trigger && statusAiBootstrapHandler) {
+      trigger.removeEventListener('click', statusAiBootstrapHandler);
+      statusAiBootstrapHandler = null;
+    }
     window.StatusAI.init({
       t,
       getConfig: () => config,
@@ -7559,8 +7879,7 @@
         prediction: toggleAutocomplete,
         voice: toggleVoiceRefine,
         openSettings: () => {
-          openSettings();
-          switchSettingsTab('model');
+          openSettings('model');
         },
         openHistory: openAiActivityLogModal
       }
@@ -7716,8 +8035,31 @@
     triggerCursorAuraDebounced();
   });
 
-  editorEl.addEventListener('input', () => {
+  function updateImeGuardianFenceCacheOnInput(editor, e) {
+    if (!imeGuardianInstance || !imeGuardianInstance.applySimpleEdit) return;
+    if (imeGuardianInstance._fenceText === null) return;
+    const newText = editor.value;
+    const cursor = editor.selectionStart;
+    const inputType = e && e.inputType;
+    if (inputType === 'insertText' && typeof e.data === 'string' && e.data.length > 0) {
+      imeGuardianInstance.applySimpleEdit(newText, cursor - e.data.length, 0, e.data);
+    } else if (inputType === 'insertLineBreak') {
+      imeGuardianInstance.applySimpleEdit(newText, cursor - 1, 0, '\n');
+    } else if (inputType === 'deleteContentBackward' || inputType === 'deleteContentForward') {
+      const removed = imeGuardianInstance._fenceText.length - newText.length;
+      if (removed > 0) {
+        imeGuardianInstance.applySimpleEdit(newText, cursor, removed, '');
+      } else {
+        imeGuardianInstance.invalidateFenceCache();
+      }
+    } else {
+      imeGuardianInstance.invalidateFenceCache();
+    }
+  }
+
+  editorEl.addEventListener('input', (e) => {
     if (isComposing) return; // Native IME composition runs at full speed without JS interference
+    updateImeGuardianFenceCacheOnInput(editorEl, e);
     if (activePane !== 'primary') {
       activePane = 'primary';
       updatePaneFocusClasses();
@@ -7732,22 +8074,42 @@
     }
     triggerCursorAuraDebounced();
   });
+  let layoutScrollContainers = null;
+  function getLayoutScrollContainers() {
+    if (!layoutScrollContainers) {
+      const appRoot = typeof document !== 'undefined' && document.getElementById ? document.getElementById('app') : null;
+      layoutScrollContainers = [
+        appRoot,
+        workspaceEl,
+        editorPane,
+        editorEl ? editorEl.parentElement : null,
+        secondaryPane,
+        secondaryEditorPane,
+        editorSecondary ? editorSecondary.parentElement : null
+      ].filter(Boolean);
+    }
+    return layoutScrollContainers;
+  }
+
   function resetLayoutContainerScrolls() {
-    const appRoot = typeof document !== 'undefined' && document.getElementById ? document.getElementById('app') : null;
-    const containers = [
-      appRoot,
-      workspaceEl,
-      editorPane,
-      editorEl ? editorEl.parentElement : null,
-      secondaryPane,
-      secondaryEditorPane,
-      editorSecondary ? editorSecondary.parentElement : null
-    ];
+    const containers = getLayoutScrollContainers();
     for (let i = 0; i < containers.length; i++) {
       const c = containers[i];
-      if (!c) continue;
       if (c.scrollTop !== 0) c.scrollTop = 0;
       if (c.scrollLeft !== 0) c.scrollLeft = 0;
+    }
+  }
+
+  let resetLayoutScrollsRafId = 0;
+  function scheduleResetLayoutContainerScrolls() {
+    if (resetLayoutScrollsRafId) return;
+    if (typeof requestAnimationFrame === 'function') {
+      resetLayoutScrollsRafId = requestAnimationFrame(() => {
+        resetLayoutScrollsRafId = 0;
+        resetLayoutContainerScrolls();
+      });
+    } else {
+      resetLayoutContainerScrolls();
     }
   }
 
@@ -7795,7 +8157,7 @@
     triggerCursorAuraDebounced();
   });
   editorEl.addEventListener('scroll', () => {
-    resetLayoutContainerScrolls();
+    scheduleResetLayoutContainerScrolls();
     lineNumbersEl.scrollTop = editorEl.scrollTop;
     if (ghostSuggestion) syncGhostScroll();
     hideCursorAura(true);
@@ -7878,7 +8240,7 @@
     });
 
     editorSecondary.addEventListener('scroll', () => {
-      resetLayoutContainerScrolls();
+      scheduleResetLayoutContainerScrolls();
       if (secondaryLineNumbers) {
         secondaryLineNumbers.scrollTop = editorSecondary.scrollTop;
       }
@@ -7958,19 +8320,45 @@
 
     const ocrOn = !!(config.general && config.general.pasteImageOcr);
     const htmlAsMarkdown = !(config.general && config.general.pasteHtmlAsMarkdown === false);
+    const hasHtmlType = types.indexOf('text/html') !== -1;
+    const rawHtml = hasHtmlType && cd ? (cd.getData('text/html') || '') : '';
+    const rawPlain = cd ? (cd.getData('text/plain') || '') : '';
+    const hasFiles = types.indexOf('Files') !== -1 && !!(cd && cd.files && cd.files.length);
+    const editorOrigin = types.indexOf('vscode-editor-data') !== -1;
+
+    // Lazy-load html_to_md.js on first structured HTML paste; clipboardData must be read and preventDefault called synchronously before awaiting.
+    if (!window.HtmlToMd && htmlAsMarkdown && rawHtml && !imageItem && !hasFiles && !editorOrigin) {
+      const maybeStructured = special || /<(table|h[1-6]|ul|ol|li|pre|code|blockquote|a|img|strong|b|em|i|del|s|hr)\b/i.test(rawHtml);
+      if (maybeStructured) {
+        e.preventDefault();
+        const pasteTabId = getTabIdForEditor(editor);
+        try {
+          await loadScript('js/html_to_md.js?v=1.0.1');
+        } catch (_) { /* fall back to plain text below */ }
+        const isStructured = special || !!(window.HtmlToMd && window.HtmlToMd.hasStructure && window.HtmlToMd.hasStructure(rawHtml));
+        const markdown = (isStructured && window.HtmlToMd) ? window.HtmlToMd.convert(rawHtml) : '';
+        if (markdown.trim()) {
+          insertPastedText(markdown, editor, 'pasteHtmlConverted', true, pasteTabId);
+        } else if (rawPlain) {
+          insertPastedText(rawPlain.replace(/\r\n?/g, '\n'), editor, '', false, pasteTabId);
+        }
+        return;
+      }
+    }
+
     // Only a plain Ctrl+V needs to know whether the HTML is worth converting (and where it came from)
-    const structured = htmlAsMarkdown && !special && types.indexOf('text/html') !== -1 &&
-      !!(window.HtmlToMd && window.HtmlToMd.hasStructure && window.HtmlToMd.hasStructure(cd.getData('text/html') || ''));
+    const structured = htmlAsMarkdown && !special && hasHtmlType &&
+      !!(window.HtmlToMd && window.HtmlToMd.hasStructure && window.HtmlToMd.hasStructure(rawHtml));
     const action = decidePasteAction({
       special: special,
       types: types,
       hasImage: !!imageItem,
-      hasFiles: types.indexOf('Files') !== -1 && !!(cd && cd.files && cd.files.length),
+      hasFiles: hasFiles,
       ocrEnabled: ocrOn,
       visionReady: isVisionConfigured(),
       htmlAsMarkdown: htmlAsMarkdown,
       structured: structured,
-      editorOrigin: types.indexOf('vscode-editor-data') !== -1,
+      editorOrigin: editorOrigin,
       canReadClipboard: !!(navigator.clipboard && navigator.clipboard.read)
     });
 
@@ -8001,7 +8389,27 @@
     }
 
     if (action === 'htmlToMd') {
-      const markdown = window.HtmlToMd ? window.HtmlToMd.convert(cd.getData('text/html') || '') : '';
+      if (!window.HtmlToMd) {
+        e.preventDefault();
+        const pasteTabId = getTabIdForEditor(editor);
+        const imageFile = imageItem ? imageItem.getAsFile() : null;
+        try {
+          await loadScript('js/html_to_md.js?v=1.0.1');
+        } catch (_) { /* fall back below */ }
+        const markdown = window.HtmlToMd ? window.HtmlToMd.convert(rawHtml) : '';
+        const onlyAnImage = /^!\[[^\]]*\]\([^)]*\)$/.test(markdown.trim());
+        if (imageFile && (!markdown.trim() || onlyAnImage)) {
+          await savePastedImageBlob(imageFile, editor, 'pasteImageSaved', pasteTabId);
+          return;
+        }
+        if (markdown.trim()) {
+          insertPastedText(markdown, editor, 'pasteHtmlConverted', true, pasteTabId);
+        } else if (rawPlain) {
+          insertPastedText(rawPlain.replace(/\r\n?/g, '\n'), editor, '', false, pasteTabId);
+        }
+        return;
+      }
+      const markdown = window.HtmlToMd ? window.HtmlToMd.convert(rawHtml) : '';
       const onlyAnImage = /^!\[[^\]]*\]\([^)]*\)$/.test(markdown.trim());
       if (imageItem && (!markdown.trim() || onlyAnImage)) {
         await savePastedImage(e, imageItem, editor);
@@ -8016,7 +8424,7 @@
     if (action === 'readClipboard') {
       // Chromium's "paste as plain text" event carries no picture and no text/html; the async
       // clipboard API still sees them. preventDefault must happen before the first await.
-      const plain = cd ? cd.getData('text/plain') : '';
+      const plain = rawPlain;
       e.preventDefault();
       const pasteTabId = getTabIdForEditor(editor); // the reads below can wait on a permission dialog: the note is fixed now
       let html = '';
@@ -8031,6 +8439,9 @@
           if (!html && kinds.indexOf('text/html') !== -1) html = await (await clipItem.getType('text/html')).text();
         }
       } catch (err) { readFailed = true; }
+      if (html && !window.HtmlToMd) {
+        try { await loadScript('js/html_to_md.js?v=1.0.1'); } catch (_) {}
+      }
       const markdown = html && window.HtmlToMd ? window.HtmlToMd.convert(html) : '';
       const onlyAnImage = /^!\[[^\]]*\]\([^)]*\)$/.test(markdown.trim());
       if (imageBlob && (htmlAsMarkdown || !markdown.trim() || onlyAnImage)) {
@@ -8280,6 +8691,7 @@
   if (typeof ResizeObserver === 'function') {
     let gutterResizeTimer = null;
     const gutterResizeObserver = new ResizeObserver((entries) => {
+      measureGhostGutter();
       if (window.LineGutter && window.LineGutter.invalidate) {
         for (let i = 0; i < entries.length; i++) {
           window.LineGutter.invalidate(entries[i].target);
@@ -8294,6 +8706,7 @@
     gutterResizeObserver.observe(editorEl);
     if (editorSecondary) gutterResizeObserver.observe(editorSecondary);
   }
+  scheduleGhostGutterSync();
 
   function zoomIn() {
     applyFontSize(zoomMod ? zoomMod.calculateZoomIn(currentFontSize) : currentFontSize + 1);
@@ -8799,6 +9212,7 @@
   // executeInlinePromptQuery); it needs actual text to rewrite, so — unlike the default ask — it does not
   // fall back to the whole note or an empty line.
   function openInlinePromptBar(opts) {
+    ensureFeature('ai').catch(() => {});
     clearGhostText();
     if (!inlinePromptBar) return;
     const o = opts || {};
@@ -9126,10 +9540,9 @@
   // Settings > AI Models with the part the person chose in view: the card that installs a local model ('local'), or the Text model
   // fields - URL, name and key - ('cloud': the key gets the focus; 'text': the first field, for "no model is set up yet", where
   // nothing says which kind of model it will be). Sections the compact view folded are opened first.
-  function openAiModelsSettings(part) {
+  async function openAiModelsSettings(part) {
     closeAskBarForSettings();
-    openSettings();
-    switchSettingsTab('model');
+    await openSettings('model');
     const anchor = document.getElementById('cfg-base-url');
     if (anchor) {
       for (let n = anchor; n; n = n.parentElement) {
@@ -9236,6 +9649,7 @@
 
   async function executeInlinePromptQuery() {
     if (!currentInlinePromptContext) return;
+    await ensureFeature('ai');
 
     const ctx = currentInlinePromptContext;
     const rawInstruction = inlinePromptInput.value.trim();
@@ -9597,6 +10011,7 @@
 
   // AI Typo, Mistake & Context Correction (Alt+C / Cmd+Shift+C)
   async function triggerAICorrection() {
+    await ensureFeature('ai');
     clearGhostText();
     const curTab = getActiveTab();
     const editor = getActiveEditor();
@@ -9726,19 +10141,10 @@
     btnInlinePromptConsentAllow.addEventListener('keydown', (e) => { if (e.repeat) e.preventDefault(); });
   }
   if (btnInlinePromptConsentCancel) btnInlinePromptConsentCancel.onclick = declineCloudConsent;
-  if (btnForgetCloudConsent) {
-    btnForgetCloudConsent.onclick = () => {
-      if (!config.general) return;
-      config.general.cloudConsent = {};
-      renderCloudConsentRow();
-      showMessage(t('cloudConsentForgotten'), 4000);
-    };
-  }
   if (btnInlinePromptErrorSettings) {
     btnInlinePromptErrorSettings.onclick = () => {
       closeAskBarForSettings();
-      openSettings();
-      switchSettingsTab('model');
+      openSettings('model');
     };
   }
   if (btnInlinePromptClose) btnInlinePromptClose.onclick = closeInlinePromptBar;
@@ -10119,6 +10525,23 @@
     }
   }
   ensureVoiceModules();
+
+  async function triggerVoiceToggle(opts) {
+    try {
+      await ensureFeature('voice');
+      ensureVoiceModules();
+      if (opts && opts.barId && barVoice) {
+        barVoice.toggle(opts.barId);
+        return;
+      }
+      if (window.VoiceInput) {
+        if (opts && opts.raw) window.VoiceInput.toggle({ raw: true });
+        else window.VoiceInput.toggle();
+      }
+    } catch (err) {
+      console.warn('Voice feature load failed:', err);
+    }
+  }
 
 
   function closeCliFilterBar() {
@@ -11404,7 +11827,7 @@ OUTPUT FORMAT:
         title: t('cmdPaletteShortcuts'),
         desc: t('cmdPaletteShortcutsDesc'),
         iconSvg: icon('<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/>'),
-        action: () => { openSettings(); switchSettingsTab('shortcuts'); }
+        action: () => { openSettings('shortcuts'); }
       },
       {
         // A newcomer looks for "model", "ollama", "api key", "cloud", "language", "theme", "update" here: each word is in a title or description
@@ -11419,7 +11842,7 @@ OUTPUT FORMAT:
         title: t('cmdPaletteGeneralSettings'),
         desc: t('cmdPaletteGeneralSettingsDesc'),
         iconSvg: icon('<circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>'),
-        action: () => { openSettings(); switchSettingsTab('general'); }
+        action: () => { openSettings('general'); }
       },
       {
         id: 'cmd_about',
@@ -11494,7 +11917,58 @@ OUTPUT FORMAT:
     ];
   }
 
-  function openQuickPick(mode = 'all') {
+  let quickPickBound = false;
+  function bindQuickPickModalControlsOnce() {
+    if (quickPickBound) return;
+    const quickPickModal = getQuickPickModal();
+    const quickPickInput = getQuickPickInput();
+    if (!quickPickModal || !quickPickInput) return;
+    quickPickBound = true;
+    quickPickModal.addEventListener('mousedown', (e) => {
+      if (e.target === quickPickModal) closeQuickPick();
+    });
+    quickPickInput.addEventListener('input', () => {
+      quickPickSelectedIndex = 0;
+      renderQuickPickList();
+    });
+    quickPickInput.addEventListener('keydown', (e) => {
+      const quickPickList = getQuickPickList();
+      const items = quickPickList ? quickPickList.querySelectorAll('.quick-pick-item') : [];
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (items.length > 0) {
+          quickPickSelectedIndex = (quickPickSelectedIndex + 1) % items.length;
+          renderQuickPickList();
+        }
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (items.length > 0) {
+          quickPickSelectedIndex = (quickPickSelectedIndex - 1 + items.length) % items.length;
+          renderQuickPickList();
+        }
+      } else if (e.key === 'Enter') {
+        if (isImeComposingKey(e)) return; // the Enter that confirms a conversion must not run the first command
+        e.preventDefault();
+        const filter = (quickPickInput.value || '').trim().toLowerCase();
+        const matched = quickPickItems.filter(item => {
+          if (!filter) return true;
+          return item.title.toLowerCase().includes(filter) || (item.desc && item.desc.toLowerCase().includes(filter));
+        });
+        if (matched.length > 0 && matched[quickPickSelectedIndex]) {
+          closeQuickPick();
+          matched[quickPickSelectedIndex].action();
+        }
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation(); // one Esc closes one panel (see the ask bar)
+        closeQuickPick();
+      }
+    });
+  }
+
+  async function openQuickPick(mode = 'all') {
+    await ensureModalHydrated('quick-pick-modal', 'partials/quick-pick-modal.html', bindQuickPickModalControlsOnce);
+    const quickPickModal = getQuickPickModal();
     if (!quickPickModal) return;
     clearGhostText();
 
@@ -11557,7 +12031,7 @@ OUTPUT FORMAT:
         title: t('cmdPaletteVoiceInput'),
         iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="19" x2="12" y2="22"/></svg>',
         desc: voiceInputPaletteDesc(),
-        action: () => { if (window.VoiceInput) window.VoiceInput.toggle(); }
+        action: () => { triggerVoiceToggle(); }
       },
       ...((window.backend && window.backend.openQuickCapture) ? [{
         id: 'cmd_quick_capture',
@@ -11679,6 +12153,8 @@ OUTPUT FORMAT:
       }
     }));
 
+    const quickPickInput = getQuickPickInput();
+    if (!quickPickModal || !quickPickInput) return;
     quickPickItems = [...baseCommands, ...noteCommands];
     quickPickSelectedIndex = 0;
     quickPickInput.value = '';
@@ -11693,19 +12169,17 @@ OUTPUT FORMAT:
   }
 
   function closeQuickPick() {
+    const quickPickModal = getQuickPickModal();
     if (quickPickModal) quickPickModal.classList.add('hidden');
     // Back to the pane the person was working in: the palette's command runs right after this and acts on the focused pane
     // (focusing #editor would make the left pane the working one and send the command to the wrong note).
     (getActiveEditor() || editorEl).focus();
   }
-  if (quickPickModal) {
-    quickPickModal.addEventListener('mousedown', (e) => {
-      if (e.target === quickPickModal) closeQuickPick();
-    });
-  }
 
   function renderQuickPickList() {
-    if (!quickPickList) return;
+    const quickPickList = getQuickPickList();
+    const quickPickInput = getQuickPickInput();
+    if (!quickPickList || !quickPickInput) return;
     const filter = (quickPickInput.value || '').trim().toLowerCase();
 
     const matched = quickPickItems.filter(item => {
@@ -11748,46 +12222,6 @@ OUTPUT FORMAT:
     if (activeItemEl) {
       activeItemEl.scrollIntoView({ block: 'nearest' });
     }
-  }
-
-  if (quickPickInput) {
-    quickPickInput.addEventListener('input', () => {
-      quickPickSelectedIndex = 0;
-      renderQuickPickList();
-    });
-
-    quickPickInput.addEventListener('keydown', (e) => {
-      const items = quickPickList.querySelectorAll('.quick-pick-item');
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        if (items.length > 0) {
-          quickPickSelectedIndex = (quickPickSelectedIndex + 1) % items.length;
-          renderQuickPickList();
-        }
-      } else if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        if (items.length > 0) {
-          quickPickSelectedIndex = (quickPickSelectedIndex - 1 + items.length) % items.length;
-          renderQuickPickList();
-        }
-      } else if (e.key === 'Enter') {
-        if (isImeComposingKey(e)) return; // the Enter that confirms a conversion must not run the first command
-        e.preventDefault();
-        const filter = (quickPickInput.value || '').trim().toLowerCase();
-        const matched = quickPickItems.filter(item => {
-          if (!filter) return true;
-          return item.title.toLowerCase().includes(filter) || (item.desc && item.desc.toLowerCase().includes(filter));
-        });
-        if (matched.length > 0 && matched[quickPickSelectedIndex]) {
-          closeQuickPick();
-          matched[quickPickSelectedIndex].action();
-        }
-      } else if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation(); // one Esc closes one panel (see the ask bar)
-        closeQuickPick();
-      }
-    });
   }
 
   // --- Find & Replace & Navigation ---
@@ -11972,9 +12406,6 @@ OUTPUT FORMAT:
       cursorAuraEl.style.transition = 'none';
       cursorAuraEl.style.animation = 'none';
       cursorAuraEl.classList.remove('active');
-      void cursorAuraEl.offsetWidth; // Force layout flush
-      cursorAuraEl.style.transition = '';
-      cursorAuraEl.style.animation = '';
     } else {
       cursorAuraEl.classList.remove('active');
     }
@@ -12045,6 +12476,8 @@ OUTPUT FORMAT:
     }
 
     // Smoothly fade in with CSS keyframe animation from 0%
+    cursorAuraEl.style.transition = '';
+    cursorAuraEl.style.animation = '';
     cursorAuraEl.classList.remove('active');
     void cursorAuraEl.offsetWidth; // Force clean animation restart
     cursorAuraEl.classList.add('active');
@@ -12075,7 +12508,8 @@ OUTPUT FORMAT:
   }
 
   function openFindBar(showReplace = false) {
-    const seed = getSearchSeed(false);
+    const needSearch = !window.FindReplaceEngine || !window.ScrapQuote;
+    const seed = window.ScrapQuote ? getSearchSeed(false) : '';
     const wasOpen = !findReplaceBar.classList.contains('hidden');
     findReplaceBar.classList.remove('hidden');
     if (showReplace) {
@@ -12084,6 +12518,17 @@ OUTPUT FORMAT:
     }
     if (seed && !(wasOpen && findInput.value)) findInput.value = seed;
     searchMatches();
+    if (needSearch) {
+      ensureFeature('search').then(() => {
+        if (findReplaceBar && !findReplaceBar.classList.contains('hidden')) {
+          if (!findInput.value) {
+            const lateSeed = getSearchSeed(false);
+            if (lateSeed) findInput.value = lateSeed;
+          }
+          searchMatches();
+        }
+      }).catch(() => {});
+    }
     if (showReplace && findInput.value) {
       replaceInput.focus();
       replaceInput.select();
@@ -12649,6 +13094,8 @@ OUTPUT FORMAT:
   // The settings rows are built only when the section is opened (and redrawn after a language change).
   function renderLayoutEditors() {
     const layoutApi = window.ChromeLayout;
+    const layoutToolbarHostEl = getLayoutToolbarHostEl();
+    const layoutContextHostEl = getLayoutContextHostEl();
     if (!layoutApi || !layoutToolbarHostEl || !layoutContextHostEl) return;
     const opts = { labels: { up: t('layoutMoveUp'), down: t('layoutMoveDown'), locked: t('layoutAlwaysShown') } };
     layoutApi.renderEditor('toolbar', layoutToolbarHostEl, layoutApi.ensureLayout(config, 'toolbar'), opts);
@@ -12658,27 +13105,51 @@ OUTPUT FORMAT:
   // The editor lives in a section that folds like the others (settings_compact.js wraps it in details.settings-section); its rows
   // are built when that section opens. toggle does not bubble, so listen in the capture phase.
   function layoutSectionOpen() {
+    const layoutDetailsEl = getLayoutDetailsEl();
     const section = layoutDetailsEl && layoutDetailsEl.closest ? layoutDetailsEl.closest('details.settings-section') : null;
     return !!(section && section.open);
   }
   document.addEventListener('toggle', (e) => {
     const t0 = e.target;
+    const layoutDetailsEl = getLayoutDetailsEl();
     if (t0 && t0.matches && t0.matches('details.settings-section') && layoutDetailsEl && t0.contains(layoutDetailsEl) && t0.open) renderLayoutEditors();
   }, true);
-  if (btnLayoutReset) {
-    btnLayoutReset.onclick = () => {
-      const layoutApi = window.ChromeLayout;
-      if (!layoutApi) return;
-      layoutApi.reset('toolbar', layoutApi.ensureLayout(config, 'toolbar'));
-      layoutApi.reset('context', layoutApi.ensureLayout(config, 'context'));
-      renderLayoutEditors();
-    };
-  }
 
   // --- Go to Line Modal ---
-  function openGotoLineModal() {
+  let gotoLineBound = false;
+  function bindGotoLineModalControlsOnce() {
+    if (gotoLineBound) return;
+    const modalGotoClose = getModalGotoClose();
+    const btnGotoCancel = getBtnGotoCancel();
+    const btnGotoConfirm = getBtnGotoConfirm();
+    const gotoLineInput = getGotoLineInput();
+    if (!modalGotoClose || !btnGotoCancel || !btnGotoConfirm || !gotoLineInput) return;
+    gotoLineBound = true;
+    modalGotoClose.onclick = closeGotoLineModal;
+    btnGotoCancel.onclick = closeGotoLineModal;
+    btnGotoConfirm.onclick = executeGotoLine;
+    gotoLineInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        executeGotoLine();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation(); // one Esc closes one panel (see the ask bar)
+        closeGotoLineModal();
+      }
+    });
+  }
+
+  async function openGotoLineModal() {
     const editor = getActiveEditor();
     if (!editor) return;
+    await Promise.all([
+      ensureModalHydrated('goto-line-modal', 'partials/goto-line-modal.html', bindGotoLineModalControlsOnce),
+      ensureFeature('editorTools')
+    ]);
+    const gotoLineModal = getGotoLineModal();
+    const gotoLineInput = getGotoLineInput();
+    if (!gotoLineModal || !gotoLineInput) return;
     const gl = window.GotoLine;
     const lines = gl ? gl.getEditorLineCount(editor.value) : editor.value.split('\n').length;
     const curLine = gl ? gl.getEditorCurrentLine(editor.value, editor.selectionStart) : editor.value.substring(0, editor.selectionStart).split('\n').length;
@@ -12690,7 +13161,8 @@ OUTPUT FORMAT:
   }
 
   function closeGotoLineModal() {
-    gotoLineModal.classList.add('hidden');
+    const gotoLineModal = getGotoLineModal();
+    if (gotoLineModal) gotoLineModal.classList.add('hidden');
     const editor = getActiveEditor();
     if (editor) editor.focus();
   }
@@ -12737,24 +13209,12 @@ OUTPUT FORMAT:
   }
 
   function executeGotoLine() {
+    const gotoLineInput = getGotoLineInput();
+    if (!gotoLineInput) return;
     const targetLine = parseInt(gotoLineInput.value, 10);
     gotoLineNumber(targetLine);
     closeGotoLineModal();
   }
-
-  modalGotoClose.onclick = closeGotoLineModal;
-  btnGotoCancel.onclick = closeGotoLineModal;
-  btnGotoConfirm.onclick = executeGotoLine;
-  gotoLineInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      executeGotoLine();
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation(); // one Esc closes one panel (see the ask bar)
-      closeGotoLineModal();
-    }
-  });
 
   // A failure in one line, secrets taken out. llm: the text model's failure (worded by kind, like the ask bar); otherwise the
   // message as the backend gave it (the embedding model's, or a setting that is off).
@@ -12800,20 +13260,33 @@ OUTPUT FORMAT:
       rememberCloudConsent: rememberCloudConsent,
       onDeepDialogChange: function (open) { deepDialogOpen = open; },
       dom: {
-        scrapsSearchModal: scrapsSearchModal,
-        scrapsSearchInput: scrapsSearchInput,
-        scrapsSearchResults: scrapsSearchResults,
+        scrapsSearchModal: getScrapsSearchModal(),
+        scrapsSearchInput: getScrapsSearchInput(),
+        scrapsSearchResults: getScrapsSearchResults(),
         btnSearchScraps: btnSearchScraps
       }
     });
     return searchWorkbench;
   }
   let deepDialogOpen = false;
-  ensureSearchWorkbench();
-  if (btnSearchScraps) btnSearchScraps.onclick = openScrapsSearchModal;
-  function openScrapsSearchModal() { const wb = ensureSearchWorkbench(); return wb ? wb.open() : undefined; }
+  if (btnSearchScraps) btnSearchScraps.onclick = () => openScrapsSearchModal();
+  async function openScrapsSearchModal() {
+    await Promise.all([
+      ensureModalHydrated('scraps-search-modal', 'partials/scraps-search-modal.html'),
+      ensureFeature('search')
+    ]);
+    const wb = ensureSearchWorkbench();
+    return wb ? wb.open() : undefined;
+  }
   function closeScrapsSearchModal() { const wb = ensureSearchWorkbench(); return wb ? wb.close() : undefined; }
-  function setScrapsSearchMode(mode) { const wb = ensureSearchWorkbench(); return wb ? wb.setMode(mode) : undefined; }
+  async function setScrapsSearchMode(mode) {
+    await Promise.all([
+      ensureModalHydrated('scraps-search-modal', 'partials/scraps-search-modal.html'),
+      ensureFeature('search')
+    ]);
+    const wb = ensureSearchWorkbench();
+    return wb ? wb.setMode(mode) : undefined;
+  }
 
   // Brings the tab that shows a scrap file up to date after something appended to that file (CLI pipe, Quick Capture, hot folder,
   // Discord). A tab with unsaved text is never overwritten and never marked saved: what was typed there is not on disk, so the tab
@@ -12971,8 +13444,8 @@ OUTPUT FORMAT:
   // Enter in it would still send the note's text to the model.
   function isDialogOpen() {
     const shown = (el) => !!el && !el.classList.contains('hidden');
-    return shown(settingsModal) || shown(gotoLineModal) || shown(quickPickModal) || shown(confirmModal) ||
-      shown(scrapsSearchModal) || deepDialogOpen || printPanelOpen ||
+    return shown(getSettingsModal()) || shown(getGotoLineModal()) || shown(getQuickPickModal()) || shown(getConfirmModal()) ||
+      shown(getScrapsSearchModal()) || deepDialogOpen || printPanelOpen ||
       !!(window.AboutDialog && window.AboutDialog.isOpen && window.AboutDialog.isOpen());
   }
 
@@ -13027,15 +13500,15 @@ OUTPUT FORMAT:
     if (matchShortcut(e, config.shortcuts && config.shortcuts.voiceInput)) {
       e.preventDefault();
       // with an ask / rewrite bar (or the command bar in AI mode) open, the same key works the bar's microphone
-      const barId = barVoice ? (isAskBarOpen() ? 'ask' : ((cliFilterBar && !cliFilterBar.classList.contains('hidden') && isAiCliMode) ? 'cmd' : '')) : '';
-      if (barId) { barVoice.toggle(barId); return; }
-      if (window.VoiceInput) window.VoiceInput.toggle();
+      const barId = isAskBarOpen() ? 'ask' : ((cliFilterBar && !cliFilterBar.classList.contains('hidden') && isAiCliMode) ? 'cmd' : '');
+      if (barId) { triggerVoiceToggle({ barId }); return; }
+      triggerVoiceToggle();
       return;
     }
     // The same recording without the second stage (tidying / speak-to-edit), whatever the setting says.
     if (matchShortcut(e, config.shortcuts && config.shortcuts.voiceInputRaw)) {
       e.preventDefault();
-      if (window.VoiceInput) window.VoiceInput.toggle({ raw: true });
+      triggerVoiceToggle({ raw: true });
       return;
     }
     if (matchShortcut(e, config.shortcuts && config.shortcuts.voiceRefineToggle)) {
@@ -13167,15 +13640,18 @@ OUTPUT FORMAT:
         closeFindBar();
         return;
       }
-      if (!gotoLineModal.classList.contains('hidden')) {
+      const _gotoLineModal = getGotoLineModal();
+      if (_gotoLineModal && !_gotoLineModal.classList.contains('hidden')) {
         closeGotoLineModal();
         return;
       }
-      if (!settingsModal.classList.contains('hidden')) {
+      const _settingsModal = getSettingsModal();
+      if (_settingsModal && !_settingsModal.classList.contains('hidden')) {
         cancelSettings();
         return;
       }
-      if (quickPickModal && !quickPickModal.classList.contains('hidden')) {
+      const _quickPickModal = getQuickPickModal();
+      if (_quickPickModal && !_quickPickModal.classList.contains('hidden')) {
         closeQuickPick();
         return;
       }
@@ -13197,13 +13673,15 @@ OUTPUT FORMAT:
       return;
     }
 
-    // F6 / Shift+F6 by default: the focus goes round the note -> the header -> the status bar -> the note, and the bars come back
-    // for it. The same key backwards is the shortcut with Shift added (unless it already has Shift in it).
-    if (chromeOverlay && config.shortcuts && config.shortcuts.focusChrome) {
-      const chordHasShift = /(^|\+)shift(\+|$)/i.test(config.shortcuts.focusChrome);
+    // F6 / Shift+F6 by default (and as a fallback if focusChrome is cleared, so the editors never become a keyboard trap):
+    // the focus goes round the note -> the header -> the status bar -> the note, and the bars come back for it.
+    // The same key backwards is the shortcut with Shift added (unless it already has Shift in it).
+    if (chromeOverlay) {
+      const focusChromeChord = (config.shortcuts && config.shortcuts.focusChrome) || 'F6';
+      const chordHasShift = /(^|\+)shift(\+|$)/i.test(focusChromeChord);
       const backwards = e.shiftKey && !chordHasShift;
       const asPressed = backwards ? { key: e.key, code: e.code, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, shiftKey: false } : e;
-      if (matchShortcut(asPressed, config.shortcuts.focusChrome) && config.shortcuts.focusChrome && !isDialogOpen()) {
+      if (matchShortcut(asPressed, focusChromeChord) && !isDialogOpen()) {
         e.preventDefault();
         chromeOverlay.focusBar(backwards ? -1 : 1);
         return;
@@ -14084,7 +14562,7 @@ OUTPUT FORMAT:
   if (ctxVoiceInput) {
     ctxVoiceInput.onclick = () => {
       contextMenu.classList.add('hidden');
-      if (window.VoiceInput) window.VoiceInput.toggle();
+      triggerVoiceToggle();
     };
   }
 
@@ -14104,7 +14582,7 @@ OUTPUT FORMAT:
   if (btnFullscreen) btnFullscreen.onclick = () => { toggleFullscreen(); refocusEditor(); };
   // Voice input: the same toggle as the shortcut. The button shows the recording state, which
   // VoiceInput reports through one listener (nothing polls).
-  if (btnVoiceInput) btnVoiceInput.onclick = () => { if (window.VoiceInput) window.VoiceInput.toggle(); };
+  if (btnVoiceInput) btnVoiceInput.onclick = () => { triggerVoiceToggle(); };
   // Quick Capture exists only where the native popup does (Windows). Elsewhere the button is removed
   // rather than hidden, so the toolbar-layout logic (which toggles the hidden class itself) cannot bring it back.
   if (btnQuickCapture) {
@@ -14251,51 +14729,11 @@ OUTPUT FORMAT:
   if (statIme) statIme.onclick = () => toggleIME();
   initStatusAI();
 
-  // Settings Tab Switching (5-tab architecture: general, model, agent, sync, shortcuts)
-  if (tabBtnGeneral) tabBtnGeneral.onclick = () => switchSettingsTab('general');
-  if (tabBtnModel) tabBtnModel.onclick = () => switchSettingsTab('model');
-  if (tabBtnAgent) tabBtnAgent.onclick = () => switchSettingsTab('agent');
-  if (tabBtnSync) tabBtnSync.onclick = () => switchSettingsTab('sync');
-  if (tabBtnShortcuts) tabBtnShortcuts.onclick = () => switchSettingsTab('shortcuts');
-
   // Header Help button: a small menu (online manual, the release notes when an update is known, About syki::sok).
   if (btnHelp) {
     btnHelp.setAttribute('aria-haspopup', 'true');
     btnHelp.setAttribute('aria-expanded', 'false');
     btnHelp.onclick = () => openHelpMenu();
-  }
-
-  const btnBrowseNoteDir = document.getElementById('btn-browse-note-dir');
-  if (btnBrowseNoteDir) {
-    btnBrowseNoteDir.onclick = async () => {
-      if (!window.backend || !window.backend.openFolder) return;
-      try {
-        const selected = await withNativeDialog(() => window.backend.openFolder());
-        const input = document.getElementById('cfg-default-note-dir');
-        if (selected && input) input.value = selected;
-      } catch (e) {
-        console.error('Failed to open the folder dialog for new notes:', e);
-      }
-    };
-  }
-
-  const btnBrowseScrapDir = document.getElementById('btn-browse-scrap-dir');
-  if (btnBrowseScrapDir) {
-    btnBrowseScrapDir.onclick = async () => {
-      if (window.backend && window.backend.openFolder) {
-        try {
-          const selected = await withNativeDialog(() => window.backend.openFolder());
-          if (selected) {
-            const input = document.getElementById('cfg-scrap-dir');
-            if (input) {
-              input.value = selected;
-            }
-          }
-        } catch (e) {
-          console.error('Failed to open scrap folder dialog:', e);
-        }
-      }
-    };
   }
 
   // External Agent / Slot config management removed for syki.
@@ -14315,20 +14753,20 @@ OUTPUT FORMAT:
         return requested;
       },
       getElements: () => ({
-        settingsModal,
+        settingsModal: getSettingsModal(),
         contextMenu,
-        tabBtnGeneral,
-        tabBtnModel,
-        tabBtnAgent,
-        tabBtnSync,
-        tabBtnShortcuts,
-        paneGeneral,
-        paneText,
-        paneImage,
-        paneModel,
-        paneAgent,
-        paneSync,
-        paneShortcuts,
+        tabBtnGeneral: getTabBtnGeneral(),
+        tabBtnModel: getTabBtnModel(),
+        tabBtnAgent: getTabBtnAgent(),
+        tabBtnSync: getTabBtnSync(),
+        tabBtnShortcuts: getTabBtnShortcuts(),
+        paneGeneral: getPaneGeneral(),
+        paneText: getPaneText(),
+        paneImage: getPaneImage(),
+        paneModel: getPaneModel(),
+        paneAgent: getPaneAgent(),
+        paneSync: getPaneSync(),
+        paneShortcuts: getPaneShortcuts(),
       }),
       getRecordingAction: () => activeRecordingAction,
       clearRecordingAction: () => { activeRecordingAction = null; },
@@ -14618,6 +15056,9 @@ OUTPUT FORMAT:
       : baseTitle(label);
     if (btnZen) btnZen.title = titleWithKey(t('zenToggleTitle'), 'zenMode');
     if (btnFullscreen) btnFullscreen.title = titleWithKey(t('fullscreenTitle'), 'toggleFullscreen');
+    if (window.A11y && typeof window.A11y.syncEditorExitHint === 'function') {
+      window.A11y.syncEditorExitHint(document, formatShortcutForDisplay((config.shortcuts && config.shortcuts.focusChrome) || 'F6'));
+    }
   }
 
   let activeRecordingAction = null;
@@ -14946,6 +15387,7 @@ OUTPUT FORMAT:
   ];
 
   function renderShortcutsTable(force) {
+    const shortcutsListBody = getShortcutsListBody();
     if (!shortcutsListBody) return;
     if (!force && shortcutsTableRendered && !shortcutsTableDirty && !activeRecordingAction) {
       return;
@@ -15048,29 +15490,6 @@ OUTPUT FORMAT:
     shortcutsTableDirty = false;
   }
 
-  // Wire shortcuts filter input
-  const shortcutsFilterEl = document.getElementById('cfg-shortcuts-filter');
-  if (shortcutsFilterEl && !shortcutsFilterEl.dataset.wired) {
-    shortcutsFilterEl.dataset.wired = '1';
-    shortcutsFilterEl.addEventListener('input', () => {
-      renderShortcutsTable(true);
-    });
-  }
-
-  if (btnResetShortcuts) {
-    btnResetShortcuts.onclick = () => {
-      config.shortcuts = Object.assign({}, DEFAULT_SHORTCUTS);
-      clearShortcutParseCache();
-      activeRecordingAction = null;
-      shortcutsTableDirty = true;
-      // The OS hotkeys (summon, quick capture) are NOT registered here: Cancel puts config.shortcuts back but cannot take back what the
-      // OS was told, which left the hotkeys at the defaults while Settings and config.json still showed the person's own. Save compares
-      // with what the dialog opened with and registers what changed (the click handler of #btn-save-settings).
-      renderShortcutsTable();
-      updateShortcutLabels();
-    };
-  }
-
   // Maps a KeyboardEvent.code to the physical, un-shifted character it
   // produces, independent of any Option/Alt-composed character in `.key`.
   // Used by the shortcut recorder below (see the Option-composition problem
@@ -15123,7 +15542,8 @@ OUTPUT FORMAT:
 
   window.addEventListener('keydown', (e) => {
     if (activeRecordingAction) {
-      if (!settingsModal || settingsModal.classList.contains('hidden')) {
+      const _sm = getSettingsModal();
+      if (!_sm || _sm.classList.contains('hidden')) {
         activeRecordingAction = null;
         return;
       }
@@ -15174,24 +15594,9 @@ OUTPUT FORMAT:
     }
   }, true);
 
-  // Clamp every numeric settings field on blur so users see what will be saved
-  // (matches the min/max/step already declared on each <input> in index.html).
-  wireNumberInputClamp('cfg-auto-delay', 200, 2000, 500);
-  wireNumberInputClamp('cfg-auto-tokens', 5, 100, 30);
-  wireNumberInputClamp('cfg-max-pipe-size', 1, 100, 10);
-
   // Send To (Explorer right-click OCR): the section only exists where the native binding does
   // (Windows). On any other platform/preview, hide it instead of wiring buttons that would fail.
-  const sendToSection = document.getElementById('sendto-section');
-  const sendToCard = document.getElementById('sendto-card');
   const hasSendToBackend = !!(window.backend && window.backend.isSendToShortcutInstalled);
-  if (!hasSendToBackend) {
-    // the section is folded like the others, so hide the whole fold, not just its heading
-    const sendToFold = sendToSection && sendToSection.closest && sendToSection.closest('details.settings-section');
-    if (sendToFold) sendToFold.classList.add('hidden');
-    if (sendToSection) sendToSection.classList.add('hidden');
-    if (sendToCard) sendToCard.classList.add('hidden');
-  }
 
   async function refreshSendToStatus() {
     if (!hasSendToBackend) return;
@@ -15210,40 +15615,8 @@ OUTPUT FORMAT:
     }
   }
 
-  const btnInstallSendTo = document.getElementById('btn-install-sendto');
-  if (btnInstallSendTo) {
-    btnInstallSendTo.addEventListener('click', async () => {
-      const hint = document.getElementById('sendto-result-hint');
-      if (!window.backend || !window.backend.installSendToShortcut) return;
-      try {
-        await window.backend.installSendToShortcut();
-        if (hint) { hint.textContent = ''; }
-      } catch (e) {
-        if (hint) hint.textContent = t('sendToInstallFailed', { err: (e && e.message) || String(e) });
-      }
-      refreshSendToStatus();
-    });
-  }
-
-  const btnUninstallSendTo = document.getElementById('btn-uninstall-sendto');
-  if (btnUninstallSendTo) {
-    btnUninstallSendTo.addEventListener('click', async () => {
-      const hint = document.getElementById('sendto-result-hint');
-      if (!window.backend || !window.backend.uninstallSendToShortcut) return;
-      try {
-        await window.backend.uninstallSendToShortcut();
-        if (hint) { hint.textContent = ''; }
-      } catch (e) {
-        if (hint) hint.textContent = t('sendToInstallFailed', { err: (e && e.message) || String(e) });
-      }
-      refreshSendToStatus();
-    });
-  }
-
   // Text file types (Windows): syki in "Open with" and in Default apps (filetypes_windows.go). Only where the binding exists.
-  const fileTypesCard = document.getElementById('filetypes-card');
   const hasFileTypesBackend = !!(window.backend && window.backend.fileTypesStatus);
-  if (!hasFileTypesBackend && fileTypesCard) fileTypesCard.classList.add('hidden');
 
   async function refreshFileTypesStatus() {
     if (!hasFileTypesBackend) return;
@@ -15268,10 +15641,6 @@ OUTPUT FORMAT:
     }
     refreshFileTypesStatus();
   }
-  const btnRegisterFileTypes = document.getElementById('btn-register-filetypes');
-  if (btnRegisterFileTypes) btnRegisterFileTypes.addEventListener('click', () => runFileTypesAction('registerFileTypes', 'fileTypesRegisteredNote'));
-  const btnUnregisterFileTypes = document.getElementById('btn-unregister-filetypes');
-  if (btnUnregisterFileTypes) btnUnregisterFileTypes.addEventListener('click', () => runFileTypesAction('unregisterFileTypes', ''));
 
   // Settings Dialog
   let openedConfigSnapshot = null;
@@ -15402,7 +15771,7 @@ OUTPUT FORMAT:
     }
   };
 
-  (function bindGhostLocalButtons() {
+  function bindGhostLocalButtons() {
     const installBtn = document.getElementById('btn-ghost-install');
     const useBtn = document.getElementById('btn-ghost-use');
     const cancelBtn = document.getElementById('btn-ghost-cancel');
@@ -15440,7 +15809,7 @@ OUTPUT FORMAT:
         refreshGhostLocalUi();
       };
     }
-  })();
+  }
 
   let decisionInstallReqId = '';
   let decisionDownloading = false;
@@ -15530,7 +15899,7 @@ OUTPUT FORMAT:
     }
   };
 
-  (function bindDecisionLocalButtons() {
+  function bindDecisionLocalButtons() {
     const installBtn = document.getElementById('btn-decision-install');
     const useBtn = document.getElementById('btn-decision-use');
     const cancelBtn = document.getElementById('btn-decision-cancel');
@@ -15568,7 +15937,7 @@ OUTPUT FORMAT:
         refreshDecisionLocalUi();
       };
     }
-  })();
+  }
 
   let liteDownloading = false;
   let liteInstallReqId = '';
@@ -15620,7 +15989,7 @@ OUTPUT FORMAT:
     refreshLiteLocalUi();
   };
 
-  (function bindLiteLocalButtons() {
+  function bindLiteLocalButtons() {
     const installBtn = document.getElementById('btn-lite-install');
     const cancelBtn = document.getElementById('btn-lite-cancel');
     const provSel = document.getElementById('cfg-text-provider');
@@ -15647,15 +16016,21 @@ OUTPUT FORMAT:
         }
       };
     }
-  })();
+  }
 
-  function openSettings() {
+  async function openSettings(initialTab) {
+    await Promise.all([
+      ensureModalHydrated('settings-modal', 'partials/settings-modal.html', bindSettingsModalControlsOnce),
+      ensureFeature('settings')
+    ]);
+    bindSettingsModalControlsOnce();
     const ctrl = ensureSettingsModal();
     const scrapDirEl = document.getElementById('cfg-scrap-dir');
     if (scrapDirEl) {
       scrapDirEl.value = (config.scraps && config.scraps.scrapDir) || config.scrap_dir || '~/Documents/syki-sok/scraps';
     }
     if (ctrl) ctrl.open();
+    if (initialTab) switchSettingsTab(initialTab);
     refreshGhostLocalUi();
     refreshDecisionLocalUi();
     if (typeof refreshLiteLocalUi === 'function') refreshLiteLocalUi();
@@ -16053,37 +16428,49 @@ OUTPUT FORMAT:
     });
   }
 
-  const cfgTextProviderEl = document.getElementById('cfg-text-provider');
-  if (cfgTextProviderEl) {
-    cfgTextProviderEl.addEventListener('change', () => {
-      const val = cfgTextProviderEl.value;
-      const preset = TEXT_PROVIDER_PRESETS[val];
-      if (!preset) return;
-      const baseUrlInput = document.getElementById('cfg-base-url');
-      const modelInput = document.getElementById('cfg-model');
-      const fastModelInput = document.getElementById('cfg-fast-model');
-      const thinkingModelInput = document.getElementById('cfg-thinking-model');
-      if (baseUrlInput) baseUrlInput.value = preset.baseUrl;
-      if (modelInput && val !== 'custom') {
-        modelInput.value = preset.defaultModel;
-      }
-      const fastProviderEl = document.getElementById('cfg-fast-provider');
-      const thinkingProviderEl = document.getElementById('cfg-thinking-provider');
-      if (fastModelInput && val !== 'custom' && (!fastProviderEl || fastProviderEl.value === 'inherit')) {
-        fastModelInput.value = preset.fastModel || preset.defaultModel || '';
-      }
-      if (thinkingModelInput && val !== 'custom' && (!thinkingProviderEl || thinkingProviderEl.value === 'inherit')) {
-        thinkingModelInput.value = preset.thinkingModel || preset.defaultModel || '';
-      }
-      updateModelSuggestionsList(preset.models, 'text-model-suggestions');
-      if (!fastProviderEl || fastProviderEl.value === 'inherit') {
-        updateModelSuggestionsList(preset.models, 'fast-model-suggestions');
-      }
-      if (!thinkingProviderEl || thinkingProviderEl.value === 'inherit') {
-        updateModelSuggestionsList(preset.models, 'thinking-model-suggestions');
-      }
+  function bindSettingsProviderControls() {
+    const cfgTextProviderEl = document.getElementById('cfg-text-provider');
+    if (cfgTextProviderEl) {
+      cfgTextProviderEl.addEventListener('change', () => {
+        const val = cfgTextProviderEl.value;
+        const preset = TEXT_PROVIDER_PRESETS[val];
+        if (!preset) return;
+        const baseUrlInput = document.getElementById('cfg-base-url');
+        const modelInput = document.getElementById('cfg-model');
+        const fastModelInput = document.getElementById('cfg-fast-model');
+        const thinkingModelInput = document.getElementById('cfg-thinking-model');
+        if (baseUrlInput) baseUrlInput.value = preset.baseUrl;
+        if (modelInput && val !== 'custom') {
+          modelInput.value = preset.defaultModel;
+        }
+        const fastProviderEl = document.getElementById('cfg-fast-provider');
+        const thinkingProviderEl = document.getElementById('cfg-thinking-provider');
+        if (fastModelInput && val !== 'custom' && (!fastProviderEl || fastProviderEl.value === 'inherit')) {
+          fastModelInput.value = preset.fastModel || preset.defaultModel || '';
+        }
+        if (thinkingModelInput && val !== 'custom' && (!thinkingProviderEl || thinkingProviderEl.value === 'inherit')) {
+          thinkingModelInput.value = preset.thinkingModel || preset.defaultModel || '';
+        }
+        updateModelSuggestionsList(preset.models, 'text-model-suggestions');
+        if (!fastProviderEl || fastProviderEl.value === 'inherit') {
+          updateModelSuggestionsList(preset.models, 'fast-model-suggestions');
+        }
+        if (!thinkingProviderEl || thinkingProviderEl.value === 'inherit') {
+          updateModelSuggestionsList(preset.models, 'thinking-model-suggestions');
+        }
+        debouncedUpdateLLMProviderDetection();
+      });
+    }
+    bindTierProviderSelect('cfg-fast-provider', 'cfg-fast-url', 'cfg-fast-model', 'cfg-fast-key', 'fast-model-suggestions', 'fastModel');
+    bindTierProviderSelect('cfg-thinking-provider', 'cfg-thinking-url', 'cfg-thinking-model', 'cfg-thinking-key', 'thinking-model-suggestions', 'thinkingModel');
+    bindModelBaseUrlAutoFill('cfg-model', 'cfg-base-url', 'llm', (url) => {
+      syncTextProviderDropdown(url);
       debouncedUpdateLLMProviderDetection();
     });
+    bindModelBaseUrlAutoFill('cfg-auto-model', 'cfg-auto-base-url', 'llm');
+    bindModelBaseUrlAutoFill('cfg-action-model', 'cfg-action-base-url', 'action');
+    bindModelBaseUrlAutoFill('cfg-vision-model', 'cfg-vision-base-url', 'llm');
+    bindModelBaseUrlAutoFill('cfg-semantic-model', 'cfg-semantic-base-url', 'embed');
   }
 
   function bindTierProviderSelect(selectId, urlId, modelId, keyId, datalistId, tierKey) {
@@ -16112,8 +16499,6 @@ OUTPUT FORMAT:
       updateModelSuggestionsList(preset.models, datalistId);
     });
   }
-  bindTierProviderSelect('cfg-fast-provider', 'cfg-fast-url', 'cfg-fast-model', 'cfg-fast-key', 'fast-model-suggestions', 'fastModel');
-  bindTierProviderSelect('cfg-thinking-provider', 'cfg-thinking-url', 'cfg-thinking-model', 'cfg-thinking-key', 'thinking-model-suggestions', 'thinkingModel');
 
   function bindModelBaseUrlAutoFill(modelId, baseUrlId, kind, onApplied) {
     const modelEl = document.getElementById(modelId);
@@ -16133,15 +16518,6 @@ OUTPUT FORMAT:
     modelEl.addEventListener('change', apply);
     modelEl.addEventListener('blur', apply);
   }
-
-  bindModelBaseUrlAutoFill('cfg-model', 'cfg-base-url', 'llm', (url) => {
-    syncTextProviderDropdown(url);
-    debouncedUpdateLLMProviderDetection();
-  });
-  bindModelBaseUrlAutoFill('cfg-auto-model', 'cfg-auto-base-url', 'llm');
-  bindModelBaseUrlAutoFill('cfg-action-model', 'cfg-action-base-url', 'action');
-  bindModelBaseUrlAutoFill('cfg-vision-model', 'cfg-vision-base-url', 'llm');
-  bindModelBaseUrlAutoFill('cfg-semantic-model', 'cfg-semantic-base-url', 'embed');
 
   // The model fields read their suggestions from the provider (frontend/js/model_list.js, loaded on the first focus of one of them); the
   // options of index.html are the fallback.
@@ -16174,72 +16550,75 @@ OUTPUT FORMAT:
       updateModelSuggestionsList(preset.models, datalistId);
     }
   };
-  const textModelField = { input: document.getElementById('cfg-model'), kind: 'text', endpoint: textEndpoint };
-  [
-    textModelField,
-    { input: document.getElementById('cfg-fast-model'), kind: 'text', tier: 'fast', endpoint: fastEndpoint, onFocus: () => syncTierPresetSuggestionsOnFocus('cfg-fast-provider', 'fast-model-suggestions') },
-    { input: document.getElementById('cfg-thinking-model'), kind: 'text', tier: 'thinking', endpoint: thinkingEndpoint, onFocus: () => syncTierPresetSuggestionsOnFocus('cfg-thinking-provider', 'thinking-model-suggestions') },
-    { input: document.getElementById('cfg-vision-model'), kind: 'text', endpoint: visionEndpoint },
-    { input: document.getElementById('cfg-voice-model-rt'), kind: 'voice', endpoint: visionEndpoint },
-    { input: document.getElementById('cfg-voice-model-bt'), kind: 'voice', endpoint: visionEndpoint },
-    { input: document.getElementById('cfg-voice-refine-model'), kind: 'text', endpoint: visionEndpoint },
-    { input: document.getElementById('cfg-image-model'), kind: 'image', endpoint: imageEndpoint },
-    { input: document.getElementById('cfg-semantic-model'), kind: 'embed', endpoint: semanticEndpoint },
-    { input: document.getElementById('cfg-cli-model'), kind: 'text', endpoint: textEndpoint }
-  ].forEach(field => {
-    if (field.input) field.input.addEventListener('focus', () => {
-      if (field.onFocus) field.onFocus();
-      ensureModelList().then(() => ModelList.refreshIfStale(field), () => {});
-    });
-  });
 
-  const btnFetchModelsEl = document.getElementById('btn-fetch-models');
-  if (btnFetchModelsEl) {
-    btnFetchModelsEl.addEventListener('click', async () => {
-      if (!textEndpoint().baseUrl) {
-        showMessage(t('pleaseEnterBaseUrl') || 'Base URLを入力してください', 3000, { important: true });
-        return;
-      }
-      btnFetchModelsEl.disabled = true;
-      const originalText = btnFetchModelsEl.textContent;
-      btnFetchModelsEl.textContent = '⏳ Fetching...';
-      try {
-        await ensureModelList();
-        const n = await ModelList.refresh(textModelField);
-        if (n > 0) {
-          showMessage(`Found ${n} models! Model list updated.`, 3000);
-          const modelInput = textModelField.input;
-          if (modelInput && !modelInput.value.trim() && modelInput.list && modelInput.list.options[0]) {
-            modelInput.value = modelInput.list.options[0].value;
-          }
-        } else {
-          showMessage('No models returned from endpoint.', 3000, { important: true });
+  function bindSettingsModelListControls() {
+    const textModelField = { input: document.getElementById('cfg-model'), kind: 'text', endpoint: textEndpoint };
+    [
+      textModelField,
+      { input: document.getElementById('cfg-fast-model'), kind: 'text', tier: 'fast', endpoint: fastEndpoint, onFocus: () => syncTierPresetSuggestionsOnFocus('cfg-fast-provider', 'fast-model-suggestions') },
+      { input: document.getElementById('cfg-thinking-model'), kind: 'text', tier: 'thinking', endpoint: thinkingEndpoint, onFocus: () => syncTierPresetSuggestionsOnFocus('cfg-thinking-provider', 'thinking-model-suggestions') },
+      { input: document.getElementById('cfg-vision-model'), kind: 'text', endpoint: visionEndpoint },
+      { input: document.getElementById('cfg-voice-model-rt'), kind: 'voice', endpoint: visionEndpoint },
+      { input: document.getElementById('cfg-voice-model-bt'), kind: 'voice', endpoint: visionEndpoint },
+      { input: document.getElementById('cfg-voice-refine-model'), kind: 'text', endpoint: visionEndpoint },
+      { input: document.getElementById('cfg-image-model'), kind: 'image', endpoint: imageEndpoint },
+      { input: document.getElementById('cfg-semantic-model'), kind: 'embed', endpoint: semanticEndpoint },
+      { input: document.getElementById('cfg-cli-model'), kind: 'text', endpoint: textEndpoint }
+    ].forEach(field => {
+      if (field.input) field.input.addEventListener('focus', () => {
+        if (field.onFocus) field.onFocus();
+        ensureModelList().then(() => ModelList.refreshIfStale(field), () => {});
+      });
+    });
+
+    const btnFetchModelsEl = document.getElementById('btn-fetch-models');
+    if (btnFetchModelsEl) {
+      btnFetchModelsEl.addEventListener('click', async () => {
+        if (!textEndpoint().baseUrl) {
+          showMessage(t('pleaseEnterBaseUrl') || 'Base URLを入力してください', 3000, { important: true });
+          return;
         }
-      } catch (err) {
-        showMessage(`Fetch models failed: ${err.message || String(err)}`, 4000, { important: true });
-      } finally {
-        btnFetchModelsEl.disabled = false;
-        btnFetchModelsEl.textContent = originalText;
-      }
-    });
-  }
+        btnFetchModelsEl.disabled = true;
+        const originalText = btnFetchModelsEl.textContent;
+        btnFetchModelsEl.textContent = '⏳ Fetching...';
+        try {
+          await ensureModelList();
+          const n = await ModelList.refresh(textModelField);
+          if (n > 0) {
+            showMessage(`Found ${n} models! Model list updated.`, 3000);
+            const modelInput = textModelField.input;
+            if (modelInput && !modelInput.value.trim() && modelInput.list && modelInput.list.options[0]) {
+              modelInput.value = modelInput.list.options[0].value;
+            }
+          } else {
+            showMessage('No models returned from endpoint.', 3000, { important: true });
+          }
+        } catch (err) {
+          showMessage(`Fetch models failed: ${err.message || String(err)}`, 4000, { important: true });
+        } finally {
+          btnFetchModelsEl.disabled = false;
+          btnFetchModelsEl.textContent = originalText;
+        }
+      });
+    }
 
-  const cfgLanguageSelect = document.getElementById('cfg-language');
-  if (cfgLanguageSelect) {
-    cfgLanguageSelect.onchange = () => {
-      config.general.language = cfgLanguageSelect.value;
-      const imeCheckbox = document.getElementById('cfg-ime-guardian');
-      // Don't auto-check IME Guardian on an OS that can't switch the input
-      // source automatically (see applyImeGuardianCapabilityDefault()): turning
-      // it on there just produces mixed kana/latin text, so switching the UI
-      // language to Japanese must not silently flip it on behind the user.
-      // And not where the person (or an imported file) already decided: the checkbox is a default for a profile that has never
-      // saved one, and a language chosen to try it out must not turn it on, or off, for good with the next Save.
-      if (imeCheckbox && platformCapabilities.nativeImeSwitch !== false && !hasPersistedImeGuardianSetting) {
-        imeCheckbox.checked = (cfgLanguageSelect.value === 'ja');
-      }
-      applyLanguage();
-    };
+    const cfgLanguageSelect = document.getElementById('cfg-language');
+    if (cfgLanguageSelect) {
+      cfgLanguageSelect.onchange = () => {
+        config.general.language = cfgLanguageSelect.value;
+        const imeCheckbox = document.getElementById('cfg-ime-guardian');
+        // Don't auto-check IME Guardian on an OS that can't switch the input
+        // source automatically (see applyImeGuardianCapabilityDefault()): turning
+        // it on there just produces mixed kana/latin text, so switching the UI
+        // language to Japanese must not silently flip it on behind the user.
+        // And not where the person (or an imported file) already decided: the checkbox is a default for a profile that has never
+        // saved one, and a language chosen to try it out must not turn it on, or off, for good with the next Save.
+        if (imeCheckbox && platformCapabilities.nativeImeSwitch !== false && !hasPersistedImeGuardianSetting) {
+          imeCheckbox.checked = (cfgLanguageSelect.value === 'ja');
+        }
+        applyLanguage();
+      };
+    }
   }
 
   // ---- Settings > Appearance (js/appearance.js) ---------------------------------------------------------------------
@@ -16310,7 +16689,7 @@ OUTPUT FORMAT:
     if (seed) pick.value = seed;
   }
 
-  (function wireAppearanceControls() {
+  function wireAppearanceControls() {
     const el = (id) => document.getElementById(id);
     if (el('cfg-look')) el('cfg-look').onchange = previewAppearance;
     if (el('cfg-theme')) {
@@ -16358,36 +16737,189 @@ OUTPUT FORMAT:
         previewAppearance();
       };
     }
-  })();
+  }
 
-  document.querySelectorAll('.btn-get-gemini-key').forEach(btn => {
-    btn.onclick = () => {
-      const url = 'https://aistudio.google.com/app/apikey';
-      if (window.backend && window.backend.openExternal) {
-        window.backend.openExternal(url);
-      } else {
-        window.open(url, '_blank', 'noopener,noreferrer');
-      }
-    };
-  });
+  let settingsControlsBound = false;
+  function bindSettingsModalControlsOnce() {
+    if (settingsControlsBound) return;
+    const modal = getSettingsModal();
+    if (!modal) return;
+    settingsControlsBound = true;
 
-  document.querySelectorAll('.link-external').forEach(link => {
-    link.onclick = (e) => {
-      e.preventDefault();
-      const url = link.getAttribute('href');
-      if (url) {
+    // Settings Tab Switching (5-tab architecture: general, model, agent, sync, shortcuts)
+    const tabBtnGeneral = getTabBtnGeneral();
+    const tabBtnModel = getTabBtnModel();
+    const tabBtnAgent = getTabBtnAgent();
+    const tabBtnSync = getTabBtnSync();
+    const tabBtnShortcuts = getTabBtnShortcuts();
+    if (tabBtnGeneral) tabBtnGeneral.onclick = () => switchSettingsTab('general');
+    if (tabBtnModel) tabBtnModel.onclick = () => switchSettingsTab('model');
+    if (tabBtnAgent) tabBtnAgent.onclick = () => switchSettingsTab('agent');
+    if (tabBtnSync) tabBtnSync.onclick = () => switchSettingsTab('sync');
+    if (tabBtnShortcuts) tabBtnShortcuts.onclick = () => switchSettingsTab('shortcuts');
+
+    const btnBrowseNoteDir = document.getElementById('btn-browse-note-dir');
+    if (btnBrowseNoteDir) {
+      btnBrowseNoteDir.onclick = async () => {
+        if (!window.backend || !window.backend.openFolder) return;
+        try {
+          const selected = await withNativeDialog(() => window.backend.openFolder());
+          const input = document.getElementById('cfg-default-note-dir');
+          if (selected && input) input.value = selected;
+        } catch (e) {
+          console.error('Failed to open the folder dialog for new notes:', e);
+        }
+      };
+    }
+
+    const btnBrowseScrapDir = document.getElementById('btn-browse-scrap-dir');
+    if (btnBrowseScrapDir) {
+      btnBrowseScrapDir.onclick = async () => {
+        if (window.backend && window.backend.openFolder) {
+          try {
+            const selected = await withNativeDialog(() => window.backend.openFolder());
+            if (selected) {
+              const input = document.getElementById('cfg-scrap-dir');
+              if (input) input.value = selected;
+            }
+          } catch (e) {
+            console.error('Failed to open scrap folder dialog:', e);
+          }
+        }
+      };
+    }
+
+    const btnForgetCloudConsent = getBtnForgetCloudConsent();
+    if (btnForgetCloudConsent) {
+      btnForgetCloudConsent.onclick = () => {
+        if (!config.general) return;
+        config.general.cloudConsent = {};
+        renderCloudConsentRow();
+        showMessage(t('cloudConsentForgotten'), 4000);
+      };
+    }
+
+    const btnLayoutReset = getBtnLayoutReset();
+    if (btnLayoutReset) {
+      btnLayoutReset.onclick = () => {
+        const layoutApi = window.ChromeLayout;
+        if (!layoutApi) return;
+        layoutApi.reset('toolbar', layoutApi.ensureLayout(config, 'toolbar'));
+        layoutApi.reset('context', layoutApi.ensureLayout(config, 'context'));
+        renderLayoutEditors();
+      };
+    }
+
+    const shortcutsFilterEl = document.getElementById('cfg-shortcuts-filter');
+    if (shortcutsFilterEl && !shortcutsFilterEl.dataset.wired) {
+      shortcutsFilterEl.dataset.wired = '1';
+      shortcutsFilterEl.addEventListener('input', () => {
+        renderShortcutsTable(true);
+      });
+    }
+
+    const btnResetShortcuts = getBtnResetShortcuts();
+    if (btnResetShortcuts) {
+      btnResetShortcuts.onclick = () => {
+        config.shortcuts = Object.assign({}, DEFAULT_SHORTCUTS);
+        clearShortcutParseCache();
+        activeRecordingAction = null;
+        shortcutsTableDirty = true;
+        renderShortcutsTable();
+        updateShortcutLabels();
+      };
+    }
+
+    // Clamp every numeric settings field on blur so users see what will be saved
+    wireNumberInputClamp('cfg-auto-delay', 200, 2000, 500);
+    wireNumberInputClamp('cfg-auto-tokens', 5, 100, 30);
+    wireNumberInputClamp('cfg-max-pipe-size', 1, 100, 10);
+
+    const sendToSection = document.getElementById('sendto-section');
+    const sendToCard = document.getElementById('sendto-card');
+    if (!hasSendToBackend) {
+      const sendToFold = sendToSection && sendToSection.closest && sendToSection.closest('details.settings-section');
+      if (sendToFold) sendToFold.classList.add('hidden');
+      if (sendToSection) sendToSection.classList.add('hidden');
+      if (sendToCard) sendToCard.classList.add('hidden');
+    }
+    const btnInstallSendTo = document.getElementById('btn-install-sendto');
+    if (btnInstallSendTo) {
+      btnInstallSendTo.addEventListener('click', async () => {
+        const hint = document.getElementById('sendto-result-hint');
+        if (!window.backend || !window.backend.installSendToShortcut) return;
+        try {
+          await window.backend.installSendToShortcut();
+          if (hint) { hint.textContent = ''; }
+        } catch (e) {
+          if (hint) hint.textContent = t('sendToInstallFailed', { err: (e && e.message) || String(e) });
+        }
+        refreshSendToStatus();
+      });
+    }
+    const btnUninstallSendTo = document.getElementById('btn-uninstall-sendto');
+    if (btnUninstallSendTo) {
+      btnUninstallSendTo.addEventListener('click', async () => {
+        const hint = document.getElementById('sendto-result-hint');
+        if (!window.backend || !window.backend.uninstallSendToShortcut) return;
+        try {
+          await window.backend.uninstallSendToShortcut();
+          if (hint) { hint.textContent = ''; }
+        } catch (e) {
+          if (hint) hint.textContent = t('sendToInstallFailed', { err: (e && e.message) || String(e) });
+        }
+        refreshSendToStatus();
+      });
+    }
+
+    const fileTypesCard = document.getElementById('filetypes-card');
+    if (!hasFileTypesBackend && fileTypesCard) fileTypesCard.classList.add('hidden');
+    const btnRegisterFileTypes = document.getElementById('btn-register-filetypes');
+    if (btnRegisterFileTypes) btnRegisterFileTypes.addEventListener('click', () => runFileTypesAction('registerFileTypes', 'fileTypesRegisteredNote'));
+    const btnUnregisterFileTypes = document.getElementById('btn-unregister-filetypes');
+    if (btnUnregisterFileTypes) btnUnregisterFileTypes.addEventListener('click', () => runFileTypesAction('unregisterFileTypes', ''));
+
+    bindGhostLocalButtons();
+    bindDecisionLocalButtons();
+    bindLiteLocalButtons();
+    bindSettingsProviderControls();
+    bindSettingsModelListControls();
+    wireAppearanceControls();
+
+    modal.querySelectorAll('.btn-get-gemini-key').forEach(btn => {
+      btn.onclick = () => {
+        const url = 'https://aistudio.google.com/app/apikey';
         if (window.backend && window.backend.openExternal) {
           window.backend.openExternal(url);
         } else {
           window.open(url, '_blank', 'noopener,noreferrer');
         }
-      }
-    };
-  });
+      };
+    });
 
-  document.getElementById('modal-close').onclick = cancelSettings;
-  document.getElementById('btn-cancel-settings').onclick = cancelSettings;
-  document.getElementById('btn-save-settings').onclick = async () => {
+    modal.querySelectorAll('.link-external').forEach(link => {
+      link.onclick = (e) => {
+        e.preventDefault();
+        const url = link.getAttribute('href');
+        if (url) {
+          if (window.backend && window.backend.openExternal) {
+            window.backend.openExternal(url);
+          } else {
+            window.open(url, '_blank', 'noopener,noreferrer');
+          }
+        }
+      };
+    });
+
+    const modalCloseBtn = document.getElementById('modal-close');
+    const cancelBtn = document.getElementById('btn-cancel-settings');
+    const saveBtn = document.getElementById('btn-save-settings');
+    if (modalCloseBtn) modalCloseBtn.onclick = cancelSettings;
+    if (cancelBtn) cancelBtn.onclick = cancelSettings;
+    if (saveBtn) saveBtn.onclick = saveSettingsFromModal;
+  }
+
+  async function saveSettingsFromModal() {
     config.text.baseUrl = document.getElementById('cfg-base-url').value.trim() || 'http://localhost:11434';
     config.text.model = document.getElementById('cfg-model').value.trim() || 'qwen2.5:latest';
     config.text.apiKey = document.getElementById('cfg-api-key').value.trim();
@@ -17367,6 +17899,9 @@ OUTPUT FORMAT:
   }
 
   window.addEventListener('dragover', (e) => {
+    if (!window.DropZones) {
+      ensureFeature('editorTools').catch(() => {});
+    }
     const dz = getDropZones();
     if (dz && window.DropZones.hasFiles(e.dataTransfer)) {
       e.preventDefault();
@@ -17831,13 +18366,7 @@ OUTPUT FORMAT:
     }
     if (window.__earlyPendingVoice) {
       window.__earlyPendingVoice = false;
-      if (window.VoiceInput) {
-        setTimeout(() => {
-          if (window.VoiceInput) window.VoiceInput.toggle();
-        }, 0);
-      } else {
-        pendingEarlyVoiceAfterDefer = true;
-      }
+      triggerVoiceToggle();
     } else if (window.__earlyKeys && window.__earlyKeys.length > 0 && editorEl) {
       const earlyChars = window.__earlyKeys.join('');
       window.__earlyKeys = [];
@@ -18268,8 +18797,16 @@ OUTPUT FORMAT:
   }
 
   // About syki::sok (about_dialog.js). The host hands the module everything it needs, so it stays free of app.js state.
-  function openAboutDialog() {
+  async function openAboutDialog() {
     closeHelpMenu(false);
+    try {
+      await Promise.all([
+        ensureModalHydrated('about-modal', 'partials/about-modal.html'),
+        ensureFeature('about')
+      ]);
+    } catch (e) {
+      console.warn('The About dialog assets could not load:', e);
+    }
     if (!window.AboutDialog) {
       openExternalUrl('https://github.com/youshinh/syki/releases');
       return null;
@@ -18822,7 +19359,7 @@ OUTPUT FORMAT:
   // panel (nothing is sent, run or saved); a panel can be opened again, the way a second shortcut press does.
   const RPC_PANELS = ['find', 'replace', 'scraps_search', 'settings', 'shortcuts', 'all_tabs', 'command_palette', 'about'];
 
-  function openPanelForRpc(name, opts) {
+  async function openPanelForRpc(name, opts) {
     if (typeof name !== 'string' || RPC_PANELS.indexOf(name) === -1) {
       rpcFail('invalid_params', 'unknown panel "' + String(name == null ? '' : name) + '"; use one of: ' + RPC_PANELS.join(', '));
     }
@@ -18830,19 +19367,23 @@ OUTPUT FORMAT:
     switch (name) {
       case 'find': openFindBar(false); break;
       case 'replace': openFindBar(true); break;
-      case 'scraps_search': shownMode = openScrapsSearchForRpc(opts); break;
-      case 'settings': openSettings(); break;
-      case 'shortcuts': openSettings(); switchSettingsTab('shortcuts'); break;
+      case 'scraps_search': shownMode = await openScrapsSearchForRpc(opts); break;
+      case 'settings': await openSettings(); break;
+      case 'shortcuts': await openSettings('shortcuts'); break;
       case 'all_tabs': {
         const overflow = getTabOverflow();
         if (!overflow) rpcFail('not_found', 'the all-tabs list is not available');
         overflow.openList();
         break;
       }
-      case 'command_palette': openQuickPick(); break;
+      case 'command_palette': await openQuickPick(); break;
       case 'about':
+        await Promise.all([
+          ensureModalHydrated('about-modal', 'partials/about-modal.html'),
+          ensureFeature('about')
+        ]);
         if (!window.AboutDialog) rpcFail('not_found', 'the About dialog is not available'); // openAboutDialog would open the online manual instead
-        openAboutDialog();
+        await openAboutDialog();
         break;
       default: break;
     }
@@ -18852,7 +19393,11 @@ OUTPUT FORMAT:
   // ui.open_panel {name: 'scraps_search', mode?, query?}: the notes search, in the mode asked for (exact, or meaning when Settings >
   // Semantic search is on), with the query typed in and the search started. Only a search: the Deep search button stays the person's to
   // press (its dialog says what would be sent and where). Without query and mode it is the plain opening. Resolves the mode shown.
-  function openScrapsSearchForRpc(opts) {
+  async function openScrapsSearchForRpc(opts) {
+    await Promise.all([
+      ensureModalHydrated('scraps-search-modal', 'partials/scraps-search-modal.html'),
+      ensureFeature('search')
+    ]);
     const wb = ensureSearchWorkbench();
     return wb ? wb.openForRpc(opts, rpcFail) : null;
   }
@@ -19166,38 +19711,13 @@ OUTPUT FORMAT:
   };
 
   function scheduleDeferredBootScripts() {
-    const url = typeof window !== 'undefined' ? window.__bootDeferredURL : '';
-    if (!url || window.__bootDeferredLoaded || window.__bootDeferredLoading) return;
+    // Only inject deferred panel/modal CSS after boot; on-demand feature scripts load strictly on user trigger.
+    const cssUrl = typeof window !== 'undefined' ? window.__bootDeferredCSS : '';
+    if (!cssUrl || window.__bootDeferredCSSLoaded || window.__bootDeferredLoading) return;
     window.__bootDeferredLoading = true;
     const inject = () => {
-      if (window.__bootDeferredLoaded || typeof document === 'undefined' || !document.head) return;
-      const cssUrl = typeof window !== 'undefined' ? window.__bootDeferredCSS : '';
-      if (cssUrl && !window.__bootDeferredCSSLoaded) {
-        window.__bootDeferredCSSLoaded = true;
-        const l = document.createElement('link');
-        l.rel = 'stylesheet';
-        l.href = cssUrl;
-        document.head.appendChild(l);
-      }
-      const s = document.createElement('script');
-      s.src = url;
-      s.async = true;
-      s.onload = () => {
-        window.__bootDeferredLoaded = true;
-        ensureAgentBridge();
-        ensureRpcBridge();
-        ensureSearchWorkbench();
-        initStatusAI();
-        ensureVoiceModules();
-        if (window.FileAnchor) {
-          if (typeof window.FileAnchor.init === 'function') window.FileAnchor.init();
-          if (typeof window.FileAnchor.scheduleMarks === 'function') window.FileAnchor.scheduleMarks();
-        }
-        if (window.ResultBlocks && typeof scheduleUpdateLineNumbers === 'function') {
-          scheduleUpdateLineNumbers(true);
-        }
-      };
-      document.head.appendChild(s);
+      if (typeof document === 'undefined' || !document.head) return;
+      ensureDeferredBootCss();
     };
     setTimeout(inject, BOOT_POLICY.deferredScriptDelayMs);
   }
@@ -19206,7 +19726,7 @@ OUTPUT FORMAT:
   let pluginPlatformState = null;
 
   function loadPluginPlatformScripts() {
-    if (window.SykiBootstrap && typeof window.SykiBootstrap.installWindowSyki === 'function') {
+    if (window.SykiBootstrap && typeof window.SykiBootstrap.createSykiPlatform === 'function') {
       return Promise.resolve();
     }
     const scripts = [
@@ -19279,7 +19799,7 @@ OUTPUT FORMAT:
     if (pluginPlatformState) return Promise.resolve(pluginPlatformState);
     if (pluginPlatformPromise) return pluginPlatformPromise;
     pluginPlatformPromise = loadPluginPlatformScripts().then(() => {
-      if (!window.SykiBootstrap || typeof window.SykiBootstrap.installWindowSyki !== 'function') {
+      if (!window.SykiBootstrap || typeof window.SykiBootstrap.createSykiPlatform !== 'function') {
         throw new Error('SykiBootstrap not available');
       }
       const registeredCommands = new Map();
@@ -19409,6 +19929,21 @@ OUTPUT FORMAT:
         },
       };
 
+      const filterAllowedPluginPermissions = (perms) => {
+        if (window.SykiPluginRuntime && typeof window.SykiPluginRuntime.filterAllowedPermissions === 'function') {
+          return window.SykiPluginRuntime.filterAllowedPermissions(perms);
+        }
+        const allowedExact = new Set(['llm', 'decision', 'voice', 'meeting', 'vision', 'image', 'semantic', 'pty']);
+        if (!Array.isArray(perms)) return [];
+        const out = [];
+        for (const raw of perms) {
+          const p = typeof raw === 'string' ? raw.trim() : '';
+          const ok = allowedExact.has(p) || (p.startsWith('shell:') && /^[A-Za-z0-9._-]+$/.test(p.slice(6)));
+          if (ok && !out.includes(p)) out.push(p);
+        }
+        return out;
+      };
+
       deps.pluginManager = {
         async policyCheck(entry) {
           if (!entry || !entry.id) return { allowed: false, reason: 'Missing plugin id' };
@@ -19419,7 +19954,12 @@ OUTPUT FORMAT:
           if (!res || typeof res !== 'object') {
             return { allowed: false, reason: 'Invalid policy response' };
           }
-          if (res.allowed === true) return { allowed: true };
+          if (res.allowed === true) {
+            return {
+              allowed: true,
+              permissions: filterAllowedPluginPermissions(res.grantedPermissions),
+            };
+          }
           const verdict = String(res.verdict || '').toLowerCase();
           if (
             verdict === 'ask'
@@ -19427,18 +19967,25 @@ OUTPUT FORMAT:
             && typeof window.confirm === 'function'
             && typeof window.backend.approvePlugin === 'function'
           ) {
+            const requested = filterAllowedPluginPermissions(
+              Array.isArray(res.requestedPermissions) ? res.requestedPermissions : entry.requestedPermissions
+            );
+            const permText = requested.length > 0 ? requested.join(', ') : '(none)';
             const msg = 'Plugin "' + String(entry.name || entry.id) + '" requires approval before loading.\n\n'
-              + String(res.reason || '') + '\n\nAllow and trust this plugin?';
+              + 'SHA-256: ' + String(res.sha256) + '\n'
+              + 'Requested permissions: ' + permText + '\n'
+              + (res.reason ? '\n' + String(res.reason) + '\n' : '')
+              + '\nAllow and trust this plugin with these permissions?';
             if (window.confirm(msg)) {
-              await window.backend.approvePlugin(String(entry.id), String(res.sha256));
-              return { allowed: true };
+              await window.backend.approvePlugin(String(entry.id), String(res.sha256), requested);
+              return { allowed: true, permissions: requested };
             }
           }
           return { allowed: false, reason: res.reason || 'Blocked by plugin trust policy' };
         },
       };
 
-      const platform = window.SykiBootstrap.installWindowSyki(deps, window);
+      const platform = window.SykiBootstrap.createSykiPlatform(deps);
       pluginPlatformState = { platform, registeredCommands };
       return pluginPlatformState;
     });
