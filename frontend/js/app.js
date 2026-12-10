@@ -543,6 +543,7 @@
     const A = window.Appearance;
     if (!A || !A.apply) return null;
     const changed = A.apply(document, appearance);
+    renderHighContrastStatus(appearance && appearance.highContrast === true);
     // Auto-hide of the header and the status bar (js/chrome_overlay.js): while it is off the overlay listens to nothing at all.
     const overlay = window.ChromeOverlay && window.ChromeOverlay.current;
     if (overlay) overlay.configure({ autoHide: !appearance || appearance.autoHide !== false });
@@ -702,6 +703,7 @@
     // Update status bar texts
     shortcutsTableDirty = true;
     renderAutosaveStatus();
+    renderHighContrastStatus();
     renderImeStatus();
     renderPiiStatus();
     updateActionStatus(); // also redraws the AI item (its label and popover, in the new language)
@@ -790,6 +792,7 @@
   const statLlmIndicator = document.getElementById('stat-llm-indicator');
   const statLlmText = document.getElementById('stat-llm-text');
   const statMessage = document.getElementById('stat-message');
+  const statHighContrast = document.getElementById('stat-high-contrast');
   const statZoom = document.getElementById('stat-zoom');
   const statIme = document.getElementById('stat-ime');
   const statPii = document.getElementById('stat-pii');
@@ -7633,6 +7636,22 @@
     }
   }
 
+  function renderHighContrastStatus(forceOn) {
+    const on = typeof forceOn === 'boolean'
+      ? forceOn
+      : !!(config.appearance && config.appearance.highContrast === true);
+    if (statHighContrast) {
+      statHighContrast.textContent = on ? t('statHighContrastOn') : t('statHighContrastOff');
+      statHighContrast.title = on ? t('statHighContrastOnTooltip') : t('statHighContrastTooltip');
+      statHighContrast.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+    const cfgBtn = document.getElementById('cfg-high-contrast');
+    if (cfgBtn) {
+      cfgBtn.textContent = on ? t('highContrastOn') : t('highContrastOff');
+      cfgBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+  }
+
   function renderAutosaveStatus() {
     if (!statAutosave) return;
     const on = !!(config.general && config.general.autoSave);
@@ -7713,6 +7732,16 @@
     config.voice.refine = Object.assign({ model: 'gemini-flash-lite-latest', timeoutSec: 5 }, config.voice.refine, { enabled: !voiceRefineEnabled() });
     refreshStatusAI();
     showMessage(t(config.voice.refine.enabled ? 'voiceRefineOnToast' : 'voiceRefineOffToast'), 2500);
+    savePersistentConfig();
+  }
+
+  function toggleHighContrast() {
+    if (!config.appearance || typeof config.appearance !== 'object') config.appearance = {};
+    const next = !(config.appearance.highContrast === true);
+    config.appearance.highContrast = next;
+    applyTheme();
+    renderHighContrastStatus(next);
+    showMessage(t(next ? 'toastHighContrastOn' : 'toastHighContrastOff'), 2000);
     savePersistentConfig();
   }
 
@@ -8592,7 +8621,7 @@
     const pct = Math.round((currentFontSize / base) * 100);
     if (statZoom) {
       statZoom.textContent = `${pct}%`;
-      statZoom.style.opacity = pct === 100 ? '0.6' : '1';
+      statZoom.classList.toggle('is-default-zoom', pct === 100);
     }
     const popPct = document.getElementById('zoom-pop-pct');
     if (popPct) popPct.textContent = `${pct}%`;
@@ -14515,6 +14544,7 @@ OUTPUT FORMAT:
   statEncoding.onclick = () => toggleEncoding();
   if (statPii) statPii.onclick = () => togglePiiMask();
   if (statAutosave) statAutosave.onclick = () => toggleAutoSave();
+  if (statHighContrast) statHighContrast.onclick = () => toggleHighContrast();
   if (statZoom) {
     const zoomPopover = document.getElementById('zoom-popover');
     const zoomPopOut = document.getElementById('zoom-pop-out');
@@ -16483,6 +16513,7 @@ OUTPUT FORMAT:
     const el = (id) => document.getElementById(id);
     const next = Object.assign({}, config.appearance || {});
     if (el('cfg-look')) next.look = el('cfg-look').value;
+    if (el('cfg-high-contrast')) next.highContrast = el('cfg-high-contrast').getAttribute('aria-pressed') === 'true';
     if (el('cfg-theme')) next.accent = el('cfg-theme').value;
     if (el('cfg-accent-custom-hex')) next.accentCustom = el('cfg-accent-custom-hex').value;
     if (el('cfg-editor-font')) next.editorFont = el('cfg-editor-font').value;
@@ -16500,6 +16531,11 @@ OUTPUT FORMAT:
       return;
     }
     if (el('cfg-look')) el('cfg-look').value = ap.look;
+    if (el('cfg-high-contrast')) {
+      const hcOn = ap.highContrast === true;
+      el('cfg-high-contrast').setAttribute('aria-pressed', hcOn ? 'true' : 'false');
+      el('cfg-high-contrast').textContent = hcOn ? t('highContrastOn') : t('highContrastOff');
+    }
     if (el('cfg-theme')) el('cfg-theme').value = ap.accent;
     if (el('cfg-accent-custom-hex')) el('cfg-accent-custom-hex').value = ap.accentCustom;
     if (el('cfg-accent-custom') && ap.accentCustom) el('cfg-accent-custom').value = ap.accentCustom;
@@ -16548,6 +16584,15 @@ OUTPUT FORMAT:
   function wireAppearanceControls() {
     const el = (id) => document.getElementById(id);
     if (el('cfg-look')) el('cfg-look').onchange = previewAppearance;
+    if (el('cfg-high-contrast')) {
+      el('cfg-high-contrast').onclick = () => {
+        const btn = el('cfg-high-contrast');
+        const next = btn.getAttribute('aria-pressed') !== 'true';
+        btn.setAttribute('aria-pressed', next ? 'true' : 'false');
+        btn.textContent = next ? t('highContrastOn') : t('highContrastOff');
+        previewAppearance();
+      };
+    }
     if (el('cfg-theme')) {
       el('cfg-theme').onchange = () => {
         if (el('cfg-theme').value === 'custom' && window.Appearance) seedCustomAccent();

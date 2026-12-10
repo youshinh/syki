@@ -36,7 +36,7 @@
   // fade towards both sides; the default, and the page carries no attribute for it), 'shade' (the shadow alone) or 'line' (a thin line).
   const BOUNDARIES = ['dots', 'shade', 'line'];
   const DEFAULT_BOUNDARY = 'dots';
-  const DEFAULTS = Object.freeze({ look: 'ink', accent: 'olive', accentCustom: '', editorFont: '', bars: DEFAULT_BARS, autoHide: true, splitBoundary: DEFAULT_BOUNDARY });
+  const DEFAULTS = Object.freeze({ look: 'ink', accent: 'olive', accentCustom: '', editorFont: '', bars: DEFAULT_BARS, autoHide: true, splitBoundary: DEFAULT_BOUNDARY, highContrast: false });
 
   // The editor's own typeface list (css/style.css: #editor). A chosen font goes in front of it, so a glyph the font lacks
   // still falls back the way it always did. Tested against style.css.
@@ -86,6 +86,7 @@
     out.bars = BARS.indexOf(out.bars) >= 0 ? out.bars : DEFAULTS.bars;
     out.autoHide = typeof out.autoHide === 'boolean' ? out.autoHide : DEFAULTS.autoHide;
     out.splitBoundary = BOUNDARIES.indexOf(out.splitBoundary) >= 0 ? out.splitBoundary : DEFAULTS.splitBoundary;
+    out.highContrast = out.highContrast === true;
     return out;
   }
 
@@ -105,14 +106,15 @@
   function markerFor(appearance) {
     const a = appearance || DEFAULTS;
     const accent = ['blue', 'forest', 'charcoal', 'vermilion'].indexOf(a.accent) >= 0 ? a.accent : '';
-    if (a.look !== 'paper' && !accent) return '';
-    return (a.look === 'paper' ? 'paper' : 'ink') + '|' + accent;
+    const hc = a.highContrast === true;
+    if (a.look !== 'paper' && !accent && !hc) return '';
+    return (a.look === 'paper' ? 'paper' : 'ink') + '|' + accent + (hc ? '|hc' : '');
   }
 
   // A short text that is equal when two settings paint the same window (used to skip work that would change nothing).
   function signature(appearance) {
     const a = appearance || DEFAULTS;
-    return [a.look, a.accent, a.accent === 'custom' ? a.accentCustom : '', a.editorFont, a.bars || DEFAULTS.bars, a.autoHide === false ? 'manual' : 'auto', BOUNDARIES.indexOf(a.splitBoundary) >= 0 ? a.splitBoundary : DEFAULT_BOUNDARY].join('|');
+    return [a.look, a.accent, a.accent === 'custom' ? a.accentCustom : '', a.editorFont, a.bars || DEFAULTS.bars, a.autoHide === false ? 'manual' : 'auto', BOUNDARIES.indexOf(a.splitBoundary) >= 0 ? a.splitBoundary : DEFAULT_BOUNDARY, a.highContrast === true ? 'hc' : ''].join('|');
   }
 
   // ---- colour maths (only used for a self-chosen accent, and by the contrast tests) ----------------------------------
@@ -303,13 +305,15 @@
     }
   }
 
-  // Puts `appearance` (a normalized setting) on the document. Returns what changed: { look, accent, font, bars, boundary }.
+  // Puts `appearance` (a normalized setting) on the document. Returns what changed: { look, accent, font, bars, boundary, highContrast }.
   function apply(doc, appearance) {
     const body = doc.body;
     const root = doc.documentElement;
     const ap = appearance || DEFAULTS;
-    const changed = { look: false, accent: false, font: false, bars: false, boundary: false };
+    const changed = { look: false, accent: false, font: false, bars: false, boundary: false, highContrast: false };
     if (!body || !root) return changed;
+
+    if (toggleClass(body, 'high-contrast', ap.highContrast === true)) changed.highContrast = true;
 
     // The divider between two pages: one attribute that css/style.css reads. The default (dots) is the page without the attribute, so
     // the default writes nothing at start-up and a way back to it takes the attribute off.
