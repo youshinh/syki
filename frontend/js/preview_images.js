@@ -54,28 +54,45 @@
     }
   }
 
-  // `//host/share/x.png` and `\\host\share\x.png` name a file on another machine. Windows would open
-  // such a path over SMB (and offer the user's credentials to that host), so a preview never asks for one.
+  // `//host/share/x.png`, `\\host\share\x.png`, mixed-slash UNC (`/\`, `\/`), and Windows device-namespace
+  // prefixes (`\??\`, `\\?\`, `\\.\`) name a remote or device path. Windows would open SMB paths over the
+  // network (and offer the user's credentials to that host), so a preview never asks for one.
   function isNetworkPath(p) {
-    return /^[\\/]{2}/.test(p);
+    const trimmed = String(p || '').trim();
+    return /^[\\/]{2}|^[\\/]\?\?[\\/]/.test(trimmed);
+  }
+
+  function hasParentTraversal(p) {
+    return String(p || '').split(/[\\/]/).includes('..');
+  }
+
+  function isApiImageUrl(p) {
+    return /^\/api\/image(?:[/?#]|$)/i.test(String(p || '').trim());
   }
 
   // The file system path a rendered <img src> stands for, or null when it is not a local file
-  // (a web address, a data: URI, or a preview URL that is already served by the app).
-  // '' means a path that must not be fetched (see isNetworkPath): the caller drops the image's src.
+  // (a web address or a data: URI).
+  // '' means a path that must not be fetched (network/device path, `..` traversal, or raw `/api/image`
+  // originating from Markdown content): the caller drops the image's src.
   function resolveLocalImagePath(rawSrc, noteDir) {
     if (!rawSrc) return null;
-    if (rawSrc.startsWith('http://') || rawSrc.startsWith('https://') || rawSrc.startsWith('data:') || rawSrc.startsWith('/api/image')) {
+    const trimmedRaw = String(rawSrc).trim();
+    if (!trimmedRaw) return null;
+    if (trimmedRaw.startsWith('http://') || trimmedRaw.startsWith('https://') || trimmedRaw.startsWith('data:')) {
       return null;
     }
-    let p = rawSrc;
+    if (isApiImageUrl(trimmedRaw)) return '';
+    let p = trimmedRaw;
     if (p.startsWith('file://')) {
       p = p.slice(7);
       // file:///C:/x has the drive after a slash that is not part of the path; file:///Users/x keeps it.
       if (/^\/[a-zA-Z]:[\\/]/.test(p)) p = p.slice(1);
     }
     p = decodeEscapes(p);
-    if (isNetworkPath(p)) return '';
+    const trimmed = p.trim();
+    if (!trimmed || trimmed.indexOf('\0') !== -1 || isApiImageUrl(trimmed) || isNetworkPath(trimmed) || hasParentTraversal(trimmed)) {
+      return '';
+    }
     const isWindowsAbs = /^[a-zA-Z]:[\\/]/.test(p);
     const isUnixAbs = p.startsWith('/');
     if (!isWindowsAbs && !isUnixAbs && noteDir) {

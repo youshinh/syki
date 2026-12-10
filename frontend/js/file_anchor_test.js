@@ -172,6 +172,13 @@ const FA = require('./file_anchor.js');
     '//evil.example/share/pic.png',
     bs + bs + 'evil.example' + bs + 'share' + bs + 'pic.png',
     '/' + bs + 'evil.example/share/pic.png',
+    bs + '/evil.example/share/pic.png',
+    bs + '??' + bs + 'UNC' + bs + 'evil.example' + bs + 'share' + bs + 'pic.png',
+    bs + bs + '?' + bs + 'UNC' + bs + 'evil.example' + bs + 'share' + bs + 'pic.png',
+    bs + bs + '.' + bs + 'pipe' + bs + 'pic.png',
+    '../secret.png',
+    'assets' + bs + '..' + bs + '..' + bs + 'secret.png',
+    '/api/image?path=x.png',
     '%2F%2Fevil.example/share/pic.png',
     '%5C%5Cevil.example%5Cshare%5Cpic.png',
     'file://///evil.example/share/pic.png'

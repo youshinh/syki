@@ -3995,26 +3995,22 @@
   const htmlPreviewImgCache = new Map(); // full path + size + date -> data URI (the last few)
   const HTML_PREVIEW_IMG_TAG = /(<img\b[^>]*?\ssrc\s*=\s*)(["'])([^"']+)\2/gi;
 
-  // The file a picture's src stands for, or null when it is not a picture file on this PC (a web address, a data: URI, a network share, a
-  // relative path with no folder to be relative to). A relative path is taken from the note's folder; /api/image cleans a ".." away.
+  // The file a picture's src stands for, or null when it is not a relative image inside `noteDir`
+  // (a web address, a data: URI, a network/device path, an absolute path, `..` traversal, or no note folder).
   function htmlPreviewImagePath(src, noteDir) {
-    if (!src) return null;
-    let p = String(src);
-    if (/^file:/i.test(p)) {
-      p = p.replace(/^file:/i, '');
-      if (/^\/\/[^/]/.test(p)) return null; // file://host/share/x.png names a file on another machine
-      p = p.replace(/^\/\//, '');
-      if (/^\/[a-zA-Z]:[\\/]/.test(p)) p = p.slice(1); // file:///C:/x has the drive after a slash that is not part of the path
-    }
-    p = p.split(/[?#]/)[0];
+    if (!src || !noteDir) return null;
+    let p = String(src).split(/[?#]/)[0];
     try { p = decodeURIComponent(p); } catch (e) { /* a stray % stays as it is */ }
+    p = p.trim();
     if (!p || p.indexOf('\0') !== -1) return null;
-    if (/^[a-z][a-z0-9+.-]+:/i.test(p)) return null; // http:, https:, data:, blob:, javascript: ... (a drive letter is one letter)
-    if (/^[\\/]{2}/.test(p)) return null; // \\host\share and //host/share: Windows would offer the person's credentials to that host
+    if (/^[a-z][a-z0-9+.-]+:/i.test(p)) return null; // http:, https:, file:, data:, blob:, javascript: ... (a drive letter is one letter)
+    if (/^[\\/]{2}/.test(p) || /^[\\/]\?\?[\\/]/.test(p)) return null; // \\host\share, //host/share, /\, \/, \??\, \\?\, \\.\
+    if (p.split(/[\\/]/).includes('..')) return null; // never allow parent-directory traversal outside noteDir
     if (!/\.(png|jpe?g|gif|webp|bmp|svg|avif|tiff?|ico)$/i.test(p)) return null;
-    if (/^[a-zA-Z]:[\\/]/.test(p) || p.charAt(0) === '/' || p.charAt(0) === '\\') return p; // an absolute path
-    if (!noteDir) return null;
-    return noteDir.replace(/[\\/]+$/, '') + '/' + p.replace(/^(\.[\\/])+/, '');
+    if (/^[a-zA-Z]:/.test(p) || p.charAt(0) === '/' || p.charAt(0) === '\\') return null; // restrict HTML preview inlining to relative paths inside noteDir
+    const rel = p.replace(/^(\.[\\/])+/, '');
+    if (!rel || rel === '.' || rel.charAt(0) === '/' || rel.charAt(0) === '\\') return null;
+    return String(noteDir).replace(/[\\/]+$/, '') + '/' + rel;
   }
 
   function hasHtmlPreviewImages(html) {
@@ -4058,6 +4054,7 @@
   }
 
   async function inlineHtmlPreviewImages(html, noteDir) {
+    if (!noteDir) return html;
     const wanted = new Map(); // the src as written -> its data URI
     HTML_PREVIEW_IMG_TAG.lastIndex = 0;
     let m;
@@ -4068,7 +4065,9 @@
     if (!wanted.size) return html;
     const budget = { left: HTML_PREVIEW_IMG_TOTAL };
     for (const src of wanted.keys()) {
-      try { wanted.set(src, await htmlPreviewImageData(htmlPreviewImagePath(src, noteDir), budget)); } catch (e) { /* the picture stays as written */ }
+      const fullPath = htmlPreviewImagePath(src, noteDir);
+      if (!fullPath) continue;
+      try { wanted.set(src, await htmlPreviewImageData(fullPath, budget)); } catch (e) { /* the picture stays as written */ }
     }
     return html.replace(HTML_PREVIEW_IMG_TAG, (all, head, quote, src) => (wanted.get(src) ? head + quote + wanted.get(src) + quote : all));
   }
