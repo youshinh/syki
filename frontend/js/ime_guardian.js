@@ -285,6 +285,8 @@
     constructor(callbacks) {
       this.callbacks = callbacks || {};
       this.vowels = new Set(['a', 'e', 'i', 'o', 'u']);
+      this._fenceText = null;
+      this._fenceEnds = null;
 
       // Layer 1: Compact English Prefix & Common Word Shield (O(1) lookups to avoid false positives)
       this.englishWords = new Set([
@@ -309,20 +311,117 @@
       ]);
     }
 
-    // Layer 0: AST Lexical Shield (0 ns)
-    // Same decisions as before, but without copying the whole prefix (and the
-    // current line) into new strings on every call.
-    isInsideCodeBlock(text, cursor) {
-      if (cursor <= 0) return false;
-      let codeFenceCount = 0;
-      let from = 0;
-      while (from + 3 <= cursor) {
-        const idx = text.indexOf('```', from);
-        if (idx === -1 || idx + 3 > cursor) break;
-        codeFenceCount++;
-        from = idx + 3;
+    invalidateFenceCache() {
+      this._fenceText = null;
+      this._fenceEnds = null;
+    }
+
+    _getFenceEnds(text) {
+      if (this._fenceText === text && this._fenceEnds !== null) {
+        return this._fenceEnds;
       }
-      return codeFenceCount % 2 !== 0;
+      const ends = [];
+      let from = 0;
+      const len = text.length;
+      while (from + 3 <= len) {
+        const idx = text.indexOf('```', from);
+        if (idx === -1) break;
+        const end = idx + 3;
+        ends.push(end);
+        from = end;
+      }
+      this._fenceText = text;
+      this._fenceEnds = ends;
+      return ends;
+    }
+
+    // Incrementally shift cached fence offsets for simple single-side non-backtick
+    // edits (pure insertion or pure deletion). Any backtick edit, split/merge across
+    // adjacent backticks, or complex edit invalidates the cache so the next query
+    // recomputes exact fence positions.
+    applySimpleEdit(newText, editPos, removedCount, insertedText) {
+      if (this._fenceText === null || this._fenceEnds === null) {
+        return false;
+      }
+      const oldText = this._fenceText;
+      const ins = typeof insertedText === 'string' ? insertedText : '';
+      if (
+        typeof newText !== 'string' ||
+        typeof editPos !== 'number' ||
+        typeof removedCount !== 'number' ||
+        editPos < 0 ||
+        removedCount < 0 ||
+        editPos + removedCount > oldText.length ||
+        newText.length !== oldText.length - removedCount + ins.length
+      ) {
+        this.invalidateFenceCache();
+        return false;
+      }
+      if (removedCount === 0 && ins.length === 0) {
+        if (newText !== oldText) {
+          this.invalidateFenceCache();
+          return false;
+        }
+        return true;
+      }
+      if (removedCount > 0 && ins.length > 0) {
+        this.invalidateFenceCache();
+        return false;
+      }
+      if (ins.indexOf('`') !== -1) {
+        this.invalidateFenceCache();
+        return false;
+      }
+      if (ins.length > 0 && newText.slice(editPos, editPos + ins.length) !== ins) {
+        this.invalidateFenceCache();
+        return false;
+      }
+      if (removedCount > 0) {
+        for (let i = editPos; i < editPos + removedCount; i++) {
+          if (oldText.charCodeAt(i) === 96) {
+            this.invalidateFenceCache();
+            return false;
+          }
+        }
+      }
+      const leftIsBacktick = editPos > 0 && oldText.charCodeAt(editPos - 1) === 96;
+      const rightIdx = editPos + removedCount;
+      const rightIsBacktick = rightIdx < oldText.length && oldText.charCodeAt(rightIdx) === 96;
+      if (leftIsBacktick && rightIsBacktick) {
+        this.invalidateFenceCache();
+        return false;
+      }
+
+      const delta = ins.length - removedCount;
+      const ends = this._fenceEnds;
+      if (delta !== 0 && ends.length > 0) {
+        let lo = 0;
+        let hi = ends.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1;
+          if (ends[mid] <= editPos) lo = mid + 1;
+          else hi = mid;
+        }
+        for (let i = lo; i < ends.length; i++) {
+          ends[i] += delta;
+        }
+      }
+      this._fenceText = newText;
+      return true;
+    }
+
+    // Layer 0: AST Lexical Shield (O(log F) with cached fence offsets)
+    isInsideCodeBlock(text, cursor) {
+      if (!text || cursor <= 0) return false;
+      const ends = this._getFenceEnds(text);
+      let lo = 0;
+      let hi = ends.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (ends[mid] <= cursor) lo = mid + 1;
+        else hi = mid;
+      }
+      return (lo & 1) !== 0;
     }
 
     isInsideCode(text, cursor) {
@@ -340,16 +439,7 @@
       if (cursor <= 0) return false;
 
       // 1. Check if inside code block (fenced by ```)
-      // Non-overlapping "```" occurrences fully contained in text[0, cursor).
-      let codeFenceCount = 0;
-      let from = 0;
-      while (from + 3 <= cursor) {
-        const idx = text.indexOf('```', from);
-        if (idx === -1 || idx + 3 > cursor) break;
-        codeFenceCount++;
-        from = idx + 3;
-      }
-      if (codeFenceCount % 2 !== 0) {
+      if (this.isInsideCodeBlock(text, cursor)) {
         return true; // Inside code block
       }
 
@@ -464,7 +554,8 @@
     }
 
     reset() {
-      // Clean, stateless design: no internal pending composition buffers
+      // Clear cached fence offsets
+      this.invalidateFenceCache();
     }
   }
 
