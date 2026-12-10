@@ -2036,6 +2036,9 @@ span.katex-error {
 .clickable-badge.status-disabled:hover::before {
   background: var(--shade-35);
 }
+#stat-zoom.is-default-zoom {
+  opacity: 0.6;
+}
 .status-pii {
   justify-content: center;
   padding: 0 7px;
@@ -3082,6 +3085,39 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   font-size: 13px;
 }
 .btn-secondary:hover { background: var(--bg-btn-hover); }
+
+/* High Contrast toggle button in Settings > Appearance: meets WCAG 2.2 AA (G174)
+   text (>= 4.5:1) and border (>= 3:1) contrast in both OFF and ON states across all themes. */
+.btn-high-contrast-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 30px;
+  padding: 5px 14px;
+  border-radius: 4px;
+  background: var(--bg-btn);
+  color: var(--text-main);
+  border: 1px solid var(--text-soft);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.btn-high-contrast-toggle:hover {
+  background: var(--bg-btn-hover);
+}
+.btn-high-contrast-toggle:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.btn-high-contrast-toggle[aria-pressed="true"] {
+  background: var(--accent-color);
+  color: var(--text-on-accent);
+  border-color: var(--text-main);
+}
+.btn-high-contrast-toggle[aria-pressed="true"]:hover {
+  background: var(--accent-hover);
+  color: var(--tab-ink-hi);
+}
 
 /* ---- Settings dialog ----
    The same measures as the floating panels (docs/design/panel-template.md, docs/design/settings-dialog.md): 560px wide,

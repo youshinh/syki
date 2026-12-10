@@ -8,7 +8,7 @@ const A = require('./appearance.js');
 // ---- the setting --------------------------------------------------------------------------------------------
 
 (function testDefaults() {
-  assert.deepStrictEqual(A.normalize(undefined), { look: 'ink', accent: 'olive', accentCustom: '', editorFont: '', bars: A.DEFAULT_BARS, autoHide: true, splitBoundary: 'dots' }, 'nothing saved is the look the app always had, with the bars as v2 draws them, auto-hide on and the dots between two pages');
+  assert.deepStrictEqual(A.normalize(undefined), { look: 'ink', accent: 'olive', accentCustom: '', editorFont: '', bars: A.DEFAULT_BARS, autoHide: true, splitBoundary: 'dots', highContrast: false }, 'nothing saved is the look the app always had, with the bars as v2 draws them, auto-hide on and the dots between two pages');
   assert.deepStrictEqual(A.normalize(null), A.normalize({}));
   assert.deepStrictEqual(A.normalize('paper'), A.normalize({}), 'a value that is not an object is ignored');
   assert.deepStrictEqual(A.normalize([1, 2]), A.normalize({}));
@@ -140,6 +140,11 @@ const A = require('./appearance.js');
   assert.strictEqual(A.markerFor(A.normalize({ accent: 'custom', accentCustom: '#336699' })), '', 'a colour of your own is computed later');
   assert.strictEqual(A.markerFor(A.normalize({ look: 'paper', accent: 'custom', accentCustom: '#336699' })), 'paper|');
   assert.strictEqual(A.markerFor(A.normalize({ look: 'paper', accent: 'vermilion', bars: 'x' })), 'paper|vermilion');
+  assert.strictEqual(A.markerFor(A.normalize({ highContrast: true })), 'ink||hc');
+  assert.strictEqual(A.markerFor(A.normalize({ look: 'paper', highContrast: true })), 'paper||hc');
+  assert.strictEqual(A.markerFor(A.normalize({ look: 'paper', accent: 'blue', highContrast: true })), 'paper|blue|hc');
+  assert.strictEqual(A.markerFor(A.normalize({ accent: 'forest', highContrast: true })), 'ink|forest|hc');
+  assert.notStrictEqual(A.signature(A.normalize({ highContrast: true })), A.signature(A.normalize({ highContrast: false })));
 })();
 
 // ---- the font name -------------------------------------------------------------------------------------------
@@ -316,9 +321,9 @@ function makeDoc(opts) {
   const A2 = require('./appearance.js');
   const doc = makeDoc();
   const changed = A2.apply(doc, A2.normalize(undefined));
-  assert.deepStrictEqual(changed, { look: false, accent: false, font: false, bars: false, boundary: false });
+  assert.deepStrictEqual(changed, { look: false, accent: false, font: false, bars: false, boundary: false, highContrast: false });
   assert.deepStrictEqual(doc.log, [], 'ink, Dark Olive and no font: the page already is that, nothing is written');
-  assert.deepStrictEqual(A2.apply(doc, undefined), { look: false, accent: false, font: false, bars: false, boundary: false }, 'no setting at all is the default');
+  assert.deepStrictEqual(A2.apply(doc, undefined), { look: false, accent: false, font: false, bars: false, boundary: false, highContrast: false }, 'no setting at all is the default');
   assert.deepStrictEqual(doc.log, []);
 })();
 
@@ -328,7 +333,7 @@ function makeDoc(opts) {
   const doc = makeDoc();
   // paper + blue
   let changed = A2.apply(doc, A2.normalize({ look: 'paper', accent: 'blue' }));
-  assert.deepStrictEqual(changed, { look: true, accent: true, font: false, bars: false, boundary: false });
+  assert.deepStrictEqual(changed, { look: true, accent: true, font: false, bars: false, boundary: false, highContrast: false });
   assert.ok(doc.body._classes.has('look-paper') && doc.documentElement._classes.has('look-paper'), 'the look is on <body> and on <html> (the canvas)');
   assert.ok(doc.body._classes.has('theme-blue') && !doc.body._classes.has('theme-olive'));
   assert.ok(doc.body._classes.has('dark-theme'), 'the base class stays');
@@ -337,7 +342,7 @@ function makeDoc(opts) {
   // the same again: nothing to write
   const n = doc.log.length;
   changed = A2.apply(doc, A2.normalize({ look: 'paper', accent: 'blue' }));
-  assert.deepStrictEqual(changed, { look: false, accent: false, font: false, bars: false, boundary: false });
+  assert.deepStrictEqual(changed, { look: false, accent: false, font: false, bars: false, boundary: false, highContrast: false });
   assert.strictEqual(doc.log.length, n, 'applying the same setting writes nothing');
   // an unknown key changes nothing
   A2.apply(doc, A2.normalize({ look: 'paper', accent: 'blue', futureKey: 'line' }));
@@ -345,7 +350,7 @@ function makeDoc(opts) {
   // the bars: one attribute on <body>, written when it differs, nothing more
   const other = A2.BARS.find((b) => b !== A2.DEFAULT_BARS);
   changed = A2.apply(doc, A2.normalize({ look: 'paper', accent: 'blue', bars: other }));
-  assert.deepStrictEqual(changed, { look: false, accent: false, font: false, bars: true, boundary: false });
+  assert.deepStrictEqual(changed, { look: false, accent: false, font: false, bars: true, boundary: false, highContrast: false });
   assert.strictEqual(doc.body.getAttribute('data-bars'), other);
   const m = doc.log.length;
   assert.strictEqual(A2.apply(doc, A2.normalize({ look: 'paper', accent: 'blue', bars: other })).bars, false, 'the same bars again: nothing to write');
@@ -359,7 +364,7 @@ function makeDoc(opts) {
   assert.strictEqual(doc.body.getAttribute('data-bars'), A2.DEFAULT_BARS);
   // vermilion
   changed = A2.apply(doc, A2.normalize({ look: 'paper', accent: 'vermilion' }));
-  assert.deepStrictEqual(changed, { look: false, accent: true, font: false, bars: false, boundary: false });
+  assert.deepStrictEqual(changed, { look: false, accent: true, font: false, bars: false, boundary: false, highContrast: false });
   assert.ok(doc.body._classes.has('theme-vermilion') && !doc.body._classes.has('theme-blue'));
   // custom: properties are set on <body>
   changed = A2.apply(doc, A2.normalize({ look: 'paper', accent: 'custom', accentCustom: '#336699' }));
@@ -400,7 +405,7 @@ function makeDoc(opts) {
   assert.deepStrictEqual(doc.log, [], 'dots on a page that has none: nothing is written');
   // shade and line set it on <body>; the dots take it off again
   let changed = A2.apply(doc, A2.normalize({ splitBoundary: 'shade' }));
-  assert.deepStrictEqual(changed, { look: false, accent: false, font: false, bars: false, boundary: true });
+  assert.deepStrictEqual(changed, { look: false, accent: false, font: false, bars: false, boundary: true, highContrast: false });
   assert.strictEqual(attr(), 'shade');
   let n = doc.log.length;
   assert.strictEqual(A2.apply(doc, A2.normalize({ splitBoundary: 'shade' })).boundary, false, 'the same again: nothing to write');
@@ -436,7 +441,7 @@ function makeDoc(opts) {
   const A2 = require('./appearance.js');
   const doc = makeDoc();
   let changed = A2.apply(doc, A2.normalize({ editorFont: 'Fira Code' }));
-  assert.deepStrictEqual(changed, { look: false, accent: false, font: true, bars: false, boundary: false });
+  assert.deepStrictEqual(changed, { look: false, accent: false, font: true, bars: false, boundary: false, highContrast: false });
   const value = doc.documentElement._props.get('--editor-font-user');
   assert.ok(value.startsWith('"Fira Code", '), 'the chosen font comes first: ' + value);
   assert.ok(value.endsWith(A2.EDITOR_STACK), 'the editor\'s own list follows, so a missing glyph falls back as before');
@@ -457,10 +462,28 @@ function makeDoc(opts) {
 (function testApplyIsSafeWithoutAPage() {
   delete require.cache[require.resolve('./appearance.js')];
   const A2 = require('./appearance.js');
-  assert.deepStrictEqual(A2.apply({}, A2.normalize({ look: 'paper' })), { look: false, accent: false, font: false, bars: false, boundary: false }, 'a document without a body is left alone');
+  assert.deepStrictEqual(A2.apply({}, A2.normalize({ look: 'paper' })), { look: false, accent: false, font: false, bars: false, boundary: false, highContrast: false }, 'a document without a body is left alone');
   const doc = makeDoc({ noMeta: true });
   A2.apply(doc, A2.normalize({ look: 'paper' })); // no <meta>: must not throw
   assert.ok(doc.body._classes.has('look-paper'));
+})();
+
+(function testApplyHighContrast() {
+  delete require.cache[require.resolve('./appearance.js')];
+  const A2 = require('./appearance.js');
+  const doc = makeDoc();
+  let changed = A2.apply(doc, A2.normalize({ highContrast: true }));
+  assert.deepStrictEqual(changed, { look: false, accent: false, font: false, bars: false, boundary: false, highContrast: true });
+  assert.ok(doc.body._classes.has('high-contrast'));
+  const n = doc.log.length;
+  assert.strictEqual(A2.apply(doc, A2.normalize({ highContrast: true })).highContrast, false);
+  assert.strictEqual(doc.log.length, n, 'applying highContrast=true twice writes nothing');
+  changed = A2.apply(doc, A2.normalize({ highContrast: false }));
+  assert.strictEqual(changed.highContrast, true);
+  assert.ok(!doc.body._classes.has('high-contrast'));
+  for (const bad of ['true', 1, 'yes', {}, []]) {
+    assert.strictEqual(A2.normalize({ highContrast: bad }).highContrast, false, 'only boolean true enables highContrast: ' + JSON.stringify(bad));
+  }
 })();
 
 console.log('appearance tests passed');

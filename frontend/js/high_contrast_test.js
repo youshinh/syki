@@ -1,0 +1,63 @@
+// Contract & accessibility tests for opt-in High Contrast mode toggle and WCAG AA overrides.
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+
+const FRONTEND_DIR = path.resolve(__dirname, '..');
+const indexHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
+const settingsHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'partials', 'settings-modal.html'), 'utf8');
+const chromeCss = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'chrome.css'), 'utf8');
+const styleCss = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'style.css'), 'utf8');
+const appJs = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+
+// 1. Native <button> semantics with aria-pressed in status bar and Settings > Appearance
+assert.match(
+  indexHtml,
+  /<button\b[^>]*type="button"[^>]*id="stat-high-contrast"[^>]*aria-pressed="false"/,
+  'status bar High Contrast toggle must be a native <button type="button"> with aria-pressed'
+);
+assert.match(
+  settingsHtml,
+  /<button\b[^>]*type="button"[^>]*id="cfg-high-contrast"[^>]*aria-pressed="false"/,
+  'Settings > Appearance High Contrast toggle must be a native <button type="button"> with aria-pressed'
+);
+
+// 2. Early boot script restores body.high-contrast before first paint
+assert.match(
+  indexHtml,
+  /if\(p\[2\]==='hc'\)\{b\.classList\.add\('high-contrast'\);\}/,
+  'early boot script in index.html must restore body.high-contrast from syki_look'
+);
+
+// 3. renderZoomStatus uses CSS class instead of inline opacity: 0.6
+const zoomFnMatch = appJs.match(/function renderZoomStatus\(\)\s*\{[\s\S]*?\n\s*\}/);
+assert.ok(zoomFnMatch, 'renderZoomStatus function must exist in app.js');
+assert.ok(!/statZoom\.style\.opacity/.test(zoomFnMatch[0]), 'renderZoomStatus must not set inline opacity on #stat-zoom');
+assert.ok(/classList\.toggle\('is-default-zoom'/.test(zoomFnMatch[0]), 'renderZoomStatus must toggle is-default-zoom class');
+assert.match(styleCss, /#stat-zoom\.is-default-zoom\s*\{\s*opacity:\s*0\.6;/, 'style.css must define #stat-zoom.is-default-zoom opacity');
+
+// 4. CSS compatibility (no color-mix) and cascade ordering in chrome.css
+const chromeCssNoComments = chromeCss.replace(/\/\*[\s\S]*?\*\//g, '');
+assert.ok(!/color-mix\s*\(/i.test(chromeCssNoComments), 'chrome.css must not use color-mix() for Safari 15.6 compatibility');
+const minimalLineNumIdx = chromeCss.indexOf('#workspace #line-numbers,');
+const hcLineNumIdx = chromeCss.indexOf('body.high-contrast #workspace #line-numbers');
+const mediaHcLineNumIdx = chromeCss.lastIndexOf('#workspace #line-numbers,');
+assert.ok(minimalLineNumIdx > 0, 'Minimal Quiet Chrome line-numbers rule exists');
+assert.ok(hcLineNumIdx > minimalLineNumIdx, 'body.high-contrast line-numbers override must follow Minimal Quiet Chrome');
+assert.ok(mediaHcLineNumIdx > minimalLineNumIdx, '@media (prefers-contrast: more) line-numbers override must follow Minimal Quiet Chrome');
+
+// 5. Required selectors present for both body.high-contrast and @media (prefers-contrast: more)
+for (const snippet of [
+  'body.dark-theme.high-contrast',
+  'body.high-contrast #status-bar .clickable-badge',
+  'body.high-contrast #stat-zoom.is-default-zoom',
+  'body.high-contrast #cfg-settings-search::placeholder',
+  'body.high-contrast .btn-primary:hover',
+  '#status-bar #stat-high-contrast',
+  '.btn-high-contrast-toggle',
+]) {
+  const haystack = snippet === '.btn-high-contrast-toggle' ? styleCss : chromeCss;
+  assert.ok(haystack.includes(snippet), 'expected CSS selector: ' + snippet);
+}
+
+console.log('high contrast tests passed');

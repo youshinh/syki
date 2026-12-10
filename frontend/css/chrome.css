@@ -451,6 +451,28 @@ body.zen-mode #secondary-pane-header:not(:focus-within):not([data-pin]) {
    colour at half strength (3:1 against the page, both looks), the numbers in the margin are the text colour, the strip of tabs does not fade
    below 40%. body.dark-theme is on <body> in both looks and this file comes after css/tokens.css, so one block serves ink and paper.
    (prefers-contrast is Safari 14.1+, Chrome 96+; older engines skip the block.) -------------------------------------------------------------- */
+body.high-contrast {
+  --tab-mix-floor: 0.4;
+}
+
+body.dark-theme.high-contrast {
+  --text-muted: var(--text-soft);
+  --ink-2: var(--text-soft);
+  --text-muted-rgb: var(--ink-rgb);
+  --text-placeholder: var(--text-soft);
+  --border-color: rgb(var(--ink-rgb) / 0.72);
+  --border-input: rgb(var(--ink-rgb) / 0.72);
+  --border-button: rgb(var(--ink-rgb) / 0.72);
+  --border-btn-action: rgb(var(--ink-rgb) / 0.72);
+  --hair: rgb(var(--ink-rgb) / 0.45);
+  --panel-line: rgb(var(--ink-rgb) / 0.45);
+  --line-row: rgb(var(--ink-rgb) / 0.28);
+}
+
+body.zen-mode.high-contrast {
+  --linenum-a: 0.85;
+}
+
 @media (prefers-contrast: more) {
   :root {
     --tab-mix-floor: 0.4;
@@ -460,16 +482,18 @@ body.zen-mode #secondary-pane-header:not(:focus-within):not([data-pin]) {
     --text-muted: var(--text-soft);
     --ink-2: var(--text-soft);
     --text-muted-rgb: var(--ink-rgb);
+    --text-placeholder: var(--text-soft);
     --border-color: rgb(var(--ink-rgb) / 0.72);
     --border-input: rgb(var(--ink-rgb) / 0.72);
     --border-button: rgb(var(--ink-rgb) / 0.72);
-    --hair: rgb(var(--ink-rgb) / 0.3);
-    --panel-line: rgb(var(--ink-rgb) / 0.3);
-    --line-row: rgb(var(--ink-rgb) / 0.2);
+    --border-btn-action: rgb(var(--ink-rgb) / 0.72);
+    --hair: rgb(var(--ink-rgb) / 0.45);
+    --panel-line: rgb(var(--ink-rgb) / 0.45);
+    --line-row: rgb(var(--ink-rgb) / 0.28);
   }
 
   body.zen-mode {
-    --linenum-a: 0.55;
+    --linenum-a: 0.85;
   }
 }
 
@@ -553,6 +577,21 @@ body[data-view="side"] #secondary-pane.pane-focused::before {
   color: var(--text-on-statusbar);
 }
 
+/* Technique G174: the status-bar High Contrast toggle itself must meet >= 4.5:1 text
+   and >= 3:1 border contrast in all 10 default themes even when High Contrast is OFF. */
+#status-bar #stat-high-contrast {
+  color: var(--text-on-statusbar);
+  opacity: 1;
+}
+
+#status-bar #stat-high-contrast::before {
+  border: 1px solid var(--text-on-statusbar);
+}
+
+#status-bar #stat-high-contrast[aria-pressed="true"]::before {
+  background: var(--shade-45);
+}
+
 /* 5. Align right index tabs height with left strip and offset secondary pane header */
 #workspace .tab-index[data-side="right"] {
   top: var(--tab-strip-top);
@@ -560,5 +599,115 @@ body[data-view="side"] #secondary-pane.pane-focused::before {
 
 .pane-header {
   right: calc(max(var(--tab-strip-gap-right), var(--tab-scrollbar-w, 0px)) + var(--tab-hit-w) + 10px);
+}
+
+/* ---- High Contrast WCAG AA overrides (body.high-contrast & @media (prefers-contrast: more)) ----
+   Placed after Minimal Quiet Chrome rules so hardcoded low-alpha values are overridden cleanly. */
+body.high-contrast #header,
+body.high-contrast #status-bar,
+body.high-contrast[data-bars] #header,
+body.high-contrast[data-bars] #status-bar {
+  --bar-a: 1;
+}
+
+body.high-contrast #header {
+  border-bottom: 1px solid var(--border-color);
+  color: var(--text-main);
+}
+
+body.high-contrast #header-title,
+body.high-contrast #header-actions .btn-header-icon {
+  color: var(--text-main);
+}
+
+body.high-contrast #status-bar {
+  border-top: 1px solid var(--border-color);
+}
+
+body.high-contrast #workspace #line-numbers,
+body.high-contrast #workspace .secondary-editor-pane .line-numbers {
+  color: var(--text-main);
+}
+
+body.high-contrast #status-bar .status-left,
+body.high-contrast #status-bar .status-center,
+body.high-contrast #status-bar .editor-exit-hint,
+body.high-contrast #status-bar .clickable-badge {
+  color: var(--text-on-statusbar);
+  opacity: 1;
+}
+
+body.high-contrast #status-bar .clickable-badge::before {
+  border: 1px solid var(--text-on-statusbar);
+}
+
+body.high-contrast #stat-zoom.is-default-zoom {
+  opacity: 1;
+}
+
+body.high-contrast #cfg-settings-search::placeholder,
+body.high-contrast .modal-card input::placeholder,
+body.high-contrast .modal-card textarea::placeholder {
+  color: var(--text-placeholder);
+  opacity: 1;
+}
+
+body.high-contrast .btn-primary:hover {
+  color: var(--tab-ink-hi);
+}
+
+@media (prefers-contrast: more) {
+  body.dark-theme #header,
+  body.dark-theme #status-bar,
+  body[data-bars] #header,
+  body[data-bars] #status-bar {
+    --bar-a: 1;
+  }
+
+  #header {
+    border-bottom: 1px solid var(--border-color);
+    color: var(--text-main);
+  }
+
+  #header-title,
+  #header-actions .btn-header-icon {
+    color: var(--text-main);
+  }
+
+  #status-bar {
+    border-top: 1px solid var(--border-color);
+  }
+
+  #workspace #line-numbers,
+  #workspace .secondary-editor-pane .line-numbers {
+    color: var(--text-main);
+  }
+
+  #status-bar .status-left,
+  #status-bar .status-center,
+  #status-bar .editor-exit-hint,
+  #status-bar .clickable-badge {
+    color: var(--text-on-statusbar);
+    opacity: 1;
+  }
+
+  #status-bar .clickable-badge::before {
+    border: 1px solid var(--text-on-statusbar);
+  }
+
+  #stat-zoom.is-default-zoom {
+    opacity: 1;
+  }
+
+  #cfg-settings-search::placeholder,
+  .modal-card input::placeholder,
+  .modal-card textarea::placeholder {
+    color: var(--text-placeholder);
+    opacity: 1;
+  }
+
+  .btn-primary:hover {
+    color: var(--tab-ink-hi);
+  }
 }
 
