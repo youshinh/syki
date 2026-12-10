@@ -7,7 +7,7 @@
 //! - Temperature-scaled probability calibration + side-effect guard (`send_agent`, `run_cli`)
 //! - SHA-256 verification and `-t 8` default threading for `llama-server.exe`
 
-use std::io::{Read, Write};
+use std::io::Read;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -931,105 +931,6 @@ pub fn remove_decision(data_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn download_with_sha256<F>(
-    url: &str,
-    expected_sha256: &str,
-    expected_size: u64,
-    dest_tmp: Option<&Path>,
-    mut on_progress: F,
-) -> Result<Option<Vec<u8>>, String>
-where
-    F: FnMut(u64, u64),
-{
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(15))
-        .timeout_read(Duration::from_secs(60))
-        .build();
-    let resp = agent
-        .get(url)
-        .set("User-Agent", "syki-decision-installer/0.1")
-        .call()
-        .map_err(|e| format!("download failed: {e}"))?;
-    let total = resp
-        .header("Content-Length")
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(expected_size);
-
-    let mut reader = resp.into_reader();
-    let mut hasher = sha2::Sha256::new();
-    let mut done = 0u64;
-    let mut buf = vec![0u8; 64 * 1024];
-    let mut mem_buf = if dest_tmp.is_none() {
-        Vec::with_capacity(total as usize)
-    } else {
-        Vec::new()
-    };
-    let mut file = match dest_tmp {
-        Some(p) => Some(std::fs::File::create(p).map_err(|e| e.to_string())?),
-        None => None,
-    };
-
-    let mut last_emit = Instant::now();
-    loop {
-        if INSTALL_CANCELLED.load(Ordering::Acquire) {
-            drop(file);
-            if let Some(p) = dest_tmp {
-                let _ = std::fs::remove_file(p);
-            }
-            return Err("__CANCELED__".to_string());
-        }
-        match reader.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                hasher.update(&buf[..n]);
-                if let Some(ref mut f) = file {
-                    if let Err(e) = f.write_all(&buf[..n]) {
-                        drop(file);
-                        if let Some(p) = dest_tmp {
-                            let _ = std::fs::remove_file(p);
-                        }
-                        return Err(format!("write failed: {e}"));
-                    }
-                } else {
-                    mem_buf.extend_from_slice(&buf[..n]);
-                }
-                done += n as u64;
-                if last_emit.elapsed() >= Duration::from_millis(120) {
-                    on_progress(done, total);
-                    last_emit = Instant::now();
-                }
-            }
-            Err(e) => {
-                drop(file);
-                if let Some(p) = dest_tmp {
-                    let _ = std::fs::remove_file(p);
-                }
-                return Err(format!("read failed: {e}"));
-            }
-        }
-    }
-    on_progress(done, total);
-    drop(file);
-
-    if !expected_sha256.is_empty() {
-        let got = format!("{:x}", hasher.finalize());
-        if !got.eq_ignore_ascii_case(expected_sha256) {
-            if let Some(p) = dest_tmp {
-                let _ = std::fs::remove_file(p);
-            }
-            return Err(format!(
-                "SHA-256 verification failed (expected {expected_sha256}, got {got})"
-            ));
-        }
-    }
-
-    if dest_tmp.is_none() {
-        Ok(Some(mem_buf))
-    } else {
-        Ok(None)
-    }
-}
-
 /// Downloads and verifies `syki-decision-v1-IQ3_XXS.gguf` (and `llama-server.exe` if absent).
 pub fn install_decision_async(data_dir: PathBuf, req_id: String, sender: Option<EventSender>) {
     if INSTALL_IN_PROGRESS
@@ -1092,22 +993,17 @@ pub fn install_decision_async(data_dir: PathBuf, req_id: String, sender: Option<
 
         if need_runtime {
             emit("runtime", "progress", 0, grand_total, "llama-server");
-            match download_with_sha256(
+            match crate::verified_download::download_and_extract_verified_zip(
                 DECISION_RUNTIME_URL,
                 DECISION_RUNTIME_SHA256,
                 DECISION_RUNTIME_SIZE,
-                None,
+                "syki-decision-installer/0.1",
+                &INSTALL_CANCELLED,
+                &dir,
+                &["llama-server.exe", "*.dll", "LICENSE*"],
                 |d, _| emit("runtime", "progress", base_done + d, grand_total, "llama-server"),
             ) {
-                Ok(Some(zip_bytes)) => {
-                    if let Err(e) = crate::speech::extract_zip_filtered(
-                        &zip_bytes,
-                        &dir,
-                        &["llama-server.exe", "*.dll", "LICENSE*"],
-                    ) {
-                        emit("runtime", "error", base_done, grand_total, &e);
-                        return;
-                    }
+                Ok(()) => {
                     if !dir.join(DECISION_RUNTIME_FILE).is_file() {
                         emit(
                             "runtime",
@@ -1120,7 +1016,6 @@ pub fn install_decision_async(data_dir: PathBuf, req_id: String, sender: Option<
                     }
                     base_done += DECISION_RUNTIME_SIZE;
                 }
-                Ok(None) => {}
                 Err(e) if e == "__CANCELED__" => {
                     emit("runtime", "canceled", base_done, grand_total, "");
                     return;
@@ -1142,10 +1037,12 @@ pub fn install_decision_async(data_dir: PathBuf, req_id: String, sender: Option<
                 grand_total,
                 DECISION_MODEL_FILE,
             );
-            match download_with_sha256(
+            match crate::verified_download::download_verified(
                 DECISION_MODEL_URL,
                 DECISION_MODEL_SHA256,
                 DECISION_MODEL_SIZE,
+                "syki-decision-installer/0.1",
+                &INSTALL_CANCELLED,
                 Some(&tmp_model),
                 |d, _| emit("model", "progress", base_done + d, grand_total, DECISION_MODEL_FILE),
             ) {
