@@ -214,14 +214,11 @@
     }
   }
 
-  function watchDialogs(doc) {
-    doc.addEventListener('focusin', function (e) {
-      const t = e.target;
-      if (t && t.closest && !t.closest('.modal-backdrop')) lastOutside = t;
-    });
-    doc.addEventListener('keydown', function (e) { trapTab(doc, e); }, true);
+  function watchNewDialogs(doc) {
     if (!global.MutationObserver) return;
     doc.querySelectorAll('.modal-backdrop').forEach(function (backdrop) {
+      if (backdrop.getAttribute('data-a11y-watched') === '1') return;
+      backdrop.setAttribute('data-a11y-watched', '1');
       let wasOpen = !backdrop.classList.contains('hidden');
       let opener = null;
       new global.MutationObserver(function () {
@@ -241,10 +238,21 @@
     });
   }
 
-  // Everything that depends on the current text: call again after the UI language changes.
+  function watchDialogs(doc) {
+    doc.addEventListener('focusin', function (e) {
+      const t = e.target;
+      if (t && t.closest && !t.closest('.modal-backdrop')) lastOutside = t;
+    });
+    doc.addEventListener('keydown', function (e) { trapTab(doc, e); }, true);
+    watchNewDialogs(doc);
+  }
+
+  // Everything that depends on the current text (and newly hydrated dialogs): call again after the UI language changes or a modal partial is inserted.
   function refresh(doc) {
     doc = doc || global.document;
     if (!doc) return;
+    markDialogs(doc);
+    watchNewDialogs(doc);
     labelButtons(doc);
     if (applyTabs) applyTabs();
   }

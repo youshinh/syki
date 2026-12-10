@@ -1158,6 +1158,7 @@
       'js/speech_settings.js?v=1.0.1',
       'js/semantic_settings.js?v=1.0.1',
       'js/pii_masker.js?v=1.0.0',
+      'js/mermaid_tone.js?v=1.0.1',
       'js/settings_modal.js?v=1.0.1',
       'js/ext_theme_sync.js?v=1.0.0',
     ],
@@ -7498,10 +7499,32 @@
     showMessage(t('encodingSwitched', { enc: tab.encoding }), 3000);
   }
 
-  // The AI item of the status bar (its label and its popover of switches) follows the config; see status_ai.js. Nothing
-  // happens when the module is absent.
+  // The AI item of the status bar (its label and its popover of switches) follows the config; see status_ai.js.
+  // Before status_ai.js is lazy-loaded, update the #stat-ai badge directly so startup and live language switches stay accurate.
   function refreshStatusAI() {
-    if (window.StatusAI) window.StatusAI.refresh();
+    if (window.StatusAI) {
+      window.StatusAI.refresh();
+      return;
+    }
+    const trigger = document.getElementById('stat-ai');
+    if (!trigger) return;
+    const configured = !!isLlmConfigured(false);
+    if (!configured) {
+      trigger.textContent = t('statAiNotSet');
+      trigger.title = t('statAiTitleNotSet');
+      trigger.classList.add('status-ai-unset');
+      trigger.classList.remove('status-ai-error');
+      trigger.removeAttribute('aria-haspopup');
+    } else {
+      const textCfg = (config && config.text) || {};
+      const local = !isCloudEndpoint(textCfg);
+      const model = String(textCfg.model == null ? '' : textCfg.model).trim();
+      trigger.textContent = t(local ? 'statAiLocal' : 'statAiCloud');
+      trigger.title = t(local ? 'statAiTitleLocal' : 'statAiTitleCloud', { model });
+      trigger.classList.remove('status-ai-unset', 'status-ai-error');
+      trigger.setAttribute('aria-haspopup', 'dialog');
+    }
+    trigger.setAttribute('aria-expanded', 'false');
   }
 
   // The last text prediction as the AI item shows it: 'busy' while a request is out, 'error' with the message, else 'ok'.
@@ -7522,11 +7545,26 @@
   }
 
   function isPiiMaskActive() {
-    if (!window.PiiMasker || typeof window.localStorage === 'undefined') return true;
-    const s = window.PiiMasker.loadMaskSettings(window.localStorage);
-    if (s.enabled === false) return false;
-    const g = s.groups || {};
-    return Boolean(g.key || g.entities || g.contact || g.id || g.fin || g.tech);
+    if (typeof window.localStorage === 'undefined') return true;
+    if (window.PiiMasker) {
+      const s = window.PiiMasker.loadMaskSettings(window.localStorage);
+      if (s.enabled === false) return false;
+      const g = s.groups || {};
+      return Boolean(g.key || g.entities || g.contact || g.id || g.fin || g.tech);
+    }
+    try {
+      const raw = window.localStorage.getItem('syki_pii_mask_settings_v1');
+      if (!raw) return true;
+      const s = JSON.parse(raw);
+      if (s && s.enabled === false) return false;
+      if (s && s.groups && typeof s.groups === 'object') {
+        const g = s.groups;
+        return Boolean(g.key || g.entities || g.contact || g.id || g.fin || g.tech);
+      }
+      return true;
+    } catch (_) {
+      return true;
+    }
   }
 
   function renderPiiStatus() {
@@ -7539,8 +7577,16 @@
     statPii.setAttribute('aria-label', tip);
   }
 
-  function togglePiiMask() {
-    if (!window.PiiMasker || typeof window.localStorage === 'undefined') return;
+  async function togglePiiMask() {
+    if (typeof window.localStorage === 'undefined') return;
+    if (!window.PiiMasker) {
+      try {
+        await loadScript('js/pii_masker.js?v=1.0.0');
+      } catch (_) {
+        return;
+      }
+    }
+    if (!window.PiiMasker) return;
     const current = window.PiiMasker.loadMaskSettings(window.localStorage);
     const nextEnabled = current.enabled === false;
     window.PiiMasker.saveMaskSettings(window.localStorage, {
@@ -7717,9 +7763,39 @@
   // The AI item of the status bar (status_ai.js): the popover holds Text prediction, Suggestions and Voice tidy-up as switches,
   // and the item says which model answers. Every toggle is the function the rest of the app already uses.
   let statusAiInitialized = false;
+  let statusAiBootstrapHandler = null;
+  function attachStatusAiBootstrap() {
+    const trigger = document.getElementById('stat-ai');
+    if (!trigger || statusAiBootstrapHandler || statusAiInitialized) return;
+    statusAiBootstrapHandler = async () => {
+      if (statusAiInitialized) return;
+      if (!isLlmConfigured(false)) {
+        openSettings('model');
+        return;
+      }
+      try {
+        await ensureFeature('ai');
+      } catch (e) {
+        console.warn('Failed to load AI status popover:', e);
+        return;
+      }
+      if (window.StatusAI) window.StatusAI.open();
+    };
+    trigger.addEventListener('click', statusAiBootstrapHandler);
+  }
   function initStatusAI() {
-    if (statusAiInitialized || !window.StatusAI) return;
+    if (statusAiInitialized) return;
+    if (!window.StatusAI) {
+      attachStatusAiBootstrap();
+      refreshStatusAI();
+      return;
+    }
     statusAiInitialized = true;
+    const trigger = document.getElementById('stat-ai');
+    if (trigger && statusAiBootstrapHandler) {
+      trigger.removeEventListener('click', statusAiBootstrapHandler);
+      statusAiBootstrapHandler = null;
+    }
     window.StatusAI.init({
       t,
       getConfig: () => config,
@@ -8126,19 +8202,45 @@
 
     const ocrOn = !!(config.general && config.general.pasteImageOcr);
     const htmlAsMarkdown = !(config.general && config.general.pasteHtmlAsMarkdown === false);
+    const hasHtmlType = types.indexOf('text/html') !== -1;
+    const rawHtml = hasHtmlType && cd ? (cd.getData('text/html') || '') : '';
+    const rawPlain = cd ? (cd.getData('text/plain') || '') : '';
+    const hasFiles = types.indexOf('Files') !== -1 && !!(cd && cd.files && cd.files.length);
+    const editorOrigin = types.indexOf('vscode-editor-data') !== -1;
+
+    // Lazy-load html_to_md.js on first structured HTML paste; clipboardData must be read and preventDefault called synchronously before awaiting.
+    if (!window.HtmlToMd && htmlAsMarkdown && rawHtml && !imageItem && !hasFiles && !editorOrigin) {
+      const maybeStructured = special || /<(table|h[1-6]|ul|ol|li|pre|code|blockquote|a|img|strong|b|em|i|del|s|hr)\b/i.test(rawHtml);
+      if (maybeStructured) {
+        e.preventDefault();
+        const pasteTabId = getTabIdForEditor(editor);
+        try {
+          await loadScript('js/html_to_md.js?v=1.0.1');
+        } catch (_) { /* fall back to plain text below */ }
+        const isStructured = special || !!(window.HtmlToMd && window.HtmlToMd.hasStructure && window.HtmlToMd.hasStructure(rawHtml));
+        const markdown = (isStructured && window.HtmlToMd) ? window.HtmlToMd.convert(rawHtml) : '';
+        if (markdown.trim()) {
+          insertPastedText(markdown, editor, 'pasteHtmlConverted', true, pasteTabId);
+        } else if (rawPlain) {
+          insertPastedText(rawPlain.replace(/\r\n?/g, '\n'), editor, '', false, pasteTabId);
+        }
+        return;
+      }
+    }
+
     // Only a plain Ctrl+V needs to know whether the HTML is worth converting (and where it came from)
-    const structured = htmlAsMarkdown && !special && types.indexOf('text/html') !== -1 &&
-      !!(window.HtmlToMd && window.HtmlToMd.hasStructure && window.HtmlToMd.hasStructure(cd.getData('text/html') || ''));
+    const structured = htmlAsMarkdown && !special && hasHtmlType &&
+      !!(window.HtmlToMd && window.HtmlToMd.hasStructure && window.HtmlToMd.hasStructure(rawHtml));
     const action = decidePasteAction({
       special: special,
       types: types,
       hasImage: !!imageItem,
-      hasFiles: types.indexOf('Files') !== -1 && !!(cd && cd.files && cd.files.length),
+      hasFiles: hasFiles,
       ocrEnabled: ocrOn,
       visionReady: isVisionConfigured(),
       htmlAsMarkdown: htmlAsMarkdown,
       structured: structured,
-      editorOrigin: types.indexOf('vscode-editor-data') !== -1,
+      editorOrigin: editorOrigin,
       canReadClipboard: !!(navigator.clipboard && navigator.clipboard.read)
     });
 
@@ -8169,7 +8271,27 @@
     }
 
     if (action === 'htmlToMd') {
-      const markdown = window.HtmlToMd ? window.HtmlToMd.convert(cd.getData('text/html') || '') : '';
+      if (!window.HtmlToMd) {
+        e.preventDefault();
+        const pasteTabId = getTabIdForEditor(editor);
+        const imageFile = imageItem ? imageItem.getAsFile() : null;
+        try {
+          await loadScript('js/html_to_md.js?v=1.0.1');
+        } catch (_) { /* fall back below */ }
+        const markdown = window.HtmlToMd ? window.HtmlToMd.convert(rawHtml) : '';
+        const onlyAnImage = /^!\[[^\]]*\]\([^)]*\)$/.test(markdown.trim());
+        if (imageFile && (!markdown.trim() || onlyAnImage)) {
+          await savePastedImageBlob(imageFile, editor, 'pasteImageSaved', pasteTabId);
+          return;
+        }
+        if (markdown.trim()) {
+          insertPastedText(markdown, editor, 'pasteHtmlConverted', true, pasteTabId);
+        } else if (rawPlain) {
+          insertPastedText(rawPlain.replace(/\r\n?/g, '\n'), editor, '', false, pasteTabId);
+        }
+        return;
+      }
+      const markdown = window.HtmlToMd ? window.HtmlToMd.convert(rawHtml) : '';
       const onlyAnImage = /^!\[[^\]]*\]\([^)]*\)$/.test(markdown.trim());
       if (imageItem && (!markdown.trim() || onlyAnImage)) {
         await savePastedImage(e, imageItem, editor);
@@ -8184,7 +8306,7 @@
     if (action === 'readClipboard') {
       // Chromium's "paste as plain text" event carries no picture and no text/html; the async
       // clipboard API still sees them. preventDefault must happen before the first await.
-      const plain = cd ? cd.getData('text/plain') : '';
+      const plain = rawPlain;
       e.preventDefault();
       const pasteTabId = getTabIdForEditor(editor); // the reads below can wait on a permission dialog: the note is fixed now
       let html = '';
@@ -8199,6 +8321,9 @@
           if (!html && kinds.indexOf('text/html') !== -1) html = await (await clipItem.getType('text/html')).text();
         }
       } catch (err) { readFailed = true; }
+      if (html && !window.HtmlToMd) {
+        try { await loadScript('js/html_to_md.js?v=1.0.1'); } catch (_) {}
+      }
       const markdown = html && window.HtmlToMd ? window.HtmlToMd.convert(html) : '';
       const onlyAnImage = /^!\[[^\]]*\]\([^)]*\)$/.test(markdown.trim());
       if (imageBlob && (htmlAsMarkdown || !markdown.trim() || onlyAnImage)) {
