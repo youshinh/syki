@@ -1,0 +1,211 @@
+// Repeatable WCAG 2.2 AA contrast audit for all 10 built-in theme/look combinations,
+// custom accents, and @media (prefers-contrast: more) enhanced tier.
+// Runs automatically via `node tools/run_js_tests.mjs`.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, '..');
+const require = createRequire(import.meta.url);
+
+require(path.join(repoRoot, 'frontend/js/appearance.js'));
+const Appearance = globalThis.Appearance;
+
+const tokensCss = readFileSync(path.join(repoRoot, 'frontend/css/tokens.css'), 'utf8');
+const chromeCss = readFileSync(path.join(repoRoot, 'frontend/css/chrome.css'), 'utf8');
+const modalsCss = readFileSync(path.join(repoRoot, 'frontend/css/modals.css'), 'utf8');
+const styleCss = readFileSync(path.join(repoRoot, 'frontend/css/style.css'), 'utf8');
+const appJs = readFileSync(path.join(repoRoot, 'frontend/js/app.js'), 'utf8');
+
+function stripComments(css) {
+  return css.replace(/\/\*[\s\S]*?\*\//g, '');
+}
+
+// Extract top-level selector -> { '--prop': 'value' } map from tokens.css.
+function parseTokenBlocks(css) {
+  const clean = stripComments(css);
+  const blocks = [];
+  const re = /([^{}@]+)\{([^{}]+)\}/g;
+  let m;
+  while ((m = re.exec(clean)) !== null) {
+    const selectors = m[1].split(',').map((s) => s.trim()).filter(Boolean);
+    const props = {};
+    for (const line of m[2].split(';')) {
+      const idx = line.indexOf(':');
+      if (idx === -1) continue;
+      const k = line.slice(0, idx).trim();
+      const v = line.slice(idx + 1).trim();
+      if (k.startsWith('--')) props[k] = v;
+    }
+    if (Object.keys(props).length > 0) blocks.push({ selectors, props });
+  }
+  return blocks;
+}
+
+const tokenBlocks = parseTokenBlocks(tokensCss);
+
+function resolveTokensFor(look, accent) {
+  const classes = new Set(['dark-theme', `theme-${accent}`]);
+  if (look === 'paper') classes.add('look-paper');
+  const raw = {};
+  for (const { selectors, props } of tokenBlocks) {
+    const matches = selectors.some((sel) => {
+      if (!sel.startsWith('body')) return false;
+      const req = sel.slice(4).split('.').filter(Boolean);
+      return req.every((c) => classes.has(c));
+    });
+    if (matches) Object.assign(raw, props);
+  }
+  const resolveVal = (val, depth = 0) => {
+    if (depth > 8 || typeof val !== 'string') return val;
+    return val.replace(/var\(\s*(--[a-z0-9-]+)(?:\s*,\s*([^)]+))?\s*\)/gi, (_, name, fb) => {
+      const target = raw[name] !== undefined ? raw[name] : (fb || '');
+      return resolveVal(target.trim(), depth + 1);
+    });
+  };
+  const resolved = {};
+  for (const k of Object.keys(raw)) resolved[k] = resolveVal(raw[k]);
+  return resolved;
+}
+
+function parseColor(str) {
+  const s = str.trim();
+  if (/^#[0-9a-f]{6}$/i.test(s)) {
+    return { rgb: Appearance.hexToRgb(s), a: 1 };
+  }
+  if (/^#[0-9a-f]{3}$/i.test(s)) {
+    const full = '#' + s[1] + s[1] + s[2] + s[2] + s[3] + s[3];
+    return { rgb: Appearance.hexToRgb(full), a: 1 };
+  }
+  let m = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(s);
+  if (m) {
+    return { rgb: [Number(m[1]), Number(m[2]), Number(m[3])], a: m[4] === undefined ? 1 : Number(m[4]) };
+  }
+  m = /^rgba?\(\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+))?\s*\)$/i.exec(s);
+  if (m) {
+    return { rgb: [Number(m[1]), Number(m[2]), Number(m[3])], a: m[4] === undefined ? 1 : Number(m[4]) };
+  }
+  throw new Error(`Unsupported color syntax: ${str}`);
+}
+
+function composite(bgRgb, fg) {
+  return bgRgb.map((v, i) => v * (1 - fg.a) + fg.rgb[i] * fg.a);
+}
+
+function contrastOver(fgStr, bgStr) {
+  const bg = parseColor(bgStr);
+  assert.strictEqual(bg.a, 1, `Expected opaque background, got ${bgStr}`);
+  const fg = parseColor(fgStr);
+  const comp = composite(bg.rgb, fg);
+  return Appearance.contrast(comp, bg.rgb);
+}
+
+const LOOKS = ['ink', 'paper'];
+const ACCENTS = ['olive', 'blue', 'forest', 'charcoal', 'vermilion'];
+
+// 1. Guardrail: no color-mix() in tokens.css, chrome.css, modals.css, or style.css (Safari 15.6 compat).
+for (const [name, content] of [
+  ['tokens.css', tokensCss],
+  ['chrome.css', chromeCss],
+  ['modals.css', modalsCss],
+  ['style.css', styleCss],
+]) {
+  assert.ok(!/color-mix\(/i.test(stripComments(content)), `${name} must not use color-mix()`);
+}
+
+// 2. Guardrail: hardcoded low-alpha overrides removed.
+assert.ok(
+  !/#workspace\s+#line-numbers[\s\S]*?rgb\(var\(--text-muted-rgb\)\s*\/\s*0\.35\)/.test(stripComments(chromeCss)),
+  'chrome.css must not override #line-numbers with hardcoded 0.35 alpha',
+);
+assert.ok(
+  !/#status-bar\s+\.status-left[\s\S]*?rgb\(var\(--ink-rgb\)\s*\/\s*0\.68\)/.test(stripComments(chromeCss)),
+  'chrome.css must not override #status-bar text with 0.68 alpha',
+);
+assert.ok(
+  !/statZoom\.style\.opacity\s*=\s*pct\s*===\s*100\s*\?\s*['"]0\.6['"]/.test(appJs),
+  'app.js must not set inline opacity 0.6 on #stat-zoom at 100% zoom',
+);
+assert.ok(
+  /#cfg-settings-search::placeholder\s*\{[^}]*color:\s*var\(--text-placeholder\)[^}]*opacity:\s*1/s.test(stripComments(modalsCss)),
+  'modals.css must set #cfg-settings-search::placeholder to var(--text-placeholder) with opacity: 1',
+);
+assert.ok(
+  /\.btn-primary:hover\s*\{[^}]*background:\s*var\(--accent-hover\)[^}]*color:\s*var\(--text-on-accent-hover\)/s.test(stripComments(styleCss)),
+  'style.css must pair .btn-primary:hover background with var(--text-on-accent-hover)',
+);
+
+// 3. Audit all 10 built-in theme/look combinations.
+const failures = [];
+const check = (label, ratio, min) => {
+  if (ratio < min) failures.push(`${label}: ${ratio.toFixed(2)}:1 < ${min}:1`);
+};
+
+for (const look of LOOKS) {
+  for (const accent of ACCENTS) {
+    const t = resolveTokensFor(look, accent);
+    const id = `${look}/${accent}`;
+
+    // Req 1: Line numbers >= 4.5:1 against --bg-line-num
+    const linenumColor = `rgb(${t['--text-muted-rgb']} / ${t['--linenum-a']})`;
+    check(`${id} line-numbers on --bg-line-num`, contrastOver(linenumColor, t['--bg-line-num']), 4.5);
+
+    // Req 2: Status bar text >= 4.5:1 against --bg-statusbar and pill background (--shade-25 over --bg-statusbar)
+    check(`${id} status-bar text on --bg-statusbar`, contrastOver(t['--text-on-statusbar'], t['--bg-statusbar']), 4.5);
+    const barRgb = parseColor(t['--bg-statusbar']).rgb;
+    const pillBgRgb = composite(barRgb, parseColor(t['--shade-25']));
+    check(`${id} status-bar pill text`, Appearance.contrast(parseColor(t['--text-on-statusbar']).rgb, pillBgRgb), 4.5);
+
+    // Req 3: Placeholder text >= 4.5:1 on --bg-input and --bg-editor
+    check(`${id} --text-placeholder on --bg-input`, contrastOver(t['--text-placeholder'], t['--bg-input']), 4.5);
+    check(`${id} --text-placeholder on --bg-editor`, contrastOver(t['--text-placeholder'], t['--bg-editor']), 4.5);
+
+    // Req 4: Hovered primary button >= 4.5:1
+    check(`${id} .btn-primary:hover (--text-on-accent-hover on --accent-hover)`, contrastOver(t['--text-on-accent-hover'], t['--accent-hover']), 4.5);
+
+    // Req 5: Non-text border contrast >= 3:1 against --bg-modal, --bg-main, --bg-input
+    for (const borderTok of ['--border-color', '--border-input', '--border-button']) {
+      for (const surfaceTok of ['--bg-modal', '--bg-main', '--bg-input']) {
+        check(`${id} ${borderTok} on ${surfaceTok}`, contrastOver(t[borderTok], t[surfaceTok]), 3.0);
+      }
+    }
+  }
+}
+
+// 4. Audit custom accents across a wide palette in both Ink and Paper looks.
+const CUSTOM_SAMPLES = [
+  '#000000', '#ffffff', '#ff0000', '#00ff00', '#0000ff', '#ffff00', '#00ffff', '#ff00ff',
+  '#808080', '#556b2f', '#007acc', '#2e6656', '#b8472c', '#ffcc00', '#3366ff', '#d946ef',
+  '#ff6600', '#00b894', '#8e44ad',
+];
+for (const look of LOOKS) {
+  for (const hex of CUSTOM_SAMPLES) {
+    const ct = Appearance.customAccent(hex, look);
+    assert.ok(ct, `customAccent(${hex}, ${look}) must return tokens`);
+    check(`custom ${look}/${hex} --text-on-accent-hover on --accent-hover`, Appearance.contrast(ct['--text-on-accent-hover'], ct['--accent-hover']), 4.5);
+  }
+}
+
+// 5. Req 6: Verify @media (prefers-contrast: more) is preserved and strictly stronger than default AA tier.
+const pcMatch = /@media\s*\(prefers-contrast:\s*more\)\s*\{([\s\S]*?)\n\}/.exec(stripComments(chromeCss));
+assert.ok(pcMatch, 'chrome.css must preserve @media (prefers-contrast: more)');
+const pcBody = pcMatch[1];
+assert.ok(/--text-muted-rgb:\s*var\(--ink-rgb\)/.test(pcBody), 'prefers-contrast: more must boost --text-muted-rgb to --ink-rgb');
+const pcBorderMatch = /--border-input:\s*rgb\(var\(--ink-rgb\)\s*\/\s*([\d.]+)\)/.exec(pcBody);
+assert.ok(pcBorderMatch, 'prefers-contrast: more must define --border-input');
+const pcBorderAlpha = Number(pcBorderMatch[1]);
+for (const look of LOOKS) {
+  const t = resolveTokensFor(look, 'olive');
+  const defaultRatio = contrastOver(t['--border-input'], t['--bg-modal']);
+  const enhancedRatio = contrastOver(`rgb(${t['--ink-rgb']} / ${pcBorderAlpha})`, t['--bg-modal']);
+  assert.ok(
+    enhancedRatio > defaultRatio,
+    `prefers-contrast: more border (${enhancedRatio.toFixed(2)}:1) must exceed default AA border (${defaultRatio.toFixed(2)}:1) on ${look}`,
+  );
+}
+
+assert.deepStrictEqual(failures, [], `Contrast audit failed:\n  ${failures.join('\n  ')}`);
+console.log(`PASS: all 10 built-in themes + ${CUSTOM_SAMPLES.length * 2} custom accents + prefers-contrast: more meet WCAG 2.2 AA contrast thresholds.`);

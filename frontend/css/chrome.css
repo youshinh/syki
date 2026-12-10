@@ -460,9 +460,9 @@ body.zen-mode #secondary-pane-header:not(:focus-within):not([data-pin]) {
     --text-muted: var(--text-soft);
     --ink-2: var(--text-soft);
     --text-muted-rgb: var(--ink-rgb);
-    --border-color: rgb(var(--ink-rgb) / 0.55);
-    --border-input: rgb(var(--ink-rgb) / 0.55);
-    --border-button: rgb(var(--ink-rgb) / 0.55);
+    --border-color: rgb(var(--ink-rgb) / 0.72);
+    --border-input: rgb(var(--ink-rgb) / 0.72);
+    --border-button: rgb(var(--ink-rgb) / 0.72);
     --hair: rgb(var(--ink-rgb) / 0.3);
     --panel-line: rgb(var(--ink-rgb) / 0.3);
     --line-row: rgb(var(--ink-rgb) / 0.2);
@@ -484,13 +484,12 @@ body[data-view="side"] #secondary-pane.pane-focused::before {
   opacity: 0 !important;
 }
 
-/* 2. Line numbers: low-contrast subtle numbers and compact margins */
+/* 2. Line numbers: compact margins (inherits --linenum-a contrast token) */
 #workspace #line-numbers,
 #workspace .secondary-editor-pane .line-numbers {
   width: 36px;
   padding-left: 2px;
   padding-right: 2px;
-  color: rgb(var(--text-muted-rgb) / 0.35);
 }
 
 #workspace #editor-pane {
@@ -540,12 +539,12 @@ body[data-view="side"] #secondary-pane.pane-focused::before {
   background: rgb(var(--ink-rgb) / 0.35);
 }
 
-/* 4. Low-contrast status bar text */
+/* 4. Status bar text: full contrast foreground token */
 #status-bar .status-left,
 #status-bar .status-center,
 #status-bar .editor-exit-hint,
 #status-bar .clickable-badge {
-  color: rgb(var(--ink-rgb) / 0.68);
+  color: var(--text-on-statusbar);
   font-weight: 500;
 }
 
