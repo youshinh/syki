@@ -4792,6 +4792,8 @@
   let ghostSuggestionSpan = null;
   let ghostPrefixText = '';
   let ghostGutter = 0;
+  let ghostGutterMeasured = false;
+  let ghostGutterRafId = 0;
   // The note the in-flight LLM suggestion was requested for (see __onAutocompleteResult).
   let pendingAutocomplete = null;
 
@@ -4832,11 +4834,34 @@
     ghostInnerEl.style.transform = `translate(${-editorEl.scrollLeft}px, ${-editorEl.scrollTop}px)`;
   }
 
-  function syncGhostGutter() {
+  function measureGhostGutter() {
+    if (!editorEl || !ghostOverlayEl) return;
     const gutter = editorEl.offsetWidth - editorEl.clientWidth;
+    ghostGutterMeasured = true;
     if (gutter === ghostGutter) return;
     ghostGutter = gutter;
     ghostOverlayEl.style.right = `${gutter}px`;
+  }
+
+  function scheduleGhostGutterSync() {
+    if (ghostGutterRafId) return;
+    const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => setTimeout(fn, 0);
+    ghostGutterRafId = raf(() => {
+      ghostGutterRafId = 0;
+      measureGhostGutter();
+    });
+  }
+
+  function syncGhostGutter() {
+    if (!ghostOverlayEl) return;
+    if (!ghostGutterMeasured) {
+      scheduleGhostGutterSync();
+      return;
+    }
+    const targetRight = `${ghostGutter}px`;
+    if (ghostOverlayEl.style.right !== targetRight) {
+      ghostOverlayEl.style.right = targetRight;
+    }
   }
 
   function clearGhostText() {
@@ -5152,6 +5177,18 @@
     return true;
   }
 
+  function hasNonWhitespaceAfterCaretOnLine(text, cursor) {
+    const len = text.length;
+    for (let i = cursor; i < len; i++) {
+      const ch = text.charCodeAt(i);
+      if (ch === 10) return false;
+      if (ch !== 32 && ch !== 9 && ch !== 13 && ch !== 0x3000 && !/\s/.test(text.charAt(i))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function checkImeSuggestion() {
     const isImeEnabled = !!(config.general && config.general.imeGuardian);
     if (!isImeEnabled || isPreviewMode || isComposing) {
@@ -5171,12 +5208,17 @@
       return false;
     }
 
-    const suggestion = guardian.getRomajiSuggestion(editorEl.value, cursor, isImeEnabled);
+    const value = editorEl.value;
+    const suggestion = guardian.getRomajiSuggestion(value, cursor, isImeEnabled);
     if (suggestion) {
       currentAutocompleteReqId = '';
       pendingAutocomplete = null;
+      if (hasNonWhitespaceAfterCaretOnLine(value, cursor)) {
+        clearGhostText();
+        return true;
+      }
       activeImeSuggestion = suggestion;
-      const textBefore = editorEl.value.substring(0, cursor);
+      const textBefore = value.substring(0, cursor);
       renderGhostText(textBefore, ` [Tab: ${suggestion.hiragana}]`);
       return true;
     } else {
@@ -5279,8 +5321,8 @@
     if (!config.autocomplete.enabled || isPreviewMode || isComposing) return;
 
     const baseDelay = Math.max(config.autocomplete.delayMs || 600, 300);
-    const curPrefix = editorEl.value.substring(0, editorEl.selectionStart);
-    const isBoundary = /[\n、。．，：:\s\-・はがをにでともへ]$/.test(curPrefix);
+    const cursorPos = editorEl.selectionStart;
+    const isBoundary = cursorPos > 0 && /[\n、。．，：:\s\-・はがをにでともへ]/.test(editorEl.value.charAt(cursorPos - 1));
     const delay = isBoundary ? baseDelay : baseDelay + 300;
 
     autocompleteTimer = setTimeout(() => {
@@ -7691,8 +7733,31 @@
     triggerCursorAuraDebounced();
   });
 
-  editorEl.addEventListener('input', () => {
+  function updateImeGuardianFenceCacheOnInput(editor, e) {
+    if (!imeGuardianInstance || !imeGuardianInstance.applySimpleEdit) return;
+    if (imeGuardianInstance._fenceText === null) return;
+    const newText = editor.value;
+    const cursor = editor.selectionStart;
+    const inputType = e && e.inputType;
+    if (inputType === 'insertText' && typeof e.data === 'string' && e.data.length > 0) {
+      imeGuardianInstance.applySimpleEdit(newText, cursor - e.data.length, 0, e.data);
+    } else if (inputType === 'insertLineBreak') {
+      imeGuardianInstance.applySimpleEdit(newText, cursor - 1, 0, '\n');
+    } else if (inputType === 'deleteContentBackward' || inputType === 'deleteContentForward') {
+      const removed = imeGuardianInstance._fenceText.length - newText.length;
+      if (removed > 0) {
+        imeGuardianInstance.applySimpleEdit(newText, cursor, removed, '');
+      } else {
+        imeGuardianInstance.invalidateFenceCache();
+      }
+    } else {
+      imeGuardianInstance.invalidateFenceCache();
+    }
+  }
+
+  editorEl.addEventListener('input', (e) => {
     if (isComposing) return; // Native IME composition runs at full speed without JS interference
+    updateImeGuardianFenceCacheOnInput(editorEl, e);
     if (activePane !== 'primary') {
       activePane = 'primary';
       updatePaneFocusClasses();
@@ -7707,22 +7772,42 @@
     }
     triggerCursorAuraDebounced();
   });
+  let layoutScrollContainers = null;
+  function getLayoutScrollContainers() {
+    if (!layoutScrollContainers) {
+      const appRoot = typeof document !== 'undefined' && document.getElementById ? document.getElementById('app') : null;
+      layoutScrollContainers = [
+        appRoot,
+        workspaceEl,
+        editorPane,
+        editorEl ? editorEl.parentElement : null,
+        secondaryPane,
+        secondaryEditorPane,
+        editorSecondary ? editorSecondary.parentElement : null
+      ].filter(Boolean);
+    }
+    return layoutScrollContainers;
+  }
+
   function resetLayoutContainerScrolls() {
-    const appRoot = typeof document !== 'undefined' && document.getElementById ? document.getElementById('app') : null;
-    const containers = [
-      appRoot,
-      workspaceEl,
-      editorPane,
-      editorEl ? editorEl.parentElement : null,
-      secondaryPane,
-      secondaryEditorPane,
-      editorSecondary ? editorSecondary.parentElement : null
-    ];
+    const containers = getLayoutScrollContainers();
     for (let i = 0; i < containers.length; i++) {
       const c = containers[i];
-      if (!c) continue;
       if (c.scrollTop !== 0) c.scrollTop = 0;
       if (c.scrollLeft !== 0) c.scrollLeft = 0;
+    }
+  }
+
+  let resetLayoutScrollsRafId = 0;
+  function scheduleResetLayoutContainerScrolls() {
+    if (resetLayoutScrollsRafId) return;
+    if (typeof requestAnimationFrame === 'function') {
+      resetLayoutScrollsRafId = requestAnimationFrame(() => {
+        resetLayoutScrollsRafId = 0;
+        resetLayoutContainerScrolls();
+      });
+    } else {
+      resetLayoutContainerScrolls();
     }
   }
 
@@ -7770,7 +7855,7 @@
     triggerCursorAuraDebounced();
   });
   editorEl.addEventListener('scroll', () => {
-    resetLayoutContainerScrolls();
+    scheduleResetLayoutContainerScrolls();
     lineNumbersEl.scrollTop = editorEl.scrollTop;
     if (ghostSuggestion) syncGhostScroll();
     hideCursorAura(true);
@@ -7853,7 +7938,7 @@
     });
 
     editorSecondary.addEventListener('scroll', () => {
-      resetLayoutContainerScrolls();
+      scheduleResetLayoutContainerScrolls();
       if (secondaryLineNumbers) {
         secondaryLineNumbers.scrollTop = editorSecondary.scrollTop;
       }
@@ -8251,6 +8336,7 @@
   if (typeof ResizeObserver === 'function') {
     let gutterResizeTimer = null;
     const gutterResizeObserver = new ResizeObserver(() => {
+      measureGhostGutter();
       clearTimeout(gutterResizeTimer);
       gutterResizeTimer = setTimeout(() => {
         scheduleUpdateLineNumbers();
@@ -8260,6 +8346,7 @@
     gutterResizeObserver.observe(editorEl);
     if (editorSecondary) gutterResizeObserver.observe(editorSecondary);
   }
+  scheduleGhostGutterSync();
 
   function zoomIn() {
     applyFontSize(zoomMod ? zoomMod.calculateZoomIn(currentFontSize) : currentFontSize + 1);
@@ -11880,9 +11967,6 @@ OUTPUT FORMAT:
       cursorAuraEl.style.transition = 'none';
       cursorAuraEl.style.animation = 'none';
       cursorAuraEl.classList.remove('active');
-      void cursorAuraEl.offsetWidth; // Force layout flush
-      cursorAuraEl.style.transition = '';
-      cursorAuraEl.style.animation = '';
     } else {
       cursorAuraEl.classList.remove('active');
     }
@@ -11953,6 +12037,8 @@ OUTPUT FORMAT:
     }
 
     // Smoothly fade in with CSS keyframe animation from 0%
+    cursorAuraEl.style.transition = '';
+    cursorAuraEl.style.animation = '';
     cursorAuraEl.classList.remove('active');
     void cursorAuraEl.offsetWidth; // Force clean animation restart
     cursorAuraEl.classList.add('active');
