@@ -144,12 +144,12 @@ pub fn generate_token() -> String {
     hex
 }
 
-struct CurrentUserPipeSecurity {
+pub struct CurrentUserPipeSecurity {
     sd: PSECURITY_DESCRIPTOR,
 }
 
 impl CurrentUserPipeSecurity {
-    fn new() -> Result<Self, String> {
+    pub fn new() -> Result<Self, String> {
         unsafe {
             let mut token = HANDLE::default();
             OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)
@@ -190,7 +190,7 @@ impl CurrentUserPipeSecurity {
         }
     }
 
-    fn as_security_attributes(&self) -> SECURITY_ATTRIBUTES {
+    pub fn as_security_attributes(&self) -> SECURITY_ATTRIBUTES {
         SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: self.sd.0,

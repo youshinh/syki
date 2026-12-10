@@ -94,7 +94,7 @@ function makeButton(text, title) {
   const fakeDoc = {
     documentElement: { lang: 'en' },
     getElementById: () => null,
-    querySelectorAll: () => [btnCase, btnWord, btnRegex, btnReplace],
+    querySelectorAll: (sel) => (sel && sel.includes('button') ? [btnCase, btnWord, btnRegex, btnReplace] : []),
   };
 
   A11y.refresh(fakeDoc);
@@ -129,9 +129,16 @@ function makeButton(text, title) {
   console.log('PASS: A11y.refresh updates button aria-labels across EN/JA language switches.');
 }
 
-// 3. Verify all 13 targeted controls in index.html have localized <label for="..."> elements
+// 3. Verify all 13 targeted controls across index.html and lazy modal partials have localized <label for="..."> elements
 {
-  const html = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
+  const partialsDir = path.join(FRONTEND_DIR, 'partials');
+  const htmlSources = [
+    fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8'),
+    ...fs.readdirSync(partialsDir)
+      .filter((name) => name.endsWith('.html'))
+      .map((name) => fs.readFileSync(path.join(partialsDir, name), 'utf8')),
+  ];
+  const html = htmlSources.join('\n');
   const expectedControls = [
     'cfg-pii-preset',
     'cfg-settings-search',
@@ -151,7 +158,7 @@ function makeButton(text, title) {
   for (const id of expectedControls) {
     const labelRe = new RegExp('<label\\b[^>]*\\bfor="' + id + '"[^>]*>([\\s\\S]*?)<\\/label>');
     const match = html.match(labelRe);
-    assert.ok(match, 'Expected <label for="' + id + '"> in frontend/index.html');
+    assert.ok(match, 'Expected <label for="' + id + '"> in frontend/index.html or frontend/partials/*.html');
     const tag = match[0];
     const i18nMatch = tag.match(/\bdata-i18n="([^"]+)"/);
     assert.ok(i18nMatch, 'Expected data-i18n on <label for="' + id + '">');
@@ -159,7 +166,7 @@ function makeButton(text, title) {
     assert.ok(I18N.en[key], 'Missing EN i18n key "' + key + '" for ' + id);
     assert.ok(I18N.ja[key], 'Missing JA i18n key "' + key + '" for ' + id);
   }
-  console.log('PASS: index.html associates localized <label for="..."> elements with all 13 targeted controls.');
+  console.log('PASS: index.html and modal partials associate localized <label for="..."> elements with all 13 targeted controls.');
 }
 
 function makeFakeDom(lang) {

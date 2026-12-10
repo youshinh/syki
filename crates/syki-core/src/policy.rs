@@ -13,6 +13,186 @@ use sha2::{Digest, Sha256};
 /// Maximum number of recent [`PolicyDecision`] entries retained in memory.
 pub const AUDIT_LOG_CAPACITY: usize = 128;
 
+/// Exact capability permissions recognized by the plugin permission allowlist.
+/// Matches `crates/syki-cli/src/plugin_check.rs`.
+pub const ALLOWED_EXACT_PERMISSIONS: &[&str] = &[
+    "llm", "decision", "voice", "meeting", "vision", "image", "semantic", "pty",
+];
+
+/// Returns `true` if `perm` is a valid, non-wildcard capability permission.
+pub fn is_allowed_permission(perm: &str) -> bool {
+    let trimmed = perm.trim();
+    if ALLOWED_EXACT_PERMISSIONS.contains(&trimmed) {
+        return true;
+    }
+    if let Some(prog) = trimmed.strip_prefix("shell:") {
+        return !prog.is_empty()
+            && prog
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+    }
+    false
+}
+
+/// Filters and deduplicates a permission list against [`is_allowed_permission`].
+pub fn sanitize_permissions(perms: &[String]) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for raw in perms {
+        let trimmed = raw.trim();
+        if is_allowed_permission(trimmed) && seen.insert(trimmed.to_string()) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+/// Extracts allowlist-validated static `permissions` from a plugin directory.
+/// Prefers `manifest.json` (`"permissions": [...]`) if present, falling back to
+/// statically parsing `permissions: [...]` from `plugin.js` without executing JS.
+pub fn extract_requested_permissions(plugin_dir: &std::path::Path) -> Vec<String> {
+    let manifest_path = plugin_dir.join("manifest.json");
+    if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if let Some(arr) = val.get("permissions").and_then(|v| v.as_array()) {
+                let raw_perms: Vec<String> = arr
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect();
+                return sanitize_permissions(&raw_perms);
+            }
+        }
+    }
+    let entry_path = plugin_dir.join("plugin.js");
+    if let Ok(source) = std::fs::read_to_string(&entry_path) {
+        let stripped = strip_js_comments_for_permissions(&source);
+        let raw_perms = extract_permissions_literal(&stripped);
+        return sanitize_permissions(&raw_perms);
+    }
+    Vec::new()
+}
+
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
+}
+
+fn strip_js_comments_for_permissions(source: &str) -> String {
+    let bytes = source.as_bytes();
+    let mut out = String::with_capacity(source.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            out.push(' ');
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                if bytes[i] == b'\n' {
+                    out.push('\n');
+                }
+                i += 1;
+            }
+            if i + 1 < bytes.len() {
+                i += 2;
+            }
+            out.push(' ');
+            continue;
+        }
+        if b == b'\'' || b == b'"' {
+            let quote = b;
+            out.push(quote as char);
+            i += 1;
+            while i < bytes.len() {
+                let c = bytes[i];
+                if c == b'\\' && i + 1 < bytes.len() {
+                    out.push('\\');
+                    let next_ch = source[i + 1..].chars().next().unwrap();
+                    out.push(next_ch);
+                    i += 1 + next_ch.len_utf8();
+                    continue;
+                }
+                if c == quote {
+                    out.push(quote as char);
+                    i += 1;
+                    break;
+                }
+                if c == b'\n' {
+                    break;
+                }
+                let ch = source[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+            continue;
+        }
+        let ch = source[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn extract_permissions_literal(source: &str) -> Vec<String> {
+    let bytes = source.as_bytes();
+    let needle = b"permissions";
+    let mut results = Vec::new();
+    let mut start = 0;
+
+    while let Some(rel) = source[start..].find("permissions") {
+        let idx = start + rel;
+        let prev_ok = idx == 0 || !is_ident_byte(bytes[idx - 1]);
+        let mut cursor = idx + needle.len();
+        let next_ok = cursor >= bytes.len() || !is_ident_byte(bytes[cursor]);
+
+        if prev_ok && next_ok {
+            while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+                cursor += 1;
+            }
+            if cursor < bytes.len() && bytes[cursor] == b':' {
+                cursor += 1;
+                while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+                    cursor += 1;
+                }
+                if cursor < bytes.len() && bytes[cursor] == b'[' {
+                    cursor += 1;
+                    while cursor < bytes.len() && bytes[cursor] != b']' {
+                        let b = bytes[cursor];
+                        if b == b'\'' || b == b'"' {
+                            let quote = b;
+                            cursor += 1;
+                            let str_start = cursor;
+                            while cursor < bytes.len() && bytes[cursor] != quote {
+                                if bytes[cursor] == b'\\' && cursor + 1 < bytes.len() {
+                                    cursor += 2;
+                                } else {
+                                    cursor += 1;
+                                }
+                            }
+                            if cursor < bytes.len() {
+                                if let Ok(s) = std::str::from_utf8(&bytes[str_start..cursor]) {
+                                    results.push(s.to_string());
+                                }
+                                cursor += 1;
+                            }
+                        } else {
+                            cursor += 1;
+                        }
+                    }
+                }
+            }
+        }
+        start = idx + needle.len();
+    }
+
+    results
+}
+
 /// Shell / script-host interpreters denied by default unless explicitly approved.
 const DANGEROUS_SHELL_INTERPRETERS: &[&str] = &[
     "cmd",
@@ -52,12 +232,51 @@ pub struct PolicyDecision {
 pub struct TrustRegistry {
     /// plugin_id -> trusted SHA-256 hex digest
     pub plugins: BTreeMap<String, String>,
+    /// plugin_id -> host-approved permission grants (defaults to empty for migrated entries)
+    #[serde(default)]
+    pub plugin_permissions: BTreeMap<String, Vec<String>>,
     /// plugin_id -> dev mode opt-in (allows reload without re-prompt ONLY after initial trust)
     pub dev_mode_plugins: BTreeSet<String>,
     /// approved program names (basename lowercase, e.g. "git", "python", "pandoc")
     pub allowed_programs: BTreeSet<String>,
     /// approved pty open flag
     pub allow_pty: bool,
+}
+
+impl TrustRegistry {
+    /// Returns the sanitized granted permissions stored for `plugin_id` (or `[]` if absent).
+    pub fn granted_permissions(&self, plugin_id: &str) -> Vec<String> {
+        let id = plugin_id.trim();
+        if id.is_empty() || !self.plugins.contains_key(id) {
+            return Vec::new();
+        }
+        self.plugin_permissions
+            .get(id)
+            .map(|list| sanitize_permissions(list))
+            .unwrap_or_default()
+    }
+
+    /// Returns granted permissions for `plugin_id` only if `sha256_hex` matches the trusted
+    /// digest (or dev mode is enabled for an already-trusted plugin).
+    pub fn granted_permissions_for_hash(&self, plugin_id: &str, sha256_hex: &str) -> Vec<String> {
+        let id = plugin_id.trim();
+        if id.is_empty() {
+            return Vec::new();
+        }
+        let Some(trusted_hash) = self.plugins.get(id) else {
+            return Vec::new();
+        };
+        if trusted_hash.eq_ignore_ascii_case(sha256_hex.trim())
+            || self.dev_mode_plugins.contains(id)
+        {
+            self.plugin_permissions
+                .get(id)
+                .map(|list| sanitize_permissions(list))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        }
+    }
 }
 
 pub struct PolicyDecisionEngine {
@@ -120,14 +339,19 @@ impl PolicyDecisionEngine {
                 ),
                 id,
             ),
-            Some(trusted_hash) => self.record(
-                PolicyVerdict::Ask,
-                "plugin.load.hash_mismatch",
-                format!(
-                    "plugin SHA-256 changed from {trusted_hash} to {actual_hash}; re-approval required"
-                ),
-                id,
-            ),
+            Some(trusted_hash) => {
+                let old_hash = trusted_hash.clone();
+                // Invalidate previously granted permissions when the plugin SHA-256 changes.
+                self.registry.plugin_permissions.remove(id);
+                self.record(
+                    PolicyVerdict::Ask,
+                    "plugin.load.hash_mismatch",
+                    format!(
+                        "plugin SHA-256 changed from {old_hash} to {actual_hash}; re-approval required"
+                    ),
+                    id,
+                )
+            }
         }
     }
 
@@ -168,14 +392,19 @@ impl PolicyDecisionEngine {
                 ),
                 id,
             ),
-            Some(trusted_hash) => self.record(
-                PolicyVerdict::Ask,
-                "plugin.reload.hash_changed",
-                format!(
-                    "reloaded plugin SHA-256 changed from {trusted_hash} to {actual_hash}; re-approval required"
-                ),
-                id,
-            ),
+            Some(trusted_hash) => {
+                let old_hash = trusted_hash.clone();
+                // Invalidate previously granted permissions when the reloaded plugin SHA-256 changes.
+                self.registry.plugin_permissions.remove(id);
+                self.record(
+                    PolicyVerdict::Ask,
+                    "plugin.reload.hash_changed",
+                    format!(
+                        "reloaded plugin SHA-256 changed from {old_hash} to {actual_hash}; re-approval required"
+                    ),
+                    id,
+                )
+            }
         }
     }
 
@@ -339,12 +568,33 @@ impl PolicyDecisionEngine {
     }
 
     pub fn approve_plugin(&mut self, plugin_id: &str, sha256_hex: &str) {
+        self.approve_plugin_with_permissions(plugin_id, sha256_hex, &[]);
+    }
+
+    pub fn approve_plugin_with_permissions(
+        &mut self,
+        plugin_id: &str,
+        sha256_hex: &str,
+        permissions: &[String],
+    ) {
         let id = plugin_id.trim();
         let hash = sha256_hex.trim().to_ascii_lowercase();
         if id.is_empty() || hash.is_empty() {
             return;
         }
         self.registry.plugins.insert(id.to_string(), hash);
+        self.registry
+            .plugin_permissions
+            .insert(id.to_string(), sanitize_permissions(permissions));
+    }
+
+    pub fn granted_permissions(&self, plugin_id: &str) -> Vec<String> {
+        self.registry.granted_permissions(plugin_id)
+    }
+
+    pub fn granted_permissions_for_hash(&self, plugin_id: &str, sha256_hex: &str) -> Vec<String> {
+        self.registry
+            .granted_permissions_for_hash(plugin_id, sha256_hex)
     }
 
     pub fn approve_pty(&mut self) {
@@ -662,5 +912,63 @@ mod tests {
         assert!(json.contains(r#""verdict":"ask""#));
         assert!(json.contains(r#""ruleId":"exec.unapproved_program""#));
         assert!(json.contains(r#""timestampMs":1700000000000"#));
+    }
+
+    #[test]
+    fn legacy_trust_registry_migrates_with_empty_permissions() {
+        let legacy_json = r#"{
+            "plugins": { "legacy-plugin": "aaaaaaaaaaaaaaaa" },
+            "devModePlugins": [],
+            "allowedPrograms": ["git"],
+            "allowPty": false
+        }"#;
+        let reg: TrustRegistry = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(reg.plugins.get("legacy-plugin").unwrap(), "aaaaaaaaaaaaaaaa");
+        assert!(reg.granted_permissions("legacy-plugin").is_empty());
+        assert!(reg
+            .granted_permissions_for_hash("legacy-plugin", "aaaaaaaaaaaaaaaa")
+            .is_empty());
+    }
+
+    #[test]
+    fn plugin_permissions_persist_filter_wildcards_and_invalidate_on_hash_change() {
+        let mut engine = PolicyDecisionEngine::new(TrustRegistry::default());
+        let v1 = b"export default { id: 'p1', init() {} };";
+        let v2 = b"export default { id: 'p1', init() { /* changed */ } };";
+        let v1_hash = PolicyDecisionEngine::sha256_hex(v1);
+        let v2_hash = PolicyDecisionEngine::sha256_hex(v2);
+
+        engine.approve_plugin_with_permissions(
+            "p1",
+            &v1_hash,
+            &[
+                "llm".into(),
+                "*".into(),
+                "shell:*".into(),
+                "shell:git".into(),
+                "unknown:cap".into(),
+                "llm".into(),
+            ],
+        );
+
+        assert_eq!(
+            engine.granted_permissions_for_hash("p1", &v1_hash),
+            vec!["llm".to_string(), "shell:git".to_string()]
+        );
+        // Round-trip through JSON preserves granted permissions.
+        let serialized = serde_json::to_string(engine.registry()).unwrap();
+        let restored: TrustRegistry = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(
+            restored.granted_permissions_for_hash("p1", &v1_hash),
+            vec!["llm".to_string(), "shell:git".to_string()]
+        );
+        // Mismatched hash never returns old grants.
+        assert!(restored.granted_permissions_for_hash("p1", &v2_hash).is_empty());
+
+        // Evaluating load with modified bytes asks for re-approval and invalidates stored grants.
+        let decision = engine.evaluate_plugin_load("p1", v2);
+        assert_eq!(decision.verdict, PolicyVerdict::Ask);
+        assert!(engine.granted_permissions("p1").is_empty());
+        assert!(engine.granted_permissions_for_hash("p1", &v1_hash).is_empty());
     }
 }

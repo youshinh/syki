@@ -6,6 +6,24 @@
 
   const BREAKER_PREFIX = 'syki:plugin:boot:';
   const SHADOW_SLOTS = new Set(['side-panel', 'floating', 'modal']);
+  const ALLOWED_EXACT_PERMISSIONS = new Set([
+    'llm', 'decision', 'voice', 'meeting', 'vision', 'image', 'semantic', 'pty',
+  ]);
+  const SAFE_PANEL_TAGS = new Set([
+    'div', 'span', 'p', 'pre', 'code', 'ul', 'ol', 'li', 'section',
+    'header', 'footer', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+    'form', 'input', 'textarea', 'select', 'option', 'button', 'label',
+    'strong', 'em', 'br', 'hr',
+  ]);
+  const SAFE_PANEL_ATTRS = new Set([
+    'role', 'aria-label', 'aria-live', 'aria-hidden', 'title', 'for',
+    'data-id', 'data-action', 'data-state',
+  ]);
+  const BLOCKED_PATH_SEGMENTS = new Set([
+    '__proto__', 'prototype', 'constructor',
+    'backend', 'window', 'globalThis', 'self', 'top', 'parent',
+    'chrome', 'document', 'localStorage', 'sessionStorage',
+  ]);
   const UI_METHODS = new Set([
     'registerAction',
     'mountPanel',
@@ -15,6 +33,98 @@
     'setToken',
     'setChrome',
   ]);
+
+  function isAllowedPermission(perm) {
+    if (typeof perm !== 'string') return false;
+    const trimmed = perm.trim();
+    if (ALLOWED_EXACT_PERMISSIONS.has(trimmed)) return true;
+    if (trimmed.startsWith('shell:')) {
+      const prog = trimmed.slice('shell:'.length);
+      return prog.length > 0 && /^[A-Za-z0-9._-]+$/.test(prog);
+    }
+    return false;
+  }
+
+  function filterAllowedPermissions(perms) {
+    if (!Array.isArray(perms)) return [];
+    const seen = new Set();
+    const out = [];
+    for (let i = 0; i < perms.length; i += 1) {
+      const p = typeof perms[i] === 'string' ? perms[i].trim() : '';
+      if (isAllowedPermission(p) && !seen.has(p)) {
+        seen.add(p);
+        out.push(p);
+      }
+    }
+    return out;
+  }
+
+  function serializeError(err) {
+    if (!err) return { message: 'Unknown error', name: 'Error' };
+    if (typeof err === 'string') return { message: err, name: 'Error' };
+    const out = {
+      message: typeof err.message === 'string' ? err.message : String(err),
+      name: typeof err.name === 'string' ? err.name : 'Error',
+    };
+    if (typeof err.code === 'string' || typeof err.code === 'number') {
+      out.code = err.code;
+    }
+    return out;
+  }
+
+  function deserializeError(raw) {
+    const info = raw && typeof raw === 'object' ? raw : { message: String(raw || 'Error') };
+    const err = new Error(info.message || 'Plugin error');
+    if (info.name) err.name = String(info.name);
+    if (info.code !== undefined) err.code = info.code;
+    return err;
+  }
+
+  function sanitizeForClone(val, depth) {
+    const d = depth || 0;
+    if (d > 12) return undefined;
+    if (val === null || val === undefined) return val;
+    const t = typeof val;
+    if (t === 'string' || t === 'number' || t === 'boolean') return val;
+    if (t === 'function' || t === 'symbol') return undefined;
+    if (typeof AbortSignal !== 'undefined' && val instanceof AbortSignal) return undefined;
+    if (ArrayBuffer.isView(val) || val instanceof ArrayBuffer) return val;
+    if (Array.isArray(val)) {
+      const arr = [];
+      for (let i = 0; i < val.length; i += 1) {
+        arr.push(sanitizeForClone(val[i], d + 1));
+      }
+      return arr;
+    }
+    if (t === 'object') {
+      const out = {};
+      const keys = Object.keys(val);
+      for (let i = 0; i < keys.length; i += 1) {
+        const k = keys[i];
+        const v = sanitizeForClone(val[k], d + 1);
+        if (v !== undefined) out[k] = v;
+      }
+      return out;
+    }
+    return undefined;
+  }
+
+  function listenPort(port, handler) {
+    if (typeof port.on === 'function') {
+      port.on('message', handler);
+    } else if (typeof port.addEventListener === 'function') {
+      port.addEventListener('message', function (ev) {
+        handler(ev && ev.data !== undefined ? ev.data : ev);
+      });
+      if (typeof port.start === 'function') {
+        port.start();
+      }
+    } else {
+      port.onmessage = function (ev) {
+        handler(ev && ev.data !== undefined ? ev.data : ev);
+      };
+    }
+  }
 
   function createAbortError(message) {
     const err = new Error(message || 'The operation was aborted.');
@@ -150,6 +260,80 @@
       return document.createElement('style');
     }
     return null;
+  }
+
+  function createElementForPanel(host, hostApi, tag) {
+    const safeTag = SAFE_PANEL_TAGS.has(String(tag || '').toLowerCase())
+      ? String(tag).toLowerCase()
+      : 'div';
+    if (host && host.ownerDocument && typeof host.ownerDocument.createElement === 'function') {
+      return host.ownerDocument.createElement(safeTag);
+    }
+    if (hostApi && typeof hostApi.createElement === 'function') {
+      return hostApi.createElement(safeTag);
+    }
+    if (typeof document !== 'undefined' && document && typeof document.createElement === 'function') {
+      return document.createElement(safeTag);
+    }
+    return null;
+  }
+
+  function renderDeclarativeNode(desc, hostEl, hostApi, invokeCallback, depth) {
+    const d = depth || 0;
+    if (d > 16 || !desc || typeof desc !== 'object') return null;
+    const el = createElementForPanel(hostEl, hostApi, desc.tag);
+    if (!el) return null;
+    if (typeof desc.className === 'string') el.className = desc.className;
+    if (typeof desc.textContent === 'string') el.textContent = desc.textContent;
+    if (typeof desc.type === 'string') el.type = desc.type;
+    if (typeof desc.name === 'string') el.name = desc.name;
+    if (typeof desc.placeholder === 'string') el.placeholder = desc.placeholder;
+    if (typeof desc.value === 'string') el.value = desc.value;
+    if (typeof desc.hidden === 'boolean') el.hidden = desc.hidden;
+    if (typeof desc.disabled === 'boolean') el.disabled = desc.disabled;
+    if (desc.attrs && typeof desc.attrs === 'object' && typeof el.setAttribute === 'function') {
+      const keys = Object.keys(desc.attrs);
+      for (let i = 0; i < keys.length; i += 1) {
+        const k = keys[i];
+        if (SAFE_PANEL_ATTRS.has(k) && typeof desc.attrs[k] === 'string') {
+          el.setAttribute(k, desc.attrs[k]);
+        }
+      }
+    }
+    if (typeof invokeCallback === 'function' && typeof el.addEventListener === 'function') {
+      if (desc.onClickId) {
+        el.addEventListener('click', function () {
+          invokeCallback(desc.onClickId, [{ type: 'click', value: el.value }]);
+        });
+      }
+      if (desc.onInputId) {
+        el.addEventListener('input', function () {
+          invokeCallback(desc.onInputId, [{ type: 'input', value: el.value }]);
+        });
+      }
+      if (desc.onSubmitId) {
+        el.addEventListener('submit', function (ev) {
+          if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+          const values = {};
+          if (typeof el.querySelectorAll === 'function') {
+            const inputs = el.querySelectorAll('input, textarea, select');
+            for (let i = 0; i < inputs.length; i += 1) {
+              const inp = inputs[i];
+              const key = inp.name || inp.className || ('field_' + i);
+              values[key] = inp.value;
+            }
+          }
+          invokeCallback(desc.onSubmitId, [{ type: 'submit', values }]);
+        });
+      }
+    }
+    if (Array.isArray(desc.children) && typeof el.appendChild === 'function') {
+      for (let i = 0; i < desc.children.length; i += 1) {
+        const childEl = renderDeclarativeNode(desc.children[i], hostEl, hostApi, invokeCallback, d + 1);
+        if (childEl) el.appendChild(childEl);
+      }
+    }
+    return el;
   }
 
   // 2, 3, 4. Scoped Plugin Context with Action Concurrency Guard & Shadow DOM Isolation
@@ -351,13 +535,16 @@
     }
 
     // 4. Shadow DOM Auto-Isolation for Panels
-    function mountPanel(spec) {
-      const noopHandle = { dispose() {}, shadowRoot: null, host: null };
+    function mountPanel(spec, panelBridgeOpts) {
+      const noopHandle = { dispose() {}, update() {}, shadowRoot: null, host: null };
       if (disposed) return noopHandle;
 
       const cfg = spec || {};
       const panelId = cfg.id || nextId('panel');
       const slot = cfg.slot || 'side-panel';
+      const invokeCallback = panelBridgeOpts && typeof panelBridgeOpts.invokeCallback === 'function'
+        ? panelBridgeOpts.invokeCallback
+        : null;
       const styleCss = typeof cfg.styleCss === 'string'
         ? cfg.styleCss
         : (typeof cfg.css === 'string' ? cfg.css : '');
@@ -380,6 +567,7 @@
 
       let targetRoot = hostEl;
       let shadowRoot = null;
+      let styleElRef = null;
       if (hostEl && SHADOW_SLOTS.has(slot)) {
         if (hostEl.shadowRoot) {
           shadowRoot = hostEl.shadowRoot;
@@ -398,7 +586,39 @@
               if (typeof shadowRoot.appendChild === 'function') {
                 shadowRoot.appendChild(styleEl);
               }
+              styleElRef = styleEl;
             }
+          }
+        }
+      }
+
+      function applyDeclarativeDescriptor(desc) {
+        if (!targetRoot || !desc || typeof desc !== 'object') return;
+        const nodes = Array.isArray(desc.nodes) ? desc.nodes : null;
+        const templateText = typeof desc.template === 'string' ? desc.template : null;
+        if (!nodes && templateText === null) return;
+
+        if (typeof targetRoot.replaceChildren === 'function') {
+          targetRoot.replaceChildren();
+          if (styleElRef && typeof targetRoot.appendChild === 'function') {
+            targetRoot.appendChild(styleElRef);
+          }
+        } else if (Array.isArray(targetRoot.children)) {
+          targetRoot.children.length = 0;
+          if (styleElRef) targetRoot.children.push(styleElRef);
+        }
+
+        if (nodes && typeof targetRoot.appendChild === 'function') {
+          for (let i = 0; i < nodes.length; i += 1) {
+            const rendered = renderDeclarativeNode(nodes[i], hostEl, host, invokeCallback, 0);
+            if (rendered) targetRoot.appendChild(rendered);
+          }
+        } else if (templateText !== null && typeof targetRoot.appendChild === 'function') {
+          const textBox = createElementForPanel(hostEl, host, 'div');
+          if (textBox) {
+            textBox.className = 'syki-panel-template';
+            textBox.textContent = templateText;
+            targetRoot.appendChild(textBox);
           }
         }
       }
@@ -416,6 +636,8 @@
         } catch (err) {
           recordError('panel:' + panelId, err);
         }
+      } else if (targetRoot && (Array.isArray(cfg.nodes) || typeof cfg.template === 'string')) {
+        applyDeclarativeDescriptor(cfg);
       }
 
       let panelDisposed = false;
@@ -444,6 +666,10 @@
         id: panelId,
         host: hostEl,
         shadowRoot,
+        update(nextDesc) {
+          if (disposed || panelDisposed) return;
+          applyDeclarativeDescriptor(nextDesc);
+        },
         dispose: release,
       };
     }
@@ -549,17 +775,12 @@
       toast,
     };
 
-    const permList = options && Array.isArray(options.permissions) ? options.permissions : [];
-    const permSet = new Set(permList.map((p) => String(p)));
-    const BLOCKED_GLOBALS = new Set(['backend', 'window', 'globalThis', 'self', 'top', 'parent']);
+    // Host-enforced permission set (allowlist-filtered, NO wildcards).
+    const permList = filterAllowedPermissions(options && options.permissions);
+    const permSet = new Set(permList);
 
     function hasPermission(req) {
-      if (permSet.has('*') || permSet.has(req)) return true;
-      for (const p of permSet) {
-        if (p.endsWith(':*') && req.startsWith(p.slice(0, -1))) return true;
-        if (p.startsWith(req + ':')) return true;
-      }
-      return false;
+      return typeof req === 'string' && permSet.has(req);
     }
 
     function requiredPermissionForPath(pathParts) {
@@ -570,25 +791,275 @@
         if (sub === 'llm') return 'llm';
         if (sub === 'shell') return 'shell';
         if (sub === 'pty') return 'pty';
-        if (sub === 'vision' || sub === 'generateImage' || sub === 'render') return 'media';
+        if (sub === 'vision') return 'vision';
+        if (sub === 'generateImage') return 'image';
+        if (sub === 'render') return 'media';
       }
       if (root === 'flow' && sub === 'decide') return 'decision';
       if (root === 'knowledge' && (sub === 'semantic' || sub === 'search' || sub === 'semanticSearch')) return 'semantic';
-      if (root === 'input' && (sub === 'voice' || sub === 'meeting')) return 'voice';
+      if (root === 'input' && sub === 'voice') return 'voice';
+      if (root === 'input' && sub === 'meeting') return 'meeting';
       return null;
     }
 
-    function assertPathAllowed(pathParts) {
+    function assertPathAllowed(pathParts, callArgs) {
       const req = requiredPermissionForPath(pathParts);
       if (!req) return;
-      if (req === 'media' && (hasPermission('vision') || hasPermission('image') || hasPermission('media'))) return;
-      if (req === 'decision' && (hasPermission('decision') || hasPermission('llm'))) return;
-      if (req === 'pty' && (hasPermission('pty') || hasPermission('shell'))) return;
-      if (req === 'semantic' && (hasPermission('semantic') || hasPermission('knowledge'))) return;
-      if (hasPermission(req)) return;
+      if (req === 'shell') {
+        const rawProg = callArgs && typeof callArgs[0] === 'string' ? callArgs[0].trim() : '';
+        if (rawProg && hasPermission('shell:' + rawProg)) return;
+        const hasPathSep = rawProg.includes('/') || rawProg.includes('\\');
+        if (!hasPathSep && rawProg && hasPermission('shell:' + rawProg.toLowerCase())) return;
+      } else if (req === 'media') {
+        if (hasPermission('vision') || hasPermission('image')) return;
+      } else if (req === 'meeting') {
+        if (hasPermission('meeting') || hasPermission('voice')) return;
+      } else if (hasPermission(req)) {
+        return;
+      }
       const err = new Error('Plugin "' + pluginId + '" lacks permission "' + req + '" for ' + pathParts.join('.'));
       err.code = 'PERMISSION_DENIED';
       throw err;
+    }
+
+    function invokeHostPath(pathParts, rawArgs) {
+      if (disposed || controller.signal.aborted) {
+        return Promise.reject(createAbortError('Plugin "' + pluginId + '" has been disposed'));
+      }
+      const parts = Array.isArray(pathParts) ? pathParts.map(String) : [];
+      if (parts.length === 0) {
+        const err = new Error('Empty RPC path');
+        err.code = 'PERMISSION_DENIED';
+        throw err;
+      }
+      for (let i = 0; i < parts.length; i += 1) {
+        if (BLOCKED_PATH_SEGMENTS.has(parts[i])) {
+          const err = new Error('Blocked host path segment "' + parts[i] + '"');
+          err.code = 'PERMISSION_DENIED';
+          throw err;
+        }
+      }
+      const callArgs = Array.isArray(rawArgs) ? rawArgs.slice() : [];
+      assertPathAllowed(parts, callArgs);
+
+      let parent = host;
+      for (let i = 0; i < parts.length - 1; i += 1) {
+        if (!parent || typeof parent !== 'object') {
+          parent = null;
+          break;
+        }
+        parent = parent[parts[i]];
+      }
+      const methodName = parts[parts.length - 1];
+      const fn = parent && typeof parent === 'object' ? parent[methodName] : undefined;
+      if (typeof fn !== 'function') {
+        throw new TypeError('Host API method "' + parts.join('.') + '" is not available');
+      }
+
+      if (parts.length === 3 && parts[0] === 'sys' && parts[1] === 'storage' && (methodName === 'get' || methodName === 'set')) {
+        const storageArgs = callArgs.slice(0, 2);
+        while (storageArgs.length < 2) storageArgs.push(undefined);
+        storageArgs[2] = { pluginId };
+        return fn.apply(parent, storageArgs);
+      }
+      if (parts.length === 2 && parts[0] === 'sys' && methodName === 'registerCommand' && callArgs[0] && typeof callArgs[0] === 'object') {
+        callArgs[0] = Object.assign({}, callArgs[0], { pluginId });
+        return fn.apply(parent, callArgs);
+      }
+      return fn.apply(parent, callArgs);
+    }
+
+    function connectPort(port, bridgeOpts) {
+      const bOpts = bridgeOpts || {};
+      const onActivityChange = typeof bOpts.onActivityChange === 'function' ? bOpts.onActivityChange : null;
+      const handles = new Map();
+      const pendingCallbacks = new Map();
+      let cbSeq = 0;
+      let portClosed = false;
+
+      function notifyActivity() {
+        if (onActivityChange) {
+          try { onActivityChange(pendingCallbacks.size > 0); } catch (_) {}
+        }
+      }
+
+      function sendToWorker(msg) {
+        if (portClosed || disposed) return;
+        try {
+          port.postMessage(msg);
+        } catch (_) {}
+      }
+
+      function invokeWorkerCallback(callbackId, args, ctx) {
+        if (!callbackId || portClosed || disposed) return Promise.resolve(undefined);
+        cbSeq += 1;
+        const callId = 'wcb:' + cbSeq;
+        return new Promise(function (resolve, reject) {
+          pendingCallbacks.set(callId, { resolve, reject });
+          notifyActivity();
+          sendToWorker({
+            type: 'invokeCallback',
+            callId,
+            callbackId,
+            args: sanitizeForClone(args || [], 0),
+            ctx: ctx ? sanitizeForClone(ctx, 0) : undefined,
+          });
+        });
+      }
+
+      listenPort(port, async function onWorkerMessage(msg) {
+        if (!msg || typeof msg !== 'object' || disposed || portClosed) return;
+
+        if (msg.type === 'callbackResult') {
+          const pending = pendingCallbacks.get(msg.callId);
+          if (!pending) return;
+          pendingCallbacks.delete(msg.callId);
+          notifyActivity();
+          if (msg.ok) {
+            pending.resolve(msg.value);
+          } else {
+            pending.reject(deserializeError(msg.error));
+          }
+          return;
+        }
+
+        if (msg.type === 'call') {
+          try {
+            const result = await invokeHostPath(msg.path, msg.args);
+            sendToWorker({
+              type: 'callResult',
+              callId: msg.callId,
+              ok: true,
+              value: sanitizeForClone(result, 0),
+            });
+          } catch (err) {
+            sendToWorker({
+              type: 'callResult',
+              callId: msg.callId,
+              ok: false,
+              error: serializeError(err),
+            });
+          }
+          return;
+        }
+
+        if (msg.type === 'registerAction') {
+          const spec = Object.assign({}, msg.spec || {}, {
+            run: msg.callbackId
+              ? function (ctx) {
+                  return invokeWorkerCallback(msg.callbackId, [], {
+                    pluginId: ctx && ctx.pluginId ? ctx.pluginId : pluginId,
+                    actionId: ctx && ctx.actionId ? ctx.actionId : (msg.spec && msg.spec.id),
+                  });
+                }
+              : undefined,
+          });
+          const handle = registerAction(spec);
+          if (msg.handleId) handles.set(msg.handleId, handle);
+          return;
+        }
+
+        if (msg.type === 'actionUpdate') {
+          const handle = msg.handleId ? handles.get(msg.handleId) : null;
+          if (handle && typeof handle.update === 'function') {
+            handle.update(msg.patch);
+          }
+          return;
+        }
+
+        if (msg.type === 'mountPanel') {
+          const handle = mountPanel(msg.spec || {}, { invokeCallback: invokeWorkerCallback });
+          if (msg.handleId) handles.set(msg.handleId, handle);
+          return;
+        }
+
+        if (msg.type === 'panelUpdate') {
+          const handle = msg.handleId ? handles.get(msg.handleId) : null;
+          if (handle && typeof handle.update === 'function') {
+            handle.update(msg.descriptor);
+          }
+          return;
+        }
+
+        if (msg.type === 'registerSettings') {
+          const handle = registerSettings(msg.spec);
+          if (msg.handleId) handles.set(msg.handleId, handle);
+          return;
+        }
+
+        if (msg.type === 'on') {
+          const handle = on(msg.eventName, function () {
+            if (!msg.callbackId || portClosed || disposed) return;
+            const args = Array.prototype.slice.call(arguments);
+            sendToWorker({
+              type: 'event',
+              callbackId: msg.callbackId,
+              args: sanitizeForClone(args, 0),
+            });
+          });
+          if (msg.handleId) handles.set(msg.handleId, handle);
+          return;
+        }
+
+        if (msg.type === 'registerCommand') {
+          const spec = Object.assign({}, msg.spec || {}, {
+            run: msg.callbackId
+              ? function () {
+                  const args = Array.prototype.slice.call(arguments);
+                  return invokeWorkerCallback(msg.callbackId, args);
+                }
+              : undefined,
+          });
+          const handle = registerCommand(spec);
+          if (msg.handleId) handles.set(msg.handleId, handle);
+          return;
+        }
+
+        if (msg.type === 'setToken') {
+          const handle = setToken(msg.name, msg.value);
+          if (msg.handleId) handles.set(msg.handleId, handle);
+          return;
+        }
+
+        if (msg.type === 'setChrome') {
+          const handle = setChrome(msg.keyOrPatch, msg.value);
+          if (msg.handleId) handles.set(msg.handleId, handle);
+          return;
+        }
+
+        if (msg.type === 'toast') {
+          toast(msg.message, msg.level);
+          return;
+        }
+
+        if (msg.type === 'disposeHandle') {
+          const handle = msg.handleId ? handles.get(msg.handleId) : null;
+          if (handle) {
+            handles.delete(msg.handleId);
+            if (typeof handle.dispose === 'function') {
+              try { handle.dispose(); } catch (_) {}
+            }
+          }
+        }
+      });
+
+      function closeBridge() {
+        if (portClosed) return;
+        portClosed = true;
+        try { port.postMessage({ type: 'dispose' }); } catch (_) {}
+        for (const pending of pendingCallbacks.values()) {
+          pending.reject(createAbortError('Plugin "' + pluginId + '" disposed'));
+        }
+        pendingCallbacks.clear();
+        handles.clear();
+        notifyActivity();
+        try {
+          if (typeof port.close === 'function') port.close();
+        } catch (_) {}
+      }
+
+      track(closeBridge);
+      return { close: closeBridge, invokeWorkerCallback };
     }
 
     function wrapHostNamespace(targetObj, pathParts) {
@@ -598,29 +1069,14 @@
           if (typeof prop === 'symbol') {
             return Reflect.get(target, prop, receiver);
           }
-          if (BLOCKED_GLOBALS.has(prop)) {
+          if (BLOCKED_PATH_SEGMENTS.has(prop)) {
             return undefined;
           }
           const nextPath = prefix.concat([String(prop)]);
           const val = target[prop];
           if (typeof val === 'function') {
             return function () {
-              if (disposed || controller.signal.aborted) {
-                return Promise.reject(createAbortError('Plugin "' + pluginId + '" has been disposed'));
-              }
-              assertPathAllowed(nextPath);
-              if (prefix.length === 2 && prefix[0] === 'sys' && prefix[1] === 'storage' && (prop === 'get' || prop === 'set')) {
-                const args = Array.prototype.slice.call(arguments, 0, 2);
-                while (args.length < 2) args.push(undefined);
-                args[2] = { pluginId };
-                return val.apply(target, args);
-              }
-              if (prefix.length === 1 && prefix[0] === 'sys' && prop === 'registerCommand' && arguments[0] && typeof arguments[0] === 'object') {
-                const args = Array.prototype.slice.call(arguments);
-                args[0] = Object.assign({}, arguments[0], { pluginId });
-                return val.apply(target, args);
-              }
-              return val.apply(target, arguments);
+              return invokeHostPath(nextPath, Array.prototype.slice.call(arguments));
             };
           }
           if (val && typeof val === 'object') {
@@ -639,7 +1095,7 @@
         if (typeof prop === 'symbol') {
           return Reflect.get(target, prop, receiver);
         }
-        if (BLOCKED_GLOBALS.has(prop)) {
+        if (BLOCKED_PATH_SEGMENTS.has(prop)) {
           return undefined;
         }
         if (UI_METHODS.has(prop)) {
@@ -648,10 +1104,7 @@
         const hostVal = host[prop];
         if (typeof hostVal === 'function') {
           return function () {
-            if (disposed || controller.signal.aborted) {
-              return Promise.reject(createAbortError('Plugin "' + pluginId + '" has been disposed'));
-            }
-            return hostVal.apply(host, arguments);
+            return invokeHostPath([String(prop)], Array.prototype.slice.call(arguments));
           };
         }
         if (hostVal && typeof hostVal === 'object') {
@@ -665,6 +1118,9 @@
       pluginId,
       signal: controller.signal,
       api: scopedApi,
+      permissions: permList.slice(),
+      invokeHostPath,
+      connectPort,
       track,
       dispose,
       isDisposed() { return disposed; },
@@ -673,12 +1129,57 @@
     };
   }
 
+  function spawnPluginWorker(workerUrl) {
+    if (typeof Worker === 'function') {
+      const resolvedUrl = workerUrl || 'js/plugin_worker.js';
+      const worker = new Worker(resolvedUrl);
+      const channel = new MessageChannel();
+      return {
+        kind: 'web',
+        worker,
+        hostPort: channel.port1,
+        workerPort: channel.port2,
+        terminate() {
+          try { worker.terminate(); } catch (_) {}
+        },
+        setIdle() {},
+      };
+    }
+    if (typeof require === 'function') {
+      const pathMod = require('path');
+      const wt = require('worker_threads');
+      const scriptPath = workerUrl || pathMod.resolve(__dirname, 'plugin_worker.js');
+      const worker = new wt.Worker(scriptPath);
+      const channel = new wt.MessageChannel();
+      return {
+        kind: 'node',
+        worker,
+        hostPort: channel.port1,
+        workerPort: channel.port2,
+        terminate() {
+          try { worker.terminate(); } catch (_) {}
+        },
+        setIdle(idle) {
+          try {
+            if (idle) {
+              if (typeof worker.unref === 'function') worker.unref();
+              if (typeof channel.port1.unref === 'function') channel.port1.unref();
+            } else {
+              if (typeof worker.ref === 'function') worker.ref();
+              if (typeof channel.port1.ref === 'function') channel.port1.ref();
+            }
+          } catch (_) {}
+        },
+      };
+    }
+    throw new Error('Isolated Web Worker runtime is unavailable in this environment');
+  }
+
   // 5. Lazy Loader & Lifecycle Manager
   function createPluginManager(options) {
     const opts = options || {};
-    const importer = typeof opts.importer === 'function'
-      ? opts.importer
-      : function defaultImporter(url) { return import(url); };
+    const customImporter = typeof opts.importer === 'function' ? opts.importer : null;
+    const workerUrl = typeof opts.workerUrl === 'string' && opts.workerUrl.trim() ? opts.workerUrl.trim() : null;
     const policyCheck = typeof opts.policyCheck === 'function'
       ? opts.policyCheck
       : function denyByDefault() { return false; };
@@ -742,6 +1243,7 @@
         return Object.assign({}, rec);
       }
 
+      let grantedPermissions = [];
       try {
         const decision = await policyCheck(entry);
         const allowed = (typeof decision === 'object' && decision !== null)
@@ -753,6 +1255,11 @@
           rec.lastError = (decision && decision.reason) ? String(decision.reason) : 'Blocked by policy';
           return Object.assign({}, rec);
         }
+        if (decision && typeof decision === 'object' && Array.isArray(decision.permissions)) {
+          grantedPermissions = filterAllowedPermissions(decision.permissions);
+        } else if (Array.isArray(entry.grantedPermissions)) {
+          grantedPermissions = filterAllowedPermissions(entry.grantedPermissions);
+        }
       } catch (err) {
         rec.status = 'blocked';
         rec.loadMs = 0;
@@ -760,7 +1267,7 @@
         return Object.assign({}, rec);
       }
 
-      // Dispose any stale scope before starting fresh.
+      // Dispose any stale scope (and terminate any existing worker) before starting fresh.
       if (activeScopes.has(id)) {
         try { activeScopes.get(id).dispose(); } catch (_) {}
         activeScopes.delete(id);
@@ -774,30 +1281,112 @@
 
       let scope = null;
       try {
-        const mod = await importer(url);
-        const modName = (mod && mod.default && typeof mod.default.name === 'string' && mod.default.name.trim())
-          ? mod.default.name.trim()
-          : ((mod && typeof mod.name === 'string' && mod.name.trim()) ? mod.name.trim() : '');
-        if (modName) rec.name = modName;
-        const declaredPermissions = Array.isArray(entry.permissions)
-          ? entry.permissions.slice()
-          : (mod && mod.default && Array.isArray(mod.default.permissions)
-              ? mod.default.permissions.slice()
-              : (mod && Array.isArray(mod.permissions) ? mod.permissions.slice() : []));
         scope = createPluginScope(id, hostApi, {
-          permissions: declaredPermissions,
+          permissions: grantedPermissions,
           onError(err) {
             rec.lastError = formatError(err);
           },
         });
-        const initFn = resolveInitFn(mod);
-        if (!initFn) {
-          throw new Error('Plugin module does not export an init(api) function');
+
+        if (customImporter) {
+          const mod = await customImporter(url);
+          const modName = (mod && mod.default && typeof mod.default.name === 'string' && mod.default.name.trim())
+            ? mod.default.name.trim()
+            : ((mod && typeof mod.name === 'string' && mod.name.trim()) ? mod.name.trim() : '');
+          if (modName) rec.name = modName;
+          const initFn = resolveInitFn(mod);
+          if (!initFn) {
+            throw new Error('Plugin module does not export an init(api) function');
+          }
+          const maybeDisposable = await initFn(scope.api);
+          if (maybeDisposable) {
+            scope.track(maybeDisposable);
+          }
+        } else {
+          const spawned = spawnPluginWorker(workerUrl);
+          scope.track(function terminateWorker() {
+            spawned.terminate();
+          });
+
+          let initSettled = false;
+          let initResolve = null;
+          let initReject = null;
+          const initPromise = new Promise(function (resolve, reject) {
+            initResolve = resolve;
+            initReject = reject;
+          });
+
+          let activeCallbacks = false;
+          scope.connectPort(spawned.hostPort, {
+            onActivityChange(busy) {
+              activeCallbacks = Boolean(busy);
+              if (initSettled) {
+                spawned.setIdle(!activeCallbacks);
+              }
+            },
+          });
+
+          listenPort(spawned.hostPort, function onLoadLifecycle(msg) {
+            if (initSettled || !msg || typeof msg !== 'object') return;
+            if (msg.type === 'loaded') {
+              initSettled = true;
+              if (typeof msg.name === 'string' && msg.name.trim()) {
+                rec.name = msg.name.trim();
+              }
+              initResolve();
+            } else if (msg.type === 'loadError') {
+              initSettled = true;
+              initReject(deserializeError(msg.error));
+            }
+          });
+
+          const onWorkerError = function (ev) {
+            const err = ev instanceof Error ? ev : new Error((ev && ev.message) || 'Plugin worker error');
+            if (!initSettled) {
+              initSettled = true;
+              initReject(err);
+            } else {
+              rec.lastError = formatError(err);
+            }
+          };
+
+          if (typeof spawned.worker.on === 'function') {
+            spawned.worker.on('error', onWorkerError);
+            spawned.worker.on('exit', function (code) {
+              if (!initSettled) {
+                initSettled = true;
+                initReject(new Error('Plugin worker exited prematurely (code ' + code + ')'));
+              }
+            });
+          } else if (typeof spawned.worker.addEventListener === 'function') {
+            spawned.worker.addEventListener('error', onWorkerError);
+          } else {
+            spawned.worker.onerror = onWorkerError;
+          }
+
+          let resolvedModuleUrl = url;
+          if (spawned.kind === 'web' && typeof location !== 'undefined' && location && location.href) {
+            try {
+              resolvedModuleUrl = new URL(url, location.href).href;
+            } catch (_) {}
+          }
+
+          spawned.worker.postMessage(
+            {
+              type: 'init',
+              pluginId: id,
+              url: resolvedModuleUrl,
+              capabilities: sanitizeForClone(hostApi.capabilities || {}, 0),
+              locale: (hostApi.sys && hostApi.sys.locale) || 'ja',
+              port: spawned.workerPort,
+            },
+            [spawned.workerPort]
+          );
+
+          await initPromise;
+          spawned.setIdle(!activeCallbacks);
         }
-        const maybeDisposable = await initFn(scope.api);
-        if (maybeDisposable) {
-          scope.track(maybeDisposable);
-        }
+
         activeScopes.set(id, scope);
         rec.status = 'active';
         rec.loadMs = Math.max(0, Math.round((now() - startedAt) * 1000) / 1000);
@@ -924,6 +1513,8 @@
     createPluginManager,
     pluginModuleUrl,
     createAbortError,
+    isAllowedPermission,
+    filterAllowedPermissions,
   };
 
   if (typeof module !== 'undefined' && module.exports) {

@@ -1,6 +1,8 @@
 //! Memory-mapped binary semantic vector index (`SYKISEM1`) + AVX2 SIMD cosine similarity (#07).
 
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use memmap2::Mmap;
@@ -123,11 +125,55 @@ pub fn simd_backend_name() -> &'static str {
     "scalar"
 }
 
+#[derive(Deserialize)]
+struct JsonlChunkRow {
+    #[serde(default)]
+    rel: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    line: Option<usize>,
+    #[serde(default)]
+    text: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ManifestSummary {
+    #[serde(default)]
+    dim: usize,
+    #[serde(default)]
+    vecs: usize,
+    #[serde(default)]
+    metas: Option<usize>,
+    #[serde(default)]
+    metas_bytes: Option<u64>,
+    #[serde(default)]
+    files: HashMap<String, serde::de::IgnoredAny>,
+}
+
+#[derive(Serialize)]
+struct ManifestFileEntry {
+    chunks: usize,
+}
+
+#[derive(Serialize)]
+struct ManifestDocument<'a> {
+    version: u32,
+    embedder: &'a str,
+    dim: usize,
+    metas: usize,
+    metas_bytes: usize,
+    vecs: usize,
+    files: BTreeMap<&'a str, ManifestFileEntry>,
+    updated: String,
+}
+
 /// Memory-mapped binary vector index paired with chunk metadata JSON.
 pub struct MmapVectorIndex {
     mmap: Mmap,
     dim: usize,
     count: usize,
+    unique_files: usize,
     chunks: Vec<SemanticChunkMeta>,
 }
 
@@ -142,7 +188,7 @@ impl MmapVectorIndex {
         (index_dir.join("vectors.bin"), meta)
     }
 
-    /// Writes `chunks` and `vectors` (`count * dim` f32s) atomically in Go v1 (`MDSV` + `chunks.jsonl`) format.
+    /// Writes `chunks` and `vectors` (`count * dim` f32s) atomically in Go v1 (`MDSV` + `chunks.jsonl` + `manifest.json`) format.
     pub fn write_atomic(
         index_dir: &Path,
         dim: usize,
@@ -155,6 +201,7 @@ impl MmapVectorIndex {
         std::fs::create_dir_all(index_dir).map_err(|e| e.to_string())?;
         let vec_path = index_dir.join("vectors.bin");
         let meta_path = index_dir.join("chunks.jsonl");
+        let manifest_path = index_dir.join("manifest.json");
 
         let mut bin = Vec::with_capacity(HEADER_LEN + vectors.len() * 4);
         bin.extend_from_slice(MAGIC_MDSV);
@@ -167,6 +214,7 @@ impl MmapVectorIndex {
         write_atomic_bytes(&vec_path, &bin).map_err(|e| e.to_string())?;
 
         let mut jsonl = String::new();
+        let mut files: BTreeMap<&str, ManifestFileEntry> = BTreeMap::new();
         for (i, c) in chunks.iter().enumerate() {
             let row = serde_json::json!({
                 "rel": c.file_name,
@@ -177,8 +225,30 @@ impl MmapVectorIndex {
             });
             jsonl.push_str(&row.to_string());
             jsonl.push('\n');
+            let file_key = if !c.file_path.is_empty() {
+                c.file_path.as_str()
+            } else {
+                c.file_name.as_str()
+            };
+            files
+                .entry(file_key)
+                .or_insert(ManifestFileEntry { chunks: 0 })
+                .chunks += 1;
         }
         write_atomic_bytes(&meta_path, jsonl.as_bytes()).map_err(|e| e.to_string())?;
+
+        let manifest = ManifestDocument {
+            version: 1,
+            embedder: "local-hash",
+            dim,
+            metas: chunks.len(),
+            metas_bytes: jsonl.len(),
+            vecs: chunks.len(),
+            files,
+            updated: chrono::Utc::now().to_rfc3339(),
+        };
+        let manifest_bytes = serde_json::to_vec(&manifest).map_err(|e| e.to_string())?;
+        write_atomic_bytes(&manifest_path, &manifest_bytes).map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -213,17 +283,17 @@ impl MmapVectorIndex {
 
         let chunks: Vec<SemanticChunkMeta> = if meta_path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
             let raw = std::fs::read_to_string(&meta_path).map_err(|e| format!("read chunks.jsonl: {e}"))?;
-            let mut out = Vec::new();
+            let mut out = Vec::with_capacity(count_hint.unwrap_or(0));
             for line in raw.lines() {
                 let t = line.trim();
                 if t.is_empty() {
                     continue;
                 }
-                let val: serde_json::Value = serde_json::from_str(t).map_err(|e| format!("parse chunks.jsonl: {e}"))?;
-                let rel = val.get("rel").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let file_path = val.get("path").and_then(|v| v.as_str()).unwrap_or(&rel).to_string();
-                let line_num = val.get("line").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
-                let text = val.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let row: JsonlChunkRow = serde_json::from_str(t).map_err(|e| format!("parse chunks.jsonl: {e}"))?;
+                let rel = row.rel.unwrap_or_default();
+                let file_path = row.path.unwrap_or_else(|| rel.clone());
+                let line_num = row.line.unwrap_or(1);
+                let text = row.text.unwrap_or_default();
                 out.push(SemanticChunkMeta {
                     file_path,
                     file_name: rel,
@@ -238,10 +308,18 @@ impl MmapVectorIndex {
         };
 
         let count = count_hint.unwrap_or(chunks.len()).min(chunks.len());
+        let unique_files = {
+            let mut seen: HashSet<&str> = HashSet::new();
+            for c in &chunks[..count] {
+                seen.insert(c.file_path.as_str());
+            }
+            seen.len()
+        };
         Ok(Self {
             mmap,
             dim,
             count,
+            unique_files,
             chunks,
         })
     }
@@ -254,8 +332,61 @@ impl MmapVectorIndex {
         self.count
     }
 
+    pub fn unique_files(&self) -> usize {
+        self.unique_files
+    }
+
     pub fn is_empty(&self) -> bool {
         self.count == 0
+    }
+
+    /// Builds a `SemanticStatusReport` from precomputed in-memory counts without disk I/O.
+    pub fn status_report(&self, enabled: bool, index_bytes: u64) -> SemanticStatusReport {
+        SemanticStatusReport {
+            enabled,
+            state: "ready".to_string(),
+            files_indexed: self.unique_files,
+            chunks_indexed: self.count,
+            index_bytes,
+            simd_backend: simd_backend_name(),
+        }
+    }
+
+    /// Returns a zero-copy flat `&[f32]` view over all `count * dim` vectors on little-endian
+    /// targets when the mmap payload is 4-byte aligned.
+    pub fn vectors_as_slice(&self) -> Option<&[f32]> {
+        #[cfg(target_endian = "little")]
+        {
+            let total_floats = self.count.checked_mul(self.dim)?;
+            let byte_len = total_floats.checked_mul(4)?;
+            let end = HEADER_LEN.checked_add(byte_len)?;
+            let payload = self.mmap.get(HEADER_LEN..end)?;
+            // Safety: `align_to::<f32>()` validates alignment and bounds; we only return the
+            // borrowed slice when both prefix and suffix are empty.
+            let (prefix, floats, suffix) = unsafe { payload.align_to::<f32>() };
+            if prefix.is_empty() && suffix.is_empty() && floats.len() == total_floats {
+                return Some(floats);
+            }
+        }
+        None
+    }
+
+    /// Borrows the `idx`-th vector directly from the memory map when zero-copy alignment holds.
+    pub fn vector_slice(&self, idx: usize) -> Option<&[f32]> {
+        if idx >= self.count {
+            return None;
+        }
+        let all = self.vectors_as_slice()?;
+        let start = idx * self.dim;
+        all.get(start..start + self.dim)
+    }
+
+    fn read_vector_into(&self, idx: usize, dst: &mut [f32]) {
+        let start = HEADER_LEN + idx * self.dim * 4;
+        let slice = &self.mmap[start..start + self.dim * 4];
+        for (out, chunk) in dst.iter_mut().zip(slice.chunks_exact(4)) {
+            *out = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        }
     }
 
     pub fn vector_at(&self, idx: usize) -> Vec<f32> {
@@ -267,18 +398,31 @@ impl MmapVectorIndex {
             .collect()
     }
 
-    /// Ranks all chunks against `query_vec` via SIMD cosine similarity and returns top `limit`.
+    /// Ranks all chunks against `query_vec` via zero-copy SIMD cosine similarity and returns top `limit`.
     pub fn search(&self, query_vec: &[f32], limit: usize) -> Vec<SearchResult> {
         if query_vec.len() != self.dim || self.count == 0 {
             return Vec::new();
         }
-        let mut scored: Vec<(usize, f32)> = (0..self.count)
-            .map(|i| {
-                let v = self.vector_at(i);
-                (i, cosine_similarity_f32(query_vec, &v))
-            })
-            .collect();
-        scored.retain(|&(_, s)| s > 0.001);
+        let mut scored: Vec<(usize, f32)> = Vec::new();
+        if let Some(all) = self.vectors_as_slice() {
+            for i in 0..self.count {
+                let start = i * self.dim;
+                let v = &all[start..start + self.dim];
+                let s = cosine_similarity_f32(query_vec, v);
+                if s > 0.001 {
+                    scored.push((i, s));
+                }
+            }
+        } else {
+            let mut scratch = vec![0.0f32; self.dim];
+            for i in 0..self.count {
+                self.read_vector_into(i, &mut scratch);
+                let s = cosine_similarity_f32(query_vec, &scratch);
+                if s > 0.001 {
+                    scored.push((i, s));
+                }
+            }
+        }
         scored.sort_by(|a, b| b.1.total_cmp(&a.1));
         scored
             .into_iter()
@@ -399,24 +543,87 @@ pub fn build_local_semantic_index(scrap_dir: &Path, index_dir: &Path) -> Result<
     Ok((file_count, chunks.len()))
 }
 
+fn read_vectors_header(vec_path: &Path) -> Result<(usize, usize, u64), String> {
+    let mut file = File::open(vec_path).map_err(|e| format!("open vectors.bin: {e}"))?;
+    let index_bytes = file
+        .metadata()
+        .map_err(|e| format!("stat vectors.bin: {e}"))?
+        .len();
+    if index_bytes < HEADER_LEN as u64 {
+        return Err("truncated vectors.bin header".to_string());
+    }
+    let mut hdr = [0u8; HEADER_LEN];
+    file.read_exact(&mut hdr)
+        .map_err(|e| format!("read vectors.bin header: {e}"))?;
+    if &hdr[..4] == MAGIC_MDSV {
+        let dim = u32::from_le_bytes(hdr[8..12].try_into().unwrap()) as usize;
+        if dim == 0 {
+            return Err("invalid MDSV dim=0".to_string());
+        }
+        let payload_bytes = index_bytes - HEADER_LEN as u64;
+        let stride = (dim as u64).checked_mul(4).ok_or("MDSV dim overflow")?;
+        if payload_bytes % stride != 0 {
+            return Err("unaligned MDSV payload size".to_string());
+        }
+        let count = (payload_bytes / stride) as usize;
+        Ok((dim, count, index_bytes))
+    } else if &hdr[..8] == MAGIC_LEGACY {
+        let dim = u32::from_le_bytes(hdr[8..12].try_into().unwrap()) as usize;
+        let count = u32::from_le_bytes(hdr[12..16].try_into().unwrap()) as usize;
+        if dim == 0 {
+            return Err("invalid SYKISEM1 dim=0".to_string());
+        }
+        let expected_len = (HEADER_LEN as u64)
+            .saturating_add((dim as u64).saturating_mul(count as u64).saturating_mul(4));
+        if index_bytes < expected_len {
+            return Err("truncated vectors.bin".to_string());
+        }
+        Ok((dim, count, index_bytes))
+    } else {
+        Err("invalid vectors.bin header".to_string())
+    }
+}
+
+fn try_manifest_status(index_dir: &Path, enabled: bool) -> Option<SemanticStatusReport> {
+    let (vec_path, meta_path) = MmapVectorIndex::index_paths(index_dir);
+    let (dim, vec_count, index_bytes) = read_vectors_header(&vec_path).ok()?;
+    let meta_len = std::fs::metadata(&meta_path).ok()?.len();
+    let manifest_raw = std::fs::read(index_dir.join("manifest.json")).ok()?;
+    let manifest: ManifestSummary = serde_json::from_slice(&manifest_raw).ok()?;
+    if manifest.vecs != vec_count {
+        return None;
+    }
+    if manifest.dim != 0 && manifest.dim != dim {
+        return None;
+    }
+    if let Some(metas) = manifest.metas {
+        if metas != manifest.vecs {
+            return None;
+        }
+    }
+    if let Some(metas_bytes) = manifest.metas_bytes {
+        if metas_bytes != meta_len {
+            return None;
+        }
+    }
+    Some(SemanticStatusReport {
+        enabled,
+        state: "ready".to_string(),
+        files_indexed: manifest.files.len(),
+        chunks_indexed: manifest.vecs,
+        index_bytes,
+        simd_backend: simd_backend_name(),
+    })
+}
+
 pub fn semantic_status(index_dir: &Path, enabled: bool) -> SemanticStatusReport {
+    if let Some(report) = try_manifest_status(index_dir, enabled) {
+        return report;
+    }
     let (vec_path, _) = MmapVectorIndex::index_paths(index_dir);
     let index_bytes = std::fs::metadata(&vec_path).map(|m| m.len()).unwrap_or(0);
     match MmapVectorIndex::open_mmap(index_dir) {
-        Ok(idx) => {
-            let mut unique_files = std::collections::BTreeSet::new();
-            for c in &idx.chunks {
-                unique_files.insert(&c.file_path);
-            }
-            SemanticStatusReport {
-                enabled,
-                state: "ready".to_string(),
-                files_indexed: unique_files.len(),
-                chunks_indexed: idx.len(),
-                index_bytes,
-                simd_backend: simd_backend_name(),
-            }
-        }
+        Ok(idx) => idx.status_report(enabled, index_bytes),
         Err(_) => SemanticStatusReport {
             enabled,
             state: if enabled { "empty" } else { "disabled" }.to_string(),
@@ -488,9 +695,110 @@ mod tests {
         let idx = MmapVectorIndex::open_mmap(&fixture_dir).expect("open Go v1 MDSV fixture");
         assert_eq!(idx.dim(), 4);
         assert_eq!(idx.len(), 3);
+        assert_eq!(idx.unique_files(), 2);
         let hits = idx.search(&[1.0, 0.0, 0.0, 0.0], 1);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].file_name, "2026-09-17.md");
         assert!(hits[0].matches[0].text.contains("Batch upload"));
+
+        let st = semantic_status(&fixture_dir, true);
+        assert_eq!(st.state, "ready");
+        assert_eq!(st.files_indexed, 2);
+        assert_eq!(st.chunks_indexed, 3);
+        assert_eq!(st.index_bytes, 64);
+    }
+
+    #[test]
+    fn zero_copy_search_matches_vector_at_across_aligned_and_non_aligned_dims() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<MmapVectorIndex>();
+
+        for dim in [5usize, 64, 773] {
+            let dir = temp_dir(&format!("parity-{dim}"));
+            let count = 12usize;
+            let mut chunks = Vec::with_capacity(count);
+            let mut vectors = Vec::with_capacity(count * dim);
+            for i in 0..count {
+                chunks.push(SemanticChunkMeta {
+                    file_path: format!("/notes/file_{}.md", i % 4),
+                    file_name: format!("file_{}.md", i % 4),
+                    line: i + 1,
+                    text: format!("chunk {i} dim {dim}"),
+                });
+                for d in 0..dim {
+                    vectors.push((((i * 13 + d * 7) % 29) as f32 - 14.0) * 0.1);
+                }
+            }
+            MmapVectorIndex::write_atomic(&dir, dim, &chunks, &vectors).unwrap();
+
+            let idx = MmapVectorIndex::open_mmap(&dir).unwrap();
+            assert_eq!(idx.unique_files(), 4);
+            assert!(idx.vectors_as_slice().is_some());
+
+            let query: Vec<f32> = (0..dim).map(|d| (((d * 11) % 23) as f32 - 11.0) * 0.1).collect();
+            let hits = idx.search(&query, count);
+
+            let mut expected: Vec<(usize, f32)> = (0..count)
+                .map(|i| (i, cosine_similarity_f32(&query, &idx.vector_at(i))))
+                .filter(|&(_, s)| s > 0.001)
+                .collect();
+            expected.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+            assert_eq!(hits.len(), expected.len(), "dim={dim}");
+            for (hit, (exp_idx, exp_score)) in hits.iter().zip(expected.iter()) {
+                assert_eq!(hit.matches[0].line, chunks[*exp_idx].line);
+                let got_score = hit.matches[0].score.unwrap() as f32;
+                assert!(
+                    (got_score - *exp_score).abs() < 1e-6,
+                    "dim={dim} got={got_score} exp={exp_score}"
+                );
+            }
+
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn semantic_status_uses_manifest_fast_path_and_falls_back_when_inconsistent() {
+        let dir = temp_dir("manifest-status");
+        let chunks = vec![
+            SemanticChunkMeta {
+                file_path: "/scraps/a.md".to_string(),
+                file_name: "a.md".to_string(),
+                line: 1,
+                text: "alpha".to_string(),
+            },
+            SemanticChunkMeta {
+                file_path: "/scraps/b.md".to_string(),
+                file_name: "b.md".to_string(),
+                line: 2,
+                text: "beta".to_string(),
+            },
+        ];
+        let vectors = vec![1.0, 0.0, 0.0, 1.0];
+        MmapVectorIndex::write_atomic(&dir, 2, &chunks, &vectors).unwrap();
+
+        // Fast path: manifest.json matches vectors.bin + chunks.jsonl.
+        let fast = semantic_status(&dir, true);
+        assert_eq!(fast.state, "ready");
+        assert_eq!(fast.files_indexed, 2);
+        assert_eq!(fast.chunks_indexed, 2);
+        assert_eq!(fast.index_bytes, (HEADER_LEN + vectors.len() * 4) as u64);
+
+        // Inconsistent manifest (wrong vecs count): falls back to open_mmap and still returns exact counts.
+        std::fs::write(dir.join("manifest.json"), r#"{"version":1,"dim":2,"vecs":999,"files":{}}"#).unwrap();
+        let fallback = semantic_status(&dir, true);
+        assert_eq!(fallback.state, "ready");
+        assert_eq!(fallback.files_indexed, 2);
+        assert_eq!(fallback.chunks_indexed, 2);
+
+        // Missing manifest: falls back to open_mmap cleanly.
+        std::fs::remove_file(dir.join("manifest.json")).unwrap();
+        let no_manifest = semantic_status(&dir, true);
+        assert_eq!(no_manifest.state, "ready");
+        assert_eq!(no_manifest.files_indexed, 2);
+        assert_eq!(no_manifest.chunks_indexed, 2);
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
