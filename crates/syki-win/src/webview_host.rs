@@ -469,18 +469,19 @@ fn build_preload_script(data_dir: &std::path::Path) -> String {
 }
 
 fn build_response_headers(status: u16, mime: &str, rel_path: &str) -> String {
-    let is_immutable_asset = crate::ext_store::is_immutable_virtual_asset(status, rel_path);
+    let route = rel_path.split('?').next().unwrap_or("").trim_start_matches('/');
+    if route == "api/image" {
+        return format!(
+            "Content-Type: {mime}\r\nCache-Control: no-store\r\nContent-Security-Policy: sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'\r\nX-Content-Type-Options: nosniff"
+        );
+    }
+    let is_immutable_asset = crate::ext_store::is_immutable_virtual_asset(status, route);
     let cache_hdr = if is_immutable_asset {
         "public, max-age=31536000, immutable"
     } else {
         "no-store"
     };
-    let route = rel_path.split('?').next().unwrap_or("").trim_start_matches('/');
-    if route == "api/image" {
-        format!(
-            "Content-Type: {mime}\r\nCache-Control: {cache_hdr}\r\nContent-Security-Policy: sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'\r\nX-Content-Type-Options: nosniff"
-        )
-    } else if status == 200 && (rel_path.is_empty() || rel_path == "index.html") {
+    if status == 200 && (route.is_empty() || route == "index.html") {
         format!(
             "Content-Type: {mime}\r\nCache-Control: {cache_hdr}\r\nContent-Security-Policy: {}",
             crate::ext_store::content_security_policy()
