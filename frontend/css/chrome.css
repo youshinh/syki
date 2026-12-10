@@ -25,6 +25,12 @@
   --pad-top-extra: 0px;
 }
 
+@media (max-width: 520px) {
+  :root {
+    --ov-inset-bottom: 88px;
+  }
+}
+
 /* Declared on the two panes (not on :root) so a view can set --pad-top-extra on the pane itself and the boxes inside follow. */
 #editor-pane,
 .secondary-editor-pane {
@@ -76,6 +82,13 @@
   z-index: var(--z-chrome);
   height: var(--ov-bottom);
   background: rgb(var(--bar-bottom-rgb) / var(--bar-a));
+}
+
+@media (max-width: 520px) {
+  #status-bar {
+    height: auto;
+    min-height: var(--ov-bottom);
+  }
 }
 
 /* ---- How see-through the two bars are (Settings > Appearance; <body data-bars>, js/appearance.js) ------------------------------
@@ -313,7 +326,7 @@ body.zen-mode #secondary-pane-header:not(:focus-within):not([data-pin]) {
   /* The switches: the track and the thumb are fills. Off is a thumb of the text colour at the left of an outlined track; on is a track in
      the highlight colour with a thumb in its text colour at the right, so the position and the fill both say it. */
   .status-ai-track,
-  #settings-modal input[type="checkbox"],
+  #settings-modal input[type="checkbox"]::before,
   .print-switch-row > input[type="checkbox"] {
     background: Canvas;
     outline: 1px solid ButtonText;
@@ -327,7 +340,7 @@ body.zen-mode #secondary-pane-header:not(:focus-within):not([data-pin]) {
   }
 
   .status-ai-row[aria-checked="true"] .status-ai-track,
-  #settings-modal input[type="checkbox"]:checked,
+  #settings-modal input[type="checkbox"]:checked::before,
   .print-switch-row > input[type="checkbox"]:checked {
     background: Highlight;
   }
