@@ -743,6 +743,8 @@
     }
     // The editor's row labels are translated text: redraw them if it is open.
     if (layoutSectionOpen()) renderLayoutEditors();
+    if (typeof syncInlinePromptBadgeA11y === 'function') syncInlinePromptBadgeA11y();
+    if (typeof updateCliFilterBarModeUI === 'function') updateCliFilterBarModeUI();
     // Icon-only buttons are named by their (translated) title: name them again.
     if (window.A11y) {
       window.A11y.refresh();
@@ -9230,10 +9232,12 @@
     }
 
     if (askBarFade) askBarFade.reset();
+    const wasAskOpen = isAskBarOpen();
+    if (!wasAskOpen && inlinePromptBarA11y) inlinePromptBarA11y.rememberOpener();
     inlinePromptBar.classList.remove('hidden');
     if (barVoice) barVoice.refresh(); // the voice button shows when the setting and the page allow it
     inlinePromptBar.classList.toggle('inline-prompt-rewrite', isRewrite);
-    if (inlinePromptBadge) inlinePromptBadge.textContent = t(isRewrite ? 'badgeRewrite' : 'badgeAsk');
+    syncInlinePromptBadgeA11y();
     setInlinePromptSetupState(!llmReady);
     setInlinePromptChoiceState(llmReady && aiChoiceNeeded());
     setInlinePromptError(null);
@@ -9258,6 +9262,25 @@
     dockPanelBar(inlinePromptBar, editor, (target.kind === 'selection' || o.target) ? target.end : start);
     refreshInlinePromptSuggestions(curTab ? curTab.path : '');
     if (!o.quiet) inlinePromptInput.focus(); // quiet: the bar follows the person to another note without taking the focus from it
+  }
+
+  function syncInlinePromptBadgeA11y() {
+    if (!inlinePromptBadge) return;
+    const held = currentInlinePromptContext;
+    const isRewrite = !!(held && held.mode === 'rewrite');
+    const locked = !!(held && held.onSubmit);
+    const label = t(isRewrite ? 'badgeRewrite' : 'badgeAsk');
+    inlinePromptBadge.textContent = label;
+    inlinePromptBadge.disabled = locked;
+    inlinePromptBadge.setAttribute('aria-pressed', isRewrite ? 'true' : 'false');
+    if (locked) {
+      inlinePromptBadge.removeAttribute('title');
+      inlinePromptBadge.setAttribute('aria-label', label);
+    } else {
+      const hint = t('inlinePromptBadgeHint');
+      inlinePromptBadge.title = hint;
+      inlinePromptBadge.setAttribute('aria-label', label + ', ' + hint);
+    }
   }
 
   // Toggles the open bar between Ask (Ctrl+L) and Rewrite (Ctrl+K) mode without losing typed prompt
@@ -9288,7 +9311,7 @@
     held.target = target;
     const isRewrite = newMode === 'rewrite';
     inlinePromptBar.classList.toggle('inline-prompt-rewrite', isRewrite);
-    if (inlinePromptBadge) inlinePromptBadge.textContent = t(isRewrite ? 'badgeRewrite' : 'badgeAsk');
+    syncInlinePromptBadgeA11y();
     inlinePromptInput.placeholder = t(isRewrite ? 'rewritePlaceholder' : (held.recordInstruction ? 'askPlaceholderRecord' : 'inlinePromptPlaceholder'));
     if (inlinePromptTarget) {
       inlinePromptTarget.textContent = askTargetLabel(target);
@@ -9586,8 +9609,12 @@
     setInlinePromptConsent(false);
     if (inlinePromptBar) inlinePromptBar.classList.add('hidden');
     currentInlinePromptContext = null;
-    const editor = getActiveEditor();
-    if (editor) editor.focus();
+    if (inlinePromptBarA11y) {
+      inlinePromptBarA11y.restoreFocus(() => getActiveEditor());
+    } else {
+      const editor = getActiveEditor();
+      if (editor) editor.focus();
+    }
   }
 
   async function executeInlinePromptQuery() {
@@ -10051,20 +10078,29 @@
     return !!(e && (e.isComposing || e.keyCode === 229));
   }
 
+  const inlinePromptBarA11y = (window.A11y && typeof window.A11y.bindFloatingBar === 'function' && inlinePromptBar)
+    ? window.A11y.bindFloatingBar(inlinePromptBar, {
+        isOpen: isAskBarOpen,
+        onToggleMode: toggleInlinePromptMode,
+        onClose: closeInlinePromptBar
+      })
+    : null;
+
+  if (inlinePromptBadge) {
+    inlinePromptBadge.addEventListener('click', () => {
+      toggleInlinePromptMode();
+    });
+  }
+
   if (inlinePromptInput) {
     inlinePromptInput.addEventListener('input', () => { if (askErrorShown) setInlinePromptError(null); });
     inlinePromptInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Tab') {
-        if (!e.altKey && !e.ctrlKey && !e.metaKey) {
-          e.preventDefault();
-          e.stopPropagation();
-          toggleInlinePromptMode();
-        }
-      } else if (e.key === 'Enter') {
+      if (e.key === 'Enter') {
         if (isImeComposingKey(e)) return;
         e.preventDefault();
         executeInlinePromptQuery();
-      } else if (e.key === 'Escape') {
+      } else if (!inlinePromptBarA11y && e.key === 'Escape') {
+        if (isImeComposingKey(e)) return;
         e.preventDefault();
         // One Esc closes one thing: the window's Esc chain would otherwise go on to the next open panel (and drop what is typed there).
         e.stopPropagation();
@@ -10199,22 +10235,34 @@
 
   function updateCliFilterBarModeUI() {
     if (cliFilterBadge) {
+      const busy = !!(isAiCliGenerating || isCliFilterRunning);
+      let visibleLabel = '';
       if (isAiCliGenerating) {
-        cliFilterBadge.innerHTML = '<span class="cli-spinner cli-spinner-sm"></span>' + (t('aiCliThinking') || 'Thinking...');
+        visibleLabel = t('aiCliThinking') || 'Thinking...';
+        cliFilterBadge.innerHTML = '<span class="cli-spinner cli-spinner-sm"></span>' + visibleLabel;
         cliFilterBadge.style.color = 'var(--accent-label)';
       } else if (isCliFilterRunning) {
-        cliFilterBadge.innerHTML = '<span class="cli-spinner cli-spinner-sm"></span>' + (t('cliRunningShort') || 'Running...');
+        visibleLabel = t('cliRunningShort') || 'Running...';
+        cliFilterBadge.innerHTML = '<span class="cli-spinner cli-spinner-sm"></span>' + visibleLabel;
         cliFilterBadge.style.color = 'var(--text-warn-orange)';
       } else if (cliBadgeVerdict) {
-        cliFilterBadge.textContent = t({ blocked: 'cliBadgeBlocked', warn: 'cliBadgeWarn', error: 'cliBadgeError' }[cliBadgeVerdict]);
+        visibleLabel = t({ blocked: 'cliBadgeBlocked', warn: 'cliBadgeWarn', error: 'cliBadgeError' }[cliBadgeVerdict]);
+        cliFilterBadge.textContent = visibleLabel;
         cliFilterBadge.style.color = cliBadgeVerdict === 'warn' ? 'var(--text-warn-orange)' : 'var(--text-danger-badge)';
       } else if (isAiCliMode) {
-        cliFilterBadge.textContent = t('aiCliFilterBadge') || 'AI CLI';
+        visibleLabel = t('aiCliFilterBadge') || 'AI CLI';
+        cliFilterBadge.textContent = visibleLabel;
         cliFilterBadge.style.color = 'var(--accent-label)';
       } else {
-        cliFilterBadge.textContent = t('cliFilterBadge') || 'CLI';
+        visibleLabel = t('cliFilterBadge') || 'CLI';
+        cliFilterBadge.textContent = visibleLabel;
         cliFilterBadge.style.color = 'var(--accent-label)';
       }
+      cliFilterBadge.disabled = busy;
+      cliFilterBadge.setAttribute('aria-pressed', isAiCliMode ? 'true' : 'false');
+      const badgeHint = t('commandBarBadgeHint');
+      cliFilterBadge.title = badgeHint;
+      cliFilterBadge.setAttribute('aria-label', busy ? visibleLabel : (visibleLabel + ', ' + badgeHint));
     }
     if (cliFilterInput) {
       if (isAiCliMode) {
@@ -10276,13 +10324,13 @@
     refreshCommandUserSnippets();
   }
 
-  // Badge click and Tab: switch between the manual and the AI mode (ignored while a command runs or is generated).
-  function toggleCommandBarMode() {
+  // Badge click and Alt+M: switch between the manual and the AI mode (ignored while a command runs or is generated).
+  function toggleCommandBarMode(e) {
     if (isCliFilterRunning || isAiCliGenerating) return;
     cliBadgeVerdict = '';
     setCliMode(!isAiCliMode, true);
     if (!isAiCliMode) refreshCommandPresets();
-    if (cliFilterInput) cliFilterInput.focus();
+    if (e && e.type === 'click' && e.detail > 0 && cliFilterInput) cliFilterInput.focus();
   }
 
   if (cliFilterBadge) {
@@ -10358,6 +10406,7 @@
       cliFilterPreview.textContent = '';
     }
     if (cliBarFade) cliBarFade.reset();
+    if (cliFilterBarA11y) cliFilterBarA11y.rememberOpener();
     cliFilterBar.classList.remove('hidden');
     if (barVoice) barVoice.refresh();
     if (cliFilterInput) {
@@ -10504,8 +10553,12 @@
       cliFilterPreview.classList.add('hidden');
       cliFilterPreview.textContent = '';
     }
-    const editor = getActiveEditor();
-    if (editor) editor.focus();
+    if (cliFilterBarA11y) {
+      cliFilterBarA11y.restoreFocus(() => getActiveEditor());
+    } else {
+      const editor = getActiveEditor();
+      if (editor) editor.focus();
+    }
   }
 
   // An API key belongs to the provider that issued it. A settings group with no key of its own may borrow another group's only
@@ -10996,19 +11049,25 @@ ${tipText}
     }
   }
 
+  const cliFilterBarA11y = (window.A11y && typeof window.A11y.bindFloatingBar === 'function' && cliFilterBar)
+    ? window.A11y.bindFloatingBar(cliFilterBar, {
+        isOpen: () => !cliFilterBar.classList.contains('hidden'),
+        onToggleMode: () => toggleCommandBarMode(),
+        onClose: closeCliFilterBar
+      })
+    : null;
+
   if (cliFilterInput) {
     cliFilterInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         if (isImeComposingKey(e)) return;
         e.preventDefault();
         executeCliFilter();
-      } else if (e.key === 'Escape') {
+      } else if (!cliFilterBarA11y && e.key === 'Escape') {
+        if (isImeComposingKey(e)) return;
         e.preventDefault();
         e.stopPropagation(); // one Esc closes one panel (see the ask bar)
         closeCliFilterBar();
-      } else if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && !isImeComposingKey(e)) {
-        e.preventDefault();
-        toggleCommandBarMode();
       }
     });
     cliFilterInput.addEventListener('input', () => {

@@ -76,7 +76,7 @@ export default {
     await openSearch(s);
     assert.equal(await visible(s, 'btn-scraps-filter'), true);
     assert.equal(await s.ev("document.getElementById('btn-scraps-filter').getAttribute('aria-expanded')"), 'false');
-    assert.equal(await s.ev("document.getElementById('btn-scraps-filter').getAttribute('tabindex')"), '-1', 'out of the Tab order');
+    assert.equal(await s.ev("document.getElementById('btn-scraps-filter').getAttribute('tabindex')"), null, 'in the native Tab order');
     assert.equal(await textOf(s, '#btn-scraps-filter span:not(#scraps-filter-count)'), await phrase(s, 'scrapsFilterButton'));
     assert.equal(await buttonCount(), '', 'nothing is chosen: no count');
     assert.equal(await areaOpen(), false);
@@ -96,7 +96,7 @@ export default {
     assert.deepEqual(await tagNames(), ['work', 'reading', 'urgent', 'idea'], 'by the number of notes: work 8, reading 5, urgent 4, idea 1');
     assert.deepEqual(await pressedAll('period'), ['all:true', 'today:false', 'week:false', 'days30:false', 'month:false']);
     assert.deepEqual(await pressedAll('tag'), ['work:false', 'reading:false', 'urgent:false', 'idea:false']);
-    assert.equal(await s.ev("Array.from(document.querySelectorAll('#scraps-filter button')).filter(function (b) { return b.getAttribute('tabindex') !== '-1'; }).length"), 0, 'no filter button takes the Tab key');
+    assert.equal(await s.ev("Array.from(document.querySelectorAll('#scraps-filter button')).filter(function (b) { return b.getAttribute('tabindex') === '-1'; }).length"), 0, 'every filter button is in the native Tab order');
     assert.equal(await s.ev("document.querySelector('#scraps-filter-area [data-filter-tag=\"work\"]').title"), await phrase(s, 'scrapsFilterTagNotes', { n: 8 }));
     assert.deepEqual(await noteLines(), [], 'no period: no line about notes without a date');
     assert.equal(await s.ev("document.querySelectorAll('#scraps-filter-area [data-filter-clear]').length"), 0, 'nothing chosen: nothing to clear');
@@ -253,8 +253,8 @@ export default {
     await pick('tag', 'work');
     await waitFilter('searchScraps', { tags: ['work'] });
     await waitNames(['2026-09-17.md', '2026-09-15.md']);
-    t.step('Tab: the buttons took no focus, so the caret is in the box and Tab quotes the chosen line as it always did');
-    await s.key('Tab');
+    t.step('Shift+Enter: pointer clicks returned focus to the search box and Shift+Enter quotes the chosen line');
+    await s.key('Enter', { shift: true });
     await waitHidden(s, 'scraps-search-modal');
     const line = t.pick('10:12 API design: keep /upload-batch, add a size limit', '10:12 API 設計: /upload-batch は残し、サイズ上限を追加する');
     await s.waitFor(`document.getElementById('editor').value.indexOf(${q(line)}) !== -1`);

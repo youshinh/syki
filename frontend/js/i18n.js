@@ -401,7 +401,7 @@ const I18N = {
     cliBadgeWarn: "WARN",
     cliBadgeError: "ERROR",
     tipGenerateEnter: "Generate (Enter)",
-    commandBarBadgeHint: "Click or press Tab to switch between CLI and AI mode",
+    commandBarBadgeHint: "Click or press Alt+M to switch between CLI and AI mode",
     cmdPaletteAskAi: "Ask AI",
     cmdPaletteAskAiDesc: "Ask the AI about the selection, the current line or the whole note ({sc})",
     cmdPaletteCommandBar: "Command Bar",
@@ -581,11 +581,12 @@ const I18N = {
     btnRunAI: "Run",
 
     // Ask Bar (Ctrl+L)
-    askKeysHint: "Enter to run, Esc to close",
+    askKeysHint: "Enter to run, Alt+M to switch mode, Esc to close",
+    inlinePromptBadgeHint: "Click or press Alt+M to switch between Ask and Rewrite mode",
 
     // Rewrite Bar (Ctrl+K): replaces the selection/line in place, unlike Ctrl+L which inserts below
     rewritePlaceholder: "How to rewrite it (leave blank to just polish)...",
-    rewriteKeysHint: "Enter to replace, Esc to close",
+    rewriteKeysHint: "Enter to replace, Alt+M to switch mode, Esc to close",
     rewriteDefaultInstruction: "Rewrite this naturally, without changing its meaning.",
     rewriteInProgress: "Rewriting...",
     rewriteSuccess: "Text rewritten by AI (original archived to history)",
@@ -1176,7 +1177,7 @@ const I18N = {
     scrapsSearchNoResults: "No matching lines in your daily scraps",
     scrapsSearchRankedNote: "No line holds all of it. These notes hold your words, best match first.",
     scrapsSearchPartialNote: "No note holds all of your words. These hold some of them, best match first.",
-    scrapsSearchHint: "Enter: open the note · Tab: insert the line at the cursor · Esc: close",
+    scrapsSearchHint: "Enter: open the note · Shift+Enter: insert the line at the cursor · Esc: close",
     scrapsSearchNoEditor: "The preview is covering the editor. Switch to the editor to insert a line.",
     // Meaning search and Deep search in the daily notes search (only when Settings > Semantic search is on; docs/design/deep-search-2026-10.md)
     scrapsModeLabel: "Kind of search",
@@ -1185,7 +1186,7 @@ const I18N = {
     scrapsModeExactTitle: "Find the words you typed",
     scrapsModeMeaningTitle: "Find notes close in meaning, even when they use other words",
     scrapsSearchPlaceholderMeaning: "Describe what you are looking for in your own words...",
-    scrapsSearchHintMeaning: "Enter: open the note · Tab: insert the line at the cursor · {mod}+Enter: deep search · Esc: close",
+    scrapsSearchHintMeaning: "Enter: open the note · Shift+Enter: insert the line at the cursor · {mod}+Enter: deep search · Esc: close",
     scrapsSearchBusy: "Searching by meaning...",
     scrapsSearchMeaningFailed: "Meaning search did not work: {message}",
     scrapsSearchMeaningUnavailable: "Meaning search is not available.",
@@ -2226,7 +2227,7 @@ const I18N = {
     cliBadgeWarn: "警告",
     cliBadgeError: "エラー",
     tipGenerateEnter: "生成 (Enter)",
-    commandBarBadgeHint: "クリックまたは Tab で CLI モードと AI モードを切り替え",
+    commandBarBadgeHint: "クリックまたは Alt+M で CLI モードと AI モードを切り替え",
     cmdPaletteAskAi: "AIに質問",
     cmdPaletteAskAiDesc: "選択範囲・現在の行・メモ全体についてAIに質問します ({sc})",
     cmdPaletteCommandBar: "コマンドバー",
@@ -2406,11 +2407,12 @@ const I18N = {
     btnRunAI: "実行",
 
     // Ask Bar (Ctrl+L)
-    askKeysHint: "Enterで実行、Escで閉じる",
+    askKeysHint: "Enterで実行、Alt+Mでモード切替、Escで閉じる",
+    inlinePromptBadgeHint: "クリックまたは Alt+M で質問モードと書き直しモードを切り替え",
 
     // Rewrite Bar (Ctrl+K): Ctrl+Lと違い、選択範囲・現在行をその場で置き換える
     rewritePlaceholder: "書き直し方の指示（空欄で自然に整える）...",
-    rewriteKeysHint: "Enterで置き換え、Escで閉じる",
+    rewriteKeysHint: "Enterで置き換え、Alt+Mでモード切替、Escで閉じる",
     rewriteDefaultInstruction: "意味を変えずに、自然な文章に書き直してください。",
     rewriteInProgress: "書き直し中...",
     rewriteSuccess: "AIによる書き換えが完了しました (変更前をhistoryに保存)",
@@ -3002,7 +3004,7 @@ const I18N = {
     scrapsSearchNoResults: "該当するスクラップは見つかりませんでした",
     scrapsSearchRankedNote: "全体が 1 行に入っているところはありません。入力した語がそろっているノートを、近い順に表示しています。",
     scrapsSearchPartialNote: "語が全部そろっているノートはありません。一部の語を含むノートを、近い順に表示しています。",
-    scrapsSearchHint: "Enter: ノートを開く · Tab: カーソル位置に行を挿入 · Esc: 閉じる",
+    scrapsSearchHint: "Enter: ノートを開く · Shift+Enter: カーソル位置に行を挿入 · Esc: 閉じる",
     scrapsSearchNoEditor: "プレビュー表示中は挿入できません。エディタに切り替えてください。",
     // ノート検索の「意味」と「深掘り」（設定で意味検索をオンにしたときだけ。docs/design/deep-search-2026-10.md）
     scrapsModeLabel: "検索の種類",
@@ -3011,7 +3013,7 @@ const I18N = {
     scrapsModeExactTitle: "入力した言葉そのものを探します",
     scrapsModeMeaningTitle: "言葉が違っても、意味の近いノートを探します",
     scrapsSearchPlaceholderMeaning: "探しているものを、自分の言葉で書いてください...",
-    scrapsSearchHintMeaning: "Enter: ノートを開く · Tab: カーソル位置に行を挿入 · {mod}+Enter: 深掘り · Esc: 閉じる",
+    scrapsSearchHintMeaning: "Enter: ノートを開く · Shift+Enter: カーソル位置に行を挿入 · {mod}+Enter: 深掘り · Esc: 閉じる",
     scrapsSearchBusy: "意味で探しています...",
     scrapsSearchMeaningFailed: "意味検索ができませんでした: {message}",
     scrapsSearchMeaningUnavailable: "意味検索は利用できません。",

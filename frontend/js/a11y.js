@@ -369,6 +369,90 @@
     }
   }
 
+  // True when an IME composition is active (Safari reports conversion confirmation as keyCode 229).
+  function isImeComposingKey(e) {
+    return !!(e && (e.isComposing || e.keyCode === 229));
+  }
+
+  // Alt+M toggles floating-bar mode without intercepting Tab or Shift+Tab (WCAG 2.2 G90).
+  // Uses e.code === 'KeyM' so macOS Option+M (which produces 'µ') still matches cleanly.
+  function isFloatingBarModeToggleKey(e) {
+    if (!e || isImeComposingKey(e)) return false;
+    return !!(e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.code === 'KeyM');
+  }
+
+  // Shared keyboard controller for non-modal floating bars (#inline-prompt-bar, #cli-filter-bar):
+  // standardizes Alt+M mode toggling, Escape dismissal, and opener focus restoration while
+  // leaving Tab and Shift+Tab to the browser's native focus order (WCAG 2.2 G21, G59).
+  function bindFloatingBar(barEl, opts) {
+    const o = opts || {};
+    const doc = o.doc || (barEl && barEl.ownerDocument) || global.document;
+    let opener = null;
+
+    function rememberOpener(candidate) {
+      const target = candidate !== undefined ? candidate : (doc ? doc.activeElement : null);
+      if (!target || target === (doc && doc.body)) return;
+      if (barEl && typeof barEl.contains === 'function' && barEl.contains(target)) return;
+      opener = target;
+    }
+
+    function restoreFocus(fallbackEl) {
+      const remembered = opener;
+      opener = null;
+      const canFocusOpener = !!(
+        remembered &&
+        remembered.isConnected !== false &&
+        typeof remembered.focus === 'function' &&
+        (!barEl || typeof barEl.contains !== 'function' || !barEl.contains(remembered)) &&
+        (typeof remembered.getBoundingClientRect !== 'function' || isVisible(remembered))
+      );
+      if (canFocusOpener) {
+        remembered.focus();
+        return remembered;
+      }
+      const fallback = typeof fallbackEl === 'function' ? fallbackEl() : fallbackEl;
+      if (fallback && typeof fallback.focus === 'function') {
+        fallback.focus();
+        return fallback;
+      }
+      return null;
+    }
+
+    function onKeyDown(e) {
+      if (!e || isImeComposingKey(e)) return;
+      if (typeof o.isOpen === 'function' && !o.isOpen()) return;
+      if (isFloatingBarModeToggleKey(e)) {
+        if (typeof o.onToggleMode === 'function') {
+          e.preventDefault();
+          if (typeof e.stopPropagation === 'function') e.stopPropagation();
+          o.onToggleMode(e);
+        }
+        return;
+      }
+      if (e.key === 'Escape') {
+        if (typeof o.onClose === 'function') {
+          e.preventDefault();
+          if (typeof e.stopPropagation === 'function') e.stopPropagation();
+          o.onClose(e);
+        }
+      }
+    }
+
+    if (barEl && typeof barEl.addEventListener === 'function') {
+      barEl.addEventListener('keydown', onKeyDown);
+    }
+
+    return {
+      rememberOpener: rememberOpener,
+      restoreFocus: restoreFocus,
+      destroy: function () {
+        if (barEl && typeof barEl.removeEventListener === 'function') {
+          barEl.removeEventListener('keydown', onKeyDown);
+        }
+      }
+    };
+  }
+
   function trapTab(doc, e) {
     if (e.key !== 'Tab' || e.altKey || e.ctrlKey || e.metaKey) return;
     const dialogs = openDialogs(doc);
@@ -472,6 +556,8 @@
     nextTrapIndex: nextTrapIndex,
     neighbourIndex: neighbourIndex,
     trapTab: trapTab,
+    isFloatingBarModeToggleKey: isFloatingBarModeToggleKey,
+    bindFloatingBar: bindFloatingBar,
     syncEditorExitHint: syncEditorExitHint,
     updateEditorExitHintVisibility: updateEditorExitHintVisibility,
     resolveEditorExitShortcut: resolveEditorExitShortcut,
