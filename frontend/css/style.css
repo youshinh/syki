@@ -237,7 +237,26 @@ body.dark-theme {
   opacity: 0;
 }
 
-.tab-item:focus-visible {
+.tab-item .tab-select {
+  flex: 1 1 auto;
+  min-width: max(var(--tab-hit-w), calc(var(--tab-fill-w) + 14px));
+  height: 100%;
+  display: flex;
+  align-items: center;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  cursor: inherit;
+}
+
+.tab-item:focus-visible,
+.tab-item .tab-select:focus-visible {
   outline: 2px solid currentColor;
   outline-offset: -4px;
 }
@@ -329,7 +348,7 @@ body.dark-theme {
   position: absolute;
   inset: -4px;
 }
-.tab-index:is(:hover, :focus-within) .tab-item:is(:hover, :focus-visible, .active) .tab-close {
+.tab-index:is(:hover, :focus-within) .tab-item:is(:hover, :focus-visible, :focus-within, .active) .tab-close {
   opacity: 1;
   pointer-events: auto;
   transition-delay: 0s;
@@ -439,6 +458,10 @@ body.dark-theme {
 .tab-index[data-side="right"] .tab-item {
   flex-direction: row-reverse;
 }
+.tab-index[data-side="right"] .tab-item .tab-select {
+  flex-direction: row-reverse;
+  text-align: right;
+}
 .tab-index[data-side="right"] .tab-item::before {
   left: auto;
   right: 0;
@@ -489,7 +512,7 @@ body.tabs-pinned .tab-index .tab-title {
   pointer-events: auto !important;
   transition: none !important;
 }
-body.tabs-pinned .tab-index .tab-item:is(:hover, :focus-visible, .active) .tab-close {
+body.tabs-pinned .tab-index .tab-item:is(:hover, :focus-visible, :focus-within, .active) .tab-close {
   opacity: 1 !important;
   pointer-events: auto !important;
 }
@@ -607,7 +630,7 @@ body.tabs-pinned #header #header-title {
 .tab-index.dock-live .tab-item.has-conflict::after {
   opacity: calc(1 - var(--st, 0));
 }
-.tab-index.dock-live .tab-item:is(:hover, :focus-visible, .active) .tab-close {
+.tab-index.dock-live .tab-item:is(:hover, :focus-visible, :focus-within, .active) .tab-close {
   opacity: var(--st, 0);
 }
 .tab-index.dock-live .tab-index-btn {
@@ -655,6 +678,8 @@ body.tab-dock-off .tab-index.dock-live {
     box-shadow: none;
   }
   .tab-item:focus-visible,
+  .tab-item .tab-select:focus-visible,
+  .tab-item .tab-close:focus-visible,
   .tab-index-btn:focus-visible {
     outline: 2px solid Highlight;
   }
@@ -1128,6 +1153,7 @@ body[data-view="side"] .pane-header {
 
 #editor-secondary::placeholder {
   color: var(--text-placeholder);
+  opacity: 1;
 }
 
 /* The right page's strip of tabs (two note pages on screen) stands on the page's right edge, left of the page's scrollbar when it has one. A page
@@ -1328,6 +1354,7 @@ body[data-view="pair"] .secondary-editor-pane {
 
 #editor::placeholder {
   color: var(--text-placeholder);
+  opacity: 1;
 }
 
 /* Preview Pane (Markdown Render - Full Text Selection Enabled) */
@@ -1985,6 +2012,8 @@ span.katex-error {
   z-index: -1;
   border-radius: 4px;
   background: var(--shade-25);
+  border: 1px solid var(--border-button);
+  box-sizing: border-box;
 }
 .clickable-badge:hover::before {
   background: var(--shade-45);
@@ -2802,6 +2831,12 @@ span.katex-error {
   font-family: inherit;
 }
 
+.form-group input::placeholder,
+.form-group textarea::placeholder {
+  color: var(--text-placeholder);
+  opacity: 1;
+}
+
 .form-group input:focus, .form-group textarea:focus {
   border-color: var(--accent-color);
 }
@@ -2948,9 +2983,25 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
 }
 .accent-custom-row {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  align-items: flex-end;
+  gap: 14px;
+  flex-wrap: wrap;
   margin-top: 8px;
+}
+.accent-custom-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pii-preset-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.pii-preset-label {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.2;
 }
 .accent-custom-row input[type="color"] {
   width: 40px;
@@ -3006,7 +3057,10 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   cursor: pointer;
   font-size: 13px;
 }
-.btn-primary:hover { background: var(--accent-hover); }
+.btn-primary:hover {
+  background: var(--accent-hover);
+  color: var(--text-on-accent-hover);
+}
 
 .btn-secondary {
   background: var(--bg-btn);
@@ -3488,6 +3542,8 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
 .find-replace-bar {
   position: absolute;
   right: 24px;
+  max-width: calc(100% - 32px);
+  box-sizing: border-box;
   z-index: 60;
   background: var(--bg-modal);
   border: 1px solid var(--border-color);
@@ -3506,10 +3562,20 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   gap: 4px;
 }
 
+.find-field-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+  min-width: 44px;
+}
+
 .find-input-wrap {
   position: relative;
   display: flex;
   align-items: center;
+  flex: 1 1 170px;
+  min-width: 110px;
 }
 
 .find-input-wrap input {
@@ -3519,7 +3585,8 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   font-size: 12px;
   padding: 3px 56px 3px 8px;
   border-radius: 4px;
-  width: 190px;
+  width: 100%;
+  min-width: 0;
   height: 24px;
   box-sizing: border-box;
   outline: none;
@@ -3872,6 +3939,7 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
 #inline-prompt-input::placeholder,
 #cli-filter-input::placeholder {
   color: var(--text-placeholder);
+  opacity: 1;
 }
 
 #cli-filter-input {
@@ -3960,12 +4028,12 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  background: var(--veil-08);
-  border: 1px solid var(--veil-15);
+  background: var(--shade-25);
+  border: 1px solid var(--border-button);
   border-radius: 8px;
   padding: 1px 8px;
   font-size: 11px;
-  color: var(--text-ambient);
+  color: var(--text-on-statusbar);
   cursor: pointer;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -3984,7 +4052,7 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
 
 .ambient-pill-icon {
   font-size: 11px;
-  opacity: 0.7;
+  opacity: 1;
 }
 
 /* Quick Pick Command & Search Palette (Ctrl+Shift+P / Ctrl+P) */
@@ -4026,6 +4094,7 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
 }
 .quick-pick-input::placeholder {
   color: var(--text-placeholder);
+  opacity: 1;
 }
 
 .quick-pick-list {
@@ -4329,6 +4398,7 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
 }
 .lesson-note::placeholder {
   color: var(--text-placeholder);
+  opacity: 1;
 }
 .lesson-rule-input {
   height: 28px;
@@ -4606,6 +4676,7 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
 }
 .scraps-deep-btn:hover {
   background: var(--accent-hover);
+  color: var(--text-on-accent-hover);
 }
 .scraps-deep-btn:disabled {
   opacity: 0.6;
@@ -5314,7 +5385,13 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   justify-content: center;
   height: 18px;
   padding: 0 5px;
+  margin: 0;
+  border: 0;
   border-left: 1px solid var(--veil-45);
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
   opacity: 0.9;
   cursor: pointer;
 }
@@ -6779,6 +6856,9 @@ body.tabs-top #tab-index-left .tab-item.is-dirty::after,
 body.tabs-top #tab-index-left .tab-item.has-conflict::after {
   left: 4px;
 }
+body.tabs-top #tab-index-left .tab-item .tab-select {
+  min-width: 0;
+}
 body.tabs-top #tab-index-left .tab-title {
   opacity: 1 !important;
   pointer-events: auto !important;
@@ -6787,7 +6867,7 @@ body.tabs-top #tab-index-left .tab-title {
   min-width: 0;
   transition: none !important;
 }
-body.tabs-top #tab-index-left .tab-item:is(:hover, :focus-visible, .active) .tab-close {
+body.tabs-top #tab-index-left .tab-item:is(:hover, :focus-visible, :focus-within, .active) .tab-close {
   opacity: 1 !important;
   pointer-events: auto !important;
 }
@@ -7048,7 +7128,7 @@ body.tabs-pinned[data-view="agent"] .secondary-agent-pane {
 .agent-launcher-btn.primary:hover {
   border-color: var(--accent-hover);
   background-color: var(--accent-hover);
-  color: var(--text-on-accent);
+  color: var(--text-on-accent-hover);
 }
 
 .agent-tab-dot {

@@ -2821,12 +2821,13 @@
 
     // The unsaved dot and the "!" are elements that exist only while they apply (flows and tests look for them); the stylesheet puts
     // them after the name (flex order), so they are appended here.
+    const hostEl = v.selectEl || el;
     if (dirty !== !!v.dotEl) {
       if (dirty) {
         v.dotEl = document.createElement('span');
         v.dotEl.className = 'tab-dirty-dot';
         v.dotEl.textContent = '●';
-        el.appendChild(v.dotEl);
+        hostEl.appendChild(v.dotEl);
       } else {
         detachNode(v.dotEl);
         v.dotEl = null;
@@ -2844,7 +2845,7 @@
           v.warnEl = document.createElement('span');
           v.warnEl.className = 'tab-conflict-mark';
           v.warnEl.textContent = '!';
-          el.appendChild(v.warnEl);
+          hostEl.appendChild(v.warnEl);
         }
         v.warnEl.title = warnTitle;
       }
@@ -2854,7 +2855,8 @@
     // one tab stop: the selected tab (the arrow keys move the focus along the rest, tabindex -1)
     const tabindex = active ? '0' : '-1';
     if (v.tabindex !== tabindex) {
-      el.setAttribute('tabindex', tabindex);
+      hostEl.setAttribute('tabindex', tabindex);
+      hostEl.setAttribute('aria-selected', active ? 'true' : 'false');
       v.tabindex = tabindex;
     }
     // the shading: how far this tab is from the selected one (css/style.css fills the tab by it)
@@ -2865,12 +2867,19 @@
     }
   }
 
+  function focusTabItem(el, opts) {
+    if (!el) return;
+    const v = tabViews.get(el);
+    const target = (v && v.selectEl) || el;
+    if (target && typeof target.focus === 'function') target.focus(opts);
+  }
+
   function makeTabEl(tab, strip) {
     const id = tab.id;
     const el = document.createElement('div');
     el.className = 'tab-item';
     el.dataset.tabId = id;
-    el.setAttribute('tabindex', '-1');
+    el.setAttribute('role', 'none');
     el.addEventListener('contextmenu', () => {
       contextMenuTargetTabId = id;
     });
@@ -2883,19 +2892,39 @@
       }
     });
 
+    const selectEl = document.createElement('button');
+    selectEl.type = 'button';
+    selectEl.className = 'tab-select';
+    selectEl.setAttribute('role', 'tab');
+    selectEl.setAttribute('aria-selected', 'false');
+    selectEl.setAttribute('tabindex', '-1');
+
     const titleEl = document.createElement('span');
     titleEl.className = 'tab-title';
-    el.appendChild(titleEl);
+    selectEl.appendChild(titleEl);
+    el.appendChild(selectEl);
 
-    const closeEl = document.createElement('span');
+    const closeEl = document.createElement('button');
+    closeEl.type = 'button';
     closeEl.className = 'tab-close';
     closeEl.textContent = '×';
     closeEl.title = t('closeTabTitle');
     closeEl.setAttribute('data-i18n-title', 'closeTabTitle'); // applyLanguage() retitles it when the UI language changes
-    closeEl.onclick = (e) => closeTab(id, e);
+    closeEl.onclick = (e) => {
+      const viaKeyboard = !!(e && e.detail === 0);
+      const at = tabs.findIndex((x) => x.id === id);
+      Promise.resolve(closeTab(id, e)).then(() => {
+        if (!viaKeyboard || tabs.some((x) => x.id === id)) return;
+        const now = document.activeElement;
+        if (now && now !== document.body) return;
+        const left = tabs.map((x) => x.id);
+        const next = left.length ? strip.els.get(left[Math.min(Math.max(0, at), left.length - 1)]) : null;
+        if (next) focusTabItem(next);
+      });
+    };
     el.appendChild(closeEl);
 
-    tabViews.set(el, { titleEl, closeEl, dotEl: null, warnEl: null, title: undefined, tip: undefined, warnTitle: '', tabindex: '-1', d: -1 });
+    tabViews.set(el, { selectEl, titleEl, closeEl, dotEl: null, warnEl: null, title: undefined, tip: undefined, warnTitle: '', tabindex: '-1', d: -1 });
     return el;
   }
 
@@ -2925,7 +2954,8 @@
     // A tab with the keyboard focus keeps it when the list had to change shape (a tab closed or moved): the element is the same, but
     // taking it out of the list and putting it back drops the focus.
     const focused = document.activeElement;
-    const focusedId = focused && focused.dataset && focused.dataset.tabId !== undefined && els.get(focused.dataset.tabId) === focused ? focused.dataset.tabId : null;
+    const focusedId = focused ? tabIdOfNode(focused, strip) : null;
+    const focusedClose = !!(focusedId !== null && focused && focused.closest && focused.closest('.tab-close'));
     let structural = false;
     if (window.TabStrip) {
       structural = window.TabStrip.reconcile(listEl, tabs, els, {
@@ -2949,7 +2979,9 @@
     }
     if (structural && focusedId !== null) {
       const el = els.get(focusedId);
-      if (el && document.activeElement !== el && (!document.activeElement || document.activeElement === document.body)) el.focus({ preventScroll: true });
+      const v = el ? tabViews.get(el) : null;
+      const target = focusedClose ? (v && v.closeEl) : ((v && v.selectEl) || el);
+      if (target && document.activeElement !== target && (!document.activeElement || document.activeElement === document.body)) target.focus({ preventScroll: true });
     }
   }
 
@@ -3056,7 +3088,7 @@
         }
         // The press gave the dragged tab the focus, and a strip with the focus in it stays open: the note has it back, as after a click.
         const held = document.activeElement;
-        if (held && held.dataset && held.dataset.tabId !== undefined && tabStrips.some((st) => st.els.get(held.dataset.tabId) === held)) {
+        if (held && tabStrips.some((st) => tabIdOfNode(held, st) !== null)) {
           const ed = getActiveEditor();
           if (ed && typeof ed.focus === 'function') ed.focus();
         }
@@ -3099,6 +3131,7 @@
       const id = tabIdOfNode(e.target, strip);
       if (id === null || e.ctrlKey || e.metaKey) return;
       if (e.key === 'Enter' || e.key === ' ') {
+        if (e.target && e.target.closest && e.target.closest('.tab-close')) return;
         e.preventDefault();
         handleTabClick(id, e.altKey, strip.pane);
         return;
@@ -3115,7 +3148,7 @@
           if (now && now !== document.body) return;
           const left = tabs.map((x) => x.id);
           const next = left.length ? strip.els.get(left[Math.min(at, left.length - 1)]) : null;
-          if (next && typeof next.focus === 'function') next.focus();
+          if (next) focusTabItem(next);
         });
         return;
       }
@@ -3123,7 +3156,7 @@
       if (to >= 0) {
         e.preventDefault();
         const el = strip.els.get(ids[to]);
-        if (el && typeof el.focus === 'function') el.focus();
+        if (el) focusTabItem(el);
       }
     });
   });
@@ -5003,6 +5036,8 @@
   let ghostSuggestionSpan = null;
   let ghostPrefixText = '';
   let ghostGutter = 0;
+  let ghostGutterMeasured = false;
+  let ghostGutterRafId = 0;
   // The note the in-flight LLM suggestion was requested for (see __onAutocompleteResult).
   let pendingAutocomplete = null;
 
@@ -5043,11 +5078,34 @@
     ghostInnerEl.style.transform = `translate(${-editorEl.scrollLeft}px, ${-editorEl.scrollTop}px)`;
   }
 
-  function syncGhostGutter() {
+  function measureGhostGutter() {
+    if (!editorEl || !ghostOverlayEl) return;
     const gutter = editorEl.offsetWidth - editorEl.clientWidth;
+    ghostGutterMeasured = true;
     if (gutter === ghostGutter) return;
     ghostGutter = gutter;
     ghostOverlayEl.style.right = `${gutter}px`;
+  }
+
+  function scheduleGhostGutterSync() {
+    if (ghostGutterRafId) return;
+    const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => setTimeout(fn, 0);
+    ghostGutterRafId = raf(() => {
+      ghostGutterRafId = 0;
+      measureGhostGutter();
+    });
+  }
+
+  function syncGhostGutter() {
+    if (!ghostOverlayEl) return;
+    if (!ghostGutterMeasured) {
+      scheduleGhostGutterSync();
+      return;
+    }
+    const targetRight = `${ghostGutter}px`;
+    if (ghostOverlayEl.style.right !== targetRight) {
+      ghostOverlayEl.style.right = targetRight;
+    }
   }
 
   function clearGhostText() {
@@ -5363,6 +5421,18 @@
     return true;
   }
 
+  function hasNonWhitespaceAfterCaretOnLine(text, cursor) {
+    const len = text.length;
+    for (let i = cursor; i < len; i++) {
+      const ch = text.charCodeAt(i);
+      if (ch === 10) return false;
+      if (ch !== 32 && ch !== 9 && ch !== 13 && ch !== 0x3000 && !/\s/.test(text.charAt(i))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function checkImeSuggestion() {
     const isImeEnabled = !!(config.general && config.general.imeGuardian);
     if (!isImeEnabled || isPreviewMode || isComposing) {
@@ -5382,12 +5452,17 @@
       return false;
     }
 
-    const suggestion = guardian.getRomajiSuggestion(editorEl.value, cursor, isImeEnabled);
+    const value = editorEl.value;
+    const suggestion = guardian.getRomajiSuggestion(value, cursor, isImeEnabled);
     if (suggestion) {
       currentAutocompleteReqId = '';
       pendingAutocomplete = null;
+      if (hasNonWhitespaceAfterCaretOnLine(value, cursor)) {
+        clearGhostText();
+        return true;
+      }
       activeImeSuggestion = suggestion;
-      const textBefore = editorEl.value.substring(0, cursor);
+      const textBefore = value.substring(0, cursor);
       renderGhostText(textBefore, ` [Tab: ${suggestion.hiragana}]`);
       return true;
     } else {
@@ -5490,8 +5565,8 @@
     if (!config.autocomplete.enabled || isPreviewMode || isComposing) return;
 
     const baseDelay = Math.max(config.autocomplete.delayMs || 600, 300);
-    const curPrefix = editorEl.value.substring(0, editorEl.selectionStart);
-    const isBoundary = /[\n、。．，：:\s\-・はがをにでともへ]$/.test(curPrefix);
+    const cursorPos = editorEl.selectionStart;
+    const isBoundary = cursorPos > 0 && /[\n、。．，：:\s\-・はがをにでともへ]/.test(editorEl.value.charAt(cursorPos - 1));
     const delay = isBoundary ? baseDelay : baseDelay + 300;
 
     autocompleteTimer = setTimeout(() => {
@@ -8022,8 +8097,31 @@
     triggerCursorAuraDebounced();
   });
 
-  editorEl.addEventListener('input', () => {
+  function updateImeGuardianFenceCacheOnInput(editor, e) {
+    if (!imeGuardianInstance || !imeGuardianInstance.applySimpleEdit) return;
+    if (imeGuardianInstance._fenceText === null) return;
+    const newText = editor.value;
+    const cursor = editor.selectionStart;
+    const inputType = e && e.inputType;
+    if (inputType === 'insertText' && typeof e.data === 'string' && e.data.length > 0) {
+      imeGuardianInstance.applySimpleEdit(newText, cursor - e.data.length, 0, e.data);
+    } else if (inputType === 'insertLineBreak') {
+      imeGuardianInstance.applySimpleEdit(newText, cursor - 1, 0, '\n');
+    } else if (inputType === 'deleteContentBackward' || inputType === 'deleteContentForward') {
+      const removed = imeGuardianInstance._fenceText.length - newText.length;
+      if (removed > 0) {
+        imeGuardianInstance.applySimpleEdit(newText, cursor, removed, '');
+      } else {
+        imeGuardianInstance.invalidateFenceCache();
+      }
+    } else {
+      imeGuardianInstance.invalidateFenceCache();
+    }
+  }
+
+  editorEl.addEventListener('input', (e) => {
     if (isComposing) return; // Native IME composition runs at full speed without JS interference
+    updateImeGuardianFenceCacheOnInput(editorEl, e);
     if (activePane !== 'primary') {
       activePane = 'primary';
       updatePaneFocusClasses();
@@ -8038,22 +8136,42 @@
     }
     triggerCursorAuraDebounced();
   });
+  let layoutScrollContainers = null;
+  function getLayoutScrollContainers() {
+    if (!layoutScrollContainers) {
+      const appRoot = typeof document !== 'undefined' && document.getElementById ? document.getElementById('app') : null;
+      layoutScrollContainers = [
+        appRoot,
+        workspaceEl,
+        editorPane,
+        editorEl ? editorEl.parentElement : null,
+        secondaryPane,
+        secondaryEditorPane,
+        editorSecondary ? editorSecondary.parentElement : null
+      ].filter(Boolean);
+    }
+    return layoutScrollContainers;
+  }
+
   function resetLayoutContainerScrolls() {
-    const appRoot = typeof document !== 'undefined' && document.getElementById ? document.getElementById('app') : null;
-    const containers = [
-      appRoot,
-      workspaceEl,
-      editorPane,
-      editorEl ? editorEl.parentElement : null,
-      secondaryPane,
-      secondaryEditorPane,
-      editorSecondary ? editorSecondary.parentElement : null
-    ];
+    const containers = getLayoutScrollContainers();
     for (let i = 0; i < containers.length; i++) {
       const c = containers[i];
-      if (!c) continue;
       if (c.scrollTop !== 0) c.scrollTop = 0;
       if (c.scrollLeft !== 0) c.scrollLeft = 0;
+    }
+  }
+
+  let resetLayoutScrollsRafId = 0;
+  function scheduleResetLayoutContainerScrolls() {
+    if (resetLayoutScrollsRafId) return;
+    if (typeof requestAnimationFrame === 'function') {
+      resetLayoutScrollsRafId = requestAnimationFrame(() => {
+        resetLayoutScrollsRafId = 0;
+        resetLayoutContainerScrolls();
+      });
+    } else {
+      resetLayoutContainerScrolls();
     }
   }
 
@@ -8101,7 +8219,7 @@
     triggerCursorAuraDebounced();
   });
   editorEl.addEventListener('scroll', () => {
-    resetLayoutContainerScrolls();
+    scheduleResetLayoutContainerScrolls();
     lineNumbersEl.scrollTop = editorEl.scrollTop;
     if (ghostSuggestion) syncGhostScroll();
     hideCursorAura(true);
@@ -8184,7 +8302,7 @@
     });
 
     editorSecondary.addEventListener('scroll', () => {
-      resetLayoutContainerScrolls();
+      scheduleResetLayoutContainerScrolls();
       if (secondaryLineNumbers) {
         secondaryLineNumbers.scrollTop = editorSecondary.scrollTop;
       }
@@ -8621,7 +8739,6 @@
     const pct = Math.round((currentFontSize / base) * 100);
     if (statZoom) {
       statZoom.textContent = `${pct}%`;
-      statZoom.classList.toggle('is-default-zoom', pct === 100);
     }
     const popPct = document.getElementById('zoom-pop-pct');
     if (popPct) popPct.textContent = `${pct}%`;
@@ -8635,6 +8752,7 @@
   if (typeof ResizeObserver === 'function') {
     let gutterResizeTimer = null;
     const gutterResizeObserver = new ResizeObserver((entries) => {
+      measureGhostGutter();
       if (window.LineGutter && window.LineGutter.invalidate) {
         for (let i = 0; i < entries.length; i++) {
           window.LineGutter.invalidate(entries[i].target);
@@ -8649,6 +8767,7 @@
     gutterResizeObserver.observe(editorEl);
     if (editorSecondary) gutterResizeObserver.observe(editorSecondary);
   }
+  scheduleGhostGutterSync();
 
   function zoomIn() {
     applyFontSize(zoomMod ? zoomMod.calculateZoomIn(currentFontSize) : currentFontSize + 1);
@@ -10754,22 +10873,80 @@
         throw new Error("CLI execution is only available in native desktop mode.");
       }
 
-      let res = null;
-      if (window.backend.runCommandFilterAsync) {
-        // True non-blocking execution via goroutine and RPC callback
-        res = await new Promise((resolve) => {
-          window.__cliCallbacks.set(reqID, (result, errStr) => {
+      const invokeCliFilterOnce = async (id) => {
+        if (window.backend.runCommandFilterAsync) {
+          let resolveWait;
+          const waitPromise = new Promise((resolve) => { resolveWait = resolve; });
+          window.__cliCallbacks.set(id, (result, errStr) => {
             if (errStr && !result) {
-              resolve({ exitCode: 1, error: errStr, output: '' });
+              resolveWait({ exitCode: 1, error: errStr, output: '' });
             } else {
-              resolve(result);
+              resolveWait(result);
             }
           });
-          window.backend.runCommandFilterAsync(reqID, cmdStr, inputContent);
-        });
-      } else {
-        // Fallback to synchronous bridge if async is unavailable
-        res = await window.backend.runCommandFilter(cmdStr, inputContent);
+          const dispatchRes = await window.backend.runCommandFilterAsync(id, cmdStr, inputContent);
+          if (dispatchRes && dispatchRes.allowed === false) {
+            window.__cliCallbacks.delete(id);
+            return dispatchRes;
+          }
+          return waitPromise;
+        }
+        return window.backend.runCommandFilter(cmdStr, inputContent);
+      };
+
+      let res = await invokeCliFilterOnce(reqID);
+
+      if (res && res.allowed === false) {
+        const decision = res.decision || null;
+        const verdict = decision && decision.verdict ? String(decision.verdict).toLowerCase() : 'deny';
+        const subject = (decision && decision.subject) || '';
+        const reason = (decision && decision.reason) || res.error || 'Blocked by security policy';
+
+        if (verdict === 'ask' && subject && typeof window.backend.approveProgram === 'function' && typeof window.confirm === 'function') {
+          const isJa = (config.general && config.general.language) === 'ja';
+          const promptMsg = isJa
+            ? `未承認プログラム「${subject}」の実行を許可しますか？\n\n理由: ${reason}\nコマンド: ${cmdStr}\n\n（承認すると信頼レジストリに保存され、次回以降は確認なしで実行できます）`
+            : `Allow executing unapproved program "${subject}"?\n\nReason: ${reason}\nCommand: ${cmdStr}\n\n(Once approved, it is saved in the trust registry for future runs.)`;
+          if (window.confirm(promptMsg)) {
+            await window.backend.approveProgram(subject);
+            const retryReqId = genReqId('cli_');
+            activeCliReqId = retryReqId;
+            res = await invokeCliFilterOnce(retryReqId);
+          } else {
+            cliBadgeVerdict = 'warn';
+            showMessage(t('cliBlockedError', { reason }), 6000, { important: true });
+            resetCliFilterUI();
+            if (cliFilterBar) cliFilterBar.classList.remove('hidden');
+            if (cliFilterInput) {
+              cliFilterInput.disabled = false;
+              cliFilterInput.value = cmdStr;
+              cliFilterInput.focus();
+              cliFilterInput.select();
+            }
+            const activeEd = getActiveEditor();
+            if (activeEd) positionCliBar(activeEd);
+            return;
+          }
+        }
+      }
+
+      if (res && res.allowed === false) {
+        const decision = res.decision || null;
+        const verdict = decision && decision.verdict ? String(decision.verdict).toLowerCase() : 'deny';
+        const reason = (decision && decision.reason) || res.error || 'Blocked by security policy';
+        cliBadgeVerdict = verdict === 'ask' ? 'warn' : 'blocked';
+        showMessage(t('cliBlockedError', { reason }), 6000, { important: true });
+        resetCliFilterUI();
+        if (cliFilterBar) cliFilterBar.classList.remove('hidden');
+        if (cliFilterInput) {
+          cliFilterInput.disabled = false;
+          cliFilterInput.value = cmdStr;
+          cliFilterInput.focus();
+          cliFilterInput.select();
+        }
+        const activeEd = getActiveEditor();
+        if (activeEd) positionCliBar(activeEd);
+        return;
       }
 
       if (!res) throw new Error("No response from CLI command.");
@@ -12290,9 +12467,6 @@ OUTPUT FORMAT:
       cursorAuraEl.style.transition = 'none';
       cursorAuraEl.style.animation = 'none';
       cursorAuraEl.classList.remove('active');
-      void cursorAuraEl.offsetWidth; // Force layout flush
-      cursorAuraEl.style.transition = '';
-      cursorAuraEl.style.animation = '';
     } else {
       cursorAuraEl.classList.remove('active');
     }
@@ -12363,6 +12537,8 @@ OUTPUT FORMAT:
     }
 
     // Smoothly fade in with CSS keyframe animation from 0%
+    cursorAuraEl.style.transition = '';
+    cursorAuraEl.style.animation = '';
     cursorAuraEl.classList.remove('active');
     void cursorAuraEl.offsetWidth; // Force clean animation restart
     cursorAuraEl.classList.add('active');

@@ -10,9 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::storage::{NoteFileStore, ScrapStore};
 
-/// Adaptive TTL applied only when directory enumeration is slow (e.g. Google Drive / network mount).
-const SLOW_SCAN_THRESHOLD: Duration = Duration::from_millis(25);
-const SLOW_SCAN_TTL: Duration = Duration::from_secs(3);
+/// Short TTL for reusing cached directory snapshots when tracked directory timestamps match.
+const CACHE_TTL: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone)]
 struct CachedFile {
@@ -30,9 +29,8 @@ struct CachedFile {
 #[derive(Debug, Clone)]
 struct DirCache {
     last_scan: Instant,
-    slow_drive: bool,
     dir_mtimes: Vec<(PathBuf, u128)>,
-    entries: Vec<Arc<CachedFile>>,
+    entries: Arc<Vec<Arc<CachedFile>>>,
 }
 
 static SEARCH_CACHE: OnceLock<RwLock<HashMap<PathBuf, DirCache>>> = OnceLock::new();
@@ -46,7 +44,6 @@ pub fn invalidate_search_cache(scrap_dir: &Path) {
     let resolved = ScrapStore::resolve_scrap_dir(scrap_dir);
     if let Ok(mut map) = search_cache().write() {
         if let Some(dc) = map.get_mut(&resolved) {
-            dc.slow_drive = false;
             dc.dir_mtimes.clear();
         }
     }
@@ -208,38 +205,40 @@ fn build_cached_file(path: PathBuf, mtime_ns: u128, len: u64) -> Option<Arc<Cach
     }))
 }
 
-fn load_cached_entries(scrap_dir: &Path) -> Vec<Arc<CachedFile>> {
+fn load_cached_entries(scrap_dir: &Path) -> Arc<Vec<Arc<CachedFile>>> {
     let resolved = ScrapStore::resolve_scrap_dir(scrap_dir);
-    let now = Instant::now();
 
-    // Fast path: reuse cached directory snapshot within TTL on slow drives (e.g. Google Drive)
-    // as long as the root and every tracked subdirectory mtime has not changed.
-    let prev_by_path: HashMap<PathBuf, Arc<CachedFile>> = {
+    // Snapshot cache metadata under a brief read lock and drop the guard before touching the filesystem.
+    let cached_snapshot = {
         if let Ok(guard) = search_cache().read() {
-            if let Some(dc) = guard.get(&resolved) {
-                if dc.slow_drive
-                    && now.duration_since(dc.last_scan) < SLOW_SCAN_TTL
-                    && all_dir_mtimes_unchanged(&dc.dir_mtimes)
-                {
-                    return dc.entries.clone();
-                }
-                dc.entries
-                    .iter()
-                    .map(|e| (e.path.clone(), Arc::clone(e)))
-                    .collect()
-            } else {
-                HashMap::new()
-            }
+            guard
+                .get(&resolved)
+                .map(|dc| (dc.last_scan, dc.dir_mtimes.clone(), Arc::clone(&dc.entries)))
         } else {
-            HashMap::new()
+            None
         }
     };
 
-    let scan_start = Instant::now();
+    // Fast path: reuse cached directory snapshot within TTL as long as the root and every tracked
+    // subdirectory mtime has not changed.
+    if let Some((last_scan, ref dir_mtimes, ref cached_entries)) = cached_snapshot {
+        if last_scan.elapsed() < CACHE_TTL && all_dir_mtimes_unchanged(dir_mtimes) {
+            return Arc::clone(cached_entries);
+        }
+    }
+
+    let prev_by_path: HashMap<PathBuf, Arc<CachedFile>> = cached_snapshot
+        .map(|(_, _, cached_entries)| {
+            cached_entries
+                .iter()
+                .map(|e| (e.path.clone(), Arc::clone(e)))
+                .collect()
+        })
+        .unwrap_or_default();
+
     let mut raw_files = Vec::new();
     let mut dir_mtimes = Vec::new();
     collect_md_meta_recursive(&resolved, &mut raw_files, &mut dir_mtimes);
-    let scan_elapsed = scan_start.elapsed();
     // Newest files first (YYYY-MM-DD.md descending).
     raw_files.sort_by(|a, b| b.0.file_name().cmp(&a.0.file_name()));
 
@@ -292,15 +291,14 @@ fn load_cached_entries(scrap_dir: &Path) -> Vec<Arc<CachedFile>> {
         }
     }
 
-    let entries: Vec<Arc<CachedFile>> = slots.into_iter().flatten().collect();
+    let entries = Arc::new(slots.into_iter().flatten().collect::<Vec<_>>());
     if let Ok(mut guard) = search_cache().write() {
         guard.insert(
             resolved,
             DirCache {
                 last_scan: Instant::now(),
-                slow_drive: scan_elapsed >= SLOW_SCAN_THRESHOLD,
                 dir_mtimes,
-                entries: entries.clone(),
+                entries: Arc::clone(&entries),
             },
         );
     }
@@ -385,36 +383,55 @@ fn search_cached_file(file: &CachedFile, query_lower: &str, terms: &[String], re
     if !file_matches_tags_cached(file, required_tags) {
         return None;
     }
-    let lines: Vec<&str> = file.content.lines().collect();
-    let lower_lines: Vec<&str> = file.content_lower.lines().collect();
+
     let mut matches = Vec::new();
 
     if !query_lower.is_empty() {
-        for (idx, (line, lower)) in lines.iter().zip(lower_lines.iter()).enumerate() {
-            if let Some(pos) = lower.find(query_lower) {
-                let mut context = Vec::new();
-                if idx > 0 {
-                    context.push(lines[idx - 1].to_string());
+        let has_phrase = file.content_lower.contains(query_lower);
+        if !has_phrase
+            && (terms.len() <= 1 || !terms.iter().any(|t| file.content_lower.contains(t.as_str())))
+        {
+            return None;
+        }
+
+        if has_phrase {
+            let mut prev_line: Option<&str> = None;
+            let mut lines_iter = file.content.lines().peekable();
+            let mut lower_iter = file.content_lower.lines();
+            let mut idx = 0usize;
+            while let (Some(line), Some(lower)) = (lines_iter.next(), lower_iter.next()) {
+                if let Some(pos) = lower.find(query_lower) {
+                    let mut context = Vec::new();
+                    if let Some(prev) = prev_line {
+                        context.push(prev.to_string());
+                    }
+                    if let Some(&next) = lines_iter.peek() {
+                        context.push(next.to_string());
+                    }
+                    matches.push(SearchMatch {
+                        line: idx + 1,
+                        col: pos + 1,
+                        text: line.to_string(),
+                        context,
+                        score: None,
+                    });
                 }
-                if idx + 1 < lines.len() {
-                    context.push(lines[idx + 1].to_string());
-                }
-                matches.push(SearchMatch {
-                    line: idx + 1,
-                    col: pos + 1,
-                    text: (*line).to_string(),
-                    context,
-                    score: None,
-                });
+                prev_line = Some(line);
+                idx += 1;
             }
         }
     } else if !required_tags.is_empty() {
         // Filter-only browse: return first non-empty line as preview.
-        if let Some((idx, line)) = lines.iter().enumerate().find(|(_, l)| !l.trim().is_empty()) {
+        if let Some((idx, line)) = file
+            .content
+            .lines()
+            .enumerate()
+            .find(|(_, l)| !l.trim().is_empty())
+        {
             matches.push(SearchMatch {
                 line: idx + 1,
                 col: 1,
-                text: (*line).to_string(),
+                text: line.to_string(),
                 context: Vec::new(),
                 score: None,
             });
@@ -423,14 +440,19 @@ fn search_cached_file(file: &CachedFile, query_lower: &str, terms: &[String], re
 
     // Multi-term scored fallback when exact phrase yields no hit.
     if matches.is_empty() && terms.len() > 1 {
-        for (idx, (line, lower)) in lines.iter().zip(lower_lines.iter()).enumerate() {
+        for (idx, (line, lower)) in file
+            .content
+            .lines()
+            .zip(file.content_lower.lines())
+            .enumerate()
+        {
             let hits = terms.iter().filter(|t| lower.contains(t.as_str())).count();
             if hits > 0 {
                 let score = (hits as f64) / (terms.len() as f64);
                 matches.push(SearchMatch {
                     line: idx + 1,
                     col: 1,
-                    text: (*line).to_string(),
+                    text: line.to_string(),
                     context: Vec::new(),
                     score: Some(score),
                 });
@@ -447,6 +469,68 @@ fn search_cached_file(file: &CachedFile, query_lower: &str, terms: &[String], re
         file_name: file.file_name.clone(),
         matches,
     })
+}
+
+fn search_files_parallel_bounded<F>(
+    files: &[Arc<CachedFile>],
+    cap: usize,
+    search_one: F,
+) -> Vec<SearchResult>
+where
+    F: Fn(&CachedFile) -> Option<SearchResult> + Sync,
+{
+    if files.is_empty() || cap == 0 {
+        return Vec::new();
+    }
+
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get().min(8))
+        .unwrap_or(4)
+        .min(files.len());
+    let mut results = Vec::with_capacity(cap.min(files.len()));
+    let mut batch_start = 0usize;
+    let mut batch_size = (cap.saturating_mul(2)).clamp(32, 64);
+
+    while batch_start < files.len() && results.len() < cap {
+        let batch_end = (batch_start + batch_size).min(files.len());
+        let batch = &files[batch_start..batch_end];
+        let batch_workers = workers.min(batch.len());
+        let chunk_size = batch.len().div_ceil(batch_workers);
+
+        let search_one_ref = &search_one;
+        std::thread::scope(|s| {
+            let mut handles = Vec::with_capacity(batch_workers);
+            for chunk in batch.chunks(chunk_size) {
+                handles.push(s.spawn(move || {
+                    let mut local = Vec::new();
+                    for f in chunk {
+                        if let Some(res) = search_one_ref(f) {
+                            local.push(res);
+                        }
+                    }
+                    local
+                }));
+            }
+            for h in handles {
+                if let Ok(part) = h.join() {
+                    for res in part {
+                        results.push(res);
+                        if results.len() >= cap {
+                            break;
+                        }
+                    }
+                }
+                if results.len() >= cap {
+                    break;
+                }
+            }
+        });
+
+        batch_start = batch_end;
+        batch_size = (batch_size * 4).min(512);
+    }
+
+    results
 }
 
 /// Scans `.md` files in `scrap_dir` using an in-memory `(mtime, len)` cache.
@@ -482,41 +566,9 @@ pub fn search_scraps_parallel(
         return results;
     }
 
-    let workers = std::thread::available_parallelism()
-        .map(|n| n.get().min(8))
-        .unwrap_or(4)
-        .min(files.len());
-    let next_idx = AtomicUsize::new(0);
-    let mut per_file: Vec<(usize, SearchResult)> = Vec::new();
-
-    std::thread::scope(|s| {
-        let mut handles = Vec::with_capacity(workers);
-        for _ in 0..workers {
-            handles.push(s.spawn(|| {
-                let mut local = Vec::new();
-                loop {
-                    let i = next_idx.fetch_add(1, Ordering::Relaxed);
-                    if i >= files.len() {
-                        break;
-                    }
-                    if let Some(res) =
-                        search_cached_file(&files[i], &query_lower, &terms, &filter.tags)
-                    {
-                        local.push((i, res));
-                    }
-                }
-                local
-            }));
-        }
-        for h in handles {
-            if let Ok(part) = h.join() {
-                per_file.extend(part);
-            }
-        }
-    });
-
-    per_file.sort_by_key(|(idx, _)| *idx);
-    per_file.into_iter().take(cap).map(|(_, r)| r).collect()
+    search_files_parallel_bounded(&files, cap, |f| {
+        search_cached_file(f, &query_lower, &terms, &filter.tags)
+    })
 }
 
 /// Collects tag counts and file counts across `scrap_dir` for the search filter row.
@@ -525,7 +577,7 @@ pub fn scrap_filter_options(scrap_dir: &Path) -> ScrapFilterOptions {
     let mut undated = 0usize;
     let mut tag_map: HashMap<String, (usize, usize)> = HashMap::new();
 
-    for file in &entries {
+    for file in entries.iter() {
         if !is_date_stem(&file.stem) {
             undated += 1;
         }
@@ -628,6 +680,163 @@ mod tests {
         std::fs::remove_file(&sub_file).unwrap();
         let r3 = search_scraps_parallel(&dir, "subdir_secret_word", 10, &ScrapFilter::default());
         assert_eq!(r3.len(), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bounded_parallel_search_matches_sequential_order_and_stops_early() {
+        let dir = temp_dir("bounded_parallel");
+        let total = 220usize;
+        for i in 0..total {
+            let name = format!("2026-01-{:03}.md", i);
+            let body = if i % 3 == 0 {
+                format!("## [09:00] #work\nline before\nMatching Needle {i}\nline after\n")
+            } else {
+                format!("## [09:00] #work\nunrelated note {i}\n")
+            };
+            std::fs::write(dir.join(name), body).unwrap();
+        }
+
+        let cap = 7;
+        let query = "matching needle";
+        let query_lower = query.to_ascii_lowercase();
+        let terms: Vec<String> = query_lower.split_whitespace().map(str::to_string).collect();
+
+        let entries = load_cached_entries(&dir);
+        assert_eq!(entries.len(), total);
+
+        let mut expected = Vec::new();
+        for f in entries.iter() {
+            if let Some(res) = search_cached_file(f, &query_lower, &terms, &[]) {
+                expected.push(res);
+                if expected.len() >= cap {
+                    break;
+                }
+            }
+        }
+
+        let parallel_results = search_scraps_parallel(&dir, query, cap, &ScrapFilter::default());
+        assert_eq!(parallel_results, expected);
+        assert_eq!(parallel_results.len(), cap);
+
+        let inspected = AtomicUsize::new(0);
+        let bounded = search_files_parallel_bounded(&entries, cap, |f| {
+            inspected.fetch_add(1, Ordering::Relaxed);
+            search_cached_file(f, &query_lower, &terms, &[])
+        });
+        assert_eq!(bounded, expected);
+        assert!(
+            inspected.load(Ordering::Relaxed) < entries.len(),
+            "expected bounded parallel search to inspect fewer than {} files, inspected {}",
+            entries.len(),
+            inspected.load(Ordering::Relaxed)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn search_cached_file_preserves_matches_context_preview_and_fallback_scores() {
+        let dir = temp_dir("lazy_lines");
+        let path = dir.join("2026-12-01.md");
+        std::fs::write(
+            &path,
+            "\n\nFirst Alpha Line #dev\nMiddle Beta Target line\nLast Gamma Alpha\n",
+        )
+        .unwrap();
+        let meta = std::fs::metadata(&path).unwrap();
+        let (mtime_ns, len) = meta_mtime_len(&meta);
+        let file = build_cached_file(path.clone(), mtime_ns, len).expect("cached file");
+
+        // Exact phrase match on first/last/middle lines with exact context and 1-based col.
+        let alpha_res = search_cached_file(&file, "alpha", &["alpha".into()], &[]).unwrap();
+        assert_eq!(alpha_res.matches.len(), 2);
+        assert_eq!(alpha_res.matches[0].line, 3);
+        assert_eq!(alpha_res.matches[0].col, 7);
+        assert_eq!(alpha_res.matches[0].text, "First Alpha Line #dev");
+        assert_eq!(
+            alpha_res.matches[0].context,
+            vec!["", "Middle Beta Target line"]
+        );
+        assert_eq!(alpha_res.matches[0].score, None);
+
+        assert_eq!(alpha_res.matches[1].line, 5);
+        assert_eq!(alpha_res.matches[1].col, 12);
+        assert_eq!(alpha_res.matches[1].text, "Last Gamma Alpha");
+        assert_eq!(
+            alpha_res.matches[1].context,
+            vec!["Middle Beta Target line"]
+        );
+
+        // Single-line file has no context lines.
+        let single_path = dir.join("2026-12-02.md");
+        std::fs::write(&single_path, "Solo Target").unwrap();
+        let single_meta = std::fs::metadata(&single_path).unwrap();
+        let (sm, sl) = meta_mtime_len(&single_meta);
+        let single_file = build_cached_file(single_path, sm, sl).expect("single");
+        let single_res = search_cached_file(&single_file, "target", &["target".into()], &[]).unwrap();
+        assert_eq!(single_res.matches.len(), 1);
+        assert_eq!(single_res.matches[0].line, 1);
+        assert_eq!(single_res.matches[0].col, 6);
+        assert!(single_res.matches[0].context.is_empty());
+
+        // Filter-only preview returns first non-empty line.
+        let preview = search_cached_file(&file, "", &[], &["dev".into()]).unwrap();
+        assert_eq!(preview.matches.len(), 1);
+        assert_eq!(preview.matches[0].line, 3);
+        assert_eq!(preview.matches[0].col, 1);
+        assert_eq!(preview.matches[0].text, "First Alpha Line #dev");
+        assert!(preview.matches[0].context.is_empty());
+
+        // Multi-term fallback when exact phrase doesn't match.
+        let fallback = search_cached_file(
+            &file,
+            "gamma alpha missing",
+            &["gamma".into(), "alpha".into(), "missing".into()],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(fallback.matches.len(), 2);
+        assert_eq!(fallback.matches[0].line, 3);
+        assert_eq!(fallback.matches[0].col, 1);
+        assert!((fallback.matches[0].score.unwrap() - (1.0 / 3.0)).abs() < 1e-9);
+        assert_eq!(fallback.matches[1].line, 5);
+        assert!((fallback.matches[1].score.unwrap() - (2.0 / 3.0)).abs() < 1e-9);
+
+        // Non-matching query returns None.
+        assert!(search_cached_file(&file, "nonexistent", &["nonexistent".into()], &[]).is_none());
+        assert!(
+            search_cached_file(
+                &file,
+                "absent one two",
+                &["absent".into(), "one".into(), "two".into()],
+                &[]
+            )
+            .is_none()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_cached_entries_reuses_cache_within_ttl_and_rescans_after_invalidate() {
+        let dir = temp_dir("ttl_reuse");
+        std::fs::write(dir.join("2026-12-03.md"), "## [09:00] #fast\nhello local ssd\n").unwrap();
+
+        let first = load_cached_entries(&dir);
+        let second = load_cached_entries(&dir);
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "expected second load within TTL on fast local drive to reuse cached Arc snapshot"
+        );
+
+        invalidate_search_cache(&dir);
+        let third = load_cached_entries(&dir);
+        assert!(
+            !Arc::ptr_eq(&second, &third),
+            "expected load after invalidate_search_cache to rescan and produce a fresh snapshot"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

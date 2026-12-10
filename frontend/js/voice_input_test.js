@@ -1078,8 +1078,21 @@ function rescueAnchor(id) {
     assert.strictEqual(stoppedParent, true, 'split click does not bubble to stop');
     assert.strictEqual(global.VoiceInput.isRecording(), true, 'split keeps recording active');
     assert.strictEqual(host.classes.has('hidden'), false, 'status bar stays visible after split');
+    const stopBtn = host.part('.rec-stop');
+    let stopPrevented = 0;
+    let stopMousedownStopped = false;
+    stopBtn.listeners.mousedown.forEach((fn) => fn({ preventDefault() { stopPrevented++; }, stopPropagation() { stopMousedownStopped = true; } }));
+    assert.strictEqual(stopPrevented, 1, 'pressing .rec-stop keeps focus in the note');
+    assert.strictEqual(stopMousedownStopped, true, '.rec-stop mousedown stops propagation');
+    let stopClickStopped = false;
+    stopBtn.listeners.click.forEach((fn) => fn({ stopPropagation() { stopClickStopped = true; } }));
+    assert.strictEqual(stopClickStopped, true, '.rec-stop click does not bubble to host');
+    assert.strictEqual(global.VoiceInput.isRecording(), false, 'a direct .rec-stop click stops the recording');
+    assert.strictEqual(host.classes.has('hidden'), true, 'and the item goes away');
+    await VI.start();
+    assert.strictEqual(host.classes.has('hidden'), false);
     host.listeners.click.forEach((fn) => fn({}));
-    assert.strictEqual(global.VoiceInput.isRecording(), false, 'a click stops the recording');
+    assert.strictEqual(global.VoiceInput.isRecording(), false, 'a click on host also stops the recording');
     assert.strictEqual(host.classes.has('hidden'), true, 'and the item goes away');
     assert.ok(log.replaced.length >= 2);
 

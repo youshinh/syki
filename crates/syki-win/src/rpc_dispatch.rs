@@ -77,7 +77,7 @@ pub struct CoreState {
     print_preview: printing::PrintPreviewStore,
     pty_mgr: pty::PtyManager,
     meeting: meeting_audio::MeetingRecorder,
-    policy: Mutex<PolicyDecisionEngine>,
+    policy: Arc<Mutex<PolicyDecisionEngine>>,
     llm_cancel: Arc<llm::LlmCancelRegistry>,
     semantic_index: Mutex<Option<CachedSemanticIndex>>,
     #[cfg(test)]
@@ -111,7 +111,7 @@ impl CoreState {
             print_preview: printing::PrintPreviewStore::new(),
             pty_mgr: pty::PtyManager::new(),
             meeting: meeting_audio::MeetingRecorder::new(),
-            policy: Mutex::new(PolicyDecisionEngine::new(trust_registry)),
+            policy: Arc::new(Mutex::new(PolicyDecisionEngine::new(trust_registry))),
             llm_cancel: Arc::new(llm::LlmCancelRegistry::new()),
             semantic_index: Mutex::new(None),
             #[cfg(test)]
@@ -229,6 +229,46 @@ impl CoreState {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .evaluate_plugin_reload(plugin_id, content_bytes)
+    }
+
+    fn evaluate_shell_pipe_policy(
+        &self,
+        cmd_str: &str,
+    ) -> Result<
+        (shell_pipe::ParsedCommand, syki_core::policy::PolicyDecision),
+        (Option<syki_core::policy::PolicyDecision>, String),
+    > {
+        let parsed = match shell_pipe::parse_cli_command(cmd_str) {
+            Ok(p) => p,
+            Err(reason) => {
+                let decision = self
+                    .policy
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .evaluate_program_exec("", &[]);
+                return Err((Some(decision), reason));
+            }
+        };
+
+        let (program, args) = parsed.policy_target();
+        let decision = self
+            .policy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .evaluate_program_exec(program, &args);
+        if decision.verdict != PolicyVerdict::Allow {
+            let err_msg = format!(
+                "command blocked by policy ({:?}): {}",
+                decision.verdict, decision.reason
+            );
+            return Err((Some(decision), err_msg));
+        }
+
+        if let Err(reason) = shell_pipe::validate_cli_command(cmd_str) {
+            return Err((None, reason));
+        }
+
+        Ok((parsed, decision))
     }
 
     pub fn evaluate_rpc_plugin_run_policy(
@@ -741,17 +781,47 @@ impl CoreState {
             "runCommandFilter" => {
                 let cmd_str = param_str(&req.params, 0, "cmdStr").unwrap_or_default();
                 let input = param_str(&req.params, 1, "input").unwrap_or_default();
-                let res = shell_pipe::run_command_filter(&cmd_str, &input, None);
-                RpcResponse::ok(&req.id, serde_json::to_value(res).unwrap_or(Value::Null))
+                match self.evaluate_shell_pipe_policy(&cmd_str) {
+                    Ok((parsed, _decision)) => {
+                        let res = shell_pipe::run_parsed_command(&parsed, &input, None);
+                        RpcResponse::ok(&req.id, serde_json::to_value(res).unwrap_or(Value::Null))
+                    }
+                    Err((decision, err_msg)) => {
+                        let mut payload = json!({
+                            "allowed": false,
+                            "output": "",
+                            "error": err_msg,
+                            "exitCode": 126
+                        });
+                        if let Some(d) = decision {
+                            payload["decision"] = json!(d);
+                        }
+                        RpcResponse::ok(&req.id, payload)
+                    }
+                }
             }
 
             "runCommandFilterAsync" => {
                 let req_id = param_str(&req.params, 0, "reqId").unwrap_or_default();
                 let cmd_str = param_str(&req.params, 1, "cmdStr").unwrap_or_default();
                 let input = param_str(&req.params, 2, "input").unwrap_or_default();
-                let sender = self.event_sender.lock().expect("event_sender mutex").clone();
-                self.shell_pipe.run_async(req_id, cmd_str, input, sender);
-                RpcResponse::ok(&req.id, json!(true))
+                match self.evaluate_shell_pipe_policy(&cmd_str) {
+                    Ok((parsed, decision)) => {
+                        let sender = self.event_sender.lock().expect("event_sender mutex").clone();
+                        self.shell_pipe.run_parsed_async(req_id, parsed, input, sender);
+                        RpcResponse::ok(&req.id, json!({ "allowed": true, "decision": decision }))
+                    }
+                    Err((decision, err_msg)) => {
+                        let mut payload = json!({
+                            "allowed": false,
+                            "error": err_msg
+                        });
+                        if let Some(d) = decision {
+                            payload["decision"] = json!(d);
+                        }
+                        RpcResponse::ok(&req.id, payload)
+                    }
+                }
             }
 
             "cancelCommandFilter" => {
@@ -1668,7 +1738,14 @@ impl CoreState {
                 let config_json = param_str(&req.params, 2, "config").unwrap_or_default();
                 let ctx_json = param_str(&req.params, 3, "contextMeta").unwrap_or_default();
                 let sender = self.event_sender.lock().expect("event_sender mutex").clone();
-                llm::generate_cli_command_async(req_id, prompt_text, config_json, ctx_json, sender);
+                llm::generate_cli_command_async(
+                    req_id,
+                    prompt_text,
+                    config_json,
+                    ctx_json,
+                    Arc::clone(&self.policy),
+                    sender,
+                );
                 RpcResponse::ok(&req.id, json!(true))
             }
 
@@ -1801,6 +1878,17 @@ impl CoreState {
             }
             "ptySuggestDirs" => RpcResponse::ok(&req.id, json!(pty::suggest_dirs())),
             "ptyLaunchElevated" => {
+                let decision = self
+                    .policy
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .evaluate_pty_open();
+                if decision.verdict != PolicyVerdict::Allow {
+                    return RpcResponse::err(
+                        &req.id,
+                        format!("PTY denied by policy ({:?}): {}", decision.verdict, decision.reason),
+                    );
+                }
                 let preset = param_str(&req.params, 0, "preset").unwrap_or_else(|| "shell".into());
                 let dir = param_str(&req.params, 1, "dir").unwrap_or_default();
                 match pty::launch_elevated(&preset, &dir) {
@@ -2362,18 +2450,7 @@ fn scan_dir_recursive(root: &Path, current: &Path, depth: usize, out: &mut Vec<F
                 .unwrap_or(&path)
                 .to_string_lossy()
                 .replace('\\', "/");
-            let snippet = NoteFileStore::read_note(&path)
-                .map(|n| {
-                    n.content
-                        .lines()
-                        .map(str::trim)
-                        .find(|l| !l.is_empty())
-                        .unwrap_or("")
-                        .chars()
-                        .take(120)
-                        .collect::<String>()
-                })
-                .unwrap_or_default();
+            let snippet = NoteFileStore::read_note_snippet(&path, 120).unwrap_or_default();
             out.push(FolderEntry {
                 path: path.to_string_lossy().into_owned(),
                 rel_path: rel,
@@ -3031,6 +3108,116 @@ mod tests {
     }
 
     #[test]
+    fn shell_pipe_rpc_enforces_policy_audit_and_evasion_blocks() {
+        let (root, state) = temp_env("policy-shell-pipe");
+
+        // 1. Unapproved shell syntax / cmd.exe built-in must be Deny on both sync and async.
+        let sync_shell = state.dispatch(&req("runCommandFilter", json!(["echo hi", ""])));
+        assert!(sync_shell.ok);
+        let sync_shell_val = sync_shell.result.unwrap();
+        assert_eq!(sync_shell_val["allowed"], false);
+        assert_eq!(sync_shell_val["decision"]["verdict"], "deny");
+        assert_eq!(sync_shell_val["decision"]["subject"], "cmd.exe");
+        assert_eq!(sync_shell_val["exitCode"], 126);
+
+        let async_shell = state.dispatch(&req(
+            "runCommandFilterAsync",
+            json!(["req-shell", "findstr a | sort", "a\nb\n"]),
+        ));
+        assert!(async_shell.ok);
+        let async_shell_val = async_shell.result.unwrap();
+        assert_eq!(async_shell_val["allowed"], false);
+        assert_eq!(async_shell_val["decision"]["verdict"], "deny");
+        assert_eq!(async_shell_val["decision"]["subject"], "cmd.exe");
+
+        // 2. Unapproved direct program must be Ask and not executed.
+        let ask_sync = state.dispatch(&req(
+            "runCommandFilter",
+            json!(["findstr /i world", "hello\nworld\n"]),
+        ));
+        assert!(ask_sync.ok);
+        let ask_sync_val = ask_sync.result.unwrap();
+        assert_eq!(ask_sync_val["allowed"], false);
+        assert_eq!(ask_sync_val["decision"]["verdict"], "ask");
+        assert_eq!(ask_sync_val["decision"]["subject"], "findstr");
+
+        // 3. Blocklist-evasion inputs must be rejected even before or after approval.
+        let evasion_caret = state.dispatch(&req("runCommandFilter", json!(["f^ormat C:", ""])));
+        assert!(evasion_caret.ok);
+        let evasion_caret_val = evasion_caret.result.unwrap();
+        assert_eq!(evasion_caret_val["allowed"], false);
+        assert_eq!(evasion_caret_val["decision"]["verdict"], "deny");
+
+        let _ = state.dispatch(&req("approveProgram", json!(["format"])));
+        let evasion_ws = state.dispatch(&req("runCommandFilter", json!(["format  C:", ""])));
+        assert!(evasion_ws.ok);
+        let evasion_ws_val = evasion_ws.result.unwrap();
+        assert_eq!(evasion_ws_val["allowed"], false);
+        assert_eq!(evasion_ws_val["exitCode"], 126);
+
+        // 4. Explicitly approved direct program executes on both sync and async without cmd.exe.
+        let approved = state.dispatch(&req("approveProgram", json!(["findstr"])));
+        assert!(approved.ok);
+
+        let ok_sync = state.dispatch(&req(
+            "runCommandFilter",
+            json!(["findstr /i world", "hello\nworld\nbye\n"]),
+        ));
+        assert!(ok_sync.ok);
+        let ok_sync_val = ok_sync.result.unwrap();
+        assert_eq!(ok_sync_val["exitCode"], 0);
+        assert!(ok_sync_val["output"].as_str().unwrap().contains("world"));
+
+        let (tx, rx) = std::sync::mpsc::channel::<RpcEvent>();
+        state.set_event_sender(Arc::new(move |ev| {
+            let _ = tx.send(ev);
+        }));
+        let ok_async = state.dispatch(&req(
+            "runCommandFilterAsync",
+            json!(["req-findstr", "findstr /i world", "hello\nworld\nbye\n"]),
+        ));
+        assert!(ok_async.ok);
+        let ok_async_val = ok_async.result.unwrap();
+        assert_eq!(ok_async_val["allowed"], true);
+        assert_eq!(ok_async_val["decision"]["verdict"], "allow");
+
+        let ev = rx.recv_timeout(Duration::from_secs(5)).expect("cli:result");
+        assert_eq!(ev.topic, "cli:result");
+        assert_eq!(ev.payload["reqId"], "req-findstr");
+        assert_eq!(ev.payload["result"]["exitCode"], 0);
+        assert!(ev.payload["result"]["output"].as_str().unwrap().contains("world"));
+
+        // 5. Policy audit log must record all shell pipe evaluations.
+        let audit = state.dispatch(&req("getPolicyAuditLog", json!([])));
+        assert!(audit.ok);
+        let entries = audit.result.unwrap();
+        let arr = entries.as_array().expect("audit log array");
+        assert!(arr.len() >= 6, "expected >= 6 audit entries, got {}", arr.len());
+        assert_eq!(arr[0]["verdict"], "deny");
+        assert_eq!(arr[1]["verdict"], "deny");
+        assert_eq!(arr[2]["verdict"], "ask");
+        assert_eq!(arr[3]["verdict"], "deny");
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pty_launch_elevated_is_denied_when_allow_pty_is_false() {
+        let (root, state) = temp_env("pty-launch-elevated-policy");
+        let denied = state.dispatch(&req("ptyLaunchElevated", json!(["cmd", "."])));
+        assert!(
+            !denied.ok,
+            "ptyLaunchElevated must be blocked when allow_pty is false"
+        );
+        let err = denied.error.unwrap_or_default();
+        assert!(
+            err.contains("PTY denied by policy"),
+            "unexpected error message: {err}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn open_and_reveal_path_rpc_rejects_unc_device_and_executable_targets() {
         let (root, state) = temp_env("anchor-path-validation");
 
@@ -3068,6 +3255,75 @@ mod tests {
             json!(["./note.md", r"\\127.0.0.1\share"]),
         ));
         assert!(!unc_base.ok);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn scan_folder_entries_matches_read_note_and_is_faster_on_large_files() {
+        let (root, _) = temp_env("scan-folder-large");
+        let scan_dir = root.join("notes");
+        std::fs::create_dir_all(&scan_dir).expect("mkdir notes");
+
+        // Create 20 large (~1 MB) notes across UTF-8, Shift_JIS, and UTF-16LE.
+        let filler_line = "lorem ipsum dolor sit amet consectetur adipiscing elit 0123456789\n";
+        let filler = filler_line.repeat(16_000); // ~1 MB
+        let mut paths = Vec::new();
+        for i in 0..20 {
+            let file_path = scan_dir.join(format!("note_{i:02}.md"));
+            match i % 3 {
+                0 => {
+                    let content = format!("\n  # Large UTF-8 Note {i} 日本語見出し  \n{filler}");
+                    std::fs::write(&file_path, content.as_bytes()).expect("write utf8");
+                }
+                1 => {
+                    let content = format!("\r\n  Shift_JIS Large Note {i} 見出し\r\n{filler}");
+                    let encoded = NoteFileStore::encode_str(&content, "Shift_JIS");
+                    std::fs::write(&file_path, encoded).expect("write sjis");
+                }
+                _ => {
+                    let content = format!("\n  UTF-16LE Large Note {i} 見出し\n{filler}");
+                    let mut raw = vec![0xFF, 0xFE];
+                    for u in content.encode_utf16() {
+                        raw.extend_from_slice(&u.to_le_bytes());
+                    }
+                    std::fs::write(&file_path, raw).expect("write utf16le");
+                }
+            }
+            paths.push(file_path);
+        }
+
+        // Baseline: full-file NoteFileStore::read_note + snippet extraction
+        let baseline_start = std::time::Instant::now();
+        let mut expected_snippets = Vec::with_capacity(paths.len());
+        for p in &paths {
+            let loaded = NoteFileStore::read_note(p).expect("read_note baseline");
+            let snippet: String = loaded
+                .content
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("")
+                .chars()
+                .take(120)
+                .collect();
+            expected_snippets.push(snippet);
+        }
+        let baseline_elapsed = baseline_start.elapsed();
+
+        // Bounded prefix scan via scan_folder_entries
+        let scan_start = std::time::Instant::now();
+        let entries = scan_folder_entries(&scan_dir);
+        let scan_elapsed = scan_start.elapsed();
+
+        assert_eq!(entries.len(), paths.len());
+        for (entry, expected) in entries.iter().zip(expected_snippets.iter()) {
+            assert_eq!(&entry.snippet, expected);
+        }
+        assert!(
+            scan_elapsed < baseline_elapsed,
+            "expected bounded prefix scan ({scan_elapsed:?}) to be faster than full read_note ({baseline_elapsed:?})"
+        );
 
         let _ = std::fs::remove_dir_all(root);
     }

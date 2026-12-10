@@ -9,10 +9,11 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use syki_core::policy::{PolicyDecisionEngine, PolicyVerdict};
 use syki_core::rpc::RpcEvent;
 
 use crate::rpc_dispatch::EventSender;
-use crate::shell_pipe::validate_cli_command;
+use crate::shell_pipe::{parse_cli_command, validate_cli_command};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1019,17 +1020,80 @@ pub fn process_dropped_media_async(
     });
 }
 
+/// Evaluates an LLM-generated CLI command against `PolicyDecisionEngine` and
+/// secondary defense-in-depth `validate_cli_command`, returning structured
+/// validation and policy metadata for the frontend.
+pub fn evaluate_generated_cli_command(cmd: &str, policy: &Mutex<PolicyDecisionEngine>) -> Value {
+    let parsed = match parse_cli_command(cmd) {
+        Ok(p) => p,
+        Err(reason) => {
+            let decision = policy
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .evaluate_program_exec("", &[]);
+            return json!({
+                "isBlocked": true,
+                "isWarning": false,
+                "reason": reason,
+                "policyVerdict": decision.verdict,
+                "policyDecision": decision
+            });
+        }
+    };
+
+    let (program, args) = parsed.policy_target();
+    let decision = policy
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .evaluate_program_exec(program, &args);
+
+    if let Err(reason) = validate_cli_command(cmd) {
+        return json!({
+            "isBlocked": true,
+            "isWarning": false,
+            "reason": reason,
+            "policyVerdict": decision.verdict,
+            "policyDecision": decision
+        });
+    }
+
+    match decision.verdict {
+        PolicyVerdict::Deny => json!({
+            "isBlocked": true,
+            "isWarning": false,
+            "reason": decision.reason,
+            "policyVerdict": decision.verdict,
+            "policyDecision": decision
+        }),
+        PolicyVerdict::Ask => json!({
+            "isBlocked": false,
+            "isWarning": true,
+            "reason": decision.reason,
+            "policyVerdict": decision.verdict,
+            "policyDecision": decision
+        }),
+        PolicyVerdict::Allow => json!({
+            "isBlocked": false,
+            "isWarning": false,
+            "reason": "",
+            "policyVerdict": decision.verdict,
+            "policyDecision": decision
+        }),
+    }
+}
+
 pub fn generate_cli_command_async(
     req_id: String,
     prompt_text: String,
     config_json: String,
     context_meta_json: String,
+    policy: Arc<Mutex<PolicyDecisionEngine>>,
     sender: Option<EventSender>,
 ) {
     std::thread::spawn(move || {
         let cfg = LlmConfig::from_json_str(&config_json);
         let prompt = format!(
-            "Return ONLY a single-line Windows cmd.exe command for the following request (no markdown, no explanation).\nContext: {context_meta_json}\nRequest: {prompt_text}"
+            "Return ONLY a single-line CLI filter command for Windows (prefer a direct executable without cmd.exe shell wrappers; no markdown, no explanation).\nContext: {context_meta_json}\nRequest: {prompt_text}"
         );
         let (command, error, validation) = match query_llm_sync(&prompt, &cfg) {
             Ok(raw) => {
@@ -1039,14 +1103,8 @@ pub fn generate_cli_command_async(
                     .find(|l| !l.is_empty() && !l.starts_with("```"))
                     .unwrap_or("")
                     .to_string();
-                match validate_cli_command(&cmd) {
-                    Ok(()) => (cmd, String::new(), json!({ "isBlocked": false })),
-                    Err(reason) => (
-                        cmd,
-                        String::new(),
-                        json!({ "isBlocked": true, "reason": reason }),
-                    ),
-                }
+                let validation = evaluate_generated_cli_command(&cmd, &policy);
+                (cmd, String::new(), validation)
             }
             Err(e) => (String::new(), e, json!({ "isBlocked": false })),
         };
@@ -2696,5 +2754,34 @@ mod tests {
         let count = std::fs::read_dir(&assets_dir).unwrap().count();
         assert_eq!(count, 1);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn evaluate_generated_cli_command_enforces_policy_and_evasion_checks() {
+        let policy = Mutex::new(PolicyDecisionEngine::new(Default::default()));
+
+        // Shell metacharacters / cmd built-ins require cmd.exe -> denied by default.
+        let shell_val = evaluate_generated_cli_command("echo hi | sort", &policy);
+        assert_eq!(shell_val["isBlocked"], true);
+        assert_eq!(shell_val["policyVerdict"], "deny");
+
+        // Unapproved direct executable -> Ask (warning until user approves).
+        let ask_val = evaluate_generated_cli_command("findstr /i foo", &policy);
+        assert_eq!(ask_val["isBlocked"], false);
+        assert_eq!(ask_val["isWarning"], true);
+        assert_eq!(ask_val["policyVerdict"], "ask");
+
+        // Blocklist evasion inputs are always blocked.
+        let evasion_ws = evaluate_generated_cli_command("format  C:", &policy);
+        assert_eq!(evasion_ws["isBlocked"], true);
+        let evasion_caret = evaluate_generated_cli_command("f^ormat C:", &policy);
+        assert_eq!(evasion_caret["isBlocked"], true);
+
+        // Explicitly approved direct executable -> Allow.
+        policy.lock().unwrap().approve_program("findstr");
+        let allow_val = evaluate_generated_cli_command("findstr /i foo", &policy);
+        assert_eq!(allow_val["isBlocked"], false);
+        assert_eq!(allow_val["isWarning"], false);
+        assert_eq!(allow_val["policyVerdict"], "allow");
     }
 }

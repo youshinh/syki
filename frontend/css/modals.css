@@ -157,6 +157,14 @@
   flex-shrink: 0;
 }
 
+.settings-search-label {
+  display: block;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.2;
+  margin-bottom: 4px;
+}
+
 #cfg-settings-search {
   width: 100%;
   height: 32px;
@@ -167,6 +175,11 @@
   border-radius: 6px;
   padding: 0 12px;
   font-size: 12.5px;
+}
+
+#cfg-settings-search::placeholder {
+  color: var(--text-placeholder);
+  opacity: 1;
 }
 
 #cfg-settings-search:focus {

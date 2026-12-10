@@ -94,6 +94,8 @@ const I18N = {
     untitled: "Untitled",
 
     // Editor
+    editorLabel: "Markdown editor",
+    editorSecondaryLabel: "Secondary markdown editor",
     editorPlaceholder: "Type markdown here... (Press Tab to accept autocomplete, Ctrl+L for AI assist)",
     editorSecondaryPlaceholder: "Type markdown here...",
     rendererLoading: "Loading renderer...",
@@ -278,6 +280,7 @@ const I18N = {
     // Shortcuts Tab
     tabShortcuts: "Shortcuts",
     shortcutsHint: "Click a key button to record a new shortcut",
+    shortcutsFilterLabel: "Filter shortcuts",
     shortcutsFilterPlaceholder: "Search shortcuts by name or key...",
     quickPickNoMatch: "No matching shortcuts",
     voiceDiscardSuccess: "Discarded pending recording.",
@@ -564,6 +567,8 @@ const I18N = {
     packUnavailable: "Exporting and importing packages is not available in this build of syki::sok. Please update the app.",
 
     // Find & Replace & Navigation
+    findLabel: "Find",
+    replaceLabel: "Replace",
     findPlaceholder: "Find...",
     replacePlaceholder: "Replace...",
     btnReplace: "Replace",
@@ -741,6 +746,7 @@ const I18N = {
     goOllamaPullFailed: "Could not download the Gemma 4 E2B model",
     sectionTextLLM: "Writing & commands",
     piiMaskTitle: "Cloud Pre-Send Sensitive Masking",
+    piiPresetLabel: "Masking preset:",
     statPiiOnTooltip: "Sensitive masking before cloud send: ON (Click to turn OFF)",
     statPiiOffTooltip: "Sensitive masking before cloud send: OFF (Click to turn ON)",
     statPiiOnMsg: "Sensitive masking: ON",
@@ -918,6 +924,7 @@ const I18N = {
     themeVermilion: "Vermilion",
     themeCustom: "Your own color",
     accentCustomPick: "Pick a color",
+    accentCustomHexLabel: "Hex color",
     accentCustomHex: "The color as #rrggbb",
     accentHint: "Buttons, the selected tab and the highlights take this color. A color of your own gets text and tints that stay readable.",
     editorFontLabel: "Editor font:",
@@ -1640,6 +1647,7 @@ const I18N = {
     taskJumpNote: "Go to Note",
     taskOpenPane: "Open Session",
     settingsShowAdvanced: "Show advanced",
+    settingsSearchLabel: "Search settings",
     settingsSearchPlaceholder: "Search all settings (font, API key, sync...)",
     settingsSearchNoMatch: "No matching settings found.",
     aiOverrideSummary: "Connection & model override",
@@ -1890,6 +1898,8 @@ const I18N = {
     untitled: "無題",
 
     // Editor
+    editorLabel: "マークダウンエディタ",
+    editorSecondaryLabel: "セカンダリ マークダウンエディタ",
     editorPlaceholder: "ここにマークダウンを入力... (Tabキーで入力予測を確定、Ctrl+L でAIに質問)",
     editorSecondaryPlaceholder: "ここにマークダウンを入力...",
     rendererLoading: "レンダラー読み込み中...",
@@ -2074,6 +2084,7 @@ const I18N = {
     // Shortcuts Tab
     tabShortcuts: "ショートカット",
     shortcutsHint: "キーをクリックして新しいショートカットを入力できます",
+    shortcutsFilterLabel: "ショートカットを絞り込み",
     shortcutsFilterPlaceholder: "操作名やキーで絞り込み...",
     quickPickNoMatch: "一致するショートカットがありません",
     voiceDiscardSuccess: "録音ファイルを破棄しました",
@@ -2360,6 +2371,8 @@ const I18N = {
     packUnavailable: "このバージョンの syki::sok では、パッケージの書き出し・読み込みは使えません。アプリを更新してください。",
 
     // Find & Replace & Navigation
+    findLabel: "検索",
+    replaceLabel: "置換",
     findPlaceholder: "検索...",
     replacePlaceholder: "置換...",
     btnReplace: "置換",
@@ -2538,6 +2551,7 @@ const I18N = {
     goOllamaPullFailed: "Gemma 4 E2B モデルのダウンロードに失敗しました",
     sectionTextLLM: "文章・コマンド生成",
     piiMaskTitle: "クラウド送信前の機密マスキング",
+    piiPresetLabel: "マスキング強度:",
     statPiiOnTooltip: "クラウド送信前の機密マスキング: ON（クリックでOFF）",
     statPiiOffTooltip: "クラウド送信前の機密マスキング: OFF（クリックでON）",
     statPiiOnMsg: "機密マスキング: ON",
@@ -2715,6 +2729,7 @@ const I18N = {
     themeVermilion: "朱",
     themeCustom: "自分で選ぶ色",
     accentCustomPick: "色を選ぶ",
+    accentCustomHexLabel: "カラーコード (#rrggbb)",
     accentCustomHex: "色を #rrggbb で指定",
     accentHint: "ボタン、選択中のタブ、強調の色になります。自分で選んだ色には、読みやすい文字色と薄い色を自動で合わせます。",
     editorFontLabel: "エディタのフォント:",
@@ -3435,6 +3450,7 @@ const I18N = {
     taskJumpNote: "ノートへ",
     taskOpenPane: "開く",
     settingsShowAdvanced: "詳細設定を表示",
+    settingsSearchLabel: "設定を検索",
     settingsSearchPlaceholder: "すべての設定を検索 (フォント、APIキー、同期...)",
     settingsSearchNoMatch: "一致する設定項目が見つかりません。",
     aiOverrideSummary: "接続先・モデルを個別に設定",

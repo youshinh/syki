@@ -242,6 +242,7 @@
       <div id="find-replace-bar" class="find-replace-bar hidden" data-syki-part="find-bar">
         <div class="find-row">
           <button id="btn-toggle-replace" data-i18n-title="tipToggleReplace" class="btn-icon" title="Toggle Replace (Ctrl+H)">▶</button>
+          <label for="find-input" class="find-field-label" data-i18n="findLabel">Find</label>
           <div class="find-input-wrap">
             <input type="text" id="find-input" placeholder="Find..." data-i18n-placeholder="findPlaceholder" spellcheck="false">
             <span id="find-count" class="find-count" role="status" aria-live="polite">0/0</span>
@@ -254,6 +255,7 @@
           <button id="btn-find-close" data-i18n-title="tipCloseEsc" class="btn-icon" title="Close (Esc)">✕</button>
         </div>
         <div id="replace-row" class="replace-row hidden">
+          <label for="replace-input" class="find-field-label" data-i18n="replaceLabel">Replace</label>
           <div class="find-input-wrap replace-input-wrap">
             <input type="text" id="replace-input" placeholder="Replace..." data-i18n-placeholder="replacePlaceholder" spellcheck="false">
           </div>
@@ -264,7 +266,7 @@
       <!-- In-Place Non-Modal Ask Bar (Ctrl+L): the chip names what the question is about (selection / current line / whole note) -->
       <div id="inline-prompt-bar" class="inline-prompt-bar hidden" data-syki-part="inline-bar">
         <div class="inline-prompt-row">
-          <div id="inline-prompt-badge" class="inline-prompt-badge">AI</div>
+          <label id="inline-prompt-badge" class="inline-prompt-badge" for="inline-prompt-input" data-i18n="badgeAsk">Ask</label>
           <input type="text" id="inline-prompt-input" list="inline-prompt-suggestions" placeholder="Ask AI: summarize, translate, rewrite... (Enter to run, Esc to close)" data-i18n-placeholder="inlinePromptPlaceholder" spellcheck="false">
           <datalist id="inline-prompt-suggestions">
             <option value="/chat">チャット返信用 (Slack/Teams: 簡潔・口語調・迅速)</option>
@@ -323,7 +325,7 @@
       <!-- In-Place Non-Modal Command Bar (Ctrl+E): a shell command, or AI that writes it; Tab / the badge switches -->
       <div id="cli-filter-bar" class="inline-prompt-bar hidden">
         <div class="inline-prompt-row">
-          <div id="cli-filter-badge" class="inline-prompt-badge" data-i18n="cliFilterBadge" data-i18n-title="commandBarBadgeHint" title="Click or press Tab to switch between CLI and AI mode">CLI</div>
+          <label id="cli-filter-badge" class="inline-prompt-badge" for="cli-filter-input" data-i18n="cliFilterBadge" data-i18n-title="commandBarBadgeHint" title="Click or press Tab to switch between CLI and AI mode">CLI</label>
           <input type="text" id="cli-filter-input" list="cli-snippets" placeholder="Enter CLI command (e.g. sort, uniq, jq ., tr a-z A-Z, prettier)... (Enter to Run, Esc to Cancel)" data-i18n-placeholder="cliFilterPlaceholder" spellcheck="false" autocomplete="off">
           <datalist id="cli-snippets">
             <option value="sort" label="行を昇順ソート (Sort ascending)"></option>
@@ -357,6 +359,7 @@
         <div id="editor-wrapper">
           <div id="cursor-aura"></div>
           <div id="ghost-overlay"></div>
+          <label class="visually-hidden" for="editor" data-i18n="editorLabel">Markdown editor</label>
           <textarea id="editor" spellcheck="false" aria-describedby="stat-editor-exit-hint" data-i18n-placeholder="editorPlaceholder" placeholder="Type markdown here... (Press Tab to accept autocomplete, Ctrl+L for AI assist)"></textarea>
         </div>
       </div>
@@ -461,6 +464,7 @@
         <div id="secondary-editor-pane" class="secondary-editor-pane" data-syki-part="editor">
           <div id="secondary-line-numbers" class="line-numbers"></div>
           <div id="secondary-editor-wrapper" class="editor-wrapper">
+            <label class="visually-hidden" for="editor-secondary" data-i18n="editorSecondaryLabel">Secondary markdown editor</label>
             <textarea id="editor-secondary" spellcheck="false" aria-describedby="stat-editor-exit-hint" data-i18n-placeholder="editorSecondaryPlaceholder" placeholder="Type markdown here..."></textarea>
           </div>
         </div>
@@ -506,7 +510,7 @@
       </div>
       <div class="status-right">
         <!-- Every item on the right is a real <button> (a 24px target, in the Tab order). The AI item (status_ai.js) groups Text prediction / Suggestions / Voice tidy-up behind one popover and says which model answers. -->
-        <div id="stat-recording" class="clickable-badge recording-status hidden" role="group" title="Recording. Click to stop (Esc discards)" data-i18n-title="voiceStatusTitle"><span class="rec-dot" aria-hidden="true"></span><span class="rec-label"></span><span class="rec-time"></span><span class="rec-mode"></span><span role="button" tabindex="0" class="rec-split" aria-label="Split and continue"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" y1="5" x2="6" y2="19"/><polyline points="11 7 18 12 11 17"/></svg></span><span role="button" tabindex="0" class="rec-stop" aria-label="Stop"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg></span></div>
+        <div id="stat-recording" class="clickable-badge recording-status hidden" role="group" title="Recording. Click to stop (Esc discards)" data-i18n-title="voiceStatusTitle"><span class="rec-dot" aria-hidden="true"></span><span class="rec-label"></span><span class="rec-time"></span><span class="rec-mode"></span><button type="button" class="rec-split" aria-label="Split and continue" data-i18n-title="voiceSplitTitle"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" y1="5" x2="6" y2="19"/><polyline points="11 7 18 12 11 17"/></svg></button><button type="button" class="rec-stop" aria-label="Stop" data-i18n-title="voiceStopTitle"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg></button></div>
         <button type="button" id="stat-tasks" class="clickable-badge hidden" data-i18n-title="taskListTitle" title="Task list (Alt+T)"><span class="task-badge-spinner"></span><span id="stat-tasks-count">実行中: 0件</span></button>
         <button type="button" id="stat-high-contrast" class="clickable-badge status-high-contrast" aria-pressed="false" data-i18n-title="statHighContrastTooltip" title="High Contrast mode is off (Click to toggle)">High Contrast: OFF</button>
         <button type="button" id="stat-zoom" class="clickable-badge" data-i18n-title="statZoomTooltip" title="Zoom level (Click to reset)">100%</button>

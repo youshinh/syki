@@ -242,6 +242,7 @@
       out['--bg-preview'] = rgbToHex(blend(PAPER.sheet, fill, 0.04));
       out['--accent-rgb'] = chan(fill);
       out['--text-on-accent'] = rgbToHex(on);
+      out['--text-on-accent-hover'] = rgbToHex(onColor(hover));
       out['--text-badge'] = rgbToHex(on);
       out['--aura-gradient'] = 'radial-gradient(circle, ' + rgbaOf(fill, 0.12) + ' 0%, ' + rgbaOf(fill, 0.05) + ' 45%, ' + rgbaOf(fill, 0) + ' 75%)';
     } else {
@@ -261,10 +262,11 @@
       out['--accent-rgb'] = chan(hover);
       out['--bar-bottom-rgb'] = chan(bar);
       out['--text-on-accent'] = rgbToHex(on);
+      out['--text-on-accent-hover'] = rgbToHex(onColor(hover));
       out['--text-badge'] = rgbToHex(on);
       // The selected index tab is filled with the lighter hover colour on ink (--accent-rgb above), so its text is chosen against that
       // one; on paper the fill is the accent itself and --text-on-accent already is it.
-      out['--tab-ink-hi'] = rgbToHex(onColor(hover));
+      out['--tab-ink-hi'] = out['--text-on-accent-hover'];
       // The tint of a sticky note's paper (see noteTintFor): set only for a colour that is bright enough to need it.
       const tint = noteTintFor(hover);
       if (tint !== NOTE_TINT_INK) out['--note-tint-a'] = String(tint);

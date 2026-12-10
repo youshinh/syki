@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use syki_core::rpc::RpcEvent;
 
-use crate::ghost::{GHOST_RUNTIME_SIZE, GHOST_RUNTIME_URL};
+use crate::ghost::{GHOST_RUNTIME_SHA256, GHOST_RUNTIME_SIZE, GHOST_RUNTIME_URL};
 use crate::rpc_dispatch::EventSender;
 
 #[cfg(windows)]
@@ -144,14 +144,26 @@ pub fn resolve_lite_model_path(model: &str, data_dir: Option<&Path>) -> Option<P
     None
 }
 
-/// Resolves `llama-server.exe` (reusing `decision`/`ghost` sidecar runtimes or local `tools/`).
+fn trusted_runtime_dirs(data_dir: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(dd) = data_dir {
+        dirs.push(dd.join("models"));
+        dirs.push(dd.join("decision"));
+        dirs.push(dd.join("ghost"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            dirs.push(exe_dir.to_path_buf());
+        }
+    }
+    dirs
+}
+
+/// Resolves `llama-server.exe` from trusted app-owned directories only
+/// (`<data_dir>/models`, `<data_dir>/decision`, `<data_dir>/ghost`, `<exe_dir>`).
 pub fn resolve_lite_runtime_path(data_dir: Option<&Path>) -> Option<PathBuf> {
     let bin_name = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
-    let dirs = search_dirs(
-        data_dir,
-        &["decision", "ghost", "", "llama.cpp-b12818", "tools/llama.cpp-b12818"],
-    );
-    for dir in dirs {
+    for dir in trusted_runtime_dirs(data_dir) {
         let p = dir.join(bin_name);
         if p.is_file() {
             return Some(p);
@@ -510,37 +522,26 @@ pub fn install_lite_async(
             return;
         }
 
-        // 1. Ensure llama-server.exe exists
+        // 1. Ensure llama-server.exe exists (verified against pinned GHOST_RUNTIME_SHA256)
         if resolve_lite_runtime_path(Some(&data_dir)).is_none() {
             emit("runtime", "progress", 0, GHOST_RUNTIME_SIZE, "llama-server.exe");
-            let agent = ureq::AgentBuilder::new()
-                .timeout_connect(Duration::from_secs(15))
-                .timeout_read(Duration::from_secs(60))
-                .build();
-            match agent.get(GHOST_RUNTIME_URL).call() {
-                Ok(resp) => {
-                    let mut reader = resp.into_reader();
-                    let mut zip_bytes = Vec::new();
-                    let mut buf = [0u8; 65536];
-                    while let Ok(n) = reader.read(&mut buf) {
-                        if LITE_INSTALL_CANCELLED.load(Ordering::Acquire) {
-                            emit("runtime", "canceled", 0, GHOST_RUNTIME_SIZE, "");
-                            return;
-                        }
-                        if n == 0 {
-                            break;
-                        }
-                        zip_bytes.extend_from_slice(&buf[..n]);
-                        emit("runtime", "progress", zip_bytes.len() as u64, GHOST_RUNTIME_SIZE, "llama-server.exe");
-                    }
-                    if let Err(e) = crate::speech::extract_zip_filtered(
-                        &zip_bytes,
-                        &models_dir,
-                        &["llama-server.exe", "*.dll", "LICENSE*"],
-                    ) {
-                        emit("runtime", "error", 0, 0, &e);
-                        return;
-                    }
+            match crate::verified_download::download_and_extract_verified_zip(
+                GHOST_RUNTIME_URL,
+                GHOST_RUNTIME_SHA256,
+                GHOST_RUNTIME_SIZE,
+                "syki-lite-installer/1.0",
+                &LITE_INSTALL_CANCELLED,
+                &models_dir,
+                &["llama-server.exe", "*.dll", "LICENSE*"],
+                |done, total| {
+                    let tot = if total > 0 { total } else { GHOST_RUNTIME_SIZE };
+                    emit("runtime", "progress", done, tot, "llama-server.exe");
+                },
+            ) {
+                Ok(()) => {}
+                Err(e) if e == "__CANCELED__" => {
+                    emit("runtime", "canceled", 0, GHOST_RUNTIME_SIZE, "");
+                    return;
                 }
                 Err(e) => {
                     emit("runtime", "error", 0, 0, &format!("llama-server 取得失敗: {e}"));
@@ -614,5 +615,78 @@ mod tests {
         assert!(st.get("runtimeInstalled").is_some());
         assert!(st.get("v3Installed").is_some());
         assert!(st.get("v5Installed").is_some());
+    }
+
+    #[test]
+    fn resolve_lite_runtime_path_restricts_to_trusted_dirs() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("syki-lite-rt-dirs-{nanos}"));
+        let data_dir = root.join("data");
+        let models_dir = data_dir.join("models");
+        std::fs::create_dir_all(&models_dir).unwrap();
+
+        let bin_name = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
+
+        // Untrusted directory outside app-owned subdirs must not be included
+        let dirs = trusted_runtime_dirs(Some(&data_dir));
+        assert!(dirs.contains(&data_dir.join("models")));
+        assert!(dirs.contains(&data_dir.join("decision")));
+        assert!(dirs.contains(&data_dir.join("ghost")));
+        if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
+            let hp = PathBuf::from(home);
+            assert!(
+                !dirs.contains(&hp),
+                "trusted_runtime_dirs must not include USERPROFILE/HOME root"
+            );
+        }
+
+        // Placing runtime in <data_dir>/models resolves it
+        let trusted_bin = models_dir.join(bin_name);
+        std::fs::write(&trusted_bin, b"stub-runtime").unwrap();
+        assert_eq!(resolve_lite_runtime_path(Some(&data_dir)), Some(trusted_bin));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn lite_runtime_downloader_rejects_corrupted_bytes_without_extracting() {
+        use std::io::Cursor;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("syki-lite-corrupt-zip-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cancel = AtomicBool::new(false);
+
+        let corrupted_bytes = b"PK\x03\x04corrupted-llama-server-archive";
+        let mut cursor = Cursor::new(corrupted_bytes.as_slice());
+        let err = crate::verified_download::verify_and_extract_zip_from_reader(
+            &mut cursor,
+            GHOST_RUNTIME_SHA256,
+            corrupted_bytes.len() as u64,
+            &cancel,
+            &dir,
+            &["llama-server.exe", "*.dll", "LICENSE*"],
+            |_, _| {},
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("SHA-256 verification failed"),
+            "expected SHA-256 mismatch error, got: {err}"
+        );
+        assert!(
+            !dir.join("llama-server.exe").exists(),
+            "llama-server.exe must not be written when archive SHA-256 mismatches"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

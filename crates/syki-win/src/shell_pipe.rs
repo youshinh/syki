@@ -1,5 +1,6 @@
-//! Shell Pipe (`Ctrl+E`) execution via `cmd.exe /d /c` with `CREATE_NO_WINDOW`,
-//! ANSI stripping, 10 MiB output cap, timeout, and cancellation (#06).
+//! Shell Pipe (`Ctrl+E`) execution with direct argv preference and optional
+//! `cmd.exe /d /s /c` fallback, `CREATE_NO_WINDOW`, ANSI stripping, 10 MiB
+//! output cap, timeout, and cancellation (#06).
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -19,12 +20,197 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const MAX_CLI_OUTPUT_BYTES: usize = 10 * 1024 * 1024;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Built-in commands handled internally by `cmd.exe` (no standalone executable).
+const CMD_BUILTINS: &[&str] = &[
+    "assoc", "break", "call", "cd", "chdir", "cls", "color", "copy", "date", "del", "dir", "echo",
+    "endlocal", "erase", "for", "ftype", "goto", "if", "md", "mkdir", "mklink", "move", "path",
+    "pause", "popd", "prompt", "pushd", "rd", "rem", "ren", "rename", "rmdir", "set", "setlocal",
+    "shift", "start", "time", "title", "type", "ver", "verify", "vol",
+];
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandResult {
     pub output: String,
     pub error: String,
     pub exit_code: i32,
+}
+
+/// Parsed representation of a CLI filter command line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParsedCommand {
+    /// Direct executable invocation without spawning `cmd.exe`.
+    Direct { program: String, args: Vec<String> },
+    /// Command requires `cmd.exe /d /s /c` (shell metacharacters or built-in).
+    Shell { raw: String },
+}
+
+impl ParsedCommand {
+    /// Returns the `(program, args)` tuple to evaluate against `PolicyDecisionEngine`.
+    pub fn policy_target(&self) -> (&str, Vec<String>) {
+        match self {
+            ParsedCommand::Direct { program, args } => (program.as_str(), args.clone()),
+            ParsedCommand::Shell { raw } => (
+                "cmd.exe",
+                vec![
+                    "/d".to_string(),
+                    "/s".to_string(),
+                    "/c".to_string(),
+                    raw.clone(),
+                ],
+            ),
+        }
+    }
+
+    /// Reconstructs a normalized string representation for secondary validation.
+    fn command_text(&self) -> String {
+        match self {
+            ParsedCommand::Direct { program, args } => {
+                if args.is_empty() {
+                    program.clone()
+                } else {
+                    let mut parts = Vec::with_capacity(args.len() + 1);
+                    parts.push(program.as_str());
+                    for arg in args {
+                        parts.push(arg.as_str());
+                    }
+                    parts.join(" ")
+                }
+            }
+            ParsedCommand::Shell { raw } => raw.clone(),
+        }
+    }
+}
+
+fn is_shell_metachar(ch: char) -> bool {
+    matches!(ch, '|' | '&' | '<' | '>' | '^' | '%' | ';' | '(' | ')')
+}
+
+/// Parses a CLI filter command line into a direct `(program, args)` invocation
+/// when possible, or [`ParsedCommand::Shell`] when shell metacharacters or
+/// `cmd.exe` built-ins are present.
+pub fn parse_cli_command(cmd: &str) -> Result<ParsedCommand, String> {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return Err("command is empty".to_string());
+    }
+    if trimmed.contains('\0') {
+        return Err("command contains NUL byte".to_string());
+    }
+    if trimmed.contains('\r') || trimmed.contains('\n') {
+        return Ok(ParsedCommand::Shell {
+            raw: trimmed.to_string(),
+        });
+    }
+
+    let chars: Vec<char> = trimmed.chars().collect();
+    let mut tokens: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut token_started = false;
+    let mut in_quotes = false;
+    let mut i = 0;
+
+    while i < chars.len() {
+        let ch = chars[i];
+        if !in_quotes && is_shell_metachar(ch) {
+            return Ok(ParsedCommand::Shell {
+                raw: trimmed.to_string(),
+            });
+        }
+
+        if !in_quotes && ch.is_whitespace() {
+            if token_started {
+                tokens.push(std::mem::take(&mut current));
+                token_started = false;
+            }
+            i += 1;
+            continue;
+        }
+
+        if ch == '\\' {
+            // Match Windows CommandLineToArgvW backslash-before-quote rules so
+            // paths like "C:\Program Files\tool.exe" preserve backslashes verbatim.
+            let mut backslashes = 0;
+            while i < chars.len() && chars[i] == '\\' {
+                backslashes += 1;
+                i += 1;
+            }
+            token_started = true;
+            if i < chars.len() && chars[i] == '"' {
+                for _ in 0..(backslashes / 2) {
+                    current.push('\\');
+                }
+                if backslashes % 2 == 1 {
+                    current.push('"');
+                    i += 1;
+                }
+            } else {
+                for _ in 0..backslashes {
+                    current.push('\\');
+                }
+            }
+            continue;
+        }
+
+        if ch == '"' {
+            token_started = true;
+            in_quotes = !in_quotes;
+            i += 1;
+            continue;
+        }
+
+        token_started = true;
+        current.push(ch);
+        i += 1;
+    }
+
+    if in_quotes {
+        return Err("unterminated quote in command".to_string());
+    }
+    if token_started {
+        tokens.push(current);
+    }
+
+    let mut iter = tokens.into_iter();
+    let Some(program) = iter.next() else {
+        return Err("command is empty".to_string());
+    };
+    if program.is_empty() {
+        return Err("command is empty".to_string());
+    }
+
+    let has_path_sep = program.contains('/') || program.contains('\\');
+    if !has_path_sep && CMD_BUILTINS.contains(&program.to_ascii_lowercase().as_str()) {
+        return Ok(ParsedCommand::Shell {
+            raw: trimmed.to_string(),
+        });
+    }
+
+    let args: Vec<String> = iter.collect();
+    Ok(ParsedCommand::Direct { program, args })
+}
+
+/// Normalizes a command string for secondary defense-in-depth pattern checks:
+/// strips Windows `cmd.exe` caret escapes (`^`), collapses consecutive
+/// whitespace into a single ASCII space, and lowercases ASCII characters.
+fn normalize_for_validation(cmd: &str) -> String {
+    let mut out = String::with_capacity(cmd.len());
+    let mut prev_space = false;
+    for ch in cmd.trim().chars() {
+        if ch == '^' {
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !prev_space && !out.is_empty() {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(ch.to_ascii_lowercase());
+            prev_space = false;
+        }
+    }
+    out
 }
 
 /// Strips ANSI CSI and OSC escape sequences from command output.
@@ -70,13 +256,15 @@ pub fn strip_ansi(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Rejects empty or obviously catastrophic shell commands before spawning `cmd.exe`.
+/// Secondary defense-in-depth check that rejects empty or obviously catastrophic
+/// command patterns after normalizing whitespace and caret escapes.
+/// Authorization is enforced by `PolicyDecisionEngine`, never by this blocklist.
 pub fn validate_cli_command(cmd: &str) -> Result<(), String> {
     let trimmed = cmd.trim();
     if trimmed.is_empty() {
         return Err("command is empty".to_string());
     }
-    let lower = trimmed.to_ascii_lowercase();
+    let normalized = normalize_for_validation(trimmed);
     let blocked = [
         "format ",
         "diskpart",
@@ -105,7 +293,7 @@ pub fn validate_cli_command(cmd: &str) -> Result<(), String> {
         "bitsadmin /transfer",
     ];
     for pat in blocked {
-        if lower.contains(pat) {
+        if normalized.contains(pat) {
             return Err(format!("blocked dangerous command pattern: {pat}"));
         }
     }
@@ -139,24 +327,13 @@ fn read_capped<R: Read>(mut reader: R, cap: usize) -> String {
     text
 }
 
-/// Runs `cmd_str` via `cmd.exe /d /c` with `input` piped to stdin and optional cancellation flag.
-pub fn run_command_filter(
-    cmd_str: &str,
+fn run_child_process(
+    mut command: Command,
+    spawn_label: &str,
     input: &str,
     cancel_flag: Option<Arc<AtomicBool>>,
 ) -> CommandResult {
-    let trimmed = cmd_str.trim();
-    if let Err(reason) = validate_cli_command(trimmed) {
-        return CommandResult {
-            output: String::new(),
-            error: reason,
-            exit_code: 126,
-        };
-    }
-
-    let mut child = match Command::new("cmd.exe")
-        .raw_arg("/d /s /c")
-        .raw_arg(format!("\"{trimmed}\""))
+    let mut child = match command
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -167,7 +344,7 @@ pub fn run_command_filter(
         Err(e) => {
             return CommandResult {
                 output: String::new(),
-                error: format!("failed to spawn cmd.exe: {e}"),
+                error: format!("failed to spawn {spawn_label}: {e}"),
                 exit_code: 1,
             };
         }
@@ -240,6 +417,64 @@ pub fn run_command_filter(
     }
 }
 
+/// Executes a pre-parsed command directly via `Command::new(&program).args(&args)`
+/// for [`ParsedCommand::Direct`], or via `cmd.exe /d /s /c` only when
+/// [`ParsedCommand::Shell`] was explicitly approved by `PolicyDecisionEngine`.
+pub fn run_parsed_command(
+    parsed: &ParsedCommand,
+    input: &str,
+    cancel_flag: Option<Arc<AtomicBool>>,
+) -> CommandResult {
+    let check_text = parsed.command_text();
+    if let Err(reason) = validate_cli_command(&check_text) {
+        return CommandResult {
+            output: String::new(),
+            error: reason,
+            exit_code: 126,
+        };
+    }
+
+    match parsed {
+        ParsedCommand::Direct { program, args } => {
+            let mut cmd = Command::new(program);
+            cmd.args(args);
+            run_child_process(cmd, program, input, cancel_flag)
+        }
+        ParsedCommand::Shell { raw } => {
+            let mut cmd = Command::new("cmd.exe");
+            cmd.raw_arg("/d /s /c").raw_arg(format!("\"{raw}\""));
+            run_child_process(cmd, "cmd.exe", input, cancel_flag)
+        }
+    }
+}
+
+/// Parses and runs `cmd_str` (preferring direct argv execution over `cmd.exe`)
+/// with `input` piped to stdin and an optional cancellation flag.
+pub fn run_command_filter(
+    cmd_str: &str,
+    input: &str,
+    cancel_flag: Option<Arc<AtomicBool>>,
+) -> CommandResult {
+    if let Err(reason) = validate_cli_command(cmd_str) {
+        return CommandResult {
+            output: String::new(),
+            error: reason,
+            exit_code: 126,
+        };
+    }
+    let parsed = match parse_cli_command(cmd_str) {
+        Ok(p) => p,
+        Err(reason) => {
+            return CommandResult {
+                output: String::new(),
+                error: reason,
+                exit_code: 126,
+            };
+        }
+    };
+    run_parsed_command(&parsed, input, cancel_flag)
+}
+
 /// Tracks active async `Ctrl+E` command filter runs so `cancelCommandFilter` can abort them.
 #[derive(Default)]
 pub struct ShellPipeManager {
@@ -286,6 +521,42 @@ impl ShellPipeManager {
         });
     }
 
+    /// Runs an already policy-approved [`ParsedCommand`] asynchronously and emits `cli:result`.
+    pub fn run_parsed_async(
+        &self,
+        req_id: String,
+        parsed: ParsedCommand,
+        input: String,
+        sender: Option<EventSender>,
+    ) {
+        let flag = Arc::new(AtomicBool::new(false));
+        self.cancels
+            .lock()
+            .expect("cancels mutex")
+            .insert(req_id.clone(), Arc::clone(&flag));
+        let cancels = Arc::clone(&self.cancels);
+
+        std::thread::spawn(move || {
+            let res = run_parsed_command(&parsed, &input, Some(flag));
+            cancels.lock().expect("cancels mutex").remove(&req_id);
+            if let Some(tx) = sender {
+                let err_str = if res.exit_code != 0 && !res.error.is_empty() {
+                    res.error.clone()
+                } else {
+                    String::new()
+                };
+                tx(RpcEvent {
+                    topic: "cli:result".to_string(),
+                    payload: json!({
+                        "reqId": req_id,
+                        "result": res,
+                        "error": err_str
+                    }),
+                });
+            }
+        });
+    }
+
     pub fn cancel(&self, req_id: &str) -> bool {
         if let Some(flag) = self.cancels.lock().expect("cancels mutex").get(req_id) {
             flag.store(true, Ordering::Release);
@@ -311,11 +582,66 @@ mod tests {
     fn validate_cli_command_blocks_empty_and_dangerous_patterns() {
         assert!(validate_cli_command("   ").is_err());
         assert!(validate_cli_command("format C:").is_err());
+        assert!(validate_cli_command("format  C:").is_err());
+        assert!(validate_cli_command("f^ormat C:").is_err());
+        assert!(validate_cli_command("f^o^r^m^a^t\t  C:").is_err());
         assert!(validate_cli_command("findstr /n foo").is_ok());
     }
 
     #[test]
-    fn run_command_filter_pipes_stdin_through_cmd() {
+    fn parse_cli_command_prefers_direct_argv_and_preserves_quotes_and_unicode() {
+        assert_eq!(
+            parse_cli_command("findstr /i world").unwrap(),
+            ParsedCommand::Direct {
+                program: "findstr".to_string(),
+                args: vec!["/i".to_string(), "world".to_string()],
+            }
+        );
+
+        assert_eq!(
+            parse_cli_command(r#""C:\Program Files\My Tool\tool.exe" --label "こんにちは 世界""#)
+                .unwrap(),
+            ParsedCommand::Direct {
+                program: r"C:\Program Files\My Tool\tool.exe".to_string(),
+                args: vec!["--label".to_string(), "こんにちは 世界".to_string()],
+            }
+        );
+
+        // Semicolons or pipes inside double quotes stay direct argv arguments.
+        assert_eq!(
+            parse_cli_command(r#"node -e "const x = 1; console.log(x)""#).unwrap(),
+            ParsedCommand::Direct {
+                program: "node".to_string(),
+                args: vec!["-e".to_string(), "const x = 1; console.log(x)".to_string()],
+            }
+        );
+    }
+
+    #[test]
+    fn parse_cli_command_routes_shell_syntax_and_builtins_to_cmd() {
+        for shell_cmd in [
+            "echo ok",
+            "findstr foo | sort",
+            "findstr foo > out.txt",
+            "f^ormat C:",
+            "findstr a && findstr b",
+        ] {
+            let parsed = parse_cli_command(shell_cmd).unwrap();
+            assert!(
+                matches!(parsed, ParsedCommand::Shell { .. }),
+                "expected Shell for `{shell_cmd}`, got {parsed:?}"
+            );
+            let (prog, _) = parsed.policy_target();
+            assert_eq!(prog, "cmd.exe");
+        }
+
+        assert!(parse_cli_command("").is_err());
+        assert!(parse_cli_command("   ").is_err());
+        assert!(parse_cli_command("findstr \"unterminated").is_err());
+    }
+
+    #[test]
+    fn run_command_filter_pipes_stdin_directly() {
         let res = run_command_filter("findstr /i world", "hello\nworld\nbye\n", None);
         assert_eq!(res.exit_code, 0);
         assert!(res.output.trim().contains("world"));
