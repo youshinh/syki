@@ -553,6 +553,10 @@
       hideCursorAura(true);
       triggerCursorAuraDebounced();
       if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks();
+      if (window.LineGutter && window.LineGutter.invalidate) {
+        window.LineGutter.invalidate(editorEl);
+        if (editorSecondary) window.LineGutter.invalidate(editorSecondary);
+      }
       scheduleUpdateLineNumbers();
       scheduleUpdateSecondaryLineNumbers();
     }
@@ -2985,10 +2989,21 @@
     }
     if (rows) {
       if (gutter.wrapped && gutter.lines === lines && gutter.lastRows === rows) return;
+      const prevRows = gutter.wrapped ? gutter.lastRows : null;
+      const prevLines = gutter.wrapped ? gutter.lines : 0;
       const blockCount = Math.ceil(lines / GUTTER_BLOCK_LINES);
       while (gutter.blocks.length > blockCount) { el.removeChild(gutter.blocks.pop()); gutter.texts.pop(); }
       for (let b = 0; b < blockCount; b++) {
-        const s = window.LineGutter.gutterBlockText(b * GUTTER_BLOCK_LINES, Math.min((b + 1) * GUTTER_BLOCK_LINES, lines), rows);
+        const from = b * GUTTER_BLOCK_LINES;
+        const to = Math.min((b + 1) * GUTTER_BLOCK_LINES, lines);
+        if (b < gutter.blocks.length && prevRows && Math.min((b + 1) * GUTTER_BLOCK_LINES, prevLines) === to && prevRows.length >= to) {
+          let same = true;
+          for (let i = from; i < to; i++) {
+            if (prevRows[i] !== rows[i]) { same = false; break; }
+          }
+          if (same) continue;
+        }
+        const s = window.LineGutter.gutterBlockText(from, to, rows);
         if (b < gutter.blocks.length) {
           if (gutter.texts[b] !== s) gutter.blocks[b].textContent = s;
         } else {
@@ -3167,15 +3182,24 @@
       if (lineNumbersTimer) return;
       lineNumbersTimer = setTimeout(() => {
         lineNumbersTimer = null;
-        requestAnimationFrame(() => updateLineNumbers());
+        if (lineNumbersScheduled) return;
+        lineNumbersScheduled = true;
+        requestAnimationFrame(() => {
+          setTimeout(() => {
+            lineNumbersScheduled = false;
+            updateLineNumbers();
+          }, 0);
+        });
       }, LINE_NUMBERS_THROTTLE_MS);
       return;
     }
     if (lineNumbersScheduled) return;
     lineNumbersScheduled = true;
     requestAnimationFrame(() => {
-      lineNumbersScheduled = false;
-      updateLineNumbers();
+      setTimeout(() => {
+        lineNumbersScheduled = false;
+        updateLineNumbers();
+      }, 0);
     });
   }
 
@@ -3184,8 +3208,10 @@
     if (secondaryLineNumbersScheduled) return;
     secondaryLineNumbersScheduled = true;
     requestAnimationFrame(() => {
-      secondaryLineNumbersScheduled = false;
-      updateSecondaryLineNumbers();
+      setTimeout(() => {
+        secondaryLineNumbersScheduled = false;
+        updateSecondaryLineNumbers();
+      }, 0);
     });
   }
 
@@ -8227,6 +8253,10 @@
     // The link underlines take the editor's font, so they follow a zoom. So do the wrapped lines
     // in the line-number gutter: a bigger font wraps more.
     if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks();
+    if (window.LineGutter && window.LineGutter.invalidate) {
+      window.LineGutter.invalidate(editorEl);
+      if (editorSecondary) window.LineGutter.invalidate(editorSecondary);
+    }
     scheduleUpdateLineNumbers();
     scheduleUpdateSecondaryLineNumbers();
     renderZoomStatus();
@@ -8250,7 +8280,12 @@
   // new width means measuring the long lines again.)
   if (typeof ResizeObserver === 'function') {
     let gutterResizeTimer = null;
-    const gutterResizeObserver = new ResizeObserver(() => {
+    const gutterResizeObserver = new ResizeObserver((entries) => {
+      if (window.LineGutter && window.LineGutter.invalidate) {
+        for (let i = 0; i < entries.length; i++) {
+          window.LineGutter.invalidate(entries[i].target);
+        }
+      }
       clearTimeout(gutterResizeTimer);
       gutterResizeTimer = setTimeout(() => {
         scheduleUpdateLineNumbers();
