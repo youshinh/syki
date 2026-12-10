@@ -15,6 +15,19 @@
     let settingsTabTaskTimer = null;
     let modelTabInitialized = false;
     let providerDetectReqToken = 0;
+    let openerEl = null;
+
+    function isRestorableOpener(el) {
+      if (!el || typeof el.focus !== 'function') return false;
+      if (el.isConnected === false) return false;
+      if (el.disabled) return false;
+      if (typeof el.checkVisibility === 'function' && !el.checkVisibility()) return false;
+      if (typeof el.getBoundingClientRect === 'function') {
+        const r = el.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) return false;
+      }
+      return true;
+    }
 
     function resetTabInit() {
       modelTabInitialized = false;
@@ -157,6 +170,13 @@
       if (settingsModal && !settingsModal.classList.contains('hidden') && !refreshRequested) {
         if (tabBtnGeneral && !settingsModal.contains(doc.activeElement)) tabBtnGeneral.focus();
         return;
+      }
+
+      const active = doc && doc.activeElement;
+      if (active && active !== doc.body && (!settingsModal || !settingsModal.contains || !settingsModal.contains(active))) {
+        openerEl = active;
+      } else {
+        openerEl = null;
       }
 
       const config = deps.getConfig();
@@ -461,6 +481,12 @@
       if (deps.clearRecordingAction) deps.clearRecordingAction();
       const els = deps.getElements ? deps.getElements() : {};
       if (els.settingsModal) els.settingsModal.classList.add('hidden');
+      const opener = openerEl;
+      openerEl = null;
+      if (isRestorableOpener(opener)) {
+        opener.focus();
+        return;
+      }
       const editor = deps.getActiveEditor ? deps.getActiveEditor() : null;
       if (editor) editor.focus();
     }

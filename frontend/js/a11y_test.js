@@ -380,7 +380,392 @@ function makeFakeDom(lang) {
   console.log('PASS: app.js focusChrome handler keeps F6 / Shift+F6 working when focusChrome is cleared.');
 }
 
-// 8. A11y.announce() polite and assertive live regions
+// 8. Markup assertions for #stat-zoom, #zoom-popover, and partials/pii-confirm-modal.html
+{
+  const indexHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
+  assert.match(
+    indexHtml,
+    /<button\b[^>]*id="stat-zoom"[^>]*aria-haspopup="dialog"[^>]*aria-expanded="false"[^>]*aria-controls="zoom-popover"/,
+    '#stat-zoom should declare aria-haspopup="dialog", aria-expanded="false", and aria-controls="zoom-popover"'
+  );
+  assert.match(
+    indexHtml,
+    /<div\b[^>]*id="zoom-popover"[^>]*role="dialog"[^>]*aria-modal="false"/,
+    '#zoom-popover should declare role="dialog" and aria-modal="false"'
+  );
+
+  const piiHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'partials', 'pii-confirm-modal.html'), 'utf8');
+  const piiBackdropTag = piiHtml.match(/<div\b[^>]*id="pii-confirm-modal"[^>]*>/);
+  assert.ok(piiBackdropTag, 'should find #pii-confirm-modal backdrop in partials/pii-confirm-modal.html');
+  assert.ok(!/\brole="dialog"/.test(piiBackdropTag[0]), '#pii-confirm-modal backdrop must not declare role="dialog"');
+  assert.ok(!/\baria-modal=/.test(piiBackdropTag[0]), '#pii-confirm-modal backdrop must not declare aria-modal');
+  assert.match(
+    piiHtml,
+    /<div\b[^>]*class="modal-card"[^>]*role="dialog"[^>]*aria-modal="true"[^>]*aria-labelledby="pii-confirm-title"/,
+    '#pii-confirm-modal .modal-card should declare role="dialog", aria-modal="true", and aria-labelledby="pii-confirm-title"'
+  );
+  console.log('PASS: markup attributes verified for #stat-zoom, #zoom-popover, and #pii-confirm-modal.');
+}
+
+// 9. Single dialog role normalization, dynamic modal observation, registerDialog, and bindPopover
+{
+  // Lightweight DOM + MutationObserver harness for Node unit tests
+  function createInteractiveDom() {
+    const observers = [];
+    class FakeMutationObserver {
+      constructor(cb) {
+        this.cb = cb;
+        this.targets = [];
+        this.disconnected = false;
+        observers.push(this);
+      }
+      observe(target, opts) {
+        this.targets.push({ target, opts });
+      }
+      disconnect() {
+        this.disconnected = true;
+      }
+      notify(target, records) {
+        if (this.disconnected) return;
+        for (const t of this.targets) {
+          if (t.target === target) {
+            this.cb(records, this);
+            break;
+          }
+        }
+      }
+    }
+
+    function emitMutation(target, record) {
+      for (const obs of observers.slice()) {
+        obs.notify(target, [record]);
+      }
+    }
+
+    const docListeners = {};
+    const winListeners = {};
+    const byId = {};
+
+    function makeNode(tagName, id, classes) {
+      const attrs = new Map();
+      const classSet = new Set(classes || []);
+      const listeners = {};
+      const node = {
+        nodeType: 1,
+        tagName: (tagName || 'DIV').toUpperCase(),
+        id: id || '',
+        disabled: false,
+        isConnected: true,
+        parentNode: null,
+        children: [],
+        _visible: true,
+        classList: {
+          add(...cs) {
+            let changed = false;
+            for (const c of cs) {
+              if (!classSet.has(c)) { classSet.add(c); changed = true; }
+            }
+            if (changed) emitMutation(node, { type: 'attributes', attributeName: 'class', target: node });
+          },
+          remove(...cs) {
+            let changed = false;
+            for (const c of cs) {
+              if (classSet.has(c)) { classSet.delete(c); changed = true; }
+            }
+            if (changed) emitMutation(node, { type: 'attributes', attributeName: 'class', target: node });
+          },
+          contains: (c) => classSet.has(c),
+        },
+        getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+        setAttribute: (k, v) => attrs.set(k, String(v)),
+        hasAttribute: (k) => attrs.has(k),
+        removeAttribute: (k) => attrs.delete(k),
+        getBoundingClientRect: () => (node._visible && !classSet.has('hidden') ? { width: 100, height: 30 } : { width: 0, height: 0 }),
+        checkVisibility: () => node._visible && !classSet.has('hidden') && node.isConnected,
+        focus() {
+          if (this.disabled) return;
+          doc.activeElement = this;
+          doc.dispatch('focusin', { target: this });
+        },
+        appendChild(child) {
+          child.parentNode = this;
+          child.isConnected = true;
+          this.children.push(child);
+          if (child.id) byId[child.id] = child;
+          emitMutation(this, { type: 'childList', addedNodes: [child], removedNodes: [] });
+          return child;
+        },
+        removeChild(child) {
+          const idx = this.children.indexOf(child);
+          if (idx >= 0) this.children.splice(idx, 1);
+          child.parentNode = null;
+          child.isConnected = false;
+          emitMutation(this, { type: 'childList', addedNodes: [], removedNodes: [child] });
+          return child;
+        },
+        remove() {
+          if (this.parentNode) this.parentNode.removeChild(this);
+        },
+        contains(other) {
+          let cur = other;
+          while (cur) {
+            if (cur === this) return true;
+            cur = cur.parentNode;
+          }
+          return false;
+        },
+        closest(sel) {
+          let cur = this;
+          while (cur) {
+            if (sel === '.modal-backdrop' && cur.classList.contains('modal-backdrop')) return cur;
+            cur = cur.parentNode;
+          }
+          return null;
+        },
+        get firstElementChild() {
+          return this.children[0] || null;
+        },
+        querySelector(sel) {
+          return this.querySelectorAll(sel)[0] || null;
+        },
+        querySelectorAll(sel) {
+          const out = [];
+          const walk = (n) => {
+            for (const c of n.children) {
+              if (matchesSelector(c, sel)) out.push(c);
+              walk(c);
+            }
+          };
+          walk(this);
+          return out;
+        },
+        addEventListener(type, fn) {
+          (listeners[type] = listeners[type] || []).push(fn);
+        },
+        removeEventListener(type, fn) {
+          if (!listeners[type]) return;
+          listeners[type] = listeners[type].filter((f) => f !== fn);
+        },
+        dispatch(type, ev) {
+          const event = Object.assign({
+            target: this,
+            preventDefault() { this.defaultPrevented = true; },
+            stopPropagation() { this.propagationStopped = true; }
+          }, ev || {});
+          (listeners[type] || []).slice().forEach((fn) => fn(event));
+          return event;
+        }
+      };
+      if (id) byId[id] = node;
+      return node;
+    }
+
+    function matchesSelector(el, sel) {
+      if (!sel) return false;
+      const parts = sel.split(',').map((s) => s.trim());
+      return parts.some((p) => {
+        if (p === '.modal-backdrop') return el.classList.contains('modal-backdrop');
+        if (p === '.modal-card') return el.classList.contains('modal-card');
+        if (p === 'h1' || p === 'h2' || p === 'h3' || p === 'h4') return el.tagName === p.toUpperCase();
+        if (p === '[id$="-title"]') return !!(el.id && el.id.endsWith('-title'));
+        if (p.startsWith('button')) return el.tagName === 'BUTTON' && (!p.includes(':not([disabled])') || !el.disabled);
+        if (p.startsWith('select')) return el.tagName === 'SELECT' && (!p.includes(':not([disabled])') || !el.disabled);
+        if (p.startsWith('input')) return el.tagName === 'INPUT' && (!p.includes(':not([disabled])') || !el.disabled);
+        if (p.startsWith('textarea')) return el.tagName === 'TEXTAREA' && (!p.includes(':not([disabled])') || !el.disabled);
+        if (p.startsWith('#')) return el.id === p.slice(1);
+        return false;
+      });
+    }
+
+    const html = makeNode('HTML', '', []);
+    html.lang = 'en';
+    const body = makeNode('BODY', '', []);
+    const editor = makeNode('TEXTAREA', 'editor', []);
+    body.appendChild(editor);
+
+    const doc = {
+      documentElement: html,
+      body: body,
+      activeElement: body,
+      getElementById: (id) => byId[id] || null,
+      querySelectorAll: (sel) => body.querySelectorAll(sel),
+      addEventListener(type, fn) {
+        (docListeners[type] = docListeners[type] || []).push(fn);
+      },
+      removeEventListener(type, fn) {
+        if (!docListeners[type]) return;
+        docListeners[type] = docListeners[type].filter((f) => f !== fn);
+      },
+      dispatch(type, ev) {
+        const event = Object.assign({
+          preventDefault() { this.defaultPrevented = true; },
+          stopPropagation() { this.propagationStopped = true; }
+        }, ev || {});
+        (docListeners[type] || []).slice().forEach((fn) => fn(event));
+        return event;
+      }
+    };
+
+    const win = {
+      addEventListener(type, fn) {
+        (winListeners[type] = winListeners[type] || []).push(fn);
+      },
+      removeEventListener(type, fn) {
+        if (!winListeners[type]) return;
+        winListeners[type] = winListeners[type].filter((f) => f !== fn);
+      }
+    };
+
+    return { doc, win, body, editor, makeNode, FakeMutationObserver };
+  }
+
+  const prevMO = globalThis.MutationObserver;
+  const prevRAF = globalThis.requestAnimationFrame;
+  try {
+    const env = createInteractiveDom();
+    globalThis.MutationObserver = env.FakeMutationObserver;
+    globalThis.requestAnimationFrame = (fn) => fn();
+
+    // Pre-existing modal with duplicate role="dialog" on backdrop should normalize onto .modal-card
+    const piiBackdrop = env.makeNode('DIV', 'pii-confirm-modal', ['modal-backdrop', 'hidden']);
+    piiBackdrop.setAttribute('role', 'dialog');
+    piiBackdrop.setAttribute('aria-modal', 'true');
+    piiBackdrop.setAttribute('aria-labelledby', 'pii-confirm-title');
+    const piiCard = env.makeNode('DIV', '', ['modal-card']);
+    const piiTitle = env.makeNode('H3', 'pii-confirm-title', []);
+    const piiSend = env.makeNode('BUTTON', 'btn-pii-confirm-send', []);
+    piiCard.appendChild(piiTitle);
+    piiCard.appendChild(piiSend);
+    piiBackdrop.appendChild(piiCard);
+    env.body.appendChild(piiBackdrop);
+
+    A11y.init(env.doc);
+    assert.strictEqual(piiBackdrop.getAttribute('role'), null, 'markDialogs removes role="dialog" from .modal-backdrop');
+    assert.strictEqual(piiBackdrop.getAttribute('aria-modal'), null, 'markDialogs removes aria-modal from .modal-backdrop');
+    assert.strictEqual(piiCard.getAttribute('role'), 'dialog', 'markDialogs sets role="dialog" on .modal-card');
+    assert.strictEqual(piiCard.getAttribute('aria-modal'), 'true', 'markDialogs sets aria-modal="true" on .modal-card');
+    assert.strictEqual(piiCard.getAttribute('aria-labelledby'), 'pii-confirm-title', 'markDialogs preserves aria-labelledby on .modal-card');
+
+    // Dynamic modal inserted into document.body (like #ai-activity-log-modal)
+    const triggerBtn = env.makeNode('BUTTON', 'btn-open-log', []);
+    env.body.appendChild(triggerBtn);
+    triggerBtn.focus();
+    assert.strictEqual(env.doc.activeElement, triggerBtn);
+
+    const dynBackdrop = env.makeNode('DIV', 'ai-activity-log-modal', ['modal-backdrop']);
+    const dynCard = env.makeNode('DIV', '', ['modal-card']);
+    const dynTitle = env.makeNode('H3', '', []);
+    const dynDisabled = env.makeNode('BUTTON', 'dyn-disabled', []);
+    dynDisabled.disabled = true;
+    const dynClear = env.makeNode('BUTTON', 'dyn-clear', []);
+    const dynClose = env.makeNode('BUTTON', 'dyn-close', []);
+    dynCard.appendChild(dynTitle);
+    dynCard.appendChild(dynDisabled);
+    dynCard.appendChild(dynClear);
+    dynCard.appendChild(dynClose);
+    dynBackdrop.appendChild(dynCard);
+
+    env.body.appendChild(dynBackdrop);
+    assert.strictEqual(dynCard.getAttribute('role'), 'dialog', 'dynamic modal gets role="dialog"');
+    assert.strictEqual(dynCard.getAttribute('aria-modal'), 'true', 'dynamic modal gets aria-modal="true"');
+    assert.ok(dynCard.getAttribute('aria-labelledby'), 'dynamic modal gets aria-labelledby');
+    assert.strictEqual(env.doc.activeElement, dynClear, 'dynamic modal skips disabled button and focuses first enabled control');
+
+    // Tab wraps inside dynamic modal
+    dynClose.focus();
+    const tabEv = env.doc.dispatch('keydown', { key: 'Tab', shiftKey: false });
+    assert.strictEqual(tabEv.defaultPrevented, true, 'Tab at last control wraps to first');
+    assert.strictEqual(env.doc.activeElement, dynClear);
+
+    // Removing dynamic modal from DOM restores focus to triggerBtn
+    dynBackdrop.remove();
+    assert.strictEqual(env.doc.activeElement, triggerBtn, 'removing dynamic modal restores focus to opener');
+
+    // registerDialog with custom initialFocus on class-based modal
+    const customTrigger = env.makeNode('BUTTON', 'btn-custom', []);
+    env.body.appendChild(customTrigger);
+    const customBackdrop = env.makeNode('DIV', 'custom-modal', ['modal-backdrop', 'hidden']);
+    const customCard = env.makeNode('DIV', '', ['modal-card']);
+    const firstBtn = env.makeNode('BUTTON', 'custom-first', []);
+    const preferredBtn = env.makeNode('BUTTON', 'custom-preferred', []);
+    customCard.appendChild(firstBtn);
+    customCard.appendChild(preferredBtn);
+    customBackdrop.appendChild(customCard);
+    env.body.appendChild(customBackdrop);
+
+    A11y.registerDialog(customBackdrop, { doc: env.doc, initialFocus: preferredBtn });
+    customTrigger.focus();
+    customBackdrop.classList.remove('hidden');
+    assert.strictEqual(env.doc.activeElement, preferredBtn, 'registerDialog uses custom initialFocus');
+    customBackdrop.classList.add('hidden');
+    assert.strictEqual(env.doc.activeElement, customTrigger, 'hiding class-based modal restores focus to opener');
+
+    // bindPopover lifecycle
+    const popTrigger = env.makeNode('BUTTON', 'stat-zoom', []);
+    const popEl = env.makeNode('DIV', 'zoom-popover', ['hidden']);
+    const popOut = env.makeNode('BUTTON', 'zoom-pop-out', []);
+    const popIn = env.makeNode('BUTTON', 'zoom-pop-in', []);
+    const popReset = env.makeNode('BUTTON', 'zoom-pop-reset', []);
+    popEl.appendChild(popOut);
+    popEl.appendChild(popIn);
+    popEl.appendChild(popReset);
+    env.body.appendChild(popTrigger);
+    env.body.appendChild(popEl);
+
+    let positioned = 0;
+    const popCtrl = A11y.bindPopover({
+      trigger: popTrigger,
+      popover: popEl,
+      doc: env.doc,
+      win: env.win,
+      initialFocus: popOut,
+      position: () => { positioned++; }
+    });
+    assert.strictEqual(popTrigger.getAttribute('aria-haspopup'), 'dialog');
+    assert.strictEqual(popTrigger.getAttribute('aria-expanded'), 'false');
+    assert.strictEqual(popTrigger.getAttribute('aria-controls'), 'zoom-popover');
+    assert.strictEqual(popEl.getAttribute('aria-modal'), 'false');
+
+    // Click trigger opens popover and focuses popOut
+    popTrigger.focus();
+    popTrigger.dispatch('click');
+    assert.strictEqual(popCtrl.isOpen(), true);
+    assert.strictEqual(popTrigger.getAttribute('aria-expanded'), 'true');
+    assert.strictEqual(env.doc.activeElement, popOut);
+    assert.strictEqual(positioned, 1);
+
+    // Tab wraps from last button back to first button inside popover
+    popReset.focus();
+    const popTab = popEl.dispatch('keydown', { key: 'Tab', shiftKey: false });
+    assert.strictEqual(popTab.defaultPrevented, true);
+    assert.strictEqual(env.doc.activeElement, popOut);
+
+    // Escape closes popover and restores focus to trigger
+    const popEsc = popEl.dispatch('keydown', { key: 'Escape' });
+    assert.strictEqual(popEsc.defaultPrevented, true);
+    assert.strictEqual(popCtrl.isOpen(), false);
+    assert.strictEqual(popTrigger.getAttribute('aria-expanded'), 'false');
+    assert.strictEqual(env.doc.activeElement, popTrigger);
+
+    // Outside click closes popover without stealing focus
+    popCtrl.open();
+    assert.strictEqual(popCtrl.isOpen(), true);
+    env.editor.focus();
+    env.doc.dispatch('pointerdown', { target: env.editor });
+    assert.strictEqual(popCtrl.isOpen(), false);
+    assert.strictEqual(popTrigger.getAttribute('aria-expanded'), 'false');
+    assert.strictEqual(env.doc.activeElement, env.editor, 'outside click does not steal focus back to trigger');
+
+    console.log('PASS: dynamic modal observation, role normalization, registerDialog, and bindPopover work as expected.');
+  } finally {
+    if (prevMO === undefined) delete globalThis.MutationObserver;
+    else globalThis.MutationObserver = prevMO;
+    if (prevRAF === undefined) delete globalThis.requestAnimationFrame;
+    else globalThis.requestAnimationFrame = prevRAF;
+  }
+}
+
+// 10. A11y.announce() polite and assertive live regions
 {
   const created = {};
   const bodyChildren = [];

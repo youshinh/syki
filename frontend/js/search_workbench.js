@@ -125,10 +125,8 @@
       openScrapsFilterRow();
       if (scrapsSearchInput) {
         scrapsSearchInput.value = seed;
-        setTimeout(() => {
-          scrapsSearchInput.focus();
-          scrapsSearchInput.select();
-        }, 40);
+        scrapsSearchInput.focus();
+        scrapsSearchInput.select();
       }
       renderScrapsSearchResults([]);
       if (seed) {

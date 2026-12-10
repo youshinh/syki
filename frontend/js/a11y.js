@@ -86,6 +86,9 @@
   let applyTabs = null;   // relabels the tab strip (set by markTabs)
   let lastOutside = null; // the last focused element that was not inside an open dialog
   let lastExitShortcut = 'F6'; // the active focusChrome shortcut shown in #stat-editor-exit-hint
+  let dialogHeadingSeq = 0;
+  const dialogState = new WeakMap();
+  const watchedBodies = new WeakSet();
 
   function isVisible(el) {
     if (!el || !el.getBoundingClientRect) return false;
@@ -117,22 +120,40 @@
     });
   }
 
-  function markDialogs(doc) {
-    let n = 0;
-    doc.querySelectorAll('.modal-backdrop').forEach(function (backdrop) {
-      const card = backdrop.querySelector('.modal-card') || backdrop.firstElementChild;
-      if (!card || card.getAttribute('role')) return;
+  function markDialog(backdrop) {
+    if (!backdrop || typeof backdrop.querySelector !== 'function') return null;
+    const card = backdrop.querySelector('.modal-card') || backdrop.firstElementChild;
+    if (!card) return null;
+    if (card !== backdrop && backdrop.getAttribute && backdrop.getAttribute('role') === 'dialog') {
+      ['role', 'aria-modal', 'aria-labelledby', 'aria-label'].forEach(function (attr) {
+        const val = backdrop.getAttribute(attr);
+        if (val !== null && !card.getAttribute(attr)) card.setAttribute(attr, val);
+        if (typeof backdrop.removeAttribute === 'function') backdrop.removeAttribute(attr);
+      });
+    }
+    if (!card.getAttribute('role')) {
       card.setAttribute('role', 'dialog');
-      card.setAttribute('aria-modal', 'true');
-      const heading = card.querySelector('h1, h2, h3, h4, [id$="-title"]');
-      if (heading) {
-        if (!heading.id) heading.id = (backdrop.id || 'dialog') + '-heading-' + (++n);
-        card.setAttribute('aria-labelledby', heading.id);
-      } else {
-        const input = card.querySelector('input, textarea');
-        const name = input && (input.getAttribute('aria-label') || input.getAttribute('placeholder'));
-        if (name) card.setAttribute('aria-label', name);
+    }
+    if (card.getAttribute('role') === 'dialog') {
+      if (!card.getAttribute('aria-modal')) card.setAttribute('aria-modal', 'true');
+      if (!card.getAttribute('aria-labelledby') && !card.getAttribute('aria-label')) {
+        const heading = card.querySelector('h1, h2, h3, h4, [id$="-title"]');
+        if (heading) {
+          if (!heading.id) heading.id = (backdrop.id || 'dialog') + '-heading-' + (++dialogHeadingSeq);
+          card.setAttribute('aria-labelledby', heading.id);
+        } else {
+          const input = card.querySelector('input, textarea');
+          const name = input && (input.getAttribute('aria-label') || input.getAttribute('placeholder'));
+          if (name) card.setAttribute('aria-label', name);
+        }
       }
+    }
+    return card;
+  }
+
+  function markDialogs(doc) {
+    doc.querySelectorAll('.modal-backdrop').forEach(function (backdrop) {
+      markDialog(backdrop);
     });
   }
 
@@ -470,28 +491,160 @@
     }
   }
 
+  function resolveFocusTarget(container, spec) {
+    if (!spec) return null;
+    if (typeof spec === 'function') return spec(container);
+    if (typeof spec === 'string') return container && container.querySelector ? container.querySelector(spec) : null;
+    return spec;
+  }
+
+  function isFocusableEnabled(el) {
+    return !!(el && !el.disabled && typeof el.focus === 'function' && isVisible(el));
+  }
+
+  function captureOpener(doc, explicitOpener) {
+    if (explicitOpener) return explicitOpener;
+    const active = doc && doc.activeElement;
+    if (active && active !== doc.body && !(active.closest && active.closest('.modal-backdrop'))) {
+      return active;
+    }
+    return lastOutside;
+  }
+
+  function ensureDialogFocus(backdrop, doc, state) {
+    if (!backdrop || backdrop.isConnected === false || backdrop.classList.contains('hidden')) return;
+    const card = backdrop.querySelector('.modal-card') || backdrop.firstElementChild || backdrop;
+    const active = doc && doc.activeElement;
+    if (active && active !== doc.body && !active.disabled && card.contains && card.contains(active)) return;
+    const preferred = resolveFocusTarget(card, state && state.initialFocus);
+    if (isFocusableEnabled(preferred) && (!card.contains || card.contains(preferred))) {
+      preferred.focus();
+      return;
+    }
+    const items = card.querySelectorAll
+      ? Array.prototype.filter.call(card.querySelectorAll(FOCUSABLE), isFocusableEnabled)
+      : [];
+    if (items.length > 0) {
+      items[0].focus();
+      return;
+    }
+    if (card && typeof card.setAttribute === 'function' && !card.hasAttribute('tabindex')) {
+      card.setAttribute('tabindex', '-1');
+    }
+    if (card && typeof card.focus === 'function') card.focus();
+  }
+
+  function scheduleFocusRestore(backdrop, doc, state) {
+    const opener = state && state.opener;
+    const restore = function () {
+      if (backdrop && backdrop.isConnected !== false && backdrop.classList && !backdrop.classList.contains('hidden')) return;
+      if (openDialogs(doc).length > 0) return;
+      const a = doc && doc.activeElement;
+      if (a && a !== doc.body && a.isConnected !== false && !(backdrop && backdrop.contains && backdrop.contains(a))) return;
+      const target = (opener && opener.isConnected !== false && !opener.disabled && isVisible(opener))
+        ? opener
+        : (doc && doc.getElementById ? doc.getElementById('editor') : null);
+      if (target && typeof target.focus === 'function') target.focus();
+    };
+    if (typeof global.requestAnimationFrame === 'function') {
+      global.requestAnimationFrame(restore);
+    } else {
+      restore();
+    }
+  }
+
+  function watchDialog(backdrop, doc, options) {
+    if (!backdrop || !backdrop.classList) return null;
+    doc = doc || (backdrop.ownerDocument || global.document);
+    markDialog(backdrop);
+    let state = dialogState.get(backdrop);
+    if (!state) {
+      state = {
+        opener: null,
+        wasOpen: false,
+        initialFocus: options && options.initialFocus !== undefined ? options.initialFocus : null,
+        explicitOpener: options && options.opener !== undefined ? options.opener : null,
+        classObserver: null
+      };
+      dialogState.set(backdrop, state);
+    } else if (options) {
+      if (options.initialFocus !== undefined) state.initialFocus = options.initialFocus;
+      if (options.opener !== undefined) state.explicitOpener = options.opener;
+    }
+
+    const isOpen = !backdrop.classList.contains('hidden');
+    if (isOpen && !state.wasOpen) {
+      state.wasOpen = true;
+      state.opener = captureOpener(doc, state.explicitOpener);
+      ensureDialogFocus(backdrop, doc, state);
+    }
+
+    if (!state.classObserver && global.MutationObserver) {
+      backdrop.setAttribute('data-a11y-watched', '1');
+      const obs = new global.MutationObserver(function () {
+        const open = !backdrop.classList.contains('hidden');
+        if (open === state.wasOpen) return;
+        state.wasOpen = open;
+        if (open) {
+          state.opener = captureOpener(doc, state.explicitOpener);
+          ensureDialogFocus(backdrop, doc, state);
+          return;
+        }
+        scheduleFocusRestore(backdrop, doc, state);
+      });
+      obs.observe(backdrop, { attributes: true, attributeFilter: ['class'] });
+      state.classObserver = obs;
+    }
+    return state;
+  }
+
+  function registerDialog(backdrop, options) {
+    const doc = (options && options.doc) || (backdrop && backdrop.ownerDocument) || global.document;
+    return watchDialog(backdrop, doc, options || {});
+  }
+
   function watchNewDialogs(doc) {
     if (!global.MutationObserver) return;
     doc.querySelectorAll('.modal-backdrop').forEach(function (backdrop) {
       if (backdrop.getAttribute('data-a11y-watched') === '1') return;
-      backdrop.setAttribute('data-a11y-watched', '1');
-      let wasOpen = !backdrop.classList.contains('hidden');
-      let opener = null;
-      new global.MutationObserver(function () {
-        const open = !backdrop.classList.contains('hidden');
-        if (open === wasOpen) return;
-        wasOpen = open;
-        if (open) { opener = lastOutside; return; }
-        // Closed: if focus would be lost on <body> (or is still inside the hidden dialog), give it back.
-        global.requestAnimationFrame(function () {
-          if (!backdrop.classList.contains('hidden')) return; // opened again before this frame: its focus is where it put it
-          const a = doc.activeElement;
-          if (a && a !== doc.body && !backdrop.contains(a)) return;
-          const target = (opener && opener.isConnected && isVisible(opener)) ? opener : (doc.getElementById('editor'));
-          if (target && target.focus) target.focus();
-        });
-      }).observe(backdrop, { attributes: true, attributeFilter: ['class'] });
+      watchDialog(backdrop, doc);
     });
+  }
+
+  function watchBodyForDialogs(doc) {
+    if (!global.MutationObserver || !doc || !doc.body || watchedBodies.has(doc.body)) return;
+    watchedBodies.add(doc.body);
+    new global.MutationObserver(function (mutations) {
+      for (let i = 0; i < mutations.length; i++) {
+        const m = mutations[i];
+        if (m.addedNodes && m.addedNodes.length) {
+          for (let j = 0; j < m.addedNodes.length; j++) {
+            const node = m.addedNodes[j];
+            if (node && node.nodeType === 1 && node.classList && node.classList.contains('modal-backdrop')) {
+              watchDialog(node, doc);
+            }
+          }
+        }
+        if (m.removedNodes && m.removedNodes.length) {
+          for (let j = 0; j < m.removedNodes.length; j++) {
+            const node = m.removedNodes[j];
+            if (node && node.nodeType === 1 && node.classList && node.classList.contains('modal-backdrop')) {
+              const st = dialogState.get(node);
+              if (st) {
+                if (st.classObserver) {
+                  try { st.classObserver.disconnect(); } catch (e) { /* ignore */ }
+                  st.classObserver = null;
+                }
+                if (st.wasOpen) {
+                  st.wasOpen = false;
+                  scheduleFocusRestore(node, doc, st);
+                }
+              }
+            }
+          }
+        }
+      }
+    }).observe(doc.body, { childList: true });
   }
 
   function watchDialogs(doc) {
@@ -501,6 +654,142 @@
     });
     doc.addEventListener('keydown', function (e) { trapTab(doc, e); }, true);
     watchNewDialogs(doc);
+    watchBodyForDialogs(doc);
+  }
+
+  // Lightweight accessible popover controller modeled on status_ai.js: manages aria-expanded,
+  // focus entry, Tab wrapping inside the popover, Escape dismissal with trigger focus restoration,
+  // and outside click / focusout dismissal without stealing focus.
+  function bindPopover(options) {
+    const opts = options || {};
+    const trigger = opts.trigger;
+    const popover = opts.popover;
+    const doc = opts.doc || (trigger && trigger.ownerDocument) || global.document;
+    const win = opts.win || global;
+    if (!trigger || !popover || !doc) return null;
+
+    if (!trigger.getAttribute('aria-haspopup')) trigger.setAttribute('aria-haspopup', 'dialog');
+    trigger.setAttribute('aria-expanded', 'false');
+    if (popover.id && !trigger.getAttribute('aria-controls')) trigger.setAttribute('aria-controls', popover.id);
+    if (!popover.getAttribute('role')) popover.setAttribute('role', 'dialog');
+    popover.setAttribute('aria-modal', 'false');
+
+    let isOpen = !popover.classList.contains('hidden');
+    if (isOpen) trigger.setAttribute('aria-expanded', 'true');
+
+    function controls() {
+      if (!popover || !popover.querySelectorAll) return [];
+      return Array.prototype.filter.call(popover.querySelectorAll(FOCUSABLE), isFocusableEnabled);
+    }
+
+    function onPopKey(e) {
+      if (!isOpen) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        close({ focus: true });
+        return;
+      }
+      if (e.key !== 'Tab' || e.altKey || e.ctrlKey || e.metaKey) return;
+      const list = controls();
+      if (!list.length) return;
+      const active = doc.activeElement;
+      const idx = list.indexOf(active);
+      const next = (idx < 0 && active && active !== popover && popover.contains && popover.contains(active))
+        ? neighbourIndex(list, active, e.shiftKey)
+        : nextTrapIndex(list.length, idx, e.shiftKey);
+      if (next !== null && list[next]) {
+        e.preventDefault();
+        list[next].focus();
+      }
+    }
+
+    function onFocusOut(e) {
+      const to = e && e.relatedTarget;
+      if (!isOpen || !to) return;
+      if ((popover.contains && popover.contains(to)) || to === trigger || (trigger.contains && trigger.contains(to))) return;
+      close({ focus: false });
+    }
+
+    function onDocPress(e) {
+      const target = e && e.target;
+      if (!isOpen || !target) return;
+      if ((popover.contains && popover.contains(target)) || target === trigger || (trigger.contains && trigger.contains(target))) return;
+      close({ focus: false });
+    }
+
+    function onDocKey(e) {
+      if (!isOpen || e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      const shouldFocus = doc.activeElement === doc.body || (popover.contains && popover.contains(doc.activeElement));
+      close({ focus: shouldFocus });
+    }
+
+    function onResize() {
+      if (isOpen && typeof opts.position === 'function') opts.position();
+    }
+
+    function open() {
+      if (isOpen) return;
+      if (typeof opts.onOpen === 'function') opts.onOpen();
+      popover.classList.remove('hidden');
+      if (typeof opts.position === 'function') opts.position();
+      isOpen = true;
+      trigger.setAttribute('aria-expanded', 'true');
+      doc.addEventListener('pointerdown', onDocPress, true);
+      doc.addEventListener('keydown', onDocKey, true);
+      if (win && typeof win.addEventListener === 'function') win.addEventListener('resize', onResize);
+
+      const preferred = resolveFocusTarget(popover, opts.initialFocus);
+      if (isFocusableEnabled(preferred)) {
+        preferred.focus();
+      } else {
+        const first = controls()[0];
+        if (first) first.focus();
+        else {
+          if (typeof popover.setAttribute === 'function' && !popover.hasAttribute('tabindex')) {
+            popover.setAttribute('tabindex', '-1');
+          }
+          if (typeof popover.focus === 'function') popover.focus();
+        }
+      }
+    }
+
+    function close(closeOpts) {
+      if (!isOpen) return;
+      isOpen = false;
+      popover.classList.add('hidden');
+      trigger.setAttribute('aria-expanded', 'false');
+      doc.removeEventListener('pointerdown', onDocPress, true);
+      doc.removeEventListener('keydown', onDocKey, true);
+      if (win && typeof win.removeEventListener === 'function') win.removeEventListener('resize', onResize);
+      if (typeof opts.onClose === 'function') opts.onClose();
+      if (closeOpts && closeOpts.focus && typeof trigger.focus === 'function') trigger.focus();
+    }
+
+    function onTriggerClick(e) {
+      if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+      if (isOpen) close({ focus: true });
+      else open();
+    }
+
+    trigger.addEventListener('click', onTriggerClick);
+    popover.addEventListener('keydown', onPopKey);
+    popover.addEventListener('focusout', onFocusOut);
+
+    return {
+      open: open,
+      close: close,
+      toggle: function () { if (isOpen) close({ focus: true }); else open(); },
+      isOpen: function () { return isOpen; },
+      destroy: function () {
+        close({ focus: false });
+        trigger.removeEventListener('click', onTriggerClick);
+        popover.removeEventListener('keydown', onPopKey);
+        popover.removeEventListener('focusout', onFocusOut);
+      }
+    };
   }
 
   function labelRecordingControls(doc) {
@@ -548,6 +837,8 @@
   const api = {
     init: init,
     refresh: refresh,
+    registerDialog: registerDialog,
+    bindPopover: bindPopover,
     announce: announce,
     activateSkipLink: activateSkipLink,
     wireSkipLinks: wireSkipLinks,
