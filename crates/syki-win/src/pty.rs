@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use serde_json::{json, Value};
+use syki_core::ipc::{generate_token, CurrentUserPipeSecurity};
 use syki_core::rpc::RpcEvent;
 use windows::core::{w, HSTRING, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE};
@@ -22,8 +23,8 @@ use windows::Win32::System::Console::{
     ClosePseudoConsole, CreatePseudoConsole, ResizePseudoConsole, COORD, HPCON,
 };
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, CreatePipe, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
-    PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, CreatePipe, GetNamedPipeClientProcessId,
+    PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
 use windows::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
@@ -41,6 +42,157 @@ const STILL_ACTIVE_CODE: u32 = 259;
 const CTRL_TAG_STDIN: u8 = 0;
 const CTRL_TAG_RESIZE: u8 = 1;
 const CTRL_TAG_CLOSE: u8 = 2;
+const CTRL_TAG_AUTH: u8 = 3;
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn write_auth_handshake<W: Write>(writer: &mut W, token: &str) -> std::io::Result<()> {
+    let payload = token.as_bytes();
+    let mut hdr = [0u8; 5];
+    hdr[0] = CTRL_TAG_AUTH;
+    hdr[1..5].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+    writer.write_all(&hdr)?;
+    writer.write_all(payload)?;
+    writer.flush()
+}
+
+fn verify_auth_handshake<R: Read>(reader: &mut R, expected_token: &str) -> std::io::Result<()> {
+    let expected = expected_token.as_bytes();
+    if expected.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "empty auth token",
+        ));
+    }
+    let mut hdr = [0u8; 5];
+    reader.read_exact(&mut hdr)?;
+    let tag = hdr[0];
+    let len = u32::from_le_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]) as usize;
+    if tag != CTRL_TAG_AUTH || len != expected.len() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "invalid auth handshake frame",
+        ));
+    }
+    let mut received = vec![0u8; len];
+    reader.read_exact(&mut received)?;
+    if !constant_time_eq(&received, expected) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "auth token mismatch",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_elevated_preset(preset: &str) -> Result<&'static str, String> {
+    match preset.trim().to_ascii_lowercase().as_str() {
+        "cc" => Ok("cc"),
+        "claude" => Ok("claude"),
+        "claude-code" => Ok("claude-code"),
+        "codex" => Ok("codex"),
+        "agy" => Ok("agy"),
+        "antigravity" => Ok("antigravity"),
+        "gemini" => Ok("gemini"),
+        "cmd" => Ok("cmd"),
+        "shell" => Ok("shell"),
+        "ps" => Ok("ps"),
+        _ => Err(format!("invalid elevated PTY preset: {}", preset.trim())),
+    }
+}
+
+/// Quotes a single argument for Windows `CommandLineToArgvW`, doubling
+/// backslashes immediately preceding a quote and trailing backslashes.
+fn quote_windows_arg(arg: &str) -> String {
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        match ch {
+            '\\' => backslashes += 1,
+            '"' => {
+                for _ in 0..(backslashes * 2 + 1) {
+                    out.push('\\');
+                }
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                for _ in 0..backslashes {
+                    out.push('\\');
+                }
+                backslashes = 0;
+                out.push(ch);
+            }
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
+fn build_elevated_helper_args(
+    pipe_base: &str,
+    preset: &str,
+    work_dir: &Path,
+    cols: u16,
+    rows: u16,
+    auth_token: &str,
+) -> String {
+    let cols_s = cols.max(10).to_string();
+    let rows_s = rows.max(4).to_string();
+    let dir_s = work_dir.to_string_lossy();
+    let argv: [&str; 13] = [
+        "--elevated-pty-helper",
+        "--pipe",
+        pipe_base,
+        "--preset",
+        preset,
+        "--dir",
+        dir_s.as_ref(),
+        "--cols",
+        &cols_s,
+        "--rows",
+        &rows_s,
+        "--auth",
+        auth_token,
+    ];
+    argv.iter()
+        .map(|arg| quote_windows_arg(arg))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn verify_elevated_pipe_client_pids(in_h: HANDLE, out_h: HANDLE) -> Result<(), String> {
+    let mut in_pid: u32 = 0;
+    let mut out_pid: u32 = 0;
+    let in_res = unsafe { GetNamedPipeClientProcessId(in_h, &mut in_pid) };
+    let out_res = unsafe { GetNamedPipeClientProcessId(out_h, &mut out_pid) };
+    let self_pid = std::process::id();
+    if in_res.is_ok() && (in_pid == 0 || in_pid == self_pid) {
+        return Err(format!("invalid elevated PTY client PID on control pipe: {in_pid}"));
+    }
+    if out_res.is_ok() && (out_pid == 0 || out_pid == self_pid) {
+        return Err(format!("invalid elevated PTY client PID on output pipe: {out_pid}"));
+    }
+    if in_res.is_ok() && out_res.is_ok() && in_pid != out_pid {
+        return Err(format!(
+            "elevated PTY pipe client PID mismatch (in={in_pid}, out={out_pid})"
+        ));
+    }
+    Ok(())
+}
 
 fn write_ctrl_frame(writer: &mut File, tag: u8, payload: &[u8]) -> std::io::Result<()> {
     let mut hdr = [0u8; 5];
@@ -395,15 +547,16 @@ impl PtyManager {
         use windows::Win32::UI::Shell::ShellExecuteW;
         use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
+        let preset = validate_elevated_preset(preset)?;
+        let pipe_nonce = generate_token();
+        let auth_token = generate_token();
         let pid = std::process::id();
-        let pipe_base = format!(r"\\.\pipe\syki-elev-pty-{pid}-{nonce}");
+        let pipe_base = format!(r"\\.\pipe\syki-elev-pty-{pid}-{pipe_nonce}");
         let in_pipe_name = format!("{pipe_base}-in");
         let out_pipe_name = format!("{pipe_base}-out");
 
+        let pipe_sec = CurrentUserPipeSecurity::new()?;
+        let in_sa = pipe_sec.as_security_attributes();
         let in_h = unsafe {
             CreateNamedPipeW(
                 &HSTRING::from(in_pipe_name.as_str()),
@@ -413,13 +566,14 @@ impl PtyManager {
                 65536,
                 65536,
                 0,
-                None,
+                Some(&in_sa),
             )
         };
         if in_h == INVALID_HANDLE_VALUE {
             return Err("CreateNamedPipeW(in) failed".to_string());
         }
 
+        let out_sa = pipe_sec.as_security_attributes();
         let out_h = unsafe {
             CreateNamedPipeW(
                 &HSTRING::from(out_pipe_name.as_str()),
@@ -429,7 +583,7 @@ impl PtyManager {
                 65536,
                 65536,
                 0,
-                None,
+                Some(&out_sa),
             )
         };
         if out_h == INVALID_HANDLE_VALUE {
@@ -441,13 +595,13 @@ impl PtyManager {
 
         let exe_path = std::env::current_exe()
             .map_err(|e| format!("current_exe failed: {e}"))?;
-        let args = format!(
-            "--elevated-pty-helper --pipe \"{}\" --preset \"{}\" --dir \"{}\" --cols {} --rows {}",
-            pipe_base,
-            preset.replace('"', ""),
-            work_dir.to_string_lossy().replace('"', ""),
-            cols.max(10),
-            rows.max(4)
+        let args = build_elevated_helper_args(
+            &pipe_base,
+            preset,
+            work_dir,
+            cols,
+            rows,
+            &auth_token,
         );
 
         let exe_h = HSTRING::from(exe_path.as_os_str());
@@ -496,8 +650,23 @@ impl PtyManager {
             return Err("管理者ターミナルヘルパーとの接続に失敗しました".to_string());
         }
 
-        let ctrl_writer = unsafe { File::from_raw_handle(in_h.0 as *mut _) };
+        if let Err(err) = verify_elevated_pipe_client_pids(in_h, out_h) {
+            unsafe {
+                let _ = CloseHandle(in_h);
+                let _ = CloseHandle(out_h);
+            }
+            return Err(err);
+        }
+
+        let mut ctrl_writer = unsafe { File::from_raw_handle(in_h.0 as *mut _) };
         let mut reader = unsafe { File::from_raw_handle(out_h.0 as *mut _) };
+
+        if verify_auth_handshake(&mut reader, &auth_token).is_err() {
+            return Err("管理者ターミナルヘルパーの認証に失敗しました".to_string());
+        }
+        if write_auth_handshake(&mut ctrl_writer, &auth_token).is_err() {
+            return Err("管理者ターミナルヘルパーへの認証応答に失敗しました".to_string());
+        }
         let history = Arc::new(Mutex::new(Vec::new()));
         let closed = Arc::new(AtomicBool::new(false));
         let lbl = if label.trim().is_empty() {
@@ -683,43 +852,136 @@ fn spawn_conpty_process(
     Ok((hpcon, pi.hProcess, writer, reader))
 }
 
-/// Entrypoint for the hidden elevated ConPTY helper (`syki.exe --elevated-pty-helper ...`).
-pub fn run_elevated_pty_helper(args: &[String]) -> i32 {
-    let mut pipe_base = String::new();
-    let mut preset = "shell".to_string();
-    let mut dir = String::new();
-    let mut cols: u16 = 100;
-    let mut rows: u16 = 30;
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ElevatedHelperConfig {
+    pipe_base: String,
+    preset: &'static str,
+    dir: String,
+    cols: u16,
+    rows: u16,
+    auth_token: String,
+}
+
+fn parse_elevated_helper_args(args: &[String]) -> Result<ElevatedHelperConfig, String> {
+    let mut pipe_base: Option<String> = None;
+    let mut preset: Option<String> = None;
+    let mut dir: Option<String> = None;
+    let mut cols: Option<u16> = None;
+    let mut rows: Option<u16> = None;
+    let mut auth_token: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--pipe" if i + 1 < args.len() => {
-                pipe_base = args[i + 1].clone();
+            "--elevated-pty-helper" => {
+                i += 1;
+            }
+            "--pipe" => {
+                if pipe_base.is_some() {
+                    return Err("duplicate --pipe flag".to_string());
+                }
+                if i + 1 >= args.len() {
+                    return Err("missing value for --pipe".to_string());
+                }
+                pipe_base = Some(args[i + 1].clone());
                 i += 2;
             }
-            "--preset" if i + 1 < args.len() => {
-                preset = args[i + 1].clone();
+            "--preset" => {
+                if preset.is_some() {
+                    return Err("duplicate --preset flag".to_string());
+                }
+                if i + 1 >= args.len() {
+                    return Err("missing value for --preset".to_string());
+                }
+                preset = Some(args[i + 1].clone());
                 i += 2;
             }
-            "--dir" if i + 1 < args.len() => {
-                dir = args[i + 1].clone();
+            "--dir" => {
+                if dir.is_some() {
+                    return Err("duplicate --dir flag".to_string());
+                }
+                if i + 1 >= args.len() {
+                    return Err("missing value for --dir".to_string());
+                }
+                dir = Some(args[i + 1].clone());
                 i += 2;
             }
-            "--cols" if i + 1 < args.len() => {
-                cols = args[i + 1].parse().unwrap_or(100);
+            "--cols" => {
+                if cols.is_some() {
+                    return Err("duplicate --cols flag".to_string());
+                }
+                if i + 1 >= args.len() {
+                    return Err("missing value for --cols".to_string());
+                }
+                let parsed = args[i + 1]
+                    .parse::<u16>()
+                    .map_err(|_| "invalid --cols value".to_string())?;
+                cols = Some(parsed);
                 i += 2;
             }
-            "--rows" if i + 1 < args.len() => {
-                rows = args[i + 1].parse().unwrap_or(30);
+            "--rows" => {
+                if rows.is_some() {
+                    return Err("duplicate --rows flag".to_string());
+                }
+                if i + 1 >= args.len() {
+                    return Err("missing value for --rows".to_string());
+                }
+                let parsed = args[i + 1]
+                    .parse::<u16>()
+                    .map_err(|_| "invalid --rows value".to_string())?;
+                rows = Some(parsed);
                 i += 2;
             }
-            _ => i += 1,
+            "--auth" => {
+                if auth_token.is_some() {
+                    return Err("duplicate --auth flag".to_string());
+                }
+                if i + 1 >= args.len() {
+                    return Err("missing value for --auth".to_string());
+                }
+                auth_token = Some(args[i + 1].clone());
+                i += 2;
+            }
+            other if i == 0 && !other.starts_with("--") => {
+                // Skip argv[0] executable path when std::env::args() is passed directly.
+                i += 1;
+            }
+            other => {
+                return Err(format!("unexpected argument: {other}"));
+            }
         }
     }
-    if pipe_base.is_empty() {
-        return 1;
+    let pipe_base = pipe_base.ok_or_else(|| "missing --pipe".to_string())?;
+    if !pipe_base.starts_with(r"\\.\pipe\") || pipe_base.len() <= r"\\.\pipe\".len() {
+        return Err("invalid --pipe path".to_string());
     }
-    run_elevated_pty_helper_inner(&pipe_base, &preset, &dir, cols, rows)
+    let auth_token = auth_token.ok_or_else(|| "missing --auth".to_string())?;
+    if auth_token.is_empty() {
+        return Err("empty --auth token".to_string());
+    }
+    let preset = validate_elevated_preset(preset.as_deref().unwrap_or("shell"))?;
+    Ok(ElevatedHelperConfig {
+        pipe_base,
+        preset,
+        dir: dir.unwrap_or_default(),
+        cols: cols.unwrap_or(100),
+        rows: rows.unwrap_or(30),
+        auth_token,
+    })
+}
+
+/// Entrypoint for the hidden elevated ConPTY helper (`syki.exe --elevated-pty-helper ...`).
+pub fn run_elevated_pty_helper(args: &[String]) -> i32 {
+    let Ok(cfg) = parse_elevated_helper_args(args) else {
+        return 1;
+    };
+    run_elevated_pty_helper_inner(
+        &cfg.pipe_base,
+        cfg.preset,
+        &cfg.dir,
+        cfg.cols,
+        cfg.rows,
+        &cfg.auth_token,
+    )
 }
 
 fn run_elevated_pty_helper_inner(
@@ -728,6 +990,7 @@ fn run_elevated_pty_helper_inner(
     dir: &str,
     cols: u16,
     rows: u16,
+    auth_token: &str,
 ) -> i32 {
     let Ok(mut ctrl_reader) = OpenOptions::new().read(true).open(format!("{pipe_base}-in")) else {
         return 2;
@@ -735,6 +998,12 @@ fn run_elevated_pty_helper_inner(
     let Ok(mut data_writer) = OpenOptions::new().write(true).open(format!("{pipe_base}-out")) else {
         return 3;
     };
+    if write_auth_handshake(&mut data_writer, auth_token).is_err() {
+        return 5;
+    }
+    if verify_auth_handshake(&mut ctrl_reader, auth_token).is_err() {
+        return 6;
+    }
 
     let work_dir = resolve_work_dir(dir);
     let Ok((hpcon, proc_handle, mut pty_writer, mut pty_reader)) =
@@ -1045,8 +1314,11 @@ mod tests {
 
     #[test]
     fn elevated_bridge_streams_conpty_output_and_resize_over_named_pipes() {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let pipe_base = format!(r"\\.\pipe\syki-test-elev-{nanos}");
+        let pipe_nonce = generate_token();
+        let auth_token = generate_token();
+        let pipe_base = format!(r"\\.\pipe\syki-test-elev-{pipe_nonce}");
+        let pipe_sec = CurrentUserPipeSecurity::new().expect("pipe security");
+        let in_sa = pipe_sec.as_security_attributes();
         let in_h = unsafe {
             CreateNamedPipeW(
                 &HSTRING::from(format!("{pipe_base}-in")),
@@ -1056,10 +1328,11 @@ mod tests {
                 65536,
                 65536,
                 0,
-                None,
+                Some(&in_sa),
             )
         };
         assert_ne!(in_h, INVALID_HANDLE_VALUE);
+        let out_sa = pipe_sec.as_security_attributes();
         let out_h = unsafe {
             CreateNamedPipeW(
                 &HSTRING::from(format!("{pipe_base}-out")),
@@ -1069,14 +1342,15 @@ mod tests {
                 65536,
                 65536,
                 0,
-                None,
+                Some(&out_sa),
             )
         };
         assert_ne!(out_h, INVALID_HANDLE_VALUE);
 
         let base_clone = pipe_base.clone();
+        let auth_clone = auth_token.clone();
         let helper = std::thread::spawn(move || {
-            run_elevated_pty_helper_inner(&base_clone, "cmd", ".", 80, 24)
+            run_elevated_pty_helper_inner(&base_clone, "cmd", ".", 80, 24, &auth_clone)
         });
 
         unsafe {
@@ -1086,6 +1360,9 @@ mod tests {
 
         let mut ctrl_w = unsafe { File::from_raw_handle(in_h.0 as *mut _) };
         let mut data_r = unsafe { File::from_raw_handle(out_h.0 as *mut _) };
+
+        verify_auth_handshake(&mut data_r, &auth_token).expect("helper auth handshake");
+        write_auth_handshake(&mut ctrl_w, &auth_token).expect("host auth ack");
 
         std::thread::sleep(Duration::from_millis(400));
         write_ctrl_frame(&mut ctrl_w, CTRL_TAG_STDIN, b"echo SYKI_ELEV_OK\r\n").unwrap();
@@ -1113,5 +1390,162 @@ mod tests {
         drop(ctrl_w);
         let _ = reader_thread.join();
         assert_eq!(helper.join().unwrap(), 0);
+    }
+
+    #[test]
+    fn quote_windows_arg_escapes_trailing_backslashes_and_injected_flags() {
+        assert_eq!(quote_windows_arg(r"C:\"), r#""C:\\""#);
+        assert_eq!(quote_windows_arg(r"C:\foo\bar\\"), r#""C:\foo\bar\\\\""#);
+        assert_eq!(quote_windows_arg(r#"a\"b"#), r#""a\\\"b""#);
+        assert_eq!(
+            quote_windows_arg(r#"C:\ --pipe \\.\pipe\evil"#),
+            r#""C:\ --pipe \\.\pipe\evil""#
+        );
+        assert_eq!(
+            quote_windows_arg(r#"C:\" --pipe \\.\pipe\evil"#),
+            r#""C:\\\" --pipe \\.\pipe\evil""#
+        );
+        assert_eq!(quote_windows_arg(""), r#""""#);
+
+        let cmdline = build_elevated_helper_args(
+            r"\\.\pipe\syki-elev-pty-1-abc",
+            "cmd",
+            Path::new(r"C:\"),
+            100,
+            30,
+            "tok123",
+        );
+        assert!(cmdline.contains(r#""--dir" "C:\\""#), "got: {cmdline}");
+        assert!(cmdline.contains(r#""--auth" "tok123""#), "got: {cmdline}");
+    }
+
+    #[test]
+    fn validate_elevated_preset_enforces_strict_allowlist() {
+        for ok in [
+            "cc",
+            "claude",
+            "claude-code",
+            "codex",
+            "agy",
+            "antigravity",
+            "gemini",
+            "cmd",
+            "shell",
+            "ps",
+            " CMD ",
+        ] {
+            assert!(validate_elevated_preset(ok).is_ok(), "expected ok for {ok}");
+        }
+        for bad in [
+            "",
+            "custom",
+            "cmd --pipe \\\\.\\pipe\\evil",
+            "shell\" --pipe foo",
+            "admin:cmd",
+        ] {
+            assert!(validate_elevated_preset(bad).is_err(), "expected err for {bad}");
+        }
+    }
+
+    #[test]
+    fn parse_elevated_helper_args_rejects_duplicate_flags_and_invalid_inputs() {
+        let to_vec = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+
+        let valid = to_vec(&[
+            "syki.exe",
+            "--elevated-pty-helper",
+            "--pipe",
+            r"\\.\pipe\syki-elev-pty-1-abc",
+            "--preset",
+            "cmd",
+            "--dir",
+            r"C:\",
+            "--cols",
+            "120",
+            "--rows",
+            "40",
+            "--auth",
+            "secret-token",
+        ]);
+        let cfg = parse_elevated_helper_args(&valid).expect("valid args");
+        assert_eq!(cfg.pipe_base, r"\\.\pipe\syki-elev-pty-1-abc");
+        assert_eq!(cfg.preset, "cmd");
+        assert_eq!(cfg.dir, r"C:\");
+        assert_eq!(cfg.cols, 120);
+        assert_eq!(cfg.rows, 40);
+        assert_eq!(cfg.auth_token, "secret-token");
+
+        let dup_pipe = to_vec(&[
+            "--elevated-pty-helper",
+            "--pipe",
+            r"\\.\pipe\syki-elev-pty-1-a",
+            "--pipe",
+            r"\\.\pipe\syki-elev-pty-1-b",
+            "--auth",
+            "tok",
+        ]);
+        assert!(parse_elevated_helper_args(&dup_pipe).is_err());
+        assert_eq!(run_elevated_pty_helper(&dup_pipe), 1);
+
+        let dup_preset = to_vec(&[
+            "--elevated-pty-helper",
+            "--pipe",
+            r"\\.\pipe\syki-elev-pty-1-a",
+            "--preset",
+            "cmd",
+            "--preset",
+            "shell",
+            "--auth",
+            "tok",
+        ]);
+        assert!(parse_elevated_helper_args(&dup_preset).is_err());
+        assert_eq!(run_elevated_pty_helper(&dup_preset), 1);
+
+        let dup_dir = to_vec(&[
+            "--elevated-pty-helper",
+            "--pipe",
+            r"\\.\pipe\syki-elev-pty-1-a",
+            "--dir",
+            r"C:\",
+            "--dir",
+            r"D:\",
+            "--auth",
+            "tok",
+        ]);
+        assert!(parse_elevated_helper_args(&dup_dir).is_err());
+        assert_eq!(run_elevated_pty_helper(&dup_dir), 1);
+
+        let missing_auth = to_vec(&[
+            "--elevated-pty-helper",
+            "--pipe",
+            r"\\.\pipe\syki-elev-pty-1-a",
+            "--preset",
+            "cmd",
+        ]);
+        assert!(parse_elevated_helper_args(&missing_auth).is_err());
+        assert_eq!(run_elevated_pty_helper(&missing_auth), 1);
+
+        let bad_pipe = to_vec(&[
+            "--elevated-pty-helper",
+            "--pipe",
+            r"\\evil\share\pipe",
+            "--auth",
+            "tok",
+        ]);
+        assert!(parse_elevated_helper_args(&bad_pipe).is_err());
+    }
+
+    #[test]
+    fn auth_handshake_accepts_matching_token_and_rejects_mismatch() {
+        let mut buf = Vec::new();
+        write_auth_handshake(&mut buf, "expected-token").expect("write handshake");
+        let mut cursor = std::io::Cursor::new(buf.clone());
+        assert!(verify_auth_handshake(&mut cursor, "expected-token").is_ok());
+
+        let mut bad_cursor = std::io::Cursor::new(buf);
+        assert!(verify_auth_handshake(&mut bad_cursor, "wrong-token").is_err());
+
+        let mut wrong_tag = std::io::Cursor::new(vec![CTRL_TAG_STDIN, 3, 0, 0, 0, b'a', b'b', b'c']);
+        assert!(verify_auth_handshake(&mut wrong_tag, "abc").is_err());
     }
 }
