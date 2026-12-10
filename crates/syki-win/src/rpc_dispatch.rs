@@ -2161,18 +2161,7 @@ fn scan_dir_recursive(root: &Path, current: &Path, depth: usize, out: &mut Vec<F
                 .unwrap_or(&path)
                 .to_string_lossy()
                 .replace('\\', "/");
-            let snippet = NoteFileStore::read_note(&path)
-                .map(|n| {
-                    n.content
-                        .lines()
-                        .map(str::trim)
-                        .find(|l| !l.is_empty())
-                        .unwrap_or("")
-                        .chars()
-                        .take(120)
-                        .collect::<String>()
-                })
-                .unwrap_or_default();
+            let snippet = NoteFileStore::read_note_snippet(&path, 120).unwrap_or_default();
             out.push(FolderEntry {
                 path: path.to_string_lossy().into_owned(),
                 rel_path: rel,
@@ -2670,6 +2659,75 @@ mod tests {
 
         let history_raw = std::fs::read_to_string(root.join("nerve_history.jsonl")).unwrap();
         assert!(history_raw.contains(r#""op":"save""#));
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn scan_folder_entries_matches_read_note_and_is_faster_on_large_files() {
+        let (root, _) = temp_env("scan-folder-large");
+        let scan_dir = root.join("notes");
+        std::fs::create_dir_all(&scan_dir).expect("mkdir notes");
+
+        // Create 20 large (~1 MB) notes across UTF-8, Shift_JIS, and UTF-16LE.
+        let filler_line = "lorem ipsum dolor sit amet consectetur adipiscing elit 0123456789\n";
+        let filler = filler_line.repeat(16_000); // ~1 MB
+        let mut paths = Vec::new();
+        for i in 0..20 {
+            let file_path = scan_dir.join(format!("note_{i:02}.md"));
+            match i % 3 {
+                0 => {
+                    let content = format!("\n  # Large UTF-8 Note {i} 日本語見出し  \n{filler}");
+                    std::fs::write(&file_path, content.as_bytes()).expect("write utf8");
+                }
+                1 => {
+                    let content = format!("\r\n  Shift_JIS Large Note {i} 見出し\r\n{filler}");
+                    let encoded = NoteFileStore::encode_str(&content, "Shift_JIS");
+                    std::fs::write(&file_path, encoded).expect("write sjis");
+                }
+                _ => {
+                    let content = format!("\n  UTF-16LE Large Note {i} 見出し\n{filler}");
+                    let mut raw = vec![0xFF, 0xFE];
+                    for u in content.encode_utf16() {
+                        raw.extend_from_slice(&u.to_le_bytes());
+                    }
+                    std::fs::write(&file_path, raw).expect("write utf16le");
+                }
+            }
+            paths.push(file_path);
+        }
+
+        // Baseline: full-file NoteFileStore::read_note + snippet extraction
+        let baseline_start = std::time::Instant::now();
+        let mut expected_snippets = Vec::with_capacity(paths.len());
+        for p in &paths {
+            let loaded = NoteFileStore::read_note(p).expect("read_note baseline");
+            let snippet: String = loaded
+                .content
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("")
+                .chars()
+                .take(120)
+                .collect();
+            expected_snippets.push(snippet);
+        }
+        let baseline_elapsed = baseline_start.elapsed();
+
+        // Bounded prefix scan via scan_folder_entries
+        let scan_start = std::time::Instant::now();
+        let entries = scan_folder_entries(&scan_dir);
+        let scan_elapsed = scan_start.elapsed();
+
+        assert_eq!(entries.len(), paths.len());
+        for (entry, expected) in entries.iter().zip(expected_snippets.iter()) {
+            assert_eq!(&entry.snippet, expected);
+        }
+        assert!(
+            scan_elapsed < baseline_elapsed,
+            "expected bounded prefix scan ({scan_elapsed:?}) to be faster than full read_note ({baseline_elapsed:?})"
+        );
 
         let _ = std::fs::remove_dir_all(root);
     }
