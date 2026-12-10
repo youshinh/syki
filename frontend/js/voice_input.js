@@ -525,6 +525,12 @@
     try { stateListener(recording); } catch (e) { /* a UI listener must never break recording */ }
   }
 
+  function announceVoice(bridge, key) {
+    if (global.A11y && typeof global.A11y.announce === 'function') {
+      try { global.A11y.announce(tr(bridge, key), 'polite'); } catch (e) { /* ignore */ }
+    }
+  }
+
   // ---- recording indicator (lazy CSS, no emoji) ------------------------------------------------
 
   // The app's line icon for "stop": an outlined square, and "split": a bar + next arrow.
@@ -783,6 +789,7 @@
     currentAnchor = anchor;
     showIndicator(bridge);
     notifyState();
+    announceVoice(bridge, 'voiceAnnounceMeetingStart');
     try { if (typeof bridge.showMessage === 'function') bridge.showMessage('', 1); } catch (e) { /* ignore */ }
     if (info && info.microphone === false) toast(bridge, 'voiceMeetingNoMic', null, ERROR_TOAST_MS);
   }
@@ -799,6 +806,7 @@
     stopping = false;
     hideIndicator();
     notifyState();
+    announceVoice(bridge, 'voiceAnnounceStop');
     if (!id) return;
     const transcribing = buildTranscribingAnchor(id);
     if (tabId != null && bridge && typeof bridge.replaceAnchor === 'function') {
@@ -997,6 +1005,7 @@
     setupSilenceDetection(stream, cfg);
     showIndicator(bridge);
     notifyState();
+    announceVoice(bridge, 'voiceAnnounceStart');
     // The recording indicator takes over from the "preparing" / "waiting" messages.
     try { if (typeof bridge.showMessage === 'function') bridge.showMessage('', 1); } catch (e) { /* ignore */ }
   }
@@ -1032,6 +1041,7 @@
       rememberJob(newId, { refine: false, line: '', selection: '', meeting: true });
       indicatorStartMs = Date.now();
       updateIndicator();
+      announceVoice(bridge, 'voiceAnnounceSplit');
       try {
         const res = backend.splitMeetingRecordingAsync('voice_' + oldId, requestConfigJSON(cfg, null));
         if (res && typeof res.catch === 'function') {
@@ -1075,6 +1085,7 @@
     rememberJob(newId, { refine: false, line: '', selection: '' });
     indicatorStartMs = Date.now();
     updateIndicator();
+    announceVoice(bridge, 'voiceAnnounceSplit');
 
     const finalizeOldSegment = () => {
       pending.set(oldId, tabId);
@@ -1166,6 +1177,7 @@
       stopping = false;
       hideIndicator();
       notifyState();
+      announceVoice(bridge, 'voiceAnnounceAbort');
       if (anchorText) removeMarker(bridge, tabId, anchorText, id);
       return;
     }
@@ -1187,6 +1199,7 @@
     chunks = [];
     hideIndicator();
     notifyState();
+    announceVoice(bridge, 'voiceAnnounceAbort');
     // A spoken rewrite that is cancelled gives the selected text back.
     if (anchorText) removeMarker(bridge, tabId, anchorText, currentId);
   }
@@ -1205,6 +1218,7 @@
     if (aborting) { aborting = false; return; }
 
     const bridge = global.SykiBridge;
+    announceVoice(bridge, 'voiceAnnounceStop');
     const id = currentId;
     const tabId = currentTabId;
     const anchorText = currentAnchor;

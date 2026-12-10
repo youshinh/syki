@@ -52,7 +52,7 @@ export default {
     assert.equal(await s.ev("document.getElementById('print-save').disabled"), false, 'saving is possible once there is a preview');
     assert.equal(await statusText(), '', 'no message');
     assert.equal(await s.ev("document.getElementById('print-summary').textContent"), `A4 · ${await phrase(s, 'printPortrait')} · ${await phrase(s, 'printPageCount', { n: 4 })}`);
-    assert.equal(await s.ev("document.querySelector('.print-card h3').textContent"), await phrase(s, 'printTitle'));
+    assert.equal(await s.ev("document.querySelector('.print-card h2').textContent"), await phrase(s, 'printTitle'));
 
     t.step('every change asks for a new preview: orientation, paper, margins, scale; a range after a pause, once; the header and footer');
     await click(s, 'print-landscape');

@@ -111,7 +111,7 @@ function makeDoc() {
   const modal = add(doc.root, 'div', 'about-modal', 'modal-backdrop hidden');
   const card = add(modal, 'div', '', 'modal-card about-card');
   const head = add(card, 'div', '', 'modal-header');
-  add(head, 'h3', 'about-title');
+  add(head, 'h2', 'about-title');
   add(head, 'button', 'about-close');
   add(card, 'div', 'about-body', 'modal-body');
   const foot = add(card, 'div', '', 'modal-footer');

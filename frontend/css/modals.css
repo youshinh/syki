@@ -224,7 +224,7 @@
   padding-bottom: 8px;
 }
 
-#settings-modal details.settings-section > summary .settings-section-header h4 {
+#settings-modal details.settings-section > summary .settings-section-header h3 {
   flex: 1;
   min-width: 0;
   margin: 0;

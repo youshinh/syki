@@ -1155,6 +1155,64 @@ function rescueAnchor(id) {
     console.log('PASS: getActiveEditor fallback to #editor and voiceNeedsEditor toast when no editor exists.');
   }
 
+  // 11. A11y.announce fires on discrete recording transitions (start, split, stop, abort), never on timer ticks.
+  {
+    const announced = [];
+    const prevA11y = global.A11y;
+    const realSetInterval = global.setInterval;
+    const realClearInterval = global.clearInterval;
+    const intervals = [];
+    global.setInterval = (fn, ms) => { intervals.push({ fn, ms }); return intervals.length; };
+    global.clearInterval = () => {};
+    global.A11y = {
+      announce: (msg, politeness) => { announced.push([msg, politeness]); }
+    };
+
+    try {
+      makeBridge();
+      class FakeRecorder {
+        constructor(stream, opts) { this.state = 'inactive'; this.mimeType = (opts && opts.mimeType) || ''; }
+        start() { this.state = 'recording'; }
+        stop() { this.state = 'inactive'; if (this.onstop) this.onstop(); }
+        static isTypeSupported(type) { return type === 'audio/webm;codecs=opus'; }
+      }
+      global.MediaRecorder = FakeRecorder;
+      global.Blob = function (parts, opts) { this.parts = parts; this.type = opts && opts.type; };
+      global.backend = {};
+      setNavigator({ mediaDevices: { getUserMedia: () => Promise.resolve({ getTracks: () => [{ stop() {} }] }) } });
+
+      await VI.start();
+      assert.deepStrictEqual(announced, [['T:voiceAnnounceStart', 'polite']], 'announces recording start');
+
+      // Simulate 3 elapsed-time ticks (1000ms timer) - must NOT trigger any announcements
+      const timerEntry = intervals.find((i) => i.ms === 1000);
+      assert.ok(timerEntry, '1s elapsed timer should be registered');
+      timerEntry.fn();
+      timerEntry.fn();
+      timerEntry.fn();
+      assert.strictEqual(announced.length, 1, '1-second timer ticks must not trigger A11y.announce');
+
+      // Split and continue
+      global.VoiceInput.splitAndContinue();
+      assert.deepStrictEqual(announced.at(-1), ['T:voiceAnnounceSplit', 'polite'], 'announces recording split');
+
+      // Normal stop
+      global.VoiceInput.toggle();
+      assert.deepStrictEqual(announced.at(-1), ['T:voiceAnnounceStop', 'polite'], 'announces recording stop');
+
+      // Start again and abort
+      await VI.start();
+      assert.deepStrictEqual(announced.at(-1), ['T:voiceAnnounceStart', 'polite']);
+      global.VoiceInput.abort();
+      assert.deepStrictEqual(announced.at(-1), ['T:voiceAnnounceAbort', 'polite'], 'announces recording abort');
+    } finally {
+      global.A11y = prevA11y;
+      global.setInterval = realSetInterval;
+      global.clearInterval = realClearInterval;
+    }
+    console.log('PASS: A11y.announce fires on start, split, stop, and abort without firing on 1s timer ticks.');
+  }
+
   restore();
 })().then(() => {
   console.log('voice_input_test.js: all assertions passed');

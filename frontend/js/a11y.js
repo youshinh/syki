@@ -141,6 +141,84 @@
     if (msg) { msg.setAttribute('role', 'status'); msg.setAttribute('aria-live', 'polite'); }
     const llm = doc.getElementById('stat-llm-indicator');
     if (llm) { llm.setAttribute('role', 'status'); llm.setAttribute('aria-live', 'polite'); }
+    ensureLiveRegion(doc, false);
+    ensureLiveRegion(doc, true);
+  }
+
+  function ensureLiveRegion(doc, assertive) {
+    if (!doc || !doc.body || typeof doc.getElementById !== 'function') return null;
+    const id = assertive ? 'a11y-live-assertive' : 'a11y-live-polite';
+    let region = doc.getElementById(id);
+    if (!region && typeof doc.createElement === 'function') {
+      region = doc.createElement('div');
+      region.id = id;
+      region.className = 'visually-hidden';
+      region.setAttribute('role', assertive ? 'alert' : 'status');
+      region.setAttribute('aria-live', assertive ? 'assertive' : 'polite');
+      region.setAttribute('aria-atomic', 'true');
+      doc.body.appendChild(region);
+    }
+    return region;
+  }
+
+  // Announce a discrete status message to screen readers without moving keyboard focus.
+  // politeness: 'polite' (default, ARIA22) or 'assertive' (ARIA19).
+  function announce(message, politeness, doc) {
+    const text = String(message == null ? '' : message).trim();
+    if (!text) return '';
+    doc = doc || global.document;
+    const isAssertive = politeness === 'assertive';
+    const region = ensureLiveRegion(doc, isAssertive);
+    if (!region) return text;
+    if (region.textContent === text) {
+      region.textContent = '';
+      const schedule = typeof global.requestAnimationFrame === 'function'
+        ? global.requestAnimationFrame
+        : (typeof global.setTimeout === 'function' ? function (fn) { global.setTimeout(fn, 0); } : null);
+      if (schedule) {
+        schedule(function () { region.textContent = text; });
+      } else {
+        region.textContent = text;
+      }
+    } else {
+      region.textContent = text;
+    }
+    return text;
+  }
+
+  function resolveSkipTarget(doc) {
+    if (!doc || typeof doc.getElementById !== 'function') return null;
+    const preview = doc.getElementById('preview-pane');
+    const editorPane = doc.getElementById('editor-pane');
+    const previewOpen = !!(preview && preview.classList && !preview.classList.contains('hidden') &&
+      (!editorPane || (editorPane.classList && editorPane.classList.contains('hidden'))));
+    if (previewOpen) {
+      if (typeof preview.getAttribute === 'function' && preview.getAttribute('tabindex') == null && typeof preview.setAttribute === 'function') {
+        preview.setAttribute('tabindex', '-1');
+      }
+      return preview;
+    }
+    return doc.getElementById('editor') || preview;
+  }
+
+  function activateSkipLink(doc, e) {
+    doc = doc || global.document;
+    const target = resolveSkipTarget(doc);
+    if (!target) return null;
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+    if (typeof target.focus === 'function') target.focus();
+    return target;
+  }
+
+  function wireSkipLinks(doc) {
+    if (!doc || typeof doc.querySelectorAll !== 'function') return;
+    doc.querySelectorAll('.skip-link').forEach(function (link) {
+      if (link.getAttribute && link.getAttribute('data-a11y-skip-wired') === '1') return;
+      if (link.setAttribute) link.setAttribute('data-a11y-skip-wired', '1');
+      if (typeof link.addEventListener === 'function') {
+        link.addEventListener('click', function (e) { activateSkipLink(doc, e); });
+      }
+    });
   }
 
   function markStatusToggles(doc) {
@@ -460,6 +538,7 @@
     markLiveRegions(doc);
     markStatusToggles(doc);
     markTabs(doc);
+    wireSkipLinks(doc);
     watchDialogs(doc);
     if (global.MenuA11y && typeof global.MenuA11y.init === 'function') global.MenuA11y.init(doc);
     watchEditorFocus(doc);
@@ -469,6 +548,9 @@
   const api = {
     init: init,
     refresh: refresh,
+    announce: announce,
+    activateSkipLink: activateSkipLink,
+    wireSkipLinks: wireSkipLinks,
     needsLabel: needsLabel,
     buildButtonLabel: buildButtonLabel,
     nextTrapIndex: nextTrapIndex,

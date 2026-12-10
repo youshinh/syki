@@ -65,6 +65,12 @@
   position: relative;
 }
 
+.skip-link:focus-visible {
+  z-index: calc(var(--z-chrome) + 50);
+  opacity: 1;
+  pointer-events: auto;
+}
+
 #header {
   position: absolute;
   top: 0;

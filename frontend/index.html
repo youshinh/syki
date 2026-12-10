@@ -55,6 +55,7 @@
        syki_look ("paper|blue", "ink|forest", ...) is written by app.js (applyTheme) only when the look is not the default (ink, Dark Olive); without it this does nothing. -->
   <script>(function(){try{var m=localStorage.getItem('syki_look');if(!m)return;var p=m.split('|'),b=document.body;if(p[0]==='paper'){b.classList.add('look-paper');document.documentElement.classList.add('look-paper');}if(/^(blue|forest|charcoal|vermilion)$/.test(p[1])){b.classList.remove('theme-olive');b.classList.add('theme-'+p[1]);}if(p[2]==='hc'){b.classList.add('high-contrast');}}catch(e){}})();</script>
   <div id="app">
+    <a href="#editor" id="skip-to-editor" class="skip-link" data-i18n="skipToEditor">Skip to editor</a>
     <!-- Header: Tabs and Minimal Actions -->
     <header id="header" data-syki-part="toolbar">
       <!-- The file name of the note on screen, left-aligned to where the text starts (css/chrome.css); app.js (updateHeaderTitle) keeps its text. The tabs are not in this bar: they are the index strips at the window's edge (#tab-index-left, in #workspace). -->
@@ -179,6 +180,7 @@
 
     <!-- Main Workspace -->
     <main id="workspace">
+      <h1 id="workspace-heading" class="visually-hidden" data-i18n="workspaceHeading">syki workspace</h1>
       <!-- The index tabs (v2, docs/design/v2-plan-P3.md): thin strips on the window's edge, over the text; css/style.css. The left strip holds the
            tabs (app.js renderTabs keeps them, tab_overflow.js scrolls them), then "+" and "All tabs" at its foot. The right strip is the
            second page's, shown only for the view with two note pages (app.js syncStripMode). Nothing in a strip may be renamed: tests, flows and the manual use these ids. -->
@@ -221,7 +223,7 @@
         </div>
       </div>
       <!-- Pending Voice Recovery Bar (AAA) -->
-      <div id="voice-recovery-bar" class="voice-recovery-bar hidden" role="region" aria-label="未処理録音の復元">
+      <div id="voice-recovery-bar" class="voice-recovery-bar hidden" role="region" aria-label="Unprocessed recording recovery" data-i18n-aria-label="voiceRecoveryRegion">
         <div class="voice-recovery-row">
           <span class="voice-recovery-icon" aria-hidden="true">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -230,11 +232,11 @@
               <line x1="12" y1="19" x2="12" y2="22"></line>
             </svg>
           </span>
-          <span id="voice-recovery-text" class="voice-recovery-text">未処理の録音があります</span>
+          <span id="voice-recovery-text" class="voice-recovery-text" data-i18n="voiceRecoveryTextDefault">Unprocessed recording available</span>
           <div class="voice-recovery-actions">
-            <button type="button" id="btn-voice-recovery-transcribe" class="btn-recovery-primary">文字起こし</button>
-            <button type="button" id="btn-voice-recovery-discard" class="btn-recovery-secondary">破棄</button>
-            <button type="button" id="btn-voice-recovery-close" class="btn-recovery-close" title="閉じる">✕</button>
+            <button type="button" id="btn-voice-recovery-transcribe" class="btn-recovery-primary" data-i18n="voiceRecoveryTranscribe">Transcribe</button>
+            <button type="button" id="btn-voice-recovery-discard" class="btn-recovery-secondary" data-i18n="voiceRecoveryDiscard">Discard</button>
+            <button type="button" id="btn-voice-recovery-close" class="btn-recovery-close" title="Close" aria-label="Close" data-i18n-title="dialogClose" data-i18n-aria-label="dialogClose">✕</button>
           </div>
         </div>
       </div>
@@ -289,7 +291,7 @@
           <span id="inline-prompt-dest" class="inline-prompt-dest hidden"><svg class="inline-prompt-dest-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="12" x2="19" y2="12"></line><polyline points="13 6 19 12 13 18"></polyline></svg><span class="visually-hidden" data-i18n="askDestAria">Sent to: </span><span id="inline-prompt-dest-text"></span></span>
           <span id="inline-prompt-hint" class="inline-prompt-hint"></span>
         </div>
-        <div id="inline-prompt-setup" class="inline-prompt-setup hidden">
+        <div id="inline-prompt-setup" class="inline-prompt-setup hidden" role="status" aria-live="polite">
           <span data-i18n="askSetupNeeded">No AI model is set up yet.</span>
           <button type="button" id="btn-inline-prompt-setup" class="btn-action" data-i18n="askSetupButton">Set up</button>
         </div>

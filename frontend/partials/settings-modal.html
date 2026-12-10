@@ -1,7 +1,7 @@
     <div id="settings-modal" class="modal-backdrop hidden" data-syki-part="settings">
       <div class="modal-card">
         <div class="modal-header">
-          <h3 data-i18n="settingsModalTitle">Editor & LLM Settings</h3>
+          <h2 data-i18n="settingsModalTitle">Editor & LLM Settings</h2>
           <label class="settings-adv-toggle" for="cfg-show-advanced"><input type="checkbox" id="cfg-show-advanced"><span data-i18n="settingsShowAdvanced">Show advanced</span></label>
           <button id="modal-close" class="btn-close">×</button>
         </div>
@@ -25,7 +25,7 @@
           <!-- 1. 一般 (General & Editor) -->
           <div id="pane-general" class="settings-pane">
             <div class="settings-section-header" data-basic>
-              <h4 data-i18n="sectionBasicGeneral">基本設定（外観・言語・保存）</h4>
+              <h3 data-i18n="sectionBasicGeneral">基本設定（外観・言語・保存）</h3>
             </div>
             <div class="form-group">
               <label for="cfg-look" data-i18n="lookLabel">Look:</label>
@@ -124,7 +124,7 @@
             </div>
 
             <div class="settings-section-header" style="margin-top: 18px;">
-              <h4 data-i18n="sectionAppearanceAdvanced">詳細設定：ウィンドウ・表示・起動</h4>
+              <h3 data-i18n="sectionAppearanceAdvanced">詳細設定：ウィンドウ・表示・起動</h3>
             </div>
             <div class="form-group">
               <label for="cfg-bars" data-i18n="barsLabel">Header and status bar:</label>
@@ -200,7 +200,7 @@
             </div>
 
             <div class="settings-section-header" style="margin-top: 18px;">
-              <h4 data-i18n="sectionEditor">詳細設定：エディタ & 入力 (IME・貼り付け)</h4>
+              <h3 data-i18n="sectionEditor">詳細設定：エディタ & 入力 (IME・貼り付け)</h3>
             </div>
             <div class="settings-subhead" data-i18n="subheadIme">Japanese input (IME)</div>
             <div class="form-group inline-group">
@@ -239,7 +239,7 @@
 
             <!-- Updates and privacy: the start-up update check (general.checkUpdates) and the cloud hosts the ask bars may send text to (general.cloudConsent) -->
             <div class="settings-section-header" style="margin-top: 18px;">
-              <h4 data-i18n="sectionUpdatesPrivacy">詳細設定：更新とプライバシー</h4>
+              <h3 data-i18n="sectionUpdatesPrivacy">詳細設定：更新とプライバシー</h3>
             </div>
             <div class="form-group inline-group">
               <label>
@@ -256,7 +256,7 @@
             <!-- Toolbar / right-click menu: which items are shown, and in what order.
                  The rows are built (chrome_layout.js) only when this section is opened. -->
             <div class="settings-section-header">
-              <h4 data-i18n="sectionLayout">ツールバーと右クリックメニュー</h4>
+              <h3 data-i18n="sectionLayout">ツールバーと右クリックメニュー</h3>
             </div>
             <div id="cfg-layout-details" class="settings-layout-body">
               <small data-keep data-i18n="layoutHint">Tick an item to show it; use the arrows to reorder it within its group. Shortcuts keep working for hidden items.</small>
@@ -297,7 +297,7 @@
               </div>
               <small style="display: block; margin-top: 8px; opacity: 0.8;" data-i18n="piiLayer2Hint">固有名詞・所在地・IDがすべてOFFのときは Layer 2（syki-filter）推論を自動スキップします。</small>
               <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border-color); flex-wrap: wrap;">
-                <span id="pii-filter-status" style="font-size: 11px; opacity: 0.85;" data-i18n="piiFilterStatusChecking">Layer 2 (syki-filter): 確認中...</span>
+                <span id="pii-filter-status" role="status" aria-live="polite" aria-atomic="true" style="font-size: 11px; opacity: 0.85;" data-i18n="piiFilterStatusChecking">Layer 2 (syki-filter): 確認中...</span>
                 <div style="display: flex; gap: 6px;">
                   <button type="button" id="btn-pii-filter-install" class="btn-secondary" style="font-size: 11px; padding: 3px 8px;" data-i18n="piiFilterInstallBtn">syki-filter を導入 (127MB)</button>
                   <button type="button" id="btn-pii-filter-cancel" class="btn-secondary hidden" style="font-size: 11px; padding: 3px 8px;" data-i18n="btnCancel">キャンセル</button>
@@ -308,7 +308,7 @@
             </div>
             <!-- 基本AI設定 -->
             <div class="settings-section-header" data-basic>
-              <h4 data-i18n="sectionTextLLM">文章・コマンド生成 AI</h4>
+              <h3 data-i18n="sectionTextLLM">文章・コマンド生成 AI</h3>
             </div>
 
             <!-- フレームA: 接続先 -->
@@ -347,7 +347,7 @@
                 </div>
               </div>
               <div id="syki-lite-local-box" class="form-group hidden" style="padding: 8px 10px; border: 1px solid var(--border-color); border-radius: 6px; margin-bottom: 10px;">
-                <div id="lite-local-status" style="font-size: 12px; margin-bottom: 6px;">syki-lite 状態を確認中...</div>
+                <div id="lite-local-status" role="status" aria-live="polite" style="font-size: 12px; margin-bottom: 6px;">syki-lite 状態を確認中...</div>
                 <div style="display: flex; gap: 8px; align-items: center;">
                   <button type="button" id="btn-lite-install" class="btn-secondary" style="padding: 4px 10px; font-size: 12px;">モデルをダウンロード (約2.3GB)</button>
                   <button type="button" id="btn-lite-cancel" class="btn-secondary hidden" style="padding: 4px 10px; font-size: 12px;">キャンセル</button>
@@ -539,7 +539,7 @@
 
             <!-- AI詳細オプション -->
             <div class="settings-section-header" style="margin-top: 18px;">
-              <h4 data-i18n="sectionAIAdvanced">詳細設定：システムプロンプト・接続継承・書き換え履歴</h4>
+              <h3 data-i18n="sectionAIAdvanced">詳細設定：システムプロンプト・接続継承・書き換え履歴</h3>
             </div>
             <div class="form-group inline-group" style="margin-bottom: 12px;">
               <label>
@@ -559,7 +559,7 @@
 
             <!-- Autocomplete -->
             <div class="settings-section-header" style="margin-top: 18px;">
-              <h4 data-i18n="sectionAutocomplete">詳細設定：インライン補完 (Ghost Text) 接続上書き</h4>
+              <h3 data-i18n="sectionAutocomplete">詳細設定：インライン補完 (Ghost Text) 接続上書き</h3>
             </div>
             <div id="ghost-local-box" class="form-group" style="padding: 10px 12px; border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-field); margin-bottom: 10px;">
               <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
@@ -574,7 +574,7 @@
                   <button type="button" id="btn-ghost-remove" class="btn btn-sm" data-i18n="localRemoveBtn" hidden>削除</button>
                 </div>
               </div>
-              <div id="ghost-local-status" style="margin-top:6px; font-size:12px; color: var(--text-muted);" data-i18n="localCheckingStatus">確認中...</div>
+              <div id="ghost-local-status" role="status" aria-live="polite" style="margin-top:6px; font-size:12px; color: var(--text-muted);" data-i18n="localCheckingStatus">確認中...</div>
               <progress id="ghost-local-progress" max="100" value="0" style="width:100%; height:6px; margin-top:6px;" hidden></progress>
             </div>
             <div class="form-group">
@@ -608,7 +608,7 @@
 
             <!-- Decision Model (syki.flow.decide) -->
             <div class="settings-section-header" style="margin-top: 18px;">
-              <h4 data-i18n="sectionDecisionModel">Decision Model</h4>
+              <h3 data-i18n="sectionDecisionModel">Decision Model</h3>
             </div>
             <div class="form-group">
               <label class="checkbox-label">
@@ -630,7 +630,7 @@
                   <button type="button" id="btn-decision-remove" class="btn btn-sm" data-i18n="localRemoveBtn" hidden>削除</button>
                 </div>
               </div>
-              <div id="decision-local-status" style="margin-top:6px; font-size:12px; color: var(--text-muted);" data-i18n="localCheckingStatus">確認中...</div>
+              <div id="decision-local-status" role="status" aria-live="polite" style="margin-top:6px; font-size:12px; color: var(--text-muted);" data-i18n="localCheckingStatus">確認中...</div>
               <progress id="decision-local-progress" max="100" value="0" style="width:100%; height:6px; margin-top:6px;" hidden></progress>
             </div>
             <details class="ai-override-box">
@@ -662,7 +662,7 @@
 
             <!-- Vision OCR & Analysis -->
             <div class="settings-section-header" style="margin-top: 18px;">
-              <h4 data-i18n="sectionVisionOCR">Image OCR & Vision</h4>
+              <h3 data-i18n="sectionVisionOCR">Image OCR & Vision</h3>
             </div>
             <small style="display: block; margin: 0 0 12px 0;" data-i18n="pasteImageOcrHint">When it is off, or the image model has no API setup, a pasted image is saved to assets and linked instead (like Ctrl+Shift+V).</small>
             <div class="form-group">
@@ -697,7 +697,7 @@
 
             <!-- Voice Input -->
             <div class="settings-section-header" style="margin-top: 18px;">
-              <h4 data-i18n="sectionVoiceInput">Voice input</h4>
+              <h3 data-i18n="sectionVoiceInput">Voice input</h3>
             </div>
             <div class="form-group" id="cfg-voice-credential-hint" data-i18n="voiceCredentialHint">Uses the API key from the image OCR settings</div>
             <div class="voice-profile" id="voice-profile-rt">
@@ -727,7 +727,7 @@
                   <select id="cfg-speech-model-rt" class="form-select"></select>
                   <small id="speech-model-note-rt"></small>
                   <div id="speech-model-actions-rt" style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px;">
-                    <span id="speech-model-status-rt" style="flex: 1; min-width: 160px;"></span>
+                    <span id="speech-model-status-rt" role="status" aria-live="polite" aria-atomic="true" style="flex: 1; min-width: 160px;"></span>
                     <button type="button" id="btn-speech-model-install-rt" class="btn-secondary" data-i18n="speechDownload">Download</button>
                     <button type="button" id="btn-speech-model-remove-rt" class="btn-secondary hidden" data-i18n="speechRemove">Remove</button>
                     <button type="button" id="btn-speech-model-cancel-rt" class="btn-secondary hidden" data-i18n="speechCancel">Cancel</button>
@@ -783,7 +783,7 @@
                   <select id="cfg-speech-model-bt" class="form-select"></select>
                   <small id="speech-model-note-bt"></small>
                   <div id="speech-model-actions-bt" style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px;">
-                    <span id="speech-model-status-bt" style="flex: 1; min-width: 160px;"></span>
+                    <span id="speech-model-status-bt" role="status" aria-live="polite" aria-atomic="true" style="flex: 1; min-width: 160px;"></span>
                     <button type="button" id="btn-speech-model-install-bt" class="btn-secondary" data-i18n="speechDownload">Download</button>
                     <button type="button" id="btn-speech-model-remove-bt" class="btn-secondary hidden" data-i18n="speechRemove">Remove</button>
                     <button type="button" id="btn-speech-model-cancel-bt" class="btn-secondary hidden" data-i18n="speechCancel">Cancel</button>
@@ -844,7 +844,7 @@
               <small data-i18n="voiceSystemAudioHint">Records the microphone and the sound coming out of this PC (Zoom's other participants, a video) as one recording, then transcribes it piece by piece. Nothing changes for the call: the other side hears you as before, and you keep hearing them. The other participants' voices are sent to the transcription service too (Gemini, unless the on-device engine is used), so tell everyone in the meeting first. Zoom's speaker must be the PC's default output (or "Same as System"). A long meeting can take a few minutes to transcribe after you stop.</small>
               <div style="display: flex; align-items: center; gap: 8px; margin-top: 6px;">
                 <button type="button" id="btn-check-meeting-audio" class="btn-secondary" data-i18n="voiceMeetingCheck">Check audio devices</button>
-                <small id="meeting-audio-check-result"></small>
+                <small id="meeting-audio-check-result" role="status" aria-live="polite"></small>
               </div>
             </div>
             <div class="form-group inline-group">
@@ -871,7 +871,7 @@
             <!-- Whisper (on-device): the program and the options the two profiles share; each profile picks its engine and model above -->
             <div id="speech-engine-block">
               <div class="settings-section-header" style="margin-top: 18px;">
-                <h4 data-i18n="sectionSpeechEngine">Local speech (speech.cpp / Haas-ja)</h4>
+                <h3 data-i18n="sectionSpeechEngine">Local speech (speech.cpp / Haas-ja)</h3>
               </div>
               <small data-i18n="speechEngineHint">Both kinds share one local speech engine and these options; each picks its own model above.</small>
               <div id="speech-whisper-panel">
@@ -879,7 +879,7 @@
                 <div class="form-group">
                   <label data-i18n="speechRuntimeLabel">Speech engine (speech.cpp)</label>
                   <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
-                    <span id="speech-runtime-status" style="flex: 1; min-width: 160px;"></span>
+                    <span id="speech-runtime-status" role="status" aria-live="polite" aria-atomic="true" style="flex: 1; min-width: 160px;"></span>
                     <button type="button" id="btn-speech-runtime-install" class="btn-secondary" data-i18n="speechDownload">Download</button>
                     <button type="button" id="btn-speech-runtime-remove" class="btn-secondary hidden" data-i18n="speechRemove">Remove</button>
                     <button type="button" id="btn-speech-runtime-cancel" class="btn-secondary hidden" data-i18n="speechCancel">Cancel</button>
@@ -957,7 +957,7 @@
 
             <!-- Image Generation -->
             <div class="settings-section-header" style="margin-top: 18px;">
-              <h4 data-i18n="sectionImageGen">Image generation</h4>
+              <h3 data-i18n="sectionImageGen">Image generation</h3>
             </div>
             <div class="form-group">
               <label for="cfg-diagram-style" data-i18n="diagramStyleLabel">Diagram visual style:</label>
@@ -1016,7 +1016,7 @@
 
             <!-- Semantic search (frontend/js/semantic_settings.js): the switch, the embedding model, where the notes go, the index -->
             <div class="settings-section-header" style="margin-top: 18px;">
-              <h4 data-i18n="sectionSemantic">Semantic search</h4>
+              <h3 data-i18n="sectionSemantic">Semantic search</h3>
             </div>
             <div class="form-group inline-group">
               <label>
@@ -1076,7 +1076,7 @@
           <div id="pane-agent" class="settings-pane hidden">
             <!-- Section 1: コマンド (実行する) -->
             <div class="settings-section-header">
-              <h4 data-i18n="sectionAgentCommands">コマンド (実行する)</h4>
+              <h3 data-i18n="sectionAgentCommands">コマンド (実行する)</h3>
             </div>
             <div class="form-group inline-group">
               <label>
@@ -1094,13 +1094,13 @@
 
             <!-- Section 5: OS連携 (送る) -->
             <div id="sendto-section" class="settings-section-header" style="margin-top: 18px;">
-              <h4 data-i18n="sectionSendTo">OS Integration (Send To)</h4>
+              <h3 data-i18n="sectionSendTo">OS Integration (Send To)</h3>
             </div>
             <div id="sendto-card" class="local-ai-card" style="background: var(--veil-04); border: 1px solid var(--border-color); border-radius: 6px; padding: 12px 14px;">
               <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
                 <div style="display: flex; align-items: center; gap: 8px;">
                   <strong style="font-size: 13px;" data-i18n="sendToLabel">Send To menu (image → OCR)</strong>
-                  <span id="sendto-status-badge" data-i18n="statusChecking" style="font-size: 11px; padding: 2px 8px; border-radius: 10px; background: var(--veil-10); color: var(--text-muted);">Checking...</span>
+                  <span id="sendto-status-badge" role="status" aria-live="polite" aria-atomic="true" data-i18n="statusChecking" style="font-size: 11px; padding: 2px 8px; border-radius: 10px; background: var(--veil-10); color: var(--text-muted);">Checking...</span>
                 </div>
                 <div style="display: flex; gap: 6px;">
                   <button type="button" id="btn-install-sendto" class="btn-secondary hidden" style="padding: 3px 10px; font-size: 11px;" data-i18n="btnInstallSendTo">Add</button>
@@ -1108,13 +1108,13 @@
                 </div>
               </div>
               <small data-i18n="sendToHint">Right-click an image file in Explorer → Send To → syki::sok (OCR) to extract its text into today's scrap.</small>
-              <small id="sendto-result-hint" style="display: block; margin-top: 4px; color: var(--text-muted);"></small>
+              <small id="sendto-result-hint" role="status" aria-live="polite" style="display: block; margin-top: 4px; color: var(--text-muted);"></small>
             </div>
             <div id="filetypes-card" class="local-ai-card" style="background: var(--veil-04); border: 1px solid var(--border-color); border-radius: 6px; padding: 12px 14px; margin-top: 10px;">
               <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
                 <div style="display: flex; align-items: center; gap: 8px;">
                   <strong style="font-size: 13px;" data-i18n="fileTypesLabel">Open text files with syki</strong>
-                  <span id="filetypes-status-badge" data-i18n="statusChecking" style="font-size: 11px; padding: 2px 8px; border-radius: 10px; background: var(--veil-10); color: var(--text-muted);">Checking...</span>
+                  <span id="filetypes-status-badge" role="status" aria-live="polite" aria-atomic="true" data-i18n="statusChecking" style="font-size: 11px; padding: 2px 8px; border-radius: 10px; background: var(--veil-10); color: var(--text-muted);">Checking...</span>
                 </div>
                 <div style="display: flex; gap: 6px;">
                   <button type="button" id="btn-register-filetypes" class="btn-secondary hidden" style="padding: 3px 10px; font-size: 11px;" data-i18n="btnRegisterFileTypes">Register</button>
@@ -1122,14 +1122,14 @@
                 </div>
               </div>
               <small data-i18n="fileTypesHint">Adds syki to "Open with" and to the Default apps of Windows for .md, .txt, .log, .csv, .json, .html and other text types. Windows lets only you choose the default: after registering, Settings opens, where you pick syki for the types you want. Registered for this copy of the program: register again if you move it.</small>
-              <small id="filetypes-result-hint" style="display: block; margin-top: 4px; color: var(--text-muted);"></small>
+              <small id="filetypes-result-hint" role="status" aria-live="polite" style="display: block; margin-top: 4px; color: var(--text-muted);"></small>
             </div>
           </div>
 
           <!-- 4. 同期 (Scraps) -->
           <div id="pane-sync" class="settings-pane hidden">
             <div class="settings-section-header" data-basic>
-              <h4 data-i18n="sectionScrapFolder">Daily scraps folder</h4>
+              <h3 data-i18n="sectionScrapFolder">Daily scraps folder</h3>
             </div>
             <div class="form-group" data-basic>
               <label for="cfg-scrap-dir" data-i18n="scrapDirLabel">Scrap folder (Google Drive, etc.):</label>
