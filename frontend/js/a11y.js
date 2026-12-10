@@ -20,12 +20,31 @@
   // ---- pure helpers (exported for Node tests) -----------------------------------------------
 
   // True for a control whose visible text does not name it: nothing, only symbols/glyphs (x, an arrow, a check), or an
-  // abbreviation of one or two characters (Aa, ab) when the control has a title that says what it is.
+  // abbreviation of one or two characters (Aa, \b) when the control has a title that says what it is.
   function needsLabel(text, hasTitle) {
     const t = String(text == null ? '' : text).replace(/\s+/g, '');
     if (!t) return true;
     if (!/[\p{L}\p{N}]/u.test(t)) return true;
     return t.length <= 1 || (hasTitle === true && t.length <= 2);
+  }
+
+  // Build an accessible name from a button's visible text and title. When the button shows alphanumeric text (such as
+  // "Aa" or "\b") alongside a descriptive title, prepend the visible text ("<visibleText>, <title>") per WCAG 2.2
+  // SC 2.5.3 (G208) so voice control commands matching the visible label still activate the button. Pure symbol buttons
+  // (".*", "✕", arrows, icons) use their localized title directly.
+  function buildButtonLabel(text, title) {
+    const rawText = String(text == null ? '' : text).trim();
+    const rawTitle = String(title == null ? '' : title).trim();
+    if (!needsLabel(rawText, !!rawTitle)) return '';
+    if (rawTitle) {
+      const compact = rawText.replace(/\s+/g, '');
+      const hasAlnum = /[\p{L}\p{N}]/u.test(compact);
+      if (hasAlnum && !rawTitle.toLowerCase().startsWith(rawText.toLowerCase())) {
+        return rawText + ', ' + rawTitle;
+      }
+      return rawTitle;
+    }
+    return /^[\s×✕✖xX]+$/.test(rawText) ? closeText() : '';
   }
 
   // The name of a close button that has no title: a bare x (or the check glyph) in the UI language.
@@ -85,11 +104,7 @@
       if (b.hasAttribute('data-a11y-keep')) return;
       if (b.getAttribute('aria-label') && !b.hasAttribute('data-a11y-label')) return; // named by hand
       const title = b.getAttribute('title');
-      let name = '';
-      if (needsLabel(b.textContent, !!title)) {
-        // A title names it; a bare close glyph without one is a close button.
-        name = title || (/^[\s×✕✖xX]+$/.test(b.textContent || '') ? closeText() : '');
-      }
+      const name = buildButtonLabel(b.textContent, title);
       if (name) {
         b.setAttribute('aria-label', name);
         b.setAttribute('data-a11y-label', '1'); // ours: refreshed when the language changes
@@ -338,6 +353,7 @@
     init: init,
     refresh: refresh,
     needsLabel: needsLabel,
+    buildButtonLabel: buildButtonLabel,
     nextTrapIndex: nextTrapIndex,
     neighbourIndex: neighbourIndex,
     trapTab: trapTab,

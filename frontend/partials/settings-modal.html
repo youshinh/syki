@@ -8,6 +8,7 @@
 
         <!-- Settings Cross-Tab Quick Search -->
         <div class="settings-search-bar">
+          <label for="cfg-settings-search" class="settings-search-label" data-i18n="settingsSearchLabel">Search settings</label>
           <input type="search" id="cfg-settings-search" placeholder="Search all settings (font, API key, sync...)" data-i18n-placeholder="settingsSearchPlaceholder" autocomplete="off" spellcheck="false">
         </div>
         
@@ -52,8 +53,14 @@
                 <button type="button" class="accent-swatch accent-swatch-custom" id="accent-swatch-custom" data-accent="custom" data-i18n-title="themeCustom" aria-pressed="false"></button>
               </div>
               <div class="accent-custom-row hidden" id="accent-custom-row">
-                <input type="color" id="cfg-accent-custom" data-i18n-title="accentCustomPick" value="#556b2f">
-                <input type="text" id="cfg-accent-custom-hex" maxlength="7" size="9" spellcheck="false" autocomplete="off" placeholder="#rrggbb" data-i18n-title="accentCustomHex">
+                <div class="accent-custom-field">
+                  <label for="cfg-accent-custom" data-i18n="accentCustomPick">Pick a color</label>
+                  <input type="color" id="cfg-accent-custom" data-i18n-title="accentCustomPick" value="#556b2f">
+                </div>
+                <div class="accent-custom-field">
+                  <label for="cfg-accent-custom-hex" data-i18n="accentCustomHexLabel">Hex color</label>
+                  <input type="text" id="cfg-accent-custom-hex" maxlength="7" size="9" spellcheck="false" autocomplete="off" placeholder="#rrggbb" data-i18n-title="accentCustomHex">
+                </div>
               </div>
               <small data-i18n="accentHint">Buttons, the selected tab and the highlights take this color. A color of your own gets text and tints that stay readable.</small>
             </div>
@@ -262,12 +269,15 @@
                   <input type="checkbox" id="cfg-pii-enabled" style="flex-shrink: 0; margin: 0;" checked>
                   <strong style="font-size: 13px;" data-i18n="piiMaskTitle">クラウド送信前の機密マスキング</strong>
                 </label>
-                <select id="cfg-pii-preset" class="form-select" style="width: auto; min-width: 170px;">
-                  <option value="strict" data-i18n="piiPresetStrict">厳格（すべて保護・推奨）</option>
-                  <option value="standard" data-i18n="piiPresetStandard">標準（連絡先・ID）</option>
-                  <option value="minimal" data-i18n="piiPresetMinimal">最小（秘密情報のみ）</option>
-                  <option value="custom" data-i18n="piiPresetCustom">カスタム</option>
-                </select>
+                <div class="pii-preset-field">
+                  <label for="cfg-pii-preset" class="pii-preset-label" data-i18n="piiPresetLabel">Masking preset:</label>
+                  <select id="cfg-pii-preset" class="form-select" style="width: auto; min-width: 170px;">
+                    <option value="strict" data-i18n="piiPresetStrict">厳格（すべて保護・推奨）</option>
+                    <option value="standard" data-i18n="piiPresetStandard">標準（連絡先・ID）</option>
+                    <option value="minimal" data-i18n="piiPresetMinimal">最小（秘密情報のみ）</option>
+                    <option value="custom" data-i18n="piiPresetCustom">カスタム</option>
+                  </select>
+                </div>
               </div>
               <div id="cfg-pii-details">
               <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px 14px; font-size: 12px;">
@@ -1130,7 +1140,8 @@
               <small id="shortcuts-hint" style="color: var(--text-muted);" data-i18n="shortcutsHint">Click a key button to record a new shortcut</small>
               <button id="btn-reset-shortcuts" type="button" class="btn-secondary" style="padding: 4px 10px; font-size: 11px;" data-i18n="btnResetShortcuts">Reset to Defaults</button>
             </div>
-            <div style="margin-bottom: 10px;">
+            <div class="form-group" style="margin-bottom: 10px;">
+              <label for="cfg-shortcuts-filter" data-i18n="shortcutsFilterLabel">Filter shortcuts</label>
               <input type="text" id="cfg-shortcuts-filter" placeholder="Search shortcuts by name or key..." data-i18n-placeholder="shortcutsFilterPlaceholder" style="width: 100%; box-sizing: border-box; background: var(--bg-input); color: var(--text-main); border: 1px solid var(--border-color); padding: 6px 10px; border-radius: 4px; font-size: 12px;">
             </div>
             <div class="shortcuts-table-wrap">
