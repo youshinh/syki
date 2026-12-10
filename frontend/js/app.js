@@ -553,6 +553,10 @@
       hideCursorAura(true);
       triggerCursorAuraDebounced();
       if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks();
+      if (window.LineGutter && window.LineGutter.invalidate) {
+        window.LineGutter.invalidate(editorEl);
+        if (editorSecondary) window.LineGutter.invalidate(editorSecondary);
+      }
       scheduleUpdateLineNumbers();
       scheduleUpdateSecondaryLineNumbers();
     }
@@ -714,7 +718,13 @@
     // The editor's row labels are translated text: redraw them if it is open.
     if (layoutSectionOpen()) renderLayoutEditors();
     // Icon-only buttons are named by their (translated) title: name them again.
-    if (window.A11y) window.A11y.refresh();
+    if (window.A11y) {
+      window.A11y.refresh();
+      if (typeof window.A11y.syncEditorExitHint === 'function') {
+        const exitKey = formatShortcutForDisplay((config && config.shortcuts && config.shortcuts.focusChrome) || 'F6');
+        window.A11y.syncEditorExitHint(document, exitKey);
+      }
+    }
   }
 
   // State Variables
@@ -2985,10 +2995,21 @@
     }
     if (rows) {
       if (gutter.wrapped && gutter.lines === lines && gutter.lastRows === rows) return;
+      const prevRows = gutter.wrapped ? gutter.lastRows : null;
+      const prevLines = gutter.wrapped ? gutter.lines : 0;
       const blockCount = Math.ceil(lines / GUTTER_BLOCK_LINES);
       while (gutter.blocks.length > blockCount) { el.removeChild(gutter.blocks.pop()); gutter.texts.pop(); }
       for (let b = 0; b < blockCount; b++) {
-        const s = window.LineGutter.gutterBlockText(b * GUTTER_BLOCK_LINES, Math.min((b + 1) * GUTTER_BLOCK_LINES, lines), rows);
+        const from = b * GUTTER_BLOCK_LINES;
+        const to = Math.min((b + 1) * GUTTER_BLOCK_LINES, lines);
+        if (b < gutter.blocks.length && prevRows && Math.min((b + 1) * GUTTER_BLOCK_LINES, prevLines) === to && prevRows.length >= to) {
+          let same = true;
+          for (let i = from; i < to; i++) {
+            if (prevRows[i] !== rows[i]) { same = false; break; }
+          }
+          if (same) continue;
+        }
+        const s = window.LineGutter.gutterBlockText(from, to, rows);
         if (b < gutter.blocks.length) {
           if (gutter.texts[b] !== s) gutter.blocks[b].textContent = s;
         } else {
@@ -3167,15 +3188,24 @@
       if (lineNumbersTimer) return;
       lineNumbersTimer = setTimeout(() => {
         lineNumbersTimer = null;
-        requestAnimationFrame(() => updateLineNumbers());
+        if (lineNumbersScheduled) return;
+        lineNumbersScheduled = true;
+        requestAnimationFrame(() => {
+          setTimeout(() => {
+            lineNumbersScheduled = false;
+            updateLineNumbers();
+          }, 0);
+        });
       }, LINE_NUMBERS_THROTTLE_MS);
       return;
     }
     if (lineNumbersScheduled) return;
     lineNumbersScheduled = true;
     requestAnimationFrame(() => {
-      lineNumbersScheduled = false;
-      updateLineNumbers();
+      setTimeout(() => {
+        lineNumbersScheduled = false;
+        updateLineNumbers();
+      }, 0);
     });
   }
 
@@ -3184,8 +3214,10 @@
     if (secondaryLineNumbersScheduled) return;
     secondaryLineNumbersScheduled = true;
     requestAnimationFrame(() => {
-      secondaryLineNumbersScheduled = false;
-      updateSecondaryLineNumbers();
+      setTimeout(() => {
+        secondaryLineNumbersScheduled = false;
+        updateSecondaryLineNumbers();
+      }, 0);
     });
   }
 
@@ -3995,26 +4027,22 @@
   const htmlPreviewImgCache = new Map(); // full path + size + date -> data URI (the last few)
   const HTML_PREVIEW_IMG_TAG = /(<img\b[^>]*?\ssrc\s*=\s*)(["'])([^"']+)\2/gi;
 
-  // The file a picture's src stands for, or null when it is not a picture file on this PC (a web address, a data: URI, a network share, a
-  // relative path with no folder to be relative to). A relative path is taken from the note's folder; /api/image cleans a ".." away.
+  // The file a picture's src stands for, or null when it is not a relative image inside `noteDir`
+  // (a web address, a data: URI, a network/device path, an absolute path, `..` traversal, or no note folder).
   function htmlPreviewImagePath(src, noteDir) {
-    if (!src) return null;
-    let p = String(src);
-    if (/^file:/i.test(p)) {
-      p = p.replace(/^file:/i, '');
-      if (/^\/\/[^/]/.test(p)) return null; // file://host/share/x.png names a file on another machine
-      p = p.replace(/^\/\//, '');
-      if (/^\/[a-zA-Z]:[\\/]/.test(p)) p = p.slice(1); // file:///C:/x has the drive after a slash that is not part of the path
-    }
-    p = p.split(/[?#]/)[0];
+    if (!src || !noteDir) return null;
+    let p = String(src).split(/[?#]/)[0];
     try { p = decodeURIComponent(p); } catch (e) { /* a stray % stays as it is */ }
+    p = p.trim();
     if (!p || p.indexOf('\0') !== -1) return null;
-    if (/^[a-z][a-z0-9+.-]+:/i.test(p)) return null; // http:, https:, data:, blob:, javascript: ... (a drive letter is one letter)
-    if (/^[\\/]{2}/.test(p)) return null; // \\host\share and //host/share: Windows would offer the person's credentials to that host
+    if (/^[a-z][a-z0-9+.-]+:/i.test(p)) return null; // http:, https:, file:, data:, blob:, javascript: ... (a drive letter is one letter)
+    if (/^[\\/]{2}/.test(p) || /^[\\/]\?\?[\\/]/.test(p)) return null; // \\host\share, //host/share, /\, \/, \??\, \\?\, \\.\
+    if (p.split(/[\\/]/).includes('..')) return null; // never allow parent-directory traversal outside noteDir
     if (!/\.(png|jpe?g|gif|webp|bmp|svg|avif|tiff?|ico)$/i.test(p)) return null;
-    if (/^[a-zA-Z]:[\\/]/.test(p) || p.charAt(0) === '/' || p.charAt(0) === '\\') return p; // an absolute path
-    if (!noteDir) return null;
-    return noteDir.replace(/[\\/]+$/, '') + '/' + p.replace(/^(\.[\\/])+/, '');
+    if (/^[a-zA-Z]:/.test(p) || p.charAt(0) === '/' || p.charAt(0) === '\\') return null; // restrict HTML preview inlining to relative paths inside noteDir
+    const rel = p.replace(/^(\.[\\/])+/, '');
+    if (!rel || rel === '.' || rel.charAt(0) === '/' || rel.charAt(0) === '\\') return null;
+    return String(noteDir).replace(/[\\/]+$/, '') + '/' + rel;
   }
 
   function hasHtmlPreviewImages(html) {
@@ -4058,6 +4086,7 @@
   }
 
   async function inlineHtmlPreviewImages(html, noteDir) {
+    if (!noteDir) return html;
     const wanted = new Map(); // the src as written -> its data URI
     HTML_PREVIEW_IMG_TAG.lastIndex = 0;
     let m;
@@ -4068,7 +4097,9 @@
     if (!wanted.size) return html;
     const budget = { left: HTML_PREVIEW_IMG_TOTAL };
     for (const src of wanted.keys()) {
-      try { wanted.set(src, await htmlPreviewImageData(htmlPreviewImagePath(src, noteDir), budget)); } catch (e) { /* the picture stays as written */ }
+      const fullPath = htmlPreviewImagePath(src, noteDir);
+      if (!fullPath) continue;
+      try { wanted.set(src, await htmlPreviewImageData(fullPath, budget)); } catch (e) { /* the picture stays as written */ }
     }
     return html.replace(HTML_PREVIEW_IMG_TAG, (all, head, quote, src) => (wanted.get(src) ? head + quote + wanted.get(src) + quote : all));
   }
@@ -8227,6 +8258,10 @@
     // The link underlines take the editor's font, so they follow a zoom. So do the wrapped lines
     // in the line-number gutter: a bigger font wraps more.
     if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks();
+    if (window.LineGutter && window.LineGutter.invalidate) {
+      window.LineGutter.invalidate(editorEl);
+      if (editorSecondary) window.LineGutter.invalidate(editorSecondary);
+    }
     scheduleUpdateLineNumbers();
     scheduleUpdateSecondaryLineNumbers();
     renderZoomStatus();
@@ -8250,7 +8285,12 @@
   // new width means measuring the long lines again.)
   if (typeof ResizeObserver === 'function') {
     let gutterResizeTimer = null;
-    const gutterResizeObserver = new ResizeObserver(() => {
+    const gutterResizeObserver = new ResizeObserver((entries) => {
+      if (window.LineGutter && window.LineGutter.invalidate) {
+        for (let i = 0; i < entries.length; i++) {
+          window.LineGutter.invalidate(entries[i].target);
+        }
+      }
       clearTimeout(gutterResizeTimer);
       gutterResizeTimer = setTimeout(() => {
         scheduleUpdateLineNumbers();
@@ -13105,13 +13145,15 @@ OUTPUT FORMAT:
       return;
     }
 
-    // F6 / Shift+F6 by default: the focus goes round the note -> the header -> the status bar -> the note, and the bars come back
-    // for it. The same key backwards is the shortcut with Shift added (unless it already has Shift in it).
-    if (chromeOverlay && config.shortcuts && config.shortcuts.focusChrome) {
-      const chordHasShift = /(^|\+)shift(\+|$)/i.test(config.shortcuts.focusChrome);
+    // F6 / Shift+F6 by default (and as a fallback if focusChrome is cleared, so the editors never become a keyboard trap):
+    // the focus goes round the note -> the header -> the status bar -> the note, and the bars come back for it.
+    // The same key backwards is the shortcut with Shift added (unless it already has Shift in it).
+    if (chromeOverlay) {
+      const focusChromeChord = (config.shortcuts && config.shortcuts.focusChrome) || 'F6';
+      const chordHasShift = /(^|\+)shift(\+|$)/i.test(focusChromeChord);
       const backwards = e.shiftKey && !chordHasShift;
       const asPressed = backwards ? { key: e.key, code: e.code, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, shiftKey: false } : e;
-      if (matchShortcut(asPressed, config.shortcuts.focusChrome) && config.shortcuts.focusChrome && !isDialogOpen()) {
+      if (matchShortcut(asPressed, focusChromeChord) && !isDialogOpen()) {
         e.preventDefault();
         chromeOverlay.focusBar(backwards ? -1 : 1);
         return;
@@ -14526,6 +14568,9 @@ OUTPUT FORMAT:
       : baseTitle(label);
     if (btnZen) btnZen.title = titleWithKey(t('zenToggleTitle'), 'zenMode');
     if (btnFullscreen) btnFullscreen.title = titleWithKey(t('fullscreenTitle'), 'toggleFullscreen');
+    if (window.A11y && typeof window.A11y.syncEditorExitHint === 'function') {
+      window.A11y.syncEditorExitHint(document, formatShortcutForDisplay((config.shortcuts && config.shortcuts.focusChrome) || 'F6'));
+    }
   }
 
   let activeRecordingAction = null;

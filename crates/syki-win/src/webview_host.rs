@@ -469,13 +469,19 @@ fn build_preload_script(data_dir: &std::path::Path) -> String {
 }
 
 fn build_response_headers(status: u16, mime: &str, rel_path: &str) -> String {
-    let is_immutable_asset = crate::ext_store::is_immutable_virtual_asset(status, rel_path);
+    let route = rel_path.split('?').next().unwrap_or("").trim_start_matches('/');
+    if route == "api/image" {
+        return format!(
+            "Content-Type: {mime}\r\nCache-Control: no-store\r\nContent-Security-Policy: sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'\r\nX-Content-Type-Options: nosniff"
+        );
+    }
+    let is_immutable_asset = crate::ext_store::is_immutable_virtual_asset(status, route);
     let cache_hdr = if is_immutable_asset {
         "public, max-age=31536000, immutable"
     } else {
         "no-store"
     };
-    if status == 200 && (rel_path.is_empty() || rel_path == "index.html") {
+    if status == 200 && (route.is_empty() || route == "index.html") {
         format!(
             "Content-Type: {mime}\r\nCache-Control: {cache_hdr}\r\nContent-Security-Policy: {}",
             crate::ext_store::content_security_policy()
@@ -1520,6 +1526,15 @@ mod tests {
             build_response_headers(200, "application/javascript; charset=utf-8", "js/app.js");
         assert!(js_hdr.contains("Cache-Control: public, max-age=31536000, immutable"));
         assert!(!js_hdr.contains("Content-Security-Policy:"));
+
+        for img_path in ["api/image", "/api/image", "/api/image?path=x.svg"] {
+            let svg_hdr = build_response_headers(200, "image/svg+xml", img_path);
+            assert!(svg_hdr.contains("Cache-Control: no-store"));
+            assert!(svg_hdr.contains(
+                "Content-Security-Policy: sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'"
+            ));
+            assert!(svg_hdr.contains("X-Content-Type-Options: nosniff"));
+        }
     }
 
     #[test]
