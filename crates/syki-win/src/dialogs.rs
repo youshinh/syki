@@ -57,10 +57,131 @@ pub fn open_external_url(url: &str) -> Result<(), String> {
     Ok(())
 }
 
+const BLOCKED_OPEN_EXTENSIONS: &[&str] = &[
+    "exe",
+    "bat",
+    "cmd",
+    "com",
+    "ps1",
+    "psm1",
+    "psd1",
+    "vbs",
+    "vbe",
+    "js",
+    "jse",
+    "wsf",
+    "wsh",
+    "hta",
+    "lnk",
+    "url",
+    "scr",
+    "msi",
+    "msp",
+    "pif",
+    "cpl",
+    "msc",
+    "jar",
+    "reg",
+    "scf",
+    "inf",
+    "appref-ms",
+    "application",
+    "msu",
+];
+
+/// Validates that a path is a safe local filesystem path before any filesystem I/O.
+/// Rejects empty paths, NUL bytes, UNC network paths (`\\host\share`, `//host/share`, mixed
+/// slashes), Win32/NT device prefixes (`\\?\`, `\\.\`, `\??\`), and NTFS alternate data streams.
+pub fn validate_local_path(path: &Path) -> Result<(), String> {
+    let raw = path.to_string_lossy();
+    if raw.contains('\0') {
+        return Err("path contains NUL byte".to_string());
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("path is empty".to_string());
+    }
+
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 2
+        && (bytes[0] == b'\\' || bytes[0] == b'/')
+        && (bytes[1] == b'\\' || bytes[1] == b'/')
+    {
+        return Err(format!("network or device path is not allowed: {trimmed}"));
+    }
+    if bytes.len() >= 4
+        && (bytes[0] == b'\\' || bytes[0] == b'/')
+        && bytes[1] == b'?'
+        && bytes[2] == b'?'
+        && (bytes[3] == b'\\' || bytes[3] == b'/')
+    {
+        return Err(format!("device path is not allowed: {trimmed}"));
+    }
+
+    // Reject NTFS alternate data streams and unparsed URI schemes: a colon is only valid
+    // as a Windows drive-letter separator at index 1 (e.g. `C:\...`).
+    let rest_after_drive = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+    {
+        &trimmed[2..]
+    } else {
+        trimmed
+    };
+    if rest_after_drive.contains(':') {
+        return Err(format!("alternate data stream or URI path is not allowed: {trimmed}"));
+    }
+
+    Ok(())
+}
+
+/// Returns `true` if `path` has a Windows executable, script, shortcut, or installer extension
+/// (case-insensitive, stripping trailing dots and whitespace).
+pub fn is_blocked_executable_extension(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    let trimmed = raw.trim();
+    let file_name = trimmed
+        .rsplit(|c| c == '/' || c == '\\')
+        .next()
+        .unwrap_or("");
+    let before_stream = file_name.split(':').next().unwrap_or(file_name);
+    let normalized = before_stream.trim_end_matches(|c: char| c == '.' || c.is_ascii_whitespace());
+    let Some((_, ext)) = normalized.rsplit_once('.') else {
+        return false;
+    };
+    if ext.is_empty() {
+        return false;
+    }
+    let lower = ext.to_ascii_lowercase();
+    BLOCKED_OPEN_EXTENSIONS.contains(&lower.as_str())
+}
+
 /// Opens an existing local file or folder in the default Windows shell handler.
 pub fn open_path_in_shell(path: &Path) -> Result<(), String> {
+    validate_local_path(path)?;
+    if !path.is_dir() && is_blocked_executable_extension(path) {
+        return Err(format!(
+            "refused to open executable or script file: {}",
+            path.display()
+        ));
+    }
     if !path.exists() {
         return Err(format!("path does not exist: {}", path.display()));
+    }
+    if !path.is_dir() {
+        if let Ok(canon) = std::fs::canonicalize(path) {
+            let canon_str = canon.to_string_lossy().replace('/', "\\");
+            if canon_str.len() >= 8 && canon_str[..8].eq_ignore_ascii_case(r"\\?\UNC\") {
+                return Err(format!(
+                    "refused to open network path target: {}",
+                    path.display()
+                ));
+            }
+            if !canon.is_dir() && is_blocked_executable_extension(&canon) {
+                return Err(format!(
+                    "refused to open executable or script target: {}",
+                    path.display()
+                ));
+            }
+        }
     }
     let path_h = HSTRING::from(path.as_os_str());
     let res = unsafe {
@@ -81,6 +202,7 @@ pub fn open_path_in_shell(path: &Path) -> Result<(), String> {
 
 /// Reveals a file in Windows Explorer (`/select,<path>`), or opens its parent folder if missing.
 pub fn reveal_in_explorer(path: &Path) -> Result<(), String> {
+    validate_local_path(path)?;
     if path.exists() {
         let arg = format!("/select,{}", path.display());
         Command::new("explorer.exe")
@@ -333,5 +455,104 @@ mod tests {
         assert_eq!(sanitize_filename("a/b\\c:d*e?f.md"), "c_d_e_f.md");
         assert_eq!(sanitize_filename("   "), "untitled.md");
         assert_eq!(sanitize_filename("..."), "untitled.md");
+    }
+
+    #[test]
+    fn validate_local_path_rejects_unc_device_nul_empty_and_ads() {
+        for blocked in [
+            "",
+            "   ",
+            "C:\\notes\\a\0b.txt",
+            r"\\127.0.0.1\share\marker.txt",
+            "//127.0.0.1/share/marker.txt",
+            r"\/127.0.0.1/share/marker.txt",
+            r"/\127.0.0.1\share\marker.txt",
+            r"\\?\C:\Windows\System32\notepad.exe",
+            r"\\.\pipe\syki",
+            r"\??\C:\Windows\win.ini",
+            r"C:\notes\report.txt:stream",
+            "relative.txt:evil.exe",
+            "file:///C:/notes/a.txt",
+        ] {
+            assert!(
+                validate_local_path(Path::new(blocked)).is_err(),
+                "expected validate_local_path to reject: {blocked:?}"
+            );
+        }
+
+        for allowed in [
+            r"C:\Users\alice\notes\readme.md",
+            "C:/Users/alice/notes/report.pdf",
+            "./assets/photo.png",
+            r"notes\2026\doc.docx",
+            r"C:\Users\alice\Documents",
+        ] {
+            assert!(
+                validate_local_path(Path::new(allowed)).is_ok(),
+                "expected validate_local_path to allow: {allowed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn is_blocked_executable_extension_rejects_dangerous_types_and_trailing_dots() {
+        for blocked in [
+            r"C:\Windows\System32\notepad.exe",
+            r"C:\Windows\System32\NOTEPAD.EXE",
+            "./marker.cmd",
+            "run.bat.",
+            "run.bat..   ",
+            "script.ps1",
+            "script.VBS",
+            "payload.js",
+            "payload.jse",
+            "launcher.lnk",
+            "link.url",
+            "app.hta",
+            "setup.msi",
+            "patch.msp",
+            "tool.jar",
+            "settings.reg",
+            "screen.scr",
+            "legacy.pif",
+            "panel.cpl",
+            "console.msc",
+            "host.wsf",
+            "host.wsh",
+            "old.com",
+            "enc.vbe",
+        ] {
+            assert!(
+                is_blocked_executable_extension(Path::new(blocked)),
+                "expected executable extension to be blocked: {blocked:?}"
+            );
+        }
+
+        for allowed in [
+            r"C:\notes\readme.md",
+            "./notes/report.txt",
+            "C:/docs/spec.pdf",
+            "assets/screenshot.png",
+            "docs/proposal.docx",
+            "notes/Makefile",
+            "notes/folder.with.dots/readme.md",
+        ] {
+            assert!(
+                !is_blocked_executable_extension(Path::new(allowed)),
+                "expected document path to be allowed: {allowed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn open_and_reveal_reject_unc_device_and_executables_before_shell() {
+        assert!(open_path_in_shell(Path::new(r"\\127.0.0.1\share\marker.txt")).is_err());
+        assert!(open_path_in_shell(Path::new(r"\\?\C:\Windows\win.ini")).is_err());
+        assert!(open_path_in_shell(Path::new(r"C:\Windows\System32\notepad.exe")).is_err());
+        assert!(open_path_in_shell(Path::new("marker.cmd.")).is_err());
+
+        assert!(reveal_in_explorer(Path::new(r"\\127.0.0.1\share\marker.txt")).is_err());
+        assert!(reveal_in_explorer(Path::new("//127.0.0.1/share/marker.txt")).is_err());
+        assert!(reveal_in_explorer(Path::new(r"\\.\pipe\test")).is_err());
     }
 }
