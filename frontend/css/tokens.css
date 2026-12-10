@@ -295,7 +295,7 @@ body.dark-theme {
   --gutter-dot: rgb(var(--ink-rgb) / 0.28);
   --divider-line: rgba(255, 255, 255, 0.22);
   --sheet-shadow: 0 0 18px rgb(var(--shade-rgb) / 0.35), 0 2px 6px rgb(var(--shade-rgb) / 0.2);
-  --pane-focus: rgb(var(--accent-rgb));
+  --pane-focus: var(--focus-ring);
 
   /* The sticky notes (P5): a tint of the accent over --sheet, a tape on top, a folded corner, a lifted shadow */
   --note-tint-a: 0.12;

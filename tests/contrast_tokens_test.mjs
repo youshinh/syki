@@ -138,6 +138,54 @@ assert.ok(
   'style.css must pair .btn-primary:hover background with var(--text-on-accent-hover)',
 );
 
+// 2b. Guardrail: unified --focus-ring outlines and restored split-pane focus bar (SC 2.4.7 & SC 1.4.11).
+const cleanTokensCss = stripComments(tokensCss);
+const cleanChromeCss = stripComments(chromeCss);
+const cleanModalsCss = stripComments(modalsCss);
+const cleanStyleCss = stripComments(styleCss);
+
+assert.ok(
+  /--pane-focus:\s*var\(--focus-ring\)/.test(cleanTokensCss),
+  'tokens.css must map --pane-focus to var(--focus-ring)',
+);
+assert.ok(
+  !/pane-focused::before[\s\S]*?height:\s*0\s*!important/.test(cleanChromeCss),
+  'chrome.css must not suppress .pane-focused::before height with 0 !important',
+);
+assert.ok(
+  !/pane-focused::before[\s\S]*?opacity:\s*0\s*!important/.test(cleanChromeCss),
+  'chrome.css must not suppress .pane-focused::before opacity with 0 !important',
+);
+assert.ok(
+  /:where\([^)]*\binput\b[^)]*\btextarea\b[^)]*\bselect\b[^)]*\):focus-visible\s*\{[^}]*outline:\s*2px\s+solid\s+var\(--focus-ring\)/s.test(cleanStyleCss),
+  'style.css global :focus-visible rule must cover input, textarea, and select with 2px solid var(--focus-ring)',
+);
+assert.ok(
+  !/box-shadow:[^;]*var\(--ring-focus-input\)/.test(cleanStyleCss) &&
+    !/box-shadow:[^;]*var\(--ring-focus-input\)/.test(cleanModalsCss),
+  'style.css and modals.css must not rely on translucent --ring-focus-input box-shadow',
+);
+for (const [label, selRe] of [
+  ['#editor', /#editor\s*\{[^}]*outline:\s*none/s],
+  ['#editor-secondary', /#editor-secondary\s*\{[^}]*outline:\s*none/s],
+  ['#inline-prompt-input/#cli-filter-input', /#inline-prompt-input[^{]*\{[^}]*outline:\s*none/s],
+  ['.quick-pick-input', /\.quick-pick-input[^{]*\{[^}]*outline:\s*none/s],
+  ['.find-input-wrap input', /\.find-input-wrap\s+input\s*\{[^}]*outline:\s*none/s],
+  ['.print-input', /\.print-input\s*\{[^}]*outline:\s*none/s],
+  ['.lesson-note/.lesson-rule-input', /\.lesson-note[^{]*\{[^}]*outline:\s*none/s],
+  ['#settings-modal .form-group input:focus', /#settings-modal\s+\.form-group\s+input:focus[^{]*\{[^}]*outline:\s*none/s],
+]) {
+  assert.ok(!selRe.test(cleanStyleCss), `style.css must not suppress focus outline with outline: none on ${label}`);
+}
+assert.ok(
+  !/#cfg-settings-search:focus\s*\{[^}]*outline:\s*none/s.test(cleanModalsCss),
+  'modals.css must not suppress focus outline with outline: none on #cfg-settings-search:focus',
+);
+assert.ok(
+  /@media\s*\(forced-colors:\s*active\)[\s\S]*outline-color:\s*Highlight/.test(cleanChromeCss),
+  'chrome.css must preserve forced-colors Highlight focus outlines',
+);
+
 // 3. Audit all 10 built-in theme/look combinations.
 const failures = [];
 const check = (label, ratio, min) => {
@@ -172,6 +220,12 @@ for (const look of LOOKS) {
         check(`${id} ${borderTok} on ${surfaceTok}`, contrastOver(t[borderTok], t[surfaceTok]), 3.0);
       }
     }
+
+    // Req 6: Focus ring and active split-pane bar >= 3:1 against editor, modal, input, and field surfaces
+    assert.strictEqual(t['--pane-focus'], t['--focus-ring'], `${id} --pane-focus must equal --focus-ring`);
+    for (const surfaceTok of ['--bg-editor', '--bg-modal', '--bg-input', '--bg-field']) {
+      check(`${id} --focus-ring on ${surfaceTok}`, contrastOver(t['--focus-ring'], t[surfaceTok]), 3.0);
+    }
   }
 }
 
@@ -182,10 +236,15 @@ const CUSTOM_SAMPLES = [
   '#ff6600', '#00b894', '#8e44ad',
 ];
 for (const look of LOOKS) {
+  const baseTokens = resolveTokensFor(look, 'olive');
   for (const hex of CUSTOM_SAMPLES) {
     const ct = Appearance.customAccent(hex, look);
     assert.ok(ct, `customAccent(${hex}, ${look}) must return tokens`);
     check(`custom ${look}/${hex} --text-on-accent-hover on --accent-hover`, Appearance.contrast(ct['--text-on-accent-hover'], ct['--accent-hover']), 4.5);
+    const focusColor = look === 'paper' ? ct['--accent-hover'] : ct['--accent-label'];
+    for (const surfaceTok of ['--bg-editor', '--bg-modal', '--bg-input', '--bg-field']) {
+      check(`custom ${look}/${hex} --focus-ring on ${surfaceTok}`, contrastOver(focusColor, baseTokens[surfaceTok]), 3.0);
+    }
   }
 }
 

@@ -183,9 +183,13 @@
 }
 
 #cfg-settings-search:focus {
-  outline: none;
-  border-color: var(--accent-color);
-  box-shadow: 0 0 0 2px var(--ring-focus-input);
+  border-color: var(--focus-ring);
+  box-shadow: none;
+}
+
+#cfg-settings-search:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
 }
 
 #settings-modal details.settings-section {
