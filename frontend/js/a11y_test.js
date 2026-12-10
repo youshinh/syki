@@ -380,4 +380,222 @@ function makeFakeDom(lang) {
   console.log('PASS: app.js focusChrome handler keeps F6 / Shift+F6 working when focusChrome is cleared.');
 }
 
+// 8. A11y.announce() polite and assertive live regions
+{
+  const created = {};
+  const bodyChildren = [];
+  function makeNode(tag) {
+    const attrs = {};
+    const node = {
+      tagName: tag.toUpperCase(),
+      id: '',
+      className: '',
+      textContent: '',
+      setAttribute: (k, v) => { attrs[k] = String(v); },
+      getAttribute: (k) => (Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null),
+    };
+    return node;
+  }
+  const fakeDoc = {
+    body: {
+      appendChild(n) {
+        bodyChildren.push(n);
+        if (n.id) created[n.id] = n;
+        return n;
+      }
+    },
+    getElementById: (id) => created[id] || null,
+    createElement: (tag) => makeNode(tag),
+  };
+
+  assert.strictEqual(A11y.announce('   ', 'polite', fakeDoc), '');
+  assert.strictEqual(bodyChildren.length, 0, 'empty message does not create live regions');
+
+  assert.strictEqual(A11y.announce('Voice recording started', 'polite', fakeDoc), 'Voice recording started');
+  const polite = created['a11y-live-polite'];
+  assert.ok(polite, 'polite live region created');
+  assert.strictEqual(polite.className, 'visually-hidden');
+  assert.strictEqual(polite.getAttribute('role'), 'status');
+  assert.strictEqual(polite.getAttribute('aria-live'), 'polite');
+  assert.strictEqual(polite.getAttribute('aria-atomic'), 'true');
+  assert.strictEqual(polite.textContent, 'Voice recording started');
+
+  assert.strictEqual(A11y.announce('Critical alert', 'assertive', fakeDoc), 'Critical alert');
+  const assertive = created['a11y-live-assertive'];
+  assert.ok(assertive, 'assertive live region created');
+  assert.strictEqual(assertive.className, 'visually-hidden');
+  assert.strictEqual(assertive.getAttribute('role'), 'alert');
+  assert.strictEqual(assertive.getAttribute('aria-live'), 'assertive');
+  assert.strictEqual(assertive.getAttribute('aria-atomic'), 'true');
+  assert.strictEqual(assertive.textContent, 'Critical alert');
+  console.log('PASS: A11y.announce creates and updates polite/assertive live regions.');
+}
+
+// 9. Skip link activation targets #editor (or #preview-pane when preview mode is active)
+{
+  const focused = [];
+  function mkEl(id, hidden) {
+    const classes = new Set(hidden ? ['hidden'] : []);
+    const attrs = {};
+    return {
+      id,
+      classList: {
+        add: (c) => classes.add(c),
+        remove: (c) => classes.delete(c),
+        contains: (c) => classes.has(c),
+      },
+      getAttribute: (k) => (k in attrs ? attrs[k] : null),
+      setAttribute: (k, v) => { attrs[k] = String(v); },
+      focus: () => focused.push(id),
+    };
+  }
+  const editor = mkEl('editor', false);
+  const editorPane = mkEl('editor-pane', false);
+  const previewPane = mkEl('preview-pane', true);
+  const byId = { editor, 'editor-pane': editorPane, 'preview-pane': previewPane };
+  const fakeDoc = { getElementById: (id) => byId[id] || null };
+
+  let prevented = false;
+  const target1 = A11y.activateSkipLink(fakeDoc, { preventDefault: () => { prevented = true; } });
+  assert.strictEqual(prevented, true);
+  assert.strictEqual(target1, editor);
+  assert.deepStrictEqual(focused, ['editor']);
+
+  // Switch to preview mode: #editor-pane hidden, #preview-pane visible
+  editorPane.classList.add('hidden');
+  previewPane.classList.remove('hidden');
+  const target2 = A11y.activateSkipLink(fakeDoc, { preventDefault: () => {} });
+  assert.strictEqual(target2, previewPane);
+  assert.strictEqual(previewPane.getAttribute('tabindex'), '-1', 'preview pane receives tabindex=-1 when focused via skip link');
+  assert.deepStrictEqual(focused, ['editor', 'preview-pane']);
+  console.log('PASS: activateSkipLink focuses #editor or #preview-pane depending on preview mode.');
+}
+
+// 10. Static live regions, skip link, heading hierarchy, and localized voice recovery markup
+{
+  const indexHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
+  const settingsHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'partials', 'settings-modal.html'), 'utf8');
+  const combinedHtml = indexHtml + '\n' + settingsHtml;
+
+  // Skip link is the first child inside #app before <header id="header">
+  assert.match(
+    indexHtml,
+    /<div id="app">\s*<a\b[^>]*href="#editor"[^>]*class="skip-link"[^>]*data-i18n="skipToEditor"[^>]*>Skip to editor<\/a>\s*(?:<!--[\s\S]*?-->\s*)?<header id="header"/,
+    '.skip-link must be the first child inside #app before <header id="header">'
+  );
+
+  // Visually hidden h1 inside <main id="workspace">
+  assert.match(
+    indexHtml,
+    /<main id="workspace">\s*<h1\b[^>]*id="workspace-heading"[^>]*class="visually-hidden"[^>]*data-i18n="workspaceHeading"/,
+    '<h1 id="workspace-heading" class="visually-hidden"> must appear inside <main id="workspace">'
+  );
+
+  // All 13 async status containers expose role="status" and aria-live="polite"
+  const liveRegionIds = [
+    'inline-prompt-setup',
+    'pii-filter-status',
+    'lite-local-status',
+    'ghost-local-status',
+    'decision-local-status',
+    'speech-model-status-rt',
+    'speech-model-status-bt',
+    'meeting-audio-check-result',
+    'speech-runtime-status',
+    'sendto-status-badge',
+    'sendto-result-hint',
+    'filetypes-status-badge',
+    'filetypes-result-hint',
+  ];
+  for (const id of liveRegionIds) {
+    const tagRe = new RegExp('<[a-z]+\\b[^>]*\\bid="' + id + '"[^>]*>', 'i');
+    const m = combinedHtml.match(tagRe);
+    assert.ok(m, 'Missing status container #' + id);
+    assert.match(m[0], /\brole="status"/, '#' + id + ' must have role="status"');
+    assert.match(m[0], /\baria-live="polite"/, '#' + id + ' must have aria-live="polite"');
+  }
+
+  // Short status badges also expose aria-atomic="true"
+  for (const badgeId of ['pii-filter-status', 'speech-model-status-rt', 'speech-model-status-bt', 'speech-runtime-status', 'sendto-status-badge', 'filetypes-status-badge']) {
+    const tagRe = new RegExp('<[a-z]+\\b[^>]*\\bid="' + badgeId + '"[^>]*>', 'i');
+    const m = combinedHtml.match(tagRe);
+    assert.ok(m, 'Missing status badge #' + badgeId);
+    assert.match(m[0], /\baria-atomic="true"/, '#' + badgeId + ' must have aria-atomic="true"');
+  }
+
+  // #stat-recording stays role="group" and must NOT carry aria-live
+  const recMatch = indexHtml.match(/<div\b[^>]*\bid="stat-recording"[^>]*>/);
+  assert.ok(recMatch, 'Missing #stat-recording');
+  assert.match(recMatch[0], /\brole="group"/, '#stat-recording must stay role="group"');
+  assert.ok(!/\baria-live=/.test(recMatch[0]), '#stat-recording must NOT have aria-live');
+
+  // All 6 modal partials use <h2> titles and settings-modal.html uses <h3> for section headers (zero <h4>)
+  for (const modalFile of ['settings-modal.html', 'pii-confirm-modal.html', 'goto-line-modal.html', 'confirm-modal.html', 'print-modal.html', 'about-modal.html']) {
+    const src = fs.readFileSync(path.join(FRONTEND_DIR, 'partials', modalFile), 'utf8');
+    assert.match(src, /<div class="modal-header">\s*<h2\b/, modalFile + ' modal title must be <h2>');
+    assert.ok(!/<div class="modal-header">\s*<h3\b/.test(src), modalFile + ' must not use <h3> for modal title');
+  }
+  assert.ok(!/<h4\b/.test(settingsHtml), 'settings-modal.html must not contain any <h4> headings');
+  assert.ok((settingsHtml.match(/<h3\b/g) || []).length >= 17, 'settings-modal.html must promote all 17 section headings to <h3>');
+
+  // #voice-recovery-bar uses English defaults and data-i18n-aria-label / data-i18n
+  assert.match(indexHtml, /id="voice-recovery-bar"[^>]*role="region"[^>]*aria-label="Unprocessed recording recovery"[^>]*data-i18n-aria-label="voiceRecoveryRegion"/);
+  assert.match(indexHtml, /id="btn-voice-recovery-close"[^>]*title="Close"[^>]*aria-label="Close"[^>]*data-i18n-title="dialogClose"[^>]*data-i18n-aria-label="dialogClose"/);
+  console.log('PASS: Static live regions, skip link, heading hierarchy, and voice recovery markup verified.');
+}
+
+// 11. translateDomSubtree in app.js translates data-i18n-aria-label across EN/JA switches
+{
+  const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+  const start = appSrc.indexOf('  function translateDomSubtree(root, skipTitles) {');
+  const end = appSrc.indexOf('\n  let deferredModalI18nPending', start);
+  assert.ok(start > 0 && end > start, 'should locate translateDomSubtree in app.js');
+  const fnSrc = appSrc.slice(start, end);
+
+  let lang = 'en';
+  const ctx = {
+    t: (k) => (I18N[lang] && I18N[lang][k]) || k,
+  };
+  vm.runInNewContext(fnSrc + '\nthis.translateDomSubtree = translateDomSubtree;', ctx);
+
+  function mkI18nEl(attrs) {
+    const map = Object.assign({}, attrs);
+    return {
+      textContent: '',
+      title: map.title || '',
+      placeholder: map.placeholder || '',
+      getAttribute: (k) => (k in map ? map[k] : null),
+      setAttribute: (k, v) => { map[k] = String(v); },
+      querySelectorAll: () => [],
+    };
+  }
+  const recoveryBar = mkI18nEl({ 'data-i18n-aria-label': 'voiceRecoveryRegion', 'aria-label': 'Unprocessed recording recovery' });
+  const closeBtn = mkI18nEl({ 'data-i18n-title': 'dialogClose', 'data-i18n-aria-label': 'dialogClose', title: 'Close', 'aria-label': 'Close' });
+  const skipLink = mkI18nEl({ 'data-i18n': 'skipToEditor' });
+  const fakeRoot = {
+    querySelectorAll: (sel) => {
+      if (sel === '[data-i18n]') return [skipLink];
+      if (sel === '[data-i18n-title]') return [closeBtn];
+      if (sel === '[data-i18n-placeholder]') return [];
+      if (sel === '[data-i18n-aria-label]') return [recoveryBar, closeBtn];
+      return [];
+    }
+  };
+
+  lang = 'ja';
+  ctx.translateDomSubtree(fakeRoot, false);
+  assert.strictEqual(recoveryBar.getAttribute('aria-label'), I18N.ja.voiceRecoveryRegion);
+  assert.strictEqual(closeBtn.getAttribute('aria-label'), I18N.ja.dialogClose);
+  assert.strictEqual(closeBtn.title, I18N.ja.dialogClose);
+  assert.strictEqual(skipLink.textContent, I18N.ja.skipToEditor);
+
+  lang = 'en';
+  ctx.translateDomSubtree(fakeRoot, false);
+  assert.strictEqual(recoveryBar.getAttribute('aria-label'), I18N.en.voiceRecoveryRegion);
+  assert.strictEqual(closeBtn.getAttribute('aria-label'), I18N.en.dialogClose);
+  assert.strictEqual(closeBtn.title, I18N.en.dialogClose);
+  assert.strictEqual(skipLink.textContent, I18N.en.skipToEditor);
+  console.log('PASS: translateDomSubtree updates data-i18n-aria-label, title, and text across EN/JA switches.');
+}
+
 console.log('a11y_test: all assertions passed');

@@ -168,9 +168,9 @@
   function refreshSectionBadges(root, doc) {
     root.querySelectorAll('details.settings-section').forEach(function (sec) {
       const header = sec.querySelector('.settings-section-header');
-      const h4 = header && header.querySelector('h4[data-i18n]');
-      if (!header || !h4) return;
-      const key = h4.getAttribute('data-i18n');
+      const heading = header && header.querySelector('h3[data-i18n], h4[data-i18n]');
+      if (!header || !heading) return;
+      const key = heading.getAttribute('data-i18n');
       let badge = header.querySelector('.section-status-badge');
       if (!badge) {
         badge = doc.createElement('span');
@@ -263,8 +263,8 @@
       }
 
       pane.querySelectorAll('details.settings-section').forEach(function (sec) {
-        const h4 = sec.querySelector('.settings-section-header h4');
-        const headerMatches = h4 && matchesTerms(h4.textContent, terms);
+        const heading = sec.querySelector('.settings-section-header h3, .settings-section-header h4');
+        const headerMatches = heading && matchesTerms(heading.textContent, terms);
         const groups = sec.querySelectorAll('.settings-section-body > .form-group, .settings-section-body > .form-row, .settings-section-body > .agent-config-card, .settings-section-body > .voice-profile, .settings-section-body > details.ai-override-box');
         let secHits = 0;
 
