@@ -8739,6 +8739,7 @@
     const pct = Math.round((currentFontSize / base) * 100);
     if (statZoom) {
       statZoom.textContent = `${pct}%`;
+      statZoom.classList.toggle('is-default-zoom', pct === 100);
     }
     const popPct = document.getElementById('zoom-pop-pct');
     if (popPct) popPct.textContent = `${pct}%`;

@@ -460,10 +460,10 @@ body.dark-theme.high-contrast {
   --ink-2: var(--text-soft);
   --text-muted-rgb: var(--ink-rgb);
   --text-placeholder: var(--text-soft);
-  --border-color: rgb(var(--ink-rgb) / 0.55);
-  --border-input: rgb(var(--ink-rgb) / 0.55);
-  --border-button: rgb(var(--ink-rgb) / 0.55);
-  --border-btn-action: rgb(var(--ink-rgb) / 0.55);
+  --border-color: rgb(var(--ink-rgb) / 0.72);
+  --border-input: rgb(var(--ink-rgb) / 0.72);
+  --border-button: rgb(var(--ink-rgb) / 0.72);
+  --border-btn-action: rgb(var(--ink-rgb) / 0.72);
   --hair: rgb(var(--ink-rgb) / 0.45);
   --panel-line: rgb(var(--ink-rgb) / 0.45);
   --line-row: rgb(var(--ink-rgb) / 0.28);
@@ -482,12 +482,14 @@ body.zen-mode.high-contrast {
     --text-muted: var(--text-soft);
     --ink-2: var(--text-soft);
     --text-muted-rgb: var(--ink-rgb);
+    --text-placeholder: var(--text-soft);
     --border-color: rgb(var(--ink-rgb) / 0.72);
     --border-input: rgb(var(--ink-rgb) / 0.72);
     --border-button: rgb(var(--ink-rgb) / 0.72);
-    --hair: rgb(var(--ink-rgb) / 0.3);
-    --panel-line: rgb(var(--ink-rgb) / 0.3);
-    --line-row: rgb(var(--ink-rgb) / 0.2);
+    --border-btn-action: rgb(var(--ink-rgb) / 0.72);
+    --hair: rgb(var(--ink-rgb) / 0.45);
+    --panel-line: rgb(var(--ink-rgb) / 0.45);
+    --line-row: rgb(var(--ink-rgb) / 0.28);
   }
 
   body.zen-mode {
