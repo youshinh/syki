@@ -228,5 +228,33 @@ function makeEl(initialClasses = []) {
     assert.strictEqual(docEls['cfg-thinking-key'].value, 'sk-test');
   }
 
-  console.log('settings_modal_test: 6 passed');
+  // 7. open() captures invoking trigger and close() restores focus to it when visible
+  {
+    const docEls = { 'settings-modal': makeEl(['hidden']) };
+    const getOrCreateEl = (id) => {
+      if (!docEls[id]) docEls[id] = makeEl();
+      return docEls[id];
+    };
+    const triggerBtn = makeEl();
+    triggerBtn.isConnected = true;
+    triggerBtn.getBoundingClientRect = () => ({ width: 28, height: 28 });
+    const editor = makeEl();
+    const modal = SykiSettingsModal.create({
+      document: {
+        getElementById: (id) => getOrCreateEl(id),
+        activeElement: triggerBtn,
+        body: makeEl(),
+      },
+      window: {},
+      getConfig: () => ({ general: {}, text: {}, vision: {} }),
+      getElements: () => ({ settingsModal: getOrCreateEl('settings-modal') }),
+      getActiveEditor: () => editor,
+    });
+    modal.open();
+    modal.close();
+    assert.strictEqual(triggerBtn.focused, true, 'close() restores focus to invoking trigger');
+    assert.strictEqual(editor.focused, false, 'close() does not steal focus to editor when trigger is restorable');
+  }
+
+  console.log('settings_modal_test: 7 passed');
 })();

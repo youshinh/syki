@@ -6618,7 +6618,11 @@
     renderList(logs);
 
     const onKey = (e) => {
-      if (e.key === 'Escape') closeModal();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeModal();
+      }
     };
     const closeModal = () => {
       overlay.remove();
@@ -14682,9 +14686,6 @@ OUTPUT FORMAT:
     const zoomPopIn = document.getElementById('zoom-pop-in');
     const zoomPopReset = document.getElementById('zoom-pop-reset');
 
-    const closeZoomPopover = () => {
-      if (zoomPopover) zoomPopover.classList.add('hidden');
-    };
     const positionZoomPopover = () => {
       if (!zoomPopover) return;
       const r = statZoom.getBoundingClientRect();
@@ -14692,32 +14693,31 @@ OUTPUT FORMAT:
       zoomPopover.style.bottom = `${window.innerHeight - r.top + 6}px`;
     };
 
-    statZoom.onclick = (e) => {
-      e.stopPropagation();
-      if (!zoomPopover) return zoomReset();
-      const willOpen = zoomPopover.classList.contains('hidden');
-      if (willOpen) {
-        renderZoomStatus();
-        positionZoomPopover();
-        zoomPopover.classList.remove('hidden');
-      } else {
-        closeZoomPopover();
-      }
-    };
+    if (zoomPopover && window.A11y && typeof window.A11y.bindPopover === 'function') {
+      window.A11y.bindPopover({
+        trigger: statZoom,
+        popover: zoomPopover,
+        initialFocus: zoomPopOut,
+        onOpen: () => renderZoomStatus(),
+        position: positionZoomPopover
+      });
+    } else {
+      statZoom.onclick = (e) => {
+        e.stopPropagation();
+        if (!zoomPopover) return zoomReset();
+        const willOpen = zoomPopover.classList.contains('hidden');
+        if (willOpen) {
+          renderZoomStatus();
+          positionZoomPopover();
+          zoomPopover.classList.remove('hidden');
+        } else {
+          zoomPopover.classList.add('hidden');
+        }
+      };
+    }
     if (zoomPopOut) zoomPopOut.onclick = (e) => { e.stopPropagation(); zoomOut(); };
     if (zoomPopIn) zoomPopIn.onclick = (e) => { e.stopPropagation(); zoomIn(); };
     if (zoomPopReset) zoomPopReset.onclick = (e) => { e.stopPropagation(); zoomReset(); };
-
-    document.addEventListener('click', (e) => {
-      if (zoomPopover && !zoomPopover.classList.contains('hidden') && !zoomPopover.contains(e.target) && e.target !== statZoom) {
-        closeZoomPopover();
-      }
-    });
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && zoomPopover && !zoomPopover.classList.contains('hidden')) {
-        closeZoomPopover();
-      }
-    });
   }
   let wheelZoomAttached = false;
   const onWheelZoom = (e) => {

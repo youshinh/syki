@@ -263,9 +263,10 @@
     els.system.onclick = function () { if (typeof host.systemPrint === 'function') host.systemPrint(); };
     global.document.addEventListener('keydown', onKey, true);
 
-    modal.classList.remove('hidden');
     els.save.disabled = true;
-    els.save.focus();
+    modal.classList.remove('hidden');
+    const initialTarget = (els.paper && !els.paper.disabled) ? els.paper : els.close;
+    if (initialTarget && typeof initialTarget.focus === 'function') initialTarget.focus();
     try {
       state.restore = await host.prepare(); // the images are loaded and the diagrams are light, for as long as the panel is open
     } catch (e) { state.restore = null; }
