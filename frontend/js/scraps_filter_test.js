@@ -289,9 +289,9 @@ const attrOf = (tag, name) => { const m = new RegExp('\\s' + name + '="([^"]*)"'
   assert.deepStrictEqual(tags.map((b) => attrOf(b, 'data-filter-tag')), ['work', 'reading', 'idea']);
   assert.deepStrictEqual(tags.map((b) => attrOf(b, 'aria-pressed')), ['false', 'false', 'false']);
   assert.strictEqual(attrOf(tags[0], 'title'), 'Notes with this tag: 8');
-  // every button stays out of the Tab order (Tab in the search box quotes the line) and is a plain button
+  // every button is a native button in the dialog's Tab order (no tabindex="-1")
   buttons(html).forEach((b) => {
-    assert.strictEqual(attrOf(b, 'tabindex'), '-1', b);
+    assert.strictEqual(attrOf(b, 'tabindex'), null, b);
     assert.strictEqual(attrOf(b, 'type'), 'button', b);
   });
   assert.ok(!/data-filter-clear/.test(html), 'nothing is chosen: no Clear');
