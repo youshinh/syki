@@ -1,9 +1,13 @@
 //! Encoding-aware atomic note I/O (`UTF-8`, `Shift_JIS`, `EUC-JP`) with
 //! optimistic concurrency signature checks (`expect_sig`).
 
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use crate::storage::{atomic, LoadedNote, StorageError, TextSignature};
+
+const SNIPPET_INITIAL_BYTES: usize = 4096;
+const SNIPPET_MAX_BYTES: usize = 16384;
 
 /// Strips Windows verbatim (`\\?\` / `\\?\UNC\`) prefix if present.
 pub fn strip_windows_verbatim_prefix(p: &Path) -> PathBuf {
@@ -123,6 +127,99 @@ impl NoteFileStore {
         })
     }
 
+    /// Reads a bounded prefix of `path` (initially 4096 bytes, expanding up to
+    /// 16384 bytes if leading lines are blank or the first non-empty line is
+    /// incomplete) without computing a SHA-256 signature, and returns up to
+    /// `max_chars` characters from the first non-empty trimmed line.
+    pub fn read_note_snippet(path: &Path, max_chars: usize) -> Result<String, StorageError> {
+        let mut file = std::fs::File::open(path)?;
+        if max_chars == 0 {
+            return Ok(String::new());
+        }
+
+        let mut buf = Vec::with_capacity(SNIPPET_INITIAL_BYTES);
+        let mut limit = SNIPPET_INITIAL_BYTES;
+
+        loop {
+            let to_read = limit.saturating_sub(buf.len());
+            let read_now = (&mut file).take(to_read as u64).read_to_end(&mut buf)?;
+            let reached_eof = read_now < to_read;
+            let truncated = !reached_eof;
+
+            let text = Self::decode_prefix_bytes(&buf, truncated);
+            if let Some((snippet, complete)) = extract_snippet_line(&text, max_chars) {
+                if complete || reached_eof || limit >= SNIPPET_MAX_BYTES {
+                    return Ok(snippet);
+                }
+            } else if reached_eof || limit >= SNIPPET_MAX_BYTES {
+                return Ok(String::new());
+            }
+
+            limit = SNIPPET_MAX_BYTES;
+        }
+    }
+
+    fn decode_prefix_bytes(raw: &[u8], truncated: bool) -> String {
+        if !truncated {
+            return Self::decode_bytes(raw).0;
+        }
+        if raw.is_empty() {
+            return String::new();
+        }
+
+        // UTF-8 with BOM: trim incomplete trailing UTF-8 sequence (up to 3 bytes)
+        // before attempting other encodings.
+        if raw.starts_with(&[0xEF, 0xBB, 0xBF]) {
+            let body = &raw[3..];
+            match std::str::from_utf8(body) {
+                Ok(s) => return s.to_string(),
+                Err(e) if e.error_len().is_none() && body.len() - e.valid_up_to() <= 3 => {
+                    if let Ok(s) = std::str::from_utf8(&body[..e.valid_up_to()]) {
+                        return s.to_string();
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+
+        // Align UTF-16 byte pairs and drop trailing unpaired high surrogates.
+        let base = align_truncated_utf16_prefix(raw);
+        if base.starts_with(&[0xFF, 0xFE]) || base.starts_with(&[0xFE, 0xFF]) {
+            if let Ok((text, _)) = Self::decode_bytes_strict(base) {
+                return text;
+            }
+            return Self::decode_bytes(base).0;
+        }
+        if base.len() >= 2 && base.len() % 2 == 0 && base.contains(&0x00) {
+            if let Ok((text, _)) = Self::decode_bytes_strict(base) {
+                return text;
+            }
+        }
+
+        // BOM-less UTF-8: check before Shift_JIS/EUC-JP so a truncated multi-byte
+        // UTF-8 character at the buffer boundary is not misdetected as Shift_JIS.
+        match std::str::from_utf8(base) {
+            Ok(s) => return s.to_string(),
+            Err(e) if e.error_len().is_none() && base.len() - e.valid_up_to() <= 3 => {
+                if let Ok(s) = std::str::from_utf8(&base[..e.valid_up_to()]) {
+                    return s.to_string();
+                }
+            }
+            Err(_) => {}
+        }
+
+        // Shift_JIS / EUC-JP: trim up to 3 trailing bytes on truncation.
+        let max_trim = 3usize.min(base.len());
+        for trim in 0..=max_trim {
+            let candidate = &base[..base.len() - trim];
+            if let Ok((text, _)) = Self::decode_bytes_strict(candidate) {
+                return text;
+            }
+        }
+
+        Self::decode_bytes(base).0
+    }
+
     pub fn write_atomic(
         path: &Path,
         content: &str,
@@ -153,6 +250,91 @@ impl NoteFileStore {
         }
         Self::write_atomic(path, content, encoding)
     }
+}
+
+fn align_truncated_utf16_prefix(raw: &[u8]) -> &[u8] {
+    if raw.starts_with(&[0xFF, 0xFE]) {
+        let mut end = raw.len();
+        if end > 2 && end % 2 == 1 {
+            end -= 1;
+        }
+        if end >= 4 {
+            let last = u16::from_le_bytes([raw[end - 2], raw[end - 1]]);
+            if (0xD800..=0xDBFF).contains(&last) {
+                end -= 2;
+            }
+        }
+        return &raw[..end];
+    }
+    if raw.starts_with(&[0xFE, 0xFF]) {
+        let mut end = raw.len();
+        if end > 2 && end % 2 == 1 {
+            end -= 1;
+        }
+        if end >= 4 {
+            let last = u16::from_be_bytes([raw[end - 2], raw[end - 1]]);
+            if (0xD800..=0xDBFF).contains(&last) {
+                end -= 2;
+            }
+        }
+        return &raw[..end];
+    }
+    if raw.len() >= 2 && raw.contains(&0x00) {
+        let mut end = raw.len() & !1;
+        let pairs = end / 2;
+        if pairs > 0 {
+            let odd_nuls = raw[..end]
+                .iter()
+                .skip(1)
+                .step_by(2)
+                .filter(|&&b| b == 0)
+                .count();
+            let even_non_nuls = raw[..end]
+                .iter()
+                .step_by(2)
+                .filter(|&&b| b != 0)
+                .count();
+            if odd_nuls * 10 > pairs * 4 && even_non_nuls * 10 >= pairs * 5 {
+                if end >= 2 {
+                    let last = u16::from_le_bytes([raw[end - 2], raw[end - 1]]);
+                    if (0xD800..=0xDBFF).contains(&last) {
+                        end -= 2;
+                    }
+                }
+                return &raw[..end];
+            }
+        }
+    }
+    raw
+}
+
+fn extract_snippet_line(text: &str, max_chars: usize) -> Option<(String, bool)> {
+    let mut rest = text;
+    while !rest.is_empty() {
+        let (line, has_newline) = match rest.find('\n') {
+            Some(idx) => {
+                let raw_line = &rest[..idx];
+                rest = &rest[idx + 1..];
+                (raw_line.strip_suffix('\r').unwrap_or(raw_line), true)
+            }
+            None => {
+                let raw_line = rest;
+                rest = "";
+                (raw_line, false)
+            }
+        };
+        let trimmed = line.trim();
+        if !trimmed.is_empty() {
+            let mut snippet = String::new();
+            let mut count = 0;
+            for ch in trimmed.chars().take(max_chars) {
+                snippet.push(ch);
+                count += 1;
+            }
+            return Some((snippet, has_newline || count >= max_chars));
+        }
+    }
+    None
 }
 
 /// Computes the `cyrb53` UTF-16 signature matching `DiskSync.sum(text)` in `frontend/js/disk_sync.js`.
@@ -306,5 +488,248 @@ mod tests {
             strip_windows_verbatim_prefix(Path::new(r"C:\Users\test\a.md")),
             PathBuf::from(r"C:\Users\test\a.md")
         );
+    }
+
+    fn snippet_from_full_read(path: &Path, max_chars: usize) -> String {
+        NoteFileStore::read_note(path)
+            .expect("read_note")
+            .content
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("")
+            .chars()
+            .take(max_chars)
+            .collect()
+    }
+
+    #[test]
+    fn read_note_snippet_handles_all_supported_encodings() {
+        let dir = tempdir().expect("tempdir");
+
+        // 1. UTF-8 (no BOM) with leading blank lines and >120 chars
+        let utf8_path = dir.path().join("utf8.md");
+        let utf8_body = format!("\n  \r\n  # 日本語タイトル {}  \nsecond line\n", "あ".repeat(150));
+        std::fs::write(&utf8_path, utf8_body.as_bytes()).unwrap();
+        assert_eq!(
+            NoteFileStore::read_note_snippet(&utf8_path, 120).unwrap(),
+            snippet_from_full_read(&utf8_path, 120)
+        );
+
+        // 2. UTF-8 with BOM
+        let utf8_bom_path = dir.path().join("utf8_bom.md");
+        let utf8_bom_bytes = [
+            b"\xEF\xBB\xBF".as_slice(),
+            "\n\n  BOM付き見出しテスト  \n本文\n".as_bytes(),
+        ]
+        .concat();
+        std::fs::write(&utf8_bom_path, &utf8_bom_bytes).unwrap();
+        assert_eq!(
+            NoteFileStore::read_note_snippet(&utf8_bom_path, 120).unwrap(),
+            "BOM付き見出しテスト"
+        );
+        assert_eq!(
+            NoteFileStore::read_note_snippet(&utf8_bom_path, 120).unwrap(),
+            snippet_from_full_read(&utf8_bom_path, 120)
+        );
+
+        // 3. UTF-16LE with BOM
+        let utf16le_path = dir.path().join("utf16le.md");
+        let mut utf16le = vec![0xFF, 0xFE];
+        for u in "\r\n  UTF-16LE日本語スニペット\r\n2行目".encode_utf16() {
+            utf16le.extend_from_slice(&u.to_le_bytes());
+        }
+        std::fs::write(&utf16le_path, &utf16le).unwrap();
+        assert_eq!(
+            NoteFileStore::read_note_snippet(&utf16le_path, 120).unwrap(),
+            "UTF-16LE日本語スニペット"
+        );
+
+        // 4. BOM-less UTF-16LE
+        let utf16le_nobom_path = dir.path().join("utf16le_nobom.md");
+        let mut utf16le_nobom = Vec::new();
+        for u in "\n  hello utf16le nobom\nsecond".encode_utf16() {
+            utf16le_nobom.extend_from_slice(&u.to_le_bytes());
+        }
+        std::fs::write(&utf16le_nobom_path, &utf16le_nobom).unwrap();
+        assert_eq!(
+            NoteFileStore::read_note_snippet(&utf16le_nobom_path, 120).unwrap(),
+            "hello utf16le nobom"
+        );
+
+        // 5. UTF-16BE with BOM
+        let utf16be_path = dir.path().join("utf16be.md");
+        let mut utf16be = vec![0xFE, 0xFF];
+        for u in "\n\tUTF-16BEテスト行\n次の行".encode_utf16() {
+            utf16be.extend_from_slice(&u.to_be_bytes());
+        }
+        std::fs::write(&utf16be_path, &utf16be).unwrap();
+        assert_eq!(
+            NoteFileStore::read_note_snippet(&utf16be_path, 120).unwrap(),
+            "UTF-16BEテスト行"
+        );
+
+        // 6. Shift_JIS
+        let sjis_path = dir.path().join("sjis.md");
+        let sjis_bytes =
+            encoding_rs::SHIFT_JIS.encode("\r\n  シフトJISの見出し行  \r\n本文テスト\r\n").0;
+        std::fs::write(&sjis_path, sjis_bytes.as_ref()).unwrap();
+        assert_eq!(
+            NoteFileStore::read_note_snippet(&sjis_path, 120).unwrap(),
+            "シフトJISの見出し行"
+        );
+
+        // 7. EUC-JP (include kanji whose byte sequence is rejected by strict Shift_JIS)
+        let euc_path = dir.path().join("eucjp.md");
+        let euc_bytes =
+            encoding_rs::EUC_JP.encode("\n  日本語EUC-JP見出し行  \n本文テスト\n").0;
+        std::fs::write(&euc_path, euc_bytes.as_ref()).unwrap();
+        assert_eq!(
+            NoteFileStore::read_note(&euc_path).unwrap().encoding_name,
+            "EUC-JP"
+        );
+        assert_eq!(
+            NoteFileStore::read_note_snippet(&euc_path, 120).unwrap(),
+            "日本語EUC-JP見出し行"
+        );
+        assert_eq!(
+            NoteFileStore::read_note_snippet(&euc_path, 120).unwrap(),
+            snippet_from_full_read(&euc_path, 120)
+        );
+    }
+
+    #[test]
+    fn read_note_snippet_handles_split_multibyte_boundaries() {
+        let dir = tempdir().expect("tempdir");
+
+        // UTF-8: 3-byte char ('あ' = E3 81 82) split across the 4096-byte boundary
+        // (bytes 4094..4096 hold E3 81, which would be valid Shift_JIS if misdetected).
+        let utf8_split = dir.path().join("utf8_split.md");
+        let mut bytes = b"first line UTF-8\n".to_vec();
+        bytes.resize(4094, b'a');
+        bytes.extend_from_slice("あいうえお".as_bytes());
+        std::fs::write(&utf8_split, &bytes).unwrap();
+        assert_eq!(
+            NoteFileStore::read_note_snippet(&utf8_split, 120).unwrap(),
+            "first line UTF-8"
+        );
+
+        // UTF-8 with BOM + 4-byte emoji ('😀' = F0 9F 98 80) split at 4096 bytes
+        let utf8_bom_split = dir.path().join("utf8_bom_split.md");
+        let mut bytes = b"\xEF\xBB\xBF\n  BOM\xE3\x83\x86\xE3\x82\xB9\xE3\x83\x88\n".to_vec();
+        bytes.resize(4095, b'x');
+        bytes.extend_from_slice("😀🎉".as_bytes());
+        std::fs::write(&utf8_bom_split, &bytes).unwrap();
+        assert_eq!(
+            NoteFileStore::read_note_snippet(&utf8_bom_split, 120).unwrap(),
+            "BOMテスト"
+        );
+
+        // Shift_JIS: 2-byte char split across 4096-byte boundary
+        let sjis_split = dir.path().join("sjis_split.md");
+        let header = encoding_rs::SHIFT_JIS.encode("日本語シフトJIS見出し\n").0.into_owned();
+        let mut bytes = header;
+        bytes.resize(4095, b'a');
+        bytes.extend_from_slice(encoding_rs::SHIFT_JIS.encode("漢字テスト").0.as_ref());
+        std::fs::write(&sjis_split, &bytes).unwrap();
+        assert_eq!(
+            NoteFileStore::read_note_snippet(&sjis_split, 120).unwrap(),
+            "日本語シフトJIS見出し"
+        );
+
+        // EUC-JP: 2-byte char split across 4096-byte boundary
+        let euc_split = dir.path().join("euc_split.md");
+        let header = encoding_rs::EUC_JP.encode("日本語EUC見出し\n").0.into_owned();
+        let mut bytes = header;
+        bytes.resize(4095, b'a');
+        bytes.extend_from_slice(encoding_rs::EUC_JP.encode("漢字テスト").0.as_ref());
+        std::fs::write(&euc_split, &bytes).unwrap();
+        assert_eq!(
+            NoteFileStore::read_note_snippet(&euc_split, 120).unwrap(),
+            "日本語EUC見出し"
+        );
+
+        // UTF-16LE with BOM: surrogate pair ('😀' = D83D DE00) split across 4096-byte boundary
+        let utf16le_split = dir.path().join("utf16le_split.md");
+        let mut bytes = vec![0xFF, 0xFE];
+        for u in "UTF16見出し\n".encode_utf16() {
+            bytes.extend_from_slice(&u.to_le_bytes());
+        }
+        while bytes.len() < 4094 {
+            bytes.extend_from_slice(&(b'a' as u16).to_le_bytes());
+        }
+        // Bytes 4094..4096 = high surrogate 0xD83D, 4096..4098 = low surrogate 0xDE00
+        for u in "😀終了".encode_utf16() {
+            bytes.extend_from_slice(&u.to_le_bytes());
+        }
+        std::fs::write(&utf16le_split, &bytes).unwrap();
+        assert_eq!(
+            NoteFileStore::read_note_snippet(&utf16le_split, 120).unwrap(),
+            "UTF16見出し"
+        );
+
+        // UTF-16BE with BOM: surrogate pair split across 4096-byte boundary
+        let utf16be_split = dir.path().join("utf16be_split.md");
+        let mut bytes = vec![0xFE, 0xFF];
+        for u in "UTF16BE見出し\n".encode_utf16() {
+            bytes.extend_from_slice(&u.to_be_bytes());
+        }
+        while bytes.len() < 4094 {
+            bytes.extend_from_slice(&(b'a' as u16).to_be_bytes());
+        }
+        for u in "😀終了".encode_utf16() {
+            bytes.extend_from_slice(&u.to_be_bytes());
+        }
+        std::fs::write(&utf16be_split, &bytes).unwrap();
+        assert_eq!(
+            NoteFileStore::read_note_snippet(&utf16be_split, 120).unwrap(),
+            "UTF16BE見出し"
+        );
+    }
+
+    #[test]
+    fn read_note_snippet_expands_for_blank_lines_and_caps_at_16kb() {
+        let dir = tempdir().expect("tempdir");
+
+        // 6000 bytes of leading blank lines -> expands past 4096 up to 16384 and finds line
+        let expanded_path = dir.path().join("expanded.md");
+        let mut content = "\n".repeat(6000);
+        content.push_str("  Found after 6000 blank lines  \nmore body");
+        std::fs::write(&expanded_path, content.as_bytes()).unwrap();
+        assert_eq!(
+            NoteFileStore::read_note_snippet(&expanded_path, 120).unwrap(),
+            "Found after 6000 blank lines"
+        );
+
+        // Leading blank lines ending right before 4096 so line is truncated mid-snippet -> expands
+        let partial_line_path = dir.path().join("partial_line.md");
+        let mut content = "\n".repeat(4080);
+        let expected_line = "X".repeat(120);
+        content.push_str(&expected_line);
+        content.push_str("TRAILING\n");
+        std::fs::write(&partial_line_path, content.as_bytes()).unwrap();
+        assert_eq!(
+            NoteFileStore::read_note_snippet(&partial_line_path, 120).unwrap(),
+            expected_line
+        );
+
+        // > 16384 bytes of leading blank lines -> returns empty string without reading unbounded data
+        let capped_path = dir.path().join("capped.md");
+        let mut content = "\n".repeat(20_000);
+        content.push_str("Unreachable beyond 16KB\n");
+        std::fs::write(&capped_path, content.as_bytes()).unwrap();
+        assert_eq!(
+            NoteFileStore::read_note_snippet(&capped_path, 120).unwrap(),
+            ""
+        );
+
+        // Empty file and max_chars == 0
+        let empty_path = dir.path().join("empty.md");
+        std::fs::write(&empty_path, b"").unwrap();
+        assert_eq!(NoteFileStore::read_note_snippet(&empty_path, 120).unwrap(), "");
+        assert_eq!(NoteFileStore::read_note_snippet(&expanded_path, 0).unwrap(), "");
+
+        // Missing file returns Err
+        assert!(NoteFileStore::read_note_snippet(&dir.path().join("missing.md"), 120).is_err());
     }
 }
