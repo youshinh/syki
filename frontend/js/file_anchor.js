@@ -14,13 +14,13 @@
     ? __perfKb.linkHoverDebounceMs
     : 300;
 
-  // Link marks (underlines). The layer holds a full copy of the note, and laying it out costs about
-  // 1 ms per 5,000 characters (measured: 12 ms at 60,000, 30 ms at 150,000), so it is only built for
-  // notes up to this size (bigger ones stay unmarked; Ctrl+Click still works) and only when the note
-  // has a link at all.
+  // Link marks (underlines). Only the visible viewport lines plus an overscan buffer are rendered
+  // into the layer so DOM work stays bounded to viewport size instead of total note length.
   const MARK_MAX_CHARS = (__perfKb.linkMarkMaxChars >= 50000 && __perfKb.linkMarkMaxChars <= 150000)
     ? __perfKb.linkMarkMaxChars
     : 100000;
+  const WRAP_MEASURE_MAX_CHARS = 120000;
+  const MARK_OVERSCAN_LINES = 15;
   const MAX_MARKS = 3000;
   const MARK_DEBOUNCE_MS = (__perfKb.linkMarkDebounceMs >= 120 && __perfKb.linkMarkDebounceMs <= 400)
     ? __perfKb.linkMarkDebounceMs
@@ -201,6 +201,184 @@
     }
     if (pos < text.length) out.push({ text: text.slice(pos), link: -1 });
     return out;
+  }
+
+  // ---- viewport line windowing helpers (exported for Node tests) --------------------------------
+
+  function countLines(text) {
+    if (typeof text !== 'string' || text.length === 0) return 0;
+    let lines = 1;
+    let pos = -1;
+    while ((pos = text.indexOf('\n', pos + 1)) !== -1) lines++;
+    return lines;
+  }
+
+  // Derives the exact vertical row pitch from the textarea's scrollHeight when overflowing so
+  // subpixel line-height rounding in Chromium does not drift over thousands of lines.
+  function computeRowPitch(scrollHeight, clientHeight, padTop, padBottom, totalRows, lineHeight) {
+    const fallback = (lineHeight > 0) ? lineHeight : 22;
+    if (totalRows > 0 && scrollHeight > clientHeight) {
+      const contentH = scrollHeight - (padTop || 0) - (padBottom || 0);
+      if (contentH > 0) {
+        const pitch = contentH / totalRows;
+        if (!(lineHeight > 0) || Math.abs(pitch - lineHeight) <= lineHeight * 0.25) {
+          return pitch;
+        }
+      }
+    }
+    return fallback;
+  }
+
+  // Maps viewport scroll metrics and optional per-line visual row counts (from LineGutter.rowsFor)
+  // to a clamped logical line range [firstLine, lastLine] with overscan, plus the vertical pixel
+  // offset `offsetY` for `firstLine`.
+  function computeVisibleLineWindow(opts) {
+    const lineCount = Math.max(0, (opts && opts.lineCount) || 0);
+    const scrollTop = Math.max(0, (opts && opts.scrollTop) || 0);
+    const clientHeight = Math.max(0, (opts && opts.clientHeight) || 0);
+    const scrollHeight = Math.max(0, (opts && opts.scrollHeight) || 0);
+    const lineHeight = (opts && opts.lineHeight > 0) ? opts.lineHeight : 22;
+    const padTop = Math.max(0, (opts && opts.padTop) || 0);
+    const padBottom = Math.max(0, (opts && opts.padBottom) || 0);
+    const overscan = (opts && typeof opts.overscan === 'number' && opts.overscan >= 0)
+      ? Math.floor(opts.overscan)
+      : MARK_OVERSCAN_LINES;
+    const rows = (opts && opts.rows && opts.rows.length === lineCount) ? opts.rows : null;
+
+    if (lineCount === 0) {
+      return {
+        firstLine: 0, lastLine: 0, visFirstLine: 0, visLastLine: 0,
+        rowsBeforeFirst: 0, totalRows: 0, rowPitch: lineHeight, offsetY: 0
+      };
+    }
+
+    let totalRows = lineCount;
+    if (rows) {
+      totalRows = 0;
+      for (let i = 0; i < lineCount; i++) totalRows += rows[i] > 0 ? rows[i] : 1;
+    }
+
+    const rowPitch = computeRowPitch(scrollHeight, clientHeight, padTop, padBottom, totalRows, lineHeight);
+    const topPx = Math.max(0, scrollTop - padTop);
+    const bottomPx = Math.max(0, scrollTop + clientHeight - padTop);
+    const visStartRow = Math.min(totalRows - 1, Math.max(0, Math.floor(topPx / rowPitch)));
+    const visEndRow = Math.min(totalRows - 1, Math.max(visStartRow, Math.ceil(bottomPx / rowPitch)));
+
+    let visFirstLine = 0;
+    let visLastLine = lineCount - 1;
+    let firstLine = 0;
+    let lastLine = lineCount - 1;
+    let rowsBeforeFirst = 0;
+
+    if (!rows) {
+      visFirstLine = Math.min(lineCount - 1, visStartRow);
+      visLastLine = Math.min(lineCount - 1, visEndRow);
+      firstLine = Math.max(0, visFirstLine - overscan);
+      lastLine = Math.min(lineCount - 1, visLastLine + overscan);
+      rowsBeforeFirst = firstLine;
+    } else {
+      let acc = 0;
+      let foundFirst = false;
+      visLastLine = 0;
+      for (let i = 0; i < lineCount; i++) {
+        const r = rows[i] > 0 ? rows[i] : 1;
+        const nextAcc = acc + r;
+        if (!foundFirst && nextAcc > visStartRow) {
+          visFirstLine = i;
+          foundFirst = true;
+        }
+        if (acc <= visEndRow) {
+          visLastLine = i;
+        } else if (foundFirst) {
+          break;
+        }
+        acc = nextAcc;
+      }
+      if (!foundFirst) visFirstLine = lineCount - 1;
+      if (visLastLine < visFirstLine) visLastLine = visFirstLine;
+      firstLine = Math.max(0, visFirstLine - overscan);
+      lastLine = Math.min(lineCount - 1, visLastLine + overscan);
+      for (let i = 0; i < firstLine; i++) rowsBeforeFirst += rows[i] > 0 ? rows[i] : 1;
+    }
+
+    return {
+      firstLine: firstLine,
+      lastLine: lastLine,
+      visFirstLine: visFirstLine,
+      visLastLine: visLastLine,
+      rowsBeforeFirst: rowsBeforeFirst,
+      totalRows: totalRows,
+      rowPitch: rowPitch,
+      offsetY: rowsBeforeFirst * rowPitch
+    };
+  }
+
+  // Extracts logical lines [firstLine, lastLine] (0-based, inclusive) without allocating split('\n').
+  function sliceLines(text, firstLine, lastLine) {
+    if (typeof text !== 'string' || text.length === 0) {
+      return { text: '', startOffset: 0, endOffset: 0 };
+    }
+    const startLine = Math.max(0, firstLine || 0);
+    const endLine = Math.max(startLine, lastLine || 0);
+    let startOffset = 0;
+    let line = 0;
+    while (line < startLine) {
+      const nl = text.indexOf('\n', startOffset);
+      if (nl === -1) return { text: '', startOffset: text.length, endOffset: text.length };
+      startOffset = nl + 1;
+      line++;
+    }
+    let endOffset = startOffset;
+    while (line <= endLine) {
+      const nl = text.indexOf('\n', endOffset);
+      if (nl === -1) {
+        endOffset = text.length;
+        break;
+      }
+      if (line === endLine) {
+        endOffset = nl;
+        break;
+      }
+      endOffset = nl + 1;
+      line++;
+    }
+    return { text: text.slice(startOffset, endOffset), startOffset: startOffset, endOffset: endOffset };
+  }
+
+  // Conservative wrap check matching LineGutter.wrapUnits for notes above LineGutter's 120k cap.
+  const WIDE_WRAP_RE = /[\u{2E3A}\u{2E3B}\u{FB50}-\u{FDFF}\u{FE70}-\u{FEFF}]/gu;
+  function hasPotentialWrap(text, contentWidth, fontSize, tabSize) {
+    if (typeof text !== 'string' || !text) return false;
+    if (!(contentWidth > 0) || !(fontSize > 0)) return false;
+    const units = Math.floor(contentWidth / fontSize);
+    if (units <= 0) return true;
+    const tabExtra = (tabSize > 1 ? tabSize : 4) - 1;
+    let nextTab = text.indexOf('\t');
+    WIDE_WRAP_RE.lastIndex = 0;
+    const hasWide = WIDE_WRAP_RE.test(text);
+    let start = 0;
+    for (;;) {
+      let end = text.indexOf('\n', start);
+      if (end === -1) end = text.length;
+      let len = end - start;
+      if (nextTab !== -1 && nextTab < start) nextTab = text.indexOf('\t', start);
+      if (nextTab !== -1 && nextTab < end) {
+        for (let p = nextTab; p !== -1 && p < end; p = text.indexOf('\t', p + 1)) len += tabExtra;
+      }
+      if (hasWide) {
+        const wide = text.slice(start, end).match(WIDE_WRAP_RE);
+        if (wide) len += wide.length * 7;
+      }
+      if (len > units) return true;
+      if (end >= text.length) break;
+      start = end + 1;
+    }
+    return false;
+  }
+
+  function isWindowCovering(layer, visFirstLine, visLastLine) {
+    if (!layer || layer.firstLine < 0 || layer.lastLine < 0) return false;
+    return visFirstLine >= layer.firstLine && visLastLine <= layer.lastLine;
   }
 
   // All local (non-http/mailto) image links in the whole note, for the hover-preview scan.
@@ -535,16 +713,27 @@
   // ---- link marks -------------------------------------------------------------------------------
 
   // One mark layer per editor, made the first time its note has a link and kept (emptied) after.
-  //   { el, inner, links, spans, text, hot }
-  // el is the positioned box behind the textarea; inner is the block that is translated to follow the
-  // textarea's scroll (a transform has no scroll range to clamp against, like the ghost overlay's).
+  //   { el, inner, links, spans, text, fullText, sliceText, hasAnyLinks, firstLine, lastLine,
+  //     totalLines, offsetY, rowPitch, rows, hot, metricsSig, ... }
+  // el is the positioned box behind the textarea; inner holds only the visible line window plus
+  // overscan and is translated by translate(-scrollLeft, offsetY - scrollTop).
   const layers = new WeakMap();
+  const scrollFrames = new WeakMap();
 
   function modKey() {
     try {
       if (global.navigator && /Mac|iPhone|iPad/i.test(global.navigator.platform || '')) return 'Cmd';
     } catch (e) { /* ignore */ }
     return 'Ctrl';
+  }
+
+  function invalidateLayer(layer) {
+    if (!layer) return;
+    layer.metricsSig = '';
+    layer.firstLine = -1;
+    layer.lastLine = -1;
+    layer.sliceText = null;
+    layer.rows = null;
   }
 
   function makeLayer(editor) {
@@ -558,23 +747,49 @@
     const inner = global.document.createElement('div');
     el.appendChild(inner);
     parent.insertBefore(el, editor);
-    const layer = { el: el, inner: inner, links: [], spans: [], text: null, hot: null, metricsSig: '' };
+    const layer = {
+      el: el,
+      inner: inner,
+      links: [],
+      spans: [],
+      text: null,
+      fullText: null,
+      sliceText: null,
+      hasAnyLinks: false,
+      firstLine: -1,
+      lastLine: -1,
+      totalLines: 0,
+      offsetY: 0,
+      rowPitch: 22,
+      rows: null,
+      hot: null,
+      metricsSig: '',
+      lineHeight: 22,
+      padTop: 0,
+      padBottom: 0,
+      padX: 0,
+      fontSizeNum: 14,
+      tabSizeNum: 4
+    };
     layers.set(editor, layer);
     if (!hoverListenersBound) bindHoverListeners();
-    // The textarea's scrollbar comes and goes (a note growing past the window, a resize, a split pane
-    // being dragged), and the layer has to give up exactly that much width to keep wrapping like it.
+    // The textarea's scrollbar or width comes and goes (a note growing past the window, a resize,
+    // a split pane being dragged), so invalidate cached window bounds and rebuild on the next frame.
     if (typeof global.ResizeObserver === 'function') {
       try {
         let syncScheduled = false;
         new global.ResizeObserver(() => {
-          if (layer.text === null || syncScheduled) return;
+          if (!layer.hasAnyLinks || syncScheduled) return;
           syncScheduled = true;
           const raf = typeof global.requestAnimationFrame === 'function'
             ? global.requestAnimationFrame
             : (fn) => setTimeout(fn, 16);
           raf(() => {
             syncScheduled = false;
-            if (layer.text !== null) syncLayerScroll(editor, layer);
+            if (layer.hasAnyLinks) {
+              invalidateLayer(layer);
+              updateMarks(editor, true);
+            }
           });
         }).observe(editor);
       } catch (e) { /* the gutter is still refreshed on every scroll and update */ }
@@ -583,11 +798,20 @@
   }
 
   function clearLayer(layer) {
-    if (!layer || layer.text === null) return;
+    if (!layer) return;
+    if (layer.text === null && !layer.hasAnyLinks && layer.spans.length === 0) return;
     layer.inner.textContent = '';
     layer.links = [];
     layer.spans = [];
     layer.text = null;
+    layer.fullText = null;
+    layer.sliceText = null;
+    layer.hasAnyLinks = false;
+    layer.firstLine = -1;
+    layer.lastLine = -1;
+    layer.totalLines = 0;
+    layer.offsetY = 0;
+    layer.rows = null;
     layer.hot = null;
   }
 
@@ -595,10 +819,22 @@
   function copyMetrics(editor, layer) {
     let cs;
     try { cs = global.getComputedStyle(editor); } catch (e) { return; }
+    if (!cs) return;
     const sig = [cs.fontFamily, cs.fontSize, cs.fontWeight, cs.lineHeight, cs.letterSpacing, cs.padding, cs.tabSize, cs.whiteSpace, cs.wordBreak, cs.overflowWrap].join('|');
     if (layer.metricsSig === sig) return;
     layer.metricsSig = sig;
+    layer.firstLine = -1;
+    layer.lastLine = -1;
+    layer.sliceText = null;
+    const fontSizeNum = parseFloat(cs.fontSize) || 14;
+    layer.fontSizeNum = fontSizeNum;
+    layer.lineHeight = parseFloat(cs.lineHeight) || fontSizeNum * 1.6;
+    layer.padTop = parseFloat(cs.paddingTop) || 0;
+    layer.padBottom = parseFloat(cs.paddingBottom) || 0;
+    layer.padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+    layer.tabSizeNum = parseInt(cs.tabSize, 10) || 4;
     const st = layer.el.style;
+    if (!st) return;
     st.fontFamily = cs.fontFamily;
     st.fontSize = cs.fontSize;
     st.fontWeight = cs.fontWeight;
@@ -611,82 +847,203 @@
     st.overflowWrap = cs.overflowWrap;
   }
 
-  // Follows the textarea's scroll, and reserves the width of its scrollbar (a textarea with a
-  // scrollbar wraps that much narrower than a box without one).
-  function syncLayerScroll(editor, layer) {
+  // Follows the textarea's scroll, offsets the virtualized slice by layer.offsetY, and reserves
+  // the width of the scrollbar so line wrapping matches the textarea.
+  function syncLayerScroll(editor, layer, metrics) {
     // Batch all DOM layout/scroll reads before any style writes to avoid forced reflow.
-    const scrollLeft = editor.scrollLeft || 0;
-    const scrollTop = editor.scrollTop || 0;
-    const gutter = (editor.offsetWidth || 0) - (editor.clientWidth || 0);
-    const nextTransform = 'translate(' + (-scrollLeft) + 'px, ' + (-scrollTop) + 'px)';
+    const scrollLeft = metrics ? metrics.scrollLeft : (editor.scrollLeft || 0);
+    const scrollTop = metrics ? metrics.scrollTop : (editor.scrollTop || 0);
+    const offsetWidth = metrics ? metrics.offsetWidth : (editor.offsetWidth || 0);
+    const clientWidth = metrics ? metrics.clientWidth : (editor.clientWidth || 0);
+    const offsetY = layer.offsetY || 0;
+    const gutter = offsetWidth - clientWidth;
+    const nextTransform = 'translate(' + (-scrollLeft) + 'px, ' + (offsetY - scrollTop) + 'px)';
     const nextRight = (gutter > 0 ? gutter : 0) + 'px';
     if (layer.lastTransform !== nextTransform) {
-      layer.inner.style.transform = nextTransform;
+      if (layer.inner.style) layer.inner.style.transform = nextTransform;
       layer.lastTransform = nextTransform;
     }
     if (layer.lastRight !== nextRight) {
-      layer.el.style.right = nextRight;
+      if (layer.el.style) layer.el.style.right = nextRight;
       layer.lastRight = nextRight;
     }
   }
 
-  function updateMarks(editor) {
+  function updateMarks(editor, force) {
     if (!editor || typeof editor.value !== 'string' || !global.document) return;
     const text = editor.value;
-    let links = [];
-    if (text.length <= MARK_MAX_CHARS && (text.indexOf('](') !== -1 || text.indexOf('://') !== -1)) {
-      links = scanLinks(text, MAX_MARKS);
-    }
     let layer = layers.get(editor);
-    if (links.length === 0) {
+    if (
+      text.length === 0 ||
+      text.length > MARK_MAX_CHARS ||
+      (text.indexOf('](') === -1 && text.indexOf('://') === -1)
+    ) {
       clearLayer(layer);
       return;
     }
     if (!layer) layer = makeLayer(editor);
     if (!layer) return;
+    if (force) invalidateLayer(layer);
     copyMetrics(editor, layer);
-    if (layer.text !== text) {
-      const frag = global.document.createDocumentFragment();
-      const spans = [];
-      const parts = segmentText(text, links);
-      for (let i = 0; i < parts.length; i++) {
-        const part = parts[i];
-        if (part.link < 0) {
-          frag.appendChild(global.document.createTextNode(part.text));
-          continue;
-        }
-        const link = links[part.link];
-        const span = global.document.createElement('span');
-        span.className = link.isImage && !link.remote ? 'lnk lnk-img' : 'lnk';
-        span.textContent = part.text;
-        frag.appendChild(span);
-        spans.push({ el: span, link: link });
-      }
-      layer.inner.textContent = '';
-      layer.inner.appendChild(frag);
-      layer.links = links;
-      layer.spans = spans;
-      layer.text = text;
-      layer.hot = null;
+
+    // Batch layout reads before any DOM writes.
+    const scrollTop = editor.scrollTop || 0;
+    const scrollLeft = editor.scrollLeft || 0;
+    const clientHeight = editor.clientHeight || 0;
+    const scrollHeight = editor.scrollHeight || 0;
+    const offsetWidth = editor.offsetWidth || 0;
+    const clientWidth = editor.clientWidth || 0;
+
+    let rows = null;
+    if (global.LineGutter && typeof global.LineGutter.rowsFor === 'function') {
+      try { rows = global.LineGutter.rowsFor(editor); } catch (e) { rows = null; }
     }
-    syncLayerScroll(editor, layer);
+
+    // Above LineGutter's 120k wrap-measurement cap, rowsFor returns null even if lines wrap.
+    // Verify whether any line may wrap before assuming 1-row-per-line offsets; skip marks if so
+    // so Ctrl+Click and checkHoverLegacy remain accurate.
+    if (!rows && text.length > WRAP_MEASURE_MAX_CHARS) {
+      const contentWidth = clientWidth - (layer.padX || 0);
+      if (hasPotentialWrap(text, contentWidth, layer.fontSizeNum || 14, layer.tabSizeNum || 4)) {
+        clearLayer(layer);
+        return;
+      }
+    }
+
+    const lineCount = rows ? rows.length : countLines(text);
+    const win = computeVisibleLineWindow({
+      lineCount: lineCount,
+      scrollTop: scrollTop,
+      clientHeight: clientHeight,
+      scrollHeight: scrollHeight,
+      lineHeight: layer.lineHeight,
+      padTop: layer.padTop,
+      padBottom: layer.padBottom,
+      rows: rows,
+      overscan: MARK_OVERSCAN_LINES
+    });
+
+    const sliced = sliceLines(text, win.firstLine, win.lastLine);
+    const sliceText = sliced.text;
+
+    if (
+      force ||
+      layer.fullText !== text ||
+      layer.firstLine !== win.firstLine ||
+      layer.lastLine !== win.lastLine ||
+      layer.sliceText !== sliceText
+    ) {
+      const links = (sliceText.indexOf('](') !== -1 || sliceText.indexOf('://') !== -1)
+        ? scanLinks(sliceText, MAX_MARKS)
+        : [];
+      if (links.length === 0) {
+        layer.inner.textContent = '';
+        layer.links = [];
+        layer.spans = [];
+      } else {
+        const frag = global.document.createDocumentFragment();
+        const spans = [];
+        const parts = segmentText(sliceText, links);
+        for (let i = 0; i < parts.length; i++) {
+          const part = parts[i];
+          if (part.link < 0) {
+            frag.appendChild(global.document.createTextNode(part.text));
+            continue;
+          }
+          const link = links[part.link];
+          const span = global.document.createElement('span');
+          span.className = link.isImage && !link.remote ? 'lnk lnk-img' : 'lnk';
+          span.textContent = part.text;
+          frag.appendChild(span);
+          spans.push({ el: span, link: link });
+        }
+        layer.inner.textContent = '';
+        layer.inner.appendChild(frag);
+        layer.links = links;
+        layer.spans = spans;
+      }
+      layer.text = sliceText;
+      layer.fullText = text;
+      layer.sliceText = sliceText;
+      layer.hasAnyLinks = true;
+      layer.firstLine = win.firstLine;
+      layer.lastLine = win.lastLine;
+      layer.totalLines = lineCount;
+      layer.offsetY = win.offsetY;
+      layer.rowPitch = win.rowPitch;
+      layer.rows = rows;
+      layer.hot = null;
+    } else {
+      layer.offsetY = win.offsetY;
+      layer.rowPitch = win.rowPitch;
+      layer.rows = rows;
+    }
+    syncLayerScroll(editor, layer, {
+      scrollLeft: scrollLeft,
+      scrollTop: scrollTop,
+      offsetWidth: offsetWidth,
+      clientWidth: clientWidth
+    });
   }
 
-  // Marks are refreshed once typing pauses, not per keystroke or during IME composition:
-  // rebuilding the layer means laying out a copy of the note.
+  function handleEditorScrollFrame(editor) {
+    scrollFrames.delete(editor);
+    const layer = layers.get(editor);
+    if (!layer || !layer.hasAnyLinks) return;
+    // Batch all layout reads first.
+    const scrollTop = editor.scrollTop || 0;
+    const scrollLeft = editor.scrollLeft || 0;
+    const clientHeight = editor.clientHeight || 0;
+    const scrollHeight = editor.scrollHeight || 0;
+    const offsetWidth = editor.offsetWidth || 0;
+    const clientWidth = editor.clientWidth || 0;
+    const win = computeVisibleLineWindow({
+      lineCount: layer.totalLines,
+      scrollTop: scrollTop,
+      clientHeight: clientHeight,
+      scrollHeight: scrollHeight,
+      lineHeight: layer.lineHeight,
+      padTop: layer.padTop,
+      padBottom: layer.padBottom,
+      rows: layer.rows,
+      overscan: MARK_OVERSCAN_LINES
+    });
+    if (!isWindowCovering(layer, win.visFirstLine, win.visLastLine)) {
+      try { updateMarks(editor, false); } catch (e) { /* the marks are decoration only */ }
+      return;
+    }
+    syncLayerScroll(editor, layer, {
+      scrollLeft: scrollLeft,
+      scrollTop: scrollTop,
+      offsetWidth: offsetWidth,
+      clientWidth: clientWidth
+    });
+  }
+
+  // Marks are refreshed once typing pauses, not per keystroke or during IME composition.
   const markTimers = new Map();
   const markComposing = new WeakSet();
 
-  function scheduleMarks(editor) {
+  function scheduleMarks(editor, force) {
     if (!editor) return;
     if (markComposing.has(editor)) return;
+    const text = typeof editor.value === 'string' ? editor.value : '';
     let st = markTimers.get(editor);
-    if (!st) { st = { timer: null }; markTimers.set(editor, st); }
+    if (!st) { st = { timer: null, pendingText: null, force: false }; markTimers.set(editor, st); }
+    if (!force && st.timer && st.pendingText === text) return;
     if (st.timer) clearTimeout(st.timer);
+    if (force) {
+      st.force = true;
+      invalidateLayer(layers.get(editor));
+    }
+    st.pendingText = text;
     st.timer = setTimeout(() => {
+      const shouldForce = !!st.force;
       st.timer = null;
+      st.pendingText = null;
+      st.force = false;
       if (markComposing.has(editor)) return;
-      try { updateMarks(editor); } catch (e) { /* the marks are decoration only */ }
+      try { updateMarks(editor, shouldForce); } catch (e) { /* the marks are decoration only */ }
     }, MARK_DEBOUNCE_MS);
   }
 
@@ -697,10 +1054,12 @@
     if (!layer || layer.spans.length === 0) return null;
     const top = editor.scrollTop || 0;
     const bottom = top + (editor.clientHeight || 0);
+    const offsetY = layer.offsetY || 0;
     for (let i = 0; i < layer.spans.length; i++) {
       const item = layer.spans[i];
       const el = item.el;
-      if (el.offsetTop > bottom || el.offsetTop + el.offsetHeight < top) continue;
+      const elTop = el.offsetTop + offsetY;
+      if (elTop > bottom || elTop + el.offsetHeight < top) continue;
       const rects = el.getClientRects();
       for (let r = 0; r < rects.length; r++) {
         const rc = rects[r];
@@ -759,7 +1118,8 @@
   // Resting the pointer on a link shows how to open it (and, for a local image, the image).
   async function checkHover(editor, clientX, clientY) {
     const layer = layers.get(editor);
-    if (!layer || layer.spans.length === 0) return checkHoverLegacy(editor, clientX, clientY);
+    if (!layer || !layer.hasAnyLinks) return checkHoverLegacy(editor, clientX, clientY);
+    if (layer.spans.length === 0) { hideTooltip(); return; }
     const item = hitTest(editor, clientX, clientY);
     if (!item) { hideTooltip(); return; }
     const bridge = global.SykiBridge;
@@ -797,28 +1157,33 @@
       editor.addEventListener('compositionstart', () => {
         markComposing.add(editor);
         const st = markTimers.get(editor);
-        if (st && st.timer) { clearTimeout(st.timer); st.timer = null; }
+        if (st && st.timer) { clearTimeout(st.timer); st.timer = null; st.pendingText = null; }
       });
       editor.addEventListener('compositionend', () => {
         markComposing.delete(editor);
-        scheduleMarks(editor);
+        scheduleMarks(editor, false);
       });
       editor.addEventListener('input', () => {
         if (markComposing.has(editor)) return;
-        scheduleMarks(editor);
+        scheduleMarks(editor, false);
       });
       editor.addEventListener('scroll', () => {
         const layer = layers.get(editor);
-        if (layer && layer.text !== null) syncLayerScroll(editor, layer);
+        if (!layer || !layer.hasAnyLinks) return;
+        if (scrollFrames.has(editor)) return;
+        const raf = typeof global.requestAnimationFrame === 'function'
+          ? global.requestAnimationFrame
+          : (fn) => setTimeout(fn, 16);
+        scrollFrames.set(editor, raf(() => handleEditorScrollFrame(editor)));
       });
-      scheduleMarks(editor);
+      scheduleMarks(editor, false);
     }
   }
 
   function refreshMarks() {
     for (let i = 0; i < MARKED_EDITOR_IDS.length; i++) {
       const editor = global.document.getElementById(MARKED_EDITOR_IDS[i]);
-      if (editor) scheduleMarks(editor);
+      if (editor) scheduleMarks(editor, true);
     }
   }
 
@@ -1035,7 +1400,7 @@
     stripHistoryLinks: stripHistoryLinks,
     // Refresh the link underlines of an editor (or of both, without an argument) once typing pauses;
     // app.js calls this wherever it sets a note's text itself, which fires no input event.
-    scheduleMarks: function (editor) { if (editor) scheduleMarks(editor); else refreshMarks(); }
+    scheduleMarks: function (editor) { if (editor) scheduleMarks(editor, false); else refreshMarks(); }
   };
 
   if (typeof module !== 'undefined' && module.exports) {
@@ -1043,6 +1408,17 @@
       findLinkAt: findLinkAt,
       scanLinks: scanLinks,
       segmentText: segmentText,
+      countLines: countLines,
+      computeRowPitch: computeRowPitch,
+      computeVisibleLineWindow: computeVisibleLineWindow,
+      sliceLines: sliceLines,
+      hasPotentialWrap: hasPotentialWrap,
+      isWindowCovering: isWindowCovering,
+      updateMarks: updateMarks,
+      scheduleMarks: scheduleMarks,
+      refreshMarks: refreshMarks,
+      hitTest: hitTest,
+      MARK_OVERSCAN_LINES: MARK_OVERSCAN_LINES,
       encodeLinkTarget: encodeLinkTarget,
       archivePaths: archivePaths,
       stripHistoryLinks: stripHistoryLinks,
