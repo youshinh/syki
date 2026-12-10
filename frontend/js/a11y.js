@@ -82,6 +82,7 @@
   function labelButtons(doc) {
     doc.querySelectorAll('button, [role="button"]').forEach(function (b) {
       if (b.hasAttribute('data-a11y-keep')) return;
+      if (b.getAttribute('role') === 'tab') return;
       if (b.getAttribute('aria-label') && !b.hasAttribute('data-a11y-label')) return; // named by hand
       const title = b.getAttribute('title');
       let name = '';
@@ -175,13 +176,22 @@
         const isRight = list.id === 'tabs-list-right';
         list.setAttribute('aria-label', isRight ? phrase('tabIndexRightAria', 'Tabs of the right page') : (two ? phrase('tabIndexLeftAria', 'Tabs of the left page') : phrase('allTabsHead', 'Tabs')));
         list.querySelectorAll('.tab-item').forEach(function (t) {
-          t.setAttribute('role', 'tab');
-          t.setAttribute('aria-selected', t.classList.contains('active') ? 'true' : 'false');
-          const name = (t.querySelector('.tab-title') || t).textContent.replace(/[●×\s]+$/g, '').trim();
-          t.setAttribute('aria-label', tabLabel(name, !!t.querySelector('.tab-dirty-dot')));
+          const select = t.querySelector('.tab-select');
+          if (!select) return;
+          t.setAttribute('role', 'none');
+          t.removeAttribute('aria-selected');
+          t.removeAttribute('aria-label');
+          select.setAttribute('role', 'tab');
+          select.setAttribute('aria-selected', t.classList.contains('active') ? 'true' : 'false');
+          const name = (select.querySelector('.tab-title') || select).textContent.replace(/[●×\s]+$/g, '').trim();
+          select.setAttribute('aria-label', tabLabel(name, !!t.querySelector('.tab-dirty-dot')));
           const close = t.querySelector('.tab-close');
           if (close) {
-            close.setAttribute('role', 'button');
+            if (close.tagName === 'BUTTON') {
+              close.removeAttribute('role');
+            } else {
+              close.setAttribute('role', 'button');
+            }
             close.setAttribute('aria-label', closeLabel(name));
           }
         });
@@ -241,11 +251,26 @@
     });
   }
 
+  function labelRecordingControls(doc) {
+    const host = doc.getElementById('stat-recording');
+    if (!host) return;
+    host.setAttribute('aria-label', phrase('voiceRecordingLabel', 'Recording') + ' - ' + phrase('voiceStopLabel', 'Stop'));
+    const split = host.querySelector('.rec-split');
+    if (split) {
+      split.setAttribute('aria-label', phrase('voiceSplitTitle', 'Transcribe up to here and keep recording'));
+    }
+    const stop = host.querySelector('.rec-stop');
+    if (stop) {
+      stop.setAttribute('aria-label', phrase('voiceStopLabel', 'Stop'));
+    }
+  }
+
   // Everything that depends on the current text: call again after the UI language changes.
   function refresh(doc) {
     doc = doc || global.document;
     if (!doc) return;
     labelButtons(doc);
+    labelRecordingControls(doc);
     if (applyTabs) applyTabs();
   }
 

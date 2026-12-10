@@ -569,6 +569,14 @@
     if (stopEl) {
       stopEl.title = tr(bridge, 'voiceStopTitle');
       if (stopEl.setAttribute) stopEl.setAttribute('aria-label', tr(bridge, 'voiceStopLabel'));
+      if (!stopEl.recStopWired && typeof stopEl.addEventListener === 'function') {
+        stopEl.recStopWired = true;
+        stopEl.addEventListener('mousedown', (ev) => { ev.preventDefault(); ev.stopPropagation(); });
+        stopEl.addEventListener('click', (ev) => {
+          if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+          stop();
+        });
+      }
     }
     const splitEl = host.querySelector && host.querySelector('.rec-split');
     if (splitEl) {
@@ -641,7 +649,10 @@
     const modeEl = indicatorEl.querySelector && indicatorEl.querySelector('.voice-mode');
     if (modeEl) modeEl.textContent = meetingMode ? tr(bridge, 'voiceMeetingTag') : '';
     const splitEl = indicatorEl.querySelector && indicatorEl.querySelector('.voice-split');
-    if (splitEl) splitEl.title = tr(bridge, 'voiceSplitTitle');
+    if (splitEl) {
+      splitEl.title = tr(bridge, 'voiceSplitTitle');
+      if (splitEl.setAttribute) splitEl.setAttribute('aria-label', tr(bridge, 'voiceSplitTitle'));
+    }
     const stopEl = indicatorEl.querySelector && indicatorEl.querySelector('.voice-stop');
     if (stopEl) {
       stopEl.title = tr(bridge, 'voiceStopTitle');
