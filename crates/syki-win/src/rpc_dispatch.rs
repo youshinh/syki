@@ -28,6 +28,7 @@ pub struct CoreState {
     config_store: JsonConfigStore,
     session_store: SessionStore,
     watcher: Mutex<Option<ActiveFileWatcher>>,
+    active_note_dir: Mutex<Option<PathBuf>>,
     startup_file: Mutex<Option<PathBuf>>,
     event_sender: Mutex<Option<EventSender>>,
     host_handle: Mutex<Option<HostHandle>>,
@@ -48,11 +49,17 @@ impl CoreState {
             .ok()
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default();
+        let initial_note_dir = startup_file
+            .as_deref()
+            .and_then(|p| p.parent())
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf);
         Self {
             env,
             config_store,
             session_store,
             watcher: Mutex::new(None),
+            active_note_dir: Mutex::new(initial_note_dir),
             startup_file: Mutex::new(startup_file),
             event_sender: Mutex::new(None),
             host_handle: Mutex::new(None),
@@ -75,6 +82,25 @@ impl CoreState {
 
     pub fn print_preview_store(&self) -> printing::PrintPreviewStore {
         self.print_preview.clone()
+    }
+
+    pub fn active_note_dir(&self) -> Option<PathBuf> {
+        self.active_note_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn set_active_note_dir_from_file(&self, path: &Path) {
+        let dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf);
+        *self.active_note_dir.lock().unwrap_or_else(|e| e.into_inner()) = dir;
+    }
+
+    fn clear_active_note_dir(&self) {
+        *self.active_note_dir.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     fn resolve_default_folder_dir(&self, override_dir: Option<&str>) -> Option<PathBuf> {
@@ -205,7 +231,10 @@ impl CoreState {
                     .take();
                 match path_opt {
                     Some(p) if p.is_file() => match NoteFileStore::read_note(&p) {
-                        Ok(loaded) => RpcResponse::ok(&req.id, loaded_note_to_json(&loaded)),
+                        Ok(loaded) => {
+                            self.set_active_note_dir_from_file(&p);
+                            RpcResponse::ok(&req.id, loaded_note_to_json(&loaded))
+                        }
                         Err(e) => RpcResponse::err(&req.id, format!("getStartupFile failed: {e}")),
                     },
                     _ => RpcResponse::ok(&req.id, Value::Null),
@@ -214,7 +243,10 @@ impl CoreState {
 
             "openFile" => match dialogs::pick_open_file(None, None) {
                 Ok(Some(path)) => match NoteFileStore::read_note(&path) {
-                    Ok(loaded) => RpcResponse::ok(&req.id, loaded_note_to_json(&loaded)),
+                    Ok(loaded) => {
+                        self.set_active_note_dir_from_file(&path);
+                        RpcResponse::ok(&req.id, loaded_note_to_json(&loaded))
+                    }
                     Err(e) => RpcResponse::err(&req.id, format!("openFile read failed: {e}")),
                 },
                 Ok(None) => RpcResponse::ok(&req.id, Value::Null),
@@ -245,8 +277,12 @@ impl CoreState {
                 if path.trim().is_empty() {
                     return RpcResponse::err(&req.id, "readFileByPath: missing path");
                 }
-                match NoteFileStore::read_note(Path::new(path.trim())) {
-                    Ok(loaded) => RpcResponse::ok(&req.id, loaded_note_to_json(&loaded)),
+                let p = Path::new(path.trim());
+                match NoteFileStore::read_note(p) {
+                    Ok(loaded) => {
+                        self.set_active_note_dir_from_file(p);
+                        RpcResponse::ok(&req.id, loaded_note_to_json(&loaded))
+                    }
                     Err(e) => RpcResponse::err(&req.id, format!("readFileByPath failed: {e}")),
                 }
             }
@@ -261,6 +297,7 @@ impl CoreState {
                 let p = Path::new(path.trim());
                 match NoteFileStore::write_atomic(p, &content, &encoding) {
                     Ok(_) => {
+                        self.set_active_note_dir_from_file(p);
                         syki_core::search::invalidate_search_cache(&self.config_store.scrap_dir());
                         RpcResponse::ok(&req.id, save_result_json(p, &content, false))
                     }
@@ -447,6 +484,7 @@ impl CoreState {
                 }
                 match NoteFileStore::write_atomic(p, &content, &encoding) {
                     Ok(_) => {
+                        self.set_active_note_dir_from_file(p);
                         syki_core::search::invalidate_search_cache(&self.config_store.scrap_dir());
                         RpcResponse::ok(&req.id, save_result_json(p, &content, false))
                     }
@@ -461,6 +499,7 @@ impl CoreState {
                 match dialogs::pick_save_file(None, suggested.as_deref(), false) {
                     Ok(Some(path)) => match NoteFileStore::write_atomic(&path, &content, &encoding) {
                         Ok(_) => {
+                            self.set_active_note_dir_from_file(&path);
                             syki_core::search::invalidate_search_cache(&self.config_store.scrap_dir());
                             RpcResponse::ok(&req.id, save_result_json(&path, &content, false))
                         }
@@ -483,6 +522,7 @@ impl CoreState {
                 let target_path = unique_note_path(&target_dir, &suggested_name);
                 match NoteFileStore::write_atomic(&target_path, &content, &encoding) {
                     Ok(_) => {
+                        self.set_active_note_dir_from_file(&target_path);
                         syki_core::search::invalidate_search_cache(&self.config_store.scrap_dir());
                         RpcResponse::ok(&req.id, save_result_json(&target_path, &content, false))
                     }
@@ -517,9 +557,11 @@ impl CoreState {
                 if path.trim().is_empty() {
                     return RpcResponse::err(&req.id, "watchActiveFile: missing path");
                 }
-                if let Err(e) = self.ensure_watcher_and_watch(Path::new(path.trim())) {
+                let watch_path = Path::new(path.trim());
+                if let Err(e) = self.ensure_watcher_and_watch(watch_path) {
                     return RpcResponse::err(&req.id, format!("watchActiveFile failed: {e}"));
                 }
+                self.set_active_note_dir_from_file(watch_path);
                 RpcResponse::ok(&req.id, json!(true))
             }
 
@@ -528,6 +570,7 @@ impl CoreState {
                 if let Some(w) = guard.as_ref() {
                     let _ = w.unwatch();
                 }
+                self.clear_active_note_dir();
                 RpcResponse::ok(&req.id, json!(true))
             }
 
@@ -542,8 +585,9 @@ impl CoreState {
             "openPath" => {
                 let path = param_str(&req.params, 0, "path").unwrap_or_default();
                 let note_dir = param_str(&req.params, 1, "noteDir").unwrap_or_default();
-                let resolved = resolve_anchor_path(&path, &note_dir);
-                match dialogs::open_path_in_shell(&resolved) {
+                match resolve_anchor_path(&path, &note_dir)
+                    .and_then(|resolved| dialogs::open_path_in_shell(&resolved))
+                {
                     Ok(()) => RpcResponse::ok(&req.id, json!(true)),
                     Err(e) => RpcResponse::err(&req.id, e),
                 }
@@ -552,8 +596,9 @@ impl CoreState {
             "revealPath" | "showInFileExplorer" => {
                 let path = param_str(&req.params, 0, "path").unwrap_or_default();
                 let note_dir = param_str(&req.params, 1, "noteDir").unwrap_or_default();
-                let resolved = resolve_anchor_path(&path, &note_dir);
-                match dialogs::reveal_in_explorer(&resolved) {
+                match resolve_anchor_path(&path, &note_dir)
+                    .and_then(|resolved| dialogs::reveal_in_explorer(&resolved))
+                {
                     Ok(()) => RpcResponse::ok(&req.id, json!(true)),
                     Err(e) => RpcResponse::err(&req.id, e),
                 }
@@ -1188,18 +1233,41 @@ impl CoreState {
                     );
                 };
                 let sha256 = PolicyDecisionEngine::sha256_hex(&bytes);
-                let decision = self
-                    .policy
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .evaluate_plugin_load(id, &bytes);
+                let requested_permissions = resolved
+                    .path
+                    .parent()
+                    .map(syki_core::policy::extract_requested_permissions)
+                    .unwrap_or_default();
+                let (decision, granted_permissions, invalidated_snapshot) = {
+                    let mut engine = self
+                        .policy
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    let decision = engine.evaluate_plugin_load(id, &bytes);
+                    let granted = if decision.verdict == PolicyVerdict::Allow {
+                        engine.granted_permissions_for_hash(id, &sha256)
+                    } else {
+                        Vec::new()
+                    };
+                    let snapshot = if decision.rule_id == "plugin.load.hash_mismatch" {
+                        Some(engine.registry().clone())
+                    } else {
+                        None
+                    };
+                    (decision, granted, snapshot)
+                };
+                if let Some(snapshot) = invalidated_snapshot {
+                    let _ = self.save_trust_registry(&snapshot);
+                }
                 RpcResponse::ok(
                     &req.id,
                     json!({
                         "allowed": decision.verdict == PolicyVerdict::Allow,
                         "verdict": decision.verdict,
                         "reason": decision.reason,
-                        "sha256": sha256
+                        "sha256": sha256,
+                        "grantedPermissions": granted_permissions,
+                        "requestedPermissions": requested_permissions
                     }),
                 )
             }
@@ -1209,12 +1277,33 @@ impl CoreState {
                 let sha256_hex = param_str(&req.params, 1, "sha256")
                     .or_else(|| param_str(&req.params, 1, "sha256Hex"))
                     .unwrap_or_default();
+                let permissions: Vec<String> = match &req.params {
+                    Value::Array(arr) => arr
+                        .get(2)
+                        .and_then(|v| v.as_array())
+                        .map(|list| {
+                            list.iter()
+                                .filter_map(|v| v.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    Value::Object(map) => map
+                        .get("permissions")
+                        .and_then(|v| v.as_array())
+                        .map(|list| {
+                            list.iter()
+                                .filter_map(|v| v.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    _ => Vec::new(),
+                };
                 if plugin_id.trim().is_empty() || sha256_hex.trim().is_empty() {
                     return RpcResponse::err(&req.id, "pluginId and sha256 are required");
                 }
                 let snapshot = {
                     let mut engine = self.policy.lock().expect("policy mutex");
-                    engine.approve_plugin(&plugin_id, &sha256_hex);
+                    engine.approve_plugin_with_permissions(&plugin_id, &sha256_hex, &permissions);
                     engine.registry().clone()
                 };
                 match self.save_trust_registry(&snapshot) {
@@ -1854,15 +1943,22 @@ fn expand_home_tilde(raw: &str) -> PathBuf {
     PathBuf::from(trimmed)
 }
 
-fn resolve_anchor_path(raw: &str, note_dir: &str) -> PathBuf {
+fn resolve_anchor_path(raw: &str, note_dir: &str) -> Result<PathBuf, String> {
+    dialogs::validate_local_path(Path::new(raw))?;
     let path = expand_home_tilde(raw);
-    if path.is_relative() {
+    let resolved = if path.is_relative() {
         let base_trimmed = note_dir.trim();
         if !base_trimmed.is_empty() {
-            return expand_home_tilde(base_trimmed).join(path);
+            dialogs::validate_local_path(Path::new(base_trimmed))?;
+            expand_home_tilde(base_trimmed).join(path)
+        } else {
+            path
         }
-    }
-    path
+    } else {
+        path
+    };
+    dialogs::validate_local_path(&resolved)?;
+    Ok(resolved)
 }
 
 fn param_str(params: &Value, idx: usize, key: &str) -> Option<String> {
@@ -2604,6 +2700,41 @@ mod tests {
         assert!(dev_after.ok);
         assert_eq!(dev_after.result.unwrap(), true);
 
+        // approvePlugin with permissions + evaluatePluginLoad hash verification
+        let perm_dir = root.join("plugins").join("perm-plugin");
+        std::fs::create_dir_all(&perm_dir).unwrap();
+        let v1_code = b"export default { id: 'perm-plugin', apiVersion: 1, permissions: ['llm', '*'], init() {} };";
+        std::fs::write(perm_dir.join("plugin.js"), v1_code).unwrap();
+        let eval_ask = state.dispatch(&req("evaluatePluginLoad", json!(["perm-plugin"])));
+        assert!(eval_ask.ok);
+        let ask_val = eval_ask.result.unwrap();
+        assert_eq!(ask_val["allowed"], false);
+        assert_eq!(ask_val["verdict"], "ask");
+        assert_eq!(ask_val["requestedPermissions"], json!(["llm"]));
+        assert_eq!(ask_val["grantedPermissions"], json!([]));
+        let sha1 = ask_val["sha256"].as_str().unwrap().to_string();
+
+        let approve_perms = state.dispatch(&req(
+            "approvePlugin",
+            json!(["perm-plugin", sha1, ["llm", "*", "shell:git"]]),
+        ));
+        assert!(approve_perms.ok);
+
+        let eval_ok = state.dispatch(&req("evaluatePluginLoad", json!(["perm-plugin"])));
+        assert!(eval_ok.ok);
+        let ok_val = eval_ok.result.unwrap();
+        assert_eq!(ok_val["allowed"], true);
+        assert_eq!(ok_val["grantedPermissions"], json!(["llm", "shell:git"]));
+
+        // Tampering plugin.js invalidates stored permissions and requires re-approval.
+        std::fs::write(perm_dir.join("plugin.js"), b"export default { id: 'perm-plugin', init() { /* v2 */ } };").unwrap();
+        let eval_tampered = state.dispatch(&req("evaluatePluginLoad", json!(["perm-plugin"])));
+        assert!(eval_tampered.ok);
+        let tampered_val = eval_tampered.result.unwrap();
+        assert_eq!(tampered_val["allowed"], false);
+        assert_eq!(tampered_val["verdict"], "ask");
+        assert_eq!(tampered_val["grantedPermissions"], json!([]));
+
         // saveQcThemeCache writes atomic JSON
         let saved = state.dispatch(&req(
             "saveQcThemeCache",
@@ -2670,6 +2801,48 @@ mod tests {
 
         let history_raw = std::fs::read_to_string(root.join("nerve_history.jsonl")).unwrap();
         assert!(history_raw.contains(r#""op":"save""#));
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn open_and_reveal_path_rpc_rejects_unc_device_and_executable_targets() {
+        let (root, state) = temp_env("anchor-path-validation");
+
+        for target in [
+            r"\\127.0.0.1\share\marker.txt",
+            "//127.0.0.1/share/marker.txt",
+            r"\\?\C:\Windows\win.ini",
+            r"C:\Windows\System32\notepad.exe",
+            "./marker.cmd",
+            "script.bat.",
+            r"C:\notes\doc.txt:stream",
+        ] {
+            let res = state.dispatch(&req(
+                "openPath",
+                json!([target, root.to_string_lossy()]),
+            ));
+            assert!(!res.ok, "openPath must reject {target}");
+        }
+
+        for target in [
+            r"\\127.0.0.1\share\marker.txt",
+            "//127.0.0.1/share/marker.txt",
+            r"\\.\pipe\test",
+        ] {
+            let res = state.dispatch(&req(
+                "revealPath",
+                json!([target, root.to_string_lossy()]),
+            ));
+            assert!(!res.ok, "revealPath must reject {target}");
+        }
+
+        // UNC noteDir combined with relative path must also be rejected
+        let unc_base = state.dispatch(&req(
+            "openPath",
+            json!(["./note.md", r"\\127.0.0.1\share"]),
+        ));
+        assert!(!unc_base.ok);
 
         let _ = std::fs::remove_dir_all(root);
     }

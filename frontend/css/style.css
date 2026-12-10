@@ -1962,6 +1962,11 @@ span.katex-error {
   flex-shrink: 0;
   white-space: nowrap;
 }
+.editor-exit-hint {
+  color: var(--text-on-statusbar);
+  user-select: none;
+  white-space: nowrap;
+}
 .status-center {
   min-width: 0;
 }

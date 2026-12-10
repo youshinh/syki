@@ -127,7 +127,7 @@ impl ExtRoots {
         if self.safe_mode {
             return Vec::new();
         }
-        let mut seen = std::collections::BTreeMap::<String, bool>::new();
+        let mut seen = std::collections::BTreeMap::<String, (bool, PathBuf)>::new();
         let mut scan_root = |root: &Path, is_portable: bool| {
             let plugins_dir = root.join("plugins");
             let Ok(entries) = std::fs::read_dir(plugins_dir) else {
@@ -151,7 +151,7 @@ impl ExtRoots {
                     continue;
                 }
                 if path.join("plugin.js").is_file() {
-                    seen.entry(id).or_insert(is_portable);
+                    seen.entry(id).or_insert((is_portable, path));
                 }
             }
         };
@@ -159,13 +159,29 @@ impl ExtRoots {
             scan_root(portable, true);
         }
         scan_root(&self.data_dir, false);
+        let trust_registry: syki_core::policy::TrustRegistry =
+            std::fs::read_to_string(self.data_dir.join("trust-registry.json"))
+                .ok()
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_default();
         seen.into_iter()
-            .map(|(id, is_portable)| {
+            .map(|(id, (is_portable, plugin_dir))| {
+                let sha256 = std::fs::read(plugin_dir.join("plugin.js"))
+                    .map(|bytes| syki_core::policy::PolicyDecisionEngine::sha256_hex(&bytes))
+                    .unwrap_or_default();
+                let granted = if sha256.is_empty() {
+                    Vec::new()
+                } else {
+                    trust_registry.granted_permissions_for_hash(&id, &sha256)
+                };
+                let requested = syki_core::policy::extract_requested_permissions(&plugin_dir);
                 serde_json::json!({
                     "id": id,
                     "name": id,
                     "url": format!("/__ext/r/1/plugins/{id}/plugin.js"),
-                    "isPortable": is_portable
+                    "isPortable": is_portable,
+                    "grantedPermissions": granted,
+                    "requestedPermissions": requested
                 })
             })
             .collect()
@@ -309,21 +325,22 @@ impl ExtRoots {
 }
 
 pub fn content_security_policy() -> &'static str {
-    "default-src 'self' https://app.syki.local; script-src 'self' https://app.syki.local 'unsafe-inline'; style-src 'self' https://app.syki.local 'unsafe-inline'; img-src 'self' https://app.syki.local data: blob:; font-src 'self' https://app.syki.local data:; connect-src 'self' https://app.syki.local; object-src 'self' https://app.syki.local; frame-src 'self' https://app.syki.local; base-uri 'self';"
+    "default-src 'self' https://app.syki.local; script-src 'self' https://app.syki.local 'unsafe-inline'; worker-src 'self' https://app.syki.local; style-src 'self' https://app.syki.local 'unsafe-inline'; img-src 'self' https://app.syki.local data: blob:; font-src 'self' https://app.syki.local data:; connect-src 'self' https://app.syki.local; object-src 'self' https://app.syki.local; frame-src 'self' https://app.syki.local; base-uri 'self';"
 }
 
 pub fn is_immutable_virtual_asset(status: u16, rel_path: &str) -> bool {
+    let route = rel_path.split('?').next().unwrap_or("").trim_start_matches('/');
     status == 200
-        && !rel_path.is_empty()
-        && rel_path != "index.html"
-        && !rel_path.starts_with("api/")
-        && !rel_path.starts_with("__ext/")
-        && (rel_path.ends_with(".js")
-            || rel_path.ends_with(".css")
-            || rel_path.ends_with(".png")
-            || rel_path.ends_with(".svg")
-            || rel_path.ends_with(".woff2")
-            || rel_path.ends_with(".ico"))
+        && !route.is_empty()
+        && route != "index.html"
+        && !route.starts_with("api/")
+        && !route.starts_with("__ext/")
+        && (route.ends_with(".js")
+            || route.ends_with(".css")
+            || route.ends_with(".png")
+            || route.ends_with(".svg")
+            || route.ends_with(".woff2")
+            || route.ends_with(".ico"))
 }
 
 fn forbidden() -> (u16, &'static str, Vec<u8>) {
@@ -595,6 +612,7 @@ mod tests {
         assert!(!is_immutable_virtual_asset(200, ""));
         assert!(!is_immutable_virtual_asset(200, "index.html"));
         assert!(!is_immutable_virtual_asset(200, "api/v1/test.js"));
+        assert!(!is_immutable_virtual_asset(200, "/api/image?path=x.svg"));
         assert!(!is_immutable_virtual_asset(200, "__ext/user.css"));
         assert!(!is_immutable_virtual_asset(200, "__ext/r/1/user.css"));
         assert!(!is_immutable_virtual_asset(200, "__ext/plugins/p1/main.js"));
@@ -636,5 +654,43 @@ mod tests {
 
         let safe = ExtRoots::new(Some(tmp.portable.clone()), tmp.data.clone(), true);
         assert!(safe.list_plugins().is_empty());
+    }
+
+    #[test]
+    fn list_plugins_returns_hash_verified_granted_and_requested_permissions() {
+        let tmp = TempRoots::new("list_plugins_perms");
+        let alpha_dir = tmp.data.join("plugins").join("alpha");
+        std::fs::create_dir_all(&alpha_dir).unwrap();
+        let alpha_src = b"export default { id: 'alpha', apiVersion: 1, permissions: ['llm', '*'], init() {} };";
+        std::fs::write(alpha_dir.join("plugin.js"), alpha_src).unwrap();
+        std::fs::write(
+            alpha_dir.join("manifest.json"),
+            r#"{"permissions": ["llm", "shell:git", "*", "bad:cap"]}"#,
+        )
+        .unwrap();
+
+        let alpha_hash = syki_core::policy::PolicyDecisionEngine::sha256_hex(alpha_src);
+        let mut engine =
+            syki_core::policy::PolicyDecisionEngine::new(syki_core::policy::TrustRegistry::default());
+        engine.approve_plugin_with_permissions("alpha", &alpha_hash, &["llm".into(), "*".into()]);
+        std::fs::write(
+            tmp.data.join("trust-registry.json"),
+            serde_json::to_vec_pretty(engine.registry()).unwrap(),
+        )
+        .unwrap();
+
+        let roots = ExtRoots::new(Some(tmp.portable.clone()), tmp.data.clone(), false);
+        let list = roots.list_plugins();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["grantedPermissions"], serde_json::json!(["llm"]));
+        assert_eq!(
+            list[0]["requestedPermissions"],
+            serde_json::json!(["llm", "shell:git"])
+        );
+
+        // Mutating plugin.js invalidates hash-verified grantedPermissions immediately.
+        std::fs::write(alpha_dir.join("plugin.js"), b"export default { id: 'alpha', init() { /* tampered */ } };").unwrap();
+        let list_tampered = roots.list_plugins();
+        assert_eq!(list_tampered[0]["grantedPermissions"], serde_json::json!([]));
     }
 }

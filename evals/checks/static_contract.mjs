@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runWorkflowHardeningChecks } from './workflow_hardening.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(HERE, '..', '..');
@@ -249,6 +250,7 @@ export function runStaticChecks(repoRoot = DEFAULT_ROOT) {
     'rust.workspace_present': checkRustWorkspace(repoRoot),
     'rust.zero_powershell_static': checkRustStaticPattern(repoRoot, /powershell(?:\.exe)?/i, 'powershell'),
     'rust.zero_macos_static': checkRustStaticPattern(repoRoot, /target_os\s*=\s*"macos"|\b(?:objc|cocoa|core_foundation)\b/i, 'macOS/objc'),
+    ...runWorkflowHardeningChecks(repoRoot),
   };
   const keys = Object.keys(checks);
   const passed = keys.filter((k) => checks[k].ok).length;

@@ -1,0 +1,33 @@
+    <div id="scraps-search-modal" class="modal-backdrop hidden">
+      <div class="quick-pick-modal scraps-search-dialog">
+        <div class="quick-pick-input-wrap">
+          <div class="inline-prompt-badge" data-i18n="badgeSearch">Search</div>
+          <!-- "Exact | Meaning": shown only when Settings > Semantic search is on (app.js wires them the first time) -->
+          <div id="scraps-search-mode" class="scraps-mode hidden" role="group" aria-label="Kind of search">
+            <button type="button" id="scraps-mode-exact" class="scraps-mode-btn active" aria-pressed="true" data-i18n="scrapsModeExact" data-i18n-title="scrapsModeExactTitle" title="Find the words you typed">Exact</button>
+            <button type="button" id="scraps-mode-meaning" class="scraps-mode-btn" aria-pressed="false" data-i18n="scrapsModeMeaning" data-i18n-title="scrapsModeMeaningTitle" title="Find notes close in meaning, even when they use other words">Meaning</button>
+          </div>
+          <input type="text" id="scraps-search-input" class="quick-pick-input" placeholder="Search daily scraps in milliseconds... (Ctrl+Shift+F, Esc to close)" data-i18n-placeholder="scrapsSearchPlaceholder" spellcheck="false">
+        </div>
+        <!-- Filter (a period and tags that narrow every search): shown when the backend can list the tags; the area is built and the tags are asked
+             for when it is first opened (frontend/js/scraps_filter.js; docs/design/tag-filter-2026-10.md section 5). Its buttons stay out of the Tab order. -->
+        <div id="scraps-filter" class="scraps-filter hidden">
+          <div class="scraps-filter-row">
+            <button type="button" id="btn-scraps-filter" class="scraps-filter-btn" tabindex="-1" aria-expanded="false" aria-controls="scraps-filter-area" data-filter-toggle data-i18n-title="scrapsFilterTitle" title="Narrow the search by period and tags">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon></svg>
+              <span data-i18n="scrapsFilterButton">Filter</span>
+              <span id="scraps-filter-count" class="scraps-filter-count"></span>
+            </button>
+          </div>
+          <div id="scraps-filter-area" class="scraps-filter-area hidden"></div>
+        </div>
+        <div id="scraps-search-status" class="scraps-search-status hidden" role="status">
+          <span id="scraps-search-status-text"></span>
+          <button type="button" id="btn-scraps-status-action" class="scraps-status-btn hidden"></button>
+        </div>
+        <div id="scraps-search-results" class="quick-pick-list scraps-search-list">
+          <div class="scraps-search-empty" data-i18n="scrapsSearchEmpty">Type keyword to search daily scraps...</div>
+        </div>
+        <div id="scraps-search-hint" class="scraps-search-hint" data-i18n="scrapsSearchHint">Enter: open the note &middot; Tab: insert the line at the cursor &middot; Esc: close</div>
+      </div>
+    </div>
