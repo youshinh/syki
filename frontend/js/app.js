@@ -6159,7 +6159,9 @@
     if (!window.ActionPlan || typeof window.ActionPlan.executePlan !== 'function') {
       return { ok: false, results: [], error: 'ActionPlan module not loaded' };
     }
-    const api = (typeof window !== 'undefined' && window.syki) ? window.syki : buildFallbackSykiApi();
+    const api = (pluginPlatformState && pluginPlatformState.platform && pluginPlatformState.platform.syki)
+      ? pluginPlatformState.platform.syki
+      : buildFallbackSykiApi();
     return window.ActionPlan.executePlan(planOrRaw, api, opts || {});
   }
 
@@ -19580,7 +19582,7 @@ OUTPUT FORMAT:
   let pluginPlatformState = null;
 
   function loadPluginPlatformScripts() {
-    if (window.SykiBootstrap && typeof window.SykiBootstrap.installWindowSyki === 'function') {
+    if (window.SykiBootstrap && typeof window.SykiBootstrap.createSykiPlatform === 'function') {
       return Promise.resolve();
     }
     const scripts = [
@@ -19653,7 +19655,7 @@ OUTPUT FORMAT:
     if (pluginPlatformState) return Promise.resolve(pluginPlatformState);
     if (pluginPlatformPromise) return pluginPlatformPromise;
     pluginPlatformPromise = loadPluginPlatformScripts().then(() => {
-      if (!window.SykiBootstrap || typeof window.SykiBootstrap.installWindowSyki !== 'function') {
+      if (!window.SykiBootstrap || typeof window.SykiBootstrap.createSykiPlatform !== 'function') {
         throw new Error('SykiBootstrap not available');
       }
       const registeredCommands = new Map();
@@ -19783,6 +19785,21 @@ OUTPUT FORMAT:
         },
       };
 
+      const filterAllowedPluginPermissions = (perms) => {
+        if (window.SykiPluginRuntime && typeof window.SykiPluginRuntime.filterAllowedPermissions === 'function') {
+          return window.SykiPluginRuntime.filterAllowedPermissions(perms);
+        }
+        const allowedExact = new Set(['llm', 'decision', 'voice', 'meeting', 'vision', 'image', 'semantic', 'pty']);
+        if (!Array.isArray(perms)) return [];
+        const out = [];
+        for (const raw of perms) {
+          const p = typeof raw === 'string' ? raw.trim() : '';
+          const ok = allowedExact.has(p) || (p.startsWith('shell:') && /^[A-Za-z0-9._-]+$/.test(p.slice(6)));
+          if (ok && !out.includes(p)) out.push(p);
+        }
+        return out;
+      };
+
       deps.pluginManager = {
         async policyCheck(entry) {
           if (!entry || !entry.id) return { allowed: false, reason: 'Missing plugin id' };
@@ -19793,7 +19810,12 @@ OUTPUT FORMAT:
           if (!res || typeof res !== 'object') {
             return { allowed: false, reason: 'Invalid policy response' };
           }
-          if (res.allowed === true) return { allowed: true };
+          if (res.allowed === true) {
+            return {
+              allowed: true,
+              permissions: filterAllowedPluginPermissions(res.grantedPermissions),
+            };
+          }
           const verdict = String(res.verdict || '').toLowerCase();
           if (
             verdict === 'ask'
@@ -19801,18 +19823,25 @@ OUTPUT FORMAT:
             && typeof window.confirm === 'function'
             && typeof window.backend.approvePlugin === 'function'
           ) {
+            const requested = filterAllowedPluginPermissions(
+              Array.isArray(res.requestedPermissions) ? res.requestedPermissions : entry.requestedPermissions
+            );
+            const permText = requested.length > 0 ? requested.join(', ') : '(none)';
             const msg = 'Plugin "' + String(entry.name || entry.id) + '" requires approval before loading.\n\n'
-              + String(res.reason || '') + '\n\nAllow and trust this plugin?';
+              + 'SHA-256: ' + String(res.sha256) + '\n'
+              + 'Requested permissions: ' + permText + '\n'
+              + (res.reason ? '\n' + String(res.reason) + '\n' : '')
+              + '\nAllow and trust this plugin with these permissions?';
             if (window.confirm(msg)) {
-              await window.backend.approvePlugin(String(entry.id), String(res.sha256));
-              return { allowed: true };
+              await window.backend.approvePlugin(String(entry.id), String(res.sha256), requested);
+              return { allowed: true, permissions: requested };
             }
           }
           return { allowed: false, reason: res.reason || 'Blocked by plugin trust policy' };
         },
       };
 
-      const platform = window.SykiBootstrap.installWindowSyki(deps, window);
+      const platform = window.SykiBootstrap.createSykiPlatform(deps);
       pluginPlatformState = { platform, registeredCommands };
       return pluginPlatformState;
     });

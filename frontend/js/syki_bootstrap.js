@@ -245,8 +245,17 @@
     const platform = createSykiPlatform(deps);
     const target = targetGlobal || global;
     if (target && typeof target === 'object') {
+      // Expose only a frozen, non-privileged metadata facade on target.syki so no
+      // untrusted script in the main realm can reach unscoped host APIs (exec/editor/etc.).
+      const publicMetadataFacade = Object.freeze({
+        apiVersion: platform.syki.apiVersion,
+        capabilities: platform.syki.capabilities,
+        sys: Object.freeze({
+          locale: platform.syki.sys.locale,
+        }),
+      });
       Object.defineProperty(target, 'syki', {
-        value: platform.syki,
+        value: publicMetadataFacade,
         writable: false,
         enumerable: true,
         configurable: true,
