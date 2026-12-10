@@ -4,7 +4,7 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use base64::engine::general_purpose::STANDARD;
@@ -36,13 +36,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetDlgItem,
     GetParent, GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
-    IsWindow, LoadCursorW, RegisterClassW, SendMessageW, SetForegroundWindow,
+    IsWindow, LoadCursorW, PostMessageW, RegisterClassW, SendMessageW, SetForegroundWindow,
     SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowTextW, ShowWindow, GWLP_USERDATA,
     GWLP_WNDPROC, HMENU, IDC_ARROW, LWA_ALPHA, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_NCHITTEST, WM_PAINT, WM_SETFONT, WNDCLASSW, WNDPROC, WS_CHILD,
-    WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP,
-    WS_VISIBLE,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY,
+    WM_DRAWITEM, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_NCHITTEST, WM_PAINT, WM_SETFONT,
+    WNDCLASSW, WNDPROC, WS_CHILD, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 
 use crate::assets_store;
@@ -55,6 +55,7 @@ const ID_BTN_SAVE: usize = 102;
 const ID_BTN_CANCEL: usize = 103;
 const ID_BTN_CAPTURE: usize = 104;
 const ID_BTN_MIC: usize = 105;
+const WM_APP_MIC_TRANSCRIBED: u32 = WM_APP + 1;
 
 const ES_MULTILINE: u32 = 0x0004;
 const ES_AUTOVSCROLL: u32 = 0x0040;
@@ -262,6 +263,7 @@ fn load_qc_theme(data_dir: &Path) -> QcTheme {
 static POPUP_OPEN: AtomicBool = AtomicBool::new(false);
 static CLASS_REGISTERED: AtomicBool = AtomicBool::new(false);
 static POPUP_HWND: AtomicIsize = AtomicIsize::new(0);
+static QC_WAV_SEQ: AtomicU64 = AtomicU64::new(1);
 
 unsafe fn hide_quick_capture_popup(hwnd: HWND) {
     if let Ok(mut guard) = ACTIVE_CTX.lock() {
@@ -269,6 +271,11 @@ unsafe fn hide_quick_capture_popup(hwnd: HWND) {
             if let Some(mic) = ctx.mic.take() {
                 mic.stop.store(true, Ordering::Release);
             }
+            reset_transcription_fields(
+                &mut ctx.transcribing,
+                &mut ctx.transcription_gen,
+                &mut ctx.pending_mic_result,
+            );
             ctx.snapshots.clear();
             ctx.status_hint.clear();
             let _ = SetWindowTextW(HWND(ctx.edit_hwnd as *mut _), w!(""));
@@ -300,9 +307,132 @@ struct QuickCaptureContext {
     snapshots: Vec<Vec<u8>>,
     mic: Option<MicCaptureState>,
     status_hint: String,
+    transcribing: bool,
+    transcription_gen: u64,
+    pending_mic_result: Option<(u64, Result<String, String>)>,
 }
 
 static ACTIVE_CTX: Mutex<Option<Box<QuickCaptureContext>>> = Mutex::new(None);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MicButtonAction {
+    IgnoreBusy,
+    StartRecording,
+    StopAndTranscribe { gen: u64 },
+}
+
+fn format_qc_wav_filename(pid: u32, seq: u64) -> String {
+    format!("qc-voice-{pid}-{seq}.wav")
+}
+
+fn next_qc_wav_path(cache_dir: &Path) -> PathBuf {
+    let seq = QC_WAV_SEQ.fetch_add(1, Ordering::Relaxed);
+    cache_dir.join(format_qc_wav_filename(std::process::id(), seq))
+}
+
+fn merge_transcript_text(existing: &str, transcript: &str) -> String {
+    if existing.trim().is_empty() {
+        transcript.to_string()
+    } else {
+        format!("{}\r\n{}", existing.trim_end(), transcript)
+    }
+}
+
+fn decide_mic_button_action(
+    is_recording: bool,
+    transcribing: bool,
+    transcription_gen: &mut u64,
+) -> MicButtonAction {
+    if transcribing {
+        MicButtonAction::IgnoreBusy
+    } else if is_recording {
+        *transcription_gen = transcription_gen.wrapping_add(1);
+        MicButtonAction::StopAndTranscribe {
+            gen: *transcription_gen,
+        }
+    } else {
+        MicButtonAction::StartRecording
+    }
+}
+
+fn reset_transcription_fields(
+    transcribing: &mut bool,
+    transcription_gen: &mut u64,
+    pending_mic_result: &mut Option<(u64, Result<String, String>)>,
+) {
+    *transcription_gen = transcription_gen.wrapping_add(1);
+    *transcribing = false;
+    *pending_mic_result = None;
+}
+
+fn store_transcription_result(
+    current_gen: u64,
+    pending_mic_result: &mut Option<(u64, Result<String, String>)>,
+    job_gen: u64,
+    result: Result<String, String>,
+) -> bool {
+    if current_gen != job_gen {
+        return false;
+    }
+    *pending_mic_result = Some((job_gen, result));
+    true
+}
+
+fn take_matching_transcription_result(
+    popup_open: bool,
+    current_gen: u64,
+    transcribing: &mut bool,
+    pending_mic_result: &mut Option<(u64, Result<String, String>)>,
+    msg_gen: u64,
+) -> Option<Result<String, String>> {
+    if !popup_open || current_gen != msg_gen {
+        if pending_mic_result
+            .as_ref()
+            .is_some_and(|(stored_gen, _)| *stored_gen == msg_gen)
+        {
+            *pending_mic_result = None;
+        }
+        return None;
+    }
+    *transcribing = false;
+    match pending_mic_result.take() {
+        Some((stored_gen, result)) if stored_gen == msg_gen => Some(result),
+        Some(other) => {
+            *pending_mic_result = Some(other);
+            None
+        }
+        None => None,
+    }
+}
+
+fn apply_transcription_outcome(
+    existing_text: &str,
+    result: Result<String, String>,
+) -> (Option<String>, String) {
+    match result {
+        Ok(txt) if !txt.is_empty() => (
+            Some(merge_transcript_text(existing_text, &txt)),
+            "音声入力完了".to_string(),
+        ),
+        Ok(_) => (None, "音声が検出されませんでした".to_string()),
+        Err(err) => (None, err),
+    }
+}
+
+fn dispatch_mic_transcription_async<F, N>(
+    job_gen: u64,
+    work: F,
+    notify: N,
+) -> std::thread::JoinHandle<()>
+where
+    F: FnOnce() -> Result<String, String> + Send + 'static,
+    N: FnOnce(u64, Result<String, String>) + Send + 'static,
+{
+    std::thread::spawn(move || {
+        let result = work();
+        notify(job_gen, result);
+    })
+}
 
 #[repr(C)]
 struct DrawItemStruct {
@@ -605,7 +735,7 @@ fn stop_mic_and_transcribe(data_dir: &Path, mut mic: MicCaptureState) -> Result<
 
     let cache_dir = speech::voice_cache_dir(data_dir);
     let _ = std::fs::create_dir_all(&cache_dir);
-    let wav_path = cache_dir.join("qc-voice.wav");
+    let wav_path = next_qc_wav_path(&cache_dir);
     write_atomic_bytes(&wav_path, &wav).map_err(|e| e.to_string())?;
     let res = speech::transcribe_wav_file(data_dir, &wav_path, "ja");
     if res.is_ok() {
@@ -867,16 +997,27 @@ unsafe extern "system" fn quick_capture_wnd_proc(
             } else if cmd_id == ID_BTN_MIC && (notify == BN_CLICKED || l_param.0 == 0) {
                 let stop_job = if let Ok(mut guard) = ACTIVE_CTX.lock() {
                     if let Some(ctx) = guard.as_mut() {
-                        if let Some(mic) = ctx.mic.take() {
-                            ctx.status_hint = "変換中...".to_string();
-                            Some((mic, ctx.data_dir.clone(), HWND(ctx.edit_hwnd as *mut _)))
-                        } else {
-                            if speech::is_local_profile_configured(&ctx.data_dir, "realtime") {
-                                speech::prefetch_model_async(ctx.data_dir.clone());
+                        match decide_mic_button_action(
+                            ctx.mic.is_some(),
+                            ctx.transcribing,
+                            &mut ctx.transcription_gen,
+                        ) {
+                            MicButtonAction::IgnoreBusy => return LRESULT(0),
+                            MicButtonAction::StopAndTranscribe { gen } => {
+                                let mic = ctx.mic.take();
+                                ctx.transcribing = true;
+                                ctx.pending_mic_result = None;
+                                ctx.status_hint = "変換中...".to_string();
+                                mic.map(|m| (m, ctx.data_dir.clone(), gen, hwnd.0 as isize))
                             }
-                            ctx.mic = Some(start_mic_capture());
-                            ctx.status_hint = "録音中...".to_string();
-                            None
+                            MicButtonAction::StartRecording => {
+                                if speech::is_local_profile_configured(&ctx.data_dir, "realtime") {
+                                    speech::prefetch_model_async(ctx.data_dir.clone());
+                                }
+                                ctx.mic = Some(start_mic_capture());
+                                ctx.status_hint = "録音中...".to_string();
+                                None
+                            }
                         }
                     } else {
                         None
@@ -885,48 +1026,54 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                     None
                 };
 
-                if let Some((mic, dir, edit)) = stop_job {
-                    match stop_mic_and_transcribe(&dir, mic) {
-                        Ok(txt) if !txt.is_empty() => {
-                            let existing = read_edit_text(edit);
-                            let combined = if existing.trim().is_empty() {
-                                txt
-                            } else {
-                                format!("{}\r\n{}", existing.trim_end(), txt)
-                            };
-                            let h = HSTRING::from(combined);
-                            let _ = SetWindowTextW(edit, &h);
-                            if let Ok(mut guard) = ACTIVE_CTX.lock() {
-                                if let Some(ctx) = guard.as_mut() {
-                                    ctx.status_hint = "音声入力完了".to_string();
-                                }
-                            }
-                        }
-                        Ok(_) => {
-                            if let Ok(mut guard) = ACTIVE_CTX.lock() {
-                                if let Some(ctx) = guard.as_mut() {
-                                    ctx.status_hint = "音声が検出されませんでした".to_string();
-                                }
-                            }
-                        }
-                        Err(err) => {
-                            if let Ok(mut guard) = ACTIVE_CTX.lock() {
-                                if let Some(ctx) = guard.as_mut() {
-                                    ctx.status_hint = err;
-                                }
-                            }
-                        }
-                    }
-                }
                 if let Ok(btn) = GetDlgItem(Some(hwnd), ID_BTN_MIC as i32) {
                     let _ = InvalidateRect(Some(btn), None, true);
                 }
                 let _ = InvalidateRect(Some(hwnd), None, false);
+
+                if let Some((mic, dir, gen, target_hwnd)) = stop_job {
+                    let _ = dispatch_mic_transcription_async(
+                        gen,
+                        move || stop_mic_and_transcribe(&dir, mic),
+                        move |job_gen, result| {
+                            let stored = if let Ok(mut guard) = ACTIVE_CTX.lock() {
+                                if let Some(ctx) = guard.as_mut() {
+                                    store_transcription_result(
+                                        ctx.transcription_gen,
+                                        &mut ctx.pending_mic_result,
+                                        job_gen,
+                                        result,
+                                    )
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            };
+                            if stored
+                                && target_hwnd != 0
+                                && POPUP_HWND.load(Ordering::Acquire) == target_hwnd
+                            {
+                                let _ = PostMessageW(
+                                    Some(HWND(target_hwnd as *mut _)),
+                                    WM_APP_MIC_TRANSCRIBED,
+                                    WPARAM(job_gen as usize),
+                                    LPARAM(0),
+                                );
+                            }
+                        },
+                    );
+                }
                 return LRESULT(0);
             } else if cmd_id == ID_BTN_SAVE && (notify == BN_CLICKED || l_param.0 == 0) {
                 let payload = if let Ok(mut guard) = ACTIVE_CTX.lock() {
                     if let Some(ctx) = guard.as_mut() {
                         let active_mic = ctx.mic.take();
+                        reset_transcription_fields(
+                            &mut ctx.transcribing,
+                            &mut ctx.transcription_gen,
+                            &mut ctx.pending_mic_result,
+                        );
                         let body = read_edit_text(HWND(ctx.edit_hwnd as *mut _));
                         let snaps = std::mem::take(&mut ctx.snapshots);
                         ctx.status_hint.clear();
@@ -946,11 +1093,7 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                         if let Some(mic) = active_mic {
                             if let Ok(txt) = stop_mic_and_transcribe(&dir, mic) {
                                 if !txt.is_empty() {
-                                    if body.trim().is_empty() {
-                                        body = txt;
-                                    } else {
-                                        body = format!("{}\r\n{}", body.trim_end(), txt);
-                                    }
+                                    body = merge_transcript_text(&body, &txt);
                                 }
                             }
                         }
@@ -969,6 +1112,47 @@ unsafe extern "system" fn quick_capture_wnd_proc(
             }
             DefWindowProcW(hwnd, msg, w_param, l_param)
         }
+        WM_APP_MIC_TRANSCRIBED => {
+            let msg_gen = w_param.0 as u64;
+            let popup_open = POPUP_OPEN.load(Ordering::Acquire);
+            let matched = if let Ok(mut guard) = ACTIVE_CTX.lock() {
+                if let Some(ctx) = guard.as_mut() {
+                    take_matching_transcription_result(
+                        popup_open,
+                        ctx.transcription_gen,
+                        &mut ctx.transcribing,
+                        &mut ctx.pending_mic_result,
+                        msg_gen,
+                    )
+                    .map(|res| (res, HWND(ctx.edit_hwnd as *mut _)))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            if let Some((result, edit)) = matched {
+                let existing = read_edit_text(edit);
+                let (updated_text, status_hint) = apply_transcription_outcome(&existing, result);
+                if let Some(combined) = updated_text {
+                    let h = HSTRING::from(combined);
+                    let _ = SetWindowTextW(edit, &h);
+                }
+                if let Ok(mut guard) = ACTIVE_CTX.lock() {
+                    if let Some(ctx) = guard.as_mut() {
+                        if ctx.transcription_gen == msg_gen {
+                            ctx.status_hint = status_hint;
+                        }
+                    }
+                }
+                if let Ok(btn) = GetDlgItem(Some(hwnd), ID_BTN_MIC as i32) {
+                    let _ = InvalidateRect(Some(btn), None, true);
+                }
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+            LRESULT(0)
+        }
         WM_LBUTTONDOWN => {
             let _ = InvalidateRect(Some(hwnd), None, false);
             DefWindowProcW(hwnd, msg, w_param, l_param)
@@ -983,6 +1167,11 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                     if let Some(mic) = ctx.mic.take() {
                         mic.stop.store(true, Ordering::Release);
                     }
+                    reset_transcription_fields(
+                        &mut ctx.transcribing,
+                        &mut ctx.transcription_gen,
+                        &mut ctx.pending_mic_result,
+                    );
                     if ctx.orig_edit_proc != 0 {
                         let _ = SetWindowLongPtrW(
                             HWND(ctx.edit_hwnd as *mut _),
@@ -1044,6 +1233,11 @@ pub fn open_quick_capture_popup(data_dir: PathBuf, event_sender: Option<EventSen
             if let Some(ctx) = guard.as_mut() {
                 ctx.data_dir = data_dir;
                 ctx.event_sender = event_sender;
+                reset_transcription_fields(
+                    &mut ctx.transcribing,
+                    &mut ctx.transcription_gen,
+                    &mut ctx.pending_mic_result,
+                );
                 ctx.snapshots.clear();
                 ctx.status_hint.clear();
                 let eh = HWND(ctx.edit_hwnd as *mut _);
@@ -1313,6 +1507,9 @@ fn create_quick_capture_window(
                 snapshots: Vec::new(),
                 mic: None,
                 status_hint: String::new(),
+                transcribing: false,
+                transcription_gen: 0,
+                pending_mic_result: None,
             }));
         }
 
@@ -1504,5 +1701,150 @@ mod tests {
         // 1st item was evicted on the 33rd push; remaining items are 2..=33 in FIFO order.
         assert_eq!(drained[0].text, "note-2");
         assert_eq!(drained[31].text, "note-33");
+    }
+
+    #[test]
+    fn mic_button_guards_reclick_while_transcribing_and_bumps_generation() {
+        let mut gen = 0u64;
+        // Idle -> start recording without bumping generation
+        assert_eq!(
+            decide_mic_button_action(false, false, &mut gen),
+            MicButtonAction::StartRecording
+        );
+        assert_eq!(gen, 0);
+
+        // Active recording -> stop and transcribe with bumped generation
+        assert_eq!(
+            decide_mic_button_action(true, false, &mut gen),
+            MicButtonAction::StopAndTranscribe { gen: 1 }
+        );
+        assert_eq!(gen, 1);
+
+        // Repeated click while transcribing is ignored and does not bump generation
+        assert_eq!(
+            decide_mic_button_action(false, true, &mut gen),
+            MicButtonAction::IgnoreBusy
+        );
+        assert_eq!(
+            decide_mic_button_action(true, true, &mut gen),
+            MicButtonAction::IgnoreBusy
+        );
+        assert_eq!(gen, 1);
+    }
+
+    #[test]
+    fn stale_transcription_results_are_rejected_across_lifecycle_resets() {
+        let mut transcribing = true;
+        let mut gen = 1u64;
+        let mut pending: Option<(u64, Result<String, String>)> = None;
+
+        // Matching generation stores and delivers result when popup is open
+        assert!(store_transcription_result(gen, &mut pending, 1, Ok("こんにちは".to_string())));
+        let delivered =
+            take_matching_transcription_result(true, gen, &mut transcribing, &mut pending, 1);
+        assert_eq!(delivered, Some(Ok("こんにちは".to_string())));
+        assert!(!transcribing);
+        assert!(pending.is_none());
+
+        // Start a second transcription (gen = 2), then close/reset popup (gen -> 3)
+        assert_eq!(
+            decide_mic_button_action(true, false, &mut gen),
+            MicButtonAction::StopAndTranscribe { gen: 2 }
+        );
+        transcribing = true;
+        reset_transcription_fields(&mut transcribing, &mut gen, &mut pending);
+        assert!(!transcribing);
+        assert_eq!(gen, 3);
+        assert!(pending.is_none());
+
+        // Late worker from gen 2 is rejected at store time
+        assert!(!store_transcription_result(gen, &mut pending, 2, Ok("stale".to_string())));
+        assert!(pending.is_none());
+
+        // Even if a message from gen 2 arrives on the UI thread, it is discarded
+        assert_eq!(
+            take_matching_transcription_result(true, gen, &mut transcribing, &mut pending, 2),
+            None
+        );
+
+        // If popup is closed when a matching message arrives, it is discarded and cleared
+        transcribing = true;
+        assert!(store_transcription_result(gen, &mut pending, 3, Ok("closed".to_string())));
+        assert_eq!(
+            take_matching_transcription_result(false, gen, &mut transcribing, &mut pending, 3),
+            None
+        );
+        assert!(pending.is_none());
+    }
+
+    #[test]
+    fn merge_transcript_and_status_hints_preserve_format() {
+        assert_eq!(merge_transcript_text("", "音声メモ"), "音声メモ");
+        assert_eq!(merge_transcript_text("   \r\n  ", "音声メモ"), "音声メモ");
+        assert_eq!(
+            merge_transcript_text("既存テキスト\r\n", "追記"),
+            "既存テキスト\r\n追記"
+        );
+
+        assert_eq!(
+            apply_transcription_outcome("既存", Ok("新しい文".to_string())),
+            (
+                Some("既存\r\n新しい文".to_string()),
+                "音声入力完了".to_string()
+            )
+        );
+        assert_eq!(
+            apply_transcription_outcome("既存", Ok(String::new())),
+            (None, "音声が検出されませんでした".to_string())
+        );
+        assert_eq!(
+            apply_transcription_outcome("既存", Err("stt timeout".to_string())),
+            (None, "stt timeout".to_string())
+        );
+    }
+
+    #[test]
+    fn next_qc_wav_path_produces_unique_filenames_per_job() {
+        let dir = Path::new("voice-cache");
+        let p1 = next_qc_wav_path(dir);
+        let p2 = next_qc_wav_path(dir);
+        assert_ne!(p1, p2);
+        assert!(p1.file_name().unwrap().to_string_lossy().starts_with("qc-voice-"));
+        assert!(p1.file_name().unwrap().to_string_lossy().ends_with(".wav"));
+        assert!(p2.file_name().unwrap().to_string_lossy().ends_with(".wav"));
+    }
+
+    #[test]
+    fn async_mic_transcription_dispatch_does_not_block_caller() {
+        use std::time::{Duration, Instant};
+
+        let simulated_work = Duration::from_millis(120);
+        let (tx, rx) = std::sync::mpsc::channel::<(u64, Result<String, String>)>();
+
+        let dispatch_start = Instant::now();
+        let handle = dispatch_mic_transcription_async(
+            7,
+            move || {
+                std::thread::sleep(simulated_work);
+                Ok("async transcript".to_string())
+            },
+            move |job_gen, res| {
+                let _ = tx.send((job_gen, res));
+            },
+        );
+        let dispatch_elapsed = dispatch_start.elapsed();
+
+        assert!(
+            dispatch_elapsed < Duration::from_millis(30),
+            "dispatch should return immediately without blocking on transcription (took {:?})",
+            dispatch_elapsed
+        );
+
+        let (received_gen, received_res) = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("worker result");
+        handle.join().expect("worker thread join");
+        assert_eq!(received_gen, 7);
+        assert_eq!(received_res, Ok("async transcript".to_string()));
     }
 }
