@@ -543,6 +543,7 @@ body[data-view="side"] #secondary-pane.pane-focused::before {
 /* 4. Low-contrast status bar text */
 #status-bar .status-left,
 #status-bar .status-center,
+#status-bar .editor-exit-hint,
 #status-bar .clickable-badge {
   color: rgb(var(--ink-rgb) / 0.68);
   font-weight: 500;
