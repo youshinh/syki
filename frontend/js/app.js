@@ -15918,12 +15918,12 @@ OUTPUT FORMAT:
     const keyEl = document.getElementById('cfg-action-api-key');
     if (routerEl) routerEl.checked = true;
     if (urlEl) urlEl.value = 'syki-decision://local';
-    if (modEl) modEl.value = 'syki-decision-v1.2';
+    if (modEl) modEl.value = 'syki-decision-v2';
     if (keyEl) keyEl.value = '';
     if (!config.action) config.action = {};
     config.action.intentRouter = true;
     config.action.baseUrl = 'syki-decision://local';
-    config.action.model = 'syki-decision-v1.2';
+    config.action.model = 'syki-decision-v2';
     config.action.apiKey = '';
     if (persistNow) {
       saveConfig();

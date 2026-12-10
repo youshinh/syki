@@ -74,4 +74,4 @@
 
 [MIT](LICENSE)
 
-[`syki-decision`](https://huggingface.co/youshinh/syki-decision) is derived from Google's Gemma 3 (FunctionGemma 270M) and is provided under and subject to the Gemma Terms of Use (https://ai.google.dev/gemma/terms).
+[`syki-decision`](https://huggingface.co/youshinh/syki-decision) v2 is derived from Qwen/Qwen3-0.6B and is licensed under the Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0).
