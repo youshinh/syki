@@ -1294,6 +1294,9 @@
         if (!window.katex) {
           tasks.push(loadScript('vendor/katex.min.js'));
         }
+        if (!window.PreviewMarkdown) {
+          tasks.push(loadScript('js/preview_markdown.js'));
+        }
         tasks.push(ensureFeature('editorTools'));
         if (tasks.length > 0) {
           await Promise.all(tasks);
@@ -1317,6 +1320,10 @@
           });
           // Accept `![alt](/path with spaces/x.png)` (preview_images.js), e.g. ~/Library/Application Support.
           window.PreviewImages.installLooseImageRule(mdInstance);
+          if (window.PreviewMarkdown) {
+            window.PreviewMarkdown.installMathRules(mdInstance);
+            window.PreviewMarkdown.installFootnoteRules(mdInstance);
+          }
         }
         rendererLibsLoaded = true;
       } catch (e) {
@@ -4464,72 +4471,9 @@
       rawText = window.FileAnchor.stripHistoryLinks(rawText);
     }
 
-    const hasDollar = rawText.indexOf('$') !== -1;
-    const codeSnippets = [];
-    const mathPlaceholders = [];
-
-    if (hasDollar) {
-      // 1. Protect fenced code blocks (```...``` / ~~~...~~~) and inline code (`...`)
-      rawText = rawText.replace(/(`{3,}[\s\S]*?`{3,}|~{3,}[\s\S]*?~{3,}|`[^`\n]+`)/g, (match) => {
-        const token = `KATEXCODESNIPPET${codeSnippets.length}XYZ`;
-        codeSnippets.push(match);
-        return token;
-      });
-
-      if (hasDollar) {
-        // 2. Extract Block Math ($$...$$)
-        rawText = rawText.replace(/\$\$([\s\S]+?)\$\$/g, (_, math) => {
-          const token = `KATEXMATHBLOCK${mathPlaceholders.length}XYZ`;
-          let rendered = '';
-          try {
-            if (window.katex) {
-              rendered = '<div class="katex-block">' + window.katex.renderToString(math.trim(), { displayMode: true, throwOnError: false }) + '</div>';
-            } else {
-              rendered = '<div class="katex-block">$$' + escapeHtml(math) + '$$</div>';
-            }
-          } catch (e) {
-            rendered = '<pre class="katex-error">' + escapeHtml(math) + '</pre>';
-          }
-          mathPlaceholders.push(rendered);
-          return token;
-        });
-
-        // 3. Extract Inline Math ($...$); closing $ must not be followed by a digit (avoids currency ranges like $100〜$200).
-        rawText = rawText.replace(/\$([^\$\s\n](?:[^\$\n]*?[^\$\s\n])?)\$(?![0-9])/g, (_, math) => {
-          const token = `KATEXMATHINLINE${mathPlaceholders.length}XYZ`;
-          let rendered = '';
-          try {
-            if (window.katex) {
-              rendered = window.katex.renderToString(math.trim(), { displayMode: false, throwOnError: false });
-            } else {
-              rendered = '$' + escapeHtml(math) + '$';
-            }
-          } catch (e) {
-            rendered = '<code>' + escapeHtml(math) + '</code>';
-          }
-          mathPlaceholders.push(rendered);
-          return token;
-        });
-      }
-
-      // 4. Restore protected code snippets
-      if (codeSnippets.length > 0) {
-        rawText = rawText.replace(/KATEXCODESNIPPET(\d+)XYZ/g, (_, idx) => codeSnippets[Number(idx)]);
-      }
-    }
-
-    // 5. Render Markdown (with footnote extraction)
-    const fnExtracted = extractMarkdownFootnotes(rawText);
-    let html = mdInstance.render(fnExtracted.text);
-    html = injectMarkdownFootnotes(html, fnExtracted.footnotes);
-
-    if (mathPlaceholders.length > 0) {
-      // 6. Strip <p> tags wrapping standalone block math expressions
-      html = html.replace(/<p>\s*(KATEXMATHBLOCK\d+XYZ)\s*<\/p>/g, '$1');
-
-      // 7. Inject rendered KaTeX HTML back into placeholders
-      html = html.replace(/KATEXMATH(?:BLOCK|INLINE)(\d+)XYZ/g, (_, idx) => mathPlaceholders[Number(idx)]);
-    }
+    // Render Markdown with markdown-it parser/renderer rules for KaTeX math and footnotes
+    // (preview_markdown.js) so HTML attributes are never post-processed with raw regexes.
+    const html = mdInstance.render(rawText);
 
     targetPane.innerHTML = html;
 
@@ -4632,45 +4576,14 @@
     }
   }
 
-  // Feature 5: Detect path/to/file.ext:line and convert to vscode:// URI links
+  // Feature 5: Detect path/to/file.ext:line and convert to vscode:// URI links via DOM text-node traversal
   function linkifyVsCodePaths(container, tabObj) {
-    if (!container) return;
-    // Require an alphabetic-leading file extension (avoids misclassifying versions like v1.2.3:45 or IPs like 127.0.0.1:8080).
-    const pathRegex = /(?:^|[\s\(\[\'"])((?:[a-zA-Z]:[\\\/]|\/|\.\/|\.\.\/)?(?:[\w\.\-\_\\\/]+?\.[a-zA-Z][a-zA-Z0-9]*)):(\d+)(?::(\d+))?/g;
-
+    if (!container || !window.PreviewMarkdown) return;
     let baseDir = lastPipedCwd || '';
     if (!baseDir && tabObj && tabObj.path) {
       baseDir = tabObj.path.replace(/[\\\/][^\\\/]+$/, '');
     }
-
-    const elementsToProcess = container.querySelectorAll('p, li, td, blockquote, pre code');
-    elementsToProcess.forEach(el => {
-      if (el.querySelector('.vscode-jump-link')) return;
-
-      const originalHtml = el.innerHTML;
-      if (!originalHtml || originalHtml.indexOf(':') === -1) return;
-
-      const updatedHtml = originalHtml.replace(pathRegex, (match, filePath, line) => {
-        let cleanPath = filePath.trim();
-        if (cleanPath.startsWith('http:') || cleanPath.startsWith('https:')) return match;
-
-        let absPath = cleanPath;
-        const isWindowsAbs = /^[a-zA-Z]:[\\\/]/.test(cleanPath);
-        const isUnixAbs = cleanPath.startsWith('/');
-        if (!isWindowsAbs && !isUnixAbs && baseDir) {
-          absPath = baseDir.replace(/\\/g, '/') + '/' + cleanPath.replace(/\\/g, '/');
-        }
-
-        let vscodeUri = 'vscode://file/' + absPath.replace(/\\/g, '/') + ':' + line;
-        const prefix = match.slice(0, match.indexOf(filePath));
-        // absPath carries the note's folder name and the last piped cwd, which are arbitrary text: escaped for the attributes.
-        return `${prefix}<a href="${escapeHtml(vscodeUri)}" class="vscode-jump-link" title="Open in VS Code (${escapeHtml(absPath + ':' + line)})">${filePath}:${line}</a>`;
-      });
-
-      if (updatedHtml !== originalHtml) {
-        el.innerHTML = updatedHtml;
-      }
-    });
+    window.PreviewMarkdown.linkifyVsCodePaths(container, baseDir);
   }
 
   function sanitizeMermaidSubgraphs(src) {
@@ -4688,64 +4601,6 @@
         const escaped = title.replace(/"/g, '\\"');
         return `${prefix}sg_${idx}["${escaped}"]`;
       });
-  }
-
-  function extractMarkdownFootnotes(src) {
-    const lines = String(src || '').split('\n');
-    const defs = new Map();
-    const kept = [];
-    let inFence = false;
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      if (/^\s*(?:```|~~~)/.test(line)) {
-        inFence = !inFence;
-        kept.push(line);
-        continue;
-      }
-      if (!inFence) {
-        const m = /^\[\^([^\s\]]+)\]:\s*(.*)$/.exec(line);
-        if (m) {
-          defs.set(m[1], m[2]);
-          continue;
-        }
-      }
-      kept.push(line);
-    }
-    if (defs.size === 0) return { text: src, footnotes: [] };
-    const order = [];
-    const indexById = new Map();
-    let inFenceOut = false;
-    const outLines = kept.map((line) => {
-      if (/^\s*(?:```|~~~)/.test(line)) {
-        inFenceOut = !inFenceOut;
-        return line;
-      }
-      if (inFenceOut) return line;
-      return line.replace(/\[\^([^\s\]]+)\]/g, (full, id) => {
-        if (!defs.has(id)) return full;
-        if (!indexById.has(id)) {
-          order.push({ id, body: defs.get(id) });
-          indexById.set(id, order.length);
-        }
-        return `SYKIFNREF${indexById.get(id)}XYZ`;
-      });
-    });
-    return { text: outLines.join('\n'), footnotes: order };
-  }
-
-  function injectMarkdownFootnotes(html, footnotes) {
-    if (!footnotes || footnotes.length === 0) return html;
-    let out = html.replace(/SYKIFNREF(\d+)XYZ/g, (_, num) => {
-      return `<sup class="footnote-ref"><a href="#fn-${num}" id="fnref-${num}">[${num}]</a></sup>`;
-    });
-    const items = footnotes.map((fn, i) => {
-      const n = i + 1;
-      const bodyHtml = mdInstance && typeof mdInstance.renderInline === 'function'
-        ? mdInstance.renderInline(fn.body)
-        : escapeHtml(fn.body);
-      return `<li id="fn-${n}">${bodyHtml} <a href="#fnref-${n}" class="footnote-backref">\u21A9</a></li>`;
-    }).join('');
-    return out + `<section class="footnotes"><hr class="footnotes-sep"><ol class="footnotes-list">${items}</ol></section>`;
   }
 
   async function renderPreview() {
