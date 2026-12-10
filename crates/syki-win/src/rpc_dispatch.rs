@@ -28,6 +28,7 @@ pub struct CoreState {
     config_store: JsonConfigStore,
     session_store: SessionStore,
     watcher: Mutex<Option<ActiveFileWatcher>>,
+    active_note_dir: Mutex<Option<PathBuf>>,
     startup_file: Mutex<Option<PathBuf>>,
     event_sender: Mutex<Option<EventSender>>,
     host_handle: Mutex<Option<HostHandle>>,
@@ -48,11 +49,17 @@ impl CoreState {
             .ok()
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default();
+        let initial_note_dir = startup_file
+            .as_deref()
+            .and_then(|p| p.parent())
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf);
         Self {
             env,
             config_store,
             session_store,
             watcher: Mutex::new(None),
+            active_note_dir: Mutex::new(initial_note_dir),
             startup_file: Mutex::new(startup_file),
             event_sender: Mutex::new(None),
             host_handle: Mutex::new(None),
@@ -75,6 +82,25 @@ impl CoreState {
 
     pub fn print_preview_store(&self) -> printing::PrintPreviewStore {
         self.print_preview.clone()
+    }
+
+    pub fn active_note_dir(&self) -> Option<PathBuf> {
+        self.active_note_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn set_active_note_dir_from_file(&self, path: &Path) {
+        let dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf);
+        *self.active_note_dir.lock().unwrap_or_else(|e| e.into_inner()) = dir;
+    }
+
+    fn clear_active_note_dir(&self) {
+        *self.active_note_dir.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     fn resolve_default_folder_dir(&self, override_dir: Option<&str>) -> Option<PathBuf> {
@@ -205,7 +231,10 @@ impl CoreState {
                     .take();
                 match path_opt {
                     Some(p) if p.is_file() => match NoteFileStore::read_note(&p) {
-                        Ok(loaded) => RpcResponse::ok(&req.id, loaded_note_to_json(&loaded)),
+                        Ok(loaded) => {
+                            self.set_active_note_dir_from_file(&p);
+                            RpcResponse::ok(&req.id, loaded_note_to_json(&loaded))
+                        }
                         Err(e) => RpcResponse::err(&req.id, format!("getStartupFile failed: {e}")),
                     },
                     _ => RpcResponse::ok(&req.id, Value::Null),
@@ -214,7 +243,10 @@ impl CoreState {
 
             "openFile" => match dialogs::pick_open_file(None, None) {
                 Ok(Some(path)) => match NoteFileStore::read_note(&path) {
-                    Ok(loaded) => RpcResponse::ok(&req.id, loaded_note_to_json(&loaded)),
+                    Ok(loaded) => {
+                        self.set_active_note_dir_from_file(&path);
+                        RpcResponse::ok(&req.id, loaded_note_to_json(&loaded))
+                    }
                     Err(e) => RpcResponse::err(&req.id, format!("openFile read failed: {e}")),
                 },
                 Ok(None) => RpcResponse::ok(&req.id, Value::Null),
@@ -245,8 +277,12 @@ impl CoreState {
                 if path.trim().is_empty() {
                     return RpcResponse::err(&req.id, "readFileByPath: missing path");
                 }
-                match NoteFileStore::read_note(Path::new(path.trim())) {
-                    Ok(loaded) => RpcResponse::ok(&req.id, loaded_note_to_json(&loaded)),
+                let p = Path::new(path.trim());
+                match NoteFileStore::read_note(p) {
+                    Ok(loaded) => {
+                        self.set_active_note_dir_from_file(p);
+                        RpcResponse::ok(&req.id, loaded_note_to_json(&loaded))
+                    }
                     Err(e) => RpcResponse::err(&req.id, format!("readFileByPath failed: {e}")),
                 }
             }
@@ -261,6 +297,7 @@ impl CoreState {
                 let p = Path::new(path.trim());
                 match NoteFileStore::write_atomic(p, &content, &encoding) {
                     Ok(_) => {
+                        self.set_active_note_dir_from_file(p);
                         syki_core::search::invalidate_search_cache(&self.config_store.scrap_dir());
                         RpcResponse::ok(&req.id, save_result_json(p, &content, false))
                     }
@@ -447,6 +484,7 @@ impl CoreState {
                 }
                 match NoteFileStore::write_atomic(p, &content, &encoding) {
                     Ok(_) => {
+                        self.set_active_note_dir_from_file(p);
                         syki_core::search::invalidate_search_cache(&self.config_store.scrap_dir());
                         RpcResponse::ok(&req.id, save_result_json(p, &content, false))
                     }
@@ -461,6 +499,7 @@ impl CoreState {
                 match dialogs::pick_save_file(None, suggested.as_deref(), false) {
                     Ok(Some(path)) => match NoteFileStore::write_atomic(&path, &content, &encoding) {
                         Ok(_) => {
+                            self.set_active_note_dir_from_file(&path);
                             syki_core::search::invalidate_search_cache(&self.config_store.scrap_dir());
                             RpcResponse::ok(&req.id, save_result_json(&path, &content, false))
                         }
@@ -483,6 +522,7 @@ impl CoreState {
                 let target_path = unique_note_path(&target_dir, &suggested_name);
                 match NoteFileStore::write_atomic(&target_path, &content, &encoding) {
                     Ok(_) => {
+                        self.set_active_note_dir_from_file(&target_path);
                         syki_core::search::invalidate_search_cache(&self.config_store.scrap_dir());
                         RpcResponse::ok(&req.id, save_result_json(&target_path, &content, false))
                     }
@@ -517,9 +557,11 @@ impl CoreState {
                 if path.trim().is_empty() {
                     return RpcResponse::err(&req.id, "watchActiveFile: missing path");
                 }
-                if let Err(e) = self.ensure_watcher_and_watch(Path::new(path.trim())) {
+                let watch_path = Path::new(path.trim());
+                if let Err(e) = self.ensure_watcher_and_watch(watch_path) {
                     return RpcResponse::err(&req.id, format!("watchActiveFile failed: {e}"));
                 }
+                self.set_active_note_dir_from_file(watch_path);
                 RpcResponse::ok(&req.id, json!(true))
             }
 
@@ -528,6 +570,7 @@ impl CoreState {
                 if let Some(w) = guard.as_ref() {
                     let _ = w.unwatch();
                 }
+                self.clear_active_note_dir();
                 RpcResponse::ok(&req.id, json!(true))
             }
 

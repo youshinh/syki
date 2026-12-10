@@ -61,12 +61,18 @@
     return /^(https?:|mailto:)/i.test(target);
   }
 
-  // `//host/share/x.png`, `\\host\share\x.png`, and `\\?\...` name a remote SMB share or Win32
-  // device path. Windows would contact that host over SMB (and offer the user's NTLM credentials),
-  // so nothing here fetches or opens one: not the hover preview, not the preview pane, and not
+  // `//host/share/x.png`, `\\host\share\x.png`, mixed-slash UNC (`/\`, `\/`), and Windows device-namespace
+  // prefixes (`\??\`, `\\?\`, `\\.\`) name a remote SMB share or Win32 device path. Windows would contact
+  // that host over SMB (and offer the user's NTLM credentials), so nothing here fetches or opens one:
+  // not the hover preview, not the preview pane (preview_images.js keeps the same rule), and not
   // Ctrl+click / Alt+click.
   function isNetworkPath(p) {
-    return /^[\\/]{2}/.test(p);
+    const trimmed = String(p || '').trim();
+    return /^[\\/]{2}|^[\\/]\?\?[\\/]/.test(trimmed);
+  }
+
+  function hasParentTraversal(p) {
+    return String(p || '').split(/[\\/]/).includes('..');
   }
 
   const BLOCKED_EXECUTABLE_EXTENSIONS = new Set([
@@ -205,7 +211,7 @@
     while ((m = LINK_RE.exec(text))) {
       if (!m[1]) continue; // not an image
       const target = m[3] !== undefined ? m[3] : (m[4] !== undefined ? m[4] : m[5]);
-      if (!target || isRemoteScheme(target) || isNetworkPath(target)) continue;
+      if (!target || isRemoteScheme(target) || isNetworkPath(target) || hasParentTraversal(target)) continue;
       out.push({ start: m.index, end: m.index + m[0].length, target: target });
       if (out.length > MAX_HOVER_LINKS) break;
     }
@@ -214,13 +220,22 @@
 
   // Resolves a link target to a URL the webview can actually load as an <img src>, reusing the
   // exact same /api/image local-file route app.js's renderPreview() uses for note preview images.
-  // '' when the target must not be fetched (a network path, see isNetworkPath).
+  // '' when the target must not be fetched (a network/device path, `..` traversal, or raw `/api/image`).
   function resolveLocalImageSrc(target, noteDir) {
-    let p = target;
-    if (/^file:\/\/\//i.test(p)) p = decodeURIComponent(p.slice(8));
-    else if (/^file:\/\//i.test(p)) p = decodeURIComponent(p.slice(7));
-    else { try { p = decodeURIComponent(p); } catch (e) { /* leave as-is */ } }
-    if (isNetworkPath(p)) return '';
+    if (!target) return '';
+    let p = String(target).trim();
+    if (!p || /^\/api\/image(?:[/?#]|$)/i.test(p)) return '';
+    if (/^file:\/\/\//i.test(p)) {
+      try { p = decodeURIComponent(p.slice(8)); } catch (e) { p = p.slice(8); }
+    } else if (/^file:\/\//i.test(p)) {
+      try { p = decodeURIComponent(p.slice(7)); } catch (e) { p = p.slice(7); }
+    } else {
+      try { p = decodeURIComponent(p); } catch (e) { /* leave as-is */ }
+    }
+    const trimmed = p.trim();
+    if (!trimmed || trimmed.indexOf('\0') !== -1 || isNetworkPath(trimmed) || hasParentTraversal(trimmed) || /^\/api\/image(?:[/?#]|$)/i.test(trimmed)) {
+      return '';
+    }
     const isWinAbs = /^[a-zA-Z]:[\\/]/.test(p);
     const isUnixAbs = p.startsWith('/');
     if (!isWinAbs && !isUnixAbs && noteDir) {
