@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -26,18 +25,28 @@ pub const PII_MODEL_SIZE: u64 = 133_613_962;
 pub const PII_TOKENIZER_FILE: &str = "tokenizer.json";
 pub const PII_TOKENIZER_URL: &str =
     "https://huggingface.co/youshinh/syki-filter/resolve/main/tokenizer.json";
+pub const PII_TOKENIZER_SHA256: &str =
+    "255aae49a5d53eb49a010007d725b0cfe5b9394b169b9996defb297aa7d63c61";
 
 pub const PII_MANIFEST_FILE: &str = "manifest.json";
 pub const PII_MANIFEST_URL: &str =
     "https://huggingface.co/youshinh/syki-filter/resolve/main/manifest.json";
+pub const PII_MANIFEST_SHA256: &str =
+    "fd035bf134478296e18dd85c09da7dcdadf15423e20b0e74f87637d27d4b0db1";
 
 pub const ORT_RUNTIME_NUGET_URL: &str =
     "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.23.2/microsoft.ml.onnxruntime.1.23.2.nupkg";
+pub const ORT_RUNTIME_NUGET_SHA256: &str =
+    "25fe172f7fcdf34f2b5b02c8b997f6b88abc282956849d4af4335af23d0c4e4a";
 
 pub const ORT_RUNTIME_URL: &str =
     "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-win-x64-1.23.2.zip";
+pub const ORT_RUNTIME_SHA256: &str =
+    "0b38df9af21834e41e73d602d90db5cb06dbd1ca618948b8f1d66d607ac9f3cd";
 
 const DEFAULT_TAU: f32 = 0.50;
+const MIN_TAU: f32 = 0.05;
+const MAX_TAU: f32 = 0.95;
 const MAX_SEQ_LEN: usize = 512;
 const STRIDE: usize = 128;
 
@@ -87,40 +96,69 @@ struct LoadedPiiEngine {
 }
 
 static ENGINE_STATE: OnceLock<Mutex<Option<LoadedPiiEngine>>> = OnceLock::new();
-static ORT_ENV: OnceLock<Result<Environment, String>> = OnceLock::new();
+static ORT_ENV: OnceLock<Mutex<Option<Environment>>> = OnceLock::new();
 static INSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 static INSTALL_CANCELLED: AtomicBool = AtomicBool::new(false);
 
-fn ensure_ort_env(data_dir: &Path) -> Result<Environment, String> {
-    let res = ORT_ENV.get_or_init(|| {
-        let mut candidates: Vec<PathBuf> = Vec::new();
-        if let Ok(env_path) = std::env::var("SYKI_ORT_DLL_PATH") {
-            if !env_path.trim().is_empty() {
-                candidates.push(PathBuf::from(env_path));
+fn resolve_ort_dll_path(data_dir: &Path) -> Option<PathBuf> {
+    if let Ok(env_path) = std::env::var("SYKI_ORT_DLL_PATH") {
+        let trimmed = env_path.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            if p.is_absolute() && p.is_file() {
+                return Some(fs::canonicalize(&p).unwrap_or(p));
             }
         }
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                candidates.push(dir.join("onnxruntime.dll"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let candidate = dir.join("onnxruntime.dll");
+            if candidate.is_file() {
+                return Some(fs::canonicalize(&candidate).unwrap_or(candidate));
             }
         }
-        candidates.push(data_dir.join("pii").join("onnxruntime.dll"));
-        candidates.push(PathBuf::from("onnxruntime.dll"));
+    }
+    let data_candidate = data_dir.join("pii").join("onnxruntime.dll");
+    if data_candidate.is_file() {
+        return Some(fs::canonicalize(&data_candidate).unwrap_or(data_candidate));
+    }
+    None
+}
 
-        for p in &candidates {
-            if p.is_file() {
-                if let Ok(builder) = ort::init_from(p) {
-                    if let Ok(env) = builder.build() {
-                        return Ok(env);
-                    }
-                }
-            }
-        }
-        ort::init()
-            .build()
-            .map_err(|e| format!("Failed to initialize ONNX Runtime environment: {e}"))
-    });
-    res.clone()
+fn ensure_ort_env(data_dir: &Path) -> Result<Environment, String> {
+    let lock = ORT_ENV.get_or_init(|| Mutex::new(None));
+    let mut guard = lock
+        .lock()
+        .map_err(|_| "ONNX Runtime environment mutex poisoned".to_string())?;
+    if let Some(ref env) = *guard {
+        return Ok(env.clone());
+    }
+
+    let dll_path = resolve_ort_dll_path(data_dir).ok_or_else(|| {
+        "onnxruntime.dll not found in trusted directories (<data_dir>/pii, <exe_dir>, or absolute SYKI_ORT_DLL_PATH)"
+            .to_string()
+    })?;
+
+    let builder = ort::init_from(&dll_path).map_err(|e| {
+        format!(
+            "Failed to load ONNX Runtime from {}: {e}",
+            dll_path.display()
+        )
+    })?;
+    let env = builder
+        .build()
+        .map_err(|e| format!("Failed to initialize ONNX Runtime environment: {e}"))?;
+    *guard = Some(env.clone());
+    Ok(env)
+}
+
+fn validate_manifest_tau(tau: f32) -> Result<f32, String> {
+    if !tau.is_finite() || !(MIN_TAU..=MAX_TAU).contains(&tau) {
+        return Err(format!(
+            "Invalid PII manifest tau={tau}: must be finite and within {MIN_TAU}..={MAX_TAU} (Fail-Closed)"
+        ));
+    }
+    Ok(tau)
 }
 
 fn resolve_model_paths(data_dir: &Path) -> Option<(PathBuf, PathBuf, Option<PathBuf>)> {
@@ -164,7 +202,6 @@ fn sha256_file(path: &Path) -> Result<String, String> {
 }
 
 fn load_engine(data_dir: &Path) -> Result<LoadedPiiEngine, String> {
-    let env = ensure_ort_env(data_dir)?;
     let (model_path, tokenizer_path, manifest_path) =
         resolve_model_paths(data_dir).ok_or_else(|| "Layer 2 PII model not installed".to_string())?;
 
@@ -181,7 +218,7 @@ fn load_engine(data_dir: &Path) -> Result<LoadedPiiEngine, String> {
             }
         }
         if let Some(t) = manifest.tau {
-            tau = t;
+            tau = validate_manifest_tau(t)?;
         }
     }
 
@@ -189,6 +226,8 @@ fn load_engine(data_dir: &Path) -> Result<LoadedPiiEngine, String> {
         .map_err(|e| format!("Failed to load tokenizer: {e}"))?;
     // B25: Disable tokenizer-level truncation (e.g. max_length=512) so full text enters sliding window.
     let _ = tokenizer.with_truncation(None);
+
+    let env = ensure_ort_env(data_dir)?;
 
     let threads = std::thread::available_parallelism()
         .map(|n| n.get().clamp(1, 8))
@@ -212,19 +251,7 @@ fn load_engine(data_dir: &Path) -> Result<LoadedPiiEngine, String> {
 }
 
 fn is_ort_dll_available(data_dir: &Path) -> bool {
-    if let Ok(env_path) = std::env::var("SYKI_ORT_DLL_PATH") {
-        if !env_path.trim().is_empty() && Path::new(&env_path).is_file() {
-            return true;
-        }
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            if dir.join("onnxruntime.dll").is_file() {
-                return true;
-            }
-        }
-    }
-    data_dir.join("pii").join("onnxruntime.dll").is_file() || Path::new("onnxruntime.dll").is_file()
+    resolve_ort_dll_path(data_dir).is_some()
 }
 
 pub fn get_status(data_dir: &Path) -> PiiModelStatus {
@@ -261,77 +288,6 @@ pub fn get_status(data_dir: &Path) -> PiiModelStatus {
             error: Some("Layer 2 PII model not installed".to_string()),
         },
     }
-}
-
-fn download_with_progress<F>(
-    url: &str,
-    expected_sha256: Option<&str>,
-    dest_tmp: Option<&Path>,
-    mut on_progress: F,
-) -> Result<Option<Vec<u8>>, String>
-where
-    F: FnMut(u64, u64),
-{
-    let resp = ureq::get(url)
-        .set("User-Agent", "syki-filter-installer/1.0")
-        .call()
-        .map_err(|e| format!("HTTP GET {url} failed: {e}"))?;
-
-    let total = resp
-        .header("Content-Length")
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(0);
-
-    let mut reader = resp.into_reader();
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 65536];
-    let mut downloaded = 0u64;
-    let mut mem_buf: Option<Vec<u8>> = if dest_tmp.is_none() {
-        Some(Vec::new())
-    } else {
-        None
-    };
-    let mut file = match dest_tmp {
-        Some(p) => Some(fs::File::create(p).map_err(|e| format!("Create {}: {e}", p.display()))?),
-        None => None,
-    };
-
-    loop {
-        if INSTALL_CANCELLED.load(Ordering::Acquire) {
-            drop(file);
-            if let Some(p) = dest_tmp {
-                let _ = fs::remove_file(p);
-            }
-            return Err("__CANCELED__".to_string());
-        }
-        let n = reader.read(&mut buf).map_err(|e| format!("Read stream failed: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-        if let Some(f) = file.as_mut() {
-            use std::io::Write;
-            f.write_all(&buf[..n]).map_err(|e| format!("Write failed: {e}"))?;
-        }
-        if let Some(v) = mem_buf.as_mut() {
-            v.extend_from_slice(&buf[..n]);
-        }
-        downloaded += n as u64;
-        on_progress(downloaded, total);
-    }
-
-    if let Some(expected) = expected_sha256 {
-        let actual = format!("{:x}", hasher.finalize());
-        if !actual.eq_ignore_ascii_case(expected) {
-            drop(file);
-            if let Some(p) = dest_tmp {
-                let _ = fs::remove_file(p);
-            }
-            return Err(format!("SHA-256 mismatch: expected {expected}, got {actual}"));
-        }
-    }
-
-    Ok(mem_buf)
 }
 
 pub fn cancel_install() -> bool {
@@ -421,9 +377,10 @@ pub fn install_pii_filter_async(
 
         if !is_ort_dll_available(&data_dir) {
             emit("runtime", "progress", 0, PII_MODEL_SIZE, "onnxruntime.dll");
-            let runtime_sources: [(&str, [&str; 2]); 2] = [
+            let runtime_sources: [(&str, &str, [&str; 2]); 2] = [
                 (
                     ORT_RUNTIME_NUGET_URL,
+                    ORT_RUNTIME_NUGET_SHA256,
                     [
                         "runtimes/win-x64/native/onnxruntime.dll",
                         "runtimes/win-x64/native/onnxruntime_providers_shared.dll",
@@ -431,25 +388,27 @@ pub fn install_pii_filter_async(
                 ),
                 (
                     ORT_RUNTIME_URL,
+                    ORT_RUNTIME_SHA256,
                     ["onnxruntime.dll", "onnxruntime_providers_shared.dll"],
                 ),
             ];
             let mut runtime_ok = false;
             let mut last_err = String::new();
-            for (url, patterns) in runtime_sources {
-                match download_with_progress(url, None, None, |done, total| {
-                    let tot = if total > 0 { total } else { 123_371_574 };
-                    emit("runtime", "progress", done, tot, "onnxruntime.dll");
-                }) {
-                    Ok(Some(zip_bytes)) => {
-                        if let Err(e) = crate::speech::extract_zip_filtered(&zip_bytes, &dir, &patterns) {
-                            last_err = e;
-                            continue;
-                        }
-                        runtime_ok = true;
-                        break;
-                    }
-                    Ok(None) => {
+            for (url, expected_sha256, patterns) in runtime_sources {
+                match crate::verified_download::download_and_extract_verified_zip(
+                    url,
+                    expected_sha256,
+                    123_371_574,
+                    "syki-filter-installer/1.0",
+                    &INSTALL_CANCELLED,
+                    &dir,
+                    &patterns,
+                    |done, total| {
+                        let tot = if total > 0 { total } else { 123_371_574 };
+                        emit("runtime", "progress", done, tot, "onnxruntime.dll");
+                    },
+                ) {
+                    Ok(()) => {
                         runtime_ok = true;
                         break;
                     }
@@ -468,13 +427,21 @@ pub fn install_pii_filter_async(
             }
         }
 
-        for (fname, url) in [
-            (PII_MANIFEST_FILE, PII_MANIFEST_URL),
-            (PII_TOKENIZER_FILE, PII_TOKENIZER_URL),
+        for (fname, url, expected_sha256) in [
+            (PII_MANIFEST_FILE, PII_MANIFEST_URL, PII_MANIFEST_SHA256),
+            (PII_TOKENIZER_FILE, PII_TOKENIZER_URL, PII_TOKENIZER_SHA256),
         ] {
             let tmp = dir.join(format!(".{fname}.tmp"));
             emit("metadata", "progress", 0, PII_MODEL_SIZE, fname);
-            match download_with_progress(url, None, Some(&tmp), |_, _| {}) {
+            match crate::verified_download::download_verified(
+                url,
+                expected_sha256,
+                0,
+                "syki-filter-installer/1.0",
+                &INSTALL_CANCELLED,
+                Some(&tmp),
+                |_, _| {},
+            ) {
                 Ok(_) => {
                     let dest = dir.join(fname);
                     let _ = fs::remove_file(&dest);
@@ -497,9 +464,12 @@ pub fn install_pii_filter_async(
 
         let model_tmp = dir.join(".syki-filter.onnx.tmp");
         emit("model", "progress", 0, PII_MODEL_SIZE, PII_MODEL_FILE);
-        match download_with_progress(
+        match crate::verified_download::download_verified(
             PII_MODEL_URL,
-            Some(PII_MODEL_SHA256),
+            PII_MODEL_SHA256,
+            PII_MODEL_SIZE,
+            "syki-filter-installer/1.0",
+            &INSTALL_CANCELLED,
             Some(&model_tmp),
             |done, total| {
                 let tot = if total > 0 { total } else { PII_MODEL_SIZE };
@@ -1173,5 +1143,120 @@ mod tests {
         std::env::set_current_dir(orig_dir).unwrap();
         assert!(spans.iter().any(|s| s.label == "ORG" && s.text.contains("銀河ソフト")));
         assert!(spans.iter().any(|s| s.label == "PER" && s.text == "山田太郎"));
+    }
+
+    #[test]
+    fn test_cwd_onnxruntime_dll_ignored_and_absolute_override_required() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        struct EnvCwdGuard {
+            orig_cwd: PathBuf,
+            orig_env: Option<String>,
+        }
+        impl Drop for EnvCwdGuard {
+            fn drop(&mut self) {
+                let _ = std::env::set_current_dir(&self.orig_cwd);
+                match &self.orig_env {
+                    Some(v) => std::env::set_var("SYKI_ORT_DLL_PATH", v),
+                    None => std::env::remove_var("SYKI_ORT_DLL_PATH"),
+                }
+            }
+        }
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp_root = std::env::temp_dir().join(format!("syki-pii-cwd-test-{nanos}"));
+        let untrusted_cwd = temp_root.join("untrusted_cwd");
+        let empty_data_dir = temp_root.join("empty_data");
+        fs::create_dir_all(&untrusted_cwd).unwrap();
+        fs::create_dir_all(&empty_data_dir).unwrap();
+        let inert_dll = untrusted_cwd.join("onnxruntime.dll");
+        fs::write(&inert_dll, b"inert-untrusted-dll").unwrap();
+
+        let _guard = EnvCwdGuard {
+            orig_cwd: std::env::current_dir().unwrap(),
+            orig_env: std::env::var("SYKI_ORT_DLL_PATH").ok(),
+        };
+        std::env::remove_var("SYKI_ORT_DLL_PATH");
+        std::env::set_current_dir(&untrusted_cwd).unwrap();
+
+        // Inert DLL in CWD must be completely ignored.
+        assert!(
+            !is_ort_dll_available(&empty_data_dir),
+            "is_ort_dll_available must ignore onnxruntime.dll in CWD"
+        );
+        let env_err = ensure_ort_env(&empty_data_dir).unwrap_err();
+        assert!(
+            env_err.contains("trusted directories"),
+            "ensure_ort_env must fail when only CWD has onnxruntime.dll, got: {env_err}"
+        );
+
+        // Relative SYKI_ORT_DLL_PATH must also be rejected.
+        std::env::set_var("SYKI_ORT_DLL_PATH", "onnxruntime.dll");
+        assert!(
+            !is_ort_dll_available(&empty_data_dir),
+            "relative SYKI_ORT_DLL_PATH must be ignored"
+        );
+
+        // Absolute SYKI_ORT_DLL_PATH pointing to an existing file is accepted.
+        std::env::set_var("SYKI_ORT_DLL_PATH", &inert_dll);
+        assert!(
+            is_ort_dll_available(&empty_data_dir),
+            "absolute SYKI_ORT_DLL_PATH should be recognized"
+        );
+
+        drop(_guard);
+        let _ = fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn test_manifest_tau_validation_bounds() {
+        assert!(validate_manifest_tau(0.05).is_ok());
+        assert!(validate_manifest_tau(0.50).is_ok());
+        assert!(validate_manifest_tau(0.95).is_ok());
+
+        for bad in [-1.0_f32, 0.0, 0.04, 0.96, 1.0, 99.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let err = validate_manifest_tau(bad).unwrap_err();
+            assert!(err.contains("Invalid PII manifest tau"), "bad={bad}, err={err}");
+        }
+    }
+
+    #[test]
+    fn test_pii_runtime_downloader_rejects_corrupted_bytes_without_extracting() {
+        use std::io::Cursor;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("syki-pii-corrupt-zip-{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        let cancel = AtomicBool::new(false);
+
+        let corrupted_bytes = b"PK\x03\x04corrupted-onnxruntime-archive-bytes";
+        let mut cursor = Cursor::new(corrupted_bytes.as_slice());
+        let err = crate::verified_download::verify_and_extract_zip_from_reader(
+            &mut cursor,
+            ORT_RUNTIME_SHA256,
+            corrupted_bytes.len() as u64,
+            &cancel,
+            &dir,
+            &["onnxruntime.dll", "onnxruntime_providers_shared.dll"],
+            |_, _| {},
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("SHA-256 verification failed"),
+            "expected SHA-256 mismatch error, got: {err}"
+        );
+        assert!(
+            !dir.join("onnxruntime.dll").exists(),
+            "onnxruntime.dll must not be written when archive SHA-256 mismatches"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
