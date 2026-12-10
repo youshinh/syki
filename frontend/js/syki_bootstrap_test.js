@@ -231,11 +231,13 @@ async function runTests() {
     assert.deepStrictEqual(quickCaptureReceived.map((e) => e.text), ['memo-1', 'memo-2']);
     unsubQc.dispose();
 
-    // installWindowSyki
+    // installWindowSyki exposes only a frozen non-privileged metadata facade
     const fakeWin = {};
     const installed = installWindowSyki({ locale: 'en' }, fakeWin);
     assert.strictEqual(fakeWin.syki.apiVersion, 1);
     assert.strictEqual(fakeWin.syki.sys.locale, 'en');
+    assert.strictEqual(fakeWin.syki.exec, undefined, 'unscoped exec must not be exposed on window.syki');
+    assert.strictEqual(fakeWin.syki.editor, undefined, 'unscoped editor must not be exposed on window.syki');
     installed.dispose();
     platform.dispose();
   });

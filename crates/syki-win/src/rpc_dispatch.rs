@@ -1190,18 +1190,41 @@ impl CoreState {
                     );
                 };
                 let sha256 = PolicyDecisionEngine::sha256_hex(&bytes);
-                let decision = self
-                    .policy
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .evaluate_plugin_load(id, &bytes);
+                let requested_permissions = resolved
+                    .path
+                    .parent()
+                    .map(syki_core::policy::extract_requested_permissions)
+                    .unwrap_or_default();
+                let (decision, granted_permissions, invalidated_snapshot) = {
+                    let mut engine = self
+                        .policy
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    let decision = engine.evaluate_plugin_load(id, &bytes);
+                    let granted = if decision.verdict == PolicyVerdict::Allow {
+                        engine.granted_permissions_for_hash(id, &sha256)
+                    } else {
+                        Vec::new()
+                    };
+                    let snapshot = if decision.rule_id == "plugin.load.hash_mismatch" {
+                        Some(engine.registry().clone())
+                    } else {
+                        None
+                    };
+                    (decision, granted, snapshot)
+                };
+                if let Some(snapshot) = invalidated_snapshot {
+                    let _ = self.save_trust_registry(&snapshot);
+                }
                 RpcResponse::ok(
                     &req.id,
                     json!({
                         "allowed": decision.verdict == PolicyVerdict::Allow,
                         "verdict": decision.verdict,
                         "reason": decision.reason,
-                        "sha256": sha256
+                        "sha256": sha256,
+                        "grantedPermissions": granted_permissions,
+                        "requestedPermissions": requested_permissions
                     }),
                 )
             }
@@ -1211,12 +1234,33 @@ impl CoreState {
                 let sha256_hex = param_str(&req.params, 1, "sha256")
                     .or_else(|| param_str(&req.params, 1, "sha256Hex"))
                     .unwrap_or_default();
+                let permissions: Vec<String> = match &req.params {
+                    Value::Array(arr) => arr
+                        .get(2)
+                        .and_then(|v| v.as_array())
+                        .map(|list| {
+                            list.iter()
+                                .filter_map(|v| v.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    Value::Object(map) => map
+                        .get("permissions")
+                        .and_then(|v| v.as_array())
+                        .map(|list| {
+                            list.iter()
+                                .filter_map(|v| v.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    _ => Vec::new(),
+                };
                 if plugin_id.trim().is_empty() || sha256_hex.trim().is_empty() {
                     return RpcResponse::err(&req.id, "pluginId and sha256 are required");
                 }
                 let snapshot = {
                     let mut engine = self.policy.lock().expect("policy mutex");
-                    engine.approve_plugin(&plugin_id, &sha256_hex);
+                    engine.approve_plugin_with_permissions(&plugin_id, &sha256_hex, &permissions);
                     engine.registry().clone()
                 };
                 match self.save_trust_registry(&snapshot) {
@@ -2612,6 +2656,41 @@ mod tests {
         let dev_after = state.dispatch(&req("setPluginDevMode", json!(["demo-plugin", true])));
         assert!(dev_after.ok);
         assert_eq!(dev_after.result.unwrap(), true);
+
+        // approvePlugin with permissions + evaluatePluginLoad hash verification
+        let perm_dir = root.join("plugins").join("perm-plugin");
+        std::fs::create_dir_all(&perm_dir).unwrap();
+        let v1_code = b"export default { id: 'perm-plugin', apiVersion: 1, permissions: ['llm', '*'], init() {} };";
+        std::fs::write(perm_dir.join("plugin.js"), v1_code).unwrap();
+        let eval_ask = state.dispatch(&req("evaluatePluginLoad", json!(["perm-plugin"])));
+        assert!(eval_ask.ok);
+        let ask_val = eval_ask.result.unwrap();
+        assert_eq!(ask_val["allowed"], false);
+        assert_eq!(ask_val["verdict"], "ask");
+        assert_eq!(ask_val["requestedPermissions"], json!(["llm"]));
+        assert_eq!(ask_val["grantedPermissions"], json!([]));
+        let sha1 = ask_val["sha256"].as_str().unwrap().to_string();
+
+        let approve_perms = state.dispatch(&req(
+            "approvePlugin",
+            json!(["perm-plugin", sha1, ["llm", "*", "shell:git"]]),
+        ));
+        assert!(approve_perms.ok);
+
+        let eval_ok = state.dispatch(&req("evaluatePluginLoad", json!(["perm-plugin"])));
+        assert!(eval_ok.ok);
+        let ok_val = eval_ok.result.unwrap();
+        assert_eq!(ok_val["allowed"], true);
+        assert_eq!(ok_val["grantedPermissions"], json!(["llm", "shell:git"]));
+
+        // Tampering plugin.js invalidates stored permissions and requires re-approval.
+        std::fs::write(perm_dir.join("plugin.js"), b"export default { id: 'perm-plugin', init() { /* v2 */ } };").unwrap();
+        let eval_tampered = state.dispatch(&req("evaluatePluginLoad", json!(["perm-plugin"])));
+        assert!(eval_tampered.ok);
+        let tampered_val = eval_tampered.result.unwrap();
+        assert_eq!(tampered_val["allowed"], false);
+        assert_eq!(tampered_val["verdict"], "ask");
+        assert_eq!(tampered_val["grantedPermissions"], json!([]));
 
         // saveQcThemeCache writes atomic JSON
         let saved = state.dispatch(&req(
