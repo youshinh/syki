@@ -1,0 +1,430 @@
+// Unit and DOM regression tests for preview_markdown.js:
+// Verifies KaTeX rules, footnote rules, and DOM TreeWalker VS Code path linkification
+// keep HTML attribute boundaries intact and preserve all legitimate preview features.
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+global.window = global;
+const PM = require('./preview_markdown.js');
+
+// Load the real markdown-it and KaTeX shipped with the app.
+const ctx = {
+  console: console,
+  setTimeout: setTimeout,
+  clearTimeout: clearTimeout,
+};
+ctx.window = ctx;
+ctx.self = ctx;
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'vendor', 'markdown-it.min.js'), 'utf8'), ctx);
+vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'vendor', 'katex.min.js'), 'utf8'), ctx);
+
+function newMd(opts) {
+  const md = ctx.markdownit({ html: false, linkify: true, typographer: true, breaks: true });
+  PM.installMathRules(md, { katex: (opts && 'katex' in opts) ? opts.katex : ctx.katex });
+  PM.installFootnoteRules(md);
+  return md;
+}
+
+// ---- Minimal DOM implementation for testing TreeWalker linkifyVsCodePaths in Node.js ----
+
+const TEXT_NODE = 3;
+const ELEMENT_NODE = 1;
+const FRAGMENT_NODE = 11;
+
+class MockNode {
+  constructor(nodeType) {
+    this.nodeType = nodeType;
+    this.parentNode = null;
+    this.childNodes = [];
+    this.ownerDocument = null;
+  }
+  get parentElement() {
+    return this.parentNode && this.parentNode.nodeType === ELEMENT_NODE ? this.parentNode : null;
+  }
+  appendChild(child) {
+    if (child.nodeType === FRAGMENT_NODE) {
+      const items = child.childNodes.slice();
+      child.childNodes.length = 0;
+      for (const item of items) this.appendChild(item);
+      return child;
+    }
+    child.parentNode = this;
+    child.ownerDocument = this.ownerDocument;
+    this.childNodes.push(child);
+    return child;
+  }
+  replaceChild(newChild, oldChild) {
+    const idx = this.childNodes.indexOf(oldChild);
+    if (idx === -1) throw new Error('oldChild not found');
+    oldChild.parentNode = null;
+    if (newChild.nodeType === FRAGMENT_NODE) {
+      const items = newChild.childNodes.slice();
+      newChild.childNodes.length = 0;
+      for (const item of items) {
+        item.parentNode = this;
+        item.ownerDocument = this.ownerDocument;
+      }
+      this.childNodes.splice(idx, 1, ...items);
+    } else {
+      newChild.parentNode = this;
+      newChild.ownerDocument = this.ownerDocument;
+      this.childNodes.splice(idx, 1, newChild);
+    }
+    return oldChild;
+  }
+  get textContent() {
+    if (this.nodeType === TEXT_NODE) return this.nodeValue;
+    return this.childNodes.map((c) => c.textContent).join('');
+  }
+  set textContent(val) {
+    this.childNodes = [];
+    if (val !== '' && val !== null && val !== undefined) {
+      this.appendChild(this.ownerDocument.createTextNode(String(val)));
+    }
+  }
+}
+
+class MockText extends MockNode {
+  constructor(val, doc) {
+    super(TEXT_NODE);
+    this.nodeValue = String(val);
+    this.ownerDocument = doc;
+  }
+}
+
+class MockFragment extends MockNode {
+  constructor(doc) {
+    super(FRAGMENT_NODE);
+    this.ownerDocument = doc;
+  }
+}
+
+class MockElement extends MockNode {
+  constructor(tagName, doc) {
+    super(ELEMENT_NODE);
+    this.tagName = tagName.toUpperCase();
+    this.attrs = new Map();
+    this.ownerDocument = doc;
+  }
+  setAttribute(name, value) {
+    this.attrs.set(name.toLowerCase(), String(value));
+  }
+  getAttribute(name) {
+    const v = this.attrs.get(name.toLowerCase());
+    return v === undefined ? null : v;
+  }
+  get className() {
+    return this.getAttribute('class') || '';
+  }
+  matchesSingle(sel) {
+    const s = sel.trim();
+    if (s.includes(' ')) {
+      const parts = s.split(/\s+/);
+      if (!this.matchesSingle(parts[parts.length - 1])) return false;
+      let p = this.parentElement;
+      for (let i = parts.length - 2; i >= 0; i--) {
+        while (p && !p.matchesSingle(parts[i])) p = p.parentElement;
+        if (!p) return false;
+        p = p.parentElement;
+      }
+      return true;
+    }
+    if (s.startsWith('.')) {
+      const cls = s.slice(1);
+      return this.className.split(/\s+/).includes(cls);
+    }
+    if (s.includes('.')) {
+      const [tag, ...classes] = s.split('.');
+      if (tag && this.tagName !== tag.toUpperCase()) return false;
+      const own = this.className.split(/\s+/);
+      return classes.every((c) => own.includes(c));
+    }
+    return this.tagName === s.toUpperCase();
+  }
+  matches(selector) {
+    return selector.split(',').some((part) => this.matchesSingle(part));
+  }
+  closest(selector) {
+    let cur = this;
+    while (cur && cur.nodeType === ELEMENT_NODE) {
+      if (cur.matches(selector)) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+  querySelectorAll(selector) {
+    const out = [];
+    const walk = (node) => {
+      for (const child of node.childNodes) {
+        if (child.nodeType === ELEMENT_NODE) {
+          if (child.matches(selector)) out.push(child);
+          walk(child);
+        }
+      }
+    };
+    walk(this);
+    return out;
+  }
+  querySelector(selector) {
+    return this.querySelectorAll(selector)[0] || null;
+  }
+}
+
+class MockDocument {
+  createElement(tag) { return new MockElement(tag, this); }
+  createTextNode(text) { return new MockText(text, this); }
+  createDocumentFragment() { return new MockFragment(this); }
+  createTreeWalker(root, whatToShow) {
+    const nodes = [];
+    const collect = (node) => {
+      for (const child of node.childNodes) {
+        if (whatToShow === 4 && child.nodeType === TEXT_NODE) {
+          nodes.push(child);
+        }
+        if (child.childNodes && child.childNodes.length) {
+          collect(child);
+        }
+      }
+    };
+    collect(root);
+    let idx = -1;
+    return {
+      nextNode() {
+        idx++;
+        return idx < nodes.length ? nodes[idx] : null;
+      }
+    };
+  }
+}
+
+// ---- 1. Regression tests: placeholders & file:line inside attributes must stay inert ----
+
+(function testPlaceholderStringsInAttributesAreInert() {
+  const md = newMd();
+  const input = [
+    '[^1]: inert footnote body',
+    '',
+    '$x$ and ref [^1]',
+    '',
+    'Case1: [link-path](https://example.com/case1 "marker.txt:1")',
+    'Case2: [link-katex](https://example.com/KATEXMATHINLINE0XYZ "katex-title")',
+    'Case2b: [link-katex-block](https://example.com/KATEXMATHBLOCK0XYZ "KATEXMATHINLINE0XYZ")',
+    'Case3: [link-fn](https://example.com/case3 "SYKIFNREF1XYZ")',
+    'Case4: [link-fn-url](https://example.com/SYKIFNREF1XYZ "fn-url")',
+    'Case5: ![KATEXMATHINLINE0XYZ SYKIFNREF1XYZ marker.txt:1](https://example.com/pic.png "SYKIFNREF1XYZ KATEXMATHINLINE0XYZ")',
+  ].join('\n');
+
+  const html = md.render(input);
+
+  // Case 1: link title has literal marker.txt:1
+  assert.ok(
+    html.includes('<a href="https://example.com/case1" title="marker.txt:1">link-path</a>'),
+    'Case1 link must be intact: ' + html
+  );
+  // Case 2: KATEXMATHINLINE0XYZ in href is NOT replaced with KaTeX HTML
+  assert.ok(
+    html.includes('<a href="https://example.com/KATEXMATHINLINE0XYZ" title="katex-title">link-katex</a>'),
+    'Case2 link must preserve KATEXMATHINLINE0XYZ in href: ' + html
+  );
+  assert.ok(
+    html.includes('<a href="https://example.com/KATEXMATHBLOCK0XYZ" title="KATEXMATHINLINE0XYZ">link-katex-block</a>'),
+    'Case2b link must preserve KATEXMATH placeholders in href and title: ' + html
+  );
+  // Case 3 & 4: SYKIFNREF1XYZ in title/href is NOT replaced with footnote HTML
+  assert.ok(
+    html.includes('<a href="https://example.com/case3" title="SYKIFNREF1XYZ">link-fn</a>'),
+    'Case3 link must preserve SYKIFNREF1XYZ in title: ' + html
+  );
+  assert.ok(
+    html.includes('<a href="https://example.com/SYKIFNREF1XYZ" title="fn-url">link-fn-url</a>'),
+    'Case4 link must preserve SYKIFNREF1XYZ in href: ' + html
+  );
+  // Case 5: image alt and title keep placeholders verbatim
+  assert.ok(
+    html.includes('<img src="https://example.com/pic.png" alt="KATEXMATHINLINE0XYZ SYKIFNREF1XYZ marker.txt:1" title="SYKIFNREF1XYZ KATEXMATHINLINE0XYZ">'),
+    'Case5 image must preserve placeholders in alt and title: ' + html
+  );
+  // Legitimate $x$ and [^1] in the same document still render!
+  assert.ok(html.includes('class="katex"'), 'real $x$ must still render KaTeX');
+  assert.ok(html.includes('<sup class="footnote-ref"><a href="#fn-1" id="fnref-1">[1]</a></sup>'), 'real [^1] must still render footnote ref');
+  assert.ok(html.includes('<li id="fn-1">inert footnote body'), 'footnote section must render body');
+})();
+
+(function testMathAndFootnotesInsideImageAltStayPlainText() {
+  const md = newMd();
+  const html = md.render('[^1]: body\n\n![alt $x$ and [^1]](https://example.com/a.png)');
+  assert.ok(!/<img[^>]*<span/.test(html), 'img tag must never contain injected HTML: ' + html);
+  assert.ok(!/<img[^>]*<sup/.test(html), 'img tag must never contain injected sup: ' + html);
+  assert.ok(html.includes('<img src="https://example.com/a.png"'), 'img tag must remain valid: ' + html);
+})();
+
+// ---- 2. KaTeX rules tests ---------------------------------------------------------------
+
+(function testKatexInlineAndBlockRendering() {
+  const md = newMd();
+  const html = md.render('Formula $x^2 + y^2 = z^2$ and\n\n$$\\sum_{i=1}^n i$$\n\n$$\n\\alpha + \\beta\n$$');
+  const katexMatches = html.match(/class="katex"/g) || [];
+  assert.ok(katexMatches.length >= 3, 'Expected >= 3 katex spans, got ' + katexMatches.length + ': ' + html);
+  assert.ok(html.includes('<div class="katex-block">'), 'Block math should render inside .katex-block');
+  assert.ok(!/<p>\s*<div class="katex-block">/.test(html), 'Block math must not be wrapped in <p>');
+})();
+
+(function testCurrencyAndCodeAreExemptFromKatex() {
+  const md = newMd();
+  const currency = md.render('予算は $100 と $200 です。');
+  assert.ok(!currency.includes('class="katex"'), 'Currency must not render KaTeX: ' + currency);
+  assert.ok(currency.includes('$100') && currency.includes('$200'));
+
+  const code = md.render('```\n$x^2$\n$$\ny^2\n$$\n```\n\n`$z$` and \\$w\\$');
+  assert.ok(!code.includes('class="katex"'), 'Code blocks, inline code, and escaped $ must not render KaTeX: ' + code);
+  assert.ok(code.includes('$x^2$') && code.includes('$z$'));
+})();
+
+(function testKatexFallbackWithoutLibrary() {
+  const md = newMd({ katex: null });
+  const html = md.render('Inline $a < b$ and\n\n$$c > d$$');
+  assert.ok(html.includes('$a &lt; b$'), 'Inline fallback should escape HTML: ' + html);
+  assert.ok(html.includes('<div class="katex-block">$$c &gt; d$$</div>'), 'Block fallback should escape HTML: ' + html);
+})();
+
+// ---- 3. Footnote rules tests ------------------------------------------------------------
+
+(function testFootnotesOrderingCodeExemptionAndIsolation() {
+  const md = newMd();
+  const html1 = md.render([
+    'First[^b] then second[^a] then repeat[^b] and missing[^nope].',
+    '',
+    '```',
+    '[^a]',
+    '[^b]: not a def',
+    '```',
+    '',
+    'Inline `[^a]` stays code.',
+    '',
+    '[^a]: Alpha **bold** and $x$',
+    '[^b]: Beta body',
+  ].join('\n'));
+
+  assert.ok(html1.includes('<sup class="footnote-ref"><a href="#fn-1" id="fnref-1">[1]</a></sup>'), 'First referenced [^b] gets [1]');
+  assert.ok(html1.includes('<sup class="footnote-ref"><a href="#fn-2" id="fnref-2">[2]</a></sup>'), 'Second referenced [^a] gets [2]');
+  assert.strictEqual((html1.match(/class="footnote-ref"/g) || []).length, 3, 'Should have 3 refs total (b, a, b)');
+  assert.ok(html1.includes('[^nope]'), 'Undefined footnote ref stays plain text');
+  assert.ok(html1.includes('<code>[^a]</code>'), 'Inline code footnote stays code');
+  assert.ok(html1.includes('<li id="fn-1">Beta body <a href="#fnref-1" class="footnote-backref">\u21A9</a></li>'));
+  assert.ok(html1.includes('<li id="fn-2">Alpha <strong>bold</strong> and ') && html1.includes('class="katex"'));
+
+  // Second render without footnote definitions must not inherit state from html1
+  const html2 = md.render('Plain [^a] text');
+  assert.ok(!html2.includes('footnote-ref') && !html2.includes('footnotes-list'), 'State must not leak across renders: ' + html2);
+  assert.ok(html2.includes('[^a]'));
+})();
+
+// ---- 4. DOM TreeWalker linkifyVsCodePaths tests -----------------------------------------
+
+(function testLinkifyVsCodePathsPreservesAttributesAndSkipsAnchors() {
+  const doc = new MockDocument();
+  const container = doc.createElement('div');
+
+  // Case 1: <a> with title="marker.txt:1" and text "link-path"
+  const p1 = doc.createElement('p');
+  p1.appendChild(doc.createTextNode('Case1: '));
+  const a1 = doc.createElement('a');
+  a1.setAttribute('href', 'https://example.com/case1');
+  a1.setAttribute('title', 'marker.txt:1');
+  a1.textContent = 'link-path';
+  p1.appendChild(a1);
+  container.appendChild(p1);
+
+  // Existing <a> whose text itself looks like a file path must NOT get nested <a>
+  const p2 = doc.createElement('p');
+  const a2 = doc.createElement('a');
+  a2.setAttribute('href', 'https://example.com/file');
+  a2.textContent = 'src/existing.rs:99';
+  p2.appendChild(a2);
+  container.appendChild(p2);
+
+  // Legitimate plain text path in <p>
+  const p3 = doc.createElement('p');
+  p3.appendChild(doc.createTextNode('Error at src/main.rs:42 and (lib/util.js:7:3) done'));
+  container.appendChild(p3);
+
+  // Legitimate path inside <pre><code> preserving indentation and newlines
+  const pre = doc.createElement('pre');
+  const code = doc.createElement('code');
+  code.appendChild(doc.createTextNode('  at src/app.js:120\n    in C:/proj/test.ts:5\n'));
+  pre.appendChild(code);
+  container.appendChild(pre);
+
+  // Non-paths: URL with port, timestamp, version, IP
+  const p4 = doc.createElement('p');
+  p4.appendChild(doc.createTextNode('https://example.com:8080/a.js 10:30 v1.2.3:45 127.0.0.1:8080'));
+  container.appendChild(p4);
+
+  // BaseDir containing quotes/ampersands to verify setAttribute handles special chars safely
+  PM.linkifyVsCodePaths(container, '/work/my "dir" & repo');
+
+  // Assert Case 1 untouched
+  assert.strictEqual(a1.getAttribute('title'), 'marker.txt:1');
+  assert.strictEqual(a1.textContent, 'link-path');
+  assert.notStrictEqual(a1.getAttribute('class'), 'vscode-jump-link');
+  assert.strictEqual(p1.querySelectorAll('a').length, 1);
+
+  // Assert existing <a> has no nested <a>
+  assert.strictEqual(a2.querySelectorAll('a').length, 0);
+  assert.strictEqual(a2.textContent, 'src/existing.rs:99');
+
+  // Assert p3 linkified both paths
+  const p3Links = p3.querySelectorAll('a.vscode-jump-link');
+  assert.strictEqual(p3Links.length, 2);
+  assert.strictEqual(p3Links[0].textContent, 'src/main.rs:42');
+  assert.strictEqual(p3Links[0].getAttribute('href'), 'vscode://file//work/my "dir" & repo/src/main.rs:42');
+  assert.strictEqual(p3Links[0].getAttribute('title'), 'Open in VS Code (/work/my "dir" & repo/src/main.rs:42)');
+  assert.strictEqual(p3Links[1].textContent, 'lib/util.js:7');
+  assert.strictEqual(p3.textContent, 'Error at src/main.rs:42 and (lib/util.js:7) done');
+
+  // Assert <pre><code> linkified while preserving exact whitespace/newlines
+  const codeLinks = code.querySelectorAll('a.vscode-jump-link');
+  assert.strictEqual(codeLinks.length, 2);
+  assert.strictEqual(codeLinks[0].textContent, 'src/app.js:120');
+  assert.strictEqual(codeLinks[1].textContent, 'C:/proj/test.ts:5');
+  assert.strictEqual(codeLinks[1].getAttribute('href'), 'vscode://file/C:/proj/test.ts:5');
+  assert.strictEqual(code.textContent, '  at src/app.js:120\n    in C:/proj/test.ts:5\n');
+
+  // Assert non-paths were not linkified
+  assert.strictEqual(p4.querySelectorAll('a').length, 0);
+})();
+
+(function testLinkifySkipsKatexAndMermaidAndNestedBlockquote() {
+  const doc = new MockDocument();
+  const container = doc.createElement('div');
+
+  const bq = doc.createElement('blockquote');
+  const p = doc.createElement('p');
+  p.appendChild(doc.createTextNode('See quote/file.rs:12'));
+  const katexSpan = doc.createElement('span');
+  katexSpan.setAttribute('class', 'katex');
+  katexSpan.appendChild(doc.createTextNode('math.txt:9'));
+  p.appendChild(katexSpan);
+  bq.appendChild(p);
+  container.appendChild(bq);
+
+  const pre = doc.createElement('pre');
+  const mermaid = doc.createElement('code');
+  mermaid.setAttribute('class', 'language-mermaid');
+  mermaid.appendChild(doc.createTextNode('graph TD\n  A[foo.txt:1] --> B'));
+  pre.appendChild(mermaid);
+  container.appendChild(pre);
+
+  PM.linkifyVsCodePaths(container, '');
+
+  const bqLinks = bq.querySelectorAll('a.vscode-jump-link');
+  assert.strictEqual(bqLinks.length, 1, 'Should linkify once in nested blockquote > p and skip .katex');
+  assert.strictEqual(bqLinks[0].textContent, 'quote/file.rs:12');
+  assert.strictEqual(katexSpan.querySelectorAll('a').length, 0);
+  assert.strictEqual(mermaid.querySelectorAll('a').length, 0);
+})();
+
+console.log('preview_markdown tests passed');

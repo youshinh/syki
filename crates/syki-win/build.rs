@@ -136,6 +136,7 @@ const DEFERRED_BOOT_JS: &[&str] = &[
     "js/semantic_settings.js",
     "js/speech_stream.js",
     "js/preview_images.js",
+    "js/preview_markdown.js",
     "js/drop_zones.js",
     "js/scrap_quote.js",
     "js/scraps_filter.js",
