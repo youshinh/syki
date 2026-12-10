@@ -425,10 +425,17 @@ function makeMockEnv() {
     assert.strictEqual(loop.gateCmd, 'npm test');
     assert.strictEqual(loop.round, 1);
 
-    // Tab strip renders [1/3] badge cleanly
+    // Tab strip renders [1/3] badge cleanly inside unnested button.tab-select with sibling button.tab-close
     const mockTabList = env.doc.createElement('div');
     ctrl.renderRightTabs(mockTabList);
-    const badgeNode = mockTabList.children[0].children.find((c) => c.className === 'tab-loop-badge');
+    const tabItem = mockTabList.children[0];
+    assert.strictEqual(tabItem._attrs.role, 'none');
+    const selectBtn = tabItem.children.find((c) => c.className === 'tab-select');
+    const closeBtn = tabItem.children.find((c) => c.className === 'tab-close');
+    assert.ok(selectBtn && String(selectBtn.tagName).toLowerCase() === 'button' && selectBtn._attrs.role === 'tab');
+    assert.ok(closeBtn && String(closeBtn.tagName).toLowerCase() === 'button');
+    assert.strictEqual(selectBtn.children.some((c) => c.className === 'tab-close'), false, 'close button must not be nested inside role="tab"');
+    const badgeNode = selectBtn.children.find((c) => c.className === 'tab-loop-badge');
     assert.ok(badgeNode && badgeNode.textContent === '[1/3]');
 
     // Live edit criteria while round 1 runs

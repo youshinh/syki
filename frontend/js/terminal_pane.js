@@ -2336,9 +2336,7 @@
         const item = doc.createElement('div');
         const isActive = s.id === activeId;
         item.className = 'tab-item' + (isActive ? ' active' : '');
-        item.setAttribute('role', 'tab');
-        item.setAttribute('aria-selected', isActive ? 'true' : 'false');
-        item.setAttribute('tabindex', isActive ? '0' : '-1');
+        item.setAttribute('role', 'none');
         const d = (typeof window !== 'undefined' && window.TabStrip && typeof window.TabStrip.distanceOf === 'function')
           ? window.TabStrip.distanceOf(idx, activeIdx)
           : Math.abs(idx - activeIdx);
@@ -2348,14 +2346,18 @@
         if (!item.dataset) item.dataset = {};
         item.dataset.agentSessionId = s.id;
         item.title = s.dir ? `${s.title}\n${s.dir}` : s.title;
-        item.onclick = (e) => {
-          if (e.target && e.target.closest && e.target.closest('.tab-close')) return;
-          selectSession(s.id);
-        };
+
+        const selectBtn = doc.createElement('button');
+        selectBtn.type = 'button';
+        selectBtn.className = 'tab-select';
+        selectBtn.setAttribute('role', 'tab');
+        selectBtn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+        selectBtn.setAttribute('tabindex', isActive ? '0' : '-1');
+        selectBtn.onclick = () => selectSession(s.id);
 
         const dot = doc.createElement('span');
         dot.className = 'agent-tab-dot' + (s.running ? ' running' : '');
-        item.appendChild(dot);
+        selectBtn.appendChild(dot);
 
         const titleSpan = doc.createElement('span');
         titleSpan.className = 'tab-title';
@@ -2364,20 +2366,23 @@
           e.stopPropagation();
           beginRenameSession(s.id);
         };
-        item.appendChild(titleSpan);
+        selectBtn.appendChild(titleSpan);
 
         const sessionLoop = getLoopForSession(s.id);
         if (sessionLoop && (sessionLoop.phase === 'maker' || sessionLoop.phase === 'checker')) {
           const loopBadge = doc.createElement('span');
           loopBadge.className = 'tab-loop-badge';
           loopBadge.textContent = `[${sessionLoop.round}/${sessionLoop.maxRounds}]`;
-          item.appendChild(loopBadge);
+          selectBtn.appendChild(loopBadge);
         }
+
+        item.appendChild(selectBtn);
 
         const closeBtn = doc.createElement('button');
         closeBtn.type = 'button';
         closeBtn.className = 'tab-close';
         closeBtn.title = t('closeTabTitle', 'Close');
+        closeBtn.setAttribute('data-i18n-title', 'closeTabTitle');
         closeBtn.textContent = '×';
         closeBtn.onclick = (e) => {
           e.stopPropagation();

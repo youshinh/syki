@@ -452,10 +452,17 @@
         return doc.activeElement === bar;
       }
       if (!bar || typeof bar.querySelectorAll !== 'function') return false;
+      if (typeof bar.getAttribute === 'function' && bar.getAttribute('data-side') && typeof bar.querySelector === 'function') {
+        const activeTab = bar.querySelector('[role="tab"][tabindex="0"]');
+        if (activeTab && !activeTab.disabled && visible(activeTab) && typeof activeTab.focus === 'function') {
+          activeTab.focus();
+          if (doc.activeElement === activeTab) return true;
+        }
+      }
       const all = bar.querySelectorAll('button, [tabindex="0"]');
       for (let i = 0; i < all.length; i++) {
         const el = all[i];
-        if (el.disabled || !visible(el) || typeof el.focus !== 'function') continue;
+        if (el.disabled || (typeof el.getAttribute === 'function' && el.getAttribute('tabindex') === '-1') || !visible(el) || typeof el.focus !== 'function') continue;
         el.focus();
         if (doc.activeElement === el) return true;
       }

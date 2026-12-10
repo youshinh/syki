@@ -2818,12 +2818,13 @@
 
     // The unsaved dot and the "!" are elements that exist only while they apply (flows and tests look for them); the stylesheet puts
     // them after the name (flex order), so they are appended here.
+    const hostEl = v.selectEl || el;
     if (dirty !== !!v.dotEl) {
       if (dirty) {
         v.dotEl = document.createElement('span');
         v.dotEl.className = 'tab-dirty-dot';
         v.dotEl.textContent = '●';
-        el.appendChild(v.dotEl);
+        hostEl.appendChild(v.dotEl);
       } else {
         detachNode(v.dotEl);
         v.dotEl = null;
@@ -2841,7 +2842,7 @@
           v.warnEl = document.createElement('span');
           v.warnEl.className = 'tab-conflict-mark';
           v.warnEl.textContent = '!';
-          el.appendChild(v.warnEl);
+          hostEl.appendChild(v.warnEl);
         }
         v.warnEl.title = warnTitle;
       }
@@ -2851,7 +2852,8 @@
     // one tab stop: the selected tab (the arrow keys move the focus along the rest, tabindex -1)
     const tabindex = active ? '0' : '-1';
     if (v.tabindex !== tabindex) {
-      el.setAttribute('tabindex', tabindex);
+      hostEl.setAttribute('tabindex', tabindex);
+      hostEl.setAttribute('aria-selected', active ? 'true' : 'false');
       v.tabindex = tabindex;
     }
     // the shading: how far this tab is from the selected one (css/style.css fills the tab by it)
@@ -2862,12 +2864,19 @@
     }
   }
 
+  function focusTabItem(el, opts) {
+    if (!el) return;
+    const v = tabViews.get(el);
+    const target = (v && v.selectEl) || el;
+    if (target && typeof target.focus === 'function') target.focus(opts);
+  }
+
   function makeTabEl(tab, strip) {
     const id = tab.id;
     const el = document.createElement('div');
     el.className = 'tab-item';
     el.dataset.tabId = id;
-    el.setAttribute('tabindex', '-1');
+    el.setAttribute('role', 'none');
     el.addEventListener('contextmenu', () => {
       contextMenuTargetTabId = id;
     });
@@ -2880,19 +2889,39 @@
       }
     });
 
+    const selectEl = document.createElement('button');
+    selectEl.type = 'button';
+    selectEl.className = 'tab-select';
+    selectEl.setAttribute('role', 'tab');
+    selectEl.setAttribute('aria-selected', 'false');
+    selectEl.setAttribute('tabindex', '-1');
+
     const titleEl = document.createElement('span');
     titleEl.className = 'tab-title';
-    el.appendChild(titleEl);
+    selectEl.appendChild(titleEl);
+    el.appendChild(selectEl);
 
-    const closeEl = document.createElement('span');
+    const closeEl = document.createElement('button');
+    closeEl.type = 'button';
     closeEl.className = 'tab-close';
     closeEl.textContent = '×';
     closeEl.title = t('closeTabTitle');
     closeEl.setAttribute('data-i18n-title', 'closeTabTitle'); // applyLanguage() retitles it when the UI language changes
-    closeEl.onclick = (e) => closeTab(id, e);
+    closeEl.onclick = (e) => {
+      const viaKeyboard = !!(e && e.detail === 0);
+      const at = tabs.findIndex((x) => x.id === id);
+      Promise.resolve(closeTab(id, e)).then(() => {
+        if (!viaKeyboard || tabs.some((x) => x.id === id)) return;
+        const now = document.activeElement;
+        if (now && now !== document.body) return;
+        const left = tabs.map((x) => x.id);
+        const next = left.length ? strip.els.get(left[Math.min(Math.max(0, at), left.length - 1)]) : null;
+        if (next) focusTabItem(next);
+      });
+    };
     el.appendChild(closeEl);
 
-    tabViews.set(el, { titleEl, closeEl, dotEl: null, warnEl: null, title: undefined, tip: undefined, warnTitle: '', tabindex: '-1', d: -1 });
+    tabViews.set(el, { selectEl, titleEl, closeEl, dotEl: null, warnEl: null, title: undefined, tip: undefined, warnTitle: '', tabindex: '-1', d: -1 });
     return el;
   }
 
@@ -2922,7 +2951,8 @@
     // A tab with the keyboard focus keeps it when the list had to change shape (a tab closed or moved): the element is the same, but
     // taking it out of the list and putting it back drops the focus.
     const focused = document.activeElement;
-    const focusedId = focused && focused.dataset && focused.dataset.tabId !== undefined && els.get(focused.dataset.tabId) === focused ? focused.dataset.tabId : null;
+    const focusedId = focused ? tabIdOfNode(focused, strip) : null;
+    const focusedClose = !!(focusedId !== null && focused && focused.closest && focused.closest('.tab-close'));
     let structural = false;
     if (window.TabStrip) {
       structural = window.TabStrip.reconcile(listEl, tabs, els, {
@@ -2946,7 +2976,9 @@
     }
     if (structural && focusedId !== null) {
       const el = els.get(focusedId);
-      if (el && document.activeElement !== el && (!document.activeElement || document.activeElement === document.body)) el.focus({ preventScroll: true });
+      const v = el ? tabViews.get(el) : null;
+      const target = focusedClose ? (v && v.closeEl) : ((v && v.selectEl) || el);
+      if (target && document.activeElement !== target && (!document.activeElement || document.activeElement === document.body)) target.focus({ preventScroll: true });
     }
   }
 
@@ -3053,7 +3085,7 @@
         }
         // The press gave the dragged tab the focus, and a strip with the focus in it stays open: the note has it back, as after a click.
         const held = document.activeElement;
-        if (held && held.dataset && held.dataset.tabId !== undefined && tabStrips.some((st) => st.els.get(held.dataset.tabId) === held)) {
+        if (held && tabStrips.some((st) => tabIdOfNode(held, st) !== null)) {
           const ed = getActiveEditor();
           if (ed && typeof ed.focus === 'function') ed.focus();
         }
@@ -3096,6 +3128,7 @@
       const id = tabIdOfNode(e.target, strip);
       if (id === null || e.ctrlKey || e.metaKey) return;
       if (e.key === 'Enter' || e.key === ' ') {
+        if (e.target && e.target.closest && e.target.closest('.tab-close')) return;
         e.preventDefault();
         handleTabClick(id, e.altKey, strip.pane);
         return;
@@ -3112,7 +3145,7 @@
           if (now && now !== document.body) return;
           const left = tabs.map((x) => x.id);
           const next = left.length ? strip.els.get(left[Math.min(at, left.length - 1)]) : null;
-          if (next && typeof next.focus === 'function') next.focus();
+          if (next) focusTabItem(next);
         });
         return;
       }
@@ -3120,7 +3153,7 @@
       if (to >= 0) {
         e.preventDefault();
         const el = strip.els.get(ids[to]);
-        if (el && typeof el.focus === 'function') el.focus();
+        if (el) focusTabItem(el);
       }
     });
   });

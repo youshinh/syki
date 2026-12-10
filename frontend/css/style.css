@@ -237,7 +237,26 @@ body.dark-theme {
   opacity: 0;
 }
 
-.tab-item:focus-visible {
+.tab-item .tab-select {
+  flex: 1 1 auto;
+  min-width: max(var(--tab-hit-w), calc(var(--tab-fill-w) + 14px));
+  height: 100%;
+  display: flex;
+  align-items: center;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  cursor: inherit;
+}
+
+.tab-item:focus-visible,
+.tab-item .tab-select:focus-visible {
   outline: 2px solid currentColor;
   outline-offset: -4px;
 }
@@ -329,7 +348,7 @@ body.dark-theme {
   position: absolute;
   inset: -4px;
 }
-.tab-index:is(:hover, :focus-within) .tab-item:is(:hover, :focus-visible, .active) .tab-close {
+.tab-index:is(:hover, :focus-within) .tab-item:is(:hover, :focus-visible, :focus-within, .active) .tab-close {
   opacity: 1;
   pointer-events: auto;
   transition-delay: 0s;
@@ -439,6 +458,10 @@ body.dark-theme {
 .tab-index[data-side="right"] .tab-item {
   flex-direction: row-reverse;
 }
+.tab-index[data-side="right"] .tab-item .tab-select {
+  flex-direction: row-reverse;
+  text-align: right;
+}
 .tab-index[data-side="right"] .tab-item::before {
   left: auto;
   right: 0;
@@ -489,7 +512,7 @@ body.tabs-pinned .tab-index .tab-title {
   pointer-events: auto !important;
   transition: none !important;
 }
-body.tabs-pinned .tab-index .tab-item:is(:hover, :focus-visible, .active) .tab-close {
+body.tabs-pinned .tab-index .tab-item:is(:hover, :focus-visible, :focus-within, .active) .tab-close {
   opacity: 1 !important;
   pointer-events: auto !important;
 }
@@ -607,7 +630,7 @@ body.tabs-pinned #header #header-title {
 .tab-index.dock-live .tab-item.has-conflict::after {
   opacity: calc(1 - var(--st, 0));
 }
-.tab-index.dock-live .tab-item:is(:hover, :focus-visible, .active) .tab-close {
+.tab-index.dock-live .tab-item:is(:hover, :focus-visible, :focus-within, .active) .tab-close {
   opacity: var(--st, 0);
 }
 .tab-index.dock-live .tab-index-btn {
@@ -655,6 +678,8 @@ body.tab-dock-off .tab-index.dock-live {
     box-shadow: none;
   }
   .tab-item:focus-visible,
+  .tab-item .tab-select:focus-visible,
+  .tab-item .tab-close:focus-visible,
   .tab-index-btn:focus-visible {
     outline: 2px solid Highlight;
   }
@@ -5307,7 +5332,13 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   justify-content: center;
   height: 18px;
   padding: 0 5px;
+  margin: 0;
+  border: 0;
   border-left: 1px solid var(--veil-45);
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
   opacity: 0.9;
   cursor: pointer;
 }
@@ -6772,6 +6803,9 @@ body.tabs-top #tab-index-left .tab-item.is-dirty::after,
 body.tabs-top #tab-index-left .tab-item.has-conflict::after {
   left: 4px;
 }
+body.tabs-top #tab-index-left .tab-item .tab-select {
+  min-width: 0;
+}
 body.tabs-top #tab-index-left .tab-title {
   opacity: 1 !important;
   pointer-events: auto !important;
@@ -6780,7 +6814,7 @@ body.tabs-top #tab-index-left .tab-title {
   min-width: 0;
   transition: none !important;
 }
-body.tabs-top #tab-index-left .tab-item:is(:hover, :focus-visible, .active) .tab-close {
+body.tabs-top #tab-index-left .tab-item:is(:hover, :focus-visible, :focus-within, .active) .tab-close {
   opacity: 1 !important;
   pointer-events: auto !important;
 }
