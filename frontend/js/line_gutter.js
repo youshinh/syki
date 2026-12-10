@@ -76,15 +76,66 @@
 
   // ---- measuring -------------------------------------------------------------------------------
 
-  const states = new WeakMap(); // editor -> { mirror, cache, sig, mirrorSig, lastText, lastWidth, lastFontSize, lastRows }
+  const states = new WeakMap(); // editor -> { mirror, cache, sig, mirrorSig, lastText, lastWidth, lastFontSize, lastRows, metricsDirty, cachedWidth, cachedFontSizeInline, cachedStyle }
 
   function stateOf(editor) {
     let st = states.get(editor);
     if (!st) {
-      st = { mirror: null, cache: new Map(), sig: '', mirrorSig: '', lastText: null, lastWidth: -1, lastFontSize: '', lastRows: null };
+      st = {
+        mirror: null,
+        cache: new Map(),
+        sig: '',
+        mirrorSig: '',
+        lastText: null,
+        lastWidth: -1,
+        lastFontSize: '',
+        lastRows: null,
+        metricsDirty: true,
+        cachedWidth: 0,
+        cachedFontSizeInline: '',
+        cachedStyle: null
+      };
       states.set(editor, st);
     }
     return st;
+  }
+
+  function invalidate(editor) {
+    if (!editor) return;
+    const st = states.get(editor);
+    if (!st) return;
+    st.metricsDirty = true;
+    st.cachedWidth = 0;
+    st.cachedStyle = null;
+  }
+
+  function readStyleMetrics(editor) {
+    const cs = global.getComputedStyle(editor);
+    const fontSizeNum = parseFloat(cs.fontSize) || 14;
+    const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+    const tabSizeNum = parseInt(cs.tabSize, 10) || 4;
+    const lineHeightNum = parseFloat(cs.lineHeight) || fontSizeNum * 1.6;
+    const styleSig = [
+      cs.fontFamily, cs.fontSize, cs.fontWeight, cs.lineHeight, cs.letterSpacing,
+      cs.tabSize, cs.padding, cs.whiteSpace, cs.wordBreak, cs.overflowWrap
+    ].join('|');
+    return {
+      fontFamily: cs.fontFamily,
+      fontSize: cs.fontSize,
+      fontWeight: cs.fontWeight,
+      lineHeight: cs.lineHeight,
+      letterSpacing: cs.letterSpacing,
+      padding: cs.padding,
+      tabSize: cs.tabSize,
+      whiteSpace: cs.whiteSpace,
+      wordBreak: cs.wordBreak,
+      overflowWrap: cs.overflowWrap,
+      fontSizeNum: fontSizeNum,
+      padX: padX,
+      tabSizeNum: tabSizeNum,
+      lineHeightNum: lineHeightNum,
+      styleSig: styleSig
+    };
   }
 
   function makeMirror() {
@@ -146,25 +197,35 @@
   function rowsFor(editor) {
     if (!editor || !global.document || typeof global.getComputedStyle !== 'function') return null;
     const text = editor.value;
-    const width = editor.clientWidth;
     const fontSizeInline = (editor.style && editor.style.fontSize) || '';
     const st = stateOf(editor);
     if (typeof text !== 'string' || text.length === 0 || text.length > MAX_CHARS) {
       st.lastText = text;
-      st.lastWidth = width;
+      st.lastWidth = -1;
       st.lastFontSize = fontSizeInline;
       st.lastRows = null;
       return null;
     }
+    const hasResizeObserver = typeof global.ResizeObserver === 'function';
+    let width;
+    if (!hasResizeObserver || st.metricsDirty || !(st.cachedWidth > 0)) {
+      width = editor.clientWidth;
+      st.cachedWidth = width;
+    } else {
+      width = st.cachedWidth;
+    }
     if (!(width > 0)) return null;
-    if (st.lastText === text && st.lastWidth === width && st.lastFontSize === fontSizeInline) {
+    if (!st.metricsDirty && st.lastText === text && st.lastWidth === width && st.lastFontSize === fontSizeInline) {
       return st.lastRows;
     }
-    const cs = global.getComputedStyle(editor);
-    const fontSize = parseFloat(cs.fontSize) || 14;
-    const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
-    const tabSize = parseInt(cs.tabSize, 10) || 4;
-    const scan = findLongLines(text, wrapUnits(width - padX, fontSize), tabSize);
+    let style = st.cachedStyle;
+    if (!style || st.metricsDirty || st.cachedFontSizeInline !== fontSizeInline) {
+      style = readStyleMetrics(editor);
+      st.cachedStyle = style;
+      st.cachedFontSizeInline = fontSizeInline;
+      st.metricsDirty = false;
+    }
+    const scan = findLongLines(text, wrapUnits(width - style.padX, style.fontSizeNum), style.tabSizeNum);
     if (scan.long.length === 0) {
       st.lastText = text;
       st.lastWidth = width;
@@ -173,9 +234,8 @@
       return null;
     }
 
-    const lineHeight = parseFloat(cs.lineHeight) || fontSize * 1.6;
-    const sig = [cs.fontFamily, cs.fontSize, cs.fontWeight, cs.lineHeight, cs.letterSpacing, cs.tabSize,
-      cs.padding, cs.whiteSpace, cs.wordBreak, cs.overflowWrap, width].join('|');
+    const lineHeight = style.lineHeightNum;
+    const sig = style.styleSig + '|' + width;
     if (st.sig !== sig || st.cache.size > MAX_CACHE) {
       st.cache.clear();
       st.sig = sig;
@@ -187,7 +247,7 @@
       if (hit !== undefined) rows[scan.long[k].i] = hit;
       else missing.push(scan.long[k]);
     }
-    if (missing.length) measure(editor, st, cs, width, lineHeight, missing, rows);
+    if (missing.length) measure(editor, st, style, width, lineHeight, missing, rows);
     let result = rows;
     if (st.lastRows && st.lastRows.length === rows.length) {
       let same = true;
@@ -203,14 +263,15 @@
     return result;
   }
 
-  global.LineGutter = { rowsFor: rowsFor, gutterBlockText: gutterBlockText };
+  global.LineGutter = { rowsFor: rowsFor, gutterBlockText: gutterBlockText, invalidate: invalidate };
 
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       wrapUnits: wrapUnits,
       findLongLines: findLongLines,
       gutterBlockText: gutterBlockText,
-      rowsFor: rowsFor
+      rowsFor: rowsFor,
+      invalidate: invalidate
     };
   }
 })(typeof window !== 'undefined' ? window : globalThis);
