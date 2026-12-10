@@ -24,14 +24,14 @@ use crate::ghost::{GHOST_RUNTIME_SHA256, GHOST_RUNTIME_SIZE, GHOST_RUNTIME_URL};
 use crate::llm::{DecisionChoice, DecisionConfig, DecisionResult, LlmConfig};
 use crate::rpc_dispatch::EventSender;
 
-pub const DECISION_MODEL_ID: &str = "syki-decision-v1.2";
-pub const DECISION_MODEL_VERSION: &str = "v1.2";
-pub const DECISION_MODEL_FILE: &str = "syki-decision-v1.2-Q4_K_M.gguf";
+pub const DECISION_MODEL_ID: &str = "syki-decision-v2";
+pub const DECISION_MODEL_VERSION: &str = "v2";
+pub const DECISION_MODEL_FILE: &str = "syki-decision-v2-16l-Q4_K_M.gguf";
 pub const DECISION_MODEL_URL: &str =
-    "https://huggingface.co/youshinh/syki-decision/resolve/main/syki-decision-v1.2-Q4_K_M.gguf";
+    "https://huggingface.co/youshinh/syki-decision/resolve/main/syki-decision-v2-16l-Q4_K_M.gguf";
 pub const DECISION_MODEL_SHA256: &str =
-    "c9621e565d3531f4125af17d5c52f51276fbeed53cea5f0d9ff2141b571fd46b";
-pub const DECISION_MODEL_SIZE: u64 = 85_622_720;
+    "0c845aa47a43c0b50f471c1c1d6d132a755cacb73931e1a42b1c74a26647ba11";
+pub const DECISION_MODEL_SIZE: u64 = 171_840_224;
 
 pub const DECISION_RUNTIME_FILE: &str = "llama-server.exe";
 pub const DECISION_RUNTIME_URL: &str = GHOST_RUNTIME_URL;
@@ -44,7 +44,7 @@ pub const DECISION_DEFAULT_THREADS: usize = 6;
 pub const DECISION_DEFAULT_SIDE_EFFECT_TEMP: f64 = 1.5;
 pub const DECISION_DEFAULT_SIDE_EFFECT_THRESHOLD: f64 = 0.75;
 
-pub const DECISION_LICENSE_NOTICE: &str = "syki-decision is derived from Google's Gemma 3 (FunctionGemma 270M) and is provided under and subject to the Gemma Terms of Use (https://ai.google.dev/gemma/terms).";
+pub const DECISION_LICENSE_NOTICE: &str = "syki-decision v2 is derived from Qwen/Qwen3-0.6B and is licensed under the Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0).";
 
 const IDLE_SLEEP_SECS: u64 = 300;
 const HEALTH_POLL_TIMEOUT_MS: u64 = 15_000;
@@ -908,7 +908,7 @@ pub fn get_decision_status(data_dir: &Path) -> Value {
         "runtimeSize": DECISION_RUNTIME_SIZE,
         "totalSize": DECISION_MODEL_SIZE + if runtime_installed { 0 } else { DECISION_RUNTIME_SIZE },
         "presetBaseUrl": DECISION_PRESET_BASE_URL,
-        "license": "Gemma Terms of Use",
+        "license": "Apache 2.0",
         "licenseNotice": DECISION_LICENSE_NOTICE,
         "recommended": {
             "threads": DECISION_DEFAULT_THREADS,
@@ -1649,10 +1649,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp_dir);
         std::fs::create_dir_all(&tmp_dir).unwrap();
         let st = get_decision_status(&tmp_dir);
-        assert_eq!(st["id"], "syki-decision-v1.2");
+        assert_eq!(st["id"], "syki-decision-v2");
         assert_eq!(st["installed"], false);
         assert_eq!(st["modelSize"], DECISION_MODEL_SIZE);
-        assert_eq!(st["license"], "Gemma Terms of Use");
+        assert_eq!(st["license"], "Apache 2.0");
         assert_eq!(st["recommended"]["threads"], 6);
 
         let ddir = tmp_dir.join("decision");

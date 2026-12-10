@@ -670,6 +670,8 @@ mod tests {
         assert_eq!(r1.len(), 1);
 
         // Subdirectory creation + file add + file delete must be reflected.
+        // Wait past Windows filesystem mtime tick (~15.6ms) so directory mtimes advance deterministically.
+        std::thread::sleep(Duration::from_millis(30));
         let sub = dir.join("nested");
         std::fs::create_dir_all(&sub).unwrap();
         let sub_file = sub.join("note.md");
@@ -677,6 +679,7 @@ mod tests {
         let r2 = search_scraps_parallel(&dir, "subdir_secret_word", 10, &ScrapFilter::default());
         assert_eq!(r2.len(), 1);
 
+        std::thread::sleep(Duration::from_millis(30));
         std::fs::remove_file(&sub_file).unwrap();
         let r3 = search_scraps_parallel(&dir, "subdir_secret_word", 10, &ScrapFilter::default());
         assert_eq!(r3.len(), 0);
