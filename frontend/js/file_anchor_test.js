@@ -358,6 +358,66 @@ const FA = require('./file_anchor.js');
       allowedOpenCases.map(([, expected]) => expected)
     );
 
+    // ---- handleDrop / insertOneFile backend rejection handling ----------------------------------
+    const prevFileReader = global.FileReader;
+    const dropToasts = [];
+    const insertedChunks = [];
+    const notifyCalls = [];
+    global.FileReader = class MockFileReader {
+      readAsDataURL(file) {
+        this.result = 'data:application/octet-stream;base64,' + Buffer.from(file.content || 'abc').toString('base64');
+        if (typeof this.onload === 'function') this.onload();
+      }
+    };
+    global.backend = {
+      importAssetFile: async (_dir, name) => {
+        if (/\.(exe|bat|ps1|svg|html)$/i.test(name)) {
+          throw new Error('disallowed asset extension: ' + name.split('.').pop().toLowerCase());
+        }
+        return { relPath: './assets/' + name, fileUrl: 'file:///C:/notes/assets/' + name };
+      }
+    };
+    global.SykiBridge = {
+      getNoteDir: async () => 'C:\\Users\\alice\\notes',
+      showMessage: (msg) => { dropToasts.push(msg); },
+      insertTextWithUndo: (text) => { insertedChunks.push(text); },
+      notifyEdited: () => { notifyCalls.push(true); }
+    };
+
+    try {
+      const editor = { value: '', parentElement: null };
+      const rejectedDrop = await global.FileAnchor.handleDrop({
+        preventDefault() {},
+        dataTransfer: { types: ['Files'], files: [{ name: 'payload.exe', size: 12, content: 'MZ' }] }
+      }, editor);
+      assert.strictEqual(rejectedDrop, true);
+      assert.strictEqual(insertedChunks.length, 0, 'rejected import must not insert any markdown link');
+      assert.strictEqual(notifyCalls.length, 0, 'rejected import must not mark editor edited');
+      assert.strictEqual(dropToasts.length, 1, 'rejected import must show an error toast');
+      assert.ok(
+        dropToasts[0].includes('payload.exe') && dropToasts[0].includes('disallowed asset extension: exe'),
+        'toast should surface filename and backend rejection reason, got: ' + dropToasts[0]
+      );
+
+      const mixedDrop = await global.FileAnchor.handleDrop({
+        preventDefault() {},
+        dataTransfer: {
+          types: ['Files'],
+          files: [
+            { name: 'script.ps1', size: 10, content: 'echo 1' },
+            { name: 'report.pdf', size: 20, content: '%PDF' }
+          ]
+        }
+      }, editor);
+      assert.strictEqual(mixedDrop, true);
+      assert.strictEqual(dropToasts.length, 2, 'rejected file in mixed drop must show toast');
+      assert.ok(dropToasts[1].includes('script.ps1'), 'toast should mention rejected file name');
+      assert.deepStrictEqual(insertedChunks, ['[report.pdf](./assets/report.pdf)\n']);
+      assert.strictEqual(notifyCalls.length, 1);
+    } finally {
+      global.FileReader = prevFileReader;
+    }
+
     console.log('file_anchor_test.js: all assertions passed');
   } finally {
     global.backend = prevBackend;
