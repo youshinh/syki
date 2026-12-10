@@ -4975,7 +4975,7 @@
       if (ghostSuggestionSpan.textContent !== '') {
         ghostSuggestionSpan.textContent = '';
       }
-    } else {
+    } else if (ghostOverlayEl.firstChild) {
       ghostOverlayEl.innerHTML = '';
     }
   }
@@ -5132,6 +5132,9 @@
     }
   }
   function syncCodeBlockIMEMode(editor) {
+    if (!config.general || config.general.imeGuardian === false) return;
+    if (!window.backend || !window.backend.setIMEMode) return;
+    if (platformCapabilities.nativeImeSwitch === false) return;
     if (IME_SYNC_DEBOUNCE_MS <= 0) {
       syncCodeBlockIMEModeNow(editor);
       return;

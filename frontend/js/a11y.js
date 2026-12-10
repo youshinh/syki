@@ -248,29 +248,35 @@
       list.setAttribute('role', 'tablist');
       list.setAttribute('aria-orientation', 'vertical');
     });
+    const setAttr = function (el, k, v) {
+      if (el.getAttribute(k) !== v) el.setAttribute(k, v);
+    };
+    const rmAttr = function (el, k) {
+      if (el.hasAttribute(k)) el.removeAttribute(k);
+    };
     const apply = function () {
       const two = !!(right && !right.hidden);
       lists.forEach(function (list) {
         const isRight = list.id === 'tabs-list-right';
-        list.setAttribute('aria-label', isRight ? phrase('tabIndexRightAria', 'Tabs of the right page') : (two ? phrase('tabIndexLeftAria', 'Tabs of the left page') : phrase('allTabsHead', 'Tabs')));
+        setAttr(list, 'aria-label', isRight ? phrase('tabIndexRightAria', 'Tabs of the right page') : (two ? phrase('tabIndexLeftAria', 'Tabs of the left page') : phrase('allTabsHead', 'Tabs')));
         list.querySelectorAll('.tab-item').forEach(function (t) {
           const select = t.querySelector('.tab-select');
           if (!select) return;
-          t.setAttribute('role', 'none');
-          t.removeAttribute('aria-selected');
-          t.removeAttribute('aria-label');
-          select.setAttribute('role', 'tab');
-          select.setAttribute('aria-selected', t.classList.contains('active') ? 'true' : 'false');
+          setAttr(t, 'role', 'none');
+          rmAttr(t, 'aria-selected');
+          rmAttr(t, 'aria-label');
+          setAttr(select, 'role', 'tab');
+          setAttr(select, 'aria-selected', t.classList.contains('active') ? 'true' : 'false');
           const name = (select.querySelector('.tab-title') || select).textContent.replace(/[●×\s]+$/g, '').trim();
-          select.setAttribute('aria-label', tabLabel(name, !!t.querySelector('.tab-dirty-dot')));
+          setAttr(select, 'aria-label', tabLabel(name, !!t.querySelector('.tab-dirty-dot')));
           const close = t.querySelector('.tab-close');
           if (close) {
             if (close.tagName === 'BUTTON') {
-              close.removeAttribute('role');
+              rmAttr(close, 'role');
             } else {
-              close.setAttribute('role', 'button');
+              setAttr(close, 'role', 'button');
             }
-            close.setAttribute('aria-label', closeLabel(name));
+            setAttr(close, 'aria-label', closeLabel(name));
           }
         });
       });
