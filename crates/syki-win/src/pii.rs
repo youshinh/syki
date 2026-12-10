@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -195,9 +196,18 @@ fn resolve_model_paths(data_dir: &Path) -> Option<(PathBuf, PathBuf, Option<Path
 }
 
 fn sha256_file(path: &Path) -> Result<String, String> {
-    let bytes = fs::read(path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+    let mut file =
+        fs::File::open(path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
     let mut hasher = Sha256::new();
-    hasher.update(&bytes);
+    let mut buf = [0u8; 65536];
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => hasher.update(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(format!("Failed to read {}: {e}", path.display())),
+        }
+    }
     Ok(format!("{:x}", hasher.finalize()))
 }
 
@@ -263,7 +273,6 @@ pub fn get_status(data_dir: &Path) -> PiiModelStatus {
     match resolve_model_paths(data_dir) {
         Some((m, t, _)) => {
             let size_bytes = fs::metadata(&m).map(|md| md.len()).unwrap_or(0);
-            let sha = sha256_file(&m).ok();
             PiiModelStatus {
                 available: true,
                 installed: prod_installed,
@@ -272,7 +281,7 @@ pub fn get_status(data_dir: &Path) -> PiiModelStatus {
                 size_bytes,
                 model_path: Some(m.to_string_lossy().into_owned()),
                 tokenizer_path: Some(t.to_string_lossy().into_owned()),
-                sha256: sha,
+                sha256: None,
                 error: None,
             }
         }
@@ -1258,5 +1267,110 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn make_temp_test_dir(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "syki-pii-unit-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn test_sha256_file_empty_small_and_multichunk() {
+        let dir = make_temp_test_dir("sha256");
+
+        // Empty file
+        let empty_path = dir.join("empty.bin");
+        fs::write(&empty_path, b"").unwrap();
+        assert_eq!(
+            sha256_file(&empty_path).unwrap(),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+
+        // Small file (< 64 KiB)
+        let small_bytes = b"syki-filter streaming sha256 test payload";
+        let small_path = dir.join("small.bin");
+        fs::write(&small_path, small_bytes).unwrap();
+        let expected_small = format!("{:x}", Sha256::digest(small_bytes));
+        assert_eq!(sha256_file(&small_path).unwrap(), expected_small);
+
+        // Multi-chunk file (> 64 KiB, non-aligned length)
+        let multi_bytes: Vec<u8> = (0..(65536 * 3 + 12345))
+            .map(|i| ((i * 31 + 17) % 256) as u8)
+            .collect();
+        let multi_path = dir.join("multi.bin");
+        fs::write(&multi_path, &multi_bytes).unwrap();
+        let expected_multi = format!("{:x}", Sha256::digest(&multi_bytes));
+        assert_eq!(sha256_file(&multi_path).unwrap(), expected_multi);
+
+        // Missing file preserves exact error prefix for Fail-Closed callers
+        let missing_path = dir.join("does-not-exist.onnx");
+        let err = sha256_file(&missing_path).unwrap_err();
+        assert!(
+            err.starts_with(&format!("Failed to read {}:", missing_path.display())),
+            "unexpected error format: {err}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_get_status_metadata_only_skips_hashing() {
+        let dir = make_temp_test_dir("status");
+        let pii_dir = dir.join("pii");
+        fs::create_dir_all(&pii_dir).unwrap();
+
+        let model_bytes = vec![0xABu8; 4096];
+        let model_path = pii_dir.join(PII_MODEL_FILE);
+        let tok_path = pii_dir.join(PII_TOKENIZER_FILE);
+        fs::write(&model_path, &model_bytes).unwrap();
+        fs::write(&tok_path, b"{}").unwrap();
+
+        let status = get_status(&dir);
+        assert!(status.available);
+        assert!(status.installed);
+        assert_eq!(status.size_bytes, model_bytes.len() as u64);
+        assert_eq!(status.sha256, None);
+        assert_eq!(
+            status.model_path.as_deref(),
+            Some(model_path.to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            status.tokenizer_path.as_deref(),
+            Some(tok_path.to_string_lossy().as_ref())
+        );
+        assert_eq!(status.error, None);
+
+        // JSON schema must retain the `sha256` field as null
+        let serialized = serde_json::to_value(&status).unwrap();
+        assert!(serialized.get("sha256").is_some());
+        assert!(serialized["sha256"].is_null());
+
+        // When model files are absent (and no dev fallback exists), status reports unavailable
+        let empty_dir = make_temp_test_dir("status-empty");
+        let dev_fallback_present = Path::new(
+            "tools/pii/artifacts/bilingual_modernbert/onnx/model_int8_full.onnx",
+        )
+        .is_file()
+            || Path::new("tools/pii/artifacts/stage2_modernbert/onnx/model_int8_full.onnx")
+                .is_file();
+        if !dev_fallback_present {
+            let missing = get_status(&empty_dir);
+            assert!(!missing.available);
+            assert!(!missing.installed);
+            assert_eq!(missing.size_bytes, 0);
+            assert_eq!(missing.sha256, None);
+            assert!(missing.error.is_some());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&empty_dir);
     }
 }
