@@ -242,6 +242,7 @@
       <div id="find-replace-bar" class="find-replace-bar hidden" data-syki-part="find-bar">
         <div class="find-row">
           <button id="btn-toggle-replace" data-i18n-title="tipToggleReplace" class="btn-icon" title="Toggle Replace (Ctrl+H)">▶</button>
+          <label for="find-input" class="find-field-label" data-i18n="findLabel">Find</label>
           <div class="find-input-wrap">
             <input type="text" id="find-input" placeholder="Find..." data-i18n-placeholder="findPlaceholder" spellcheck="false">
             <span id="find-count" class="find-count" role="status" aria-live="polite">0/0</span>
@@ -254,6 +255,7 @@
           <button id="btn-find-close" data-i18n-title="tipCloseEsc" class="btn-icon" title="Close (Esc)">✕</button>
         </div>
         <div id="replace-row" class="replace-row hidden">
+          <label for="replace-input" class="find-field-label" data-i18n="replaceLabel">Replace</label>
           <div class="find-input-wrap replace-input-wrap">
             <input type="text" id="replace-input" placeholder="Replace..." data-i18n-placeholder="replacePlaceholder" spellcheck="false">
           </div>
@@ -264,7 +266,7 @@
       <!-- In-Place Non-Modal Ask Bar (Ctrl+L): the chip names what the question is about (selection / current line / whole note) -->
       <div id="inline-prompt-bar" class="inline-prompt-bar hidden" data-syki-part="inline-bar">
         <div class="inline-prompt-row">
-          <div id="inline-prompt-badge" class="inline-prompt-badge">AI</div>
+          <label id="inline-prompt-badge" class="inline-prompt-badge" for="inline-prompt-input" data-i18n="badgeAsk">Ask</label>
           <input type="text" id="inline-prompt-input" list="inline-prompt-suggestions" placeholder="Ask AI: summarize, translate, rewrite... (Enter to run, Esc to close)" data-i18n-placeholder="inlinePromptPlaceholder" spellcheck="false">
           <datalist id="inline-prompt-suggestions">
             <option value="/chat">チャット返信用 (Slack/Teams: 簡潔・口語調・迅速)</option>
@@ -323,7 +325,7 @@
       <!-- In-Place Non-Modal Command Bar (Ctrl+E): a shell command, or AI that writes it; Tab / the badge switches -->
       <div id="cli-filter-bar" class="inline-prompt-bar hidden">
         <div class="inline-prompt-row">
-          <div id="cli-filter-badge" class="inline-prompt-badge" data-i18n="cliFilterBadge" data-i18n-title="commandBarBadgeHint" title="Click or press Tab to switch between CLI and AI mode">CLI</div>
+          <label id="cli-filter-badge" class="inline-prompt-badge" for="cli-filter-input" data-i18n="cliFilterBadge" data-i18n-title="commandBarBadgeHint" title="Click or press Tab to switch between CLI and AI mode">CLI</label>
           <input type="text" id="cli-filter-input" list="cli-snippets" placeholder="Enter CLI command (e.g. sort, uniq, jq ., tr a-z A-Z, prettier)... (Enter to Run, Esc to Cancel)" data-i18n-placeholder="cliFilterPlaceholder" spellcheck="false" autocomplete="off">
           <datalist id="cli-snippets">
             <option value="sort" label="行を昇順ソート (Sort ascending)"></option>
@@ -357,6 +359,7 @@
         <div id="editor-wrapper">
           <div id="cursor-aura"></div>
           <div id="ghost-overlay"></div>
+          <label class="visually-hidden" for="editor" data-i18n="editorLabel">Markdown editor</label>
           <textarea id="editor" spellcheck="false" data-i18n-placeholder="editorPlaceholder" placeholder="Type markdown here... (Press Tab to accept autocomplete, Ctrl+L for AI assist)"></textarea>
         </div>
       </div>
@@ -461,6 +464,7 @@
         <div id="secondary-editor-pane" class="secondary-editor-pane" data-syki-part="editor">
           <div id="secondary-line-numbers" class="line-numbers"></div>
           <div id="secondary-editor-wrapper" class="editor-wrapper">
+            <label class="visually-hidden" for="editor-secondary" data-i18n="editorSecondaryLabel">Secondary markdown editor</label>
             <textarea id="editor-secondary" spellcheck="false" data-i18n-placeholder="editorSecondaryPlaceholder" placeholder="Type markdown here..."></textarea>
           </div>
         </div>
@@ -881,6 +885,7 @@
 
         <!-- Settings Cross-Tab Quick Search -->
         <div class="settings-search-bar">
+          <label for="cfg-settings-search" class="settings-search-label" data-i18n="settingsSearchLabel">Search settings</label>
           <input type="search" id="cfg-settings-search" placeholder="Search all settings (font, API key, sync...)" data-i18n-placeholder="settingsSearchPlaceholder" autocomplete="off" spellcheck="false">
         </div>
         
@@ -925,8 +930,14 @@
                 <button type="button" class="accent-swatch accent-swatch-custom" id="accent-swatch-custom" data-accent="custom" data-i18n-title="themeCustom" aria-pressed="false"></button>
               </div>
               <div class="accent-custom-row hidden" id="accent-custom-row">
-                <input type="color" id="cfg-accent-custom" data-i18n-title="accentCustomPick" value="#556b2f">
-                <input type="text" id="cfg-accent-custom-hex" maxlength="7" size="9" spellcheck="false" autocomplete="off" placeholder="#rrggbb" data-i18n-title="accentCustomHex">
+                <div class="accent-custom-field">
+                  <label for="cfg-accent-custom" data-i18n="accentCustomPick">Pick a color</label>
+                  <input type="color" id="cfg-accent-custom" data-i18n-title="accentCustomPick" value="#556b2f">
+                </div>
+                <div class="accent-custom-field">
+                  <label for="cfg-accent-custom-hex" data-i18n="accentCustomHexLabel">Hex color</label>
+                  <input type="text" id="cfg-accent-custom-hex" maxlength="7" size="9" spellcheck="false" autocomplete="off" placeholder="#rrggbb" data-i18n-title="accentCustomHex">
+                </div>
               </div>
               <small data-i18n="accentHint">Buttons, the selected tab and the highlights take this color. A color of your own gets text and tints that stay readable.</small>
             </div>
@@ -1135,12 +1146,15 @@
                   <input type="checkbox" id="cfg-pii-enabled" style="flex-shrink: 0; margin: 0;" checked>
                   <strong style="font-size: 13px;" data-i18n="piiMaskTitle">クラウド送信前の機密マスキング</strong>
                 </label>
-                <select id="cfg-pii-preset" class="form-select" style="width: auto; min-width: 170px;">
-                  <option value="strict" data-i18n="piiPresetStrict">厳格（すべて保護・推奨）</option>
-                  <option value="standard" data-i18n="piiPresetStandard">標準（連絡先・ID）</option>
-                  <option value="minimal" data-i18n="piiPresetMinimal">最小（秘密情報のみ）</option>
-                  <option value="custom" data-i18n="piiPresetCustom">カスタム</option>
-                </select>
+                <div class="pii-preset-field">
+                  <label for="cfg-pii-preset" class="pii-preset-label" data-i18n="piiPresetLabel">Masking preset:</label>
+                  <select id="cfg-pii-preset" class="form-select" style="width: auto; min-width: 170px;">
+                    <option value="strict" data-i18n="piiPresetStrict">厳格（すべて保護・推奨）</option>
+                    <option value="standard" data-i18n="piiPresetStandard">標準（連絡先・ID）</option>
+                    <option value="minimal" data-i18n="piiPresetMinimal">最小（秘密情報のみ）</option>
+                    <option value="custom" data-i18n="piiPresetCustom">カスタム</option>
+                  </select>
+                </div>
               </div>
               <div id="cfg-pii-details">
               <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px 14px; font-size: 12px;">
@@ -2003,7 +2017,8 @@
               <small id="shortcuts-hint" style="color: var(--text-muted);" data-i18n="shortcutsHint">Click a key button to record a new shortcut</small>
               <button id="btn-reset-shortcuts" type="button" class="btn-secondary" style="padding: 4px 10px; font-size: 11px;" data-i18n="btnResetShortcuts">Reset to Defaults</button>
             </div>
-            <div style="margin-bottom: 10px;">
+            <div class="form-group" style="margin-bottom: 10px;">
+              <label for="cfg-shortcuts-filter" data-i18n="shortcutsFilterLabel">Filter shortcuts</label>
               <input type="text" id="cfg-shortcuts-filter" placeholder="Search shortcuts by name or key..." data-i18n-placeholder="shortcutsFilterPlaceholder" style="width: 100%; box-sizing: border-box; background: var(--bg-input); color: var(--text-main); border: 1px solid var(--border-color); padding: 6px 10px; border-radius: 4px; font-size: 12px;">
             </div>
             <div class="shortcuts-table-wrap">
@@ -2123,7 +2138,7 @@
     <div id="quick-pick-modal" class="modal-backdrop hidden">
       <div class="quick-pick-modal">
         <div class="quick-pick-input-wrap">
-          <div class="inline-prompt-badge" data-i18n="badgeCommands">Commands</div>
+          <label class="inline-prompt-badge" for="quick-pick-input" data-i18n="badgeCommands">Commands</label>
           <input type="text" id="quick-pick-input" class="quick-pick-input" placeholder="Type a command or search notes... (Esc to close)" data-i18n-placeholder="cmdPalettePlaceholder" spellcheck="false">
         </div>
         <div id="quick-pick-list" class="quick-pick-list"></div>
@@ -2134,7 +2149,7 @@
     <div id="scraps-search-modal" class="modal-backdrop hidden">
       <div class="quick-pick-modal scraps-search-dialog">
         <div class="quick-pick-input-wrap">
-          <div class="inline-prompt-badge" data-i18n="badgeSearch">Search</div>
+          <label class="inline-prompt-badge" for="scraps-search-input" data-i18n="badgeSearch">Search</label>
           <!-- "Exact | Meaning": shown only when Settings > Semantic search is on (app.js wires them the first time) -->
           <div id="scraps-search-mode" class="scraps-mode hidden" role="group" aria-label="Kind of search">
             <button type="button" id="scraps-mode-exact" class="scraps-mode-btn active" aria-pressed="true" data-i18n="scrapsModeExact" data-i18n-title="scrapsModeExactTitle" title="Find the words you typed">Exact</button>

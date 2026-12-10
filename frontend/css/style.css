@@ -2940,9 +2940,25 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
 }
 .accent-custom-row {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  align-items: flex-end;
+  gap: 14px;
+  flex-wrap: wrap;
   margin-top: 8px;
+}
+.accent-custom-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pii-preset-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.pii-preset-label {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.2;
 }
 .accent-custom-row input[type="color"] {
   width: 40px;
@@ -3447,6 +3463,8 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
 .find-replace-bar {
   position: absolute;
   right: 24px;
+  max-width: calc(100% - 32px);
+  box-sizing: border-box;
   z-index: 60;
   background: var(--bg-modal);
   border: 1px solid var(--border-color);
@@ -3465,10 +3483,20 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   gap: 4px;
 }
 
+.find-field-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+  min-width: 44px;
+}
+
 .find-input-wrap {
   position: relative;
   display: flex;
   align-items: center;
+  flex: 1 1 170px;
+  min-width: 110px;
 }
 
 .find-input-wrap input {
@@ -3478,7 +3506,8 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   font-size: 12px;
   padding: 3px 56px 3px 8px;
   border-radius: 4px;
-  width: 190px;
+  width: 100%;
+  min-width: 0;
   height: 24px;
   box-sizing: border-box;
   outline: none;

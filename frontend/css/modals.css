@@ -157,6 +157,14 @@
   flex-shrink: 0;
 }
 
+.settings-search-label {
+  display: block;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.2;
+  margin-bottom: 4px;
+}
+
 #cfg-settings-search {
   width: 100%;
   height: 32px;
