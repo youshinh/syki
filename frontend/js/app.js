@@ -1342,6 +1342,9 @@
         if (!window.PreviewMarkdown) {
           tasks.push(loadScript('js/preview_markdown.js'));
         }
+        if (!window.PreviewIncremental) {
+          tasks.push(loadScript('js/preview_incremental.js'));
+        }
         tasks.push(ensureFeature('editorTools'));
         if (tasks.length > 0) {
           await Promise.all(tasks);
@@ -3620,6 +3623,7 @@
       const activeTab = getActiveTab();
       if (activeTab) activeTab.content = editorEl.value;
 
+      if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(previewPane);
       previewPane.innerHTML = `<div style="color:var(--text-dim); padding:20px;">${t('rendererLoading')}</div>`;
       editorPane.classList.add('hidden');
       previewPane.classList.remove('hidden');
@@ -3636,6 +3640,7 @@
       }
       renderPreview();
     } else {
+      if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(previewPane);
       previewPane.innerHTML = '';
       previewPane.classList.add('hidden');
       editorPane.classList.remove('hidden');
@@ -3836,7 +3841,10 @@
     secondaryPane.classList.add('hidden');
     paneResizer.classList.add('hidden');
     editorPane.style.flex = '';
-    if (secondaryPreviewPane) secondaryPreviewPane.innerHTML = '';
+    if (secondaryPreviewPane) {
+      if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(secondaryPreviewPane);
+      secondaryPreviewPane.innerHTML = '';
+    }
     if (secondaryAgentPane) secondaryAgentPane.classList.add('hidden');
     if (btnToggleSplit) btnToggleSplit.classList.remove('active');
     if (btnAgentSide) btnAgentSide.classList.remove('active');
@@ -4468,13 +4476,21 @@
     return { text: out, truncated: true, shownChars: cut, totalChars: s.length };
   }
 
+  function resolvePreviewBaseDir(tabObj) {
+    let baseDir = lastPipedCwd || '';
+    if (!baseDir && tabObj && tabObj.path) {
+      baseDir = tabObj.path.replace(/[\\\/][^\\\/]+$/, '');
+    }
+    return baseDir;
+  }
+
   function renderMarkdownContentTo(rawContent, targetPane, tabObj, opts) {
     if (!targetPane) return;
-    const mermaidRenderGen = (targetPane._mermaidRenderGen || 0) + 1;
-    targetPane._mermaidRenderGen = mermaidRenderGen;
     const text = rawContent || '';
 
     if (isHtmlDocument(text, (tabObj && (tabObj.path || tabObj.title)) || '')) {
+      targetPane._mermaidRenderGen = (targetPane._mermaidRenderGen || 0) + 1;
+      if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(targetPane);
       const fencedPage = unwrapFencedHtmlDocument(text);
       renderHtmlPreviewTo(fencedPage !== null ? fencedPage : text, targetPane, tabObj);
       return;
@@ -4484,6 +4500,8 @@
     targetPane.classList.remove('table-mode');
 
     if (!mdInstance) {
+      targetPane._mermaidRenderGen = (targetPane._mermaidRenderGen || 0) + 1;
+      if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(targetPane);
       targetPane.innerHTML = '<pre>' + escapeHtml(text) + '</pre>';
       return;
     }
@@ -4506,37 +4524,74 @@
       rawText = window.FileAnchor.stripHistoryLinks(rawText);
     }
 
-    // Render Markdown with markdown-it parser/renderer rules for KaTeX math and footnotes
-    // (preview_markdown.js) so HTML attributes are never post-processed with raw regexes.
-    const html = mdInstance.render(rawText);
+    const noteDir = (tabObj && tabObj.path) ? tabObj.path.replace(/[\\\/][^\\\/]+$/, '') : '';
+    const baseDir = resolvePreviewBaseDir(tabObj);
 
-    targetPane.innerHTML = html;
-
-    // Resolve local image paths relative to note
-    try {
-      const noteDir = (tabObj && tabObj.path) ? tabObj.path.replace(/[\\\/][^\\\/]+$/, '') : '';
-      const imgs = targetPane.querySelectorAll('img');
-      imgs.forEach(img => {
-        // preview_images.js: decodes the percent-escapes markdown-it puts in `src` (a space in
-        // "Application Support", non-ASCII file names) so /api/image gets the real path.
-        const fullPath = window.PreviewImages.resolveLocalImagePath(img.getAttribute('src'), noteDir);
-        if (fullPath === null) return;
-        // '' is a network path (//host/share/x.png): nothing is requested, the image just stays empty.
-        if (fullPath === '') { img.removeAttribute('src'); return; }
-        img.src = '/api/image?path=' + encodeURIComponent(fullPath);
+    // Render Markdown incrementally by section (caching unchanged sections and linkifying VS Code
+    // paths on the HTML string before DOM insertion), falling back to full-document rendering
+    // whenever global constructs (footnotes / reference links) are present.
+    let dirtyRoots;
+    let isFullRender = false;
+    if (window.PreviewIncremental && typeof window.PreviewIncremental.renderPane === 'function') {
+      const result = window.PreviewIncremental.renderPane(targetPane, rawText, {
+        mdInstance: mdInstance,
+        baseDir: baseDir,
+        noteDir: noteDir
       });
-    } catch (e) {
-      console.warn('Failed to resolve local preview images:', e);
+      dirtyRoots = result.dirtyElements;
+      isFullRender = !!result.fullFallback;
+    } else {
+      const html = mdInstance.render(rawText);
+      targetPane.innerHTML = html;
+      linkifyVsCodePaths(targetPane, tabObj);
+      dirtyRoots = [targetPane];
+      isFullRender = true;
     }
 
-    // Render Mermaid diagrams on demand
-    const mermaidCodeBlocks = targetPane.querySelectorAll('pre code.language-mermaid');
-    if (mermaidCodeBlocks.length > 0) {
+    if (isFullRender) {
+      targetPane._mermaidRenderGen = (targetPane._mermaidRenderGen || 0) + 1;
+    }
+    const paneMermaidGen = targetPane._mermaidRenderGen || 0;
+
+    // Resolve local image paths and collect Mermaid blocks ONLY inside newly created/updated sections
+    const mermaidJobs = [];
+    for (let r = 0; r < dirtyRoots.length; r++) {
+      const root = dirtyRoots[r];
+      if (!root) continue;
+
+      try {
+        const imgs = root.querySelectorAll('img');
+        imgs.forEach(img => {
+          // preview_images.js: decodes the percent-escapes markdown-it puts in `src` (a space in
+          // "Application Support", non-ASCII file names) so /api/image gets the real path.
+          const fullPath = window.PreviewImages.resolveLocalImagePath(img.getAttribute('src'), noteDir);
+          if (fullPath === null) return;
+          // '' is a network path (//host/share/x.png): nothing is requested, the image just stays empty.
+          if (fullPath === '') { img.removeAttribute('src'); return; }
+          img.src = '/api/image?path=' + encodeURIComponent(fullPath);
+        });
+      } catch (e) {
+        console.warn('Failed to resolve local preview images:', e);
+      }
+
+      const blocks = root.querySelectorAll('pre code.language-mermaid');
+      if (blocks.length > 0) {
+        const sectionGen = (root._mermaidSectionGen || 0) + 1;
+        root._mermaidSectionGen = sectionGen;
+        blocks.forEach(block => {
+          mermaidJobs.push({ block: block, root: root, sectionGen: sectionGen });
+        });
+      }
+    }
+
+    // Render Mermaid diagrams on demand (only for dirty sections)
+    if (mermaidJobs.length > 0) {
       ensureMermaidLibraries().then(() => {
-        if (!window.mermaid || targetPane._mermaidRenderGen !== mermaidRenderGen) return;
+        if (!window.mermaid || (targetPane._mermaidRenderGen || 0) !== paneMermaidGen) return;
         const tone = applyMermaidTone();
-        mermaidCodeBlocks.forEach(async (block, idx) => {
-          if (targetPane._mermaidRenderGen !== mermaidRenderGen) return;
+        mermaidJobs.forEach(async (job, idx) => {
+          const { block, root, sectionGen } = job;
+          if ((targetPane._mermaidRenderGen || 0) !== paneMermaidGen || root._mermaidSectionGen !== sectionGen) return;
           const diagramCode = block.textContent;
           const container = block.parentElement;
           if (!container || !container.isConnected) return;
@@ -4557,7 +4612,7 @@
                 throw firstErr;
               }
             }
-            if (targetPane._mermaidRenderGen !== mermaidRenderGen || !container.isConnected) {
+            if ((targetPane._mermaidRenderGen || 0) !== paneMermaidGen || root._mermaidSectionGen !== sectionGen || !container.isConnected) {
               removeMermaidLeftovers(id);
               removeMermaidLeftovers(id + '-retry');
               return;
@@ -4573,7 +4628,7 @@
           } catch (err) {
             removeMermaidLeftovers(id);
             removeMermaidLeftovers(id + '-retry');
-            if (targetPane._mermaidRenderGen !== mermaidRenderGen || !container.isConnected) return;
+            if ((targetPane._mermaidRenderGen || 0) !== paneMermaidGen || root._mermaidSectionGen !== sectionGen || !container.isConnected) return;
             const hint = '例: subgraph id["名前"] のように引用符で囲むと描画できます。';
             container.innerHTML =
               '<div class="mermaid-error" style="color:var(--coral);">' +
@@ -4586,39 +4641,59 @@
       });
     }
 
-    // 8. Linkify file paths to VS Code URI (Feature 5)
-    linkifyVsCodePaths(targetPane, tabObj);
+    // Manage large-note truncation notice without disturbing cached section elements
+    let existingNotice = null;
+    for (let i = targetPane.children.length - 1; i >= 0; i--) {
+      if (targetPane.children[i].classList && targetPane.children[i].classList.contains('preview-large-notice')) {
+        existingNotice = targetPane.children[i];
+        break;
+      }
+    }
 
     if (previewSlice.truncated) {
-      const notice = document.createElement('div');
-      notice.className = 'preview-large-notice';
-      const msg = document.createElement('span');
-      msg.textContent = t('previewLargeNotice', {
+      const noticeText = t('previewLargeNotice', {
         shown: formatPreviewSize(previewSlice.shownChars),
         total: formatPreviewSize(previewSlice.totalChars)
       });
-      const fullBtn = document.createElement('button');
-      fullBtn.type = 'button';
-      fullBtn.className = 'btn-secondary';
-      fullBtn.textContent = t('previewRenderFullBtn');
-      fullBtn.onclick = () => {
-        if (tabObj) tabObj._fullPreviewAllowed = true;
-        renderMarkdownContentTo(text, targetPane, tabObj, { full: true });
-      };
-      notice.appendChild(msg);
-      notice.appendChild(fullBtn);
-      targetPane.appendChild(notice);
+      if (existingNotice) {
+        const msg = existingNotice.querySelector('span');
+        if (msg) msg.textContent = noticeText;
+        const fullBtn = existingNotice.querySelector('button');
+        if (fullBtn) {
+          fullBtn.onclick = () => {
+            if (tabObj) tabObj._fullPreviewAllowed = true;
+            renderMarkdownContentTo(text, targetPane, tabObj, { full: true });
+          };
+        }
+        if (existingNotice !== targetPane.lastElementChild) {
+          targetPane.appendChild(existingNotice);
+        }
+      } else {
+        const notice = document.createElement('div');
+        notice.className = 'preview-large-notice';
+        const msg = document.createElement('span');
+        msg.textContent = noticeText;
+        const fullBtn = document.createElement('button');
+        fullBtn.type = 'button';
+        fullBtn.className = 'btn-secondary';
+        fullBtn.textContent = t('previewRenderFullBtn');
+        fullBtn.onclick = () => {
+          if (tabObj) tabObj._fullPreviewAllowed = true;
+          renderMarkdownContentTo(text, targetPane, tabObj, { full: true });
+        };
+        notice.appendChild(msg);
+        notice.appendChild(fullBtn);
+        targetPane.appendChild(notice);
+      }
+    } else if (existingNotice && existingNotice.parentNode === targetPane) {
+      targetPane.removeChild(existingNotice);
     }
   }
 
-  // Feature 5: Detect path/to/file.ext:line and convert to vscode:// URI links via DOM text-node traversal
+  // Feature 5: Detect path/to/file.ext:line and convert to vscode:// URI links via DOM text-node traversal (fallback)
   function linkifyVsCodePaths(container, tabObj) {
     if (!container || !window.PreviewMarkdown) return;
-    let baseDir = lastPipedCwd || '';
-    if (!baseDir && tabObj && tabObj.path) {
-      baseDir = tabObj.path.replace(/[\\\/][^\\\/]+$/, '');
-    }
-    window.PreviewMarkdown.linkifyVsCodePaths(container, baseDir);
+    window.PreviewMarkdown.linkifyVsCodePaths(container, resolvePreviewBaseDir(tabObj));
   }
 
   function sanitizeMermaidSubgraphs(src) {
@@ -4644,6 +4719,7 @@
     if (isTableDocument(tabPath)) {
       await ensureTablePreviewLibrary();
       if (window.TablePreview) {
+        if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(previewPane);
         window.TablePreview.renderTablePreview(editorEl.value, previewPane, activeTab);
         return;
       }
@@ -4660,6 +4736,7 @@
     if (isTableDocument(tabPath)) {
       await ensureTablePreviewLibrary();
       if (window.TablePreview) {
+        if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(secondaryPreviewPane);
         window.TablePreview.renderTablePreview(secTab.content, secondaryPreviewPane, secTab);
         return;
       }
