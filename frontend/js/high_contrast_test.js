@@ -23,10 +23,17 @@ assert.match(
 );
 
 // 2. Early boot script restores body.high-contrast before first paint
+const bootLookJs = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'boot_look.js'), 'utf8');
+const bootLookTagIdx = indexHtml.indexOf('<script src="js/boot_look.js"></script>');
+const appDivIdx = indexHtml.indexOf('<div id="app">');
+assert.ok(
+  bootLookTagIdx > 0 && bootLookTagIdx < appDivIdx,
+  'index.html must load js/boot_look.js synchronously before #app'
+);
 assert.match(
-  indexHtml,
-  /if\(p\[2\]==='hc'\)\{b\.classList\.add\('high-contrast'\);\}/,
-  'early boot script in index.html must restore body.high-contrast from syki_look'
+  bootLookJs,
+  /if\s*\(p\[2\]\s*===\s*'hc'\)\s*\{\s*b\.classList\.add\('high-contrast'\);\s*\}/,
+  'early boot script in js/boot_look.js must restore body.high-contrast from syki_look'
 );
 
 // 3. renderZoomStatus uses CSS class instead of inline opacity: 0.6

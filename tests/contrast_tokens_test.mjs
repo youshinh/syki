@@ -2,7 +2,7 @@
 // custom accents, and @media (prefers-contrast: more) enhanced tier.
 // Runs automatically via `node tools/run_js_tests.mjs`.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,8 +17,15 @@ const Appearance = globalThis.Appearance;
 const tokensCss = readFileSync(path.join(repoRoot, 'frontend/css/tokens.css'), 'utf8');
 const chromeCss = readFileSync(path.join(repoRoot, 'frontend/css/chrome.css'), 'utf8');
 const modalsCss = readFileSync(path.join(repoRoot, 'frontend/css/modals.css'), 'utf8');
+const panelsCss = readFileSync(path.join(repoRoot, 'frontend/css/panels.css'), 'utf8');
 const styleCss = readFileSync(path.join(repoRoot, 'frontend/css/style.css'), 'utf8');
+const indexHtml = readFileSync(path.join(repoRoot, 'frontend/index.html'), 'utf8');
 const appJs = readFileSync(path.join(repoRoot, 'frontend/js/app.js'), 'utf8');
+const partialsDir = path.join(repoRoot, 'frontend/partials');
+const partialFiles = readdirSync(partialsDir)
+  .filter((f) => f.endsWith('.html'))
+  .sort()
+  .map((name) => ({ name, content: readFileSync(path.join(partialsDir, name), 'utf8') }));
 
 function stripComments(css) {
   return css.replace(/\/\*[\s\S]*?\*\//g, '');
@@ -178,6 +185,138 @@ assert.ok(
   'chrome.css must preserve forced-colors Highlight focus outlines',
 );
 
+// 2c. Guardrail: #zoom-popover uses design tokens in modals.css, zero undefined color vars,
+// zero hardcoded rgba(79, 140, 255...), zero undefined .btn class, and standardized modal conventions.
+assert.ok(
+  /<div\b[^>]*id="zoom-popover"[^>]*>/.test(indexHtml) &&
+    !/<div\b[^>]*id="zoom-popover"[^>]*style=/.test(indexHtml),
+  'frontend/index.html #zoom-popover must not carry inline styles',
+);
+const zoomPopRule = /#zoom-popover\s*\{([^}]*)\}/s.exec(cleanModalsCss);
+assert.ok(zoomPopRule, 'modals.css must define #zoom-popover rule');
+for (const tok of ['--sheet', '--text-main', '--border-color', '--shadow-popover', '--z-popover', '--radius-lg']) {
+  assert.ok(
+    zoomPopRule[1].includes(`var(${tok})`),
+    `modals.css #zoom-popover must reference var(${tok})`,
+  );
+}
+
+const definedTokens = new Set([...cleanTokensCss.matchAll(/(--[a-z0-9-]+)\s*:/gi)].map((m) => m[1]));
+const COLOR_PROPS = new Set([
+  'color',
+  'background',
+  'background-color',
+  'border',
+  'border-color',
+  'border-top',
+  'border-right',
+  'border-bottom',
+  'border-left',
+  'border-top-color',
+  'border-right-color',
+  'border-bottom-color',
+  'border-left-color',
+  'outline',
+  'outline-color',
+  'fill',
+  'stroke',
+  'box-shadow',
+  'caret-color',
+  'accent-color',
+  'text-decoration-color',
+]);
+
+function checkColorVarsInDecls(label, declBlock, localDefined = new Set()) {
+  for (const rawDecl of declBlock.split(';')) {
+    const idx = rawDecl.indexOf(':');
+    if (idx === -1) continue;
+    const prop = rawDecl.slice(0, idx).trim().toLowerCase();
+    if (!COLOR_PROPS.has(prop)) continue;
+    const val = rawDecl.slice(idx + 1);
+    for (const m of val.matchAll(/var\(\s*(--[a-z0-9-]+)/gi)) {
+      const varName = m[1];
+      assert.ok(
+        definedTokens.has(varName) || localDefined.has(varName),
+        `${label} references undefined color token ${varName} in "${prop}: ${val.trim()}"`,
+      );
+    }
+  }
+}
+
+for (const [name, content] of [
+  ['tokens.css', tokensCss],
+  ['chrome.css', chromeCss],
+  ['modals.css', modalsCss],
+  ['panels.css', panelsCss],
+  ['style.css', styleCss],
+]) {
+  const clean = stripComments(content);
+  assert.ok(!/rgba\(\s*79\s*,\s*140\s*,\s*255/i.test(clean), `${name} must not hardcode rgba(79, 140, 255, ...)`);
+  const localDefined = new Set([...clean.matchAll(/(--[a-z0-9-]+)\s*:/gi)].map((m) => m[1]));
+  for (const m of clean.matchAll(/\{([^{}]+)\}/g)) {
+    checkColorVarsInDecls(name, m[1], localDefined);
+  }
+}
+
+for (const { name, content } of [{ name: 'index.html', content: indexHtml }, ...partialFiles]) {
+  const withoutComments = content.replace(/<!--[\s\S]*?-->/g, '');
+  assert.ok(!/rgba\(\s*79\s*,\s*140\s*,\s*255/i.test(withoutComments), `${name} must not hardcode rgba(79, 140, 255, ...)`);
+  for (const m of withoutComments.matchAll(/\bstyle="([^"]*)"/gi)) {
+    checkColorVarsInDecls(name, m[1]);
+  }
+  for (const m of withoutComments.matchAll(/\bclass="([^"]*)"/gi)) {
+    const tokens = m[1].trim().split(/\s+/).filter(Boolean);
+    assert.ok(
+      !tokens.includes('btn'),
+      `${name} must not use undefined standalone ".btn" class (found class="${m[1]}")`,
+    );
+  }
+}
+
+for (const { name, content } of partialFiles) {
+  // Check modal-footer button order: every .btn-secondary must appear before every .btn-primary.
+  const footerStartRe = /<div\b[^>]*class="[^"]*\bmodal-footer\b[^"]*"[^>]*>/gi;
+  let fm;
+  while ((fm = footerStartRe.exec(content)) !== null) {
+    let depth = 1;
+    let pos = fm.index + fm[0].length;
+    const divRe = /<\/?div\b[^>]*>/gi;
+    divRe.lastIndex = pos;
+    let dm;
+    let endPos = content.length;
+    while ((dm = divRe.exec(content)) !== null) {
+      if (dm[0].startsWith('</')) depth--;
+      else depth++;
+      if (depth === 0) {
+        endPos = dm.index;
+        break;
+      }
+    }
+    const footerHtml = content.slice(pos, endPos);
+    let seenPrimary = false;
+    for (const bm of footerHtml.matchAll(/<button\b[^>]*class="([^"]*)"[^>]*>/gi)) {
+      const cls = bm[1].trim().split(/\s+/);
+      if (cls.includes('btn-primary')) seenPrimary = true;
+      if (cls.includes('btn-secondary')) {
+        assert.ok(
+          !seenPrimary,
+          `${name} .modal-footer must place .btn-secondary before .btn-primary`,
+        );
+      }
+    }
+  }
+
+  // Check modal-header close button standardization across dialogs that have a .modal-header.
+  const headerMatch = /<div\b[^>]*class="[^"]*\bmodal-header\b[^"]*"[^>]*>([\s\S]*?)<\/div>/i.exec(content);
+  if (headerMatch) {
+    const closeBtn = /<button\b[^>]*>[^<]*<\/button>/i.exec(headerMatch[1]);
+    assert.ok(closeBtn, `${name} .modal-header must include a close button`);
+    assert.ok(/\btype="button"/.test(closeBtn[0]), `${name} header close button must have type="button"`);
+    assert.ok(/\bclass="[^"]*\bbtn-icon\b[^"]*"/.test(closeBtn[0]), `${name} header close button must use class="btn-icon"`);
+    assert.ok(/\bdata-i18n-title="dialogClose"/.test(closeBtn[0]), `${name} header close button must set data-i18n-title="dialogClose"`);
+  }
+}
+
 // 3. Audit all 10 built-in theme/look combinations.
 const failures = [];
 const check = (label, ratio, min) => {
@@ -218,6 +357,12 @@ for (const look of LOOKS) {
     for (const surfaceTok of ['--bg-editor', '--bg-modal', '--bg-input', '--bg-field']) {
       check(`${id} --focus-ring on ${surfaceTok}`, contrastOver(t['--focus-ring'], t[surfaceTok]), 3.0);
     }
+
+    // Req 7: #zoom-popover text and button pills >= 4.5:1 on --sheet
+    check(`${id} #zoom-popover --text-main on --sheet`, contrastOver(t['--text-main'], t['--sheet']), 4.5);
+    const sheetRgb = parseColor(t['--sheet']).rgb;
+    const zoomPillBgRgb = composite(sheetRgb, parseColor(t['--shade-25']));
+    check(`${id} #zoom-popover pill text on --sheet`, Appearance.contrast(parseColor(t['--text-main']).rgb, zoomPillBgRgb), 4.5);
   }
 }
 

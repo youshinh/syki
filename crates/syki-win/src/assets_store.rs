@@ -14,48 +14,22 @@ const ALLOWED_EXTS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "webm", "ogg", "m4a", "mp3", "wav", "pdf", "txt", "md",
 ];
 
-const BLOCKED_IMPORT_EXTS: &[&str] = &[
-    "exe",
-    "bat",
-    "cmd",
-    "com",
-    "msi",
-    "msp",
-    "msu",
-    "ps1",
-    "psm1",
-    "psd1",
-    "vbs",
-    "vbe",
-    "js",
-    "jse",
-    "wsf",
-    "wsh",
-    "hta",
-    "lnk",
-    "url",
-    "scr",
-    "pif",
-    "cpl",
-    "msc",
-    "jar",
-    "reg",
-    "scf",
-    "inf",
-    "appref-ms",
-    "application",
-    "svg",
-    "html",
-    "htm",
-    "xhtml",
+/// Explicit allowlist of safe non-executable extensions permitted for drag-and-drop asset import.
+/// Covers `ALLOWED_EXTS` plus safe image, media, document, data, and archive formats.
+const ALLOWED_IMPORT_EXTS: &[&str] = &[
+    // ALLOWED_EXTS
+    "png", "jpg", "jpeg", "gif", "webp", "webm", "ogg", "m4a", "mp3", "wav", "pdf", "txt", "md",
+    // Additional safe non-executable formats for drag-and-drop import
+    "bmp", "ico", "mp4", "csv", "tsv", "json", "yaml", "yml", "toml", "log", "docx", "xlsx",
+    "pptx", "rtf", "odt", "ods", "odp", "zip", "gz", "tar",
 ];
 
-fn is_blocked_import_ext(ext: &str) -> bool {
+fn is_allowed_import_ext(ext: &str) -> bool {
     if ext.is_empty() {
         return false;
     }
     let lower = ext.to_ascii_lowercase();
-    BLOCKED_IMPORT_EXTS.contains(&lower.as_str())
+    ALLOWED_IMPORT_EXTS.contains(&lower.as_str())
 }
 
 const RESERVED_WINDOWS_NAMES: &[&str] = &[
@@ -156,10 +130,18 @@ pub fn file_url_from_path(abs: &Path) -> String {
     }
 }
 
-fn resolve_asset_root(base_dir: &str, app_data_dir: &Path) -> Result<(PathBuf, bool), String> {
+fn resolve_asset_root(
+    base_dir: &str,
+    app_data_dir: &Path,
+    allowed_roots: &[PathBuf],
+) -> Result<(PathBuf, PathBuf, bool), String> {
     let trimmed = base_dir.trim();
     if trimmed.is_empty() {
-        return Ok((app_data_dir.to_path_buf(), false));
+        std::fs::create_dir_all(app_data_dir)
+            .map_err(|e| format!("failed to create app_data_dir: {e}"))?;
+        let canon_app = std::fs::canonicalize(app_data_dir)
+            .map_err(|e| format!("failed to resolve app_data_dir: {e}"))?;
+        return Ok((app_data_dir.to_path_buf(), canon_app, false));
     }
     if trimmed.contains('\0') {
         return Err("base_dir contains NUL byte".to_string());
@@ -200,13 +182,59 @@ fn resolve_asset_root(base_dir: &str, app_data_dir: &Path) -> Result<(PathBuf, b
             .map_err(|e| format!("current_dir failed: {e}"))?
             .join(p)
     };
-    if !abs.is_dir() {
+    let canon_abs = std::fs::canonicalize(&abs).map_err(|_| {
+        format!(
+            "base_dir does not exist or is not a directory: {}",
+            abs.display()
+        )
+    })?;
+    if !canon_abs.is_dir() {
         return Err(format!(
             "base_dir does not exist or is not a directory: {}",
             abs.display()
         ));
     }
-    Ok((abs, true))
+
+    let mut canon_roots: Vec<PathBuf> = allowed_roots
+        .iter()
+        .filter_map(|r| std::fs::canonicalize(r).ok())
+        .collect();
+    if let Ok(canon_app) = std::fs::canonicalize(app_data_dir) {
+        if !canon_roots.iter().any(|r| r == &canon_app) {
+            canon_roots.push(canon_app);
+        }
+    }
+    if !canon_roots.iter().any(|root| canon_abs.starts_with(root)) {
+        return Err(format!(
+            "base_dir is outside allowed roots: {}",
+            abs.display()
+        ));
+    }
+
+    Ok((abs, canon_abs, true))
+}
+
+fn ensure_confined_assets_dir(root: &Path, canon_root: &Path) -> Result<PathBuf, String> {
+    let assets_dir = root.join("assets");
+    if let Ok(meta) = std::fs::symlink_metadata(&assets_dir) {
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "assets directory must not be a symlink: {}",
+                assets_dir.display()
+            ));
+        }
+    }
+    std::fs::create_dir_all(&assets_dir)
+        .map_err(|e| format!("failed to create assets dir: {e}"))?;
+    let canon_assets = std::fs::canonicalize(&assets_dir)
+        .map_err(|e| format!("failed to resolve assets dir: {e}"))?;
+    if !canon_assets.starts_with(canon_root) {
+        return Err(format!(
+            "assets directory resolves outside allowed root: {}",
+            assets_dir.display()
+        ));
+    }
+    Ok(assets_dir)
 }
 
 fn unique_asset_path(dir: &Path, base: &str, ext: &str) -> (PathBuf, String) {
@@ -217,15 +245,16 @@ fn unique_asset_path(dir: &Path, base: &str, ext: &str) -> (PathBuf, String) {
             format!("{b}.{ext}")
         }
     };
+    let is_free = |p: &Path| !p.exists() && std::fs::symlink_metadata(p).is_err();
     let first = name_for(base);
     let first_path = dir.join(&first);
-    if !first_path.exists() {
+    if is_free(&first_path) {
         return (first_path, first);
     }
     for i in 2..10_000 {
         let candidate = name_for(&format!("{base}-{i}"));
         let p = dir.join(&candidate);
-        if !p.exists() {
+        if is_free(&p) {
             return (p, candidate);
         }
     }
@@ -236,6 +265,7 @@ fn unique_asset_path(dir: &Path, base: &str, ext: &str) -> (PathBuf, String) {
 /// Writes a whitelisted base64 payload to `<root>/assets/YYYY-MM-DD-HHmmss.<ext>`.
 pub fn save_asset(
     app_data_dir: &Path,
+    allowed_roots: &[PathBuf],
     base_dir: &str,
     ext: &str,
     data_base64: &str,
@@ -245,10 +275,8 @@ pub fn save_asset(
         return Err(format!("disallowed asset extension: {clean_ext}"));
     }
     let data = decode_capped_base64(data_base64, MAX_ASSET_BYTES)?;
-    let (root, has_base_dir) = resolve_asset_root(base_dir, app_data_dir)?;
-    let assets_dir = root.join("assets");
-    std::fs::create_dir_all(&assets_dir)
-        .map_err(|e| format!("failed to create assets dir: {e}"))?;
+    let (root, canon_root, has_base_dir) = resolve_asset_root(base_dir, app_data_dir, allowed_roots)?;
+    let assets_dir = ensure_confined_assets_dir(&root, &canon_root)?;
 
     let stamp = Local::now().format("%Y-%m-%d-%H%M%S").to_string();
     let (abs_path, name) = unique_asset_path(&assets_dir, &stamp, &clean_ext);
@@ -266,15 +294,18 @@ pub fn save_asset(
 }
 
 /// Writes an imported file payload to `<root>/assets/<sanitized-name>`, deduplicating collisions.
+/// Any filename with an extension (including dotfiles) must match `ALLOWED_IMPORT_EXTS`;
+/// extensionless filenames without a `.` are permitted as they have no executable association.
 pub fn import_asset_file(
     app_data_dir: &Path,
+    allowed_roots: &[PathBuf],
     base_dir: &str,
     file_name: &str,
     data_base64: &str,
 ) -> Result<AssetResult, String> {
     let sanitized = sanitize_asset_filename(file_name);
     if let Some((_, check_ext)) = sanitized.rsplit_once('.') {
-        if is_blocked_import_ext(check_ext) {
+        if !is_allowed_import_ext(check_ext) {
             return Err(format!(
                 "disallowed asset extension: {}",
                 check_ext.to_ascii_lowercase()
@@ -286,10 +317,8 @@ pub fn import_asset_file(
         _ => (sanitized.as_str(), ""),
     };
     let data = decode_capped_base64(data_base64, MAX_ASSET_BYTES)?;
-    let (root, has_base_dir) = resolve_asset_root(base_dir, app_data_dir)?;
-    let assets_dir = root.join("assets");
-    std::fs::create_dir_all(&assets_dir)
-        .map_err(|e| format!("failed to create assets dir: {e}"))?;
+    let (root, canon_root, has_base_dir) = resolve_asset_root(base_dir, app_data_dir, allowed_roots)?;
+    let assets_dir = ensure_confined_assets_dir(&root, &canon_root)?;
 
     let (abs_path, name) = unique_asset_path(&assets_dir, base, ext);
     std::fs::write(&abs_path, &data).map_err(|e| format!("failed to write asset: {e}"))?;
@@ -567,18 +596,20 @@ mod tests {
     fn save_asset_writes_with_rel_path_and_rejects_bad_ext() {
         let app_dir = temp_dir("app");
         let note_dir = temp_dir("note");
+        let allowed = [app_dir.clone(), note_dir.clone()];
         let b64 = STANDARD.encode(b"hello png");
 
-        let res = save_asset(&app_dir, note_dir.to_str().unwrap(), "png", &b64).expect("saveAsset");
+        let res = save_asset(&app_dir, &allowed, note_dir.to_str().unwrap(), "png", &b64)
+            .expect("saveAsset");
         assert!(res.rel_path.starts_with("./assets/"));
         assert!(res.rel_path.ends_with(".png"));
         assert!(Path::new(&res.abs_path).is_file());
 
-        let fallback = save_asset(&app_dir, "", "txt", &b64).expect("fallback to app_dir");
+        let fallback = save_asset(&app_dir, &allowed, "", "txt", &b64).expect("fallback to app_dir");
         assert_eq!(fallback.rel_path, "");
         assert!(Path::new(&fallback.abs_path).starts_with(&app_dir));
 
-        assert!(save_asset(&app_dir, "", "exe", &b64).is_err());
+        assert!(save_asset(&app_dir, &allowed, "", "exe", &b64).is_err());
 
         let _ = std::fs::remove_dir_all(app_dir);
         let _ = std::fs::remove_dir_all(note_dir);
@@ -588,14 +619,27 @@ mod tests {
     fn import_asset_file_sanitizes_traversal_reserved_names_and_collisions() {
         let app_dir = temp_dir("imp-app");
         let note_dir = temp_dir("imp-note");
+        let allowed = [app_dir.clone(), note_dir.clone()];
         let b64 = STANDARD.encode(b"pdf-bytes");
 
-        let r1 = import_asset_file(&app_dir, note_dir.to_str().unwrap(), "../../etc/report.pdf", &b64)
-            .expect("import 1");
+        let r1 = import_asset_file(
+            &app_dir,
+            &allowed,
+            note_dir.to_str().unwrap(),
+            "../../etc/report.pdf",
+            &b64,
+        )
+        .expect("import 1");
         assert_eq!(r1.rel_path, "./assets/report.pdf");
 
-        let r2 = import_asset_file(&app_dir, note_dir.to_str().unwrap(), "report.pdf", &b64)
-            .expect("import 2");
+        let r2 = import_asset_file(
+            &app_dir,
+            &allowed,
+            note_dir.to_str().unwrap(),
+            "report.pdf",
+            &b64,
+        )
+        .expect("import 2");
         assert_eq!(r2.rel_path, "./assets/report-2.pdf");
 
         assert_eq!(sanitize_asset_filename("CON.txt"), "_CON.txt");
@@ -609,7 +653,10 @@ mod tests {
     fn import_asset_file_rejects_dangerous_extensions_and_unsafe_base_dirs() {
         let app_dir = temp_dir("imp-sec-app");
         let note_dir = temp_dir("imp-sec-note");
+        let outside_dir = temp_dir("imp-sec-outside");
+        let allowed = [app_dir.clone(), note_dir.clone()];
         let note_dir_str = note_dir.to_str().unwrap();
+        let outside_dir_str = outside_dir.to_str().unwrap();
         let b64 = STANDARD.encode(b"payload");
 
         for blocked_name in [
@@ -638,8 +685,16 @@ mod tests {
             "panel.cpl",
             "keys.reg",
             ".exe",
+            "marker.xml",
+            "payload.XML",
+            "hook.dll",
+            "help.chm",
+            "macro.docm",
+            "macro.xlsm",
+            "archive.iso",
+            ".bashrc",
         ] {
-            let err = import_asset_file(&app_dir, note_dir_str, blocked_name, &b64)
+            let err = import_asset_file(&app_dir, &allowed, note_dir_str, blocked_name, &b64)
                 .expect_err(&format!("expected {blocked_name} to be rejected"));
             assert!(
                 err.contains("disallowed asset extension"),
@@ -666,40 +721,124 @@ mod tests {
             traversal_dir.as_str(),
             missing_dir.to_str().unwrap(),
             file_not_dir.to_str().unwrap(),
+            outside_dir_str,
         ] {
             assert!(
-                import_asset_file(&app_dir, bad_base, "safe.pdf", &b64).is_err(),
+                import_asset_file(&app_dir, &allowed, bad_base, "safe.pdf", &b64).is_err(),
                 "expected import_asset_file to reject base_dir: {bad_base:?}"
             );
             assert!(
-                save_asset(&app_dir, bad_base, "png", &b64).is_err(),
+                save_asset(&app_dir, &allowed, bad_base, "png", &b64).is_err(),
                 "expected save_asset to reject base_dir: {bad_base:?}"
             );
         }
+        assert!(
+            !outside_dir.join("assets").exists(),
+            "outside_dir/assets must not be created"
+        );
 
-        // Safe extensions, extensionless files, and empty base_dir fallback continue to work.
-        let pdf = import_asset_file(&app_dir, note_dir_str, "report.pdf", &b64).expect("pdf");
-        assert_eq!(pdf.rel_path, "./assets/report.pdf");
-        assert!(Path::new(&pdf.abs_path).is_file());
+        // Verification check: inert marker payload against outside_dir must fail for both APIs.
+        let payload_b64 = "bWFya2Vy";
+        let import_res =
+            import_asset_file(&app_dir, &allowed, outside_dir_str, "marker.xml", payload_b64);
+        let save_res = save_asset(&app_dir, &allowed, outside_dir_str, "txt", payload_b64);
+        assert!(import_res.is_err());
+        assert!(save_res.is_err());
+        assert!(!outside_dir.join("assets").exists());
 
-        let png = import_asset_file(&app_dir, note_dir_str, "photo.PNG", &b64).expect("png");
-        assert_eq!(png.rel_path, "./assets/photo.PNG");
-        assert!(Path::new(&png.abs_path).is_file());
+        // Safe extensions (including allowlisted document/data/archive formats), extensionless files,
+        // and empty base_dir fallback continue to work.
+        for safe_name in [
+            "report.pdf",
+            "photo.PNG",
+            "notes.txt",
+            "data.csv",
+            "config.json",
+            "spec.docx",
+            "sheet.xlsx",
+            "deck.pptx",
+            "bundle.zip",
+            "README",
+        ] {
+            let res = import_asset_file(&app_dir, &allowed, note_dir_str, safe_name, &b64)
+                .unwrap_or_else(|e| panic!("expected {safe_name} to succeed, got: {e}"));
+            assert_eq!(res.rel_path, format!("./assets/{safe_name}"));
+            assert!(Path::new(&res.abs_path).is_file());
+        }
 
-        let txt = import_asset_file(&app_dir, note_dir_str, "notes.txt", &b64).expect("txt");
-        assert_eq!(txt.rel_path, "./assets/notes.txt");
-        assert!(Path::new(&txt.abs_path).is_file());
-
-        let no_ext = import_asset_file(&app_dir, note_dir_str, "README", &b64).expect("no ext");
-        assert_eq!(no_ext.rel_path, "./assets/README");
-        assert!(Path::new(&no_ext.abs_path).is_file());
-
-        let fallback = import_asset_file(&app_dir, "", "fallback.txt", &b64).expect("empty base_dir");
+        let fallback = import_asset_file(&app_dir, &allowed, "", "fallback.txt", &b64)
+            .expect("empty base_dir");
         assert_eq!(fallback.rel_path, "");
         assert!(Path::new(&fallback.abs_path).starts_with(&app_dir));
 
         let _ = std::fs::remove_dir_all(app_dir);
         let _ = std::fs::remove_dir_all(note_dir);
+        let _ = std::fs::remove_dir_all(outside_dir);
+    }
+
+    #[test]
+    fn asset_store_rejects_symlinked_base_dir_and_symlinked_assets_dir() {
+        let app_dir = temp_dir("sym-app");
+        let note_dir = temp_dir("sym-note");
+        let outside_dir = temp_dir("sym-outside");
+        let allowed = [app_dir.clone(), note_dir.clone()];
+        let b64 = STANDARD.encode(b"marker");
+
+        fn create_dir_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(target, link)
+            }
+            #[cfg(windows)]
+            {
+                std::os::windows::fs::symlink_dir(target, link)
+            }
+        }
+
+        // 1. Symlinked base_dir inside allowed note_dir pointing to outside_dir must be rejected.
+        let escape_base = note_dir.join("escape-base");
+        match create_dir_symlink(&outside_dir, &escape_base) {
+            Ok(()) => {
+                let escape_base_str = escape_base.to_str().unwrap();
+                assert!(
+                    save_asset(&app_dir, &allowed, escape_base_str, "png", &b64).is_err(),
+                    "save_asset must reject symlinked base_dir pointing outside allowed_roots"
+                );
+                assert!(
+                    import_asset_file(&app_dir, &allowed, escape_base_str, "safe.pdf", &b64)
+                        .is_err(),
+                    "import_asset_file must reject symlinked base_dir pointing outside allowed_roots"
+                );
+                assert!(!outside_dir.join("assets").exists());
+
+                // 2. Symlinked `<note_dir>/assets` pointing to outside_dir must also be rejected.
+                let assets_link = note_dir.join("assets");
+                create_dir_symlink(&outside_dir, &assets_link).expect("create assets symlink");
+                let note_dir_str = note_dir.to_str().unwrap();
+                assert!(
+                    save_asset(&app_dir, &allowed, note_dir_str, "png", &b64).is_err(),
+                    "save_asset must reject symlinked assets directory"
+                );
+                assert!(
+                    import_asset_file(&app_dir, &allowed, note_dir_str, "safe.pdf", &b64).is_err(),
+                    "import_asset_file must reject symlinked assets directory"
+                );
+                assert_eq!(
+                    std::fs::read_dir(&outside_dir).unwrap().count(),
+                    0,
+                    "no files may be written to symlink target outside allowed_roots"
+                );
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                // On unprivileged Windows environments without Developer Mode, symlink_dir fails
+                // with ERROR_PRIVILEGE_NOT_HELD; skip only in that environment.
+            }
+            Err(e) => panic!("failed to create symlink for test: {e}"),
+        }
+
+        let _ = std::fs::remove_dir_all(app_dir);
+        let _ = std::fs::remove_dir_all(note_dir);
+        let _ = std::fs::remove_dir_all(outside_dir);
     }
 
     #[test]

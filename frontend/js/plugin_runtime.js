@@ -796,9 +796,22 @@
         if (sub === 'render') return 'media';
       }
       if (root === 'flow' && sub === 'decide') return 'decision';
-      if (root === 'knowledge' && (sub === 'semantic' || sub === 'search' || sub === 'semanticSearch')) return 'semantic';
-      if (root === 'input' && sub === 'voice') return 'voice';
-      if (root === 'input' && sub === 'meeting') return 'meeting';
+      if (
+        root === 'knowledge' &&
+        (sub === 'searchSemantic' ||
+          sub === 'searchFulltext' ||
+          sub === 'updateSemanticIndex' ||
+          sub === 'semantic' ||
+          sub === 'search' ||
+          sub === 'semanticSearch')
+      ) {
+        return 'semantic';
+      }
+      if (root === 'input') {
+        if (sub === 'voice') return 'voice';
+        if (sub === 'meeting') return 'meeting';
+        if (sub === 'captureScreen') return 'vision';
+      }
       return null;
     }
 

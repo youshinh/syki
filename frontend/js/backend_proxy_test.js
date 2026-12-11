@@ -268,6 +268,28 @@ async function run() {
     backend.__dispose();
     await assert.rejects(dangling, /backend proxy disposed/);
   }
+
+  // 10. exportHtmlAs is exposed in KEPT_METHODS and dispatches HTML export RPC
+  {
+    assert.ok(KEPT_METHODS.includes('exportHtmlAs'), 'exportHtmlAs must be in KEPT_METHODS');
+    const wv = makeMockWebView();
+    const backend = createPostMessageBackendProxy({ webview: wv, targetWindow: {} });
+    assert.strictEqual(typeof backend.exportHtmlAs, 'function');
+    const p = backend.exportHtmlAs('<!DOCTYPE html><html></html>', 'note.html');
+    assert.deepStrictEqual(wv.sent, [{
+      id: '1',
+      method: 'exportHtmlAs',
+      params: ['<!DOCTYPE html><html></html>', 'note.html']
+    }]);
+    wv.emit({ id: '1', ok: true, result: { path: 'C:\\notes\\note.html', title: 'note.html' } });
+    assert.deepStrictEqual(await p, { path: 'C:\\notes\\note.html', title: 'note.html' });
+
+    // Dialog cancel resolves cleanly to null
+    const pCancel = backend.exportHtmlAs('<html></html>', 'note.html');
+    wv.emit({ id: '2', ok: true, result: null });
+    assert.strictEqual(await pCancel, null);
+    backend.__dispose();
+  }
 }
 
 run().catch((err) => {
