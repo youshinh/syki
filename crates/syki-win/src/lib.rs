@@ -13,6 +13,7 @@ pub mod imgcap;
 pub mod lite_sidecar;
 pub mod llm;
 pub mod meeting_audio;
+pub(crate) mod model_installer;
 pub mod pii;
 pub mod printing;
 pub mod pty;

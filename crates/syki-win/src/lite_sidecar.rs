@@ -12,9 +12,9 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use syki_core::rpc::RpcEvent;
 
 use crate::ghost::{GHOST_RUNTIME_SHA256, GHOST_RUNTIME_SIZE, GHOST_RUNTIME_URL};
+use crate::model_installer::{self, InstallState, StepError, VerifiedZipStep};
 use crate::rpc_dispatch::EventSender;
 
 #[cfg(windows)]
@@ -37,8 +37,7 @@ struct LiteServerState {
 }
 
 static IDLE_WATCHER_STARTED: AtomicBool = AtomicBool::new(false);
-static LITE_INSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
-static LITE_INSTALL_CANCELLED: AtomicBool = AtomicBool::new(false);
+static INSTALL_STATE: InstallState = InstallState::new();
 
 fn server_state() -> &'static Mutex<LiteServerState> {
     static STATE: OnceLock<Mutex<LiteServerState>> = OnceLock::new();
@@ -348,13 +347,13 @@ pub fn get_lite_status(data_dir: Option<&Path>) -> Value {
         "v3Path": v3_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
         "v4Path": v4_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
         "v5Path": v5_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
-        "installing": LITE_INSTALL_IN_PROGRESS.load(Ordering::Acquire),
+        "installing": INSTALL_STATE.is_in_progress(),
         "running": running,
     })
 }
 
 pub fn cancel_lite_install() {
-    LITE_INSTALL_CANCELLED.store(true, Ordering::Release);
+    INSTALL_STATE.cancel();
 }
 
 pub fn resolve_download_filename(model: &str) -> &'static str {
@@ -438,10 +437,10 @@ where
     let mut last_emit = Instant::now();
 
     loop {
-        if LITE_INSTALL_CANCELLED.load(Ordering::Acquire) {
+        if INSTALL_STATE.cancel_flag().load(Ordering::Acquire) {
             drop(out);
             let _ = std::fs::remove_file(&tmp);
-            return Err("__CANCELED__".to_string());
+            return Err(model_installer::CANCELED_SENTINEL.to_string());
         }
         let n = reader.read(&mut buf).map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
@@ -478,102 +477,61 @@ pub fn install_lite_async(
     req_id: String,
     sender: Option<EventSender>,
 ) {
-    if LITE_INSTALL_IN_PROGRESS
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        if let Some(ref tx) = sender {
-            tx(RpcEvent {
-                topic: "lite:install".to_string(),
-                payload: json!({
-                    "reqId": req_id, "stage": "init", "state": "error",
-                    "done": 0, "total": 0, "message": "既にダウンロードが進行中です"
-                }),
-            });
-        }
-        return;
-    }
-
-    LITE_INSTALL_CANCELLED.store(false, Ordering::Release);
-    std::thread::spawn(move || {
-        struct ResetGuard;
-        impl Drop for ResetGuard {
-            fn drop(&mut self) {
-                LITE_INSTALL_IN_PROGRESS.store(false, Ordering::Release);
-            }
-        }
-        let _guard = ResetGuard;
-
-        let emit = |stage: &str, state: &str, done: u64, total: u64, message: &str| {
-            if let Some(ref tx) = sender {
-                tx(RpcEvent {
-                    topic: "lite:install".to_string(),
-                    payload: json!({
-                        "reqId": req_id, "stage": stage, "state": state,
-                        "done": done, "total": total, "message": message
-                    }),
-                });
-            }
-        };
-
-        let models_dir = data_dir.join("models");
-        if let Err(e) = std::fs::create_dir_all(&models_dir) {
-            emit("init", "error", 0, 0, &e.to_string());
-            return;
-        }
-
-        // 1. Ensure llama-server.exe exists (verified against pinned GHOST_RUNTIME_SHA256)
-        if resolve_lite_runtime_path(Some(&data_dir)).is_none() {
-            emit("runtime", "progress", 0, GHOST_RUNTIME_SIZE, "llama-server.exe");
-            match crate::verified_download::download_and_extract_verified_zip(
-                GHOST_RUNTIME_URL,
-                GHOST_RUNTIME_SHA256,
-                GHOST_RUNTIME_SIZE,
-                "syki-lite-installer/1.0",
-                &LITE_INSTALL_CANCELLED,
-                &models_dir,
-                &["llama-server.exe", "*.dll", "LICENSE*"],
-                |done, total| {
-                    let tot = if total > 0 { total } else { GHOST_RUNTIME_SIZE };
-                    emit("runtime", "progress", done, tot, "llama-server.exe");
-                },
-            ) {
-                Ok(()) => {}
-                Err(e) if e == "__CANCELED__" => {
-                    emit("runtime", "canceled", 0, GHOST_RUNTIME_SIZE, "");
-                    return;
+    let models_dir = data_dir.join("models");
+    model_installer::spawn_install(
+        &INSTALL_STATE,
+        "lite:install",
+        "既にダウンロードが進行中です",
+        req_id,
+        sender,
+        models_dir,
+        move |ctx| {
+            // 1. Ensure llama-server.exe exists (verified against pinned GHOST_RUNTIME_SHA256)
+            if resolve_lite_runtime_path(Some(&data_dir)).is_none() {
+                ctx.emit("runtime", "progress", 0, GHOST_RUNTIME_SIZE, "llama-server.exe");
+                match ctx.download_verified_zip(
+                    &VerifiedZipStep {
+                        url: GHOST_RUNTIME_URL,
+                        expected_sha256: GHOST_RUNTIME_SHA256,
+                        expected_size: GHOST_RUNTIME_SIZE,
+                        user_agent: "syki-lite-installer/1.0",
+                        patterns: &["llama-server.exe", "*.dll", "LICENSE*"],
+                    },
+                    |done, total| {
+                        let tot = if total > 0 { total } else { GHOST_RUNTIME_SIZE };
+                        ctx.emit("runtime", "progress", done, tot, "llama-server.exe");
+                    },
+                ) {
+                    Ok(()) => {}
+                    Err(StepError::Canceled) => {
+                        ctx.emit("runtime", "canceled", 0, GHOST_RUNTIME_SIZE, "");
+                        return;
+                    }
+                    Err(StepError::Failed(e)) => {
+                        ctx.emit("runtime", "error", 0, 0, &format!("llama-server 取得失敗: {e}"));
+                        return;
+                    }
                 }
-                Err(e) => {
-                    emit("runtime", "error", 0, 0, &format!("llama-server 取得失敗: {e}"));
+            }
+
+            // 2. Download target GGUF if missing
+            let filename = resolve_download_filename(&model);
+            let dest = ctx.dir().join(filename);
+            if !dest.is_file() {
+                let url = format!("{LITE_HF_REPO_BASE}/{filename}");
+                let token = resolve_hf_token(&hf_token);
+                ctx.emit("model", "progress", 0, LITE_DEFAULT_MODEL_SIZE, filename);
+                if let Err(e) = download_stream_to_file(&url, &dest, token.as_deref(), |d, t| {
+                    ctx.emit("model", "progress", d, t, filename);
+                }) {
+                    ctx.emit_step_error("model", 0, 0, &e);
                     return;
                 }
             }
-        }
 
-        // 2. Download target GGUF if missing
-        let filename = resolve_download_filename(&model);
-        let dest = models_dir.join(filename);
-        if !dest.is_file() {
-            let url = format!("{LITE_HF_REPO_BASE}/{filename}");
-            let token = resolve_hf_token(&hf_token);
-            emit("model", "progress", 0, LITE_DEFAULT_MODEL_SIZE, filename);
-            match download_stream_to_file(&url, &dest, token.as_deref(), |d, t| {
-                emit("model", "progress", d, t, filename);
-            }) {
-                Ok(()) => {}
-                Err(e) if e == "__CANCELED__" => {
-                    emit("model", "canceled", 0, 0, "");
-                    return;
-                }
-                Err(e) => {
-                    emit("model", "error", 0, 0, &e);
-                    return;
-                }
-            }
-        }
-
-        emit("done", "completed", 1, 1, filename);
-    });
+            ctx.emit("done", "completed", 1, 1, filename);
+        },
+    );
 }
 
 #[cfg(test)]
