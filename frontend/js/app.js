@@ -77,14 +77,36 @@
   // Hidden off-screen caret-measurement mirrors, one per editor (see
   // getCharPixelCoords). Declared here so early callers such as applyFontSize()
   // can invalidate them before that function is reached.
-  const charMirrors = new WeakMap(); // editor -> { mirror, span, width, generation }
+  const charMirrors = new WeakMap(); // editor -> { mirror, span, width, generation, paddingY, cachedText, textNode, range, idleTimer }
+  const CHAR_MIRROR_IDLE_CLEAR_MS = 3000;
   let charMirrorGeneration = 0;
+
+  function clearCharPixelMirrorEntry(entry) {
+    if (!entry) return;
+    if (entry.idleTimer) {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = null;
+    }
+    entry.cachedText = null;
+    entry.textNode = null;
+    if (entry.mirror) entry.mirror.textContent = '';
+  }
+
+  function scheduleCharPixelMirrorIdleClear(entry) {
+    if (!entry) return;
+    if (entry.idleTimer) clearTimeout(entry.idleTimer);
+    entry.idleTimer = setTimeout(() => {
+      entry.idleTimer = null;
+      entry.cachedText = null;
+      entry.textNode = null;
+      if (entry.mirror) entry.mirror.textContent = '';
+    }, CHAR_MIRROR_IDLE_CLEAR_MS);
+  }
 
   function clearCharPixelMirrorTexts() {
     for (const ed of [typeof editorEl !== 'undefined' ? editorEl : null, typeof editorSecondary !== 'undefined' ? editorSecondary : null]) {
       if (!ed) continue;
-      const entry = charMirrors.get(ed);
-      if (entry && entry.mirror) entry.mirror.textContent = '';
+      clearCharPixelMirrorEntry(charMirrors.get(ed));
     }
   }
 
@@ -12168,14 +12190,26 @@ OUTPUT FORMAT:
         mirror.style.position = 'absolute';
         mirror.style.visibility = 'hidden';
         mirror.style.pointerEvents = 'none';
+        mirror.style.contain = 'layout style';
         mirror.style.top = '0';
         mirror.style.left = '-9999px';
         const span = document.createElement('span');
         span.textContent = '|';
+        const range = typeof document.createRange === 'function' ? document.createRange() : null;
         // Only cache once the node is actually in the document: if the host
         // cannot append (e.g. unit-test stub), fall through to the estimate.
         document.body.appendChild(mirror);
-        entry = { mirror: mirror, span: span, width: -1, generation: -1, paddingY: 0 };
+        entry = {
+          mirror: mirror,
+          span: span,
+          width: -1,
+          generation: -1,
+          paddingY: 0,
+          cachedText: null,
+          textNode: null,
+          range: range,
+          idleTimer: null,
+        };
         charMirrors.set(editor, entry);
       }
 
@@ -12195,12 +12229,18 @@ OUTPUT FORMAT:
         ms.tabSize = style.tabSize;
         entry.width = width;
         entry.generation = charMirrorGeneration;
+        entry.cachedText = null;
+        entry.textNode = null;
       }
 
+      scheduleCharPixelMirrorIdleClear(entry);
+
       const text = editor.value;
+      // substring() semantics for the caret: NaN and negatives mean 0, too large means the end.
+      const caret = Math.min(Math.floor(Math.max(charIndex, 0) || 0), text.length);
       if (text.length > CHAR_MIRROR_FULL_LIMIT) {
-        // substring() semantics for the caret: NaN and negatives mean 0, too large means the end.
-        const caret = Math.min(Math.max(charIndex, 0) || 0, text.length);
+        entry.cachedText = null;
+        entry.textNode = null;
         // Near the end of the note count from the bottom instead: the distance from the caret to
         // the end is measured, and the textarea's own scrollHeight gives the rest exactly.
         const fromBottom = text.length - caret <= CHAR_MIRROR_WINDOW_CHARS && editor.scrollHeight > 0;
@@ -12225,9 +12265,32 @@ OUTPUT FORMAT:
           );
           return { top: Math.round(entry.span.offsetTop + skipped), left: entry.span.offsetLeft, estimated: true };
         }
+      } else if (entry.range && typeof entry.range.getClientRects === 'function' && typeof entry.mirror.getBoundingClientRect === 'function') {
+        if (entry.cachedText !== text || !entry.textNode || entry.textNode.parentNode !== entry.mirror) {
+          entry.mirror.textContent = '';
+          const textNode = document.createTextNode(text + '\u200b');
+          entry.mirror.appendChild(textNode);
+          entry.textNode = textNode;
+          entry.cachedText = text;
+        }
+        const code = text.charCodeAt(caret);
+        const isHighSurrogate = code >= 0xd800 && code <= 0xdbff && caret + 1 < text.length;
+        entry.range.setStart(entry.textNode, caret);
+        entry.range.setEnd(entry.textNode, caret + (isHighSurrogate ? 2 : 1));
+        const rects = entry.range.getClientRects();
+        if (rects && rects.length > 0) {
+          const rect = rects[0];
+          const mirrorRect = entry.mirror.getBoundingClientRect();
+          return {
+            top: Math.round(rect.top - mirrorRect.top),
+            left: Math.round(rect.left - mirrorRect.left),
+          };
+        }
       }
 
-      const before = text.substring(0, charIndex);
+      entry.cachedText = null;
+      entry.textNode = null;
+      const before = text.substring(0, caret);
       entry.mirror.textContent = before;
       entry.mirror.appendChild(entry.span);
 
@@ -12535,7 +12598,8 @@ OUTPUT FORMAT:
     if (!keepFocus) editor.focus();
     editor.setSelectionRange(match.start, match.end);
 
-    const charTop = getCharPixelTop(match.start, editor);
+    const startCoords = getCharPixelCoords(match.start, editor);
+    const charTop = startCoords.top;
     const viewHeight = editor.clientHeight;
     // Find bar height + top margin is ~75px. We reserve ~80px top buffer so match is not hidden underneath it. The header bar is an
     // overlay over the top of the first pane (the find bar sits under it), the status bar over the bottom of both.
@@ -12560,7 +12624,7 @@ OUTPUT FORMAT:
     revealCaretInHugeNote(editor); // (focuses the note for a moment in a huge note)
     if (keepFocus) {
       if (prevFocus && document.activeElement !== prevFocus && typeof prevFocus.focus === 'function') prevFocus.focus();
-      showFindMark(editor, match.start, match.end);
+      showFindMark(editor, match.start, match.end, startCoords);
     }
 
     findCount.textContent = `${currentMatchIndex + 1}/${findMatches.length}`;
@@ -12606,7 +12670,7 @@ OUTPUT FORMAT:
     if (m.layer.parentNode) m.layer.parentNode.removeChild(m.layer);
   }
 
-  function showFindMark(editor, start, end) {
+  function showFindMark(editor, start, end, startCoords) {
     hideFindMark();
     const wrap = editor.parentElement;
     // (the length of the text the list was made from is the note's length now: no second read of a big textarea's value)
@@ -12614,7 +12678,7 @@ OUTPUT FORMAT:
     try {
       const cs = window.getComputedStyle(editor);
       const lineHeight = parseFloat(cs.lineHeight) || (parseFloat(cs.fontSize) * 1.6) || 22.4;
-      const c0 = getCharPixelCoords(start, editor);
+      const c0 = startCoords || getCharPixelCoords(start, editor);
       const c1 = getCharPixelCoords(end, editor);
       if (c0.estimated || c1.estimated) return;
       const rects = findMarkRects(c0, c1, lineHeight, parseFloat(cs.paddingLeft) || 0,
