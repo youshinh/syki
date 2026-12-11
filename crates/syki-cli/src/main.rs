@@ -20,8 +20,6 @@ use syki_core::APP_VERSION;
 
 mod plugin_check;
 
-const MAX_STDIN_PIPE_BYTES: usize = 10 * 1024 * 1024;
-
 /// The only subcommands retained in the slim 2.0 command surface.
 const KEPT_SUBCOMMANDS: &[&str] = &[
     "buffer", "tab", "ui", "pty", "ocr", "speech", "info", "scrap", "config", "plugin",
