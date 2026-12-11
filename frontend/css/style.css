@@ -307,6 +307,17 @@ body.dark-theme {
   white-space: normal;
 }
 
+/* Save-failure recovery dialog: Cancel | Retry | Save as... (primary on the right). */
+#confirm-modal.confirm-save-failure #confirm-modal-cancel {
+  order: 1;
+}
+#confirm-modal.confirm-save-failure #confirm-modal-dontsave {
+  order: 2;
+}
+#confirm-modal.confirm-save-failure #confirm-modal-save {
+  order: 3;
+}
+
 .tab-item .tab-conflict-mark {
   flex: none;
   margin: 0 6px 0 0;
@@ -2321,6 +2332,16 @@ span.katex-error {
 }
 .status-ai.status-ai-error {
   color: var(--status-error);
+}
+#stat-autosave.status-autosave-failed {
+  color: #ff9b7a;
+}
+#stat-autosave.status-autosave-failed::before {
+  background: #4a231b;
+  border-color: #7a3b2e;
+}
+#stat-autosave.status-autosave-failed:hover::before {
+  background: #5e2c22;
 }
 .status-ai[data-busy="1"]::after {
   content: '';

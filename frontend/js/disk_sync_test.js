@@ -69,6 +69,31 @@ check('planExternalChange: ignore the app\'s own save, reload a clean note, flag
   assert.strictEqual(DS.planExternalChange(null), 'ignore');
 });
 
+check('classifySaveError: parses bracketed tags and falls back to OS error messages', () => {
+  // Stable bracketed tags from rpc_dispatch.rs
+  assert.strictEqual(DS.classifySaveError('[permission_denied] saveFileChecked write failed: access denied').kind, 'permission_denied');
+  assert.strictEqual(DS.classifySaveError('[locked] saveFileChecked write failed: sharing violation').kind, 'locked');
+  assert.strictEqual(DS.classifySaveError('[not_found] saveFile failed: no such file').kind, 'not_found');
+  assert.strictEqual(DS.classifySaveError('[disk_full] saveFile failed: no space left').kind, 'disk_full');
+  assert.strictEqual(DS.classifySaveError('[io] saveFile failed: unexpected error').kind, 'io');
+  assert.strictEqual(DS.classifySaveError('[LOCKED] uppercase tag').kind, 'locked');
+
+  // Fallback heuristics without bracketed tags (EN & JA)
+  assert.strictEqual(DS.classifySaveError('Access is denied. (os error 5)').kind, 'permission_denied');
+  assert.strictEqual(DS.classifySaveError('The file is read-only').kind, 'permission_denied');
+  assert.strictEqual(DS.classifySaveError('アクセスが拒否されました').kind, 'permission_denied');
+  assert.strictEqual(DS.classifySaveError('The process cannot access the file because it is being used by another process.').kind, 'locked');
+  assert.strictEqual(DS.classifySaveError('別のプロセスが使用中です').kind, 'locked');
+  assert.strictEqual(DS.classifySaveError('The system cannot find the path specified.').kind, 'not_found');
+  assert.strictEqual(DS.classifySaveError('指定されたパスが見つかりません').kind, 'not_found');
+  assert.strictEqual(DS.classifySaveError('There is not enough space on the disk.').kind, 'disk_full');
+  assert.strictEqual(DS.classifySaveError('disk full').kind, 'disk_full');
+  assert.strictEqual(DS.classifySaveError('ディスクの空き容量が不足しています').kind, 'disk_full');
+  assert.strictEqual(DS.classifySaveError('unknown write error').kind, 'io');
+  assert.strictEqual(DS.classifySaveError('').kind, 'io');
+  assert.strictEqual(DS.classifySaveError(null).kind, 'io');
+});
+
 check('a 3.7 MB note is fingerprinted in well under half a second', () => {
   const big = ('line of a note, with some text in it\n').repeat(100000); // ~3.7 MB
   const t0 = Date.now();

@@ -15,13 +15,41 @@ use syki_core::semindex::{
 use syki_core::storage::note::cyrb53_utf16_sig;
 use syki_core::storage::{
     ActiveFileWatcher, ConfigStore, JsonConfigStore, LoadedNote, NoteFileStore, ScrapStore,
-    SessionStore,
+    SessionStore, StorageError,
 };
 
 use crate::webview_host::HostHandle;
 use crate::{assets_store, clipboard, dialogs, host_lifecycle, ime, llm, meeting_audio, printing, pty, shell_pipe, speech};
 
 pub type EventSender = Arc<dyn Fn(RpcEvent) + Send + Sync>;
+
+/// Maps a [`StorageError`] into a stable bracketed tag for frontend save-recovery UI.
+pub(crate) fn classify_storage_error(err: &StorageError) -> &'static str {
+    match err {
+        StorageError::Io(io_err) => {
+            // Check OS error codes first because Windows sharing/lock violations
+            // (ERROR_SHARING_VIOLATION=32, ERROR_LOCK_VIOLATION=33) and disk-full
+            // codes (ERROR_DISK_FULL=112, ERROR_HANDLE_DISK_FULL=39, ENOSPC=28)
+            // map to generic ErrorKind variants on stable Rust.
+            match io_err.raw_os_error() {
+                Some(32) | Some(33) => return "locked",
+                Some(112) | Some(39) | Some(28) => return "disk_full",
+                _ => {}
+            }
+            match io_err.kind() {
+                std::io::ErrorKind::PermissionDenied => "permission_denied",
+                std::io::ErrorKind::NotFound => "not_found",
+                std::io::ErrorKind::WouldBlock => "locked",
+                _ => "io",
+            }
+        }
+        _ => "io",
+    }
+}
+
+pub(crate) fn format_save_error(prefix: &str, err: &StorageError) -> String {
+    format!("[{}] {prefix}: {err}", classify_storage_error(err))
+}
 
 /// Worker pool lane for routing inbound WebView2 RPC calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -471,7 +499,7 @@ impl CoreState {
                         syki_core::search::invalidate_search_cache(&self.config_store.scrap_dir());
                         RpcResponse::ok(&req.id, save_result_json(p, &content, false))
                     }
-                    Err(e) => RpcResponse::err(&req.id, format!("saveFile failed: {e}")),
+                    Err(e) => RpcResponse::err(&req.id, format_save_error("saveFile failed", &e)),
                 }
             }
 
@@ -648,7 +676,10 @@ impl CoreState {
                             }
                         }
                         Err(e) => {
-                            return RpcResponse::err(&req.id, format!("saveFileChecked read failed: {e}"));
+                            return RpcResponse::err(
+                                &req.id,
+                                format_save_error("saveFileChecked read failed", &e),
+                            );
                         }
                     }
                 }
@@ -658,7 +689,10 @@ impl CoreState {
                         syki_core::search::invalidate_search_cache(&self.config_store.scrap_dir());
                         RpcResponse::ok(&req.id, save_result_json(p, &content, false))
                     }
-                    Err(e) => RpcResponse::err(&req.id, format!("saveFileChecked write failed: {e}")),
+                    Err(e) => RpcResponse::err(
+                        &req.id,
+                        format_save_error("saveFileChecked write failed", &e),
+                    ),
                 }
             }
 
@@ -673,7 +707,10 @@ impl CoreState {
                             syki_core::search::invalidate_search_cache(&self.config_store.scrap_dir());
                             RpcResponse::ok(&req.id, save_result_json(&path, &content, false))
                         }
-                        Err(e) => RpcResponse::err(&req.id, format!("saveFileAs write failed: {e}")),
+                        Err(e) => RpcResponse::err(
+                            &req.id,
+                            format_save_error("saveFileAs write failed", &e),
+                        ),
                     },
                     Ok(None) => RpcResponse::ok(&req.id, Value::Null),
                     Err(e) => RpcResponse::err(&req.id, e),
@@ -696,7 +733,10 @@ impl CoreState {
                         syki_core::search::invalidate_search_cache(&self.config_store.scrap_dir());
                         RpcResponse::ok(&req.id, save_result_json(&target_path, &content, false))
                     }
-                    Err(e) => RpcResponse::err(&req.id, format!("createNoteInFolder write failed: {e}")),
+                    Err(e) => RpcResponse::err(
+                        &req.id,
+                        format_save_error("createNoteInFolder write failed", &e),
+                    ),
                 }
             }
 
@@ -3514,5 +3554,108 @@ mod tests {
                 "expected {method} to classify as RpcLane::Fast"
             );
         }
+    }
+
+    #[test]
+    fn classify_storage_error_tags_io_variants() {
+        let perm = StorageError::Io(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "access denied",
+        ));
+        assert_eq!(classify_storage_error(&perm), "permission_denied");
+        assert!(format_save_error("saveFile failed", &perm).starts_with("[permission_denied] saveFile failed:"));
+
+        let not_found = StorageError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "missing dir",
+        ));
+        assert_eq!(classify_storage_error(&not_found), "not_found");
+
+        let sharing_locked = StorageError::Io(std::io::Error::from_raw_os_error(32));
+        assert_eq!(classify_storage_error(&sharing_locked), "locked");
+        let lock_violation = StorageError::Io(std::io::Error::from_raw_os_error(33));
+        assert_eq!(classify_storage_error(&lock_violation), "locked");
+        let would_block = StorageError::Io(std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            "busy",
+        ));
+        assert_eq!(classify_storage_error(&would_block), "locked");
+
+        let win_disk_full = StorageError::Io(std::io::Error::from_raw_os_error(112));
+        assert_eq!(classify_storage_error(&win_disk_full), "disk_full");
+        let win_handle_disk_full = StorageError::Io(std::io::Error::from_raw_os_error(39));
+        assert_eq!(classify_storage_error(&win_handle_disk_full), "disk_full");
+        let unix_enospc = StorageError::Io(std::io::Error::from_raw_os_error(28));
+        assert_eq!(classify_storage_error(&unix_enospc), "disk_full");
+
+        let generic = StorageError::Io(std::io::Error::new(std::io::ErrorKind::Other, "boom"));
+        assert_eq!(classify_storage_error(&generic), "io");
+        let watch = StorageError::Watch("watcher failed".to_string());
+        assert_eq!(classify_storage_error(&watch), "io");
+    }
+
+    #[test]
+    fn save_rpc_handlers_return_tagged_errors_for_readonly_and_locked_files() {
+        let (root, state) = temp_env("save-err-tags");
+
+        // Read-only target file -> [permission_denied] on Windows
+        let ro_path = root.join("readonly.md");
+        std::fs::write(&ro_path, "initial").expect("seed readonly file");
+        let mut perms = std::fs::metadata(&ro_path).expect("meta").permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&ro_path, perms).expect("set readonly");
+
+        let res_ro_plain = state.dispatch(&req(
+            "saveFile",
+            json!([ro_path.to_string_lossy(), "updated", "UTF-8"]),
+        ));
+        let res_ro_checked = state.dispatch(&req(
+            "saveFileChecked",
+            json!([ro_path.to_string_lossy(), "updated", "UTF-8", ""]),
+        ));
+        // Restore writable bit before assertions so cleanup always succeeds
+        if let Ok(meta) = std::fs::metadata(&ro_path) {
+            let mut p = meta.permissions();
+            p.set_readonly(false);
+            let _ = std::fs::set_permissions(&ro_path, p);
+        }
+        assert!(!res_ro_plain.ok, "saveFile to read-only file must fail");
+        let ro_plain_err = res_ro_plain.error.unwrap_or_default();
+        assert!(
+            ro_plain_err.starts_with("[permission_denied] saveFile failed:"),
+            "expected [permission_denied] tag on saveFile, got: {ro_plain_err}"
+        );
+        assert!(!res_ro_checked.ok, "saveFileChecked to read-only file must fail");
+        let ro_checked_err = res_ro_checked.error.unwrap_or_default();
+        assert!(
+            ro_checked_err.starts_with("[permission_denied] saveFileChecked write failed:"),
+            "expected [permission_denied] tag on saveFileChecked, got: {ro_checked_err}"
+        );
+
+        // Exclusively locked file on Windows -> [locked] (ERROR_SHARING_VIOLATION)
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let locked_path = root.join("locked.md");
+            std::fs::write(&locked_path, "initial").expect("seed locked file");
+            let _guard = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .share_mode(0)
+                .open(&locked_path)
+                .expect("open exclusively");
+            let res_locked = state.dispatch(&req(
+                "saveFileChecked",
+                json!([locked_path.to_string_lossy(), "updated", "UTF-8", ""]),
+            ));
+            assert!(!res_locked.ok, "write to exclusively locked file must fail");
+            let locked_err = res_locked.error.unwrap_or_default();
+            assert!(
+                locked_err.starts_with("[locked] saveFileChecked write failed:"),
+                "expected [locked] tag, got: {locked_err}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(root);
     }
 }

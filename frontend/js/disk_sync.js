@@ -71,7 +71,38 @@
     return tabSig ? 'conflict' : 'ignore'; // unsaved text and no memory of the file: nothing to compare, the old behaviour
   }
 
-  const api = { sum: sum, lf: lf, detectEol: detectEol, applyEol: applyEol, planExternalChange: planExternalChange };
+  // Classifies a backend save error string into a structured kind for recovery UI:
+  // 'permission_denied' | 'locked' | 'not_found' | 'disk_full' | 'io'.
+  // Prefers stable bracketed tags emitted by rpc_dispatch.rs, with message fallback.
+  function classifySaveError(errorText) {
+    const raw = String(errorText == null ? '' : errorText);
+    const tagged = raw.match(/\[(permission_denied|locked|not_found|disk_full|io)\]/i);
+    if (tagged) {
+      return { kind: tagged[1].toLowerCase(), raw: raw };
+    }
+    if (/sharing violation|lock violation|used by another process|being used by another|file is locked|resource busy|would block|別のプロセスが使用中|ロック/i.test(raw)) {
+      return { kind: 'locked', raw: raw };
+    }
+    if (/permission denied|access is denied|read[- ]?only|\beacces\b|\beperm\b|アクセスが拒否|読み取り専用|権限/i.test(raw)) {
+      return { kind: 'permission_denied', raw: raw };
+    }
+    if (/no such file|cannot find the path|cannot find the file|path not found|not found|\benoent\b|見つかりません|存在しません/i.test(raw)) {
+      return { kind: 'not_found', raw: raw };
+    }
+    if (/disk full|no space left|not enough space|\benospc\b|ディスクの空き容量|空き容量が不足/i.test(raw)) {
+      return { kind: 'disk_full', raw: raw };
+    }
+    return { kind: 'io', raw: raw };
+  }
+
+  const api = {
+    sum: sum,
+    lf: lf,
+    detectEol: detectEol,
+    applyEol: applyEol,
+    planExternalChange: planExternalChange,
+    classifySaveError: classifySaveError
+  };
   global.DiskSync = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);
