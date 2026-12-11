@@ -39,11 +39,12 @@ pub enum RpcLane {
 /// Deterministically classifies an RPC method name into [`RpcLane::Blocking`] or [`RpcLane::Fast`].
 pub fn classify_rpc_lane(method: &str) -> RpcLane {
     match method {
-        // Unbounded modal dialogs (7)
+        // Unbounded modal dialogs (8)
         "openFile"
         | "openFolder"
         | "saveFileAs"
         | "exportPlainTextAs"
+        | "exportHtmlAs"
         | "printPickPdfPath"
         | "ptyPickFolder"
         | "pickFilePath"
@@ -464,6 +465,9 @@ impl CoreState {
                     return RpcResponse::err(&req.id, "readFileByPath: missing path");
                 }
                 let p = Path::new(path.trim());
+                if let Err(e) = dialogs::validate_local_path(p) {
+                    return RpcResponse::err(&req.id, e);
+                }
                 match NoteFileStore::read_note(p) {
                     Ok(loaded) => {
                         self.set_active_note_dir_from_file(p);
@@ -750,6 +754,25 @@ impl CoreState {
                             &req.id,
                             format!("exportPlainTextAs write failed: {e}"),
                         ),
+                    },
+                    Ok(None) => RpcResponse::ok(&req.id, Value::Null),
+                    Err(e) => RpcResponse::err(&req.id, e),
+                }
+            }
+
+            "exportHtmlAs" => {
+                let content = param_str(&req.params, 0, "content").unwrap_or_default();
+                let suggested = param_str(&req.params, 1, "suggestedName");
+                match dialogs::pick_save_file_with_kind(
+                    None,
+                    suggested.as_deref(),
+                    dialogs::SaveFileKind::Html,
+                ) {
+                    Ok(Some(path)) => match NoteFileStore::write_atomic(&path, &content, "UTF-8") {
+                        Ok(_) => RpcResponse::ok(&req.id, save_result_json(&path, &content, false)),
+                        Err(e) => {
+                            RpcResponse::err(&req.id, format!("exportHtmlAs write failed: {e}"))
+                        }
                     },
                     Ok(None) => RpcResponse::ok(&req.id, Value::Null),
                     Err(e) => RpcResponse::err(&req.id, e),
@@ -3663,6 +3686,41 @@ mod tests {
     }
 
     #[test]
+    fn read_file_by_path_rpc_rejects_unc_device_and_ads_paths() {
+        let (root, state) = temp_env("read-file-by-path-validation");
+
+        for target in [
+            r"\\host\share\doc.md",
+            "//host/share/doc.md",
+            r"/\host/share/doc.md",
+            r"\/host/share/doc.md",
+            r"\\?\C:\doc.md",
+            r"\\.\pipe\test",
+            r"\??\C:\doc.md",
+            r"C:\doc.md:stream",
+            "C:\\notes\\doc\0.md",
+        ] {
+            let res = state.dispatch(&req("readFileByPath", json!([target])));
+            assert!(!res.ok, "readFileByPath must reject {target}");
+        }
+
+        // Valid local file still succeeds
+        let local_note = root.join("local.md");
+        std::fs::write(&local_note, "# Local Note\n").expect("write local note");
+        let ok_res = state.dispatch(&req(
+            "readFileByPath",
+            json!([local_note.to_string_lossy()]),
+        ));
+        assert!(
+            ok_res.ok,
+            "readFileByPath must allow valid local file: {:?}",
+            ok_res.error
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn scan_folder_entries_matches_read_note_and_is_faster_on_large_files() {
         let (root, _) = temp_env("scan-folder-large");
         let scan_dir = root.join("notes");
@@ -3734,11 +3792,12 @@ mod tests {
     #[test]
     fn classify_rpc_lane_routes_blocking_and_fast_methods() {
         let blocking_methods = [
-            // Unbounded modal dialogs (7)
+            // Unbounded modal dialogs (8)
             "openFile",
             "openFolder",
             "saveFileAs",
             "exportPlainTextAs",
+            "exportHtmlAs",
             "printPickPdfPath",
             "ptyPickFolder",
             "pickFilePath",
@@ -3755,7 +3814,7 @@ mod tests {
             "printSavePdf",
             "printSystem",
         ];
-        assert_eq!(blocking_methods.len(), 18);
+        assert_eq!(blocking_methods.len(), 19);
         for method in blocking_methods {
             assert_eq!(
                 classify_rpc_lane(method),

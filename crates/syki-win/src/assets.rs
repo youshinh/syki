@@ -92,13 +92,16 @@ pub fn decode_asset_bytes(asset: EmbeddedAsset) -> Vec<u8> {
     (*decode_asset_arc(asset)).clone()
 }
 
-/// Pre-decompresses `/index.html`, `/__boot_bundle.js`, `/__boot_deferred.js`, and `/__boot_deferred.css`
-/// on a background thread so they are already in memory when WebView2 finishes initializing.
+/// Pre-decompresses `/index.html`, `/__boot_head.js`, `/js/boot_look.js`, `/__boot_bundle.js`,
+/// `/__boot_deferred.js`, and `/__boot_deferred.css` on a background thread so they are already
+/// in memory when WebView2 finishes initializing.
 pub fn prewarm_boot_assets() {
     std::thread::spawn(|| {
         for path in [
             "/index.html",
             "/__boot_style.css",
+            "/__boot_head.js",
+            "/js/boot_look.js",
             "/__boot_bundle.js",
             "/__boot_deferred.js",
             "/__boot_deferred.css",
@@ -155,5 +158,23 @@ mod tests {
         assert!(resolve_static_asset("/../Cargo.toml").is_none());
         assert!(resolve_static_asset("/js/../../Cargo.toml").is_none());
         assert!(resolve_static_asset(r"\js\app.js").is_none());
+    }
+
+    #[test]
+    fn bundled_index_html_has_no_inline_scripts_and_resolves_boot_assets() {
+        let html = decode_asset(resolve_static_asset("/index.html").expect("index.html bundled"));
+        assert!(
+            !html.contains("<script>"),
+            "bundled index.html must not contain inline <script> blocks under strict CSP"
+        );
+        let head_js =
+            resolve_static_asset("/__boot_head.js").expect("/__boot_head.js must be bundled");
+        let head_src = decode_asset(head_js);
+        assert!(head_src.contains("initUserCss"));
+        assert!(head_src.contains("__earlyKeys"));
+
+        let look_js =
+            resolve_static_asset("/js/boot_look.js").expect("/js/boot_look.js must be bundled");
+        assert!(decode_asset(look_js).contains("syki_look"));
     }
 }

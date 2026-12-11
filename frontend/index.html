@@ -18,42 +18,14 @@
   <!-- Paper look for printing the preview (the printer button of the preview). media="print": it applies to nothing on the screen. -->
   <link rel="stylesheet" href="css/print.css?v=1.0.1" media="print">
   <script src="js/ext_css.js"></script>
-  <script>(function(){var e=window.SykiExtCss||window.ExtCss;e&&e.initUserCss(document,window.__sykiPreload);})();</script>
+  <script src="js/ext_css_init.js"></script>
   <!-- Early Key Hook: capture shortcuts and early keystrokes before heavy scripts finish loading (0ms feel) -->
-  <script>
-    (function () {
-      window.__earlyKeys = [];
-      window.__earlyPendingVoice = false;
-      window.__earlyPendingNewTab = false;
-      function onEarlyKey(e) {
-        // Voice input / Meeting recording (Ctrl+Shift+R or Cmd+Shift+R)
-        if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && (e.key === 'R' || e.key === 'r' || e.code === 'KeyR')) {
-          e.preventDefault();
-          window.__earlyPendingVoice = true;
-          return;
-        }
-        // New tab shortcut (Ctrl+N or Cmd+N)
-        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === 'n' || e.key === 'N' || e.code === 'KeyN')) {
-          e.preventDefault();
-          window.__earlyPendingNewTab = true;
-          return;
-        }
-        // Printable character buffering before editor focus
-        if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key && e.key.length === 1) {
-          window.__earlyKeys.push(e.key);
-        }
-      }
-      window.addEventListener('keydown', onEarlyKey, true);
-      window.__cleanupEarlyKey = function () {
-        window.removeEventListener('keydown', onEarlyKey, true);
-      };
-    })();
-  </script>
+  <script src="js/early_key_hook.js"></script>
 </head>
 <body class="dark-theme theme-olive" data-bars="light" data-view="page">
   <!-- The look a profile chose is on the page before the first paint: this runs before anything below is painted, the scripts at the end of the page after it.
        syki_look ("paper|blue", "ink|forest", ...) is written by app.js (applyTheme) only when the look is not the default (ink, Dark Olive); without it this does nothing. -->
-  <script>(function(){try{var m=localStorage.getItem('syki_look');if(!m)return;var p=m.split('|'),b=document.body;if(p[0]==='paper'){b.classList.add('look-paper');document.documentElement.classList.add('look-paper');}if(/^(blue|forest|charcoal|vermilion)$/.test(p[1])){b.classList.remove('theme-olive');b.classList.add('theme-'+p[1]);}if(p[2]==='hc'){b.classList.add('high-contrast');}}catch(e){}})();</script>
+  <script src="js/boot_look.js"></script>
   <div id="app">
     <a href="#editor" id="skip-to-editor" class="skip-link" data-i18n="skipToEditor">Skip to editor</a>
     <!-- Header: Tabs and Minimal Actions -->
@@ -144,6 +116,15 @@
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
             <circle cx="12" cy="12" r="3.2"></circle>
+          </svg>
+        </button>
+        <button id="btn-outline" class="btn-header-icon header-action-secondary" data-i18n-title="outlineToggleTitle" title="Document Outline (Ctrl+Alt+O)" aria-pressed="false">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="4" y1="6" x2="20" y2="6"></line>
+            <line x1="8" y1="12" x2="20" y2="12"></line>
+            <line x1="8" y1="18" x2="17" y2="18"></line>
+            <circle cx="4" cy="12" r="1" fill="currentColor" stroke="none"></circle>
+            <circle cx="4" cy="18" r="1" fill="currentColor" stroke="none"></circle>
           </svg>
         </button>
         <button id="btn-zen" class="btn-header-icon header-action-secondary" data-i18n-title="zenToggleTitle" title="Zen mode (Shift+F11)">
@@ -529,13 +510,13 @@
         <!-- Every item on the right is a real <button> (a 24px target, in the Tab order). The AI item (status_ai.js) groups Text prediction / Suggestions / Voice tidy-up behind one popover and says which model answers. -->
         <div id="stat-recording" class="clickable-badge recording-status hidden" role="group" title="Recording. Click to stop (Esc discards)" data-i18n-title="voiceStatusTitle"><span class="rec-dot" aria-hidden="true"></span><span class="rec-label"></span><span class="rec-time"></span><span class="rec-mode"></span><button type="button" class="rec-split" aria-label="Split and continue" data-i18n-title="voiceSplitTitle"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" y1="5" x2="6" y2="19"/><polyline points="11 7 18 12 11 17"/></svg></button><button type="button" class="rec-stop" aria-label="Stop" data-i18n-title="voiceStopTitle"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg></button></div>
         <button type="button" id="stat-tasks" class="clickable-badge hidden" data-i18n-title="taskListTitle" title="Task list (Alt+T)"><span class="task-badge-spinner"></span><span id="stat-tasks-count">実行中: 0件</span></button>
-        <button type="button" id="stat-high-contrast" class="clickable-badge status-high-contrast status-action-secondary" aria-pressed="false" data-i18n-title="statHighContrastTooltip" title="High Contrast mode is off (Click to toggle)">High Contrast: OFF</button>
+        <button type="button" id="stat-high-contrast" class="clickable-badge status-high-contrast status-action-secondary hidden" aria-pressed="false" data-i18n-title="statHighContrastTooltip" title="High Contrast mode is off (Click to toggle)">High Contrast: OFF</button>
         <button type="button" id="stat-zoom" class="clickable-badge status-action-secondary" aria-haspopup="dialog" aria-expanded="false" aria-controls="zoom-popover" data-i18n-title="statZoomTooltip" title="Zoom level (Click to reset)">100%</button>
         <button type="button" id="stat-ime" class="clickable-badge status-action-secondary" style="display: none;" aria-pressed="true" data-i18n-title="statImeTooltip" title="Auto Romaji-to-Japanese conversion (IME Guardian)">IME: ON</button>
         <button type="button" id="stat-ai" class="clickable-badge status-ai" data-a11y-keep aria-haspopup="dialog" aria-expanded="false" title="AI">AI</button>
-        <button type="button" id="stat-pii" class="clickable-badge status-pii status-action-secondary" aria-pressed="true" data-i18n-title="statPiiOnTooltip" title="クラウド送信前の機密マスキング: ON（クリックでOFF）" aria-label="クラウド送信前の機密マスキング: ON"><svg class="pii-shield-on" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg><svg class="pii-shield-off" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19.69 14a6.9 6.9 0 0 0 .31-2V5l-8-3-3.16 1.18"/><path d="M4.73 4.73 4 5v7c0 6 8 10 8 10a20.29 20.29 0 0 0 5.62-4.38"/><line x1="2" y1="2" x2="22" y2="22"/></svg></button>
+        <button type="button" id="stat-pii" class="clickable-badge status-pii status-action-secondary hidden" aria-pressed="true" data-i18n-title="statPiiOnTooltip" title="クラウド送信前の機密マスキング: ON（クリックでOFF）" aria-label="クラウド送信前の機密マスキング: ON"><svg class="pii-shield-on" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg><svg class="pii-shield-off" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19.69 14a6.9 6.9 0 0 0 .31-2V5l-8-3-3.16 1.18"/><path d="M4.73 4.73 4 5v7c0 6 8 10 8 10a20.29 20.29 0 0 0 5.62-4.38"/><line x1="2" y1="2" x2="22" y2="22"/></svg></button>
         <button type="button" id="stat-autosave" class="clickable-badge status-action-secondary" aria-pressed="true" data-i18n-title="statAutosaveTooltip" title="Autosave is enabled (Click to toggle)">Autosave: ON</button>
-        <button type="button" id="stat-encoding" class="clickable-badge status-action-secondary" data-i18n-title="statEncodingTooltip" title="Click to toggle encoding">UTF-8</button>
+        <button type="button" id="stat-encoding" class="clickable-badge status-action-secondary" aria-haspopup="dialog" aria-expanded="false" aria-controls="encoding-popover" data-i18n-title="statEncodingTooltip" title="File encoding (Click to choose)">UTF-8</button>
         <button type="button" id="stat-overflow-btn" class="clickable-badge status-overflow-btn" data-a11y-keep aria-haspopup="menu" aria-expanded="false" aria-controls="status-overflow-menu" title="Status options">Status ⋯</button>
       </div>
     </footer>
@@ -556,6 +537,21 @@
       <span id="zoom-pop-pct" style="min-width: 40px; text-align: center; font-variant-numeric: tabular-nums;">100%</span>
       <button type="button" id="zoom-pop-in" class="clickable-badge" title="Zoom in" style="min-width: 24px; text-align: center;">＋</button>
       <button type="button" id="zoom-pop-reset" class="clickable-badge" title="Reset to 100%" style="margin-left: 2px;">Reset</button>
+    </div>
+
+    <!-- Encoding Popover -->
+    <div id="encoding-popover" class="encoding-popover hidden" role="dialog" aria-modal="false" aria-label="Encoding">
+      <div class="encoding-popover-title" data-i18n="encodingPopoverTitle">Encoding</div>
+      <div class="encoding-popover-list">
+        <button type="button" id="encoding-opt-utf8" class="encoding-popover-opt" data-encoding="UTF-8" aria-pressed="true">
+          <span>UTF-8</span>
+          <svg class="encoding-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+        </button>
+        <button type="button" id="encoding-opt-sjis" class="encoding-popover-opt" data-encoding="Shift_JIS" aria-pressed="false">
+          <span>Shift_JIS</span>
+          <svg class="encoding-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+        </button>
+      </div>
     </div>
 
     <!-- Running Tasks Panel (Drawer / HUD) -->
@@ -610,6 +606,11 @@
         <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" stroke-dasharray="3 3"/><path d="M9 12h6"/></svg>
         <span class="menu-label" data-i18n="ctxSelectAll">Select All</span>
         <span class="shortcut" id="sc-ctx-select-all">Ctrl+A</span>
+      </div>
+      <div class="menu-item has-submenu" id="ctx-format">
+        <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7V4h16v3"/><path d="M9 20h6"/><path d="M12 4v16"/></svg>
+        <span class="menu-label" data-i18n="ctxFormat">Format</span>
+        <span class="submenu-arrow">▶</span>
       </div>
       <div class="menu-divider"></div>
       <div class="menu-item" id="ctx-find">
@@ -681,6 +682,16 @@
         <span class="menu-label" data-i18n="ctxExportPlainText">Save Plain Text...</span>
         <span class="shortcut" id="sc-ctx-save-txt"></span>
       </div>
+      <div class="menu-item" id="ctx-export-html">
+        <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+        <span class="menu-label" data-i18n="ctxExportHtml">Export as HTML...</span>
+        <span class="shortcut" id="sc-ctx-export-html"></span>
+      </div>
+      <div class="menu-item" id="ctx-copy-rich-text">
+        <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+        <span class="menu-label" data-i18n="ctxCopyRichText">Copy as Rich Text</span>
+        <span class="shortcut" id="sc-ctx-copy-rich-text"></span>
+      </div>
       <div class="menu-item" id="ctx-insert-date">
         <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
         <span class="menu-label" data-i18n="ctxInsertDateTime">Insert Date/Time</span>
@@ -717,11 +728,11 @@
         <span class="shortcut" id="sc-ctx-fullscreen">F11</span>
       </div>
       <div class="menu-divider"></div>
-      <div class="menu-item" id="ctx-harness-template">
+      <div class="menu-item hidden" id="ctx-harness-template">
         <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><polyline points="7 9 9 11 13 7"/><line x1="7" y1="15" x2="17" y2="15"/></svg>
         <span class="menu-label" data-i18n="ctxHarnessTemplate">Insert Harness Task Template</span>
       </div>
-      <div class="menu-item" id="ctx-harness-start">
+      <div class="menu-item hidden" id="ctx-harness-start">
         <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>
         <span class="menu-label" data-i18n="ctxHarnessStart">Start Autonomous Harness Loop</span>
       </div>
@@ -729,19 +740,19 @@
         <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>
         <span class="menu-label" data-i18n="ctxHarnessStop">Stop Autonomous Loop</span>
       </div>
-      <div class="menu-item" id="ctx-session-dispatch">
+      <div class="menu-item hidden" id="ctx-session-dispatch">
         <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
         <span class="menu-label" data-i18n="ctxSessionDispatch">Ask Session to Work on Selection</span>
       </div>
-      <div class="menu-item" id="ctx-session-continue-existing">
+      <div class="menu-item hidden" id="ctx-session-continue-existing">
         <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 10 20 15 15 20"/><path d="M4 4v7a4 4 0 0 0 4 4h12"/></svg>
         <span class="menu-label" data-i18n="ctxSessionContinueExisting">Continue in Existing Session</span>
       </div>
-      <div class="menu-item" id="ctx-session-continue-new">
+      <div class="menu-item hidden" id="ctx-session-continue-new">
         <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
         <span class="menu-label" data-i18n="ctxSessionContinueNew">Continue in New Session</span>
       </div>
-      <div class="menu-item" id="ctx-session-review">
+      <div class="menu-item hidden" id="ctx-session-review">
         <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
         <span class="menu-label" data-i18n="ctxSessionReview">Review in Another Session</span>
       </div>
@@ -751,8 +762,67 @@
         <span class="menu-label" data-i18n="ctxSettings">Settings...</span>
       </div>
     </div>
-    <!-- Context Submenu (Floating outside #context-menu to avoid clipping and scrollbar) -->
+    <!-- Context Submenus (Floating outside #context-menu to avoid clipping and scrollbar) -->
     <div id="ctx-tabs-submenu" class="context-submenu hidden"></div>
+    <div id="ctx-format-submenu" class="context-submenu hidden">
+      <div class="submenu-item" id="ctx-fmt-bold" data-format-action="formatBold">
+        <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4h8a4 4 0 0 1 4 4 4 4 0 0 1-4 4H6z"/><path d="M6 12h9a4 4 0 0 1 4 4 4 4 0 0 1-4 4H6z"/></svg>
+        <span class="menu-label" data-i18n="ctxFmtBold">Bold</span>
+        <span class="shortcut" id="sc-ctx-fmt-bold">Ctrl+B</span>
+      </div>
+      <div class="submenu-item" id="ctx-fmt-italic" data-format-action="formatItalic">
+        <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="4" x2="10" y2="4"/><line x1="14" y1="20" x2="5" y2="20"/><line x1="15" y1="4" x2="9" y2="20"/></svg>
+        <span class="menu-label" data-i18n="ctxFmtItalic">Italic</span>
+        <span class="shortcut" id="sc-ctx-fmt-italic">Ctrl+I</span>
+      </div>
+      <div class="submenu-item" id="ctx-fmt-strikethrough" data-format-action="formatStrikethrough">
+        <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4H9a3 3 0 0 0-2.83 4"/><path d="M14 12a4 4 0 0 1 0 8H6"/><line x1="4" y1="12" x2="20" y2="12"/></svg>
+        <span class="menu-label" data-i18n="ctxFmtStrikethrough">Strikethrough</span>
+        <span class="shortcut" id="sc-ctx-fmt-strikethrough">Ctrl+Shift+X</span>
+      </div>
+      <div class="submenu-item" id="ctx-fmt-inline-code" data-format-action="formatInlineCode">
+        <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+        <span class="menu-label" data-i18n="ctxFmtInlineCode">Inline Code</span>
+        <span class="shortcut" id="sc-ctx-fmt-inline-code">Ctrl+`</span>
+      </div>
+      <div class="submenu-item" id="ctx-fmt-link" data-format-action="formatLink">
+        <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+        <span class="menu-label" data-i18n="ctxFmtLink">Insert Link</span>
+        <span class="shortcut" id="sc-ctx-fmt-link">Ctrl+Shift+L</span>
+      </div>
+      <div class="menu-divider"></div>
+      <div class="submenu-item" id="ctx-fmt-h1" data-format-action="formatHeading1">
+        <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h8"/><path d="M4 18V6"/><path d="M12 18V6"/><path d="m17 12 3-2v8"/></svg>
+        <span class="menu-label" data-i18n="ctxFmtH1">Heading 1</span>
+        <span class="shortcut" id="sc-ctx-fmt-h1">Ctrl+Alt+1</span>
+      </div>
+      <div class="submenu-item" id="ctx-fmt-h2" data-format-action="formatHeading2">
+        <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h8"/><path d="M4 18V6"/><path d="M12 18V6"/><path d="M21 18h-4c0-4 4-3 4-6 0-1.5-2-2.5-4-1"/></svg>
+        <span class="menu-label" data-i18n="ctxFmtH2">Heading 2</span>
+        <span class="shortcut" id="sc-ctx-fmt-h2">Ctrl+Alt+2</span>
+      </div>
+      <div class="submenu-item" id="ctx-fmt-h3" data-format-action="formatHeading3">
+        <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h8"/><path d="M4 18V6"/><path d="M12 18V6"/><path d="M17.5 10.5c1.7-1 3.5 0 3.5 1.5a2 2 0 0 1-2 2"/><path d="M17 17.5c2 1.5 4 .3 4-1.5a2 2 0 0 0-2-2"/></svg>
+        <span class="menu-label" data-i18n="ctxFmtH3">Heading 3</span>
+        <span class="shortcut" id="sc-ctx-fmt-h3">Ctrl+Alt+3</span>
+      </div>
+      <div class="menu-divider"></div>
+      <div class="submenu-item" id="ctx-fmt-bullet-list" data-format-action="formatBulletList">
+        <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+        <span class="menu-label" data-i18n="ctxFmtBulletList">Bullet List</span>
+        <span class="shortcut" id="sc-ctx-fmt-bullet-list">Ctrl+Shift+8</span>
+      </div>
+      <div class="submenu-item" id="ctx-fmt-ordered-list" data-format-action="formatOrderedList">
+        <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="10" y1="6" x2="21" y2="6"/><line x1="10" y1="12" x2="21" y2="12"/><line x1="10" y1="18" x2="21" y2="18"/><path d="M4 6h1v4"/><path d="M4 10h2"/><path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"/></svg>
+        <span class="menu-label" data-i18n="ctxFmtOrderedList">Numbered List</span>
+        <span class="shortcut" id="sc-ctx-fmt-ordered-list">Ctrl+Shift+7</span>
+      </div>
+      <div class="submenu-item" id="ctx-fmt-task-list" data-format-action="formatTaskList">
+        <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+        <span class="menu-label" data-i18n="ctxFmtTaskList">Task List</span>
+        <span class="shortcut" id="sc-ctx-fmt-task-list">Ctrl+Shift+9</span>
+      </div>
+    </div>
 
     <!-- Tab Header Context Menu (Right-click on tab items) -->
     <div id="tab-context-menu" class="hidden">
@@ -905,13 +975,16 @@
 
 
 
-    <!-- Help menu (the ? button): the online manual, the release notes when an update is known, and About. app.js shows it under the button. -->
+    <!-- Help menu (the ? button): Welcome note, keyboard shortcuts, online manual, release notes when an update is known, and About. app.js shows it under the button. -->
     <div id="help-menu" class="help-menu hidden" role="group" aria-label="Help &amp; Documentation">
       <div id="help-menu-update" class="help-menu-update hidden">
         <div class="help-menu-label" data-i18n="helpMenuUpdateLabel">Update available</div>
         <div id="help-menu-update-text" class="help-menu-update-text"></div>
         <button type="button" id="help-menu-notes" class="btn-secondary" data-i18n="aboutReleaseNotes">Release notes</button>
       </div>
+      <button type="button" id="help-menu-welcome" class="help-menu-item" data-i18n="helpMenuWelcome">Welcome note</button>
+      <button type="button" id="help-menu-shortcuts" class="help-menu-item" data-i18n="helpMenuShortcuts">Keyboard shortcuts</button>
+      <button type="button" id="help-menu-manual" class="help-menu-item" data-i18n="helpMenuManual">Online manual</button>
       <button type="button" id="help-menu-about" class="help-menu-item" data-i18n="helpMenuAbout">About syki::sok</button>
     </div>
 

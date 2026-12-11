@@ -234,6 +234,7 @@
       const body = el('div', 'status-ai-body');
       const prediction = makeSwitch('stat-autocomplete');
       const voice = makeSwitch('stat-voice-refine');
+      const pii = makeSwitch('stat-ai-pii');
       const error = el('div', 'status-ai-error-line hidden');
       error.setAttribute('role', 'status');
       body.appendChild(prediction.btn);
@@ -264,12 +265,17 @@
       const actions = deps.actions || {};
       const bind = function (btn, fn) {
         btn.addEventListener('click', function () {
-          if (typeof fn === 'function') fn();
-          drawPop();
+          const res = typeof fn === 'function' ? fn() : null;
+          if (res && typeof res.then === 'function') {
+            res.then(function () { drawPop(); }, function () { drawPop(); });
+          } else {
+            drawPop();
+          }
         });
       };
       bind(prediction.btn, actions.prediction);
       bind(voice.btn, actions.voice);
+      bind(pii.btn, actions.pii);
       settings.addEventListener('click', function () {
         close({ focus: false });
         if (typeof actions.openSettings === 'function') actions.openSettings();
@@ -281,7 +287,7 @@
       pop.addEventListener('keydown', onPopKey);
       pop.addEventListener('focusout', onFocusOut);
 
-      parts = { label: label, chip: chip, prediction: prediction, voice: voice, error: error, settings: settings, historyBtn: historyBtn, hintText: hintText };
+      parts = { body: body, label: label, chip: chip, prediction: prediction, voice: voice, pii: pii, error: error, settings: settings, historyBtn: historyBtn, hintText: hintText };
     }
 
     function drawSwitch(row, on, name, hintText) {
@@ -301,6 +307,16 @@
       else setText(parts.chip, t(st.kind === 'local' ? 'aiPopModelLocal' : 'aiPopModelCloud', { model: st.model }));
       drawSwitch(parts.prediction, opts.prediction, t('aiOptPrediction'), t('aiOptPredictionHint'));
       drawSwitch(parts.voice, opts.voice, t('aiOptVoice'), t('aiOptVoiceHint'));
+      const showPii = st.kind === 'cloud' && !!(deps.actions && typeof deps.actions.pii === 'function');
+      if (showPii) {
+        const piiOn = typeof deps.isPiiActive === 'function' ? !!deps.isPiiActive() : true;
+        drawSwitch(parts.pii, piiOn, t('aiOptPii'), t('aiOptPiiHint'));
+        if (parts.pii.btn.parentNode !== parts.body) {
+          parts.body.insertBefore(parts.pii.btn, parts.error);
+        }
+      } else if (parts.pii.btn.parentNode) {
+        parts.pii.btn.parentNode.removeChild(parts.pii.btn);
+      }
       if (predict.state === 'error') {
         setText(parts.error, t('aiPopPredictError', { error: predict.message || '' }));
         parts.error.classList.remove('hidden');

@@ -15,9 +15,9 @@
         <!-- Settings Tabs (5 Clean Minimalist Tabs) -->
         <div class="settings-tabs">
           <button id="tab-btn-general" class="settings-tab-btn active" data-i18n="tabGeneral">一般</button>
-          <button id="tab-btn-model" class="settings-tab-btn" data-i18n="tabModel">AIモデル</button>
-          <button id="tab-btn-agent" class="settings-tab-btn" data-i18n="tabAgent">連携</button>
-          <button id="tab-btn-sync" class="settings-tab-btn" data-i18n="tabSync">同期</button>
+          <button id="tab-btn-model" class="settings-tab-btn" data-i18n="tabModel">AI</button>
+          <button id="tab-btn-media" class="settings-tab-btn" data-i18n="tabMedia">音声・画像</button>
+          <button id="tab-btn-tools" class="settings-tab-btn" data-i18n="tabTools">ツール・検索</button>
           <button id="tab-btn-shortcuts" class="settings-tab-btn" data-i18n="tabShortcuts">ショートカット</button>
         </div>
 
@@ -116,6 +116,14 @@
                 <button id="btn-browse-note-dir" type="button" class="btn-secondary" data-i18n="btnBrowse">Browse...</button>
               </div>
               <small data-i18n="defaultNoteDirHint">Where autosave puts a note that has no file yet, and where the Save dialog starts for it. Empty: the daily scraps folder. A name that is taken gets -2, -3; nothing is replaced.</small>
+            </div>
+            <div class="form-group">
+              <label for="cfg-scrap-dir" data-i18n="scrapDirLabel">Scrap folder (Google Drive, etc.):</label>
+              <div style="display: flex; gap: 8px; align-items: center;">
+                <input type="text" id="cfg-scrap-dir" placeholder="~/Documents/syki-sok/scraps" spellcheck="false" autocomplete="off" style="flex: 1;">
+                <button type="button" id="btn-browse-scrap-dir" class="btn-secondary" data-i18n="btnBrowse">Browse...</button>
+              </div>
+              <small data-i18n="scrapDirHint">デイリースクラップ、Quick Capture、パイプ出力の保存先フォルダです（Google Drive 等の同期フォルダも指定できます）。</small>
             </div>
             <div class="form-group inline-group">
               <label>
@@ -268,44 +276,8 @@
             </div>
           </div>
 
-          <!-- 2. AIモデル (AI Models: Text, Ghost Text, Vision, Image Gen) -->
+          <!-- 2. AI (Writing & commands, Cloud Privacy, Autocomplete, Decision Model) -->
           <div id="pane-model" class="settings-pane hidden">
-            <div id="cfg-pii-mask-box" class="form-group" data-basic style="margin-top: 4px; margin-bottom: 14px; padding: 12px; border: 1px solid var(--border-color); border-radius: 6px;">
-              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; flex-wrap: wrap;">
-                <label style="display: flex; align-items: center; gap: 8px; margin: 0; cursor: pointer;">
-                  <input type="checkbox" id="cfg-pii-enabled" style="flex-shrink: 0; margin: 0;" checked>
-                  <strong style="font-size: 13px;" data-i18n="piiMaskTitle">クラウド送信前の機密マスキング</strong>
-                </label>
-                <div class="pii-preset-field">
-                  <label for="cfg-pii-preset" class="pii-preset-label" data-i18n="piiPresetLabel">Masking preset:</label>
-                  <select id="cfg-pii-preset" class="form-select" style="width: auto; min-width: 170px;">
-                    <option value="strict" data-i18n="piiPresetStrict">厳格（すべて保護・推奨）</option>
-                    <option value="standard" data-i18n="piiPresetStandard">標準（連絡先・ID）</option>
-                    <option value="minimal" data-i18n="piiPresetMinimal">最小（秘密情報のみ）</option>
-                    <option value="custom" data-i18n="piiPresetCustom">カスタム</option>
-                  </select>
-                </div>
-              </div>
-              <div id="cfg-pii-details">
-              <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px 14px; font-size: 12px;">
-                <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-key" style="flex-shrink: 0; margin: 0;" checked><span data-i18n="piiGroupKey">秘密情報（APIキー・パスワード）</span></label>
-                <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-entities" style="flex-shrink: 0; margin: 0;" checked><span data-i18n="piiGroupEntities">固有名詞（人物・組織・案件）</span></label>
-                <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-contact" style="flex-shrink: 0; margin: 0;" checked><span data-i18n="piiGroupContact">連絡先・所在地（メール・電話・住所）</span></label>
-                <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-id" style="flex-shrink: 0; margin: 0;" checked><span data-i18n="piiGroupId">識別番号・ID（マイナンバー・顧客ID等）</span></label>
-                <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-fin" style="flex-shrink: 0; margin: 0;" checked><span data-i18n="piiGroupFin">金額・数値（円・USD・見積額）</span></label>
-                <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-tech" style="flex-shrink: 0; margin: 0;" checked><span data-i18n="piiGroupTech">製造条件・物理量（温度・圧力・寸法等）</span></label>
-              </div>
-              <small style="display: block; margin-top: 8px; opacity: 0.8;" data-i18n="piiLayer2Hint">固有名詞・所在地・IDがすべてOFFのときは Layer 2（syki-filter）推論を自動スキップします。</small>
-              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border-color); flex-wrap: wrap;">
-                <span id="pii-filter-status" role="status" aria-live="polite" aria-atomic="true" style="font-size: 11px; opacity: 0.85;" data-i18n="piiFilterStatusChecking">Layer 2 (syki-filter): 確認中...</span>
-                <div style="display: flex; gap: 6px;">
-                  <button type="button" id="btn-pii-filter-install" class="btn-secondary" style="font-size: 11px; padding: 3px 8px;" data-i18n="piiFilterInstallBtn">syki-filter を導入 (127MB)</button>
-                  <button type="button" id="btn-pii-filter-cancel" class="btn-secondary hidden" style="font-size: 11px; padding: 3px 8px;" data-i18n="btnCancel">キャンセル</button>
-                  <button type="button" id="btn-pii-filter-remove" class="btn-secondary hidden" style="font-size: 11px; padding: 3px 8px;" data-i18n="btnDelete">削除</button>
-                </div>
-              </div>
-              </div>
-            </div>
             <!-- 基本AI設定 -->
             <div class="settings-section-header" data-basic>
               <h3 data-i18n="sectionTextLLM">文章・コマンド生成 AI</h3>
@@ -526,15 +498,46 @@
                 <input type="checkbox" id="cfg-ai-correction" checked> <span data-i18n="aiCorrectionLabel">Enable AI typo & error correction (Alt+C)</span>
               </label>
             </div>
-            <div class="form-group inline-group">
-              <label>
-                <input type="checkbox" id="cfg-auto-enabled" checked> <span data-i18n="enableAutocomplete">Enable inline autocomplete (Ghost Text)</span>
-              </label>
+
+            <!-- クラウド送信前の機密マスキング (collapsed by default with live status badge) -->
+            <div class="settings-section-header" style="margin-top: 18px;">
+              <h3 data-i18n="sectionPiiMask">クラウド送信前の機密マスキング</h3>
             </div>
-            <div class="form-group inline-group">
-              <label>
-                <input type="checkbox" id="cfg-paste-image-ocr" checked> <span data-i18n="pasteImageOcrLabel">Automatically transcribe pasted images (Ctrl+V) using Gemini OCR</span>
-              </label>
+            <div id="cfg-pii-mask-box" class="form-group" style="margin-top: 4px; margin-bottom: 14px; padding: 12px; border: 1px solid var(--border-color); border-radius: 6px;">
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; flex-wrap: wrap;">
+                <label style="display: flex; align-items: center; gap: 8px; margin: 0; cursor: pointer;">
+                  <input type="checkbox" id="cfg-pii-enabled" style="flex-shrink: 0; margin: 0;" checked>
+                  <strong style="font-size: 13px;" data-i18n="piiMaskTitle">クラウド送信前の機密マスキング</strong>
+                </label>
+                <div class="pii-preset-field">
+                  <label for="cfg-pii-preset" class="pii-preset-label" data-i18n="piiPresetLabel">Masking preset:</label>
+                  <select id="cfg-pii-preset" class="form-select" style="width: auto; min-width: 170px;">
+                    <option value="strict" data-i18n="piiPresetStrict">厳格（すべて保護・推奨）</option>
+                    <option value="standard" data-i18n="piiPresetStandard">標準（連絡先・ID）</option>
+                    <option value="minimal" data-i18n="piiPresetMinimal">最小（秘密情報のみ）</option>
+                    <option value="custom" data-i18n="piiPresetCustom">カスタム</option>
+                  </select>
+                </div>
+              </div>
+              <div id="cfg-pii-details">
+              <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px 14px; font-size: 12px;">
+                <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-key" style="flex-shrink: 0; margin: 0;" checked><span data-i18n="piiGroupKey">秘密情報（APIキー・パスワード）</span></label>
+                <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-entities" style="flex-shrink: 0; margin: 0;" checked><span data-i18n="piiGroupEntities">固有名詞（人物・組織・案件）</span></label>
+                <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-contact" style="flex-shrink: 0; margin: 0;" checked><span data-i18n="piiGroupContact">連絡先・所在地（メール・電話・住所）</span></label>
+                <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-id" style="flex-shrink: 0; margin: 0;" checked><span data-i18n="piiGroupId">識別番号・ID（マイナンバー・顧客ID等）</span></label>
+                <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-fin" style="flex-shrink: 0; margin: 0;" checked><span data-i18n="piiGroupFin">金額・数値（円・USD・見積額）</span></label>
+                <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-tech" style="flex-shrink: 0; margin: 0;" checked><span data-i18n="piiGroupTech">製造条件・物理量（温度・圧力・寸法等）</span></label>
+              </div>
+              <small style="display: block; margin-top: 8px; opacity: 0.8;" data-i18n="piiLayer2Hint">固有名詞・所在地・IDがすべてOFFのときは Layer 2（syki-filter）推論を自動スキップします。</small>
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border-color); flex-wrap: wrap;">
+                <span id="pii-filter-status" role="status" aria-live="polite" aria-atomic="true" style="font-size: 11px; opacity: 0.85;" data-i18n="piiFilterStatusChecking">Layer 2 (syki-filter): 確認中...</span>
+                <div style="display: flex; gap: 6px;">
+                  <button type="button" id="btn-pii-filter-install" class="btn-secondary" style="font-size: 11px; padding: 3px 8px;" data-i18n="piiFilterInstallBtn">syki-filter を導入 (127MB)</button>
+                  <button type="button" id="btn-pii-filter-cancel" class="btn-secondary hidden" style="font-size: 11px; padding: 3px 8px;" data-i18n="btnCancel">キャンセル</button>
+                  <button type="button" id="btn-pii-filter-remove" class="btn-secondary hidden" style="font-size: 11px; padding: 3px 8px;" data-i18n="btnDelete">削除</button>
+                </div>
+              </div>
+              </div>
             </div>
 
             <!-- AI詳細オプション -->
@@ -560,6 +563,11 @@
             <!-- Autocomplete -->
             <div class="settings-section-header" style="margin-top: 18px;">
               <h3 data-i18n="sectionAutocomplete">詳細設定：インライン補完 (Ghost Text) 接続上書き</h3>
+            </div>
+            <div class="form-group inline-group">
+              <label>
+                <input type="checkbox" id="cfg-auto-enabled" checked> <span data-i18n="enableAutocomplete">Enable inline autocomplete (Ghost Text)</span>
+              </label>
             </div>
             <div id="ghost-local-box" class="form-group" style="padding: 10px 12px; border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-field); margin-bottom: 10px;">
               <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
@@ -659,12 +667,20 @@
                 </div>
               </div>
             </details>
+          </div>
 
+          <!-- 3. 音声・画像 (Voice & Media: Vision OCR, Voice Input, Local Speech, Image Generation) -->
+          <div id="pane-media" class="settings-pane hidden">
             <!-- Vision OCR & Analysis -->
-            <div class="settings-section-header" style="margin-top: 18px;">
+            <div class="settings-section-header" data-basic>
               <h3 data-i18n="sectionVisionOCR">Image OCR & Vision</h3>
             </div>
-            <small style="display: block; margin: 0 0 12px 0;" data-i18n="pasteImageOcrHint">When it is off, or the image model has no API setup, a pasted image is saved to assets and linked instead (like Ctrl+Shift+V).</small>
+            <div class="form-group inline-group">
+              <label>
+                <input type="checkbox" id="cfg-paste-image-ocr" checked> <span data-i18n="pasteImageOcrLabel">Automatically transcribe pasted images (Ctrl+V) using Gemini OCR</span>
+              </label>
+              <small data-i18n="pasteImageOcrHint">When it is off, or the image model has no API setup, a pasted image is saved to assets and linked instead (like Ctrl+Shift+V).</small>
+            </div>
             <div class="form-group">
               <label for="cfg-vision-prompt" data-i18n="visionPromptLabel">Vision prompt instruction:</label>
               <textarea id="cfg-vision-prompt" rows="2" placeholder="Transcribe the content of this image (text, diagrams, tables, code, etc.) into structured, faithful Markdown format."></textarea>
@@ -747,9 +763,9 @@
                 <div id="speech-custom-url-rt" class="form-group hidden">
                   <label for="cfg-speech-model-url-rt" data-i18n="speechModelUrlLabel">Model URL (https):</label>
                   <input type="text" id="cfg-speech-model-url-rt" spellcheck="false" autocomplete="off" placeholder="https://huggingface.co/.../ggml-....bin">
-                  <label for="cfg-speech-model-sha-rt" style="margin-top: 6px;" data-i18n="speechModelShaLabel">SHA-256 (optional):</label>
+                  <label for="cfg-speech-model-sha-rt" style="margin-top: 6px;" data-i18n="speechModelShaLabel">SHA-256 (required):</label>
                   <input type="text" id="cfg-speech-model-sha-rt" spellcheck="false" autocomplete="off">
-                  <small data-i18n="speechModelUrlHint">Optional but recommended: the download is verified against it.</small>
+                  <small data-i18n="speechModelUrlHint">Required (64-character hex): only https:// URLs are allowed and the download is verified against this SHA-256 digest.</small>
                 </div>
                 <div class="form-group" style="margin-top: 8px;">
                   <label class="checkbox-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
@@ -803,9 +819,9 @@
                 <div id="speech-custom-url-bt" class="form-group hidden">
                   <label for="cfg-speech-model-url-bt" data-i18n="speechModelUrlLabel">Model URL (https):</label>
                   <input type="text" id="cfg-speech-model-url-bt" spellcheck="false" autocomplete="off" placeholder="https://huggingface.co/.../ggml-....bin">
-                  <label for="cfg-speech-model-sha-bt" style="margin-top: 6px;" data-i18n="speechModelShaLabel">SHA-256 (optional):</label>
+                  <label for="cfg-speech-model-sha-bt" style="margin-top: 6px;" data-i18n="speechModelShaLabel">SHA-256 (required):</label>
                   <input type="text" id="cfg-speech-model-sha-bt" spellcheck="false" autocomplete="off">
-                  <small data-i18n="speechModelUrlHint">Optional but recommended: the download is verified against it.</small>
+                  <small data-i18n="speechModelUrlHint">Required (64-character hex): only https:// URLs are allowed and the download is verified against this SHA-256 digest.</small>
                 </div>
                 <div class="form-group" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;"><small id="speech-ready-hint-bt"></small><button type="button" id="btn-speech-quick-runtime-bt" class="btn-secondary hidden" style="font-size: 11px; padding: 2px 8px;" data-i18n="speechDownloadEngine"></button></div>
               </div>
@@ -1014,9 +1030,12 @@
                 </div>
               </div>
             </details>
+          </div>
 
+          <!-- 4. ツール・検索 (Tools & Search: Semantic Search, CLI Commands, OS Integration) -->
+          <div id="pane-tools" class="settings-pane hidden">
             <!-- Semantic search (frontend/js/semantic_settings.js): the switch, the embedding model, where the notes go, the index -->
-            <div class="settings-section-header" style="margin-top: 18px;">
+            <div class="settings-section-header">
               <h3 data-i18n="sectionSemantic">Semantic search</h3>
             </div>
             <div class="form-group inline-group">
@@ -1071,12 +1090,9 @@
               </div>
               <small data-i18n="semanticIndexHint">The index is kept outside your notes folder and can be deleted at any time. The same index is made by the command syki scrap index. Deep search also needs the text model (Text LLM above).</small>
             </div>
-          </div>
 
-          <!-- 3. 連携 (Agent & CLI) -->
-          <div id="pane-agent" class="settings-pane hidden">
             <!-- Section 1: コマンド (実行する) -->
-            <div class="settings-section-header">
+            <div class="settings-section-header" data-basic style="margin-top: 18px;">
               <h3 data-i18n="sectionAgentCommands">コマンド (実行する)</h3>
             </div>
             <div class="form-group inline-group">
@@ -1124,21 +1140,6 @@
               </div>
               <small data-i18n="fileTypesHint">Adds syki to "Open with" and to the Default apps of Windows for .md, .txt, .log, .csv, .json, .html and other text types. Windows lets only you choose the default: after registering, Settings opens, where you pick syki for the types you want. Registered for this copy of the program: register again if you move it.</small>
               <small id="filetypes-result-hint" role="status" aria-live="polite" style="display: block; margin-top: 4px; color: var(--text-muted);"></small>
-            </div>
-          </div>
-
-          <!-- 4. 同期 (Scraps) -->
-          <div id="pane-sync" class="settings-pane hidden">
-            <div class="settings-section-header" data-basic>
-              <h3 data-i18n="sectionScrapFolder">Daily scraps folder</h3>
-            </div>
-            <div class="form-group" data-basic>
-              <label for="cfg-scrap-dir" data-i18n="scrapDirLabel">Scrap folder (Google Drive, etc.):</label>
-              <div style="display: flex; gap: 8px; align-items: center;">
-                <input type="text" id="cfg-scrap-dir" placeholder="~/Documents/syki-sok/scraps" spellcheck="false" autocomplete="off" style="flex: 1;">
-                <button type="button" id="btn-browse-scrap-dir" class="btn-secondary" data-i18n="btnBrowse">Browse...</button>
-              </div>
-              <small data-i18n="scrapDirHint">デイリースクラップ、Quick Capture、パイプ出力の保存先フォルダです（Google Drive 等の同期フォルダも指定できます）。</small>
             </div>
           </div>
 

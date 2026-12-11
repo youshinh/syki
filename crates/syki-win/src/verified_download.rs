@@ -156,6 +156,38 @@ pub fn download_verified<F>(
 where
     F: FnMut(u64, u64),
 {
+    download_verified_with_bearer(
+        url,
+        expected_sha256,
+        expected_size,
+        user_agent,
+        None,
+        cancel_flag,
+        dest_tmp,
+        on_progress,
+    )
+}
+
+/// Downloads `url` with an optional HTTP `Authorization: Bearer <token>` header
+/// and verifies its SHA-256 digest against `expected_sha256`.
+///
+/// Fails closed if `expected_sha256` is empty/malformed, if the download is canceled,
+/// or if the SHA-256 digest does not match. HTTP status errors preserve the numeric
+/// status code (e.g. `HTTP 401` / `HTTP 403`) in the returned error string.
+#[allow(clippy::too_many_arguments)]
+pub fn download_verified_with_bearer<F>(
+    url: &str,
+    expected_sha256: &str,
+    expected_size: u64,
+    user_agent: &str,
+    bearer_token: Option<&str>,
+    cancel_flag: &AtomicBool,
+    dest_tmp: Option<&Path>,
+    on_progress: F,
+) -> Result<Option<Vec<u8>>, String>
+where
+    F: FnMut(u64, u64),
+{
     let expected = validate_sha256_hex(expected_sha256)?;
     if cancel_flag.load(Ordering::Acquire) {
         return Err("__CANCELED__".to_string());
@@ -165,11 +197,19 @@ where
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(Duration::from_secs(60))
         .build();
-    let resp = agent
-        .get(url)
-        .set("User-Agent", user_agent)
-        .call()
-        .map_err(|e| format!("download failed ({url}): {e}"))?;
+    let mut req = agent.get(url).set("User-Agent", user_agent);
+    if let Some(tok) = bearer_token.map(str::trim).filter(|t| !t.is_empty()) {
+        req = req.set("Authorization", &format!("Bearer {tok}"));
+    }
+    let resp = req.call().map_err(|e| match e {
+        ureq::Error::Status(code, resp) => {
+            format!(
+                "download failed ({url}): HTTP {code} {}",
+                resp.status_text()
+            )
+        }
+        other => format!("download failed ({url}): {other}"),
+    })?;
     let total = resp
         .header("Content-Length")
         .and_then(|s| s.parse::<u64>().ok())
@@ -388,6 +428,116 @@ mod tests {
         );
 
         let _ = handle.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn download_verified_with_bearer_sends_auth_header_rejects_mismatch_and_preserves_401() {
+        let payload = b"bearer-protected-model-bytes".to_vec();
+        let good_sha = sha256_hex(&payload);
+        let bad_sha = sha256_hex(b"other-bytes");
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server_payload = payload.clone();
+        let handle = std::thread::spawn(move || {
+            let mut captured_auths = Vec::new();
+            for i in 0..3 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut req_buf = [0u8; 2048];
+                    let n = stream.read(&mut req_buf).unwrap_or(0);
+                    let req_str = String::from_utf8_lossy(&req_buf[..n]).to_string();
+                    let auth_line = req_str
+                        .lines()
+                        .find(|l| l.to_ascii_lowercase().starts_with("authorization:"))
+                        .map(|l| l.trim().to_string());
+                    captured_auths.push(auth_line);
+
+                    if i == 2 {
+                        let resp =
+                            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(resp.as_bytes());
+                    } else {
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            server_payload.len()
+                        );
+                        let _ = stream.write_all(header.as_bytes());
+                        let _ = stream.write_all(&server_payload);
+                    }
+                    let _ = stream.flush();
+                }
+            }
+            captured_auths
+        });
+
+        let url = format!("http://127.0.0.1:{port}/model.gguf");
+        let cancel = AtomicBool::new(false);
+        let dir = temp_test_dir("bearer-verify");
+        let ok_tmp = dir.join("ok.part");
+        let bad_tmp = dir.join("bad.part");
+
+        // 1. Matching digest with bearer token succeeds and writes temp file
+        download_verified_with_bearer(
+            &url,
+            &good_sha,
+            0,
+            "syki-test/1.0",
+            Some("hf_secret_test_token"),
+            &cancel,
+            Some(&ok_tmp),
+            |_, _| {},
+        )
+        .expect("matching bearer download should succeed");
+        assert_eq!(std::fs::read(&ok_tmp).unwrap(), payload);
+
+        // 2. Mismatched digest fails and removes temp file
+        let err = download_verified_with_bearer(
+            &url,
+            &bad_sha,
+            0,
+            "syki-test/1.0",
+            Some("hf_secret_test_token"),
+            &cancel,
+            Some(&bad_tmp),
+            |_, _| {},
+        )
+        .unwrap_err();
+        assert!(err.contains("SHA-256 verification failed"), "got: {err}");
+        assert!(
+            !bad_tmp.exists(),
+            "mismatched download must delete .part file"
+        );
+
+        // 3. 401 Unauthorized preserves HTTP 401 status detail
+        let err_401 = download_verified_with_bearer(
+            &url,
+            &good_sha,
+            0,
+            "syki-test/1.0",
+            None,
+            &cancel,
+            Some(&bad_tmp),
+            |_, _| {},
+        )
+        .unwrap_err();
+        assert!(
+            err_401.contains("HTTP 401"),
+            "expected HTTP 401 in error, got: {err_401}"
+        );
+        assert!(!bad_tmp.exists());
+
+        let auths = handle.join().unwrap();
+        assert_eq!(
+            auths[0].as_deref().map(|s| s.to_ascii_lowercase()),
+            Some("authorization: bearer hf_secret_test_token".to_string())
+        );
+        assert_eq!(
+            auths[1].as_deref().map(|s| s.to_ascii_lowercase()),
+            Some("authorization: bearer hf_secret_test_token".to_string())
+        );
+        assert_eq!(auths[2], None);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

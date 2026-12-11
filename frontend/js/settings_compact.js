@@ -189,6 +189,31 @@
           return;
         }
       }
+      if (key === 'sectionPiiMask') {
+        const cb = doc.getElementById('cfg-pii-enabled');
+        const presetEl = doc.getElementById('cfg-pii-preset');
+        if (cb) {
+          const on = !!cb.checked;
+          if (on) {
+            const presetVal = presetEl ? String(presetEl.value || 'strict').toLowerCase() : 'strict';
+            const presetKeyMap = {
+              strict: ['piiPresetShortStrict', 'Strict'],
+              standard: ['piiPresetShortStandard', 'Standard'],
+              minimal: ['piiPresetShortMinimal', 'Minimal'],
+              custom: ['piiPresetShortCustom', 'Custom']
+            };
+            const pair = presetKeyMap[presetVal] || presetKeyMap.strict;
+            const presetLabel = tLabel(doc, pair[0], pair[1]);
+            badge.textContent = tLabel(doc, 'badgeOn', 'ON') + ' · ' + presetLabel;
+          } else {
+            badge.textContent = tLabel(doc, 'badgeOff', 'OFF');
+          }
+          badge.classList.toggle('is-on', on);
+          badge.classList.toggle('is-off', !on);
+          badge.classList.remove('hidden');
+          return;
+        }
+      }
       if (key === 'sectionTextLLM') {
         const modelEl = doc.getElementById('cfg-model');
         const modelName = modelEl ? String(modelEl.value || '').trim() : '';
@@ -265,7 +290,7 @@
       pane.querySelectorAll('details.settings-section').forEach(function (sec) {
         const heading = sec.querySelector('.settings-section-header h3, .settings-section-header h4');
         const headerMatches = heading && matchesTerms(heading.textContent, terms);
-        const groups = sec.querySelectorAll('.settings-section-body > .form-group, .settings-section-body > .form-row, .settings-section-body > .agent-config-card, .settings-section-body > .voice-profile, .settings-section-body > details.ai-override-box');
+        const groups = sec.querySelectorAll('.settings-section-body > .form-group, .settings-section-body > .form-row, .settings-section-body > .agent-config-card, .settings-section-body > .voice-profile, .settings-section-body > details.ai-override-box, .settings-section-body > .ai-frame-card, .settings-section-body > .local-ai-card, .settings-section-body > #speech-engine-block, .settings-section-body > .settings-layout-body');
         let secHits = 0;
 
         groups.forEach(function (grp) {
@@ -309,12 +334,24 @@
     }
   }
 
+  function refreshBadges(doc) {
+    doc = doc || global.document;
+    if (!doc) return;
+    const firstPane = doc.getElementById('pane-general');
+    const root = firstPane && firstPane.closest('.modal-card');
+    if (!root) return;
+    refreshSectionBadges(root, doc);
+  }
+
   function refresh(doc) {
     doc = doc || global.document;
     if (!doc) return;
     const firstPane = doc.getElementById('pane-general');
     const root = firstPane && firstPane.closest('.modal-card');
     if (!root) return;
+    if (root.getAttribute('data-compact') !== '1') {
+      init(doc);
+    }
     const searchEl = doc.getElementById('cfg-settings-search');
     if (searchEl && searchEl.value) {
       searchEl.value = '';
@@ -375,7 +412,8 @@
     matchesTerms: matchesTerms,
     isOverrideCustomized: isOverrideCustomized,
     init: init,
-    refresh: refresh
+    refresh: refresh,
+    refreshBadges: refreshBadges
   };
   global.SettingsCompact = api;
 

@@ -427,4 +427,37 @@ class MockDocument {
   assert.strictEqual(mermaid.querySelectorAll('a').length, 0);
 })();
 
+(function testHeadingAnchorsAndOutlineParity() {
+  const DO = require('./doc_outline.js');
+  const md = newMd();
+  PM.installHeadingAnchorRules(md);
+
+  const src = [
+    '# Architecture Overview',
+    '',
+    '## `Preview` **Pipeline**',
+    '',
+    '### Duplicate Section',
+    '',
+    '### Duplicate Section',
+    '',
+    '## 日本語の見出し',
+    '',
+    '## <script>alert(1)</script>'
+  ].join('\n');
+
+  const html = md.render(src);
+  const idMatches = [...html.matchAll(/<h[1-6]\s+id="([^"]+)">/g)].map(m => m[1]);
+  const outlineSlugs = DO.parseHeadings(src).map(h => h.slug);
+
+  assert.deepStrictEqual(idMatches, outlineSlugs, 'Rendered heading IDs must match doc_outline.js slugs exactly');
+  assert.strictEqual(idMatches[0], 'architecture-overview');
+  assert.strictEqual(idMatches[1], 'preview-pipeline');
+  assert.strictEqual(idMatches[2], 'duplicate-section');
+  assert.strictEqual(idMatches[3], 'duplicate-section-1');
+  assert.strictEqual(idMatches[4], '日本語の見出し');
+  // XSS safety: html: false must escape raw script tag
+  assert.ok(!html.includes('<script>alert(1)</script>'), 'Raw script tag must remain escaped');
+})();
+
 console.log('preview_markdown tests passed');

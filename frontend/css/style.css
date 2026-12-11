@@ -2521,6 +2521,68 @@ span.katex-error {
   .status-ai-track, .status-ai-track::after { transition: none; }
 }
 
+.encoding-popover {
+  position: fixed;
+  z-index: 1200;
+  width: 156px;
+  padding: 6px 0;
+  background: var(--bg-context);
+  border: 1px solid var(--border-color, #3e403a);
+  border-radius: 6px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  color: var(--text-main);
+  font-size: 12px;
+}
+.encoding-popover.hidden {
+  display: none !important;
+}
+.encoding-popover-title {
+  padding: 3px 12px 5px;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--text-muted);
+}
+.encoding-popover-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 4px;
+}
+.encoding-popover-opt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-soft, var(--text-main));
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.encoding-popover-opt:hover {
+  background: var(--bg-btn);
+  color: var(--text-main);
+}
+.encoding-popover-opt:focus-visible {
+  outline-offset: -2px;
+}
+.encoding-popover-opt.is-active {
+  background: var(--bg-btn);
+  color: var(--text-main);
+  font-weight: 500;
+}
+.encoding-popover-opt .encoding-check {
+  opacity: 0;
+  flex-shrink: 0;
+}
+.encoding-popover-opt.is-active .encoding-check {
+  opacity: 1;
+}
+
 #stat-selection {
   background: var(--veil-15);
   padding: 1px 6px;
@@ -2935,6 +2997,24 @@ span.katex-error {
   pointer-events: auto;
   color: inherit;
   margin: 0;
+}
+
+.submenu-item .menu-icon {
+  flex-shrink: 0;
+  opacity: 0.78;
+}
+
+.submenu-item:hover .menu-icon,
+.submenu-item:focus-visible .menu-icon {
+  opacity: 1;
+  color: var(--text-active);
+}
+
+.submenu-item .shortcut {
+  color: var(--text-muted);
+  font-size: 11px;
+  margin-left: auto;
+  padding-left: 16px;
 }
 
 /* Shortcuts Settings Table */
@@ -7850,3 +7930,41 @@ body.tabs-pinned[data-view="agent"] .agent-mermaid-bar {
 .preview-large-notice button {
   flex-shrink: 0;
 }
+
+/* Pinned Document Outline Drawer: reserve right-edge space inside #workspace content box
+   so flex split ratios (#pane-resizer), #tab-index-left, and #tab-index-right never collide. */
+body.outline-pinned #workspace {
+  box-sizing: border-box;
+  padding-right: var(--outline-w, 260px);
+}
+
+body.outline-pinned #tab-index-right {
+  right: var(--outline-w, 260px);
+}
+
+body.outline-pinned #workspace .preview-badge {
+  right: calc(var(--outline-w, 260px) + 52px);
+}
+
+body.outline-pinned #workspace .preview-print-btn {
+  right: calc(var(--outline-w, 260px) + 16px);
+}
+
+@media (max-width: 720px) {
+  body.outline-pinned #workspace {
+    padding-right: 0;
+  }
+
+  body.outline-pinned #tab-index-right {
+    right: 0;
+  }
+
+  body.outline-pinned #workspace .preview-badge {
+    right: 52px;
+  }
+
+  body.outline-pinned #workspace .preview-print-btn {
+    right: 16px;
+  }
+}
+
