@@ -184,7 +184,9 @@ function makeMockEnv() {
     const env = makeMockEnv();
     let approved = false;
     let startCalls = 0;
-    env.win.confirm = () => true;
+    let nativeConfirmCalled = false;
+    let seenPrompt = '';
+    env.win.confirm = () => { nativeConfirmCalled = true; return true; };
     const backend = {
       approvePty: async () => { approved = true; return true; },
       ptyStartWithOptions: async (explicitId, preset, dir, label) => {
@@ -197,35 +199,89 @@ function makeMockEnv() {
       ptyWrite: async () => {},
       ptyResize: async () => {}
     };
-    const ctrl = TP.createController({ doc: env.doc, win: env.win, backend });
+    const ctrl = TP.createController({
+      doc: env.doc,
+      win: env.win,
+      backend,
+      getLanguage: () => 'en',
+      confirm: async (msg) => {
+        seenPrompt = msg;
+        return true;
+      }
+    });
     await ctrl.openPane(env.root);
     const s = await ctrl.startSession('shell', '/repo');
+    assert.strictEqual(nativeConfirmCalled, false);
+    assert.ok(seenPrompt.includes('built-in terminal'));
+    assert.ok(!seenPrompt.includes('PTY'));
     assert.strictEqual(approved, true);
     assert.strictEqual(startCalls, 2);
     assert.strictEqual(s.id, 'pty-approved-1');
     passed++;
-    console.log('PASS: startSession prompts approval on PTY policy Ask and retries after approvePty');
+    console.log('PASS: startSession prompts in-app approval on policy Ask without window.confirm or PTY jargon');
   }
 
   {
     const env = makeMockEnv();
     let approveCalled = false;
-    env.win.confirm = () => false;
+    let nativeConfirmCalled = false;
+    env.win.confirm = () => { nativeConfirmCalled = true; return true; };
     const backend = {
       approvePty: async () => { approveCalled = true; return true; },
       ptyStartWithOptions: async () => {
         throw new Error('PTY denied by policy (Ask): PTY creation requires explicit user approval');
       }
     };
-    const ctrl = TP.createController({ doc: env.doc, win: env.win, backend });
+    const ctrl = TP.createController({
+      doc: env.doc,
+      win: env.win,
+      backend,
+      confirm: async () => false
+    });
     await ctrl.openPane(env.root);
     let err = null;
     try { await ctrl.startSession('shell', '/repo'); } catch (e) { err = e; }
+    assert.strictEqual(nativeConfirmCalled, false);
     assert.ok(err && err.message.includes('PTY denied by policy'));
     assert.strictEqual(approveCalled, false);
     assert.strictEqual(env.disposed.length, 1);
     passed++;
     console.log('PASS: startSession cancels cleanly without calling approvePty when user declines');
+  }
+
+  {
+    const env = makeMockEnv();
+    let approved = false;
+    let nativeConfirmCalled = false;
+    env.win.confirm = () => { nativeConfirmCalled = true; return true; };
+    const backend = {
+      approvePty: async () => { approved = true; return true; },
+      ptyStartWithOptions: async (explicitId, preset, dir, label) => {
+        if (!approved) {
+          throw new Error('PTY denied by policy (Ask): PTY creation requires explicit user approval');
+        }
+        return JSON.stringify({ id: explicitId || 'pty-dialog-1', preset, dir, label });
+      },
+      ptyWrite: async () => {},
+      ptyResize: async () => {}
+    };
+    const ctrl = TP.createController({ doc: env.doc, win: env.win, backend, getLanguage: () => 'en' });
+    await ctrl.openPane(env.root);
+    const startPromise = ctrl.startSession('shell', '/repo');
+    await new Promise((r) => setTimeout(r, 0));
+    const modal = env.doc.body.children.find((el) => el._attrs['data-terminal-approve-modal'] === 'true');
+    assert.ok(modal, 'Expected fallback in-app approval dialog to be mounted');
+    const card = modal.children[0];
+    const msgEl = card.children[0].children[0];
+    assert.ok(!msgEl.textContent.includes('PTY'));
+    const allowBtn = card.children[1].children[1];
+    allowBtn.onclick();
+    const s = await startPromise;
+    assert.strictEqual(nativeConfirmCalled, false);
+    assert.strictEqual(approved, true);
+    assert.strictEqual(s.id, 'pty-dialog-1');
+    passed++;
+    console.log('PASS: startSession renders fallback in-app approval dialog without window.confirm');
   }
 
   {

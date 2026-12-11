@@ -850,7 +850,10 @@
     }
 
     function t(key, fallback) {
-      if (typeof d.t === 'function') return d.t(key) || fallback || key;
+      if (typeof d.t === 'function') {
+        const val = d.t(key);
+        if (val && val !== key) return val;
+      }
       return fallback || key;
     }
 
@@ -1601,17 +1604,90 @@
           if (!isPtyPolicyAsk || typeof backend.approvePty !== 'function') {
             throw err;
           }
-          const confirmFn = typeof d.confirm === 'function'
-            ? d.confirm
-            : (win && typeof win.confirm === 'function' ? win.confirm.bind(win) : null);
-          if (!confirmFn) {
+          const isEn = typeof d.getLanguage === 'function' && d.getLanguage() === 'en';
+          const fallbackPrompt = isEn
+            ? 'Allow opening the built-in terminal?\nOnce approved, future terminal sessions will start without asking.'
+            : '内蔵ターミナルの起動を許可しますか？\n承認すると、次回以降は確認なしで起動します。';
+          const promptMsg = (typeof d.t === 'function' && d.t('terminalApprovePrompt') !== 'terminalApprovePrompt')
+            ? d.t('terminalApprovePrompt')
+            : fallbackPrompt;
+          const allowLabel = (typeof d.t === 'function' && d.t('terminalApproveOk') !== 'terminalApproveOk')
+            ? d.t('terminalApproveOk')
+            : (isEn ? 'Allow' : '許可');
+          const cancelLabel = (typeof d.t === 'function' && d.t('btnCancel') !== 'btnCancel')
+            ? d.t('btnCancel')
+            : (isEn ? 'Cancel' : 'キャンセル');
+
+          let approvedByUser = false;
+          if (typeof d.confirm === 'function') {
+            approvedByUser = Boolean(await d.confirm(promptMsg, { multiline: true, okLabel: allowLabel }));
+          } else if (doc && doc.body && typeof doc.createElement === 'function') {
+            approvedByUser = await new Promise((resolve) => {
+              const backdrop = doc.createElement('div');
+              backdrop.className = 'modal-backdrop';
+              backdrop.setAttribute('data-terminal-approve-modal', 'true');
+              const card = doc.createElement('div');
+              card.className = 'modal-card';
+              card.setAttribute('role', 'dialog');
+              card.setAttribute('aria-modal', 'true');
+              card.style && (card.style.maxWidth = '420px');
+              const body = doc.createElement('div');
+              body.className = 'modal-body';
+              const msgEl = doc.createElement('p');
+              msgEl.textContent = promptMsg;
+              if (msgEl.style) msgEl.style.whiteSpace = 'pre-line';
+              body.appendChild(msgEl);
+              const footer = doc.createElement('div');
+              footer.className = 'modal-footer';
+              if (footer.style) {
+                footer.style.display = 'flex';
+                footer.style.justifyContent = 'flex-end';
+                footer.style.gap = '8px';
+              }
+              const btnCancel = doc.createElement('button');
+              btnCancel.className = 'btn-secondary';
+              btnCancel.type = 'button';
+              btnCancel.textContent = cancelLabel;
+              const btnAllow = doc.createElement('button');
+              btnAllow.className = 'btn-primary';
+              btnAllow.type = 'button';
+              btnAllow.textContent = allowLabel;
+              footer.appendChild(btnCancel);
+              footer.appendChild(btnAllow);
+              card.appendChild(body);
+              card.appendChild(footer);
+              backdrop.appendChild(card);
+
+              let settled = false;
+              const finish = (ok) => {
+                if (settled) return;
+                settled = true;
+                if (backdrop.parentElement) backdrop.parentElement.removeChild(backdrop);
+                if (win && typeof win.removeEventListener === 'function') {
+                  win.removeEventListener('keydown', onKey, true);
+                }
+                resolve(ok);
+              };
+              const onKey = (e) => {
+                if (e && e.key === 'Escape') {
+                  if (typeof e.preventDefault === 'function') e.preventDefault();
+                  finish(false);
+                }
+              };
+              btnAllow.onclick = () => finish(true);
+              btnCancel.onclick = () => finish(false);
+              if (typeof btnAllow.addEventListener === 'function') btnAllow.addEventListener('click', () => finish(true));
+              if (typeof btnCancel.addEventListener === 'function') btnCancel.addEventListener('click', () => finish(false));
+              if (win && typeof win.addEventListener === 'function') {
+                win.addEventListener('keydown', onKey, true);
+              }
+              doc.body.appendChild(backdrop);
+              if (typeof btnAllow.focus === 'function') btnAllow.focus();
+            });
+          } else {
             throw err;
           }
-          const isEn = typeof d.getLanguage === 'function' && d.getLanguage() === 'en';
-          const promptMsg = isEn
-            ? 'Allow opening an embedded terminal (PTY)?\n(Once approved, future sessions will start without prompting.)'
-            : '組み込みターミナル (PTY) の起動を許可しますか？\n（承認すると次回以降は確認なしで起動します）';
-          if (!confirmFn(promptMsg)) {
+          if (!approvedByUser) {
             throw err;
           }
           await backend.approvePty();
@@ -2519,7 +2595,13 @@
     const cfg = deps || {};
     const doc = cfg.doc || (typeof document !== 'undefined' ? document : null);
     const win = cfg.win || global;
-    const t = typeof cfg.t === 'function' ? cfg.t : ((_, fb) => fb || '');
+    function t(key, fallback) {
+      if (typeof cfg.t === 'function') {
+        const val = cfg.t(key, fallback);
+        if (val && val !== key) return val;
+      }
+      return fallback || key;
+    }
 
     let lastEditorSelection = { start: 0, end: 0, text: '', tabId: null };
     const pendingLoopNoteSyncs = new Map();

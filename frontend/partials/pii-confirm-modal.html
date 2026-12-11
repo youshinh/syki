@@ -11,9 +11,15 @@
           <div style="font-size: 11px; color: var(--text-muted);" data-i18n="piiConfirmPreviewLabel">送信テキスト:</div>
           <pre id="pii-confirm-preview" style="max-height: 160px; overflow-y: auto; margin: 0; padding: 8px; border: 1px solid var(--border-color); border-radius: 6px; background: var(--bg-input); font-size: 12px; white-space: pre-wrap; word-break: break-word;"></pre>
         </div>
-        <div class="modal-footer" style="display: flex; justify-content: flex-end; gap: 8px;">
-          <button id="btn-pii-confirm-cancel" class="btn-secondary" type="button" data-i18n="btnCancel">キャンセル</button>
-          <button id="btn-pii-confirm-send" class="btn-primary" type="button" data-i18n="piiConfirmSend">送信</button>
+        <div class="modal-footer" style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
+          <label style="display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; cursor: pointer;">
+            <input type="checkbox" id="pii-confirm-remember" style="width: auto; margin: 0;">
+            <span data-i18n="piiConfirmRemember">Remember and auto-mask future requests</span>
+          </label>
+          <div style="display: flex; justify-content: flex-end; gap: 8px; margin-left: auto;">
+            <button id="btn-pii-confirm-cancel" class="btn-secondary" type="button" data-i18n="btnCancel">キャンセル</button>
+            <button id="btn-pii-confirm-send" class="btn-primary" type="button" data-i18n="piiConfirmSend">送信</button>
+          </div>
         </div>
       </div>
     </div>

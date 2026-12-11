@@ -284,10 +284,45 @@ const PM = require('./pii_masker.js');
     setItem: (k, v) => store.set(k, String(v))
   };
 
-  // Default is strict (all ON)
+  // Default is standard (key, contact, id ON; entities, fin, tech OFF) with confirmMode 'ask'
   const def = PiiMasker.loadMaskSettings(mockStorage);
-  assert.equal(def.preset, 'strict');
+  assert.equal(def.preset, 'standard');
+  assert.equal(def.confirmMode, 'ask');
+  assert.equal(def.groups.key, true);
+  assert.equal(def.groups.contact, true);
+  assert.equal(def.groups.id, true);
+  assert.equal(def.groups.entities, false);
+  assert.equal(def.groups.fin, false);
+  assert.equal(def.groups.tech, false);
   assert.equal(PiiMasker.needsLayer2Model(def), true);
+
+  // Everyday measurements produce zero hits under default standard settings, while emails & keys are still masked
+  const defCats = PiiMasker.resolveEnabledCategories(def);
+  const routineRes = PiiMasker.maskText('Latency is 120 ms and margin is 5 mm.', { enabledCategories: defCats });
+  assert.equal(routineRes.hitCount, 0);
+  const contactRes = PiiMasker.maskText('Latency is 120 ms. Contact alice@example.com with sk-test1234567890abcdef.', { enabledCategories: defCats });
+  assert.equal(contactRes.hitCount, 2);
+  assert.ok(contactRes.maskedText.includes('120 ms'));
+  assert.ok(!contactRes.maskedText.includes('alice@example.com'));
+  assert.ok(!contactRes.maskedText.includes('sk-test1234567890abcdef'));
+
+  // confirmMode persistence ('auto' vs 'ask') and invalid fallback
+  const savedAuto = PiiMasker.saveMaskSettings(mockStorage, { preset: 'standard', confirmMode: 'auto' });
+  assert.equal(savedAuto.confirmMode, 'auto');
+  assert.equal(PiiMasker.loadMaskSettings(mockStorage).confirmMode, 'auto');
+  const savedInvalidMode = PiiMasker.saveMaskSettings(mockStorage, { preset: 'standard', confirmMode: 'invalid' });
+  assert.equal(savedInvalidMode.confirmMode, 'ask');
+
+  // Existing saved strict configuration is preserved across loads
+  mockStorage.setItem(PiiMasker.SETTINGS_STORAGE_KEY, JSON.stringify({
+    enabled: true,
+    preset: 'strict',
+    groups: { key: true, entities: true, contact: true, id: true, fin: true, tech: true }
+  }));
+  const legacyStrict = PiiMasker.loadMaskSettings(mockStorage);
+  assert.equal(legacyStrict.preset, 'strict');
+  assert.equal(legacyStrict.confirmMode, 'ask');
+  assert.equal(legacyStrict.groups.tech, true);
 
   // Minimal: only key ON -> Layer 2 skipped
   const savedMin = PiiMasker.saveMaskSettings(mockStorage, { preset: 'minimal' });
@@ -525,5 +560,38 @@ console.log('pii_masker_test: all assertions passed');
     assert.equal(res2.mappings[0].count, 2);
     assert.equal(PM.unmaskText(res2.maskedText, res2.mappings), text2);
   }
+})();
+
+// ---- localized category label lookup & legacy CATEGORY_LABELS compatibility ------------------------
+(function testLocalizedCategoryLabels() {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const vm = require('node:vm');
+  const I18N = vm.runInNewContext(
+    fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8') + '\n;I18N;',
+    {}
+  );
+
+  // Legacy CATEGORY_LABELS must stay intact for LABEL_TO_CATEGORY / saved dictionary compatibility.
+  assert.equal(PM.CATEGORY_LABELS.org, '組織');
+  assert.equal(PM.CATEGORY_LABELS.person, '人物');
+  assert.equal(PM.CATEGORY_LABELS.email, 'メール');
+
+  const tEn = (k) => (I18N.en[k] !== undefined ? I18N.en[k] : k);
+  const tJa = (k) => (I18N.ja[k] !== undefined ? I18N.ja[k] : k);
+
+  for (const cat of Object.keys(PM.CATEGORY_LABELS)) {
+    assert.ok(PM.CATEGORY_I18N_KEYS[cat], `Missing CATEGORY_I18N_KEYS entry for ${cat}`);
+    assert.equal(PM.getCategoryLabel(cat, tEn), I18N.en[PM.CATEGORY_I18N_KEYS[cat]]);
+    assert.equal(PM.getCategoryLabel(cat, tJa), I18N.ja[PM.CATEGORY_I18N_KEYS[cat]]);
+  }
+
+  // Alias and legacy Japanese label normalization
+  assert.equal(PM.getCategoryLabel('per', tEn), 'Person');
+  assert.equal(PM.getCategoryLabel('組織', tEn), 'Organization');
+
+  // Fallback to CATEGORY_LABELS when no translator is provided or key is unresolved
+  assert.equal(PM.getCategoryLabel('org', null), '組織');
+  assert.equal(PM.getCategoryLabel('org', (k) => k), '組織');
 })();
 

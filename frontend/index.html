@@ -118,6 +118,15 @@
             <circle cx="12" cy="12" r="3.2"></circle>
           </svg>
         </button>
+        <button id="btn-outline" class="btn-header-icon header-action-secondary" data-i18n-title="outlineToggleTitle" title="Document Outline (Ctrl+Alt+O)" aria-pressed="false">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="4" y1="6" x2="20" y2="6"></line>
+            <line x1="8" y1="12" x2="20" y2="12"></line>
+            <line x1="8" y1="18" x2="17" y2="18"></line>
+            <circle cx="4" cy="12" r="1" fill="currentColor" stroke="none"></circle>
+            <circle cx="4" cy="18" r="1" fill="currentColor" stroke="none"></circle>
+          </svg>
+        </button>
         <button id="btn-zen" class="btn-header-icon header-action-secondary" data-i18n-title="zenToggleTitle" title="Zen mode (Shift+F11)">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
@@ -401,8 +410,10 @@
             </button>
             <button id="btn-pty-link-to-left" class="btn-pane-icon hidden" data-i18n-title="agentLinkToNoteTitle" title="Insert Session Link to Left Note">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path>
-                <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                <polyline points="14 2 14 8 20 8"></polyline>
+                <polyline points="12 12 9 15 12 18"></polyline>
+                <line x1="15" y1="15" x2="9" y2="15"></line>
               </svg>
             </button>
             <button id="btn-pty-done-next" class="btn-pane-icon hidden" data-i18n-title="agentDoneNextTitle" title="Record Done / Next to Left Note">
@@ -413,7 +424,9 @@
             </button>
             <button id="btn-pty-sleep" class="btn-pane-icon hidden" data-i18n-title="agentSleepTitle" title="Sleep Session (Free Memory, Keep Resume)">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+                <circle cx="12" cy="12" r="9"></circle>
+                <line x1="10" y1="9" x2="10" y2="15"></line>
+                <line x1="14" y1="9" x2="14" y2="15"></line>
               </svg>
             </button>
             <button id="btn-pty-relay" class="btn-pane-icon hidden" data-i18n-title="agentRelayTitle" title="Relay Output to Another Session">
@@ -506,7 +519,7 @@
         <button type="button" id="stat-zoom" class="clickable-badge status-action-secondary" aria-haspopup="dialog" aria-expanded="false" aria-controls="zoom-popover" data-i18n-title="statZoomTooltip" title="Zoom level (Click to reset)">100%</button>
         <button type="button" id="stat-ime" class="clickable-badge status-action-secondary" style="display: none;" aria-pressed="true" data-i18n-title="statImeTooltip" title="Auto Romaji-to-Japanese conversion (IME Guardian)">IME: ON</button>
         <button type="button" id="stat-ai" class="clickable-badge status-ai" data-a11y-keep aria-haspopup="dialog" aria-expanded="false" title="AI">AI</button>
-        <button type="button" id="stat-pii" class="clickable-badge status-pii status-action-secondary hidden" aria-pressed="true" data-i18n-title="statPiiOnTooltip" title="クラウド送信前の機密マスキング: ON（クリックでOFF）" aria-label="クラウド送信前の機密マスキング: ON"><svg class="pii-shield-on" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg><svg class="pii-shield-off" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19.69 14a6.9 6.9 0 0 0 .31-2V5l-8-3-3.16 1.18"/><path d="M4.73 4.73 4 5v7c0 6 8 10 8 10a20.29 20.29 0 0 0 5.62-4.38"/><line x1="2" y1="2" x2="22" y2="22"/></svg></button>
+        <button type="button" id="stat-pii" class="clickable-badge status-pii status-action-secondary hidden" aria-pressed="true" data-i18n-title="statPiiOnTooltip" data-i18n-aria-label="statPiiOnTooltip" title="クラウド送信前の機密マスキング: ON（クリックでOFF）" aria-label="クラウド送信前の機密マスキング: ON"><svg class="pii-shield-on" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg><svg class="pii-shield-off" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19.69 14a6.9 6.9 0 0 0 .31-2V5l-8-3-3.16 1.18"/><path d="M4.73 4.73 4 5v7c0 6 8 10 8 10a20.29 20.29 0 0 0 5.62-4.38"/><line x1="2" y1="2" x2="22" y2="22"/></svg></button>
         <button type="button" id="stat-autosave" class="clickable-badge status-action-secondary" aria-pressed="true" data-i18n-title="statAutosaveTooltip" title="Autosave is enabled (Click to toggle)">Autosave: ON</button>
         <button type="button" id="stat-encoding" class="clickable-badge status-action-secondary" aria-haspopup="dialog" aria-expanded="false" aria-controls="encoding-popover" data-i18n-title="statEncodingTooltip" title="File encoding (Click to choose)">UTF-8</button>
         <button type="button" id="stat-overflow-btn" class="clickable-badge status-overflow-btn" data-a11y-keep aria-haspopup="menu" aria-expanded="false" aria-controls="status-overflow-menu" title="Status options">Status ⋯</button>
@@ -523,12 +536,12 @@
     <div id="status-overflow-menu" class="chrome-overflow-popover status-overflow-popover hidden" role="dialog" aria-modal="false" aria-label="Status options"></div>
 
     <!-- Zoom Popover -->
-    <div id="zoom-popover" class="hidden" role="dialog" aria-modal="false" aria-label="Zoom">
+    <div id="zoom-popover" class="hidden" role="dialog" aria-modal="false" aria-label="Zoom" data-i18n-aria-label="zoomPopoverLabel">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="opacity: 0.8;"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-      <button type="button" id="zoom-pop-out" class="clickable-badge" title="Zoom out" style="min-width: 24px; text-align: center;">−</button>
+      <button type="button" id="zoom-pop-out" class="clickable-badge" title="Zoom out" data-i18n-title="zoomOutTitle" style="min-width: 24px; text-align: center;">−</button>
       <span id="zoom-pop-pct" style="min-width: 40px; text-align: center; font-variant-numeric: tabular-nums;">100%</span>
-      <button type="button" id="zoom-pop-in" class="clickable-badge" title="Zoom in" style="min-width: 24px; text-align: center;">＋</button>
-      <button type="button" id="zoom-pop-reset" class="clickable-badge" title="Reset to 100%" style="margin-left: 2px;">Reset</button>
+      <button type="button" id="zoom-pop-in" class="clickable-badge" title="Zoom in" data-i18n-title="zoomInTitle" style="min-width: 24px; text-align: center;">＋</button>
+      <button type="button" id="zoom-pop-reset" class="clickable-badge" title="Reset to 100%" data-i18n-title="zoomResetTitle" data-i18n="zoomResetBtn" style="margin-left: 2px;">Reset</button>
     </div>
 
     <!-- Encoding Popover -->
@@ -722,15 +735,15 @@
       <div class="menu-divider"></div>
       <div class="menu-item hidden" id="ctx-harness-template">
         <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><polyline points="7 9 9 11 13 7"/><line x1="7" y1="15" x2="17" y2="15"/></svg>
-        <span class="menu-label" data-i18n="ctxHarnessTemplate">Insert Harness Task Template</span>
+        <span class="menu-label" data-i18n="ctxHarnessTemplate">Insert Autonomous Task Template</span>
       </div>
       <div class="menu-item hidden" id="ctx-harness-start">
         <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-        <span class="menu-label" data-i18n="ctxHarnessStart">Start Autonomous Harness Loop</span>
+        <span class="menu-label" data-i18n="ctxHarnessStart">Start Autonomous Task Loop</span>
       </div>
       <div class="menu-item hidden" id="ctx-harness-stop">
         <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>
-        <span class="menu-label" data-i18n="ctxHarnessStop">Stop Autonomous Loop</span>
+        <span class="menu-label" data-i18n="ctxHarnessStop">Stop Autonomous Task Loop</span>
       </div>
       <div class="menu-item hidden" id="ctx-session-dispatch">
         <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
@@ -994,6 +1007,7 @@
   <script src="js/bulk_insert.js?v=1.0.1"></script>
   <script src="js/disk_sync.js?v=1.0.1"></script>
   <script src="js/edit_ledger.js?v=1.0.0"></script>
+  <script src="js/tab_undo_history.js?v=1.0.0"></script>
   <script src="js/nerve_router.js?v=1.0.0"></script>
   <script src="js/go_text.js?v=1.0.1"></script>
   <script src="js/panel_fade.js?v=1.0.1"></script>

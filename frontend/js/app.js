@@ -321,8 +321,10 @@
     searchScraps: 'Ctrl+Shift+F',
     replace: 'Ctrl+H',
     gotoLine: 'Ctrl+G',
+    gotoHeading: 'Ctrl+Shift+G',
     quickPick: 'Ctrl+Shift+P',
     insertDate: 'F5',
+    toggleOutline: 'Ctrl+Alt+O',
     togglePreview: 'Ctrl+P',
     // The preview only, in the right-hand pane (it used to be a fixed key, absent from Settings > Shortcuts).
     previewToSide: 'Ctrl+Alt+V',
@@ -395,8 +397,10 @@
     searchScraps: 'Cmd+Shift+F',
     replace: 'Cmd+Option+F',
     gotoLine: 'Cmd+G',
+    gotoHeading: 'Cmd+Shift+G',
     quickPick: 'Cmd+Shift+P',
     insertDate: 'Cmd+Shift+I',
+    toggleOutline: 'Cmd+Option+O',
     togglePreview: 'Cmd+P',
     previewToSide: 'Cmd+Option+V',
     toggleSplit: 'Cmd+\\',
@@ -461,8 +465,12 @@
   function t(key, params) {
     const lang = (config.general && config.general.language) || 'en';
     const dict = (typeof I18N !== 'undefined' && I18N[lang]) || (typeof I18N !== 'undefined' && I18N['en']) || {};
-    let text = dict[key] !== undefined ? dict[key] : (typeof I18N !== 'undefined' && I18N['en'] && I18N['en'][key] !== undefined ? I18N['en'][key] : key);
-    if (params && typeof text === 'string') {
+    let text = dict[key] !== undefined
+      ? dict[key]
+      : (typeof I18N !== 'undefined' && I18N['en'] && I18N['en'][key] !== undefined
+        ? I18N['en'][key]
+        : (typeof params === 'string' ? params : key));
+    if (params && typeof params === 'object' && typeof text === 'string') {
       for (const [k, v] of Object.entries(params)) {
         // A function: a value (an error text from a command, a model's answer) may hold "$&" or "$'", which a string would expand
         text = text.replace(new RegExp('\\{' + k + '\\}', 'g'), () => v);
@@ -784,6 +792,7 @@
     renderPiiStatus();
     updateActionStatus(); // also redraws the AI item (its label and popover, in the new language)
     if (btnTogglePreview) btnTogglePreview.title = isPreviewMode ? t('edit') : t('togglePreviewTitle');
+    if (btnOutline) btnOutline.title = t('outlineToggleTitle');
     if (btnToggleSplit) btnToggleSplit.title = t('splitViewTitle');
     if (btnHeaderOverflow) {
       const moreLabel = t('headerMoreActionsTitle');
@@ -794,11 +803,15 @@
       headerOverflowMenu.setAttribute('aria-label', t('headerMoreActionsTitle'));
     }
     if (typeof recomputeHeaderOverflow === 'function') recomputeHeaderOverflow();
+    if (typeof outlineDrawer !== 'undefined' && outlineDrawer && typeof outlineDrawer.updateLabels === 'function') {
+      outlineDrawer.updateLabels();
+    }
     if (!deferHiddenModals) {
       renderProviderDetectLine(); // Settings > AI Models "Protocol: ...", written once when the dialog opened
       updateShortcutLabels();
       if (typeof refreshGhostLocalUi === 'function') refreshGhostLocalUi();
       if (typeof refreshDecisionLocalUi === 'function') refreshDecisionLocalUi();
+      if (typeof refreshLiteLocalUi === 'function') refreshLiteLocalUi();
       if (window.SemanticSettings && typeof window.SemanticSettings.refresh === 'function') {
         window.SemanticSettings.refresh();
       }
@@ -835,6 +848,7 @@
   const btnOpenFolder = document.getElementById('btn-open-folder');
   const btnSaveFile = document.getElementById('btn-save-file');
   const btnTogglePreview = document.getElementById('btn-toggle-preview');
+  const btnOutline = document.getElementById('btn-outline');
   const btnToggleSplit = document.getElementById('btn-toggle-split');
   const btnPreviewSide = document.getElementById('btn-preview-side');
   const btnAgentSide = document.getElementById('btn-agent-side');
@@ -1309,6 +1323,9 @@
       'js/file_anchor.js?v=1.1.0',
       'js/markdown_editing.js?v=1.0.0',
     ],
+    outline: [
+      'js/doc_outline.js?v=1.0.0',
+    ],
   };
 
   const featureLoadPromises = new Map();
@@ -1421,6 +1438,9 @@
           if (window.PreviewMarkdown) {
             window.PreviewMarkdown.installMathRules(mdInstance);
             window.PreviewMarkdown.installFootnoteRules(mdInstance);
+            if (typeof window.PreviewMarkdown.installHeadingAnchorRules === 'function') {
+              window.PreviewMarkdown.installHeadingAnchorRules(mdInstance);
+            }
           }
         }
         rendererLibsLoaded = true;
@@ -1756,6 +1776,147 @@
     clearTimeout(memoryTrimTimer);
   });
 
+  // Per-tab undo/redo history manager (js/tab_undo_history.js).
+  // Preserves independent undo/redo stacks across tab switches and split-pane views
+  // without relying on Chromium's shared-textarea undo buffer.
+  const tabUndoHistory = (typeof window !== 'undefined' && window.TabUndoHistory && typeof window.TabUndoHistory.createManager === 'function')
+    ? window.TabUndoHistory.createManager()
+    : null;
+  let suppressAutoHistoryDepth = 0;
+  let isApplyingUndoRedo = false;
+  let cachedPrimaryScrollTop = 0;
+  let cachedSecondaryScrollTop = 0;
+  const pendingBeforeInput = new WeakMap();
+  const pendingCompositionSnap = new WeakMap();
+
+  function getCachedScrollTop(editor) {
+    return editor === editorSecondary ? cachedSecondaryScrollTop : cachedPrimaryScrollTop;
+  }
+
+  function recordAutoHistory(editor, tab) {
+    if (!tabUndoHistory || !editor || !tab || isComposing || isApplyingUndoRedo || suppressAutoHistoryDepth > 0) return;
+    const bi = pendingBeforeInput.get(editor);
+    if (bi) pendingBeforeInput.delete(editor);
+    const bulkAtomic = !!(editor.__sykiBulkInsertAtomic);
+    tabUndoHistory.record(tab.id, editor.value, {
+      selBefore: bi ? { start: bi.start, end: bi.end } : undefined,
+      selAfter: { start: editor.selectionStart, end: editor.selectionEnd },
+      scrollTop: getCachedScrollTop(editor),
+      atomic: !!(bulkAtomic || (bi && bi.atomic)),
+    });
+  }
+
+  function recordAtomicTabEdit(editor, beforeText, selBefore) {
+    if (!tabUndoHistory || !editor) return;
+    const tabId = getTabIdForEditor(editor);
+    if (!tabId || editor.value === beforeText) return;
+    tabUndoHistory.record(tabId, editor.value, {
+      prevText: beforeText,
+      selBefore: selBefore,
+      selAfter: { start: editor.selectionStart, end: editor.selectionEnd },
+      scrollTop: getCachedScrollTop(editor),
+      atomic: true,
+    });
+  }
+
+  function applyTabUndoRedo(editor, direction) {
+    if (!tabUndoHistory || !editor) return false;
+    const tabId = getTabIdForEditor(editor);
+    const tab = getTab(tabId);
+    if (!tab) return false;
+    const res = direction === 'redo'
+      ? tabUndoHistory.redo(tabId, editor.value)
+      : tabUndoHistory.undo(tabId, editor.value);
+    if (!res) return false;
+
+    isApplyingUndoRedo = true;
+    suppressAutoHistoryDepth++;
+    try {
+      clearGhostText();
+      editor.value = res.text;
+      try {
+        editor.setSelectionRange(res.selStart, res.selEnd);
+      } catch (_) {
+        editor.selectionStart = res.selStart;
+        editor.selectionEnd = res.selEnd;
+      }
+      if (typeof res.scrollTop === 'number' && !isNaN(res.scrollTop)) {
+        editor.scrollTop = res.scrollTop;
+      }
+      if (editor === editorSecondary) {
+        cachedSecondaryScrollTop = editor.scrollTop || 0;
+      } else {
+        cachedPrimaryScrollTop = editor.scrollTop || 0;
+      }
+      if (imeGuardianInstance && typeof imeGuardianInstance.invalidateFenceCache === 'function') {
+        imeGuardianInstance.invalidateFenceCache();
+      }
+      tab.content = res.text;
+      tab.cursorPos = res.selStart;
+
+      const nextDirty = !(tab.diskSig && window.DiskSync && window.DiskSync.sum(res.text) === tab.diskSig);
+      if (tab.isDirty !== nextDirty) {
+        tab.isDirty = nextDirty;
+        patchTabItem(tab.id);
+      }
+
+      if (tab.isAutoTitle && !tab.path) {
+        const headSlice = res.text.slice(0, 1024);
+        if (tab._lastTitleHead !== headSlice) {
+          tab._lastTitleHead = headSlice;
+          const newTitle = deriveTitleFromContent(headSlice);
+          if (newTitle && tab.title !== `${newTitle}.md`) {
+            tab.title = `${newTitle}.md`;
+            syncSecondaryTitle(tab);
+            patchTabItem(tab.id);
+            updateHeaderTitle();
+          }
+        }
+      }
+
+      if (isSplitMode && secondaryViewMode === 'editor' && secondaryTabId === activeTabId) {
+        if (editor === editorEl && editorSecondary && editorSecondary.value !== editorEl.value) {
+          mirrorEditorText(editorSecondary, editorEl);
+          scheduleUpdateSecondaryLineNumbers();
+        } else if (editor === editorSecondary && editorEl && editorEl.value !== editorSecondary.value) {
+          mirrorEditorText(editorEl, editorSecondary);
+          scheduleUpdateLineNumbers();
+        }
+      }
+
+      if (editor === editorSecondary) {
+        scheduleUpdateSecondaryLineNumbers();
+      } else {
+        scheduleUpdateLineNumbers();
+      }
+      scheduleUpdateStatusBar();
+      armAutoSave(tab);
+      saveSessionDebounced();
+      if (isSplitMode || isPreviewMode) {
+        debouncedLivePreview();
+      }
+      syncCodeBlockIMEMode(editor);
+      return true;
+    } finally {
+      suppressAutoHistoryDepth--;
+      isApplyingUndoRedo = false;
+    }
+  }
+
+  function handleUndoRedoKeydown(editor, e) {
+    if (!tabUndoHistory || !editor) return false;
+    if (e.isComposing || e.keyCode === 229 || isComposing) return false;
+    const key = (e.key || '').toLowerCase();
+    const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
+    const isUndo = mod && !e.shiftKey && key === 'z';
+    const isRedo = (mod && e.shiftKey && key === 'z') || (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && key === 'y');
+    if (!isUndo && !isRedo) return false;
+    e.preventDefault();
+    e.stopPropagation();
+    applyTabUndoRedo(editor, isUndo ? 'undo' : 'redo');
+    return true;
+  }
+
   // Chromium drops the space that follows the insertion point when the inserted text itself
   // contains whitespace (seen with an overflow:hidden ancestor). Replacing that space together
   // with the selection keeps it, in a single undo step.
@@ -1794,30 +1955,48 @@
   function insertTextWithUndo(text, targetEditor) {
     const editor = targetEditor || getActiveEditor();
     if (!editor) return;
-    editor.focus();
-    let success = false;
+    const trackHistory = suppressAutoHistoryDepth === 0;
+    const before = trackHistory ? editor.value : '';
+    const selBefore = trackHistory ? { start: editor.selectionStart, end: editor.selectionEnd } : null;
+    suppressAutoHistoryDepth++;
     try {
-      success = takesInsertCommand(editor) && execInsertTextExact(editor, text);
-    } catch (e) {
-      success = false;
+      editor.focus();
+      let success = false;
+      try {
+        success = takesInsertCommand(editor) && execInsertTextExact(editor, text);
+      } catch (e) {
+        success = false;
+      }
+      if (!success) {
+        // Fallback if browser environment restricts execCommand
+        const start = editor.selectionStart;
+        const end = editor.selectionEnd;
+        const val = editor.value;
+        editor.value = val.substring(0, start) + text + val.substring(end);
+        editor.selectionStart = start + text.length;
+        editor.selectionEnd = start + text.length;
+      }
+    } finally {
+      suppressAutoHistoryDepth--;
     }
-    if (!success) {
-      // Fallback if browser environment restricts execCommand
-      const start = editor.selectionStart;
-      const end = editor.selectionEnd;
-      const val = editor.value;
-      editor.value = val.substring(0, start) + text + val.substring(end);
-      editor.selectionStart = start + text.length;
-      editor.selectionEnd = start + text.length;
-    }
+    if (trackHistory) recordAtomicTabEdit(editor, before, selBefore);
   }
 
   // Replaces [from, to) of the editor's text with `text` as ONE undo step and leaves the caret after it. Every edit of a range
   // must go through here (or insertTextWithUndo): a programmatic `editor.value = ...` throws the textarea's whole undo history
   // away, so Ctrl+Z would then do nothing at all, not even for what was typed before. Focuses the editor (execCommand needs that).
   function replaceRangeWithUndo(editor, from, to, text) {
-    editor.setSelectionRange(from, to);
-    insertTextWithUndo(text, editor);
+    const trackHistory = suppressAutoHistoryDepth === 0;
+    const before = trackHistory ? editor.value : '';
+    const selBefore = trackHistory ? { start: editor.selectionStart, end: editor.selectionEnd } : null;
+    suppressAutoHistoryDepth++;
+    try {
+      editor.setSelectionRange(from, to);
+      insertTextWithUndo(text, editor);
+    } finally {
+      suppressAutoHistoryDepth--;
+    }
+    if (trackHistory) recordAtomicTabEdit(editor, before, selBefore);
   }
 
   // Restore what an asynchronously arriving LLM result would otherwise disturb:
@@ -1901,48 +2080,59 @@
       scrollTop: editor.scrollTop || 0
     };
 
-    editor.focus();
-    const currentVal = editor.value;
-    const anchorIdx = currentVal.indexOf(anchorId);
-    if (anchorIdx !== -1) {
-      replacementText = anchorGap(currentVal, anchorIdx, anchorId, replacementText);
-      const anchorEnd = anchorIdx + anchorId.length;
-      const delta = replacementText.length - anchorId.length;
-      // Before the anchor: untouched. After it: slide by the length delta.
-      // At/inside it (the user is waiting right there): keep today's behavior of
-      // landing just after the inserted text.
-      const mapOffset = (off) => {
-        if (off < anchorIdx) return off;
-        if (off >= anchorEnd) return off + delta;
-        return anchorIdx + replacementText.length;
-      };
+    const trackHistory = suppressAutoHistoryDepth === 0;
+    const beforeVal = editor.value;
+    const selBefore = { start: snap.start, end: snap.end };
+    let replacedAnchor = false;
+    suppressAutoHistoryDepth++;
+    try {
+      editor.focus();
+      const currentVal = editor.value;
+      const anchorIdx = currentVal.indexOf(anchorId);
+      if (anchorIdx !== -1) {
+        replacementText = anchorGap(currentVal, anchorIdx, anchorId, replacementText);
+        const anchorEnd = anchorIdx + anchorId.length;
+        const delta = replacementText.length - anchorId.length;
+        // Before the anchor: untouched. After it: slide by the length delta.
+        // At/inside it (the user is waiting right there): keep today's behavior of
+        // landing just after the inserted text.
+        const mapOffset = (off) => {
+          if (off < anchorIdx) return off;
+          if (off >= anchorEnd) return off + delta;
+          return anchorIdx + replacementText.length;
+        };
 
-      editor.setSelectionRange(anchorIdx, anchorEnd);
-      let success = false;
-      try {
-        success = takesInsertCommand(editor) && execInsertTextExact(editor, replacementText);
-      } catch (e) {
-        success = false;
+        editor.setSelectionRange(anchorIdx, anchorEnd);
+        let success = false;
+        try {
+          success = takesInsertCommand(editor) && execInsertTextExact(editor, replacementText);
+        } catch (e) {
+          success = false;
+        }
+        if (!success) {
+          // A function, so that "$&", "$$", "$`" and "$'" in a model's answer stay what they are
+          editor.value = currentVal.replace(anchorId, () => replacementText);
+        }
+        restoreEditorUserContext(editor, snap, mapOffset(snap.start), mapOffset(snap.end));
+        // The length that actually went in: the textarea stores line breaks as \n, so it can differ from replacementText.length.
+        flashGhostDiff(editor, anchorIdx, anchorIdx + Math.max(0, editor.value.length - (currentVal.length - anchorId.length)));
+        replacedAnchor = true;
+      } else {
+        // If anchor was removed/missing, append to the end
+        const appendAt = currentVal.length;
+        const insertion = endOfNoteInsertion(currentVal, replacementText);
+        editor.setSelectionRange(appendAt, appendAt);
+        insertTextWithUndo(insertion, editor);
+        const mapOffset = (off) => (off >= appendAt ? off + insertion.length : off);
+        restoreEditorUserContext(editor, snap, mapOffset(snap.start), mapOffset(snap.end));
+        flashGhostDiff(editor, appendAt, editor.value.length);
+        replacedAnchor = false;
       }
-      if (!success) {
-        // A function, so that "$&", "$$", "$`" and "$'" in a model's answer stay what they are
-        editor.value = currentVal.replace(anchorId, () => replacementText);
-      }
-      restoreEditorUserContext(editor, snap, mapOffset(snap.start), mapOffset(snap.end));
-      // The length that actually went in: the textarea stores line breaks as \n, so it can differ from replacementText.length.
-      flashGhostDiff(editor, anchorIdx, anchorIdx + Math.max(0, editor.value.length - (currentVal.length - anchorId.length)));
-      return true;
-    } else {
-      // If anchor was removed/missing, append to the end
-      const appendAt = currentVal.length;
-      const insertion = endOfNoteInsertion(currentVal, replacementText);
-      editor.setSelectionRange(appendAt, appendAt);
-      insertTextWithUndo(insertion, editor);
-      const mapOffset = (off) => (off >= appendAt ? off + insertion.length : off);
-      restoreEditorUserContext(editor, snap, mapOffset(snap.start), mapOffset(snap.end));
-      flashGhostDiff(editor, appendAt, editor.value.length);
-      return false;
+    } finally {
+      suppressAutoHistoryDepth--;
     }
+    if (trackHistory) recordAtomicTabEdit(editor, beforeVal, selBefore);
+    return replacedAnchor;
   }
 
   // ---- The waiting text of an AI request: one per request, and never part of a saved file ----
@@ -2366,9 +2556,19 @@
   function applyMarkdownEditResult(editor, r) {
     if (!editor || !r) return false;
     if (!r.noop) {
-      replaceRangeWithUndo(editor, r.start, r.end, r.replacement);
+      const before = editor.value;
+      const selBefore = { start: editor.selectionStart, end: editor.selectionEnd };
+      suppressAutoHistoryDepth++;
+      try {
+        replaceRangeWithUndo(editor, r.start, r.end, r.replacement);
+        editor.setSelectionRange(r.selStart, r.selEnd);
+      } finally {
+        suppressAutoHistoryDepth--;
+      }
+      recordAtomicTabEdit(editor, before, selBefore);
+    } else {
+      editor.setSelectionRange(r.selStart, r.selEnd);
     }
-    editor.setSelectionRange(r.selStart, r.selEnd);
     onEditorInput(editor);
     hideCursorAura(true);
     triggerCursorAuraDebounced();
@@ -2486,6 +2686,7 @@
     if (path && content !== undefined) rememberDiskText(newTab, initialContent);
 
     tabs.push(newTab);
+    if (tabUndoHistory) tabUndoHistory.syncBaseline(newTab.id, initialContent);
     if (!(background && activeTabId && getTab(activeTabId))) {
       showTab(tabId);
       if (!bootInitializing) {
@@ -2541,6 +2742,7 @@
     }
 
     if (window.EditLedger && typeof window.EditLedger.flushForEditor === 'function') window.EditLedger.flushForEditor(editorEl);
+    if (tabUndoHistory && activeTabId) tabUndoHistory.flush(activeTabId);
     if (window.Activity) window.Activity.flushEdit(); // the stretch of writing in the note that is leaving
     activeTabId = tabId;
     const tab = getTab(tabId);
@@ -2549,6 +2751,10 @@
     // A result's highlight belongs to the note it landed in, not to whatever this textarea shows next.
     if (window.GhostDiff) window.GhostDiff.clear(editorEl);
     editorEl.value = tab.content;
+    if (tabUndoHistory) {
+      tabUndoHistory.syncBaseline(tab.id, tab.content);
+      tabUndoHistory.flush(tab.id);
+    }
     if (!bootInitializing) {
       const pos = tab.cursorPos !== undefined ? tab.cursorPos : tab.content.length;
       editorEl.selectionStart = pos;
@@ -2591,6 +2797,7 @@
       editorEl.focus();
     }
     followAskBarToActiveTab();
+    scheduleOutlineRefresh();
   }
 
   window.getCurrentTabPath = function () {
@@ -2613,9 +2820,14 @@
     }
 
     if (window.EditLedger && typeof window.EditLedger.flushForEditor === 'function') window.EditLedger.flushForEditor(editorSecondary);
+    if (tabUndoHistory && secondaryTabId) tabUndoHistory.flush(secondaryTabId);
     secondaryTabId = tabId;
     const tab = getTab(tabId);
     if (!tab) return;
+    if (tabUndoHistory) {
+      tabUndoHistory.syncBaseline(tab.id, tab.content || '');
+      tabUndoHistory.flush(tab.id);
+    }
 
     activePane = 'secondary';
     updateSecondaryPane();
@@ -2729,6 +2941,7 @@
     if (tabIndex === -1) return false;
 
     tabs.splice(tabIndex, 1);
+    if (tabUndoHistory) tabUndoHistory.deleteTab(tabId);
     settleRequestsOfClosedTab(tabId);
     if (rpcAutoSaveTimers) {
       clearTimeout(rpcAutoSaveTimers.get(tabId));
@@ -3691,6 +3904,7 @@
     currentView = view;
     if (document.body && document.body.dataset) document.body.dataset.view = view;
     watchDesk(view === 'side' || view === 'preview');
+    scheduleOutlineRefresh();
     return view;
   }
 
@@ -3819,7 +4033,9 @@
 
       const onPointerMove = (moveEv) => {
         if (!isResizing) return;
-        const totalWidth = workspaceEl.getBoundingClientRect().width;
+        const wsStyle = window.getComputedStyle ? window.getComputedStyle(workspaceEl) : null;
+        const padRight = wsStyle ? (parseFloat(wsStyle.paddingRight) || 0) : 0;
+        const totalWidth = workspaceEl.getBoundingClientRect().width - padRight;
         if (totalWidth <= 0) return;
 
         // the room to share is the window minus the divider (24px in a pair of pages), clamped to 15..85%
@@ -4004,6 +4220,8 @@
         return tTab ? tTab.path : '';
       },
       getDefaultAgent: () => (config && config.default_agent) || '',
+      getLanguage: () => (config && config.general && config.general.language) || 'ja',
+      confirm: (message, opts) => customConfirm(message, opts),
       t,
       copyTextToClipboard,
       onSessionsChanged: () => {
@@ -4268,6 +4486,7 @@
         btnSecondarySync.style.display = 'none';
       }
       editorSecondary.value = secTab.content || '';
+      if (tabUndoHistory) tabUndoHistory.syncBaseline(secTab.id, secTab.content || '');
       cachedSecondaryLineCount = 0;
       updateSecondaryLineNumbers();
     }
@@ -4665,6 +4884,9 @@
       });
       dirtyRoots = result.dirtyElements;
       isFullRender = !!result.fullFallback;
+      if (!isFullRender && window.PreviewMarkdown && typeof window.PreviewMarkdown.deduplicateHeadingIds === 'function') {
+        window.PreviewMarkdown.deduplicateHeadingIds(targetPane);
+      }
     } else {
       const html = mdInstance.render(rawText);
       targetPane.innerHTML = html;
@@ -4893,6 +5115,13 @@
         e.preventDefault();
         const rawHref = link.getAttribute('href') || link.href;
         const trimmedHref = String(rawHref || '').trim();
+        if (trimmedHref.startsWith('#')) {
+          const targetId = trimmedHref.slice(1);
+          if (targetId) {
+            scrollPreviewToAnchor(pane, targetId, { smooth: true });
+          }
+          return;
+        }
         if (/^(https?:|vscode:)\/\//i.test(trimmedHref)) {
           if (window.backend && window.backend.openExternal) {
             window.backend.openExternal(trimmedHref);
@@ -5912,12 +6141,13 @@
       return { prompt: raw, mappings: null, cancelled: false };
     }
     const mappings = Array.isArray(res.mappings) ? res.mappings : [];
-    const previewLines = mappings.slice(0, 8).map((m) => `- ${m.token} ← ${m.original} (${m.count}件)`);
-    if (mappings.length > 8) previewLines.push(`...他 ${mappings.length - 8} 件`);
+    const formatPiiCount = (n) => t(n === 1 ? 'piiConfirmItemOne' : 'piiConfirmItemMany', { count: n });
+    const previewLines = mappings.slice(0, 8).map((m) => `- ${m.token} ← ${m.original} (${formatPiiCount(m.count)})`);
+    if (mappings.length > 8) previewLines.push(t('piiConfirmMoreItems', { count: mappings.length - 8 }));
     if (res.hitCount > mappings.reduce((acc, m) => acc + (m.count || 0), 0)) {
-      previewLines.push('- [秘密除去]（不可逆マスク対象）');
+      previewLines.push(t('piiConfirmIrreversibleFallback'));
     }
-    const msg = `クラウド送信前に機密情報を仮名化しました（${res.hitCount}件）:\n\n${previewLines.join('\n')}\n\n仮名化した状態で送信しますか？（キャンセルで送信中止）`;
+    const msg = t('piiConfirmFallbackPrompt', { count: res.hitCount, preview: previewLines.join('\n') });
     if (typeof window.confirm === 'function' && !window.confirm(msg)) {
       return { prompt: raw, mappings: null, cancelled: true };
     }
@@ -5990,8 +6220,12 @@
     const btnSend = document.getElementById('btn-pii-confirm-send');
     const btnCancel = document.getElementById('btn-pii-confirm-cancel');
     const btnClose = document.getElementById('btn-pii-confirm-close');
+    const rememberEl = document.getElementById('pii-confirm-remember');
     if (!modal || !summaryEl || !listEl || !previewEl || !btnSend || !btnCancel) {
       return Promise.resolve(null);
+    }
+    if (rememberEl) {
+      rememberEl.checked = false;
     }
     if (destEl) {
       destEl.textContent = formatPiiDestinationLabel(llmCfg);
@@ -6024,7 +6258,7 @@
     const refreshPreview = () => {
       const sel = computeSelection();
       lastPreviewHash = computePayloadFnv1a64(sel.nextText);
-      summaryEl.textContent = `${sel.maskedHits}/${res.hitCount}件を仮名化（外すとそのまま送信）`;
+      summaryEl.textContent = t('piiConfirmSummary', { masked: sel.maskedHits, total: res.hitCount });
       previewEl.textContent = sel.nextText.length > 1000 ? sel.nextText.slice(0, 1000) + '\n...' : sel.nextText;
     };
 
@@ -6041,7 +6275,8 @@
       cb.addEventListener('change', refreshPreview);
       checkboxes.push(cb);
       const tokSpan = document.createElement('span');
-      tokSpan.textContent = `${m.token} (${m.count}件)`;
+      const countLabel = t(m.count === 1 ? 'piiConfirmItemOne' : 'piiConfirmItemMany', { count: m.count });
+      tokSpan.textContent = `${m.token} (${countLabel})`;
       leftWrap.appendChild(cb);
       leftWrap.appendChild(tokSpan);
 
@@ -6057,7 +6292,7 @@
     if (irreversibleCount > 0) {
       const row = document.createElement('div');
       row.style.cssText = 'padding: 3px 4px; opacity: 0.85;';
-      row.textContent = `[秘密除去] × ${irreversibleCount}件（不可逆）`;
+      row.textContent = t('piiConfirmIrreversible', { count: irreversibleCount });
       listEl.appendChild(row);
     }
 
@@ -6075,6 +6310,15 @@
         if (!accepted) {
           resolve({ accepted: false });
           return;
+        }
+        if (rememberEl && rememberEl.checked && window.PiiMasker && typeof window.localStorage !== 'undefined') {
+          const current = window.PiiMasker.loadMaskSettings(window.localStorage);
+          window.PiiMasker.saveMaskSettings(window.localStorage, {
+            enabled: current.enabled,
+            confirmMode: 'auto',
+            groups: current.groups
+          });
+          syncPiiMaskSettingsUi();
         }
         const sel = computeSelection();
         const sendHash = computePayloadFnv1a64(sel.nextText);
@@ -6118,7 +6362,10 @@
     if (l2 && l2.error) {
       // Fail-Closed: block cloud transmission if Layer 2 inspection errored
       if (typeof showMessage === 'function') {
-        showMessage(`機密検査(Layer 2)に失敗したためクラウド送信を中止しました: ${l2.error}`, 5000);
+        const blockedMsg = typeof t === 'function'
+          ? t('piiCheckFailedBlocked', { error: String(l2.error) })
+          : `端末内のプライバシー検査に失敗したためクラウド送信を中止しました: ${l2.error}`;
+        showMessage(blockedMsg, 5000);
       }
       return { prompt: raw, mappings: null, cancelled: true, error: l2.error };
     }
@@ -6133,17 +6380,38 @@
     });
     if (!res || !res.hitCount) {
       if (l2 && l2.ran && typeof showMessage === 'function') {
-        showMessage('PII検査完了（機密情報 0件）', 2200);
+        showMessage(t('piiCheckZeroHits'), 2200);
       }
       return { prompt: raw, mappings: null, cancelled: false };
     }
     const previewHash = computePayloadFnv1a64(res.maskedText);
+    if (settings && settings.confirmMode === 'auto') {
+      const verifiedAutoHash = computePayloadFnv1a64(res.maskedText);
+      if (!previewHash || verifiedAutoHash !== previewHash) {
+        if (typeof showMessage === 'function') {
+          showMessage('送信前プレビューと送信内容のハッシュが一致しないため送信を中止しました', 5000);
+        }
+        return { prompt: raw, mappings: null, cancelled: true, error: 'PII payload hash mismatch' };
+      }
+      if (typeof showMessage === 'function') {
+        const toastMsg = typeof t === 'function'
+          ? t('piiAutoMaskedToast', { count: String(res.hitCount) })
+          : `送信前に機密情報を ${res.hitCount} 件自動でマスクしました`;
+        showMessage(toastMsg, 3000);
+      }
+      return {
+        prompt: res.maskedText,
+        mappings: Array.isArray(res.mappings) ? res.mappings : [],
+        cancelled: false
+      };
+    }
     const modalResult = await showPiiConfirmModalAsync(res, llmCfg);
     if (modalResult === null) {
       const mappings = Array.isArray(res.mappings) ? res.mappings : [];
-      const previewLines = mappings.slice(0, 8).map((m) => `- ${m.token} ← ${m.original} (${m.count}件)`);
+      const formatPiiCount = (n) => t(n === 1 ? 'piiConfirmItemOne' : 'piiConfirmItemMany', { count: n });
+      const previewLines = mappings.slice(0, 8).map((m) => `- ${m.token} ← ${m.original} (${formatPiiCount(m.count)})`);
       const destLine = formatPiiDestinationLabel(llmCfg);
-      const msg = `${destLine}\nクラウド送信前に機密情報を仮名化しました（${res.hitCount}件）:\n\n${previewLines.join('\n')}\n\n送信しますか？`;
+      const msg = t('piiConfirmModalFallbackPrompt', { dest: destLine, count: res.hitCount, preview: previewLines.join('\n') });
       if (typeof window.confirm === 'function' && !window.confirm(msg)) {
         return { prompt: raw, mappings: null, cancelled: true };
       }
@@ -6158,7 +6426,7 @@
     const verifiedSendHash = computePayloadFnv1a64(modalResult.maskedText);
     if (!modalResult.previewHash || modalResult.previewHash !== modalResult.sendHash || modalResult.previewHash !== verifiedSendHash) {
       if (typeof showMessage === 'function') {
-        showMessage('送信前プレビューと送信内容のハッシュが一致しないため送信を中止しました', 5000);
+        showMessage(t('piiHashMismatch'), 5000);
       }
       return { prompt: raw, mappings: null, cancelled: true, error: 'PII payload hash mismatch' };
     }
@@ -7927,6 +8195,7 @@
     const nextEnabled = current.enabled === false;
     window.PiiMasker.saveMaskSettings(window.localStorage, {
       enabled: nextEnabled,
+      confirmMode: current.confirmMode,
       groups: current.groups
     });
     renderPiiStatus();
@@ -8281,6 +8550,7 @@
     const tab = targetTab || (editor === editorSecondary ? getTab(secondaryTabId) : getTab(activeTabId));
     if (tab && editor) {
       tab.content = editor.value;
+      recordAutoHistory(editor, tab);
       if (!tab.isDirty) {
         tab.isDirty = true;
         patchTabItem(tab.id); // the dot, once; nothing here runs again for the next keystroke
@@ -8342,10 +8612,32 @@
 
     // Schedule background memory trimming when editing idles
     scheduleMemoryTrim();
+
+    // Debounced outline refresh only when drawer is open (zero cost when closed)
+    if (outlineDrawer && outlineDrawer.isOpen()) {
+      scheduleOutlineRefresh();
+    }
   }
+
+  editorEl.addEventListener('beforeinput', (e) => {
+    if (isComposing || isApplyingUndoRedo || suppressAutoHistoryDepth > 0) return;
+    const t = e && e.inputType;
+    const atomic = t === 'insertFromPaste' || t === 'deleteByCut' || t === 'insertFromDrop';
+    pendingBeforeInput.set(editorEl, {
+      start: editorEl.selectionStart,
+      end: editorEl.selectionEnd,
+      atomic: atomic,
+    });
+  });
 
   editorEl.addEventListener('compositionstart', () => {
     isComposing = true;
+    if (tabUndoHistory && activeTabId) tabUndoHistory.flush(activeTabId);
+    pendingCompositionSnap.set(editorEl, {
+      text: editorEl.value,
+      sel: { start: editorEl.selectionStart, end: editorEl.selectionEnd },
+      scrollTop: cachedPrimaryScrollTop,
+    });
     if (pendingImeRetype) { // the IME took the retyped keys: it owns the word now
       clearTimeout(pendingImeRetype.timer);
       pendingImeRetype = null;
@@ -8357,10 +8649,27 @@
 
   editorEl.addEventListener('compositionend', (e) => {
     isComposing = false;
-    const guardHandled = handleZenkakuGuardOnCompositionEnd(editorEl, e && e.data);
-    offerEnglishRetype(e && e.data);
-    if (!guardHandled) {
-      onEditorInput(editorEl, getTab(activeTabId), false);
+    const compSnap = pendingCompositionSnap.get(editorEl);
+    pendingCompositionSnap.delete(editorEl);
+    suppressAutoHistoryDepth++;
+    try {
+      const guardHandled = handleZenkakuGuardOnCompositionEnd(editorEl, e && e.data);
+      offerEnglishRetype(e && e.data);
+      if (!guardHandled) {
+        onEditorInput(editorEl, getTab(activeTabId), false);
+      }
+    } finally {
+      suppressAutoHistoryDepth--;
+    }
+    if (tabUndoHistory && activeTabId) {
+      const prevText = compSnap ? compSnap.text : tabUndoHistory.getLastText(activeTabId);
+      tabUndoHistory.record(activeTabId, editorEl.value, {
+        prevText: typeof prevText === 'string' ? prevText : '',
+        selBefore: compSnap ? compSnap.sel : undefined,
+        selAfter: { start: editorEl.selectionStart, end: editorEl.selectionEnd },
+        scrollTop: compSnap ? compSnap.scrollTop : cachedPrimaryScrollTop,
+        atomic: true,
+      });
     }
     if (agentBridge) {
       agentBridge.flushPendingLoopNoteSyncs();
@@ -8492,6 +8801,7 @@
   });
   editorEl.addEventListener('scroll', () => {
     scheduleResetLayoutContainerScrolls();
+    cachedPrimaryScrollTop = editorEl.scrollTop || 0;
     lineNumbersEl.scrollTop = editorEl.scrollTop;
     if (ghostSuggestion) syncGhostScroll();
     hideCursorAura(true);
@@ -8513,15 +8823,48 @@
 
   // Secondary Editor Event Listeners (Zero overhead when not in split mode)
   if (editorSecondary) {
+    editorSecondary.addEventListener('beforeinput', (e) => {
+      if (isComposing || isApplyingUndoRedo || suppressAutoHistoryDepth > 0) return;
+      const t = e && e.inputType;
+      const atomic = t === 'insertFromPaste' || t === 'deleteByCut' || t === 'insertFromDrop';
+      pendingBeforeInput.set(editorSecondary, {
+        start: editorSecondary.selectionStart,
+        end: editorSecondary.selectionEnd,
+        atomic: atomic,
+      });
+    });
     editorSecondary.addEventListener('compositionstart', () => {
       isComposing = true;
+      if (tabUndoHistory && secondaryTabId) tabUndoHistory.flush(secondaryTabId);
+      pendingCompositionSnap.set(editorSecondary, {
+        text: editorSecondary.value,
+        sel: { start: editorSecondary.selectionStart, end: editorSecondary.selectionEnd },
+        scrollTop: cachedSecondaryScrollTop,
+      });
       hideCursorAura(true);
     });
     editorSecondary.addEventListener('compositionend', (e) => {
       isComposing = false;
-      const guardHandled = handleZenkakuGuardOnCompositionEnd(editorSecondary, e && e.data);
-      if (!guardHandled) {
-        onEditorInput(editorSecondary, getTab(secondaryTabId), false);
+      const compSnap = pendingCompositionSnap.get(editorSecondary);
+      pendingCompositionSnap.delete(editorSecondary);
+      suppressAutoHistoryDepth++;
+      try {
+        const guardHandled = handleZenkakuGuardOnCompositionEnd(editorSecondary, e && e.data);
+        if (!guardHandled) {
+          onEditorInput(editorSecondary, getTab(secondaryTabId), false);
+        }
+      } finally {
+        suppressAutoHistoryDepth--;
+      }
+      if (tabUndoHistory && secondaryTabId) {
+        const prevText = compSnap ? compSnap.text : tabUndoHistory.getLastText(secondaryTabId);
+        tabUndoHistory.record(secondaryTabId, editorSecondary.value, {
+          prevText: typeof prevText === 'string' ? prevText : '',
+          selBefore: compSnap ? compSnap.sel : undefined,
+          selAfter: { start: editorSecondary.selectionStart, end: editorSecondary.selectionEnd },
+          scrollTop: compSnap ? compSnap.scrollTop : cachedSecondaryScrollTop,
+          atomic: true,
+        });
       }
       if (agentBridge) {
         agentBridge.flushPendingLoopNoteSyncs();
@@ -8534,6 +8877,7 @@
       const secTab = getTab(secondaryTabId);
       if (secTab) {
         secTab.content = editorSecondary.value;
+        recordAutoHistory(editorSecondary, secTab);
         if (!secTab.isDirty) {
           secTab.isDirty = true;
           patchTabItem(secTab.id);
@@ -8576,6 +8920,7 @@
 
     editorSecondary.addEventListener('scroll', () => {
       scheduleResetLayoutContainerScrolls();
+      cachedSecondaryScrollTop = editorSecondary.scrollTop || 0;
       if (secondaryLineNumbers) {
         secondaryLineNumbers.scrollTop = editorSecondary.scrollTop;
       }
@@ -8624,6 +8969,7 @@
     // parity with the primary editor. Ghost text / IME suggestion acceptance is deliberately
     // NOT wired here: that overlay (#ghost-overlay) only ever renders over the primary pane.
     editorSecondary.addEventListener('keydown', (e) => {
+      if (handleUndoRedoKeydown(editorSecondary, e)) return;
       if (handleEditorSmartKeydown(editorSecondary, e)) return;
       const isTabKey = e.key === 'Tab' || (e.code === 'Tab' && !e.isComposing);
       if (isTabKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -8898,62 +9244,65 @@
     const end = ed.selectionEnd;
     const val = ed.value;
     const tabSpaces = '    '; // 4 spaces for markdown indentation
+    const selBefore = { start: start, end: end };
 
-    if (start === end) {
-      if (window.MarkdownEditing) {
-        const listIndent = window.MarkdownEditing.computeListTabIndent(val, start, end, e.shiftKey);
+    suppressAutoHistoryDepth++;
+    try {
+      if (start === end) {
+        const listIndent = window.MarkdownEditing
+          ? window.MarkdownEditing.computeListTabIndent(val, start, end, e.shiftKey)
+          : null;
         if (listIndent) {
-          if (!listIndent.noop) {
-            replaceRangeWithUndo(ed, listIndent.start, listIndent.end, listIndent.replacement);
-            ed.setSelectionRange(listIndent.selStart, listIndent.selEnd);
-            onEditorInput(ed);
+          if (listIndent.noop) return;
+          replaceRangeWithUndo(ed, listIndent.start, listIndent.end, listIndent.replacement);
+          ed.setSelectionRange(listIndent.selStart, listIndent.selEnd);
+        } else if (!e.shiftKey) {
+          // Insert 4 spaces at cursor with undo history support
+          insertTextWithUndo(tabSpaces, ed);
+        } else {
+          // Shift+Tab: unindent current line (only the line itself is looked at: a line of blanks must not eat its line break)
+          const lineStart = val.lastIndexOf('\n', start - 1) + 1;
+          let lineEnd = val.indexOf('\n', lineStart);
+          if (lineEnd === -1) lineEnd = val.length;
+          const lineText = val.substring(lineStart, lineEnd);
+          let count = 0;
+          if (lineText.startsWith('    ')) count = 4;
+          else if (lineText.startsWith('\t')) count = 1;
+          else if (lineText.startsWith(' ')) count = Math.min(lineText.search(/\S|$/), 4);
+          if (count > 0) {
+            replaceRangeWithUndo(ed, lineStart, lineStart + count, '');
+            ed.setSelectionRange(Math.max(lineStart, start - count), Math.max(lineStart, end - count));
           }
-          return;
         }
-      }
-      if (!e.shiftKey) {
-        // Insert 4 spaces at cursor with undo history support
-        insertTextWithUndo(tabSpaces, ed);
       } else {
-        // Shift+Tab: unindent current line (only the line itself is looked at: a line of blanks must not eat its line break)
-        const lineStart = val.lastIndexOf('\n', start - 1) + 1;
-        let lineEnd = val.indexOf('\n', lineStart);
-        if (lineEnd === -1) lineEnd = val.length;
-        const lineText = val.substring(lineStart, lineEnd);
-        let count = 0;
-        if (lineText.startsWith('    ')) count = 4;
-        else if (lineText.startsWith('\t')) count = 1;
-        else if (lineText.startsWith(' ')) count = Math.min(lineText.search(/\S|$/), 4);
-        if (count > 0) {
-          replaceRangeWithUndo(ed, lineStart, lineStart + count, '');
-          ed.setSelectionRange(Math.max(lineStart, start - count), Math.max(lineStart, end - count));
+        // Multi-line selection: indent or unindent whole block
+        const startLineStart = val.lastIndexOf('\n', start - 1) + 1;
+        let endLineEnd = val.indexOf('\n', end);
+        if (endLineEnd === -1) endLineEnd = val.length;
+
+        const selectedBlock = val.substring(startLineStart, endLineEnd);
+        const lines = selectedBlock.split('\n');
+
+        let modifiedLines;
+        if (!e.shiftKey) {
+          modifiedLines = lines.map(line => tabSpaces + line);
+        } else {
+          modifiedLines = lines.map(line => {
+            if (line.startsWith('    ')) return line.substring(4);
+            if (line.startsWith('\t')) return line.substring(1);
+            return line.replace(/^ {1,3}/, '');
+          });
         }
+
+        const newBlock = modifiedLines.join('\n');
+        if (newBlock !== selectedBlock) replaceRangeWithUndo(ed, startLineStart, endLineEnd, newBlock);
+        ed.setSelectionRange(startLineStart, startLineStart + newBlock.length);
       }
-    } else {
-      // Multi-line selection: indent or unindent whole block
-      const startLineStart = val.lastIndexOf('\n', start - 1) + 1;
-      let endLineEnd = val.indexOf('\n', end);
-      if (endLineEnd === -1) endLineEnd = val.length;
-
-      const selectedBlock = val.substring(startLineStart, endLineEnd);
-      const lines = selectedBlock.split('\n');
-
-      let modifiedLines;
-      if (!e.shiftKey) {
-        modifiedLines = lines.map(line => tabSpaces + line);
-      } else {
-        modifiedLines = lines.map(line => {
-          if (line.startsWith('    ')) return line.substring(4);
-          if (line.startsWith('\t')) return line.substring(1);
-          return line.replace(/^ {1,3}/, '');
-        });
-      }
-
-      const newBlock = modifiedLines.join('\n');
-      if (newBlock !== selectedBlock) replaceRangeWithUndo(ed, startLineStart, endLineEnd, newBlock);
-      ed.setSelectionRange(startLineStart, startLineStart + newBlock.length);
+    } finally {
+      suppressAutoHistoryDepth--;
     }
 
+    recordAtomicTabEdit(ed, val, selBefore);
     onEditorInput(ed);
   }
 
@@ -8961,6 +9310,7 @@
   editorEl.addEventListener('keydown', (e) => {
     hideCursorAura(false);
 
+    if (handleUndoRedoKeydown(editorEl, e)) return;
     if (handleEditorSmartKeydown(editorEl, e)) return;
 
     const isTabKey = e.key === 'Tab' || (e.code === 'Tab' && !e.isComposing);
@@ -12250,6 +12600,8 @@ OUTPUT FORMAT:
   // --- Quick Pick Palette & Fast Fuzzy Search (Ctrl+Shift+P / Ctrl+P) ---
   let quickPickItems = [];
   let quickPickSelectedIndex = 0;
+  let quickPickMode = 'all'; // 'all' | 'headings'
+  let quickPickHeadingsLoading = false;
 
   // The things a newcomer looks for first and the palette used to lack.
   function basicPaletteCommands() {
@@ -12348,6 +12700,20 @@ OUTPUT FORMAT:
         action: () => openPreviewToSide()
       },
       {
+        id: 'cmd_toggle_outline',
+        title: t('cmdPaletteToggleOutline'),
+        desc: t('cmdPaletteToggleOutlineDesc', { sc: getShortcutDisplay('toggleOutline', isMac ? 'Cmd+Option+O' : 'Ctrl+Alt+O') }),
+        iconSvg: icon('<line x1="4" y1="6" x2="20" y2="6"/><line x1="8" y1="12" x2="20" y2="12"/><line x1="8" y1="18" x2="17" y2="18"/>'),
+        action: () => toggleOutlineDrawer()
+      },
+      {
+        id: 'cmd_goto_heading',
+        title: t('cmdPaletteGotoHeading'),
+        desc: t('cmdPaletteGotoHeadingDesc', { sc: getShortcutDisplay('gotoHeading', isMac ? 'Cmd+Shift+G' : 'Ctrl+Shift+G') }),
+        iconSvg: icon('<line x1="4" y1="9" x2="20" y2="9"/><line x1="4" y1="15" x2="20" y2="15"/><line x1="10" y1="3" x2="8" y2="21"/><line x1="16" y1="3" x2="14" y2="21"/>'),
+        action: () => openQuickPick('headings')
+      },
+      {
         id: 'cmd_agent_side',
         title: t('agentPaneTitle'),
         desc: isMac ? 'Cmd+Option+T' : 'Ctrl+Alt+T',
@@ -12420,11 +12786,7 @@ OUTPUT FORMAT:
       } else if (e.key === 'Enter') {
         if (isImeComposingKey(e)) return; // the Enter that confirms a conversion must not run the first command
         e.preventDefault();
-        const filter = (quickPickInput.value || '').trim().toLowerCase();
-        const matched = quickPickItems.filter(item => {
-          if (!filter) return true;
-          return item.title.toLowerCase().includes(filter) || (item.desc && item.desc.toLowerCase().includes(filter));
-        });
+        const matched = getQuickPickFilteredItems();
         if (matched.length > 0 && matched[quickPickSelectedIndex]) {
           closeQuickPick();
           matched[quickPickSelectedIndex].action();
@@ -12648,10 +13010,20 @@ OUTPUT FORMAT:
 
     const quickPickInput = getQuickPickInput();
     if (!quickPickModal || !quickPickInput) return;
+    quickPickMode = mode === 'headings' ? 'headings' : 'all';
+    if (quickPickMode === 'headings' && !window.DocOutline) {
+      await ensureFeature('outline');
+    }
     quickPickItems = [...baseCommands, ...noteCommands];
     quickPickSelectedIndex = 0;
     quickPickInput.value = '';
-    quickPickInput.placeholder = t('cmdPalettePlaceholder');
+    quickPickInput.placeholder = quickPickMode === 'headings'
+      ? t('cmdPaletteHeadingsPlaceholder')
+      : t('cmdPalettePlaceholder');
+    const badgeEl = quickPickModal.querySelector('.inline-prompt-badge');
+    if (badgeEl) {
+      badgeEl.textContent = quickPickMode === 'headings' ? t('badgeHeadings') : t('badgeCommands');
+    }
     if (quickPickCombobox) quickPickCombobox.setExpanded(true);
     renderQuickPickList({ announce: true });
 
@@ -12660,26 +13032,83 @@ OUTPUT FORMAT:
     quickPickInput.select();
   }
 
+  function isQuickPickHeadingFilterActive() {
+    if (quickPickMode === 'headings') return true;
+    const quickPickInput = getQuickPickInput();
+    const raw = quickPickInput ? String(quickPickInput.value || '').trimStart() : '';
+    return raw.startsWith('@');
+  }
+
+  function buildQuickPickHeadingItems(filterQuery) {
+    if (!window.DocOutline) return [];
+    const headings = window.DocOutline.parseHeadings(getOutlineSourceContent());
+    const filtered = window.DocOutline.filterHeadings(headings, filterQuery);
+    return filtered.map((h) => ({
+      id: `heading_${h.line}_${h.slug}`,
+      title: h.text,
+      desc: `H${h.level} · Ln ${h.line}`,
+      headingLevel: h.level,
+      iconHtml: `<span class="quick-pick-heading-badge">H${h.level}</span>`,
+      action: () => jumpToHeading(h)
+    }));
+  }
+
+  function getQuickPickFilteredItems() {
+    const quickPickInput = getQuickPickInput();
+    const raw = quickPickInput ? String(quickPickInput.value || '') : '';
+    if (isQuickPickHeadingFilterActive()) {
+      const trimmed = raw.trimStart();
+      const query = trimmed.startsWith('@') ? trimmed.slice(1).trim() : trimmed.trim();
+      return buildQuickPickHeadingItems(query);
+    }
+    const filter = raw.trim().toLowerCase();
+    return quickPickItems.filter(item => {
+      if (!filter) return true;
+      return item.title.toLowerCase().includes(filter) || (item.desc && item.desc.toLowerCase().includes(filter));
+    });
+  }
+
   function closeQuickPick() {
     if (quickPickCombobox) quickPickCombobox.setExpanded(false);
     const quickPickModal = getQuickPickModal();
     if (quickPickModal) quickPickModal.classList.add('hidden');
+    quickPickMode = 'all';
     // Back to the pane the person was working in: the palette's command runs right after this and acts on the focused pane
     // (focusing #editor would make the left pane the working one and send the command to the wrong note).
-    (getActiveEditor() || editorEl).focus();
+    if (!isPreviewMode) {
+      (getActiveEditor() || editorEl).focus();
+    }
   }
 
   function renderQuickPickList(opts) {
     const quickPickList = getQuickPickList();
     const quickPickInput = getQuickPickInput();
+    const quickPickModal = getQuickPickModal();
     if (!quickPickList || !quickPickInput) return;
     const shouldAnnounce = !(opts && opts.announce === false);
-    const filter = (quickPickInput.value || '').trim().toLowerCase();
+    const headingMode = isQuickPickHeadingFilterActive();
+    const badgeEl = quickPickModal ? quickPickModal.querySelector('.inline-prompt-badge') : null;
+    if (badgeEl) {
+      badgeEl.textContent = headingMode ? t('badgeHeadings') : t('badgeCommands');
+    }
 
-    const matched = quickPickItems.filter(item => {
-      if (!filter) return true;
-      return item.title.toLowerCase().includes(filter) || (item.desc && item.desc.toLowerCase().includes(filter));
-    });
+    if (headingMode && !window.DocOutline) {
+      if (!quickPickHeadingsLoading) {
+        quickPickHeadingsLoading = true;
+        ensureFeature('outline').then(() => {
+          quickPickHeadingsLoading = false;
+          if (quickPickModal && !quickPickModal.classList.contains('hidden')) {
+            renderQuickPickList({ announce: true });
+          }
+        }).catch(() => {
+          quickPickHeadingsLoading = false;
+        });
+      }
+      quickPickList.innerHTML = `<div role="presentation" style="padding: 12px 16px; color: var(--text-muted); font-size: 13px;">${escapeHtml(t('rendererLoading'))}</div>`;
+      return;
+    }
+
+    const matched = getQuickPickFilteredItems();
 
     quickPickList.innerHTML = '';
     if (matched.length === 0) {
@@ -12695,9 +13124,15 @@ OUTPUT FORMAT:
     matched.forEach((item, idx) => {
       const el = document.createElement('div');
       el.className = `quick-pick-item ${idx === quickPickSelectedIndex ? 'active' : ''}`;
+      if (item.headingLevel && item.headingLevel > 1) {
+        el.style.paddingLeft = `${14 + Math.min(item.headingLevel - 1, 5) * 12}px`;
+      }
+      const iconMarkup = item.iconHtml
+        ? `<span class="quick-pick-item-icon" aria-hidden="true">${item.iconHtml}</span>`
+        : (item.iconSvg ? `<span class="quick-pick-item-icon" aria-hidden="true">${item.iconSvg}</span>` : '');
       el.innerHTML = `
         <div class="quick-pick-item-main">
-          ${item.iconSvg ? `<span class="quick-pick-item-icon" aria-hidden="true">${item.iconSvg}</span>` : ''}
+          ${iconMarkup}
           <div class="quick-pick-item-content">
             <div class="quick-pick-item-title">${escapeHtml(item.title)}</div>
             ${item.desc ? `<div class="quick-pick-item-desc">${escapeHtml(item.desc)}</div>` : ''}
@@ -13706,6 +14141,260 @@ OUTPUT FORMAT:
     closeGotoLineModal();
   }
 
+  // --- Pinnable Document Outline Drawer & Multi-View Heading Jump ---
+  const OUTLINE_PIN_STORAGE_KEY = 'syki_outline_pinned_v1';
+  let outlineDrawer = null;
+  let outlineRefreshTimer = null;
+  let outlineActiveTimer = null;
+  let outlinePinned = false;
+  try {
+    outlinePinned = localStorage.getItem(OUTLINE_PIN_STORAGE_KEY) === '1';
+  } catch (e) { /* ignore storage errors */ }
+
+  function getOutlineSourceContent() {
+    const view = window.ViewLayout
+      ? window.ViewLayout.viewOf({ isPreviewMode, isSplitMode, secondaryViewMode })
+      : 'page';
+    if (view === 'pair' && activePane === 'secondary' && editorSecondary) {
+      return editorSecondary.value || '';
+    }
+    if (editorEl) return editorEl.value || '';
+    const tab = getActiveTab();
+    return tab ? (tab.content || '') : '';
+  }
+
+  function getCurrentEditorLine() {
+    const editor = getActiveEditor() || editorEl;
+    if (!editor) return 1;
+    const text = editor.value || '';
+    const pos = Math.max(0, Math.min(text.length, editor.selectionStart || 0));
+    let line = 1;
+    for (let i = 0; i < pos; i++) {
+      if (text.charCodeAt(i) === 10) line++;
+    }
+    return line;
+  }
+
+  function findAnchorElementInPane(pane, rawId) {
+    if (!pane || !rawId) return null;
+    const candidates = [rawId];
+    try {
+      const decoded = decodeURIComponent(rawId);
+      if (decoded && decoded !== rawId) candidates.push(decoded);
+    } catch (e) { /* ignore malformed URI sequences */ }
+    for (let c = 0; c < candidates.length; c++) {
+      const id = candidates[c];
+      const byAttr = pane.querySelectorAll('[id]');
+      for (let i = 0; i < byAttr.length; i++) {
+        if (byAttr[i].id === id) return byAttr[i];
+      }
+    }
+    return null;
+  }
+
+  let outlineScrollSyncTimer = null;
+  function suppressPreviewScrollSync(durationMs) {
+    isSyncingPreviewScroll = true;
+    isSyncingEditorScroll = true;
+    if (outlineScrollSyncTimer) clearTimeout(outlineScrollSyncTimer);
+    outlineScrollSyncTimer = setTimeout(() => {
+      outlineScrollSyncTimer = null;
+      isSyncingPreviewScroll = false;
+      isSyncingEditorScroll = false;
+    }, durationMs || 450);
+  }
+
+  function scrollPreviewToAnchor(pane, slug, opts) {
+    if (!pane || !slug) return false;
+    const target = findAnchorElementInPane(pane, slug);
+    if (!target) return false;
+    const paneRect = pane.getBoundingClientRect();
+    const targetRect = target.getBoundingClientRect();
+    const headerInset = 52; // keep heading cleanly below the floating header bar
+    const nextTop = Math.max(0, pane.scrollTop + (targetRect.top - paneRect.top) - headerInset);
+    const reduceMotion = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const smooth = !!(opts && opts.smooth && !reduceMotion);
+    if (pane === secondaryPreviewPane) {
+      suppressPreviewScrollSync(smooth ? 550 : 80);
+    }
+    const behavior = smooth ? 'smooth' : 'auto';
+    if (typeof pane.scrollTo === 'function') {
+      pane.scrollTo({ top: nextTop, behavior: behavior });
+    } else {
+      pane.scrollTop = nextTop;
+    }
+    return true;
+  }
+
+  function jumpToHeading(heading) {
+    if (!heading) return;
+    const view = window.ViewLayout
+      ? window.ViewLayout.viewOf({ isPreviewMode, isSplitMode, secondaryViewMode })
+      : 'page';
+
+    if (view === 'side' && secondaryPreviewPane) {
+      suppressPreviewScrollSync(550);
+    }
+    if (view === 'page' || view === 'pair' || view === 'side' || view === 'agent') {
+      gotoLineNumber(heading.line);
+    }
+    if (view === 'side' && secondaryPreviewPane) {
+      scrollPreviewToAnchor(secondaryPreviewPane, heading.slug, { smooth: true });
+    } else if (view === 'preview' && previewPane) {
+      scrollPreviewToAnchor(previewPane, heading.slug, { smooth: true });
+    }
+
+    if (outlineDrawer && outlineDrawer.isOpen() && window.DocOutline) {
+      const list = outlineDrawer.getHeadings();
+      const idx = list.findIndex((h) => h.line === heading.line && h.slug === heading.slug);
+      if (idx >= 0) outlineDrawer.setActiveIndex(idx);
+    }
+  }
+
+  function applyOutlinePinnedState(pinned) {
+    outlinePinned = !!pinned;
+    try {
+      localStorage.setItem(OUTLINE_PIN_STORAGE_KEY, outlinePinned ? '1' : '0');
+    } catch (e) { /* ignore storage errors */ }
+    const active = !!(outlineDrawer && outlineDrawer.isOpen() && outlinePinned);
+    document.body.classList.toggle('outline-pinned', active);
+    if (isSplitMode) applySplitRatio();
+  }
+
+  function syncOutlineButtonState() {
+    if (!btnOutline) return;
+    const open = !!(outlineDrawer && outlineDrawer.isOpen());
+    btnOutline.classList.toggle('active', open);
+    btnOutline.setAttribute('aria-pressed', open ? 'true' : 'false');
+  }
+
+  function computeActiveOutlineIndex(headings) {
+    if (!window.DocOutline || !Array.isArray(headings) || headings.length === 0) return -1;
+    const view = window.ViewLayout
+      ? window.ViewLayout.viewOf({ isPreviewMode, isSplitMode, secondaryViewMode })
+      : 'page';
+    if (view === 'preview' && previewPane) {
+      return findActiveHeadingIndexFromPreview(previewPane, headings);
+    }
+    return window.DocOutline.findActiveHeadingIndex(headings, getCurrentEditorLine());
+  }
+
+  function findActiveHeadingIndexFromPreview(pane, headings) {
+    if (!pane || !headings || headings.length === 0) return -1;
+    const paneTop = pane.getBoundingClientRect().top + 72;
+    let activeIdx = 0;
+    for (let i = 0; i < headings.length; i++) {
+      const el = findAnchorElementInPane(pane, headings[i].slug);
+      if (!el) continue;
+      if (el.getBoundingClientRect().top <= paneTop) {
+        activeIdx = i;
+      } else {
+        break;
+      }
+    }
+    return activeIdx;
+  }
+
+  function refreshOutlineNow() {
+    if (!outlineDrawer || !outlineDrawer.isOpen() || !window.DocOutline) return;
+    const headings = window.DocOutline.parseHeadings(getOutlineSourceContent());
+    const activeIdx = computeActiveOutlineIndex(headings);
+    outlineDrawer.render(headings, activeIdx);
+  }
+
+  function scheduleOutlineRefresh() {
+    if (!outlineDrawer || !outlineDrawer.isOpen()) return;
+    if (outlineRefreshTimer) clearTimeout(outlineRefreshTimer);
+    outlineRefreshTimer = setTimeout(() => {
+      outlineRefreshTimer = null;
+      refreshOutlineNow();
+    }, 150);
+  }
+
+  function scheduleOutlineActiveSync(fromPreviewPane) {
+    if (!outlineDrawer || !outlineDrawer.isOpen() || !window.DocOutline) return;
+    if (outlineActiveTimer) clearTimeout(outlineActiveTimer);
+    outlineActiveTimer = setTimeout(() => {
+      outlineActiveTimer = null;
+      if (!outlineDrawer || !outlineDrawer.isOpen()) return;
+      const headings = outlineDrawer.getHeadings();
+      if (!headings || headings.length === 0) return;
+      const nextIdx = fromPreviewPane
+        ? findActiveHeadingIndexFromPreview(fromPreviewPane, headings)
+        : window.DocOutline.findActiveHeadingIndex(headings, getCurrentEditorLine());
+      outlineDrawer.setActiveIndex(nextIdx);
+    }, 120);
+  }
+
+  async function ensureOutlineDrawer() {
+    await ensureDeferredBootCss();
+    await ensureFeature('outline');
+    if (!outlineDrawer && window.DocOutline && typeof window.DocOutline.createOutlineDrawer === 'function') {
+      outlineDrawer = window.DocOutline.createOutlineDrawer({
+        doc: document,
+        mountTarget: workspaceEl || document.body,
+        t: t,
+        initialPinned: outlinePinned,
+        onSelect: (heading) => {
+          jumpToHeading(heading);
+        },
+        onPinChange: (pinned) => {
+          applyOutlinePinnedState(pinned);
+        },
+        onClose: (closeOpts) => {
+          document.body.classList.remove('outline-pinned');
+          if (isSplitMode) applySplitRatio();
+          syncOutlineButtonState();
+          if (closeOpts && closeOpts.restoreFocus && !isPreviewMode) {
+            const ed = getActiveEditor() || editorEl;
+            if (ed) ed.focus();
+          }
+        }
+      });
+    }
+    return outlineDrawer;
+  }
+
+  async function openOutlineDrawer(opts) {
+    const drawer = await ensureOutlineDrawer();
+    if (!drawer) return;
+    drawer.open({ focusList: !!(opts && opts.focusList) });
+    document.body.classList.toggle('outline-pinned', outlinePinned);
+    if (isSplitMode) applySplitRatio();
+    syncOutlineButtonState();
+    refreshOutlineNow();
+  }
+
+  function closeOutlineDrawer(opts) {
+    if (!outlineDrawer || !outlineDrawer.isOpen()) return;
+    outlineDrawer.close(opts || {});
+  }
+
+  async function toggleOutlineDrawer() {
+    if (outlineDrawer && outlineDrawer.isOpen()) {
+      closeOutlineDrawer({ restoreFocus: true });
+    } else {
+      await openOutlineDrawer({ focusList: true });
+    }
+  }
+
+  // Passive debounced active-heading tracking listeners (no-ops when drawer is closed)
+  [editorEl, editorSecondary].forEach((ed) => {
+    if (!ed) return;
+    ed.addEventListener('keyup', () => {
+      if (outlineDrawer && outlineDrawer.isOpen()) scheduleOutlineActiveSync(null);
+    }, { passive: true });
+    ed.addEventListener('mouseup', () => {
+      if (outlineDrawer && outlineDrawer.isOpen()) scheduleOutlineActiveSync(null);
+    }, { passive: true });
+  });
+  [previewPane, secondaryPreviewPane].forEach((pane) => {
+    if (!pane) return;
+    pane.addEventListener('scroll', () => {
+      if (outlineDrawer && outlineDrawer.isOpen()) scheduleOutlineActiveSync(pane);
+    }, { passive: true });
+  });
+
   // A failure in one line, secrets taken out. llm: the text model's failure (worded by kind, like the ask bar); otherwise the
   // message as the backend gave it (the embedding model's, or a setting that is off).
   function oneLineFailure(err, llm) {
@@ -13798,6 +14487,7 @@ OUTPUT FORMAT:
     rememberDiskText(tab, res.content); // the tab shows the file as it is now (or is about to): that is what its next save compares with
     if (res.content === tab.content || lfText(res.content) === lfText(tab.content)) return 'unchanged';
     tab.content = res.content;
+    if (tabUndoHistory) tabUndoHistory.syncBaseline(tab.id, tab.content);
     if (activeTabId === tab.id) {
       editorEl.value = res.content;
       updateLineNumbers();
@@ -14269,6 +14959,12 @@ OUTPUT FORMAT:
     } else if (matchShortcut(e, config.shortcuts && config.shortcuts.gotoLine)) {
       e.preventDefault();
       openGotoLineModal();
+    } else if (matchShortcut(e, config.shortcuts && config.shortcuts.gotoHeading)) {
+      e.preventDefault();
+      openQuickPick('headings');
+    } else if (matchShortcut(e, config.shortcuts && config.shortcuts.toggleOutline)) {
+      e.preventDefault();
+      toggleOutlineDrawer();
     } else if (e.key === 'F3') {
       e.preventDefault();
       if (e.shiftKey) findPrev();
@@ -15075,14 +15771,24 @@ OUTPUT FORMAT:
   if (ctxUndo) {
     ctxUndo.onclick = () => {
       contextMenu.classList.add('hidden');
-      document.execCommand('undo');
+      const ed = getActiveEditor();
+      if (tabUndoHistory && (ed === editorEl || ed === editorSecondary)) {
+        applyTabUndoRedo(ed, 'undo');
+      } else {
+        document.execCommand('undo');
+      }
     };
   }
   const ctxRedo = document.getElementById('ctx-redo');
   if (ctxRedo) {
     ctxRedo.onclick = () => {
       contextMenu.classList.add('hidden');
-      document.execCommand('redo');
+      const ed = getActiveEditor();
+      if (tabUndoHistory && (ed === editorEl || ed === editorSecondary)) {
+        applyTabUndoRedo(ed, 'redo');
+      } else {
+        document.execCommand('redo');
+      }
     };
   }
   const ctxFind = document.getElementById('ctx-find');
@@ -15287,6 +15993,7 @@ OUTPUT FORMAT:
   if (btnPreviewSide) btnPreviewSide.onclick = () => openPreviewToSide();
   if (btnAgentSide) btnAgentSide.onclick = () => toggleAgentPane();
   btnTogglePreview.onclick = () => togglePreview();
+  if (btnOutline) btnOutline.onclick = () => toggleOutlineDrawer();
   btnSettings.onclick = () => openSettings();
 
   if (btnSecondaryAgent) {
@@ -15447,7 +16154,7 @@ OUTPUT FORMAT:
         trigger: statZoom,
         popover: zoomPopover,
         initialFocus: zoomPopOut,
-        onOpen: () => renderZoomStatus(),
+        onOpen: () => { translateDomSubtree(zoomPopover, false); renderZoomStatus(); },
         position: positionZoomPopover
       });
     } else {
@@ -15456,6 +16163,7 @@ OUTPUT FORMAT:
         if (!zoomPopover) return zoomReset();
         const willOpen = zoomPopover.classList.contains('hidden');
         if (willOpen) {
+          translateDomSubtree(zoomPopover, false);
           renderZoomStatus();
           positionZoomPopover();
           zoomPopover.classList.remove('hidden');
@@ -16181,6 +16889,11 @@ OUTPUT FORMAT:
     if (btnHeaderLLM) btnHeaderLLM.title = `${baseTitle(t('llmTitle'))} (${getSc('inlinePrompt', isMac ? 'Cmd+L' : 'Ctrl+L')})`;
     if (btnToggleSplit) btnToggleSplit.title = `${baseTitle(t('splitViewTitle'))} (${getSc('toggleSplit', isMac ? 'Cmd+\\' : 'Ctrl+\\')})`;
     if (btnTogglePreview) btnTogglePreview.title = `${isPreviewMode ? t('edit') : baseTitle(t('togglePreviewTitle'))} (${getSc('togglePreview', isMac ? 'Cmd+P' : 'Ctrl+P')})`;
+    if (btnOutline) {
+      btnOutline.title = config.shortcuts.toggleOutline
+        ? `${baseTitle(t('outlineToggleTitle'))} (${formatShortcutForDisplay(config.shortcuts.toggleOutline)})`
+        : baseTitle(t('outlineToggleTitle'));
+    }
     const quickCaptureBtnEl = document.getElementById('btn-quick-capture');
     if (quickCaptureBtnEl) {
       quickCaptureBtnEl.title = config.shortcuts.quickCapture
@@ -16464,6 +17177,7 @@ OUTPUT FORMAT:
         { key: 'searchScraps', labelKey: 'searchScrapsTitle' },
         { key: 'replace', labelKey: 'shortcutActionReplace' },
         { key: 'gotoLine', labelKey: 'shortcutActionGotoLine' },
+        { key: 'gotoHeading', labelKey: 'shortcutActionGotoHeading' },
         { key: 'quickPick', labelKey: 'shortcutActionQuickPick' },
         { key: 'insertDate', labelKey: 'shortcutActionInsertDate' }
       ]
@@ -16522,6 +17236,7 @@ OUTPUT FORMAT:
       titleKey: 'shortcutGroupView',
       actions: [
         { key: 'togglePreview', labelKey: 'shortcutActionTogglePreview' },
+        { key: 'toggleOutline', labelKey: 'shortcutActionToggleOutline' },
         { key: 'previewToSide', labelKey: 'shortcutActionPreviewToSide' },
         { key: 'toggleSplit', labelKey: 'shortcutActionToggleSplit' },
         { key: 'zenMode', labelKey: 'shortcutActionZenMode' },
@@ -17128,10 +17843,10 @@ OUTPUT FORMAT:
     try {
       const st = await window.backend.getLiteStatus();
       if (!liteDownloading && statusEl && st) {
-        const rt = st.runtimeInstalled ? 'ランタイム導入済み' : 'ランタイム未導入 (自動取得可)';
-        const v3 = st.v3Installed ? 'v3: 済' : 'v3: 未';
-        const v4 = st.v4Installed ? 'v4: 済' : 'v4: 未';
-        const v5 = st.v5Installed ? 'v5: 済' : 'v5: 未';
+        const rt = st.runtimeInstalled ? t('liteRuntimeInstalled') : t('liteRuntimeMissing');
+        const v3 = t(st.v3Installed ? 'liteVersionInstalled' : 'liteVersionMissing', { ver: 'v3' });
+        const v4 = t(st.v4Installed ? 'liteVersionInstalled' : 'liteVersionMissing', { ver: 'v4' });
+        const v5 = t(st.v5Installed ? 'liteVersionInstalled' : 'liteVersionMissing', { ver: 'v5' });
         statusEl.textContent = `${rt} / ${v5} / ${v4} / ${v3}`;
       }
     } catch (_) {}
@@ -17144,7 +17859,7 @@ OUTPUT FORMAT:
     if (state === 'progress') {
       const pct = total > 0 ? Math.min(99, Math.floor((done / total) * 100)) : 0;
       const mb = Math.round((done || 0) / (1024 * 1024));
-      if (statusEl) statusEl.textContent = `ダウンロード中 (${message || stage}): ${pct}% (${mb} MB)`;
+      if (statusEl) statusEl.textContent = t('liteDownloadProgress', { stage: message || stage || '', pct, mb });
       if (updateInline) {
         setInlinePromptChoiceState(true);
         setInlineLiteInstallUi({ active: true, pct, statusText: t('aiChoiceLiteProgress', { stage: message || stage || 'model', pct, mb }) });
@@ -17155,7 +17870,7 @@ OUTPUT FORMAT:
     const fromAskBar = liteInstallFromAskBar;
     liteInstallFromAskBar = false;
     if (state === 'completed') {
-      if (statusEl) statusEl.textContent = `導入完了: ${message || 'syki-lite'}（5分無通信で自動スリープ）`;
+      if (statusEl) statusEl.textContent = t('liteDownloadCompleted', { name: message || 'syki-lite' });
       invalidateLocalAiCapabilitiesCache();
       refreshStatusAI();
       updateAskDestination(true);
@@ -17166,12 +17881,12 @@ OUTPUT FORMAT:
       showMessage(t('aiChoiceLiteDone'), 3000);
       if (fromAskBar && isAskBarOpen() && inlinePromptInput) inlinePromptInput.focus();
     } else if (state === 'canceled') {
-      if (statusEl) statusEl.textContent = 'ダウンロードをキャンセルしました';
+      if (statusEl) statusEl.textContent = t('liteDownloadCanceled');
       if (updateInline) {
         setInlineLiteInstallUi({ active: false, statusText: t('aiChoiceLiteCanceled') });
       }
     } else {
-      if (statusEl) statusEl.textContent = `失敗: ${message || 'unknown error'}`;
+      if (statusEl) statusEl.textContent = t('liteDownloadFailed', { err: message || 'unknown error' });
       if (updateInline) {
         setInlineLiteInstallUi({ active: false, statusText: t('aiChoiceLiteFailed', { err: message || 'unknown error' }) });
       }
@@ -17195,7 +17910,7 @@ OUTPUT FORMAT:
         liteDownloading = true;
         refreshLiteLocalUi();
         const statusEl = document.getElementById('lite-local-status');
-        if (statusEl) statusEl.textContent = `ダウンロード準備中 (${model})...`;
+        if (statusEl) statusEl.textContent = t('liteDownloadPreparing', { model });
         await window.backend.installLiteAsync(liteInstallReqId, model, hfToken);
       };
     }
@@ -17234,17 +17949,20 @@ OUTPUT FORMAT:
   function applyPiiMaskDetailsState(enabled) {
     const detailsEl = document.getElementById('cfg-pii-details');
     const presetEl = document.getElementById('cfg-pii-preset');
+    const confirmModeEl = document.getElementById('cfg-pii-confirm-mode');
     if (detailsEl) {
       detailsEl.style.opacity = enabled ? '1' : '0.45';
       detailsEl.style.pointerEvents = enabled ? '' : 'none';
     }
     if (presetEl) presetEl.disabled = !enabled;
+    if (confirmModeEl) confirmModeEl.disabled = !enabled;
   }
 
   function syncPiiMaskSettingsUi() {
     if (!window.PiiMasker) return;
     const enabledEl = document.getElementById('cfg-pii-enabled');
     const presetEl = document.getElementById('cfg-pii-preset');
+    const confirmModeEl = document.getElementById('cfg-pii-confirm-mode');
     const keyEl = document.getElementById('cfg-pii-key');
     const entitiesEl = document.getElementById('cfg-pii-entities');
     const contactEl = document.getElementById('cfg-pii-contact');
@@ -17257,6 +17975,7 @@ OUTPUT FORMAT:
     const isEnabled = loaded.enabled !== false;
     if (enabledEl) enabledEl.checked = isEnabled;
     presetEl.value = loaded.preset;
+    if (confirmModeEl) confirmModeEl.value = loaded.confirmMode || 'ask';
     keyEl.checked = loaded.groups.key;
     entitiesEl.checked = loaded.groups.entities;
     contactEl.checked = loaded.groups.contact;
@@ -18385,6 +19104,7 @@ OUTPUT FORMAT:
 
     if (window.PiiMasker && typeof window.localStorage !== 'undefined') {
       const enabledEl = document.getElementById('cfg-pii-enabled');
+      const confirmModeEl = document.getElementById('cfg-pii-confirm-mode');
       const keyEl = document.getElementById('cfg-pii-key');
       const entitiesEl = document.getElementById('cfg-pii-entities');
       const contactEl = document.getElementById('cfg-pii-contact');
@@ -18394,6 +19114,7 @@ OUTPUT FORMAT:
       if (keyEl && entitiesEl && contactEl && idEl && finEl && techEl) {
         window.PiiMasker.saveMaskSettings(window.localStorage, {
           enabled: enabledEl ? enabledEl.checked : true,
+          confirmMode: confirmModeEl ? confirmModeEl.value : 'ask',
           groups: {
             key: keyEl.checked,
             entities: entitiesEl.checked,
@@ -20297,24 +21018,33 @@ OUTPUT FORMAT:
       scrollTop: editor.scrollTop || 0
     };
     const pane = activePane;
-    editor.focus();
-    editor.setSelectionRange(start, end);
-    let ok = false;
+    const trackHistory = suppressAutoHistoryDepth === 0;
+    const before = trackHistory ? editor.value : '';
+    const selBefore = { start: snap.start, end: snap.end };
+    suppressAutoHistoryDepth++;
     try {
-      if (!text && start === end) ok = true; // nothing to insert or remove ('delete' on a bare caret would eat a character)
-      else ok = text ? execInsertTextExact(editor, text) : document.execCommand('delete');
-    } catch (e) {
-      ok = false;
+      editor.focus();
+      editor.setSelectionRange(start, end);
+      let ok = false;
+      try {
+        if (!text && start === end) ok = true; // nothing to insert or remove ('delete' on a bare caret would eat a character)
+        else ok = text ? execInsertTextExact(editor, text) : document.execCommand('delete');
+      } catch (e) {
+        ok = false;
+      }
+      if (!ok || editor.value !== expected) editor.value = expected;
+      restoreEditorUserContext(editor, snap, mapOffset(snap.start), mapOffset(snap.end));
+      if (!snap.activeEl || snap.activeEl === document.body) {
+        if (typeof editor.blur === 'function') editor.blur(); // nothing had the focus before
+      }
+      if (activePane !== pane) {
+        activePane = pane;
+        updatePaneFocusClasses();
+      }
+    } finally {
+      suppressAutoHistoryDepth--;
     }
-    if (!ok || editor.value !== expected) editor.value = expected;
-    restoreEditorUserContext(editor, snap, mapOffset(snap.start), mapOffset(snap.end));
-    if (!snap.activeEl || snap.activeEl === document.body) {
-      if (typeof editor.blur === 'function') editor.blur(); // nothing had the focus before
-    }
-    if (activePane !== pane) {
-      activePane = pane;
-      updatePaneFocusClasses();
-    }
+    if (trackHistory) recordAtomicTabEdit(editor, before, selBefore);
   }
 
   // What a user edit does to a tab that is not typed into directly: dirty, the automatic title, the autosave for a tab with
@@ -20424,6 +21154,7 @@ OUTPUT FORMAT:
     rememberDiskText(tab, text, rawText);
     if (same(tab.content)) return 'unchanged';
     tab.content = text;
+    if (tabUndoHistory) tabUndoHistory.syncBaseline(tab.id, tab.content);
     if (activeTabId === tab.id && editorEl) {
       const caret = Math.min(editorEl.selectionStart, text.length);
       editorEl.value = text;

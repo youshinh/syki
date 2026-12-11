@@ -28,6 +28,32 @@
     entity: '機密'
   };
 
+  const CATEGORY_I18N_KEYS = {
+    org: 'piiCatOrg',
+    person: 'piiCatPerson',
+    project: 'piiCatProject',
+    email: 'piiCatEmail',
+    phone: 'piiCatPhone',
+    address: 'piiCatAddress',
+    id: 'piiCatId',
+    fin: 'piiCatFin',
+    tech: 'piiCatTech',
+    key: 'piiCatKey',
+    custom: 'piiCatCustom',
+    entity: 'piiCatEntity'
+  };
+
+  function getCategoryLabel(category, tFn) {
+    const cat = normalizeCategory(category);
+    const key = CATEGORY_I18N_KEYS[cat];
+    const translate = typeof tFn === 'function' ? tFn : (typeof global.t === 'function' ? global.t : null);
+    if (key && translate) {
+      const translated = translate(key);
+      if (translated && translated !== key) return translated;
+    }
+    return CATEGORY_LABELS[cat] || cat;
+  }
+
   const CATEGORY_TOKENS = {
     org: 'ORG_',
     person: 'PER_',
@@ -235,12 +261,13 @@
   function normalizeMaskSettings(raw) {
     const src = raw && typeof raw === 'object' ? raw : {};
     const enabled = src.enabled !== false;
+    const confirmMode = src.confirmMode === 'auto' ? 'auto' : 'ask';
     if (typeof src.preset === 'string' && Object.prototype.hasOwnProperty.call(MASK_PRESETS, src.preset) && !src.groups) {
       const p = MASK_PRESETS[src.preset];
-      return { enabled, preset: src.preset, groups: Object.assign({}, p) };
+      return { enabled, preset: src.preset, confirmMode, groups: Object.assign({}, p) };
     }
     const g = src.groups && typeof src.groups === 'object' ? src.groups : src;
-    const base = (typeof src.preset === 'string' && MASK_PRESETS[src.preset]) || MASK_PRESETS.strict;
+    const base = (typeof src.preset === 'string' && MASK_PRESETS[src.preset]) || MASK_PRESETS.standard;
     const groups = {
       key: g.key !== undefined ? Boolean(g.key) : base.key,
       entities: g.entities !== undefined ? Boolean(g.entities) : base.entities,
@@ -252,6 +279,7 @@
     return {
       enabled,
       preset: detectPreset(groups),
+      confirmMode,
       groups
     };
   }
@@ -982,6 +1010,8 @@
     STORAGE_KEY,
     SETTINGS_STORAGE_KEY,
     CATEGORY_LABELS,
+    CATEGORY_I18N_KEYS,
+    getCategoryLabel,
     MASK_GROUPS,
     MASK_PRESETS,
     maskText,
