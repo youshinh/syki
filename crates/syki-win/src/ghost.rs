@@ -16,8 +16,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use syki_core::rpc::RpcEvent;
 
+use crate::model_installer::{self, InstallState, VerifiedFileStep, VerifiedZipStep};
 use crate::rpc_dispatch::EventSender;
 
 pub const GHOST_MODEL_ID: &str = "syki-ghost";
@@ -40,8 +40,7 @@ pub const GHOST_PRESET_BASE_URL: &str = "syki-ghost://local";
 const IDLE_SLEEP_SECS: u64 = 180;
 const HEALTH_POLL_TIMEOUT_MS: u64 = 10_000;
 
-static INSTALL_CANCELLED: AtomicBool = AtomicBool::new(false);
-static INSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+static INSTALL_STATE: InstallState = InstallState::new();
 static IDLE_WATCHER_STARTED: AtomicBool = AtomicBool::new(false);
 
 struct GhostServerState {
@@ -116,7 +115,7 @@ pub fn get_ghost_status(data_dir: &Path) -> Value {
         "installed": installed,
         "runtimeInstalled": runtime_installed,
         "modelInstalled": model_installed,
-        "installing": INSTALL_IN_PROGRESS.load(Ordering::Acquire),
+        "installing": INSTALL_STATE.is_in_progress(),
         "running": running,
         "port": port,
         "dir": dir.to_string_lossy(),
@@ -138,141 +137,106 @@ pub fn get_ghost_status(data_dir: &Path) -> Value {
 }
 
 pub fn cancel_ghost_install() {
-    INSTALL_CANCELLED.store(true, Ordering::Release);
+    INSTALL_STATE.cancel();
 }
 
 pub fn install_ghost_async(data_dir: PathBuf, req_id: String, sender: Option<EventSender>) {
-    if INSTALL_IN_PROGRESS
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        if let Some(ref tx) = sender {
-            tx(RpcEvent {
-                topic: "ghost:install".to_string(),
-                payload: json!({
-                    "reqId": req_id,
-                    "stage": "init",
-                    "state": "error",
-                    "done": 0,
-                    "total": 0,
-                    "message": "Already installing syki-ghost"
-                }),
-            });
-        }
-        return;
-    }
+    let dir = data_dir.join("ghost");
+    model_installer::spawn_install(
+        &INSTALL_STATE,
+        "ghost:install",
+        "Already installing syki-ghost",
+        req_id,
+        sender,
+        dir,
+        move |ctx| {
+            let dir = ctx.dir();
+            let need_runtime = !dir.join(GHOST_RUNTIME_FILE).is_file();
+            let need_model = !dir.join(GHOST_MODEL_FILE).is_file();
+            let grand_total = (if need_runtime { GHOST_RUNTIME_SIZE } else { 0 })
+                + (if need_model { GHOST_MODEL_SIZE } else { 0 });
+            let mut base_done = 0u64;
 
-    INSTALL_CANCELLED.store(false, Ordering::Release);
-    std::thread::spawn(move || {
-        struct ResetGuard;
-        impl Drop for ResetGuard {
-            fn drop(&mut self) {
-                INSTALL_IN_PROGRESS.store(false, Ordering::Release);
-            }
-        }
-        let _guard = ResetGuard;
-
-        let emit = |stage: &str, state: &str, done: u64, total: u64, message: &str| {
-            if let Some(ref tx) = sender {
-                tx(RpcEvent {
-                    topic: "ghost:install".to_string(),
-                    payload: json!({
-                        "reqId": req_id,
-                        "stage": stage,
-                        "state": state,
-                        "done": done,
-                        "total": total,
-                        "message": message
-                    }),
-                });
-            }
-        };
-
-        let dir = data_dir.join("ghost");
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            emit("init", "error", 0, 0, &e.to_string());
-            return;
-        }
-
-        let need_runtime = !dir.join(GHOST_RUNTIME_FILE).is_file();
-        let need_model = !dir.join(GHOST_MODEL_FILE).is_file();
-        let grand_total = (if need_runtime { GHOST_RUNTIME_SIZE } else { 0 })
-            + (if need_model { GHOST_MODEL_SIZE } else { 0 });
-        let mut base_done = 0u64;
-
-        // 1. Download and extract llama-server CPU runtime (MIT)
-        if need_runtime {
-            emit("runtime", "progress", 0, grand_total, "llama-server");
-            match crate::verified_download::download_and_extract_verified_zip(
-                GHOST_RUNTIME_URL,
-                GHOST_RUNTIME_SHA256,
-                GHOST_RUNTIME_SIZE,
-                "syki-ghost-installer/0.1",
-                &INSTALL_CANCELLED,
-                &dir,
-                &["llama-server.exe", "*.dll", "LICENSE*"],
-                |d, _| emit("runtime", "progress", base_done + d, grand_total, "llama-server"),
-            ) {
-                Ok(()) => {
-                    if !dir.join(GHOST_RUNTIME_FILE).is_file() {
-                        emit(
+            // 1. Download and extract llama-server CPU runtime (MIT)
+            if need_runtime {
+                if !ctx.run_verified_zip_step(
+                    "runtime",
+                    base_done,
+                    grand_total,
+                    "llama-server",
+                    &VerifiedZipStep {
+                        url: GHOST_RUNTIME_URL,
+                        expected_sha256: GHOST_RUNTIME_SHA256,
+                        expected_size: GHOST_RUNTIME_SIZE,
+                        user_agent: "syki-ghost-installer/0.1",
+                        patterns: &["llama-server.exe", "*.dll", "LICENSE*"],
+                    },
+                    |d, _| {
+                        ctx.emit(
                             "runtime",
-                            "error",
-                            base_done,
+                            "progress",
+                            base_done + d,
                             grand_total,
-                            "llama-server.exe not found in runtime archive",
-                        );
-                        return;
-                    }
-                    base_done += GHOST_RUNTIME_SIZE;
-                }
-                Err(e) if e == "__CANCELED__" => {
-                    emit("runtime", "canceled", base_done, grand_total, "");
+                            "llama-server",
+                        )
+                    },
+                ) {
                     return;
                 }
-                Err(e) => {
-                    emit("runtime", "error", base_done, grand_total, &e);
+                if !dir.join(GHOST_RUNTIME_FILE).is_file() {
+                    ctx.emit(
+                        "runtime",
+                        "error",
+                        base_done,
+                        grand_total,
+                        "llama-server.exe not found in runtime archive",
+                    );
                     return;
                 }
+                base_done += GHOST_RUNTIME_SIZE;
             }
-        }
 
-        // 2. Download syki-ghost-v3.1.gguf (MIT)
-        if need_model {
-            let tmp_path = dir.join(".syki-ghost.tmp");
-            emit("model", "progress", base_done, grand_total, GHOST_MODEL_FILE);
-            match crate::verified_download::download_verified(
-                GHOST_MODEL_URL,
-                GHOST_MODEL_SHA256,
-                GHOST_MODEL_SIZE,
-                "syki-ghost-installer/0.1",
-                &INSTALL_CANCELLED,
-                Some(&tmp_path),
-                |d, _| emit("model", "progress", base_done + d, grand_total, GHOST_MODEL_FILE),
-            ) {
-                Ok(_) => {
-                    let dest = dir.join(GHOST_MODEL_FILE);
-                    let _ = std::fs::remove_file(&dest);
-                    if let Err(e) = std::fs::rename(&tmp_path, &dest) {
-                        let _ = std::fs::remove_file(&tmp_path);
-                        emit("model", "error", base_done, grand_total, &e.to_string());
-                        return;
-                    }
-                    base_done += GHOST_MODEL_SIZE;
-                }
-                Err(e) if e == "__CANCELED__" => {
-                    emit("model", "canceled", base_done, grand_total, "");
+            // 2. Download syki-ghost-v3.1.gguf (MIT)
+            if need_model {
+                let tmp_path = dir.join(".syki-ghost.tmp");
+                let dest = dir.join(GHOST_MODEL_FILE);
+                if !ctx.run_verified_file_step(
+                    &VerifiedFileStep {
+                        stage: "model",
+                        done: base_done,
+                        total: grand_total,
+                        label: GHOST_MODEL_FILE,
+                        url: GHOST_MODEL_URL,
+                        expected_sha256: GHOST_MODEL_SHA256,
+                        expected_size: GHOST_MODEL_SIZE,
+                        user_agent: "syki-ghost-installer/0.1",
+                        tmp_path: &tmp_path,
+                        dest_path: &dest,
+                    },
+                    |d, _| {
+                        ctx.emit(
+                            "model",
+                            "progress",
+                            base_done + d,
+                            grand_total,
+                            GHOST_MODEL_FILE,
+                        )
+                    },
+                ) {
                     return;
                 }
-                Err(e) => {
-                    emit("model", "error", base_done, grand_total, &e);
-                    return;
-                }
+                base_done += GHOST_MODEL_SIZE;
             }
-        }
 
-        emit("done", "done", grand_total.max(base_done), grand_total.max(base_done), "");
-    });
+            ctx.emit(
+                "done",
+                "done",
+                grand_total.max(base_done),
+                grand_total.max(base_done),
+                "",
+            );
+        },
+    );
 }
 
 pub fn stop_ghost_server() {
