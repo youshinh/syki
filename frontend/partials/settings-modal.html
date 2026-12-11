@@ -3,7 +3,7 @@
         <div class="modal-header">
           <h2 data-i18n="settingsModalTitle">Editor & LLM Settings</h2>
           <label class="settings-adv-toggle" for="cfg-show-advanced"><input type="checkbox" id="cfg-show-advanced"><span data-i18n="settingsShowAdvanced">Show advanced</span></label>
-          <button id="modal-close" class="btn-close">×</button>
+          <button id="modal-close" type="button" class="btn-icon" data-i18n-title="dialogClose" title="Close">✕</button>
         </div>
 
         <!-- Settings Cross-Tab Quick Search -->
@@ -570,10 +570,10 @@
                   <small style="display:block; color: var(--text-muted);" data-i18n="ghostLocalDesc">日本語入力予測専用モデル (178 MB + CPU ランタイム 24 MB・MIT / 約85ms・自動休眠)</small>
                 </div>
                 <div style="display:flex; gap:6px; align-items:center;">
-                  <button type="button" id="btn-ghost-install" class="btn btn-primary btn-sm" data-i18n="ghostBtnInstall">ダウンロードして使う</button>
-                  <button type="button" id="btn-ghost-use" class="btn btn-sm" data-i18n="ghostBtnUse" hidden>syki-ghost に切替</button>
-                  <button type="button" id="btn-ghost-cancel" class="btn btn-sm" data-i18n="cancel" hidden>キャンセル</button>
-                  <button type="button" id="btn-ghost-remove" class="btn btn-sm" data-i18n="localRemoveBtn" hidden>削除</button>
+                  <button type="button" id="btn-ghost-install" class="btn-primary btn-sm" data-i18n="ghostBtnInstall">ダウンロードして使う</button>
+                  <button type="button" id="btn-ghost-use" class="btn-secondary btn-sm" data-i18n="ghostBtnUse" hidden>syki-ghost に切替</button>
+                  <button type="button" id="btn-ghost-cancel" class="btn-secondary btn-sm" data-i18n="cancel" hidden>キャンセル</button>
+                  <button type="button" id="btn-ghost-remove" class="btn-secondary btn-sm" data-i18n="localRemoveBtn" hidden>削除</button>
                 </div>
               </div>
               <div id="ghost-local-status" role="status" aria-live="polite" style="margin-top:6px; font-size:12px; color: var(--text-muted);" data-i18n="localCheckingStatus">確認中...</div>
@@ -626,10 +626,10 @@
                   <small style="display:block; color: var(--text-muted);"><span data-i18n="decisionLocalDescPrefix">意図ルーティング専用ローカルモデル (163.9 MB / </span><a href="https://www.apache.org/licenses/LICENSE-2.0" target="_blank" rel="noopener noreferrer">Apache 2.0</a><span data-i18n="decisionLocalDescSuffix"> / 約37ms・自動休眠)</span></small>
                 </div>
                 <div style="display:flex; gap:6px; align-items:center;">
-                  <button type="button" id="btn-decision-install" class="btn btn-primary btn-sm" data-i18n="ghostBtnInstall">ダウンロードして使う</button>
-                  <button type="button" id="btn-decision-use" class="btn btn-sm" data-i18n="decisionBtnUse" hidden>syki-decision に切替</button>
-                  <button type="button" id="btn-decision-cancel" class="btn btn-sm" data-i18n="cancel" hidden>キャンセル</button>
-                  <button type="button" id="btn-decision-remove" class="btn btn-sm" data-i18n="localRemoveBtn" hidden>削除</button>
+                  <button type="button" id="btn-decision-install" class="btn-primary btn-sm" data-i18n="ghostBtnInstall">ダウンロードして使う</button>
+                  <button type="button" id="btn-decision-use" class="btn-secondary btn-sm" data-i18n="decisionBtnUse" hidden>syki-decision に切替</button>
+                  <button type="button" id="btn-decision-cancel" class="btn-secondary btn-sm" data-i18n="cancel" hidden>キャンセル</button>
+                  <button type="button" id="btn-decision-remove" class="btn-secondary btn-sm" data-i18n="localRemoveBtn" hidden>削除</button>
                 </div>
               </div>
               <div id="decision-local-status" role="status" aria-live="polite" style="margin-top:6px; font-size:12px; color: var(--text-muted);" data-i18n="localCheckingStatus">確認中...</div>
@@ -983,7 +983,7 @@
             <div class="form-row" style="display: flex; gap: 12px;">
               <div class="form-group" style="flex: 1;">
                 <label for="cfg-image-aspect-ratio" data-i18n="aspectRatioLabel">Aspect Ratio:</label>
-                <select id="cfg-image-aspect-ratio" style="background: var(--bg-input); color: var(--text-main); border: 1px solid var(--border-color); padding: 8px 10px; border-radius: 4px; font-size: 13px; width: 100%;">
+                <select id="cfg-image-aspect-ratio" class="form-select">
                   <option value="16:9">16:9 (Landscape - Default)</option>
                   <option value="1:1">1:1 (Square)</option>
                   <option value="4:3">4:3 (Standard)</option>
@@ -993,7 +993,7 @@
               </div>
               <div class="form-group" style="flex: 1;">
                 <label for="cfg-image-resolution" data-i18n="resolutionLabel">Resolution:</label>
-                <select id="cfg-image-resolution" style="background: var(--bg-input); color: var(--text-main); border: 1px solid var(--border-color); padding: 8px 10px; border-radius: 4px; font-size: 13px; width: 100%;">
+                <select id="cfg-image-resolution" class="form-select">
                   <option value="1024">1K (1024px - Standard)</option>
                   <option value="512">0.5K (512px - Fast / Draft)</option>
                   <option value="2048">2K (2048px - High Res)</option>
@@ -1182,8 +1182,8 @@
 
         <div class="modal-footer" style="display: flex; justify-content: flex-end; align-items: center;">
           <div style="display: flex; gap: 8px;">
-            <button id="btn-save-settings" class="btn-primary" data-i18n="btnSave">Save</button>
             <button id="btn-cancel-settings" class="btn-secondary" data-i18n="btnCancel">Cancel</button>
+            <button id="btn-save-settings" class="btn-primary" data-i18n="btnSave">Save</button>
           </div>
         </div>
       </div>

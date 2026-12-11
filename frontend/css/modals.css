@@ -5,6 +5,22 @@
   contain: layout style paint;
 }
 
+/* Zoom popover (status bar) */
+#zoom-popover {
+  position: fixed;
+  z-index: var(--z-popover);
+  background: var(--sheet);
+  color: var(--text-main);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  padding: 6px 10px;
+  box-shadow: var(--shadow-popover);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
 /* --- Settings package (export / import) dialog: js/config_pack.js --- */
 #pack-modal .modal-card {
   width: 560px;
@@ -369,17 +385,17 @@ details.ai-override-box > summary > span:first-child {
   border: 1px solid var(--border-color);
   border-radius: var(--radius-md, 6px);
   background: transparent;
-  color: var(--text-color);
+  color: var(--text-main);
   cursor: pointer;
   text-align: left;
   transition: border-color 0.15s, background-color 0.15s;
 }
 .ai-tier-tab:hover {
-  border-color: var(--accent-color, #4f8cff);
+  border-color: var(--accent-color);
 }
 .ai-tier-tab.active {
-  border-color: var(--accent-color, #4f8cff);
-  background: rgba(79, 140, 255, 0.12);
+  border-color: var(--accent-color);
+  background: rgb(var(--accent-rgb) / 0.12);
 }
 .ai-tier-tab-name {
   font-size: 12px;
@@ -395,8 +411,8 @@ details.ai-override-box > summary > span:first-child {
   color: var(--text-muted);
   margin: 0 0 10px 0;
   padding: 6px 8px;
-  border-left: 2px solid var(--accent-color, #4f8cff);
-  background: rgba(79, 140, 255, 0.06);
+  border-left: 2px solid var(--accent-color);
+  background: rgb(var(--accent-rgb) / 0.06);
   border-radius: 0 4px 4px 0;
 }
 
