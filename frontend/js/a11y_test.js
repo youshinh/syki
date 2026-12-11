@@ -932,7 +932,19 @@ function makeFakeDom(lang) {
   // #voice-recovery-bar uses English defaults and data-i18n-aria-label / data-i18n
   assert.match(indexHtml, /id="voice-recovery-bar"[^>]*role="region"[^>]*aria-label="Unprocessed recording recovery"[^>]*data-i18n-aria-label="voiceRecoveryRegion"/);
   assert.match(indexHtml, /id="btn-voice-recovery-close"[^>]*title="Close"[^>]*aria-label="Close"[^>]*data-i18n-title="dialogClose"[^>]*data-i18n-aria-label="dialogClose"/);
-  console.log('PASS: Static live regions, skip link, heading hierarchy, and voice recovery markup verified.');
+
+  // #tab-index-resizer declares static accessible name, i18n binding, and ARIA range values
+  const tabResizerMatch = indexHtml.match(/<div\b[^>]*\bid="tab-index-resizer"[^>]*>/);
+  assert.ok(tabResizerMatch, 'Missing #tab-index-resizer');
+  assert.match(tabResizerMatch[0], /\brole="separator"/, '#tab-index-resizer must have role="separator"');
+  assert.match(tabResizerMatch[0], /\baria-orientation="vertical"/, '#tab-index-resizer must have aria-orientation="vertical"');
+  assert.match(tabResizerMatch[0], /\btabindex="0"/, '#tab-index-resizer must be focusable');
+  assert.match(tabResizerMatch[0], /\baria-label="Resize pinned tab strip"/, '#tab-index-resizer must declare static aria-label');
+  assert.match(tabResizerMatch[0], /\bdata-i18n-aria-label="tabResizerLabel"/, '#tab-index-resizer must bind data-i18n-aria-label="tabResizerLabel"');
+  assert.match(tabResizerMatch[0], /\baria-valuemin="96"/, '#tab-index-resizer must declare aria-valuemin="96"');
+  assert.match(tabResizerMatch[0], /\baria-valuemax="480"/, '#tab-index-resizer must declare aria-valuemax="480"');
+  assert.match(tabResizerMatch[0], /\baria-valuenow="200"/, '#tab-index-resizer must declare aria-valuenow="200"');
+  console.log('PASS: Static live regions, skip link, heading hierarchy, voice recovery, and tab resizer markup verified.');
 }
 
 // 11. translateDomSubtree in app.js translates data-i18n-aria-label across EN/JA switches
@@ -962,13 +974,14 @@ function makeFakeDom(lang) {
   }
   const recoveryBar = mkI18nEl({ 'data-i18n-aria-label': 'voiceRecoveryRegion', 'aria-label': 'Unprocessed recording recovery' });
   const closeBtn = mkI18nEl({ 'data-i18n-title': 'dialogClose', 'data-i18n-aria-label': 'dialogClose', title: 'Close', 'aria-label': 'Close' });
+  const tabResizer = mkI18nEl({ 'data-i18n-aria-label': 'tabResizerLabel', 'aria-label': 'Resize pinned tab strip' });
   const skipLink = mkI18nEl({ 'data-i18n': 'skipToEditor' });
   const fakeRoot = {
     querySelectorAll: (sel) => {
       if (sel === '[data-i18n]') return [skipLink];
       if (sel === '[data-i18n-title]') return [closeBtn];
       if (sel === '[data-i18n-placeholder]') return [];
-      if (sel === '[data-i18n-aria-label]') return [recoveryBar, closeBtn];
+      if (sel === '[data-i18n-aria-label]') return [recoveryBar, closeBtn, tabResizer];
       return [];
     }
   };
@@ -977,6 +990,7 @@ function makeFakeDom(lang) {
   ctx.translateDomSubtree(fakeRoot, false);
   assert.strictEqual(recoveryBar.getAttribute('aria-label'), I18N.ja.voiceRecoveryRegion);
   assert.strictEqual(closeBtn.getAttribute('aria-label'), I18N.ja.dialogClose);
+  assert.strictEqual(tabResizer.getAttribute('aria-label'), I18N.ja.tabResizerLabel);
   assert.strictEqual(closeBtn.title, I18N.ja.dialogClose);
   assert.strictEqual(skipLink.textContent, I18N.ja.skipToEditor);
 
@@ -984,6 +998,7 @@ function makeFakeDom(lang) {
   ctx.translateDomSubtree(fakeRoot, false);
   assert.strictEqual(recoveryBar.getAttribute('aria-label'), I18N.en.voiceRecoveryRegion);
   assert.strictEqual(closeBtn.getAttribute('aria-label'), I18N.en.dialogClose);
+  assert.strictEqual(tabResizer.getAttribute('aria-label'), I18N.en.tabResizerLabel);
   assert.strictEqual(closeBtn.title, I18N.en.dialogClose);
   assert.strictEqual(skipLink.textContent, I18N.en.skipToEditor);
   console.log('PASS: translateDomSubtree updates data-i18n-aria-label, title, and text across EN/JA switches.');
@@ -1118,6 +1133,82 @@ function makeFakeDom(lang) {
     assert.ok(I18N[lang].scrapsSearchHintMeaning.includes('Shift+Enter') && !I18N[lang].scrapsSearchHintMeaning.includes('Tab:'), `${lang}.scrapsSearchHintMeaning should mention Shift+Enter instead of Tab`);
   }
   console.log('PASS: Floating-bar badges use native buttons, scraps filter has native Tab order, and EN/JA hints reflect Alt+M / Shift+Enter.');
+}
+
+// 14. initTabResizer in app.js always syncs ARIA range values at startup
+{
+  const TabStrip = require('./tab_strip.js');
+  const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+  const start = appSrc.indexOf("  const TAB_WIDTH_KEY = 'syki-tabs-pinned-w';");
+  const end = appSrc.indexOf('\n  // --- Full screen:', start);
+  assert.ok(start > 0 && end > start, 'should locate TAB_WIDTH_KEY / initTabResizer in app.js');
+  const fnSrc = appSrc.slice(start, end);
+
+  function runInitTabResizer(storageImpl) {
+    const attrs = {};
+    const cssProps = {};
+    const handle = {
+      setAttribute: (k, v) => { attrs[k] = String(v); },
+      getAttribute: (k) => (k in attrs ? attrs[k] : null),
+      addEventListener: () => {},
+      classList: { add: () => {}, remove: () => {}, toggle: () => {} },
+    };
+    const strip = { getBoundingClientRect: () => ({ left: 0 }) };
+    const ctx = {
+      window: { TabStrip },
+      document: {
+        documentElement: {
+          style: { setProperty: (k, v) => { cssProps[k] = v; } }
+        },
+        body: { classList: { add: () => {}, remove: () => {} } },
+        getElementById: (id) => (id === 'tab-index-resizer' ? handle : null),
+      },
+      tabIndexLeft: strip,
+      isTabsPinned: true,
+      setPinTabs: () => {},
+      localStorage: storageImpl,
+    };
+    vm.runInNewContext(fnSrc + '\ninitTabResizer();', ctx);
+    return { attrs, cssProps };
+  }
+
+  // No saved width in localStorage -> syncs default ARIA range values without writing --tab-pinned-w
+  const noSaved = runInitTabResizer({ getItem: () => null, setItem: () => {} });
+  assert.strictEqual(noSaved.attrs['aria-valuenow'], String(TabStrip.PINNED_DEFAULT));
+  assert.strictEqual(noSaved.attrs['aria-valuemin'], String(TabStrip.PINNED_MIN));
+  assert.strictEqual(noSaved.attrs['aria-valuemax'], String(TabStrip.PINNED_MAX));
+  assert.strictEqual('--tab-pinned-w' in noSaved.cssProps, false, 'default width must not write --tab-pinned-w at startup');
+
+  // Saved width equals PINNED_DEFAULT (200) -> syncs ARIA range values without writing --tab-pinned-w
+  const defaultSaved = runInitTabResizer({ getItem: () => '200', setItem: () => {} });
+  assert.strictEqual(defaultSaved.attrs['aria-valuenow'], '200');
+  assert.strictEqual(defaultSaved.attrs['aria-valuemin'], String(TabStrip.PINNED_MIN));
+  assert.strictEqual(defaultSaved.attrs['aria-valuemax'], String(TabStrip.PINNED_MAX));
+  assert.strictEqual('--tab-pinned-w' in defaultSaved.cssProps, false, 'saved default width must not write --tab-pinned-w at startup');
+
+  // Custom saved width (320) -> writes both --tab-pinned-w and ARIA range values
+  const customSaved = runInitTabResizer({ getItem: () => '320', setItem: () => {} });
+  assert.strictEqual(customSaved.attrs['aria-valuenow'], '320');
+  assert.strictEqual(customSaved.attrs['aria-valuemin'], String(TabStrip.PINNED_MIN));
+  assert.strictEqual(customSaved.attrs['aria-valuemax'], String(TabStrip.PINNED_MAX));
+  assert.strictEqual(customSaved.cssProps['--tab-pinned-w'], '320px');
+
+  // Out-of-range saved width (999) -> clamps via TabStrip.pinnedWidth before syncing ARIA and CSS
+  const clampedSaved = runInitTabResizer({ getItem: () => '999', setItem: () => {} });
+  assert.strictEqual(clampedSaved.attrs['aria-valuenow'], String(TabStrip.PINNED_MAX));
+  assert.strictEqual(clampedSaved.cssProps['--tab-pinned-w'], TabStrip.PINNED_MAX + 'px');
+
+  // Unavailable localStorage -> falls back to default and still syncs ARIA range values
+  const brokenStorage = runInitTabResizer({
+    getItem: () => { throw new Error('SecurityError'); },
+    setItem: () => { throw new Error('SecurityError'); }
+  });
+  assert.strictEqual(brokenStorage.attrs['aria-valuenow'], String(TabStrip.PINNED_DEFAULT));
+  assert.strictEqual(brokenStorage.attrs['aria-valuemin'], String(TabStrip.PINNED_MIN));
+  assert.strictEqual(brokenStorage.attrs['aria-valuemax'], String(TabStrip.PINNED_MAX));
+  assert.strictEqual('--tab-pinned-w' in brokenStorage.cssProps, false);
+
+  console.log('PASS: initTabResizer syncs ARIA range values for default, custom, clamped, and unavailable storage.');
 }
 
 console.log('a11y_test: all assertions passed');

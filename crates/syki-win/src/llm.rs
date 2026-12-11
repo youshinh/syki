@@ -837,6 +837,7 @@ fn ext_for_image_mime(mime: &str) -> &'static str {
 
 fn save_generated_image_markdown(
     data_dir: &Path,
+    allowed_roots: &[PathBuf],
     note_path: &str,
     mime: &str,
     b64_data: &str,
@@ -853,6 +854,7 @@ fn save_generated_image_markdown(
     };
     let asset = crate::assets_store::save_asset(
         data_dir,
+        allowed_roots,
         &base_dir,
         ext_for_image_mime(mime),
         b64_data,
@@ -877,6 +879,7 @@ pub fn generate_image_async(
     config_json: String,
     note_path: String,
     data_dir: PathBuf,
+    allowed_roots: Vec<PathBuf>,
     sender: Option<EventSender>,
 ) {
     std::thread::spawn(move || {
@@ -940,7 +943,13 @@ pub fn generate_image_async(
                         });
                     match found {
                         Some((mime, data)) => {
-                            match save_generated_image_markdown(&data_dir, &note_path, &mime, &data) {
+                            match save_generated_image_markdown(
+                                &data_dir,
+                                &allowed_roots,
+                                &note_path,
+                                &mime,
+                                &data,
+                            ) {
                                 Ok(md) => (md, String::new()),
                                 Err(e) => (String::new(), format!("failed to save generated image: {e}")),
                             }
@@ -965,7 +974,13 @@ pub fn generate_image_async(
             match send_json_post(req, &body) {
                 Ok(val) => {
                     if let Some(b64) = val.pointer("/data/0/b64_json").and_then(|v| v.as_str()) {
-                        match save_generated_image_markdown(&data_dir, &note_path, "image/png", b64) {
+                        match save_generated_image_markdown(
+                            &data_dir,
+                            &allowed_roots,
+                            &note_path,
+                            "image/png",
+                            b64,
+                        ) {
                             Ok(md) => (md, String::new()),
                             Err(e) => (String::new(), format!("failed to save generated image: {e}")),
                         }
@@ -2751,6 +2766,7 @@ mod tests {
         let b64_1x1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
         let md = save_generated_image_markdown(
             &tmp,
+            std::slice::from_ref(&tmp),
             &note_path.to_string_lossy(),
             "image/png",
             b64_1x1,
