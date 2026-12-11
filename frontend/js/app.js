@@ -1766,6 +1766,147 @@
     clearTimeout(memoryTrimTimer);
   });
 
+  // Per-tab undo/redo history manager (js/tab_undo_history.js).
+  // Preserves independent undo/redo stacks across tab switches and split-pane views
+  // without relying on Chromium's shared-textarea undo buffer.
+  const tabUndoHistory = (typeof window !== 'undefined' && window.TabUndoHistory && typeof window.TabUndoHistory.createManager === 'function')
+    ? window.TabUndoHistory.createManager()
+    : null;
+  let suppressAutoHistoryDepth = 0;
+  let isApplyingUndoRedo = false;
+  let cachedPrimaryScrollTop = 0;
+  let cachedSecondaryScrollTop = 0;
+  const pendingBeforeInput = new WeakMap();
+  const pendingCompositionSnap = new WeakMap();
+
+  function getCachedScrollTop(editor) {
+    return editor === editorSecondary ? cachedSecondaryScrollTop : cachedPrimaryScrollTop;
+  }
+
+  function recordAutoHistory(editor, tab) {
+    if (!tabUndoHistory || !editor || !tab || isComposing || isApplyingUndoRedo || suppressAutoHistoryDepth > 0) return;
+    const bi = pendingBeforeInput.get(editor);
+    if (bi) pendingBeforeInput.delete(editor);
+    const bulkAtomic = !!(editor.__sykiBulkInsertAtomic);
+    tabUndoHistory.record(tab.id, editor.value, {
+      selBefore: bi ? { start: bi.start, end: bi.end } : undefined,
+      selAfter: { start: editor.selectionStart, end: editor.selectionEnd },
+      scrollTop: getCachedScrollTop(editor),
+      atomic: !!(bulkAtomic || (bi && bi.atomic)),
+    });
+  }
+
+  function recordAtomicTabEdit(editor, beforeText, selBefore) {
+    if (!tabUndoHistory || !editor) return;
+    const tabId = getTabIdForEditor(editor);
+    if (!tabId || editor.value === beforeText) return;
+    tabUndoHistory.record(tabId, editor.value, {
+      prevText: beforeText,
+      selBefore: selBefore,
+      selAfter: { start: editor.selectionStart, end: editor.selectionEnd },
+      scrollTop: getCachedScrollTop(editor),
+      atomic: true,
+    });
+  }
+
+  function applyTabUndoRedo(editor, direction) {
+    if (!tabUndoHistory || !editor) return false;
+    const tabId = getTabIdForEditor(editor);
+    const tab = getTab(tabId);
+    if (!tab) return false;
+    const res = direction === 'redo'
+      ? tabUndoHistory.redo(tabId, editor.value)
+      : tabUndoHistory.undo(tabId, editor.value);
+    if (!res) return false;
+
+    isApplyingUndoRedo = true;
+    suppressAutoHistoryDepth++;
+    try {
+      clearGhostText();
+      editor.value = res.text;
+      try {
+        editor.setSelectionRange(res.selStart, res.selEnd);
+      } catch (_) {
+        editor.selectionStart = res.selStart;
+        editor.selectionEnd = res.selEnd;
+      }
+      if (typeof res.scrollTop === 'number' && !isNaN(res.scrollTop)) {
+        editor.scrollTop = res.scrollTop;
+      }
+      if (editor === editorSecondary) {
+        cachedSecondaryScrollTop = editor.scrollTop || 0;
+      } else {
+        cachedPrimaryScrollTop = editor.scrollTop || 0;
+      }
+      if (imeGuardianInstance && typeof imeGuardianInstance.invalidateFenceCache === 'function') {
+        imeGuardianInstance.invalidateFenceCache();
+      }
+      tab.content = res.text;
+      tab.cursorPos = res.selStart;
+
+      const nextDirty = !(tab.diskSig && window.DiskSync && window.DiskSync.sum(res.text) === tab.diskSig);
+      if (tab.isDirty !== nextDirty) {
+        tab.isDirty = nextDirty;
+        patchTabItem(tab.id);
+      }
+
+      if (tab.isAutoTitle && !tab.path) {
+        const headSlice = res.text.slice(0, 1024);
+        if (tab._lastTitleHead !== headSlice) {
+          tab._lastTitleHead = headSlice;
+          const newTitle = deriveTitleFromContent(headSlice);
+          if (newTitle && tab.title !== `${newTitle}.md`) {
+            tab.title = `${newTitle}.md`;
+            syncSecondaryTitle(tab);
+            patchTabItem(tab.id);
+            updateHeaderTitle();
+          }
+        }
+      }
+
+      if (isSplitMode && secondaryViewMode === 'editor' && secondaryTabId === activeTabId) {
+        if (editor === editorEl && editorSecondary && editorSecondary.value !== editorEl.value) {
+          mirrorEditorText(editorSecondary, editorEl);
+          scheduleUpdateSecondaryLineNumbers();
+        } else if (editor === editorSecondary && editorEl && editorEl.value !== editorSecondary.value) {
+          mirrorEditorText(editorEl, editorSecondary);
+          scheduleUpdateLineNumbers();
+        }
+      }
+
+      if (editor === editorSecondary) {
+        scheduleUpdateSecondaryLineNumbers();
+      } else {
+        scheduleUpdateLineNumbers();
+      }
+      scheduleUpdateStatusBar();
+      armAutoSave(tab);
+      saveSessionDebounced();
+      if (isSplitMode || isPreviewMode) {
+        debouncedLivePreview();
+      }
+      syncCodeBlockIMEMode(editor);
+      return true;
+    } finally {
+      suppressAutoHistoryDepth--;
+      isApplyingUndoRedo = false;
+    }
+  }
+
+  function handleUndoRedoKeydown(editor, e) {
+    if (!tabUndoHistory || !editor) return false;
+    if (e.isComposing || e.keyCode === 229 || isComposing) return false;
+    const key = (e.key || '').toLowerCase();
+    const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
+    const isUndo = mod && !e.shiftKey && key === 'z';
+    const isRedo = (mod && e.shiftKey && key === 'z') || (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && key === 'y');
+    if (!isUndo && !isRedo) return false;
+    e.preventDefault();
+    e.stopPropagation();
+    applyTabUndoRedo(editor, isUndo ? 'undo' : 'redo');
+    return true;
+  }
+
   // Chromium drops the space that follows the insertion point when the inserted text itself
   // contains whitespace (seen with an overflow:hidden ancestor). Replacing that space together
   // with the selection keeps it, in a single undo step.
@@ -1804,30 +1945,48 @@
   function insertTextWithUndo(text, targetEditor) {
     const editor = targetEditor || getActiveEditor();
     if (!editor) return;
-    editor.focus();
-    let success = false;
+    const trackHistory = suppressAutoHistoryDepth === 0;
+    const before = trackHistory ? editor.value : '';
+    const selBefore = trackHistory ? { start: editor.selectionStart, end: editor.selectionEnd } : null;
+    suppressAutoHistoryDepth++;
     try {
-      success = takesInsertCommand(editor) && execInsertTextExact(editor, text);
-    } catch (e) {
-      success = false;
+      editor.focus();
+      let success = false;
+      try {
+        success = takesInsertCommand(editor) && execInsertTextExact(editor, text);
+      } catch (e) {
+        success = false;
+      }
+      if (!success) {
+        // Fallback if browser environment restricts execCommand
+        const start = editor.selectionStart;
+        const end = editor.selectionEnd;
+        const val = editor.value;
+        editor.value = val.substring(0, start) + text + val.substring(end);
+        editor.selectionStart = start + text.length;
+        editor.selectionEnd = start + text.length;
+      }
+    } finally {
+      suppressAutoHistoryDepth--;
     }
-    if (!success) {
-      // Fallback if browser environment restricts execCommand
-      const start = editor.selectionStart;
-      const end = editor.selectionEnd;
-      const val = editor.value;
-      editor.value = val.substring(0, start) + text + val.substring(end);
-      editor.selectionStart = start + text.length;
-      editor.selectionEnd = start + text.length;
-    }
+    if (trackHistory) recordAtomicTabEdit(editor, before, selBefore);
   }
 
   // Replaces [from, to) of the editor's text with `text` as ONE undo step and leaves the caret after it. Every edit of a range
   // must go through here (or insertTextWithUndo): a programmatic `editor.value = ...` throws the textarea's whole undo history
   // away, so Ctrl+Z would then do nothing at all, not even for what was typed before. Focuses the editor (execCommand needs that).
   function replaceRangeWithUndo(editor, from, to, text) {
-    editor.setSelectionRange(from, to);
-    insertTextWithUndo(text, editor);
+    const trackHistory = suppressAutoHistoryDepth === 0;
+    const before = trackHistory ? editor.value : '';
+    const selBefore = trackHistory ? { start: editor.selectionStart, end: editor.selectionEnd } : null;
+    suppressAutoHistoryDepth++;
+    try {
+      editor.setSelectionRange(from, to);
+      insertTextWithUndo(text, editor);
+    } finally {
+      suppressAutoHistoryDepth--;
+    }
+    if (trackHistory) recordAtomicTabEdit(editor, before, selBefore);
   }
 
   // Restore what an asynchronously arriving LLM result would otherwise disturb:
@@ -1911,48 +2070,59 @@
       scrollTop: editor.scrollTop || 0
     };
 
-    editor.focus();
-    const currentVal = editor.value;
-    const anchorIdx = currentVal.indexOf(anchorId);
-    if (anchorIdx !== -1) {
-      replacementText = anchorGap(currentVal, anchorIdx, anchorId, replacementText);
-      const anchorEnd = anchorIdx + anchorId.length;
-      const delta = replacementText.length - anchorId.length;
-      // Before the anchor: untouched. After it: slide by the length delta.
-      // At/inside it (the user is waiting right there): keep today's behavior of
-      // landing just after the inserted text.
-      const mapOffset = (off) => {
-        if (off < anchorIdx) return off;
-        if (off >= anchorEnd) return off + delta;
-        return anchorIdx + replacementText.length;
-      };
+    const trackHistory = suppressAutoHistoryDepth === 0;
+    const beforeVal = editor.value;
+    const selBefore = { start: snap.start, end: snap.end };
+    let replacedAnchor = false;
+    suppressAutoHistoryDepth++;
+    try {
+      editor.focus();
+      const currentVal = editor.value;
+      const anchorIdx = currentVal.indexOf(anchorId);
+      if (anchorIdx !== -1) {
+        replacementText = anchorGap(currentVal, anchorIdx, anchorId, replacementText);
+        const anchorEnd = anchorIdx + anchorId.length;
+        const delta = replacementText.length - anchorId.length;
+        // Before the anchor: untouched. After it: slide by the length delta.
+        // At/inside it (the user is waiting right there): keep today's behavior of
+        // landing just after the inserted text.
+        const mapOffset = (off) => {
+          if (off < anchorIdx) return off;
+          if (off >= anchorEnd) return off + delta;
+          return anchorIdx + replacementText.length;
+        };
 
-      editor.setSelectionRange(anchorIdx, anchorEnd);
-      let success = false;
-      try {
-        success = takesInsertCommand(editor) && execInsertTextExact(editor, replacementText);
-      } catch (e) {
-        success = false;
+        editor.setSelectionRange(anchorIdx, anchorEnd);
+        let success = false;
+        try {
+          success = takesInsertCommand(editor) && execInsertTextExact(editor, replacementText);
+        } catch (e) {
+          success = false;
+        }
+        if (!success) {
+          // A function, so that "$&", "$$", "$`" and "$'" in a model's answer stay what they are
+          editor.value = currentVal.replace(anchorId, () => replacementText);
+        }
+        restoreEditorUserContext(editor, snap, mapOffset(snap.start), mapOffset(snap.end));
+        // The length that actually went in: the textarea stores line breaks as \n, so it can differ from replacementText.length.
+        flashGhostDiff(editor, anchorIdx, anchorIdx + Math.max(0, editor.value.length - (currentVal.length - anchorId.length)));
+        replacedAnchor = true;
+      } else {
+        // If anchor was removed/missing, append to the end
+        const appendAt = currentVal.length;
+        const insertion = endOfNoteInsertion(currentVal, replacementText);
+        editor.setSelectionRange(appendAt, appendAt);
+        insertTextWithUndo(insertion, editor);
+        const mapOffset = (off) => (off >= appendAt ? off + insertion.length : off);
+        restoreEditorUserContext(editor, snap, mapOffset(snap.start), mapOffset(snap.end));
+        flashGhostDiff(editor, appendAt, editor.value.length);
+        replacedAnchor = false;
       }
-      if (!success) {
-        // A function, so that "$&", "$$", "$`" and "$'" in a model's answer stay what they are
-        editor.value = currentVal.replace(anchorId, () => replacementText);
-      }
-      restoreEditorUserContext(editor, snap, mapOffset(snap.start), mapOffset(snap.end));
-      // The length that actually went in: the textarea stores line breaks as \n, so it can differ from replacementText.length.
-      flashGhostDiff(editor, anchorIdx, anchorIdx + Math.max(0, editor.value.length - (currentVal.length - anchorId.length)));
-      return true;
-    } else {
-      // If anchor was removed/missing, append to the end
-      const appendAt = currentVal.length;
-      const insertion = endOfNoteInsertion(currentVal, replacementText);
-      editor.setSelectionRange(appendAt, appendAt);
-      insertTextWithUndo(insertion, editor);
-      const mapOffset = (off) => (off >= appendAt ? off + insertion.length : off);
-      restoreEditorUserContext(editor, snap, mapOffset(snap.start), mapOffset(snap.end));
-      flashGhostDiff(editor, appendAt, editor.value.length);
-      return false;
+    } finally {
+      suppressAutoHistoryDepth--;
     }
+    if (trackHistory) recordAtomicTabEdit(editor, beforeVal, selBefore);
+    return replacedAnchor;
   }
 
   // ---- The waiting text of an AI request: one per request, and never part of a saved file ----
@@ -2376,9 +2546,19 @@
   function applyMarkdownEditResult(editor, r) {
     if (!editor || !r) return false;
     if (!r.noop) {
-      replaceRangeWithUndo(editor, r.start, r.end, r.replacement);
+      const before = editor.value;
+      const selBefore = { start: editor.selectionStart, end: editor.selectionEnd };
+      suppressAutoHistoryDepth++;
+      try {
+        replaceRangeWithUndo(editor, r.start, r.end, r.replacement);
+        editor.setSelectionRange(r.selStart, r.selEnd);
+      } finally {
+        suppressAutoHistoryDepth--;
+      }
+      recordAtomicTabEdit(editor, before, selBefore);
+    } else {
+      editor.setSelectionRange(r.selStart, r.selEnd);
     }
-    editor.setSelectionRange(r.selStart, r.selEnd);
     onEditorInput(editor);
     hideCursorAura(true);
     triggerCursorAuraDebounced();
@@ -2496,6 +2676,7 @@
     if (path && content !== undefined) rememberDiskText(newTab, initialContent);
 
     tabs.push(newTab);
+    if (tabUndoHistory) tabUndoHistory.syncBaseline(newTab.id, initialContent);
     if (!(background && activeTabId && getTab(activeTabId))) {
       showTab(tabId);
       if (!bootInitializing) {
@@ -2551,6 +2732,7 @@
     }
 
     if (window.EditLedger && typeof window.EditLedger.flushForEditor === 'function') window.EditLedger.flushForEditor(editorEl);
+    if (tabUndoHistory && activeTabId) tabUndoHistory.flush(activeTabId);
     if (window.Activity) window.Activity.flushEdit(); // the stretch of writing in the note that is leaving
     activeTabId = tabId;
     const tab = getTab(tabId);
@@ -2559,6 +2741,10 @@
     // A result's highlight belongs to the note it landed in, not to whatever this textarea shows next.
     if (window.GhostDiff) window.GhostDiff.clear(editorEl);
     editorEl.value = tab.content;
+    if (tabUndoHistory) {
+      tabUndoHistory.syncBaseline(tab.id, tab.content);
+      tabUndoHistory.flush(tab.id);
+    }
     if (!bootInitializing) {
       const pos = tab.cursorPos !== undefined ? tab.cursorPos : tab.content.length;
       editorEl.selectionStart = pos;
@@ -2624,9 +2810,14 @@
     }
 
     if (window.EditLedger && typeof window.EditLedger.flushForEditor === 'function') window.EditLedger.flushForEditor(editorSecondary);
+    if (tabUndoHistory && secondaryTabId) tabUndoHistory.flush(secondaryTabId);
     secondaryTabId = tabId;
     const tab = getTab(tabId);
     if (!tab) return;
+    if (tabUndoHistory) {
+      tabUndoHistory.syncBaseline(tab.id, tab.content || '');
+      tabUndoHistory.flush(tab.id);
+    }
 
     activePane = 'secondary';
     updateSecondaryPane();
@@ -2740,6 +2931,7 @@
     if (tabIndex === -1) return false;
 
     tabs.splice(tabIndex, 1);
+    if (tabUndoHistory) tabUndoHistory.deleteTab(tabId);
     settleRequestsOfClosedTab(tabId);
     if (rpcAutoSaveTimers) {
       clearTimeout(rpcAutoSaveTimers.get(tabId));
@@ -4284,6 +4476,7 @@
         btnSecondarySync.style.display = 'none';
       }
       editorSecondary.value = secTab.content || '';
+      if (tabUndoHistory) tabUndoHistory.syncBaseline(secTab.id, secTab.content || '');
       cachedSecondaryLineCount = 0;
       updateSecondaryLineNumbers();
     }
@@ -8347,6 +8540,7 @@
     const tab = targetTab || (editor === editorSecondary ? getTab(secondaryTabId) : getTab(activeTabId));
     if (tab && editor) {
       tab.content = editor.value;
+      recordAutoHistory(editor, tab);
       if (!tab.isDirty) {
         tab.isDirty = true;
         patchTabItem(tab.id); // the dot, once; nothing here runs again for the next keystroke
@@ -8415,8 +8609,25 @@
     }
   }
 
+  editorEl.addEventListener('beforeinput', (e) => {
+    if (isComposing || isApplyingUndoRedo || suppressAutoHistoryDepth > 0) return;
+    const t = e && e.inputType;
+    const atomic = t === 'insertFromPaste' || t === 'deleteByCut' || t === 'insertFromDrop';
+    pendingBeforeInput.set(editorEl, {
+      start: editorEl.selectionStart,
+      end: editorEl.selectionEnd,
+      atomic: atomic,
+    });
+  });
+
   editorEl.addEventListener('compositionstart', () => {
     isComposing = true;
+    if (tabUndoHistory && activeTabId) tabUndoHistory.flush(activeTabId);
+    pendingCompositionSnap.set(editorEl, {
+      text: editorEl.value,
+      sel: { start: editorEl.selectionStart, end: editorEl.selectionEnd },
+      scrollTop: cachedPrimaryScrollTop,
+    });
     if (pendingImeRetype) { // the IME took the retyped keys: it owns the word now
       clearTimeout(pendingImeRetype.timer);
       pendingImeRetype = null;
@@ -8428,10 +8639,27 @@
 
   editorEl.addEventListener('compositionend', (e) => {
     isComposing = false;
-    const guardHandled = handleZenkakuGuardOnCompositionEnd(editorEl, e && e.data);
-    offerEnglishRetype(e && e.data);
-    if (!guardHandled) {
-      onEditorInput(editorEl, getTab(activeTabId), false);
+    const compSnap = pendingCompositionSnap.get(editorEl);
+    pendingCompositionSnap.delete(editorEl);
+    suppressAutoHistoryDepth++;
+    try {
+      const guardHandled = handleZenkakuGuardOnCompositionEnd(editorEl, e && e.data);
+      offerEnglishRetype(e && e.data);
+      if (!guardHandled) {
+        onEditorInput(editorEl, getTab(activeTabId), false);
+      }
+    } finally {
+      suppressAutoHistoryDepth--;
+    }
+    if (tabUndoHistory && activeTabId) {
+      const prevText = compSnap ? compSnap.text : tabUndoHistory.getLastText(activeTabId);
+      tabUndoHistory.record(activeTabId, editorEl.value, {
+        prevText: typeof prevText === 'string' ? prevText : '',
+        selBefore: compSnap ? compSnap.sel : undefined,
+        selAfter: { start: editorEl.selectionStart, end: editorEl.selectionEnd },
+        scrollTop: compSnap ? compSnap.scrollTop : cachedPrimaryScrollTop,
+        atomic: true,
+      });
     }
     if (agentBridge) {
       agentBridge.flushPendingLoopNoteSyncs();
@@ -8563,6 +8791,7 @@
   });
   editorEl.addEventListener('scroll', () => {
     scheduleResetLayoutContainerScrolls();
+    cachedPrimaryScrollTop = editorEl.scrollTop || 0;
     lineNumbersEl.scrollTop = editorEl.scrollTop;
     if (ghostSuggestion) syncGhostScroll();
     hideCursorAura(true);
@@ -8584,15 +8813,48 @@
 
   // Secondary Editor Event Listeners (Zero overhead when not in split mode)
   if (editorSecondary) {
+    editorSecondary.addEventListener('beforeinput', (e) => {
+      if (isComposing || isApplyingUndoRedo || suppressAutoHistoryDepth > 0) return;
+      const t = e && e.inputType;
+      const atomic = t === 'insertFromPaste' || t === 'deleteByCut' || t === 'insertFromDrop';
+      pendingBeforeInput.set(editorSecondary, {
+        start: editorSecondary.selectionStart,
+        end: editorSecondary.selectionEnd,
+        atomic: atomic,
+      });
+    });
     editorSecondary.addEventListener('compositionstart', () => {
       isComposing = true;
+      if (tabUndoHistory && secondaryTabId) tabUndoHistory.flush(secondaryTabId);
+      pendingCompositionSnap.set(editorSecondary, {
+        text: editorSecondary.value,
+        sel: { start: editorSecondary.selectionStart, end: editorSecondary.selectionEnd },
+        scrollTop: cachedSecondaryScrollTop,
+      });
       hideCursorAura(true);
     });
     editorSecondary.addEventListener('compositionend', (e) => {
       isComposing = false;
-      const guardHandled = handleZenkakuGuardOnCompositionEnd(editorSecondary, e && e.data);
-      if (!guardHandled) {
-        onEditorInput(editorSecondary, getTab(secondaryTabId), false);
+      const compSnap = pendingCompositionSnap.get(editorSecondary);
+      pendingCompositionSnap.delete(editorSecondary);
+      suppressAutoHistoryDepth++;
+      try {
+        const guardHandled = handleZenkakuGuardOnCompositionEnd(editorSecondary, e && e.data);
+        if (!guardHandled) {
+          onEditorInput(editorSecondary, getTab(secondaryTabId), false);
+        }
+      } finally {
+        suppressAutoHistoryDepth--;
+      }
+      if (tabUndoHistory && secondaryTabId) {
+        const prevText = compSnap ? compSnap.text : tabUndoHistory.getLastText(secondaryTabId);
+        tabUndoHistory.record(secondaryTabId, editorSecondary.value, {
+          prevText: typeof prevText === 'string' ? prevText : '',
+          selBefore: compSnap ? compSnap.sel : undefined,
+          selAfter: { start: editorSecondary.selectionStart, end: editorSecondary.selectionEnd },
+          scrollTop: compSnap ? compSnap.scrollTop : cachedSecondaryScrollTop,
+          atomic: true,
+        });
       }
       if (agentBridge) {
         agentBridge.flushPendingLoopNoteSyncs();
@@ -8605,6 +8867,7 @@
       const secTab = getTab(secondaryTabId);
       if (secTab) {
         secTab.content = editorSecondary.value;
+        recordAutoHistory(editorSecondary, secTab);
         if (!secTab.isDirty) {
           secTab.isDirty = true;
           patchTabItem(secTab.id);
@@ -8647,6 +8910,7 @@
 
     editorSecondary.addEventListener('scroll', () => {
       scheduleResetLayoutContainerScrolls();
+      cachedSecondaryScrollTop = editorSecondary.scrollTop || 0;
       if (secondaryLineNumbers) {
         secondaryLineNumbers.scrollTop = editorSecondary.scrollTop;
       }
@@ -8695,6 +8959,7 @@
     // parity with the primary editor. Ghost text / IME suggestion acceptance is deliberately
     // NOT wired here: that overlay (#ghost-overlay) only ever renders over the primary pane.
     editorSecondary.addEventListener('keydown', (e) => {
+      if (handleUndoRedoKeydown(editorSecondary, e)) return;
       if (handleEditorSmartKeydown(editorSecondary, e)) return;
       const isTabKey = e.key === 'Tab' || (e.code === 'Tab' && !e.isComposing);
       if (isTabKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -8969,62 +9234,65 @@
     const end = ed.selectionEnd;
     const val = ed.value;
     const tabSpaces = '    '; // 4 spaces for markdown indentation
+    const selBefore = { start: start, end: end };
 
-    if (start === end) {
-      if (window.MarkdownEditing) {
-        const listIndent = window.MarkdownEditing.computeListTabIndent(val, start, end, e.shiftKey);
+    suppressAutoHistoryDepth++;
+    try {
+      if (start === end) {
+        const listIndent = window.MarkdownEditing
+          ? window.MarkdownEditing.computeListTabIndent(val, start, end, e.shiftKey)
+          : null;
         if (listIndent) {
-          if (!listIndent.noop) {
-            replaceRangeWithUndo(ed, listIndent.start, listIndent.end, listIndent.replacement);
-            ed.setSelectionRange(listIndent.selStart, listIndent.selEnd);
-            onEditorInput(ed);
+          if (listIndent.noop) return;
+          replaceRangeWithUndo(ed, listIndent.start, listIndent.end, listIndent.replacement);
+          ed.setSelectionRange(listIndent.selStart, listIndent.selEnd);
+        } else if (!e.shiftKey) {
+          // Insert 4 spaces at cursor with undo history support
+          insertTextWithUndo(tabSpaces, ed);
+        } else {
+          // Shift+Tab: unindent current line (only the line itself is looked at: a line of blanks must not eat its line break)
+          const lineStart = val.lastIndexOf('\n', start - 1) + 1;
+          let lineEnd = val.indexOf('\n', lineStart);
+          if (lineEnd === -1) lineEnd = val.length;
+          const lineText = val.substring(lineStart, lineEnd);
+          let count = 0;
+          if (lineText.startsWith('    ')) count = 4;
+          else if (lineText.startsWith('\t')) count = 1;
+          else if (lineText.startsWith(' ')) count = Math.min(lineText.search(/\S|$/), 4);
+          if (count > 0) {
+            replaceRangeWithUndo(ed, lineStart, lineStart + count, '');
+            ed.setSelectionRange(Math.max(lineStart, start - count), Math.max(lineStart, end - count));
           }
-          return;
         }
-      }
-      if (!e.shiftKey) {
-        // Insert 4 spaces at cursor with undo history support
-        insertTextWithUndo(tabSpaces, ed);
       } else {
-        // Shift+Tab: unindent current line (only the line itself is looked at: a line of blanks must not eat its line break)
-        const lineStart = val.lastIndexOf('\n', start - 1) + 1;
-        let lineEnd = val.indexOf('\n', lineStart);
-        if (lineEnd === -1) lineEnd = val.length;
-        const lineText = val.substring(lineStart, lineEnd);
-        let count = 0;
-        if (lineText.startsWith('    ')) count = 4;
-        else if (lineText.startsWith('\t')) count = 1;
-        else if (lineText.startsWith(' ')) count = Math.min(lineText.search(/\S|$/), 4);
-        if (count > 0) {
-          replaceRangeWithUndo(ed, lineStart, lineStart + count, '');
-          ed.setSelectionRange(Math.max(lineStart, start - count), Math.max(lineStart, end - count));
+        // Multi-line selection: indent or unindent whole block
+        const startLineStart = val.lastIndexOf('\n', start - 1) + 1;
+        let endLineEnd = val.indexOf('\n', end);
+        if (endLineEnd === -1) endLineEnd = val.length;
+
+        const selectedBlock = val.substring(startLineStart, endLineEnd);
+        const lines = selectedBlock.split('\n');
+
+        let modifiedLines;
+        if (!e.shiftKey) {
+          modifiedLines = lines.map(line => tabSpaces + line);
+        } else {
+          modifiedLines = lines.map(line => {
+            if (line.startsWith('    ')) return line.substring(4);
+            if (line.startsWith('\t')) return line.substring(1);
+            return line.replace(/^ {1,3}/, '');
+          });
         }
+
+        const newBlock = modifiedLines.join('\n');
+        if (newBlock !== selectedBlock) replaceRangeWithUndo(ed, startLineStart, endLineEnd, newBlock);
+        ed.setSelectionRange(startLineStart, startLineStart + newBlock.length);
       }
-    } else {
-      // Multi-line selection: indent or unindent whole block
-      const startLineStart = val.lastIndexOf('\n', start - 1) + 1;
-      let endLineEnd = val.indexOf('\n', end);
-      if (endLineEnd === -1) endLineEnd = val.length;
-
-      const selectedBlock = val.substring(startLineStart, endLineEnd);
-      const lines = selectedBlock.split('\n');
-
-      let modifiedLines;
-      if (!e.shiftKey) {
-        modifiedLines = lines.map(line => tabSpaces + line);
-      } else {
-        modifiedLines = lines.map(line => {
-          if (line.startsWith('    ')) return line.substring(4);
-          if (line.startsWith('\t')) return line.substring(1);
-          return line.replace(/^ {1,3}/, '');
-        });
-      }
-
-      const newBlock = modifiedLines.join('\n');
-      if (newBlock !== selectedBlock) replaceRangeWithUndo(ed, startLineStart, endLineEnd, newBlock);
-      ed.setSelectionRange(startLineStart, startLineStart + newBlock.length);
+    } finally {
+      suppressAutoHistoryDepth--;
     }
 
+    recordAtomicTabEdit(ed, val, selBefore);
     onEditorInput(ed);
   }
 
@@ -9032,6 +9300,7 @@
   editorEl.addEventListener('keydown', (e) => {
     hideCursorAura(false);
 
+    if (handleUndoRedoKeydown(editorEl, e)) return;
     if (handleEditorSmartKeydown(editorEl, e)) return;
 
     const isTabKey = e.key === 'Tab' || (e.code === 'Tab' && !e.isComposing);
@@ -14207,6 +14476,7 @@ OUTPUT FORMAT:
     rememberDiskText(tab, res.content); // the tab shows the file as it is now (or is about to): that is what its next save compares with
     if (res.content === tab.content || lfText(res.content) === lfText(tab.content)) return 'unchanged';
     tab.content = res.content;
+    if (tabUndoHistory) tabUndoHistory.syncBaseline(tab.id, tab.content);
     if (activeTabId === tab.id) {
       editorEl.value = res.content;
       updateLineNumbers();
@@ -15488,14 +15758,24 @@ OUTPUT FORMAT:
   if (ctxUndo) {
     ctxUndo.onclick = () => {
       contextMenu.classList.add('hidden');
-      document.execCommand('undo');
+      const ed = getActiveEditor();
+      if (tabUndoHistory && (ed === editorEl || ed === editorSecondary)) {
+        applyTabUndoRedo(ed, 'undo');
+      } else {
+        document.execCommand('undo');
+      }
     };
   }
   const ctxRedo = document.getElementById('ctx-redo');
   if (ctxRedo) {
     ctxRedo.onclick = () => {
       contextMenu.classList.add('hidden');
-      document.execCommand('redo');
+      const ed = getActiveEditor();
+      if (tabUndoHistory && (ed === editorEl || ed === editorSecondary)) {
+        applyTabUndoRedo(ed, 'redo');
+      } else {
+        document.execCommand('redo');
+      }
     };
   }
   const ctxFind = document.getElementById('ctx-find');
@@ -20684,24 +20964,33 @@ OUTPUT FORMAT:
       scrollTop: editor.scrollTop || 0
     };
     const pane = activePane;
-    editor.focus();
-    editor.setSelectionRange(start, end);
-    let ok = false;
+    const trackHistory = suppressAutoHistoryDepth === 0;
+    const before = trackHistory ? editor.value : '';
+    const selBefore = { start: snap.start, end: snap.end };
+    suppressAutoHistoryDepth++;
     try {
-      if (!text && start === end) ok = true; // nothing to insert or remove ('delete' on a bare caret would eat a character)
-      else ok = text ? execInsertTextExact(editor, text) : document.execCommand('delete');
-    } catch (e) {
-      ok = false;
+      editor.focus();
+      editor.setSelectionRange(start, end);
+      let ok = false;
+      try {
+        if (!text && start === end) ok = true; // nothing to insert or remove ('delete' on a bare caret would eat a character)
+        else ok = text ? execInsertTextExact(editor, text) : document.execCommand('delete');
+      } catch (e) {
+        ok = false;
+      }
+      if (!ok || editor.value !== expected) editor.value = expected;
+      restoreEditorUserContext(editor, snap, mapOffset(snap.start), mapOffset(snap.end));
+      if (!snap.activeEl || snap.activeEl === document.body) {
+        if (typeof editor.blur === 'function') editor.blur(); // nothing had the focus before
+      }
+      if (activePane !== pane) {
+        activePane = pane;
+        updatePaneFocusClasses();
+      }
+    } finally {
+      suppressAutoHistoryDepth--;
     }
-    if (!ok || editor.value !== expected) editor.value = expected;
-    restoreEditorUserContext(editor, snap, mapOffset(snap.start), mapOffset(snap.end));
-    if (!snap.activeEl || snap.activeEl === document.body) {
-      if (typeof editor.blur === 'function') editor.blur(); // nothing had the focus before
-    }
-    if (activePane !== pane) {
-      activePane = pane;
-      updatePaneFocusClasses();
-    }
+    if (trackHistory) recordAtomicTabEdit(editor, before, selBefore);
   }
 
   // What a user edit does to a tab that is not typed into directly: dirty, the automatic title, the autosave for a tab with
@@ -20811,6 +21100,7 @@ OUTPUT FORMAT:
     rememberDiskText(tab, text, rawText);
     if (same(tab.content)) return 'unchanged';
     tab.content = text;
+    if (tabUndoHistory) tabUndoHistory.syncBaseline(tab.id, tab.content);
     if (activeTabId === tab.id && editorEl) {
       const caret = Math.min(editorEl.selectionStart, text.length);
       editorEl.value = text;
