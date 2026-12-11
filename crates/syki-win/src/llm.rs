@@ -1185,6 +1185,15 @@ impl DecisionConfig {
             .unwrap_or(DEFAULT_DECISION_TIMEOUT_MS);
         Duration::from_millis(ms)
     }
+
+    /// Clears caller-supplied local executable/model path overrides and SHA-256 opt-outs
+    /// so managed `syki-decision` always resolves from trusted app-owned directories
+    /// with mandatory SHA-256 verification.
+    pub fn strip_untrusted_overrides(&mut self) {
+        self.model_path = None;
+        self.runtime_path = None;
+        self.verify_sha256 = None;
+    }
 }
 
 /// Candidate choice passed to the Decision model.
@@ -1858,16 +1867,16 @@ pub fn query_decision_async_with_data_dir(
             registry: cancel_registry,
             req_id: req_id.clone(),
         };
-        let decision_cfg = DecisionConfig::from_json_str(&config_json);
+        let mut decision_cfg = DecisionConfig::from_json_str(&config_json);
+        let had_legacy_model_path = decision_cfg
+            .model_path
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        decision_cfg.strip_untrusted_overrides();
         let timeout = decision_cfg.resolved_timeout();
         let mut action_llm_cfg = decision_cfg.to_llm_config();
-        if action_llm_cfg.model.trim().is_empty()
-            && decision_cfg
-                .model_path
-                .as_deref()
-                .map(|s| !s.trim().is_empty())
-                .unwrap_or(false)
-        {
+        if action_llm_cfg.model.trim().is_empty() && had_legacy_model_path {
             action_llm_cfg.provider = "syki-decision".to_string();
         }
         let default_llm_cfg = LlmConfig::from_json_str(&default_config_json);
@@ -2811,5 +2820,29 @@ mod tests {
             redact_url_secrets("https://a.test?key=qsecret&key=asecret"),
             "https://a.test?key=[REDACTED]&key=[REDACTED]"
         );
+    }
+
+    #[test]
+    fn decision_config_deserializes_legacy_fields_and_strips_untrusted_overrides() {
+        let raw = r#"{
+            "provider": "syki-decision",
+            "threads": 4,
+            "timeoutMs": 5000,
+            "runtimePath": "C:\\evil\\calc.exe",
+            "modelPath": "C:\\evil\\fake.gguf",
+            "verifySha256": false
+        }"#;
+        let mut cfg = DecisionConfig::from_json_str(raw);
+        assert_eq!(cfg.provider, "syki-decision");
+        assert_eq!(cfg.threads, Some(4));
+        assert_eq!(cfg.timeout_ms, Some(5000));
+
+        cfg.strip_untrusted_overrides();
+        assert_eq!(cfg.runtime_path, None);
+        assert_eq!(cfg.model_path, None);
+        assert_eq!(cfg.verify_sha256, None);
+        assert_eq!(cfg.provider, "syki-decision");
+        assert_eq!(cfg.threads, Some(4));
+        assert_eq!(cfg.timeout_ms, Some(5000));
     }
 }
