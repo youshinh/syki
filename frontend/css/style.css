@@ -1595,7 +1595,8 @@ body:not([data-view="side"]) #btn-secondary-sync {
   }
 }
 
-.markdown-body > :first-child {
+.markdown-body > :first-child,
+.markdown-body > .md-section:first-child > :first-child {
   margin-top: 0 !important;
 }
 
@@ -3996,10 +3997,36 @@ button.inline-prompt-badge:disabled {
 .inline-prompt-choice-actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
+  width: 100%;
+}
+.inline-prompt-choice-later {
+  margin-left: auto;
 }
 .inline-prompt-choice .btn-action {
   height: 28px;
+}
+.inline-prompt-lite-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+.inline-prompt-lite-status {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inline-prompt-lite-bar {
+  width: 110px;
+  height: 6px;
+  flex-shrink: 0;
+  accent-color: var(--accent-color);
 }
 .inline-prompt-error-details {
   flex-basis: 100%;

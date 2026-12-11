@@ -200,4 +200,38 @@ const MT = require('./mermaid_tone.js');
   assert.strictEqual((fixedSeq.match(/deactivate AuthAPI/g) || []).length, 1, 'drops redundant second deactivate');
 })();
 
+// UTF-8 SVG Base64 encoding parity (TextEncoder + byte loop + btoa vs legacy unescape)
+(() => {
+  const fs = require('fs');
+  const path = require('path');
+
+  function encodeSvgUtf8Base64(svgXml) {
+    const svgBytes = new TextEncoder().encode(svgXml);
+    let svgBin = '';
+    for (let i = 0; i < svgBytes.length; i++) svgBin += String.fromCharCode(svgBytes[i]);
+    return btoa(svgBin);
+  }
+
+  const samples = [
+    '',
+    '<svg xmlns="http://www.w3.org/2000/svg"><text>Hello Mermaid 123</text></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><text>事前チェック → 結果判定（日本語）</text></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><text>🚀 Status 📊 日本語 &amp; ASCII 🎉</text></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg">' + '<rect width="10" height="10"/>'.repeat(5000) + '</svg>'
+  ];
+
+  for (const svg of samples) {
+    const expected = Buffer.from(svg, 'utf8').toString('base64');
+    assert.strictEqual(encodeSvgUtf8Base64(svg), expected, 'TextEncoder + btoa matches UTF-8 Base64');
+    assert.strictEqual(
+      encodeSvgUtf8Base64(svg),
+      btoa(unescape(encodeURIComponent(svg))),
+      'TextEncoder + btoa matches legacy unescape(encodeURIComponent) output'
+    );
+  }
+
+  const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  assert.ok(!/\bunescape\s*\(/.test(appSrc), 'app.js must not call deprecated unescape()');
+})();
+
 console.log('mermaid_tone tests passed');

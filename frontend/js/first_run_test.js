@@ -98,8 +98,8 @@ const fresh = () => ({ welcomeShown: false, configFileFound: false, localConfigF
     }
     assert.ok(note.content.split('\n').filter((l) => /^## /.test(l)).length >= 4, 'four sections: write, ask, around, where');
   }
-  assert.ok(/AI Models/.test(en.content) && /Ollama/.test(en.content), 'the English note points at the model set-up');
-  assert.ok(/AIモデル/.test(ja.content) && /Ollama/.test(ja.content), 'and so does the Japanese one');
+  assert.ok(/AI Models/.test(en.content) && /Ollama/.test(en.content) && /syki-lite/.test(en.content), 'the English note points at syki-lite and Ollama model set-up');
+  assert.ok(/AIモデル/.test(ja.content) && /Ollama/.test(ja.content) && /syki-lite/.test(ja.content), 'and so does the Japanese one');
   assert.ok(/Settings > Sync/.test(en.content) && /設定 > 同期/.test(ja.content), 'both name the tab that holds the folder');
 })();
 
@@ -117,28 +117,29 @@ const fresh = () => ({ welcomeShown: false, configFileFound: false, localConfigF
   assert.ok(odd.content.indexOf('`$&$1`') !== -1 && odd.content.indexOf('`C:\\Users\\me\\$notes`') !== -1, 'inserted as it is');
 })();
 
-(function theDefaultModelIsExactlyOllamaQwen() {
-  const def = { baseUrl: 'http://localhost:11434', model: 'qwen2.5:latest', apiKey: '' };
-  assert.strictEqual(FR.isDefaultTextModel(def), true);
-  assert.strictEqual(FR.isDefaultTextModel({ baseUrl: 'http://localhost:11434/', model: 'qwen2.5:latest' }), true, 'a trailing slash');
-  assert.strictEqual(FR.isDefaultTextModel({ baseUrl: ' HTTP://LOCALHOST:11434 ', model: ' Qwen2.5:Latest ', apiKey: '  ' }), true, 'case and blanks');
-  assert.strictEqual(FR.isDefaultTextModel({ baseUrl: 'http://localhost:11434', model: 'gemma4:latest', apiKey: '' }), false, 'another local model');
-  assert.strictEqual(FR.isDefaultTextModel({ baseUrl: 'http://192.168.1.5:11434', model: 'qwen2.5:latest', apiKey: '' }), false, 'another server');
-  assert.strictEqual(FR.isDefaultTextModel({ baseUrl: 'http://127.0.0.1:11434', model: 'qwen2.5:latest', apiKey: '' }), false, 'typed by hand: not untouched');
-  assert.strictEqual(FR.isDefaultTextModel({ baseUrl: 'http://localhost:11434', model: 'qwen2.5:latest', apiKey: 'sk-x' }), false, 'a key means a choice was made');
+(function theDefaultModelIsUnset() {
+  const unset = { baseUrl: '', model: '', apiKey: '' };
+  assert.strictEqual(FR.isDefaultTextModel(unset), true);
+  assert.strictEqual(FR.isDefaultTextModel({ baseUrl: '  ', model: '  ', apiKey: '  ' }), true, 'whitespace counts as unset');
+  assert.strictEqual(FR.isDefaultTextModel({}), true, 'empty object is unset');
+  assert.strictEqual(FR.isDefaultTextModel(null), true, 'null text config is unset');
+  assert.strictEqual(FR.isDefaultTextModel({ baseUrl: 'http://localhost:11434', model: 'qwen2.5:latest', apiKey: '' }), false, 'saved Ollama endpoint is not unset');
+  assert.strictEqual(FR.isDefaultTextModel({ baseUrl: 'syki-lite://local', model: 'syki-lite-v5', apiKey: '' }), false, 'syki-lite is configured');
+  assert.strictEqual(FR.isDefaultTextModel({ baseUrl: 'https://generativelanguage.googleapis.com', model: 'gemini-flash-lite-latest', apiKey: '' }), false, 'cloud model without key uses the setup banner');
   assert.strictEqual(FR.isDefaultTextModel({ baseUrl: 'https://api.openai.com/v1', model: 'gpt', apiKey: 'k' }), false);
-  assert.strictEqual(FR.isDefaultTextModel({}), false, 'an empty model is the "not set up" banner, not this choice');
-  assert.strictEqual(FR.isDefaultTextModel(null), false);
+  assert.strictEqual(FR.isDefaultTextModel({ baseUrl: '', model: '', apiKey: 'sk-x' }), false, 'a key means a choice was made');
 })();
 
 (function theChoiceIsOfferedUntilOneIsMade() {
-  const def = { baseUrl: 'http://localhost:11434', model: 'qwen2.5:latest', apiKey: '' };
-  assert.strictEqual(FR.shouldOfferAiChoice({}, def), true, 'no choice yet, default model');
-  assert.strictEqual(FR.shouldOfferAiChoice(undefined, def), true, 'an old config has no general.aiChoiceMade');
-  assert.strictEqual(FR.shouldOfferAiChoice({ aiChoiceMade: false }, def), true);
-  assert.strictEqual(FR.shouldOfferAiChoice({ aiChoiceMade: true }, def), false, 'made: never again');
+  const unset = { baseUrl: '', model: '', apiKey: '' };
+  assert.strictEqual(FR.shouldOfferAiChoice({}, unset), true, 'no choice yet, unset model');
+  assert.strictEqual(FR.shouldOfferAiChoice(undefined, unset), true, 'a fresh config has no general.aiChoiceMade');
+  assert.strictEqual(FR.shouldOfferAiChoice({ aiChoiceMade: false }, unset), true);
+  assert.strictEqual(FR.shouldOfferAiChoice({ aiChoiceMade: true }, unset), false, 'made: never again');
   assert.strictEqual(FR.shouldOfferAiChoice({}, { baseUrl: 'http://localhost:11434', model: 'llama3', apiKey: '' }), false, 'the model was changed: a choice was made');
+  assert.strictEqual(FR.shouldOfferAiChoice({}, { baseUrl: 'syki-lite://local', model: 'syki-lite-v5', apiKey: '' }), false);
   assert.strictEqual(FR.shouldOfferAiChoice({}, { baseUrl: 'https://generativelanguage.googleapis.com', model: 'gemini-flash-latest', apiKey: 'k' }), false);
+  assert.strictEqual(FR.shouldOfferAiChoice({}, { baseUrl: 'https://generativelanguage.googleapis.com', model: 'gemini-flash-latest', apiKey: '' }), false, 'cloud model without key shows setup banner, not first-run choice');
 })();
 
 console.log('first_run tests passed');

@@ -1127,6 +1127,99 @@ function makeMockEnv() {
     console.log('PASS: agent pane copy/paste keyboard shortcuts and context menu actions');
   }
 
+  // Test: incremental PTY decoding & scanning (split CSI/OSC, unterminated OSC bound, split UTF-8, split signals, round reset)
+  {
+    const envInc = makeMockEnv();
+    let seqInc = 0;
+    const incBackend = {
+      ptyAvailablePresets: async () => JSON.stringify(['cc', 'codex']),
+      ptyPrepareWorktree: async (dir) => JSON.stringify({ dir, isolated: false }),
+      ptyDetectGate: async () => 'npm test',
+      ptyStartWithOptions: async (_e, preset, dir) => JSON.stringify({ id: `${preset}-inc-${++seqInc}`, preset, dir }),
+      ptyWrite: async () => {},
+      ptyResize: async () => {},
+      ptyKill: async () => {}
+    };
+    const ctrlInc = TP.createController({
+      doc: envInc.doc,
+      win: envInc.win,
+      backend: incBackend,
+      startupReadyDelayMs: 0,
+      submitDelayMs: 0,
+      verdictDebounceMs: 40,
+      idleTurnMs: 0
+    });
+    await ctrlInc.openPane(envInc.root, { skipLauncher: true });
+    const loopInc = await ctrlInc.startLoop({ title: 'IncrementalPtyTest', criteria: [] }, {
+      workDir: '/repo',
+      container: envInc.root
+    });
+    const makerId = loopInc.makerSessionId;
+    // Settle startup ready
+    envInc.win.__onPtyData(makerId, TP.encodeUtf8Base64('ready\n'));
+
+    // 1. Split CSI cursor-move + split OSC (BEL and ST) + malformed unterminated OSC (>512 chars) + split STAGE_DONE: READY
+    // Send an unterminated OSC longer than 512 chars to ensure it flushes instead of buffering forever
+    envInc.win.__onPtyData(makerId, TP.encodeUtf8Base64('\x1b]0;' + 'x'.repeat(600)));
+    // Split BEL-terminated OSC across two chunks
+    envInc.win.__onPtyData(makerId, TP.encodeUtf8Base64('\nhello\x1b]0;Window '));
+    envInc.win.__onPtyData(makerId, TP.encodeUtf8Base64('Title\x07'));
+    // Split ST-terminated OSC right between \x1b and \\
+    envInc.win.__onPtyData(makerId, TP.encodeUtf8Base64('world\x1b]2;TabTitle\x1b'));
+    envInc.win.__onPtyData(makerId, TP.encodeUtf8Base64('\\done'));
+    // Split CSI cursor move \x1b[20;1H across chunks, followed by split STAGE_DONE: READY
+    envInc.win.__onPtyData(makerId, TP.encodeUtf8Base64('\x1b[20;'));
+    envInc.win.__onPtyData(makerId, TP.encodeUtf8Base64('1HSTAGE_'));
+    envInc.win.__onPtyData(makerId, TP.encodeUtf8Base64('DONE: '));
+    envInc.win.__onPtyData(makerId, TP.encodeUtf8Base64('READY\n'));
+    await new Promise((r) => setTimeout(r, 20));
+
+    let snap = ctrlInc.getLoopsMeta()[0];
+    assert.strictEqual(snap.phase, 'checker', 'split CSI/OSC + split STAGE_DONE: READY must transition to checker');
+    const checkerId = snap.checkerSessionId;
+    assert.ok(checkerId, 'expected checkerSessionId');
+    envInc.win.__onPtyData(checkerId, TP.encodeUtf8Base64('checker ready\n'));
+
+    // 2. Split VERDICT: FAIL + split multi-byte UTF-8 characters in REASON across chunks
+    const reasonBuf = Buffer.from('日本語テスト失敗', 'utf8');
+    // Split right in the middle of the first 3-byte UTF-8 character ('日' = E6 97 A5)
+    const part1 = Buffer.concat([Buffer.from('\x1b[10;1HVERDICT: ', 'utf8')]);
+    const part2 = Buffer.concat([Buffer.from('FAIL\nREASON: ', 'utf8'), reasonBuf.subarray(0, 2)]);
+    const part3 = Buffer.concat([reasonBuf.subarray(2), Buffer.from('\n', 'utf8')]);
+    // Also append a dangling incomplete ANSI escape and dangling UTF-8 lead byte after newline before debounce fires
+    const part4 = Buffer.concat([Buffer.from('\x1b[31', 'utf8'), Buffer.from([0xe3])]);
+
+    envInc.win.__onPtyData(checkerId, part1.toString('base64'));
+    envInc.win.__onPtyData(checkerId, part2.toString('base64'));
+    envInc.win.__onPtyData(checkerId, part3.toString('base64'));
+    envInc.win.__onPtyData(checkerId, part4.toString('base64'));
+    await new Promise((r) => setTimeout(r, 80));
+
+    snap = ctrlInc.getLoopsMeta()[0];
+    assert.strictEqual(snap.round, 2, 'expected round 2 after split VERDICT: FAIL');
+    assert.strictEqual(snap.phase, 'maker', 'expected phase maker in round 2');
+    assert.strictEqual(snap.failedMemory[0], '[1回目NG] 日本語テスト失敗', 'split UTF-8 REASON must decode without replacement chars');
+
+    // 3. Round 2: verify leftover dangling ANSI/UTF-8 state was reset cleanly between rounds
+    // Send a dangling ANSI + incomplete UTF-8 byte on maker before finishing round 2
+    envInc.win.__onPtyData(makerId, Buffer.concat([Buffer.from('\x1b]0;leftover', 'utf8')]).toString('base64'));
+    envInc.win.__onPtyData(makerId, TP.encodeUtf8Base64('\x07\nSTAGE_DONE: READY\n'));
+    await new Promise((r) => setTimeout(r, 20));
+
+    snap = ctrlInc.getLoopsMeta()[0];
+    assert.strictEqual(snap.phase, 'checker', 'round 2 maker must transition cleanly to checker');
+    // Checker in round 2 must NOT be corrupted by part4's dangling '\x1b[31' + 0xe3 from round 1
+    envInc.win.__onPtyData(checkerId, TP.encodeUtf8Base64('\x1b'));
+    envInc.win.__onPtyData(checkerId, TP.encodeUtf8Base64('[12;1HVERDICT: PASS\n'));
+    await new Promise((r) => setTimeout(r, 20));
+
+    snap = ctrlInc.getLoopsMeta()[0];
+    assert.strictEqual(snap.phase, 'done', 'round 2 checker must detect VERDICT: PASS after round buffer reset');
+
+    passed++;
+    console.log('PASS: incremental PTY decoding handles split CSI/OSC, unterminated OSC, split UTF-8, split signals, and round resets');
+  }
+
   console.log('\n' + passed + ' passed, 0 failed');
 })().catch((e) => {
   console.error(e);

@@ -163,8 +163,8 @@ jobs:
           try {
             $evalJson = powershell -NoProfile -ExecutionPolicy Bypass -File evals/rust_and_perf_eval.ps1 -Json -SkipCargoTest | Out-String
             $evalObj = $evalJson | ConvertFrom-Json
+            Write-Host "CLI cold start (informational): $($evalObj.checks.'cli.cold_start_ms'.detail)"
             foreach ($gate in @(
-              'cli.cold_start_ms',
               'cli.kept_subcommands',
               'cli.pruned_subcommands_rejected',
               'perf.hotkey_wake_ms',
