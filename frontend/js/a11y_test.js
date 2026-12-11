@@ -184,7 +184,7 @@ function makeButton(text, title) {
 
   const headerSection = indexHtml.slice(indexHtml.indexOf('id="header-actions"'), indexHtml.indexOf('</header>'));
   const secondaryHeaderStart = indexHtml.indexOf('id="secondary-pane-header"');
-  const secondaryHeaderEnd = indexHtml.indexOf('<!-- Secondary Editor', secondaryHeaderStart);
+  const secondaryHeaderEnd = indexHtml.indexOf('id="secondary-editor-pane"', secondaryHeaderStart);
   const secondarySection = indexHtml.slice(secondaryHeaderStart, secondaryHeaderEnd);
   for (const [label, section] of [['#header-actions', headerSection], ['#secondary-pane-header', secondarySection]]) {
     const seenSvgs = new Map();
