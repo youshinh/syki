@@ -479,12 +479,16 @@
     };
   }
 
+  function isTabbable(el) {
+    return isVisible(el) && (!el.getAttribute || el.getAttribute('tabindex') !== '-1');
+  }
+
   function trapTab(doc, e) {
     if (e.key !== 'Tab' || e.altKey || e.ctrlKey || e.metaKey) return;
     const dialogs = openDialogs(doc);
     if (!dialogs.length) return;
     const top = dialogs[dialogs.length - 1];
-    const items = Array.prototype.filter.call(top.querySelectorAll(FOCUSABLE), isVisible);
+    const items = Array.prototype.filter.call(top.querySelectorAll(FOCUSABLE), isTabbable);
     const active = doc.activeElement;
     const idx = items.indexOf(active);
     const next = (idx < 0 && active && active !== top && top.contains(active))

@@ -10,7 +10,8 @@ const COLLECT = `(function () {
   var sel = 'a[href], button:not([disabled]), input:not([disabled]):not([type=hidden]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
   var all = Array.prototype.slice.call(document.getElementById('settings-modal').querySelectorAll(sel));
   // checkVisibility(): the content of a closed <details> still reports a box, but Tab skips it.
-  window.__tabProbe = all.filter(function (e) { var r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && (!e.checkVisibility || e.checkVisibility()); });
+  // Also skip elements explicitly removed from the Tab sequence via tabindex="-1" (e.g. roving-tabindex inactive tabs).
+  window.__tabProbe = all.filter(function (e) { var r = e.getBoundingClientRect(); return e.getAttribute('tabindex') !== '-1' && r.width > 0 && r.height > 0 && (!e.checkVisibility || e.checkVisibility()); });
   return window.__tabProbe.length;
 })()`;
 const WHERE = 'window.__tabProbe.indexOf(document.activeElement)';
@@ -48,7 +49,7 @@ export default {
     // The app moves focus to the General tab a moment after the dialog opens; walking before that would be knocked back to it.
     await waitFocus(s, 'tab-btn-general');
 
-    for (const pane of ['tab-btn-general', 'tab-btn-model', 'tab-btn-agent']) {
+    for (const pane of ['tab-btn-general', 'tab-btn-model', 'tab-btn-media', 'tab-btn-tools']) {
       t.step(`${pane}: Tab reaches every control`);
       await walk(s, pane, false);
       t.step(`${pane}: Shift+Tab reaches every control`);
