@@ -12413,8 +12413,16 @@ OUTPUT FORMAT:
     return window.ScrapQuote.searchSeed(editor.value, editor.selectionStart, editor.selectionEnd, allowWord);
   }
 
-  function openFindBar(showReplace = false) {
-    const needSearch = !window.FindReplaceEngine || !window.ScrapQuote;
+  let findBarEpoch = 0;
+
+  async function openFindBar(showReplace = false) {
+    const epoch = ++findBarEpoch;
+    if (!window.FindReplaceEngine || !window.ScrapQuote) {
+      try {
+        await ensureFeature('search');
+      } catch (_) {}
+      if (epoch !== findBarEpoch) return;
+    }
     const seed = window.ScrapQuote ? getSearchSeed(false) : '';
     const wasOpen = !findReplaceBar.classList.contains('hidden');
     findReplaceBar.classList.remove('hidden');
@@ -12423,19 +12431,7 @@ OUTPUT FORMAT:
       btnToggleReplace.textContent = '▼';
     }
     if (seed && !(wasOpen && findInput.value)) findInput.value = seed;
-    if (needSearch) {
-      ensureFeature('search').then(() => {
-        if (findReplaceBar && !findReplaceBar.classList.contains('hidden')) {
-          if (!findInput.value && window.ScrapQuote) {
-            const lateSeed = getSearchSeed(false);
-            if (lateSeed) findInput.value = lateSeed;
-          }
-          searchMatches();
-        }
-      }).catch(() => {});
-    } else {
-      searchMatches();
-    }
+    searchMatches();
     if (showReplace && findInput.value) {
       replaceInput.focus();
       replaceInput.select();
@@ -12446,6 +12442,7 @@ OUTPUT FORMAT:
   }
 
   function closeFindBar() {
+    findBarEpoch++;
     cancelPendingSearch();
     hideFindMark();
     findReplaceBar.classList.add('hidden');
@@ -12721,6 +12718,14 @@ OUTPUT FORMAT:
   }
 
   function replaceOne() {
+    if (!window.FindReplaceEngine) {
+      ensureFeature('search').then(() => {
+        if (window.FindReplaceEngine && findReplaceBar && !findReplaceBar.classList.contains('hidden')) {
+          replaceOne();
+        }
+      }).catch(() => {});
+      return;
+    }
     ensureFreshMatches(); // (offsets of an earlier search would replace whatever sits there now)
     if (findMatches.length === 0 || currentMatchIndex === -1) return;
 
@@ -19310,8 +19315,8 @@ OUTPUT FORMAT:
     }
     let shownMode = null;
     switch (name) {
-      case 'find': openFindBar(false); break;
-      case 'replace': openFindBar(true); break;
+      case 'find': await openFindBar(false); break;
+      case 'replace': await openFindBar(true); break;
       case 'scraps_search': shownMode = await openScrapsSearchForRpc(opts); break;
       case 'settings': await openSettings(); break;
       case 'shortcuts': await openSettings('shortcuts'); break;

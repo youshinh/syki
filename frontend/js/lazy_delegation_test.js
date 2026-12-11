@@ -55,10 +55,22 @@ assert.ok(genPromptMatch[0].includes("ensureFeature('ai')"), 'generateImagePromp
 assert.ok(genPromptMatch[0].includes('window.InfographicPrompt'), 'generateImagePromptFromMermaid must read window.InfographicPrompt dynamically');
 
 // 4. Find & replace must guard with ensureFeature('search') and delegate to window.FindReplaceEngine
+const openFindBarMatch = appSrc.match(/async\s+function\s+openFindBar\s*\([\s\S]*?\n  \}/);
+assert.ok(openFindBarMatch, 'openFindBar should be an async function');
+assert.ok(openFindBarMatch[0].includes("ensureFeature('search')"), 'openFindBar must await ensureFeature(\'search\')');
+assert.ok(
+  openFindBarMatch[0].indexOf("ensureFeature('search')") < openFindBarMatch[0].indexOf("findReplaceBar.classList.remove('hidden')"),
+  'openFindBar must await ensureFeature(\'search\') before revealing findReplaceBar'
+);
+
 const searchMatch = appSrc.match(/function\s+searchMatches\s*\([\s\S]*?\n  \}/);
 assert.ok(searchMatch, 'searchMatches function missing');
 assert.ok(searchMatch[0].includes("ensureFeature('search')"), 'searchMatches must guard with ensureFeature(\'search\')');
 assert.ok(searchMatch[0].includes('window.FindReplaceEngine'), 'searchMatches must delegate to window.FindReplaceEngine');
+
+const replaceOneMatch = appSrc.match(/function\s+replaceOne\s*\([\s\S]*?\n  \}/);
+assert.ok(replaceOneMatch, 'replaceOne function missing');
+assert.ok(replaceOneMatch[0].includes("ensureFeature('search')"), 'replaceOne must guard with ensureFeature(\'search\')');
 
 const replaceAllMatch = appSrc.match(/function\s+replaceAll\s*\([\s\S]*?\n  \}/);
 assert.ok(replaceAllMatch, 'replaceAll function missing');
