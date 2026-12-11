@@ -31,7 +31,7 @@ use windows::Win32::Media::Audio::{
 };
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, SetFocus, VK_CONTROL, VK_ESCAPE, VK_RETURN,
+    EnableWindow, GetKeyState, SetFocus, VK_CONTROL, VK_ESCAPE, VK_RETURN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, GetClientRect, GetDlgItem,
@@ -56,6 +56,7 @@ const ID_BTN_CANCEL: usize = 103;
 const ID_BTN_CAPTURE: usize = 104;
 const ID_BTN_MIC: usize = 105;
 const WM_APP_MIC_TRANSCRIBED: u32 = WM_APP + 1;
+const WM_APP_SAVE_COMPLETED: u32 = WM_APP + 2;
 
 const ES_MULTILINE: u32 = 0x0004;
 const ES_AUTOVSCROLL: u32 = 0x0040;
@@ -63,7 +64,214 @@ const ES_WANTRETURN: u32 = 0x1000;
 const BS_OWNERDRAW: u32 = 0x000B;
 const BN_CLICKED: u32 = 0;
 const ODS_SELECTED: u32 = 0x0001;
+const ODS_DISABLED: u32 = 0x0004;
 const HTCAPTION: isize = 2;
+
+const QC_PENDING_DRAFT_FILE: &str = "qc-pending-draft.json";
+const QC_PENDING_DRAFT_ASSETS_DIR: &str = "qc-pending-draft-assets";
+const MAX_DRAFT_TEXT_BYTES: usize = 512 * 1024;
+const MAX_DRAFT_SNAPSHOTS: usize = 16;
+const MAX_DRAFT_TOTAL_BYTES: usize = 32 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QcLocale {
+    Ja,
+    En,
+}
+
+fn load_qc_locale(data_dir: &Path) -> QcLocale {
+    let lang = std::fs::read_to_string(data_dir.join("config.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|v| {
+            v.pointer("/general/language")
+                .and_then(|l| l.as_str())
+                .map(|s| s.trim().to_ascii_lowercase())
+        });
+    match lang.as_deref() {
+        Some(s) if s.starts_with("en") => QcLocale::En,
+        _ => QcLocale::Ja,
+    }
+}
+
+fn format_vision_ocr_fallback(locale: QcLocale) -> &'static str {
+    match locale {
+        QcLocale::Ja => "> (画像からテキストを抽出できませんでした)",
+        QcLocale::En => "> (Could not extract text from image)",
+    }
+}
+
+fn saving_status_hint(locale: QcLocale, has_mic: bool) -> String {
+    match (locale, has_mic) {
+        (QcLocale::Ja, true) => "音声変換・保存中...".to_string(),
+        (QcLocale::Ja, false) => "保存中...".to_string(),
+        (QcLocale::En, true) => "Transcribing & saving...".to_string(),
+        (QcLocale::En, false) => "Saving...".to_string(),
+    }
+}
+
+fn save_failed_status_hint(locale: QcLocale) -> String {
+    match locale {
+        QcLocale::Ja => "保存に失敗しました。再試行またはコピーしてください".to_string(),
+        QcLocale::En => "Save failed. Retry or copy your note.".to_string(),
+    }
+}
+
+fn transcription_failed_status_hint(locale: QcLocale, has_wav: bool) -> String {
+    match (locale, has_wav) {
+        (QcLocale::Ja, true) => "音声変換失敗(録音保持)。再試行または再保存可".to_string(),
+        (QcLocale::Ja, false) => "音声変換に失敗しました。そのまま再保存できます".to_string(),
+        (QcLocale::En, true) => "Transcription failed (audio kept). Retry or save as-is.".to_string(),
+        (QcLocale::En, false) => "Transcription failed. You can retry or save as-is.".to_string(),
+    }
+}
+
+fn draft_restored_status_hint(locale: QcLocale, snap_count: usize, has_wav: bool) -> String {
+    match locale {
+        QcLocale::Ja => match (snap_count > 0, has_wav) {
+            (true, true) => format!("未保存の下書きを復元しました(画像{snap_count}枚・録音あり)"),
+            (true, false) => format!("未保存の下書きを復元しました(画像{snap_count}枚)"),
+            (false, true) => "未保存の下書きを復元しました(録音あり)".to_string(),
+            (false, false) => "未保存の下書きを復元しました".to_string(),
+        },
+        QcLocale::En => match (snap_count > 0, has_wav) {
+            (true, true) => format!("Restored unsaved draft ({snap_count} image(s), audio kept)"),
+            (true, false) => format!("Restored unsaved draft ({snap_count} image(s))"),
+            (false, true) => "Restored unsaved draft (audio kept)".to_string(),
+            (false, false) => "Restored unsaved draft".to_string(),
+        },
+    }
+}
+
+fn normalize_edit_newlines(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n").replace('\n', "\r\n")
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct QcPendingDraftManifest {
+    version: u32,
+    text: String,
+    #[serde(default)]
+    snapshot_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wav_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StagedDraft {
+    text: String,
+    snapshots: Vec<Vec<u8>>,
+    wav_path: Option<PathBuf>,
+}
+
+fn pending_draft_manifest_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(QC_PENDING_DRAFT_FILE)
+}
+
+fn pending_draft_assets_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join(QC_PENDING_DRAFT_ASSETS_DIR)
+}
+
+fn has_staged_draft(data_dir: &Path) -> bool {
+    pending_draft_manifest_path(data_dir).is_file()
+}
+
+fn stage_pending_draft(
+    data_dir: &Path,
+    text: &str,
+    snapshots: &[Vec<u8>],
+    wav_path: Option<&Path>,
+) -> Result<(), String> {
+    if text.len() > MAX_DRAFT_TEXT_BYTES {
+        return Err("quick capture draft text exceeds maximum size".to_string());
+    }
+    if snapshots.len() > MAX_DRAFT_SNAPSHOTS {
+        return Err("quick capture draft snapshot count exceeds maximum".to_string());
+    }
+    let total_bytes = text.len() + snapshots.iter().map(Vec::len).sum::<usize>();
+    if total_bytes > MAX_DRAFT_TOTAL_BYTES {
+        return Err("quick capture draft exceeds maximum total size".to_string());
+    }
+
+    let assets_dir = pending_draft_assets_dir(data_dir);
+    let mut snapshot_files = Vec::with_capacity(snapshots.len());
+    for (idx, png) in snapshots.iter().enumerate() {
+        let name = format!("snap-{idx:03}.png");
+        write_atomic_bytes(&assets_dir.join(&name), png)
+            .map_err(|e| format!("stage draft snapshot failed: {e}"))?;
+        snapshot_files.push(name);
+    }
+
+    // Remove leftover snapshot files from a larger earlier draft.
+    if let Ok(entries) = std::fs::read_dir(&assets_dir) {
+        for entry in entries.flatten() {
+            if let Some(name) = entry.file_name().to_str() {
+                if name.starts_with("snap-") && name.ends_with(".png") && !snapshot_files.iter().any(|f| f == name) {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
+
+    let manifest = QcPendingDraftManifest {
+        version: 1,
+        text: text.to_string(),
+        snapshot_files,
+        wav_path: wav_path.map(|p| p.to_string_lossy().into_owned()),
+    };
+    let serialized = serde_json::to_vec(&manifest)
+        .map_err(|e| format!("serialize draft manifest failed: {e}"))?;
+    write_atomic_bytes(&pending_draft_manifest_path(data_dir), &serialized)
+        .map_err(|e| format!("stage draft manifest failed: {e}"))
+}
+
+fn load_staged_draft(data_dir: &Path) -> Result<Option<StagedDraft>, String> {
+    let manifest_path = pending_draft_manifest_path(data_dir);
+    if !manifest_path.is_file() {
+        return Ok(None);
+    }
+    let raw = std::fs::read(&manifest_path)
+        .map_err(|e| format!("read draft manifest failed: {e}"))?;
+    let manifest: QcPendingDraftManifest = serde_json::from_slice(&raw)
+        .map_err(|e| format!("parse draft manifest failed: {e}"))?;
+
+    let assets_dir = pending_draft_assets_dir(data_dir);
+    let mut snapshots = Vec::new();
+    let mut total_bytes = manifest.text.len();
+    for file_name in manifest.snapshot_files.iter().take(MAX_DRAFT_SNAPSHOTS) {
+        if file_name.contains('/') || file_name.contains('\\') || file_name.contains("..") {
+            continue;
+        }
+        let path = assets_dir.join(file_name);
+        if let Ok(bytes) = std::fs::read(&path) {
+            if total_bytes.saturating_add(bytes.len()) <= MAX_DRAFT_TOTAL_BYTES {
+                total_bytes = total_bytes.saturating_add(bytes.len());
+                snapshots.push(bytes);
+            }
+        }
+    }
+
+    let wav_path = manifest
+        .wav_path
+        .map(PathBuf::from)
+        .filter(|p| p.is_file());
+
+    if manifest.text.trim().is_empty() && snapshots.is_empty() && wav_path.is_none() {
+        return Ok(None);
+    }
+
+    Ok(Some(StagedDraft {
+        text: manifest.text,
+        snapshots,
+        wav_path,
+    }))
+}
+
+fn clear_staged_draft(data_dir: &Path) {
+    let _ = std::fs::remove_file(pending_draft_manifest_path(data_dir));
+    let _ = std::fs::remove_dir_all(pending_draft_assets_dir(data_dir));
+}
 
 #[derive(Debug, Clone, Copy)]
 struct QcTheme {
@@ -265,7 +473,18 @@ static CLASS_REGISTERED: AtomicBool = AtomicBool::new(false);
 static POPUP_HWND: AtomicIsize = AtomicIsize::new(0);
 static QC_WAV_SEQ: AtomicU64 = AtomicU64::new(1);
 
+unsafe fn set_saving_controls_enabled(hwnd: HWND, enabled: bool) {
+    for id in [ID_BTN_SAVE, ID_BTN_CAPTURE, ID_BTN_MIC] {
+        if let Ok(btn) = GetDlgItem(Some(hwnd), id as i32) {
+            let _ = EnableWindow(btn, enabled);
+            let _ = InvalidateRect(Some(btn), None, true);
+        }
+    }
+    let _ = InvalidateRect(Some(hwnd), None, false);
+}
+
 unsafe fn hide_quick_capture_popup(hwnd: HWND) {
+    let mut dir_to_clear: Option<PathBuf> = None;
     if let Ok(mut guard) = ACTIVE_CTX.lock() {
         if let Some(ctx) = guard.as_mut() {
             if let Some(mic) = ctx.mic.take() {
@@ -276,11 +495,22 @@ unsafe fn hide_quick_capture_popup(hwnd: HWND) {
                 &mut ctx.transcription_gen,
                 &mut ctx.pending_mic_result,
             );
+            reset_save_fields(
+                &mut ctx.saving,
+                &mut ctx.save_gen,
+                &mut ctx.pending_save_result,
+            );
+            ctx.pending_wav_path = None;
             ctx.snapshots.clear();
             ctx.status_hint.clear();
+            dir_to_clear = Some(ctx.data_dir.clone());
             let _ = SetWindowTextW(HWND(ctx.edit_hwnd as *mut _), w!(""));
         }
     }
+    if let Some(dir) = dir_to_clear {
+        clear_staged_draft(&dir);
+    }
+    set_saving_controls_enabled(hwnd, true);
     POPUP_OPEN.store(false, Ordering::Release);
     let _ = ShowWindow(hwnd, SW_HIDE);
 }
@@ -310,6 +540,23 @@ struct QuickCaptureContext {
     transcribing: bool,
     transcription_gen: u64,
     pending_mic_result: Option<(u64, Result<String, String>)>,
+    saving: bool,
+    save_gen: u64,
+    pending_save_result: Option<(u64, SaveWorkerOutcome)>,
+    pending_wav_path: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SaveWorkerOutcome {
+    Saved(Option<PathBuf>),
+    TranscriptionFailed {
+        error: String,
+        wav_path: Option<PathBuf>,
+    },
+    SaveFailed {
+        error: String,
+        transcribed_text: Option<String>,
+    },
 }
 
 static ACTIVE_CTX: Mutex<Option<Box<QuickCaptureContext>>> = Mutex::new(None);
@@ -434,6 +681,114 @@ where
     })
 }
 
+fn decide_save_action(saving: bool, save_gen: &mut u64) -> Option<u64> {
+    if saving {
+        return None;
+    }
+    *save_gen = save_gen.wrapping_add(1);
+    Some(*save_gen)
+}
+
+fn reset_save_fields(
+    saving: &mut bool,
+    save_gen: &mut u64,
+    pending_save_result: &mut Option<(u64, SaveWorkerOutcome)>,
+) {
+    *save_gen = save_gen.wrapping_add(1);
+    *saving = false;
+    *pending_save_result = None;
+}
+
+fn store_save_result(
+    current_gen: u64,
+    pending_save_result: &mut Option<(u64, SaveWorkerOutcome)>,
+    job_gen: u64,
+    outcome: SaveWorkerOutcome,
+) -> bool {
+    if current_gen != job_gen {
+        return false;
+    }
+    *pending_save_result = Some((job_gen, outcome));
+    true
+}
+
+fn take_matching_save_result(
+    popup_open: bool,
+    current_gen: u64,
+    saving: &mut bool,
+    pending_save_result: &mut Option<(u64, SaveWorkerOutcome)>,
+    msg_gen: u64,
+) -> Option<SaveWorkerOutcome> {
+    if !popup_open || current_gen != msg_gen {
+        if pending_save_result
+            .as_ref()
+            .is_some_and(|(stored_gen, _)| *stored_gen == msg_gen)
+        {
+            *pending_save_result = None;
+        }
+        return None;
+    }
+    *saving = false;
+    match pending_save_result.take() {
+        Some((stored_gen, outcome)) if stored_gen == msg_gen => Some(outcome),
+        Some(other) => {
+            *pending_save_result = Some(other);
+            None
+        }
+        None => None,
+    }
+}
+
+fn execute_transactional_save<T, S>(
+    data_dir: &Path,
+    mut body: String,
+    snapshots: &[Vec<u8>],
+    existing_wav_path: Option<PathBuf>,
+    transcribe_step: Option<T>,
+    save_step: S,
+) -> SaveWorkerOutcome
+where
+    T: FnOnce(&Path) -> Result<String, (String, Option<PathBuf>)>,
+    S: FnOnce(&Path, &str, &[Vec<u8>]) -> Result<Option<PathBuf>, String>,
+{
+    let _ = stage_pending_draft(data_dir, &body, snapshots, existing_wav_path.as_deref());
+
+    let mut transcribed_text: Option<String> = None;
+    if let Some(transcribe) = transcribe_step {
+        match transcribe(data_dir) {
+            Ok(txt) => {
+                if !txt.is_empty() {
+                    body = merge_transcript_text(&body, &txt);
+                    transcribed_text = Some(txt);
+                }
+                let _ = stage_pending_draft(data_dir, &body, snapshots, None);
+            }
+            Err((error, wav_path)) => {
+                let effective_wav = wav_path.or(existing_wav_path);
+                let _ = stage_pending_draft(data_dir, &body, snapshots, effective_wav.as_deref());
+                return SaveWorkerOutcome::TranscriptionFailed {
+                    error,
+                    wav_path: effective_wav,
+                };
+            }
+        }
+    }
+
+    match save_step(data_dir, &body, snapshots) {
+        Ok(saved_path) => {
+            clear_staged_draft(data_dir);
+            SaveWorkerOutcome::Saved(saved_path)
+        }
+        Err(error) => {
+            let _ = stage_pending_draft(data_dir, &body, snapshots, None);
+            SaveWorkerOutcome::SaveFailed {
+                error,
+                transcribed_text,
+            }
+        }
+    }
+}
+
 #[repr(C)]
 struct DrawItemStruct {
     ctl_type: u32,
@@ -535,6 +890,31 @@ fn emit_open_scrap(
     }
 }
 
+fn apply_vision_ocr_outcome(
+    target_path: &Path,
+    marker: &str,
+    ocr_result: Result<String, String>,
+    locale: QcLocale,
+    sender: Option<&EventSender>,
+) -> Result<bool, String> {
+    let replacement = match ocr_result {
+        Ok(text) if !text.trim().is_empty() => text
+            .lines()
+            .map(|l| format!("> {l}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Ok(_) | Err(_) => format_vision_ocr_fallback(locale).to_string(),
+    };
+    let replaced = ScrapStore::replace_marker_in_file(target_path, marker, &replacement)
+        .map_err(|e| format!("vision ocr scrap update failed: {e}"))?;
+    if replaced {
+        if let Some(tx) = sender {
+            emit_open_scrap(target_path, tx, None, Some((marker, &replacement)));
+        }
+    }
+    Ok(replaced)
+}
+
 /// Appends Quick Capture text and optional PNG snapshots (`./assets/...`) to today's daily scrap
 /// and triggers background Vision AI OCR for snapshots when a vision provider is configured.
 pub fn submit_quick_capture_with_snapshots(
@@ -550,7 +930,10 @@ pub fn submit_quick_capture_with_snapshots(
 
     let cfg = JsonConfigStore::new(data_dir.join("config.json"));
     let scrap_dir = ScrapStore::resolve_scrap_dir(&cfg.scrap_dir());
+    std::fs::create_dir_all(&scrap_dir)
+        .map_err(|e| format!("failed to create scrap dir: {e}"))?;
     let scrap_dir_str = scrap_dir.to_string_lossy().into_owned();
+    let locale = load_qc_locale(data_dir);
     let vision_cfg = if !snapshots.is_empty() {
         load_vision_ocr_config(data_dir)
     } else {
@@ -600,24 +983,14 @@ pub fn submit_quick_capture_with_snapshots(
         let sender_cloned = event_sender.cloned();
         std::thread::spawn(move || {
             for (marker, b64) in ocr_jobs {
-                let replacement = match crate::llm::query_vision_sync(&prompt, &b64, "image/png", &llm_cfg) {
-                    Ok(text) => text
-                        .lines()
-                        .map(|l| format!("> {l}"))
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                    Err(e) => format!("> (画像OCR失敗: {e})"),
-                };
-                if let Ok(content) = std::fs::read_to_string(&target_path) {
-                    if content.contains(&marker) {
-                        let updated = content.replacen(&marker, &replacement, 1);
-                        if syki_core::storage::atomic::write_atomic_bytes(&target_path, updated.as_bytes()).is_ok() {
-                            if let Some(ref tx) = sender_cloned {
-                                emit_open_scrap(&target_path, tx, None, Some((&marker, &replacement)));
-                            }
-                        }
-                    }
-                }
+                let ocr_result = crate::llm::query_vision_sync(&prompt, &b64, "image/png", &llm_cfg);
+                let _ = apply_vision_ocr_outcome(
+                    &target_path,
+                    &marker,
+                    ocr_result,
+                    locale,
+                    sender_cloned.as_ref(),
+                );
             }
         });
     }
@@ -720,7 +1093,7 @@ fn start_mic_capture() -> MicCaptureState {
     }
 }
 
-fn stop_mic_and_transcribe(data_dir: &Path, mut mic: MicCaptureState) -> Result<String, String> {
+fn stop_mic_to_wav(data_dir: &Path, mut mic: MicCaptureState) -> Result<PathBuf, String> {
     mic.stop.store(true, Ordering::Release);
     if let Some(j) = mic.join.take() {
         let _ = j.join();
@@ -738,11 +1111,27 @@ fn stop_mic_and_transcribe(data_dir: &Path, mut mic: MicCaptureState) -> Result<
     let _ = std::fs::create_dir_all(&cache_dir);
     let wav_path = next_qc_wav_path(&cache_dir);
     write_atomic_bytes(&wav_path, &wav).map_err(|e| e.to_string())?;
-    let res = speech::transcribe_wav_file(data_dir, &wav_path, "ja");
+    Ok(wav_path)
+}
+
+fn transcribe_staged_wav(data_dir: &Path, wav_path: &Path) -> Result<String, String> {
+    let res = speech::transcribe_wav_file(data_dir, wav_path, "ja");
     if res.is_ok() {
-        let _ = std::fs::remove_file(&wav_path);
+        let _ = std::fs::remove_file(wav_path);
     }
     res
+}
+
+fn stop_mic_and_transcribe_with_wav(
+    data_dir: &Path,
+    mic: MicCaptureState,
+) -> Result<String, (String, Option<PathBuf>)> {
+    let wav_path = stop_mic_to_wav(data_dir, mic).map_err(|err| (err, None))?;
+    transcribe_staged_wav(data_dir, &wav_path).map_err(|err| (err, Some(wav_path)))
+}
+
+fn stop_mic_and_transcribe(data_dir: &Path, mic: MicCaptureState) -> Result<String, String> {
+    stop_mic_and_transcribe_with_wav(data_dir, mic).map_err(|(err, _)| err)
 }
 
 unsafe extern "system" fn edit_subclass_proc(
@@ -781,8 +1170,9 @@ unsafe extern "system" fn edit_subclass_proc(
 unsafe fn draw_round_button(dis: &DrawItemStruct) {
     let id = dis.ctl_id as usize;
     let pressed = (dis.item_state & ODS_SELECTED) != 0;
+    let disabled = (dis.item_state & ODS_DISABLED) != 0;
 
-    let (theme, icon_font, hint_font, snap_cnt, is_rec) = if let Ok(guard) = ACTIVE_CTX.lock() {
+    let (theme, icon_font, hint_font, snap_cnt, is_rec, is_saving) = if let Ok(guard) = ACTIVE_CTX.lock() {
         if let Some(ctx) = guard.as_ref() {
             (
                 ctx.theme,
@@ -790,6 +1180,7 @@ unsafe fn draw_round_button(dis: &DrawItemStruct) {
                 ctx.hint_font,
                 ctx.snapshots.len(),
                 ctx.mic.is_some(),
+                ctx.saving,
             )
         } else {
             return;
@@ -797,6 +1188,8 @@ unsafe fn draw_round_button(dis: &DrawItemStruct) {
     } else {
         return;
     };
+
+    let is_disabled = disabled || (is_saving && id != ID_BTN_CANCEL);
 
     let (glyph, badge, is_save, active_rec) = match id {
         ID_BTN_SAVE => ("\u{E724}", String::new(), true, false),
@@ -811,7 +1204,9 @@ unsafe fn draw_round_button(dis: &DrawItemStruct) {
         _ => ("", String::new(), false, false),
     };
 
-    let fill_col = if is_save {
+    let fill_col = if is_disabled {
+        theme.btn
+    } else if is_save {
         if pressed { theme.btn_save_pressed } else { theme.btn_save }
     } else if active_rec {
         theme.btn_rec
@@ -820,14 +1215,18 @@ unsafe fn draw_round_button(dis: &DrawItemStruct) {
     } else {
         theme.btn
     };
-    let border_col = if is_save {
+    let border_col = if is_disabled {
+        theme.border
+    } else if is_save {
         theme.btn_save
     } else if active_rec {
         theme.btn_rec
     } else {
         theme.border
     };
-    let txt_col = if is_save {
+    let txt_col = if is_disabled {
+        theme.hint
+    } else if is_save {
         theme.text_on_save
     } else if active_rec {
         0x00FF_FFFF
@@ -972,11 +1371,14 @@ unsafe extern "system" fn quick_capture_wnd_proc(
             let cmd_id = w_param.0 & 0xFFFF;
             let notify = (w_param.0 >> 16) as u32;
             if cmd_id == ID_BTN_CAPTURE && (notify == BN_CLICKED || l_param.0 == 0) {
-                let accent_bgr = ACTIVE_CTX
+                let (is_saving, accent_bgr) = ACTIVE_CTX
                     .lock()
                     .ok()
-                    .and_then(|g| g.as_ref().map(|c| c.theme.btn_save))
-                    .unwrap_or(0x00C2_7400);
+                    .and_then(|g| g.as_ref().map(|c| (c.saving, c.theme.btn_save)))
+                    .unwrap_or((false, 0x00C2_7400));
+                if is_saving {
+                    return LRESULT(0);
+                }
                 let _ = ShowWindow(hwnd, SW_HIDE);
                 std::thread::sleep(std::time::Duration::from_millis(80));
                 if let Ok(Some(png)) = imgcap::capture_region_interactive_with_accent(accent_bgr) {
@@ -998,6 +1400,9 @@ unsafe extern "system" fn quick_capture_wnd_proc(
             } else if cmd_id == ID_BTN_MIC && (notify == BN_CLICKED || l_param.0 == 0) {
                 let stop_job = if let Ok(mut guard) = ACTIVE_CTX.lock() {
                     if let Some(ctx) = guard.as_mut() {
+                        if ctx.saving {
+                            return LRESULT(0);
+                        }
                         match decide_mic_button_action(
                             ctx.mic.is_some(),
                             ctx.transcribing,
@@ -1067,51 +1472,193 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                 }
                 return LRESULT(0);
             } else if cmd_id == ID_BTN_SAVE && (notify == BN_CLICKED || l_param.0 == 0) {
-                let payload = if let Ok(mut guard) = ACTIVE_CTX.lock() {
+                let save_job = if let Ok(mut guard) = ACTIVE_CTX.lock() {
                     if let Some(ctx) = guard.as_mut() {
-                        let active_mic = ctx.mic.take();
-                        reset_transcription_fields(
-                            &mut ctx.transcribing,
-                            &mut ctx.transcription_gen,
-                            &mut ctx.pending_mic_result,
-                        );
+                        if ctx.saving {
+                            return LRESULT(0);
+                        }
                         let body = read_edit_text(HWND(ctx.edit_hwnd as *mut _));
-                        let snaps = std::mem::take(&mut ctx.snapshots);
-                        ctx.status_hint.clear();
-                        let _ = SetWindowTextW(HWND(ctx.edit_hwnd as *mut _), w!(""));
-                        Some((body, snaps, active_mic, ctx.data_dir.clone(), ctx.event_sender.clone()))
+                        if body.trim().is_empty() && ctx.snapshots.is_empty() && ctx.mic.is_none() {
+                            None
+                        } else if let Some(job_gen) = decide_save_action(ctx.saving, &mut ctx.save_gen) {
+                            let active_mic = ctx.mic.take();
+                            reset_transcription_fields(
+                                &mut ctx.transcribing,
+                                &mut ctx.transcription_gen,
+                                &mut ctx.pending_mic_result,
+                            );
+                            ctx.saving = true;
+                            ctx.pending_save_result = None;
+                            let locale = load_qc_locale(&ctx.data_dir);
+                            ctx.status_hint = saving_status_hint(locale, active_mic.is_some());
+                            let snaps = ctx.snapshots.clone();
+                            let existing_wav = ctx.pending_wav_path.clone();
+                            let _ = stage_pending_draft(
+                                &ctx.data_dir,
+                                &body,
+                                &snaps,
+                                existing_wav.as_deref(),
+                            );
+                            Some((
+                                job_gen,
+                                body,
+                                snaps,
+                                active_mic,
+                                existing_wav,
+                                ctx.data_dir.clone(),
+                                ctx.event_sender.clone(),
+                                hwnd.0 as isize,
+                            ))
+                        } else {
+                            return LRESULT(0);
+                        }
                     } else {
-                        None
+                        return LRESULT(0);
                     }
                 } else {
-                    None
+                    return LRESULT(0);
                 };
-                POPUP_HWND.store(0, Ordering::Release);
-            POPUP_OPEN.store(false, Ordering::Release);
-                let _ = ShowWindow(hwnd, SW_HIDE);
-                if let Some((mut body, snaps, active_mic, dir, sender)) = payload {
-                    std::thread::spawn(move || {
-                        if let Some(mic) = active_mic {
-                            if let Ok(txt) = stop_mic_and_transcribe(&dir, mic) {
-                                if !txt.is_empty() {
-                                    body = merge_transcript_text(&body, &txt);
-                                }
-                            }
+
+                let Some((job_gen, body, snaps, active_mic, existing_wav, dir, sender, target_hwnd)) =
+                    save_job
+                else {
+                    hide_quick_capture_popup(hwnd);
+                    return LRESULT(0);
+                };
+
+                set_saving_controls_enabled(hwnd, false);
+
+                std::thread::spawn(move || {
+                    let transcribe_step = active_mic.map(|mic| {
+                        let body_for_stage = body.clone();
+                        let snaps_for_stage = snaps.clone();
+                        move |data_dir: &Path| {
+                            let wav_path =
+                                stop_mic_to_wav(data_dir, mic).map_err(|err| (err, None))?;
+                            let _ = stage_pending_draft(
+                                data_dir,
+                                &body_for_stage,
+                                &snaps_for_stage,
+                                Some(&wav_path),
+                            );
+                            transcribe_staged_wav(data_dir, &wav_path)
+                                .map_err(|err| (err, Some(wav_path)))
                         }
-                        let _ = submit_quick_capture_with_snapshots(
-                            &dir,
-                            &body,
-                            &snaps,
-                            sender.as_ref(),
-                        );
                     });
-                }
+                    let outcome = execute_transactional_save(
+                        &dir,
+                        body,
+                        &snaps,
+                        existing_wav,
+                        transcribe_step,
+                        |data_dir, text, images| {
+                            submit_quick_capture_with_snapshots(
+                                data_dir,
+                                text,
+                                images,
+                                sender.as_ref(),
+                            )
+                        },
+                    );
+                    let stored = if let Ok(mut guard) = ACTIVE_CTX.lock() {
+                        if let Some(ctx) = guard.as_mut() {
+                            store_save_result(
+                                ctx.save_gen,
+                                &mut ctx.pending_save_result,
+                                job_gen,
+                                outcome,
+                            )
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    if stored
+                        && target_hwnd != 0
+                        && POPUP_HWND.load(Ordering::Acquire) == target_hwnd
+                    {
+                        let _ = PostMessageW(
+                            Some(HWND(target_hwnd as *mut _)),
+                            WM_APP_SAVE_COMPLETED,
+                            WPARAM(job_gen as usize),
+                            LPARAM(0),
+                        );
+                    }
+                });
                 return LRESULT(0);
             } else if cmd_id == ID_BTN_CANCEL {
                 hide_quick_capture_popup(hwnd);
                 return LRESULT(0);
             }
             DefWindowProcW(hwnd, msg, w_param, l_param)
+        }
+        WM_APP_SAVE_COMPLETED => {
+            let msg_gen = w_param.0 as u64;
+            let popup_open = POPUP_OPEN.load(Ordering::Acquire);
+            let matched = if let Ok(mut guard) = ACTIVE_CTX.lock() {
+                if let Some(ctx) = guard.as_mut() {
+                    take_matching_save_result(
+                        popup_open,
+                        ctx.save_gen,
+                        &mut ctx.saving,
+                        &mut ctx.pending_save_result,
+                        msg_gen,
+                    )
+                    .map(|outcome| {
+                        (
+                            outcome,
+                            HWND(ctx.edit_hwnd as *mut _),
+                            load_qc_locale(&ctx.data_dir),
+                        )
+                    })
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            if let Some((outcome, edit, locale)) = matched {
+                match outcome {
+                    SaveWorkerOutcome::Saved(_) => {
+                        hide_quick_capture_popup(hwnd);
+                    }
+                    SaveWorkerOutcome::TranscriptionFailed { wav_path, .. } => {
+                        let has_wav = wav_path.as_ref().is_some_and(|p| p.is_file());
+                        if let Ok(mut guard) = ACTIVE_CTX.lock() {
+                            if let Some(ctx) = guard.as_mut() {
+                                if ctx.save_gen == msg_gen {
+                                    ctx.pending_wav_path = wav_path;
+                                    ctx.status_hint =
+                                        transcription_failed_status_hint(locale, has_wav);
+                                }
+                            }
+                        }
+                        set_saving_controls_enabled(hwnd, true);
+                    }
+                    SaveWorkerOutcome::SaveFailed {
+                        transcribed_text, ..
+                    } => {
+                        if let Some(txt) = transcribed_text {
+                            let existing = read_edit_text(edit);
+                            let combined = merge_transcript_text(&existing, &txt);
+                            let h = HSTRING::from(combined);
+                            let _ = SetWindowTextW(edit, &h);
+                        }
+                        if let Ok(mut guard) = ACTIVE_CTX.lock() {
+                            if let Some(ctx) = guard.as_mut() {
+                                if ctx.save_gen == msg_gen {
+                                    ctx.pending_wav_path = None;
+                                    ctx.status_hint = save_failed_status_hint(locale);
+                                }
+                            }
+                        }
+                        set_saving_controls_enabled(hwnd, true);
+                    }
+                }
+            }
+            LRESULT(0)
         }
         WM_APP_MIC_TRANSCRIBED => {
             let msg_gen = w_param.0 as u64;
@@ -1173,6 +1720,12 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                         &mut ctx.transcription_gen,
                         &mut ctx.pending_mic_result,
                     );
+                    reset_save_fields(
+                        &mut ctx.saving,
+                        &mut ctx.save_gen,
+                        &mut ctx.pending_save_result,
+                    );
+                    ctx.pending_wav_path = None;
                     if ctx.orig_edit_proc != 0 {
                         let _ = SetWindowLongPtrW(
                             HWND(ctx.edit_hwnd as *mut _),
@@ -1230,6 +1783,11 @@ pub fn open_quick_capture_popup(data_dir: PathBuf, event_sender: Option<EventSen
     let existing = POPUP_HWND.load(Ordering::Acquire);
     if existing != 0 && unsafe { IsWindow(Some(HWND(existing as *mut _))).as_bool() } {
         let hwnd = HWND(existing as *mut _);
+        let restored = if has_staged_draft(&data_dir) {
+            load_staged_draft(&data_dir).ok().flatten()
+        } else {
+            None
+        };
         let edit_hwnd = if let Ok(mut guard) = ACTIVE_CTX.lock() {
             if let Some(ctx) = guard.as_mut() {
                 ctx.data_dir = data_dir;
@@ -1239,11 +1797,30 @@ pub fn open_quick_capture_popup(data_dir: PathBuf, event_sender: Option<EventSen
                     &mut ctx.transcription_gen,
                     &mut ctx.pending_mic_result,
                 );
-                ctx.snapshots.clear();
-                ctx.status_hint.clear();
+                reset_save_fields(
+                    &mut ctx.saving,
+                    &mut ctx.save_gen,
+                    &mut ctx.pending_save_result,
+                );
                 let eh = HWND(ctx.edit_hwnd as *mut _);
-                unsafe {
-                    let _ = SetWindowTextW(eh, w!(""));
+                if let Some(draft) = restored {
+                    let locale = load_qc_locale(&ctx.data_dir);
+                    let snap_count = draft.snapshots.len();
+                    let has_wav = draft.wav_path.is_some();
+                    ctx.snapshots = draft.snapshots;
+                    ctx.pending_wav_path = draft.wav_path;
+                    ctx.status_hint = draft_restored_status_hint(locale, snap_count, has_wav);
+                    let h = HSTRING::from(normalize_edit_newlines(&draft.text));
+                    unsafe {
+                        let _ = SetWindowTextW(eh, &h);
+                    }
+                } else {
+                    ctx.snapshots.clear();
+                    ctx.pending_wav_path = None;
+                    ctx.status_hint.clear();
+                    unsafe {
+                        let _ = SetWindowTextW(eh, w!(""));
+                    }
                 }
                 Some(eh)
             } else {
@@ -1253,6 +1830,7 @@ pub fn open_quick_capture_popup(data_dir: PathBuf, event_sender: Option<EventSen
             None
         };
         unsafe {
+            set_saving_controls_enabled(hwnd, true);
             let _ = ShowWindow(hwnd, SW_SHOW);
             let _ = SetForegroundWindow(hwnd);
             if let Some(eh) = edit_hwnd {
@@ -1493,6 +2071,26 @@ fn create_quick_capture_window(
         let bg_brush = CreateSolidBrush(COLORREF(theme.bg));
         let field_brush = CreateSolidBrush(COLORREF(theme.field));
 
+        let restored = if show_now && has_staged_draft(&data_dir) {
+            load_staged_draft(&data_dir).ok().flatten()
+        } else {
+            None
+        };
+        let (init_snapshots, init_wav_path, init_status_hint) = if let Some(draft) = restored {
+            let locale = load_qc_locale(&data_dir);
+            let snap_count = draft.snapshots.len();
+            let has_wav = draft.wav_path.is_some();
+            let h = HSTRING::from(normalize_edit_newlines(&draft.text));
+            let _ = SetWindowTextW(edit_hwnd, &h);
+            (
+                draft.snapshots,
+                draft.wav_path,
+                draft_restored_status_hint(locale, snap_count, has_wav),
+            )
+        } else {
+            (Vec::new(), None, String::new())
+        };
+
         if let Ok(mut guard) = ACTIVE_CTX.lock() {
             *guard = Some(Box::new(QuickCaptureContext {
                 data_dir,
@@ -1505,12 +2103,16 @@ fn create_quick_capture_window(
                 hint_font: if hint_font.is_invalid() { 0 } else { hint_font.0 as isize },
                 icon_font: if icon_font.is_invalid() { 0 } else { icon_font.0 as isize },
                 theme,
-                snapshots: Vec::new(),
+                snapshots: init_snapshots,
                 mic: None,
-                status_hint: String::new(),
+                status_hint: init_status_hint,
                 transcribing: false,
                 transcription_gen: 0,
                 pending_mic_result: None,
+                saving: false,
+                save_gen: 0,
+                pending_save_result: None,
+                pending_wav_path: init_wav_path,
             }));
         }
 
@@ -1847,5 +2449,240 @@ mod tests {
         handle.join().expect("worker thread join");
         assert_eq!(received_gen, 7);
         assert_eq!(received_res, Ok("async transcript".to_string()));
+    }
+
+    #[test]
+    fn submit_quick_capture_creates_missing_scrap_dir_before_saving_assets() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("syki-qc-firstrun-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let scrap_dir = dir.join("nested").join("scraps");
+        assert!(!scrap_dir.exists());
+        std::fs::write(
+            dir.join("config.json"),
+            serde_json::json!({ "general": { "scrapDir": scrap_dir.to_string_lossy() } }).to_string(),
+        )
+        .unwrap();
+
+        let saved = submit_quick_capture_with_snapshots(
+            &dir,
+            "first run screenshot",
+            &[b"png-bytes".to_vec()],
+            None,
+        )
+        .expect("first-run snapshot save must create scrap_dir")
+        .expect("saved scrap path");
+        assert!(scrap_dir.is_dir());
+        assert!(saved.is_file());
+        let content = std::fs::read_to_string(&saved).unwrap();
+        assert!(content.contains("first run screenshot"));
+        assert!(content.contains("![capture](./assets/"));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn staged_draft_roundtrip_bounds_and_cleanup() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("syki-qc-draft-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        assert!(!has_staged_draft(&dir));
+        assert_eq!(load_staged_draft(&dir).unwrap(), None);
+
+        let wav = dir.join("voice-cache").join("qc-voice-1.wav");
+        write_atomic_bytes(&wav, b"RIFF....WAVE").unwrap();
+        let snaps = vec![b"png-1".to_vec(), b"png-2".to_vec()];
+        stage_pending_draft(&dir, "unsaved note", &snaps, Some(&wav)).unwrap();
+        assert!(has_staged_draft(&dir));
+
+        let loaded = load_staged_draft(&dir).unwrap().expect("staged draft");
+        assert_eq!(loaded.text, "unsaved note");
+        assert_eq!(loaded.snapshots, snaps);
+        assert_eq!(loaded.wav_path, Some(wav.clone()));
+
+        // Oversized snapshot count is rejected.
+        let too_many = vec![b"x".to_vec(); MAX_DRAFT_SNAPSHOTS + 1];
+        assert!(stage_pending_draft(&dir, "ok", &too_many, None).is_err());
+
+        // Shrinking snapshots removes stale extra PNG files.
+        stage_pending_draft(&dir, "shorter", &[b"only-one".to_vec()], None).unwrap();
+        let loaded_after_shrink = load_staged_draft(&dir).unwrap().expect("shrunk draft");
+        assert_eq!(loaded_after_shrink.snapshots, vec![b"only-one".to_vec()]);
+        assert!(!pending_draft_assets_dir(&dir).join("snap-001.png").exists());
+
+        // Cleanup removes manifest and staged assets while leaving voice cache WAV untouched.
+        clear_staged_draft(&dir);
+        assert!(!has_staged_draft(&dir));
+        assert!(!pending_draft_assets_dir(&dir).exists());
+        assert!(wav.is_file());
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn transactional_save_retains_draft_on_save_and_transcription_failures_and_clears_on_ok() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("syki-qc-tx-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let snaps = vec![b"img-bytes".to_vec()];
+
+        // 1. Simulated save failure keeps staged draft on disk.
+        let failed = execute_transactional_save(
+            &dir,
+            "important note".to_string(),
+            &snaps,
+            None,
+            None::<fn(&Path) -> Result<String, (String, Option<PathBuf>)>>,
+            |_, _, _| Err("disk full".to_string()),
+        );
+        assert_eq!(
+            failed,
+            SaveWorkerOutcome::SaveFailed {
+                error: "disk full".to_string(),
+                transcribed_text: None,
+            }
+        );
+        let recovered = load_staged_draft(&dir).unwrap().expect("draft must remain after save failure");
+        assert_eq!(recovered.text, "important note");
+        assert_eq!(recovered.snapshots, snaps);
+
+        // 2. Simulated transcription failure keeps WAV path, text, and snapshots in staged draft.
+        let wav_path = speech::voice_cache_dir(&dir).join("qc-voice-test.wav");
+        write_atomic_bytes(&wav_path, b"RIFFWAVE").unwrap();
+        let wav_clone = wav_path.clone();
+        let tx_failed = execute_transactional_save(
+            &dir,
+            "typed before voice".to_string(),
+            &snaps,
+            None,
+            Some(move |_: &Path| Err(("stt unavailable".to_string(), Some(wav_clone)))),
+            |_, _, _| panic!("save_step must not run when transcription fails"),
+        );
+        assert_eq!(
+            tx_failed,
+            SaveWorkerOutcome::TranscriptionFailed {
+                error: "stt unavailable".to_string(),
+                wav_path: Some(wav_path.clone()),
+            }
+        );
+        assert!(wav_path.is_file(), "WAV file must stay in voice_cache_dir");
+        let recovered_voice = load_staged_draft(&dir).unwrap().expect("draft must remain after transcription failure");
+        assert_eq!(recovered_voice.text, "typed before voice");
+        assert_eq!(recovered_voice.snapshots, snaps);
+        assert_eq!(recovered_voice.wav_path, Some(wav_path.clone()));
+
+        // 3. Successful save removes staged draft immediately.
+        let saved_target = dir.join("2026-12-11.md");
+        let target_clone = saved_target.clone();
+        let ok = execute_transactional_save(
+            &dir,
+            "typed before voice".to_string(),
+            &snaps,
+            Some(wav_path.clone()),
+            None::<fn(&Path) -> Result<String, (String, Option<PathBuf>)>>,
+            move |_, _, _| Ok(Some(target_clone)),
+        );
+        assert_eq!(ok, SaveWorkerOutcome::Saved(Some(saved_target)));
+        assert!(!has_staged_draft(&dir), "staged draft must be removed on confirmed save");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn save_generation_guards_ignore_stale_or_closed_completions() {
+        let mut saving = false;
+        let mut gen = 0u64;
+        let mut pending: Option<(u64, SaveWorkerOutcome)> = None;
+
+        let g1 = decide_save_action(saving, &mut gen).expect("start save 1");
+        assert_eq!(g1, 1);
+        saving = true;
+        assert_eq!(decide_save_action(saving, &mut gen), None);
+
+        assert!(store_save_result(gen, &mut pending, 1, SaveWorkerOutcome::Saved(None)));
+        assert_eq!(
+            take_matching_save_result(true, gen, &mut saving, &mut pending, 1),
+            Some(SaveWorkerOutcome::Saved(None))
+        );
+        assert!(!saving);
+
+        let g2 = decide_save_action(saving, &mut gen).expect("start save 2");
+        assert_eq!(g2, 2);
+        saving = true;
+        reset_save_fields(&mut saving, &mut gen, &mut pending);
+        assert!(!saving);
+        assert_eq!(gen, 3);
+        assert!(!store_save_result(gen, &mut pending, 2, SaveWorkerOutcome::Saved(None)));
+        assert_eq!(
+            take_matching_save_result(true, gen, &mut saving, &mut pending, 2),
+            None
+        );
+
+        // Closed popup discards matching generation result.
+        saving = true;
+        assert!(store_save_result(gen, &mut pending, 3, SaveWorkerOutcome::Saved(None)));
+        assert_eq!(
+            take_matching_save_result(false, gen, &mut saving, &mut pending, 3),
+            None
+        );
+        assert!(pending.is_none());
+    }
+
+    #[test]
+    fn vision_ocr_failure_replaces_marker_with_localized_fallback_without_raw_error() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("syki-qc-ocr-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let scrap_path = dir.join("2026-12-11.md");
+        let marker_ja = "> ⏳ 画像を文字起こし中... (1)";
+        let marker_en = "> ⏳ 画像を文字起こし中... (2)";
+        std::fs::write(
+            &scrap_path,
+            format!("---\n![capture](./assets/a.png)\n{marker_ja}\n\n![capture](./assets/b.png)\n{marker_en}\n"),
+        )
+        .unwrap();
+
+        let replaced_ja = apply_vision_ocr_outcome(
+            &scrap_path,
+            marker_ja,
+            Err("ureq::Error::Transport(ConnectionRefused: 127.0.0.1:11434)".to_string()),
+            QcLocale::Ja,
+            None,
+        )
+        .unwrap();
+        assert!(replaced_ja);
+
+        let replaced_en = apply_vision_ocr_outcome(
+            &scrap_path,
+            marker_en,
+            Err("HTTP 500 internal_server_error stacktrace".to_string()),
+            QcLocale::En,
+            None,
+        )
+        .unwrap();
+        assert!(replaced_en);
+
+        let body = std::fs::read_to_string(&scrap_path).unwrap();
+        assert!(!body.contains("⏳"));
+        assert!(!body.contains("ureq"));
+        assert!(!body.contains("ConnectionRefused"));
+        assert!(!body.contains("HTTP 500"));
+        assert!(body.contains(format_vision_ocr_fallback(QcLocale::Ja)));
+        assert!(body.contains(format_vision_ocr_fallback(QcLocale::En)));
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
