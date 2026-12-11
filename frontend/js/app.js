@@ -303,6 +303,9 @@
     }
     if (!config.general) config.general = {};
     config.general.toolbarLayout = window.ChromeLayout.calmToolbarLayout();
+    if (typeof window.ChromeLayout.calmContextMenuLayout === 'function') {
+      config.general.contextMenuLayout = window.ChromeLayout.calmContextMenuLayout();
+    }
     calmToolbarApplied = true;
   }
 
@@ -7650,14 +7653,24 @@
     }
   }
 
-  function toggleEncoding() {
+  function setEncoding(nextEncoding) {
     const tab = getActiveTab();
-    if (!tab) return;
-    tab.encoding = (tab.encoding === 'UTF-8') ? 'Shift_JIS' : 'UTF-8';
-    statEncoding.textContent = tab.encoding;
+    if (!tab) return false;
+    const target = nextEncoding === 'Shift_JIS' ? 'Shift_JIS' : 'UTF-8';
+    const current = tab.encoding || 'UTF-8';
+    if (current === target) return false;
+    tab.encoding = target;
+    if (statEncoding) statEncoding.textContent = tab.encoding;
     tab.isDirty = true;
     renderTabs();
     showMessage(t('encodingSwitched', { enc: tab.encoding }), 3000);
+    return true;
+  }
+
+  function toggleEncoding() {
+    const tab = getActiveTab();
+    if (!tab) return;
+    setEncoding((tab.encoding === 'UTF-8') ? 'Shift_JIS' : 'UTF-8');
   }
 
   // The AI item of the status bar (its label and its popover of switches) follows the config; see status_ai.js.
@@ -7730,6 +7743,8 @@
 
   function renderPiiStatus() {
     if (!statPii) return;
+    const cloud = isCloudEndpoint(config && config.text);
+    statPii.classList.toggle('hidden', !cloud);
     const on = isPiiMaskActive();
     statPii.classList.toggle('status-disabled', !on);
     statPii.setAttribute('aria-pressed', on ? 'true' : 'false');
@@ -7755,6 +7770,7 @@
       groups: current.groups
     });
     renderPiiStatus();
+    refreshStatusAI();
     syncPiiMaskSettingsUi();
     if (typeof showMessage === 'function') {
       showMessage(nextEnabled ? t('statPiiOnMsg') : t('statPiiOffMsg'), 2000);
@@ -7769,6 +7785,7 @@
       statHighContrast.textContent = on ? t('statHighContrastOn') : t('statHighContrastOff');
       statHighContrast.title = on ? t('statHighContrastOnTooltip') : t('statHighContrastTooltip');
       statHighContrast.setAttribute('aria-pressed', on ? 'true' : 'false');
+      statHighContrast.classList.toggle('hidden', !on);
     }
     const cfgBtn = document.getElementById('cfg-high-contrast');
     if (cfgBtn) {
@@ -7987,9 +8004,11 @@
       t,
       getConfig: () => config,
       isConfigured: () => isLlmConfigured(false),
+      isPiiActive: () => isPiiMaskActive(),
       actions: {
         prediction: toggleAutocomplete,
         voice: toggleVoiceRefine,
+        pii: togglePiiMask,
         openSettings: () => {
           openSettings('model');
         },
@@ -14600,6 +14619,9 @@ OUTPUT FORMAT:
     forgetContextTabUnlessOnTab(resolvedTarget);
     syncTabsSubmenu();
     if (agentBridge) agentBridge.syncHarnessContextMenuItems();
+    if (window.ChromeLayout && typeof window.ChromeLayout.syncDividers === 'function') {
+      window.ChromeLayout.syncDividers('context');
+    }
     if (window.ChromeLayout && !window.ChromeLayout.hasVisibleItems('context')) {
       return;
     }
@@ -15089,7 +15111,90 @@ OUTPUT FORMAT:
     });
   }
 
-  statEncoding.onclick = () => toggleEncoding();
+  if (statEncoding) {
+    const encodingPopover = document.getElementById('encoding-popover');
+    const encodingOptUtf8 = document.getElementById('encoding-opt-utf8');
+    const encodingOptSjis = document.getElementById('encoding-opt-sjis');
+    const encodingOpts = [encodingOptUtf8, encodingOptSjis].filter(Boolean);
+
+    const renderEncodingPopover = () => {
+      const tab = getActiveTab();
+      const cur = (tab && tab.encoding) || (statEncoding && statEncoding.textContent) || 'UTF-8';
+      encodingOpts.forEach((btn) => {
+        const active = btn.getAttribute('data-encoding') === cur;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+    };
+
+    const positionEncodingPopover = () => {
+      if (!encodingPopover) return;
+      const r = statEncoding.getBoundingClientRect();
+      encodingPopover.style.right = `${Math.max(8, Math.round(window.innerWidth - r.right))}px`;
+      encodingPopover.style.bottom = `${Math.round(window.innerHeight - r.top + 6)}px`;
+    };
+
+    let encodingPopController = null;
+    if (encodingPopover && window.A11y && typeof window.A11y.bindPopover === 'function') {
+      encodingPopController = window.A11y.bindPopover({
+        trigger: statEncoding,
+        popover: encodingPopover,
+        initialFocus: () => {
+          const tab = getActiveTab();
+          const cur = (tab && tab.encoding) || 'UTF-8';
+          return cur === 'Shift_JIS' ? encodingOptSjis : encodingOptUtf8;
+        },
+        onOpen: () => renderEncodingPopover(),
+        position: positionEncodingPopover
+      });
+    } else if (encodingPopover) {
+      statEncoding.onclick = (e) => {
+        e.stopPropagation();
+        const willOpen = encodingPopover.classList.contains('hidden');
+        if (willOpen) {
+          renderEncodingPopover();
+          positionEncodingPopover();
+          encodingPopover.classList.remove('hidden');
+          statEncoding.setAttribute('aria-expanded', 'true');
+        } else {
+          encodingPopover.classList.add('hidden');
+          statEncoding.setAttribute('aria-expanded', 'false');
+        }
+      };
+    }
+
+    const closeEncodingPopover = (focusTrigger) => {
+      if (encodingPopController) {
+        encodingPopController.close({ focus: !!focusTrigger });
+      } else if (encodingPopover) {
+        encodingPopover.classList.add('hidden');
+        statEncoding.setAttribute('aria-expanded', 'false');
+        if (focusTrigger && statEncoding.focus) statEncoding.focus();
+      }
+    };
+
+    if (encodingPopover) {
+      encodingPopover.addEventListener('keydown', (e) => {
+        if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+        if (!encodingOpts.length) return;
+        const idx = encodingOpts.indexOf(document.activeElement);
+        const delta = e.key === 'ArrowDown' ? 1 : -1;
+        const next = idx < 0 ? 0 : (idx + delta + encodingOpts.length) % encodingOpts.length;
+        e.preventDefault();
+        encodingOpts[next].focus();
+      });
+    }
+
+    encodingOpts.forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const targetEnc = btn.getAttribute('data-encoding');
+        setEncoding(targetEnc);
+        renderEncodingPopover();
+        closeEncodingPopover(true);
+      };
+    });
+  }
   if (statPii) statPii.onclick = () => togglePiiMask();
   if (statAutosave) statAutosave.onclick = () => toggleAutoSave();
   if (statHighContrast) statHighContrast.onclick = () => toggleHighContrast();
@@ -15333,13 +15438,15 @@ OUTPUT FORMAT:
       statusOverflowMenu.appendChild(row);
     };
 
-    // High Contrast
-    addToggleRow(
-      'High Contrast',
-      statHighContrast,
-      () => (statHighContrast && statHighContrast.getAttribute('aria-pressed') === 'true' ? 'ON' : 'OFF'),
-      () => toggleHighContrast()
-    );
+    // High Contrast (shown only while active; Settings > Appearance is the primary toggle)
+    if (statHighContrast && !statHighContrast.classList.contains('hidden')) {
+      addToggleRow(
+        'High Contrast',
+        statHighContrast,
+        () => (statHighContrast.getAttribute('aria-pressed') === 'true' ? 'ON' : 'OFF'),
+        () => toggleHighContrast()
+      );
+    }
 
     // Zoom controls
     if (statZoom) {
@@ -15395,13 +15502,15 @@ OUTPUT FORMAT:
       );
     }
 
-    // PII Masking
-    addToggleRow(
-      'PII Mask',
-      statPii,
-      () => (statPii && statPii.getAttribute('aria-pressed') === 'true' ? 'ON' : 'OFF'),
-      () => togglePiiMask()
-    );
+    // PII Masking (only for cloud AI endpoints)
+    if (statPii && isCloudEndpoint(config && config.text)) {
+      addToggleRow(
+        'PII Mask',
+        statPii,
+        () => (statPii.getAttribute('aria-pressed') === 'true' ? 'ON' : 'OFF'),
+        () => togglePiiMask()
+      );
+    }
 
     // Autosave
     addToggleRow(
@@ -15412,12 +15521,43 @@ OUTPUT FORMAT:
     );
 
     // Encoding (UTF-8 / Shift_JIS)
-    addToggleRow(
-      'Encoding',
-      statEncoding,
-      () => (statEncoding && statEncoding.textContent) || 'UTF-8',
-      () => toggleEncoding()
-    );
+    if (statEncoding) {
+      const row = document.createElement('div');
+      row.className = 'status-overflow-row';
+      const label = document.createElement('span');
+      label.className = 'status-overflow-label';
+      label.textContent = 'Encoding';
+      const group = document.createElement('div');
+      group.className = 'status-overflow-zoom-group';
+
+      const makeEncBtn = (enc) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'status-overflow-action';
+        b.textContent = enc;
+        const sync = () => {
+          const cur = (statEncoding && statEncoding.textContent) || 'UTF-8';
+          b.setAttribute('aria-pressed', cur === enc ? 'true' : 'false');
+        };
+        sync();
+        b.onclick = (e) => {
+          e.stopPropagation();
+          setEncoding(enc);
+          syncUtf8();
+          syncSjis();
+        };
+        return { btn: b, sync };
+      };
+      const u = makeEncBtn('UTF-8');
+      const s = makeEncBtn('Shift_JIS');
+      const syncUtf8 = u.sync;
+      const syncSjis = s.sync;
+      group.appendChild(u.btn);
+      group.appendChild(s.btn);
+      row.appendChild(label);
+      row.appendChild(group);
+      statusOverflowMenu.appendChild(row);
+    }
   }
 
   let statusOverflowController = null;
@@ -18289,6 +18429,8 @@ OUTPUT FORMAT:
             calmToolbarApplied = false;
             const savedLayout = fileConfig.general && fileConfig.general.toolbarLayout;
             if (!savedLayout || typeof savedLayout !== 'object') config.general.toolbarLayout = { order: [], hidden: [] };
+            const savedContextLayout = fileConfig.general && fileConfig.general.contextMenuLayout;
+            if (!savedContextLayout || typeof savedContextLayout !== 'object') config.general.contextMenuLayout = { order: [], hidden: [] };
           }
           if (fileConfig.shortcuts) config.shortcuts = Object.assign({}, DEFAULT_SHORTCUTS, config.shortcuts, usableShortcuts(fileConfig.shortcuts));
           migrateInsertLineShortcuts();
@@ -18312,6 +18454,7 @@ OUTPUT FORMAT:
           applyChromeLayout(); // a no-op unless the backend copy differs from what is applied
           updateShortcutLabels();
           updateActionStatus();
+          renderPiiStatus();
           renderAutosaveStatus();
           renderImeStatus();
           if (shortcutMigrationDirty) {
@@ -19002,7 +19145,7 @@ OUTPUT FORMAT:
     try {
       // The toolbar layout in effect goes with the flag: a profile with no config file starts with the calm toolbar, and a config file
       // that has no layout would turn it into "show everything" on the next start (applyCalmToolbarForNewProfile).
-      const saved = window.backend && window.backend.saveConfig ? window.backend.saveConfig(FR.welcomeConfigJson({ toolbarLayout: config.general.toolbarLayout })) : null;
+      const saved = window.backend && window.backend.saveConfig ? window.backend.saveConfig(FR.welcomeConfigJson({ toolbarLayout: config.general.toolbarLayout, contextMenuLayout: config.general.contextMenuLayout })) : null;
       if (saved && typeof saved.catch === 'function') saved.catch((e) => console.warn('Failed to remember the welcome note:', e));
     } catch (e) {
       console.warn('Failed to remember the welcome note:', e);
