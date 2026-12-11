@@ -66,7 +66,7 @@ body.dark-theme {
   --tab-hit-w: 36px;
   --tab-open-w: 200px;
   --tab-h: 30px;
-  --tab-h-min: 20px;
+  --tab-h-min: var(--target-min);
   --tab-dot: 5px;
   --tab-open-ms: 220ms;
   --tab-open-delay: 120ms;
@@ -330,8 +330,8 @@ body.dark-theme {
   cursor: help;
 }
 
-/* The close mark is there for the row under the pointer, the keyboard's row and the selected one; the row is its height and 24px
-   wide (the ::before reaches 6px further each way), so it is never aimed at by a hair. */
+/* The close mark is there for the row under the pointer, the keyboard's row and the selected one; its native bounding box meets
+   --target-min (24px x 24px, WCAG 2.2 SC 2.5.8 / Technique C42) without a pseudo-element hit-box expansion. */
 .tab-item .tab-close {
   position: relative;
   flex: none;
@@ -339,13 +339,15 @@ body.dark-theme {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: var(--target-min);
+  height: var(--target-min);
+  min-width: var(--target-min);
+  min-height: var(--target-min);
   padding: 0;
   border: 0;
   border-radius: 50%;
   background: transparent;
-  margin-right: 4px;
+  margin-right: 2px;
   font-size: 14px;
   line-height: 1;
   color: inherit;
@@ -353,11 +355,6 @@ body.dark-theme {
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.15s ease var(--tab-delay), background-color 0.12s ease, color 0.12s ease;
-}
-.tab-item .tab-close::before {
-  content: '';
-  position: absolute;
-  inset: -4px;
 }
 .tab-index:is(:hover, :focus-within) .tab-item:is(:hover, :focus-visible, :focus-within, .active) .tab-close {
   opacity: 1;
@@ -494,7 +491,7 @@ body.dark-theme {
   margin: 0 0 0 6px;
 }
 .tab-index[data-side="right"] .tab-item .tab-close {
-  margin: 0 0 0 4px;
+  margin: 0 0 0 2px;
 }
 
 /* The text keeps its place: the number gutter and the text of the left page start after the strip, so the strip never covers a
@@ -1709,8 +1706,10 @@ body:not([data-view="side"]) #btn-secondary-sync {
   position: absolute;
   right: 110px;
   z-index: 7;
-  width: 26px;
-  height: 22px;
+  min-width: var(--target-min);
+  width: 28px;
+  min-height: var(--target-min);
+  height: var(--target-min);
   padding: 0;
   align-items: center;
   justify-content: center;
@@ -2543,6 +2542,68 @@ span.katex-error {
   .status-ai-track, .status-ai-track::after { transition: none; }
 }
 
+.encoding-popover {
+  position: fixed;
+  z-index: 1200;
+  width: 156px;
+  padding: 6px 0;
+  background: var(--bg-context);
+  border: 1px solid var(--border-color, #3e403a);
+  border-radius: 6px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  color: var(--text-main);
+  font-size: 12px;
+}
+.encoding-popover.hidden {
+  display: none !important;
+}
+.encoding-popover-title {
+  padding: 3px 12px 5px;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--text-muted);
+}
+.encoding-popover-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 4px;
+}
+.encoding-popover-opt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-soft, var(--text-main));
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.encoding-popover-opt:hover {
+  background: var(--bg-btn);
+  color: var(--text-main);
+}
+.encoding-popover-opt:focus-visible {
+  outline-offset: -2px;
+}
+.encoding-popover-opt.is-active {
+  background: var(--bg-btn);
+  color: var(--text-main);
+  font-weight: 500;
+}
+.encoding-popover-opt .encoding-check {
+  opacity: 0;
+  flex-shrink: 0;
+}
+.encoding-popover-opt.is-active .encoding-check {
+  opacity: 1;
+}
+
 #stat-selection {
   background: var(--veil-15);
   padding: 1px 6px;
@@ -2957,6 +3018,24 @@ span.katex-error {
   pointer-events: auto;
   color: inherit;
   margin: 0;
+}
+
+.submenu-item .menu-icon {
+  flex-shrink: 0;
+  opacity: 0.78;
+}
+
+.submenu-item:hover .menu-icon,
+.submenu-item:focus-visible .menu-icon {
+  opacity: 1;
+  color: var(--text-active);
+}
+
+.submenu-item .shortcut {
+  color: var(--text-muted);
+  font-size: 11px;
+  margin-left: auto;
+  padding-left: 16px;
 }
 
 /* Shortcuts Settings Table */
@@ -3404,6 +3483,14 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   font-size: 13px;
 }
 .btn-secondary:hover { background: var(--bg-btn-hover); }
+
+.btn-sm,
+.btn-primary.btn-sm,
+.btn-secondary.btn-sm {
+  padding: 4px 10px;
+  font-size: 12px;
+  line-height: 1.3;
+}
 
 /* High Contrast toggle button in Settings > Appearance: meets WCAG 2.2 AA (G174)
    text (>= 4.5:1) and border (>= 3:1) contrast in both OFF and ON states across all themes. */

@@ -2983,21 +2983,68 @@
       return true;
     }
 
+    function collapseContextMenuDividers() {
+      const chromeLayout = (win && win.ChromeLayout) || (typeof ChromeLayout !== 'undefined' ? ChromeLayout : null);
+      if (chromeLayout && typeof chromeLayout.syncDividers === 'function') {
+        chromeLayout.syncDividers('context', doc);
+        return;
+      }
+      const menu = getById('context-menu');
+      if (!menu || !menu.children) return;
+      let pendingDivider = null;
+      let seenVisible = false;
+      for (let i = 0; i < menu.children.length; i++) {
+        const el = menu.children[i];
+        if (!el || !el.classList) continue;
+        if (el.classList.contains('menu-divider')) {
+          el.classList.add('layout-hidden');
+          if (seenVisible) pendingDivider = el;
+        } else if (el.classList.contains('menu-item') && !el.classList.contains('hidden') && !el.classList.contains('layout-hidden')) {
+          if (pendingDivider) {
+            pendingDivider.classList.remove('layout-hidden');
+            pendingDivider = null;
+          }
+          seenVisible = true;
+        }
+      }
+    }
+
     function syncHarnessContextMenuItems() {
+      const templateEl = getById('ctx-harness-template');
       const startEl = getById('ctx-harness-start');
       const stopEl = getById('ctx-harness-stop');
-      if (!startEl && !stopEl) return;
+      const dispatchEl = getById('ctx-session-dispatch');
+      const contExistingEl = getById('ctx-session-continue-existing');
+      const contNewEl = getById('ctx-session-continue-new');
+      const reviewEl = getById('ctx-session-review');
+      const alwaysGated = [templateEl, dispatchEl, contExistingEl, contNewEl, reviewEl];
+      const allGated = [templateEl, startEl, stopEl, dispatchEl, contExistingEl, contNewEl, reviewEl];
+      if (!allGated.some(Boolean)) return;
+
       const ctrl = getCtrl();
+      const sessions = (ctrl && typeof ctrl.getSessionsMeta === 'function') ? ctrl.getSessionsMeta() : [];
       const loops = (ctrl && typeof ctrl.getLoopsMeta === 'function') ? ctrl.getLoopsMeta() : [];
-      if (!loops.some((l) => l.phase === 'maker' || l.phase === 'checker')) {
-        if (startEl) startEl.classList.remove('hidden');
-        if (stopEl) stopEl.classList.add('hidden');
+      const hasActiveLoop = loops.some((l) => l.phase === 'maker' || l.phase === 'checker');
+      const hasAgentContext = (Array.isArray(sessions) && sessions.length > 0) || hasActiveLoop;
+
+      if (!hasAgentContext) {
+        allGated.forEach((el) => { if (el && el.classList) el.classList.add('hidden'); });
+        collapseContextMenuDividers();
+        return;
+      }
+
+      alwaysGated.forEach((el) => { if (el && el.classList) el.classList.remove('hidden'); });
+      if (!hasActiveLoop) {
+        if (startEl && startEl.classList) startEl.classList.remove('hidden');
+        if (stopEl && stopEl.classList) stopEl.classList.add('hidden');
+        collapseContextMenuDividers();
         return;
       }
       const block = parseSelectedHarnessBlock();
       const activeLoop = findMatchingActiveLoop(block, typeof cfg.getActiveTab === 'function' ? cfg.getActiveTab() : null);
-      if (startEl) startEl.classList.toggle('hidden', !!activeLoop);
-      if (stopEl) stopEl.classList.toggle('hidden', !activeLoop);
+      if (startEl && startEl.classList) startEl.classList.toggle('hidden', !!activeLoop);
+      if (stopEl && stopEl.classList) stopEl.classList.toggle('hidden', !activeLoop);
+      collapseContextMenuDividers();
     }
 
     function syncAgentContextMenuItems(targetSessionId) {

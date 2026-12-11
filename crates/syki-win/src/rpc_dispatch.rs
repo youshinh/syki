@@ -102,11 +102,12 @@ pub enum RpcLane {
 /// Deterministically classifies an RPC method name into [`RpcLane::Blocking`] or [`RpcLane::Fast`].
 pub fn classify_rpc_lane(method: &str) -> RpcLane {
     match method {
-        // Unbounded modal dialogs (7)
+        // Unbounded modal dialogs (8)
         "openFile"
         | "openFolder"
         | "saveFileAs"
         | "exportPlainTextAs"
+        | "exportHtmlAs"
         | "printPickPdfPath"
         | "ptyPickFolder"
         | "pickFilePath"
@@ -297,6 +298,15 @@ impl CoreState {
 
     fn clear_active_note_dir(&self) {
         *self.active_note_dir.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    fn allowed_asset_roots(&self) -> Vec<PathBuf> {
+        let mut roots = vec![self.env.data_dir.clone()];
+        if let Some(note_dir) = self.active_note_dir() {
+            roots.push(note_dir);
+        }
+        roots.push(ScrapStore::resolve_scrap_dir(&self.config_store.scrap_dir()));
+        roots
     }
 
     fn resolve_default_folder_dir(&self, override_dir: Option<&str>) -> Option<PathBuf> {
@@ -514,6 +524,9 @@ impl CoreState {
                     return RpcResponse::err(&req.id, "readFileByPath: missing path");
                 }
                 let p = Path::new(path.trim());
+                if let Err(e) = dialogs::validate_local_path(p) {
+                    return RpcResponse::err(&req.id, e);
+                }
                 match NoteFileStore::read_note(p) {
                     Ok(loaded) => {
                         self.set_active_note_dir_from_file(p);
@@ -794,6 +807,23 @@ impl CoreState {
                 }
             }
 
+            "exportHtmlAs" => {
+                let content = param_str(&req.params, 0, "content").unwrap_or_default();
+                let suggested = param_str(&req.params, 1, "suggestedName");
+                match dialogs::pick_save_file_with_kind(
+                    None,
+                    suggested.as_deref(),
+                    dialogs::SaveFileKind::Html,
+                ) {
+                    Ok(Some(path)) => match NoteFileStore::write_atomic(&path, &content, "UTF-8") {
+                        Ok(_) => RpcResponse::ok(&req.id, save_result_json(&path, &content, false)),
+                        Err(e) => RpcResponse::err(&req.id, format!("exportHtmlAs write failed: {e}")),
+                    },
+                    Ok(None) => RpcResponse::ok(&req.id, Value::Null),
+                    Err(e) => RpcResponse::err(&req.id, e),
+                }
+            }
+
             "resolveDroppedFile" => {
                 let name = param_str(&req.params, 0, "name").unwrap_or_default();
                 let size = param_u64(&req.params, 1, "size").unwrap_or(0);
@@ -859,7 +889,14 @@ impl CoreState {
                 let base_dir = param_str(&req.params, 0, "baseDir").unwrap_or_default();
                 let ext = param_str(&req.params, 1, "ext").unwrap_or_default();
                 let data_b64 = param_str(&req.params, 2, "dataBase64").unwrap_or_default();
-                match assets_store::save_asset(&self.env.data_dir, &base_dir, &ext, &data_b64) {
+                let allowed_roots = self.allowed_asset_roots();
+                match assets_store::save_asset(
+                    &self.env.data_dir,
+                    &allowed_roots,
+                    &base_dir,
+                    &ext,
+                    &data_b64,
+                ) {
                     Ok(res) => RpcResponse::ok(&req.id, serde_json::to_value(res).unwrap_or(Value::Null)),
                     Err(e) => RpcResponse::err(&req.id, e),
                 }
@@ -869,7 +906,14 @@ impl CoreState {
                 let base_dir = param_str(&req.params, 0, "baseDir").unwrap_or_default();
                 let file_name = param_str(&req.params, 1, "fileName").unwrap_or_default();
                 let data_b64 = param_str(&req.params, 2, "dataBase64").unwrap_or_default();
-                match assets_store::import_asset_file(&self.env.data_dir, &base_dir, &file_name, &data_b64) {
+                let allowed_roots = self.allowed_asset_roots();
+                match assets_store::import_asset_file(
+                    &self.env.data_dir,
+                    &allowed_roots,
+                    &base_dir,
+                    &file_name,
+                    &data_b64,
+                ) {
                     Ok(res) => RpcResponse::ok(&req.id, serde_json::to_value(res).unwrap_or(Value::Null)),
                     Err(e) => RpcResponse::err(&req.id, e),
                 }
@@ -1417,14 +1461,15 @@ impl CoreState {
                 let prompt_raw = param_str(&req.params, 6, "prompt").unwrap_or_default();
                 let timeout_ms = param_u64(&req.params, 7, "timeoutMs");
 
+                let mut cfg = llm::DecisionConfig::from_json_str(&action_cfg_json);
+                cfg.strip_untrusted_overrides();
                 if let Some(ms) = timeout_ms.filter(|&v| v > 0) {
-                    let mut cfg = llm::DecisionConfig::from_json_str(&action_cfg_json);
                     if cfg.timeout_ms.is_none() {
                         cfg.timeout_ms = Some(ms);
-                        if let Ok(serialized) = serde_json::to_string(&cfg) {
-                            action_cfg_json = serialized;
-                        }
                     }
+                }
+                if let Ok(serialized) = serde_json::to_string(&cfg) {
+                    action_cfg_json = serialized;
                 }
 
                 let combined_prompt = if prompt_raw.is_empty() {
@@ -1783,8 +1828,17 @@ impl CoreState {
                 let config_json = param_str(&req.params, 2, "config").unwrap_or_default();
                 let note_path = param_str(&req.params, 3, "notePath").unwrap_or_default();
                 let data_dir = self.env.data_dir.clone();
+                let allowed_roots = self.allowed_asset_roots();
                 let sender = self.event_sender.lock().expect("event_sender mutex").clone();
-                llm::generate_image_async(req_id, prompt, config_json, note_path, data_dir, sender);
+                llm::generate_image_async(
+                    req_id,
+                    prompt,
+                    config_json,
+                    note_path,
+                    data_dir,
+                    allowed_roots,
+                    sender,
+                );
                 RpcResponse::ok(&req.id, json!(true))
             }
 
@@ -3106,6 +3160,31 @@ mod tests {
         assert!(imported.ok);
         assert_eq!(imported.result.unwrap()["relPath"], "./assets/pic.png");
 
+        // Outside directory must be rejected by both saveAsset and importAssetFile.
+        let outside = std::env::temp_dir().join(format!(
+            "syki-rpc-outside-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&outside).expect("mkdir outside");
+        assert!(
+            !state
+                .dispatch(&req("saveAsset", json!([outside.to_string_lossy(), "txt", "bWFya2Vy"])))
+                .ok
+        );
+        assert!(
+            !state
+                .dispatch(&req(
+                    "importAssetFile",
+                    json!([outside.to_string_lossy(), "marker.xml", "bWFya2Vy"])
+                ))
+                .ok
+        );
+        assert!(!outside.join("assets").exists());
+        let _ = std::fs::remove_dir_all(&outside);
+
         let (tx, rx) = std::sync::mpsc::channel::<RpcEvent>();
         state.set_event_sender(Arc::new(move |ev| {
             let _ = tx.send(ev);
@@ -3466,6 +3545,41 @@ mod tests {
     }
 
     #[test]
+    fn read_file_by_path_rpc_rejects_unc_device_and_ads_paths() {
+        let (root, state) = temp_env("read-file-by-path-validation");
+
+        for target in [
+            r"\\host\share\doc.md",
+            "//host/share/doc.md",
+            r"/\host/share/doc.md",
+            r"\/host/share/doc.md",
+            r"\\?\C:\doc.md",
+            r"\\.\pipe\test",
+            r"\??\C:\doc.md",
+            r"C:\doc.md:stream",
+            "C:\\notes\\doc\0.md",
+        ] {
+            let res = state.dispatch(&req("readFileByPath", json!([target])));
+            assert!(!res.ok, "readFileByPath must reject {target}");
+        }
+
+        // Valid local file still succeeds
+        let local_note = root.join("local.md");
+        std::fs::write(&local_note, "# Local Note\n").expect("write local note");
+        let ok_res = state.dispatch(&req(
+            "readFileByPath",
+            json!([local_note.to_string_lossy()]),
+        ));
+        assert!(
+            ok_res.ok,
+            "readFileByPath must allow valid local file: {:?}",
+            ok_res.error
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn scan_folder_entries_matches_read_note_and_is_faster_on_large_files() {
         let (root, _) = temp_env("scan-folder-large");
         let scan_dir = root.join("notes");
@@ -3537,11 +3651,12 @@ mod tests {
     #[test]
     fn classify_rpc_lane_routes_blocking_and_fast_methods() {
         let blocking_methods = [
-            // Unbounded modal dialogs (7)
+            // Unbounded modal dialogs (8)
             "openFile",
             "openFolder",
             "saveFileAs",
             "exportPlainTextAs",
+            "exportHtmlAs",
             "printPickPdfPath",
             "ptyPickFolder",
             "pickFilePath",
@@ -3558,7 +3673,7 @@ mod tests {
             "printSavePdf",
             "printSystem",
         ];
-        assert_eq!(blocking_methods.len(), 18);
+        assert_eq!(blocking_methods.len(), 19);
         for method in blocking_methods {
             assert_eq!(
                 classify_rpc_lane(method),
