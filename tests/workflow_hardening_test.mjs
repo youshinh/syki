@@ -139,11 +139,36 @@ steps:
 {
   const ci = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
   assert.match(ci, /^permissions:\r?\n  contents: read/m, 'ci.yml must set top-level contents: read');
+
+  const nodeJobMatch = /  node-checks:[\s\S]*?(?=\r?\n  build-and-test:)/.exec(ci);
+  assert.ok(nodeJobMatch, 'ci.yml must define node-checks before build-and-test');
+  assert.match(nodeJobMatch[0], /runs-on:\s*ubuntu-latest/, 'node-checks must run on ubuntu-latest');
+  assert.doesNotMatch(nodeJobMatch[0], /contents:\s*write/, 'node-checks must remain read-only');
+
   const buildJobMatch = /  build-and-test:[\s\S]*?(?=\r?\n  commit-perf-history:)/.exec(ci);
   assert.ok(buildJobMatch, 'ci.yml must define build-and-test before commit-perf-history');
   assert.doesNotMatch(buildJobMatch[0], /contents:\s*write/, 'build-and-test must remain read-only');
-  assert.match(ci, /  commit-perf-history:\r?\n    needs: build-and-test/);
-  assert.match(ci, /  publish-release:\r?\n    needs: build-and-test/);
+  assert.match(
+    buildJobMatch[0],
+    /rust_and_perf_eval\.ps1\s+-Json\s+-SkipCargoTest/,
+    'build-and-test must invoke rust_and_perf_eval.ps1 with -Json -SkipCargoTest'
+  );
+  for (const gate of [
+    'cli.cold_start_ms',
+    'cli.kept_subcommands',
+    'cli.pruned_subcommands_rejected',
+    'perf.hotkey_wake_ms',
+    'perf.detached_ram_mb',
+    'perf.zero_powershell_runtime',
+  ]) {
+    assert.ok(
+      buildJobMatch[0].includes(`'${gate}'`),
+      `build-and-test must enforce ${gate}`
+    );
+  }
+
+  assert.match(ci, /  commit-perf-history:\r?\n    needs: \[node-checks, build-and-test\]/);
+  assert.match(ci, /  publish-release:\r?\n    needs: \[node-checks, build-and-test\]/);
 
   const autotune = fs.readFileSync(
     path.join(REPO_ROOT, '.github', 'workflows', 'weekly-autotune.yml'),

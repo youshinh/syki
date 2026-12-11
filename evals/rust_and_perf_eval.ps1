@@ -1,6 +1,7 @@
 param(
   [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
-  [switch]$Json
+  [switch]$Json,
+  [switch]$SkipCargoTest
 )
 
 $ErrorActionPreference = 'Continue'
@@ -49,7 +50,9 @@ $checks['rust.workspace_present'] = if ($workspacePresent) {
 }
 
 # ---- 2. Cargo Test Gate ----
-if (-not $workspacePresent) {
+if ($SkipCargoTest) {
+  $checks['cargo_test_workspace'] = New-CheckResult -Ok $true -Status 'skipped' -Detail 'skipped via -SkipCargoTest'
+} elseif (-not $workspacePresent) {
   $checks['cargo_test_workspace'] = New-CheckResult -Ok $false -Status 'MISSING_WORKSPACE' -Detail 'Cannot run cargo test: Cargo.toml missing (#01)'
 } elseif (-not ($rustReady -and $msvcReady)) {
   $checks['cargo_test_workspace'] = New-CheckResult -Ok $false -Status 'BLOCKED_MSVC_LINK' -Detail "rustc=$rustReady, msvc_link=$($linkBins.Count), win10_sdk=$($sdkLibs.Count)"

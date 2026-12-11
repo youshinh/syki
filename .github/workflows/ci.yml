@@ -12,6 +12,26 @@ permissions:
   contents: read
 
 jobs:
+  node-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Static Contract Check
+        run: node evals/checks/static_contract.mjs
+
+      - name: JS Unit Tests
+        run: node tools/run_js_tests.mjs
+
   build-and-test:
     runs-on: windows-latest
     timeout-minutes: 20
@@ -33,12 +53,6 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
-
-      - name: Static Contract Check
-        run: node evals/checks/static_contract.mjs
-
-      - name: JS Unit Tests
-        run: node tools/run_js_tests.mjs
 
       - name: Rust Workspace Tests
         run: cargo test --workspace
@@ -82,11 +96,12 @@ jobs:
         shell: pwsh
         run: |
           try {
-            $evalJson = powershell -NoProfile -ExecutionPolicy Bypass -File evals/rust_and_perf_eval.ps1 -Json | Out-String
+            $evalJson = powershell -NoProfile -ExecutionPolicy Bypass -File evals/rust_and_perf_eval.ps1 -Json -SkipCargoTest | Out-String
+            if ($LASTEXITCODE -ne 0) { throw "rust_and_perf_eval.ps1 exited with $LASTEXITCODE" }
             $evalObj = $evalJson | ConvertFrom-Json
-            foreach ($gate in @('perf.hotkey_wake_ms', 'perf.detached_ram_mb', 'perf.zero_powershell_runtime')) {
+            foreach ($gate in @('cli.cold_start_ms', 'cli.kept_subcommands', 'cli.pruned_subcommands_rejected', 'perf.hotkey_wake_ms', 'perf.detached_ram_mb', 'perf.zero_powershell_runtime')) {
               if (-not $evalObj.checks.$gate.ok) {
-                throw "Perf probe gate failed ($gate): $($evalObj.checks.$gate.detail)"
+                throw "Eval probe gate failed ($gate): $($evalObj.checks.$gate.detail)"
               }
             }
             powershell -NoProfile -ExecutionPolicy Bypass -File tools/perf/native_load_bench.ps1 -OutJson perf-latest.json
@@ -152,7 +167,7 @@ jobs:
           if-no-files-found: error
 
   commit-perf-history:
-    needs: build-and-test
+    needs: [node-checks, build-and-test]
     if: (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')) || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     timeout-minutes: 10
@@ -196,7 +211,7 @@ jobs:
           }
 
   publish-release:
-    needs: build-and-test
+    needs: [node-checks, build-and-test]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-latest
     timeout-minutes: 10

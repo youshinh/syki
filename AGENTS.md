@@ -10,17 +10,24 @@
 
 ## 2. PR 作成前のローカル必須チェック（順番に実行）
 
+CI（`.github/workflows/ci.yml`）は 2 つの読み取り専用ジョブに分離されており、並列実行される:
+- `node-checks`（`ubuntu-latest`）: 静的契約チェック（`evals/checks/static_contract.mjs`）と JS ユニットテスト（`tools/run_js_tests.mjs`）
+- `build-and-test`（`windows-latest`）: Rust テスト、リリースビルド、スモークテスト、CLI/性能プローブ（`evals/rust_and_perf_eval.ps1 -Json -SkipCargoTest`）、および各種ベンチマーク
+
 ```powershell
-# 1. 静的契約 & JS ユニットテスト
+# 1. 静的契約 & JS ユニットテスト（CI: node-checks）
 node evals/checks/static_contract.mjs
 node tools/run_js_tests.mjs
 
-# 2. Rust テスト & リリースビルド
+# 2. Rust テスト & リリースビルド（CI: build-and-test）
 cargo test --workspace
 cargo build --release --workspace
 
 # 3. 起動速度・CLI 速度・プローブ検証（全項目 pass 必須）
+#    直前に cargo test --workspace を実行済みの場合は -SkipCargoTest で重複実行を省略可能（CI と同等）
 powershell -NoProfile -ExecutionPolicy Bypass -File evals/rust_and_perf_eval.ps1
+# 重複スキップ時:
+# powershell -NoProfile -ExecutionPolicy Bypass -File evals/rust_and_perf_eval.ps1 -SkipCargoTest
 
 # 4. ネイティブ起動・メモリベンチ（WebView2 含む）
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/perf/native_load_bench.ps1
@@ -29,8 +36,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/perf/native_load_bench
 node tools/perf/autotune_bench.mjs --mode browser
 ```
 
+CI の `build-and-test` では `evals/rust_and_perf_eval.ps1 -Json -SkipCargoTest` を実行し、`perf.hotkey_wake_ms` / `perf.detached_ram_mb` / `perf.zero_powershell_runtime` に加えて、3 つの CLI チェック（`cli.cold_start_ms` / `cli.kept_subcommands` / `cli.pruned_subcommands_rejected`）のすべてをゲートとして強制する。
+
 ## 3. 性能・省メモリバジェット（回帰させてはならない基準）
-- **CLI 起動 (`cli.cold_start_ms`)**: `< 5 ms`
+- **CLI 起動・契約**: `cli.cold_start_ms < 5 ms`、`cli.kept_subcommands` / `cli.pruned_subcommands_rejected` すべて pass（CI 強制）
 - **GUI 起動**:
   - `warmAppReadyMedianMs`: `<= 650 ms`（目標 `~350 ms` 台）
   - `coldAppReadyMs`: 回帰させない（ローカル `< 1000 ms`、CI 上で悪化傾向を監視）
