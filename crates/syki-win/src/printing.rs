@@ -193,7 +193,11 @@ impl PrintPreviewStore {
         }
         match self.get_pdf() {
             Some(bytes) => Some((200, "application/pdf", bytes)),
-            None => Some((404, "text/plain; charset=utf-8", b"No print preview".to_vec())),
+            None => Some((
+                404,
+                "text/plain; charset=utf-8",
+                b"No print preview".to_vec(),
+            )),
         }
     }
 }
@@ -232,19 +236,31 @@ mod tests {
         assert_eq!(p["marginTop"], 0.45);
         assert_eq!(p["scale"], 1.2);
         assert_eq!(p["pageRanges"], "1-3, 5");
-        assert!(p["headerTemplate"].as_str().unwrap().contains("My &lt;Note&gt;"));
+        assert!(p["headerTemplate"]
+            .as_str()
+            .unwrap()
+            .contains("My &lt;Note&gt;"));
 
-        let bad_scale = PrintSettings { scale: 300, ..Default::default() };
+        let bad_scale = PrintSettings {
+            scale: 300,
+            ..Default::default()
+        };
         assert!(bad_scale.cdp_params().is_err());
 
-        let bad_pages = PrintSettings { pages: "1;drop".into(), ..Default::default() };
+        let bad_pages = PrintSettings {
+            pages: "1;drop".into(),
+            ..Default::default()
+        };
         assert!(bad_pages.cdp_params().is_err());
     }
 
     #[test]
     fn preview_store_counts_pages_and_serves_route() {
         let store = PrintPreviewStore::new();
-        assert_eq!(store.route_response("/api/print/preview.pdf").unwrap().0, 404);
+        assert_eq!(
+            store.route_response("/api/print/preview.pdf").unwrap().0,
+            404
+        );
 
         let fake_pdf = b"%PDF-1.4\n1 0 obj<</Type /Pages /Count 2>>\n2 0 obj<</Type /Page>>\n3 0 obj<</Type /Page>>\n".to_vec();
         let (url, pages) = store.set_pdf(fake_pdf.clone());
@@ -255,6 +271,9 @@ mod tests {
             (200, "application/pdf", fake_pdf)
         );
         store.clear();
-        assert_eq!(store.route_response("/api/print/preview.pdf").unwrap().0, 404);
+        assert_eq!(
+            store.route_response("/api/print/preview.pdf").unwrap().0,
+            404
+        );
     }
 }

@@ -50,11 +50,7 @@ impl ScrapStore {
         };
         let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
         let body = normalized.trim_end_matches('\n');
-        let longest_backtick_run = body
-            .split(|c| c != '`')
-            .map(str::len)
-            .max()
-            .unwrap_or(0);
+        let longest_backtick_run = body.split(|c| c != '`').map(str::len).max().unwrap_or(0);
         let fence_len = std::cmp::max(3, longest_backtick_run + 1);
         let fence = "`".repeat(fence_len);
         format!(
@@ -77,10 +73,7 @@ impl ScrapStore {
         std::fs::create_dir_all(&resolved_dir)?;
 
         let target = Self::daily_path(&resolved_dir, now.date_naive());
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&target)?;
+        let mut file = OpenOptions::new().create(true).append(true).open(&target)?;
 
         if file.metadata()?.len() > 0 {
             file.write_all(b"\n")?;
@@ -152,7 +145,8 @@ mod tests {
         let normal = ScrapStore::format_scrap_entry("hello world", "echo", now);
         assert!(normal.contains("\n```text\nhello world\n```\n"));
 
-        let with_three = ScrapStore::format_scrap_entry("before\n```rs\nfn main() {}\n```\nafter", "cat", now);
+        let with_three =
+            ScrapStore::format_scrap_entry("before\n```rs\nfn main() {}\n```\nafter", "cat", now);
         assert!(with_three.contains("\n````text\nbefore\n```rs\nfn main() {}\n```\nafter\n````\n"));
 
         let with_four = ScrapStore::format_scrap_entry("````md\nnested\n````", "", now);

@@ -181,7 +181,10 @@ pub fn lex_and_strip_js_comments(source: &str) -> (String, Vec<String>) {
                 i += ch.len_utf8();
             }
             if !closed {
-                errors.push(format!("syntax error: unclosed string literal `{}`", quote as char));
+                errors.push(format!(
+                    "syntax error: unclosed string literal `{}`",
+                    quote as char
+                ));
             }
             continue;
         }
@@ -540,10 +543,7 @@ impl PolicyDecisionEngine {
                 return self.record(
                     PolicyVerdict::Allow,
                     "exec.allowed_path",
-                    format!(
-                        "explicitly approved executable path ({} args)",
-                        args.len()
-                    ),
+                    format!("explicitly approved executable path ({} args)", args.len()),
                     trimmed,
                 );
             }
@@ -551,9 +551,7 @@ impl PolicyDecisionEngine {
                 return self.record(
                     PolicyVerdict::Deny,
                     "exec.denied_shell",
-                    format!(
-                        "dangerous shell interpreter '{basename_lower}' is denied by default"
-                    ),
+                    format!("dangerous shell interpreter '{basename_lower}' is denied by default"),
                     trimmed,
                 );
             }
@@ -600,7 +598,10 @@ impl PolicyDecisionEngine {
         self.record(
             PolicyVerdict::Ask,
             "exec.unapproved_program",
-            format!("program '{basename_lower}' is not in allowlist ({} args)", args.len()),
+            format!(
+                "program '{basename_lower}' is not in allowlist ({} args)",
+                args.len()
+            ),
             trimmed,
         )
     }
@@ -771,10 +772,7 @@ impl PolicyDecisionEngine {
 }
 
 fn extract_basename(program: &str) -> &str {
-    program
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(program)
+    program.rsplit(['/', '\\']).next().unwrap_or(program)
 }
 
 fn now_epoch_ms() -> u64 {
@@ -879,7 +877,14 @@ mod tests {
             "wscript",
             "cscript",
             "mshta",
-            concat!(r"C:\Windows\System32\Windows", "Power", "Shell", r"\v1.0\", "power", "shell.exe"),
+            concat!(
+                r"C:\Windows\System32\Windows",
+                "Power",
+                "Shell",
+                r"\v1.0\",
+                "power",
+                "shell.exe"
+            ),
         ] {
             let d = engine.evaluate_program_exec(shell, &no_args);
             assert_eq!(
@@ -901,12 +906,16 @@ mod tests {
 
         // Unknown bare program -> Ask until approved.
         assert_eq!(
-            engine.evaluate_program_exec("git", &["status".into()]).verdict,
+            engine
+                .evaluate_program_exec("git", &["status".into()])
+                .verdict,
             PolicyVerdict::Ask
         );
         engine.approve_program("git");
         assert_eq!(
-            engine.evaluate_program_exec("git", &["status".into()]).verdict,
+            engine
+                .evaluate_program_exec("git", &["status".into()])
+                .verdict,
             PolicyVerdict::Allow
         );
         assert_eq!(
@@ -1024,7 +1033,10 @@ mod tests {
             "allowPty": false
         }"#;
         let reg: TrustRegistry = serde_json::from_str(legacy_json).unwrap();
-        assert_eq!(reg.plugins.get("legacy-plugin").unwrap(), "aaaaaaaaaaaaaaaa");
+        assert_eq!(
+            reg.plugins.get("legacy-plugin").unwrap(),
+            "aaaaaaaaaaaaaaaa"
+        );
         assert!(reg.granted_permissions("legacy-plugin").is_empty());
         assert!(reg
             .granted_permissions_for_hash("legacy-plugin", "aaaaaaaaaaaaaaaa")
@@ -1064,13 +1076,17 @@ mod tests {
             vec!["llm".to_string(), "shell:git".to_string()]
         );
         // Mismatched hash never returns old grants.
-        assert!(restored.granted_permissions_for_hash("p1", &v2_hash).is_empty());
+        assert!(restored
+            .granted_permissions_for_hash("p1", &v2_hash)
+            .is_empty());
 
         // Evaluating load with modified bytes asks for re-approval and invalidates stored grants.
         let decision = engine.evaluate_plugin_load("p1", v2);
         assert_eq!(decision.verdict, PolicyVerdict::Ask);
         assert!(engine.granted_permissions("p1").is_empty());
-        assert!(engine.granted_permissions_for_hash("p1", &v1_hash).is_empty());
+        assert!(engine
+            .granted_permissions_for_hash("p1", &v1_hash)
+            .is_empty());
     }
 
     fn make_temp_plugin_dir(label: &str) -> std::path::PathBuf {
@@ -1168,10 +1184,7 @@ export default {
         .unwrap();
 
         let perms = extract_requested_permissions(&dir);
-        assert_eq!(
-            perms,
-            vec!["voice".to_string(), "shell:pandoc".to_string()]
-        );
+        assert_eq!(perms, vec!["voice".to_string(), "shell:pandoc".to_string()]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

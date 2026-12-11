@@ -510,7 +510,10 @@ mod tests {
 
         let err = replace_file_from_temp(&tmp2, &dest_dir).unwrap_err();
         assert!(!err.is_empty());
-        assert!(!tmp2.exists(), "temp file must be removed when rename fails");
+        assert!(
+            !tmp2.exists(),
+            "temp file must be removed when rename fails"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

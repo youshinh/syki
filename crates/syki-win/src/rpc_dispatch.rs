@@ -19,7 +19,10 @@ use syki_core::storage::{
 };
 
 use crate::webview_host::HostHandle;
-use crate::{assets_store, clipboard, dialogs, host_lifecycle, ime, llm, meeting_audio, printing, pty, shell_pipe, speech};
+use crate::{
+    assets_store, clipboard, dialogs, host_lifecycle, ime, llm, meeting_audio, printing, pty,
+    shell_pipe, speech,
+};
 
 pub type EventSender = Arc<dyn Fn(RpcEvent) + Send + Sync>;
 
@@ -226,11 +229,17 @@ impl CoreState {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .map(Path::to_path_buf);
-        *self.active_note_dir.lock().unwrap_or_else(|e| e.into_inner()) = dir;
+        *self
+            .active_note_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = dir;
     }
 
     fn clear_active_note_dir(&self) {
-        *self.active_note_dir.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self
+            .active_note_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     fn resolve_default_folder_dir(&self, override_dir: Option<&str>) -> Option<PathBuf> {
@@ -394,11 +403,7 @@ impl CoreState {
             }
 
             "getStartupFile" => {
-                let path_opt = self
-                    .startup_file
-                    .lock()
-                    .expect("startup_file mutex")
-                    .take();
+                let path_opt = self.startup_file.lock().expect("startup_file mutex").take();
                 match path_opt {
                     Some(p) if p.is_file() => match NoteFileStore::read_note(&p) {
                         Ok(loaded) => {
@@ -460,7 +465,8 @@ impl CoreState {
             "saveFile" => {
                 let path = param_str(&req.params, 0, "path").unwrap_or_default();
                 let content = param_str(&req.params, 1, "content").unwrap_or_default();
-                let encoding = param_str(&req.params, 2, "encoding").unwrap_or_else(|| "UTF-8".into());
+                let encoding =
+                    param_str(&req.params, 2, "encoding").unwrap_or_else(|| "UTF-8".into());
                 if path.trim().is_empty() {
                     return RpcResponse::err(&req.id, "saveFile: missing path");
                 }
@@ -484,7 +490,10 @@ impl CoreState {
                     .and_then(|cfg| cfg.pointer("/general/editLedger").and_then(|v| v.as_bool()))
                     .unwrap_or(false);
                 if !enabled {
-                    return RpcResponse::ok(&req.id, json!({ "written": false, "reason": "disabled" }));
+                    return RpcResponse::ok(
+                        &req.id,
+                        json!({ "written": false, "reason": "disabled" }),
+                    );
                 }
                 let line = match req.params.get(0) {
                     Some(Value::String(s)) => s.trim().to_string(),
@@ -502,8 +511,9 @@ impl CoreState {
                     .create(true)
                     .append(true)
                     .open(&ledger_path)
-                    .and_then(|mut f| std::io::Write::write_all(&mut f, format!("{line}\n").as_bytes()))
-                {
+                    .and_then(|mut f| {
+                        std::io::Write::write_all(&mut f, format!("{line}\n").as_bytes())
+                    }) {
                     Ok(_) => RpcResponse::ok(
                         &req.id,
                         json!({ "written": true, "path": ledger_path.to_string_lossy() }),
@@ -621,7 +631,8 @@ impl CoreState {
             "saveFileChecked" | "saveFileCheckedAsync" => {
                 let path = param_str(&req.params, 0, "path").unwrap_or_default();
                 let content = param_str(&req.params, 1, "content").unwrap_or_default();
-                let encoding = param_str(&req.params, 2, "encoding").unwrap_or_else(|| "UTF-8".into());
+                let encoding =
+                    param_str(&req.params, 2, "encoding").unwrap_or_else(|| "UTF-8".into());
                 let expect_sig = param_str(&req.params, 3, "expectSig").unwrap_or_default();
                 if path.trim().is_empty() {
                     return RpcResponse::err(&req.id, "saveFileChecked: missing path");
@@ -633,7 +644,8 @@ impl CoreState {
                         Ok(existing) => {
                             let existing_cyrb = cyrb53_utf16_sig(&existing.content);
                             let matches_cyrb = existing_cyrb.eq_ignore_ascii_case(expected);
-                            let matches_sha = existing.sig.sha256_hex.eq_ignore_ascii_case(expected);
+                            let matches_sha =
+                                existing.sig.sha256_hex.eq_ignore_ascii_case(expected);
                             if !matches_cyrb && !matches_sha {
                                 return RpcResponse::ok(
                                     &req.id,
@@ -648,7 +660,10 @@ impl CoreState {
                             }
                         }
                         Err(e) => {
-                            return RpcResponse::err(&req.id, format!("saveFileChecked read failed: {e}"));
+                            return RpcResponse::err(
+                                &req.id,
+                                format!("saveFileChecked read failed: {e}"),
+                            );
                         }
                     }
                 }
@@ -658,22 +673,30 @@ impl CoreState {
                         syki_core::search::invalidate_search_cache(&self.config_store.scrap_dir());
                         RpcResponse::ok(&req.id, save_result_json(p, &content, false))
                     }
-                    Err(e) => RpcResponse::err(&req.id, format!("saveFileChecked write failed: {e}")),
+                    Err(e) => {
+                        RpcResponse::err(&req.id, format!("saveFileChecked write failed: {e}"))
+                    }
                 }
             }
 
             "saveFileAs" => {
                 let content = param_str(&req.params, 0, "content").unwrap_or_default();
-                let encoding = param_str(&req.params, 1, "encoding").unwrap_or_else(|| "UTF-8".into());
+                let encoding =
+                    param_str(&req.params, 1, "encoding").unwrap_or_else(|| "UTF-8".into());
                 let suggested = param_str(&req.params, 2, "suggestedPath");
                 match dialogs::pick_save_file(None, suggested.as_deref(), false) {
-                    Ok(Some(path)) => match NoteFileStore::write_atomic(&path, &content, &encoding) {
+                    Ok(Some(path)) => match NoteFileStore::write_atomic(&path, &content, &encoding)
+                    {
                         Ok(_) => {
                             self.set_active_note_dir_from_file(&path);
-                            syki_core::search::invalidate_search_cache(&self.config_store.scrap_dir());
+                            syki_core::search::invalidate_search_cache(
+                                &self.config_store.scrap_dir(),
+                            );
                             RpcResponse::ok(&req.id, save_result_json(&path, &content, false))
                         }
-                        Err(e) => RpcResponse::err(&req.id, format!("saveFileAs write failed: {e}")),
+                        Err(e) => {
+                            RpcResponse::err(&req.id, format!("saveFileAs write failed: {e}"))
+                        }
                     },
                     Ok(None) => RpcResponse::ok(&req.id, Value::Null),
                     Err(e) => RpcResponse::err(&req.id, e),
@@ -682,12 +705,16 @@ impl CoreState {
 
             "createNoteInFolder" => {
                 let content = param_str(&req.params, 0, "content").unwrap_or_default();
-                let encoding = param_str(&req.params, 1, "encoding").unwrap_or_else(|| "UTF-8".into());
+                let encoding =
+                    param_str(&req.params, 1, "encoding").unwrap_or_else(|| "UTF-8".into());
                 let suggested_name = param_str(&req.params, 2, "suggestedName").unwrap_or_default();
                 let folder = param_str(&req.params, 3, "folder").unwrap_or_default();
                 let target_dir = resolve_note_folder(&self.env, &folder);
                 if let Err(e) = std::fs::create_dir_all(&target_dir) {
-                    return RpcResponse::err(&req.id, format!("createNoteInFolder mkdir failed: {e}"));
+                    return RpcResponse::err(
+                        &req.id,
+                        format!("createNoteInFolder mkdir failed: {e}"),
+                    );
                 }
                 let target_path = unique_note_path(&target_dir, &suggested_name);
                 match NoteFileStore::write_atomic(&target_path, &content, &encoding) {
@@ -696,7 +723,9 @@ impl CoreState {
                         syki_core::search::invalidate_search_cache(&self.config_store.scrap_dir());
                         RpcResponse::ok(&req.id, save_result_json(&target_path, &content, false))
                     }
-                    Err(e) => RpcResponse::err(&req.id, format!("createNoteInFolder write failed: {e}")),
+                    Err(e) => {
+                        RpcResponse::err(&req.id, format!("createNoteInFolder write failed: {e}"))
+                    }
                 }
             }
 
@@ -706,7 +735,10 @@ impl CoreState {
                 match dialogs::pick_save_file(None, suggested.as_deref(), true) {
                     Ok(Some(path)) => match NoteFileStore::write_atomic(&path, &content, "UTF-8") {
                         Ok(_) => RpcResponse::ok(&req.id, save_result_json(&path, &content, false)),
-                        Err(e) => RpcResponse::err(&req.id, format!("exportPlainTextAs write failed: {e}")),
+                        Err(e) => RpcResponse::err(
+                            &req.id,
+                            format!("exportPlainTextAs write failed: {e}"),
+                        ),
                     },
                     Ok(None) => RpcResponse::ok(&req.id, Value::Null),
                     Err(e) => RpcResponse::err(&req.id, e),
@@ -779,7 +811,9 @@ impl CoreState {
                 let ext = param_str(&req.params, 1, "ext").unwrap_or_default();
                 let data_b64 = param_str(&req.params, 2, "dataBase64").unwrap_or_default();
                 match assets_store::save_asset(&self.env.data_dir, &base_dir, &ext, &data_b64) {
-                    Ok(res) => RpcResponse::ok(&req.id, serde_json::to_value(res).unwrap_or(Value::Null)),
+                    Ok(res) => {
+                        RpcResponse::ok(&req.id, serde_json::to_value(res).unwrap_or(Value::Null))
+                    }
                     Err(e) => RpcResponse::err(&req.id, e),
                 }
             }
@@ -788,8 +822,15 @@ impl CoreState {
                 let base_dir = param_str(&req.params, 0, "baseDir").unwrap_or_default();
                 let file_name = param_str(&req.params, 1, "fileName").unwrap_or_default();
                 let data_b64 = param_str(&req.params, 2, "dataBase64").unwrap_or_default();
-                match assets_store::import_asset_file(&self.env.data_dir, &base_dir, &file_name, &data_b64) {
-                    Ok(res) => RpcResponse::ok(&req.id, serde_json::to_value(res).unwrap_or(Value::Null)),
+                match assets_store::import_asset_file(
+                    &self.env.data_dir,
+                    &base_dir,
+                    &file_name,
+                    &data_b64,
+                ) {
+                    Ok(res) => {
+                        RpcResponse::ok(&req.id, serde_json::to_value(res).unwrap_or(Value::Null))
+                    }
                     Err(e) => RpcResponse::err(&req.id, e),
                 }
             }
@@ -811,7 +852,11 @@ impl CoreState {
             "retypeWithImeAsync" => {
                 let req_id = param_str(&req.params, 0, "reqId").unwrap_or_default();
                 let romaji = param_str(&req.params, 1, "romaji").unwrap_or_default();
-                let sender = self.event_sender.lock().expect("event_sender mutex").clone();
+                let sender = self
+                    .event_sender
+                    .lock()
+                    .expect("event_sender mutex")
+                    .clone();
                 ime::retype_with_ime_async(req_id, romaji, sender);
                 RpcResponse::ok(&req.id, json!(true))
             }
@@ -845,8 +890,13 @@ impl CoreState {
                 let input = param_str(&req.params, 2, "input").unwrap_or_default();
                 match self.evaluate_shell_pipe_policy(&cmd_str) {
                     Ok((parsed, decision)) => {
-                        let sender = self.event_sender.lock().expect("event_sender mutex").clone();
-                        self.shell_pipe.run_parsed_async(req_id, parsed, input, sender);
+                        let sender = self
+                            .event_sender
+                            .lock()
+                            .expect("event_sender mutex")
+                            .clone();
+                        self.shell_pipe
+                            .run_parsed_async(req_id, parsed, input, sender);
                         RpcResponse::ok(&req.id, json!({ "allowed": true, "decision": decision }))
                     }
                     Err((decision, err_msg)) => {
@@ -876,7 +926,11 @@ impl CoreState {
             "installPiiFilterAsync" => {
                 let req_id = param_str(&req.params, 0, "reqId")
                     .unwrap_or_else(|| format!("pii_{}", chrono::Utc::now().timestamp_millis()));
-                let sender = self.event_sender.lock().expect("event_sender mutex").clone();
+                let sender = self
+                    .event_sender
+                    .lock()
+                    .expect("event_sender mutex")
+                    .clone();
                 crate::pii::install_pii_filter_async(req_id, self.env.data_dir.clone(), sender);
                 RpcResponse::ok(&req.id, json!(true))
             }
@@ -886,17 +940,17 @@ impl CoreState {
                 RpcResponse::ok(&req.id, json!(cancelled))
             }
 
-            "removePiiFilter" => {
-                match crate::pii::remove_pii_filter(&self.env.data_dir) {
-                    Ok(()) => RpcResponse::ok(&req.id, json!(true)),
-                    Err(e) => RpcResponse::err(&req.id, e),
-                }
-            }
+            "removePiiFilter" => match crate::pii::remove_pii_filter(&self.env.data_dir) {
+                Ok(()) => RpcResponse::ok(&req.id, json!(true)),
+                Err(e) => RpcResponse::err(&req.id, e),
+            },
 
             "extractPiiSpans" => {
                 let text = param_str(&req.params, 0, "text").unwrap_or_default();
                 match crate::pii::extract_pii_spans(&self.env.data_dir, &text) {
-                    Ok(spans) => RpcResponse::ok(&req.id, serde_json::to_value(spans).unwrap_or(Value::Null)),
+                    Ok(spans) => {
+                        RpcResponse::ok(&req.id, serde_json::to_value(spans).unwrap_or(Value::Null))
+                    }
                     Err(e) => RpcResponse::err(&req.id, e),
                 }
             }
@@ -910,10 +964,7 @@ impl CoreState {
                 let query = param_str(&req.params, 0, "query").unwrap_or_default();
                 let limit = param_u64(&req.params, 1, "maxResults").unwrap_or(100) as usize;
                 let filter_raw = param_str(&req.params, 2, "filter")
-                    .or_else(|| {
-                        param_value(&req.params, 2, "filter")
-                            .map(|v| v.to_string())
-                    })
+                    .or_else(|| param_value(&req.params, 2, "filter").map(|v| v.to_string()))
                     .unwrap_or_default();
                 let filter = match ScrapFilter::parse(&filter_raw) {
                     Ok(f) => f,
@@ -940,7 +991,10 @@ impl CoreState {
                         .and_then(|v| v.get("semantic").cloned())
                         .unwrap_or_else(|| json!({}))
                 });
-                let enabled = sec.get("enabled").and_then(|b| b.as_bool()).unwrap_or(false);
+                let enabled = sec
+                    .get("enabled")
+                    .and_then(|b| b.as_bool())
+                    .unwrap_or(false);
                 let base_url = sec
                     .pointer("/model/baseUrl")
                     .and_then(|v| v.as_str())
@@ -1024,7 +1078,12 @@ impl CoreState {
                 match update_local_semantic_index(&scrap_dir, &index_dir, rebuild) {
                     Ok(stats) => {
                         let secs = (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0;
-                        if let Some(tx) = self.event_sender.lock().expect("event_sender mutex").as_ref() {
+                        if let Some(tx) = self
+                            .event_sender
+                            .lock()
+                            .expect("event_sender mutex")
+                            .as_ref()
+                        {
                             tx(RpcEvent {
                                 topic: "semantic:progress".to_string(),
                                 payload: json!({
@@ -1170,7 +1229,8 @@ impl CoreState {
                         Ok(ok) => RpcResponse::ok(&req.id, json!(ok)),
                         Err(e) => RpcResponse::err(&req.id, e),
                     }
-                } else if spec.trim().is_empty() || host_lifecycle::parse_shortcut(&spec).is_some() {
+                } else if spec.trim().is_empty() || host_lifecycle::parse_shortcut(&spec).is_some()
+                {
                     RpcResponse::ok(&req.id, json!(true))
                 } else {
                     RpcResponse::err(&req.id, format!("invalid shortcut: {spec}"))
@@ -1192,7 +1252,9 @@ impl CoreState {
                     }
                     match std::fs::write(&p, body) {
                         Ok(()) => RpcResponse::ok(&req.id, json!(true)),
-                        Err(e) => RpcResponse::err(&req.id, format!("installSendToShortcut failed: {e}")),
+                        Err(e) => {
+                            RpcResponse::err(&req.id, format!("installSendToShortcut failed: {e}"))
+                        }
                     }
                 }
                 None => RpcResponse::err(&req.id, "APPDATA not set"),
@@ -1201,7 +1263,10 @@ impl CoreState {
                 Some(p) => {
                     if p.exists() {
                         if let Err(e) = std::fs::remove_file(&p) {
-                            return RpcResponse::err(&req.id, format!("uninstallSendToShortcut failed: {e}"));
+                            return RpcResponse::err(
+                                &req.id,
+                                format!("uninstallSendToShortcut failed: {e}"),
+                            );
                         }
                     }
                     RpcResponse::ok(&req.id, json!(true))
@@ -1312,7 +1377,11 @@ impl CoreState {
                 let req_id = param_str(&req.params, 0, "reqId").unwrap_or_default();
                 let prompt = param_str(&req.params, 1, "prompt").unwrap_or_default();
                 let config_json = param_str(&req.params, 2, "config").unwrap_or_default();
-                let sender = self.event_sender.lock().expect("event_sender mutex").clone();
+                let sender = self
+                    .event_sender
+                    .lock()
+                    .expect("event_sender mutex")
+                    .clone();
                 llm::query_llm_async_cancellable_with_data_dir(
                     req_id,
                     prompt,
@@ -1356,7 +1425,11 @@ impl CoreState {
                     format!("{prompt_raw}\n\n{input}")
                 };
 
-                let sender = self.event_sender.lock().expect("event_sender mutex").clone();
+                let sender = self
+                    .event_sender
+                    .lock()
+                    .expect("event_sender mutex")
+                    .clone();
                 llm::query_decision_async_with_data_dir(
                     req_id,
                     combined_prompt,
@@ -1394,7 +1467,11 @@ impl CoreState {
                     );
                 }
 
-                let sender = self.event_sender.lock().expect("event_sender mutex").clone();
+                let sender = self
+                    .event_sender
+                    .lock()
+                    .expect("event_sender mutex")
+                    .clone();
                 run_program_direct_async(req_id, program, args, stdin_data, sender);
                 RpcResponse::ok(&req.id, json!({ "allowed": true, "decision": decision }))
             }
@@ -1452,10 +1529,7 @@ impl CoreState {
                     .map(syki_core::policy::extract_requested_permissions)
                     .unwrap_or_default();
                 let (decision, granted_permissions, invalidated_snapshot) = {
-                    let mut engine = self
-                        .policy
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner());
+                    let mut engine = self.policy.lock().unwrap_or_else(|e| e.into_inner());
                     let decision = engine.evaluate_plugin_load(id, &bytes);
                     let granted = if decision.verdict == PolicyVerdict::Allow {
                         engine.granted_permissions_for_hash(id, &sha256)
@@ -1596,7 +1670,9 @@ impl CoreState {
                 let path = self.env.data_dir.join("qc-theme-cache.json");
                 match syki_core::storage::atomic::write_atomic_bytes(&path, &bytes) {
                     Ok(()) => RpcResponse::ok(&req.id, json!(true)),
-                    Err(e) => RpcResponse::err(&req.id, format!("failed to save qc theme cache: {e}")),
+                    Err(e) => {
+                        RpcResponse::err(&req.id, format!("failed to save qc theme cache: {e}"))
+                    }
                 }
             }
 
@@ -1606,7 +1682,11 @@ impl CoreState {
                 let suffix = param_str(&req.params, 2, "suffix").unwrap_or_default();
                 let config_json = param_str(&req.params, 3, "config").unwrap_or_default();
                 let data_dir = self.env.data_dir.clone();
-                let sender = self.event_sender.lock().expect("event_sender mutex").clone();
+                let sender = self
+                    .event_sender
+                    .lock()
+                    .expect("event_sender mutex")
+                    .clone();
                 llm::autocomplete_async(req_id, prefix, suffix, config_json, data_dir, sender);
                 RpcResponse::ok(&req.id, json!(true))
             }
@@ -1618,7 +1698,11 @@ impl CoreState {
             "installGhostAsync" => {
                 let req_id = param_str(&req.params, 0, "reqId").unwrap_or_default();
                 let data_dir = self.env.data_dir.clone();
-                let sender = self.event_sender.lock().expect("event_sender mutex").clone();
+                let sender = self
+                    .event_sender
+                    .lock()
+                    .expect("event_sender mutex")
+                    .clone();
                 crate::ghost::install_ghost_async(data_dir, req_id, sender);
                 RpcResponse::ok(&req.id, json!(true))
             }
@@ -1628,16 +1712,22 @@ impl CoreState {
                 RpcResponse::ok(&req.id, json!(true))
             }
 
-            "getLiteStatus" => {
-                RpcResponse::ok(&req.id, crate::lite_sidecar::get_lite_status(Some(&self.env.data_dir)))
-            }
+            "getLiteStatus" => RpcResponse::ok(
+                &req.id,
+                crate::lite_sidecar::get_lite_status(Some(&self.env.data_dir)),
+            ),
 
             "installLiteAsync" => {
                 let req_id = param_str(&req.params, 0, "reqId").unwrap_or_default();
-                let model = param_str(&req.params, 1, "model").unwrap_or_else(|| "syki-lite-v5".into());
+                let model =
+                    param_str(&req.params, 1, "model").unwrap_or_else(|| "syki-lite-v5".into());
                 let hf_token = param_str(&req.params, 2, "hfToken").unwrap_or_default();
                 let data_dir = self.env.data_dir.clone();
-                let sender = self.event_sender.lock().expect("event_sender mutex").clone();
+                let sender = self
+                    .event_sender
+                    .lock()
+                    .expect("event_sender mutex")
+                    .clone();
                 crate::lite_sidecar::install_lite_async(data_dir, model, hf_token, req_id, sender);
                 RpcResponse::ok(&req.id, json!(true))
             }
@@ -1665,7 +1755,11 @@ impl CoreState {
             "installDecisionAsync" => {
                 let req_id = param_str(&req.params, 0, "reqId").unwrap_or_default();
                 let data_dir = self.env.data_dir.clone();
-                let sender = self.event_sender.lock().expect("event_sender mutex").clone();
+                let sender = self
+                    .event_sender
+                    .lock()
+                    .expect("event_sender mutex")
+                    .clone();
                 crate::decision::install_decision_async(data_dir, req_id, sender);
                 RpcResponse::ok(&req.id, json!(true))
             }
@@ -1689,9 +1783,14 @@ impl CoreState {
                 let req_id = param_str(&req.params, 0, "reqId").unwrap_or_default();
                 let prompt = param_str(&req.params, 1, "prompt").unwrap_or_default();
                 let b64 = param_str(&req.params, 2, "base64").unwrap_or_default();
-                let mime = param_str(&req.params, 3, "mimeType").unwrap_or_else(|| "image/png".into());
+                let mime =
+                    param_str(&req.params, 3, "mimeType").unwrap_or_else(|| "image/png".into());
                 let config_json = param_str(&req.params, 4, "config").unwrap_or_default();
-                let sender = self.event_sender.lock().expect("event_sender mutex").clone();
+                let sender = self
+                    .event_sender
+                    .lock()
+                    .expect("event_sender mutex")
+                    .clone();
                 llm::query_vision_async(req_id, prompt, b64, mime, config_json, sender);
                 RpcResponse::ok(&req.id, json!(true))
             }
@@ -1702,7 +1801,11 @@ impl CoreState {
                 let config_json = param_str(&req.params, 2, "config").unwrap_or_default();
                 let note_path = param_str(&req.params, 3, "notePath").unwrap_or_default();
                 let data_dir = self.env.data_dir.clone();
-                let sender = self.event_sender.lock().expect("event_sender mutex").clone();
+                let sender = self
+                    .event_sender
+                    .lock()
+                    .expect("event_sender mutex")
+                    .clone();
                 llm::generate_image_async(req_id, prompt, config_json, note_path, data_dir, sender);
                 RpcResponse::ok(&req.id, json!(true))
             }
@@ -1714,7 +1817,11 @@ impl CoreState {
                 let b64 = param_str(&req.params, 3, "data").unwrap_or_default();
                 let vision_cfg = param_str(&req.params, 4, "visionConfig").unwrap_or_default();
                 let voice_cfg = param_str(&req.params, 5, "voiceConfig").unwrap_or_default();
-                let sender = self.event_sender.lock().expect("event_sender mutex").clone();
+                let sender = self
+                    .event_sender
+                    .lock()
+                    .expect("event_sender mutex")
+                    .clone();
                 if speech::is_audio_media(&file_name, &mime) {
                     speech::transcribe_dropped_audio_async(
                         self.env.data_dir.clone(),
@@ -1727,12 +1834,7 @@ impl CoreState {
                     );
                 } else {
                     llm::process_dropped_media_async(
-                        req_id,
-                        file_name,
-                        mime,
-                        b64,
-                        vision_cfg,
-                        sender,
+                        req_id, file_name, mime, b64, vision_cfg, sender,
                     );
                 }
                 RpcResponse::ok(&req.id, json!(true))
@@ -1775,7 +1877,11 @@ impl CoreState {
                 let prompt_text = param_str(&req.params, 1, "promptText").unwrap_or_default();
                 let config_json = param_str(&req.params, 2, "config").unwrap_or_default();
                 let ctx_json = param_str(&req.params, 3, "contextMeta").unwrap_or_default();
-                let sender = self.event_sender.lock().expect("event_sender mutex").clone();
+                let sender = self
+                    .event_sender
+                    .lock()
+                    .expect("event_sender mutex")
+                    .clone();
                 llm::generate_cli_command_async(
                     req_id,
                     prompt_text,
@@ -1793,9 +1899,7 @@ impl CoreState {
             "ptyAvailablePresets" => {
                 RpcResponse::ok(&req.id, json!(pty::available_presets().to_string()))
             }
-            "ptyList" => {
-                RpcResponse::ok(&req.id, self.pty_mgr.list_sessions())
-            }
+            "ptyList" => RpcResponse::ok(&req.id, self.pty_mgr.list_sessions()),
             "ptyStart" => {
                 let decision = self
                     .policy
@@ -1805,7 +1909,10 @@ impl CoreState {
                 if decision.verdict != PolicyVerdict::Allow {
                     return RpcResponse::err(
                         &req.id,
-                        format!("PTY denied by policy ({:?}): {}", decision.verdict, decision.reason),
+                        format!(
+                            "PTY denied by policy ({:?}): {}",
+                            decision.verdict, decision.reason
+                        ),
                     );
                 }
                 let preset = param_str(&req.params, 0, "preset").unwrap_or_else(|| "cmd".into());
@@ -1834,7 +1941,10 @@ impl CoreState {
                 if decision.verdict != PolicyVerdict::Allow {
                     return RpcResponse::err(
                         &req.id,
-                        format!("PTY denied by policy ({:?}): {}", decision.verdict, decision.reason),
+                        format!(
+                            "PTY denied by policy ({:?}): {}",
+                            decision.verdict, decision.reason
+                        ),
                     );
                 }
                 let explicit_id = param_str(&req.params, 0, "explicitId").unwrap_or_default();
@@ -1902,7 +2012,10 @@ impl CoreState {
             }
             "ptyDetectGate" => {
                 let dir = param_str(&req.params, 0, "dir").unwrap_or_default();
-                RpcResponse::ok(&req.id, json!(pty::detect_project_gate(Path::new(dir.trim()))))
+                RpcResponse::ok(
+                    &req.id,
+                    json!(pty::detect_project_gate(Path::new(dir.trim()))),
+                )
             }
             "ptyPickFolder" => match dialogs::pick_folder(None, None) {
                 Ok(Some(p)) => RpcResponse::ok(&req.id, json!(p.to_string_lossy())),
@@ -1924,7 +2037,10 @@ impl CoreState {
                 if decision.verdict != PolicyVerdict::Allow {
                     return RpcResponse::err(
                         &req.id,
-                        format!("PTY denied by policy ({:?}): {}", decision.verdict, decision.reason),
+                        format!(
+                            "PTY denied by policy ({:?}): {}",
+                            decision.verdict, decision.reason
+                        ),
                     );
                 }
                 let preset = param_str(&req.params, 0, "preset").unwrap_or_else(|| "shell".into());
@@ -1936,8 +2052,12 @@ impl CoreState {
             }
 
             "getSpeechStatus" => {
-                let voice_cfg = param_str(&req.params, 0, "voiceConfigJson").unwrap_or_else(|| "{}".into());
-                RpcResponse::ok(&req.id, speech::get_speech_status(&self.env.data_dir, &voice_cfg))
+                let voice_cfg =
+                    param_str(&req.params, 0, "voiceConfigJson").unwrap_or_else(|| "{}".into());
+                RpcResponse::ok(
+                    &req.id,
+                    speech::get_speech_status(&self.env.data_dir, &voice_cfg),
+                )
             }
             "prefetchSpeechModel" => {
                 speech::prefetch_model_async(self.env.data_dir.clone());
@@ -1946,9 +2066,20 @@ impl CoreState {
             "installSpeechPartAsync" => {
                 let req_id = param_str(&req.params, 0, "reqId").unwrap_or_default();
                 let part = param_str(&req.params, 1, "part").unwrap_or_else(|| "model".into());
-                let voice_cfg = param_str(&req.params, 2, "voiceConfigJson").unwrap_or_else(|| "{}".into());
-                let sender = self.event_sender.lock().expect("event_sender mutex").clone();
-                speech::install_speech_part_async(self.env.data_dir.clone(), req_id, part, voice_cfg, sender);
+                let voice_cfg =
+                    param_str(&req.params, 2, "voiceConfigJson").unwrap_or_else(|| "{}".into());
+                let sender = self
+                    .event_sender
+                    .lock()
+                    .expect("event_sender mutex")
+                    .clone();
+                speech::install_speech_part_async(
+                    self.env.data_dir.clone(),
+                    req_id,
+                    part,
+                    voice_cfg,
+                    sender,
+                );
                 RpcResponse::ok(&req.id, json!(true))
             }
             "cancelSpeechInstall" => {
@@ -1957,7 +2088,8 @@ impl CoreState {
             }
             "removeSpeechPart" => {
                 let part = param_str(&req.params, 0, "part").unwrap_or_default();
-                let voice_cfg = param_str(&req.params, 1, "voiceConfigJson").unwrap_or_else(|| "{}".into());
+                let voice_cfg =
+                    param_str(&req.params, 1, "voiceConfigJson").unwrap_or_else(|| "{}".into());
                 match speech::remove_speech_part(&self.env.data_dir, &part, &voice_cfg) {
                     Ok(()) => RpcResponse::ok(&req.id, json!("")),
                     Err(e) => RpcResponse::ok(&req.id, json!(e)),
@@ -1978,9 +2110,15 @@ impl CoreState {
             "transcribeAudioAsync" => {
                 let req_id = param_str(&req.params, 0, "reqId").unwrap_or_default();
                 let audio_b64 = param_str(&req.params, 1, "audioBase64").unwrap_or_default();
-                let mime = param_str(&req.params, 2, "mimeType").unwrap_or_else(|| "audio/webm".into());
-                let voice_cfg = param_str(&req.params, 3, "voiceConfigJson").unwrap_or_else(|| "{}".into());
-                let sender = self.event_sender.lock().expect("event_sender mutex").clone();
+                let mime =
+                    param_str(&req.params, 2, "mimeType").unwrap_or_else(|| "audio/webm".into());
+                let voice_cfg =
+                    param_str(&req.params, 3, "voiceConfigJson").unwrap_or_else(|| "{}".into());
+                let sender = self
+                    .event_sender
+                    .lock()
+                    .expect("event_sender mutex")
+                    .clone();
                 speech::transcribe_audio_async(
                     self.env.data_dir.clone(),
                     req_id,
@@ -1993,7 +2131,8 @@ impl CoreState {
             }
             "transcribeVoiceCache" => {
                 let cache_path = param_str(&req.params, 0, "cachePath").unwrap_or_default();
-                let voice_cfg = param_str(&req.params, 1, "voiceConfigJson").unwrap_or_else(|| "{}".into());
+                let voice_cfg =
+                    param_str(&req.params, 1, "voiceConfigJson").unwrap_or_else(|| "{}".into());
                 match speech::transcribe_cached_file_with_config(
                     &self.env.data_dir,
                     Path::new(cache_path.trim()),
@@ -2007,9 +2146,14 @@ impl CoreState {
             "retryVoiceCacheAsync" => {
                 let req_id = param_str(&req.params, 0, "reqId").unwrap_or_default();
                 let cache_path = param_str(&req.params, 1, "cachePath").unwrap_or_default();
-                let voice_cfg = param_str(&req.params, 2, "voiceConfigJson").unwrap_or_else(|| "{}".into());
+                let voice_cfg =
+                    param_str(&req.params, 2, "voiceConfigJson").unwrap_or_else(|| "{}".into());
                 let data_dir = self.env.data_dir.clone();
-                let sender = self.event_sender.lock().expect("event_sender mutex").clone();
+                let sender = self
+                    .event_sender
+                    .lock()
+                    .expect("event_sender mutex")
+                    .clone();
                 std::thread::spawn(move || {
                     let (text, error) = match speech::transcribe_cached_file_with_config(
                         &data_dir,
@@ -2061,7 +2205,11 @@ impl CoreState {
             "meetingRecordingSupported" => RpcResponse::ok(&req.id, json!(true)),
             "checkMeetingAudioAsync" => {
                 let req_id = param_str(&req.params, 0, "reqId").unwrap_or_default();
-                let sender = self.event_sender.lock().expect("event_sender mutex").clone();
+                let sender = self
+                    .event_sender
+                    .lock()
+                    .expect("event_sender mutex")
+                    .clone();
                 std::thread::spawn(move || {
                     let probe = meeting_audio::probe_wasapi_endpoints();
                     if let Some(tx) = sender {
@@ -2083,20 +2231,28 @@ impl CoreState {
             "stopMeetingRecordingAsync" => {
                 let req_id = param_str(&req.params, 0, "reqId").unwrap_or_default();
                 let voice_cfg = param_str(&req.params, 1, "voiceConfigJson").unwrap_or_default();
-                let sender = self.event_sender.lock().expect("event_sender mutex").clone();
-                self.meeting.stop_async(self.env.data_dir.clone(), req_id, voice_cfg, sender);
+                let sender = self
+                    .event_sender
+                    .lock()
+                    .expect("event_sender mutex")
+                    .clone();
+                self.meeting
+                    .stop_async(self.env.data_dir.clone(), req_id, voice_cfg, sender);
                 RpcResponse::ok(&req.id, json!(true))
             }
             "splitMeetingRecordingAsync" => {
                 let req_id = param_str(&req.params, 0, "reqId").unwrap_or_default();
                 let voice_cfg = param_str(&req.params, 1, "voiceConfigJson").unwrap_or_default();
-                let sender = self.event_sender.lock().expect("event_sender mutex").clone();
-                self.meeting.split_async(self.env.data_dir.clone(), req_id, voice_cfg, sender);
+                let sender = self
+                    .event_sender
+                    .lock()
+                    .expect("event_sender mutex")
+                    .clone();
+                self.meeting
+                    .split_async(self.env.data_dir.clone(), req_id, voice_cfg, sender);
                 RpcResponse::ok(&req.id, json!(true))
             }
-            "abortMeetingRecording" => {
-                RpcResponse::ok(&req.id, json!(self.meeting.abort()))
-            }
+            "abortMeetingRecording" => RpcResponse::ok(&req.id, json!(self.meeting.abort())),
 
             other => RpcResponse::err(&req.id, format!("not_implemented_yet: {other}")),
         }
@@ -2392,7 +2548,10 @@ fn resolve_note_folder(env: &RuntimeEnv, folder: &str) -> PathBuf {
     if trimmed.is_empty() || trimmed == "~" {
         return env.data_dir.join("notes");
     }
-    if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
+    if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+    {
         if let Ok(home) = std::env::var("USERPROFILE") {
             return PathBuf::from(home).join(rest);
         }
@@ -2543,18 +2702,24 @@ mod tests {
         assert!(info.ok);
         assert_eq!(info.result.unwrap()["os"], "windows");
 
-        let save_cfg = state.dispatch(&req("saveConfig", json!([{ "general": { "language": "ja" } }])));
+        let save_cfg = state.dispatch(&req(
+            "saveConfig",
+            json!([{ "general": { "language": "ja" } }]),
+        ));
         assert!(save_cfg.ok);
         let got_cfg = state.dispatch(&req("getConfig", json!({})));
         let cfg_str = got_cfg.result.unwrap();
-        let cfg_parsed: Value = serde_json::from_str(cfg_str.as_str().expect("getConfig returns JSON string")).unwrap();
+        let cfg_parsed: Value =
+            serde_json::from_str(cfg_str.as_str().expect("getConfig returns JSON string")).unwrap();
         assert_eq!(cfg_parsed["general"]["language"], "ja");
 
         let save_sess = state.dispatch(&req("saveSessionSync", json!([{ "activeTab": 2 }])));
         assert!(save_sess.ok);
         let got_sess = state.dispatch(&req("getSession", json!({})));
         let sess_str = got_sess.result.unwrap();
-        let sess_parsed: Value = serde_json::from_str(sess_str.as_str().expect("getSession returns JSON string")).unwrap();
+        let sess_parsed: Value =
+            serde_json::from_str(sess_str.as_str().expect("getSession returns JSON string"))
+                .unwrap();
         assert_eq!(sess_parsed["activeTab"], 2);
 
         let _ = std::fs::remove_dir_all(root);
@@ -2644,7 +2809,12 @@ mod tests {
             json!(["daily.md", size, 0, root.to_string_lossy()]),
         ));
         assert!(resolved.ok);
-        assert!(resolved.result.unwrap().as_str().unwrap().ends_with("daily.md"));
+        assert!(resolved
+            .result
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .ends_with("daily.md"));
 
         let _ = std::fs::remove_dir_all(root);
     }
@@ -2666,7 +2836,9 @@ mod tests {
         std::thread::sleep(Duration::from_millis(120));
         std::fs::write(&note, "updated\n").unwrap();
 
-        let ev = rx.recv_timeout(Duration::from_secs(3)).expect("file:changed event");
+        let ev = rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("file:changed event");
         assert_eq!(ev.topic, "file:changed");
         assert_eq!(ev.payload["content"], "updated\n");
 
@@ -2696,11 +2868,10 @@ mod tests {
             "## [09:00] #rust\nSIMD mmap vector search\n",
         )
         .unwrap();
-        state
-            .dispatch(&req(
-                "saveConfig",
-                json!([{ "general": { "scrapDir": scrap_dir.to_string_lossy() } }]),
-            ));
+        state.dispatch(&req(
+            "saveConfig",
+            json!([{ "general": { "scrapDir": scrap_dir.to_string_lossy() } }]),
+        ));
 
         let found = state.dispatch(&req("searchScraps", json!(["mmap", 10, ""])));
         assert!(found.ok);
@@ -2710,7 +2881,10 @@ mod tests {
         assert!(opts.ok);
         assert_eq!(opts.result.unwrap()["files"], 1);
 
-        let upd = state.dispatch(&req("semanticUpdate", json!([{ "enabled": true }, false, true])));
+        let upd = state.dispatch(&req(
+            "semanticUpdate",
+            json!([{ "enabled": true }, false, true]),
+        ));
         assert!(upd.ok);
         let upd_val = upd.result.unwrap();
         assert_eq!(upd_val["state"], "ready");
@@ -2770,7 +2944,10 @@ mod tests {
         ));
 
         // 1. Build index and verify first two searchScrapsSemantic calls open the mmap only once.
-        let upd = state.dispatch(&req("semanticUpdate", json!([{ "enabled": true }, false, true])));
+        let upd = state.dispatch(&req(
+            "semanticUpdate",
+            json!([{ "enabled": true }, false, true]),
+        ));
         assert!(upd.ok);
         assert_eq!(state.semantic_index_loads.load(Ordering::SeqCst), 0);
 
@@ -2819,7 +2996,10 @@ mod tests {
             "## [10:00] #perf\nQuantum espresso machine calibration\n",
         )
         .unwrap();
-        let upd2 = state.dispatch(&req("semanticUpdate", json!([{ "enabled": true }, true, true])));
+        let upd2 = state.dispatch(&req(
+            "semanticUpdate",
+            json!([{ "enabled": true }, true, true]),
+        ));
         assert!(upd2.ok);
         assert!(
             state.semantic_index.lock().unwrap().is_none(),
@@ -2887,7 +3067,10 @@ mod tests {
         ));
 
         // 1. Initial update with rebuild: false builds cold index (falls back to full rebuild).
-        let upd1 = state.dispatch(&req("semanticUpdate", json!([{ "enabled": true }, false, true])));
+        let upd1 = state.dispatch(&req(
+            "semanticUpdate",
+            json!([{ "enabled": true }, false, true]),
+        ));
         assert!(upd1.ok);
         let v1 = upd1.result.unwrap();
         assert_eq!(v1["files"], 2);
@@ -2904,7 +3087,10 @@ mod tests {
         assert!(search1.ok);
         assert!(state.semantic_index.lock().unwrap().is_some());
 
-        let upd2 = state.dispatch(&req("semanticUpdate", json!([{ "enabled": true }, false, true])));
+        let upd2 = state.dispatch(&req(
+            "semanticUpdate",
+            json!([{ "enabled": true }, false, true]),
+        ));
         assert!(upd2.ok);
         assert!(
             state.semantic_index.lock().unwrap().is_none(),
@@ -2921,7 +3107,10 @@ mod tests {
 
         // 2. Edit a single file and run incremental semanticUpdate (rebuild: false).
         std::fs::write(&file2, "Matcha latte updated recipe\nOat milk foam\n").unwrap();
-        let upd3 = state.dispatch(&req("semanticUpdate", json!([{ "enabled": true }, false, true])));
+        let upd3 = state.dispatch(&req(
+            "semanticUpdate",
+            json!([{ "enabled": true }, false, true]),
+        ));
         assert!(upd3.ok);
         let v3 = upd3.result.unwrap();
         assert_eq!(v3["files"], 2);
@@ -2934,7 +3123,10 @@ mod tests {
 
         // 3. Delete a file and run incremental semanticUpdate (rebuild: false).
         std::fs::remove_file(&file2).unwrap();
-        let upd4 = state.dispatch(&req("semanticUpdate", json!([{ "enabled": true }, false, true])));
+        let upd4 = state.dispatch(&req(
+            "semanticUpdate",
+            json!([{ "enabled": true }, false, true]),
+        ));
         assert!(upd4.ok);
         let v4 = upd4.result.unwrap();
         assert_eq!(v4["files"], 1);
@@ -2945,7 +3137,10 @@ mod tests {
         assert_eq!(v4["rebuilt"], false);
 
         // 4. Forced rebuild (rebuild: true) re-embeds all remaining files.
-        let upd5 = state.dispatch(&req("semanticUpdate", json!([{ "enabled": true }, true, true])));
+        let upd5 = state.dispatch(&req(
+            "semanticUpdate",
+            json!([{ "enabled": true }, true, true]),
+        ));
         assert!(upd5.ok);
         let v5 = upd5.result.unwrap();
         assert_eq!(v5["files"], 1);
@@ -2974,12 +3169,19 @@ mod tests {
             "ptyStartWithOptions",
             json!(["rpc-pty-1", "cmd", ".", "Test", "", false, 80, 24]),
         ));
-        assert!(!denied.ok, "ptyStartWithOptions must be blocked when allow_pty is false");
+        assert!(
+            !denied.ok,
+            "ptyStartWithOptions must be blocked when allow_pty is false"
+        );
 
         let approved = state.dispatch(&req("approvePty", json!([])));
         assert!(approved.ok, "approvePty must succeed: {:?}", approved.error);
-        let saved_trust = std::fs::read_to_string(state.env.data_dir.join("trust-registry.json")).unwrap();
-        assert!(saved_trust.contains("\"allowPty\": true"), "allowPty must be persisted: {saved_trust}");
+        let saved_trust =
+            std::fs::read_to_string(state.env.data_dir.join("trust-registry.json")).unwrap();
+        assert!(
+            saved_trust.contains("\"allowPty\": true"),
+            "allowPty must be persisted: {saved_trust}"
+        );
 
         let started = state.dispatch(&req(
             "ptyStartWithOptions",
@@ -3016,12 +3218,21 @@ mod tests {
     #[test]
     fn save_asset_import_asset_and_retype_ime_dispatch() {
         let (root, state) = temp_env("assets-ime");
-        let saved = state.dispatch(&req("saveAsset", json!([root.to_string_lossy(), "png", "aGVsbG8="])));
+        let saved = state.dispatch(&req(
+            "saveAsset",
+            json!([root.to_string_lossy(), "png", "aGVsbG8="]),
+        ));
         assert!(saved.ok);
-        let rel = saved.result.unwrap()["relPath"].as_str().unwrap().to_string();
+        let rel = saved.result.unwrap()["relPath"]
+            .as_str()
+            .unwrap()
+            .to_string();
         assert!(rel.starts_with("./assets/"));
 
-        let imported = state.dispatch(&req("importAssetFile", json!([root.to_string_lossy(), "pic.png", "aGVsbG8="])));
+        let imported = state.dispatch(&req(
+            "importAssetFile",
+            json!([root.to_string_lossy(), "pic.png", "aGVsbG8="]),
+        ));
         assert!(imported.ok);
         assert_eq!(imported.result.unwrap()["relPath"], "./assets/pic.png");
 
@@ -3031,7 +3242,9 @@ mod tests {
         }));
         let retype = state.dispatch(&req("retypeWithImeAsync", json!(["req-1", "INVALID!"])));
         assert!(retype.ok);
-        let ev = rx.recv_timeout(Duration::from_secs(2)).expect("ime:retype event");
+        let ev = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("ime:retype event");
         assert_eq!(ev.topic, "ime:retype");
         assert_eq!(ev.payload["reqId"], "req-1");
         assert!(!ev.payload["error"].as_str().unwrap().is_empty());
@@ -3082,7 +3295,9 @@ mod tests {
         assert_eq!(allowed_val["allowed"], true);
         assert_eq!(allowed_val["decision"]["verdict"], "allow");
 
-        let ev = rx.recv_timeout(Duration::from_secs(5)).expect("cli:result event");
+        let ev = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("cli:result event");
         assert_eq!(ev.topic, "cli:result");
         assert_eq!(ev.payload["reqId"], "req-where");
         assert_eq!(ev.payload["result"]["exitCode"], 0);
@@ -3154,7 +3369,11 @@ mod tests {
         assert_eq!(ok_val["grantedPermissions"], json!(["llm", "shell:git"]));
 
         // Tampering plugin.js invalidates stored permissions and requires re-approval.
-        std::fs::write(perm_dir.join("plugin.js"), b"export default { id: 'perm-plugin', init() { /* v2 */ } };").unwrap();
+        std::fs::write(
+            perm_dir.join("plugin.js"),
+            b"export default { id: 'perm-plugin', init() { /* v2 */ } };",
+        )
+        .unwrap();
         let eval_tampered = state.dispatch(&req("evaluatePluginLoad", json!(["perm-plugin"])));
         assert!(eval_tampered.ok);
         let tampered_val = eval_tampered.result.unwrap();
@@ -3180,7 +3399,10 @@ mod tests {
         assert_eq!(disabled.result.unwrap()["written"], false);
         assert!(!root.join("edit_ledger.jsonl").exists());
 
-        let _ = state.dispatch(&req("saveConfig", json!([r#"{"general":{"editLedger":true}}"#])));
+        let _ = state.dispatch(&req(
+            "saveConfig",
+            json!([r#"{"general":{"editLedger":true}}"#]),
+        ));
         let enabled = state.dispatch(&req(
             "appendEditLedger",
             json!([r#"{"v":1,"id":"test-2","outcome":"edited","edit_ratio":0.25}"#]),
@@ -3310,14 +3532,21 @@ mod tests {
         assert_eq!(ev.topic, "cli:result");
         assert_eq!(ev.payload["reqId"], "req-findstr");
         assert_eq!(ev.payload["result"]["exitCode"], 0);
-        assert!(ev.payload["result"]["output"].as_str().unwrap().contains("world"));
+        assert!(ev.payload["result"]["output"]
+            .as_str()
+            .unwrap()
+            .contains("world"));
 
         // 5. Policy audit log must record all shell pipe evaluations.
         let audit = state.dispatch(&req("getPolicyAuditLog", json!([])));
         assert!(audit.ok);
         let entries = audit.result.unwrap();
         let arr = entries.as_array().expect("audit log array");
-        assert!(arr.len() >= 6, "expected >= 6 audit entries, got {}", arr.len());
+        assert!(
+            arr.len() >= 6,
+            "expected >= 6 audit entries, got {}",
+            arr.len()
+        );
         assert_eq!(arr[0]["verdict"], "deny");
         assert_eq!(arr[1]["verdict"], "deny");
         assert_eq!(arr[2]["verdict"], "ask");
@@ -3355,10 +3584,7 @@ mod tests {
             "script.bat.",
             r"C:\notes\doc.txt:stream",
         ] {
-            let res = state.dispatch(&req(
-                "openPath",
-                json!([target, root.to_string_lossy()]),
-            ));
+            let res = state.dispatch(&req("openPath", json!([target, root.to_string_lossy()])));
             assert!(!res.ok, "openPath must reject {target}");
         }
 
@@ -3367,18 +3593,12 @@ mod tests {
             "//127.0.0.1/share/marker.txt",
             r"\\.\pipe\test",
         ] {
-            let res = state.dispatch(&req(
-                "revealPath",
-                json!([target, root.to_string_lossy()]),
-            ));
+            let res = state.dispatch(&req("revealPath", json!([target, root.to_string_lossy()])));
             assert!(!res.ok, "revealPath must reject {target}");
         }
 
         // UNC noteDir combined with relative path must also be rejected
-        let unc_base = state.dispatch(&req(
-            "openPath",
-            json!(["./note.md", r"\\127.0.0.1\share"]),
-        ));
+        let unc_base = state.dispatch(&req("openPath", json!(["./note.md", r"\\127.0.0.1\share"])));
         assert!(!unc_base.ok);
 
         let _ = std::fs::remove_dir_all(root);

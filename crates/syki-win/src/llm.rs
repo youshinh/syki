@@ -161,7 +161,10 @@ pub fn detect_llm_provider() -> Value {
             }
         }
     }
-    if std::env::var("GEMINI_API_KEY").map(|s| !s.is_empty()).unwrap_or(false) {
+    if std::env::var("GEMINI_API_KEY")
+        .map(|s| !s.is_empty())
+        .unwrap_or(false)
+    {
         return json!({
             "provider": "gemini",
             "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
@@ -169,7 +172,10 @@ pub fn detect_llm_provider() -> Value {
             "available": true
         });
     }
-    if std::env::var("OPENAI_API_KEY").map(|s| !s.is_empty()).unwrap_or(false) {
+    if std::env::var("OPENAI_API_KEY")
+        .map(|s| !s.is_empty())
+        .unwrap_or(false)
+    {
         return json!({
             "provider": "openai",
             "baseUrl": "https://api.openai.com/v1",
@@ -246,23 +252,19 @@ fn send_json_post(req: ureq::Request, body: &Value) -> Result<Value, String> {
                 format!("HTTP request failed: {raw}")
             }
         })?;
-    let raw = resp
-        .into_string()
-        .map_err(|e| {
-            if e.kind() == std::io::ErrorKind::TimedOut {
-                format!("HTTP read timed out: {e}")
-            } else {
-                format!("HTTP read failed: {e}")
-            }
-        })?;
+    let raw = resp.into_string().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::TimedOut {
+            format!("HTTP read timed out: {e}")
+        } else {
+            format!("HTTP read failed: {e}")
+        }
+    })?;
     serde_json::from_str::<Value>(&raw).map_err(|e| format!("invalid JSON response: {e}"))
 }
 
 fn is_local_openai_compat(base: &str) -> bool {
     let lower = base.trim().to_ascii_lowercase();
-    lower.contains("://localhost")
-        || lower.contains("://127.0.0.1")
-        || lower.contains("://[::1]")
+    lower.contains("://localhost") || lower.contains("://127.0.0.1") || lower.contains("://[::1]")
 }
 
 fn resolve_openai_chat_url(base: &str) -> String {
@@ -278,8 +280,7 @@ fn resolve_openai_chat_url(base: &str) -> String {
 
 fn is_raw_completions_url(base: &str) -> bool {
     let b = base.trim().trim_end_matches('/').to_ascii_lowercase();
-    (b.ends_with("/completions") && !b.ends_with("/chat/completions"))
-        || b.ends_with("/completion")
+    (b.ends_with("/completions") && !b.ends_with("/chat/completions")) || b.ends_with("/completion")
 }
 
 fn sanitize_raw_completion(raw: &str, truncated: bool) -> String {
@@ -358,7 +359,10 @@ fn query_raw_completion_sync(prompt: &str, cfg: &LlmConfig) -> Result<String, St
         req = req.set("Authorization", &format!("Bearer {api_key}"));
     }
     let val = send_json_post(req, &body)?;
-    if let Some(lp_arr) = val.pointer("/choices/0/logprobs/content").and_then(|v| v.as_array()) {
+    if let Some(lp_arr) = val
+        .pointer("/choices/0/logprobs/content")
+        .and_then(|v| v.as_array())
+    {
         let mut sum = 0.0_f64;
         let mut cnt = 0usize;
         for item in lp_arr {
@@ -480,9 +484,7 @@ pub fn query_llm_sync_with_data_dir(
         if !sys_prompt.is_empty() {
             body["system"] = json!(sys_prompt);
         }
-        let mut req = agent
-            .post(&url)
-            .set("anthropic-version", "2023-06-01");
+        let mut req = agent.post(&url).set("anthropic-version", "2023-06-01");
         if !api_key.is_empty() {
             req = req.set("x-api-key", &api_key);
         }
@@ -527,8 +529,9 @@ pub fn query_llm_sync_with_data_dir(
             req = req.set("x-goog-api-key", &api_key);
         }
         let val = send_json_post(req, &body)?;
-        return extract_gemini_text(&val)
-            .ok_or_else(|| "Gemini response missing candidates[0].content.parts[0].text".to_string());
+        return extract_gemini_text(&val).ok_or_else(|| {
+            "Gemini response missing candidates[0].content.parts[0].text".to_string()
+        });
     }
 
     // OpenAI-compatible (`/chat/completions`, works for OpenAI, Gemini OpenAI-compat, LM Studio, Strata)
@@ -567,7 +570,10 @@ pub fn query_llm_sync_with_data_dir(
             .map(strip_think_tags)
             .unwrap_or_default();
 
-        let schema = cfg.json_schema.clone().unwrap_or_else(default_action_plan_schema);
+        let schema = cfg
+            .json_schema
+            .clone()
+            .unwrap_or_else(default_action_plan_schema);
         let mut stage_b_msgs = Vec::new();
         if !sys_prompt.is_empty() {
             stage_b_msgs.push(json!({ "role": "system", "content": sys_prompt }));
@@ -711,8 +717,9 @@ pub fn query_vision_sync(
             req = req.set("x-goog-api-key", &api_key);
         }
         let val = send_json_post(req, &body)?;
-        return extract_gemini_text(&val)
-            .ok_or_else(|| "Gemini vision response missing candidates[0].content.parts[0].text".to_string());
+        return extract_gemini_text(&val).ok_or_else(|| {
+            "Gemini vision response missing candidates[0].content.parts[0].text".to_string()
+        });
     }
 
     let data_url = format!("data:{mime};base64,{clean_b64}");
@@ -741,7 +748,12 @@ pub fn query_vision_sync(
         .ok_or_else(|| "Vision LLM response missing choices[0].message.content".to_string())
 }
 
-pub fn query_llm_async(req_id: String, prompt: String, config_json: String, sender: Option<EventSender>) {
+pub fn query_llm_async(
+    req_id: String,
+    prompt: String,
+    config_json: String,
+    sender: Option<EventSender>,
+) {
     std::thread::spawn(move || {
         let cfg = LlmConfig::from_json_str(&config_json);
         let (result, error) = match query_llm_sync(&prompt, &cfg) {
@@ -767,8 +779,18 @@ pub fn autocomplete_async(
 ) {
     std::thread::spawn(move || {
         let mut cfg = LlmConfig::from_json_str(&config_json);
-        let tail: String = prefix.chars().rev().take(600).collect::<Vec<_>>().into_iter().rev().collect();
-        let (suggestion, error) = if crate::ghost::is_managed_ghost_target(&cfg.base_url, &cfg.model) {
+        let tail: String = prefix
+            .chars()
+            .rev()
+            .take(600)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        let (suggestion, error) = if crate::ghost::is_managed_ghost_target(
+            &cfg.base_url,
+            &cfg.model,
+        ) {
             match crate::ghost::ensure_running_url(&data_dir) {
                 Ok(url) => {
                     cfg.base_url = url;
@@ -851,12 +873,8 @@ fn save_generated_image_markdown(
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_default()
     };
-    let asset = crate::assets_store::save_asset(
-        data_dir,
-        &base_dir,
-        ext_for_image_mime(mime),
-        b64_data,
-    )?;
+    let asset =
+        crate::assets_store::save_asset(data_dir, &base_dir, ext_for_image_mime(mime), b64_data)?;
     let target = if !asset.rel_path.is_empty() {
         asset.rel_path
     } else {
@@ -940,12 +958,19 @@ pub fn generate_image_async(
                         });
                     match found {
                         Some((mime, data)) => {
-                            match save_generated_image_markdown(&data_dir, &note_path, &mime, &data) {
+                            match save_generated_image_markdown(&data_dir, &note_path, &mime, &data)
+                            {
                                 Ok(md) => (md, String::new()),
-                                Err(e) => (String::new(), format!("failed to save generated image: {e}")),
+                                Err(e) => (
+                                    String::new(),
+                                    format!("failed to save generated image: {e}"),
+                                ),
                             }
                         }
-                        None => (String::new(), "Gemini image response missing inlineData".to_string()),
+                        None => (
+                            String::new(),
+                            "Gemini image response missing inlineData".to_string(),
+                        ),
                     }
                 }
                 Err(e) => (String::new(), format!("image generation failed: {e}")),
@@ -965,14 +990,21 @@ pub fn generate_image_async(
             match send_json_post(req, &body) {
                 Ok(val) => {
                     if let Some(b64) = val.pointer("/data/0/b64_json").and_then(|v| v.as_str()) {
-                        match save_generated_image_markdown(&data_dir, &note_path, "image/png", b64) {
+                        match save_generated_image_markdown(&data_dir, &note_path, "image/png", b64)
+                        {
                             Ok(md) => (md, String::new()),
-                            Err(e) => (String::new(), format!("failed to save generated image: {e}")),
+                            Err(e) => (
+                                String::new(),
+                                format!("failed to save generated image: {e}"),
+                            ),
                         }
                     } else if let Some(u) = val.pointer("/data/0/url").and_then(|v| v.as_str()) {
                         (format!("![Generated Image]({u})"), String::new())
                     } else {
-                        (String::new(), "image response missing b64_json/url".to_string())
+                        (
+                            String::new(),
+                            "image response missing b64_json/url".to_string(),
+                        )
                     }
                 }
                 Err(e) => (String::new(), format!("image generation failed: {e}")),
@@ -1008,7 +1040,10 @@ pub fn process_dropped_media_async(
                 Err(e) => (String::new(), e),
             }
         } else {
-            (String::new(), format!("unsupported dropped media mimeType: {mime_type}"))
+            (
+                String::new(),
+                format!("unsupported dropped media mimeType: {mime_type}"),
+            )
         };
         if let Some(tx) = sender {
             tx(RpcEvent {
@@ -1339,9 +1374,7 @@ fn normalize_decision_llm_config(raw: &LlmConfig, fallback_cfg: Option<&LlmConfi
     if cfg.api_key.trim().is_empty() {
         if let Some(fb) = fallback_cfg {
             let same_provider = fb.resolved_provider().eq_ignore_ascii_case(&cfg.provider);
-            if !fb.api_key.trim().is_empty()
-                && (same_provider || model_lower.starts_with("jev-"))
-            {
+            if !fb.api_key.trim().is_empty() && (same_provider || model_lower.starts_with("jev-")) {
                 cfg.api_key = fb.api_key.trim().to_string();
             }
         }
@@ -1509,7 +1542,10 @@ pub fn parse_decision_choice(
 
         if let Some((k, v)) = first_line.split_once(':') {
             let key = k.trim().to_ascii_lowercase();
-            if matches!(key.as_str(), "choiceid" | "choice_id" | "choice" | "id" | "decision") {
+            if matches!(
+                key.as_str(),
+                "choiceid" | "choice_id" | "choice" | "id" | "decision"
+            ) {
                 if let Some(matched) = match_valid_id(v, valid_ids) {
                     return (matched.to_string(), rest_reason, false);
                 }
@@ -1548,7 +1584,11 @@ fn is_gemini_decisions_model(cfg: &LlmConfig) -> bool {
 
 fn gemini_decisions_endpoint(cfg: &LlmConfig) -> String {
     let raw = cfg.base_url.trim().trim_end_matches('/');
-    if raw.is_empty() || raw.to_ascii_lowercase().contains("generativelanguage.googleapis.com") {
+    if raw.is_empty()
+        || raw
+            .to_ascii_lowercase()
+            .contains("generativelanguage.googleapis.com")
+    {
         "https://generativelanguage.googleapis.com/v1beta/decisions".to_string()
     } else if raw.ends_with("/decisions") {
         raw.to_string()
@@ -1657,7 +1697,10 @@ pub fn query_decision_sync_with_options(
     cancel_flag: Option<&AtomicBool>,
     data_dir: Option<&Path>,
 ) -> DecisionResult {
-    if cancel_flag.map(|f| f.load(Ordering::SeqCst)).unwrap_or(false) {
+    if cancel_flag
+        .map(|f| f.load(Ordering::SeqCst))
+        .unwrap_or(false)
+    {
         return DecisionResult {
             req_id: req_id.to_string(),
             choice_id: fallback.to_string(),
@@ -1696,7 +1739,10 @@ pub fn query_decision_sync_with_options(
         query_llm_sync_with_timeout(&full_prompt, cfg, timeout)
     };
 
-    if cancel_flag.map(|f| f.load(Ordering::SeqCst)).unwrap_or(false) {
+    if cancel_flag
+        .map(|f| f.load(Ordering::SeqCst))
+        .unwrap_or(false)
+    {
         return DecisionResult {
             req_id: req_id.to_string(),
             choice_id: fallback.to_string(),
@@ -1751,7 +1797,14 @@ pub fn query_llm_async_cancellable(
     cancel_registry: Option<Arc<LlmCancelRegistry>>,
     sender: Option<EventSender>,
 ) {
-    query_llm_async_cancellable_with_data_dir(req_id, prompt, config_json, cancel_registry, None, sender);
+    query_llm_async_cancellable_with_data_dir(
+        req_id,
+        prompt,
+        config_json,
+        cancel_registry,
+        None,
+        sender,
+    );
 }
 
 /// Cancellable variant of `query_llm_async` with `data_dir` for `syki-lite://local`.
@@ -2042,17 +2095,28 @@ mod tests {
 
     #[test]
     fn raw_completions_url_detection() {
-        assert!(is_raw_completions_url("http://127.0.0.1:8082/v1/completions"));
-        assert!(is_raw_completions_url("http://127.0.0.1:8082/v1/completions/"));
+        assert!(is_raw_completions_url(
+            "http://127.0.0.1:8082/v1/completions"
+        ));
+        assert!(is_raw_completions_url(
+            "http://127.0.0.1:8082/v1/completions/"
+        ));
         assert!(is_raw_completions_url("http://127.0.0.1:8082/completion"));
-        assert!(!is_raw_completions_url("http://127.0.0.1:8082/v1/chat/completions"));
+        assert!(!is_raw_completions_url(
+            "http://127.0.0.1:8082/v1/chat/completions"
+        ));
         assert!(!is_raw_completions_url("http://127.0.0.1:8082"));
-        assert!(!is_raw_completions_url("https://generativelanguage.googleapis.com/v1beta"));
+        assert!(!is_raw_completions_url(
+            "https://generativelanguage.googleapis.com/v1beta"
+        ));
     }
 
     #[test]
     fn sanitize_raw_completion_guards_loops_and_truncation() {
-        assert_eq!(sanitize_raw_completion("議論しました。\n", false), "議論しました。");
+        assert_eq!(
+            sanitize_raw_completion("議論しました。\n", false),
+            "議論しました。"
+        );
         assert_eq!(
             sanitize_raw_completion("崩す試みは、デザイン・デザイン・デザイン", false),
             "崩す試みは、デザイン・"
@@ -2123,7 +2187,8 @@ mod tests {
         let cfg = LlmConfig::from_json_str(&format!(
             r#"{{"baseUrl":"http://{addr}/v1/completions","model":"syki-ghost-sarashina2.2-1b-q4_k_m.gguf","maxTokens":24}}"#
         ));
-        let out = query_raw_completion_sync("明日の打ち合わせでは、", &cfg).expect("raw completion");
+        let out =
+            query_raw_completion_sync("明日の打ち合わせでは、", &cfg).expect("raw completion");
         assert_eq!(out, "合意を形成する。");
         srv.join().unwrap();
     }
@@ -2228,8 +2293,11 @@ mod tests {
         let valid = &["task", "idea", "meeting", "bug", "memo"];
 
         // 1. Strict JSON object
-        let (id, reason, used_fb) =
-            parse_decision_choice(r#"{"choiceId":"task","reason":"actionable todo"}"#, valid, "memo");
+        let (id, reason, used_fb) = parse_decision_choice(
+            r#"{"choiceId":"task","reason":"actionable todo"}"#,
+            valid,
+            "memo",
+        );
         assert_eq!(id, "task");
         assert_eq!(reason.as_deref(), Some("actionable todo"));
         assert!(!used_fb);
@@ -2247,14 +2315,18 @@ mod tests {
         assert_eq!(reason, None);
         assert!(!used_fb);
 
-        let (id, reason, used_fb) = parse_decision_choice("choiceId: meeting\nweekly sync", valid, "memo");
+        let (id, reason, used_fb) =
+            parse_decision_choice("choiceId: meeting\nweekly sync", valid, "memo");
         assert_eq!(id, "meeting");
         assert_eq!(reason.as_deref(), Some("weekly sync"));
         assert!(!used_fb);
 
         // 4. Hallucinated JSON ID falls back safely
-        let (id, reason, used_fb) =
-            parse_decision_choice(r#"{"choiceId":"urgent_epic","reason":"invented"}"#, valid, "memo");
+        let (id, reason, used_fb) = parse_decision_choice(
+            r#"{"choiceId":"urgent_epic","reason":"invented"}"#,
+            valid,
+            "memo",
+        );
         assert_eq!(id, "memo");
         assert!(reason.is_some());
         assert!(used_fb);
@@ -2371,7 +2443,10 @@ mod tests {
         assert!(!reg.cancel("req-1"));
     }
 
-    fn spawn_single_mock_http(response_body: String, delay: Option<Duration>) -> std::net::SocketAddr {
+    fn spawn_single_mock_http(
+        response_body: String,
+        delay: Option<Duration>,
+    ) -> std::net::SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().unwrap();
         std::thread::spawn(move || {
@@ -2420,8 +2495,14 @@ mod tests {
     #[test]
     fn query_decision_async_emits_model_fallback_cancel_and_timeout_events() {
         let choices = vec![
-            DecisionChoice { id: "task".into(), description: "todo".into() },
-            DecisionChoice { id: "memo".into(), description: "note".into() },
+            DecisionChoice {
+                id: "task".into(),
+                description: "todo".into(),
+            },
+            DecisionChoice {
+                id: "memo".into(),
+                description: "note".into(),
+            },
         ];
 
         // 1. Valid JSON model response
@@ -2453,7 +2534,9 @@ mod tests {
             Some(Arc::clone(&reg)),
             Some(sender),
         );
-        let ev = rx.recv_timeout(Duration::from_secs(3)).expect("decision event");
+        let ev = rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("decision event");
         assert_eq!(ev.topic, "llm:decisionResult");
         assert_eq!(ev.payload["reqId"], "dec-1");
         assert_eq!(ev.payload["choiceId"], "task");
@@ -2477,7 +2560,9 @@ mod tests {
             Some(Arc::clone(&reg)),
             Some(sender2),
         );
-        let ev2 = rx2.recv_timeout(Duration::from_secs(2)).expect("unconfigured event");
+        let ev2 = rx2
+            .recv_timeout(Duration::from_secs(2))
+            .expect("unconfigured event");
         assert_eq!(ev2.payload["choiceId"], "memo");
         assert_eq!(ev2.payload["by"], "fallback");
         assert_eq!(ev2.payload["ok"], false);
@@ -2509,7 +2594,9 @@ mod tests {
             Some(Arc::clone(&reg)),
             Some(sender3),
         );
-        let ev3 = rx3.recv_timeout(Duration::from_secs(3)).expect("timeout event");
+        let ev3 = rx3
+            .recv_timeout(Duration::from_secs(3))
+            .expect("timeout event");
         assert_eq!(ev3.payload["choiceId"], "memo");
         assert_eq!(ev3.payload["by"], "timeout");
         assert_eq!(ev3.payload["ok"], false);
@@ -2572,12 +2659,20 @@ mod tests {
                 }
             }
             let req_text = String::from_utf8_lossy(&req_bytes).to_string();
-            assert!(req_text.starts_with("POST /v1beta/decisions "), "req={req_text}");
             assert!(
-                req_text.to_ascii_lowercase().contains("x-goog-api-key: test-goog-key"),
+                req_text.starts_with("POST /v1beta/decisions "),
+                "req={req_text}"
+            );
+            assert!(
+                req_text
+                    .to_ascii_lowercase()
+                    .contains("x-goog-api-key: test-goog-key"),
                 "missing x-goog-api-key header"
             );
-            assert!(req_text.contains("\"type\":\"choice\""), "missing choice type");
+            assert!(
+                req_text.contains("\"type\":\"choice\""),
+                "missing choice type"
+            );
             assert!(req_text.contains("\"gemini-decision-1\""), "missing model");
 
             let body = r#"{"answers":{"decision":{"choice":"task","confidence":0.94}}}"#;
@@ -2597,8 +2692,14 @@ mod tests {
             ..Default::default()
         };
         let choices = vec![
-            DecisionChoice { id: "task".into(), description: "actionable task".into() },
-            DecisionChoice { id: "memo".into(), description: "general note".into() },
+            DecisionChoice {
+                id: "task".into(),
+                description: "actionable task".into(),
+            },
+            DecisionChoice {
+                id: "memo".into(),
+                description: "general note".into(),
+            },
         ];
         let res = query_decision_sync(
             "dec-g1",
@@ -2624,16 +2725,28 @@ mod tests {
             model: "gemini-decision-1".into(),
             ..Default::default()
         };
-        assert!(!cfg.resolved_api_key().is_empty(), "GEMINI_API_KEY must be set");
+        assert!(
+            !cfg.resolved_api_key().is_empty(),
+            "GEMINI_API_KEY must be set"
+        );
 
         // 1. Quick Capture triage
         let r1 = query_decision_sync(
             "live-1",
             "明日の10時にAPI仕様書をレビューする",
             &[
-                DecisionChoice { id: "task".into(), description: "Actionable todo item with schedule".into() },
-                DecisionChoice { id: "idea".into(), description: "Brainstorm or concept".into() },
-                DecisionChoice { id: "memo".into(), description: "General reference note".into() },
+                DecisionChoice {
+                    id: "task".into(),
+                    description: "Actionable todo item with schedule".into(),
+                },
+                DecisionChoice {
+                    id: "idea".into(),
+                    description: "Brainstorm or concept".into(),
+                },
+                DecisionChoice {
+                    id: "memo".into(),
+                    description: "General reference note".into(),
+                },
             ],
             "memo",
             &cfg,
@@ -2665,9 +2778,18 @@ mod tests {
             "live-3",
             "2026-11-23T09:50:01Z FATAL OutOfMemoryError: worker process killed by OOM killer",
             &[
-                DecisionChoice { id: "normal".into(), description: "Normal informational log".into() },
-                DecisionChoice { id: "warn".into(), description: "Recoverable warning".into() },
-                DecisionChoice { id: "critical_alert".into(), description: "Fatal crash or outage requiring immediate alert".into() },
+                DecisionChoice {
+                    id: "normal".into(),
+                    description: "Normal informational log".into(),
+                },
+                DecisionChoice {
+                    id: "warn".into(),
+                    description: "Recoverable warning".into(),
+                },
+                DecisionChoice {
+                    id: "critical_alert".into(),
+                    description: "Fatal crash or outage requiring immediate alert".into(),
+                },
             ],
             "normal",
             &cfg,
@@ -2682,7 +2804,8 @@ mod tests {
     #[test]
     fn resolve_models_list_url_supports_all_providers() {
         assert_eq!(
-            resolve_models_list_url("https://generativelanguage.googleapis.com/v1beta/openai").unwrap(),
+            resolve_models_list_url("https://generativelanguage.googleapis.com/v1beta/openai")
+                .unwrap(),
             (
                 "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000".to_string(),
                 ModelsProviderKind::Google
@@ -2740,13 +2863,9 @@ mod tests {
         std::fs::create_dir_all(&tmp).unwrap();
         let note_path = tmp.join("note.md");
         let b64_1x1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
-        let md = save_generated_image_markdown(
-            &tmp,
-            &note_path.to_string_lossy(),
-            "image/png",
-            b64_1x1,
-        )
-        .expect("save_generated_image_markdown");
+        let md =
+            save_generated_image_markdown(&tmp, &note_path.to_string_lossy(), "image/png", b64_1x1)
+                .expect("save_generated_image_markdown");
         assert!(md.starts_with("![Generated Image](./assets/"), "got: {md}");
         assert!(md.ends_with(".png)"), "got: {md}");
         let assets_dir = tmp.join("assets");

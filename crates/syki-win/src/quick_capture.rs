@@ -17,7 +17,9 @@ use syki_core::storage::note::cyrb53_utf16_sig;
 use syki_core::storage::{ConfigStore, JsonConfigStore, NoteFileStore, ScrapStore};
 use windows::core::{w, HSTRING};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE, DWMWA_USE_IMMERSIVE_DARK_MODE};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE,
+};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint,
     FillRect, GetStockObject, InvalidateRect, RoundRect, SelectObject, SetBkColor, SetBkMode,
@@ -26,17 +28,19 @@ use windows::Win32::Graphics::Gdi::{
     OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
 };
 use windows::Win32::Media::Audio::{
-    eCapture, eConsole, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
-    MMDeviceEnumerator, AUDCLNT_SHAREMODE_SHARED, WAVEFORMATEX,
+    eCapture, eConsole, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator,
+    AUDCLNT_SHAREMODE_SHARED, WAVEFORMATEX,
 };
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, SetFocus, VK_CONTROL, VK_ESCAPE, VK_RETURN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, CreateWindowExW, DefWindowProcW, GetClientRect, GetDlgItem,
-    GetParent, GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
-    IsWindow, LoadCursorW, PostMessageW, RegisterClassW, SendMessageW, SetForegroundWindow,
+    CallWindowProcW, CreateWindowExW, DefWindowProcW, GetClientRect, GetDlgItem, GetParent,
+    GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsWindow,
+    LoadCursorW, PostMessageW, RegisterClassW, SendMessageW, SetForegroundWindow,
     SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowTextW, ShowWindow, GWLP_USERDATA,
     GWLP_WNDPROC, HMENU, IDC_ARROW, LWA_ALPHA, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW,
     WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY,
@@ -105,16 +109,32 @@ fn apply_qc_theme_cache(theme: &mut QcTheme, cache: &serde_json::Value) {
     if let Some(is_dark) = cache.get("isDark").and_then(|v| v.as_bool()) {
         theme.is_dark = is_dark;
     }
-    if let Some(bg) = cache.get("bg").and_then(|v| v.as_str()).and_then(parse_hex_bgr) {
+    if let Some(bg) = cache
+        .get("bg")
+        .and_then(|v| v.as_str())
+        .and_then(parse_hex_bgr)
+    {
         theme.bg = bg;
     }
-    if let Some(field) = cache.get("field").and_then(|v| v.as_str()).and_then(parse_hex_bgr) {
+    if let Some(field) = cache
+        .get("field")
+        .and_then(|v| v.as_str())
+        .and_then(parse_hex_bgr)
+    {
         theme.field = field;
     }
-    if let Some(border) = cache.get("border").and_then(|v| v.as_str()).and_then(parse_hex_bgr) {
+    if let Some(border) = cache
+        .get("border")
+        .and_then(|v| v.as_str())
+        .and_then(parse_hex_bgr)
+    {
         theme.border = border;
     }
-    if let Some(btn) = cache.get("btn").and_then(|v| v.as_str()).and_then(parse_hex_bgr) {
+    if let Some(btn) = cache
+        .get("btn")
+        .and_then(|v| v.as_str())
+        .and_then(parse_hex_bgr)
+    {
         theme.btn = btn;
         theme.btn_pressed = darken_bgr(btn, 88);
     }
@@ -152,7 +172,11 @@ fn apply_qc_theme_cache(theme: &mut QcTheme, cache: &serde_json::Value) {
     {
         theme.btn_rec = btn_rec;
     }
-    if let Some(text) = cache.get("text").and_then(|v| v.as_str()).and_then(parse_hex_bgr) {
+    if let Some(text) = cache
+        .get("text")
+        .and_then(|v| v.as_str())
+        .and_then(parse_hex_bgr)
+    {
         theme.text = text;
     }
     if let Some(text_on_save) = cache
@@ -162,7 +186,11 @@ fn apply_qc_theme_cache(theme: &mut QcTheme, cache: &serde_json::Value) {
     {
         theme.text_on_save = text_on_save;
     }
-    if let Some(hint) = cache.get("hint").and_then(|v| v.as_str()).and_then(parse_hex_bgr) {
+    if let Some(hint) = cache
+        .get("hint")
+        .and_then(|v| v.as_str())
+        .and_then(parse_hex_bgr)
+    {
         theme.hint = hint;
     }
 }
@@ -172,7 +200,8 @@ pub fn save_qc_theme_cache(data_dir: &Path, val: &serde_json::Value) -> Result<(
         return Err("qc theme cache must be a JSON object".to_string());
     }
     std::fs::create_dir_all(data_dir).map_err(|e| format!("create data dir: {e}"))?;
-    let serialized = serde_json::to_string(val).map_err(|e| format!("serialize qc theme cache: {e}"))?;
+    let serialized =
+        serde_json::to_string(val).map_err(|e| format!("serialize qc theme cache: {e}"))?;
     std::fs::write(data_dir.join(QC_THEME_CACHE_FILE), serialized)
         .map_err(|e| format!("write qc theme cache: {e}"))
 }
@@ -197,11 +226,19 @@ fn load_qc_theme(data_dir: &Path) -> QcTheme {
         .unwrap_or("olive");
     let accent = match accent_name {
         "blue" => {
-            if is_dark { 0x00C2_7400 } else { 0x00B0_6900 }
+            if is_dark {
+                0x00C2_7400
+            } else {
+                0x00B0_6900
+            }
         }
         "forest" => 0x0056_662E,
         "charcoal" => {
-            if is_dark { 0x0050_5050 } else { 0x004A_4A4A }
+            if is_dark {
+                0x0050_5050
+            } else {
+                0x004A_4A4A
+            }
         }
         "vermilion" => 0x002C_47B8,
         "custom" => val
@@ -599,20 +636,31 @@ pub fn submit_quick_capture_with_snapshots(
         let sender_cloned = event_sender.cloned();
         std::thread::spawn(move || {
             for (marker, b64) in ocr_jobs {
-                let replacement = match crate::llm::query_vision_sync(&prompt, &b64, "image/png", &llm_cfg) {
-                    Ok(text) => text
-                        .lines()
-                        .map(|l| format!("> {l}"))
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                    Err(e) => format!("> (画像OCR失敗: {e})"),
-                };
+                let replacement =
+                    match crate::llm::query_vision_sync(&prompt, &b64, "image/png", &llm_cfg) {
+                        Ok(text) => text
+                            .lines()
+                            .map(|l| format!("> {l}"))
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                        Err(e) => format!("> (画像OCR失敗: {e})"),
+                    };
                 if let Ok(content) = std::fs::read_to_string(&target_path) {
                     if content.contains(&marker) {
                         let updated = content.replacen(&marker, &replacement, 1);
-                        if syki_core::storage::atomic::write_atomic_bytes(&target_path, updated.as_bytes()).is_ok() {
+                        if syki_core::storage::atomic::write_atomic_bytes(
+                            &target_path,
+                            updated.as_bytes(),
+                        )
+                        .is_ok()
+                        {
                             if let Some(ref tx) = sender_cloned {
-                                emit_open_scrap(&target_path, tx, None, Some((&marker, &replacement)));
+                                emit_open_scrap(
+                                    &target_path,
+                                    tx,
+                                    None,
+                                    Some((&marker, &replacement)),
+                                );
                             }
                         }
                     }
@@ -697,7 +745,10 @@ fn start_mic_capture() -> MicCaptureState {
                 if !data_ptr.is_null() && total > 0 {
                     let mut g = buf_bg.lock().expect("mic samples");
                     if bits == 32 {
-                        g.extend_from_slice(std::slice::from_raw_parts(data_ptr as *const f32, total));
+                        g.extend_from_slice(std::slice::from_raw_parts(
+                            data_ptr as *const f32,
+                            total,
+                        ));
                     } else if bits == 16 {
                         for &v in std::slice::from_raw_parts(data_ptr as *const i16, total) {
                             g.push((v as f32) / 32768.0);
@@ -802,16 +853,29 @@ unsafe fn draw_round_button(dis: &DrawItemStruct) {
         ID_BTN_CANCEL => ("\u{E711}", String::new(), false, false),
         ID_BTN_CAPTURE => (
             "\u{E722}",
-            if snap_cnt > 0 { snap_cnt.to_string() } else { String::new() },
+            if snap_cnt > 0 {
+                snap_cnt.to_string()
+            } else {
+                String::new()
+            },
             false,
             false,
         ),
-        ID_BTN_MIC => (if is_rec { "\u{E71A}" } else { "\u{E720}" }, String::new(), false, is_rec),
+        ID_BTN_MIC => (
+            if is_rec { "\u{E71A}" } else { "\u{E720}" },
+            String::new(),
+            false,
+            is_rec,
+        ),
         _ => ("", String::new(), false, false),
     };
 
     let fill_col = if is_save {
-        if pressed { theme.btn_save_pressed } else { theme.btn_save }
+        if pressed {
+            theme.btn_save_pressed
+        } else {
+            theme.btn_save
+        }
     } else if active_rec {
         theme.btn_rec
     } else if pressed {
@@ -865,16 +929,31 @@ unsafe fn draw_round_button(dis: &DrawItemStruct) {
     let mut rc = dis.rc_item;
     if !badge.is_empty() {
         rc.right -= 12;
-        let _ = DrawTextW(dis.hdc, &mut wide, &mut rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        let _ = DrawTextW(
+            dis.hdc,
+            &mut wide,
+            &mut rc,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
         if hint_font != 0 {
             SelectObject(dis.hdc, HGDIOBJ(hint_font as *mut _));
         }
         let mut bwide: Vec<u16> = badge.encode_utf16().collect();
         let mut brc = dis.rc_item;
         brc.left = brc.right - 18;
-        let _ = DrawTextW(dis.hdc, &mut bwide, &mut brc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        let _ = DrawTextW(
+            dis.hdc,
+            &mut bwide,
+            &mut brc,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
     } else {
-        let _ = DrawTextW(dis.hdc, &mut wide, &mut rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        let _ = DrawTextW(
+            dis.hdc,
+            &mut wide,
+            &mut rc,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
     }
 }
 
@@ -982,8 +1061,7 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                     if let Ok(mut guard) = ACTIVE_CTX.lock() {
                         if let Some(ctx) = guard.as_mut() {
                             ctx.snapshots.push(png);
-                            ctx.status_hint =
-                                format!("画像 {} 枚", ctx.snapshots.len());
+                            ctx.status_hint = format!("画像 {} 枚", ctx.snapshots.len());
                         }
                     }
                 }
@@ -1078,7 +1156,13 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                         let snaps = std::mem::take(&mut ctx.snapshots);
                         ctx.status_hint.clear();
                         let _ = SetWindowTextW(HWND(ctx.edit_hwnd as *mut _), w!(""));
-                        Some((body, snaps, active_mic, ctx.data_dir.clone(), ctx.event_sender.clone()))
+                        Some((
+                            body,
+                            snaps,
+                            active_mic,
+                            ctx.data_dir.clone(),
+                            ctx.event_sender.clone(),
+                        ))
                     } else {
                         None
                     }
@@ -1086,7 +1170,7 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                     None
                 };
                 POPUP_HWND.store(0, Ordering::Release);
-            POPUP_OPEN.store(false, Ordering::Release);
+                POPUP_OPEN.store(false, Ordering::Release);
                 let _ = ShowWindow(hwnd, SW_HIDE);
                 if let Some((mut body, snaps, active_mic, dir, sender)) = payload {
                     std::thread::spawn(move || {
@@ -1269,7 +1353,6 @@ fn create_quick_capture_window(
     event_sender: Option<EventSender>,
     show_now: bool,
 ) {
-
     unsafe {
         if !CLASS_REGISTERED.swap(true, Ordering::AcqRel) {
             let wc = WNDCLASSW {
@@ -1500,9 +1583,21 @@ fn create_quick_capture_window(
                 orig_edit_proc,
                 bg_brush: bg_brush.0 as isize,
                 field_brush: field_brush.0 as isize,
-                font: if hfont.is_invalid() { 0 } else { hfont.0 as isize },
-                hint_font: if hint_font.is_invalid() { 0 } else { hint_font.0 as isize },
-                icon_font: if icon_font.is_invalid() { 0 } else { icon_font.0 as isize },
+                font: if hfont.is_invalid() {
+                    0
+                } else {
+                    hfont.0 as isize
+                },
+                hint_font: if hint_font.is_invalid() {
+                    0
+                } else {
+                    hint_font.0 as isize
+                },
+                icon_font: if icon_font.is_invalid() {
+                    0
+                } else {
+                    icon_font.0 as isize
+                },
                 theme,
                 snapshots: Vec::new(),
                 mic: None,
@@ -1591,7 +1686,8 @@ mod tests {
         std::fs::create_dir_all(&scrap_dir).unwrap();
         std::fs::write(
             dir.join("config.json"),
-            serde_json::json!({ "general": { "scrapDir": scrap_dir.to_string_lossy() } }).to_string(),
+            serde_json::json!({ "general": { "scrapDir": scrap_dir.to_string_lossy() } })
+                .to_string(),
         )
         .unwrap();
 
@@ -1739,7 +1835,12 @@ mod tests {
         let mut pending: Option<(u64, Result<String, String>)> = None;
 
         // Matching generation stores and delivers result when popup is open
-        assert!(store_transcription_result(gen, &mut pending, 1, Ok("こんにちは".to_string())));
+        assert!(store_transcription_result(
+            gen,
+            &mut pending,
+            1,
+            Ok("こんにちは".to_string())
+        ));
         let delivered =
             take_matching_transcription_result(true, gen, &mut transcribing, &mut pending, 1);
         assert_eq!(delivered, Some(Ok("こんにちは".to_string())));
@@ -1758,7 +1859,12 @@ mod tests {
         assert!(pending.is_none());
 
         // Late worker from gen 2 is rejected at store time
-        assert!(!store_transcription_result(gen, &mut pending, 2, Ok("stale".to_string())));
+        assert!(!store_transcription_result(
+            gen,
+            &mut pending,
+            2,
+            Ok("stale".to_string())
+        ));
         assert!(pending.is_none());
 
         // Even if a message from gen 2 arrives on the UI thread, it is discarded
@@ -1769,7 +1875,12 @@ mod tests {
 
         // If popup is closed when a matching message arrives, it is discarded and cleared
         transcribing = true;
-        assert!(store_transcription_result(gen, &mut pending, 3, Ok("closed".to_string())));
+        assert!(store_transcription_result(
+            gen,
+            &mut pending,
+            3,
+            Ok("closed".to_string())
+        ));
         assert_eq!(
             take_matching_transcription_result(false, gen, &mut transcribing, &mut pending, 3),
             None
@@ -1809,7 +1920,11 @@ mod tests {
         let p1 = next_qc_wav_path(dir);
         let p2 = next_qc_wav_path(dir);
         assert_ne!(p1, p2);
-        assert!(p1.file_name().unwrap().to_string_lossy().starts_with("qc-voice-"));
+        assert!(p1
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("qc-voice-"));
         assert!(p1.file_name().unwrap().to_string_lossy().ends_with(".wav"));
         assert!(p2.file_name().unwrap().to_string_lossy().ends_with(".wav"));
     }

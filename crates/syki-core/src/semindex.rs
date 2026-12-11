@@ -356,31 +356,35 @@ impl MmapVectorIndex {
             return Err("invalid vectors.bin header".to_string());
         };
 
-        let chunks: Vec<SemanticChunkMeta> = if meta_path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
-            let raw = std::fs::read_to_string(&meta_path).map_err(|e| format!("read chunks.jsonl: {e}"))?;
-            let mut out = Vec::with_capacity(count_hint.unwrap_or(0));
-            for line in raw.lines() {
-                let t = line.trim();
-                if t.is_empty() {
-                    continue;
+        let chunks: Vec<SemanticChunkMeta> =
+            if meta_path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
+                let raw = std::fs::read_to_string(&meta_path)
+                    .map_err(|e| format!("read chunks.jsonl: {e}"))?;
+                let mut out = Vec::with_capacity(count_hint.unwrap_or(0));
+                for line in raw.lines() {
+                    let t = line.trim();
+                    if t.is_empty() {
+                        continue;
+                    }
+                    let row: JsonlChunkRow =
+                        serde_json::from_str(t).map_err(|e| format!("parse chunks.jsonl: {e}"))?;
+                    let rel = row.rel.unwrap_or_default();
+                    let file_path = row.path.unwrap_or_else(|| rel.clone());
+                    let line_num = row.line.unwrap_or(1);
+                    let text = row.text.unwrap_or_default();
+                    out.push(SemanticChunkMeta {
+                        file_path,
+                        file_name: rel,
+                        line: line_num,
+                        text,
+                    });
                 }
-                let row: JsonlChunkRow = serde_json::from_str(t).map_err(|e| format!("parse chunks.jsonl: {e}"))?;
-                let rel = row.rel.unwrap_or_default();
-                let file_path = row.path.unwrap_or_else(|| rel.clone());
-                let line_num = row.line.unwrap_or(1);
-                let text = row.text.unwrap_or_default();
-                out.push(SemanticChunkMeta {
-                    file_path,
-                    file_name: rel,
-                    line: line_num,
-                    text,
-                });
-            }
-            out
-        } else {
-            let meta_raw = std::fs::read(&meta_path).map_err(|e| format!("read chunks.json: {e}"))?;
-            serde_json::from_slice(&meta_raw).map_err(|e| format!("parse chunks.json: {e}"))?
-        };
+                out
+            } else {
+                let meta_raw =
+                    std::fs::read(&meta_path).map_err(|e| format!("read chunks.json: {e}"))?;
+                serde_json::from_slice(&meta_raw).map_err(|e| format!("parse chunks.json: {e}"))?
+            };
 
         let count = count_hint.unwrap_or(chunks.len()).min(chunks.len());
         let unique_files = {
@@ -664,13 +668,13 @@ fn collect_semindex_md_meta(dir: &Path, out: &mut Vec<ScannedMdFile>) {
     }
 }
 
-fn try_load_incremental_manifest(index_dir: &Path, expected_dim: usize) -> Option<ManifestIncremental> {
+fn try_load_incremental_manifest(
+    index_dir: &Path,
+    expected_dim: usize,
+) -> Option<ManifestIncremental> {
     let manifest_raw = std::fs::read(index_dir.join("manifest.json")).ok()?;
     let manifest: ManifestIncremental = serde_json::from_slice(&manifest_raw).ok()?;
-    if manifest.version != 1
-        || manifest.embedder != "local-hash"
-        || manifest.dim != expected_dim
-    {
+    if manifest.version != 1 || manifest.embedder != "local-hash" || manifest.dim != expected_dim {
         return None;
     }
     if manifest
@@ -701,7 +705,12 @@ fn try_load_incremental_manifest(index_dir: &Path, expected_dim: usize) -> Optio
 }
 
 fn clear_index_files(index_dir: &Path) {
-    for name in ["vectors.bin", "chunks.jsonl", "chunks.json", "manifest.json"] {
+    for name in [
+        "vectors.bin",
+        "chunks.jsonl",
+        "chunks.json",
+        "manifest.json",
+    ] {
         let _ = std::fs::remove_file(index_dir.join(name));
     }
 }
@@ -903,7 +912,10 @@ pub fn update_local_semantic_index(
 }
 
 /// Indexes all `.md` files in `scrap_dir` (recursively) into `index_dir` using `dim`-dimensional local embeddings.
-pub fn build_local_semantic_index(scrap_dir: &Path, index_dir: &Path) -> Result<(usize, usize), String> {
+pub fn build_local_semantic_index(
+    scrap_dir: &Path,
+    index_dir: &Path,
+) -> Result<(usize, usize), String> {
     let stats = update_local_semantic_index(scrap_dir, index_dir, true)?;
     Ok((stats.files, stats.chunks))
 }
@@ -1100,7 +1112,9 @@ mod tests {
             assert_eq!(idx.unique_files(), 4);
             assert!(idx.vectors_as_slice().is_some());
 
-            let query: Vec<f32> = (0..dim).map(|d| (((d * 11) % 23) as f32 - 11.0) * 0.1).collect();
+            let query: Vec<f32> = (0..dim)
+                .map(|d| (((d * 11) % 23) as f32 - 11.0) * 0.1)
+                .collect();
             let hits = idx.search(&query, count);
 
             let mut expected: Vec<(usize, f32)> = (0..count)
@@ -1151,7 +1165,11 @@ mod tests {
         assert_eq!(fast.index_bytes, (HEADER_LEN + vectors.len() * 4) as u64);
 
         // Inconsistent manifest (wrong vecs count): falls back to open_mmap and still returns exact counts.
-        std::fs::write(dir.join("manifest.json"), r#"{"version":1,"dim":2,"vecs":999,"files":{}}"#).unwrap();
+        std::fs::write(
+            dir.join("manifest.json"),
+            r#"{"version":1,"dim":2,"vecs":999,"files":{}}"#,
+        )
+        .unwrap();
         let fallback = semantic_status(&dir, true);
         assert_eq!(fallback.state, "ready");
         assert_eq!(fallback.files_indexed, 2);

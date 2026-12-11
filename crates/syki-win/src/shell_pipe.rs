@@ -357,12 +357,14 @@ fn run_child_process(
         });
     }
 
-    let stdout_handle = child.stdout.take().map(|out| {
-        std::thread::spawn(move || read_capped(out, MAX_CLI_OUTPUT_BYTES))
-    });
-    let stderr_handle = child.stderr.take().map(|err| {
-        std::thread::spawn(move || read_capped(err, MAX_CLI_OUTPUT_BYTES))
-    });
+    let stdout_handle = child
+        .stdout
+        .take()
+        .map(|out| std::thread::spawn(move || read_capped(out, MAX_CLI_OUTPUT_BYTES)));
+    let stderr_handle = child
+        .stderr
+        .take()
+        .map(|err| std::thread::spawn(move || read_capped(err, MAX_CLI_OUTPUT_BYTES)));
 
     let start = Instant::now();
     let mut timed_out = false;
@@ -663,6 +665,9 @@ mod tests {
         assert_eq!(ev.topic, "cli:result");
         assert_eq!(ev.payload["reqId"], "cli-1");
         assert_eq!(ev.payload["result"]["exitCode"], 0);
-        assert_eq!(ev.payload["result"]["output"].as_str().unwrap().trim(), "ok");
+        assert_eq!(
+            ev.payload["result"]["output"].as_str().unwrap().trim(),
+            "ok"
+        );
     }
 }

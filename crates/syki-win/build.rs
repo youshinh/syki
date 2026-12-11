@@ -124,10 +124,7 @@ fn minify_js_safe(src: &str) -> String {
 // rather than bundled into a 60ms timer-injected /__boot_deferred.js payload.
 const DEFERRED_BOOT_JS: &[&str] = &[];
 
-const DEFERRED_BOOT_CSS: &[&str] = &[
-    "css/panels.css",
-    "css/modals.css",
-];
+const DEFERRED_BOOT_CSS: &[&str] = &["css/panels.css", "css/modals.css"];
 
 fn fnv1a_hex(bytes: &[u8]) -> String {
     let mut h: u64 = 0xcbf29ce484222325;
@@ -138,7 +135,9 @@ fn fnv1a_hex(bytes: &[u8]) -> String {
     format!("{h:016x}")
 }
 
-fn build_bundled_assets(frontend_root: &Path) -> Option<(Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>)> {
+fn build_bundled_assets(
+    frontend_root: &Path,
+) -> Option<(Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>)> {
     let index_path = frontend_root.join("index.html");
     let raw_html = fs::read_to_string(&index_path).ok()?;
 
@@ -156,9 +155,7 @@ fn build_bundled_assets(frontend_root: &Path) -> Option<(Vec<u8>, Vec<u8>, Vec<u
         if trimmed.contains("</head>") {
             in_head = false;
         }
-        if trimmed.starts_with("<link ")
-            && trimmed.contains("rel=\"stylesheet\"")
-        {
+        if trimmed.starts_with("<link ") && trimmed.contains("rel=\"stylesheet\"") {
             if let Some(rel) = extract_attr_href_or_src(trimmed, "href") {
                 if rel.starts_with("css/") {
                     if let Ok(css) = fs::read_to_string(frontend_root.join(&rel)) {
@@ -276,7 +273,10 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<(String, &'static str, S
         let url_path = format!("/{rel}");
         let abs = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
         let abs_str = abs.to_string_lossy();
-        let clean_abs = abs_str.strip_prefix(r"\\?\").unwrap_or(&abs_str).to_string();
+        let clean_abs = abs_str
+            .strip_prefix(r"\\?\")
+            .unwrap_or(&abs_str)
+            .to_string();
         out.push((url_path, mime_for_path(&path), clean_abs));
     }
 }
@@ -290,7 +290,14 @@ fn main() {
     let mut entries = Vec::new();
     collect_files(&frontend_root, &frontend_root, &mut entries);
     let bundled = build_bundled_assets(&frontend_root);
-    if let Some((_, ref boot_bytes, ref deferred_bytes, ref boot_css_bytes, ref deferred_css_bytes)) = bundled {
+    if let Some((
+        _,
+        ref boot_bytes,
+        ref deferred_bytes,
+        ref boot_css_bytes,
+        ref deferred_css_bytes,
+    )) = bundled
+    {
         if !boot_bytes.is_empty() {
             entries.push((
                 "/__boot_bundle.js".to_string(),
@@ -333,33 +340,37 @@ fn main() {
         "static EMBEDDED_ASSETS: &[(&str, &str, bool, &[u8])] = &["
     )
     .unwrap();
-    let mut emit_asset = |idx: usize, url_path: &str, mime: &str, raw_bytes: &[u8], fallback_path: Option<&str>| {
-        let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
-        encoder.write_all(raw_bytes).expect("gzip encode");
-        let gz_bytes = encoder.finish().expect("gzip finish");
+    let mut emit_asset =
+        |idx: usize, url_path: &str, mime: &str, raw_bytes: &[u8], fallback_path: Option<&str>| {
+            let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
+            encoder.write_all(raw_bytes).expect("gzip encode");
+            let gz_bytes = encoder.finish().expect("gzip finish");
 
-        if gz_bytes.len() + 32 < raw_bytes.len() || fallback_path.is_none() {
-            let gz_path = gz_dir.join(format!("asset_{idx}.gz"));
-            fs::write(&gz_path, &gz_bytes).expect("write compressed asset");
-            let gz_str = gz_path.to_string_lossy();
-            let clean_gz = gz_str.strip_prefix(r"\\?\").unwrap_or(&gz_str);
-            writeln!(
-                file,
-                "    ({url_path:?}, {mime:?}, true, include_bytes!(r#\"{clean_gz}\"#)),"
-            )
-            .unwrap();
-        } else if let Some(abs_path) = fallback_path {
-            writeln!(
-                file,
-                "    ({url_path:?}, {mime:?}, false, include_bytes!(r#\"{abs_path}\"#)),"
-            )
-            .unwrap();
-        }
-    };
+            if gz_bytes.len() + 32 < raw_bytes.len() || fallback_path.is_none() {
+                let gz_path = gz_dir.join(format!("asset_{idx}.gz"));
+                fs::write(&gz_path, &gz_bytes).expect("write compressed asset");
+                let gz_str = gz_path.to_string_lossy();
+                let clean_gz = gz_str.strip_prefix(r"\\?\").unwrap_or(&gz_str);
+                writeln!(
+                    file,
+                    "    ({url_path:?}, {mime:?}, true, include_bytes!(r#\"{clean_gz}\"#)),"
+                )
+                .unwrap();
+            } else if let Some(abs_path) = fallback_path {
+                writeln!(
+                    file,
+                    "    ({url_path:?}, {mime:?}, false, include_bytes!(r#\"{abs_path}\"#)),"
+                )
+                .unwrap();
+            }
+        };
 
     let mut next_idx = 0usize;
     for (url_path, mime, abs_path) in entries {
-        assert!(!abs_path.contains('"'), "unexpected quote in path: {abs_path}");
+        assert!(
+            !abs_path.contains('"'),
+            "unexpected quote in path: {abs_path}"
+        );
         if url_path == "/index.html" {
             if let Some((ref html_bytes, _, _, _, _)) = bundled {
                 emit_asset(next_idx, &url_path, mime, html_bytes, None);

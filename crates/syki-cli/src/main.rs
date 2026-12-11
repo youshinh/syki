@@ -111,7 +111,10 @@ fn print_top_level_help() {
         println!("    {:<8} {}", name, subcommand_summary(name));
     }
     println!();
-    println!("PRUNED (no longer available): {}", PRUNED_SUBCOMMANDS.join(", "));
+    println!(
+        "PRUNED (no longer available): {}",
+        PRUNED_SUBCOMMANDS.join(", ")
+    );
 }
 
 fn subcommand_summary(name: &str) -> &'static str {
@@ -168,7 +171,10 @@ fn print_info_report() {
         "pipeName": pipe,
         "ipcActive": ipc_active,
     });
-    println!("{}", serde_json::to_string_pretty(&report).expect("report serialises"));
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&report).expect("report serialises")
+    );
 }
 
 struct PipeInput {
@@ -198,9 +204,9 @@ fn decode_pipe_bytes(raw: &[u8], limit_bytes: usize) -> Result<PipeInput, String
         if found.is_none() {
             for trim in 0..=3 {
                 if slice.len() > trim {
-                    if let Ok((s, _)) =
-                        syki_core::storage::NoteFileStore::decode_bytes_strict(&slice[..slice.len() - trim])
-                    {
+                    if let Ok((s, _)) = syki_core::storage::NoteFileStore::decode_bytes_strict(
+                        &slice[..slice.len() - trim],
+                    ) {
                         found = Some(s);
                         break;
                     }
@@ -231,7 +237,14 @@ fn read_capped_stdin(limit_bytes: usize) -> Result<PipeInput, String> {
     decode_pipe_bytes(&buf, limit_bytes)
 }
 
-fn try_send_ipc(env: &RuntimeEnv, action: &str, method: &str, params: Value, content: String, path: String) -> Result<Value, String> {
+fn try_send_ipc(
+    env: &RuntimeEnv,
+    action: &str,
+    method: &str,
+    params: Value,
+    content: String,
+    path: String,
+) -> Result<Value, String> {
     let pipe = pipe_name_for(env);
     let session = load_ipc_session(&session_file_path(env))
         .map_err(|_| format!("syki GUI instance is not running on {pipe}"))?;
@@ -272,10 +285,20 @@ fn build_plugin_cli_envelope(auth: &str, args: &[String]) -> Result<IpcEnvelope,
             if args.len() > 1 {
                 return Err("usage: syki-cli plugin list".to_string());
             }
-            Ok(build_plugin_rpc_envelope(auth, METHOD_PLUGIN_LIST, json!({}), true))
+            Ok(build_plugin_rpc_envelope(
+                auth,
+                METHOD_PLUGIN_LIST,
+                json!({}),
+                true,
+            ))
         }
         Some("status") => match args.len() {
-            1 => Ok(build_plugin_rpc_envelope(auth, METHOD_PLUGIN_STATUS, json!({}), true)),
+            1 => Ok(build_plugin_rpc_envelope(
+                auth,
+                METHOD_PLUGIN_STATUS,
+                json!({}),
+                true,
+            )),
             2 => Ok(build_plugin_rpc_envelope(
                 auth,
                 METHOD_PLUGIN_STATUS,
@@ -297,10 +320,14 @@ fn build_plugin_cli_envelope(auth: &str, args: &[String]) -> Result<IpcEnvelope,
         }
         Some("run") => {
             let Some(command_id) = args.get(1) else {
-                return Err("usage: syki-cli plugin run <command_id> [--args <json>] [--show]".to_string());
+                return Err(
+                    "usage: syki-cli plugin run <command_id> [--args <json>] [--show]".to_string(),
+                );
             };
             if command_id.starts_with('-') {
-                return Err("usage: syki-cli plugin run <command_id> [--args <json>] [--show]".to_string());
+                return Err(
+                    "usage: syki-cli plugin run <command_id> [--args <json>] [--show]".to_string(),
+                );
             }
             let mut parsed_args = json!({});
             let mut headless = true;
@@ -612,11 +639,17 @@ fn main() {
             append_scrap_and_notify(&env, &input.text).map(|path| (path, input.truncated, false))
         }) {
             Ok((_path, _truncated, true)) => {
-                println!("{}", json!({ "ok": true, "skipped": true, "reason": "empty input" }));
+                println!(
+                    "{}",
+                    json!({ "ok": true, "skipped": true, "reason": "empty input" })
+                );
                 exit(0);
             }
             Ok((path, truncated, false)) => {
-                println!("{}", json!({ "ok": true, "path": path, "truncated": truncated }));
+                println!(
+                    "{}",
+                    json!({ "ok": true, "path": path, "truncated": truncated })
+                );
                 exit(0);
             }
             Err(e) => report_failure(&e),
@@ -651,9 +684,7 @@ fn main() {
             "`{}` requires a subcommand or is not implemented yet",
             name
         )),
-        CliAction::Unknown(token) => {
-            report_failure(&format!("`{}` is not a syki command", token))
-        }
+        CliAction::Unknown(token) => report_failure(&format!("`{}` is not a syki command", token)),
     }
 }
 
@@ -700,7 +731,9 @@ mod tests {
     fn kept_subcommands_without_arguments_resolve_expected_actions() {
         assert_eq!(parse_cli_action(argv(&["info"])), CliAction::Info);
         assert_eq!(parse_cli_action(argv(&["info", "--json"])), CliAction::Info);
-        for name in ["buffer", "tab", "ui", "pty", "ocr", "speech", "scrap", "config", "plugin"] {
+        for name in [
+            "buffer", "tab", "ui", "pty", "ocr", "speech", "scrap", "config", "plugin",
+        ] {
             assert_eq!(
                 parse_cli_action(argv(&[name])),
                 CliAction::Unimplemented(name),
@@ -738,27 +771,31 @@ mod tests {
         assert_eq!(list_env.params, json!({}));
         assert!(list_env.headless);
 
-        let status_all = build_plugin_cli_envelope("tok", &argv(&["status"])).expect("plugin status");
+        let status_all =
+            build_plugin_cli_envelope("tok", &argv(&["status"])).expect("plugin status");
         assert_eq!(status_all.method, METHOD_PLUGIN_STATUS);
         assert_eq!(status_all.params, json!({}));
         assert!(status_all.headless);
 
-        let status_one =
-            build_plugin_cli_envelope("tok", &argv(&["status", "my.plugin"])).expect("plugin status id");
+        let status_one = build_plugin_cli_envelope("tok", &argv(&["status", "my.plugin"]))
+            .expect("plugin status id");
         assert_eq!(status_one.method, METHOD_PLUGIN_STATUS);
         assert_eq!(status_one.params, json!({ "plugin_id": "my.plugin" }));
         assert!(status_one.headless);
 
-        let reload_env =
-            build_plugin_cli_envelope("tok", &argv(&["reload", "my.plugin"])).expect("plugin reload");
+        let reload_env = build_plugin_cli_envelope("tok", &argv(&["reload", "my.plugin"]))
+            .expect("plugin reload");
         assert_eq!(reload_env.method, METHOD_PLUGIN_RELOAD);
         assert_eq!(reload_env.params, json!({ "plugin_id": "my.plugin" }));
         assert!(reload_env.headless);
 
-        let run_default =
-            build_plugin_cli_envelope("tok", &argv(&["run", "demo.echo"])).expect("plugin run default");
+        let run_default = build_plugin_cli_envelope("tok", &argv(&["run", "demo.echo"]))
+            .expect("plugin run default");
         assert_eq!(run_default.method, METHOD_PLUGIN_RUN);
-        assert_eq!(run_default.params, json!({ "command_id": "demo.echo", "args": {} }));
+        assert_eq!(
+            run_default.params,
+            json!({ "command_id": "demo.echo", "args": {} })
+        );
         assert!(run_default.headless);
 
         let run_with_args_and_show = build_plugin_cli_envelope(
@@ -790,9 +827,8 @@ mod tests {
                 .expect_err("invalid json should error");
         assert!(bad_json.contains("invalid JSON for --args"));
 
-        let missing_json =
-            build_plugin_cli_envelope("tok", &argv(&["run", "demo.echo", "--args"]))
-                .expect_err("missing json value should error");
+        let missing_json = build_plugin_cli_envelope("tok", &argv(&["run", "demo.echo", "--args"]))
+            .expect_err("missing json value should error");
         assert!(missing_json.contains("missing JSON value"));
 
         assert!(build_plugin_cli_envelope("tok", &argv(&["reload"])).is_err());
@@ -848,7 +884,9 @@ mod tests {
         let res = decode_pipe_bytes(s.as_bytes(), 10).unwrap();
         assert!(res.truncated);
         assert!(res.text.starts_with("あああ"));
-        assert!(res.text.contains("[truncated: input exceeded maxPipeSizeMB"));
+        assert!(res
+            .text
+            .contains("[truncated: input exceeded maxPipeSizeMB"));
     }
 
     #[test]
@@ -861,7 +899,8 @@ mod tests {
             parse_cli_action(["tab", "pdf", "-h"]),
             CliAction::SubcommandHelp("tab")
         );
-        let err = dispatch_subcommand("tab", &["pdf".to_string(), "--out".to_string()]).unwrap_err();
+        let err =
+            dispatch_subcommand("tab", &["pdf".to_string(), "--out".to_string()]).unwrap_err();
         assert!(err.contains("cannot start with '-'"));
     }
 }

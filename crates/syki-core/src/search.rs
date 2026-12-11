@@ -347,7 +347,10 @@ fn extract_tags_from_line(line: &str) -> Vec<String> {
         if chars[i] == '#' {
             let prev_ok = i == 0 || chars[i - 1].is_whitespace();
             // Skip markdown headings (`# `, `## `).
-            if prev_ok && i + 1 < chars.len() && chars[i + 1] != '#' && !chars[i + 1].is_whitespace()
+            if prev_ok
+                && i + 1 < chars.len()
+                && chars[i + 1] != '#'
+                && !chars[i + 1].is_whitespace()
             {
                 let start = i + 1;
                 let mut end = start;
@@ -374,12 +377,18 @@ fn file_matches_tags_cached(file: &CachedFile, required_tags: &[String]) -> bool
     if required_tags.is_empty() {
         return true;
     }
-    required_tags
-        .iter()
-        .all(|req| file.tags_lower.contains(&req.trim_start_matches('#').to_ascii_lowercase()))
+    required_tags.iter().all(|req| {
+        file.tags_lower
+            .contains(&req.trim_start_matches('#').to_ascii_lowercase())
+    })
 }
 
-fn search_cached_file(file: &CachedFile, query_lower: &str, terms: &[String], required_tags: &[String]) -> Option<SearchResult> {
+fn search_cached_file(
+    file: &CachedFile,
+    query_lower: &str,
+    terms: &[String],
+    required_tags: &[String],
+) -> Option<SearchResult> {
     if !file_matches_tags_cached(file, required_tags) {
         return None;
     }
@@ -389,7 +398,10 @@ fn search_cached_file(file: &CachedFile, query_lower: &str, terms: &[String], re
     if !query_lower.is_empty() {
         let has_phrase = file.content_lower.contains(query_lower);
         if !has_phrase
-            && (terms.len() <= 1 || !terms.iter().any(|t| file.content_lower.contains(t.as_str())))
+            && (terms.len() <= 1
+                || !terms
+                    .iter()
+                    .any(|t| file.content_lower.contains(t.as_str())))
         {
             return None;
         }
@@ -547,10 +559,7 @@ pub fn search_scraps_parallel(
     }
     let cap = if max_results == 0 { 100 } else { max_results };
     let query_lower = query.trim().to_ascii_lowercase();
-    let terms: Vec<String> = query_lower
-        .split_whitespace()
-        .map(str::to_string)
-        .collect();
+    let terms: Vec<String> = query_lower.split_whitespace().map(str::to_string).collect();
 
     // Small/medium corpora search faster inline without thread-spawn overhead.
     if files.len() < 128 {
@@ -624,12 +633,21 @@ mod tests {
     #[test]
     fn parallel_search_respects_date_and_tag_filters_and_newest_order() {
         let dir = temp_dir("parallel");
-        std::fs::write(dir.join("2026-10-01.md"), "## [09:00] #work\nRust compiler notes\n")
-            .unwrap();
-        std::fs::write(dir.join("2026-10-03.md"), "## [10:00] #work\nRust SIMD search\n")
-            .unwrap();
-        std::fs::write(dir.join("2026-10-04.md"), "## [11:00] #life\nRust gardening\n")
-            .unwrap();
+        std::fs::write(
+            dir.join("2026-10-01.md"),
+            "## [09:00] #work\nRust compiler notes\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("2026-10-03.md"),
+            "## [10:00] #work\nRust SIMD search\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("2026-10-04.md"),
+            "## [11:00] #life\nRust gardening\n",
+        )
+        .unwrap();
 
         let all = search_scraps_parallel(&dir, "rust", 10, &ScrapFilter::default());
         assert_eq!(all.len(), 3);
@@ -659,7 +677,11 @@ mod tests {
     #[test]
     fn cache_picks_up_scrap_append_and_subdir_changes_immediately() {
         let dir = temp_dir("cache_live");
-        std::fs::write(dir.join("2026-11-01.md"), "## [09:00] #init\ninitial line\n").unwrap();
+        std::fs::write(
+            dir.join("2026-11-01.md"),
+            "## [09:00] #init\ninitial line\n",
+        )
+        .unwrap();
         let r0 = search_scraps_parallel(&dir, "initial", 10, &ScrapFilter::default());
         assert_eq!(r0.len(), 1);
 
@@ -778,7 +800,8 @@ mod tests {
         let single_meta = std::fs::metadata(&single_path).unwrap();
         let (sm, sl) = meta_mtime_len(&single_meta);
         let single_file = build_cached_file(single_path, sm, sl).expect("single");
-        let single_res = search_cached_file(&single_file, "target", &["target".into()], &[]).unwrap();
+        let single_res =
+            search_cached_file(&single_file, "target", &["target".into()], &[]).unwrap();
         assert_eq!(single_res.matches.len(), 1);
         assert_eq!(single_res.matches[0].line, 1);
         assert_eq!(single_res.matches[0].col, 6);
@@ -809,15 +832,13 @@ mod tests {
 
         // Non-matching query returns None.
         assert!(search_cached_file(&file, "nonexistent", &["nonexistent".into()], &[]).is_none());
-        assert!(
-            search_cached_file(
-                &file,
-                "absent one two",
-                &["absent".into(), "one".into(), "two".into()],
-                &[]
-            )
-            .is_none()
-        );
+        assert!(search_cached_file(
+            &file,
+            "absent one two",
+            &["absent".into(), "one".into(), "two".into()],
+            &[]
+        )
+        .is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -825,7 +846,11 @@ mod tests {
     #[test]
     fn load_cached_entries_reuses_cache_within_ttl_and_rescans_after_invalidate() {
         let dir = temp_dir("ttl_reuse");
-        std::fs::write(dir.join("2026-12-03.md"), "## [09:00] #fast\nhello local ssd\n").unwrap();
+        std::fs::write(
+            dir.join("2026-12-03.md"),
+            "## [09:00] #fast\nhello local ssd\n",
+        )
+        .unwrap();
 
         let first = load_cached_entries(&dir);
         let second = load_cached_entries(&dir);

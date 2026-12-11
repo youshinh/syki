@@ -7,7 +7,9 @@ use std::sync::Arc;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::ProcessStatus::{EmptyWorkingSet, GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+use windows::Win32::System::ProcessStatus::{
+    EmptyWorkingSet, GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+};
 use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
@@ -17,7 +19,7 @@ use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreatePopupMenu, AppendMenuW, DestroyMenu, GetCursorPos, LoadIconW, SetForegroundWindow,
+    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, LoadIconW, SetForegroundWindow,
     TrackPopupMenu, IDI_APPLICATION, MF_SEPARATOR, MF_STRING, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
     TPM_RETURNCMD, WM_USER,
 };
@@ -268,13 +270,8 @@ pub fn apply_hotkey(hwnd: HWND, id: i32, spec: &str) -> Result<bool, String> {
     let (mods, vk) = parse_shortcut(trimmed)
         .ok_or_else(|| format!("invalid shortcut specification: {trimmed}"))?;
     unsafe {
-        RegisterHotKey(
-            Some(hwnd),
-            id,
-            HOT_KEY_MODIFIERS(mods | MOD_NOREPEAT.0),
-            vk,
-        )
-        .map_err(|e| format!("RegisterHotKey failed: {e}"))?;
+        RegisterHotKey(Some(hwnd), id, HOT_KEY_MODIFIERS(mods | MOD_NOREPEAT.0), vk)
+            .map_err(|e| format!("RegisterHotKey failed: {e}"))?;
     }
     Ok(true)
 }
@@ -402,9 +399,15 @@ mod tests {
 
     #[test]
     fn parse_shortcut_handles_modifiers_and_rejects_invalid() {
-        assert_eq!(parse_shortcut("Ctrl+Alt+S"), Some((MOD_CONTROL.0 | MOD_ALT.0, 0x53)));
+        assert_eq!(
+            parse_shortcut("Ctrl+Alt+S"),
+            Some((MOD_CONTROL.0 | MOD_ALT.0, 0x53))
+        );
         assert_eq!(parse_shortcut("Alt+Space"), Some((MOD_ALT.0, 0x20)));
-        assert_eq!(parse_shortcut("Ctrl+Shift+F9"), Some((MOD_CONTROL.0 | MOD_SHIFT.0, 0x78)));
+        assert_eq!(
+            parse_shortcut("Ctrl+Shift+F9"),
+            Some((MOD_CONTROL.0 | MOD_SHIFT.0, 0x78))
+        );
         assert_eq!(parse_shortcut("F12"), Some((0, 0x7B)));
         assert_eq!(parse_shortcut("S"), None);
         assert_eq!(parse_shortcut(""), None);

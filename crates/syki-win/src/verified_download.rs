@@ -275,7 +275,10 @@ mod tests {
             let err = read_and_verify_sha256(&mut cur, bad, 5, &cancel, Some(&tmp), |_, _| {})
                 .unwrap_err();
             assert!(err.contains("Invalid expected SHA-256"), "got: {err}");
-            assert!(!tmp.exists(), "temp file must not be created for invalid hash");
+            assert!(
+                !tmp.exists(),
+                "temp file must not be created for invalid hash"
+            );
         }
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -292,13 +295,18 @@ mod tests {
         let err = read_and_verify_sha256(&mut cur, &expected, 24, &cancel, Some(&tmp), |_, _| {})
             .unwrap_err();
         assert!(err.contains("SHA-256 verification failed"), "got: {err}");
-        assert!(!tmp.exists(), "temp file must be deleted on SHA-256 mismatch");
+        assert!(
+            !tmp.exists(),
+            "temp file must be deleted on SHA-256 mismatch"
+        );
 
         let mut cur_mem = Cursor::new(b"corrupted-tampered-bytes");
-        let err_mem =
-            read_and_verify_sha256(&mut cur_mem, &expected, 24, &cancel, None, |_, _| {})
-                .unwrap_err();
-        assert!(err_mem.contains("SHA-256 verification failed"), "got: {err_mem}");
+        let err_mem = read_and_verify_sha256(&mut cur_mem, &expected, 24, &cancel, None, |_, _| {})
+            .unwrap_err();
+        assert!(
+            err_mem.contains("SHA-256 verification failed"),
+            "got: {err_mem}"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -349,9 +357,17 @@ mod tests {
         let dir = temp_test_dir("http-verify");
         let tmp = dir.join("download.tmp");
 
-        let got = download_verified(&url, &good_sha, 0, "syki-test/1.0", &cancel, None, |_, _| {})
-            .expect("matching SHA-256 should succeed")
-            .expect("in-memory bytes should be returned");
+        let got = download_verified(
+            &url,
+            &good_sha,
+            0,
+            "syki-test/1.0",
+            &cancel,
+            None,
+            |_, _| {},
+        )
+        .expect("matching SHA-256 should succeed")
+        .expect("in-memory bytes should be returned");
         assert_eq!(got, payload);
 
         let err = download_verified(
@@ -365,7 +381,10 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("SHA-256 verification failed"), "got: {err}");
-        assert!(!tmp.exists(), "mismatched download must not leave temp file");
+        assert!(
+            !tmp.exists(),
+            "mismatched download must not leave temp file"
+        );
 
         let _ = handle.join();
         let _ = std::fs::remove_dir_all(&dir);

@@ -61,7 +61,10 @@ pub fn probe_wasapi_endpoints() -> Value {
         let loopback_ready = loopback_res.is_ok();
         let mic_ready = mic_res.is_ok();
         let mic_err = mic_res.err().map(|e| e.to_string()).unwrap_or_default();
-        let sys_err = loopback_res.err().map(|e| e.to_string()).unwrap_or_default();
+        let sys_err = loopback_res
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
         json!({
             "microphone": { "ok": mic_ready, "error": mic_err },
             "system": { "ok": loopback_ready, "error": sys_err },
@@ -109,7 +112,14 @@ fn capture_wasapi_stream(
             0
         };
         let init_ok = client
-            .Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 10_000_000, 0, fmt_ptr, None)
+            .Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                flags,
+                10_000_000,
+                0,
+                fmt_ptr,
+                None,
+            )
             .is_ok();
         CoTaskMemFree(Some(fmt_ptr as *const _));
         if !init_ok {
@@ -141,10 +151,12 @@ fn capture_wasapi_stream(
                 if !data_ptr.is_null() && total_samples > 0 {
                     let mut guard = out_samples.lock().expect("samples mutex");
                     if bits == 32 {
-                        let slice = std::slice::from_raw_parts(data_ptr as *const f32, total_samples);
+                        let slice =
+                            std::slice::from_raw_parts(data_ptr as *const f32, total_samples);
                         guard.extend_from_slice(slice);
                     } else if bits == 16 {
-                        let slice = std::slice::from_raw_parts(data_ptr as *const i16, total_samples);
+                        let slice =
+                            std::slice::from_raw_parts(data_ptr as *const i16, total_samples);
                         for &s in slice {
                             guard.push((s as f32) / 32768.0);
                         }
@@ -284,11 +296,15 @@ impl MeetingRecorder {
             } else {
                 trimmed_cfg.to_string()
             };
-            let (text, error, cache_out) =
-                match speech::transcribe_cached_file_with_config(&data_dir, &wav_path, &effective_cfg_json, true) {
-                    Ok(t) => (t, String::new(), String::new()),
-                    Err(e) => (String::new(), e, wav_path.to_string_lossy().into_owned()),
-                };
+            let (text, error, cache_out) = match speech::transcribe_cached_file_with_config(
+                &data_dir,
+                &wav_path,
+                &effective_cfg_json,
+                true,
+            ) {
+                Ok(t) => (t, String::new(), String::new()),
+                Err(e) => (String::new(), e, wav_path.to_string_lossy().into_owned()),
+            };
             if let Some(tx) = sender {
                 tx(RpcEvent {
                     topic: "voice:result".to_string(),
@@ -355,11 +371,15 @@ impl MeetingRecorder {
             } else {
                 trimmed_cfg.to_string()
             };
-            let (text, error, cache_out) =
-                match speech::transcribe_cached_file_with_config(&data_dir, &wav_path, &effective_cfg_json, true) {
-                    Ok(t) => (t, String::new(), String::new()),
-                    Err(e) => (String::new(), e, wav_path.to_string_lossy().into_owned()),
-                };
+            let (text, error, cache_out) = match speech::transcribe_cached_file_with_config(
+                &data_dir,
+                &wav_path,
+                &effective_cfg_json,
+                true,
+            ) {
+                Ok(t) => (t, String::new(), String::new()),
+                Err(e) => (String::new(), e, wav_path.to_string_lossy().into_owned()),
+            };
             if let Some(tx) = sender {
                 tx(RpcEvent {
                     topic: "voice:result".to_string(),

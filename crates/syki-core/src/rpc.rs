@@ -207,8 +207,7 @@ mod tests {
         assert_eq!(resp.result, Some(detail));
 
         let wire = serde_json::to_string(&resp).expect("detail response serialises");
-        let back: RpcResponse =
-            serde_json::from_str(&wire).expect("detail response deserialises");
+        let back: RpcResponse = serde_json::from_str(&wire).expect("detail response deserialises");
         assert_eq!(resp, back);
     }
 
@@ -251,10 +250,7 @@ mod tests {
         );
         assert_eq!(env.instance_id, "syki-sok-main");
         assert_eq!(env.mutex_name(), "Local\\syki-syki-sok-main");
-        assert_eq!(
-            env.webview_user_data_dir(),
-            env.data_dir.join("webview2")
-        );
+        assert_eq!(env.webview_user_data_dir(), env.data_dir.join("webview2"));
     }
 
     #[test]

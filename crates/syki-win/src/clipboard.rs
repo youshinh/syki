@@ -101,8 +101,8 @@ unsafe fn alloc_global_bytes(data: &[u8]) -> Result<HGLOBAL, String> {
     if data.is_empty() {
         return Err("empty clipboard data".to_string());
     }
-    let hmem = GlobalAlloc(GMEM_MOVEABLE, data.len())
-        .map_err(|e| format!("GlobalAlloc failed: {e}"))?;
+    let hmem =
+        GlobalAlloc(GMEM_MOVEABLE, data.len()).map_err(|e| format!("GlobalAlloc failed: {e}"))?;
     let ptr = GlobalLock(hmem);
     if ptr.is_null() {
         let _ = GlobalFree(Some(hmem));

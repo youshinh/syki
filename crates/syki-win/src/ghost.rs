@@ -402,8 +402,14 @@ mod tests {
         assert!(is_managed_ghost_target("syki-ghost://local", ""));
         assert!(is_managed_ghost_target("SYKI-GHOST://LOCAL", "anything"));
         assert!(is_managed_ghost_target("", "syki-ghost"));
-        assert!(!is_managed_ghost_target("http://127.0.0.1:8082/v1/completions", "syki-ghost"));
-        assert!(!is_managed_ghost_target("https://generativelanguage.googleapis.com", "gemini"));
+        assert!(!is_managed_ghost_target(
+            "http://127.0.0.1:8082/v1/completions",
+            "syki-ghost"
+        ));
+        assert!(!is_managed_ghost_target(
+            "https://generativelanguage.googleapis.com",
+            "gemini"
+        ));
     }
 
     #[test]
@@ -416,10 +422,7 @@ mod tests {
 
     #[test]
     fn status_and_remove_lifecycle_in_temp_dir() {
-        let base = std::env::temp_dir().join(format!(
-            "syki-ghost-unit-{}",
-            std::process::id()
-        ));
+        let base = std::env::temp_dir().join(format!("syki-ghost-unit-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
 

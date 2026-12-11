@@ -185,7 +185,9 @@ impl CurrentUserPipeSecurity {
                 &mut sd,
                 None,
             )
-            .map_err(|e| format!("ConvertStringSecurityDescriptorToSecurityDescriptorW failed: {e}"))?;
+            .map_err(|e| {
+                format!("ConvertStringSecurityDescriptorToSecurityDescriptorW failed: {e}")
+            })?;
             Ok(Self { sd })
         }
     }
@@ -439,7 +441,10 @@ impl IpcPipeServer {
             if self.finished.load(Ordering::Acquire) {
                 break;
             }
-            let _ = OpenOptions::new().read(true).write(true).open(&self.pipe_name);
+            let _ = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&self.pipe_name);
             if self.finished.load(Ordering::Acquire) {
                 break;
             }
@@ -459,7 +464,12 @@ impl Drop for IpcPipeServer {
 }
 
 /// Helper to build an authenticated [`IpcEnvelope`] from a saved [`IpcSession`].
-pub fn make_auth_envelope(session: &IpcSession, action: &str, method: &str, params: Value) -> IpcEnvelope {
+pub fn make_auth_envelope(
+    session: &IpcSession,
+    action: &str,
+    method: &str,
+    params: Value,
+) -> IpcEnvelope {
     IpcEnvelope {
         id: "1".to_string(),
         auth: session.token.clone(),
@@ -570,7 +580,8 @@ mod tests {
 
     #[test]
     fn ipc_envelope_headless_defaults_to_false_for_backwards_compatibility() {
-        let legacy_json = r#"{"id":"1","auth":"tok","action":"activate","method":"ui.activate","params":{}}"#;
+        let legacy_json =
+            r#"{"id":"1","auth":"tok","action":"activate","method":"ui.activate","params":{}}"#;
         let parsed: IpcEnvelope = serde_json::from_str(legacy_json).expect("deserialize legacy");
         assert!(!parsed.headless);
         assert_eq!(parsed.method, "ui.activate");

@@ -105,8 +105,24 @@ fn bring_window_to_foreground(hwnd: HWND) {
             let attached = fg_tid != 0
                 && fg_tid != cur_tid
                 && AttachThreadInput(fg_tid, cur_tid, true).as_bool();
-            let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
-            let _ = SetWindowPos(hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE,
+            );
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_NOTOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE,
+            );
             let _ = BringWindowToTop(hwnd);
             let _ = SetForegroundWindow(hwnd);
             let _ = SetActiveWindow(hwnd);
@@ -185,8 +201,8 @@ impl HostHandle {
             "returnByValue": true
         });
         let raw = self.call_devtools_protocol("Runtime.evaluate", &params.to_string())?;
-        let parsed: serde_json::Value =
-            serde_json::from_str(&raw).map_err(|e| format!("invalid CDP Runtime.evaluate JSON: {e}"))?;
+        let parsed: serde_json::Value = serde_json::from_str(&raw)
+            .map_err(|e| format!("invalid CDP Runtime.evaluate JSON: {e}"))?;
         if let Some(ex) = parsed.get("exceptionDetails") {
             let desc = ex
                 .pointer("/exception/description")
@@ -486,7 +502,11 @@ fn load_perf_params_value() -> Option<serde_json::Value> {
                 return Some(local);
             }
             // Dev layout: target/{debug,release}/syki.exe -> ../../config/perf_params.json
-            let repo = dir.parent()?.parent()?.join("config").join("perf_params.json");
+            let repo = dir
+                .parent()?
+                .parent()?
+                .join("config")
+                .join("perf_params.json");
             if repo.exists() {
                 return Some(repo);
             }
@@ -525,11 +545,7 @@ fn write_perf_trace_event(phase: &str, elapsed_ms: f64) {
         .append(true)
         .open(trace_path)
     {
-        let _ = writeln!(
-            f,
-            r#"{{"phase":"{}","ms":{:.2}}}"#,
-            phase, elapsed_ms
-        );
+        let _ = writeln!(f, r#"{{"phase":"{}","ms":{:.2}}}"#, phase, elapsed_ms);
     }
 }
 
@@ -588,7 +604,11 @@ fn build_preload_script(data_dir: &std::path::Path) -> String {
 }
 
 fn build_response_headers(status: u16, mime: &str, rel_path: &str) -> String {
-    let route = rel_path.split('?').next().unwrap_or("").trim_start_matches('/');
+    let route = rel_path
+        .split('?')
+        .next()
+        .unwrap_or("")
+        .trim_start_matches('/');
     if route == "api/image" {
         return format!(
             "Content-Type: {mime}\r\nCache-Control: no-store\r\nContent-Security-Policy: sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'\r\nX-Content-Type-Options: nosniff"
@@ -746,8 +766,7 @@ fn attach_webview_controller(
                 Ok(())
             }),
         )?;
-        rx.recv()
-            .map_err(|_| webview2_com::Error::SendError)??
+        rx.recv().map_err(|_| webview2_com::Error::SendError)??
     };
 
     unsafe {
@@ -804,19 +823,38 @@ fn attach_webview_controller(
                 req.Uri(&mut uri_raw)?;
                 let uri = CoTaskMemPWSTR::from(uri_raw).to_string();
 
-                let (status, mime, dyn_body, arc_body): (u16, &'static str, Vec<u8>, Option<std::sync::Arc<Vec<u8>>>) =
-                    if !uri.starts_with(VIRTUAL_ORIGIN) {
-                        (403, "text/plain; charset=utf-8", b"Forbidden".to_vec(), None)
+                let (status, mime, dyn_body, arc_body): (
+                    u16,
+                    &'static str,
+                    Vec<u8>,
+                    Option<std::sync::Arc<Vec<u8>>>,
+                ) = if !uri.starts_with(VIRTUAL_ORIGIN) {
+                    (
+                        403,
+                        "text/plain; charset=utf-8",
+                        b"Forbidden".to_vec(),
+                        None,
+                    )
+                } else {
+                    let rel = &uri[VIRTUAL_ORIGIN.len() - 1..];
+                    if let Some(hit) = dyn_for_res.as_deref().and_then(|h| h(rel)) {
+                        (hit.0, hit.1, hit.2, None)
+                    } else if let Some(a) = crate::assets::resolve_static_asset(rel) {
+                        (
+                            200,
+                            a.mime,
+                            Vec::new(),
+                            Some(crate::assets::decode_asset_arc(a)),
+                        )
                     } else {
-                        let rel = &uri[VIRTUAL_ORIGIN.len() - 1..];
-                        if let Some(hit) = dyn_for_res.as_deref().and_then(|h| h(rel)) {
-                            (hit.0, hit.1, hit.2, None)
-                        } else if let Some(a) = crate::assets::resolve_static_asset(rel) {
-                            (200, a.mime, Vec::new(), Some(crate::assets::decode_asset_arc(a)))
-                        } else {
-                            (404, "text/plain; charset=utf-8", b"Not Found".to_vec(), None)
-                        }
-                    };
+                        (
+                            404,
+                            "text/plain; charset=utf-8",
+                            b"Not Found".to_vec(),
+                            None,
+                        )
+                    }
+                };
 
                 let stream: Option<IStream> = if let Some(ref arc) = arc_body {
                     SHCreateMemStream(Some(arc.as_slice()))
@@ -830,9 +868,15 @@ fn attach_webview_controller(
                     .next()
                     .unwrap_or("");
                 if rel_path.is_empty() || rel_path == "index.html" {
-                    write_perf_trace_event("html_req", startup_t0_for_res.elapsed().as_secs_f64() * 1000.0);
+                    write_perf_trace_event(
+                        "html_req",
+                        startup_t0_for_res.elapsed().as_secs_f64() * 1000.0,
+                    );
                 } else if rel_path == "__boot_bundle.js" {
-                    write_perf_trace_event("js_req", startup_t0_for_res.elapsed().as_secs_f64() * 1000.0);
+                    write_perf_trace_event(
+                        "js_req",
+                        startup_t0_for_res.elapsed().as_secs_f64() * 1000.0,
+                    );
                 }
                 let headers = build_response_headers(status, mime, rel_path);
                 let reason_w = CoTaskMemPWSTR::from(reason_phrase_for(status));
@@ -1011,11 +1055,7 @@ extern "system" fn host_wnd_proc(
                     unsafe {
                         let _ = KillTimer(Some(hwnd), TIMER_IDLE_DETACH);
                     }
-                    let busy = state
-                        .detach_guard
-                        .as_ref()
-                        .map(|g| g())
-                        .unwrap_or(false);
+                    let busy = state.detach_guard.as_ref().map(|g| g()).unwrap_or(false);
                     if busy {
                         if state.idle_detach_ms > 0 {
                             unsafe {
@@ -1044,11 +1084,7 @@ extern "system" fn host_wnd_proc(
                     unsafe {
                         let _ = KillTimer(Some(hwnd), TIMER_DETACH_COMMIT);
                     }
-                    let busy = state
-                        .detach_guard
-                        .as_ref()
-                        .map(|g| g())
-                        .unwrap_or(false);
+                    let busy = state.detach_guard.as_ref().map(|g| g()).unwrap_or(false);
                     if !busy {
                         state.nav_ready.store(false, Ordering::Release);
                         if let Some((res_tok, msg_tok)) = state.com_tokens.borrow_mut().take() {
@@ -1133,7 +1169,9 @@ extern "system" fn host_wnd_proc(
                 None
             };
             let Some(wv) = wv_opt else {
-                let _ = req.reply_tx.send(Err("webview not initialized".to_string()));
+                let _ = req
+                    .reply_tx
+                    .send(Err("webview not initialized".to_string()));
                 return LRESULT(0);
             };
             let method_w = CoTaskMemPWSTR::from(req.method.as_str());
@@ -1221,7 +1259,8 @@ extern "system" fn host_wnd_proc(
             };
             if let Some(state) = state_opt {
                 if let Some(wv) = state.webview.borrow().as_ref() {
-                    let flush_w = CoTaskMemPWSTR::from(r#"{"topic":"host:flushSession","payload":{}}"#);
+                    let flush_w =
+                        CoTaskMemPWSTR::from(r#"{"topic":"host:flushSession","payload":{}}"#);
                     let _ = unsafe { wv.PostWebMessageAsJson(*flush_w.as_ref().as_pcwstr()) };
                 }
                 if is_tray_resident_enabled(&state.data_dir) {
@@ -1443,8 +1482,7 @@ pub fn run_webview_host_with_handle(
                 Ok(())
             }),
         )?;
-        rx.recv()
-            .map_err(|_| webview2_com::Error::SendError)??
+        rx.recv().map_err(|_| webview2_com::Error::SendError)??
     };
     write_perf_trace_event("env_ready", startup_t0.elapsed().as_secs_f64() * 1000.0);
 
@@ -1452,7 +1490,10 @@ pub fn run_webview_host_with_handle(
     let state_ref = unsafe { &*state_ptr };
     let prebuilt_preload = preload_rx.recv().ok();
     attach_webview_controller(hwnd, &environment, state_ref, true, prebuilt_preload)?;
-    write_perf_trace_event("controller_ready", startup_t0.elapsed().as_secs_f64() * 1000.0);
+    write_perf_trace_event(
+        "controller_ready",
+        startup_t0.elapsed().as_secs_f64() * 1000.0,
+    );
     let _ = apply_hotkey(hwnd, HOTKEY_ID_MAIN, &init_main_hk);
     let _ = apply_hotkey(hwnd, HOTKEY_ID_QUICKCAPTURE, &init_qc_hk);
     // Offload Shell_NotifyIconW to a background thread so Explorer IPC never blocks
@@ -1470,7 +1511,10 @@ pub fn run_webview_host_with_handle(
         let q_for_sender = Arc::clone(&event_queue);
         let sender: EventSender = Arc::new(move |ev: RpcEvent| {
             if let Ok(json) = serde_json::to_string(&ev) {
-                q_for_sender.lock().expect("event_queue mutex").push_back(json);
+                q_for_sender
+                    .lock()
+                    .expect("event_queue mutex")
+                    .push_back(json);
                 unsafe {
                     let _ = PostMessageW(
                         Some(HWND(hwnd_raw as *mut _)),
@@ -1526,7 +1570,10 @@ mod tests {
         let parsed: RpcResponse = serde_json::from_str(&version_reply).expect("valid response");
         assert!(parsed.ok);
         assert_eq!(parsed.id, "1");
-        assert_eq!(parsed.result, Some(serde_json::json!(syki_core::APP_VERSION)));
+        assert_eq!(
+            parsed.result,
+            Some(serde_json::json!(syki_core::APP_VERSION))
+        );
 
         let ready_reply = dispatch_rpc_message(
             r#"{"id":"2","method":"uiReady","params":{}}"#,
@@ -1605,10 +1652,18 @@ mod tests {
         std::fs::write(dir.join("config.json"), r#"{"general":{"language":"ja"}}"#).unwrap();
         assert!(is_tray_resident_enabled(&dir));
 
-        std::fs::write(dir.join("config.json"), r#"{"general":{"trayResident":false}}"#).unwrap();
+        std::fs::write(
+            dir.join("config.json"),
+            r#"{"general":{"trayResident":false}}"#,
+        )
+        .unwrap();
         assert!(!is_tray_resident_enabled(&dir));
 
-        std::fs::write(dir.join("config.json"), r#"{"general":{"trayResident":true}}"#).unwrap();
+        std::fs::write(
+            dir.join("config.json"),
+            r#"{"general":{"trayResident":true}}"#,
+        )
+        .unwrap();
         assert!(is_tray_resident_enabled(&dir));
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -1728,7 +1783,9 @@ mod tests {
         pool.submit_raw(r#"{"id":"fast-1","method":"saveFileChecked","params":{}}"#);
         notify_rx
             .recv_timeout(std::time::Duration::from_millis(50))
-            .expect("fast RPC must complete within 50 ms while all 4 blocking workers are occupied");
+            .expect(
+                "fast RPC must complete within 50 ms while all 4 blocking workers are occupied",
+            );
         let elapsed = start.elapsed();
         assert!(
             elapsed < std::time::Duration::from_millis(50),

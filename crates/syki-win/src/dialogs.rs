@@ -7,8 +7,7 @@ use std::process::Command;
 use windows::core::{w, HRESULT, HSTRING, PCWSTR};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER,
-    COINIT_APARTMENTTHREADED,
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
@@ -127,7 +126,9 @@ pub fn validate_local_path(path: &Path) -> Result<(), String> {
         trimmed
     };
     if rest_after_drive.contains(':') {
-        return Err(format!("alternate data stream or URI path is not allowed: {trimmed}"));
+        return Err(format!(
+            "alternate data stream or URI path is not allowed: {trimmed}"
+        ));
     }
 
     Ok(())
@@ -278,7 +279,10 @@ fn read_shell_item_path(item: &IShellItem) -> Result<PathBuf, String> {
     }
 }
 
-fn show_dialog_and_get_path(dialog: &IFileDialog, owner: Option<HWND>) -> Result<Option<PathBuf>, String> {
+fn show_dialog_and_get_path(
+    dialog: &IFileDialog,
+    owner: Option<HWND>,
+) -> Result<Option<PathBuf>, String> {
     let show_res = unsafe { dialog.Show(owner) };
     match show_res {
         Ok(()) => {
@@ -383,7 +387,10 @@ pub fn pick_save_file(
 
     if let Some(suggested) = suggested_path.map(str::trim).filter(|s| !s.is_empty()) {
         let p = Path::new(suggested);
-        if let Some(parent) = p.parent().filter(|d| !d.as_os_str().is_empty() && d.is_dir()) {
+        if let Some(parent) = p
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty() && d.is_dir())
+        {
             set_initial_folder(&file_dialog, parent);
         }
         if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
@@ -451,7 +458,10 @@ mod tests {
 
     #[test]
     fn sanitize_filename_strips_invalid_chars_and_paths() {
-        assert_eq!(sanitize_filename("2026-11-21_note.md"), "2026-11-21_note.md");
+        assert_eq!(
+            sanitize_filename("2026-11-21_note.md"),
+            "2026-11-21_note.md"
+        );
         assert_eq!(sanitize_filename("a/b\\c:d*e?f.md"), "c_d_e_f.md");
         assert_eq!(sanitize_filename("   "), "untitled.md");
         assert_eq!(sanitize_filename("..."), "untitled.md");
