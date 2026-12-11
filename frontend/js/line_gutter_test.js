@@ -274,4 +274,289 @@ function withMockDom(fn) {
   });
 })();
 
+// ---- diffChangedRange & isComplexLine ----------------------------------------------------------
+
+(function testDiffChangedRangeEditsAndNewlines() {
+  // Middle single-line edit
+  const d1 = LG.diffChangedRange('a\nb\nc', 'a\nbbb\nc', 3);
+  assert.strictEqual(d1.startLine, 1);
+  assert.strictEqual(d1.prevChangedLines, 1);
+  assert.strictEqual(d1.suffixStartPrev, 2);
+  assert.strictEqual(d1.suffixLineCount, 1);
+  assert.strictEqual('a\nbbb\nc'.slice(d1.editStart, d1.nextEditEnd), 'bbb');
+
+  // Prefix edit on first line
+  const d2 = LG.diffChangedRange('hello\nworld', 'Xhello\nworld', 2);
+  assert.strictEqual(d2.startLine, 0);
+  assert.strictEqual(d2.prevChangedLines, 1);
+  assert.strictEqual(d2.suffixLineCount, 1);
+  assert.strictEqual('Xhello\nworld'.slice(d2.editStart, d2.nextEditEnd), 'Xhello');
+
+  // Suffix edit on last line
+  const d3 = LG.diffChangedRange('hello\nworld', 'hello\nworld!', 2);
+  assert.strictEqual(d3.startLine, 1);
+  assert.strictEqual(d3.prevChangedLines, 1);
+  assert.strictEqual(d3.suffixLineCount, 0);
+  assert.strictEqual('hello\nworld!'.slice(d3.editStart, d3.nextEditEnd), 'world!');
+
+  // Newline insertion in middle of a line
+  const d4 = LG.diffChangedRange('a\nhello world\nc', 'a\nhello\n world\nc', 3);
+  assert.strictEqual(d4.startLine, 1);
+  assert.strictEqual(d4.prevChangedLines, 1);
+  assert.strictEqual(d4.suffixLineCount, 1);
+  assert.strictEqual('a\nhello\n world\nc'.slice(d4.editStart, d4.nextEditEnd), 'hello\n world');
+
+  // Newline deletion (joining two lines)
+  const d5 = LG.diffChangedRange('a\nb\nc\nd', 'a\nbc\nd', 4);
+  assert.strictEqual(d5.startLine, 1);
+  assert.strictEqual(d5.prevChangedLines, 2);
+  assert.strictEqual(d5.suffixStartPrev, 3);
+  assert.strictEqual(d5.suffixLineCount, 1);
+  assert.strictEqual('a\nbc\nd'.slice(d5.editStart, d5.nextEditEnd), 'bc');
+
+  // Leading newline insertion
+  const d6 = LG.diffChangedRange('a\nb', '\na\nb', 2);
+  assert.strictEqual(d6.startLine, 0);
+  assert.strictEqual(d6.prevChangedLines, 1);
+  assert.strictEqual(d6.suffixLineCount, 1);
+  assert.strictEqual('\na\nb'.slice(d6.editStart, d6.nextEditEnd), '\na');
+
+  // Trailing newline insertion
+  const d7 = LG.diffChangedRange('a\nb', 'a\nb\n', 2);
+  assert.strictEqual(d7.startLine, 1);
+  assert.strictEqual(d7.prevChangedLines, 1);
+  assert.strictEqual(d7.suffixLineCount, 0);
+  assert.strictEqual('a\nb\n'.slice(d7.editStart, d7.nextEditEnd), 'b\n');
+})();
+
+(function testIsComplexLineDetection() {
+  const stdStyle = { letterSpacing: '0px', whiteSpace: 'pre-wrap', wordBreak: 'normal', overflowWrap: 'break-word' };
+  assert.strictEqual(LG.isComplexLine('plain english words with tabs\tand numbers 12345', stdStyle), false);
+  assert.strictEqual(LG.isComplexLine('日本語の文章でもCanvasで計測できる。', stdStyle), false);
+  assert.strictEqual(LG.isComplexLine('wide ' + String.fromCharCode(0xFDFD) + ' char', stdStyle), true, 'WIDE_CHARS');
+  assert.strictEqual(LG.isComplexLine('wide ' + String.fromCharCode(0x2E3B) + ' dash', stdStyle), true, 'three-em dash');
+  assert.strictEqual(LG.isComplexLine('e\u0301 combining mark', stdStyle), true, 'combining mark');
+  assert.strictEqual(LG.isComplexLine('مرحبا بالعالم', stdStyle), true, 'RTL Arabic');
+  assert.strictEqual(LG.isComplexLine('שלום עולם', stdStyle), true, 'RTL Hebrew');
+  assert.strictEqual(LG.isComplexLine('emoji 🚀 rocket', stdStyle), true, 'surrogate pair / emoji');
+  assert.strictEqual(LG.isComplexLine('plain text', { ...stdStyle, letterSpacing: '1px' }), true, 'non-zero letterSpacing');
+  assert.strictEqual(LG.isComplexLine('plain text', { ...stdStyle, wordBreak: 'break-all' }), true, 'non-normal wordBreak');
+})();
+
+// ---- Canvas 2D + incremental edits + deferred DOM reconciliation -------------------------------
+
+function withMockCanvasDom(opts, fn) {
+  const prevDoc = global.document;
+  const prevGcs = global.getComputedStyle;
+  const prevRo = global.ResizeObserver;
+  const prevCanvas = global.HTMLCanvasElement;
+  const prevRaf = global.requestAnimationFrame;
+  const prevCancelRaf = global.cancelAnimationFrame;
+  const prevSetTimeout = global.setTimeout;
+  const prevClearTimeout = global.clearTimeout;
+
+  let bcrCalls = 0;
+  let rafId = 0;
+  let timerId = 0;
+  const rafQueue = new Map();
+  const timerQueue = new Map();
+
+  function makeEl() {
+    const el = {
+      style: {},
+      children: [],
+      _text: '',
+      setAttribute() {},
+      appendChild(node) {
+        if (node && node._isFragment) {
+          for (const c of node.children) el.children.push(c);
+          node.children = [];
+        } else {
+          el.children.push(node);
+        }
+      },
+      get textContent() { return el._text; },
+      set textContent(v) { el._text = String(v); if (v === '') el.children = []; },
+      getBoundingClientRect() {
+        bcrCalls++;
+        if (opts && typeof opts.measureDomRows === 'function') {
+          return { height: opts.measureDomRows(el._text) * 20 };
+        }
+        const charsPerRow = 20;
+        const rows = Math.max(1, Math.ceil(el._text.length / charsPerRow));
+        return { height: rows * 20 };
+      }
+    };
+    return el;
+  }
+
+  // Monospace mock: ASCII = 8px, CJK/fullwidth (> 0x2E7F) = 16px
+  const mockCtx = {
+    font: '',
+    measureText(s) {
+      let w = 0;
+      for (let i = 0; i < s.length; i++) {
+        const c = s.charCodeAt(i);
+        w += c > 0x2E7F ? 16 : 8;
+      }
+      return { width: w };
+    }
+  };
+
+  global.HTMLCanvasElement = function () {};
+  global.ResizeObserver = function () {};
+  global.requestAnimationFrame = (cb) => { const id = ++rafId; rafQueue.set(id, cb); return id; };
+  global.cancelAnimationFrame = (id) => { rafQueue.delete(id); };
+  global.setTimeout = (cb) => { const id = ++timerId; timerQueue.set(id, cb); return id; };
+  global.clearTimeout = (id) => { timerQueue.delete(id); };
+
+  global.document = {
+    body: { appendChild() {} },
+    createElement(tag) {
+      if (tag === 'canvas') {
+        return { getContext(kind) { return kind === '2d' ? mockCtx : null; } };
+      }
+      return makeEl();
+    },
+    createDocumentFragment() {
+      return { _isFragment: true, children: [], appendChild(c) { this.children.push(c); } };
+    }
+  };
+  global.getComputedStyle = () => ({
+    fontFamily: 'monospace',
+    fontSize: '14px',
+    fontWeight: '400',
+    fontStyle: 'normal',
+    lineHeight: '20px',
+    letterSpacing: '0px',
+    padding: '0px',
+    paddingLeft: '0px',
+    paddingRight: '0px',
+    tabSize: '4',
+    whiteSpace: 'pre-wrap',
+    wordBreak: 'normal',
+    overflowWrap: 'break-word'
+  });
+
+  function flushDeferred() {
+    while (rafQueue.size > 0 || timerQueue.size > 0) {
+      const rafs = Array.from(rafQueue.entries());
+      rafQueue.clear();
+      for (const [, cb] of rafs) cb();
+      const timers = Array.from(timerQueue.entries());
+      timerQueue.clear();
+      for (const [, cb] of timers) cb();
+    }
+  }
+
+  try {
+    fn({
+      getBcrCalls: () => bcrCalls,
+      resetBcrCalls: () => { bcrCalls = 0; },
+      flushDeferred: flushDeferred,
+      pendingCount: () => rafQueue.size + timerQueue.size
+    });
+  } finally {
+    global.document = prevDoc;
+    global.getComputedStyle = prevGcs;
+    global.ResizeObserver = prevRo;
+    global.HTMLCanvasElement = prevCanvas;
+    global.requestAnimationFrame = prevRaf;
+    global.cancelAnimationFrame = prevCancelRaf;
+    global.setTimeout = prevSetTimeout;
+    global.clearTimeout = prevClearTimeout;
+  }
+}
+
+(function testCanvasIncrementalEditsZeroDomReads() {
+  withMockCanvasDom({}, (env) => {
+    // width = 200px, padX = 0 => 25 ASCII chars (8px each) or 12 CJK chars (16px each) per row.
+    const line0 = 'short header';
+    const line1 = 'hello world '.repeat(4).trim(); // 47 chars -> wraps at word boundary into 3 rows
+    const line2 = '日本語のテキストが折り返されることを確認するテスト文字列'; // 28 CJK chars (448px) -> 3 rows
+    const line3 = '\t\t' + 'x'.repeat(24); // 2 tabs (64px) + 24*8 (192px) = 256px -> 2 rows
+    const editor = {
+      value: [line0, line1, line2, line3].join('\n'),
+      style: { fontSize: '14px' },
+      clientWidth: 200
+    };
+
+    const r1 = LG.rowsFor(editor);
+    assert.strictEqual(env.getBcrCalls(), 0, 'Canvas-measured lines must not call getBoundingClientRect synchronously');
+    assert.strictEqual(r1.length, 4);
+    assert.strictEqual(r1[0], 1);
+    assert.ok(r1[1] >= 2, 'wrapped English line takes >= 2 rows');
+    assert.strictEqual(r1[2], 3, '28 CJK chars at 16px in 200px width take 3 rows');
+    assert.strictEqual(r1[3], 2, 'tab-indented line wraps into 2 rows');
+
+    // Edit line 0 without changing its row count -> reuses same Uint32Array reference, 0 DOM reads.
+    editor.value = ['short header!', line1, line2, line3].join('\n');
+    const r2 = LG.rowsFor(editor);
+    assert.strictEqual(env.getBcrCalls(), 0, 'incremental edit performs 0 DOM reads');
+    assert.strictEqual(r2, r1, 'unchanged row counts reuse the previous Uint32Array reference');
+
+    // Insert a newline inside line 0 -> shifts suffix rows by +1 with 0 DOM reads.
+    editor.value = ['short\nheader!', line1, line2, line3].join('\n');
+    const r3 = LG.rowsFor(editor);
+    assert.strictEqual(env.getBcrCalls(), 0, 'newline insertion performs 0 DOM reads');
+    assert.strictEqual(r3.length, 5);
+    assert.strictEqual(r3[0], 1);
+    assert.strictEqual(r3[1], 1);
+    assert.strictEqual(r3[2], r1[1]);
+    assert.strictEqual(r3[3], r1[2]);
+    assert.strictEqual(r3[4], r1[3]);
+
+    // Delete that newline -> shifts suffix rows back by -1 with 0 DOM reads.
+    editor.value = ['short header!', line1, line2, line3].join('\n');
+    const r4 = LG.rowsFor(editor);
+    assert.strictEqual(env.getBcrCalls(), 0, 'newline deletion performs 0 DOM reads');
+    assert.deepStrictEqual(Array.from(r4), Array.from(r1));
+  });
+})();
+
+(function testWideCharsDeferredReconciliationAndCancellation() {
+  const bismillah = String.fromCharCode(0xFDFD);
+  const wideLine = bismillah.repeat(20); // triggers WIDE_CHARS and complex-line deferred DOM fallback
+  withMockCanvasDom({
+    measureDomRows(text) {
+      return text === wideLine ? 7 : 1;
+    }
+  }, (env) => {
+    const editor = {
+      value: 'first\n' + wideLine + '\nlast',
+      style: { fontSize: '14px' },
+      clientWidth: 200
+    };
+
+    const reconciled = [];
+    LG.onReconcile(editor, (_ed, rows) => {
+      reconciled.push(Array.from(rows));
+    });
+
+    // Synchronous call returns immediate estimate with ZERO getBoundingClientRect calls.
+    const rSync = LG.rowsFor(editor);
+    assert.strictEqual(env.getBcrCalls(), 0, 'complex WIDE_CHARS line must not flush DOM synchronously');
+    assert.strictEqual(rSync.length, 3);
+    assert.ok(env.pendingCount() > 0, 'deferred reconciliation is scheduled');
+
+    // Flush rAF + setTimeout(0) -> DOM mirror runs and updates row count to 7, notifying listener.
+    env.flushDeferred();
+    assert.strictEqual(env.getBcrCalls(), 1, 'deferred reconciliation measured the complex line once');
+    assert.strictEqual(reconciled.length, 1, 'onReconcile listener notified with updated rows');
+    assert.deepStrictEqual(reconciled[0], [1, 7, 1]);
+    assert.deepStrictEqual(Array.from(LG.rowsFor(editor)), [1, 7, 1]);
+
+    // Editing to a new complex line and calling invalidate cancels pending stale reconciliation.
+    const wideLine2 = bismillah.repeat(25);
+    editor.value = 'first\n' + wideLine2 + '\nlast';
+    env.resetBcrCalls();
+    LG.rowsFor(editor);
+    assert.strictEqual(env.getBcrCalls(), 0);
+    assert.ok(env.pendingCount() > 0);
+    LG.invalidate(editor);
+    env.flushDeferred();
+    assert.strictEqual(env.getBcrCalls(), 0, 'invalidate cancels pending deferred DOM reconciliation');
+  });
+})();
+
 console.log('line_gutter_test.js: all assertions passed');

@@ -3280,12 +3280,20 @@
     gutter.lines = lines;
   }
 
+  function onPrimaryGutterReconcile(_editor, rows) {
+    const lines = rows ? rows.length : (countNewlines(editorEl.value) + 1);
+    cachedLineCount = lines;
+    renderLineGutter(lineNumbersEl, lines, rows);
+    updateResultAccent(lineNumbersEl, editorEl, rows);
+  }
+
   // Ultra-Fast Zero-HTML Line Numbers
   function updateLineNumbers() {
     // Every place that sets the note's text itself (tab switch, replace, LLM merge...) passes through
     // here, so this is where the link underlines are told the text may have changed (a no-op unless
     // the note has links; the work happens once typing pauses).
     if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks(editorEl);
+    if (window.LineGutter && window.LineGutter.onReconcile) window.LineGutter.onReconcile(editorEl, onPrimaryGutterReconcile);
     const lines = countNewlines(editorEl.value) + 1;
     const rows = lineRowsOf(editorEl);
     // Plain numbering only changes with the line count; a wrapped layout also changes when a line
@@ -4135,9 +4143,18 @@
     updatePaneFocusClasses();
   }
 
+  function onSecondaryGutterReconcile(_editor, rows) {
+    if (!isSplitMode || secondaryViewMode !== 'editor' || !editorSecondary || !secondaryLineNumbers) return;
+    const lines = rows ? rows.length : (countNewlines(editorSecondary.value) + 1);
+    cachedSecondaryLineCount = lines;
+    renderLineGutter(secondaryLineNumbers, lines, rows);
+    updateResultAccent(secondaryLineNumbers, editorSecondary, rows);
+  }
+
   function updateSecondaryLineNumbers() {
     if (!isSplitMode || secondaryViewMode !== 'editor' || !editorSecondary || !secondaryLineNumbers) return;
     if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks(editorSecondary);
+    if (window.LineGutter && window.LineGutter.onReconcile) window.LineGutter.onReconcile(editorSecondary, onSecondaryGutterReconcile);
     const lines = countNewlines(editorSecondary.value) + 1;
     const rows = lineRowsOf(editorSecondary);
     if (rows || lines !== cachedSecondaryLineCount || isGutterWrapped(secondaryLineNumbers)) {
