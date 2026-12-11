@@ -2938,6 +2938,24 @@ span.katex-error {
   margin: 0;
 }
 
+.submenu-item .menu-icon {
+  flex-shrink: 0;
+  opacity: 0.78;
+}
+
+.submenu-item:hover .menu-icon,
+.submenu-item:focus-visible .menu-icon {
+  opacity: 1;
+  color: var(--text-active);
+}
+
+.submenu-item .shortcut {
+  color: var(--text-muted);
+  font-size: 11px;
+  margin-left: auto;
+  padding-left: 16px;
+}
+
 /* Shortcuts Settings Table */
 .shortcuts-table-wrap {
   max-height: 280px;
