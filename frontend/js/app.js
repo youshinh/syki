@@ -53,6 +53,8 @@
 
   // State
   let tabs = [];
+  let closedTabs = [];
+  let recentFiles = [];
   let activeTabId = null;
   let tabCounter = 1;
   let isPreviewMode = false;
@@ -316,6 +318,7 @@
     saveFile: 'Ctrl+S',
     saveFileAs: 'Ctrl+Shift+S',
     closeTab: 'Ctrl+W',
+    reopenClosedTab: 'Ctrl+Shift+T',
     exportPlainText: '',
     find: 'Ctrl+F',
     searchScraps: 'Ctrl+Shift+F',
@@ -392,6 +395,7 @@
     saveFile: 'Cmd+S',
     saveFileAs: 'Cmd+Shift+S',
     closeTab: 'Cmd+W',
+    reopenClosedTab: 'Cmd+Shift+T',
     exportPlainText: '',
     find: 'Cmd+F',
     searchScraps: 'Cmd+Shift+F',
@@ -2691,6 +2695,7 @@
     const alreadyOpen = path ? findTabByPath(path) : null;
     if (alreadyOpen) {
       const adopted = adoptDiskText(alreadyOpen, content);
+      trackRecentFile(alreadyOpen);
       if (!(background && activeTabId && getTab(activeTabId))) showTab(alreadyOpen.id);
       if (!background) {
         const key = adopted === 'refreshed' ? 'tabAlreadyOpenReloaded' : (adopted === 'kept' ? 'tabAlreadyOpenUnsaved' : 'tabAlreadyOpen');
@@ -2723,6 +2728,7 @@
     };
     // A tab opened from a file remembers what the file holds and its line ending (see rememberDiskText).
     if (path && content !== undefined) rememberDiskText(newTab, initialContent);
+    if (newTab.path) trackRecentFile(newTab);
 
     tabs.push(newTab);
     if (tabUndoHistory) tabUndoHistory.syncBaseline(newTab.id, initialContent);
@@ -2945,20 +2951,131 @@
     return outcome;
   }
 
+  function isEmptyDefaultScratchTab(tab) {
+    if (!tab || tab.path) return false;
+    const text = String(tab.content || '').trim();
+    if (!text) return true;
+    return /^#\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}$/.test(text);
+  }
+
+  function trackRecentFile(tab) {
+    if (!tab || !tab.path) return;
+    if (!window.TabStrip || typeof window.TabStrip.recordRecentFile !== 'function') return;
+    recentFiles = window.TabStrip.recordRecentFile(recentFiles, {
+      path: tab.path,
+      title: tab.title,
+      encoding: tab.encoding,
+      cursorPos: tab.cursorPos,
+      lastOpenedAt: Date.now()
+    });
+  }
+
+  function dropRecentFileByPath(filePath) {
+    const key = pathKey(filePath);
+    if (!key) return;
+    recentFiles = recentFiles.filter((item) => !item || !item.path || pathKey(item.path) !== key);
+  }
+
+  function applyRestoredCursorPos(tab, cursorPos) {
+    if (!tab || !Number.isFinite(cursorPos)) return;
+    const clamped = Math.min(Math.max(0, Math.floor(cursorPos)), String(tab.content || '').length);
+    tab.cursorPos = clamped;
+    if (tab.id === activeTabId && editorEl) {
+      editorEl.selectionStart = clamped;
+      editorEl.selectionEnd = clamped;
+      updateStatusBar();
+    } else if (isSplitMode && tab.id === secondaryTabId && editorSecondary && secondaryViewMode === 'editor') {
+      editorSecondary.selectionStart = clamped;
+      editorSecondary.selectionEnd = clamped;
+      updateStatusBar();
+    }
+  }
+
+  async function openRecentFileEntry(entry) {
+    if (!entry || !entry.path) return false;
+    const existing = findTabByPath(entry.path);
+    if (existing) {
+      createTab(entry.title, undefined, entry.path, entry.encoding);
+      return true;
+    }
+    if (!window.backend || typeof window.backend.readFileByPath !== 'function') return false;
+    try {
+      const res = await window.backend.readFileByPath(entry.path);
+      if (res && res.content !== undefined) {
+        const tab = createTab(res.title || entry.title, res.content, res.path || entry.path, res.encoding || entry.encoding);
+        applyRestoredCursorPos(tab, entry.cursorPos);
+        saveSessionDebounced();
+        return true;
+      }
+    } catch (_) {}
+    dropRecentFileByPath(entry.path);
+    saveSessionDebounced();
+    showMessage(t('reopenClosedTabMissing', { title: entry.title || entry.path }), 4000, { important: true });
+    return false;
+  }
+
+  async function reopenClosedTab() {
+    if (!window.TabStrip || typeof window.TabStrip.popClosedTab !== 'function') return false;
+    let showedMissing = false;
+    while (closedTabs.length > 0) {
+      const popped = window.TabStrip.popClosedTab(closedTabs);
+      closedTabs = popped.list;
+      const entry = popped.item;
+      if (!entry) continue;
+      if (entry.path) {
+        const existing = findTabByPath(entry.path);
+        if (existing) {
+          createTab(entry.title, undefined, entry.path, entry.encoding);
+          saveSessionDebounced();
+          return true;
+        }
+        if (window.backend && typeof window.backend.readFileByPath === 'function') {
+          try {
+            const res = await window.backend.readFileByPath(entry.path);
+            if (res && res.content !== undefined) {
+              const tab = createTab(res.title || entry.title, res.content, res.path || entry.path, res.encoding || entry.encoding);
+              applyRestoredCursorPos(tab, entry.cursorPos);
+              saveSessionDebounced();
+              return true;
+            }
+          } catch (_) {}
+          dropRecentFileByPath(entry.path);
+          showMessage(t('reopenClosedTabMissing', { title: entry.title || entry.path }), 4000, { important: true });
+          showedMissing = true;
+          saveSessionDebounced();
+          continue;
+        }
+      } else if (typeof entry.content === 'string') {
+        const tab = createTab(entry.title, entry.content, '', entry.encoding);
+        applyRestoredCursorPos(tab, entry.cursorPos);
+        saveSessionDebounced();
+        return true;
+      }
+    }
+    saveSessionDebounced();
+    if (!showedMissing) {
+      showMessage(t('reopenClosedTabEmpty'), 2500);
+    }
+    return false;
+  }
+
   // The user's way to close a tab: a tab with unsaved changes asks first (Save / Don't save / Cancel).
   async function closeTab(tabId, e) {
     if (e) e.stopPropagation();
     const tab = getTab(tabId);
     if (!tab) return;
 
+    let discarded = false;
     if (tab.isDirty) {
-      if ((await askToSaveBeforeClosing(tab)) === 'cancel') {
+      const outcome = await askToSaveBeforeClosing(tab);
+      if (outcome === 'cancel') {
         return; // Cancel, or the save was cancelled or failed: keep the tab open
       }
+      if (outcome === 'discard') discarded = true;
       // 'saved', or 'discard' (Don't save): proceed to close the tab
     }
 
-    removeTab(tabId);
+    removeTab(tabId, { discarded });
   }
 
   // What a closed note's waiting requests can never do is put their answer anywhere: they are settled now, so the task list does not
@@ -2976,9 +3093,44 @@
 
   // Takes a tab out without asking anything (closeTab asks; the RPC tab.close decides for itself). The index is
   // looked up now, not before a dialog: tabs may have come and gone while the prompt was open.
-  function removeTab(tabId) {
+  function removeTab(tabId, opts) {
     const tabIndex = tabs.findIndex(t => t.id === tabId);
     if (tabIndex === -1) return false;
+
+    const tab = tabs[tabIndex];
+    if (tab) {
+      if (tab.id === activeTabId && editorEl) {
+        tab.content = editorEl.value;
+        tab.cursorPos = editorEl.selectionStart;
+      } else if (isSplitMode && tab.id === secondaryTabId && editorSecondary && secondaryViewMode === 'editor') {
+        tab.content = editorSecondary.value;
+        tab.cursorPos = editorSecondary.selectionStart;
+      }
+      const skipClosedHistory = isEmptyDefaultScratchTab(tab) || (!tab.path && (tab.isDirty || (opts && opts.discarded)));
+      if (!skipClosedHistory && window.TabStrip && typeof window.TabStrip.pushClosedTab === 'function') {
+        if (tab.path) {
+          closedTabs = window.TabStrip.pushClosedTab(closedTabs, {
+            path: tab.path,
+            title: tab.title,
+            encoding: tab.encoding,
+            cursorPos: tab.cursorPos,
+            closedAt: Date.now()
+          });
+        } else {
+          closedTabs = window.TabStrip.pushClosedTab(closedTabs, {
+            path: '',
+            title: tab.title,
+            content: persistedContent(tab),
+            encoding: tab.encoding,
+            cursorPos: tab.cursorPos,
+            closedAt: Date.now()
+          });
+        }
+      }
+      if (tab.path) {
+        trackRecentFile(tab);
+      }
+    }
 
     tabs.splice(tabIndex, 1);
     if (tabUndoHistory) tabUndoHistory.deleteTab(tabId);
@@ -7869,6 +8021,8 @@
           tab.isAutoTitle = false;
           rememberWritten(tab, made);
           markSavedUpTo(tab, sent);
+          trackRecentFile(tab);
+          saveSessionDebounced();
           renderTabs();
           showMessage(t('newNoteAutoSaved', { path: made.path }), 4000);
           return true;
@@ -7891,6 +8045,8 @@
           tab.isAutoTitle = false;
           rememberWritten(tab, res);
           markSavedUpTo(tab, sent);
+          trackRecentFile(tab);
+          saveSessionDebounced();
           renderTabs();
           showMessage(displaced === 'detached' ? t('saveAsOtherTabKept', { title: tab.title }) : `${t('saveSuccess')}${tab.title}`, 2500);
           return true;
@@ -7915,6 +8071,8 @@
         }
         rememberWritten(tab, res);
         markSavedUpTo(tab, sent);
+        trackRecentFile(tab);
+        saveSessionDebounced();
         renderTabs();
         // An automatic save is routine: its "Saved" note must not bring the dimmed status bar back every time typing pauses.
         showMessage(`${t('saveSuccess')}${tab.title}`, 2000, { quiet: !!(opts && opts.auto) });
@@ -13065,6 +13223,13 @@ OUTPUT FORMAT:
         iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>',
         action: () => toggleWorkspaceSidebar()
       },
+      {
+        id: 'cmd_reopen_closed_tab',
+        title: t('cmdPaletteReopenClosedTab'),
+        desc: paletteDescWithShortcut('cmdPaletteReopenClosedTabDesc', 'reopenClosedTab'),
+        iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>',
+        action: () => reopenClosedTab()
+      },
       ...basicPaletteCommands(),
       {
         id: 'cmd_ask_ai',
@@ -13224,6 +13389,18 @@ OUTPUT FORMAT:
       }
     ];
 
+    // Add deduplicated recent files ahead of workspace notes (skip paths already in workspaceNotes)
+    const workspaceNoteKeys = new Set((workspaceNotes || []).map(n => pathKey(n.path)).filter(Boolean));
+    const recentCommands = (recentFiles || [])
+      .filter(rf => rf && rf.path && !workspaceNoteKeys.has(pathKey(rf.path)))
+      .map(rf => ({
+        id: `recent_${rf.path}`,
+        title: rf.title || rf.path.split(/[\\/]/).pop() || rf.path,
+        desc: t('cmdPaletteRecentFileDesc', { path: rf.path }),
+        iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>',
+        action: () => openRecentFileEntry(rf)
+      }));
+
     // Add workspace notes as searchable entries
     const noteCommands = (workspaceNotes || []).map(note => ({
       id: `note_${note.path}`,
@@ -13250,7 +13427,7 @@ OUTPUT FORMAT:
     if (quickPickMode === 'headings' && !window.DocOutline) {
       await ensureFeature('outline');
     }
-    quickPickItems = [...baseCommands, ...noteCommands];
+    quickPickItems = [...baseCommands, ...recentCommands, ...noteCommands];
     quickPickSelectedIndex = 0;
     quickPickInput.value = '';
     quickPickInput.placeholder = quickPickMode === 'headings'
@@ -15259,6 +15436,9 @@ OUTPUT FORMAT:
     } else if (matchShortcut(e, config.shortcuts && config.shortcuts.newTab)) {
       e.preventDefault();
       createTab();
+    } else if (matchShortcut(e, config.shortcuts && config.shortcuts.reopenClosedTab)) {
+      e.preventDefault();
+      reopenClosedTab();
     } else if (matchShortcut(e, config.shortcuts && config.shortcuts.closeTab) || (isCtrl && (e.key === 'w' || e.key === 'W'))) {
       e.preventDefault();
       if (isSplitMode && activePane === 'secondary') {
@@ -15274,7 +15454,7 @@ OUTPUT FORMAT:
             if (outcome === 'discard') {
               // "Don't save" throws the text away: take the note out, and write that to the session before the window goes, so the
               // discarded text does not come back from session.json at the next start (or from the hidden window of a tray-resident app).
-              removeTab(tab.id);
+              removeTab(tab.id, { discarded: true });
               await savePersistentSession();
             }
             if (window.backend && window.backend.closeWindow) {
@@ -15844,6 +16024,15 @@ OUTPUT FORMAT:
         hideAllContextMenus();
         contextMenuTargetTabId = null;
         openFile();
+      };
+    }
+
+    const btnTabReopenClosed = document.getElementById('tab-ctx-reopen-closed');
+    if (btnTabReopenClosed) {
+      btnTabReopenClosed.onclick = () => {
+        hideAllContextMenus();
+        contextMenuTargetTabId = null;
+        reopenClosedTab();
       };
     }
 
@@ -17101,6 +17290,8 @@ OUTPUT FORMAT:
     if (askScEl) askScEl.textContent = config.shortcuts.inlinePrompt ? formatShortcutForDisplay(config.shortcuts.inlinePrompt) : '';
     const commandBarScEl = document.getElementById('sc-ctx-command-bar');
     if (commandBarScEl) commandBarScEl.textContent = config.shortcuts.commandBar ? formatShortcutForDisplay(config.shortcuts.commandBar) : '';
+    const tabReopenScEl = document.getElementById('sc-tab-ctx-reopen-closed');
+    if (tabReopenScEl) tabReopenScEl.textContent = config.shortcuts.reopenClosedTab ? formatShortcutForDisplay(config.shortcuts.reopenClosedTab) : '';
 
     const setFormatLabel = (id, key) => {
       const el = document.getElementById(id);
@@ -17411,6 +17602,7 @@ OUTPUT FORMAT:
         { key: 'saveFile', labelKey: 'shortcutActionSaveFile' },
         { key: 'saveFileAs', labelKey: 'shortcutActionSaveFileAs' },
         { key: 'closeTab', labelKey: 'shortcutActionCloseTab' },
+        { key: 'reopenClosedTab', labelKey: 'shortcutActionReopenClosedTab' },
         { key: 'exportPlainText', labelKey: 'shortcutActionExportPlainText' }
       ]
     },
@@ -20040,6 +20232,8 @@ OUTPUT FORMAT:
       secondaryViewMode: secondaryViewMode || 'editor',
       activePane: activePane || 'primary',
       isPreviewMode: !!isPreviewMode,
+      closedTabs: closedTabs,
+      recentFiles: recentFiles,
       tabs: tabs.map(t => ({
         id: t.id,
         title: t.title,
@@ -20116,7 +20310,9 @@ OUTPUT FORMAT:
       secondaryTabId: secondaryTabId || null,
       secondaryViewMode: secondaryViewMode || 'editor',
       activePane: activePane || 'primary',
-      isPreviewMode: !!isPreviewMode
+      isPreviewMode: !!isPreviewMode,
+      closedTabs: closedTabs,
+      recentFiles: recentFiles
     });
     const tabsJson = '[' + tabs.map(sessionTabFragment).join(',') + ']';
     if (head === '{}') return '{"tabs":' + tabsJson + '}';
@@ -20188,6 +20384,14 @@ OUTPUT FORMAT:
   }
 
   function restoreSessionFromData(sessionData) {
+    if (sessionData && typeof sessionData === 'object') {
+      closedTabs = (window.TabStrip && typeof window.TabStrip.normalizeClosedTabs === 'function')
+        ? window.TabStrip.normalizeClosedTabs(sessionData.closedTabs)
+        : [];
+      recentFiles = (window.TabStrip && typeof window.TabStrip.normalizeRecentFiles === 'function')
+        ? window.TabStrip.normalizeRecentFiles(sessionData.recentFiles)
+        : [];
+    }
     const restoredTabs = sessionData ? normalizeSessionTabs(sessionData.tabs) : [];
     if (restoredTabs.length > 0) {
       tabs = restoredTabs;
@@ -20887,7 +21091,19 @@ OUTPUT FORMAT:
           if (backendSessionStr) {
             backendSessionFound = true;
             if (restored && (backendSessionStr === lastRestoredSessionRaw || isEquivalentSession(backendSessionStr, lastRestoredSessionRaw))) {
-              // Local session is identical to backend file; skip redundant DOM rebuild for maximum speed
+              // Local session matches open tabs; skip redundant DOM rebuild, but still sync history if raw JSON differs.
+              if (backendSessionStr !== lastRestoredSessionRaw) {
+                const backendData = JSON.parse(backendSessionStr);
+                if (backendData && typeof backendData === 'object') {
+                  if (window.TabStrip && typeof window.TabStrip.normalizeClosedTabs === 'function') {
+                    closedTabs = window.TabStrip.normalizeClosedTabs(backendData.closedTabs);
+                  }
+                  if (window.TabStrip && typeof window.TabStrip.normalizeRecentFiles === 'function') {
+                    recentFiles = window.TabStrip.normalizeRecentFiles(backendData.recentFiles);
+                  }
+                }
+                lastRestoredSessionRaw = backendSessionStr;
+              }
             } else {
               const sessionData = JSON.parse(backendSessionStr);
               if (sessionData && Array.isArray(sessionData.tabs) && sessionData.tabs.length > 0) {

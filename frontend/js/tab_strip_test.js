@@ -236,6 +236,119 @@ check('reconcile: no tabs at all empties the list and the cache', () => {
   assert.strictEqual(s.cache.size, 0);
 });
 
+// ---- closed-tab reopen stack & recent files ----------------------------------------------------------------
+check('pushClosedTab / popClosedTab: LIFO ordering and immutability', () => {
+  const initial = [];
+  const s1 = TS.pushClosedTab(initial, { path: 'C:\\notes\\a.md', title: 'a.md', encoding: 'UTF-8', cursorPos: 12, closedAt: 100 });
+  const s2 = TS.pushClosedTab(s1, { path: 'C:\\notes\\b.md', title: 'b.md', encoding: 'Shift_JIS', cursorPos: 45, closedAt: 200 });
+  assert.strictEqual(initial.length, 0, 'input array is not mutated');
+  assert.strictEqual(s1.length, 1);
+  assert.strictEqual(s2.length, 2);
+
+  const p1 = TS.popClosedTab(s2);
+  assert.strictEqual(p1.item.path, 'C:\\notes\\b.md');
+  assert.strictEqual(p1.item.cursorPos, 45);
+  assert.strictEqual(p1.item.encoding, 'Shift_JIS');
+  assert.strictEqual(p1.list.length, 1);
+  assert.strictEqual(s2.length, 2, 'pop does not mutate input');
+
+  const p2 = TS.popClosedTab(p1.list);
+  assert.strictEqual(p2.item.path, 'C:\\notes\\a.md');
+  assert.strictEqual(p2.list.length, 0);
+
+  const p3 = TS.popClosedTab(p2.list);
+  assert.deepStrictEqual(p3, { item: null, list: [] });
+});
+
+check('pushClosedTab: 20-entry cap evicts oldest entries and file-backed entries omit content', () => {
+  let stack = [];
+  for (let i = 1; i <= 25; i++) {
+    stack = TS.pushClosedTab(stack, {
+      path: `C:\\notes\\note-${i}.md`,
+      title: `note-${i}.md`,
+      content: 'large body that must not be stored for file-backed tabs',
+      encoding: 'UTF-8',
+      cursorPos: i,
+      closedAt: i * 10
+    });
+  }
+  assert.strictEqual(stack.length, TS.HISTORY_MAX);
+  assert.strictEqual(stack[0].path, 'C:\\notes\\note-6.md');
+  assert.strictEqual(stack[stack.length - 1].path, 'C:\\notes\\note-25.md');
+  assert.strictEqual('content' in stack[0], false, 'file-backed closed tab must not store content');
+});
+
+check('pushClosedTab / recordRecentFile: Windows case-insensitive pathKey deduplication', () => {
+  let closed = TS.pushClosedTab([], { path: 'C:\\Notes\\Alpha.md', title: 'Alpha.md', cursorPos: 5, closedAt: 10 });
+  closed = TS.pushClosedTab(closed, { path: 'C:\\Notes\\Beta.md', title: 'Beta.md', cursorPos: 8, closedAt: 20 });
+  closed = TS.pushClosedTab(closed, { path: 'c:/notes/alpha.md', title: 'Alpha.md', cursorPos: 99, closedAt: 30 });
+  assert.strictEqual(closed.length, 2);
+  assert.strictEqual(closed[0].path, 'C:\\Notes\\Beta.md');
+  assert.strictEqual(closed[1].path, 'c:/notes/alpha.md');
+  assert.strictEqual(closed[1].cursorPos, 99);
+
+  let recent = TS.recordRecentFile([], { path: '\\\\?\\C:\\Notes\\Doc.md', title: 'Doc.md', cursorPos: 1, lastOpenedAt: 100 });
+  recent = TS.recordRecentFile(recent, { path: '\\\\Server\\Share\\One.md', title: 'One.md', cursorPos: 2, lastOpenedAt: 200 });
+  recent = TS.recordRecentFile(recent, { path: 'c:/notes/doc.md', title: 'Doc.md', cursorPos: 33, lastOpenedAt: 300 });
+  recent = TS.recordRecentFile(recent, { path: '\\\\?\\UNC\\server\\share\\one.md', title: 'One.md', cursorPos: 44, lastOpenedAt: 400 });
+  assert.strictEqual(recent.length, 2);
+  assert.strictEqual(recent[0].path, '\\\\?\\UNC\\server\\share\\one.md');
+  assert.strictEqual(recent[0].cursorPos, 44);
+  assert.strictEqual(recent[1].path, 'c:/notes/doc.md');
+  assert.strictEqual(recent[1].cursorPos, 33);
+});
+
+check('recordRecentFile: 20-entry cap keeps most recent first and drops non-file entries', () => {
+  let recent = TS.recordRecentFile([], { path: '', title: 'untitled.md' });
+  assert.strictEqual(recent.length, 0);
+  for (let i = 1; i <= 25; i++) {
+    recent = TS.recordRecentFile(recent, {
+      path: `/tmp/note-${i}.md`,
+      title: `note-${i}.md`,
+      content: 'ignored',
+      encoding: 'UTF-8',
+      cursorPos: i,
+      lastOpenedAt: i * 100
+    });
+  }
+  assert.strictEqual(recent.length, TS.HISTORY_MAX);
+  assert.strictEqual(recent[0].path, '/tmp/note-25.md');
+  assert.strictEqual(recent[recent.length - 1].path, '/tmp/note-6.md');
+  assert.strictEqual('content' in recent[0], false);
+});
+
+check('normalizeClosedTabs / normalizeRecentFiles: malformed session.json falls back cleanly', () => {
+  assert.deepStrictEqual(TS.normalizeClosedTabs(null), []);
+  assert.deepStrictEqual(TS.normalizeClosedTabs('corrupt'), []);
+  assert.deepStrictEqual(TS.normalizeClosedTabs({}), []);
+  assert.deepStrictEqual(TS.normalizeRecentFiles(undefined), []);
+  assert.deepStrictEqual(TS.normalizeRecentFiles(42), []);
+
+  const closed = TS.normalizeClosedTabs([
+    null,
+    42,
+    [],
+    { path: '' },
+    { path: '', content: '   \n  ' },
+    { path: 'C:\\A\\one.md', cursorPos: -5, content: 'strip-me', closedAt: 'bad' },
+    { path: 'c:/a/one.md', title: 'one.md', cursorPos: 12.9, closedAt: 500 },
+    { path: '', title: 'scratch.md', content: 'kept text', cursorPos: 999, closedAt: 600 }
+  ]);
+  assert.strictEqual(closed.length, 2);
+  assert.deepStrictEqual(closed[0], { path: 'c:/a/one.md', title: 'one.md', encoding: 'UTF-8', cursorPos: 12, closedAt: 500 });
+  assert.deepStrictEqual(closed[1], { path: '', title: 'scratch.md', content: 'kept text', encoding: 'UTF-8', cursorPos: 9, closedAt: 600 });
+
+  const recent = TS.normalizeRecentFiles([
+    null,
+    'bad',
+    { path: '' },
+    { path: 'C:\\Work\\Plan.md', cursorPos: 7.4, lastOpenedAt: 900, content: 'strip-me' },
+    { path: 'c:/work/plan.md', cursorPos: 1, lastOpenedAt: 100 }
+  ]);
+  assert.strictEqual(recent.length, 1);
+  assert.deepStrictEqual(recent[0], { path: 'C:\\Work\\Plan.md', title: 'Plan.md', encoding: 'UTF-8', cursorPos: 7, lastOpenedAt: 900 });
+});
+
 // ---- the module itself -----------------------------------------------------------------------------------
 check('loading the module defines TabStrip and starts nothing', () => {
   const vm = require('vm');
@@ -244,7 +357,13 @@ check('loading the module defines TabStrip and starts nothing', () => {
   const ctx = vm.createContext({});
   vm.runInContext(src, ctx); // an empty world: no document, no window, no module
   assert.strictEqual(typeof ctx.TabStrip, 'object');
-  assert.deepStrictEqual(Object.keys(ctx.TabStrip).sort(), ['MAX_DISTANCE', 'MIX_BASE', 'MIX_FLOOR', 'MIX_STEP', 'PINNED_DEFAULT', 'PINNED_MAX', 'PINNED_MIN', 'PINNED_UNPIN', 'distanceOf', 'dropTarget', 'keyMove', 'mixFor', 'pinnedWidth', 'reconcile', 'reorder', 'stripsFor']);
+  assert.deepStrictEqual(Object.keys(ctx.TabStrip).sort(), [
+    'HISTORY_MAX', 'MAX_DISTANCE', 'MIX_BASE', 'MIX_FLOOR', 'MIX_STEP',
+    'PINNED_DEFAULT', 'PINNED_MAX', 'PINNED_MIN', 'PINNED_UNPIN',
+    'distanceOf', 'dropTarget', 'keyMove', 'mixFor',
+    'normalizeClosedTabs', 'normalizeRecentFiles', 'pinnedWidth',
+    'popClosedTab', 'pushClosedTab', 'reconcile', 'recordRecentFile', 'reorder', 'stripsFor'
+  ]);
   assert.ok(!/document|innerHTML\s*=\s*[^'']/.test(src.replace(/\/\/.*$/gm, '').replace("innerHTML = ''", '')), 'it touches no document and writes no markup');
 });
 
