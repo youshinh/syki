@@ -131,6 +131,8 @@ function createSaveHarness(opts = {}) {
     releasePathFromOtherTabs() {
       return null;
     },
+    trackRecentFile() {},
+    saveSessionDebounced() {},
     rememberWritten(tab, res) {
       tab.diskSig = (res && res.sig) || DiskSync.sum(tab.content);
       tab.diskConflict = false;
