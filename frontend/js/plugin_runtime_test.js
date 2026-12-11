@@ -825,6 +825,183 @@ export default {
     }
   }
 
+  // Scoped-proxy & Worker regression: knowledge.searchSemantic, knowledge.searchFulltext,
+  // knowledge.updateSemanticIndex require 'semantic'; input.captureScreen requires 'vision'
+  {
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+    const { pathToFileURL } = require('url');
+
+    const invoked = [];
+    const host = makeFakeHost();
+    const privilegedHostApi = Object.assign({}, host.hostApi, {
+      editor: {
+        getText: () => 'hello',
+      },
+      sys: {
+        locale: 'en',
+      },
+      flow: {
+        steps: async (list) => list.length,
+      },
+      knowledge: {
+        searchSemantic: async (q) => { invoked.push('knowledge.searchSemantic'); return [{ q }]; },
+        searchFulltext: async (q) => { invoked.push('knowledge.searchFulltext'); return [{ q }]; },
+        updateSemanticIndex: async () => { invoked.push('knowledge.updateSemanticIndex'); return { files: 1, chunks: 2 }; },
+        notes: {
+          read: async (p) => 'note:' + p,
+        },
+      },
+      input: {
+        captureScreen: async () => { invoked.push('input.captureScreen'); return { id: 'cap-1', mime: 'image/png' }; },
+      },
+    });
+
+    async function expectDenied(label, fn) {
+      let denied = false;
+      try {
+        await fn();
+      } catch (e) {
+        denied = !!(e && e.code === 'PERMISSION_DENIED');
+      }
+      assert.strictEqual(denied, true, label + ' must fail with PERMISSION_DENIED');
+    }
+
+    // 1. Scoped proxy with permissions: [] denies all 4 privileged calls, allows safe calls
+    {
+      const scope = Runtime.createPluginScope('zero-perm-scoped', privilegedHostApi, { permissions: [] });
+      await expectDenied('scoped zero knowledge.searchSemantic', () => scope.api.knowledge.searchSemantic('q'));
+      await expectDenied('scoped zero knowledge.searchFulltext', () => scope.api.knowledge.searchFulltext('q'));
+      await expectDenied('scoped zero knowledge.updateSemanticIndex', () => scope.api.knowledge.updateSemanticIndex());
+      await expectDenied('scoped zero input.captureScreen', () => scope.api.input.captureScreen({}));
+      assert.strictEqual(invoked.length, 0, 'zero-permission scoped proxy must not invoke host handlers');
+
+      // Non-privileged methods remain accessible
+      assert.strictEqual(scope.api.editor.getText(), 'hello');
+      assert.strictEqual(scope.api.sys.locale, 'en');
+      assert.strictEqual(await scope.api.flow.steps(['a', 'b']), 2);
+      assert.strictEqual(await scope.api.knowledge.notes.read('a.md'), 'note:a.md');
+      scope.dispose();
+    }
+
+    // 2. Scoped proxy with 'semantic' only allows knowledge search/index and denies input.captureScreen
+    {
+      const scope = Runtime.createPluginScope('semantic-only-scoped', privilegedHostApi, { permissions: ['semantic'] });
+      assert.deepStrictEqual(await scope.api.knowledge.searchSemantic('a'), [{ q: 'a' }]);
+      assert.deepStrictEqual(await scope.api.knowledge.searchFulltext('b'), [{ q: 'b' }]);
+      assert.deepStrictEqual(await scope.api.knowledge.updateSemanticIndex(), { files: 1, chunks: 2 });
+      await expectDenied('scoped semantic-only input.captureScreen', () => scope.api.input.captureScreen({}));
+      assert.deepStrictEqual(invoked, [
+        'knowledge.searchSemantic',
+        'knowledge.searchFulltext',
+        'knowledge.updateSemanticIndex',
+      ]);
+      scope.dispose();
+    }
+
+    // 3. Scoped proxy with 'vision' only allows input.captureScreen and denies knowledge search/index
+    {
+      invoked.length = 0;
+      const scope = Runtime.createPluginScope('vision-only-scoped', privilegedHostApi, { permissions: ['vision'] });
+      const cap = await scope.api.input.captureScreen({});
+      assert.deepStrictEqual(cap, { id: 'cap-1', mime: 'image/png' });
+      await expectDenied('scoped vision-only knowledge.searchSemantic', () => scope.api.knowledge.searchSemantic('a'));
+      await expectDenied('scoped vision-only knowledge.searchFulltext', () => scope.api.knowledge.searchFulltext('b'));
+      await expectDenied('scoped vision-only knowledge.updateSemanticIndex', () => scope.api.knowledge.updateSemanticIndex());
+      assert.deepStrictEqual(invoked, ['input.captureScreen']);
+      scope.dispose();
+    }
+
+    // 4. Scoped proxy with 'image' must not grant input.captureScreen
+    {
+      invoked.length = 0;
+      const scope = Runtime.createPluginScope('image-only-scoped', privilegedHostApi, { permissions: ['image'] });
+      await expectDenied('scoped image-only input.captureScreen', () => scope.api.input.captureScreen({}));
+      assert.strictEqual(invoked.length, 0);
+      scope.dispose();
+    }
+
+    // 5. Dedicated Worker: permissions: [] denied; permissions: ['semantic', 'vision'] allowed
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'syki-worker-knowledge-screen-'));
+    try {
+      const deniedWorkerPath = path.join(tmpDir, 'denied.mjs');
+      fs.writeFileSync(deniedWorkerPath, `
+export default {
+  id: 'worker-denied',
+  name: 'Worker Denied',
+  apiVersion: 1,
+  permissions: ['semantic', 'vision'],
+  async init(api) {
+    for (const [label, fn] of [
+      ['knowledge.searchSemantic', () => api.knowledge.searchSemantic('q')],
+      ['knowledge.searchFulltext', () => api.knowledge.searchFulltext('q')],
+      ['knowledge.updateSemanticIndex', () => api.knowledge.updateSemanticIndex()],
+      ['input.captureScreen', () => api.input.captureScreen({})],
+    ]) {
+      let denied = false;
+      try { await fn(); } catch (e) { denied = !!(e && e.code === 'PERMISSION_DENIED'); }
+      if (!denied) throw new Error(label + ' did not fail with PERMISSION_DENIED');
+    }
+    if (api.sys.locale !== 'en') throw new Error('unexpected locale: ' + api.sys.locale);
+    const txt = await api.editor.getText();
+    if (txt !== 'hello') throw new Error('unexpected editor.getText result: ' + txt);
+    const note = await api.knowledge.notes.read('a.md');
+    if (note !== 'note:a.md') throw new Error('unexpected knowledge.notes.read result: ' + note);
+  },
+};
+`, 'utf8');
+
+      const allowedWorkerPath = path.join(tmpDir, 'allowed.mjs');
+      fs.writeFileSync(allowedWorkerPath, `
+export default {
+  id: 'worker-allowed',
+  name: 'Worker Allowed',
+  apiVersion: 1,
+  permissions: ['semantic', 'vision'],
+  async init(api) {
+    const s = await api.knowledge.searchSemantic('q1');
+    if (!Array.isArray(s) || s[0].q !== 'q1') throw new Error('unexpected searchSemantic result');
+    const f = await api.knowledge.searchFulltext('q2');
+    if (!Array.isArray(f) || f[0].q !== 'q2') throw new Error('unexpected searchFulltext result');
+    const u = await api.knowledge.updateSemanticIndex();
+    if (!u || u.files !== 1) throw new Error('unexpected updateSemanticIndex result');
+    const c = await api.input.captureScreen({});
+    if (!c || c.id !== 'cap-1') throw new Error('unexpected captureScreen result');
+  },
+};
+`, 'utf8');
+
+      invoked.length = 0;
+      const mgr = Runtime.createPluginManager({
+        policyCheck: async (entry) => {
+          if (entry.id === 'worker-allowed') {
+            return { allowed: true, permissions: ['semantic', 'vision'] };
+          }
+          return { allowed: true, permissions: [] };
+        },
+        hostApi: privilegedHostApi,
+      });
+
+      const statuses = await mgr.loadAll([
+        { id: 'worker-denied', name: 'Worker Denied', url: pathToFileURL(deniedWorkerPath).href },
+        { id: 'worker-allowed', name: 'Worker Allowed', url: pathToFileURL(allowedWorkerPath).href },
+      ]);
+
+      assert.strictEqual(statuses[0].status, 'active', 'worker-denied failed: ' + statuses[0].lastError);
+      assert.strictEqual(statuses[1].status, 'active', 'worker-allowed failed: ' + statuses[1].lastError);
+      assert.deepStrictEqual(invoked, [
+        'knowledge.searchSemantic',
+        'knowledge.searchFulltext',
+        'knowledge.updateSemanticIndex',
+        'input.captureScreen',
+      ]);
+      mgr.disposeAll();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }
+
   console.log('plugin_runtime_test: all ' + tests.length + ' tests passed');
 })().catch((err) => {
   console.error('plugin_runtime_test FAILED:', err);

@@ -3384,6 +3384,14 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
 }
 .btn-secondary:hover { background: var(--bg-btn-hover); }
 
+.btn-sm,
+.btn-primary.btn-sm,
+.btn-secondary.btn-sm {
+  padding: 4px 10px;
+  font-size: 12px;
+  line-height: 1.3;
+}
+
 /* High Contrast toggle button in Settings > Appearance: meets WCAG 2.2 AA (G174)
    text (>= 4.5:1) and border (>= 3:1) contrast in both OFF and ON states across all themes. */
 .btn-high-contrast-toggle {
