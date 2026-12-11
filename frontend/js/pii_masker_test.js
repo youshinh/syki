@@ -413,3 +413,117 @@ console.log('pii_masker_test: all assertions passed');
   assert.ok(rTechOff.maskedText.includes('180℃'));
   assert.ok(rTechOff.maskedText.includes('0.45 MPa'));
 })();
+
+// ---- Regression tests for linear-pass masking optimizations ----------------------------------------
+(function testLinearPassMaskingRegressions() {
+  // 1. Layer 1 overlap drops (higher-priority Layer 1 span drops overlapping lower-priority span, no union)
+  {
+    const text = '連絡先: tanaka.taro@example.com と 090-1234-5678';
+    const res = PM.maskText(text, {
+      customEntries: [
+        { term: 'tanaka.taro', category: 'person' },
+        { term: '1234-5678', category: 'custom' }
+      ]
+    });
+    // Custom entries win in Layer 1; overlapping built-in email/phone spans must be dropped, not unioned.
+    assert.equal(res.maskedText, '連絡先: [[PER_A]]@example.com と 090-[[CUSTOM_A]]');
+    assert.equal(res.hitCount, 2);
+    assert.equal(PM.unmaskText(res.maskedText, res.mappings), text);
+  }
+
+  // 2. Triple-bracket and adjacent placeholder collision skipping
+  {
+    const text = '注記: [[[ORG_A]]] と [[[ORG_B]] と [[ORG_C]][[ORG_D]] の後に 株式会社サンプル を記載。';
+    const res = PM.maskText(text, {
+      customEntries: [{ term: '株式会社サンプル', category: 'org' }]
+    });
+    assert.equal(
+      res.maskedText,
+      '注記: [[[ORG_A]]] と [[[ORG_B]] と [[ORG_C]][[ORG_D]] の後に [[ORG_E]] を記載。'
+    );
+    assert.equal(res.mappings.length, 1);
+    assert.equal(res.mappings[0].token, '[[ORG_E]]');
+    assert.equal(PM.unmaskText(res.maskedText, res.mappings), text);
+  }
+
+  // 3. Mixed financial + tech tables (CSV, TSV, Markdown) and ambiguous header precedence (fin > tech)
+  {
+    const mixedCsv = [
+      'ロット,単価,温度,単価_温度補正',
+      'L1,12000,195,8800',
+      'L2,15000,205,9100'
+    ].join('\n');
+    const resCsv = PM.maskText(mixedCsv);
+    assert.equal(
+      resCsv.maskedText,
+      [
+        'ロット,単価,温度,単価_温度補正',
+        'L1,[[FIN_A]],[[TECH_A]],[[FIN_B]]',
+        'L2,[[FIN_C]],[[TECH_B]],[[FIN_D]]'
+      ].join('\n')
+    );
+    assert.equal(PM.unmaskText(resCsv.maskedText, resCsv.mappings), mixedCsv);
+
+    const mixedMd = [
+      '| ロット | price | temp | price_temp |',
+      '| --- | ---: | ---: | ---: |',
+      '| A | 500 | 180 | 750 |'
+    ].join('\n');
+    const resMd = PM.maskText(mixedMd);
+    assert.equal(
+      resMd.maskedText,
+      [
+        '| ロット | price | temp | price_temp |',
+        '| --- | ---: | ---: | ---: |',
+        '| A | [[FIN_A]] | [[TECH_A]] | [[FIN_B]] |'
+      ].join('\n')
+    );
+    assert.equal(PM.unmaskText(resMd.maskedText, resMd.mappings), mixedMd);
+
+    // Disabling tech keeps fin column masked and leaves tech column unmasked.
+    const resFinOnly = PM.maskText(mixedCsv, { enabledCategories: { tech: false } });
+    assert.ok(resFinOnly.maskedText.includes('[[FIN_A]]'));
+    assert.ok(resFinOnly.maskedText.includes(',195,'));
+    assert.ok(!resFinOnly.maskedText.includes('[[TECH_A]]'));
+    assert.equal(PM.unmaskText(resFinOnly.maskedText, resFinOnly.mappings), mixedCsv);
+
+    // Disabling fin lets ambiguous header fall back to tech.
+    const resTechOnly = PM.maskText(mixedCsv, { enabledCategories: { fin: false } });
+    assert.ok(resTechOnly.maskedText.includes(',12000,'));
+    assert.ok(resTechOnly.maskedText.includes('[[TECH_A]]'));
+    assert.ok(resTechOnly.maskedText.includes('[[TECH_B]]'));
+    assert.ok(!resTechOnly.maskedText.includes('[[FIN_A]]'));
+    assert.equal(PM.unmaskText(resTechOnly.maskedText, resTechOnly.mappings), mixedCsv);
+  }
+
+  // 4. D1 recall over placeholders and custom terms containing placeholder text
+  {
+    const text = '極秘[[ORG_X]]案件 と [[株式会社アルファ]] と 株式会社アルファ と 極秘[[ORG_X]]案件。';
+    const res = PM.maskText(text, {
+      customEntries: [{ term: '極秘[[ORG_X]]案件', category: 'org' }],
+      externalSpans: [
+        {
+          start: text.lastIndexOf('株式会社アルファ'),
+          end: text.lastIndexOf('株式会社アルファ') + '株式会社アルファ'.length,
+          category: 'org',
+          layer: 2
+        }
+      ]
+    });
+    // Existing placeholder [[株式会社アルファ]] must NOT be corrupted by D1 recall.
+    assert.equal(res.maskedText, '[[ORG_A]] と [[株式会社アルファ]] と [[ORG_B]] と [[ORG_A]]。');
+    assert.equal(PM.unmaskText(res.maskedText, res.mappings), text);
+
+    // Uncovered second occurrence of an externalSpan entity IS recalled while placeholder copy stays untouched.
+    const text2 = '株式会社ベータ と [[株式会社ベータ]] と 株式会社ベータ';
+    const res2 = PM.maskText(text2, {
+      externalSpans: [
+        { start: 0, end: '株式会社ベータ'.length, category: 'org', layer: 2 }
+      ]
+    });
+    assert.equal(res2.maskedText, '[[ORG_A]] と [[株式会社ベータ]] と [[ORG_A]]');
+    assert.equal(res2.mappings[0].count, 2);
+    assert.equal(PM.unmaskText(res2.maskedText, res2.mappings), text2);
+  }
+})();
+

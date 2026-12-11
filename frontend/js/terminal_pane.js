@@ -165,6 +165,36 @@
     return filtered.join('\n');
   }
 
+  const MAX_ANSI_PENDING_LEN = 512;
+  const INCOMPLETE_ANSI_TAIL_RE = /\x1b(?:\[[0-?]*[ -/]*|\][^\x07\x1b]*\x1b?)?$/;
+  const sharedUtf8Decoder = typeof TextDecoder !== 'undefined'
+    ? new TextDecoder('utf-8', { fatal: false })
+    : null;
+
+  function createUtf8StreamDecoder() {
+    if (typeof TextDecoder !== 'undefined') {
+      return new TextDecoder('utf-8', { fatal: false });
+    }
+    return null;
+  }
+
+  function decodeUtf8BytesToString(bytes) {
+    if (!bytes || bytes.length === 0) return '';
+    if (sharedUtf8Decoder) {
+      return sharedUtf8Decoder.decode(bytes);
+    }
+    return Buffer.from(bytes).toString('utf8');
+  }
+
+  function decodeSessionBytes(s, bytes) {
+    if (!bytes || bytes.length === 0) return '';
+    if (typeof TextDecoder !== 'undefined') {
+      if (!s.utf8Decoder) s.utf8Decoder = createUtf8StreamDecoder();
+      return s.utf8Decoder.decode(bytes, { stream: true });
+    }
+    return Buffer.from(bytes).toString('utf8');
+  }
+
   function stripAnsi(str) {
     if (!str) return '';
     return String(str)
@@ -172,16 +202,32 @@
       .replace(/\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g, '');
   }
 
+  function stripAnsiIncremental(s, chunk) {
+    const combined = (s.ansiPending || '') + String(chunk || '');
+    if (!combined) return '';
+    if (combined.indexOf('\x1b') < 0) {
+      s.ansiPending = '';
+      return combined;
+    }
+    let toStrip = combined;
+    let nextPending = '';
+    const tailStart = Math.max(0, combined.length - MAX_ANSI_PENDING_LEN - 1);
+    const tail = tailStart > 0 ? combined.slice(tailStart) : combined;
+    const m = INCOMPLETE_ANSI_TAIL_RE.exec(tail);
+    if (m && m[0].length <= MAX_ANSI_PENDING_LEN) {
+      nextPending = m[0];
+      toStrip = combined.slice(0, combined.length - m[0].length);
+    }
+    s.ansiPending = nextPending;
+    return toStrip ? stripAnsi(toStrip) : '';
+  }
+
   function decodeUtf8Base64ToString(b64) {
     if (!b64) return '';
-    if (typeof Buffer !== 'undefined' && typeof TextDecoder === 'undefined') {
+    if (typeof Buffer !== 'undefined' && !sharedUtf8Decoder) {
       return Buffer.from(b64, 'base64').toString('utf8');
     }
-    const bytes = decodeUtf8Base64ToBytes(b64);
-    if (typeof TextDecoder !== 'undefined') {
-      return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
-    }
-    return Buffer.from(bytes).toString('utf8');
+    return decodeUtf8BytesToString(decodeUtf8Base64ToBytes(b64));
   }
 
   function pickCrossModelPreset(preset, available) {
@@ -901,12 +947,23 @@
     }
 
     function hasInteractivePromptTail(cleanText) {
-      const text = String(cleanText || '').trimEnd();
-      if (text.length < 80) return false;
-      const tail = text.slice(-400);
+      const raw = String(cleanText || '');
+      if (raw.length < 80) return false;
+      const windowText = raw.length > 512 ? raw.slice(-512) : raw;
+      const trimmed = windowText.trimEnd();
+      if (raw.length <= 512 && trimmed.length < 80) return false;
+      const tail = trimmed.length > 400 ? trimmed.slice(-400) : trimmed;
       if (/Working\.\.\.|esc to (?:cancel|interrupt)|Thought for\s+\d/i.test(tail)) return false;
       if (/\?\s*for shortcuts/i.test(tail)) return true;
       return /(?:^|\r?\n)\s*[>›❯]\s*(?:Auto mode:[^\r\n]*)?$/i.test(tail);
+    }
+
+    function resetSessionStepState(s) {
+      if (!s) return;
+      s.stepBuffer = '';
+      s.stepLineTail = '';
+      s.ansiPending = '';
+      s.utf8Decoder = createUtf8StreamDecoder();
     }
 
     function scheduleLoopIdleCheck(loop, s, role) {
@@ -943,22 +1000,24 @@
         }
         if (role === 'maker') {
           loop.lastMakerOutput = s.stepBuffer || '';
-          s.stepRaw = '';
-          s.stepBuffer = '';
+          resetSessionStepState(s);
           onMakerCompleted(loop, 'idle');
           return;
         }
-        s.stepRaw = '';
-        s.stepBuffer = '';
+        resetSessionStepState(s);
         onCheckerVerdict(loop, 'FAIL', 'CheckerがVERDICTを出力せず待機状態に戻りました');
       }, idleMs);
     }
 
-    function handleLoopSessionData(s) {
+    function handleLoopSessionData(s, activeLoop, role, scanWindow) {
       if (!s) return;
-      const makerLoop = findActiveLoopBySession(s.id, 'maker');
+      const makerLoop = role === 'maker'
+        ? activeLoop
+        : (role ? null : findActiveLoopBySession(s.id, 'maker'));
       if (makerLoop && !makerLoop.transitioning) {
-        const sig = parseLoopSignal(s.stepBuffer);
+        const windowText = typeof scanWindow === 'string' ? scanWindow : (s.stepBuffer || '');
+        const windowSig = parseLoopSignal(windowText);
+        const sig = windowSig ? parseLoopSignal(s.stepBuffer) : null;
         if (sig && sig.type === 'maker_done') {
           if (makerLoop.idleTimer) {
             clearTimeout(makerLoop.idleTimer);
@@ -966,17 +1025,20 @@
           }
           makerLoop.idleNudged = false;
           makerLoop.lastMakerOutput = s.stepBuffer || '';
-          s.stepRaw = '';
-          s.stepBuffer = '';
+          resetSessionStepState(s);
           onMakerCompleted(makerLoop, 'signal');
           return;
         }
         scheduleLoopIdleCheck(makerLoop, s, 'maker');
         return;
       }
-      const checkerLoop = findActiveLoopBySession(s.id, 'checker');
+      const checkerLoop = role === 'checker'
+        ? activeLoop
+        : (role ? null : findActiveLoopBySession(s.id, 'checker'));
       if (checkerLoop && !checkerLoop.transitioning) {
-        const sig = parseLoopSignal(s.stepBuffer);
+        const windowText = typeof scanWindow === 'string' ? scanWindow : (s.stepBuffer || '');
+        const shouldRescanFull = !!checkerLoop.verdictTimer || !!parseLoopSignal(windowText);
+        const sig = shouldRescanFull ? parseLoopSignal(s.stepBuffer) : null;
         if (!sig || sig.type !== 'verdict') {
           scheduleLoopIdleCheck(checkerLoop, s, 'checker');
           return;
@@ -987,8 +1049,7 @@
         }
         checkerLoop.idleNudged = false;
         if (sig.verdict === 'PASS') {
-          s.stepRaw = '';
-          s.stepBuffer = '';
+          resetSessionStepState(s);
           if (checkerLoop.verdictTimer) {
             clearTimeout(checkerLoop.verdictTimer);
             checkerLoop.verdictTimer = null;
@@ -1001,8 +1062,7 @@
             ? checkerLoop.verdictDebounceMs
             : (typeof d.verdictDebounceMs === 'number' ? d.verdictDebounceMs : 1500);
           if (delay <= 0) {
-            s.stepRaw = '';
-            s.stepBuffer = '';
+            resetSessionStepState(s);
             if (checkerLoop.verdictTimer) {
               clearTimeout(checkerLoop.verdictTimer);
               checkerLoop.verdictTimer = null;
@@ -1015,8 +1075,7 @@
             checkerLoop.verdictTimer = null;
             if (checkerLoop.phase !== 'checker' || checkerLoop.transitioning) return;
             const latest = parseLoopSignal(s.stepBuffer);
-            s.stepRaw = '';
-            s.stepBuffer = '';
+            resetSessionStepState(s);
             onCheckerVerdict(checkerLoop, 'FAIL', (latest && latest.reason) || sig.reason);
           }, delay);
         }
@@ -1088,7 +1147,7 @@
           s.hasOutput = true;
           if (!s.readySettled) {
             if (s.readySettleTimer) clearTimeout(s.readySettleTimer);
-            const probeText = stripAnsi(decodeUtf8Base64ToString(b64));
+            const probeText = stripAnsi(decodeUtf8BytesToString(bytes));
             if (!s.trustAccepted && /Yes,\s*I\s*trust\s*this\s*folder|Do\s*you\s*trust\s*the\s*contents\s*of\s*this|Trust\s*this\s*folder|Trust\s*and\s*continue/i.test(probeText)) {
               s.trustAccepted = true;
               const backend = d.backend || (win && win.backend);
@@ -1109,17 +1168,26 @@
             }
           }
         }
-        if (loops.size === 0 || (!findActiveLoopBySession(s.id, 'maker') && !findActiveLoopBySession(s.id, 'checker'))) {
-          return;
+        if (loops.size === 0 || bytes.length === 0) return;
+        let activeLoop = findActiveLoopBySession(s.id, 'maker');
+        let role = 'maker';
+        if (!activeLoop) {
+          activeLoop = findActiveLoopBySession(s.id, 'checker');
+          role = 'checker';
         }
-        const text = decodeUtf8Base64ToString(b64);
-        if (text) {
-          s.stepRaw = (s.stepRaw || '') + text;
-          if (s.stepRaw.length > 32768) s.stepRaw = s.stepRaw.slice(-32768);
-          const clean = stripAnsi(s.stepRaw);
-          s.stepBuffer = clean.length > 16384 ? clean.slice(-16384) : clean;
-          handleLoopSessionData(s);
-        }
+        if (!activeLoop) return;
+        const text = decodeSessionBytes(s, bytes);
+        if (!text) return;
+        const cleanDelta = stripAnsiIncremental(s, text);
+        if (!cleanDelta) return;
+        const scanWindow = (s.stepLineTail || '') + cleanDelta;
+        const nlIdx = cleanDelta.lastIndexOf('\n');
+        s.stepLineTail = nlIdx >= 0
+          ? cleanDelta.slice(nlIdx + 1)
+          : (scanWindow.length > 16384 ? scanWindow.slice(-16384) : scanWindow);
+        const combinedBuf = (s.stepBuffer || '') + cleanDelta;
+        s.stepBuffer = combinedBuf.length > 16384 ? combinedBuf.slice(-16384) : combinedBuf;
+        handleLoopSessionData(s, activeLoop, role, scanWindow);
       };
       win.__onPtyExit = (id, code, errMsg) => {
         const s = sessions.find((item) => item.id === id);
@@ -1156,8 +1224,7 @@
             notifyLoopChange(checkerLoop);
           }
         }
-        s.stepRaw = '';
-        s.stepBuffer = '';
+        resetSessionStepState(s);
         notifyChange();
       };
     }
@@ -1466,8 +1533,7 @@
         s.readySettleTimer = null;
       }
       flushSessionReady(s);
-      s.stepRaw = '';
-      s.stepBuffer = '';
+      resetSessionStepState(s);
       try { if (s.term && typeof s.term.dispose === 'function') s.term.dispose(); } catch (_) {}
       if (s.wrapEl && s.wrapEl.parentElement) s.wrapEl.parentElement.removeChild(s.wrapEl);
     }
@@ -1570,8 +1636,10 @@
         readySettled: preset === 'shell' || !preset,
         readyResolvers: [],
         readySettleTimer: null,
-        stepRaw: '',
         stepBuffer: '',
+        stepLineTail: '',
+        ansiPending: '',
+        utf8Decoder: createUtf8StreamDecoder(),
         term,
         fitAddon,
         wrapEl: wrap
@@ -2014,8 +2082,7 @@
         clearTimeout(loop.idleTimer);
         loop.idleTimer = null;
       }
-      makerSess.stepRaw = '';
-      makerSess.stepBuffer = '';
+      resetSessionStepState(makerSess);
       loop.pendingInstructionUpdate = false;
       const prompt = buildMakerPrompt(loop, loop.gateCmd, loop.round, loop.maxRounds);
       if (!backend || typeof backend.ptyWrite !== 'function') return;
@@ -2076,8 +2143,7 @@
         clearTimeout(loop.idleTimer);
         loop.idleTimer = null;
       }
-      checkerSess.stepRaw = '';
-      checkerSess.stepBuffer = '';
+      resetSessionStepState(checkerSess);
       const prompt = buildCheckerPrompt(loop, loop.gateCmd, loop.lastMakerOutput || '', loop.round, loop.maxRounds);
       sendToSession(checkerSess.id, prompt, {
         submit: true,
@@ -2105,8 +2171,7 @@
       for (let i = 0; i < sessions.length; i++) {
         const s = sessions[i];
         if (s && (s.id === loop.makerSessionId || s.id === loop.checkerSessionId)) {
-          s.stepRaw = '';
-          s.stepBuffer = '';
+          resetSessionStepState(s);
         }
       }
       pruneFinishedLoops(16);
@@ -2117,8 +2182,7 @@
         const s = sessions[i];
         if (!s) continue;
         if (!findActiveLoopBySession(s.id, 'maker') && !findActiveLoopBySession(s.id, 'checker')) {
-          s.stepRaw = '';
-          s.stepBuffer = '';
+          resetSessionStepState(s);
         }
       }
       for (const l of loops.values()) {
