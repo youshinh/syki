@@ -27,7 +27,7 @@
 
 @media (max-width: 520px) {
   :root {
-    --ov-inset-bottom: 88px;
+    --ov-inset-bottom: 32px;
   }
 }
 
@@ -145,6 +145,21 @@ body[data-bars="glass"] #status-bar {
   font-size: 13px;
   color: var(--ink-2);
   pointer-events: none;
+}
+
+@media (max-width: 900px) {
+  #header-title {
+    min-width: 72px;
+    margin-left: calc(var(--tab-strip-w) + 8px);
+    margin-right: 8px;
+  }
+}
+
+@media (max-width: 420px) {
+  #header-title {
+    min-width: 60px;
+    margin-right: 6px;
+  }
 }
 
 #editor,
@@ -394,9 +409,20 @@ body.zen-mode #secondary-pane-header:not(:focus-within):not([data-pin]) {
   .tab-list-row.is-cursor,
   .help-menu-item:hover,
   .help-menu-item:focus-visible,
+  .overflow-menu-item:hover,
+  .overflow-menu-item:focus-visible,
+  .status-overflow-action:hover,
+  .status-overflow-action:focus-visible,
   .menu-item:hover {
     outline: 2px solid Highlight;
     outline-offset: -2px;
+  }
+
+  .floating-toast,
+  .chrome-overflow-popover {
+    border: 1px solid CanvasText;
+    background: Canvas;
+    color: CanvasText;
   }
 
   /* A pressed toggle, the chosen chip, the mode you are in: a ring in the highlight colour, inside the control. (Not the swap of the highlight

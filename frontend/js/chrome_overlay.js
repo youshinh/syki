@@ -42,14 +42,16 @@
     '#stat-llm-indicator:not(.hidden)',
     '#stat-tasks:not(.hidden)',
     '#stat-recording:not(.hidden)',
-    '#stat-ai[aria-expanded="true"]'
+    '#stat-ai[aria-expanded="true"]',
+    '#stat-overflow-btn[aria-expanded="true"]'
   ];
   // In Zen mode the status line stays away for everything but a failure (a message shown with { important: true }), a recording and its
   // own open popover: a running task or AI request, an ordinary message and the like do not call it back.
   const ZEN_FOOTER_PINS = [
     '#stat-message[data-important]:not(:empty)',
     '#stat-recording:not(.hidden)',
-    '#stat-ai[aria-expanded="true"]'
+    '#stat-ai[aria-expanded="true"]',
+    '#stat-overflow-btn[aria-expanded="true"]'
   ];
   // The header stays while one of its menus (Help, All tabs) is open.
   const HEADER_PINS = ['[aria-expanded="true"]'];

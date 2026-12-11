@@ -252,8 +252,15 @@ function setup(extra) {
     '#stat-llm-indicator:not(.hidden)',
     '#stat-tasks:not(.hidden)',
     '#stat-recording:not(.hidden)',
-    '#stat-ai[aria-expanded="true"]'
-  ], 'the five things the status bar says; a quiet message (the automatic save) is not one');
+    '#stat-ai[aria-expanded="true"]',
+    '#stat-overflow-btn[aria-expanded="true"]'
+  ], 'the six things the status bar says; a quiet message (the automatic save) is not one');
+  // status overflow popover open pins the footer
+  const ov = setup();
+  ov.footer.pinned.add('#stat-overflow-btn[aria-expanded="true"]');
+  ov.c.configure({ autoHide: true });
+  ov.doc.fire('input', { target: ov.editor });
+  assert.ok(ov.footer.hasAttribute('data-pin'), 'the status overflow popover is open: the status bar is pinned');
   console.log('PASS: the status bar and the header stay while they have something to say; the watcher exists only while away.');
 }
 
@@ -507,8 +514,9 @@ function setupZen(extra) {
   assert.deepStrictEqual(CO.ZEN_FOOTER_PINS, [
     '#stat-message[data-important]:not(:empty)',
     '#stat-recording:not(.hidden)',
-    '#stat-ai[aria-expanded="true"]'
-  ], 'in Zen mode only a failure, a recording and the open AI popover keep the status bar');
+    '#stat-ai[aria-expanded="true"]',
+    '#stat-overflow-btn[aria-expanded="true"]'
+  ], 'in Zen mode only a failure, a recording and an open status popover keep the status bar');
   console.log('PASS: the hot zone is the 6px band at the top and the bottom; 150 ms, 700 ms; the Zen pins.');
 }
 
