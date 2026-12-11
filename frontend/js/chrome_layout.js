@@ -55,6 +55,21 @@
     return { order: [], hidden: CALM_TOOLBAR_HIDDEN.slice() };
   }
 
+  // The right-click menu a profile with nothing saved starts with: 11 core editing items
+  // (Undo, Redo, Cut, Copy, Paste, Select All, Find..., Replace..., Ask AI..., Proofread Text, Preview).
+  // Agent/harness items are gated dynamically by active session/loop presence (terminal_pane.js).
+  // Every hidden command remains in the Command Palette and can be restored from Settings > Layout.
+  const CALM_CONTEXT_MENU_HIDDEN = [
+    'ctx-goto-line', 'ctx-quick-pick', 'ctx-open-folder', 'ctx-switch-tab',
+    'ctx-command-bar', 'ctx-voice-input', 'ctx-convert-mermaid', 'ctx-mermaid-to-image',
+    'ctx-save-txt', 'ctx-insert-date', 'ctx-preview-side', 'ctx-open-to-side',
+    'ctx-save-as', 'ctx-zen', 'ctx-fullscreen', 'ctx-settings'
+  ];
+
+  function calmContextMenuLayout() {
+    return { order: [], hidden: CALM_CONTEXT_MENU_HIDDEN.slice() };
+  }
+
   // Per surface: the pristine order (captured before the first change, so "reset" can restore it),
   // the signature of the layout last applied, and whether the DOM currently differs from pristine.
   const state = {
@@ -138,22 +153,7 @@
     });
 
     // A divider is shown only between two visible runs, and never twice in a row.
-    let pendingDivider = null;
-    let seenVisible = false;
-    const kids = container.children;
-    for (let i = 0; i < kids.length; i++) {
-      const el = kids[i];
-      if (hasClass(el, surface.dividerClass)) {
-        el.classList.add(HIDDEN_CLASS);
-        if (seenVisible) pendingDivider = el;
-      } else if (surface.isItem(el) && !hasClass(el, HIDDEN_CLASS)) {
-        if (pendingDivider) {
-          pendingDivider.classList.remove(HIDDEN_CLASS);
-          pendingDivider = null;
-        }
-        seenVisible = true;
-      }
-    }
+    syncDividersInContainer(surface, container);
 
     st.applied = signature;
     st.dirty = !isDefault;
@@ -165,6 +165,40 @@
       }
     }
     return true;
+  }
+
+  function isItemVisible(el) {
+    return !hasClass(el, HIDDEN_CLASS) && !hasClass(el, 'hidden');
+  }
+
+  function syncDividersInContainer(surface, container) {
+    let pendingDivider = null;
+    let seenVisible = false;
+    let visibleCount = 0;
+    const kids = container.children;
+    for (let i = 0; i < kids.length; i++) {
+      const el = kids[i];
+      if (hasClass(el, surface.dividerClass)) {
+        el.classList.add(HIDDEN_CLASS);
+        if (seenVisible) pendingDivider = el;
+      } else if (surface.isItem(el) && isItemVisible(el)) {
+        if (pendingDivider) {
+          pendingDivider.classList.remove(HIDDEN_CLASS);
+          pendingDivider = null;
+        }
+        seenVisible = true;
+        visibleCount++;
+      }
+    }
+    return visibleCount;
+  }
+
+  function syncDividers(name, doc) {
+    const surface = SURFACES[name];
+    if (!surface) return 0;
+    const container = (doc || global.document).getElementById(surface.containerId);
+    if (!container) return 0;
+    return syncDividersInContainer(surface, container);
   }
 
   function cssNum(cs, prop, fallback) {
@@ -529,6 +563,9 @@
     recomputeToolbarOverflow,
     getOverflowedToolbarButtons,
     onToolbarLayoutChange,
+    calmContextMenuLayout,
+    CALM_CONTEXT_MENU_HIDDEN,
+    syncDividers,
     // exposed for tests
     _apply: apply,
     _move: move,

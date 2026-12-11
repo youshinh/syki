@@ -72,7 +72,7 @@ const IDLE_FEATURE_SCRIPTS = [
   'js/status_ai.js',
   'js/result_blocks.js',
   'js/first_run.js',
-  // Editor Tools (10)
+  // Editor Tools (11)
   'js/goto_line.js',
   'js/html_to_md.js',
   'js/mermaid_tone.js',
@@ -83,6 +83,7 @@ const IDLE_FEATURE_SCRIPTS = [
   'js/html_comments.js',
   'js/editor_zoom.js',
   'js/file_anchor.js',
+  'js/markdown_editing.js',
 ];
 
 const LAZY_MODAL_IDS = [
@@ -124,8 +125,8 @@ assert.equal(loadedScripts.length, CORE_SCRIPTS.length, `Expected ${CORE_SCRIPTS
 assert.deepEqual(loadedScripts, CORE_SCRIPTS, 'Core script list or load order drifted');
 assert.ok(loadedScripts.indexOf('js/backend_proxy.js') < loadedScripts.indexOf('js/platform.js'), 'backend_proxy.js must precede platform.js');
 
-// 2. None of the 35 idle feature scripts are in index.html
-assert.equal(IDLE_FEATURE_SCRIPTS.length, 35, 'Expected 35 idle feature scripts');
+// 2. None of the 36 idle feature scripts are in index.html
+assert.equal(IDLE_FEATURE_SCRIPTS.length, 36, 'Expected 36 idle feature scripts');
 for (const s of IDLE_FEATURE_SCRIPTS) {
   assert.ok(!loadedScripts.includes(s), `Idle feature script returned to index.html: ${s}`);
 }
@@ -155,4 +156,4 @@ for (const s of IDLE_FEATURE_SCRIPTS) {
   assert.ok(!deferredMatch[0].includes(`"${s}"`), `Idle feature script returned to DEFERRED_BOOT_JS: ${s}`);
 }
 
-console.log('PASS: startup_lazy_loading_test (26 core scripts, 0/35 idle scripts in index.html/DEFERRED_BOOT_JS, 8/8 modal partials extracted & valid)');
+console.log('PASS: startup_lazy_loading_test (28 core scripts, 0/36 idle scripts in index.html/DEFERRED_BOOT_JS, 8/8 modal partials extracted & valid)');

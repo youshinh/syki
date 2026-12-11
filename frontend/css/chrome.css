@@ -216,7 +216,7 @@ body[data-bars="glass"] #status-bar {
 }
 
 .find-replace-bar {
-  top: calc(var(--ov-top) + 8px);
+  top: calc(var(--ov-top) + var(--target-min) + 12px);
 }
 
 .inline-prompt-bar {

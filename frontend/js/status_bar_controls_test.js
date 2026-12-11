@@ -1,0 +1,242 @@
+// Unit tests for contextual status bar controls:
+// 1. StatusAI popover cloud PII masking switch (hidden for local, shown and toggleable for cloud)
+// 2. Guarded #stat-encoding popover contract & setEncoding() no-op on same encoding
+// 3. Contextual #stat-high-contrast and #stat-pii visibility contracts
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+
+const StatusAI = require('./status_ai.js');
+
+// ---- minimal DOM harness for StatusAI popover ----
+function makeClassList(initial = []) {
+  const set = new Set(initial);
+  return {
+    add: (...c) => c.forEach((x) => set.add(x)),
+    remove: (...c) => c.forEach((x) => set.delete(x)),
+    contains: (x) => set.has(x),
+    toggle: (x, force) => {
+      const want = force === undefined ? !set.has(x) : !!force;
+      if (want) set.add(x); else set.delete(x);
+      return want;
+    }
+  };
+}
+
+function makeFakeDom() {
+  const byId = new Map();
+  const docHandlers = {};
+  const doc = {
+    activeElement: null,
+    getElementById: (id) => byId.get(id) || null,
+    createElement: (tag) => makeEl(tag),
+    addEventListener: (t, fn) => { (docHandlers[t] = docHandlers[t] || []).push(fn); },
+    removeEventListener: (t, fn) => {
+      if (!docHandlers[t]) return;
+      docHandlers[t] = docHandlers[t].filter((f) => f !== fn);
+    },
+    fire: (t, ev) => (docHandlers[t] || []).forEach((fn) => fn(ev))
+  };
+
+  function makeEl(tag, id = '') {
+    const attrs = {};
+    const handlers = {};
+    let _id = id;
+    const el = {
+      tagName: tag.toUpperCase(),
+      children: [],
+      parentNode: null,
+      style: {},
+      title: '',
+      type: '',
+      disabled: false,
+      textContent: '',
+      classList: makeClassList(),
+      get id() { return _id; },
+      set id(v) {
+        if (_id) byId.delete(_id);
+        _id = v;
+        if (v) byId.set(v, el);
+      },
+      set className(v) {
+        el.classList = makeClassList(String(v || '').split(/\s+/).filter(Boolean));
+      },
+      getAttribute: (k) => (k in attrs ? attrs[k] : null),
+      setAttribute: (k, v) => { attrs[k] = String(v); },
+      removeAttribute: (k) => { delete attrs[k]; },
+      appendChild: (c) => {
+        if (c.parentNode) c.parentNode.removeChild(c);
+        c.parentNode = el;
+        el.children.push(c);
+        return c;
+      },
+      insertBefore: (c, ref) => {
+        if (c.parentNode) c.parentNode.removeChild(c);
+        c.parentNode = el;
+        const idx = ref ? el.children.indexOf(ref) : -1;
+        if (idx >= 0) el.children.splice(idx, 0, c);
+        else el.children.push(c);
+        return c;
+      },
+      removeChild: (c) => {
+        const idx = el.children.indexOf(c);
+        if (idx >= 0) el.children.splice(idx, 1);
+        c.parentNode = null;
+        return c;
+      },
+      contains: (node) => {
+        if (node === el) return true;
+        return el.children.some((c) => c.contains(node));
+      },
+      querySelectorAll: (sel) => {
+        const out = [];
+        const walk = (n) => {
+          for (const c of n.children) {
+            if (sel === 'button' && c.tagName === 'BUTTON') out.push(c);
+            if (sel === '[role=switch]' && c.getAttribute('role') === 'switch') out.push(c);
+            walk(c);
+          }
+        };
+        walk(el);
+        return out;
+      },
+      addEventListener: (t, fn) => { (handlers[t] = handlers[t] || []).push(fn); },
+      click: () => (handlers.click || []).forEach((fn) => fn({ target: el })),
+      focus: () => { doc.activeElement = el; },
+      getBoundingClientRect: () => ({ left: 1000, right: 1100, top: 760, bottom: 786, width: 100, height: 26 })
+    };
+    if (id) byId.set(id, el);
+    return el;
+  }
+
+  doc.body = makeEl('body');
+  doc.documentElement = doc.body;
+  const trigger = makeEl('button', 'stat-ai');
+  doc.body.appendChild(trigger);
+  const win = { innerWidth: 1280, innerHeight: 800, addEventListener() {}, removeEventListener() {} };
+  return { doc, win, trigger };
+}
+
+(async () => {
+  // 1. StatusAI popover: local AI shows 2 switches (no PII switch); cloud AI shows 3 switches including PII switch.
+  {
+    const { doc, win } = makeFakeDom();
+    let cfg = {
+      text: { baseUrl: 'http://localhost:11434', model: 'gemma4:latest', apiKey: '' },
+      autocomplete: { enabled: true },
+      voice: { refine: { enabled: true } }
+    };
+    let piiOn = true;
+    let piiToggleCalls = 0;
+
+    const ctrl = StatusAI.create({
+      doc,
+      win,
+      t: (k) => k,
+      getConfig: () => cfg,
+      isConfigured: () => true,
+      isPiiActive: () => piiOn,
+      actions: {
+        prediction: () => { cfg.autocomplete.enabled = !cfg.autocomplete.enabled; },
+        voice: () => { cfg.voice.refine.enabled = !cfg.voice.refine.enabled; },
+        pii: async () => { piiToggleCalls++; piiOn = !piiOn; }
+      }
+    });
+
+    ctrl.refresh();
+    ctrl.open();
+    const pop = doc.getElementById('status-ai-pop');
+    assert.ok(pop && !pop.classList.contains('hidden'), 'popover opens for local AI');
+    assert.strictEqual(pop.querySelectorAll('[role=switch]').length, 2, 'local AI must show only 2 switches (no cloud PII switch)');
+    assert.strictEqual(doc.getElementById('stat-ai-pii').parentNode, null, 'PII switch is detached for local AI');
+
+    // Switch to cloud AI endpoint
+    cfg.text = { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o', apiKey: 'sk-test' };
+    ctrl.refresh();
+    const switches = pop.querySelectorAll('[role=switch]');
+    assert.strictEqual(switches.length, 3, 'cloud AI must show 3 switches including PII masking');
+    const piiBtn = doc.getElementById('stat-ai-pii');
+    assert.strictEqual(piiBtn.getAttribute('aria-checked'), 'true', 'PII switch starts ON');
+
+    // Click async PII toggle
+    piiBtn.click();
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(piiToggleCalls, 1, 'clicking PII switch invokes actions.pii');
+    assert.strictEqual(piiBtn.getAttribute('aria-checked'), 'false', 'PII switch updates to OFF after async toggle');
+
+    // Switch back to local AI: PII switch detaches cleanly
+    cfg.text = { baseUrl: 'http://localhost:11434', model: 'gemma4:latest', apiKey: '' };
+    ctrl.refresh();
+    assert.strictEqual(pop.querySelectorAll('[role=switch]').length, 2, 'switching back to local removes PII switch');
+    ctrl.close({ focus: true });
+    console.log('PASS: StatusAI popover shows PII masking switch only for cloud endpoints and handles async toggles');
+  }
+
+  // 2. HTML & app.js contracts for #stat-high-contrast, #stat-pii, and guarded #stat-encoding popover
+  {
+    const frontendDir = path.resolve(__dirname, '..');
+    const indexHtml = fs.readFileSync(path.join(frontendDir, 'index.html'), 'utf8');
+    const appJs = fs.readFileSync(path.join(frontendDir, 'js', 'app.js'), 'utf8');
+
+    // #stat-high-contrast and #stat-pii start hidden in markup
+    assert.match(indexHtml, /id="stat-high-contrast"[^>]*class="[^"]*\bhidden\b/, '#stat-high-contrast must start hidden in index.html');
+    assert.match(indexHtml, /id="stat-pii"[^>]*class="[^"]*\bhidden\b/, '#stat-pii must start hidden in index.html');
+
+    // #stat-encoding has dialog popover ARIA attributes and #encoding-popover exists with both options
+    assert.match(indexHtml, /id="stat-encoding"[^>]*aria-haspopup="dialog"[^>]*aria-expanded="false"[^>]*aria-controls="encoding-popover"/, '#stat-encoding must expose popover ARIA attributes');
+    assert.match(indexHtml, /id="encoding-popover"[^>]*role="dialog"/, '#encoding-popover dialog must exist in index.html');
+    assert.match(indexHtml, /id="encoding-opt-utf8"[^>]*data-encoding="UTF-8"/, '#encoding-opt-utf8 must exist');
+    assert.match(indexHtml, /id="encoding-opt-sjis"[^>]*data-encoding="Shift_JIS"/, '#encoding-opt-sjis must exist');
+
+    // Direct one-click toggleEncoding() binding on #stat-encoding must be removed
+    assert.ok(!/statEncoding\.onclick\s*=\s*\(\)\s*=>\s*toggleEncoding\(\)/.test(appJs), 'statEncoding must not bind one-click toggleEncoding()');
+
+    // renderHighContrastStatus hides #stat-high-contrast when off
+    const hcFn = appJs.match(/function renderHighContrastStatus\([\s\S]*?\n  \}/);
+    assert.ok(hcFn && /statHighContrast\.classList\.toggle\('hidden',\s*!on\)/.test(hcFn[0]), 'renderHighContrastStatus must hide #stat-high-contrast when off');
+
+    // renderPiiStatus hides #stat-pii when !isCloudEndpoint(config && config.text)
+    const piiFn = appJs.match(/function renderPiiStatus\(\)\s*\{[\s\S]*?\n  \}/);
+    assert.ok(piiFn && /isCloudEndpoint\(config && config\.text\)/.test(piiFn[0]) && /statPii\.classList\.toggle\('hidden',\s*!cloud\)/.test(piiFn[0]), 'renderPiiStatus must hide #stat-pii for non-cloud endpoints');
+
+    // Extract and execute setEncoding() directly to verify guarded mutation semantics
+    const setEncMatch = appJs.match(/function setEncoding\(nextEncoding\)\s*\{[\s\S]*?\n  \}/);
+    assert.ok(setEncMatch, 'setEncoding() must exist in app.js');
+    let tab = { encoding: 'UTF-8', isDirty: false };
+    let renderCalls = 0;
+    let toasts = [];
+    const statEncoding = { textContent: 'UTF-8' };
+    const setEncoding = new Function(
+      'getActiveTab', 'statEncoding', 'renderTabs', 'showMessage', 't',
+      setEncMatch[0] + '\nreturn setEncoding;'
+    )(
+      () => tab,
+      statEncoding,
+      () => { renderCalls++; },
+      (msg) => { toasts.push(msg); },
+      (k, v) => `${k}:${v && v.enc}`
+    );
+
+    // Selecting current encoding is a complete no-op
+    assert.strictEqual(setEncoding('UTF-8'), false, 'picking active UTF-8 must be a no-op');
+    assert.strictEqual(tab.encoding, 'UTF-8');
+    assert.strictEqual(tab.isDirty, false, 'tab.isDirty must remain false when encoding did not change');
+    assert.strictEqual(renderCalls, 0);
+    assert.strictEqual(toasts.length, 0);
+
+    // Selecting different encoding mutates tab.encoding and marks tab dirty
+    assert.strictEqual(setEncoding('Shift_JIS'), true, 'picking Shift_JIS must switch encoding');
+    assert.strictEqual(tab.encoding, 'Shift_JIS');
+    assert.strictEqual(tab.isDirty, true, 'tab.isDirty must become true when encoding changed');
+    assert.strictEqual(statEncoding.textContent, 'Shift_JIS');
+    assert.strictEqual(renderCalls, 1);
+    assert.strictEqual(toasts.length, 1);
+
+    console.log('PASS: contextual status bar toggles and guarded encoding selection behave as expected');
+  }
+
+  console.log('\nAll status bar controls tests PASSED!');
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

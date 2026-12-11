@@ -11,6 +11,7 @@
     'agent-tab-context-menu',
     'status-context-menu',
     'ctx-tabs-submenu',
+    'ctx-format-submenu',
     'header-overflow-menu'
   ];
 
@@ -20,7 +21,18 @@
     'agent-tab-context-menu': { en: 'Agent session actions', ja: 'エージェントセッション操作' },
     'status-context-menu': { en: 'Status bar actions', ja: 'ステータスバー操作' },
     'ctx-tabs-submenu': { en: 'Open notes', ja: '開いているノート' },
+    'ctx-format-submenu': { en: 'Format', ja: '書式' },
     'header-overflow-menu': { en: 'More actions', ja: 'その他の操作' }
+  };
+
+  const SUBMENU_LINKS = {
+    'ctx-switch-tab': 'ctx-tabs-submenu',
+    'ctx-format': 'ctx-format-submenu'
+  };
+
+  const SUBMENU_TRIGGERS = {
+    'ctx-tabs-submenu': 'ctx-switch-tab',
+    'ctx-format-submenu': 'ctx-format'
   };
 
   function getOverflowTrigger(doc) {
@@ -138,6 +150,7 @@
     open: null,
     close: null
   };
+  const submenuHandlersByTrigger = {};
 
   function getDoc(doc) {
     return doc || (typeof document !== 'undefined' ? document : null);
@@ -150,7 +163,7 @@
 
   function menuItemsOf(menuEl) {
     if (!menuEl || typeof menuEl.querySelectorAll !== 'function') return [];
-    const selector = menuEl.id === 'ctx-tabs-submenu' ? '.submenu-item' : '.menu-item';
+    const selector = Object.prototype.hasOwnProperty.call(SUBMENU_TRIGGERS, menuEl.id) ? '.submenu-item' : '.menu-item';
     return Array.prototype.slice.call(menuEl.querySelectorAll(selector));
   }
 
@@ -221,10 +234,11 @@
           item.setAttribute('tabindex', '-1');
         }
       }
-      if (item.id === 'ctx-switch-tab') {
+      if (Object.prototype.hasOwnProperty.call(SUBMENU_LINKS, item.id)) {
+        const subId = SUBMENU_LINKS[item.id];
         item.setAttribute('aria-haspopup', 'menu');
-        item.setAttribute('aria-controls', 'ctx-tabs-submenu');
-        const sub = d && d.getElementById('ctx-tabs-submenu');
+        item.setAttribute('aria-controls', subId);
+        const sub = d && d.getElementById(subId);
         const expanded = !!(sub && !hasClass(sub, 'hidden'));
         item.setAttribute('aria-expanded', expanded ? 'true' : 'false');
       }
@@ -263,9 +277,14 @@
 
   function closeSubmenu(opts) {
     const d = getDoc(opts && opts.doc);
-    const sub = d && d.getElementById('ctx-tabs-submenu');
-    const trigger = d && d.getElementById('ctx-switch-tab');
-    if (submenuHandlers.close) {
+    const subId = (opts && opts.submenuId) || 'ctx-tabs-submenu';
+    const triggerId = SUBMENU_TRIGGERS[subId] || 'ctx-switch-tab';
+    const sub = d && d.getElementById(subId);
+    const trigger = d && d.getElementById(triggerId);
+    const named = submenuHandlersByTrigger[triggerId];
+    if (named && named.close) {
+      named.close(true);
+    } else if (subId === 'ctx-tabs-submenu' && submenuHandlers.close) {
       submenuHandlers.close(true);
     } else if (sub) {
       sub.classList.add('hidden');
@@ -294,8 +313,14 @@
     if (submenuHandlers.close) {
       submenuHandlers.close(true);
     }
-    const trigger = d.getElementById('ctx-switch-tab');
-    if (trigger) trigger.setAttribute('aria-expanded', 'false');
+    const triggerKeys = Object.keys(SUBMENU_LINKS);
+    for (let i = 0; i < triggerKeys.length; i++) {
+      const tid = triggerKeys[i];
+      const named = submenuHandlersByTrigger[tid];
+      if (named && named.close) named.close(true);
+      const trigger = d.getElementById(tid);
+      if (trigger) trigger.setAttribute('aria-expanded', 'false');
+    }
     const overflowTrigger = getOverflowTrigger(d);
     if (overflowTrigger) overflowTrigger.setAttribute('aria-expanded', 'false');
     if (opts && opts.restoreFocus) {
@@ -320,7 +345,7 @@
     if (!menuEl) return null;
     const o = opts || {};
     const d = getDoc(o.doc);
-    const isSubmenu = menuEl.id === 'ctx-tabs-submenu';
+    const isSubmenu = Object.prototype.hasOwnProperty.call(SUBMENU_TRIGGERS, menuEl.id);
     if (!isSubmenu) {
       if (o.opener !== undefined) {
         recordedOpener = o.opener;
@@ -348,7 +373,7 @@
       if (firstIdx >= 0) target = items[firstIdx];
     }
     if (isSubmenu && d) {
-      const trigger = d.getElementById('ctx-switch-tab');
+      const trigger = d.getElementById(SUBMENU_TRIGGERS[menuEl.id]);
       if (trigger) trigger.setAttribute('aria-expanded', 'true');
     } else if (menuEl.id === 'header-overflow-menu' && d) {
       const overflowTrigger = getOverflowTrigger(d);
@@ -360,12 +385,25 @@
     return target;
   }
 
+  function openLinkedSubmenu(triggerId, d) {
+    const subId = SUBMENU_LINKS[triggerId];
+    const named = submenuHandlersByTrigger[triggerId];
+    if (named && named.open) {
+      named.open({ focus: true });
+    } else if (triggerId === 'ctx-switch-tab' && submenuHandlers.open) {
+      submenuHandlers.open({ focus: true });
+    } else if (d && subId) {
+      const sub = d.getElementById(subId);
+      if (sub) openMenu(sub, { doc: d, preferActive: triggerId === 'ctx-switch-tab', focus: true });
+    }
+  }
+
   function handleMenuKeydown(menuEl, e, doc) {
     if (!menuEl || !e) return false;
     if (e.isComposing || e.keyCode === 229) return false;
     const d = getDoc(doc);
     const items = menuItemsOf(menuEl);
-    const isSubmenu = menuEl.id === 'ctx-tabs-submenu';
+    const isSubmenu = Object.prototype.hasOwnProperty.call(SUBMENU_TRIGGERS, menuEl.id);
     const active = d ? d.activeElement : null;
     const currentItem = (active && items.indexOf(active) >= 0)
       ? active
@@ -404,22 +442,17 @@
       return true;
     }
 
-    if (e.key === 'ArrowRight' && !isSubmenu && currentItem && currentItem.id === 'ctx-switch-tab') {
+    if (e.key === 'ArrowRight' && !isSubmenu && currentItem && Object.prototype.hasOwnProperty.call(SUBMENU_LINKS, currentItem.id)) {
       e.preventDefault();
       e.stopPropagation();
-      if (submenuHandlers.open) {
-        submenuHandlers.open({ focus: true });
-      } else if (d) {
-        const sub = d.getElementById('ctx-tabs-submenu');
-        if (sub) openMenu(sub, { doc: d, preferActive: true, focus: true });
-      }
+      openLinkedSubmenu(currentItem.id, d);
       return true;
     }
 
     if (e.key === 'ArrowLeft' && isSubmenu) {
       e.preventDefault();
       e.stopPropagation();
-      closeSubmenu({ doc: d, focusTrigger: true });
+      closeSubmenu({ doc: d, submenuId: menuEl.id, focusTrigger: true });
       return true;
     }
 
@@ -427,7 +460,7 @@
       e.preventDefault();
       e.stopPropagation();
       if (isSubmenu) {
-        closeSubmenu({ doc: d, focusTrigger: true });
+        closeSubmenu({ doc: d, submenuId: menuEl.id, focusTrigger: true });
       } else {
         closeAllMenus({ doc: d, restoreFocus: true });
       }
@@ -445,13 +478,8 @@
       e.preventDefault();
       e.stopPropagation();
       if (!currentItem || !isItemEnabled(currentItem)) return true;
-      if (!isSubmenu && currentItem.id === 'ctx-switch-tab') {
-        if (submenuHandlers.open) {
-          submenuHandlers.open({ focus: true });
-        } else if (d) {
-          const sub = d.getElementById('ctx-tabs-submenu');
-          if (sub) openMenu(sub, { doc: d, preferActive: true, focus: true });
-        }
+      if (!isSubmenu && Object.prototype.hasOwnProperty.call(SUBMENU_LINKS, currentItem.id)) {
+        openLinkedSubmenu(currentItem.id, d);
         return true;
       }
       if (typeof currentItem.click === 'function') {
@@ -473,7 +501,15 @@
     return false;
   }
 
-  function registerSubmenuHandlers(handlers) {
+  function registerSubmenuHandlers(triggerIdOrHandlers, maybeHandlers) {
+    if (typeof triggerIdOrHandlers === 'string') {
+      submenuHandlersByTrigger[triggerIdOrHandlers] = {
+        open: (maybeHandlers && typeof maybeHandlers.open === 'function') ? maybeHandlers.open : null,
+        close: (maybeHandlers && typeof maybeHandlers.close === 'function') ? maybeHandlers.close : null
+      };
+      return;
+    }
+    const handlers = triggerIdOrHandlers;
     submenuHandlers = {
       open: (handlers && typeof handlers.open === 'function') ? handlers.open : null,
       close: (handlers && typeof handlers.close === 'function') ? handlers.close : null

@@ -329,7 +329,99 @@ const dividerStates = (container, cls) => container.children.filter((c) => c.cla
   console.log('PASS: CALM_TOOLBAR_HIDDEN keeps core buttons visible and has no nonexistent IDs');
 }
 
-// 15. Responsive overflow trigger (#btn-header-overflow) is excluded and dynamic recomputeToolbarOverflow works.
+// 15. CALM_CONTEXT_MENU_HIDDEN keeps the 11 core editing items visible, leaves agent items dynamically gated, and collapses dividers cleanly.
+{
+  const fs = require('fs');
+  const path = require('path');
+  const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  const ctxMatch = html.match(/<div id="context-menu"[^>]*>([\s\S]*?)<\/div>\s*<!-- Context Submenu/);
+  assert.ok(ctxMatch, '#context-menu block exists in index.html');
+  const block = ctxMatch[1];
+
+  const coreIds = [
+    'ctx-undo', 'ctx-redo', 'ctx-cut', 'ctx-copy', 'ctx-paste', 'ctx-select-all',
+    'ctx-find', 'ctx-replace', 'ctx-llm-query', 'ctx-ai-correct', 'ctx-toggle-preview'
+  ];
+  const agentIds = [
+    'ctx-harness-template', 'ctx-harness-start', 'ctx-harness-stop',
+    'ctx-session-dispatch', 'ctx-session-continue-existing', 'ctx-session-continue-new', 'ctx-session-review'
+  ];
+
+  // Parse all .menu-item and .menu-divider children in order
+  const tokenRe = /<div class="([^"]*)"(?:\s+id="([^"]+)")?[^>]*>/g;
+  const doc = makeDoc();
+  const menu = doc.register(doc.makeEl('div', 'context-menu'));
+  const allMenuIds = new Set();
+  let m;
+  while ((m = tokenRe.exec(block)) !== null) {
+    const cls = m[1];
+    const id = m[2] || '';
+    if (cls.includes('menu-divider')) {
+      menu.appendChild(doc.makeEl('div', '', { className: cls }));
+    } else if (cls.includes('menu-item') && id) {
+      allMenuIds.add(id);
+      const item = doc.makeEl('div', id, { className: cls });
+      menu.appendChild(item);
+      doc.register(item);
+    }
+  }
+
+  const hidden = CL.CALM_CONTEXT_MENU_HIDDEN;
+  assert.ok(Array.isArray(hidden) && hidden.length > 0, 'CALM_CONTEXT_MENU_HIDDEN must be a non-empty array');
+  for (const id of hidden) {
+    assert.ok(allMenuIds.has(id), `CALM_CONTEXT_MENU_HIDDEN id "${id}" must exist in #context-menu`);
+    assert.strictEqual(coreIds.includes(id), false, `core item "${id}" must not be hidden in calm preset`);
+    assert.strictEqual(agentIds.includes(id), false, `agent item "${id}" must be dynamically gated, not layout-hidden`);
+  }
+  for (const id of agentIds) {
+    const el = doc.getElementById(id);
+    assert.ok(el && el.classList.contains('hidden'), `agent item "${id}" must start hidden in index.html`);
+  }
+
+  fresh();
+  const layout = CL.calmContextMenuLayout();
+  assert.deepStrictEqual(layout, { order: [], hidden: hidden.slice() });
+  CL._apply('context', layout, doc);
+
+  const visibleItems = menu.children
+    .filter((c) => c.classList.contains('menu-item') && !c.classList.contains('layout-hidden') && !c.classList.contains('hidden'))
+    .map((c) => c.id);
+  assert.deepStrictEqual(visibleItems, coreIds, 'new profile context menu must show exactly the 11 core items');
+
+  // Verify no leading, trailing, or consecutive visible dividers
+  const visibleSequence = menu.children
+    .filter((c) => (c.classList.contains('menu-divider') && !c.classList.contains('layout-hidden'))
+      || (c.classList.contains('menu-item') && !c.classList.contains('layout-hidden') && !c.classList.contains('hidden')))
+    .map((c) => (c.classList.contains('menu-divider') ? '|' : c.id));
+  assert.notStrictEqual(visibleSequence[0], '|', 'no leading divider');
+  assert.notStrictEqual(visibleSequence[visibleSequence.length - 1], '|', 'no trailing divider');
+  for (let i = 1; i < visibleSequence.length; i++) {
+    assert.ok(!(visibleSequence[i] === '|' && visibleSequence[i - 1] === '|'), 'no consecutive dividers');
+  }
+
+  // Revealing an agent item + syncDividers restores the divider before the agent group
+  doc.getElementById('ctx-session-dispatch').classList.remove('hidden');
+  CL.syncDividers('context', doc);
+  const withAgent = menu.children
+    .filter((c) => (c.classList.contains('menu-divider') && !c.classList.contains('layout-hidden'))
+      || (c.classList.contains('menu-item') && !c.classList.contains('layout-hidden') && !c.classList.contains('hidden')))
+    .map((c) => (c.classList.contains('menu-divider') ? '|' : c.id));
+  assert.strictEqual(withAgent[withAgent.length - 1], 'ctx-session-dispatch');
+  assert.strictEqual(withAgent[withAgent.length - 2], '|', 'divider appears before newly revealed agent group');
+
+  // Hiding it again collapses the trailing divider
+  doc.getElementById('ctx-session-dispatch').classList.add('hidden');
+  CL.syncDividers('context', doc);
+  const afterHide = menu.children
+    .filter((c) => (c.classList.contains('menu-divider') && !c.classList.contains('layout-hidden'))
+      || (c.classList.contains('menu-item') && !c.classList.contains('layout-hidden') && !c.classList.contains('hidden')))
+    .map((c) => (c.classList.contains('menu-divider') ? '|' : c.id));
+  assert.notStrictEqual(afterHide[afterHide.length - 1], '|', 'trailing divider collapses when agent group hides');
+
+  console.log('PASS: CALM_CONTEXT_MENU_HIDDEN shows 11 core items and collapses dividers cleanly');
+}
+
+// 16. Responsive overflow trigger (#btn-header-overflow) is excluded and dynamic recomputeToolbarOverflow works.
 {
   fresh();
   const { doc, toolbar } = build();
