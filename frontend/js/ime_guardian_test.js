@@ -5,7 +5,7 @@ const assert = require('assert');
 
 global.window = global;
 require('./ime_guardian.js');
-const { IMEGuardian } = global;
+const { IMEGuardian, planImeRetypeFallback } = global;
 
 // Helper: verify cached guardian matches a fresh uncached guardian at every cursor offset.
 function assertParityEverywhere(guardian, text, label) {
@@ -225,6 +225,64 @@ function assertParityEverywhere(guardian, text, label) {
   // Inside URL: suppressed
   const inUrl = 'https://example.com/konnichiwa';
   assert.strictEqual(g.getRomajiSuggestion(inUrl, inUrl.length, true), null);
+})();
+
+(function planImeRetypeFallbackCases() {
+  // Matching romaji at start, middle, and end of text with caret right after it
+  assert.deepStrictEqual(
+    planImeRetypeFallback('konnichiwa', 0, 'konnichiwa', 10),
+    { start: 0, end: 10 },
+    'matching romaji at start'
+  );
+  assert.deepStrictEqual(
+    planImeRetypeFallback('hello konnichiwa world', 6, 'konnichiwa', 16),
+    { start: 6, end: 16 },
+    'matching romaji in middle'
+  );
+  assert.deepStrictEqual(
+    planImeRetypeFallback('prefix nihongo', 7, 'nihongo', 14),
+    { start: 7, end: 14 },
+    'matching romaji at end'
+  );
+
+  // Empty insertion at cursor (OS keys never arrived, caret stayed at pos)
+  assert.deepStrictEqual(
+    planImeRetypeFallback('prefix ', 7, 'nihongo', 7),
+    { start: 7, end: 7 },
+    'keys never arrived at end'
+  );
+  assert.deepStrictEqual(
+    planImeRetypeFallback('hello  world', 6, 'konnichiwa', 6),
+    { start: 6, end: 6 },
+    'keys never arrived in middle'
+  );
+  assert.deepStrictEqual(
+    planImeRetypeFallback('abc', 2, '', 2),
+    { start: 2, end: 2 },
+    'empty romaji at cursor'
+  );
+
+  // User-modified text or moved caret: leave alone (return null)
+  assert.strictEqual(
+    planImeRetypeFallback('hello something world', 6, 'konnichiwa', 16),
+    null,
+    'different text of same length at pos'
+  );
+  assert.strictEqual(
+    planImeRetypeFallback('hello konnichiwa!', 6, 'konnichiwa', 17),
+    null,
+    'user typed extra characters after romaji'
+  );
+  assert.strictEqual(
+    planImeRetypeFallback('hello konnichiwa world', 6, 'konnichiwa', 12),
+    null,
+    'matching romaji present but caret moved elsewhere'
+  );
+  assert.strictEqual(
+    planImeRetypeFallback('prefix ', 7, 'nihongo', 3),
+    null,
+    'caret moved away from pos when keys never arrived'
+  );
 })();
 
 console.log('ime_guardian_test: all assertions passed');

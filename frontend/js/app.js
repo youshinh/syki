@@ -1506,7 +1506,10 @@
     }
 
     const svgXml = new XMLSerializer().serializeToString(svgClone);
-    const svgBase64 = btoa(unescape(encodeURIComponent(svgXml)));
+    const svgBytes = new TextEncoder().encode(svgXml);
+    let svgBin = '';
+    for (let i = 0; i < svgBytes.length; i++) svgBin += String.fromCharCode(svgBytes[i]);
+    const svgBase64 = btoa(svgBin);
     const url = 'data:image/svg+xml;base64,' + svgBase64;
 
     return new Promise((resolve, reject) => {
