@@ -1375,14 +1375,15 @@ impl CoreState {
                 let prompt_raw = param_str(&req.params, 6, "prompt").unwrap_or_default();
                 let timeout_ms = param_u64(&req.params, 7, "timeoutMs");
 
+                let mut cfg = llm::DecisionConfig::from_json_str(&action_cfg_json);
+                cfg.strip_untrusted_overrides();
                 if let Some(ms) = timeout_ms.filter(|&v| v > 0) {
-                    let mut cfg = llm::DecisionConfig::from_json_str(&action_cfg_json);
                     if cfg.timeout_ms.is_none() {
                         cfg.timeout_ms = Some(ms);
-                        if let Ok(serialized) = serde_json::to_string(&cfg) {
-                            action_cfg_json = serialized;
-                        }
                     }
+                }
+                if let Ok(serialized) = serde_json::to_string(&cfg) {
+                    action_cfg_json = serialized;
                 }
 
                 let combined_prompt = if prompt_raw.is_empty() {
