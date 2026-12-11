@@ -18,42 +18,14 @@
   <!-- Paper look for printing the preview (the printer button of the preview). media="print": it applies to nothing on the screen. -->
   <link rel="stylesheet" href="css/print.css?v=1.0.1" media="print">
   <script src="js/ext_css.js"></script>
-  <script>(function(){var e=window.SykiExtCss||window.ExtCss;e&&e.initUserCss(document,window.__sykiPreload);})();</script>
+  <script src="js/ext_css_init.js"></script>
   <!-- Early Key Hook: capture shortcuts and early keystrokes before heavy scripts finish loading (0ms feel) -->
-  <script>
-    (function () {
-      window.__earlyKeys = [];
-      window.__earlyPendingVoice = false;
-      window.__earlyPendingNewTab = false;
-      function onEarlyKey(e) {
-        // Voice input / Meeting recording (Ctrl+Shift+R or Cmd+Shift+R)
-        if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && (e.key === 'R' || e.key === 'r' || e.code === 'KeyR')) {
-          e.preventDefault();
-          window.__earlyPendingVoice = true;
-          return;
-        }
-        // New tab shortcut (Ctrl+N or Cmd+N)
-        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === 'n' || e.key === 'N' || e.code === 'KeyN')) {
-          e.preventDefault();
-          window.__earlyPendingNewTab = true;
-          return;
-        }
-        // Printable character buffering before editor focus
-        if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key && e.key.length === 1) {
-          window.__earlyKeys.push(e.key);
-        }
-      }
-      window.addEventListener('keydown', onEarlyKey, true);
-      window.__cleanupEarlyKey = function () {
-        window.removeEventListener('keydown', onEarlyKey, true);
-      };
-    })();
-  </script>
+  <script src="js/early_key_hook.js"></script>
 </head>
 <body class="dark-theme theme-olive" data-bars="light" data-view="page">
   <!-- The look a profile chose is on the page before the first paint: this runs before anything below is painted, the scripts at the end of the page after it.
        syki_look ("paper|blue", "ink|forest", ...) is written by app.js (applyTheme) only when the look is not the default (ink, Dark Olive); without it this does nothing. -->
-  <script>(function(){try{var m=localStorage.getItem('syki_look');if(!m)return;var p=m.split('|'),b=document.body;if(p[0]==='paper'){b.classList.add('look-paper');document.documentElement.classList.add('look-paper');}if(/^(blue|forest|charcoal|vermilion)$/.test(p[1])){b.classList.remove('theme-olive');b.classList.add('theme-'+p[1]);}if(p[2]==='hc'){b.classList.add('high-contrast');}}catch(e){}})();</script>
+  <script src="js/boot_look.js"></script>
   <div id="app">
     <a href="#editor" id="skip-to-editor" class="skip-link" data-i18n="skipToEditor">Skip to editor</a>
     <!-- Header: Tabs and Minimal Actions -->
@@ -702,6 +674,16 @@
         <span class="menu-label" data-i18n="ctxExportPlainText">Save Plain Text...</span>
         <span class="shortcut" id="sc-ctx-save-txt"></span>
       </div>
+      <div class="menu-item" id="ctx-export-html">
+        <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+        <span class="menu-label" data-i18n="ctxExportHtml">Export as HTML...</span>
+        <span class="shortcut" id="sc-ctx-export-html"></span>
+      </div>
+      <div class="menu-item" id="ctx-copy-rich-text">
+        <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+        <span class="menu-label" data-i18n="ctxCopyRichText">Copy as Rich Text</span>
+        <span class="shortcut" id="sc-ctx-copy-rich-text"></span>
+      </div>
       <div class="menu-item" id="ctx-insert-date">
         <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
         <span class="menu-label" data-i18n="ctxInsertDateTime">Insert Date/Time</span>
@@ -985,13 +967,16 @@
 
 
 
-    <!-- Help menu (the ? button): the online manual, the release notes when an update is known, and About. app.js shows it under the button. -->
+    <!-- Help menu (the ? button): Welcome note, keyboard shortcuts, online manual, release notes when an update is known, and About. app.js shows it under the button. -->
     <div id="help-menu" class="help-menu hidden" role="group" aria-label="Help &amp; Documentation">
       <div id="help-menu-update" class="help-menu-update hidden">
         <div class="help-menu-label" data-i18n="helpMenuUpdateLabel">Update available</div>
         <div id="help-menu-update-text" class="help-menu-update-text"></div>
         <button type="button" id="help-menu-notes" class="btn-secondary" data-i18n="aboutReleaseNotes">Release notes</button>
       </div>
+      <button type="button" id="help-menu-welcome" class="help-menu-item" data-i18n="helpMenuWelcome">Welcome note</button>
+      <button type="button" id="help-menu-shortcuts" class="help-menu-item" data-i18n="helpMenuShortcuts">Keyboard shortcuts</button>
+      <button type="button" id="help-menu-manual" class="help-menu-item" data-i18n="helpMenuManual">Online manual</button>
       <button type="button" id="help-menu-about" class="help-menu-item" data-i18n="helpMenuAbout">About syki::sok</button>
     </div>
 

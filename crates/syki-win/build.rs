@@ -124,10 +124,24 @@ fn minify_js_safe(src: &str) -> String {
 // rather than bundled into a 60ms timer-injected /__boot_deferred.js payload.
 const DEFERRED_BOOT_JS: &[&str] = &[];
 
+// Scripts in <body> that must execute synchronously in-place before first paint (not deferred).
+const SYNC_BODY_BOOT_JS: &[&str] = &[
+    "js/boot_look.js",
+];
+
 const DEFERRED_BOOT_CSS: &[&str] = &[
     "css/panels.css",
     "css/modals.css",
 ];
+
+struct BundledAssets {
+    index_html: Vec<u8>,
+    boot_head_js: Vec<u8>,
+    boot_bundle_js: Vec<u8>,
+    deferred_js: Vec<u8>,
+    boot_style_css: Vec<u8>,
+    deferred_css: Vec<u8>,
+}
 
 fn fnv1a_hex(bytes: &[u8]) -> String {
     let mut h: u64 = 0xcbf29ce484222325;
@@ -138,16 +152,18 @@ fn fnv1a_hex(bytes: &[u8]) -> String {
     format!("{h:016x}")
 }
 
-fn build_bundled_assets(frontend_root: &Path) -> Option<(Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>)> {
+fn build_bundled_assets(frontend_root: &Path) -> Option<BundledAssets> {
     let index_path = frontend_root.join("index.html");
     let raw_html = fs::read_to_string(&index_path).ok()?;
 
     let mut bundled_css = String::with_capacity(64 * 1024);
     let mut deferred_css = String::with_capacity(32 * 1024);
+    let mut boot_head_js = String::with_capacity(8 * 1024);
     let mut bundled_js = String::with_capacity(1024 * 1024);
     let mut deferred_js = String::with_capacity(256 * 1024);
     let mut out_html = String::with_capacity(raw_html.len());
     let mut css_slot_inserted = false;
+    let mut head_js_slot_inserted = false;
     let mut js_slot_inserted = false;
     let mut in_head = true;
 
@@ -187,10 +203,19 @@ fn build_bundled_assets(frontend_root: &Path) -> Option<(Vec<u8>, Vec<u8>, Vec<u
             if let Some(rel) = extract_attr_href_or_src(trimmed, "src") {
                 if let Ok(js) = fs::read_to_string(frontend_root.join(&rel)) {
                     if in_head {
-                        // Keep <head> scripts inline in-place so body scripts stay after DOM elements exist.
-                        out_html.push_str("  <script>\n");
-                        out_html.push_str(&minify_js_safe(&js));
-                        out_html.push_str("  </script>\n");
+                        // Bundle <head> scripts into an external synchronous /__boot_head.js asset
+                        // so strict CSP (no 'unsafe-inline') allows them without extra round-trips.
+                        boot_head_js.push_str(&minify_js_safe(&js));
+                        boot_head_js.push_str(";\n");
+                        if !head_js_slot_inserted {
+                            out_html.push_str("  <!--SYKI_BUNDLED_HEAD_JS-->\n");
+                            head_js_slot_inserted = true;
+                        }
+                        continue;
+                    }
+                    if SYNC_BODY_BOOT_JS.contains(&rel.as_str()) {
+                        let hash = fnv1a_hex(js.as_bytes());
+                        out_html.push_str(&format!("<script src=\"/{rel}?v={hash}\"></script>\n"));
                         continue;
                     }
                     if DEFERRED_BOOT_JS.contains(&rel.as_str()) {
@@ -222,6 +247,7 @@ fn build_bundled_assets(frontend_root: &Path) -> Option<(Vec<u8>, Vec<u8>, Vec<u
     }
 
     let css_hash = fnv1a_hex(bundled_css.as_bytes());
+    let head_js_hash = fnv1a_hex(boot_head_js.as_bytes());
     let deferred_hint = if deferred_js.is_empty() {
         ""
     } else {
@@ -235,18 +261,25 @@ fn build_bundled_assets(frontend_root: &Path) -> Option<(Vec<u8>, Vec<u8>, Vec<u
     let boot_bundle_js = format!("{deferred_hint}{deferred_css_hint}{bundled_js}");
     let bundle_hash = fnv1a_hex(boot_bundle_js.as_bytes());
     let style_tag = format!("<link rel=\"stylesheet\" href=\"/__boot_style.css?v={css_hash}\">\n");
+    let head_script_tag = if boot_head_js.is_empty() {
+        String::new()
+    } else {
+        format!("<script src=\"/__boot_head.js?v={head_js_hash}\"></script>\n")
+    };
     let script_tag = format!("<meta charset=\"UTF-8\">\n<link rel=\"preload\" as=\"style\" href=\"/__boot_style.css?v={css_hash}\">\n<link rel=\"preload\" as=\"script\" href=\"/__boot_bundle.js?v={bundle_hash}\">\n<script defer fetchpriority=\"high\" src=\"/__boot_bundle.js?v={bundle_hash}\"></script>\n");
     let final_html = out_html
         .replace("<meta charset=\"UTF-8\">\n", &script_tag)
         .replace("  <!--SYKI_BUNDLED_CSS-->\n", &style_tag)
+        .replace("  <!--SYKI_BUNDLED_HEAD_JS-->\n", &head_script_tag)
         .replace("  <!--SYKI_BUNDLED_JS-->\n", "");
-    Some((
-        final_html.into_bytes(),
-        boot_bundle_js.into_bytes(),
-        deferred_js.into_bytes(),
-        bundled_css.into_bytes(),
-        deferred_css.into_bytes(),
-    ))
+    Some(BundledAssets {
+        index_html: final_html.into_bytes(),
+        boot_head_js: boot_head_js.into_bytes(),
+        boot_bundle_js: boot_bundle_js.into_bytes(),
+        deferred_js: deferred_js.into_bytes(),
+        boot_style_css: bundled_css.into_bytes(),
+        deferred_css: deferred_css.into_bytes(),
+    })
 }
 
 fn collect_files(root: &Path, dir: &Path, out: &mut Vec<(String, &'static str, String)>) {
@@ -290,29 +323,36 @@ fn main() {
     let mut entries = Vec::new();
     collect_files(&frontend_root, &frontend_root, &mut entries);
     let bundled = build_bundled_assets(&frontend_root);
-    if let Some((_, ref boot_bytes, ref deferred_bytes, ref boot_css_bytes, ref deferred_css_bytes)) = bundled {
-        if !boot_bytes.is_empty() {
+    if let Some(ref b) = bundled {
+        if !b.boot_head_js.is_empty() {
+            entries.push((
+                "/__boot_head.js".to_string(),
+                "application/javascript; charset=utf-8",
+                String::new(),
+            ));
+        }
+        if !b.boot_bundle_js.is_empty() {
             entries.push((
                 "/__boot_bundle.js".to_string(),
                 "application/javascript; charset=utf-8",
                 String::new(),
             ));
         }
-        if !deferred_bytes.is_empty() {
+        if !b.deferred_js.is_empty() {
             entries.push((
                 "/__boot_deferred.js".to_string(),
                 "application/javascript; charset=utf-8",
                 String::new(),
             ));
         }
-        if !boot_css_bytes.is_empty() {
+        if !b.boot_style_css.is_empty() {
             entries.push((
                 "/__boot_style.css".to_string(),
                 "text/css; charset=utf-8",
                 String::new(),
             ));
         }
-        if !deferred_css_bytes.is_empty() {
+        if !b.deferred_css.is_empty() {
             entries.push((
                 "/__boot_deferred.css".to_string(),
                 "text/css; charset=utf-8",
@@ -361,36 +401,43 @@ fn main() {
     for (url_path, mime, abs_path) in entries {
         assert!(!abs_path.contains('"'), "unexpected quote in path: {abs_path}");
         if url_path == "/index.html" {
-            if let Some((ref html_bytes, _, _, _, _)) = bundled {
-                emit_asset(next_idx, &url_path, mime, html_bytes, None);
+            if let Some(ref b) = bundled {
+                emit_asset(next_idx, &url_path, mime, &b.index_html, None);
+                next_idx += 1;
+                continue;
+            }
+        }
+        if url_path == "/__boot_head.js" {
+            if let Some(ref b) = bundled {
+                emit_asset(next_idx, &url_path, mime, &b.boot_head_js, None);
                 next_idx += 1;
                 continue;
             }
         }
         if url_path == "/__boot_bundle.js" {
-            if let Some((_, ref boot_bytes, _, _, _)) = bundled {
-                emit_asset(next_idx, &url_path, mime, boot_bytes, None);
+            if let Some(ref b) = bundled {
+                emit_asset(next_idx, &url_path, mime, &b.boot_bundle_js, None);
                 next_idx += 1;
                 continue;
             }
         }
         if url_path == "/__boot_deferred.js" {
-            if let Some((_, _, ref deferred_bytes, _, _)) = bundled {
-                emit_asset(next_idx, &url_path, mime, deferred_bytes, None);
+            if let Some(ref b) = bundled {
+                emit_asset(next_idx, &url_path, mime, &b.deferred_js, None);
                 next_idx += 1;
                 continue;
             }
         }
         if url_path == "/__boot_style.css" {
-            if let Some((_, _, _, ref boot_css_bytes, _)) = bundled {
-                emit_asset(next_idx, &url_path, mime, boot_css_bytes, None);
+            if let Some(ref b) = bundled {
+                emit_asset(next_idx, &url_path, mime, &b.boot_style_css, None);
                 next_idx += 1;
                 continue;
             }
         }
         if url_path == "/__boot_deferred.css" {
-            if let Some((_, _, _, _, ref deferred_css_bytes)) = bundled {
-                emit_asset(next_idx, &url_path, mime, deferred_css_bytes, None);
+            if let Some(ref b) = bundled {
+                emit_asset(next_idx, &url_path, mime, &b.deferred_css, None);
                 next_idx += 1;
                 continue;
             }
