@@ -320,6 +320,7 @@ const dividerStates = (container, cls) => container.children.filter((c) => c.cla
   assert.ok(headerMatch, 'header-actions block exists in index.html');
   const headerIds = new Set(Array.from(headerMatch[1].matchAll(/<button[^>]*\bid="([^"]+)"/g), (m) => m[1]));
   const hidden = CL.CALM_TOOLBAR_HIDDEN;
+  assert.strictEqual(hidden.includes('btn-open-folder'), false, 'btn-open-folder must stay visible on first run');
   assert.strictEqual(hidden.includes('btn-search-scraps'), false, 'btn-search-scraps must stay visible on first run');
   assert.strictEqual(hidden.includes('btn-help'), false, 'btn-help must stay visible on first run');
   assert.strictEqual(hidden.includes('btn-mobile-drop'), false, 'btn-mobile-drop does not exist and must not be listed');

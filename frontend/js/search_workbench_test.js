@@ -350,6 +350,102 @@ test('onScrapsFilterClick returns focus to input only on pointer clicks and pres
   }
 });
 
+test('workspace folder scope defaults to Folder, passes roots, supports Scraps/All switching, and shows relative paths', async () => {
+  const { deps } = makeDeps();
+  const searchCalls = [];
+  let workspaceRoot = '/vault/notes-vault';
+  deps.getWorkspaceRootPath = () => workspaceRoot;
+
+  function makeToggleBtn(id) {
+    const attrs = {};
+    const listeners = {};
+    const classes = new Set();
+    return {
+      id,
+      attrs,
+      classes,
+      addEventListener(type, fn) { listeners[type] = fn; },
+      click() { if (listeners.click) listeners.click(); },
+      setAttribute(k, v) { attrs[k] = String(v); },
+      getAttribute(k) { return attrs[k] || null; },
+      classList: {
+        toggle(c, force) { if (force) classes.add(c); else classes.delete(c); },
+        contains(c) { return classes.has(c); }
+      }
+    };
+  }
+
+  const scopeBar = makeToggleBtn('scraps-search-scope');
+  const btnFolder = makeToggleBtn('scraps-scope-folder');
+  const btnScraps = makeToggleBtn('scraps-scope-scraps');
+  const btnAll = makeToggleBtn('scraps-scope-all');
+  const byId = {
+    'scraps-search-scope': scopeBar,
+    'scraps-scope-folder': btnFolder,
+    'scraps-scope-scraps': btnScraps,
+    'scraps-scope-all': btnAll
+  };
+
+  const modal = {
+    hidden: true,
+    addEventListener() {},
+    classList: {
+      remove(c) { if (c === 'hidden') modal.hidden = false; },
+      add(c) { if (c === 'hidden') modal.hidden = true; },
+      contains(c) { return c === 'hidden' ? modal.hidden : false; }
+    }
+  };
+  const input = { value: '', addEventListener() {}, focus() {}, select() {} };
+  const results = { innerHTML: '', insertAdjacentHTML() {}, querySelectorAll() { return []; } };
+  deps.dom = { scrapsSearchModal: modal, scrapsSearchInput: input, scrapsSearchResults: results };
+
+  const prevWin = global.window;
+  const prevDoc = global.document;
+  global.document = { getElementById(id) { return byId[id] || null; } };
+  global.window = Object.assign({}, prevWin || {}, {
+    backend: {
+      getScrapDir: () => Promise.resolve('/home/user/scraps'),
+      searchScraps(q, limit, filter, roots) {
+        searchCalls.push({ q, limit, filter, roots });
+        return Promise.resolve([
+          {
+            filePath: '/vault/notes-vault/projects/roadmap.md',
+            fileName: 'roadmap.md',
+            matches: [{ lineNumber: 3, lineText: 'Ship collapsible vault sidebar' }]
+          }
+        ]);
+      }
+    }
+  });
+
+  try {
+    const wb = SykiSearchWorkbench.create(deps);
+    wb.openForRpc({ query: 'sidebar' });
+    await new Promise((r) => setTimeout(r, 0));
+
+    assert.strictEqual(wb.getScope(), 'folder');
+    assert.strictEqual(scopeBar.classes.has('hidden'), false);
+    assert.strictEqual(btnFolder.attrs['aria-pressed'], 'true');
+    assert.deepStrictEqual(searchCalls[0].roots, ['/vault/notes-vault']);
+    assert.ok(results.innerHTML.includes('projects/roadmap.md'), 'result row should display relative path under workspace root');
+
+    btnScraps.click();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.strictEqual(wb.getScope(), 'scraps');
+    assert.strictEqual(searchCalls[1].roots, undefined);
+
+    btnAll.click();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.strictEqual(wb.getScope(), 'all');
+    assert.deepStrictEqual(searchCalls[2].roots, ['/vault/notes-vault', '/home/user/scraps']);
+  } finally {
+    if (prevWin === undefined) delete global.window;
+    else global.window = prevWin;
+    if (prevDoc === undefined) delete global.document;
+    else global.document = prevDoc;
+  }
+});
+
 (async () => {
   let passed = 0;
   for (const t of tests) {

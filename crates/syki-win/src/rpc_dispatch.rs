@@ -7,7 +7,10 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Value};
 use syki_core::policy::{PolicyDecisionEngine, PolicyVerdict, TrustRegistry};
 use syki_core::rpc::{RpcEvent, RpcRequest, RpcResponse, RuntimeEnv};
-use syki_core::search::{scrap_filter_options, search_scraps_parallel, ScrapFilter};
+use syki_core::search::{
+    invalidate_search_cache_for_path, scrap_filter_options, scrap_filter_options_for_roots,
+    search_roots_parallel, search_scraps_parallel, ScrapFilter,
+};
 use syki_core::semindex::{
     build_local_semantic_index, embed_local_hash, semantic_status, update_local_semantic_index,
     MmapVectorIndex,
@@ -469,6 +472,7 @@ impl CoreState {
                     Ok(_) => {
                         self.set_active_note_dir_from_file(p);
                         syki_core::search::invalidate_search_cache(&self.config_store.scrap_dir());
+                        invalidate_search_cache_for_path(p);
                         RpcResponse::ok(&req.id, save_result_json(p, &content, false))
                     }
                     Err(e) => RpcResponse::err(&req.id, format!("saveFile failed: {e}")),
@@ -656,6 +660,7 @@ impl CoreState {
                     Ok(_) => {
                         self.set_active_note_dir_from_file(p);
                         syki_core::search::invalidate_search_cache(&self.config_store.scrap_dir());
+                        invalidate_search_cache_for_path(p);
                         RpcResponse::ok(&req.id, save_result_json(p, &content, false))
                     }
                     Err(e) => RpcResponse::err(&req.id, format!("saveFileChecked write failed: {e}")),
@@ -671,6 +676,7 @@ impl CoreState {
                         Ok(_) => {
                             self.set_active_note_dir_from_file(&path);
                             syki_core::search::invalidate_search_cache(&self.config_store.scrap_dir());
+                            invalidate_search_cache_for_path(&path);
                             RpcResponse::ok(&req.id, save_result_json(&path, &content, false))
                         }
                         Err(e) => RpcResponse::err(&req.id, format!("saveFileAs write failed: {e}")),
@@ -694,6 +700,7 @@ impl CoreState {
                     Ok(_) => {
                         self.set_active_note_dir_from_file(&target_path);
                         syki_core::search::invalidate_search_cache(&self.config_store.scrap_dir());
+                        invalidate_search_cache_for_path(&target_path);
                         RpcResponse::ok(&req.id, save_result_json(&target_path, &content, false))
                     }
                     Err(e) => RpcResponse::err(&req.id, format!("createNoteInFolder write failed: {e}")),
@@ -919,14 +926,46 @@ impl CoreState {
                     Ok(f) => f,
                     Err(e) => return RpcResponse::err(&req.id, e),
                 };
-                let dir = self.config_store.scrap_dir();
-                let results = search_scraps_parallel(&dir, &query, limit, &filter);
+                let raw_roots = param_str_vec(&req.params, 3, "roots");
+                let default_dir = self.config_store.scrap_dir();
+                let results = if raw_roots.is_empty() {
+                    search_scraps_parallel(&default_dir, &query, limit, &filter)
+                } else {
+                    let roots: Vec<PathBuf> = raw_roots
+                        .into_iter()
+                        .map(|r| {
+                            let trimmed = r.trim();
+                            if trimmed.is_empty() {
+                                default_dir.clone()
+                            } else {
+                                PathBuf::from(trimmed)
+                            }
+                        })
+                        .collect();
+                    search_roots_parallel(&roots, &query, limit, &filter)
+                };
                 RpcResponse::ok(&req.id, serde_json::to_value(results).unwrap_or(json!([])))
             }
 
             "scrapFilterOptions" => {
-                let dir = self.config_store.scrap_dir();
-                let opts = scrap_filter_options(&dir);
+                let raw_roots = param_str_vec(&req.params, 0, "roots");
+                let default_dir = self.config_store.scrap_dir();
+                let opts = if raw_roots.is_empty() {
+                    scrap_filter_options(&default_dir)
+                } else {
+                    let roots: Vec<PathBuf> = raw_roots
+                        .into_iter()
+                        .map(|r| {
+                            let trimmed = r.trim();
+                            if trimmed.is_empty() {
+                                default_dir.clone()
+                            } else {
+                                PathBuf::from(trimmed)
+                            }
+                        })
+                        .collect();
+                    scrap_filter_options_for_roots(&roots)
+                };
                 RpcResponse::ok(&req.id, serde_json::to_value(opts).unwrap_or(json!({})))
             }
 

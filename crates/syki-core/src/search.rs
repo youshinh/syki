@@ -39,12 +39,56 @@ fn search_cache() -> &'static RwLock<HashMap<PathBuf, DirCache>> {
     SEARCH_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
+fn normalize_path_key(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let trimmed = raw.trim_end_matches('/');
+    #[cfg(windows)]
+    {
+        trimmed.to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        trimmed.to_string()
+    }
+}
+
+fn is_path_under_root(path_key: &str, root_key: &str) -> bool {
+    if root_key.is_empty() || path_key.is_empty() {
+        return false;
+    }
+    if path_key == root_key {
+        return true;
+    }
+    path_key
+        .strip_prefix(root_key)
+        .map(|rest| rest.starts_with('/'))
+        .unwrap_or(false)
+}
+
 /// Invalidates the cached directory scan TTL for `scrap_dir` so the next search picks up writes immediately.
 pub fn invalidate_search_cache(scrap_dir: &Path) {
     let resolved = ScrapStore::resolve_scrap_dir(scrap_dir);
     if let Ok(mut map) = search_cache().write() {
         if let Some(dc) = map.get_mut(&resolved) {
             dc.dir_mtimes.clear();
+        }
+    }
+}
+
+/// Invalidates every cached directory snapshot whose root equals or contains `path`.
+/// Used when saving a file inside an opened workspace folder so subsequent searches see edits immediately.
+pub fn invalidate_search_cache_for_path(path: &Path) {
+    let resolved = ScrapStore::resolve_scrap_dir(path);
+    let path_key = normalize_path_key(&resolved);
+    if path_key.is_empty() {
+        return;
+    }
+    if let Ok(mut map) = search_cache().write() {
+        for (root, dc) in map.iter_mut() {
+            let root_key = normalize_path_key(root);
+            if is_path_under_root(&path_key, &root_key) {
+                dc.dir_mtimes.clear();
+            }
         }
     }
 }
@@ -152,13 +196,19 @@ fn collect_md_meta_recursive(
         let p = entry.path();
         if ft.is_dir() {
             let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if !name.starts_with('.') && name != "node_modules" {
+            if !name.starts_with('.')
+                && !matches!(name, "node_modules" | "target" | "dist" | "build")
+            {
                 collect_md_meta_recursive(&p, out, dir_mtimes);
             }
         } else if ft.is_file()
             && p.extension()
                 .and_then(|e| e.to_str())
-                .map(|e| e.eq_ignore_ascii_case("md"))
+                .map(|e| {
+                    e.eq_ignore_ascii_case("md")
+                        || e.eq_ignore_ascii_case("markdown")
+                        || e.eq_ignore_ascii_case("txt")
+                })
                 .unwrap_or(false)
         {
             let (mtime_ns, len) = entry
@@ -533,15 +583,34 @@ where
     results
 }
 
-/// Scans `.md` files in `scrap_dir` using an in-memory `(mtime, len)` cache.
-pub fn search_scraps_parallel(
-    scrap_dir: &Path,
+fn load_cached_entries_for_roots(roots: &[PathBuf]) -> Vec<Arc<CachedFile>> {
+    let mut seen_roots = BTreeSet::new();
+    let mut seen_files = BTreeSet::new();
+    let mut combined = Vec::new();
+    for root in roots {
+        let resolved = ScrapStore::resolve_scrap_dir(root);
+        let root_key = normalize_path_key(&resolved);
+        if !seen_roots.insert(root_key) {
+            continue;
+        }
+        let entries = load_cached_entries(&resolved);
+        for entry in entries.iter() {
+            let file_key = normalize_path_key(&entry.path);
+            if seen_files.insert(file_key) {
+                combined.push(Arc::clone(entry));
+            }
+        }
+    }
+    combined
+}
+
+fn search_entries_parallel(
+    all_entries: &[Arc<CachedFile>],
     query: &str,
     max_results: usize,
     filter: &ScrapFilter,
 ) -> Vec<SearchResult> {
-    let all_entries = load_cached_entries(scrap_dir);
-    let files = filter_entries(&all_entries, filter);
+    let files = filter_entries(all_entries, filter);
     if files.is_empty() {
         return Vec::new();
     }
@@ -571,9 +640,35 @@ pub fn search_scraps_parallel(
     })
 }
 
-/// Collects tag counts and file counts across `scrap_dir` for the search filter row.
-pub fn scrap_filter_options(scrap_dir: &Path) -> ScrapFilterOptions {
-    let entries = load_cached_entries(scrap_dir);
+/// Scans `.md`/`.markdown`/`.txt` files in `scrap_dir` using an in-memory `(mtime, len)` cache.
+pub fn search_scraps_parallel(
+    scrap_dir: &Path,
+    query: &str,
+    max_results: usize,
+    filter: &ScrapFilter,
+) -> Vec<SearchResult> {
+    let all_entries = load_cached_entries(scrap_dir);
+    search_entries_parallel(&all_entries, query, max_results, filter)
+}
+
+/// Scans multiple directory roots using the shared per-root `SEARCH_CACHE`, deduplicating overlapping paths.
+pub fn search_roots_parallel(
+    roots: &[PathBuf],
+    query: &str,
+    max_results: usize,
+    filter: &ScrapFilter,
+) -> Vec<SearchResult> {
+    if roots.is_empty() {
+        return Vec::new();
+    }
+    if roots.len() == 1 {
+        return search_scraps_parallel(&roots[0], query, max_results, filter);
+    }
+    let all_entries = load_cached_entries_for_roots(roots);
+    search_entries_parallel(&all_entries, query, max_results, filter)
+}
+
+fn filter_options_from_entries(entries: &[Arc<CachedFile>]) -> ScrapFilterOptions {
     let mut undated = 0usize;
     let mut tag_map: HashMap<String, (usize, usize)> = HashMap::new();
 
@@ -604,6 +699,28 @@ pub fn scrap_filter_options(scrap_dir: &Path) -> ScrapFilterOptions {
         files: entries.len(),
         undated,
     }
+}
+
+/// Collects tag counts and file counts across `scrap_dir` for the search filter row.
+pub fn scrap_filter_options(scrap_dir: &Path) -> ScrapFilterOptions {
+    let entries = load_cached_entries(scrap_dir);
+    filter_options_from_entries(&entries)
+}
+
+/// Collects tag counts and file counts across multiple directory roots for the search filter row.
+pub fn scrap_filter_options_for_roots(roots: &[PathBuf]) -> ScrapFilterOptions {
+    if roots.is_empty() {
+        return ScrapFilterOptions {
+            tags: Vec::new(),
+            files: 0,
+            undated: 0,
+        };
+    }
+    if roots.len() == 1 {
+        return scrap_filter_options(&roots[0]);
+    }
+    let entries = load_cached_entries_for_roots(roots);
+    filter_options_from_entries(&entries)
 }
 
 #[cfg(test)]
@@ -841,6 +958,79 @@ mod tests {
             "expected load after invalidate_search_cache to rescan and produce a fresh snapshot"
         );
 
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn multi_root_search_includes_md_markdown_txt_skips_build_dirs_and_deduplicates() {
+        let vault = temp_dir("multi_vault");
+        let scraps = temp_dir("multi_scraps");
+
+        let proj = vault.join("projects");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::write(proj.join("roadmap.md"), "# Roadmap #vault\nshared_keyword in md\n").unwrap();
+        std::fs::write(proj.join("notes.markdown"), "shared_keyword in markdown #spec\n").unwrap();
+        std::fs::write(proj.join("plain.txt"), "shared_keyword in txt\n").unwrap();
+        std::fs::write(proj.join("ignored.rs"), "shared_keyword in rust source\n").unwrap();
+
+        for skip in ["target", "dist", "build", "node_modules", ".hidden"] {
+            let skip_dir = vault.join(skip);
+            std::fs::create_dir_all(&skip_dir).unwrap();
+            std::fs::write(skip_dir.join("skip.md"), "shared_keyword should be skipped\n").unwrap();
+        }
+
+        std::fs::write(scraps.join("2026-12-10.md"), "## [09:00] #daily\nshared_keyword in scrap\n")
+            .unwrap();
+
+        let roots = vec![vault.clone(), scraps.clone(), vault.clone()];
+        let results = search_roots_parallel(&roots, "shared_keyword", 50, &ScrapFilter::default());
+        assert_eq!(results.len(), 4);
+        let names: BTreeSet<String> = results.iter().map(|r| r.file_name.clone()).collect();
+        assert!(names.contains("roadmap.md"));
+        assert!(names.contains("notes.markdown"));
+        assert!(names.contains("plain.txt"));
+        assert!(names.contains("2026-12-10.md"));
+        assert!(!names.contains("ignored.rs"));
+        assert!(!names.contains("skip.md"));
+
+        let opts = scrap_filter_options_for_roots(&roots);
+        assert_eq!(opts.files, 4);
+        assert_eq!(opts.undated, 3);
+        assert!(opts.tags.iter().any(|t| t.tag == "vault" && t.files == 1));
+        assert!(opts.tags.iter().any(|t| t.tag == "daily" && t.files == 1));
+
+        let _ = std::fs::remove_dir_all(vault);
+        let _ = std::fs::remove_dir_all(scraps);
+    }
+
+    #[test]
+    fn invalidate_search_cache_for_path_refreshes_nested_workspace_edits() {
+        let vault = temp_dir("invalidate_nested");
+        let nested = vault.join("projects");
+        std::fs::create_dir_all(&nested).unwrap();
+        let file_path = nested.join("roadmap.md");
+        std::fs::write(&file_path, "# Roadmap\nbefore_edit_token\n").unwrap();
+
+        let r0 = search_roots_parallel(
+            std::slice::from_ref(&vault),
+            "after_edit_token",
+            10,
+            &ScrapFilter::default(),
+        );
+        assert_eq!(r0.len(), 0);
+
+        std::fs::write(&file_path, "# Roadmap\nafter_edit_token\n").unwrap();
+        invalidate_search_cache_for_path(&file_path);
+
+        let r1 = search_roots_parallel(
+            std::slice::from_ref(&vault),
+            "after_edit_token",
+            10,
+            &ScrapFilter::default(),
+        );
+        assert_eq!(r1.len(), 1);
+        assert_eq!(r1[0].file_name, "roadmap.md");
+
+        let _ = std::fs::remove_dir_all(vault);
     }
 }

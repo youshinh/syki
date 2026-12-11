@@ -7,6 +7,12 @@
             <button type="button" id="scraps-mode-exact" class="scraps-mode-btn active" aria-pressed="true" data-i18n="scrapsModeExact" data-i18n-title="scrapsModeExactTitle" title="Find the words you typed">Exact</button>
             <button type="button" id="scraps-mode-meaning" class="scraps-mode-btn" aria-pressed="false" data-i18n="scrapsModeMeaning" data-i18n-title="scrapsModeMeaningTitle" title="Find notes close in meaning, even when they use other words">Meaning</button>
           </div>
+          <!-- "Folder | Scraps | All": shown when a workspace folder is open -->
+          <div id="scraps-search-scope" class="scraps-mode scraps-scope hidden" role="group" aria-label="Search scope" data-i18n-aria-label="scrapsScopeLabel">
+            <button type="button" id="scraps-scope-folder" class="scraps-mode-btn active" aria-pressed="true" data-i18n="scrapsScopeFolder">Folder</button>
+            <button type="button" id="scraps-scope-scraps" class="scraps-mode-btn" aria-pressed="false" data-i18n="scrapsScopeScraps">Scraps</button>
+            <button type="button" id="scraps-scope-all" class="scraps-mode-btn" aria-pressed="false" data-i18n="scrapsScopeAll">All</button>
+          </div>
           <input type="text" id="scraps-search-input" class="quick-pick-input" placeholder="Search daily scraps in milliseconds... (Ctrl+Shift+F, Esc to close)" data-i18n-placeholder="scrapsSearchPlaceholder" spellcheck="false">
         </div>
         <!-- Filter (a period and tags that narrow every search): shown when the backend can list the tags; the area is built and the tags are asked
