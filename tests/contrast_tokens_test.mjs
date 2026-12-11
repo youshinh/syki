@@ -17,7 +17,9 @@ const Appearance = globalThis.Appearance;
 const tokensCss = readFileSync(path.join(repoRoot, 'frontend/css/tokens.css'), 'utf8');
 const chromeCss = readFileSync(path.join(repoRoot, 'frontend/css/chrome.css'), 'utf8');
 const modalsCss = readFileSync(path.join(repoRoot, 'frontend/css/modals.css'), 'utf8');
+const panelsCss = readFileSync(path.join(repoRoot, 'frontend/css/panels.css'), 'utf8');
 const styleCss = readFileSync(path.join(repoRoot, 'frontend/css/style.css'), 'utf8');
+const indexHtml = readFileSync(path.join(repoRoot, 'frontend/index.html'), 'utf8');
 const appJs = readFileSync(path.join(repoRoot, 'frontend/js/app.js'), 'utf8');
 
 function stripComments(css) {
@@ -46,12 +48,15 @@ function parseTokenBlocks(css) {
 }
 
 const tokenBlocks = parseTokenBlocks(tokensCss);
+const chromeTokenBlocks = parseTokenBlocks(chromeCss);
 
-function resolveTokensFor(look, accent) {
+function resolveTokensFor(look, accent, { highContrast = false } = {}) {
   const classes = new Set(['dark-theme', `theme-${accent}`]);
   if (look === 'paper') classes.add('look-paper');
+  if (highContrast) classes.add('high-contrast');
   const raw = {};
-  for (const { selectors, props } of tokenBlocks) {
+  const blocks = highContrast ? [...tokenBlocks, ...chromeTokenBlocks] : tokenBlocks;
+  for (const { selectors, props } of blocks) {
     const matches = selectors.some((sel) => {
       if (!sel.startsWith('body')) return false;
       const req = sel.slice(4).split('.').filter(Boolean);
@@ -106,11 +111,12 @@ function contrastOver(fgStr, bgStr) {
 const LOOKS = ['ink', 'paper'];
 const ACCENTS = ['olive', 'blue', 'forest', 'charcoal', 'vermilion'];
 
-// 1. Guardrail: no color-mix() in tokens.css, chrome.css, modals.css, or style.css (Safari 15.6 compat).
+// 1. Guardrail: no color-mix() in tokens.css, chrome.css, modals.css, panels.css, or style.css (Safari 15.6 compat).
 for (const [name, content] of [
   ['tokens.css', tokensCss],
   ['chrome.css', chromeCss],
   ['modals.css', modalsCss],
+  ['panels.css', panelsCss],
   ['style.css', styleCss],
 ]) {
   assert.ok(!/color-mix\(/i.test(stripComments(content)), `${name} must not use color-mix()`);
@@ -136,6 +142,16 @@ assert.ok(
 assert.ok(
   /\.btn-primary:hover\s*\{[^}]*background:\s*var\(--accent-hover\)[^}]*color:\s*var\(--text-on-accent-hover\)/s.test(stripComments(styleCss)),
   'style.css must pair .btn-primary:hover background with var(--text-on-accent-hover)',
+);
+
+const cleanPanelsCss = stripComments(panelsCss);
+assert.ok(
+  !/--bg-panel\b/.test(indexHtml) && !/--bg-panel\b/.test(cleanPanelsCss),
+  '#zoom-popover must not reference undefined --bg-panel token',
+);
+assert.ok(
+  /#zoom-popover\s*\{[^}]*background:\s*var\(--bg-modal\)[^}]*color:\s*var\(--text-main\)/s.test(cleanPanelsCss),
+  'panels.css must style #zoom-popover with background: var(--bg-modal) and color: var(--text-main)',
 );
 
 // 2b. Guardrail: unified --focus-ring outlines and restored split-pane focus bar (SC 2.4.7 & SC 1.4.11).
@@ -218,6 +234,12 @@ for (const look of LOOKS) {
     for (const surfaceTok of ['--bg-editor', '--bg-modal', '--bg-input', '--bg-field']) {
       check(`${id} --focus-ring on ${surfaceTok}`, contrastOver(t['--focus-ring'], t[surfaceTok]), 3.0);
     }
+
+    // Req 7: #zoom-popover text (--text-main on --bg-modal) >= 4.5:1 in standard and High Contrast modes
+    check(`${id} #zoom-popover (--text-main on --bg-modal)`, contrastOver(t['--text-main'], t['--bg-modal']), 4.5);
+    const hc = resolveTokensFor(look, accent, { highContrast: true });
+    check(`${id}/hc #zoom-popover (--text-main on --bg-modal)`, contrastOver(hc['--text-main'], hc['--bg-modal']), 4.5);
+    check(`${id}/hc #zoom-popover (--border-color on --bg-modal)`, contrastOver(hc['--border-color'], hc['--bg-modal']), 3.0);
   }
 }
 
