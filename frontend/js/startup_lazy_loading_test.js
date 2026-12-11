@@ -20,6 +20,7 @@ const CORE_SCRIPTS = [
   'js/bulk_insert.js',
   'js/disk_sync.js',
   'js/edit_ledger.js',
+  'js/tab_undo_history.js',
   'js/nerve_router.js',
   'js/go_text.js',
   'js/panel_fade.js',

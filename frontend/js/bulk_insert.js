@@ -59,6 +59,7 @@
     let seen = false;
     const mark = function () { seen = true; };
     const canListen = !!editor && typeof editor.addEventListener === 'function';
+    if (editor) editor.__sykiBulkInsertAtomic = true;
     if (canListen) editor.addEventListener('input', mark, true);
     let ok;
     try {
@@ -66,9 +67,13 @@
     } finally {
       if (canListen) editor.removeEventListener('input', mark, true);
     }
-    if (ok && !seen && editor && typeof editor.dispatchEvent === 'function') {
-      const Ev = typeof global.InputEvent === 'function' ? global.InputEvent : global.Event;
-      if (typeof Ev === 'function') editor.dispatchEvent(new Ev('input', { bubbles: true, inputType: 'insertText' }));
+    try {
+      if (ok && !seen && editor && typeof editor.dispatchEvent === 'function') {
+        const Ev = typeof global.InputEvent === 'function' ? global.InputEvent : global.Event;
+        if (typeof Ev === 'function') editor.dispatchEvent(new Ev('input', { bubbles: true, inputType: 'insertText' }));
+      }
+    } finally {
+      if (editor) editor.__sykiBulkInsertAtomic = false;
     }
     return ok;
   }
