@@ -22,6 +22,43 @@ use crate::{assets_store, clipboard, dialogs, host_lifecycle, ime, llm, meeting_
 
 pub type EventSender = Arc<dyn Fn(RpcEvent) + Send + Sync>;
 
+/// Worker pool lane for routing inbound WebView2 RPC calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RpcLane {
+    /// Interactive editor RPCs that must stay responsive under blocking load.
+    Fast,
+    /// Unbounded modal dialogs, blocking network/subprocess calls, ONNX inference,
+    /// semantic index rebuilds, voice transcription, and long print CDP calls.
+    Blocking,
+}
+
+/// Deterministically classifies an RPC method name into [`RpcLane::Blocking`] or [`RpcLane::Fast`].
+pub fn classify_rpc_lane(method: &str) -> RpcLane {
+    match method {
+        // Unbounded modal dialogs (7)
+        "openFile"
+        | "openFolder"
+        | "saveFileAs"
+        | "exportPlainTextAs"
+        | "printPickPdfPath"
+        | "ptyPickFolder"
+        | "pickFilePath"
+        // Blocking network, subprocess, compute, and long CDP calls (11)
+        | "detectLLMProvider"
+        | "fetchModels"
+        | "checkAppUpdate"
+        | "runCommandFilter"
+        | "extractPiiSpans"
+        | "semanticUpdate"
+        | "searchScrapsSemantic"
+        | "transcribeVoiceCache"
+        | "printPreview"
+        | "printSavePdf"
+        | "printSystem" => RpcLane::Blocking,
+        _ => RpcLane::Fast,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FileStamp {
     len: u64,
@@ -3326,5 +3363,68 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn classify_rpc_lane_routes_blocking_and_fast_methods() {
+        let blocking_methods = [
+            // Unbounded modal dialogs (7)
+            "openFile",
+            "openFolder",
+            "saveFileAs",
+            "exportPlainTextAs",
+            "printPickPdfPath",
+            "ptyPickFolder",
+            "pickFilePath",
+            // Blocking network, subprocess, compute, and long CDP calls (11)
+            "detectLLMProvider",
+            "fetchModels",
+            "checkAppUpdate",
+            "runCommandFilter",
+            "extractPiiSpans",
+            "semanticUpdate",
+            "searchScrapsSemantic",
+            "transcribeVoiceCache",
+            "printPreview",
+            "printSavePdf",
+            "printSystem",
+        ];
+        assert_eq!(blocking_methods.len(), 18);
+        for method in blocking_methods {
+            assert_eq!(
+                classify_rpc_lane(method),
+                RpcLane::Blocking,
+                "expected {method} to classify as RpcLane::Blocking"
+            );
+        }
+
+        let fast_methods = [
+            "saveFileChecked",
+            "saveFileCheckedAsync",
+            "saveFile",
+            "readFileByPath",
+            "searchScraps",
+            "ptyWrite",
+            "setIMEMode",
+            "getConfig",
+            "saveConfig",
+            "getSession",
+            "saveSession",
+            "saveSessionSync",
+            "getAppVersion",
+            "uiReady",
+            "getScrapDir",
+            "semanticStatus",
+            "cancelCommandFilter",
+            "cancelLLMRequest",
+            "unknownFutureMethod",
+        ];
+        for method in fast_methods {
+            assert_eq!(
+                classify_rpc_lane(method),
+                RpcLane::Fast,
+                "expected {method} to classify as RpcLane::Fast"
+            );
+        }
     }
 }
