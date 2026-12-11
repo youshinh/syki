@@ -564,7 +564,7 @@
   // the committed hiragana: the letters that landed as plain text (the IME did not take them), or nothing at all
   // (the keys never arrived); null when something else happened (the user typed on): then leave it alone.
   function planImeRetypeFallback(value, pos, romaji, cursor) {
-    if (value.substr(pos, romaji.length) === romaji && cursor === pos + romaji.length) {
+    if (value.slice(pos, pos + romaji.length) === romaji && cursor === pos + romaji.length) {
       return { start: pos, end: pos + romaji.length };
     }
     if (cursor === pos) return { start: pos, end: pos };
