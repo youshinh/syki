@@ -12,6 +12,9 @@ const BUILD_RS_PATH = path.join(REPO_ROOT, 'crates', 'syki-win', 'build.rs');
 
 const CORE_SCRIPTS = [
   'js/ext_css.js',
+  'js/ext_css_init.js',
+  'js/early_key_hook.js',
+  'js/boot_look.js',
   'js/backend_proxy.js',
   'js/platform.js',
   'js/i18n.js',
@@ -119,10 +122,11 @@ function countDivBalance(html) {
 const indexHtml = fs.readFileSync(INDEX_PATH, 'utf8');
 const loadedScripts = [...indexHtml.matchAll(/<script\s+src="([^"]+)"/g)].map(m => m[1].split('?')[0]);
 
-// 1. Only the 28 startup-essential external scripts are in index.html
+// 1. Only the startup-essential external scripts are in index.html, and zero inline <script> blocks exist
 assert.equal(loadedScripts.length, CORE_SCRIPTS.length, `Expected ${CORE_SCRIPTS.length} startup scripts in index.html, got ${loadedScripts.length}`);
 assert.deepEqual(loadedScripts, CORE_SCRIPTS, 'Core script list or load order drifted');
 assert.ok(loadedScripts.indexOf('js/backend_proxy.js') < loadedScripts.indexOf('js/platform.js'), 'backend_proxy.js must precede platform.js');
+assert.ok(!/<script(?:\s[^>]*)?>[\s\S]*?<\/script>/i.test(indexHtml.replace(/<script\s+src="[^"]+"><\/script>/gi, '')), 'index.html must not contain inline <script> blocks');
 
 // 2. None of the 35 idle feature scripts are in index.html
 assert.equal(IDLE_FEATURE_SCRIPTS.length, 35, 'Expected 35 idle feature scripts');
