@@ -47,8 +47,46 @@ pub(crate) fn classify_storage_error(err: &StorageError) -> &'static str {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn format_save_error(prefix: &str, err: &StorageError) -> String {
     format!("[{}] {prefix}: {err}", classify_storage_error(err))
+}
+
+/// On Windows, `std::fs::rename` (used by atomic writes) returns
+/// `ERROR_ACCESS_DENIED` (5) both for read-only/ACL-denied targets and for
+/// targets held open by another process without `FILE_SHARE_DELETE`.
+/// Probing an existing writable file with a non-truncating exclusive write open
+/// surfaces `ERROR_SHARING_VIOLATION` (32) / `ERROR_LOCK_VIOLATION` (33) as
+/// `"locked"` while preserving `"permission_denied"` for read-only or ACL errors.
+fn classify_storage_error_for_path(err: &StorageError, path: &Path) -> &'static str {
+    let tag = classify_storage_error(err);
+    #[cfg(windows)]
+    if tag == "permission_denied" {
+        use std::os::windows::fs::OpenOptionsExt;
+        if let Ok(meta) = std::fs::metadata(path) {
+            if meta.is_file() && !meta.permissions().readonly() {
+                if let Err(probe_err) = std::fs::OpenOptions::new()
+                    .write(true)
+                    .share_mode(0)
+                    .open(path)
+                {
+                    if matches!(probe_err.raw_os_error(), Some(32) | Some(33)) {
+                        return "locked";
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+    tag
+}
+
+pub(crate) fn format_save_error_for_path(prefix: &str, err: &StorageError, path: &Path) -> String {
+    format!(
+        "[{}] {prefix}: {err}",
+        classify_storage_error_for_path(err, path)
+    )
 }
 
 /// Worker pool lane for routing inbound WebView2 RPC calls.
@@ -499,7 +537,10 @@ impl CoreState {
                         syki_core::search::invalidate_search_cache(&self.config_store.scrap_dir());
                         RpcResponse::ok(&req.id, save_result_json(p, &content, false))
                     }
-                    Err(e) => RpcResponse::err(&req.id, format_save_error("saveFile failed", &e)),
+                    Err(e) => RpcResponse::err(
+                        &req.id,
+                        format_save_error_for_path("saveFile failed", &e, p),
+                    ),
                 }
             }
 
@@ -678,7 +719,7 @@ impl CoreState {
                         Err(e) => {
                             return RpcResponse::err(
                                 &req.id,
-                                format_save_error("saveFileChecked read failed", &e),
+                                format_save_error_for_path("saveFileChecked read failed", &e, p),
                             );
                         }
                     }
@@ -691,7 +732,7 @@ impl CoreState {
                     }
                     Err(e) => RpcResponse::err(
                         &req.id,
-                        format_save_error("saveFileChecked write failed", &e),
+                        format_save_error_for_path("saveFileChecked write failed", &e, p),
                     ),
                 }
             }
@@ -709,7 +750,7 @@ impl CoreState {
                         }
                         Err(e) => RpcResponse::err(
                             &req.id,
-                            format_save_error("saveFileAs write failed", &e),
+                            format_save_error_for_path("saveFileAs write failed", &e, &path),
                         ),
                     },
                     Ok(None) => RpcResponse::ok(&req.id, Value::Null),
@@ -735,7 +776,7 @@ impl CoreState {
                     }
                     Err(e) => RpcResponse::err(
                         &req.id,
-                        format_save_error("createNoteInFolder write failed", &e),
+                        format_save_error_for_path("createNoteInFolder write failed", &e, &target_path),
                     ),
                 }
             }
@@ -3632,28 +3673,31 @@ mod tests {
             "expected [permission_denied] tag on saveFileChecked, got: {ro_checked_err}"
         );
 
-        // Exclusively locked file on Windows -> [locked] (ERROR_SHARING_VIOLATION)
+        // Exclusively locked and read-shared locked files on Windows -> [locked]
         #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt;
-            let locked_path = root.join("locked.md");
-            std::fs::write(&locked_path, "initial").expect("seed locked file");
-            let _guard = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .share_mode(0)
-                .open(&locked_path)
-                .expect("open exclusively");
-            let res_locked = state.dispatch(&req(
-                "saveFileChecked",
-                json!([locked_path.to_string_lossy(), "updated", "UTF-8", ""]),
-            ));
-            assert!(!res_locked.ok, "write to exclusively locked file must fail");
-            let locked_err = res_locked.error.unwrap_or_default();
-            assert!(
-                locked_err.starts_with("[locked] saveFileChecked write failed:"),
-                "expected [locked] tag, got: {locked_err}"
-            );
+            for (name, share_mode) in [("locked_exclusive.md", 0u32), ("locked_read_shared.md", 1u32)]
+            {
+                let locked_path = root.join(name);
+                std::fs::write(&locked_path, "initial").expect("seed locked file");
+                let _guard = std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .share_mode(share_mode)
+                    .open(&locked_path)
+                    .expect("open locked file");
+                let res_locked = state.dispatch(&req(
+                    "saveFileChecked",
+                    json!([locked_path.to_string_lossy(), "updated", "UTF-8", ""]),
+                ));
+                assert!(!res_locked.ok, "write to locked file ({name}) must fail");
+                let locked_err = res_locked.error.unwrap_or_default();
+                assert!(
+                    locked_err.starts_with("[locked] saveFileChecked write failed:"),
+                    "expected [locked] tag for {name}, got: {locked_err}"
+                );
+            }
         }
 
         let _ = std::fs::remove_dir_all(root);
