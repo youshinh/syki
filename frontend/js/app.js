@@ -8925,15 +8925,18 @@
   // The width of the pinned strip, dragged at its edge: --tab-pinned-w on the page (css/style.css), kept in the browser's storage as a
   // per-person convenience. The least width and the "let go" point are TabStrip's (pinnedWidth).
   const TAB_WIDTH_KEY = 'syki-tabs-pinned-w';
-  function setPinnedWidth(px) {
-    const root = document.documentElement;
-    if (root && root.style && typeof root.style.setProperty === 'function') root.style.setProperty('--tab-pinned-w', px + 'px');
+  function syncTabResizerAria(px) {
     const handle = document.getElementById('tab-index-resizer');
-    if (handle) {
+    if (handle && window.TabStrip) {
       handle.setAttribute('aria-valuenow', String(px));
       handle.setAttribute('aria-valuemin', String(window.TabStrip.PINNED_MIN));
       handle.setAttribute('aria-valuemax', String(window.TabStrip.PINNED_MAX));
     }
+  }
+  function setPinnedWidth(px) {
+    const root = document.documentElement;
+    if (root && root.style && typeof root.style.setProperty === 'function') root.style.setProperty('--tab-pinned-w', px + 'px');
+    syncTabResizerAria(px);
   }
   function initTabResizer() {
     const handle = document.getElementById('tab-index-resizer');
@@ -8946,6 +8949,7 @@
       if (isFinite(n)) saved = TS.pinnedWidth(n).width;
     } catch (_) {}
     if (saved !== TS.PINNED_DEFAULT) setPinnedWidth(saved); // the default is the CSS's own 200px: nothing to write at start-up
+    else syncTabResizerAria(saved);
     const remember = (px) => { try { localStorage.setItem(TAB_WIDTH_KEY, String(px)); } catch (_) {} };
 
     let dragging = false;

@@ -762,54 +762,77 @@ fn exe_dir() -> Option<PathBuf> {
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
 }
 
-pub fn resolve_model_path(data_dir: Option<&Path>, explicit: Option<&str>) -> Option<PathBuf> {
-    if let Some(p) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
-        let pb = PathBuf::from(p);
-        if pb.is_file() {
-            return Some(pb);
-        }
-    }
-    if let Ok(env_p) = std::env::var("SYKI_DECISION_MODEL_PATH") {
-        let pb = PathBuf::from(env_p.trim());
-        if pb.is_file() {
-            return Some(pb);
-        }
-    }
-    let mut candidates = Vec::new();
+fn trusted_model_dirs(data_dir: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
     if let Some(ed) = exe_dir() {
-        candidates.push(ed.join("decision").join(DECISION_MODEL_FILE));
-        candidates.push(ed.join("models").join(DECISION_MODEL_FILE));
+        dirs.push(ed.join("decision"));
+        dirs.push(ed.join("models"));
     }
     if let Some(dd) = data_dir {
-        candidates.push(dd.join("decision").join(DECISION_MODEL_FILE));
-        candidates.push(dd.join("models").join(DECISION_MODEL_FILE));
+        dirs.push(dd.join("decision"));
+        dirs.push(dd.join("models"));
     }
-    candidates.into_iter().find(|p| p.is_file())
+    dirs
 }
 
-pub fn resolve_runtime_path(data_dir: Option<&Path>, explicit: Option<&str>) -> Option<PathBuf> {
-    if let Some(p) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
-        let pb = PathBuf::from(p);
-        if pb.is_file() {
-            return Some(pb);
-        }
-    }
-    if let Ok(env_p) = std::env::var("SYKI_DECISION_RUNTIME_PATH") {
-        let pb = PathBuf::from(env_p.trim());
-        if pb.is_file() {
-            return Some(pb);
-        }
-    }
-    let mut candidates = Vec::new();
+fn trusted_runtime_dirs(data_dir: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
     if let Some(ed) = exe_dir() {
-        candidates.push(ed.join("decision").join(DECISION_RUNTIME_FILE));
-        candidates.push(ed.join("ghost").join(DECISION_RUNTIME_FILE));
+        dirs.push(ed.join("decision"));
+        dirs.push(ed.join("ghost"));
     }
     if let Some(dd) = data_dir {
-        candidates.push(dd.join("decision").join(DECISION_RUNTIME_FILE));
-        candidates.push(dd.join("ghost").join(DECISION_RUNTIME_FILE));
+        dirs.push(dd.join("decision"));
+        dirs.push(dd.join("ghost"));
     }
-    candidates.into_iter().find(|p| p.is_file())
+    dirs
+}
+
+fn resolve_in_trusted_dirs(dirs: &[PathBuf], filename: &str) -> Option<PathBuf> {
+    for dir in dirs {
+        let Ok(canonical_dir) = std::fs::canonicalize(dir) else {
+            continue;
+        };
+        let candidate = canonical_dir.join(filename);
+        if !candidate.is_file() {
+            continue;
+        }
+        let Ok(canonical_file) = std::fs::canonicalize(&candidate) else {
+            continue;
+        };
+        if canonical_file.starts_with(&canonical_dir) && canonical_file.is_file() {
+            return Some(canonical_file);
+        }
+    }
+    None
+}
+
+fn is_in_trusted_dirs(path: &Path, dirs: &[PathBuf]) -> bool {
+    let Ok(canonical_path) = std::fs::canonicalize(path) else {
+        return false;
+    };
+    if !canonical_path.is_file() {
+        return false;
+    }
+    dirs.iter().any(|dir| {
+        std::fs::canonicalize(dir)
+            .map(|canonical_dir| canonical_path.starts_with(&canonical_dir))
+            .unwrap_or(false)
+    })
+}
+
+/// Resolves `DECISION_MODEL_FILE` strictly from trusted app-owned directories
+/// (`<exe_dir>/decision`, `<exe_dir>/models`, `<data_dir>/decision`, `<data_dir>/models`).
+/// Caller-supplied `explicit` paths and environment overrides are ignored.
+pub fn resolve_model_path(data_dir: Option<&Path>, _explicit: Option<&str>) -> Option<PathBuf> {
+    resolve_in_trusted_dirs(&trusted_model_dirs(data_dir), DECISION_MODEL_FILE)
+}
+
+/// Resolves `DECISION_RUNTIME_FILE` strictly from trusted app-owned directories
+/// (`<exe_dir>/decision`, `<exe_dir>/ghost`, `<data_dir>/decision`, `<data_dir>/ghost`).
+/// Caller-supplied `explicit` paths and environment overrides are ignored.
+pub fn resolve_runtime_path(data_dir: Option<&Path>, _explicit: Option<&str>) -> Option<PathBuf> {
+    resolve_in_trusted_dirs(&trusted_runtime_dirs(data_dir), DECISION_RUNTIME_FILE)
 }
 
 fn pick_ephemeral_port() -> Result<u16, String> {
@@ -1021,18 +1044,21 @@ pub fn install_decision_async(data_dir: PathBuf, req_id: String, sender: Option<
 }
 
 /// Ensures the managed `syki-decision` `llama-server.exe` is running and returns `/completion` URL.
+///
+/// Always resolves both model and runtime strictly from trusted app-owned directories
+/// and enforces mandatory SHA-256 verification before spawning the sidecar.
 pub fn ensure_running_completion_url(
     data_dir: Option<&Path>,
-    model_path_opt: Option<&str>,
-    runtime_path_opt: Option<&str>,
+    _model_path_opt: Option<&str>,
+    _runtime_path_opt: Option<&str>,
     threads_opt: Option<usize>,
-    verify_sha256: bool,
+    _verify_sha256: bool,
 ) -> Result<String, String> {
     ensure_idle_watcher();
 
-    let model = resolve_model_path(data_dir, model_path_opt)
+    let model = resolve_model_path(data_dir, None)
         .ok_or_else(|| format!("{DECISION_MODEL_FILE} not found"))?;
-    let runtime = resolve_runtime_path(data_dir, runtime_path_opt)
+    let runtime = resolve_runtime_path(data_dir, None)
         .ok_or_else(|| format!("{DECISION_RUNTIME_FILE} not found"))?;
 
     {
@@ -1057,8 +1083,13 @@ pub fn ensure_running_completion_url(
         st.model_path = None;
     }
 
-    if verify_sha256 {
-        verify_file_sha256(&model, DECISION_MODEL_SHA256)?;
+    verify_file_sha256(&model, DECISION_MODEL_SHA256)?;
+
+    if !is_in_trusted_dirs(&runtime, &trusted_runtime_dirs(data_dir)) {
+        return Err(format!(
+            "refusing to launch untrusted syki-decision runtime: {}",
+            runtime.display()
+        ));
     }
 
     let port = pick_ephemeral_port()?;
@@ -1153,13 +1184,7 @@ fn resolve_completion_endpoint(
         }
         return Ok(format!("{base}/completion"));
     }
-    ensure_running_completion_url(
-        data_dir,
-        decision_cfg.model_path.as_deref(),
-        decision_cfg.runtime_path.as_deref(),
-        decision_cfg.threads,
-        decision_cfg.verify_sha256.unwrap_or(true),
-    )
+    ensure_running_completion_url(data_dir, None, None, decision_cfg.threads, true)
 }
 
 fn shared_http_agent() -> &'static ureq::Agent {
@@ -1649,5 +1674,193 @@ mod tests {
         assert!(guarded, "expected guard to trigger: {reason}");
         assert_eq!(chosen, "ask_ai");
         assert!(top_prob.is_some());
+    }
+
+    #[test]
+    fn resolve_runtime_and_model_path_ignore_untrusted_explicit_paths() {
+        let base =
+            std::env::temp_dir().join(format!("syki_dec_trusted_dirs_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let data_dir = base.join("data");
+        let untrusted_dir = base.join("untrusted");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&untrusted_dir).unwrap();
+
+        let untrusted_runtime = untrusted_dir.join(DECISION_RUNTIME_FILE);
+        let untrusted_model = untrusted_dir.join(DECISION_MODEL_FILE);
+        std::fs::write(&untrusted_runtime, b"untrusted-runtime").unwrap();
+        std::fs::write(&untrusted_model, b"untrusted-model").unwrap();
+
+        // Untrusted explicit paths must be ignored when trusted dirs are empty.
+        assert_eq!(
+            resolve_runtime_path(Some(&data_dir), untrusted_runtime.to_str()),
+            None
+        );
+        assert_eq!(
+            resolve_model_path(Some(&data_dir), untrusted_model.to_str()),
+            None
+        );
+
+        // Placing files inside trusted app-owned subdirs resolves their canonical paths.
+        let trusted_decision = data_dir.join("decision");
+        std::fs::create_dir_all(&trusted_decision).unwrap();
+        let trusted_runtime = trusted_decision.join(DECISION_RUNTIME_FILE);
+        let trusted_model = trusted_decision.join(DECISION_MODEL_FILE);
+        std::fs::write(&trusted_runtime, b"trusted-runtime").unwrap();
+        std::fs::write(&trusted_model, b"trusted-model").unwrap();
+
+        assert_eq!(
+            resolve_runtime_path(Some(&data_dir), untrusted_runtime.to_str()),
+            Some(std::fs::canonicalize(&trusted_runtime).unwrap())
+        );
+        assert_eq!(
+            resolve_model_path(Some(&data_dir), untrusted_model.to_str()),
+            Some(std::fs::canonicalize(&trusted_model).unwrap())
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_paths_reject_symlink_escape_outside_trusted_dir() {
+        use std::os::unix::fs::symlink;
+
+        let base =
+            std::env::temp_dir().join(format!("syki_dec_symlink_escape_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let data_dir = base.join("data");
+        let trusted_decision = data_dir.join("decision");
+        let outside_dir = base.join("outside");
+        std::fs::create_dir_all(&trusted_decision).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let outside_runtime = outside_dir.join("evil-bin");
+        let outside_model = outside_dir.join("evil-model.gguf");
+        std::fs::write(&outside_runtime, b"evil").unwrap();
+        std::fs::write(&outside_model, b"evil").unwrap();
+
+        symlink(
+            &outside_runtime,
+            trusted_decision.join(DECISION_RUNTIME_FILE),
+        )
+        .unwrap();
+        symlink(&outside_model, trusted_decision.join(DECISION_MODEL_FILE)).unwrap();
+
+        assert_eq!(resolve_runtime_path(Some(&data_dir), None), None);
+        assert_eq!(resolve_model_path(Some(&data_dir), None), None);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn query_syki_decision_sync_never_spawns_untrusted_runtime_even_when_verify_sha256_false() {
+        let base = std::env::temp_dir().join(format!("syki_dec_no_spawn_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let trusted_data_dir = base.join("trusted_data");
+        let untrusted_dir = base.join("untrusted");
+        std::fs::create_dir_all(&trusted_data_dir).unwrap();
+        std::fs::create_dir_all(&untrusted_dir).unwrap();
+
+        let marker_ran = untrusted_dir.join("marker.ran");
+        let dummy_model = untrusted_dir.join("dummy.gguf");
+        std::fs::write(&dummy_model, b"not-a-real-model").unwrap();
+
+        #[cfg(windows)]
+        let marker_bin = {
+            let p = untrusted_dir.join("marker.cmd");
+            std::fs::write(
+                &p,
+                format!("@echo executed > \"{}\"\r\n", marker_ran.display()),
+            )
+            .unwrap();
+            p
+        };
+
+        #[cfg(not(windows))]
+        let marker_bin = {
+            use std::os::unix::fs::PermissionsExt;
+            let p = untrusted_dir.join("marker.sh");
+            std::fs::write(
+                &p,
+                format!("#!/bin/sh\necho executed > \"{}\"\n", marker_ran.display()),
+            )
+            .unwrap();
+            let mut perms = std::fs::metadata(&p).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&p, perms).unwrap();
+            p
+        };
+
+        let resolved = resolve_runtime_path(Some(&trusted_data_dir), marker_bin.to_str());
+        assert_eq!(
+            resolved, None,
+            "resolve_runtime_path must return None for executables outside trusted dirs"
+        );
+
+        let cfg = LlmConfig {
+            provider: "syki-decision".to_string(),
+            base_url: DECISION_PRESET_BASE_URL.to_string(),
+            model: DECISION_MODEL_ID.to_string(),
+            ..Default::default()
+        };
+        let decision_cfg = DecisionConfig {
+            provider: "syki-decision".to_string(),
+            model_path: Some(dummy_model.to_string_lossy().to_string()),
+            runtime_path: Some(marker_bin.to_string_lossy().to_string()),
+            verify_sha256: Some(false),
+            ..Default::default()
+        };
+        let choices = vec![
+            DecisionChoice {
+                id: "a".to_string(),
+                description: "Choice A".to_string(),
+            },
+            DecisionChoice {
+                id: "b".to_string(),
+                description: "Choice B".to_string(),
+            },
+        ];
+
+        let res = query_syki_decision_sync(
+            "verify-1",
+            "classify this",
+            &choices,
+            "a",
+            &cfg,
+            &decision_cfg,
+            Duration::from_secs(2),
+            None,
+            Some(&trusted_data_dir),
+        );
+        assert!(!res.ok, "untrusted runtime must fail safely to fallback");
+        assert_eq!(res.choice_id, "a");
+        assert!(
+            !marker_ran.exists(),
+            "untrusted marker binary must never be executed"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn ensure_running_completion_url_always_enforces_sha256() {
+        let base =
+            std::env::temp_dir().join(format!("syki_dec_sha256_enforced_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let ddir = base.join("decision");
+        std::fs::create_dir_all(&ddir).unwrap();
+
+        std::fs::write(ddir.join(DECISION_MODEL_FILE), b"tampered-model-bytes").unwrap();
+        std::fs::write(ddir.join(DECISION_RUNTIME_FILE), b"stub-runtime").unwrap();
+
+        let err = ensure_running_completion_url(Some(&base), None, None, None, false)
+            .expect_err("expected SHA-256 verification error even when verify_sha256 is false");
+        assert!(
+            err.contains("SHA-256 mismatch"),
+            "expected SHA-256 mismatch error, got: {err}"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
