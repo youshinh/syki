@@ -1,0 +1,300 @@
+// Regression tests for save failure recovery, autosave pause, and status-bar routing in frontend/js/app.js.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const DiskSync = require('./disk_sync.js');
+
+function extractSlice(src, startMarker, endMarker) {
+  const start = src.indexOf(startMarker);
+  assert.ok(start !== -1, `Could not find start marker: ${startMarker}`);
+  const end = src.indexOf(endMarker, start);
+  assert.ok(end !== -1, `Could not find end marker: ${endMarker}`);
+  return src.slice(start, end);
+}
+
+const MARK_SAVED_SRC = extractSlice(
+  APP_SRC,
+  'function markSavedUpTo(tab, sent) {',
+  '// The tab\'s text written to its file'
+);
+
+const HANDLE_AUTOSAVE_CLICK_SRC = extractSlice(
+  APP_SRC,
+  '// Opens recovery for the first failed dirty tab',
+  '// The name a new note is saved under:'
+);
+
+const SAVE_TAB_NOW_AND_SCHEDULE_SRC = extractSlice(
+  APP_SRC,
+  'async function saveTabNow(tab, forceSaveAs, opts) {',
+  '// Explicit Plain Text Export'
+);
+
+function createSaveHarness(opts = {}) {
+  const tabs = (opts.tabs || []).map((tb) => ({ ...tb }));
+  let activeTabId = opts.activeTabId != null ? opts.activeTabId : (tabs[0] ? tabs[0].id : null);
+  const messages = [];
+  const selectedTabs = [];
+  const saveTabCalls = [];
+  let toggleAutoSaveCalls = 0;
+  let renderTabsCalls = 0;
+  let confirmCalls = [];
+  let confirmTaken = !!opts.confirmTaken;
+  let confirmDecisionQueue = Array.isArray(opts.confirmDecisions) ? opts.confirmDecisions.slice() : ['cancel'];
+  let timers = [];
+  let nextTimerId = 1;
+
+  const backend = {
+    saveFile: opts.saveFile || (async (p) => ({ path: p, title: path.basename(p), sig: 'sig-ok' })),
+    saveFileChecked: opts.saveFileChecked || null,
+    saveFileCheckedAsync: opts.saveFileCheckedAsync || null,
+    saveFileAs: opts.saveFileAs || (async () => null),
+    createNoteInFolder: opts.createNoteInFolder || null,
+  };
+
+  const sandbox = {
+    tabs,
+    get activeTabId() { return activeTabId; },
+    set activeTabId(v) { activeTabId = v; },
+    editorEl: null,
+    isSplitMode: false,
+    secondaryTabId: null,
+    editorSecondary: null,
+    secondaryViewMode: 'preview',
+    rpcAutoSaveTimers: new Map(),
+    config: { general: { autoSave: opts.autoSave !== false, defaultNoteDir: '' } },
+    window: { backend, DiskSync },
+    Date,
+    setTimeout(fn, ms) {
+      const id = nextTimerId++;
+      timers.push({ id, fn, ms, cleared: false });
+      return id;
+    },
+    clearTimeout(id) {
+      const entry = timers.find((t) => t.id === id);
+      if (entry) entry.cleared = true;
+    },
+    t(key, vars) {
+      return vars ? `${key}:${JSON.stringify(vars)}` : key;
+    },
+    goErr(s) {
+      return String(s || '');
+    },
+    getTab(id) {
+      return tabs.find((tb) => tb.id === id) || null;
+    },
+    getActiveTab() {
+      return tabs.find((tb) => tb.id === activeTabId) || null;
+    },
+    getTabText(id) {
+      const tb = tabs.find((x) => x.id === id);
+      return tb ? tb.content : null;
+    },
+    selectTab(id) {
+      activeTabId = id;
+      selectedTabs.push(id);
+    },
+    toggleAutoSave() {
+      toggleAutoSaveCalls++;
+    },
+    renderTabs() {
+      renderTabsCalls++;
+    },
+    showMessage(text, duration, msgOpts) {
+      messages.push({ text, duration, opts: msgOpts || {} });
+    },
+    confirmModalTaken() {
+      return confirmTaken;
+    },
+    async confirmSaveFailure(tab) {
+      confirmCalls.push({ tabId: tab.id, saveError: tab.saveError });
+      return confirmDecisionQueue.length ? confirmDecisionQueue.shift() : 'cancel';
+    },
+    persistedContent(tab) {
+      return tab.content;
+    },
+    suggestedNoteName(tab) {
+      return tab.title || 'untitled.md';
+    },
+    joinDefaultNoteDir(name) {
+      return name;
+    },
+    canAutoCreate() {
+      return false;
+    },
+    async withNativeDialog(fn) {
+      return fn();
+    },
+    releasePathFromOtherTabs() {
+      return null;
+    },
+    rememberWritten(tab, res) {
+      tab.diskSig = (res && res.sig) || DiskSync.sum(tab.content);
+      tab.diskConflict = false;
+    },
+    writeTabToItsFile(tab) {
+      return backend.saveFile(tab.path, tab.content, tab.encoding);
+    },
+    async saveTab(tab, forceSaveAs, saveOpts) {
+      saveTabCalls.push({ tabId: tab.id, forceSaveAs: !!forceSaveAs, auto: !!(saveOpts && saveOpts.auto) });
+      return exportsObj.saveTabNow(tab, forceSaveAs, saveOpts);
+    },
+  };
+
+  vm.createContext(sandbox);
+  const exportsObj = vm.runInContext(
+    `(function () {\n${MARK_SAVED_SRC}\n${HANDLE_AUTOSAVE_CLICK_SRC}\n${SAVE_TAB_NOW_AND_SCHEDULE_SRC}\nreturn {\n` +
+      `  markSavedUpTo,\n` +
+      `  handleAutosaveStatusClick,\n` +
+      `  saveTabNow,\n` +
+      `  scheduleAutoSave,\n` +
+      `  armAutoSave\n` +
+      `};\n})()`,
+    sandbox
+  );
+
+  return {
+    ...exportsObj,
+    tabs,
+    messages,
+    selectedTabs,
+    saveTabCalls,
+    confirmCalls,
+    getToggleAutoSaveCalls: () => toggleAutoSaveCalls,
+    getRenderTabsCalls: () => renderTabsCalls,
+    setConfirmTaken: (v) => { confirmTaken = v; },
+    setConfirmDecisions: (arr) => { confirmDecisionQueue = arr.slice(); },
+    setSaveFile: (fn) => { backend.saveFile = fn; },
+    setSaveFileAs: (fn) => { backend.saveFileAs = fn; },
+    runPendingTimers() {
+      const due = timers.filter((t) => !t.cleared);
+      timers = [];
+      due.forEach((t) => t.fn());
+    },
+  };
+}
+
+let queue = Promise.resolve();
+let passed = 0;
+function test(name, fn) {
+  queue = queue.then(async () => {
+    await fn();
+    passed++;
+    console.log(`PASS: ${name}`);
+  });
+}
+
+test('background autosave failure keeps important toast and pauses repeating retries while tab.saveFailed is true', async () => {
+  let writeAttempts = 0;
+  const h = createSaveHarness({
+    tabs: [{ id: 1, title: 'a.md', path: 'C:\\notes\\a.md', content: 'unsaved', encoding: 'UTF-8', isDirty: true }],
+    saveFile: async () => {
+      writeAttempts++;
+      throw new Error('[permission_denied] saveFile failed: read-only');
+    },
+  });
+
+  const ok = await h.saveTabNow(h.tabs[0], false, { auto: true });
+  assert.equal(ok, false);
+  assert.equal(writeAttempts, 1);
+  assert.equal(h.tabs[0].saveFailed, true);
+  assert.equal(h.tabs[0].saveError, '[permission_denied] saveFile failed: read-only');
+  assert.equal(h.confirmCalls.length, 0, 'background autosave must not interrupt typing with modal');
+  assert.equal(h.messages.length, 1);
+  assert.equal(h.messages[0].opts.important, true);
+
+  // Subsequent background autosave timer or direct auto saveTabNow must be skipped
+  h.armAutoSave(h.tabs[0]);
+  h.runPendingTimers();
+  assert.equal(h.saveTabCalls.length, 0, 'scheduleAutoSave skips firing while tab.saveFailed is true');
+  const skipped = await h.saveTabNow(h.tabs[0], false, { auto: true });
+  assert.equal(skipped, false);
+  assert.equal(writeAttempts, 1, 'saveTabNow skips auto retries while tab.saveFailed is true');
+});
+
+test('manual save failure opens confirmSaveFailure and supports Save as, Retry, and Cancel', async () => {
+  let failWrites = true;
+  let saveAsCalls = 0;
+  const h = createSaveHarness({
+    tabs: [{ id: 1, title: 'doc.md', path: 'C:\\notes\\doc.md', content: 'important edits', encoding: 'UTF-8', isDirty: true }],
+    saveFile: async (p) => {
+      if (failWrites) throw new Error('[locked] saveFile failed: sharing violation');
+      return { path: p, title: 'doc.md', sig: 'sig-2' };
+    },
+    saveFileAs: async () => {
+      saveAsCalls++;
+      return null; // user cancels Save As dialog
+    },
+    confirmDecisions: ['saveas'],
+  });
+
+  // Choose Save As, then cancel the native Save As dialog -> tab.saveFailed stays true and text is preserved
+  const res1 = await h.saveTabNow(h.tabs[0], false);
+  assert.equal(res1, false);
+  assert.equal(saveAsCalls, 1);
+  assert.equal(h.tabs[0].saveFailed, true);
+  assert.equal(h.tabs[0].isDirty, true);
+  assert.equal(h.tabs[0].content, 'important edits');
+
+  // Choose Retry after file is unlocked -> save succeeds and clears saveFailed & saveError
+  failWrites = false;
+  h.setConfirmDecisions(['retry']);
+  const res2 = await h.saveTabNow(h.tabs[0], false);
+  assert.equal(res2, true);
+  assert.equal(h.tabs[0].saveFailed, false);
+  assert.equal(h.tabs[0].saveError, '');
+  assert.equal(h.tabs[0].isDirty, false);
+});
+
+test('manual save failure falls back to important toast when confirm modal is already taken', async () => {
+  const h = createSaveHarness({
+    tabs: [{ id: 1, title: 'doc.md', path: 'C:\\notes\\doc.md', content: 'draft', encoding: 'UTF-8', isDirty: true }],
+    confirmTaken: true,
+    saveFile: async () => {
+      throw new Error('[disk_full] saveFile failed: no space left');
+    },
+  });
+
+  const ok = await h.saveTabNow(h.tabs[0], false);
+  assert.equal(ok, false);
+  assert.equal(h.confirmCalls.length, 0, 'must not stack dialogs when confirmModalTaken() is true');
+  assert.equal(h.messages.length, 1);
+  assert.equal(h.messages[0].opts.important, true);
+  assert.match(h.messages[0].text, /disk_full/);
+});
+
+test('handleAutosaveStatusClick routes to recovery and focuses failed tab when save failed, or toggles autosave when healthy', async () => {
+  const h = createSaveHarness({
+    tabs: [
+      { id: 1, title: 'clean.md', path: 'C:\\notes\\clean.md', content: 'ok', encoding: 'UTF-8', isDirty: false, saveFailed: false },
+      { id: 2, title: 'broken.md', path: 'C:\\notes\\broken.md', content: 'unsaved text', encoding: 'UTF-8', isDirty: true, saveFailed: true, saveError: '[permission_denied] ro' },
+    ],
+    activeTabId: 1,
+    saveFileAs: async () => ({ path: 'C:\\notes\\broken-copy.md', title: 'broken-copy.md', sig: 'sig-new' }),
+    confirmDecisions: ['saveas'],
+  });
+
+  // With a failed dirty tab, clicking Autosave: FAILED focuses tab 2 and opens recovery (never toggles autosave)
+  await h.handleAutosaveStatusClick();
+  assert.equal(h.getToggleAutoSaveCalls(), 0);
+  assert.deepEqual(h.selectedTabs, [2]);
+  assert.equal(h.confirmCalls.length, 1);
+  assert.equal(h.tabs[1].path, 'C:\\notes\\broken-copy.md');
+  assert.equal(h.tabs[1].saveFailed, false);
+  assert.equal(h.tabs[1].saveError, '');
+  assert.equal(h.tabs[1].isDirty, false);
+
+  // Now no tab has a save failure -> clicking status bar toggles autosave normally
+  await h.handleAutosaveStatusClick();
+  assert.equal(h.getToggleAutoSaveCalls(), 1);
+});
+
+queue.then(() => {
+  console.log(`PASS: save_failure_recovery_test (${passed} tests)`);
+}).catch((err) => {
+  console.error('FAIL:', err);
+  process.exit(1);
+});

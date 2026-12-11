@@ -1,7 +1,7 @@
 // A save that fails (exploratory finding C2-09): the toast is gone in four seconds and the autosave item went on saying "ON", so the
 // only thing left was the small dot on the tab. Now the tab gets a "!" mark and the item says it failed, for as long as the text is
 // not on disk; the next edit tries again, and the save that works clears both.
-import { assert, focusEditor, textOf } from './lib.mjs';
+import { assert, click, focusEditor, textOf, waitShown } from './lib.mjs';
 
 const PATH = 'C:\\notes\\a.md';
 
@@ -30,9 +30,12 @@ export default {
     assert.equal(await s.ev(`${mark} !== null`), true, 'the mark is still on the tab');
     assert.equal(await textOf(s, 'stat-autosave'), await word('statAutosaveFailed'), 'and the item still says it failed');
 
-    t.step('the disk is back; the next edit tries again, and a save that works clears both');
+    t.step('the disk is back; clicking Autosave: FAILED opens recovery and Retry clears both');
     await s.setBackend({ saveFile: null });
     await s.type('y');
+    await click(s, 'stat-autosave');
+    await waitShown(s, 'confirm-modal', { timeout: 9000 });
+    await click(s, 'confirm-modal-dontsave');
     await s.waitFor(`${mark} === null`, { timeout: 9000 });
     await itemSays('statAutosaveOn');
     const tab = (await s.state()).tabs[0];

@@ -28,6 +28,12 @@ const DISK_CONFLICT_SRC = extractSlice(
   '// "Load the file":'
 );
 
+const SAVE_FAILURE_SRC = extractSlice(
+  APP_SRC,
+  '// Maps a tab\'s failed save error to a clear recovery message in the active UI language.',
+  '// Opens recovery for the first failed dirty tab'
+);
+
 class FakeClassList {
   constructor(initial = []) {
     this._set = new Set(initial);
@@ -90,6 +96,7 @@ function createHarness(opts = {}) {
   });
 
   const win = {
+    DiskSync: require('./disk_sync.js'),
     addEventListener(type, fn, capture) {
       if (type === 'keydown') keyListeners.push({ fn, capture: Boolean(capture) });
     },
@@ -121,11 +128,13 @@ function createHarness(opts = {}) {
 
   vm.createContext(sandbox);
   const exportsObj = vm.runInContext(
-    `(function () {\n${CONFIRM_CORE_SRC}\n${DISK_CONFLICT_SRC}\nreturn {\n` +
+    `(function () {\n${CONFIRM_CORE_SRC}\n${DISK_CONFLICT_SRC}\n${SAVE_FAILURE_SRC}\nreturn {\n` +
       `  openConfirmModal,\n` +
       `  confirmSaveDialog,\n` +
       `  customConfirm,\n` +
       `  confirmDiskConflict,\n` +
+      `  confirmSaveFailure,\n` +
+      `  saveFailureMessage,\n` +
       `  confirmModalTaken,\n` +
       `  CONFIRM_KEY_GRACE_MS,\n` +
       `  getState: () => ({ confirmModalHydrating, hasRelease: confirmModalRelease !== null }),\n` +
@@ -387,6 +396,48 @@ test('hidden modal behind owner back is released cleanly by confirmModalTaken an
   // Triggering release again is a safe no-op
   h.triggerRelease();
   assert.equal(h.getState().hasRelease, false);
+});
+
+test('confirmSaveFailure sets up Save as / Retry / Cancel, focuses Save as, and returns busy when modal is taken', async () => {
+  const h = createHarness();
+
+  const p1 = h.confirmSaveFailure({ title: 'notes.md', saveError: '[permission_denied] read-only' });
+  await h.flushMicrotasks();
+  const modal = h.el('confirm-modal');
+  assert.equal(modal.classList.contains('hidden'), false);
+  assert.equal(modal.classList.contains('confirm-save-failure'), true);
+  assert.equal(h.el('confirm-modal-message').textContent, 'saveFailureMessagePermission:{"title":"notes.md"}');
+  assert.equal(h.el('confirm-modal-save').textContent, 'saveFailureSaveAs');
+  assert.equal(h.el('confirm-modal-dontsave').textContent, 'saveFailureRetry');
+  assert.equal(h.el('confirm-modal-cancel').textContent, 'btnCancel');
+  assert.equal(h.el('confirm-modal-ok').classList.contains('hidden'), true);
+
+  // Re-entrancy returns 'busy' so callers can fall back to an important toast
+  assert.equal(await h.confirmSaveFailure({ title: 'other.md', saveError: '[io] err' }), 'busy');
+
+  h.flushTimers();
+  assert.equal(h.doc.activeElement, h.el('confirm-modal-save'));
+
+  // Enter while Retry is focused resolves 'retry'
+  h.el('confirm-modal-dontsave').focus();
+  h.pressKey({ key: 'Enter' });
+  assert.equal(await p1, 'retry');
+  assert.equal(modal.classList.contains('hidden'), true);
+  assert.equal(modal.classList.contains('confirm-save-failure'), false);
+
+  // Clicking Save as resolves 'saveas'
+  const p2 = h.confirmSaveFailure({ title: 'locked.md', saveError: '[locked] in use' });
+  await h.flushMicrotasks();
+  assert.equal(h.el('confirm-modal-message').textContent, 'saveFailureMessageLocked:{"title":"locked.md"}');
+  h.el('confirm-modal-save').click();
+  assert.equal(await p2, 'saveas');
+
+  // Escape resolves 'cancel'
+  const p3 = h.confirmSaveFailure({ title: 'full.md', saveError: '[disk_full] no space' });
+  await h.flushMicrotasks();
+  assert.equal(h.el('confirm-modal-message').textContent, 'saveFailureMessageDiskFull:{"title":"full.md"}');
+  h.pressKey({ key: 'Escape' });
+  assert.equal(await p3, 'cancel');
 });
 
 queue.then(() => {

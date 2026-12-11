@@ -7831,6 +7831,7 @@
   function markSavedUpTo(tab, sent) {
     const now = getTabText(tab.id);
     tab.saveFailed = false; // this write worked (see the catch of saveTabNow)
+    tab.saveError = '';
     tab.isDirty = now !== null && now !== sent;
     if (tab.isDirty) armAutoSave(tab);
     else tab.autoSaveSince = 0; // nothing unsaved is waiting any more (see scheduleAutoSave)
@@ -7950,6 +7951,99 @@
     return true;
   }
 
+  // Maps a tab's failed save error to a clear recovery message in the active UI language.
+  function saveFailureMessage(tab) {
+    const title = (tab && tab.title) || t('untitled');
+    const info = window.DiskSync && typeof window.DiskSync.classifySaveError === 'function'
+      ? window.DiskSync.classifySaveError(tab && tab.saveError)
+      : { kind: 'io' };
+    const keyByKind = {
+      permission_denied: 'saveFailureMessagePermission',
+      locked: 'saveFailureMessageLocked',
+      not_found: 'saveFailureMessageNotFound',
+      disk_full: 'saveFailureMessageDiskFull',
+      io: 'saveFailureMessageIo',
+    };
+    return t(keyByKind[info.kind] || 'saveFailureMessageIo', { title });
+  }
+
+  // Recovery dialog for a failed save: 'saveas', 'retry', 'cancel', or 'busy' (when #confirm-modal is already open).
+  async function confirmSaveFailure(tab) {
+    return openConfirmModal({
+      busyResult: 'busy',
+      missingDomResult: 'cancel',
+      cancelResult: 'cancel',
+      setup(els) {
+        els.message.textContent = saveFailureMessage(tab);
+        if (els.save) {
+          els.save.textContent = t('saveFailureSaveAs');
+          els.save.classList.remove('hidden');
+          els.save.style.display = '';
+        }
+        if (els.dontSave) {
+          els.dontSave.textContent = t('saveFailureRetry');
+          els.dontSave.classList.remove('hidden');
+          els.dontSave.style.display = '';
+        }
+        if (els.ok) {
+          els.ok.classList.add('hidden');
+          els.ok.style.display = 'none';
+        }
+        if (els.cancel) {
+          els.cancel.textContent = t('btnCancel');
+          els.cancel.classList.remove('hidden');
+          els.cancel.style.display = '';
+        }
+        els.modal.classList.add('confirm-save-failure');
+      },
+      buttons(els, cleanup) {
+        if (els.save) els.save.onclick = () => cleanup('saveas');
+        if (els.dontSave) els.dontSave.onclick = () => cleanup('retry');
+      },
+      onKeyDown(e, els, cleanup) {
+        if (e.ctrlKey || e.altKey || e.metaKey || e.key !== 'Enter') return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.repeat) return;
+        const focused = document.activeElement;
+        if (focused === els.dontSave) cleanup('retry');
+        else if (focused === els.cancel || focused === els.close) cleanup('cancel');
+        else cleanup('saveas');
+      },
+      onCleanup(els) {
+        els.modal.classList.remove('confirm-save-failure');
+      },
+      getInitialFocus(els) {
+        return els.save;
+      },
+    });
+  }
+
+  // Opens recovery for the first failed dirty tab (preferring the active tab), or toggles autosave when healthy.
+  async function handleAutosaveStatusClick() {
+    const active = getActiveTab();
+    const failedTab = (active && active.saveFailed && active.isDirty)
+      ? active
+      : tabs.find((tb) => tb.saveFailed && tb.isDirty);
+    if (!failedTab) {
+      toggleAutoSave();
+      return;
+    }
+    if (failedTab.id !== activeTabId) selectTab(failedTab.id);
+    if (confirmModalTaken()) {
+      showMessage(`${t('saveError')}${goErr(failedTab.saveError || '')}`, 4000, { important: true });
+      return;
+    }
+    const choice = await confirmSaveFailure(failedTab);
+    if (choice === 'saveas') {
+      await saveTab(failedTab, true);
+    } else if (choice === 'retry') {
+      await saveTab(failedTab, false);
+    } else if (choice === 'busy') {
+      showMessage(`${t('saveError')}${goErr(failedTab.saveError || '')}`, 4000, { important: true });
+    }
+  }
+
   // The name a new note is saved under: "YYYY-MM-DD_<summary>.md" (the note's own date heading, else today) for a note that still has its
   // automatic title, else the title it has.
   function suggestedNoteName(tab) {
@@ -7998,6 +8092,8 @@
     // The file changed under this note's unsaved text: an automatic save would have to ask in the middle of typing, so it waits for
     // Ctrl+S (see flagDiskConflict).
     if (opts && opts.auto && tab.diskConflict && tab.path && !forceSaveAs) return false;
+    // The last save failed: pause repeating background autosaves until the user retries or saves under another name.
+    if (opts && opts.auto && tab.saveFailed && !forceSaveAs) return false;
     // The close prompt of this note is open: an automatic save would write the very text "Don't save" is about to throw away (see
     // askToSaveBeforeClosing, which starts the autosave again if the note stays).
     if (opts && opts.auto && tab.closePrompt) return false;
@@ -8081,11 +8177,21 @@
         return true;
       }
     } catch (e) {
-      showMessage(`${t('saveError')}${goErr(e.message || e)}`, 4000, { important: true });
-      // The toast is gone in four seconds: what stays says the text is NOT on disk (a mark on the tab, "failed" on the autosave
-      // item). The next keystroke arms the autosave again (onEditorInput), Ctrl+S tries at once; a save that works clears it.
+      const rawErr = String((e && e.message) || e || '');
+      // Keep the failure visible on the tab and status bar; background autosaves pause until the user resolves it.
       tab.saveFailed = true;
+      tab.saveError = rawErr;
       renderTabs();
+      if ((opts && opts.auto) || confirmModalTaken()) {
+        showMessage(`${t('saveError')}${goErr(rawErr)}`, 4000, { important: true });
+        return false;
+      }
+      const choice = await confirmSaveFailure(tab);
+      if (choice === 'saveas') return saveTabNow(tab, true, opts);
+      if (choice === 'retry') return saveTabNow(tab, false, opts);
+      if (choice === 'busy') {
+        showMessage(`${t('saveError')}${goErr(rawErr)}`, 4000, { important: true });
+      }
       return false;
     }
   }
@@ -8109,8 +8215,8 @@
       tab.autoSaveSince = 0;
       // Re-validate: the tab may have been closed, saved, or emptied of its
       // path in the time between scheduling and firing. One whose close prompt is
-      // open waits for the answer.
-      if (getTab(tab.id) === tab && !tab.closePrompt && tab.isDirty && (tab.path || canAutoCreate(tab)) && !tab.diskConflict) {
+      // open or whose last save failed waits for an explicit action.
+      if (getTab(tab.id) === tab && !tab.closePrompt && tab.isDirty && (tab.path || canAutoCreate(tab)) && !tab.diskConflict && !tab.saveFailed) {
         saveTab(tab, false, { auto: true });
       }
     }, delay);
@@ -8576,6 +8682,7 @@
     statAutosave.textContent = failed ? t('statAutosaveFailed') : (on ? t('statAutosaveOn') : t('statAutosaveOff'));
     statAutosave.title = failed ? t('statAutosaveFailedTooltip') : (on ? t('statAutosaveTooltip') : t('statAutosaveOffTooltip'));
     statAutosave.style.opacity = on || failed ? '1' : '0.6';
+    statAutosave.classList.toggle('status-autosave-failed', failed);
     statAutosave.setAttribute('aria-pressed', on ? 'true' : 'false');
   }
 
@@ -8672,7 +8779,7 @@
     if (config.general.autoSave) {
       // Pick up the edits made while autosave was off, in every note that has a file (not only the ones on screen)
       tabs.forEach((tb) => {
-        if (tb.isDirty) armAutoSave(tb);
+        if (tb.isDirty && !tb.saveFailed) armAutoSave(tb);
       });
     }
     const cfgAutosaveEl = document.getElementById('cfg-autosave');
@@ -16569,7 +16676,7 @@ OUTPUT FORMAT:
     });
   }
   if (statPii) statPii.onclick = () => togglePiiMask();
-  if (statAutosave) statAutosave.onclick = () => toggleAutoSave();
+  if (statAutosave) statAutosave.onclick = () => handleAutosaveStatusClick();
   if (statHighContrast) statHighContrast.onclick = () => toggleHighContrast();
   if (statZoom) {
     const zoomPopover = document.getElementById('zoom-popover');
