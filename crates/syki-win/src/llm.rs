@@ -213,14 +213,13 @@ fn is_timeout_error(err: &dyn std::error::Error) -> bool {
 fn redact_url_secrets(msg: &str) -> String {
     let mut out = msg.to_string();
     for marker in ["?key=", "&key="] {
-        while let Some(pos) = out.find(marker) {
+        if let Some(pos) = out.find(marker) {
             let val_start = pos + marker.len();
             let val_end = out[val_start..]
                 .find(|c: char| c == '&' || c == ':' || c == ' ' || c == '"' || c == '\'')
                 .map(|i| val_start + i)
                 .unwrap_or(out.len());
             out.replace_range(val_start..val_end, "[REDACTED]");
-            break;
         }
     }
     out
@@ -2783,5 +2782,34 @@ mod tests {
         assert_eq!(allow_val["isBlocked"], false);
         assert_eq!(allow_val["isWarning"], false);
         assert_eq!(allow_val["policyVerdict"], "allow");
+    }
+
+    #[test]
+    fn redact_url_secrets_handles_query_and_amp_markers() {
+        assert_eq!(
+            redact_url_secrets("https://example.com/v1?key=secret123&mode=fast"),
+            "https://example.com/v1?key=[REDACTED]&mode=fast"
+        );
+        assert_eq!(
+            redact_url_secrets("https://example.com/v1?mode=fast&key=secret456: failed"),
+            "https://example.com/v1?mode=fast&key=[REDACTED]: failed"
+        );
+        assert_eq!(
+            redact_url_secrets("https://example.com/v1?mode=fast"),
+            "https://example.com/v1?mode=fast"
+        );
+        // Repeated markers redact only the first match per marker to preserve exact behavior.
+        assert_eq!(
+            redact_url_secrets("https://a.test?key=first1&foo=1 https://b.test?key=second2"),
+            "https://a.test?key=[REDACTED]&foo=1 https://b.test?key=second2"
+        );
+        assert_eq!(
+            redact_url_secrets("https://a.test?x=1&key=first1 https://b.test?x=2&key=second2"),
+            "https://a.test?x=1&key=[REDACTED] https://b.test?x=2&key=second2"
+        );
+        assert_eq!(
+            redact_url_secrets("https://a.test?key=qsecret&key=asecret"),
+            "https://a.test?key=[REDACTED]&key=[REDACTED]"
+        );
     }
 }
