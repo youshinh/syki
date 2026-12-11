@@ -47,7 +47,7 @@
   // step away: each has a command in the palette (or the right-click menu), and the Settings list ticks it back in. Only a
   // profile with no saved config gets this; a saved layout, even an empty one, is never touched.
   const CALM_TOOLBAR_HIDDEN = [
-    'btn-open-folder', 'btn-voice-input', 'btn-quick-capture',
+    'btn-voice-input', 'btn-quick-capture',
     'btn-toggle-split', 'btn-preview-side', 'btn-agent-side', 'btn-zen', 'btn-fullscreen'
   ];
 

@@ -20,6 +20,9 @@
     const selectTab = deps.selectTab;
     const gotoLineNumber = deps.gotoLineNumber;
     const flashEditorLine = deps.flashEditorLine;
+    const getWorkspaceRootPath = typeof deps.getWorkspaceRootPath === 'function'
+      ? deps.getWorkspaceRootPath
+      : () => '';
     const dom = deps.dom || {};
     const isMac = typeof deps.isMac === 'function'
       ? !!deps.isMac()
@@ -72,6 +75,114 @@
     let scrapsFilterLoadSeq = 0;
     let scrapsJumpSeq = 0;
     let scrapsSearchFilterSent = null;  // the filter (object, or null) the list on screen was searched with
+    let scrapsSearchScope = 'scraps';   // 'folder' | 'scraps' | 'all'
+    let scrapsScopeWired = false;
+    let scrapsLastWorkspaceRoot = '';
+    let cachedScrapDir = '';
+
+    function currentWorkspaceRoot() {
+      const raw = getWorkspaceRootPath();
+      return typeof raw === 'string' ? raw.trim() : '';
+    }
+
+    function normalizeSlashPath(p) {
+      return String(p || '').replace(/\\/g, '/').replace(/\/+$/, '');
+    }
+
+    function displayResultPath(filePath, fileName) {
+      const root = currentWorkspaceRoot();
+      if (root && filePath) {
+        const normRoot = normalizeSlashPath(root);
+        const normFile = normalizeSlashPath(filePath);
+        if (normRoot && normFile.toLowerCase().startsWith(normRoot.toLowerCase() + '/')) {
+          return normFile.slice(normRoot.length + 1);
+        }
+      }
+      return fileName;
+    }
+
+    function resolveSearchRoots() {
+      const root = currentWorkspaceRoot();
+      if (!root || scrapsSearchScope === 'scraps') return undefined;
+      if (scrapsSearchScope === 'folder') return [root];
+      return cachedScrapDir ? [root, cachedScrapDir] : [root, ''];
+    }
+
+    function ensureScrapDirCached() {
+      if (cachedScrapDir || !(window.backend && typeof window.backend.getScrapDir === 'function')) return;
+      try {
+        Promise.resolve(window.backend.getScrapDir()).then((dir) => {
+          if (typeof dir === 'string' && dir.trim()) cachedScrapDir = dir.trim();
+        }).catch(() => {});
+      } catch (_) {}
+    }
+
+    function wireScrapsScopeUi() {
+      if (scrapsScopeWired || typeof document === 'undefined') return;
+      const bar = document.getElementById('scraps-search-scope');
+      if (!bar) return;
+      scrapsScopeWired = true;
+      [['scraps-scope-folder', 'folder'], ['scraps-scope-scraps', 'scraps'], ['scraps-scope-all', 'all']].forEach(([id, scope]) => {
+        const btn = document.getElementById(id);
+        if (btn) btn.addEventListener('click', () => setScrapsSearchScope(scope));
+      });
+    }
+
+    function paintScrapsSearchScope() {
+      if (typeof document === 'undefined') return;
+      const bar = document.getElementById('scraps-search-scope');
+      if (!bar) return;
+      const hasWorkspace = !!currentWorkspaceRoot();
+      bar.classList.toggle('hidden', !hasWorkspace);
+      if (!hasWorkspace) return;
+      [['scraps-scope-folder', 'folder'], ['scraps-scope-scraps', 'scraps'], ['scraps-scope-all', 'all']].forEach(([id, scope]) => {
+        const btn = document.getElementById(id);
+        if (!btn) return;
+        const active = scrapsSearchScope === scope;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+    }
+
+    function setScrapsSearchScope(scope) {
+      const next = (scope === 'folder' || scope === 'scraps' || scope === 'all') ? scope : 'scraps';
+      if (scrapsSearchInput && typeof scrapsSearchInput.focus === 'function') scrapsSearchInput.focus();
+      if (next === scrapsSearchScope) return;
+      scrapsSearchScope = next;
+      paintScrapsSearchScope();
+      if (scrapsFilterAreaOpen) {
+        loadScrapsFilterOptions();
+      } else {
+        scrapsFilterLoad = { status: 'idle', options: null, message: '' };
+      }
+      const q = scrapsSearchInput ? scrapsSearchInput.value.trim() : '';
+      clearTimeout(scrapsSearchDebounceTimer);
+      scrapsSearchSeq++;
+      if (!q) {
+        renderScrapsSearchResults([]);
+        return;
+      }
+      scrapsSearchFlattened = [];
+      scrapsSearchSelectedIndex = 0;
+      scrapsSearchStale = true;
+      runScrapsSearch(q);
+    }
+
+    function openScrapsScopeRow() {
+      const root = currentWorkspaceRoot();
+      if (!root) {
+        scrapsSearchScope = 'scraps';
+        scrapsLastWorkspaceRoot = '';
+      } else {
+        ensureScrapDirCached();
+        if (root !== scrapsLastWorkspaceRoot) {
+          scrapsLastWorkspaceRoot = root;
+          scrapsSearchScope = 'folder';
+        }
+      }
+      wireScrapsScopeUi();
+      paintScrapsSearchScope();
+    }
 
     function runScrapsSearch(q) {
       if (scrapsMeaningMode()) { runScrapsSemanticSearch(q); return; }
@@ -114,9 +225,13 @@
         }
         if (scrapsCombobox) scrapsCombobox.syncOptions(-1, { expanded: true, announce: false });
       };
+      const filter = scrapsFilterForSearch();
+      const roots = resolveSearchRoots();
       let req;
       try {
-        req = window.backend.searchScraps(q, 100, scrapsFilterForSearch());
+        req = roots
+          ? window.backend.searchScraps(q, 100, filter, roots)
+          : window.backend.searchScraps(q, 100, filter);
       } catch (err) {
         handleErr(err);
         return;
@@ -148,6 +263,7 @@
       clearTimeout(scrapsSearchDebounceTimer);
       scrapsSearchSeq++;
       openScrapsSearchExtras();
+      openScrapsScopeRow();
       openScrapsFilterRow();
       if (scrapsSearchInput) {
         scrapsSearchInput.value = seed;
@@ -323,10 +439,11 @@
         const endLine = item.match.endLine;
         const lines = view && endLine > item.match.lineNumber ? `${item.match.lineNumber}–${endLine}` : String(item.match.lineNumber);
         const heading = view && item.match.heading ? ` title="${escapeHtml(item.match.heading)}"` : '';
+        const displayFile = displayResultPath(item.filePath, item.fileName);
         return `
           <div class="scraps-match-item ${isSelected}" data-idx="${idx}"${heading}>
             <div class="scraps-match-header">
-              <span class="scraps-match-file">${escapeHtml(item.fileName)}</span>
+              <span class="scraps-match-file">${escapeHtml(displayFile)}</span>
               <span class="scraps-match-line">Ln ${lines}</span>
             </div>
             <div class="scraps-match-snippet">${escapeHtml(previewText)}</div>
@@ -476,9 +593,10 @@
       const seq = ++scrapsFilterLoadSeq;
       scrapsFilterLoad = { status: 'loading', options: null, message: '' };
       paintScrapsFilter();
+      const roots = resolveSearchRoots();
       let call;
       try {
-        call = Promise.resolve(window.backend.scrapFilterOptions());
+        call = Promise.resolve(roots ? window.backend.scrapFilterOptions(roots) : window.backend.scrapFilterOptions());
       } catch (err) {
         call = Promise.reject(err);
       }
@@ -801,6 +919,8 @@
       open: openScrapsSearchModal,
       close: closeScrapsSearchModal,
       setMode: setScrapsSearchMode,
+      setScope: setScrapsSearchScope,
+      getScope: () => scrapsSearchScope,
       openForRpc: openForRpc,
       jumpToScrap: jumpToScrap
     };

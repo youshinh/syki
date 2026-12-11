@@ -1326,6 +1326,9 @@
     outline: [
       'js/doc_outline.js?v=1.0.0',
     ],
+    workspace: [
+      'js/workspace_tree.js?v=1.0.0',
+    ],
   };
 
   const featureLoadPromises = new Map();
@@ -1387,6 +1390,41 @@
     });
     modalHydrationPromises.set(modalId, promise);
     return promise;
+  }
+
+  let workspaceSidebarHydrationPromise = null;
+  function ensureWorkspaceSidebarHydrated() {
+    const existing = document.getElementById('workspace-sidebar');
+    if (existing) return Promise.resolve(existing);
+    if (workspaceSidebarHydrationPromise) return workspaceSidebarHydrationPromise;
+    workspaceSidebarHydrationPromise = (async () => {
+      await ensureDeferredBootCss();
+      const resp = await fetch('partials/workspace-tree.html');
+      if (!resp.ok) throw new Error(`Failed to load workspace partial: HTTP ${resp.status}`);
+      const html = await resp.text();
+      let sidebarEl = document.getElementById('workspace-sidebar');
+      if (!sidebarEl) {
+        const tpl = document.createElement('template');
+        tpl.innerHTML = html.trim();
+        const workspaceEl = document.getElementById('workspace');
+        const leftStrip = document.getElementById('tab-index-left');
+        if (workspaceEl && leftStrip && leftStrip.parentNode === workspaceEl) {
+          leftStrip.insertAdjacentElement('afterend', tpl.content.firstElementChild);
+        } else if (workspaceEl) {
+          workspaceEl.prepend(tpl.content);
+        }
+        sidebarEl = document.getElementById('workspace-sidebar');
+      }
+      if (sidebarEl) {
+        translateDomSubtree(sidebarEl, false);
+        if (window.A11y && typeof window.A11y.refresh === 'function') window.A11y.refresh();
+      }
+      return sidebarEl;
+    })().catch((err) => {
+      workspaceSidebarHydrationPromise = null;
+      throw err;
+    });
+    return workspaceSidebarHydrationPromise;
   }
 
   let rendererLibsLoadingPromise = null;
@@ -2765,6 +2803,7 @@
     activePane = 'primary';
     updatePaneFocusClasses();
     renderTabs();
+    if (workspaceTree) workspaceTree.setActivePath(tab.path || '');
     cachedLineCount = 0;
     if (bootInitializing) {
       scheduleUpdateLineNumbers();
@@ -8025,6 +8064,96 @@
   // Workspace Notes for Ambient Context & Search
   let workspaceRootPath = '';
   let workspaceNotes = [];
+  let workspaceTree = null;
+
+  async function openWorkspaceNote(node) {
+    if (!node || !node.path) return;
+    if (isPreviewMode) {
+      await togglePreview();
+    }
+    let targetTab = findTabByPath(node.path);
+    if (targetTab) {
+      selectTab(targetTab.id);
+      if (editorEl) editorEl.focus();
+      return;
+    }
+    if (!window.backend || !window.backend.readFileByPath) return;
+    try {
+      const res = await window.backend.readFileByPath(node.path);
+      if (res) {
+        targetTab = findTabByPath(node.path);
+        if (!targetTab) {
+          targetTab = createTab(res.title || node.title || node.name, res.content || '', res.path || node.path, res.encoding || 'UTF-8');
+          targetTab.isAutoTitle = false;
+        }
+        selectTab(targetTab.id);
+        if (editorEl) editorEl.focus();
+      }
+    } catch (e) {
+      showMessage(`${t('openError')}${goErr(e.message || e)}`, 4000, { important: true });
+    }
+  }
+
+  async function createWorkspaceNoteInFolder(folderPath) {
+    const dir = folderPath || workspaceRootPath;
+    if (!dir || !window.backend || !window.backend.createNoteInFolder) return;
+    try {
+      const res = await window.backend.createNoteInFolder('', 'UTF-8', 'untitled.md', dir);
+      if (res && res.path) {
+        if (isPreviewMode) {
+          await togglePreview();
+        }
+        const tab = createTab(res.title || 'untitled.md', '', res.path, 'UTF-8');
+        tab.isAutoTitle = false;
+        selectTab(tab.id);
+        if (editorEl) editorEl.focus();
+        await loadWorkspaceFolder(dir, true);
+      }
+    } catch (e) {
+      showMessage(`${t('saveError')}${goErr(e.message || e)}`, 4000, { important: true });
+    }
+  }
+
+  async function ensureWorkspaceTreeReady() {
+    await Promise.all([
+      ensureWorkspaceSidebarHydrated(),
+      ensureFeature('workspace')
+    ]);
+    if (!workspaceTree && window.SykiWorkspaceTree) {
+      workspaceTree = window.SykiWorkspaceTree.create({
+        t: t,
+        escapeHtml: escapeHtml,
+        onOpenFile: (node) => { openWorkspaceNote(node); },
+        onRefresh: (root) => { if (root) loadWorkspaceFolder(root, false); },
+        onCreateNote: (root) => { createWorkspaceNoteInFolder(root); },
+        onVisibilityChange: (isOpen) => {
+          try {
+            localStorage.setItem('syki_workspace_sidebar_open', isOpen ? '1' : '0');
+          } catch (e) {}
+        },
+        onReturnFocusToEditor: () => {
+          const ed = getActiveEditor();
+          if (ed) ed.focus();
+        }
+      });
+    }
+    return workspaceTree;
+  }
+
+  async function toggleWorkspaceSidebar() {
+    if (!workspaceRootPath) {
+      await openFolder();
+      return;
+    }
+    const tree = await ensureWorkspaceTreeReady();
+    if (!tree) return;
+    const nowOpen = tree.toggle();
+    if (nowOpen) {
+      const active = getActiveTab();
+      tree.setWorkspace(workspaceRootPath, workspaceNotes);
+      tree.setActivePath(active && active.path ? active.path : '');
+    }
+  }
 
   async function openFolder() {
     if (!window.backend || !window.backend.openFolder) return;
@@ -8047,7 +8176,10 @@
 
     if (window.backend && window.backend.scanFolderFiles) {
       try {
-        const entries = await window.backend.scanFolderFiles(folderPath);
+        const [entries, tree] = await Promise.all([
+          window.backend.scanFolderFiles(folderPath),
+          ensureWorkspaceTreeReady()
+        ]);
         if (entries && Array.isArray(entries)) {
           workspaceNotes = entries.map(n => ({
             ...n,
@@ -8055,6 +8187,18 @@
             _lowerSnippet: (n.snippet || '').toLowerCase(),
             _lowerRel: (n.relPath || '').toLowerCase()
           }));
+          if (tree) {
+            tree.setWorkspace(folderPath, entries);
+            const active = getActiveTab();
+            tree.setActivePath(active && active.path ? active.path : '');
+            let shouldOpen = !quiet;
+            if (quiet) {
+              try {
+                shouldOpen = localStorage.getItem('syki_workspace_sidebar_open') !== '0';
+              } catch (e) { shouldOpen = true; }
+            }
+            tree.setOpen(shouldOpen);
+          }
           if (!quiet) showMessage(t('folderLoaded', { count: entries.length }), 3000);
           triggerAmbientContextImmediate();
         }
@@ -12829,6 +12973,13 @@ OUTPUT FORMAT:
         iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>',
         action: () => openFolder()
       },
+      {
+        id: 'cmd_toggle_workspace_sidebar',
+        title: t('workspaceToggleSidebarCmd'),
+        desc: t('workspaceToggleSidebarDesc'),
+        iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>',
+        action: () => toggleWorkspaceSidebar()
+      },
       ...basicPaletteCommands(),
       {
         id: 'cmd_ask_ai',
@@ -14435,6 +14586,7 @@ OUTPUT FORMAT:
       saveSessionDebounced: saveSessionDebounced,
       gotoLineNumber: gotoLineNumber,
       flashEditorLine: flashEditorLine,
+      getWorkspaceRootPath: function () { return workspaceRootPath; },
       openAiModelsSettings: openAiModelsSettings,
       rememberCloudConsent: rememberCloudConsent,
       onDeepDialogChange: function (open) { deepDialogOpen = open; },
@@ -14939,6 +15091,13 @@ OUTPUT FORMAT:
     if (matchShortcut(e, config.shortcuts && config.shortcuts.openFolder)) {
       e.preventDefault();
       openFolder();
+      return;
+    }
+
+    // Toggle Workspace Explorer Sidebar (Ctrl+Shift+E / Cmd+Shift+E)
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && (e.key === 'E' || e.key === 'e')) {
+      e.preventDefault();
+      toggleWorkspaceSidebar();
       return;
     }
 
