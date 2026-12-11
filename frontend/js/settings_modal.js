@@ -16,6 +16,94 @@
     let modelTabInitialized = false;
     let providerDetectReqToken = 0;
     let openerEl = null;
+    const boundSettingsTablists = new WeakSet();
+
+    function getTabStrip() {
+      return (win && win.TabStrip) || global.TabStrip || null;
+    }
+
+    function syncTabEntries(listEl, entries, activeId) {
+      const valid = entries.filter((entry) => entry && entry.btn);
+      const TS = getTabStrip();
+      if (TS && typeof TS.syncTablist === 'function') {
+        TS.syncTablist({
+          listEl,
+          tabs: valid.map((entry) => entry.btn),
+          getId: (_btn, i) => valid[i].id,
+          activeId,
+          getPanel: (_btn, i) => valid[i].panel || null,
+        });
+        // Also ensure panels without a matching button stay synchronized.
+        entries.forEach((entry) => {
+          if (!entry || entry.btn || !entry.panel) return;
+          if (entry.panel.classList && typeof entry.panel.classList.toggle === 'function') {
+            entry.panel.classList.toggle('hidden', entry.id !== activeId);
+          }
+        });
+        return;
+      }
+      const hasActive = valid.some((entry) => entry.id === activeId);
+      valid.forEach((entry, idx) => {
+        const isActive = entry.id === activeId;
+        const isFocusable = isActive || (!hasActive && idx === 0);
+        if (entry.btn.classList && typeof entry.btn.classList.toggle === 'function') {
+          entry.btn.classList.toggle('active', isActive);
+        }
+        if (typeof entry.btn.setAttribute === 'function') {
+          entry.btn.setAttribute('role', 'tab');
+          entry.btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+          entry.btn.setAttribute('tabindex', isFocusable ? '0' : '-1');
+        }
+      });
+      entries.forEach((entry) => {
+        if (!entry || !entry.panel) return;
+        const isActive = entry.id === activeId;
+        if (entry.panel.classList && typeof entry.panel.classList.toggle === 'function') {
+          entry.panel.classList.toggle('hidden', !isActive);
+        }
+        if (typeof entry.panel.setAttribute === 'function') {
+          entry.panel.setAttribute('role', 'tabpanel');
+        }
+      });
+    }
+
+    function getSettingsTabEntries(els) {
+      return [
+        { id: 'general', btn: els.tabBtnGeneral, panel: els.paneGeneral },
+        { id: 'model', btn: els.tabBtnModel, panel: els.paneModel },
+        { id: 'agent', btn: els.tabBtnAgent, panel: els.paneAgent },
+        { id: 'sync', btn: els.tabBtnSync, panel: els.paneSync },
+        { id: 'shortcuts', btn: els.tabBtnShortcuts, panel: els.paneShortcuts },
+      ];
+    }
+
+    function ensureSettingsTablistBound(settingsModal) {
+      const tablistEl = settingsModal && typeof settingsModal.querySelector === 'function'
+        ? settingsModal.querySelector('.settings-tabs')
+        : null;
+      if (!tablistEl || boundSettingsTablists.has(tablistEl)) return tablistEl;
+      const TS = getTabStrip();
+      if (!TS || typeof TS.bindTablist !== 'function') return tablistEl;
+      boundSettingsTablists.add(tablistEl);
+      TS.bindTablist({
+        listEl: tablistEl,
+        orientation: 'horizontal',
+        activation: 'auto',
+        getTabs: () => {
+          const curEls = deps.getElements ? deps.getElements() : {};
+          return getSettingsTabEntries(curEls).map((e) => e.btn).filter(Boolean);
+        },
+        getId: (btn) => {
+          const curEls = deps.getElements ? deps.getElements() : {};
+          const match = getSettingsTabEntries(curEls).find((e) => e.btn === btn);
+          return match ? match.id : (btn && btn.id ? btn.id.replace(/^tab-btn-/, '') : '');
+        },
+        onActivate: (id) => {
+          if (id) switchTab(id);
+        },
+      });
+      return tablistEl;
+    }
 
     function isRestorableOpener(el) {
       if (!el || typeof el.focus !== 'function') return false;
@@ -58,20 +146,12 @@
         paneShortcuts,
       } = els;
 
-      // 0ms immediate UI switch: toggle tab highlight & pane visibility without blocking
-      if (tabBtnGeneral) tabBtnGeneral.classList.toggle('active', tabName === 'general');
-      if (tabBtnModel) tabBtnModel.classList.toggle('active', tabName === 'model');
-      if (tabBtnAgent) tabBtnAgent.classList.toggle('active', tabName === 'agent');
-      if (tabBtnSync) tabBtnSync.classList.toggle('active', tabName === 'sync');
-      if (tabBtnShortcuts) tabBtnShortcuts.classList.toggle('active', tabName === 'shortcuts');
+      // 0ms immediate UI switch: toggle tab highlight, ARIA tablist state, & pane visibility without blocking
+      const tablistEl = ensureSettingsTablistBound(settingsModal);
+      syncTabEntries(tablistEl, getSettingsTabEntries(els), tabName);
 
-      if (paneGeneral) paneGeneral.classList.toggle('hidden', tabName !== 'general');
       if (paneText) paneText.classList.toggle('hidden', true);
       if (paneImage) paneImage.classList.toggle('hidden', true);
-      if (paneModel) paneModel.classList.toggle('hidden', tabName !== 'model');
-      if (paneAgent) paneAgent.classList.toggle('hidden', tabName !== 'agent');
-      if (paneSync) paneSync.classList.toggle('hidden', tabName !== 'sync');
-      if (paneShortcuts) paneShortcuts.classList.toggle('hidden', tabName !== 'shortcuts');
 
       const modalBody = settingsModal ? settingsModal.querySelector('.modal-body') : null;
       if (modalBody) {
@@ -240,6 +320,9 @@
       const tierSelectEl = byId('cfg-text-tier-select');
       const tierTabsEl = byId('ai-tier-tabs');
       if (tierSelectEl) {
+        const getTierBtns = () => (tierTabsEl && typeof tierTabsEl.querySelectorAll === 'function'
+          ? Array.from(tierTabsEl.querySelectorAll('.ai-tier-tab'))
+          : []);
         const applyTextTierPanel = () => {
           const val = tierSelectEl.value || 'standard';
           const panels = {
@@ -247,16 +330,16 @@
             fast: byId('text-tier-panel-fast'),
             thinking: byId('text-tier-panel-thinking'),
           };
-          Object.entries(panels).forEach(([k, el]) => {
-            if (el) el.classList.toggle('hidden', k !== val);
+          const btns = getTierBtns();
+          const btnByTier = {};
+          btns.forEach((btn) => {
+            if (btn && btn.dataset && btn.dataset.tier) btnByTier[btn.dataset.tier] = btn;
           });
-          if (tierTabsEl && typeof tierTabsEl.querySelectorAll === 'function') {
-            tierTabsEl.querySelectorAll('.ai-tier-tab').forEach((btn) => {
-              const active = btn.dataset.tier === val;
-              btn.classList.toggle('active', active);
-              btn.setAttribute('aria-selected', active ? 'true' : 'false');
-            });
-          }
+          syncTabEntries(tierTabsEl, [
+            { id: 'standard', btn: btnByTier.standard || null, panel: panels.standard },
+            { id: 'fast', btn: btnByTier.fast || null, panel: panels.fast },
+            { id: 'thinking', btn: btnByTier.thinking || null, panel: panels.thinking },
+          ], val);
         };
         tierSelectEl.value = 'standard';
         applyTextTierPanel();
@@ -265,11 +348,26 @@
           tierSelectEl.addEventListener('change', applyTextTierPanel);
           if (tierTabsEl) {
             tierTabsEl.addEventListener('click', (e) => {
-              const btn = e.target.closest('.ai-tier-tab');
-              if (!btn || !btn.dataset.tier) return;
+              const btn = e.target && typeof e.target.closest === 'function' ? e.target.closest('.ai-tier-tab') : null;
+              if (!btn || !btn.dataset || !btn.dataset.tier) return;
               tierSelectEl.value = btn.dataset.tier;
               applyTextTierPanel();
             });
+            const TS = getTabStrip();
+            if (TS && typeof TS.bindTablist === 'function') {
+              TS.bindTablist({
+                listEl: tierTabsEl,
+                orientation: 'horizontal',
+                activation: 'auto',
+                getTabs: getTierBtns,
+                getId: (btn) => (btn && btn.dataset && btn.dataset.tier) || '',
+                onActivate: (tier) => {
+                  if (!tier) return;
+                  tierSelectEl.value = tier;
+                  applyTextTierPanel();
+                },
+              });
+            }
           }
         }
       }

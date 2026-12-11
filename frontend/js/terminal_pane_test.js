@@ -1220,6 +1220,97 @@ function makeMockEnv() {
     console.log('PASS: incremental PTY decoding handles split CSI/OSC, unterminated OSC, split UTF-8, split signals, and round resets');
   }
 
+  // Test: renderRightTabs sets roving tabindex, dataset.agentSessionId, keeps .agent-tab-add as native button, and preserves focus across rebuilds
+  {
+    const envTabs = makeMockEnv();
+    let seq = 0;
+    const ctrlTabs = TP.createController({
+      doc: envTabs.doc,
+      win: envTabs.win,
+      submitDelayMs: 0,
+      startupReadyDelayMs: 0,
+      backend: {
+        ptyStartWithOptions: async (_e, preset, dir) => JSON.stringify({ id: `sess-${++seq}`, preset, dir }),
+        ptyWrite: async () => {},
+        ptyResize: async () => {},
+        ptyClose: async () => {}
+      }
+    });
+    await ctrlTabs.openPane(envTabs.root, { skipLauncher: true });
+    await ctrlTabs.startSession('agy', '/repo', { preserveFocus: true });
+    await ctrlTabs.startSession('codex', '/repo', { preserveFocus: true });
+
+    const tabList = envTabs.doc.createElement('div');
+    tabList.contains = function (node) {
+      for (let n = node; n; n = n.parentElement) {
+        if (n === this) return true;
+      }
+      return false;
+    };
+    Object.defineProperty(tabList, 'innerHTML', {
+      get: () => '',
+      set: (v) => {
+        if (v === '') {
+          if (tabList.contains(envTabs.doc.activeElement)) envTabs.doc.activeElement = envTabs.doc.body || null;
+          tabList.children = [];
+        }
+      }
+    });
+    const origCreate = envTabs.doc.createElement;
+    envTabs.doc.createElement = (tag) => {
+      const el = origCreate(tag);
+      el.getAttribute = (k) => (k in el._attrs ? el._attrs[k] : null);
+      const origFocus = el.focus ? el.focus.bind(el) : null;
+      el.focus = () => {
+        envTabs.doc.activeElement = el;
+        if (origFocus) origFocus();
+      };
+      return el;
+    };
+
+    ctrlTabs.renderRightTabs(tabList);
+    assert.strictEqual(tabList.children.length, 3, '2 session items + 1 add button');
+    const item1 = tabList.children[0];
+    const item2 = tabList.children[1];
+    const addBtn = tabList.children[2];
+    assert.strictEqual(item1.dataset.agentSessionId, 'sess-1');
+    assert.strictEqual(item2.dataset.agentSessionId, 'sess-2');
+    const sel1 = item1.children[0];
+    const sel2 = item2.children[0];
+    assert.strictEqual(sel1.getAttribute('role'), 'tab');
+    assert.strictEqual(sel1.getAttribute('aria-selected'), 'false');
+    assert.strictEqual(sel1.getAttribute('tabindex'), '-1');
+    assert.strictEqual(sel2.getAttribute('role'), 'tab');
+    assert.strictEqual(sel2.getAttribute('aria-selected'), 'true');
+    assert.strictEqual(sel2.getAttribute('tabindex'), '0');
+    assert.strictEqual(addBtn.className.includes('agent-tab-add'), true);
+    assert.strictEqual(addBtn.getAttribute('role'), null, '.agent-tab-add must not have role=tab');
+
+    // Focus inactive tab sess-1, then rebuild: focus must remain on sess-1's new selectBtn
+    sel1.focus();
+    assert.strictEqual(envTabs.doc.activeElement, sel1);
+    ctrlTabs.renderRightTabs(tabList);
+    const rebuiltSel1 = tabList.children[0].children[0];
+    assert.strictEqual(envTabs.doc.activeElement, rebuiltSel1, 'rebuild preserves focus on same agent session tab');
+
+    // Close focused inactive session sess-1, then rebuild: focus must move to neighboring tab sess-2 (not dropped)
+    await ctrlTabs.closeSession('sess-1');
+    ctrlTabs.renderRightTabs(tabList);
+    assert.strictEqual(tabList.children.length, 2, '1 remaining session + 1 add button');
+    const remainingSel = tabList.children[0].children[0];
+    assert.strictEqual(tabList.children[0].dataset.agentSessionId, 'sess-2');
+    assert.strictEqual(envTabs.doc.activeElement, remainingSel, 'closing focused tab moves focus to neighboring tab');
+
+    // Close last session sess-2 while focused: focus moves to .agent-tab-add
+    await ctrlTabs.closeSession('sess-2');
+    ctrlTabs.renderRightTabs(tabList);
+    assert.strictEqual(tabList.children.length, 1);
+    assert.strictEqual(envTabs.doc.activeElement, tabList.children[0], 'closing last tab moves focus to .agent-tab-add');
+
+    passed++;
+    console.log('PASS: renderRightTabs maintains roving tabindex, dataset.agentSessionId, native add button, and focus preservation');
+  }
+
   console.log('\n' + passed + ' passed, 0 failed');
 })().catch((e) => {
   console.error(e);

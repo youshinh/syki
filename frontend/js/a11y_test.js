@@ -1114,4 +1114,60 @@ function makeFakeDom(lang) {
   console.log('PASS: Floating-bar badges use native buttons, scraps filter has native Tab order, and EN/JA hints reflect Alt+M / Shift+Enter.');
 }
 
+// 14. Settings tabs & AI tier tabs ARIA tablist markup, EN/JA i18n keys, and .agent-tab-add guard in markTabs
+{
+  const settingsHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'partials', 'settings-modal.html'), 'utf8');
+
+  assert.match(
+    settingsHtml,
+    /<div\b[^>]*class="settings-tabs"[^>]*role="tablist"[^>]*data-i18n-aria-label="settingsTabsAria"/,
+    '.settings-tabs must expose role="tablist" and data-i18n-aria-label="settingsTabsAria"'
+  );
+  assert.match(
+    settingsHtml,
+    /<div\b[^>]*id="ai-tier-tabs"[^>]*role="tablist"[^>]*data-i18n-aria-label="aiTierTabsAria"/,
+    '#ai-tier-tabs must expose role="tablist" and data-i18n-aria-label="aiTierTabsAria"'
+  );
+  assert.ok(
+    !settingsHtml.includes('aria-label="モデル種別"'),
+    '#ai-tier-tabs must not hardcode Japanese aria-label="モデル種別"'
+  );
+
+  for (const [tabId, paneId, selected, tabIdx] of [
+    ['tab-btn-general', 'pane-general', 'true', '0'],
+    ['tab-btn-model', 'pane-model', 'false', '-1'],
+    ['tab-btn-agent', 'pane-agent', 'false', '-1'],
+    ['tab-btn-sync', 'pane-sync', 'false', '-1'],
+    ['tab-btn-shortcuts', 'pane-shortcuts', 'false', '-1'],
+    ['ai-tier-tab-standard', 'text-tier-panel-standard', 'true', '0'],
+    ['ai-tier-tab-fast', 'text-tier-panel-fast', 'false', '-1'],
+    ['ai-tier-tab-thinking', 'text-tier-panel-thinking', 'false', '-1'],
+  ]) {
+    const btnMatch = settingsHtml.match(new RegExp('<button\\b[^>]*\\bid="' + tabId + '"[^>]*>'));
+    assert.ok(btnMatch, 'Missing tab button #' + tabId);
+    assert.match(btnMatch[0], /\brole="tab"/, '#' + tabId + ' must have role="tab"');
+    assert.match(btnMatch[0], new RegExp('\\baria-selected="' + selected + '"'), '#' + tabId + ' aria-selected');
+    assert.match(btnMatch[0], new RegExp('\\baria-controls="' + paneId + '"'), '#' + tabId + ' aria-controls');
+    assert.match(btnMatch[0], new RegExp('\\btabindex="' + tabIdx + '"'), '#' + tabId + ' roving tabindex');
+
+    const paneMatch = settingsHtml.match(new RegExp('<div\\b[^>]*\\bid="' + paneId + '"[^>]*>'));
+    assert.ok(paneMatch, 'Missing tabpanel #' + paneId);
+    assert.match(paneMatch[0], /\brole="tabpanel"/, '#' + paneId + ' must have role="tabpanel"');
+    assert.match(paneMatch[0], new RegExp('\\baria-labelledby="' + tabId + '"'), '#' + paneId + ' aria-labelledby');
+  }
+
+  for (const lang of ['en', 'ja']) {
+    assert.ok(I18N[lang].settingsTabsAria && I18N[lang].settingsTabsAria.length > 0, `${lang}.settingsTabsAria must be defined`);
+    assert.ok(I18N[lang].aiTierTabsAria && I18N[lang].aiTierTabsAria.length > 0, `${lang}.aiTierTabsAria must be defined`);
+  }
+  assert.notStrictEqual(I18N.en.aiTierTabsAria, I18N.ja.aiTierTabsAria, 'EN and JA aiTierTabsAria should be localized');
+  assert.notStrictEqual(I18N.en.settingsTabsAria, I18N.ja.settingsTabsAria, 'EN and JA settingsTabsAria should be localized');
+
+  // Verify markTabs leaves .agent-tab-add without role="tab"
+  const a11ySrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'a11y.js'), 'utf8');
+  assert.match(a11ySrc, /classList\.contains\('agent-tab-add'\)/, 'markTabs must explicitly guard .agent-tab-add');
+
+  console.log('PASS: Settings tabs and AI tier tabs ARIA markup, EN/JA i18n keys, and .agent-tab-add guard verified.');
+}
+
 console.log('a11y_test: all assertions passed');

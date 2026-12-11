@@ -359,6 +359,11 @@
         const isRight = list.id === 'tabs-list-right';
         setAttr(list, 'aria-label', isRight ? phrase('tabIndexRightAria', 'Tabs of the right page') : (two ? phrase('tabIndexLeftAria', 'Tabs of the left page') : phrase('allTabsHead', 'Tabs')));
         list.querySelectorAll('.tab-item').forEach(function (t) {
+          if (t.classList && t.classList.contains('agent-tab-add')) {
+            if (t.getAttribute('role') === 'tab') rmAttr(t, 'role');
+            rmAttr(t, 'aria-selected');
+            return;
+          }
           const select = t.querySelector('.tab-select');
           if (!select) return;
           setAttr(t, 'role', 'none');

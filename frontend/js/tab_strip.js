@@ -169,10 +169,200 @@
     return { width: Math.round(Math.min(PINNED_MAX, Math.max(PINNED_MIN, n))), unpin: n < PINNED_UNPIN };
   }
 
+  // ---- shared ARIA tablist helper -----------------------------------------------------------------------------------------------
+
+  function setAttrIfChanged(el, name, value) {
+    if (!el || typeof el.setAttribute !== 'function') return;
+    if (typeof el.getAttribute === 'function' && el.getAttribute(name) === value) return;
+    el.setAttribute(name, value);
+  }
+
+  function defaultTabId(tab, idx) {
+    if (!tab) return String(idx);
+    if (tab.dataset) {
+      if (tab.dataset.tabId !== undefined) return String(tab.dataset.tabId);
+      if (tab.dataset.agentSessionId !== undefined) return String(tab.dataset.agentSessionId);
+      if (tab.dataset.tier !== undefined) return String(tab.dataset.tier);
+    }
+    return tab.id ? String(tab.id) : String(idx);
+  }
+
+  function resolveTabList(tabsOrFn) {
+    const raw = typeof tabsOrFn === 'function' ? tabsOrFn() : tabsOrFn;
+    if (!raw) return [];
+    return Array.prototype.filter.call(raw, Boolean);
+  }
+
+  function isImeComposing(e) {
+    return !!(e && (e.isComposing || e.keyCode === 229));
+  }
+
+  // Synchronizes ARIA tablist/tab/tabpanel attributes, roving tabindex, and active/hidden classes.
+  // Safe with minimal test doubles: every DOM method is guarded before calling.
+  function syncTablist(opts) {
+    const o = opts || {};
+    const listEl = o.listEl || null;
+    if (listEl) {
+      setAttrIfChanged(listEl, 'role', 'tablist');
+      if (o.orientation) setAttrIfChanged(listEl, 'aria-orientation', o.orientation);
+    }
+
+    const tabs = resolveTabList(o.tabs || o.getTabs);
+    const getId = typeof o.getId === 'function' ? o.getId : defaultTabId;
+    const getPanel = typeof o.getPanel === 'function'
+      ? o.getPanel
+      : (o.panels
+        ? (tab, idx, id) => (typeof o.panels.get === 'function' ? o.panels.get(id) : o.panels[id])
+        : null);
+    const focusTargetOf = typeof o.focusTargetOf === 'function' ? o.focusTargetOf : (tab) => tab;
+    const activeClass = o.activeClass !== undefined ? o.activeClass : 'active';
+    const hiddenClass = o.hiddenClass !== undefined ? o.hiddenClass : 'hidden';
+    const toggleClass = o.toggleClass !== false;
+    const togglePanel = o.togglePanel !== false;
+
+    let activeIdx = -1;
+    if (typeof o.isSelected === 'function') {
+      for (let i = 0; i < tabs.length; i++) {
+        if (o.isSelected(tabs[i], i, getId(tabs[i], i))) { activeIdx = i; break; }
+      }
+    } else if (o.activeId !== undefined && o.activeId !== null) {
+      const want = String(o.activeId);
+      for (let i = 0; i < tabs.length; i++) {
+        if (String(getId(tabs[i], i)) === want) { activeIdx = i; break; }
+      }
+    }
+    const focusIdx = activeIdx >= 0 ? activeIdx : (tabs.length > 0 && !o.allowNoneFocusable ? 0 : -1);
+
+    for (let i = 0; i < tabs.length; i++) {
+      const tab = tabs[i];
+      const id = getId(tab, i);
+      const isActive = i === activeIdx;
+      const target = focusTargetOf(tab) || tab;
+
+      setAttrIfChanged(target, 'role', 'tab');
+      setAttrIfChanged(target, 'aria-selected', isActive ? 'true' : 'false');
+      setAttrIfChanged(target, 'tabindex', i === focusIdx ? '0' : '-1');
+
+      if (toggleClass && activeClass && tab.classList && typeof tab.classList.toggle === 'function') {
+        tab.classList.toggle(activeClass, isActive);
+      }
+
+      if (getPanel) {
+        const panel = getPanel(tab, i, id);
+        if (panel) {
+          if (panel.id) setAttrIfChanged(target, 'aria-controls', String(panel.id));
+          setAttrIfChanged(panel, 'role', 'tabpanel');
+          if (target.id) setAttrIfChanged(panel, 'aria-labelledby', String(target.id));
+          if (togglePanel && hiddenClass && panel.classList && typeof panel.classList.toggle === 'function') {
+            panel.classList.toggle(hiddenClass, !isActive);
+          }
+        }
+      }
+    }
+
+    return { activeIndex: activeIdx, focusIndex: focusIdx, count: tabs.length };
+  }
+
+  // Wires keyboard navigation (Arrow keys, Home, End, optional Enter/Space & Delete) onto a tablist element.
+  // Supports activation: 'auto' (arrow keys move focus and activate) and 'manual' (arrow keys move focus only; Enter/Space activates).
+  function bindTablist(opts) {
+    const o = opts || {};
+    const listEl = o.listEl || null;
+    const activation = o.activation === 'manual' ? 'manual' : 'auto';
+    const getTabs = typeof o.getTabs === 'function' ? o.getTabs : () => resolveTabList(o.tabs);
+    const getId = typeof o.getId === 'function' ? o.getId : defaultTabId;
+    const focusTargetOf = typeof o.focusTargetOf === 'function' ? o.focusTargetOf : (tab) => tab;
+    const ignoreActivationTarget = typeof o.ignoreActivationTarget === 'function' ? o.ignoreActivationTarget : null;
+
+    if (listEl) {
+      setAttrIfChanged(listEl, 'role', 'tablist');
+      if (o.orientation) setAttrIfChanged(listEl, 'aria-orientation', o.orientation);
+    }
+
+    function findTabIndex(node, tabs) {
+      if (!node || !tabs.length) return -1;
+      if (typeof o.tabOfNode === 'function') {
+        const found = o.tabOfNode(node, tabs);
+        return found ? tabs.indexOf(found) : -1;
+      }
+      for (let n = node; n; n = n.parentElement) {
+        const idx = tabs.indexOf(n);
+        if (idx >= 0) return idx;
+        if (n === listEl) break;
+      }
+      return -1;
+    }
+
+    function focusTab(tab) {
+      const target = focusTargetOf(tab) || tab;
+      if (target && typeof target.focus === 'function') target.focus();
+    }
+
+    function handleKeyDown(e) {
+      if (!e || isImeComposing(e) || e.ctrlKey || e.metaKey) return false;
+      const tabs = resolveTabList(getTabs);
+      if (!tabs.length) return false;
+      const idx = findTabIndex(e.target, tabs);
+      if (idx < 0) return false;
+      const currentTab = tabs[idx];
+      const currentId = getId(currentTab, idx);
+
+      if (e.key === 'Enter' || e.key === ' ') {
+        if (ignoreActivationTarget && ignoreActivationTarget(e.target)) return false;
+        if (activation === 'manual' || o.activateOnEnterSpace) {
+          if (typeof e.preventDefault === 'function') e.preventDefault();
+          if (typeof o.onActivate === 'function') o.onActivate(currentId, currentTab, idx, e);
+          return true;
+        }
+        return false;
+      }
+
+      if (e.altKey) return false;
+
+      if (e.key === 'Delete' && typeof o.onDelete === 'function') {
+        if (typeof e.preventDefault === 'function') e.preventDefault();
+        o.onDelete(currentId, currentTab, idx, e);
+        return true;
+      }
+
+      const nextIdx = keyMove(e.key, idx, tabs.length);
+      if (nextIdx < 0) return false;
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+
+      const nextTab = tabs[nextIdx];
+      const nextId = getId(nextTab, nextIdx);
+      if (activation === 'auto') {
+        if (typeof o.onActivate === 'function') o.onActivate(nextId, nextTab, nextIdx, e);
+        focusTab(nextTab);
+      } else {
+        focusTab(nextTab);
+        if (typeof o.onFocusMove === 'function') o.onFocusMove(nextId, nextTab, nextIdx, e);
+      }
+      return true;
+    }
+
+    if (listEl && typeof listEl.addEventListener === 'function') {
+      listEl.addEventListener('keydown', handleKeyDown);
+    }
+
+    return {
+      sync(activeId) {
+        return syncTablist(Object.assign({}, o, { activeId: activeId }));
+      },
+      handleKeyDown,
+      destroy() {
+        if (listEl && typeof listEl.removeEventListener === 'function') {
+          listEl.removeEventListener('keydown', handleKeyDown);
+        }
+      }
+    };
+  }
+
   const api = {
     MIX_FLOOR, MIX_BASE, MIX_STEP, MAX_DISTANCE,
     PINNED_DEFAULT, PINNED_MIN, PINNED_MAX, PINNED_UNPIN,
-    stripsFor, distanceOf, mixFor, keyMove, dropTarget, reorder, reconcile, pinnedWidth
+    stripsFor, distanceOf, mixFor, keyMove, dropTarget, reorder, reconcile, pinnedWidth,
+    syncTablist, bindTablist
   };
   global.TabStrip = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

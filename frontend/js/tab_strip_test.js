@@ -236,6 +236,171 @@ check('reconcile: no tabs at all empties the list and the cache', () => {
   assert.strictEqual(s.cache.size, 0);
 });
 
+// ---- shared ARIA tablist helper ---------------------------------------------------------------------------
+function makeTabNode(id, dataset = {}) {
+  const attrs = {};
+  const classes = new Set();
+  const listeners = {};
+  return {
+    id,
+    dataset,
+    parentElement: null,
+    focused: false,
+    classList: {
+      toggle: (k, force) => { if (force) classes.add(k); else classes.delete(k); return !!force; },
+      contains: (k) => classes.has(k),
+    },
+    getAttribute: (k) => (k in attrs ? attrs[k] : null),
+    setAttribute: (k, v) => { attrs[k] = String(v); },
+    addEventListener: (ev, fn) => { listeners[ev] = listeners[ev] || []; listeners[ev].push(fn); },
+    removeEventListener: (ev, fn) => {
+      if (!listeners[ev]) return;
+      listeners[ev] = listeners[ev].filter((f) => f !== fn);
+    },
+    dispatch: (ev, payload) => (listeners[ev] || []).forEach((fn) => fn(payload)),
+    focus() { this.focused = true; },
+  };
+}
+
+check('syncTablist: sets role, aria-selected, roving tabindex, aria-controls, tabpanel role, and aria-labelledby', () => {
+  const listEl = makeTabNode('settings-tabs');
+  const t1 = makeTabNode('tab-general');
+  const t2 = makeTabNode('tab-model');
+  const t3 = makeTabNode('tab-shortcuts');
+  const p1 = makeTabNode('pane-general');
+  const p2 = makeTabNode('pane-model');
+  const p3 = makeTabNode('pane-shortcuts');
+  const res = TS.syncTablist({
+    listEl,
+    orientation: 'horizontal',
+    tabs: [t1, t2, t3],
+    getId: (el) => el.id.replace('tab-', ''),
+    activeId: 'model',
+    panels: { general: p1, model: p2, shortcuts: p3 },
+  });
+  assert.deepStrictEqual(res, { activeIndex: 1, focusIndex: 1, count: 3 });
+  assert.strictEqual(listEl.getAttribute('role'), 'tablist');
+  assert.strictEqual(listEl.getAttribute('aria-orientation'), 'horizontal');
+  assert.strictEqual(t1.getAttribute('role'), 'tab');
+  assert.strictEqual(t1.getAttribute('aria-selected'), 'false');
+  assert.strictEqual(t1.getAttribute('tabindex'), '-1');
+  assert.strictEqual(t1.getAttribute('aria-controls'), 'pane-general');
+  assert.strictEqual(t2.getAttribute('aria-selected'), 'true');
+  assert.strictEqual(t2.getAttribute('tabindex'), '0');
+  assert.strictEqual(t2.classList.contains('active'), true);
+  assert.strictEqual(p1.getAttribute('role'), 'tabpanel');
+  assert.strictEqual(p1.getAttribute('aria-labelledby'), 'tab-general');
+  assert.strictEqual(p1.classList.contains('hidden'), true);
+  assert.strictEqual(p2.classList.contains('hidden'), false);
+  assert.strictEqual(p3.classList.contains('hidden'), true);
+});
+
+check('syncTablist: falls back to tabindex=0 on first tab when no tab matches activeId and tolerates minimal mocks', () => {
+  const minimal1 = { classList: { toggle: () => {} } };
+  const minimal2 = { classList: { toggle: () => {} } };
+  assert.doesNotThrow(() => TS.syncTablist({ tabs: [minimal1, minimal2], activeId: 'none' }));
+
+  const a = makeTabNode('a');
+  const b = makeTabNode('b');
+  const res = TS.syncTablist({ tabs: [a, b], activeId: 'missing' });
+  assert.deepStrictEqual(res, { activeIndex: -1, focusIndex: 0, count: 2 });
+  assert.strictEqual(a.getAttribute('tabindex'), '0');
+  assert.strictEqual(b.getAttribute('tabindex'), '-1');
+});
+
+check('bindTablist: auto activation activates and focuses on ArrowRight/ArrowLeft/Home/End', () => {
+  const listEl = makeTabNode('tier-tabs');
+  const t1 = makeTabNode('tier-standard', { tier: 'standard' });
+  const t2 = makeTabNode('tier-fast', { tier: 'fast' });
+  const t3 = makeTabNode('tier-thinking', { tier: 'thinking' });
+  [t1, t2, t3].forEach((t) => { t.parentElement = listEl; });
+  const activated = [];
+  const binding = TS.bindTablist({
+    listEl,
+    activation: 'auto',
+    orientation: 'horizontal',
+    tabs: [t1, t2, t3],
+    onActivate: (id) => {
+      activated.push(id);
+      binding.sync(id);
+    },
+  });
+  binding.sync('standard');
+
+  let prevented = false;
+  listEl.dispatch('keydown', { key: 'ArrowRight', target: t1, preventDefault: () => { prevented = true; } });
+  assert.strictEqual(prevented, true);
+  assert.deepStrictEqual(activated, ['fast']);
+  assert.strictEqual(t2.focused, true);
+  assert.strictEqual(t2.getAttribute('aria-selected'), 'true');
+  assert.strictEqual(t2.getAttribute('tabindex'), '0');
+  assert.strictEqual(t1.getAttribute('tabindex'), '-1');
+
+  listEl.dispatch('keydown', { key: 'End', target: t2, preventDefault: () => {} });
+  assert.deepStrictEqual(activated, ['fast', 'thinking']);
+  assert.strictEqual(t3.focused, true);
+
+  listEl.dispatch('keydown', { key: 'Home', target: t3, preventDefault: () => {} });
+  assert.deepStrictEqual(activated, ['fast', 'thinking', 'standard']);
+  assert.strictEqual(t1.focused, true);
+
+  binding.destroy();
+});
+
+check('bindTablist: manual activation moves focus on arrows, activates on Enter/Space, supports Delete and dataset.agentSessionId', () => {
+  const listEl = makeTabNode('tabs-list-right');
+  const item1 = makeTabNode('item-1', { agentSessionId: 'sess-1' });
+  const sel1 = makeTabNode('sel-1');
+  const close1 = makeTabNode('close-1');
+  sel1.parentElement = item1;
+  close1.parentElement = item1;
+  item1.parentElement = listEl;
+
+  const item2 = makeTabNode('item-2', { agentSessionId: 'sess-2' });
+  const sel2 = makeTabNode('sel-2');
+  sel2.parentElement = item2;
+  item2.parentElement = listEl;
+
+  const activated = [];
+  const deleted = [];
+  const binding = TS.bindTablist({
+    listEl,
+    activation: 'manual',
+    orientation: 'vertical',
+    getTabs: () => [item1, item2],
+    focusTargetOf: (el) => (el === item1 ? sel1 : sel2),
+    ignoreActivationTarget: (target) => target === close1,
+    onActivate: (id) => activated.push(id),
+    onDelete: (id) => deleted.push(id),
+  });
+
+  // ArrowDown moves focus to inactive agent tab without activating it
+  listEl.dispatch('keydown', { key: 'ArrowDown', target: sel1, preventDefault: () => {} });
+  assert.strictEqual(sel2.focused, true);
+  assert.deepStrictEqual(activated, [], 'manual activation must not activate on ArrowDown');
+
+  // Enter and Space activate the focused session
+  listEl.dispatch('keydown', { key: 'Enter', target: sel2, preventDefault: () => {} });
+  listEl.dispatch('keydown', { key: ' ', target: sel2, preventDefault: () => {} });
+  assert.deepStrictEqual(activated, ['sess-2', 'sess-2']);
+
+  // Enter on close button is ignored so native button click runs
+  listEl.dispatch('keydown', { key: 'Enter', target: close1, preventDefault: () => {} });
+  assert.deepStrictEqual(activated, ['sess-2', 'sess-2']);
+
+  // Delete invokes onDelete
+  listEl.dispatch('keydown', { key: 'Delete', target: sel2, preventDefault: () => {} });
+  assert.deepStrictEqual(deleted, ['sess-2']);
+
+  // IME composing and Ctrl+ArrowDown are ignored
+  sel1.focused = false;
+  listEl.dispatch('keydown', { key: 'ArrowUp', target: sel2, isComposing: true, preventDefault: () => {} });
+  listEl.dispatch('keydown', { key: 'ArrowUp', target: sel2, ctrlKey: true, preventDefault: () => {} });
+  assert.strictEqual(sel1.focused, false);
+
+  binding.destroy();
+});
+
 // ---- the module itself -----------------------------------------------------------------------------------
 check('loading the module defines TabStrip and starts nothing', () => {
   const vm = require('vm');
@@ -244,7 +409,7 @@ check('loading the module defines TabStrip and starts nothing', () => {
   const ctx = vm.createContext({});
   vm.runInContext(src, ctx); // an empty world: no document, no window, no module
   assert.strictEqual(typeof ctx.TabStrip, 'object');
-  assert.deepStrictEqual(Object.keys(ctx.TabStrip).sort(), ['MAX_DISTANCE', 'MIX_BASE', 'MIX_FLOOR', 'MIX_STEP', 'PINNED_DEFAULT', 'PINNED_MAX', 'PINNED_MIN', 'PINNED_UNPIN', 'distanceOf', 'dropTarget', 'keyMove', 'mixFor', 'pinnedWidth', 'reconcile', 'reorder', 'stripsFor']);
+  assert.deepStrictEqual(Object.keys(ctx.TabStrip).sort(), ['MAX_DISTANCE', 'MIX_BASE', 'MIX_FLOOR', 'MIX_STEP', 'PINNED_DEFAULT', 'PINNED_MAX', 'PINNED_MIN', 'PINNED_UNPIN', 'bindTablist', 'distanceOf', 'dropTarget', 'keyMove', 'mixFor', 'pinnedWidth', 'reconcile', 'reorder', 'stripsFor', 'syncTablist']);
   assert.ok(!/document|innerHTML\s*=\s*[^'']/.test(src.replace(/\/\/.*$/gm, '').replace("innerHTML = ''", '')), 'it touches no document and writes no markup');
 });
 

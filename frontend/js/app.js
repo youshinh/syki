@@ -2900,7 +2900,7 @@
   function focusTabItem(el, opts) {
     if (!el) return;
     const v = tabViews.get(el);
-    const target = (v && v.selectEl) || el;
+    const target = (v && v.selectEl) || (el.querySelector && el.querySelector('.tab-select')) || el;
     if (target && typeof target.focus === 'function') target.focus(opts);
   }
 
@@ -3144,49 +3144,111 @@
   }
 
   // The id of the tab a node of a strip belongs to (the tab itself, or something inside it), or null.
+  // Recognizes both note tabs (dataset.tabId) and right-pane agent session tabs (dataset.agentSessionId).
   function tabIdOfNode(node, strip) {
-    const els = (strip || tabStrips[0]).els;
+    const s = strip || tabStrips[0];
+    const els = s.els;
     for (let n = node; n; n = n.parentElement) {
       if (n.dataset && n.dataset.tabId !== undefined && els.get(n.dataset.tabId) === n) return n.dataset.tabId;
+      if (n.dataset && n.dataset.agentSessionId !== undefined && (!s.listEl || !s.listEl.contains || s.listEl.contains(n))) {
+        return n.dataset.agentSessionId;
+      }
     }
     return null;
   }
 
-  // The keyboard in a strip (one handler per list; the focus moves with the arrow keys and nothing is chosen until Enter, because
-  // choosing a note is not free). Esc is the page's: it takes the focus back to the note (chrome_overlay.js leaveBar). Enter chooses for
-  // the page this strip belongs to.
+  // The keyboard in a strip (one handler per list; the focus moves with the arrow keys and nothing is chosen until Enter/Space,
+  // because choosing a note or terminal session is not free). Esc is the page's: it takes the focus back to the note (chrome_overlay.js leaveBar).
   tabStrips.forEach((strip) => {
     if (!strip.listEl) return;
+    const isAgentStrip = () => strip.side === 'right' && isSplitMode && secondaryViewMode === 'agent';
+    const getStripTabs = () => {
+      if (isAgentStrip()) {
+        return Array.from(strip.listEl.querySelectorAll('.tab-item[data-agent-session-id]'));
+      }
+      return tabs.map((x) => strip.els.get(x.id)).filter(Boolean);
+    };
+    const getStripTabId = (el) => {
+      if (!el || !el.dataset) return '';
+      if (el.dataset.agentSessionId !== undefined) return el.dataset.agentSessionId;
+      if (el.dataset.tabId !== undefined) return el.dataset.tabId;
+      return '';
+    };
+    const onActivateStripTab = (id, tabEl, _idx, e) => {
+      if (tabEl && tabEl.dataset && tabEl.dataset.agentSessionId !== undefined) {
+        const ctrl = ensureAgentController();
+        if (ctrl && typeof ctrl.selectSession === 'function') ctrl.selectSession(id);
+        return;
+      }
+      handleTabClick(id, !!(e && e.altKey), strip.pane);
+    };
+    const onDeleteStripTab = (id, tabEl, at) => {
+      if (tabEl && tabEl.dataset && tabEl.dataset.agentSessionId !== undefined) {
+        const ctrl = ensureAgentController();
+        if (ctrl && typeof ctrl.closeSession === 'function') {
+          Promise.resolve(ctrl.closeSession(id)).then(() => {
+            const now = document.activeElement;
+            if (now && now !== document.body) return;
+            const remaining = Array.from(strip.listEl.querySelectorAll('.tab-item[data-agent-session-id]'));
+            const next = remaining.length
+              ? remaining[Math.min(at, remaining.length - 1)]
+              : strip.listEl.querySelector('.agent-tab-add');
+            if (next) focusTabItem(next);
+          });
+        }
+        return;
+      }
+      // A tab that was not the open note leaves the keyboard with nothing to stand on: the one that took its place gets the focus
+      // (closing the open note gives the focus to the note, as every close does).
+      Promise.resolve(closeTab(id)).then(() => {
+        const now = document.activeElement;
+        if (now && now !== document.body) return;
+        const left = tabs.map((x) => x.id);
+        const next = left.length ? strip.els.get(left[Math.min(at, left.length - 1)]) : null;
+        if (next) focusTabItem(next);
+      });
+    };
+
+    if (window.TabStrip && typeof window.TabStrip.bindTablist === 'function') {
+      window.TabStrip.bindTablist({
+        listEl: strip.listEl,
+        orientation: 'vertical',
+        activation: 'manual',
+        getTabs: getStripTabs,
+        getId: getStripTabId,
+        focusTargetOf: (el) => {
+          const v = tabViews.get(el);
+          return (v && v.selectEl) || (el && el.querySelector && el.querySelector('.tab-select')) || el;
+        },
+        ignoreActivationTarget: (target) => !!(target && target.closest && target.closest('.tab-close')),
+        onActivate: onActivateStripTab,
+        onDelete: onDeleteStripTab,
+      });
+      return;
+    }
+
     strip.listEl.addEventListener('keydown', (e) => {
       const id = tabIdOfNode(e.target, strip);
       if (id === null || e.ctrlKey || e.metaKey) return;
+      const list = getStripTabs();
+      const idx = list.findIndex((el) => getStripTabId(el) === id);
+      if (idx < 0) return;
       if (e.key === 'Enter' || e.key === ' ') {
         if (e.target && e.target.closest && e.target.closest('.tab-close')) return;
         e.preventDefault();
-        handleTabClick(id, e.altKey, strip.pane);
+        onActivateStripTab(id, list[idx], idx, e);
         return;
       }
       if (e.altKey) return;
-      const ids = tabs.map((x) => x.id);
       if (e.key === 'Delete') {
         e.preventDefault();
-        const at = ids.indexOf(id);
-        // A tab that was not the open note leaves the keyboard with nothing to stand on: the one that took its place gets the focus
-        // (closing the open note gives the focus to the note, as every close does).
-        Promise.resolve(closeTab(id)).then(() => {
-          const now = document.activeElement;
-          if (now && now !== document.body) return;
-          const left = tabs.map((x) => x.id);
-          const next = left.length ? strip.els.get(left[Math.min(at, left.length - 1)]) : null;
-          if (next) focusTabItem(next);
-        });
+        onDeleteStripTab(id, list[idx], idx, e);
         return;
       }
-      const to = window.TabStrip ? window.TabStrip.keyMove(e.key, ids.indexOf(id), ids.length) : -1;
+      const to = window.TabStrip ? window.TabStrip.keyMove(e.key, idx, list.length) : -1;
       if (to >= 0) {
         e.preventDefault();
-        const el = strip.els.get(ids[to]);
-        if (el) focusTabItem(el);
+        if (list[to]) focusTabItem(list[to]);
       }
     });
   });

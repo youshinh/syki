@@ -13,17 +13,17 @@
         </div>
         
         <!-- Settings Tabs (5 Clean Minimalist Tabs) -->
-        <div class="settings-tabs">
-          <button id="tab-btn-general" class="settings-tab-btn active" data-i18n="tabGeneral">一般</button>
-          <button id="tab-btn-model" class="settings-tab-btn" data-i18n="tabModel">AIモデル</button>
-          <button id="tab-btn-agent" class="settings-tab-btn" data-i18n="tabAgent">連携</button>
-          <button id="tab-btn-sync" class="settings-tab-btn" data-i18n="tabSync">同期</button>
-          <button id="tab-btn-shortcuts" class="settings-tab-btn" data-i18n="tabShortcuts">ショートカット</button>
+        <div class="settings-tabs" role="tablist" data-i18n-aria-label="settingsTabsAria" aria-label="Settings categories">
+          <button type="button" id="tab-btn-general" class="settings-tab-btn active" role="tab" aria-selected="true" aria-controls="pane-general" tabindex="0" data-i18n="tabGeneral">一般</button>
+          <button type="button" id="tab-btn-model" class="settings-tab-btn" role="tab" aria-selected="false" aria-controls="pane-model" tabindex="-1" data-i18n="tabModel">AIモデル</button>
+          <button type="button" id="tab-btn-agent" class="settings-tab-btn" role="tab" aria-selected="false" aria-controls="pane-agent" tabindex="-1" data-i18n="tabAgent">連携</button>
+          <button type="button" id="tab-btn-sync" class="settings-tab-btn" role="tab" aria-selected="false" aria-controls="pane-sync" tabindex="-1" data-i18n="tabSync">同期</button>
+          <button type="button" id="tab-btn-shortcuts" class="settings-tab-btn" role="tab" aria-selected="false" aria-controls="pane-shortcuts" tabindex="-1" data-i18n="tabShortcuts">ショートカット</button>
         </div>
 
         <div class="modal-body">
           <!-- 1. 一般 (General & Editor) -->
-          <div id="pane-general" class="settings-pane">
+          <div id="pane-general" class="settings-pane" role="tabpanel" aria-labelledby="tab-btn-general">
             <div class="settings-section-header" data-basic>
               <h3 data-i18n="sectionBasicGeneral">基本設定（外観・言語・保存）</h3>
             </div>
@@ -269,7 +269,7 @@
           </div>
 
           <!-- 2. AIモデル (AI Models: Text, Ghost Text, Vision, Image Gen) -->
-          <div id="pane-model" class="settings-pane hidden">
+          <div id="pane-model" class="settings-pane hidden" role="tabpanel" aria-labelledby="tab-btn-model">
             <div id="cfg-pii-mask-box" class="form-group" data-basic style="margin-top: 4px; margin-bottom: 14px; padding: 12px; border: 1px solid var(--border-color); border-radius: 6px;">
               <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; flex-wrap: wrap;">
                 <label style="display: flex; align-items: center; gap: 8px; margin: 0; cursor: pointer;">
@@ -375,22 +375,22 @@
                 <option value="fast" data-i18n="textTierFastOption">軽量 (Fast) — 短文・高速</option>
                 <option value="thinking" data-i18n="textTierThinkingOption">思考 (Thinking) — 長文・推論</option>
               </select>
-              <div class="ai-tier-tabs" id="ai-tier-tabs" role="tablist" aria-label="モデル種別">
-                <button type="button" class="ai-tier-tab active" data-tier="standard" role="tab" aria-selected="true">
+              <div class="ai-tier-tabs" id="ai-tier-tabs" role="tablist" data-i18n-aria-label="aiTierTabsAria" aria-label="AI model tiers">
+                <button type="button" id="ai-tier-tab-standard" class="ai-tier-tab active" data-tier="standard" role="tab" aria-selected="true" aria-controls="text-tier-panel-standard" tabindex="0">
                   <span class="ai-tier-tab-name" data-i18n="tierTabStandard">標準</span>
                   <span class="ai-tier-tab-desc" data-i18n="tierTabStandardDesc">日常・文章生成</span>
                 </button>
-                <button type="button" class="ai-tier-tab" data-tier="fast" role="tab" aria-selected="false">
+                <button type="button" id="ai-tier-tab-fast" class="ai-tier-tab" data-tier="fast" role="tab" aria-selected="false" aria-controls="text-tier-panel-fast" tabindex="-1">
                   <span class="ai-tier-tab-name" data-i18n="tierTabFast">軽量</span>
                   <span class="ai-tier-tab-desc" data-i18n="tierTabFastDesc">短文・コマンド</span>
                 </button>
-                <button type="button" class="ai-tier-tab" data-tier="thinking" role="tab" aria-selected="false">
+                <button type="button" id="ai-tier-tab-thinking" class="ai-tier-tab" data-tier="thinking" role="tab" aria-selected="false" aria-controls="text-tier-panel-thinking" tabindex="-1">
                   <span class="ai-tier-tab-name" data-i18n="tierTabThinking">思考</span>
                   <span class="ai-tier-tab-desc" data-i18n="tierTabThinkingDesc">長文・深い推論</span>
                 </button>
               </div>
 
-              <div id="text-tier-panel-standard">
+              <div id="text-tier-panel-standard" role="tabpanel" aria-labelledby="ai-tier-tab-standard">
                 <p class="ai-tier-role-hint" data-i18n="tierHintStandard">通常の文章作成・書き換え・質問応答に使われます。</p>
                 <div class="form-group">
                   <label for="cfg-model" data-i18n="modelNameLabel">モデル名:</label>
@@ -418,7 +418,7 @@
                 </details>
               </div>
 
-              <div id="text-tier-panel-fast" class="hidden">
+              <div id="text-tier-panel-fast" class="hidden" role="tabpanel" aria-labelledby="ai-tier-tab-fast">
                 <p class="ai-tier-role-hint" data-i18n="tierHintFast">短い入力（300字以下）やコマンド生成を高速に処理します。</p>
                 <div class="form-group">
                   <label for="cfg-fast-provider" data-i18n="fastProviderLabel">軽量プロバイダ:</label>
@@ -469,7 +469,7 @@
                 </details>
               </div>
 
-              <div id="text-tier-panel-thinking" class="hidden">
+              <div id="text-tier-panel-thinking" class="hidden" role="tabpanel" aria-labelledby="ai-tier-tab-thinking">
                 <p class="ai-tier-role-hint" data-i18n="tierHintThinking">長文（1500字以上）や複雑な推論が必要なときに自動で切り替わります。</p>
                 <div class="form-group">
                   <label for="cfg-thinking-provider" data-i18n="thinkingProviderLabel">思考プロバイダ:</label>
@@ -1074,7 +1074,7 @@
           </div>
 
           <!-- 3. 連携 (Agent & CLI) -->
-          <div id="pane-agent" class="settings-pane hidden">
+          <div id="pane-agent" class="settings-pane hidden" role="tabpanel" aria-labelledby="tab-btn-agent">
             <!-- Section 1: コマンド (実行する) -->
             <div class="settings-section-header">
               <h3 data-i18n="sectionAgentCommands">コマンド (実行する)</h3>
@@ -1128,7 +1128,7 @@
           </div>
 
           <!-- 4. 同期 (Scraps) -->
-          <div id="pane-sync" class="settings-pane hidden">
+          <div id="pane-sync" class="settings-pane hidden" role="tabpanel" aria-labelledby="tab-btn-sync">
             <div class="settings-section-header" data-basic>
               <h3 data-i18n="sectionScrapFolder">Daily scraps folder</h3>
             </div>
@@ -1143,7 +1143,7 @@
           </div>
 
           <!-- Shortcuts Config Pane -->
-          <div id="pane-shortcuts" class="settings-pane hidden">
+          <div id="pane-shortcuts" class="settings-pane hidden" role="tabpanel" aria-labelledby="tab-btn-shortcuts">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
               <small id="shortcuts-hint" style="color: var(--text-muted);" data-i18n="shortcutsHint">Click a key button to record a new shortcut</small>
               <button id="btn-reset-shortcuts" type="button" class="btn-secondary" style="padding: 4px 10px; font-size: 11px;" data-i18n="btnResetShortcuts">Reset to Defaults</button>

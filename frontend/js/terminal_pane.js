@@ -2394,11 +2394,56 @@
 
     function renderRightTabs(listEl) {
       if (!listEl || !doc) return;
+
+      // Capture keyboard focus inside the right tablist before rebuilding so closing or updating
+      // an agent session tab never drops focus to <body>.
+      const prevActive = doc.activeElement;
+      const hadFocusInList = !!(prevActive && prevActive !== doc.body && (
+        (typeof listEl.contains === 'function' && listEl.contains(prevActive)) ||
+        (function () {
+          for (let n = prevActive; n; n = n.parentElement) {
+            if (n === listEl) return true;
+          }
+          return false;
+        })()
+      ));
+      let focusedAdd = false;
+      let focusedSessionId = null;
+      let focusedSessionIdx = -1;
+      let focusedClose = false;
+      if (hadFocusInList) {
+        const cls = prevActive.classList;
+        focusedAdd = !!(cls && typeof cls.contains === 'function' && cls.contains('agent-tab-add')) ||
+          /\bagent-tab-add\b/.test(String(prevActive.className || ''));
+        focusedClose = !!(cls && typeof cls.contains === 'function' && cls.contains('tab-close')) ||
+          /\btab-close\b/.test(String(prevActive.className || ''));
+        if (!focusedAdd) {
+          let itemNode = null;
+          for (let n = prevActive; n && n !== listEl; n = n.parentElement) {
+            if (n.dataset && n.dataset.agentSessionId !== undefined) {
+              itemNode = n;
+              break;
+            }
+          }
+          if (itemNode) {
+            focusedSessionId = itemNode.dataset.agentSessionId;
+            const prevItems = Array.prototype.filter.call(
+              listEl.children || [],
+              (c) => c && c.dataset && c.dataset.agentSessionId !== undefined
+            );
+            focusedSessionIdx = prevItems.indexOf(itemNode);
+          }
+        }
+      }
+
       listEl.innerHTML = '';
-      const activeIdx = Math.max(0, sessions.findIndex((x) => x.id === activeId));
+      const rawActiveIdx = sessions.findIndex((x) => x.id === activeId);
+      const activeIdx = Math.max(0, rawActiveIdx);
+      const builtItems = [];
       sessions.forEach((s, idx) => {
         const item = doc.createElement('div');
         const isActive = s.id === activeId;
+        const isFocusable = rawActiveIdx >= 0 ? isActive : idx === 0;
         item.className = 'tab-item' + (isActive ? ' active' : '');
         item.setAttribute('role', 'none');
         const d = (typeof window !== 'undefined' && window.TabStrip && typeof window.TabStrip.distanceOf === 'function')
@@ -2416,7 +2461,7 @@
         selectBtn.className = 'tab-select';
         selectBtn.setAttribute('role', 'tab');
         selectBtn.setAttribute('aria-selected', isActive ? 'true' : 'false');
-        selectBtn.setAttribute('tabindex', isActive ? '0' : '-1');
+        selectBtn.setAttribute('tabindex', isFocusable ? '0' : '-1');
         selectBtn.onclick = () => selectSession(s.id);
 
         const dot = doc.createElement('span');
@@ -2454,6 +2499,7 @@
         };
         item.appendChild(closeBtn);
         listEl.appendChild(item);
+        builtItems.push({ id: s.id, item, selectBtn, closeBtn });
       });
 
       const addBtn = doc.createElement('button');
@@ -2470,6 +2516,32 @@
       addBtn.appendChild(addPlus);
       addBtn.onclick = () => showLauncher(rootEl);
       listEl.appendChild(addBtn);
+
+      if (hadFocusInList) {
+        const nowActive = doc.activeElement;
+        const stillInList = !!(nowActive && nowActive !== prevActive && (
+          (typeof listEl.contains === 'function' && listEl.contains(nowActive))
+        ));
+        if (!stillInList) {
+          let target = null;
+          if (focusedAdd) {
+            target = addBtn;
+          } else if (focusedSessionId !== null) {
+            const exact = builtItems.find((b) => b.id === focusedSessionId);
+            if (exact) {
+              target = focusedClose ? exact.closeBtn : exact.selectBtn;
+            } else if (builtItems.length > 0) {
+              const fallbackIdx = Math.min(Math.max(0, focusedSessionIdx), builtItems.length - 1);
+              target = builtItems[fallbackIdx].selectBtn;
+            } else {
+              target = addBtn;
+            }
+          }
+          if (target && typeof target.focus === 'function') {
+            target.focus({ preventScroll: true });
+          }
+        }
+      }
     }
 
     return {

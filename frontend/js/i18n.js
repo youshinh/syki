@@ -605,6 +605,7 @@ const I18N = {
 
     // Settings Modal
     settingsModalTitle: "Settings",
+    settingsTabsAria: "Settings categories",
     tabGeneral: "General",
     tabModel: "AI Models",
     tabAgent: "Agent",
@@ -1692,6 +1693,7 @@ const I18N = {
     textTierStandardOption: "Standard — Default",
     textTierFastOption: "Fast — Short / Quick",
     textTierThinkingOption: "Thinking — Long / Reasoning",
+    aiTierTabsAria: "AI model tiers",
     tierTabStandard: "Standard",
     tierTabStandardDesc: "Daily / Writing",
     tierTabFast: "Fast",
@@ -2433,6 +2435,7 @@ const I18N = {
 
     // Settings Modal
     settingsModalTitle: "設定",
+    settingsTabsAria: "設定カテゴリ",
     tabGeneral: "一般",
     tabModel: "AIモデル",
     tabAgent: "連携",
@@ -3519,6 +3522,7 @@ const I18N = {
     textTierStandardOption: "標準 (Standard) — 既定",
     textTierFastOption: "軽量 (Fast) — 短文・高速",
     textTierThinkingOption: "思考 (Thinking) — 長文・推論",
+    aiTierTabsAria: "モデル種別",
     tierTabStandard: "標準",
     tierTabStandardDesc: "日常・文章生成",
     tierTabFast: "軽量",

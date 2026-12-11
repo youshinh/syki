@@ -256,5 +256,138 @@ function makeEl(initialClasses = []) {
     assert.strictEqual(editor.focused, false, 'close() does not steal focus to editor when trigger is restorable');
   }
 
-  console.log('settings_modal_test: 7 passed');
+  // 8. Settings tabs & AI tier tabs keep roving tabindex, aria-selected, aria-controls, and arrow-key navigation in sync
+  {
+    const TabStrip = require('./tab_strip.js');
+    function makeAriaEl(id, initialClasses = [], dataset = {}) {
+      const el = makeEl(initialClasses);
+      const attrs = {};
+      const listeners = {};
+      el.id = id;
+      el.dataset = dataset;
+      el.parentElement = null;
+      el.getAttribute = (k) => (k in attrs ? attrs[k] : null);
+      el.setAttribute = (k, v) => { attrs[k] = String(v); };
+      el.addEventListener = (ev, fn) => { listeners[ev] = listeners[ev] || []; listeners[ev].push(fn); };
+      el.dispatch = (ev, payload) => (listeners[ev] || []).forEach((fn) => fn(payload));
+      return el;
+    }
+
+    const settingsModal = makeAriaEl('settings-modal', ['hidden']);
+    const settingsTablist = makeAriaEl('settings-tabs', ['settings-tabs']);
+    const tabBtnGeneral = makeAriaEl('tab-btn-general', ['settings-tab-btn', 'active']);
+    const tabBtnModel = makeAriaEl('tab-btn-model', ['settings-tab-btn']);
+    const tabBtnAgent = makeAriaEl('tab-btn-agent', ['settings-tab-btn']);
+    const tabBtnSync = makeAriaEl('tab-btn-sync', ['settings-tab-btn']);
+    const tabBtnShortcuts = makeAriaEl('tab-btn-shortcuts', ['settings-tab-btn']);
+    [tabBtnGeneral, tabBtnModel, tabBtnAgent, tabBtnSync, tabBtnShortcuts].forEach((b) => {
+      b.parentElement = settingsTablist;
+    });
+    const paneGeneral = makeAriaEl('pane-general', ['settings-pane']);
+    const paneModel = makeAriaEl('pane-model', ['settings-pane', 'hidden']);
+    const paneAgent = makeAriaEl('pane-agent', ['settings-pane', 'hidden']);
+    const paneSync = makeAriaEl('pane-sync', ['settings-pane', 'hidden']);
+    const paneShortcuts = makeAriaEl('pane-shortcuts', ['settings-pane', 'hidden']);
+
+    settingsModal.querySelector = (sel) => {
+      if (sel === '.settings-tabs') return settingsTablist;
+      if (sel === '.modal-body') return makeAriaEl('modal-body');
+      return null;
+    };
+
+    const tierSelect = makeAriaEl('cfg-text-tier-select');
+    const tierTabs = makeAriaEl('ai-tier-tabs');
+    const tierStd = makeAriaEl('ai-tier-tab-standard', ['ai-tier-tab', 'active'], { tier: 'standard' });
+    const tierFast = makeAriaEl('ai-tier-tab-fast', ['ai-tier-tab'], { tier: 'fast' });
+    const tierThink = makeAriaEl('ai-tier-tab-thinking', ['ai-tier-tab'], { tier: 'thinking' });
+    [tierStd, tierFast, tierThink].forEach((b) => { b.parentElement = tierTabs; });
+    tierTabs.querySelectorAll = (sel) => (sel === '.ai-tier-tab' ? [tierStd, tierFast, tierThink] : []);
+    const tierPanelStd = makeAriaEl('text-tier-panel-standard');
+    const tierPanelFast = makeAriaEl('text-tier-panel-fast', ['hidden']);
+    const tierPanelThink = makeAriaEl('text-tier-panel-thinking', ['hidden']);
+
+    const byId = {
+      'settings-modal': settingsModal,
+      'cfg-text-tier-select': tierSelect,
+      'ai-tier-tabs': tierTabs,
+      'text-tier-panel-standard': tierPanelStd,
+      'text-tier-panel-fast': tierPanelFast,
+      'text-tier-panel-thinking': tierPanelThink,
+    };
+
+    const modal = SykiSettingsModal.create({
+      document: {
+        getElementById: (id) => byId[id] || makeAriaEl(id),
+        activeElement: null,
+        body: makeAriaEl('body'),
+      },
+      window: { TabStrip },
+      getConfig: () => ({ general: {}, text: {}, vision: {} }),
+      getElements: () => ({
+        settingsModal,
+        tabBtnGeneral,
+        tabBtnModel,
+        tabBtnAgent,
+        tabBtnSync,
+        tabBtnShortcuts,
+        paneGeneral,
+        paneModel,
+        paneAgent,
+        paneSync,
+        paneShortcuts,
+      }),
+    });
+
+    modal.open();
+    assert.strictEqual(settingsTablist.getAttribute('role'), 'tablist');
+    assert.strictEqual(tabBtnGeneral.getAttribute('aria-selected'), 'true');
+    assert.strictEqual(tabBtnGeneral.getAttribute('tabindex'), '0');
+    assert.strictEqual(tabBtnGeneral.getAttribute('aria-controls'), 'pane-general');
+    assert.strictEqual(tabBtnModel.getAttribute('aria-selected'), 'false');
+    assert.strictEqual(tabBtnModel.getAttribute('tabindex'), '-1');
+    assert.strictEqual(paneGeneral.getAttribute('role'), 'tabpanel');
+    assert.strictEqual(paneGeneral.getAttribute('aria-labelledby'), 'tab-btn-general');
+
+    // ArrowRight on General switches to Model and focuses it
+    settingsTablist.dispatch('keydown', { key: 'ArrowRight', target: tabBtnGeneral, preventDefault: () => {} });
+    assert.strictEqual(tabBtnModel.focused, true);
+    assert.strictEqual(tabBtnModel.getAttribute('aria-selected'), 'true');
+    assert.strictEqual(tabBtnModel.getAttribute('tabindex'), '0');
+    assert.strictEqual(tabBtnGeneral.getAttribute('tabindex'), '-1');
+    assert.strictEqual(paneModel.classList.contains('hidden'), false);
+    assert.strictEqual(paneGeneral.classList.contains('hidden'), true);
+
+    // End jumps to Shortcuts
+    settingsTablist.dispatch('keydown', { key: 'End', target: tabBtnModel, preventDefault: () => {} });
+    assert.strictEqual(tabBtnShortcuts.focused, true);
+    assert.strictEqual(tabBtnShortcuts.getAttribute('aria-selected'), 'true');
+    assert.strictEqual(tabBtnShortcuts.getAttribute('tabindex'), '0');
+    assert.strictEqual(paneShortcuts.classList.contains('hidden'), false);
+
+    // AI tier tabs: initial state + ArrowRight -> Fast + End -> Thinking
+    assert.strictEqual(tierTabs.getAttribute('role'), 'tablist');
+    assert.strictEqual(tierStd.getAttribute('aria-selected'), 'true');
+    assert.strictEqual(tierStd.getAttribute('tabindex'), '0');
+    assert.strictEqual(tierStd.getAttribute('aria-controls'), 'text-tier-panel-standard');
+    assert.strictEqual(tierFast.getAttribute('tabindex'), '-1');
+    assert.strictEqual(tierPanelStd.getAttribute('role'), 'tabpanel');
+    assert.strictEqual(tierPanelStd.getAttribute('aria-labelledby'), 'ai-tier-tab-standard');
+
+    tierTabs.dispatch('keydown', { key: 'ArrowRight', target: tierStd, preventDefault: () => {} });
+    assert.strictEqual(tierSelect.value, 'fast');
+    assert.strictEqual(tierFast.focused, true);
+    assert.strictEqual(tierFast.getAttribute('aria-selected'), 'true');
+    assert.strictEqual(tierFast.getAttribute('tabindex'), '0');
+    assert.strictEqual(tierStd.getAttribute('tabindex'), '-1');
+    assert.strictEqual(tierPanelFast.classList.contains('hidden'), false);
+    assert.strictEqual(tierPanelStd.classList.contains('hidden'), true);
+
+    tierTabs.dispatch('keydown', { key: 'End', target: tierFast, preventDefault: () => {} });
+    assert.strictEqual(tierSelect.value, 'thinking');
+    assert.strictEqual(tierThink.focused, true);
+    assert.strictEqual(tierThink.getAttribute('aria-selected'), 'true');
+    assert.strictEqual(tierPanelThink.classList.contains('hidden'), false);
+  }
+
+  console.log('settings_modal_test: 8 passed');
 })();
