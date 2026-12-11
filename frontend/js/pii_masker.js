@@ -410,26 +410,49 @@
     return out;
   }
 
-  function detectTableColumnSpansJs(input, layer1Spans, headers, category) {
-    const isTargetHeader = (col) => {
-      const c = col.trim().replace(/^["'`]|["'`]$/g, '').toLowerCase();
-      return headers.some((h) => c === h || c.includes(h));
-    };
-    const isNumCell = (cell) => {
-      const t = cell.trim();
-      return t.length > 0 && /^[±＋\-－]?[0-9０-９,，.〜～~\s±＋]+(?:[A-Za-z℃°%μµΩ]+)?$/.test(t) && /[0-9０-９]/.test(t);
-    };
+  const FIN_TABLE_HEADERS = [
+    '単価', '金額', '原価', '価格', '見積', '小計', '合計', '報酬', '給与', '年俸', '月給', '日当',
+    'price', 'unit_price', 'amount', 'cost', 'fee', 'total', 'subtotal', 'salary', 'wage'
+  ];
 
-    const lines = [];
-    let off = 0;
+  const TECH_TABLE_HEADERS = [
+    '温度', '炉温', '圧力', '回転数', '送り速度', '流量', '保持時間', '焼成時間', '硬化時間',
+    '配合比', '混合比', '添加量', '濃度', '粘度', '比重', '硬度', '膜厚', '板厚', '公差',
+    '電圧', '電流', '湿度', '露点', 'ph',
+    'temperature', 'temp', 'pressure', 'rpm', 'flow_rate', 'thickness', 'tolerance',
+    'viscosity', 'concentration', 'ratio', 'torque', 'humidity'
+  ];
+
+  function matchesTableHeader(normHeader, headers) {
+    for (let i = 0; i < headers.length; i++) {
+      const h = headers[i];
+      if (normHeader === h || normHeader.includes(h)) return true;
+    }
+    return false;
+  }
+
+  function isNumericTableCell(cell) {
+    const t = cell.trim();
+    return t.length > 0 && /^[±＋\-－]?[0-9０-９,，.〜～~\s±＋]+(?:[A-Za-z℃°%μµΩ]+)?$/.test(t) && /[0-9０-９]/.test(t);
+  }
+
+  function detectTableSpansJs(input, layer1Spans, finEnabled, techEnabled) {
+    if (!finEnabled && !techEnabled) return layer1Spans;
+    if (input.indexOf('|') === -1 && input.indexOf('\t') === -1 && input.indexOf(',') === -1) {
+      return layer1Spans;
+    }
+
     const rawLines = input.split('\n');
+    const lines = new Array(rawLines.length);
+    let off = 0;
     for (let i = 0; i < rawLines.length; i++) {
       const raw = rawLines[i];
       const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
-      lines.push({ off, line });
+      lines[i] = { off, line };
       off += raw.length + 1;
     }
 
+    const passSpans = [];
     let i = 0;
     while (i < lines.length) {
       const { line } = lines[i];
@@ -438,11 +461,20 @@
         (line.includes('\t') ? '\t' : (line.includes(',') ? ',' : null));
       if (delim) {
         const cols = delim === '|' ? trimmed.slice(1, -1).split('|') : line.split(delim);
-        const targetCols = [];
+        const colCategories = new Array(cols.length);
+        let hasTargetCol = false;
         for (let c = 0; c < cols.length; c++) {
-          if (isTargetHeader(cols[c])) targetCols.push(c);
+          const normHeader = cols[c].trim().replace(/^["'`]|["'`]$/g, '').toLowerCase();
+          // Check financial headers before tech headers so financial keeps precedence on ambiguous headers.
+          if (finEnabled && matchesTableHeader(normHeader, FIN_TABLE_HEADERS)) {
+            colCategories[c] = 'fin';
+            hasTargetCol = true;
+          } else if (techEnabled && matchesTableHeader(normHeader, TECH_TABLE_HEADERS)) {
+            colCategories[c] = 'tech';
+            hasTargetCol = true;
+          }
         }
-        if (targetCols.length > 0) {
+        if (hasTargetCol) {
           let j = i + 1;
           while (j < lines.length) {
             const rowOff = lines[j].off;
@@ -460,15 +492,17 @@
             const cells = rowLine.slice(cellStart, rowEnd).split(delim);
             for (let c = 0; c < cells.length; c++) {
               const cell = cells[c];
-              if (targetCols.indexOf(c) !== -1) {
+              const category = colCategories[c];
+              if (category) {
                 const ltrim = cell.replace(/^\s+/, '');
                 const lead = cell.length - ltrim.length;
                 const rtrim = ltrim.replace(/\s+$/, '');
-                if (isNumCell(rtrim)) {
+                if (isNumericTableCell(rtrim)) {
                   const s = rowOff + cellStart + lead;
                   const e = s + rtrim.length;
-                  if (!overlapsAny(layer1Spans, s, e)) {
-                    layer1Spans.push({ start: s, end: e, category, layer: 1, priority: 1 });
+                  const lastPass = passSpans.length > 0 ? passSpans[passSpans.length - 1] : null;
+                  if ((!lastPass || s >= lastPass.end) && !overlapsSorted(layer1Spans, s, e)) {
+                    passSpans.push({ start: s, end: e, category, layer: 1, priority: 1 });
                   }
                 }
               }
@@ -482,33 +516,63 @@
       }
       i++;
     }
+
+    return passSpans.length > 0 ? mergeDisjointSorted(layer1Spans, passSpans) : layer1Spans;
   }
 
-  function detectTableFinancialSpansJs(input, layer1Spans) {
-    const finHeaders = [
-      '単価', '金額', '原価', '価格', '見積', '小計', '合計', '報酬', '給与', '年俸', '月給', '日当',
-      'price', 'unit_price', 'amount', 'cost', 'fee', 'total', 'subtotal', 'salary', 'wage'
-    ];
-    detectTableColumnSpansJs(input, layer1Spans, finHeaders, 'fin');
-  }
-
-  function detectTableTechSpansJs(input, layer1Spans) {
-    const techHeaders = [
-      '温度', '炉温', '圧力', '回転数', '送り速度', '流量', '保持時間', '焼成時間', '硬化時間',
-      '配合比', '混合比', '添加量', '濃度', '粘度', '比重', '硬度', '膜厚', '板厚', '公差',
-      '電圧', '電流', '湿度', '露点', 'ph',
-      'temperature', 'temp', 'pressure', 'rpm', 'flow_rate', 'thickness', 'tolerance',
-      'viscosity', 'concentration', 'ratio', 'torque', 'humidity'
-    ];
-    detectTableColumnSpansJs(input, layer1Spans, techHeaders, 'tech');
-  }
-
-  function overlapsAny(occupied, start, end) {
-    for (let i = 0; i < occupied.length; i++) {
-      const span = occupied[i];
-      if (start < span.end && end > span.start) return true;
+  function overlapsSorted(sortedDisjoint, start, end) {
+    let lo = 0;
+    let hi = sortedDisjoint.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (sortedDisjoint[mid].end <= start) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
     }
-    return false;
+    return lo < sortedDisjoint.length && sortedDisjoint[lo].start < end;
+  }
+
+  function mergeDisjointSorted(a, b) {
+    if (b.length === 0) return a;
+    if (a.length === 0) return b;
+    const out = new Array(a.length + b.length);
+    let i = 0;
+    let j = 0;
+    let k = 0;
+    while (i < a.length && j < b.length) {
+      if (a[i].start <= b[j].start) {
+        out[k++] = a[i++];
+      } else {
+        out[k++] = b[j++];
+      }
+    }
+    while (i < a.length) out[k++] = a[i++];
+    while (j < b.length) out[k++] = b[j++];
+    return out;
+  }
+
+  function unionSortedIntervals(a, b) {
+    if (b.length === 0) return a;
+    if (a.length === 0) return b;
+    const out = [];
+    let i = 0;
+    let j = 0;
+    while (i < a.length || j < b.length) {
+      let cur;
+      if (j >= b.length || (i < a.length && a[i].start <= b[j].start)) {
+        cur = a[i++];
+      } else {
+        cur = b[j++];
+      }
+      if (out.length === 0 || cur.start > out[out.length - 1].end) {
+        out.push({ start: cur.start, end: cur.end });
+      } else if (cur.end > out[out.length - 1].end) {
+        out[out.length - 1].end = cur.end;
+      }
+    }
+    return out;
   }
 
 
@@ -586,20 +650,24 @@
       .filter((entry) => isCategoryEnabled(enabledCategories, entry.category))
       .sort((a, b) => b.term.length - a.term.length);
 
-    const layer1Spans = [];
+    let layer1Spans = [];
 
     // 1. Custom dictionary entries (longest-first priority within Layer 1).
     for (let i = 0; i < customEntries.length; i++) {
       const entry = customEntries[i];
       let fromIndex = 0;
+      const passSpans = [];
       while (fromIndex < input.length) {
         const idx = input.indexOf(entry.term, fromIndex);
         if (idx === -1) break;
         const end = idx + entry.term.length;
-        if (!overlapsAny(layer1Spans, idx, end)) {
-          layer1Spans.push({ start: idx, end, category: entry.category, layer: 1, priority: 2 });
+        if (!overlapsSorted(layer1Spans, idx, end)) {
+          passSpans.push({ start: idx, end, category: entry.category, layer: 1, priority: 2 });
         }
         fromIndex = end;
+      }
+      if (passSpans.length > 0) {
+        layer1Spans = mergeDisjointSorted(layer1Spans, passSpans);
       }
     }
 
@@ -608,6 +676,7 @@
       const pat = BUILTIN_PATTERNS[i];
       if (!isCategoryEnabled(enabledCategories, pat.category)) continue;
       const re = new RegExp(pat.regex.source, pat.regex.flags);
+      const passSpans = [];
       let match;
       while ((match = re.exec(input)) !== null) {
         if (match[0].length === 0) {
@@ -635,17 +704,21 @@
         if (pat.trimAddressTail) {
           end = start + trimAddressTailJs(matchedStr);
         }
-        if (end > start && !overlapsAny(layer1Spans, start, end)) {
-          layer1Spans.push({ start, end, category: pat.category, layer: 1, priority: 1 });
+        const lastPass = passSpans.length > 0 ? passSpans[passSpans.length - 1] : null;
+        if (end > start && (!lastPass || start >= lastPass.end) && !overlapsSorted(layer1Spans, start, end)) {
+          passSpans.push({ start, end, category: pat.category, layer: 1, priority: 1 });
         }
       }
+      if (passSpans.length > 0) {
+        layer1Spans = mergeDisjointSorted(layer1Spans, passSpans);
+      }
     }
-    if (isCategoryEnabled(enabledCategories, 'fin')) {
-      detectTableFinancialSpansJs(input, layer1Spans);
-    }
-    if (isCategoryEnabled(enabledCategories, 'tech')) {
-      detectTableTechSpansJs(input, layer1Spans);
-    }
+    layer1Spans = detectTableSpansJs(
+      input,
+      layer1Spans,
+      isCategoryEnabled(enabledCategories, 'fin'),
+      isCategoryEnabled(enabledCategories, 'tech')
+    );
 
     // 3. Merge Layer 1 spans with any external spans (Layer 0 / Layer 2).
     const allSpans = layer1Spans.slice();
@@ -681,9 +754,10 @@
       ? opts.excludePatterns.map((p) => new RegExp(p))
       : [];
     if (exTerms.length > 0 || exRegexes.length > 0) {
+      const exTermSet = exTerms.length > 0 ? new Set(exTerms) : null;
       selected = selected.filter((sp) => {
         if (sp.layer === 0 || sp.irreversible) return true;
-        if (exTerms.indexOf(sp.original) !== -1) return false;
+        if (exTermSet !== null && exTermSet.has(sp.original)) return false;
         for (let r = 0; r < exRegexes.length; r++) {
           if (exRegexes[r].test(sp.original)) return false;
         }
@@ -701,6 +775,18 @@
     const mappingsByToken = Object.create(null);
     const mappings = [];
     const replacements = new Array(selected.length);
+
+    // Pre-index existing placeholder-shaped literals in O(N) once before token assignment.
+    const hasDoubleOpenBracket = input.indexOf('[[') !== -1;
+    let existingTokens = null;
+    if (hasDoubleOpenBracket) {
+      existingTokens = new Set();
+      const existingRe = /\[\[[A-Z]+_[A-Z]+\]\]/g;
+      let exM;
+      while ((exM = existingRe.exec(input)) !== null) {
+        existingTokens.add(exM[0]);
+      }
+    }
 
     // Assign deterministic tokens in document order, skipping collisions with original text.
     for (let i = 0; i < selected.length; i++) {
@@ -723,7 +809,7 @@
           countForCat += 1;
         } while (
           Object.prototype.hasOwnProperty.call(mappingsByToken, candidate) ||
-          input.indexOf(candidate) !== -1
+          (existingTokens !== null && existingTokens.has(candidate))
         );
         categoryCounters[span.category] = countForCat;
         token = candidate;
@@ -750,15 +836,23 @@
       .filter((m) => (m.category === 'org' || m.category === 'person' || m.category === 'entity') && m.original.length >= 2)
       .sort((a, b) => b.original.length - a.original.length);
     if (recallEntries.length > 0) {
-      const covered = selected.map((sp) => ({ start: sp.start, end: sp.end }));
-      const phRe = /\[\[[^\]]+\]\]/g;
-      let phM;
-      while ((phM = phRe.exec(input)) !== null) {
-        covered.push({ start: phM.index, end: phM.index + phM[0].length });
+      let covered = selected;
+      if (hasDoubleOpenBracket) {
+        const phSpans = [];
+        const phRe = /\[\[[^\]]+\]\]/g;
+        let phM;
+        while ((phM = phRe.exec(input)) !== null) {
+          phSpans.push({ start: phM.index, end: phM.index + phM[0].length });
+        }
+        if (phSpans.length > 0) {
+          covered = unionSortedIntervals(selected, phSpans);
+        }
       }
+      let addedRecall = false;
       for (let r = 0; r < recallEntries.length; r++) {
         const entry = recallEntries[r];
         const isAsciiWord = /^[A-Za-z0-9_-]+$/.test(entry.original);
+        const passCovered = [];
         let pos = 0;
         while (pos < input.length) {
           const idx = input.indexOf(entry.original, pos);
@@ -770,22 +864,38 @@
             const aOk = end === input.length || !/[A-Za-z0-9_]/.test(input[end]);
             if (!bOk || !aOk) continue;
           }
-          if (!overlapsAny(covered, idx, end)) {
-            covered.push({ start: idx, end });
+          const lastPass = passCovered.length > 0 ? passCovered[passCovered.length - 1] : null;
+          if ((!lastPass || idx >= lastPass.end) && !overlapsSorted(covered, idx, end)) {
+            passCovered.push({ start: idx, end });
             mappingsByToken[entry.token].count += 1;
             finalItems.push({ start: idx, end, repl: entry.token });
+            addedRecall = true;
           }
         }
+        if (passCovered.length > 0) {
+          covered = mergeDisjointSorted(covered, passCovered);
+        }
       }
-      finalItems.sort((a, b) => a.start - b.start);
+      if (addedRecall) {
+        finalItems.sort((a, b) => a.start - b.start);
+      }
     }
 
-    // Apply replacements in descending start order so earlier offsets never shift.
-    let masked = input;
-    for (let i = finalItems.length - 1; i >= 0; i--) {
+    // Apply replacements in a single linear forward pass.
+    const parts = [];
+    let cursor = 0;
+    for (let i = 0; i < finalItems.length; i++) {
       const span = finalItems[i];
-      masked = masked.slice(0, span.start) + span.repl + masked.slice(span.end);
+      if (span.start > cursor) {
+        parts.push(input.slice(cursor, span.start));
+      }
+      parts.push(span.repl);
+      cursor = span.end;
     }
+    if (cursor < input.length) {
+      parts.push(input.slice(cursor));
+    }
+    const masked = parts.join('');
 
     return {
       maskedText: masked,
