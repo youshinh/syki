@@ -15,7 +15,9 @@
 node evals/checks/static_contract.mjs
 node tools/run_js_tests.mjs
 
-# 2. Rust テスト & リリースビルド
+# 2. Rust フォーマット・Clippy・テスト & リリースビルド
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo build --release --workspace
 
@@ -33,7 +35,7 @@ node tools/perf/autotune_bench.mjs --mode browser
 ### CI 4 ジョブ並列検証構成（`.github/workflows/ci.yml`）
 PR / push では以下の読み取り専用 4 ジョブが独立したチェックステータスを報告し、すべて成功した場合のみ後続の `commit-perf-history` / `publish-release` が実行される。
 - `node-checks` (`ubuntu-latest`): `static_contract.mjs` と `run_js_tests.mjs` を即時実行。
-- `build-and-test` (`windows-latest`): `cargo test --workspace`（CI あたり 1 回のみ）、PII ゴールデン契約、`cargo build --release --workspace`、およびリリースバイナリ（`syki.exe`, `syki-cli.exe`）のアーティファクト共有・タグパッケージングを実行。
+- `build-and-test` (`windows-latest`): `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（CI あたり 1 回のみ）、PII ゴールデン契約、`cargo build --release --workspace`、およびリリースバイナリ（`syki.exe`, `syki-cli.exe`）のアーティファクト共有・タグパッケージングを実行。
 - `smoke-tests` (`windows-latest`, `needs: build-and-test`): リリースバイナリを取得し、`tests/smoke/run.mjs` を並列実行。
 - `perf-and-cli-gates` (`windows-latest`, `needs: build-and-test`): `evals/rust_and_perf_eval.ps1 -Json -SkipCargoTest` で CLI 2 項目（`cli.kept_subcommands`, `cli.pruned_subcommands_rejected`）とプローブ 3 項目（`perf.hotkey_wake_ms`, `perf.detached_ram_mb`, `perf.zero_powershell_runtime`）の全 5 ゲートを強制（`cli.cold_start_ms` は OS プロセス生成オーバーヘッドのため情報出力のみ）し、`native_load_bench.ps1` / `autotune_bench.mjs` を検証。
 

@@ -139,10 +139,7 @@ pub fn validate_local_path(path: &Path) -> Result<(), String> {
 pub fn is_blocked_executable_extension(path: &Path) -> bool {
     let raw = path.to_string_lossy();
     let trimmed = raw.trim();
-    let file_name = trimmed
-        .rsplit(|c| c == '/' || c == '\\')
-        .next()
-        .unwrap_or("");
+    let file_name = trimmed.rsplit(['/', '\\']).next().unwrap_or("");
     let before_stream = file_name.split(':').next().unwrap_or(file_name);
     let normalized = before_stream.trim_end_matches(|c: char| c == '.' || c.is_ascii_whitespace());
     let Some((_, ext)) = normalized.rsplit_once('.') else {

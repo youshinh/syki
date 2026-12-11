@@ -697,13 +697,15 @@ pub fn extract_pii_spans(data_dir: &Path, text: &str) -> Result<Vec<PiiSpan>, St
     Ok(out)
 }
 
+type TokenizedWindow = (Vec<u32>, Vec<u32>, Vec<(usize, usize)>);
+
 fn build_sliding_windows(
     all_ids: &[u32],
     all_mask: &[u32],
     all_offsets: &[(usize, usize)],
     max_seq_len: usize,
     stride: usize,
-) -> Vec<(Vec<u32>, Vec<u32>, Vec<(usize, usize)>)> {
+) -> Vec<TokenizedWindow> {
     let total_len = all_ids.len();
     if total_len == 0 || max_seq_len < 3 {
         return Vec::new();

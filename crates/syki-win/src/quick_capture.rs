@@ -674,7 +674,7 @@ pub fn submit_quick_capture_with_snapshots(
 
 /// Backward-compatible text-only Quick Capture submit helper.
 pub fn submit_quick_capture_text(
-    data_dir: &PathBuf,
+    data_dir: &Path,
     raw_text: &str,
     event_sender: Option<&EventSender>,
 ) -> Result<Option<PathBuf>, String> {
@@ -822,7 +822,10 @@ unsafe extern "system" fn edit_subclass_proc(
     }
     let orig = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
     if orig != 0 {
-        let proc_fn: WNDPROC = Some(std::mem::transmute(orig));
+        let proc_fn: WNDPROC = Some(std::mem::transmute::<
+            isize,
+            unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
+        >(orig));
         return CallWindowProcW(proc_fn, hwnd, msg, w_param, l_param);
     }
     DefWindowProcW(hwnd, msg, w_param, l_param)

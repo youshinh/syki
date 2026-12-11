@@ -947,8 +947,10 @@ mod tests {
         let mut engine = PolicyDecisionEngine::new(TrustRegistry::default());
         assert_eq!(engine.evaluate_pty_open().verdict, PolicyVerdict::Ask);
 
-        let mut allowed_reg = TrustRegistry::default();
-        allowed_reg.allow_pty = true;
+        let allowed_reg = TrustRegistry {
+            allow_pty: true,
+            ..Default::default()
+        };
         let mut engine_allowed = PolicyDecisionEngine::new(allowed_reg);
         assert_eq!(
             engine_allowed.evaluate_pty_open().verdict,

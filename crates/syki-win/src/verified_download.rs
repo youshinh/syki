@@ -215,6 +215,7 @@ where
 
 /// Downloads a ZIP archive from `url`, verifies its SHA-256 digest against `expected_sha256`,
 /// and extracts matching entries into `dest_dir` only after verification succeeds.
+#[allow(clippy::too_many_arguments)]
 pub fn download_and_extract_verified_zip<F>(
     url: &str,
     expected_sha256: &str,

@@ -222,7 +222,7 @@ fn redact_url_secrets(msg: &str) -> String {
         if let Some(pos) = out.find(marker) {
             let val_start = pos + marker.len();
             let val_end = out[val_start..]
-                .find(|c: char| c == '&' || c == ':' || c == ' ' || c == '"' || c == '\'')
+                .find(['&', ':', ' ', '"', '\''])
                 .map(|i| val_start + i)
                 .unwrap_or(out.len());
             out.replace_range(val_start..val_end, "[REDACTED]");

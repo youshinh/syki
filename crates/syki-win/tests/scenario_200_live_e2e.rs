@@ -1406,7 +1406,7 @@ fn run_scenario_200_rust_live() {
         if err.contains(fake_key) {
             return Err("API key leaked in error message!".into());
         }
-        Ok(format!("401 handled cleanly (no key leak)"))
+        Ok("401 handled cleanly (no key leak)".to_string())
     });
 
     rec.run(

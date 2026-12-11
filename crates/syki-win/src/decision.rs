@@ -543,13 +543,13 @@ pub fn apply_side_effect_guard_with_mask(
     };
     let mut scaled = vec![f64::NEG_INFINITY; k];
     let mut has_any_prob = false;
-    for i in 0..k {
+    for (i, slot) in scaled.iter_mut().enumerate().take(k) {
         if !is_allowed(i) {
             continue;
         }
         if let Some(logp) = probs_by_choice.get(i).copied().flatten() {
             if logp.is_finite() {
-                scaled[i] = logp / safe_temp;
+                *slot = logp / safe_temp;
                 has_any_prob = true;
             }
         }

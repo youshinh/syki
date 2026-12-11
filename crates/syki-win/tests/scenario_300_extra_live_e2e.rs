@@ -2155,17 +2155,18 @@ fn run_scenario_300_extra_rust_live() {
         { "id": "de", "description": "German text" }
     ]);
 
-    let dec_batch: Vec<(
-        &str,
-        &str,
+    type DecisionBatchCase<'a> = (
+        &'a str,
+        &'a str,
         Value,
         Value,
         String,
         Value,
-        &str,
-        &str,
-        Option<&str>,
-    )> = vec![
+        &'a str,
+        &'a str,
+        Option<&'a str>,
+    );
+    let dec_batch: Vec<DecisionBatchCase<'_>> = vec![
         (
             "S371",
             "Decision 4択 優先度P0判定",

@@ -1149,12 +1149,10 @@ extern "system" fn host_wnd_proc(
                         let _ = apply_hotkey(hwnd, HOTKEY_ID_MAIN, &spec);
                     }
                 }
-                11 => {
-                    if !ptr.is_null() {
-                        let state = unsafe { &*ptr };
-                        let spec = state.hotkey_qc.lock().expect("hotkey_qc mutex").clone();
-                        let _ = apply_hotkey(hwnd, HOTKEY_ID_QUICKCAPTURE, &spec);
-                    }
+                11 if !ptr.is_null() => {
+                    let state = unsafe { &*ptr };
+                    let spec = state.hotkey_qc.lock().expect("hotkey_qc mutex").clone();
+                    let _ = apply_hotkey(hwnd, HOTKEY_ID_QUICKCAPTURE, &spec);
                 }
                 _ => {}
             }

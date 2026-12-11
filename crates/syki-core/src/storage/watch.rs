@@ -26,10 +26,12 @@ impl ActiveFileWatcher {
         let state = Arc::new(Mutex::new(WatchState::default()));
         let state_cb = Arc::clone(&state);
 
-        let pending: Arc<(
+        type PendingWatchEvent = (
             Mutex<Option<(PathBuf, std::time::Instant)>>,
             std::sync::Condvar,
-        )> = Arc::new((Mutex::new(None), std::sync::Condvar::new()));
+        );
+        let pending: Arc<PendingWatchEvent> =
+            Arc::new((Mutex::new(None), std::sync::Condvar::new()));
         let pending_cb = Arc::clone(&pending);
         let on_change_bg = Arc::clone(&on_change);
         std::thread::spawn(move || {

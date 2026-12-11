@@ -272,6 +272,7 @@ impl PtyManager {
         self.start_session_with_size(explicit_id, preset, dir, label, 100, 30, sender)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn start_session_with_size(
         &self,
         explicit_id: &str,
@@ -536,6 +537,7 @@ impl PtyManager {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn start_elevated_session_with_size(
         &self,
         id: &str,
@@ -1066,7 +1068,7 @@ fn resolve_work_dir(dir: &str) -> PathBuf {
 
 fn resolve_ps_exe() -> &'static str {
     static PS_EXE: OnceLock<&'static str> = OnceLock::new();
-    *PS_EXE.get_or_init(|| {
+    PS_EXE.get_or_init(|| {
         if let Ok(pf) = std::env::var("ProgramFiles") {
             let pwsh = Path::new(&pf)
                 .join(concat!("Power", "Shell"))

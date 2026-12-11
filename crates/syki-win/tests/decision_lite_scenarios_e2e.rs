@@ -165,6 +165,7 @@ const payload = JSON.parse(process.argv[2]);
 }
 
 impl ScenarioMetrics {
+    #[allow(clippy::too_many_arguments)]
     fn run_decision(
         &mut self,
         tag: &str,

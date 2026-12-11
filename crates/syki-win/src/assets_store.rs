@@ -184,9 +184,7 @@ fn resolve_asset_root(base_dir: &str, app_data_dir: &Path) -> Result<(PathBuf, b
     }
     let p = Path::new(trimmed);
     if p.components().any(|c| matches!(c, Component::ParentDir))
-        || trimmed
-            .split(|c| c == '/' || c == '\\')
-            .any(|seg| seg == "..")
+        || trimmed.split(['/', '\\']).any(|seg| seg == "..")
     {
         return Err(format!(
             "base_dir must not contain parent traversal: {trimmed}"
