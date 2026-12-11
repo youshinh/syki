@@ -57,7 +57,7 @@
   // Agent/harness items are gated dynamically by active session/loop presence (terminal_pane.js).
   // Every hidden command remains in the Command Palette and can be restored from Settings > Layout.
   const CALM_CONTEXT_MENU_HIDDEN = [
-    'ctx-goto-line', 'ctx-quick-pick', 'ctx-open-folder', 'ctx-switch-tab',
+    'ctx-format', 'ctx-goto-line', 'ctx-quick-pick', 'ctx-open-folder', 'ctx-switch-tab',
     'ctx-command-bar', 'ctx-voice-input', 'ctx-convert-mermaid', 'ctx-mermaid-to-image',
     'ctx-save-txt', 'ctx-insert-date', 'ctx-preview-side', 'ctx-open-to-side',
     'ctx-save-as', 'ctx-zen', 'ctx-fullscreen', 'ctx-settings'
