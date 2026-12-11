@@ -121,4 +121,33 @@ assert.match(
   'style.css must wrap .find-row and .replace-row below 520px'
 );
 
-console.log('PASS: shared target-size tokens, Safari 15.6 compatibility, and 520px reflow breakpoints verified.');
+// 7. Responsive overflow menus, floating toast, narrow #header-title, and stacked .ai-tier-tabs
+const modalsCss = readFileSync(path.join(repoRoot, 'frontend/css/modals.css'), 'utf8');
+const cleanModals = stripComments(modalsCss);
+assert.match(
+  cleanChrome,
+  /@media\s*\(max-width:\s*900px\)\s*\{[\s\S]*?#header-title\s*\{[^}]*min-width:\s*72px/s,
+  'chrome.css must reserve visible width for #header-title below 900px'
+);
+assert.match(
+  cleanStyle,
+  /#header-actions\s+\.header-more-btn\s*\{[^}]*display:\s*none/s,
+  'style.css must hide #btn-header-more on desktop viewports > 900px'
+);
+assert.match(
+  cleanStyle,
+  /#status-bar\s+\.status-overflow-btn\s*\{[^}]*display:\s*none/s,
+  'style.css must hide #stat-overflow-btn on desktop viewports > 900px'
+);
+assert.match(
+  cleanStyle,
+  /\.floating-toast\s*\{[^}]*position:\s*fixed[^}]*z-index:\s*var\(--z-toast\)/s,
+  'style.css must style .floating-toast as a fixed overlay on --z-toast'
+);
+assert.match(
+  cleanModals,
+  /@media\s*\(max-width:\s*640px\)\s*\{[\s\S]*?\.ai-tier-tabs\s*\{[^}]*grid-template-columns:\s*1fr/s,
+  'modals.css must stack .ai-tier-tabs into a single column below 640px'
+);
+
+console.log('PASS: shared target-size tokens, Safari 15.6 compatibility, and responsive overflow/reflow breakpoints verified.');

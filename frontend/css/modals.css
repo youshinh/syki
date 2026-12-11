@@ -399,3 +399,18 @@ details.ai-override-box > summary > span:first-child {
   background: rgba(79, 140, 255, 0.06);
   border-radius: 0 4px 4px 0;
 }
+
+@media (max-width: 640px) {
+  .ai-tier-tabs {
+    grid-template-columns: 1fr;
+  }
+  .ai-tier-tab {
+    width: 100%;
+    min-width: 0;
+  }
+  .ai-tier-tab-name,
+  .ai-tier-tab-desc {
+    white-space: normal;
+    word-break: break-word;
+  }
+}

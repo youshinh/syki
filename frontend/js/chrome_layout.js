@@ -21,7 +21,7 @@
       key: 'toolbarLayout',
       containerId: 'header-actions',
       dividerClass: 'header-divider',
-      isItem: (el) => el.tagName === 'BUTTON' && !!el.id,
+      isItem: (el) => el.tagName === 'BUTTON' && !!el.id && el.id !== 'btn-header-more',
       // The way back into the very dialog that customises this: it can be moved but never hidden.
       locked: { 'btn-settings': true },
       label: (el) => stripShortcut(el.getAttribute('title')) || el.id

@@ -839,6 +839,11 @@
   const statLlmIndicator = document.getElementById('stat-llm-indicator');
   const statLlmText = document.getElementById('stat-llm-text');
   const statMessage = document.getElementById('stat-message');
+  const floatingToast = document.getElementById('floating-toast');
+  const btnHeaderMore = document.getElementById('btn-header-more');
+  const headerOverflowMenu = document.getElementById('header-overflow-menu');
+  const statOverflowBtn = document.getElementById('stat-overflow-btn');
+  const statusOverflowMenu = document.getElementById('status-overflow-menu');
   const statHighContrast = document.getElementById('stat-high-contrast');
   const statZoom = document.getElementById('stat-zoom');
   const statIme = document.getElementById('stat-ime');
@@ -7902,18 +7907,61 @@
   // asked for did not happen, or text is not saved): in Zen mode, where an ordinary message is not shown, it calls the status bar back
   // for as long as it is on screen. It is written out ({ important: true }) at each place, not named: several tests run these functions on
   // their own with a few names handed in, and a new name would be one more thing for each of them to supply.
+  const NARROW_CHROME_BREAKPOINT = 900;
+  let toastSeq = 0;
+
+  function syncFloatingToastOffset() {
+    if (!floatingToast) return;
+    if (statusOverflowMenu && !statusOverflowMenu.classList.contains('hidden')) {
+      const r = statusOverflowMenu.getBoundingClientRect();
+      if (r && r.height > 0) {
+        floatingToast.style.bottom = `${Math.round(window.innerHeight - r.top + 10)}px`;
+        return;
+      }
+    }
+    floatingToast.style.bottom = '';
+  }
+
   function showMessage(msg, duration, opts) {
+    const seq = ++toastSeq;
+    const text = String(msg == null ? '' : msg);
+    const trimmed = text.trim();
+    const isImportant = !!(opts && opts.important);
+    const isQuiet = !!(opts && opts.quiet);
     // The marks first, the text last: the status bar watches the text (css/chrome.css and js/chrome_overlay.js read both).
-    if (opts && opts.quiet) statMessage.setAttribute('data-quiet', ''); else statMessage.removeAttribute('data-quiet');
-    if (opts && opts.important) statMessage.setAttribute('data-important', ''); else statMessage.removeAttribute('data-important');
-    statMessage.textContent = msg;
-    statMessage.title = msg;
+    if (isQuiet) statMessage.setAttribute('data-quiet', ''); else statMessage.removeAttribute('data-quiet');
+    if (isImportant) statMessage.setAttribute('data-important', ''); else statMessage.removeAttribute('data-important');
+    statMessage.textContent = text;
+    statMessage.title = text;
+
+    if (floatingToast) {
+      const isZen = document.body && document.body.classList.contains('zen-mode');
+      const isNarrow = typeof window !== 'undefined' && window.innerWidth <= NARROW_CHROME_BREAKPOINT;
+      const shouldFloat = trimmed.length > 0 && (isImportant || (isNarrow && !isZen));
+      if (shouldFloat) {
+        floatingToast.textContent = text;
+        floatingToast.classList.toggle('floating-toast-important', isImportant);
+        floatingToast.classList.remove('hidden');
+        syncFloatingToastOffset();
+      } else {
+        floatingToast.textContent = '';
+        floatingToast.classList.remove('floating-toast-important');
+        floatingToast.classList.add('hidden');
+        floatingToast.style.bottom = '';
+      }
+    }
+
     setTimeout(() => {
-      if (statMessage.textContent === msg) {
+      if (seq === toastSeq && statMessage.textContent === text) {
         statMessage.textContent = '';
         statMessage.title = '';
         statMessage.removeAttribute('data-quiet');
         statMessage.removeAttribute('data-important');
+        if (floatingToast) {
+          floatingToast.textContent = '';
+          floatingToast.classList.remove('floating-toast-important');
+          floatingToast.classList.add('hidden');
+        }
       }
     }, duration || 2500);
   }
@@ -14861,6 +14909,299 @@ OUTPUT FORMAT:
     btnHelp.onclick = () => openHelpMenu();
   }
 
+  // --- Responsive Header Overflow Menu & Status Options Popover (<= 900px) ---
+  let headerOverflowHandlers = null;
+
+  function isHeaderOverflowOpen() {
+    return !!headerOverflowMenu && !headerOverflowMenu.classList.contains('hidden');
+  }
+
+  function splitTitleAndShortcut(rawTitle) {
+    const str = String(rawTitle || '').trim();
+    const match = str.match(/^(.*?)\s*[(\uFF08]([^()\uFF08\uFF09]+)[)\uFF09]\s*$/);
+    if (match) return { label: match[1].trim(), shortcut: match[2].trim() };
+    return { label: str, shortcut: '' };
+  }
+
+  function positionHeaderOverflowMenu() {
+    if (!headerOverflowMenu || !btnHeaderMore) return;
+    const r = btnHeaderMore.getBoundingClientRect();
+    headerOverflowMenu.style.top = `${Math.round(r.bottom + 6)}px`;
+    headerOverflowMenu.style.right = `${Math.max(8, Math.round(window.innerWidth - r.right))}px`;
+  }
+
+  function closeHeaderOverflowMenu(refocus) {
+    if (!isHeaderOverflowOpen()) return;
+    headerOverflowMenu.classList.add('hidden');
+    if (btnHeaderMore) btnHeaderMore.setAttribute('aria-expanded', 'false');
+    if (headerOverflowHandlers) {
+      document.removeEventListener('pointerdown', headerOverflowHandlers.down, true);
+      document.removeEventListener('keydown', headerOverflowHandlers.key, true);
+      window.removeEventListener('resize', headerOverflowHandlers.resize);
+      headerOverflowHandlers = null;
+    }
+    if (refocus && btnHeaderMore && typeof btnHeaderMore.focus === 'function') btnHeaderMore.focus();
+  }
+
+  function populateHeaderOverflowMenu() {
+    if (!headerOverflowMenu) return [];
+    const actionsEl = document.getElementById('header-actions');
+    if (!actionsEl) return [];
+    headerOverflowMenu.innerHTML = '';
+    const buttons = Array.prototype.slice.call(actionsEl.querySelectorAll('button.header-action-secondary'));
+    const created = [];
+    buttons.forEach((srcBtn) => {
+      if (!srcBtn || srcBtn.classList.contains('hidden')) return;
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'overflow-menu-item';
+      item.setAttribute('role', 'menuitem');
+      item.setAttribute('data-source-id', srcBtn.id);
+      if (srcBtn.classList.contains('active') || srcBtn.getAttribute('aria-pressed') === 'true') {
+        item.classList.add('active');
+      }
+      const svg = srcBtn.querySelector('svg');
+      if (svg) {
+        const iconClone = svg.cloneNode(true);
+        iconClone.setAttribute('aria-hidden', 'true');
+        item.appendChild(iconClone);
+      }
+      const parsed = splitTitleAndShortcut(srcBtn.getAttribute('title') || srcBtn.getAttribute('aria-label') || srcBtn.id);
+      const labelSpan = document.createElement('span');
+      labelSpan.className = 'overflow-menu-label';
+      labelSpan.textContent = parsed.label || srcBtn.id;
+      item.appendChild(labelSpan);
+      if (parsed.shortcut) {
+        const scSpan = document.createElement('span');
+        scSpan.className = 'overflow-menu-shortcut';
+        scSpan.textContent = parsed.shortcut;
+        item.appendChild(scSpan);
+      }
+      item.onclick = (e) => {
+        e.stopPropagation();
+        closeHeaderOverflowMenu(false);
+        srcBtn.click();
+      };
+      headerOverflowMenu.appendChild(item);
+      created.push(item);
+    });
+    return created;
+  }
+
+  function openHeaderOverflowMenu() {
+    if (!btnHeaderMore || !headerOverflowMenu) return;
+    if (isHeaderOverflowOpen()) {
+      closeHeaderOverflowMenu(true);
+      return;
+    }
+    const items = populateHeaderOverflowMenu();
+    if (!items.length) return;
+    positionHeaderOverflowMenu();
+    headerOverflowMenu.classList.remove('hidden');
+    btnHeaderMore.setAttribute('aria-expanded', 'true');
+    headerOverflowHandlers = {
+      down: (e) => {
+        if (headerOverflowMenu.contains(e.target) || btnHeaderMore.contains(e.target)) return;
+        closeHeaderOverflowMenu(false);
+      },
+      key: (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          closeHeaderOverflowMenu(true);
+        } else if (e.key === 'Tab') {
+          closeHeaderOverflowMenu(true);
+        } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') {
+          const list = Array.prototype.slice.call(headerOverflowMenu.querySelectorAll('[role="menuitem"]'));
+          if (!list.length) return;
+          e.preventDefault();
+          const at = list.indexOf(document.activeElement);
+          let next = 0;
+          if (e.key === 'ArrowDown') next = (at + 1) % list.length;
+          else if (e.key === 'ArrowUp') next = at <= 0 ? list.length - 1 : at - 1;
+          else if (e.key === 'Home') next = 0;
+          else if (e.key === 'End') next = list.length - 1;
+          list[next].focus();
+        }
+      },
+      resize: () => {
+        if (window.innerWidth > NARROW_CHROME_BREAKPOINT) {
+          closeHeaderOverflowMenu(false);
+        } else {
+          positionHeaderOverflowMenu();
+        }
+      }
+    };
+    document.addEventListener('pointerdown', headerOverflowHandlers.down, true);
+    document.addEventListener('keydown', headerOverflowHandlers.key, true);
+    window.addEventListener('resize', headerOverflowHandlers.resize);
+    items[0].focus();
+  }
+
+  if (btnHeaderMore) {
+    btnHeaderMore.onclick = (e) => {
+      e.stopPropagation();
+      openHeaderOverflowMenu();
+    };
+  }
+
+  function renderStatusOverflowMenu() {
+    if (!statusOverflowMenu) return;
+    statusOverflowMenu.innerHTML = '';
+
+    const addToggleRow = (labelText, sourceBtn, getBtnLabel, onClick) => {
+      if (!sourceBtn) return;
+      const row = document.createElement('div');
+      row.className = 'status-overflow-row';
+      const label = document.createElement('span');
+      label.className = 'status-overflow-label';
+      label.textContent = labelText;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'status-overflow-action';
+      btn.setAttribute('data-source-id', sourceBtn.id);
+      const syncBtn = () => {
+        btn.textContent = getBtnLabel();
+        const pressed = sourceBtn.getAttribute('aria-pressed');
+        if (pressed !== null) btn.setAttribute('aria-pressed', pressed);
+      };
+      syncBtn();
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        onClick();
+        syncBtn();
+      };
+      row.appendChild(label);
+      row.appendChild(btn);
+      statusOverflowMenu.appendChild(row);
+    };
+
+    // High Contrast
+    addToggleRow(
+      'High Contrast',
+      statHighContrast,
+      () => (statHighContrast && statHighContrast.getAttribute('aria-pressed') === 'true' ? 'ON' : 'OFF'),
+      () => toggleHighContrast()
+    );
+
+    // Zoom controls
+    if (statZoom) {
+      const row = document.createElement('div');
+      row.className = 'status-overflow-row';
+      const label = document.createElement('span');
+      label.className = 'status-overflow-label';
+      label.textContent = 'Zoom';
+      const group = document.createElement('div');
+      group.className = 'status-overflow-zoom-group';
+
+      const btnOut = document.createElement('button');
+      btnOut.type = 'button';
+      btnOut.className = 'status-overflow-action';
+      btnOut.setAttribute('aria-label', 'Zoom out');
+      btnOut.textContent = '−';
+
+      const btnReset = document.createElement('button');
+      btnReset.type = 'button';
+      btnReset.className = 'status-overflow-action';
+      btnReset.setAttribute('data-source-id', 'stat-zoom');
+      btnReset.setAttribute('title', 'Reset zoom to 100%');
+
+      const btnIn = document.createElement('button');
+      btnIn.type = 'button';
+      btnIn.className = 'status-overflow-action';
+      btnIn.setAttribute('aria-label', 'Zoom in');
+      btnIn.textContent = '＋';
+
+      const syncZoom = () => {
+        btnReset.textContent = (statZoom && statZoom.textContent) || '100%';
+      };
+      syncZoom();
+      btnOut.onclick = (e) => { e.stopPropagation(); zoomOut(); syncZoom(); };
+      btnReset.onclick = (e) => { e.stopPropagation(); zoomReset(); syncZoom(); };
+      btnIn.onclick = (e) => { e.stopPropagation(); zoomIn(); syncZoom(); };
+
+      group.appendChild(btnOut);
+      group.appendChild(btnReset);
+      group.appendChild(btnIn);
+      row.appendChild(label);
+      row.appendChild(group);
+      statusOverflowMenu.appendChild(row);
+    }
+
+    // IME Guardian (shown when enabled/available on platform)
+    if (statIme && statIme.style.display !== 'none') {
+      addToggleRow(
+        'IME',
+        statIme,
+        () => (statIme.getAttribute('aria-pressed') === 'true' ? 'ON' : 'OFF'),
+        () => toggleIME()
+      );
+    }
+
+    // PII Masking
+    addToggleRow(
+      'PII Mask',
+      statPii,
+      () => (statPii && statPii.getAttribute('aria-pressed') === 'true' ? 'ON' : 'OFF'),
+      () => togglePiiMask()
+    );
+
+    // Autosave
+    addToggleRow(
+      'Autosave',
+      statAutosave,
+      () => (statAutosave && statAutosave.getAttribute('aria-pressed') === 'true' ? 'ON' : 'OFF'),
+      () => toggleAutoSave()
+    );
+
+    // Encoding (UTF-8 / Shift_JIS)
+    addToggleRow(
+      'Encoding',
+      statEncoding,
+      () => (statEncoding && statEncoding.textContent) || 'UTF-8',
+      () => toggleEncoding()
+    );
+  }
+
+  let statusOverflowController = null;
+  if (statOverflowBtn && statusOverflowMenu) {
+    const positionStatusOverflow = () => {
+      if (window.innerWidth > NARROW_CHROME_BREAKPOINT && statusOverflowController) {
+        statusOverflowController.close({ focus: false });
+        return;
+      }
+      const r = statOverflowBtn.getBoundingClientRect();
+      statusOverflowMenu.style.right = `${Math.max(8, Math.round(window.innerWidth - r.right))}px`;
+      statusOverflowMenu.style.bottom = `${Math.round(window.innerHeight - r.top + 6)}px`;
+      syncFloatingToastOffset();
+    };
+    if (window.A11y && typeof window.A11y.bindPopover === 'function') {
+      statusOverflowController = window.A11y.bindPopover({
+        trigger: statOverflowBtn,
+        popover: statusOverflowMenu,
+        onOpen: () => renderStatusOverflowMenu(),
+        onClose: () => syncFloatingToastOffset(),
+        position: positionStatusOverflow
+      });
+    } else {
+      statOverflowBtn.onclick = (e) => {
+        e.stopPropagation();
+        const willOpen = statusOverflowMenu.classList.contains('hidden');
+        if (willOpen) {
+          renderStatusOverflowMenu();
+          positionStatusOverflow();
+          statusOverflowMenu.classList.remove('hidden');
+          statOverflowBtn.setAttribute('aria-expanded', 'true');
+          syncFloatingToastOffset();
+        } else {
+          statusOverflowMenu.classList.add('hidden');
+          statOverflowBtn.setAttribute('aria-expanded', 'false');
+          syncFloatingToastOffset();
+        }
+      };
+    }
+  }
+
   // External Agent / Slot config management removed for syki.
   let settingsModalController = null;
   function ensureSettingsModal() {
@@ -19027,13 +19368,21 @@ OUTPUT FORMAT:
       document.removeEventListener('keydown', helpMenuHandlers.key, true);
       helpMenuHandlers = null;
     }
-    if (refocus && btnHelp && typeof btnHelp.focus === 'function') btnHelp.focus();
+    if (refocus) {
+      const helpRect = btnHelp && typeof btnHelp.getBoundingClientRect === 'function' ? btnHelp.getBoundingClientRect() : null;
+      const target = (helpRect && (helpRect.width || helpRect.height)) ? btnHelp : btnHeaderMore;
+      if (target && typeof target.focus === 'function') target.focus();
+    }
   }
 
   function openHelpMenu() {
-    // A Help button the toolbar layout has hidden (or a page without the menu markup) has nothing to anchor a menu to: the click
-    // does what it always did.
-    const rect = (helpMenu && btnHelp && typeof btnHelp.getBoundingClientRect === 'function') ? btnHelp.getBoundingClientRect() : null;
+    // A Help button the toolbar layout has hidden (or a page without the menu markup) has nothing to anchor a menu to:
+    // on narrow viewports where Help lives in the header overflow menu, anchor to #btn-header-more instead.
+    let rect = (helpMenu && btnHelp && typeof btnHelp.getBoundingClientRect === 'function') ? btnHelp.getBoundingClientRect() : null;
+    if ((!rect || (!rect.width && !rect.height)) && helpMenu && btnHeaderMore && typeof btnHeaderMore.getBoundingClientRect === 'function') {
+      const moreRect = btnHeaderMore.getBoundingClientRect();
+      if (moreRect && (moreRect.width || moreRect.height)) rect = moreRect;
+    }
     if (!rect || (!rect.width && !rect.height)) {
       openAboutDialog();
       return;

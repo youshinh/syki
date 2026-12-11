@@ -298,7 +298,20 @@ const dividerStates = (container, cls) => container.children.filter((c) => c.cla
   console.log('PASS: malformed saved layouts are sanitised');
 }
 
-// 13. CALM_TOOLBAR_HIDDEN keeps search-scraps and help visible and contains only real #header-actions button IDs.
+// 13. Responsive overflow trigger (#btn-header-more) is excluded from toolbar customization.
+{
+  fresh();
+  const { doc, toolbar } = build();
+  const moreBtn = doc.makeEl('button', 'btn-header-more', { title: 'More actions' });
+  toolbar.appendChild(moreBtn);
+  doc.register(moreBtn);
+  CL._apply('toolbar', { order: ['btn-header-more', 'btn-a'], hidden: ['btn-header-more', 'btn-b'] }, doc);
+  assert(!moreBtn.classList.contains('layout-hidden'), '#btn-header-more must never be hidden by toolbar layout');
+  assert.strictEqual(toolbar.children[toolbar.children.length - 1], moreBtn, '#btn-header-more must stay at the end of #header-actions');
+  console.log('PASS: #btn-header-more is excluded from toolbar layout customization');
+}
+
+// 14. CALM_TOOLBAR_HIDDEN keeps search-scraps and help visible and contains only real #header-actions button IDs.
 {
   const fs = require('fs');
   const path = require('path');
