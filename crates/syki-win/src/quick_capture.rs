@@ -562,9 +562,10 @@ pub fn submit_quick_capture_with_snapshots(
     let mut body = String::from(trimmed);
     let mut ocr_jobs: Vec<(String, String)> = Vec::new();
 
+    let allowed_roots = [data_dir.to_path_buf(), scrap_dir.clone()];
     for (idx, png_bytes) in snapshots.iter().enumerate() {
         let b64 = STANDARD.encode(png_bytes);
-        let saved = assets_store::save_asset(data_dir, &scrap_dir_str, "png", &b64)?;
+        let saved = assets_store::save_asset(data_dir, &allowed_roots, &scrap_dir_str, "png", &b64)?;
         if !body.is_empty() {
             body.push_str("\n\n");
         }

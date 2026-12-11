@@ -94,6 +94,32 @@ assert.match(
   '.btn-task-action must set min-width and min-height to var(--target-min)'
 );
 
+// 5b. Tab close buttons, compressed tab row minimum height, preview print button, and Find bar clearance
+assert.match(
+  cleanStyle,
+  /--tab-h-min:\s*var\(--target-min\)\s*;/,
+  'style.css must set --tab-h-min to var(--target-min) so compressed tab rows never clip .tab-close'
+);
+assert.match(
+  cleanStyle,
+  /\.tab-item\s+\.tab-close\s*\{[^}]*width:\s*var\(--target-min\)[^}]*height:\s*var\(--target-min\)[^}]*min-width:\s*var\(--target-min\)[^}]*min-height:\s*var\(--target-min\)/s,
+  '.tab-item .tab-close must set width, height, min-width, and min-height to var(--target-min)'
+);
+assert.ok(
+  !/\.tab-item\s+\.tab-close::before\s*\{/s.test(cleanStyle),
+  '.tab-item .tab-close::before pseudo-element must be removed now that native box meets --target-min'
+);
+assert.match(
+  cleanStyle,
+  /\.preview-print-btn\s*\{[^}]*min-width:\s*var\(--target-min\)[^}]*width:\s*28px[^}]*min-height:\s*var\(--target-min\)[^}]*height:\s*var\(--target-min\)/s,
+  '.preview-print-btn must size to 28px x var(--target-min) with min-width and min-height set to var(--target-min)'
+);
+assert.match(
+  cleanChrome,
+  /\.find-replace-bar\s*\{[^}]*top:\s*calc\(var\(--ov-top\)\s*\+\s*var\(--target-min\)\s*\+\s*12px\)/s,
+  'chrome.css must offset .find-replace-bar below .preview-print-btn and .preview-badge'
+);
+
 // 6. Narrow-viewport (@media (max-width: 520px)) reflow rules for #status-bar, --ov-inset-bottom, and .find-replace-bar
 assert.match(
   cleanStyle,

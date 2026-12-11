@@ -1498,6 +1498,40 @@ fn read_fallback_gemini_key(data_dir: &Path) -> String {
         .unwrap_or_default()
 }
 
+fn redact_url_secrets(msg: &str) -> String {
+    let mut out = msg.to_string();
+    for marker in ["?key=", "&key="] {
+        let mut search_from = 0usize;
+        while let Some(rel_pos) = out[search_from..].find(marker) {
+            let pos = search_from + rel_pos;
+            let val_start = pos + marker.len();
+            let val_end = out[val_start..]
+                .find(|c: char| {
+                    matches!(
+                        c,
+                        '&' | ':' | ' ' | '"' | '\'' | '\r' | '\n' | '\t' | '#' | ')' | ']' | '>'
+                    )
+                })
+                .map(|i| val_start + i)
+                .unwrap_or(out.len());
+            out.replace_range(val_start..val_end, "[REDACTED]");
+            search_from = val_start + "[REDACTED]".len();
+        }
+    }
+    out
+}
+
+fn format_gemini_transport_error(transport_msg: &str) -> String {
+    format!("Gemini接続エラー: {}", redact_url_secrets(transport_msg))
+}
+
+fn build_generate_content_url(base: &str, model: &str) -> String {
+    format!(
+        "{base}/v1beta/models/{}:generateContent",
+        model.trim_start_matches("models/")
+    )
+}
+
 fn post_gemini_json(
     agent: &ureq::Agent,
     url: &str,
@@ -1522,7 +1556,7 @@ fn post_gemini_json(
                     .map_err(|e| format!("Gemini応答解析エラー: {e}"));
             }
             Err(ureq::Error::Status(code, r)) => {
-                let msg = r.into_string().unwrap_or_default();
+                let msg = redact_url_secrets(&r.into_string().unwrap_or_default());
                 last_err = format!("Gemini APIエラー ({code}): {msg}");
                 if (code == 429 || code == 503 || code == 504) && attempt == 0 {
                     std::thread::sleep(std::time::Duration::from_secs(2));
@@ -1531,7 +1565,7 @@ fn post_gemini_json(
                 return Err(last_err);
             }
             Err(ureq::Error::Transport(t)) => {
-                last_err = format!("Gemini接続エラー: {t}");
+                last_err = format_gemini_transport_error(&t.to_string());
                 if attempt == 0 {
                     std::thread::sleep(std::time::Duration::from_secs(2));
                     continue;
@@ -1853,12 +1887,10 @@ fn transcribe_cloud_single(
 
     // generateContent path (gemini-transcribe-1 & general gemini-2.x/3.x models)
     let mime_clean = mime_type.split(';').next().unwrap_or("audio/webm").trim();
-    let url = format!(
-        "{base}/v1beta/models/{}:generateContent?key={api_key}",
-        model.trim_start_matches("models/")
-    );
+    let url = build_generate_content_url(&base, model);
     let body = build_generate_content_transcription_body(model, clean_b64, mime_clean, cfg);
-    let val = post_gemini_json(&agent, &url, None, &body)?;
+    let api_key_header = (!api_key.is_empty()).then_some(api_key.as_str());
+    let val = post_gemini_json(&agent, &url, api_key_header, &body)?;
     let text = val
         .pointer("/candidates/0/content/parts/0/text")
         .and_then(|v| v.as_str())
@@ -2680,5 +2712,147 @@ mod tests {
         assert!(canary_file.is_file(), "canary file must still remain intact");
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn generate_content_url_omits_query_key_and_normalizes_model_prefix() {
+        let url = build_generate_content_url(
+            "https://generativelanguage.googleapis.com",
+            "gemini-transcribe-1",
+        );
+        assert_eq!(
+            url,
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-transcribe-1:generateContent"
+        );
+        assert!(!url.contains("?key="));
+        assert!(!url.contains("&key="));
+
+        let prefixed = build_generate_content_url(
+            "https://proxy.example.com",
+            "models/gemini-2.5-flash",
+        );
+        assert_eq!(
+            prefixed,
+            "https://proxy.example.com/v1beta/models/gemini-2.5-flash:generateContent"
+        );
+    }
+
+    #[test]
+    fn redact_url_secrets_and_transport_error_redact_all_query_keys() {
+        assert_eq!(
+            redact_url_secrets("https://example.com/v1?key=secret123&mode=fast"),
+            "https://example.com/v1?key=[REDACTED]&mode=fast"
+        );
+        assert_eq!(
+            redact_url_secrets("https://example.com/v1?mode=fast&key=secret456: failed"),
+            "https://example.com/v1?mode=fast&key=[REDACTED]: failed"
+        );
+        assert_eq!(
+            redact_url_secrets("https://a.test?key=first1&foo=1 https://b.test?key=second2"),
+            "https://a.test?key=[REDACTED]&foo=1 https://b.test?key=[REDACTED]"
+        );
+        assert_eq!(
+            redact_url_secrets("https://a.test?x=1&key=first1&y=2&key=second2"),
+            "https://a.test?x=1&key=[REDACTED]&y=2&key=[REDACTED]"
+        );
+        assert_eq!(
+            redact_url_secrets("https://example.com/v1?mode=fast"),
+            "https://example.com/v1?mode=fast"
+        );
+
+        let formatted = format_gemini_transport_error(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=AIzaSecret1&alt=json&key=AIzaSecret2: Connection Failed",
+        );
+        assert!(formatted.starts_with("Gemini接続エラー: "), "got: {formatted}");
+        assert!(!formatted.contains("AIzaSecret1"), "leaked key 1: {formatted}");
+        assert!(!formatted.contains("AIzaSecret2"), "leaked key 2: {formatted}");
+        assert!(
+            formatted.contains("?key=[REDACTED]&alt=json&key=[REDACTED]: Connection Failed"),
+            "unexpected format: {formatted}"
+        );
+    }
+
+    #[test]
+    fn post_gemini_json_sends_header_conditionally_and_redacts_error_secrets() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        fn spawn_one_shot_server(
+            status_line: &'static str,
+            resp_body: &'static str,
+        ) -> (String, std::thread::JoinHandle<String>) {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+            let addr = listener.local_addr().expect("local_addr");
+            let handle = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().expect("accept");
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                    .ok();
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 1024];
+                while let Ok(n) = stream.read(&mut tmp) {
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let resp = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+                String::from_utf8_lossy(&buf).to_string()
+            });
+            (format!("http://{addr}/v1beta/models/gemini-2.5-flash:generateContent"), handle)
+        }
+
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(std::time::Duration::from_secs(2))
+            .timeout_read(std::time::Duration::from_secs(2))
+            .timeout_write(std::time::Duration::from_secs(2))
+            .build();
+        let body = json!({"contents": []});
+
+        // 1. With API key: sent in x-goog-api-key header, absent from request target.
+        let (url, handle) = spawn_one_shot_server("200 OK", r#"{"ok":true}"#);
+        let val = post_gemini_json(&agent, &url, Some("AIzaHeaderSecret"), &body)
+            .expect("200 ok with key");
+        assert_eq!(val["ok"], true);
+        let raw_req = handle.join().expect("server thread");
+        let lower_req = raw_req.to_ascii_lowercase();
+        assert!(
+            lower_req.contains("x-goog-api-key: aizaheadersecret"),
+            "missing x-goog-api-key header: {raw_req}"
+        );
+        assert!(
+            !raw_req.contains("?key="),
+            "unexpected query key in request: {raw_req}"
+        );
+
+        // 2. Without API key (custom local proxy): x-goog-api-key header omitted.
+        let (url, handle) = spawn_one_shot_server("200 OK", r#"{"ok":true}"#);
+        let val = post_gemini_json(&agent, &url, None, &body).expect("200 ok without key");
+        assert_eq!(val["ok"], true);
+        let raw_req = handle.join().expect("server thread");
+        assert!(
+            !raw_req.to_ascii_lowercase().contains("x-goog-api-key:"),
+            "unexpected x-goog-api-key header when key is empty: {raw_req}"
+        );
+
+        // 3. Error response echoing query secrets is redacted.
+        let (url, handle) = spawn_one_shot_server(
+            "400 Bad Request",
+            r#"{"error":"bad url https://proxy.test?key=LeakOne&foo=1&key=LeakTwo"}"#,
+        );
+        let err = post_gemini_json(&agent, &url, Some("AIzaHeaderSecret"), &body)
+            .expect_err("expected 400 error");
+        let _ = handle.join();
+        assert!(!err.contains("LeakOne"), "leaked secret 1: {err}");
+        assert!(!err.contains("LeakTwo"), "leaked secret 2: {err}");
+        assert!(err.contains("?key=[REDACTED]&foo=1&key=[REDACTED]"), "got: {err}");
     }
 }
