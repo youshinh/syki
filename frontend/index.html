@@ -156,12 +156,13 @@
           </svg>
           <span id="help-update-badge" class="update-badge hidden" data-i18n-title="helpUpdateAvailable" title="New update available"></span>
         </button>
-        <button type="button" id="btn-header-more" class="btn-header-icon header-more-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="header-overflow-menu" title="More actions">
+        <button type="button" id="btn-header-overflow" class="btn-header-icon header-more-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="header-overflow-menu" data-i18n-title="headerMoreActionsTitle" data-i18n-aria-label="headerMoreActionsTitle" title="More actions" aria-label="More actions">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="5" cy="12" r="1.5" fill="currentColor"></circle>
             <circle cx="12" cy="12" r="1.5" fill="currentColor"></circle>
             <circle cx="19" cy="12" r="1.5" fill="currentColor"></circle>
           </svg>
+          <span id="header-overflow-update-badge" class="update-badge hidden" aria-hidden="true"></span>
         </button>
       </div>
     </header>
@@ -529,7 +530,7 @@
     <div id="floating-toast" class="floating-toast hidden" aria-hidden="true"></div>
 
     <!-- Responsive Header Overflow Menu -->
-    <div id="header-overflow-menu" class="chrome-overflow-popover header-overflow-popover hidden" role="menu" aria-label="More actions"></div>
+    <div id="header-overflow-menu" class="chrome-overflow-popover header-overflow-popover hidden" role="menu" data-i18n-aria-label="headerMoreActionsTitle" aria-label="More actions"></div>
 
     <!-- Responsive Status Options Popover -->
     <div id="status-overflow-menu" class="chrome-overflow-popover status-overflow-popover hidden" role="dialog" aria-modal="false" aria-label="Status options"></div>

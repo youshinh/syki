@@ -91,6 +91,7 @@ const I18N = {
     findTitle: "Find & Replace (Ctrl+F)",
     llmTitle: "Ask AI (Ctrl+L)",
     settingsTitle: "Settings",
+    headerMoreActionsTitle: "More actions",
     untitled: "Untitled",
 
     // Editor
@@ -2077,6 +2078,7 @@ const I18N = {
     findTitle: "検索・置換 (Ctrl+F)",
     llmTitle: "AIに質問 (Ctrl+L)",
     settingsTitle: "設定",
+    headerMoreActionsTitle: "その他の操作",
     untitled: "無題",
 
     // Editor

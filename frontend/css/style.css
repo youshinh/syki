@@ -831,6 +831,21 @@ body.tab-dock-off .tab-index.dock-live {
 
 #header-actions .header-more-btn {
   display: none;
+  position: relative;
+}
+
+#header-actions .header-more-btn.header-overflow-active {
+  display: flex;
+}
+
+#header-actions .header-more-btn[aria-expanded="true"] {
+  background: var(--accent-active-bg);
+  border-color: var(--accent-color);
+  color: var(--text-active);
+}
+
+#header-actions .header-overflow-hidden {
+  display: none !important;
 }
 
 #status-bar .status-overflow-btn {
@@ -846,13 +861,6 @@ body.tab-dock-off .tab-index.dock-live {
     width: 28px;
     height: 28px;
     flex-shrink: 0;
-  }
-  #header-actions .header-action-secondary,
-  #header-actions .header-divider {
-    display: none;
-  }
-  #header-actions .header-more-btn {
-    display: flex;
   }
 }
 
@@ -894,6 +902,7 @@ body.tab-dock-off .tab-index.dock-live {
   min-width: 220px;
   max-width: calc(100vw - 16px);
   max-height: calc(100vh - var(--ov-top) - var(--ov-bottom) - 24px);
+  overflow-x: hidden;
   overflow-y: auto;
   padding: 6px;
   border-radius: var(--radius-md);
@@ -910,27 +919,37 @@ body.tab-dock-off .tab-index.dock-live {
   display: none;
 }
 
+.chrome-overflow-popover .overflow-menu-item,
 .overflow-menu-item {
   width: 100%;
   min-height: 30px;
-  padding: 5px 10px;
+  margin: 0;
+  padding: 6px 10px;
+  box-sizing: border-box;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-main);
   font: inherit;
-  font-size: 12px;
+  font-size: 13px;
   text-align: left;
   cursor: pointer;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
 }
 
-.overflow-menu-item:hover,
-.overflow-menu-item:focus-visible {
+.overflow-menu-item:hover {
   background: var(--bg-hover-subtle);
   color: var(--text-active);
+}
+
+.overflow-menu-item:focus,
+.overflow-menu-item:focus-visible {
+  background: var(--accent-active-bg);
+  border-color: var(--accent-color);
+  color: var(--text-active);
+  outline: none;
 }
 
 .overflow-menu-item.active {
@@ -940,10 +959,18 @@ body.tab-dock-off .tab-index.dock-live {
 }
 
 .overflow-menu-item svg {
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
   flex-shrink: 0;
   pointer-events: none;
+  color: var(--text-muted);
+}
+
+.overflow-menu-item:hover svg,
+.overflow-menu-item:focus svg,
+.overflow-menu-item:focus-visible svg,
+.overflow-menu-item.active svg {
+  color: var(--text-active);
 }
 
 .overflow-menu-label {
@@ -958,6 +985,15 @@ body.tab-dock-off .tab-index.dock-live {
   flex-shrink: 0;
   font-size: 11px;
   color: var(--text-muted);
+}
+
+.overflow-update-badge {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: var(--accent-hover);
+  box-shadow: 0 0 6px var(--accent-active-bg);
+  flex-shrink: 0;
 }
 
 .status-overflow-popover {

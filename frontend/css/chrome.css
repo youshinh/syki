@@ -410,6 +410,7 @@ body.zen-mode #secondary-pane-header:not(:focus-within):not([data-pin]) {
   .help-menu-item:hover,
   .help-menu-item:focus-visible,
   .overflow-menu-item:hover,
+  .overflow-menu-item:focus,
   .overflow-menu-item:focus-visible,
   .status-overflow-action:hover,
   .status-overflow-action:focus-visible,
@@ -429,6 +430,8 @@ body.zen-mode #secondary-pane-header:not(:focus-within):not([data-pin]) {
      fill and its text: a chip has children with a fill of their own, which forced colours make the window colour, and the text the swap
      gives them is then the colour of that fill.) */
   .btn-header-icon.active,
+  #btn-header-overflow[aria-expanded="true"],
+  .overflow-menu-item.active,
   .btn-pane-icon.active,
   .find-replace-bar .btn-toggle.active,
   .scraps-mode-btn.active,
@@ -452,7 +455,9 @@ body.zen-mode #secondary-pane-header:not(:focus-within):not([data-pin]) {
   }
 
   #stat-recording .rec-dot,
-  .voice-dot {
+  .voice-dot,
+  .update-badge,
+  .overflow-update-badge {
     background: Highlight;
   }
 
@@ -674,6 +679,16 @@ body.high-contrast #header-actions .btn-header-icon {
   color: var(--text-main);
 }
 
+body.high-contrast #btn-header-overflow[aria-expanded="true"],
+body.high-contrast #header-overflow-menu {
+  border-color: var(--border-color);
+  color: var(--text-main);
+}
+
+body.high-contrast #header-overflow-menu .overflow-menu-item {
+  color: var(--text-main);
+}
+
 body.high-contrast #status-bar {
   border-top: 1px solid var(--border-color);
 }
@@ -725,6 +740,16 @@ body.high-contrast .btn-primary:hover {
 
   #header-title,
   #header-actions .btn-header-icon {
+    color: var(--text-main);
+  }
+
+  #btn-header-overflow[aria-expanded="true"],
+  #header-overflow-menu {
+    border-color: var(--border-color);
+    color: var(--text-main);
+  }
+
+  #header-overflow-menu .overflow-menu-item {
     color: var(--text-main);
   }
 
