@@ -404,9 +404,111 @@
     }
   }
 
+  // ---- Deterministic Heading Anchor Rules --------------------------------------------------
+
+  function slugifyHeading(text) {
+    let s = String(text || '');
+    if (typeof s.normalize === 'function') s = s.normalize('NFKC');
+    s = s
+      .trim()
+      .toLowerCase()
+      .replace(/[^\p{L}\p{M}\p{N}\s_-]+/gu, '')
+      .replace(/[\s]+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    return s || 'section';
+  }
+
+  function createSlugger() {
+    const used = new Set();
+    const counts = new Map();
+    return function slug(text) {
+      const base = slugifyHeading(text);
+      if (!used.has(base)) {
+        used.add(base);
+        counts.set(base, 1);
+        return base;
+      }
+      let n = counts.get(base) || 1;
+      let candidate = base + '-' + n;
+      while (used.has(candidate)) {
+        n++;
+        candidate = base + '-' + n;
+      }
+      counts.set(base, n + 1);
+      used.add(candidate);
+      return candidate;
+    };
+  }
+
+  function extractInlinePlainText(inlineToken) {
+    if (!inlineToken) return '';
+    const children = inlineToken.children;
+    if (!Array.isArray(children) || children.length === 0) {
+      return inlineToken.content || '';
+    }
+    let out = '';
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i];
+      if (!child) continue;
+      if (child.type === 'text' || child.type === 'code_inline') {
+        out += child.content || '';
+      } else if (child.type === 'softbreak' || child.type === 'hardbreak') {
+        out += ' ';
+      } else if (child.type === 'image') {
+        out += extractInlinePlainText(child) || child.content || '';
+      }
+    }
+    return out.replace(/\s+/g, ' ').trim();
+  }
+
+  function installHeadingAnchorRules(md) {
+    if (!md || !md.core || md.__sykiHeadingAnchorRules) return;
+    md.__sykiHeadingAnchorRules = true;
+
+    md.core.ruler.after('inline', 'heading_anchors', function (state) {
+      const tokens = state.tokens;
+      if (!Array.isArray(tokens) || tokens.length === 0) return;
+      const slugger = (state.env && typeof state.env.__sykiSlugger === 'function')
+        ? state.env.__sykiSlugger
+        : createSlugger();
+
+      for (let i = 0; i < tokens.length; i++) {
+        const tok = tokens[i];
+        if (tok && tok.type === 'heading_open') {
+          const inlineTok = tokens[i + 1];
+          const text = (inlineTok && inlineTok.type === 'inline')
+            ? extractInlinePlainText(inlineTok)
+            : '';
+          const id = slugger(text);
+          tok.attrSet('id', id);
+        }
+      }
+    });
+  }
+
+  // Ensures heading IDs across incrementally rendered sections are deduplicated in document order.
+  function deduplicateHeadingIds(container) {
+    if (!container || typeof container.querySelectorAll !== 'function') return;
+    const headings = container.querySelectorAll('h1, h2, h3, h4, h5, h6');
+    if (!headings || headings.length === 0) return;
+    const slugger = createSlugger();
+    for (let i = 0; i < headings.length; i++) {
+      const h = headings[i];
+      const nextId = slugger(h.textContent || '');
+      if (h.id !== nextId) {
+        h.id = nextId;
+      }
+    }
+  }
+
   const api = {
     installMathRules: installMathRules,
     installFootnoteRules: installFootnoteRules,
+    installHeadingAnchorRules: installHeadingAnchorRules,
+    deduplicateHeadingIds: deduplicateHeadingIds,
+    slugifyHeading: slugifyHeading,
+    createSlugger: createSlugger,
     linkifyVsCodePaths: linkifyVsCodePaths
   };
 

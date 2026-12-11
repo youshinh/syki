@@ -1311,6 +1311,80 @@ function makeMockEnv() {
     console.log('PASS: renderRightTabs maintains roving tabindex, dataset.agentSessionId, native add button, and focus preservation');
   }
 
+  // Test: syncHarnessContextMenuItems gates all 7 agent items on session/loop presence and collapses orphaned dividers
+  {
+    const mkClassList = (initial = []) => {
+      const s = new Set(initial);
+      return {
+        add(c) { s.add(c); },
+        remove(c) { s.delete(c); },
+        contains(c) { return s.has(c); },
+        toggle(c, f) { const want = f === undefined ? !s.has(c) : !!f; if (want) s.add(c); else s.delete(c); return want; }
+      };
+    };
+    const mkNode = (id, classes) => ({ id, classList: mkClassList(classes) });
+    const coreItem = mkNode('ctx-toggle-preview', ['menu-item']);
+    const divBeforeAgent = mkNode('', ['menu-divider']);
+    const agentIds = [
+      'ctx-harness-template', 'ctx-harness-start', 'ctx-harness-stop',
+      'ctx-session-dispatch', 'ctx-session-continue-existing', 'ctx-session-continue-new', 'ctx-session-review'
+    ];
+    const agentEls = Object.fromEntries(agentIds.map((id) => [id, mkNode(id, ['menu-item'])]));
+    const divAfterAgent = mkNode('', ['menu-divider']);
+    const settingsItem = mkNode('ctx-settings', ['menu-item']);
+    const menu = {
+      id: 'context-menu',
+      children: [coreItem, divBeforeAgent, ...agentIds.map((id) => agentEls[id]), divAfterAgent, settingsItem]
+    };
+    const byId = new Map([['context-menu', menu], ['ctx-toggle-preview', coreItem], ['ctx-settings', settingsItem], ...agentIds.map((id) => [id, agentEls[id]])]);
+    const gateDoc = { getElementById: (id) => byId.get(id) || null, addEventListener() {} };
+
+    let sessionsMeta = [];
+    let loopsMeta = [];
+    const mockCtrl = { getSessionsMeta: () => sessionsMeta, getLoopsMeta: () => loopsMeta };
+    const gateBridge = TP.createWorkspaceBridge({
+      doc: gateDoc,
+      win: { addEventListener() {} },
+      getController: () => mockCtrl,
+      ensureController: () => mockCtrl,
+      getActiveTab: () => ({ id: 'tab-1', path: '', content: '' })
+    });
+
+    // 1. No session and no active loop: all 7 agent items hidden, only 1 divider between coreItem and settingsItem
+    gateBridge.syncHarnessContextMenuItems();
+    for (const id of agentIds) {
+      assert.strictEqual(agentEls[id].classList.contains('hidden'), true, `${id} must be hidden when no agent session exists`);
+    }
+    const visibleDivsNoSession = [divBeforeAgent, divAfterAgent].filter((d) => !d.classList.contains('layout-hidden'));
+    assert.strictEqual(visibleDivsNoSession.length, 1, 'duplicate adjacent dividers must collapse to one');
+
+    // 2. Open an Agent Terminal session: 6 non-stop agent items become visible, ctx-harness-stop stays hidden, both dividers visible
+    sessionsMeta = [{ id: 'cc-1', running: true }];
+    gateBridge.syncHarnessContextMenuItems();
+    for (const id of agentIds) {
+      if (id === 'ctx-harness-stop') {
+        assert.strictEqual(agentEls[id].classList.contains('hidden'), true, 'ctx-harness-stop stays hidden without active loop');
+      } else {
+        assert.strictEqual(agentEls[id].classList.contains('hidden'), false, `${id} must become visible when a session opens`);
+      }
+    }
+    assert.strictEqual(divBeforeAgent.classList.contains('layout-hidden'), false, 'divider before agent group visible');
+    assert.strictEqual(divAfterAgent.classList.contains('layout-hidden'), false, 'divider after agent group visible');
+
+    // 3. Close all sessions while settingsItem is also layout-hidden (calm preset): all 7 hidden and zero trailing dividers
+    sessionsMeta = [];
+    settingsItem.classList.add('layout-hidden');
+    gateBridge.syncHarnessContextMenuItems();
+    for (const id of agentIds) {
+      assert.strictEqual(agentEls[id].classList.contains('hidden'), true, `${id} must hide again after sessions close`);
+    }
+    assert.strictEqual(divBeforeAgent.classList.contains('layout-hidden'), true, 'no trailing divider before hidden agent group');
+    assert.strictEqual(divAfterAgent.classList.contains('layout-hidden'), true, 'no trailing divider after hidden agent group');
+
+    passed++;
+    console.log('PASS: syncHarnessContextMenuItems gates all 7 agent items and collapses orphaned dividers');
+  }
+
   console.log('\n' + passed + ' passed, 0 failed');
 })().catch((e) => {
   console.error(e);

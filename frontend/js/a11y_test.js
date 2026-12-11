@@ -388,10 +388,16 @@ function makeFakeDom(lang) {
     /<button\b[^>]*id="stat-zoom"[^>]*aria-haspopup="dialog"[^>]*aria-expanded="false"[^>]*aria-controls="zoom-popover"/,
     '#stat-zoom should declare aria-haspopup="dialog", aria-expanded="false", and aria-controls="zoom-popover"'
   );
+  const zoomPopoverTag = indexHtml.match(/<div\b[^>]*id="zoom-popover"[^>]*>/);
+  assert.ok(zoomPopoverTag, 'should find #zoom-popover opening tag in frontend/index.html');
   assert.match(
-    indexHtml,
-    /<div\b[^>]*id="zoom-popover"[^>]*role="dialog"[^>]*aria-modal="false"/,
-    '#zoom-popover should declare role="dialog" and aria-modal="false"'
+    zoomPopoverTag[0],
+    /<div\b[^>]*id="zoom-popover"[^>]*role="dialog"[^>]*aria-modal="false"[^>]*aria-label="Zoom"/,
+    '#zoom-popover should declare role="dialog", aria-modal="false", and aria-label="Zoom"'
+  );
+  assert.ok(
+    !/\bstyle\s*=\s*["'][^"']*background\s*:/i.test(zoomPopoverTag[0]),
+    '#zoom-popover must not define an inline background style'
   );
 
   const piiHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'partials', 'pii-confirm-modal.html'), 'utf8');
