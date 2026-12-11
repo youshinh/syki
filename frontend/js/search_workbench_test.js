@@ -350,6 +350,72 @@ test('onScrapsFilterClick returns focus to input only on pointer clicks and pres
   }
 });
 
+test('open(initialQuery) seeds explicit handoff query and ignores non-string event args', async () => {
+  const prevWin = global.window;
+  const searchCalls = [];
+  global.window = {
+    backend: {
+      searchScraps: async (q) => {
+        searchCalls.push(q);
+        return [];
+      }
+    }
+  };
+  try {
+    const classes = new Set(['hidden']);
+    const modal = {
+      classList: {
+        add: (c) => classes.add(c),
+        remove: (c) => classes.delete(c),
+        contains: (c) => classes.has(c)
+      },
+      addEventListener: () => {}
+    };
+    const input = {
+      value: '',
+      focus: () => {},
+      select: () => {},
+      addEventListener: () => {}
+    };
+    const results = { innerHTML: '', querySelectorAll: () => [] };
+    const wb = SykiSearchWorkbench.create({
+      t: (k) => k,
+      getConfig: () => ({}),
+      escapeHtml: (s) => String(s),
+      showMessage: () => {},
+      oneLineFailure: (e) => String(e),
+      backendErrorCode: () => '',
+      getActiveEditor: () => ({ focus: () => {} }),
+      getActiveTab: () => null,
+      getSearchSeed: () => 'caret-word',
+      insertTextWithUndo: () => {},
+      onEditorInput: () => {},
+      findTabByPath: () => null,
+      createTab: () => ({ id: '1' }),
+      selectTab: () => {},
+      gotoLineNumber: () => {},
+      flashEditorLine: () => {},
+      dom: { scrapsSearchModal: modal, scrapsSearchInput: input, scrapsSearchResults: results }
+    });
+
+    wb.open('  rate limit  ');
+    assert.strictEqual(input.value, 'rate limit', 'explicit string query seeds the search input');
+    assert.deepStrictEqual(searchCalls, ['rate limit'], 'explicit non-empty query runs search immediately');
+
+    wb.open('');
+    assert.strictEqual(input.value, '', 'explicit empty string clears seed instead of reading caret');
+    assert.strictEqual(searchCalls.length, 1, 'empty string does not fire searchScraps');
+
+    wb.open({ type: 'click' });
+    assert.strictEqual(input.value, 'caret-word', 'non-string event argument falls back to getSearchSeed');
+    assert.deepStrictEqual(searchCalls, ['rate limit', 'caret-word']);
+    await new Promise((r) => setTimeout(r, 0));
+  } finally {
+    if (prevWin === undefined) delete global.window;
+    else global.window = prevWin;
+  }
+});
+
 (async () => {
   let passed = 0;
   for (const t of tests) {

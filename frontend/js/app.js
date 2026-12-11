@@ -11900,7 +11900,19 @@ OUTPUT FORMAT:
 
   // --- Quick Pick Palette & Fast Fuzzy Search (Ctrl+Shift+P / Ctrl+P) ---
   let quickPickItems = [];
+  let quickPickOpenTabs = [];
+  let quickPickWorkspaceNotes = [];
+  let quickPickCommands = [];
+  let quickPickScrapHits = [];
+  let quickPickMatchedItems = [];
+  let quickPickScope = 'all';
   let quickPickSelectedIndex = 0;
+  let quickPickScrapDebounceTimer = null;
+  let quickPickScrapSeq = 0;
+  let quickPickScrapQuery = '';
+  let quickPickScrapSearching = false;
+  let quickPickJumpSeq = 0;
+  let quickPickTargetEditor = null;
 
   // The things a newcomer looks for first and the palette used to lack.
   function basicPaletteCommands() {
@@ -12010,6 +12022,194 @@ OUTPUT FORMAT:
 
   let quickPickBound = false;
   let quickPickCombobox = null;
+
+  function normalizeQuickPickScope(scope) {
+    if (scope === 'tabs' || scope === 'notes' || scope === 'commands') return scope;
+    return 'all';
+  }
+
+  function syncQuickPickScopeButtons() {
+    const scopeBar = document.getElementById('quick-pick-scope-bar');
+    if (!scopeBar) return;
+    scopeBar.querySelectorAll('.quick-pick-scope-btn').forEach((btn) => {
+      const isSelected = btn.getAttribute('data-scope') === quickPickScope;
+      btn.classList.toggle('active', isSelected);
+      btn.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
+    });
+  }
+
+  function updateQuickPickFooter() {
+    const advBtn = document.getElementById('btn-quick-pick-advanced');
+    if (advBtn) {
+      const sc = getShortcutDisplay('searchScraps', isMac ? 'Cmd+Shift+F' : 'Ctrl+Shift+F');
+      advBtn.textContent = t('cmdPaletteFooterAdvanced', { sc });
+    }
+  }
+
+  function handoffQuickPickToScrapsSearch() {
+    const quickPickInput = getQuickPickInput();
+    const query = quickPickInput ? (quickPickInput.value || '').trim() : '';
+    closeQuickPick();
+    openScrapsSearchModal(query);
+  }
+
+  async function openScrapAtLine(filePath, fileName, lineNumber) {
+    const jumpId = ++quickPickJumpSeq;
+    let targetTab = filePath ? findTabByPath(filePath) : null;
+    if (!targetTab) {
+      let content = '';
+      if (filePath && window.backend && window.backend.readFileByPath) {
+        try {
+          const res = await window.backend.readFileByPath(filePath);
+          if (res && res.content !== undefined) content = res.content;
+        } catch (e) {
+          console.warn('Failed to read scrap file:', e);
+        }
+      }
+      if (jumpId !== quickPickJumpSeq) return;
+      targetTab = filePath ? findTabByPath(filePath) : null;
+      if (!targetTab) {
+        targetTab = createTab(fileName, content, filePath);
+        targetTab.isAutoTitle = false;
+        targetTab.isScrap = true;
+      }
+    }
+    if (jumpId !== quickPickJumpSeq) return;
+    selectTab(targetTab.id);
+    setTimeout(() => {
+      if (jumpId !== quickPickJumpSeq) return;
+      gotoLineNumber(lineNumber);
+      flashEditorLine(lineNumber);
+    }, 60);
+  }
+
+  function quoteQuickPickScrapLine(item) {
+    if (!item) return;
+    const rawLine = item.lineText != null ? item.lineText : (item.snippet || '');
+    const text = (window.ScrapQuote && typeof window.ScrapQuote.quoteText === 'function')
+      ? window.ScrapQuote.quoteText({ lineText: rawLine })
+      : String(rawLine).replace(/[\r\n]+/g, ' ').replace(/\s+$/, '');
+    if (!text) return;
+    const editor = quickPickTargetEditor || getActiveEditor();
+    if (!editor || editor.getClientRects().length === 0) {
+      showMessage(t('scrapsSearchNoEditor'), 3000);
+      return;
+    }
+    closeQuickPick();
+    insertTextWithUndo(text, editor);
+    const tab = getActiveTab();
+    if (tab) onEditorInput(editor, tab, true);
+  }
+
+  function scheduleQuickPickScrapSearch(query) {
+    clearTimeout(quickPickScrapDebounceTimer);
+    const q = (query || '').trim();
+    const wantsScraps = quickPickScope === 'all' || quickPickScope === 'notes';
+    if (!q || !wantsScraps || !(window.backend && typeof window.backend.searchScraps === 'function')) {
+      quickPickScrapSeq++;
+      quickPickScrapQuery = '';
+      quickPickScrapHits = [];
+      quickPickScrapSearching = false;
+      return;
+    }
+    if (q === quickPickScrapQuery && !quickPickScrapSearching) {
+      return;
+    }
+    const seq = ++quickPickScrapSeq;
+    quickPickScrapQuery = q;
+    quickPickScrapHits = [];
+    quickPickScrapSearching = true;
+    quickPickScrapDebounceTimer = setTimeout(() => {
+      if (seq !== quickPickScrapSeq) return;
+      let req;
+      try {
+        req = window.backend.searchScraps(q, 20, null);
+      } catch (err) {
+        if (seq !== quickPickScrapSeq) return;
+        quickPickScrapSearching = false;
+        renderQuickPickList({ announce: false });
+        return;
+      }
+      Promise.resolve(req).then((results) => {
+        if (seq !== quickPickScrapSeq) return;
+        const quickPickModal = getQuickPickModal();
+        if (!quickPickModal || quickPickModal.classList.contains('hidden')) return;
+        const hits = [];
+        (Array.isArray(results) ? results : []).forEach((res) => {
+          if (!res || !Array.isArray(res.matches)) return;
+          res.matches.forEach((m) => {
+            const rawLine = m.lineNumber != null ? m.lineNumber : (m.line != null ? m.line : 1);
+            const safeLine = Number.isFinite(Number(rawLine)) ? Math.max(1, Math.trunc(Number(rawLine))) : 1;
+            const lineText = m.lineText != null ? m.lineText : (m.text != null ? m.text : '');
+            const snippet = m.snippet || lineText;
+            hits.push({
+              id: `scrap_${res.filePath || res.fileName}_${safeLine}_${hits.length}`,
+              kind: 'scrap',
+              scope: 'notes',
+              title: res.fileName || '',
+              fileName: res.fileName || '',
+              filePath: res.filePath || '',
+              lineNumber: safeLine,
+              lineText: lineText,
+              snippet: snippet,
+              desc: snippet,
+              action: () => openScrapAtLine(res.filePath, res.fileName, safeLine)
+            });
+          });
+        });
+        quickPickScrapHits = hits;
+        quickPickScrapSearching = false;
+        renderQuickPickList({ announce: true });
+      }).catch(() => {
+        if (seq !== quickPickScrapSeq) return;
+        quickPickScrapSearching = false;
+        renderQuickPickList({ announce: false });
+      });
+    }, 60);
+  }
+
+  function setQuickPickScope(scope, opts) {
+    quickPickScope = normalizeQuickPickScope(scope);
+    quickPickSelectedIndex = 0;
+    syncQuickPickScopeButtons();
+    const quickPickInput = getQuickPickInput();
+    scheduleQuickPickScrapSearch(quickPickInput ? quickPickInput.value : '');
+    renderQuickPickList({ announce: true });
+    if (opts && opts.focusInput && quickPickInput) {
+      quickPickInput.focus();
+    }
+  }
+
+  function buildQuickPickOpenTabs() {
+    const ordered = (tabs || []).slice().sort((a, b) => {
+      if (a.id === activeTabId && b.id !== activeTabId) return -1;
+      if (b.id === activeTabId && a.id !== activeTabId) return 1;
+      return 0;
+    });
+    return ordered.map((tab) => {
+      const isActive = tab.id === activeTabId;
+      const isUnsaved = tabHasUnsavedText(tab);
+      const baseLabel = tab.path
+        ? tab.path
+        : (isActive ? t('cmdPaletteTabCurrent') : t('cmdPaletteTabScratchpad'));
+      const subtitleParts = [baseLabel];
+      if (isUnsaved) subtitleParts.push(t('cmdPaletteTabUnsaved'));
+      const subtitle = subtitleParts.join(' · ');
+      return {
+        id: `tab_${tab.id}`,
+        kind: 'tab',
+        scope: 'tabs',
+        tabId: tab.id,
+        title: tab.title || t('untitled'),
+        subtitle: subtitle,
+        desc: subtitle,
+        isActive: isActive,
+        isUnsaved: isUnsaved,
+        action: () => selectTab(tab.id)
+      };
+    });
+  }
+
   function bindQuickPickModalControlsOnce() {
     if (quickPickBound) return;
     const quickPickModal = getQuickPickModal();
@@ -12031,8 +12231,38 @@ OUTPUT FORMAT:
     quickPickModal.addEventListener('mousedown', (e) => {
       if (e.target === quickPickModal) closeQuickPick();
     });
+    quickPickModal.addEventListener('keydown', (e) => {
+      if (isImeComposingKey(e)) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeQuickPick();
+        return;
+      }
+      if (matchShortcut(e, config.shortcuts && config.shortcuts.searchScraps)) {
+        e.preventDefault();
+        e.stopPropagation();
+        handoffQuickPickToScrapsSearch();
+      }
+    });
+    const scopeBar = document.getElementById('quick-pick-scope-bar');
+    if (scopeBar) {
+      scopeBar.addEventListener('click', (e) => {
+        const btn = e.target && e.target.closest ? e.target.closest('.quick-pick-scope-btn') : null;
+        if (!btn) return;
+        const scope = btn.getAttribute('data-scope');
+        setQuickPickScope(scope, { focusInput: e.detail > 0 });
+      });
+    }
+    const advBtn = document.getElementById('btn-quick-pick-advanced');
+    if (advBtn) {
+      advBtn.addEventListener('click', () => {
+        handoffQuickPickToScrapsSearch();
+      });
+    }
     quickPickInput.addEventListener('input', () => {
       quickPickSelectedIndex = 0;
+      scheduleQuickPickScrapSearch(quickPickInput.value);
       renderQuickPickList({ announce: true });
     });
     quickPickInput.addEventListener('keydown', (e) => {
@@ -12057,16 +12287,21 @@ OUTPUT FORMAT:
       } else if (e.key === 'Enter') {
         if (isImeComposingKey(e)) return; // the Enter that confirms a conversion must not run the first command
         e.preventDefault();
-        const filter = (quickPickInput.value || '').trim().toLowerCase();
-        const matched = quickPickItems.filter(item => {
-          if (!filter) return true;
-          return item.title.toLowerCase().includes(filter) || (item.desc && item.desc.toLowerCase().includes(filter));
-        });
-        if (matched.length > 0 && matched[quickPickSelectedIndex]) {
+        const chosen = quickPickMatchedItems[quickPickSelectedIndex];
+        if (chosen) {
           closeQuickPick();
-          matched[quickPickSelectedIndex].action();
+          chosen.action();
+        }
+      } else if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        if (isImeComposingKey(e)) return;
+        const chosen = quickPickMatchedItems[quickPickSelectedIndex];
+        if (chosen && chosen.kind === 'scrap') {
+          e.preventDefault();
+          e.stopPropagation();
+          quoteQuickPickScrapLine(chosen);
         }
       } else if (e.key === 'Escape') {
+        if (isImeComposingKey(e)) return;
         e.preventDefault();
         e.stopPropagation(); // one Esc closes one panel (see the ask bar)
         closeQuickPick();
@@ -12244,10 +12479,17 @@ OUTPUT FORMAT:
     // Add workspace notes as searchable entries
     const noteCommands = (workspaceNotes || []).map(note => ({
       id: `note_${note.path}`,
+      kind: 'workspace',
+      scope: 'notes',
       title: note.title,
       desc: `${note.relPath} — ${note.snippet}`,
       iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>',
       action: async () => {
+        const existing = note.path ? findTabByPath(note.path) : null;
+        if (existing) {
+          selectTab(existing.id);
+          return;
+        }
         if (window.backend && window.backend.readFileByPath) {
           try {
             const res = await window.backend.readFileByPath(note.path);
@@ -12263,10 +12505,22 @@ OUTPUT FORMAT:
 
     const quickPickInput = getQuickPickInput();
     if (!quickPickModal || !quickPickInput) return;
-    quickPickItems = [...baseCommands, ...noteCommands];
+    quickPickTargetEditor = getActiveEditor();
+    quickPickOpenTabs = buildQuickPickOpenTabs();
+    quickPickWorkspaceNotes = noteCommands;
+    quickPickCommands = baseCommands.map((cmd) => Object.assign({ kind: 'command', scope: 'commands' }, cmd));
+    quickPickItems = [...quickPickOpenTabs, ...quickPickWorkspaceNotes, ...quickPickCommands];
+    clearTimeout(quickPickScrapDebounceTimer);
+    quickPickScrapSeq++;
+    quickPickScrapQuery = '';
+    quickPickScrapHits = [];
+    quickPickScrapSearching = false;
+    quickPickScope = normalizeQuickPickScope(mode);
     quickPickSelectedIndex = 0;
     quickPickInput.value = '';
     quickPickInput.placeholder = t('cmdPalettePlaceholder');
+    syncQuickPickScopeButtons();
+    updateQuickPickFooter();
     if (quickPickCombobox) quickPickCombobox.setExpanded(true);
     renderQuickPickList({ announce: true });
 
@@ -12276,6 +12530,9 @@ OUTPUT FORMAT:
   }
 
   function closeQuickPick() {
+    clearTimeout(quickPickScrapDebounceTimer);
+    quickPickScrapSeq++;
+    quickPickScrapSearching = false;
     if (quickPickCombobox) quickPickCombobox.setExpanded(false);
     const quickPickModal = getQuickPickModal();
     if (quickPickModal) quickPickModal.classList.add('hidden');
@@ -12291,14 +12548,50 @@ OUTPUT FORMAT:
     const shouldAnnounce = !(opts && opts.announce === false);
     const filter = (quickPickInput.value || '').trim().toLowerCase();
 
-    const matched = quickPickItems.filter(item => {
+    const matchesFilter = (item) => {
       if (!filter) return true;
-      return item.title.toLowerCase().includes(filter) || (item.desc && item.desc.toLowerCase().includes(filter));
+      return (item.title && item.title.toLowerCase().includes(filter)) ||
+        (item.desc && item.desc.toLowerCase().includes(filter));
+    };
+
+    const sections = [];
+    if (quickPickScope === 'all' || quickPickScope === 'tabs') {
+      const matchedTabs = quickPickOpenTabs.filter(matchesFilter);
+      if (matchedTabs.length > 0) {
+        sections.push({ key: 'tabs', label: t('cmdPaletteGroupTabs'), items: matchedTabs });
+      }
+    }
+    if (quickPickScope === 'all' || quickPickScope === 'notes') {
+      if (quickPickScrapHits.length > 0) {
+        sections.push({ key: 'scraps', label: t('cmdPaletteGroupScraps'), items: quickPickScrapHits });
+      }
+      const matchedWorkspace = quickPickWorkspaceNotes.filter(matchesFilter);
+      if (matchedWorkspace.length > 0) {
+        sections.push({ key: 'workspace', label: t('cmdPaletteGroupWorkspace'), items: matchedWorkspace });
+      }
+    }
+    if (quickPickScope === 'all' || quickPickScope === 'commands') {
+      const matchedCommands = quickPickCommands.filter(matchesFilter);
+      if (matchedCommands.length > 0) {
+        sections.push({ key: 'commands', label: t('cmdPaletteGroupCommands'), items: matchedCommands });
+      }
+    }
+
+    const matched = [];
+    sections.forEach((sec) => {
+      sec.items.forEach((item) => matched.push(item));
     });
+    quickPickMatchedItems = matched;
 
     quickPickList.innerHTML = '';
     if (matched.length === 0) {
-      quickPickList.innerHTML = `<div role="presentation" style="padding: 12px 16px; color: var(--text-muted); font-size: 13px;">${t('noMatches')}</div>`;
+      let emptyText = t('noMatches');
+      if (quickPickScrapSearching) {
+        emptyText = t('cmdPaletteSearchingScraps');
+      } else if (quickPickScope === 'notes' && !filter) {
+        emptyText = t('cmdPaletteNotesEmptyHint');
+      }
+      quickPickList.innerHTML = `<div role="presentation" style="padding: 12px 16px; color: var(--text-muted); font-size: 13px;">${escapeHtml(emptyText)}</div>`;
       if (quickPickCombobox) quickPickCombobox.syncOptions(-1, { expanded: true, announce: shouldAnnounce });
       return;
     }
@@ -12307,30 +12600,74 @@ OUTPUT FORMAT:
       quickPickSelectedIndex = Math.max(0, matched.length - 1);
     }
 
-    matched.forEach((item, idx) => {
-      const el = document.createElement('div');
-      el.className = `quick-pick-item ${idx === quickPickSelectedIndex ? 'active' : ''}`;
-      el.innerHTML = `
-        <div class="quick-pick-item-main">
-          ${item.iconSvg ? `<span class="quick-pick-item-icon" aria-hidden="true">${item.iconSvg}</span>` : ''}
-          <div class="quick-pick-item-content">
-            <div class="quick-pick-item-title">${escapeHtml(item.title)}</div>
-            ${item.desc ? `<div class="quick-pick-item-desc">${escapeHtml(item.desc)}</div>` : ''}
-          </div>
-        </div>
-      `;
-      el.onmousedown = (e) => {
-        e.preventDefault();
-        closeQuickPick();
-        item.action();
-      };
-      quickPickList.appendChild(el);
+    const showHeaders = quickPickScope === 'all' || sections.length > 1;
+    let flatIdx = 0;
+    sections.forEach((sec) => {
+      if (showHeaders) {
+        const headerEl = document.createElement('div');
+        headerEl.className = 'quick-pick-section-header';
+        headerEl.setAttribute('role', 'presentation');
+        headerEl.textContent = sec.label;
+        quickPickList.appendChild(headerEl);
+      }
+      sec.items.forEach((item) => {
+        const idx = flatIdx++;
+        const el = document.createElement('div');
+        el.className = `quick-pick-item ${idx === quickPickSelectedIndex ? 'active' : ''}`;
+        if (item.kind === 'tab') {
+          el.classList.add('quick-pick-item-tab');
+          el.innerHTML = `
+            <div class="quick-pick-item-main">
+              <div class="quick-pick-item-stacked">
+                <div class="quick-pick-item-row-top">
+                  <span class="quick-pick-item-title-wrap">
+                    <span class="quick-pick-item-title">${escapeHtml(item.title)}</span>
+                    ${item.isUnsaved ? '<span class="quick-pick-unsaved-dot" aria-hidden="true"></span>' : ''}
+                  </span>
+                  ${item.isActive ? `<span class="quick-pick-badge-active">${escapeHtml(t('cmdPaletteTabActive'))}</span>` : ''}
+                </div>
+                <div class="quick-pick-item-sub">${escapeHtml(item.subtitle)}</div>
+              </div>
+            </div>
+          `;
+        } else if (item.kind === 'scrap') {
+          el.classList.add('quick-pick-item-scrap');
+          el.innerHTML = `
+            <div class="quick-pick-item-main">
+              <div class="quick-pick-item-stacked">
+                <div class="quick-pick-item-row-top">
+                  <span class="quick-pick-item-title">${escapeHtml(item.title)}</span>
+                  <span class="quick-pick-item-meta">Ln ${escapeHtml(String(item.lineNumber))}</span>
+                </div>
+                <div class="quick-pick-item-sub">${escapeHtml(item.snippet)}</div>
+              </div>
+            </div>
+          `;
+        } else {
+          el.innerHTML = `
+            <div class="quick-pick-item-main">
+              ${item.iconSvg ? `<span class="quick-pick-item-icon" aria-hidden="true">${item.iconSvg}</span>` : ''}
+              <div class="quick-pick-item-content">
+                <div class="quick-pick-item-title">${escapeHtml(item.title)}</div>
+                ${item.desc ? `<div class="quick-pick-item-desc">${escapeHtml(item.desc)}</div>` : ''}
+              </div>
+            </div>
+          `;
+        }
+        el.onmousedown = (e) => {
+          e.preventDefault();
+          closeQuickPick();
+          item.action();
+        };
+        quickPickList.appendChild(el);
+      });
     });
 
     if (quickPickCombobox) quickPickCombobox.syncOptions(quickPickSelectedIndex, { expanded: true, announce: shouldAnnounce });
 
     // Auto-scroll selected item into view
-    const activeItemEl = quickPickList.children[quickPickSelectedIndex];
+    const itemEls = quickPickList.querySelectorAll('.quick-pick-item');
+    const activeItemEl = itemEls[quickPickSelectedIndex];
     if (activeItemEl) {
       activeItemEl.scrollIntoView({ block: 'nearest' });
     }
@@ -13374,13 +13711,13 @@ OUTPUT FORMAT:
   }
   let deepDialogOpen = false;
   if (btnSearchScraps) btnSearchScraps.onclick = () => openScrapsSearchModal();
-  async function openScrapsSearchModal() {
+  async function openScrapsSearchModal(initialQuery) {
     await Promise.all([
       ensureModalHydrated('scraps-search-modal', 'partials/scraps-search-modal.html'),
       ensureFeature('search')
     ]);
     const wb = ensureSearchWorkbench();
-    return wb ? wb.open() : undefined;
+    return wb ? wb.open(initialQuery) : undefined;
   }
   function closeScrapsSearchModal() { const wb = ensureSearchWorkbench(); return wb ? wb.close() : undefined; }
   async function setScrapsSearchMode(mode) {

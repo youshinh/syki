@@ -109,11 +109,11 @@
       scrapsSearchDebounceTimer = setTimeout(() => runScrapsSearch(q), scrapsMeaningMode() ? 400 : 60);
     }
 
-    // Also the toolbar button's click handler, so it takes no argument.
-    function openScrapsSearchModal() {
+    // Also the toolbar button's click handler, so non-string arguments (such as a MouseEvent) fall back to getSearchSeed(true).
+    function openScrapsSearchModal(initialQuery) {
       if (!scrapsSearchModal) return;
-      // Before focus moves into the search box: the selection, or the word before the caret, is the first query.
-      const seed = getSearchSeed(true);
+      // Before focus moves into the search box: explicit handoff query wins, otherwise selection or word before the caret.
+      const seed = typeof initialQuery === 'string' ? initialQuery.trim() : getSearchSeed(true);
       scrapsSearchTarget = getActiveEditor();
       scrapsSearchModal.classList.remove('hidden');
       if (scrapsCombobox) scrapsCombobox.setExpanded(true);

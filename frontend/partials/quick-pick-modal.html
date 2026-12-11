@@ -1,10 +1,21 @@
     <div id="quick-pick-modal" class="modal-backdrop hidden">
       <div class="quick-pick-modal">
         <div class="quick-pick-input-wrap">
-          <label class="inline-prompt-badge" for="quick-pick-input" data-i18n="badgeCommands">Commands</label>
+          <label class="inline-prompt-badge" for="quick-pick-input" data-i18n="badgeCommands">Commands &amp; Notes</label>
           <input type="text" id="quick-pick-input" class="quick-pick-input" placeholder="Type a command or search notes... (Esc to close)" data-i18n-placeholder="cmdPalettePlaceholder" spellcheck="false">
+          <kbd class="quick-pick-esc-hint" aria-hidden="true">Esc</kbd>
+        </div>
+        <div id="quick-pick-scope-bar" class="quick-pick-scope-bar" role="group" aria-label="Search scope" data-i18n-aria-label="cmdPaletteScopeLabel">
+          <button type="button" id="quick-pick-scope-all" class="quick-pick-scope-btn active" data-scope="all" aria-pressed="true" data-i18n="cmdPaletteScopeAll">All</button>
+          <button type="button" id="quick-pick-scope-tabs" class="quick-pick-scope-btn" data-scope="tabs" aria-pressed="false" data-i18n="cmdPaletteScopeTabs">Open Tabs</button>
+          <button type="button" id="quick-pick-scope-notes" class="quick-pick-scope-btn" data-scope="notes" aria-pressed="false" data-i18n="cmdPaletteScopeNotes">Notes</button>
+          <button type="button" id="quick-pick-scope-commands" class="quick-pick-scope-btn" data-scope="commands" aria-pressed="false" data-i18n="cmdPaletteScopeCommands">Commands</button>
         </div>
         <div id="quick-pick-list" class="quick-pick-list"></div>
         <div id="quick-pick-status" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></div>
+        <div id="quick-pick-footer" class="quick-pick-footer">
+          <span id="quick-pick-footer-hint" class="quick-pick-footer-hint" data-i18n="cmdPaletteFooterHint">Enter: open &middot; Tab: insert scrap line</span>
+          <button type="button" id="btn-quick-pick-advanced" class="quick-pick-footer-action">Filters &amp; Meaning &middot; Ctrl+Shift+F</button>
+        </div>
       </div>
     </div>
