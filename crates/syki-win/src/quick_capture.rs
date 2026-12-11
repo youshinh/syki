@@ -34,7 +34,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, SetFocus, VK_CONTROL, VK_ESCAPE, VK_RETURN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetDlgItem,
+    CallWindowProcW, CreateWindowExW, DefWindowProcW, GetClientRect, GetDlgItem,
     GetParent, GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
     IsWindow, LoadCursorW, PostMessageW, RegisterClassW, SendMessageW, SetForegroundWindow,
     SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowTextW, ShowWindow, GWLP_USERDATA,

@@ -98,9 +98,9 @@ fn minify_js_safe(src: &str) -> String {
         if t.starts_with("//") {
             continue;
         }
-        if t.starts_with("/*") {
-            if let Some(end) = t[2..].find("*/") {
-                let rest = t[2 + end + 2..].trim();
+        if let Some(after_open) = t.strip_prefix("/*") {
+            if let Some(end) = after_open.find("*/") {
+                let rest = after_open[end + 2..].trim();
                 if !rest.is_empty() && !rest.starts_with("//") {
                     out.push_str(&rest.replace("</script>", "<\\/script>"));
                     out.push('\n');

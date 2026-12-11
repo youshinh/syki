@@ -311,4 +311,22 @@ const dividerStates = (container, cls) => container.children.filter((c) => c.cla
   console.log('PASS: #btn-header-more is excluded from toolbar layout customization');
 }
 
+// 14. CALM_TOOLBAR_HIDDEN keeps search-scraps and help visible and contains only real #header-actions button IDs.
+{
+  const fs = require('fs');
+  const path = require('path');
+  const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  const headerMatch = html.match(/<div id="header-actions">([\s\S]*?)<\/div>\s*<\/header>/);
+  assert.ok(headerMatch, 'header-actions block exists in index.html');
+  const headerIds = new Set(Array.from(headerMatch[1].matchAll(/<button[^>]*\bid="([^"]+)"/g), (m) => m[1]));
+  const hidden = CL.CALM_TOOLBAR_HIDDEN;
+  assert.strictEqual(hidden.includes('btn-search-scraps'), false, 'btn-search-scraps must stay visible on first run');
+  assert.strictEqual(hidden.includes('btn-help'), false, 'btn-help must stay visible on first run');
+  assert.strictEqual(hidden.includes('btn-mobile-drop'), false, 'btn-mobile-drop does not exist and must not be listed');
+  for (const id of hidden) {
+    assert.ok(headerIds.has(id), `CALM_TOOLBAR_HIDDEN id "${id}" must exist in #header-actions`);
+  }
+  console.log('PASS: CALM_TOOLBAR_HIDDEN keeps core buttons visible and has no nonexistent IDs');
+}
+
 console.log('\nAll chrome layout tests PASSED!');

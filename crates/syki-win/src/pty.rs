@@ -789,7 +789,7 @@ fn spawn_conpty_process(
     unsafe {
         let _ = InitializeProcThreadAttributeList(None, 1, Some(0), &mut attr_size);
     }
-    let mut attr_buf = vec![0u64; (attr_size.max(64) + 7) / 8];
+    let mut attr_buf = vec![0u64; attr_size.max(64).div_ceil(8)];
     let attr_list = LPPROC_THREAD_ATTRIBUTE_LIST(attr_buf.as_mut_ptr() as *mut _);
     unsafe {
         InitializeProcThreadAttributeList(Some(attr_list), 1, Some(0), &mut attr_size)

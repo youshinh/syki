@@ -61,7 +61,7 @@ impl NoteFileStore {
             return Err("invalid UTF-16BE byte sequence".to_string());
         }
         // BOM-less UTF-16LE heuristic: must run before std::str::from_utf8 because NUL is valid UTF-8.
-        if raw.len() >= 2 && raw.len() % 2 == 0 && raw.contains(&0x00) {
+        if raw.len() >= 2 && raw.len().is_multiple_of(2) && raw.contains(&0x00) {
             let pairs = raw.len() / 2;
             let odd_nuls = raw.iter().skip(1).step_by(2).filter(|&&b| b == 0).count();
             let even_non_nuls = raw.iter().step_by(2).filter(|&&b| b != 0).count();
@@ -127,6 +127,13 @@ impl NoteFileStore {
         })
     }
 
+    /// Reads `path` and decodes its contents to UTF-8 without computing a SHA-256 signature.
+    pub fn read_note_content(path: &Path) -> Result<String, StorageError> {
+        let raw = std::fs::read(path)?;
+        let (content, _) = Self::decode_bytes(&raw);
+        Ok(content)
+    }
+
     /// Reads a bounded prefix of `path` (initially 4096 bytes, expanding up to
     /// 16384 bytes if leading lines are blank or the first non-empty line is
     /// incomplete) without computing a SHA-256 signature, and returns up to
@@ -190,7 +197,7 @@ impl NoteFileStore {
             }
             return Self::decode_bytes(base).0;
         }
-        if base.len() >= 2 && base.len() % 2 == 0 && base.contains(&0x00) {
+        if base.len() >= 2 && base.len().is_multiple_of(2) && base.contains(&0x00) {
             if let Ok((text, _)) = Self::decode_bytes_strict(base) {
                 return text;
             }
@@ -731,5 +738,67 @@ mod tests {
 
         // Missing file returns Err
         assert!(NoteFileStore::read_note_snippet(&dir.path().join("missing.md"), 120).is_err());
+    }
+
+    #[test]
+    fn read_note_content_matches_read_note_across_encodings() {
+        let dir = tempdir().expect("tempdir");
+
+        // 1. UTF-8 (no BOM)
+        let utf8_path = dir.path().join("utf8.md");
+        std::fs::write(&utf8_path, "Hello UTF-8\n日本語テスト\n").unwrap();
+
+        // 2. UTF-8 with BOM
+        let utf8_bom_path = dir.path().join("utf8_bom.md");
+        let utf8_bom_bytes = [
+            b"\xEF\xBB\xBF".as_slice(),
+            "BOM付きUTF-8\n2行目\n".as_bytes(),
+        ]
+        .concat();
+        std::fs::write(&utf8_bom_path, &utf8_bom_bytes).unwrap();
+
+        // 3. UTF-16LE with BOM
+        let utf16le_path = dir.path().join("utf16le.md");
+        let mut utf16le = vec![0xFF, 0xFE];
+        for u in "UTF-16LEテスト\r\n2行目".encode_utf16() {
+            utf16le.extend_from_slice(&u.to_le_bytes());
+        }
+        std::fs::write(&utf16le_path, &utf16le).unwrap();
+
+        // 4. UTF-16BE with BOM
+        let utf16be_path = dir.path().join("utf16be.md");
+        let mut utf16be = vec![0xFE, 0xFF];
+        for u in "UTF-16BEテスト\n次の行".encode_utf16() {
+            utf16be.extend_from_slice(&u.to_be_bytes());
+        }
+        std::fs::write(&utf16be_path, &utf16be).unwrap();
+
+        // 5. Shift_JIS (both repo fixture and generated)
+        let sjis_fixture = fixture_path("scraps/shift_jis_note.md");
+
+        // 6. EUC-JP
+        let euc_path = dir.path().join("eucjp.md");
+        let euc_bytes = encoding_rs::EUC_JP
+            .encode("日本語EUC-JP本文\n2行目テスト\n")
+            .0;
+        std::fs::write(&euc_path, euc_bytes.as_ref()).unwrap();
+
+        for path in [
+            utf8_path,
+            utf8_bom_path,
+            utf16le_path,
+            utf16be_path,
+            sjis_fixture,
+            euc_path,
+        ] {
+            let expected = NoteFileStore::read_note(&path)
+                .expect("read_note")
+                .content;
+            let got = NoteFileStore::read_note_content(&path).expect("read_note_content");
+            assert_eq!(got, expected, "mismatch for {}", path.display());
+        }
+
+        // Missing file returns Err
+        assert!(NoteFileStore::read_note_content(&dir.path().join("missing.md")).is_err());
     }
 }

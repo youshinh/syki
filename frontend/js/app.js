@@ -77,14 +77,36 @@
   // Hidden off-screen caret-measurement mirrors, one per editor (see
   // getCharPixelCoords). Declared here so early callers such as applyFontSize()
   // can invalidate them before that function is reached.
-  const charMirrors = new WeakMap(); // editor -> { mirror, span, width, generation }
+  const charMirrors = new WeakMap(); // editor -> { mirror, span, width, generation, paddingY, cachedText, textNode, range, idleTimer }
+  const CHAR_MIRROR_IDLE_CLEAR_MS = 3000;
   let charMirrorGeneration = 0;
+
+  function clearCharPixelMirrorEntry(entry) {
+    if (!entry) return;
+    if (entry.idleTimer) {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = null;
+    }
+    entry.cachedText = null;
+    entry.textNode = null;
+    if (entry.mirror) entry.mirror.textContent = '';
+  }
+
+  function scheduleCharPixelMirrorIdleClear(entry) {
+    if (!entry) return;
+    if (entry.idleTimer) clearTimeout(entry.idleTimer);
+    entry.idleTimer = setTimeout(() => {
+      entry.idleTimer = null;
+      entry.cachedText = null;
+      entry.textNode = null;
+      if (entry.mirror) entry.mirror.textContent = '';
+    }, CHAR_MIRROR_IDLE_CLEAR_MS);
+  }
 
   function clearCharPixelMirrorTexts() {
     for (const ed of [typeof editorEl !== 'undefined' ? editorEl : null, typeof editorSecondary !== 'undefined' ? editorSecondary : null]) {
       if (!ed) continue;
-      const entry = charMirrors.get(ed);
-      if (entry && entry.mirror) entry.mirror.textContent = '';
+      clearCharPixelMirrorEntry(charMirrors.get(ed));
     }
   }
 
@@ -108,8 +130,8 @@
 
   let config = {
     text: {
-      baseUrl: 'http://localhost:11434',
-      model: 'qwen2.5:latest',
+      baseUrl: '',
+      model: '',
       apiKey: '',
       systemPrompt: 'You are a helpful assistant. Provide concise, accurate markdown responses.'
     },
@@ -126,9 +148,9 @@
       maxOutputChars: 0
     },
     autocomplete: {
-      enabled: true,
-      baseUrl: 'http://localhost:11434',
-      model: 'qwen2.5:latest',
+      enabled: false,
+      baseUrl: '',
+      model: '',
       apiKey: '',
       delayMs: 500,
       maxTokens: 30
@@ -166,7 +188,7 @@
       resultPlacement: 'below'
     },
     action: {
-      enabled: true,
+      enabled: false,
       intentRouter: true,
       baseUrl: 'https://openrouter.ai/api/v1',
       model: 'gemini-decision-1',
@@ -963,72 +985,114 @@
     return false;
   }
 
-  // Notepad-standard 3-option dialog: Save / Don't Save / Cancel
-  async function confirmSaveDialog(title) {
-    // Already asking: one dialog, one outcome. The extra request is answered Cancel (it does nothing); the question on screen decides.
-    if (confirmModalTaken()) return 'cancel';
+  async function openConfirmModal(config) {
+    const {
+      busyResult,
+      missingDomResult,
+      cancelResult,
+      setup,
+      buttons,
+      onKeyDown,
+      onCleanup,
+      getInitialFocus,
+    } = config;
+    if (confirmModalTaken()) return busyResult;
     confirmModalHydrating = true;
     try {
       await ensureModalHydrated('confirm-modal', 'partials/confirm-modal.html');
     } finally {
       confirmModalHydrating = false;
     }
-    if (confirmModalTaken()) return 'cancel';
-    const confirmModal = getConfirmModal();
-    const confirmModalMessage = getConfirmModalMessage();
-    const confirmModalSave = getConfirmModalSave();
-    const confirmModalDontSave = getConfirmModalDontSave();
-    const confirmModalOk = getConfirmModalOk();
-    const confirmModalCancel = getConfirmModalCancel();
-    const confirmModalClose = getConfirmModalClose();
+    if (confirmModalTaken()) return busyResult;
+    const els = {
+      modal: getConfirmModal(),
+      message: getConfirmModalMessage(),
+      save: getConfirmModalSave(),
+      dontSave: getConfirmModalDontSave(),
+      ok: getConfirmModalOk(),
+      cancel: getConfirmModalCancel(),
+      close: getConfirmModalClose(),
+    };
     return new Promise((resolve) => {
-      if (!confirmModal || !confirmModalMessage) {
-        resolve('dontsave');
+      if (!els.modal || !els.message) {
+        resolve(missingDomResult);
         return;
       }
-      confirmModalMessage.textContent = t('confirmCloseUnsaved', { title: title || t('untitled') });
-      if (confirmModalSave) {
-        confirmModalSave.textContent = t('btnSave');
-        confirmModalSave.style.display = '';
-      }
-      if (confirmModalDontSave) {
-        confirmModalDontSave.textContent = t('btnDontSave');
-        confirmModalDontSave.style.display = '';
-      }
-      if (confirmModalCancel) {
-        confirmModalCancel.textContent = t('btnCancel');
-        confirmModalCancel.style.display = '';
-      }
-      if (confirmModalOk) {
-        confirmModalOk.style.display = 'none';
-      }
-      confirmModal.classList.remove('hidden');
+      if (setup) setup(els);
+      els.modal.classList.remove('hidden');
       const openedAt = Date.now();
 
       let settled = false;
-      const cleanup = (action) => {
+      const cleanup = (result) => {
         if (settled) return;
         settled = true;
-        confirmModal.classList.add('hidden');
-        if (confirmModalSave) confirmModalSave.onclick = null;
-        if (confirmModalDontSave) confirmModalDontSave.onclick = null;
-        if (confirmModalCancel) confirmModalCancel.onclick = null;
-        if (confirmModalClose) confirmModalClose.onclick = null;
-        window.removeEventListener('keydown', onKeyDown, true);
+        els.modal.classList.add('hidden');
+        els.message.style.whiteSpace = '';
+        if (onCleanup) onCleanup(els);
+        [els.save, els.dontSave, els.ok, els.cancel, els.close].forEach((el) => {
+          if (el) el.onclick = null;
+        });
+        window.removeEventListener('keydown', handleKeyDown, true);
         if (confirmModalRelease === release) confirmModalRelease = null;
-        resolve(action);
+        resolve(result);
       };
-      const release = () => cleanup('cancel');
+      const release = () => cleanup(cancelResult);
       confirmModalRelease = release;
 
-      const onKeyDown = (e) => {
+      const handleKeyDown = (e) => {
         if (e.isComposing || e.keyCode === 229) return; // an IME is converting text: not an answer
         if (e.key === 'Escape') {
           e.preventDefault();
           e.stopPropagation();
-          cleanup('cancel');
+          cleanup(cancelResult);
           return;
         }
+        if (onKeyDown) onKeyDown(e, els, cleanup, openedAt);
+      };
+
+      if (els.cancel) els.cancel.onclick = () => cleanup(cancelResult);
+      if (els.close) els.close.onclick = () => cleanup(cancelResult);
+      if (buttons) buttons(els, cleanup);
+      window.addEventListener('keydown', handleKeyDown, true);
+
+      setTimeout(() => {
+        if (settled) return;
+        const first = getInitialFocus ? getInitialFocus(els) : null;
+        if (first) first.focus();
+      }, 10);
+    });
+  }
+
+  // Notepad-standard 3-option dialog: Save / Don't Save / Cancel
+  async function confirmSaveDialog(title) {
+    // Already asking: one dialog, one outcome. The extra request is answered Cancel (it does nothing); the question on screen decides.
+    return openConfirmModal({
+      busyResult: 'cancel',
+      missingDomResult: 'dontsave',
+      cancelResult: 'cancel',
+      setup(els) {
+        els.message.textContent = t('confirmCloseUnsaved', { title: title || t('untitled') });
+        if (els.save) {
+          els.save.textContent = t('btnSave');
+          els.save.style.display = '';
+        }
+        if (els.dontSave) {
+          els.dontSave.textContent = t('btnDontSave');
+          els.dontSave.style.display = '';
+        }
+        if (els.cancel) {
+          els.cancel.textContent = t('btnCancel');
+          els.cancel.style.display = '';
+        }
+        if (els.ok) {
+          els.ok.style.display = 'none';
+        }
+      },
+      buttons(els, cleanup) {
+        if (els.save) els.save.onclick = () => cleanup('save');
+        if (els.dontSave) els.dontSave.onclick = () => cleanup('dontsave');
+      },
+      onKeyDown(e, els, cleanup, openedAt) {
         // Ctrl / Alt / Cmd combinations (Ctrl+D, Alt+S, Ctrl+W, Cmd+N ...) are ordinary shortcuts, never an answer.
         if (e.ctrlKey || e.altKey || e.metaKey) return;
         const isEnter = e.key === 'Enter';
@@ -1042,24 +1106,16 @@
         if (isEnter) {
           // Enter presses the button that has the focus (Save when the focus is somewhere else).
           const focused = document.activeElement;
-          if (focused && focused === confirmModalDontSave) cleanup('dontsave');
-          else if (focused && (focused === confirmModalCancel || focused === confirmModalClose)) cleanup('cancel');
+          if (focused && focused === els.dontSave) cleanup('dontsave');
+          else if (focused && (focused === els.cancel || focused === els.close)) cleanup('cancel');
           else cleanup('save');
         } else {
           cleanup(isDontSave ? 'dontsave' : 'save');
         }
-      };
-
-      if (confirmModalSave) confirmModalSave.onclick = () => cleanup('save');
-      if (confirmModalDontSave) confirmModalDontSave.onclick = () => cleanup('dontsave');
-      if (confirmModalCancel) confirmModalCancel.onclick = () => cleanup('cancel');
-      if (confirmModalClose) confirmModalClose.onclick = () => cleanup('cancel');
-      window.addEventListener('keydown', onKeyDown, true);
-
-      // Focus Save button by default
-      setTimeout(() => {
-        if (confirmModalSave) confirmModalSave.focus();
-      }, 10);
+      },
+      getInitialFocus(els) {
+        return els.save;
+      },
     });
   }
 
@@ -1068,78 +1124,39 @@
   async function customConfirm(message, opts) {
     const o = opts || {};
     // The modal is already asking something (see confirmModalRelease): this request is declined, never stacked on top of it.
-    if (confirmModalTaken()) return false;
-    confirmModalHydrating = true;
-    try {
-      await ensureModalHydrated('confirm-modal', 'partials/confirm-modal.html');
-    } finally {
-      confirmModalHydrating = false;
-    }
-    if (confirmModalTaken()) return false;
-    const confirmModal = getConfirmModal();
-    const confirmModalMessage = getConfirmModalMessage();
-    const confirmModalSave = getConfirmModalSave();
-    const confirmModalDontSave = getConfirmModalDontSave();
-    const confirmModalOk = getConfirmModalOk();
-    const confirmModalCancel = getConfirmModalCancel();
-    const confirmModalClose = getConfirmModalClose();
-    return new Promise((resolve) => {
-      if (!confirmModal || !confirmModalMessage) {
-        resolve(true);
-        return;
-      }
-      confirmModalMessage.textContent = message;
-      confirmModalMessage.style.whiteSpace = o.multiline ? 'pre-line' : '';
-      if (confirmModalSave) confirmModalSave.style.display = 'none';
-      if (confirmModalDontSave) confirmModalDontSave.style.display = 'none';
-      if (confirmModalOk) {
-        confirmModalOk.textContent = o.okLabel || t('btnOk');
-        confirmModalOk.classList.remove('hidden');
-        confirmModalOk.style.display = '';
-      }
-      if (confirmModalCancel) {
-        confirmModalCancel.textContent = t('btnCancel');
-        confirmModalCancel.style.display = '';
-      }
-      confirmModal.classList.remove('hidden');
-
-      let settled = false;
-      const cleanup = (result) => {
-        if (settled) return;
-        settled = true;
-        confirmModal.classList.add('hidden');
-        if (confirmModalOk) confirmModalOk.onclick = null;
-        if (confirmModalCancel) confirmModalCancel.onclick = null;
-        if (confirmModalClose) confirmModalClose.onclick = null;
-        window.removeEventListener('keydown', onKeyDown, true);
-        if (confirmModalRelease === release) confirmModalRelease = null;
-        resolve(result);
-      };
-      const release = () => cleanup(false);
-      confirmModalRelease = release;
-
-      const onKeyDown = (e) => {
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          e.stopPropagation();
-          cleanup(false);
-        } else if (e.key === 'Enter') {
+    return openConfirmModal({
+      busyResult: false,
+      missingDomResult: true,
+      cancelResult: false,
+      setup(els) {
+        els.message.textContent = message;
+        els.message.style.whiteSpace = o.multiline ? 'pre-line' : '';
+        if (els.save) els.save.style.display = 'none';
+        if (els.dontSave) els.dontSave.style.display = 'none';
+        if (els.ok) {
+          els.ok.textContent = o.okLabel || t('btnOk');
+          els.ok.classList.remove('hidden');
+          els.ok.style.display = '';
+        }
+        if (els.cancel) {
+          els.cancel.textContent = t('btnCancel');
+          els.cancel.style.display = '';
+        }
+      },
+      buttons(els, cleanup) {
+        if (els.ok) els.ok.onclick = () => cleanup(true);
+      },
+      onKeyDown(e, els, cleanup) {
+        if (e.key === 'Enter') {
           e.preventDefault();
           e.stopPropagation();
           if (!o.safeDefault) cleanup(true);
-          else if (!e.ctrlKey && !e.metaKey && !e.repeat) cleanup(document.activeElement === confirmModalOk);
+          else if (!e.ctrlKey && !e.metaKey && !e.repeat) cleanup(document.activeElement === els.ok);
         }
-      };
-
-      if (confirmModalOk) confirmModalOk.onclick = () => cleanup(true);
-      if (confirmModalCancel) confirmModalCancel.onclick = () => cleanup(false);
-      if (confirmModalClose) confirmModalClose.onclick = () => cleanup(false);
-      window.addEventListener('keydown', onKeyDown, true);
-
-      setTimeout(() => {
-        const first = o.safeDefault ? confirmModalCancel : confirmModalOk;
-        if (first) first.focus();
-      }, 10);
+      },
+      getInitialFocus(els) {
+        return o.safeDefault ? els.cancel : els.ok;
+      },
     });
   }
 
@@ -1330,6 +1347,9 @@
         if (!window.PreviewMarkdown) {
           tasks.push(loadScript('js/preview_markdown.js'));
         }
+        if (!window.PreviewIncremental) {
+          tasks.push(loadScript('js/preview_incremental.js'));
+        }
         tasks.push(ensureFeature('editorTools'));
         if (tasks.length > 0) {
           await Promise.all(tasks);
@@ -1516,7 +1536,10 @@
     }
 
     const svgXml = new XMLSerializer().serializeToString(svgClone);
-    const svgBase64 = btoa(unescape(encodeURIComponent(svgXml)));
+    const svgBytes = new TextEncoder().encode(svgXml);
+    let svgBin = '';
+    for (let i = 0; i < svgBytes.length; i++) svgBin += String.fromCharCode(svgBytes[i]);
+    const svgBase64 = btoa(svgBin);
     const url = 'data:image/svg+xml;base64,' + svgBase64;
 
     return new Promise((resolve, reject) => {
@@ -2001,60 +2024,48 @@
     return true;
   }
 
-  // --- Line Operations ---
-  function getLineBoundaries(val, start, end) {
-    if (window.LineOperations) return window.LineOperations.getLineBoundaries(val, start, end);
-    const lineStart = val.lastIndexOf('\n', start - 1) + 1;
-    let lineEnd = val.indexOf('\n', end);
-    if (lineEnd === -1) lineEnd = val.length;
-    return { lineStart, lineEnd };
-  }
-
+  // --- Line Operations (delegated to js/line_operations.js) ---
   function executeMoveLine(editor, direction) {
     if (!editor) return;
+    const lo = window.LineOperations;
+    if (!lo) {
+      ensureFeature('editorTools').then(() => {
+        if (window.LineOperations) executeMoveLine(editor, direction);
+      }).catch(() => {});
+      return;
+    }
     const val = editor.value;
     const start = editor.selectionStart;
     const end = editor.selectionEnd;
-    const lo = window.LineOperations;
 
     if (direction === 'up') {
-      const res = lo ? lo.computeMoveLineUp(val, start, end) : null;
-      if (lo && !res) return; // At top
-      const prevLineStart = res ? res.prevLineStart : (val.lastIndexOf('\n', (val.lastIndexOf('\n', start - 1) + 1) - 2) + 1);
-      const lineEnd = res ? res.lineEnd : (val.indexOf('\n', end) === -1 ? val.length : val.indexOf('\n', end));
-      const newBlock = res ? res.newBlock : (val.substring((val.lastIndexOf('\n', start - 1) + 1), lineEnd) + '\n' + val.substring(prevLineStart, (val.lastIndexOf('\n', start - 1) + 1) - 1));
-      const shift = res ? res.shift : (val.substring(prevLineStart, (val.lastIndexOf('\n', start - 1) + 1) - 1).length + 1);
-      if (!lo && (val.lastIndexOf('\n', start - 1) + 1) === 0) return;
+      const res = lo.computeMoveLineUp(val, start, end);
+      if (!res) return; // At top
 
       editor.focus();
-      editor.setSelectionRange(prevLineStart, lineEnd);
+      editor.setSelectionRange(res.prevLineStart, res.lineEnd);
       let success = false;
       try {
-        success = document.execCommand('insertText', false, newBlock);
+        success = document.execCommand('insertText', false, res.newBlock);
       } catch (e) {}
       if (!success) {
-        editor.value = val.substring(0, prevLineStart) + newBlock + val.substring(lineEnd);
+        editor.value = res.value;
       }
-      editor.setSelectionRange(start - shift, end - shift);
+      editor.setSelectionRange(res.selectionStart, res.selectionEnd);
     } else if (direction === 'down') {
-      const res = lo ? lo.computeMoveLineDown(val, start, end) : null;
-      if (lo && !res) return; // At bottom
-      const lineStart = res ? res.lineStart : (val.lastIndexOf('\n', start - 1) + 1);
-      const nextLineEnd = res ? res.nextLineEnd : (val.indexOf('\n', (val.indexOf('\n', end) === -1 ? val.length : val.indexOf('\n', end)) + 1) === -1 ? val.length : val.indexOf('\n', (val.indexOf('\n', end) === -1 ? val.length : val.indexOf('\n', end)) + 1));
-      const newBlock = res ? res.newBlock : (val.substring((val.indexOf('\n', end) === -1 ? val.length : val.indexOf('\n', end)) + 1, nextLineEnd) + '\n' + val.substring(lineStart, (val.indexOf('\n', end) === -1 ? val.length : val.indexOf('\n', end))));
-      const shift = res ? res.shift : (val.substring((val.indexOf('\n', end) === -1 ? val.length : val.indexOf('\n', end)) + 1, nextLineEnd).length + 1);
-      if (!lo && (val.indexOf('\n', end) === -1 ? val.length : val.indexOf('\n', end)) >= val.length) return;
+      const res = lo.computeMoveLineDown(val, start, end);
+      if (!res) return; // At bottom
 
       editor.focus();
-      editor.setSelectionRange(lineStart, nextLineEnd);
+      editor.setSelectionRange(res.lineStart, res.nextLineEnd);
       let success = false;
       try {
-        success = document.execCommand('insertText', false, newBlock);
+        success = document.execCommand('insertText', false, res.newBlock);
       } catch (e) {}
       if (!success) {
-        editor.value = val.substring(0, lineStart) + newBlock + val.substring(nextLineEnd);
+        editor.value = res.value;
       }
-      editor.setSelectionRange(start + shift, end + shift);
+      editor.setSelectionRange(res.selectionStart, res.selectionEnd);
     }
 
     onEditorInput(editor);
@@ -2064,40 +2075,30 @@
 
   function executeDuplicateLine(editor, direction) {
     if (!editor) return;
+    const lo = window.LineOperations;
+    if (!lo) {
+      ensureFeature('editorTools').then(() => {
+        if (window.LineOperations) executeDuplicateLine(editor, direction);
+      }).catch(() => {});
+      return;
+    }
     const val = editor.value;
     const start = editor.selectionStart;
     const end = editor.selectionEnd;
-    const lo = window.LineOperations;
-    const res = lo ? (direction === 'down' ? lo.computeDuplicateLineDown(val, start, end) : lo.computeDuplicateLineUp(val, start, end)) : null;
+    const res = direction === 'down'
+      ? lo.computeDuplicateLineDown(val, start, end)
+      : lo.computeDuplicateLineUp(val, start, end);
 
     editor.focus();
-    if (direction === 'down') {
-      const insertPos = res ? res.insertPos : getLineBoundaries(val, start, end).lineEnd;
-      const toInsert = res ? res.toInsert : ('\n' + val.substring(getLineBoundaries(val, start, end).lineStart, insertPos));
-      const shift = res ? res.shift : (toInsert.length);
-      editor.setSelectionRange(insertPos, insertPos);
-      let success = false;
-      try {
-        success = document.execCommand('insertText', false, toInsert);
-      } catch (e) {}
-      if (!success) {
-        editor.value = val.substring(0, insertPos) + toInsert + val.substring(insertPos);
-      }
-      editor.setSelectionRange(start + shift, end + shift);
-    } else { // 'up'
-      const insertPos = res ? res.insertPos : getLineBoundaries(val, start, end).lineStart;
-      const toInsert = res ? res.toInsert : (val.substring(insertPos, getLineBoundaries(val, start, end).lineEnd) + '\n');
-      const shift = res ? res.shift : (toInsert.length);
-      editor.setSelectionRange(insertPos, insertPos);
-      let success = false;
-      try {
-        success = document.execCommand('insertText', false, toInsert);
-      } catch (e) {}
-      if (!success) {
-        editor.value = val.substring(0, insertPos) + toInsert + val.substring(insertPos);
-      }
-      editor.setSelectionRange(start + shift, end + shift);
+    editor.setSelectionRange(res.insertPos, res.insertPos);
+    let success = false;
+    try {
+      success = document.execCommand('insertText', false, res.toInsert);
+    } catch (e) {}
+    if (!success) {
+      editor.value = res.value;
     }
+    editor.setSelectionRange(res.selectionStart, res.selectionEnd);
 
     onEditorInput(editor);
     hideCursorAura(true);
@@ -2106,36 +2107,28 @@
 
   function executeDeleteLine(editor) {
     if (!editor) return;
+    const lo = window.LineOperations;
+    if (!lo) {
+      ensureFeature('editorTools').then(() => {
+        if (window.LineOperations) executeDeleteLine(editor);
+      }).catch(() => {});
+      return;
+    }
     const val = editor.value;
     const start = editor.selectionStart;
     const end = editor.selectionEnd;
-    const lo = window.LineOperations;
-    const res = lo ? lo.computeDeleteLine(val, start, end) : null;
-    let deleteStart, deleteEnd;
-    if (res) {
-      deleteStart = res.deleteStart;
-      deleteEnd = res.deleteEnd;
-    } else {
-      const b = getLineBoundaries(val, start, end);
-      deleteStart = b.lineStart;
-      deleteEnd = b.lineEnd;
-      if (deleteEnd < val.length && val[deleteEnd] === '\n') {
-        deleteEnd += 1;
-      } else if (deleteStart > 0 && val[deleteStart - 1] === '\n') {
-        deleteStart -= 1;
-      }
-    }
+    const res = lo.computeDeleteLine(val, start, end);
 
     editor.focus();
-    editor.setSelectionRange(deleteStart, deleteEnd);
+    editor.setSelectionRange(res.deleteStart, res.deleteEnd);
     let success = false;
     try {
       success = document.execCommand('delete');
     } catch (e) {}
     if (!success) {
-      editor.value = val.substring(0, deleteStart) + val.substring(deleteEnd);
+      editor.value = res.value;
     }
-    const newPos = Math.min(deleteStart, editor.value.length);
+    const newPos = Math.min(res.selectionStart, editor.value.length);
     editor.setSelectionRange(newPos, newPos);
 
     onEditorInput(editor);
@@ -3295,12 +3288,20 @@
     gutter.lines = lines;
   }
 
+  function onPrimaryGutterReconcile(_editor, rows) {
+    const lines = rows ? rows.length : (countNewlines(editorEl.value) + 1);
+    cachedLineCount = lines;
+    renderLineGutter(lineNumbersEl, lines, rows);
+    updateResultAccent(lineNumbersEl, editorEl, rows);
+  }
+
   // Ultra-Fast Zero-HTML Line Numbers
   function updateLineNumbers() {
     // Every place that sets the note's text itself (tab switch, replace, LLM merge...) passes through
     // here, so this is where the link underlines are told the text may have changed (a no-op unless
     // the note has links; the work happens once typing pauses).
     if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks(editorEl);
+    if (window.LineGutter && window.LineGutter.onReconcile) window.LineGutter.onReconcile(editorEl, onPrimaryGutterReconcile);
     const lines = countNewlines(editorEl.value) + 1;
     const rows = lineRowsOf(editorEl);
     // Plain numbering only changes with the line count; a wrapped layout also changes when a line
@@ -3627,6 +3628,7 @@
       const activeTab = getActiveTab();
       if (activeTab) activeTab.content = editorEl.value;
 
+      if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(previewPane);
       previewPane.innerHTML = `<div style="color:var(--text-dim); padding:20px;">${t('rendererLoading')}</div>`;
       editorPane.classList.add('hidden');
       previewPane.classList.remove('hidden');
@@ -3643,6 +3645,7 @@
       }
       renderPreview();
     } else {
+      if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(previewPane);
       previewPane.innerHTML = '';
       previewPane.classList.add('hidden');
       editorPane.classList.remove('hidden');
@@ -3843,7 +3846,10 @@
     secondaryPane.classList.add('hidden');
     paneResizer.classList.add('hidden');
     editorPane.style.flex = '';
-    if (secondaryPreviewPane) secondaryPreviewPane.innerHTML = '';
+    if (secondaryPreviewPane) {
+      if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(secondaryPreviewPane);
+      secondaryPreviewPane.innerHTML = '';
+    }
     if (secondaryAgentPane) secondaryAgentPane.classList.add('hidden');
     if (btnToggleSplit) btnToggleSplit.classList.remove('active');
     if (btnAgentSide) btnAgentSide.classList.remove('active');
@@ -4150,9 +4156,18 @@
     updatePaneFocusClasses();
   }
 
+  function onSecondaryGutterReconcile(_editor, rows) {
+    if (!isSplitMode || secondaryViewMode !== 'editor' || !editorSecondary || !secondaryLineNumbers) return;
+    const lines = rows ? rows.length : (countNewlines(editorSecondary.value) + 1);
+    cachedSecondaryLineCount = lines;
+    renderLineGutter(secondaryLineNumbers, lines, rows);
+    updateResultAccent(secondaryLineNumbers, editorSecondary, rows);
+  }
+
   function updateSecondaryLineNumbers() {
     if (!isSplitMode || secondaryViewMode !== 'editor' || !editorSecondary || !secondaryLineNumbers) return;
     if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks(editorSecondary);
+    if (window.LineGutter && window.LineGutter.onReconcile) window.LineGutter.onReconcile(editorSecondary, onSecondaryGutterReconcile);
     const lines = countNewlines(editorSecondary.value) + 1;
     const rows = lineRowsOf(editorSecondary);
     if (rows || lines !== cachedSecondaryLineCount || isGutterWrapped(secondaryLineNumbers)) {
@@ -4466,13 +4481,21 @@
     return { text: out, truncated: true, shownChars: cut, totalChars: s.length };
   }
 
+  function resolvePreviewBaseDir(tabObj) {
+    let baseDir = lastPipedCwd || '';
+    if (!baseDir && tabObj && tabObj.path) {
+      baseDir = tabObj.path.replace(/[\\\/][^\\\/]+$/, '');
+    }
+    return baseDir;
+  }
+
   function renderMarkdownContentTo(rawContent, targetPane, tabObj, opts) {
     if (!targetPane) return;
-    const mermaidRenderGen = (targetPane._mermaidRenderGen || 0) + 1;
-    targetPane._mermaidRenderGen = mermaidRenderGen;
     const text = rawContent || '';
 
     if (isHtmlDocument(text, (tabObj && (tabObj.path || tabObj.title)) || '')) {
+      targetPane._mermaidRenderGen = (targetPane._mermaidRenderGen || 0) + 1;
+      if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(targetPane);
       const fencedPage = unwrapFencedHtmlDocument(text);
       renderHtmlPreviewTo(fencedPage !== null ? fencedPage : text, targetPane, tabObj);
       return;
@@ -4482,6 +4505,8 @@
     targetPane.classList.remove('table-mode');
 
     if (!mdInstance) {
+      targetPane._mermaidRenderGen = (targetPane._mermaidRenderGen || 0) + 1;
+      if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(targetPane);
       targetPane.innerHTML = '<pre>' + escapeHtml(text) + '</pre>';
       return;
     }
@@ -4504,37 +4529,74 @@
       rawText = window.FileAnchor.stripHistoryLinks(rawText);
     }
 
-    // Render Markdown with markdown-it parser/renderer rules for KaTeX math and footnotes
-    // (preview_markdown.js) so HTML attributes are never post-processed with raw regexes.
-    const html = mdInstance.render(rawText);
+    const noteDir = (tabObj && tabObj.path) ? tabObj.path.replace(/[\\\/][^\\\/]+$/, '') : '';
+    const baseDir = resolvePreviewBaseDir(tabObj);
 
-    targetPane.innerHTML = html;
-
-    // Resolve local image paths relative to note
-    try {
-      const noteDir = (tabObj && tabObj.path) ? tabObj.path.replace(/[\\\/][^\\\/]+$/, '') : '';
-      const imgs = targetPane.querySelectorAll('img');
-      imgs.forEach(img => {
-        // preview_images.js: decodes the percent-escapes markdown-it puts in `src` (a space in
-        // "Application Support", non-ASCII file names) so /api/image gets the real path.
-        const fullPath = window.PreviewImages.resolveLocalImagePath(img.getAttribute('src'), noteDir);
-        if (fullPath === null) return;
-        // '' is a network path (//host/share/x.png): nothing is requested, the image just stays empty.
-        if (fullPath === '') { img.removeAttribute('src'); return; }
-        img.src = '/api/image?path=' + encodeURIComponent(fullPath);
+    // Render Markdown incrementally by section (caching unchanged sections and linkifying VS Code
+    // paths on the HTML string before DOM insertion), falling back to full-document rendering
+    // whenever global constructs (footnotes / reference links) are present.
+    let dirtyRoots;
+    let isFullRender = false;
+    if (window.PreviewIncremental && typeof window.PreviewIncremental.renderPane === 'function') {
+      const result = window.PreviewIncremental.renderPane(targetPane, rawText, {
+        mdInstance: mdInstance,
+        baseDir: baseDir,
+        noteDir: noteDir
       });
-    } catch (e) {
-      console.warn('Failed to resolve local preview images:', e);
+      dirtyRoots = result.dirtyElements;
+      isFullRender = !!result.fullFallback;
+    } else {
+      const html = mdInstance.render(rawText);
+      targetPane.innerHTML = html;
+      linkifyVsCodePaths(targetPane, tabObj);
+      dirtyRoots = [targetPane];
+      isFullRender = true;
     }
 
-    // Render Mermaid diagrams on demand
-    const mermaidCodeBlocks = targetPane.querySelectorAll('pre code.language-mermaid');
-    if (mermaidCodeBlocks.length > 0) {
+    if (isFullRender) {
+      targetPane._mermaidRenderGen = (targetPane._mermaidRenderGen || 0) + 1;
+    }
+    const paneMermaidGen = targetPane._mermaidRenderGen || 0;
+
+    // Resolve local image paths and collect Mermaid blocks ONLY inside newly created/updated sections
+    const mermaidJobs = [];
+    for (let r = 0; r < dirtyRoots.length; r++) {
+      const root = dirtyRoots[r];
+      if (!root) continue;
+
+      try {
+        const imgs = root.querySelectorAll('img');
+        imgs.forEach(img => {
+          // preview_images.js: decodes the percent-escapes markdown-it puts in `src` (a space in
+          // "Application Support", non-ASCII file names) so /api/image gets the real path.
+          const fullPath = window.PreviewImages.resolveLocalImagePath(img.getAttribute('src'), noteDir);
+          if (fullPath === null) return;
+          // '' is a network path (//host/share/x.png): nothing is requested, the image just stays empty.
+          if (fullPath === '') { img.removeAttribute('src'); return; }
+          img.src = '/api/image?path=' + encodeURIComponent(fullPath);
+        });
+      } catch (e) {
+        console.warn('Failed to resolve local preview images:', e);
+      }
+
+      const blocks = root.querySelectorAll('pre code.language-mermaid');
+      if (blocks.length > 0) {
+        const sectionGen = (root._mermaidSectionGen || 0) + 1;
+        root._mermaidSectionGen = sectionGen;
+        blocks.forEach(block => {
+          mermaidJobs.push({ block: block, root: root, sectionGen: sectionGen });
+        });
+      }
+    }
+
+    // Render Mermaid diagrams on demand (only for dirty sections)
+    if (mermaidJobs.length > 0) {
       ensureMermaidLibraries().then(() => {
-        if (!window.mermaid || targetPane._mermaidRenderGen !== mermaidRenderGen) return;
+        if (!window.mermaid || (targetPane._mermaidRenderGen || 0) !== paneMermaidGen) return;
         const tone = applyMermaidTone();
-        mermaidCodeBlocks.forEach(async (block, idx) => {
-          if (targetPane._mermaidRenderGen !== mermaidRenderGen) return;
+        mermaidJobs.forEach(async (job, idx) => {
+          const { block, root, sectionGen } = job;
+          if ((targetPane._mermaidRenderGen || 0) !== paneMermaidGen || root._mermaidSectionGen !== sectionGen) return;
           const diagramCode = block.textContent;
           const container = block.parentElement;
           if (!container || !container.isConnected) return;
@@ -4555,7 +4617,7 @@
                 throw firstErr;
               }
             }
-            if (targetPane._mermaidRenderGen !== mermaidRenderGen || !container.isConnected) {
+            if ((targetPane._mermaidRenderGen || 0) !== paneMermaidGen || root._mermaidSectionGen !== sectionGen || !container.isConnected) {
               removeMermaidLeftovers(id);
               removeMermaidLeftovers(id + '-retry');
               return;
@@ -4571,7 +4633,7 @@
           } catch (err) {
             removeMermaidLeftovers(id);
             removeMermaidLeftovers(id + '-retry');
-            if (targetPane._mermaidRenderGen !== mermaidRenderGen || !container.isConnected) return;
+            if ((targetPane._mermaidRenderGen || 0) !== paneMermaidGen || root._mermaidSectionGen !== sectionGen || !container.isConnected) return;
             const hint = '例: subgraph id["名前"] のように引用符で囲むと描画できます。';
             container.innerHTML =
               '<div class="mermaid-error" style="color:var(--coral);">' +
@@ -4584,39 +4646,59 @@
       });
     }
 
-    // 8. Linkify file paths to VS Code URI (Feature 5)
-    linkifyVsCodePaths(targetPane, tabObj);
+    // Manage large-note truncation notice without disturbing cached section elements
+    let existingNotice = null;
+    for (let i = targetPane.children.length - 1; i >= 0; i--) {
+      if (targetPane.children[i].classList && targetPane.children[i].classList.contains('preview-large-notice')) {
+        existingNotice = targetPane.children[i];
+        break;
+      }
+    }
 
     if (previewSlice.truncated) {
-      const notice = document.createElement('div');
-      notice.className = 'preview-large-notice';
-      const msg = document.createElement('span');
-      msg.textContent = t('previewLargeNotice', {
+      const noticeText = t('previewLargeNotice', {
         shown: formatPreviewSize(previewSlice.shownChars),
         total: formatPreviewSize(previewSlice.totalChars)
       });
-      const fullBtn = document.createElement('button');
-      fullBtn.type = 'button';
-      fullBtn.className = 'btn-secondary';
-      fullBtn.textContent = t('previewRenderFullBtn');
-      fullBtn.onclick = () => {
-        if (tabObj) tabObj._fullPreviewAllowed = true;
-        renderMarkdownContentTo(text, targetPane, tabObj, { full: true });
-      };
-      notice.appendChild(msg);
-      notice.appendChild(fullBtn);
-      targetPane.appendChild(notice);
+      if (existingNotice) {
+        const msg = existingNotice.querySelector('span');
+        if (msg) msg.textContent = noticeText;
+        const fullBtn = existingNotice.querySelector('button');
+        if (fullBtn) {
+          fullBtn.onclick = () => {
+            if (tabObj) tabObj._fullPreviewAllowed = true;
+            renderMarkdownContentTo(text, targetPane, tabObj, { full: true });
+          };
+        }
+        if (existingNotice !== targetPane.lastElementChild) {
+          targetPane.appendChild(existingNotice);
+        }
+      } else {
+        const notice = document.createElement('div');
+        notice.className = 'preview-large-notice';
+        const msg = document.createElement('span');
+        msg.textContent = noticeText;
+        const fullBtn = document.createElement('button');
+        fullBtn.type = 'button';
+        fullBtn.className = 'btn-secondary';
+        fullBtn.textContent = t('previewRenderFullBtn');
+        fullBtn.onclick = () => {
+          if (tabObj) tabObj._fullPreviewAllowed = true;
+          renderMarkdownContentTo(text, targetPane, tabObj, { full: true });
+        };
+        notice.appendChild(msg);
+        notice.appendChild(fullBtn);
+        targetPane.appendChild(notice);
+      }
+    } else if (existingNotice && existingNotice.parentNode === targetPane) {
+      targetPane.removeChild(existingNotice);
     }
   }
 
-  // Feature 5: Detect path/to/file.ext:line and convert to vscode:// URI links via DOM text-node traversal
+  // Feature 5: Detect path/to/file.ext:line and convert to vscode:// URI links via DOM text-node traversal (fallback)
   function linkifyVsCodePaths(container, tabObj) {
     if (!container || !window.PreviewMarkdown) return;
-    let baseDir = lastPipedCwd || '';
-    if (!baseDir && tabObj && tabObj.path) {
-      baseDir = tabObj.path.replace(/[\\\/][^\\\/]+$/, '');
-    }
-    window.PreviewMarkdown.linkifyVsCodePaths(container, baseDir);
+    window.PreviewMarkdown.linkifyVsCodePaths(container, resolvePreviewBaseDir(tabObj));
   }
 
   function sanitizeMermaidSubgraphs(src) {
@@ -4642,6 +4724,7 @@
     if (isTableDocument(tabPath)) {
       await ensureTablePreviewLibrary();
       if (window.TablePreview) {
+        if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(previewPane);
         window.TablePreview.renderTablePreview(editorEl.value, previewPane, activeTab);
         return;
       }
@@ -4658,6 +4741,7 @@
     if (isTableDocument(tabPath)) {
       await ensureTablePreviewLibrary();
       if (window.TablePreview) {
+        if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(secondaryPreviewPane);
         window.TablePreview.renderTablePreview(secTab.content, secondaryPreviewPane, secTab);
         return;
       }
@@ -7132,82 +7216,52 @@
   // the close prompt, so it is never stacked on another question; no letter shortcuts, Esc cancels, and Enter presses the focused
   // button (Save as first: it destroys nothing).
   async function confirmDiskConflict(title) {
-    if (confirmModalTaken()) return 'cancel';
-    confirmModalHydrating = true;
-    try {
-      await ensureModalHydrated('confirm-modal', 'partials/confirm-modal.html');
-    } finally {
-      confirmModalHydrating = false;
-    }
-    if (confirmModalTaken()) return 'cancel';
-    const confirmModal = getConfirmModal();
-    const confirmModalMessage = getConfirmModalMessage();
-    const confirmModalSave = getConfirmModalSave();
-    const confirmModalDontSave = getConfirmModalDontSave();
-    const confirmModalOk = getConfirmModalOk();
-    const confirmModalCancel = getConfirmModalCancel();
-    const confirmModalClose = getConfirmModalClose();
-    return new Promise((resolve) => {
-      if (!confirmModal || !confirmModalMessage) {
-        resolve('cancel');
-        return;
-      }
-      confirmModalMessage.textContent = t('diskConflictMessage', { title: title || t('untitled') });
-      confirmModalMessage.style.whiteSpace = 'pre-line';
-      const labelled = [[confirmModalSave, 'diskConflictSaveAs'], [confirmModalDontSave, 'diskConflictReload'], [confirmModalOk, 'diskConflictOverwrite'], [confirmModalCancel, 'btnCancel']];
-      labelled.forEach(([el, key]) => {
-        if (!el) return;
-        el.textContent = t(key);
-        el.classList.remove('hidden');
-        el.style.display = '';
-      });
-      // four long choices: one under the other; the one that destroys the other change is not the highlighted button
-      confirmModal.classList.add('confirm-stacked');
-      if (confirmModalOk) confirmModalOk.classList.replace('btn-primary', 'btn-secondary');
-      confirmModal.classList.remove('hidden');
-
-      let settled = false;
-      const cleanup = (action) => {
-        if (settled) return;
-        settled = true;
-        confirmModal.classList.add('hidden');
-        confirmModal.classList.remove('confirm-stacked');
-        if (confirmModalOk) confirmModalOk.classList.replace('btn-secondary', 'btn-primary');
-        confirmModalMessage.style.whiteSpace = '';
-        [confirmModalSave, confirmModalDontSave, confirmModalOk, confirmModalCancel, confirmModalClose].forEach((el) => { if (el) el.onclick = null; });
-        window.removeEventListener('keydown', onKeyDown, true);
-        if (confirmModalRelease === release) confirmModalRelease = null;
-        resolve(action);
-      };
-      const release = () => cleanup('cancel');
-      confirmModalRelease = release;
-
-      const onKeyDown = (e) => {
-        if (e.isComposing || e.keyCode === 229) return;
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          e.stopPropagation();
-          cleanup('cancel');
-          return;
-        }
+    return openConfirmModal({
+      busyResult: 'cancel',
+      missingDomResult: 'cancel',
+      cancelResult: 'cancel',
+      setup(els) {
+        els.message.textContent = t('diskConflictMessage', { title: title || t('untitled') });
+        els.message.style.whiteSpace = 'pre-line';
+        const labelled = [
+          [els.save, 'diskConflictSaveAs'],
+          [els.dontSave, 'diskConflictReload'],
+          [els.ok, 'diskConflictOverwrite'],
+          [els.cancel, 'btnCancel'],
+        ];
+        labelled.forEach(([el, key]) => {
+          if (!el) return;
+          el.textContent = t(key);
+          el.classList.remove('hidden');
+          el.style.display = '';
+        });
+        // four long choices: one under the other; the one that destroys the other change is not the highlighted button
+        els.modal.classList.add('confirm-stacked');
+        if (els.ok) els.ok.classList.replace('btn-primary', 'btn-secondary');
+      },
+      buttons(els, cleanup) {
+        if (els.save) els.save.onclick = () => cleanup('saveas');
+        if (els.dontSave) els.dontSave.onclick = () => cleanup('reload');
+        if (els.ok) els.ok.onclick = () => cleanup('overwrite');
+      },
+      onKeyDown(e, els, cleanup) {
         if (e.ctrlKey || e.altKey || e.metaKey || e.key !== 'Enter') return;
         e.preventDefault();
         e.stopPropagation();
         if (e.repeat) return;
         const focused = document.activeElement;
-        if (focused === confirmModalDontSave) cleanup('reload');
-        else if (focused === confirmModalOk) cleanup('overwrite');
-        else if (focused === confirmModalCancel || focused === confirmModalClose) cleanup('cancel');
+        if (focused === els.dontSave) cleanup('reload');
+        else if (focused === els.ok) cleanup('overwrite');
+        else if (focused === els.cancel || focused === els.close) cleanup('cancel');
         else cleanup('saveas');
-      };
-
-      if (confirmModalSave) confirmModalSave.onclick = () => cleanup('saveas');
-      if (confirmModalDontSave) confirmModalDontSave.onclick = () => cleanup('reload');
-      if (confirmModalOk) confirmModalOk.onclick = () => cleanup('overwrite');
-      if (confirmModalCancel) confirmModalCancel.onclick = () => cleanup('cancel');
-      if (confirmModalClose) confirmModalClose.onclick = () => cleanup('cancel');
-      window.addEventListener('keydown', onKeyDown, true);
-      setTimeout(() => { if (confirmModalSave) confirmModalSave.focus(); }, 10);
+      },
+      onCleanup(els) {
+        els.modal.classList.remove('confirm-stacked');
+        if (els.ok) els.ok.classList.replace('btn-secondary', 'btn-primary');
+      },
+      getInitialFocus(els) {
+        return els.save;
+      },
     });
   }
 
@@ -8623,18 +8677,23 @@
     }
   });
 
-  // --- Editor Zoom (Font Size) ---
-  const zoomMod = window.EditorZoom;
-  let currentFontSize = zoomMod ? zoomMod.loadSavedFontSize() : 14;
-  if (!zoomMod) {
+  // --- Editor Zoom (Font Size, delegated to js/editor_zoom.js) ---
+  let currentFontSize = 14;
+  if (window.EditorZoom) {
+    currentFontSize = window.EditorZoom.loadSavedFontSize();
+  } else {
     try {
       const savedSize = localStorage.getItem('syki_font_size');
-      if (savedSize) currentFontSize = parseInt(savedSize, 10) || 14;
+      if (savedSize) {
+        const parsed = parseInt(savedSize, 10);
+        if (!isNaN(parsed)) currentFontSize = Math.max(10, Math.min(36, parsed));
+      }
     } catch (e) {}
   }
 
-  function applyFontSize(size) {
-    currentFontSize = zoomMod ? zoomMod.clampFontSize(size) : Math.max(10, Math.min(36, size));
+  function applyFontSize(size, persist = true) {
+    const zoomMod = window.EditorZoom;
+    currentFontSize = zoomMod ? zoomMod.clampFontSize(size) : Math.max(10, Math.min(36, parseInt(size, 10) || 14));
     editorEl.style.fontSize = `${currentFontSize}px`;
     ghostOverlayEl.style.fontSize = `${currentFontSize}px`;
     lineNumbersEl.style.fontSize = `${currentFontSize}px`;
@@ -8647,12 +8706,8 @@
     if (previewPane) previewPane.style.zoom = `${zoomRatio}`;
     if (secondaryPreviewPane) secondaryPreviewPane.style.zoom = `${zoomRatio}`;
     if (agentController && typeof agentController.setFontSize === 'function') agentController.setFontSize(currentFontSize);
-    if (zoomMod) {
+    if (persist && zoomMod) {
       zoomMod.saveFontSize(currentFontSize);
-    } else {
-      try {
-        localStorage.setItem('syki_font_size', currentFontSize.toString());
-      } catch (e) {}
     }
     invalidateCharPixelMirrors();
     hideCursorAura(true);
@@ -8670,6 +8725,7 @@
   }
 
   function renderZoomStatus() {
+    const zoomMod = window.EditorZoom;
     const base = zoomMod ? zoomMod.calculateZoomReset() : 14;
     const pct = Math.round((currentFontSize / base) * 100);
     if (statZoom) {
@@ -8679,7 +8735,7 @@
     const popPct = document.getElementById('zoom-pop-pct');
     if (popPct) popPct.textContent = `${pct}%`;
   }
-  applyFontSize(currentFontSize);
+  applyFontSize(currentFontSize, false);
 
   // Where a line wraps depends on the editor's width (a window resize, a dragged split pane, the
   // scrollbar appearing), and the gutter numbers follow the wrapping.
@@ -8706,13 +8762,34 @@
   scheduleGhostGutterSync();
 
   function zoomIn() {
-    applyFontSize(zoomMod ? zoomMod.calculateZoomIn(currentFontSize) : currentFontSize + 1);
+    const zoomMod = window.EditorZoom;
+    if (!zoomMod) {
+      ensureFeature('editorTools').then(() => {
+        if (window.EditorZoom) zoomIn();
+      }).catch(() => {});
+      return;
+    }
+    applyFontSize(zoomMod.calculateZoomIn(currentFontSize));
   }
   function zoomOut() {
-    applyFontSize(zoomMod ? zoomMod.calculateZoomOut(currentFontSize) : currentFontSize - 1);
+    const zoomMod = window.EditorZoom;
+    if (!zoomMod) {
+      ensureFeature('editorTools').then(() => {
+        if (window.EditorZoom) zoomOut();
+      }).catch(() => {});
+      return;
+    }
+    applyFontSize(zoomMod.calculateZoomOut(currentFontSize));
   }
   function zoomReset() {
-    applyFontSize(zoomMod ? zoomMod.calculateZoomReset() : 14);
+    const zoomMod = window.EditorZoom;
+    if (!zoomMod) {
+      ensureFeature('editorTools').then(() => {
+        if (window.EditorZoom) zoomReset();
+      }).catch(() => {});
+      return;
+    }
+    applyFontSize(zoomMod.calculateZoomReset());
   }
 
   // --- The header and the status bar fade away while you write or scroll (js/chrome_overlay.js, css/chrome.css) ---
@@ -9290,8 +9367,10 @@
     if (barVoice) barVoice.refresh(); // the voice button shows when the setting and the page allow it
     inlinePromptBar.classList.toggle('inline-prompt-rewrite', isRewrite);
     syncInlinePromptBadgeA11y();
-    setInlinePromptSetupState(!llmReady);
-    setInlinePromptChoiceState(llmReady && aiChoiceNeeded());
+    const showChoice = (!llmReady && aiChoiceNeeded()) || liteDownloading;
+    setInlinePromptSetupState(!llmReady && !showChoice);
+    setInlinePromptChoiceState(showChoice);
+    if (btnInlinePromptSend) btnInlinePromptSend.disabled = !llmReady || liteDownloading;
     setInlinePromptError(null);
     setInlinePromptConsent(false);
     // The instruction typed before the bar was left for Settings (and the model fixed there) comes back once, for the same note and mode.
@@ -9536,11 +9615,14 @@
     if (btnInlinePromptSend) btnInlinePromptSend.disabled = !!needed;
   }
 
-  // The one-time model choice (first_run.js; docs/design/first-run.md, UX review A2): the first time the bar opens with the untouched
-  // default model (local Ollama, qwen2.5) and no choice made yet, it offers: set up a local model, use a cloud key, or later. Once
-  // general.aiChoiceMade is set this is one flag test per open.
+  // The one-time model choice (first_run.js; docs/design/first-run.md, UX review A2): the first time the bar opens while no
+  // text model is set up yet and no choice was made, it offers: install syki-lite, connect Ollama, use a cloud key, or later.
+  // Once general.aiChoiceMade is set this is one flag test per open.
   function aiChoiceNeeded() {
-    return !!(window.FirstRun && window.FirstRun.shouldOfferAiChoice(config.general, config.text));
+    if (window.FirstRun) return !!window.FirstRun.shouldOfferAiChoice(config.general, config.text);
+    if (config.general && config.general.aiChoiceMade) return false;
+    const tcfg = config.text || {};
+    return !String(tcfg.baseUrl || '').trim() && !String(tcfg.model || '').trim() && !String(tcfg.apiKey || '').trim();
   }
 
   function setInlinePromptChoiceState(on) {
@@ -9555,12 +9637,20 @@
     savePersistentConfig();
   }
 
-  // Settings > AI Models with the part the person chose in view: the card that installs a local model ('local'), or the Text model
-  // fields - URL, name and key - ('cloud': the key gets the focus; 'text': the first field, for "no model is set up yet", where
-  // nothing says which kind of model it will be). Sections the compact view folded are opened first.
+  // Settings > AI Models with the part the person chose in view: 'local' selects Ollama and focuses the model field,
+  // 'cloud' selects Gemini and focuses the API key field, and 'text' focuses the base URL field. Sections the compact view
+  // folded are opened first.
   async function openAiModelsSettings(part) {
     closeAskBarForSettings();
     await openSettings('model');
+    const provSel = document.getElementById('cfg-text-provider');
+    if (provSel && (part === 'local' || part === 'cloud')) {
+      const targetProvider = part === 'local' ? 'ollama' : 'gemini';
+      if (provSel.value !== targetProvider) {
+        provSel.value = targetProvider;
+      }
+      provSel.dispatchEvent(new Event('change', { bubbles: true }));
+    }
     const anchor = document.getElementById('cfg-base-url');
     if (anchor) {
       for (let n = anchor; n; n = n.parentElement) {
@@ -9571,7 +9661,8 @@
     }
     // openSettings() moves focus to its first tab after 50 ms; the field the person asked for gets it after that.
     setTimeout(() => {
-      const field = document.getElementById(part === 'cloud' ? 'cfg-api-key' : 'cfg-base-url');
+      const targetId = part === 'cloud' ? 'cfg-api-key' : (part === 'local' ? 'cfg-model' : 'cfg-base-url');
+      const field = document.getElementById(targetId);
       if (field) field.focus({ preventScroll: true });
     }, 80);
   }
@@ -10179,9 +10270,70 @@
     };
   }
   if (btnInlinePromptClose) btnInlinePromptClose.onclick = closeInlinePromptBar;
+  const btnAiChoiceLite = document.getElementById('btn-ai-choice-lite');
   const btnAiChoiceLocal = document.getElementById('btn-ai-choice-local');
   const btnAiChoiceCloud = document.getElementById('btn-ai-choice-cloud');
   const btnAiChoiceLater = document.getElementById('btn-ai-choice-later');
+  const btnAiChoiceLiteCancel = document.getElementById('btn-ai-choice-lite-cancel');
+  const inlinePromptChoiceActions = document.getElementById('inline-prompt-choice-actions');
+  const inlinePromptLiteProgress = document.getElementById('inline-prompt-lite-progress');
+  const inlinePromptLiteStatus = document.getElementById('inline-prompt-lite-status');
+  const inlinePromptLiteBar = document.getElementById('inline-prompt-lite-bar');
+
+  function setInlineLiteInstallUi(opts) {
+    const o = opts || {};
+    const active = !!o.active;
+    if (inlinePromptChoiceActions) inlinePromptChoiceActions.classList.toggle('hidden', active);
+    if (inlinePromptLiteProgress) inlinePromptLiteProgress.classList.toggle('hidden', !active && !o.statusText);
+    if (inlinePromptLiteStatus && typeof o.statusText === 'string') {
+      inlinePromptLiteStatus.textContent = o.statusText;
+    }
+    if (inlinePromptLiteBar) {
+      inlinePromptLiteBar.classList.toggle('hidden', !active);
+      if (typeof o.pct === 'number') inlinePromptLiteBar.value = o.pct;
+    }
+    if (btnAiChoiceLiteCancel) btnAiChoiceLiteCancel.classList.toggle('hidden', !active);
+  }
+
+  if (btnAiChoiceLite) {
+    btnAiChoiceLite.onclick = async () => {
+      const preset = TEXT_PROVIDER_PRESETS['syki-lite'];
+      if (preset) {
+        if (!config.text) config.text = {};
+        config.text.baseUrl = preset.baseUrl;
+        config.text.model = preset.defaultModel;
+        config.text.apiKey = '';
+      }
+      if (!config.general) config.general = {};
+      config.general.aiChoiceMade = true;
+      savePersistentConfig();
+      const model = (preset && preset.defaultModel) || 'syki-lite-v5';
+      if (window.backend && window.backend.installLiteAsync) {
+        liteInstallReqId = 'lite_' + Date.now();
+        liteDownloading = true;
+        liteInstallFromAskBar = true;
+        setInlinePromptSetupState(false);
+        setInlinePromptChoiceState(true);
+        if (btnInlinePromptSend) btnInlinePromptSend.disabled = true;
+        setInlineLiteInstallUi({ active: true, pct: 0, statusText: t('aiChoiceLitePreparing', { model }) });
+        await window.backend.installLiteAsync(liteInstallReqId, model, '');
+      } else {
+        setInlinePromptChoiceState(false);
+        setInlinePromptSetupState(false);
+        refreshStatusAI();
+        updateAskDestination(true);
+        if (btnInlinePromptSend) btnInlinePromptSend.disabled = false;
+        if (inlinePromptInput) inlinePromptInput.focus();
+      }
+    };
+  }
+  if (btnAiChoiceLiteCancel) {
+    btnAiChoiceLiteCancel.onclick = async () => {
+      if (window.backend && window.backend.cancelLiteInstall) {
+        await window.backend.cancelLiteInstall();
+      }
+    };
+  }
   if (btnAiChoiceLocal) btnAiChoiceLocal.onclick = () => { markAiChoiceMade(); openAiModelsSettings('local'); };
   if (btnAiChoiceCloud) btnAiChoiceCloud.onclick = () => { markAiChoiceMade(); openAiModelsSettings('cloud'); };
   if (btnAiChoiceLater) btnAiChoiceLater.onclick = () => { markAiChoiceMade(); if (inlinePromptInput) inlinePromptInput.focus(); };
@@ -11318,147 +11470,8 @@ OUTPUT FORMAT:
     return null;
   }
 
-  // --- Feature 6: Mermaid Diagram to Infographic Image via Gemini / nano-banana ---
-  const infoPrompt = typeof window !== 'undefined' ? window.InfographicPrompt : null;
-
-  function getInfographicStylePrompt(styleName) {
-    if (infoPrompt) return infoPrompt.getInfographicStylePrompt(styleName);
-    const s = styleName || 'material';
-    switch (s) {
-      case 'sketchy':
-        return "Hand-drawn whiteboard and marker sketch infographic design system. " +
-          "Whiteboard surface background (off-white slate), marker pen line art with subtle organic hand-drawn wobble, friendly casual brainstorming aesthetic. " +
-          "Content containers resemble light pastel sticky-notes with gentle 8px rounded corners (pale yellow, soft mint, light sky, pure white). " +
-          "Focal accent is a single bright marker highlight (Coral Red) on 1 or 2 key nodes only; secondary elements use neutral dark slate pen strokes. " +
-          "Connectors are clean orthogonal or gentle hand-drawn right-angle elbow arrows, never chaotic crossed lines. " +
-          "Typography is friendly, highly legible Japanese hand-lettering or clean rounded sans (Noto Sans JP / Casual Sans). " +
-          "Strictly NO 3D effects, NO drop shadows, NO photorealism, NO glossy gradients.";
-      case 'editorial':
-        return "Minimal editorial architectural design system (Swiss style publication aesthetic). " +
-          "Warm off-white paper canvas, crisp jet-black hairline borders (1px), and generous architectural whitespace. " +
-          "Focal accent is exactly ONE vibrant Tangerine / Coral accent reserved strictly for the 1 or 2 hero nodes; everything else is quiet ink and muted gray. " +
-          "Connectors MUST be strictly orthogonal right-angle elbows (r=8px rounded corners); absolutely NO diagonal lines or crossed lines. " +
-          "Typography uses an elegant editorial serif title with crisp geometric sans-serif node names (Noto Sans JP). " +
-          "Strictly flat 2D, NO shadows, NO gradients, NO illustrations.";
-      case 'terminal':
-        return "Developer terminal and modern dark CLI window infographic design system. " +
-          "Deep charcoal/black console background, crisp 1px dark slate borders, with a subtle top macOS-style window header bar with small colored dots (red, yellow, green). " +
-          "Node containers are dark elevated blocks with 6px rounded corners. " +
-          "Focal accent uses vibrant Emerald Green or Cyan on 1 or 2 critical nodes/links only. " +
-          "Connectors are sharp orthogonal terminal routing lines with crisp arrowheads. " +
-          "Typography uses monospace styling for endpoints, commands, and sublabels, with clean Noto Sans JP for primary labels. " +
-          "Strictly clean developer UI, NO photorealism, NO 3D, NO muddy neon glows.";
-      case 'ink':
-        return "Japanese Wa-Modern sumi-ink minimalist infographic design system. " +
-          "Textured pale washi paper background, deep sumi-ink black clean lines and typography, serene spatial harmony and generous breathing space (Ma). " +
-          "Focal accent is a single traditional Japanese vermilion seal mark / cinnabar red accent on 1 key focal point; all other elements remain pure monochrome ink. " +
-          "Connectors are precise, serene orthogonal right-angle lines with subtle brush-stroke termination. " +
-          "Typography is refined, balanced Japanese Noto Sans JP / Mincho hybrid. " +
-          "Calm, dignified, contemplative 2D technical aesthetic. NO glossy gradients, NO shadows.";
-      case 'material':
-      default:
-        return "Material Design 3 infographic design system. " +
-          "Flat solid colors only — absolutely NO gradients anywhere. " +
-          "Page canvas is a slightly blue-tinted light grey; content sits on pure white cards with a 28px corner radius, a 1px light grey border and NO drop shadow. " +
-          "Primary accent is Action Blue, used sparingly on ONLY the 1 or 2 most important hero nodes; supporting elements use neutral white or soft tonal blue container tint. " +
-          "Connectors MUST be strictly orthogonal right-angle elbows with rounded corners; NO diagonal lines. " +
-          "Action-like elements are full pill shapes; inputs 4px radius. " +
-          "Typography is a clean geometric sans (Noto Sans JP / Roboto): headings are LARGE at normal-to-medium weight. " +
-          "Icons are Google Material Symbols Outlined line icons, 24px, monochrome. " +
-          "Strict 8px spacing grid, generous structural spacing, left-aligned layout, calm corporate aesthetic.";
-    }
-  }
-
-  const CLEAN_INFOGRAPHIC_STYLE = infoPrompt ? infoPrompt.CLEAN_INFOGRAPHIC_STYLE : getInfographicStylePrompt('material');
-
-  const CLEAN_INFOGRAPHIC_NEGATIVES = infoPrompt ? infoPrompt.CLEAN_INFOGRAPHIC_NEGATIVES : 
-    "No gradients of any kind. No drop shadows on cards. No heavy bold headings. " +
-    "No emoji, no Unicode-symbol icons, no filled/colored icon badges. " +
-    "No photography, no photorealism, no 3D, no glossy or glassy effects. " +
-    "No hand-drawn or sketchy style. No neon, no dark cyberpunk. No decorative illustration. " +
-    "No gibberish text. No random placeholder words. No blurry text. No tiny unreadable text. " +
-    "Do NOT render any prompt meta labels such as: REFERENCE, DIAGRAM FIDELITY, TEXT FIDELITY, NEGATIVE CONSTRAINTS. " +
-    "Do NOT render the instruction text of this prompt. Render only content derived from the Mermaid diagram.";
-
-  function extractFlowDirectionText(code) {
-    if (infoPrompt) return infoPrompt.extractFlowDirectionText(code);
-    const src = String(code == null ? '' : code).replace(/\r/g, '');
-    const first = src.split('\n').map(x => x.trim()).filter(Boolean)[0] || '';
-    const flow = /^(?:flowchart|graph)\s+([A-Za-z]{2})\b/i.exec(first);
-    if (flow && flow[1]) {
-      const dir = flow[1].toUpperCase();
-      switch (dir) {
-        case 'LR': return 'from left to right';
-        case 'RL': return 'from right to left';
-        case 'TB':
-        case 'TD': return 'from top to bottom';
-        case 'BT': return 'from bottom to top';
-      }
-    }
-    const stateDir = /(?:^|\n)\s*direction\s+([A-Za-z]{2})\b/i.exec(src);
-    if (stateDir && stateDir[1]) {
-      const dir = stateDir[1].toUpperCase();
-      switch (dir) {
-        case 'LR': return 'from left to right';
-        case 'RL': return 'from right to left';
-        case 'TB':
-        case 'TD': return 'from top to bottom';
-        case 'BT': return 'from bottom to top';
-      }
-    }
-    return 'with a clear directional flow';
-  }
-
-  function deriveDiagramTitle(mermaidCode, noteContent) {
-    if (infoPrompt) return infoPrompt.deriveDiagramTitle(mermaidCode, noteContent);
-    const src = String(mermaidCode == null ? '' : mermaidCode).replace(/\r/g, '');
-    const m = /^\s*(?:%%\s*)?title\s*[:\s]\s*["']?(.+?)["']?\s*$/im.exec(src);
-    if (m && m[1]) return m[1].trim();
-
-    // Try finding title from note content near mermaid
-    if (noteContent) {
-      const lines = noteContent.split('\n');
-      for (let i = 0; i < lines.length; i++) {
-        const line = lines[i].trim();
-        if (line.startsWith('#') && !line.includes('```')) {
-          return line.replace(/^#+\s*/, '').trim();
-        }
-      }
-    }
-    return 'プロセス構造図';
-  }
-
-  function buildInfographicImagePrompt(mermaidCode, noteContent, forcedStyle) {
-    const defaultStyle = (config.general && config.general.diagramStyle) || 'material';
-    if (infoPrompt) return infoPrompt.buildInfographicImagePrompt(mermaidCode, noteContent, forcedStyle, defaultStyle);
-    const dirText = extractFlowDirectionText(mermaidCode);
-    const title = deriveDiagramTitle(mermaidCode, noteContent);
-    const styleName = forcedStyle || defaultStyle;
-    const stylePrompt = getInfographicStylePrompt(styleName);
-
-    return [
-      `A high-quality ${stylePrompt}`,
-      `REFERENCE (Mermaid code for understanding only; do NOT render this text verbatim): """\n${mermaidCode}\n"""`,
-      `DIAGRAM FIDELITY (highest priority): The Mermaid code is the blueprint. Render a clean diagram/infographic that matches the Mermaid structure exactly: include every node and every edge; preserve branches/merges; preserve subgraph groupings as separate containers with titles; follow the declared direction (${dirText}).`,
-      `TEXT FIDELITY: Copy node labels, decision labels, and subgraph titles from the Mermaid code VERBATIM. Do not translate, do not paraphrase, do not summarize Mermaid labels. Do not invent any new labels that are not present in the Mermaid code.`,
-      `Text rendering: render clean, sharp, legible labels for nodes, decisions, and subgraph titles in Japanese (Noto Sans JP) or original language from the Mermaid diagram.`,
-      `Slide layout: wide 16:9. Use a clean card composition: (1) a prominent header title '${title}' (normal-to-medium weight geometric sans), (2) a central diagram area following the Mermaid structure on crisp white cards with 28px rounded corners and 1px light border, (3) clear directional arrows with Action Blue accents.`,
-      `Visual system: strict 8px spacing grid, Google Material Symbols Outlined line icons, consistent stroke weight, clear arrowheads, generous structural whitespace.`,
-      `TITLE RULE: The slide must prominently display the header title: '${title}'.`,
-      `NEGATIVE CONSTRAINTS: ${CLEAN_INFOGRAPHIC_NEGATIVES}`,
-      `high resolution, 8k, sharp focus, aesthetic composition, publication-ready vector finish.`
-    ].join(' ');
-  }
-
-  function isDedicatedImageModel(model) {
-    if (infoPrompt) return infoPrompt.isDedicatedImageModel(model);
-    if (!model || typeof model !== 'string') return false;
-    const m = model.toLowerCase().trim();
-    if (m.startsWith('imagen-') || m.endsWith('-image') || m.includes('banana')) return true;
-    return false;
-  }
-
-  function generateImageFromMermaid() {
+  // --- Feature 6: Mermaid Diagram to Infographic Image via Gemini / nano-banana (delegated to js/infographic_prompt.js) ---
+  async function generateImageFromMermaid() {
     clearGhostText();
     const curTab = getActiveTab();
     if (!curTab) return;
@@ -11512,12 +11525,22 @@ OUTPUT FORMAT:
       return;
     }
 
+    if (!window.InfographicPrompt) {
+      try {
+        await ensureFeature('ai');
+      } catch (e) {
+        return;
+      }
+    }
+    const infoPromptMod = window.InfographicPrompt;
+    if (!infoPromptMod) return;
+
     const reqId = genReqId('img_');
     const anchorId = `[${t('generatingImageAnchor')}]`;
 
     // Insert directly below the selection or the mermaid block
     const val = editorEl.value;
-    let insertPos = selEnd;
+    let insertPos = Math.min(selEnd, val.length);
     if (!isFromSelection && !isMarkdownSource) {
       const mermaidBlockIdx = val.indexOf(sourceText);
       if (mermaidBlockIdx !== -1) {
@@ -11551,11 +11574,12 @@ OUTPUT FORMAT:
 
     updateLLMIndicator();
 
-    const imageGenPrompt = (isMarkdownSource && infoPrompt && typeof infoPrompt.buildMarkdownInfographicPrompt === 'function')
-      ? infoPrompt.buildMarkdownInfographicPrompt(sourceText, { title: curTab.title || '', aspect: (config.image && config.image.aspectRatio) || '16:9' })
-      : (infoPrompt && infoPrompt.buildImagePrompt
-        ? infoPrompt.buildImagePrompt(sourceText, curTab.content).prompt
-        : buildInfographicImagePrompt(sourceText, curTab.content));
+    const defaultStyle = (config.general && config.general.diagramStyle) || 'material';
+    const imageGenPrompt = (isMarkdownSource && typeof infoPromptMod.buildMarkdownInfographicPrompt === 'function')
+      ? infoPromptMod.buildMarkdownInfographicPrompt(sourceText, { title: curTab.title || '', aspect: (config.image && config.image.aspectRatio) || '16:9' })
+      : (typeof infoPromptMod.buildImagePrompt === 'function'
+        ? infoPromptMod.buildImagePrompt(sourceText, curTab.content, undefined, defaultStyle).prompt
+        : infoPromptMod.buildInfographicImagePrompt(sourceText, curTab.content, undefined, defaultStyle));
     let imageModel = (config.image && config.image.model) ? config.image.model.trim() : '';
     if (!imageModel) {
       imageModel = 'gemini-3.1-flash-lite-image';
@@ -11592,7 +11616,7 @@ OUTPUT FORMAT:
     }
   }
 
-  function generateImagePromptFromMermaid() {
+  async function generateImagePromptFromMermaid() {
     clearGhostText();
     const curTab = getActiveTab();
     if (!curTab) return;
@@ -11603,10 +11627,22 @@ OUTPUT FORMAT:
       return;
     }
 
+    const capturedInsertPos = editorEl.selectionEnd;
+
+    if (!window.InfographicPrompt) {
+      try {
+        await ensureFeature('ai');
+      } catch (e) {
+        return;
+      }
+    }
+    const infoPromptMod = window.InfographicPrompt;
+    if (!infoPromptMod) return;
+
     const reqId = genReqId('imgprompt_');
     const anchorId = `[${t('extractingPromptAnchor')}]`;
 
-    const insertPos = editorEl.selectionEnd;
+    const insertPos = Math.min(capturedInsertPos, editorEl.value.length);
     editorEl.setSelectionRange(insertPos, insertPos);
     const insertion = `\n\n${anchorId}\n\n`;
     insertTextWithUndo(insertion);
@@ -11628,8 +11664,9 @@ OUTPUT FORMAT:
 
     updateLLMIndicator();
 
-    const infoPrompt = buildInfographicImagePrompt(mermaidCode, curTab.content);
-    const promptPayload = `以下のMermaid図の構造と意味を理解し、GeminiやMidjourney等でMaterial Design 3（Action Blue, フラット単色, 白カード28px角丸, ドロップシャドウ・グラデーション禁止, Noto Sans JP）に完全準拠した美麗なインフォグラフィック図解を生成するための「英語プロンプト」を出力してください。\n\n【推奨ベースプロンプト】:\n${infoPrompt}\n\n【Mermaid図】:\n${mermaidCode}\n\n回答はプロンプト（英語）のみを引用形式で出力してください。`;
+    const defaultStyle = (config.general && config.general.diagramStyle) || 'material';
+    const basePrompt = infoPromptMod.buildInfographicImagePrompt(mermaidCode, curTab.content, undefined, defaultStyle);
+    const promptPayload = `以下のMermaid図の構造と意味を理解し、GeminiやMidjourney等でMaterial Design 3（Action Blue, フラット単色, 白カード28px角丸, ドロップシャドウ・グラデーション禁止, Noto Sans JP）に完全準拠した美麗なインフォグラフィック図解を生成するための「英語プロンプト」を出力してください。\n\n【推奨ベースプロンプト】:\n${basePrompt}\n\n【Mermaid図】:\n${mermaidCode}\n\n回答はプロンプト（英語）のみを引用形式で出力してください。`;
 
     if (window.backend && window.backend.queryLLMAsync) {
       resolveRoutedTextModelAsync({
@@ -11644,7 +11681,7 @@ OUTPUT FORMAT:
       });
     } else {
       setTimeout(() => {
-        window.__onLLMResult(reqId, `> ${infoPrompt}`, '');
+        window.__onLLMResult(reqId, `> ${basePrompt}`, '');
       }, 1500);
     }
   }
@@ -12370,14 +12407,26 @@ OUTPUT FORMAT:
         mirror.style.position = 'absolute';
         mirror.style.visibility = 'hidden';
         mirror.style.pointerEvents = 'none';
+        mirror.style.contain = 'layout style';
         mirror.style.top = '0';
         mirror.style.left = '-9999px';
         const span = document.createElement('span');
         span.textContent = '|';
+        const range = typeof document.createRange === 'function' ? document.createRange() : null;
         // Only cache once the node is actually in the document: if the host
         // cannot append (e.g. unit-test stub), fall through to the estimate.
         document.body.appendChild(mirror);
-        entry = { mirror: mirror, span: span, width: -1, generation: -1, paddingY: 0 };
+        entry = {
+          mirror: mirror,
+          span: span,
+          width: -1,
+          generation: -1,
+          paddingY: 0,
+          cachedText: null,
+          textNode: null,
+          range: range,
+          idleTimer: null,
+        };
         charMirrors.set(editor, entry);
       }
 
@@ -12397,12 +12446,18 @@ OUTPUT FORMAT:
         ms.tabSize = style.tabSize;
         entry.width = width;
         entry.generation = charMirrorGeneration;
+        entry.cachedText = null;
+        entry.textNode = null;
       }
 
+      scheduleCharPixelMirrorIdleClear(entry);
+
       const text = editor.value;
+      // substring() semantics for the caret: NaN and negatives mean 0, too large means the end.
+      const caret = Math.min(Math.floor(Math.max(charIndex, 0) || 0), text.length);
       if (text.length > CHAR_MIRROR_FULL_LIMIT) {
-        // substring() semantics for the caret: NaN and negatives mean 0, too large means the end.
-        const caret = Math.min(Math.max(charIndex, 0) || 0, text.length);
+        entry.cachedText = null;
+        entry.textNode = null;
         // Near the end of the note count from the bottom instead: the distance from the caret to
         // the end is measured, and the textarea's own scrollHeight gives the rest exactly.
         const fromBottom = text.length - caret <= CHAR_MIRROR_WINDOW_CHARS && editor.scrollHeight > 0;
@@ -12427,9 +12482,32 @@ OUTPUT FORMAT:
           );
           return { top: Math.round(entry.span.offsetTop + skipped), left: entry.span.offsetLeft, estimated: true };
         }
+      } else if (entry.range && typeof entry.range.getClientRects === 'function' && typeof entry.mirror.getBoundingClientRect === 'function') {
+        if (entry.cachedText !== text || !entry.textNode || entry.textNode.parentNode !== entry.mirror) {
+          entry.mirror.textContent = '';
+          const textNode = document.createTextNode(text + '\u200b');
+          entry.mirror.appendChild(textNode);
+          entry.textNode = textNode;
+          entry.cachedText = text;
+        }
+        const code = text.charCodeAt(caret);
+        const isHighSurrogate = code >= 0xd800 && code <= 0xdbff && caret + 1 < text.length;
+        entry.range.setStart(entry.textNode, caret);
+        entry.range.setEnd(entry.textNode, caret + (isHighSurrogate ? 2 : 1));
+        const rects = entry.range.getClientRects();
+        if (rects && rects.length > 0) {
+          const rect = rects[0];
+          const mirrorRect = entry.mirror.getBoundingClientRect();
+          return {
+            top: Math.round(rect.top - mirrorRect.top),
+            left: Math.round(rect.left - mirrorRect.left),
+          };
+        }
       }
 
-      const before = text.substring(0, charIndex);
+      entry.cachedText = null;
+      entry.textNode = null;
+      const before = text.substring(0, caret);
       entry.mirror.textContent = before;
       entry.mirror.appendChild(entry.span);
 
@@ -12583,8 +12661,16 @@ OUTPUT FORMAT:
     return window.ScrapQuote.searchSeed(editor.value, editor.selectionStart, editor.selectionEnd, allowWord);
   }
 
-  function openFindBar(showReplace = false) {
-    const needSearch = !window.FindReplaceEngine || !window.ScrapQuote;
+  let findBarEpoch = 0;
+
+  async function openFindBar(showReplace = false) {
+    const epoch = ++findBarEpoch;
+    if (!window.FindReplaceEngine || !window.ScrapQuote) {
+      try {
+        await ensureFeature('search');
+      } catch (_) {}
+      if (epoch !== findBarEpoch) return;
+    }
     const seed = window.ScrapQuote ? getSearchSeed(false) : '';
     const wasOpen = !findReplaceBar.classList.contains('hidden');
     findReplaceBar.classList.remove('hidden');
@@ -12594,17 +12680,6 @@ OUTPUT FORMAT:
     }
     if (seed && !(wasOpen && findInput.value)) findInput.value = seed;
     searchMatches();
-    if (needSearch) {
-      ensureFeature('search').then(() => {
-        if (findReplaceBar && !findReplaceBar.classList.contains('hidden')) {
-          if (!findInput.value) {
-            const lateSeed = getSearchSeed(false);
-            if (lateSeed) findInput.value = lateSeed;
-          }
-          searchMatches();
-        }
-      }).catch(() => {});
-    }
     if (showReplace && findInput.value) {
       replaceInput.focus();
       replaceInput.select();
@@ -12615,6 +12690,7 @@ OUTPUT FORMAT:
   }
 
   function closeFindBar() {
+    findBarEpoch++;
     cancelPendingSearch();
     hideFindMark();
     findReplaceBar.classList.add('hidden');
@@ -12673,83 +12749,7 @@ OUTPUT FORMAT:
     if (findMatches.length === 0 || text !== findSearchedText) searchMatches();
   }
 
-  // The one place that turns the Find toggles into a RegExp (the search and Replace all must never disagree). g: every match.
-  // m: ^ and $ are the start and end of a LINE, as in every editor (without it ^## found nothing past the first line). u: an emoji
-  // is one character ([😀] and . must not see its two halves); tried first and dropped when the pattern is not valid with it (a
-  // stray \- or { is a syntax error in unicode mode, fine without). No lookbehind: WKWebView before 16.4 does not know it.
-  function buildFindRegex(query, useRegex, caseSensitive) {
-    if (typeof window !== 'undefined' && window.FindReplaceEngine) {
-      return window.FindReplaceEngine.buildFindRegex(query, useRegex, caseSensitive);
-    }
-    const pattern = useRegex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const flags = 'gm' + (caseSensitive ? '' : 'i');
-    try {
-      return new RegExp(pattern, flags + 'u');
-    } catch (e) {
-      return new RegExp(pattern, flags);
-    }
-  }
-
-  // "Whole word" is not \b, which only knows the ASCII word characters (a Japanese word or an emoji never had a boundary, so the
-  // switch matched nothing there). An edge of the match is a word edge unless a letter, digit or _ (any script; a combining mark goes
-  // with its letter) sits on both sides of it; an edge that is itself none of those (an emoji, a dot) always is one.
-  // (Code points, with the ASCII ones decided without a regex: this runs once per match, and a note can have millions.)
-  function isWholeWordMatch(text, start, end) {
-    if (typeof window !== 'undefined' && window.FindReplaceEngine) {
-      return window.FindReplaceEngine.isWholeWordMatch(text, start, end);
-    }
-    if (end <= start) return false;
-    const isWord = (cp) => {
-      if (cp === undefined) return false;
-      if (cp < 128) return (cp >= 97 && cp <= 122) || (cp >= 65 && cp <= 90) || (cp >= 48 && cp <= 57) || cp === 95;
-      return /[\p{L}\p{N}\p{M}_]/u.test(String.fromCodePoint(cp));
-    };
-    const endingAt = (i) => { // the code point that ends just before index i
-      if (i <= 0) return undefined;
-      const unit = text.charCodeAt(i - 1);
-      return (unit & 0xFC00) === 0xDC00 && i >= 2 && (text.charCodeAt(i - 2) & 0xFC00) === 0xD800 ? text.codePointAt(i - 2) : unit;
-    };
-    return !(isWord(endingAt(start)) && isWord(text.codePointAt(start))) && !(isWord(endingAt(end)) && isWord(text.codePointAt(end)));
-  }
-
-  // Calls onMatch(m) with each match of regex in text (m is the exec result), leaving out those that are not whole words when asked.
-  // lastIndex moves on by a whole character: in unicode mode one that points into an emoji is taken back to its start, which
-  // would find the same match for ever.
-  function scanFindMatches(text, regex, wholeWord, onMatch) {
-    if (typeof window !== 'undefined' && window.FindReplaceEngine) {
-      return window.FindReplaceEngine.scanFindMatches(text, regex, wholeWord, onMatch);
-    }
-    const stepPast = (i) => ((text.charCodeAt(i) & 0xFC00) === 0xD800 && (text.charCodeAt(i + 1) & 0xFC00) === 0xDC00 ? i + 2 : i + 1);
-    let m;
-    while ((m = regex.exec(text)) !== null) {
-      if (wholeWord && !isWholeWordMatch(text, m.index, m.index + m[0].length)) {
-        regex.lastIndex = stepPast(m.index);
-        continue;
-      }
-      onMatch(m);
-      if (m[0].length === 0) regex.lastIndex = stepPast(m.index);
-    }
-  }
-
-  // What Replace all (whole-word, regex mode) puts in for one match, as String.replace would read the text: $$ $& $` $' $1..$99 $<name>.
-  function expandReplacement(tpl, m, text) {
-    if (typeof window !== 'undefined' && window.FindReplaceEngine) {
-      return window.FindReplaceEngine.expandReplacement(tpl, m, text);
-    }
-    return tpl.replace(/\$(\$|&|`|'|\d\d?|<[^>]*>)/g, (all, tok) => {
-      if (tok === '$') return '$';
-      if (tok === '&') return m[0];
-      if (tok === '`') return text.substring(0, m.index);
-      if (tok === "'") return text.substring(m.index + m[0].length);
-      if (tok[0] === '<') return m.groups ? (m.groups[tok.slice(1, -1)] || '') : all;
-      const captures = m.length - 1;
-      const two = parseInt(tok, 10);
-      if (tok.length === 2 && two >= 1 && two <= captures) return m[two] || '';
-      const one = parseInt(tok[0], 10);
-      return one >= 1 && one <= captures ? (m[one] || '') + tok.slice(1) : all;
-    });
-  }
-
+  // Search and replace regex/word-boundary/expansion helpers live in js/find_replace_engine.js.
   function searchMatches() {
     cancelPendingSearch();
     hideFindMark(); // a new search: the box drawn for the old current match no longer says anything
@@ -12762,14 +12762,24 @@ OUTPUT FORMAT:
       return;
     }
 
+    const engine = window.FindReplaceEngine;
+    if (!engine) {
+      ensureFeature('search').then(() => {
+        if (window.FindReplaceEngine && findReplaceBar && !findReplaceBar.classList.contains('hidden')) {
+          searchMatches();
+        }
+      }).catch(() => {});
+      return;
+    }
+
     const editor = getActiveEditor();
     const text = editor ? editor.value : '';
     findMatches = [];
     findSearchedText = text;
 
     try {
-      const regex = buildFindRegex(query, isRegex, isCaseSensitive);
-      scanFindMatches(text, regex, isWholeWord, (match) => {
+      const regex = engine.buildFindRegex(query, isRegex, isCaseSensitive);
+      engine.scanFindMatches(text, regex, isWholeWord, (match) => {
         findMatches.push({ start: match.index, end: match.index + match[0].length });
       });
     } catch (e) {
@@ -12805,7 +12815,8 @@ OUTPUT FORMAT:
     if (!keepFocus) editor.focus();
     editor.setSelectionRange(match.start, match.end);
 
-    const charTop = getCharPixelTop(match.start, editor);
+    const startCoords = getCharPixelCoords(match.start, editor);
+    const charTop = startCoords.top;
     const viewHeight = editor.clientHeight;
     // Find bar height + top margin is ~75px. We reserve ~80px top buffer so match is not hidden underneath it. The header bar is an
     // overlay over the top of the first pane (the find bar sits under it), the status bar over the bottom of both.
@@ -12830,7 +12841,7 @@ OUTPUT FORMAT:
     revealCaretInHugeNote(editor); // (focuses the note for a moment in a huge note)
     if (keepFocus) {
       if (prevFocus && document.activeElement !== prevFocus && typeof prevFocus.focus === 'function') prevFocus.focus();
-      showFindMark(editor, match.start, match.end);
+      showFindMark(editor, match.start, match.end, startCoords);
     }
 
     findCount.textContent = `${currentMatchIndex + 1}/${findMatches.length}`;
@@ -12876,7 +12887,7 @@ OUTPUT FORMAT:
     if (m.layer.parentNode) m.layer.parentNode.removeChild(m.layer);
   }
 
-  function showFindMark(editor, start, end) {
+  function showFindMark(editor, start, end, startCoords) {
     hideFindMark();
     const wrap = editor.parentElement;
     // (the length of the text the list was made from is the note's length now: no second read of a big textarea's value)
@@ -12884,7 +12895,7 @@ OUTPUT FORMAT:
     try {
       const cs = window.getComputedStyle(editor);
       const lineHeight = parseFloat(cs.lineHeight) || (parseFloat(cs.fontSize) * 1.6) || 22.4;
-      const c0 = getCharPixelCoords(start, editor);
+      const c0 = startCoords || getCharPixelCoords(start, editor);
       const c1 = getCharPixelCoords(end, editor);
       if (c0.estimated || c1.estimated) return;
       const rects = findMarkRects(c0, c1, lineHeight, parseFloat(cs.paddingLeft) || 0,
@@ -12956,6 +12967,14 @@ OUTPUT FORMAT:
   }
 
   function replaceOne() {
+    if (!window.FindReplaceEngine) {
+      ensureFeature('search').then(() => {
+        if (window.FindReplaceEngine && findReplaceBar && !findReplaceBar.classList.contains('hidden')) {
+          replaceOne();
+        }
+      }).catch(() => {});
+      return;
+    }
     ensureFreshMatches(); // (offsets of an earlier search would replace whatever sits there now)
     if (findMatches.length === 0 || currentMatchIndex === -1) return;
 
@@ -12999,6 +13018,14 @@ OUTPUT FORMAT:
   }
 
   function replaceAll() {
+    if (!window.FindReplaceEngine) {
+      ensureFeature('search').then(() => {
+        if (window.FindReplaceEngine && findReplaceBar && !findReplaceBar.classList.contains('hidden')) {
+          replaceAll();
+        }
+      }).catch(() => {});
+      return;
+    }
     ensureFreshMatches();
     if (findMatches.length === 0) return;
 
@@ -13008,9 +13035,10 @@ OUTPUT FORMAT:
     const query = findInput.value;
     const repVal = replaceInput.value || '';
     const text = editor.value;
+    const engine = window.FindReplaceEngine;
 
     try {
-      const regex = buildFindRegex(query, isRegex, isCaseSensitive);
+      const regex = engine.buildFindRegex(query, isRegex, isCaseSensitive);
       // Plain mode puts the replacement in as typed, like Replace (one) does; only regex mode expands "$1" / "$&".
       let replaced;
       if (!isWholeWord) {
@@ -13019,8 +13047,8 @@ OUTPUT FORMAT:
         // Whole word keeps only some of the regex's matches (the same ones the search counted), so the text is put together by hand.
         const parts = [];
         let from = 0;
-        scanFindMatches(text, regex, true, (m) => {
-          parts.push(text.substring(from, m.index), isRegex ? expandReplacement(repVal, m, text) : repVal);
+        engine.scanFindMatches(text, regex, true, (m) => {
+          parts.push(text.substring(from, m.index), isRegex ? engine.expandReplacement(repVal, m, text) : repVal);
           from = m.index + m[0].length;
         });
         replaced = parts.join('') + text.substring(from);
@@ -16379,6 +16407,7 @@ OUTPUT FORMAT:
 
   let liteDownloading = false;
   let liteInstallReqId = '';
+  let liteInstallFromAskBar = false;
 
   async function refreshLiteLocalUi() {
     const box = document.getElementById('syki-lite-local-box');
@@ -16409,20 +16438,41 @@ OUTPUT FORMAT:
   window.__onLiteInstall = function (reqId, stage, state, done, total, message) {
     if (liteInstallReqId && reqId && reqId !== liteInstallReqId) return;
     const statusEl = document.getElementById('lite-local-status');
+    const updateInline = liteInstallFromAskBar || isAskBarOpen();
     if (state === 'progress') {
       const pct = total > 0 ? Math.min(99, Math.floor((done / total) * 100)) : 0;
       const mb = Math.round((done || 0) / (1024 * 1024));
       if (statusEl) statusEl.textContent = `ダウンロード中 (${message || stage}): ${pct}% (${mb} MB)`;
+      if (updateInline) {
+        setInlinePromptChoiceState(true);
+        setInlineLiteInstallUi({ active: true, pct, statusText: t('aiChoiceLiteProgress', { stage: message || stage || 'model', pct, mb }) });
+      }
       return;
     }
     liteDownloading = false;
+    const fromAskBar = liteInstallFromAskBar;
+    liteInstallFromAskBar = false;
     if (state === 'completed') {
       if (statusEl) statusEl.textContent = `導入完了: ${message || 'syki-lite'}（5分無通信で自動スリープ）`;
-      invalidateLocalAiCapabilitiesCache(); showMessage('syki-lite モデルのダウンロードが完了しました', 3000);
+      invalidateLocalAiCapabilitiesCache();
+      refreshStatusAI();
+      updateAskDestination(true);
+      setInlineLiteInstallUi({ active: false, statusText: '' });
+      setInlinePromptChoiceState(false);
+      setInlinePromptSetupState(!isLlmConfigured(false));
+      if (btnInlinePromptSend) btnInlinePromptSend.disabled = !isLlmConfigured(false);
+      showMessage(t('aiChoiceLiteDone'), 3000);
+      if (fromAskBar && isAskBarOpen() && inlinePromptInput) inlinePromptInput.focus();
     } else if (state === 'canceled') {
       if (statusEl) statusEl.textContent = 'ダウンロードをキャンセルしました';
+      if (updateInline) {
+        setInlineLiteInstallUi({ active: false, statusText: t('aiChoiceLiteCanceled') });
+      }
     } else {
       if (statusEl) statusEl.textContent = `失敗: ${message || 'unknown error'}`;
+      if (updateInline) {
+        setInlineLiteInstallUi({ active: false, statusText: t('aiChoiceLiteFailed', { err: message || 'unknown error' }) });
+      }
     }
     refreshLiteLocalUi();
   };
@@ -19837,8 +19887,8 @@ OUTPUT FORMAT:
     }
     let shownMode = null;
     switch (name) {
-      case 'find': openFindBar(false); break;
-      case 'replace': openFindBar(true); break;
+      case 'find': await openFindBar(false); break;
+      case 'replace': await openFindBar(true); break;
       case 'scraps_search': shownMode = await openScrapsSearchForRpc(opts); break;
       case 'settings': await openSettings(); break;
       case 'shortcuts': await openSettings('shortcuts'); break;

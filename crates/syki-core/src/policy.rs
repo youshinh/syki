@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 pub const AUDIT_LOG_CAPACITY: usize = 128;
 
 /// Exact capability permissions recognized by the plugin permission allowlist.
-/// Matches `crates/syki-cli/src/plugin_check.rs`.
+/// Shared by both the runtime policy engine and `syki-cli plugin check`.
 pub const ALLOWED_EXACT_PERMISSIONS: &[&str] = &[
     "llm", "decision", "voice", "meeting", "vision", "image", "semantic", "pty",
 ];
@@ -65,23 +65,59 @@ pub fn extract_requested_permissions(plugin_dir: &std::path::Path) -> Vec<String
     }
     let entry_path = plugin_dir.join("plugin.js");
     if let Ok(source) = std::fs::read_to_string(&entry_path) {
-        let stripped = strip_js_comments_for_permissions(&source);
+        let (stripped, _syntax_errors) = lex_and_strip_js_comments(&source);
         let raw_perms = extract_permissions_literal(&stripped);
         return sanitize_permissions(&raw_perms);
     }
     Vec::new()
 }
 
-fn is_ident_byte(b: u8) -> bool {
+/// Returns `true` if `b` is a valid ASCII JavaScript identifier byte.
+pub fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
 }
 
-fn strip_js_comments_for_permissions(source: &str) -> String {
+/// Strips JS line (`//`) and block (`/* */`) comments while preserving string/template literals
+/// and checking for basic syntax errors (unclosed literals/comments, unbalanced `{}`, `()`, `[]`).
+pub fn lex_and_strip_js_comments(source: &str) -> (String, Vec<String>) {
     let bytes = source.as_bytes();
     let mut out = String::with_capacity(source.len());
+    let mut errors = Vec::new();
+    let mut stack: Vec<(char, bool)> = Vec::new(); // (opening_delim, is_template_expr)
     let mut i = 0;
+    let mut in_template = false;
+
     while i < bytes.len() {
+        if in_template {
+            let b = bytes[i];
+            if b == b'\\' && i + 1 < bytes.len() {
+                out.push('\\');
+                let next_ch = source[i + 1..].chars().next().unwrap();
+                out.push(next_ch);
+                i += 1 + next_ch.len_utf8();
+                continue;
+            }
+            if b == b'`' {
+                out.push('`');
+                in_template = false;
+                i += 1;
+                continue;
+            }
+            if b == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+                out.push_str("${");
+                stack.push(('{', true));
+                in_template = false;
+                i += 2;
+                continue;
+            }
+            let ch = source[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+
         let b = bytes[i];
+        // Line comment
         if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
             i += 2;
             while i < bytes.len() && bytes[i] != b'\n' {
@@ -90,24 +126,38 @@ fn strip_js_comments_for_permissions(source: &str) -> String {
             out.push(' ');
             continue;
         }
+        // Block comment
         if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
             i += 2;
-            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+            let mut closed = false;
+            while i + 1 < bytes.len() {
+                if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    i += 2;
+                    closed = true;
+                    break;
+                }
                 if bytes[i] == b'\n' {
                     out.push('\n');
                 }
                 i += 1;
             }
-            if i + 1 < bytes.len() {
-                i += 2;
+            if !closed {
+                // Check if last byte wasn't consumed
+                if i < bytes.len() && bytes[i] == b'\n' {
+                    out.push('\n');
+                }
+                errors.push("syntax error: unclosed block comment `/*`".to_string());
+                break;
             }
             out.push(' ');
             continue;
         }
+        // Single or double quoted string
         if b == b'\'' || b == b'"' {
             let quote = b;
             out.push(quote as char);
             i += 1;
+            let mut closed = false;
             while i < bytes.len() {
                 let c = bytes[i];
                 if c == b'\\' && i + 1 < bytes.len() {
@@ -120,6 +170,7 @@ fn strip_js_comments_for_permissions(source: &str) -> String {
                 if c == quote {
                     out.push(quote as char);
                     i += 1;
+                    closed = true;
                     break;
                 }
                 if c == b'\n' {
@@ -129,16 +180,66 @@ fn strip_js_comments_for_permissions(source: &str) -> String {
                 out.push(ch);
                 i += ch.len_utf8();
             }
+            if !closed {
+                errors.push(format!("syntax error: unclosed string literal `{}`", quote as char));
+            }
             continue;
         }
-        let ch = source[i..].chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
+        // Template literal start
+        if b == b'`' {
+            out.push('`');
+            in_template = true;
+            i += 1;
+            continue;
+        }
+        // Delimiters
+        match b {
+            b'{' | b'(' | b'[' => {
+                stack.push((b as char, false));
+                out.push(b as char);
+                i += 1;
+            }
+            b'}' | b')' | b']' => {
+                let expected = match b {
+                    b'}' => '{',
+                    b')' => '(',
+                    b']' => '[',
+                    _ => unreachable!(),
+                };
+                match stack.pop() {
+                    Some((open, is_tmpl)) if open == expected => {
+                        if is_tmpl {
+                            in_template = true;
+                        }
+                    }
+                    _ => {
+                        errors.push(format!("syntax error: unexpected `{}`", b as char));
+                    }
+                }
+                out.push(b as char);
+                i += 1;
+            }
+            _ => {
+                let ch = source[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+        }
     }
-    out
+
+    if in_template {
+        errors.push("syntax error: unclosed template literal `` ` ``".to_string());
+    }
+    if let Some((open, _)) = stack.last() {
+        errors.push(format!("syntax error: unclosed delimiter `{open}`"));
+    }
+
+    (out, errors)
 }
 
-fn extract_permissions_literal(source: &str) -> Vec<String> {
+/// Extracts string literal entries from static `permissions: [...]` declarations
+/// in comment-stripped JavaScript source.
+pub fn extract_permissions_literal(source: &str) -> Vec<String> {
     let bytes = source.as_bytes();
     let needle = b"permissions";
     let mut results = Vec::new();
@@ -970,5 +1071,107 @@ mod tests {
         assert_eq!(decision.verdict, PolicyVerdict::Ask);
         assert!(engine.granted_permissions("p1").is_empty());
         assert!(engine.granted_permissions_for_hash("p1", &v1_hash).is_empty());
+    }
+
+    fn make_temp_plugin_dir(label: &str) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "syki_policy_test_{}_{}_{}",
+            label,
+            std::process::id(),
+            id
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp plugin dir");
+        dir
+    }
+
+    #[test]
+    fn lex_and_strip_js_comments_handles_comments_templates_and_unclosed_blocks() {
+        let src = r#"
+// permissions: ['pty']
+/* permissions: ['voice'] */
+const url = `https://example.com/*not-a-comment*/${foo /* inner */}//still-template`;
+export default { permissions: ['llm'] };
+"#;
+        let (stripped, errors) = lex_and_strip_js_comments(src);
+        assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+        assert!(!stripped.contains("'pty'"));
+        assert!(!stripped.contains("'voice'"));
+        assert!(stripped.contains("`https://example.com/*not-a-comment*/${foo  }//still-template`"));
+        assert!(stripped.contains("permissions: ['llm']"));
+
+        // Unclosed block comment terminates cleanly without re-scanning the final byte.
+        let (unclosed_out, unclosed_errs) = lex_and_strip_js_comments("const a = 1; /* unclosed!");
+        assert_eq!(unclosed_out, "const a = 1; ");
+        assert!(unclosed_errs
+            .iter()
+            .any(|e| e.contains("unclosed block comment")));
+    }
+
+    #[test]
+    fn extract_permissions_literal_respects_boundaries_and_quotes() {
+        let src = r#"
+const my_permissions: ['pty'] = [];
+export default {
+  permissions : [ 'llm', "shell:git", ' decision ' ]
+};
+"#;
+        let extracted = extract_permissions_literal(src);
+        assert_eq!(
+            extracted,
+            vec![
+                "llm".to_string(),
+                "shell:git".to_string(),
+                " decision ".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn extract_requested_permissions_handles_templates_unclosed_comments_and_trimming() {
+        let dir = make_temp_plugin_dir("plugin_js");
+        std::fs::write(
+            dir.join("plugin.js"),
+            r#"
+// permissions: ['pty']
+const doc = `https://example.invalid/path /* keep */`;
+export default {
+  id: 'demo',
+  permissions: [' llm ', 'shell:git', 'shell:*', ' llm', 'unknown:cap'],
+  init() { return doc; }
+};
+/* unclosed trailing comment
+"#,
+        )
+        .unwrap();
+
+        let perms = extract_requested_permissions(&dir);
+        assert_eq!(perms, vec!["llm".to_string(), "shell:git".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extract_requested_permissions_prefers_manifest_json_over_plugin_js() {
+        let dir = make_temp_plugin_dir("manifest_precedence");
+        std::fs::write(
+            dir.join("manifest.json"),
+            r#"{ "permissions": [" voice ", "shell:pandoc", "shell:*", "voice"] }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("plugin.js"),
+            r#"export default { permissions: ['llm', 'pty'] };"#,
+        )
+        .unwrap();
+
+        let perms = extract_requested_permissions(&dir);
+        assert_eq!(
+            perms,
+            vec!["voice".to_string(), "shell:pandoc".to_string()]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

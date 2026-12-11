@@ -1398,7 +1398,7 @@ fn split_wav_pcm_chunks(bytes: &[u8], max_data_bytes: usize) -> Option<Vec<Vec<u
     let align = block_align as usize;
     let step = (max_data_bytes / align).max(1) * align;
     let byte_rate = sample_rate.saturating_mul(channels as u32).saturating_mul((bits_per_sample / 8) as u32);
-    let mut chunks = Vec::with_capacity((data.len() + step - 1) / step);
+    let mut chunks = Vec::with_capacity(data.len().div_ceil(step));
     for slice in data.chunks(step) {
         let data_len = slice.len() as u32;
         let riff_len = 36u32.saturating_add(data_len);

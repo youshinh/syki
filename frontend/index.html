@@ -302,13 +302,19 @@
           <span data-i18n="askSetupNeeded">No AI model is set up yet.</span>
           <button type="button" id="btn-inline-prompt-setup" class="btn-action" data-i18n="askSetupButton">Set up</button>
         </div>
-        <!-- The first time the bar opens with the untouched default model: a one-time choice (first_run.js, docs/design/first-run.md) -->
+        <!-- The first time the bar opens before any model is configured: a one-time choice (first_run.js, docs/design/first-run.md) -->
         <div id="inline-prompt-choice" class="inline-prompt-setup inline-prompt-choice hidden" role="group" aria-labelledby="inline-prompt-choice-text">
-          <span id="inline-prompt-choice-text" data-i18n="aiChoiceText">Where should the AI run? You can change this any time in Settings.</span>
-          <span class="inline-prompt-choice-actions">
-            <button type="button" id="btn-ai-choice-local" class="btn-action" data-i18n="aiChoiceLocal">Set up a local model (Ollama)</button>
-            <button type="button" id="btn-ai-choice-cloud" class="btn-action btn-outline" data-i18n="aiChoiceCloud">Use a cloud key</button>
-            <button type="button" id="btn-ai-choice-later" class="btn-action btn-pale" data-i18n="aiChoiceLater">Later</button>
+          <span id="inline-prompt-choice-text" data-i18n="aiChoiceText">Choose an AI model to get started. You can change this any time in Settings.</span>
+          <span id="inline-prompt-choice-actions" class="inline-prompt-choice-actions">
+            <button type="button" id="btn-ai-choice-lite" class="btn-action" data-i18n="aiChoiceLite">Install syki-lite (built-in)</button>
+            <button type="button" id="btn-ai-choice-local" class="btn-action btn-outline" data-i18n="aiChoiceLocal">Connect Ollama</button>
+            <button type="button" id="btn-ai-choice-cloud" class="btn-action btn-outline" data-i18n="aiChoiceCloud">Use cloud key</button>
+            <button type="button" id="btn-ai-choice-later" class="btn-action btn-pale inline-prompt-choice-later" data-i18n="aiChoiceLater">Later</button>
+          </span>
+          <span id="inline-prompt-lite-progress" class="inline-prompt-lite-progress hidden" role="status" aria-live="polite">
+            <span id="inline-prompt-lite-status" class="inline-prompt-lite-status"></span>
+            <progress id="inline-prompt-lite-bar" class="inline-prompt-lite-bar" max="100" value="0"></progress>
+            <button type="button" id="btn-ai-choice-lite-cancel" class="btn-action btn-outline" data-i18n="btnCancel">Cancel</button>
           </span>
         </div>
         <!-- The first request to a cloud host asks once (general.cloudConsent keeps the answer per host) -->

@@ -283,7 +283,10 @@ pub fn apply_hotkey(hwnd: HWND, id: i32, spec: &str) -> Result<bool, String> {
 pub fn load_app_icon() -> windows::Win32::UI::WindowsAndMessaging::HICON {
     unsafe {
         if let Ok(hmod) = GetModuleHandleW(None) {
-            if let Ok(icon) = LoadIconW(Some(hmod.into()), PCWSTR(1 as *const u16)) {
+            if let Ok(icon) = LoadIconW(
+                Some(hmod.into()),
+                PCWSTR(std::ptr::without_provenance::<u16>(1)),
+            ) {
                 return icon;
             }
         }

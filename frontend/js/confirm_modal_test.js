@@ -1,0 +1,397 @@
+// Regression tests for the shared confirm-modal lifecycle in frontend/js/app.js
+// (openConfirmModal, confirmSaveDialog, customConfirm, confirmDiskConflict).
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const APP_JS_PATH = path.join(__dirname, 'app.js');
+const APP_SRC = fs.readFileSync(APP_JS_PATH, 'utf8');
+
+function extractSlice(src, startMarker, endMarker) {
+  const start = src.indexOf(startMarker);
+  assert.ok(start !== -1, `Could not find start marker: ${startMarker}`);
+  const end = src.indexOf(endMarker, start);
+  assert.ok(end !== -1, `Could not find end marker: ${endMarker}`);
+  return src.slice(start, end);
+}
+
+const CONFIRM_CORE_SRC = extractSlice(
+  APP_SRC,
+  '// Custom In-App Confirm Dialog (lazy — hydrated on first open)',
+  '// --- Non-Intrusive Tab-Based IME Guardian'
+);
+
+const DISK_CONFLICT_SRC = extractSlice(
+  APP_SRC,
+  'async function confirmDiskConflict(title) {',
+  '// "Load the file":'
+);
+
+class FakeClassList {
+  constructor(initial = []) {
+    this._set = new Set(initial);
+  }
+  add(...names) { names.forEach((n) => this._set.add(n)); }
+  remove(...names) { names.forEach((n) => this._set.delete(n)); }
+  contains(name) { return this._set.has(name); }
+  replace(oldName, newName) {
+    if (!this._set.has(oldName)) return false;
+    this._set.delete(oldName);
+    this._set.add(newName);
+    return true;
+  }
+}
+
+class FakeElement {
+  constructor(doc, id, classes = []) {
+    this.doc = doc;
+    this.id = id;
+    this.classList = new FakeClassList(classes);
+    this.style = { display: '', whiteSpace: '' };
+    this.textContent = '';
+    this.onclick = null;
+  }
+  focus() {
+    this.doc.activeElement = this;
+  }
+  click() {
+    if (typeof this.onclick === 'function') this.onclick();
+  }
+}
+
+function createHarness(opts = {}) {
+  const includeDom = opts.includeDom !== false;
+  let now = opts.initialNow || 10000;
+  const timers = [];
+  const keyListeners = [];
+  let hydrateCalls = 0;
+
+  const doc = {
+    activeElement: null,
+    _els: new Map(),
+    getElementById(id) {
+      return this._els.get(id) || null;
+    },
+  };
+
+  function populateDom() {
+    doc._els.set('confirm-modal', new FakeElement(doc, 'confirm-modal', ['modal-backdrop', 'hidden']));
+    doc._els.set('confirm-modal-message', new FakeElement(doc, 'confirm-modal-message'));
+    doc._els.set('confirm-modal-save', new FakeElement(doc, 'confirm-modal-save', ['btn-primary']));
+    doc._els.set('confirm-modal-dontsave', new FakeElement(doc, 'confirm-modal-dontsave', ['btn-secondary']));
+    doc._els.set('confirm-modal-ok', new FakeElement(doc, 'confirm-modal-ok', ['btn-primary', 'hidden']));
+    doc._els.set('confirm-modal-cancel', new FakeElement(doc, 'confirm-modal-cancel', ['btn-secondary']));
+    doc._els.set('confirm-modal-close', new FakeElement(doc, 'confirm-modal-close', ['btn-icon']));
+  }
+
+  let hydrateImpl = opts.ensureModalHydrated || (async () => {
+    if (includeDom && doc._els.size === 0) populateDom();
+  });
+
+  const win = {
+    addEventListener(type, fn, capture) {
+      if (type === 'keydown') keyListeners.push({ fn, capture: Boolean(capture) });
+    },
+    removeEventListener(type, fn, capture) {
+      const cap = Boolean(capture);
+      const idx = keyListeners.findIndex((l) => l.fn === fn && l.capture === cap);
+      if (idx !== -1) keyListeners.splice(idx, 1);
+    },
+  };
+
+  const sandbox = {
+    document: doc,
+    window: win,
+    Date: { now: () => now },
+    setTimeout(fn, ms) {
+      timers.push({ fn, ms });
+      return timers.length;
+    },
+    t(key, vars) {
+      return vars ? `${key}:${JSON.stringify(vars)}` : key;
+    },
+    async ensureModalHydrated(id, partialPath) {
+      hydrateCalls++;
+      assert.equal(id, 'confirm-modal');
+      assert.equal(partialPath, 'partials/confirm-modal.html');
+      return hydrateImpl(id, partialPath);
+    },
+  };
+
+  vm.createContext(sandbox);
+  const exportsObj = vm.runInContext(
+    `(function () {\n${CONFIRM_CORE_SRC}\n${DISK_CONFLICT_SRC}\nreturn {\n` +
+      `  openConfirmModal,\n` +
+      `  confirmSaveDialog,\n` +
+      `  customConfirm,\n` +
+      `  confirmDiskConflict,\n` +
+      `  confirmModalTaken,\n` +
+      `  CONFIRM_KEY_GRACE_MS,\n` +
+      `  getState: () => ({ confirmModalHydrating, hasRelease: confirmModalRelease !== null }),\n` +
+      `  triggerRelease: () => { if (confirmModalRelease) confirmModalRelease(); }\n` +
+      `};\n})()`,
+    sandbox
+  );
+
+  function pressKey(init) {
+    const ev = Object.assign(
+      {
+        key: '',
+        keyCode: 0,
+        isComposing: false,
+        ctrlKey: false,
+        altKey: false,
+        metaKey: false,
+        repeat: false,
+        defaultPrevented: false,
+        stopped: false,
+        preventDefault() { this.defaultPrevented = true; },
+        stopPropagation() { this.stopped = true; },
+      },
+      init
+    );
+    keyListeners.slice().forEach((l) => l.fn(ev));
+    return ev;
+  }
+
+  function flushTimers() {
+    const pending = timers.splice(0, timers.length);
+    pending.forEach((t) => t.fn());
+  }
+
+  async function flushMicrotasks() {
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+  }
+
+  return {
+    ...exportsObj,
+    doc,
+    el: (id) => doc.getElementById(id),
+    pressKey,
+    flushTimers,
+    flushMicrotasks,
+    advanceTime: (ms) => { now += ms; },
+    keyListenerCount: () => keyListeners.length,
+    getHydrateCalls: () => hydrateCalls,
+    setHydrateImpl: (fn) => { hydrateImpl = fn; },
+    populateDom,
+  };
+}
+
+let queue = Promise.resolve();
+let passed = 0;
+function test(name, fn) {
+  queue = queue.then(async () => {
+    await fn();
+    passed++;
+    console.log(`PASS: ${name}`);
+  });
+}
+
+test('re-entrancy rejection returns distinct busyResult while modal is open', async () => {
+  const h = createHarness();
+  const first = h.confirmSaveDialog('draft.md');
+  await h.flushMicrotasks();
+
+  assert.equal(h.el('confirm-modal').classList.contains('hidden'), false);
+  assert.equal(await h.confirmSaveDialog('other.md'), 'cancel');
+  assert.equal(await h.customConfirm('Overwrite?'), false);
+  assert.equal(await h.confirmDiskConflict('other.md'), 'cancel');
+  assert.equal(h.keyListenerCount(), 1, 'no stacked keydown listeners');
+
+  h.el('confirm-modal-save').click();
+  assert.equal(await first, 'save');
+  assert.equal(h.keyListenerCount(), 0);
+  assert.equal(h.getState().hasRelease, false);
+});
+
+test('re-entrancy rejection during hydration and hydrating flag reset on error', async () => {
+  let rejectHydrate;
+  const h = createHarness({
+    ensureModalHydrated: () => new Promise((_, reject) => { rejectHydrate = reject; }),
+  });
+
+  const first = h.customConfirm('Wait for hydration');
+  await h.flushMicrotasks();
+  assert.equal(h.getState().confirmModalHydrating, true);
+
+  // Second request while hydrating is immediately rejected with its busyResult
+  assert.equal(await h.confirmSaveDialog('busy.md'), 'cancel');
+  assert.equal(await h.customConfirm('busy'), false);
+  assert.equal(await h.confirmDiskConflict('busy.md'), 'cancel');
+
+  // Failing hydration must reset confirmModalHydrating via finally
+  rejectHydrate(new Error('network fail'));
+  await assert.rejects(first, /network fail/);
+  assert.equal(h.getState().confirmModalHydrating, false);
+  assert.equal(h.confirmModalTaken(), false);
+
+  // Subsequent call succeeds once hydration recovers
+  h.setHydrateImpl(async () => { h.populateDom(); });
+  const recovered = h.customConfirm('Recovered');
+  await h.flushMicrotasks();
+  h.el('confirm-modal-ok').click();
+  assert.equal(await recovered, true);
+});
+
+test('missing-DOM fallbacks preserve distinct return values per dialog', async () => {
+  const h = createHarness({ includeDom: false });
+  assert.equal(await h.confirmSaveDialog('note.md'), 'dontsave');
+  assert.equal(await h.customConfirm('Proceed?'), true);
+  assert.equal(await h.confirmDiskConflict('note.md'), 'cancel');
+  assert.equal(h.keyListenerCount(), 0);
+  assert.equal(h.getState().hasRelease, false);
+});
+
+test('IME composition guard blocks keys across customConfirm, confirmSaveDialog, and confirmDiskConflict', async () => {
+  const h = createHarness();
+
+  // customConfirm (previously lacked IME guard)
+  const p1 = h.customConfirm('Confirm?');
+  await h.flushMicrotasks();
+  h.pressKey({ key: 'Enter', isComposing: true });
+  h.pressKey({ key: 'Enter', keyCode: 229 });
+  h.pressKey({ key: 'Escape', isComposing: true });
+  h.pressKey({ key: 'Escape', keyCode: 229 });
+  assert.equal(h.el('confirm-modal').classList.contains('hidden'), false, 'IME events must not close customConfirm');
+  h.pressKey({ key: 'Escape' });
+  assert.equal(await p1, false);
+
+  // confirmSaveDialog
+  const p2 = h.confirmSaveDialog('note.md');
+  await h.flushMicrotasks();
+  h.advanceTime(h.CONFIRM_KEY_GRACE_MS + 50);
+  h.pressKey({ key: 'd', isComposing: true });
+  h.pressKey({ key: 's', keyCode: 229 });
+  h.pressKey({ key: 'Enter', isComposing: true });
+  assert.equal(h.el('confirm-modal').classList.contains('hidden'), false, 'IME events must not close confirmSaveDialog');
+  h.pressKey({ key: 'd' });
+  assert.equal(await p2, 'dontsave');
+
+  // confirmDiskConflict
+  const p3 = h.confirmDiskConflict('note.md');
+  await h.flushMicrotasks();
+  h.pressKey({ key: 'Enter', isComposing: true });
+  h.pressKey({ key: 'Escape', keyCode: 229 });
+  assert.equal(h.el('confirm-modal').classList.contains('hidden'), false, 'IME events must not close confirmDiskConflict');
+  h.pressKey({ key: 'Enter' });
+  assert.equal(await p3, 'saveas');
+});
+
+test('whiteSpace is cleaned up after multiline customConfirm before subsequent dialog opens', async () => {
+  const h = createHarness();
+
+  const p1 = h.customConfirm('Line 1\nLine 2', { multiline: true, okLabel: 'Proceed' });
+  await h.flushMicrotasks();
+  assert.equal(h.el('confirm-modal-message').style.whiteSpace, 'pre-line');
+  assert.equal(h.el('confirm-modal-ok').textContent, 'Proceed');
+  h.el('confirm-modal-cancel').click();
+  assert.equal(await p1, false);
+  assert.equal(h.el('confirm-modal-message').style.whiteSpace, '', 'whiteSpace must reset on close');
+
+  const p2 = h.confirmSaveDialog('next.md');
+  await h.flushMicrotasks();
+  assert.equal(h.el('confirm-modal-message').style.whiteSpace, '', 'subsequent confirmSaveDialog sees clean whiteSpace');
+  h.el('confirm-modal-close').click();
+  assert.equal(await p2, 'cancel');
+});
+
+test('confirmDiskConflict toggles confirm-stacked and btn-secondary and restores on close', async () => {
+  const h = createHarness();
+
+  const p1 = h.confirmDiskConflict('conflict.md');
+  await h.flushMicrotasks();
+  const modal = h.el('confirm-modal');
+  const okBtn = h.el('confirm-modal-ok');
+  assert.equal(modal.classList.contains('confirm-stacked'), true);
+  assert.equal(okBtn.classList.contains('btn-secondary'), true);
+  assert.equal(okBtn.classList.contains('btn-primary'), false);
+  assert.equal(h.el('confirm-modal-message').style.whiteSpace, 'pre-line');
+
+  h.flushTimers();
+  assert.equal(h.doc.activeElement, h.el('confirm-modal-save'));
+
+  h.el('confirm-modal-dontsave').focus();
+  h.pressKey({ key: 'Enter' });
+  assert.equal(await p1, 'reload');
+
+  assert.equal(modal.classList.contains('hidden'), true);
+  assert.equal(modal.classList.contains('confirm-stacked'), false);
+  assert.equal(okBtn.classList.contains('btn-primary'), true);
+  assert.equal(okBtn.classList.contains('btn-secondary'), false);
+  assert.equal(h.el('confirm-modal-message').style.whiteSpace, '');
+  for (const id of ['confirm-modal-save', 'confirm-modal-dontsave', 'confirm-modal-ok', 'confirm-modal-cancel', 'confirm-modal-close']) {
+    assert.equal(h.el(id).onclick, null, `${id}.onclick cleared`);
+  }
+});
+
+test('confirmSaveDialog enforces grace period for letter/Enter keys while Escape works immediately', async () => {
+  const h = createHarness();
+
+  const p1 = h.confirmSaveDialog('grace.md');
+  await h.flushMicrotasks();
+  // Inside grace window: d/s/Enter are swallowed without resolving
+  const evD = h.pressKey({ key: 'd' });
+  assert.equal(evD.defaultPrevented, true);
+  assert.equal(h.el('confirm-modal').classList.contains('hidden'), false);
+  // Escape works immediately
+  h.pressKey({ key: 'Escape' });
+  assert.equal(await p1, 'cancel');
+
+  // After grace window: Ctrl+D ignored, plain s resolves save
+  const p2 = h.confirmSaveDialog('grace2.md');
+  await h.flushMicrotasks();
+  h.advanceTime(h.CONFIRM_KEY_GRACE_MS + 1);
+  h.pressKey({ key: 'd', ctrlKey: true });
+  assert.equal(h.el('confirm-modal').classList.contains('hidden'), false);
+  h.pressKey({ key: 's' });
+  assert.equal(await p2, 'save');
+});
+
+test('customConfirm safeDefault focuses cancel and guards Enter', async () => {
+  const h = createHarness();
+
+  const p1 = h.customConfirm('Dangerous?', { safeDefault: true });
+  await h.flushMicrotasks();
+  h.flushTimers();
+  assert.equal(h.doc.activeElement, h.el('confirm-modal-cancel'));
+
+  // Ctrl+Enter / repeat ignored in safeDefault
+  h.pressKey({ key: 'Enter', ctrlKey: true });
+  h.pressKey({ key: 'Enter', repeat: true });
+  assert.equal(h.el('confirm-modal').classList.contains('hidden'), false);
+
+  // Plain Enter while Cancel is focused resolves false
+  h.pressKey({ key: 'Enter' });
+  assert.equal(await p1, false);
+
+  // Plain Enter while OK is focused resolves true
+  const p2 = h.customConfirm('Dangerous 2?', { safeDefault: true });
+  await h.flushMicrotasks();
+  h.el('confirm-modal-ok').focus();
+  h.pressKey({ key: 'Enter' });
+  assert.equal(await p2, true);
+});
+
+test('hidden modal behind owner back is released cleanly by confirmModalTaken and settled prevents double release', async () => {
+  const h = createHarness();
+
+  const p1 = h.confirmSaveDialog('orphan.md');
+  await h.flushMicrotasks();
+  // Simulate external code hiding the modal directly
+  h.el('confirm-modal').classList.add('hidden');
+  assert.equal(h.confirmModalTaken(), false, 'confirmModalTaken releases orphaned owner');
+  assert.equal(await p1, 'cancel');
+  assert.equal(h.keyListenerCount(), 0);
+  // Triggering release again is a safe no-op
+  h.triggerRelease();
+  assert.equal(h.getState().hasRelease, false);
+});
+
+queue.then(() => {
+  console.log(`PASS: confirm_modal_test (${passed} tests)`);
+}).catch((err) => {
+  console.error('FAIL:', err);
+  process.exit(1);
+});

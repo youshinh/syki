@@ -278,7 +278,6 @@ const I18N = {
     ctxSettings: "Settings...",
 
     // Shortcuts Tab
-    tabShortcuts: "Shortcuts",
     shortcutsHint: "Click a key button to record a new shortcut",
     shortcutsFilterLabel: "Filter shortcuts",
     shortcutsFilterPlaceholder: "Search shortcuts by name or key...",
@@ -394,7 +393,6 @@ const I18N = {
     cliSuccess: "CLI command '{cmd}' completed",
     cliNoChange: "CLI command '{cmd}' gave back the same text, so nothing was added to the note",
     cliNoteLeft: "CLI finished after you left the note it ran on, so nothing was put into any note. The output is in a new tab.",
-    cliError: "CLI error: {err}",
     cliCancelled: "CLI command cancelled",
     cliCheckFailed: "The safety check could not be completed, so it is not known whether this command is safe.",
     cliBadgeBlocked: "BLOCKED",
@@ -628,7 +626,6 @@ const I18N = {
     // AI CLI Pane
     aiCliDesc: "Configure the LLM model used for translating natural language into executable OS shell commands (Command Bar, AI mode). If fields are left empty, settings from the 'Text' tab will be used automatically.",
     cliModelLabel: "CLI Model Name:",
-    cliModelHint: "Leave empty to use the Text LLM model. Coding-specialized models (e.g. qwen2.5-coder:latest) are highly recommended.",
 
     // Sections
     sectionBasicGeneral: "Basic Settings (Look, Language, Save)",
@@ -797,7 +794,6 @@ const I18N = {
     // Autocomplete Tab
     enableAutocomplete: "Turn on text prediction (ghost text)",
     autoDelayLabel: "Ghost text delay (ms):",
-    autoMaxTokensLabel: "Max prediction tokens:",
 
     // Vision LLM Tab
     visionModelLabel: "Vision Model Name:",
@@ -1777,10 +1773,16 @@ const I18N = {
     btnRetry: "Retry",
     askErrSettings: "AI settings",
     askErrDetails: "Details",
-    aiChoiceText: "Where should the AI run? You can change this any time in Settings.",
-    aiChoiceLocal: "Set up a local model (Ollama)",
-    aiChoiceCloud: "Use a cloud key",
+    aiChoiceText: "Choose an AI model to get started. You can change this any time in Settings.",
+    aiChoiceLite: "Install syki-lite (built-in)",
+    aiChoiceLocal: "Connect Ollama",
+    aiChoiceCloud: "Use cloud key",
     aiChoiceLater: "Later",
+    aiChoiceLitePreparing: "Preparing syki-lite download ({model})...",
+    aiChoiceLiteProgress: "Downloading syki-lite ({stage}): {pct}% ({mb} MB)",
+    aiChoiceLiteDone: "syki-lite is ready to use.",
+    aiChoiceLiteCanceled: "syki-lite download canceled.",
+    aiChoiceLiteFailed: "syki-lite install failed: {err}",
     llmErrConnLocal: "Can't reach the AI model at {target}. Is Ollama (or your model server) running?",
     llmErrConnCloud: "Can't reach {target}. Check your internet connection and the Base URL in AI Models.",
     llmErrAuth: "The AI service refused the API key ({status}). Check the key in AI Models.",
@@ -2104,7 +2106,6 @@ const I18N = {
     ctxSettings: "設定...",
 
     // Shortcuts Tab
-    tabShortcuts: "ショートカット",
     shortcutsHint: "キーをクリックして新しいショートカットを入力できます",
     shortcutsFilterLabel: "ショートカットを絞り込み",
     shortcutsFilterPlaceholder: "操作名やキーで絞り込み...",
@@ -2220,7 +2221,6 @@ const I18N = {
     cliSuccess: "CLIコマンド '{cmd}' が完了しました",
     cliNoChange: "CLIコマンド '{cmd}' の出力が元のテキストと同じだったため、ノートには追加しませんでした",
     cliNoteLeft: "コマンドの実行中に別のノートへ移ったため、どのノートにも挿入しませんでした。出力は新規タブに表示しています。",
-    cliError: "CLIエラー: {err}",
     cliCancelled: "CLIコマンドを中止しました",
     cliCheckFailed: "安全確認を完了できなかったため、このコマンドが安全かどうか分かりません。",
     cliBadgeBlocked: "禁止",
@@ -2455,7 +2455,6 @@ const I18N = {
     // AI CLI Pane
     aiCliDesc: "自然言語の指示から実行可能なOSシェルコマンドを生成するAIモデルの設定です (コマンドバーの AI モード)。空欄の場合は「テキスト」タブの設定が自動的に適用されます。",
     cliModelLabel: "CLI モデル名:",
-    cliModelHint: "空欄の場合はテキストLLMのモデルが使用されます。コード生成特化モデル (例: qwen2.5-coder:latest) の指定を推奨します。",
 
     // Sections
     sectionBasicGeneral: "基本設定（外観・言語・保存）",
@@ -2624,7 +2623,6 @@ const I18N = {
     // Autocomplete Tab
     enableAutocomplete: "入力予測を有効にする",
     autoDelayLabel: "ゴーストテキスト表示までの待機時間 (ミリ秒):",
-    autoMaxTokensLabel: "最大予測トークン数:",
 
     // Vision LLM Tab
     visionModelLabel: "画像解析モデル名 (Vision Model):",
@@ -3602,10 +3600,16 @@ const I18N = {
     btnRetry: "再試行",
     askErrSettings: "AI設定",
     askErrDetails: "詳細",
-    aiChoiceText: "AIをどこで動かしますか。あとから設定でいつでも変えられます。",
-    aiChoiceLocal: "ローカルモデル（Ollama）を設定",
+    aiChoiceText: "はじめるAIモデルを選んでください。あとから設定でいつでも変えられます。",
+    aiChoiceLite: "syki-lite を導入（組み込み）",
+    aiChoiceLocal: "Ollama に接続",
     aiChoiceCloud: "クラウドのキーを使う",
     aiChoiceLater: "あとで",
+    aiChoiceLitePreparing: "syki-lite のダウンロードを準備中 ({model})...",
+    aiChoiceLiteProgress: "syki-lite をダウンロード中 ({stage}): {pct}% ({mb} MB)",
+    aiChoiceLiteDone: "syki-lite の導入が完了しました。",
+    aiChoiceLiteCanceled: "syki-lite のダウンロードをキャンセルしました。",
+    aiChoiceLiteFailed: "syki-lite の導入に失敗しました: {err}",
     llmErrConnLocal: "{target} のAIモデルに接続できません。Ollama（またはモデルサーバー）は起動していますか。",
     llmErrConnCloud: "{target} に接続できません。ネットワークと、AIモデル設定のBase URLを確認してください。",
     llmErrAuth: "AIサービスがAPIキーを受け付けませんでした（{status}）。AIモデル設定のキーを確認してください。",
