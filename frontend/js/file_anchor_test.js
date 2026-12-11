@@ -698,6 +698,10 @@ const FA = require('./file_anchor.js');
       global.FileReader = prevFileReader;
     }
 
+    assert.strictEqual(typeof global.FileAnchor.isUnsafeLocalPath, 'function', 'global.FileAnchor.isUnsafeLocalPath must be exposed');
+    assert.strictEqual(global.FileAnchor.isUnsafeLocalPath('//127.0.0.1/share/doc.md'), true);
+    assert.strictEqual(global.FileAnchor.isUnsafeLocalPath('C:\\notes\\doc.md'), false);
+
     console.log('file_anchor_test.js: all assertions passed');
   } finally {
     global.backend = prevBackend;

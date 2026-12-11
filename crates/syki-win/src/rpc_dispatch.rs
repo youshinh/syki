@@ -457,6 +457,9 @@ impl CoreState {
                     return RpcResponse::err(&req.id, "readFileByPath: missing path");
                 }
                 let p = Path::new(path.trim());
+                if let Err(e) = dialogs::validate_local_path(p) {
+                    return RpcResponse::err(&req.id, e);
+                }
                 match NoteFileStore::read_note(p) {
                     Ok(loaded) => {
                         self.set_active_note_dir_from_file(p);
@@ -3438,6 +3441,41 @@ mod tests {
             json!(["./note.md", r"\\127.0.0.1\share"]),
         ));
         assert!(!unc_base.ok);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn read_file_by_path_rpc_rejects_unc_device_and_ads_paths() {
+        let (root, state) = temp_env("read-file-by-path-validation");
+
+        for target in [
+            r"\\host\share\doc.md",
+            "//host/share/doc.md",
+            r"/\host/share/doc.md",
+            r"\/host/share/doc.md",
+            r"\\?\C:\doc.md",
+            r"\\.\pipe\test",
+            r"\??\C:\doc.md",
+            r"C:\doc.md:stream",
+            "C:\\notes\\doc\0.md",
+        ] {
+            let res = state.dispatch(&req("readFileByPath", json!([target])));
+            assert!(!res.ok, "readFileByPath must reject {target}");
+        }
+
+        // Valid local file still succeeds
+        let local_note = root.join("local.md");
+        std::fs::write(&local_note, "# Local Note\n").expect("write local note");
+        let ok_res = state.dispatch(&req(
+            "readFileByPath",
+            json!([local_note.to_string_lossy()]),
+        ));
+        assert!(
+            ok_res.ok,
+            "readFileByPath must allow valid local file: {:?}",
+            ok_res.error
+        );
 
         let _ = std::fs::remove_dir_all(root);
     }

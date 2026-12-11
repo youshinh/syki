@@ -1398,6 +1398,7 @@
     encodeLinkTarget: encodeLinkTarget,
     archivePaths: archivePaths,
     stripHistoryLinks: stripHistoryLinks,
+    isUnsafeLocalPath: isUnsafeLocalPath,
     // Refresh the link underlines of an editor (or of both, without an argument) once typing pauses;
     // app.js calls this wherever it sets a note's text itself, which fires no input event.
     scheduleMarks: function (editor) { if (editor) scheduleMarks(editor, false); else refreshMarks(); }

@@ -4860,6 +4860,20 @@
     renderMarkdownContentTo(secTab.content, secondaryPreviewPane, secTab);
   }
 
+  function isUnsafePreviewLocalPath(p) {
+    if (window.FileAnchor && typeof window.FileAnchor.isUnsafeLocalPath === 'function') {
+      return window.FileAnchor.isUnsafeLocalPath(p);
+    }
+    if (typeof p !== 'string') return true;
+    if (p.indexOf('\0') !== -1) return true;
+    const trimmed = p.trim();
+    if (!trimmed) return true;
+    if (/^[\\/]{2}|^[\\/]\?\?[\\/]/.test(trimmed)) return true;
+    const rest = /^[a-zA-Z]:/.test(trimmed) ? trimmed.slice(2) : trimmed;
+    if (rest.indexOf(':') !== -1) return true;
+    return false;
+  }
+
   // Intercept all in-preview link clicks to prevent in-webview navigation
   [previewPane, secondaryPreviewPane].forEach(pane => {
     if (!pane) return;
@@ -4868,19 +4882,35 @@
       if (link && (link.href || link.getAttribute('href'))) {
         e.preventDefault();
         const rawHref = link.getAttribute('href') || link.href;
-        if (rawHref.startsWith('http://') || rawHref.startsWith('https://') || rawHref.startsWith('vscode://')) {
+        const trimmedHref = String(rawHref || '').trim();
+        if (/^(https?:|vscode:)\/\//i.test(trimmedHref)) {
           if (window.backend && window.backend.openExternal) {
-            window.backend.openExternal(rawHref);
+            window.backend.openExternal(trimmedHref);
           } else {
-            window.open(rawHref, '_blank', 'noopener,noreferrer');
+            window.open(trimmedHref, '_blank', 'noopener,noreferrer');
           }
           return;
         }
 
-        // Local or relative file link: open directly in syki-sok tab!
-        let targetPath = rawHref;
-        if (targetPath.startsWith('file:///')) {
-          targetPath = decodeURIComponent(targetPath.replace(/^file:\/\/\/?/, ''));
+        // Local or relative file link: parse file:// URLs with the same rules as file_anchor.js
+        // and reject UNC/device/NUL/ADS paths before touching readFileByPath or openExternal.
+        let targetPath = trimmedHref;
+        if (/^file:\/\/[\\/]{2}/i.test(targetPath)) {
+          return;
+        }
+        if (/^file:\/\/\//i.test(targetPath)) {
+          try { targetPath = decodeURIComponent(targetPath.slice(8)); } catch (err) { targetPath = targetPath.slice(8); }
+        } else if (/^file:\/\/localhost[\\/]/i.test(targetPath)) {
+          try { targetPath = decodeURIComponent(targetPath.slice(17)); } catch (err) { targetPath = targetPath.slice(17); }
+        } else if (/^file:\/\/[a-zA-Z]:[\\/]/i.test(targetPath)) {
+          try { targetPath = decodeURIComponent(targetPath.slice(7)); } catch (err) { targetPath = targetPath.slice(7); }
+        } else if (/^file:\/\//i.test(targetPath)) {
+          return;
+        } else {
+          try { targetPath = decodeURIComponent(targetPath); } catch (err) { /* leave as-is */ }
+        }
+        if (isUnsafePreviewLocalPath(targetPath)) {
+          return;
         }
         // If relative path and current tab has a file path, resolve against current tab's folder
         const curTab = getActiveTab();
@@ -4890,6 +4920,9 @@
           if (dir) {
             targetPath = dir + sep + targetPath.replace(/[\\/]/g, sep);
           }
+        }
+        if (isUnsafePreviewLocalPath(targetPath)) {
+          return;
         }
 
         if (window.backend && window.backend.readFileByPath) {
