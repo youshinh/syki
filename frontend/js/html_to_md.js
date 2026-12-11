@@ -652,16 +652,25 @@
   // emphasis. HTML that is only paragraphs, line breaks and styled spans (what an editor or a terminal puts there for plain
   // code and logs) has none: pasting it as plain text loses nothing. One copied spreadsheet cell is a table of one cell, and
   // that is just text too.
-  const STRUCTURE_SRC = '<(table|h[1-6]|ul|ol|li|blockquote|hr|img|strong|em|del|s|strike|b|i|a)(?=[\\s>/])';
+  const STRUCTURE_RE = /<(table|h[1-6]|ul|ol|li|blockquote|hr|img|strong|em|del|s|strike|b|i|a)(?=[\s>/])/gi;
+  const TABLE_CELL_RE = /<t[dh](?=[\s>/])/gi;
+
+  function hasTwoTableCells(s) {
+    TABLE_CELL_RE.lastIndex = 0;
+    return TABLE_CELL_RE.exec(s) !== null && TABLE_CELL_RE.exec(s) !== null;
+  }
 
   function hasStructure(html) {
     if (!html) return false;
     const s = String(html);
-    const cells = (s.match(/<t[dh](?=[\s>/])/gi) || []).length;
-    const re = new RegExp(STRUCTURE_SRC, 'gi');
+    let multiCell = null;
+    STRUCTURE_RE.lastIndex = 0;
     let m;
-    while ((m = re.exec(s))) {
-      if (m[1].toLowerCase() === 'table' && cells <= 1) continue;
+    while ((m = STRUCTURE_RE.exec(s))) {
+      if (m[1].toLowerCase() === 'table') {
+        if (multiCell === null) multiCell = hasTwoTableCells(s);
+        if (!multiCell) continue;
+      }
       return true;
     }
     return false;
