@@ -331,11 +331,61 @@ pub fn pick_open_file(
     show_dialog_and_get_path(&file_dialog, owner)
 }
 
+/// Target format for the native Win32 File Save dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveFileKind {
+    Markdown,
+    PlainText,
+    Html,
+}
+
+/// Returns the default file extension for a [`SaveFileKind`].
+pub fn save_file_default_ext(kind: SaveFileKind) -> &'static str {
+    match kind {
+        SaveFileKind::Markdown => "md",
+        SaveFileKind::PlainText => "txt",
+        SaveFileKind::Html => "html",
+    }
+}
+
+/// Returns the display name and wildcard spec pairs for a [`SaveFileKind`].
+pub fn save_file_filter_spec(kind: SaveFileKind) -> &'static [(&'static str, &'static str)] {
+    match kind {
+        SaveFileKind::Markdown => &[
+            ("Markdown (*.md)", "*.md;*.markdown"),
+            ("Plain Text (*.txt)", "*.txt"),
+            ("All Files (*.*)", "*.*"),
+        ],
+        SaveFileKind::PlainText => &[
+            ("Plain Text (*.txt)", "*.txt"),
+            ("All Files (*.*)", "*.*"),
+        ],
+        SaveFileKind::Html => &[
+            ("HTML (*.html;*.htm)", "*.html;*.htm"),
+            ("All Files (*.*)", "*.*"),
+        ],
+    }
+}
+
 /// Opens a native Win32 File Save dialog for Markdown or plain-text export.
 pub fn pick_save_file(
     owner: Option<HWND>,
     suggested_path: Option<&str>,
     plain_text: bool,
+) -> Result<Option<PathBuf>, String> {
+    let kind = if plain_text {
+        SaveFileKind::PlainText
+    } else {
+        SaveFileKind::Markdown
+    };
+    pick_save_file_with_kind(owner, suggested_path, kind)
+}
+
+/// Opens a native Win32 File Save dialog for Markdown, plain-text, or HTML export.
+pub fn pick_save_file_with_kind(
+    owner: Option<HWND>,
+    suggested_path: Option<&str>,
+    kind: SaveFileKind,
 ) -> Result<Option<PathBuf>, String> {
     ensure_com_initialized();
     let dialog: IFileSaveDialog = unsafe {
@@ -348,36 +398,53 @@ pub fn pick_save_file(
     unsafe {
         let opts = file_dialog.GetOptions().unwrap_or_default();
         let _ = file_dialog.SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT);
-        if plain_text {
-            let filters = [
-                COMDLG_FILTERSPEC {
-                    pszName: w!("Plain Text (*.txt)"),
-                    pszSpec: w!("*.txt"),
-                },
-                COMDLG_FILTERSPEC {
-                    pszName: w!("All Files (*.*)"),
-                    pszSpec: w!("*.*"),
-                },
-            ];
-            let _ = file_dialog.SetFileTypes(&filters);
-            let _ = file_dialog.SetDefaultExtension(w!("txt"));
-        } else {
-            let filters = [
-                COMDLG_FILTERSPEC {
-                    pszName: w!("Markdown (*.md)"),
-                    pszSpec: w!("*.md;*.markdown"),
-                },
-                COMDLG_FILTERSPEC {
-                    pszName: w!("Plain Text (*.txt)"),
-                    pszSpec: w!("*.txt"),
-                },
-                COMDLG_FILTERSPEC {
-                    pszName: w!("All Files (*.*)"),
-                    pszSpec: w!("*.*"),
-                },
-            ];
-            let _ = file_dialog.SetFileTypes(&filters);
-            let _ = file_dialog.SetDefaultExtension(w!("md"));
+        match kind {
+            SaveFileKind::PlainText => {
+                let filters = [
+                    COMDLG_FILTERSPEC {
+                        pszName: w!("Plain Text (*.txt)"),
+                        pszSpec: w!("*.txt"),
+                    },
+                    COMDLG_FILTERSPEC {
+                        pszName: w!("All Files (*.*)"),
+                        pszSpec: w!("*.*"),
+                    },
+                ];
+                let _ = file_dialog.SetFileTypes(&filters);
+                let _ = file_dialog.SetDefaultExtension(w!("txt"));
+            }
+            SaveFileKind::Html => {
+                let filters = [
+                    COMDLG_FILTERSPEC {
+                        pszName: w!("HTML (*.html;*.htm)"),
+                        pszSpec: w!("*.html;*.htm"),
+                    },
+                    COMDLG_FILTERSPEC {
+                        pszName: w!("All Files (*.*)"),
+                        pszSpec: w!("*.*"),
+                    },
+                ];
+                let _ = file_dialog.SetFileTypes(&filters);
+                let _ = file_dialog.SetDefaultExtension(w!("html"));
+            }
+            SaveFileKind::Markdown => {
+                let filters = [
+                    COMDLG_FILTERSPEC {
+                        pszName: w!("Markdown (*.md)"),
+                        pszSpec: w!("*.md;*.markdown"),
+                    },
+                    COMDLG_FILTERSPEC {
+                        pszName: w!("Plain Text (*.txt)"),
+                        pszSpec: w!("*.txt"),
+                    },
+                    COMDLG_FILTERSPEC {
+                        pszName: w!("All Files (*.*)"),
+                        pszSpec: w!("*.*"),
+                    },
+                ];
+                let _ = file_dialog.SetFileTypes(&filters);
+                let _ = file_dialog.SetDefaultExtension(w!("md"));
+            }
         }
     }
 
@@ -554,5 +621,17 @@ mod tests {
         assert!(reveal_in_explorer(Path::new(r"\\127.0.0.1\share\marker.txt")).is_err());
         assert!(reveal_in_explorer(Path::new("//127.0.0.1/share/marker.txt")).is_err());
         assert!(reveal_in_explorer(Path::new(r"\\.\pipe\test")).is_err());
+    }
+
+    #[test]
+    fn save_file_kind_html_uses_html_filter_and_default_extension() {
+        assert_eq!(save_file_default_ext(SaveFileKind::Markdown), "md");
+        assert_eq!(save_file_default_ext(SaveFileKind::PlainText), "txt");
+        assert_eq!(save_file_default_ext(SaveFileKind::Html), "html");
+
+        let html_filters = save_file_filter_spec(SaveFileKind::Html);
+        assert_eq!(html_filters.len(), 2);
+        assert_eq!(html_filters[0], ("HTML (*.html;*.htm)", "*.html;*.htm"));
+        assert_eq!(html_filters[1], ("All Files (*.*)", "*.*"));
     }
 }

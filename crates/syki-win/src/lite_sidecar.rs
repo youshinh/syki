@@ -3,7 +3,6 @@
 //! Provides zero-config on-demand startup, low-RAM defaults (`-np 1 -c 2048 --skip-chat-parsing`),
 //! and automatic 5-minute idle sleep so `llama-server.exe` consumes 0 MB when idle.
 
-use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -23,6 +22,28 @@ use std::os::windows::process::CommandExt;
 pub const LITE_PRESET_BASE_URL: &str = "syki-lite://local";
 pub const LITE_HF_REPO_BASE: &str = "https://huggingface.co/youshinh/syki-lite/resolve/main";
 pub const LITE_DEFAULT_MODEL_SIZE: u64 = 2_280_000_000;
+
+pub const LITE_V5_MODEL_FILE: &str = "syki-lite-v5-qwen3-Q4_K_M.gguf";
+pub const LITE_V5_MODEL_SHA256: &str =
+    "074e7a141f89ec114612fdfda5b63f42c456f23b476310331cb1a72b4b3d6ce6";
+pub const LITE_V5_MODEL_SIZE: u64 = 2_497_278_912;
+
+pub const LITE_V4_MODEL_FILE: &str = "syki-lite-v4-Q4_K_M.gguf";
+pub const LITE_V4_MODEL_SHA256: &str =
+    "9da519f12900b80da2e7db6d801da24eae112105f87440d09d184987f768ae98";
+pub const LITE_V4_MODEL_SIZE: u64 = 2_279_667_072;
+
+pub const LITE_V3_MODEL_FILE: &str = "syki-lite-v3-Q4_K_M.gguf";
+pub const LITE_V3_MODEL_SHA256: &str =
+    "ffedd2df1a0b29bc49ef17abfb353f7d0f72cbe2e50d981f2d3836566defc3f0";
+pub const LITE_V3_MODEL_SIZE: u64 = 2_279_667_072;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiteModelDownloadSpec {
+    pub filename: &'static str,
+    pub sha256: &'static str,
+    pub expected_size: u64,
+}
 pub const LITE_IDLE_SLEEP_SECS: u64 = 300;
 pub const LITE_DEFAULT_THREADS: usize = 8;
 pub const LITE_DEFAULT_CTX: usize = 2048;
@@ -484,15 +505,31 @@ pub fn cancel_lite_install() {
     INSTALL_STATE.cancel();
 }
 
-pub fn resolve_download_filename(model: &str) -> &'static str {
+pub fn resolve_download_spec(model: &str) -> LiteModelDownloadSpec {
     let lower = model.trim().to_ascii_lowercase();
     if lower.contains("v5") {
-        "syki-lite-v5-qwen3-Q4_K_M.gguf"
+        LiteModelDownloadSpec {
+            filename: LITE_V5_MODEL_FILE,
+            sha256: LITE_V5_MODEL_SHA256,
+            expected_size: LITE_V5_MODEL_SIZE,
+        }
     } else if lower.contains("v4") {
-        "syki-lite-v4-Q4_K_M.gguf"
+        LiteModelDownloadSpec {
+            filename: LITE_V4_MODEL_FILE,
+            sha256: LITE_V4_MODEL_SHA256,
+            expected_size: LITE_V4_MODEL_SIZE,
+        }
     } else {
-        "syki-lite-v3-Q4_K_M.gguf"
+        LiteModelDownloadSpec {
+            filename: LITE_V3_MODEL_FILE,
+            sha256: LITE_V3_MODEL_SHA256,
+            expected_size: LITE_V3_MODEL_SIZE,
+        }
     }
+}
+
+pub fn resolve_download_filename(model: &str) -> &'static str {
+    resolve_download_spec(model).filename
 }
 
 fn resolve_hf_token(explicit_token: &str) -> Option<String> {
@@ -524,77 +561,45 @@ fn resolve_hf_token(explicit_token: &str) -> Option<String> {
     None
 }
 
-fn download_stream_to_file<F>(
+fn is_auth_status_error(err: &str) -> bool {
+    err.contains("HTTP 401") || err.contains("HTTP 403")
+}
+
+fn download_verified_lite_model<F>(
     url: &str,
+    expected_sha256: &str,
+    expected_size: u64,
     dest: &Path,
     bearer_token: Option<&str>,
-    mut on_progress: F,
+    cancel_flag: &AtomicBool,
+    on_progress: F,
 ) -> Result<(), String>
 where
     F: FnMut(u64, u64),
 {
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(15))
-        .timeout_read(Duration::from_secs(60))
-        .build();
-    let mut req = agent.get(url).set("User-Agent", "syki-lite-installer/1.0");
-    if let Some(tok) = bearer_token {
-        req = req.set("Authorization", &format!("Bearer {tok}"));
-    }
-    let resp = match req.call() {
-        Ok(r) => r,
-        Err(ureq::Error::Status(code, _)) if code == 401 || code == 403 => {
-            return Err("認証エラー (401/403): Private リポジトリのため Hugging Face Token (hf_...) を API Key 欄または HF_TOKEN に設定してください".to_string());
-        }
-        Err(e) => return Err(format!("ダウンロード接続エラー: {e}")),
-    };
-
-    let total = resp
-        .header("Content-Length")
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(LITE_DEFAULT_MODEL_SIZE);
     let tmp = dest.with_extension("gguf.part");
     if let Some(parent) = tmp.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
 
-    let mut reader = resp.into_reader();
-    let mut out = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-    let mut buf = [0u8; 65536];
-    let mut done = 0u64;
-    let mut last_emit = Instant::now();
-
-    loop {
-        if INSTALL_STATE.cancel_flag().load(Ordering::Acquire) {
-            drop(out);
-            let _ = std::fs::remove_file(&tmp);
-            return Err(model_installer::CANCELED_SENTINEL.to_string());
-        }
-        let n = reader.read(&mut buf).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            format!("読み込みエラー: {e}")
-        })?;
-        if n == 0 {
-            break;
-        }
-        out.write_all(&buf[..n]).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            format!("書き込みエラー: {e}")
-        })?;
-        done += n as u64;
-        if last_emit.elapsed() >= Duration::from_millis(250) {
-            on_progress(done, total);
-            last_emit = Instant::now();
-        }
+    match crate::verified_download::download_verified_with_bearer(
+        url,
+        expected_sha256,
+        expected_size,
+        "syki-lite-installer/1.0",
+        bearer_token,
+        cancel_flag,
+        Some(&tmp),
+        on_progress,
+    ) {
+        Ok(_) => model_installer::replace_file_from_temp(&tmp, dest),
+        Err(e) if e == model_installer::CANCELED_SENTINEL => Err(e),
+        Err(e) if is_auth_status_error(&e) => Err(
+            "認証エラー (401/403): Private リポジトリのため Hugging Face Token (hf_...) を API Key 欄または HF_TOKEN に設定してください"
+                .to_string(),
+        ),
+        Err(e) => Err(e),
     }
-    out.flush().map_err(|e| e.to_string())?;
-    drop(out);
-    if dest.exists() {
-        let _ = std::fs::remove_file(dest);
-    }
-    std::fs::rename(&tmp, dest).map_err(|e| e.to_string())?;
-    on_progress(done, done.max(total));
-    Ok(())
 }
 
 /// Downloads `llama-server.exe` (if missing) and the selected `syki-lite` GGUF model to `<data_dir>/models/`.
@@ -642,22 +647,31 @@ pub fn install_lite_async(
                 }
             }
 
-            // 2. Download target GGUF if missing
-            let filename = resolve_download_filename(&model);
-            let dest = ctx.dir().join(filename);
+            // 2. Download target GGUF if missing (verified against pinned SHA-256)
+            let spec = resolve_download_spec(&model);
+            let dest = ctx.dir().join(spec.filename);
             if !dest.is_file() {
-                let url = format!("{LITE_HF_REPO_BASE}/{filename}");
+                let url = format!("{LITE_HF_REPO_BASE}/{}", spec.filename);
                 let token = resolve_hf_token(&hf_token);
-                ctx.emit("model", "progress", 0, LITE_DEFAULT_MODEL_SIZE, filename);
-                if let Err(e) = download_stream_to_file(&url, &dest, token.as_deref(), |d, t| {
-                    ctx.emit("model", "progress", d, t, filename);
-                }) {
+                ctx.emit("model", "progress", 0, spec.expected_size, spec.filename);
+                if let Err(e) = download_verified_lite_model(
+                    &url,
+                    spec.sha256,
+                    spec.expected_size,
+                    &dest,
+                    token.as_deref(),
+                    ctx.cancel_flag(),
+                    |d, t| {
+                        let tot = if t > 0 { t } else { spec.expected_size };
+                        ctx.emit("model", "progress", d, tot, spec.filename);
+                    },
+                ) {
                     ctx.emit_step_error("model", 0, 0, &e);
                     return;
                 }
             }
 
-            ctx.emit("done", "completed", 1, 1, filename);
+            ctx.emit("done", "completed", 1, 1, spec.filename);
         },
     );
 }
@@ -1006,5 +1020,190 @@ mod tests {
         assert!(st.child.is_none());
         assert_eq!(st.port, 0);
         assert!(st.model_path.is_none());
+    }
+
+    #[test]
+    fn lite_download_specs_have_valid_pinned_sha256_digests() {
+        for model in ["syki-lite-v5", "syki-lite-v4", "syki-lite-v3", "syki-lite"] {
+            let spec = resolve_download_spec(model);
+            assert!(
+                crate::verified_download::validate_sha256_hex(spec.sha256).is_ok(),
+                "invalid pinned SHA-256 for {model}: {}",
+                spec.sha256
+            );
+            assert!(spec.expected_size > 0, "expected_size must be > 0 for {model}");
+        }
+        assert_eq!(resolve_download_spec("syki-lite-v5").filename, LITE_V5_MODEL_FILE);
+        assert_eq!(resolve_download_spec("syki-lite-v4").filename, LITE_V4_MODEL_FILE);
+        assert_eq!(resolve_download_spec("syki-lite-v3").filename, LITE_V3_MODEL_FILE);
+    }
+
+    #[test]
+    fn lite_model_download_rejects_unverified_marker_and_cleans_up_part_file() {
+        use std::io::{Read, Write};
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let marker: &[u8] = b"SYKI_UNVERIFIED_GGUF_MARKER";
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut req_buf = [0u8; 1024];
+                let _ = stream.read(&mut req_buf);
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    marker.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(marker);
+                let _ = stream.flush();
+            }
+        });
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let run_dir = std::env::temp_dir().join(format!("syki-lite-unverified-{nanos}"));
+        std::fs::create_dir_all(&run_dir).unwrap();
+
+        let spec = resolve_download_spec("syki-lite-v5");
+        let dest = run_dir.join(spec.filename);
+        let part = dest.with_extension("gguf.part");
+        let url = format!("http://127.0.0.1:{port}/{}", spec.filename);
+        let cancel = AtomicBool::new(false);
+
+        let err = download_verified_lite_model(
+            &url,
+            spec.sha256,
+            spec.expected_size,
+            &dest,
+            None,
+            &cancel,
+            |_, _| {},
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("SHA-256 verification failed"),
+            "expected SHA-256 verification failure, got: {err}"
+        );
+        assert!(!dest.exists(), "destination GGUF must not be created on digest mismatch");
+        assert!(!part.exists(), ".gguf.part must be cleaned up on digest mismatch");
+
+        let _ = server.join();
+        let _ = std::fs::remove_dir_all(&run_dir);
+    }
+
+    #[test]
+    fn lite_model_download_accepts_verified_bytes_forwards_bearer_and_maps_401_and_cancel() {
+        use sha2::{Digest, Sha256};
+        use std::io::{Read, Write};
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let payload = b"verified-syki-lite-gguf-payload".to_vec();
+        let mut hasher = Sha256::new();
+        hasher.update(&payload);
+        let expected_sha = format!("{:x}", hasher.finalize());
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server_payload = payload.clone();
+        let server = std::thread::spawn(move || {
+            let mut auth_header = None;
+            for i in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut req_buf = [0u8; 2048];
+                    let n = stream.read(&mut req_buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&req_buf[..n]).to_string();
+                    if i == 0 {
+                        auth_header = req
+                            .lines()
+                            .find(|l| l.to_ascii_lowercase().starts_with("authorization:"))
+                            .map(|l| l.trim().to_string());
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            server_payload.len()
+                        );
+                        let _ = stream.write_all(header.as_bytes());
+                        let _ = stream.write_all(&server_payload);
+                    } else {
+                        let resp =
+                            "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(resp.as_bytes());
+                    }
+                    let _ = stream.flush();
+                }
+            }
+            auth_header
+        });
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let run_dir = std::env::temp_dir().join(format!("syki-lite-verified-{nanos}"));
+        std::fs::create_dir_all(&run_dir).unwrap();
+
+        let url = format!("http://127.0.0.1:{port}/{LITE_V5_MODEL_FILE}");
+        let cancel = AtomicBool::new(false);
+
+        // 1. Matching digest + bearer token -> renamed into dest, .part removed
+        let dest = run_dir.join(LITE_V5_MODEL_FILE);
+        let part = dest.with_extension("gguf.part");
+        download_verified_lite_model(
+            &url,
+            &expected_sha,
+            payload.len() as u64,
+            &dest,
+            Some("hf_test_bearer_123"),
+            &cancel,
+            |_, _| {},
+        )
+        .expect("verified download should succeed");
+        assert_eq!(std::fs::read(&dest).unwrap(), payload);
+        assert!(!part.exists(), ".gguf.part must not remain after rename");
+
+        // 2. HTTP 403 -> surfaces 401/403 auth guidance without creating dest or .part
+        let dest_403 = run_dir.join(LITE_V4_MODEL_FILE);
+        let part_403 = dest_403.with_extension("gguf.part");
+        let err_403 = download_verified_lite_model(
+            &url,
+            &expected_sha,
+            payload.len() as u64,
+            &dest_403,
+            None,
+            &cancel,
+            |_, _| {},
+        )
+        .unwrap_err();
+        assert!(err_403.contains("401/403"), "expected 401/403 auth guidance, got: {err_403}");
+        assert!(!dest_403.exists());
+        assert!(!part_403.exists());
+
+        // 3. Cancellation -> returns CANCELED_SENTINEL without creating dest or .part
+        let dest_cancel = run_dir.join(LITE_V3_MODEL_FILE);
+        let part_cancel = dest_cancel.with_extension("gguf.part");
+        cancel.store(true, Ordering::Release);
+        let err_cancel = download_verified_lite_model(
+            &url,
+            &expected_sha,
+            payload.len() as u64,
+            &dest_cancel,
+            None,
+            &cancel,
+            |_, _| {},
+        )
+        .unwrap_err();
+        assert_eq!(err_cancel, model_installer::CANCELED_SENTINEL);
+        assert!(!dest_cancel.exists());
+        assert!(!part_cancel.exists());
+
+        let auth = server.join().unwrap();
+        assert_eq!(
+            auth.as_deref().map(|s| s.to_ascii_lowercase()),
+            Some("authorization: bearer hf_test_bearer_123".to_string())
+        );
+
+        let _ = std::fs::remove_dir_all(&run_dir);
     }
 }

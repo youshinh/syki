@@ -305,6 +305,9 @@
     }
     if (!config.general) config.general = {};
     config.general.toolbarLayout = window.ChromeLayout.calmToolbarLayout();
+    if (typeof window.ChromeLayout.calmContextMenuLayout === 'function') {
+      config.general.contextMenuLayout = window.ChromeLayout.calmContextMenuLayout();
+    }
     calmToolbarApplied = true;
   }
 
@@ -321,8 +324,10 @@
     searchScraps: 'Ctrl+Shift+F',
     replace: 'Ctrl+H',
     gotoLine: 'Ctrl+G',
+    gotoHeading: 'Ctrl+Shift+G',
     quickPick: 'Ctrl+Shift+P',
     insertDate: 'F5',
+    toggleOutline: 'Ctrl+Alt+O',
     togglePreview: 'Ctrl+P',
     // The preview only, in the right-hand pane (it used to be a fixed key, absent from Settings > Shortcuts).
     previewToSide: 'Ctrl+Alt+V',
@@ -358,6 +363,20 @@
     resultDelete: '',
     resultConfirm: '',
     commentToggle: 'Ctrl+/',
+    formatBold: 'Ctrl+B',
+    formatItalic: 'Ctrl+I',
+    formatStrikethrough: 'Ctrl+Shift+X',
+    formatInlineCode: 'Ctrl+`',
+    formatLink: 'Ctrl+Shift+L',
+    formatHeading1: 'Ctrl+Alt+1',
+    formatHeading2: 'Ctrl+Alt+2',
+    formatHeading3: 'Ctrl+Alt+3',
+    formatHeading4: 'Ctrl+Alt+4',
+    formatHeading5: 'Ctrl+Alt+5',
+    formatHeading6: 'Ctrl+Alt+6',
+    formatBulletList: 'Ctrl+Shift+8',
+    formatOrderedList: 'Ctrl+Shift+7',
+    formatTaskList: 'Ctrl+Shift+9',
     // One key for the command bar (it reopens in the mode last used); the two mode-specific keys are
     // opt-in now, a config that already saved Ctrl+Shift+B / Ctrl+Shift+E keeps them.
     commandBar: 'Ctrl+E',
@@ -382,8 +401,10 @@
     searchScraps: 'Cmd+Shift+F',
     replace: 'Cmd+Option+F',
     gotoLine: 'Cmd+G',
+    gotoHeading: 'Cmd+Shift+G',
     quickPick: 'Cmd+Shift+P',
     insertDate: 'Cmd+Shift+I',
+    toggleOutline: 'Cmd+Option+O',
     togglePreview: 'Cmd+P',
     previewToSide: 'Cmd+Option+V',
     toggleSplit: 'Cmd+\\',
@@ -417,6 +438,20 @@
     resultDelete: '',
     resultConfirm: '',
     commentToggle: 'Cmd+/',
+    formatBold: 'Cmd+B',
+    formatItalic: 'Cmd+I',
+    formatStrikethrough: 'Cmd+Shift+X',
+    formatInlineCode: 'Cmd+`',
+    formatLink: 'Cmd+Shift+L',
+    formatHeading1: 'Cmd+Option+1',
+    formatHeading2: 'Cmd+Option+2',
+    formatHeading3: 'Cmd+Option+3',
+    formatHeading4: 'Cmd+Option+4',
+    formatHeading5: 'Cmd+Option+5',
+    formatHeading6: 'Cmd+Option+6',
+    formatBulletList: 'Cmd+Shift+8',
+    formatOrderedList: 'Cmd+Shift+7',
+    formatTaskList: 'Cmd+Shift+9',
     commandBar: 'Cmd+E',
     runCliFilter: '',
     runAiCli: '',
@@ -757,7 +792,11 @@
     renderPiiStatus();
     updateActionStatus(); // also redraws the AI item (its label and popover, in the new language)
     if (btnTogglePreview) btnTogglePreview.title = isPreviewMode ? t('edit') : t('togglePreviewTitle');
+    if (btnOutline) btnOutline.title = t('outlineToggleTitle');
     if (btnToggleSplit) btnToggleSplit.title = t('splitViewTitle');
+    if (typeof outlineDrawer !== 'undefined' && outlineDrawer && typeof outlineDrawer.updateLabels === 'function') {
+      outlineDrawer.updateLabels();
+    }
     if (!deferHiddenModals) {
       renderProviderDetectLine(); // Settings > AI Models "Protocol: ...", written once when the dialog opened
       updateShortcutLabels();
@@ -799,6 +838,7 @@
   const btnOpenFolder = document.getElementById('btn-open-folder');
   const btnSaveFile = document.getElementById('btn-save-file');
   const btnTogglePreview = document.getElementById('btn-toggle-preview');
+  const btnOutline = document.getElementById('btn-outline');
   const btnToggleSplit = document.getElementById('btn-toggle-split');
   const btnPreviewSide = document.getElementById('btn-preview-side');
   const btnAgentSide = document.getElementById('btn-agent-side');
@@ -860,11 +900,11 @@
   // Lazy modal DOM accessors: hidden modals are hydrated on first open via ensureModalHydrated().
   const getSettingsModal = () => document.getElementById('settings-modal');
 
-  // Settings tab elements (5-tab architecture: general, model, agent, sync, shortcuts)
+  // Settings tab elements (5-tab architecture: general, model, media, tools, shortcuts)
   const getTabBtnGeneral = () => document.getElementById('tab-btn-general');
   const getTabBtnModel = () => document.getElementById('tab-btn-model');
-  const getTabBtnAgent = () => document.getElementById('tab-btn-agent') || document.getElementById('tab-btn-cli');
-  const getTabBtnSync = () => document.getElementById('tab-btn-sync') || document.getElementById('tab-btn-scraps');
+  const getTabBtnMedia = () => document.getElementById('tab-btn-media');
+  const getTabBtnTools = () => document.getElementById('tab-btn-tools') || document.getElementById('tab-btn-agent') || document.getElementById('tab-btn-cli');
   const getTabBtnShortcuts = () => document.getElementById('tab-btn-shortcuts');
   const btnHelp = document.getElementById('btn-help');
   const helpUpdateBadge = document.getElementById('help-update-badge');
@@ -872,14 +912,17 @@
   const helpMenuUpdate = document.getElementById('help-menu-update');
   const helpMenuUpdateText = document.getElementById('help-menu-update-text');
   const btnHelpMenuNotes = document.getElementById('help-menu-notes');
+  const btnHelpMenuWelcome = document.getElementById('help-menu-welcome');
+  const btnHelpMenuShortcuts = document.getElementById('help-menu-shortcuts');
+  const btnHelpMenuManual = document.getElementById('help-menu-manual');
   const btnHelpMenuAbout = document.getElementById('help-menu-about');
 
   const getPaneGeneral = () => document.getElementById('pane-general');
   const getPaneText = () => document.getElementById('pane-text'); // legacy fallback
   const getPaneImage = () => document.getElementById('pane-image'); // legacy fallback
   const getPaneModel = () => document.getElementById('pane-model');
-  const getPaneAgent = () => document.getElementById('pane-agent') || document.getElementById('pane-cli');
-  const getPaneSync = () => document.getElementById('pane-sync') || document.getElementById('pane-scraps');
+  const getPaneMedia = () => document.getElementById('pane-media');
+  const getPaneTools = () => document.getElementById('pane-tools') || document.getElementById('pane-agent') || document.getElementById('pane-cli');
   const getPaneShortcuts = () => document.getElementById('pane-shortcuts');
   const getShortcutsListBody = () => document.getElementById('shortcuts-list-body');
   const getBtnResetShortcuts = () => document.getElementById('btn-reset-shortcuts');
@@ -1267,6 +1310,10 @@
       'js/html_comments.js?v=1.0.1',
       'js/editor_zoom.js?v=1.0.1',
       'js/file_anchor.js?v=1.1.0',
+      'js/markdown_editing.js?v=1.0.0',
+    ],
+    outline: [
+      'js/doc_outline.js?v=1.0.0',
     ],
   };
 
@@ -1380,6 +1427,9 @@
           if (window.PreviewMarkdown) {
             window.PreviewMarkdown.installMathRules(mdInstance);
             window.PreviewMarkdown.installFootnoteRules(mdInstance);
+            if (typeof window.PreviewMarkdown.installHeadingAnchorRules === 'function') {
+              window.PreviewMarkdown.installHeadingAnchorRules(mdInstance);
+            }
           }
         }
         rendererLibsLoaded = true;
@@ -2300,6 +2350,81 @@
     else if (r.status === 'nothing') showMessage(t(r.reason === 'tags' ? 'commentToggleTagsOnly' : 'commentToggleNothing'), 2500);
   }
 
+  const MARKDOWN_FORMAT_ACTIONS = [
+    'formatBold', 'formatItalic', 'formatStrikethrough', 'formatInlineCode', 'formatLink',
+    'formatHeading1', 'formatHeading2', 'formatHeading3', 'formatHeading4', 'formatHeading5', 'formatHeading6',
+    'formatBulletList', 'formatOrderedList', 'formatTaskList'
+  ];
+
+  let editorToolsWarmScheduled = false;
+  function warmEditorToolsLazily() {
+    if (window.MarkdownEditing || editorToolsWarmScheduled) return;
+    editorToolsWarmScheduled = true;
+    const kick = () => {
+      if (!window.MarkdownEditing) {
+        ensureFeature('editorTools').catch(() => {});
+      }
+    };
+    if (typeof requestIdleCallback === 'function') {
+      requestIdleCallback(kick, { timeout: 1500 });
+    } else {
+      setTimeout(kick, 600);
+    }
+  }
+
+  function applyMarkdownEditResult(editor, r) {
+    if (!editor || !r) return false;
+    if (!r.noop) {
+      replaceRangeWithUndo(editor, r.start, r.end, r.replacement);
+    }
+    editor.setSelectionRange(r.selStart, r.selEnd);
+    onEditorInput(editor);
+    hideCursorAura(true);
+    triggerCursorAuraDebounced();
+    return true;
+  }
+
+  function executeMarkdownFormat(editor, action) {
+    if (!editor || !action) return;
+    if (!window.MarkdownEditing) {
+      ensureFeature('editorTools').then(() => {
+        if (window.MarkdownEditing) executeMarkdownFormat(editor, action);
+      }).catch(() => {});
+      return;
+    }
+    const r = window.MarkdownEditing.applyFormatAction(action, editor.value, editor.selectionStart, editor.selectionEnd);
+    if (!r) return;
+    editor.focus();
+    applyMarkdownEditResult(editor, r);
+  }
+
+  function markdownFormatPaletteCommands() {
+    const svg = (body) => '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + body + '</svg>';
+    const specs = [
+      ['formatBold', 'cmd_format_bold', 'cmdPaletteFormatBold', 'cmdPaletteFormatBoldDesc', '<path d="M6 4h8a4 4 0 0 1 4 4 4 4 0 0 1-4 4H6z"/><path d="M6 12h9a4 4 0 0 1 4 4 4 4 0 0 1-4 4H6z"/>'],
+      ['formatItalic', 'cmd_format_italic', 'cmdPaletteFormatItalic', 'cmdPaletteFormatItalicDesc', '<line x1="19" y1="4" x2="10" y2="4"/><line x1="14" y1="20" x2="5" y2="20"/><line x1="15" y1="4" x2="9" y2="20"/>'],
+      ['formatStrikethrough', 'cmd_format_strikethrough', 'cmdPaletteFormatStrikethrough', 'cmdPaletteFormatStrikethroughDesc', '<path d="M16 4H9a3 3 0 0 0-2.83 4"/><path d="M14 12a4 4 0 0 1 0 8H6"/><line x1="4" y1="12" x2="20" y2="12"/>'],
+      ['formatInlineCode', 'cmd_format_inline_code', 'cmdPaletteFormatInlineCode', 'cmdPaletteFormatInlineCodeDesc', '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>'],
+      ['formatLink', 'cmd_format_link', 'cmdPaletteFormatLink', 'cmdPaletteFormatLinkDesc', '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>'],
+      ['formatHeading1', 'cmd_format_h1', 'cmdPaletteFormatHeading1', 'cmdPaletteFormatHeading1Desc', '<path d="M4 12h8"/><path d="M4 18V6"/><path d="M12 18V6"/><path d="m17 12 3-2v8"/>'],
+      ['formatHeading2', 'cmd_format_h2', 'cmdPaletteFormatHeading2', 'cmdPaletteFormatHeading2Desc', '<path d="M4 12h8"/><path d="M4 18V6"/><path d="M12 18V6"/><path d="M21 18h-4c0-4 4-3 4-6 0-1.5-2-2.5-4-1"/>'],
+      ['formatHeading3', 'cmd_format_h3', 'cmdPaletteFormatHeading3', 'cmdPaletteFormatHeading3Desc', '<path d="M4 12h8"/><path d="M4 18V6"/><path d="M12 18V6"/><path d="M17.5 10.5c1.7-1 3.5 0 3.5 1.5a2 2 0 0 1-2 2"/><path d="M17 17.5c2 1.5 4 .3 4-1.5a2 2 0 0 0-2-2"/>'],
+      ['formatHeading4', 'cmd_format_h4', 'cmdPaletteFormatHeading4', 'cmdPaletteFormatHeading4Desc', '<path d="M4 12h8"/><path d="M4 18V6"/><path d="M12 18V6"/><path d="M17 10v4h4"/><path d="M21 10v8"/>'],
+      ['formatHeading5', 'cmd_format_h5', 'cmdPaletteFormatHeading5', 'cmdPaletteFormatHeading5Desc', '<path d="M4 12h8"/><path d="M4 18V6"/><path d="M12 18V6"/><path d="M21 10h-4v4h3a2 2 0 0 1 0 4h-3"/>'],
+      ['formatHeading6', 'cmd_format_h6', 'cmdPaletteFormatHeading6', 'cmdPaletteFormatHeading6Desc', '<path d="M4 12h8"/><path d="M4 18V6"/><path d="M12 18V6"/><circle cx="19" cy="16" r="2"/><path d="M20 10c-2 0-3 2-3 6"/>'],
+      ['formatBulletList', 'cmd_format_bullet_list', 'cmdPaletteFormatBulletList', 'cmdPaletteFormatBulletListDesc', '<line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/>'],
+      ['formatOrderedList', 'cmd_format_ordered_list', 'cmdPaletteFormatOrderedList', 'cmdPaletteFormatOrderedListDesc', '<line x1="10" y1="6" x2="21" y2="6"/><line x1="10" y1="12" x2="21" y2="12"/><line x1="10" y1="18" x2="21" y2="18"/><path d="M4 6h1v4"/><path d="M4 10h2"/><path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"/>'],
+      ['formatTaskList', 'cmd_format_task_list', 'cmdPaletteFormatTaskList', 'cmdPaletteFormatTaskListDesc', '<polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>']
+    ];
+    return specs.map((s) => ({
+      id: s[1],
+      title: t(s[2]),
+      desc: paletteDescWithShortcut(s[3], s[0]),
+      iconSvg: svg(s[4]),
+      action: () => executeMarkdownFormat(getActiveEditor(), s[0])
+    }));
+  }
+
   function getFormattedDateTime(format) {
     const now = new Date();
     const YYYY = now.getFullYear();
@@ -2477,6 +2602,7 @@
       editorEl.focus();
     }
     followAskBarToActiveTab();
+    scheduleOutlineRefresh();
   }
 
   window.getCurrentTabPath = function () {
@@ -3723,6 +3849,7 @@
     currentView = view;
     if (document.body && document.body.dataset) document.body.dataset.view = view;
     watchDesk(view === 'side' || view === 'preview');
+    scheduleOutlineRefresh();
     return view;
   }
 
@@ -3851,7 +3978,9 @@
 
       const onPointerMove = (moveEv) => {
         if (!isResizing) return;
-        const totalWidth = workspaceEl.getBoundingClientRect().width;
+        const wsStyle = window.getComputedStyle ? window.getComputedStyle(workspaceEl) : null;
+        const padRight = wsStyle ? (parseFloat(wsStyle.paddingRight) || 0) : 0;
+        const totalWidth = workspaceEl.getBoundingClientRect().width - padRight;
         if (totalWidth <= 0) return;
 
         // the room to share is the window minus the divider (24px in a pair of pages), clamped to 15..85%
@@ -4697,6 +4826,9 @@
       });
       dirtyRoots = result.dirtyElements;
       isFullRender = !!result.fullFallback;
+      if (!isFullRender && window.PreviewMarkdown && typeof window.PreviewMarkdown.deduplicateHeadingIds === 'function') {
+        window.PreviewMarkdown.deduplicateHeadingIds(targetPane);
+      }
     } else {
       const html = mdInstance.render(rawText);
       targetPane.innerHTML = html;
@@ -4902,6 +5034,20 @@
     renderMarkdownContentTo(secTab.content, secondaryPreviewPane, secTab);
   }
 
+  function isUnsafePreviewLocalPath(p) {
+    if (window.FileAnchor && typeof window.FileAnchor.isUnsafeLocalPath === 'function') {
+      return window.FileAnchor.isUnsafeLocalPath(p);
+    }
+    if (typeof p !== 'string') return true;
+    if (p.indexOf('\0') !== -1) return true;
+    const trimmed = p.trim();
+    if (!trimmed) return true;
+    if (/^[\\/]{2}|^[\\/]\?\?[\\/]/.test(trimmed)) return true;
+    const rest = /^[a-zA-Z]:/.test(trimmed) ? trimmed.slice(2) : trimmed;
+    if (rest.indexOf(':') !== -1) return true;
+    return false;
+  }
+
   // Intercept all in-preview link clicks to prevent in-webview navigation
   [previewPane, secondaryPreviewPane].forEach(pane => {
     if (!pane) return;
@@ -4910,19 +5056,42 @@
       if (link && (link.href || link.getAttribute('href'))) {
         e.preventDefault();
         const rawHref = link.getAttribute('href') || link.href;
-        if (rawHref.startsWith('http://') || rawHref.startsWith('https://') || rawHref.startsWith('vscode://')) {
+        const trimmedHref = String(rawHref || '').trim();
+        if (trimmedHref.startsWith('#')) {
+          const targetId = trimmedHref.slice(1);
+          if (targetId) {
+            scrollPreviewToAnchor(pane, targetId, { smooth: true });
+          }
+          return;
+        }
+        if (/^(https?:|vscode:)\/\//i.test(trimmedHref)) {
           if (window.backend && window.backend.openExternal) {
-            window.backend.openExternal(rawHref);
+            window.backend.openExternal(trimmedHref);
           } else {
-            window.open(rawHref, '_blank', 'noopener,noreferrer');
+            window.open(trimmedHref, '_blank', 'noopener,noreferrer');
           }
           return;
         }
 
-        // Local or relative file link: open directly in syki-sok tab!
-        let targetPath = rawHref;
-        if (targetPath.startsWith('file:///')) {
-          targetPath = decodeURIComponent(targetPath.replace(/^file:\/\/\/?/, ''));
+        // Local or relative file link: parse file:// URLs with the same rules as file_anchor.js
+        // and reject UNC/device/NUL/ADS paths before touching readFileByPath or openExternal.
+        let targetPath = trimmedHref;
+        if (/^file:\/\/[\\/]{2}/i.test(targetPath)) {
+          return;
+        }
+        if (/^file:\/\/\//i.test(targetPath)) {
+          try { targetPath = decodeURIComponent(targetPath.slice(8)); } catch (err) { targetPath = targetPath.slice(8); }
+        } else if (/^file:\/\/localhost[\\/]/i.test(targetPath)) {
+          try { targetPath = decodeURIComponent(targetPath.slice(17)); } catch (err) { targetPath = targetPath.slice(17); }
+        } else if (/^file:\/\/[a-zA-Z]:[\\/]/i.test(targetPath)) {
+          try { targetPath = decodeURIComponent(targetPath.slice(7)); } catch (err) { targetPath = targetPath.slice(7); }
+        } else if (/^file:\/\//i.test(targetPath)) {
+          return;
+        } else {
+          try { targetPath = decodeURIComponent(targetPath); } catch (err) { /* leave as-is */ }
+        }
+        if (isUnsafePreviewLocalPath(targetPath)) {
+          return;
         }
         // If relative path and current tab has a file path, resolve against current tab's folder
         const curTab = getActiveTab();
@@ -4932,6 +5101,9 @@
           if (dir) {
             targetPath = dir + sep + targetPath.replace(/[\\/]/g, sep);
           }
+        }
+        if (isUnsafePreviewLocalPath(targetPath)) {
+          return;
         }
 
         if (window.backend && window.backend.readFileByPath) {
@@ -7645,6 +7817,120 @@
     }
   }
 
+  let htmlExportLoadingPromise = null;
+  async function ensureHtmlExport() {
+    if (window.HtmlExport) return window.HtmlExport;
+    if (!htmlExportLoadingPromise) {
+      htmlExportLoadingPromise = loadScript('js/html_export.js').then(() => window.HtmlExport).catch((err) => {
+        htmlExportLoadingPromise = null;
+        throw err;
+      });
+    }
+    return htmlExportLoadingPromise;
+  }
+
+  async function renderMarkdownForExport(rawContent) {
+    await ensureRendererLibraries();
+    let rawText = rawContent == null ? '' : String(rawContent);
+    if (window.HtmlComments && rawText.indexOf('<!--') !== -1) {
+      rawText = window.HtmlComments.removeComments(rawText);
+    }
+    if (window.FileAnchor && typeof window.FileAnchor.stripHistoryLinks === 'function') {
+      rawText = window.FileAnchor.stripHistoryLinks(rawText);
+    }
+    if (mdInstance) {
+      return mdInstance.render(rawText);
+    }
+    return '<pre>' + escapeHtml(rawText) + '</pre>';
+  }
+
+  async function exportHtml() {
+    const tab = getActiveTab();
+    if (!tab) return;
+    const editor = getActiveEditor();
+    if (editor) tab.content = editor.value;
+
+    try {
+      const [htmlExport, bodyHtml] = await Promise.all([
+        ensureHtmlExport(),
+        renderMarkdownForExport(tab.content)
+      ]);
+      const baseTitle = (tab.title || t('untitled')).replace(/\.(md|markdown|txt)$/i, '');
+      const defaultHtmlName = baseTitle + '.html';
+      const lang = (config && config.general && config.general.language) || (document.documentElement && document.documentElement.lang) || 'en';
+      const htmlDoc = htmlExport.buildHtmlDocument(bodyHtml, baseTitle, { styled: true, lang });
+
+      if (!window.backend || typeof window.backend.exportHtmlAs !== 'function') {
+        const blob = new Blob([htmlDoc], { type: 'text/html;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = defaultHtmlName;
+        link.style.display = 'none';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showMessage(`${t('exportHtmlSuccess')}${defaultHtmlName}`, 3000);
+        return;
+      }
+
+      const res = await withNativeDialog(() => window.backend.exportHtmlAs(htmlDoc, defaultHtmlName));
+      if (res && res.path) {
+        showMessage(`${t('exportHtmlSuccess')}${res.title || defaultHtmlName}`, 3000);
+      }
+    } catch (e) {
+      showMessage(`${t('exportHtmlError')}${goErr(e.message || e)}`, 4000, { important: true });
+    }
+  }
+
+  async function copyAsRichText() {
+    const tab = getActiveTab();
+    if (!tab) return;
+    const editor = getActiveEditor();
+    if (editor) tab.content = editor.value;
+
+    const hasSelection = editor && editor.selectionStart !== editor.selectionEnd;
+    const sourceText = hasSelection ? editor.value.slice(editor.selectionStart, editor.selectionEnd) : tab.content;
+
+    try {
+      const [htmlExport, bodyHtml] = await Promise.all([
+        ensureHtmlExport(),
+        renderMarkdownForExport(sourceText)
+      ]);
+      const copied = await htmlExport.copyRichTextToClipboard(bodyHtml, sourceText);
+      if (copied) {
+        showMessage(t('copyRichTextSuccess'), 2500);
+      } else {
+        showMessage(t('copyRichTextError'), 3500, { important: true });
+      }
+    } catch (e) {
+      showMessage(`${t('copyRichTextError')}: ${goErr(e.message || e)}`, 4000, { important: true });
+    }
+  }
+
+  async function copyAsHtmlCode() {
+    const tab = getActiveTab();
+    if (!tab) return;
+    const editor = getActiveEditor();
+    if (editor) tab.content = editor.value;
+
+    const hasSelection = editor && editor.selectionStart !== editor.selectionEnd;
+    const sourceText = hasSelection ? editor.value.slice(editor.selectionStart, editor.selectionEnd) : tab.content;
+
+    try {
+      const bodyHtml = await renderMarkdownForExport(sourceText);
+      const copied = await copyTextToClipboard(bodyHtml);
+      if (copied) {
+        showMessage(t('copyHtmlCodeSuccess'), 2500);
+      } else {
+        showMessage(t('copyHtmlCodeError'), 3500, { important: true });
+      }
+    } catch (e) {
+      showMessage(`${t('copyHtmlCodeError')}: ${goErr(e.message || e)}`, 4000, { important: true });
+    }
+  }
+
   // Workspace Notes for Ambient Context & Search
   let workspaceRootPath = '';
   let workspaceNotes = [];
@@ -7704,14 +7990,24 @@
     }
   }
 
-  function toggleEncoding() {
+  function setEncoding(nextEncoding) {
     const tab = getActiveTab();
-    if (!tab) return;
-    tab.encoding = (tab.encoding === 'UTF-8') ? 'Shift_JIS' : 'UTF-8';
-    statEncoding.textContent = tab.encoding;
+    if (!tab) return false;
+    const target = nextEncoding === 'Shift_JIS' ? 'Shift_JIS' : 'UTF-8';
+    const current = tab.encoding || 'UTF-8';
+    if (current === target) return false;
+    tab.encoding = target;
+    if (statEncoding) statEncoding.textContent = tab.encoding;
     tab.isDirty = true;
     renderTabs();
     showMessage(t('encodingSwitched', { enc: tab.encoding }), 3000);
+    return true;
+  }
+
+  function toggleEncoding() {
+    const tab = getActiveTab();
+    if (!tab) return;
+    setEncoding((tab.encoding === 'UTF-8') ? 'Shift_JIS' : 'UTF-8');
   }
 
   // The AI item of the status bar (its label and its popover of switches) follows the config; see status_ai.js.
@@ -7784,6 +8080,8 @@
 
   function renderPiiStatus() {
     if (!statPii) return;
+    const cloud = isCloudEndpoint(config && config.text);
+    statPii.classList.toggle('hidden', !cloud);
     const on = isPiiMaskActive();
     statPii.classList.toggle('status-disabled', !on);
     statPii.setAttribute('aria-pressed', on ? 'true' : 'false');
@@ -7809,6 +8107,7 @@
       groups: current.groups
     });
     renderPiiStatus();
+    refreshStatusAI();
     syncPiiMaskSettingsUi();
     if (typeof showMessage === 'function') {
       showMessage(nextEnabled ? t('statPiiOnMsg') : t('statPiiOffMsg'), 2000);
@@ -7823,6 +8122,7 @@
       statHighContrast.textContent = on ? t('statHighContrastOn') : t('statHighContrastOff');
       statHighContrast.title = on ? t('statHighContrastOnTooltip') : t('statHighContrastTooltip');
       statHighContrast.setAttribute('aria-pressed', on ? 'true' : 'false');
+      statHighContrast.classList.toggle('hidden', !on);
     }
     const cfgBtn = document.getElementById('cfg-high-contrast');
     if (cfgBtn) {
@@ -8041,9 +8341,11 @@
       t,
       getConfig: () => config,
       isConfigured: () => isLlmConfigured(false),
+      isPiiActive: () => isPiiMaskActive(),
       actions: {
         prediction: toggleAutocomplete,
         voice: toggleVoiceRefine,
+        pii: togglePiiMask,
         openSettings: () => {
           openSettings('model');
         },
@@ -8217,6 +8519,11 @@
 
     // Schedule background memory trimming when editing idles
     scheduleMemoryTrim();
+
+    // Debounced outline refresh only when drawer is open (zero cost when closed)
+    if (outlineDrawer && outlineDrawer.isOpen()) {
+      scheduleOutlineRefresh();
+    }
   }
 
   editorEl.addEventListener('compositionstart', () => {
@@ -8377,6 +8684,7 @@
     updatePaneFocusClasses();
     scheduleUpdateStatusBar();
     triggerCursorAuraDebounced();
+    warmEditorToolsLazily();
   });
   editorEl.addEventListener('blur', () => {
     hideCursorAura(true);
@@ -8462,6 +8770,7 @@
       updatePaneFocusClasses();
       scheduleUpdateStatusBar();
       triggerCursorAuraDebounced();
+      warmEditorToolsLazily();
     });
 
     editorSecondary.addEventListener('click', () => {
@@ -8493,12 +8802,13 @@
       hideCursorAura(true);
     });
 
-    // Tab / Shift+Tab indent-unindent parity with the primary editor (see
-    // applyTabIndent()). Ghost text / IME suggestion acceptance is deliberately
-    // NOT wired here: that overlay (#ghost-overlay) only ever renders over the
-    // primary pane, so there is nothing for the secondary pane to accept.
+    // Smart Enter list continuation, Tab/Shift+Tab indent-unindent, and selection auto-pairing
+    // parity with the primary editor. Ghost text / IME suggestion acceptance is deliberately
+    // NOT wired here: that overlay (#ghost-overlay) only ever renders over the primary pane.
     editorSecondary.addEventListener('keydown', (e) => {
-      if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (handleEditorSmartKeydown(editorSecondary, e)) return;
+      const isTabKey = e.key === 'Tab' || (e.code === 'Tab' && !e.isComposing);
+      if (isTabKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
         applyTabIndent(editorSecondary, e);
       }
     });
@@ -8725,8 +9035,40 @@
 
   editorEl.addEventListener('paste', (e) => handleEditorPaste(e, editorEl));
 
+  // Smart Enter list continuation and selection auto-pairing shared across #editor and #editor-secondary.
+  // Zero synchronous layout reads, zero DOM queries, zero IPC calls.
+  function handleEditorSmartKeydown(ed, e) {
+    if (!ed || !e) return false;
+    if (e.isComposing || e.keyCode === 229) return false;
+
+    if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      handleZenkakuGuardOnCompositionEnd(ed);
+      syncCodeBlockIMEMode(ed);
+      if (!e.shiftKey && window.MarkdownEditing && ed.selectionStart === ed.selectionEnd) {
+        const cont = window.MarkdownEditing.computeEnterContinuation(ed.value, ed.selectionStart, ed.selectionEnd);
+        if (cont) {
+          e.preventDefault();
+          applyMarkdownEditResult(ed, cont);
+          return true;
+        }
+      }
+      return false;
+    }
+
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && ed.selectionStart < ed.selectionEnd && window.MarkdownEditing) {
+      const paired = window.MarkdownEditing.computeSelectionAutoPair(ed.value, ed.selectionStart, ed.selectionEnd, e.key);
+      if (paired) {
+        e.preventDefault();
+        applyMarkdownEditResult(ed, paired);
+        return true;
+      }
+    }
+
+    return false;
+  }
+
   // Tab / Shift+Tab indent-unindent, shared by both editor panes (see the
-  // editorSecondary keydown listener below). Ghost-text / IME-suggestion
+  // editorSecondary keydown listener above). Ghost-text / IME-suggestion
   // acceptance on Tab is intentionally NOT part of this shared function: that
   // overlay only exists for the primary editor (#ghost-overlay is a single,
   // primary-pane-only element — see ghostOverlayEl), so there is nothing for
@@ -8740,6 +9082,17 @@
     const tabSpaces = '    '; // 4 spaces for markdown indentation
 
     if (start === end) {
+      if (window.MarkdownEditing) {
+        const listIndent = window.MarkdownEditing.computeListTabIndent(val, start, end, e.shiftKey);
+        if (listIndent) {
+          if (!listIndent.noop) {
+            replaceRangeWithUndo(ed, listIndent.start, listIndent.end, listIndent.replacement);
+            ed.setSelectionRange(listIndent.selStart, listIndent.selEnd);
+            onEditorInput(ed);
+          }
+          return;
+        }
+      }
       if (!e.shiftKey) {
         // Insert 4 spaces at cursor with undo history support
         insertTextWithUndo(tabSpaces, ed);
@@ -8786,14 +9139,11 @@
     onEditorInput(ed);
   }
 
-  // Editor specific keydown (Tab key & Shift+Tab handling to keep focus inside editor)
+  // Editor specific keydown (Smart Enter/Auto-pair, Tab key & Shift+Tab handling to keep focus inside editor)
   editorEl.addEventListener('keydown', (e) => {
     hideCursorAura(false);
 
-    if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      handleZenkakuGuardOnCompositionEnd(editorEl);
-      syncCodeBlockIMEMode(editorEl);
-    }
+    if (handleEditorSmartKeydown(editorEl, e)) return;
 
     const isTabKey = e.key === 'Tab' || (e.code === 'Tab' && !e.isComposing);
     if (isTabKey) {
@@ -9083,15 +9433,18 @@
   // The width of the pinned strip, dragged at its edge: --tab-pinned-w on the page (css/style.css), kept in the browser's storage as a
   // per-person convenience. The least width and the "let go" point are TabStrip's (pinnedWidth).
   const TAB_WIDTH_KEY = 'syki-tabs-pinned-w';
-  function setPinnedWidth(px) {
-    const root = document.documentElement;
-    if (root && root.style && typeof root.style.setProperty === 'function') root.style.setProperty('--tab-pinned-w', px + 'px');
+  function syncTabResizerAria(px) {
     const handle = document.getElementById('tab-index-resizer');
-    if (handle) {
+    if (handle && window.TabStrip) {
       handle.setAttribute('aria-valuenow', String(px));
       handle.setAttribute('aria-valuemin', String(window.TabStrip.PINNED_MIN));
       handle.setAttribute('aria-valuemax', String(window.TabStrip.PINNED_MAX));
     }
+  }
+  function setPinnedWidth(px) {
+    const root = document.documentElement;
+    if (root && root.style && typeof root.style.setProperty === 'function') root.style.setProperty('--tab-pinned-w', px + 'px');
+    syncTabResizerAria(px);
   }
   function initTabResizer() {
     const handle = document.getElementById('tab-index-resizer');
@@ -9104,6 +9457,7 @@
       if (isFinite(n)) saved = TS.pinnedWidth(n).width;
     } catch (_) {}
     if (saved !== TS.PINNED_DEFAULT) setPinnedWidth(saved); // the default is the CSS's own 200px: nothing to write at start-up
+    else syncTabResizerAria(saved);
     const remember = (px) => { try { localStorage.setItem(TAB_WIDTH_KEY, String(px)); } catch (_) {} };
 
     let dragging = false;
@@ -9775,8 +10129,12 @@
 
   // The one-time model choice (first_run.js; docs/design/first-run.md, UX review A2): the first time the bar opens while no
   // text model is set up yet and no choice was made, it offers: install syki-lite, connect Ollama, use a cloud key, or later.
-  // Once general.aiChoiceMade is set this is one flag test per open.
+  // Clicking "Later" dismisses for the current session only; general.aiChoiceMade is persisted once the user saves a configured
+  // model in Settings or runs an Ask AI query.
+  let aiChoiceDismissedForSession = false;
+
   function aiChoiceNeeded() {
+    if (aiChoiceDismissedForSession) return false;
     if (window.FirstRun) return !!window.FirstRun.shouldOfferAiChoice(config.general, config.text);
     if (config.general && config.general.aiChoiceMade) return false;
     const tcfg = config.text || {};
@@ -9787,39 +10145,48 @@
     if (inlinePromptChoice) inlinePromptChoice.classList.toggle('hidden', !on);
   }
 
-  // Any answer to the choice - or going ahead with the default by running the bar - is remembered in general.aiChoiceMade.
+  // Persist general.aiChoiceMade once the user completes setup or runs an Ask AI query.
   function markAiChoiceMade() {
+    aiChoiceDismissedForSession = true;
     setInlinePromptChoiceState(false);
     if (!config.general || config.general.aiChoiceMade === true) return;
     config.general.aiChoiceMade = true;
     savePersistentConfig();
   }
 
-  // Settings > AI Models with the part the person chose in view: 'local' selects Ollama and focuses the model field,
-  // 'cloud' selects Gemini and focuses the API key field, and 'text' focuses the base URL field. Sections the compact view
-  // folded are opened first.
+  const LOCAL_OR_UNSET_TEXT_PROVIDERS = new Set(['', 'custom', 'syki-lite', 'ollama', 'lmstudio']);
+
+  // Settings > AI Models with the connection card in view: 'local' scrolls the provider card into view, refreshes the
+  // syki-lite box, and focuses #cfg-text-provider; 'cloud' scrolls the same card into view and focuses #cfg-text-provider
+  // when a local/unset provider is active or #cfg-api-key when a cloud provider is already selected.
   async function openAiModelsSettings(part) {
     closeAskBarForSettings();
     await openSettings('model');
     const provSel = document.getElementById('cfg-text-provider');
-    if (provSel && (part === 'local' || part === 'cloud')) {
-      const targetProvider = part === 'local' ? 'ollama' : 'gemini';
-      if (provSel.value !== targetProvider) {
-        provSel.value = targetProvider;
-      }
-      provSel.dispatchEvent(new Event('change', { bubbles: true }));
+    if (part === 'local' && typeof refreshLiteLocalUi === 'function') {
+      refreshLiteLocalUi();
     }
-    const anchor = document.getElementById('cfg-base-url');
+    const anchor = (part === 'local' || part === 'cloud')
+      ? ((provSel && provSel.closest && provSel.closest('.ai-frame-card')) || provSel || document.getElementById('cfg-base-url'))
+      : document.getElementById('cfg-base-url');
     if (anchor) {
       for (let n = anchor; n; n = n.parentElement) {
         if (n.tagName === 'DETAILS') n.open = true;
       }
-      const block = anchor.parentElement ? anchor.parentElement : anchor;
+      const block = (anchor.classList && anchor.classList.contains('ai-frame-card'))
+        ? anchor
+        : (anchor.parentElement ? anchor.parentElement : anchor);
       if (typeof block.scrollIntoView === 'function') block.scrollIntoView({ block: 'start' });
     }
     // openSettings() moves focus to its first tab after 50 ms; the field the person asked for gets it after that.
     setTimeout(() => {
-      const targetId = part === 'cloud' ? 'cfg-api-key' : (part === 'local' ? 'cfg-model' : 'cfg-base-url');
+      let targetId = 'cfg-base-url';
+      if (part === 'local') {
+        targetId = 'cfg-text-provider';
+      } else if (part === 'cloud') {
+        const curProv = provSel ? String(provSel.value || '').trim() : '';
+        targetId = LOCAL_OR_UNSET_TEXT_PROVIDERS.has(curProv) ? 'cfg-text-provider' : 'cfg-api-key';
+      }
       const field = document.getElementById(targetId);
       if (field) field.focus({ preventScroll: true });
     }, 80);
@@ -10045,8 +10412,8 @@
       showMessage(t('askTargetMoved'), 5000);
       return;
     }
-    // Going ahead with the default model answers the one-time choice too.
-    if ((instruction || ctx.target.text) && aiChoiceNeeded()) markAiChoiceMade();
+    // Running an Ask AI query retires the one-time setup choice permanently.
+    if ((instruction || ctx.target.text) && config.general && config.general.aiChoiceMade !== true) markAiChoiceMade();
 
     // Collect-only mode: the caller turns the instruction into a task line and runs it.
     if (ctx.onSubmit) {
@@ -10492,9 +10859,15 @@
       }
     };
   }
-  if (btnAiChoiceLocal) btnAiChoiceLocal.onclick = () => { markAiChoiceMade(); openAiModelsSettings('local'); };
-  if (btnAiChoiceCloud) btnAiChoiceCloud.onclick = () => { markAiChoiceMade(); openAiModelsSettings('cloud'); };
-  if (btnAiChoiceLater) btnAiChoiceLater.onclick = () => { markAiChoiceMade(); if (inlinePromptInput) inlinePromptInput.focus(); };
+  if (btnAiChoiceLocal) btnAiChoiceLocal.onclick = () => { openAiModelsSettings('local'); };
+  if (btnAiChoiceCloud) btnAiChoiceCloud.onclick = () => { openAiModelsSettings('cloud'); };
+  if (btnAiChoiceLater) {
+    btnAiChoiceLater.onclick = () => {
+      aiChoiceDismissedForSession = true;
+      setInlinePromptChoiceState(false);
+      if (inlinePromptInput) inlinePromptInput.focus();
+    };
+  }
 
   // --- Command bar (Ctrl+E): a shell filter over the selection, or AI that writes the command ---
   const CLI_PRESET_SNIPPETS = [
@@ -12059,6 +12432,8 @@ OUTPUT FORMAT:
   // --- Quick Pick Palette & Fast Fuzzy Search (Ctrl+Shift+P / Ctrl+P) ---
   let quickPickItems = [];
   let quickPickSelectedIndex = 0;
+  let quickPickMode = 'all'; // 'all' | 'headings'
+  let quickPickHeadingsLoading = false;
 
   // The things a newcomer looks for first and the palette used to lack.
   function basicPaletteCommands() {
@@ -12101,6 +12476,20 @@ OUTPUT FORMAT:
         action: () => openAboutDialog()
       },
       {
+        id: 'cmd_welcome_note',
+        title: t('cmdPaletteWelcomeNote'),
+        desc: t('cmdPaletteWelcomeNoteDesc'),
+        iconSvg: icon('<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>'),
+        action: () => openWelcomeNoteTab()
+      },
+      {
+        id: 'cmd_online_manual',
+        title: t('cmdPaletteOnlineManual'),
+        desc: t('cmdPaletteOnlineManualDesc'),
+        iconSvg: icon('<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/>'),
+        action: () => openOnlineManual()
+      },
+      {
         id: 'cmd_save',
         title: t('cmdPaletteSave'),
         desc: paletteDescWithShortcut('cmdPaletteSaveDesc', 'saveFile'),
@@ -12141,6 +12530,20 @@ OUTPUT FORMAT:
         desc: t('cmdPalettePreviewSideDesc', { sc: getShortcutDisplay('previewToSide', isMac ? 'Cmd+Option+V' : 'Ctrl+Alt+V') }),
         iconSvg: icon('<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>'),
         action: () => openPreviewToSide()
+      },
+      {
+        id: 'cmd_toggle_outline',
+        title: t('cmdPaletteToggleOutline'),
+        desc: t('cmdPaletteToggleOutlineDesc', { sc: getShortcutDisplay('toggleOutline', isMac ? 'Cmd+Option+O' : 'Ctrl+Alt+O') }),
+        iconSvg: icon('<line x1="4" y1="6" x2="20" y2="6"/><line x1="8" y1="12" x2="20" y2="12"/><line x1="8" y1="18" x2="17" y2="18"/>'),
+        action: () => toggleOutlineDrawer()
+      },
+      {
+        id: 'cmd_goto_heading',
+        title: t('cmdPaletteGotoHeading'),
+        desc: t('cmdPaletteGotoHeadingDesc', { sc: getShortcutDisplay('gotoHeading', isMac ? 'Cmd+Shift+G' : 'Ctrl+Shift+G') }),
+        iconSvg: icon('<line x1="4" y1="9" x2="20" y2="9"/><line x1="4" y1="15" x2="20" y2="15"/><line x1="10" y1="3" x2="8" y2="21"/><line x1="16" y1="3" x2="14" y2="21"/>'),
+        action: () => openQuickPick('headings')
       },
       {
         id: 'cmd_agent_side',
@@ -12215,11 +12618,7 @@ OUTPUT FORMAT:
       } else if (e.key === 'Enter') {
         if (isImeComposingKey(e)) return; // the Enter that confirms a conversion must not run the first command
         e.preventDefault();
-        const filter = (quickPickInput.value || '').trim().toLowerCase();
-        const matched = quickPickItems.filter(item => {
-          if (!filter) return true;
-          return item.title.toLowerCase().includes(filter) || (item.desc && item.desc.toLowerCase().includes(filter));
-        });
+        const matched = getQuickPickFilteredItems();
         if (matched.length > 0 && matched[quickPickSelectedIndex]) {
           closeQuickPick();
           matched[quickPickSelectedIndex].action();
@@ -12376,12 +12775,34 @@ OUTPUT FORMAT:
         iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="8 6 3 12 8 18"/><polyline points="16 6 21 12 16 18"/><line x1="14" y1="4" x2="10" y2="20"/></svg>',
         action: () => executeToggleComment(getActiveEditor())
       },
+      ...markdownFormatPaletteCommands(),
       {
         id: 'cmd_export_plain',
         title: t('cmdPaletteExportPlain'),
         desc: t('cmdPaletteExportPlainDesc'),
         iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>',
         action: () => exportPlainText()
+      },
+      {
+        id: 'cmd_export_html',
+        title: t('cmdPaletteExportHtml'),
+        desc: t('cmdPaletteExportHtmlDesc'),
+        iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>',
+        action: () => exportHtml()
+      },
+      {
+        id: 'cmd_copy_rich_text',
+        title: t('cmdPaletteCopyRichText'),
+        desc: t('cmdPaletteCopyRichTextDesc'),
+        iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+        action: () => copyAsRichText()
+      },
+      {
+        id: 'cmd_copy_html_code',
+        title: t('cmdPaletteCopyHtmlCode'),
+        desc: t('cmdPaletteCopyHtmlCodeDesc'),
+        iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>',
+        action: () => copyAsHtmlCode()
       },
       {
         id: 'cmd_toggle_zen',
@@ -12440,10 +12861,20 @@ OUTPUT FORMAT:
 
     const quickPickInput = getQuickPickInput();
     if (!quickPickModal || !quickPickInput) return;
+    quickPickMode = mode === 'headings' ? 'headings' : 'all';
+    if (quickPickMode === 'headings' && !window.DocOutline) {
+      await ensureFeature('outline');
+    }
     quickPickItems = [...baseCommands, ...recentCommands, ...noteCommands];
     quickPickSelectedIndex = 0;
     quickPickInput.value = '';
-    quickPickInput.placeholder = t('cmdPalettePlaceholder');
+    quickPickInput.placeholder = quickPickMode === 'headings'
+      ? t('cmdPaletteHeadingsPlaceholder')
+      : t('cmdPalettePlaceholder');
+    const badgeEl = quickPickModal.querySelector('.inline-prompt-badge');
+    if (badgeEl) {
+      badgeEl.textContent = quickPickMode === 'headings' ? t('badgeHeadings') : t('badgeCommands');
+    }
     if (quickPickCombobox) quickPickCombobox.setExpanded(true);
     renderQuickPickList({ announce: true });
 
@@ -12452,26 +12883,83 @@ OUTPUT FORMAT:
     quickPickInput.select();
   }
 
+  function isQuickPickHeadingFilterActive() {
+    if (quickPickMode === 'headings') return true;
+    const quickPickInput = getQuickPickInput();
+    const raw = quickPickInput ? String(quickPickInput.value || '').trimStart() : '';
+    return raw.startsWith('@');
+  }
+
+  function buildQuickPickHeadingItems(filterQuery) {
+    if (!window.DocOutline) return [];
+    const headings = window.DocOutline.parseHeadings(getOutlineSourceContent());
+    const filtered = window.DocOutline.filterHeadings(headings, filterQuery);
+    return filtered.map((h) => ({
+      id: `heading_${h.line}_${h.slug}`,
+      title: h.text,
+      desc: `H${h.level} · Ln ${h.line}`,
+      headingLevel: h.level,
+      iconHtml: `<span class="quick-pick-heading-badge">H${h.level}</span>`,
+      action: () => jumpToHeading(h)
+    }));
+  }
+
+  function getQuickPickFilteredItems() {
+    const quickPickInput = getQuickPickInput();
+    const raw = quickPickInput ? String(quickPickInput.value || '') : '';
+    if (isQuickPickHeadingFilterActive()) {
+      const trimmed = raw.trimStart();
+      const query = trimmed.startsWith('@') ? trimmed.slice(1).trim() : trimmed.trim();
+      return buildQuickPickHeadingItems(query);
+    }
+    const filter = raw.trim().toLowerCase();
+    return quickPickItems.filter(item => {
+      if (!filter) return true;
+      return item.title.toLowerCase().includes(filter) || (item.desc && item.desc.toLowerCase().includes(filter));
+    });
+  }
+
   function closeQuickPick() {
     if (quickPickCombobox) quickPickCombobox.setExpanded(false);
     const quickPickModal = getQuickPickModal();
     if (quickPickModal) quickPickModal.classList.add('hidden');
+    quickPickMode = 'all';
     // Back to the pane the person was working in: the palette's command runs right after this and acts on the focused pane
     // (focusing #editor would make the left pane the working one and send the command to the wrong note).
-    (getActiveEditor() || editorEl).focus();
+    if (!isPreviewMode) {
+      (getActiveEditor() || editorEl).focus();
+    }
   }
 
   function renderQuickPickList(opts) {
     const quickPickList = getQuickPickList();
     const quickPickInput = getQuickPickInput();
+    const quickPickModal = getQuickPickModal();
     if (!quickPickList || !quickPickInput) return;
     const shouldAnnounce = !(opts && opts.announce === false);
-    const filter = (quickPickInput.value || '').trim().toLowerCase();
+    const headingMode = isQuickPickHeadingFilterActive();
+    const badgeEl = quickPickModal ? quickPickModal.querySelector('.inline-prompt-badge') : null;
+    if (badgeEl) {
+      badgeEl.textContent = headingMode ? t('badgeHeadings') : t('badgeCommands');
+    }
 
-    const matched = quickPickItems.filter(item => {
-      if (!filter) return true;
-      return item.title.toLowerCase().includes(filter) || (item.desc && item.desc.toLowerCase().includes(filter));
-    });
+    if (headingMode && !window.DocOutline) {
+      if (!quickPickHeadingsLoading) {
+        quickPickHeadingsLoading = true;
+        ensureFeature('outline').then(() => {
+          quickPickHeadingsLoading = false;
+          if (quickPickModal && !quickPickModal.classList.contains('hidden')) {
+            renderQuickPickList({ announce: true });
+          }
+        }).catch(() => {
+          quickPickHeadingsLoading = false;
+        });
+      }
+      quickPickList.innerHTML = `<div role="presentation" style="padding: 12px 16px; color: var(--text-muted); font-size: 13px;">${escapeHtml(t('rendererLoading'))}</div>`;
+      return;
+    }
+
+    const matched = getQuickPickFilteredItems();
 
     quickPickList.innerHTML = '';
     if (matched.length === 0) {
@@ -12487,9 +12975,15 @@ OUTPUT FORMAT:
     matched.forEach((item, idx) => {
       const el = document.createElement('div');
       el.className = `quick-pick-item ${idx === quickPickSelectedIndex ? 'active' : ''}`;
+      if (item.headingLevel && item.headingLevel > 1) {
+        el.style.paddingLeft = `${14 + Math.min(item.headingLevel - 1, 5) * 12}px`;
+      }
+      const iconMarkup = item.iconHtml
+        ? `<span class="quick-pick-item-icon" aria-hidden="true">${item.iconHtml}</span>`
+        : (item.iconSvg ? `<span class="quick-pick-item-icon" aria-hidden="true">${item.iconSvg}</span>` : '');
       el.innerHTML = `
         <div class="quick-pick-item-main">
-          ${item.iconSvg ? `<span class="quick-pick-item-icon" aria-hidden="true">${item.iconSvg}</span>` : ''}
+          ${iconMarkup}
           <div class="quick-pick-item-content">
             <div class="quick-pick-item-title">${escapeHtml(item.title)}</div>
             ${item.desc ? `<div class="quick-pick-item-desc">${escapeHtml(item.desc)}</div>` : ''}
@@ -13497,6 +13991,260 @@ OUTPUT FORMAT:
     closeGotoLineModal();
   }
 
+  // --- Pinnable Document Outline Drawer & Multi-View Heading Jump ---
+  const OUTLINE_PIN_STORAGE_KEY = 'syki_outline_pinned_v1';
+  let outlineDrawer = null;
+  let outlineRefreshTimer = null;
+  let outlineActiveTimer = null;
+  let outlinePinned = false;
+  try {
+    outlinePinned = localStorage.getItem(OUTLINE_PIN_STORAGE_KEY) === '1';
+  } catch (e) { /* ignore storage errors */ }
+
+  function getOutlineSourceContent() {
+    const view = window.ViewLayout
+      ? window.ViewLayout.viewOf({ isPreviewMode, isSplitMode, secondaryViewMode })
+      : 'page';
+    if (view === 'pair' && activePane === 'secondary' && editorSecondary) {
+      return editorSecondary.value || '';
+    }
+    if (editorEl) return editorEl.value || '';
+    const tab = getActiveTab();
+    return tab ? (tab.content || '') : '';
+  }
+
+  function getCurrentEditorLine() {
+    const editor = getActiveEditor() || editorEl;
+    if (!editor) return 1;
+    const text = editor.value || '';
+    const pos = Math.max(0, Math.min(text.length, editor.selectionStart || 0));
+    let line = 1;
+    for (let i = 0; i < pos; i++) {
+      if (text.charCodeAt(i) === 10) line++;
+    }
+    return line;
+  }
+
+  function findAnchorElementInPane(pane, rawId) {
+    if (!pane || !rawId) return null;
+    const candidates = [rawId];
+    try {
+      const decoded = decodeURIComponent(rawId);
+      if (decoded && decoded !== rawId) candidates.push(decoded);
+    } catch (e) { /* ignore malformed URI sequences */ }
+    for (let c = 0; c < candidates.length; c++) {
+      const id = candidates[c];
+      const byAttr = pane.querySelectorAll('[id]');
+      for (let i = 0; i < byAttr.length; i++) {
+        if (byAttr[i].id === id) return byAttr[i];
+      }
+    }
+    return null;
+  }
+
+  let outlineScrollSyncTimer = null;
+  function suppressPreviewScrollSync(durationMs) {
+    isSyncingPreviewScroll = true;
+    isSyncingEditorScroll = true;
+    if (outlineScrollSyncTimer) clearTimeout(outlineScrollSyncTimer);
+    outlineScrollSyncTimer = setTimeout(() => {
+      outlineScrollSyncTimer = null;
+      isSyncingPreviewScroll = false;
+      isSyncingEditorScroll = false;
+    }, durationMs || 450);
+  }
+
+  function scrollPreviewToAnchor(pane, slug, opts) {
+    if (!pane || !slug) return false;
+    const target = findAnchorElementInPane(pane, slug);
+    if (!target) return false;
+    const paneRect = pane.getBoundingClientRect();
+    const targetRect = target.getBoundingClientRect();
+    const headerInset = 52; // keep heading cleanly below the floating header bar
+    const nextTop = Math.max(0, pane.scrollTop + (targetRect.top - paneRect.top) - headerInset);
+    const reduceMotion = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const smooth = !!(opts && opts.smooth && !reduceMotion);
+    if (pane === secondaryPreviewPane) {
+      suppressPreviewScrollSync(smooth ? 550 : 80);
+    }
+    const behavior = smooth ? 'smooth' : 'auto';
+    if (typeof pane.scrollTo === 'function') {
+      pane.scrollTo({ top: nextTop, behavior: behavior });
+    } else {
+      pane.scrollTop = nextTop;
+    }
+    return true;
+  }
+
+  function jumpToHeading(heading) {
+    if (!heading) return;
+    const view = window.ViewLayout
+      ? window.ViewLayout.viewOf({ isPreviewMode, isSplitMode, secondaryViewMode })
+      : 'page';
+
+    if (view === 'side' && secondaryPreviewPane) {
+      suppressPreviewScrollSync(550);
+    }
+    if (view === 'page' || view === 'pair' || view === 'side' || view === 'agent') {
+      gotoLineNumber(heading.line);
+    }
+    if (view === 'side' && secondaryPreviewPane) {
+      scrollPreviewToAnchor(secondaryPreviewPane, heading.slug, { smooth: true });
+    } else if (view === 'preview' && previewPane) {
+      scrollPreviewToAnchor(previewPane, heading.slug, { smooth: true });
+    }
+
+    if (outlineDrawer && outlineDrawer.isOpen() && window.DocOutline) {
+      const list = outlineDrawer.getHeadings();
+      const idx = list.findIndex((h) => h.line === heading.line && h.slug === heading.slug);
+      if (idx >= 0) outlineDrawer.setActiveIndex(idx);
+    }
+  }
+
+  function applyOutlinePinnedState(pinned) {
+    outlinePinned = !!pinned;
+    try {
+      localStorage.setItem(OUTLINE_PIN_STORAGE_KEY, outlinePinned ? '1' : '0');
+    } catch (e) { /* ignore storage errors */ }
+    const active = !!(outlineDrawer && outlineDrawer.isOpen() && outlinePinned);
+    document.body.classList.toggle('outline-pinned', active);
+    if (isSplitMode) applySplitRatio();
+  }
+
+  function syncOutlineButtonState() {
+    if (!btnOutline) return;
+    const open = !!(outlineDrawer && outlineDrawer.isOpen());
+    btnOutline.classList.toggle('active', open);
+    btnOutline.setAttribute('aria-pressed', open ? 'true' : 'false');
+  }
+
+  function computeActiveOutlineIndex(headings) {
+    if (!window.DocOutline || !Array.isArray(headings) || headings.length === 0) return -1;
+    const view = window.ViewLayout
+      ? window.ViewLayout.viewOf({ isPreviewMode, isSplitMode, secondaryViewMode })
+      : 'page';
+    if (view === 'preview' && previewPane) {
+      return findActiveHeadingIndexFromPreview(previewPane, headings);
+    }
+    return window.DocOutline.findActiveHeadingIndex(headings, getCurrentEditorLine());
+  }
+
+  function findActiveHeadingIndexFromPreview(pane, headings) {
+    if (!pane || !headings || headings.length === 0) return -1;
+    const paneTop = pane.getBoundingClientRect().top + 72;
+    let activeIdx = 0;
+    for (let i = 0; i < headings.length; i++) {
+      const el = findAnchorElementInPane(pane, headings[i].slug);
+      if (!el) continue;
+      if (el.getBoundingClientRect().top <= paneTop) {
+        activeIdx = i;
+      } else {
+        break;
+      }
+    }
+    return activeIdx;
+  }
+
+  function refreshOutlineNow() {
+    if (!outlineDrawer || !outlineDrawer.isOpen() || !window.DocOutline) return;
+    const headings = window.DocOutline.parseHeadings(getOutlineSourceContent());
+    const activeIdx = computeActiveOutlineIndex(headings);
+    outlineDrawer.render(headings, activeIdx);
+  }
+
+  function scheduleOutlineRefresh() {
+    if (!outlineDrawer || !outlineDrawer.isOpen()) return;
+    if (outlineRefreshTimer) clearTimeout(outlineRefreshTimer);
+    outlineRefreshTimer = setTimeout(() => {
+      outlineRefreshTimer = null;
+      refreshOutlineNow();
+    }, 150);
+  }
+
+  function scheduleOutlineActiveSync(fromPreviewPane) {
+    if (!outlineDrawer || !outlineDrawer.isOpen() || !window.DocOutline) return;
+    if (outlineActiveTimer) clearTimeout(outlineActiveTimer);
+    outlineActiveTimer = setTimeout(() => {
+      outlineActiveTimer = null;
+      if (!outlineDrawer || !outlineDrawer.isOpen()) return;
+      const headings = outlineDrawer.getHeadings();
+      if (!headings || headings.length === 0) return;
+      const nextIdx = fromPreviewPane
+        ? findActiveHeadingIndexFromPreview(fromPreviewPane, headings)
+        : window.DocOutline.findActiveHeadingIndex(headings, getCurrentEditorLine());
+      outlineDrawer.setActiveIndex(nextIdx);
+    }, 120);
+  }
+
+  async function ensureOutlineDrawer() {
+    await ensureDeferredBootCss();
+    await ensureFeature('outline');
+    if (!outlineDrawer && window.DocOutline && typeof window.DocOutline.createOutlineDrawer === 'function') {
+      outlineDrawer = window.DocOutline.createOutlineDrawer({
+        doc: document,
+        mountTarget: workspaceEl || document.body,
+        t: t,
+        initialPinned: outlinePinned,
+        onSelect: (heading) => {
+          jumpToHeading(heading);
+        },
+        onPinChange: (pinned) => {
+          applyOutlinePinnedState(pinned);
+        },
+        onClose: (closeOpts) => {
+          document.body.classList.remove('outline-pinned');
+          if (isSplitMode) applySplitRatio();
+          syncOutlineButtonState();
+          if (closeOpts && closeOpts.restoreFocus && !isPreviewMode) {
+            const ed = getActiveEditor() || editorEl;
+            if (ed) ed.focus();
+          }
+        }
+      });
+    }
+    return outlineDrawer;
+  }
+
+  async function openOutlineDrawer(opts) {
+    const drawer = await ensureOutlineDrawer();
+    if (!drawer) return;
+    drawer.open({ focusList: !!(opts && opts.focusList) });
+    document.body.classList.toggle('outline-pinned', outlinePinned);
+    if (isSplitMode) applySplitRatio();
+    syncOutlineButtonState();
+    refreshOutlineNow();
+  }
+
+  function closeOutlineDrawer(opts) {
+    if (!outlineDrawer || !outlineDrawer.isOpen()) return;
+    outlineDrawer.close(opts || {});
+  }
+
+  async function toggleOutlineDrawer() {
+    if (outlineDrawer && outlineDrawer.isOpen()) {
+      closeOutlineDrawer({ restoreFocus: true });
+    } else {
+      await openOutlineDrawer({ focusList: true });
+    }
+  }
+
+  // Passive debounced active-heading tracking listeners (no-ops when drawer is closed)
+  [editorEl, editorSecondary].forEach((ed) => {
+    if (!ed) return;
+    ed.addEventListener('keyup', () => {
+      if (outlineDrawer && outlineDrawer.isOpen()) scheduleOutlineActiveSync(null);
+    }, { passive: true });
+    ed.addEventListener('mouseup', () => {
+      if (outlineDrawer && outlineDrawer.isOpen()) scheduleOutlineActiveSync(null);
+    }, { passive: true });
+  });
+  [previewPane, secondaryPreviewPane].forEach((pane) => {
+    if (!pane) return;
+    pane.addEventListener('scroll', () => {
+      if (outlineDrawer && outlineDrawer.isOpen()) scheduleOutlineActiveSync(pane);
+    }, { passive: true });
+  });
+
   // A failure in one line, secrets taken out. llm: the text model's failure (worded by kind, like the ask bar); otherwise the
   // message as the backend gave it (the embedding model's, or a setting that is off).
   function oneLineFailure(err, llm) {
@@ -13896,6 +14644,21 @@ OUTPUT FORMAT:
         if (!e.repeat) executeToggleComment(activeEl);
         return;
       }
+
+      // Markdown formatting shortcuts (fast-path skips plain typing without modifiers to protect typingP95Ms).
+      if (!e.isComposing && e.keyCode !== 229 && (e.ctrlKey || e.metaKey || e.altKey || (e.key && e.key.length > 1))) {
+        const sc = config.shortcuts;
+        if (sc) {
+          for (let i = 0; i < MARKDOWN_FORMAT_ACTIONS.length; i++) {
+            const act = MARKDOWN_FORMAT_ACTIONS[i];
+            if (matchShortcut(e, sc[act])) {
+              e.preventDefault();
+              if (!e.repeat) executeMarkdownFormat(activeEl, act);
+              return;
+            }
+          }
+        }
+      }
     }
 
     // Escape priority order: Ghost / IME suggestion -> Inline prompt -> CLI filter -> Find bar -> Modals -> Zen mode
@@ -14045,6 +14808,12 @@ OUTPUT FORMAT:
     } else if (matchShortcut(e, config.shortcuts && config.shortcuts.gotoLine)) {
       e.preventDefault();
       openGotoLineModal();
+    } else if (matchShortcut(e, config.shortcuts && config.shortcuts.gotoHeading)) {
+      e.preventDefault();
+      openQuickPick('headings');
+    } else if (matchShortcut(e, config.shortcuts && config.shortcuts.toggleOutline)) {
+      e.preventDefault();
+      toggleOutlineDrawer();
     } else if (e.key === 'F3') {
       e.preventDefault();
       if (e.shiftKey) findPrev();
@@ -14173,9 +14942,12 @@ OUTPUT FORMAT:
   }
 
   let submenuCloseTimer = null;
+  let formatSubmenuCloseTimer = null;
+  let contextMenuTargetEditor = null;
 
   function showTabsSubmenu(opts) {
     clearTimeout(submenuCloseTimer);
+    hideFormatSubmenu(true);
     const item = document.getElementById('ctx-switch-tab');
     const submenu = document.getElementById('ctx-tabs-submenu');
     if (!item || !submenu) return;
@@ -14243,6 +15015,82 @@ OUTPUT FORMAT:
     });
   }
 
+  function showFormatSubmenu(opts) {
+    clearTimeout(formatSubmenuCloseTimer);
+    hideTabsSubmenu(true);
+    const item = document.getElementById('ctx-format');
+    const submenu = document.getElementById('ctx-format-submenu');
+    if (!item || !submenu) return;
+
+    submenu.classList.remove('hidden');
+    item.setAttribute('aria-expanded', 'true');
+    const itemRect = item.getBoundingClientRect();
+    const subWidth = submenu.offsetWidth || 210;
+    const subHeight = submenu.offsetHeight || 280;
+    const pad = 8;
+
+    let left = itemRect.right - 2;
+    if (left + subWidth > window.innerWidth - pad) {
+      left = Math.max(pad, itemRect.left - subWidth + 2);
+    }
+
+    let top = itemRect.top - 4;
+    if (top + subHeight > window.innerHeight - pad) {
+      top = Math.max(pad, window.innerHeight - subHeight - pad);
+    }
+
+    submenu.style.left = `${left}px`;
+    submenu.style.top = `${top}px`;
+
+    if (window.MenuA11y) {
+      if (opts && opts.focus) {
+        window.MenuA11y.openMenu(submenu, { focus: true });
+      } else {
+        window.MenuA11y.syncMenu(submenu);
+      }
+    }
+  }
+
+  function hideFormatSubmenu(immediate) {
+    const submenu = document.getElementById('ctx-format-submenu');
+    const item = document.getElementById('ctx-format');
+    if (!submenu) return;
+    clearTimeout(formatSubmenuCloseTimer);
+    if (immediate) {
+      submenu.classList.add('hidden');
+      if (item) item.setAttribute('aria-expanded', 'false');
+    } else {
+      formatSubmenuCloseTimer = setTimeout(() => {
+        submenu.classList.add('hidden');
+        if (item) item.setAttribute('aria-expanded', 'false');
+      }, 180);
+    }
+  }
+
+  const formatMenuItem = document.getElementById('ctx-format');
+  const formatSubmenuEl = document.getElementById('ctx-format-submenu');
+  if (formatMenuItem && formatSubmenuEl) {
+    formatMenuItem.addEventListener('mouseenter', () => showFormatSubmenu({ focus: false }));
+    formatMenuItem.addEventListener('mouseleave', () => hideFormatSubmenu(false));
+    formatSubmenuEl.addEventListener('mouseenter', () => clearTimeout(formatSubmenuCloseTimer));
+    formatSubmenuEl.addEventListener('mouseleave', () => hideFormatSubmenu(false));
+    formatSubmenuEl.querySelectorAll('.submenu-item[data-format-action]').forEach((el) => {
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const act = el.getAttribute('data-format-action');
+        const targetEd = contextMenuTargetEditor || getActiveEditor();
+        hideAllContextMenus();
+        executeMarkdownFormat(targetEd, act);
+      });
+    });
+  }
+  if (window.MenuA11y && typeof window.MenuA11y.registerSubmenuHandlers === 'function') {
+    window.MenuA11y.registerSubmenuHandlers('ctx-format', {
+      open: showFormatSubmenu,
+      close: hideFormatSubmenu
+    });
+  }
+
   function syncTabsSubmenu() {
     const submenu = document.getElementById('ctx-tabs-submenu');
     const item = document.getElementById('ctx-switch-tab');
@@ -14307,7 +15155,8 @@ OUTPUT FORMAT:
       return window.MenuA11y.hasOpenMenu(document);
     }
     const sub = document.getElementById('ctx-tabs-submenu');
-    return [contextMenu, tabContextMenu, agentTabContextMenu, statusContextMenu, sub]
+    const fmtSub = document.getElementById('ctx-format-submenu');
+    return [contextMenu, tabContextMenu, agentTabContextMenu, statusContextMenu, sub, fmtSub]
       .some((m) => m && !m.classList.contains('hidden'));
   }
 
@@ -14354,6 +15203,7 @@ OUTPUT FORMAT:
       if (agentTabContextMenu) agentTabContextMenu.classList.add('hidden');
       if (statusContextMenu) statusContextMenu.classList.add('hidden');
       hideTabsSubmenu(true);
+      hideFormatSubmenu(true);
     }
   }
 
@@ -14490,6 +15340,13 @@ OUTPUT FORMAT:
   function openContextMenuForTarget(target, x, y, openerEl) {
     const resolvedTarget = target || document.activeElement || editorEl;
     const resolvedOpener = openerEl !== undefined ? openerEl : document.activeElement;
+    if (resolvedTarget === editorSecondary || (editorSecondary && resolvedOpener === editorSecondary)) {
+      contextMenuTargetEditor = editorSecondary;
+    } else if (resolvedTarget === editorEl || resolvedOpener === editorEl) {
+      contextMenuTargetEditor = editorEl;
+    } else {
+      contextMenuTargetEditor = getActiveEditor();
+    }
     if (agentBridge) agentBridge.captureEditorSelection();
     hideAllContextMenus({ clearOpener: false });
 
@@ -14525,6 +15382,9 @@ OUTPUT FORMAT:
     forgetContextTabUnlessOnTab(resolvedTarget);
     syncTabsSubmenu();
     if (agentBridge) agentBridge.syncHarnessContextMenuItems();
+    if (window.ChromeLayout && typeof window.ChromeLayout.syncDividers === 'function') {
+      window.ChromeLayout.syncDividers('context');
+    }
     if (window.ChromeLayout && !window.ChromeLayout.hasVisibleItems('context')) {
       return;
     }
@@ -14561,12 +15421,14 @@ OUTPUT FORMAT:
 
   window.addEventListener('click', (e) => {
     const subEl = document.getElementById('ctx-tabs-submenu');
+    const fmtSubEl = document.getElementById('ctx-format-submenu');
     const inCtx = contextMenu && contextMenu.contains(e.target);
     const inTabCtx = tabContextMenu && tabContextMenu.contains(e.target);
     const inAgentTabCtx = agentTabContextMenu && agentTabContextMenu.contains(e.target);
     const inStatCtx = statusContextMenu && statusContextMenu.contains(e.target);
     const inSub = subEl && subEl.contains(e.target);
-    if (!inCtx && !inTabCtx && !inAgentTabCtx && !inStatCtx && !inSub) {
+    const inFmtSub = fmtSubEl && fmtSubEl.contains(e.target);
+    if (!inCtx && !inTabCtx && !inAgentTabCtx && !inStatCtx && !inSub && !inFmtSub) {
       hideAllContextMenus();
     }
   });
@@ -14849,6 +15711,20 @@ OUTPUT FORMAT:
     contextMenu.classList.add('hidden');
     exportPlainText();
   };
+  const ctxExportHtml = document.getElementById('ctx-export-html');
+  if (ctxExportHtml) {
+    ctxExportHtml.onclick = () => {
+      contextMenu.classList.add('hidden');
+      exportHtml();
+    };
+  }
+  const ctxCopyRichText = document.getElementById('ctx-copy-rich-text');
+  if (ctxCopyRichText) {
+    ctxCopyRichText.onclick = () => {
+      contextMenu.classList.add('hidden');
+      copyAsRichText();
+    };
+  }
   document.getElementById('ctx-cut').onclick = () => {
     contextMenu.classList.add('hidden');
     document.execCommand('cut');
@@ -14966,6 +15842,7 @@ OUTPUT FORMAT:
   if (btnPreviewSide) btnPreviewSide.onclick = () => openPreviewToSide();
   if (btnAgentSide) btnAgentSide.onclick = () => toggleAgentPane();
   btnTogglePreview.onclick = () => togglePreview();
+  if (btnOutline) btnOutline.onclick = () => toggleOutlineDrawer();
   btnSettings.onclick = () => openSettings();
 
   if (btnSecondaryAgent) {
@@ -15021,7 +15898,90 @@ OUTPUT FORMAT:
     });
   }
 
-  statEncoding.onclick = () => toggleEncoding();
+  if (statEncoding) {
+    const encodingPopover = document.getElementById('encoding-popover');
+    const encodingOptUtf8 = document.getElementById('encoding-opt-utf8');
+    const encodingOptSjis = document.getElementById('encoding-opt-sjis');
+    const encodingOpts = [encodingOptUtf8, encodingOptSjis].filter(Boolean);
+
+    const renderEncodingPopover = () => {
+      const tab = getActiveTab();
+      const cur = (tab && tab.encoding) || (statEncoding && statEncoding.textContent) || 'UTF-8';
+      encodingOpts.forEach((btn) => {
+        const active = btn.getAttribute('data-encoding') === cur;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+    };
+
+    const positionEncodingPopover = () => {
+      if (!encodingPopover) return;
+      const r = statEncoding.getBoundingClientRect();
+      encodingPopover.style.right = `${Math.max(8, Math.round(window.innerWidth - r.right))}px`;
+      encodingPopover.style.bottom = `${Math.round(window.innerHeight - r.top + 6)}px`;
+    };
+
+    let encodingPopController = null;
+    if (encodingPopover && window.A11y && typeof window.A11y.bindPopover === 'function') {
+      encodingPopController = window.A11y.bindPopover({
+        trigger: statEncoding,
+        popover: encodingPopover,
+        initialFocus: () => {
+          const tab = getActiveTab();
+          const cur = (tab && tab.encoding) || 'UTF-8';
+          return cur === 'Shift_JIS' ? encodingOptSjis : encodingOptUtf8;
+        },
+        onOpen: () => renderEncodingPopover(),
+        position: positionEncodingPopover
+      });
+    } else if (encodingPopover) {
+      statEncoding.onclick = (e) => {
+        e.stopPropagation();
+        const willOpen = encodingPopover.classList.contains('hidden');
+        if (willOpen) {
+          renderEncodingPopover();
+          positionEncodingPopover();
+          encodingPopover.classList.remove('hidden');
+          statEncoding.setAttribute('aria-expanded', 'true');
+        } else {
+          encodingPopover.classList.add('hidden');
+          statEncoding.setAttribute('aria-expanded', 'false');
+        }
+      };
+    }
+
+    const closeEncodingPopover = (focusTrigger) => {
+      if (encodingPopController) {
+        encodingPopController.close({ focus: !!focusTrigger });
+      } else if (encodingPopover) {
+        encodingPopover.classList.add('hidden');
+        statEncoding.setAttribute('aria-expanded', 'false');
+        if (focusTrigger && statEncoding.focus) statEncoding.focus();
+      }
+    };
+
+    if (encodingPopover) {
+      encodingPopover.addEventListener('keydown', (e) => {
+        if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+        if (!encodingOpts.length) return;
+        const idx = encodingOpts.indexOf(document.activeElement);
+        const delta = e.key === 'ArrowDown' ? 1 : -1;
+        const next = idx < 0 ? 0 : (idx + delta + encodingOpts.length) % encodingOpts.length;
+        e.preventDefault();
+        encodingOpts[next].focus();
+      });
+    }
+
+    encodingOpts.forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const targetEnc = btn.getAttribute('data-encoding');
+        setEncoding(targetEnc);
+        renderEncodingPopover();
+        closeEncodingPopover(true);
+      };
+    });
+  }
   if (statPii) statPii.onclick = () => togglePiiMask();
   if (statAutosave) statAutosave.onclick = () => toggleAutoSave();
   if (statHighContrast) statHighContrast.onclick = () => toggleHighContrast();
@@ -15265,13 +16225,15 @@ OUTPUT FORMAT:
       statusOverflowMenu.appendChild(row);
     };
 
-    // High Contrast
-    addToggleRow(
-      'High Contrast',
-      statHighContrast,
-      () => (statHighContrast && statHighContrast.getAttribute('aria-pressed') === 'true' ? 'ON' : 'OFF'),
-      () => toggleHighContrast()
-    );
+    // High Contrast (shown only while active; Settings > Appearance is the primary toggle)
+    if (statHighContrast && !statHighContrast.classList.contains('hidden')) {
+      addToggleRow(
+        'High Contrast',
+        statHighContrast,
+        () => (statHighContrast.getAttribute('aria-pressed') === 'true' ? 'ON' : 'OFF'),
+        () => toggleHighContrast()
+      );
+    }
 
     // Zoom controls
     if (statZoom) {
@@ -15327,13 +16289,15 @@ OUTPUT FORMAT:
       );
     }
 
-    // PII Masking
-    addToggleRow(
-      'PII Mask',
-      statPii,
-      () => (statPii && statPii.getAttribute('aria-pressed') === 'true' ? 'ON' : 'OFF'),
-      () => togglePiiMask()
-    );
+    // PII Masking (only for cloud AI endpoints)
+    if (statPii && isCloudEndpoint(config && config.text)) {
+      addToggleRow(
+        'PII Mask',
+        statPii,
+        () => (statPii.getAttribute('aria-pressed') === 'true' ? 'ON' : 'OFF'),
+        () => togglePiiMask()
+      );
+    }
 
     // Autosave
     addToggleRow(
@@ -15344,12 +16308,43 @@ OUTPUT FORMAT:
     );
 
     // Encoding (UTF-8 / Shift_JIS)
-    addToggleRow(
-      'Encoding',
-      statEncoding,
-      () => (statEncoding && statEncoding.textContent) || 'UTF-8',
-      () => toggleEncoding()
-    );
+    if (statEncoding) {
+      const row = document.createElement('div');
+      row.className = 'status-overflow-row';
+      const label = document.createElement('span');
+      label.className = 'status-overflow-label';
+      label.textContent = 'Encoding';
+      const group = document.createElement('div');
+      group.className = 'status-overflow-zoom-group';
+
+      const makeEncBtn = (enc) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'status-overflow-action';
+        b.textContent = enc;
+        const sync = () => {
+          const cur = (statEncoding && statEncoding.textContent) || 'UTF-8';
+          b.setAttribute('aria-pressed', cur === enc ? 'true' : 'false');
+        };
+        sync();
+        b.onclick = (e) => {
+          e.stopPropagation();
+          setEncoding(enc);
+          syncUtf8();
+          syncSjis();
+        };
+        return { btn: b, sync };
+      };
+      const u = makeEncBtn('UTF-8');
+      const s = makeEncBtn('Shift_JIS');
+      const syncUtf8 = u.sync;
+      const syncSjis = s.sync;
+      group.appendChild(u.btn);
+      group.appendChild(s.btn);
+      row.appendChild(label);
+      row.appendChild(group);
+      statusOverflowMenu.appendChild(row);
+    }
   }
 
   let statusOverflowController = null;
@@ -15412,15 +16407,15 @@ OUTPUT FORMAT:
         contextMenu,
         tabBtnGeneral: getTabBtnGeneral(),
         tabBtnModel: getTabBtnModel(),
-        tabBtnAgent: getTabBtnAgent(),
-        tabBtnSync: getTabBtnSync(),
+        tabBtnMedia: getTabBtnMedia(),
+        tabBtnTools: getTabBtnTools(),
         tabBtnShortcuts: getTabBtnShortcuts(),
         paneGeneral: getPaneGeneral(),
         paneText: getPaneText(),
         paneImage: getPaneImage(),
         paneModel: getPaneModel(),
-        paneAgent: getPaneAgent(),
-        paneSync: getPaneSync(),
+        paneMedia: getPaneMedia(),
+        paneTools: getPaneTools(),
         paneShortcuts: getPaneShortcuts(),
       }),
       getRecordingAction: () => activeRecordingAction,
@@ -15445,6 +16440,7 @@ OUTPUT FORMAT:
       updateShortcutLabels: () => updateShortcutLabels(),
       refreshSendToStatus: () => refreshSendToStatus(),
       refreshFileTypesStatus: () => refreshFileTypesStatus(),
+      refreshPiiFilterLocalUi: () => refreshPiiFilterLocalUi(),
       applyLanguage: () => applyLanguage(),
       applyTheme: () => applyTheme(),
       applyChromeLayout: () => applyChromeLayout(),
@@ -15674,6 +16670,22 @@ OUTPUT FORMAT:
     const tabReopenScEl = document.getElementById('sc-tab-ctx-reopen-closed');
     if (tabReopenScEl) tabReopenScEl.textContent = config.shortcuts.reopenClosedTab ? formatShortcutForDisplay(config.shortcuts.reopenClosedTab) : '';
 
+    const setFormatLabel = (id, key) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = config.shortcuts[key] ? formatShortcutForDisplay(config.shortcuts[key]) : '';
+    };
+    setFormatLabel('sc-ctx-fmt-bold', 'formatBold');
+    setFormatLabel('sc-ctx-fmt-italic', 'formatItalic');
+    setFormatLabel('sc-ctx-fmt-strikethrough', 'formatStrikethrough');
+    setFormatLabel('sc-ctx-fmt-inline-code', 'formatInlineCode');
+    setFormatLabel('sc-ctx-fmt-link', 'formatLink');
+    setFormatLabel('sc-ctx-fmt-h1', 'formatHeading1');
+    setFormatLabel('sc-ctx-fmt-h2', 'formatHeading2');
+    setFormatLabel('sc-ctx-fmt-h3', 'formatHeading3');
+    setFormatLabel('sc-ctx-fmt-bullet-list', 'formatBulletList');
+    setFormatLabel('sc-ctx-fmt-ordered-list', 'formatOrderedList');
+    setFormatLabel('sc-ctx-fmt-task-list', 'formatTaskList');
+
     const getSc = (key, fallback) => formatShortcutForDisplay((config.shortcuts && config.shortcuts[key]) || fallback);
     // The i18n titles already end in a default "(Ctrl+O)": drop it before appending the configured one.
     const baseTitle = (text) => (window.ChromeLayout ? window.ChromeLayout.stripShortcut(text) : text);
@@ -15689,6 +16701,11 @@ OUTPUT FORMAT:
     if (btnHeaderLLM) btnHeaderLLM.title = `${baseTitle(t('llmTitle'))} (${getSc('inlinePrompt', isMac ? 'Cmd+L' : 'Ctrl+L')})`;
     if (btnToggleSplit) btnToggleSplit.title = `${baseTitle(t('splitViewTitle'))} (${getSc('toggleSplit', isMac ? 'Cmd+\\' : 'Ctrl+\\')})`;
     if (btnTogglePreview) btnTogglePreview.title = `${isPreviewMode ? t('edit') : baseTitle(t('togglePreviewTitle'))} (${getSc('togglePreview', isMac ? 'Cmd+P' : 'Ctrl+P')})`;
+    if (btnOutline) {
+      btnOutline.title = config.shortcuts.toggleOutline
+        ? `${baseTitle(t('outlineToggleTitle'))} (${formatShortcutForDisplay(config.shortcuts.toggleOutline)})`
+        : baseTitle(t('outlineToggleTitle'));
+    }
     const quickCaptureBtnEl = document.getElementById('btn-quick-capture');
     if (quickCaptureBtnEl) {
       quickCaptureBtnEl.title = config.shortcuts.quickCapture
@@ -15973,8 +16990,28 @@ OUTPUT FORMAT:
         { key: 'searchScraps', labelKey: 'searchScrapsTitle' },
         { key: 'replace', labelKey: 'shortcutActionReplace' },
         { key: 'gotoLine', labelKey: 'shortcutActionGotoLine' },
+        { key: 'gotoHeading', labelKey: 'shortcutActionGotoHeading' },
         { key: 'quickPick', labelKey: 'shortcutActionQuickPick' },
         { key: 'insertDate', labelKey: 'shortcutActionInsertDate' }
+      ]
+    },
+    {
+      titleKey: 'shortcutGroupFormat',
+      actions: [
+        { key: 'formatBold', labelKey: 'shortcutActionFormatBold' },
+        { key: 'formatItalic', labelKey: 'shortcutActionFormatItalic' },
+        { key: 'formatStrikethrough', labelKey: 'shortcutActionFormatStrikethrough' },
+        { key: 'formatInlineCode', labelKey: 'shortcutActionFormatInlineCode' },
+        { key: 'formatLink', labelKey: 'shortcutActionFormatLink' },
+        { key: 'formatHeading1', labelKey: 'shortcutActionFormatHeading1' },
+        { key: 'formatHeading2', labelKey: 'shortcutActionFormatHeading2' },
+        { key: 'formatHeading3', labelKey: 'shortcutActionFormatHeading3' },
+        { key: 'formatHeading4', labelKey: 'shortcutActionFormatHeading4' },
+        { key: 'formatHeading5', labelKey: 'shortcutActionFormatHeading5' },
+        { key: 'formatHeading6', labelKey: 'shortcutActionFormatHeading6' },
+        { key: 'formatBulletList', labelKey: 'shortcutActionFormatBulletList' },
+        { key: 'formatOrderedList', labelKey: 'shortcutActionFormatOrderedList' },
+        { key: 'formatTaskList', labelKey: 'shortcutActionFormatTaskList' }
       ]
     },
     {
@@ -16012,6 +17049,7 @@ OUTPUT FORMAT:
       titleKey: 'shortcutGroupView',
       actions: [
         { key: 'togglePreview', labelKey: 'shortcutActionTogglePreview' },
+        { key: 'toggleOutline', labelKey: 'shortcutActionToggleOutline' },
         { key: 'previewToSide', labelKey: 'shortcutActionPreviewToSide' },
         { key: 'toggleSplit', labelKey: 'shortcutActionToggleSplit' },
         { key: 'zenMode', labelKey: 'shortcutActionZenMode' },
@@ -16715,7 +17753,9 @@ OUTPUT FORMAT:
     refreshDecisionLocalUi();
     if (typeof refreshLiteLocalUi === 'function') refreshLiteLocalUi();
     syncPiiMaskSettingsUi();
-    refreshPiiFilterLocalUi();
+    if (window.SettingsCompact && window.SettingsCompact.refreshBadges) {
+      window.SettingsCompact.refreshBadges(document);
+    }
   }
 
   let piiMaskUiBound = false;
@@ -17441,16 +18481,16 @@ OUTPUT FORMAT:
     if (!modal) return;
     settingsControlsBound = true;
 
-    // Settings Tab Switching (5-tab architecture: general, model, agent, sync, shortcuts)
+    // Settings Tab Switching (5-tab architecture: general, model, media, tools, shortcuts)
     const tabBtnGeneral = getTabBtnGeneral();
     const tabBtnModel = getTabBtnModel();
-    const tabBtnAgent = getTabBtnAgent();
-    const tabBtnSync = getTabBtnSync();
+    const tabBtnMedia = getTabBtnMedia();
+    const tabBtnTools = getTabBtnTools();
     const tabBtnShortcuts = getTabBtnShortcuts();
     if (tabBtnGeneral) tabBtnGeneral.onclick = () => switchSettingsTab('general');
     if (tabBtnModel) tabBtnModel.onclick = () => switchSettingsTab('model');
-    if (tabBtnAgent) tabBtnAgent.onclick = () => switchSettingsTab('agent');
-    if (tabBtnSync) tabBtnSync.onclick = () => switchSettingsTab('sync');
+    if (tabBtnMedia) tabBtnMedia.onclick = () => switchSettingsTab('media');
+    if (tabBtnTools) tabBtnTools.onclick = () => switchSettingsTab('tools');
     if (tabBtnShortcuts) tabBtnShortcuts.onclick = () => switchSettingsTab('shortcuts');
 
     const btnBrowseNoteDir = document.getElementById('btn-browse-note-dir');
@@ -17948,6 +18988,16 @@ OUTPUT FORMAT:
       updateShortcutLabels();
     }
 
+    // Persist aiChoiceMade once Settings is saved with a configured text model.
+    const textModelConfigured = window.FirstRun
+      ? !window.FirstRun.isDefaultTextModel(config.text)
+      : !!(config.text.baseUrl || config.text.model || config.text.apiKey);
+    if (textModelConfigured && config.general && config.general.aiChoiceMade !== true) {
+      config.general.aiChoiceMade = true;
+      aiChoiceDismissedForSession = true;
+      setInlinePromptChoiceState(false);
+    }
+
     // Optimistic UI: the modal closes at once, the write runs in the background. The "saved" toast waits for the write: when
     // config.json cannot be written, savePersistentConfig has already said so and this toast must not.
     closeSettings();
@@ -18186,6 +19236,8 @@ OUTPUT FORMAT:
             calmToolbarApplied = false;
             const savedLayout = fileConfig.general && fileConfig.general.toolbarLayout;
             if (!savedLayout || typeof savedLayout !== 'object') config.general.toolbarLayout = { order: [], hidden: [] };
+            const savedContextLayout = fileConfig.general && fileConfig.general.contextMenuLayout;
+            if (!savedContextLayout || typeof savedContextLayout !== 'object') config.general.contextMenuLayout = { order: [], hidden: [] };
           }
           if (fileConfig.shortcuts) config.shortcuts = Object.assign({}, DEFAULT_SHORTCUTS, config.shortcuts, usableShortcuts(fileConfig.shortcuts));
           migrateInsertLineShortcuts();
@@ -18209,6 +19261,7 @@ OUTPUT FORMAT:
           applyChromeLayout(); // a no-op unless the backend copy differs from what is applied
           updateShortcutLabels();
           updateActionStatus();
+          renderPiiStatus();
           renderAutosaveStatus();
           renderImeStatus();
           if (shortcutMigrationDirty) {
@@ -18871,6 +19924,47 @@ OUTPUT FORMAT:
   // the first note is still empty, and there is no session, workspace folder or start-up file, that note becomes an editable Welcome
   // note and general.welcomeShown is written so it never comes back. Any later start costs one boolean test; a note the person has
   // already typed into is never replaced.
+  function welcomeNoteKeys() {
+    const shortcut = (action) => {
+      const sc = getEffectiveShortcut(action);
+      return sc ? formatShortcutForDisplay(sc) : '';
+    };
+    return {
+      ask: shortcut('inlinePrompt'),
+      palette: shortcut('quickPick'),
+      settings: shortcut('openSettings'),
+      search: shortcut('searchScraps'),
+      preview: shortcut('togglePreview'),
+      save: shortcut('saveFile'),
+      scrapDir: (config.scraps && config.scraps.scrapDir) || ''
+    };
+  }
+
+  // Open a fresh editable Welcome scratch tab on demand (Help menu / Command Palette).
+  // Never overwrites the active tab and never modifies config.general.welcomeShown.
+  async function openWelcomeNoteTab() {
+    await ensureFeature('ai');
+    const FR = window.FirstRun;
+    if (!FR || typeof FR.welcomeNote !== 'function') return null;
+    const note = FR.welcomeNote(config.general.language, welcomeNoteKeys());
+    if (isPreviewMode) {
+      await togglePreview();
+    }
+    const tab = createTab(note.title, note.content, '');
+    if (tab) {
+      tab.isAutoTitle = false;
+      tab.isDirty = false;
+      tab.cursorPos = note.cursorPos;
+      const ed = editorForTab(tab.id);
+      if (ed && typeof ed.setSelectionRange === 'function') {
+        ed.setSelectionRange(note.cursorPos, note.cursorPos);
+        ed.scrollTop = 0;
+      }
+      renderTabs();
+    }
+    return tab;
+  }
+
   function showWelcomeOnFirstRun(signals) {
     const FR = window.FirstRun;
     // Every start after the first ends here: a config.json exists (true), or the backend could not say (null).
@@ -18883,19 +19977,7 @@ OUTPUT FORMAT:
     if (!FR.isFirstRun(Object.assign({ welcomeShown: welcomeShown, localConfigFound: localConfigFound }, signals))) return false;
     if (tabs.length !== 1 || !FR.isUntouchedNewTab(tabs[0], editorEl.value)) return false;
 
-    const shortcut = (action) => {
-      const sc = getEffectiveShortcut(action);
-      return sc ? formatShortcutForDisplay(sc) : '';
-    };
-    const note = FR.welcomeNote(config.general.language, {
-      ask: shortcut('inlinePrompt'),
-      palette: shortcut('quickPick'),
-      settings: shortcut('openSettings'),
-      search: shortcut('searchScraps'),
-      preview: shortcut('togglePreview'),
-      save: shortcut('saveFile'),
-      scrapDir: (config.scraps && config.scraps.scrapDir) || ''
-    });
+    const note = FR.welcomeNote(config.general.language, welcomeNoteKeys());
     const tab = tabs[0];
     tab.title = note.title;
     tab.isAutoTitle = false;
@@ -18911,7 +19993,7 @@ OUTPUT FORMAT:
     try {
       // The toolbar layout in effect goes with the flag: a profile with no config file starts with the calm toolbar, and a config file
       // that has no layout would turn it into "show everything" on the next start (applyCalmToolbarForNewProfile).
-      const saved = window.backend && window.backend.saveConfig ? window.backend.saveConfig(FR.welcomeConfigJson({ toolbarLayout: config.general.toolbarLayout })) : null;
+      const saved = window.backend && window.backend.saveConfig ? window.backend.saveConfig(FR.welcomeConfigJson({ toolbarLayout: config.general.toolbarLayout, contextMenuLayout: config.general.contextMenuLayout })) : null;
       if (saved && typeof saved.catch === 'function') saved.catch((e) => console.warn('Failed to remember the welcome note:', e));
     } catch (e) {
       console.warn('Failed to remember the welcome note:', e);
@@ -19568,7 +20650,19 @@ OUTPUT FORMAT:
     });
   }
 
-  // The Help button opens a small menu under itself: the online manual, the release notes when an update is known, About syki::sok.
+  function onlineManualUrl() {
+    const lang = (config.general && config.general.language) || 'en';
+    return lang === 'ja'
+      ? 'https://github.com/youshinh/syki/blob/main/README.ja.md'
+      : 'https://github.com/youshinh/syki/blob/main/README.md';
+  }
+
+  function openOnlineManual() {
+    openExternalUrl(onlineManualUrl());
+  }
+
+  // The Help button opens a small menu under itself: Welcome note, keyboard shortcuts, online manual,
+  // release notes when an update is known, and About syki::sok.
   let helpMenuHandlers = null;
 
   function isHelpMenuOpen() {
@@ -19586,22 +20680,34 @@ OUTPUT FORMAT:
     }
     if (refocus) {
       const helpRect = btnHelp && typeof btnHelp.getBoundingClientRect === 'function' ? btnHelp.getBoundingClientRect() : null;
-      const target = (helpRect && (helpRect.width || helpRect.height)) ? btnHelp : btnHeaderMore;
+      const moreRect = btnHeaderMore && typeof btnHeaderMore.getBoundingClientRect === 'function' ? btnHeaderMore.getBoundingClientRect() : null;
+      const target = (helpRect && (helpRect.width || helpRect.height))
+        ? btnHelp
+        : ((moreRect && (moreRect.width || moreRect.height)) ? btnHeaderMore : getActiveEditor());
       if (target && typeof target.focus === 'function') target.focus();
     }
   }
 
   function openHelpMenu() {
-    // A Help button the toolbar layout has hidden (or a page without the menu markup) has nothing to anchor a menu to:
-    // on narrow viewports where Help lives in the header overflow menu, anchor to #btn-header-more instead.
-    let rect = (helpMenu && btnHelp && typeof btnHelp.getBoundingClientRect === 'function') ? btnHelp.getBoundingClientRect() : null;
-    if ((!rect || (!rect.width && !rect.height)) && helpMenu && btnHeaderMore && typeof btnHeaderMore.getBoundingClientRect === 'function') {
+    if (!helpMenu) {
+      openAboutDialog();
+      return;
+    }
+    // Anchor under #btn-help when visible, #btn-header-more on narrow viewports, or the top-right corner of #header
+    // if the user manually hid #btn-help in toolbar customization.
+    let rect = (btnHelp && typeof btnHelp.getBoundingClientRect === 'function') ? btnHelp.getBoundingClientRect() : null;
+    if ((!rect || (!rect.width && !rect.height)) && btnHeaderMore && typeof btnHeaderMore.getBoundingClientRect === 'function') {
       const moreRect = btnHeaderMore.getBoundingClientRect();
       if (moreRect && (moreRect.width || moreRect.height)) rect = moreRect;
     }
     if (!rect || (!rect.width && !rect.height)) {
-      openAboutDialog();
-      return;
+      const headerEl = document.getElementById('header');
+      const headerRect = (headerEl && typeof headerEl.getBoundingClientRect === 'function') ? headerEl.getBoundingClientRect() : null;
+      if (headerRect && (headerRect.width || headerRect.height)) {
+        rect = { bottom: headerRect.bottom, right: Math.max(8, headerRect.right - 8) };
+      } else {
+        rect = { bottom: 36, right: Math.max(8, (window.innerWidth || 0) - 8) };
+      }
     }
     if (isHelpMenuOpen()) {
       closeHelpMenu(true);
@@ -19648,11 +20754,29 @@ OUTPUT FORMAT:
     };
     document.addEventListener('mousedown', helpMenuHandlers.down, true);
     document.addEventListener('keydown', helpMenuHandlers.key, true);
-    const first = known ? btnHelpMenuNotes : btnHelpMenuAbout;
+    const first = known ? btnHelpMenuNotes : (btnHelpMenuWelcome || btnHelpMenuAbout);
     if (first && typeof first.focus === 'function') first.focus();
   }
 
-  if (btnHelpMenuAbout) btnHelpMenuAbout.onclick = () => { openAboutDialog(); };
+  if (btnHelpMenuWelcome) {
+    btnHelpMenuWelcome.onclick = () => {
+      closeHelpMenu(false);
+      openWelcomeNoteTab();
+    };
+  }
+  if (btnHelpMenuShortcuts) {
+    btnHelpMenuShortcuts.onclick = () => {
+      closeHelpMenu(false);
+      openSettings('shortcuts');
+    };
+  }
+  if (btnHelpMenuManual) {
+    btnHelpMenuManual.onclick = () => {
+      closeHelpMenu(false);
+      openOnlineManual();
+    };
+  }
+  if (btnHelpMenuAbout) btnHelpMenuAbout.onclick = () => { closeHelpMenu(false); openAboutDialog(); };
   if (btnHelpMenuNotes) {
     btnHelpMenuNotes.onclick = () => {
       closeHelpMenu(false);

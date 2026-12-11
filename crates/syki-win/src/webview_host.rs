@@ -22,7 +22,8 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 use webview2_com::{
     CallDevToolsProtocolMethodCompletedHandler, CoTaskMemPWSTR,
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-    TrySuspendCompletedHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler, TrySuspendCompletedHandler,
+    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
 };
 use windows::core::{Interface, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
@@ -264,6 +265,11 @@ impl HostHandle {
 
 pub const VIRTUAL_ORIGIN: &str = "https://app.syki.local/";
 
+/// Returns `true` only for URIs within the trusted virtual origin `https://app.syki.local/`.
+pub fn is_allowed_virtual_uri(uri: &str) -> bool {
+    uri.starts_with(VIRTUAL_ORIGIN)
+}
+
 pub type DynamicRouteHandler =
     Box<dyn Fn(&str) -> Option<(u16, &'static str, Vec<u8>)> + Send + Sync>;
 
@@ -433,7 +439,7 @@ pub fn resolve_virtual_request(
     uri: &str,
     dynamic_handler: Option<&DynamicRouteHandler>,
 ) -> Option<(u16, &'static str, Vec<u8>)> {
-    if !uri.starts_with(VIRTUAL_ORIGIN) {
+    if !is_allowed_virtual_uri(uri) {
         return None;
     }
     let rel = &uri[VIRTUAL_ORIGIN.len() - 1..];
@@ -447,6 +453,14 @@ pub fn resolve_virtual_request(
 }
 
 pub type DetachGuard = Arc<dyn Fn() -> bool + Send + Sync>;
+
+#[derive(Debug, Clone, Copy)]
+struct ComEventTokens {
+    web_resource_requested: i64,
+    navigation_starting: i64,
+    new_window_requested: i64,
+    web_message_received: i64,
+}
 
 struct WindowState {
     controller: Rc<RefCell<Option<ICoreWebView2Controller>>>,
@@ -467,7 +481,7 @@ struct WindowState {
     detach_guard: Option<DetachGuard>,
     _task_guard: ActiveTaskGuard,
     rpc_pool: Arc<Mutex<Option<Arc<RpcWorkerPool>>>>,
-    com_tokens: Rc<RefCell<Option<(i64, i64)>>>,
+    com_tokens: Rc<RefCell<Option<ComEventTokens>>>,
     nav_ready: Arc<AtomicBool>,
     event_sender: Rc<RefCell<Option<EventSender>>>,
     startup_t0: std::time::Instant,
@@ -591,7 +605,7 @@ fn build_response_headers(status: u16, mime: &str, rel_path: &str) -> String {
     let route = rel_path.split('?').next().unwrap_or("").trim_start_matches('/');
     if route == "api/image" {
         return format!(
-            "Content-Type: {mime}\r\nCache-Control: no-store\r\nContent-Security-Policy: sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'\r\nX-Content-Type-Options: nosniff"
+            "Content-Type: {mime}\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'none'; sandbox\r\nX-Content-Type-Options: nosniff"
         );
     }
     let is_immutable_asset = crate::ext_store::is_immutable_virtual_asset(status, route);
@@ -602,11 +616,17 @@ fn build_response_headers(status: u16, mime: &str, rel_path: &str) -> String {
     };
     if status == 200 && (route.is_empty() || route == "index.html") {
         format!(
-            "Content-Type: {mime}\r\nCache-Control: {cache_hdr}\r\nContent-Security-Policy: {}",
+            "Content-Type: {mime}\r\nCache-Control: {cache_hdr}\r\nContent-Security-Policy: {}\r\nX-Content-Type-Options: nosniff",
             crate::ext_store::content_security_policy()
         )
+    } else if route.starts_with("__ext/") && mime == "image/svg+xml" {
+        format!(
+            "Content-Type: {mime}\r\nCache-Control: {cache_hdr}\r\nContent-Security-Policy: default-src 'none'; sandbox\r\nX-Content-Type-Options: nosniff"
+        )
     } else {
-        format!("Content-Type: {mime}\r\nCache-Control: {cache_hdr}")
+        format!(
+            "Content-Type: {mime}\r\nCache-Control: {cache_hdr}\r\nX-Content-Type-Options: nosniff"
+        )
     }
 }
 
@@ -805,7 +825,7 @@ fn attach_webview_controller(
                 let uri = CoTaskMemPWSTR::from(uri_raw).to_string();
 
                 let (status, mime, dyn_body, arc_body): (u16, &'static str, Vec<u8>, Option<std::sync::Arc<Vec<u8>>>) =
-                    if !uri.starts_with(VIRTUAL_ORIGIN) {
+                    if !is_allowed_virtual_uri(&uri) {
                         (403, "text/plain; charset=utf-8", b"Forbidden".to_vec(), None)
                     } else {
                         let rel = &uri[VIRTUAL_ORIGIN.len() - 1..];
@@ -850,6 +870,42 @@ fn attach_webview_controller(
         )?;
     }
 
+    let mut nav_token: i64 = 0;
+    unsafe {
+        webview.add_NavigationStarting(
+            &NavigationStartingEventHandler::create(Box::new(move |_sender, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let mut uri_raw = PWSTR::null();
+                let allowed = if args.Uri(&mut uri_raw).is_ok() {
+                    let uri = CoTaskMemPWSTR::from(uri_raw).to_string();
+                    is_allowed_virtual_uri(&uri)
+                } else {
+                    false
+                };
+                if !allowed {
+                    let _ = args.SetCancel(true);
+                }
+                Ok(())
+            })),
+            &mut nav_token,
+        )?;
+    }
+
+    let mut new_win_token: i64 = 0;
+    unsafe {
+        webview.add_NewWindowRequested(
+            &NewWindowRequestedEventHandler::create(Box::new(move |_sender, args| {
+                if let Some(args) = args {
+                    let _ = args.SetHandled(true);
+                }
+                Ok(())
+            })),
+            &mut new_win_token,
+        )?;
+    }
+
     let startup_t0_for_msg = state.startup_t0;
     let mut msg_token: i64 = 0;
     unsafe {
@@ -858,6 +914,16 @@ fn attach_webview_controller(
                 let Some(args) = args else {
                     return Ok(());
                 };
+                let mut source_raw = PWSTR::null();
+                let source_allowed = if args.Source(&mut source_raw).is_ok() {
+                    let source = CoTaskMemPWSTR::from(source_raw).to_string();
+                    is_allowed_virtual_uri(&source)
+                } else {
+                    false
+                };
+                if !source_allowed {
+                    return Ok(());
+                }
                 let mut raw_pwstr = PWSTR::null();
                 if args.WebMessageAsJson(&mut raw_pwstr).is_ok() {
                     let raw_json = CoTaskMemPWSTR::from(raw_pwstr).to_string();
@@ -880,7 +946,12 @@ fn attach_webview_controller(
         )?;
     }
 
-    *state.com_tokens.borrow_mut() = Some((res_token, msg_token));
+    *state.com_tokens.borrow_mut() = Some(ComEventTokens {
+        web_resource_requested: res_token,
+        navigation_starting: nav_token,
+        new_window_requested: new_win_token,
+        web_message_received: msg_token,
+    });
     state.nav_ready.store(false, Ordering::Release);
 
     let preload_script = preload_override.unwrap_or_else(|| build_preload_script(&state.data_dir));
@@ -1051,11 +1122,21 @@ extern "system" fn host_wnd_proc(
                         .unwrap_or(false);
                     if !busy {
                         state.nav_ready.store(false, Ordering::Release);
-                        if let Some((res_tok, msg_tok)) = state.com_tokens.borrow_mut().take() {
+                        if let Some(tokens) = state.com_tokens.borrow_mut().take() {
                             if let Some(wv) = state.webview.borrow().as_ref() {
                                 unsafe {
-                                    let _ = wv.remove_WebResourceRequested(res_tok);
-                                    let _ = wv.remove_WebMessageReceived(msg_tok);
+                                    let _ = wv.remove_WebResourceRequested(
+                                        tokens.web_resource_requested,
+                                    );
+                                    let _ = wv.remove_NavigationStarting(
+                                        tokens.navigation_starting,
+                                    );
+                                    let _ = wv.remove_NewWindowRequested(
+                                        tokens.new_window_requested,
+                                    );
+                                    let _ = wv.remove_WebMessageReceived(
+                                        tokens.web_message_received,
+                                    );
                                 }
                             }
                         }
@@ -1615,32 +1696,83 @@ mod tests {
     }
 
     #[test]
+    fn is_allowed_virtual_uri_accepts_only_virtual_origin() {
+        assert!(is_allowed_virtual_uri("https://app.syki.local/"));
+        assert!(is_allowed_virtual_uri("https://app.syki.local/index.html"));
+        assert!(is_allowed_virtual_uri(
+            "https://app.syki.local/api/image?path=test.png"
+        ));
+
+        for rejected in [
+            "",
+            "https://app.syki.local",
+            "https://app.syki.local.evil.example/",
+            "http://app.syki.local/",
+            "http://app.syki.local/index.html",
+            "https://evil.example/",
+            "https://evil.example/index.html",
+            "file:///C:/Windows/win.ini",
+            "data:text/html,<script>alert(1)</script>",
+            "javascript:alert(1)",
+            "about:blank",
+        ] {
+            assert!(
+                !is_allowed_virtual_uri(rejected),
+                "expected URI to be rejected: {rejected}"
+            );
+        }
+    }
+
+    #[test]
     fn response_headers_apply_csp_to_index_and_no_store_to_ext() {
+        let csp = crate::ext_store::content_security_policy();
+        let script_src = csp
+            .split(';')
+            .map(str::trim)
+            .find(|d| d.starts_with("script-src "))
+            .expect("CSP must include script-src");
+        assert!(
+            !script_src.contains("'unsafe-inline'"),
+            "script-src must exclude 'unsafe-inline': {script_src}"
+        );
+        assert!(
+            csp.contains("object-src 'none'"),
+            "CSP must set object-src 'none': {csp}"
+        );
+
         let root_hdr = build_response_headers(200, "text/html; charset=utf-8", "");
         assert!(root_hdr.contains("Cache-Control: no-store"));
-        assert!(root_hdr.contains(&format!(
-            "Content-Security-Policy: {}",
-            crate::ext_store::content_security_policy()
-        )));
+        assert!(root_hdr.contains(&format!("Content-Security-Policy: {csp}")));
+        assert!(root_hdr.contains("X-Content-Type-Options: nosniff"));
 
         let idx_hdr = build_response_headers(200, "text/html; charset=utf-8", "index.html");
         assert!(idx_hdr.contains("Content-Security-Policy:"));
+        assert!(idx_hdr.contains("X-Content-Type-Options: nosniff"));
 
         let ext_hdr = build_response_headers(200, "text/css; charset=utf-8", "__ext/r/1/user.css");
         assert!(ext_hdr.contains("Cache-Control: no-store"));
         assert!(!ext_hdr.contains("Content-Security-Policy:"));
+        assert!(ext_hdr.contains("X-Content-Type-Options: nosniff"));
+
+        let ext_svg_hdr = build_response_headers(
+            200,
+            "image/svg+xml",
+            "__ext/plugins/p1/assets/icon.svg",
+        );
+        assert!(ext_svg_hdr.contains("Cache-Control: no-store"));
+        assert!(ext_svg_hdr.contains("Content-Security-Policy: default-src 'none'; sandbox"));
+        assert!(ext_svg_hdr.contains("X-Content-Type-Options: nosniff"));
 
         let js_hdr =
             build_response_headers(200, "application/javascript; charset=utf-8", "js/app.js");
         assert!(js_hdr.contains("Cache-Control: public, max-age=31536000, immutable"));
         assert!(!js_hdr.contains("Content-Security-Policy:"));
+        assert!(js_hdr.contains("X-Content-Type-Options: nosniff"));
 
         for img_path in ["api/image", "/api/image", "/api/image?path=x.svg"] {
             let svg_hdr = build_response_headers(200, "image/svg+xml", img_path);
             assert!(svg_hdr.contains("Cache-Control: no-store"));
-            assert!(svg_hdr.contains(
-                "Content-Security-Policy: sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'"
-            ));
+            assert!(svg_hdr.contains("Content-Security-Policy: default-src 'none'; sandbox"));
             assert!(svg_hdr.contains("X-Content-Type-Options: nosniff"));
         }
     }
