@@ -7,7 +7,7 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -34,10 +34,12 @@ struct LiteServerState {
     port: u16,
     last_used: Instant,
     model_path: Option<PathBuf>,
+    generation: u64,
 }
 
 static IDLE_WATCHER_STARTED: AtomicBool = AtomicBool::new(false);
 static INSTALL_STATE: InstallState = InstallState::new();
+static STOP_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 fn server_state() -> &'static Mutex<LiteServerState> {
     static STATE: OnceLock<Mutex<LiteServerState>> = OnceLock::new();
@@ -47,8 +49,43 @@ fn server_state() -> &'static Mutex<LiteServerState> {
             port: 0,
             last_used: Instant::now(),
             model_path: None,
+            generation: 0,
         })
     })
+}
+
+fn startup_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn terminate_child(mut child: Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+struct ChildCleanupGuard(Option<Child>);
+
+impl ChildCleanupGuard {
+    fn new(child: Child) -> Self {
+        Self(Some(child))
+    }
+
+    fn as_mut(&mut self) -> Option<&mut Child> {
+        self.0.as_mut()
+    }
+
+    fn take(&mut self) -> Option<Child> {
+        self.0.take()
+    }
+}
+
+impl Drop for ChildCleanupGuard {
+    fn drop(&mut self) {
+        if let Some(child) = self.0.take() {
+            terminate_child(child);
+        }
+    }
 }
 
 /// Returns `true` when the config targets the managed `syki-lite://local` sidecar.
@@ -203,17 +240,34 @@ fn find_free_port() -> Result<u16, String> {
     Ok(port)
 }
 
-fn wait_for_health(port: u16, timeout_ms: u64) -> Result<(), String> {
+fn wait_for_health(
+    child: &mut Child,
+    port: u16,
+    timeout_ms: u64,
+    start_gen: u64,
+) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     let url = format!("http://127.0.0.1:{port}/health");
     let agent = ureq::AgentBuilder::new()
         .timeout(Duration::from_millis(800))
         .build();
-    while Instant::now() < deadline {
+    loop {
+        if STOP_GENERATION.load(Ordering::Acquire) != start_gen {
+            return Err("syki-lite sidecar startup cancelled".to_string());
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(format!("syki-lite sidecar exited early with status {status}"));
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
         if let Ok(resp) = agent.get(&url).call() {
             if resp.status() == 200 {
                 return Ok(());
             }
+        }
+        if STOP_GENERATION.load(Ordering::Acquire) != start_gen {
+            return Err("syki-lite sidecar startup cancelled".to_string());
         }
         std::thread::sleep(Duration::from_millis(80));
     }
@@ -226,26 +280,122 @@ fn spawn_idle_watcher() {
     }
     std::thread::spawn(|| loop {
         std::thread::sleep(Duration::from_secs(30));
-        let mut st = match server_state().lock() {
-            Ok(g) => g,
-            Err(_) => continue,
-        };
-        if let Some(mut child) = st.child.take() {
-            if let Ok(Some(_)) = child.try_wait() {
-                st.port = 0;
-                st.model_path = None;
-                continue;
-            }
-            if st.last_used.elapsed() >= Duration::from_secs(LITE_IDLE_SLEEP_SECS) {
-                let _ = child.kill();
-                let _ = child.wait();
-                st.port = 0;
-                st.model_path = None;
+        let child_to_kill = {
+            let mut st = match server_state().lock() {
+                Ok(g) => g,
+                Err(_) => continue,
+            };
+            if let Some(mut child) = st.child.take() {
+                if let Ok(Some(_)) = child.try_wait() {
+                    st.port = 0;
+                    st.model_path = None;
+                    None
+                } else if st.last_used.elapsed() >= Duration::from_secs(LITE_IDLE_SLEEP_SECS) {
+                    st.port = 0;
+                    st.model_path = None;
+                    Some(child)
+                } else {
+                    st.child = Some(child);
+                    None
+                }
             } else {
-                st.child = Some(child);
+                None
             }
+        };
+        if let Some(child) = child_to_kill {
+            terminate_child(child);
         }
     });
+}
+
+fn try_reuse_running_server(model_path: &Path) -> Result<Option<String>, String> {
+    let mut st = server_state()
+        .lock()
+        .map_err(|_| "syki-lite server state mutex poisoned".to_string())?;
+    if let Some(ref mut child) = st.child {
+        let alive = matches!(child.try_wait(), Ok(None));
+        let same_model = st.model_path.as_deref() == Some(model_path);
+        if alive && same_model && st.port > 0 {
+            st.last_used = Instant::now();
+            return Ok(Some(format!("http://127.0.0.1:{}/v1", st.port)));
+        }
+    }
+    Ok(None)
+}
+
+fn ensure_lite_server_with<S, W>(
+    model_path: PathBuf,
+    mut spawn_child: S,
+    mut wait_health: W,
+) -> Result<String, String>
+where
+    S: FnMut(&Path, u16) -> Result<Child, String>,
+    W: FnMut(&mut Child, u16, u64) -> Result<(), String>,
+{
+    if let Some(url) = try_reuse_running_server(&model_path)? {
+        return Ok(url);
+    }
+
+    let _startup_guard = startup_lock().lock().unwrap_or_else(|e| e.into_inner());
+
+    let (start_gen, old_child) = {
+        let mut st = server_state()
+            .lock()
+            .map_err(|_| "syki-lite server state mutex poisoned".to_string())?;
+        if let Some(ref mut child) = st.child {
+            let alive = matches!(child.try_wait(), Ok(None));
+            let same_model = st.model_path.as_deref() == Some(model_path.as_path());
+            if alive && same_model && st.port > 0 {
+                st.last_used = Instant::now();
+                return Ok(format!("http://127.0.0.1:{}/v1", st.port));
+            }
+        }
+        let old_child = st.child.take();
+        st.port = 0;
+        st.model_path = None;
+        (st.generation, old_child)
+    };
+
+    if let Some(old) = old_child {
+        terminate_child(old);
+    }
+
+    if STOP_GENERATION.load(Ordering::Acquire) != start_gen {
+        return Err("syki-lite sidecar startup cancelled".to_string());
+    }
+
+    let port = find_free_port()?;
+    let child = spawn_child(&model_path, port)?;
+    let mut child_guard = ChildCleanupGuard::new(child);
+
+    {
+        let child_ref = child_guard
+            .as_mut()
+            .expect("child_guard must hold spawned child");
+        wait_health(child_ref, port, start_gen)?;
+    }
+
+    let cancelled = {
+        let mut st = server_state()
+            .lock()
+            .map_err(|_| "syki-lite server state mutex poisoned".to_string())?;
+        if st.generation != start_gen {
+            true
+        } else {
+            st.child = child_guard.take();
+            st.port = port;
+            st.last_used = Instant::now();
+            st.model_path = Some(model_path);
+            false
+        }
+    };
+
+    if cancelled {
+        drop(child_guard);
+        return Err("syki-lite sidecar startup cancelled".to_string());
+    }
+
+    Ok(format!("http://127.0.0.1:{port}/v1"))
 }
 
 /// Ensures the `syki-lite` sidecar server is running for `model` and returns its OpenAI `/v1` base URL.
@@ -262,62 +412,40 @@ pub fn ensure_lite_server(model: &str, data_dir: Option<&Path>) -> Result<String
 
     spawn_idle_watcher();
 
-    let mut st = server_state()
-        .lock()
-        .map_err(|_| "syki-lite server state mutex poisoned".to_string())?;
-
-    if let Some(mut child) = st.child.take() {
-        let alive = matches!(child.try_wait(), Ok(None));
-        let same_model = st.model_path.as_ref() == Some(&model_path);
-        if alive && same_model && st.port > 0 {
-            st.child = Some(child);
-            st.last_used = Instant::now();
-            return Ok(format!("http://127.0.0.1:{}/v1", st.port));
-        }
-        let _ = child.kill();
-        let _ = child.wait();
-        st.port = 0;
-        st.model_path = None;
-    }
-
-    let port = find_free_port()?;
-    let args = build_server_args(&model_path, port);
-    let mut cmd = Command::new(&runtime_path);
-    cmd.args(&args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("failed to spawn llama-server.exe: {e}"))?;
-    if let Err(err) = wait_for_health(port, HEALTH_POLL_TIMEOUT_MS) {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(err);
-    }
-
-    st.child = Some(child);
-    st.port = port;
-    st.last_used = Instant::now();
-    st.model_path = Some(model_path);
-    Ok(format!("http://127.0.0.1:{port}/v1"))
+    ensure_lite_server_with(
+        model_path,
+        |model_path, port| {
+            let args = build_server_args(model_path, port);
+            let mut cmd = Command::new(&runtime_path);
+            cmd.args(&args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            #[cfg(windows)]
+            {
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                cmd.creation_flags(CREATE_NO_WINDOW);
+            }
+            cmd.spawn()
+                .map_err(|e| format!("failed to spawn llama-server.exe: {e}"))
+        },
+        |child, port, start_gen| wait_for_health(child, port, HEALTH_POLL_TIMEOUT_MS, start_gen),
+    )
 }
 
 /// Explicitly stops the running `syki-lite` sidecar if active.
 pub fn stop_lite_server() {
-    if let Ok(mut st) = server_state().lock() {
-        if let Some(mut child) = st.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+    let child_to_stop = if let Ok(mut st) = server_state().lock() {
+        st.generation = st.generation.wrapping_add(1);
+        STOP_GENERATION.store(st.generation, Ordering::Release);
         st.port = 0;
         st.model_path = None;
+        st.child.take()
+    } else {
+        None
+    };
+    if let Some(child) = child_to_stop {
+        terminate_child(child);
     }
 }
 
@@ -646,5 +774,237 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn test_serial_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    struct StopOnDrop;
+    impl Drop for StopOnDrop {
+        fn drop(&mut self) {
+            stop_lite_server();
+        }
+    }
+
+    fn spawn_dummy_child() -> Result<Child, String> {
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = Command::new("ping");
+            c.args(["-n", "30", "127.0.0.1"]);
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            c.creation_flags(CREATE_NO_WINDOW);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut c = Command::new("sleep");
+            c.arg("30");
+            c
+        };
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("failed to spawn dummy child: {e}"))
+    }
+
+    #[test]
+    fn get_lite_status_does_not_block_during_slow_startup() {
+        use std::sync::{Arc, Barrier};
+
+        let _serial = test_serial_lock();
+        stop_lite_server();
+        let _cleanup = StopOnDrop;
+
+        let poll_started = Arc::new(Barrier::new(2));
+        let poll_started_bg = Arc::clone(&poll_started);
+        let model_path = PathBuf::from("test-nonblocking-status.gguf");
+
+        let handle = std::thread::spawn(move || {
+            ensure_lite_server_with(
+                model_path,
+                |_, _| spawn_dummy_child(),
+                |_, _, _| {
+                    poll_started_bg.wait();
+                    std::thread::sleep(Duration::from_millis(500));
+                    Ok(())
+                },
+            )
+        });
+
+        poll_started.wait();
+        let t0 = Instant::now();
+        let status = get_lite_status(None);
+        let elapsed = t0.elapsed();
+
+        assert!(
+            elapsed < Duration::from_millis(50),
+            "get_lite_status blocked for {:?} during 500ms startup poll (expected < 50ms)",
+            elapsed
+        );
+        assert_eq!(status.get("running").and_then(|v| v.as_bool()), Some(false));
+
+        let url = handle.join().expect("startup thread panicked").unwrap();
+        assert!(url.starts_with("http://127.0.0.1:") && url.ends_with("/v1"));
+        assert_eq!(
+            get_lite_status(None).get("running").and_then(|v| v.as_bool()),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn concurrent_ensure_lite_server_spawns_only_once_and_shares_url() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::{Arc, Barrier};
+
+        let _serial = test_serial_lock();
+        stop_lite_server();
+        let _cleanup = StopOnDrop;
+
+        let spawn_count = Arc::new(AtomicUsize::new(0));
+        let start_barrier = Arc::new(Barrier::new(2));
+        let model_path = PathBuf::from("test-concurrent-spawn.gguf");
+
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let spawn_count = Arc::clone(&spawn_count);
+            let barrier = Arc::clone(&start_barrier);
+            let mp = model_path.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                ensure_lite_server_with(
+                    mp,
+                    |_, _| {
+                        spawn_count.fetch_add(1, Ordering::SeqCst);
+                        spawn_dummy_child()
+                    },
+                    |_, _, _| {
+                        std::thread::sleep(Duration::from_millis(150));
+                        Ok(())
+                    },
+                )
+            }));
+        }
+
+        let url1 = handles.remove(0).join().expect("thread 1 panicked").unwrap();
+        let url2 = handles.remove(0).join().expect("thread 2 panicked").unwrap();
+        assert_eq!(url1, url2, "both concurrent callers must receive the same URL");
+        assert_eq!(
+            spawn_count.load(Ordering::SeqCst),
+            1,
+            "concurrent cold starts must spawn only one child process"
+        );
+    }
+
+    #[test]
+    fn stop_lite_server_during_startup_cancels_and_cleans_up_child() {
+        use std::sync::{Arc, Barrier};
+
+        let _serial = test_serial_lock();
+        stop_lite_server();
+        let _cleanup = StopOnDrop;
+
+        let poll_started = Arc::new(Barrier::new(2));
+        let poll_started_bg = Arc::clone(&poll_started);
+        let child_pid = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let child_pid_bg = Arc::clone(&child_pid);
+        let model_path = PathBuf::from("test-stop-during-startup.gguf");
+
+        let handle = std::thread::spawn(move || {
+            ensure_lite_server_with(
+                model_path,
+                |_, _| {
+                    let c = spawn_dummy_child()?;
+                    child_pid_bg.store(c.id(), Ordering::Release);
+                    Ok(c)
+                },
+                |_, _, start_gen| {
+                    poll_started_bg.wait();
+                    let deadline = Instant::now() + Duration::from_millis(500);
+                    while Instant::now() < deadline {
+                        if STOP_GENERATION.load(Ordering::Acquire) != start_gen {
+                            return Err("syki-lite sidecar startup cancelled".to_string());
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Ok(())
+                },
+            )
+        });
+
+        poll_started.wait();
+        let t0 = Instant::now();
+        stop_lite_server();
+        let stop_elapsed = t0.elapsed();
+
+        assert!(
+            stop_elapsed < Duration::from_millis(50),
+            "stop_lite_server blocked for {:?} during startup (expected < 50ms)",
+            stop_elapsed
+        );
+
+        let result = handle.join().expect("startup thread panicked");
+        assert!(
+            result.is_err(),
+            "startup must return cancelled error when stop_lite_server is called mid-startup"
+        );
+        assert!(
+            child_pid.load(Ordering::Acquire) > 0,
+            "dummy child should have been spawned before cancellation"
+        );
+
+        let st = server_state().lock().unwrap();
+        assert!(
+            st.child.is_none(),
+            "server_state must hold no child after cancelled startup"
+        );
+        assert_eq!(st.port, 0);
+        assert!(st.model_path.is_none());
+    }
+
+    #[test]
+    fn stop_lite_server_after_poll_but_before_commit_discards_child() {
+        use std::sync::{Arc, Barrier};
+
+        let _serial = test_serial_lock();
+        stop_lite_server();
+        let _cleanup = StopOnDrop;
+
+        let poll_started = Arc::new(Barrier::new(2));
+        let stop_done = Arc::new(Barrier::new(2));
+        let poll_started_bg = Arc::clone(&poll_started);
+        let stop_done_bg = Arc::clone(&stop_done);
+        let model_path = PathBuf::from("test-stop-before-commit.gguf");
+
+        let handle = std::thread::spawn(move || {
+            ensure_lite_server_with(
+                model_path,
+                |_, _| spawn_dummy_child(),
+                |_, _, _| {
+                    poll_started_bg.wait();
+                    stop_done_bg.wait();
+                    // Simulate poll returning Ok(()) right as stop_lite_server completed.
+                    Ok(())
+                },
+            )
+        });
+
+        poll_started.wait();
+        stop_lite_server();
+        stop_done.wait();
+
+        let result = handle.join().expect("startup thread panicked");
+        assert!(
+            result.is_err(),
+            "post-poll generation check must reject commit after stop_lite_server"
+        );
+        let st = server_state().lock().unwrap();
+        assert!(st.child.is_none());
+        assert_eq!(st.port, 0);
+        assert!(st.model_path.is_none());
     }
 }
