@@ -245,7 +245,7 @@
         if (typeof win.__onVoiceResult === 'function') win.__onVoiceResult(p.reqId, p.text, p.error, p.cachePath, p.refineErr);
         break;
       case 'speech:install':
-        if (typeof win.__onSpeechInstall === 'function') win.__onSpeechInstall(p.reqId, p.state, p.done, p.total, p.message);
+        if (typeof win.__onSpeechInstall === 'function') win.__onSpeechInstall(p.reqId, p.state, p.done, p.total, p.message, p.code);
         break;
       case 'pii:install':
         if (typeof win.__onPiiInstall === 'function') win.__onPiiInstall(p.reqId, p.stage, p.state, p.done, p.total, p.message);

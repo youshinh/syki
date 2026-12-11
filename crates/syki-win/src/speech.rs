@@ -581,6 +581,50 @@ pub fn cancel_speech_install() {
     INSTALL_CANCELLED.store(true, Ordering::Release);
 }
 
+/// Classifies a speech runtime/model/transcription error string into a stable RPC error code.
+pub fn error_code(err: &str) -> &'static str {
+    let lower = err.to_ascii_lowercase();
+    if err.contains("展開に失敗しました") || lower.contains("zip") {
+        "SPEECH_EXTRACT_FAILED"
+    } else if err.contains("tar 実行失敗") {
+        "SPEECH_TAR_SPAWN_FAILED"
+    } else if lower.contains("local speech spawn failed") {
+        "SPEECH_PROCESS_SPAWN_FAILED"
+    } else if lower.contains("local speech failed") {
+        "SPEECH_TRANSCRIBE_FAILED"
+    } else if err.contains("SHA-256") || lower.contains("sha256") || lower.contains("sha-256") {
+        "SPEECH_SHA256_MISMATCH"
+    } else if err.contains("ダウンロード失敗") || err.contains("受信エラー") {
+        "SPEECH_DOWNLOAD_FAILED"
+    } else if err.contains("話し声が検出されませんでした") {
+        "SPEECH_NO_SPEECH"
+    } else if err.contains("この項目はインストールできません") {
+        "SPEECH_PART_UNSUPPORTED"
+    } else if lower.contains("remove") || lower.contains("permission denied") {
+        "SPEECH_REMOVE_FAILED"
+    } else {
+        "SPEECH_IO_FAILED"
+    }
+}
+
+/// Builds a structured JSON detail payload for `RpcResponse::err_with_detail`.
+pub fn error_detail(err: &str, part: Option<&str>) -> Value {
+    let code = error_code(err);
+    let compact: String = err.split_whitespace().collect::<Vec<_>>().join(" ");
+    let truncated: String = compact.chars().take(240).collect();
+    match part {
+        Some(p) if !p.is_empty() => json!({
+            "code": code,
+            "part": p,
+            "detail": truncated,
+        }),
+        _ => json!({
+            "code": code,
+            "detail": truncated,
+        }),
+    }
+}
+
 pub fn install_speech_part_async(
     data_dir: PathBuf,
     req_id: String,
@@ -592,15 +636,21 @@ pub fn install_speech_part_async(
     std::thread::spawn(move || {
         let emit = |state: &str, done: u64, total: u64, msg: &str| {
             if let Some(ref tx) = sender {
+                let mut payload = json!({
+                    "reqId": req_id,
+                    "state": state,
+                    "done": done,
+                    "total": total,
+                    "message": msg
+                });
+                if state == "error" {
+                    if let Some(obj) = payload.as_object_mut() {
+                        obj.insert("code".to_string(), json!(error_code(msg)));
+                    }
+                }
                 tx(RpcEvent {
                     topic: "speech:install".to_string(),
-                    payload: json!({
-                        "reqId": req_id,
-                        "state": state,
-                        "done": done,
-                        "total": total,
-                        "message": msg
-                    }),
+                    payload,
                 });
             }
         };
@@ -2326,5 +2376,20 @@ mod tests {
         assert_eq!(extracted, b"win-backslash-good");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn speech_error_code_and_detail_classification() {
+        assert_eq!(error_code("展開に失敗しました: tar: damaged archive"), "SPEECH_EXTRACT_FAILED");
+        assert_eq!(error_code("tar 実行失敗: program not found"), "SPEECH_TAR_SPAWN_FAILED");
+        assert_eq!(error_code("local speech spawn failed: os error 2"), "SPEECH_PROCESS_SPAWN_FAILED");
+        assert_eq!(error_code("local speech failed: segfault"), "SPEECH_TRANSCRIBE_FAILED");
+        assert_eq!(error_code("SHA-256 検証に失敗しました"), "SPEECH_SHA256_MISMATCH");
+        assert_eq!(error_code("ダウンロード失敗: timeout"), "SPEECH_DOWNLOAD_FAILED");
+        assert_eq!(error_code("話し声が検出されませんでした"), "SPEECH_NO_SPEECH");
+
+        let detail = error_detail("local speech failed: stderr noise", Some("model"));
+        assert_eq!(detail["code"], "SPEECH_TRANSCRIBE_FAILED");
+        assert_eq!(detail["part"], "model");
     }
 }

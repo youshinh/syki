@@ -1214,6 +1214,7 @@
   const FEATURE_SCRIPTS = {
     settings: [
       'js/settings_compact.js?v=1.0.1',
+      'js/model_lifecycle.js?v=1.0.0',
       'js/voice_profiles.js?v=1.0.1',
       'js/speech_settings.js?v=1.0.1',
       'js/semantic_settings.js?v=1.0.1',
@@ -5734,7 +5735,7 @@
     } catch (e) {
       const errMsg = e && e.message ? e.message : String(e || 'Layer 2 PII extraction failed');
       console.warn('Layer 2 PII extraction failed (Fail-Closed):', errMsg);
-      return { spans: [], error: errMsg, ran: true };
+      return { spans: [], error: errMsg, errorObj: e, ran: true };
     }
   }
 
@@ -5949,6 +5950,32 @@
     });
   }
 
+  function formatStructuredBackendError(err) {
+    const lang = (config && config.general && config.general.language) || 'en';
+    if (window.GoText && typeof window.GoText.formatError === 'function') {
+      return window.GoText.formatError(err, lang, t);
+    }
+    const msg = err && typeof err === 'object' ? String(err.message || err) : String(err == null ? '' : err);
+    return { message: msg || t('errCodeUnknown'), code: (err && err.code) || '', detail: '' };
+  }
+
+  function showPiiFailClosedNotice(err) {
+    const formatted = formatStructuredBackendError(err);
+    const noticeMsg = t('piiFailClosedNotice', { reason: formatted.message });
+    if (typeof showMessage === 'function') {
+      showMessage(noticeMsg, 9000, {
+        important: true,
+        action: {
+          label: t('piiOpenAiModelsBtn'),
+          onClick: () => {
+            if (typeof openSettings === 'function') openSettings('model');
+          }
+        }
+      });
+    }
+    return { reason: formatted.message, code: formatted.code, detail: formatted.detail, noticeMsg };
+  }
+
   async function preparePromptWithPiiMaskAsync(promptPayload, llmCfg) {
     const raw = String(promptPayload == null ? '' : promptPayload);
     if (!raw || !window.PiiMasker || !isCloudEndpoint(llmCfg)) {
@@ -5964,10 +5991,16 @@
       : await extractLayer2PiiSpansAsync(raw, enabledCategories);
     if (l2 && l2.error) {
       // Fail-Closed: block cloud transmission if Layer 2 inspection errored
-      if (typeof showMessage === 'function') {
-        showMessage(`機密検査(Layer 2)に失敗したためクラウド送信を中止しました: ${l2.error}`, 5000);
-      }
-      return { prompt: raw, mappings: null, cancelled: true, error: l2.error };
+      const notice = showPiiFailClosedNotice(l2.errorObj || l2.error);
+      return {
+        prompt: raw,
+        mappings: null,
+        cancelled: true,
+        failClosed: true,
+        alreadyNotified: true,
+        error: notice.reason,
+        errorCode: notice.code
+      };
     }
     const externalSpans = l2 && Array.isArray(l2.spans) ? l2.spans : [];
     const customEntries = typeof window.localStorage !== 'undefined'
@@ -6119,7 +6152,13 @@
     const cfg = llmCfg || (config && config.text) || {};
     preparePromptWithPiiMaskAsync(promptPayload, cfg).then((piiRes) => {
       if (piiRes && piiRes.cancelled) {
-        window.__onLLMResult(reqId, '', '送信がキャンセルされました（PII保護）');
+        if (piiRes.failClosed) {
+          window.__onLLMResult(reqId, '', piiRes.error || t('errCodePiiInferenceFailed'), {
+            suppressToast: Boolean(piiRes.alreadyNotified)
+          });
+        } else {
+          window.__onLLMResult(reqId, '', t('piiSendCancelled'));
+        }
         return;
       }
       const reqInfo = pendingLLMRequests.get(reqId);
@@ -6129,10 +6168,11 @@
       }
       const finalPrompt = piiRes ? piiRes.prompt : promptPayload;
       Promise.resolve(window.backend.queryLLMAsync(reqId, finalPrompt, JSON.stringify(cfg))).catch((err) => {
-        window.__onLLMResult(reqId, '', String((err && err.message) || err || 'queryLLMAsync failed'));
+        window.__onLLMResult(reqId, '', goErr(err || 'queryLLMAsync failed'));
       });
     }).catch((err) => {
-      window.__onLLMResult(reqId, '', `PII検査エラーにより送信を中止しました: ${err && err.message ? err.message : err}`);
+      const notice = showPiiFailClosedNotice(err);
+      window.__onLLMResult(reqId, '', notice.reason, { suppressToast: true });
     });
   }
 
@@ -6901,7 +6941,7 @@
     return config.text;
   }
 
-  window.__onLLMResult = function (reqId, resultText, errorText) {
+  window.__onLLMResult = function (reqId, resultText, errorText, meta) {
     const reqInfo = pendingLLMRequests.get(reqId);
     if (!reqInfo) return;
     errorText = redactLlmSecrets(errorText);
@@ -7102,6 +7142,10 @@
         console.warn('LLM onFailure failed:', e);
       }
       if (handled) return;
+    }
+
+    if (meta && meta.suppressToast) {
+      return;
     }
 
     const elsewhere = () => t('llmInsertedInOther', { title: notViewedTitle });
@@ -7937,16 +7981,40 @@
     if (floatingToast) {
       const isZen = document.body && document.body.classList.contains('zen-mode');
       const isNarrow = typeof window !== 'undefined' && window.innerWidth <= NARROW_CHROME_BREAKPOINT;
-      const shouldFloat = trimmed.length > 0 && (isImportant || (isNarrow && !isZen));
+      const action = opts && opts.action && typeof opts.action.onClick === 'function' ? opts.action : null;
+      const shouldFloat = trimmed.length > 0 && (isImportant || Boolean(action) || (isNarrow && !isZen));
       if (shouldFloat) {
-        floatingToast.textContent = text;
+        floatingToast.textContent = '';
         floatingToast.classList.toggle('floating-toast-important', isImportant);
+        floatingToast.classList.toggle('floating-toast-interactive', Boolean(action));
+        if (action) {
+          const span = document.createElement('span');
+          span.className = 'floating-toast-text';
+          span.textContent = text;
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'floating-toast-action';
+          btn.textContent = action.label || '';
+          btn.addEventListener('click', () => {
+            floatingToast.classList.add('hidden');
+            floatingToast.classList.remove('floating-toast-interactive', 'floating-toast-important');
+            floatingToast.setAttribute('aria-hidden', 'true');
+            action.onClick();
+          });
+          floatingToast.appendChild(span);
+          floatingToast.appendChild(btn);
+          floatingToast.setAttribute('aria-hidden', 'false');
+        } else {
+          floatingToast.textContent = text;
+          floatingToast.setAttribute('aria-hidden', 'true');
+        }
         floatingToast.classList.remove('hidden');
         syncFloatingToastOffset();
       } else {
         floatingToast.textContent = '';
-        floatingToast.classList.remove('floating-toast-important');
+        floatingToast.classList.remove('floating-toast-important', 'floating-toast-interactive');
         floatingToast.classList.add('hidden');
+        floatingToast.setAttribute('aria-hidden', 'true');
         floatingToast.style.bottom = '';
       }
     }
@@ -7959,8 +8027,9 @@
         statMessage.removeAttribute('data-important');
         if (floatingToast) {
           floatingToast.textContent = '';
-          floatingToast.classList.remove('floating-toast-important');
+          floatingToast.classList.remove('floating-toast-important', 'floating-toast-interactive');
           floatingToast.classList.add('hidden');
+          floatingToast.setAttribute('aria-hidden', 'true');
         }
       }
     }, duration || 2500);
@@ -7970,11 +8039,14 @@
   // area, the same way getCharPixelCoords / getActiveEditorEl are shared.
   window.showMessage = showMessage;
 
-  // A message that the Go side worded (it does not know the UI language: Japanese, or "日本語 (English)" in one string) in the UI
-  // language where it is known (see go_text.js); anything else is shown as it came.
-  function goErr(text) {
-    const s = String(text == null ? '' : text);
-    return window.GoText ? window.GoText.localize(s, (config.general && config.general.language) || 'en', t) : s;
+  // A message or structured RPC Error from the backend in the active UI language (see go_text.js).
+  function goErr(err) {
+    const lang = (config.general && config.general.language) || 'en';
+    if (window.GoText && typeof window.GoText.localizeError === 'function') {
+      return window.GoText.localizeError(err, lang, t);
+    }
+    const s = err && typeof err === 'object' ? String(err.message || err) : String(err == null ? '' : err);
+    return window.GoText ? window.GoText.localize(s, lang, t) : s;
   }
 
   // The notices that are said once, a few seconds after start-up (a newer version, agent definitions that need a look), share the one
@@ -10316,7 +10388,16 @@
         setInlinePromptChoiceState(true);
         if (btnInlinePromptSend) btnInlinePromptSend.disabled = true;
         setInlineLiteInstallUi({ active: true, pct: 0, statusText: t('aiChoiceLitePreparing', { model }) });
-        await window.backend.installLiteAsync(liteInstallReqId, model, '');
+        try {
+          await window.backend.installLiteAsync(liteInstallReqId, model, '');
+        } catch (err) {
+          liteDownloading = false;
+          liteInstallReqId = '';
+          liteInstallFromAskBar = false;
+          const formatted = formatStructuredBackendError(err);
+          setInlineLiteInstallUi({ active: false, statusText: t('aiChoiceLiteFailed', { err: formatted.message }) });
+          if (btnInlinePromptSend) btnInlinePromptSend.disabled = !isLlmConfigured(false);
+        }
       } else {
         setInlinePromptChoiceState(false);
         setInlinePromptSetupState(false);
@@ -11598,7 +11679,13 @@ OUTPUT FORMAT:
     if (window.backend && window.backend.generateImageAsync) {
       preparePromptWithPiiMaskAsync(imageGenPrompt, imageConfig).then((piiImg) => {
         if (piiImg && piiImg.cancelled) {
-          window.__onLLMResult(reqId, '', '送信がキャンセルされました（PII保護）');
+          if (piiImg.failClosed) {
+            window.__onLLMResult(reqId, '', piiImg.error || t('errCodePiiInferenceFailed'), {
+              suppressToast: Boolean(piiImg.alreadyNotified)
+            });
+          } else {
+            window.__onLLMResult(reqId, '', t('piiSendCancelled'));
+          }
           return;
         }
         let finalPrompt = piiImg ? piiImg.prompt : imageGenPrompt;
@@ -11607,7 +11694,8 @@ OUTPUT FORMAT:
         }
         window.backend.generateImageAsync(reqId, finalPrompt, JSON.stringify(imageConfig), curTab.path || '');
       }).catch((err) => {
-        window.__onLLMResult(reqId, '', `PII検査エラーにより送信を中止しました: ${err && err.message ? err.message : err}`);
+        const notice = showPiiFailClosedNotice(err);
+        window.__onLLMResult(reqId, '', notice.reason, { suppressToast: true });
       });
     } else {
       setTimeout(() => {
@@ -16300,6 +16388,34 @@ OUTPUT FORMAT:
     }
   }
 
+  let decisionLastStatus = null;
+
+  function renderLocalModelFeedbackError(feedbackId, err, onRetry, retryLabel) {
+    const el = document.getElementById(feedbackId);
+    const formatted = formatStructuredBackendError(err);
+    if (el && window.ModelLifecycle && typeof window.ModelLifecycle.renderInlineError === 'function') {
+      window.ModelLifecycle.renderInlineError(el, {
+        message: formatted.message,
+        detail: formatted.detail,
+        onRetry: onRetry,
+        retryLabel: retryLabel,
+        t: t
+      });
+    }
+    return formatted;
+  }
+
+  function clearLocalModelFeedback(feedbackId) {
+    const el = document.getElementById(feedbackId);
+    if (!el) return;
+    if (window.ModelLifecycle && typeof window.ModelLifecycle.clearContainer === 'function') {
+      window.ModelLifecycle.clearContainer(el);
+    } else {
+      el.textContent = '';
+      el.classList.add('hidden');
+    }
+  }
+
   async function refreshDecisionLocalUi() {
     const statusEl = document.getElementById('decision-local-status');
     const installBtn = document.getElementById('btn-decision-install');
@@ -16310,15 +16426,22 @@ OUTPUT FORMAT:
     if (!statusEl || !window.backend || !window.backend.getDecisionStatus) return;
     try {
       const st = await window.backend.getDecisionStatus();
+      decisionLastStatus = st || null;
       const installed = !!(st && st.installed);
       const installing = decisionDownloading || !!(st && st.installing);
       const isActivePreset = !!(config.action &&
         (String(config.action.baseUrl || '').toLowerCase().startsWith('syki-decision://') ||
           String(config.action.model || '').toLowerCase().startsWith('syki-decision')));
-      if (installBtn) installBtn.hidden = installed || installing;
+      if (installBtn) {
+        installBtn.hidden = installed || installing;
+        installBtn.disabled = false;
+      }
       if (useBtn) useBtn.hidden = !installed || installing || isActivePreset;
       if (cancelBtn) cancelBtn.hidden = !installing;
-      if (removeBtn) removeBtn.hidden = !installed || installing;
+      if (removeBtn) {
+        removeBtn.hidden = !installed || installing;
+        removeBtn.disabled = false;
+      }
       if (progEl) progEl.hidden = !installing;
       if (!installing) {
         if (installed) {
@@ -16331,7 +16454,70 @@ OUTPUT FORMAT:
         }
       }
     } catch (e) {
-      statusEl.textContent = t('localStatusError', { err: e && e.message ? e.message : e });
+      decisionDownloading = false;
+      if (installBtn) { installBtn.hidden = false; installBtn.disabled = false; }
+      if (cancelBtn) cancelBtn.hidden = true;
+      if (progEl) progEl.hidden = true;
+      const formatted = renderLocalModelFeedbackError('decision-local-feedback', e, () => refreshDecisionLocalUi());
+      statusEl.textContent = t('localStatusError', { err: formatted.message });
+    }
+  }
+
+  async function startDecisionInstall() {
+    if (!window.backend || !window.backend.installDecisionAsync || decisionDownloading) return;
+    const statusEl = document.getElementById('decision-local-status');
+    const installBtn = document.getElementById('btn-decision-install');
+    const cancelBtn = document.getElementById('btn-decision-cancel');
+    const removeBtn = document.getElementById('btn-decision-remove');
+    const progEl = document.getElementById('decision-local-progress');
+    clearLocalModelFeedback('decision-local-feedback');
+    decisionInstallReqId = 'decision_' + Date.now();
+    decisionDownloading = true;
+    if (installBtn) { installBtn.hidden = true; installBtn.disabled = true; }
+    if (removeBtn) removeBtn.hidden = true;
+    if (cancelBtn) cancelBtn.hidden = false;
+    if (progEl) { progEl.hidden = false; progEl.value = 0; }
+    if (statusEl) statusEl.textContent = t('localDownloadPreparing');
+    try {
+      await window.backend.installDecisionAsync(decisionInstallReqId);
+    } catch (err) {
+      decisionDownloading = false;
+      decisionInstallReqId = '';
+      if (progEl) progEl.hidden = true;
+      if (cancelBtn) cancelBtn.hidden = true;
+      if (installBtn) { installBtn.hidden = false; installBtn.disabled = false; }
+      const formatted = renderLocalModelFeedbackError(
+        'decision-local-feedback',
+        err,
+        () => startDecisionInstall(),
+        t('modelRetryInstallBtn')
+      );
+      if (statusEl) statusEl.textContent = t('localInstallFailed', { err: formatted.message });
+    }
+  }
+
+  async function executeRemoveDecision() {
+    if (!window.backend || !window.backend.removeDecision) return;
+    const statusEl = document.getElementById('decision-local-status');
+    const removeBtn = document.getElementById('btn-decision-remove');
+    if (removeBtn) removeBtn.disabled = true;
+    if (statusEl) statusEl.textContent = t('modelRemovingStatus');
+    try {
+      await window.backend.removeDecision();
+      invalidateLocalAiCapabilitiesCache();
+      clearLocalModelFeedback('decision-local-feedback');
+      showMessage(t('decisionRemoved'), 2500);
+      await refreshDecisionLocalUi();
+    } catch (err) {
+      const formatted = renderLocalModelFeedbackError(
+        'decision-local-feedback',
+        err,
+        () => executeRemoveDecision(),
+        t('modelRetryBtn')
+      );
+      if (statusEl) statusEl.textContent = t('modelRemoveFailed', { err: formatted.message });
+    } finally {
+      if (removeBtn) removeBtn.disabled = false;
     }
   }
 
@@ -16353,14 +16539,22 @@ OUTPUT FORMAT:
     decisionInstallReqId = '';
     if (progEl) progEl.hidden = true;
     if (state === 'done') {
+      clearLocalModelFeedback('decision-local-feedback');
       applySykiDecisionPreset(true);
       showMessage(t('decisionInstallDone'), 3500);
       refreshDecisionLocalUi();
     } else if (state === 'canceled') {
+      clearLocalModelFeedback('decision-local-feedback');
       if (statusEl) statusEl.textContent = t('localDownloadCanceled');
       refreshDecisionLocalUi();
     } else {
-      if (statusEl) statusEl.textContent = t('localInstallFailed', { err: message || 'unknown error' });
+      const formatted = renderLocalModelFeedbackError(
+        'decision-local-feedback',
+        message || 'unknown error',
+        () => startDecisionInstall(),
+        t('modelRetryInstallBtn')
+      );
+      if (statusEl) statusEl.textContent = t('localInstallFailed', { err: formatted.message });
       refreshDecisionLocalUi();
     }
   };
@@ -16371,15 +16565,7 @@ OUTPUT FORMAT:
     const cancelBtn = document.getElementById('btn-decision-cancel');
     const removeBtn = document.getElementById('btn-decision-remove');
     if (installBtn) {
-      installBtn.onclick = async () => {
-        if (!window.backend || !window.backend.installDecisionAsync) return;
-        decisionInstallReqId = 'decision_' + Date.now();
-        decisionDownloading = true;
-        refreshDecisionLocalUi();
-        const statusEl = document.getElementById('decision-local-status');
-        if (statusEl) statusEl.textContent = t('localDownloadPreparing');
-        await window.backend.installDecisionAsync(decisionInstallReqId);
-      };
+      installBtn.onclick = () => { startDecisionInstall(); };
     }
     if (useBtn) {
       useBtn.onclick = () => {
@@ -16390,17 +16576,28 @@ OUTPUT FORMAT:
     }
     if (cancelBtn) {
       cancelBtn.onclick = async () => {
-        if (window.backend && window.backend.cancelDecisionInstall) {
-          await window.backend.cancelDecisionInstall();
+        try {
+          if (window.backend && window.backend.cancelDecisionInstall) {
+            await window.backend.cancelDecisionInstall();
+          }
+        } catch (err) {
+          renderLocalModelFeedbackError('decision-local-feedback', err);
         }
       };
     }
     if (removeBtn) {
-      removeBtn.onclick = async () => {
+      removeBtn.onclick = () => {
         if (!window.backend || !window.backend.removeDecision) return;
-        await window.backend.removeDecision(); invalidateLocalAiCapabilitiesCache();
-        showMessage(t('decisionRemoved'), 2500);
-        refreshDecisionLocalUi();
+        const sizeLabel = formatGhostBytes((decisionLastStatus && decisionLastStatus.totalSize) || 171861606);
+        const feedbackEl = document.getElementById('decision-local-feedback');
+        if (feedbackEl && window.ModelLifecycle && typeof window.ModelLifecycle.renderRemoveConfirm === 'function') {
+          window.ModelLifecycle.renderRemoveConfirm(feedbackEl, {
+            name: 'syki-decision v2',
+            sizeLabel: sizeLabel,
+            t: t,
+            onConfirm: () => executeRemoveDecision()
+          });
+        }
       };
     }
   }
@@ -16432,7 +16629,45 @@ OUTPUT FORMAT:
         const v5 = st.v5Installed ? 'v5: 済' : 'v5: 未';
         statusEl.textContent = `${rt} / ${v5} / ${v4} / ${v3}`;
       }
-    } catch (_) {}
+    } catch (err) {
+      liteDownloading = false;
+      if (installBtn) installBtn.disabled = false;
+      if (cancelBtn) cancelBtn.classList.add('hidden');
+      const formatted = renderLocalModelFeedbackError('lite-local-feedback', err, () => refreshLiteLocalUi());
+      if (statusEl) statusEl.textContent = t('modelStatusFailed', { err: formatted.message });
+    }
+  }
+
+  async function startLiteInstallFromSettings() {
+    if (!window.backend || !window.backend.installLiteAsync || liteDownloading) return;
+    const modelEl = document.getElementById('cfg-model');
+    const keyEl = document.getElementById('cfg-api-key');
+    const statusEl = document.getElementById('lite-local-status');
+    const installBtn = document.getElementById('btn-lite-install');
+    const cancelBtn = document.getElementById('btn-lite-cancel');
+    const model = (modelEl && modelEl.value.trim()) || 'syki-lite-v5';
+    const hfToken = (keyEl && keyEl.value.trim()) || '';
+    clearLocalModelFeedback('lite-local-feedback');
+    liteInstallReqId = 'lite_' + Date.now();
+    liteDownloading = true;
+    if (installBtn) installBtn.disabled = true;
+    if (cancelBtn) cancelBtn.classList.remove('hidden');
+    if (statusEl) statusEl.textContent = `ダウンロード準備中 (${model})...`;
+    try {
+      await window.backend.installLiteAsync(liteInstallReqId, model, hfToken);
+    } catch (err) {
+      liteDownloading = false;
+      liteInstallReqId = '';
+      if (installBtn) installBtn.disabled = false;
+      if (cancelBtn) cancelBtn.classList.add('hidden');
+      const formatted = renderLocalModelFeedbackError(
+        'lite-local-feedback',
+        err,
+        () => startLiteInstallFromSettings(),
+        t('modelRetryInstallBtn')
+      );
+      if (statusEl) statusEl.textContent = t('modelInstallFailed', { err: formatted.message });
+    }
   }
 
   window.__onLiteInstall = function (reqId, stage, state, done, total, message) {
@@ -16450,9 +16685,11 @@ OUTPUT FORMAT:
       return;
     }
     liteDownloading = false;
+    liteInstallReqId = '';
     const fromAskBar = liteInstallFromAskBar;
     liteInstallFromAskBar = false;
     if (state === 'completed') {
+      clearLocalModelFeedback('lite-local-feedback');
       if (statusEl) statusEl.textContent = `導入完了: ${message || 'syki-lite'}（5分無通信で自動スリープ）`;
       invalidateLocalAiCapabilitiesCache();
       refreshStatusAI();
@@ -16464,14 +16701,21 @@ OUTPUT FORMAT:
       showMessage(t('aiChoiceLiteDone'), 3000);
       if (fromAskBar && isAskBarOpen() && inlinePromptInput) inlinePromptInput.focus();
     } else if (state === 'canceled') {
-      if (statusEl) statusEl.textContent = 'ダウンロードをキャンセルしました';
+      clearLocalModelFeedback('lite-local-feedback');
+      if (statusEl) statusEl.textContent = t('localDownloadCanceled');
       if (updateInline) {
         setInlineLiteInstallUi({ active: false, statusText: t('aiChoiceLiteCanceled') });
       }
     } else {
-      if (statusEl) statusEl.textContent = `失敗: ${message || 'unknown error'}`;
+      const formatted = renderLocalModelFeedbackError(
+        'lite-local-feedback',
+        message || 'unknown error',
+        () => startLiteInstallFromSettings(),
+        t('modelRetryInstallBtn')
+      );
+      if (statusEl) statusEl.textContent = t('modelInstallFailed', { err: formatted.message });
       if (updateInline) {
-        setInlineLiteInstallUi({ active: false, statusText: t('aiChoiceLiteFailed', { err: message || 'unknown error' }) });
+        setInlineLiteInstallUi({ active: false, statusText: t('aiChoiceLiteFailed', { err: formatted.message }) });
       }
     }
     refreshLiteLocalUi();
@@ -16483,24 +16727,16 @@ OUTPUT FORMAT:
     const provSel = document.getElementById('cfg-text-provider');
     if (provSel) provSel.addEventListener('change', () => refreshLiteLocalUi());
     if (installBtn) {
-      installBtn.onclick = async () => {
-        if (!window.backend || !window.backend.installLiteAsync) return;
-        const modelEl = document.getElementById('cfg-model');
-        const keyEl = document.getElementById('cfg-api-key');
-        const model = (modelEl && modelEl.value.trim()) || 'syki-lite-v5';
-        const hfToken = (keyEl && keyEl.value.trim()) || '';
-        liteInstallReqId = 'lite_' + Date.now();
-        liteDownloading = true;
-        refreshLiteLocalUi();
-        const statusEl = document.getElementById('lite-local-status');
-        if (statusEl) statusEl.textContent = `ダウンロード準備中 (${model})...`;
-        await window.backend.installLiteAsync(liteInstallReqId, model, hfToken);
-      };
+      installBtn.onclick = () => { startLiteInstallFromSettings(); };
     }
     if (cancelBtn) {
       cancelBtn.onclick = async () => {
-        if (window.backend && window.backend.cancelLiteInstall) {
-          await window.backend.cancelLiteInstall();
+        try {
+          if (window.backend && window.backend.cancelLiteInstall) {
+            await window.backend.cancelLiteInstall();
+          }
+        } catch (err) {
+          renderLocalModelFeedbackError('lite-local-feedback', err);
         }
       };
     }
@@ -16598,6 +16834,60 @@ OUTPUT FORMAT:
 
   let piiFilterDownloading = false;
   let piiFilterUiBound = false;
+  let piiFilterLastStatus = null;
+
+  async function startPiiFilterInstall() {
+    const statusEl = document.getElementById('pii-filter-status');
+    const installBtn = document.getElementById('btn-pii-filter-install');
+    const cancelBtn = document.getElementById('btn-pii-filter-cancel');
+    const removeBtn = document.getElementById('btn-pii-filter-remove');
+    if (!window.backend || !window.backend.installPiiFilterAsync || piiFilterDownloading) return;
+    clearLocalModelFeedback('pii-filter-feedback');
+    piiFilterDownloading = true;
+    if (statusEl) statusEl.textContent = t('piiFilterStatusDownloading');
+    if (installBtn) { installBtn.classList.add('hidden'); installBtn.disabled = true; }
+    if (cancelBtn) cancelBtn.classList.remove('hidden');
+    if (removeBtn) removeBtn.classList.add('hidden');
+    try {
+      await window.backend.installPiiFilterAsync('pii_' + Date.now());
+    } catch (err) {
+      piiFilterDownloading = false;
+      if (installBtn) { installBtn.classList.remove('hidden'); installBtn.disabled = false; }
+      if (cancelBtn) cancelBtn.classList.add('hidden');
+      const formatted = renderLocalModelFeedbackError(
+        'pii-filter-feedback',
+        err,
+        () => startPiiFilterInstall(),
+        t('piiFilterInstallRetryBtn')
+      );
+      if (statusEl) statusEl.textContent = `${t('piiFilterStatusError')} (${formatted.message})`;
+    }
+  }
+
+  async function executeRemovePiiFilter() {
+    const statusEl = document.getElementById('pii-filter-status');
+    const removeBtn = document.getElementById('btn-pii-filter-remove');
+    if (!window.backend || !window.backend.removePiiFilter) return;
+    if (removeBtn) removeBtn.disabled = true;
+    if (statusEl) statusEl.textContent = t('modelRemovingStatus');
+    try {
+      await window.backend.removePiiFilter();
+      invalidateLocalAiCapabilitiesCache();
+      clearLocalModelFeedback('pii-filter-feedback');
+      await refreshPiiFilterLocalUi();
+    } catch (err) {
+      const formatted = renderLocalModelFeedbackError(
+        'pii-filter-feedback',
+        err,
+        () => executeRemovePiiFilter(),
+        t('modelRetryBtn')
+      );
+      if (statusEl) statusEl.textContent = t('modelRemoveFailed', { err: formatted.message });
+    } finally {
+      if (removeBtn) removeBtn.disabled = false;
+    }
+  }
+
   async function refreshPiiFilterLocalUi() {
     const statusEl = document.getElementById('pii-filter-status');
     const installBtn = document.getElementById('btn-pii-filter-install');
@@ -16607,27 +16897,31 @@ OUTPUT FORMAT:
 
     if (!piiFilterUiBound) {
       piiFilterUiBound = true;
-      installBtn.addEventListener('click', async () => {
-        if (!window.backend || !window.backend.installPiiFilterAsync) return;
-        piiFilterDownloading = true;
-        statusEl.textContent = t('piiFilterStatusDownloading');
-        installBtn.classList.add('hidden');
-        if (cancelBtn) cancelBtn.classList.remove('hidden');
-        if (removeBtn) removeBtn.classList.add('hidden');
-        await window.backend.installPiiFilterAsync('pii_' + Date.now());
-      });
+      installBtn.addEventListener('click', () => { startPiiFilterInstall(); });
       if (cancelBtn) {
         cancelBtn.addEventListener('click', async () => {
-          if (window.backend && window.backend.cancelPiiFilterInstall) {
-            await window.backend.cancelPiiFilterInstall();
+          try {
+            if (window.backend && window.backend.cancelPiiFilterInstall) {
+              await window.backend.cancelPiiFilterInstall();
+            }
+          } catch (err) {
+            renderLocalModelFeedbackError('pii-filter-feedback', err);
           }
         });
       }
       if (removeBtn) {
-        removeBtn.addEventListener('click', async () => {
-          if (window.backend && window.backend.removePiiFilter) {
-            await window.backend.removePiiFilter(); invalidateLocalAiCapabilitiesCache();
-            refreshPiiFilterLocalUi();
+        removeBtn.addEventListener('click', () => {
+          if (!window.backend || !window.backend.removePiiFilter) return;
+          const bytes = (piiFilterLastStatus && piiFilterLastStatus.size_bytes) || 133613962;
+          const sizeLabel = formatGhostBytes(bytes);
+          const feedbackEl = document.getElementById('pii-filter-feedback');
+          if (feedbackEl && window.ModelLifecycle && typeof window.ModelLifecycle.renderRemoveConfirm === 'function') {
+            window.ModelLifecycle.renderRemoveConfirm(feedbackEl, {
+              name: 'syki-filter',
+              sizeLabel: sizeLabel,
+              t: t,
+              onConfirm: () => executeRemovePiiFilter()
+            });
           }
         });
       }
@@ -16638,18 +16932,28 @@ OUTPUT FORMAT:
           statusEl.textContent = `${t('piiFilterStatusDownloading')} (${stage}: ${pct}%)`;
         } else if (state === 'done') {
           piiFilterDownloading = false;
+          clearLocalModelFeedback('pii-filter-feedback');
           invalidateLocalAiCapabilitiesCache();
           refreshPiiFilterLocalUi();
         } else if (state === 'canceled') {
           piiFilterDownloading = false;
+          clearLocalModelFeedback('pii-filter-feedback');
           statusEl.textContent = t('piiFilterStatusCanceled');
           installBtn.classList.remove('hidden');
+          installBtn.disabled = false;
           if (cancelBtn) cancelBtn.classList.add('hidden');
           if (removeBtn) removeBtn.classList.add('hidden');
         } else if (state === 'error') {
           piiFilterDownloading = false;
-          statusEl.textContent = `${t('piiFilterStatusError')} (${message || 'failed'})`;
+          const formatted = renderLocalModelFeedbackError(
+            'pii-filter-feedback',
+            message || 'failed',
+            () => startPiiFilterInstall(),
+            t('piiFilterInstallRetryBtn')
+          );
+          statusEl.textContent = `${t('piiFilterStatusError')} (${formatted.message})`;
           installBtn.classList.remove('hidden');
+          installBtn.disabled = false;
           if (cancelBtn) cancelBtn.classList.add('hidden');
           if (removeBtn) removeBtn.classList.add('hidden');
         }
@@ -16662,6 +16966,7 @@ OUTPUT FORMAT:
     }
     try {
       const st = await window.backend.getPiiModelStatus();
+      piiFilterLastStatus = st || null;
       piiFilterDownloading = Boolean(st && st.downloading);
       if (piiFilterDownloading) {
         installBtn.classList.add('hidden');
@@ -16674,14 +16979,24 @@ OUTPUT FORMAT:
         const mb = st.size_bytes ? (st.size_bytes / (1024 * 1024)).toFixed(1) : '127.4';
         statusEl.textContent = `${t('piiFilterStatusInstalled')} (${mb} MiB${st.installed ? '' : ' / Dev'})`;
         installBtn.classList.add('hidden');
-        if (removeBtn) removeBtn.classList.toggle('hidden', !st.installed);
+        installBtn.disabled = false;
+        if (removeBtn) {
+          removeBtn.classList.toggle('hidden', !st.installed);
+          removeBtn.disabled = false;
+        }
       } else {
         statusEl.textContent = t('piiFilterStatusNotInstalled');
         installBtn.classList.remove('hidden');
+        installBtn.disabled = false;
         if (removeBtn) removeBtn.classList.add('hidden');
       }
     } catch (e) {
-      statusEl.textContent = t('piiFilterStatusError');
+      piiFilterDownloading = false;
+      installBtn.classList.remove('hidden');
+      installBtn.disabled = false;
+      if (cancelBtn) cancelBtn.classList.add('hidden');
+      const formatted = renderLocalModelFeedbackError('pii-filter-feedback', e, () => refreshPiiFilterLocalUi());
+      statusEl.textContent = `${t('piiFilterStatusError')} (${formatted.message})`;
     }
   }
 

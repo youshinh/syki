@@ -67,6 +67,7 @@
   }
 
   let t = (key) => key;
+  let getLang = () => 'en';
   let backend = null;
   let doc = null;
   const lastStatus = { realtime: null, batch: null };
@@ -76,6 +77,7 @@
   // backend at all, so saving never wipes it).
   const savedModel = { realtime: '', batch: '' };
   const installs = { runtime: null, 'model-rt': null, 'model-bt': null };
+  const pendingRemovals = {};
 
   const $ = (id) => (doc ? doc.getElementById(id) : null);
   const setHidden = (el, hidden) => { if (el) el.classList.toggle('hidden', !!hidden); };
@@ -177,20 +179,74 @@
     }
   }
 
+  function feedbackIdFor(slot) {
+    if (slot === 'runtime') return 'speech-runtime-feedback';
+    if (slot.startsWith('addon-')) return 'speech-addon-feedback-' + slot.slice('addon-'.length);
+    return 'speech-model-feedback' + slot.slice('model'.length);
+  }
+
+  function formatBackendError(err) {
+    if (global.GoText && typeof global.GoText.formatError === 'function') {
+      return global.GoText.formatError(err, getLang(), t);
+    }
+    const msg = err && typeof err === 'object' ? String(err.message || err) : String(err == null ? '' : err);
+    return { message: msg || 'Error', code: (err && err.code) || '', detail: '' };
+  }
+
+  function clearSlotFeedback(slot) {
+    const el = $(feedbackIdFor(slot));
+    if (!el) return;
+    if (global.ModelLifecycle && typeof global.ModelLifecycle.clearContainer === 'function') {
+      global.ModelLifecycle.clearContainer(el);
+    } else {
+      if (typeof el.replaceChildren === 'function') el.replaceChildren();
+      else el.innerHTML = '';
+      if (el.classList && el.classList.toggle) el.classList.toggle('hidden', true);
+    }
+  }
+
+  function showSlotError(slot, err, onRetry) {
+    const formatted = formatBackendError(err);
+    const el = $(feedbackIdFor(slot));
+    if (el && global.ModelLifecycle && typeof global.ModelLifecycle.renderInlineError === 'function') {
+      global.ModelLifecycle.renderInlineError(el, {
+        message: formatted.message,
+        detail: formatted.detail,
+        onRetry: onRetry,
+        t: t,
+        doc: doc
+      });
+    }
+    return formatted;
+  }
+
   function refresh() {
     updatePanelVisibility();
     if (!hasBackend()) return Promise.resolve();
+    const statusErrors = {};
     return Promise.all(PROFILES.map((p) => {
       let raw;
       try {
         raw = backend.getSpeechStatus(configJSON(p.key));
       } catch (e) {
+        statusErrors[p.key] = e;
         return Promise.resolve();
       }
       return Promise.resolve(raw).then((json) => {
         try { lastStatus[p.key] = typeof json === 'string' ? JSON.parse(json) : json; } catch (e) { /* keep the last */ }
-      }).catch(() => {});
-    })).then(render);
+      }).catch((e) => {
+        statusErrors[p.key] = e;
+      });
+    })).then(() => {
+      render();
+      PROFILES.forEach((p) => {
+        if (statusErrors[p.key]) {
+          const slot = 'model' + p.sfx;
+          const formatted = showSlotError(slot, statusErrors[p.key], () => refresh());
+          setText(hintIdFor(slot), t('modelStatusFailed', { err: formatted.message }));
+        }
+      });
+    });
   }
 
   function scheduleRefresh() {
@@ -356,6 +412,8 @@
   // slot: 'runtime', 'model-rt', 'model-bt', or 'addon-<key>'.
   function startInstall(slot) {
     if (!hasBackend() || typeof backend.installSpeechPartAsync !== 'function' || installs[slot]) return;
+    clearSlotFeedback(slot);
+    delete pendingRemovals[slot];
     const isAddon = slot.startsWith('addon-');
     const isModel = !isAddon && slot !== 'runtime';
     const key = isModel ? keyOfSfx(slot.slice('model'.length)) : 'realtime';
@@ -363,13 +421,17 @@
     installs[slot] = reqId;
     if (isAddon) {
       const ad = ADDONS.find((a) => a.key === slot.slice('addon-'.length));
+      if (!ad) {
+        installs[slot] = null;
+        return;
+      }
       setText('speech-addon-status-' + ad.key, t('speechDownloading', { done: formatSize(0), total: '…' }));
       render();
       try {
         const p = backend.installSpeechPartAsync(reqId, 'addon:' + ad.id, configJSON('realtime'));
-        if (p && typeof p.catch === 'function') p.catch((e) => finishInstall(reqId, 'error', String((e && e.message) || e)));
+        if (p && typeof p.catch === 'function') p.catch((e) => finishInstall(reqId, 'error', e));
       } catch (e) {
-        finishInstall(reqId, 'error', String((e && e.message) || e));
+        finishInstall(reqId, 'error', e);
       }
       return;
     }
@@ -378,9 +440,9 @@
     render();
     try {
       const p = backend.installSpeechPartAsync(reqId, isModel ? 'model' : 'runtime', configJSON(key));
-      if (p && typeof p.catch === 'function') p.catch((e) => finishInstall(reqId, 'error', String((e && e.message) || e)));
+      if (p && typeof p.catch === 'function') p.catch((e) => finishInstall(reqId, 'error', e));
     } catch (e) {
-      finishInstall(reqId, 'error', String((e && e.message) || e));
+      finishInstall(reqId, 'error', e);
     }
   }
 
@@ -394,17 +456,29 @@
     return 'speech-ready-hint' + (slot === 'runtime' ? sfxOf('realtime') : slot.slice('model'.length));
   }
 
-  function finishInstall(reqId, state, message) {
+  function finishInstall(reqId, state, message, code) {
     const slot = slotForReq(reqId);
     if (!slot) return;
     installs[slot] = null;
+    const errInput = (state === 'error' && code && typeof message !== 'object')
+      ? { code: code, message: message || '' }
+      : message;
+    const formatted = state === 'error' ? formatBackendError(errInput) : null;
     const errText = state === 'error'
-      ? t('speechInstallFailed', { error: message || '' })
+      ? t('speechInstallFailed', { error: formatted ? formatted.message : (message || '') })
       : (state === 'canceled' ? t('speechCanceled') : '');
     if (errText) setText(hintIdFor(slot), errText);
+    if (state === 'error') {
+      showSlotError(slot, errInput, () => startInstall(slot));
+    } else {
+      clearSlotFeedback(slot);
+    }
     refresh().then(() => {
       // Re-apply install error/cancel message after render() so refresh() doesn't hide it.
       if (errText) setText(hintIdFor(slot), errText);
+      if (state === 'error') {
+        showSlotError(slot, errInput, () => startInstall(slot));
+      }
       // Auto-install runtime if a model finished installing successfully but runtime is still missing
       if (state !== 'error' && state !== 'canceled' && slot.startsWith('model')) {
         const any = lastStatus.realtime || lastStatus.batch;
@@ -415,8 +489,8 @@
     });
   }
 
-  // Called by the Go backend: window.__onSpeechInstall(reqId, state, done, total, message).
-  function onInstallEvent(reqId, state, done, total, message) {
+  // Called by the backend: window.__onSpeechInstall(reqId, state, done, total, message, code).
+  function onInstallEvent(reqId, state, done, total, message, code) {
     const slot = slotForReq(reqId);
     if (!slot) return;
     if (state === 'progress') {
@@ -431,12 +505,18 @@
       setText(statusId, t('speechDownloading', { done: formatSize(done), total: total ? formatSize(total) : '…' }));
       return;
     }
-    finishInstall(reqId, state, message);
+    finishInstall(reqId, state, message, code);
   }
 
   function cancelInstall(slot) {
     const reqId = installs[slot];
-    if (reqId && backend && typeof backend.cancelSpeechInstall === 'function') backend.cancelSpeechInstall(reqId);
+    if (!reqId || !backend || typeof backend.cancelSpeechInstall !== 'function') return;
+    Promise.resolve()
+      .then(() => backend.cancelSpeechInstall(reqId))
+      .catch((e) => {
+        const formatted = showSlotError(slot, e);
+        setText(hintIdFor(slot), formatted.message);
+      });
   }
 
   // A model is shared by name: removing it in one profile must not take away what the other still uses.
@@ -447,27 +527,126 @@
     return !!mine && mine !== MODEL_CUSTOM_PATH && mine === modelValue(other);
   }
 
-  function removePart(slot) {
+  function describeSlotTarget(slot) {
+    const any = lastStatus.realtime || lastStatus.batch;
+    if (slot.startsWith('addon-')) {
+      const key = slot.slice('addon-'.length);
+      const ad = ADDONS.find((a) => a.key === key);
+      const entry = ad ? findAddon(any, ad.id) : null;
+      const bytes = (entry && entry.status && entry.status.size) || (entry && entry.part && entry.part.size) || 0;
+      return {
+        name: (entry && entry.part && entry.part.title) || (ad ? ad.id : slot),
+        sizeLabel: bytes ? formatSize(bytes) : '?'
+      };
+    }
+    if (slot === 'runtime') {
+      const entry = any && any.runtime;
+      const bytes = (entry && entry.status && entry.status.size) || (entry && entry.part && entry.part.size) || 0;
+      return {
+        name: (entry && entry.part && entry.part.title) || t('speechRuntimeLabel') || 'Speech runtime',
+        sizeLabel: bytes ? formatSize(bytes) : '~15 MB'
+      };
+    }
+    const key = keyOfSfx(slot.slice('model'.length));
+    const status = lastStatus[key] || any;
+    const modelId = modelValue(key);
+    const entry = status ? (modelId === MODEL_CUSTOM_URL ? status.custom : findPart(status, modelId)) : null;
+    const bytes = (entry && entry.status && entry.status.size) || (entry && entry.part && entry.part.size) || 0;
+    return {
+      name: (entry && entry.part && entry.part.title) || modelId || 'Speech model',
+      sizeLabel: bytes ? formatSize(bytes) : '?'
+    };
+  }
+
+  async function executeRemovePart(slot) {
     if (!hasBackend() || typeof backend.removeSpeechPart !== 'function') return;
+    delete pendingRemovals[slot];
+    let partArg = 'runtime';
+    let cfgKey = 'realtime';
     if (slot.startsWith('addon-')) {
       const ad = ADDONS.find((a) => a.key === slot.slice('addon-'.length));
       if (!ad) return;
-      Promise.resolve(backend.removeSpeechPart('addon:' + ad.id, configJSON('realtime'))).then((err) => {
-        if (err) setText(hintIdFor(slot), String(err));
-        refresh();
-      }).catch(() => refresh());
-      return;
+      partArg = 'addon:' + ad.id;
+    } else if (slot !== 'runtime') {
+      cfgKey = keyOfSfx(slot.slice('model'.length));
+      if (modelUsedByOther(cfgKey)) {
+        setText(hintIdFor(slot), t('speechModelInUse'));
+        return;
+      }
+      partArg = 'model';
     }
-    const isModel = slot !== 'runtime';
-    const key = isModel ? keyOfSfx(slot.slice('model'.length)) : 'realtime';
-    if (isModel && modelUsedByOther(key)) {
-      setText(hintIdFor(slot), t('speechModelInUse'));
-      return;
+    let removeErr = null;
+    try {
+      const res = await backend.removeSpeechPart(partArg, configJSON(cfgKey));
+      if (typeof res === 'string' && res.trim() !== '') {
+        removeErr = new Error(res.trim());
+      }
+    } catch (e) {
+      removeErr = e;
+    } finally {
+      await refresh();
+      if (removeErr) {
+        const formatted = showSlotError(slot, removeErr, () => executeRemovePart(slot));
+        setText(hintIdFor(slot), t('modelRemoveFailed', { err: formatted.message }));
+      } else {
+        clearSlotFeedback(slot);
+      }
     }
-    Promise.resolve(backend.removeSpeechPart(isModel ? 'model' : 'runtime', configJSON(key))).then((err) => {
-      if (err) setText(hintIdFor(slot), String(err));
-      refresh();
-    }).catch(() => refresh());
+  }
+
+  function removePart(slot) {
+    if (!hasBackend() || typeof backend.removeSpeechPart !== 'function') return;
+    if (slot !== 'runtime' && !slot.startsWith('addon-')) {
+      const key = keyOfSfx(slot.slice('model'.length));
+      if (modelUsedByOther(key)) {
+        setText(hintIdFor(slot), t('speechModelInUse'));
+        return;
+      }
+    }
+    const target = describeSlotTarget(slot);
+    const feedbackEl = $(feedbackIdFor(slot));
+    pendingRemovals[slot] = target;
+    if (feedbackEl && global.ModelLifecycle && typeof global.ModelLifecycle.renderRemoveConfirm === 'function') {
+      global.ModelLifecycle.renderRemoveConfirm(feedbackEl, {
+        name: target.name,
+        sizeLabel: target.sizeLabel,
+        t: t,
+        doc: doc,
+        onCancel: () => {
+          delete pendingRemovals[slot];
+        },
+        onConfirm: () => {
+          executeRemovePart(slot);
+        }
+      });
+    } else if (feedbackEl && doc && typeof doc.createElement === 'function') {
+      if (typeof feedbackEl.replaceChildren === 'function') feedbackEl.replaceChildren();
+      else feedbackEl.innerHTML = '';
+      if (feedbackEl.classList && feedbackEl.classList.remove) feedbackEl.classList.remove('hidden');
+      const strip = doc.createElement('div');
+      strip.className = 'model-remove-confirm-strip';
+      const msg = doc.createElement('span');
+      msg.textContent = t('modelRemoveConfirmPrompt', { name: target.name, size: target.sizeLabel });
+      const cancelBtn = doc.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'btn-secondary btn-sm model-confirm-cancel-btn';
+      cancelBtn.textContent = t('modelCancelBtn');
+      cancelBtn.addEventListener('click', () => {
+        delete pendingRemovals[slot];
+        clearSlotFeedback(slot);
+      });
+      const confirmBtn = doc.createElement('button');
+      confirmBtn.type = 'button';
+      confirmBtn.className = 'btn-danger btn-sm model-confirm-remove-btn';
+      confirmBtn.textContent = t('modelConfirmRemoveBtn');
+      confirmBtn.addEventListener('click', () => {
+        executeRemovePart(slot);
+      });
+      strip.appendChild(msg);
+      strip.appendChild(cancelBtn);
+      strip.appendChild(confirmBtn);
+      feedbackEl.appendChild(strip);
+    }
   }
 
   function validateChosenPath(key) {
@@ -521,10 +700,11 @@
     ['cfg-speech-diarize', 'cfg-speech-enhance', 'cfg-speech-timestamps'].forEach((id) => on(id, 'change', render));
   }
 
-  // opts: { t: (key, params) => string, backend: window.backend, doc: document }
+  // opts: { t: (key, params) => string, getLang?: () => string, backend: window.backend, doc: document }
   function init(opts) {
     const o = opts || {};
     if (typeof o.t === 'function') t = o.t;
+    if (typeof o.getLang === 'function') getLang = o.getLang;
     backend = o.backend || global.backend || null;
     doc = o.doc || (typeof document !== 'undefined' ? document : null);
     global.__onSpeechInstall = onInstallEvent;
@@ -535,7 +715,7 @@
     updatePanelVisibility();
   }
 
-  const api = { init, load, save, refresh, onInstallEvent, formatSize, percent, normalizeWhisper, normalizeEngine, PROFILES, SHARED_ADVANCED };
+  const api = { init, load, save, refresh, onInstallEvent, removePart, executeRemovePart, formatSize, percent, normalizeWhisper, normalizeEngine, PROFILES, SHARED_ADVANCED };
   global.SpeechSettings = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

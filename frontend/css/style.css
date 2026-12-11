@@ -887,6 +887,31 @@ body.tab-dock-off .tab-index.dock-live {
   border-left: 3px solid var(--status-error);
 }
 
+.floating-toast.floating-toast-interactive {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+}
+
+.floating-toast-action {
+  flex-shrink: 0;
+  padding: 3px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border-radius: var(--radius-sm, 4px);
+  border: 1px solid var(--border-color);
+  background: var(--accent-color, #4f8cff);
+  color: #fff;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.floating-toast-action:hover {
+  filter: brightness(1.08);
+}
+
 .floating-toast.hidden {
   display: none;
 }

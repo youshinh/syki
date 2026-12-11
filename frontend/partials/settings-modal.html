@@ -304,6 +304,7 @@
                   <button type="button" id="btn-pii-filter-remove" class="btn-secondary hidden" style="font-size: 11px; padding: 3px 8px;" data-i18n="btnDelete">削除</button>
                 </div>
               </div>
+              <div id="pii-filter-feedback" class="model-lifecycle-feedback hidden"></div>
               </div>
             </div>
             <!-- 基本AI設定 -->
@@ -352,6 +353,7 @@
                   <button type="button" id="btn-lite-install" class="btn-secondary" style="padding: 4px 10px; font-size: 12px;">モデルをダウンロード (約2.3GB)</button>
                   <button type="button" id="btn-lite-cancel" class="btn-secondary hidden" style="padding: 4px 10px; font-size: 12px;">キャンセル</button>
                 </div>
+                <div id="lite-local-feedback" class="model-lifecycle-feedback hidden"></div>
                 <small style="display:block; margin-top:4px; opacity:0.8;">※ Hugging Face (youshinh/syki-lite) から認証不要でダウンロードできます（5分無通信で自動休眠）。</small>
               </div>
               <div class="form-group">
@@ -632,6 +634,7 @@
               </div>
               <div id="decision-local-status" role="status" aria-live="polite" style="margin-top:6px; font-size:12px; color: var(--text-muted);" data-i18n="localCheckingStatus">確認中...</div>
               <progress id="decision-local-progress" max="100" value="0" style="width:100%; height:6px; margin-top:6px;" hidden></progress>
+              <div id="decision-local-feedback" class="model-lifecycle-feedback hidden"></div>
             </div>
             <details class="ai-override-box">
               <summary><span data-i18n="aiOverrideSummary">Connection &amp; model override</span><span class="ai-override-badge"></span></summary>
@@ -734,6 +737,7 @@
                     <button type="button" id="btn-speech-model-cancel-rt" class="btn-secondary hidden" data-i18n="speechCancel">Cancel</button>
                   </div>
                   <progress id="speech-model-progress-rt" class="hidden" max="100" value="0" style="width: 100%; margin-top: 6px;"></progress>
+                  <div id="speech-model-feedback-rt" class="model-lifecycle-feedback hidden"></div>
                 </div>
                 <div id="speech-custom-path-rt" class="form-group hidden">
                   <label for="cfg-speech-model-path-rt" data-i18n="speechModelPathLabel">Model file (ggml .bin):</label>
@@ -790,6 +794,7 @@
                     <button type="button" id="btn-speech-model-cancel-bt" class="btn-secondary hidden" data-i18n="speechCancel">Cancel</button>
                   </div>
                   <progress id="speech-model-progress-bt" class="hidden" max="100" value="0" style="width: 100%; margin-top: 6px;"></progress>
+                  <div id="speech-model-feedback-bt" class="model-lifecycle-feedback hidden"></div>
                 </div>
                 <div id="speech-custom-path-bt" class="form-group hidden">
                   <label for="cfg-speech-model-path-bt" data-i18n="speechModelPathLabel">Model file (ggml .bin):</label>
@@ -886,6 +891,7 @@
                     <button type="button" id="btn-speech-runtime-cancel" class="btn-secondary hidden" data-i18n="speechCancel">Cancel</button>
                   </div>
                   <progress id="speech-runtime-progress" class="hidden" max="100" value="0" style="width: 100%; margin-top: 6px;"></progress>
+                  <div id="speech-runtime-feedback" class="model-lifecycle-feedback hidden"></div>
                 </div>
                 <details id="speech-advanced" class="form-group">
                   <summary data-i18n="speechAdvanced">Advanced</summary>
@@ -918,6 +924,7 @@
                       <button type="button" id="btn-speech-addon-cancel-diarize" class="btn-secondary btn-sm hidden" data-i18n="speechCancel">Cancel</button>
                     </div>
                     <progress id="speech-addon-progress-diarize" class="hidden" max="100" value="0" style="width: 100%; margin-top: 4px;"></progress>
+                    <div id="speech-addon-feedback-diarize" class="model-lifecycle-feedback hidden"></div>
                   </div>
                   <div class="form-group inline-group">
                     <label>
@@ -933,6 +940,7 @@
                       <button type="button" id="btn-speech-addon-cancel-enhance" class="btn-secondary btn-sm hidden" data-i18n="speechCancel">Cancel</button>
                     </div>
                     <progress id="speech-addon-progress-enhance" class="hidden" max="100" value="0" style="width: 100%; margin-top: 4px;"></progress>
+                    <div id="speech-addon-feedback-enhance" class="model-lifecycle-feedback hidden"></div>
                   </div>
                   <div class="form-group inline-group">
                     <label>
@@ -948,6 +956,7 @@
                       <button type="button" id="btn-speech-addon-cancel-vad" class="btn-secondary btn-sm hidden" data-i18n="speechCancel">Cancel</button>
                     </div>
                     <progress id="speech-addon-progress-vad" class="hidden" max="100" value="0" style="width: 100%; margin-top: 4px;"></progress>
+                    <div id="speech-addon-feedback-vad" class="model-lifecycle-feedback hidden"></div>
                   </div>
                 </details>
                 <div class="form-group">
