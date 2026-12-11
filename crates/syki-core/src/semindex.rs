@@ -384,8 +384,8 @@ impl MmapVectorIndex {
     fn read_vector_into(&self, idx: usize, dst: &mut [f32]) {
         let start = HEADER_LEN + idx * self.dim * 4;
         let slice = &self.mmap[start..start + self.dim * 4];
-        for (out, chunk) in dst.iter_mut().zip(slice.chunks_exact(4)) {
-            *out = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        for (out, &chunk) in dst.iter_mut().zip(slice.as_chunks::<4>().0) {
+            *out = f32::from_le_bytes(chunk);
         }
     }
 
@@ -393,8 +393,10 @@ impl MmapVectorIndex {
         let start = HEADER_LEN + idx * self.dim * 4;
         let slice = &self.mmap[start..start + self.dim * 4];
         slice
-            .chunks_exact(4)
-            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&c| f32::from_le_bytes(c))
             .collect()
     }
 
@@ -562,7 +564,7 @@ fn read_vectors_header(vec_path: &Path) -> Result<(usize, usize, u64), String> {
         }
         let payload_bytes = index_bytes - HEADER_LEN as u64;
         let stride = (dim as u64).checked_mul(4).ok_or("MDSV dim overflow")?;
-        if payload_bytes % stride != 0 {
+        if !payload_bytes.is_multiple_of(stride) {
             return Err("unaligned MDSV payload size".to_string());
         }
         let count = (payload_bytes / stride) as usize;

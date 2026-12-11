@@ -61,7 +61,7 @@ impl NoteFileStore {
             return Err("invalid UTF-16BE byte sequence".to_string());
         }
         // BOM-less UTF-16LE heuristic: must run before std::str::from_utf8 because NUL is valid UTF-8.
-        if raw.len() >= 2 && raw.len() % 2 == 0 && raw.contains(&0x00) {
+        if raw.len() >= 2 && raw.len().is_multiple_of(2) && raw.contains(&0x00) {
             let pairs = raw.len() / 2;
             let odd_nuls = raw.iter().skip(1).step_by(2).filter(|&&b| b == 0).count();
             let even_non_nuls = raw.iter().step_by(2).filter(|&&b| b != 0).count();
@@ -190,7 +190,7 @@ impl NoteFileStore {
             }
             return Self::decode_bytes(base).0;
         }
-        if base.len() >= 2 && base.len() % 2 == 0 && base.contains(&0x00) {
+        if base.len() >= 2 && base.len().is_multiple_of(2) && base.contains(&0x00) {
             if let Ok((text, _)) = Self::decode_bytes_strict(base) {
                 return text;
             }
