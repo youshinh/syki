@@ -527,3 +527,36 @@ console.log('pii_masker_test: all assertions passed');
   }
 })();
 
+// ---- localized category label lookup & legacy CATEGORY_LABELS compatibility ------------------------
+(function testLocalizedCategoryLabels() {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const vm = require('node:vm');
+  const I18N = vm.runInNewContext(
+    fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8') + '\n;I18N;',
+    {}
+  );
+
+  // Legacy CATEGORY_LABELS must stay intact for LABEL_TO_CATEGORY / saved dictionary compatibility.
+  assert.equal(PM.CATEGORY_LABELS.org, '組織');
+  assert.equal(PM.CATEGORY_LABELS.person, '人物');
+  assert.equal(PM.CATEGORY_LABELS.email, 'メール');
+
+  const tEn = (k) => (I18N.en[k] !== undefined ? I18N.en[k] : k);
+  const tJa = (k) => (I18N.ja[k] !== undefined ? I18N.ja[k] : k);
+
+  for (const cat of Object.keys(PM.CATEGORY_LABELS)) {
+    assert.ok(PM.CATEGORY_I18N_KEYS[cat], `Missing CATEGORY_I18N_KEYS entry for ${cat}`);
+    assert.equal(PM.getCategoryLabel(cat, tEn), I18N.en[PM.CATEGORY_I18N_KEYS[cat]]);
+    assert.equal(PM.getCategoryLabel(cat, tJa), I18N.ja[PM.CATEGORY_I18N_KEYS[cat]]);
+  }
+
+  // Alias and legacy Japanese label normalization
+  assert.equal(PM.getCategoryLabel('per', tEn), 'Person');
+  assert.equal(PM.getCategoryLabel('組織', tEn), 'Organization');
+
+  // Fallback to CATEGORY_LABELS when no translator is provided or key is unresolved
+  assert.equal(PM.getCategoryLabel('org', null), '組織');
+  assert.equal(PM.getCategoryLabel('org', (k) => k), '組織');
+})();
+

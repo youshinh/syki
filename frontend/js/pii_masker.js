@@ -28,6 +28,32 @@
     entity: '機密'
   };
 
+  const CATEGORY_I18N_KEYS = {
+    org: 'piiCatOrg',
+    person: 'piiCatPerson',
+    project: 'piiCatProject',
+    email: 'piiCatEmail',
+    phone: 'piiCatPhone',
+    address: 'piiCatAddress',
+    id: 'piiCatId',
+    fin: 'piiCatFin',
+    tech: 'piiCatTech',
+    key: 'piiCatKey',
+    custom: 'piiCatCustom',
+    entity: 'piiCatEntity'
+  };
+
+  function getCategoryLabel(category, tFn) {
+    const cat = normalizeCategory(category);
+    const key = CATEGORY_I18N_KEYS[cat];
+    const translate = typeof tFn === 'function' ? tFn : (typeof global.t === 'function' ? global.t : null);
+    if (key && translate) {
+      const translated = translate(key);
+      if (translated && translated !== key) return translated;
+    }
+    return CATEGORY_LABELS[cat] || cat;
+  }
+
   const CATEGORY_TOKENS = {
     org: 'ORG_',
     person: 'PER_',
@@ -982,6 +1008,8 @@
     STORAGE_KEY,
     SETTINGS_STORAGE_KEY,
     CATEGORY_LABELS,
+    CATEGORY_I18N_KEYS,
+    getCategoryLabel,
     MASK_GROUPS,
     MASK_PRESETS,
     maskText,

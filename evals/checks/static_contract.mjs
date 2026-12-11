@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 import { runWorkflowHardeningChecks } from './workflow_hardening.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -237,6 +238,130 @@ function checkRustStaticPattern(repoRoot, pattern, label) {
   };
 }
 
+function checkI18nContract(repoRoot) {
+  const i18nPath = path.join(repoRoot, 'frontend', 'js', 'i18n.js');
+  if (!fs.existsSync(i18nPath)) {
+    return { ok: false, status: 'fail', detail: 'frontend/js/i18n.js missing' };
+  }
+  const issues = [];
+  let enKeys;
+  let jaKeys;
+  try {
+    const src = fs.readFileSync(i18nPath, 'utf8');
+    const I18N = vm.runInNewContext(`${src}\n;I18N;`, {});
+    if (!I18N || !I18N.en || !I18N.ja) {
+      return { ok: false, status: 'fail', detail: 'I18N.en or I18N.ja missing' };
+    }
+    enKeys = new Set(Object.keys(I18N.en));
+    jaKeys = new Set(Object.keys(I18N.ja));
+    const onlyEn = [...enKeys].filter((k) => !jaKeys.has(k));
+    const onlyJa = [...jaKeys].filter((k) => !enKeys.has(k));
+    if (onlyEn.length > 0) issues.push(`missing in ja (${onlyEn.length}): ${onlyEn.slice(0, 8).join(', ')}`);
+    if (onlyJa.length > 0) issues.push(`missing in en (${onlyJa.length}): ${onlyJa.slice(0, 8).join(', ')}`);
+  } catch (err) {
+    return { ok: false, status: 'fail', detail: `failed to parse i18n.js: ${err.message}` };
+  }
+
+  // 1. Validate all data-i18n* attributes in index.html and partials/*.html
+  const htmlFiles = [];
+  const indexHtml = path.join(repoRoot, 'frontend', 'index.html');
+  if (fs.existsSync(indexHtml)) htmlFiles.push(indexHtml);
+  const partialsDir = path.join(repoRoot, 'frontend', 'partials');
+  const partialFiles = fs.existsSync(partialsDir)
+    ? fs.readdirSync(partialsDir).filter((f) => f.endsWith('.html')).sort().map((f) => path.join(partialsDir, f))
+    : [];
+  htmlFiles.push(...partialFiles);
+
+  const missingHtmlRefs = [];
+  const i18nAttrRe = /\bdata-i18n(?:-(?:title|placeholder|aria-label))?\s*=\s*["']([^"']+)["']/g;
+  for (const p of htmlFiles) {
+    const html = fs.readFileSync(p, 'utf8');
+    let m;
+    while ((m = i18nAttrRe.exec(html))) {
+      const key = m[1];
+      if (!enKeys.has(key) || !jaKeys.has(key)) {
+        missingHtmlRefs.push(`${path.relative(repoRoot, p)}:${key}`);
+      }
+    }
+  }
+  if (missingHtmlRefs.length > 0) {
+    issues.push(`unresolved data-i18n* (${missingHtmlRefs.length}): ${missingHtmlRefs.slice(0, 8).join(', ')}`);
+  }
+
+  // 2. Validate all static t('key') / t("key") calls in frontend/js/*.js (non-test)
+  const jsDir = path.join(repoRoot, 'frontend', 'js');
+  const missingJsRefs = [];
+  if (fs.existsSync(jsDir)) {
+    const jsFiles = fs.readdirSync(jsDir).filter((f) => f.endsWith('.js') && !f.endsWith('_test.js')).sort();
+    const staticCallRe = /(?:^|[^\w$.])t\(\s*['"]([A-Za-z0-9_]+)['"]/gm;
+    for (const f of jsFiles) {
+      const src = fs.readFileSync(path.join(jsDir, f), 'utf8');
+      let m;
+      while ((m = staticCallRe.exec(src))) {
+        const key = m[1];
+        if (!enKeys.has(key) || !jaKeys.has(key)) {
+          missingJsRefs.push(`${f}:${key}`);
+        }
+      }
+    }
+  }
+  if (missingJsRefs.length > 0) {
+    issues.push(`unresolved t() keys (${missingJsRefs.length}): ${missingJsRefs.slice(0, 8).join(', ')}`);
+  }
+
+  // 3. Flag unlocalized Japanese text/attributes in frontend/partials/*.html
+  const jpRe = /[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF]/;
+  const unlocalizedPartials = [];
+  for (const p of partialFiles) {
+    const rel = path.relative(repoRoot, p);
+    const stripped = fs.readFileSync(p, 'utf8')
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
+
+    const tagRe = /<([a-zA-Z0-9-]+)([^>]*)>/g;
+    let m;
+    while ((m = tagRe.exec(stripped))) {
+      const tag = m[1].toLowerCase();
+      const attrs = m[2];
+      for (const [attr, i18nAttr] of [
+        ['placeholder', 'data-i18n-placeholder'],
+        ['title', 'data-i18n-title'],
+        ['aria-label', 'data-i18n-aria-label'],
+      ]) {
+        const am = new RegExp(`\\b${attr}\\s*=\\s*["']([^"']*)["']`, 'i').exec(attrs);
+        if (am && jpRe.test(am[1]) && !new RegExp(`\\b${i18nAttr}\\s*=`, 'i').test(attrs)) {
+          unlocalizedPartials.push(`${rel} <${tag} ${attr}="${am[1]}">`);
+        }
+      }
+    }
+
+    const elemRe = /<([a-zA-Z0-9-]+)([^>]*)>([^<]+)<\/\1>/g;
+    while ((m = elemRe.exec(stripped))) {
+      const tag = m[1].toLowerCase();
+      const attrs = m[2];
+      const text = m[3].trim();
+      if (!text || !jpRe.test(text)) continue;
+      // Allow language autonym option (e.g. <option value="ja">日本語 (Japanese)</option>)
+      if (tag === 'option' && /\bvalue\s*=\s*["']ja["']/i.test(attrs)) continue;
+      if (!/\bdata-i18n\s*=/i.test(attrs)) {
+        unlocalizedPartials.push(`${rel} <${tag}>"${text.slice(0, 32)}"`);
+      }
+    }
+  }
+  if (unlocalizedPartials.length > 0) {
+    issues.push(`unlocalized HTML partials (${unlocalizedPartials.length}): ${unlocalizedPartials.slice(0, 8).join(', ')}`);
+  }
+
+  return {
+    ok: issues.length === 0,
+    status: issues.length === 0 ? 'pass' : 'fail',
+    detail: issues.length === 0
+      ? `${enKeys.size} en/ja keys in parity, all static t() & data-i18n* refs resolve, 0 unlocalized partial strings`
+      : issues.join('; '),
+  };
+}
+
 export function runStaticChecks(repoRoot = DEFAULT_ROOT) {
   const checks = {
     'prune.deleted_js_files': checkDeletedJsFiles(repoRoot),
@@ -245,6 +370,7 @@ export function runStaticChecks(repoRoot = DEFAULT_ROOT) {
     'frontend.html_assets_resolve': checkHtmlAssetsResolve(repoRoot),
     'frontend.html_div_balance': checkHtmlDivBalance(repoRoot),
     'frontend.js_syntax': checkJsSyntax(repoRoot),
+    'frontend.i18n_contract': checkI18nContract(repoRoot),
     'seam.backend_proxy_present': checkBackendProxyPresent(repoRoot),
     'fixtures.v1_valid': checkFixturesValid(repoRoot),
     'rust.workspace_present': checkRustWorkspace(repoRoot),

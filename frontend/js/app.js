@@ -430,8 +430,12 @@
   function t(key, params) {
     const lang = (config.general && config.general.language) || 'en';
     const dict = (typeof I18N !== 'undefined' && I18N[lang]) || (typeof I18N !== 'undefined' && I18N['en']) || {};
-    let text = dict[key] !== undefined ? dict[key] : (typeof I18N !== 'undefined' && I18N['en'] && I18N['en'][key] !== undefined ? I18N['en'][key] : key);
-    if (params && typeof text === 'string') {
+    let text = dict[key] !== undefined
+      ? dict[key]
+      : (typeof I18N !== 'undefined' && I18N['en'] && I18N['en'][key] !== undefined
+        ? I18N['en'][key]
+        : (typeof params === 'string' ? params : key));
+    if (params && typeof params === 'object' && typeof text === 'string') {
       for (const [k, v] of Object.entries(params)) {
         // A function: a value (an error text from a command, a model's answer) may hold "$&" or "$'", which a string would expand
         text = text.replace(new RegExp('\\{' + k + '\\}', 'g'), () => v);
@@ -759,6 +763,7 @@
       updateShortcutLabels();
       if (typeof refreshGhostLocalUi === 'function') refreshGhostLocalUi();
       if (typeof refreshDecisionLocalUi === 'function') refreshDecisionLocalUi();
+      if (typeof refreshLiteLocalUi === 'function') refreshLiteLocalUi();
       if (window.SemanticSettings && typeof window.SemanticSettings.refresh === 'function') {
         window.SemanticSettings.refresh();
       }
@@ -5759,12 +5764,13 @@
       return { prompt: raw, mappings: null, cancelled: false };
     }
     const mappings = Array.isArray(res.mappings) ? res.mappings : [];
-    const previewLines = mappings.slice(0, 8).map((m) => `- ${m.token} ← ${m.original} (${m.count}件)`);
-    if (mappings.length > 8) previewLines.push(`...他 ${mappings.length - 8} 件`);
+    const formatPiiCount = (n) => t(n === 1 ? 'piiConfirmItemOne' : 'piiConfirmItemMany', { count: n });
+    const previewLines = mappings.slice(0, 8).map((m) => `- ${m.token} ← ${m.original} (${formatPiiCount(m.count)})`);
+    if (mappings.length > 8) previewLines.push(t('piiConfirmMoreItems', { count: mappings.length - 8 }));
     if (res.hitCount > mappings.reduce((acc, m) => acc + (m.count || 0), 0)) {
-      previewLines.push('- [秘密除去]（不可逆マスク対象）');
+      previewLines.push(t('piiConfirmIrreversibleFallback'));
     }
-    const msg = `クラウド送信前に機密情報を仮名化しました（${res.hitCount}件）:\n\n${previewLines.join('\n')}\n\n仮名化した状態で送信しますか？（キャンセルで送信中止）`;
+    const msg = t('piiConfirmFallbackPrompt', { count: res.hitCount, preview: previewLines.join('\n') });
     if (typeof window.confirm === 'function' && !window.confirm(msg)) {
       return { prompt: raw, mappings: null, cancelled: true };
     }
@@ -5871,7 +5877,7 @@
     const refreshPreview = () => {
       const sel = computeSelection();
       lastPreviewHash = computePayloadFnv1a64(sel.nextText);
-      summaryEl.textContent = `${sel.maskedHits}/${res.hitCount}件を仮名化（外すとそのまま送信）`;
+      summaryEl.textContent = t('piiConfirmSummary', { masked: sel.maskedHits, total: res.hitCount });
       previewEl.textContent = sel.nextText.length > 1000 ? sel.nextText.slice(0, 1000) + '\n...' : sel.nextText;
     };
 
@@ -5888,7 +5894,8 @@
       cb.addEventListener('change', refreshPreview);
       checkboxes.push(cb);
       const tokSpan = document.createElement('span');
-      tokSpan.textContent = `${m.token} (${m.count}件)`;
+      const countLabel = t(m.count === 1 ? 'piiConfirmItemOne' : 'piiConfirmItemMany', { count: m.count });
+      tokSpan.textContent = `${m.token} (${countLabel})`;
       leftWrap.appendChild(cb);
       leftWrap.appendChild(tokSpan);
 
@@ -5904,7 +5911,7 @@
     if (irreversibleCount > 0) {
       const row = document.createElement('div');
       row.style.cssText = 'padding: 3px 4px; opacity: 0.85;';
-      row.textContent = `[秘密除去] × ${irreversibleCount}件（不可逆）`;
+      row.textContent = t('piiConfirmIrreversible', { count: irreversibleCount });
       listEl.appendChild(row);
     }
 
@@ -5965,7 +5972,7 @@
     if (l2 && l2.error) {
       // Fail-Closed: block cloud transmission if Layer 2 inspection errored
       if (typeof showMessage === 'function') {
-        showMessage(`機密検査(Layer 2)に失敗したためクラウド送信を中止しました: ${l2.error}`, 5000);
+        showMessage(t('piiLayer2Failed', { error: l2.error }), 5000);
       }
       return { prompt: raw, mappings: null, cancelled: true, error: l2.error };
     }
@@ -5980,7 +5987,7 @@
     });
     if (!res || !res.hitCount) {
       if (l2 && l2.ran && typeof showMessage === 'function') {
-        showMessage('PII検査完了（機密情報 0件）', 2200);
+        showMessage(t('piiCheckZeroHits'), 2200);
       }
       return { prompt: raw, mappings: null, cancelled: false };
     }
@@ -5988,9 +5995,10 @@
     const modalResult = await showPiiConfirmModalAsync(res, llmCfg);
     if (modalResult === null) {
       const mappings = Array.isArray(res.mappings) ? res.mappings : [];
-      const previewLines = mappings.slice(0, 8).map((m) => `- ${m.token} ← ${m.original} (${m.count}件)`);
+      const formatPiiCount = (n) => t(n === 1 ? 'piiConfirmItemOne' : 'piiConfirmItemMany', { count: n });
+      const previewLines = mappings.slice(0, 8).map((m) => `- ${m.token} ← ${m.original} (${formatPiiCount(m.count)})`);
       const destLine = formatPiiDestinationLabel(llmCfg);
-      const msg = `${destLine}\nクラウド送信前に機密情報を仮名化しました（${res.hitCount}件）:\n\n${previewLines.join('\n')}\n\n送信しますか？`;
+      const msg = t('piiConfirmModalFallbackPrompt', { dest: destLine, count: res.hitCount, preview: previewLines.join('\n') });
       if (typeof window.confirm === 'function' && !window.confirm(msg)) {
         return { prompt: raw, mappings: null, cancelled: true };
       }
@@ -6005,7 +6013,7 @@
     const verifiedSendHash = computePayloadFnv1a64(modalResult.maskedText);
     if (!modalResult.previewHash || modalResult.previewHash !== modalResult.sendHash || modalResult.previewHash !== verifiedSendHash) {
       if (typeof showMessage === 'function') {
-        showMessage('送信前プレビューと送信内容のハッシュが一致しないため送信を中止しました', 5000);
+        showMessage(t('piiHashMismatch'), 5000);
       }
       return { prompt: raw, mappings: null, cancelled: true, error: 'PII payload hash mismatch' };
     }
@@ -14854,7 +14862,7 @@ OUTPUT FORMAT:
         trigger: statZoom,
         popover: zoomPopover,
         initialFocus: zoomPopOut,
-        onOpen: () => renderZoomStatus(),
+        onOpen: () => { translateDomSubtree(zoomPopover, false); renderZoomStatus(); },
         position: positionZoomPopover
       });
     } else {
@@ -14863,6 +14871,7 @@ OUTPUT FORMAT:
         if (!zoomPopover) return zoomReset();
         const willOpen = zoomPopover.classList.contains('hidden');
         if (willOpen) {
+          translateDomSubtree(zoomPopover, false);
           renderZoomStatus();
           positionZoomPopover();
           zoomPopover.classList.remove('hidden');
@@ -16426,10 +16435,10 @@ OUTPUT FORMAT:
     try {
       const st = await window.backend.getLiteStatus();
       if (!liteDownloading && statusEl && st) {
-        const rt = st.runtimeInstalled ? 'ランタイム導入済み' : 'ランタイム未導入 (自動取得可)';
-        const v3 = st.v3Installed ? 'v3: 済' : 'v3: 未';
-        const v4 = st.v4Installed ? 'v4: 済' : 'v4: 未';
-        const v5 = st.v5Installed ? 'v5: 済' : 'v5: 未';
+        const rt = st.runtimeInstalled ? t('liteRuntimeInstalled') : t('liteRuntimeMissing');
+        const v3 = t(st.v3Installed ? 'liteVersionInstalled' : 'liteVersionMissing', { ver: 'v3' });
+        const v4 = t(st.v4Installed ? 'liteVersionInstalled' : 'liteVersionMissing', { ver: 'v4' });
+        const v5 = t(st.v5Installed ? 'liteVersionInstalled' : 'liteVersionMissing', { ver: 'v5' });
         statusEl.textContent = `${rt} / ${v5} / ${v4} / ${v3}`;
       }
     } catch (_) {}
@@ -16442,7 +16451,7 @@ OUTPUT FORMAT:
     if (state === 'progress') {
       const pct = total > 0 ? Math.min(99, Math.floor((done / total) * 100)) : 0;
       const mb = Math.round((done || 0) / (1024 * 1024));
-      if (statusEl) statusEl.textContent = `ダウンロード中 (${message || stage}): ${pct}% (${mb} MB)`;
+      if (statusEl) statusEl.textContent = t('liteDownloadProgress', { stage: message || stage || '', pct, mb });
       if (updateInline) {
         setInlinePromptChoiceState(true);
         setInlineLiteInstallUi({ active: true, pct, statusText: t('aiChoiceLiteProgress', { stage: message || stage || 'model', pct, mb }) });
@@ -16453,7 +16462,7 @@ OUTPUT FORMAT:
     const fromAskBar = liteInstallFromAskBar;
     liteInstallFromAskBar = false;
     if (state === 'completed') {
-      if (statusEl) statusEl.textContent = `導入完了: ${message || 'syki-lite'}（5分無通信で自動スリープ）`;
+      if (statusEl) statusEl.textContent = t('liteDownloadCompleted', { name: message || 'syki-lite' });
       invalidateLocalAiCapabilitiesCache();
       refreshStatusAI();
       updateAskDestination(true);
@@ -16464,12 +16473,12 @@ OUTPUT FORMAT:
       showMessage(t('aiChoiceLiteDone'), 3000);
       if (fromAskBar && isAskBarOpen() && inlinePromptInput) inlinePromptInput.focus();
     } else if (state === 'canceled') {
-      if (statusEl) statusEl.textContent = 'ダウンロードをキャンセルしました';
+      if (statusEl) statusEl.textContent = t('liteDownloadCanceled');
       if (updateInline) {
         setInlineLiteInstallUi({ active: false, statusText: t('aiChoiceLiteCanceled') });
       }
     } else {
-      if (statusEl) statusEl.textContent = `失敗: ${message || 'unknown error'}`;
+      if (statusEl) statusEl.textContent = t('liteDownloadFailed', { err: message || 'unknown error' });
       if (updateInline) {
         setInlineLiteInstallUi({ active: false, statusText: t('aiChoiceLiteFailed', { err: message || 'unknown error' }) });
       }
@@ -16493,7 +16502,7 @@ OUTPUT FORMAT:
         liteDownloading = true;
         refreshLiteLocalUi();
         const statusEl = document.getElementById('lite-local-status');
-        if (statusEl) statusEl.textContent = `ダウンロード準備中 (${model})...`;
+        if (statusEl) statusEl.textContent = t('liteDownloadPreparing', { model });
         await window.backend.installLiteAsync(liteInstallReqId, model, hfToken);
       };
     }
