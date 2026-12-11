@@ -747,9 +747,9 @@
                 <div id="speech-custom-url-rt" class="form-group hidden">
                   <label for="cfg-speech-model-url-rt" data-i18n="speechModelUrlLabel">Model URL (https):</label>
                   <input type="text" id="cfg-speech-model-url-rt" spellcheck="false" autocomplete="off" placeholder="https://huggingface.co/.../ggml-....bin">
-                  <label for="cfg-speech-model-sha-rt" style="margin-top: 6px;" data-i18n="speechModelShaLabel">SHA-256 (optional):</label>
+                  <label for="cfg-speech-model-sha-rt" style="margin-top: 6px;" data-i18n="speechModelShaLabel">SHA-256 (required):</label>
                   <input type="text" id="cfg-speech-model-sha-rt" spellcheck="false" autocomplete="off">
-                  <small data-i18n="speechModelUrlHint">Optional but recommended: the download is verified against it.</small>
+                  <small data-i18n="speechModelUrlHint">Required (64-character hex): only https:// URLs are allowed and the download is verified against this SHA-256 digest.</small>
                 </div>
                 <div class="form-group" style="margin-top: 8px;">
                   <label class="checkbox-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
@@ -803,9 +803,9 @@
                 <div id="speech-custom-url-bt" class="form-group hidden">
                   <label for="cfg-speech-model-url-bt" data-i18n="speechModelUrlLabel">Model URL (https):</label>
                   <input type="text" id="cfg-speech-model-url-bt" spellcheck="false" autocomplete="off" placeholder="https://huggingface.co/.../ggml-....bin">
-                  <label for="cfg-speech-model-sha-bt" style="margin-top: 6px;" data-i18n="speechModelShaLabel">SHA-256 (optional):</label>
+                  <label for="cfg-speech-model-sha-bt" style="margin-top: 6px;" data-i18n="speechModelShaLabel">SHA-256 (required):</label>
                   <input type="text" id="cfg-speech-model-sha-bt" spellcheck="false" autocomplete="off">
-                  <small data-i18n="speechModelUrlHint">Optional but recommended: the download is verified against it.</small>
+                  <small data-i18n="speechModelUrlHint">Required (64-character hex): only https:// URLs are allowed and the download is verified against this SHA-256 digest.</small>
                 </div>
                 <div class="form-group" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;"><small id="speech-ready-hint-bt"></small><button type="button" id="btn-speech-quick-runtime-bt" class="btn-secondary hidden" style="font-size: 11px; padding: 2px 8px;" data-i18n="speechDownloadEngine"></button></div>
               </div>

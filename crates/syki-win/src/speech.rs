@@ -317,18 +317,139 @@ fn runtime_for_model(model_id: &str, cfg: &Value) -> CatalogPart {
     }
 }
 
+fn validate_custom_model_url(raw_url: &str) -> Result<(String, String), String> {
+    let url = raw_url.trim();
+    if url.is_empty() {
+        return Err("カスタムモデルの URL が空です".to_string());
+    }
+    if url.chars().any(|c| c.is_control()) {
+        return Err("カスタムモデルの URL に不正な文字が含まれています".to_string());
+    }
+    if !url.starts_with("https://") {
+        return Err("カスタムモデルの URL は https:// のみ指定できます".to_string());
+    }
+    let without_query_or_frag = url.split(['?', '#']).next().unwrap_or(url);
+    let after_scheme = &without_query_or_frag["https://".len()..];
+    let Some((host, path)) = after_scheme.split_once('/') else {
+        return Err("カスタムモデルの URL にファイル名が含まれていません".to_string());
+    };
+    if host.is_empty() || host.contains(char::is_whitespace) || host.contains('\\') {
+        return Err("カスタムモデルの URL のホスト名が不正です".to_string());
+    }
+    if path.is_empty()
+        || path.contains('\\')
+        || path.contains('\0')
+        || path.split('/').any(|seg| seg == "..")
+    {
+        return Err("カスタムモデルの URL パスが安全ではありません".to_string());
+    }
+    let base = path
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "カスタムモデルの URL にファイル名が含まれていません".to_string())?;
+    validate_safe_filename(base)
+        .map_err(|_| format!("カスタムモデルのファイル名が安全ではありません: {base}"))?;
+    if base.to_ascii_lowercase().ends_with(".tar.bz2") {
+        return Err("カスタムモデル URL では .tar.bz2 アーカイブを使用できません".to_string());
+    }
+    Ok((url.to_string(), base.to_string()))
+}
+
+fn validate_speech_entry_rel(entry: &str, allow_subdir: bool) -> Result<Vec<&str>, String> {
+    if !allow_subdir {
+        validate_safe_filename(entry)
+            .map_err(|_| format!("unsafe speech entry filename: {entry}"))?;
+        return Ok(vec![entry]);
+    }
+    if entry.is_empty()
+        || entry.starts_with('/')
+        || entry.ends_with('/')
+        || entry.contains('\\')
+        || entry.contains(':')
+        || entry.contains('\0')
+    {
+        return Err(format!("unsafe speech entry path: {entry}"));
+    }
+    let segments: Vec<&str> = entry.split('/').collect();
+    if segments.is_empty() {
+        return Err(format!("unsafe speech entry path: {entry}"));
+    }
+    for &seg in &segments {
+        validate_safe_filename(seg)
+            .map_err(|_| format!("unsafe speech entry path: {entry}"))?;
+    }
+    Ok(segments)
+}
+
+fn resolve_contained_speech_path(
+    dir: &Path,
+    entry: &str,
+    allow_subdir: bool,
+) -> Result<(PathBuf, PathBuf), String> {
+    let canonical_dir = std::fs::canonicalize(dir)
+        .map_err(|e| format!("failed to canonicalize speech directory: {e}"))?;
+    let segments = validate_speech_entry_rel(entry, allow_subdir)?;
+    let mut dest = canonical_dir.clone();
+    for seg in &segments {
+        dest.push(seg);
+    }
+    if dest == canonical_dir || !dest.starts_with(&canonical_dir) {
+        return Err(format!("speech path escapes speech directory: {entry}"));
+    }
+    if !allow_subdir && dest.parent() != Some(canonical_dir.as_path()) {
+        return Err(format!("speech file escapes speech directory: {entry}"));
+    }
+    if dest.exists() {
+        let canonical_dest = std::fs::canonicalize(&dest)
+            .map_err(|e| format!("failed to canonicalize speech entry: {e}"))?;
+        if canonical_dest == canonical_dir || !canonical_dest.starts_with(&canonical_dir) {
+            return Err(format!("speech path escapes speech directory: {entry}"));
+        }
+        if !allow_subdir && canonical_dest.parent() != Some(canonical_dir.as_path()) {
+            return Err(format!("speech file escapes speech directory: {entry}"));
+        }
+        return Ok((canonical_dir, canonical_dest));
+    }
+    if let Some(parent) = dest.parent() {
+        if parent != canonical_dir.as_path() && parent.exists() {
+            let canonical_parent = std::fs::canonicalize(parent)
+                .map_err(|e| format!("failed to canonicalize speech parent directory: {e}"))?;
+            if !canonical_parent.starts_with(&canonical_dir) {
+                return Err(format!("speech parent escapes speech directory: {entry}"));
+            }
+        }
+    }
+    Ok((canonical_dir, dest))
+}
+
+fn validate_install_part(part: &CatalogPart, dir: &Path) -> Result<(String, PathBuf), String> {
+    if !part.url.starts_with("https://") {
+        return Err("ダウンロード URL は https:// のみ対応しています".to_string());
+    }
+    let expected_sha256 = crate::verified_download::validate_sha256_hex(&part.sha256)
+        .map_err(|e| format!("SHA-256 ダイジェスト (64文字の16進数) が必要です: {e}"))?
+        .to_string();
+    let allow_subdir = part.id != "custom-url";
+    if !allow_subdir {
+        let (_, validated_name) = validate_custom_model_url(&part.url)?;
+        if validated_name != part.entry {
+            return Err("カスタムモデルのファイル名が URL と一致しません".to_string());
+        }
+    }
+    let (_, dest) = resolve_contained_speech_path(dir, &part.entry, allow_subdir)?;
+    Ok((expected_sha256, dest))
+}
+
 fn resolve_model_part(cfg: &Value) -> Option<CatalogPart> {
     let id = selected_whisper_model_id(cfg);
     if id == "custom-path" {
         return None;
     }
     if id == "custom-url" {
-        let url = cfg.pointer("/whisper/customUrl").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-        if url.is_empty() {
-            return None;
-        }
+        let raw_url = cfg.pointer("/whisper/customUrl").and_then(|v| v.as_str()).unwrap_or("");
+        let (url, file) = validate_custom_model_url(raw_url).ok()?;
         let sha = cfg.pointer("/whisper/customSha256").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-        let file = url.split('?').next().unwrap_or(&url).rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or("custom-model.bin").to_string();
         return Some(CatalogPart {
             id: "custom-url",
             kind: "model",
@@ -417,8 +538,47 @@ pub fn get_speech_status(data_dir: &Path, voice_config_json: &str) -> Value {
         false
     };
 
+    let custom_url_err = if mid == "custom-url" {
+        let raw_url = cfg
+            .pointer("/whisper/customUrl")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        if raw_url.is_empty() {
+            None
+        } else {
+            validate_custom_model_url(raw_url).err()
+        }
+    } else {
+        None
+    };
+
+    let custom_sha_err = if mid == "custom-url" && !model_installed && custom_url_err.is_none() {
+        let raw_url = cfg
+            .pointer("/whisper/customUrl")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        let raw_sha = cfg
+            .pointer("/whisper/customSha256")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        if !raw_url.is_empty() && crate::verified_download::validate_sha256_hex(raw_sha).is_err() {
+            Some("カスタムモデルのダウンロードには 64 文字の 16 進数 SHA-256 ダイジェストが必要です。".to_string())
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     let reason = if rt_installed && model_installed {
         String::new()
+    } else if let Some(err) = custom_url_err {
+        err
+    } else if let Some(err) = custom_sha_err {
+        err
     } else if !model_installed {
         "ローカル音声認識モデルが未ダウンロードです。下のボタンからダウンロードしてください。".to_string()
     } else {
@@ -606,6 +766,16 @@ pub fn install_speech_part_async(
         };
 
         let cfg: Value = serde_json::from_str(&voice_config_json).unwrap_or_else(|_| json!({}));
+        if which == "model" && selected_whisper_model_id(&cfg) == "custom-url" {
+            let raw_url = cfg
+                .pointer("/whisper/customUrl")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if let Err(e) = validate_custom_model_url(raw_url) {
+                emit("error", 0, 0, &e);
+                return;
+            }
+        }
         let Some(part) = resolve_part_for(&which, &cfg) else {
             emit("error", 0, 0, "この項目はインストールできません");
             return;
@@ -615,6 +785,13 @@ pub fn install_speech_part_async(
             emit("error", 0, 0, &e.to_string());
             return;
         }
+        let (expected_sha256, dest_path) = match validate_install_part(&part, &dir) {
+            Ok(v) => v,
+            Err(e) => {
+                emit("error", 0, 0, &e);
+                return;
+            }
+        };
 
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(std::time::Duration::from_secs(20))
@@ -631,73 +808,38 @@ pub fn install_speech_part_async(
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(part.size);
 
-        use sha2::Digest;
-        use std::io::{Read, Write};
         let tmp_path = dir.join(format!(".dl-{}.tmp", req_id.replace(['/', '\\', ':'], "_")));
         let mut reader = resp.into_reader();
-        let mut hasher = sha2::Sha256::new();
-        let mut done = 0u64;
-        let mut buf = vec![0u8; 64 * 1024];
-        let mut zip_buf = if part.is_zip { Vec::with_capacity(total as usize) } else { Vec::new() };
-        let mut tmp_file = if !part.is_zip {
-            match std::fs::File::create(&tmp_path) {
-                Ok(f) => Some(f),
-                Err(e) => {
-                    emit("error", 0, 0, &e.to_string());
-                    return;
-                }
-            }
-        } else {
+        let dest_tmp = if part.is_zip {
             None
+        } else {
+            Some(tmp_path.as_path())
         };
-
-        let mut last_emit = std::time::Instant::now();
-        loop {
-            if INSTALL_CANCELLED.load(Ordering::Acquire) {
-                drop(tmp_file);
-                let _ = std::fs::remove_file(&tmp_path);
-                emit("canceled", done, total, "");
+        let mut done = 0u64;
+        let mut final_total = total;
+        let zip_buf = match crate::verified_download::read_and_verify_sha256(
+            &mut reader,
+            &expected_sha256,
+            total,
+            &INSTALL_CANCELLED,
+            dest_tmp,
+            |d, t| {
+                done = d;
+                final_total = t;
+                emit("progress", d, t, "");
+            },
+        ) {
+            Ok(bytes_opt) => bytes_opt.unwrap_or_default(),
+            Err(e) if e == "__CANCELED__" => {
+                emit("canceled", done, final_total, "");
                 return;
             }
-            match reader.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    hasher.update(&buf[..n]);
-                    if part.is_zip {
-                        zip_buf.extend_from_slice(&buf[..n]);
-                    } else if let Some(ref mut f) = tmp_file {
-                        if let Err(e) = f.write_all(&buf[..n]) {
-                            drop(tmp_file);
-                            let _ = std::fs::remove_file(&tmp_path);
-                            emit("error", done, total, &e.to_string());
-                            return;
-                        }
-                    }
-                    done += n as u64;
-                    if last_emit.elapsed() >= std::time::Duration::from_millis(120) {
-                        emit("progress", done, total, "");
-                        last_emit = std::time::Instant::now();
-                    }
-                }
-                Err(e) => {
-                    drop(tmp_file);
-                    let _ = std::fs::remove_file(&tmp_path);
-                    emit("error", done, total, &format!("受信エラー: {e}"));
-                    return;
-                }
-            }
-        }
-        emit("progress", done, total, "");
-
-        if !part.sha256.is_empty() {
-            let got = format!("{:x}", hasher.finalize());
-            if !got.eq_ignore_ascii_case(&part.sha256) {
-                drop(tmp_file);
-                let _ = std::fs::remove_file(&tmp_path);
-                emit("error", done, total, "SHA-256 検証に失敗しました");
+            Err(e) => {
+                emit("error", done, final_total, &e);
                 return;
             }
-        }
+        };
+        let total = final_total;
 
         if part.is_zip {
             let dest_dir = part_extract_dir(&dir, &part);
@@ -709,8 +851,10 @@ pub fn install_speech_part_async(
                 emit("error", done, total, &e);
                 return;
             }
-        } else if part.url.ends_with(".tar.bz2") {
-            drop(tmp_file);
+        } else if part.id != "custom-url"
+            && !part.extract_patterns.is_empty()
+            && part.url.ends_with(".tar.bz2")
+        {
             let mut tar_cmd = Command::new("tar");
             tar_cmd
                 .arg("-xjf")
@@ -736,9 +880,21 @@ pub fn install_speech_part_async(
                 }
             }
         } else {
-            drop(tmp_file);
-            let dest = part_entry_path(&dir, &part);
-            if let Err(e) = std::fs::rename(&tmp_path, &dest) {
+            let (_, verified_dest) =
+                match resolve_contained_speech_path(&dir, &part.entry, part.id != "custom-url") {
+                    Ok(v) => v,
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&tmp_path);
+                        emit("error", done, total, &e);
+                        return;
+                    }
+                };
+            if verified_dest != dest_path {
+                let _ = std::fs::remove_file(&tmp_path);
+                emit("error", done, total, "保存先パスが変更されたため中止しました");
+                return;
+            }
+            if let Err(e) = std::fs::rename(&tmp_path, &verified_dest) {
                 let _ = std::fs::remove_file(&tmp_path);
                 emit("error", done, total, &e.to_string());
                 return;
@@ -752,15 +908,49 @@ pub fn install_speech_part_async(
 pub fn remove_speech_part(data_dir: &Path, which: &str, voice_config_json: &str) -> Result<(), String> {
     let dir = speech_dir(data_dir);
     let cfg: Value = serde_json::from_str(voice_config_json).unwrap_or_else(|_| json!({}));
+    if which == "model" && selected_whisper_model_id(&cfg) == "custom-url" {
+        let raw_url = cfg
+            .pointer("/whisper/customUrl")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        if !raw_url.is_empty() {
+            validate_custom_model_url(raw_url)?;
+        }
+    }
     if let Some(part) = resolve_part_for(which, &cfg) {
+        let is_custom_url = part.id == "custom-url";
+        validate_speech_entry_rel(&part.entry, !is_custom_url)?;
+        if !dir.exists() {
+            return Ok(());
+        }
+        if is_custom_url {
+            let (canonical_dir, p) = resolve_contained_speech_path(&dir, &part.entry, false)?;
+            if p.exists() {
+                if p.parent() != Some(canonical_dir.as_path()) || p.is_dir() {
+                    return Err(format!("refusing to delete unsafe custom speech path: {}", part.entry));
+                }
+                std::fs::remove_file(p).map_err(|e| e.to_string())?;
+            }
+            return Ok(());
+        }
         if let Some(parent) = Path::new(&part.entry).parent().filter(|p| !p.as_os_str().is_empty()) {
-            let sub = dir.join(parent);
+            let parent_str = parent
+                .to_str()
+                .ok_or_else(|| format!("unsafe speech parent path: {}", part.entry))?;
+            let (canonical_dir, sub) = resolve_contained_speech_path(&dir, parent_str, true)?;
             if sub.exists() {
+                if sub == canonical_dir || !sub.starts_with(&canonical_dir) {
+                    return Err(format!("speech directory escapes root: {}", part.entry));
+                }
                 std::fs::remove_dir_all(sub).map_err(|e| e.to_string())?;
             }
         } else {
-            let p = part_entry_path(&dir, &part);
+            let (canonical_dir, p) = resolve_contained_speech_path(&dir, &part.entry, false)?;
             if p.exists() {
+                if p == canonical_dir || !p.starts_with(&canonical_dir) {
+                    return Err(format!("speech file escapes root: {}", part.entry));
+                }
                 std::fs::remove_file(p).map_err(|e| e.to_string())?;
             }
         }
@@ -2326,5 +2516,169 @@ mod tests {
         assert_eq!(extracted, b"win-backslash-good");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn custom_url_validation_rejects_traversal_drive_letters_http_and_tar_bz2() {
+        let valid_sha = "a".repeat(64);
+        let rejected_urls = [
+            r"https://example.com/..\..\canary\x.bin",
+            r"https://example.com/C:\Temp\x.bin",
+            "https://example.com/models/../x.bin",
+            "https://example.com/models/..",
+            "http://example.com/model.bin",
+            "file:///C:/Temp/model.bin",
+            "https://example.com/model.tar.bz2",
+            "https://example.com/model.tar.bz2?download=1#frag",
+            "https://example.com/",
+            "https://example.com",
+            "https://",
+        ];
+
+        for bad_url in rejected_urls {
+            assert!(
+                validate_custom_model_url(bad_url).is_err(),
+                "expected validate_custom_model_url to reject: {bad_url}"
+            );
+            let cfg = json!({
+                "whisper": {
+                    "model": "custom-url",
+                    "customUrl": bad_url,
+                    "customSha256": valid_sha,
+                }
+            });
+            assert!(
+                resolve_model_part(&cfg).is_none(),
+                "expected resolve_model_part to return None for: {bad_url}"
+            );
+        }
+    }
+
+    #[test]
+    fn custom_url_validation_accepts_https_and_strips_query_and_fragment() {
+        let valid_sha = "b".repeat(64);
+        let cfg = json!({
+            "whisper": {
+                "model": "custom-url",
+                "customUrl": "https://huggingface.co/org/repo/resolve/main/ggml-custom.bin?download=true#top",
+                "customSha256": valid_sha,
+            }
+        });
+        let part = resolve_model_part(&cfg).expect("valid https custom url should resolve");
+        assert_eq!(part.id, "custom-url");
+        assert_eq!(part.entry, "ggml-custom.bin");
+        assert_eq!(part.sha256, valid_sha);
+    }
+
+    #[test]
+    fn install_speech_part_rejects_empty_or_invalid_custom_sha256_and_unsafe_urls() {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let data_dir = std::env::temp_dir().join(format!("syki_custom_speech_install_{nanos}"));
+        let sdir = speech_dir(&data_dir);
+        std::fs::create_dir_all(&sdir).unwrap();
+
+        let cases = [
+            json!({
+                "whisper": {
+                    "model": "custom-url",
+                    "customUrl": "https://example.com/model.bin",
+                    "customSha256": "",
+                }
+            }),
+            json!({
+                "whisper": {
+                    "model": "custom-url",
+                    "customUrl": "https://example.com/model.bin",
+                    "customSha256": "not-a-valid-sha256",
+                }
+            }),
+            json!({
+                "whisper": {
+                    "model": "custom-url",
+                    "customUrl": "http://example.com/model.bin",
+                    "customSha256": "c".repeat(64),
+                }
+            }),
+            json!({
+                "whisper": {
+                    "model": "custom-url",
+                    "customUrl": r"https://example.com/..\..\canary\x.bin",
+                    "customSha256": "c".repeat(64),
+                }
+            }),
+            json!({
+                "whisper": {
+                    "model": "custom-url",
+                    "customUrl": "https://example.com/model.tar.bz2",
+                    "customSha256": "c".repeat(64),
+                }
+            }),
+        ];
+
+        for (idx, cfg) in cases.iter().enumerate() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let sender: EventSender = std::sync::Arc::new(move |evt| {
+                let _ = tx.send(evt);
+            });
+            install_speech_part_async(
+                data_dir.clone(),
+                format!("req-{idx}"),
+                "model".to_string(),
+                cfg.to_string(),
+                Some(sender),
+            );
+            let evt = rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("should receive error event");
+            assert_eq!(evt.topic, "speech:install");
+            assert_eq!(evt.payload["state"], "error", "case {idx} should fail closed");
+            assert!(
+                !evt.payload["message"].as_str().unwrap_or("").is_empty(),
+                "case {idx} should emit non-empty error message"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn remove_speech_part_blocks_traversal_and_only_removes_contained_custom_file() {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("syki_custom_speech_remove_{nanos}"));
+        let data_dir = root.join("data");
+        let sdir = speech_dir(&data_dir);
+        let canary_dir = root.join("canary");
+        std::fs::create_dir_all(&sdir).unwrap();
+        std::fs::create_dir_all(&canary_dir).unwrap();
+        let canary_file = canary_dir.join("x.bin");
+        std::fs::write(&canary_file, b"keep-me").unwrap();
+
+        let traversal_cfg = json!({
+            "whisper": {
+                "model": "custom-url",
+                "customUrl": r"https://example.com/..\..\canary\x.bin",
+                "customSha256": "d".repeat(64),
+            }
+        });
+        assert!(
+            remove_speech_part(&data_dir, "model", &traversal_cfg.to_string()).is_err(),
+            "traversal customUrl must be rejected by remove_speech_part"
+        );
+        assert!(canary_file.is_file(), "canary file outside speech dir must remain intact");
+
+        let valid_file = sdir.join("custom-ok.bin");
+        std::fs::write(&valid_file, b"model-bytes").unwrap();
+        let valid_cfg = json!({
+            "whisper": {
+                "model": "custom-url",
+                "customUrl": "https://example.com/models/custom-ok.bin?download=1",
+                "customSha256": "d".repeat(64),
+            }
+        });
+        remove_speech_part(&data_dir, "model", &valid_cfg.to_string()).unwrap();
+        assert!(!valid_file.exists(), "valid custom-url file inside speech dir should be removed");
+        assert!(canary_file.is_file(), "canary file must still remain intact");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
