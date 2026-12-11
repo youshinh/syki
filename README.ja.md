@@ -73,5 +73,3 @@
 ### ライセンス
 
 [MIT](LICENSE)
-
-[`syki-decision`](https://huggingface.co/youshinh/syki-decision) v2 is derived from Qwen/Qwen3-0.6B and is licensed under the Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0).
