@@ -137,6 +137,15 @@ struct JsonlChunkRow {
     text: Option<String>,
 }
 
+#[derive(Serialize)]
+struct JsonlChunkWriteRow<'a> {
+    rel: &'a str,
+    path: &'a str,
+    line: usize,
+    text: &'a str,
+    v: usize,
+}
+
 #[derive(Deserialize)]
 struct ManifestSummary {
     #[serde(default)]
@@ -151,9 +160,50 @@ struct ManifestSummary {
     files: HashMap<String, serde::de::IgnoredAny>,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 struct ManifestFileEntry {
+    #[serde(default)]
+    size: u64,
+    #[serde(default)]
+    mod_ns: u128,
+    #[serde(default)]
     chunks: usize,
+}
+
+#[derive(Deserialize)]
+struct ManifestIncrementalFileEntry {
+    size: Option<u64>,
+    mod_ns: Option<u128>,
+    #[serde(default)]
+    chunks: usize,
+}
+
+#[derive(Deserialize)]
+struct ManifestIncremental {
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    embedder: String,
+    #[serde(default)]
+    dim: usize,
+    #[serde(default)]
+    vecs: usize,
+    #[serde(default)]
+    metas: Option<usize>,
+    #[serde(default)]
+    metas_bytes: Option<u64>,
+    #[serde(default)]
+    files: HashMap<String, ManifestIncrementalFileEntry>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SemanticUpdateStats {
+    pub files: usize,
+    pub files_changed: usize,
+    pub files_removed: usize,
+    pub chunks: usize,
+    pub embedded: usize,
+    pub rebuilt: bool,
 }
 
 #[derive(Serialize)]
@@ -195,6 +245,16 @@ impl MmapVectorIndex {
         chunks: &[SemanticChunkMeta],
         vectors: &[f32],
     ) -> Result<(), String> {
+        Self::write_atomic_with_file_meta(index_dir, dim, chunks, vectors, None)
+    }
+
+    fn write_atomic_with_file_meta(
+        index_dir: &Path,
+        dim: usize,
+        chunks: &[SemanticChunkMeta],
+        vectors: &[f32],
+        file_meta: Option<&BTreeMap<String, ManifestFileEntry>>,
+    ) -> Result<(), String> {
         if dim == 0 || vectors.len() != chunks.len() * dim {
             return Err("vector matrix dimension mismatch".to_string());
         }
@@ -213,29 +273,44 @@ impl MmapVectorIndex {
         }
         write_atomic_bytes(&vec_path, &bin).map_err(|e| e.to_string())?;
 
-        let mut jsonl = String::new();
-        let mut files: BTreeMap<&str, ManifestFileEntry> = BTreeMap::new();
+        let estimated_jsonl_bytes = chunks
+            .iter()
+            .map(|c| c.file_name.len() + c.file_path.len() + c.text.len() + 64)
+            .sum();
+        let mut jsonl = Vec::with_capacity(estimated_jsonl_bytes);
+        let mut fallback_files: BTreeMap<&str, ManifestFileEntry> = BTreeMap::new();
         for (i, c) in chunks.iter().enumerate() {
-            let row = serde_json::json!({
-                "rel": c.file_name,
-                "path": c.file_path,
-                "line": c.line,
-                "text": c.text,
-                "v": i,
-            });
-            jsonl.push_str(&row.to_string());
-            jsonl.push('\n');
-            let file_key = if !c.file_path.is_empty() {
-                c.file_path.as_str()
-            } else {
-                c.file_name.as_str()
+            let row = JsonlChunkWriteRow {
+                rel: &c.file_name,
+                path: &c.file_path,
+                line: c.line,
+                text: &c.text,
+                v: i,
             };
-            files
-                .entry(file_key)
-                .or_insert(ManifestFileEntry { chunks: 0 })
-                .chunks += 1;
+            serde_json::to_writer(&mut jsonl, &row).map_err(|e| e.to_string())?;
+            jsonl.push(b'\n');
+            if file_meta.is_none() {
+                let file_key = if !c.file_path.is_empty() {
+                    c.file_path.as_str()
+                } else {
+                    c.file_name.as_str()
+                };
+                fallback_files
+                    .entry(file_key)
+                    .or_insert(ManifestFileEntry {
+                        size: 0,
+                        mod_ns: 0,
+                        chunks: 0,
+                    })
+                    .chunks += 1;
+            }
         }
-        write_atomic_bytes(&meta_path, jsonl.as_bytes()).map_err(|e| e.to_string())?;
+        write_atomic_bytes(&meta_path, &jsonl).map_err(|e| e.to_string())?;
+
+        let files: BTreeMap<&str, ManifestFileEntry> = match file_meta {
+            Some(entries) => entries.iter().map(|(k, &v)| (k.as_str(), v)).collect(),
+            None => fallback_files,
+        };
 
         let manifest = ManifestDocument {
             version: 1,
@@ -447,102 +522,390 @@ impl MmapVectorIndex {
     }
 }
 
+#[inline]
+fn fnv1a_bucket(bytes: &[u8], dim: usize) -> usize {
+    let mut h = 2166136261u32;
+    for &b in bytes {
+        h ^= b as u32;
+        h = h.wrapping_mul(16777619);
+    }
+    (h as usize) % dim
+}
+
+#[inline]
+fn fnv1a_ascii_lower_bucket(bytes: &[u8], dim: usize) -> usize {
+    let mut h = 2166136261u32;
+    for &b in bytes {
+        h ^= b.to_ascii_lowercase() as u32;
+        h = h.wrapping_mul(16777619);
+    }
+    (h as usize) % dim
+}
+
+#[inline]
+fn hash_char_ngrams(chars: &[char], out: &mut [f32]) {
+    let dim = out.len();
+    if chars.len() >= 2 {
+        for win in chars.windows(2) {
+            let mut buf = [0u8; 12];
+            let mut n = 0;
+            n += win[0].encode_utf8(&mut buf[n..]).len();
+            n += win[1].encode_utf8(&mut buf[n..]).len();
+            out[fnv1a_bucket(&buf[..n], dim)] += 0.7;
+        }
+    }
+    if chars.len() >= 3 {
+        for win in chars.windows(3) {
+            let mut buf = [0u8; 12];
+            let mut n = 0;
+            n += win[0].encode_utf8(&mut buf[n..]).len();
+            n += win[1].encode_utf8(&mut buf[n..]).len();
+            n += win[2].encode_utf8(&mut buf[n..]).len();
+            out[fnv1a_bucket(&buf[..n], dim)] += 0.7;
+        }
+    }
+}
+
+fn embed_local_hash_with_scratch(text: &str, out: &mut [f32], chars_buf: &mut Vec<char>) {
+    if out.is_empty() {
+        return;
+    }
+    out.fill(0.0);
+    let dim = out.len();
+    let mut stack_chars = ['\0'; 64];
+    for token in text.split_whitespace() {
+        out[fnv1a_ascii_lower_bucket(token.as_bytes(), dim)] += 1.0;
+        let mut count = 0usize;
+        let mut overflow = false;
+        for ch in token.chars().map(|c| c.to_ascii_lowercase()) {
+            if count < stack_chars.len() {
+                stack_chars[count] = ch;
+                count += 1;
+            } else {
+                if !overflow {
+                    chars_buf.clear();
+                    chars_buf.extend_from_slice(&stack_chars);
+                    overflow = true;
+                }
+                chars_buf.push(ch);
+            }
+        }
+        if overflow {
+            hash_char_ngrams(chars_buf, out);
+        } else {
+            hash_char_ngrams(&stack_chars[..count], out);
+        }
+    }
+    let norm: f32 = out.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if norm > 1e-12 {
+        for x in out.iter_mut() {
+            *x /= norm;
+        }
+    }
+}
+
+/// Writes the deterministic local feature-hash embedding of `text` directly into `out`
+/// without heap-allocating per n-gram window.
+pub fn embed_local_hash_into(text: &str, out: &mut [f32]) {
+    let mut chars_buf = Vec::new();
+    embed_local_hash_with_scratch(text, out, &mut chars_buf);
+}
+
 /// Deterministic lightweight feature-hash embedding (64-dim) for local offline fallback & indexing.
 /// Hashes both whitespace-delimited tokens and character 2-grams/3-grams so CJK/Japanese queries match.
 pub fn embed_local_hash(text: &str, dim: usize) -> Vec<f32> {
     let mut vec = vec![0.0f32; dim];
-    let hash_bytes = |bytes: &[u8]| -> usize {
-        let mut h = 2166136261u32;
-        for &b in bytes {
-            h ^= b as u32;
-            h = h.wrapping_mul(16777619);
-        }
-        (h as usize) % dim
-    };
-    for token in text.split_whitespace() {
-        let lower = token.to_ascii_lowercase();
-        vec[hash_bytes(lower.as_bytes())] += 1.0;
-        let chars: Vec<char> = lower.chars().collect();
-        for w in 2..=3 {
-            if chars.len() >= w {
-                for win in chars.windows(w) {
-                    let s: String = win.iter().collect();
-                    vec[hash_bytes(s.as_bytes())] += 0.7;
-                }
-            }
-        }
-    }
-    let norm: f32 = vec.iter().map(|x| x * x).sum::<f32>().sqrt();
-    if norm > 1e-12 {
-        for x in &mut vec {
-            *x /= norm;
-        }
-    }
+    embed_local_hash_into(text, &mut vec);
     vec
 }
 
-fn collect_semindex_md(dir: &Path, out: &mut Vec<PathBuf>) {
+struct ScannedMdFile {
+    path: PathBuf,
+    path_key: String,
+    size: u64,
+    mod_ns: u128,
+}
+
+fn collect_semindex_md_meta(dir: &Path, out: &mut Vec<ScannedMdFile>) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in rd.flatten() {
         let p = entry.path();
-        if p.is_dir() {
+        let Ok(meta) = std::fs::metadata(&p) else {
+            continue;
+        };
+        if meta.is_dir() {
             let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if !name.starts_with('.') && name != "node_modules" {
-                collect_semindex_md(&p, out);
+                collect_semindex_md_meta(&p, out);
             }
-        } else if p.is_file()
+        } else if meta.is_file()
             && p.extension()
                 .and_then(|e| e.to_str())
                 .map(|e| e.eq_ignore_ascii_case("md"))
                 .unwrap_or(false)
         {
-            out.push(p);
+            let size = meta.len();
+            let mod_ns = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let path_key = p.to_string_lossy().into_owned();
+            out.push(ScannedMdFile {
+                path: p,
+                path_key,
+                size,
+                mod_ns,
+            });
         }
     }
 }
 
-/// Indexes all `.md` files in `scrap_dir` (recursively) into `index_dir` using `dim`-dimensional local embeddings.
-pub fn build_local_semantic_index(scrap_dir: &Path, index_dir: &Path) -> Result<(usize, usize), String> {
-    let mut files = Vec::new();
-    collect_semindex_md(scrap_dir, &mut files);
-    files.sort();
+fn try_load_incremental_manifest(index_dir: &Path, expected_dim: usize) -> Option<ManifestIncremental> {
+    let manifest_raw = std::fs::read(index_dir.join("manifest.json")).ok()?;
+    let manifest: ManifestIncremental = serde_json::from_slice(&manifest_raw).ok()?;
+    if manifest.version != 1
+        || manifest.embedder != "local-hash"
+        || manifest.dim != expected_dim
+    {
+        return None;
+    }
+    if manifest
+        .files
+        .values()
+        .any(|entry| entry.size.is_none() || entry.mod_ns.is_none())
+    {
+        return None;
+    }
+    let vec_path = index_dir.join("vectors.bin");
+    let meta_path = index_dir.join("chunks.jsonl");
+    let (dim, vec_count, _) = read_vectors_header(&vec_path).ok()?;
+    if dim != expected_dim || vec_count != manifest.vecs {
+        return None;
+    }
+    let meta_len = std::fs::metadata(&meta_path).ok()?.len();
+    if let Some(metas) = manifest.metas {
+        if metas != manifest.vecs {
+            return None;
+        }
+    }
+    if let Some(metas_bytes) = manifest.metas_bytes {
+        if metas_bytes != meta_len {
+            return None;
+        }
+    }
+    Some(manifest)
+}
 
+fn clear_index_files(index_dir: &Path) {
+    for name in ["vectors.bin", "chunks.jsonl", "chunks.json", "manifest.json"] {
+        let _ = std::fs::remove_file(index_dir.join(name));
+    }
+}
+
+/// Incrementally updates (or rebuilds when `rebuild == true`) the local semantic index for all `.md`
+/// files in `scrap_dir`. Reuses chunks and vectors for unchanged `(size, mod_ns)` files and skips
+/// disk writes when no files changed or were removed.
+pub fn update_local_semantic_index(
+    scrap_dir: &Path,
+    index_dir: &Path,
+    rebuild: bool,
+) -> Result<SemanticUpdateStats, String> {
     const DIM: usize = 64;
+
+    let mut scanned = Vec::new();
+    collect_semindex_md_meta(scrap_dir, &mut scanned);
+    scanned.sort_by(|a, b| a.path.cmp(&b.path));
+
+    let prev_manifest = if rebuild {
+        None
+    } else {
+        try_load_incremental_manifest(index_dir, DIM)
+    };
+
+    let mut did_full_rebuild = rebuild || prev_manifest.is_none();
+    let mut files_removed = 0usize;
+    let mut retained_by_file: HashMap<String, (Vec<SemanticChunkMeta>, Vec<f32>)> = HashMap::new();
+    let mut expected_retained_chunks: HashMap<String, usize> = HashMap::new();
+
+    if let Some(ref prev) = prev_manifest {
+        let mut scanned_keys: HashSet<&str> = HashSet::with_capacity(scanned.len());
+        let mut unchanged_keys: HashSet<&str> = HashSet::new();
+        let mut changed_count = 0usize;
+
+        for file in &scanned {
+            scanned_keys.insert(file.path_key.as_str());
+            if let Some(entry) = prev.files.get(&file.path_key) {
+                if entry.size == Some(file.size) && entry.mod_ns == Some(file.mod_ns) {
+                    unchanged_keys.insert(file.path_key.as_str());
+                    expected_retained_chunks.insert(file.path_key.clone(), entry.chunks);
+                    continue;
+                }
+            }
+            changed_count += 1;
+        }
+
+        files_removed = prev
+            .files
+            .keys()
+            .filter(|k| !scanned_keys.contains(k.as_str()))
+            .count();
+
+        if changed_count == 0 && files_removed == 0 {
+            return Ok(SemanticUpdateStats {
+                files: scanned.len(),
+                files_changed: 0,
+                files_removed: 0,
+                chunks: prev.vecs,
+                embedded: 0,
+                rebuilt: false,
+            });
+        }
+
+        if scanned.is_empty() {
+            clear_index_files(index_dir);
+            return Ok(SemanticUpdateStats {
+                files: 0,
+                files_changed: 0,
+                files_removed,
+                chunks: 0,
+                embedded: 0,
+                rebuilt: false,
+            });
+        }
+
+        if !unchanged_keys.is_empty() {
+            match MmapVectorIndex::open_mmap(index_dir) {
+                Ok(prev_idx) if prev_idx.dim() == DIM => {
+                    let mut scratch_vec = [0.0f32; DIM];
+                    for i in 0..prev_idx.len() {
+                        let meta = &prev_idx.chunks[i];
+                        if !unchanged_keys.contains(meta.file_path.as_str()) {
+                            continue;
+                        }
+                        let entry = retained_by_file
+                            .entry(meta.file_path.clone())
+                            .or_insert_with(|| (Vec::new(), Vec::new()));
+                        entry.0.push(meta.clone());
+                        if let Some(slice) = prev_idx.vector_slice(i) {
+                            entry.1.extend_from_slice(slice);
+                        } else {
+                            prev_idx.read_vector_into(i, &mut scratch_vec);
+                            entry.1.extend_from_slice(&scratch_vec);
+                        }
+                    }
+                    // Drop the live mmap handle before any atomic replacement on Windows.
+                    drop(prev_idx);
+                }
+                _ => {
+                    did_full_rebuild = true;
+                    files_removed = 0;
+                    expected_retained_chunks.clear();
+                }
+            }
+        }
+    }
+
     let mut chunks = Vec::new();
     let mut vectors = Vec::new();
-    let mut file_count = 0usize;
+    let mut manifest_files: BTreeMap<String, ManifestFileEntry> = BTreeMap::new();
+    let mut indexed_files = 0usize;
+    let mut files_changed = 0usize;
+    let mut embedded = 0usize;
+    let mut embed_buf = [0.0f32; DIM];
+    let mut chars_buf: Vec<char> = Vec::new();
 
-    for path in files {
-        let Ok(loaded) = NoteFileStore::read_note(&path) else {
+    for file in scanned {
+        if !did_full_rebuild {
+            if let Some(&expected_count) = expected_retained_chunks.get(&file.path_key) {
+                let retained = retained_by_file.remove(&file.path_key);
+                let retained_count = retained.as_ref().map(|(c, _)| c.len()).unwrap_or(0);
+                if retained_count == expected_count {
+                    if let Some((mut file_chunks, mut file_vecs)) = retained {
+                        chunks.append(&mut file_chunks);
+                        vectors.append(&mut file_vecs);
+                    }
+                    indexed_files += 1;
+                    manifest_files.insert(
+                        file.path_key,
+                        ManifestFileEntry {
+                            size: file.size,
+                            mod_ns: file.mod_ns,
+                            chunks: retained_count,
+                        },
+                    );
+                    continue;
+                }
+            }
+        }
+
+        let Ok(content) = NoteFileStore::read_note_content(&file.path) else {
             continue;
         };
-        file_count += 1;
-        let file_name = path
+        indexed_files += 1;
+        files_changed += 1;
+        let file_name = file
+            .path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("")
             .to_string();
-        for (idx, line) in loaded.content.lines().enumerate() {
+        let mut file_chunks = 0usize;
+        for (idx, line) in content.lines().enumerate() {
             let trimmed = line.trim();
             if trimmed.is_empty() || trimmed == "---" {
                 continue;
             }
             chunks.push(SemanticChunkMeta {
-                file_path: path.to_string_lossy().into_owned(),
+                file_path: file.path_key.clone(),
                 file_name: file_name.clone(),
                 line: idx + 1,
                 text: trimmed.chars().take(200).collect(),
             });
-            vectors.extend_from_slice(&embed_local_hash(trimmed, DIM));
+            embed_local_hash_with_scratch(trimmed, &mut embed_buf, &mut chars_buf);
+            vectors.extend_from_slice(&embed_buf);
+            file_chunks += 1;
+            embedded += 1;
         }
+        manifest_files.insert(
+            file.path_key,
+            ManifestFileEntry {
+                size: file.size,
+                mod_ns: file.mod_ns,
+                chunks: file_chunks,
+            },
+        );
     }
 
-    if !chunks.is_empty() {
-        MmapVectorIndex::write_atomic(index_dir, DIM, &chunks, &vectors)?;
+    if chunks.is_empty() {
+        clear_index_files(index_dir);
+    } else {
+        MmapVectorIndex::write_atomic_with_file_meta(
+            index_dir,
+            DIM,
+            &chunks,
+            &vectors,
+            Some(&manifest_files),
+        )?;
     }
-    Ok((file_count, chunks.len()))
+
+    Ok(SemanticUpdateStats {
+        files: indexed_files,
+        files_changed,
+        files_removed: if did_full_rebuild { 0 } else { files_removed },
+        chunks: chunks.len(),
+        embedded,
+        rebuilt: did_full_rebuild,
+    })
+}
+
+/// Indexes all `.md` files in `scrap_dir` (recursively) into `index_dir` using `dim`-dimensional local embeddings.
+pub fn build_local_semantic_index(scrap_dir: &Path, index_dir: &Path) -> Result<(usize, usize), String> {
+    let stats = update_local_semantic_index(scrap_dir, index_dir, true)?;
+    Ok((stats.files, stats.chunks))
 }
 
 fn read_vectors_header(vec_path: &Path) -> Result<(usize, usize, u64), String> {
@@ -800,6 +1163,215 @@ mod tests {
         assert_eq!(no_manifest.state, "ready");
         assert_eq!(no_manifest.files_indexed, 2);
         assert_eq!(no_manifest.chunks_indexed, 2);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn embed_local_hash_matches_reference_bit_for_bit() {
+        fn reference_embed(text: &str, dim: usize) -> Vec<f32> {
+            let mut vec = vec![0.0f32; dim];
+            let hash_bytes = |bytes: &[u8]| -> usize {
+                let mut h = 2166136261u32;
+                for &b in bytes {
+                    h ^= b as u32;
+                    h = h.wrapping_mul(16777619);
+                }
+                (h as usize) % dim
+            };
+            for token in text.split_whitespace() {
+                let lower = token.to_ascii_lowercase();
+                vec[hash_bytes(lower.as_bytes())] += 1.0;
+                let chars: Vec<char> = lower.chars().collect();
+                for w in 2..=3 {
+                    if chars.len() >= w {
+                        for win in chars.windows(w) {
+                            let s: String = win.iter().collect();
+                            vec[hash_bytes(s.as_bytes())] += 0.7;
+                        }
+                    }
+                }
+            }
+            let norm: f32 = vec.iter().map(|x| x * x).sum::<f32>().sqrt();
+            if norm > 1e-12 {
+                for x in &mut vec {
+                    *x /= norm;
+                }
+            }
+            vec
+        }
+
+        let cases = [
+            "",
+            "   \t\n  ",
+            "Rust AVX2 Memory-Mapped Vector Search 2026",
+            "日本語のセマンティック検索と増分インデックス更新テスト",
+            "中文繁體與簡體混合測試 CJK Tokenization",
+            "Emoji 🚀✨🎉🔥 mixed with ASCII & 日本語 🦀",
+            "a ab abc ABCD",
+            "supercalifragilisticexpialidocious_abcdefghijklmnopqrstuvwxyz_0123456789_日本語トークン",
+        ];
+
+        let mut reusable = vec![999.0f32; 64];
+        for case in cases {
+            let expected = reference_embed(case, 64);
+            let got = embed_local_hash(case, 64);
+            embed_local_hash_into(case, &mut reusable);
+            let max_diff = expected
+                .iter()
+                .zip(got.iter())
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            assert_eq!(max_diff, 0.0, "embed_local_hash mismatch for {case:?}");
+            assert_eq!(got, reusable, "embed_local_hash_into mismatch for {case:?}");
+        }
+    }
+
+    #[test]
+    fn incremental_update_noop_edit_delete_rebuild_and_fallback() {
+        let dir = temp_dir("incremental");
+        let scrap_dir = dir.join("scraps");
+        let idx_dir = dir.join("semindex");
+        std::fs::create_dir_all(&scrap_dir).unwrap();
+
+        let file_a = scrap_dir.join("2026-11-20.md");
+        let file_b = scrap_dir.join("2026-11-21.md");
+        std::fs::write(&file_a, "Rust ownership model\nBorrow checker rules\n").unwrap();
+        std::fs::write(&file_b, "Tokyo ramen guide\nShoyu broth notes\n").unwrap();
+
+        // Cold build via update_local_semantic_index(rebuild = false) falls back to full rebuild.
+        let cold = update_local_semantic_index(&scrap_dir, &idx_dir, false).unwrap();
+        assert_eq!(cold.files, 2);
+        assert_eq!(cold.files_changed, 2);
+        assert_eq!(cold.files_removed, 0);
+        assert_eq!(cold.chunks, 4);
+        assert_eq!(cold.embedded, 4);
+        assert!(cold.rebuilt);
+
+        // Verify manifest records size and mod_ns for each file.
+        let manifest_val: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(idx_dir.join("manifest.json")).unwrap()).unwrap();
+        let files_obj = manifest_val["files"].as_object().unwrap();
+        assert_eq!(files_obj.len(), 2);
+        for entry in files_obj.values() {
+            assert!(entry["size"].as_u64().unwrap() > 0);
+            assert!(entry["mod_ns"].as_u64().is_some() || entry["mod_ns"].is_number());
+            assert_eq!(entry["chunks"].as_u64().unwrap(), 2);
+        }
+
+        // 1. No-op update skips disk rewrite completely.
+        let vec_mtime_before = std::fs::metadata(idx_dir.join("vectors.bin"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        let manifest_raw_before = std::fs::read(idx_dir.join("manifest.json")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+
+        let noop = update_local_semantic_index(&scrap_dir, &idx_dir, false).unwrap();
+        assert_eq!(noop.files, 2);
+        assert_eq!(noop.files_changed, 0);
+        assert_eq!(noop.files_removed, 0);
+        assert_eq!(noop.chunks, 4);
+        assert_eq!(noop.embedded, 0);
+        assert!(!noop.rebuilt);
+        assert_eq!(
+            std::fs::metadata(idx_dir.join("vectors.bin"))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            vec_mtime_before
+        );
+        assert_eq!(
+            std::fs::read(idx_dir.join("manifest.json")).unwrap(),
+            manifest_raw_before
+        );
+
+        // 2. Single-file edit updates only that file.
+        std::fs::write(
+            &file_b,
+            "Tokyo ramen guide updated\nMiso broth recipe\nExtra chashu topping\n",
+        )
+        .unwrap();
+        let edited = update_local_semantic_index(&scrap_dir, &idx_dir, false).unwrap();
+        assert_eq!(edited.files, 2);
+        assert_eq!(edited.files_changed, 1);
+        assert_eq!(edited.files_removed, 0);
+        assert_eq!(edited.chunks, 5);
+        assert_eq!(edited.embedded, 3);
+        assert!(!edited.rebuilt);
+
+        {
+            let idx = MmapVectorIndex::open_mmap(&idx_dir).unwrap();
+            assert_eq!(idx.len(), 5);
+            let hits = idx.search(&embed_local_hash("Extra chashu topping", 64), 1);
+            assert!(hits[0].matches[0].text.contains("Extra chashu"));
+            let hits_a = idx.search(&embed_local_hash("Borrow checker rules", 64), 1);
+            assert!(hits_a[0].matches[0].text.contains("Borrow checker"));
+        }
+
+        // 3. File deletion drops stale chunks.
+        std::fs::remove_file(&file_b).unwrap();
+        let deleted = update_local_semantic_index(&scrap_dir, &idx_dir, false).unwrap();
+        assert_eq!(deleted.files, 1);
+        assert_eq!(deleted.files_changed, 0);
+        assert_eq!(deleted.files_removed, 1);
+        assert_eq!(deleted.chunks, 2);
+        assert_eq!(deleted.embedded, 0);
+        assert!(!deleted.rebuilt);
+
+        {
+            let idx = MmapVectorIndex::open_mmap(&idx_dir).unwrap();
+            assert_eq!(idx.len(), 2);
+            assert_eq!(idx.unique_files(), 1);
+            let hits = idx.search(&embed_local_hash("Extra chashu topping", 64), 5);
+            assert!(hits
+                .iter()
+                .all(|h| !h.matches[0].text.contains("Extra chashu")));
+        }
+
+        // 4. Forced rebuild re-indexes all files.
+        let forced = update_local_semantic_index(&scrap_dir, &idx_dir, true).unwrap();
+        assert_eq!(forced.files, 1);
+        assert_eq!(forced.files_changed, 1);
+        assert_eq!(forced.files_removed, 0);
+        assert_eq!(forced.chunks, 2);
+        assert_eq!(forced.embedded, 2);
+        assert!(forced.rebuilt);
+
+        // 5. Manifest lacking (size, mod_ns) triggers automatic full rebuild fallback.
+        let legacy_manifest = serde_json::json!({
+            "version": 1,
+            "embedder": "local-hash",
+            "dim": 64,
+            "metas": 2,
+            "vecs": 2,
+            "files": {
+                file_a.to_string_lossy().to_string(): { "chunks": 2 }
+            },
+            "updated": "2026-11-21T00:00:00Z"
+        });
+        std::fs::write(
+            idx_dir.join("manifest.json"),
+            serde_json::to_vec(&legacy_manifest).unwrap(),
+        )
+        .unwrap();
+        let fallback = update_local_semantic_index(&scrap_dir, &idx_dir, false).unwrap();
+        assert!(fallback.rebuilt);
+        assert_eq!(fallback.files_changed, 1);
+        assert_eq!(fallback.embedded, 2);
+
+        // 6. Empty-corpus transition removes stale index files cleanly.
+        std::fs::remove_file(&file_a).unwrap();
+        let empty = update_local_semantic_index(&scrap_dir, &idx_dir, false).unwrap();
+        assert_eq!(empty.files, 0);
+        assert_eq!(empty.files_changed, 0);
+        assert_eq!(empty.files_removed, 1);
+        assert_eq!(empty.chunks, 0);
+        assert_eq!(empty.embedded, 0);
+        assert!(!idx_dir.join("vectors.bin").exists());
+        assert!(!idx_dir.join("chunks.jsonl").exists());
+        assert!(!idx_dir.join("manifest.json").exists());
+        assert_eq!(semantic_status(&idx_dir, true).state, "empty");
 
         let _ = std::fs::remove_dir_all(dir);
     }

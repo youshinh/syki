@@ -9,7 +9,8 @@ use syki_core::policy::{PolicyDecisionEngine, PolicyVerdict, TrustRegistry};
 use syki_core::rpc::{RpcEvent, RpcRequest, RpcResponse, RuntimeEnv};
 use syki_core::search::{scrap_filter_options, search_scraps_parallel, ScrapFilter};
 use syki_core::semindex::{
-    build_local_semantic_index, embed_local_hash, semantic_status, MmapVectorIndex,
+    build_local_semantic_index, embed_local_hash, semantic_status, update_local_semantic_index,
+    MmapVectorIndex,
 };
 use syki_core::storage::note::cyrb53_utf16_sig;
 use syki_core::storage::{
@@ -1020,30 +1021,30 @@ impl CoreState {
                 // Drop any live cached mmap before rewriting vectors.bin on Windows.
                 self.clear_semantic_index_cache();
                 let t0 = std::time::Instant::now();
-                match build_local_semantic_index(&scrap_dir, &index_dir) {
-                    Ok((files, chunks)) => {
+                match update_local_semantic_index(&scrap_dir, &index_dir, rebuild) {
+                    Ok(stats) => {
                         let secs = (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0;
                         if let Some(tx) = self.event_sender.lock().expect("event_sender mutex").as_ref() {
                             tx(RpcEvent {
                                 topic: "semantic:progress".to_string(),
                                 payload: json!({
-                                    "filesDone": files,
-                                    "filesTotal": files,
-                                    "chunksDone": chunks,
-                                    "chunksTotal": chunks
+                                    "filesDone": stats.files,
+                                    "filesTotal": stats.files,
+                                    "chunksDone": stats.chunks,
+                                    "chunksTotal": stats.chunks
                                 }),
                             });
                         }
                         RpcResponse::ok(
                             &req.id,
                             json!({
-                                "files": files,
-                                "files_changed": files,
-                                "files_removed": 0,
-                                "chunks": chunks,
-                                "embedded": chunks,
+                                "files": stats.files,
+                                "files_changed": stats.files_changed,
+                                "files_removed": stats.files_removed,
+                                "chunks": stats.chunks,
+                                "embedded": stats.embedded,
                                 "seconds": secs,
-                                "rebuilt": rebuild,
+                                "rebuilt": stats.rebuilt,
                                 "state": "ready"
                             }),
                         )
@@ -2867,6 +2868,93 @@ mod tests {
         let hit5 = state.dispatch(&req("searchScrapsSemantic", json!(["AVX2 semantic", 5])));
         assert!(hit5.ok);
         assert_eq!(state.semantic_index_loads.load(Ordering::SeqCst), 4);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn semantic_update_rpc_honors_incremental_and_rebuild_flags() {
+        let (root, state) = temp_env("sem-incremental-rpc");
+        let scrap_dir = root.join("scraps");
+        std::fs::create_dir_all(&scrap_dir).unwrap();
+        let file1 = scrap_dir.join("2026-11-21.md");
+        let file2 = scrap_dir.join("2026-11-22.md");
+        std::fs::write(&file1, "Rust zero-copy mmap\nSIMD cosine search\n").unwrap();
+        std::fs::write(&file2, "Matcha latte notes\n").unwrap();
+        state.dispatch(&req(
+            "saveConfig",
+            json!([{ "general": { "scrapDir": scrap_dir.to_string_lossy() } }]),
+        ));
+
+        // 1. Initial update with rebuild: false builds cold index (falls back to full rebuild).
+        let upd1 = state.dispatch(&req("semanticUpdate", json!([{ "enabled": true }, false, true])));
+        assert!(upd1.ok);
+        let v1 = upd1.result.unwrap();
+        assert_eq!(v1["files"], 2);
+        assert_eq!(v1["files_changed"], 2);
+        assert_eq!(v1["files_removed"], 0);
+        assert_eq!(v1["chunks"], 3);
+        assert_eq!(v1["embedded"], 3);
+        assert_eq!(v1["rebuilt"], true);
+        assert_eq!(v1["state"], "ready");
+        assert!(v1["seconds"].is_number());
+
+        // Populate cache via search, then run no-op semanticUpdate (rebuild: false).
+        let search1 = state.dispatch(&req("searchScrapsSemantic", json!(["SIMD cosine", 5])));
+        assert!(search1.ok);
+        assert!(state.semantic_index.lock().unwrap().is_some());
+
+        let upd2 = state.dispatch(&req("semanticUpdate", json!([{ "enabled": true }, false, true])));
+        assert!(upd2.ok);
+        assert!(
+            state.semantic_index.lock().unwrap().is_none(),
+            "semanticUpdate must keep cache invalidation intact"
+        );
+        let v2 = upd2.result.unwrap();
+        assert_eq!(v2["files"], 2);
+        assert_eq!(v2["files_changed"], 0);
+        assert_eq!(v2["files_removed"], 0);
+        assert_eq!(v2["chunks"], 3);
+        assert_eq!(v2["embedded"], 0);
+        assert_eq!(v2["rebuilt"], false);
+        assert_eq!(v2["state"], "ready");
+
+        // 2. Edit a single file and run incremental semanticUpdate (rebuild: false).
+        std::fs::write(&file2, "Matcha latte updated recipe\nOat milk foam\n").unwrap();
+        let upd3 = state.dispatch(&req("semanticUpdate", json!([{ "enabled": true }, false, true])));
+        assert!(upd3.ok);
+        let v3 = upd3.result.unwrap();
+        assert_eq!(v3["files"], 2);
+        assert_eq!(v3["files_changed"], 1);
+        assert_eq!(v3["files_removed"], 0);
+        assert_eq!(v3["chunks"], 4);
+        assert_eq!(v3["embedded"], 2);
+        assert_eq!(v3["rebuilt"], false);
+        assert_eq!(v3["state"], "ready");
+
+        // 3. Delete a file and run incremental semanticUpdate (rebuild: false).
+        std::fs::remove_file(&file2).unwrap();
+        let upd4 = state.dispatch(&req("semanticUpdate", json!([{ "enabled": true }, false, true])));
+        assert!(upd4.ok);
+        let v4 = upd4.result.unwrap();
+        assert_eq!(v4["files"], 1);
+        assert_eq!(v4["files_changed"], 0);
+        assert_eq!(v4["files_removed"], 1);
+        assert_eq!(v4["chunks"], 2);
+        assert_eq!(v4["embedded"], 0);
+        assert_eq!(v4["rebuilt"], false);
+
+        // 4. Forced rebuild (rebuild: true) re-embeds all remaining files.
+        let upd5 = state.dispatch(&req("semanticUpdate", json!([{ "enabled": true }, true, true])));
+        assert!(upd5.ok);
+        let v5 = upd5.result.unwrap();
+        assert_eq!(v5["files"], 1);
+        assert_eq!(v5["files_changed"], 1);
+        assert_eq!(v5["files_removed"], 0);
+        assert_eq!(v5["chunks"], 2);
+        assert_eq!(v5["embedded"], 2);
+        assert_eq!(v5["rebuilt"], true);
+        assert_eq!(v5["state"], "ready");
 
         let _ = std::fs::remove_dir_all(root);
     }
