@@ -1595,7 +1595,8 @@ body:not([data-view="side"]) #btn-secondary-sync {
   }
 }
 
-.markdown-body > :first-child {
+.markdown-body > :first-child,
+.markdown-body > .md-section:first-child > :first-child {
   margin-top: 0 !important;
 }
 
