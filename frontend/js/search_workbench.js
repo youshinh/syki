@@ -83,10 +83,36 @@
       const handleErr = (err) => {
         console.error('searchScraps failed:', err);
         if (seq !== scrapsSearchSeq) return;
+        scrapsSearchFlattened = [];
+        scrapsSearchSelectedIndex = 0;
         scrapsSearchStale = false;
-        if (scrapsSearchResults && scrapsSearchFlattened.length === 0) {
-          scrapsSearchResults.innerHTML = `<div class="scraps-search-empty">${escapeHtml(t('scrapsSearchError') || 'Search failed')}</div>`;
+        if (scrapsSearchResults) {
+          const detail = typeof oneLineFailure === 'function'
+            ? oneLineFailure(err, false)
+            : String((err && err.message) || err || '');
+          const rawMsg = t('scrapsSearchError', { message: detail });
+          const errMsg = detail
+            ? (rawMsg || `Search failed: ${detail}`)
+            : ((rawMsg || 'Search failed').replace(/[:：]\s*$/, ''));
+          scrapsSearchResults.innerHTML =
+            `<div class="scraps-search-empty scraps-search-error" role="alert">${escapeHtml(errMsg)}</div>` +
+            `<div class="scraps-search-more"><button type="button" id="btn-scraps-search-retry" class="btn-secondary">${escapeHtml(t('btnRetry') || 'Retry')}</button></div>`;
+          const retryBtn = (typeof scrapsSearchResults.querySelector === 'function' && scrapsSearchResults.querySelector('#btn-scraps-search-retry'))
+            || (typeof document !== 'undefined' && document.getElementById('btn-scraps-search-retry'));
+          if (retryBtn) {
+            retryBtn.onclick = () => {
+              const nextQ = scrapsSearchInput ? scrapsSearchInput.value.trim() : String(q || '').trim();
+              if (scrapsSearchInput && typeof scrapsSearchInput.focus === 'function') scrapsSearchInput.focus();
+              if (!nextQ) {
+                renderScrapsSearchResults([]);
+                return;
+              }
+              scrapsSearchStale = true;
+              runScrapsSearch(nextQ);
+            };
+          }
         }
+        if (scrapsCombobox) scrapsCombobox.syncOptions(-1, { expanded: true, announce: false });
       };
       let req;
       try {
@@ -693,21 +719,43 @@
       }
     };
 
+    function showScrapReadError(err) {
+      const detail = typeof oneLineFailure === 'function'
+        ? oneLineFailure(err, false)
+        : String((err && err.message) || err || '');
+      const rawMsg = t('scrapsSearchReadFailed', { message: detail });
+      const msg = detail
+        ? (rawMsg || `Could not open scrap: ${detail}`)
+        : ((rawMsg || 'Could not open scrap').replace(/[:：]\s*$/, ''));
+      if (typeof showMessage === 'function') showMessage(msg, 4000);
+    }
+
     async function jumpToScrap(filePath, fileName, lineNumber) {
       const jumpId = ++scrapsJumpSeq;
       // The tab that shows THIS file (same path), never another note that only has the same name: the date-named scrap exists in every folder.
       let targetTab = findTabByPath(filePath);
       if (!targetTab) {
-        let content = '';
-        if (window.backend && window.backend.readFileByPath) {
-          try {
-            const res = await window.backend.readFileByPath(filePath);
-            if (res) content = res.content;
-          } catch (e) {
-            console.warn('Failed to read scrap file:', e);
-          }
+        if (!(window.backend && typeof window.backend.readFileByPath === 'function')) {
+          if (jumpId !== scrapsJumpSeq) return;
+          showScrapReadError('File reader unavailable');
+          return;
+        }
+        let res;
+        try {
+          res = await window.backend.readFileByPath(filePath);
+        } catch (e) {
+          console.warn('Failed to read scrap file:', e);
+          if (jumpId !== scrapsJumpSeq) return;
+          showScrapReadError(e);
+          return;
         }
         if (jumpId !== scrapsJumpSeq) return;
+        if (!res || typeof res.content !== 'string') {
+          console.warn('Failed to read scrap file: invalid response', res);
+          showScrapReadError('Invalid file content');
+          return;
+        }
+        const content = res.content;
         targetTab = findTabByPath(filePath);
         if (!targetTab) {
           targetTab = createTab(fileName, content, filePath);
