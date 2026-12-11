@@ -3,7 +3,16 @@ import { assert, click, waitHidden, waitShown } from './lib.mjs';
 
 export default {
   title: 'status bar PII shield toggle & settings sync',
-  session: { notes: [{ title: 'pii.md', content: 'hello\n' }] },
+  session: {
+    notes: [{ title: 'pii.md', content: 'hello\n' }],
+    config: {
+      text: {
+        baseUrl: 'https://generativelanguage.googleapis.com',
+        model: 'gemini-flash-lite-latest',
+        apiKey: 'DEMO-KEY-NOT-REAL-0000'
+      }
+    }
+  },
 
   async run(s, t) {
     t.step('shield icon starts active (ON)');
