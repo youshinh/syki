@@ -4053,10 +4053,11 @@
     const curStr = t('lineCol', { line: lineNum, col: colNum });
     if (statCursor.textContent !== curStr) statCursor.textContent = curStr;
     if (text !== lastStatusText) {
-      const delta = text.length - lastStatusText.length;
+      const prevLen = lastStatusText !== null ? lastStatusText.length : -1;
+      const delta = prevLen > 0 ? text.length - prevLen : 0;
       if (
-        lastStatusText.length > 0 &&
-        lastStatusCharCount === lastStatusText.length &&
+        prevLen > 0 &&
+        lastStatusCharCount === prevLen &&
         delta > 0 && delta <= 64 &&
         start >= delta &&
         !/[\uD800-\uDFFF]/.test(text.slice(start - delta, start))
