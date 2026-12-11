@@ -233,6 +233,15 @@ impl CoreState {
         *self.active_note_dir.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
+    fn allowed_asset_roots(&self) -> Vec<PathBuf> {
+        let mut roots = vec![self.env.data_dir.clone()];
+        if let Some(note_dir) = self.active_note_dir() {
+            roots.push(note_dir);
+        }
+        roots.push(ScrapStore::resolve_scrap_dir(&self.config_store.scrap_dir()));
+        roots
+    }
+
     fn resolve_default_folder_dir(&self, override_dir: Option<&str>) -> Option<PathBuf> {
         let mut candidates: Vec<PathBuf> = Vec::new();
         if let Some(raw) = override_dir.map(str::trim).filter(|s| !s.is_empty()) {
@@ -778,7 +787,14 @@ impl CoreState {
                 let base_dir = param_str(&req.params, 0, "baseDir").unwrap_or_default();
                 let ext = param_str(&req.params, 1, "ext").unwrap_or_default();
                 let data_b64 = param_str(&req.params, 2, "dataBase64").unwrap_or_default();
-                match assets_store::save_asset(&self.env.data_dir, &base_dir, &ext, &data_b64) {
+                let allowed_roots = self.allowed_asset_roots();
+                match assets_store::save_asset(
+                    &self.env.data_dir,
+                    &allowed_roots,
+                    &base_dir,
+                    &ext,
+                    &data_b64,
+                ) {
                     Ok(res) => RpcResponse::ok(&req.id, serde_json::to_value(res).unwrap_or(Value::Null)),
                     Err(e) => RpcResponse::err(&req.id, e),
                 }
@@ -788,7 +804,14 @@ impl CoreState {
                 let base_dir = param_str(&req.params, 0, "baseDir").unwrap_or_default();
                 let file_name = param_str(&req.params, 1, "fileName").unwrap_or_default();
                 let data_b64 = param_str(&req.params, 2, "dataBase64").unwrap_or_default();
-                match assets_store::import_asset_file(&self.env.data_dir, &base_dir, &file_name, &data_b64) {
+                let allowed_roots = self.allowed_asset_roots();
+                match assets_store::import_asset_file(
+                    &self.env.data_dir,
+                    &allowed_roots,
+                    &base_dir,
+                    &file_name,
+                    &data_b64,
+                ) {
                     Ok(res) => RpcResponse::ok(&req.id, serde_json::to_value(res).unwrap_or(Value::Null)),
                     Err(e) => RpcResponse::err(&req.id, e),
                 }
@@ -1702,8 +1725,17 @@ impl CoreState {
                 let config_json = param_str(&req.params, 2, "config").unwrap_or_default();
                 let note_path = param_str(&req.params, 3, "notePath").unwrap_or_default();
                 let data_dir = self.env.data_dir.clone();
+                let allowed_roots = self.allowed_asset_roots();
                 let sender = self.event_sender.lock().expect("event_sender mutex").clone();
-                llm::generate_image_async(req_id, prompt, config_json, note_path, data_dir, sender);
+                llm::generate_image_async(
+                    req_id,
+                    prompt,
+                    config_json,
+                    note_path,
+                    data_dir,
+                    allowed_roots,
+                    sender,
+                );
                 RpcResponse::ok(&req.id, json!(true))
             }
 
@@ -3024,6 +3056,31 @@ mod tests {
         let imported = state.dispatch(&req("importAssetFile", json!([root.to_string_lossy(), "pic.png", "aGVsbG8="])));
         assert!(imported.ok);
         assert_eq!(imported.result.unwrap()["relPath"], "./assets/pic.png");
+
+        // Outside directory must be rejected by both saveAsset and importAssetFile.
+        let outside = std::env::temp_dir().join(format!(
+            "syki-rpc-outside-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&outside).expect("mkdir outside");
+        assert!(
+            !state
+                .dispatch(&req("saveAsset", json!([outside.to_string_lossy(), "txt", "bWFya2Vy"])))
+                .ok
+        );
+        assert!(
+            !state
+                .dispatch(&req(
+                    "importAssetFile",
+                    json!([outside.to_string_lossy(), "marker.xml", "bWFya2Vy"])
+                ))
+                .ok
+        );
+        assert!(!outside.join("assets").exists());
+        let _ = std::fs::remove_dir_all(&outside);
 
         let (tx, rx) = std::sync::mpsc::channel::<RpcEvent>();
         state.set_event_sender(Arc::new(move |ev| {
