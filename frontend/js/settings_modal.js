@@ -113,7 +113,15 @@
           if (!mediaTabInitialized) {
             mediaTabInitialized = true;
             if (win.SpeechSettings) {
-              win.SpeechSettings.init({ t: deps.t, backend: win.backend, doc: doc });
+              win.SpeechSettings.init({
+                t: deps.t,
+                getLang: () => {
+                  const cfg = deps.getConfig ? deps.getConfig() : null;
+                  return (cfg && cfg.general && cfg.general.language) || 'en';
+                },
+                backend: win.backend,
+                doc: doc
+              });
               win.SpeechSettings.load(config);
             }
           }

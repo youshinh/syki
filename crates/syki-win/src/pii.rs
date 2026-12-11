@@ -17,6 +17,42 @@ use tokenizers::Tokenizer;
 use crate::model_installer::{self, InstallState, StepError, VerifiedFileStep, VerifiedZipStep};
 
 pub const PII_MODEL_ID: &str = "youshinh/syki-filter";
+
+/// Classifies a Layer 2 PII error message into a stable machine-readable error code.
+pub fn error_code(err: &str) -> &'static str {
+    let lower = err.to_ascii_lowercase();
+    if lower.contains("not installed") {
+        "PII_MODEL_NOT_INSTALLED"
+    } else if lower.contains("sha-256 mismatch") || lower.contains("sha256 mismatch") {
+        "PII_MODEL_SHA256_MISMATCH"
+    } else if lower.contains("manifest") {
+        "PII_MANIFEST_INVALID"
+    } else if lower.contains("onnxruntime.dll not found") {
+        "PII_ORT_NOT_FOUND"
+    } else if lower.contains("onnx runtime") || lower.contains("ort ") {
+        "PII_ORT_LOAD_FAILED"
+    } else if lower.contains("tokenizer") {
+        "PII_TOKENIZER_LOAD_FAILED"
+    } else if lower.contains("onnx model") {
+        "PII_MODEL_LOAD_FAILED"
+    } else if lower.contains("failed to remove") {
+        "PII_REMOVE_FAILED"
+    } else {
+        "PII_INFERENCE_FAILED"
+    }
+}
+
+/// Builds a structured JSON detail payload for `RpcResponse::err_with_detail`.
+pub fn error_detail(err: &str) -> serde_json::Value {
+    let code = error_code(err);
+    let compact: String = err.split_whitespace().collect::<Vec<_>>().join(" ");
+    let truncated: String = compact.chars().take(240).collect();
+    serde_json::json!({
+        "code": code,
+        "model": PII_MODEL_ID,
+        "detail": truncated,
+    })
+}
 pub const PII_MODEL_FILE: &str = "model_int8_full.onnx";
 pub const PII_MODEL_URL: &str =
     "https://huggingface.co/youshinh/syki-filter/resolve/main/model_int8_full.onnx";
@@ -1305,5 +1341,43 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_dir_all(&empty_dir);
+    }
+
+    #[test]
+    fn test_pii_error_code_classification() {
+        assert_eq!(error_code("Layer 2 PII model not installed"), "PII_MODEL_NOT_INSTALLED");
+        assert_eq!(
+            error_code("PII model SHA-256 mismatch (Fail-Closed)"),
+            "PII_MODEL_SHA256_MISMATCH"
+        );
+        assert_eq!(
+            error_code("Invalid PII manifest: expected value"),
+            "PII_MANIFEST_INVALID"
+        );
+        assert_eq!(
+            error_code("onnxruntime.dll not found in trusted directories"),
+            "PII_ORT_NOT_FOUND"
+        );
+        assert_eq!(
+            error_code("Failed to load ONNX Runtime from dll: err"),
+            "PII_ORT_LOAD_FAILED"
+        );
+        assert_eq!(
+            error_code("Failed to load tokenizer: invalid json"),
+            "PII_TOKENIZER_LOAD_FAILED"
+        );
+        assert_eq!(
+            error_code("Failed to load ONNX model: corrupt"),
+            "PII_MODEL_LOAD_FAILED"
+        );
+        assert_eq!(
+            error_code("Failed to remove model_int8_full.onnx: permission denied"),
+            "PII_REMOVE_FAILED"
+        );
+        assert_eq!(error_code("unexpected inference failure"), "PII_INFERENCE_FAILED");
+
+        let detail = error_detail("PII model SHA-256 mismatch (Fail-Closed)");
+        assert_eq!(detail["code"], "PII_MODEL_SHA256_MISMATCH");
+        assert_eq!(detail["model"], PII_MODEL_ID);
     }
 }

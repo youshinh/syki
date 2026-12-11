@@ -68,7 +68,114 @@
     return out + s;
   }
 
-  const api = { pickLang: pickLang, localize: localize, PREFIXES: PREFIXES };
+  // Stable RPC error codes emitted via RpcResponse::err_with_detail mapped to i18n.js keys.
+  const CODE_KEYS = {
+    PII_MODEL_NOT_INSTALLED: 'errCodePiiModelMissing',
+    PII_MODEL_SHA256_MISMATCH: 'errCodePiiSha256Mismatch',
+    PII_MANIFEST_INVALID: 'errCodePiiManifestInvalid',
+    PII_ORT_NOT_FOUND: 'errCodePiiOrtNotFound',
+    PII_ORT_LOAD_FAILED: 'errCodePiiOrtLoadFailed',
+    PII_TOKENIZER_LOAD_FAILED: 'errCodePiiTokenizerLoadFailed',
+    PII_MODEL_LOAD_FAILED: 'errCodePiiModelLoadFailed',
+    PII_REMOVE_FAILED: 'errCodePiiRemoveFailed',
+    PII_INFERENCE_FAILED: 'errCodePiiInferenceFailed',
+    SPEECH_EXTRACT_FAILED: 'errCodeSpeechExtractFailed',
+    SPEECH_TAR_SPAWN_FAILED: 'errCodeSpeechTarSpawnFailed',
+    SPEECH_PROCESS_SPAWN_FAILED: 'errCodeSpeechProcessSpawnFailed',
+    SPEECH_TRANSCRIBE_FAILED: 'errCodeSpeechTranscribeFailed',
+    SPEECH_DOWNLOAD_FAILED: 'errCodeSpeechDownloadFailed',
+    SPEECH_SHA256_MISMATCH: 'errCodeSpeechSha256Mismatch',
+    SPEECH_NO_SPEECH: 'errCodeSpeechNoSpeech',
+    SPEECH_REMOVE_FAILED: 'errCodeSpeechRemoveFailed',
+    SPEECH_PART_UNSUPPORTED: 'errCodeSpeechPartUnsupported',
+    SPEECH_IO_FAILED: 'errCodeSpeechIoFailed',
+    FILE_READ_FAILED: 'errCodeFileReadFailed',
+    FILE_SAVE_FAILED: 'errCodeFileSaveFailed',
+    FILE_NOT_FOUND: 'errCodeFileNotFound',
+    FILE_PERMISSION_DENIED: 'errCodeFilePermissionDenied',
+    FILE_IS_DIRECTORY: 'errCodeFileIsDirectory',
+    FILE_PATH_EMPTY: 'errCodeFilePathEmpty',
+    FILE_DIALOG_FAILED: 'errCodeFileDialogFailed',
+    CONFIG_LOAD_FAILED: 'errCodeConfigLoadFailed',
+    CONFIG_SAVE_FAILED: 'errCodeConfigSaveFailed',
+    SESSION_LOAD_FAILED: 'errCodeSessionLoadFailed',
+    SESSION_SAVE_FAILED: 'errCodeSessionSaveFailed',
+    MODEL_REMOVE_FAILED: 'errCodeModelRemoveFailed',
+    INVALID_PARAMS: 'errCodeInvalidParams',
+    RPC_TIMEOUT: 'errCodeRpcTimeout'
+  };
+
+  function sanitizeDetail(raw) {
+    if (raw == null) return '';
+    const s = String(raw).replace(/\s+/g, ' ').trim();
+    return s.length > 240 ? s.slice(0, 237) + '...' : s;
+  }
+
+  function inferCodeFromMessage(msg) {
+    const s = String(msg || '');
+    const lower = s.toLowerCase();
+    if (!s) return '';
+    if (lower.includes('rpc timeout')) return 'RPC_TIMEOUT';
+    if (lower.includes('layer 2 pii model not installed')) return 'PII_MODEL_NOT_INSTALLED';
+    if (lower.includes('pii model sha-256 mismatch') || lower.includes('pii model sha256 mismatch')) return 'PII_MODEL_SHA256_MISMATCH';
+    if (lower.includes('onnxruntime.dll not found')) return 'PII_ORT_NOT_FOUND';
+    if (s.includes('展開に失敗しました')) return 'SPEECH_EXTRACT_FAILED';
+    if (s.includes('tar 実行失敗')) return 'SPEECH_TAR_SPAWN_FAILED';
+    if (lower.includes('local speech spawn failed')) return 'SPEECH_PROCESS_SPAWN_FAILED';
+    if (lower.includes('local speech failed')) return 'SPEECH_TRANSCRIBE_FAILED';
+    if (s.includes('SHA-256 検証に失敗しました')) return 'SPEECH_SHA256_MISMATCH';
+    if (s.includes('話し声が検出されませんでした')) return 'SPEECH_NO_SPEECH';
+    return '';
+  }
+
+  function formatError(err, lang, tr) {
+    const isObj = err && typeof err === 'object';
+    const detailObj = isObj && err.detail && typeof err.detail === 'object' ? err.detail : null;
+    const rawMsg = isObj
+      ? String(err.message != null ? err.message : (detailObj && detailObj.detail ? detailObj.detail : ''))
+      : String(err == null ? '' : err);
+    const explicitCode = isObj
+      ? String(err.code || (detailObj && detailObj.code) || '')
+      : '';
+    const code = explicitCode || inferCodeFromMessage(rawMsg);
+    const rawDetail = isObj && typeof err.detail === 'string'
+      ? err.detail
+      : (detailObj && typeof detailObj.detail === 'string' ? detailObj.detail : rawMsg);
+    const detail = sanitizeDetail(rawDetail);
+
+    if (code && CODE_KEYS[code] && typeof tr === 'function') {
+      const key = CODE_KEYS[code];
+      const phrase = tr(key);
+      if (phrase && phrase !== key) {
+        return {
+          message: phrase,
+          code: code,
+          detail: detail && detail !== phrase ? detail : ''
+        };
+      }
+    }
+
+    const localized = localize(rawMsg, lang, tr);
+    return {
+      message: localized || (typeof tr === 'function' && tr('errCodeUnknown') !== 'errCodeUnknown' ? tr('errCodeUnknown') : 'Error'),
+      code: code || '',
+      detail: ''
+    };
+  }
+
+  function localizeError(err, lang, tr) {
+    return formatError(err, lang, tr).message;
+  }
+
+  const api = {
+    pickLang: pickLang,
+    localize: localize,
+    formatError: formatError,
+    localizeError: localizeError,
+    sanitizeDetail: sanitizeDetail,
+    PREFIXES: PREFIXES,
+    CODE_KEYS: CODE_KEYS
+  };
   global.GoText = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

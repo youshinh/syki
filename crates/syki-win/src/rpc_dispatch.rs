@@ -105,6 +105,41 @@ fn read_semantic_index_stamp(index_dir: &Path) -> Option<SemanticIndexStamp> {
     })
 }
 
+fn rpc_err_coded(id: &str, code: &str, message: impl Into<String>) -> RpcResponse {
+    let msg = message.into();
+    let compact: String = msg.split_whitespace().collect::<Vec<_>>().join(" ");
+    let detail: String = compact.chars().take(240).collect();
+    RpcResponse::err_with_detail(
+        id,
+        msg,
+        json!({
+            "code": code,
+            "detail": detail,
+        }),
+    )
+}
+
+fn classify_file_io_error(msg: &str, default_code: &'static str) -> &'static str {
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("access is denied")
+        || lower.contains("permission denied")
+        || lower.contains("os error 5")
+    {
+        "FILE_PERMISSION_DENIED"
+    } else if lower.contains("cannot find the file")
+        || lower.contains("not found")
+        || lower.contains("no such file")
+        || lower.contains("os error 2")
+        || lower.contains("os error 3")
+    {
+        "FILE_NOT_FOUND"
+    } else if lower.contains("is a directory") || msg.contains("ディレクトリ") {
+        "FILE_IS_DIRECTORY"
+    } else {
+        default_code
+    }
+}
+
 /// Shared backend state for the single-window Win32 + WebView2 host.
 pub struct CoreState {
     env: RuntimeEnv,
@@ -372,11 +407,11 @@ impl CoreState {
 
             "getConfig" => match self.config_store.load_resolved_json() {
                 Ok(raw) => RpcResponse::ok(&req.id, Value::String(raw)),
-                Err(e) => RpcResponse::err(&req.id, format!("getConfig failed: {e}")),
+                Err(e) => rpc_err_coded(&req.id, "CONFIG_LOAD_FAILED", format!("getConfig failed: {e}")),
             },
             "saveConfig" => {
                 let Some(cfg) = param_value(&req.params, 0, "config") else {
-                    return RpcResponse::err(&req.id, "saveConfig: missing config payload");
+                    return rpc_err_coded(&req.id, "INVALID_PARAMS", "saveConfig: missing config payload");
                 };
                 let raw = match cfg {
                     Value::String(s) => s,
@@ -384,17 +419,17 @@ impl CoreState {
                 };
                 match self.config_store.save_raw(&raw) {
                     Ok(()) => RpcResponse::ok(&req.id, json!(true)),
-                    Err(e) => RpcResponse::err(&req.id, format!("saveConfig failed: {e}")),
+                    Err(e) => rpc_err_coded(&req.id, "CONFIG_SAVE_FAILED", format!("saveConfig failed: {e}")),
                 }
             }
 
             "getSession" => match self.session_store.load_raw() {
                 Ok(raw) => RpcResponse::ok(&req.id, Value::String(raw)),
-                Err(e) => RpcResponse::err(&req.id, format!("getSession failed: {e}")),
+                Err(e) => rpc_err_coded(&req.id, "SESSION_LOAD_FAILED", format!("getSession failed: {e}")),
             },
             "saveSession" | "saveSessionSync" => {
                 let Some(sess) = param_value(&req.params, 0, "session") else {
-                    return RpcResponse::err(&req.id, "saveSession: missing session payload");
+                    return rpc_err_coded(&req.id, "INVALID_PARAMS", "saveSession: missing session payload");
                 };
                 let raw = match sess {
                     Value::String(s) => s,
@@ -402,7 +437,7 @@ impl CoreState {
                 };
                 match self.session_store.save_raw(&raw) {
                     Ok(()) => RpcResponse::ok(&req.id, json!(true)),
-                    Err(e) => RpcResponse::err(&req.id, format!("saveSession failed: {e}")),
+                    Err(e) => rpc_err_coded(&req.id, "SESSION_SAVE_FAILED", format!("saveSession failed: {e}")),
                 }
             }
 
@@ -418,7 +453,10 @@ impl CoreState {
                             self.set_active_note_dir_from_file(&p);
                             RpcResponse::ok(&req.id, loaded_note_to_json(&loaded))
                         }
-                        Err(e) => RpcResponse::err(&req.id, format!("getStartupFile failed: {e}")),
+                        Err(e) => {
+                            let msg = format!("getStartupFile failed: {e}");
+                            rpc_err_coded(&req.id, classify_file_io_error(&msg, "FILE_READ_FAILED"), msg)
+                        }
                     },
                     _ => RpcResponse::ok(&req.id, Value::Null),
                 }
@@ -430,10 +468,13 @@ impl CoreState {
                         self.set_active_note_dir_from_file(&path);
                         RpcResponse::ok(&req.id, loaded_note_to_json(&loaded))
                     }
-                    Err(e) => RpcResponse::err(&req.id, format!("openFile read failed: {e}")),
+                    Err(e) => {
+                        let msg = format!("openFile read failed: {e}");
+                        rpc_err_coded(&req.id, classify_file_io_error(&msg, "FILE_READ_FAILED"), msg)
+                    }
                 },
                 Ok(None) => RpcResponse::ok(&req.id, Value::Null),
-                Err(e) => RpcResponse::err(&req.id, e),
+                Err(e) => rpc_err_coded(&req.id, "FILE_DIALOG_FAILED", e),
             },
 
             "openFolder" => {
@@ -442,14 +483,14 @@ impl CoreState {
                 match dialogs::pick_folder(None, start_dir.as_deref()) {
                     Ok(Some(path)) => RpcResponse::ok(&req.id, json!(path.to_string_lossy())),
                     Ok(None) => RpcResponse::ok(&req.id, Value::Null),
-                    Err(e) => RpcResponse::err(&req.id, e),
+                    Err(e) => rpc_err_coded(&req.id, "FILE_DIALOG_FAILED", e),
                 }
             }
 
             "scanFolderFiles" => {
                 let dir = param_str(&req.params, 0, "dir").unwrap_or_default();
                 if dir.trim().is_empty() {
-                    return RpcResponse::err(&req.id, "scanFolderFiles: missing dir");
+                    return rpc_err_coded(&req.id, "FILE_PATH_EMPTY", "scanFolderFiles: missing dir");
                 }
                 let entries = scan_folder_entries(Path::new(dir.trim()));
                 RpcResponse::ok(&req.id, json!(entries))
@@ -458,7 +499,7 @@ impl CoreState {
             "readFileByPath" => {
                 let path = param_str(&req.params, 0, "path").unwrap_or_default();
                 if path.trim().is_empty() {
-                    return RpcResponse::err(&req.id, "readFileByPath: missing path");
+                    return rpc_err_coded(&req.id, "FILE_PATH_EMPTY", "readFileByPath: missing path");
                 }
                 let p = Path::new(path.trim());
                 if let Err(e) = dialogs::validate_local_path(p) {
@@ -469,7 +510,10 @@ impl CoreState {
                         self.set_active_note_dir_from_file(p);
                         RpcResponse::ok(&req.id, loaded_note_to_json(&loaded))
                     }
-                    Err(e) => RpcResponse::err(&req.id, format!("readFileByPath failed: {e}")),
+                    Err(e) => {
+                        let msg = format!("readFileByPath failed: {e}");
+                        rpc_err_coded(&req.id, classify_file_io_error(&msg, "FILE_READ_FAILED"), msg)
+                    }
                 }
             }
 
@@ -478,7 +522,7 @@ impl CoreState {
                 let content = param_str(&req.params, 1, "content").unwrap_or_default();
                 let encoding = param_str(&req.params, 2, "encoding").unwrap_or_else(|| "UTF-8".into());
                 if path.trim().is_empty() {
-                    return RpcResponse::err(&req.id, "saveFile: missing path");
+                    return rpc_err_coded(&req.id, "FILE_PATH_EMPTY", "saveFile: missing path");
                 }
                 let p = Path::new(path.trim());
                 match NoteFileStore::write_atomic(p, &content, &encoding) {
@@ -488,7 +532,10 @@ impl CoreState {
                         invalidate_search_cache_for_path(p);
                         RpcResponse::ok(&req.id, save_result_json(p, &content, false))
                     }
-                    Err(e) => RpcResponse::err(&req.id, format!("saveFile failed: {e}")),
+                    Err(e) => {
+                        let msg = format!("saveFile failed: {e}");
+                        rpc_err_coded(&req.id, classify_file_io_error(&msg, "FILE_SAVE_FAILED"), msg)
+                    }
                 }
             }
 
@@ -641,7 +688,7 @@ impl CoreState {
                 let encoding = param_str(&req.params, 2, "encoding").unwrap_or_else(|| "UTF-8".into());
                 let expect_sig = param_str(&req.params, 3, "expectSig").unwrap_or_default();
                 if path.trim().is_empty() {
-                    return RpcResponse::err(&req.id, "saveFileChecked: missing path");
+                    return rpc_err_coded(&req.id, "FILE_PATH_EMPTY", "saveFileChecked: missing path");
                 }
                 let p = Path::new(path.trim());
                 let expected = expect_sig.trim();
@@ -665,7 +712,8 @@ impl CoreState {
                             }
                         }
                         Err(e) => {
-                            return RpcResponse::err(&req.id, format!("saveFileChecked read failed: {e}"));
+                            let msg = format!("saveFileChecked read failed: {e}");
+                            return rpc_err_coded(&req.id, classify_file_io_error(&msg, "FILE_READ_FAILED"), msg);
                         }
                     }
                 }
@@ -676,7 +724,10 @@ impl CoreState {
                         invalidate_search_cache_for_path(p);
                         RpcResponse::ok(&req.id, save_result_json(p, &content, false))
                     }
-                    Err(e) => RpcResponse::err(&req.id, format!("saveFileChecked write failed: {e}")),
+                    Err(e) => {
+                        let msg = format!("saveFileChecked write failed: {e}");
+                        rpc_err_coded(&req.id, classify_file_io_error(&msg, "FILE_SAVE_FAILED"), msg)
+                    }
                 }
             }
 
@@ -692,10 +743,13 @@ impl CoreState {
                             invalidate_search_cache_for_path(&path);
                             RpcResponse::ok(&req.id, save_result_json(&path, &content, false))
                         }
-                        Err(e) => RpcResponse::err(&req.id, format!("saveFileAs write failed: {e}")),
+                        Err(e) => {
+                            let msg = format!("saveFileAs write failed: {e}");
+                            rpc_err_coded(&req.id, classify_file_io_error(&msg, "FILE_SAVE_FAILED"), msg)
+                        }
                     },
                     Ok(None) => RpcResponse::ok(&req.id, Value::Null),
-                    Err(e) => RpcResponse::err(&req.id, e),
+                    Err(e) => rpc_err_coded(&req.id, "FILE_DIALOG_FAILED", e),
                 }
             }
 
@@ -940,7 +994,10 @@ impl CoreState {
             "removePiiFilter" => {
                 match crate::pii::remove_pii_filter(&self.env.data_dir) {
                     Ok(()) => RpcResponse::ok(&req.id, json!(true)),
-                    Err(e) => RpcResponse::err(&req.id, e),
+                    Err(e) => {
+                        let detail = crate::pii::error_detail(&e);
+                        RpcResponse::err_with_detail(&req.id, e, detail)
+                    }
                 }
             }
 
@@ -948,7 +1005,10 @@ impl CoreState {
                 let text = param_str(&req.params, 0, "text").unwrap_or_default();
                 match crate::pii::extract_pii_spans(&self.env.data_dir, &text) {
                     Ok(spans) => RpcResponse::ok(&req.id, serde_json::to_value(spans).unwrap_or(Value::Null)),
-                    Err(e) => RpcResponse::err(&req.id, e),
+                    Err(e) => {
+                        let detail = crate::pii::error_detail(&e);
+                        RpcResponse::err_with_detail(&req.id, e, detail)
+                    }
                 }
             }
 
@@ -1761,7 +1821,7 @@ impl CoreState {
 
             "removeDecision" => match crate::decision::remove_decision(&self.env.data_dir) {
                 Ok(()) => RpcResponse::ok(&req.id, json!(true)),
-                Err(e) => RpcResponse::err(&req.id, e),
+                Err(e) => rpc_err_coded(&req.id, "MODEL_REMOVE_FAILED", e),
             },
 
             "stopDecisionServer" => {
@@ -2053,19 +2113,28 @@ impl CoreState {
                 let voice_cfg = param_str(&req.params, 1, "voiceConfigJson").unwrap_or_else(|| "{}".into());
                 match speech::remove_speech_part(&self.env.data_dir, &part, &voice_cfg) {
                     Ok(()) => RpcResponse::ok(&req.id, json!("")),
-                    Err(e) => RpcResponse::ok(&req.id, json!(e)),
+                    Err(e) => {
+                        let mut detail = speech::error_detail(&e, Some(&part));
+                        if let Some(obj) = detail.as_object_mut() {
+                            obj.insert("code".to_string(), json!("SPEECH_REMOVE_FAILED"));
+                        }
+                        RpcResponse::err_with_detail(&req.id, e, detail)
+                    }
                 }
             }
             "pickFilePath" => match dialogs::pick_open_file(None, None) {
                 Ok(Some(p)) => RpcResponse::ok(&req.id, json!(p.to_string_lossy())),
                 Ok(None) => RpcResponse::ok(&req.id, Value::Null),
-                Err(e) => RpcResponse::err(&req.id, e),
+                Err(e) => rpc_err_coded(&req.id, "FILE_DIALOG_FAILED", e),
             },
             "validateWhisperModelFile" => {
                 let path = param_str(&req.params, 0, "path").unwrap_or_default();
                 match speech::validate_whisper_model_file(Path::new(path.trim())) {
                     Ok(v) => RpcResponse::ok(&req.id, v),
-                    Err(e) => RpcResponse::err(&req.id, e),
+                    Err(e) => {
+                        let detail = speech::error_detail(&e, None);
+                        RpcResponse::err_with_detail(&req.id, e, detail)
+                    }
                 }
             }
             "transcribeAudioAsync" => {
@@ -2094,7 +2163,10 @@ impl CoreState {
                     true,
                 ) {
                     Ok(t) => RpcResponse::ok(&req.id, json!(t)),
-                    Err(e) => RpcResponse::err(&req.id, e),
+                    Err(e) => {
+                        let detail = speech::error_detail(&e, None);
+                        RpcResponse::err_with_detail(&req.id, e, detail)
+                    }
                 }
             }
             "retryVoiceCacheAsync" => {
@@ -3668,5 +3740,22 @@ mod tests {
                 "expected {method} to classify as RpcLane::Fast"
             );
         }
+    }
+
+    #[test]
+    fn rpc_err_coded_attaches_structured_code_in_result() {
+        let resp = rpc_err_coded("req-1", "FILE_READ_FAILED", "readFileByPath failed: not found");
+        assert!(!resp.ok);
+        assert_eq!(resp.error.as_deref(), Some("readFileByPath failed: not found"));
+        let result = resp.result.expect("structured detail must be present");
+        assert_eq!(result["code"], "FILE_READ_FAILED");
+        assert_eq!(
+            classify_file_io_error("readFileByPath failed: Access is denied", "FILE_READ_FAILED"),
+            "FILE_PERMISSION_DENIED"
+        );
+        assert_eq!(
+            classify_file_io_error("readFileByPath failed: The system cannot find the file", "FILE_READ_FAILED"),
+            "FILE_NOT_FOUND"
+        );
     }
 }

@@ -266,6 +266,130 @@ const LEGACY_WHISPER = {
     console.log('install error persistence test passed');
   }
 
+  // Inline two-step remove confirmation, rejected removal surfacing, and structured install code localization
+  {
+    const fs = require('fs');
+    const path = require('path');
+    const vm = require('vm');
+    const i18nCtx = {};
+    vm.createContext(i18nCtx);
+    vm.runInContext(fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8') + '; this.I18N = I18N;', i18nCtx);
+    const I18N = i18nCtx.I18N;
+    const tEn = (k, p) => {
+      let s = I18N.en[k] !== undefined ? I18N.en[k] : k;
+      if (p && typeof p === 'object') {
+        for (const key of Object.keys(p)) s = s.replace(new RegExp('\\{' + key + '\\}', 'g'), String(p[key]));
+      }
+      return s;
+    };
+
+    global.window.GoText = require('./go_text.js');
+    global.window.ModelLifecycle = require('./model_lifecycle.js');
+    global.window.confirm = () => { throw new Error('window.confirm must not be called'); };
+
+    delete require.cache[require.resolve('./speech_settings.js')];
+    const S3 = require('./speech_settings.js');
+
+    function richEl(tag) {
+      const classes = new Set();
+      const attrs = {};
+      const listeners = {};
+      const el = {
+        tagName: String(tag || 'DIV').toUpperCase(),
+        value: '', checked: false, textContent: '', className: '', options: [], childNodes: [], style: {},
+        classList: {
+          add(c) { classes.add(c); },
+          remove(c) { classes.delete(c); },
+          toggle(c, on) { if (on === undefined ? !classes.has(c) : on) classes.add(c); else classes.delete(c); },
+          contains: (c) => classes.has(c)
+        },
+        setAttribute(k, v) { attrs[k] = String(v); },
+        getAttribute: (k) => attrs[k],
+        addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
+        click() { (listeners.click || []).forEach((fn) => fn()); },
+        appendChild(child) { el.childNodes.push(child); el.options.push(child); return child; },
+        replaceChildren(...children) { el.childNodes = children; },
+        remove(idx) { el.options.splice(idx, 1); }
+      };
+      return el;
+    }
+    function findByClass(root, cls) {
+      if (!root) return null;
+      if (String(root.className || '').split(/\s+/).includes(cls)) return root;
+      for (const c of root.childNodes || []) {
+        const hit = findByClass(c, cls);
+        if (hit) return hit;
+      }
+      return null;
+    }
+
+    const extraIds = [
+      'btn-speech-runtime-remove', 'speech-runtime-feedback', 'speech-runtime-status', 'speech-ready-hint-rt',
+      'btn-speech-quick-runtime-rt', 'speech-model-feedback-rt'
+    ];
+    const els = {};
+    FORM_IDS.concat(extraIds).forEach((id) => { els[id] = richEl('div'); });
+    const doc = {
+      els,
+      getElementById: (id) => els[id] || null,
+      createElement: (tag) => richEl(tag)
+    };
+    els['cfg-speech-engine-rt'].value = 'whisper-local';
+
+    let removeCalls = 0;
+    let capturedReqId = null;
+    const fakeStatus = {
+      supported: true,
+      realtime: {
+        ready: true,
+        runtimeInstalled: true,
+        modelInstalled: true,
+        runtime: { part: { id: 'speech-runtime-win', title: 'Speech Runtime', size: 6087757 }, status: { installed: true, size: 6087757 } },
+        model: { part: { id: 'm1', title: 'Model One', size: 1000 }, status: { installed: true, size: 1000 } }
+      },
+      addons: []
+    };
+    const fakeBackend = {
+      getSpeechStatus: () => JSON.stringify(fakeStatus),
+      removeSpeechPart: () => {
+        removeCalls++;
+        const e = new Error('removeSpeechPart failed: locked');
+        e.code = 'SPEECH_REMOVE_FAILED';
+        return Promise.reject(e);
+      },
+      installSpeechPartAsync: (reqId) => {
+        capturedReqId = reqId;
+        return Promise.resolve();
+      }
+    };
+
+    S3.init({ t: tEn, getLang: () => 'en', backend: fakeBackend, doc });
+    await S3.refresh();
+
+    // Clicking Remove renders inline confirmation strip without calling backend yet
+    els['btn-speech-runtime-remove'].click();
+    assert.strictEqual(removeCalls, 0, 'removeSpeechPart must wait for inline confirmation');
+    const confirmBtn = findByClass(els['speech-runtime-feedback'], 'model-confirm-remove-btn');
+    assert.ok(confirmBtn, 'inline Confirm Remove button rendered');
+
+    // Confirming triggers removeSpeechPart; rejection surfaces localized error in feedback strip
+    confirmBtn.click();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.strictEqual(removeCalls, 1, 'removeSpeechPart called once after confirm');
+    const errMsg = findByClass(els['speech-runtime-feedback'], 'model-error-strip-msg');
+    assert.ok(errMsg && errMsg.textContent.includes(I18N.en.errCodeSpeechRemoveFailed), 'rejected removal surfaced localized error');
+
+    // Structured 6th arg code on onInstallEvent localizes cleanly
+    els['btn-speech-quick-runtime-rt'].click();
+    assert.ok(capturedReqId);
+    S3.onInstallEvent(capturedReqId, 'error', 0, 0, '展開に失敗しました: tar stderr', 'SPEECH_EXTRACT_FAILED');
+    await new Promise((r) => setTimeout(r, 15));
+    const installErrMsg = findByClass(els['speech-runtime-feedback'], 'model-error-strip-msg');
+    assert.ok(installErrMsg && installErrMsg.textContent.includes(I18N.en.errCodeSpeechExtractFailed), 'structured install error code localized');
+    assert.ok(!installErrMsg.textContent.includes('tar stderr'), 'raw stderr hidden from primary message');
+    console.log('speech inline remove confirmation & structured code test passed');
+  }
+
   console.log('speech_settings tests passed');
 })().catch((err) => {
   console.error(err);
