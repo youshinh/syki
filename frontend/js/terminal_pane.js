@@ -850,7 +850,10 @@
     }
 
     function t(key, fallback) {
-      if (typeof d.t === 'function') return d.t(key) || fallback || key;
+      if (typeof d.t === 'function') {
+        const val = d.t(key);
+        if (val && val !== key) return val;
+      }
       return fallback || key;
     }
 
@@ -2519,7 +2522,13 @@
     const cfg = deps || {};
     const doc = cfg.doc || (typeof document !== 'undefined' ? document : null);
     const win = cfg.win || global;
-    const t = typeof cfg.t === 'function' ? cfg.t : ((_, fb) => fb || '');
+    function t(key, fallback) {
+      if (typeof cfg.t === 'function') {
+        const val = cfg.t(key, fallback);
+        if (val && val !== key) return val;
+      }
+      return fallback || key;
+    }
 
     let lastEditorSelection = { start: 0, end: 0, text: '', tabId: null };
     const pendingLoopNoteSyncs = new Map();

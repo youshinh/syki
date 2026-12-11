@@ -236,4 +236,41 @@ assert.equal(I18N.ja.cliError, 'CLIエラー: {err}');
 assert.equal(I18N.ja.cliModelHint, '空欄なら『AIモデル』タブのテキスト用モデルを使います');
 assert.equal(I18N.ja.autoMaxTokensLabel, '入力予測 最大トークン数 (5–100, 既定30):');
 
-console.log(`PASS: i18n_test (0 duplicate keys, ${enKeys.length} en/ja keys in parity, active strings verified)`);
+// 4. Verify backfilled keys exist in both en and ja with expected values
+const BACKFILLED_KEYS = [
+  'scrapsSearchError', 'agentHarnessNoTask', 'agentDispatchNoText',
+  'piiConfirmSummary', 'piiConfirmItemOne', 'piiConfirmItemMany',
+  'piiConfirmIrreversible', 'piiConfirmIrreversibleFallback', 'piiConfirmMoreItems',
+  'piiConfirmFallbackPrompt', 'piiConfirmModalFallbackPrompt',
+  'piiLayer2Failed', 'piiCheckZeroHits', 'piiHashMismatch',
+  'piiCatOrg', 'piiCatPerson', 'piiCatProject', 'piiCatEmail', 'piiCatPhone',
+  'piiCatAddress', 'piiCatId', 'piiCatFin', 'piiCatTech', 'piiCatKey',
+  'piiCatCustom', 'piiCatEntity',
+  'liteStatusChecking', 'liteInstallBtn', 'liteInstallHint',
+  'liteRuntimeInstalled', 'liteRuntimeMissing', 'liteVersionInstalled', 'liteVersionMissing',
+  'liteDownloadProgress', 'liteDownloadCompleted', 'liteDownloadCanceled',
+  'liteDownloadFailed', 'liteDownloadPreparing',
+  'aiTierTabsLabel', 'thinkingMaxOutputPlaceholder',
+  'zoomPopoverLabel', 'zoomOutTitle', 'zoomInTitle', 'zoomResetTitle', 'zoomResetBtn',
+];
+for (const key of BACKFILLED_KEYS) {
+  assert.ok(typeof I18N.en[key] === 'string' && I18N.en[key].length > 0, `Missing or empty I18N.en.${key}`);
+  assert.ok(typeof I18N.ja[key] === 'string' && I18N.ja[key].length > 0, `Missing or empty I18N.ja.${key}`);
+}
+
+// 5. Verify app.js t(key, params) respects string fallbacks without overriding caller fallback text
+{
+  const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const m = appSrc.match(/function t\(key, params\) \{[\s\S]*?\n  \}/);
+  assert.ok(m, 'Expected function t(key, params) in frontend/js/app.js');
+  const tFn = vm.runInNewContext(
+    `const config = { general: { language: 'ja' } };\n${source}\n${m[0]}\nt;`,
+    {}
+  );
+  assert.equal(tFn('scrapsSearchError'), I18N.ja.scrapsSearchError);
+  assert.equal(tFn('nonExistentTestKey', 'Caller fallback'), 'Caller fallback');
+  assert.equal(tFn('nonExistentTestKey'), 'nonExistentTestKey');
+  assert.equal(tFn('piiConfirmSummary', { masked: 3, total: 4 }), '3/4件を仮名化（外すとそのまま送信）');
+}
+
+console.log(`PASS: i18n_test (0 duplicate keys, ${enKeys.length} en/ja keys in parity, active strings & fallback verified)`);

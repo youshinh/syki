@@ -514,7 +514,7 @@
         <button type="button" id="stat-zoom" class="clickable-badge status-action-secondary" aria-haspopup="dialog" aria-expanded="false" aria-controls="zoom-popover" data-i18n-title="statZoomTooltip" title="Zoom level (Click to reset)">100%</button>
         <button type="button" id="stat-ime" class="clickable-badge status-action-secondary" style="display: none;" aria-pressed="true" data-i18n-title="statImeTooltip" title="Auto Romaji-to-Japanese conversion (IME Guardian)">IME: ON</button>
         <button type="button" id="stat-ai" class="clickable-badge status-ai" data-a11y-keep aria-haspopup="dialog" aria-expanded="false" title="AI">AI</button>
-        <button type="button" id="stat-pii" class="clickable-badge status-pii status-action-secondary hidden" aria-pressed="true" data-i18n-title="statPiiOnTooltip" title="クラウド送信前の機密マスキング: ON（クリックでOFF）" aria-label="クラウド送信前の機密マスキング: ON"><svg class="pii-shield-on" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg><svg class="pii-shield-off" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19.69 14a6.9 6.9 0 0 0 .31-2V5l-8-3-3.16 1.18"/><path d="M4.73 4.73 4 5v7c0 6 8 10 8 10a20.29 20.29 0 0 0 5.62-4.38"/><line x1="2" y1="2" x2="22" y2="22"/></svg></button>
+        <button type="button" id="stat-pii" class="clickable-badge status-pii status-action-secondary hidden" aria-pressed="true" data-i18n-title="statPiiOnTooltip" data-i18n-aria-label="statPiiOnTooltip" title="クラウド送信前の機密マスキング: ON（クリックでOFF）" aria-label="クラウド送信前の機密マスキング: ON"><svg class="pii-shield-on" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg><svg class="pii-shield-off" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19.69 14a6.9 6.9 0 0 0 .31-2V5l-8-3-3.16 1.18"/><path d="M4.73 4.73 4 5v7c0 6 8 10 8 10a20.29 20.29 0 0 0 5.62-4.38"/><line x1="2" y1="2" x2="22" y2="22"/></svg></button>
         <button type="button" id="stat-autosave" class="clickable-badge status-action-secondary" aria-pressed="true" data-i18n-title="statAutosaveTooltip" title="Autosave is enabled (Click to toggle)">Autosave: ON</button>
         <button type="button" id="stat-encoding" class="clickable-badge status-action-secondary" aria-haspopup="dialog" aria-expanded="false" aria-controls="encoding-popover" data-i18n-title="statEncodingTooltip" title="File encoding (Click to choose)">UTF-8</button>
         <button type="button" id="stat-overflow-btn" class="clickable-badge status-overflow-btn" data-a11y-keep aria-haspopup="menu" aria-expanded="false" aria-controls="status-overflow-menu" title="Status options">Status ⋯</button>
@@ -531,12 +531,12 @@
     <div id="status-overflow-menu" class="chrome-overflow-popover status-overflow-popover hidden" role="dialog" aria-modal="false" aria-label="Status options"></div>
 
     <!-- Zoom Popover -->
-    <div id="zoom-popover" class="hidden" role="dialog" aria-modal="false" aria-label="Zoom">
+    <div id="zoom-popover" class="hidden" role="dialog" aria-modal="false" aria-label="Zoom" data-i18n-aria-label="zoomPopoverLabel">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="opacity: 0.8;"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-      <button type="button" id="zoom-pop-out" class="clickable-badge" title="Zoom out" style="min-width: 24px; text-align: center;">−</button>
+      <button type="button" id="zoom-pop-out" class="clickable-badge" title="Zoom out" data-i18n-title="zoomOutTitle" style="min-width: 24px; text-align: center;">−</button>
       <span id="zoom-pop-pct" style="min-width: 40px; text-align: center; font-variant-numeric: tabular-nums;">100%</span>
-      <button type="button" id="zoom-pop-in" class="clickable-badge" title="Zoom in" style="min-width: 24px; text-align: center;">＋</button>
-      <button type="button" id="zoom-pop-reset" class="clickable-badge" title="Reset to 100%" style="margin-left: 2px;">Reset</button>
+      <button type="button" id="zoom-pop-in" class="clickable-badge" title="Zoom in" data-i18n-title="zoomInTitle" style="min-width: 24px; text-align: center;">＋</button>
+      <button type="button" id="zoom-pop-reset" class="clickable-badge" title="Reset to 100%" data-i18n-title="zoomResetTitle" data-i18n="zoomResetBtn" style="margin-left: 2px;">Reset</button>
     </div>
 
     <!-- Encoding Popover -->
