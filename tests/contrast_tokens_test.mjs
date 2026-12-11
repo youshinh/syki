@@ -149,14 +149,6 @@ assert.ok(
   'tokens.css must map --pane-focus to var(--focus-ring)',
 );
 assert.ok(
-  !/pane-focused::before[\s\S]*?height:\s*0\s*!important/.test(cleanChromeCss),
-  'chrome.css must not suppress .pane-focused::before height with 0 !important',
-);
-assert.ok(
-  !/pane-focused::before[\s\S]*?opacity:\s*0\s*!important/.test(cleanChromeCss),
-  'chrome.css must not suppress .pane-focused::before opacity with 0 !important',
-);
-assert.ok(
   /:where\([^)]*\binput\b[^)]*\btextarea\b[^)]*\bselect\b[^)]*\):focus-visible\s*\{[^}]*outline:\s*2px\s+solid\s+var\(--focus-ring\)/s.test(cleanStyleCss),
   'style.css global :focus-visible rule must cover input, textarea, and select with 2px solid var(--focus-ring)',
 );

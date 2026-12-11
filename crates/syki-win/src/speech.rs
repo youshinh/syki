@@ -1558,7 +1558,7 @@ fn transcribe_cloud_single(
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("gemini-3.5-transcribe");
+        .unwrap_or("gemini-transcribe-1");
     let mut api_key = cfg
         .get("apiKey")
         .and_then(|v| v.as_str())
@@ -1577,8 +1577,7 @@ fn transcribe_cloud_single(
         .and_then(|v| v.as_str())
         .unwrap_or("auto")
         .trim();
-    let use_interactions = api_style.eq_ignore_ascii_case("interactions")
-        || (api_style.eq_ignore_ascii_case("auto") && model.contains("transcribe"));
+    let use_interactions = should_use_interactions_api(api_style, model);
 
     let default_timeout = if clean_b64.len() > 15 * 1024 * 1024 { 300 } else { 180 };
     let timeout_secs = cfg
@@ -1662,26 +1661,13 @@ fn transcribe_cloud_single(
         return Ok(trimmed.to_string());
     }
 
-    // generateContent fallback (gemini-2.x / general models)
-    let prompt = cfg
-        .get("prompt")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("この音声を正確に文字起こししてください。前置きや解説は不要です。句読点を含む自然な日本語テキストのみを出力してください。");
+    // generateContent path (gemini-transcribe-1 & general gemini-2.x/3.x models)
     let mime_clean = mime_type.split(';').next().unwrap_or("audio/webm").trim();
     let url = format!(
         "{base}/v1beta/models/{}:generateContent?key={api_key}",
         model.trim_start_matches("models/")
     );
-    let body = json!({
-        "contents": [{
-            "parts": [
-                { "text": prompt },
-                { "inline_data": { "mime_type": mime_clean, "data": clean_b64 } }
-            ]
-        }]
-    });
+    let body = build_generate_content_transcription_body(model, clean_b64, mime_clean, cfg);
     let val = post_gemini_json(&agent, &url, None, &body)?;
     let text = val
         .pointer("/candidates/0/content/parts/0/text")
@@ -1692,6 +1678,69 @@ fn transcribe_cloud_single(
         return Err("文字起こし結果が空でした".to_string());
     }
     Ok(text.to_string())
+}
+
+fn should_use_interactions_api(api_style: &str, model: &str) -> bool {
+    api_style.eq_ignore_ascii_case("interactions")
+        || (api_style.eq_ignore_ascii_case("auto") && model.contains("3.5-transcribe"))
+}
+
+fn build_generate_content_transcription_body(
+    model: &str,
+    clean_b64: &str,
+    mime_clean: &str,
+    cfg: &Value,
+) -> Value {
+    let custom_prompt = cfg
+        .get("prompt")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let is_dedicated_transcribe = model.contains("transcribe");
+    let mut parts = Vec::new();
+    if let Some(p) = custom_prompt {
+        parts.push(json!({ "text": p }));
+    } else if !is_dedicated_transcribe {
+        parts.push(json!({
+            "text": "この音声を正確に文字起こししてください。前置きや解説は不要です。句読点を含む自然な日本語テキストのみを出力してください。"
+        }));
+    }
+    parts.push(json!({
+        "inline_data": { "mime_type": mime_clean, "data": clean_b64 }
+    }));
+
+    if is_dedicated_transcribe {
+        let mut audio_cfg = serde_json::Map::new();
+        if let Some(codes) = cfg.get("languageCodes").and_then(|v| v.as_array()) {
+            let list: Vec<String> = codes
+                .iter()
+                .filter_map(|v| v.as_str().map(str::trim))
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect();
+            if !list.is_empty() {
+                audio_cfg.insert("languageCodes".to_string(), json!(list));
+            }
+        }
+        if let Some(wt) = cfg.get("wordTimestamp").and_then(|v| v.as_bool()) {
+            audio_cfg.insert("wordTimestamp".to_string(), json!(wt));
+        }
+        json!({
+            "contents": [{
+                "role": "user",
+                "parts": parts
+            }],
+            "generationConfig": {
+                "audioTranscriptionConfig": Value::Object(audio_cfg)
+            }
+        })
+    } else {
+        json!({
+            "contents": [{
+                "parts": parts
+            }]
+        })
+    }
 }
 
 fn is_no_speech_error(err: &str) -> bool {
@@ -2018,6 +2067,28 @@ mod tests {
         assert!(is_local_profile_configured(&dir, "batch"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gemini_transcribe_1_uses_generate_content_with_audio_transcription_config() {
+        assert!(!should_use_interactions_api("auto", "gemini-transcribe-1"));
+        assert!(should_use_interactions_api("auto", "gemini-3.5-transcribe"));
+        assert!(should_use_interactions_api("interactions", "gemini-transcribe-1"));
+
+        let cfg = json!({
+            "languageCodes": ["ja"],
+            "wordTimestamp": false
+        });
+        let body = build_generate_content_transcription_body(
+            "gemini-transcribe-1",
+            "AAAA",
+            "audio/wav",
+            &cfg,
+        );
+        assert_eq!(body["contents"][0]["role"], "user");
+        assert_eq!(body["contents"][0]["parts"][0]["inline_data"]["mime_type"], "audio/wav");
+        assert_eq!(body["generationConfig"]["audioTranscriptionConfig"]["languageCodes"], json!(["ja"]));
+        assert_eq!(body["generationConfig"]["audioTranscriptionConfig"]["wordTimestamp"], false);
     }
 
     #[test]

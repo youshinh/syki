@@ -1154,8 +1154,7 @@ body[data-view="side"] .pane-header {
 }
 
 #editor-secondary:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: -2px;
+  outline: none;
 }
 
 #editor-secondary::placeholder {
@@ -1359,8 +1358,7 @@ body[data-view="pair"] .secondary-editor-pane {
 }
 
 #editor:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: -2px;
+  outline: none;
 }
 
 #editor::placeholder {

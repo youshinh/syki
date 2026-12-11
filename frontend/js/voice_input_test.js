@@ -193,7 +193,7 @@ function rescueAnchor(id) {
 
 (function testConfigDefaults() {
   const cfg = VI.resolveVoiceConfig({});
-  assert.strictEqual(cfg.model, 'gemini-3.5-transcribe', 'the default voice model is Gemini 3.5 Transcribe');
+  assert.strictEqual(cfg.model, 'gemini-transcribe-1', 'the default voice model is Gemini Transcribe 1');
   assert.strictEqual(cfg.apiStyle, 'auto');
   assert.deepStrictEqual(cfg.languageCodes, [], 'no language hint = auto-detect');
   assert.strictEqual(cfg.mode, 'smart');
@@ -318,7 +318,7 @@ function rescueAnchor(id) {
   const parsed = JSON.parse(VI.requestConfigJSON(cfg));
   assert.deepStrictEqual(Object.keys(parsed).sort(),
     ['apiKey', 'apiStyle', 'baseUrl', 'customVocabulary', 'engine', 'languageCodes', 'mode', 'model', 'prompt', 'timeout', 'whisper'].sort());
-  assert.strictEqual(parsed.model, 'gemini-3.5-transcribe');
+  assert.strictEqual(parsed.model, 'gemini-transcribe-1');
   assert.strictEqual(parsed.apiStyle, 'auto');
   assert.strictEqual(parsed.mode, 'smart');
   assert.deepStrictEqual(parsed.languageCodes, []);

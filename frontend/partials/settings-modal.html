@@ -713,12 +713,13 @@
               <div id="voice-gemini-rt">
                 <div class="form-group">
                   <label for="cfg-voice-model-rt" data-i18n="voiceModelLabel">Voice model:</label>
-                  <input type="text" id="cfg-voice-model-rt" list="voice-model-suggestions" placeholder="gemini-3.5-transcribe">
+                  <input type="text" id="cfg-voice-model-rt" list="voice-model-suggestions" placeholder="gemini-transcribe-1">
                   <datalist id="voice-model-suggestions">
-                    <option value="gemini-3.5-transcribe">Gemini 3.5 Transcribe (Recommended)</option>
+                    <option value="gemini-transcribe-1">Gemini Transcribe 1 (Recommended)</option>
+                    <option value="gemini-3.5-transcribe">Gemini 3.5 Transcribe (Interactions)</option>
                     <option value="gemini-flash-lite-latest">Gemini Flash Lite (generateContent)</option>
                   </datalist>
-                  <small data-i18n="voiceModelHint">Auto uses the Interactions API for models named ...transcribe and generateContent for all others.</small>
+                  <small data-i18n="voiceModelHint">Auto uses the Interactions API for gemini-3.5-transcribe and generateContent for gemini-transcribe-1 and all others.</small>
                 </div>
               </div>
               <div id="speech-whisper-rt" class="hidden">
@@ -773,8 +774,8 @@
               <div id="voice-gemini-bt">
                 <div class="form-group">
                   <label for="cfg-voice-model-bt" data-i18n="voiceModelLabel">Voice model:</label>
-                  <input type="text" id="cfg-voice-model-bt" list="voice-model-suggestions" placeholder="gemini-3.5-transcribe">
-                  <small data-i18n="voiceModelHint">Auto uses the Interactions API for models named ...transcribe and generateContent for all others.</small>
+                  <input type="text" id="cfg-voice-model-bt" list="voice-model-suggestions" placeholder="gemini-transcribe-1">
+                  <small data-i18n="voiceModelHint">Auto uses the Interactions API for gemini-3.5-transcribe and generateContent for gemini-transcribe-1 and all others.</small>
                 </div>
               </div>
               <div id="speech-whisper-bt" class="hidden">

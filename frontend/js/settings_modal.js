@@ -367,7 +367,7 @@
         const prof = win.VoiceProfiles
           ? win.VoiceProfiles.resolve(config.voice, name)
           : { model: config.voice && config.voice.model, apiStyle: config.voice && config.voice.apiStyle };
-        setVal('cfg-voice-model' + sfx, prof.model || 'gemini-3.5-transcribe');
+        setVal('cfg-voice-model' + sfx, prof.model || 'gemini-transcribe-1');
         setVal('cfg-voice-api-style' + sfx, (prof.apiStyle === 'interactions' || prof.apiStyle === 'generateContent') ? prof.apiStyle : 'auto');
       });
       if (deps.listToText) {

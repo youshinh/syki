@@ -12,7 +12,7 @@
     : 200;
   const DEFAULT_SILENCE_SEC = 5;
   const DEFAULT_BASE_URL = 'https://generativelanguage.googleapis.com';
-  const DEFAULT_MODEL = 'gemini-3.5-transcribe';
+  const DEFAULT_MODEL = 'gemini-transcribe-1';
   const DEFAULT_PROMPT = 'この音声を正確に文字起こししてください。前置きや解説は不要です。句読点を含む自然な日本語テキストのみを出力してください。';
   const CACHE_KEY = 'syki_voice_cache_v1';
   // A request that has not answered this long after its own timeout is given up on, so the note never keeps

@@ -140,7 +140,7 @@
       prompt: 'Transcribe the content of this image (text, diagrams, tables, code, etc.) into structured, faithful Markdown format.'
     },
     voice: {
-      model: 'gemini-3.5-transcribe',
+      model: 'gemini-transcribe-1',
       apiStyle: 'auto',
       baseUrl: '',
       apiKey: '',
@@ -17153,7 +17153,7 @@ OUTPUT FORMAT:
       if (!modelEl && !styleEl) return;
       const old = config.voice[name] && typeof config.voice[name] === 'object' ? config.voice[name] : {};
       config.voice[name] = Object.assign({}, old, {
-        model: modelEl ? (modelEl.value.trim() || 'gemini-3.5-transcribe') : old.model,
+        model: modelEl ? (modelEl.value.trim() || 'gemini-transcribe-1') : old.model,
         apiStyle: styleEl ? (styleEl.value || 'auto') : old.apiStyle
       });
     });
