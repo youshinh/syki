@@ -12159,7 +12159,7 @@ OUTPUT FORMAT:
         });
         quickPickScrapHits = hits;
         quickPickScrapSearching = false;
-        renderQuickPickList({ announce: true });
+        renderQuickPickList({ announce: true, preserveSelection: true });
       }).catch(() => {
         if (seq !== quickPickScrapSeq) return;
         quickPickScrapSearching = false;
@@ -12546,35 +12546,70 @@ OUTPUT FORMAT:
     const quickPickInput = getQuickPickInput();
     if (!quickPickList || !quickPickInput) return;
     const shouldAnnounce = !(opts && opts.announce === false);
+    const preserveSelection = !!(opts && opts.preserveSelection);
+    const prevSelectedId = (preserveSelection && quickPickMatchedItems[quickPickSelectedIndex])
+      ? quickPickMatchedItems[quickPickSelectedIndex].id
+      : null;
     const filter = (quickPickInput.value || '').trim().toLowerCase();
 
-    const matchesFilter = (item) => {
-      if (!filter) return true;
-      return (item.title && item.title.toLowerCase().includes(filter)) ||
-        (item.desc && item.desc.toLowerCase().includes(filter));
+    const scoreItem = (item) => {
+      if (!filter) return 1;
+      const title = item.title ? item.title.toLowerCase() : '';
+      if (title === filter) return 4;
+      if (title.startsWith(filter)) return 3;
+      if (title.includes(filter)) return 2;
+      const desc = item.desc ? item.desc.toLowerCase() : '';
+      if (desc.includes(filter)) return 1;
+      return 0;
+    };
+
+    const filterAndScore = (list) => {
+      if (!filter) return { items: list.slice(), bestScore: list.length > 0 ? 1 : 0 };
+      const scored = [];
+      let bestScore = 0;
+      list.forEach((item) => {
+        const s = scoreItem(item);
+        if (s > 0) {
+          scored.push({ item, score: s });
+          if (s > bestScore) bestScore = s;
+        }
+      });
+      scored.sort((a, b) => b.score - a.score);
+      return { items: scored.map((entry) => entry.item), bestScore };
     };
 
     const sections = [];
     if (quickPickScope === 'all' || quickPickScope === 'tabs') {
-      const matchedTabs = quickPickOpenTabs.filter(matchesFilter);
-      if (matchedTabs.length > 0) {
-        sections.push({ key: 'tabs', label: t('cmdPaletteGroupTabs'), items: matchedTabs });
+      const matchedTabs = filterAndScore(quickPickOpenTabs);
+      if (matchedTabs.items.length > 0) {
+        sections.push({ key: 'tabs', label: t('cmdPaletteGroupTabs'), items: matchedTabs.items, bestScore: matchedTabs.bestScore });
       }
     }
     if (quickPickScope === 'all' || quickPickScope === 'notes') {
       if (quickPickScrapHits.length > 0) {
-        sections.push({ key: 'scraps', label: t('cmdPaletteGroupScraps'), items: quickPickScrapHits });
+        const scrapBest = filter
+          ? quickPickScrapHits.reduce((best, item) => Math.max(best, Math.max(1, scoreItem(item))), 1)
+          : 1;
+        sections.push({ key: 'scraps', label: t('cmdPaletteGroupScraps'), items: quickPickScrapHits, bestScore: scrapBest });
       }
-      const matchedWorkspace = quickPickWorkspaceNotes.filter(matchesFilter);
-      if (matchedWorkspace.length > 0) {
-        sections.push({ key: 'workspace', label: t('cmdPaletteGroupWorkspace'), items: matchedWorkspace });
+      const matchedWorkspace = filterAndScore(quickPickWorkspaceNotes);
+      if (matchedWorkspace.items.length > 0) {
+        sections.push({ key: 'workspace', label: t('cmdPaletteGroupWorkspace'), items: matchedWorkspace.items, bestScore: matchedWorkspace.bestScore });
       }
     }
     if (quickPickScope === 'all' || quickPickScope === 'commands') {
-      const matchedCommands = quickPickCommands.filter(matchesFilter);
-      if (matchedCommands.length > 0) {
-        sections.push({ key: 'commands', label: t('cmdPaletteGroupCommands'), items: matchedCommands });
+      const matchedCommands = filterAndScore(quickPickCommands);
+      if (matchedCommands.items.length > 0) {
+        sections.push({ key: 'commands', label: t('cmdPaletteGroupCommands'), items: matchedCommands.items, bestScore: matchedCommands.bestScore });
       }
+    }
+
+    if (filter && quickPickScope === 'all' && sections.length > 1) {
+      const tieOrder = { tabs: 0, commands: 1, scraps: 2, workspace: 3 };
+      sections.sort((a, b) => {
+        if (b.bestScore !== a.bestScore) return b.bestScore - a.bestScore;
+        return (tieOrder[a.key] ?? 9) - (tieOrder[b.key] ?? 9);
+      });
     }
 
     const matched = [];
@@ -12582,6 +12617,13 @@ OUTPUT FORMAT:
       sec.items.forEach((item) => matched.push(item));
     });
     quickPickMatchedItems = matched;
+
+    if (prevSelectedId != null) {
+      const preservedIdx = matched.findIndex((item) => item.id === prevSelectedId);
+      if (preservedIdx >= 0) {
+        quickPickSelectedIndex = preservedIdx;
+      }
+    }
 
     quickPickList.innerHTML = '';
     if (matched.length === 0) {
