@@ -53,12 +53,15 @@ function parseTokenBlocks(css) {
 }
 
 const tokenBlocks = parseTokenBlocks(tokensCss);
+const chromeTokenBlocks = parseTokenBlocks(chromeCss);
 
-function resolveTokensFor(look, accent) {
+function resolveTokensFor(look, accent, { highContrast = false } = {}) {
   const classes = new Set(['dark-theme', `theme-${accent}`]);
   if (look === 'paper') classes.add('look-paper');
+  if (highContrast) classes.add('high-contrast');
   const raw = {};
-  for (const { selectors, props } of tokenBlocks) {
+  const blocks = highContrast ? [...tokenBlocks, ...chromeTokenBlocks] : tokenBlocks;
+  for (const { selectors, props } of blocks) {
     const matches = selectors.some((sel) => {
       if (!sel.startsWith('body')) return false;
       const req = sel.slice(4).split('.').filter(Boolean);
@@ -113,11 +116,12 @@ function contrastOver(fgStr, bgStr) {
 const LOOKS = ['ink', 'paper'];
 const ACCENTS = ['olive', 'blue', 'forest', 'charcoal', 'vermilion'];
 
-// 1. Guardrail: no color-mix() in tokens.css, chrome.css, modals.css, or style.css (Safari 15.6 compat).
+// 1. Guardrail: no color-mix() in tokens.css, chrome.css, modals.css, panels.css, or style.css (Safari 15.6 compat).
 for (const [name, content] of [
   ['tokens.css', tokensCss],
   ['chrome.css', chromeCss],
   ['modals.css', modalsCss],
+  ['panels.css', panelsCss],
   ['style.css', styleCss],
 ]) {
   assert.ok(!/color-mix\(/i.test(stripComments(content)), `${name} must not use color-mix()`);
@@ -143,6 +147,12 @@ assert.ok(
 assert.ok(
   /\.btn-primary:hover\s*\{[^}]*background:\s*var\(--accent-hover\)[^}]*color:\s*var\(--text-on-accent-hover\)/s.test(stripComments(styleCss)),
   'style.css must pair .btn-primary:hover background with var(--text-on-accent-hover)',
+);
+
+const cleanPanelsCss = stripComments(panelsCss);
+assert.ok(
+  !/--bg-panel\b/.test(indexHtml) && !/--bg-panel\b/.test(cleanPanelsCss),
+  '#zoom-popover must not reference undefined --bg-panel token',
 );
 
 // 2b. Guardrail: unified --focus-ring outlines and restored split-pane focus bar (SC 2.4.7 & SC 1.4.11).
@@ -358,11 +368,14 @@ for (const look of LOOKS) {
       check(`${id} --focus-ring on ${surfaceTok}`, contrastOver(t['--focus-ring'], t[surfaceTok]), 3.0);
     }
 
-    // Req 7: #zoom-popover text and button pills >= 4.5:1 on --sheet
+    // Req 7: #zoom-popover text, button pills, and High Contrast borders >= threshold on --sheet
     check(`${id} #zoom-popover --text-main on --sheet`, contrastOver(t['--text-main'], t['--sheet']), 4.5);
     const sheetRgb = parseColor(t['--sheet']).rgb;
     const zoomPillBgRgb = composite(sheetRgb, parseColor(t['--shade-25']));
     check(`${id} #zoom-popover pill text on --sheet`, Appearance.contrast(parseColor(t['--text-main']).rgb, zoomPillBgRgb), 4.5);
+    const hc = resolveTokensFor(look, accent, { highContrast: true });
+    check(`${id}/hc #zoom-popover (--text-main on --sheet)`, contrastOver(hc['--text-main'], hc['--sheet']), 4.5);
+    check(`${id}/hc #zoom-popover (--border-color on --sheet)`, contrastOver(hc['--border-color'], hc['--sheet']), 3.0);
   }
 }
 
