@@ -169,10 +169,160 @@
     return { width: Math.round(Math.min(PINNED_MAX, Math.max(PINNED_MIN, n))), unpin: n < PINNED_UNPIN };
   }
 
+  // ---- closed-tab reopen stack & recent files -----------------------------------------------------------------------------------
+
+  // Both lists are capped at 20 entries and deduplicated by normalized path (Windows drive/UNC paths compared case-insensitively).
+  // File-backed entries store metadata only (no `content`) so session.json stays compact.
+  const HISTORY_MAX = 20;
+
+  function historyPathKey(p) {
+    let key = String(p || '').replace(/\\/g, '/');
+    if (/^\/\/\?\/UNC\//i.test(key)) key = '//' + key.slice(8);
+    else if (key.startsWith('//?/')) key = key.slice(4);
+    key = key.replace(/\/+$/, '');
+    if (/^[A-Za-z]:\//.test(key) || key.indexOf('//') === 0) key = key.toLowerCase();
+    return key;
+  }
+
+  function historyLimit(max) {
+    const n = Number(max);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : HISTORY_MAX;
+  }
+
+  function historyBasename(p) {
+    const parts = String(p || '').split(/[\\/]/);
+    return parts[parts.length - 1] || String(p || '');
+  }
+
+  function historyCursorPos(v, maxLen) {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0) return 0;
+    const pos = Math.floor(n);
+    return Number.isFinite(maxLen) ? Math.min(pos, maxLen) : pos;
+  }
+
+  function historyTimestamp(v) {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  }
+
+  function sanitizeClosedTabEntry(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const path = typeof raw.path === 'string' ? raw.path.trim() : '';
+    const encoding = (typeof raw.encoding === 'string' && raw.encoding.trim()) || 'UTF-8';
+    const closedAt = historyTimestamp(raw.closedAt);
+    if (path) {
+      return {
+        path,
+        title: (typeof raw.title === 'string' && raw.title.trim()) || historyBasename(path),
+        encoding,
+        cursorPos: historyCursorPos(raw.cursorPos),
+        closedAt
+      };
+    }
+    if (typeof raw.content !== 'string' || raw.content.trim().length === 0) return null;
+    return {
+      path: '',
+      title: (typeof raw.title === 'string' && raw.title.trim()) || 'untitled.md',
+      content: raw.content,
+      encoding,
+      cursorPos: historyCursorPos(raw.cursorPos, raw.content.length),
+      closedAt
+    };
+  }
+
+  function sanitizeRecentFileEntry(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const path = typeof raw.path === 'string' ? raw.path.trim() : '';
+    if (!path) return null;
+    return {
+      path,
+      title: (typeof raw.title === 'string' && raw.title.trim()) || historyBasename(path),
+      encoding: (typeof raw.encoding === 'string' && raw.encoding.trim()) || 'UTF-8',
+      cursorPos: historyCursorPos(raw.cursorPos),
+      lastOpenedAt: historyTimestamp(raw.lastOpenedAt)
+    };
+  }
+
+  // Normalizes a persisted closedTabs array (oldest -> newest, stack top is the last element).
+  // Deduplicates file-backed entries by pathKey keeping the newest occurrence, and caps to `max` (default 20).
+  function normalizeClosedTabs(raw, max) {
+    if (!Array.isArray(raw)) return [];
+    const limit = historyLimit(max);
+    const out = [];
+    for (let i = 0; i < raw.length; i++) {
+      const entry = sanitizeClosedTabEntry(raw[i]);
+      if (!entry) continue;
+      if (entry.path) {
+        const key = historyPathKey(entry.path);
+        for (let j = out.length - 1; j >= 0; j--) {
+          if (out[j].path && historyPathKey(out[j].path) === key) out.splice(j, 1);
+        }
+      }
+      out.push(entry);
+    }
+    return out.length > limit ? out.slice(out.length - limit) : out;
+  }
+
+  // Pushes a closed tab onto the LIFO stack (returns a new array; does not mutate `list`).
+  function pushClosedTab(list, entry, max) {
+    const limit = historyLimit(max);
+    const base = normalizeClosedTabs(list, limit);
+    const clean = sanitizeClosedTabEntry(entry);
+    if (!clean) return base;
+    if (clean.path) {
+      const key = historyPathKey(clean.path);
+      for (let i = base.length - 1; i >= 0; i--) {
+        if (base[i].path && historyPathKey(base[i].path) === key) base.splice(i, 1);
+      }
+    }
+    base.push(clean);
+    return base.length > limit ? base.slice(base.length - limit) : base;
+  }
+
+  // Pops the most recently closed tab from the LIFO stack -> { item, list } (does not mutate `list`).
+  function popClosedTab(list) {
+    if (!Array.isArray(list) || list.length === 0) return { item: null, list: [] };
+    return { item: list[list.length - 1], list: list.slice(0, -1) };
+  }
+
+  // Normalizes a persisted recentFiles array (most-recent-first).
+  // Drops non-file entries, deduplicates by pathKey keeping the first (most recent) occurrence, and caps to `max` (default 20).
+  function normalizeRecentFiles(raw, max) {
+    if (!Array.isArray(raw)) return [];
+    const limit = historyLimit(max);
+    const seen = new Set();
+    const out = [];
+    for (let i = 0; i < raw.length; i++) {
+      const entry = sanitizeRecentFileEntry(raw[i]);
+      if (!entry) continue;
+      const key = historyPathKey(entry.path);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      out.push(entry);
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+
+  // Records a file-backed entry at the front of recentFiles (returns a new array; does not mutate `list`).
+  function recordRecentFile(list, entry, max) {
+    const limit = historyLimit(max);
+    const base = normalizeRecentFiles(list, limit);
+    const clean = sanitizeRecentFileEntry(entry);
+    if (!clean) return base;
+    const key = historyPathKey(clean.path);
+    const filtered = base.filter((item) => historyPathKey(item.path) !== key);
+    filtered.unshift(clean);
+    return filtered.length > limit ? filtered.slice(0, limit) : filtered;
+  }
+
   const api = {
     MIX_FLOOR, MIX_BASE, MIX_STEP, MAX_DISTANCE,
     PINNED_DEFAULT, PINNED_MIN, PINNED_MAX, PINNED_UNPIN,
-    stripsFor, distanceOf, mixFor, keyMove, dropTarget, reorder, reconcile, pinnedWidth
+    HISTORY_MAX,
+    stripsFor, distanceOf, mixFor, keyMove, dropTarget, reorder, reconcile, pinnedWidth,
+    pushClosedTab, popClosedTab, recordRecentFile, normalizeClosedTabs, normalizeRecentFiles
   };
   global.TabStrip = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
