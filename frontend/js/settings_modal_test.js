@@ -35,22 +35,22 @@ function makeEl(initialClasses = []) {
   };
 }
 
-// 1. Tab switching normalizes legacy names and clears recording action
+// 1. Tab switching normalizes legacy names, clears recording action, and defers per-tab IPC init
 {
   let recording = 'save';
   const els = {
     settingsModal: makeEl(['hidden']),
     tabBtnGeneral: makeEl(),
     tabBtnModel: makeEl(),
-    tabBtnAgent: makeEl(),
-    tabBtnSync: makeEl(),
+    tabBtnMedia: makeEl(),
+    tabBtnTools: makeEl(),
     tabBtnShortcuts: makeEl(),
     paneGeneral: makeEl(['hidden']),
     paneText: makeEl(),
     paneImage: makeEl(),
     paneModel: makeEl(['hidden']),
-    paneAgent: makeEl(['hidden']),
-    paneSync: makeEl(['hidden']),
+    paneMedia: makeEl(['hidden']),
+    paneTools: makeEl(['hidden']),
     paneShortcuts: makeEl(['hidden']),
   };
   els.settingsModal.querySelector = () => ({ classList: makeClassList() });
@@ -68,6 +68,28 @@ function makeEl(initialClasses = []) {
   assert.strictEqual(els.paneModel.classList.contains('hidden'), false);
   assert.strictEqual(els.paneGeneral.classList.contains('hidden'), true);
   assert.strictEqual(recording, null);
+
+  // Legacy media aliases -> media
+  for (const alias of ['voice', 'vision', 'image']) {
+    modal.switchTab(alias);
+    assert.strictEqual(els.tabBtnMedia.classList.contains('active'), true, `${alias} -> media`);
+    assert.strictEqual(els.paneMedia.classList.contains('hidden'), false, `${alias} shows paneMedia`);
+    assert.strictEqual(els.paneModel.classList.contains('hidden'), true, `${alias} hides paneModel`);
+  }
+
+  // Legacy tools aliases -> tools
+  for (const alias of ['agent', 'cli', 'semantic', 'search']) {
+    modal.switchTab(alias);
+    assert.strictEqual(els.tabBtnTools.classList.contains('active'), true, `${alias} -> tools`);
+    assert.strictEqual(els.paneTools.classList.contains('hidden'), false, `${alias} shows paneTools`);
+  }
+
+  // Legacy general aliases -> general
+  for (const alias of ['sync', 'scraps', 'text']) {
+    modal.switchTab(alias);
+    assert.strictEqual(els.tabBtnGeneral.classList.contains('active'), true, `${alias} -> general`);
+    assert.strictEqual(els.paneGeneral.classList.contains('hidden'), false, `${alias} shows paneGeneral`);
+  }
 }
 
 // 2. Cancel restores live-mutated config fields from snapshot and closes modal
@@ -256,5 +278,66 @@ function makeEl(initialClasses = []) {
     assert.strictEqual(editor.focused, false, 'close() does not steal focus to editor when trigger is restorable');
   }
 
-  console.log('settings_modal_test: 7 passed');
+  // 8. Deferred per-tab IPC init: AI only refreshes PII filter; SpeechSettings waits for media; SemanticSettings waits for tools
+  {
+    const events = [];
+    const els = {
+      settingsModal: makeEl(['hidden']),
+      tabBtnGeneral: makeEl(),
+      tabBtnModel: makeEl(),
+      tabBtnMedia: makeEl(),
+      tabBtnTools: makeEl(),
+      tabBtnShortcuts: makeEl(),
+      paneGeneral: makeEl(['hidden']),
+      paneModel: makeEl(['hidden']),
+      paneMedia: makeEl(['hidden']),
+      paneTools: makeEl(['hidden']),
+      paneShortcuts: makeEl(['hidden']),
+    };
+    const modal = SykiSettingsModal.create({
+      document: { getElementById: () => null, activeElement: null },
+      window: {
+        SpeechSettings: {
+          init: () => events.push('speech:init'),
+          load: () => events.push('speech:load'),
+        },
+        SemanticSettings: {
+          init: () => events.push('semantic:init'),
+          load: () => events.push('semantic:load'),
+        },
+      },
+      getConfig: () => ({ general: {}, text: {} }),
+      getElements: () => els,
+      refreshPiiFilterLocalUi: () => events.push('pii:refresh'),
+    });
+
+    const waitTick = () => new Promise((r) => setTimeout(r, 40));
+
+    modal.switchTab('model');
+    await waitTick();
+    assert.deepStrictEqual(events, ['pii:refresh'], 'AI tab only triggers PII filter refresh');
+
+    modal.switchTab('media');
+    await waitTick();
+    assert.deepStrictEqual(events, ['pii:refresh', 'speech:init', 'speech:load'], 'Voice & Media tab triggers SpeechSettings once');
+
+    modal.switchTab('tools');
+    await waitTick();
+    assert.deepStrictEqual(
+      events,
+      ['pii:refresh', 'speech:init', 'speech:load', 'semantic:init', 'semantic:load'],
+      'Tools & Search tab triggers SemanticSettings once'
+    );
+
+    // Revisiting tabs does not re-initialize
+    modal.switchTab('model');
+    await waitTick();
+    modal.switchTab('media');
+    await waitTick();
+    modal.switchTab('tools');
+    await waitTick();
+    assert.strictEqual(events.length, 5, 'Revisiting tabs does not re-run deferred init');
+  }
+
+  console.log('settings_modal_test: 8 passed');
 })();

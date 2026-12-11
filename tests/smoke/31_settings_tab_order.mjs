@@ -48,7 +48,7 @@ export default {
     // The app moves focus to the General tab a moment after the dialog opens; walking before that would be knocked back to it.
     await waitFocus(s, 'tab-btn-general');
 
-    for (const pane of ['tab-btn-general', 'tab-btn-model', 'tab-btn-agent']) {
+    for (const pane of ['tab-btn-general', 'tab-btn-model', 'tab-btn-media', 'tab-btn-tools']) {
       t.step(`${pane}: Tab reaches every control`);
       await walk(s, pane, false);
       t.step(`${pane}: Shift+Tab reaches every control`);

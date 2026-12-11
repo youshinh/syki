@@ -14,6 +14,8 @@
 
     let settingsTabTaskTimer = null;
     let modelTabInitialized = false;
+    let mediaTabInitialized = false;
+    let toolsTabInitialized = false;
     let providerDetectReqToken = 0;
     let openerEl = null;
 
@@ -31,14 +33,16 @@
 
     function resetTabInit() {
       modelTabInitialized = false;
+      mediaTabInitialized = false;
+      toolsTabInitialized = false;
     }
 
     function switchTab(tabName) {
       // Normalize legacy tab names
-      if (tabName === 'text') tabName = 'general';
-      if (tabName === 'autocomplete' || tabName === 'vision' || tabName === 'image') tabName = 'model';
-      if (tabName === 'cli') tabName = 'agent';
-      if (tabName === 'scraps') tabName = 'sync';
+      if (tabName === 'text' || tabName === 'sync' || tabName === 'scraps') tabName = 'general';
+      if (tabName === 'autocomplete' || tabName === 'ai' || tabName === 'models') tabName = 'model';
+      if (tabName === 'voice' || tabName === 'vision' || tabName === 'image') tabName = 'media';
+      if (tabName === 'agent' || tabName === 'cli' || tabName === 'semantic' || tabName === 'search') tabName = 'tools';
       if (tabName === 'keys') tabName = 'shortcuts';
 
       const els = deps.getElements ? deps.getElements() : {};
@@ -46,31 +50,31 @@
         settingsModal,
         tabBtnGeneral,
         tabBtnModel,
-        tabBtnAgent,
-        tabBtnSync,
+        tabBtnMedia,
+        tabBtnTools,
         tabBtnShortcuts,
         paneGeneral,
         paneText,
         paneImage,
         paneModel,
-        paneAgent,
-        paneSync,
+        paneMedia,
+        paneTools,
         paneShortcuts,
       } = els;
 
       // 0ms immediate UI switch: toggle tab highlight & pane visibility without blocking
       if (tabBtnGeneral) tabBtnGeneral.classList.toggle('active', tabName === 'general');
       if (tabBtnModel) tabBtnModel.classList.toggle('active', tabName === 'model');
-      if (tabBtnAgent) tabBtnAgent.classList.toggle('active', tabName === 'agent');
-      if (tabBtnSync) tabBtnSync.classList.toggle('active', tabName === 'sync');
+      if (tabBtnMedia) tabBtnMedia.classList.toggle('active', tabName === 'media');
+      if (tabBtnTools) tabBtnTools.classList.toggle('active', tabName === 'tools');
       if (tabBtnShortcuts) tabBtnShortcuts.classList.toggle('active', tabName === 'shortcuts');
 
       if (paneGeneral) paneGeneral.classList.toggle('hidden', tabName !== 'general');
       if (paneText) paneText.classList.toggle('hidden', true);
       if (paneImage) paneImage.classList.toggle('hidden', true);
       if (paneModel) paneModel.classList.toggle('hidden', tabName !== 'model');
-      if (paneAgent) paneAgent.classList.toggle('hidden', tabName !== 'agent');
-      if (paneSync) paneSync.classList.toggle('hidden', tabName !== 'sync');
+      if (paneMedia) paneMedia.classList.toggle('hidden', tabName !== 'media');
+      if (paneTools) paneTools.classList.toggle('hidden', tabName !== 'tools');
       if (paneShortcuts) paneShortcuts.classList.toggle('hidden', tabName !== 'shortcuts');
 
       const modalBody = settingsModal ? settingsModal.querySelector('.modal-body') : null;
@@ -101,10 +105,21 @@
         if (tabName === 'model') {
           if (!modelTabInitialized) {
             modelTabInitialized = true;
+            if (deps.refreshPiiFilterLocalUi) {
+              deps.refreshPiiFilterLocalUi();
+            }
+          }
+        } else if (tabName === 'media') {
+          if (!mediaTabInitialized) {
+            mediaTabInitialized = true;
             if (win.SpeechSettings) {
               win.SpeechSettings.init({ t: deps.t, backend: win.backend, doc: doc });
               win.SpeechSettings.load(config);
             }
+          }
+        } else if (tabName === 'tools') {
+          if (!toolsTabInitialized) {
+            toolsTabInitialized = true;
             if (win.SemanticSettings) {
               win.SemanticSettings.init({
                 t: deps.t,
@@ -158,8 +173,8 @@
         contextMenu,
         tabBtnGeneral,
         tabBtnModel,
-        tabBtnAgent,
-        tabBtnSync,
+        tabBtnMedia,
+        tabBtnTools,
         tabBtnShortcuts,
       } = els;
 
@@ -275,71 +290,11 @@
       }
 
       setChecked('cfg-inherit-to-all', config.general ? (config.general.inheritTextConnection !== false) : true);
-      setVal('cfg-rewrite-history-dir', (config.general && config.general.rewriteHistoryDir) || 'history');
 
       const tabBarTopEl = byId('cfg-tab-bar-top');
       if (tabBarTopEl) tabBarTopEl.checked = !!(config.general && config.general.tabBarTop);
       const tabDockEl = byId('cfg-tab-dock');
       if (tabDockEl) tabDockEl.checked = !(config.general && config.general.tabDock === false);
-      const tabStripWidthEl = byId('cfg-tab-strip-width');
-      if (tabStripWidthEl) {
-        tabStripWidthEl.value = String(Math.max(12, Math.min(48, Math.round(Number(config.general && config.general.tabStripWidth) || 24))));
-        const widthOut = byId('cfg-tab-strip-width-value');
-        const showWidth = () => { if (widthOut) widthOut.textContent = tabStripWidthEl.value + 'px'; };
-        showWidth();
-        if (!tabStripWidthEl.dataset.wired) {
-          tabStripWidthEl.dataset.wired = '1';
-          tabStripWidthEl.addEventListener('input', showWidth);
-        }
-      }
-      const tabHideDelayEl = byId('cfg-tab-hide-delay');
-      if (tabHideDelayEl) {
-        const rawDelay = config.general && config.general.tabHideDelayMs;
-        const delay = typeof rawDelay === 'number' && isFinite(rawDelay) ? rawDelay : 300;
-        tabHideDelayEl.value = String(Math.max(0, Math.min(1500, Math.round(delay / 50) * 50)));
-        const delayOut = byId('cfg-tab-hide-delay-value');
-        const showDelay = () => { if (delayOut) delayOut.textContent = tabHideDelayEl.value + 'ms'; };
-        showDelay();
-        if (!tabHideDelayEl.dataset.wired) {
-          tabHideDelayEl.dataset.wired = '1';
-          tabHideDelayEl.addEventListener('input', showDelay);
-        }
-      }
-      const tabHideDurEl = byId('cfg-tab-hide-duration');
-      if (tabHideDurEl) {
-        const rawDur = config.general && config.general.tabHideDurationMs;
-        const dur = typeof rawDur === 'number' && isFinite(rawDur) ? rawDur : 250;
-        tabHideDurEl.value = String(Math.max(100, Math.min(2000, Math.round(dur / 50) * 50)));
-        const durOut = byId('cfg-tab-hide-duration-value');
-        const showDur = () => { if (durOut) durOut.textContent = tabHideDurEl.value + 'ms'; };
-        showDur();
-        if (!tabHideDurEl.dataset.wired) {
-          tabHideDurEl.dataset.wired = '1';
-          tabHideDurEl.addEventListener('input', showDur);
-        }
-      }
-      const tabDockOsEl = byId('cfg-tab-dock-follow-os');
-      if (tabDockOsEl) tabDockOsEl.checked = !!(config.general && config.general.tabDockFollowOs);
-      const tabDockStrengthEl = byId('cfg-tab-dock-strength');
-      if (tabDockStrengthEl) {
-        const strength = (config.general && Number(config.general.tabDockStrength)) || 100;
-        tabDockStrengthEl.value = String(Math.max(20, Math.min(100, strength)));
-        if (tabDockEl) tabDockStrengthEl.disabled = !tabDockEl.checked;
-        if (tabDockOsEl && tabDockEl) tabDockOsEl.disabled = !tabDockEl.checked;
-        const out = byId('cfg-tab-dock-strength-value');
-        const show = () => { if (out) out.textContent = tabDockStrengthEl.value + '%'; };
-        show();
-        if (!tabDockStrengthEl.dataset.wired) {
-          tabDockStrengthEl.dataset.wired = '1';
-          tabDockStrengthEl.addEventListener('input', show);
-          if (tabDockEl) {
-            tabDockEl.addEventListener('change', () => {
-              tabDockStrengthEl.disabled = !tabDockEl.checked;
-              if (tabDockOsEl) tabDockOsEl.disabled = !tabDockEl.checked;
-            });
-          }
-        }
-      }
       setChecked('cfg-rewrite-history-link', config.general ? (config.general.rewriteHistoryLink !== false) : true);
 
       if (deps.syncTextProviderSelect) deps.syncTextProviderSelect();
@@ -349,7 +304,6 @@
       setVal('cfg-auto-base-url', (config.autocomplete && config.autocomplete.baseUrl) || 'http://localhost:11434');
       setVal('cfg-auto-model', (config.autocomplete && config.autocomplete.model) || 'qwen2.5:latest');
       setVal('cfg-auto-api-key', (config.autocomplete && config.autocomplete.apiKey) || '');
-      setVal('cfg-auto-delay', (config.autocomplete && config.autocomplete.delayMs) || 500);
       setVal('cfg-auto-tokens', (config.autocomplete && config.autocomplete.maxTokens) || 30);
       setChecked('cfg-action-intent-router', !(config.action && config.action.intentRouter === false));
       setVal('cfg-action-base-url', (config.action && config.action.baseUrl) || '');
@@ -366,36 +320,27 @@
       [['-rt', 'realtime'], ['-bt', 'batch']].forEach(([sfx, name]) => {
         const prof = win.VoiceProfiles
           ? win.VoiceProfiles.resolve(config.voice, name)
-          : { model: config.voice && config.voice.model, apiStyle: config.voice && config.voice.apiStyle };
+          : { model: config.voice && config.voice.model };
         setVal('cfg-voice-model' + sfx, prof.model || 'gemini-transcribe-1');
-        setVal('cfg-voice-api-style' + sfx, (prof.apiStyle === 'interactions' || prof.apiStyle === 'generateContent') ? prof.apiStyle : 'auto');
       });
       if (deps.listToText) {
         setVal('cfg-voice-language', deps.listToText(config.voice && config.voice.languageCodes, ', '));
         setVal('cfg-voice-vocabulary', deps.listToText(config.voice && config.voice.customVocabulary, '\n'));
       }
       setVal('cfg-voice-mode', (config.voice && config.voice.mode === 'verbatim') ? 'verbatim' : 'smart');
-      setVal('cfg-voice-silence', (config.voice && config.voice.silence_timeout_sec) || 5);
       setChecked('cfg-bar-voice', !(config.general && config.general.barVoice === false));
-      setVal('cfg-voice-bar-silence', (config.voice && config.voice.barSilenceSec) || 1.5);
       const voiceRefine = (config.voice && config.voice.refine) || {};
       setChecked('cfg-voice-refine-enabled', deps.voiceRefineEnabled ? deps.voiceRefineEnabled() : false);
       if (deps.initMeetingAudioSettings) deps.initMeetingAudioSettings();
       setVal('cfg-voice-refine-model', voiceRefine.model || 'gemini-flash-lite-latest');
-      setVal('cfg-voice-refine-timeout', voiceRefine.timeoutSec || 5);
       setVal('cfg-voice-prompt', (config.voice && config.voice.prompt) || '');
       const voiceCredentialHintEl = byId('cfg-voice-credential-hint');
       if (voiceCredentialHintEl) {
         voiceCredentialHintEl.classList.toggle('hidden', !!(config.voice && config.voice.apiKey));
       }
 
-      setVal('cfg-cli-model', (config.cli && config.cli.model) || '');
-      setVal('cfg-cli-base-url', (config.cli && config.cli.baseUrl) || '');
-      setVal('cfg-cli-api-key', (config.cli && config.cli.apiKey) || '');
-      setVal('cfg-cli-system-prompt', (config.cli && config.cli.systemPrompt) || '');
       setChecked('cfg-cli-open-new-tab', config.cli ? (config.cli.openResultInNewTab !== false) : true);
       if (deps.cliResultPlacement) setVal('cfg-cli-result-placement', deps.cliResultPlacement());
-      setChecked('cfg-cli-open-error-tab', config.cli ? (config.cli.openErrorInNewTab !== false) : true);
 
       setVal('cfg-image-api-key', (config.image && config.image.apiKey) || '');
       const imgModelInput = byId('cfg-image-model');
@@ -437,15 +382,12 @@
       setChecked('cfg-ai-correction', !config.general || config.general.aiCorrection !== false);
       setChecked('cfg-cursor-aura', !config.general || config.general.cursorAura !== false);
       setVal('cfg-comment-style', (config.general && config.general.commentStyle === 'block') ? 'block' : 'line');
-      setChecked('cfg-trim-webview', !config.general || config.general.trimWebViewWhenHidden !== false);
-      setChecked('cfg-webview-inproc-gpu', !!(config.general && config.general.webViewInProcessGpu === true));
       setChecked('cfg-tray-resident', !config.general || config.general.trayResident !== false);
       setChecked('cfg-split-view-on-startup', !!(config.general && config.general.splitViewOnStartup));
       if (deps.updateCheckAtStartup) setChecked('cfg-check-updates', deps.updateCheckAtStartup());
       if (deps.renderCloudConsentRow) deps.renderCloudConsentRow();
 
       setVal('cfg-scrap-dir', (config.scraps && config.scraps.scrapDir) || config.scrap_dir || '~/Documents/syki-sok/scraps');
-      setVal('cfg-max-pipe-size', (config.scraps && config.scraps.maxPipeSizeMB) || config.max_pipe_size_mb || 10);
 
       switchTab('general');
       updateProviderDetection();
@@ -469,7 +411,7 @@
         if (deps.updateShortcutLabels) deps.updateShortcutLabels();
       }, 20);
       setTimeout(() => {
-        const shown = [tabBtnGeneral, tabBtnModel, tabBtnAgent, tabBtnSync, tabBtnShortcuts].find(
+        const shown = [tabBtnGeneral, tabBtnModel, tabBtnMedia, tabBtnTools, tabBtnShortcuts].find(
           (b) => b && b.classList && b.classList.contains('active')
         );
         const target = shown || tabBtnGeneral;
