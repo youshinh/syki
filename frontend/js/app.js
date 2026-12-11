@@ -3884,6 +3884,8 @@
         return tTab ? tTab.path : '';
       },
       getDefaultAgent: () => (config && config.default_agent) || '',
+      getLanguage: () => (config && config.general && config.general.language) || 'ja',
+      confirm: (message, opts) => customConfirm(message, opts),
       t,
       copyTextToClipboard,
       onSessionsChanged: () => {
@@ -5837,8 +5839,12 @@
     const btnSend = document.getElementById('btn-pii-confirm-send');
     const btnCancel = document.getElementById('btn-pii-confirm-cancel');
     const btnClose = document.getElementById('btn-pii-confirm-close');
+    const rememberEl = document.getElementById('pii-confirm-remember');
     if (!modal || !summaryEl || !listEl || !previewEl || !btnSend || !btnCancel) {
       return Promise.resolve(null);
+    }
+    if (rememberEl) {
+      rememberEl.checked = false;
     }
     if (destEl) {
       destEl.textContent = formatPiiDestinationLabel(llmCfg);
@@ -5923,6 +5929,15 @@
           resolve({ accepted: false });
           return;
         }
+        if (rememberEl && rememberEl.checked && window.PiiMasker && typeof window.localStorage !== 'undefined') {
+          const current = window.PiiMasker.loadMaskSettings(window.localStorage);
+          window.PiiMasker.saveMaskSettings(window.localStorage, {
+            enabled: current.enabled,
+            confirmMode: 'auto',
+            groups: current.groups
+          });
+          syncPiiMaskSettingsUi();
+        }
         const sel = computeSelection();
         const sendHash = computePayloadFnv1a64(sel.nextText);
         resolve({
@@ -5965,7 +5980,10 @@
     if (l2 && l2.error) {
       // Fail-Closed: block cloud transmission if Layer 2 inspection errored
       if (typeof showMessage === 'function') {
-        showMessage(`機密検査(Layer 2)に失敗したためクラウド送信を中止しました: ${l2.error}`, 5000);
+        const blockedMsg = typeof t === 'function'
+          ? t('piiCheckFailedBlocked', { error: String(l2.error) })
+          : `端末内のプライバシー検査に失敗したためクラウド送信を中止しました: ${l2.error}`;
+        showMessage(blockedMsg, 5000);
       }
       return { prompt: raw, mappings: null, cancelled: true, error: l2.error };
     }
@@ -5985,6 +6003,26 @@
       return { prompt: raw, mappings: null, cancelled: false };
     }
     const previewHash = computePayloadFnv1a64(res.maskedText);
+    if (settings && settings.confirmMode === 'auto') {
+      const verifiedAutoHash = computePayloadFnv1a64(res.maskedText);
+      if (!previewHash || verifiedAutoHash !== previewHash) {
+        if (typeof showMessage === 'function') {
+          showMessage('送信前プレビューと送信内容のハッシュが一致しないため送信を中止しました', 5000);
+        }
+        return { prompt: raw, mappings: null, cancelled: true, error: 'PII payload hash mismatch' };
+      }
+      if (typeof showMessage === 'function') {
+        const toastMsg = typeof t === 'function'
+          ? t('piiAutoMaskedToast', { count: String(res.hitCount) })
+          : `送信前に機密情報を ${res.hitCount} 件自動でマスクしました`;
+        showMessage(toastMsg, 3000);
+      }
+      return {
+        prompt: res.maskedText,
+        mappings: Array.isArray(res.mappings) ? res.mappings : [],
+        cancelled: false
+      };
+    }
     const modalResult = await showPiiConfirmModalAsync(res, llmCfg);
     if (modalResult === null) {
       const mappings = Array.isArray(res.mappings) ? res.mappings : [];
@@ -7648,6 +7686,7 @@
     const nextEnabled = current.enabled === false;
     window.PiiMasker.saveMaskSettings(window.localStorage, {
       enabled: nextEnabled,
+      confirmMode: current.confirmMode,
       groups: current.groups
     });
     renderPiiStatus();
@@ -16530,17 +16569,20 @@ OUTPUT FORMAT:
   function applyPiiMaskDetailsState(enabled) {
     const detailsEl = document.getElementById('cfg-pii-details');
     const presetEl = document.getElementById('cfg-pii-preset');
+    const confirmModeEl = document.getElementById('cfg-pii-confirm-mode');
     if (detailsEl) {
       detailsEl.style.opacity = enabled ? '1' : '0.45';
       detailsEl.style.pointerEvents = enabled ? '' : 'none';
     }
     if (presetEl) presetEl.disabled = !enabled;
+    if (confirmModeEl) confirmModeEl.disabled = !enabled;
   }
 
   function syncPiiMaskSettingsUi() {
     if (!window.PiiMasker) return;
     const enabledEl = document.getElementById('cfg-pii-enabled');
     const presetEl = document.getElementById('cfg-pii-preset');
+    const confirmModeEl = document.getElementById('cfg-pii-confirm-mode');
     const keyEl = document.getElementById('cfg-pii-key');
     const entitiesEl = document.getElementById('cfg-pii-entities');
     const contactEl = document.getElementById('cfg-pii-contact');
@@ -16553,6 +16595,7 @@ OUTPUT FORMAT:
     const isEnabled = loaded.enabled !== false;
     if (enabledEl) enabledEl.checked = isEnabled;
     presetEl.value = loaded.preset;
+    if (confirmModeEl) confirmModeEl.value = loaded.confirmMode || 'ask';
     keyEl.checked = loaded.groups.key;
     entitiesEl.checked = loaded.groups.entities;
     contactEl.checked = loaded.groups.contact;
@@ -17681,6 +17724,7 @@ OUTPUT FORMAT:
 
     if (window.PiiMasker && typeof window.localStorage !== 'undefined') {
       const enabledEl = document.getElementById('cfg-pii-enabled');
+      const confirmModeEl = document.getElementById('cfg-pii-confirm-mode');
       const keyEl = document.getElementById('cfg-pii-key');
       const entitiesEl = document.getElementById('cfg-pii-entities');
       const contactEl = document.getElementById('cfg-pii-contact');
@@ -17690,6 +17734,7 @@ OUTPUT FORMAT:
       if (keyEl && entitiesEl && contactEl && idEl && finEl && techEl) {
         window.PiiMasker.saveMaskSettings(window.localStorage, {
           enabled: enabledEl ? enabledEl.checked : true,
+          confirmMode: confirmModeEl ? confirmModeEl.value : 'ask',
           groups: {
             key: keyEl.checked,
             entities: entitiesEl.checked,

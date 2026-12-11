@@ -428,8 +428,10 @@
             </button>
             <button id="btn-pty-link-to-left" class="btn-pane-icon hidden" data-i18n-title="agentLinkToNoteTitle" title="Insert Session Link to Left Note">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path>
-                <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                <polyline points="14 2 14 8 20 8"></polyline>
+                <polyline points="12 12 9 15 12 18"></polyline>
+                <line x1="15" y1="15" x2="9" y2="15"></line>
               </svg>
             </button>
             <button id="btn-pty-done-next" class="btn-pane-icon hidden" data-i18n-title="agentDoneNextTitle" title="Record Done / Next to Left Note">
@@ -440,7 +442,9 @@
             </button>
             <button id="btn-pty-sleep" class="btn-pane-icon hidden" data-i18n-title="agentSleepTitle" title="Sleep Session (Free Memory, Keep Resume)">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+                <circle cx="12" cy="12" r="9"></circle>
+                <line x1="10" y1="9" x2="10" y2="15"></line>
+                <line x1="14" y1="9" x2="14" y2="15"></line>
               </svg>
             </button>
             <button id="btn-pty-relay" class="btn-pane-icon hidden" data-i18n-title="agentRelayTitle" title="Relay Output to Another Session">
@@ -719,15 +723,15 @@
       <div class="menu-divider"></div>
       <div class="menu-item" id="ctx-harness-template">
         <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><polyline points="7 9 9 11 13 7"/><line x1="7" y1="15" x2="17" y2="15"/></svg>
-        <span class="menu-label" data-i18n="ctxHarnessTemplate">Insert Harness Task Template</span>
+        <span class="menu-label" data-i18n="ctxHarnessTemplate">Insert Autonomous Task Template</span>
       </div>
       <div class="menu-item" id="ctx-harness-start">
         <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-        <span class="menu-label" data-i18n="ctxHarnessStart">Start Autonomous Harness Loop</span>
+        <span class="menu-label" data-i18n="ctxHarnessStart">Start Autonomous Task Loop</span>
       </div>
       <div class="menu-item hidden" id="ctx-harness-stop">
         <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>
-        <span class="menu-label" data-i18n="ctxHarnessStop">Stop Autonomous Loop</span>
+        <span class="menu-label" data-i18n="ctxHarnessStop">Stop Autonomous Task Loop</span>
       </div>
       <div class="menu-item" id="ctx-session-dispatch">
         <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
