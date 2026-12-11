@@ -66,7 +66,7 @@ body.dark-theme {
   --tab-hit-w: 36px;
   --tab-open-w: 200px;
   --tab-h: 30px;
-  --tab-h-min: 20px;
+  --tab-h-min: var(--target-min);
   --tab-dot: 5px;
   --tab-open-ms: 220ms;
   --tab-open-delay: 120ms;
@@ -319,8 +319,8 @@ body.dark-theme {
   cursor: help;
 }
 
-/* The close mark is there for the row under the pointer, the keyboard's row and the selected one; the row is its height and 24px
-   wide (the ::before reaches 6px further each way), so it is never aimed at by a hair. */
+/* The close mark is there for the row under the pointer, the keyboard's row and the selected one; its native bounding box meets
+   --target-min (24px x 24px, WCAG 2.2 SC 2.5.8 / Technique C42) without a pseudo-element hit-box expansion. */
 .tab-item .tab-close {
   position: relative;
   flex: none;
@@ -328,13 +328,15 @@ body.dark-theme {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: var(--target-min);
+  height: var(--target-min);
+  min-width: var(--target-min);
+  min-height: var(--target-min);
   padding: 0;
   border: 0;
   border-radius: 50%;
   background: transparent;
-  margin-right: 4px;
+  margin-right: 2px;
   font-size: 14px;
   line-height: 1;
   color: inherit;
@@ -342,11 +344,6 @@ body.dark-theme {
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.15s ease var(--tab-delay), background-color 0.12s ease, color 0.12s ease;
-}
-.tab-item .tab-close::before {
-  content: '';
-  position: absolute;
-  inset: -4px;
 }
 .tab-index:is(:hover, :focus-within) .tab-item:is(:hover, :focus-visible, :focus-within, .active) .tab-close {
   opacity: 1;
@@ -483,7 +480,7 @@ body.dark-theme {
   margin: 0 0 0 6px;
 }
 .tab-index[data-side="right"] .tab-item .tab-close {
-  margin: 0 0 0 4px;
+  margin: 0 0 0 2px;
 }
 
 /* The text keeps its place: the number gutter and the text of the left page start after the strip, so the strip never covers a
@@ -1698,8 +1695,10 @@ body:not([data-view="side"]) #btn-secondary-sync {
   position: absolute;
   right: 110px;
   z-index: 7;
-  width: 26px;
-  height: 22px;
+  min-width: var(--target-min);
+  width: 28px;
+  min-height: var(--target-min);
+  height: var(--target-min);
   padding: 0;
   align-items: center;
   justify-content: center;
