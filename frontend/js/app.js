@@ -7487,6 +7487,120 @@
     }
   }
 
+  let htmlExportLoadingPromise = null;
+  async function ensureHtmlExport() {
+    if (window.HtmlExport) return window.HtmlExport;
+    if (!htmlExportLoadingPromise) {
+      htmlExportLoadingPromise = loadScript('js/html_export.js').then(() => window.HtmlExport).catch((err) => {
+        htmlExportLoadingPromise = null;
+        throw err;
+      });
+    }
+    return htmlExportLoadingPromise;
+  }
+
+  async function renderMarkdownForExport(rawContent) {
+    await ensureRendererLibraries();
+    let rawText = rawContent == null ? '' : String(rawContent);
+    if (window.HtmlComments && rawText.indexOf('<!--') !== -1) {
+      rawText = window.HtmlComments.removeComments(rawText);
+    }
+    if (window.FileAnchor && typeof window.FileAnchor.stripHistoryLinks === 'function') {
+      rawText = window.FileAnchor.stripHistoryLinks(rawText);
+    }
+    if (mdInstance) {
+      return mdInstance.render(rawText);
+    }
+    return '<pre>' + escapeHtml(rawText) + '</pre>';
+  }
+
+  async function exportHtml() {
+    const tab = getActiveTab();
+    if (!tab) return;
+    const editor = getActiveEditor();
+    if (editor) tab.content = editor.value;
+
+    try {
+      const [htmlExport, bodyHtml] = await Promise.all([
+        ensureHtmlExport(),
+        renderMarkdownForExport(tab.content)
+      ]);
+      const baseTitle = (tab.title || t('untitled')).replace(/\.(md|markdown|txt)$/i, '');
+      const defaultHtmlName = baseTitle + '.html';
+      const lang = (config && config.general && config.general.language) || (document.documentElement && document.documentElement.lang) || 'en';
+      const htmlDoc = htmlExport.buildHtmlDocument(bodyHtml, baseTitle, { styled: true, lang });
+
+      if (!window.backend || typeof window.backend.exportHtmlAs !== 'function') {
+        const blob = new Blob([htmlDoc], { type: 'text/html;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = defaultHtmlName;
+        link.style.display = 'none';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showMessage(`${t('exportHtmlSuccess')}${defaultHtmlName}`, 3000);
+        return;
+      }
+
+      const res = await withNativeDialog(() => window.backend.exportHtmlAs(htmlDoc, defaultHtmlName));
+      if (res && res.path) {
+        showMessage(`${t('exportHtmlSuccess')}${res.title || defaultHtmlName}`, 3000);
+      }
+    } catch (e) {
+      showMessage(`${t('exportHtmlError')}${goErr(e.message || e)}`, 4000, { important: true });
+    }
+  }
+
+  async function copyAsRichText() {
+    const tab = getActiveTab();
+    if (!tab) return;
+    const editor = getActiveEditor();
+    if (editor) tab.content = editor.value;
+
+    const hasSelection = editor && editor.selectionStart !== editor.selectionEnd;
+    const sourceText = hasSelection ? editor.value.slice(editor.selectionStart, editor.selectionEnd) : tab.content;
+
+    try {
+      const [htmlExport, bodyHtml] = await Promise.all([
+        ensureHtmlExport(),
+        renderMarkdownForExport(sourceText)
+      ]);
+      const copied = await htmlExport.copyRichTextToClipboard(bodyHtml, sourceText);
+      if (copied) {
+        showMessage(t('copyRichTextSuccess'), 2500);
+      } else {
+        showMessage(t('copyRichTextError'), 3500, { important: true });
+      }
+    } catch (e) {
+      showMessage(`${t('copyRichTextError')}: ${goErr(e.message || e)}`, 4000, { important: true });
+    }
+  }
+
+  async function copyAsHtmlCode() {
+    const tab = getActiveTab();
+    if (!tab) return;
+    const editor = getActiveEditor();
+    if (editor) tab.content = editor.value;
+
+    const hasSelection = editor && editor.selectionStart !== editor.selectionEnd;
+    const sourceText = hasSelection ? editor.value.slice(editor.selectionStart, editor.selectionEnd) : tab.content;
+
+    try {
+      const bodyHtml = await renderMarkdownForExport(sourceText);
+      const copied = await copyTextToClipboard(bodyHtml);
+      if (copied) {
+        showMessage(t('copyHtmlCodeSuccess'), 2500);
+      } else {
+        showMessage(t('copyHtmlCodeError'), 3500, { important: true });
+      }
+    } catch (e) {
+      showMessage(`${t('copyHtmlCodeError')}: ${goErr(e.message || e)}`, 4000, { important: true });
+    }
+  }
+
   // Workspace Notes for Ambient Context & Search
   let workspaceRootPath = '';
   let workspaceNotes = [];
@@ -12219,6 +12333,27 @@ OUTPUT FORMAT:
         action: () => exportPlainText()
       },
       {
+        id: 'cmd_export_html',
+        title: t('cmdPaletteExportHtml'),
+        desc: t('cmdPaletteExportHtmlDesc'),
+        iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>',
+        action: () => exportHtml()
+      },
+      {
+        id: 'cmd_copy_rich_text',
+        title: t('cmdPaletteCopyRichText'),
+        desc: t('cmdPaletteCopyRichTextDesc'),
+        iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+        action: () => copyAsRichText()
+      },
+      {
+        id: 'cmd_copy_html_code',
+        title: t('cmdPaletteCopyHtmlCode'),
+        desc: t('cmdPaletteCopyHtmlCodeDesc'),
+        iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>',
+        action: () => copyAsHtmlCode()
+      },
+      {
         id: 'cmd_toggle_zen',
         title: t('cmdPaletteToggleZen'),
         desc: t('cmdPaletteToggleZenDesc', { sc: getShortcutDisplay('zenMode', isMac ? 'Ctrl+Cmd+Z' : 'Shift+F11') }),
@@ -14660,6 +14795,20 @@ OUTPUT FORMAT:
     contextMenu.classList.add('hidden');
     exportPlainText();
   };
+  const ctxExportHtml = document.getElementById('ctx-export-html');
+  if (ctxExportHtml) {
+    ctxExportHtml.onclick = () => {
+      contextMenu.classList.add('hidden');
+      exportHtml();
+    };
+  }
+  const ctxCopyRichText = document.getElementById('ctx-copy-rich-text');
+  if (ctxCopyRichText) {
+    ctxCopyRichText.onclick = () => {
+      contextMenu.classList.add('hidden');
+      copyAsRichText();
+    };
+  }
   document.getElementById('ctx-cut').onclick = () => {
     contextMenu.classList.add('hidden');
     document.execCommand('cut');
