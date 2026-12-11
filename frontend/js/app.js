@@ -130,8 +130,8 @@
 
   let config = {
     text: {
-      baseUrl: 'http://localhost:11434',
-      model: 'qwen2.5:latest',
+      baseUrl: '',
+      model: '',
       apiKey: '',
       systemPrompt: 'You are a helpful assistant. Provide concise, accurate markdown responses.'
     },
@@ -148,9 +148,9 @@
       maxOutputChars: 0
     },
     autocomplete: {
-      enabled: true,
-      baseUrl: 'http://localhost:11434',
-      model: 'qwen2.5:latest',
+      enabled: false,
+      baseUrl: '',
+      model: '',
       apiKey: '',
       delayMs: 500,
       maxTokens: 30
@@ -188,7 +188,7 @@
       resultPlacement: 'below'
     },
     action: {
-      enabled: true,
+      enabled: false,
       intentRouter: true,
       baseUrl: 'https://openrouter.ai/api/v1',
       model: 'gemini-decision-1',
@@ -9319,8 +9319,10 @@
     if (barVoice) barVoice.refresh(); // the voice button shows when the setting and the page allow it
     inlinePromptBar.classList.toggle('inline-prompt-rewrite', isRewrite);
     syncInlinePromptBadgeA11y();
-    setInlinePromptSetupState(!llmReady);
-    setInlinePromptChoiceState(llmReady && aiChoiceNeeded());
+    const showChoice = (!llmReady && aiChoiceNeeded()) || liteDownloading;
+    setInlinePromptSetupState(!llmReady && !showChoice);
+    setInlinePromptChoiceState(showChoice);
+    if (btnInlinePromptSend) btnInlinePromptSend.disabled = !llmReady || liteDownloading;
     setInlinePromptError(null);
     setInlinePromptConsent(false);
     // The instruction typed before the bar was left for Settings (and the model fixed there) comes back once, for the same note and mode.
@@ -9565,11 +9567,14 @@
     if (btnInlinePromptSend) btnInlinePromptSend.disabled = !!needed;
   }
 
-  // The one-time model choice (first_run.js; docs/design/first-run.md, UX review A2): the first time the bar opens with the untouched
-  // default model (local Ollama, qwen2.5) and no choice made yet, it offers: set up a local model, use a cloud key, or later. Once
-  // general.aiChoiceMade is set this is one flag test per open.
+  // The one-time model choice (first_run.js; docs/design/first-run.md, UX review A2): the first time the bar opens while no
+  // text model is set up yet and no choice was made, it offers: install syki-lite, connect Ollama, use a cloud key, or later.
+  // Once general.aiChoiceMade is set this is one flag test per open.
   function aiChoiceNeeded() {
-    return !!(window.FirstRun && window.FirstRun.shouldOfferAiChoice(config.general, config.text));
+    if (window.FirstRun) return !!window.FirstRun.shouldOfferAiChoice(config.general, config.text);
+    if (config.general && config.general.aiChoiceMade) return false;
+    const tcfg = config.text || {};
+    return !String(tcfg.baseUrl || '').trim() && !String(tcfg.model || '').trim() && !String(tcfg.apiKey || '').trim();
   }
 
   function setInlinePromptChoiceState(on) {
@@ -9584,12 +9589,20 @@
     savePersistentConfig();
   }
 
-  // Settings > AI Models with the part the person chose in view: the card that installs a local model ('local'), or the Text model
-  // fields - URL, name and key - ('cloud': the key gets the focus; 'text': the first field, for "no model is set up yet", where
-  // nothing says which kind of model it will be). Sections the compact view folded are opened first.
+  // Settings > AI Models with the part the person chose in view: 'local' selects Ollama and focuses the model field,
+  // 'cloud' selects Gemini and focuses the API key field, and 'text' focuses the base URL field. Sections the compact view
+  // folded are opened first.
   async function openAiModelsSettings(part) {
     closeAskBarForSettings();
     await openSettings('model');
+    const provSel = document.getElementById('cfg-text-provider');
+    if (provSel && (part === 'local' || part === 'cloud')) {
+      const targetProvider = part === 'local' ? 'ollama' : 'gemini';
+      if (provSel.value !== targetProvider) {
+        provSel.value = targetProvider;
+      }
+      provSel.dispatchEvent(new Event('change', { bubbles: true }));
+    }
     const anchor = document.getElementById('cfg-base-url');
     if (anchor) {
       for (let n = anchor; n; n = n.parentElement) {
@@ -9600,7 +9613,8 @@
     }
     // openSettings() moves focus to its first tab after 50 ms; the field the person asked for gets it after that.
     setTimeout(() => {
-      const field = document.getElementById(part === 'cloud' ? 'cfg-api-key' : 'cfg-base-url');
+      const targetId = part === 'cloud' ? 'cfg-api-key' : (part === 'local' ? 'cfg-model' : 'cfg-base-url');
+      const field = document.getElementById(targetId);
       if (field) field.focus({ preventScroll: true });
     }, 80);
   }
@@ -10208,9 +10222,70 @@
     };
   }
   if (btnInlinePromptClose) btnInlinePromptClose.onclick = closeInlinePromptBar;
+  const btnAiChoiceLite = document.getElementById('btn-ai-choice-lite');
   const btnAiChoiceLocal = document.getElementById('btn-ai-choice-local');
   const btnAiChoiceCloud = document.getElementById('btn-ai-choice-cloud');
   const btnAiChoiceLater = document.getElementById('btn-ai-choice-later');
+  const btnAiChoiceLiteCancel = document.getElementById('btn-ai-choice-lite-cancel');
+  const inlinePromptChoiceActions = document.getElementById('inline-prompt-choice-actions');
+  const inlinePromptLiteProgress = document.getElementById('inline-prompt-lite-progress');
+  const inlinePromptLiteStatus = document.getElementById('inline-prompt-lite-status');
+  const inlinePromptLiteBar = document.getElementById('inline-prompt-lite-bar');
+
+  function setInlineLiteInstallUi(opts) {
+    const o = opts || {};
+    const active = !!o.active;
+    if (inlinePromptChoiceActions) inlinePromptChoiceActions.classList.toggle('hidden', active);
+    if (inlinePromptLiteProgress) inlinePromptLiteProgress.classList.toggle('hidden', !active && !o.statusText);
+    if (inlinePromptLiteStatus && typeof o.statusText === 'string') {
+      inlinePromptLiteStatus.textContent = o.statusText;
+    }
+    if (inlinePromptLiteBar) {
+      inlinePromptLiteBar.classList.toggle('hidden', !active);
+      if (typeof o.pct === 'number') inlinePromptLiteBar.value = o.pct;
+    }
+    if (btnAiChoiceLiteCancel) btnAiChoiceLiteCancel.classList.toggle('hidden', !active);
+  }
+
+  if (btnAiChoiceLite) {
+    btnAiChoiceLite.onclick = async () => {
+      const preset = TEXT_PROVIDER_PRESETS['syki-lite'];
+      if (preset) {
+        if (!config.text) config.text = {};
+        config.text.baseUrl = preset.baseUrl;
+        config.text.model = preset.defaultModel;
+        config.text.apiKey = '';
+      }
+      if (!config.general) config.general = {};
+      config.general.aiChoiceMade = true;
+      savePersistentConfig();
+      const model = (preset && preset.defaultModel) || 'syki-lite-v5';
+      if (window.backend && window.backend.installLiteAsync) {
+        liteInstallReqId = 'lite_' + Date.now();
+        liteDownloading = true;
+        liteInstallFromAskBar = true;
+        setInlinePromptSetupState(false);
+        setInlinePromptChoiceState(true);
+        if (btnInlinePromptSend) btnInlinePromptSend.disabled = true;
+        setInlineLiteInstallUi({ active: true, pct: 0, statusText: t('aiChoiceLitePreparing', { model }) });
+        await window.backend.installLiteAsync(liteInstallReqId, model, '');
+      } else {
+        setInlinePromptChoiceState(false);
+        setInlinePromptSetupState(false);
+        refreshStatusAI();
+        updateAskDestination(true);
+        if (btnInlinePromptSend) btnInlinePromptSend.disabled = false;
+        if (inlinePromptInput) inlinePromptInput.focus();
+      }
+    };
+  }
+  if (btnAiChoiceLiteCancel) {
+    btnAiChoiceLiteCancel.onclick = async () => {
+      if (window.backend && window.backend.cancelLiteInstall) {
+        await window.backend.cancelLiteInstall();
+      }
+    };
+  }
   if (btnAiChoiceLocal) btnAiChoiceLocal.onclick = () => { markAiChoiceMade(); openAiModelsSettings('local'); };
   if (btnAiChoiceCloud) btnAiChoiceCloud.onclick = () => { markAiChoiceMade(); openAiModelsSettings('cloud'); };
   if (btnAiChoiceLater) btnAiChoiceLater.onclick = () => { markAiChoiceMade(); if (inlinePromptInput) inlinePromptInput.focus(); };
@@ -15991,6 +16066,7 @@ OUTPUT FORMAT:
 
   let liteDownloading = false;
   let liteInstallReqId = '';
+  let liteInstallFromAskBar = false;
 
   async function refreshLiteLocalUi() {
     const box = document.getElementById('syki-lite-local-box');
@@ -16021,20 +16097,41 @@ OUTPUT FORMAT:
   window.__onLiteInstall = function (reqId, stage, state, done, total, message) {
     if (liteInstallReqId && reqId && reqId !== liteInstallReqId) return;
     const statusEl = document.getElementById('lite-local-status');
+    const updateInline = liteInstallFromAskBar || isAskBarOpen();
     if (state === 'progress') {
       const pct = total > 0 ? Math.min(99, Math.floor((done / total) * 100)) : 0;
       const mb = Math.round((done || 0) / (1024 * 1024));
       if (statusEl) statusEl.textContent = `ダウンロード中 (${message || stage}): ${pct}% (${mb} MB)`;
+      if (updateInline) {
+        setInlinePromptChoiceState(true);
+        setInlineLiteInstallUi({ active: true, pct, statusText: t('aiChoiceLiteProgress', { stage: message || stage || 'model', pct, mb }) });
+      }
       return;
     }
     liteDownloading = false;
+    const fromAskBar = liteInstallFromAskBar;
+    liteInstallFromAskBar = false;
     if (state === 'completed') {
       if (statusEl) statusEl.textContent = `導入完了: ${message || 'syki-lite'}（5分無通信で自動スリープ）`;
-      invalidateLocalAiCapabilitiesCache(); showMessage('syki-lite モデルのダウンロードが完了しました', 3000);
+      invalidateLocalAiCapabilitiesCache();
+      refreshStatusAI();
+      updateAskDestination(true);
+      setInlineLiteInstallUi({ active: false, statusText: '' });
+      setInlinePromptChoiceState(false);
+      setInlinePromptSetupState(!isLlmConfigured(false));
+      if (btnInlinePromptSend) btnInlinePromptSend.disabled = !isLlmConfigured(false);
+      showMessage(t('aiChoiceLiteDone'), 3000);
+      if (fromAskBar && isAskBarOpen() && inlinePromptInput) inlinePromptInput.focus();
     } else if (state === 'canceled') {
       if (statusEl) statusEl.textContent = 'ダウンロードをキャンセルしました';
+      if (updateInline) {
+        setInlineLiteInstallUi({ active: false, statusText: t('aiChoiceLiteCanceled') });
+      }
     } else {
       if (statusEl) statusEl.textContent = `失敗: ${message || 'unknown error'}`;
+      if (updateInline) {
+        setInlineLiteInstallUi({ active: false, statusText: t('aiChoiceLiteFailed', { err: message || 'unknown error' }) });
+      }
     }
     refreshLiteLocalUi();
   };
