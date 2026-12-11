@@ -899,6 +899,9 @@
   const helpMenuUpdate = document.getElementById('help-menu-update');
   const helpMenuUpdateText = document.getElementById('help-menu-update-text');
   const btnHelpMenuNotes = document.getElementById('help-menu-notes');
+  const btnHelpMenuWelcome = document.getElementById('help-menu-welcome');
+  const btnHelpMenuShortcuts = document.getElementById('help-menu-shortcuts');
+  const btnHelpMenuManual = document.getElementById('help-menu-manual');
   const btnHelpMenuAbout = document.getElementById('help-menu-about');
 
   const getPaneGeneral = () => document.getElementById('pane-general');
@@ -9787,8 +9790,12 @@
 
   // The one-time model choice (first_run.js; docs/design/first-run.md, UX review A2): the first time the bar opens while no
   // text model is set up yet and no choice was made, it offers: install syki-lite, connect Ollama, use a cloud key, or later.
-  // Once general.aiChoiceMade is set this is one flag test per open.
+  // Clicking "Later" dismisses for the current session only; general.aiChoiceMade is persisted once the user saves a configured
+  // model in Settings or runs an Ask AI query.
+  let aiChoiceDismissedForSession = false;
+
   function aiChoiceNeeded() {
+    if (aiChoiceDismissedForSession) return false;
     if (window.FirstRun) return !!window.FirstRun.shouldOfferAiChoice(config.general, config.text);
     if (config.general && config.general.aiChoiceMade) return false;
     const tcfg = config.text || {};
@@ -9799,39 +9806,48 @@
     if (inlinePromptChoice) inlinePromptChoice.classList.toggle('hidden', !on);
   }
 
-  // Any answer to the choice - or going ahead with the default by running the bar - is remembered in general.aiChoiceMade.
+  // Persist general.aiChoiceMade once the user completes setup or runs an Ask AI query.
   function markAiChoiceMade() {
+    aiChoiceDismissedForSession = true;
     setInlinePromptChoiceState(false);
     if (!config.general || config.general.aiChoiceMade === true) return;
     config.general.aiChoiceMade = true;
     savePersistentConfig();
   }
 
-  // Settings > AI Models with the part the person chose in view: 'local' selects Ollama and focuses the model field,
-  // 'cloud' selects Gemini and focuses the API key field, and 'text' focuses the base URL field. Sections the compact view
-  // folded are opened first.
+  const LOCAL_OR_UNSET_TEXT_PROVIDERS = new Set(['', 'custom', 'syki-lite', 'ollama', 'lmstudio']);
+
+  // Settings > AI Models with the connection card in view: 'local' scrolls the provider card into view, refreshes the
+  // syki-lite box, and focuses #cfg-text-provider; 'cloud' scrolls the same card into view and focuses #cfg-text-provider
+  // when a local/unset provider is active or #cfg-api-key when a cloud provider is already selected.
   async function openAiModelsSettings(part) {
     closeAskBarForSettings();
     await openSettings('model');
     const provSel = document.getElementById('cfg-text-provider');
-    if (provSel && (part === 'local' || part === 'cloud')) {
-      const targetProvider = part === 'local' ? 'ollama' : 'gemini';
-      if (provSel.value !== targetProvider) {
-        provSel.value = targetProvider;
-      }
-      provSel.dispatchEvent(new Event('change', { bubbles: true }));
+    if (part === 'local' && typeof refreshLiteLocalUi === 'function') {
+      refreshLiteLocalUi();
     }
-    const anchor = document.getElementById('cfg-base-url');
+    const anchor = (part === 'local' || part === 'cloud')
+      ? ((provSel && provSel.closest && provSel.closest('.ai-frame-card')) || provSel || document.getElementById('cfg-base-url'))
+      : document.getElementById('cfg-base-url');
     if (anchor) {
       for (let n = anchor; n; n = n.parentElement) {
         if (n.tagName === 'DETAILS') n.open = true;
       }
-      const block = anchor.parentElement ? anchor.parentElement : anchor;
+      const block = (anchor.classList && anchor.classList.contains('ai-frame-card'))
+        ? anchor
+        : (anchor.parentElement ? anchor.parentElement : anchor);
       if (typeof block.scrollIntoView === 'function') block.scrollIntoView({ block: 'start' });
     }
     // openSettings() moves focus to its first tab after 50 ms; the field the person asked for gets it after that.
     setTimeout(() => {
-      const targetId = part === 'cloud' ? 'cfg-api-key' : (part === 'local' ? 'cfg-model' : 'cfg-base-url');
+      let targetId = 'cfg-base-url';
+      if (part === 'local') {
+        targetId = 'cfg-text-provider';
+      } else if (part === 'cloud') {
+        const curProv = provSel ? String(provSel.value || '').trim() : '';
+        targetId = LOCAL_OR_UNSET_TEXT_PROVIDERS.has(curProv) ? 'cfg-text-provider' : 'cfg-api-key';
+      }
       const field = document.getElementById(targetId);
       if (field) field.focus({ preventScroll: true });
     }, 80);
@@ -10057,8 +10073,8 @@
       showMessage(t('askTargetMoved'), 5000);
       return;
     }
-    // Going ahead with the default model answers the one-time choice too.
-    if ((instruction || ctx.target.text) && aiChoiceNeeded()) markAiChoiceMade();
+    // Running an Ask AI query retires the one-time setup choice permanently.
+    if ((instruction || ctx.target.text) && config.general && config.general.aiChoiceMade !== true) markAiChoiceMade();
 
     // Collect-only mode: the caller turns the instruction into a task line and runs it.
     if (ctx.onSubmit) {
@@ -10504,9 +10520,15 @@
       }
     };
   }
-  if (btnAiChoiceLocal) btnAiChoiceLocal.onclick = () => { markAiChoiceMade(); openAiModelsSettings('local'); };
-  if (btnAiChoiceCloud) btnAiChoiceCloud.onclick = () => { markAiChoiceMade(); openAiModelsSettings('cloud'); };
-  if (btnAiChoiceLater) btnAiChoiceLater.onclick = () => { markAiChoiceMade(); if (inlinePromptInput) inlinePromptInput.focus(); };
+  if (btnAiChoiceLocal) btnAiChoiceLocal.onclick = () => { openAiModelsSettings('local'); };
+  if (btnAiChoiceCloud) btnAiChoiceCloud.onclick = () => { openAiModelsSettings('cloud'); };
+  if (btnAiChoiceLater) {
+    btnAiChoiceLater.onclick = () => {
+      aiChoiceDismissedForSession = true;
+      setInlinePromptChoiceState(false);
+      if (inlinePromptInput) inlinePromptInput.focus();
+    };
+  }
 
   // --- Command bar (Ctrl+E): a shell filter over the selection, or AI that writes the command ---
   const CLI_PRESET_SNIPPETS = [
@@ -12111,6 +12133,20 @@ OUTPUT FORMAT:
         desc: t('cmdPaletteAboutDesc'),
         iconSvg: icon('<circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>'),
         action: () => openAboutDialog()
+      },
+      {
+        id: 'cmd_welcome_note',
+        title: t('cmdPaletteWelcomeNote'),
+        desc: t('cmdPaletteWelcomeNoteDesc'),
+        iconSvg: icon('<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>'),
+        action: () => openWelcomeNoteTab()
+      },
+      {
+        id: 'cmd_online_manual',
+        title: t('cmdPaletteOnlineManual'),
+        desc: t('cmdPaletteOnlineManualDesc'),
+        iconSvg: icon('<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/>'),
+        action: () => openOnlineManual()
       },
       {
         id: 'cmd_save',
@@ -18191,6 +18227,16 @@ OUTPUT FORMAT:
       updateShortcutLabels();
     }
 
+    // Persist aiChoiceMade once Settings is saved with a configured text model.
+    const textModelConfigured = window.FirstRun
+      ? !window.FirstRun.isDefaultTextModel(config.text)
+      : !!(config.text.baseUrl || config.text.model || config.text.apiKey);
+    if (textModelConfigured && config.general && config.general.aiChoiceMade !== true) {
+      config.general.aiChoiceMade = true;
+      aiChoiceDismissedForSession = true;
+      setInlinePromptChoiceState(false);
+    }
+
     // Optimistic UI: the modal closes at once, the write runs in the background. The "saved" toast waits for the write: when
     // config.json cannot be written, savePersistentConfig has already said so and this toast must not.
     closeSettings();
@@ -19105,6 +19151,47 @@ OUTPUT FORMAT:
   // the first note is still empty, and there is no session, workspace folder or start-up file, that note becomes an editable Welcome
   // note and general.welcomeShown is written so it never comes back. Any later start costs one boolean test; a note the person has
   // already typed into is never replaced.
+  function welcomeNoteKeys() {
+    const shortcut = (action) => {
+      const sc = getEffectiveShortcut(action);
+      return sc ? formatShortcutForDisplay(sc) : '';
+    };
+    return {
+      ask: shortcut('inlinePrompt'),
+      palette: shortcut('quickPick'),
+      settings: shortcut('openSettings'),
+      search: shortcut('searchScraps'),
+      preview: shortcut('togglePreview'),
+      save: shortcut('saveFile'),
+      scrapDir: (config.scraps && config.scraps.scrapDir) || ''
+    };
+  }
+
+  // Open a fresh editable Welcome scratch tab on demand (Help menu / Command Palette).
+  // Never overwrites the active tab and never modifies config.general.welcomeShown.
+  async function openWelcomeNoteTab() {
+    await ensureFeature('ai');
+    const FR = window.FirstRun;
+    if (!FR || typeof FR.welcomeNote !== 'function') return null;
+    const note = FR.welcomeNote(config.general.language, welcomeNoteKeys());
+    if (isPreviewMode) {
+      await togglePreview();
+    }
+    const tab = createTab(note.title, note.content, '');
+    if (tab) {
+      tab.isAutoTitle = false;
+      tab.isDirty = false;
+      tab.cursorPos = note.cursorPos;
+      const ed = editorForTab(tab.id);
+      if (ed && typeof ed.setSelectionRange === 'function') {
+        ed.setSelectionRange(note.cursorPos, note.cursorPos);
+        ed.scrollTop = 0;
+      }
+      renderTabs();
+    }
+    return tab;
+  }
+
   function showWelcomeOnFirstRun(signals) {
     const FR = window.FirstRun;
     // Every start after the first ends here: a config.json exists (true), or the backend could not say (null).
@@ -19117,19 +19204,7 @@ OUTPUT FORMAT:
     if (!FR.isFirstRun(Object.assign({ welcomeShown: welcomeShown, localConfigFound: localConfigFound }, signals))) return false;
     if (tabs.length !== 1 || !FR.isUntouchedNewTab(tabs[0], editorEl.value)) return false;
 
-    const shortcut = (action) => {
-      const sc = getEffectiveShortcut(action);
-      return sc ? formatShortcutForDisplay(sc) : '';
-    };
-    const note = FR.welcomeNote(config.general.language, {
-      ask: shortcut('inlinePrompt'),
-      palette: shortcut('quickPick'),
-      settings: shortcut('openSettings'),
-      search: shortcut('searchScraps'),
-      preview: shortcut('togglePreview'),
-      save: shortcut('saveFile'),
-      scrapDir: (config.scraps && config.scraps.scrapDir) || ''
-    });
+    const note = FR.welcomeNote(config.general.language, welcomeNoteKeys());
     const tab = tabs[0];
     tab.title = note.title;
     tab.isAutoTitle = false;
@@ -19790,7 +19865,19 @@ OUTPUT FORMAT:
     });
   }
 
-  // The Help button opens a small menu under itself: the online manual, the release notes when an update is known, About syki::sok.
+  function onlineManualUrl() {
+    const lang = (config.general && config.general.language) || 'en';
+    return lang === 'ja'
+      ? 'https://github.com/youshinh/syki/blob/main/README.ja.md'
+      : 'https://github.com/youshinh/syki/blob/main/README.md';
+  }
+
+  function openOnlineManual() {
+    openExternalUrl(onlineManualUrl());
+  }
+
+  // The Help button opens a small menu under itself: Welcome note, keyboard shortcuts, online manual,
+  // release notes when an update is known, and About syki::sok.
   let helpMenuHandlers = null;
 
   function isHelpMenuOpen() {
@@ -19808,22 +19895,34 @@ OUTPUT FORMAT:
     }
     if (refocus) {
       const helpRect = btnHelp && typeof btnHelp.getBoundingClientRect === 'function' ? btnHelp.getBoundingClientRect() : null;
-      const target = (helpRect && (helpRect.width || helpRect.height)) ? btnHelp : btnHeaderMore;
+      const moreRect = btnHeaderMore && typeof btnHeaderMore.getBoundingClientRect === 'function' ? btnHeaderMore.getBoundingClientRect() : null;
+      const target = (helpRect && (helpRect.width || helpRect.height))
+        ? btnHelp
+        : ((moreRect && (moreRect.width || moreRect.height)) ? btnHeaderMore : getActiveEditor());
       if (target && typeof target.focus === 'function') target.focus();
     }
   }
 
   function openHelpMenu() {
-    // A Help button the toolbar layout has hidden (or a page without the menu markup) has nothing to anchor a menu to:
-    // on narrow viewports where Help lives in the header overflow menu, anchor to #btn-header-more instead.
-    let rect = (helpMenu && btnHelp && typeof btnHelp.getBoundingClientRect === 'function') ? btnHelp.getBoundingClientRect() : null;
-    if ((!rect || (!rect.width && !rect.height)) && helpMenu && btnHeaderMore && typeof btnHeaderMore.getBoundingClientRect === 'function') {
+    if (!helpMenu) {
+      openAboutDialog();
+      return;
+    }
+    // Anchor under #btn-help when visible, #btn-header-more on narrow viewports, or the top-right corner of #header
+    // if the user manually hid #btn-help in toolbar customization.
+    let rect = (btnHelp && typeof btnHelp.getBoundingClientRect === 'function') ? btnHelp.getBoundingClientRect() : null;
+    if ((!rect || (!rect.width && !rect.height)) && btnHeaderMore && typeof btnHeaderMore.getBoundingClientRect === 'function') {
       const moreRect = btnHeaderMore.getBoundingClientRect();
       if (moreRect && (moreRect.width || moreRect.height)) rect = moreRect;
     }
     if (!rect || (!rect.width && !rect.height)) {
-      openAboutDialog();
-      return;
+      const headerEl = document.getElementById('header');
+      const headerRect = (headerEl && typeof headerEl.getBoundingClientRect === 'function') ? headerEl.getBoundingClientRect() : null;
+      if (headerRect && (headerRect.width || headerRect.height)) {
+        rect = { bottom: headerRect.bottom, right: Math.max(8, headerRect.right - 8) };
+      } else {
+        rect = { bottom: 36, right: Math.max(8, (window.innerWidth || 0) - 8) };
+      }
     }
     if (isHelpMenuOpen()) {
       closeHelpMenu(true);
@@ -19870,11 +19969,29 @@ OUTPUT FORMAT:
     };
     document.addEventListener('mousedown', helpMenuHandlers.down, true);
     document.addEventListener('keydown', helpMenuHandlers.key, true);
-    const first = known ? btnHelpMenuNotes : btnHelpMenuAbout;
+    const first = known ? btnHelpMenuNotes : (btnHelpMenuWelcome || btnHelpMenuAbout);
     if (first && typeof first.focus === 'function') first.focus();
   }
 
-  if (btnHelpMenuAbout) btnHelpMenuAbout.onclick = () => { openAboutDialog(); };
+  if (btnHelpMenuWelcome) {
+    btnHelpMenuWelcome.onclick = () => {
+      closeHelpMenu(false);
+      openWelcomeNoteTab();
+    };
+  }
+  if (btnHelpMenuShortcuts) {
+    btnHelpMenuShortcuts.onclick = () => {
+      closeHelpMenu(false);
+      openSettings('shortcuts');
+    };
+  }
+  if (btnHelpMenuManual) {
+    btnHelpMenuManual.onclick = () => {
+      closeHelpMenu(false);
+      openOnlineManual();
+    };
+  }
+  if (btnHelpMenuAbout) btnHelpMenuAbout.onclick = () => { closeHelpMenu(false); openAboutDialog(); };
   if (btnHelpMenuNotes) {
     btnHelpMenuNotes.onclick = () => {
       closeHelpMenu(false);
