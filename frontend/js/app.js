@@ -856,11 +856,11 @@
   // Lazy modal DOM accessors: hidden modals are hydrated on first open via ensureModalHydrated().
   const getSettingsModal = () => document.getElementById('settings-modal');
 
-  // Settings tab elements (5-tab architecture: general, model, agent, sync, shortcuts)
+  // Settings tab elements (5-tab architecture: general, model, media, tools, shortcuts)
   const getTabBtnGeneral = () => document.getElementById('tab-btn-general');
   const getTabBtnModel = () => document.getElementById('tab-btn-model');
-  const getTabBtnAgent = () => document.getElementById('tab-btn-agent') || document.getElementById('tab-btn-cli');
-  const getTabBtnSync = () => document.getElementById('tab-btn-sync') || document.getElementById('tab-btn-scraps');
+  const getTabBtnMedia = () => document.getElementById('tab-btn-media');
+  const getTabBtnTools = () => document.getElementById('tab-btn-tools') || document.getElementById('tab-btn-agent') || document.getElementById('tab-btn-cli');
   const getTabBtnShortcuts = () => document.getElementById('tab-btn-shortcuts');
   const btnHelp = document.getElementById('btn-help');
   const helpUpdateBadge = document.getElementById('help-update-badge');
@@ -874,8 +874,8 @@
   const getPaneText = () => document.getElementById('pane-text'); // legacy fallback
   const getPaneImage = () => document.getElementById('pane-image'); // legacy fallback
   const getPaneModel = () => document.getElementById('pane-model');
-  const getPaneAgent = () => document.getElementById('pane-agent') || document.getElementById('pane-cli');
-  const getPaneSync = () => document.getElementById('pane-sync') || document.getElementById('pane-scraps');
+  const getPaneMedia = () => document.getElementById('pane-media');
+  const getPaneTools = () => document.getElementById('pane-tools') || document.getElementById('pane-agent') || document.getElementById('pane-cli');
   const getPaneShortcuts = () => document.getElementById('pane-shortcuts');
   const getShortcutsListBody = () => document.getElementById('shortcuts-list-body');
   const getBtnResetShortcuts = () => document.getElementById('btn-reset-shortcuts');
@@ -15227,15 +15227,15 @@ OUTPUT FORMAT:
         contextMenu,
         tabBtnGeneral: getTabBtnGeneral(),
         tabBtnModel: getTabBtnModel(),
-        tabBtnAgent: getTabBtnAgent(),
-        tabBtnSync: getTabBtnSync(),
+        tabBtnMedia: getTabBtnMedia(),
+        tabBtnTools: getTabBtnTools(),
         tabBtnShortcuts: getTabBtnShortcuts(),
         paneGeneral: getPaneGeneral(),
         paneText: getPaneText(),
         paneImage: getPaneImage(),
         paneModel: getPaneModel(),
-        paneAgent: getPaneAgent(),
-        paneSync: getPaneSync(),
+        paneMedia: getPaneMedia(),
+        paneTools: getPaneTools(),
         paneShortcuts: getPaneShortcuts(),
       }),
       getRecordingAction: () => activeRecordingAction,
@@ -15260,6 +15260,7 @@ OUTPUT FORMAT:
       updateShortcutLabels: () => updateShortcutLabels(),
       refreshSendToStatus: () => refreshSendToStatus(),
       refreshFileTypesStatus: () => refreshFileTypesStatus(),
+      refreshPiiFilterLocalUi: () => refreshPiiFilterLocalUi(),
       applyLanguage: () => applyLanguage(),
       applyTheme: () => applyTheme(),
       applyChromeLayout: () => applyChromeLayout(),
@@ -16527,7 +16528,9 @@ OUTPUT FORMAT:
     refreshDecisionLocalUi();
     if (typeof refreshLiteLocalUi === 'function') refreshLiteLocalUi();
     syncPiiMaskSettingsUi();
-    refreshPiiFilterLocalUi();
+    if (window.SettingsCompact && window.SettingsCompact.refreshBadges) {
+      window.SettingsCompact.refreshBadges(document);
+    }
   }
 
   let piiMaskUiBound = false;
@@ -17253,16 +17256,16 @@ OUTPUT FORMAT:
     if (!modal) return;
     settingsControlsBound = true;
 
-    // Settings Tab Switching (5-tab architecture: general, model, agent, sync, shortcuts)
+    // Settings Tab Switching (5-tab architecture: general, model, media, tools, shortcuts)
     const tabBtnGeneral = getTabBtnGeneral();
     const tabBtnModel = getTabBtnModel();
-    const tabBtnAgent = getTabBtnAgent();
-    const tabBtnSync = getTabBtnSync();
+    const tabBtnMedia = getTabBtnMedia();
+    const tabBtnTools = getTabBtnTools();
     const tabBtnShortcuts = getTabBtnShortcuts();
     if (tabBtnGeneral) tabBtnGeneral.onclick = () => switchSettingsTab('general');
     if (tabBtnModel) tabBtnModel.onclick = () => switchSettingsTab('model');
-    if (tabBtnAgent) tabBtnAgent.onclick = () => switchSettingsTab('agent');
-    if (tabBtnSync) tabBtnSync.onclick = () => switchSettingsTab('sync');
+    if (tabBtnMedia) tabBtnMedia.onclick = () => switchSettingsTab('media');
+    if (tabBtnTools) tabBtnTools.onclick = () => switchSettingsTab('tools');
     if (tabBtnShortcuts) tabBtnShortcuts.onclick = () => switchSettingsTab('shortcuts');
 
     const btnBrowseNoteDir = document.getElementById('btn-browse-note-dir');
