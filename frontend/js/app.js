@@ -958,72 +958,114 @@
     return false;
   }
 
-  // Notepad-standard 3-option dialog: Save / Don't Save / Cancel
-  async function confirmSaveDialog(title) {
-    // Already asking: one dialog, one outcome. The extra request is answered Cancel (it does nothing); the question on screen decides.
-    if (confirmModalTaken()) return 'cancel';
+  async function openConfirmModal(config) {
+    const {
+      busyResult,
+      missingDomResult,
+      cancelResult,
+      setup,
+      buttons,
+      onKeyDown,
+      onCleanup,
+      getInitialFocus,
+    } = config;
+    if (confirmModalTaken()) return busyResult;
     confirmModalHydrating = true;
     try {
       await ensureModalHydrated('confirm-modal', 'partials/confirm-modal.html');
     } finally {
       confirmModalHydrating = false;
     }
-    if (confirmModalTaken()) return 'cancel';
-    const confirmModal = getConfirmModal();
-    const confirmModalMessage = getConfirmModalMessage();
-    const confirmModalSave = getConfirmModalSave();
-    const confirmModalDontSave = getConfirmModalDontSave();
-    const confirmModalOk = getConfirmModalOk();
-    const confirmModalCancel = getConfirmModalCancel();
-    const confirmModalClose = getConfirmModalClose();
+    if (confirmModalTaken()) return busyResult;
+    const els = {
+      modal: getConfirmModal(),
+      message: getConfirmModalMessage(),
+      save: getConfirmModalSave(),
+      dontSave: getConfirmModalDontSave(),
+      ok: getConfirmModalOk(),
+      cancel: getConfirmModalCancel(),
+      close: getConfirmModalClose(),
+    };
     return new Promise((resolve) => {
-      if (!confirmModal || !confirmModalMessage) {
-        resolve('dontsave');
+      if (!els.modal || !els.message) {
+        resolve(missingDomResult);
         return;
       }
-      confirmModalMessage.textContent = t('confirmCloseUnsaved', { title: title || t('untitled') });
-      if (confirmModalSave) {
-        confirmModalSave.textContent = t('btnSave');
-        confirmModalSave.style.display = '';
-      }
-      if (confirmModalDontSave) {
-        confirmModalDontSave.textContent = t('btnDontSave');
-        confirmModalDontSave.style.display = '';
-      }
-      if (confirmModalCancel) {
-        confirmModalCancel.textContent = t('btnCancel');
-        confirmModalCancel.style.display = '';
-      }
-      if (confirmModalOk) {
-        confirmModalOk.style.display = 'none';
-      }
-      confirmModal.classList.remove('hidden');
+      if (setup) setup(els);
+      els.modal.classList.remove('hidden');
       const openedAt = Date.now();
 
       let settled = false;
-      const cleanup = (action) => {
+      const cleanup = (result) => {
         if (settled) return;
         settled = true;
-        confirmModal.classList.add('hidden');
-        if (confirmModalSave) confirmModalSave.onclick = null;
-        if (confirmModalDontSave) confirmModalDontSave.onclick = null;
-        if (confirmModalCancel) confirmModalCancel.onclick = null;
-        if (confirmModalClose) confirmModalClose.onclick = null;
-        window.removeEventListener('keydown', onKeyDown, true);
+        els.modal.classList.add('hidden');
+        els.message.style.whiteSpace = '';
+        if (onCleanup) onCleanup(els);
+        [els.save, els.dontSave, els.ok, els.cancel, els.close].forEach((el) => {
+          if (el) el.onclick = null;
+        });
+        window.removeEventListener('keydown', handleKeyDown, true);
         if (confirmModalRelease === release) confirmModalRelease = null;
-        resolve(action);
+        resolve(result);
       };
-      const release = () => cleanup('cancel');
+      const release = () => cleanup(cancelResult);
       confirmModalRelease = release;
 
-      const onKeyDown = (e) => {
+      const handleKeyDown = (e) => {
         if (e.isComposing || e.keyCode === 229) return; // an IME is converting text: not an answer
         if (e.key === 'Escape') {
           e.preventDefault();
           e.stopPropagation();
-          cleanup('cancel');
+          cleanup(cancelResult);
           return;
         }
+        if (onKeyDown) onKeyDown(e, els, cleanup, openedAt);
+      };
+
+      if (els.cancel) els.cancel.onclick = () => cleanup(cancelResult);
+      if (els.close) els.close.onclick = () => cleanup(cancelResult);
+      if (buttons) buttons(els, cleanup);
+      window.addEventListener('keydown', handleKeyDown, true);
+
+      setTimeout(() => {
+        if (settled) return;
+        const first = getInitialFocus ? getInitialFocus(els) : null;
+        if (first) first.focus();
+      }, 10);
+    });
+  }
+
+  // Notepad-standard 3-option dialog: Save / Don't Save / Cancel
+  async function confirmSaveDialog(title) {
+    // Already asking: one dialog, one outcome. The extra request is answered Cancel (it does nothing); the question on screen decides.
+    return openConfirmModal({
+      busyResult: 'cancel',
+      missingDomResult: 'dontsave',
+      cancelResult: 'cancel',
+      setup(els) {
+        els.message.textContent = t('confirmCloseUnsaved', { title: title || t('untitled') });
+        if (els.save) {
+          els.save.textContent = t('btnSave');
+          els.save.style.display = '';
+        }
+        if (els.dontSave) {
+          els.dontSave.textContent = t('btnDontSave');
+          els.dontSave.style.display = '';
+        }
+        if (els.cancel) {
+          els.cancel.textContent = t('btnCancel');
+          els.cancel.style.display = '';
+        }
+        if (els.ok) {
+          els.ok.style.display = 'none';
+        }
+      },
+      buttons(els, cleanup) {
+        if (els.save) els.save.onclick = () => cleanup('save');
+        if (els.dontSave) els.dontSave.onclick = () => cleanup('dontsave');
+      },
+      onKeyDown(e, els, cleanup, openedAt) {
         // Ctrl / Alt / Cmd combinations (Ctrl+D, Alt+S, Ctrl+W, Cmd+N ...) are ordinary shortcuts, never an answer.
         if (e.ctrlKey || e.altKey || e.metaKey) return;
         const isEnter = e.key === 'Enter';
@@ -1037,24 +1079,16 @@
         if (isEnter) {
           // Enter presses the button that has the focus (Save when the focus is somewhere else).
           const focused = document.activeElement;
-          if (focused && focused === confirmModalDontSave) cleanup('dontsave');
-          else if (focused && (focused === confirmModalCancel || focused === confirmModalClose)) cleanup('cancel');
+          if (focused && focused === els.dontSave) cleanup('dontsave');
+          else if (focused && (focused === els.cancel || focused === els.close)) cleanup('cancel');
           else cleanup('save');
         } else {
           cleanup(isDontSave ? 'dontsave' : 'save');
         }
-      };
-
-      if (confirmModalSave) confirmModalSave.onclick = () => cleanup('save');
-      if (confirmModalDontSave) confirmModalDontSave.onclick = () => cleanup('dontsave');
-      if (confirmModalCancel) confirmModalCancel.onclick = () => cleanup('cancel');
-      if (confirmModalClose) confirmModalClose.onclick = () => cleanup('cancel');
-      window.addEventListener('keydown', onKeyDown, true);
-
-      // Focus Save button by default
-      setTimeout(() => {
-        if (confirmModalSave) confirmModalSave.focus();
-      }, 10);
+      },
+      getInitialFocus(els) {
+        return els.save;
+      },
     });
   }
 
@@ -1063,78 +1097,39 @@
   async function customConfirm(message, opts) {
     const o = opts || {};
     // The modal is already asking something (see confirmModalRelease): this request is declined, never stacked on top of it.
-    if (confirmModalTaken()) return false;
-    confirmModalHydrating = true;
-    try {
-      await ensureModalHydrated('confirm-modal', 'partials/confirm-modal.html');
-    } finally {
-      confirmModalHydrating = false;
-    }
-    if (confirmModalTaken()) return false;
-    const confirmModal = getConfirmModal();
-    const confirmModalMessage = getConfirmModalMessage();
-    const confirmModalSave = getConfirmModalSave();
-    const confirmModalDontSave = getConfirmModalDontSave();
-    const confirmModalOk = getConfirmModalOk();
-    const confirmModalCancel = getConfirmModalCancel();
-    const confirmModalClose = getConfirmModalClose();
-    return new Promise((resolve) => {
-      if (!confirmModal || !confirmModalMessage) {
-        resolve(true);
-        return;
-      }
-      confirmModalMessage.textContent = message;
-      confirmModalMessage.style.whiteSpace = o.multiline ? 'pre-line' : '';
-      if (confirmModalSave) confirmModalSave.style.display = 'none';
-      if (confirmModalDontSave) confirmModalDontSave.style.display = 'none';
-      if (confirmModalOk) {
-        confirmModalOk.textContent = o.okLabel || t('btnOk');
-        confirmModalOk.classList.remove('hidden');
-        confirmModalOk.style.display = '';
-      }
-      if (confirmModalCancel) {
-        confirmModalCancel.textContent = t('btnCancel');
-        confirmModalCancel.style.display = '';
-      }
-      confirmModal.classList.remove('hidden');
-
-      let settled = false;
-      const cleanup = (result) => {
-        if (settled) return;
-        settled = true;
-        confirmModal.classList.add('hidden');
-        if (confirmModalOk) confirmModalOk.onclick = null;
-        if (confirmModalCancel) confirmModalCancel.onclick = null;
-        if (confirmModalClose) confirmModalClose.onclick = null;
-        window.removeEventListener('keydown', onKeyDown, true);
-        if (confirmModalRelease === release) confirmModalRelease = null;
-        resolve(result);
-      };
-      const release = () => cleanup(false);
-      confirmModalRelease = release;
-
-      const onKeyDown = (e) => {
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          e.stopPropagation();
-          cleanup(false);
-        } else if (e.key === 'Enter') {
+    return openConfirmModal({
+      busyResult: false,
+      missingDomResult: true,
+      cancelResult: false,
+      setup(els) {
+        els.message.textContent = message;
+        els.message.style.whiteSpace = o.multiline ? 'pre-line' : '';
+        if (els.save) els.save.style.display = 'none';
+        if (els.dontSave) els.dontSave.style.display = 'none';
+        if (els.ok) {
+          els.ok.textContent = o.okLabel || t('btnOk');
+          els.ok.classList.remove('hidden');
+          els.ok.style.display = '';
+        }
+        if (els.cancel) {
+          els.cancel.textContent = t('btnCancel');
+          els.cancel.style.display = '';
+        }
+      },
+      buttons(els, cleanup) {
+        if (els.ok) els.ok.onclick = () => cleanup(true);
+      },
+      onKeyDown(e, els, cleanup) {
+        if (e.key === 'Enter') {
           e.preventDefault();
           e.stopPropagation();
           if (!o.safeDefault) cleanup(true);
-          else if (!e.ctrlKey && !e.metaKey && !e.repeat) cleanup(document.activeElement === confirmModalOk);
+          else if (!e.ctrlKey && !e.metaKey && !e.repeat) cleanup(document.activeElement === els.ok);
         }
-      };
-
-      if (confirmModalOk) confirmModalOk.onclick = () => cleanup(true);
-      if (confirmModalCancel) confirmModalCancel.onclick = () => cleanup(false);
-      if (confirmModalClose) confirmModalClose.onclick = () => cleanup(false);
-      window.addEventListener('keydown', onKeyDown, true);
-
-      setTimeout(() => {
-        const first = o.safeDefault ? confirmModalCancel : confirmModalOk;
-        if (first) first.focus();
-      }, 10);
+      },
+      getInitialFocus(els) {
+        return o.safeDefault ? els.cancel : els.ok;
+      },
     });
   }
 
@@ -7127,82 +7122,52 @@
   // the close prompt, so it is never stacked on another question; no letter shortcuts, Esc cancels, and Enter presses the focused
   // button (Save as first: it destroys nothing).
   async function confirmDiskConflict(title) {
-    if (confirmModalTaken()) return 'cancel';
-    confirmModalHydrating = true;
-    try {
-      await ensureModalHydrated('confirm-modal', 'partials/confirm-modal.html');
-    } finally {
-      confirmModalHydrating = false;
-    }
-    if (confirmModalTaken()) return 'cancel';
-    const confirmModal = getConfirmModal();
-    const confirmModalMessage = getConfirmModalMessage();
-    const confirmModalSave = getConfirmModalSave();
-    const confirmModalDontSave = getConfirmModalDontSave();
-    const confirmModalOk = getConfirmModalOk();
-    const confirmModalCancel = getConfirmModalCancel();
-    const confirmModalClose = getConfirmModalClose();
-    return new Promise((resolve) => {
-      if (!confirmModal || !confirmModalMessage) {
-        resolve('cancel');
-        return;
-      }
-      confirmModalMessage.textContent = t('diskConflictMessage', { title: title || t('untitled') });
-      confirmModalMessage.style.whiteSpace = 'pre-line';
-      const labelled = [[confirmModalSave, 'diskConflictSaveAs'], [confirmModalDontSave, 'diskConflictReload'], [confirmModalOk, 'diskConflictOverwrite'], [confirmModalCancel, 'btnCancel']];
-      labelled.forEach(([el, key]) => {
-        if (!el) return;
-        el.textContent = t(key);
-        el.classList.remove('hidden');
-        el.style.display = '';
-      });
-      // four long choices: one under the other; the one that destroys the other change is not the highlighted button
-      confirmModal.classList.add('confirm-stacked');
-      if (confirmModalOk) confirmModalOk.classList.replace('btn-primary', 'btn-secondary');
-      confirmModal.classList.remove('hidden');
-
-      let settled = false;
-      const cleanup = (action) => {
-        if (settled) return;
-        settled = true;
-        confirmModal.classList.add('hidden');
-        confirmModal.classList.remove('confirm-stacked');
-        if (confirmModalOk) confirmModalOk.classList.replace('btn-secondary', 'btn-primary');
-        confirmModalMessage.style.whiteSpace = '';
-        [confirmModalSave, confirmModalDontSave, confirmModalOk, confirmModalCancel, confirmModalClose].forEach((el) => { if (el) el.onclick = null; });
-        window.removeEventListener('keydown', onKeyDown, true);
-        if (confirmModalRelease === release) confirmModalRelease = null;
-        resolve(action);
-      };
-      const release = () => cleanup('cancel');
-      confirmModalRelease = release;
-
-      const onKeyDown = (e) => {
-        if (e.isComposing || e.keyCode === 229) return;
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          e.stopPropagation();
-          cleanup('cancel');
-          return;
-        }
+    return openConfirmModal({
+      busyResult: 'cancel',
+      missingDomResult: 'cancel',
+      cancelResult: 'cancel',
+      setup(els) {
+        els.message.textContent = t('diskConflictMessage', { title: title || t('untitled') });
+        els.message.style.whiteSpace = 'pre-line';
+        const labelled = [
+          [els.save, 'diskConflictSaveAs'],
+          [els.dontSave, 'diskConflictReload'],
+          [els.ok, 'diskConflictOverwrite'],
+          [els.cancel, 'btnCancel'],
+        ];
+        labelled.forEach(([el, key]) => {
+          if (!el) return;
+          el.textContent = t(key);
+          el.classList.remove('hidden');
+          el.style.display = '';
+        });
+        // four long choices: one under the other; the one that destroys the other change is not the highlighted button
+        els.modal.classList.add('confirm-stacked');
+        if (els.ok) els.ok.classList.replace('btn-primary', 'btn-secondary');
+      },
+      buttons(els, cleanup) {
+        if (els.save) els.save.onclick = () => cleanup('saveas');
+        if (els.dontSave) els.dontSave.onclick = () => cleanup('reload');
+        if (els.ok) els.ok.onclick = () => cleanup('overwrite');
+      },
+      onKeyDown(e, els, cleanup) {
         if (e.ctrlKey || e.altKey || e.metaKey || e.key !== 'Enter') return;
         e.preventDefault();
         e.stopPropagation();
         if (e.repeat) return;
         const focused = document.activeElement;
-        if (focused === confirmModalDontSave) cleanup('reload');
-        else if (focused === confirmModalOk) cleanup('overwrite');
-        else if (focused === confirmModalCancel || focused === confirmModalClose) cleanup('cancel');
+        if (focused === els.dontSave) cleanup('reload');
+        else if (focused === els.ok) cleanup('overwrite');
+        else if (focused === els.cancel || focused === els.close) cleanup('cancel');
         else cleanup('saveas');
-      };
-
-      if (confirmModalSave) confirmModalSave.onclick = () => cleanup('saveas');
-      if (confirmModalDontSave) confirmModalDontSave.onclick = () => cleanup('reload');
-      if (confirmModalOk) confirmModalOk.onclick = () => cleanup('overwrite');
-      if (confirmModalCancel) confirmModalCancel.onclick = () => cleanup('cancel');
-      if (confirmModalClose) confirmModalClose.onclick = () => cleanup('cancel');
-      window.addEventListener('keydown', onKeyDown, true);
-      setTimeout(() => { if (confirmModalSave) confirmModalSave.focus(); }, 10);
+      },
+      onCleanup(els) {
+        els.modal.classList.remove('confirm-stacked');
+        if (els.ok) els.ok.classList.replace('btn-secondary', 'btn-primary');
+      },
+      getInitialFocus(els) {
+        return els.save;
+      },
     });
   }
 
