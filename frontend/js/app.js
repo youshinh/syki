@@ -779,10 +779,12 @@
 
     if (deferHiddenModals) {
       deferredModalI18nPending = true;
-      const shellIds = ['skip-to-editor', 'workspace-heading', 'voice-recovery-bar', 'toolbar', 'tab-index-left', 'tab-index-right', 'status-bar', 'editor-pane', 'secondary-pane-header'];
-      for (let i = 0; i < shellIds.length; i++) {
-        const el = document.getElementById(shellIds[i]);
-        if (el) translateDomSubtree(el, true);
+      if (!(bootInitializing && lang === 'en')) {
+        const shellIds = ['skip-to-editor', 'workspace-heading', 'voice-recovery-bar', 'toolbar', 'tab-index-left', 'tab-index-right', 'status-bar', 'editor-pane', 'secondary-pane-header'];
+        for (let i = 0; i < shellIds.length; i++) {
+          const el = document.getElementById(shellIds[i]);
+          if (el) translateDomSubtree(el, true);
+        }
       }
     } else {
       translateDomSubtree(document, false);
@@ -794,7 +796,7 @@
     renderHighContrastStatus();
     renderImeStatus();
     renderPiiStatus();
-    updateActionStatus(); // also redraws the AI item (its label and popover, in the new language)
+    updateActionStatus();
     if (btnTogglePreview) btnTogglePreview.title = isPreviewMode ? t('edit') : t('togglePreviewTitle');
     if (btnOutline) btnOutline.title = t('outlineToggleTitle');
     if (btnToggleSplit) btnToggleSplit.title = t('splitViewTitle');
@@ -809,7 +811,7 @@
     if (headerOverflowMenu) {
       headerOverflowMenu.setAttribute('aria-label', t('headerMoreActionsTitle'));
     }
-    if (typeof recomputeHeaderOverflow === 'function') recomputeHeaderOverflow();
+    if (!bootInitializing && typeof recomputeHeaderOverflow === 'function') recomputeHeaderOverflow();
     if (!deferHiddenModals) {
       renderProviderDetectLine(); // Settings > AI Models "Protocol: ...", written once when the dialog opened
       updateShortcutLabels();
@@ -2741,7 +2743,7 @@
     } else {
       renderTabs();
     }
-    saveSessionDebounced();
+    if (!bootInitializing) saveSessionDebounced();
     return newTab;
   }
 
@@ -2827,15 +2829,17 @@
       secondaryTabId = tabId;
       updateSecondaryPane();
     }
-    saveSessionDebounced();
-    hideCursorAura(true);
-    triggerCursorAuraDebounced();
+    if (!bootInitializing) {
+      saveSessionDebounced();
+      hideCursorAura(true);
+      triggerCursorAuraDebounced();
 
-    if (window.backend && window.backend.watchActiveFile) {
-      if (tab.path) {
-        window.backend.watchActiveFile(tab.path);
-      } else {
-        window.backend.unwatchActiveFile();
+      if (window.backend && window.backend.watchActiveFile) {
+        if (tab.path) {
+          window.backend.watchActiveFile(tab.path);
+        } else {
+          window.backend.unwatchActiveFile();
+        }
       }
     }
 
@@ -3829,7 +3833,8 @@
     // the note has links; the work happens once typing pauses).
     if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks(editorEl);
     if (window.LineGutter && window.LineGutter.onReconcile) window.LineGutter.onReconcile(editorEl, onPrimaryGutterReconcile);
-    const lines = countNewlines(editorEl.value) + 1;
+    const val = editorEl.value;
+    const lines = val ? countNewlines(val) + 1 : 1;
     const rows = lineRowsOf(editorEl);
     // Plain numbering only changes with the line count; a wrapped layout also changes when a line
     // wraps differently (typing, a resize, a zoom), so it is re-checked every time.
@@ -3842,6 +3847,7 @@
 
   // Screen rows per logical line, or null while nothing wraps (see line_gutter.js).
   function lineRowsOf(editor) {
+    if (!editor || !editor.value) return null;
     try {
       return window.LineGutter ? window.LineGutter.rowsFor(editor) : null;
     } catch (e) {
@@ -4047,8 +4053,19 @@
     const curStr = t('lineCol', { line: lineNum, col: colNum });
     if (statCursor.textContent !== curStr) statCursor.textContent = curStr;
     if (text !== lastStatusText) {
+      const delta = text.length - lastStatusText.length;
+      if (
+        lastStatusText.length > 0 &&
+        lastStatusCharCount === lastStatusText.length &&
+        delta > 0 && delta <= 64 &&
+        start >= delta &&
+        !/[\uD800-\uDFFF]/.test(text.slice(start - delta, start))
+      ) {
+        lastStatusCharCount += delta;
+      } else {
+        lastStatusCharCount = countChars(text);
+      }
       lastStatusText = text;
-      lastStatusCharCount = countChars(text);
     }
     const charStr = t('charCount', { count: lastStatusCharCount });
     if (statChars.textContent !== charStr) statChars.textContent = charStr;
@@ -5653,7 +5670,9 @@
     }
   }
 
+  let ghostHasDom = false;
   function clearGhostText() {
+    if (!ghostHasDom && !ghostSuggestion && !activeImeSuggestion && !ghostPrefixText) return;
     ghostSuggestion = '';
     activeImeSuggestion = null;
     if (!ghostOverlayEl) return;
@@ -5668,6 +5687,7 @@
     } else if (ghostOverlayEl.firstChild) {
       ghostOverlayEl.innerHTML = '';
     }
+    ghostHasDom = false;
   }
 
   function renderGhostText(prefix, suggestion) {
@@ -5675,6 +5695,7 @@
       clearGhostText();
       return;
     }
+    ghostHasDom = true;
     // #ghost-overlay only ever draws prefix (invisible) + suggestion (colored): it never
     // redraws whatever real text already follows the caret. #editor sits ON TOP of it
     // (z-index 2 vs 1) and is fully opaque, so real text sitting on the SAME LINE as the
@@ -9699,12 +9720,17 @@
       return false;
     }
 
-    if (!e.ctrlKey && !e.metaKey && !e.altKey && ed.selectionStart < ed.selectionEnd && window.MarkdownEditing) {
-      const paired = window.MarkdownEditing.computeSelectionAutoPair(ed.value, ed.selectionStart, ed.selectionEnd, e.key);
-      if (paired) {
-        e.preventDefault();
-        applyMarkdownEditResult(ed, paired);
-        return true;
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && window.MarkdownEditing) {
+      const k = e.key;
+      if (k === '"' || k === "'" || k === '`' || k === '(' || k === '[' || k === '{' || k === '*' || k === '_' || k === '~') {
+        if (ed.selectionStart < ed.selectionEnd) {
+          const paired = window.MarkdownEditing.computeSelectionAutoPair(ed.value, ed.selectionStart, ed.selectionEnd, k);
+          if (paired) {
+            e.preventDefault();
+            applyMarkdownEditResult(ed, paired);
+            return true;
+          }
+        }
       }
     }
 
@@ -9891,31 +9917,37 @@
     const popPct = document.getElementById('zoom-pop-pct');
     if (popPct) popPct.textContent = `${pct}%`;
   }
-  applyFontSize(currentFontSize, false);
-
-  // Where a line wraps depends on the editor's width (a window resize, a dragged split pane, the
-  // scrollbar appearing), and the gutter numbers follow the wrapping.
-  // (Debounced: dragging a window edge or the split bar reports a new width every frame, and every
-  // new width means measuring the long lines again.)
-  if (typeof ResizeObserver === 'function') {
-    let gutterResizeTimer = null;
-    const gutterResizeObserver = new ResizeObserver((entries) => {
-      measureGhostGutter();
-      if (window.LineGutter && window.LineGutter.invalidate) {
-        for (let i = 0; i < entries.length; i++) {
-          window.LineGutter.invalidate(entries[i].target);
+  // Defer initial gutter measurement/observation until after first paint so boot avoids synchronous getComputedStyle().
+  let gutterObserversBound = false;
+  function bindGutterObserversOnce() {
+    if (gutterObserversBound) return;
+    gutterObserversBound = true;
+    applyFontSize(currentFontSize, false);
+    if (typeof ResizeObserver === 'function') {
+      let gutterResizeTimer = null;
+      let gutterResizeInit = true;
+      const gutterResizeObserver = new ResizeObserver((entries) => {
+        if (gutterResizeInit) {
+          gutterResizeInit = false;
+          return;
         }
-      }
-      clearTimeout(gutterResizeTimer);
-      gutterResizeTimer = setTimeout(() => {
-        scheduleUpdateLineNumbers();
-        scheduleUpdateSecondaryLineNumbers();
-      }, 80);
-    });
-    gutterResizeObserver.observe(editorEl);
-    if (editorSecondary) gutterResizeObserver.observe(editorSecondary);
+        measureGhostGutter();
+        if (window.LineGutter && window.LineGutter.invalidate) {
+          for (let i = 0; i < entries.length; i++) {
+            window.LineGutter.invalidate(entries[i].target);
+          }
+        }
+        clearTimeout(gutterResizeTimer);
+        gutterResizeTimer = setTimeout(() => {
+          scheduleUpdateLineNumbers();
+          scheduleUpdateSecondaryLineNumbers();
+        }, 80);
+      });
+      gutterResizeObserver.observe(editorEl);
+      if (editorSecondary) gutterResizeObserver.observe(editorSecondary);
+    }
+    scheduleGhostGutterSync();
   }
-  scheduleGhostGutterSync();
 
   function zoomIn() {
     const zoomMod = window.EditorZoom;
@@ -14535,7 +14567,7 @@ OUTPUT FORMAT:
   // returns before touching the DOM.
   function applyChromeLayout() {
     if (window.ChromeLayout) window.ChromeLayout.applyAll(config);
-    if (typeof recomputeHeaderOverflow === 'function') recomputeHeaderOverflow();
+    if (!bootInitializing && typeof recomputeHeaderOverflow === 'function') recomputeHeaderOverflow();
   }
 
   // The settings rows are built only when the section is opened (and redrawn after a language change).
@@ -16915,7 +16947,9 @@ OUTPUT FORMAT:
 
   const headerElForOverflow = document.getElementById('header');
   if (headerElForOverflow && typeof ResizeObserver === 'function') {
+    let headerResizeSeen = false;
     const headerResizeObserver = new ResizeObserver(() => {
+      if (!headerResizeSeen) { headerResizeSeen = true; return; }
       scheduleHeaderOverflowRecompute();
     });
     headerResizeObserver.observe(headerElForOverflow);
@@ -16924,7 +16958,6 @@ OUTPUT FORMAT:
   if (window.ChromeLayout && typeof window.ChromeLayout.onToolbarLayoutChange === 'function') {
     window.ChromeLayout.onToolbarLayoutChange(scheduleHeaderOverflowRecompute);
   }
-  recomputeHeaderOverflow();
 
   function renderStatusOverflowMenu() {
     if (!statusOverflowMenu) return;
@@ -20435,7 +20468,7 @@ OUTPUT FORMAT:
     // debounce writes nothing while the person types, and a crash loses all of it.
     const now = Date.now();
     if (!sessionSaveAskedAt) sessionSaveAskedAt = now;
-    const delay = Math.max(0, Math.min(500, 5000 - (now - sessionSaveAskedAt)));
+    const delay = Math.max(0, Math.min(1000, 5000 - (now - sessionSaveAskedAt)));
     sessionSaveTimer = setTimeout(() => {
       sessionSaveAskedAt = 0;
       savePersistentSession();
@@ -21135,7 +21168,11 @@ OUTPUT FORMAT:
       requestAnimationFrame(() => {
         focusEditorAtEnd(true);
         notifyTabOverflow();
+        if (typeof bindGutterObserversOnce === 'function') bindGutterObserversOnce();
+        if (typeof recomputeHeaderOverflow === 'function') recomputeHeaderOverflow();
       });
+    } else if (typeof bindGutterObserversOnce === 'function') {
+      bindGutterObserversOnce();
     }
     window.addEventListener('focus', () => {
       if (document.activeElement === document.body && editorEl && !isPreviewMode) {
@@ -22551,15 +22588,23 @@ OUTPUT FORMAT:
   };
 
   function scheduleDeferredBootScripts() {
-    // Only inject deferred panel/modal CSS after boot; on-demand feature scripts load strictly on user trigger.
+    // Inject deferred panel/modal CSS and non-critical boot JS after app_ready.
     const cssUrl = typeof window !== 'undefined' ? window.__bootDeferredCSS : '';
-    if (!cssUrl || window.__bootDeferredCSSLoaded || window.__bootDeferredLoading) return;
+    const jsUrl = typeof window !== 'undefined' ? window.__bootDeferredURL : '';
+    if ((!cssUrl || window.__bootDeferredCSSLoaded) && (!jsUrl || window.__bootDeferredJSLoaded)) return;
+    if (window.__bootDeferredLoading) return;
     window.__bootDeferredLoading = true;
     const inject = () => {
       if (typeof document === 'undefined' || !document.head) return;
       ensureDeferredBootCss();
+      if (jsUrl && !window.__bootDeferredJSLoaded) {
+        window.__bootDeferredJSLoaded = true;
+        const s = document.createElement('script');
+        s.src = jsUrl;
+        document.head.appendChild(s);
+      }
     };
-    setTimeout(inject, BOOT_POLICY.deferredScriptDelayMs);
+    setTimeout(inject, Math.max(BOOT_POLICY.deferredScriptDelayMs, 3000));
   }
 
   let pluginPlatformPromise = null;

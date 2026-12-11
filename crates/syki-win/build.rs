@@ -121,7 +121,7 @@ fn minify_js_safe(src: &str) -> String {
 }
 
 // On-demand feature scripts are loaded via loadScript() on user trigger in frontend/js/app.js
-// rather than bundled into a 60ms timer-injected /__boot_deferred.js payload.
+// rather than bundled into a timer-injected /__boot_deferred.js payload.
 const DEFERRED_BOOT_JS: &[&str] = &[];
 
 // Scripts in <body> that must execute synchronously in-place before first paint (not deferred).
@@ -262,6 +262,11 @@ fn build_bundled_assets(frontend_root: &Path) -> Option<BundledAssets> {
     let script_tag = format!("<meta charset=\"UTF-8\">\n<link rel=\"preload\" as=\"style\" href=\"/__boot_style.css?v={css_hash}\">\n<link rel=\"preload\" as=\"script\" href=\"/__boot_bundle.js?v={bundle_hash}\">\n<script defer fetchpriority=\"high\" src=\"/__boot_bundle.js?v={bundle_hash}\"></script>\n");
     let final_html = out_html
         .replace("<meta charset=\"UTF-8\">\n", &script_tag)
+        .replace(
+            "<link rel=\"icon\" type=\"image/png\" href=\"app.png\">\n",
+            "",
+        )
+        .replace("<link rel=\"shortcut icon\" href=\"app.png\">\n", "")
         .replace("  <!--SYKI_BUNDLED_CSS-->\n", &style_tag)
         .replace("  <!--SYKI_BUNDLED_HEAD_JS-->\n", &head_script_tag)
         .replace("  <!--SYKI_BUNDLED_JS-->\n", "");

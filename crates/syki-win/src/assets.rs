@@ -103,8 +103,6 @@ pub fn prewarm_boot_assets() {
             "/__boot_head.js",
             "/js/boot_look.js",
             "/__boot_bundle.js",
-            "/__boot_deferred.js",
-            "/__boot_deferred.css",
         ] {
             if let Some(asset) = resolve_static_asset(path) {
                 let _ = decode_asset_arc(asset);

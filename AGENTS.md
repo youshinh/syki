@@ -42,21 +42,21 @@ PR / push では以下の読み取り専用 4 ジョブが独立したチェッ�
 ## 3. 性能・省メモリバジェット（回帰させてはならない基準）
 - **CLI 起動 (`cli.cold_start_ms`)**: `< 5 ms`
 - **GUI 起動**:
-  - `warmAppReadyMedianMs`: `<= 650 ms`（目標 `~350 ms` 台）
-  - `coldAppReadyMs`: 回帰させない（ローカル `< 1000 ms`、CI 上で悪化傾向を監視）
+  - `warmAppReadyMedianMs`: `<= 600 ms`（目標 `~350 ms` 台）
+  - `coldAppReadyMs`: 回帰させない（ローカル `< 600 ms`・WR `480.2 ms`、CI 上で悪化傾向を監視）
 - **復帰速度**:
   - Suspended（トレイ常駐・WebView2 保持）からの復帰: `<= 20 ms`（CI の `syki-cli` 経由ラウンドトリップ計測は `<= 100 ms`）
   - Detached（WebView2 破棄）からの再アタッチ: `<= 900 ms`
 - **省メモリ**:
   - `attached.appPwsMb <= 15 MB`、`detached.appPwsMb <= 12 MB`
-  - `attached.totalPwsMb`（WebView2 含む）を不要に増やさないこと（ベースライン `~105 MB`、CI 上限 `<= 140 MB`）
+  - `attached.totalPwsMb`（WebView2 含む）を不要に増やさないこと（ベースライン `~102 MB`、CI 上限 `<= 140 MB`）
   - `detached` 遷移後は WebView2 プロセスおよび作業セットが解放されること（`detached.procs <= 1`, `detached.totalPwsMb <= 15 MB`）
-- **バイナリサイズ (`syki.exe`)**: `<= 8.5 MB`（現状 `8.04 MB` のため依存クレート・埋め込みアセット追加時は要注意）
+- **バイナリサイズ (`syki.exe`)**: `<= 8.3 MB`（現状 `8.06 MB` のため依存クレート・埋め込みアセット追加時は要注意）
 - **処理速度 / 応答性**:
-  - `typingP95Ms <= 45 ms`（目標 `<= 30 ms`）
-  - `heartbeatMaxMs <= 50 ms`
-  - `bulkInsertMs <= 120 ms`
-  - `findMs <= 5 ms`
+  - `typingP95Ms <= 35 ms`（目標 `<= 20 ms`・WR `18.03 ms`）
+  - `heartbeatMaxMs <= 50 ms`（WR `21 ms`）
+  - `bulkInsertMs <= 90 ms`（目標 `<= 50 ms`・WR `44.99 ms`）
+  - `findMs <= 2 ms`（WR `0.21 ms`）
   - `onEditorInput` や `scroll` 等の高頻度イベント内に同期レイアウト計測・重い DOM 操作・同期 IPC を追加しない。
 
 ## 4. 設計・TDD・レビュー規約

@@ -187,10 +187,10 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "native_load_bench.ps1 exited with $LASTEXITCODE" }
             $p = Get-Content perf-latest.json -Raw | ConvertFrom-Json
             Write-Host "Perf: warm=$($p.warmAppReadyMedianMs)ms, cold=$($p.coldAppReadyMs)ms, suspWake=$($p.suspendedWakeMs)ms, reattach=$($p.reattachWakeMs)ms, appPws=$($p.attached.appPwsMb)/$($p.detached.appPwsMb)MB, totalPws=$($p.attached.totalPwsMb)/$($p.detached.totalPwsMb)MB (detProcs=$($p.detached.procs)), sykiExe=$($p.sykiExeMb)MB"
-            if ([double]$p.warmAppReadyMedianMs -gt 650.0) { throw "Warm startup regression: $($p.warmAppReadyMedianMs)ms > 650ms" }
+            if ([double]$p.warmAppReadyMedianMs -gt 600.0) { throw "Warm startup regression: $($p.warmAppReadyMedianMs)ms > 600ms" }
             if ($null -eq $p.suspendedWakeMs -or [double]$p.suspendedWakeMs -gt 100.0) { throw "Suspended wake regression: $($p.suspendedWakeMs)ms > 100ms" }
             if ($null -eq $p.reattachWakeMs -or [double]$p.reattachWakeMs -gt 900.0) { throw "Detached reattach regression: $($p.reattachWakeMs)ms > 900ms" }
-            if ([double]$p.sykiExeMb -gt 8.5) { throw "Binary size regression: $($p.sykiExeMb)MB > 8.5MB" }
+            if ([double]$p.sykiExeMb -gt 8.3) { throw "Binary size regression: $($p.sykiExeMb)MB > 8.3MB" }
             if ([double]$p.attached.appPwsMb -gt 15.0) { throw "Attached app PWS regression: $($p.attached.appPwsMb)MB > 15MB" }
             if ([double]$p.detached.appPwsMb -gt 12.0) { throw "Detached app PWS regression: $($p.detached.appPwsMb)MB > 12MB" }
             if ([double]$p.attached.totalPwsMb -gt 140.0) { throw "Attached total PWS regression: $($p.attached.totalPwsMb)MB > 140MB" }
@@ -201,9 +201,9 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "autotune_bench.mjs exited with $LASTEXITCODE" }
             $at = Get-Content autotune-latest.json -Raw | ConvertFrom-Json
             Write-Host "Autotune: typingP95=$($at.browser.keyboard.typingP95Ms)ms, bulkInsert=$($at.browser.keyboard.bulkInsertMs)ms, find=$($at.browser.processing.findMs)ms, script=$($at.browser.processing.scriptMs)ms"
-            if ([double]$at.browser.keyboard.typingP95Ms -gt 45.0) { throw "Typing P95 regression: $($at.browser.keyboard.typingP95Ms)ms > 45ms" }
-            if ([double]$at.browser.keyboard.bulkInsertMs -gt 120.0) { throw "Bulk insert regression: $($at.browser.keyboard.bulkInsertMs)ms > 120ms" }
-            if ([double]$at.browser.processing.findMs -gt 5.0) { throw "Find latency regression: $($at.browser.processing.findMs)ms > 5ms" }
+            if ([double]$at.browser.keyboard.typingP95Ms -gt 35.0) { throw "Typing P95 regression: $($at.browser.keyboard.typingP95Ms)ms > 35ms" }
+            if ([double]$at.browser.keyboard.bulkInsertMs -gt 90.0) { throw "Bulk insert regression: $($at.browser.keyboard.bulkInsertMs)ms > 90ms" }
+            if ([double]$at.browser.processing.findMs -gt 2.0) { throw "Find latency regression: $($at.browser.processing.findMs)ms > 2ms" }
             if ([double]$at.browser.keyboard.heartbeatMaxMs -gt 50.0) { throw "Heartbeat max regression: $($at.browser.keyboard.heartbeatMaxMs)ms > 50ms" }
             node tools/perf/record_autotune_history.mjs --in autotune-latest.json --jsonl docs/autotune-history.jsonl --md docs/AUTOTUNE_HISTORY.md --summary "$env:GITHUB_STEP_SUMMARY"
             if ($LASTEXITCODE -ne 0) { throw "record_autotune_history.mjs exited with $LASTEXITCODE" }

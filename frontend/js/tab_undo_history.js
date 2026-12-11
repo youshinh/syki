@@ -21,17 +21,52 @@
 
   // Surrogate-safe minimal changed span between two strings (matches app.js changedSpan):
   // text.substring(from, oldEnd) became next.substring(from, newEnd).
-  function changedSpan(text, next) {
+  function changedSpan(text, next, selBefore, selAfter) {
     const a = String(text == null ? '' : text);
     const b = String(next == null ? '' : next);
-    const max = Math.min(a.length, b.length);
+    const aLen = a.length;
+    const bLen = b.length;
+
+    // Fast path using selection hints (avoids O(N) charCodeAt loop on large notes).
+    if (selBefore && selAfter && typeof selBefore.start === 'number' && typeof selAfter.start === 'number') {
+      let from = Math.min(selBefore.start, selAfter.start, aLen, bLen);
+      if (from > 0 && isHighSurrogate(a.charCodeAt(from - 1))) from--;
+      const maxTail = Math.min(aLen - from, bLen - from);
+      let tail = 0;
+      if (typeof selBefore.end === 'number' && typeof selAfter.end === 'number') {
+        tail = Math.max(0, Math.min(aLen - selBefore.end, bLen - selAfter.end, maxTail));
+        if (tail > 0 && isLowSurrogate(a.charCodeAt(aLen - tail))) tail--;
+      }
+      if (
+        (from === 0 || a.slice(0, from) === b.slice(0, from)) &&
+        (tail === 0 || a.slice(aLen - tail) === b.slice(bLen - tail))
+      ) {
+        // Trim any extra common prefix/suffix inside the hinted window (usually <= a few chars).
+        const innerMax = Math.min(aLen - tail, bLen - tail);
+        while (from < innerMax && a.charCodeAt(from) === b.charCodeAt(from)) from++;
+        while (tail < maxTail && from < aLen - tail && from < bLen - tail &&
+          a.charCodeAt(aLen - 1 - tail) === b.charCodeAt(bLen - 1 - tail)) {
+          tail++;
+        }
+        if (from > 0 && isHighSurrogate(a.charCodeAt(from - 1))) from--;
+        if (tail > 0 && isLowSurrogate(a.charCodeAt(aLen - tail))) tail--;
+        return { from: from, oldEnd: aLen - tail, newEnd: bLen - tail };
+      }
+    }
+
+    const max = Math.min(aLen, bLen);
     let from = 0;
+    while (from + 512 <= max && a.slice(from, from + 512) === b.slice(from, from + 512)) from += 512;
+    while (from + 64 <= max && a.slice(from, from + 64) === b.slice(from, from + 64)) from += 64;
     while (from < max && a.charCodeAt(from) === b.charCodeAt(from)) from++;
     let tail = 0;
-    while (tail < max - from && a.charCodeAt(a.length - 1 - tail) === b.charCodeAt(b.length - 1 - tail)) tail++;
+    const rem = max - from;
+    while (tail + 512 <= rem && a.slice(aLen - tail - 512, aLen - tail) === b.slice(bLen - tail - 512, bLen - tail)) tail += 512;
+    while (tail + 64 <= rem && a.slice(aLen - tail - 64, aLen - tail) === b.slice(bLen - tail - 64, bLen - tail)) tail += 64;
+    while (tail < rem && a.charCodeAt(aLen - 1 - tail) === b.charCodeAt(bLen - 1 - tail)) tail++;
     if (from > 0 && isHighSurrogate(a.charCodeAt(from - 1))) from--;
-    if (tail > 0 && isLowSurrogate(a.charCodeAt(a.length - tail))) tail--;
-    return { from: from, oldEnd: a.length - tail, newEnd: b.length - tail };
+    if (tail > 0 && isLowSurrogate(a.charCodeAt(aLen - tail))) tail--;
+    return { from: from, oldEnd: aLen - tail, newEnd: bLen - tail };
   }
 
   function isWhitespaceChar(ch) {
@@ -170,7 +205,7 @@
         return false;
       }
 
-      const span = changedSpan(prevText, nextText);
+      const span = changedSpan(prevText, nextText, o.selBefore, o.selAfter);
       const pos = span.from;
       const removed = prevText.substring(span.from, span.oldEnd);
       const inserted = nextText.substring(span.from, span.newEnd);
