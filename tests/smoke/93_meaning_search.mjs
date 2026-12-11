@@ -14,7 +14,7 @@ export default {
 
   async run(s, t) {
     const pressed = (id) => s.ev(`document.getElementById(${JSON.stringify(id)}).getAttribute('aria-pressed')`);
-    const noteLines = () => s.ev("Array.from(document.querySelectorAll('#scraps-search-results .scraps-search-note')).map(function (e) { return e.textContent; })");
+    const noteLines = () => s.ev("Array.from(document.querySelectorAll('#scraps-search-notes .scraps-search-note')).map(function (e) { return e.textContent; })");
     const semanticCalls = async () => (await asked(s, 'searchScrapsSemantic')).length;
     await semanticKnobs(s, { notes: [NOTE] });
 

@@ -350,6 +350,124 @@ test('onScrapsFilterClick returns focus to input only on pointer clicks and pres
   }
 });
 
+test('ranked/semantic notes and Show more render outside #scraps-search-results and empty/error states clear role="listbox"', async () => {
+  const ComboboxA11y = require('./combobox_a11y.js');
+  const { deps } = makeDeps();
+  deps.getConfig = () => ({ semantic: { enabled: true }, general: {} });
+
+  function mkFakeEl(id) {
+    const attrs = {};
+    const cls = new Set(['hidden']);
+    let html = '';
+    return {
+      id,
+      value: '',
+      textContent: '',
+      ownerDocument: { documentElement: { lang: 'en' } },
+      classList: {
+        add: (c) => cls.add(c),
+        remove: (c) => cls.delete(c),
+        toggle: (c, f) => (f ? cls.add(c) : cls.delete(c)),
+        contains: (c) => cls.has(c)
+      },
+      getAttribute: (k) => (k in attrs ? attrs[k] : null),
+      setAttribute: (k, v) => { attrs[k] = String(v); },
+      removeAttribute: (k) => { delete attrs[k]; },
+      addEventListener() {},
+      focus() {},
+      select() {},
+      get innerHTML() { return html; },
+      set innerHTML(v) { html = String(v); },
+      querySelectorAll(sel) {
+        if (sel === '.scraps-match-item') {
+          const matches = html.match(/class="scraps-match-item\b/g) || [];
+          return matches.map(() => mkFakeEl(''));
+        }
+        return [];
+      }
+    };
+  }
+
+  const modal = mkFakeEl('scraps-search-modal');
+  const input = mkFakeEl('scraps-search-input');
+  const results = mkFakeEl('scraps-search-results');
+  const notes = mkFakeEl('scraps-search-notes');
+  const moreWrap = mkFakeEl('scraps-search-more-wrap');
+  const live = mkFakeEl('scraps-search-live');
+  deps.dom = {
+    scrapsSearchModal: modal,
+    scrapsSearchInput: input,
+    scrapsSearchResults: results,
+    scrapsSearchNotes: notes,
+    scrapsSearchMoreWrap: moreWrap,
+    scrapsSearchLive: live
+  };
+
+  const prevWin = global.window;
+  const prevDoc = global.document;
+  const prevCombo = global.ComboboxA11y;
+  global.ComboboxA11y = ComboboxA11y;
+  global.document = {
+    documentElement: { lang: 'en' },
+    getElementById(id) {
+      return ({
+        'scraps-search-notes': notes,
+        'scraps-search-more-wrap': moreWrap,
+        'scraps-search-live': live
+      })[id] || null;
+    }
+  };
+  let nextSemantic = () => Promise.resolve({
+    results: [{ filePath: '/s/a.md', fileName: 'a.md', matches: [{ lineNumber: 2, lineText: 'hello', snippet: 'hello', score: 1.2 }] }],
+    notes: ['2 results left out.'],
+    truncated: true,
+    semantic: true
+  });
+  global.window = Object.assign({}, prevWin || {}, {
+    ComboboxA11y,
+    backend: {
+      searchScraps: () => Promise.resolve([]),
+      searchScrapsSemantic: (...args) => nextSemantic(...args)
+    }
+  });
+
+  try {
+    const wb = SykiSearchWorkbench.create(deps);
+    // Initial empty state must not expose role="listbox"
+    assert.strictEqual(results.getAttribute('role'), 'region');
+    assert.strictEqual(input.getAttribute('aria-expanded'), 'false');
+
+    // Semantic search with results, note, and Show more
+    wb.openForRpc({ mode: 'meaning', query: 'hello' });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.strictEqual(results.getAttribute('role'), 'listbox');
+    assert.strictEqual(input.getAttribute('aria-expanded'), 'true');
+    assert.ok(!results.innerHTML.includes('scraps-search-note'), 'notes must not be inside #scraps-search-results');
+    assert.ok(!results.innerHTML.includes('btn-scraps-more'), 'Show more must not be inside #scraps-search-results');
+    assert.ok(notes.innerHTML.includes('2 results left out.'), 'notes must render inside #scraps-search-notes');
+    assert.strictEqual(notes.classList.contains('hidden'), false);
+    assert.ok(moreWrap.innerHTML.includes('btn-scraps-more'), 'Show more must render inside #scraps-search-more-wrap');
+    assert.strictEqual(moreWrap.classList.contains('hidden'), false);
+
+    // Semantic failure clears role="listbox", aria-activedescendant, notes, and Show more
+    nextSemantic = () => Promise.reject(new Error('offline'));
+    wb.openForRpc({ mode: 'meaning', query: 'fail' });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.strictEqual(results.getAttribute('role'), 'region');
+    assert.strictEqual(input.getAttribute('aria-expanded'), 'false');
+    assert.strictEqual(input.getAttribute('aria-activedescendant'), null);
+    assert.strictEqual(notes.classList.contains('hidden'), true);
+    assert.strictEqual(moreWrap.classList.contains('hidden'), true);
+  } finally {
+    if (prevCombo === undefined) delete global.ComboboxA11y;
+    else global.ComboboxA11y = prevCombo;
+    if (prevWin === undefined) delete global.window;
+    else global.window = prevWin;
+    if (prevDoc === undefined) delete global.document;
+    else global.document = prevDoc;
+  }
+});
+
 (async () => {
   let passed = 0;
   for (const t of tests) {

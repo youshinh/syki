@@ -2400,7 +2400,7 @@
         const item = doc.createElement('div');
         const isActive = s.id === activeId;
         item.className = 'tab-item' + (isActive ? ' active' : '');
-        item.setAttribute('role', 'none');
+        item.setAttribute('role', 'listitem');
         const d = (typeof window !== 'undefined' && window.TabStrip && typeof window.TabStrip.distanceOf === 'function')
           ? window.TabStrip.distanceOf(idx, activeIdx)
           : Math.abs(idx - activeIdx);
@@ -2414,8 +2414,9 @@
         const selectBtn = doc.createElement('button');
         selectBtn.type = 'button';
         selectBtn.className = 'tab-select';
-        selectBtn.setAttribute('role', 'tab');
-        selectBtn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+        if (isActive) {
+          selectBtn.setAttribute('aria-current', 'page');
+        }
         selectBtn.setAttribute('tabindex', isActive ? '0' : '-1');
         selectBtn.onclick = () => selectSession(s.id);
 
@@ -2456,6 +2457,9 @@
         listEl.appendChild(item);
       });
 
+      const addItem = doc.createElement('div');
+      addItem.className = 'agent-tab-add-item';
+      addItem.setAttribute('role', 'listitem');
       const addBtn = doc.createElement('button');
       addBtn.type = 'button';
       addBtn.className = 'tab-item agent-tab-add';
@@ -2469,7 +2473,8 @@
       addBtn.appendChild(addLabel);
       addBtn.appendChild(addPlus);
       addBtn.onclick = () => showLauncher(rootEl);
-      listEl.appendChild(addBtn);
+      addItem.appendChild(addBtn);
+      listEl.appendChild(addItem);
     }
 
     return {

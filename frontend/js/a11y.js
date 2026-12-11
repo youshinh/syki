@@ -337,15 +337,15 @@
     return dirty ? name + ', ' + phrase('allTabsUnsaved', 'Unsaved changes') : name;
   }
 
-  // The tabs of the index strips (v2): the left page's list, and the right page's when the view shows two pages. Each is a vertical tablist;
-  // its name is "Tabs", or "Tabs of the left page" / "Tabs of the right page" when two pages are on screen and the strips must be told apart.
+  // The tabs of the index strips (v2): the left page's list, and the right page's when the view shows two pages. Each is a labeled list of
+  // tabs; its name is "Tabs", or "Tabs of the left page" / "Tabs of the right page" when two pages are on screen and the strips must be told apart.
   function markTabs(doc) {
     const lists = ['tabs-list', 'tabs-list-right'].map(function (id) { return doc.getElementById(id); }).filter(Boolean);
     if (!lists.length) return;
     const right = doc.getElementById('tab-index-right');
     lists.forEach(function (list) {
-      list.setAttribute('role', 'tablist');
-      list.setAttribute('aria-orientation', 'vertical');
+      list.setAttribute('role', 'list');
+      if (list.hasAttribute('aria-orientation')) list.removeAttribute('aria-orientation');
     });
     const setAttr = function (el, k, v) {
       if (el.getAttribute(k) !== v) el.setAttribute(k, v);
@@ -361,11 +361,16 @@
         list.querySelectorAll('.tab-item').forEach(function (t) {
           const select = t.querySelector('.tab-select');
           if (!select) return;
-          setAttr(t, 'role', 'none');
+          setAttr(t, 'role', 'listitem');
           rmAttr(t, 'aria-selected');
           rmAttr(t, 'aria-label');
-          setAttr(select, 'role', 'tab');
-          setAttr(select, 'aria-selected', t.classList.contains('active') ? 'true' : 'false');
+          rmAttr(select, 'role');
+          rmAttr(select, 'aria-selected');
+          if (t.classList.contains('active')) {
+            setAttr(select, 'aria-current', 'page');
+          } else {
+            rmAttr(select, 'aria-current');
+          }
           const name = (select.querySelector('.tab-title') || select).textContent.replace(/[●×\s]+$/g, '').trim();
           setAttr(select, 'aria-label', tabLabel(name, !!t.querySelector('.tab-dirty-dot')));
           const close = t.querySelector('.tab-close');

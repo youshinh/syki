@@ -455,7 +455,7 @@
       }
       if (!bar || typeof bar.querySelectorAll !== 'function') return false;
       if (typeof bar.getAttribute === 'function' && bar.getAttribute('data-side') && typeof bar.querySelector === 'function') {
-        const activeTab = bar.querySelector('[role="tab"][tabindex="0"]');
+        const activeTab = bar.querySelector('.tab-select[tabindex="0"], [role="tab"][tabindex="0"]');
         if (activeTab && !activeTab.disabled && visible(activeTab) && typeof activeTab.focus === 'function') {
           activeTab.focus();
           if (doc.activeElement === activeTab) return true;

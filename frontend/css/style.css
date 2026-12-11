@@ -7565,6 +7565,14 @@ body.tabs-pinned .tab-index[data-side="right"] .agent-tab-plus {
   transition: none;
 }
 
+.agent-tab-add-item {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 var(--tab-h);
+  min-height: var(--tab-h-min);
+  width: 100%;
+}
+
 .agent-tab-add {
   --tab-o: var(--tab-mix-floor);
   width: 100%;
