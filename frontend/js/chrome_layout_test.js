@@ -329,4 +329,44 @@ const dividerStates = (container, cls) => container.children.filter((c) => c.cla
   console.log('PASS: CALM_TOOLBAR_HIDDEN keeps core buttons visible and has no nonexistent IDs');
 }
 
+// 15. Responsive overflow trigger (#btn-header-overflow) is excluded and dynamic recomputeToolbarOverflow works.
+{
+  fresh();
+  const { doc, toolbar } = build();
+  const header = doc.register(doc.makeEl('header', 'header'));
+  const title = doc.register(doc.makeEl('div', 'header-title'));
+  header.appendChild(title);
+  header.appendChild(toolbar);
+
+  const overflowBtn = doc.makeEl('button', 'btn-header-overflow', { title: 'More actions' });
+  overflowBtn.setAttribute = (k, v) => { overflowBtn.attrs[k] = String(v); };
+  toolbar.appendChild(overflowBtn);
+  doc.register(overflowBtn);
+
+  // Excluded from toolbar customization
+  CL._apply('toolbar', { order: ['btn-header-overflow', 'btn-a'], hidden: ['btn-header-overflow', 'btn-b'] }, doc);
+  assert(!overflowBtn.classList.contains('layout-hidden'), '#btn-header-overflow must never be hidden by toolbar layout');
+  assert.strictEqual(toolbar.children[toolbar.children.length - 1], overflowBtn, '#btn-header-overflow must stay at the end');
+
+  // Narrow viewport (320px, available after 86px title + 8px pad = 226px): with 5 enabled buttons (btn-b is layout-hidden), all 5 fit!
+  // 5 * 28 + 9 (divider) + 5 * 2 = 159 <= 226 -> no overflow!
+  let overflowed = CL.recomputeToolbarOverflow(doc, { headerWidth: 320 });
+  assert.deepStrictEqual(overflowed.map((e) => e.id), [], 'all 5 enabled buttons fit at 320px');
+  assert(!overflowBtn.classList.contains(CL.OVERFLOW_ACTIVE_CLASS), 'overflow trigger hides when all enabled buttons fit');
+
+  // Very narrow viewport (180px, available = 180 - 8 - 86 = 86px): budget = 86 - 28 - 2 = 56px -> only 1 button fits (28px; 2 would need 58px)
+  overflowed = CL.recomputeToolbarOverflow(doc, { headerWidth: 180 });
+  assert.deepStrictEqual(overflowed.map((e) => e.id), ['btn-c', 'btn-d', 'btn-settings', 'btn-help'], 'right-side enabled buttons overflow; layout-hidden btn-b is excluded');
+  assert(overflowBtn.classList.contains(CL.OVERFLOW_ACTIVE_CLASS), 'overflow trigger shows when buttons overflow');
+  assert(!toolbar.children.find((c) => c.id === 'btn-b').classList.contains(CL.OVERFLOW_CLASS), 'layout-hidden button must not get overflow class');
+  assert(toolbar.children.find((c) => c.classList.contains('header-divider')).classList.contains(CL.OVERFLOW_CLASS), 'orphaned divider collapses when second group overflows');
+
+  // Wide viewport (1280px): all enabled buttons return inline and trigger hides
+  overflowed = CL.recomputeToolbarOverflow(doc, { headerWidth: 1280 });
+  assert.deepStrictEqual(overflowed, [], 'no buttons overflow at 1280px');
+  assert(!overflowBtn.classList.contains(CL.OVERFLOW_ACTIVE_CLASS), 'overflow trigger hides at 1280px');
+  assert(toolbar.children.find((c) => c.id === 'btn-b').classList.contains('layout-hidden'), 'layout-hidden state is preserved across overflow recomputations');
+  console.log('PASS: #btn-header-overflow dynamic overflow respects layout-hidden and viewport width');
+}
+
 console.log('\nAll chrome layout tests PASSED!');

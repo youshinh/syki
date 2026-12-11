@@ -274,4 +274,46 @@ test('Escape and Tab close open context menu and restore focus to recorded opene
   assert.strictEqual(doc.activeElement, editor);
 });
 
+test('header-overflow-menu syncs aria-expanded on #btn-header-overflow and supports full keyboard navigation', () => {
+  const doc = makeFakeDoc('en');
+  const trigger = doc.makeEl('button', 'btn-header-overflow', { attrs: { 'aria-expanded': 'false' } });
+  const overflowMenu = doc.makeEl('div', 'header-overflow-menu', { classes: ['hidden'] });
+  const mkOverflowItem = (label) => {
+    const item = doc.makeEl('button', '', { classes: ['menu-item', 'overflow-menu-item'] });
+    item.appendChild(doc.makeEl('svg', '', { classes: ['menu-icon'] }));
+    item.appendChild(doc.makeEl('span', '', { classes: ['menu-label', 'overflow-menu-label'], text: label }));
+    return item;
+  };
+  const iPreview = mkOverflowItem('Toggle Preview');
+  const iSettings = mkOverflowItem('Settings');
+  const iHelp = mkOverflowItem('Help & Documentation');
+  [iPreview, iSettings, iHelp].forEach((el) => overflowMenu.appendChild(el));
+
+  MenuA11y.init(doc);
+  assert.strictEqual(overflowMenu.getAttribute('role'), 'menu');
+  assert.strictEqual(overflowMenu.getAttribute('aria-label'), 'More actions');
+
+  trigger.focus();
+  MenuA11y.openMenu(overflowMenu, { doc, opener: trigger });
+  assert.strictEqual(overflowMenu.classList.contains('hidden'), false);
+  assert.strictEqual(trigger.getAttribute('aria-expanded'), 'true');
+  assert.strictEqual(doc.activeElement, iPreview);
+
+  overflowMenu.dispatchKey('s'); // typeahead -> Settings
+  assert.strictEqual(doc.activeElement, iSettings);
+  overflowMenu.dispatchKey('End');
+  assert.strictEqual(doc.activeElement, iHelp);
+  overflowMenu.dispatchKey('Home');
+  assert.strictEqual(doc.activeElement, iPreview);
+  overflowMenu.dispatchKey('ArrowDown');
+  assert.strictEqual(doc.activeElement, iSettings);
+  overflowMenu.dispatchKey('Enter');
+  assert.strictEqual(iSettings.clicked, 1);
+
+  overflowMenu.dispatchKey('Escape');
+  assert.strictEqual(overflowMenu.classList.contains('hidden'), true);
+  assert.strictEqual(trigger.getAttribute('aria-expanded'), 'false');
+  assert.strictEqual(doc.activeElement, trigger);
+});
+
 console.log(`\nmenu_a11y_test: ${passed} passed`);

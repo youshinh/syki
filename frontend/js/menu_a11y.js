@@ -10,7 +10,8 @@
     'tab-context-menu',
     'agent-tab-context-menu',
     'status-context-menu',
-    'ctx-tabs-submenu'
+    'ctx-tabs-submenu',
+    'header-overflow-menu'
   ];
 
   const MENU_LABELS = {
@@ -18,8 +19,14 @@
     'tab-context-menu': { en: 'Tab actions', ja: 'タブ操作' },
     'agent-tab-context-menu': { en: 'Agent session actions', ja: 'エージェントセッション操作' },
     'status-context-menu': { en: 'Status bar actions', ja: 'ステータスバー操作' },
-    'ctx-tabs-submenu': { en: 'Open notes', ja: '開いているノート' }
+    'ctx-tabs-submenu': { en: 'Open notes', ja: '開いているノート' },
+    'header-overflow-menu': { en: 'More actions', ja: 'その他の操作' }
   };
+
+  function getOverflowTrigger(doc) {
+    if (!doc || typeof doc.getElementById !== 'function') return null;
+    return doc.getElementById('btn-header-overflow') || doc.getElementById('btn-header-more');
+  }
 
   // ---- pure helpers (exported for Node tests) -----------------------------------------------
 
@@ -229,6 +236,13 @@
         items[firstIdx].setAttribute('tabindex', '0');
       }
     }
+
+    if (menuEl.id === 'header-overflow-menu') {
+      const overflowTrigger = getOverflowTrigger(d);
+      if (overflowTrigger) {
+        overflowTrigger.setAttribute('aria-expanded', hasClass(menuEl, 'hidden') ? 'false' : 'true');
+      }
+    }
   }
 
   function restoreOpenerFocus(doc) {
@@ -282,6 +296,8 @@
     }
     const trigger = d.getElementById('ctx-switch-tab');
     if (trigger) trigger.setAttribute('aria-expanded', 'false');
+    const overflowTrigger = getOverflowTrigger(d);
+    if (overflowTrigger) overflowTrigger.setAttribute('aria-expanded', 'false');
     if (opts && opts.restoreFocus) {
       restoreOpenerFocus(d);
     } else if (opts && opts.clearOpener !== false) {
@@ -334,6 +350,9 @@
     if (isSubmenu && d) {
       const trigger = d.getElementById('ctx-switch-tab');
       if (trigger) trigger.setAttribute('aria-expanded', 'true');
+    } else if (menuEl.id === 'header-overflow-menu' && d) {
+      const overflowTrigger = getOverflowTrigger(d);
+      if (overflowTrigger) overflowTrigger.setAttribute('aria-expanded', 'true');
     }
     if (target) {
       setRovingFocus(menuEl, target, { focus: o.focus !== false });

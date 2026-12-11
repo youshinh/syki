@@ -10,6 +10,9 @@
   'use strict';
 
   const HIDDEN_CLASS = 'layout-hidden';
+  const OVERFLOW_CLASS = 'header-overflow-hidden';
+  const OVERFLOW_ACTIVE_CLASS = 'header-overflow-active';
+  const toolbarChangeListeners = [];
 
   // Drops a trailing "(Ctrl+O)" / "（Ctrl+O）" from a tooltip so it reads as a plain label.
   function stripShortcut(text) {
@@ -21,7 +24,7 @@
       key: 'toolbarLayout',
       containerId: 'header-actions',
       dividerClass: 'header-divider',
-      isItem: (el) => el.tagName === 'BUTTON' && !!el.id && el.id !== 'btn-header-more',
+      isItem: (el) => el.tagName === 'BUTTON' && !!el.id && el.id !== 'btn-header-overflow' && el.id !== 'btn-header-more',
       // The way back into the very dialog that customises this: it can be moved but never hidden.
       locked: { 'btn-settings': true },
       label: (el) => stripShortcut(el.getAttribute('title')) || el.id
@@ -155,7 +158,226 @@
     st.applied = signature;
     st.dirty = !isDefault;
     st.visible = visible;
+    if (name === 'toolbar') {
+      recomputeToolbarOverflow(doc || global.document);
+      for (let i = 0; i < toolbarChangeListeners.length; i++) {
+        try { toolbarChangeListeners[i](); } catch (_) {}
+      }
+    }
     return true;
+  }
+
+  function cssNum(cs, prop, fallback) {
+    if (!cs) return fallback;
+    const raw = cs[prop] !== undefined ? cs[prop] : (typeof cs.getPropertyValue === 'function' ? cs.getPropertyValue(prop) : '');
+    const n = parseFloat(raw);
+    return Number.isFinite(n) ? n : fallback;
+  }
+
+  function getComputed(el, doc) {
+    const win = (doc && doc.defaultView) || (typeof window !== 'undefined' ? window : null);
+    if (!win || typeof win.getComputedStyle !== 'function' || !el) return null;
+    try { return win.getComputedStyle(el); } catch (_) { return null; }
+  }
+
+  function getOverflowTriggerEl(doc) {
+    const d = doc || global.document;
+    if (!d || typeof d.getElementById !== 'function') return null;
+    return d.getElementById('btn-header-overflow') || d.getElementById('btn-header-more');
+  }
+
+  function getOverflowedToolbarButtons(doc) {
+    const d = doc || global.document;
+    const container = d && typeof d.getElementById === 'function' ? d.getElementById('header-actions') : null;
+    if (!container) return [];
+    const surface = SURFACES.toolbar;
+    const out = [];
+    const kids = container.children || [];
+    for (let i = 0; i < kids.length; i++) {
+      const el = kids[i];
+      if (!surface.isItem(el)) continue;
+      if (hasClass(el, HIDDEN_CLASS) || hasClass(el, 'hidden')) continue;
+      if (hasClass(el, OVERFLOW_CLASS)) out.push(el);
+    }
+    return out;
+  }
+
+  // Measures available #header width and hides right-side #header-actions buttons that exceed it
+  // using OVERFLOW_CLASS (never colliding with layout-hidden). Hides #btn-header-overflow when all
+  // enabled buttons fit. Returns the list of overflowed button elements in DOM order.
+  function recomputeToolbarOverflow(doc, opts) {
+    const d = doc || global.document;
+    if (!d || typeof d.getElementById !== 'function') return [];
+    const header = d.getElementById('header');
+    const container = d.getElementById('header-actions');
+    if (!header || !container) return [];
+
+    const headerRect = typeof header.getBoundingClientRect === 'function' ? header.getBoundingClientRect() : null;
+    const headerW = (opts && typeof opts.headerWidth === 'number')
+      ? opts.headerWidth
+      : (header.clientWidth || (headerRect && headerRect.width) || 0);
+    if (!(headerW > 0)) return [];
+
+    const surface = SURFACES.toolbar;
+    const trigger = getOverflowTriggerEl(d);
+    const headerTitle = d.getElementById('header-title');
+    const headerCS = getComputed(header, d);
+    const actionsCS = getComputed(container, d);
+    const titleCS = headerTitle ? getComputed(headerTitle, d) : null;
+
+    const headerPad = (opts && typeof opts.headerPadding === 'number')
+      ? opts.headerPadding
+      : (cssNum(headerCS, 'paddingLeft', 0) + cssNum(headerCS, 'paddingRight', 8));
+
+    let titleReserve = 0;
+    if (opts && typeof opts.titleReserve === 'number') {
+      titleReserve = opts.titleReserve;
+    } else if (headerTitle && !hasClass(headerTitle, 'hidden')) {
+      const marginL = cssNum(titleCS, 'marginLeft', headerW <= 900 ? 20 : 70);
+      const marginR = cssNum(titleCS, 'marginRight', headerW <= 420 ? 6 : 8);
+      const minW = cssNum(titleCS, 'minWidth', headerW <= 420 ? 60 : (headerW <= 900 ? 72 : 60));
+      titleReserve = marginL + marginR + Math.max(minW, 60);
+    }
+
+    const available = Math.max(0, headerW - headerPad - titleReserve);
+    const defaultBtnW = headerW <= 900 ? 28 : 30;
+    const defaultGap = headerW <= 900 ? 2 : 4;
+    const gap = (opts && typeof opts.gap === 'number')
+      ? opts.gap
+      : cssNum(actionsCS, 'columnGap', cssNum(actionsCS, 'gap', defaultGap));
+
+    // Collect enabled buttons and non-layout-hidden dividers in DOM order.
+    const kids = container.children || [];
+    const entries = [];
+    const allButtons = [];
+    const allDividers = [];
+    let measuredBtnW = 0;
+
+    for (let i = 0; i < kids.length; i++) {
+      const el = kids[i];
+      if (hasClass(el, surface.dividerClass)) {
+        allDividers.push(el);
+        if (!hasClass(el, HIDDEN_CLASS) && !hasClass(el, 'hidden')) {
+          entries.push({ kind: 'divider', el });
+        }
+      } else if (surface.isItem(el)) {
+        allButtons.push(el);
+        if (!hasClass(el, HIDDEN_CLASS) && !hasClass(el, 'hidden')) {
+          if (!measuredBtnW && !hasClass(el, OVERFLOW_CLASS) && el.offsetWidth > 0) {
+            measuredBtnW = el.offsetWidth;
+          }
+          entries.push({ kind: 'button', el });
+        } else {
+          // Ensure layout-hidden / hidden items don't carry stale overflow class
+          el.classList.remove(OVERFLOW_CLASS);
+        }
+      }
+    }
+
+    const itemW = (opts && typeof opts.itemWidth === 'number')
+      ? opts.itemWidth
+      : (measuredBtnW || (entries.length ? cssNum(getComputed(entries.find((e) => e.kind === 'button')?.el, d), 'width', defaultBtnW) : defaultBtnW));
+    const triggerW = (opts && typeof opts.triggerWidth === 'number')
+      ? opts.triggerWidth
+      : ((trigger && trigger.offsetWidth > 0) ? trigger.offsetWidth : itemW);
+    const dividerW = (opts && typeof opts.dividerWidth === 'number') ? opts.dividerWidth : 9;
+
+    const activeButtons = entries.filter((e) => e.kind === 'button').map((e) => e.el);
+    if (activeButtons.length === 0) {
+      allDividers.forEach((div) => div.classList.remove(OVERFLOW_CLASS));
+      if (trigger) {
+        trigger.classList.remove(OVERFLOW_ACTIVE_CLASS);
+        trigger.setAttribute('aria-expanded', 'false');
+      }
+      return [];
+    }
+
+    // Helper: count active dividers that actually sit between two buttons in `keptSet`.
+    function countBetweenDividers(count) {
+      let seenBefore = 0;
+      let pending = false;
+      let divs = 0;
+      for (let i = 0; i < entries.length; i++) {
+        if (entries[i].kind === 'divider') {
+          if (seenBefore > 0) pending = true;
+        } else {
+          if (seenBefore >= count) break;
+          if (pending) {
+            divs++;
+            pending = false;
+          }
+          seenBefore++;
+        }
+      }
+      return divs;
+    }
+
+    // Pass 1: check if all enabled buttons + their between-dividers fit without the overflow trigger.
+    const allBetweenDivs = countBetweenDividers(activeButtons.length);
+    const totalCount = activeButtons.length + allBetweenDivs;
+    const totalAllWidth = activeButtons.length * itemW + allBetweenDivs * dividerW + Math.max(0, totalCount - 1) * gap;
+
+    if (totalAllWidth <= available) {
+      for (let i = 0; i < activeButtons.length; i++) activeButtons[i].classList.remove(OVERFLOW_CLASS);
+      for (let i = 0; i < allDividers.length; i++) allDividers[i].classList.remove(OVERFLOW_CLASS);
+      if (trigger) {
+        trigger.classList.remove(OVERFLOW_ACTIVE_CLASS);
+        trigger.setAttribute('aria-expanded', 'false');
+      }
+      return [];
+    }
+
+    // Pass 2: reserve space for #btn-header-overflow and overflow right-side buttons.
+    const budget = Math.max(0, available - triggerW - gap);
+    let keptCount = 0;
+    for (let k = 1; k <= activeButtons.length; k++) {
+      const divs = countBetweenDividers(k);
+      const items = k + divs;
+      const needed = k * itemW + divs * dividerW + Math.max(0, items - 1) * gap;
+      if (needed <= budget) {
+        keptCount = k;
+      } else {
+        break;
+      }
+    }
+
+    const overflowed = [];
+    for (let i = 0; i < activeButtons.length; i++) {
+      const isOver = i >= keptCount;
+      activeButtons[i].classList.toggle(OVERFLOW_CLASS, isOver);
+      if (isOver) overflowed.push(activeButtons[i]);
+    }
+
+    // Collapse dividers that do not sit between two visible (non-overflowed) buttons.
+    let pendingDiv = null;
+    let seenVisible = false;
+    for (let i = 0; i < kids.length; i++) {
+      const el = kids[i];
+      if (hasClass(el, surface.dividerClass)) {
+        if (!hasClass(el, HIDDEN_CLASS) && !hasClass(el, 'hidden')) {
+          el.classList.add(OVERFLOW_CLASS);
+          if (seenVisible) pendingDiv = el;
+        }
+      } else if (surface.isItem(el) && !hasClass(el, HIDDEN_CLASS) && !hasClass(el, 'hidden') && !hasClass(el, OVERFLOW_CLASS)) {
+        if (pendingDiv) {
+          pendingDiv.classList.remove(OVERFLOW_CLASS);
+          pendingDiv = null;
+        }
+        seenVisible = true;
+      }
+    }
+
+    if (trigger) {
+      trigger.classList.toggle(OVERFLOW_ACTIVE_CLASS, overflowed.length > 0);
+      if (overflowed.length === 0) trigger.setAttribute('aria-expanded', 'false');
+    }
+    return overflowed;
+  }
+
+  function onToolbarLayoutChange(fn) {
+    if (typeof fn === 'function' && toolbarChangeListeners.indexOf(fn) === -1) {
+      toolbarChangeListeners.push(fn);
+    }
   }
 
   function applyAll(config, doc) {
@@ -302,6 +524,11 @@
     stripShortcut,
     calmToolbarLayout,
     CALM_TOOLBAR_HIDDEN,
+    OVERFLOW_CLASS,
+    OVERFLOW_ACTIVE_CLASS,
+    recomputeToolbarOverflow,
+    getOverflowedToolbarButtons,
+    onToolbarLayoutChange,
     // exposed for tests
     _apply: apply,
     _move: move,
