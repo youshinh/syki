@@ -60,7 +60,7 @@
     'ctx-goto-line', 'ctx-quick-pick', 'ctx-open-folder', 'ctx-switch-tab',
     'ctx-command-bar', 'ctx-voice-input', 'ctx-convert-mermaid', 'ctx-mermaid-to-image',
     'ctx-save-txt', 'ctx-insert-date', 'ctx-preview-side', 'ctx-open-to-side',
-    'ctx-save-as', 'ctx-zen', 'ctx-fullscreen', 'ctx-settings'
+    'ctx-save-as', 'ctx-format', 'ctx-zen', 'ctx-fullscreen', 'ctx-settings'
   ];
 
   function calmContextMenuLayout() {

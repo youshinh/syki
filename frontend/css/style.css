@@ -2526,7 +2526,7 @@ span.katex-error {
   z-index: 1200;
   width: 156px;
   padding: 6px 0;
-  background: var(--bg-panel, #252623);
+  background: var(--bg-context);
   border: 1px solid var(--border-color, #3e403a);
   border-radius: 6px;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
