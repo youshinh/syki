@@ -18,11 +18,7 @@ static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 /// monotonically increasing per-process sequence number.
 fn temp_path_in(parent: &std::path::Path, attempt: usize) -> std::path::PathBuf {
     let seq = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed) as usize + attempt;
-    std::path::Path::new(parent).join(format!(
-        ".syki-tmp-{}-{}.tmp",
-        std::process::id(),
-        seq
-    ))
+    std::path::Path::new(parent).join(format!(".syki-tmp-{}-{}.tmp", std::process::id(), seq))
 }
 
 /// `true` when `message` mentions a Windows sharing violation or access denial.
@@ -72,10 +68,7 @@ fn attempt_write_and_rename(
 /// are retried up to five times with a `[5, 10, 20, 40, 80]` ms backoff. On
 /// any error the temp file is removed best-effort so the target file is never
 /// corrupted or left half-written.
-pub fn write_atomic_bytes(
-    path: &std::path::Path,
-    data: &[u8],
-) -> Result<(), StorageError> {
+pub fn write_atomic_bytes(path: &std::path::Path, data: &[u8]) -> Result<(), StorageError> {
     let parent = match path.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
         _ => std::path::PathBuf::from("."),
@@ -91,9 +84,7 @@ pub fn write_atomic_bytes(
                 let _ = std::fs::remove_file(&tmp_path);
                 let retryable = from_rename && is_transient_rename_failure(&err);
                 if retryable && attempt < RENAMED_RETRY_BACKOFF_MS.len() {
-                    std::thread::sleep(Duration::from_millis(
-                        RENAMED_RETRY_BACKOFF_MS[attempt],
-                    ));
+                    std::thread::sleep(Duration::from_millis(RENAMED_RETRY_BACKOFF_MS[attempt]));
                     attempt += 1;
                     continue;
                 }
@@ -152,8 +143,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let target = dir.path().join("blocked");
         std::fs::create_dir_all(&target).expect("blocking dir");
-        let err = write_atomic_bytes(&target, b"data")
-            .expect_err("rename onto a directory must fail");
+        let err =
+            write_atomic_bytes(&target, b"data").expect_err("rename onto a directory must fail");
         match err {
             StorageError::Io(_) => {}
             other => panic!("unexpected error: {other}"),
@@ -170,7 +161,10 @@ mod tests {
                     .unwrap_or(false)
             })
             .collect();
-        assert!(leftovers.is_empty(), "failed write must clean its temp file");
+        assert!(
+            leftovers.is_empty(),
+            "failed write must clean its temp file"
+        );
     }
 
     #[test]
@@ -179,8 +173,15 @@ mod tests {
         for attempt in 0..8 {
             let name = temp_path_in(std::path::Path::new("."), attempt);
             assert!(seen.insert(name.clone()), "temp name must be unique");
-            let file_name = name.file_name().expect("file name").to_string_lossy().into_owned();
-            assert!(file_name.starts_with(".syki-tmp-"), "unexpected name: {file_name}");
+            let file_name = name
+                .file_name()
+                .expect("file name")
+                .to_string_lossy()
+                .into_owned();
+            assert!(
+                file_name.starts_with(".syki-tmp-"),
+                "unexpected name: {file_name}"
+            );
             assert!(file_name.ends_with(".tmp"), "unexpected name: {file_name}");
         }
     }

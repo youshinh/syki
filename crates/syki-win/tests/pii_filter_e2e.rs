@@ -37,7 +37,8 @@ fn pii_filter_e2e_fail_closed_and_live_rpc() {
     let pii_dir = root.join("pii");
     std::fs::create_dir_all(&pii_dir).unwrap();
 
-    let dll = Path::new(r"C:\Users\yoush\.venv-train\Lib\site-packages\onnxruntime\capi\onnxruntime.dll");
+    let dll =
+        Path::new(r"C:\Users\yoush\.venv-train\Lib\site-packages\onnxruntime\capi\onnxruntime.dll");
     if dll.is_file() {
         std::env::set_var("SYKI_ORT_DLL_PATH", dll);
     }
@@ -68,7 +69,10 @@ fn pii_filter_e2e_fail_closed_and_live_rpc() {
         "extractPiiSpans",
         json!(["株式会社テストの山田太郎様へ連絡"]),
     ));
-    assert!(!fail_closed.ok, "extractPiiSpans MUST fail-closed on SHA-256 mismatch");
+    assert!(
+        !fail_closed.ok,
+        "extractPiiSpans MUST fail-closed on SHA-256 mismatch"
+    );
     let err_msg = fail_closed.error.unwrap_or_default();
     assert!(
         err_msg.contains("SHA-256 mismatch"),
@@ -105,39 +109,58 @@ fn pii_filter_e2e_fail_closed_and_live_rpc() {
             let s = sp["start"].as_u64().unwrap() as usize;
             let e = sp["end"].as_u64().unwrap() as usize;
             let decoded = String::from_utf16(&u16_units[s..e]).unwrap();
-            assert_eq!(decoded, sp["text"].as_str().unwrap(), "UTF-16 offset mismatch");
+            assert_eq!(
+                decoded,
+                sp["text"].as_str().unwrap(),
+                "UTF-16 offset mismatch"
+            );
         }
 
         assert!(
-            arr.iter().any(|sp| sp["label"] == "ORG" && sp["text"].as_str().unwrap().contains("銀河ソフト")),
+            arr.iter()
+                .any(|sp| sp["label"] == "ORG"
+                    && sp["text"].as_str().unwrap().contains("銀河ソフト")),
             "Expected ORG span, got: {spans}"
         );
         assert!(
-            arr.iter().any(|sp| sp["label"] == "PER" && sp["text"] == "山田太郎"),
+            arr.iter()
+                .any(|sp| sp["label"] == "PER" && sp["text"] == "山田太郎"),
             "Expected PER span without honorific '様', got: {spans}"
         );
         assert!(
-            arr.iter().any(|sp| sp["label"] == "LOC" && sp["text"].as_str().unwrap().contains("道玄坂")),
+            arr.iter()
+                .any(|sp| sp["label"] == "LOC" && sp["text"].as_str().unwrap().contains("道玄坂")),
             "Expected LOC span, got: {spans}"
         );
 
         // English PII E2E verification (trimmed Metaspace leading spaces)
-        let en_text = "Hi John Smith from Acme Corporation, please check order ORD-2026-551 on Rust backend.";
+        let en_text =
+            "Hi John Smith from Acme Corporation, please check order ORD-2026-551 on Rust backend.";
         let en_res = state.dispatch(&rpc_req("p6", "extractPiiSpans", json!([en_text])));
         std::env::set_current_dir(orig_cwd).unwrap();
-        assert!(en_res.ok, "English extractPiiSpans failed: {:?}", en_res.error);
+        assert!(
+            en_res.ok,
+            "English extractPiiSpans failed: {:?}",
+            en_res.error
+        );
         let en_spans = en_res.result.unwrap();
         let en_arr = en_spans.as_array().expect("en spans must be array");
         assert!(
-            en_arr.iter().any(|sp| sp["label"] == "PER" && sp["text"] == "John Smith"),
+            en_arr
+                .iter()
+                .any(|sp| sp["label"] == "PER" && sp["text"] == "John Smith"),
             "Expected trimmed EN PER 'John Smith', got: {en_spans}"
         );
         assert!(
-            en_arr.iter().any(|sp| sp["label"] == "ORG" && sp["text"] == "Acme Corporation"),
+            en_arr
+                .iter()
+                .any(|sp| sp["label"] == "ORG" && sp["text"] == "Acme Corporation"),
             "Expected trimmed EN ORG 'Acme Corporation', got: {en_spans}"
         );
         assert!(
-            en_arr.iter().any(|sp| sp["label"] == "ID" && sp["text"] == "ORD-2026-551"),
+            en_arr
+                .iter()
+                .any(|sp| sp["label"] == "ID" && sp["text"] == "ORD-2026-551"),
             "Expected EN ID 'ORD-2026-551', got: {en_spans}"
         );
     }

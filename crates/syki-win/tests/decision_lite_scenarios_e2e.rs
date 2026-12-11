@@ -15,7 +15,9 @@ use syki_win::decision::{
     build_syki_decision_prompt, standard_syki_choices, stop_decision_server, DecisionHistoryItem,
     DecisionUiContext,
 };
-use syki_win::lite_sidecar::{resolve_lite_model_path, resolve_lite_runtime_path, stop_lite_server};
+use syki_win::lite_sidecar::{
+    resolve_lite_model_path, resolve_lite_runtime_path, stop_lite_server,
+};
 use syki_win::llm::{
     query_decision_sync_with_options, query_llm_sync_with_data_dir, DecisionChoice, DecisionConfig,
     LlmConfig,
@@ -163,6 +165,7 @@ const payload = JSON.parse(process.argv[2]);
 }
 
 impl ScenarioMetrics {
+    #[allow(clippy::too_many_arguments)]
     fn run_decision(
         &mut self,
         tag: &str,
@@ -195,7 +198,8 @@ impl ScenarioMetrics {
         if matched {
             self.decision_passes += 1;
         }
-        let is_standard8 = choices.len() == 8 && choices.first().map(|c| c.id.as_str()) == Some("ask_ai");
+        let is_standard8 =
+            choices.len() == 8 && choices.first().map(|c| c.id.as_str()) == Some("ask_ai");
         let hybrid_str = if is_standard8 {
             self.hybrid_total += 1;
             if let Some((h_route, h_by)) =
@@ -205,7 +209,10 @@ impl ScenarioMetrics {
                 if h_match {
                     self.hybrid_passes += 1;
                 }
-                format!(" | hybrid={h_route}({h_by}) {}", if h_match { "PASS" } else { "MISS" })
+                format!(
+                    " | hybrid={h_route}({h_by}) {}",
+                    if h_match { "PASS" } else { "MISS" }
+                )
             } else {
                 " | hybrid=ERR".to_string()
             }
@@ -226,12 +233,7 @@ impl ScenarioMetrics {
         res.choice_id
     }
 
-    fn run_lite(
-        &mut self,
-        tag: &str,
-        prompt: &str,
-        cfg: &LlmConfig,
-    ) -> Result<String, String> {
+    fn run_lite(&mut self, tag: &str, prompt: &str, cfg: &LlmConfig) -> Result<String, String> {
         self.lite_total += 1;
         let t0 = Instant::now();
         let res = query_llm_sync_with_data_dir(prompt, cfg, Duration::from_secs(120), None);
@@ -389,7 +391,9 @@ fn live_decision_and_lite_multi_step_scenarios() {
         )
         .expect("S1.3 lite diagram failed");
     assert!(
-        diagram_md.contains("sequenceDiagram") || diagram_md.contains("flowchart") || diagram_md.contains("mermaid"),
+        diagram_md.contains("sequenceDiagram")
+            || diagram_md.contains("flowchart")
+            || diagram_md.contains("mermaid"),
         "S1.3 output should contain Mermaid diagram syntax, got: {diagram_md}"
     );
     hist_s1.push(DecisionHistoryItem {
@@ -426,7 +430,10 @@ fn live_decision_and_lite_multi_step_scenarios() {
     let checklist = metrics
         .run_lite(
             "S1.4",
-            &format!("次の規定案に対する監査チェック観点を3点挙げてください。\n\n{}", preview(&rewritten, 200)),
+            &format!(
+                "次の規定案に対する監査チェック観点を3点挙げてください。\n\n{}",
+                preview(&rewritten, 200)
+            ),
             &lite_config(200, "簡潔に3点の箇条書きで答えてください。"),
         )
         .expect("S1.4 lite checklist failed");
@@ -598,7 +605,9 @@ fn live_decision_and_lite_multi_step_scenarios() {
     let explained = metrics
         .run_lite(
             "S3.2",
-            &format!("次のRust関数が何をしているか初心者向けに2文で説明してください。\n{long_rust_fn}"),
+            &format!(
+                "次のRust関数が何をしているか初心者向けに2文で説明してください。\n{long_rust_fn}"
+            ),
             &lite_config(160, "2文以内で簡潔に日本語で説明してください。"),
         )
         .expect("S3.2 lite explain failed");
@@ -628,7 +637,9 @@ fn live_decision_and_lite_multi_step_scenarios() {
         )
         .expect("S3.3 lite stateDiagram failed");
     assert!(
-        state_diag.contains("stateDiagram") || state_diag.contains("flowchart") || state_diag.contains("-->"),
+        state_diag.contains("stateDiagram")
+            || state_diag.contains("flowchart")
+            || state_diag.contains("-->"),
         "S3.3 should output Mermaid state diagram, got: {state_diag}"
     );
 
@@ -659,10 +670,22 @@ fn live_decision_and_lite_multi_step_scenarios() {
     println!("\n=== Scenario 4: Custom Dynamic Choices (4-way / 5-way JSON / 12-way / 1-choice Edge) ===");
     // Step 4.1: 4-way ticket triage -> syki-lite generates bug template
     let triage_choices = vec![
-        DecisionChoice { id: "bug_fix".into(), description: "不具合・クラッシュ・エラーのバグ報告".into() },
-        DecisionChoice { id: "feature_req".into(), description: "新機能・改善要望".into() },
-        DecisionChoice { id: "question".into(), description: "使い方・仕様の質問".into() },
-        DecisionChoice { id: "docs_update".into(), description: "ドキュメント・READMEの修正".into() },
+        DecisionChoice {
+            id: "bug_fix".into(),
+            description: "不具合・クラッシュ・エラーのバグ報告".into(),
+        },
+        DecisionChoice {
+            id: "feature_req".into(),
+            description: "新機能・改善要望".into(),
+        },
+        DecisionChoice {
+            id: "question".into(),
+            description: "使い方・仕様の質問".into(),
+        },
+        DecisionChoice {
+            id: "docs_update".into(),
+            description: "ドキュメント・READMEの修正".into(),
+        },
     ];
     let _c_4_1 = metrics.run_decision(
         "S4.1",
@@ -677,11 +700,26 @@ fn live_decision_and_lite_multi_step_scenarios() {
 
     // Step 4.2: 5-way output format -> json_schema -> syki-lite produces valid JSON
     let format_choices = vec![
-        DecisionChoice { id: "json_schema".into(), description: "システム連携用の厳密なJSON形式で出力".into() },
-        DecisionChoice { id: "markdown_table".into(), description: "Markdownの比較表形式で出力".into() },
-        DecisionChoice { id: "bullet_list".into(), description: "箇条書きリストで出力".into() },
-        DecisionChoice { id: "executive_summary".into(), description: "経営層向け3行サマリーで出力".into() },
-        DecisionChoice { id: "action_items".into(), description: "担当者・期限付きタスク一覧で出力".into() },
+        DecisionChoice {
+            id: "json_schema".into(),
+            description: "システム連携用の厳密なJSON形式で出力".into(),
+        },
+        DecisionChoice {
+            id: "markdown_table".into(),
+            description: "Markdownの比較表形式で出力".into(),
+        },
+        DecisionChoice {
+            id: "bullet_list".into(),
+            description: "箇条書きリストで出力".into(),
+        },
+        DecisionChoice {
+            id: "executive_summary".into(),
+            description: "経営層向け3行サマリーで出力".into(),
+        },
+        DecisionChoice {
+            id: "action_items".into(),
+            description: "担当者・期限付きタスク一覧で出力".into(),
+        },
     ];
     let _c_4_2 = metrics.run_decision(
         "S4.2",
@@ -706,9 +744,13 @@ fn live_decision_and_lite_multi_step_scenarios() {
         .trim_start_matches("```")
         .trim_end_matches("```")
         .trim();
-    let parsed: serde_json::Value = serde_json::from_str(cleaned_json)
-        .unwrap_or_else(|e| panic!("S4.2 syki-lite output is not valid JSON ({e}): {cleaned_json}"));
-    assert!(parsed.get("title").is_some(), "JSON missing 'title': {parsed}");
+    let parsed: serde_json::Value = serde_json::from_str(cleaned_json).unwrap_or_else(|e| {
+        panic!("S4.2 syki-lite output is not valid JSON ({e}): {cleaned_json}")
+    });
+    assert!(
+        parsed.get("title").is_some(),
+        "JSON missing 'title': {parsed}"
+    );
 
     // Step 4.3: 12-way choices (uses 0-9 + A-B grammar) -> translate_en -> syki-lite translates
     let choices12: Vec<DecisionChoice> = vec![
@@ -726,7 +768,10 @@ fn live_decision_and_lite_multi_step_scenarios() {
         ("archive_note", "ノートをアーカイブする"),
     ]
     .into_iter()
-    .map(|(id, desc)| DecisionChoice { id: id.into(), description: desc.into() })
+    .map(|(id, desc)| DecisionChoice {
+        id: id.into(),
+        description: desc.into(),
+    })
     .collect();
     let _c_4_3 = metrics.run_decision(
         "S4.3",
@@ -745,10 +790,17 @@ fn live_decision_and_lite_multi_step_scenarios() {
             &lite_config(100, "英訳のみを1文で出力してください。"),
         )
         .expect("S4.3 lite translation failed");
-    assert!(en_out.is_ascii() || en_out.to_lowercase().contains("sleep") || en_out.to_lowercase().contains("local"));
+    assert!(
+        en_out.is_ascii()
+            || en_out.to_lowercase().contains("sleep")
+            || en_out.to_lowercase().contains("local")
+    );
 
     // Step 4.4: 1-choice degenerate edge case (must never panic)
-    let single_choice = vec![DecisionChoice { id: "only_opt".into(), description: "唯一の選択肢".into() }];
+    let single_choice = vec![DecisionChoice {
+        id: "only_opt".into(),
+        description: "唯一の選択肢".into(),
+    }];
     let c_4_4 = metrics.run_decision(
         "S4.4",
         &single_choice,
@@ -764,8 +816,11 @@ fn live_decision_and_lite_multi_step_scenarios() {
     // =========================================================================
     // Scenario 5: PII / シークレットマスキング後の連携 (マスク済み選択編集 → プレースホルダ化 → .env検索)
     // =========================================================================
-    println!("\n=== Scenario 5: Secret-Sanitized Selection -> Placeholder Rewrite -> .env Grep ===");
-    let masked_env = "OPENAI_API_KEY=[REDACTED_KEY]\nDATABASE_URL=postgres://user:[REDACTED]@localhost:5432/app";
+    println!(
+        "\n=== Scenario 5: Secret-Sanitized Selection -> Placeholder Rewrite -> .env Grep ==="
+    );
+    let masked_env =
+        "OPENAI_API_KEY=[REDACTED_KEY]\nDATABASE_URL=postgres://user:[REDACTED]@localhost:5432/app";
     let ui_sec = DecisionUiContext {
         src: "input".into(),
         sel: true,
@@ -797,7 +852,11 @@ fn live_decision_and_lite_multi_step_scenarios() {
     let _c_5_2 = metrics.run_decision(
         "S5.2",
         &choices8,
-        &DecisionUiContext { sel: false, sel_text: String::new(), ..ui_sec },
+        &DecisionUiContext {
+            sel: false,
+            sel_text: String::new(),
+            ..ui_sec
+        },
         &[],
         ".env.production が書かれたメモを完全一致で探して",
         &["search_grep"],
@@ -812,9 +871,17 @@ fn live_decision_and_lite_multi_step_scenarios() {
     let burst_cases = [
         ("S6.1", "HTTP/3の利点を1行で教えて", "ask_ai"),
         ("S6.2", "Rustの所有権について要約して", "ask_ai"),
-        ("S6.3", "ログイン認証フローをMermaidフローチャートにして", "diagram"),
+        (
+            "S6.3",
+            "ログイン認証フローをMermaidフローチャートにして",
+            "diagram",
+        ),
         ("S6.4", "WebSocketとSSEの違いを1文で説明して", "ask_ai"),
-        ("S6.5", "マイクロサービスの構成図をMermaidで描いて", "diagram"),
+        (
+            "S6.5",
+            "マイクロサービスの構成図をMermaidで描いて",
+            "diagram",
+        ),
         ("S6.6", "SQLiteのWALモードとは何か1行で教えて", "ask_ai"),
     ];
     for (tag, prompt_txt, expected_route) in burst_cases {
@@ -917,7 +984,11 @@ fn live_decision_and_lite_multi_step_scenarios() {
     let _c_7_4 = metrics.run_decision(
         "S7.4",
         &choices8,
-        &DecisionUiContext { sel: false, sel_text: String::new(), ..ui_en_sel },
+        &DecisionUiContext {
+            sel: false,
+            sel_text: String::new(),
+            ..ui_en_sel
+        },
         &[],
         "Explain the difference between Mutex and RwLock in Rust",
         &["ask_ai"],
@@ -999,7 +1070,9 @@ fn live_decision_and_lite_multi_step_scenarios() {
     // =========================================================================
     // Scenario 9: 16択フル文法(0-9A-F) & CSV表変換 & キャンセル耐性 & 長文CLI
     // =========================================================================
-    println!("\n=== Scenario 9: 16-way Full Grammar (0-9A-F), Cancellation & Long-Selection CLI ===");
+    println!(
+        "\n=== Scenario 9: 16-way Full Grammar (0-9A-F), Cancellation & Long-Selection CLI ==="
+    );
     let choices16: Vec<DecisionChoice> = vec![
         ("ask_ai", "一般的な質問に回答する"),
         ("edit_note", "文章を編集・校正する"),
@@ -1019,7 +1092,10 @@ fn live_decision_and_lite_multi_step_scenarios() {
         ("csv_to_markdown", "CSVデータをMarkdownの表に変換する"),
     ]
     .into_iter()
-    .map(|(id, desc)| DecisionChoice { id: id.into(), description: desc.into() })
+    .map(|(id, desc)| DecisionChoice {
+        id: id.into(),
+        description: desc.into(),
+    })
     .collect();
 
     let _c_9_1 = metrics.run_decision(
@@ -1039,7 +1115,10 @@ fn live_decision_and_lite_multi_step_scenarios() {
             &lite_config(120, "Markdownの表のみを出力してください。"),
         )
         .expect("S9.1 lite CSV->MD failed");
-    assert!(md_tbl.contains('|') && md_tbl.contains("---"), "Expected Markdown table, got: {md_tbl}");
+    assert!(
+        md_tbl.contains('|') && md_tbl.contains("---"),
+        "Expected Markdown table, got: {md_tbl}"
+    );
 
     let _c_9_2 = metrics.run_decision(
         "S9.2",
@@ -1054,7 +1133,8 @@ fn live_decision_and_lite_multi_step_scenarios() {
 
     // Cancellation flag safety check
     let cancel_flag = std::sync::atomic::AtomicBool::new(true);
-    let cancel_prompt = build_syki_decision_prompt(&choices8, &DecisionUiContext::default(), &[], "hello").unwrap();
+    let cancel_prompt =
+        build_syki_decision_prompt(&choices8, &DecisionUiContext::default(), &[], "hello").unwrap();
     let cancel_res = query_decision_sync_with_options(
         "S9.3",
         &cancel_prompt,
@@ -1069,7 +1149,10 @@ fn live_decision_and_lite_multi_step_scenarios() {
     assert!(!cancel_res.ok);
     assert_eq!(cancel_res.by, "cancelled");
     assert_eq!(cancel_res.choice_id, "ask_ai");
-    println!("  [DECISION][S9.3]     0.0 ms | cancelled safely -> choice={} by={}", cancel_res.choice_id, cancel_res.by);
+    println!(
+        "  [DECISION][S9.3]     0.0 ms | cancelled safely -> choice={} by={}",
+        cancel_res.choice_id, cancel_res.by
+    );
 
     let long_log = "2026-12-06 ERROR timeout 5000ms\n2026-12-06 INFO ok\n2026-12-06 ERROR timeout 5000ms\n2026-12-06 WARN retry\n2026-12-06 ERROR auth_fail\n2026-12-06 ERROR timeout 5000ms";
     let ui_long_log = DecisionUiContext {
@@ -1095,7 +1178,9 @@ fn live_decision_and_lite_multi_step_scenarios() {
     // =========================================================================
     // Scenario 10: 知識活用ループ (DB検索 → 設計相談 → ER図 → チェックリスト化)
     // =========================================================================
-    println!("\n=== Scenario 10: Knowledge Loop (Search -> Design Q&A -> ER Diagram -> Checklist) ===");
+    println!(
+        "\n=== Scenario 10: Knowledge Loop (Search -> Design Q&A -> ER Diagram -> Checklist) ==="
+    );
     let ui_db = DecisionUiContext {
         src: "input".into(),
         sel: false,
@@ -1151,7 +1236,9 @@ fn live_decision_and_lite_multi_step_scenarios() {
             &lite_config(180, "```mermaid ブロックのみで出力してください。"),
         )
         .expect("S10.3 lite ER diagram failed");
-    assert!(er_diag.contains("erDiagram") || er_diag.contains("TENANT") || er_diag.contains("mermaid"));
+    assert!(
+        er_diag.contains("erDiagram") || er_diag.contains("TENANT") || er_diag.contains("mermaid")
+    );
 
     let ui_db_sel = DecisionUiContext {
         sel: true,
@@ -1220,8 +1307,14 @@ fn live_decision_and_lite_multi_step_scenarios() {
         metrics.lite_latencies_ms.last().copied().unwrap_or(0.0),
     );
 
-    assert_eq!(metrics.lite_passes, metrics.lite_total, "All lite generation steps must succeed");
-    assert_eq!(metrics.decision_total, 41, "All 41 decision steps must execute");
+    assert_eq!(
+        metrics.lite_passes, metrics.lite_total,
+        "All lite generation steps must succeed"
+    );
+    assert_eq!(
+        metrics.decision_total, 41,
+        "All 41 decision steps must execute"
+    );
     assert!(
         percentile_ms(&d_warm_sorted, 0.95) < 1000.0,
         "Decision warm p95 latency should stay under 1000 ms"

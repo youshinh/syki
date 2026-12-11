@@ -26,7 +26,9 @@ fn read_string_with_retry(path: &Path) -> Result<String, StorageError> {
     loop {
         match std::fs::read_to_string(path) {
             Ok(content) => return Ok(content),
-            Err(err) if is_transient_read_lock_error(&err) && attempt < READ_RETRY_BACKOFF_MS.len() => {
+            Err(err)
+                if is_transient_read_lock_error(&err) && attempt < READ_RETRY_BACKOFF_MS.len() =>
+            {
                 std::thread::sleep(Duration::from_millis(READ_RETRY_BACKOFF_MS[attempt]));
                 attempt += 1;
             }
@@ -74,11 +76,7 @@ impl ScrapStore {
         };
         let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
         let body = normalized.trim_end_matches('\n');
-        let longest_backtick_run = body
-            .split(|c| c != '`')
-            .map(str::len)
-            .max()
-            .unwrap_or(0);
+        let longest_backtick_run = body.split(|c| c != '`').map(str::len).max().unwrap_or(0);
         let fence_len = std::cmp::max(3, longest_backtick_run + 1);
         let fence = "`".repeat(fence_len);
         format!(
@@ -101,10 +99,7 @@ impl ScrapStore {
         std::fs::create_dir_all(&resolved_dir)?;
 
         let target = Self::daily_path(&resolved_dir, now.date_naive());
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&target)?;
+        let mut file = OpenOptions::new().create(true).append(true).open(&target)?;
 
         if file.metadata()?.len() > 0 {
             file.write_all(b"\n")?;
@@ -204,7 +199,8 @@ mod tests {
         let normal = ScrapStore::format_scrap_entry("hello world", "echo", now);
         assert!(normal.contains("\n```text\nhello world\n```\n"));
 
-        let with_three = ScrapStore::format_scrap_entry("before\n```rs\nfn main() {}\n```\nafter", "cat", now);
+        let with_three =
+            ScrapStore::format_scrap_entry("before\n```rs\nfn main() {}\n```\nafter", "cat", now);
         assert!(with_three.contains("\n````text\nbefore\n```rs\nfn main() {}\n```\nafter\n````\n"));
 
         let with_four = ScrapStore::format_scrap_entry("````md\nnested\n````", "", now);
@@ -216,7 +212,9 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let now = Local::now();
         let marker = "> ⏳ loading (1)";
-        let entry = format!("---\n## [10:00:00] Quick Capture\n\n![capture](./assets/a.png)\n{marker}\n{marker}\n");
+        let entry = format!(
+            "---\n## [10:00:00] Quick Capture\n\n![capture](./assets/a.png)\n{marker}\n{marker}\n"
+        );
         let path = ScrapStore::append_entry(dir.path(), &entry, now).expect("append");
 
         let replaced = ScrapStore::replace_marker_in_file(&path, marker, "> OCR text")
@@ -235,8 +233,14 @@ mod tests {
         let path = ScrapStore::append_entry(dir.path(), "---\nhello\n", now).expect("append");
 
         assert!(!ScrapStore::replace_marker_in_file(&path, "", "> nope").expect("empty marker"));
-        assert!(!ScrapStore::replace_marker_in_file(&path, "> missing", "> nope").expect("missing marker"));
-        assert_eq!(std::fs::read_to_string(&path).expect("read"), "---\nhello\n");
+        assert!(
+            !ScrapStore::replace_marker_in_file(&path, "> missing", "> nope")
+                .expect("missing marker")
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read"),
+            "---\nhello\n"
+        );
     }
 
     #[test]
@@ -275,10 +279,19 @@ mod tests {
         }
 
         let final_body = std::fs::read_to_string(&scrap_path).expect("read final");
-        assert!(!final_body.contains("⏳ loading"), "no loading markers may remain");
+        assert!(
+            !final_body.contains("⏳ loading"),
+            "no loading markers may remain"
+        );
         for i in 0..8 {
-            assert!(final_body.contains(&format!("> OCR result {i}")), "missing OCR result {i}");
-            assert!(final_body.contains(&format!("entry-{i}")), "missing concurrent entry {i}");
+            assert!(
+                final_body.contains(&format!("> OCR result {i}")),
+                "missing OCR result {i}"
+            );
+            assert!(
+                final_body.contains(&format!("entry-{i}")),
+                "missing concurrent entry {i}"
+            );
         }
     }
 }

@@ -36,8 +36,8 @@ pub struct TextSignature {
 impl TextSignature {
     /// Hashes `raw` and reports the digest together with its byte length.
     pub fn from_bytes(raw: &[u8]) -> Self {
-        use std::fmt::Write as _;
         use sha2::{Digest, Sha256};
+        use std::fmt::Write as _;
         let mut hasher = Sha256::new();
         hasher.update(raw);
         let digest = hasher.finalize();

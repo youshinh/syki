@@ -20,8 +20,8 @@ const ALLOWED_IMPORT_EXTS: &[&str] = &[
     // ALLOWED_EXTS
     "png", "jpg", "jpeg", "gif", "webp", "webm", "ogg", "m4a", "mp3", "wav", "pdf", "txt", "md",
     // Additional safe non-executable formats for drag-and-drop import
-    "bmp", "ico", "mp4", "csv", "tsv", "json", "yaml", "yml", "toml", "log", "docx", "xlsx",
-    "pptx", "rtf", "odt", "ods", "odp", "zip", "gz", "tar",
+    "bmp", "ico", "mp4", "csv", "tsv", "json", "yaml", "yml", "toml", "log", "docx", "xlsx", "pptx",
+    "rtf", "odt", "ods", "odp", "zip", "gz", "tar",
 ];
 
 fn is_allowed_import_ext(ext: &str) -> bool {
@@ -109,15 +109,9 @@ pub fn file_url_from_path(abs: &Path) -> String {
     let encoded: String = slashed
         .bytes()
         .map(|b| match b {
-            b'A'..=b'Z'
-            | b'a'..=b'z'
-            | b'0'..=b'9'
-            | b'-'
-            | b'_'
-            | b'.'
-            | b'~'
-            | b'/'
-            | b':' => (b as char).to_string(),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' | b':' => {
+                (b as char).to_string()
+            }
             _ => format!("%{b:02X}"),
         })
         .collect();
@@ -161,7 +155,8 @@ fn resolve_asset_root(
     {
         return Err(format!("device base_dir is not allowed: {trimmed}"));
     }
-    let rest_after_drive = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+    let rest_after_drive = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+    {
         &trimmed[2..]
     } else {
         trimmed
@@ -171,9 +166,11 @@ fn resolve_asset_root(
     }
     let p = Path::new(trimmed);
     if p.components().any(|c| matches!(c, Component::ParentDir))
-        || trimmed.split(|c| c == '/' || c == '\\').any(|seg| seg == "..")
+        || trimmed.split(['/', '\\']).any(|seg| seg == "..")
     {
-        return Err(format!("base_dir must not contain parent traversal: {trimmed}"));
+        return Err(format!(
+            "base_dir must not contain parent traversal: {trimmed}"
+        ));
     }
     let abs = if p.is_absolute() {
         p.to_path_buf()
@@ -275,7 +272,8 @@ pub fn save_asset(
         return Err(format!("disallowed asset extension: {clean_ext}"));
     }
     let data = decode_capped_base64(data_base64, MAX_ASSET_BYTES)?;
-    let (root, canon_root, has_base_dir) = resolve_asset_root(base_dir, app_data_dir, allowed_roots)?;
+    let (root, canon_root, has_base_dir) =
+        resolve_asset_root(base_dir, app_data_dir, allowed_roots)?;
     let assets_dir = ensure_confined_assets_dir(&root, &canon_root)?;
 
     let stamp = Local::now().format("%Y-%m-%d-%H%M%S").to_string();
@@ -317,7 +315,8 @@ pub fn import_asset_file(
         _ => (sanitized.as_str(), ""),
     };
     let data = decode_capped_base64(data_base64, MAX_ASSET_BYTES)?;
-    let (root, canon_root, has_base_dir) = resolve_asset_root(base_dir, app_data_dir, allowed_roots)?;
+    let (root, canon_root, has_base_dir) =
+        resolve_asset_root(base_dir, app_data_dir, allowed_roots)?;
     let assets_dir = ensure_confined_assets_dir(&root, &canon_root)?;
 
     let (abs_path, name) = unique_asset_path(&assets_dir, base, ext);
@@ -605,7 +604,8 @@ mod tests {
         assert!(res.rel_path.ends_with(".png"));
         assert!(Path::new(&res.abs_path).is_file());
 
-        let fallback = save_asset(&app_dir, &allowed, "", "txt", &b64).expect("fallback to app_dir");
+        let fallback =
+            save_asset(&app_dir, &allowed, "", "txt", &b64).expect("fallback to app_dir");
         assert_eq!(fallback.rel_path, "");
         assert!(Path::new(&fallback.abs_path).starts_with(&app_dir));
 
@@ -739,8 +739,13 @@ mod tests {
 
         // Verification check: inert marker payload against outside_dir must fail for both APIs.
         let payload_b64 = "bWFya2Vy";
-        let import_res =
-            import_asset_file(&app_dir, &allowed, outside_dir_str, "marker.xml", payload_b64);
+        let import_res = import_asset_file(
+            &app_dir,
+            &allowed,
+            outside_dir_str,
+            "marker.xml",
+            payload_b64,
+        );
         let save_res = save_asset(&app_dir, &allowed, outside_dir_str, "txt", payload_b64);
         assert!(import_res.is_err());
         assert!(save_res.is_err());
@@ -869,7 +874,10 @@ mod tests {
         std::fs::write(&outside_img, b"SECRET").unwrap();
 
         // Allowed: absolute path inside active note directory
-        let query = format!("/api/image?path={}", percent_encode_for_test(img.to_str().unwrap()));
+        let query = format!(
+            "/api/image?path={}",
+            percent_encode_for_test(img.to_str().unwrap())
+        );
         let (status, mime, body) =
             serve_local_image_route(&query, Some(&note_dir), &app_dir).expect("route matched");
         assert_eq!(status, 200);
@@ -877,7 +885,10 @@ mod tests {
         assert_eq!(body, b"PNGDATA");
 
         // Allowed: relative ./assets/... path inside active note directory
-        let rel_query = format!("/api/image?path={}", percent_encode_for_test("./assets/diagram.png"));
+        let rel_query = format!(
+            "/api/image?path={}",
+            percent_encode_for_test("./assets/diagram.png")
+        );
         let (status, mime, body) =
             serve_local_image_route(&rel_query, Some(&note_dir), &app_dir).expect("route matched");
         assert_eq!(status, 200);
@@ -885,7 +896,10 @@ mod tests {
         assert_eq!(body, b"REL_PNG");
 
         // Allowed: pasted asset inside <app_data_dir>/assets (even with no active note dir)
-        let app_query = format!("/api/image?path={}", percent_encode_for_test(app_img.to_str().unwrap()));
+        let app_query = format!(
+            "/api/image?path={}",
+            percent_encode_for_test(app_img.to_str().unwrap())
+        );
         let (status, mime, body) =
             serve_local_image_route(&app_query, None, &app_dir).expect("route matched");
         assert_eq!(status, 200);
@@ -977,7 +991,10 @@ mod tests {
         assert_eq!(r1.bytes, 3);
         assert!(r1.url.contains(&r1.id));
         assert_eq!(store.len(), 1);
-        assert_eq!(store.get(&r1.id), Some(("image/png".to_string(), vec![1, 2, 3])));
+        assert_eq!(
+            store.get(&r1.id),
+            Some(("image/png".to_string(), vec![1, 2, 3]))
+        );
 
         let r2 = store.put("image/jpeg", vec![4, 5]);
         let r3 = store.put("application/pdf", vec![6]);
@@ -987,9 +1004,18 @@ mod tests {
         let r4 = store.put("image/webp", vec![7, 8, 9, 10]);
         assert_eq!(store.len(), 3);
         assert!(store.get(&r1.id).is_none());
-        assert_eq!(store.get(&r2.id), Some(("image/jpeg".to_string(), vec![4, 5])));
-        assert_eq!(store.get(&r3.id), Some(("application/pdf".to_string(), vec![6])));
-        assert_eq!(store.get(&r4.id), Some(("image/webp".to_string(), vec![7, 8, 9, 10])));
+        assert_eq!(
+            store.get(&r2.id),
+            Some(("image/jpeg".to_string(), vec![4, 5]))
+        );
+        assert_eq!(
+            store.get(&r3.id),
+            Some(("application/pdf".to_string(), vec![6]))
+        );
+        assert_eq!(
+            store.get(&r4.id),
+            Some(("image/webp".to_string(), vec![7, 8, 9, 10]))
+        );
 
         // Explicit remove frees slot and returns false for unknown ids.
         assert!(store.remove(&r3.id));

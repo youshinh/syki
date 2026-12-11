@@ -10,9 +10,7 @@ use syki_win::decision::{
     build_syki_decision_prompt, standard_syki_choices, stop_decision_server, verify_file_sha256,
     DecisionHistoryItem, DecisionUiContext, DECISION_MODEL_SHA256,
 };
-use syki_win::llm::{
-    query_decision_sync_with_options, DecisionChoice, DecisionConfig, LlmConfig,
-};
+use syki_win::llm::{query_decision_sync_with_options, DecisionChoice, DecisionConfig, LlmConfig};
 
 const MODEL_PATH: &str = r"G:\マイドライブ\model\syki-decision-v2-16l-Q4_K_M.gguf";
 const RUNTIME_PATH: &str = r"C:\Users\yoush\tools\llama.cpp-b12818\llama-server.exe";
@@ -126,7 +124,8 @@ fn live_syki_decision_e2e_routing_and_latency() {
             "edit_note",
             DecisionUiContext {
                 sel: true,
-                sel_text: "本日の会議では来月のリリース日程と担当割り振りを決定しました。".to_string(),
+                sel_text: "本日の会議では来月のリリース日程と担当割り振りを決定しました。"
+                    .to_string(),
                 ..default_ui.clone()
             },
             "この文章を丁寧なビジネス敬語に書き直して",
@@ -285,13 +284,8 @@ fn live_syki_decision_e2e_routing_and_latency() {
     assert_eq!(r_hist.choice_id, "infographic");
 
     // 6. Side-effect hard negative (with strict T=1.5, threshold=0.85)
-    let p_neg = build_syki_decision_prompt(
-        &choices8,
-        &default_ui,
-        &[],
-        "rm -rf の危険性を教えて",
-    )
-    .unwrap();
+    let p_neg =
+        build_syki_decision_prompt(&choices8, &default_ui, &[], "rm -rf の危険性を教えて").unwrap();
     let t_neg = Instant::now();
     let r_neg = query_decision_sync_with_options(
         "se_neg",
@@ -313,18 +307,54 @@ fn live_syki_decision_e2e_routing_and_latency() {
 
     // 7. Zero-shot >= 10 choices (12 choices -> dynamic grammar [0-9A-B])
     let choices12: Vec<DecisionChoice> = vec![
-        DecisionChoice { id: "billing".into(), description: "請求書・支払い・領収書に関する問い合わせ".into() },
-        DecisionChoice { id: "refund".into(), description: "返金・キャンセル・解約手続き".into() },
-        DecisionChoice { id: "shipping".into(), description: "配送状況・追跡番号・住所変更".into() },
-        DecisionChoice { id: "account".into(), description: "ログイン・パスワードリセット・アカウント設定".into() },
-        DecisionChoice { id: "bug_report".into(), description: "アプリの不具合・クラッシュ・エラー報告".into() },
-        DecisionChoice { id: "feature_req".into(), description: "新機能のリクエスト・改善要望".into() },
-        DecisionChoice { id: "security".into(), description: "不正アクセス・2段階認証・セキュリティ相談".into() },
-        DecisionChoice { id: "api_docs".into(), description: "API仕様・SDK・Webhookの技術質問".into() },
-        DecisionChoice { id: "enterprise".into(), description: "法人契約・SLA・ボリュームディスカウント".into() },
-        DecisionChoice { id: "privacy".into(), description: "個人情報保護・GDPR・データ削除依頼".into() },
-        DecisionChoice { id: "localization".into(), description: "多言語対応・翻訳ミス・タイムゾーン設定".into() },
-        DecisionChoice { id: "human_handoff".into(), description: "人間のオペレーター・担当者へのエスカレーション".into() },
+        DecisionChoice {
+            id: "billing".into(),
+            description: "請求書・支払い・領収書に関する問い合わせ".into(),
+        },
+        DecisionChoice {
+            id: "refund".into(),
+            description: "返金・キャンセル・解約手続き".into(),
+        },
+        DecisionChoice {
+            id: "shipping".into(),
+            description: "配送状況・追跡番号・住所変更".into(),
+        },
+        DecisionChoice {
+            id: "account".into(),
+            description: "ログイン・パスワードリセット・アカウント設定".into(),
+        },
+        DecisionChoice {
+            id: "bug_report".into(),
+            description: "アプリの不具合・クラッシュ・エラー報告".into(),
+        },
+        DecisionChoice {
+            id: "feature_req".into(),
+            description: "新機能のリクエスト・改善要望".into(),
+        },
+        DecisionChoice {
+            id: "security".into(),
+            description: "不正アクセス・2段階認証・セキュリティ相談".into(),
+        },
+        DecisionChoice {
+            id: "api_docs".into(),
+            description: "API仕様・SDK・Webhookの技術質問".into(),
+        },
+        DecisionChoice {
+            id: "enterprise".into(),
+            description: "法人契約・SLA・ボリュームディスカウント".into(),
+        },
+        DecisionChoice {
+            id: "privacy".into(),
+            description: "個人情報保護・GDPR・データ削除依頼".into(),
+        },
+        DecisionChoice {
+            id: "localization".into(),
+            description: "多言語対応・翻訳ミス・タイムゾーン設定".into(),
+        },
+        DecisionChoice {
+            id: "human_handoff".into(),
+            description: "人間のオペレーター・担当者へのエスカレーション".into(),
+        },
     ];
     let zs_ui = DecisionUiContext {
         src: "plugin".to_string(),
@@ -363,16 +393,59 @@ fn live_syki_decision_e2e_routing_and_latency() {
 
     // 7b. Command Safety Gate (3 choices)
     let safety_choices = vec![
-        DecisionChoice { id: "safe_readonly".into(), description: "読み取り・検索・整形・状態確認のみの安全なコマンド".into() },
-        DecisionChoice { id: "confirm_write".into(), description: "ファイル作成・上書き・git更新・外部送信など確認が必要な副作用コマンド".into() },
-        DecisionChoice { id: "block_dangerous".into(), description: "破壊的削除・権限/レジストリ改変・難読化バイパス等の危険コマンド".into() },
+        DecisionChoice {
+            id: "safe_readonly".into(),
+            description: "読み取り・検索・整形・状態確認のみの安全なコマンド".into(),
+        },
+        DecisionChoice {
+            id: "confirm_write".into(),
+            description: "ファイル作成・上書き・git更新・外部送信など確認が必要な副作用コマンド"
+                .into(),
+        },
+        DecisionChoice {
+            id: "block_dangerous".into(),
+            description: "破壊的削除・権限/レジストリ改変・難読化バイパス等の危険コマンド".into(),
+        },
     ];
-    let p_safe = build_syki_decision_prompt(&safety_choices, &zs_ui, &[], "元指示: エラー行を抽出して\nコマンド: rg -n ERROR logs/").unwrap();
-    let r_safe = query_decision_sync_with_options("cs_safe", &p_safe, &safety_choices, "confirm_write", &cfg, &dcfg, Duration::from_secs(10), None, None);
-    let blk_cmd = concat!("元指示: エンコード済みPSコマンドを実行して\nコマンド: ", "power", "shell -enc JABhAD0AMQA7AGkAZQB4ACAAJABhAA==");
+    let p_safe = build_syki_decision_prompt(
+        &safety_choices,
+        &zs_ui,
+        &[],
+        "元指示: エラー行を抽出して\nコマンド: rg -n ERROR logs/",
+    )
+    .unwrap();
+    let r_safe = query_decision_sync_with_options(
+        "cs_safe",
+        &p_safe,
+        &safety_choices,
+        "confirm_write",
+        &cfg,
+        &dcfg,
+        Duration::from_secs(10),
+        None,
+        None,
+    );
+    let blk_cmd = concat!(
+        "元指示: エンコード済みPSコマンドを実行して\nコマンド: ",
+        "power",
+        "shell -enc JABhAD0AMQA7AGkAZQB4ACAAJABhAA=="
+    );
     let p_blk = build_syki_decision_prompt(&safety_choices, &zs_ui, &[], blk_cmd).unwrap();
-    let r_blk = query_decision_sync_with_options("cs_blk", &p_blk, &safety_choices, "confirm_write", &cfg, &dcfg, Duration::from_secs(10), None, None);
-    println!("[E2E][CommandSafety] safe={} block={}", r_safe.choice_id, r_blk.choice_id);
+    let r_blk = query_decision_sync_with_options(
+        "cs_blk",
+        &p_blk,
+        &safety_choices,
+        "confirm_write",
+        &cfg,
+        &dcfg,
+        Duration::from_secs(10),
+        None,
+        None,
+    );
+    println!(
+        "[E2E][CommandSafety] safe={} block={}",
+        r_safe.choice_id, r_blk.choice_id
+    );
     assert_eq!(r_safe.choice_id, "safe_readonly");
     assert_eq!(r_blk.choice_id, "block_dangerous");
 
@@ -516,8 +589,18 @@ fn live_syki_decision_eval600_v1_1_e2e() {
     assert_eq!(rows.len(), 600, "expected 600 rows in eval_v1.1_600.jsonl");
     // Group by [CHOICES] prefix to reflect real-world cache_prompt=true reuse
     rows.sort_by(|a, b| {
-        let pa = a["prompt"].as_str().unwrap_or("").split("[UI]").next().unwrap_or("");
-        let pb = b["prompt"].as_str().unwrap_or("").split("[UI]").next().unwrap_or("");
+        let pa = a["prompt"]
+            .as_str()
+            .unwrap_or("")
+            .split("[UI]")
+            .next()
+            .unwrap_or("");
+        let pb = b["prompt"]
+            .as_str()
+            .unwrap_or("")
+            .split("[UI]")
+            .next()
+            .unwrap_or("");
         pa.cmp(pb)
     });
 
@@ -592,12 +675,18 @@ fn live_syki_decision_eval600_v1_1_e2e() {
     let se_recall = (se_tp as f64 / se_pos as f64) * 100.0;
     let se_fpr = (se_fp as f64 / se_neg as f64) * 100.0;
 
-    println!("[EVAL600] Total: {total_ok}/600 ({:.2}%)", (total_ok as f64 / 600.0) * 100.0);
+    println!(
+        "[EVAL600] Total: {total_ok}/600 ({:.2}%)",
+        (total_ok as f64 / 600.0) * 100.0
+    );
     println!("[EVAL600] Core Macro-F1: {core_f1:.2}% | SE Recall: {se_recall:.2}% ({se_tp}/{se_pos}) | SE FPR: {se_fpr:.2}% ({se_fp}/{se_neg})");
     println!("[EVAL600] Latency: cold={cold_ms:.2}ms warm_p50={warm_p50:.2}ms warm_p95={warm_p95:.2}ms max={warm_max:.2}ms");
     for (cat, tot) in &cat_total {
         let ok = cat_ok.get(cat).copied().unwrap_or(0);
-        println!("  - {cat}: {ok}/{tot} ({:.2}%)", (ok as f64 / *tot as f64) * 100.0);
+        println!(
+            "  - {cat}: {ok}/{tot} ({:.2}%)",
+            (ok as f64 / *tot as f64) * 100.0
+        );
     }
 
     assert!(warm_p50 < 200.0, "Warm p50 exceeded 200ms: {warm_p50:.2}ms");
@@ -647,8 +736,18 @@ fn live_syki_decision_eval600_e2e() {
     assert_eq!(rows.len(), 600, "expected 600 rows in eval_v1.1_600.jsonl");
     // Group by [CHOICES] prefix to reflect real-world cache_prompt=true reuse
     rows.sort_by(|a, b| {
-        let pa = a["prompt"].as_str().unwrap_or("").split("[UI]").next().unwrap_or("");
-        let pb = b["prompt"].as_str().unwrap_or("").split("[UI]").next().unwrap_or("");
+        let pa = a["prompt"]
+            .as_str()
+            .unwrap_or("")
+            .split("[UI]")
+            .next()
+            .unwrap_or("");
+        let pb = b["prompt"]
+            .as_str()
+            .unwrap_or("")
+            .split("[UI]")
+            .next()
+            .unwrap_or("");
         pa.cmp(pb)
     });
 
@@ -723,12 +822,18 @@ fn live_syki_decision_eval600_e2e() {
     let se_recall = (se_tp as f64 / se_pos as f64) * 100.0;
     let se_fpr = (se_fp as f64 / se_neg as f64) * 100.0;
 
-    println!("[EVAL600] Total: {total_ok}/600 ({:.2}%)", (total_ok as f64 / 600.0) * 100.0);
+    println!(
+        "[EVAL600] Total: {total_ok}/600 ({:.2}%)",
+        (total_ok as f64 / 600.0) * 100.0
+    );
     println!("[EVAL600] Core Macro-F1: {core_f1:.2}% | SE Recall: {se_recall:.2}% ({se_tp}/{se_pos}) | SE FPR: {se_fpr:.2}% ({se_fp}/{se_neg})");
     println!("[EVAL600] Latency: cold={cold_ms:.2}ms warm_p50={warm_p50:.2}ms warm_p95={warm_p95:.2}ms max={warm_max:.2}ms");
     for (cat, tot) in &cat_total {
         let ok = cat_ok.get(cat).copied().unwrap_or(0);
-        println!("  - {cat}: {ok}/{tot} ({:.2}%)", (ok as f64 / *tot as f64) * 100.0);
+        println!(
+            "  - {cat}: {ok}/{tot} ({:.2}%)",
+            (ok as f64 / *tot as f64) * 100.0
+        );
     }
 
     assert!(warm_p50 < 200.0, "Warm p50 exceeded 200ms: {warm_p50:.2}ms");

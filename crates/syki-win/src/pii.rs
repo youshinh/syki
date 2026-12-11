@@ -93,7 +93,16 @@ const ID2LABEL: [&str; 9] = [
 ];
 
 const PER_HONORIFICS: [&str; 10] = [
-    "様", "さん", "氏", "殿", "先生", "部長", "課長", "社長", "くん", "ちゃん",
+    "様",
+    "さん",
+    "氏",
+    "殿",
+    "先生",
+    "部長",
+    "課長",
+    "社長",
+    "くん",
+    "ちゃん",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -204,11 +213,7 @@ fn resolve_model_paths(data_dir: &Path) -> Option<(PathBuf, PathBuf, Option<Path
     let prod_tok = prod_dir.join("tokenizer.json");
     if prod_model.is_file() && prod_tok.is_file() {
         let manifest = prod_dir.join("manifest.json");
-        return Some((
-            prod_model,
-            prod_tok,
-            manifest.is_file().then_some(manifest),
-        ));
+        return Some((prod_model, prod_tok, manifest.is_file().then_some(manifest)));
     }
 
     // Dev workspace fallback (bilingual v1.1 preferred, stage2 fallback)
@@ -248,16 +253,16 @@ fn sha256_file(path: &Path) -> Result<String, String> {
 }
 
 fn load_engine(data_dir: &Path) -> Result<LoadedPiiEngine, String> {
-    let (model_path, tokenizer_path, manifest_path) =
-        resolve_model_paths(data_dir).ok_or_else(|| "Layer 2 PII model not installed".to_string())?;
+    let (model_path, tokenizer_path, manifest_path) = resolve_model_paths(data_dir)
+        .ok_or_else(|| "Layer 2 PII model not installed".to_string())?;
 
     let actual_sha = sha256_file(&model_path)?;
     let mut tau = DEFAULT_TAU;
     if let Some(mpath) = manifest_path {
         let raw = fs::read_to_string(&mpath)
             .map_err(|e| format!("Failed to read manifest {}: {e}", mpath.display()))?;
-        let manifest: PiiManifest = serde_json::from_str(&raw)
-            .map_err(|e| format!("Invalid PII manifest: {e}"))?;
+        let manifest: PiiManifest =
+            serde_json::from_str(&raw).map_err(|e| format!("Invalid PII manifest: {e}"))?;
         if let Some(expected) = manifest.sha256 {
             if !expected.eq_ignore_ascii_case(&actual_sha) {
                 return Err("PII model SHA-256 mismatch (Fail-Closed)".to_string());
@@ -567,7 +572,11 @@ pub fn trim_span_edges_and_honorifics(
     (byte_start, byte_end)
 }
 
-fn run_window_logits(session: &mut Session, ids: &[u32], mask: &[u32]) -> Result<Vec<Vec<f32>>, String> {
+fn run_window_logits(
+    session: &mut Session,
+    ids: &[u32],
+    mask: &[u32],
+) -> Result<Vec<Vec<f32>>, String> {
     let seq_len = ids.len();
     let ids_i64: Vec<i64> = ids.iter().map(|&x| x as i64).collect();
     let mask_i64: Vec<i64> = mask.iter().map(|&x| x as i64).collect();
@@ -588,7 +597,11 @@ fn run_window_logits(session: &mut Session, ids: &[u32], mask: &[u32]) -> Result
         .try_extract_tensor::<f32>()
         .map_err(|e| format!("Failed to extract logits: {e}"))?;
 
-    if shape.len() != 3 || shape[0] != 1 || shape[1] as usize != seq_len || shape[2] as usize != ID2LABEL.len() {
+    if shape.len() != 3
+        || shape[0] != 1
+        || shape[1] as usize != seq_len
+        || shape[2] as usize != ID2LABEL.len()
+    {
         return Err(format!("Unexpected logits shape: {:?}", shape));
     }
     let num_labels = ID2LABEL.len();
@@ -659,7 +672,10 @@ pub fn extract_pii_spans(data_dir: &Path, text: &str) -> Result<Vec<PiiSpan>, St
                 }
                 let abs_s = line_off + rel_s + prefix_skip + lead;
                 let abs_e = abs_s + rtrim.len();
-                if raw_byte_spans.iter().any(|&(rs, re, _, _)| abs_s < re && rs < abs_e) {
+                if raw_byte_spans
+                    .iter()
+                    .any(|&(rs, re, _, _)| abs_s < re && rs < abs_e)
+                {
                     continue;
                 }
                 const CTX: &str = "出席者: ";
@@ -674,7 +690,9 @@ pub fn extract_pii_spans(data_dir: &Path, text: &str) -> Result<Vec<PiiSpan>, St
                             let me = abs_s + (se - CTX.len());
                             if norm.text.is_char_boundary(ms)
                                 && norm.text.is_char_boundary(me)
-                                && !raw_byte_spans.iter().any(|&(rs, re, _, _)| ms < re && rs < me)
+                                && !raw_byte_spans
+                                    .iter()
+                                    .any(|&(rs, re, _, _)| ms < re && rs < me)
                             {
                                 raw_byte_spans.push((ms, me, lbl, sc));
                             }
@@ -715,22 +733,34 @@ pub fn extract_pii_spans(data_dir: &Path, text: &str) -> Result<Vec<PiiSpan>, St
     Ok(out)
 }
 
+type SlidingWindow = (Vec<u32>, Vec<u32>, Vec<(usize, usize)>);
+
 fn build_sliding_windows(
     all_ids: &[u32],
     all_mask: &[u32],
     all_offsets: &[(usize, usize)],
     max_seq_len: usize,
     stride: usize,
-) -> Vec<(Vec<u32>, Vec<u32>, Vec<(usize, usize)>)> {
+) -> Vec<SlidingWindow> {
     let total_len = all_ids.len();
     if total_len == 0 || max_seq_len < 3 {
         return Vec::new();
     }
-    let has_cls = all_offsets.first().map(|&(s, e)| s == 0 && e == 0).unwrap_or(false);
+    let has_cls = all_offsets
+        .first()
+        .map(|&(s, e)| s == 0 && e == 0)
+        .unwrap_or(false);
     let has_sep = total_len > 1
-        && all_offsets.last().map(|&(s, e)| s == 0 && e == 0).unwrap_or(false);
+        && all_offsets
+            .last()
+            .map(|&(s, e)| s == 0 && e == 0)
+            .unwrap_or(false);
     let cls_id = if has_cls { Some(all_ids[0]) } else { None };
-    let sep_id = if has_sep { Some(all_ids[total_len - 1]) } else { None };
+    let sep_id = if has_sep {
+        Some(all_ids[total_len - 1])
+    } else {
+        None
+    };
 
     let content_start = if has_cls { 1 } else { 0 };
     let content_end = if has_sep { total_len - 1 } else { total_len };
@@ -839,7 +869,11 @@ fn run_ner_on_text(
             raw_tags.push("O".to_string());
         } else {
             let best_id = (1..ID2LABEL.len())
-                .max_by(|&a, &b| probs[a].partial_cmp(&probs[b]).unwrap_or(std::cmp::Ordering::Equal))
+                .max_by(|&a, &b| {
+                    probs[a]
+                        .partial_cmp(&probs[b])
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
                 .unwrap_or(0);
             raw_tags.push(ID2LABEL[best_id].to_string());
         }
@@ -867,8 +901,7 @@ fn run_ner_on_text(
             continue;
         }
         if let Some((prefix, label)) = tag.split_once('-') {
-            let start_new = prefix == "B"
-                || cur.as_ref().map(|c| c.label != label).unwrap_or(true);
+            let start_new = prefix == "B" || cur.as_ref().map(|c| c.label != label).unwrap_or(true);
             if start_new {
                 if let Some(c) = cur.take() {
                     raw_spans.push(c);
@@ -1025,12 +1058,8 @@ mod tests {
 
     #[test]
     fn test_repair_bio_and_trim_honorifics() {
-        let repaired = repair_bio_sequence(&[
-            "O".into(),
-            "I-PER".into(),
-            "I-PER".into(),
-            "I-ORG".into(),
-        ]);
+        let repaired =
+            repair_bio_sequence(&["O".into(), "I-PER".into(), "I-PER".into(), "I-ORG".into()]);
         assert_eq!(repaired, vec!["O", "B-PER", "I-PER", "B-ORG"]);
 
         let text = "担当者:  山田太郎様 ";
@@ -1065,8 +1094,16 @@ mod tests {
             assert!(w_ids.len() <= MAX_SEQ_LEN);
             assert_eq!(w_ids.len(), w_mask.len());
             assert_eq!(w_ids.len(), w_offsets.len());
-            assert_eq!(w_ids.first().copied(), Some(101), "each chunk must start with [CLS]");
-            assert_eq!(w_ids.last().copied(), Some(102), "each chunk must end with [SEP]");
+            assert_eq!(
+                w_ids.first().copied(),
+                Some(101),
+                "each chunk must start with [CLS]"
+            );
+            assert_eq!(
+                w_ids.last().copied(),
+                Some(102),
+                "each chunk must end with [SEP]"
+            );
             assert_eq!(w_offsets.first().copied(), Some((0, 0)));
             assert_eq!(w_offsets.last().copied(), Some((0, 0)));
         }
@@ -1093,21 +1130,31 @@ mod tests {
                 .map(|x| x.as_u64().unwrap() as u32)
                 .collect();
             let enc = tokenizer.encode(text, false).expect("encode");
-            assert_eq!(enc.get_ids(), expected_ids.as_slice(), "mismatch for {text}");
+            assert_eq!(
+                enc.get_ids(),
+                expected_ids.as_slice(),
+                "mismatch for {text}"
+            );
             count += 1;
         }
-        assert!(count >= 20, "expected >= 20 golden tokenizer cases, got {count}");
+        assert!(
+            count >= 20,
+            "expected >= 20 golden tokenizer cases, got {count}"
+        );
     }
 
     #[test]
     fn test_live_onnx_inference_if_present() {
-        let model = Path::new("../../tools/pii/artifacts/stage2_modernbert/onnx/model_int8_full.onnx");
+        let model =
+            Path::new("../../tools/pii/artifacts/stage2_modernbert/onnx/model_int8_full.onnx");
         let tok = Path::new("../../tools/pii/artifacts/stage2_modernbert/best/tokenizer.json");
         if !model.is_file() || !tok.is_file() {
             return;
         }
         // Point ORT to venv onnxruntime.dll if present
-        let dll = Path::new(r"C:\Users\yoush\.venv-train\Lib\site-packages\onnxruntime\capi\onnxruntime.dll");
+        let dll = Path::new(
+            r"C:\Users\yoush\.venv-train\Lib\site-packages\onnxruntime\capi\onnxruntime.dll",
+        );
         if dll.is_file() {
             std::env::set_var("SYKI_ORT_DLL_PATH", dll);
         }
@@ -1116,10 +1163,18 @@ mod tests {
         if orig_dir.ends_with("syki-win") {
             std::env::set_current_dir("../..").unwrap();
         }
-        let spans = extract_pii_spans(Path::new("target/test_pii_data"), "株式会社銀河ソフトの山田太郎様へ連絡").unwrap();
+        let spans = extract_pii_spans(
+            Path::new("target/test_pii_data"),
+            "株式会社銀河ソフトの山田太郎様へ連絡",
+        )
+        .unwrap();
         std::env::set_current_dir(orig_dir).unwrap();
-        assert!(spans.iter().any(|s| s.label == "ORG" && s.text.contains("銀河ソフト")));
-        assert!(spans.iter().any(|s| s.label == "PER" && s.text == "山田太郎"));
+        assert!(spans
+            .iter()
+            .any(|s| s.label == "ORG" && s.text.contains("銀河ソフト")));
+        assert!(spans
+            .iter()
+            .any(|s| s.label == "PER" && s.text == "山田太郎"));
     }
 
     #[test]
@@ -1194,9 +1249,22 @@ mod tests {
         assert!(validate_manifest_tau(0.50).is_ok());
         assert!(validate_manifest_tau(0.95).is_ok());
 
-        for bad in [-1.0_f32, 0.0, 0.04, 0.96, 1.0, 99.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        for bad in [
+            -1.0_f32,
+            0.0,
+            0.04,
+            0.96,
+            1.0,
+            99.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
             let err = validate_manifest_tau(bad).unwrap_err();
-            assert!(err.contains("Invalid PII manifest tau"), "bad={bad}, err={err}");
+            assert!(
+                err.contains("Invalid PII manifest tau"),
+                "bad={bad}, err={err}"
+            );
         }
     }
 
@@ -1324,12 +1392,11 @@ mod tests {
 
         // When model files are absent (and no dev fallback exists), status reports unavailable
         let empty_dir = make_temp_test_dir("status-empty");
-        let dev_fallback_present = Path::new(
-            "tools/pii/artifacts/bilingual_modernbert/onnx/model_int8_full.onnx",
-        )
-        .is_file()
-            || Path::new("tools/pii/artifacts/stage2_modernbert/onnx/model_int8_full.onnx")
-                .is_file();
+        let dev_fallback_present =
+            Path::new("tools/pii/artifacts/bilingual_modernbert/onnx/model_int8_full.onnx")
+                .is_file()
+                || Path::new("tools/pii/artifacts/stage2_modernbert/onnx/model_int8_full.onnx")
+                    .is_file();
         if !dev_fallback_present {
             let missing = get_status(&empty_dir);
             assert!(!missing.available);
@@ -1345,7 +1412,10 @@ mod tests {
 
     #[test]
     fn test_pii_error_code_classification() {
-        assert_eq!(error_code("Layer 2 PII model not installed"), "PII_MODEL_NOT_INSTALLED");
+        assert_eq!(
+            error_code("Layer 2 PII model not installed"),
+            "PII_MODEL_NOT_INSTALLED"
+        );
         assert_eq!(
             error_code("PII model SHA-256 mismatch (Fail-Closed)"),
             "PII_MODEL_SHA256_MISMATCH"
@@ -1374,7 +1444,10 @@ mod tests {
             error_code("Failed to remove model_int8_full.onnx: permission denied"),
             "PII_REMOVE_FAILED"
         );
-        assert_eq!(error_code("unexpected inference failure"), "PII_INFERENCE_FAILED");
+        assert_eq!(
+            error_code("unexpected inference failure"),
+            "PII_INFERENCE_FAILED"
+        );
 
         let detail = error_detail("PII model SHA-256 mismatch (Fail-Closed)");
         assert_eq!(detail["code"], "PII_MODEL_SHA256_MISMATCH");

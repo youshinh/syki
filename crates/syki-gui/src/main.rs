@@ -15,7 +15,9 @@ use syki_core::ipc::{
 use syki_core::rpc::{RpcEvent, RuntimeEnv};
 use syki_core::storage::config::{get_config_value, set_config_value};
 use syki_core::storage::note::cyrb53_utf16_sig;
-use syki_core::storage::{normalize_fs_path, ConfigStore, JsonConfigStore, NoteFileStore, ScrapStore};
+use syki_core::storage::{
+    normalize_fs_path, ConfigStore, JsonConfigStore, NoteFileStore, ScrapStore,
+};
 use syki_core::APP_VERSION;
 use syki_win::rpc_dispatch::{classify_rpc_lane, CoreState};
 use syki_win::webview_host::{
@@ -104,7 +106,7 @@ fn handle_ipc_envelope(
                 });
                 IpcReply::ok(req.id, json!({ "newTab": true }))
             }
-        }
+        };
     }
     if action == "open" || method == "ui.open" {
         let path_str = if !req.path.is_empty() {
@@ -120,7 +122,8 @@ fn handle_ipc_envelope(
             return IpcReply::err(req.id, "missing path");
         }
         let norm_path = normalize_fs_path(Path::new(path_str.trim()));
-        let scrap_dir = normalize_fs_path(&JsonConfigStore::new(env.data_dir.join("config.json")).scrap_dir());
+        let scrap_dir =
+            normalize_fs_path(&JsonConfigStore::new(env.data_dir.join("config.json")).scrap_dir());
         let norm_lower = norm_path.to_string_lossy().to_lowercase();
         let scrap_lower = scrap_dir.to_string_lossy().to_lowercase();
         let is_scrap = norm_lower == scrap_lower
@@ -181,18 +184,15 @@ fn handle_ipc_envelope(
         let store = JsonConfigStore::new(env.data_dir.join("config.json"));
         match store.load_raw() {
             Ok(raw) => {
-                let val: serde_json::Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
-                let key = req
-                    .params
-                    .get("key")
-                    .and_then(|v| v.as_str())
-                    .or_else(|| {
-                        req.params
-                            .get("args")
-                            .and_then(|v| v.as_array())
-                            .and_then(|a| a.first())
-                            .and_then(|v| v.as_str())
-                    });
+                let val: serde_json::Value =
+                    serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
+                let key = req.params.get("key").and_then(|v| v.as_str()).or_else(|| {
+                    req.params
+                        .get("args")
+                        .and_then(|v| v.as_array())
+                        .and_then(|a| a.first())
+                        .and_then(|v| v.as_str())
+                });
                 if let Some(k) = key.filter(|s| !s.trim().is_empty()) {
                     match get_config_value(&val, k) {
                         Ok(out) => IpcReply::ok(req.id, out),
@@ -292,7 +292,10 @@ fn handle_ipc_envelope(
             }
             Err(e) => IpcReply::err(req.id, format!("failed to open file: {e}")),
         }
-    } else if method.starts_with("buffer.") || method.starts_with("tab.") || matches!(method, "ui.state" | "ui.set" | "ui.panel") {
+    } else if method.starts_with("buffer.")
+        || method.starts_with("tab.")
+        || matches!(method, "ui.state" | "ui.set" | "ui.panel")
+    {
         let args = req
             .params
             .get("args")
@@ -302,29 +305,49 @@ fn handle_ipc_envelope(
         let arg0 = args.first().and_then(|v| v.as_str()).unwrap_or("");
         let arg1 = args.get(1).and_then(|v| v.as_str()).unwrap_or("");
         let js_call = match method {
-            "buffer.get" => format!("window.__sykiRPC.getBuffer({})", json!(if arg0.is_empty() { None } else { Some(arg0) })),
-            "buffer.set" => format!("window.__sykiRPC.setBuffer({}, {})", json!(arg0), json!(if arg1.is_empty() { None } else { Some(arg1) })),
-            "buffer.append" => format!("window.__sykiRPC.appendBuffer({}, {})", json!(arg0), json!(if arg1.is_empty() { None } else { Some(arg1) })),
+            "buffer.get" => format!(
+                "window.__sykiRPC.getBuffer({})",
+                json!(if arg0.is_empty() { None } else { Some(arg0) })
+            ),
+            "buffer.set" => format!(
+                "window.__sykiRPC.setBuffer({}, {})",
+                json!(arg0),
+                json!(if arg1.is_empty() { None } else { Some(arg1) })
+            ),
+            "buffer.append" => format!(
+                "window.__sykiRPC.appendBuffer({}, {})",
+                json!(arg0),
+                json!(if arg1.is_empty() { None } else { Some(arg1) })
+            ),
             "tab.list" => "window.__sykiRPC.getTabs()".to_string(),
             "tab.switch" => format!("window.__sykiRPC.switchTab({})", json!(arg0)),
             "tab.new" => format!("window.__sykiRPC.newTab({}, {})", json!(arg0), json!(arg1)),
             "tab.open" => format!("window.__sykiRPC.openTab({{ path: {} }})", json!(arg0)),
             "tab.close" => {
-                let force = args.iter().any(|v| v.as_str() == Some("--force") || v.as_str() == Some("-f"));
+                let force = args
+                    .iter()
+                    .any(|v| v.as_str() == Some("--force") || v.as_str() == Some("-f"));
                 let tab_id = args
                     .iter()
                     .filter_map(|v| v.as_str())
                     .find(|s| !s.is_empty() && !s.starts_with('-'));
-                format!("window.__sykiRPC.closeTab({}, {{ force: {} }})", json!(tab_id), force)
+                format!(
+                    "window.__sykiRPC.closeTab({}, {{ force: {} }})",
+                    json!(tab_id),
+                    force
+                )
             }
             "tab.pdf" => format!("window.__sykiRPC.printPdf(null, {{}}, {})", json!(arg0)),
             "ui.state" => "window.__sykiRPC.getUiState()".to_string(),
             "ui.set" => {
-                let parsed: serde_json::Value = match serde_json::from_str::<serde_json::Value>(arg0) {
-                    Ok(v) if v.is_object() => v,
-                    Ok(_) => return IpcReply::err(req.id, "ui set requires a JSON object"),
-                    Err(e) => return IpcReply::err(req.id, format!("invalid JSON for ui set: {e}")),
-                };
+                let parsed: serde_json::Value =
+                    match serde_json::from_str::<serde_json::Value>(arg0) {
+                        Ok(v) if v.is_object() => v,
+                        Ok(_) => return IpcReply::err(req.id, "ui set requires a JSON object"),
+                        Err(e) => {
+                            return IpcReply::err(req.id, format!("invalid JSON for ui set: {e}"))
+                        }
+                    };
                 format!("window.__sykiRPC.setUiState({parsed})")
             }
             "ui.panel" => format!("window.__sykiRPC.openPanel({})", json!(arg0)),
@@ -351,7 +374,10 @@ fn handle_ipc_envelope(
         if resp.ok {
             IpcReply::ok(req.id, resp.result.unwrap_or(json!([])))
         } else {
-            IpcReply::err(req.id, resp.error.unwrap_or_else(|| "searchScraps failed".into()))
+            IpcReply::err(
+                req.id,
+                resp.error.unwrap_or_else(|| "searchScraps failed".into()),
+            )
         }
     } else if method == "pty.presets" {
         let resp = core.dispatch(&syki_core::rpc::RpcRequest {
@@ -443,7 +469,9 @@ fn handle_ipc_envelope(
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("Extract all visible text accurately from this image. Preserve layout as Markdown.");
+            .unwrap_or(
+                "Extract all visible text accurately from this image. Preserve layout as Markdown.",
+            );
         let cfg = syki_win::llm::LlmConfig {
             provider: pick_str("provider"),
             base_url: pick_str("baseUrl"),
@@ -474,7 +502,10 @@ fn handle_ipc_envelope(
             .into_iter()
             .filter_map(|p| p.get("id").and_then(|v| v.as_str()).map(str::to_string))
             .collect();
-        let _ = eval_syki_plugins(handle, &format!("window.__sykiPlugins.prune({})", json!(disk_ids)));
+        let _ = eval_syki_plugins(
+            handle,
+            &format!("window.__sykiPlugins.prune({})", json!(disk_ids)),
+        );
         match eval_syki_plugins(handle, "window.__sykiPlugins.list()") {
             Ok(v) => IpcReply::ok(req.id, v),
             Err(e) => IpcReply::err(req.id, e),
@@ -501,7 +532,10 @@ fn handle_ipc_envelope(
             syki_win::ext_store::safe_mode_from_args(),
         );
         let Some(resolved) = roots.resolve_plugin_entry(plugin_id) else {
-            let _ = eval_syki_plugins(handle, &format!("window.__sykiPlugins.remove({})", json!(plugin_id)));
+            let _ = eval_syki_plugins(
+                handle,
+                &format!("window.__sykiPlugins.remove({})", json!(plugin_id)),
+            );
             return IpcReply::err(req.id, format!("plugin not found: {plugin_id}"));
         };
         let Ok(content_bytes) = std::fs::read(&resolved.path) else {
@@ -511,7 +545,10 @@ fn handle_ipc_envelope(
         if decision.verdict != syki_core::policy::PolicyVerdict::Allow {
             return IpcReply::err(
                 req.id,
-                format!("plugin.reload denied by policy ({:?}): {}", decision.verdict, decision.reason),
+                format!(
+                    "plugin.reload denied by policy ({:?}): {}",
+                    decision.verdict, decision.reason
+                ),
             );
         }
         let js_call = format!("window.__sykiPlugins.reload({})", json!(plugin_id));
@@ -544,22 +581,22 @@ fn handle_ipc_envelope(
             .get("exposeRpc")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        let decision = core.evaluate_rpc_plugin_run_policy(&plugin_id_resolved, command_id, expose_rpc);
+        let decision =
+            core.evaluate_rpc_plugin_run_policy(&plugin_id_resolved, command_id, expose_rpc);
         if decision.verdict != syki_core::policy::PolicyVerdict::Allow {
             return IpcReply::err(
                 req.id,
-                format!("plugin.run denied by policy ({:?}): {}", decision.verdict, decision.reason),
+                format!(
+                    "plugin.run denied by policy ({:?}): {}",
+                    decision.verdict, decision.reason
+                ),
             );
         }
         if !req.headless {
             handle.activate_window();
         }
         let args = req.params.get("args").cloned().unwrap_or_else(|| json!({}));
-        let js_call = format!(
-            "window.__sykiPlugins.run({}, {})",
-            json!(command_id),
-            args
-        );
+        let js_call = format!("window.__sykiPlugins.run({}, {})", json!(command_id), args);
         match eval_syki_plugins(handle, &js_call) {
             Ok(v) => IpcReply::ok(req.id, v),
             Err(e) => IpcReply::err(req.id, e),
@@ -571,7 +608,9 @@ fn handle_ipc_envelope(
 
 fn run_perf_probe() {
     use std::time::Instant;
-    use syki_win::host_lifecycle::{current_working_set_bytes, trim_working_set_sync, CanvasHostState};
+    use syki_win::host_lifecycle::{
+        current_working_set_bytes, trim_working_set_sync, CanvasHostState,
+    };
 
     let mut host = CanvasHostState::new();
     host.suspend();

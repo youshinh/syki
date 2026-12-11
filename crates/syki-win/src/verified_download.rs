@@ -174,6 +174,7 @@ where
 /// Fails closed if `expected_sha256` is empty/malformed, if the download is canceled,
 /// or if the SHA-256 digest does not match. HTTP status errors preserve the numeric
 /// status code (e.g. `HTTP 401` / `HTTP 403`) in the returned error string.
+#[allow(clippy::too_many_arguments)]
 pub fn download_verified_with_bearer<F>(
     url: &str,
     expected_sha256: &str,
@@ -202,7 +203,10 @@ where
     }
     let resp = req.call().map_err(|e| match e {
         ureq::Error::Status(code, resp) => {
-            format!("download failed ({url}): HTTP {code} {}", resp.status_text())
+            format!(
+                "download failed ({url}): HTTP {code} {}",
+                resp.status_text()
+            )
         }
         other => format!("download failed ({url}): {other}"),
     })?;
@@ -251,6 +255,7 @@ where
 
 /// Downloads a ZIP archive from `url`, verifies its SHA-256 digest against `expected_sha256`,
 /// and extracts matching entries into `dest_dir` only after verification succeeds.
+#[allow(clippy::too_many_arguments)]
 pub fn download_and_extract_verified_zip<F>(
     url: &str,
     expected_sha256: &str,
@@ -311,7 +316,10 @@ mod tests {
             let err = read_and_verify_sha256(&mut cur, bad, 5, &cancel, Some(&tmp), |_, _| {})
                 .unwrap_err();
             assert!(err.contains("Invalid expected SHA-256"), "got: {err}");
-            assert!(!tmp.exists(), "temp file must not be created for invalid hash");
+            assert!(
+                !tmp.exists(),
+                "temp file must not be created for invalid hash"
+            );
         }
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -328,13 +336,18 @@ mod tests {
         let err = read_and_verify_sha256(&mut cur, &expected, 24, &cancel, Some(&tmp), |_, _| {})
             .unwrap_err();
         assert!(err.contains("SHA-256 verification failed"), "got: {err}");
-        assert!(!tmp.exists(), "temp file must be deleted on SHA-256 mismatch");
+        assert!(
+            !tmp.exists(),
+            "temp file must be deleted on SHA-256 mismatch"
+        );
 
         let mut cur_mem = Cursor::new(b"corrupted-tampered-bytes");
-        let err_mem =
-            read_and_verify_sha256(&mut cur_mem, &expected, 24, &cancel, None, |_, _| {})
-                .unwrap_err();
-        assert!(err_mem.contains("SHA-256 verification failed"), "got: {err_mem}");
+        let err_mem = read_and_verify_sha256(&mut cur_mem, &expected, 24, &cancel, None, |_, _| {})
+            .unwrap_err();
+        assert!(
+            err_mem.contains("SHA-256 verification failed"),
+            "got: {err_mem}"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -385,9 +398,17 @@ mod tests {
         let dir = temp_test_dir("http-verify");
         let tmp = dir.join("download.tmp");
 
-        let got = download_verified(&url, &good_sha, 0, "syki-test/1.0", &cancel, None, |_, _| {})
-            .expect("matching SHA-256 should succeed")
-            .expect("in-memory bytes should be returned");
+        let got = download_verified(
+            &url,
+            &good_sha,
+            0,
+            "syki-test/1.0",
+            &cancel,
+            None,
+            |_, _| {},
+        )
+        .expect("matching SHA-256 should succeed")
+        .expect("in-memory bytes should be returned");
         assert_eq!(got, payload);
 
         let err = download_verified(
@@ -401,7 +422,10 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("SHA-256 verification failed"), "got: {err}");
-        assert!(!tmp.exists(), "mismatched download must not leave temp file");
+        assert!(
+            !tmp.exists(),
+            "mismatched download must not leave temp file"
+        );
 
         let _ = handle.join();
         let _ = std::fs::remove_dir_all(&dir);
@@ -480,7 +504,10 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("SHA-256 verification failed"), "got: {err}");
-        assert!(!bad_tmp.exists(), "mismatched download must delete .part file");
+        assert!(
+            !bad_tmp.exists(),
+            "mismatched download must delete .part file"
+        );
 
         // 3. 401 Unauthorized preserves HTTP 401 status detail
         let err_401 = download_verified_with_bearer(
@@ -494,7 +521,10 @@ mod tests {
             |_, _| {},
         )
         .unwrap_err();
-        assert!(err_401.contains("HTTP 401"), "expected HTTP 401 in error, got: {err_401}");
+        assert!(
+            err_401.contains("HTTP 401"),
+            "expected HTTP 401 in error, got: {err_401}"
+        );
         assert!(!bad_tmp.exists());
 
         let auths = handle.join().unwrap();

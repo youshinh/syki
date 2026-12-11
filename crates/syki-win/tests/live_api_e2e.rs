@@ -138,7 +138,10 @@ fn live_all_api_inquiries_gemini_and_local_llm() {
         let txt = ev.payload["result"].as_str().unwrap_or("");
         assert!(err.is_empty(), "queryLLMAsync ({label}) error: {err}");
         assert!(!txt.trim().is_empty(), "queryLLMAsync ({label}) empty");
-        println!("PASS: queryLLMAsync ({label}) -> {}", txt.trim().chars().take(40).collect::<String>());
+        println!(
+            "PASS: queryLLMAsync ({label}) -> {}",
+            txt.trim().chars().take(40).collect::<String>()
+        );
     }
 
     // 4. queryDecisionAsync (Gemini Decision API, Gemini Flash, & Ollama)
@@ -154,17 +157,40 @@ fn live_all_api_inquiries_gemini_and_local_llm() {
     });
     for (label, id, action_cfg, default_cfg) in [
         ("Gemini-Decision-1", "dec-gem1", gem_decision_cfg, json!({})),
-        ("Gemini-Flash", "dec-gemf", json!({ "enabled": true, "baseUrl": "https://generativelanguage.googleapis.com", "model": "gemini-2.5-flash", "apiKey": api_key }), json!({})),
-        ("Ollama", "dec-oll", json!({ "enabled": true, "baseUrl": "http://127.0.0.1:11434", "model": "qwen2.5-coder:1.5b" }), json!({})),
+        (
+            "Gemini-Flash",
+            "dec-gemf",
+            json!({ "enabled": true, "baseUrl": "https://generativelanguage.googleapis.com", "model": "gemini-2.5-flash", "apiKey": api_key }),
+            json!({}),
+        ),
+        (
+            "Ollama",
+            "dec-oll",
+            json!({ "enabled": true, "baseUrl": "http://127.0.0.1:11434", "model": "qwen2.5-coder:1.5b" }),
+            json!({}),
+        ),
     ] {
         let r = state.dispatch(&rpc_req(
             id,
             "queryDecisionAsync",
-            json!([id, action_cfg, default_cfg, "The user said: Yes, proceed.", choices, "no", "Pick matching choice", 20000]),
+            json!([
+                id,
+                action_cfg,
+                default_cfg,
+                "The user said: Yes, proceed.",
+                choices,
+                "no",
+                "Pick matching choice",
+                20000
+            ]),
         ));
         assert!(r.ok);
         let ev = wait_event(&rx, id, 60);
-        assert_eq!(ev.payload["ok"], true, "queryDecisionAsync ({label}) failed: {:?}", ev.payload);
+        assert_eq!(
+            ev.payload["ok"], true,
+            "queryDecisionAsync ({label}) failed: {:?}",
+            ev.payload
+        );
         println!(
             "PASS: queryDecisionAsync ({label}) -> choiceId={} by={}",
             ev.payload["choiceId"], ev.payload["by"]
@@ -172,7 +198,10 @@ fn live_all_api_inquiries_gemini_and_local_llm() {
     }
 
     // 5. autocompleteAsync (Gemini & Ollama)
-    for (label, id, cfg) in [("Gemini", "ac-gem", &gemini_cfg), ("Ollama", "ac-oll", &ollama_cfg)] {
+    for (label, id, cfg) in [
+        ("Gemini", "ac-gem", &gemini_cfg),
+        ("Ollama", "ac-oll", &ollama_cfg),
+    ] {
         let r = state.dispatch(&rpc_req(
             id,
             "autocompleteAsync",
@@ -188,7 +217,10 @@ fn live_all_api_inquiries_gemini_and_local_llm() {
     }
 
     // 6. generateCliCommandAsync (Gemini & Ollama)
-    for (label, id, cfg) in [("Gemini", "cli-gem", &gemini_cfg), ("Ollama", "cli-oll", &ollama_cfg)] {
+    for (label, id, cfg) in [
+        ("Gemini", "cli-gem", &gemini_cfg),
+        ("Ollama", "cli-oll", &ollama_cfg),
+    ] {
         let r = state.dispatch(&rpc_req(
             id,
             "generateCliCommandAsync",
@@ -197,10 +229,23 @@ fn live_all_api_inquiries_gemini_and_local_llm() {
         assert!(r.ok);
         let ev = wait_event(&rx, id, 60);
         let err = ev.payload["error"].as_str().unwrap_or("");
-        let res = ev.payload["result"].as_str().or_else(|| ev.payload["command"].as_str()).unwrap_or("");
-        assert!(err.is_empty(), "generateCliCommandAsync ({label}) error: {err}");
-        assert!(!res.trim().is_empty(), "generateCliCommandAsync ({label}) empty: {:?}", ev.payload);
-        println!("PASS: generateCliCommandAsync ({label}) -> {}", res.trim().chars().take(40).collect::<String>());
+        let res = ev.payload["result"]
+            .as_str()
+            .or_else(|| ev.payload["command"].as_str())
+            .unwrap_or("");
+        assert!(
+            err.is_empty(),
+            "generateCliCommandAsync ({label}) error: {err}"
+        );
+        assert!(
+            !res.trim().is_empty(),
+            "generateCliCommandAsync ({label}) empty: {:?}",
+            ev.payload
+        );
+        println!(
+            "PASS: generateCliCommandAsync ({label}) -> {}",
+            res.trim().chars().take(40).collect::<String>()
+        );
     }
 
     // 7. queryVisionAsync (Gemini)
@@ -208,7 +253,13 @@ fn live_all_api_inquiries_gemini_and_local_llm() {
     let vis_r = state.dispatch(&rpc_req(
         "vis-gem",
         "queryVisionAsync",
-        json!(["vis-gem", "What color is this pixel?", png_b64, "image/png", gemini_cfg]),
+        json!([
+            "vis-gem",
+            "What color is this pixel?",
+            png_b64,
+            "image/png",
+            gemini_cfg
+        ]),
     ));
     assert!(vis_r.ok);
     let vis_ev = wait_event(&rx, "vis-gem", 60);
@@ -222,12 +273,22 @@ fn live_all_api_inquiries_gemini_and_local_llm() {
     let drop_img_r = state.dispatch(&rpc_req(
         "drop-img",
         "processDroppedMedia",
-        json!(["drop-img", "tiny.png", "image/png", png_b64, gemini_cfg, "{}"]),
+        json!([
+            "drop-img",
+            "tiny.png",
+            "image/png",
+            png_b64,
+            gemini_cfg,
+            "{}"
+        ]),
     ));
     assert!(drop_img_r.ok);
     let drop_img_ev = wait_event(&rx, "drop-img", 60);
     let drop_img_err = drop_img_ev.payload["error"].as_str().unwrap_or("");
-    assert!(drop_img_err.is_empty(), "processDroppedMedia (PNG) error: {drop_img_err}");
+    assert!(
+        drop_img_err.is_empty(),
+        "processDroppedMedia (PNG) error: {drop_img_err}"
+    );
     println!("PASS: processDroppedMedia PNG (Gemini)");
 
     // 9. processDroppedMedia - Audio WAV (Gemini)
@@ -242,13 +303,23 @@ fn live_all_api_inquiries_gemini_and_local_llm() {
     let drop_wav_r = state.dispatch(&rpc_req(
         "drop-wav",
         "processDroppedMedia",
-        json!(["drop-wav", "silence.wav", "audio/wav", wav_b64, gemini_cfg, voice_cfg]),
+        json!([
+            "drop-wav",
+            "silence.wav",
+            "audio/wav",
+            wav_b64,
+            gemini_cfg,
+            voice_cfg
+        ]),
     ));
     assert!(drop_wav_r.ok);
     let drop_wav_ev = wait_event(&rx, "drop-wav", 60);
     assert_eq!(drop_wav_ev.topic, "media:dropped");
     let drop_wav_err = drop_wav_ev.payload["error"].as_str().unwrap_or("");
-    assert!(drop_wav_err.is_empty(), "processDroppedMedia (WAV) error: {drop_wav_err}");
+    assert!(
+        drop_wav_err.is_empty(),
+        "processDroppedMedia (WAV) error: {drop_wav_err}"
+    );
     println!("PASS: processDroppedMedia WAV (Gemini)");
 
     // 10. transcribeAudioAsync (Gemini)
@@ -275,7 +346,12 @@ fn live_all_api_inquiries_gemini_and_local_llm() {
     let img_r = state.dispatch(&rpc_req(
         "img-gem",
         "generateImageAsync",
-        json!(["img-gem", "a simple minimalist blue circle", img_cfg, note_path]),
+        json!([
+            "img-gem",
+            "a simple minimalist blue circle",
+            img_cfg,
+            note_path
+        ]),
     ));
     assert!(img_r.ok);
     let img_ev = wait_event(&rx, "img-gem", 60);
@@ -296,10 +372,16 @@ fn live_all_api_inquiries_gemini_and_local_llm() {
     let fm_r = state.dispatch(&rpc_req(
         "fm-gem",
         "fetchModels",
-        json!(["https://generativelanguage.googleapis.com/v1beta/openai", api_key]),
+        json!([
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            api_key
+        ]),
     ));
     assert!(fm_r.ok, "fetchModels (Gemini) failed: {:?}", fm_r.error);
-    let fm_models = fm_r.result.unwrap()["models"].as_array().cloned().unwrap_or_default();
+    let fm_models = fm_r.result.unwrap()["models"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     assert!(!fm_models.is_empty(), "expected >= 1 Gemini model");
     println!("PASS: fetchModels (Gemini) -> {} models", fm_models.len());
 

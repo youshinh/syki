@@ -49,7 +49,7 @@ pub fn encode_wav_pcm16(samples: &[i16], sample_rate: u32, channels: u16) -> Vec
     out.extend_from_slice(b"WAVE");
     out.extend_from_slice(b"fmt ");
     out.extend_from_slice(&16u32.to_le_bytes()); // PCM chunk size
-    out.extend_from_slice(&1u16.to_le_bytes());  // PCM format = 1
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM format = 1
     out.extend_from_slice(&channels.to_le_bytes());
     out.extend_from_slice(&sample_rate.to_le_bytes());
     out.extend_from_slice(&byte_rate.to_le_bytes());
@@ -190,7 +190,8 @@ fn catalog_runtime_whisper() -> CatalogPart {
         role: "runtime",
         title: "Whisper 実行ファイル (whisper.cpp b5130 / Windows x64 CPU)",
         note: "音声認識を実行する小さなプログラム(約9MB)",
-        url: "https://github.com/ggml-org/whisper.cpp/releases/download/b5130/whisper-bin-x64.zip".into(),
+        url: "https://github.com/ggml-org/whisper.cpp/releases/download/b5130/whisper-bin-x64.zip"
+            .into(),
         sha256: "f9ec6c52a2e949b62ab51fa21d0d497958f9e41c3010c157c4e42932d5316f3c".into(),
         size: 8_573_270,
         entry: "whisper-cli.exe".into(),
@@ -220,8 +221,24 @@ fn catalog_runtime_sherpa() -> CatalogPart {
 }
 
 fn catalog_asr_models() -> Vec<CatalogPart> {
-    let mk = |id: &'static str, title: &'static str, note: &'static str, url: String, sha: &'static str, size: u64, file: &'static str| CatalogPart {
-        id, kind: "model", role: "asr", title, note, url, sha256: sha.into(), size, entry: file.into(), is_zip: false, extract_patterns: &[]
+    let mk = |id: &'static str,
+              title: &'static str,
+              note: &'static str,
+              url: String,
+              sha: &'static str,
+              size: u64,
+              file: &'static str| CatalogPart {
+        id,
+        kind: "model",
+        role: "asr",
+        title,
+        note,
+        url,
+        sha256: sha.into(),
+        size,
+        entry: file.into(),
+        is_zip: false,
+        extract_patterns: &[],
     };
     vec![
         CatalogPart {
@@ -262,8 +279,25 @@ fn catalog_asr_models() -> Vec<CatalogPart> {
 }
 
 fn catalog_addons() -> Vec<CatalogPart> {
-    let mk = |id: &'static str, role: &'static str, title: &'static str, note: &'static str, url: &'static str, sha: &'static str, size: u64, file: &'static str| CatalogPart {
-        id, kind: "model", role, title, note, url: url.into(), sha256: sha.into(), size, entry: file.into(), is_zip: false, extract_patterns: &[]
+    let mk = |id: &'static str,
+              role: &'static str,
+              title: &'static str,
+              note: &'static str,
+              url: &'static str,
+              sha: &'static str,
+              size: u64,
+              file: &'static str| CatalogPart {
+        id,
+        kind: "model",
+        role,
+        title,
+        note,
+        url: url.into(),
+        sha256: sha.into(),
+        size,
+        entry: file.into(),
+        is_zip: false,
+        extract_patterns: &[],
     };
     vec![
         mk("silero-vad", "vad", "Silero VAD v6.2 (音声区間検出)", "リアルタイム無音検知モデル。約1.2MB",
@@ -297,11 +331,17 @@ fn uses_speech_cpp(model_id: &str, cfg: &Value) -> bool {
         return true;
     }
     if model_id == "custom-path" {
-        let p = cfg.pointer("/whisper/modelPath").and_then(|v| v.as_str()).unwrap_or("");
+        let p = cfg
+            .pointer("/whisper/modelPath")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         return p.to_ascii_lowercase().ends_with(".gguf");
     }
     if model_id == "custom-url" {
-        let u = cfg.pointer("/whisper/customUrl").and_then(|v| v.as_str()).unwrap_or("");
+        let u = cfg
+            .pointer("/whisper/customUrl")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         return u.to_ascii_lowercase().ends_with(".gguf");
     }
     false
@@ -376,8 +416,7 @@ fn validate_speech_entry_rel(entry: &str, allow_subdir: bool) -> Result<Vec<&str
         return Err(format!("unsafe speech entry path: {entry}"));
     }
     for &seg in &segments {
-        validate_safe_filename(seg)
-            .map_err(|_| format!("unsafe speech entry path: {entry}"))?;
+        validate_safe_filename(seg).map_err(|_| format!("unsafe speech entry path: {entry}"))?;
     }
     Ok(segments)
 }
@@ -447,9 +486,17 @@ fn resolve_model_part(cfg: &Value) -> Option<CatalogPart> {
         return None;
     }
     if id == "custom-url" {
-        let raw_url = cfg.pointer("/whisper/customUrl").and_then(|v| v.as_str()).unwrap_or("");
+        let raw_url = cfg
+            .pointer("/whisper/customUrl")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         let (url, file) = validate_custom_model_url(raw_url).ok()?;
-        let sha = cfg.pointer("/whisper/customSha256").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let sha = cfg
+            .pointer("/whisper/customSha256")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
         return Some(CatalogPart {
             id: "custom-url",
             kind: "model",
@@ -498,7 +545,10 @@ fn part_extract_dir(dir: &Path, part: &CatalogPart) -> PathBuf {
 fn part_status_json(dir: &Path, part: &CatalogPart) -> Value {
     let p = part_entry_path(dir, part);
     let meta = std::fs::metadata(&p).ok();
-    let installed = meta.as_ref().map(|m| m.is_file() && m.len() > 0).unwrap_or(false);
+    let installed = meta
+        .as_ref()
+        .map(|m| m.is_file() && m.len() > 0)
+        .unwrap_or(false);
     let size = meta.map(|m| m.len()).unwrap_or(0);
     json!({
         "installed": installed,
@@ -530,7 +580,11 @@ pub fn get_speech_status(data_dir: &Path, voice_config_json: &str) -> Value {
     let rt_installed = part_entry_path(&dir, &rt).is_file();
 
     let model_installed = if mid == "custom-path" {
-        let mp = cfg.pointer("/whisper/modelPath").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let mp = cfg
+            .pointer("/whisper/modelPath")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
         !mp.is_empty() && Path::new(mp).is_file()
     } else if let Some(mp) = resolve_model_part(&cfg) {
         part_entry_path(&dir, &mp).is_file()
@@ -580,13 +634,20 @@ pub fn get_speech_status(data_dir: &Path, voice_config_json: &str) -> Value {
     } else if let Some(err) = custom_sha_err {
         err
     } else if !model_installed {
-        "ローカル音声認識モデルが未ダウンロードです。下のボタンからダウンロードしてください。".to_string()
+        "ローカル音声認識モデルが未ダウンロードです。下のボタンからダウンロードしてください。"
+            .to_string()
     } else {
         "音声認識を実行するプログラム（実行ファイル）が未ダウンロードです。".to_string()
     };
 
-    let models: Vec<Value> = catalog_asr_models().iter().map(|m| part_view_json(&dir, m)).collect();
-    let addons: Vec<Value> = catalog_addons().iter().map(|a| part_view_json(&dir, a)).collect();
+    let models: Vec<Value> = catalog_asr_models()
+        .iter()
+        .map(|m| part_view_json(&dir, m))
+        .collect();
+    let addons: Vec<Value> = catalog_addons()
+        .iter()
+        .map(|a| part_view_json(&dir, a))
+        .collect();
     let custom = if mid == "custom-url" {
         resolve_model_part(&cfg).map(|c| part_view_json(&dir, &c))
     } else {
@@ -664,7 +725,11 @@ fn zip_matches_pattern(normalized: &str, patterns: &[&str]) -> bool {
     })
 }
 
-pub(crate) fn extract_zip_filtered(zip_bytes: &[u8], dest_dir: &Path, patterns: &[&str]) -> Result<(), String> {
+pub(crate) fn extract_zip_filtered(
+    zip_bytes: &[u8],
+    dest_dir: &Path,
+    patterns: &[&str],
+) -> Result<(), String> {
     use std::io::Read;
     // Locate End of Central Directory (0x06054b50)
     let search_start = zip_bytes.len().saturating_sub(65_557);
@@ -672,9 +737,13 @@ pub(crate) fn extract_zip_filtered(zip_bytes: &[u8], dest_dir: &Path, patterns: 
         .rev()
         .find(|&i| zip_bytes[i..i + 4] == [0x50, 0x4b, 0x05, 0x06])
         .ok_or_else(|| "invalid zip archive (EOCD not found)".to_string())?;
-    let total_entries = u16::from_le_bytes([zip_bytes[eocd_pos + 10], zip_bytes[eocd_pos + 11]]) as usize;
+    let total_entries =
+        u16::from_le_bytes([zip_bytes[eocd_pos + 10], zip_bytes[eocd_pos + 11]]) as usize;
     let cd_offset = u32::from_le_bytes([
-        zip_bytes[eocd_pos + 16], zip_bytes[eocd_pos + 17], zip_bytes[eocd_pos + 18], zip_bytes[eocd_pos + 19],
+        zip_bytes[eocd_pos + 16],
+        zip_bytes[eocd_pos + 17],
+        zip_bytes[eocd_pos + 18],
+        zip_bytes[eocd_pos + 19],
     ]) as usize;
 
     std::fs::create_dir_all(dest_dir)
@@ -688,15 +757,26 @@ pub(crate) fn extract_zip_filtered(zip_bytes: &[u8], dest_dir: &Path, patterns: 
             break;
         }
         let method = u16::from_le_bytes([zip_bytes[pos + 10], zip_bytes[pos + 11]]);
-        let comp_size = u32::from_le_bytes([zip_bytes[pos + 20], zip_bytes[pos + 21], zip_bytes[pos + 22], zip_bytes[pos + 23]]) as usize;
+        let comp_size = u32::from_le_bytes([
+            zip_bytes[pos + 20],
+            zip_bytes[pos + 21],
+            zip_bytes[pos + 22],
+            zip_bytes[pos + 23],
+        ]) as usize;
         let name_len = u16::from_le_bytes([zip_bytes[pos + 28], zip_bytes[pos + 29]]) as usize;
         let extra_len = u16::from_le_bytes([zip_bytes[pos + 30], zip_bytes[pos + 31]]) as usize;
         let comment_len = u16::from_le_bytes([zip_bytes[pos + 32], zip_bytes[pos + 33]]) as usize;
-        let local_off = u32::from_le_bytes([zip_bytes[pos + 42], zip_bytes[pos + 43], zip_bytes[pos + 44], zip_bytes[pos + 45]]) as usize;
+        let local_off = u32::from_le_bytes([
+            zip_bytes[pos + 42],
+            zip_bytes[pos + 43],
+            zip_bytes[pos + 44],
+            zip_bytes[pos + 45],
+        ]) as usize;
         if pos + 46 + name_len > zip_bytes.len() {
             return Err("truncated zip central directory entry".to_string());
         }
-        let entry_name = String::from_utf8_lossy(&zip_bytes[pos + 46..pos + 46 + name_len]).into_owned();
+        let entry_name =
+            String::from_utf8_lossy(&zip_bytes[pos + 46..pos + 46 + name_len]).into_owned();
         pos += 46 + name_len + extra_len + comment_len;
 
         let normalized = entry_name.replace('\\', "/");
@@ -707,11 +787,15 @@ pub(crate) fn extract_zip_filtered(zip_bytes: &[u8], dest_dir: &Path, patterns: 
         if !zip_matches_pattern(&normalized, patterns) {
             continue;
         }
-        if local_off + 30 > zip_bytes.len() || zip_bytes[local_off..local_off + 4] != [0x50, 0x4b, 0x03, 0x04] {
+        if local_off + 30 > zip_bytes.len()
+            || zip_bytes[local_off..local_off + 4] != [0x50, 0x4b, 0x03, 0x04]
+        {
             continue;
         }
-        let l_name_len = u16::from_le_bytes([zip_bytes[local_off + 26], zip_bytes[local_off + 27]]) as usize;
-        let l_extra_len = u16::from_le_bytes([zip_bytes[local_off + 28], zip_bytes[local_off + 29]]) as usize;
+        let l_name_len =
+            u16::from_le_bytes([zip_bytes[local_off + 26], zip_bytes[local_off + 27]]) as usize;
+        let l_extra_len =
+            u16::from_le_bytes([zip_bytes[local_off + 28], zip_bytes[local_off + 29]]) as usize;
         let data_start = local_off + 30 + l_name_len + l_extra_len;
         let data_end = data_start.saturating_add(comp_size);
         if data_end > zip_bytes.len() {
@@ -723,14 +807,17 @@ pub(crate) fn extract_zip_filtered(zip_bytes: &[u8], dest_dir: &Path, patterns: 
             8 => {
                 let mut dec = flate2::read::DeflateDecoder::new(slice);
                 let mut buf = Vec::new();
-                dec.read_to_end(&mut buf).map_err(|e| format!("zip deflate error: {e}"))?;
+                dec.read_to_end(&mut buf)
+                    .map_err(|e| format!("zip deflate error: {e}"))?;
                 buf
             }
             other => return Err(format!("unsupported zip compression method: {other}")),
         };
         let out_path = canonical_dest.join(base);
         if out_path.parent() != Some(canonical_dest.as_path()) {
-            return Err(format!("zip entry escapes destination directory: {normalized}"));
+            return Err(format!(
+                "zip entry escapes destination directory: {normalized}"
+            ));
         }
         write_atomic_bytes(&out_path, &out_bytes).map_err(|e| e.to_string())?;
     }
@@ -921,7 +1008,12 @@ pub fn install_speech_part_async(
                 Ok(o) if o.status.success() => {}
                 Ok(o) => {
                     let stderr = String::from_utf8_lossy(&o.stderr);
-                    emit("error", done, total, &format!("展開に失敗しました: {stderr}"));
+                    emit(
+                        "error",
+                        done,
+                        total,
+                        &format!("展開に失敗しました: {stderr}"),
+                    );
                     return;
                 }
                 Err(e) => {
@@ -941,7 +1033,12 @@ pub fn install_speech_part_async(
                 };
             if verified_dest != dest_path {
                 let _ = std::fs::remove_file(&tmp_path);
-                emit("error", done, total, "保存先パスが変更されたため中止しました");
+                emit(
+                    "error",
+                    done,
+                    total,
+                    "保存先パスが変更されたため中止しました",
+                );
                 return;
             }
             if let Err(e) = std::fs::rename(&tmp_path, &verified_dest) {
@@ -955,7 +1052,11 @@ pub fn install_speech_part_async(
     });
 }
 
-pub fn remove_speech_part(data_dir: &Path, which: &str, voice_config_json: &str) -> Result<(), String> {
+pub fn remove_speech_part(
+    data_dir: &Path,
+    which: &str,
+    voice_config_json: &str,
+) -> Result<(), String> {
     let dir = speech_dir(data_dir);
     let cfg: Value = serde_json::from_str(voice_config_json).unwrap_or_else(|_| json!({}));
     if which == "model" && selected_whisper_model_id(&cfg) == "custom-url" {
@@ -978,13 +1079,19 @@ pub fn remove_speech_part(data_dir: &Path, which: &str, voice_config_json: &str)
             let (canonical_dir, p) = resolve_contained_speech_path(&dir, &part.entry, false)?;
             if p.exists() {
                 if p.parent() != Some(canonical_dir.as_path()) || p.is_dir() {
-                    return Err(format!("refusing to delete unsafe custom speech path: {}", part.entry));
+                    return Err(format!(
+                        "refusing to delete unsafe custom speech path: {}",
+                        part.entry
+                    ));
                 }
                 std::fs::remove_file(p).map_err(|e| e.to_string())?;
             }
             return Ok(());
         }
-        if let Some(parent) = Path::new(&part.entry).parent().filter(|p| !p.as_os_str().is_empty()) {
+        if let Some(parent) = Path::new(&part.entry)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+        {
             let parent_str = parent
                 .to_str()
                 .ok_or_else(|| format!("unsafe speech parent path: {}", part.entry))?;
@@ -1028,17 +1135,29 @@ fn format_cache_timestamp(name: &str, meta: Option<&std::fs::Metadata>) -> Strin
             if d.bytes().all(|b| b.is_ascii_digit()) && t.bytes().all(|b| b.is_ascii_digit()) {
                 return format!(
                     "{}/{}/{} {}:{}:{}",
-                    &d[0..4], &d[4..6], &d[6..8], &t[0..2], &t[2..4], &t[4..6]
+                    &d[0..4],
+                    &d[4..6],
+                    &d[6..8],
+                    &t[0..2],
+                    &t[2..4],
+                    &t[4..6]
                 );
             }
         }
     }
-    if name.len() >= 17 && name.as_bytes()[4] == b'-' && name.as_bytes()[7] == b'-' && name.as_bytes()[10] == b'-' {
+    if name.len() >= 17
+        && name.as_bytes()[4] == b'-'
+        && name.as_bytes()[7] == b'-'
+        && name.as_bytes()[10] == b'-'
+    {
         let y = &name[0..4];
         let m = &name[5..7];
         let d = &name[8..10];
         let t = &name[11..17];
-        if [y, m, d, t].iter().all(|s| s.bytes().all(|b| b.is_ascii_digit())) {
+        if [y, m, d, t]
+            .iter()
+            .all(|s| s.bytes().all(|b| b.is_ascii_digit()))
+        {
             return format!("{y}/{m}/{d} {}:{}:{}", &t[0..2], &t[2..4], &t[4..6]);
         }
     }
@@ -1129,8 +1248,16 @@ pub fn discard_all_voice_caches(data_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn save_audio_to_cache(data_dir: &Path, audio_b64: &str, mime_type: &str) -> Result<PathBuf, String> {
-    let clean = audio_b64.split(";base64,").last().unwrap_or(audio_b64).trim();
+pub fn save_audio_to_cache(
+    data_dir: &Path,
+    audio_b64: &str,
+    mime_type: &str,
+) -> Result<PathBuf, String> {
+    let clean = audio_b64
+        .split(";base64,")
+        .last()
+        .unwrap_or(audio_b64)
+        .trim();
     let bytes = STANDARD
         .decode(clean.as_bytes())
         .map_err(|e| format!("base64 decode audio failed: {e}"))?;
@@ -1326,19 +1453,32 @@ pub fn transcribe_local_with_config(
         if has_vad {
             cmd.arg("--vad").arg(&vad);
         }
-        if has_vad && cfg.pointer("/whisper/diarize").and_then(|v| v.as_bool()).unwrap_or(false) {
+        if has_vad
+            && cfg
+                .pointer("/whisper/diarize")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+        {
             let dz = dir.join("Nemotron-3-Diarization-99M-Q8_0.gguf");
             if dz.is_file() {
                 cmd.arg("--diarize").arg(&dz);
             }
         }
-        if cfg.pointer("/whisper/enhance").and_then(|v| v.as_bool()).unwrap_or(false) {
+        if cfg
+            .pointer("/whisper/enhance")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
             let en = dir.join("NVIDIA-NemotronLabs-RE-USE-10M-F32.gguf");
             if en.is_file() {
                 cmd.arg("--enhance").arg(&en);
             }
         }
-        if cfg.pointer("/whisper/timestamps").and_then(|v| v.as_bool()).unwrap_or(false) {
+        if cfg
+            .pointer("/whisper/timestamps")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
             cmd.arg("--timestamps");
         }
         cmd.args(["--device", "cpu", "--format", "json"]);
@@ -1415,7 +1555,11 @@ pub fn resolve_voice_profile_config(data_dir: &Path, profile: &str, language: &s
 
     let raw_engine = if is_batch {
         let pe = str_field(prof, "engine");
-        if !pe.is_empty() { pe } else { str_field(voice, "engine") }
+        if !pe.is_empty() {
+            pe
+        } else {
+            str_field(voice, "engine")
+        }
     } else {
         str_field(prof, "engine")
     };
@@ -1423,7 +1567,11 @@ pub fn resolve_voice_profile_config(data_dir: &Path, profile: &str, language: &s
 
     let model = {
         let pm = str_field(prof, "model");
-        if !pm.is_empty() { pm } else { str_field(voice, "model") }
+        if !pm.is_empty() {
+            pm
+        } else {
+            str_field(voice, "model")
+        }
     };
     let api_style = {
         let ps = str_field(prof, "apiStyle");
@@ -1431,14 +1579,23 @@ pub fn resolve_voice_profile_config(data_dir: &Path, profile: &str, language: &s
             ps
         } else {
             let vs = str_field(voice, "apiStyle");
-            if !vs.is_empty() { vs } else { "auto".to_string() }
+            if !vs.is_empty() {
+                vs
+            } else {
+                "auto".to_string()
+            }
         }
     };
     let mut whisper_val = prof
         .and_then(|p| p.get("whisper"))
         .filter(|v| v.is_object())
         .cloned()
-        .or_else(|| voice.and_then(|v| v.get("whisper")).filter(|v| v.is_object()).cloned())
+        .or_else(|| {
+            voice
+                .and_then(|v| v.get("whisper"))
+                .filter(|v| v.is_object())
+                .cloned()
+        })
         .unwrap_or_else(|| json!({}));
     if let Some(obj) = whisper_val.as_object_mut() {
         let lang_empty = obj
@@ -1453,7 +1610,11 @@ pub fn resolve_voice_profile_config(data_dir: &Path, profile: &str, language: &s
 
     let base_url = {
         let vb = str_field(voice, "baseUrl");
-        if !vb.is_empty() { vb } else { str_field(vision, "baseUrl") }
+        if !vb.is_empty() {
+            vb
+        } else {
+            str_field(vision, "baseUrl")
+        }
     };
     let api_key = str_field(voice, "apiKey");
     let prompt = str_field(voice, "prompt");
@@ -1497,7 +1658,11 @@ pub fn is_local_profile_configured(data_dir: &Path, profile: &str) -> bool {
         == Some("whisper-local")
 }
 
-pub fn transcribe_wav_file(data_dir: &Path, audio_path: &Path, language: &str) -> Result<String, String> {
+pub fn transcribe_wav_file(
+    data_dir: &Path,
+    audio_path: &Path,
+    language: &str,
+) -> Result<String, String> {
     let cfg = resolve_voice_profile_config(data_dir, "realtime", language);
     transcribe_cached_file_with_config(data_dir, audio_path, &cfg.to_string(), false)
 }
@@ -1531,7 +1696,12 @@ fn strip_v1beta_suffix(base: &str) -> String {
 fn read_fallback_gemini_key(data_dir: &Path) -> String {
     if let Ok(raw) = std::fs::read_to_string(data_dir.join("config.json")) {
         if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-            for ptr in ["/voice/apiKey", "/vision/apiKey", "/text/apiKey", "/llm/apiKey"] {
+            for ptr in [
+                "/voice/apiKey",
+                "/vision/apiKey",
+                "/text/apiKey",
+                "/llm/apiKey",
+            ] {
                 if let Some(k) = val.pointer(ptr).and_then(|v| v.as_str()) {
                     let trimmed = k.trim();
                     if !trimmed.is_empty() {
@@ -1591,9 +1761,7 @@ fn post_gemini_json(
     let payload = serde_json::to_string(body).map_err(|e| format!("JSON encode error: {e}"))?;
     let mut last_err = String::new();
     for attempt in 0..2 {
-        let mut req = agent
-            .post(url)
-            .set("Content-Type", "application/json");
+        let mut req = agent.post(url).set("Content-Type", "application/json");
         if let Some(k) = api_key_header {
             req = req.set("x-goog-api-key", k);
         }
@@ -1651,7 +1819,12 @@ fn split_wav_pcm_chunks(bytes: &[u8], max_data_bytes: usize) -> Option<Vec<Vec<u
             let sample_rate = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
             let block_align = u16::from_le_bytes([b[12], b[13]]);
             let bits_per_sample = u16::from_le_bytes([b[14], b[15]]);
-            if audio_format != 1 || channels == 0 || sample_rate == 0 || block_align == 0 || bits_per_sample == 0 {
+            if audio_format != 1
+                || channels == 0
+                || sample_rate == 0
+                || block_align == 0
+                || bits_per_sample == 0
+            {
                 return None;
             }
             fmt_info = Some((channels, sample_rate, bits_per_sample, block_align));
@@ -1671,7 +1844,9 @@ fn split_wav_pcm_chunks(bytes: &[u8], max_data_bytes: usize) -> Option<Vec<Vec<u
 
     let align = block_align as usize;
     let step = (max_data_bytes / align).max(1) * align;
-    let byte_rate = sample_rate.saturating_mul(channels as u32).saturating_mul((bits_per_sample / 8) as u32);
+    let byte_rate = sample_rate
+        .saturating_mul(channels as u32)
+        .saturating_mul((bits_per_sample / 8) as u32);
     let mut chunks = Vec::with_capacity(data.len().div_ceil(step));
     for slice in data.chunks(step) {
         let data_len = slice.len() as u32;
@@ -1718,7 +1893,10 @@ fn transcribe_cloud(
 
 const CLOUD_CHUNK_MAX_CONCURRENCY: usize = 4;
 
-fn transcribe_cloud_chunks_parallel<F>(chunks: Vec<Vec<u8>>, transcribe_fn: F) -> Result<String, String>
+fn transcribe_cloud_chunks_parallel<F>(
+    chunks: Vec<Vec<u8>>,
+    transcribe_fn: F,
+) -> Result<String, String>
 where
     F: Fn(&[u8]) -> Result<String, String> + Sync,
 {
@@ -1853,7 +2031,11 @@ fn transcribe_cloud_single(
         .trim();
     let use_interactions = should_use_interactions_api(api_style, model);
 
-    let default_timeout = if clean_b64.len() > 15 * 1024 * 1024 { 300 } else { 180 };
+    let default_timeout = if clean_b64.len() > 15 * 1024 * 1024 {
+        300
+    } else {
+        180
+    };
     let timeout_secs = cfg
         .get("timeout")
         .and_then(|v| v.as_u64())
@@ -2091,8 +2273,8 @@ pub fn transcribe_audio_async(
             match save_audio_to_cache(&data_dir, &audio_b64, &mime_type) {
                 Ok(p) => {
                     let r = transcribe_local_with_config(&data_dir, &p, &cfg);
-                    let drop_cache = r.is_ok()
-                        || r.as_ref().err().is_some_and(|e| is_no_speech_error(e));
+                    let drop_cache =
+                        r.is_ok() || r.as_ref().err().is_some_and(|e| is_no_speech_error(e));
                     if drop_cache {
                         let _ = std::fs::remove_file(&p);
                     }
@@ -2256,7 +2438,10 @@ mod tests {
 
     #[test]
     fn voice_cache_lifecycle_save_list_keep_and_discard() {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let dir = std::env::temp_dir().join(format!("syki-speech-{nanos}"));
         std::fs::create_dir_all(&dir).unwrap();
 
@@ -2291,9 +2476,14 @@ mod tests {
     fn nemotron_ja_dialogue_uses_sherpa_runtime_and_parses_stderr_json() {
         let cfg = json!({ "whisper": { "model": "nemotron-3.5-asr-ja-dialogue" } });
         let status = get_speech_status(Path::new("."), &cfg.to_string());
-        assert_eq!(status["runtime"]["part"]["id"], "sherpa-onnx-v2.0.3-win-x64");
+        assert_eq!(
+            status["runtime"]["part"]["id"],
+            "sherpa-onnx-v2.0.3-win-x64"
+        );
         let models = status["models"].as_array().unwrap();
-        assert!(models.iter().any(|m| m["part"]["id"] == "nemotron-3.5-asr-ja-dialogue"));
+        assert!(models
+            .iter()
+            .any(|m| m["part"]["id"] == "nemotron-3.5-asr-ja-dialogue"));
 
         assert_eq!(sherpa_language_code("ja"), "ja-JP");
         assert_eq!(sherpa_language_code(""), "auto");
@@ -2316,7 +2506,10 @@ mod tests {
 
     #[test]
     fn resolve_voice_profile_config_respects_cloud_and_local_profiles() {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let dir = std::env::temp_dir().join(format!("syki_speech_prof_{nanos}"));
         std::fs::create_dir_all(&dir).unwrap();
         let cfg = json!({
@@ -2345,7 +2538,10 @@ mod tests {
     fn gemini_transcribe_1_uses_generate_content_with_audio_transcription_config() {
         assert!(!should_use_interactions_api("auto", "gemini-transcribe-1"));
         assert!(should_use_interactions_api("auto", "gemini-3.5-transcribe"));
-        assert!(should_use_interactions_api("interactions", "gemini-transcribe-1"));
+        assert!(should_use_interactions_api(
+            "interactions",
+            "gemini-transcribe-1"
+        ));
 
         let cfg = json!({
             "languageCodes": ["ja"],
@@ -2358,14 +2554,26 @@ mod tests {
             &cfg,
         );
         assert_eq!(body["contents"][0]["role"], "user");
-        assert_eq!(body["contents"][0]["parts"][0]["inline_data"]["mime_type"], "audio/wav");
-        assert_eq!(body["generationConfig"]["audioTranscriptionConfig"]["languageCodes"], json!(["ja"]));
-        assert_eq!(body["generationConfig"]["audioTranscriptionConfig"]["wordTimestamp"], false);
+        assert_eq!(
+            body["contents"][0]["parts"][0]["inline_data"]["mime_type"],
+            "audio/wav"
+        );
+        assert_eq!(
+            body["generationConfig"]["audioTranscriptionConfig"]["languageCodes"],
+            json!(["ja"])
+        );
+        assert_eq!(
+            body["generationConfig"]["audioTranscriptionConfig"]["wordTimestamp"],
+            false
+        );
     }
 
     #[test]
     fn transcribe_wav_file_uses_cloud_path_when_gemini_selected() {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let dir = std::env::temp_dir().join(format!("syki_speech_wav_{nanos}"));
         std::fs::create_dir_all(&dir).unwrap();
         let cfg = json!({
@@ -2393,9 +2601,11 @@ mod tests {
             let _g = local_stt_lock().lock().unwrap();
             tx.send(true).unwrap();
         });
-        assert!(rx.recv_timeout(std::time::Duration::from_millis(50)).is_err());
+        assert!(rx
+            .recv_timeout(std::time::Duration::from_millis(50))
+            .is_err());
         drop(guard);
-        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap(), true);
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap());
         handle.join().unwrap();
     }
 
@@ -2453,7 +2663,10 @@ mod tests {
         })
         .expect("should succeed");
 
-        assert!(max_active.load(Ordering::SeqCst) >= 2, "expected parallel execution");
+        assert!(
+            max_active.load(Ordering::SeqCst) >= 2,
+            "expected parallel execution"
+        );
         assert_eq!(out, "part-0\npart-1\npart-3\npart-4");
     }
 
@@ -2469,7 +2682,10 @@ mod tests {
             }
         })
         .unwrap_err();
-        assert!(err.contains("Gemini APIエラー (500)"), "unexpected err: {err}");
+        assert!(
+            err.contains("Gemini APIエラー (500)"),
+            "unexpected err: {err}"
+        );
     }
 
     fn make_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
@@ -2525,7 +2741,10 @@ mod tests {
 
     #[test]
     fn extract_zip_filtered_matches_exact_subpath_when_pattern_has_slash() {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let dir = std::env::temp_dir().join(format!("syki_zip_subpath_{nanos}"));
         std::fs::create_dir_all(&dir).unwrap();
 
@@ -2543,14 +2762,21 @@ mod tests {
 
     #[test]
     fn extract_zip_filtered_rejects_traversal_and_absolute_entries() {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let root = std::env::temp_dir().join(format!("syki_zip_traversal_{nanos}"));
         let dest = root.join("nested").join("dest");
         std::fs::create_dir_all(&dest).unwrap();
 
         let cases: &[(&str, &[&str], &str)] = &[
             (r"..\..\marker.dll", &["*.dll"], "marker.dll"),
-            (r"C:\Temp\onnxruntime.dll", &["onnxruntime.dll"], "onnxruntime.dll"),
+            (
+                r"C:\Temp\onnxruntime.dll",
+                &["onnxruntime.dll"],
+                "onnxruntime.dll",
+            ),
             (r"sub\..\..\evil.dll", &["*.dll"], "evil.dll"),
             ("/etc/evil.dll", &["*.dll"], "evil.dll"),
             ("safe\0evil.dll", &["*.dll"], "evil.dll"),
@@ -2559,8 +2785,9 @@ mod tests {
 
         for (entry_name, patterns, forbidden_name) in cases {
             let zip = make_stored_zip(&[(entry_name, b"evil-payload")]);
-            let err = extract_zip_filtered(&zip, &dest, patterns)
-                .expect_err(&format!("expected error for unsafe zip entry: {entry_name}"));
+            let err = extract_zip_filtered(&zip, &dest, patterns).expect_err(&format!(
+                "expected error for unsafe zip entry: {entry_name}"
+            ));
             assert!(
                 err.contains("unsafe zip"),
                 "unexpected error for {entry_name}: {err}"
@@ -2584,14 +2811,20 @@ mod tests {
 
     #[test]
     fn extract_zip_filtered_extracts_legitimate_backslash_subpath_and_skips_directories() {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let dir = std::env::temp_dir().join(format!("syki_zip_backslash_ok_{nanos}"));
         std::fs::create_dir_all(&dir).unwrap();
 
         let zip = make_stored_zip(&[
             (r"runtimes\win-x64\native\", b""),
             ("runtimes/win-x64/native/", b""),
-            (r"runtimes\win-x64\native\onnxruntime.dll", b"win-backslash-good"),
+            (
+                r"runtimes\win-x64\native\onnxruntime.dll",
+                b"win-backslash-good",
+            ),
         ]);
         extract_zip_filtered(&zip, &dir, &["runtimes/win-x64/native/onnxruntime.dll"]).unwrap();
         let extracted = std::fs::read(dir.join("onnxruntime.dll")).unwrap();
@@ -2654,7 +2887,10 @@ mod tests {
 
     #[test]
     fn install_speech_part_rejects_empty_or_invalid_custom_sha256_and_unsafe_urls() {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let data_dir = std::env::temp_dir().join(format!("syki_custom_speech_install_{nanos}"));
         let sdir = speech_dir(&data_dir);
         std::fs::create_dir_all(&sdir).unwrap();
@@ -2713,7 +2949,10 @@ mod tests {
                 .recv_timeout(std::time::Duration::from_secs(5))
                 .expect("should receive error event");
             assert_eq!(evt.topic, "speech:install");
-            assert_eq!(evt.payload["state"], "error", "case {idx} should fail closed");
+            assert_eq!(
+                evt.payload["state"], "error",
+                "case {idx} should fail closed"
+            );
             assert!(
                 !evt.payload["message"].as_str().unwrap_or("").is_empty(),
                 "case {idx} should emit non-empty error message"
@@ -2725,7 +2964,10 @@ mod tests {
 
     #[test]
     fn remove_speech_part_blocks_traversal_and_only_removes_contained_custom_file() {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let root = std::env::temp_dir().join(format!("syki_custom_speech_remove_{nanos}"));
         let data_dir = root.join("data");
         let sdir = speech_dir(&data_dir);
@@ -2746,7 +2988,10 @@ mod tests {
             remove_speech_part(&data_dir, "model", &traversal_cfg.to_string()).is_err(),
             "traversal customUrl must be rejected by remove_speech_part"
         );
-        assert!(canary_file.is_file(), "canary file outside speech dir must remain intact");
+        assert!(
+            canary_file.is_file(),
+            "canary file outside speech dir must remain intact"
+        );
 
         let valid_file = sdir.join("custom-ok.bin");
         std::fs::write(&valid_file, b"model-bytes").unwrap();
@@ -2758,21 +3003,48 @@ mod tests {
             }
         });
         remove_speech_part(&data_dir, "model", &valid_cfg.to_string()).unwrap();
-        assert!(!valid_file.exists(), "valid custom-url file inside speech dir should be removed");
-        assert!(canary_file.is_file(), "canary file must still remain intact");
+        assert!(
+            !valid_file.exists(),
+            "valid custom-url file inside speech dir should be removed"
+        );
+        assert!(
+            canary_file.is_file(),
+            "canary file must still remain intact"
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn speech_error_code_and_detail_classification() {
-        assert_eq!(error_code("展開に失敗しました: tar: damaged archive"), "SPEECH_EXTRACT_FAILED");
-        assert_eq!(error_code("tar 実行失敗: program not found"), "SPEECH_TAR_SPAWN_FAILED");
-        assert_eq!(error_code("local speech spawn failed: os error 2"), "SPEECH_PROCESS_SPAWN_FAILED");
-        assert_eq!(error_code("local speech failed: segfault"), "SPEECH_TRANSCRIBE_FAILED");
-        assert_eq!(error_code("SHA-256 検証に失敗しました"), "SPEECH_SHA256_MISMATCH");
-        assert_eq!(error_code("ダウンロード失敗: timeout"), "SPEECH_DOWNLOAD_FAILED");
-        assert_eq!(error_code("話し声が検出されませんでした"), "SPEECH_NO_SPEECH");
+        assert_eq!(
+            error_code("展開に失敗しました: tar: damaged archive"),
+            "SPEECH_EXTRACT_FAILED"
+        );
+        assert_eq!(
+            error_code("tar 実行失敗: program not found"),
+            "SPEECH_TAR_SPAWN_FAILED"
+        );
+        assert_eq!(
+            error_code("local speech spawn failed: os error 2"),
+            "SPEECH_PROCESS_SPAWN_FAILED"
+        );
+        assert_eq!(
+            error_code("local speech failed: segfault"),
+            "SPEECH_TRANSCRIBE_FAILED"
+        );
+        assert_eq!(
+            error_code("SHA-256 検証に失敗しました"),
+            "SPEECH_SHA256_MISMATCH"
+        );
+        assert_eq!(
+            error_code("ダウンロード失敗: timeout"),
+            "SPEECH_DOWNLOAD_FAILED"
+        );
+        assert_eq!(
+            error_code("話し声が検出されませんでした"),
+            "SPEECH_NO_SPEECH"
+        );
 
         let detail = error_detail("local speech failed: stderr noise", Some("model"));
         assert_eq!(detail["code"], "SPEECH_TRANSCRIBE_FAILED");
@@ -2792,10 +3064,8 @@ mod tests {
         assert!(!url.contains("?key="));
         assert!(!url.contains("&key="));
 
-        let prefixed = build_generate_content_url(
-            "https://proxy.example.com",
-            "models/gemini-2.5-flash",
-        );
+        let prefixed =
+            build_generate_content_url("https://proxy.example.com", "models/gemini-2.5-flash");
         assert_eq!(
             prefixed,
             "https://proxy.example.com/v1beta/models/gemini-2.5-flash:generateContent"
@@ -2828,9 +3098,18 @@ mod tests {
         let formatted = format_gemini_transport_error(
             "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=AIzaSecret1&alt=json&key=AIzaSecret2: Connection Failed",
         );
-        assert!(formatted.starts_with("Gemini接続エラー: "), "got: {formatted}");
-        assert!(!formatted.contains("AIzaSecret1"), "leaked key 1: {formatted}");
-        assert!(!formatted.contains("AIzaSecret2"), "leaked key 2: {formatted}");
+        assert!(
+            formatted.starts_with("Gemini接続エラー: "),
+            "got: {formatted}"
+        );
+        assert!(
+            !formatted.contains("AIzaSecret1"),
+            "leaked key 1: {formatted}"
+        );
+        assert!(
+            !formatted.contains("AIzaSecret2"),
+            "leaked key 2: {formatted}"
+        );
         assert!(
             formatted.contains("?key=[REDACTED]&alt=json&key=[REDACTED]: Connection Failed"),
             "unexpected format: {formatted}"
@@ -2872,7 +3151,10 @@ mod tests {
                 let _ = stream.flush();
                 String::from_utf8_lossy(&buf).to_string()
             });
-            (format!("http://{addr}/v1beta/models/gemini-2.5-flash:generateContent"), handle)
+            (
+                format!("http://{addr}/v1beta/models/gemini-2.5-flash:generateContent"),
+                handle,
+            )
         }
 
         let agent = ureq::AgentBuilder::new()
@@ -2918,6 +3200,9 @@ mod tests {
         let _ = handle.join();
         assert!(!err.contains("LeakOne"), "leaked secret 1: {err}");
         assert!(!err.contains("LeakTwo"), "leaked secret 2: {err}");
-        assert!(err.contains("?key=[REDACTED]&foo=1&key=[REDACTED]"), "got: {err}");
+        assert!(
+            err.contains("?key=[REDACTED]&foo=1&key=[REDACTED]"),
+            "got: {err}"
+        );
     }
 }

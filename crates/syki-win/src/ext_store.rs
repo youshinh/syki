@@ -35,8 +35,7 @@ pub fn safe_mode_from_args() -> bool {
     if std::env::args().any(|arg| arg == "--safe-mode") {
         return true;
     }
-    std::env::var("SYKI_SAFE_MODE")
-        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    std::env::var("SYKI_SAFE_MODE").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
 impl ExtRoots {
@@ -329,7 +328,11 @@ pub fn content_security_policy() -> &'static str {
 }
 
 pub fn is_immutable_virtual_asset(status: u16, rel_path: &str) -> bool {
-    let route = rel_path.split('?').next().unwrap_or("").trim_start_matches('/');
+    let route = rel_path
+        .split('?')
+        .next()
+        .unwrap_or("")
+        .trim_start_matches('/');
     status == 200
         && !route.is_empty()
         && route != "index.html"
@@ -539,7 +542,10 @@ mod tests {
         let (st, mime, body) = roots
             .resolve_ext_request("/__ext/r/42/user.css#hash")
             .unwrap();
-        assert_eq!((st, mime, body), (200, "text/css; charset=utf-8", b"/* rev */".to_vec()));
+        assert_eq!(
+            (st, mime, body),
+            (200, "text/css; charset=utf-8", b"/* rev */".to_vec())
+        );
 
         let (st, mime, body) = roots
             .resolve_ext_request("/__ext/r/7/plugins/p1/main.js?t=1")
@@ -555,19 +561,31 @@ mod tests {
         assert_eq!(st_leak, 404);
 
         assert_eq!(
-            roots.resolve_ext_request("/__ext/plugins/p1/manifest.json").unwrap().1,
+            roots
+                .resolve_ext_request("/__ext/plugins/p1/manifest.json")
+                .unwrap()
+                .1,
             "application/json; charset=utf-8"
         );
         assert_eq!(
-            roots.resolve_ext_request("/__ext/plugins/p1/assets/icon.svg").unwrap().1,
+            roots
+                .resolve_ext_request("/__ext/plugins/p1/assets/icon.svg")
+                .unwrap()
+                .1,
             "image/svg+xml"
         );
         assert_eq!(
-            roots.resolve_ext_request("/__ext/plugins/p1/assets/pic.png").unwrap().1,
+            roots
+                .resolve_ext_request("/__ext/plugins/p1/assets/pic.png")
+                .unwrap()
+                .1,
             "image/png"
         );
         assert_eq!(
-            roots.resolve_ext_request("/__ext/plugins/p1/assets/font.woff2").unwrap().1,
+            roots
+                .resolve_ext_request("/__ext/plugins/p1/assets/font.woff2")
+                .unwrap()
+                .1,
             "font/woff2"
         );
     }
@@ -661,7 +679,8 @@ mod tests {
         let tmp = TempRoots::new("list_plugins_perms");
         let alpha_dir = tmp.data.join("plugins").join("alpha");
         std::fs::create_dir_all(&alpha_dir).unwrap();
-        let alpha_src = b"export default { id: 'alpha', apiVersion: 1, permissions: ['llm', '*'], init() {} };";
+        let alpha_src =
+            b"export default { id: 'alpha', apiVersion: 1, permissions: ['llm', '*'], init() {} };";
         std::fs::write(alpha_dir.join("plugin.js"), alpha_src).unwrap();
         std::fs::write(
             alpha_dir.join("manifest.json"),
@@ -670,8 +689,9 @@ mod tests {
         .unwrap();
 
         let alpha_hash = syki_core::policy::PolicyDecisionEngine::sha256_hex(alpha_src);
-        let mut engine =
-            syki_core::policy::PolicyDecisionEngine::new(syki_core::policy::TrustRegistry::default());
+        let mut engine = syki_core::policy::PolicyDecisionEngine::new(
+            syki_core::policy::TrustRegistry::default(),
+        );
         engine.approve_plugin_with_permissions("alpha", &alpha_hash, &["llm".into(), "*".into()]);
         std::fs::write(
             tmp.data.join("trust-registry.json"),
@@ -689,8 +709,15 @@ mod tests {
         );
 
         // Mutating plugin.js invalidates hash-verified grantedPermissions immediately.
-        std::fs::write(alpha_dir.join("plugin.js"), b"export default { id: 'alpha', init() { /* tampered */ } };").unwrap();
+        std::fs::write(
+            alpha_dir.join("plugin.js"),
+            b"export default { id: 'alpha', init() { /* tampered */ } };",
+        )
+        .unwrap();
         let list_tampered = roots.list_plugins();
-        assert_eq!(list_tampered[0]["grantedPermissions"], serde_json::json!([]));
+        assert_eq!(
+            list_tampered[0]["grantedPermissions"],
+            serde_json::json!([])
+        );
     }
 }

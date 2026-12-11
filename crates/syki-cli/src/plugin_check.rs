@@ -484,7 +484,10 @@ export default {
         );
         let r2 = check_plugin_file(&missing);
         assert!(!r2.ok);
-        assert!(r2.errors.iter().any(|e| e.contains("missing required `apiVersion: 1`")));
+        assert!(r2
+            .errors
+            .iter()
+            .any(|e| e.contains("missing required `apiVersion: 1`")));
     }
 
     #[test]
@@ -616,7 +619,10 @@ export default {
         );
         let r4 = check_plugin_file(&unclosed_comment);
         assert!(!r4.ok);
-        assert!(r4.errors.iter().any(|e| e.contains("unclosed block comment")));
+        assert!(r4
+            .errors
+            .iter()
+            .any(|e| e.contains("unclosed block comment")));
     }
 
     #[test]
@@ -705,8 +711,14 @@ export default {
         );
         let report = check_plugin_file(&path);
         assert!(report.ok, "warnings must not fail: {:?}", report.errors);
-        assert!(report.warnings.iter().any(|w| w.contains("rgba(1, 2, 3, 0.5)")));
-        assert!(report.warnings.iter().any(|w| w.contains("hsl(120, 50%, 50%)")));
+        assert!(report
+            .warnings
+            .iter()
+            .any(|w| w.contains("rgba(1, 2, 3, 0.5)")));
+        assert!(report
+            .warnings
+            .iter()
+            .any(|w| w.contains("hsl(120, 50%, 50%)")));
         assert!(report.warnings.iter().any(|w| w.contains("shell:cmd.exe")));
         assert!(report.warnings.iter().any(|w| w.contains("shell:pwsh")));
     }

@@ -11,8 +11,8 @@ use windows::Win32::Graphics::Gdi::{
     GetStockObject, InvalidateRect, LineTo, MoveToEx, Rectangle, ReleaseDC, RoundRect,
     SelectObject, SetBkMode, SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLEARTYPE_QUALITY,
     CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE,
-    DT_VCENTER, FF_SWISS, HGDIOBJ, NULL_BRUSH, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID,
-    SRCCOPY, TRANSPARENT,
+    DT_VCENTER, FF_SWISS, HGDIOBJ, NULL_BRUSH, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY,
+    TRANSPARENT,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -44,7 +44,12 @@ static OVERLAY_STATE: Mutex<Option<OverlayDragState>> = Mutex::new(None);
 
 /// Normalizes drag endpoints `(x0, y0) -> (x1, y1)` into `(x, y, width, height)`.
 /// Returns `None` if the selection is smaller than `4x4` pixels.
-pub fn normalize_selection_rect(x0: i32, y0: i32, x1: i32, y1: i32) -> Option<(i32, i32, i32, i32)> {
+pub fn normalize_selection_rect(
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+) -> Option<(i32, i32, i32, i32)> {
     let left = x0.min(x1);
     let top = y0.min(y1);
     let w = (x0 - x1).abs();
@@ -69,7 +74,7 @@ pub fn bgra_top_down_to_png(bgra: &[u8], width: u32, height: u32) -> Result<Vec<
         rgba.push(px[2]); // R
         rgba.push(px[1]); // G
         rgba.push(px[0]); // B
-        rgba.push(255);   // opaque alpha
+        rgba.push(255); // opaque alpha
     }
 
     let mut out = Vec::new();
@@ -115,7 +120,18 @@ pub fn capture_virtual_screen_rect(
         }
 
         let old_obj = SelectObject(hdc_mem, hbm.into());
-        let blt_ok = BitBlt(hdc_mem, 0, 0, width, height, Some(hdc_screen), x, y, SRCCOPY).is_ok();
+        let blt_ok = BitBlt(
+            hdc_mem,
+            0,
+            0,
+            width,
+            height,
+            Some(hdc_screen),
+            x,
+            y,
+            SRCCOPY,
+        )
+        .is_ok();
 
         let mut bmi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -254,7 +270,15 @@ unsafe extern "system" fn overlay_wnd_proc(
             let pill_pen = CreatePen(PS_SOLID, 1, COLORREF(accent_bgr));
             let old_b = SelectObject(mem_dc, HGDIOBJ(pill_brush.0));
             let old_p = SelectObject(mem_dc, HGDIOBJ(pill_pen.0));
-            let _ = RoundRect(mem_dc, pill_x, pill_y, pill_x + pill_w, pill_y + pill_h, 18, 18);
+            let _ = RoundRect(
+                mem_dc,
+                pill_x,
+                pill_y,
+                pill_x + pill_w,
+                pill_y + pill_h,
+                18,
+                18,
+            );
             SelectObject(mem_dc, old_b);
             SelectObject(mem_dc, old_p);
             let _ = DeleteObject(HGDIOBJ(pill_brush.0));
@@ -292,7 +316,12 @@ unsafe extern "system" fn overlay_wnd_proc(
             let mut hint_w: Vec<u16> = "ドラッグして範囲を選択   ·   Esc / 右クリックでキャンセル"
                 .encode_utf16()
                 .collect();
-            let _ = DrawTextW(mem_dc, &mut hint_w, &mut hint_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            let _ = DrawTextW(
+                mem_dc,
+                &mut hint_w,
+                &mut hint_rc,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
 
             if let Some((rx, ry, rw, rh)) = sel {
                 let acc_pen = CreatePen(PS_SOLID, 2, COLORREF(accent_bgr));
@@ -306,7 +335,13 @@ unsafe extern "system" fn overlay_wnd_proc(
                 let white_pen = CreatePen(PS_SOLID, 1, COLORREF(0x00FF_FFFF));
                 let old_p = SelectObject(mem_dc, HGDIOBJ(white_pen.0));
                 let old_b = SelectObject(mem_dc, GetStockObject(NULL_BRUSH));
-                let _ = Rectangle(mem_dc, rx + 2, ry + 2, (rx + rw - 2).max(rx + 2), (ry + rh - 2).max(ry + 2));
+                let _ = Rectangle(
+                    mem_dc,
+                    rx + 2,
+                    ry + 2,
+                    (rx + rw - 2).max(rx + 2),
+                    (ry + rh - 2).max(ry + 2),
+                );
                 SelectObject(mem_dc, old_b);
                 SelectObject(mem_dc, old_p);
                 let _ = DeleteObject(HGDIOBJ(white_pen.0));
@@ -315,17 +350,29 @@ unsafe extern "system" fn overlay_wnd_proc(
                 let old_p = SelectObject(mem_dc, HGDIOBJ(corner_pen.0));
                 let cl = 10.min(rw / 2).min(rh / 2);
                 let (x0, y0, x1, y1) = (rx, ry, rx + rw, ry + rh);
-                let _ = MoveToEx(mem_dc, x0, y0 + cl, None); let _ = LineTo(mem_dc, x0, y0); let _ = LineTo(mem_dc, x0 + cl, y0);
-                let _ = MoveToEx(mem_dc, x1 - cl, y0, None); let _ = LineTo(mem_dc, x1, y0); let _ = LineTo(mem_dc, x1, y0 + cl);
-                let _ = MoveToEx(mem_dc, x0, y1 - cl, None); let _ = LineTo(mem_dc, x0, y1); let _ = LineTo(mem_dc, x0 + cl, y1);
-                let _ = MoveToEx(mem_dc, x1 - cl, y1, None); let _ = LineTo(mem_dc, x1, y1); let _ = LineTo(mem_dc, x1, y1 - cl);
+                let _ = MoveToEx(mem_dc, x0, y0 + cl, None);
+                let _ = LineTo(mem_dc, x0, y0);
+                let _ = LineTo(mem_dc, x0 + cl, y0);
+                let _ = MoveToEx(mem_dc, x1 - cl, y0, None);
+                let _ = LineTo(mem_dc, x1, y0);
+                let _ = LineTo(mem_dc, x1, y0 + cl);
+                let _ = MoveToEx(mem_dc, x0, y1 - cl, None);
+                let _ = LineTo(mem_dc, x0, y1);
+                let _ = LineTo(mem_dc, x0 + cl, y1);
+                let _ = MoveToEx(mem_dc, x1 - cl, y1, None);
+                let _ = LineTo(mem_dc, x1, y1);
+                let _ = LineTo(mem_dc, x1, y1 - cl);
                 SelectObject(mem_dc, old_p);
                 let _ = DeleteObject(HGDIOBJ(corner_pen.0));
 
                 let bw = 108;
                 let bh = 24;
                 let bx = (x1 + 8).min(cw - bw - 8).max(8);
-                let by = if y1 + 8 + bh < ch { y1 + 8 } else { (y0 - bh - 8).max(8) };
+                let by = if y1 + 8 + bh < ch {
+                    y1 + 8
+                } else {
+                    (y0 - bh - 8).max(8)
+                };
                 let b_brush = CreateSolidBrush(COLORREF(0x001C_1E1D));
                 let b_pen = CreatePen(PS_SOLID, 1, COLORREF(accent_bgr));
                 let old_b = SelectObject(mem_dc, HGDIOBJ(b_brush.0));
@@ -336,9 +383,19 @@ unsafe extern "system" fn overlay_wnd_proc(
                 let _ = DeleteObject(HGDIOBJ(b_brush.0));
                 let _ = DeleteObject(HGDIOBJ(b_pen.0));
 
-                let mut dim_rc = RECT { left: bx, top: by, right: bx + bw, bottom: by + bh };
+                let mut dim_rc = RECT {
+                    left: bx,
+                    top: by,
+                    right: bx + bw,
+                    bottom: by + bh,
+                };
                 let mut dim_w: Vec<u16> = format!("{rw} × {rh}").encode_utf16().collect();
-                let _ = DrawTextW(mem_dc, &mut dim_w, &mut dim_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                let _ = DrawTextW(
+                    mem_dc,
+                    &mut dim_w,
+                    &mut dim_rc,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                );
             }
 
             if !font.is_invalid() {
@@ -476,7 +533,10 @@ mod tests {
 
     #[test]
     fn normalize_selection_rect_handles_reverse_drag_and_tiny_clicks() {
-        assert_eq!(normalize_selection_rect(100, 200, 50, 120), Some((50, 120, 50, 80)));
+        assert_eq!(
+            normalize_selection_rect(100, 200, 50, 120),
+            Some((50, 120, 50, 80))
+        );
         assert_eq!(normalize_selection_rect(10, 10, 12, 12), None);
     }
 

@@ -247,10 +247,7 @@ impl NoteFileStore {
             if path.exists() {
                 let existing = std::fs::read(path)?;
                 let current_sig = TextSignature::from_bytes(&existing);
-                if !current_sig
-                    .sha256_hex
-                    .eq_ignore_ascii_case(expected.trim())
-                {
+                if !current_sig.sha256_hex.eq_ignore_ascii_case(expected.trim()) {
                     return Err(StorageError::Conflict { current_sig });
                 }
             }
@@ -296,11 +293,7 @@ fn align_truncated_utf16_prefix(raw: &[u8]) -> &[u8] {
                 .step_by(2)
                 .filter(|&&b| b == 0)
                 .count();
-            let even_non_nuls = raw[..end]
-                .iter()
-                .step_by(2)
-                .filter(|&&b| b != 0)
-                .count();
+            let even_non_nuls = raw[..end].iter().step_by(2).filter(|&&b| b != 0).count();
             if odd_nuls * 10 > pairs * 4 && even_non_nuls * 10 >= pairs * 5 {
                 if end >= 2 {
                     let last = u16::from_le_bytes([raw[end - 2], raw[end - 1]]);
@@ -355,10 +348,8 @@ pub fn cyrb53_utf16_sig(text: &str) -> String {
         h1 = (h1 ^ (ch as u32)).wrapping_mul(2654435761);
         h2 = (h2 ^ (ch as u32)).wrapping_mul(1597334677);
     }
-    h1 = (h1 ^ (h1 >> 16)).wrapping_mul(2246822507)
-        ^ (h2 ^ (h2 >> 13)).wrapping_mul(3266489909);
-    h2 = (h2 ^ (h2 >> 16)).wrapping_mul(2246822507)
-        ^ (h1 ^ (h1 >> 13)).wrapping_mul(3266489909);
+    h1 = (h1 ^ (h1 >> 16)).wrapping_mul(2246822507) ^ (h2 ^ (h2 >> 13)).wrapping_mul(3266489909);
+    h2 = (h2 ^ (h2 >> 16)).wrapping_mul(2246822507) ^ (h1 ^ (h1 >> 13)).wrapping_mul(3266489909);
     let value: u64 = 4294967296u64 * ((2097151u32 & h2) as u64) + (h1 as u64);
     format!("{len:x}-{value:x}")
 }
@@ -399,8 +390,7 @@ mod tests {
     fn write_checked_detects_external_conflict_and_preserves_disk() {
         let dir = tempdir().expect("tempdir");
         let note_path = dir.path().join("note.md");
-        let sig1 =
-            NoteFileStore::write_atomic(&note_path, "v1\n", "UTF-8").expect("initial write");
+        let sig1 = NoteFileStore::write_atomic(&note_path, "v1\n", "UTF-8").expect("initial write");
 
         NoteFileStore::write_atomic(&note_path, "external v2\n", "UTF-8")
             .expect("external overwrite");
@@ -415,10 +405,7 @@ mod tests {
 
         match err {
             StorageError::Conflict { current_sig } => {
-                assert_eq!(
-                    current_sig,
-                    TextSignature::from_bytes(b"external v2\n")
-                );
+                assert_eq!(current_sig, TextSignature::from_bytes(b"external v2\n"));
             }
             other => panic!("expected Conflict, got {other:?}"),
         }
@@ -428,13 +415,9 @@ mod tests {
         );
 
         let expected = TextSignature::from_bytes(b"external v2\n").sha256_hex;
-        let sig3 = NoteFileStore::write_checked(
-            &note_path,
-            "merged v3\n",
-            "UTF-8",
-            Some(&expected),
-        )
-        .expect("matching sig succeeds");
+        let sig3 =
+            NoteFileStore::write_checked(&note_path, "merged v3\n", "UTF-8", Some(&expected))
+                .expect("matching sig succeeds");
         assert_eq!(sig3, TextSignature::from_bytes(b"merged v3\n"));
     }
 
@@ -516,7 +499,10 @@ mod tests {
 
         // 1. UTF-8 (no BOM) with leading blank lines and >120 chars
         let utf8_path = dir.path().join("utf8.md");
-        let utf8_body = format!("\n  \r\n  # 日本語タイトル {}  \nsecond line\n", "あ".repeat(150));
+        let utf8_body = format!(
+            "\n  \r\n  # 日本語タイトル {}  \nsecond line\n",
+            "あ".repeat(150)
+        );
         std::fs::write(&utf8_path, utf8_body.as_bytes()).unwrap();
         assert_eq!(
             NoteFileStore::read_note_snippet(&utf8_path, 120).unwrap(),
@@ -578,8 +564,9 @@ mod tests {
 
         // 6. Shift_JIS
         let sjis_path = dir.path().join("sjis.md");
-        let sjis_bytes =
-            encoding_rs::SHIFT_JIS.encode("\r\n  シフトJISの見出し行  \r\n本文テスト\r\n").0;
+        let sjis_bytes = encoding_rs::SHIFT_JIS
+            .encode("\r\n  シフトJISの見出し行  \r\n本文テスト\r\n")
+            .0;
         std::fs::write(&sjis_path, sjis_bytes.as_ref()).unwrap();
         assert_eq!(
             NoteFileStore::read_note_snippet(&sjis_path, 120).unwrap(),
@@ -588,8 +575,9 @@ mod tests {
 
         // 7. EUC-JP (include kanji whose byte sequence is rejected by strict Shift_JIS)
         let euc_path = dir.path().join("eucjp.md");
-        let euc_bytes =
-            encoding_rs::EUC_JP.encode("\n  日本語EUC-JP見出し行  \n本文テスト\n").0;
+        let euc_bytes = encoding_rs::EUC_JP
+            .encode("\n  日本語EUC-JP見出し行  \n本文テスト\n")
+            .0;
         std::fs::write(&euc_path, euc_bytes.as_ref()).unwrap();
         assert_eq!(
             NoteFileStore::read_note(&euc_path).unwrap().encoding_name,
@@ -634,7 +622,10 @@ mod tests {
 
         // Shift_JIS: 2-byte char split across 4096-byte boundary
         let sjis_split = dir.path().join("sjis_split.md");
-        let header = encoding_rs::SHIFT_JIS.encode("日本語シフトJIS見出し\n").0.into_owned();
+        let header = encoding_rs::SHIFT_JIS
+            .encode("日本語シフトJIS見出し\n")
+            .0
+            .into_owned();
         let mut bytes = header;
         bytes.resize(4095, b'a');
         bytes.extend_from_slice(encoding_rs::SHIFT_JIS.encode("漢字テスト").0.as_ref());
@@ -646,7 +637,10 @@ mod tests {
 
         // EUC-JP: 2-byte char split across 4096-byte boundary
         let euc_split = dir.path().join("euc_split.md");
-        let header = encoding_rs::EUC_JP.encode("日本語EUC見出し\n").0.into_owned();
+        let header = encoding_rs::EUC_JP
+            .encode("日本語EUC見出し\n")
+            .0
+            .into_owned();
         let mut bytes = header;
         bytes.resize(4095, b'a');
         bytes.extend_from_slice(encoding_rs::EUC_JP.encode("漢字テスト").0.as_ref());
@@ -733,8 +727,14 @@ mod tests {
         // Empty file and max_chars == 0
         let empty_path = dir.path().join("empty.md");
         std::fs::write(&empty_path, b"").unwrap();
-        assert_eq!(NoteFileStore::read_note_snippet(&empty_path, 120).unwrap(), "");
-        assert_eq!(NoteFileStore::read_note_snippet(&expanded_path, 0).unwrap(), "");
+        assert_eq!(
+            NoteFileStore::read_note_snippet(&empty_path, 120).unwrap(),
+            ""
+        );
+        assert_eq!(
+            NoteFileStore::read_note_snippet(&expanded_path, 0).unwrap(),
+            ""
+        );
 
         // Missing file returns Err
         assert!(NoteFileStore::read_note_snippet(&dir.path().join("missing.md"), 120).is_err());
@@ -791,9 +791,7 @@ mod tests {
             sjis_fixture,
             euc_path,
         ] {
-            let expected = NoteFileStore::read_note(&path)
-                .expect("read_note")
-                .content;
+            let expected = NoteFileStore::read_note(&path).expect("read_note").content;
             let got = NoteFileStore::read_note_content(&path).expect("read_note_content");
             assert_eq!(got, expected, "mismatch for {}", path.display());
         }

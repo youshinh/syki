@@ -30,8 +30,7 @@ use windows::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
     InitializeProcThreadAttributeList, TerminateProcess, UpdateProcThreadAttribute,
     WaitForSingleObject, EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST,
-    PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTF_USESTDHANDLES,
-    STARTUPINFOEXW,
+    PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 
 use crate::rpc_dispatch::EventSender;
@@ -181,10 +180,14 @@ fn verify_elevated_pipe_client_pids(in_h: HANDLE, out_h: HANDLE) -> Result<(), S
     let out_res = unsafe { GetNamedPipeClientProcessId(out_h, &mut out_pid) };
     let self_pid = std::process::id();
     if in_res.is_ok() && (in_pid == 0 || in_pid == self_pid) {
-        return Err(format!("invalid elevated PTY client PID on control pipe: {in_pid}"));
+        return Err(format!(
+            "invalid elevated PTY client PID on control pipe: {in_pid}"
+        ));
     }
     if out_res.is_ok() && (out_pid == 0 || out_pid == self_pid) {
-        return Err(format!("invalid elevated PTY client PID on output pipe: {out_pid}"));
+        return Err(format!(
+            "invalid elevated PTY client PID on output pipe: {out_pid}"
+        ));
     }
     if in_res.is_ok() && out_res.is_ok() && in_pid != out_pid {
         return Err(format!(
@@ -269,6 +272,7 @@ impl PtyManager {
         self.start_session_with_size(explicit_id, preset, dir, label, 100, 30, sender)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn start_session_with_size(
         &self,
         explicit_id: &str,
@@ -374,7 +378,10 @@ impl PtyManager {
                 let _ = CloseHandle(hproc);
             }
             closed_bg.store(true, Ordering::Release);
-            sessions_bg.lock().expect("pty sessions mutex").remove(&id_bg);
+            sessions_bg
+                .lock()
+                .expect("pty sessions mutex")
+                .remove(&id_bg);
 
             if let Some(tx) = sender {
                 tx(RpcEvent {
@@ -493,11 +500,7 @@ impl PtyManager {
     }
 
     pub fn close(&self, id: &str) -> bool {
-        let session = self
-            .sessions
-            .lock()
-            .expect("pty sessions mutex")
-            .remove(id);
+        let session = self.sessions.lock().expect("pty sessions mutex").remove(id);
         let Some(s) = session else {
             return false;
         };
@@ -534,6 +537,7 @@ impl PtyManager {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn start_elevated_session_with_size(
         &self,
         id: &str,
@@ -593,30 +597,14 @@ impl PtyManager {
             return Err("CreateNamedPipeW(out) failed".to_string());
         }
 
-        let exe_path = std::env::current_exe()
-            .map_err(|e| format!("current_exe failed: {e}"))?;
-        let args = build_elevated_helper_args(
-            &pipe_base,
-            preset,
-            work_dir,
-            cols,
-            rows,
-            &auth_token,
-        );
+        let exe_path = std::env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
+        let args =
+            build_elevated_helper_args(&pipe_base, preset, work_dir, cols, rows, &auth_token);
 
         let exe_h = HSTRING::from(exe_path.as_os_str());
         let args_h = HSTRING::from(args);
         let dir_h = HSTRING::from(work_dir.as_os_str());
-        let res = unsafe {
-            ShellExecuteW(
-                None,
-                w!("runas"),
-                &exe_h,
-                &args_h,
-                &dir_h,
-                SW_HIDE,
-            )
-        };
+        let res = unsafe { ShellExecuteW(None, w!("runas"), &exe_h, &args_h, &dir_h, SW_HIDE) };
         let code = res.0 as isize;
         if code <= 32 {
             unsafe {
@@ -639,7 +627,10 @@ impl PtyManager {
         } else {
             false
         };
-        if !ok_out && ok_in && unsafe { windows::Win32::Foundation::GetLastError() } == ERROR_PIPE_CONNECTED {
+        if !ok_out
+            && ok_in
+            && unsafe { windows::Win32::Foundation::GetLastError() } == ERROR_PIPE_CONNECTED
+        {
             ok_out = true;
         }
         if !ok_in || !ok_out {
@@ -722,7 +713,10 @@ impl PtyManager {
                 }
             }
             closed_bg.store(true, Ordering::Release);
-            sessions_bg.lock().expect("pty sessions mutex").remove(&id_bg);
+            sessions_bg
+                .lock()
+                .expect("pty sessions mutex")
+                .remove(&id_bg);
             if let Some(tx) = sender {
                 tx(RpcEvent {
                     topic: "pty:exit".to_string(),
@@ -992,10 +986,16 @@ fn run_elevated_pty_helper_inner(
     rows: u16,
     auth_token: &str,
 ) -> i32 {
-    let Ok(mut ctrl_reader) = OpenOptions::new().read(true).open(format!("{pipe_base}-in")) else {
+    let Ok(mut ctrl_reader) = OpenOptions::new()
+        .read(true)
+        .open(format!("{pipe_base}-in"))
+    else {
         return 2;
     };
-    let Ok(mut data_writer) = OpenOptions::new().write(true).open(format!("{pipe_base}-out")) else {
+    let Ok(mut data_writer) = OpenOptions::new()
+        .write(true)
+        .open(format!("{pipe_base}-out"))
+    else {
         return 3;
     };
     if write_auth_handshake(&mut data_writer, auth_token).is_err() {
@@ -1068,9 +1068,12 @@ fn resolve_work_dir(dir: &str) -> PathBuf {
 
 fn resolve_ps_exe() -> &'static str {
     static PS_EXE: OnceLock<&'static str> = OnceLock::new();
-    *PS_EXE.get_or_init(|| {
+    PS_EXE.get_or_init(|| {
         if let Ok(pf) = std::env::var("ProgramFiles") {
-            let pwsh = Path::new(&pf).join(concat!("Power", "Shell")).join("7").join("pwsh.exe");
+            let pwsh = Path::new(&pf)
+                .join(concat!("Power", "Shell"))
+                .join("7")
+                .join("pwsh.exe");
             if pwsh.is_file() {
                 return "pwsh.exe";
             }
@@ -1116,22 +1119,13 @@ pub fn launch_elevated(preset: &str, dir: &str) -> Result<Value, String> {
     let work_dir_str = work_dir.to_string_lossy().into_owned();
     let norm = preset.trim().to_ascii_lowercase();
     let (exe, args) = match norm.as_str() {
-        "cmd" => (
-            "cmd.exe",
-            format!("/k cd /d \"{}\"", work_dir_str),
-        ),
+        "cmd" => ("cmd.exe", format!("/k cd /d \"{}\"", work_dir_str)),
         "cc" | "claude" | "claude-code" => (
             "cmd.exe",
             format!("/k cd /d \"{}\" && claude", work_dir_str),
         ),
-        "codex" => (
-            "cmd.exe",
-            format!("/k cd /d \"{}\" && codex", work_dir_str),
-        ),
-        "agy" | "antigravity" => (
-            "cmd.exe",
-            format!("/k cd /d \"{}\" && agy", work_dir_str),
-        ),
+        "codex" => ("cmd.exe", format!("/k cd /d \"{}\" && codex", work_dir_str)),
+        "agy" | "antigravity" => ("cmd.exe", format!("/k cd /d \"{}\" && agy", work_dir_str)),
         "gemini" => (
             "cmd.exe",
             format!("/k cd /d \"{}\" && gemini", work_dir_str),
@@ -1141,7 +1135,10 @@ pub fn launch_elevated(preset: &str, dir: &str) -> Result<Value, String> {
             let escaped_dir = work_dir_str.replace('\'', "''");
             (
                 ps,
-                format!("-NoLogo -NoExit -Command \"Set-Location -LiteralPath '{}'\"", escaped_dir),
+                format!(
+                    "-NoLogo -NoExit -Command \"Set-Location -LiteralPath '{}'\"",
+                    escaped_dir
+                ),
             )
         }
     };
@@ -1149,16 +1146,7 @@ pub fn launch_elevated(preset: &str, dir: &str) -> Result<Value, String> {
     let exe_h = HSTRING::from(exe);
     let args_h = HSTRING::from(args);
     let dir_h = HSTRING::from(work_dir.as_os_str());
-    let res = unsafe {
-        ShellExecuteW(
-            None,
-            w!("runas"),
-            &exe_h,
-            &args_h,
-            &dir_h,
-            SW_SHOWNORMAL,
-        )
-    };
+    let res = unsafe { ShellExecuteW(None, w!("runas"), &exe_h, &args_h, &dir_h, SW_SHOWNORMAL) };
     let code = res.0 as isize;
     if code <= 32 {
         if code == 5 || code == 1223 {
@@ -1189,13 +1177,24 @@ pub fn prepare_worktree(dir: &str, id: &str) -> Value {
     let base = resolve_work_dir(dir);
     let safe_id: String = id
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
         .collect();
     let wt_name = if safe_id.is_empty() { "wt" } else { &safe_id };
     let wt_path = base.join(".worktrees").join(wt_name);
 
     let out = Command::new("git")
-        .args(["-C", &base.to_string_lossy(), "rev-parse", "--is-inside-work-tree"])
+        .args([
+            "-C",
+            &base.to_string_lossy(),
+            "rev-parse",
+            "--is-inside-work-tree",
+        ])
         .output();
     let is_git = out
         .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "true")
@@ -1249,7 +1248,10 @@ mod tests {
 
     #[test]
     fn detect_project_gate_identifies_cargo_npm_go_python() {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let root = std::env::temp_dir().join(format!("syki-gate-{nanos}"));
         std::fs::create_dir_all(&root).unwrap();
         assert_eq!(detect_project_gate(&root), "");
@@ -1277,7 +1279,8 @@ mod tests {
         assert_eq!(started["id"], "test-pty");
 
         std::thread::sleep(Duration::from_millis(500));
-        mgr.write("test-pty", "echo SYKI_PTY_OK\r\n").expect("ptyWrite");
+        mgr.write("test-pty", "echo SYKI_PTY_OK\r\n")
+            .expect("ptyWrite");
         mgr.resize("test-pty", 80, 24).expect("ptyResize");
 
         let deadline = std::time::Instant::now() + Duration::from_secs(6);
@@ -1384,7 +1387,9 @@ mod tests {
             }
         });
 
-        let got = rx.recv_timeout(Duration::from_secs(6)).expect("SYKI_ELEV_OK from bridge");
+        let got = rx
+            .recv_timeout(Duration::from_secs(6))
+            .expect("SYKI_ELEV_OK from bridge");
         assert!(got.contains("SYKI_ELEV_OK"));
         let _ = write_ctrl_frame(&mut ctrl_w, CTRL_TAG_CLOSE, &[]);
         drop(ctrl_w);
@@ -1443,7 +1448,10 @@ mod tests {
             "shell\" --pipe foo",
             "admin:cmd",
         ] {
-            assert!(validate_elevated_preset(bad).is_err(), "expected err for {bad}");
+            assert!(
+                validate_elevated_preset(bad).is_err(),
+                "expected err for {bad}"
+            );
         }
     }
 
@@ -1545,7 +1553,8 @@ mod tests {
         let mut bad_cursor = std::io::Cursor::new(buf);
         assert!(verify_auth_handshake(&mut bad_cursor, "wrong-token").is_err());
 
-        let mut wrong_tag = std::io::Cursor::new(vec![CTRL_TAG_STDIN, 3, 0, 0, 0, b'a', b'b', b'c']);
+        let mut wrong_tag =
+            std::io::Cursor::new(vec![CTRL_TAG_STDIN, 3, 0, 0, 0, b'a', b'b', b'c']);
         assert!(verify_auth_handshake(&mut wrong_tag, "abc").is_err());
     }
 }

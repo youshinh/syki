@@ -66,7 +66,11 @@ pub fn set_ime_mode(enable_japanese: bool) {
             }
         }
 
-        let vk = if enable_japanese { VK_IME_ON } else { VK_IME_OFF };
+        let vk = if enable_japanese {
+            VK_IME_ON
+        } else {
+            VK_IME_OFF
+        };
         keybd_event(vk, 0, KEYBD_EVENT_FLAGS(0), 0);
         keybd_event(vk, 0, KEYEVENTF_KEYUP, 0);
     }

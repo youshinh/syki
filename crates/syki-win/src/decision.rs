@@ -88,9 +88,7 @@ pub fn is_syki_decision_target(provider: &str, base_url: &str, model: &str) -> b
         return true;
     }
     let m = model.trim().to_ascii_lowercase();
-    m == "syki-decision"
-        || m == "syki-decision-v1"
-        || m.starts_with("syki-decision-v1")
+    m == "syki-decision" || m == "syki-decision-v1" || m.starts_with("syki-decision-v1")
 }
 
 /// Returns the standard 8 `syki` intent choices matching training data.
@@ -118,7 +116,8 @@ pub fn standard_syki_choices() -> Vec<DecisionChoice> {
         },
         DecisionChoice {
             id: "send_agent".to_string(),
-            description: "外部コーディングエージェントへ実装・調査・修正タスクを送信（副作用あり）".to_string(),
+            description: "外部コーディングエージェントへ実装・調査・修正タスクを送信（副作用あり）"
+                .to_string(),
         },
         DecisionChoice {
             id: "run_cli".to_string(),
@@ -544,13 +543,13 @@ pub fn apply_side_effect_guard_with_mask(
     };
     let mut scaled = vec![f64::NEG_INFINITY; k];
     let mut has_any_prob = false;
-    for i in 0..k {
+    for (i, slot) in scaled.iter_mut().enumerate() {
         if !is_allowed(i) {
             continue;
         }
         if let Some(logp) = probs_by_choice.get(i).copied().flatten() {
             if logp.is_finite() {
-                scaled[i] = logp / safe_temp;
+                *slot = logp / safe_temp;
                 has_any_prob = true;
             }
         }
@@ -682,14 +681,11 @@ pub fn extract_choice_logprobs(resp: &Value, num_choices: usize) -> Vec<Option<f
             if idx >= num_choices {
                 continue;
             }
-            let logp = item
-                .get("logprob")
-                .and_then(|v| v.as_f64())
-                .or_else(|| {
-                    item.get("prob")
-                        .and_then(|v| v.as_f64())
-                        .map(|p| if p > 0.0 { p.ln() } else { -100.0 })
-                });
+            let logp = item.get("logprob").and_then(|v| v.as_f64()).or_else(|| {
+                item.get("prob")
+                    .and_then(|v| v.as_f64())
+                    .map(|p| if p > 0.0 { p.ln() } else { -100.0 })
+            });
             if let Some(lp) = logp {
                 if out[idx].map(|prev| lp > prev).unwrap_or(true) {
                     out[idx] = Some(lp);
@@ -711,8 +707,8 @@ pub fn extract_choice_logprobs(resp: &Value, num_choices: usize) -> Vec<Option<f
 
 /// Computes SHA-256 hex digest of a file and verifies against `expected_sha256`.
 pub fn verify_file_sha256(path: &Path, expected_sha256: &str) -> Result<String, String> {
-    let meta = std::fs::metadata(path)
-        .map_err(|e| format!("failed to stat {}: {e}", path.display()))?;
+    let meta =
+        std::fs::metadata(path).map_err(|e| format!("failed to stat {}: {e}", path.display()))?;
     let size = meta.len();
 
     if let Ok(cache) = verified_sha256_cache().lock() {
@@ -726,8 +722,8 @@ pub fn verify_file_sha256(path: &Path, expected_sha256: &str) -> Result<String, 
         }
     }
 
-    let mut file = std::fs::File::open(path)
-        .map_err(|e| format!("failed to open {}: {e}", path.display()))?;
+    let mut file =
+        std::fs::File::open(path).map_err(|e| format!("failed to open {}: {e}", path.display()))?;
     let mut hasher = sha2::Sha256::new();
     let mut buf = [0u8; 65536];
     loop {
@@ -967,8 +963,11 @@ pub fn install_decision_async(data_dir: PathBuf, req_id: String, sender: Option<
             let dir = ctx.dir();
             let need_runtime = resolve_runtime_path(Some(&data_dir), None).is_none();
             let need_model = !dir.join(DECISION_MODEL_FILE).is_file();
-            let grand_total = (if need_runtime { DECISION_RUNTIME_SIZE } else { 0 })
-                + (if need_model { DECISION_MODEL_SIZE } else { 0 });
+            let grand_total = (if need_runtime {
+                DECISION_RUNTIME_SIZE
+            } else {
+                0
+            }) + (if need_model { DECISION_MODEL_SIZE } else { 0 });
             let mut base_done = 0u64;
 
             if need_runtime {
@@ -1185,13 +1184,7 @@ fn resolve_completion_endpoint(
         }
         return Ok(format!("{base}/completion"));
     }
-    ensure_running_completion_url(
-        data_dir,
-        None,
-        None,
-        decision_cfg.threads,
-        true,
-    )
+    ensure_running_completion_url(data_dir, None, None, decision_cfg.threads, true)
 }
 
 fn shared_http_agent() -> &'static ureq::Agent {
@@ -1219,7 +1212,10 @@ pub fn query_syki_decision_sync(
     cancel_flag: Option<&AtomicBool>,
     data_dir: Option<&Path>,
 ) -> DecisionResult {
-    if cancel_flag.map(|f| f.load(Ordering::SeqCst)).unwrap_or(false) {
+    if cancel_flag
+        .map(|f| f.load(Ordering::SeqCst))
+        .unwrap_or(false)
+    {
         return DecisionResult {
             req_id: req_id.to_string(),
             choice_id: fallback.to_string(),
@@ -1308,7 +1304,10 @@ pub fn query_syki_decision_sync(
         }
     };
 
-    if cancel_flag.map(|f| f.load(Ordering::SeqCst)).unwrap_or(false) {
+    if cancel_flag
+        .map(|f| f.load(Ordering::SeqCst))
+        .unwrap_or(false)
+    {
         return DecisionResult {
             req_id: req_id.to_string(),
             choice_id: fallback.to_string(),
@@ -1361,13 +1360,7 @@ pub fn query_syki_decision_sync(
         .unwrap_or(DECISION_DEFAULT_SIDE_EFFECT_THRESHOLD);
 
     let (choice_id, note, guarded, top_prob) = apply_side_effect_guard_with_mask(
-        content,
-        &logprobs,
-        &allowed,
-        choices,
-        fallback,
-        temp,
-        threshold,
+        content, &logprobs, &allowed, choices, fallback, temp, threshold,
     );
 
     DecisionResult {
@@ -1428,7 +1421,9 @@ mod tests {
         .unwrap();
 
         assert!(prompt.starts_with("<DECIDE>\n[CHOICES]\n0: ask_ai - "));
-        assert!(prompt.contains("[UI] src=voice sel=1 file=scripts/deploy.sh content=1 pane=preview agent=1\n"));
+        assert!(prompt.contains(
+            "[UI] src=voice sel=1 file=scripts/deploy.sh content=1 pane=preview agent=1\n"
+        ));
         let sel_line = prompt
             .lines()
             .find(|l| l.starts_with("[SEL] "))
@@ -1672,17 +1667,10 @@ mod tests {
         // and low-confidence index 6 (run_cli), mask + 0.45 2nd-choice threshold land on ask_ai.
         let mut probs = vec![Some(-10.0); 8];
         probs[1] = Some(-0.01); // masked edit_note
-        probs[3] = Some(-1.4);  // search_semantic (2nd-best < 0.45)
-        probs[6] = Some(-0.5);  // run_cli (< 0.75)
-        let (chosen, reason, guarded, top_prob) = apply_side_effect_guard_with_mask(
-            "6",
-            &probs,
-            &allowed,
-            &choices,
-            "ask_ai",
-            1.5,
-            0.75,
-        );
+        probs[3] = Some(-1.4); // search_semantic (2nd-best < 0.45)
+        probs[6] = Some(-0.5); // run_cli (< 0.75)
+        let (chosen, reason, guarded, top_prob) =
+            apply_side_effect_guard_with_mask("6", &probs, &allowed, &choices, "ask_ai", 1.5, 0.75);
         assert!(guarded, "expected guard to trigger: {reason}");
         assert_eq!(chosen, "ask_ai");
         assert!(top_prob.is_some());
@@ -1690,10 +1678,8 @@ mod tests {
 
     #[test]
     fn resolve_runtime_and_model_path_ignore_untrusted_explicit_paths() {
-        let base = std::env::temp_dir().join(format!(
-            "syki_dec_trusted_dirs_{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("syki_dec_trusted_dirs_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let data_dir = base.join("data");
         let untrusted_dir = base.join("untrusted");
@@ -1740,10 +1726,8 @@ mod tests {
     fn resolve_paths_reject_symlink_escape_outside_trusted_dir() {
         use std::os::unix::fs::symlink;
 
-        let base = std::env::temp_dir().join(format!(
-            "syki_dec_symlink_escape_{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("syki_dec_symlink_escape_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let data_dir = base.join("data");
         let trusted_decision = data_dir.join("decision");
@@ -1756,7 +1740,11 @@ mod tests {
         std::fs::write(&outside_runtime, b"evil").unwrap();
         std::fs::write(&outside_model, b"evil").unwrap();
 
-        symlink(&outside_runtime, trusted_decision.join(DECISION_RUNTIME_FILE)).unwrap();
+        symlink(
+            &outside_runtime,
+            trusted_decision.join(DECISION_RUNTIME_FILE),
+        )
+        .unwrap();
         symlink(&outside_model, trusted_decision.join(DECISION_MODEL_FILE)).unwrap();
 
         assert_eq!(resolve_runtime_path(Some(&data_dir), None), None);
@@ -1767,10 +1755,7 @@ mod tests {
 
     #[test]
     fn query_syki_decision_sync_never_spawns_untrusted_runtime_even_when_verify_sha256_false() {
-        let base = std::env::temp_dir().join(format!(
-            "syki_dec_no_spawn_{}",
-            std::process::id()
-        ));
+        let base = std::env::temp_dir().join(format!("syki_dec_no_spawn_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let trusted_data_dir = base.join("trusted_data");
         let untrusted_dir = base.join("untrusted");
@@ -1860,10 +1845,8 @@ mod tests {
 
     #[test]
     fn ensure_running_completion_url_always_enforces_sha256() {
-        let base = std::env::temp_dir().join(format!(
-            "syki_dec_sha256_enforced_{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("syki_dec_sha256_enforced_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let ddir = base.join("decision");
         std::fs::create_dir_all(&ddir).unwrap();

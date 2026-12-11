@@ -7,8 +7,7 @@ use std::process::Command;
 use windows::core::{w, HRESULT, HSTRING, PCWSTR};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER,
-    COINIT_APARTMENTTHREADED,
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
@@ -127,7 +126,9 @@ pub fn validate_local_path(path: &Path) -> Result<(), String> {
         trimmed
     };
     if rest_after_drive.contains(':') {
-        return Err(format!("alternate data stream or URI path is not allowed: {trimmed}"));
+        return Err(format!(
+            "alternate data stream or URI path is not allowed: {trimmed}"
+        ));
     }
 
     Ok(())
@@ -138,10 +139,7 @@ pub fn validate_local_path(path: &Path) -> Result<(), String> {
 pub fn is_blocked_executable_extension(path: &Path) -> bool {
     let raw = path.to_string_lossy();
     let trimmed = raw.trim();
-    let file_name = trimmed
-        .rsplit(|c| c == '/' || c == '\\')
-        .next()
-        .unwrap_or("");
+    let file_name = trimmed.rsplit(['/', '\\']).next().unwrap_or("");
     let before_stream = file_name.split(':').next().unwrap_or(file_name);
     let normalized = before_stream.trim_end_matches(|c: char| c == '.' || c.is_ascii_whitespace());
     let Some((_, ext)) = normalized.rsplit_once('.') else {
@@ -278,7 +276,10 @@ fn read_shell_item_path(item: &IShellItem) -> Result<PathBuf, String> {
     }
 }
 
-fn show_dialog_and_get_path(dialog: &IFileDialog, owner: Option<HWND>) -> Result<Option<PathBuf>, String> {
+fn show_dialog_and_get_path(
+    dialog: &IFileDialog,
+    owner: Option<HWND>,
+) -> Result<Option<PathBuf>, String> {
     let show_res = unsafe { dialog.Show(owner) };
     match show_res {
         Ok(()) => {
@@ -356,10 +357,7 @@ pub fn save_file_filter_spec(kind: SaveFileKind) -> &'static [(&'static str, &'s
             ("Plain Text (*.txt)", "*.txt"),
             ("All Files (*.*)", "*.*"),
         ],
-        SaveFileKind::PlainText => &[
-            ("Plain Text (*.txt)", "*.txt"),
-            ("All Files (*.*)", "*.*"),
-        ],
+        SaveFileKind::PlainText => &[("Plain Text (*.txt)", "*.txt"), ("All Files (*.*)", "*.*")],
         SaveFileKind::Html => &[
             ("HTML (*.html;*.htm)", "*.html;*.htm"),
             ("All Files (*.*)", "*.*"),
@@ -450,7 +448,10 @@ pub fn pick_save_file_with_kind(
 
     if let Some(suggested) = suggested_path.map(str::trim).filter(|s| !s.is_empty()) {
         let p = Path::new(suggested);
-        if let Some(parent) = p.parent().filter(|d| !d.as_os_str().is_empty() && d.is_dir()) {
+        if let Some(parent) = p
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty() && d.is_dir())
+        {
             set_initial_folder(&file_dialog, parent);
         }
         if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
@@ -518,7 +519,10 @@ mod tests {
 
     #[test]
     fn sanitize_filename_strips_invalid_chars_and_paths() {
-        assert_eq!(sanitize_filename("2026-11-21_note.md"), "2026-11-21_note.md");
+        assert_eq!(
+            sanitize_filename("2026-11-21_note.md"),
+            "2026-11-21_note.md"
+        );
         assert_eq!(sanitize_filename("a/b\\c:d*e?f.md"), "c_d_e_f.md");
         assert_eq!(sanitize_filename("   "), "untitled.md");
         assert_eq!(sanitize_filename("..."), "untitled.md");

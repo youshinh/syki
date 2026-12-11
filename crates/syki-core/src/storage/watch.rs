@@ -26,8 +26,11 @@ impl ActiveFileWatcher {
         let state = Arc::new(Mutex::new(WatchState::default()));
         let state_cb = Arc::clone(&state);
 
-        let pending: Arc<(Mutex<Option<(PathBuf, std::time::Instant)>>, std::sync::Condvar)> =
-            Arc::new((Mutex::new(None), std::sync::Condvar::new()));
+        type PendingDebounce = Arc<(
+            Mutex<Option<(PathBuf, std::time::Instant)>>,
+            std::sync::Condvar,
+        )>;
+        let pending: PendingDebounce = Arc::new((Mutex::new(None), std::sync::Condvar::new()));
         let pending_cb = Arc::clone(&pending);
         let on_change_bg = Arc::clone(&on_change);
         std::thread::spawn(move || {
@@ -61,46 +64,45 @@ impl ActiveFileWatcher {
             }
         });
 
-        let watcher =
-            notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-                let Ok(event) = res else {
-                    return;
-                };
-                if !matches!(
-                    event.kind,
-                    EventKind::Create(_) | EventKind::Modify(_) | EventKind::Any
-                ) {
-                    return;
-                }
+        let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            let Ok(event) = res else {
+                return;
+            };
+            if !matches!(
+                event.kind,
+                EventKind::Create(_) | EventKind::Modify(_) | EventKind::Any
+            ) {
+                return;
+            }
 
-                let target = {
-                    let guard = state_cb.lock().unwrap_or_else(|e| e.into_inner());
-                    match (guard.target_path.as_ref(), guard.target_name_lower.as_ref()) {
-                        (Some(path), Some(name)) => {
-                            let matched = event.paths.iter().any(|p| {
-                                p.file_name()
-                                    .and_then(|n| n.to_str())
-                                    .map(|n| n.to_ascii_lowercase() == *name)
-                                    .unwrap_or(false)
-                            });
-                            if matched {
-                                Some(path.clone())
-                            } else {
-                                None
-                            }
+            let target = {
+                let guard = state_cb.lock().unwrap_or_else(|e| e.into_inner());
+                match (guard.target_path.as_ref(), guard.target_name_lower.as_ref()) {
+                    (Some(path), Some(name)) => {
+                        let matched = event.paths.iter().any(|p| {
+                            p.file_name()
+                                .and_then(|n| n.to_str())
+                                .map(|n| n.to_ascii_lowercase() == *name)
+                                .unwrap_or(false)
+                        });
+                        if matched {
+                            Some(path.clone())
+                        } else {
+                            None
                         }
-                        _ => None,
                     }
-                };
-
-                if let Some(changed_path) = target {
-                    let (lock, cv) = &*pending;
-                    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                    *guard = Some((changed_path, std::time::Instant::now()));
-                    cv.notify_one();
+                    _ => None,
                 }
-            })
-            .map_err(|e| StorageError::Watch(e.to_string()))?;
+            };
+
+            if let Some(changed_path) = target {
+                let (lock, cv) = &*pending;
+                let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                *guard = Some((changed_path, std::time::Instant::now()));
+                cv.notify_one();
+            }
+        })
+        .map_err(|e| StorageError::Watch(e.to_string()))?;
 
         Ok(Self {
             watcher: Mutex::new(watcher),

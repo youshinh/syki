@@ -160,20 +160,32 @@ fn search_dirs(data_dir: Option<&Path>, subdirs: &[&str]) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(dd) = data_dir {
         for sub in subdirs {
-            dirs.push(if sub.is_empty() { dd.to_path_buf() } else { dd.join(sub) });
+            dirs.push(if sub.is_empty() {
+                dd.to_path_buf()
+            } else {
+                dd.join(sub)
+            });
         }
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
             for sub in subdirs {
-                dirs.push(if sub.is_empty() { exe_dir.to_path_buf() } else { exe_dir.join(sub) });
+                dirs.push(if sub.is_empty() {
+                    exe_dir.to_path_buf()
+                } else {
+                    exe_dir.join(sub)
+                });
             }
         }
     }
     if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
         let hp = PathBuf::from(home);
         for sub in subdirs {
-            dirs.push(if sub.is_empty() { hp.clone() } else { hp.join(sub) });
+            dirs.push(if sub.is_empty() {
+                hp.clone()
+            } else {
+                hp.join(sub)
+            });
         }
     }
     dirs
@@ -219,7 +231,11 @@ fn trusted_runtime_dirs(data_dir: Option<&Path>) -> Vec<PathBuf> {
 /// Resolves `llama-server.exe` from trusted app-owned directories only
 /// (`<data_dir>/models`, `<data_dir>/decision`, `<data_dir>/ghost`, `<exe_dir>`).
 pub fn resolve_lite_runtime_path(data_dir: Option<&Path>) -> Option<PathBuf> {
-    let bin_name = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
+    let bin_name = if cfg!(windows) {
+        "llama-server.exe"
+    } else {
+        "llama-server"
+    };
     for dir in trusted_runtime_dirs(data_dir) {
         let p = dir.join(bin_name);
         if p.is_file() {
@@ -253,7 +269,8 @@ pub fn build_server_args(model_path: &Path, port: u16) -> Vec<String> {
 }
 
 fn find_free_port() -> Result<u16, String> {
-    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("bind port failed: {e}"))?;
+    let listener =
+        TcpListener::bind("127.0.0.1:0").map_err(|e| format!("bind port failed: {e}"))?;
     let port = listener
         .local_addr()
         .map_err(|e| format!("local_addr failed: {e}"))?
@@ -277,7 +294,9 @@ fn wait_for_health(
             return Err("syki-lite sidecar startup cancelled".to_string());
         }
         if let Ok(Some(status)) = child.try_wait() {
-            return Err(format!("syki-lite sidecar exited early with status {status}"));
+            return Err(format!(
+                "syki-lite sidecar exited early with status {status}"
+            ));
         }
         if Instant::now() >= deadline {
             break;
@@ -544,7 +563,10 @@ fn resolve_hf_token(explicit_token: &str) -> Option<String> {
         }
     }
     if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
-        let p = PathBuf::from(home).join(".cache").join("huggingface").join("token");
+        let p = PathBuf::from(home)
+            .join(".cache")
+            .join("huggingface")
+            .join("token");
         if let Ok(raw) = std::fs::read_to_string(p) {
             let rt = raw.trim();
             if !rt.is_empty() {
@@ -621,7 +643,13 @@ pub fn install_lite_async(
         move |ctx| {
             // 1. Ensure llama-server.exe exists (verified against pinned GHOST_RUNTIME_SHA256)
             if resolve_lite_runtime_path(Some(&data_dir)).is_none() {
-                ctx.emit("runtime", "progress", 0, GHOST_RUNTIME_SIZE, "llama-server.exe");
+                ctx.emit(
+                    "runtime",
+                    "progress",
+                    0,
+                    GHOST_RUNTIME_SIZE,
+                    "llama-server.exe",
+                );
                 match ctx.download_verified_zip(
                     &VerifiedZipStep {
                         url: GHOST_RUNTIME_URL,
@@ -641,7 +669,13 @@ pub fn install_lite_async(
                         return;
                     }
                     Err(StepError::Failed(e)) => {
-                        ctx.emit("runtime", "error", 0, 0, &format!("llama-server 取得失敗: {e}"));
+                        ctx.emit(
+                            "runtime",
+                            "error",
+                            0,
+                            0,
+                            &format!("llama-server 取得失敗: {e}"),
+                        );
                         return;
                     }
                 }
@@ -708,9 +742,18 @@ mod tests {
 
     #[test]
     fn download_filename_and_status_work() {
-        assert_eq!(resolve_download_filename("syki-lite-v5"), "syki-lite-v5-qwen3-Q4_K_M.gguf");
-        assert_eq!(resolve_download_filename("syki-lite-v4"), "syki-lite-v4-Q4_K_M.gguf");
-        assert_eq!(resolve_download_filename("syki-lite-v3"), "syki-lite-v3-Q4_K_M.gguf");
+        assert_eq!(
+            resolve_download_filename("syki-lite-v5"),
+            "syki-lite-v5-qwen3-Q4_K_M.gguf"
+        );
+        assert_eq!(
+            resolve_download_filename("syki-lite-v4"),
+            "syki-lite-v4-Q4_K_M.gguf"
+        );
+        assert_eq!(
+            resolve_download_filename("syki-lite-v3"),
+            "syki-lite-v3-Q4_K_M.gguf"
+        );
         let st = get_lite_status(None);
         assert!(st.get("runtimeInstalled").is_some());
         assert!(st.get("v3Installed").is_some());
@@ -730,7 +773,11 @@ mod tests {
         let models_dir = data_dir.join("models");
         std::fs::create_dir_all(&models_dir).unwrap();
 
-        let bin_name = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
+        let bin_name = if cfg!(windows) {
+            "llama-server.exe"
+        } else {
+            "llama-server"
+        };
 
         // Untrusted directory outside app-owned subdirs must not be included
         let dirs = trusted_runtime_dirs(Some(&data_dir));
@@ -748,7 +795,10 @@ mod tests {
         // Placing runtime in <data_dir>/models resolves it
         let trusted_bin = models_dir.join(bin_name);
         std::fs::write(&trusted_bin, b"stub-runtime").unwrap();
-        assert_eq!(resolve_lite_runtime_path(Some(&data_dir)), Some(trusted_bin));
+        assert_eq!(
+            resolve_lite_runtime_path(Some(&data_dir)),
+            Some(trusted_bin)
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -865,7 +915,9 @@ mod tests {
         let url = handle.join().expect("startup thread panicked").unwrap();
         assert!(url.starts_with("http://127.0.0.1:") && url.ends_with("/v1"));
         assert_eq!(
-            get_lite_status(None).get("running").and_then(|v| v.as_bool()),
+            get_lite_status(None)
+                .get("running")
+                .and_then(|v| v.as_bool()),
             Some(true)
         );
     }
@@ -904,9 +956,20 @@ mod tests {
             }));
         }
 
-        let url1 = handles.remove(0).join().expect("thread 1 panicked").unwrap();
-        let url2 = handles.remove(0).join().expect("thread 2 panicked").unwrap();
-        assert_eq!(url1, url2, "both concurrent callers must receive the same URL");
+        let url1 = handles
+            .remove(0)
+            .join()
+            .expect("thread 1 panicked")
+            .unwrap();
+        let url2 = handles
+            .remove(0)
+            .join()
+            .expect("thread 2 panicked")
+            .unwrap();
+        assert_eq!(
+            url1, url2,
+            "both concurrent callers must receive the same URL"
+        );
         assert_eq!(
             spawn_count.load(Ordering::SeqCst),
             1,
@@ -1031,11 +1094,23 @@ mod tests {
                 "invalid pinned SHA-256 for {model}: {}",
                 spec.sha256
             );
-            assert!(spec.expected_size > 0, "expected_size must be > 0 for {model}");
+            assert!(
+                spec.expected_size > 0,
+                "expected_size must be > 0 for {model}"
+            );
         }
-        assert_eq!(resolve_download_spec("syki-lite-v5").filename, LITE_V5_MODEL_FILE);
-        assert_eq!(resolve_download_spec("syki-lite-v4").filename, LITE_V4_MODEL_FILE);
-        assert_eq!(resolve_download_spec("syki-lite-v3").filename, LITE_V3_MODEL_FILE);
+        assert_eq!(
+            resolve_download_spec("syki-lite-v5").filename,
+            LITE_V5_MODEL_FILE
+        );
+        assert_eq!(
+            resolve_download_spec("syki-lite-v4").filename,
+            LITE_V4_MODEL_FILE
+        );
+        assert_eq!(
+            resolve_download_spec("syki-lite-v3").filename,
+            LITE_V3_MODEL_FILE
+        );
     }
 
     #[test]
@@ -1087,8 +1162,14 @@ mod tests {
             err.contains("SHA-256 verification failed"),
             "expected SHA-256 verification failure, got: {err}"
         );
-        assert!(!dest.exists(), "destination GGUF must not be created on digest mismatch");
-        assert!(!part.exists(), ".gguf.part must be cleaned up on digest mismatch");
+        assert!(
+            !dest.exists(),
+            "destination GGUF must not be created on digest mismatch"
+        );
+        assert!(
+            !part.exists(),
+            ".gguf.part must be cleaned up on digest mismatch"
+        );
 
         let _ = server.join();
         let _ = std::fs::remove_dir_all(&run_dir);
@@ -1176,7 +1257,10 @@ mod tests {
             |_, _| {},
         )
         .unwrap_err();
-        assert!(err_403.contains("401/403"), "expected 401/403 auth guidance, got: {err_403}");
+        assert!(
+            err_403.contains("401/403"),
+            "expected 401/403 auth guidance, got: {err_403}"
+        );
         assert!(!dest_403.exists());
         assert!(!part_403.exists());
 

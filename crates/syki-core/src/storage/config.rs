@@ -151,7 +151,12 @@ impl AutoDetectHints {
         };
         let default_scrap_dir = std::env::var_os("SYKI_DATA_DIR")
             .filter(|v| !v.to_string_lossy().trim().is_empty())
-            .map(|v| PathBuf::from(v).join("scraps").to_string_lossy().into_owned())
+            .map(|v| {
+                PathBuf::from(v)
+                    .join("scraps")
+                    .to_string_lossy()
+                    .into_owned()
+            })
             .or_else(|| Some("~/Documents/syki-sok/scraps".to_string()));
         Self {
             default_scrap_dir,
@@ -166,7 +171,10 @@ fn ensure_object<'a>(
     key: &str,
 ) -> &'a mut serde_json::Map<String, serde_json::Value> {
     if !parent.get(key).map(|v| v.is_object()).unwrap_or(false) {
-        parent.insert(key.to_string(), serde_json::Value::Object(Default::default()));
+        parent.insert(
+            key.to_string(),
+            serde_json::Value::Object(Default::default()),
+        );
     }
     parent
         .get_mut(key)
@@ -330,12 +338,30 @@ impl ConfigValueKind {
 pub fn config_key_kind(key: &str) -> Option<ConfigValueKind> {
     use ConfigValueKind::*;
     match key {
-        "text" | "textFast" | "textThinking" | "autocomplete" | "vision" | "voice" | "whisper"
-        | "cli" | "action" | "image" | "general" | "scraps" | "shortcuts" | "ocr" | "cfBridge"
-        | "gitSync" | "semantic" | "appearance" | "general.cloudConsent" | "general.toolbarLayout"
-        | "general.contextMenuLayout" | "voice.refine" | "voice.realtime" | "voice.batch" => {
-            Some(Object)
-        }
+        "text"
+        | "textFast"
+        | "textThinking"
+        | "autocomplete"
+        | "vision"
+        | "voice"
+        | "whisper"
+        | "cli"
+        | "action"
+        | "image"
+        | "general"
+        | "scraps"
+        | "shortcuts"
+        | "ocr"
+        | "cfBridge"
+        | "gitSync"
+        | "semantic"
+        | "appearance"
+        | "general.cloudConsent"
+        | "general.toolbarLayout"
+        | "general.contextMenuLayout"
+        | "voice.refine"
+        | "voice.realtime"
+        | "voice.batch" => Some(Object),
 
         "semantic.enabled" => Some(Bool),
         "semantic.model" | "semantic.baseUrl" | "semantic.apiKey" => Some(String),
@@ -343,13 +369,22 @@ pub fn config_key_kind(key: &str) -> Option<ConfigValueKind> {
         "appearance.look" | "appearance.accent" | "appearance.font" => Some(String),
         "appearance.fontSize" => Some(Number),
 
-        "text.provider" | "text.baseUrl" | "text.model" | "text.apiKey" | "text.systemPrompt" => Some(String),
-        "text.maxOutputChars" | "text.fastMaxInputChars" | "text.forceThinkingInputChars" => Some(Int),
+        "text.provider" | "text.baseUrl" | "text.model" | "text.apiKey" | "text.systemPrompt" => {
+            Some(String)
+        }
+        "text.maxOutputChars" | "text.fastMaxInputChars" | "text.forceThinkingInputChars" => {
+            Some(Int)
+        }
 
-        "textFast.provider" | "textFast.baseUrl" | "textFast.model" | "textFast.apiKey" => Some(String),
+        "textFast.provider" | "textFast.baseUrl" | "textFast.model" | "textFast.apiKey" => {
+            Some(String)
+        }
         "textFast.maxOutputChars" => Some(Int),
 
-        "textThinking.provider" | "textThinking.baseUrl" | "textThinking.model" | "textThinking.apiKey" => Some(String),
+        "textThinking.provider"
+        | "textThinking.baseUrl"
+        | "textThinking.model"
+        | "textThinking.apiKey" => Some(String),
         "textThinking.maxOutputChars" => Some(Int),
 
         "autocomplete.enabled" => Some(Bool),
@@ -366,9 +401,13 @@ pub fn config_key_kind(key: &str) -> Option<ConfigValueKind> {
         "voice.refine.enabled" => Some(Bool),
         "voice.refine.model" => Some(String),
         "voice.refine.timeoutSec" => Some(Number),
-        "voice.realtime.apiStyle" | "voice.realtime.baseUrl" | "voice.realtime.model"
+        "voice.realtime.apiStyle"
+        | "voice.realtime.baseUrl"
+        | "voice.realtime.model"
         | "voice.realtime.apiKey" => Some(String),
-        "voice.batch.apiStyle" | "voice.batch.baseUrl" | "voice.batch.model"
+        "voice.batch.apiStyle"
+        | "voice.batch.baseUrl"
+        | "voice.batch.model"
         | "voice.batch.apiKey" => Some(String),
 
         "whisper.threads" => Some(Int),
@@ -570,7 +609,10 @@ mod tests {
         assert_eq!(resolved["general"]["tabHideDurationMs"], 250);
         assert_eq!(resolved["general"]["rewriteHistoryDir"], "history");
 
-        assert_eq!(resolved["scraps"]["scrapDir"], "~/Documents/syki-sok/scraps");
+        assert_eq!(
+            resolved["scraps"]["scrapDir"],
+            "~/Documents/syki-sok/scraps"
+        );
         assert_eq!(resolved["scraps"]["maxPipeSizeMB"], 10);
 
         assert_eq!(resolved["autocomplete"]["delayMs"], 500);
@@ -622,13 +664,18 @@ mod tests {
     fn load_resolved_json_fills_defaults_without_mutating_disk() {
         let dir = tempdir().expect("tempdir");
         let store = JsonConfigStore::new(dir.path().join("config.json"));
-        store.save_raw(r#"{"general":{"language":"ja"}}"#).expect("save");
+        store
+            .save_raw(r#"{"general":{"language":"ja"}}"#)
+            .expect("save");
 
         let resolved_raw = store.load_resolved_json().expect("load resolved");
         let resolved: serde_json::Value = serde_json::from_str(&resolved_raw).expect("parse");
         assert_eq!(resolved["general"]["language"], "ja");
         assert_eq!(resolved["scraps"]["maxPipeSizeMB"], 10);
-        assert_eq!(store.load_raw().expect("raw unchanged"), r#"{"general":{"language":"ja"}}"#);
+        assert_eq!(
+            store.load_raw().expect("raw unchanged"),
+            r#"{"general":{"language":"ja"}}"#
+        );
     }
 
     #[test]
@@ -667,8 +714,12 @@ mod tests {
         );
 
         assert!(set_config_value(&mut root, "nosuch.key", serde_json::json!(1)).is_err());
-        assert!(set_config_value(&mut root, "scraps.maxPipeSizeMB", serde_json::json!("abc")).is_err());
-        assert!(set_config_value(&mut root, "general.cursorAura", serde_json::json!("false")).is_err());
+        assert!(
+            set_config_value(&mut root, "scraps.maxPipeSizeMB", serde_json::json!("abc")).is_err()
+        );
+        assert!(
+            set_config_value(&mut root, "general.cursorAura", serde_json::json!("false")).is_err()
+        );
     }
 
     #[test]
