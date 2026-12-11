@@ -653,15 +653,24 @@
   // code and logs) has none: pasting it as plain text loses nothing. One copied spreadsheet cell is a table of one cell, and
   // that is just text too.
   const STRUCTURE_SRC = '<(table|h[1-6]|ul|ol|li|blockquote|hr|img|strong|em|del|s|strike|b|i|a)(?=[\\s>/])';
+  const TABLE_CELL_SRC = '<t[dh](?=[\\s>/])';
+
+  function hasMultipleTableCells(s) {
+    const cellRe = new RegExp(TABLE_CELL_SRC, 'gi');
+    return cellRe.exec(s) !== null && cellRe.exec(s) !== null;
+  }
 
   function hasStructure(html) {
     if (!html) return false;
     const s = String(html);
-    const cells = (s.match(/<t[dh](?=[\s>/])/gi) || []).length;
     const re = new RegExp(STRUCTURE_SRC, 'gi');
+    let hasMultiCells = null;
     let m;
     while ((m = re.exec(s))) {
-      if (m[1].toLowerCase() === 'table' && cells <= 1) continue;
+      if (m[1].toLowerCase() === 'table') {
+        if (hasMultiCells === null) hasMultiCells = hasMultipleTableCells(s);
+        if (!hasMultiCells) continue;
+      }
       return true;
     }
     return false;
