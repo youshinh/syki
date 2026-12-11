@@ -1271,3 +1271,97 @@ function makeFakeDom(lang) {
 }
 
 console.log('a11y_test: all assertions passed');
+// 14. Semantic list tab strips (#tabs-list, #tabs-list-right) and sibling scraps search containers
+{
+  const indexHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
+  const scrapsHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'partials', 'scraps-search-modal.html'), 'utf8');
+
+  assert.match(indexHtml, /<div\b[^>]*id="tabs-list"[^>]*role="list"/, '#tabs-list must use role="list"');
+  assert.match(indexHtml, /<div\b[^>]*id="tabs-list-right"[^>]*role="list"/, '#tabs-list-right must use role="list"');
+  assert.ok(!/<div\b[^>]*id="tabs-list(?:-right)?"[^>]*role="tablist"/.test(indexHtml), 'workspace tab strips must not use role="tablist"');
+  assert.ok(!/<div\b[^>]*id="tabs-list(?:-right)?"[^>]*aria-orientation=/.test(indexHtml), 'workspace tab strips must not carry aria-orientation');
+  assert.match(scrapsHtml, /<div\b[^>]*id="scraps-search-notes"[^>]*role="status"/, '#scraps-search-notes must exist outside #scraps-search-results with role="status"');
+  assert.match(scrapsHtml, /<div\b[^>]*id="scraps-search-more-wrap"/, '#scraps-search-more-wrap must exist outside #scraps-search-results');
+
+  // Verify A11y.init() + markTabs() applies role="list", role="listitem", aria-current="page", and removes role="tab" / aria-selected
+  function mkNode(id, tag, classes, initAttrs) {
+    const attrs = new Map(Object.entries(initAttrs || {}));
+    const cls = new Set(classes || []);
+    const children = [];
+    const node = {
+      id: id || '',
+      tagName: (tag || 'DIV').toUpperCase(),
+      hidden: false,
+      textContent: '',
+      children,
+      classList: { add: (c) => cls.add(c), remove: (c) => cls.delete(c), contains: (c) => cls.has(c) },
+      getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      hasAttribute: (k) => attrs.has(k),
+      removeAttribute: (k) => attrs.delete(k),
+      appendChild: (c) => { children.push(c); return c; },
+      querySelector: (sel) => node.querySelectorAll(sel)[0] || null,
+      querySelectorAll: (sel) => {
+        const out = [];
+        const walk = (n) => {
+          for (const c of n.children) {
+            if (sel.startsWith('.') && c.classList.contains(sel.slice(1))) out.push(c);
+            walk(c);
+          }
+        };
+        walk(node);
+        return out;
+      }
+    };
+    return node;
+  }
+
+  const tabsList = mkNode('tabs-list', 'DIV', [], { role: 'tablist', 'aria-orientation': 'vertical' });
+  const tabItem1 = mkNode('', 'DIV', ['tab-item', 'active'], { role: 'none' });
+  const select1 = mkNode('', 'BUTTON', ['tab-select'], { role: 'tab', 'aria-selected': 'true' });
+  const title1 = mkNode('', 'SPAN', ['tab-title']); title1.textContent = 'Note A';
+  select1.appendChild(title1);
+  const close1 = mkNode('', 'BUTTON', ['tab-close']); close1.textContent = '×';
+  tabItem1.appendChild(select1);
+  tabItem1.appendChild(close1);
+
+  const tabItem2 = mkNode('', 'DIV', ['tab-item'], { role: 'none' });
+  const select2 = mkNode('', 'BUTTON', ['tab-select'], { role: 'tab', 'aria-selected': 'false', 'aria-current': 'page' });
+  const title2 = mkNode('', 'SPAN', ['tab-title']); title2.textContent = 'Note B';
+  select2.appendChild(title2);
+  const close2 = mkNode('', 'BUTTON', ['tab-close']); close2.textContent = '×';
+  tabItem2.appendChild(select2);
+  tabItem2.appendChild(close2);
+
+  tabsList.appendChild(tabItem1);
+  tabsList.appendChild(tabItem2);
+
+  const htmlEl = mkNode('', 'HTML'); htmlEl.lang = 'en';
+  const bodyEl = mkNode('', 'BODY');
+  const fakeDoc = {
+    documentElement: htmlEl,
+    body: bodyEl,
+    activeElement: bodyEl,
+    getElementById: (id) => (id === 'tabs-list' ? tabsList : null),
+    querySelectorAll: () => [],
+    addEventListener: () => {}
+  };
+
+  A11y.init(fakeDoc);
+  assert.strictEqual(tabsList.getAttribute('role'), 'list');
+  assert.strictEqual(tabsList.getAttribute('aria-orientation'), null);
+  assert.strictEqual(tabsList.getAttribute('aria-label'), 'Tabs');
+  assert.strictEqual(tabItem1.getAttribute('role'), 'listitem');
+  assert.strictEqual(select1.getAttribute('role'), null);
+  assert.strictEqual(select1.getAttribute('aria-selected'), null);
+  assert.strictEqual(select1.getAttribute('aria-current'), 'page');
+  assert.strictEqual(close1.getAttribute('aria-label'), 'Close Note A');
+  assert.strictEqual(tabItem2.getAttribute('role'), 'listitem');
+  assert.strictEqual(select2.getAttribute('role'), null);
+  assert.strictEqual(select2.getAttribute('aria-selected'), null);
+  assert.strictEqual(select2.getAttribute('aria-current'), null);
+  assert.strictEqual(close2.getAttribute('aria-label'), 'Close Note B');
+  console.log('PASS: Semantic list tab strips and sibling scraps search containers verified.');
+}
+
+console.log('a11y_test: all assertions passed');

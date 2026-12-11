@@ -3411,7 +3411,11 @@
     const tabindex = active ? '0' : '-1';
     if (v.tabindex !== tabindex) {
       hostEl.setAttribute('tabindex', tabindex);
-      hostEl.setAttribute('aria-selected', active ? 'true' : 'false');
+      if (active) {
+        hostEl.setAttribute('aria-current', 'page');
+      } else {
+        hostEl.removeAttribute('aria-current');
+      }
       v.tabindex = tabindex;
     }
     // the shading: how far this tab is from the selected one (css/style.css fills the tab by it)
@@ -3434,7 +3438,7 @@
     const el = document.createElement('div');
     el.className = 'tab-item';
     el.dataset.tabId = id;
-    el.setAttribute('role', 'none');
+    el.setAttribute('role', 'listitem');
     el.addEventListener('contextmenu', () => {
       contextMenuTargetTabId = id;
     });
@@ -3450,8 +3454,6 @@
     const selectEl = document.createElement('button');
     selectEl.type = 'button';
     selectEl.className = 'tab-select';
-    selectEl.setAttribute('role', 'tab');
-    selectEl.setAttribute('aria-selected', 'false');
     selectEl.setAttribute('tabindex', '-1');
 
     const titleEl = document.createElement('span');
@@ -13526,7 +13528,7 @@ OUTPUT FORMAT:
     quickPickList.innerHTML = '';
     if (matched.length === 0) {
       quickPickList.innerHTML = `<div role="presentation" style="padding: 12px 16px; color: var(--text-muted); font-size: 13px;">${t('noMatches')}</div>`;
-      if (quickPickCombobox) quickPickCombobox.syncOptions(-1, { expanded: true, announce: shouldAnnounce });
+      if (quickPickCombobox) quickPickCombobox.syncOptions(-1, { expanded: false, announce: shouldAnnounce });
       return;
     }
 

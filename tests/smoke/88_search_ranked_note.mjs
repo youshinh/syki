@@ -14,7 +14,7 @@ export default {
 
   async run(s, t) {
     const answerWith = (kind) => s.ev(`window.backend.searchScraps = function () { return Promise.resolve(${JSON.stringify(ANSWERS[kind])}); }`);
-    const noteText = () => s.ev(`(function () { var n = document.querySelector('#scraps-search-results .scraps-search-note'); return n ? n.textContent.trim() : null; })()`);
+    const noteText = () => s.ev(`(function () { var n = document.querySelector('#scraps-search-notes .scraps-search-note'); return n ? n.textContent.trim() : null; })()`);
     // waits for the answer to THIS query (the previous list is still on screen until it arrives)
     const typeQuery = async (text, snippet) => {
       await s.key('a', { ctrl: true });
@@ -46,7 +46,7 @@ export default {
     assert.ok(partial && partial !== ranked, `the partial list says that too: ${partial}`);
 
     t.step('the items still open on a click (the note is not an item)');
-    assert.equal(await s.ev("document.querySelectorAll('#scraps-search-results .scraps-search-note').length"), 1);
+    assert.equal(await s.ev("document.querySelectorAll('#scraps-search-notes .scraps-search-note').length"), 1);
     assert.equal(await s.ev("document.querySelector('#scraps-search-results .scraps-match-item').getAttribute('data-idx')"), '0');
   }
 };

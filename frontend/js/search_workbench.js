@@ -34,6 +34,8 @@
     const scrapsSearchModal = dom.scrapsSearchModal || null;
     const scrapsSearchInput = dom.scrapsSearchInput || null;
     const scrapsSearchResults = dom.scrapsSearchResults || null;
+    const scrapsSearchNotes = dom.scrapsSearchNotes || (typeof document !== 'undefined' ? document.getElementById('scraps-search-notes') : null);
+    const scrapsSearchMoreWrap = dom.scrapsSearchMoreWrap || (typeof document !== 'undefined' ? document.getElementById('scraps-search-more-wrap') : null);
     const scrapsSearchLive = dom.scrapsSearchLive || (typeof document !== 'undefined' ? document.getElementById('scraps-search-live') : null);
     const btnSearchScraps = dom.btnSearchScraps || null;
     const scrapsCombobox = (global.ComboboxA11y && typeof global.ComboboxA11y.createController === 'function' && scrapsSearchInput && scrapsSearchResults)
@@ -184,12 +186,44 @@
       paintScrapsSearchScope();
     }
 
+    function setScrapsNotes(texts) {
+      const list = Array.isArray(texts) ? texts.filter(Boolean) : [];
+      if (!scrapsSearchNotes) return;
+      if (list.length === 0) {
+        scrapsSearchNotes.innerHTML = '';
+        if (scrapsSearchNotes.classList) scrapsSearchNotes.classList.add('hidden');
+      } else {
+        scrapsSearchNotes.innerHTML = list.map((n) => `<div class="scraps-search-note">${escapeHtml(n)}</div>`).join('');
+        if (scrapsSearchNotes.classList) scrapsSearchNotes.classList.remove('hidden');
+      }
+    }
+
+    function setScrapsMore(show) {
+      if (!scrapsSearchMoreWrap) return;
+      if (!show) {
+        scrapsSearchMoreWrap.innerHTML = '';
+        if (scrapsSearchMoreWrap.classList) scrapsSearchMoreWrap.classList.add('hidden');
+      } else {
+        scrapsSearchMoreWrap.innerHTML = `<div class="scraps-search-more"><button type="button" id="btn-scraps-more" class="btn-secondary">${escapeHtml(t('scrapsSearchMore'))}</button></div>`;
+        if (scrapsSearchMoreWrap.classList) scrapsSearchMoreWrap.classList.remove('hidden');
+        const more = typeof document !== 'undefined' ? document.getElementById('btn-scraps-more') : null;
+        if (more) more.onclick = showMoreScrapsMeaning;
+      }
+    }
+
+    function clearScrapsExtras() {
+      setScrapsNotes([]);
+      setScrapsMore(false);
+    }
+
     function runScrapsSearch(q) {
       if (scrapsMeaningMode()) { runScrapsSemanticSearch(q); return; }
       const seq = ++scrapsSearchSeq;
       if (!(window.backend && window.backend.searchScraps)) return;
       if (scrapsSearchResults && scrapsSearchFlattened.length === 0) {
+        clearScrapsExtras();
         scrapsSearchResults.innerHTML = `<div class="scraps-search-empty">${escapeHtml(t('scrapsSearchSearching') || 'Searching...')}</div>`;
+        if (scrapsCombobox) scrapsCombobox.syncOptions(-1, { expanded: false, announce: false });
       }
       const handleErr = (err) => {
         console.error('searchScraps failed:', err);
@@ -198,6 +232,7 @@
         scrapsSearchSelectedIndex = 0;
         scrapsSearchStale = false;
         if (scrapsSearchResults) {
+          clearScrapsExtras();
           const detail = typeof oneLineFailure === 'function'
             ? oneLineFailure(err, false)
             : String((err && err.message) || err || '');
@@ -223,7 +258,7 @@
             };
           }
         }
-        if (scrapsCombobox) scrapsCombobox.syncOptions(-1, { expanded: true, announce: false });
+        if (scrapsCombobox) scrapsCombobox.syncOptions(-1, { expanded: false, announce: false });
       };
       const filter = scrapsFilterForSearch();
       const roots = resolveSearchRoots();
@@ -300,6 +335,7 @@
       scrapsFilterLoadSeq++;
       scrapsSearchStale = false;
       if (scrapsSemanticWired) closeScrapsSearchExtras();
+      clearScrapsExtras();
       if (scrapsCombobox) scrapsCombobox.setExpanded(false);
       scrapsSearchModal.classList.add('hidden');
       const editor = getActiveEditor();
@@ -422,14 +458,14 @@
         if (view.leftOut > 0) noteTexts.push(t('scrapsSearchLeftOut', { n: view.leftOut }));
         (view.notes || []).forEach((n) => noteTexts.push(n));
       }
-      const notesHtml = noteTexts.map((n) => `<div class="scraps-search-note" role="presentation">${escapeHtml(n)}</div>`).join('');
-
       if (scrapsSearchFlattened.length === 0) {
         const q = scrapsSearchInput ? scrapsSearchInput.value.trim() : '';
         // With a filter chosen the list is empty because of it: say so (the key is the filter module's decision)
         const emptyKey = window.ScrapsFilter ? window.ScrapsFilter.emptyMessageKey(scrapsSearchFilterSent, !!q) : q ? 'scrapsSearchNoResults' : 'scrapsSearchEmpty';
-        scrapsSearchResults.innerHTML = `${notesHtml}<div class="scraps-search-empty" role="presentation">${escapeHtml(t(emptyKey))}</div>`;
-        if (scrapsCombobox) scrapsCombobox.syncOptions(-1, { expanded: true, announce: !!q });
+        setScrapsNotes(noteTexts);
+        setScrapsMore(false);
+        scrapsSearchResults.innerHTML = `<div class="scraps-search-empty" role="presentation">${escapeHtml(t(emptyKey))}</div>`;
+        if (scrapsCombobox) scrapsCombobox.syncOptions(-1, { expanded: false, announce: !!q });
         return;
       }
 
@@ -453,21 +489,18 @@
 
       if (view) {
         // Meaning search: its own notes (cut-off count, a switch to words, files not indexed yet) instead of the word search's label
-        if (notesHtml) scrapsSearchResults.insertAdjacentHTML('afterbegin', notesHtml);
-        if (view.truncated && view.limit < SCRAPS_MORE_LIMIT) {
-          scrapsSearchResults.insertAdjacentHTML('beforeend',
-            `<div class="scraps-search-more"><button type="button" id="btn-scraps-more" class="btn-secondary">${escapeHtml(t('scrapsSearchMore'))}</button></div>`);
-          const more = document.getElementById('btn-scraps-more');
-          if (more) more.onclick = showMoreScrapsMeaning;
+        setScrapsNotes(noteTexts);
+        setScrapsMore(!!(view.truncated && view.limit < SCRAPS_MORE_LIMIT));
+      } else {
+        setScrapsMore(false);
+        // No line holds the whole text: the backend listed the notes that hold its words, best first (a match then carries a score).
+        // Say so, so that the list is not read as "lines that contain what I typed".
+        if (scrapsSearchFlattened.some((item) => item.match && item.match.score > 0)) {
+          const everyOnePartial = scrapsSearchFlattened.every((item) => item.match && item.match.partial);
+          setScrapsNotes([t(everyOnePartial ? 'scrapsSearchPartialNote' : 'scrapsSearchRankedNote')]);
+        } else {
+          setScrapsNotes([]);
         }
-      }
-
-      // No line holds the whole text: the backend listed the notes that hold its words, best first (a match then carries a score).
-      // Say so, so that the list is not read as "lines that contain what I typed".
-      if (!view && scrapsSearchFlattened.some((item) => item.match && item.match.score > 0)) {
-        const everyOnePartial = scrapsSearchFlattened.every((item) => item.match && item.match.partial);
-        scrapsSearchResults.insertAdjacentHTML('afterbegin',
-          `<div class="scraps-search-note" role="presentation">${escapeHtml(t(everyOnePartial ? 'scrapsSearchPartialNote' : 'scrapsSearchRankedNote'))}</div>`);
       }
 
       scrapsSearchResults.querySelectorAll('.scraps-match-item').forEach(el => {
@@ -775,7 +808,9 @@
       }
       // Embedding the text takes a moment: with no list on screen yet, say what is going on (an older list stays, flagged stale)
       if (scrapsSearchResults && scrapsSearchFlattened.length === 0) {
+        clearScrapsExtras();
         scrapsSearchResults.innerHTML = `<div class="scraps-search-empty">${escapeHtml(t('scrapsSearchBusy'))}</div>`;
+        if (scrapsCombobox) scrapsCombobox.syncOptions(-1, { expanded: false, announce: false });
       }
       let call;
       try {
@@ -812,9 +847,11 @@
       scrapsSearchFlattened = [];
       scrapsSearchSelectedIndex = 0;
       scrapsSearchStale = false;
+      clearScrapsExtras();
       if (scrapsSearchResults) {
         scrapsSearchResults.innerHTML = `<div class="scraps-search-empty scraps-search-error" role="alert">${escapeHtml(text)}</div>`;
       }
+      if (scrapsCombobox) scrapsCombobox.syncOptions(-1, { expanded: false, announce: false });
     }
 
     function showMoreScrapsMeaning() {

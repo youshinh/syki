@@ -787,3 +787,462 @@ test('runScrapsSearch ignores superseded error when a newer search succeeds', as
   console.error(err);
   process.exit(1);
 });
+test('ranked/semantic notes and Show more render outside #scraps-search-results and empty/error states clear role="listbox"', async () => {
+  const prevCombo = global.ComboboxA11y;
+  const ComboboxA11y = require('./combobox_a11y.js');
+  const { deps } = makeDeps();
+  deps.getConfig = () => ({ semantic: { enabled: true }, general: {} });
+
+  function mkFakeEl(id) {
+    const attrs = {};
+    const cls = new Set(['hidden']);
+    let html = '';
+    return {
+      id,
+      value: '',
+      textContent: '',
+      ownerDocument: { documentElement: { lang: 'en' } },
+      classList: {
+        add: (c) => cls.add(c),
+        remove: (c) => cls.delete(c),
+        toggle: (c, f) => (f ? cls.add(c) : cls.delete(c)),
+        contains: (c) => cls.has(c)
+      },
+      getAttribute: (k) => (k in attrs ? attrs[k] : null),
+      setAttribute: (k, v) => { attrs[k] = String(v); },
+      removeAttribute: (k) => { delete attrs[k]; },
+      addEventListener() {},
+      focus() {},
+      select() {},
+      get innerHTML() { return html; },
+      set innerHTML(v) { html = String(v); },
+      querySelectorAll(sel) {
+        if (sel === '.scraps-match-item') {
+          const matches = html.match(/class="scraps-match-item\b/g) || [];
+          return matches.map(() => mkFakeEl(''));
+        }
+        return [];
+      }
+    };
+  }
+
+  const modal = mkFakeEl('scraps-search-modal');
+  const input = mkFakeEl('scraps-search-input');
+  const results = mkFakeEl('scraps-search-results');
+  const notes = mkFakeEl('scraps-search-notes');
+  const moreWrap = mkFakeEl('scraps-search-more-wrap');
+  const live = mkFakeEl('scraps-search-live');
+  deps.dom = {
+    scrapsSearchModal: modal,
+    scrapsSearchInput: input,
+    scrapsSearchResults: results,
+    scrapsSearchNotes: notes,
+    scrapsSearchMoreWrap: moreWrap,
+    scrapsSearchLive: live
+  };
+
+  const prevWin = global.window;
+  const prevDoc = global.document;
+  global.ComboboxA11y = ComboboxA11y;
+  global.document = {
+    documentElement: { lang: 'en' },
+    getElementById(id) {
+      return ({
+        'scraps-search-notes': notes,
+        'scraps-search-more-wrap': moreWrap,
+        'scraps-search-live': live
+      })[id] || null;
+    }
+  };
+  let nextSemantic = () => Promise.resolve({
+    results: [{ filePath: '/s/a.md', fileName: 'a.md', matches: [{ lineNumber: 2, lineText: 'hello', snippet: 'hello', score: 1.2 }] }],
+    notes: ['2 results left out.'],
+    truncated: true,
+    semantic: true
+  });
+  global.window = Object.assign({}, prevWin || {}, {
+    ComboboxA11y,
+    backend: {
+      searchScraps: () => Promise.resolve([]),
+      searchScrapsSemantic: (...args) => nextSemantic(...args)
+    }
+  });
+
+  try {
+    const wb = SykiSearchWorkbench.create(deps);
+    // Initial empty state must not expose role="listbox"
+    assert.strictEqual(results.getAttribute('role'), 'region');
+    assert.strictEqual(input.getAttribute('aria-expanded'), 'false');
+
+    // Semantic search with results, note, and Show more
+    wb.openForRpc({ mode: 'meaning', query: 'hello' });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.strictEqual(results.getAttribute('role'), 'listbox');
+    assert.strictEqual(input.getAttribute('aria-expanded'), 'true');
+    assert.ok(!results.innerHTML.includes('scraps-search-note'), 'notes must not be inside #scraps-search-results');
+    assert.ok(!results.innerHTML.includes('btn-scraps-more'), 'Show more must not be inside #scraps-search-results');
+    assert.ok(notes.innerHTML.includes('2 results left out.'), 'notes must render inside #scraps-search-notes');
+    assert.strictEqual(notes.classList.contains('hidden'), false);
+    assert.ok(moreWrap.innerHTML.includes('btn-scraps-more'), 'Show more must render inside #scraps-search-more-wrap');
+    assert.strictEqual(moreWrap.classList.contains('hidden'), false);
+
+    // Semantic failure clears role="listbox", aria-activedescendant, notes, and Show more
+    nextSemantic = () => Promise.reject(new Error('offline'));
+    wb.openForRpc({ mode: 'meaning', query: 'fail' });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.strictEqual(results.getAttribute('role'), 'region');
+    assert.strictEqual(input.getAttribute('aria-expanded'), 'false');
+    assert.strictEqual(input.getAttribute('aria-activedescendant'), null);
+    assert.strictEqual(notes.classList.contains('hidden'), true);
+    assert.strictEqual(moreWrap.classList.contains('hidden'), true);
+  } finally {
+    if (prevCombo === undefined) delete global.ComboboxA11y;
+    else global.ComboboxA11y = prevCombo;
+    if (prevWin === undefined) delete global.window;
+    else global.window = prevWin;
+    if (prevDoc === undefined) delete global.document;
+    else global.document = prevDoc;
+  }
+});
+
+test('jumpToScrap aborts tab creation and reports error on readFileByPath rejection', async () => {
+  const { deps, events } = makeDeps();
+  const created = [];
+  deps.t = (k, p) => (p && p.message ? `${k}:${p.message}` : k);
+  deps.oneLineFailure = (e) => `formatted:${e && e.message ? e.message : String(e)}`;
+  deps.createTab = (title, content, path) => {
+    const tab = { id: 't1', title, content, path };
+    created.push(tab);
+    return tab;
+  };
+
+  const prevWin = global.window;
+  global.window = Object.assign({}, prevWin || {}, {
+    backend: {
+      readFileByPath: () => Promise.reject(new Error('ENOENT: missing scrap'))
+    }
+  });
+
+  try {
+    const wb = SykiSearchWorkbench.create(deps);
+    await wb.jumpToScrap('/scraps/2026-10-03.md', '2026-10-03.md', 4);
+    assert.strictEqual(created.length, 0, 'createTab must not be called when readFileByPath rejects');
+    assert.strictEqual(events.filter((e) => e.type === 'select').length, 0, 'selectTab must not be called on read failure');
+    const msgs = events.filter((e) => e.type === 'msg');
+    assert.strictEqual(msgs.length, 1, 'showMessage must be called once');
+    assert.ok(msgs[0].msg.includes('scrapsSearchReadFailed'), 'message should use scrapsSearchReadFailed key');
+    assert.ok(msgs[0].msg.includes('formatted:ENOENT: missing scrap'), 'message should use oneLineFailure output');
+  } finally {
+    if (prevWin === undefined) delete global.window;
+    else global.window = prevWin;
+  }
+});
+
+test('jumpToScrap aborts when readFileByPath is missing or returns non-string content', async () => {
+  const { deps, events } = makeDeps();
+  const created = [];
+  deps.t = (k, p) => (p && p.message ? `${k}:${p.message}` : k);
+  deps.createTab = (title, content, path) => {
+    const tab = { id: 't1', title, content, path };
+    created.push(tab);
+    return tab;
+  };
+
+  const prevWin = global.window;
+  try {
+    // Missing readFileByPath
+    global.window = Object.assign({}, prevWin || {}, { backend: {} });
+    const wb = SykiSearchWorkbench.create(deps);
+    await wb.jumpToScrap('/scraps/missing-reader.md', 'missing-reader.md', 1);
+    assert.strictEqual(created.length, 0, 'createTab must not be called when readFileByPath is missing');
+    assert.strictEqual(events.filter((e) => e.type === 'select').length, 0);
+    assert.strictEqual(events.filter((e) => e.type === 'msg').length, 1);
+
+    // Null response
+    global.window = Object.assign({}, prevWin || {}, {
+      backend: { readFileByPath: () => Promise.resolve(null) }
+    });
+    await wb.jumpToScrap('/scraps/null-res.md', 'null-res.md', 1);
+    assert.strictEqual(created.length, 0, 'createTab must not be called when response is null');
+    assert.strictEqual(events.filter((e) => e.type === 'select').length, 0);
+    assert.strictEqual(events.filter((e) => e.type === 'msg').length, 2);
+
+    // Non-string content
+    global.window = Object.assign({}, prevWin || {}, {
+      backend: { readFileByPath: () => Promise.resolve({ content: 123 }) }
+    });
+    await wb.jumpToScrap('/scraps/bad-content.md', 'bad-content.md', 1);
+    assert.strictEqual(created.length, 0, 'createTab must not be called when content is not a string');
+    assert.strictEqual(events.filter((e) => e.type === 'select').length, 0);
+    assert.strictEqual(events.filter((e) => e.type === 'msg').length, 3);
+  } finally {
+    if (prevWin === undefined) delete global.window;
+    else global.window = prevWin;
+  }
+});
+
+test('jumpToScrap ignores stale rejection when a newer jump supersedes it', async () => {
+  const { deps, events } = makeDeps();
+  const created = [];
+  deps.createTab = (title, content, path) => {
+    const tab = { id: `tab-${created.length + 1}`, title, content, path };
+    created.push(tab);
+    return tab;
+  };
+
+  let rejectFirst;
+  let resolveSecond;
+  let callCount = 0;
+  const prevWin = global.window;
+  global.window = Object.assign({}, prevWin || {}, {
+    backend: {
+      readFileByPath: () => {
+        callCount++;
+        if (callCount === 1) {
+          return new Promise((_, rej) => { rejectFirst = rej; });
+        }
+        return new Promise((res) => { resolveSecond = res; });
+      }
+    }
+  });
+
+  try {
+    const wb = SykiSearchWorkbench.create(deps);
+    const p1 = wb.jumpToScrap('/scraps/first.md', 'first.md', 1);
+    const p2 = wb.jumpToScrap('/scraps/second.md', 'second.md', 2);
+    rejectFirst(new Error('stale failure'));
+    resolveSecond({ content: 'hello\nworld' });
+    await Promise.all([p1, p2]);
+    assert.strictEqual(events.filter((e) => e.type === 'msg').length, 0, 'stale rejection must not show error toast');
+    assert.strictEqual(created.length, 1);
+    assert.strictEqual(created[0].path, '/scraps/second.md');
+    assert.strictEqual(events.filter((e) => e.type === 'select').length, 1);
+  } finally {
+    if (prevWin === undefined) delete global.window;
+    else global.window = prevWin;
+  }
+});
+
+test('runScrapsSearch clears stale results on failure, syncs combobox, and wires retry button', async () => {
+  const { deps, events } = makeDeps();
+  const inputListeners = {};
+  let inputFocusCount = 0;
+  const comboboxCalls = [];
+  let retryBtn = null;
+  const searchCalls = [];
+  const created = [];
+
+  deps.t = (k, p) => (p && p.message ? `${k}:${p.message}` : k);
+  deps.createTab = (title, content, path) => {
+    const tab = { id: 't1', title, content, path };
+    created.push(tab);
+    return tab;
+  };
+
+  const modal = {
+    hidden: true,
+    addEventListener() {},
+    classList: {
+      remove(c) { if (c === 'hidden') modal.hidden = false; },
+      add(c) { if (c === 'hidden') modal.hidden = true; },
+      contains(c) { return c === 'hidden' ? modal.hidden : false; }
+    }
+  };
+  const input = {
+    value: '',
+    addEventListener(type, fn) { (inputListeners[type] = inputListeners[type] || []).push(fn); },
+    focus() { inputFocusCount++; },
+    select() {}
+  };
+  const results = {
+    _html: '',
+    get innerHTML() { return this._html; },
+    set innerHTML(val) {
+      this._html = val;
+      retryBtn = val.includes('id="btn-scraps-search-retry"') ? { onclick: null } : null;
+    },
+    insertAdjacentHTML() {},
+    querySelector(sel) { return sel === '#btn-scraps-search-retry' ? retryBtn : null; },
+    querySelectorAll() { return []; }
+  };
+  deps.dom = { scrapsSearchModal: modal, scrapsSearchInput: input, scrapsSearchResults: results };
+
+  const prevWin = global.window;
+  const prevDoc = global.document;
+  const prevCombobox = global.ComboboxA11y;
+  global.ComboboxA11y = {
+    createController() {
+      return {
+        setExpanded() {},
+        syncOptions(idx, opts) { comboboxCalls.push({ idx, opts }); }
+      };
+    }
+  };
+  global.document = {
+    getElementById(id) {
+      if (id === 'btn-scraps-search-retry') return retryBtn;
+      return null;
+    }
+  };
+
+  let mode = 'match';
+  global.window = Object.assign({}, prevWin || {}, {
+    backend: {
+      searchScraps(q) {
+        searchCalls.push(q);
+        if (mode === 'match') {
+          return Promise.resolve([
+            { filePath: '/scraps/2026-10-03.md', fileName: '2026-10-03.md', matches: [{ lineNumber: 2, lineText: 'alpha match' }] }
+          ]);
+        }
+        if (mode === 'fail') {
+          return Promise.reject(new Error('index read error'));
+        }
+        return Promise.resolve([
+          { filePath: '/scraps/2026-10-04.md', fileName: '2026-10-04.md', matches: [{ lineNumber: 5, lineText: 'recovered match' }] }
+        ]);
+      },
+      readFileByPath: () => Promise.resolve({ content: 'line1\nline2' })
+    }
+  });
+
+  try {
+    const wb = SykiSearchWorkbench.create(deps);
+    // 1. First search succeeds and populates stale results
+    wb.openForRpc({ query: 'alpha' });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.ok(results.innerHTML.includes('alpha match'));
+
+    // 2. Second search fails while prior matches exist
+    mode = 'fail';
+    wb.openForRpc({ query: 'beta' });
+    // Populate results again, then trigger a failing search without re-opening modal
+    mode = 'match';
+    input.value = 'alpha';
+    inputListeners.input.forEach((fn) => fn());
+    await new Promise((r) => setTimeout(r, 80));
+    assert.ok(results.innerHTML.includes('alpha match'));
+
+    mode = 'fail';
+    input.value = 'beta';
+    inputListeners.input.forEach((fn) => fn());
+    await new Promise((r) => setTimeout(r, 80));
+
+    assert.ok(results.innerHTML.includes('class="scraps-search-empty scraps-search-error"'), 'must render .scraps-search-error');
+    assert.ok(results.innerHTML.includes('role="alert"'), 'must render role="alert"');
+    assert.ok(results.innerHTML.includes('class="btn-secondary"'), 'must render .btn-secondary retry button');
+    assert.ok(results.innerHTML.includes('btnRetry'), 'retry button must use t("btnRetry")');
+    assert.ok(retryBtn && typeof retryBtn.onclick === 'function', 'retry button onclick must be wired');
+    assert.strictEqual(comboboxCalls[comboboxCalls.length - 1].idx, -1, 'scrapsCombobox must sync to -1 on error');
+
+    // Pressing Enter must NOT open stale match
+    inputListeners.keydown.forEach((fn) => fn({
+      key: 'Enter',
+      shiftKey: false,
+      isComposing: false,
+      keyCode: 13,
+      preventDefault() {},
+      stopPropagation() {}
+    }));
+    await new Promise((r) => setTimeout(r, 0));
+    assert.strictEqual(created.length, 0, 'Enter after search failure must not open stale result');
+    assert.strictEqual(events.filter((e) => e.type === 'select').length, 0);
+
+    // 3. Clicking retry re-runs search with current query and focuses input
+    mode = 'recover';
+    const focusBeforeRetry = inputFocusCount;
+    const callsBeforeRetry = searchCalls.length;
+    retryBtn.onclick();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.strictEqual(inputFocusCount, focusBeforeRetry + 1, 'retry must focus scrapsSearchInput');
+    assert.strictEqual(searchCalls.length, callsBeforeRetry + 1, 'retry must re-run searchScraps');
+    assert.strictEqual(searchCalls[searchCalls.length - 1], 'beta');
+    assert.ok(results.innerHTML.includes('recovered match'), 'retry should render recovered results');
+
+    // 4. Clearing input before clicking retry does not run an empty search
+    mode = 'fail';
+    input.value = 'gamma';
+    inputListeners.input.forEach((fn) => fn());
+    await new Promise((r) => setTimeout(r, 80));
+    assert.ok(retryBtn && typeof retryBtn.onclick === 'function');
+    const savedRetryClick = retryBtn.onclick;
+    input.value = '   ';
+    const callsBeforeEmptyRetry = searchCalls.length;
+    const focusBeforeEmptyRetry = inputFocusCount;
+    savedRetryClick();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.strictEqual(inputFocusCount, focusBeforeEmptyRetry + 1, 'empty retry still focuses input');
+    assert.strictEqual(searchCalls.length, callsBeforeEmptyRetry, 'must not run searchScraps for empty query');
+  } finally {
+    if (prevWin === undefined) delete global.window;
+    else global.window = prevWin;
+    if (prevDoc === undefined) delete global.document;
+    else global.document = prevDoc;
+    if (prevCombobox === undefined) delete global.ComboboxA11y;
+    else global.ComboboxA11y = prevCombobox;
+  }
+});
+
+test('runScrapsSearch ignores superseded error when a newer search succeeds', async () => {
+  const { deps } = makeDeps();
+  const modal = {
+    hidden: true,
+    addEventListener() {},
+    classList: {
+      remove(c) { if (c === 'hidden') modal.hidden = false; },
+      add(c) { if (c === 'hidden') modal.hidden = true; },
+      contains(c) { return c === 'hidden' ? modal.hidden : false; }
+    }
+  };
+  const input = { value: '', addEventListener() {}, focus() {}, select() {} };
+  const results = { innerHTML: '', insertAdjacentHTML() {}, querySelector() { return null; }, querySelectorAll() { return []; } };
+  deps.dom = { scrapsSearchModal: modal, scrapsSearchInput: input, scrapsSearchResults: results };
+
+  let rejectFirst;
+  let resolveSecond;
+  let count = 0;
+  const prevWin = global.window;
+  const prevDoc = global.document;
+  global.document = { getElementById() { return null; } };
+  global.window = Object.assign({}, prevWin || {}, {
+    backend: {
+      searchScraps() {
+        count++;
+        if (count === 1) return new Promise((_, rej) => { rejectFirst = rej; });
+        return new Promise((res) => { resolveSecond = res; });
+      }
+    }
+  });
+
+  try {
+    const wb = SykiSearchWorkbench.create(deps);
+    wb.openForRpc({ query: 'old' });
+    wb.openForRpc({ query: 'new' });
+    resolveSecond([
+      { filePath: '/scraps/new.md', fileName: 'new.md', matches: [{ lineNumber: 1, lineText: 'fresh result' }] }
+    ]);
+    await new Promise((r) => setTimeout(r, 0));
+    rejectFirst(new Error('stale search error'));
+    await new Promise((r) => setTimeout(r, 0));
+    assert.ok(results.innerHTML.includes('fresh result'), 'superseded error must not overwrite newer results');
+    assert.ok(!results.innerHTML.includes('scraps-search-error'), 'superseded error must not render error alert');
+  } finally {
+    if (prevWin === undefined) delete global.window;
+    else global.window = prevWin;
+    if (prevDoc === undefined) delete global.document;
+    else global.document = prevDoc;
+  }
+});
+
+(async () => {
+  let passed = 0;
+  for (const t of tests) {
+    await t.fn();
+    passed++;
+    console.log('PASS:', t.name);
+  }
+  console.log(`${passed} search_workbench unit tests passed.`);
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

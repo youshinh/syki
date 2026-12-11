@@ -47,6 +47,15 @@
 
     let lastAnnouncement = '';
 
+    function setEmptyContainerRole() {
+      if (!listbox) return;
+      if (label || listbox.getAttribute('aria-label')) {
+        listbox.setAttribute('role', 'region');
+      } else {
+        listbox.removeAttribute('role');
+      }
+    }
+
     function init() {
       if (input) {
         input.setAttribute('role', 'combobox');
@@ -59,10 +68,10 @@
         }
       }
       if (listbox) {
-        listbox.setAttribute('role', 'listbox');
         if (label && !listbox.getAttribute('aria-label')) {
           listbox.setAttribute('aria-label', label);
         }
+        setEmptyContainerRole();
         if (listbox.getAttribute('tabindex') === null) {
           listbox.setAttribute('tabindex', '0');
         }
@@ -114,6 +123,11 @@
 
       const options = Array.prototype.slice.call(listbox.querySelectorAll(optionSelector));
       const count = options.length;
+      if (count > 0) {
+        listbox.setAttribute('role', 'listbox');
+      } else {
+        setEmptyContainerRole();
+      }
       const safeIndex = (count > 0 && typeof activeIndex === 'number' && activeIndex >= 0 && activeIndex < count)
         ? activeIndex
         : (count > 0 ? 0 : -1);
@@ -141,8 +155,10 @@
         } else {
           input.removeAttribute('aria-activedescendant');
         }
-        if (o.expanded !== undefined) {
-          input.setAttribute('aria-expanded', o.expanded ? 'true' : 'false');
+        if (count > 0) {
+          input.setAttribute('aria-expanded', o.expanded === false ? 'false' : 'true');
+        } else {
+          input.setAttribute('aria-expanded', 'false');
         }
       }
 

@@ -485,14 +485,20 @@ function makeMockEnv() {
     const mockTabList = env.doc.createElement('div');
     ctrl.renderRightTabs(mockTabList);
     const tabItem = mockTabList.children[0];
-    assert.strictEqual(tabItem._attrs.role, 'none');
+    assert.strictEqual(tabItem._attrs.role, 'listitem');
     const selectBtn = tabItem.children.find((c) => c.className === 'tab-select');
     const closeBtn = tabItem.children.find((c) => c.className === 'tab-close');
-    assert.ok(selectBtn && String(selectBtn.tagName).toLowerCase() === 'button' && selectBtn._attrs.role === 'tab');
+    assert.ok(selectBtn && String(selectBtn.tagName).toLowerCase() === 'button');
+    assert.strictEqual(selectBtn._attrs.role, undefined, 'tab-select must not have role="tab" inside semantic list');
+    assert.strictEqual(selectBtn._attrs['aria-selected'], undefined, 'tab-select must not use aria-selected');
+    assert.strictEqual(selectBtn._attrs['aria-current'], 'page', 'active tab-select must expose aria-current="page"');
     assert.ok(closeBtn && String(closeBtn.tagName).toLowerCase() === 'button');
-    assert.strictEqual(selectBtn.children.some((c) => c.className === 'tab-close'), false, 'close button must not be nested inside role="tab"');
+    assert.strictEqual(selectBtn.children.some((c) => c.className === 'tab-close'), false, 'close button must not be nested inside tab-select');
     const badgeNode = selectBtn.children.find((c) => c.className === 'tab-loop-badge');
     assert.ok(badgeNode && badgeNode.textContent === '[1/3]');
+    const addWrap = mockTabList.children[mockTabList.children.length - 1];
+    assert.strictEqual(addWrap._attrs.role, 'listitem', 'agent-tab-add wrapper must have role="listitem"');
+    assert.ok(addWrap.children.some((c) => String(c.tagName).toLowerCase() === 'button' && c.className.includes('agent-tab-add')));
 
     // Live edit criteria while round 1 runs
     ctrl.updateLoopInstructions(loop.id, { title: 'Fix Parser v2', criteria: ['Handle empty string', 'Handle UTF-8'] });

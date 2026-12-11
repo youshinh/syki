@@ -62,7 +62,7 @@ test('pure helpers: optionId, nextActiveIndex, and formatResultCount', () => {
   assert.strictEqual(ComboboxA11y.formatResultCount(3, 'ja'), '3件の結果');
 });
 
-test('createController initializes combobox, listbox, scrollable tabindex, and live status region', () => {
+test('createController initializes combobox, non-listbox container, scrollable tabindex, and live status region', () => {
   const input = makeEl('input', 'quick-pick-input');
   const listbox = makeEl('div', 'quick-pick-list');
   const statusEl = makeEl('div', 'quick-pick-status');
@@ -80,7 +80,7 @@ test('createController initializes combobox, listbox, scrollable tabindex, and l
   assert.strictEqual(input.getAttribute('aria-autocomplete'), 'list');
   assert.strictEqual(input.getAttribute('aria-controls'), 'quick-pick-list');
   assert.strictEqual(input.getAttribute('aria-expanded'), 'false');
-  assert.strictEqual(listbox.getAttribute('role'), 'listbox');
+  assert.strictEqual(listbox.getAttribute('role'), 'region');
   assert.strictEqual(listbox.getAttribute('aria-label'), 'Commands');
   assert.strictEqual(listbox.getAttribute('tabindex'), '0');
   assert.strictEqual(statusEl.getAttribute('role'), 'status');
@@ -114,6 +114,7 @@ test('syncOptions assigns role=option, unique IDs, aria-selected, aria-activedes
 
   const activeId = ctrl.syncOptions(1, { expanded: true, announce: true });
   assert.strictEqual(activeId, 'quick-pick-option-1');
+  assert.strictEqual(listbox.getAttribute('role'), 'listbox');
   assert.strictEqual(input.getAttribute('aria-activedescendant'), 'quick-pick-option-1');
   assert.strictEqual(input.getAttribute('aria-expanded'), 'true');
   assert.strictEqual(opt0.id, 'quick-pick-option-0');
@@ -127,14 +128,17 @@ test('syncOptions assigns role=option, unique IDs, aria-selected, aria-activedes
 
   // Selection move without announce keeps status text unchanged
   ctrl.syncOptions(2, { expanded: true, announce: false });
+  assert.strictEqual(listbox.getAttribute('role'), 'listbox');
   assert.strictEqual(input.getAttribute('aria-activedescendant'), 'quick-pick-option-2');
   assert.strictEqual(opt1.getAttribute('aria-selected'), 'false');
   assert.strictEqual(opt2.getAttribute('aria-selected'), 'true');
 
-  // Empty state clears aria-activedescendant and announces "No results"
+  // Empty state removes role="listbox", sets aria-expanded="false", clears aria-activedescendant, and announces "No results"
   listbox.children = [];
   const none = ctrl.syncOptions(-1, { expanded: true, announce: true });
   assert.strictEqual(none, null);
+  assert.strictEqual(listbox.getAttribute('role'), 'region');
+  assert.strictEqual(input.getAttribute('aria-expanded'), 'false');
   assert.strictEqual(input.getAttribute('aria-activedescendant'), null);
   assert.strictEqual(statusEl.textContent, 'No results');
 
