@@ -318,8 +318,10 @@
     searchScraps: 'Ctrl+Shift+F',
     replace: 'Ctrl+H',
     gotoLine: 'Ctrl+G',
+    gotoHeading: 'Ctrl+Shift+G',
     quickPick: 'Ctrl+Shift+P',
     insertDate: 'F5',
+    toggleOutline: 'Ctrl+Alt+O',
     togglePreview: 'Ctrl+P',
     // The preview only, in the right-hand pane (it used to be a fixed key, absent from Settings > Shortcuts).
     previewToSide: 'Ctrl+Alt+V',
@@ -378,8 +380,10 @@
     searchScraps: 'Cmd+Shift+F',
     replace: 'Cmd+Option+F',
     gotoLine: 'Cmd+G',
+    gotoHeading: 'Cmd+Shift+G',
     quickPick: 'Cmd+Shift+P',
     insertDate: 'Cmd+Shift+I',
+    toggleOutline: 'Cmd+Option+O',
     togglePreview: 'Cmd+P',
     previewToSide: 'Cmd+Option+V',
     toggleSplit: 'Cmd+\\',
@@ -753,7 +757,11 @@
     renderPiiStatus();
     updateActionStatus(); // also redraws the AI item (its label and popover, in the new language)
     if (btnTogglePreview) btnTogglePreview.title = isPreviewMode ? t('edit') : t('togglePreviewTitle');
+    if (btnOutline) btnOutline.title = t('outlineToggleTitle');
     if (btnToggleSplit) btnToggleSplit.title = t('splitViewTitle');
+    if (typeof outlineDrawer !== 'undefined' && outlineDrawer && typeof outlineDrawer.updateLabels === 'function') {
+      outlineDrawer.updateLabels();
+    }
     if (!deferHiddenModals) {
       renderProviderDetectLine(); // Settings > AI Models "Protocol: ...", written once when the dialog opened
       updateShortcutLabels();
@@ -795,6 +803,7 @@
   const btnOpenFolder = document.getElementById('btn-open-folder');
   const btnSaveFile = document.getElementById('btn-save-file');
   const btnTogglePreview = document.getElementById('btn-toggle-preview');
+  const btnOutline = document.getElementById('btn-outline');
   const btnToggleSplit = document.getElementById('btn-toggle-split');
   const btnPreviewSide = document.getElementById('btn-preview-side');
   const btnAgentSide = document.getElementById('btn-agent-side');
@@ -1264,6 +1273,9 @@
       'js/editor_zoom.js?v=1.0.1',
       'js/file_anchor.js?v=1.1.0',
     ],
+    outline: [
+      'js/doc_outline.js?v=1.0.0',
+    ],
   };
 
   const featureLoadPromises = new Map();
@@ -1376,6 +1388,9 @@
           if (window.PreviewMarkdown) {
             window.PreviewMarkdown.installMathRules(mdInstance);
             window.PreviewMarkdown.installFootnoteRules(mdInstance);
+            if (typeof window.PreviewMarkdown.installHeadingAnchorRules === 'function') {
+              window.PreviewMarkdown.installHeadingAnchorRules(mdInstance);
+            }
           }
         }
         rendererLibsLoaded = true;
@@ -2471,6 +2486,7 @@
       editorEl.focus();
     }
     followAskBarToActiveTab();
+    scheduleOutlineRefresh();
   }
 
   window.getCurrentTabPath = function () {
@@ -3571,6 +3587,7 @@
     currentView = view;
     if (document.body && document.body.dataset) document.body.dataset.view = view;
     watchDesk(view === 'side' || view === 'preview');
+    scheduleOutlineRefresh();
     return view;
   }
 
@@ -3699,7 +3716,9 @@
 
       const onPointerMove = (moveEv) => {
         if (!isResizing) return;
-        const totalWidth = workspaceEl.getBoundingClientRect().width;
+        const wsStyle = window.getComputedStyle ? window.getComputedStyle(workspaceEl) : null;
+        const padRight = wsStyle ? (parseFloat(wsStyle.paddingRight) || 0) : 0;
+        const totalWidth = workspaceEl.getBoundingClientRect().width - padRight;
         if (totalWidth <= 0) return;
 
         // the room to share is the window minus the divider (24px in a pair of pages), clamped to 15..85%
@@ -4545,6 +4564,9 @@
       });
       dirtyRoots = result.dirtyElements;
       isFullRender = !!result.fullFallback;
+      if (!isFullRender && window.PreviewMarkdown && typeof window.PreviewMarkdown.deduplicateHeadingIds === 'function') {
+        window.PreviewMarkdown.deduplicateHeadingIds(targetPane);
+      }
     } else {
       const html = mdInstance.render(rawText);
       targetPane.innerHTML = html;
@@ -4758,6 +4780,13 @@
       if (link && (link.href || link.getAttribute('href'))) {
         e.preventDefault();
         const rawHref = link.getAttribute('href') || link.href;
+        if (rawHref.startsWith('#')) {
+          const targetId = rawHref.slice(1);
+          if (targetId) {
+            scrollPreviewToAnchor(pane, targetId, { smooth: true });
+          }
+          return;
+        }
         if (rawHref.startsWith('http://') || rawHref.startsWith('https://') || rawHref.startsWith('vscode://')) {
           if (window.backend && window.backend.openExternal) {
             window.backend.openExternal(rawHref);
@@ -8059,6 +8088,11 @@
 
     // Schedule background memory trimming when editing idles
     scheduleMemoryTrim();
+
+    // Debounced outline refresh only when drawer is open (zero cost when closed)
+    if (outlineDrawer && outlineDrawer.isOpen()) {
+      scheduleOutlineRefresh();
+    }
   }
 
   editorEl.addEventListener('compositionstart', () => {
@@ -11901,6 +11935,8 @@ OUTPUT FORMAT:
   // --- Quick Pick Palette & Fast Fuzzy Search (Ctrl+Shift+P / Ctrl+P) ---
   let quickPickItems = [];
   let quickPickSelectedIndex = 0;
+  let quickPickMode = 'all'; // 'all' | 'headings'
+  let quickPickHeadingsLoading = false;
 
   // The things a newcomer looks for first and the palette used to lack.
   function basicPaletteCommands() {
@@ -11985,6 +12021,20 @@ OUTPUT FORMAT:
         action: () => openPreviewToSide()
       },
       {
+        id: 'cmd_toggle_outline',
+        title: t('cmdPaletteToggleOutline'),
+        desc: t('cmdPaletteToggleOutlineDesc', { sc: getShortcutDisplay('toggleOutline', isMac ? 'Cmd+Option+O' : 'Ctrl+Alt+O') }),
+        iconSvg: icon('<line x1="4" y1="6" x2="20" y2="6"/><line x1="8" y1="12" x2="20" y2="12"/><line x1="8" y1="18" x2="17" y2="18"/>'),
+        action: () => toggleOutlineDrawer()
+      },
+      {
+        id: 'cmd_goto_heading',
+        title: t('cmdPaletteGotoHeading'),
+        desc: t('cmdPaletteGotoHeadingDesc', { sc: getShortcutDisplay('gotoHeading', isMac ? 'Cmd+Shift+G' : 'Ctrl+Shift+G') }),
+        iconSvg: icon('<line x1="4" y1="9" x2="20" y2="9"/><line x1="4" y1="15" x2="20" y2="15"/><line x1="10" y1="3" x2="8" y2="21"/><line x1="16" y1="3" x2="14" y2="21"/>'),
+        action: () => openQuickPick('headings')
+      },
+      {
         id: 'cmd_agent_side',
         title: t('agentPaneTitle'),
         desc: isMac ? 'Cmd+Option+T' : 'Ctrl+Alt+T',
@@ -12057,11 +12107,7 @@ OUTPUT FORMAT:
       } else if (e.key === 'Enter') {
         if (isImeComposingKey(e)) return; // the Enter that confirms a conversion must not run the first command
         e.preventDefault();
-        const filter = (quickPickInput.value || '').trim().toLowerCase();
-        const matched = quickPickItems.filter(item => {
-          if (!filter) return true;
-          return item.title.toLowerCase().includes(filter) || (item.desc && item.desc.toLowerCase().includes(filter));
-        });
+        const matched = getQuickPickFilteredItems();
         if (matched.length > 0 && matched[quickPickSelectedIndex]) {
           closeQuickPick();
           matched[quickPickSelectedIndex].action();
@@ -12263,10 +12309,20 @@ OUTPUT FORMAT:
 
     const quickPickInput = getQuickPickInput();
     if (!quickPickModal || !quickPickInput) return;
+    quickPickMode = mode === 'headings' ? 'headings' : 'all';
+    if (quickPickMode === 'headings' && !window.DocOutline) {
+      await ensureFeature('outline');
+    }
     quickPickItems = [...baseCommands, ...noteCommands];
     quickPickSelectedIndex = 0;
     quickPickInput.value = '';
-    quickPickInput.placeholder = t('cmdPalettePlaceholder');
+    quickPickInput.placeholder = quickPickMode === 'headings'
+      ? t('cmdPaletteHeadingsPlaceholder')
+      : t('cmdPalettePlaceholder');
+    const badgeEl = quickPickModal.querySelector('.inline-prompt-badge');
+    if (badgeEl) {
+      badgeEl.textContent = quickPickMode === 'headings' ? t('badgeHeadings') : t('badgeCommands');
+    }
     if (quickPickCombobox) quickPickCombobox.setExpanded(true);
     renderQuickPickList({ announce: true });
 
@@ -12275,26 +12331,83 @@ OUTPUT FORMAT:
     quickPickInput.select();
   }
 
+  function isQuickPickHeadingFilterActive() {
+    if (quickPickMode === 'headings') return true;
+    const quickPickInput = getQuickPickInput();
+    const raw = quickPickInput ? String(quickPickInput.value || '').trimStart() : '';
+    return raw.startsWith('@');
+  }
+
+  function buildQuickPickHeadingItems(filterQuery) {
+    if (!window.DocOutline) return [];
+    const headings = window.DocOutline.parseHeadings(getOutlineSourceContent());
+    const filtered = window.DocOutline.filterHeadings(headings, filterQuery);
+    return filtered.map((h) => ({
+      id: `heading_${h.line}_${h.slug}`,
+      title: h.text,
+      desc: `H${h.level} · Ln ${h.line}`,
+      headingLevel: h.level,
+      iconHtml: `<span class="quick-pick-heading-badge">H${h.level}</span>`,
+      action: () => jumpToHeading(h)
+    }));
+  }
+
+  function getQuickPickFilteredItems() {
+    const quickPickInput = getQuickPickInput();
+    const raw = quickPickInput ? String(quickPickInput.value || '') : '';
+    if (isQuickPickHeadingFilterActive()) {
+      const trimmed = raw.trimStart();
+      const query = trimmed.startsWith('@') ? trimmed.slice(1).trim() : trimmed.trim();
+      return buildQuickPickHeadingItems(query);
+    }
+    const filter = raw.trim().toLowerCase();
+    return quickPickItems.filter(item => {
+      if (!filter) return true;
+      return item.title.toLowerCase().includes(filter) || (item.desc && item.desc.toLowerCase().includes(filter));
+    });
+  }
+
   function closeQuickPick() {
     if (quickPickCombobox) quickPickCombobox.setExpanded(false);
     const quickPickModal = getQuickPickModal();
     if (quickPickModal) quickPickModal.classList.add('hidden');
+    quickPickMode = 'all';
     // Back to the pane the person was working in: the palette's command runs right after this and acts on the focused pane
     // (focusing #editor would make the left pane the working one and send the command to the wrong note).
-    (getActiveEditor() || editorEl).focus();
+    if (!isPreviewMode) {
+      (getActiveEditor() || editorEl).focus();
+    }
   }
 
   function renderQuickPickList(opts) {
     const quickPickList = getQuickPickList();
     const quickPickInput = getQuickPickInput();
+    const quickPickModal = getQuickPickModal();
     if (!quickPickList || !quickPickInput) return;
     const shouldAnnounce = !(opts && opts.announce === false);
-    const filter = (quickPickInput.value || '').trim().toLowerCase();
+    const headingMode = isQuickPickHeadingFilterActive();
+    const badgeEl = quickPickModal ? quickPickModal.querySelector('.inline-prompt-badge') : null;
+    if (badgeEl) {
+      badgeEl.textContent = headingMode ? t('badgeHeadings') : t('badgeCommands');
+    }
 
-    const matched = quickPickItems.filter(item => {
-      if (!filter) return true;
-      return item.title.toLowerCase().includes(filter) || (item.desc && item.desc.toLowerCase().includes(filter));
-    });
+    if (headingMode && !window.DocOutline) {
+      if (!quickPickHeadingsLoading) {
+        quickPickHeadingsLoading = true;
+        ensureFeature('outline').then(() => {
+          quickPickHeadingsLoading = false;
+          if (quickPickModal && !quickPickModal.classList.contains('hidden')) {
+            renderQuickPickList({ announce: true });
+          }
+        }).catch(() => {
+          quickPickHeadingsLoading = false;
+        });
+      }
+      quickPickList.innerHTML = `<div role="presentation" style="padding: 12px 16px; color: var(--text-muted); font-size: 13px;">${escapeHtml(t('rendererLoading'))}</div>`;
+      return;
+    }
+
+    const matched = getQuickPickFilteredItems();
 
     quickPickList.innerHTML = '';
     if (matched.length === 0) {
@@ -12310,9 +12423,15 @@ OUTPUT FORMAT:
     matched.forEach((item, idx) => {
       const el = document.createElement('div');
       el.className = `quick-pick-item ${idx === quickPickSelectedIndex ? 'active' : ''}`;
+      if (item.headingLevel && item.headingLevel > 1) {
+        el.style.paddingLeft = `${14 + Math.min(item.headingLevel - 1, 5) * 12}px`;
+      }
+      const iconMarkup = item.iconHtml
+        ? `<span class="quick-pick-item-icon" aria-hidden="true">${item.iconHtml}</span>`
+        : (item.iconSvg ? `<span class="quick-pick-item-icon" aria-hidden="true">${item.iconSvg}</span>` : '');
       el.innerHTML = `
         <div class="quick-pick-item-main">
-          ${item.iconSvg ? `<span class="quick-pick-item-icon" aria-hidden="true">${item.iconSvg}</span>` : ''}
+          ${iconMarkup}
           <div class="quick-pick-item-content">
             <div class="quick-pick-item-title">${escapeHtml(item.title)}</div>
             ${item.desc ? `<div class="quick-pick-item-desc">${escapeHtml(item.desc)}</div>` : ''}
@@ -13320,6 +13439,260 @@ OUTPUT FORMAT:
     closeGotoLineModal();
   }
 
+  // --- Pinnable Document Outline Drawer & Multi-View Heading Jump ---
+  const OUTLINE_PIN_STORAGE_KEY = 'syki_outline_pinned_v1';
+  let outlineDrawer = null;
+  let outlineRefreshTimer = null;
+  let outlineActiveTimer = null;
+  let outlinePinned = false;
+  try {
+    outlinePinned = localStorage.getItem(OUTLINE_PIN_STORAGE_KEY) === '1';
+  } catch (e) { /* ignore storage errors */ }
+
+  function getOutlineSourceContent() {
+    const view = window.ViewLayout
+      ? window.ViewLayout.viewOf({ isPreviewMode, isSplitMode, secondaryViewMode })
+      : 'page';
+    if (view === 'pair' && activePane === 'secondary' && editorSecondary) {
+      return editorSecondary.value || '';
+    }
+    if (editorEl) return editorEl.value || '';
+    const tab = getActiveTab();
+    return tab ? (tab.content || '') : '';
+  }
+
+  function getCurrentEditorLine() {
+    const editor = getActiveEditor() || editorEl;
+    if (!editor) return 1;
+    const text = editor.value || '';
+    const pos = Math.max(0, Math.min(text.length, editor.selectionStart || 0));
+    let line = 1;
+    for (let i = 0; i < pos; i++) {
+      if (text.charCodeAt(i) === 10) line++;
+    }
+    return line;
+  }
+
+  function findAnchorElementInPane(pane, rawId) {
+    if (!pane || !rawId) return null;
+    const candidates = [rawId];
+    try {
+      const decoded = decodeURIComponent(rawId);
+      if (decoded && decoded !== rawId) candidates.push(decoded);
+    } catch (e) { /* ignore malformed URI sequences */ }
+    for (let c = 0; c < candidates.length; c++) {
+      const id = candidates[c];
+      const byAttr = pane.querySelectorAll('[id]');
+      for (let i = 0; i < byAttr.length; i++) {
+        if (byAttr[i].id === id) return byAttr[i];
+      }
+    }
+    return null;
+  }
+
+  let outlineScrollSyncTimer = null;
+  function suppressPreviewScrollSync(durationMs) {
+    isSyncingPreviewScroll = true;
+    isSyncingEditorScroll = true;
+    if (outlineScrollSyncTimer) clearTimeout(outlineScrollSyncTimer);
+    outlineScrollSyncTimer = setTimeout(() => {
+      outlineScrollSyncTimer = null;
+      isSyncingPreviewScroll = false;
+      isSyncingEditorScroll = false;
+    }, durationMs || 450);
+  }
+
+  function scrollPreviewToAnchor(pane, slug, opts) {
+    if (!pane || !slug) return false;
+    const target = findAnchorElementInPane(pane, slug);
+    if (!target) return false;
+    const paneRect = pane.getBoundingClientRect();
+    const targetRect = target.getBoundingClientRect();
+    const headerInset = 52; // keep heading cleanly below the floating header bar
+    const nextTop = Math.max(0, pane.scrollTop + (targetRect.top - paneRect.top) - headerInset);
+    const reduceMotion = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const smooth = !!(opts && opts.smooth && !reduceMotion);
+    if (pane === secondaryPreviewPane) {
+      suppressPreviewScrollSync(smooth ? 550 : 80);
+    }
+    const behavior = smooth ? 'smooth' : 'auto';
+    if (typeof pane.scrollTo === 'function') {
+      pane.scrollTo({ top: nextTop, behavior: behavior });
+    } else {
+      pane.scrollTop = nextTop;
+    }
+    return true;
+  }
+
+  function jumpToHeading(heading) {
+    if (!heading) return;
+    const view = window.ViewLayout
+      ? window.ViewLayout.viewOf({ isPreviewMode, isSplitMode, secondaryViewMode })
+      : 'page';
+
+    if (view === 'side' && secondaryPreviewPane) {
+      suppressPreviewScrollSync(550);
+    }
+    if (view === 'page' || view === 'pair' || view === 'side' || view === 'agent') {
+      gotoLineNumber(heading.line);
+    }
+    if (view === 'side' && secondaryPreviewPane) {
+      scrollPreviewToAnchor(secondaryPreviewPane, heading.slug, { smooth: true });
+    } else if (view === 'preview' && previewPane) {
+      scrollPreviewToAnchor(previewPane, heading.slug, { smooth: true });
+    }
+
+    if (outlineDrawer && outlineDrawer.isOpen() && window.DocOutline) {
+      const list = outlineDrawer.getHeadings();
+      const idx = list.findIndex((h) => h.line === heading.line && h.slug === heading.slug);
+      if (idx >= 0) outlineDrawer.setActiveIndex(idx);
+    }
+  }
+
+  function applyOutlinePinnedState(pinned) {
+    outlinePinned = !!pinned;
+    try {
+      localStorage.setItem(OUTLINE_PIN_STORAGE_KEY, outlinePinned ? '1' : '0');
+    } catch (e) { /* ignore storage errors */ }
+    const active = !!(outlineDrawer && outlineDrawer.isOpen() && outlinePinned);
+    document.body.classList.toggle('outline-pinned', active);
+    if (isSplitMode) applySplitRatio();
+  }
+
+  function syncOutlineButtonState() {
+    if (!btnOutline) return;
+    const open = !!(outlineDrawer && outlineDrawer.isOpen());
+    btnOutline.classList.toggle('active', open);
+    btnOutline.setAttribute('aria-pressed', open ? 'true' : 'false');
+  }
+
+  function computeActiveOutlineIndex(headings) {
+    if (!window.DocOutline || !Array.isArray(headings) || headings.length === 0) return -1;
+    const view = window.ViewLayout
+      ? window.ViewLayout.viewOf({ isPreviewMode, isSplitMode, secondaryViewMode })
+      : 'page';
+    if (view === 'preview' && previewPane) {
+      return findActiveHeadingIndexFromPreview(previewPane, headings);
+    }
+    return window.DocOutline.findActiveHeadingIndex(headings, getCurrentEditorLine());
+  }
+
+  function findActiveHeadingIndexFromPreview(pane, headings) {
+    if (!pane || !headings || headings.length === 0) return -1;
+    const paneTop = pane.getBoundingClientRect().top + 72;
+    let activeIdx = 0;
+    for (let i = 0; i < headings.length; i++) {
+      const el = findAnchorElementInPane(pane, headings[i].slug);
+      if (!el) continue;
+      if (el.getBoundingClientRect().top <= paneTop) {
+        activeIdx = i;
+      } else {
+        break;
+      }
+    }
+    return activeIdx;
+  }
+
+  function refreshOutlineNow() {
+    if (!outlineDrawer || !outlineDrawer.isOpen() || !window.DocOutline) return;
+    const headings = window.DocOutline.parseHeadings(getOutlineSourceContent());
+    const activeIdx = computeActiveOutlineIndex(headings);
+    outlineDrawer.render(headings, activeIdx);
+  }
+
+  function scheduleOutlineRefresh() {
+    if (!outlineDrawer || !outlineDrawer.isOpen()) return;
+    if (outlineRefreshTimer) clearTimeout(outlineRefreshTimer);
+    outlineRefreshTimer = setTimeout(() => {
+      outlineRefreshTimer = null;
+      refreshOutlineNow();
+    }, 150);
+  }
+
+  function scheduleOutlineActiveSync(fromPreviewPane) {
+    if (!outlineDrawer || !outlineDrawer.isOpen() || !window.DocOutline) return;
+    if (outlineActiveTimer) clearTimeout(outlineActiveTimer);
+    outlineActiveTimer = setTimeout(() => {
+      outlineActiveTimer = null;
+      if (!outlineDrawer || !outlineDrawer.isOpen()) return;
+      const headings = outlineDrawer.getHeadings();
+      if (!headings || headings.length === 0) return;
+      const nextIdx = fromPreviewPane
+        ? findActiveHeadingIndexFromPreview(fromPreviewPane, headings)
+        : window.DocOutline.findActiveHeadingIndex(headings, getCurrentEditorLine());
+      outlineDrawer.setActiveIndex(nextIdx);
+    }, 120);
+  }
+
+  async function ensureOutlineDrawer() {
+    await ensureDeferredBootCss();
+    await ensureFeature('outline');
+    if (!outlineDrawer && window.DocOutline && typeof window.DocOutline.createOutlineDrawer === 'function') {
+      outlineDrawer = window.DocOutline.createOutlineDrawer({
+        doc: document,
+        mountTarget: workspaceEl || document.body,
+        t: t,
+        initialPinned: outlinePinned,
+        onSelect: (heading) => {
+          jumpToHeading(heading);
+        },
+        onPinChange: (pinned) => {
+          applyOutlinePinnedState(pinned);
+        },
+        onClose: (closeOpts) => {
+          document.body.classList.remove('outline-pinned');
+          if (isSplitMode) applySplitRatio();
+          syncOutlineButtonState();
+          if (closeOpts && closeOpts.restoreFocus && !isPreviewMode) {
+            const ed = getActiveEditor() || editorEl;
+            if (ed) ed.focus();
+          }
+        }
+      });
+    }
+    return outlineDrawer;
+  }
+
+  async function openOutlineDrawer(opts) {
+    const drawer = await ensureOutlineDrawer();
+    if (!drawer) return;
+    drawer.open({ focusList: !!(opts && opts.focusList) });
+    document.body.classList.toggle('outline-pinned', outlinePinned);
+    if (isSplitMode) applySplitRatio();
+    syncOutlineButtonState();
+    refreshOutlineNow();
+  }
+
+  function closeOutlineDrawer(opts) {
+    if (!outlineDrawer || !outlineDrawer.isOpen()) return;
+    outlineDrawer.close(opts || {});
+  }
+
+  async function toggleOutlineDrawer() {
+    if (outlineDrawer && outlineDrawer.isOpen()) {
+      closeOutlineDrawer({ restoreFocus: true });
+    } else {
+      await openOutlineDrawer({ focusList: true });
+    }
+  }
+
+  // Passive debounced active-heading tracking listeners (no-ops when drawer is closed)
+  [editorEl, editorSecondary].forEach((ed) => {
+    if (!ed) return;
+    ed.addEventListener('keyup', () => {
+      if (outlineDrawer && outlineDrawer.isOpen()) scheduleOutlineActiveSync(null);
+    }, { passive: true });
+    ed.addEventListener('mouseup', () => {
+      if (outlineDrawer && outlineDrawer.isOpen()) scheduleOutlineActiveSync(null);
+    }, { passive: true });
+  });
+  [previewPane, secondaryPreviewPane].forEach((pane) => {
+    if (!pane) return;
+    pane.addEventListener('scroll', () => {
+      if (outlineDrawer && outlineDrawer.isOpen()) scheduleOutlineActiveSync(pane);
+    }, { passive: true });
+  });
+
   // A failure in one line, secrets taken out. llm: the text model's failure (worded by kind, like the ask bar); otherwise the
   // message as the backend gave it (the embedding model's, or a setting that is off).
   function oneLineFailure(err, llm) {
@@ -13868,6 +14241,12 @@ OUTPUT FORMAT:
     } else if (matchShortcut(e, config.shortcuts && config.shortcuts.gotoLine)) {
       e.preventDefault();
       openGotoLineModal();
+    } else if (matchShortcut(e, config.shortcuts && config.shortcuts.gotoHeading)) {
+      e.preventDefault();
+      openQuickPick('headings');
+    } else if (matchShortcut(e, config.shortcuts && config.shortcuts.toggleOutline)) {
+      e.preventDefault();
+      toggleOutlineDrawer();
     } else if (e.key === 'F3') {
       e.preventDefault();
       if (e.shiftKey) findPrev();
@@ -14777,6 +15156,7 @@ OUTPUT FORMAT:
   if (btnPreviewSide) btnPreviewSide.onclick = () => openPreviewToSide();
   if (btnAgentSide) btnAgentSide.onclick = () => toggleAgentPane();
   btnTogglePreview.onclick = () => togglePreview();
+  if (btnOutline) btnOutline.onclick = () => toggleOutlineDrawer();
   btnSettings.onclick = () => openSettings();
 
   if (btnSecondaryAgent) {
@@ -15498,6 +15878,11 @@ OUTPUT FORMAT:
     if (btnHeaderLLM) btnHeaderLLM.title = `${baseTitle(t('llmTitle'))} (${getSc('inlinePrompt', isMac ? 'Cmd+L' : 'Ctrl+L')})`;
     if (btnToggleSplit) btnToggleSplit.title = `${baseTitle(t('splitViewTitle'))} (${getSc('toggleSplit', isMac ? 'Cmd+\\' : 'Ctrl+\\')})`;
     if (btnTogglePreview) btnTogglePreview.title = `${isPreviewMode ? t('edit') : baseTitle(t('togglePreviewTitle'))} (${getSc('togglePreview', isMac ? 'Cmd+P' : 'Ctrl+P')})`;
+    if (btnOutline) {
+      btnOutline.title = config.shortcuts.toggleOutline
+        ? `${baseTitle(t('outlineToggleTitle'))} (${formatShortcutForDisplay(config.shortcuts.toggleOutline)})`
+        : baseTitle(t('outlineToggleTitle'));
+    }
     const quickCaptureBtnEl = document.getElementById('btn-quick-capture');
     if (quickCaptureBtnEl) {
       quickCaptureBtnEl.title = config.shortcuts.quickCapture
@@ -15781,6 +16166,7 @@ OUTPUT FORMAT:
         { key: 'searchScraps', labelKey: 'searchScrapsTitle' },
         { key: 'replace', labelKey: 'shortcutActionReplace' },
         { key: 'gotoLine', labelKey: 'shortcutActionGotoLine' },
+        { key: 'gotoHeading', labelKey: 'shortcutActionGotoHeading' },
         { key: 'quickPick', labelKey: 'shortcutActionQuickPick' },
         { key: 'insertDate', labelKey: 'shortcutActionInsertDate' }
       ]
@@ -15820,6 +16206,7 @@ OUTPUT FORMAT:
       titleKey: 'shortcutGroupView',
       actions: [
         { key: 'togglePreview', labelKey: 'shortcutActionTogglePreview' },
+        { key: 'toggleOutline', labelKey: 'shortcutActionToggleOutline' },
         { key: 'previewToSide', labelKey: 'shortcutActionPreviewToSide' },
         { key: 'toggleSplit', labelKey: 'shortcutActionToggleSplit' },
         { key: 'zenMode', labelKey: 'shortcutActionZenMode' },
