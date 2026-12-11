@@ -355,6 +355,20 @@
     resultDelete: '',
     resultConfirm: '',
     commentToggle: 'Ctrl+/',
+    formatBold: 'Ctrl+B',
+    formatItalic: 'Ctrl+I',
+    formatStrikethrough: 'Ctrl+Shift+X',
+    formatInlineCode: 'Ctrl+`',
+    formatLink: 'Ctrl+Shift+L',
+    formatHeading1: 'Ctrl+Alt+1',
+    formatHeading2: 'Ctrl+Alt+2',
+    formatHeading3: 'Ctrl+Alt+3',
+    formatHeading4: 'Ctrl+Alt+4',
+    formatHeading5: 'Ctrl+Alt+5',
+    formatHeading6: 'Ctrl+Alt+6',
+    formatBulletList: 'Ctrl+Shift+8',
+    formatOrderedList: 'Ctrl+Shift+7',
+    formatTaskList: 'Ctrl+Shift+9',
     // One key for the command bar (it reopens in the mode last used); the two mode-specific keys are
     // opt-in now, a config that already saved Ctrl+Shift+B / Ctrl+Shift+E keeps them.
     commandBar: 'Ctrl+E',
@@ -413,6 +427,20 @@
     resultDelete: '',
     resultConfirm: '',
     commentToggle: 'Cmd+/',
+    formatBold: 'Cmd+B',
+    formatItalic: 'Cmd+I',
+    formatStrikethrough: 'Cmd+Shift+X',
+    formatInlineCode: 'Cmd+`',
+    formatLink: 'Cmd+Shift+L',
+    formatHeading1: 'Cmd+Option+1',
+    formatHeading2: 'Cmd+Option+2',
+    formatHeading3: 'Cmd+Option+3',
+    formatHeading4: 'Cmd+Option+4',
+    formatHeading5: 'Cmd+Option+5',
+    formatHeading6: 'Cmd+Option+6',
+    formatBulletList: 'Cmd+Shift+8',
+    formatOrderedList: 'Cmd+Shift+7',
+    formatTaskList: 'Cmd+Shift+9',
     commandBar: 'Cmd+E',
     runCliFilter: '',
     runAiCli: '',
@@ -856,11 +884,11 @@
   // Lazy modal DOM accessors: hidden modals are hydrated on first open via ensureModalHydrated().
   const getSettingsModal = () => document.getElementById('settings-modal');
 
-  // Settings tab elements (5-tab architecture: general, model, agent, sync, shortcuts)
+  // Settings tab elements (5-tab architecture: general, model, media, tools, shortcuts)
   const getTabBtnGeneral = () => document.getElementById('tab-btn-general');
   const getTabBtnModel = () => document.getElementById('tab-btn-model');
-  const getTabBtnAgent = () => document.getElementById('tab-btn-agent') || document.getElementById('tab-btn-cli');
-  const getTabBtnSync = () => document.getElementById('tab-btn-sync') || document.getElementById('tab-btn-scraps');
+  const getTabBtnMedia = () => document.getElementById('tab-btn-media');
+  const getTabBtnTools = () => document.getElementById('tab-btn-tools') || document.getElementById('tab-btn-agent') || document.getElementById('tab-btn-cli');
   const getTabBtnShortcuts = () => document.getElementById('tab-btn-shortcuts');
   const btnHelp = document.getElementById('btn-help');
   const helpUpdateBadge = document.getElementById('help-update-badge');
@@ -874,8 +902,8 @@
   const getPaneText = () => document.getElementById('pane-text'); // legacy fallback
   const getPaneImage = () => document.getElementById('pane-image'); // legacy fallback
   const getPaneModel = () => document.getElementById('pane-model');
-  const getPaneAgent = () => document.getElementById('pane-agent') || document.getElementById('pane-cli');
-  const getPaneSync = () => document.getElementById('pane-sync') || document.getElementById('pane-scraps');
+  const getPaneMedia = () => document.getElementById('pane-media');
+  const getPaneTools = () => document.getElementById('pane-tools') || document.getElementById('pane-agent') || document.getElementById('pane-cli');
   const getPaneShortcuts = () => document.getElementById('pane-shortcuts');
   const getShortcutsListBody = () => document.getElementById('shortcuts-list-body');
   const getBtnResetShortcuts = () => document.getElementById('btn-reset-shortcuts');
@@ -1263,6 +1291,7 @@
       'js/html_comments.js?v=1.0.1',
       'js/editor_zoom.js?v=1.0.1',
       'js/file_anchor.js?v=1.1.0',
+      'js/markdown_editing.js?v=1.0.0',
     ],
   };
 
@@ -2294,6 +2323,81 @@
     const lines = r.skipped.slice(0, 5).join(', ') + (r.skipped.length > 5 ? ', ...' : '');
     if (r.skipped.length) showMessage(t('commentToggleSkipped', { lines }), 4500);
     else if (r.status === 'nothing') showMessage(t(r.reason === 'tags' ? 'commentToggleTagsOnly' : 'commentToggleNothing'), 2500);
+  }
+
+  const MARKDOWN_FORMAT_ACTIONS = [
+    'formatBold', 'formatItalic', 'formatStrikethrough', 'formatInlineCode', 'formatLink',
+    'formatHeading1', 'formatHeading2', 'formatHeading3', 'formatHeading4', 'formatHeading5', 'formatHeading6',
+    'formatBulletList', 'formatOrderedList', 'formatTaskList'
+  ];
+
+  let editorToolsWarmScheduled = false;
+  function warmEditorToolsLazily() {
+    if (window.MarkdownEditing || editorToolsWarmScheduled) return;
+    editorToolsWarmScheduled = true;
+    const kick = () => {
+      if (!window.MarkdownEditing) {
+        ensureFeature('editorTools').catch(() => {});
+      }
+    };
+    if (typeof requestIdleCallback === 'function') {
+      requestIdleCallback(kick, { timeout: 1500 });
+    } else {
+      setTimeout(kick, 600);
+    }
+  }
+
+  function applyMarkdownEditResult(editor, r) {
+    if (!editor || !r) return false;
+    if (!r.noop) {
+      replaceRangeWithUndo(editor, r.start, r.end, r.replacement);
+    }
+    editor.setSelectionRange(r.selStart, r.selEnd);
+    onEditorInput(editor);
+    hideCursorAura(true);
+    triggerCursorAuraDebounced();
+    return true;
+  }
+
+  function executeMarkdownFormat(editor, action) {
+    if (!editor || !action) return;
+    if (!window.MarkdownEditing) {
+      ensureFeature('editorTools').then(() => {
+        if (window.MarkdownEditing) executeMarkdownFormat(editor, action);
+      }).catch(() => {});
+      return;
+    }
+    const r = window.MarkdownEditing.applyFormatAction(action, editor.value, editor.selectionStart, editor.selectionEnd);
+    if (!r) return;
+    editor.focus();
+    applyMarkdownEditResult(editor, r);
+  }
+
+  function markdownFormatPaletteCommands() {
+    const svg = (body) => '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + body + '</svg>';
+    const specs = [
+      ['formatBold', 'cmd_format_bold', 'cmdPaletteFormatBold', 'cmdPaletteFormatBoldDesc', '<path d="M6 4h8a4 4 0 0 1 4 4 4 4 0 0 1-4 4H6z"/><path d="M6 12h9a4 4 0 0 1 4 4 4 4 0 0 1-4 4H6z"/>'],
+      ['formatItalic', 'cmd_format_italic', 'cmdPaletteFormatItalic', 'cmdPaletteFormatItalicDesc', '<line x1="19" y1="4" x2="10" y2="4"/><line x1="14" y1="20" x2="5" y2="20"/><line x1="15" y1="4" x2="9" y2="20"/>'],
+      ['formatStrikethrough', 'cmd_format_strikethrough', 'cmdPaletteFormatStrikethrough', 'cmdPaletteFormatStrikethroughDesc', '<path d="M16 4H9a3 3 0 0 0-2.83 4"/><path d="M14 12a4 4 0 0 1 0 8H6"/><line x1="4" y1="12" x2="20" y2="12"/>'],
+      ['formatInlineCode', 'cmd_format_inline_code', 'cmdPaletteFormatInlineCode', 'cmdPaletteFormatInlineCodeDesc', '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>'],
+      ['formatLink', 'cmd_format_link', 'cmdPaletteFormatLink', 'cmdPaletteFormatLinkDesc', '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>'],
+      ['formatHeading1', 'cmd_format_h1', 'cmdPaletteFormatHeading1', 'cmdPaletteFormatHeading1Desc', '<path d="M4 12h8"/><path d="M4 18V6"/><path d="M12 18V6"/><path d="m17 12 3-2v8"/>'],
+      ['formatHeading2', 'cmd_format_h2', 'cmdPaletteFormatHeading2', 'cmdPaletteFormatHeading2Desc', '<path d="M4 12h8"/><path d="M4 18V6"/><path d="M12 18V6"/><path d="M21 18h-4c0-4 4-3 4-6 0-1.5-2-2.5-4-1"/>'],
+      ['formatHeading3', 'cmd_format_h3', 'cmdPaletteFormatHeading3', 'cmdPaletteFormatHeading3Desc', '<path d="M4 12h8"/><path d="M4 18V6"/><path d="M12 18V6"/><path d="M17.5 10.5c1.7-1 3.5 0 3.5 1.5a2 2 0 0 1-2 2"/><path d="M17 17.5c2 1.5 4 .3 4-1.5a2 2 0 0 0-2-2"/>'],
+      ['formatHeading4', 'cmd_format_h4', 'cmdPaletteFormatHeading4', 'cmdPaletteFormatHeading4Desc', '<path d="M4 12h8"/><path d="M4 18V6"/><path d="M12 18V6"/><path d="M17 10v4h4"/><path d="M21 10v8"/>'],
+      ['formatHeading5', 'cmd_format_h5', 'cmdPaletteFormatHeading5', 'cmdPaletteFormatHeading5Desc', '<path d="M4 12h8"/><path d="M4 18V6"/><path d="M12 18V6"/><path d="M21 10h-4v4h3a2 2 0 0 1 0 4h-3"/>'],
+      ['formatHeading6', 'cmd_format_h6', 'cmdPaletteFormatHeading6', 'cmdPaletteFormatHeading6Desc', '<path d="M4 12h8"/><path d="M4 18V6"/><path d="M12 18V6"/><circle cx="19" cy="16" r="2"/><path d="M20 10c-2 0-3 2-3 6"/>'],
+      ['formatBulletList', 'cmd_format_bullet_list', 'cmdPaletteFormatBulletList', 'cmdPaletteFormatBulletListDesc', '<line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/>'],
+      ['formatOrderedList', 'cmd_format_ordered_list', 'cmdPaletteFormatOrderedList', 'cmdPaletteFormatOrderedListDesc', '<line x1="10" y1="6" x2="21" y2="6"/><line x1="10" y1="12" x2="21" y2="12"/><line x1="10" y1="18" x2="21" y2="18"/><path d="M4 6h1v4"/><path d="M4 10h2"/><path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"/>'],
+      ['formatTaskList', 'cmd_format_task_list', 'cmdPaletteFormatTaskList', 'cmdPaletteFormatTaskListDesc', '<polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>']
+    ];
+    return specs.map((s) => ({
+      id: s[1],
+      title: t(s[2]),
+      desc: paletteDescWithShortcut(s[3], s[0]),
+      iconSvg: svg(s[4]),
+      action: () => executeMarkdownFormat(getActiveEditor(), s[0])
+    }));
   }
 
   function getFormattedDateTime(format) {
@@ -8258,6 +8362,7 @@
     updatePaneFocusClasses();
     scheduleUpdateStatusBar();
     triggerCursorAuraDebounced();
+    warmEditorToolsLazily();
   });
   editorEl.addEventListener('blur', () => {
     hideCursorAura(true);
@@ -8343,6 +8448,7 @@
       updatePaneFocusClasses();
       scheduleUpdateStatusBar();
       triggerCursorAuraDebounced();
+      warmEditorToolsLazily();
     });
 
     editorSecondary.addEventListener('click', () => {
@@ -8374,12 +8480,13 @@
       hideCursorAura(true);
     });
 
-    // Tab / Shift+Tab indent-unindent parity with the primary editor (see
-    // applyTabIndent()). Ghost text / IME suggestion acceptance is deliberately
-    // NOT wired here: that overlay (#ghost-overlay) only ever renders over the
-    // primary pane, so there is nothing for the secondary pane to accept.
+    // Smart Enter list continuation, Tab/Shift+Tab indent-unindent, and selection auto-pairing
+    // parity with the primary editor. Ghost text / IME suggestion acceptance is deliberately
+    // NOT wired here: that overlay (#ghost-overlay) only ever renders over the primary pane.
     editorSecondary.addEventListener('keydown', (e) => {
-      if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (handleEditorSmartKeydown(editorSecondary, e)) return;
+      const isTabKey = e.key === 'Tab' || (e.code === 'Tab' && !e.isComposing);
+      if (isTabKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
         applyTabIndent(editorSecondary, e);
       }
     });
@@ -8606,8 +8713,40 @@
 
   editorEl.addEventListener('paste', (e) => handleEditorPaste(e, editorEl));
 
+  // Smart Enter list continuation and selection auto-pairing shared across #editor and #editor-secondary.
+  // Zero synchronous layout reads, zero DOM queries, zero IPC calls.
+  function handleEditorSmartKeydown(ed, e) {
+    if (!ed || !e) return false;
+    if (e.isComposing || e.keyCode === 229) return false;
+
+    if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      handleZenkakuGuardOnCompositionEnd(ed);
+      syncCodeBlockIMEMode(ed);
+      if (!e.shiftKey && window.MarkdownEditing && ed.selectionStart === ed.selectionEnd) {
+        const cont = window.MarkdownEditing.computeEnterContinuation(ed.value, ed.selectionStart, ed.selectionEnd);
+        if (cont) {
+          e.preventDefault();
+          applyMarkdownEditResult(ed, cont);
+          return true;
+        }
+      }
+      return false;
+    }
+
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && ed.selectionStart < ed.selectionEnd && window.MarkdownEditing) {
+      const paired = window.MarkdownEditing.computeSelectionAutoPair(ed.value, ed.selectionStart, ed.selectionEnd, e.key);
+      if (paired) {
+        e.preventDefault();
+        applyMarkdownEditResult(ed, paired);
+        return true;
+      }
+    }
+
+    return false;
+  }
+
   // Tab / Shift+Tab indent-unindent, shared by both editor panes (see the
-  // editorSecondary keydown listener below). Ghost-text / IME-suggestion
+  // editorSecondary keydown listener above). Ghost-text / IME-suggestion
   // acceptance on Tab is intentionally NOT part of this shared function: that
   // overlay only exists for the primary editor (#ghost-overlay is a single,
   // primary-pane-only element — see ghostOverlayEl), so there is nothing for
@@ -8621,6 +8760,17 @@
     const tabSpaces = '    '; // 4 spaces for markdown indentation
 
     if (start === end) {
+      if (window.MarkdownEditing) {
+        const listIndent = window.MarkdownEditing.computeListTabIndent(val, start, end, e.shiftKey);
+        if (listIndent) {
+          if (!listIndent.noop) {
+            replaceRangeWithUndo(ed, listIndent.start, listIndent.end, listIndent.replacement);
+            ed.setSelectionRange(listIndent.selStart, listIndent.selEnd);
+            onEditorInput(ed);
+          }
+          return;
+        }
+      }
       if (!e.shiftKey) {
         // Insert 4 spaces at cursor with undo history support
         insertTextWithUndo(tabSpaces, ed);
@@ -8667,14 +8817,11 @@
     onEditorInput(ed);
   }
 
-  // Editor specific keydown (Tab key & Shift+Tab handling to keep focus inside editor)
+  // Editor specific keydown (Smart Enter/Auto-pair, Tab key & Shift+Tab handling to keep focus inside editor)
   editorEl.addEventListener('keydown', (e) => {
     hideCursorAura(false);
 
-    if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      handleZenkakuGuardOnCompositionEnd(editorEl);
-      syncCodeBlockIMEMode(editorEl);
-    }
+    if (handleEditorSmartKeydown(editorEl, e)) return;
 
     const isTabKey = e.key === 'Tab' || (e.code === 'Tab' && !e.isComposing);
     if (isTabKey) {
@@ -8964,15 +9111,18 @@
   // The width of the pinned strip, dragged at its edge: --tab-pinned-w on the page (css/style.css), kept in the browser's storage as a
   // per-person convenience. The least width and the "let go" point are TabStrip's (pinnedWidth).
   const TAB_WIDTH_KEY = 'syki-tabs-pinned-w';
-  function setPinnedWidth(px) {
-    const root = document.documentElement;
-    if (root && root.style && typeof root.style.setProperty === 'function') root.style.setProperty('--tab-pinned-w', px + 'px');
+  function syncTabResizerAria(px) {
     const handle = document.getElementById('tab-index-resizer');
-    if (handle) {
+    if (handle && window.TabStrip) {
       handle.setAttribute('aria-valuenow', String(px));
       handle.setAttribute('aria-valuemin', String(window.TabStrip.PINNED_MIN));
       handle.setAttribute('aria-valuemax', String(window.TabStrip.PINNED_MAX));
     }
+  }
+  function setPinnedWidth(px) {
+    const root = document.documentElement;
+    if (root && root.style && typeof root.style.setProperty === 'function') root.style.setProperty('--tab-pinned-w', px + 'px');
+    syncTabResizerAria(px);
   }
   function initTabResizer() {
     const handle = document.getElementById('tab-index-resizer');
@@ -8985,6 +9135,7 @@
       if (isFinite(n)) saved = TS.pinnedWidth(n).width;
     } catch (_) {}
     if (saved !== TS.PINNED_DEFAULT) setPinnedWidth(saved); // the default is the CSS's own 200px: nothing to write at start-up
+    else syncTabResizerAria(saved);
     const remember = (px) => { try { localStorage.setItem(TAB_WIDTH_KEY, String(px)); } catch (_) {} };
 
     let dragging = false;
@@ -12250,6 +12401,7 @@ OUTPUT FORMAT:
         iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="8 6 3 12 8 18"/><polyline points="16 6 21 12 16 18"/><line x1="14" y1="4" x2="10" y2="20"/></svg>',
         action: () => executeToggleComment(getActiveEditor())
       },
+      ...markdownFormatPaletteCommands(),
       {
         id: 'cmd_export_plain',
         title: t('cmdPaletteExportPlain'),
@@ -13758,6 +13910,21 @@ OUTPUT FORMAT:
         if (!e.repeat) executeToggleComment(activeEl);
         return;
       }
+
+      // Markdown formatting shortcuts (fast-path skips plain typing without modifiers to protect typingP95Ms).
+      if (!e.isComposing && e.keyCode !== 229 && (e.ctrlKey || e.metaKey || e.altKey || (e.key && e.key.length > 1))) {
+        const sc = config.shortcuts;
+        if (sc) {
+          for (let i = 0; i < MARKDOWN_FORMAT_ACTIONS.length; i++) {
+            const act = MARKDOWN_FORMAT_ACTIONS[i];
+            if (matchShortcut(e, sc[act])) {
+              e.preventDefault();
+              if (!e.repeat) executeMarkdownFormat(activeEl, act);
+              return;
+            }
+          }
+        }
+      }
     }
 
     // Escape priority order: Ghost / IME suggestion -> Inline prompt -> CLI filter -> Find bar -> Modals -> Zen mode
@@ -14032,9 +14199,12 @@ OUTPUT FORMAT:
   }
 
   let submenuCloseTimer = null;
+  let formatSubmenuCloseTimer = null;
+  let contextMenuTargetEditor = null;
 
   function showTabsSubmenu(opts) {
     clearTimeout(submenuCloseTimer);
+    hideFormatSubmenu(true);
     const item = document.getElementById('ctx-switch-tab');
     const submenu = document.getElementById('ctx-tabs-submenu');
     if (!item || !submenu) return;
@@ -14102,6 +14272,82 @@ OUTPUT FORMAT:
     });
   }
 
+  function showFormatSubmenu(opts) {
+    clearTimeout(formatSubmenuCloseTimer);
+    hideTabsSubmenu(true);
+    const item = document.getElementById('ctx-format');
+    const submenu = document.getElementById('ctx-format-submenu');
+    if (!item || !submenu) return;
+
+    submenu.classList.remove('hidden');
+    item.setAttribute('aria-expanded', 'true');
+    const itemRect = item.getBoundingClientRect();
+    const subWidth = submenu.offsetWidth || 210;
+    const subHeight = submenu.offsetHeight || 280;
+    const pad = 8;
+
+    let left = itemRect.right - 2;
+    if (left + subWidth > window.innerWidth - pad) {
+      left = Math.max(pad, itemRect.left - subWidth + 2);
+    }
+
+    let top = itemRect.top - 4;
+    if (top + subHeight > window.innerHeight - pad) {
+      top = Math.max(pad, window.innerHeight - subHeight - pad);
+    }
+
+    submenu.style.left = `${left}px`;
+    submenu.style.top = `${top}px`;
+
+    if (window.MenuA11y) {
+      if (opts && opts.focus) {
+        window.MenuA11y.openMenu(submenu, { focus: true });
+      } else {
+        window.MenuA11y.syncMenu(submenu);
+      }
+    }
+  }
+
+  function hideFormatSubmenu(immediate) {
+    const submenu = document.getElementById('ctx-format-submenu');
+    const item = document.getElementById('ctx-format');
+    if (!submenu) return;
+    clearTimeout(formatSubmenuCloseTimer);
+    if (immediate) {
+      submenu.classList.add('hidden');
+      if (item) item.setAttribute('aria-expanded', 'false');
+    } else {
+      formatSubmenuCloseTimer = setTimeout(() => {
+        submenu.classList.add('hidden');
+        if (item) item.setAttribute('aria-expanded', 'false');
+      }, 180);
+    }
+  }
+
+  const formatMenuItem = document.getElementById('ctx-format');
+  const formatSubmenuEl = document.getElementById('ctx-format-submenu');
+  if (formatMenuItem && formatSubmenuEl) {
+    formatMenuItem.addEventListener('mouseenter', () => showFormatSubmenu({ focus: false }));
+    formatMenuItem.addEventListener('mouseleave', () => hideFormatSubmenu(false));
+    formatSubmenuEl.addEventListener('mouseenter', () => clearTimeout(formatSubmenuCloseTimer));
+    formatSubmenuEl.addEventListener('mouseleave', () => hideFormatSubmenu(false));
+    formatSubmenuEl.querySelectorAll('.submenu-item[data-format-action]').forEach((el) => {
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const act = el.getAttribute('data-format-action');
+        const targetEd = contextMenuTargetEditor || getActiveEditor();
+        hideAllContextMenus();
+        executeMarkdownFormat(targetEd, act);
+      });
+    });
+  }
+  if (window.MenuA11y && typeof window.MenuA11y.registerSubmenuHandlers === 'function') {
+    window.MenuA11y.registerSubmenuHandlers('ctx-format', {
+      open: showFormatSubmenu,
+      close: hideFormatSubmenu
+    });
+  }
+
   function syncTabsSubmenu() {
     const submenu = document.getElementById('ctx-tabs-submenu');
     const item = document.getElementById('ctx-switch-tab');
@@ -14166,7 +14412,8 @@ OUTPUT FORMAT:
       return window.MenuA11y.hasOpenMenu(document);
     }
     const sub = document.getElementById('ctx-tabs-submenu');
-    return [contextMenu, tabContextMenu, agentTabContextMenu, statusContextMenu, sub]
+    const fmtSub = document.getElementById('ctx-format-submenu');
+    return [contextMenu, tabContextMenu, agentTabContextMenu, statusContextMenu, sub, fmtSub]
       .some((m) => m && !m.classList.contains('hidden'));
   }
 
@@ -14213,6 +14460,7 @@ OUTPUT FORMAT:
       if (agentTabContextMenu) agentTabContextMenu.classList.add('hidden');
       if (statusContextMenu) statusContextMenu.classList.add('hidden');
       hideTabsSubmenu(true);
+      hideFormatSubmenu(true);
     }
   }
 
@@ -14349,6 +14597,13 @@ OUTPUT FORMAT:
   function openContextMenuForTarget(target, x, y, openerEl) {
     const resolvedTarget = target || document.activeElement || editorEl;
     const resolvedOpener = openerEl !== undefined ? openerEl : document.activeElement;
+    if (resolvedTarget === editorSecondary || (editorSecondary && resolvedOpener === editorSecondary)) {
+      contextMenuTargetEditor = editorSecondary;
+    } else if (resolvedTarget === editorEl || resolvedOpener === editorEl) {
+      contextMenuTargetEditor = editorEl;
+    } else {
+      contextMenuTargetEditor = getActiveEditor();
+    }
     if (agentBridge) agentBridge.captureEditorSelection();
     hideAllContextMenus({ clearOpener: false });
 
@@ -14420,12 +14675,14 @@ OUTPUT FORMAT:
 
   window.addEventListener('click', (e) => {
     const subEl = document.getElementById('ctx-tabs-submenu');
+    const fmtSubEl = document.getElementById('ctx-format-submenu');
     const inCtx = contextMenu && contextMenu.contains(e.target);
     const inTabCtx = tabContextMenu && tabContextMenu.contains(e.target);
     const inAgentTabCtx = agentTabContextMenu && agentTabContextMenu.contains(e.target);
     const inStatCtx = statusContextMenu && statusContextMenu.contains(e.target);
     const inSub = subEl && subEl.contains(e.target);
-    if (!inCtx && !inTabCtx && !inAgentTabCtx && !inStatCtx && !inSub) {
+    const inFmtSub = fmtSubEl && fmtSubEl.contains(e.target);
+    if (!inCtx && !inTabCtx && !inAgentTabCtx && !inStatCtx && !inSub && !inFmtSub) {
       hideAllContextMenus();
     }
   });
@@ -15262,15 +15519,15 @@ OUTPUT FORMAT:
         contextMenu,
         tabBtnGeneral: getTabBtnGeneral(),
         tabBtnModel: getTabBtnModel(),
-        tabBtnAgent: getTabBtnAgent(),
-        tabBtnSync: getTabBtnSync(),
+        tabBtnMedia: getTabBtnMedia(),
+        tabBtnTools: getTabBtnTools(),
         tabBtnShortcuts: getTabBtnShortcuts(),
         paneGeneral: getPaneGeneral(),
         paneText: getPaneText(),
         paneImage: getPaneImage(),
         paneModel: getPaneModel(),
-        paneAgent: getPaneAgent(),
-        paneSync: getPaneSync(),
+        paneMedia: getPaneMedia(),
+        paneTools: getPaneTools(),
         paneShortcuts: getPaneShortcuts(),
       }),
       getRecordingAction: () => activeRecordingAction,
@@ -15295,6 +15552,7 @@ OUTPUT FORMAT:
       updateShortcutLabels: () => updateShortcutLabels(),
       refreshSendToStatus: () => refreshSendToStatus(),
       refreshFileTypesStatus: () => refreshFileTypesStatus(),
+      refreshPiiFilterLocalUi: () => refreshPiiFilterLocalUi(),
       applyLanguage: () => applyLanguage(),
       applyTheme: () => applyTheme(),
       applyChromeLayout: () => applyChromeLayout(),
@@ -15521,6 +15779,22 @@ OUTPUT FORMAT:
     if (askScEl) askScEl.textContent = config.shortcuts.inlinePrompt ? formatShortcutForDisplay(config.shortcuts.inlinePrompt) : '';
     const commandBarScEl = document.getElementById('sc-ctx-command-bar');
     if (commandBarScEl) commandBarScEl.textContent = config.shortcuts.commandBar ? formatShortcutForDisplay(config.shortcuts.commandBar) : '';
+
+    const setFormatLabel = (id, key) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = config.shortcuts[key] ? formatShortcutForDisplay(config.shortcuts[key]) : '';
+    };
+    setFormatLabel('sc-ctx-fmt-bold', 'formatBold');
+    setFormatLabel('sc-ctx-fmt-italic', 'formatItalic');
+    setFormatLabel('sc-ctx-fmt-strikethrough', 'formatStrikethrough');
+    setFormatLabel('sc-ctx-fmt-inline-code', 'formatInlineCode');
+    setFormatLabel('sc-ctx-fmt-link', 'formatLink');
+    setFormatLabel('sc-ctx-fmt-h1', 'formatHeading1');
+    setFormatLabel('sc-ctx-fmt-h2', 'formatHeading2');
+    setFormatLabel('sc-ctx-fmt-h3', 'formatHeading3');
+    setFormatLabel('sc-ctx-fmt-bullet-list', 'formatBulletList');
+    setFormatLabel('sc-ctx-fmt-ordered-list', 'formatOrderedList');
+    setFormatLabel('sc-ctx-fmt-task-list', 'formatTaskList');
 
     const getSc = (key, fallback) => formatShortcutForDisplay((config.shortcuts && config.shortcuts[key]) || fallback);
     // The i18n titles already end in a default "(Ctrl+O)": drop it before appending the configured one.
@@ -15822,6 +16096,25 @@ OUTPUT FORMAT:
         { key: 'gotoLine', labelKey: 'shortcutActionGotoLine' },
         { key: 'quickPick', labelKey: 'shortcutActionQuickPick' },
         { key: 'insertDate', labelKey: 'shortcutActionInsertDate' }
+      ]
+    },
+    {
+      titleKey: 'shortcutGroupFormat',
+      actions: [
+        { key: 'formatBold', labelKey: 'shortcutActionFormatBold' },
+        { key: 'formatItalic', labelKey: 'shortcutActionFormatItalic' },
+        { key: 'formatStrikethrough', labelKey: 'shortcutActionFormatStrikethrough' },
+        { key: 'formatInlineCode', labelKey: 'shortcutActionFormatInlineCode' },
+        { key: 'formatLink', labelKey: 'shortcutActionFormatLink' },
+        { key: 'formatHeading1', labelKey: 'shortcutActionFormatHeading1' },
+        { key: 'formatHeading2', labelKey: 'shortcutActionFormatHeading2' },
+        { key: 'formatHeading3', labelKey: 'shortcutActionFormatHeading3' },
+        { key: 'formatHeading4', labelKey: 'shortcutActionFormatHeading4' },
+        { key: 'formatHeading5', labelKey: 'shortcutActionFormatHeading5' },
+        { key: 'formatHeading6', labelKey: 'shortcutActionFormatHeading6' },
+        { key: 'formatBulletList', labelKey: 'shortcutActionFormatBulletList' },
+        { key: 'formatOrderedList', labelKey: 'shortcutActionFormatOrderedList' },
+        { key: 'formatTaskList', labelKey: 'shortcutActionFormatTaskList' }
       ]
     },
     {
@@ -16562,7 +16855,9 @@ OUTPUT FORMAT:
     refreshDecisionLocalUi();
     if (typeof refreshLiteLocalUi === 'function') refreshLiteLocalUi();
     syncPiiMaskSettingsUi();
-    refreshPiiFilterLocalUi();
+    if (window.SettingsCompact && window.SettingsCompact.refreshBadges) {
+      window.SettingsCompact.refreshBadges(document);
+    }
   }
 
   let piiMaskUiBound = false;
@@ -17292,16 +17587,16 @@ OUTPUT FORMAT:
     if (!modal) return;
     settingsControlsBound = true;
 
-    // Settings Tab Switching (5-tab architecture: general, model, agent, sync, shortcuts)
+    // Settings Tab Switching (5-tab architecture: general, model, media, tools, shortcuts)
     const tabBtnGeneral = getTabBtnGeneral();
     const tabBtnModel = getTabBtnModel();
-    const tabBtnAgent = getTabBtnAgent();
-    const tabBtnSync = getTabBtnSync();
+    const tabBtnMedia = getTabBtnMedia();
+    const tabBtnTools = getTabBtnTools();
     const tabBtnShortcuts = getTabBtnShortcuts();
     if (tabBtnGeneral) tabBtnGeneral.onclick = () => switchSettingsTab('general');
     if (tabBtnModel) tabBtnModel.onclick = () => switchSettingsTab('model');
-    if (tabBtnAgent) tabBtnAgent.onclick = () => switchSettingsTab('agent');
-    if (tabBtnSync) tabBtnSync.onclick = () => switchSettingsTab('sync');
+    if (tabBtnMedia) tabBtnMedia.onclick = () => switchSettingsTab('media');
+    if (tabBtnTools) tabBtnTools.onclick = () => switchSettingsTab('tools');
     if (tabBtnShortcuts) tabBtnShortcuts.onclick = () => switchSettingsTab('shortcuts');
 
     const btnBrowseNoteDir = document.getElementById('btn-browse-note-dir');

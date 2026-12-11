@@ -27,6 +27,12 @@ export default {
     const chk0 = await s.ev("document.getElementById('cfg-pii-enabled').checked");
     assert.equal(chk0, false);
 
+    // Cloud Pre-Send Sensitive Masking starts collapsed with a live OFF badge
+    await s.ev(`(function () {
+      var box = document.getElementById('cfg-pii-mask-box');
+      var det = box && box.closest('details.settings-section');
+      if (det && !det.open) det.open = true;
+    })()`);
     await click(s, 'cfg-pii-enabled');
     await s.waitFor("document.getElementById('cfg-pii-enabled').checked === true");
     await click(s, 'btn-save-settings');
