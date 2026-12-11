@@ -1,0 +1,239 @@
+// Regression tests for frontend/js/i18n.js:
+// - Rejects duplicate translation keys within any locale block (I18N.en, I18N.ja, ...).
+// - Verifies I18N.en and I18N.ja define identical key sets with string values.
+// - Checks active runtime strings for previously shadowed keys.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const I18N_PATH = path.join(__dirname, 'i18n.js');
+
+/**
+ * Tokenize JS source into structural tokens while skipping whitespace and comments.
+ * Returns tokens of kind: 'ident', 'string', 'punct' (only '{', '}', ':', ',').
+ */
+function tokenizeI18nObject(source) {
+  const tokens = [];
+  let i = 0;
+  let line = 1;
+  const len = source.length;
+
+  while (i < len) {
+    const ch = source[i];
+
+    // Whitespace
+    if (ch === '\n') {
+      line++;
+      i++;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      i++;
+      continue;
+    }
+
+    // Line comment
+    if (ch === '/' && source[i + 1] === '/') {
+      i += 2;
+      while (i < len && source[i] !== '\n') i++;
+      continue;
+    }
+
+    // Block comment
+    if (ch === '/' && source[i + 1] === '*') {
+      i += 2;
+      while (i < len && !(source[i] === '*' && source[i + 1] === '/')) {
+        if (source[i] === '\n') line++;
+        i++;
+      }
+      i += 2;
+      continue;
+    }
+
+    // String or template literal
+    if (ch === '"' || ch === "'" || ch === '`') {
+      const quote = ch;
+      const startLine = line;
+      let value = '';
+      i++;
+      while (i < len && source[i] !== quote) {
+        if (source[i] === '\\') {
+          if (i + 1 < len) {
+            if (source[i + 1] === '\n') line++;
+            value += source[i] + source[i + 1];
+            i += 2;
+            continue;
+          }
+        }
+        if (source[i] === '\n') line++;
+        value += source[i];
+        i++;
+      }
+      i++; // closing quote
+      tokens.push({ kind: 'string', value, line: startLine });
+      continue;
+    }
+
+    // Identifier
+    if (/[A-Za-z_$]/.test(ch)) {
+      const start = i;
+      const startLine = line;
+      while (i < len && /[A-Za-z0-9_$]/.test(source[i])) i++;
+      tokens.push({ kind: 'ident', value: source.slice(start, i), line: startLine });
+      continue;
+    }
+
+    // Punctuation relevant to object literals
+    if (ch === '{' || ch === '}' || ch === ':' || ch === ',') {
+      tokens.push({ kind: 'punct', value: ch, line });
+      i++;
+      continue;
+    }
+
+    i++;
+  }
+
+  return tokens;
+}
+
+/**
+ * Parse the `const I18N = { ... }` object literal and detect duplicate keys
+ * in each locale object (depth 2) as well as duplicate locale blocks (depth 1).
+ */
+function findDuplicateLocaleKeys(source) {
+  const tokens = tokenizeI18nObject(source);
+
+  // Locate `I18N` followed by `{`
+  let idx = tokens.findIndex((t) => t.kind === 'ident' && t.value === 'I18N');
+  assert.ok(idx !== -1, 'Expected I18N declaration in i18n source');
+  while (idx < tokens.length && !(tokens[idx].kind === 'punct' && tokens[idx].value === '{')) {
+    idx++;
+  }
+  assert.ok(idx < tokens.length, 'Expected opening brace for I18N object');
+
+  const duplicates = [];
+  const localeSeen = new Map();
+  const localeKeys = {};
+  let depth = 0;
+  let currentLocale = null;
+
+  for (let i = idx; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok.kind === 'punct' && tok.value === '{') {
+      depth++;
+      continue;
+    }
+    if (tok.kind === 'punct' && tok.value === '}') {
+      if (depth === 2) {
+        currentLocale = null;
+      }
+      depth--;
+      if (depth === 0) break;
+      continue;
+    }
+
+    const next = tokens[i + 1];
+    const isKey = (tok.kind === 'ident' || tok.kind === 'string') &&
+      next && next.kind === 'punct' && next.value === ':';
+
+    if (!isKey) continue;
+
+    if (depth === 1) {
+      currentLocale = tok.value;
+      if (localeSeen.has(currentLocale)) {
+        duplicates.push({
+          locale: '<root>',
+          key: currentLocale,
+          firstLine: localeSeen.get(currentLocale),
+          duplicateLine: tok.line,
+        });
+      } else {
+        localeSeen.set(currentLocale, tok.line);
+        localeKeys[currentLocale] = new Map();
+      }
+    } else if (depth === 2 && currentLocale) {
+      const seen = localeKeys[currentLocale];
+      if (seen.has(tok.value)) {
+        duplicates.push({
+          locale: currentLocale,
+          key: tok.value,
+          firstLine: seen.get(tok.value),
+          duplicateLine: tok.line,
+        });
+      } else {
+        seen.set(tok.value, tok.line);
+      }
+    }
+  }
+
+  return { duplicates, localeKeys };
+}
+
+// 0. Self-test: verify duplicate detector catches duplicates in both locales
+{
+  const synthetic = `const I18N = {
+    en: {
+      foo: "first",
+      // comment with foo: "ignored"
+      bar: "value with { brace }",
+      foo: "second",
+    },
+    ja: {
+      "baz": "1",
+      baz: "2",
+    }
+  };`;
+  const { duplicates } = findDuplicateLocaleKeys(synthetic);
+  assert.equal(duplicates.length, 2, 'duplicate detector must catch synthetic duplicate keys');
+  assert.equal(duplicates[0].locale, 'en');
+  assert.equal(duplicates[0].key, 'foo');
+  assert.equal(duplicates[1].locale, 'ja');
+  assert.equal(duplicates[1].key, 'baz');
+}
+
+// 1. Parse frontend/js/i18n.js and reject any duplicate keys in I18N.en / I18N.ja
+const source = fs.readFileSync(I18N_PATH, 'utf8');
+const { duplicates, localeKeys } = findDuplicateLocaleKeys(source);
+assert.deepEqual(
+  duplicates,
+  [],
+  `Duplicate i18n keys found:\n${duplicates.map((d) => `  ${d.locale}.${d.key} (lines ${d.firstLine} and ${d.duplicateLine})`).join('\n')}`
+);
+assert.ok(localeKeys.en && localeKeys.en.size > 0, 'I18N.en must contain translation keys');
+assert.ok(localeKeys.ja && localeKeys.ja.size > 0, 'I18N.ja must contain translation keys');
+
+// 2. Evaluate frontend/js/i18n.js and verify equal key sets & string values
+const I18N = vm.runInNewContext(`${source}\n;I18N;`, {});
+assert.ok(I18N && typeof I18N === 'object', 'I18N must evaluate to an object');
+
+const enKeys = Object.keys(I18N.en).sort();
+const jaKeys = Object.keys(I18N.ja).sort();
+const enSet = new Set(enKeys);
+const jaSet = new Set(jaKeys);
+const onlyInEn = enKeys.filter((k) => !jaSet.has(k));
+const onlyInJa = jaKeys.filter((k) => !enSet.has(k));
+
+assert.deepEqual(onlyInEn, [], `Keys present in I18N.en but missing in I18N.ja: ${onlyInEn.join(', ')}`);
+assert.deepEqual(onlyInJa, [], `Keys present in I18N.ja but missing in I18N.en: ${onlyInJa.join(', ')}`);
+assert.equal(enKeys.length, localeKeys.en.size, 'Parsed en key count must match runtime I18N.en key count');
+assert.equal(jaKeys.length, localeKeys.ja.size, 'Parsed ja key count must match runtime I18N.ja key count');
+
+for (const locale of ['en', 'ja']) {
+  for (const [key, val] of Object.entries(I18N[locale])) {
+    assert.equal(typeof val, 'string', `I18N.${locale}.${key} must be a string`);
+  }
+}
+
+// 3. Verify active runtime strings for the previously shadowed keys
+assert.equal(I18N.en.tabShortcuts, 'Shortcuts');
+assert.equal(I18N.en.cliError, 'CLI error: {err}');
+assert.equal(I18N.en.cliModelHint, 'Blank = use the Text model from the AI Models tab.');
+assert.equal(I18N.en.autoMaxTokensLabel, 'Ghost Text Max Tokens (5–100, default 30):');
+
+assert.equal(I18N.ja.tabShortcuts, 'ショートカット');
+assert.equal(I18N.ja.cliError, 'CLIエラー: {err}');
+assert.equal(I18N.ja.cliModelHint, '空欄なら『AIモデル』タブのテキスト用モデルを使います');
+assert.equal(I18N.ja.autoMaxTokensLabel, '入力予測 最大トークン数 (5–100, 既定30):');
+
+console.log(`PASS: i18n_test (0 duplicate keys, ${enKeys.length} en/ja keys in parity, active strings verified)`);

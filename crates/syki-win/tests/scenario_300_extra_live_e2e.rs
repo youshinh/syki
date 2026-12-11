@@ -607,7 +607,6 @@ fn run_scenario_300_extra_rust_live() {
     });
 
     rec.run("S286", "resolveDroppedFile サイズ一致解決", || {
-        let p = root.join("s279_empty.md");
         let r = state.dispatch(&rpc_req("s286", "resolveDroppedFile", json!(["s279_empty.md", 0, 0, root.to_string_lossy()])));
         if !r.ok { return Err(format!("{:?}", r.error)); }
         Ok(format!("resolved={:?}", r.result))

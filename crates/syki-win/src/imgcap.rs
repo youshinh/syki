@@ -11,7 +11,7 @@ use windows::Win32::Graphics::Gdi::{
     GetStockObject, InvalidateRect, LineTo, MoveToEx, Rectangle, ReleaseDC, RoundRect,
     SelectObject, SetBkMode, SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLEARTYPE_QUALITY,
     CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE,
-    DT_VCENTER, FF_SWISS, HBRUSH, HGDIOBJ, NULL_BRUSH, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID,
+    DT_VCENTER, FF_SWISS, HGDIOBJ, NULL_BRUSH, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID,
     SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
@@ -65,7 +65,7 @@ pub fn bgra_top_down_to_png(bgra: &[u8], width: u32, height: u32) -> Result<Vec<
         return Err("bgra buffer too small".to_string());
     }
     let mut rgba = Vec::with_capacity(expected);
-    for px in bgra[..expected].chunks_exact(4) {
+    for px in bgra[..expected].as_chunks::<4>().0 {
         rgba.push(px[2]); // R
         rgba.push(px[1]); // G
         rgba.push(px[0]); // B

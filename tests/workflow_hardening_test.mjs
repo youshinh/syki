@@ -139,11 +139,32 @@ steps:
 {
   const ci = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
   assert.match(ci, /^permissions:\r?\n  contents: read/m, 'ci.yml must set top-level contents: read');
-  const buildJobMatch = /  build-and-test:[\s\S]*?(?=\r?\n  commit-perf-history:)/.exec(ci);
-  assert.ok(buildJobMatch, 'ci.yml must define build-and-test before commit-perf-history');
-  assert.doesNotMatch(buildJobMatch[0], /contents:\s*write/, 'build-and-test must remain read-only');
-  assert.match(ci, /  commit-perf-history:\r?\n    needs: build-and-test/);
-  assert.match(ci, /  publish-release:\r?\n    needs: build-and-test/);
+
+  const preWriteJobsMatch = /^jobs:\r?\n([\s\S]*?)(?=\r?\n  commit-perf-history:)/m.exec(ci);
+  assert.ok(preWriteJobsMatch, 'ci.yml must define verification jobs before commit-perf-history');
+  const preWriteBlock = preWriteJobsMatch[1];
+  for (const jobName of ['node-checks', 'build-and-test', 'smoke-tests', 'perf-and-cli-gates']) {
+    assert.match(
+      preWriteBlock,
+      new RegExp(`^  ${jobName}:`, 'm'),
+      `ci.yml must define ${jobName} before commit-perf-history`
+    );
+  }
+  assert.doesNotMatch(
+    preWriteBlock,
+    /contents:\s*write/,
+    'all four verification jobs must remain read-only'
+  );
+  assert.match(ci, /  smoke-tests:\r?\n    needs: build-and-test/);
+  assert.match(ci, /  perf-and-cli-gates:\r?\n    needs: build-and-test/);
+  assert.match(
+    ci,
+    /  commit-perf-history:\r?\n    needs: \[node-checks, build-and-test, smoke-tests, perf-and-cli-gates\]/
+  );
+  assert.match(
+    ci,
+    /  publish-release:\r?\n    needs: \[node-checks, build-and-test, smoke-tests, perf-and-cli-gates\]/
+  );
 
   const autotune = fs.readFileSync(
     path.join(REPO_ROOT, '.github', 'workflows', 'weekly-autotune.yml'),

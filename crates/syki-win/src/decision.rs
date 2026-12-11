@@ -18,10 +18,10 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Digest;
-use syki_core::rpc::RpcEvent;
 
 use crate::ghost::{GHOST_RUNTIME_SHA256, GHOST_RUNTIME_SIZE, GHOST_RUNTIME_URL};
 use crate::llm::{DecisionChoice, DecisionConfig, DecisionResult, LlmConfig};
+use crate::model_installer::{self, InstallState, VerifiedFileStep, VerifiedZipStep};
 use crate::rpc_dispatch::EventSender;
 
 pub const DECISION_MODEL_ID: &str = "syki-decision-v2";
@@ -50,8 +50,7 @@ const IDLE_SLEEP_SECS: u64 = 300;
 const HEALTH_POLL_TIMEOUT_MS: u64 = 15_000;
 const SEL_MAX_CHARS: usize = 90;
 
-static INSTALL_CANCELLED: AtomicBool = AtomicBool::new(false);
-static INSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+static INSTALL_STATE: InstallState = InstallState::new();
 static IDLE_WATCHER_STARTED: AtomicBool = AtomicBool::new(false);
 
 struct DecisionServerState {
@@ -897,7 +896,7 @@ pub fn get_decision_status(data_dir: &Path) -> Value {
         "installed": installed,
         "runtimeInstalled": runtime_installed,
         "modelInstalled": model_installed,
-        "installing": INSTALL_IN_PROGRESS.load(Ordering::Acquire),
+        "installing": INSTALL_STATE.is_in_progress(),
         "running": running,
         "port": port,
         "dir": dir.to_string_lossy(),
@@ -919,7 +918,7 @@ pub fn get_decision_status(data_dir: &Path) -> Value {
 }
 
 pub fn cancel_decision_install() {
-    INSTALL_CANCELLED.store(true, Ordering::Release);
+    INSTALL_STATE.cancel();
 }
 
 pub fn remove_decision(data_dir: &Path) -> Result<(), String> {
@@ -933,139 +932,93 @@ pub fn remove_decision(data_dir: &Path) -> Result<(), String> {
 
 /// Downloads and verifies `syki-decision-v1-IQ3_XXS.gguf` (and `llama-server.exe` if absent).
 pub fn install_decision_async(data_dir: PathBuf, req_id: String, sender: Option<EventSender>) {
-    if INSTALL_IN_PROGRESS
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        if let Some(ref tx) = sender {
-            tx(RpcEvent {
-                topic: "decision:install".to_string(),
-                payload: json!({
-                    "reqId": req_id,
-                    "stage": "init",
-                    "state": "error",
-                    "done": 0,
-                    "total": 0,
-                    "message": "Already installing syki-decision"
-                }),
-            });
-        }
-        return;
-    }
+    let dir = data_dir.join("decision");
+    model_installer::spawn_install(
+        &INSTALL_STATE,
+        "decision:install",
+        "Already installing syki-decision",
+        req_id,
+        sender,
+        dir,
+        move |ctx| {
+            let dir = ctx.dir();
+            let need_runtime = resolve_runtime_path(Some(&data_dir), None).is_none();
+            let need_model = !dir.join(DECISION_MODEL_FILE).is_file();
+            let grand_total = (if need_runtime { DECISION_RUNTIME_SIZE } else { 0 })
+                + (if need_model { DECISION_MODEL_SIZE } else { 0 });
+            let mut base_done = 0u64;
 
-    INSTALL_CANCELLED.store(false, Ordering::Release);
-    std::thread::spawn(move || {
-        struct ResetGuard;
-        impl Drop for ResetGuard {
-            fn drop(&mut self) {
-                INSTALL_IN_PROGRESS.store(false, Ordering::Release);
-            }
-        }
-        let _guard = ResetGuard;
-
-        let emit = |stage: &str, state: &str, done: u64, total: u64, message: &str| {
-            if let Some(ref tx) = sender {
-                tx(RpcEvent {
-                    topic: "decision:install".to_string(),
-                    payload: json!({
-                        "reqId": req_id,
-                        "stage": stage,
-                        "state": state,
-                        "done": done,
-                        "total": total,
-                        "message": message
-                    }),
-                });
-            }
-        };
-
-        let dir = data_dir.join("decision");
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            emit("init", "error", 0, 0, &e.to_string());
-            return;
-        }
-
-        let need_runtime = resolve_runtime_path(Some(&data_dir), None).is_none();
-        let need_model = !dir.join(DECISION_MODEL_FILE).is_file();
-        let grand_total = (if need_runtime { DECISION_RUNTIME_SIZE } else { 0 })
-            + (if need_model { DECISION_MODEL_SIZE } else { 0 });
-        let mut base_done = 0u64;
-
-        if need_runtime {
-            emit("runtime", "progress", 0, grand_total, "llama-server");
-            match crate::verified_download::download_and_extract_verified_zip(
-                DECISION_RUNTIME_URL,
-                DECISION_RUNTIME_SHA256,
-                DECISION_RUNTIME_SIZE,
-                "syki-decision-installer/0.1",
-                &INSTALL_CANCELLED,
-                &dir,
-                &["llama-server.exe", "*.dll", "LICENSE*"],
-                |d, _| emit("runtime", "progress", base_done + d, grand_total, "llama-server"),
-            ) {
-                Ok(()) => {
-                    if !dir.join(DECISION_RUNTIME_FILE).is_file() {
-                        emit(
+            if need_runtime {
+                if !ctx.run_verified_zip_step(
+                    "runtime",
+                    base_done,
+                    grand_total,
+                    "llama-server",
+                    &VerifiedZipStep {
+                        url: DECISION_RUNTIME_URL,
+                        expected_sha256: DECISION_RUNTIME_SHA256,
+                        expected_size: DECISION_RUNTIME_SIZE,
+                        user_agent: "syki-decision-installer/0.1",
+                        patterns: &["llama-server.exe", "*.dll", "LICENSE*"],
+                    },
+                    |d, _| {
+                        ctx.emit(
                             "runtime",
-                            "error",
-                            base_done,
+                            "progress",
+                            base_done + d,
                             grand_total,
-                            "llama-server.exe not found in runtime archive",
-                        );
-                        return;
-                    }
-                    base_done += DECISION_RUNTIME_SIZE;
-                }
-                Err(e) if e == "__CANCELED__" => {
-                    emit("runtime", "canceled", base_done, grand_total, "");
+                            "llama-server",
+                        )
+                    },
+                ) {
                     return;
                 }
-                Err(e) => {
-                    emit("runtime", "error", base_done, grand_total, &e);
+                if !dir.join(DECISION_RUNTIME_FILE).is_file() {
+                    ctx.emit(
+                        "runtime",
+                        "error",
+                        base_done,
+                        grand_total,
+                        "llama-server.exe not found in runtime archive",
+                    );
+                    return;
+                }
+                base_done += DECISION_RUNTIME_SIZE;
+            }
+
+            if need_model {
+                let tmp_model = dir.join(format!("{DECISION_MODEL_FILE}.part"));
+                let final_model = dir.join(DECISION_MODEL_FILE);
+                if !ctx.run_verified_file_step(
+                    &VerifiedFileStep {
+                        stage: "model",
+                        done: base_done,
+                        total: grand_total,
+                        label: DECISION_MODEL_FILE,
+                        url: DECISION_MODEL_URL,
+                        expected_sha256: DECISION_MODEL_SHA256,
+                        expected_size: DECISION_MODEL_SIZE,
+                        user_agent: "syki-decision-installer/0.1",
+                        tmp_path: &tmp_model,
+                        dest_path: &final_model,
+                    },
+                    |d, _| {
+                        ctx.emit(
+                            "model",
+                            "progress",
+                            base_done + d,
+                            grand_total,
+                            DECISION_MODEL_FILE,
+                        )
+                    },
+                ) {
                     return;
                 }
             }
-        }
 
-        if need_model {
-            let tmp_model = dir.join(format!("{DECISION_MODEL_FILE}.part"));
-            let final_model = dir.join(DECISION_MODEL_FILE);
-            emit(
-                "model",
-                "progress",
-                base_done,
-                grand_total,
-                DECISION_MODEL_FILE,
-            );
-            match crate::verified_download::download_verified(
-                DECISION_MODEL_URL,
-                DECISION_MODEL_SHA256,
-                DECISION_MODEL_SIZE,
-                "syki-decision-installer/0.1",
-                &INSTALL_CANCELLED,
-                Some(&tmp_model),
-                |d, _| emit("model", "progress", base_done + d, grand_total, DECISION_MODEL_FILE),
-            ) {
-                Ok(_) => {
-                    if let Err(e) = std::fs::rename(&tmp_model, &final_model) {
-                        let _ = std::fs::remove_file(&tmp_model);
-                        emit("model", "error", base_done, grand_total, &e.to_string());
-                        return;
-                    }
-                }
-                Err(e) if e == "__CANCELED__" => {
-                    emit("model", "canceled", base_done, grand_total, "");
-                    return;
-                }
-                Err(e) => {
-                    emit("model", "error", base_done, grand_total, &e);
-                    return;
-                }
-            }
-        }
-
-        emit("done", "done", grand_total, grand_total, "ready");
-    });
+            ctx.emit("done", "done", grand_total, grand_total, "ready");
+        },
+    );
 }
 
 /// Ensures the managed `syki-decision` `llama-server.exe` is running and returns `/completion` URL.

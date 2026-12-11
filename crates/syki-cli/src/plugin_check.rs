@@ -1,15 +1,14 @@
 //! Static contract checker for syki plugins (`syki-cli plugin check <path>`).
 //!
-//! Uses only the Rust standard library and `serde_json` so `syki-cli` stays lean.
+//! Shares permission allowlist and JS comment/literal parsing with `syki-core::policy`.
 
 use std::ffi::OsStr;
 use std::path::Path;
 
 use serde_json::{json, Value};
-
-const ALLOWED_EXACT_PERMISSIONS: &[&str] = &[
-    "llm", "decision", "voice", "meeting", "vision", "image", "semantic", "pty",
-];
+use syki_core::policy::{
+    extract_permissions_literal, is_allowed_permission, is_ident_byte, lex_and_strip_js_comments,
+};
 
 /// Structured result returned by [`check_plugin_file`] and serialized as JSON by the CLI.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,7 +59,7 @@ pub fn check_plugin_file(path: &Path) -> CheckReport {
         };
     }
 
-    let (stripped, syntax_errors) = lex_and_strip_comments(&source);
+    let (stripped, syntax_errors) = lex_and_strip_js_comments(&source);
     errors.extend(syntax_errors);
 
     match check_api_version(&stripped) {
@@ -89,7 +88,10 @@ pub fn check_plugin_file(path: &Path) -> CheckReport {
         errors.push("missing required `init` declaration in plugin export".to_string());
     }
 
-    let perms = extract_permissions(&stripped);
+    let perms: Vec<String> = extract_permissions_literal(&stripped)
+        .into_iter()
+        .map(|p| p.trim().to_string())
+        .collect();
     for perm in &perms {
         if !is_allowed_permission(perm) {
             errors.push(format!(
@@ -192,10 +194,6 @@ pub fn check_plugin_file(path: &Path) -> CheckReport {
     }
 }
 
-fn is_ident_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
-}
-
 enum ApiVersionStatus {
     Valid,
     Missing,
@@ -274,165 +272,6 @@ fn has_decl(source: &str, name: &str, allow_method: bool) -> bool {
     false
 }
 
-/// Strips JS line (`//`) and block (`/* */`) comments while preserving string/template literals
-/// and checking for basic syntax errors (unclosed literals/comments, unbalanced `{}`, `()`, `[]`).
-fn lex_and_strip_comments(source: &str) -> (String, Vec<String>) {
-    let bytes = source.as_bytes();
-    let mut out = String::with_capacity(source.len());
-    let mut errors = Vec::new();
-    let mut stack: Vec<(char, bool)> = Vec::new(); // (opening_delim, is_template_expr)
-    let mut i = 0;
-    let mut in_template = false;
-
-    while i < bytes.len() {
-        if in_template {
-            let b = bytes[i];
-            if b == b'\\' && i + 1 < bytes.len() {
-                out.push(b as char);
-                out.push(bytes[i + 1] as char);
-                i += 2;
-                continue;
-            }
-            if b == b'`' {
-                out.push('`');
-                in_template = false;
-                i += 1;
-                continue;
-            }
-            if b == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
-                out.push_str("${");
-                stack.push(('{', true));
-                in_template = false;
-                i += 2;
-                continue;
-            }
-            let ch = source[i..].chars().next().unwrap();
-            out.push(ch);
-            i += ch.len_utf8();
-            continue;
-        }
-
-        let b = bytes[i];
-        // Line comment
-        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
-            i += 2;
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
-            out.push(' ');
-            continue;
-        }
-        // Block comment
-        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
-            i += 2;
-            let mut closed = false;
-            while i + 1 < bytes.len() {
-                if bytes[i] == b'*' && bytes[i + 1] == b'/' {
-                    i += 2;
-                    closed = true;
-                    break;
-                }
-                if bytes[i] == b'\n' {
-                    out.push('\n');
-                }
-                i += 1;
-            }
-            if !closed {
-                // Check if last byte wasn't consumed
-                if i < bytes.len() && bytes[i] == b'\n' {
-                    out.push('\n');
-                }
-                errors.push("syntax error: unclosed block comment `/*`".to_string());
-                break;
-            }
-            out.push(' ');
-            continue;
-        }
-        // Single or double quoted string
-        if b == b'\'' || b == b'"' {
-            let quote = b;
-            out.push(quote as char);
-            i += 1;
-            let mut closed = false;
-            while i < bytes.len() {
-                let c = bytes[i];
-                if c == b'\\' && i + 1 < bytes.len() {
-                    out.push('\\');
-                    let next_ch = source[i + 1..].chars().next().unwrap();
-                    out.push(next_ch);
-                    i += 1 + next_ch.len_utf8();
-                    continue;
-                }
-                if c == quote {
-                    out.push(quote as char);
-                    i += 1;
-                    closed = true;
-                    break;
-                }
-                if c == b'\n' {
-                    break;
-                }
-                let ch = source[i..].chars().next().unwrap();
-                out.push(ch);
-                i += ch.len_utf8();
-            }
-            if !closed {
-                errors.push(format!("syntax error: unclosed string literal `{}`", quote as char));
-            }
-            continue;
-        }
-        // Template literal start
-        if b == b'`' {
-            out.push('`');
-            in_template = true;
-            i += 1;
-            continue;
-        }
-        // Delimiters
-        match b {
-            b'{' | b'(' | b'[' => {
-                stack.push((b as char, false));
-                out.push(b as char);
-                i += 1;
-            }
-            b'}' | b')' | b']' => {
-                let expected = match b {
-                    b'}' => '{',
-                    b')' => '(',
-                    b']' => '[',
-                    _ => unreachable!(),
-                };
-                match stack.pop() {
-                    Some((open, is_tmpl)) if open == expected => {
-                        if is_tmpl {
-                            in_template = true;
-                        }
-                    }
-                    _ => {
-                        errors.push(format!("syntax error: unexpected `{}`", b as char));
-                    }
-                }
-                out.push(b as char);
-                i += 1;
-            }
-            _ => {
-                let ch = source[i..].chars().next().unwrap();
-                out.push(ch);
-                i += ch.len_utf8();
-            }
-        }
-    }
-
-    if in_template {
-        errors.push("syntax error: unclosed template literal `` ` ``".to_string());
-    }
-    if let Some((open, _)) = stack.last() {
-        errors.push(format!("syntax error: unclosed delimiter `{open}`"));
-    }
-
-    (out, errors)
-}
-
 /// Folds adjacent string literal concatenations (`'a' + 'b'` -> `'ab'`, `"a" + "b"` -> `"ab"`)
 /// so obfuscated property/API access can be detected.
 fn fold_string_concatenations(source: &str) -> String {
@@ -497,74 +336,6 @@ fn fold_string_concatenations(source: &str) -> String {
     }
 
     out
-}
-
-fn extract_permissions(source: &str) -> Vec<String> {
-    let bytes = source.as_bytes();
-    let needle = b"permissions";
-    let mut results = Vec::new();
-    let mut start = 0;
-
-    while let Some(rel) = source[start..].find("permissions") {
-        let idx = start + rel;
-        let prev_ok = idx == 0 || !is_ident_byte(bytes[idx - 1]);
-        let mut cursor = idx + needle.len();
-        let next_ok = cursor >= bytes.len() || !is_ident_byte(bytes[cursor]);
-
-        if prev_ok && next_ok {
-            while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
-                cursor += 1;
-            }
-            if cursor < bytes.len() && bytes[cursor] == b':' {
-                cursor += 1;
-                while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
-                    cursor += 1;
-                }
-                if cursor < bytes.len() && bytes[cursor] == b'[' {
-                    cursor += 1;
-                    while cursor < bytes.len() && bytes[cursor] != b']' {
-                        let b = bytes[cursor];
-                        if b == b'\'' || b == b'"' {
-                            let quote = b;
-                            cursor += 1;
-                            let str_start = cursor;
-                            while cursor < bytes.len() && bytes[cursor] != quote {
-                                if bytes[cursor] == b'\\' && cursor + 1 < bytes.len() {
-                                    cursor += 2;
-                                } else {
-                                    cursor += 1;
-                                }
-                            }
-                            if cursor < bytes.len() {
-                                if let Ok(s) = std::str::from_utf8(&bytes[str_start..cursor]) {
-                                    results.push(s.to_string());
-                                }
-                                cursor += 1;
-                            }
-                        } else {
-                            cursor += 1;
-                        }
-                    }
-                }
-            }
-        }
-        start = idx + needle.len();
-    }
-
-    results
-}
-
-fn is_allowed_permission(perm: &str) -> bool {
-    if ALLOWED_EXACT_PERMISSIONS.contains(&perm) {
-        return true;
-    }
-    if let Some(prog) = perm.strip_prefix("shell:") {
-        return !prog.is_empty()
-            && prog
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
-    }
-    false
 }
 
 fn find_raw_css_colors(source: &str) -> Vec<String> {
@@ -938,5 +709,29 @@ export default {
         assert!(report.warnings.iter().any(|w| w.contains("hsl(120, 50%, 50%)")));
         assert!(report.warnings.iter().any(|w| w.contains("shell:cmd.exe")));
         assert!(report.warnings.iter().any(|w| w.contains("shell:pwsh")));
+    }
+
+    #[test]
+    fn trimmed_permissions_work_for_allowlist_warnings_and_exec_checks() {
+        let path = write_temp_plugin(
+            "plugin.js",
+            r#"
+export default {
+  id: 'trimmed-perms',
+  apiVersion: 1,
+  permissions: [' llm ', ' shell:cmd.exe '],
+  init(syki) {
+    syki.exec.llm('hello');
+    syki.exec.shell('cmd.exe', ['/c', 'echo hi']);
+  }
+};
+"#,
+        );
+        let report = check_plugin_file(&path);
+        assert!(report.ok, "expected ok, got errors: {:?}", report.errors);
+        assert!(report
+            .warnings
+            .iter()
+            .any(|w| w.contains("broad shell permission `shell:cmd.exe`")));
     }
 }

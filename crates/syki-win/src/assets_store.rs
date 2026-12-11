@@ -80,7 +80,7 @@ pub fn decode_capped_base64(input: &str, cap_bytes: usize) -> Result<Vec<u8>, St
         }
     }
     let cleaned: String = s.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-    let max_encoded_len = ((cap_bytes + 2) / 3) * 4 + 8;
+    let max_encoded_len = cap_bytes.div_ceil(3) * 4 + 8;
     if cleaned.len() > max_encoded_len {
         return Err("asset payload exceeds maximum size".to_string());
     }

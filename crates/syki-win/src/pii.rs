@@ -11,9 +11,10 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use tokenizers::Tokenizer;
+
+use crate::model_installer::{self, InstallState, StepError, VerifiedFileStep, VerifiedZipStep};
 
 pub const PII_MODEL_ID: &str = "youshinh/syki-filter";
 pub const PII_MODEL_FILE: &str = "model_int8_full.onnx";
@@ -98,8 +99,7 @@ struct LoadedPiiEngine {
 
 static ENGINE_STATE: OnceLock<Mutex<Option<LoadedPiiEngine>>> = OnceLock::new();
 static ORT_ENV: OnceLock<Mutex<Option<Environment>>> = OnceLock::new();
-static INSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
-static INSTALL_CANCELLED: AtomicBool = AtomicBool::new(false);
+static INSTALL_STATE: InstallState = InstallState::new();
 
 fn resolve_ort_dll_path(data_dir: &Path) -> Option<PathBuf> {
     if let Ok(env_path) = std::env::var("SYKI_ORT_DLL_PATH") {
@@ -267,7 +267,7 @@ fn is_ort_dll_available(data_dir: &Path) -> bool {
 pub fn get_status(data_dir: &Path) -> PiiModelStatus {
     let prod_installed = data_dir.join("pii").join(PII_MODEL_FILE).is_file()
         && data_dir.join("pii").join(PII_TOKENIZER_FILE).is_file();
-    let downloading = INSTALL_IN_PROGRESS.load(Ordering::Acquire);
+    let downloading = INSTALL_STATE.is_in_progress();
     let ort_ready = is_ort_dll_available(data_dir);
 
     match resolve_model_paths(data_dir) {
@@ -300,12 +300,7 @@ pub fn get_status(data_dir: &Path) -> PiiModelStatus {
 }
 
 pub fn cancel_install() -> bool {
-    if INSTALL_IN_PROGRESS.load(Ordering::Acquire) {
-        INSTALL_CANCELLED.store(true, Ordering::Release);
-        true
-    } else {
-        false
-    }
+    INSTALL_STATE.cancel_if_running()
 }
 
 pub fn remove_pii_filter(data_dir: &Path) -> Result<(), String> {
@@ -329,188 +324,125 @@ pub fn install_pii_filter_async(
     data_dir: PathBuf,
     sender: Option<crate::rpc_dispatch::EventSender>,
 ) {
-    use serde_json::json;
-    use syki_core::rpc::RpcEvent;
+    let dir = data_dir.join("pii");
+    model_installer::spawn_install(
+        &INSTALL_STATE,
+        "pii:install",
+        "Already installing syki-filter",
+        req_id,
+        sender,
+        dir,
+        move |ctx| {
+            let dir = ctx.dir();
 
-    if INSTALL_IN_PROGRESS
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        if let Some(ref tx) = sender {
-            tx(RpcEvent {
-                topic: "pii:install".to_string(),
-                payload: json!({
-                    "reqId": req_id,
-                    "stage": "init",
-                    "state": "error",
-                    "done": 0,
-                    "total": 0,
-                    "message": "Already installing syki-filter"
-                }),
-            });
-        }
-        return;
-    }
-
-    INSTALL_CANCELLED.store(false, Ordering::Release);
-    std::thread::spawn(move || {
-        struct ResetGuard;
-        impl Drop for ResetGuard {
-            fn drop(&mut self) {
-                INSTALL_IN_PROGRESS.store(false, Ordering::Release);
+            if !is_ort_dll_available(&data_dir) {
+                ctx.emit("runtime", "progress", 0, PII_MODEL_SIZE, "onnxruntime.dll");
+                let runtime_sources: [(&str, &str, [&str; 2]); 2] = [
+                    (
+                        ORT_RUNTIME_NUGET_URL,
+                        ORT_RUNTIME_NUGET_SHA256,
+                        [
+                            "runtimes/win-x64/native/onnxruntime.dll",
+                            "runtimes/win-x64/native/onnxruntime_providers_shared.dll",
+                        ],
+                    ),
+                    (
+                        ORT_RUNTIME_URL,
+                        ORT_RUNTIME_SHA256,
+                        ["onnxruntime.dll", "onnxruntime_providers_shared.dll"],
+                    ),
+                ];
+                let mut runtime_ok = false;
+                let mut last_err = String::new();
+                for (url, expected_sha256, patterns) in runtime_sources {
+                    match ctx.download_verified_zip(
+                        &VerifiedZipStep {
+                            url,
+                            expected_sha256,
+                            expected_size: 123_371_574,
+                            user_agent: "syki-filter-installer/1.0",
+                            patterns: &patterns,
+                        },
+                        |done, total| {
+                            let tot = if total > 0 { total } else { 123_371_574 };
+                            ctx.emit("runtime", "progress", done, tot, "onnxruntime.dll");
+                        },
+                    ) {
+                        Ok(()) => {
+                            runtime_ok = true;
+                            break;
+                        }
+                        Err(StepError::Canceled) => {
+                            ctx.emit("runtime", "canceled", 0, PII_MODEL_SIZE, "");
+                            return;
+                        }
+                        Err(StepError::Failed(e)) => {
+                            last_err = e;
+                        }
+                    }
+                }
+                if !runtime_ok {
+                    ctx.emit("runtime", "error", 0, PII_MODEL_SIZE, &last_err);
+                    return;
+                }
             }
-        }
-        let _guard = ResetGuard;
 
-        let emit = |stage: &str, state: &str, done: u64, total: u64, message: &str| {
-            if let Some(ref tx) = sender {
-                tx(RpcEvent {
-                    topic: "pii:install".to_string(),
-                    payload: json!({
-                        "reqId": req_id,
-                        "stage": stage,
-                        "state": state,
-                        "done": done,
-                        "total": total,
-                        "message": message
-                    }),
-                });
-            }
-        };
-
-        let dir = data_dir.join("pii");
-        if let Err(e) = fs::create_dir_all(&dir) {
-            emit("init", "error", 0, 0, &e.to_string());
-            return;
-        }
-
-        if !is_ort_dll_available(&data_dir) {
-            emit("runtime", "progress", 0, PII_MODEL_SIZE, "onnxruntime.dll");
-            let runtime_sources: [(&str, &str, [&str; 2]); 2] = [
-                (
-                    ORT_RUNTIME_NUGET_URL,
-                    ORT_RUNTIME_NUGET_SHA256,
-                    [
-                        "runtimes/win-x64/native/onnxruntime.dll",
-                        "runtimes/win-x64/native/onnxruntime_providers_shared.dll",
-                    ],
-                ),
-                (
-                    ORT_RUNTIME_URL,
-                    ORT_RUNTIME_SHA256,
-                    ["onnxruntime.dll", "onnxruntime_providers_shared.dll"],
-                ),
-            ];
-            let mut runtime_ok = false;
-            let mut last_err = String::new();
-            for (url, expected_sha256, patterns) in runtime_sources {
-                match crate::verified_download::download_and_extract_verified_zip(
-                    url,
-                    expected_sha256,
-                    123_371_574,
-                    "syki-filter-installer/1.0",
-                    &INSTALL_CANCELLED,
-                    &dir,
-                    &patterns,
-                    |done, total| {
-                        let tot = if total > 0 { total } else { 123_371_574 };
-                        emit("runtime", "progress", done, tot, "onnxruntime.dll");
+            for (fname, url, expected_sha256) in [
+                (PII_MANIFEST_FILE, PII_MANIFEST_URL, PII_MANIFEST_SHA256),
+                (PII_TOKENIZER_FILE, PII_TOKENIZER_URL, PII_TOKENIZER_SHA256),
+            ] {
+                let tmp = dir.join(format!(".{fname}.tmp"));
+                let dest = dir.join(fname);
+                if !ctx.run_verified_file_step(
+                    &VerifiedFileStep {
+                        stage: "metadata",
+                        done: 0,
+                        total: PII_MODEL_SIZE,
+                        label: fname,
+                        url,
+                        expected_sha256,
+                        expected_size: 0,
+                        user_agent: "syki-filter-installer/1.0",
+                        tmp_path: &tmp,
+                        dest_path: &dest,
                     },
+                    |_, _| {},
                 ) {
-                    Ok(()) => {
-                        runtime_ok = true;
-                        break;
-                    }
-                    Err(e) if e == "__CANCELED__" => {
-                        emit("runtime", "canceled", 0, PII_MODEL_SIZE, "");
-                        return;
-                    }
-                    Err(e) => {
-                        last_err = e;
-                    }
+                    return;
                 }
             }
-            if !runtime_ok {
-                emit("runtime", "error", 0, PII_MODEL_SIZE, &last_err);
-                return;
-            }
-        }
 
-        for (fname, url, expected_sha256) in [
-            (PII_MANIFEST_FILE, PII_MANIFEST_URL, PII_MANIFEST_SHA256),
-            (PII_TOKENIZER_FILE, PII_TOKENIZER_URL, PII_TOKENIZER_SHA256),
-        ] {
-            let tmp = dir.join(format!(".{fname}.tmp"));
-            emit("metadata", "progress", 0, PII_MODEL_SIZE, fname);
-            match crate::verified_download::download_verified(
-                url,
-                expected_sha256,
-                0,
-                "syki-filter-installer/1.0",
-                &INSTALL_CANCELLED,
-                Some(&tmp),
-                |_, _| {},
+            let model_tmp = dir.join(".syki-filter.onnx.tmp");
+            let dest = dir.join(PII_MODEL_FILE);
+            if !ctx.run_verified_file_step(
+                &VerifiedFileStep {
+                    stage: "model",
+                    done: 0,
+                    total: PII_MODEL_SIZE,
+                    label: PII_MODEL_FILE,
+                    url: PII_MODEL_URL,
+                    expected_sha256: PII_MODEL_SHA256,
+                    expected_size: PII_MODEL_SIZE,
+                    user_agent: "syki-filter-installer/1.0",
+                    tmp_path: &model_tmp,
+                    dest_path: &dest,
+                },
+                |done, total| {
+                    let tot = if total > 0 { total } else { PII_MODEL_SIZE };
+                    ctx.emit("model", "progress", done, tot, PII_MODEL_FILE);
+                },
             ) {
-                Ok(_) => {
-                    let dest = dir.join(fname);
-                    let _ = fs::remove_file(&dest);
-                    if let Err(e) = fs::rename(&tmp, &dest) {
-                        let _ = fs::remove_file(&tmp);
-                        emit("metadata", "error", 0, PII_MODEL_SIZE, &e.to_string());
-                        return;
-                    }
-                }
-                Err(e) if e == "__CANCELED__" => {
-                    emit("metadata", "canceled", 0, PII_MODEL_SIZE, "");
-                    return;
-                }
-                Err(e) => {
-                    emit("metadata", "error", 0, PII_MODEL_SIZE, &e);
-                    return;
-                }
-            }
-        }
-
-        let model_tmp = dir.join(".syki-filter.onnx.tmp");
-        emit("model", "progress", 0, PII_MODEL_SIZE, PII_MODEL_FILE);
-        match crate::verified_download::download_verified(
-            PII_MODEL_URL,
-            PII_MODEL_SHA256,
-            PII_MODEL_SIZE,
-            "syki-filter-installer/1.0",
-            &INSTALL_CANCELLED,
-            Some(&model_tmp),
-            |done, total| {
-                let tot = if total > 0 { total } else { PII_MODEL_SIZE };
-                emit("model", "progress", done, tot, PII_MODEL_FILE);
-            },
-        ) {
-            Ok(_) => {
-                let dest = dir.join(PII_MODEL_FILE);
-                let _ = fs::remove_file(&dest);
-                if let Err(e) = fs::rename(&model_tmp, &dest) {
-                    let _ = fs::remove_file(&model_tmp);
-                    emit("model", "error", 0, PII_MODEL_SIZE, &e.to_string());
-                    return;
-                }
-            }
-            Err(e) if e == "__CANCELED__" => {
-                emit("model", "canceled", 0, PII_MODEL_SIZE, "");
                 return;
             }
-            Err(e) => {
-                emit("model", "error", 0, PII_MODEL_SIZE, &e);
-                return;
-            }
-        }
 
-        if let Some(mutex) = ENGINE_STATE.get() {
-            if let Ok(mut guard) = mutex.lock() {
-                *guard = None;
+            if let Some(mutex) = ENGINE_STATE.get() {
+                if let Ok(mut guard) = mutex.lock() {
+                    *guard = None;
+                }
             }
-        }
-        emit("done", "done", PII_MODEL_SIZE, PII_MODEL_SIZE, "");
-    });
+            ctx.emit("done", "done", PII_MODEL_SIZE, PII_MODEL_SIZE, "");
+        },
+    );
 }
 
 pub fn build_byte_to_utf16_map(text: &str) -> HashMap<usize, usize> {
@@ -1235,6 +1167,7 @@ mod tests {
     #[test]
     fn test_pii_runtime_downloader_rejects_corrupted_bytes_without_extracting() {
         use std::io::Cursor;
+        use std::sync::atomic::AtomicBool;
         use std::time::{SystemTime, UNIX_EPOCH};
 
         let nanos = SystemTime::now()

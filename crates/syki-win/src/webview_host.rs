@@ -52,7 +52,7 @@ use crate::host_lifecycle::{
     ActiveTaskGuard, CanvasHostState, HOTKEY_ID_MAIN, HOTKEY_ID_QUICKCAPTURE, TRAY_CMD_EXIT,
     TRAY_CMD_QUICK_CAPTURE, TRAY_CMD_SHOW, WM_TRAY_ICON,
 };
-use crate::rpc_dispatch::EventSender;
+use crate::rpc_dispatch::{classify_rpc_lane, EventSender, RpcLane};
 
 const WM_APP_PUSH_EVENT: u32 = WM_APP + 1;
 const WM_APP_ACTIVATE: u32 = WM_APP + 2;
@@ -275,19 +275,137 @@ pub struct WebViewHostConfig {
     pub debug: bool,
 }
 
+pub type RpcLaneClassifier = Arc<dyn Fn(&str) -> RpcLane + Send + Sync>;
+
+const FAST_RPC_WORKERS: usize = 4;
+const BLOCKING_RPC_WORKERS: usize = 4;
+
+fn serialize_rpc_response(resp: &RpcResponse) -> String {
+    serde_json::to_string(resp)
+        .unwrap_or_else(|e| format!("{{\"id\":\"\",\"ok\":false,\"error\":\"{e}\"}}"))
+}
+
+fn invalid_rpc_request_json(err: &serde_json::Error) -> String {
+    let resp = RpcResponse::err("", format!("invalid rpc request: {err}"));
+    serde_json::to_string(&resp)
+        .unwrap_or_else(|_| "{\"id\":\"\",\"ok\":false,\"error\":\"invalid\"}".into())
+}
+
 /// Parses an inbound JSON RPC request and serializes the [`RpcResponse`].
 pub fn dispatch_rpc_message(
     raw_json: &str,
     handler: &dyn Fn(&RpcRequest) -> RpcResponse,
 ) -> String {
     match serde_json::from_str::<RpcRequest>(raw_json) {
-        Ok(req) => serde_json::to_string(&handler(&req))
-            .unwrap_or_else(|e| format!("{{\"id\":\"\",\"ok\":false,\"error\":\"{e}\"}}")),
-        Err(err) => {
-            let resp = RpcResponse::err("", format!("invalid rpc request: {err}"));
-            serde_json::to_string(&resp)
-                .unwrap_or_else(|_| "{\"id\":\"\",\"ok\":false,\"error\":\"invalid\"}".into())
+        Ok(req) => serialize_rpc_response(&handler(&req)),
+        Err(err) => invalid_rpc_request_json(&err),
+    }
+}
+
+fn spawn_rpc_workers(
+    count: usize,
+    rpc_handler: Arc<dyn Fn(&RpcRequest) -> RpcResponse + Send + Sync>,
+    event_queue: Arc<Mutex<VecDeque<String>>>,
+    notify: Arc<dyn Fn() + Send + Sync>,
+) -> mpsc::Sender<RpcRequest> {
+    let (tx, rx) = mpsc::channel::<RpcRequest>();
+    let shared_rx = Arc::new(Mutex::new(rx));
+    for _ in 0..count {
+        let rx = Arc::clone(&shared_rx);
+        let rpc = Arc::clone(&rpc_handler);
+        let q = Arc::clone(&event_queue);
+        let notify = Arc::clone(&notify);
+        std::thread::spawn(move || loop {
+            let req = {
+                let guard = rx.lock().unwrap_or_else(|e| e.into_inner());
+                match guard.recv() {
+                    Ok(msg) => msg,
+                    Err(_) => break,
+                }
+            };
+            let reply_json = serialize_rpc_response(&rpc(&req));
+            q.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push_back(reply_json);
+            notify();
+        });
+    }
+    tx
+}
+
+/// Two-lane RPC worker pool: 4 persistent fast workers spawned upfront and
+/// 4 blocking workers spawned lazily on the first [`RpcLane::Blocking`] call.
+struct RpcWorkerPool {
+    fast_tx: Mutex<mpsc::Sender<RpcRequest>>,
+    blocking_tx: Mutex<Option<mpsc::Sender<RpcRequest>>>,
+    rpc_handler: Arc<dyn Fn(&RpcRequest) -> RpcResponse + Send + Sync>,
+    lane_classifier: RpcLaneClassifier,
+    event_queue: Arc<Mutex<VecDeque<String>>>,
+    notify: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl RpcWorkerPool {
+    fn new(
+        rpc_handler: Arc<dyn Fn(&RpcRequest) -> RpcResponse + Send + Sync>,
+        lane_classifier: RpcLaneClassifier,
+        event_queue: Arc<Mutex<VecDeque<String>>>,
+        notify: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        let fast_tx = spawn_rpc_workers(
+            FAST_RPC_WORKERS,
+            Arc::clone(&rpc_handler),
+            Arc::clone(&event_queue),
+            Arc::clone(&notify),
+        );
+        Self {
+            fast_tx: Mutex::new(fast_tx),
+            blocking_tx: Mutex::new(None),
+            rpc_handler,
+            lane_classifier,
+            event_queue,
+            notify,
         }
+    }
+
+    /// Parses `raw_json` into [`RpcRequest`] once and routes it to the fast or blocking lane.
+    /// Malformed JSON enqueues the exact `invalid rpc request:` error envelope immediately.
+    fn submit_raw(&self, raw_json: &str) {
+        match serde_json::from_str::<RpcRequest>(raw_json) {
+            Ok(req) => match (self.lane_classifier)(req.method.as_str()) {
+                RpcLane::Fast => {
+                    let tx = self.fast_tx.lock().unwrap_or_else(|e| e.into_inner());
+                    let _ = tx.send(req);
+                }
+                RpcLane::Blocking => {
+                    let mut slot = self.blocking_tx.lock().unwrap_or_else(|e| e.into_inner());
+                    let tx = slot.get_or_insert_with(|| {
+                        spawn_rpc_workers(
+                            BLOCKING_RPC_WORKERS,
+                            Arc::clone(&self.rpc_handler),
+                            Arc::clone(&self.event_queue),
+                            Arc::clone(&self.notify),
+                        )
+                    });
+                    let _ = tx.send(req);
+                }
+            },
+            Err(err) => {
+                let reply_json = invalid_rpc_request_json(&err);
+                self.event_queue
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push_back(reply_json);
+                (self.notify)();
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn has_blocking_pool(&self) -> bool {
+        self.blocking_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
     }
 }
 
@@ -335,6 +453,7 @@ struct WindowState {
     webview: Rc<RefCell<Option<ICoreWebView2>>>,
     environment: Rc<RefCell<Option<ICoreWebView2Environment>>>,
     rpc_handler: Arc<dyn Fn(&RpcRequest) -> RpcResponse + Send + Sync>,
+    lane_classifier: RpcLaneClassifier,
     dynamic_handler: Option<Arc<DynamicRouteHandler>>,
     virtual_origin: &'static str,
     debug: bool,
@@ -347,7 +466,7 @@ struct WindowState {
     detach_commit_ms: u32,
     detach_guard: Option<DetachGuard>,
     _task_guard: ActiveTaskGuard,
-    rpc_tx: Arc<Mutex<Option<mpsc::Sender<String>>>>,
+    rpc_pool: Arc<Mutex<Option<Arc<RpcWorkerPool>>>>,
     com_tokens: Rc<RefCell<Option<(i64, i64)>>>,
     nav_ready: Arc<AtomicBool>,
     event_sender: Rc<RefCell<Option<EventSender>>>,
@@ -585,43 +704,30 @@ fn attach_webview_controller(
     visible: bool,
     preload_override: Option<String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    // Spawn persistent 4-thread RPC worker pool ONCE per window, reusing across reattaches.
-    let rpc_tx = {
-        let mut slot = state.rpc_tx.lock().unwrap_or_else(|e| e.into_inner());
+    // Spawn persistent two-lane RPC worker pool ONCE per window, reusing across reattaches.
+    // Fast lane spawns 4 workers immediately; blocking lane spawns 4 workers lazily on first use.
+    let rpc_pool = {
+        let mut slot = state.rpc_pool.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(existing) = slot.as_ref() {
-            Arc::new(Mutex::new(existing.clone()))
+            Arc::clone(existing)
         } else {
-            let rpc_for_msg = Arc::clone(&state.rpc_handler);
-            let q_for_msg = Arc::clone(&state.event_queue);
             let hwnd_for_msg = hwnd.0 as isize;
-            let (tx, rx) = mpsc::channel::<String>();
-            let rpc_rx = Arc::new(Mutex::new(rx));
-            for _ in 0..4 {
-                let rx = Arc::clone(&rpc_rx);
-                let rpc = Arc::clone(&rpc_for_msg);
-                let q = Arc::clone(&q_for_msg);
-                std::thread::spawn(move || loop {
-                    let raw_json = {
-                        let guard = rx.lock().unwrap_or_else(|e| e.into_inner());
-                        match guard.recv() {
-                            Ok(msg) => msg,
-                            Err(_) => break,
-                        }
-                    };
-                    let reply_json = dispatch_rpc_message(&raw_json, rpc.as_ref());
-                    q.lock().unwrap_or_else(|e| e.into_inner()).push_back(reply_json);
-                    unsafe {
-                        let _ = PostMessageW(
-                            Some(HWND(hwnd_for_msg as *mut _)),
-                            WM_APP_PUSH_EVENT,
-                            WPARAM(0),
-                            LPARAM(0),
-                        );
-                    }
-                });
-            }
-            *slot = Some(tx.clone());
-            Arc::new(Mutex::new(tx))
+            let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(hwnd_for_msg as *mut _)),
+                    WM_APP_PUSH_EVENT,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            });
+            let pool = Arc::new(RpcWorkerPool::new(
+                Arc::clone(&state.rpc_handler),
+                Arc::clone(&state.lane_classifier),
+                Arc::clone(&state.event_queue),
+                notify,
+            ));
+            *slot = Some(Arc::clone(&pool));
+            pool
         }
     };
 
@@ -766,9 +872,7 @@ fn attach_webview_controller(
                             }
                         }
                     }
-                    if let Ok(tx) = rpc_tx.lock() {
-                        let _ = tx.send(raw_json);
-                    }
+                    rpc_pool.submit_raw(&raw_json);
                 }
                 Ok(())
             })),
@@ -1166,6 +1270,7 @@ pub fn run_webview_host_with_events(
     run_webview_host_with_handle(
         config,
         rpc_handler,
+        None,
         dynamic_handler,
         on_ready.map(|cb| -> Box<dyn FnOnce(HostHandle)> { Box::new(move |h| cb(h.event_sender)) }),
     )
@@ -1175,6 +1280,7 @@ pub fn run_webview_host_with_events(
 pub fn run_webview_host_with_handle(
     config: WebViewHostConfig,
     rpc_handler: Arc<dyn Fn(&RpcRequest) -> RpcResponse + Send + Sync>,
+    lane_classifier: Option<RpcLaneClassifier>,
     dynamic_handler: Option<Arc<DynamicRouteHandler>>,
     on_ready: Option<Box<dyn FnOnce(HostHandle)>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -1264,11 +1370,13 @@ pub fn run_webview_host_with_handle(
         Arc::new(move || g.is_active())
     };
     let nav_ready = Arc::new(AtomicBool::new(false));
+    let lane_classifier = lane_classifier.unwrap_or_else(|| Arc::new(classify_rpc_lane));
     let boxed_state = Box::new(WindowState {
         controller: Rc::clone(&controller_slot),
         webview: Rc::clone(&webview_slot),
         environment: Rc::clone(&env_slot),
         rpc_handler,
+        lane_classifier,
         dynamic_handler,
         virtual_origin: config.virtual_origin,
         debug: config.debug,
@@ -1281,7 +1389,7 @@ pub fn run_webview_host_with_handle(
         detach_commit_ms,
         detach_guard: Some(detach_guard_fn),
         _task_guard: task_guard,
-        rpc_tx: Arc::new(Mutex::new(None)),
+        rpc_pool: Arc::new(Mutex::new(None)),
         com_tokens: Rc::new(RefCell::new(None)),
         nav_ready: Arc::clone(&nav_ready),
         event_sender: Rc::clone(&event_sender_slot),
@@ -1559,5 +1667,229 @@ mod tests {
         assert!(parsed["ext"]["isPortableCss"].is_boolean());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn blocking_lane_saturation_does_not_stall_fast_rpc() {
+        let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let (notify_tx, notify_rx) = mpsc::channel::<()>();
+        let notify_tx = Mutex::new(notify_tx);
+        let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            let _ = notify_tx.lock().unwrap_or_else(|e| e.into_inner()).send(());
+        });
+
+        let enter_barrier = Arc::new(std::sync::Barrier::new(BLOCKING_RPC_WORKERS + 1));
+        let release_barrier = Arc::new(std::sync::Barrier::new(BLOCKING_RPC_WORKERS + 1));
+        let enter_for_handler = Arc::clone(&enter_barrier);
+        let release_for_handler = Arc::clone(&release_barrier);
+
+        let handler: Arc<dyn Fn(&RpcRequest) -> RpcResponse + Send + Sync> =
+            Arc::new(move |req: &RpcRequest| {
+                if classify_rpc_lane(&req.method) == RpcLane::Blocking {
+                    enter_for_handler.wait();
+                    release_for_handler.wait();
+                    RpcResponse::ok(&req.id, serde_json::json!({ "lane": "blocking" }))
+                } else {
+                    RpcResponse::ok(&req.id, serde_json::json!({ "lane": "fast" }))
+                }
+            });
+
+        let pool = RpcWorkerPool::new(
+            handler,
+            Arc::new(classify_rpc_lane),
+            Arc::clone(&event_queue),
+            notify,
+        );
+        assert!(
+            !pool.has_blocking_pool(),
+            "blocking pool must be spawned lazily on first blocking RPC"
+        );
+
+        let blocking_methods = [
+            "openFile",
+            "fetchModels",
+            "extractPiiSpans",
+            "runCommandFilter",
+        ];
+        for (idx, method) in blocking_methods.iter().enumerate() {
+            pool.submit_raw(&format!(
+                r#"{{"id":"blk-{idx}","method":"{method}","params":{{}}}}"#
+            ));
+        }
+
+        // Wait until all 4 blocking workers are actively held inside the handler.
+        enter_barrier.wait();
+        assert!(
+            pool.has_blocking_pool(),
+            "blocking pool should be initialized once blocking RPCs arrive"
+        );
+
+        let start = std::time::Instant::now();
+        pool.submit_raw(r#"{"id":"fast-1","method":"saveFileChecked","params":{}}"#);
+        notify_rx
+            .recv_timeout(std::time::Duration::from_millis(50))
+            .expect("fast RPC must complete within 50 ms while all 4 blocking workers are occupied");
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_millis(50),
+            "expected fast RPC to complete in < 50 ms, took {elapsed:?}"
+        );
+
+        let fast_reply = event_queue
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("fast response queued");
+        let fast_resp: RpcResponse = serde_json::from_str(&fast_reply).expect("valid response");
+        assert!(fast_resp.ok);
+        assert_eq!(fast_resp.id, "fast-1");
+
+        // Release the 4 blocking workers and confirm all 4 blocking responses complete.
+        release_barrier.wait();
+        for _ in 0..BLOCKING_RPC_WORKERS {
+            notify_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("blocking RPC should finish after barrier release");
+        }
+        let drained: Vec<String> = event_queue.lock().unwrap().drain(..).collect();
+        assert_eq!(drained.len(), BLOCKING_RPC_WORKERS);
+        for raw in drained {
+            let resp: RpcResponse = serde_json::from_str(&raw).expect("valid blocking response");
+            assert!(resp.ok);
+            assert!(resp.id.starts_with("blk-"));
+        }
+    }
+
+    #[test]
+    fn single_shared_pool_stalls_fast_rpc_under_four_blocking_calls() {
+        let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let (notify_tx, notify_rx) = mpsc::channel::<()>();
+        let notify_tx = Mutex::new(notify_tx);
+        let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            let _ = notify_tx.lock().unwrap_or_else(|e| e.into_inner()).send(());
+        });
+
+        let enter_barrier = Arc::new(std::sync::Barrier::new(FAST_RPC_WORKERS + 1));
+        let release_barrier = Arc::new(std::sync::Barrier::new(FAST_RPC_WORKERS + 1));
+        let enter_for_handler = Arc::clone(&enter_barrier);
+        let release_for_handler = Arc::clone(&release_barrier);
+
+        let handler: Arc<dyn Fn(&RpcRequest) -> RpcResponse + Send + Sync> =
+            Arc::new(move |req: &RpcRequest| {
+                if classify_rpc_lane(&req.method) == RpcLane::Blocking {
+                    enter_for_handler.wait();
+                    release_for_handler.wait();
+                }
+                RpcResponse::ok(&req.id, serde_json::json!(true))
+            });
+
+        // Force all requests onto one shared 4-thread pool to simulate the pre-split architecture.
+        let shared_pool = RpcWorkerPool::new(
+            handler,
+            Arc::new(|_| RpcLane::Fast),
+            Arc::clone(&event_queue),
+            notify,
+        );
+
+        for (idx, method) in [
+            "openFile",
+            "fetchModels",
+            "extractPiiSpans",
+            "runCommandFilter",
+        ]
+        .iter()
+        .enumerate()
+        {
+            shared_pool.submit_raw(&format!(
+                r#"{{"id":"blk-{idx}","method":"{method}","params":{{}}}}"#
+            ));
+        }
+
+        enter_barrier.wait();
+
+        shared_pool.submit_raw(r#"{"id":"fast-1","method":"saveFileChecked","params":{}}"#);
+        let fast_result = notify_rx.recv_timeout(std::time::Duration::from_millis(60));
+        assert!(
+            fast_result.is_err(),
+            "a single 4-thread shared pool must stall fast RPCs when 4 blocking calls hold all workers"
+        );
+
+        release_barrier.wait();
+        for _ in 0..(FAST_RPC_WORKERS + 1) {
+            notify_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("queued RPCs should drain once blocking calls finish");
+        }
+    }
+
+    #[test]
+    fn malformed_json_rpc_produces_invalid_request_envelope_on_event_queue() {
+        let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let notifications = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let notify_count = Arc::clone(&notifications);
+        let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            notify_count.fetch_add(1, Ordering::SeqCst);
+        });
+
+        let pool = RpcWorkerPool::new(
+            Arc::new(default_tracer_handler),
+            Arc::new(classify_rpc_lane),
+            Arc::clone(&event_queue),
+            notify,
+        );
+
+        let raw_bad = "{not json";
+        pool.submit_raw(raw_bad);
+
+        assert_eq!(notifications.load(Ordering::SeqCst), 1);
+        let queued = event_queue
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("error envelope queued");
+        let expected = dispatch_rpc_message(raw_bad, &default_tracer_handler);
+        assert_eq!(queued, expected);
+
+        let parsed: RpcResponse = serde_json::from_str(&queued).expect("valid error envelope");
+        assert!(!parsed.ok);
+        assert_eq!(parsed.id, "");
+        assert!(parsed
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .starts_with("invalid rpc request:"));
+        assert!(
+            !pool.has_blocking_pool(),
+            "malformed JSON must not spawn blocking workers"
+        );
+    }
+
+    #[test]
+    fn lazy_blocking_pool_not_spawned_for_fast_rpcs() {
+        let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let (notify_tx, notify_rx) = mpsc::channel::<()>();
+        let notify_tx = Mutex::new(notify_tx);
+        let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            let _ = notify_tx.lock().unwrap_or_else(|e| e.into_inner()).send(());
+        });
+
+        let pool = RpcWorkerPool::new(
+            Arc::new(default_tracer_handler),
+            Arc::new(classify_rpc_lane),
+            Arc::clone(&event_queue),
+            notify,
+        );
+
+        pool.submit_raw(r#"{"id":"1","method":"getAppVersion","params":{}}"#);
+        pool.submit_raw(r#"{"id":"2","method":"uiReady","params":{}}"#);
+        for _ in 0..2 {
+            notify_rx
+                .recv_timeout(std::time::Duration::from_secs(1))
+                .expect("fast RPC completes");
+        }
+        assert!(
+            !pool.has_blocking_pool(),
+            "fast-only traffic must keep the blocking worker pool uninitialized"
+        );
     }
 }

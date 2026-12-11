@@ -215,8 +215,7 @@ unsafe impl Send for CurrentUserPipeSecurity {}
 pub fn save_ipc_session(path: &Path, session: &IpcSession) -> std::io::Result<()> {
     let bytes = serde_json::to_vec_pretty(session)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    write_atomic_bytes(path, &bytes)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
+    write_atomic_bytes(path, &bytes).map_err(std::io::Error::other)
 }
 
 pub fn load_ipc_session(path: &Path) -> std::io::Result<IpcSession> {
