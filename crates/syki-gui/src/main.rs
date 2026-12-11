@@ -17,7 +17,7 @@ use syki_core::storage::config::{get_config_value, set_config_value};
 use syki_core::storage::note::cyrb53_utf16_sig;
 use syki_core::storage::{normalize_fs_path, ConfigStore, JsonConfigStore, NoteFileStore, ScrapStore};
 use syki_core::APP_VERSION;
-use syki_win::rpc_dispatch::CoreState;
+use syki_win::rpc_dispatch::{classify_rpc_lane, CoreState};
 use syki_win::webview_host::{
     allow_set_foreground_any, run_webview_host_with_handle, DynamicRouteHandler, HostHandle,
     WebViewHostConfig, VIRTUAL_ORIGIN,
@@ -658,6 +658,7 @@ fn main() {
     if let Err(err) = run_webview_host_with_handle(
         config,
         Arc::new(move |req| core_for_rpc.dispatch(req)),
+        Some(Arc::new(classify_rpc_lane)),
         Some(dyn_handler),
         Some(Box::new(move |handle| {
             core_for_events.set_host_handle(handle.clone());
