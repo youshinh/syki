@@ -5,18 +5,18 @@
 //     workspace folder, no file handed over by the OS, and no general.welcomeShown. Anyone who upgrades has a config file, so
 //     they never see it. app.js asks isFirstRun() once, after the backend config was read, and swaps the still untouched first
 //     note for welcomeNote(); it then writes welcomeConfigJson() so the note never comes back.
-//   * A2 - the first time the ask bar opens while the text model is still the untouched default (local Ollama, qwen2.5), the bar
-//     offers a one-time choice (set up Ollama / use a cloud key / later). shouldOfferAiChoice() says when; general.aiChoiceMade
-//     records that a choice was made.
+//   * A2 - the first time the ask bar opens while no text model is set up yet, the bar offers a one-time choice
+//     (install built-in syki-lite / connect Ollama / use a cloud key / later). shouldOfferAiChoice() says when;
+//     general.aiChoiceMade records that a choice was made.
 //
 // Pure functions only: no DOM, no storage, no timers, nothing runs until app.js calls it (a note that is not the first start
 // costs one boolean test). The text of the welcome note lives here, in both languages, because it is a document, not a label.
 (function (global) {
   'use strict';
 
-  // The text model a fresh config has (keep in step with the `config.text` defaults in app.js).
-  const DEFAULT_TEXT_URL = 'http://localhost:11434';
-  const DEFAULT_TEXT_MODEL = 'qwen2.5:latest';
+  // A fresh install leaves the text model unset (keep in step with the `config.text` defaults in app.js).
+  const DEFAULT_TEXT_URL = '';
+  const DEFAULT_TEXT_MODEL = '';
 
   // The header a new note starts with ("# 2026-09-25 07:51" and a blank line): an untouched first note still holds only this.
   const DATE_HEADER_ONLY = /^# \d{4}-\d{2}-\d{2} \d{2}:\d{2}\n\n?$/;
@@ -82,7 +82,7 @@
         '## Ask the AI',
         '',
         '- Put the cursor on a line (or select some text) and press `{ask}`. Type what you want, for example "translate to English", then press Enter. The answer is written below.',
-        '- The AI needs a model. The first time you press `{ask}`, syki::sok lets you pick one: run a local endpoint (Ollama / llama.cpp) or use a cloud key. You can change it any time in Settings > AI Models (`{settings}`).',
+        '- The AI needs a model. The first time you press `{ask}`, syki::sok lets you pick one: install the built-in `syki-lite` local model in one click, connect an existing Ollama server, or use a cloud API key. You can change it any time in Settings > AI Models (`{settings}`).',
         '',
         '## Find your way around',
         '',
@@ -114,7 +114,7 @@
         '## AI に聞く',
         '',
         '- 行にカーソルを置く（または文章を選ぶ）と、`{ask}` で聞けます。やりたいことを、たとえば「英語に翻訳」のように入力して Enter を押すと、答えがその下に書き込まれます。',
-        '- AI にはモデルが必要です。初めて `{ask}` を押したときに、ローカル推論エンドポイント（Ollama / llama.cpp）か、クラウドのキーを使うかを選べます。あとから、設定 > AIモデル（`{settings}`）でいつでも変えられます。',
+        '- AI にはモデルが必要です。初めて `{ask}` を押したときに、組み込みの `syki-lite` ローカルモデルをワンクリックで導入するか、既存の Ollama サーバーに接続するか、クラウドの API キーを使うかを選べます。あとから、設定 > AIモデル（`{settings}`）でいつでも変えられます。',
         '',
         '## 使い方の入口',
         '',
@@ -153,12 +153,12 @@
     return String(url == null ? '' : url).trim().toLowerCase().replace(/\/+$/, '');
   }
 
-  // True while the text model is exactly what a fresh install has: local Ollama, qwen2.5, no key.
+  // True while the text model is unset, matching a fresh install (empty baseUrl, model, and apiKey).
   function isDefaultTextModel(text) {
-    const t = text || {};
-    if (normalizedUrl(t.baseUrl) !== DEFAULT_TEXT_URL) return false;
-    if (String(t.model == null ? '' : t.model).trim().toLowerCase() !== DEFAULT_TEXT_MODEL) return false;
-    return String(t.apiKey == null ? '' : t.apiKey).trim() === '';
+    if (!text || typeof text !== 'object') return true;
+    if (normalizedUrl(text.baseUrl) !== DEFAULT_TEXT_URL) return false;
+    if (String(text.model == null ? '' : text.model).trim().toLowerCase() !== DEFAULT_TEXT_MODEL) return false;
+    return String(text.apiKey == null ? '' : text.apiKey).trim() === '';
   }
 
   // general: config.general (aiChoiceMade is true once a choice was made); text: config.text.
