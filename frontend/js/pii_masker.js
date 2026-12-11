@@ -261,12 +261,13 @@
   function normalizeMaskSettings(raw) {
     const src = raw && typeof raw === 'object' ? raw : {};
     const enabled = src.enabled !== false;
+    const confirmMode = src.confirmMode === 'auto' ? 'auto' : 'ask';
     if (typeof src.preset === 'string' && Object.prototype.hasOwnProperty.call(MASK_PRESETS, src.preset) && !src.groups) {
       const p = MASK_PRESETS[src.preset];
-      return { enabled, preset: src.preset, groups: Object.assign({}, p) };
+      return { enabled, preset: src.preset, confirmMode, groups: Object.assign({}, p) };
     }
     const g = src.groups && typeof src.groups === 'object' ? src.groups : src;
-    const base = (typeof src.preset === 'string' && MASK_PRESETS[src.preset]) || MASK_PRESETS.strict;
+    const base = (typeof src.preset === 'string' && MASK_PRESETS[src.preset]) || MASK_PRESETS.standard;
     const groups = {
       key: g.key !== undefined ? Boolean(g.key) : base.key,
       entities: g.entities !== undefined ? Boolean(g.entities) : base.entities,
@@ -278,6 +279,7 @@
     return {
       enabled,
       preset: detectPreset(groups),
+      confirmMode,
       groups
     };
   }

@@ -141,6 +141,7 @@ function makeButton(text, title) {
   const html = htmlSources.join('\n');
   const expectedControls = [
     'cfg-pii-preset',
+    'cfg-pii-confirm-mode',
     'cfg-settings-search',
     'cfg-accent-custom',
     'cfg-accent-custom-hex',
@@ -166,7 +167,65 @@ function makeButton(text, title) {
     assert.ok(I18N.en[key], 'Missing EN i18n key "' + key + '" for ' + id);
     assert.ok(I18N.ja[key], 'Missing JA i18n key "' + key + '" for ' + id);
   }
-  console.log('PASS: index.html and modal partials associate localized <label for="..."> elements with all 13 targeted controls.');
+  console.log('PASS: index.html and modal partials associate localized <label for="..."> elements with all 14 targeted controls.');
+
+  // 3b. Verify distinct SVG glyphs across #header-actions and #secondary-pane-header
+  const indexHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
+  const extractButtonSvg = (id) => {
+    const re = new RegExp('<button[^>]*id="' + id + '"[^>]*>([\\s\\S]*?)<\\/button>');
+    const m = indexHtml.match(re);
+    assert.ok(m, 'Expected button #' + id + ' in index.html');
+    const svgMatch = m[1].match(/<svg\b[^>]*>([\s\S]*?)<\/svg>/);
+    assert.ok(svgMatch, 'Expected <svg> inside #' + id);
+    return svgMatch[1].replace(/\s+/g, ' ').trim();
+  };
+  assert.notStrictEqual(extractButtonSvg('btn-pty-sleep'), extractButtonSvg('btn-zen'), '#btn-pty-sleep must not duplicate #btn-zen moon icon');
+  assert.notStrictEqual(extractButtonSvg('btn-pty-link-to-left'), extractButtonSvg('btn-secondary-sync'), '#btn-pty-link-to-left must not duplicate #btn-secondary-sync link icon');
+
+  const headerSection = indexHtml.slice(indexHtml.indexOf('id="header-actions"'), indexHtml.indexOf('</header>'));
+  const secondaryHeaderStart = indexHtml.indexOf('id="secondary-pane-header"');
+  const secondaryHeaderEnd = indexHtml.indexOf('<!-- Secondary Editor', secondaryHeaderStart);
+  const secondarySection = indexHtml.slice(secondaryHeaderStart, secondaryHeaderEnd);
+  for (const [label, section] of [['#header-actions', headerSection], ['#secondary-pane-header', secondarySection]]) {
+    const seenSvgs = new Map();
+    const btnRe = /<button\b[^>]*id="([^"]+)"[^>]*>([\s\S]*?)<\/button>/g;
+    let bm;
+    while ((bm = btnRe.exec(section)) !== null) {
+      const btnId = bm[1];
+      const svgM = bm[2].match(/<svg\b[^>]*>([\s\S]*?)<\/svg>/);
+      if (!svgM) continue;
+      const norm = svgM[1].replace(/\s+/g, ' ').trim();
+      assert.ok(!seenSvgs.has(norm), 'Duplicate SVG glyph in ' + label + ' between #' + seenSvgs.get(norm) + ' and #' + btnId);
+      seenSvgs.set(norm, btnId);
+    }
+  }
+  console.log('PASS: all icon-only buttons in #header-actions and #secondary-pane-header use distinct SVG glyphs.');
+
+  // 3c. Verify banned engineering jargon does not appear in primary user-facing copy
+  const bannedTerms = ['Layer 2', 'syki-filter', 'Interactions API', 'generateContent', 'speech.cpp', 'Harness', 'PTY'];
+  const settingsHtml = fs.readFileSync(path.join(partialsDir, 'settings-modal.html'), 'utf8');
+  const strippedSettings = settingsHtml.replace(/<!--[\s\S]*?-->/g, '');
+  for (const term of bannedTerms) {
+    assert.ok(!strippedSettings.includes(term), 'Banned jargon "' + term + '" found in settings-modal.html');
+  }
+  const checkedKeys = [
+    'agentLoopStopTitle', 'ctxHarnessTemplate', 'ctxHarnessStart', 'ctxHarnessStop',
+    'piiLayer2Hint', 'piiFilterInstallBtn', 'piiFilterStatusChecking', 'piiFilterStatusInstalled',
+    'piiFilterStatusNotInstalled', 'piiFilterStatusNoBackend', 'piiFilterStatusDownloading',
+    'piiFilterStatusCanceled', 'piiFilterStatusError', 'piiCheckFailedBlocked',
+    'voiceModelHint', 'voiceApiStyleInteractions', 'voiceApiStyleGenerateContent', 'voicePromptHint',
+    'sectionSpeechEngine', 'speechEngineWhisper', 'speechRuntimeLabel', 'terminalApprovePrompt'
+  ];
+  for (const lang of ['en', 'ja']) {
+    for (const key of checkedKeys) {
+      const val = I18N[lang][key];
+      assert.ok(typeof val === 'string' && val.length > 0, 'Missing i18n key ' + lang + '.' + key);
+      for (const term of bannedTerms) {
+        assert.ok(!val.includes(term), 'Banned jargon "' + term + '" found in I18N.' + lang + '.' + key + ': ' + val);
+      }
+    }
+  }
+  console.log('PASS: primary user-facing copy in settings-modal.html and i18n.js is free of engineering jargon.');
 }
 
 function makeFakeDom(lang) {

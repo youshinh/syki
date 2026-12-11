@@ -509,30 +509,39 @@
                   <input type="checkbox" id="cfg-pii-enabled" style="flex-shrink: 0; margin: 0;" checked>
                   <strong style="font-size: 13px;" data-i18n="piiMaskTitle">クラウド送信前の機密マスキング</strong>
                 </label>
-                <div class="pii-preset-field">
-                  <label for="cfg-pii-preset" class="pii-preset-label" data-i18n="piiPresetLabel">Masking preset:</label>
-                  <select id="cfg-pii-preset" class="form-select" style="width: auto; min-width: 170px;">
-                    <option value="strict" data-i18n="piiPresetStrict">厳格（すべて保護・推奨）</option>
-                    <option value="standard" data-i18n="piiPresetStandard">標準（連絡先・ID）</option>
-                    <option value="minimal" data-i18n="piiPresetMinimal">最小（秘密情報のみ）</option>
-                    <option value="custom" data-i18n="piiPresetCustom">カスタム</option>
-                  </select>
+                <div style="display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap;">
+                  <div class="pii-preset-field">
+                    <label for="cfg-pii-preset" class="pii-preset-label" data-i18n="piiPresetLabel">Masking preset:</label>
+                    <select id="cfg-pii-preset" class="form-select" style="width: auto; min-width: 170px;">
+                      <option value="standard" data-i18n="piiPresetStandard" selected>標準（連絡先・ID）</option>
+                      <option value="strict" data-i18n="piiPresetStrict">厳格（すべて保護）</option>
+                      <option value="minimal" data-i18n="piiPresetMinimal">最小（秘密情報のみ）</option>
+                      <option value="custom" data-i18n="piiPresetCustom">カスタム</option>
+                    </select>
+                  </div>
+                  <div class="pii-preset-field">
+                    <label for="cfg-pii-confirm-mode" class="pii-preset-label" data-i18n="piiConfirmModeLabel">Before sending:</label>
+                    <select id="cfg-pii-confirm-mode" class="form-select" style="width: auto; min-width: 170px;">
+                      <option value="ask" data-i18n="piiConfirmModeAsk">Ask before sending</option>
+                      <option value="auto" data-i18n="piiConfirmModeAuto">Auto-mask silently</option>
+                    </select>
+                  </div>
                 </div>
               </div>
               <div id="cfg-pii-details">
               <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px 14px; font-size: 12px;">
                 <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-key" style="flex-shrink: 0; margin: 0;" checked><span data-i18n="piiGroupKey">秘密情報（APIキー・パスワード）</span></label>
-                <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-entities" style="flex-shrink: 0; margin: 0;" checked><span data-i18n="piiGroupEntities">固有名詞（人物・組織・案件）</span></label>
+                <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-entities" style="flex-shrink: 0; margin: 0;"><span data-i18n="piiGroupEntities">固有名詞（人物・組織・案件）</span></label>
                 <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-contact" style="flex-shrink: 0; margin: 0;" checked><span data-i18n="piiGroupContact">連絡先・所在地（メール・電話・住所）</span></label>
                 <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-id" style="flex-shrink: 0; margin: 0;" checked><span data-i18n="piiGroupId">識別番号・ID（マイナンバー・顧客ID等）</span></label>
-                <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-fin" style="flex-shrink: 0; margin: 0;" checked><span data-i18n="piiGroupFin">金額・数値（円・USD・見積額）</span></label>
-                <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-tech" style="flex-shrink: 0; margin: 0;" checked><span data-i18n="piiGroupTech">製造条件・物理量（温度・圧力・寸法等）</span></label>
+                <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-fin" style="flex-shrink: 0; margin: 0;"><span data-i18n="piiGroupFin">金額・数値（円・USD・見積額）</span></label>
+                <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-tech" style="flex-shrink: 0; margin: 0;"><span data-i18n="piiGroupTech">製造条件・物理量（温度・圧力・寸法等）</span></label>
               </div>
-              <small style="display: block; margin-top: 8px; opacity: 0.8;" data-i18n="piiLayer2Hint">固有名詞・所在地・IDがすべてOFFのときは Layer 2（syki-filter）推論を自動スキップします。</small>
+              <small style="display: block; margin-top: 8px; opacity: 0.8;" data-i18n="piiLayer2Hint">固有名詞・所在地・IDがすべてOFFのときは端末内プライバシー検出を自動スキップします。</small>
               <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border-color); flex-wrap: wrap;">
-                <span id="pii-filter-status" role="status" aria-live="polite" aria-atomic="true" style="font-size: 11px; opacity: 0.85;" data-i18n="piiFilterStatusChecking">Layer 2 (syki-filter): 確認中...</span>
+                <span id="pii-filter-status" role="status" aria-live="polite" aria-atomic="true" style="font-size: 11px; opacity: 0.85;" data-i18n="piiFilterStatusChecking">端末内プライバシー検出: 確認中...</span>
                 <div style="display: flex; gap: 6px;">
-                  <button type="button" id="btn-pii-filter-install" class="btn-secondary" style="font-size: 11px; padding: 3px 8px;" data-i18n="piiFilterInstallBtn">syki-filter を導入 (127MB)</button>
+                  <button type="button" id="btn-pii-filter-install" class="btn-secondary" style="font-size: 11px; padding: 3px 8px;" data-i18n="piiFilterInstallBtn">端末内プライバシー検出を導入 (127MB)</button>
                   <button type="button" id="btn-pii-filter-cancel" class="btn-secondary hidden" style="font-size: 11px; padding: 3px 8px;" data-i18n="btnCancel">キャンセル</button>
                   <button type="button" id="btn-pii-filter-remove" class="btn-secondary hidden" style="font-size: 11px; padding: 3px 8px;" data-i18n="btnDelete">削除</button>
                 </div>
@@ -723,7 +732,7 @@
                 <label for="cfg-speech-engine-rt" data-i18n="speechEngineLabel">Engine:</label>
                 <select id="cfg-speech-engine-rt" class="form-select">
                   <option value="gemini" data-i18n="speechEngineGemini">Gemini (cloud)</option>
-                  <option value="whisper-local" data-i18n="speechEngineWhisper">Local (speech.cpp / Haas-ja, offline)</option>
+                  <option value="whisper-local" data-i18n="speechEngineWhisper">On-device speech recognition (offline)</option>
                 </select>
               </div>
               <div id="voice-gemini-rt">
@@ -732,10 +741,10 @@
                   <input type="text" id="cfg-voice-model-rt" list="voice-model-suggestions" placeholder="gemini-transcribe-1">
                   <datalist id="voice-model-suggestions">
                     <option value="gemini-transcribe-1">Gemini Transcribe 1 (Recommended)</option>
-                    <option value="gemini-3.5-transcribe">Gemini 3.5 Transcribe (Interactions)</option>
-                    <option value="gemini-flash-lite-latest">Gemini Flash Lite (generateContent)</option>
+                    <option value="gemini-3.5-transcribe">Gemini 3.5 Transcribe (Streaming)</option>
+                    <option value="gemini-flash-lite-latest">Gemini Flash Lite (Fast)</option>
                   </datalist>
-                  <small data-i18n="voiceModelHint">Auto uses the Interactions API for gemini-3.5-transcribe and generateContent for gemini-transcribe-1 and all others.</small>
+                  <small data-i18n="voiceModelHint">Automatically chooses the right transcription method for the selected cloud model.</small>
                 </div>
               </div>
               <div id="speech-whisper-rt" class="hidden">
@@ -784,14 +793,14 @@
                 <label for="cfg-speech-engine-bt" data-i18n="speechEngineLabel">Engine:</label>
                 <select id="cfg-speech-engine-bt" class="form-select">
                   <option value="gemini" data-i18n="speechEngineGemini">Gemini (cloud)</option>
-                  <option value="whisper-local" data-i18n="speechEngineWhisper">Local (speech.cpp / Haas-ja, offline)</option>
+                  <option value="whisper-local" data-i18n="speechEngineWhisper">On-device speech recognition (offline)</option>
                 </select>
               </div>
               <div id="voice-gemini-bt">
                 <div class="form-group">
                   <label for="cfg-voice-model-bt" data-i18n="voiceModelLabel">Voice model:</label>
                   <input type="text" id="cfg-voice-model-bt" list="voice-model-suggestions" placeholder="gemini-transcribe-1">
-                  <small data-i18n="voiceModelHint">Auto uses the Interactions API for gemini-3.5-transcribe and generateContent for gemini-transcribe-1 and all others.</small>
+                  <small data-i18n="voiceModelHint">Automatically chooses the right transcription method for the selected cloud model.</small>
                 </div>
               </div>
               <div id="speech-whisper-bt" class="hidden">
@@ -882,19 +891,19 @@
             <div class="form-group">
               <label for="cfg-voice-prompt" data-i18n="voicePromptLabel">Transcription prompt:</label>
               <textarea id="cfg-voice-prompt" rows="2"></textarea>
-              <small data-i18n="voicePromptHint">Used only by generateContent-style models.</small>
+              <small data-i18n="voicePromptHint">Used only by models that accept a custom transcription prompt.</small>
             </div>
 
             <!-- Whisper (on-device): the program and the options the two profiles share; each profile picks its engine and model above -->
             <div id="speech-engine-block">
               <div class="settings-section-header" style="margin-top: 18px;">
-                <h3 data-i18n="sectionSpeechEngine">Local speech (speech.cpp / Haas-ja)</h3>
+                <h3 data-i18n="sectionSpeechEngine">On-device speech recognition</h3>
               </div>
               <small data-i18n="speechEngineHint">Both kinds share one local speech engine and these options; each picks its own model above.</small>
               <div id="speech-whisper-panel">
                 <div id="speech-unsupported" class="form-group hidden"><small data-i18n="speechUnsupported">On-device Whisper is only available on Windows (x64) for now.</small></div>
                 <div class="form-group">
-                  <label data-i18n="speechRuntimeLabel">Speech engine (speech.cpp)</label>
+                  <label data-i18n="speechRuntimeLabel">On-device speech engine</label>
                   <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
                     <span id="speech-runtime-status" role="status" aria-live="polite" aria-atomic="true" style="flex: 1; min-width: 160px;"></span>
                     <button type="button" id="btn-speech-runtime-install" class="btn-secondary" data-i18n="speechDownload">Download</button>
