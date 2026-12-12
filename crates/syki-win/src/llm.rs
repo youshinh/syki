@@ -2204,6 +2204,7 @@ pub fn fetch_models_sync(base_url: &str, api_key: &str) -> Result<Value, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_http::spawn_keep_alive_json_server;
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
@@ -3141,123 +3142,6 @@ mod tests {
         assert_eq!(cfg.provider, "syki-decision");
         assert_eq!(cfg.threads, Some(4));
         assert_eq!(cfg.timeout_ms, Some(5000));
-    }
-
-    fn spawn_keep_alive_json_server(
-        resp_body: &'static str,
-        delay: Duration,
-    ) -> (
-        String,
-        Arc<std::sync::atomic::AtomicUsize>,
-        Arc<std::sync::atomic::AtomicUsize>,
-        Arc<AtomicBool>,
-        std::thread::JoinHandle<()>,
-    ) {
-        use std::sync::atomic::AtomicUsize;
-
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind keep-alive listener");
-        listener.set_nonblocking(true).expect("set_nonblocking");
-        let addr = listener.local_addr().expect("local_addr");
-        let accepted = Arc::new(AtomicUsize::new(0));
-        let requests = Arc::new(AtomicUsize::new(0));
-        let done = Arc::new(AtomicBool::new(false));
-
-        let acc_bg = Arc::clone(&accepted);
-        let req_bg = Arc::clone(&requests);
-        let done_bg = Arc::clone(&done);
-        let handle = std::thread::spawn(move || {
-            let mut workers = Vec::new();
-            while !done_bg.load(Ordering::Acquire) {
-                match listener.accept() {
-                    Ok((mut stream, _)) => {
-                        acc_bg.fetch_add(1, Ordering::SeqCst);
-                        let _ = stream.set_nonblocking(false);
-                        let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
-                        let req_w = Arc::clone(&req_bg);
-                        let done_w = Arc::clone(&done_bg);
-                        workers.push(std::thread::spawn(move || {
-                            let mut buf = Vec::new();
-                            let mut tmp = [0u8; 2048];
-                            loop {
-                                let mut header_end = None;
-                                let mut content_len = 0usize;
-                                loop {
-                                    if header_end.is_none() {
-                                        if let Some(pos) =
-                                            buf.windows(4).position(|w| w == b"\r\n\r\n")
-                                        {
-                                            let end = pos + 4;
-                                            header_end = Some(end);
-                                            let headers = String::from_utf8_lossy(&buf[..pos]);
-                                            for line in headers.lines() {
-                                                if let Some((k, v)) = line.split_once(':') {
-                                                    if k.trim()
-                                                        .eq_ignore_ascii_case("content-length")
-                                                    {
-                                                        content_len =
-                                                            v.trim().parse().unwrap_or(0);
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if let Some(end) = header_end {
-                                        if buf.len() >= end + content_len {
-                                            buf.drain(..end + content_len);
-                                            break;
-                                        }
-                                    }
-                                    match stream.read(&mut tmp) {
-                                        Ok(0) => return,
-                                        Ok(n) => buf.extend_from_slice(&tmp[..n]),
-                                        Err(e)
-                                            if matches!(
-                                                e.kind(),
-                                                std::io::ErrorKind::TimedOut
-                                                    | std::io::ErrorKind::WouldBlock
-                                            ) =>
-                                        {
-                                            if done_w.load(Ordering::Acquire) {
-                                                return;
-                                            }
-                                        }
-                                        Err(_) => return,
-                                    }
-                                }
-                                req_w.fetch_add(1, Ordering::SeqCst);
-                                if !delay.is_zero() {
-                                    let deadline = std::time::Instant::now() + delay;
-                                    while std::time::Instant::now() < deadline {
-                                        if done_w.load(Ordering::Acquire) {
-                                            return;
-                                        }
-                                        std::thread::sleep(Duration::from_millis(10));
-                                    }
-                                }
-                                let resp = format!(
-                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{resp_body}",
-                                    resp_body.len()
-                                );
-                                if stream.write_all(resp.as_bytes()).is_err()
-                                    || stream.flush().is_err()
-                                {
-                                    return;
-                                }
-                            }
-                        }));
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        std::thread::sleep(Duration::from_millis(5));
-                    }
-                    Err(_) => break,
-                }
-            }
-            for w in workers {
-                let _ = w.join();
-            }
-        });
-
-        (format!("http://{addr}"), accepted, requests, done, handle)
     }
 
     #[test]
