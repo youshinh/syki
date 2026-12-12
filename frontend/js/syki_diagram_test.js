@@ -1,6 +1,7 @@
 // Unit tests for syki_diagram.js and syki_dsl_compiler.js integration:
 // - ON/OFF toggle behavior (OFF: normal text model, ON: forced syki-diagram routing)
 // - Deterministic syki-dsl v1 -> Mermaid + Markdown table compilation
+// - Full edge operator & chained transition parsing (no trailing hyphens, inline & trailing labels)
 // - Instant flow direction detection and rewriting (TD <-> LR)
 const assert = require('node:assert/strict');
 
@@ -62,7 +63,7 @@ const SD = require('./syki_diagram.js');
   assert.equal(SD.isEnabled({ general: { sykiDiagramEnabled: true } }), true);
 })();
 
-// 4. Deterministic syki-dsl v1 compilation (flowchart + table) with <think> & fence stripping
+// 4. Deterministic syki-dsl v1 compilation (chained flowchart + labeled branches + table)
 (() => {
   const rawDsl = [
     '<think>internal reasoning</think>',
@@ -79,13 +80,64 @@ const SD = require('./syki_diagram.js');
   const compiledTD = SD.compileOutput(rawDsl, { flowDirection: 'TD' });
   assert.equal(compiledTD.ok, true);
   assert.equal(compiledTD.blocks.length, 2);
+  const flowCode = compiledTD.blocks[0].content;
   assert.ok(compiledTD.markdown.includes('```mermaid'));
-  assert.ok(compiledTD.markdown.includes('flowchart TD'));
+  assert.ok(flowCode.includes('flowchart TD'));
+  // Exact nodes (no trailing hyphens, decision diamond preserved, alias n3 reused)
+  assert.ok(flowCode.includes('n1["検知"]'), flowCode);
+  assert.ok(flowCode.includes('n2["切り分け"]'), flowCode);
+  assert.ok(flowCode.includes('n3{"緊急?"}'), flowCode);
+  assert.ok(flowCode.includes('n4["即時復旧"]'), flowCode);
+  assert.ok(flowCode.includes('n5["計画対応"]'), flowCode);
+  assert.ok(!flowCode.includes('検知 -'), flowCode);
+  // All 4 edges including both labeled branches
+  assert.ok(flowCode.includes('n1 --> n2'), flowCode);
+  assert.ok(flowCode.includes('n2 --> n3'), flowCode);
+  assert.ok(flowCode.includes('n3 -->|"はい"| n4'), flowCode);
+  assert.ok(flowCode.includes('n3 -->|"いいえ"| n5'), flowCode);
   assert.ok(compiledTD.markdown.includes('| 項目 | 緊急対応 | 計画対応 |'));
 
   const compiledLR = SD.compileOutput(rawDsl, { flowDirection: 'LR' });
   assert.equal(compiledLR.ok, true);
   assert.ok(compiledLR.markdown.includes('flowchart LR'));
+})();
+
+// 4b. Edge operator variants (single ->, -->, -.->, ~>, canonical > and .>) and trailing labels with '>'
+(() => {
+  const dsl = [
+    '@F 演算子バリエーション',
+    '  開始 -> 処理',
+    '  処理 --> 確認',
+    '  確認 -.-> ログ | 補助記録',
+    '  確認 ~> 通知 | x > 0',
+    '  ?判定 > 完了 | OK',
+    '  ?判定 .> 再試行 | NG',
+    '@S 通信シーケンス',
+    '  Client -> Server | x > 0',
+    '  Server .> Client | 200 OK'
+  ].join('\n');
+
+  const res = SD.compileOutput(dsl, { flowDirection: 'TD' });
+  assert.equal(res.ok, true);
+  assert.equal(res.blocks.length, 2);
+  const f = res.blocks[0].content;
+  assert.ok(f.includes('n1["開始"]'), f);
+  assert.ok(f.includes('n2["処理"]'), f);
+  assert.ok(!f.includes('開始 -'), f);
+  assert.ok(!f.includes('処理 -'), f);
+  assert.ok(!f.includes('確認 -'), f);
+  assert.ok(f.includes('n1 --> n2'), f);
+  assert.ok(f.includes('n2 --> n3'), f);
+  assert.ok(f.includes('n3 -.->|"補助記録"| n4'), f);
+  assert.ok(f.includes('n3 -.->|"x > 0"| n5'), f);
+  assert.ok(f.includes('n6{"判定"}'), f);
+  assert.ok(f.includes('n6 -->|"OK"| n7'), f);
+  assert.ok(f.includes('n6 -.->|"NG"| n8'), f);
+
+  const s = res.blocks[1].content;
+  assert.ok(!s.includes('Client -'), s);
+  assert.ok(s.includes('p1->>p2: x 0'), s);
+  assert.ok(s.includes('p2-->>p1: 200 OK'), s);
 })();
 
 // 5. Passthrough fallback if output is already fenced Mermaid

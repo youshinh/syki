@@ -181,33 +181,26 @@ function isAsciiIdent(str) {
   return /^[A-Za-z][A-Za-z0-9_]*$/.test(str);
 }
 
+const DOTTED_EDGE_OPS = new Set(["-.->", "..->", "..>", ".->", "~>", ".>"]);
+const EDGE_OP_RE = /(-\.->|\.\.->|\.\.>|\.->|~>|\.>|-->>|-->|==>>|==>|->>|->|>>|>)(?:\s*\|([^|]*)\|)?/;
+
 function splitFirstEdge(line) {
-  const dotIdx = line.indexOf(".>");
-  const solidIdx = line.indexOf(">");
-  let arrow = null;
-  let idx = -1;
-  let len = 0;
-
-  if (dotIdx !== -1 && (solidIdx === -1 || dotIdx < solidIdx)) {
-    arrow = "dotted";
-    idx = dotIdx;
-    len = 2;
-  } else if (solidIdx !== -1) {
-    arrow = "solid";
-    idx = solidIdx;
-    len = 1;
-  } else {
-    return null;
-  }
-
-  const left = cleanText(line.slice(0, idx));
-  const rest = line.slice(idx + len);
-  const pipeIdx = rest.indexOf("|");
+  const m = EDGE_OP_RE.exec(line);
+  if (!m) return null;
+  const arrow = DOTTED_EDGE_OPS.has(m[1]) ? "dotted" : "solid";
+  const inlineLabel = m[2] !== undefined ? cleanText(m[2]) : "";
+  const left = cleanText(line.slice(0, m.index));
+  const rest = line.slice(m.index + m[0].length);
   let right = "";
-  let label = "";
-  if (pipeIdx !== -1) {
-    right = cleanText(rest.slice(0, pipeIdx));
-    label = cleanText(rest.slice(pipeIdx + 1));
+  let label = inlineLabel;
+  if (!inlineLabel) {
+    const pipeIdx = rest.indexOf("|");
+    if (pipeIdx !== -1) {
+      right = cleanText(rest.slice(0, pipeIdx));
+      label = cleanText(rest.slice(pipeIdx + 1));
+    } else {
+      right = cleanText(rest);
+    }
   } else {
     right = cleanText(rest);
   }
@@ -215,8 +208,67 @@ function splitFirstEdge(line) {
   return { left, right, label, arrow };
 }
 
+function parseEdgeChain(line) {
+  const firstMatch = EDGE_OP_RE.exec(line);
+  if (!firstMatch) return [];
+
+  const nodes = [];
+  const hops = [];
+  let cursor = 0;
+  let match = firstMatch;
+
+  while (match) {
+    const absIdx = cursor + match.index;
+    const nodeText = cleanText(line.slice(cursor, absIdx));
+    if (!nodeText) return [];
+    nodes.push(nodeText);
+    hops.push({
+      arrow: DOTTED_EDGE_OPS.has(match[1]) ? "dotted" : "solid",
+      label: match[2] !== undefined ? cleanText(match[2]) : "",
+    });
+    cursor = absIdx + match[0].length;
+    const remaining = line.slice(cursor);
+    const nextMatch = EDGE_OP_RE.exec(remaining);
+    const nextPipeIdx = remaining.indexOf("|");
+    if (nextMatch && (nextPipeIdx === -1 || nextMatch.index < nextPipeIdx)) {
+      match = nextMatch;
+    } else {
+      match = null;
+    }
+  }
+
+  let tail = line.slice(cursor);
+  let trailingLabel = "";
+  const lastHop = hops[hops.length - 1];
+  if (lastHop && !lastHop.label) {
+    const pipeIdx = tail.indexOf("|");
+    if (pipeIdx !== -1) {
+      trailingLabel = cleanText(tail.slice(pipeIdx + 1));
+      tail = tail.slice(0, pipeIdx);
+    }
+  }
+  const lastNode = cleanText(tail);
+  if (!lastNode) return [];
+  nodes.push(lastNode);
+  if (trailingLabel && lastHop && !lastHop.label) {
+    lastHop.label = trailingLabel;
+  }
+
+  const result = [];
+  for (let i = 0; i < hops.length; i++) {
+    result.push({
+      left: nodes[i],
+      right: nodes[i + 1],
+      label: hops[i].label,
+      arrow: hops[i].arrow,
+    });
+  }
+  return result;
+}
+
 function compileFlowchart(lines, opts, warnings) {
   const nodeIds = new Map();
+  const aliasToId = new Map();
   const nodeShapes = new Map();
   const nodeGroup = new Map();
   const groups = [];
@@ -226,9 +278,41 @@ function compileFlowchart(lines, opts, warnings) {
   let nextNodeNum = 1;
 
   function ensureNode(rawName) {
-    const isDecision = rawName.startsWith("?");
-    const label = cleanText(isDecision ? rawName.slice(1) : rawName);
+    const trimmed = cleanText(rawName);
+    if (!trimmed) return null;
+    if (aliasToId.has(trimmed)) {
+      return aliasToId.get(trimmed);
+    }
+
+    let alias = "";
+    let isDecision = false;
+    let label = trimmed;
+
+    if (trimmed.startsWith("?")) {
+      isDecision = true;
+      label = cleanText(trimmed.slice(1));
+    } else {
+      const braceMatch = /^([A-Za-z][A-Za-z0-9_]*)\{([^}]+)\}$/.exec(trimmed);
+      const bracketMatch = /^([A-Za-z][A-Za-z0-9_]*)\[([^\]]+)\]$/.exec(trimmed);
+      const colonMatch = /^([A-Za-z][A-Za-z0-9_]*):(?!\/\/)(.+)$/.exec(trimmed);
+      if (braceMatch) {
+        alias = braceMatch[1];
+        isDecision = true;
+        label = cleanText(braceMatch[2]);
+      } else if (bracketMatch) {
+        alias = bracketMatch[1];
+        label = cleanText(bracketMatch[2]);
+      } else if (colonMatch) {
+        alias = colonMatch[1];
+        label = cleanText(colonMatch[2]);
+      }
+    }
+
     if (!label) return null;
+    if (alias && aliasToId.has(alias)) {
+      return aliasToId.get(alias);
+    }
+
     const key = `${isDecision ? "?" : ""}${label}`;
     if (!nodeIds.has(key)) {
       const id = `n${nextNodeNum++}`;
@@ -239,7 +323,11 @@ function compileFlowchart(lines, opts, warnings) {
         groups[currentGroupIdx].nodes.push(id);
       }
     }
-    return nodeIds.get(key);
+    const id = nodeIds.get(key);
+    if (alias) {
+      aliasToId.set(alias, id);
+    }
+    return id;
   }
 
   function renderNodeDecl(id) {
@@ -264,20 +352,24 @@ function compileFlowchart(lines, opts, warnings) {
       continue;
     }
 
-    const edge = splitFirstEdge(line);
-    if (!edge) {
+    const parsedEdges = parseEdgeChain(line);
+    if (parsedEdges.length === 0) {
       warnings.push(`@F: skipped unparseable line "${line}"`);
       continue;
     }
-    if (edges.length >= LIMITS.MAX_ITEMS_PER_BLOCK) {
-      warnings.push(`@F: edge limit (${LIMITS.MAX_ITEMS_PER_BLOCK}) reached`);
-      break;
+    let limitReached = false;
+    for (const edge of parsedEdges) {
+      if (edges.length >= LIMITS.MAX_ITEMS_PER_BLOCK) {
+        warnings.push(`@F: edge limit (${LIMITS.MAX_ITEMS_PER_BLOCK}) reached`);
+        limitReached = true;
+        break;
+      }
+      const fromId = ensureNode(edge.left);
+      const toId = ensureNode(edge.right);
+      if (!fromId || !toId) continue;
+      edges.push({ fromId, toId, label: edge.label, arrow: edge.arrow });
     }
-
-    const fromId = ensureNode(edge.left);
-    const toId = ensureNode(edge.right);
-    if (!fromId || !toId) continue;
-    edges.push({ fromId, toId, label: edge.label, arrow: edge.arrow });
+    if (limitReached) break;
   }
 
   if (edges.length === 0) return null;
