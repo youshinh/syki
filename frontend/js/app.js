@@ -16703,10 +16703,16 @@ OUTPUT FORMAT:
       row.className = 'status-overflow-row';
       const label = document.createElement('span');
       label.className = 'status-overflow-label';
+      const labelKey = (sourceBtn.id && String(sourceBtn.id).trim())
+        || String(labelText || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+        || 'toggle';
+      const labelId = `status-overflow-label-${labelKey}`;
+      label.id = labelId;
       label.textContent = labelText;
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'status-overflow-action';
+      btn.setAttribute('aria-labelledby', labelId);
       btn.setAttribute('data-source-id', sourceBtn.id);
       const syncBtn = () => {
         btn.textContent = getBtnLabel();
@@ -16740,9 +16746,12 @@ OUTPUT FORMAT:
       row.className = 'status-overflow-row';
       const label = document.createElement('span');
       label.className = 'status-overflow-label';
+      label.id = 'status-overflow-label-zoom';
       label.textContent = 'Zoom';
       const group = document.createElement('div');
       group.className = 'status-overflow-zoom-group';
+      group.setAttribute('role', 'group');
+      group.setAttribute('aria-labelledby', label.id);
 
       const btnOut = document.createElement('button');
       btnOut.type = 'button';
@@ -16763,7 +16772,9 @@ OUTPUT FORMAT:
       btnIn.textContent = '＋';
 
       const syncZoom = () => {
-        btnReset.textContent = (statZoom && statZoom.textContent) || '100%';
+        const pct = (statZoom && statZoom.textContent) || '100%';
+        btnReset.textContent = pct;
+        btnReset.setAttribute('aria-label', `${pct}, Reset zoom to 100%`);
       };
       syncZoom();
       btnOut.onclick = (e) => { e.stopPropagation(); zoomOut(); syncZoom(); };
@@ -16812,9 +16823,12 @@ OUTPUT FORMAT:
       row.className = 'status-overflow-row';
       const label = document.createElement('span');
       label.className = 'status-overflow-label';
+      label.id = 'status-overflow-label-encoding';
       label.textContent = 'Encoding';
       const group = document.createElement('div');
       group.className = 'status-overflow-zoom-group';
+      group.setAttribute('role', 'group');
+      group.setAttribute('aria-labelledby', label.id);
 
       const makeEncBtn = (enc) => {
         const b = document.createElement('button');

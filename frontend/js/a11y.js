@@ -673,10 +673,12 @@
     const win = opts.win || global;
     if (!trigger || !popover || !doc) return null;
 
-    if (!trigger.getAttribute('aria-haspopup')) trigger.setAttribute('aria-haspopup', 'dialog');
+    if (!popover.getAttribute('role')) popover.setAttribute('role', 'dialog');
+    if (popover.getAttribute('role') === 'dialog' || !trigger.getAttribute('aria-haspopup')) {
+      trigger.setAttribute('aria-haspopup', 'dialog');
+    }
     trigger.setAttribute('aria-expanded', 'false');
     if (popover.id && !trigger.getAttribute('aria-controls')) trigger.setAttribute('aria-controls', popover.id);
-    if (!popover.getAttribute('role')) popover.setAttribute('role', 'dialog');
     popover.setAttribute('aria-modal', 'false');
 
     let isOpen = !popover.classList.contains('hidden');
