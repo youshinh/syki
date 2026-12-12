@@ -1,6 +1,7 @@
 //! Memory-mapped binary semantic vector index (`SYKISEM1`) + AVX2 SIMD cosine similarity (#07).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -115,6 +116,101 @@ unsafe fn cosine_similarity_avx2(a: &[f32], b: &[f32]) -> f32 {
     }
 }
 
+#[inline]
+fn has_avx2() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::arch::is_x86_feature_detected!("avx2")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
+}
+
+#[inline]
+fn dot_product_scalar(a: &[f32], b: &[f32]) -> f32 {
+    let mut dot = 0.0f32;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        dot += x * y;
+    }
+    dot
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn dot_product_avx2(a: &[f32], b: &[f32]) -> f32 {
+    use std::arch::x86_64::*;
+    let n = a.len();
+    let mut i = 0usize;
+    let mut acc_dot = _mm256_setzero_ps();
+
+    while i + 8 <= n {
+        let va = _mm256_loadu_ps(a.as_ptr().add(i));
+        let vb = _mm256_loadu_ps(b.as_ptr().add(i));
+        acc_dot = _mm256_add_ps(acc_dot, _mm256_mul_ps(va, vb));
+        i += 8;
+    }
+
+    let mut buf_dot = [0.0f32; 8];
+    _mm256_storeu_ps(buf_dot.as_mut_ptr(), acc_dot);
+    let mut dot: f32 = buf_dot.iter().sum();
+
+    while i < n {
+        let x = *a.get_unchecked(i);
+        let y = *b.get_unchecked(i);
+        dot += x * y;
+        i += 1;
+    }
+
+    dot
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ScoredChunk {
+    score: f32,
+    idx: usize,
+}
+
+impl PartialEq for ScoredChunk {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for ScoredChunk {}
+
+impl PartialOrd for ScoredChunk {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for ScoredChunk {
+    fn cmp(&self, other: &Self) -> Ordering {
+        // BinaryHeap is a max-heap, so order the worst candidate first:
+        // lowest score first, and on ties largest chunk index first.
+        other
+            .score
+            .total_cmp(&self.score)
+            .then_with(|| self.idx.cmp(&other.idx))
+    }
+}
+
+#[inline]
+fn push_top_k(heap: &mut BinaryHeap<ScoredChunk>, k: usize, idx: usize, score: f32) {
+    if score > 0.001 {
+        let cand = ScoredChunk { score, idx };
+        if heap.len() < k {
+            heap.push(cand);
+        } else if let Some(mut worst) = heap.peek_mut() {
+            if cand < *worst {
+                *worst = cand;
+            }
+        }
+    }
+}
+
 pub fn simd_backend_name() -> &'static str {
     #[cfg(target_arch = "x86_64")]
     {
@@ -225,6 +321,7 @@ pub struct MmapVectorIndex {
     count: usize,
     unique_files: usize,
     chunks: Vec<SemanticChunkMeta>,
+    norms: Vec<f32>,
 }
 
 impl MmapVectorIndex {
@@ -394,13 +491,50 @@ impl MmapVectorIndex {
             }
             seen.len()
         };
-        Ok(Self {
+        let mut index = Self {
             mmap,
             dim,
             count,
             unique_files,
             chunks,
-        })
+            norms: Vec::new(),
+        };
+        index.norms = index.compute_norms();
+        Ok(index)
+    }
+
+    fn compute_norms(&self) -> Vec<f32> {
+        let mut norms = Vec::with_capacity(self.count);
+        if self.count == 0 {
+            return norms;
+        }
+        #[cfg(target_arch = "x86_64")]
+        if has_avx2() {
+            // Safety: runtime-guarded by `has_avx2()`.
+            self.compute_norms_with(&mut norms, |v| unsafe { dot_product_avx2(v, v) });
+            return norms;
+        }
+        self.compute_norms_with(&mut norms, |v| dot_product_scalar(v, v));
+        norms
+    }
+
+    fn compute_norms_with<F>(&self, norms: &mut Vec<f32>, mut dot_self: F)
+    where
+        F: FnMut(&[f32]) -> f32,
+    {
+        if let Some(all) = self.vectors_as_slice() {
+            for i in 0..self.count {
+                let start = i * self.dim;
+                let v = &all[start..start + self.dim];
+                norms.push(dot_self(v).sqrt());
+            }
+        } else {
+            let mut scratch = vec![0.0f32; self.dim];
+            for i in 0..self.count {
+                self.read_vector_into(i, &mut scratch);
+                norms.push(dot_self(&scratch).sqrt());
+            }
+        }
     }
 
     pub fn dim(&self) -> usize {
@@ -507,45 +641,60 @@ impl MmapVectorIndex {
         limit: usize,
         allowed_files: Option<&HashSet<String>>,
     ) -> Vec<SearchResult> {
-        if query_vec.len() != self.dim || self.count == 0 {
+        if query_vec.len() != self.dim || self.count == 0 || self.dim == 0 {
             return Vec::new();
         }
-        let mut scored: Vec<(usize, f32)> = Vec::new();
-        if let Some(all) = self.vectors_as_slice() {
-            for i in 0..self.count {
-                if let Some(allowed) = allowed_files {
-                    if !allowed.contains(&normalize_path_key_str(&self.chunks[i].file_path)) {
-                        continue;
-                    }
-                }
-                let start = i * self.dim;
-                let v = &all[start..start + self.dim];
-                let s = cosine_similarity_f32(query_vec, v);
-                if s > 0.001 {
-                    scored.push((i, s));
-                }
+        let k = limit.max(1).min(self.count);
+        let mut heap: BinaryHeap<ScoredChunk> = BinaryHeap::with_capacity(k);
+
+        let use_avx2 = has_avx2();
+        let query_norm = if use_avx2 {
+            #[cfg(target_arch = "x86_64")]
+            {
+                // Safety: runtime-guarded by `has_avx2()`.
+                unsafe { dot_product_avx2(query_vec, query_vec) }.sqrt()
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            {
+                dot_product_scalar(query_vec, query_vec).sqrt()
             }
         } else {
-            let mut scratch = vec![0.0f32; self.dim];
-            for i in 0..self.count {
-                if let Some(allowed) = allowed_files {
-                    if !allowed.contains(&normalize_path_key_str(&self.chunks[i].file_path)) {
-                        continue;
-                    }
-                }
-                self.read_vector_into(i, &mut scratch);
-                let s = cosine_similarity_f32(query_vec, &scratch);
-                if s > 0.001 {
-                    scored.push((i, s));
-                }
-            }
+            dot_product_scalar(query_vec, query_vec).sqrt()
+        };
+
+        if query_norm <= 0.0 || query_norm.is_nan() {
+            return Vec::new();
         }
-        scored.sort_by(|a, b| b.1.total_cmp(&a.1));
-        scored
-            .into_iter()
-            .take(limit.max(1))
-            .map(|(idx, score)| {
-                let meta = &self.chunks[idx];
+
+        if use_avx2 {
+            #[cfg(target_arch = "x86_64")]
+            {
+                // Safety: runtime-guarded by `has_avx2()`.
+                self.search_with_dot(
+                    query_vec,
+                    query_norm,
+                    k,
+                    allowed_files,
+                    &mut heap,
+                    |q, v| unsafe { dot_product_avx2(q, v) },
+                );
+            }
+        } else {
+            self.search_with_dot(
+                query_vec,
+                query_norm,
+                k,
+                allowed_files,
+                &mut heap,
+                dot_product_scalar,
+            );
+        }
+
+        let mut top = heap.into_vec();
+        top.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.idx.cmp(&b.idx)));
+        top.into_iter()
+            .map(|entry| {
+                let meta = &self.chunks[entry.idx];
                 SearchResult {
                     file_path: meta.file_path.clone(),
                     file_name: meta.file_name.clone(),
@@ -554,11 +703,57 @@ impl MmapVectorIndex {
                         col: 1,
                         text: meta.text.clone(),
                         context: Vec::new(),
-                        score: Some(score as f64),
+                        score: Some(entry.score as f64),
                     }],
                 }
             })
             .collect()
+    }
+
+    fn search_with_dot<F>(
+        &self,
+        query_vec: &[f32],
+        query_norm: f32,
+        k: usize,
+        allowed_files: Option<&HashSet<String>>,
+        heap: &mut BinaryHeap<ScoredChunk>,
+        mut dot_fn: F,
+    ) where
+        F: FnMut(&[f32], &[f32]) -> f32,
+    {
+        if let Some(all) = self.vectors_as_slice() {
+            for (i, &chunk_norm) in self.norms.iter().enumerate() {
+                if let Some(allowed) = allowed_files {
+                    if !allowed.contains(&normalize_path_key_str(&self.chunks[i].file_path)) {
+                        continue;
+                    }
+                }
+                let denom = query_norm * chunk_norm;
+                if denom <= 1e-12 || denom.is_nan() {
+                    continue;
+                }
+                let start = i * self.dim;
+                let v = &all[start..start + self.dim];
+                let score = dot_fn(query_vec, v) / denom;
+                push_top_k(heap, k, i, score);
+            }
+        } else {
+            let mut scratch = vec![0.0f32; self.dim];
+            for (i, &chunk_norm) in self.norms.iter().enumerate() {
+                if let Some(allowed) = allowed_files {
+                    if !allowed.contains(&normalize_path_key_str(&self.chunks[i].file_path)) {
+                        continue;
+                    }
+                }
+                let denom = query_norm * chunk_norm;
+                if denom <= 1e-12 || denom.is_nan() {
+                    continue;
+                }
+                self.read_vector_into(i, &mut scratch);
+                let score = dot_fn(query_vec, &scratch) / denom;
+                push_top_k(heap, k, i, score);
+            }
+        }
     }
 }
 
@@ -1574,6 +1769,286 @@ mod tests {
         // Editing the file marks the index stale again.
         std::fs::write(&note, "Rust vector search updated with more content\n").unwrap();
         assert!(semantic_index_needs_update(&ws_a, &idx_a));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn search_top_k_matches_cosine_parity_and_edge_limits() {
+        for dim in [5usize, 64, 773] {
+            let dir = temp_dir(&format!("topk-parity-{dim}"));
+            let count = 32usize;
+            let mut chunks = Vec::with_capacity(count);
+            let mut vectors = Vec::with_capacity(count * dim);
+            for i in 0..count {
+                chunks.push(SemanticChunkMeta {
+                    file_path: format!("/notes/f_{}.md", i % 5),
+                    file_name: format!("f_{}.md", i % 5),
+                    line: i + 1,
+                    text: format!("chunk {i}"),
+                });
+                // Non-unit vectors with varying scales.
+                let scale = ((i % 7) + 1) as f32 * 0.75;
+                for d in 0..dim {
+                    vectors.push((((i * 17 + d * 13) % 31) as f32 - 15.0) * 0.1 * scale);
+                }
+            }
+            MmapVectorIndex::write_atomic(&dir, dim, &chunks, &vectors).unwrap();
+            let idx = MmapVectorIndex::open_mmap(&dir).unwrap();
+
+            let query: Vec<f32> = (0..dim)
+                .map(|d| (((d * 19 + 3) % 29) as f32 - 14.0) * 0.25)
+                .collect();
+
+            let mut expected: Vec<(usize, f32)> = (0..count)
+                .map(|i| (i, cosine_similarity_f32(&query, &idx.vector_at(i))))
+                .filter(|&(_, s)| s > 0.001)
+                .collect();
+            expected.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+            for limit in [0usize, 1, 5, count, usize::MAX] {
+                let hits = idx.search(&query, limit);
+                let exp_slice = &expected[..expected.len().min(limit.max(1))];
+                assert_eq!(hits.len(), exp_slice.len(), "dim={dim} limit={limit}");
+                for (hit, &(exp_idx, exp_score)) in hits.iter().zip(exp_slice.iter()) {
+                    assert_eq!(hit.matches[0].line, chunks[exp_idx].line);
+                    let got = hit.matches[0].score.unwrap() as f32;
+                    assert_eq!(
+                        got.to_bits(),
+                        exp_score.to_bits(),
+                        "dim={dim} limit={limit} idx={exp_idx} got={got} exp={exp_score}"
+                    );
+                }
+            }
+
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn search_tie_breaks_equal_scores_by_ascending_chunk_index() {
+        let dir = temp_dir("tie-break");
+        let dim = 16usize;
+        let query = vec![1.0f32; dim];
+
+        // Indices 1, 3, 4, 6 have identical unit direction as query (score == 1.0).
+        // Index 0 has lower score, index 2 and 5 have mid equal scores.
+        let mut chunks = Vec::new();
+        let mut vectors = Vec::new();
+        for i in 0..8usize {
+            chunks.push(SemanticChunkMeta {
+                file_path: format!("/notes/t_{i}.md"),
+                file_name: format!("t_{i}.md"),
+                line: i + 1,
+                text: format!("tie chunk {i}"),
+            });
+            let mut v = vec![0.0f32; dim];
+            match i {
+                1 | 3 | 4 | 6 => v.fill(2.5), // identical score = 1.0
+                2 | 5 => {
+                    for x in v.iter_mut().take(8) {
+                        *x = 1.0;
+                    }
+                }
+                _ => {
+                    v[0] = 1.0;
+                }
+            }
+            vectors.extend_from_slice(&v);
+        }
+
+        MmapVectorIndex::write_atomic(&dir, dim, &chunks, &vectors).unwrap();
+        let idx = MmapVectorIndex::open_mmap(&dir).unwrap();
+
+        // Top 2 from the 4 tied 1.0 chunks must be indices 1 and 3 (lines 2 and 4).
+        let top2 = idx.search(&query, 2);
+        let lines2: Vec<usize> = top2.iter().map(|h| h.matches[0].line).collect();
+        assert_eq!(lines2, vec![2, 4]);
+
+        // Top 5 must be all four 1.0 chunks in ascending index order, then the first mid-tie (idx 2 -> line 3).
+        let top5 = idx.search(&query, 5);
+        let lines5: Vec<usize> = top5.iter().map(|h| h.matches[0].line).collect();
+        assert_eq!(lines5, vec![2, 4, 5, 7, 3]);
+
+        // Limit 0 returns 1 hit: the earliest tied chunk (idx 1 -> line 2).
+        let top0 = idx.search(&query, 0);
+        assert_eq!(top0.len(), 1);
+        assert_eq!(top0[0].matches[0].line, 2);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn search_handles_zero_tiny_and_non_unit_vectors_without_nan() {
+        let dir = temp_dir("zero-non-unit");
+        let dim = 8usize;
+        let chunks = vec![
+            SemanticChunkMeta {
+                file_path: "/notes/zero.md".to_string(),
+                file_name: "zero.md".to_string(),
+                line: 1,
+                text: "zero vector".to_string(),
+            },
+            SemanticChunkMeta {
+                file_path: "/notes/tiny.md".to_string(),
+                file_name: "tiny.md".to_string(),
+                line: 2,
+                text: "tiny vector".to_string(),
+            },
+            SemanticChunkMeta {
+                file_path: "/notes/small.md".to_string(),
+                file_name: "small.md".to_string(),
+                line: 3,
+                text: "scaled 0.25".to_string(),
+            },
+            SemanticChunkMeta {
+                file_path: "/notes/large.md".to_string(),
+                file_name: "large.md".to_string(),
+                line: 4,
+                text: "scaled 500".to_string(),
+            },
+        ];
+        let mut vectors = Vec::with_capacity(4 * dim);
+        vectors.extend_from_slice(&[0.0f32; 8]); // zero norm
+        vectors.extend_from_slice(&[1e-20f32; 8]); // tiny norm -> denom <= 1e-12
+        vectors.extend_from_slice(&[0.25, 0.5, 0.75, 1.0, 0.0, 0.0, 0.0, 0.0]);
+        vectors.extend_from_slice(&[500.0, 1000.0, 1500.0, 2000.0, 0.0, 0.0, 0.0, 0.0]);
+
+        MmapVectorIndex::write_atomic(&dir, dim, &chunks, &vectors).unwrap();
+        let idx = MmapVectorIndex::open_mmap(&dir).unwrap();
+
+        // Zero query returns empty without NaN.
+        assert!(idx.search(&[0.0f32; 8], 10).is_empty());
+
+        // NaN query returns empty without NaN.
+        let mut nan_query = [1.0f32; 8];
+        nan_query[3] = f32::NAN;
+        assert!(idx.search(&nan_query, 10).is_empty());
+
+        // Non-unit query matches the two valid scaled vectors with equal cosine score (~1.0) and skips zero/tiny.
+        let query = [10.0, 20.0, 30.0, 40.0, 0.0, 0.0, 0.0, 0.0];
+        let hits = idx.search(&query, 10);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].matches[0].line, 3);
+        assert_eq!(hits[1].matches[0].line, 4);
+        for hit in &hits {
+            let s = hit.matches[0].score.unwrap();
+            assert!(!s.is_nan());
+            assert!((s - 1.0).abs() < 1e-6, "expected ~1.0, got {s}");
+        }
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn opens_and_searches_legacy_sykisem1_format() {
+        let dir = temp_dir("legacy-sykisem1");
+        let dim = 4usize;
+        let chunks = vec![
+            SemanticChunkMeta {
+                file_path: "/legacy/a.md".to_string(),
+                file_name: "a.md".to_string(),
+                line: 10,
+                text: "legacy alpha".to_string(),
+            },
+            SemanticChunkMeta {
+                file_path: "/legacy/b.md".to_string(),
+                file_name: "b.md".to_string(),
+                line: 20,
+                text: "legacy beta".to_string(),
+            },
+        ];
+        let vectors: [f32; 8] = [0.0, 2.0, 0.0, 0.0, 3.0, 4.0, 0.0, 0.0];
+
+        let mut bin = Vec::with_capacity(HEADER_LEN + vectors.len() * 4);
+        bin.extend_from_slice(MAGIC_LEGACY);
+        bin.extend_from_slice(&(dim as u32).to_le_bytes());
+        bin.extend_from_slice(&(chunks.len() as u32).to_le_bytes());
+        for v in vectors {
+            bin.extend_from_slice(&v.to_le_bytes());
+        }
+        std::fs::write(dir.join("vectors.bin"), &bin).unwrap();
+        std::fs::write(
+            dir.join("chunks.json"),
+            serde_json::to_vec(&chunks).unwrap(),
+        )
+        .unwrap();
+
+        let idx = MmapVectorIndex::open_mmap(&dir).expect("open legacy SYKISEM1");
+        assert_eq!(idx.dim(), 4);
+        assert_eq!(idx.len(), 2);
+        assert_eq!(idx.unique_files(), 2);
+
+        let query = [3.0, 4.0, 0.0, 0.0];
+        let hits = idx.search(&query, 2);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].file_name, "b.md");
+        assert_eq!(hits[1].file_name, "a.md");
+        let expected0 = cosine_similarity_f32(&query, &vectors[4..8]);
+        let expected1 = cosine_similarity_f32(&query, &vectors[0..4]);
+        assert!(((hits[0].matches[0].score.unwrap() as f32) - expected0).abs() < 1e-6);
+        assert!(((hits[1].matches[0].score.unwrap() as f32) - expected1).abs() < 1e-6);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[ignore = "manual release benchmark: cargo test -p syki-core --release bench_search_50k_64d_top20 -- --ignored --nocapture"]
+    fn bench_search_50k_64d_top20() {
+        let dir = temp_dir("bench-50k");
+        let count = 50_000usize;
+        let dim = 64usize;
+        let mut chunks = Vec::with_capacity(count);
+        let mut vectors = vec![0.0f32; count * dim];
+        let mut chars_buf = Vec::new();
+        for i in 0..count {
+            let text = format!(
+                "note chunk {} rust memory mapped semantic search vector index topic {}",
+                i,
+                i % 97
+            );
+            embed_local_hash_with_scratch(
+                &text,
+                &mut vectors[i * dim..(i + 1) * dim],
+                &mut chars_buf,
+            );
+            chunks.push(SemanticChunkMeta {
+                file_path: format!("/notes/file_{}.md", i % 200),
+                file_name: format!("file_{}.md", i % 200),
+                line: (i % 500) + 1,
+                text,
+            });
+        }
+        MmapVectorIndex::write_atomic(&dir, dim, &chunks, &vectors).unwrap();
+
+        let t_open = std::time::Instant::now();
+        let idx = MmapVectorIndex::open_mmap(&dir).unwrap();
+        let open_ms = t_open.elapsed().as_secs_f64() * 1000.0;
+
+        let query = embed_local_hash("rust semantic search vector index topic 42", dim);
+
+        // Warmup
+        for _ in 0..5 {
+            let hits = idx.search(&query, 20);
+            assert_eq!(hits.len(), 20);
+        }
+
+        let iters = 50usize;
+        let mut samples_ms = Vec::with_capacity(iters);
+        for _ in 0..iters {
+            let t0 = std::time::Instant::now();
+            let hits = idx.search(&query, 20);
+            samples_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+            std::hint::black_box(hits);
+        }
+        samples_ms.sort_by(|a, b| a.total_cmp(b));
+        let median_ms = samples_ms[iters / 2];
+        let mean_ms = samples_ms.iter().sum::<f64>() / (iters as f64);
+        let min_ms = samples_ms[0];
+        println!(
+            "bench_search_50k_64d_top20 [backend={}]: open={open_ms:.3}ms median={median_ms:.3}ms mean={mean_ms:.3}ms min={min_ms:.3}ms",
+            simd_backend_name()
+        );
 
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -30,7 +30,7 @@
         ? !!deps.isMac
         : ((typeof window !== 'undefined' && window.SykiPlatform)
           ? !!window.SykiPlatform.isMac
-          : (typeof navigator !== 'undefined' && /Mac|iPhone|iPod|iPad/i.test(navigator.platform || navigator.userAgent))));
+          : (typeof navigator !== 'undefined' && !!navigator && /Mac|iPhone|iPod|iPad/i.test((navigator.userAgentData && navigator.userAgentData.platform) || navigator.userAgent || ''))));
     const scrapsSearchModal = dom.scrapsSearchModal || null;
     const scrapsSearchInput = dom.scrapsSearchInput || null;
     const scrapsSearchResults = dom.scrapsSearchResults || null;

@@ -485,8 +485,8 @@ details.ai-override-box > summary > span:first-child {
 }
 
 .btn-danger {
-  background: var(--status-error, #dc2626);
-  color: #fff;
+  background: var(--bg-danger-solid);
+  color: var(--text-on-danger);
   border: 1px solid transparent;
   border-radius: var(--radius-sm, 4px);
   padding: 4px 10px;
@@ -496,6 +496,6 @@ details.ai-override-box > summary > span:first-child {
 }
 
 .btn-danger:hover {
-  filter: brightness(1.08);
+  background: var(--bg-danger-solid-hover);
 }
 

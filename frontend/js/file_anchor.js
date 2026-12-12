@@ -721,8 +721,16 @@
   const scrollFrames = new WeakMap();
 
   function modKey() {
+    if (global.SykiPlatform && typeof global.SykiPlatform.modLabel === 'string') {
+      return global.SykiPlatform.modLabel;
+    }
     try {
-      if (global.navigator && /Mac|iPhone|iPad/i.test(global.navigator.platform || '')) return 'Cmd';
+      if (global.navigator) {
+        const plat = (global.navigator.userAgentData && typeof global.navigator.userAgentData.platform === 'string' && global.navigator.userAgentData.platform)
+          || global.navigator.userAgent
+          || '';
+        if (/Mac|iPhone|iPod|iPad/i.test(plat)) return 'Cmd';
+      }
     } catch (e) { /* ignore */ }
     return 'Ctrl';
   }
@@ -1432,7 +1440,8 @@
       isNetworkPath: isNetworkPath,
       isUnsafeLocalPath: isUnsafeLocalPath,
       isBlockedExecutablePath: isBlockedExecutablePath,
-      handleEditorClick: handleEditorClick
+      handleEditorClick: handleEditorClick,
+      modKey: modKey
     };
   }
 })(typeof window !== 'undefined' ? window : globalThis);
