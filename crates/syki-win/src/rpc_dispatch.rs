@@ -108,12 +108,11 @@ pub enum RpcLane {
 /// Deterministically classifies an RPC method name into [`RpcLane::Blocking`] or [`RpcLane::Fast`].
 pub fn classify_rpc_lane(method: &str) -> RpcLane {
     match method {
-        // Unbounded modal dialogs (8)
+        // Unbounded modal dialogs (7)
         "openFile"
         | "openFolder"
         | "saveFileAs"
         | "exportPlainTextAs"
-        | "exportHtmlAs"
         | "printPickPdfPath"
         | "ptyPickFolder"
         | "pickFilePath"
@@ -949,25 +948,6 @@ impl CoreState {
                             &req.id,
                             format!("exportPlainTextAs write failed: {e}"),
                         ),
-                    },
-                    Ok(None) => RpcResponse::ok(&req.id, Value::Null),
-                    Err(e) => RpcResponse::err(&req.id, e),
-                }
-            }
-
-            "exportHtmlAs" => {
-                let content = param_str(&req.params, 0, "content").unwrap_or_default();
-                let suggested = param_str(&req.params, 1, "suggestedName");
-                match dialogs::pick_save_file_with_kind(
-                    None,
-                    suggested.as_deref(),
-                    dialogs::SaveFileKind::Html,
-                ) {
-                    Ok(Some(path)) => match NoteFileStore::write_atomic(&path, &content, "UTF-8") {
-                        Ok(_) => RpcResponse::ok(&req.id, save_result_json(&path, &content, false)),
-                        Err(e) => {
-                            RpcResponse::err(&req.id, format!("exportHtmlAs write failed: {e}"))
-                        }
                     },
                     Ok(None) => RpcResponse::ok(&req.id, Value::Null),
                     Err(e) => RpcResponse::err(&req.id, e),
@@ -4037,12 +4017,11 @@ mod tests {
     #[test]
     fn classify_rpc_lane_routes_blocking_and_fast_methods() {
         let blocking_methods = [
-            // Unbounded modal dialogs (8)
+            // Unbounded modal dialogs (7)
             "openFile",
             "openFolder",
             "saveFileAs",
             "exportPlainTextAs",
-            "exportHtmlAs",
             "printPickPdfPath",
             "ptyPickFolder",
             "pickFilePath",
@@ -4059,7 +4038,7 @@ mod tests {
             "printSavePdf",
             "printSystem",
         ];
-        assert_eq!(blocking_methods.len(), 19);
+        assert_eq!(blocking_methods.len(), 18);
         for method in blocking_methods {
             assert_eq!(
                 classify_rpc_lane(method),
