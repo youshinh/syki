@@ -152,6 +152,140 @@ export function validateTopLevelPermissions(content) {
   return problems;
 }
 
+function extractWorkflowTriggers(content) {
+  const lines = content.split(/\r?\n/);
+  const triggers = new Set();
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.trim() || line.trim().startsWith('#')) continue;
+    if (leadingSpaces(line) !== 0) continue;
+
+    const match = /^(?:on|'on'|"on")\s*:\s*(.*)$/.exec(line);
+    if (!match) continue;
+
+    const inlineValue = stripYamlComment(match[1]);
+    if (inlineValue) {
+      if (inlineValue.startsWith('[') && inlineValue.endsWith(']')) {
+        for (const item of inlineValue.slice(1, -1).split(',')) {
+          const name = unquoteYamlScalar(item);
+          if (name) triggers.add(name);
+        }
+      } else {
+        const name = unquoteYamlScalar(inlineValue);
+        if (name) triggers.add(name);
+      }
+      continue;
+    }
+
+    let triggerIndent = null;
+    for (let j = i + 1; j < lines.length; j++) {
+      const sub = lines[j];
+      if (!sub.trim() || sub.trim().startsWith('#')) continue;
+      const indent = leadingSpaces(sub);
+      if (indent === 0) break;
+      if (triggerIndent === null) {
+        triggerIndent = indent;
+      }
+      if (indent !== triggerIndent) continue;
+
+      const listMatch = /^\s*-\s+(.+)$/.exec(sub);
+      if (listMatch) {
+        const name = unquoteYamlScalar(stripYamlComment(listMatch[1]));
+        if (name) triggers.add(name);
+        continue;
+      }
+
+      const mapMatch = /^\s*(['"]?)([A-Za-z0-9_-]+)\1\s*:/.exec(sub);
+      if (mapMatch) {
+        triggers.add(mapMatch[2]);
+      }
+    }
+  }
+
+  return triggers;
+}
+
+function isUnconditionalTrue(value) {
+  return /^(?:true|\$\{\{\s*true\s*\}\})$/i.test(value);
+}
+
+export function validateTopLevelConcurrency(content) {
+  const lines = content.split(/\r?\n/);
+  const triggers = extractWorkflowTriggers(content);
+  const riskyTriggers = ['push', 'schedule'].filter((t) => triggers.has(t));
+
+  let foundConcurrency = false;
+  let hasNonEmptyGroup = false;
+  const problems = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.trim() || line.trim().startsWith('#')) continue;
+    if (leadingSpaces(line) !== 0) continue;
+
+    const match = /^concurrency\s*:\s*(.*)$/.exec(line);
+    if (!match) continue;
+
+    foundConcurrency = true;
+    const inlineValue = stripYamlComment(match[1]);
+    if (inlineValue) {
+      if (inlineValue.startsWith('{') && inlineValue.endsWith('}')) {
+        const inner = inlineValue.slice(1, -1).trim();
+        if (inner) {
+          for (const entry of inner.split(',')) {
+            const kv = /^\s*([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(entry);
+            if (!kv) continue;
+            const key = kv[1];
+            const val = unquoteYamlScalar(kv[2]);
+            if (key === 'group' && val.length > 0) {
+              hasNonEmptyGroup = true;
+            }
+            if (key === 'cancel-in-progress' && isUnconditionalTrue(val) && riskyTriggers.length > 0) {
+              problems.push(
+                `line ${i + 1}: unconditional 'cancel-in-progress: true' is disallowed on workflows triggered by ${riskyTriggers.join('/')}`
+              );
+            }
+          }
+        }
+      } else {
+        const scalarGroup = unquoteYamlScalar(inlineValue);
+        if (scalarGroup.length > 0) {
+          hasNonEmptyGroup = true;
+        }
+      }
+      continue;
+    }
+
+    for (let j = i + 1; j < lines.length; j++) {
+      const sub = lines[j];
+      if (!sub.trim() || sub.trim().startsWith('#')) continue;
+      if (leadingSpaces(sub) === 0) break;
+
+      const kv = /^\s*([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(sub);
+      if (!kv) continue;
+      const key = kv[1];
+      const val = unquoteYamlScalar(stripYamlComment(kv[2]));
+      if (key === 'group' && val.length > 0) {
+        hasNonEmptyGroup = true;
+      }
+      if (key === 'cancel-in-progress' && isUnconditionalTrue(val) && riskyTriggers.length > 0) {
+        problems.push(
+          `line ${j + 1}: unconditional 'cancel-in-progress: true' is disallowed on workflows triggered by ${riskyTriggers.join('/')}`
+        );
+      }
+    }
+  }
+
+  if (!foundConcurrency) {
+    problems.push("missing top-level 'concurrency' block");
+  } else if (!hasNonEmptyGroup) {
+    problems.push("top-level 'concurrency' block must define a non-empty 'group'");
+  }
+
+  return problems;
+}
+
 export function findUnpinnedUses(content) {
   const lines = content.split(/\r?\n/);
   const violations = [];
@@ -242,11 +376,32 @@ export function checkWorkflowShaPinnedActions(workflows) {
   };
 }
 
+export function checkWorkflowConcurrencySafe(workflows) {
+  if (workflows.length === 0) {
+    return { ok: false, status: 'fail', detail: 'no workflow files found under .github/workflows' };
+  }
+  const hits = [];
+  for (const wf of workflows) {
+    for (const prob of validateTopLevelConcurrency(wf.content)) {
+      hits.push(`${wf.name}: ${prob}`);
+    }
+  }
+  return {
+    ok: hits.length === 0,
+    status: hits.length === 0 ? 'pass' : 'fail',
+    detail:
+      hits.length === 0
+        ? `all ${workflows.length} workflow(s) define safe top-level concurrency`
+        : hits.join('; '),
+  };
+}
+
 export function runWorkflowHardeningChecks(repoRoot) {
   const workflows = listWorkflowFiles(repoRoot);
   return {
     'ci.workflows_no_input_injection': checkWorkflowNoInputInjection(workflows),
     'ci.workflows_top_level_read_only': checkWorkflowTopLevelReadOnly(workflows),
     'ci.workflows_sha_pinned_actions': checkWorkflowShaPinnedActions(workflows),
+    'ci.workflows_concurrency_safe': checkWorkflowConcurrencySafe(workflows),
   };
 }

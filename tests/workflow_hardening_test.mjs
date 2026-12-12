@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  checkWorkflowConcurrencySafe,
   checkWorkflowNoInputInjection,
   checkWorkflowShaPinnedActions,
   checkWorkflowTopLevelReadOnly,
@@ -11,6 +12,7 @@ import {
   findUnpinnedUses,
   listWorkflowFiles,
   runWorkflowHardeningChecks,
+  validateTopLevelConcurrency,
   validateTopLevelPermissions,
 } from '../evals/checks/workflow_hardening.mjs';
 
@@ -23,6 +25,7 @@ const REPO_ROOT = path.resolve(HERE, '..');
   assert.ok(workflows.length >= 2, 'expected at least ci.yml and weekly-autotune.yml');
 
   const results = runWorkflowHardeningChecks(REPO_ROOT);
+  assert.ok('ci.workflows_concurrency_safe' in results, 'expected ci.workflows_concurrency_safe check');
   for (const [id, res] of Object.entries(results)) {
     assert.equal(res.ok, true, `${id} failed: ${res.detail}`);
   }
@@ -135,10 +138,133 @@ steps:
   assert.equal(checkWorkflowShaPinnedActions([{ name: 'bad.yml', content: bad }]).ok, false);
 }
 
-// 5. Structural checks on ci.yml and weekly-autotune.yml.
+// 5. Top-level concurrency enforcement requires a non-empty group and forbids unconditional cancel-in-progress: true on push/schedule workflows.
+{
+  const validEventAware = `
+name: CI
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+concurrency:
+  group: \${{ github.workflow }}-\${{ github.ref }}
+  cancel-in-progress: \${{ github.event_name == 'pull_request' }}
+
+jobs: {}
+`;
+  assert.deepEqual(validateTopLevelConcurrency(validEventAware), []);
+
+  const validScheduled = `
+name: Weekly
+on:
+  schedule:
+    - cron: "0 18 * * 6"
+  workflow_dispatch:
+
+concurrency:
+  group: weekly-autotune
+  cancel-in-progress: false
+
+jobs: {}
+`;
+  assert.deepEqual(validateTopLevelConcurrency(validScheduled), []);
+
+  const validPrOnly = `
+name: PR Lint
+on:
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: pr-lint-\${{ github.ref }}
+  cancel-in-progress: true
+
+jobs: {}
+`;
+  assert.deepEqual(validateTopLevelConcurrency(validPrOnly), []);
+
+  const missingConcurrency = `
+name: Missing
+on:
+  push:
+    branches: [main]
+jobs: {}
+`;
+  assert.ok(validateTopLevelConcurrency(missingConcurrency).length > 0);
+
+  const emptyGroup = `
+name: EmptyGroup
+on:
+  pull_request:
+concurrency:
+  group: ""
+  cancel-in-progress: true
+jobs: {}
+`;
+  assert.ok(validateTopLevelConcurrency(emptyGroup).length > 0);
+
+  const unsafePushCancel = `
+name: UnsafePush
+on:
+  push:
+    branches: [main]
+  pull_request:
+concurrency:
+  group: \${{ github.workflow }}-\${{ github.ref }}
+  cancel-in-progress: true
+jobs: {}
+`;
+  assert.ok(validateTopLevelConcurrency(unsafePushCancel).length > 0);
+
+  const unsafeInlinePushCancel = `
+name: UnsafeInlinePush
+on: [push, pull_request]
+concurrency:
+  group: ci-\${{ github.ref }}
+  cancel-in-progress: true
+jobs: {}
+`;
+  assert.ok(validateTopLevelConcurrency(unsafeInlinePushCancel).length > 0);
+
+  const unsafeScheduleCancel = `
+name: UnsafeSchedule
+on:
+  schedule:
+    - cron: "0 0 * * 0"
+concurrency:
+  group: nightly
+  cancel-in-progress: true
+jobs: {}
+`;
+  assert.ok(validateTopLevelConcurrency(unsafeScheduleCancel).length > 0);
+
+  assert.equal(
+    checkWorkflowConcurrencySafe([{ name: 'missing.yml', content: missingConcurrency }]).ok,
+    false
+  );
+  assert.equal(
+    checkWorkflowConcurrencySafe([{ name: 'unsafe.yml', content: unsafePushCancel }]).ok,
+    false
+  );
+  assert.equal(
+    checkWorkflowConcurrencySafe([{ name: 'ok.yml', content: validEventAware }]).ok,
+    true
+  );
+}
+
+// 6. Structural checks on ci.yml and weekly-autotune.yml.
 {
   const ci = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
   assert.match(ci, /^permissions:\r?\n  contents: read/m, 'ci.yml must set top-level contents: read');
+  assert.match(
+    ci,
+    /^permissions:\r?\n  contents: read\r?\n\r?\nconcurrency:\r?\n  group: \$\{\{ github\.workflow \}\}-\$\{\{ github\.ref \}\}\r?\n  cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}/m,
+    'ci.yml must define event-aware top-level concurrency directly after permissions'
+  );
 
   const preWriteJobsMatch = /^jobs:\r?\n([\s\S]*?)(?=\r?\n  commit-perf-history:)/m.exec(ci);
   assert.ok(preWriteJobsMatch, 'ci.yml must define verification jobs before commit-perf-history');
