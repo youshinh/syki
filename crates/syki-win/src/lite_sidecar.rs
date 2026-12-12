@@ -38,8 +38,17 @@ pub const LITE_V3_MODEL_SHA256: &str =
     "ffedd2df1a0b29bc49ef17abfb353f7d0f72cbe2e50d981f2d3836566defc3f0";
 pub const LITE_V3_MODEL_SIZE: u64 = 2_279_667_072;
 
+pub const DIAGRAM_PRESET_BASE_URL: &str = "syki-diagram://local";
+pub const DIAGRAM_HF_REPO_BASE: &str = "https://huggingface.co/youshinh/syki-diagram/resolve/main";
+pub const DIAGRAM_MODEL_FILE: &str = "syki-diagram-v2-qwen35-0.8b-Q4_K_M.gguf";
+pub const DIAGRAM_MODEL_SHA256: &str =
+    "9a39c981d56bfa6233a101c170a04290a5cef1ce7f46a321c6e5f777fa4542cc";
+pub const DIAGRAM_MODEL_SIZE: u64 = 534_701_728;
+pub const DIAGRAM_DEFAULT_CTX: usize = 4096;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LiteModelDownloadSpec {
+    pub repo_base: &'static str,
     pub filename: &'static str,
     pub sha256: &'static str,
     pub expected_size: u64,
@@ -109,14 +118,17 @@ impl Drop for ChildCleanupGuard {
     }
 }
 
-/// Returns `true` when the config targets the managed `syki-lite://local` sidecar.
+/// Returns `true` when the config targets the managed `syki-lite://local` or `syki-diagram://local` sidecar.
 pub fn is_syki_lite_target(provider: &str, base_url: &str) -> bool {
     let p = provider.trim().to_ascii_lowercase();
-    if p == "syki-lite" {
+    if p == "syki-lite" || p == "syki-diagram" {
         return true;
     }
     let b = base_url.trim().to_ascii_lowercase();
-    b == LITE_PRESET_BASE_URL || b.starts_with("syki-lite://")
+    b == LITE_PRESET_BASE_URL
+        || b.starts_with("syki-lite://")
+        || b == DIAGRAM_PRESET_BASE_URL
+        || b.starts_with("syki-diagram://")
 }
 
 /// Returns candidate GGUF filenames in preference order for the requested model identifier.
@@ -125,6 +137,9 @@ pub fn model_filename_candidates(model: &str) -> Vec<String> {
     let lower = m.to_ascii_lowercase();
     if lower.ends_with(".gguf") {
         return vec![m.to_string()];
+    }
+    if lower.contains("diagram") {
+        return vec![DIAGRAM_MODEL_FILE.to_string()];
     }
     if lower.contains("v5") {
         return vec![
@@ -247,6 +262,20 @@ pub fn resolve_lite_runtime_path(data_dir: Option<&Path>) -> Option<PathBuf> {
 
 /// Builds low-RAM CPU-friendly arguments for `llama-server.exe`.
 pub fn build_server_args(model_path: &Path, port: u16) -> Vec<String> {
+    let is_diagram = match model_path.file_name().and_then(|n| n.to_str()) {
+        Some(name) => name.to_ascii_lowercase().contains("syki-diagram"),
+        None => false,
+    };
+    let ctx_size = if is_diagram {
+        DIAGRAM_DEFAULT_CTX
+    } else {
+        LITE_DEFAULT_CTX
+    };
+    let alias = if is_diagram {
+        "syki-diagram"
+    } else {
+        "syki-lite"
+    };
     vec![
         "-m".to_string(),
         model_path.to_string_lossy().to_string(),
@@ -261,10 +290,10 @@ pub fn build_server_args(model_path: &Path, port: u16) -> Vec<String> {
         "-np".to_string(),
         LITE_DEFAULT_PARALLEL.to_string(),
         "-c".to_string(),
-        LITE_DEFAULT_CTX.to_string(),
+        ctx_size.to_string(),
         "--skip-chat-parsing".to_string(),
         "--alias".to_string(),
-        "syki-lite".to_string(),
+        alias.to_string(),
     ]
 }
 
@@ -502,6 +531,8 @@ pub fn get_lite_status(data_dir: Option<&Path>) -> Value {
             Some("syki-lite-v5-qwen3-Q4_K_M.gguf" | "syki-lite-v5-Q4_K_M.gguf")
         )
     });
+    let diagram_path = resolve_lite_model_path("syki-diagram", data_dir)
+        .filter(|p| p.file_name().and_then(|n| n.to_str()) == Some(DIAGRAM_MODEL_FILE));
     let running = server_state()
         .lock()
         .ok()
@@ -512,9 +543,11 @@ pub fn get_lite_status(data_dir: Option<&Path>) -> Value {
         "v3Installed": v3_path.is_some(),
         "v4Installed": v4_path.is_some(),
         "v5Installed": v5_path.is_some(),
+        "diagramInstalled": diagram_path.is_some(),
         "v3Path": v3_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
         "v4Path": v4_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
         "v5Path": v5_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+        "diagramPath": diagram_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
         "installing": INSTALL_STATE.is_in_progress(),
         "running": running,
     })
@@ -526,20 +559,30 @@ pub fn cancel_lite_install() {
 
 pub fn resolve_download_spec(model: &str) -> LiteModelDownloadSpec {
     let lower = model.trim().to_ascii_lowercase();
-    if lower.contains("v5") {
+    if lower.contains("diagram") {
         LiteModelDownloadSpec {
+            repo_base: DIAGRAM_HF_REPO_BASE,
+            filename: DIAGRAM_MODEL_FILE,
+            sha256: DIAGRAM_MODEL_SHA256,
+            expected_size: DIAGRAM_MODEL_SIZE,
+        }
+    } else if lower.contains("v5") {
+        LiteModelDownloadSpec {
+            repo_base: LITE_HF_REPO_BASE,
             filename: LITE_V5_MODEL_FILE,
             sha256: LITE_V5_MODEL_SHA256,
             expected_size: LITE_V5_MODEL_SIZE,
         }
     } else if lower.contains("v4") {
         LiteModelDownloadSpec {
+            repo_base: LITE_HF_REPO_BASE,
             filename: LITE_V4_MODEL_FILE,
             sha256: LITE_V4_MODEL_SHA256,
             expected_size: LITE_V4_MODEL_SIZE,
         }
     } else {
         LiteModelDownloadSpec {
+            repo_base: LITE_HF_REPO_BASE,
             filename: LITE_V3_MODEL_FILE,
             sha256: LITE_V3_MODEL_SHA256,
             expected_size: LITE_V3_MODEL_SIZE,
@@ -685,7 +728,7 @@ pub fn install_lite_async(
             let spec = resolve_download_spec(&model);
             let dest = ctx.dir().join(spec.filename);
             if !dest.is_file() {
-                let url = format!("{LITE_HF_REPO_BASE}/{}", spec.filename);
+                let url = format!("{}/{}", spec.repo_base, spec.filename);
                 let token = resolve_hf_token(&hf_token);
                 ctx.emit("model", "progress", 0, spec.expected_size, spec.filename);
                 if let Err(e) = download_verified_lite_model(
@@ -718,6 +761,8 @@ mod tests {
     fn target_detection_matches_provider_and_scheme() {
         assert!(is_syki_lite_target("syki-lite", ""));
         assert!(is_syki_lite_target("custom", "syki-lite://local"));
+        assert!(is_syki_lite_target("syki-diagram", ""));
+        assert!(is_syki_lite_target("custom", "syki-diagram://local"));
         assert!(!is_syki_lite_target("ollama", "http://localhost:11434"));
     }
 
@@ -738,6 +783,13 @@ mod tests {
         assert!(args.windows(2).any(|w| w == ["-c", "2048"]));
         assert!(args.windows(2).any(|w| w == ["-ngl", "0"]));
         assert!(args.contains(&"--skip-chat-parsing".to_string()));
+
+        let diag_args = build_server_args(
+            Path::new("C:/models/syki-diagram-v2-qwen35-0.8b-Q4_K_M.gguf"),
+            19999,
+        );
+        assert!(diag_args.windows(2).any(|w| w == ["-c", "4096"]));
+        assert!(diag_args.windows(2).any(|w| w == ["--alias", "syki-diagram"]));
     }
 
     #[test]
@@ -1111,6 +1163,11 @@ mod tests {
             resolve_download_spec("syki-lite-v3").filename,
             LITE_V3_MODEL_FILE
         );
+        let diag_spec = resolve_download_spec("syki-diagram");
+        assert!(crate::verified_download::validate_sha256_hex(diag_spec.sha256).is_ok());
+        assert_eq!(diag_spec.filename, DIAGRAM_MODEL_FILE);
+        assert_eq!(diag_spec.repo_base, DIAGRAM_HF_REPO_BASE);
+        assert_eq!(diag_spec.expected_size, DIAGRAM_MODEL_SIZE);
     }
 
     #[test]

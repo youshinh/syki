@@ -178,6 +178,20 @@
               </select>
               <small data-i18n="diagramDetailHint">Controls how much detail the AI includes when converting text to diagrams.</small>
             </div>
+            <div id="syki-diagram-local-box" class="form-group" style="padding: 8px 10px; border: 1px solid var(--border-color); border-radius: 6px; margin-bottom: 10px;">
+              <label style="display: flex; align-items: center; gap: 8px; margin-bottom: 6px; cursor: pointer;">
+                <input type="checkbox" id="cfg-syki-diagram-enabled" style="flex-shrink: 0; margin: 0;">
+                <span data-i18n="sykiDiagramEnableLabel">Use local syki-diagram model (ON: forced diagram processing / OFF: normal text model)</span>
+              </label>
+              <small style="display: block; margin-bottom: 6px; opacity: 0.85;" data-i18n="sykiDiagramEnableHint">When ON, diagram conversion and AI bar requests are forced through local syki-diagram (syki-dsl v1) and compiled deterministically. When OFF, the normal text generation model is used.</small>
+              <div id="diagram-local-status" role="status" aria-live="polite" style="font-size: 12px; margin-bottom: 6px;" data-i18n="sykiDiagramStatusChecking">Checking syki-diagram status...</div>
+              <div style="display: flex; gap: 8px; align-items: center;">
+                <button type="button" id="btn-diagram-install" class="btn-secondary" style="padding: 4px 10px; font-size: 12px;" data-i18n="sykiDiagramInstallBtn">Download syki-diagram (~510 MB)</button>
+                <button type="button" id="btn-diagram-cancel" class="btn-secondary hidden" style="padding: 4px 10px; font-size: 12px;" data-i18n="btnCancel">Cancel</button>
+              </div>
+              <div id="diagram-local-feedback" class="model-lifecycle-feedback hidden"></div>
+              <small style="display:block; margin-top:4px; opacity:0.8;" data-i18n="sykiDiagramInstallHint">Downloads from Hugging Face (youshinh/syki-diagram, Apache 2.0) without authentication (auto-sleeps after 5 min idle).</small>
+            </div>
             <div class="settings-subhead" data-i18n="subheadCursor">Cursor</div>
             <div class="form-group inline-group" style="margin-top: 10px;">
               <label>

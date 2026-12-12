@@ -1956,6 +1956,66 @@ body:not([data-view="side"]) #btn-secondary-sync {
   border-color: var(--border-mermaid-dark);
   color: var(--text-mermaid-dark);
 }
+/* Preview background switch presets (mermaid_tone.js) */
+.markdown-body pre.mermaid-card.mermaid-bg-light {
+  background: var(--bg-mermaid-light);
+  border-color: var(--border-mermaid-light);
+  color: var(--text-mermaid-light);
+}
+.markdown-body pre.mermaid-card.mermaid-bg-dark {
+  background: var(--bg-mermaid-dark);
+  border-color: var(--border-mermaid-dark);
+  color: var(--text-mermaid-dark);
+}
+.markdown-body pre.mermaid-card.mermaid-bg-grid {
+  background-color: var(--bg-mermaid-light);
+  background-image:
+    linear-gradient(to right, rgba(148, 163, 184, 0.22) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.22) 1px, transparent 1px);
+  background-size: 20px 20px;
+  border-color: var(--border-mermaid-light);
+  color: var(--text-mermaid-light);
+}
+.markdown-body pre.mermaid-card.mermaid-bg-transparent {
+  background: transparent;
+  border-style: dashed;
+}
+/* Preview text style switch presets (mermaid_tone.js) */
+.markdown-body pre.mermaid-card.mermaid-text-large svg text,
+.markdown-body pre.mermaid-card.mermaid-text-large svg .nodeLabel {
+  font-size: 18px !important;
+}
+.markdown-body pre.mermaid-card.mermaid-text-bold svg text,
+.markdown-body pre.mermaid-card.mermaid-text-bold svg .nodeLabel {
+  font-weight: 700 !important;
+}
+.markdown-body pre.mermaid-card.mermaid-text-mono svg text,
+.markdown-body pre.mermaid-card.mermaid-text-mono svg .nodeLabel {
+  font-family: "Cascadia Code", "Consolas", "SF Mono", "Menlo", monospace !important;
+}
+/* Inline prompt bar syki-diagram ON/OFF toggle */
+.inline-diagram-toggle {
+  flex-shrink: 0;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.inline-diagram-toggle:hover {
+  color: var(--text-main);
+  border-color: var(--accent-color);
+}
+.inline-diagram-toggle[aria-pressed="true"] {
+  background: var(--accent-color);
+  border-color: var(--accent-color);
+  color: var(--text-on-accent);
+}
 .mermaid-card-actions {
   position: absolute;
   top: 6px;

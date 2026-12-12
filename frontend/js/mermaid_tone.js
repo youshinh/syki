@@ -15,6 +15,89 @@
   // Mermaid theme behind each tone.
   const THEME = { dark: 'dark', light: 'default', neutral: 'neutral', forest: 'forest' };
 
+  const FLOW_DIRECTIONS = ['auto', 'TD', 'LR'];
+  const TEXT_STYLES = ['default', 'large', 'bold', 'mono', 'accent'];
+  const BG_STYLES = ['auto', 'light', 'dark', 'grid', 'transparent'];
+
+  function normalizeFlowDirection(value) {
+    const v = String(value || '').trim().toUpperCase();
+    if (v === 'TD' || v === 'TB') return 'TD';
+    if (v === 'LR') return 'LR';
+    return 'auto';
+  }
+
+  function detectFlowDirection(src) {
+    const lines = String(src || '').replace(/\r\n?/g, '\n').split('\n');
+    let inFm = false;
+    for (let i = 0; i < lines.length; i++) {
+      const tr = lines[i].trim();
+      if (!tr) continue;
+      if (i === 0 && tr === '---') { inFm = true; continue; }
+      if (inFm) { if (tr === '---') inFm = false; continue; }
+      if (tr.startsWith('%%')) continue;
+      const m = /^(?:flowchart|graph)\s+(TB|TD|BT|RL|LR)\b/i.exec(tr);
+      if (m) {
+        const d = m[1].toUpperCase();
+        return (d === 'TB' || d === 'TD') ? 'TD' : d;
+      }
+      if (/^(?:flowchart|graph)\s*$/i.test(tr)) return 'TD';
+      return null;
+    }
+    return null;
+  }
+
+  function isFlowchartSource(src) {
+    return detectFlowDirection(src) !== null;
+  }
+
+  function flipFlowDirection(currentSetting, sourceDirection) {
+    const norm = normalizeFlowDirection(currentSetting);
+    const active = norm === 'auto' ? (sourceDirection || 'TD') : norm;
+    return active === 'LR' ? 'TD' : 'LR';
+  }
+
+  function applyFlowDirection(src, direction) {
+    const dir = normalizeFlowDirection(direction);
+    if (dir === 'auto') return String(src || '');
+    const text = String(src || '').replace(/\r\n?/g, '\n');
+    const lines = text.split('\n');
+    let inFm = false;
+    for (let i = 0; i < lines.length; i++) {
+      const tr = lines[i].trim();
+      if (!tr) continue;
+      if (i === 0 && tr === '---') { inFm = true; continue; }
+      if (inFm) { if (tr === '---') inFm = false; continue; }
+      if (tr.startsWith('%%')) continue;
+      if (/^(flowchart|graph)(?:\s+(?:TB|TD|BT|RL|LR))?\b/i.test(tr)) {
+        lines[i] = lines[i].replace(
+          /^([ \t]*)(flowchart|graph)(?:[ \t]+(?:TB|TD|BT|RL|LR))?/i,
+          '$1$2 ' + dir
+        );
+        return lines.join('\n');
+      }
+      break;
+    }
+    return text;
+  }
+
+  function normalizeTextStyle(value) {
+    return TEXT_STYLES.indexOf(value) >= 0 ? value : 'default';
+  }
+
+  function cycleTextStyle(value) {
+    const cur = normalizeTextStyle(value);
+    return TEXT_STYLES[(TEXT_STYLES.indexOf(cur) + 1) % TEXT_STYLES.length];
+  }
+
+  function normalizeBgStyle(value) {
+    return BG_STYLES.indexOf(value) >= 0 ? value : 'auto';
+  }
+
+  function cycleBgStyle(value) {
+    const cur = normalizeBgStyle(value);
+    return BG_STYLES[(BG_STYLES.indexOf(cur) + 1) % BG_STYLES.length];
+  }
+
   function normalizeTone(value) {
     return TONES.indexOf(value) >= 0 ? value : DEFAULT_TONE;
   }
@@ -45,21 +128,53 @@
   // card's tokens (css/tokens.css: --bg-mermaid-dark, --mermaid-primary, --text-mermaid-dark), read by the caller from the page,
   // because Mermaid parses colours itself (it derives lighter and darker shades) and cannot take var(). Without `palette`
   // (a caller that has no page) the dark tone leaves them to Mermaid's own dark theme.
-  function mermaidConfig(tone, palette, look) {
-    const t = resolveTone(tone, look);
+  function resolveEffectiveTone(tone, look, styleOpts) {
+    const base = resolveTone(tone, look);
+    const bg = styleOpts ? normalizeBgStyle(styleOpts.bgStyle) : 'auto';
+    if (bg === 'dark') return 'dark';
+    if (bg === 'light' || bg === 'grid') return base === 'dark' ? 'light' : base;
+    return base;
+  }
+
+  function mermaidConfig(tone, palette, look, styleOpts) {
+    const t = resolveEffectiveTone(tone, look, styleOpts);
     const cfg = { startOnLoad: false, securityLevel: 'strict', theme: THEME[t] };
+    const textStyle = styleOpts ? normalizeTextStyle(styleOpts.textStyle) : 'default';
     if (t === 'dark') {
       cfg.themeVariables = { darkMode: true };
       if (palette && palette.background) cfg.themeVariables.background = palette.background;
       if (palette && palette.primary) cfg.themeVariables.primaryColor = palette.primary;
       if (palette && palette.text) cfg.themeVariables.textColor = palette.text;
     }
+    if (textStyle !== 'default') {
+      if (!cfg.themeVariables) cfg.themeVariables = {};
+      if (textStyle === 'large') {
+        cfg.themeVariables.fontSize = '18px';
+      } else if (textStyle === 'bold') {
+        cfg.themeVariables.fontSize = '16px';
+        cfg.themeVariables.textColor = t === 'dark' ? '#ffffff' : '#111827';
+        cfg.themeVariables.primaryTextColor = t === 'dark' ? '#ffffff' : '#111827';
+      } else if (textStyle === 'mono') {
+        cfg.themeVariables.fontFamily = '"Cascadia Code", "Consolas", "SF Mono", "Menlo", monospace';
+      } else if (textStyle === 'accent') {
+        cfg.themeVariables.textColor = t === 'dark' ? '#93c5fd' : '#1d4ed8';
+        cfg.themeVariables.primaryTextColor = t === 'dark' ? '#e0f2fe' : '#1e3a8a';
+        cfg.themeVariables.lineColor = t === 'dark' ? '#60a5fa' : '#2563eb';
+      }
+    }
     return cfg;
   }
 
   // CSS classes for the card a diagram sits in (style.css: .mermaid-card / .tone-*).
-  function cardClasses(tone, look) {
-    return ['mermaid-card', 'tone-' + resolveTone(tone, look)];
+  function cardClasses(tone, look, styleOpts) {
+    const classes = ['mermaid-card', 'tone-' + resolveEffectiveTone(tone, look, styleOpts)];
+    if (styleOpts) {
+      const bg = normalizeBgStyle(styleOpts.bgStyle);
+      if (bg !== 'auto') classes.push('mermaid-bg-' + bg);
+      const ts = normalizeTextStyle(styleOpts.textStyle);
+      if (ts !== 'default') classes.push('mermaid-text-' + ts);
+    }
+    return classes;
   }
 
   const TONE_ICON =
@@ -82,12 +197,49 @@
     '<line x1="12" y1="15" x2="12" y2="3"/>' +
     '</svg>';
 
+  const DIR_TD_ICON =
+    '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" ' +
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<line x1="12" y1="4" x2="12" y2="20"/>' +
+    '<polyline points="8 8 12 4 16 8"/>' +
+    '<polyline points="8 16 12 20 16 16"/>' +
+    '</svg>';
+
+  const DIR_LR_ICON =
+    '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" ' +
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<line x1="4" y1="12" x2="20" y2="12"/>' +
+    '<polyline points="8 8 4 12 8 16"/>' +
+    '<polyline points="16 8 20 12 16 16"/>' +
+    '</svg>';
+
+  const TEXT_STYLE_ICON =
+    '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" ' +
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<polyline points="4 7 4 4 20 4 20 7"/>' +
+    '<line x1="9" y1="20" x2="15" y2="20"/>' +
+    '<line x1="12" y1="4" x2="12" y2="20"/>' +
+    '</svg>';
+
+  const BG_STYLE_ICON =
+    '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" ' +
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<rect x="3" y="3" width="18" height="18" rx="2"/>' +
+    '<line x1="3" y1="12" x2="21" y2="12"/>' +
+    '<line x1="12" y1="3" x2="12" y2="21"/>' +
+    '</svg>';
+
   // Turns the <pre> that held the diagram source into the diagram's card and gives it action buttons.
-  // extraActions: { copyTitle, onCopy, saveTitle, onSave }
+  // extraActions: { copyTitle, onCopy, saveTitle, onSave, dirTitle, flowDirection, onDirection, textTitle, textStyle, onTextStyle, bgTitle, bgStyle, onBackground }
   function decorate(container, tone, title, onFlip, look, extraActions) {
     if (!container) return;
-    container.classList.remove('tone-dark', 'tone-light', 'tone-neutral', 'tone-forest');
-    cardClasses(tone, look).forEach(function (c) { container.classList.add(c); });
+    container.classList.remove(
+      'tone-dark', 'tone-light', 'tone-neutral', 'tone-forest',
+      'mermaid-bg-light', 'mermaid-bg-dark', 'mermaid-bg-grid', 'mermaid-bg-transparent',
+      'mermaid-text-large', 'mermaid-text-bold', 'mermaid-text-mono', 'mermaid-text-accent'
+    );
+    const styleOpts = extraActions ? { textStyle: extraActions.textStyle, bgStyle: extraActions.bgStyle } : null;
+    cardClasses(tone, look, styleOpts).forEach(function (c) { container.classList.add(c); });
     const doc = container.ownerDocument;
 
     const toneBtn = doc.createElement('button');
@@ -102,7 +254,17 @@
       onFlip();
     });
 
-    if (extraActions && (extraActions.onCopy || extraActions.onSave)) {
+    const hasExtraBar = Boolean(
+      extraActions && (
+        extraActions.onCopy ||
+        extraActions.onSave ||
+        extraActions.onDirection ||
+        extraActions.onTextStyle ||
+        extraActions.onBackground
+      )
+    );
+
+    if (hasExtraBar) {
       if (typeof container.querySelector === 'function') {
         const oldActions = container.querySelector('.mermaid-card-actions');
         if (oldActions && typeof oldActions.remove === 'function') oldActions.remove();
@@ -110,6 +272,57 @@
 
       const actionsBar = doc.createElement('div');
       actionsBar.className = 'mermaid-card-actions';
+
+      if (extraActions.onDirection) {
+        const dirBtn = doc.createElement('button');
+        dirBtn.type = 'button';
+        dirBtn.className = 'mermaid-action-btn mermaid-dir-btn';
+        const activeDir = normalizeFlowDirection(extraActions.flowDirection);
+        dirBtn.title = extraActions.dirTitle || 'Switch flow direction (Vertical / Horizontal)';
+        dirBtn.setAttribute('aria-label', dirBtn.title);
+        dirBtn.setAttribute('data-flow-dir', activeDir);
+        dirBtn.innerHTML = activeDir === 'LR' ? DIR_LR_ICON : DIR_TD_ICON;
+        dirBtn.addEventListener('click', function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          extraActions.onDirection();
+        });
+        actionsBar.appendChild(dirBtn);
+      }
+
+      if (extraActions.onTextStyle) {
+        const textBtn = doc.createElement('button');
+        textBtn.type = 'button';
+        textBtn.className = 'mermaid-action-btn mermaid-text-btn';
+        const activeText = normalizeTextStyle(extraActions.textStyle);
+        textBtn.title = extraActions.textTitle || 'Switch diagram text style';
+        textBtn.setAttribute('aria-label', textBtn.title);
+        textBtn.setAttribute('data-text-style', activeText);
+        textBtn.innerHTML = TEXT_STYLE_ICON;
+        textBtn.addEventListener('click', function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          extraActions.onTextStyle();
+        });
+        actionsBar.appendChild(textBtn);
+      }
+
+      if (extraActions.onBackground) {
+        const bgBtn = doc.createElement('button');
+        bgBtn.type = 'button';
+        bgBtn.className = 'mermaid-action-btn mermaid-bg-btn';
+        const activeBg = normalizeBgStyle(extraActions.bgStyle);
+        bgBtn.title = extraActions.bgTitle || 'Switch diagram background';
+        bgBtn.setAttribute('aria-label', bgBtn.title);
+        bgBtn.setAttribute('data-bg-style', activeBg);
+        bgBtn.innerHTML = BG_STYLE_ICON;
+        bgBtn.addEventListener('click', function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          extraActions.onBackground();
+        });
+        actionsBar.appendChild(bgBtn);
+      }
 
       if (extraActions.onCopy) {
         const copyBtn = doc.createElement('button');
@@ -344,10 +557,23 @@
 
   global.MermaidTone = {
     TONES: TONES,
+    FLOW_DIRECTIONS: FLOW_DIRECTIONS,
+    TEXT_STYLES: TEXT_STYLES,
+    BG_STYLES: BG_STYLES,
     normalizeTone: normalizeTone,
     resolveTone: resolveTone,
+    resolveEffectiveTone: resolveEffectiveTone,
     toneToSave: toneToSave,
     flipTone: flipTone,
+    normalizeFlowDirection: normalizeFlowDirection,
+    detectFlowDirection: detectFlowDirection,
+    isFlowchartSource: isFlowchartSource,
+    flipFlowDirection: flipFlowDirection,
+    applyFlowDirection: applyFlowDirection,
+    normalizeTextStyle: normalizeTextStyle,
+    cycleTextStyle: cycleTextStyle,
+    normalizeBgStyle: normalizeBgStyle,
+    cycleBgStyle: cycleBgStyle,
     mermaidConfig: mermaidConfig,
     cardClasses: cardClasses,
     decorate: decorate,

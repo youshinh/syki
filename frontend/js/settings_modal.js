@@ -368,6 +368,7 @@
       }
       setVal('cfg-diagram-detail', (config.general && config.general.diagramDetail) || 'balanced');
       setVal('cfg-diagram-style', (config.general && config.general.diagramStyle) || 'material');
+      setChecked('cfg-syki-diagram-enabled', Boolean(config.general && config.general.sykiDiagramEnabled));
       setVal('cfg-language', (config.general && config.general.language) || 'en');
       setChecked('cfg-restore-session', !config.general || config.general.restoreSession !== false);
       setChecked('cfg-autosave', !!(config.general && config.general.autoSave));

@@ -205,6 +205,10 @@
       language: (typeof navigator !== 'undefined' && navigator.language && navigator.language.startsWith('ja')) ? 'ja' : 'en',
       theme: 'olive',
       mermaidTone: 'auto', // diagram colors in the preview: auto (follows the look) | dark | light | neutral | forest (mermaid_tone.js)
+      mermaidFlowDirection: 'auto', // flowchart direction in preview: auto | TD | LR
+      mermaidTextStyle: 'default', // diagram text preset in preview: default | large | bold | mono | accent
+      mermaidBgStyle: 'auto', // diagram background preset in preview: auto | light | dark | grid | transparent
+      sykiDiagramEnabled: false, // ON: force local syki-diagram (syki-dsl v1) | OFF: normal text model
       diagramDetail: 'balanced', // simplified (<=7 nodes) | balanced (<=12 nodes) | faithful (<=20 nodes)
       diagramStyle: 'material', // material | sketchy | editorial | terminal | ink
       autoSave: true,
@@ -962,6 +966,7 @@
   // Ask Bar Elements (Ctrl+L; the same bar doubles as the Ctrl+K rewrite bar, see openInlinePromptBar)
   const inlinePromptBar = document.getElementById('inline-prompt-bar');
   const inlinePromptBadge = document.getElementById('inline-prompt-badge');
+  const btnInlineDiagramMode = document.getElementById('btn-inline-diagram-mode');
   const inlinePromptInput = document.getElementById('inline-prompt-input');
   const inlinePromptTarget = document.getElementById('inline-prompt-target');
   const inlinePromptHint = document.getElementById('inline-prompt-hint');
@@ -1304,6 +1309,8 @@
       'js/pii_masker.js?v=1.0.0',
       'js/model_router.js?v=1.0.0',
       'js/infographic_prompt.js?v=1.0.1',
+      'js/syki_dsl_compiler.js?v=1.0.0',
+      'js/syki_diagram.js?v=1.0.0',
       'js/intent_router.js?v=1.0.0',
       'js/ghost_diff.js?v=1.0.1',
       'js/status_ai.js?v=1.0.1',
@@ -1314,6 +1321,8 @@
       'js/goto_line.js?v=1.0.1',
       'js/html_to_md.js?v=1.0.1',
       'js/mermaid_tone.js?v=1.0.1',
+      'js/syki_dsl_compiler.js?v=1.0.0',
+      'js/syki_diagram.js?v=1.0.0',
       'js/preview_images.js?v=1.0.1',
       'js/drop_zones.js?v=1.0.1',
       'js/line_operations.js?v=1.0.1',
@@ -1491,13 +1500,34 @@
     return { background: get('--bg-mermaid-dark'), primary: get('--mermaid-primary'), text: get('--text-mermaid-dark') };
   }
 
-  // (Re)initialises Mermaid when the diagram tone (config.general.mermaidTone, mermaid_tone.js; 'auto' follows the look) is not
-  // the one it was last set up with. Returns the tone in force.
+  function getMermaidStyleOpts() {
+    const g = (config && config.general) || {};
+    return {
+      flowDirection: window.MermaidTone ? window.MermaidTone.normalizeFlowDirection(g.mermaidFlowDirection) : 'auto',
+      textStyle: window.MermaidTone ? window.MermaidTone.normalizeTextStyle(g.mermaidTextStyle) : 'default',
+      bgStyle: window.MermaidTone ? window.MermaidTone.normalizeBgStyle(g.mermaidBgStyle) : 'auto'
+    };
+  }
+
+  function redrawAllMermaidPreviews() {
+    mermaidAppliedTone = null;
+    renderPreview();
+    renderSecondaryPreview();
+    if (secondaryAgentPane && secondaryAgentPane.querySelector('.agent-mermaid-overlay')) {
+      showAgentMermaidOverlay();
+    }
+  }
+
+  // (Re)initialises Mermaid when the diagram tone/text/background settings change. Returns the tone in force.
   function applyMermaidTone() {
-    const tone = window.MermaidTone.resolveTone(config.general && config.general.mermaidTone, currentLook());
-    if (window.mermaid && mermaidAppliedTone !== tone) {
-      window.mermaid.initialize(window.MermaidTone.mermaidConfig(tone, readMermaidPalette()));
-      mermaidAppliedTone = tone;
+    const styleOpts = getMermaidStyleOpts();
+    const tone = window.MermaidTone.resolveEffectiveTone
+      ? window.MermaidTone.resolveEffectiveTone(config.general && config.general.mermaidTone, currentLook(), styleOpts)
+      : window.MermaidTone.resolveTone(config.general && config.general.mermaidTone, currentLook());
+    const cacheKey = `${tone}|${styleOpts.textStyle}|${styleOpts.bgStyle}`;
+    if (window.mermaid && mermaidAppliedTone !== cacheKey) {
+      window.mermaid.initialize(window.MermaidTone.mermaidConfig(config.general && config.general.mermaidTone, readMermaidPalette(), currentLook(), styleOpts));
+      mermaidAppliedTone = cacheKey;
     }
     return tone;
   }
@@ -1506,12 +1536,70 @@
   function flipMermaidTone() {
     if (!config.general) config.general = {};
     config.general.mermaidTone = window.MermaidTone.flipTone(config.general.mermaidTone, currentLook());
-    savePersistentConfig();
-    renderPreview();
-    renderSecondaryPreview();
-    if (secondaryAgentPane && secondaryAgentPane.querySelector('.agent-mermaid-overlay')) {
-      showAgentMermaidOverlay();
+    if (config.general.mermaidBgStyle === 'light' || config.general.mermaidBgStyle === 'dark') {
+      config.general.mermaidBgStyle = 'auto';
     }
+    savePersistentConfig();
+    redrawAllMermaidPreviews();
+  }
+
+  function flipMermaidFlowDirection(sourceDir) {
+    if (!config.general) config.general = {};
+    config.general.mermaidFlowDirection = window.MermaidTone.flipFlowDirection(config.general.mermaidFlowDirection, sourceDir);
+    savePersistentConfig();
+    redrawAllMermaidPreviews();
+  }
+
+  function cycleMermaidTextStyle() {
+    if (!config.general) config.general = {};
+    config.general.mermaidTextStyle = window.MermaidTone.cycleTextStyle(config.general.mermaidTextStyle);
+    savePersistentConfig();
+    redrawAllMermaidPreviews();
+  }
+
+  function cycleMermaidBgStyle() {
+    if (!config.general) config.general = {};
+    config.general.mermaidBgStyle = window.MermaidTone.cycleBgStyle(config.general.mermaidBgStyle);
+    savePersistentConfig();
+    redrawAllMermaidPreviews();
+  }
+
+  function buildMermaidCardActions(container, rawSrc) {
+    const styleOpts = getMermaidStyleOpts();
+    const srcDir = window.MermaidTone && window.MermaidTone.detectFlowDirection ? window.MermaidTone.detectFlowDirection(rawSrc) : null;
+    const activeDir = styleOpts.flowDirection === 'auto' ? (srcDir || 'TD') : styleOpts.flowDirection;
+    const textLabelMap = {
+      default: t('mermaidTextDefault'),
+      large: t('mermaidTextLarge'),
+      bold: t('mermaidTextBold'),
+      mono: t('mermaidTextMono'),
+      accent: t('mermaidTextAccent')
+    };
+    const bgLabelMap = {
+      auto: t('mermaidBgAuto'),
+      light: t('mermaidBgLight'),
+      dark: t('mermaidBgDark'),
+      grid: t('mermaidBgGrid'),
+      transparent: t('mermaidBgTransparent')
+    };
+    const actions = {
+      textTitle: t('mermaidTextToggle', { style: textLabelMap[styleOpts.textStyle] || styleOpts.textStyle }),
+      textStyle: styleOpts.textStyle,
+      onTextStyle: cycleMermaidTextStyle,
+      bgTitle: t('mermaidBgToggle', { bg: bgLabelMap[styleOpts.bgStyle] || styleOpts.bgStyle }),
+      bgStyle: styleOpts.bgStyle,
+      onBackground: cycleMermaidBgStyle,
+      copyTitle: t('mermaidCopyImage'),
+      onCopy: () => copyMermaidDiagramAsPng(container),
+      saveTitle: t('mermaidSaveImage'),
+      onSave: () => saveMermaidDiagramAsPng(container)
+    };
+    if (srcDir) {
+      actions.flowDirection = activeDir;
+      actions.dirTitle = t('mermaidDirToggle', { dir: activeDir === 'LR' ? t('mermaidDirLR') : t('mermaidDirTD') });
+      actions.onDirection = () => flipMermaidFlowDirection(srcDir);
+    }
+    return actions;
   }
 
   // The SVG to export. Mermaid draws labels as HTML inside <foreignObject>; the webview marks a canvas that an SVG with a
@@ -4533,6 +4621,9 @@
         if (window.mermaid && typeof window.mermaid.render === 'function') {
           const tone = applyMermaidTone();
           let drawn = /^\s*(?:%%[^\n]*\n\s*)*mindmap\b/i.test(code) ? sanitizeMermaidSubgraphs(code) : code;
+          if (window.MermaidTone && typeof window.MermaidTone.applyFlowDirection === 'function') {
+            drawn = window.MermaidTone.applyFlowDirection(drawn, config.general && config.general.mermaidFlowDirection);
+          }
           let svg;
           try {
             const res = await window.mermaid.render(id, drawn);
@@ -4551,12 +4642,7 @@
           pre.dataset.mermaidSrc = drawn;
           pre.innerHTML = svg;
           if (window.MermaidTone && typeof window.MermaidTone.decorate === 'function') {
-            window.MermaidTone.decorate(pre, tone, t('mermaidToneToggle'), flipMermaidTone, currentLook(), {
-              copyTitle: t('mermaidCopyImage'),
-              onCopy: () => copyMermaidDiagramAsPng(pre),
-              saveTitle: t('mermaidSaveImage'),
-              onSave: () => saveMermaidDiagramAsPng(pre)
-            });
+            window.MermaidTone.decorate(pre, tone, t('mermaidToneToggle'), flipMermaidTone, currentLook(), buildMermaidCardActions(pre, code));
           }
         } else {
           pre.textContent = code;
@@ -5114,6 +5200,9 @@
           const id = 'mermaid-svg-' + idx + '-' + Date.now();
           try {
             let drawn = /^\s*(?:%%[^\n]*\n\s*)*mindmap\b/i.test(diagramCode) ? sanitizeMermaidSubgraphs(diagramCode) : diagramCode;
+            if (window.MermaidTone && typeof window.MermaidTone.applyFlowDirection === 'function') {
+              drawn = window.MermaidTone.applyFlowDirection(drawn, config.general && config.general.mermaidFlowDirection);
+            }
             let svg;
             try {
               svg = (await window.mermaid.render(id, drawn)).svg;
@@ -5134,12 +5223,7 @@
             }
             container.dataset.mermaidSrc = drawn;
             container.innerHTML = svg;
-            window.MermaidTone.decorate(container, tone, t('mermaidToneToggle'), flipMermaidTone, currentLook(), {
-              copyTitle: t('mermaidCopyImage'),
-              onCopy: () => copyMermaidDiagramAsPng(container),
-              saveTitle: t('mermaidSaveImage'),
-              onSave: () => saveMermaidDiagramAsPng(container)
-            });
+            window.MermaidTone.decorate(container, tone, t('mermaidToneToggle'), flipMermaidTone, currentLook(), buildMermaidCardActions(container, diagramCode));
           } catch (err) {
             removeMermaidLeftovers(id);
             removeMermaidLeftovers(id + '-retry');
@@ -6244,12 +6328,12 @@
   function isCloudEndpoint(cfg) {
     const c = cfg || (config && config.text) || {};
     const provider = String(c.provider || '').trim().toLowerCase();
-    if (provider === 'syki-lite' || provider === 'syki-ghost' || provider === 'syki-decision') {
+    if (provider === 'syki-lite' || provider === 'syki-diagram' || provider === 'syki-ghost' || provider === 'syki-decision') {
       return false;
     }
     const base = String(c.baseUrl || '').trim().toLowerCase();
     if (!base) return false;
-    if (base.startsWith('syki-lite://') || base.startsWith('syki-ghost://') || base.startsWith('syki-decision://')) {
+    if (base.startsWith('syki-lite://') || base.startsWith('syki-diagram://') || base.startsWith('syki-ghost://') || base.startsWith('syki-decision://')) {
       return false;
     }
     try {
@@ -6878,6 +6962,7 @@
       baseline: o.baseline,
       persistRestore: typeof o.persistRestore === 'string' ? o.persistRestore : undefined,
       isTask: true,
+      isSykiDiagram: !!o.isSykiDiagram,
       isActionPlan: !!o.isActionPlan,
       injectedNerves: Array.isArray(o.injectedNerves) ? o.injectedNerves : [],
       nerveVersion: o.nerveVersion !== undefined ? o.nerveVersion : null,
@@ -6901,7 +6986,7 @@
       });
     }
 
-    if (window.BuiltinAI && window.BuiltinAI.isPromptAPIAvailable()) {
+    if (!o.isSykiDiagram && window.BuiltinAI && window.BuiltinAI.isPromptAPIAvailable()) {
       window.BuiltinAI.generateText(effectivePrompt).then((text) => {
         if (text !== null) {
           window.__onLLMResult(reqId, text, '');
@@ -7224,7 +7309,7 @@
     const activeCfg = isVision ? (config && config.vision) : ((config && (config.text || config.llm)) || {});
     const modelName = (info && info.model) || (activeCfg && activeCfg.model) || '';
     const baseUrl = String((info && info.baseUrl) || (activeCfg && activeCfg.baseUrl) || '').toLowerCase();
-    const isLocal = baseUrl.startsWith('syki-lite://') || baseUrl.includes('localhost') || baseUrl.includes('127.0.0.1');
+    const isLocal = baseUrl.startsWith('syki-lite://') || baseUrl.startsWith('syki-diagram://') || baseUrl.includes('localhost') || baseUrl.includes('127.0.0.1');
     let secLabel = '';
     if (isLocal) {
       secLabel = t('llmSecLocal') || 'Local';
@@ -7641,6 +7726,26 @@
       }
     } else if (reqId.startsWith('vision_') || reqId.startsWith('ocr_')) {
       cleanedResult = stripMarkdownCodeFences(cleanedResult);
+    } else if (reqInfo.isSykiDiagram && !errorText) {
+      if (window.SykiDiagram && typeof window.SykiDiagram.compileOutput === 'function') {
+        const compiled = window.SykiDiagram.compileOutput(cleanedResult, {
+          flowDirection: config.general && config.general.mermaidFlowDirection
+        });
+        cleanedResult = compiled.markdown || cleanedResult;
+      } else {
+        cleanedResult = stripMarkdownCodeFences(cleanedResult, true);
+      }
+      if (reqInfo.openPreviewOnComplete && targetTab.id === activeTabId) {
+        setTimeout(() => {
+          if (!isPreviewMode && !(isSplitMode && secondaryViewMode === 'preview' && secondaryTabId === targetTab.id)) {
+            openPreviewToSide(targetTab.id);
+          } else if (isSplitMode && secondaryViewMode === 'preview') {
+            updateSecondaryPane();
+          } else if (isPreviewMode) {
+            renderPreview();
+          }
+        }, 0);
+      }
     } else if (reqId.startsWith('mermaid_') && !errorText) {
       // the usual slips of the AI (fence tagged ```timeline, a label with parentheses, ...) are put right by rule (mermaid_repair.js)
       cleanedResult = stripMarkdownCodeFences(cleanedResult, true);
@@ -10267,6 +10372,7 @@
   function openInlinePromptBar(opts) {
     ensureFeature('ai').catch(() => {});
     clearGhostText();
+    syncInlineDiagramToggleUi();
     if (!inlinePromptBar) return;
     const o = opts || {};
     const isRewrite = o.mode === 'rewrite';
@@ -10542,6 +10648,17 @@
 
   // show: false hides the line (no model set up, or the bar only collects a task instruction and the destination is decided later).
   function updateAskDestination(show) {
+    if (show && config && config.general && config.general.sykiDiagramEnabled === true && (!currentInlinePromptContext || currentInlinePromptContext.mode !== 'rewrite')) {
+      if (inlinePromptDest) {
+        inlinePromptDest.classList.remove('hidden');
+        inlinePromptDest.setAttribute('data-kind', 'local');
+        if (inlinePromptDestText) {
+          inlinePromptDestText.textContent = t('askDestLocalServer', { model: 'syki-diagram' });
+        }
+        inlinePromptDest.title = t('askDestTitleLocal', { host: 'syki-diagram://local' });
+      }
+      return;
+    }
     const dest = show ? askDestination() : null;
     if (inlinePromptDest) inlinePromptDest.classList.toggle('hidden', !dest);
     if (!dest || !inlinePromptDest) return;
@@ -10760,6 +10877,10 @@
     const rawInstruction = inlinePromptInput.value.trim();
     let instruction = rawInstruction;
     let isDiagramRoute = false;
+    const forceSykiDiagram = !ctx.onSubmit && ctx.mode !== 'rewrite' && Boolean(config && config.general && config.general.sykiDiagramEnabled === true);
+    if (forceSykiDiagram) {
+      isDiagramRoute = true;
+    }
     const curTab = getTab(ctx.tabId);
     if (!curTab) {
       closeInlinePromptBar();
@@ -10796,7 +10917,7 @@
     }
 
     // Intent Router (Decision Model + UI State + History): fast-route natural language before LLM checks
-    if (!ctx.onSubmit && ctx.mode !== 'rewrite' && !skillMatch && rawInstruction && window.IntentRouter) {
+    if (!forceSykiDiagram && !ctx.onSubmit && ctx.mode !== 'rewrite' && !skillMatch && rawInstruction && window.IntentRouter) {
       const routerEnabled = !!(config && config.action && config.action.enabled !== false && config.action.intentRouter !== false);
       if (routerEnabled) {
         const uiState = {
@@ -10868,7 +10989,7 @@
       }
     }
 
-    if (!ctx.onSubmit && !isLlmConfigured(false)) {
+    if (!ctx.onSubmit && !forceSykiDiagram && !isLlmConfigured(false)) {
       if (btnInlinePromptSetup) btnInlinePromptSetup.focus();
       return;
     }
@@ -10909,7 +11030,7 @@
     }
 
     // The first request to a cloud host asks once, here in the bar (general.cloudConsent); nothing is written into the note before the answer.
-    if (needsCloudConsent()) {
+    if (!forceSykiDiagram && needsCloudConsent()) {
       setInlinePromptConsent(true);
       if (btnInlinePromptConsentAllow) btnInlinePromptConsentAllow.focus();
       return;
@@ -11062,38 +11183,65 @@
     updateStatusBar();
     closeInlinePromptBar();
 
-    const routedAsk = await resolveRoutedTextModelAsync({
-      inputText: targetText,
-      instruction,
-      opKind: isDiagramRoute ? 'mermaid' : 'ask',
-      promptPayload: finalPrompt
-    });
-    const askSlot = resolveSlotForCfg(routedAsk.cfg);
-    const nerveAppliedAsk = await applyNerveRoutingToPrompt({
-      op: isDiagramRoute ? 'mermaid' : 'ask',
-      tabPath: curTab.path || '',
-      instruction,
-      targetText,
-      promptPayload: routedAsk.prompt,
-      explicitSlot: routedAsk.by === 'syki-decision' ? askSlot : undefined,
-      defaultSlot: askSlot,
-    });
-    const piiAsk = await preparePromptWithPiiMaskAsync(nerveAppliedAsk.promptPayload, routedAsk.cfg);
-    if (piiAsk.cancelled) {
-      applyAnchorReplacement(curTab.id, anchorText, '', baseline);
-      return;
+    const useSykiDiagram = forceSykiDiagram || (isDiagramRoute && Boolean(config && config.general && config.general.sykiDiagramEnabled === true));
+    let askPromptToSend = finalPrompt;
+    let askCfgToSend = null;
+    let askPiiMappings = [];
+    let askInjectedNerves = [];
+    let askNerveVersion = null;
+    let askSlotName = '';
+
+    if (useSykiDiagram && window.SykiDiagram) {
+      const plan = window.SykiDiagram.buildExecutionPlan({
+        enabled: true,
+        targetText,
+        instruction: forceSykiDiagram ? rawInstruction : '',
+        flowDirection: config.general && config.general.mermaidFlowDirection
+      });
+      askPromptToSend = plan.prompt;
+      askCfgToSend = plan.cfg;
+      askSlotName = 'syki-diagram';
+    } else {
+      const routedAsk = await resolveRoutedTextModelAsync({
+        inputText: targetText,
+        instruction,
+        opKind: isDiagramRoute ? 'mermaid' : 'ask',
+        promptPayload: finalPrompt
+      });
+      const askSlot = resolveSlotForCfg(routedAsk.cfg);
+      const nerveAppliedAsk = await applyNerveRoutingToPrompt({
+        op: isDiagramRoute ? 'mermaid' : 'ask',
+        tabPath: curTab.path || '',
+        instruction,
+        targetText,
+        promptPayload: routedAsk.prompt,
+        explicitSlot: routedAsk.by === 'syki-decision' ? askSlot : undefined,
+        defaultSlot: askSlot,
+      });
+      const piiAsk = await preparePromptWithPiiMaskAsync(nerveAppliedAsk.promptPayload, routedAsk.cfg);
+      if (piiAsk.cancelled) {
+        applyAnchorReplacement(curTab.id, anchorText, '', baseline);
+        return;
+      }
+      askPromptToSend = piiAsk.prompt;
+      askCfgToSend = routedAsk.cfg;
+      askPiiMappings = piiAsk.mappings;
+      askInjectedNerves = nerveAppliedAsk.injectedNerves;
+      askNerveVersion = nerveAppliedAsk.nerveVersion;
+      askSlotName = nerveAppliedAsk.slot;
     }
 
     const askReqId = startLlmTask({
       tabId: curTab.id,
-      prompt: piiAsk.prompt,
-      piiMappings: piiAsk.mappings,
-      llmCfg: routedAsk.cfg,
+      prompt: askPromptToSend,
+      piiMappings: askPiiMappings,
+      llmCfg: askCfgToSend,
+      isSykiDiagram: useSykiDiagram,
       anchorText: anchorText,
       label: instruction || targetText,
-      injectedNerves: nerveAppliedAsk.injectedNerves,
-      nerveVersion: nerveAppliedAsk.nerveVersion,
-      slot: nerveAppliedAsk.slot,
+      injectedNerves: askInjectedNerves,
+      nerveVersion: askNerveVersion,
+      slot: askSlotName,
       wrapResult: wrapResult,
       wrapError: wrapError,
       restoreOnError: true,
@@ -12353,7 +12501,8 @@ OUTPUT FORMAT:
 - ONE diagram: only the fenced code block (\`\`\`mermaid ... \`\`\`), nothing before or after it.
 - SEVERAL diagrams: for each one, a Markdown heading line "### Title" (a short title in the language of the text), then its fenced code block (\`\`\`mermaid ... \`\`\`). Blank line between the diagrams. No other text.`;
 
-  function convertSelectionToMermaid() {
+  async function convertSelectionToMermaid() {
+    await ensureFeature('ai');
     clearGhostText();
     const curTab = getActiveTab();
     if (!curTab) return;
@@ -12396,11 +12545,14 @@ OUTPUT FORMAT:
     updateLineNumbers();
     updateStatusBar();
 
+    const useSykiDiagram = Boolean(config && config.general && config.general.sykiDiagramEnabled === true && window.SykiDiagram);
     registerPendingLLMRequest(reqId, {
       tabId: curTab.id,
       anchorId: anchorId,
       persistedText: insertion,
       persistRestore: '',
+      isSykiDiagram: useSykiDiagram,
+      openPreviewOnComplete: useSykiDiagram,
       listed: true // in the task panel, where it can be cancelled (listCancellableRequest)
     });
     listCancellableRequest(reqId, anchorId);
@@ -12422,17 +12574,26 @@ OUTPUT FORMAT:
     });
 
     if (window.backend && window.backend.queryLLMAsync) {
-      resolveRoutedTextModelAsync({
-        inputText: targetText,
-        instruction: 'mermaid',
-        opKind: 'mermaid',
-        promptPayload,
-        baseCfgOverride: { systemPrompt: DEGRAM_MERMAID_SYSTEM_PROMPT }
-      }).then((routed) => {
-        dispatchProtectedQueryLLM(reqId, routed.prompt, routed.cfg);
-      }).catch(() => {
-        dispatchProtectedQueryLLM(reqId, promptPayload, llmCfg);
-      });
+      if (useSykiDiagram) {
+        const plan = window.SykiDiagram.buildExecutionPlan({
+          enabled: true,
+          targetText,
+          flowDirection: config.general && config.general.mermaidFlowDirection
+        });
+        dispatchProtectedQueryLLM(reqId, plan.prompt, plan.cfg);
+      } else {
+        resolveRoutedTextModelAsync({
+          inputText: targetText,
+          instruction: 'mermaid',
+          opKind: 'mermaid',
+          promptPayload,
+          baseCfgOverride: { systemPrompt: DEGRAM_MERMAID_SYSTEM_PROMPT }
+        }).then((routed) => {
+          dispatchProtectedQueryLLM(reqId, routed.prompt, routed.cfg);
+        }).catch(() => {
+          dispatchProtectedQueryLLM(reqId, promptPayload, llmCfg);
+        });
+      }
     } else {
       setTimeout(() => {
         const mockMermaid = '```mermaid\nflowchart TD\n  A["' + targetText.substring(0, 15).replace(/"/g, "'") + '"] --> B["分析・整理"]\n  B --> C["出力・図解"]\n```';
@@ -18193,7 +18354,76 @@ OUTPUT FORMAT:
       }
     }
     refreshLiteLocalUi();
+    refreshDiagramLocalUi();
   };
+
+  function syncInlineDiagramToggleUi() {
+    if (!btnInlineDiagramMode) return;
+    const enabled = Boolean(config && config.general && config.general.sykiDiagramEnabled === true);
+    btnInlineDiagramMode.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+    btnInlineDiagramMode.classList.toggle('active', enabled);
+  }
+
+  if (btnInlineDiagramMode) {
+    btnInlineDiagramMode.addEventListener('click', () => {
+      if (!config.general) config.general = {};
+      config.general.sykiDiagramEnabled = !config.general.sykiDiagramEnabled;
+      syncInlineDiagramToggleUi();
+      savePersistentConfig();
+      const cb = document.getElementById('cfg-syki-diagram-enabled');
+      if (cb) cb.checked = config.general.sykiDiagramEnabled;
+      showMessage(t(config.general.sykiDiagramEnabled ? 'sykiDiagramModeOnToast' : 'sykiDiagramModeOffToast'), 2500);
+      if (typeof updateAskDestination === 'function') updateAskDestination(true);
+    });
+  }
+
+  async function refreshDiagramLocalUi() {
+    const statusEl = document.getElementById('diagram-local-status');
+    const installBtn = document.getElementById('btn-diagram-install');
+    const cancelBtn = document.getElementById('btn-diagram-cancel');
+    if (!statusEl) return;
+    if (installBtn) installBtn.disabled = liteDownloading;
+    if (cancelBtn) cancelBtn.classList.toggle('hidden', !liteDownloading);
+    if (!window.backend || !window.backend.getLiteStatus) return;
+    try {
+      const st = await window.backend.getLiteStatus();
+      if (!liteDownloading && st) {
+        const installed = Boolean(st.diagramInstalled && st.runtimeInstalled);
+        statusEl.textContent = t(installed ? 'sykiDiagramStatusInstalled' : 'sykiDiagramStatusMissing');
+      }
+    } catch (err) {
+      const formatted = renderLocalModelFeedbackError('diagram-local-feedback', err, () => refreshDiagramLocalUi());
+      statusEl.textContent = t('modelStatusFailed', { err: formatted.message });
+    }
+  }
+
+  async function startDiagramInstallFromSettings() {
+    if (!window.backend || !window.backend.installLiteAsync || liteDownloading) return;
+    const statusEl = document.getElementById('diagram-local-status');
+    const installBtn = document.getElementById('btn-diagram-install');
+    const cancelBtn = document.getElementById('btn-diagram-cancel');
+    clearLocalModelFeedback('diagram-local-feedback');
+    liteInstallReqId = 'diagram_' + Date.now();
+    liteDownloading = true;
+    if (installBtn) installBtn.disabled = true;
+    if (cancelBtn) cancelBtn.classList.remove('hidden');
+    if (statusEl) statusEl.textContent = t('aiChoiceLitePreparing', { model: 'syki-diagram' });
+    try {
+      await window.backend.installLiteAsync(liteInstallReqId, 'syki-diagram', '');
+    } catch (err) {
+      liteDownloading = false;
+      liteInstallReqId = '';
+      if (installBtn) installBtn.disabled = false;
+      if (cancelBtn) cancelBtn.classList.add('hidden');
+      const formatted = renderLocalModelFeedbackError(
+        'diagram-local-feedback',
+        err,
+        () => startDiagramInstallFromSettings(),
+        t('modelRetryInstallBtn')
+      );
+      if (statusEl) statusEl.textContent = t('modelInstallFailed', { err: formatted.message });
+    }
+  }
 
   function bindLiteLocalButtons() {
     const installBtn = document.getElementById('btn-lite-install');
@@ -18211,6 +18441,22 @@ OUTPUT FORMAT:
           }
         } catch (err) {
           renderLocalModelFeedbackError('lite-local-feedback', err);
+        }
+      };
+    }
+    const diagInstallBtn = document.getElementById('btn-diagram-install');
+    const diagCancelBtn = document.getElementById('btn-diagram-cancel');
+    if (diagInstallBtn) {
+      diagInstallBtn.onclick = () => { startDiagramInstallFromSettings(); };
+    }
+    if (diagCancelBtn) {
+      diagCancelBtn.onclick = async () => {
+        try {
+          if (window.backend && window.backend.cancelLiteInstall) {
+            await window.backend.cancelLiteInstall();
+          }
+        } catch (err) {
+          renderLocalModelFeedbackError('diagram-local-feedback', err);
         }
       };
     }
@@ -18232,6 +18478,7 @@ OUTPUT FORMAT:
     refreshGhostLocalUi();
     refreshDecisionLocalUi();
     if (typeof refreshLiteLocalUi === 'function') refreshLiteLocalUi();
+    if (typeof refreshDiagramLocalUi === 'function') refreshDiagramLocalUi();
     syncPiiMaskSettingsUi();
     if (window.SettingsCompact && window.SettingsCompact.refreshBadges) {
       window.SettingsCompact.refreshBadges(document);
@@ -19425,6 +19672,11 @@ OUTPUT FORMAT:
     const saveDiagramStyleSelect = document.getElementById('cfg-diagram-style');
     if (saveDiagramStyleSelect) {
       config.general.diagramStyle = saveDiagramStyleSelect.value || 'material';
+    }
+    const saveSykiDiagramCb = document.getElementById('cfg-syki-diagram-enabled');
+    if (saveSykiDiagramCb) {
+      config.general.sykiDiagramEnabled = Boolean(saveSykiDiagramCb.checked);
+      syncInlineDiagramToggleUi();
     }
     config.general.language = document.getElementById('cfg-language').value || 'en';
     config.general.restoreSession = document.getElementById('cfg-restore-session').checked;
