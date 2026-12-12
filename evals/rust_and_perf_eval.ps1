@@ -58,11 +58,11 @@ if ($SkipCargoTest) {
   $checks['cargo_test_workspace'] = New-CheckResult -Ok $false -Status 'BLOCKED_MSVC_LINK' -Detail "rustc=$rustReady, msvc_link=$($linkBins.Count), win10_sdk=$($sdkLibs.Count)"
 } else {
   Push-Location $RepoRoot
-  $testOut = (& cargo test --workspace 2>&1 | Out-String)
+  $testOut = (& cargo test --locked --workspace 2>&1 | Out-String)
   $exit = $LASTEXITCODE
   Pop-Location
   if ($exit -eq 0) {
-    $checks['cargo_test_workspace'] = New-CheckResult -Ok $true -Status 'pass' -Detail 'cargo test --workspace passed'
+    $checks['cargo_test_workspace'] = New-CheckResult -Ok $true -Status 'pass' -Detail 'cargo test --locked --workspace passed'
   } else {
     $tail = ($testOut -split "`n" | Select-Object -Last 8) -join ' | '
     $checks['cargo_test_workspace'] = New-CheckResult -Ok $false -Status 'fail' -Detail "cargo test failed (exit $exit): $tail"

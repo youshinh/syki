@@ -5,6 +5,27 @@ import path from 'node:path';
 
 const INPUT_INTERPOLATION_RE = /\$\{\{\s*(?:github\.event\.inputs|inputs)\b[^}]*\}\}/;
 const FULL_SHA_PIN_RE = /^[^@\s]+@[0-9a-f]{40}$/i;
+const LOCKABLE_CARGO_SUBCOMMANDS = new Set([
+  'build',
+  'test',
+  'clippy',
+  'check',
+  'run',
+  'bench',
+  'doc',
+  'fetch',
+  'metadata',
+]);
+const CARGO_GLOBAL_VALUE_FLAGS = new Set([
+  '-C',
+  '--config',
+  '--color',
+  '--manifest-path',
+  '--target-dir',
+  '-Z',
+]);
+const SHELL_ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const SHELL_COMMAND_PREFIXES = new Set(['&', 'env', 'command', 'time']);
 
 function leadingSpaces(line) {
   let count = 0;
@@ -182,6 +203,232 @@ export function findUnpinnedUses(content) {
   return violations;
 }
 
+function splitShellSegments(command) {
+  const cleaned = stripYamlComment(command);
+  const segments = [];
+  let current = '';
+  let inSingle = false;
+  let inDouble = false;
+
+  for (let i = 0; i < cleaned.length; i++) {
+    const ch = cleaned[i];
+    if (ch === '\\' && !inSingle && i + 1 < cleaned.length) {
+      current += ch + cleaned[i + 1];
+      i++;
+      continue;
+    }
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      current += ch;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      current += ch;
+      continue;
+    }
+    if (!inSingle && !inDouble) {
+      const next = cleaned[i + 1];
+      if ((ch === '&' && next === '&') || (ch === '|' && next === '|')) {
+        if (current.trim()) segments.push(current.trim());
+        current = '';
+        i++;
+        continue;
+      }
+      if (ch === ';' || ch === '|' || ch === '(' || ch === ')' || ch === '{' || ch === '}') {
+        if (current.trim()) segments.push(current.trim());
+        current = '';
+        continue;
+      }
+    }
+    current += ch;
+  }
+
+  if (current.trim()) segments.push(current.trim());
+  return segments;
+}
+
+function tokenizeShellSegment(segment) {
+  const tokens = [];
+  let current = '';
+  let inSingle = false;
+  let inDouble = false;
+
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i];
+    if (ch === '\\' && !inSingle && i + 1 < segment.length) {
+      current += segment[i + 1];
+      i++;
+      continue;
+    }
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (!inSingle && !inDouble && /\s/.test(ch)) {
+      if (current) {
+        tokens.push(current);
+        current = '';
+      }
+      continue;
+    }
+    current += ch;
+  }
+
+  if (current) tokens.push(current);
+  return tokens;
+}
+
+function inspectCargoSegment(segment) {
+  const tokens = tokenizeShellSegment(segment);
+  let idx = 0;
+  while (idx < tokens.length) {
+    const tok = tokens[idx];
+    if (SHELL_COMMAND_PREFIXES.has(tok) || SHELL_ENV_ASSIGN_RE.test(tok)) {
+      idx++;
+      continue;
+    }
+    break;
+  }
+  if (idx >= tokens.length) return null;
+
+  const cmd = tokens[idx].toLowerCase();
+  if (cmd !== 'cargo' && cmd !== 'cargo.exe') return null;
+
+  let subcommand = null;
+  let hasLockFlag = false;
+  let skipNextValue = false;
+
+  for (let i = idx + 1; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok === '--') break;
+    if (tok === '--locked' || tok === '--frozen') {
+      hasLockFlag = true;
+      continue;
+    }
+    if (!subcommand) {
+      if (skipNextValue) {
+        skipNextValue = false;
+        continue;
+      }
+      if (tok.startsWith('+')) continue;
+      if (tok.startsWith('-')) {
+        if (CARGO_GLOBAL_VALUE_FLAGS.has(tok)) {
+          skipNextValue = true;
+        }
+        continue;
+      }
+      subcommand = tok;
+    }
+  }
+
+  if (subcommand && LOCKABLE_CARGO_SUBCOMMANDS.has(subcommand) && !hasLockFlag) {
+    return { subcommand, command: segment };
+  }
+  return null;
+}
+
+function collectRunCommands(content) {
+  const lines = content.split(/\r?\n/);
+  const commands = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+
+    const match = /^(\s*)(?:-\s+)?run\s*:\s*(.*)$/.exec(line);
+    if (!match) continue;
+
+    const keyIndent = match[1].length + (line.slice(match[1].length).startsWith('-') ? 2 : 0);
+    const rest = stripYamlComment(match[2]);
+
+    if (/^[|>][+-]?\d*$/.test(rest)) {
+      const isFolded = rest.startsWith('>');
+      const blockLines = [];
+      let blockIndent = null;
+      for (let j = i + 1; j < lines.length; j++) {
+        const nextLine = lines[j];
+        if (!nextLine.trim()) {
+          blockLines.push({ line: j + 1, text: '' });
+          continue;
+        }
+        const indent = leadingSpaces(nextLine);
+        if (blockIndent === null) {
+          if (indent <= keyIndent) break;
+          blockIndent = indent;
+        } else if (indent < blockIndent) {
+          break;
+        }
+        blockLines.push({ line: j + 1, text: nextLine.slice(blockIndent) });
+        i = j;
+      }
+
+      if (isFolded) {
+        let startLine = null;
+        let parts = [];
+        for (const entry of blockLines) {
+          const t = entry.text.trim();
+          if (!t) {
+            if (parts.length > 0) {
+              commands.push({ line: startLine, text: parts.join(' ') });
+              startLine = null;
+              parts = [];
+            }
+            continue;
+          }
+          if (startLine === null) startLine = entry.line;
+          parts.push(t);
+        }
+        if (parts.length > 0) {
+          commands.push({ line: startLine, text: parts.join(' ') });
+        }
+      } else {
+        let startLine = null;
+        let parts = [];
+        for (const entry of blockLines) {
+          const t = entry.text.trim();
+          if (!t || (parts.length === 0 && t.startsWith('#'))) continue;
+          if (startLine === null) startLine = entry.line;
+          const contMatch = /^(.*?)(?:\\|`)\s*$/.exec(t);
+          if (contMatch) {
+            parts.push(contMatch[1].trim());
+          } else {
+            parts.push(t);
+            commands.push({ line: startLine, text: parts.join(' ') });
+            startLine = null;
+            parts = [];
+          }
+        }
+        if (parts.length > 0) {
+          commands.push({ line: startLine, text: parts.join(' ') });
+        }
+      }
+    } else if (rest) {
+      commands.push({ line: i + 1, text: unquoteYamlScalar(rest) });
+    }
+  }
+
+  return commands;
+}
+
+export function findUnlockedCargoCommands(content) {
+  const violations = [];
+  for (const { line, text } of collectRunCommands(content)) {
+    for (const segment of splitShellSegments(text)) {
+      const hit = inspectCargoSegment(segment);
+      if (hit) {
+        violations.push({ line, subcommand: hit.subcommand, command: hit.command });
+      }
+    }
+  }
+  return violations;
+}
+
 export function checkWorkflowNoInputInjection(workflows) {
   if (workflows.length === 0) {
     return { ok: false, status: 'fail', detail: 'no workflow files found under .github/workflows' };
@@ -242,11 +489,32 @@ export function checkWorkflowShaPinnedActions(workflows) {
   };
 }
 
+export function checkWorkflowCargoLocked(workflows) {
+  if (workflows.length === 0) {
+    return { ok: false, status: 'fail', detail: 'no workflow files found under .github/workflows' };
+  }
+  const hits = [];
+  for (const wf of workflows) {
+    for (const v of findUnlockedCargoCommands(wf.content)) {
+      hits.push(`${wf.name}:L${v.line} (${v.command})`);
+    }
+  }
+  return {
+    ok: hits.length === 0,
+    status: hits.length === 0 ? 'pass' : 'fail',
+    detail:
+      hits.length === 0
+        ? `all dependency-resolving cargo commands use --locked or --frozen across ${workflows.length} workflow(s)`
+        : `unlocked cargo command(s): ${hits.join(', ')}`,
+  };
+}
+
 export function runWorkflowHardeningChecks(repoRoot) {
   const workflows = listWorkflowFiles(repoRoot);
   return {
     'ci.workflows_no_input_injection': checkWorkflowNoInputInjection(workflows),
     'ci.workflows_top_level_read_only': checkWorkflowTopLevelReadOnly(workflows),
     'ci.workflows_sha_pinned_actions': checkWorkflowShaPinnedActions(workflows),
+    'ci.workflows_cargo_locked': checkWorkflowCargoLocked(workflows),
   };
 }
