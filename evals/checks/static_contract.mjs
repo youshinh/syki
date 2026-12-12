@@ -35,6 +35,37 @@ const PRUNED_APP_JS_CALLS = [
   'testDiscordBridgeConnection', 'setupOllamaGemma4Async', 'startOllamaService',
 ];
 
+const PRUNED_CSS_IDS = [
+  ...PRUNED_HTML_IDS,
+  'mobile-drop-content',
+  'pack-body',
+  'slot-quick-selector',
+  'slot-run-button',
+];
+
+const PRUNED_CSS_CLASS_PREFIXES = [
+  'mobile-drop-',
+  'tag-pick-',
+  'lesson-',
+  'scraps-deep-',
+  'deep-search-',
+  'slot-selector-',
+  'slot-item-',
+  'jev-',
+  'pack-',
+  'task-lessons-',
+];
+
+const PRUNED_CSS_EXACT_CLASSES = [
+  'is-pack',
+  'task-card-lessons',
+  'btn-task-lessons',
+];
+
+const PRUNED_CSS_KEYFRAMES = [
+  'slotFadeIn',
+];
+
 function walkFiles(dir, extFilter) {
   const out = [];
   if (!fs.existsSync(dir)) return out;
@@ -76,6 +107,63 @@ function checkAppJsPrunedCalls(repoRoot) {
     ok: hits.length === 0,
     status: hits.length === 0 ? 'pass' : 'fail',
     detail: hits.length === 0 ? '0 pruned backend calls in app.js' : `still present (${hits.length}): ${hits.join(', ')}`,
+  };
+}
+
+export function findPrunedCssSelectors(cssText) {
+  const stripped = cssText.replace(/\/\*[\s\S]*?\*\//g, '');
+  const hits = new Set();
+
+  for (const id of PRUNED_CSS_IDS) {
+    if (new RegExp(`(?<![A-Za-z0-9_-])#${id}(?![A-Za-z0-9_-])`).test(stripped)) {
+      hits.add(`#${id}`);
+    }
+  }
+
+  for (const prefix of PRUNED_CSS_CLASS_PREFIXES) {
+    const re = new RegExp(`(?<![A-Za-z0-9_-])\\.${prefix}[A-Za-z0-9_-]*`, 'g');
+    let m;
+    while ((m = re.exec(stripped))) {
+      hits.add(m[0]);
+    }
+  }
+
+  for (const cls of PRUNED_CSS_EXACT_CLASSES) {
+    if (new RegExp(`(?<![A-Za-z0-9_-])\\.${cls}(?![A-Za-z0-9_-])`).test(stripped)) {
+      hits.add(`.${cls}`);
+    }
+  }
+
+  for (const kf of PRUNED_CSS_KEYFRAMES) {
+    if (new RegExp(`@keyframes\\s+${kf}(?![A-Za-z0-9_-])`).test(stripped)) {
+      hits.add(`@keyframes ${kf}`);
+    }
+  }
+
+  return [...hits];
+}
+
+export function checkCssPrunedSelectors(repoRoot) {
+  const cssDir = path.join(repoRoot, 'frontend', 'css');
+  if (!fs.existsSync(cssDir)) return { ok: false, status: 'fail', detail: 'frontend/css missing' };
+  const cssFiles = walkFiles(cssDir, (n) => n.endsWith('.css')).sort();
+  const offending = [];
+  let totalHits = 0;
+  for (const p of cssFiles) {
+    const src = fs.readFileSync(p, 'utf8');
+    const hits = findPrunedCssSelectors(src);
+    if (hits.length > 0) {
+      totalHits += hits.length;
+      const rel = path.relative(repoRoot, p).replace(/\\/g, '/');
+      offending.push(`${rel}: ${hits.join(', ')}`);
+    }
+  }
+  return {
+    ok: offending.length === 0,
+    status: offending.length === 0 ? 'pass' : 'fail',
+    detail: offending.length === 0
+      ? `0 pruned selectors across ${cssFiles.length} CSS file(s)`
+      : `pruned selectors found (${totalHits}): ${offending.join('; ')}`,
   };
 }
 
@@ -238,6 +326,45 @@ function checkRustStaticPattern(repoRoot, pattern, label) {
   };
 }
 
+// Dynamically constructed translation keys verified in runtime callers.
+// Keep this allowlist minimal and cite the caller for every entry.
+const DYNAMIC_I18N_KEY_ALLOWLIST = new Set([
+  // frontend/js/app.js (__onMeetingAudioCheck): t(key + 'Ok') / t(key + 'Fail')
+  // called with 'voiceMeetingMic' and 'voiceMeetingSys'
+  'voiceMeetingMicOk',
+  'voiceMeetingMicFail',
+  'voiceMeetingSysOk',
+  'voiceMeetingSysFail',
+]);
+
+const I18N_SCAN_DIRS = ['frontend', 'crates', 'tests', 'evals', 'examples', 'tools'];
+
+const BINARY_FILE_EXTS = new Set([
+  '.png', '.jpg', '.jpeg', '.gif', '.ico', '.webp', '.bmp',
+  '.wav', '.mp3', '.ogg', '.flac',
+  '.bin', '.exe', '.dll', '.so', '.dylib', '.pdb', '.lib',
+  '.pdf', '.zip', '.gz', '.tar', '.7z',
+  '.woff', '.woff2', '.ttf', '.otf', '.eot',
+]);
+
+function walkNonBinaryFiles(dir, excludePaths) {
+  const out = [];
+  if (!fs.existsSync(dir)) return out;
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (ent.name === 'node_modules' || ent.name === 'target' || ent.name === '.git') continue;
+    const p = path.join(dir, ent.name);
+    if (ent.isDirectory()) {
+      out.push(...walkNonBinaryFiles(p, excludePaths));
+    } else {
+      if (excludePaths.has(path.resolve(p))) continue;
+      const ext = path.extname(ent.name).toLowerCase();
+      if (BINARY_FILE_EXTS.has(ext)) continue;
+      out.push(p);
+    }
+  }
+  return out;
+}
+
 function checkI18nContract(repoRoot) {
   const i18nPath = path.join(repoRoot, 'frontend', 'js', 'i18n.js');
   if (!fs.existsSync(i18nPath)) {
@@ -353,11 +480,38 @@ function checkI18nContract(repoRoot) {
     issues.push(`unlocalized HTML partials (${unlocalizedPartials.length}): ${unlocalizedPartials.slice(0, 8).join(', ')}`);
   }
 
+  // 4. Reject unreferenced I18N keys across repository sources
+  const excludePaths = new Set([
+    path.resolve(i18nPath),
+    path.resolve(repoRoot, 'evals', 'checks', 'static_contract.mjs'),
+  ]);
+  const referencedTokens = new Set();
+  const identRe = /[A-Za-z0-9_]+/g;
+  for (const dirName of I18N_SCAN_DIRS) {
+    const files = walkNonBinaryFiles(path.join(repoRoot, dirName), excludePaths);
+    for (const f of files) {
+      const buf = fs.readFileSync(f);
+      if (buf.includes(0)) continue;
+      const text = buf.toString('utf8');
+      let m;
+      while ((m = identRe.exec(text))) {
+        referencedTokens.add(m[0]);
+      }
+    }
+  }
+  const allKeys = [...new Set([...enKeys, ...jaKeys])];
+  const unreferencedKeys = allKeys.filter(
+    (k) => !referencedTokens.has(k) && !DYNAMIC_I18N_KEY_ALLOWLIST.has(k)
+  );
+  if (unreferencedKeys.length > 0) {
+    issues.push(`unreferenced I18N keys (${unreferencedKeys.length}): ${unreferencedKeys.slice(0, 12).join(', ')}`);
+  }
+
   return {
     ok: issues.length === 0,
     status: issues.length === 0 ? 'pass' : 'fail',
     detail: issues.length === 0
-      ? `${enKeys.size} en/ja keys in parity, all static t() & data-i18n* refs resolve, 0 unlocalized partial strings`
+      ? `${enKeys.size} en/ja keys in parity, all static t() & data-i18n* refs resolve, 0 unlocalized partial strings, 0 unreferenced keys`
       : issues.join('; '),
   };
 }
@@ -367,6 +521,7 @@ export function runStaticChecks(repoRoot = DEFAULT_ROOT) {
     'prune.deleted_js_files': checkDeletedJsFiles(repoRoot),
     'prune.html_pruned_ids': checkHtmlPrunedIds(repoRoot),
     'prune.app_js_pruned_calls': checkAppJsPrunedCalls(repoRoot),
+    'prune.css_pruned_selectors': checkCssPrunedSelectors(repoRoot),
     'frontend.html_assets_resolve': checkHtmlAssetsResolve(repoRoot),
     'frontend.html_div_balance': checkHtmlDivBalance(repoRoot),
     'frontend.js_syntax': checkJsSyntax(repoRoot),

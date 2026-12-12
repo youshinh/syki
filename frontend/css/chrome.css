@@ -228,10 +228,6 @@ body[data-bars="glass"] #status-bar {
   bottom: calc(var(--ov-bottom) + var(--panel-top, 16px));
 }
 
-.jev-action-panel {
-  bottom: calc(var(--ov-bottom) + var(--panel-top, 16px));
-}
-
 body.dark-theme {
   --panel-modal-top: calc(var(--ov-top) + 15px);
 }
@@ -396,15 +392,11 @@ body.zen-mode #secondary-pane-header:not(:focus-within):not([data-pin]) {
     outline-color: Highlight;
   }
 
-  /* The row you are on (the palette, the notes search, Quick Actions, the snippet list, the All tabs list, the menus) was a tint. */
+  /* The row you are on (the palette, the notes search, the All tabs list, the menus) was a tint. */
   .quick-pick-item:hover,
   .quick-pick-item.active,
   .scraps-match-item:hover,
   .scraps-match-item.active,
-  .jev-slot-card:hover,
-  .jev-slot-card.selected,
-  .slot-selector-item:hover,
-  .slot-selector-item.selected,
   .tab-list-row:hover,
   .tab-list-row.is-cursor,
   .help-menu-item:hover,
@@ -437,7 +429,6 @@ body.zen-mode #secondary-pane-header:not(:focus-within):not([data-pin]) {
   .scraps-mode-btn.active,
   .scraps-filter-btn.on,
   .scraps-filter-chip.on,
-  .tag-pick-place.active,
   .print-seg-btn.active,
   .tab-index-btn.active {
     outline: 2px solid Highlight;
