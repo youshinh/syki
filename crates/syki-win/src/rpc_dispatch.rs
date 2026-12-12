@@ -2741,21 +2741,7 @@ fn run_program_direct_async(
             },
         };
 
-        if let Some(tx) = sender {
-            let err_str = if res.exit_code != 0 && !res.error.is_empty() {
-                res.error.clone()
-            } else {
-                String::new()
-            };
-            tx(RpcEvent {
-                topic: "cli:result".to_string(),
-                payload: json!({
-                    "reqId": req_id,
-                    "result": res,
-                    "error": err_str
-                }),
-            });
-        }
+        shell_pipe::emit_cli_result(sender, req_id, res);
     });
 }
 

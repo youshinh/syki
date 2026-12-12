@@ -477,6 +477,25 @@ pub fn run_command_filter(
     run_parsed_command(&parsed, input, cancel_flag)
 }
 
+/// Emits a `cli:result` RPC event for a finished command when `sender` is present.
+pub(crate) fn emit_cli_result(sender: Option<EventSender>, req_id: String, res: CommandResult) {
+    if let Some(tx) = sender {
+        let err_str = if res.exit_code != 0 && !res.error.is_empty() {
+            res.error.clone()
+        } else {
+            String::new()
+        };
+        tx(RpcEvent {
+            topic: "cli:result".to_string(),
+            payload: json!({
+                "reqId": req_id,
+                "result": res,
+                "error": err_str
+            }),
+        });
+    }
+}
+
 /// Tracks active async `Ctrl+E` command filter runs so `cancelCommandFilter` can abort them.
 #[derive(Default)]
 pub struct ShellPipeManager {
@@ -488,13 +507,10 @@ impl ShellPipeManager {
         Self::default()
     }
 
-    pub fn run_async(
-        &self,
-        req_id: String,
-        cmd_str: String,
-        input: String,
-        sender: Option<EventSender>,
-    ) {
+    fn spawn_with_cancel<F>(&self, req_id: String, sender: Option<EventSender>, run: F)
+    where
+        F: FnOnce(Arc<AtomicBool>) -> CommandResult + Send + 'static,
+    {
         let flag = Arc::new(AtomicBool::new(false));
         self.cancels
             .lock()
@@ -503,23 +519,21 @@ impl ShellPipeManager {
         let cancels = Arc::clone(&self.cancels);
 
         std::thread::spawn(move || {
-            let res = run_command_filter(&cmd_str, &input, Some(flag));
+            let res = run(flag);
             cancels.lock().expect("cancels mutex").remove(&req_id);
-            if let Some(tx) = sender {
-                let err_str = if res.exit_code != 0 && !res.error.is_empty() {
-                    res.error.clone()
-                } else {
-                    String::new()
-                };
-                tx(RpcEvent {
-                    topic: "cli:result".to_string(),
-                    payload: json!({
-                        "reqId": req_id,
-                        "result": res,
-                        "error": err_str
-                    }),
-                });
-            }
+            emit_cli_result(sender, req_id, res);
+        });
+    }
+
+    pub fn run_async(
+        &self,
+        req_id: String,
+        cmd_str: String,
+        input: String,
+        sender: Option<EventSender>,
+    ) {
+        self.spawn_with_cancel(req_id, sender, move |flag| {
+            run_command_filter(&cmd_str, &input, Some(flag))
         });
     }
 
@@ -531,31 +545,8 @@ impl ShellPipeManager {
         input: String,
         sender: Option<EventSender>,
     ) {
-        let flag = Arc::new(AtomicBool::new(false));
-        self.cancels
-            .lock()
-            .expect("cancels mutex")
-            .insert(req_id.clone(), Arc::clone(&flag));
-        let cancels = Arc::clone(&self.cancels);
-
-        std::thread::spawn(move || {
-            let res = run_parsed_command(&parsed, &input, Some(flag));
-            cancels.lock().expect("cancels mutex").remove(&req_id);
-            if let Some(tx) = sender {
-                let err_str = if res.exit_code != 0 && !res.error.is_empty() {
-                    res.error.clone()
-                } else {
-                    String::new()
-                };
-                tx(RpcEvent {
-                    topic: "cli:result".to_string(),
-                    payload: json!({
-                        "reqId": req_id,
-                        "result": res,
-                        "error": err_str
-                    }),
-                });
-            }
+        self.spawn_with_cancel(req_id, sender, move |flag| {
+            run_parsed_command(&parsed, &input, Some(flag))
         });
     }
 
@@ -669,5 +660,114 @@ mod tests {
             ev.payload["result"]["output"].as_str().unwrap().trim(),
             "ok"
         );
+    }
+
+    #[test]
+    fn emit_cli_result_zero_exit_leaves_top_level_error_empty() {
+        let (tx, rx) = std::sync::mpsc::channel::<RpcEvent>();
+        let sender: EventSender = Arc::new(move |ev| {
+            let _ = tx.send(ev);
+        });
+        emit_cli_result(
+            Some(sender),
+            "req-zero".to_string(),
+            CommandResult {
+                output: "done".to_string(),
+                error: "harmless warning on stderr".to_string(),
+                exit_code: 0,
+            },
+        );
+        let ev = rx.recv_timeout(Duration::from_secs(1)).expect("cli:result");
+        assert_eq!(ev.topic, "cli:result");
+        assert_eq!(ev.payload["reqId"], "req-zero");
+        assert_eq!(ev.payload["result"]["output"], "done");
+        assert_eq!(ev.payload["result"]["error"], "harmless warning on stderr");
+        assert_eq!(ev.payload["result"]["exitCode"], 0);
+        assert_eq!(ev.payload["error"], "");
+    }
+
+    #[test]
+    fn emit_cli_result_nonzero_exit_with_stderr_sets_top_level_error() {
+        let (tx, rx) = std::sync::mpsc::channel::<RpcEvent>();
+        let sender: EventSender = Arc::new(move |ev| {
+            let _ = tx.send(ev);
+        });
+        emit_cli_result(
+            Some(sender),
+            "req-fail-stderr".to_string(),
+            CommandResult {
+                output: String::new(),
+                error: "command failed".to_string(),
+                exit_code: 2,
+            },
+        );
+        let ev = rx.recv_timeout(Duration::from_secs(1)).expect("cli:result");
+        assert_eq!(ev.topic, "cli:result");
+        assert_eq!(ev.payload["reqId"], "req-fail-stderr");
+        assert_eq!(ev.payload["result"]["exitCode"], 2);
+        assert_eq!(ev.payload["result"]["error"], "command failed");
+        assert_eq!(ev.payload["error"], "command failed");
+    }
+
+    #[test]
+    fn emit_cli_result_nonzero_exit_with_empty_stderr_leaves_top_level_error_empty() {
+        let (tx, rx) = std::sync::mpsc::channel::<RpcEvent>();
+        let sender: EventSender = Arc::new(move |ev| {
+            let _ = tx.send(ev);
+        });
+        emit_cli_result(
+            Some(sender),
+            "req-fail-empty".to_string(),
+            CommandResult {
+                output: String::new(),
+                error: String::new(),
+                exit_code: 1,
+            },
+        );
+        let ev = rx.recv_timeout(Duration::from_secs(1)).expect("cli:result");
+        assert_eq!(ev.topic, "cli:result");
+        assert_eq!(ev.payload["reqId"], "req-fail-empty");
+        assert_eq!(ev.payload["result"]["exitCode"], 1);
+        assert_eq!(ev.payload["result"]["error"], "");
+        assert_eq!(ev.payload["error"], "");
+    }
+
+    #[test]
+    fn emit_cli_result_with_none_sender_is_noop() {
+        emit_cli_result(
+            None,
+            "req-none".to_string(),
+            CommandResult {
+                output: "ignored".to_string(),
+                error: "err".to_string(),
+                exit_code: 1,
+            },
+        );
+    }
+
+    #[test]
+    fn shell_pipe_manager_run_parsed_async_emits_cli_result_and_cleans_up_cancel_entry() {
+        let mgr = ShellPipeManager::new();
+        let (tx, rx) = std::sync::mpsc::channel::<RpcEvent>();
+        let parsed = parse_cli_command("echo parsed-ok").expect("parse echo");
+        mgr.run_parsed_async(
+            "cli-parsed-1".to_string(),
+            parsed,
+            String::new(),
+            Some(Arc::new(move |ev| {
+                let _ = tx.send(ev);
+            })),
+        );
+        let ev = rx.recv_timeout(Duration::from_secs(3)).expect("cli:result");
+        assert_eq!(ev.topic, "cli:result");
+        assert_eq!(ev.payload["reqId"], "cli-parsed-1");
+        assert_eq!(ev.payload["result"]["exitCode"], 0);
+        assert_eq!(
+            ev.payload["result"]["output"].as_str().unwrap().trim(),
+            "parsed-ok"
+        );
+        assert_eq!(ev.payload["error"], "");
+        assert!(!mgr.cancel("cli-parsed-1"));
+        assert!(mgr.cancels.lock().expect("cancels mutex").is_empty());
     }
 }
