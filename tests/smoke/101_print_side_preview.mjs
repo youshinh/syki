@@ -26,7 +26,7 @@ export default {
     const css = (sel, prop) => s.ev(`getComputedStyle(document.querySelector(${JSON.stringify(sel)}))[${JSON.stringify(prop)}]`);
     const printMedia = (on) => s.page.cdp.send('Emulation.setEmulatedMedia', { media: on ? 'print' : '' });
     const asks = () => s.ev("window.__docshot.calls.filter(function (c) { return c.fn === 'printPreview'; }).map(function (c) { return c.args[0].title; })");
-    const panelReady = "!document.getElementById('print-modal').classList.contains('hidden') && !!document.querySelector('#print-stage embed')";
+    const panelReady = "!document.getElementById('print-modal').classList.contains('hidden') && !!document.querySelector('#print-stage iframe.print-embed')";
     const pane = () => s.ev('document.body.dataset.printPane || ""');
     const tones = () => s.ev("Array.from(document.querySelectorAll('#secondary-preview-pane pre.mermaid-card')).map(function (e) { return e.classList.contains('tone-dark') ? 'dark' : e.classList.contains('tone-light') ? 'light' : '?'; }).join(',')");
     const closePanel = async () => {
