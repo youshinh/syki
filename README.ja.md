@@ -48,6 +48,17 @@
 2. **スキル登録** — 同梱 `skills/syki/SKILL.md` を AI エージェントへ追加。
 3. **聞く＆拡張** — 使い方・設定・カスタマイズはすべてエージェントに指示。
 
+**リリースの検証**（SHA-256 ＆ GitHub ビルドプロベナンス）:
+
+```powershell
+# 同じリリースの SHA256SUMS.txt とハッシュを照合
+Get-FileHash .\syki-v<ver>-windows-x64.zip -Algorithm SHA256
+Get-Content .\SHA256SUMS.txt
+
+# 任意: GitHub Actions のビルドプロベナンスを検証
+gh attestation verify .\syki-v<ver>-windows-x64.zip --repo youshinh/syki
+```
+
 ---
 
 ### ローカルモデル

@@ -152,7 +152,7 @@ steps:
   }
   assert.doesNotMatch(
     preWriteBlock,
-    /contents:\s*write/,
+    /(?:contents|id-token|attestations):\s*write/,
     'all four verification jobs must remain read-only'
   );
   const expectedRootSkipFilter =
@@ -180,6 +180,65 @@ steps:
     ci,
     /  publish-release:\r?\n    needs: \[node-checks, build-and-test, smoke-tests, perf-and-cli-gates\]/
   );
+
+  // Release artifact packaging uploads both the ZIP and SHA256SUMS.txt.
+  assert.match(
+    preWriteBlock,
+    /dist-release\/syki-v\*\.zip\r?\n\s+dist-release\/SHA256SUMS\.txt/,
+    'build-and-test must upload both release zip and SHA256SUMS.txt'
+  );
+
+  // commit-perf-history must not request attestation or OIDC write permissions.
+  const commitPerfMatch = /^  commit-perf-history:\r?\n([\s\S]*?)(?=\r?\n  publish-release:)/m.exec(ci);
+  assert.ok(commitPerfMatch, 'ci.yml must define commit-perf-history before publish-release');
+  assert.doesNotMatch(
+    commitPerfMatch[1],
+    /(?:id-token|attestations):\s*write/,
+    'commit-perf-history must not grant id-token or attestations write permissions'
+  );
+
+  // publish-release grants least-privilege attestation permissions, verifies SHA256SUMS.txt,
+  // attests build provenance with a 40-char SHA, and uploads both ZIP and SHA256SUMS.txt.
+  const publishReleaseMatch = /^  publish-release:\r?\n([\s\S]*)$/m.exec(ci);
+  assert.ok(publishReleaseMatch, 'ci.yml must define publish-release');
+  const publishBlock = publishReleaseMatch[1];
+  assert.match(publishBlock, /permissions:\r?\n(?:\s+\S+:.*\r?\n)*?\s+contents:\s*write/);
+  assert.match(publishBlock, /permissions:\r?\n(?:\s+\S+:.*\r?\n)*?\s+id-token:\s*write/);
+  assert.match(publishBlock, /permissions:\r?\n(?:\s+\S+:.*\r?\n)*?\s+attestations:\s*write/);
+  assert.match(
+    publishBlock,
+    /uses:\s*actions\/attest-build-provenance@[0-9a-f]{40}\b/,
+    'publish-release must pin actions/attest-build-provenance to a 40-char commit SHA'
+  );
+  assert.match(
+    publishBlock,
+    /Get-FileHash\s+-Path\s+\$zip\s+-Algorithm\s+SHA256/,
+    'publish-release must verify the release zip SHA-256 against SHA256SUMS.txt'
+  );
+  assert.match(
+    publishBlock,
+    /gh release upload \$tag \$zip \$sums\b/,
+    'publish-release must upload both $zip and $sums on existing releases'
+  );
+  assert.match(
+    publishBlock,
+    /gh release create \$tag \$zip \$sums\b/,
+    'publish-release must attach both $zip and $sums on new releases'
+  );
+
+  // package_release.ps1 always enforces Cargo.toml [workspace.package] version and writes SHA256SUMS.txt.
+  const pkgScript = fs.readFileSync(
+    path.join(REPO_ROOT, 'tools', 'ci', 'package_release.ps1'),
+    'utf8'
+  );
+  assert.match(pkgScript, /\\\[workspace\\\.package\\\]/, 'package_release.ps1 must parse [workspace.package]');
+  assert.match(pkgScript, /Version mismatch:/, 'package_release.ps1 must reject mismatched -Version');
+  assert.match(
+    pkgScript,
+    /Get-FileHash\s+-Path\s+\$zipPath\s+-Algorithm\s+SHA256/,
+    'package_release.ps1 must compute SHA-256 of the release zip'
+  );
+  assert.match(pkgScript, /SHA256SUMS\.txt/, 'package_release.ps1 must write SHA256SUMS.txt');
 
   const autotune = fs.readFileSync(
     path.join(REPO_ROOT, '.github', 'workflows', 'weekly-autotune.yml'),
