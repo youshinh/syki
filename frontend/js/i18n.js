@@ -415,6 +415,10 @@ const I18N = {
     layoutReset: "Reset to default",
     layoutMoveUp: "Move up",
     layoutMoveDown: "Move down",
+    layoutMoveItemUp: "Move {item} up",
+    layoutMoveItemDown: "Move {item} down",
+    layoutMovedUp: "Moved {item} up",
+    layoutMovedDown: "Moved {item} down",
     layoutAlwaysShown: "Always shown, so Settings stays reachable",
 
     // Find & Replace & Navigation
@@ -1918,6 +1922,10 @@ const I18N = {
     layoutReset: "初期設定に戻す",
     layoutMoveUp: "上へ",
     layoutMoveDown: "下へ",
+    layoutMoveItemUp: "{item}を上へ移動",
+    layoutMoveItemDown: "{item}を下へ移動",
+    layoutMovedUp: "{item}を上へ移動しました",
+    layoutMovedDown: "{item}を下へ移動しました",
     layoutAlwaysShown: "常に表示されます（設定画面へ戻れるように）",
 
     // Find & Replace & Navigation
