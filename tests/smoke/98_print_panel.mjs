@@ -14,10 +14,10 @@ export default {
   timeoutMs: 60000,
 
   async run(s, t) {
-    const ready = "!document.getElementById('print-modal').classList.contains('hidden') && !!document.querySelector('#print-stage embed')";
+    const ready = "!document.getElementById('print-modal').classList.contains('hidden') && !!document.querySelector('#print-stage iframe.print-embed')";
     const asks = () => s.ev("window.__docshot.calls.filter(function (c) { return c.fn === 'printPreview'; }).map(function (c) { return JSON.parse(JSON.stringify(c.args[0])); })");
     const callsOf = (fn) => s.ev(`window.__docshot.calls.filter(function (c) { return c.fn === ${JSON.stringify(fn)}; }).map(function (c) { return JSON.parse(JSON.stringify(c.args)); })`);
-    const embedSrc = () => s.ev("(document.querySelector('#print-stage embed') || {}).src || ''");
+    const embedSrc = () => s.ev("(document.querySelector('#print-stage iframe.print-embed') || {}).src || ''");
     const statusText = () => s.ev("(function () { var e = document.getElementById('print-status'); return e.classList.contains('hidden') ? '' : e.textContent; })()");
     const shown = () => s.ev("!document.getElementById('print-modal').classList.contains('hidden')");
     const setSelect = (id, value) => s.ev(`(function () { var e = document.getElementById(${JSON.stringify(id)}); e.value = ${JSON.stringify(value)}; e.dispatchEvent(new Event('change', { bubbles: true })); return 1; })()`);
@@ -82,7 +82,7 @@ export default {
 
     t.step('closed and opened again: the choices are back (not the range), and one change is one request (no handler is stacked)');
     await closePanel();
-    assert.equal(await s.ev("document.querySelectorAll('#print-stage embed').length"), 0, 'the viewer is gone with the panel');
+    assert.equal(await s.ev("document.querySelectorAll('#print-stage iframe.print-embed').length"), 0, 'the viewer is gone with the panel');
     await openPanel();
     all = await asks();
     const first = all[all.length - 1];
@@ -104,7 +104,7 @@ export default {
     await settle(1500);
     const seq = await s.ev('window.__docshot.print.seq');
     assert.ok(new RegExp('#mock' + seq + '#zoom=\\d+$').test(await embedSrc()), `the viewer holds the newest answer (mock${seq}), not the slow one: ${(await embedSrc()).slice(-30)}`);
-    assert.equal(await s.ev("document.querySelectorAll('#print-stage embed').length"), 1);
+    assert.equal(await s.ev("document.querySelectorAll('#print-stage iframe.print-embed').length"), 1);
     assert.equal(await s.ev("document.getElementById('print-summary').textContent").then((x) => x.startsWith('B5 ')), true);
 
     t.step('a failure is one line, the viewer goes, saving is off; the next good change brings it back');
@@ -113,7 +113,7 @@ export default {
     await s.waitFor("!document.getElementById('print-status').classList.contains('hidden')");
     assert.equal(await statusText(), await phrase(s, 'printFailed', { message: 'the engine said no' }));
     assert.equal(await s.ev("document.getElementById('print-status').classList.contains('print-status-error')"), true);
-    assert.equal(await s.ev("document.querySelectorAll('#print-stage embed').length"), 0);
+    assert.equal(await s.ev("document.querySelectorAll('#print-stage iframe.print-embed').length"), 0);
     assert.equal(await s.ev("document.getElementById('print-save').disabled"), true);
     await s.ev("window.__docshot.print.reject = ''; 1");
     await setSelect('print-scale', '90');

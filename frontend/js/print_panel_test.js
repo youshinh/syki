@@ -70,4 +70,14 @@ const PP = require('./print_panel.js');
   assert.strictEqual(typeof PP.open, 'function');
 })();
 
+// Regression: PDF preview must use <iframe> rather than <embed> so strict CSP `object-src 'none'`
+// does not block `/api/print/preview.pdf` in WebView2.
+{
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const src = fs.readFileSync(path.join(__dirname, 'print_panel.js'), 'utf8');
+  assert.ok(src.includes("createElement('iframe')"), 'print_panel.js must mount PDF preview in an <iframe>');
+  assert.ok(!src.includes("createElement('embed')"), 'print_panel.js must not use <embed> (blocked by object-src none)');
+}
+
 console.log('print_panel tests passed');
