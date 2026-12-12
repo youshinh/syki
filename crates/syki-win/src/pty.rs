@@ -7,7 +7,8 @@ use std::os::windows::io::FromRawHandle;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -38,10 +39,161 @@ use crate::rpc_dispatch::EventSender;
 const MAX_HISTORY_BYTES: usize = 256 * 1024;
 const STILL_ACTIVE_CODE: u32 = 259;
 
+const PTY_READ_BUF_SIZE: usize = 16 * 1024;
+const PTY_COALESCE_MAX_BYTES: usize = 64 * 1024;
+const PTY_COALESCE_WINDOW: Duration = Duration::from_millis(16);
+const PTY_IDLE_GAP: Duration = Duration::from_millis(16);
+const PTY_COALESCE_CHANNEL_BOUND: usize = 32;
+
 const CTRL_TAG_STDIN: u8 = 0;
 const CTRL_TAG_RESIZE: u8 = 1;
 const CTRL_TAG_CLOSE: u8 = 2;
 const CTRL_TAG_AUTH: u8 = 3;
+
+#[cfg(test)]
+pub(crate) const TEST_PTY_COALESCE_MAX_BYTES: usize = PTY_COALESCE_MAX_BYTES;
+#[cfg(test)]
+pub(crate) const TEST_PTY_COALESCE_WINDOW: Duration = PTY_COALESCE_WINDOW;
+#[cfg(test)]
+pub(crate) const TEST_PTY_IDLE_GAP: Duration = PTY_IDLE_GAP;
+#[cfg(test)]
+pub(crate) const TEST_PTY_COALESCE_CHANNEL_BOUND: usize = PTY_COALESCE_CHANNEL_BOUND;
+
+fn emit_pty_data(sender: &EventSender, id: &str, bytes: &[u8]) {
+    if bytes.is_empty() {
+        return;
+    }
+    sender(RpcEvent {
+        topic: "pty:data".to_string(),
+        payload: json!({
+            "id": id,
+            "b64": STANDARD.encode(bytes)
+        }),
+    });
+}
+
+pub(crate) fn run_pty_output_coalescer(
+    rx: mpsc::Receiver<Vec<u8>>,
+    id: &str,
+    max_bytes: usize,
+    coalesce_window: Duration,
+    idle_gap: Duration,
+    sender: &EventSender,
+) {
+    let mut pending = Vec::with_capacity(max_bytes);
+    let mut batch_start: Option<Instant> = None;
+    let mut last_flush: Option<Instant> = None;
+
+    let flush_pending = |pending: &mut Vec<u8>,
+                         batch_start: &mut Option<Instant>,
+                         last_flush: &mut Option<Instant>| {
+        if !pending.is_empty() {
+            emit_pty_data(sender, id, pending);
+            pending.clear();
+        }
+        *batch_start = None;
+        *last_flush = Some(Instant::now());
+    };
+
+    loop {
+        if pending.is_empty() {
+            match rx.recv() {
+                Ok(chunk) => {
+                    if chunk.is_empty() {
+                        continue;
+                    }
+                    let is_idle = last_flush.map(|t| t.elapsed() >= idle_gap).unwrap_or(true);
+                    if is_idle {
+                        emit_pty_data(sender, id, &chunk);
+                        last_flush = Some(Instant::now());
+                    } else {
+                        pending.extend_from_slice(&chunk);
+                        batch_start = Some(Instant::now());
+                        if pending.len() >= max_bytes {
+                            flush_pending(&mut pending, &mut batch_start, &mut last_flush);
+                        }
+                    }
+                }
+                Err(_) => break,
+            }
+        } else {
+            let start = batch_start.expect("batch_start set when pending is non-empty");
+            let elapsed = start.elapsed();
+            if elapsed >= coalesce_window {
+                flush_pending(&mut pending, &mut batch_start, &mut last_flush);
+                continue;
+            }
+            let remaining = coalesce_window.saturating_sub(elapsed);
+            match rx.recv_timeout(remaining) {
+                Ok(chunk) => {
+                    if !chunk.is_empty() {
+                        pending.extend_from_slice(&chunk);
+                    }
+                    if pending.len() >= max_bytes || start.elapsed() >= coalesce_window {
+                        flush_pending(&mut pending, &mut batch_start, &mut last_flush);
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    flush_pending(&mut pending, &mut batch_start, &mut last_flush);
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    flush_pending(&mut pending, &mut batch_start, &mut last_flush);
+                    break;
+                }
+            }
+        }
+    }
+}
+
+fn forward_pty_output<R: Read>(
+    mut reader: R,
+    id: String,
+    hist_bg: Arc<Mutex<Vec<u8>>>,
+    sender: Option<EventSender>,
+) {
+    let mut coalescer = sender.map(|tx| {
+        let (chunk_tx, chunk_rx) = mpsc::sync_channel::<Vec<u8>>(PTY_COALESCE_CHANNEL_BOUND);
+        let handle = std::thread::spawn(move || {
+            run_pty_output_coalescer(
+                chunk_rx,
+                &id,
+                PTY_COALESCE_MAX_BYTES,
+                PTY_COALESCE_WINDOW,
+                PTY_IDLE_GAP,
+                &tx,
+            );
+        });
+        (chunk_tx, handle)
+    });
+
+    let mut buf = [0u8; PTY_READ_BUF_SIZE];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                let chunk = &buf[..n];
+                {
+                    let mut h = hist_bg.lock().unwrap_or_else(|e| e.into_inner());
+                    h.extend_from_slice(chunk);
+                    if h.len() > MAX_HISTORY_BYTES {
+                        let drain = h.len() - MAX_HISTORY_BYTES;
+                        h.drain(..drain);
+                    }
+                }
+                if let Some((chunk_tx, _)) = coalescer.as_ref() {
+                    if chunk_tx.send(chunk.to_vec()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some((chunk_tx, handle)) = coalescer.take() {
+        drop(chunk_tx);
+        let _ = handle.join();
+    }
+}
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
@@ -307,7 +459,7 @@ impl PtyManager {
             );
         }
 
-        let (hpcon, proc_handle, writer, mut reader) =
+        let (hpcon, proc_handle, writer, reader) =
             spawn_conpty_process(preset, &work_dir, cols, rows)?;
         let history = Arc::new(Mutex::new(Vec::new()));
         let closed = Arc::new(AtomicBool::new(false));
@@ -340,32 +492,7 @@ impl PtyManager {
         let closed_bg = Arc::clone(&closed);
 
         std::thread::spawn(move || {
-            let mut buf = [0u8; 4096];
-            loop {
-                match reader.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        let chunk = &buf[..n];
-                        {
-                            let mut h = hist_bg.lock().expect("pty history mutex");
-                            h.extend_from_slice(chunk);
-                            if h.len() > MAX_HISTORY_BYTES {
-                                let drain = h.len() - MAX_HISTORY_BYTES;
-                                h.drain(..drain);
-                            }
-                        }
-                        if let Some(tx) = sender.as_ref() {
-                            tx(RpcEvent {
-                                topic: "pty:data".to_string(),
-                                payload: json!({
-                                    "id": id_bg,
-                                    "b64": STANDARD.encode(chunk)
-                                }),
-                            });
-                        }
-                    }
-                }
-            }
+            forward_pty_output(reader, id_bg.clone(), hist_bg, sender.clone());
 
             let hproc = HANDLE(proc_raw as *mut _);
             let mut exit_code = 0u32;
@@ -686,32 +813,7 @@ impl PtyManager {
         let closed_bg = Arc::clone(&closed);
 
         std::thread::spawn(move || {
-            let mut buf = [0u8; 4096];
-            loop {
-                match reader.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        let chunk = &buf[..n];
-                        {
-                            let mut h = hist_bg.lock().expect("pty history mutex");
-                            h.extend_from_slice(chunk);
-                            if h.len() > MAX_HISTORY_BYTES {
-                                let drain = h.len() - MAX_HISTORY_BYTES;
-                                h.drain(..drain);
-                            }
-                        }
-                        if let Some(tx) = sender.as_ref() {
-                            tx(RpcEvent {
-                                topic: "pty:data".to_string(),
-                                payload: json!({
-                                    "id": id_bg,
-                                    "b64": STANDARD.encode(chunk)
-                                }),
-                            });
-                        }
-                    }
-                }
-            }
+            forward_pty_output(reader, id_bg.clone(), hist_bg, sender.clone());
             closed_bg.store(true, Ordering::Release);
             sessions_bg
                 .lock()
@@ -1556,5 +1658,185 @@ mod tests {
         let mut wrong_tag =
             std::io::Cursor::new(vec![CTRL_TAG_STDIN, 3, 0, 0, 0, b'a', b'b', b'c']);
         assert!(verify_auth_handshake(&mut wrong_tag, "abc").is_err());
+    }
+
+    #[test]
+    fn coalescer_batches_10mb_stream_in_fifo_order_with_under_170_events() {
+        const CHUNK_SIZE: usize = 4096;
+        const CHUNK_COUNT: usize = 2560; // 10 MiB total
+        let mut expected = Vec::with_capacity(CHUNK_SIZE * CHUNK_COUNT);
+        for i in 0..(CHUNK_SIZE * CHUNK_COUNT) {
+            expected.push(((i * 31 + 17) & 0xff) as u8);
+        }
+
+        let (chunk_tx, chunk_rx) = mpsc::sync_channel::<Vec<u8>>(PTY_COALESCE_CHANNEL_BOUND);
+        let events: Arc<Mutex<Vec<RpcEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let events_for_tx = Arc::clone(&events);
+        let sender: EventSender = Arc::new(move |ev: RpcEvent| {
+            events_for_tx.lock().unwrap().push(ev);
+        });
+
+        let coalescer = std::thread::spawn(move || {
+            run_pty_output_coalescer(
+                chunk_rx,
+                "pty-burst",
+                PTY_COALESCE_MAX_BYTES,
+                PTY_COALESCE_WINDOW,
+                PTY_IDLE_GAP,
+                &sender,
+            );
+        });
+
+        for chunk in expected.chunks(CHUNK_SIZE) {
+            chunk_tx.send(chunk.to_vec()).expect("send chunk");
+        }
+        drop(chunk_tx);
+        coalescer.join().expect("coalescer thread");
+
+        let emitted = events.lock().unwrap();
+        assert!(
+            emitted.len() < 170,
+            "expected < 170 coalesced pty:data events for 10 MiB burst, got {}",
+            emitted.len()
+        );
+        let mut reconstructed = Vec::with_capacity(expected.len());
+        for ev in emitted.iter() {
+            assert_eq!(ev.topic, "pty:data");
+            assert_eq!(ev.payload["id"], "pty-burst");
+            let b64 = ev.payload["b64"].as_str().expect("b64 string");
+            let decoded = STANDARD.decode(b64.as_bytes()).expect("valid base64");
+            reconstructed.extend_from_slice(&decoded);
+        }
+        assert_eq!(
+            reconstructed, expected,
+            "coalesced output must preserve exact FIFO byte order"
+        );
+    }
+
+    #[test]
+    fn coalescer_flushes_immediately_after_idle_and_before_pty_exit_on_eof() {
+        let (chunk_tx, chunk_rx) = mpsc::sync_channel::<Vec<u8>>(PTY_COALESCE_CHANNEL_BOUND);
+        let (ev_tx, ev_rx) = mpsc::channel::<RpcEvent>();
+        let sender: EventSender = Arc::new(move |ev: RpcEvent| {
+            let _ = ev_tx.send(ev);
+        });
+
+        let sender_for_coalescer = Arc::clone(&sender);
+        let coalescer = std::thread::spawn(move || {
+            run_pty_output_coalescer(
+                chunk_rx,
+                "pty-idle",
+                PTY_COALESCE_MAX_BYTES,
+                Duration::from_millis(250),
+                Duration::from_millis(25),
+                &sender_for_coalescer,
+            );
+        });
+
+        // First chunk after initial idle must flush immediately (well below 250ms coalesce window).
+        let t0 = Instant::now();
+        chunk_tx.send(b"echo-1".to_vec()).unwrap();
+        let first = ev_rx
+            .recv_timeout(Duration::from_millis(120))
+            .expect("first chunk must flush immediately");
+        assert!(
+            t0.elapsed() < Duration::from_millis(120),
+            "first chunk flush took {:?}",
+            t0.elapsed()
+        );
+        assert_eq!(
+            STANDARD
+                .decode(first.payload["b64"].as_str().unwrap().as_bytes())
+                .unwrap(),
+            b"echo-1"
+        );
+
+        // Wait past idle_gap (25ms), then send another interactive keystroke and verify immediate flush.
+        std::thread::sleep(Duration::from_millis(45));
+        let t1 = Instant::now();
+        chunk_tx.send(b"k".to_vec()).unwrap();
+        let second = ev_rx
+            .recv_timeout(Duration::from_millis(120))
+            .expect("post-idle keystroke must flush immediately");
+        assert!(
+            t1.elapsed() < Duration::from_millis(120),
+            "post-idle flush took {:?}",
+            t1.elapsed()
+        );
+        assert_eq!(
+            STANDARD
+                .decode(second.payload["b64"].as_str().unwrap().as_bytes())
+                .unwrap(),
+            b"k"
+        );
+
+        // Immediately send two small chunks (active burst -> buffered), then EOF -> must flush before pty:exit.
+        chunk_tx.send(b"tail-a".to_vec()).unwrap();
+        chunk_tx.send(b"tail-b".to_vec()).unwrap();
+        drop(chunk_tx);
+        coalescer.join().expect("coalescer join");
+
+        sender(RpcEvent {
+            topic: "pty:exit".to_string(),
+            payload: json!({ "id": "pty-idle", "code": 0, "error": "" }),
+        });
+
+        let mut remaining_topics = Vec::new();
+        let mut tail_bytes = Vec::new();
+        while let Ok(ev) = ev_rx.try_recv() {
+            if ev.topic == "pty:data" {
+                tail_bytes.extend_from_slice(
+                    &STANDARD
+                        .decode(ev.payload["b64"].as_str().unwrap().as_bytes())
+                        .unwrap(),
+                );
+            }
+            remaining_topics.push(ev.topic);
+        }
+        assert_eq!(tail_bytes, b"tail-atail-b");
+        assert_eq!(
+            remaining_topics.last().map(String::as_str),
+            Some("pty:exit"),
+            "pty:exit must arrive strictly after all buffered pty:data events: {remaining_topics:?}"
+        );
+        assert!(
+            remaining_topics.len() >= 2 && remaining_topics[0] == "pty:data",
+            "buffered pty:data must precede pty:exit: {remaining_topics:?}"
+        );
+    }
+
+    #[test]
+    fn forward_pty_output_updates_history_and_drains_before_exit() {
+        let payload =
+            b"hello \xE3\x81\x93\xE3\x82\x93\xE3\x81\xAB\xE3\x81\xA1\xE3\x81\xAF world".to_vec();
+        let hist = Arc::new(Mutex::new(Vec::new()));
+        let events: Arc<Mutex<Vec<RpcEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let events_for_tx = Arc::clone(&events);
+        let sender: EventSender = Arc::new(move |ev: RpcEvent| {
+            events_for_tx.lock().unwrap().push(ev);
+        });
+
+        forward_pty_output(
+            std::io::Cursor::new(payload.clone()),
+            "pty-fwd".to_string(),
+            Arc::clone(&hist),
+            Some(Arc::clone(&sender)),
+        );
+        sender(RpcEvent {
+            topic: "pty:exit".to_string(),
+            payload: json!({ "id": "pty-fwd", "code": 0, "error": "" }),
+        });
+
+        assert_eq!(*hist.lock().unwrap(), payload);
+        let evs = events.lock().unwrap();
+        assert_eq!(evs.len(), 2);
+        assert_eq!(evs[0].topic, "pty:data");
+        assert_eq!(
+            STANDARD
+                .decode(evs[0].payload["b64"].as_str().unwrap().as_bytes())
+                .unwrap(),
+            payload
+        );
+        assert_eq!(evs[1].topic, "pty:exit");
     }
 }
