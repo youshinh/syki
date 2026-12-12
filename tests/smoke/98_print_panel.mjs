@@ -107,17 +107,18 @@ export default {
     assert.equal(await s.ev("document.querySelectorAll('#print-stage iframe.print-embed').length"), 1);
     assert.equal(await s.ev("document.getElementById('print-summary').textContent").then((x) => x.startsWith('B5 ')), true);
 
-    t.step('a failure is one line, the viewer goes, saving is off; the next good change brings it back');
+    t.step('a failure shows the structured error panel with Retry, the viewer goes, saving is off; clicking Retry brings it back');
     await s.ev("window.__docshot.print.reject = 'the engine said no'; 1");
     await setSelect('print-scale', '100');
-    await s.waitFor("!document.getElementById('print-status').classList.contains('hidden')");
-    assert.equal(await statusText(), await phrase(s, 'printFailed', { message: 'the engine said no' }));
-    assert.equal(await s.ev("document.getElementById('print-status').classList.contains('print-status-error')"), true);
+    await s.waitFor("!document.getElementById('print-error').classList.contains('hidden')");
+    assert.equal(await s.ev("document.getElementById('print-error-heading').textContent"), await phrase(s, 'printErrorHeading'));
+    assert.equal(await s.ev("document.getElementById('print-error-detail').textContent"), await phrase(s, 'printFailed', { message: 'the engine said no' }));
     assert.equal(await s.ev("document.querySelectorAll('#print-stage iframe.print-embed').length"), 0);
     assert.equal(await s.ev("document.getElementById('print-save').disabled"), true);
     await s.ev("window.__docshot.print.reject = ''; 1");
-    await setSelect('print-scale', '90');
+    await click(s, 'print-retry');
     await s.waitFor(ready, { timeout: 10000 });
+    assert.equal(await s.ev("document.getElementById('print-error').classList.contains('hidden')"), true);
     assert.equal(await statusText(), '');
     assert.equal(await s.ev("document.getElementById('print-save').disabled"), false);
 

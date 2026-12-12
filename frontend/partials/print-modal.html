@@ -7,6 +7,15 @@
         <div class="print-body">
           <div id="print-stage" class="print-stage">
             <div id="print-status" class="print-status hidden" role="status"></div>
+            <div id="print-error" class="print-error-panel hidden" role="alert">
+              <div id="print-error-heading" class="print-error-heading" data-i18n="printErrorHeading">Could not create preview</div>
+              <p id="print-error-hint" class="print-error-hint" data-i18n="printErrorHint">Try again, or adjust your print settings.</p>
+              <button id="print-retry" type="button" class="btn-secondary" data-i18n="printRetry">Retry</button>
+              <details id="print-error-details" class="print-error-details hidden">
+                <summary data-i18n="printErrorDetails">Technical details</summary>
+                <code id="print-error-detail" class="print-error-detail"></code>
+              </details>
+            </div>
           </div>
           <div class="print-side">
             <div class="print-field">
@@ -47,14 +56,18 @@
             </div>
             <div class="print-field">
               <label for="print-pages" data-i18n="printPages">Pages</label>
-              <input id="print-pages" type="text" class="print-input" autocomplete="off" spellcheck="false" data-i18n-placeholder="printPagesPlaceholder" placeholder="All (for example 1-3, 5)">
+              <input id="print-pages" type="text" class="print-input" autocomplete="off" spellcheck="false" aria-invalid="false" aria-describedby="print-pages-error" data-i18n-placeholder="printPagesPlaceholder" placeholder="All (for example 1-3, 5)">
+              <small id="print-pages-error" class="print-field-error hidden" role="alert" data-i18n="printPagesInvalid">Enter page numbers or ranges like 1-3, 5</small>
             </div>
             <div class="print-field print-switch-row">
               <label for="print-header-footer" data-i18n="printHeaderFooter">Header and footer</label>
               <input id="print-header-footer" type="checkbox">
               <small class="print-hint" data-i18n="printHeaderFooterHint">The file name above; its folder and the page number below.</small>
             </div>
-            <div id="print-summary" class="print-summary" aria-live="polite"></div>
+            <div class="print-meta">
+              <div id="print-summary" class="print-summary" aria-live="polite"></div>
+              <small id="print-scope-note" class="print-scope-note" data-i18n="printScopeNote">Paper, orientation, margins, and scale apply to Print... and PDF. Pages and header/footer apply only to Save as PDF.</small>
+            </div>
           </div>
         </div>
         <div class="modal-footer print-footer">
