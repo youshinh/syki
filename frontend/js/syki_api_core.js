@@ -583,6 +583,18 @@
           throw makeCodedError('INVALID_COMMAND_RUN', 'Command run must be a function');
         }
 
+        const ownerPluginId = (typeof def.pluginId === 'string' && def.pluginId.trim())
+          ? def.pluginId.trim()
+          : defaultPluginId;
+
+        const prev = commands.get(id);
+        if (prev && prev.pluginId && prev.pluginId !== ownerPluginId) {
+          throw makeCodedError(
+            'COMMAND_OWNERSHIP_CONFLICT',
+            'Command "' + id + '" is already owned by plugin "' + prev.pluginId + '"'
+          );
+        }
+
         const normShortcut = normalizeShortcut(def.shortcut);
         let shortcutRegistered = false;
 
@@ -600,7 +612,6 @@
         }
 
         // If re-registering same id with a different shortcut, release old shortcut.
-        const prev = commands.get(id);
         if (prev && prev.normalizedShortcut && prev.normalizedShortcut !== normShortcut) {
           if (shortcutIndex.get(prev.normalizedShortcut) === id) {
             shortcutIndex.delete(prev.normalizedShortcut);
@@ -609,7 +620,7 @@
 
         const record = {
           id,
-          pluginId: (typeof def.pluginId === 'string' && def.pluginId.trim()) ? def.pluginId.trim() : defaultPluginId,
+          pluginId: ownerPluginId,
           title: toText(def.title),
           shortcut: def.shortcut ? String(def.shortcut) : '',
           normalizedShortcut: shortcutRegistered ? normShortcut : '',
@@ -664,7 +675,11 @@
         if (!cmd) {
           throw makeCodedError('COMMAND_NOT_FOUND', 'Command not found: ' + String(id));
         }
-        if (opts && opts.viaRpc === true && cmd.exposeRpc !== true) {
+        const callerPluginId = (opts && typeof opts.callerPluginId === 'string' && opts.callerPluginId.trim())
+          ? opts.callerPluginId.trim()
+          : '';
+        const isOwner = Boolean(callerPluginId) && callerPluginId === cmd.pluginId;
+        if (opts && opts.viaRpc === true && cmd.exposeRpc !== true && !isOwner) {
           throw makeCodedError('RPC_FORBIDDEN', 'RPC_FORBIDDEN: command "' + cmd.id + '" is not exposed over RPC');
         }
         return cmd.run(args, opts || {});

@@ -8,15 +8,14 @@
 //!   and automatic idle sleep (terminates sidecar -> 0 MB RAM after idle timeout
 //!   or when `syki` hides to tray).
 
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::process::Command;
 
 use serde_json::{json, Value};
 
+use crate::llama_sidecar::{
+    LlamaSidecar, SidecarConfig, BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW,
+};
 use crate::model_installer::{self, InstallState, VerifiedFileStep, VerifiedZipStep};
 use crate::rpc_dispatch::EventSender;
 
@@ -41,24 +40,15 @@ const IDLE_SLEEP_SECS: u64 = 180;
 const HEALTH_POLL_TIMEOUT_MS: u64 = 10_000;
 
 static INSTALL_STATE: InstallState = InstallState::new();
-static IDLE_WATCHER_STARTED: AtomicBool = AtomicBool::new(false);
-
-struct GhostServerState {
-    child: Option<Child>,
-    port: u16,
-    last_used: Instant,
-}
-
-fn server_state() -> &'static Mutex<GhostServerState> {
-    static STATE: OnceLock<Mutex<GhostServerState>> = OnceLock::new();
-    STATE.get_or_init(|| {
-        Mutex::new(GhostServerState {
-            child: None,
-            port: 0,
-            last_used: Instant::now(),
-        })
-    })
-}
+static SIDECAR: LlamaSidecar = LlamaSidecar::new(SidecarConfig {
+    label: "syki-ghost",
+    endpoint_suffix: "/v1/completions",
+    idle_sleep_secs: IDLE_SLEEP_SECS,
+    health_poll_timeout_ms: HEALTH_POLL_TIMEOUT_MS,
+    health_request_timeout_ms: 500,
+    poll_interval_ms: 80,
+    creation_flags: CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
+});
 
 pub fn is_managed_ghost_target(base_url: &str, model: &str) -> bool {
     let b = base_url.trim().to_ascii_lowercase();
@@ -93,21 +83,7 @@ pub fn get_ghost_status(data_dir: &Path) -> Value {
     let model_installed = model_path.is_file();
     let installed = runtime_installed && model_installed;
 
-    let (running, port) = {
-        let mut st = server_state().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(ref mut child) = st.child {
-            match child.try_wait() {
-                Ok(None) => (true, st.port),
-                _ => {
-                    st.child = None;
-                    st.port = 0;
-                    (false, 0)
-                }
-            }
-        } else {
-            (false, 0)
-        }
-    };
+    let (running, port) = SIDECAR.status();
 
     json!({
         "id": GHOST_MODEL_ID,
@@ -240,12 +216,7 @@ pub fn install_ghost_async(data_dir: PathBuf, req_id: String, sender: Option<Eve
 }
 
 pub fn stop_ghost_server() {
-    let mut st = server_state().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(mut child) = st.child.take() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-    st.port = 0;
+    SIDECAR.stop();
 }
 
 pub fn remove_ghost(data_dir: &Path) -> Result<(), String> {
@@ -257,37 +228,6 @@ pub fn remove_ghost(data_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn ensure_idle_watcher() {
-    if IDLE_WATCHER_STARTED
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        return;
-    }
-    std::thread::spawn(|| loop {
-        std::thread::sleep(Duration::from_secs(30));
-        let mut st = server_state().lock().unwrap_or_else(|e| e.into_inner());
-        if st.child.is_some() && st.last_used.elapsed() >= Duration::from_secs(IDLE_SLEEP_SECS) {
-            if let Some(mut child) = st.child.take() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-            st.port = 0;
-        }
-    });
-}
-
-fn pick_ephemeral_port() -> Result<u16, String> {
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .map_err(|e| format!("failed to allocate local port: {e}"))?;
-    let port = listener
-        .local_addr()
-        .map_err(|e| format!("failed to inspect local port: {e}"))?
-        .port();
-    drop(listener);
-    Ok(port)
-}
-
 fn optimal_cpu_threads() -> usize {
     let cores = std::thread::available_parallelism()
         .map(|n| n.get())
@@ -297,21 +237,6 @@ fn optimal_cpu_threads() -> usize {
 
 /// Ensures the managed `syki-ghost` sidecar is running and returns its `/v1/completions` URL.
 pub fn ensure_running_url(data_dir: &Path) -> Result<String, String> {
-    ensure_idle_watcher();
-
-    // Fast path: already running
-    {
-        let mut st = server_state().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(ref mut child) = st.child {
-            if matches!(child.try_wait(), Ok(None)) && st.port > 0 {
-                st.last_used = Instant::now();
-                return Ok(format!("http://127.0.0.1:{}/v1/completions", st.port));
-            }
-            st.child = None;
-            st.port = 0;
-        }
-    }
-
     let dir = ghost_dir(data_dir);
     let runtime = dir.join(GHOST_RUNTIME_FILE);
     let model = dir.join(GHOST_MODEL_FILE);
@@ -322,75 +247,25 @@ pub fn ensure_running_url(data_dir: &Path) -> Result<String, String> {
         );
     }
 
-    let port = pick_ephemeral_port()?;
     let threads = optimal_cpu_threads();
 
-    let mut cmd = Command::new(&runtime);
-    cmd.current_dir(&dir)
-        .arg("-m")
-        .arg(&model)
-        .arg("--host")
-        .arg("127.0.0.1")
-        .arg("--port")
-        .arg(port.to_string())
-        .arg("-ngl")
-        .arg("0")
-        .arg("-t")
-        .arg(threads.to_string())
-        .arg("-c")
-        .arg("2048")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
-        cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
-    }
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("failed to launch syki-ghost runtime: {e}"))?;
-
-    // Wait for /health == ok
-    let health_url = format!("http://127.0.0.1:{port}/health");
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_millis(500))
-        .build();
-    let deadline = Instant::now() + Duration::from_millis(HEALTH_POLL_TIMEOUT_MS);
-    let mut ready = false;
-    while Instant::now() < deadline {
-        if let Ok(Some(status)) = child.try_wait() {
-            return Err(format!("syki-ghost exited early with status {status}"));
-        }
-        if let Ok(resp) = agent.get(&health_url).call() {
-            if resp.status() == 200 {
-                ready = true;
-                break;
-            }
-        }
-        std::thread::sleep(Duration::from_millis(80));
-    }
-
-    if !ready {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err("syki-ghost timed out waiting for server health".to_string());
-    }
-
-    let mut st = server_state().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(mut old) = st.child.take() {
-        let _ = old.kill();
-        let _ = old.wait();
-    }
-    st.child = Some(child);
-    st.port = port;
-    st.last_used = Instant::now();
-
-    Ok(format!("http://127.0.0.1:{port}/v1/completions"))
+    SIDECAR.ensure_running(model, |model, port| {
+        let mut cmd = Command::new(&runtime);
+        cmd.current_dir(&dir)
+            .arg("-m")
+            .arg(model)
+            .arg("--host")
+            .arg("127.0.0.1")
+            .arg("--port")
+            .arg(port.to_string())
+            .arg("-ngl")
+            .arg("0")
+            .arg("-t")
+            .arg(threads.to_string())
+            .arg("-c")
+            .arg("2048");
+        Ok(cmd)
+    })
 }
 
 #[cfg(test)]

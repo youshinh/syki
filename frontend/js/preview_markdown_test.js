@@ -429,6 +429,8 @@ class MockDocument {
 
 (function testHeadingAnchorsAndOutlineParity() {
   const DO = require('./doc_outline.js');
+  assert.strictEqual(DO.slugifyHeading, PM.slugifyHeading, 'DocOutline and PreviewMarkdown must share slugifyHeading');
+  assert.strictEqual(DO.createSlugger, PM.createSlugger, 'DocOutline and PreviewMarkdown must share createSlugger');
   const md = newMd();
   PM.installHeadingAnchorRules(md);
 
