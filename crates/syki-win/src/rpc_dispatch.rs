@@ -2107,7 +2107,7 @@ impl CoreState {
             }
 
             "checkAppUpdate" => {
-                let agent: ureq::Agent = ureq::Agent::config_builder()
+                let agent: ureq::Agent = crate::http_agent_config()
                     .timeout_global(Some(std::time::Duration::from_secs(12)))
                     .user_agent("syki-app")
                     .http_status_as_error(false)

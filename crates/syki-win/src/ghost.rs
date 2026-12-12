@@ -357,7 +357,7 @@ pub fn ensure_running_url(data_dir: &Path) -> Result<String, String> {
 
     // Wait for /health == ok
     let health_url = format!("http://127.0.0.1:{port}/health");
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = crate::http_agent_config()
         .timeout_global(Some(Duration::from_millis(500)))
         .build()
         .into();

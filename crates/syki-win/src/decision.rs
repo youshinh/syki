@@ -1135,7 +1135,7 @@ pub fn ensure_running_completion_url(
         .map_err(|e| format!("failed to launch syki-decision runtime: {e}"))?;
 
     let health_url = format!("http://127.0.0.1:{port}/health");
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = crate::http_agent_config()
         .timeout_global(Some(Duration::from_millis(500)))
         .build()
         .into();
@@ -1191,7 +1191,7 @@ fn resolve_completion_endpoint(
 fn shared_http_agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
-        ureq::Agent::config_builder()
+        crate::http_agent_config()
             .no_delay(true)
             .timeout_connect(Some(Duration::from_millis(2000)))
             .timeout_per_read(Some(Duration::from_secs(30)))

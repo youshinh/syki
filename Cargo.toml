@@ -27,7 +27,8 @@ memmap2 = "0.9"
 png = "0.17"
 notify = "8"
 tempfile = "3"
-ureq = "3"
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webview2-com = "0.39.1"
 windows = "0.62"
 windows-core = "0.62"

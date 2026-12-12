@@ -139,7 +139,7 @@ impl LlmConfig {
 
 /// Probes local Ollama (`127.0.0.1:11434/api/tags`) or configured API key presence.
 pub fn detect_llm_provider() -> Value {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = crate::http_agent_config()
         .timeout_global(Some(Duration::from_millis(400)))
         .build()
         .into();
@@ -193,7 +193,7 @@ pub fn detect_llm_provider() -> Value {
 }
 
 fn http_agent_with_timeout(timeout: Duration) -> ureq::Agent {
-    ureq::Agent::config_builder()
+    crate::http_agent_config()
         .timeout_global(Some(timeout))
         .build()
         .into()
@@ -1676,7 +1676,7 @@ fn query_gemini_decisions_sync(
             }
         }
     });
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = crate::http_agent_config()
         .timeout_global(Some(timeout))
         .build()
         .into();
@@ -2075,7 +2075,7 @@ pub fn resolve_models_list_url(base_url: &str) -> Result<(String, ModelsProvider
 pub fn fetch_models_sync(base_url: &str, api_key: &str) -> Result<Value, String> {
     let (url, kind) = resolve_models_list_url(base_url)?;
     let key = api_key.trim();
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = crate::http_agent_config()
         .timeout_global(Some(Duration::from_secs(15)))
         .http_status_as_error(false)
         .build()

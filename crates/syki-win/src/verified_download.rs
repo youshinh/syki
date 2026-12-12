@@ -193,7 +193,7 @@ where
         return Err("__CANCELED__".to_string());
     }
 
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = crate::http_agent_config()
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_per_read(Some(Duration::from_secs(60)))
         .http_status_as_error(false)

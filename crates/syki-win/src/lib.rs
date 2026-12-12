@@ -23,3 +23,18 @@ pub mod shell_pipe;
 pub mod speech;
 pub mod verified_download;
 pub mod webview_host;
+
+/// Installs the `rustls` `ring` crypto provider once per process and returns
+/// a fresh `ureq` agent config builder.
+///
+/// `ureq` v3 is built with `rustls-no-provider` + `rustls-webpki-roots` instead
+/// of its default `aws-lc-rs` backend so `syki.exe` stays within the 8.3 MB
+/// binary size budget while keeping the same `ring` TLS stack as `ureq` v2.
+pub(crate) fn http_agent_config() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+    ureq::Agent::config_builder()
+}

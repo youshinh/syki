@@ -930,7 +930,7 @@ pub fn install_speech_part_async(
             }
         };
 
-        let agent: ureq::Agent = ureq::Agent::config_builder()
+        let agent: ureq::Agent = crate::http_agent_config()
             .timeout_connect(Some(std::time::Duration::from_secs(20)))
             .build()
             .into();
@@ -2053,7 +2053,7 @@ fn transcribe_cloud_single(
         .and_then(|v| v.as_u64())
         .filter(|&n| n > 0)
         .unwrap_or(default_timeout);
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = crate::http_agent_config()
         .timeout_connect(Some(std::time::Duration::from_secs(30)))
         .timeout_per_read(Some(std::time::Duration::from_secs(timeout_secs)))
         .timeout_per_write(Some(std::time::Duration::from_secs(timeout_secs)))
@@ -3191,7 +3191,7 @@ mod tests {
             )
         }
 
-        let agent: ureq::Agent = ureq::Agent::config_builder()
+        let agent: ureq::Agent = crate::http_agent_config()
             .timeout_connect(Some(std::time::Duration::from_secs(2)))
             .timeout_per_read(Some(std::time::Duration::from_secs(2)))
             .timeout_per_write(Some(std::time::Duration::from_secs(2)))

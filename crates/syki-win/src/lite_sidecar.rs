@@ -315,7 +315,7 @@ fn wait_for_health(
 ) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     let url = format!("http://127.0.0.1:{port}/health");
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = crate::http_agent_config()
         .timeout_global(Some(Duration::from_millis(800)))
         .build()
         .into();
