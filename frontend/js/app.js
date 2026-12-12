@@ -79,7 +79,7 @@
   // Hidden off-screen caret-measurement mirrors, one per editor (see
   // getCharPixelCoords). Declared here so early callers such as applyFontSize()
   // can invalidate them before that function is reached.
-  const charMirrors = new WeakMap(); // editor -> { mirror, span, width, generation, paddingY, cachedText, textNode, range, idleTimer }
+  const charMirrors = new WeakMap(); // editor -> { mirror, span, width, generation, paddingY, lineHeight, rowPitch, cachedText, cachedLineText, textNode, range, idleTimer }
   const CHAR_MIRROR_IDLE_CLEAR_MS = 3000;
   let charMirrorGeneration = 0;
 
@@ -90,6 +90,7 @@
       entry.idleTimer = null;
     }
     entry.cachedText = null;
+    entry.cachedLineText = null;
     entry.textNode = null;
     if (entry.mirror) entry.mirror.textContent = '';
   }
@@ -100,6 +101,7 @@
     entry.idleTimer = setTimeout(() => {
       entry.idleTimer = null;
       entry.cachedText = null;
+      entry.cachedLineText = null;
       entry.textNode = null;
       if (entry.mirror) entry.mirror.textContent = '';
     }, CHAR_MIRROR_IDLE_CLEAR_MS);
@@ -13682,6 +13684,27 @@ OUTPUT FORMAT:
     return skippedLines * (contentHeight / totalLines);
   }
 
+  function probeCharMirrorRowPitch(entry) {
+    const probeLines = 10;
+    const probeNode = document.createTextNode('a\n'.repeat(probeLines) + 'a');
+    entry.mirror.textContent = '';
+    entry.mirror.appendChild(probeNode);
+    entry.cachedText = null;
+    entry.cachedLineText = null;
+    entry.textNode = null;
+    entry.range.setStart(probeNode, 0);
+    entry.range.setEnd(probeNode, 1);
+    const r0 = entry.range.getClientRects();
+    entry.range.setStart(probeNode, probeLines * 2);
+    entry.range.setEnd(probeNode, probeLines * 2 + 1);
+    const rN = entry.range.getClientRects();
+    if (r0 && r0.length > 0 && rN && rN.length > 0) {
+      const pitch = (rN[0].top - r0[0].top) / probeLines;
+      if (pitch > 0) return pitch;
+    }
+    return entry.lineHeight > 0 ? entry.lineHeight : 22;
+  }
+
   // Accurate pixel coordinate calculation (top & left) for character offset in textarea.
   // One hidden off-screen mirror is kept alive per editor; its styles are only
   // re-copied when they can have changed (font size / zoom, theme, window or
@@ -13716,7 +13739,11 @@ OUTPUT FORMAT:
           width: -1,
           generation: -1,
           paddingY: 0,
+          lineHeight: 0,
+          rowPitch: 0,
+          rowPitchFromScroll: false,
           cachedText: null,
+          cachedLineText: null,
           textNode: null,
           range: range,
           idleTimer: null,
@@ -13729,6 +13756,9 @@ OUTPUT FORMAT:
         const style = window.getComputedStyle(editor);
         const ms = entry.mirror.style;
         entry.paddingY = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+        entry.lineHeight = parseFloat(style.lineHeight) || (parseFloat(style.fontSize) || 14) * 1.6;
+        entry.rowPitch = 0;
+        entry.rowPitchFromScroll = false;
         ms.width = `${width}px`;
         ms.fontFamily = style.fontFamily;
         ms.fontSize = style.fontSize;
@@ -13741,6 +13771,7 @@ OUTPUT FORMAT:
         entry.width = width;
         entry.generation = charMirrorGeneration;
         entry.cachedText = null;
+        entry.cachedLineText = null;
         entry.textNode = null;
       }
 
@@ -13751,6 +13782,7 @@ OUTPUT FORMAT:
       const caret = Math.min(Math.floor(Math.max(charIndex, 0) || 0), text.length);
       if (text.length > CHAR_MIRROR_FULL_LIMIT) {
         entry.cachedText = null;
+        entry.cachedLineText = null;
         entry.textNode = null;
         // Near the end of the note count from the bottom instead: the distance from the caret to
         // the end is measured, and the textarea's own scrollHeight gives the rest exactly.
@@ -13777,12 +13809,97 @@ OUTPUT FORMAT:
           return { top: Math.round(entry.span.offsetTop + skipped), left: entry.span.offsetLeft, estimated: true };
         }
       } else if (entry.range && typeof entry.range.getClientRects === 'function' && typeof entry.mirror.getBoundingClientRect === 'function') {
+        if (width > 0 && window.LineGutter && typeof window.LineGutter.exactRowsFor === 'function') {
+          const lineStart = caret > 0 ? text.lastIndexOf('\n', caret - 1) + 1 : 0;
+          const nlAfter = text.indexOf('\n', caret);
+          const lineEnd = nlAfter === -1 ? text.length : nlAfter;
+          const lineIdx = lineStart > 0 ? countNewlines(text, lineStart) : 0;
+
+          let rows = null;
+          let rowsOk = false;
+          const needScrollPitch = !entry.rowPitchFromScroll && editor.scrollHeight > editor.clientHeight;
+          try {
+            rows = needScrollPitch
+              ? window.LineGutter.exactRowsFor(editor, CHAR_MIRROR_FULL_LIMIT)
+              : window.LineGutter.exactRowsFor(editor, CHAR_MIRROR_FULL_LIMIT, lineIdx);
+            rowsOk = (rows === null) || (rows && rows.length > lineIdx);
+          } catch (_e) {
+            rowsOk = false;
+          }
+
+          if (rowsOk) {
+            let rowsBefore = lineIdx;
+            let totalRows = 0;
+            if (rows) {
+              rowsBefore = 0;
+              for (let i = 0; i < lineIdx; i++) {
+                const r = rows[i];
+                rowsBefore += r > 0 ? r : 1;
+              }
+              if (needScrollPitch) {
+                totalRows = rowsBefore;
+                for (let i = lineIdx; i < rows.length; i++) {
+                  const r = rows[i];
+                  totalRows += r > 0 ? r : 1;
+                }
+              }
+            } else if (needScrollPitch) {
+              totalRows = lineIdx + 1;
+              for (let p = text.indexOf('\n', lineEnd); p !== -1; p = text.indexOf('\n', p + 1)) totalRows++;
+            }
+
+            if (needScrollPitch && totalRows > 0) {
+              const contentH = editor.scrollHeight - entry.paddingY;
+              if (contentH > 0) {
+                const pitch = contentH / totalRows;
+                if (!(entry.lineHeight > 0) || Math.abs(pitch - entry.lineHeight) <= entry.lineHeight * 0.25) {
+                  entry.rowPitch = pitch;
+                  entry.rowPitchFromScroll = true;
+                }
+              }
+            }
+
+            let rowPitch = entry.lineHeight > 0 ? entry.lineHeight : 22;
+            if (rowsBefore > 0) {
+              if (!(entry.rowPitch > 0)) {
+                entry.rowPitch = probeCharMirrorRowPitch(entry);
+              }
+              if (entry.rowPitch > 0) rowPitch = entry.rowPitch;
+            }
+
+            const lineText = text.substring(lineStart, lineEnd);
+            if (entry.cachedLineText !== lineText || !entry.textNode || entry.textNode.parentNode !== entry.mirror) {
+              entry.mirror.textContent = '';
+              const textNode = document.createTextNode(lineText + '\u200b');
+              entry.mirror.appendChild(textNode);
+              entry.textNode = textNode;
+              entry.cachedLineText = lineText;
+              entry.cachedText = null;
+            }
+            const localCaret = caret - lineStart;
+            const code = lineText.charCodeAt(localCaret);
+            const isHighSurrogate = code >= 0xd800 && code <= 0xdbff && localCaret + 1 < lineText.length;
+            entry.range.setStart(entry.textNode, localCaret);
+            entry.range.setEnd(entry.textNode, localCaret + (isHighSurrogate ? 2 : 1));
+            const rects = entry.range.getClientRects();
+            if (rects && rects.length > 0) {
+              const rect = rects[0];
+              const mirrorRect = entry.mirror.getBoundingClientRect();
+              return {
+                top: Math.round((rect.top - mirrorRect.top) + rowsBefore * rowPitch),
+                left: Math.round(rect.left - mirrorRect.left),
+              };
+            }
+          }
+        }
+
         if (entry.cachedText !== text || !entry.textNode || entry.textNode.parentNode !== entry.mirror) {
           entry.mirror.textContent = '';
           const textNode = document.createTextNode(text + '\u200b');
           entry.mirror.appendChild(textNode);
           entry.textNode = textNode;
           entry.cachedText = text;
+          entry.cachedLineText = null;
         }
         const code = text.charCodeAt(caret);
         const isHighSurrogate = code >= 0xd800 && code <= 0xdbff && caret + 1 < text.length;
@@ -13800,6 +13917,7 @@ OUTPUT FORMAT:
       }
 
       entry.cachedText = null;
+      entry.cachedLineText = null;
       entry.textNode = null;
       const before = text.substring(0, caret);
       entry.mirror.textContent = before;

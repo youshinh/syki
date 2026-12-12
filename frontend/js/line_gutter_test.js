@@ -559,4 +559,90 @@ function withMockCanvasDom(opts, fn) {
   });
 })();
 
+(function testExactRowsForReconcilesDeferredAndRespectsBeforeLine() {
+  const bismillah = String.fromCharCode(0xFDFD);
+  const wideLine1 = bismillah.repeat(20);
+  const emojiLine3 = '🚀'.repeat(25);
+  withMockCanvasDom({
+    measureDomRows(text) {
+      if (text === wideLine1) return 7;
+      if (text === emojiLine3) return 4;
+      return 1;
+    }
+  }, (env) => {
+    const editor = {
+      value: ['line0', wideLine1, 'line2', emojiLine3, 'line4'].join('\n'),
+      style: { fontSize: '14px' },
+      clientWidth: 200
+    };
+    const reconciled = [];
+    LG.onReconcile(editor, (_ed, rows) => reconciled.push(Array.from(rows)));
+
+    // Initial rowsFor schedules deferred reconciliation with 0 DOM reads.
+    const r0 = LG.rowsFor(editor);
+    assert.strictEqual(env.getBcrCalls(), 0);
+    assert.ok(env.pendingCount() > 0);
+
+    // exactRowsFor with beforeLine=2 reconciles ONLY line 1 (< 2) and leaves line 3 pending.
+    const rPartial = LG.exactRowsFor(editor, undefined, 2);
+    assert.strictEqual(env.getBcrCalls(), 1, 'only deferred line before target is measured');
+    assert.strictEqual(rPartial[1], 7, 'line 1 updated to exact DOM row count');
+    assert.strictEqual(reconciled.length, 1, 'onReconcile fired for <= MAX_CHARS note');
+    assert.ok(env.pendingCount() > 0, 'later deferred line remains scheduled');
+
+    // exactRowsFor without beforeLine reconciles remaining deferred line 3 and clears pending timer.
+    const rFull = LG.exactRowsFor(editor);
+    assert.strictEqual(env.getBcrCalls(), 2, 'remaining deferred line measured synchronously');
+    assert.deepStrictEqual(Array.from(rFull), [1, 7, 1, 4, 1]);
+    assert.strictEqual(env.pendingCount(), 0, 'pending reconcile timer cancelled once all deferred items are resolved');
+  });
+})();
+
+(function testExactRowsForMaxCharsPreservesCacheAcrossDefaultRowsFor() {
+  const bismillah = String.fromCharCode(0xFDFD);
+  const wideLine = bismillah.repeat(20);
+  const fillerLine = 'plain ascii filler line 0123456789';
+  // ~135,000 chars: above MAX_CHARS (120,000) and below CHAR_MIRROR_FULL_LIMIT (150,000).
+  const fillerLines = Array.from({ length: 3900 }, () => fillerLine);
+  const note135k = ['header', wideLine, ...fillerLines].join('\n');
+  assert.ok(note135k.length > 120000 && note135k.length < 150000, 'fixture is between 120k and 150k chars');
+
+  withMockCanvasDom({
+    measureDomRows(text) {
+      return text === wideLine ? 6 : 1;
+    }
+  }, (env) => {
+    const editor = {
+      value: note135k,
+      style: { fontSize: '14px' },
+      clientWidth: 200
+    };
+    const reconciled = [];
+    LG.onReconcile(editor, (_ed, rows) => reconciled.push(rows));
+
+    // Default rowsFor returns null above 120k.
+    assert.strictEqual(LG.rowsFor(editor), null);
+
+    // exactRowsFor with 150k limit measures and returns exact rows without firing gutter onReconcile.
+    const r1 = LG.exactRowsFor(editor, 150000);
+    assert.ok(r1 && r1.length === 3902);
+    assert.strictEqual(r1[1], 6, 'wide line reconciled synchronously in 135k note');
+    assert.strictEqual(env.getBcrCalls(), 1);
+    assert.strictEqual(reconciled.length, 0, 'gutter onReconcile is not fired above MAX_CHARS');
+
+    // Interleaved default rowsFor returns null without wiping the 150k incremental cache.
+    assert.strictEqual(LG.rowsFor(editor), null);
+
+    // Editing a short line uses incremental cache with 0 new DOM reads.
+    editor.value = ['header!', wideLine, ...fillerLines].join('\n');
+    const r2 = LG.exactRowsFor(editor, 150000);
+    assert.strictEqual(env.getBcrCalls(), 1, 'incremental cache preserved across default rowsFor calls');
+    assert.strictEqual(r2, r1, 'unchanged row counts reuse previous Uint32Array');
+
+    // Notes above maxChars return null.
+    editor.value = note135k + '\n' + 'x'.repeat(20000);
+    assert.strictEqual(LG.exactRowsFor(editor, 150000), null);
+  });
+})();
+
 console.log('line_gutter_test.js: all assertions passed');
