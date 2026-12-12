@@ -327,7 +327,6 @@
     gotoHeading: 'Ctrl+Shift+G',
     quickPick: 'Ctrl+Shift+P',
     insertDate: 'F5',
-    toggleOutline: 'Ctrl+Alt+O',
     togglePreview: 'Ctrl+P',
     // The preview only, in the right-hand pane (it used to be a fixed key, absent from Settings > Shortcuts).
     previewToSide: 'Ctrl+Alt+V',
@@ -404,7 +403,6 @@
     gotoHeading: 'Cmd+Shift+G',
     quickPick: 'Cmd+Shift+P',
     insertDate: 'Cmd+Shift+I',
-    toggleOutline: 'Cmd+Option+O',
     togglePreview: 'Cmd+P',
     previewToSide: 'Cmd+Option+V',
     toggleSplit: 'Cmd+\\',
@@ -798,11 +796,7 @@
     renderPiiStatus();
     updateActionStatus();
     if (btnTogglePreview) btnTogglePreview.title = isPreviewMode ? t('edit') : t('togglePreviewTitle');
-    if (btnOutline) btnOutline.title = t('outlineToggleTitle');
     if (btnToggleSplit) btnToggleSplit.title = t('splitViewTitle');
-    if (typeof outlineDrawer !== 'undefined' && outlineDrawer && typeof outlineDrawer.updateLabels === 'function') {
-      outlineDrawer.updateLabels();
-    }
     if (btnHeaderOverflow) {
       const moreLabel = t('headerMoreActionsTitle');
       btnHeaderOverflow.title = moreLabel;
@@ -854,7 +848,6 @@
   const btnOpenFolder = document.getElementById('btn-open-folder');
   const btnSaveFile = document.getElementById('btn-save-file');
   const btnTogglePreview = document.getElementById('btn-toggle-preview');
-  const btnOutline = document.getElementById('btn-outline');
   const btnToggleSplit = document.getElementById('btn-toggle-split');
   const btnPreviewSide = document.getElementById('btn-preview-side');
   const btnAgentSide = document.getElementById('btn-agent-side');
@@ -1333,9 +1326,6 @@
     outline: [
       'js/doc_outline.js?v=1.0.0',
     ],
-    workspace: [
-      'js/workspace_tree.js?v=1.0.0',
-    ],
   };
 
   const featureLoadPromises = new Map();
@@ -1399,40 +1389,6 @@
     return promise;
   }
 
-  let workspaceSidebarHydrationPromise = null;
-  function ensureWorkspaceSidebarHydrated() {
-    const existing = document.getElementById('workspace-sidebar');
-    if (existing) return Promise.resolve(existing);
-    if (workspaceSidebarHydrationPromise) return workspaceSidebarHydrationPromise;
-    workspaceSidebarHydrationPromise = (async () => {
-      await ensureDeferredBootCss();
-      const resp = await fetch('partials/workspace-tree.html');
-      if (!resp.ok) throw new Error(`Failed to load workspace partial: HTTP ${resp.status}`);
-      const html = await resp.text();
-      let sidebarEl = document.getElementById('workspace-sidebar');
-      if (!sidebarEl) {
-        const tpl = document.createElement('template');
-        tpl.innerHTML = html.trim();
-        const workspaceEl = document.getElementById('workspace');
-        const leftStrip = document.getElementById('tab-index-left');
-        if (workspaceEl && leftStrip && leftStrip.parentNode === workspaceEl) {
-          leftStrip.insertAdjacentElement('afterend', tpl.content.firstElementChild);
-        } else if (workspaceEl) {
-          workspaceEl.prepend(tpl.content);
-        }
-        sidebarEl = document.getElementById('workspace-sidebar');
-      }
-      if (sidebarEl) {
-        translateDomSubtree(sidebarEl, false);
-        if (window.A11y && typeof window.A11y.refresh === 'function') window.A11y.refresh();
-      }
-      return sidebarEl;
-    })().catch((err) => {
-      workspaceSidebarHydrationPromise = null;
-      throw err;
-    });
-    return workspaceSidebarHydrationPromise;
-  }
 
   let rendererLibsLoadingPromise = null;
   async function ensureRendererLibraries() {
@@ -2812,7 +2768,6 @@
     activePane = 'primary';
     updatePaneFocusClasses();
     renderTabs();
-    if (workspaceTree) workspaceTree.setActivePath(tab.path || '');
     cachedLineCount = 0;
     if (bootInitializing) {
       scheduleUpdateLineNumbers();
@@ -2847,7 +2802,6 @@
       editorEl.focus();
     }
     followAskBarToActiveTab();
-    scheduleOutlineRefresh();
   }
 
   window.getCurrentTabPath = function () {
@@ -4116,7 +4070,6 @@
     currentView = view;
     if (document.body && document.body.dataset) document.body.dataset.view = view;
     watchDesk(view === 'side' || view === 'preview');
-    scheduleOutlineRefresh();
     return view;
   }
 
@@ -8303,45 +8256,6 @@
     return '<pre>' + escapeHtml(rawText) + '</pre>';
   }
 
-  async function exportHtml() {
-    const tab = getActiveTab();
-    if (!tab) return;
-    const editor = getActiveEditor();
-    if (editor) tab.content = editor.value;
-
-    try {
-      const [htmlExport, bodyHtml] = await Promise.all([
-        ensureHtmlExport(),
-        renderMarkdownForExport(tab.content)
-      ]);
-      const baseTitle = (tab.title || t('untitled')).replace(/\.(md|markdown|txt)$/i, '');
-      const defaultHtmlName = baseTitle + '.html';
-      const lang = (config && config.general && config.general.language) || (document.documentElement && document.documentElement.lang) || 'en';
-      const htmlDoc = htmlExport.buildHtmlDocument(bodyHtml, baseTitle, { styled: true, lang });
-
-      if (!window.backend || typeof window.backend.exportHtmlAs !== 'function') {
-        const blob = new Blob([htmlDoc], { type: 'text/html;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = defaultHtmlName;
-        link.style.display = 'none';
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-        showMessage(`${t('exportHtmlSuccess')}${defaultHtmlName}`, 3000);
-        return;
-      }
-
-      const res = await withNativeDialog(() => window.backend.exportHtmlAs(htmlDoc, defaultHtmlName));
-      if (res && res.path) {
-        showMessage(`${t('exportHtmlSuccess')}${res.title || defaultHtmlName}`, 3000);
-      }
-    } catch (e) {
-      showMessage(`${t('exportHtmlError')}${goErr(e.message || e)}`, 4000, { important: true });
-    }
-  }
 
   async function copyAsRichText() {
     const tab = getActiveTab();
@@ -8368,122 +8282,10 @@
     }
   }
 
-  async function copyAsHtmlCode() {
-    const tab = getActiveTab();
-    if (!tab) return;
-    const editor = getActiveEditor();
-    if (editor) tab.content = editor.value;
-
-    const hasSelection = editor && editor.selectionStart !== editor.selectionEnd;
-    const sourceText = hasSelection ? editor.value.slice(editor.selectionStart, editor.selectionEnd) : tab.content;
-
-    try {
-      const bodyHtml = await renderMarkdownForExport(sourceText);
-      const copied = await copyTextToClipboard(bodyHtml);
-      if (copied) {
-        showMessage(t('copyHtmlCodeSuccess'), 2500);
-      } else {
-        showMessage(t('copyHtmlCodeError'), 3500, { important: true });
-      }
-    } catch (e) {
-      showMessage(`${t('copyHtmlCodeError')}: ${goErr(e.message || e)}`, 4000, { important: true });
-    }
-  }
 
   // Workspace Notes for Ambient Context & Search
   let workspaceRootPath = '';
   let workspaceNotes = [];
-  let workspaceTree = null;
-
-  async function openWorkspaceNote(node) {
-    if (!node || !node.path) return;
-    if (isPreviewMode) {
-      await togglePreview();
-    }
-    let targetTab = findTabByPath(node.path);
-    if (targetTab) {
-      selectTab(targetTab.id);
-      if (editorEl) editorEl.focus();
-      return;
-    }
-    if (!window.backend || !window.backend.readFileByPath) return;
-    try {
-      const res = await window.backend.readFileByPath(node.path);
-      if (res) {
-        targetTab = findTabByPath(node.path);
-        if (!targetTab) {
-          targetTab = createTab(res.title || node.title || node.name, res.content || '', res.path || node.path, res.encoding || 'UTF-8');
-          targetTab.isAutoTitle = false;
-        }
-        selectTab(targetTab.id);
-        if (editorEl) editorEl.focus();
-      }
-    } catch (e) {
-      showMessage(`${t('openError')}${goErr(e.message || e)}`, 4000, { important: true });
-    }
-  }
-
-  async function createWorkspaceNoteInFolder(folderPath) {
-    const dir = folderPath || workspaceRootPath;
-    if (!dir || !window.backend || !window.backend.createNoteInFolder) return;
-    try {
-      const res = await window.backend.createNoteInFolder('', 'UTF-8', 'untitled.md', dir);
-      if (res && res.path) {
-        if (isPreviewMode) {
-          await togglePreview();
-        }
-        const tab = createTab(res.title || 'untitled.md', '', res.path, 'UTF-8');
-        tab.isAutoTitle = false;
-        selectTab(tab.id);
-        if (editorEl) editorEl.focus();
-        await loadWorkspaceFolder(dir, true);
-      }
-    } catch (e) {
-      showMessage(`${t('saveError')}${goErr(e.message || e)}`, 4000, { important: true });
-    }
-  }
-
-  async function ensureWorkspaceTreeReady() {
-    await Promise.all([
-      ensureWorkspaceSidebarHydrated(),
-      ensureFeature('workspace')
-    ]);
-    if (!workspaceTree && window.SykiWorkspaceTree) {
-      workspaceTree = window.SykiWorkspaceTree.create({
-        t: t,
-        escapeHtml: escapeHtml,
-        onOpenFile: (node) => { openWorkspaceNote(node); },
-        onRefresh: (root) => { if (root) loadWorkspaceFolder(root, false); },
-        onCreateNote: (root) => { createWorkspaceNoteInFolder(root); },
-        onVisibilityChange: (isOpen) => {
-          try {
-            localStorage.setItem('syki_workspace_sidebar_open', isOpen ? '1' : '0');
-          } catch (e) {}
-        },
-        onReturnFocusToEditor: () => {
-          const ed = getActiveEditor();
-          if (ed) ed.focus();
-        }
-      });
-    }
-    return workspaceTree;
-  }
-
-  async function toggleWorkspaceSidebar() {
-    if (!workspaceRootPath) {
-      await openFolder();
-      return;
-    }
-    const tree = await ensureWorkspaceTreeReady();
-    if (!tree) return;
-    const nowOpen = tree.toggle();
-    if (nowOpen) {
-      const active = getActiveTab();
-      tree.setWorkspace(workspaceRootPath, workspaceNotes);
-      tree.setActivePath(active && active.path ? active.path : '');
-    }
-  }
-
   async function openFolder() {
     if (!window.backend || !window.backend.openFolder) return;
     try {
@@ -8505,10 +8307,7 @@
 
     if (window.backend && window.backend.scanFolderFiles) {
       try {
-        const [entries, tree] = await Promise.all([
-          window.backend.scanFolderFiles(folderPath),
-          ensureWorkspaceTreeReady()
-        ]);
+        const entries = await window.backend.scanFolderFiles(folderPath);
         if (entries && Array.isArray(entries)) {
           workspaceNotes = entries.map(n => ({
             ...n,
@@ -8516,18 +8315,6 @@
             _lowerSnippet: (n.snippet || '').toLowerCase(),
             _lowerRel: (n.relPath || '').toLowerCase()
           }));
-          if (tree) {
-            tree.setWorkspace(folderPath, entries);
-            const active = getActiveTab();
-            tree.setActivePath(active && active.path ? active.path : '');
-            let shouldOpen = !quiet;
-            if (quiet) {
-              try {
-                shouldOpen = localStorage.getItem('syki_workspace_sidebar_open') !== '0';
-              } catch (e) { shouldOpen = true; }
-            }
-            tree.setOpen(shouldOpen);
-          }
           if (!quiet) showMessage(t('folderLoaded', { count: entries.length }), 3000);
           triggerAmbientContextImmediate();
         }
@@ -9115,10 +8902,6 @@
     // Schedule background memory trimming when editing idles
     scheduleMemoryTrim();
 
-    // Debounced outline refresh only when drawer is open (zero cost when closed)
-    if (outlineDrawer && outlineDrawer.isOpen()) {
-      scheduleOutlineRefresh();
-    }
   }
 
   editorEl.addEventListener('beforeinput', (e) => {
@@ -13229,13 +13012,6 @@ OUTPUT FORMAT:
         action: () => openPreviewToSide()
       },
       {
-        id: 'cmd_toggle_outline',
-        title: t('cmdPaletteToggleOutline'),
-        desc: t('cmdPaletteToggleOutlineDesc', { sc: getShortcutDisplay('toggleOutline', isMac ? 'Cmd+Option+O' : 'Ctrl+Alt+O') }),
-        iconSvg: icon('<line x1="4" y1="6" x2="20" y2="6"/><line x1="8" y1="12" x2="20" y2="12"/><line x1="8" y1="18" x2="17" y2="18"/>'),
-        action: () => toggleOutlineDrawer()
-      },
-      {
         id: 'cmd_goto_heading',
         title: t('cmdPaletteGotoHeading'),
         desc: t('cmdPaletteGotoHeadingDesc', { sc: getShortcutDisplay('gotoHeading', isMac ? 'Cmd+Shift+G' : 'Ctrl+Shift+G') }),
@@ -13357,13 +13133,6 @@ OUTPUT FORMAT:
         desc: t('cmdPaletteOpenFolderDesc', { sc: getShortcutDisplay('openFolder', isMac ? 'Cmd+Shift+O' : 'Ctrl+Shift+O') }),
         iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>',
         action: () => openFolder()
-      },
-      {
-        id: 'cmd_toggle_workspace_sidebar',
-        title: t('workspaceToggleSidebarCmd'),
-        desc: t('workspaceToggleSidebarDesc'),
-        iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>',
-        action: () => toggleWorkspaceSidebar()
       },
       {
         id: 'cmd_reopen_closed_tab',
@@ -13488,25 +13257,11 @@ OUTPUT FORMAT:
         action: () => exportPlainText()
       },
       {
-        id: 'cmd_export_html',
-        title: t('cmdPaletteExportHtml'),
-        desc: t('cmdPaletteExportHtmlDesc'),
-        iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>',
-        action: () => exportHtml()
-      },
-      {
         id: 'cmd_copy_rich_text',
         title: t('cmdPaletteCopyRichText'),
         desc: t('cmdPaletteCopyRichTextDesc'),
         iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
         action: () => copyAsRichText()
-      },
-      {
-        id: 'cmd_copy_html_code',
-        title: t('cmdPaletteCopyHtmlCode'),
-        desc: t('cmdPaletteCopyHtmlCodeDesc'),
-        iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>',
-        action: () => copyAsHtmlCode()
       },
       {
         id: 'cmd_toggle_zen',
@@ -14696,15 +14451,7 @@ OUTPUT FORMAT:
     closeGotoLineModal();
   }
 
-  // --- Pinnable Document Outline Drawer & Multi-View Heading Jump ---
-  const OUTLINE_PIN_STORAGE_KEY = 'syki_outline_pinned_v1';
-  let outlineDrawer = null;
-  let outlineRefreshTimer = null;
-  let outlineActiveTimer = null;
-  let outlinePinned = false;
-  try {
-    outlinePinned = localStorage.getItem(OUTLINE_PIN_STORAGE_KEY) === '1';
-  } catch (e) { /* ignore storage errors */ }
+  // --- Multi-View Heading Jump ---
 
   function getOutlineSourceContent() {
     const view = window.ViewLayout
@@ -14716,18 +14463,6 @@ OUTPUT FORMAT:
     if (editorEl) return editorEl.value || '';
     const tab = getActiveTab();
     return tab ? (tab.content || '') : '';
-  }
-
-  function getCurrentEditorLine() {
-    const editor = getActiveEditor() || editorEl;
-    if (!editor) return 1;
-    const text = editor.value || '';
-    const pos = Math.max(0, Math.min(text.length, editor.selectionStart || 0));
-    let line = 1;
-    for (let i = 0; i < pos; i++) {
-      if (text.charCodeAt(i) === 10) line++;
-    }
-    return line;
   }
 
   function findAnchorElementInPane(pane, rawId) {
@@ -14799,156 +14534,8 @@ OUTPUT FORMAT:
       scrollPreviewToAnchor(previewPane, heading.slug, { smooth: true });
     }
 
-    if (outlineDrawer && outlineDrawer.isOpen() && window.DocOutline) {
-      const list = outlineDrawer.getHeadings();
-      const idx = list.findIndex((h) => h.line === heading.line && h.slug === heading.slug);
-      if (idx >= 0) outlineDrawer.setActiveIndex(idx);
-    }
   }
 
-  function applyOutlinePinnedState(pinned) {
-    outlinePinned = !!pinned;
-    try {
-      localStorage.setItem(OUTLINE_PIN_STORAGE_KEY, outlinePinned ? '1' : '0');
-    } catch (e) { /* ignore storage errors */ }
-    const active = !!(outlineDrawer && outlineDrawer.isOpen() && outlinePinned);
-    document.body.classList.toggle('outline-pinned', active);
-    if (isSplitMode) applySplitRatio();
-  }
-
-  function syncOutlineButtonState() {
-    if (!btnOutline) return;
-    const open = !!(outlineDrawer && outlineDrawer.isOpen());
-    btnOutline.classList.toggle('active', open);
-    btnOutline.setAttribute('aria-pressed', open ? 'true' : 'false');
-  }
-
-  function computeActiveOutlineIndex(headings) {
-    if (!window.DocOutline || !Array.isArray(headings) || headings.length === 0) return -1;
-    const view = window.ViewLayout
-      ? window.ViewLayout.viewOf({ isPreviewMode, isSplitMode, secondaryViewMode })
-      : 'page';
-    if (view === 'preview' && previewPane) {
-      return findActiveHeadingIndexFromPreview(previewPane, headings);
-    }
-    return window.DocOutline.findActiveHeadingIndex(headings, getCurrentEditorLine());
-  }
-
-  function findActiveHeadingIndexFromPreview(pane, headings) {
-    if (!pane || !headings || headings.length === 0) return -1;
-    const paneTop = pane.getBoundingClientRect().top + 72;
-    let activeIdx = 0;
-    for (let i = 0; i < headings.length; i++) {
-      const el = findAnchorElementInPane(pane, headings[i].slug);
-      if (!el) continue;
-      if (el.getBoundingClientRect().top <= paneTop) {
-        activeIdx = i;
-      } else {
-        break;
-      }
-    }
-    return activeIdx;
-  }
-
-  function refreshOutlineNow() {
-    if (!outlineDrawer || !outlineDrawer.isOpen() || !window.DocOutline) return;
-    const headings = window.DocOutline.parseHeadings(getOutlineSourceContent());
-    const activeIdx = computeActiveOutlineIndex(headings);
-    outlineDrawer.render(headings, activeIdx);
-  }
-
-  function scheduleOutlineRefresh() {
-    if (!outlineDrawer || !outlineDrawer.isOpen()) return;
-    if (outlineRefreshTimer) clearTimeout(outlineRefreshTimer);
-    outlineRefreshTimer = setTimeout(() => {
-      outlineRefreshTimer = null;
-      refreshOutlineNow();
-    }, 150);
-  }
-
-  function scheduleOutlineActiveSync(fromPreviewPane) {
-    if (!outlineDrawer || !outlineDrawer.isOpen() || !window.DocOutline) return;
-    if (outlineActiveTimer) clearTimeout(outlineActiveTimer);
-    outlineActiveTimer = setTimeout(() => {
-      outlineActiveTimer = null;
-      if (!outlineDrawer || !outlineDrawer.isOpen()) return;
-      const headings = outlineDrawer.getHeadings();
-      if (!headings || headings.length === 0) return;
-      const nextIdx = fromPreviewPane
-        ? findActiveHeadingIndexFromPreview(fromPreviewPane, headings)
-        : window.DocOutline.findActiveHeadingIndex(headings, getCurrentEditorLine());
-      outlineDrawer.setActiveIndex(nextIdx);
-    }, 120);
-  }
-
-  async function ensureOutlineDrawer() {
-    await ensureDeferredBootCss();
-    await ensureFeature('outline');
-    if (!outlineDrawer && window.DocOutline && typeof window.DocOutline.createOutlineDrawer === 'function') {
-      outlineDrawer = window.DocOutline.createOutlineDrawer({
-        doc: document,
-        mountTarget: workspaceEl || document.body,
-        t: t,
-        initialPinned: outlinePinned,
-        onSelect: (heading) => {
-          jumpToHeading(heading);
-        },
-        onPinChange: (pinned) => {
-          applyOutlinePinnedState(pinned);
-        },
-        onClose: (closeOpts) => {
-          document.body.classList.remove('outline-pinned');
-          if (isSplitMode) applySplitRatio();
-          syncOutlineButtonState();
-          if (closeOpts && closeOpts.restoreFocus && !isPreviewMode) {
-            const ed = getActiveEditor() || editorEl;
-            if (ed) ed.focus();
-          }
-        }
-      });
-    }
-    return outlineDrawer;
-  }
-
-  async function openOutlineDrawer(opts) {
-    const drawer = await ensureOutlineDrawer();
-    if (!drawer) return;
-    drawer.open({ focusList: !!(opts && opts.focusList) });
-    document.body.classList.toggle('outline-pinned', outlinePinned);
-    if (isSplitMode) applySplitRatio();
-    syncOutlineButtonState();
-    refreshOutlineNow();
-  }
-
-  function closeOutlineDrawer(opts) {
-    if (!outlineDrawer || !outlineDrawer.isOpen()) return;
-    outlineDrawer.close(opts || {});
-  }
-
-  async function toggleOutlineDrawer() {
-    if (outlineDrawer && outlineDrawer.isOpen()) {
-      closeOutlineDrawer({ restoreFocus: true });
-    } else {
-      await openOutlineDrawer({ focusList: true });
-    }
-  }
-
-  // Passive debounced active-heading tracking listeners (no-ops when drawer is closed)
-  [editorEl, editorSecondary].forEach((ed) => {
-    if (!ed) return;
-    ed.addEventListener('keyup', () => {
-      if (outlineDrawer && outlineDrawer.isOpen()) scheduleOutlineActiveSync(null);
-    }, { passive: true });
-    ed.addEventListener('mouseup', () => {
-      if (outlineDrawer && outlineDrawer.isOpen()) scheduleOutlineActiveSync(null);
-    }, { passive: true });
-  });
-  [previewPane, secondaryPreviewPane].forEach((pane) => {
-    if (!pane) return;
-    pane.addEventListener('scroll', () => {
-      if (outlineDrawer && outlineDrawer.isOpen()) scheduleOutlineActiveSync(pane);
-    }, { passive: true });
-  });
 
   // A failure in one line, secrets taken out. llm: the text model's failure (worded by kind, like the ask bar); otherwise the
   // message as the backend gave it (the embedding model's, or a setting that is off).
@@ -15498,13 +15085,6 @@ OUTPUT FORMAT:
       return;
     }
 
-    // Toggle Workspace Explorer Sidebar (Ctrl+Shift+E / Cmd+Shift+E)
-    if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && (e.key === 'E' || e.key === 'e')) {
-      e.preventDefault();
-      toggleWorkspaceSidebar();
-      return;
-    }
-
     // Search All Daily Scraps (Ctrl+Shift+F)
     if (matchShortcut(e, config.shortcuts && config.shortcuts.searchScraps)) {
       e.preventDefault();
@@ -15525,9 +15105,6 @@ OUTPUT FORMAT:
     } else if (matchShortcut(e, config.shortcuts && config.shortcuts.gotoHeading)) {
       e.preventDefault();
       openQuickPick('headings');
-    } else if (matchShortcut(e, config.shortcuts && config.shortcuts.toggleOutline)) {
-      e.preventDefault();
-      toggleOutlineDrawer();
     } else if (e.key === 'F3') {
       e.preventDefault();
       if (e.shiftKey) findPrev();
@@ -16437,13 +16014,6 @@ OUTPUT FORMAT:
     contextMenu.classList.add('hidden');
     exportPlainText();
   };
-  const ctxExportHtml = document.getElementById('ctx-export-html');
-  if (ctxExportHtml) {
-    ctxExportHtml.onclick = () => {
-      contextMenu.classList.add('hidden');
-      exportHtml();
-    };
-  }
   const ctxCopyRichText = document.getElementById('ctx-copy-rich-text');
   if (ctxCopyRichText) {
     ctxCopyRichText.onclick = () => {
@@ -16568,7 +16138,6 @@ OUTPUT FORMAT:
   if (btnPreviewSide) btnPreviewSide.onclick = () => openPreviewToSide();
   if (btnAgentSide) btnAgentSide.onclick = () => toggleAgentPane();
   btnTogglePreview.onclick = () => togglePreview();
-  if (btnOutline) btnOutline.onclick = () => toggleOutlineDrawer();
   btnSettings.onclick = () => openSettings();
 
   if (btnSecondaryAgent) {
@@ -17467,11 +17036,6 @@ OUTPUT FORMAT:
     if (btnHeaderLLM) btnHeaderLLM.title = `${baseTitle(t('llmTitle'))} (${getSc('inlinePrompt', isMac ? 'Cmd+L' : 'Ctrl+L')})`;
     if (btnToggleSplit) btnToggleSplit.title = `${baseTitle(t('splitViewTitle'))} (${getSc('toggleSplit', isMac ? 'Cmd+\\' : 'Ctrl+\\')})`;
     if (btnTogglePreview) btnTogglePreview.title = `${isPreviewMode ? t('edit') : baseTitle(t('togglePreviewTitle'))} (${getSc('togglePreview', isMac ? 'Cmd+P' : 'Ctrl+P')})`;
-    if (btnOutline) {
-      btnOutline.title = config.shortcuts.toggleOutline
-        ? `${baseTitle(t('outlineToggleTitle'))} (${formatShortcutForDisplay(config.shortcuts.toggleOutline)})`
-        : baseTitle(t('outlineToggleTitle'));
-    }
     const quickCaptureBtnEl = document.getElementById('btn-quick-capture');
     if (quickCaptureBtnEl) {
       quickCaptureBtnEl.title = config.shortcuts.quickCapture
@@ -17815,7 +17379,6 @@ OUTPUT FORMAT:
       titleKey: 'shortcutGroupView',
       actions: [
         { key: 'togglePreview', labelKey: 'shortcutActionTogglePreview' },
-        { key: 'toggleOutline', labelKey: 'shortcutActionToggleOutline' },
         { key: 'previewToSide', labelKey: 'shortcutActionPreviewToSide' },
         { key: 'toggleSplit', labelKey: 'shortcutActionToggleSplit' },
         { key: 'zenMode', labelKey: 'shortcutActionZenMode' },

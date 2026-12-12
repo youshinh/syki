@@ -351,7 +351,7 @@
 
   // Remaining kept syki backend methods (UI / Win32 / Shell / PTY / Speech / Audio / Vision / ImageGen)
   var names = (
-    'openFile openFolder exportPlainTextAs exportHtmlAs ' +
+    'openFile openFolder exportPlainTextAs ' +
     'runCommandFilter runCommandFilterAsync cancelCommandFilter ' +
     'queryVisionAsync generateImageAsync ' +
     'trimMemory closeWindow minimizeWindow toggleMaximize toggleFullscreen forceQuit openExternal setIMEMode ' +

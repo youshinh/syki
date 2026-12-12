@@ -49,7 +49,6 @@
     'saveNerveState',
     'createNoteInFolder',
     'exportPlainTextAs',
-    'exportHtmlAs',
     'resolveDroppedFile',
     'watchActiveFile',
     'unwatchActiveFile',

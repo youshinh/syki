@@ -1,45 +1,9 @@
 const assert = require('node:assert/strict');
 const {
-  DEFAULT_STYLES,
-  escapeHtmlTitle,
-  buildHtmlDocument,
   copyRichTextToClipboard,
 } = require('./html_export.js');
 
 async function run() {
-  // 1. escapeHtmlTitle escapes special HTML characters
-  {
-    assert.strictEqual(
-      escapeHtmlTitle('<script>alert("x" & \'y\')</script>'),
-      '&lt;script&gt;alert(&quot;x&quot; &amp; &#39;y&#39;)&lt;/script&gt;'
-    );
-    assert.strictEqual(escapeHtmlTitle(null), '');
-  }
-
-  // 2. buildHtmlDocument wraps bodyHtml in UTF-8 HTML5 with escaped title and default styles
-  {
-    const doc = buildHtmlDocument('<h1>Hello</h1>\n<p>World</p>', 'Notes <A&B> "Test"');
-    assert.ok(doc.startsWith('<!DOCTYPE html>\n<html lang="en">\n'));
-    assert.ok(doc.includes('<meta charset="UTF-8">'));
-    assert.ok(doc.includes('<meta name="viewport" content="width=device-width, initial-scale=1.0">'));
-    assert.ok(doc.includes('<title>Notes &lt;A&amp;B&gt; &quot;Test&quot;</title>'));
-    assert.ok(doc.includes('<style>'));
-    assert.ok(doc.includes(DEFAULT_STYLES));
-    assert.ok(doc.includes('<body>\n<h1>Hello</h1>\n<p>World</p>\n</body>\n</html>\n'));
-  }
-
-  // 3. buildHtmlDocument supports unstyled mode, custom lang, and fallback title
-  {
-    const doc = buildHtmlDocument('<p>Plain</p>', '', { styled: false, lang: 'ja' });
-    assert.ok(doc.includes('<html lang="ja">'));
-    assert.ok(doc.includes('<title>Untitled</title>'));
-    assert.ok(!doc.includes('<style>'));
-    assert.ok(doc.includes('<body>\n<p>Plain</p>\n</body>'));
-
-    const badLang = buildHtmlDocument('<p>Safe</p>', 'Safe', { lang: 'en"><script>' });
-    assert.ok(badLang.includes('<html lang="en">'));
-  }
-
   // 4. copyRichTextToClipboard primary path writes both text/html and text/plain via ClipboardItem
   {
     const written = [];
