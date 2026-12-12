@@ -4701,6 +4701,23 @@ button.inline-prompt-badge:disabled {
   text-overflow: ellipsis;
 }
 
+.quick-pick-item:hover .quick-pick-item-desc,
+.quick-pick-item.active .quick-pick-item-desc {
+  color: var(--text-soft);
+}
+
+body.high-contrast .quick-pick-item:hover .quick-pick-item-desc,
+body.high-contrast .quick-pick-item.active .quick-pick-item-desc {
+  color: var(--text-active);
+}
+
+@media (prefers-contrast: more) {
+  .quick-pick-item:hover .quick-pick-item-desc,
+  .quick-pick-item.active .quick-pick-item-desc {
+    color: var(--text-active);
+  }
+}
+
 /* Shortcuts Table & Category Groups */
 .shortcuts-table-wrap {
   max-height: 48vh;
@@ -6091,10 +6108,13 @@ body.look-paper .markdown-body a {
   inset: 0;
   z-index: -1;
   pointer-events: none;
+  box-sizing: border-box;
+  border: 1px solid var(--panel-line);
   background:
     linear-gradient(var(--note-strip), var(--note-strip)) top / 100% 6px no-repeat,
     linear-gradient(var(--note-tint), var(--note-tint)),
     var(--sheet);
+  background-origin: border-box;
   clip-path: polygon(0 0, 100% 0, 100% calc(100% - var(--note-fold)), calc(100% - var(--note-fold)) 100%, 0 100%);
 }
 
@@ -6119,7 +6139,7 @@ body.look-paper .markdown-body a {
   background: linear-gradient(to bottom right, var(--note-flap) 50%, transparent 50%);
 }
 
-/* See-through and Frosted Glass for Sticky Notes (matching header & status-bar) */
+/* Opaque Sticky Notes in light bar mode (no backdrop-filter repaint cost; header & status-bar stay translucent) */
 body[data-bars="light"] .inline-prompt-bar::before,
 body[data-bars="light"] .quick-pick-modal::before,
 body[data-bars="light"] .tab-list-panel::before,
@@ -6127,7 +6147,8 @@ body[data-bars="light"] .status-ai-pop::before {
   background:
     linear-gradient(var(--note-strip), var(--note-strip)) top / 100% 6px no-repeat,
     linear-gradient(var(--note-tint), var(--note-tint)),
-    rgb(var(--sheet-rgb) / 0.86);
+    var(--sheet);
+  background-origin: border-box;
 }
 
 @supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
