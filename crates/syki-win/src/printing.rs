@@ -202,7 +202,10 @@ impl PrintPreviewStore {
     }
 }
 
-pub fn pick_pdf_save_path(suggested_name: Option<&str>) -> Result<Option<PathBuf>, String> {
+pub fn pick_pdf_save_path(
+    suggested_name: Option<&str>,
+    locale: crate::ui_locale::UiLocale,
+) -> Result<Option<PathBuf>, String> {
     let mut name = crate::dialogs::sanitize_filename(suggested_name.unwrap_or("note.pdf"));
     if !name.to_ascii_lowercase().ends_with(".pdf") {
         if let Some(stem) = Path::new(&name).file_stem().and_then(|s| s.to_str()) {
@@ -211,7 +214,12 @@ pub fn pick_pdf_save_path(suggested_name: Option<&str>) -> Result<Option<PathBuf
             name.push_str(".pdf");
         }
     }
-    crate::dialogs::pick_save_file(None, Some(&name), false)
+    crate::dialogs::pick_save_file_with_kind(
+        None,
+        Some(&name),
+        crate::dialogs::SaveFileKind::Pdf,
+        locale,
+    )
 }
 
 #[cfg(test)]

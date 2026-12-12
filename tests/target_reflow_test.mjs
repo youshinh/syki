@@ -176,4 +176,32 @@ assert.match(
   'modals.css must stack .ai-tier-tabs into a single column below 640px'
 );
 
+// 8. Settings modal narrow-viewport reflow (WCAG 2.2 SC 1.4.10): shared wrapping input rows, wrapped .settings-tabs, stacked .form-row
+assert.match(
+  cleanStyle,
+  /\.font-row,\s*\.settings-input-row\s*\{[^}]*display:\s*flex[^}]*flex-wrap:\s*wrap/s,
+  'style.css must define shared flex-wrap: wrap rules on .font-row and .settings-input-row'
+);
+assert.match(
+  cleanStyle,
+  /\.font-row\s+input,\s*\.settings-input-row\s+input\[type="text"\],\s*\.settings-input-row\s+input\[type="password"\]\s*\{[^}]*flex:\s*1\s+1\s+140px[^}]*min-width:\s*0/s,
+  'style.css must set flex: 1 1 140px and min-width: 0 on .font-row and .settings-input-row inputs'
+);
+assert.match(
+  cleanModals,
+  /@media\s*\(max-width:\s*640px\)\s*\{[\s\S]*?\.settings-tabs\s*\{[^}]*flex-wrap:\s*wrap[^}]*height:\s*auto[^}]*overflow-x:\s*visible/s,
+  'modals.css must wrap .settings-tabs with height: auto and overflow-x: visible below 640px'
+);
+assert.match(
+  cleanModals,
+  /@media\s*\(max-width:\s*640px\)\s*\{[\s\S]*?#settings-modal\s+\.form-row\s*\{[^}]*flex-direction:\s*column/s,
+  'modals.css must stack #settings-modal .form-row into a single column below 640px'
+);
+const settingsModalHtml = readFileSync(path.join(repoRoot, 'frontend/partials/settings-modal.html'), 'utf8');
+const inputRowCount = (settingsModalHtml.match(/class="settings-input-row"/g) || []).length;
+assert.ok(
+  inputRowCount >= 6,
+  `frontend/partials/settings-modal.html must use .settings-input-row for the 6 input+button rows (found ${inputRowCount})`
+);
+
 console.log('PASS: shared target-size tokens, Safari 15.6 compatibility, and responsive overflow/reflow breakpoints verified.');

@@ -111,16 +111,16 @@
             </div>
             <div class="form-group">
               <label for="cfg-default-note-dir" data-i18n="defaultNoteDirLabel">Folder for new notes:</label>
-              <div style="display: flex; gap: 8px; align-items: center;">
-                <input type="text" id="cfg-default-note-dir" data-i18n-placeholder="defaultNoteDirPlaceholder" placeholder="(daily scraps folder)" style="flex: 1; background: var(--bg-input); color: var(--text-main); border: 1px solid var(--border-color); padding: 7px 10px; border-radius: 4px; font-size: 13px;">
+              <div class="settings-input-row">
+                <input type="text" id="cfg-default-note-dir" data-i18n-placeholder="defaultNoteDirPlaceholder" placeholder="(daily scraps folder)">
                 <button id="btn-browse-note-dir" type="button" class="btn-secondary" data-i18n="btnBrowse">Browse...</button>
               </div>
               <small data-i18n="defaultNoteDirHint">Where autosave puts a note that has no file yet, and where the Save dialog starts for it. Empty: the daily scraps folder. A name that is taken gets -2, -3; nothing is replaced.</small>
             </div>
             <div class="form-group">
               <label for="cfg-scrap-dir" data-i18n="scrapDirLabel">Scrap folder (Google Drive, etc.):</label>
-              <div style="display: flex; gap: 8px; align-items: center;">
-                <input type="text" id="cfg-scrap-dir" placeholder="~/Documents/syki-sok/scraps" spellcheck="false" autocomplete="off" style="flex: 1;">
+              <div class="settings-input-row">
+                <input type="text" id="cfg-scrap-dir" placeholder="~/Documents/syki-sok/scraps" spellcheck="false" autocomplete="off">
                 <button type="button" id="btn-browse-scrap-dir" class="btn-secondary" data-i18n="btnBrowse">Browse...</button>
               </div>
               <small data-i18n="scrapDirHint">デイリースクラップ、Quick Capture、パイプ出力の保存先フォルダです（Google Drive 等の同期フォルダも指定できます）。</small>
@@ -736,8 +736,8 @@
                 </div>
                 <div class="form-group">
                   <label for="cfg-vision-api-key" data-i18n="visionApiKeyLabel">Vision API Key (Cloud only):</label>
-                  <div style="display: flex; gap: 8px;">
-                    <input type="password" id="cfg-vision-api-key" placeholder="AIzaSy... or sk-... (leave empty for local models)" style="flex: 1;">
+                  <div class="settings-input-row">
+                    <input type="password" id="cfg-vision-api-key" placeholder="AIzaSy... or sk-... (leave empty for local models)">
                     <button type="button" class="btn-secondary btn-get-gemini-key" data-i18n="btnGetApiKey" style="padding: 4px 12px; font-size: 12px; white-space: nowrap;">Get API key ↗</button>
                   </div>
                 </div>
@@ -787,8 +787,8 @@
                 </div>
                 <div id="speech-custom-path-rt" class="form-group hidden">
                   <label for="cfg-speech-model-path-rt" data-i18n="speechModelPathLabel">Model file (ggml .bin):</label>
-                  <div style="display: flex; gap: 8px;">
-                    <input type="text" id="cfg-speech-model-path-rt" spellcheck="false" autocomplete="off" style="flex: 1;">
+                  <div class="settings-input-row">
+                    <input type="text" id="cfg-speech-model-path-rt" spellcheck="false" autocomplete="off">
                     <button type="button" id="btn-speech-model-browse-rt" class="btn-secondary" data-i18n="btnBrowse">Browse...</button>
                   </div>
                   <small data-i18n="speechModelPathHint">Choose "All Files" in the dialog to see .bin files. A Whisper model in ggml format is required.</small>
@@ -844,8 +844,8 @@
                 </div>
                 <div id="speech-custom-path-bt" class="form-group hidden">
                   <label for="cfg-speech-model-path-bt" data-i18n="speechModelPathLabel">Model file (ggml .bin):</label>
-                  <div style="display: flex; gap: 8px;">
-                    <input type="text" id="cfg-speech-model-path-bt" spellcheck="false" autocomplete="off" style="flex: 1;">
+                  <div class="settings-input-row">
+                    <input type="text" id="cfg-speech-model-path-bt" spellcheck="false" autocomplete="off">
                     <button type="button" id="btn-speech-model-browse-bt" class="btn-secondary" data-i18n="btnBrowse">Browse...</button>
                   </div>
                   <small data-i18n="speechModelPathHint">Choose "All Files" in the dialog to see .bin files. A Whisper model in ggml format is required.</small>
@@ -1052,8 +1052,8 @@
               <div class="ai-override-body">
                 <div class="form-group">
                   <label for="cfg-image-api-key" data-i18n="imageGenApiKeyLabel">Gemini API Key (for Image Gen):</label>
-                  <div style="display: flex; gap: 8px;">
-                    <input type="password" id="cfg-image-api-key" placeholder="(Inherit from Vision/Text) e.g. AIzaSy..." style="flex: 1;">
+                  <div class="settings-input-row">
+                    <input type="password" id="cfg-image-api-key" placeholder="(Inherit from Vision/Text) e.g. AIzaSy...">
                     <button type="button" class="btn-secondary btn-get-gemini-key" data-i18n="btnGetApiKey" style="padding: 4px 12px; font-size: 12px; white-space: nowrap;">Get API key ↗</button>
                   </div>
                 </div>
