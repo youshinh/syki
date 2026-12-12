@@ -138,6 +138,7 @@ pub fn prefetch_model_async(data_dir: PathBuf) {
 }
 
 pub fn validate_whisper_model_file(path: &Path) -> Result<Value, String> {
+    crate::dialogs::validate_local_path(path)?;
     let meta = std::fs::metadata(path).map_err(|e| format!("model file unreadable: {e}"))?;
     if !meta.is_file() {
         return Err("path is not a file".to_string());
@@ -1222,18 +1223,66 @@ pub fn list_voice_caches(data_dir: &Path) -> Vec<VoiceCacheEntry> {
     out
 }
 
-pub fn keep_voice_cache(cache_path: &Path) -> Result<(), String> {
-    if !cache_path.is_file() {
-        return Err("cache file not found".to_string());
+/// Validates that `cache_path` is a safe local path confined inside canonical
+/// `voice_cache_dir(data_dir)` (including subdirectories such as `meetings`).
+///
+/// For missing files, resolves the parent directory canonically and requires a single
+/// `Component::Normal` filename inside the canonical cache directory so callers such as
+/// `discard_voice_cache` can safely handle already-removed cache files while still rejecting
+/// non-existent paths outside `voice-cache`.
+pub fn resolve_confined_voice_cache_path(
+    data_dir: &Path,
+    cache_path: &Path,
+) -> Result<PathBuf, String> {
+    crate::dialogs::validate_local_path(cache_path)?;
+    let cache_dir = voice_cache_dir(data_dir);
+    let canon_cache_dir = std::fs::canonicalize(&cache_dir)
+        .map_err(|_| "voice cache path is outside the voice cache directory".to_string())?;
+
+    match std::fs::canonicalize(cache_path) {
+        Ok(canon_path) => {
+            if canon_path.starts_with(&canon_cache_dir) && canon_path != canon_cache_dir {
+                Ok(canon_path)
+            } else {
+                Err("voice cache path is outside the voice cache directory".to_string())
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let Some(Component::Normal(file_name)) = cache_path.components().next_back() else {
+                return Err("voice cache path is outside the voice cache directory".to_string());
+            };
+            let Some(parent) = cache_path.parent() else {
+                return Err("voice cache path is outside the voice cache directory".to_string());
+            };
+            let canon_parent = std::fs::canonicalize(parent)
+                .map_err(|_| "voice cache path is outside the voice cache directory".to_string())?;
+            if canon_parent.starts_with(&canon_cache_dir) {
+                Ok(canon_parent.join(file_name))
+            } else {
+                Err("voice cache path is outside the voice cache directory".to_string())
+            }
+        }
+        Err(_) => Err("voice cache path is outside the voice cache directory".to_string()),
     }
-    write_atomic_bytes(&cache_path.with_extension("kept"), b"1").map_err(|e| e.to_string())
 }
 
-pub fn discard_voice_cache(cache_path: &Path) -> Result<(), String> {
-    if cache_path.exists() {
-        std::fs::remove_file(cache_path).map_err(|e| e.to_string())?;
+pub fn keep_voice_cache(data_dir: &Path, cache_path: &Path) -> Result<(), String> {
+    let confined = resolve_confined_voice_cache_path(data_dir, cache_path)?;
+    if !confined.is_file() {
+        return Err("cache file not found".to_string());
     }
-    let kept = cache_path.with_extension("kept");
+    write_atomic_bytes(&confined.with_extension("kept"), b"1").map_err(|e| e.to_string())
+}
+
+pub fn discard_voice_cache(data_dir: &Path, cache_path: &Path) -> Result<(), String> {
+    let confined = resolve_confined_voice_cache_path(data_dir, cache_path)?;
+    if confined.is_dir() {
+        return Err("voice cache path is a directory".to_string());
+    }
+    if confined.exists() {
+        std::fs::remove_file(&confined).map_err(|e| e.to_string())?;
+    }
+    let kept = confined.with_extension("kept");
     if kept.exists() {
         let _ = std::fs::remove_file(kept);
     }
@@ -1757,11 +1806,15 @@ fn post_gemini_json(
     url: &str,
     api_key_header: Option<&str>,
     body: &Value,
+    timeout: std::time::Duration,
 ) -> Result<Value, String> {
     let payload = serde_json::to_string(body).map_err(|e| format!("JSON encode error: {e}"))?;
     let mut last_err = String::new();
     for attempt in 0..2 {
-        let mut req = agent.post(url).set("Content-Type", "application/json");
+        let mut req = agent
+            .post(url)
+            .timeout(timeout)
+            .set("Content-Type", "application/json");
         if let Some(k) = api_key_header {
             req = req.set("x-goog-api-key", k);
         }
@@ -2041,11 +2094,8 @@ fn transcribe_cloud_single(
         .and_then(|v| v.as_u64())
         .filter(|&n| n > 0)
         .unwrap_or(default_timeout);
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(std::time::Duration::from_secs(30))
-        .timeout_read(std::time::Duration::from_secs(timeout_secs))
-        .timeout_write(std::time::Duration::from_secs(timeout_secs))
-        .build();
+    let agent = crate::llm::shared_http_agent();
+    let timeout = std::time::Duration::from_secs(timeout_secs);
 
     if use_interactions {
         let mode_str = cfg.get("mode").and_then(|v| v.as_str()).unwrap_or("smart");
@@ -2081,7 +2131,7 @@ fn transcribe_cloud_single(
             }
         });
         let url = format!("{base}/v1beta/interactions");
-        let val = post_gemini_json(&agent, &url, Some(&api_key), &body)?;
+        let val = post_gemini_json(agent, &url, Some(&api_key), &body, timeout)?;
         if let Some(status) = val.get("status").and_then(|v| v.as_str()) {
             if !status.is_empty() && status != "completed" {
                 return Err(format!("Gemini APIエラー (status: {status})"));
@@ -2122,7 +2172,7 @@ fn transcribe_cloud_single(
     let url = build_generate_content_url(&base, model);
     let body = build_generate_content_transcription_body(model, clean_b64, mime_clean, cfg);
     let api_key_header = (!api_key.is_empty()).then_some(api_key.as_str());
-    let val = post_gemini_json(&agent, &url, api_key_header, &body)?;
+    let val = post_gemini_json(agent, &url, api_key_header, &body, timeout)?;
     let text = val
         .pointer("/candidates/0/content/parts/0/text")
         .and_then(|v| v.as_str())
@@ -2207,7 +2257,8 @@ pub fn transcribe_cached_file_with_config(
     voice_config_json: &str,
     delete_on_success: bool,
 ) -> Result<String, String> {
-    if !cache_path.is_file() {
+    let confined = resolve_confined_voice_cache_path(data_dir, cache_path)?;
+    if !confined.is_file() {
         return Err("キャッシュファイルが見つかりません".to_string());
     }
     let cfg: Value = serde_json::from_str(voice_config_json).unwrap_or_else(|_| json!({}));
@@ -2218,30 +2269,30 @@ pub fn transcribe_cached_file_with_config(
         .trim();
 
     let res = if engine == "whisper-local" {
-        let local_res = transcribe_local_with_config(data_dir, cache_path, &cfg);
+        let local_res = transcribe_local_with_config(data_dir, &confined, &cfg);
         if local_res.is_err()
             && cfg
                 .pointer("/whisper/cloudFallback")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false)
         {
-            let bytes = std::fs::read(cache_path).map_err(|e| e.to_string())?;
-            let mime = sniff_audio_mime(&bytes, Some(cache_path));
+            let bytes = std::fs::read(&confined).map_err(|e| e.to_string())?;
+            let mime = sniff_audio_mime(&bytes, Some(&confined));
             transcribe_cloud_bytes(data_dir, &bytes, mime, &cfg)
         } else {
             local_res
         }
     } else {
-        let bytes = std::fs::read(cache_path).map_err(|e| e.to_string())?;
-        let mime = sniff_audio_mime(&bytes, Some(cache_path));
+        let bytes = std::fs::read(&confined).map_err(|e| e.to_string())?;
+        let mime = sniff_audio_mime(&bytes, Some(&confined));
         transcribe_cloud_bytes(data_dir, &bytes, mime, &cfg)
     };
 
     let should_delete = delete_on_success
         && (res.is_ok() || res.as_ref().err().is_some_and(|e| is_no_speech_error(e)));
     if should_delete {
-        let _ = std::fs::remove_file(cache_path);
-        let kept = cache_path.with_extension("kept");
+        let _ = std::fs::remove_file(&confined);
+        let kept = confined.with_extension("kept");
         if kept.exists() {
             let _ = std::fs::remove_file(kept);
         }
@@ -2449,12 +2500,12 @@ mod tests {
         let p = save_audio_to_cache(&dir, &b64, "audio/wav").unwrap();
         assert!(p.is_file());
 
-        keep_voice_cache(&p).unwrap();
+        keep_voice_cache(&dir, &p).unwrap();
         let list = list_voice_caches(&dir);
         assert_eq!(list.len(), 1);
         assert!(list[0].kept);
 
-        discard_voice_cache(&p).unwrap();
+        discard_voice_cache(&dir, &p).unwrap();
         assert!(list_voice_caches(&dir).is_empty());
 
         let _ = std::fs::remove_dir_all(dir);
@@ -3183,11 +3234,12 @@ mod tests {
             .timeout_read(std::time::Duration::from_secs(2))
             .timeout_write(std::time::Duration::from_secs(2))
             .build();
+        let timeout = std::time::Duration::from_secs(2);
         let body = json!({"contents": []});
 
         // 1. With API key: sent in x-goog-api-key header, absent from request target.
         let (url, handle) = spawn_one_shot_server("200 OK", r#"{"ok":true}"#);
-        let val = post_gemini_json(&agent, &url, Some("AIzaHeaderSecret"), &body)
+        let val = post_gemini_json(&agent, &url, Some("AIzaHeaderSecret"), &body, timeout)
             .expect("200 ok with key");
         assert_eq!(val["ok"], true);
         let raw_req = handle.join().expect("server thread");
@@ -3203,7 +3255,7 @@ mod tests {
 
         // 2. Without API key (custom local proxy): x-goog-api-key header omitted.
         let (url, handle) = spawn_one_shot_server("200 OK", r#"{"ok":true}"#);
-        let val = post_gemini_json(&agent, &url, None, &body).expect("200 ok without key");
+        let val = post_gemini_json(&agent, &url, None, &body, timeout).expect("200 ok without key");
         assert_eq!(val["ok"], true);
         let raw_req = handle.join().expect("server thread");
         assert!(
@@ -3216,7 +3268,7 @@ mod tests {
             "400 Bad Request",
             r#"{"error":"bad url https://proxy.test?key=LeakOne&foo=1&key=LeakTwo"}"#,
         );
-        let err = post_gemini_json(&agent, &url, Some("AIzaHeaderSecret"), &body)
+        let err = post_gemini_json(&agent, &url, Some("AIzaHeaderSecret"), &body, timeout)
             .expect_err("expected 400 error");
         let _ = handle.join();
         assert!(!err.contains("LeakOne"), "leaked secret 1: {err}");
@@ -3225,5 +3277,298 @@ mod tests {
             err.contains("?key=[REDACTED]&foo=1&key=[REDACTED]"),
             "got: {err}"
         );
+    }
+
+    fn spawn_keep_alive_gemini_server(
+        resp_body: &'static str,
+        delay: std::time::Duration,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        std::thread::JoinHandle<()>,
+    ) {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind keep-alive listener");
+        listener.set_nonblocking(true).expect("set_nonblocking");
+        let addr = listener.local_addr().expect("local_addr");
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let requests = Arc::new(AtomicUsize::new(0));
+        let done = Arc::new(AtomicBool::new(false));
+
+        let acc_bg = Arc::clone(&accepted);
+        let req_bg = Arc::clone(&requests);
+        let done_bg = Arc::clone(&done);
+        let handle = std::thread::spawn(move || {
+            let mut workers = Vec::new();
+            while !done_bg.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        acc_bg.fetch_add(1, Ordering::SeqCst);
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(50)));
+                        let req_w = Arc::clone(&req_bg);
+                        let done_w = Arc::clone(&done_bg);
+                        workers.push(std::thread::spawn(move || {
+                            let mut buf = Vec::new();
+                            let mut tmp = [0u8; 2048];
+                            loop {
+                                let mut header_end = None;
+                                let mut content_len = 0usize;
+                                loop {
+                                    if header_end.is_none() {
+                                        if let Some(pos) =
+                                            buf.windows(4).position(|w| w == b"\r\n\r\n")
+                                        {
+                                            let end = pos + 4;
+                                            header_end = Some(end);
+                                            let headers = String::from_utf8_lossy(&buf[..pos]);
+                                            for line in headers.lines() {
+                                                if let Some((k, v)) = line.split_once(':') {
+                                                    if k.trim()
+                                                        .eq_ignore_ascii_case("content-length")
+                                                    {
+                                                        content_len =
+                                                            v.trim().parse().unwrap_or(0);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if let Some(end) = header_end {
+                                        if buf.len() >= end + content_len {
+                                            buf.drain(..end + content_len);
+                                            break;
+                                        }
+                                    }
+                                    match stream.read(&mut tmp) {
+                                        Ok(0) => return,
+                                        Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                                        Err(e)
+                                            if matches!(
+                                                e.kind(),
+                                                std::io::ErrorKind::TimedOut
+                                                    | std::io::ErrorKind::WouldBlock
+                                            ) =>
+                                        {
+                                            if done_w.load(Ordering::Acquire) {
+                                                return;
+                                            }
+                                        }
+                                        Err(_) => return,
+                                    }
+                                }
+                                req_w.fetch_add(1, Ordering::SeqCst);
+                                if !delay.is_zero() {
+                                    let deadline = std::time::Instant::now() + delay;
+                                    while std::time::Instant::now() < deadline {
+                                        if done_w.load(Ordering::Acquire) {
+                                            return;
+                                        }
+                                        std::thread::sleep(std::time::Duration::from_millis(10));
+                                    }
+                                }
+                                let resp = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{resp_body}",
+                                    resp_body.len()
+                                );
+                                if stream.write_all(resp.as_bytes()).is_err()
+                                    || stream.flush().is_err()
+                                {
+                                    return;
+                                }
+                            }
+                        }));
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+            for w in workers {
+                let _ = w.join();
+            }
+        });
+
+        (format!("http://{addr}"), accepted, requests, done, handle)
+    }
+
+    #[test]
+    fn shared_agent_reuses_keep_alive_connections_for_sequential_and_parallel_chunks() {
+        use std::sync::atomic::Ordering;
+
+        // 1. Sequential post_gemini_json calls reuse 1 keep-alive connection.
+        let (base_url, accepted, requests, done, handle) = spawn_keep_alive_gemini_server(
+            r#"{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}"#,
+            std::time::Duration::ZERO,
+        );
+        let url = format!("{base_url}/v1beta/models/gemini-2.5-flash:generateContent");
+        let body = json!({"contents": []});
+        let agent = crate::llm::shared_http_agent();
+        let timeout = std::time::Duration::from_secs(5);
+        for _ in 0..5 {
+            let val = post_gemini_json(agent, &url, Some("test-key"), &body, timeout)
+                .expect("sequential post_gemini_json");
+            assert_eq!(
+                val.pointer("/candidates/0/content/parts/0/text")
+                    .and_then(|v| v.as_str()),
+                Some("ok")
+            );
+        }
+        done.store(true, Ordering::Release);
+        handle.join().expect("sequential server thread");
+        assert_eq!(requests.load(Ordering::SeqCst), 5);
+        assert_eq!(
+            accepted.load(Ordering::SeqCst),
+            1,
+            "sequential cloud speech requests should accept 1 TCP connection"
+        );
+
+        // 2. Parallel 8-chunk upload with 4 workers reuses pooled connections (<= 4 sockets).
+        let (base_url, accepted, requests, done, handle) = spawn_keep_alive_gemini_server(
+            r#"{"candidates":[{"content":{"parts":[{"text":"chunk"}]}}]}"#,
+            std::time::Duration::from_millis(20),
+        );
+        let cfg = json!({
+            "baseUrl": base_url,
+            "model": "gemini-2.5-flash",
+            "apiKey": "test-key",
+            "timeout": 5
+        });
+        let tmp_dir = std::env::temp_dir();
+        let chunks: Vec<Vec<u8>> = (0..8).map(|i| vec![i as u8; 64]).collect();
+        let merged = transcribe_cloud_chunks_parallel(chunks, |chunk| {
+            let b64 = STANDARD.encode(chunk);
+            transcribe_cloud_single(&tmp_dir, &b64, "audio/wav", &cfg)
+        })
+        .expect("parallel cloud chunks should succeed");
+
+        done.store(true, Ordering::Release);
+        handle.join().expect("parallel server thread");
+
+        assert_eq!(merged.lines().count(), 8);
+        assert_eq!(requests.load(Ordering::SeqCst), 8);
+        let accepted_count = accepted.load(Ordering::SeqCst);
+        assert!(
+            accepted_count <= CLOUD_CHUNK_MAX_CONCURRENCY,
+            "expected <= {} accepted connections for 8 parallel chunks, got {accepted_count}",
+            CLOUD_CHUNK_MAX_CONCURRENCY
+        );
+    }
+
+    #[test]
+    fn post_gemini_json_enforces_short_per_request_timeout() {
+        use std::sync::atomic::Ordering;
+
+        let (base_url, _accepted, _requests, done, handle) = spawn_keep_alive_gemini_server(
+            r#"{"candidates":[{"content":{"parts":[{"text":"late"}]}}]}"#,
+            std::time::Duration::from_millis(700),
+        );
+        let url = format!("{base_url}/v1beta/models/gemini-2.5-flash:generateContent");
+        let body = json!({"contents": []});
+        let agent = crate::llm::shared_http_agent();
+
+        let started = std::time::Instant::now();
+        let err = post_gemini_json(
+            agent,
+            &url,
+            None,
+            &body,
+            std::time::Duration::from_millis(120),
+        )
+        .expect_err("short per-request timeout should fail");
+        let elapsed = started.elapsed();
+
+        done.store(true, Ordering::Release);
+        handle.join().expect("timeout server thread");
+
+        let lower = err.to_ascii_lowercase();
+        assert!(
+            err.contains("Gemini接続エラー")
+                && (lower.contains("timed out")
+                    || lower.contains("timeout")
+                    || lower.contains("deadline")
+                    || lower.contains("10060")),
+            "expected Gemini transport timeout error, got: {err}"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "per-request timeout + single retry took too long: {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn voice_cache_operations_confine_paths_to_voice_cache_dir() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let work_dir = std::env::temp_dir().join(format!("syki-speech-confine-{nanos}"));
+        let data_dir = work_dir.join("data");
+        let cache_dir = voice_cache_dir(&data_dir);
+        let meetings_dir = cache_dir.join("meetings");
+        std::fs::create_dir_all(&meetings_dir).unwrap();
+
+        // Outside files must be rejected without deletion or `.kept` sidecar creation.
+        let outside_discard = work_dir.join("outside-discard-canary.txt");
+        std::fs::write(&outside_discard, b"inert-discard-canary").unwrap();
+        assert!(discard_voice_cache(&data_dir, &outside_discard).is_err());
+        assert!(outside_discard.exists());
+
+        let outside_keep = work_dir.join("outside-keep-canary.txt");
+        std::fs::write(&outside_keep, b"inert-keep-canary").unwrap();
+        assert!(keep_voice_cache(&data_dir, &outside_keep).is_err());
+        assert!(!outside_keep.with_extension("kept").exists());
+
+        assert!(transcribe_cached_file_with_config(
+            &data_dir,
+            &outside_keep,
+            r#"{"engine":"whisper-local"}"#,
+            false,
+        )
+        .is_err());
+
+        // Missing files outside voice-cache and traversal paths must also be rejected.
+        let missing_outside = work_dir.join("does-not-exist.wav");
+        assert!(discard_voice_cache(&data_dir, &missing_outside).is_err());
+        let traversal = cache_dir.join("..").join("outside-discard-canary.txt");
+        assert!(discard_voice_cache(&data_dir, &traversal).is_err());
+        assert!(keep_voice_cache(&data_dir, &traversal).is_err());
+
+        // Valid files in voice-cache and voice-cache/meetings must succeed.
+        let in_cache = cache_dir.join("voice-20260101-120000.wav");
+        std::fs::write(&in_cache, encode_wav_pcm16(&[1, 2, 3, 4], 16_000, 1)).unwrap();
+        keep_voice_cache(&data_dir, &in_cache).unwrap();
+        assert!(in_cache.with_extension("kept").is_file());
+        discard_voice_cache(&data_dir, &in_cache).unwrap();
+        assert!(!in_cache.exists());
+        assert!(!in_cache.with_extension("kept").exists());
+
+        // Calling discard_voice_cache on an already-missing valid in-cache file succeeds safely.
+        discard_voice_cache(&data_dir, &in_cache).unwrap();
+
+        let meeting_file = meetings_dir.join("meeting-20260101-120000.wav");
+        std::fs::write(&meeting_file, encode_wav_pcm16(&[1, 2, 3, 4], 16_000, 1)).unwrap();
+        keep_voice_cache(&data_dir, &meeting_file).unwrap();
+        assert!(meeting_file.with_extension("kept").is_file());
+        // Transcribe passes confinement check and fails only because local engine is not installed.
+        let transcribe_err = transcribe_cached_file_with_config(
+            &data_dir,
+            &meeting_file,
+            r#"{"engine":"whisper-local"}"#,
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(transcribe_err, "local speech engine/model not installed");
+        discard_voice_cache(&data_dir, &meeting_file).unwrap();
+        assert!(!meeting_file.exists());
+
+        let _ = std::fs::remove_dir_all(work_dir);
     }
 }

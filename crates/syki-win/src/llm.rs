@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -139,10 +139,12 @@ impl LlmConfig {
 
 /// Probes local Ollama (`127.0.0.1:11434/api/tags`) or configured API key presence.
 pub fn detect_llm_provider() -> Value {
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_millis(400))
-        .build();
-    if let Ok(resp) = agent.get("http://127.0.0.1:11434/api/tags").call() {
+    if let Ok(resp) = http_get_with_timeout(
+        "http://127.0.0.1:11434/api/tags",
+        Duration::from_millis(400),
+    )
+    .call()
+    {
         if let Ok(raw) = resp.into_string() {
             if let Ok(val) = serde_json::from_str::<Value>(&raw) {
                 let first_model = val
@@ -191,12 +193,28 @@ pub fn detect_llm_provider() -> Value {
     })
 }
 
-fn http_agent_with_timeout(timeout: Duration) -> ureq::Agent {
-    ureq::AgentBuilder::new().timeout(timeout).build()
+const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(60);
+
+pub(crate) fn shared_http_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(30))
+            .max_idle_connections_per_host(8)
+            .build()
+    })
 }
 
-fn http_agent() -> ureq::Agent {
-    http_agent_with_timeout(Duration::from_secs(60))
+fn http_get_with_timeout(url: &str, timeout: Duration) -> ureq::Request {
+    shared_http_agent().get(url).timeout(timeout)
+}
+
+fn http_post_with_timeout(url: &str, timeout: Duration) -> ureq::Request {
+    shared_http_agent().post(url).timeout(timeout)
+}
+
+fn http_post(url: &str) -> ureq::Request {
+    http_post_with_timeout(url, DEFAULT_HTTP_TIMEOUT)
 }
 
 fn is_timeout_error(err: &dyn std::error::Error) -> bool {
@@ -216,17 +234,97 @@ fn is_timeout_error(err: &dyn std::error::Error) -> bool {
     msg.contains("timed out") || msg.contains("timeout") || msg.contains("deadline")
 }
 
-fn redact_url_secrets(msg: &str) -> String {
+fn is_secret_query_param(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    matches!(
+        n.as_str(),
+        "key" | "sig" | "signature" | "auth" | "authorization"
+    ) || [
+        "apikey", "api_key", "api-key", "token", "secret", "password", "passwd",
+    ]
+    .iter()
+    .any(|w| n.contains(w))
+}
+
+fn redact_url_userinfo(msg: &str) -> String {
     let mut out = msg.to_string();
-    for marker in ["?key=", "&key="] {
-        if let Some(pos) = out.find(marker) {
-            let val_start = pos + marker.len();
-            let val_end = out[val_start..]
-                .find(['&', ':', ' ', '"', '\''])
-                .map(|i| val_start + i)
-                .unwrap_or(out.len());
-            out.replace_range(val_start..val_end, "[REDACTED]");
+    let mut search_from = 0usize;
+    while search_from < out.len() {
+        let bytes = out.as_bytes();
+        let mut found = None;
+        let mut i = search_from;
+        while i < bytes.len() {
+            if (bytes[i] == b'h' || bytes[i] == b'H')
+                && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+            {
+                let rest = &bytes[i..];
+                if rest.len() >= 8 && rest[..8].eq_ignore_ascii_case(b"https://") {
+                    found = Some((i, 8usize));
+                    break;
+                }
+                if rest.len() >= 7 && rest[..7].eq_ignore_ascii_case(b"http://") {
+                    found = Some((i, 7usize));
+                    break;
+                }
+            }
+            i += 1;
         }
+        let Some((scheme_start, scheme_len)) = found else {
+            break;
+        };
+        let scheme_end = scheme_start + scheme_len;
+        let auth_end = out[scheme_end..]
+            .find(|c: char| {
+                c.is_whitespace()
+                    || matches!(c, '/' | '?' | '#' | '"' | '\'' | ')' | ']' | '>' | '<')
+            })
+            .map(|rel| scheme_end + rel)
+            .unwrap_or(out.len());
+        if let Some(at_rel) = out[scheme_end..auth_end].rfind('@') {
+            let at_pos = scheme_end + at_rel;
+            out.replace_range(scheme_end..at_pos, "[REDACTED]");
+            search_from = scheme_end + "[REDACTED]".len() + 1;
+        } else {
+            search_from = auth_end;
+        }
+    }
+    out
+}
+
+fn redact_url_secrets(msg: &str) -> String {
+    let mut out = redact_url_userinfo(msg);
+    let mut search_from = 0usize;
+    while let Some(rel_sep) = out[search_from..].find(['?', '&']) {
+        let sep_pos = search_from + rel_sep;
+        let name_start = sep_pos + 1;
+        let name_end_rel = out[name_start..].find(|c: char| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '=' | '&' | '?' | '#' | '"' | '\'' | ')' | ']' | '>' | '<' | ':' | '/'
+                )
+        });
+        let Some(rel_end) = name_end_rel else {
+            break;
+        };
+        let eq_pos = name_start + rel_end;
+        if out.as_bytes().get(eq_pos) == Some(&b'=') {
+            let param_name = &out[name_start..eq_pos];
+            if !param_name.is_empty() && is_secret_query_param(param_name) {
+                let val_start = eq_pos + 1;
+                let val_end = out[val_start..]
+                    .find(|c: char| {
+                        c.is_whitespace()
+                            || matches!(c, '&' | '#' | '"' | '\'' | ')' | ']' | '>' | ':')
+                    })
+                    .map(|i| val_start + i)
+                    .unwrap_or(out.len());
+                out.replace_range(val_start..val_end, "[REDACTED]");
+                search_from = val_start + "[REDACTED]".len();
+                continue;
+            }
+        }
+        search_from = name_start;
     }
     out
 }
@@ -344,7 +442,6 @@ fn query_raw_completion_sync(prompt: &str, cfg: &LlmConfig) -> Result<String, St
     let url = cfg.resolved_base_url();
     let model = cfg.resolved_model();
     let api_key = cfg.resolved_api_key();
-    let agent = http_agent_with_timeout(Duration::from_secs(15));
     let body = json!({
         "model": model,
         "prompt": prompt,
@@ -354,7 +451,7 @@ fn query_raw_completion_sync(prompt: &str, cfg: &LlmConfig) -> Result<String, St
         "stop": ["\n\n"],
         "logprobs": 1
     });
-    let mut req = agent.post(&url);
+    let mut req = http_post_with_timeout(&url, Duration::from_secs(15));
     if !api_key.is_empty() {
         req = req.set("Authorization", &format!("Bearer {api_key}"));
     }
@@ -450,7 +547,6 @@ pub fn query_llm_sync_with_data_dir(
     if crate::lite_sidecar::is_syki_lite_target(&provider, &base) {
         base = crate::lite_sidecar::ensure_lite_server(&model, data_dir)?;
     }
-    let agent = http_agent_with_timeout(timeout);
 
     let sys_prompt = cfg.system_prompt.trim();
 
@@ -466,7 +562,7 @@ pub fn query_llm_sync_with_data_dir(
             "stream": false,
             "messages": messages
         });
-        let val = send_json_post(agent.post(&url), &body)?;
+        let val = send_json_post(http_post_with_timeout(&url, timeout), &body)?;
         return val
             .pointer("/message/content")
             .and_then(|v| v.as_str())
@@ -484,7 +580,7 @@ pub fn query_llm_sync_with_data_dir(
         if !sys_prompt.is_empty() {
             body["system"] = json!(sys_prompt);
         }
-        let mut req = agent.post(&url).set("anthropic-version", "2023-06-01");
+        let mut req = http_post_with_timeout(&url, timeout).set("anthropic-version", "2023-06-01");
         if !api_key.is_empty() {
             req = req.set("x-api-key", &api_key);
         }
@@ -524,7 +620,7 @@ pub fn query_llm_sync_with_data_dir(
         if !gen_cfg.as_object().map(|o| o.is_empty()).unwrap_or(true) {
             body["generationConfig"] = gen_cfg;
         }
-        let mut req = agent.post(&url);
+        let mut req = http_post_with_timeout(&url, timeout);
         if !api_key.is_empty() {
             req = req.set("x-goog-api-key", &api_key);
         }
@@ -559,7 +655,7 @@ pub fn query_llm_sync_with_data_dir(
         if is_local_openai_compat(&base) {
             body_a["chat_template_kwargs"] = json!({ "enable_thinking": false });
         }
-        let mut req_a = agent.post(&url);
+        let mut req_a = http_post_with_timeout(&url, timeout);
         if !api_key.is_empty() {
             req_a = req_a.set("Authorization", &format!("Bearer {api_key}"));
         }
@@ -600,7 +696,7 @@ pub fn query_llm_sync_with_data_dir(
         if is_local_openai_compat(&base) {
             body_b["chat_template_kwargs"] = json!({ "enable_thinking": false });
         }
-        let mut req_b = agent.post(&url);
+        let mut req_b = http_post_with_timeout(&url, timeout);
         if !api_key.is_empty() {
             req_b = req_b.set("Authorization", &format!("Bearer {api_key}"));
         }
@@ -640,7 +736,7 @@ pub fn query_llm_sync_with_data_dir(
             }
         });
     }
-    let mut req = agent.post(&url);
+    let mut req = http_post_with_timeout(&url, timeout);
     if !api_key.is_empty() {
         req = req.set("Authorization", &format!("Bearer {api_key}"));
     }
@@ -689,7 +785,7 @@ pub fn query_vision_sync(
                 "images": [clean_b64]
             }]
         });
-        let val = send_json_post(http_agent().post(&url), &body)?;
+        let val = send_json_post(http_post(&url), &body)?;
         return val
             .pointer("/message/content")
             .and_then(|v| v.as_str())
@@ -712,7 +808,7 @@ pub fn query_vision_sync(
                 ]
             }]
         });
-        let mut req = http_agent().post(&url);
+        let mut req = http_post(&url);
         if !api_key.is_empty() {
             req = req.set("x-goog-api-key", &api_key);
         }
@@ -737,7 +833,7 @@ pub fn query_vision_sync(
     if is_local_openai_compat(&base) {
         body["chat_template_kwargs"] = json!({ "enable_thinking": false });
     }
-    let mut req = http_agent().post(&url);
+    let mut req = http_post(&url);
     if !api_key.is_empty() {
         req = req.set("Authorization", &format!("Bearer {api_key}"));
     }
@@ -941,7 +1037,7 @@ pub fn generate_image_async(
                 "contents": [{ "role": "user", "parts": [{ "text": prompt }] }],
                 "generationConfig": gen_cfg
             });
-            let mut req = http_agent().post(&url);
+            let mut req = http_post(&url);
             if !api_key.is_empty() {
                 req = req.set("x-goog-api-key", &api_key);
             }
@@ -995,7 +1091,7 @@ pub fn generate_image_async(
                 "n": 1,
                 "response_format": "b64_json"
             });
-            let mut req = http_agent().post(&url);
+            let mut req = http_post(&url);
             if !api_key.is_empty() {
                 req = req.set("Authorization", &format!("Bearer {api_key}"));
             }
@@ -1658,13 +1754,16 @@ fn query_gemini_decisions_sync(
             }
         }
     });
-    let agent = ureq::AgentBuilder::new().timeout(timeout).build();
-    let resp = agent
-        .post(&endpoint)
+    let resp = http_post_with_timeout(&endpoint, timeout)
         .set("x-goog-api-key", &api_key)
         .set("Content-Type", "application/json")
         .send_string(&body.to_string())
-        .map_err(|e| format!("gemini decisions error: {e}"))?;
+        .map_err(|e| {
+            format!(
+                "gemini decisions error: {}",
+                redact_url_secrets(&e.to_string())
+            )
+        })?;
     let raw_resp = resp
         .into_string()
         .map_err(|e| format!("gemini decisions read error: {e}"))?;
@@ -2053,8 +2152,7 @@ pub fn resolve_models_list_url(base_url: &str) -> Result<(String, ModelsProvider
 pub fn fetch_models_sync(base_url: &str, api_key: &str) -> Result<Value, String> {
     let (url, kind) = resolve_models_list_url(base_url)?;
     let key = api_key.trim();
-    let agent = http_agent_with_timeout(Duration::from_secs(15));
-    let mut req = agent.get(&url);
+    let mut req = http_get_with_timeout(&url, Duration::from_secs(15));
 
     match kind {
         ModelsProviderKind::Google => {
@@ -2089,14 +2187,17 @@ pub fn fetch_models_sync(base_url: &str, api_key: &str) -> Result<Value, String>
         }
         Err(ureq::Error::Status(code, resp)) => {
             let body = resp.into_string().unwrap_or_default();
-            let snippet = body.trim().chars().take(200).collect::<String>();
+            let snippet = redact_url_secrets(&body.trim().chars().take(200).collect::<String>());
             if snippet.is_empty() {
                 Err(format!("HTTP {code}"))
             } else {
                 Err(format!("HTTP {code}: {snippet}"))
             }
         }
-        Err(ureq::Error::Transport(t)) => Err(format!("Network error: {t}")),
+        Err(ureq::Error::Transport(t)) => Err(format!(
+            "Network error: {}",
+            redact_url_secrets(&t.to_string())
+        )),
     }
 }
 
@@ -2948,19 +3049,74 @@ mod tests {
             redact_url_secrets("https://example.com/v1?mode=fast"),
             "https://example.com/v1?mode=fast"
         );
-        // Repeated markers redact only the first match per marker to preserve exact behavior.
+        // Repeated markers redact every occurrence across the message.
         assert_eq!(
             redact_url_secrets("https://a.test?key=first1&foo=1 https://b.test?key=second2"),
-            "https://a.test?key=[REDACTED]&foo=1 https://b.test?key=second2"
+            "https://a.test?key=[REDACTED]&foo=1 https://b.test?key=[REDACTED]"
         );
         assert_eq!(
             redact_url_secrets("https://a.test?x=1&key=first1 https://b.test?x=2&key=second2"),
-            "https://a.test?x=1&key=[REDACTED] https://b.test?x=2&key=second2"
+            "https://a.test?x=1&key=[REDACTED] https://b.test?x=2&key=[REDACTED]"
         );
         assert_eq!(
             redact_url_secrets("https://a.test?key=qsecret&key=asecret"),
             "https://a.test?key=[REDACTED]&key=[REDACTED]"
         );
+        // Case-insensitive secret query parameters and additional credential keys.
+        assert_eq!(
+            redact_url_secrets(
+                "https://proxy.example/v1?KEY=upper1&api_key=k2&API-KEY=k3&access_token=t4&limit=10"
+            ),
+            "https://proxy.example/v1?KEY=[REDACTED]&api_key=[REDACTED]&API-KEY=[REDACTED]&access_token=[REDACTED]&limit=10"
+        );
+        assert_eq!(
+            redact_url_secrets(
+                "https://proxy.example/v1?auth=a1&authorization=a2&secret=s3&password=p4&passwd=p5&sig=g6&signature=g7#frag"
+            ),
+            "https://proxy.example/v1?auth=[REDACTED]&authorization=[REDACTED]&secret=[REDACTED]&password=[REDACTED]&passwd=[REDACTED]&sig=[REDACTED]&signature=[REDACTED]#frag"
+        );
+        // URL authority userinfo stripping while preserving non-URL @ symbols and localized text.
+        assert_eq!(
+            redact_url_secrets(
+                "エラー: https://user:p@ss@proxy.example:8080/v1?key=秘密値&mode=fast (support@example.com)"
+            ),
+            "エラー: https://[REDACTED]@proxy.example:8080/v1?key=[REDACTED]&mode=fast (support@example.com)"
+        );
+        assert_eq!(
+            redact_url_secrets(
+                "contact support@example.com for https://example.com/v1?email=user@example.com"
+            ),
+            "contact support@example.com for https://example.com/v1?email=user@example.com"
+        );
+        // Proof-harness canary cases.
+        let cases = [
+            (
+                "repeated_key_param",
+                "https://a.example/v1?key=CANARY_KEY_FIRST&x=1 https://b.example/v1?key=CANARY_KEY_SECOND",
+                "CANARY_KEY_SECOND",
+            ),
+            (
+                "api_key_param",
+                "https://proxy.example/v1/chat/completions?api_key=CANARY_API_KEY_VALUE",
+                "CANARY_API_KEY_VALUE",
+            ),
+            (
+                "token_param",
+                "https://proxy.example/v1/models?token=CANARY_TOKEN_VALUE&limit=10",
+                "CANARY_TOKEN_VALUE",
+            ),
+            (
+                "url_userinfo",
+                "https://user:CANARY_USERINFO_PASS@proxy.example/v1/chat/completions",
+                "CANARY_USERINFO_PASS",
+            ),
+        ];
+        for (name, input, canary) in cases {
+            assert!(
+                !redact_url_secrets(input).contains(canary),
+                "{name} leaked {canary}"
+            );
+        }
     }
 
     #[test]
@@ -2985,5 +3141,183 @@ mod tests {
         assert_eq!(cfg.provider, "syki-decision");
         assert_eq!(cfg.threads, Some(4));
         assert_eq!(cfg.timeout_ms, Some(5000));
+    }
+
+    fn spawn_keep_alive_json_server(
+        resp_body: &'static str,
+        delay: Duration,
+    ) -> (
+        String,
+        Arc<std::sync::atomic::AtomicUsize>,
+        Arc<std::sync::atomic::AtomicUsize>,
+        Arc<AtomicBool>,
+        std::thread::JoinHandle<()>,
+    ) {
+        use std::sync::atomic::AtomicUsize;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind keep-alive listener");
+        listener.set_nonblocking(true).expect("set_nonblocking");
+        let addr = listener.local_addr().expect("local_addr");
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let requests = Arc::new(AtomicUsize::new(0));
+        let done = Arc::new(AtomicBool::new(false));
+
+        let acc_bg = Arc::clone(&accepted);
+        let req_bg = Arc::clone(&requests);
+        let done_bg = Arc::clone(&done);
+        let handle = std::thread::spawn(move || {
+            let mut workers = Vec::new();
+            while !done_bg.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        acc_bg.fetch_add(1, Ordering::SeqCst);
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
+                        let req_w = Arc::clone(&req_bg);
+                        let done_w = Arc::clone(&done_bg);
+                        workers.push(std::thread::spawn(move || {
+                            let mut buf = Vec::new();
+                            let mut tmp = [0u8; 2048];
+                            loop {
+                                let mut header_end = None;
+                                let mut content_len = 0usize;
+                                loop {
+                                    if header_end.is_none() {
+                                        if let Some(pos) =
+                                            buf.windows(4).position(|w| w == b"\r\n\r\n")
+                                        {
+                                            let end = pos + 4;
+                                            header_end = Some(end);
+                                            let headers = String::from_utf8_lossy(&buf[..pos]);
+                                            for line in headers.lines() {
+                                                if let Some((k, v)) = line.split_once(':') {
+                                                    if k.trim()
+                                                        .eq_ignore_ascii_case("content-length")
+                                                    {
+                                                        content_len =
+                                                            v.trim().parse().unwrap_or(0);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if let Some(end) = header_end {
+                                        if buf.len() >= end + content_len {
+                                            buf.drain(..end + content_len);
+                                            break;
+                                        }
+                                    }
+                                    match stream.read(&mut tmp) {
+                                        Ok(0) => return,
+                                        Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                                        Err(e)
+                                            if matches!(
+                                                e.kind(),
+                                                std::io::ErrorKind::TimedOut
+                                                    | std::io::ErrorKind::WouldBlock
+                                            ) =>
+                                        {
+                                            if done_w.load(Ordering::Acquire) {
+                                                return;
+                                            }
+                                        }
+                                        Err(_) => return,
+                                    }
+                                }
+                                req_w.fetch_add(1, Ordering::SeqCst);
+                                if !delay.is_zero() {
+                                    let deadline = std::time::Instant::now() + delay;
+                                    while std::time::Instant::now() < deadline {
+                                        if done_w.load(Ordering::Acquire) {
+                                            return;
+                                        }
+                                        std::thread::sleep(Duration::from_millis(10));
+                                    }
+                                }
+                                let resp = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{resp_body}",
+                                    resp_body.len()
+                                );
+                                if stream.write_all(resp.as_bytes()).is_err()
+                                    || stream.flush().is_err()
+                                {
+                                    return;
+                                }
+                            }
+                        }));
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+            for w in workers {
+                let _ = w.join();
+            }
+        });
+
+        (format!("http://{addr}"), accepted, requests, done, handle)
+    }
+
+    #[test]
+    fn shared_http_agent_reuses_keep_alive_connection_for_sequential_llm_requests() {
+        let (base_url, accepted, requests, done, handle) = spawn_keep_alive_json_server(
+            r#"{"choices":[{"message":{"content":"ok"}}]}"#,
+            Duration::ZERO,
+        );
+        let cfg = LlmConfig {
+            provider: "openai".to_string(),
+            base_url,
+            model: "test-model".to_string(),
+            ..Default::default()
+        };
+
+        for _ in 0..5 {
+            let reply = query_llm_sync_with_timeout("ping", &cfg, Duration::from_secs(5))
+                .expect("sequential llm request should succeed");
+            assert_eq!(reply, "ok");
+        }
+
+        done.store(true, Ordering::Release);
+        handle.join().expect("server thread");
+
+        assert_eq!(requests.load(Ordering::SeqCst), 5);
+        assert_eq!(
+            accepted.load(Ordering::SeqCst),
+            1,
+            "sequential requests should reuse 1 keep-alive TCP connection"
+        );
+    }
+
+    #[test]
+    fn shared_http_agent_enforces_short_per_request_timeout() {
+        let (base_url, _accepted, _requests, done, handle) = spawn_keep_alive_json_server(
+            r#"{"choices":[{"message":{"content":"late"}}]}"#,
+            Duration::from_millis(700),
+        );
+        let cfg = LlmConfig {
+            provider: "openai".to_string(),
+            base_url,
+            model: "test-model".to_string(),
+            ..Default::default()
+        };
+
+        let started = std::time::Instant::now();
+        let err = query_llm_sync_with_timeout("slow", &cfg, Duration::from_millis(120))
+            .expect_err("short per-request timeout should fail");
+        let elapsed = started.elapsed();
+
+        done.store(true, Ordering::Release);
+        handle.join().expect("server thread");
+
+        assert!(
+            err.to_ascii_lowercase().contains("timed out"),
+            "expected timeout error, got: {err}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "per-request timeout took too long: {elapsed:?}"
+        );
     }
 }

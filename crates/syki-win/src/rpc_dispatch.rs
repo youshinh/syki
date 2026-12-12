@@ -127,7 +127,15 @@ pub fn classify_rpc_lane(method: &str) -> RpcLane {
         | "transcribeVoiceCache"
         | "printPreview"
         | "printSavePdf"
-        | "printSystem" => RpcLane::Blocking,
+        | "printSystem"
+        // Blocking terminal startup, Git worktree, recursive folder scan, and asset writes (7)
+        | "ptyStart"
+        | "ptyStartWithOptions"
+        | "ptyLaunchElevated"
+        | "ptyPrepareWorktree"
+        | "scanFolderFiles"
+        | "saveAsset"
+        | "importAssetFile" => RpcLane::Blocking,
         _ => RpcLane::Fast,
     }
 }
@@ -540,6 +548,27 @@ impl CoreState {
                     ),
                 }
             }
+            "saveSessionDelta" | "saveSessionDeltaSync" => {
+                let Some(delta) = param_value(&req.params, 0, "delta") else {
+                    return rpc_err_coded(
+                        &req.id,
+                        "INVALID_PARAMS",
+                        "saveSessionDelta: missing delta payload",
+                    );
+                };
+                let raw = match delta {
+                    Value::String(s) => s,
+                    other => serde_json::to_string(&other).unwrap_or_else(|_| "{}".to_string()),
+                };
+                match self.session_store.save_delta_raw(&raw) {
+                    Ok(()) => RpcResponse::ok(&req.id, json!(true)),
+                    Err(e) => rpc_err_coded(
+                        &req.id,
+                        "SESSION_SAVE_FAILED",
+                        format!("saveSessionDelta failed: {e}"),
+                    ),
+                }
+            }
 
             "getStartupFile" => {
                 let path_opt = self.startup_file.lock().expect("startup_file mutex").take();
@@ -600,7 +629,11 @@ impl CoreState {
                         "scanFolderFiles: missing dir",
                     );
                 }
-                let entries = scan_folder_entries(Path::new(dir.trim()));
+                let p = Path::new(dir.trim());
+                if let Err(e) = dialogs::validate_local_path(p) {
+                    return RpcResponse::err(&req.id, e);
+                }
+                let entries = scan_folder_entries(p);
                 RpcResponse::ok(&req.id, json!(entries))
             }
 
@@ -642,6 +675,9 @@ impl CoreState {
                     return rpc_err_coded(&req.id, "FILE_PATH_EMPTY", "saveFile: missing path");
                 }
                 let p = Path::new(path.trim());
+                if let Err(e) = dialogs::validate_local_path(p) {
+                    return RpcResponse::err(&req.id, e);
+                }
                 match NoteFileStore::write_atomic(p, &content, &encoding) {
                     Ok(_) => {
                         self.set_active_note_dir_from_file(p);
@@ -822,6 +858,9 @@ impl CoreState {
                     );
                 }
                 let p = Path::new(path.trim());
+                if let Err(e) = dialogs::validate_local_path(p) {
+                    return RpcResponse::err(&req.id, e);
+                }
                 let expected = expect_sig.trim();
                 if !expected.is_empty() && p.exists() {
                     match NoteFileStore::read_note(p) {
@@ -912,7 +951,15 @@ impl CoreState {
                     param_str(&req.params, 1, "encoding").unwrap_or_else(|| "UTF-8".into());
                 let suggested_name = param_str(&req.params, 2, "suggestedName").unwrap_or_default();
                 let folder = param_str(&req.params, 3, "folder").unwrap_or_default();
+                if !folder.trim().is_empty() {
+                    if let Err(e) = dialogs::validate_local_path(Path::new(folder.trim())) {
+                        return RpcResponse::err(&req.id, e);
+                    }
+                }
                 let target_dir = resolve_note_folder(&self.env, &folder);
+                if let Err(e) = dialogs::validate_local_path(&target_dir) {
+                    return RpcResponse::err(&req.id, e);
+                }
                 if let Err(e) = std::fs::create_dir_all(&target_dir) {
                     return RpcResponse::err(
                         &req.id,
@@ -959,6 +1006,11 @@ impl CoreState {
                 let size = param_u64(&req.params, 1, "size").unwrap_or(0);
                 let _last_modified = param_u64(&req.params, 2, "lastModified");
                 let dirs_raw = param_str(&req.params, 3, "dirs").unwrap_or_default();
+                for dir in dirs_raw.lines().map(str::trim).filter(|d| !d.is_empty()) {
+                    if let Err(e) = dialogs::validate_local_path(Path::new(dir)) {
+                        return RpcResponse::err(&req.id, e);
+                    }
+                }
                 let resolved = resolve_dropped_file_in_dirs(&name, size, &dirs_raw);
                 RpcResponse::ok(&req.id, json!(resolved))
             }
@@ -969,6 +1021,9 @@ impl CoreState {
                     return RpcResponse::err(&req.id, "watchActiveFile: missing path");
                 }
                 let watch_path = Path::new(path.trim());
+                if let Err(e) = dialogs::validate_local_path(watch_path) {
+                    return RpcResponse::err(&req.id, e);
+                }
                 if let Err(e) = self.ensure_watcher_and_watch(watch_path) {
                     return RpcResponse::err(&req.id, format!("watchActiveFile failed: {e}"));
                 }
@@ -1199,17 +1254,19 @@ impl CoreState {
                 let results = if raw_roots.is_empty() {
                     search_scraps_parallel(&default_dir, &query, limit, &filter)
                 } else {
-                    let roots: Vec<PathBuf> = raw_roots
-                        .into_iter()
-                        .map(|r| {
-                            let trimmed = r.trim();
-                            if trimmed.is_empty() {
-                                default_dir.clone()
-                            } else {
-                                PathBuf::from(trimmed)
+                    let mut roots = Vec::with_capacity(raw_roots.len());
+                    for r in raw_roots {
+                        let trimmed = r.trim();
+                        if trimmed.is_empty() {
+                            roots.push(default_dir.clone());
+                        } else {
+                            let p = PathBuf::from(trimmed);
+                            if let Err(e) = dialogs::validate_local_path(&p) {
+                                return RpcResponse::err(&req.id, e);
                             }
-                        })
-                        .collect();
+                            roots.push(p);
+                        }
+                    }
                     search_roots_parallel(&roots, &query, limit, &filter)
                 };
                 RpcResponse::ok(&req.id, serde_json::to_value(results).unwrap_or(json!([])))
@@ -1221,17 +1278,19 @@ impl CoreState {
                 let opts = if raw_roots.is_empty() {
                     scrap_filter_options(&default_dir)
                 } else {
-                    let roots: Vec<PathBuf> = raw_roots
-                        .into_iter()
-                        .map(|r| {
-                            let trimmed = r.trim();
-                            if trimmed.is_empty() {
-                                default_dir.clone()
-                            } else {
-                                PathBuf::from(trimmed)
+                    let mut roots = Vec::with_capacity(raw_roots.len());
+                    for r in raw_roots {
+                        let trimmed = r.trim();
+                        if trimmed.is_empty() {
+                            roots.push(default_dir.clone());
+                        } else {
+                            let p = PathBuf::from(trimmed);
+                            if let Err(e) = dialogs::validate_local_path(&p) {
+                                return RpcResponse::err(&req.id, e);
                             }
-                        })
-                        .collect();
+                            roots.push(p);
+                        }
+                    }
                     scrap_filter_options_for_roots(&roots)
                 };
                 RpcResponse::ok(&req.id, serde_json::to_value(opts).unwrap_or(json!({})))
@@ -1571,6 +1630,9 @@ impl CoreState {
                 let out_path = param_str(&req.params, 1, "outPath").unwrap_or_default();
                 if out_path.trim().is_empty() {
                     return RpcResponse::err(&req.id, "printSavePdf: missing output path");
+                }
+                if let Err(e) = dialogs::validate_local_path(Path::new(out_path.trim())) {
+                    return RpcResponse::err(&req.id, e);
                 }
                 let settings: printing::PrintSettings = match opts_val {
                     Value::String(s) => serde_json::from_str(&s).unwrap_or_default(),
@@ -1999,11 +2061,6 @@ impl CoreState {
                 Err(e) => RpcResponse::err(&req.id, e),
             },
 
-            "stopGhostServer" => {
-                crate::ghost::stop_ghost_server();
-                RpcResponse::ok(&req.id, json!(true))
-            }
-
             "getDecisionStatus" => RpcResponse::ok(
                 &req.id,
                 crate::decision::get_decision_status(&self.env.data_dir),
@@ -2030,11 +2087,6 @@ impl CoreState {
                 Ok(()) => RpcResponse::ok(&req.id, json!(true)),
                 Err(e) => rpc_err_coded(&req.id, "MODEL_REMOVE_FAILED", e),
             },
-
-            "stopDecisionServer" => {
-                crate::decision::stop_decision_server();
-                RpcResponse::ok(&req.id, json!(true))
-            }
 
             "queryVisionAsync" => {
                 let req_id = param_str(&req.params, 0, "reqId").unwrap_or_default();
@@ -2107,12 +2159,10 @@ impl CoreState {
             }
 
             "checkAppUpdate" => {
-                let agent = ureq::AgentBuilder::new()
-                    .timeout(std::time::Duration::from_secs(12))
-                    .user_agent("syki-app")
-                    .build();
-                match agent
+                match crate::llm::shared_http_agent()
                     .get("https://api.github.com/repos/youshinh/syki/releases/latest")
+                    .timeout(std::time::Duration::from_secs(12))
+                    .set("User-Agent", "syki-app")
                     .set("Accept", "application/vnd.github.v3+json")
                     .call()
                 {
@@ -2294,28 +2344,6 @@ impl CoreState {
                 RpcResponse::ok(&req.id, json!(pty::prepare_worktree(&dir, &id).to_string()))
             }
             "ptySuggestDirs" => RpcResponse::ok(&req.id, json!(pty::suggest_dirs())),
-            "ptyLaunchElevated" => {
-                let decision = self
-                    .policy
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .evaluate_pty_open();
-                if decision.verdict != PolicyVerdict::Allow {
-                    return RpcResponse::err(
-                        &req.id,
-                        format!(
-                            "PTY denied by policy ({:?}): {}",
-                            decision.verdict, decision.reason
-                        ),
-                    );
-                }
-                let preset = param_str(&req.params, 0, "preset").unwrap_or_else(|| "shell".into());
-                let dir = param_str(&req.params, 1, "dir").unwrap_or_default();
-                match pty::launch_elevated(&preset, &dir) {
-                    Ok(info) => RpcResponse::ok(&req.id, json!(info.to_string())),
-                    Err(e) => RpcResponse::err(&req.id, e),
-                }
-            }
 
             "getSpeechStatus" => {
                 let voice_cfg =
@@ -2374,7 +2402,11 @@ impl CoreState {
             },
             "validateWhisperModelFile" => {
                 let path = param_str(&req.params, 0, "path").unwrap_or_default();
-                match speech::validate_whisper_model_file(Path::new(path.trim())) {
+                let p = Path::new(path.trim());
+                if let Err(e) = dialogs::validate_local_path(p) {
+                    return RpcResponse::err(&req.id, e);
+                }
+                match speech::validate_whisper_model_file(p) {
                     Ok(v) => RpcResponse::ok(&req.id, v),
                     Err(e) => {
                         let detail = speech::error_detail(&e, None);
@@ -2408,9 +2440,13 @@ impl CoreState {
                 let cache_path = param_str(&req.params, 0, "cachePath").unwrap_or_default();
                 let voice_cfg =
                     param_str(&req.params, 1, "voiceConfigJson").unwrap_or_else(|| "{}".into());
+                let p = Path::new(cache_path.trim());
+                if let Err(e) = dialogs::validate_local_path(p) {
+                    return RpcResponse::err(&req.id, e);
+                }
                 match speech::transcribe_cached_file_with_config(
                     &self.env.data_dir,
-                    Path::new(cache_path.trim()),
+                    p,
                     &voice_cfg,
                     true,
                 ) {
@@ -2426,6 +2462,13 @@ impl CoreState {
                 let cache_path = param_str(&req.params, 1, "cachePath").unwrap_or_default();
                 let voice_cfg =
                     param_str(&req.params, 2, "voiceConfigJson").unwrap_or_else(|| "{}".into());
+                let p = Path::new(cache_path.trim());
+                if let Err(e) = dialogs::validate_local_path(p) {
+                    return RpcResponse::err(&req.id, e);
+                }
+                if let Err(e) = speech::resolve_confined_voice_cache_path(&self.env.data_dir, p) {
+                    return RpcResponse::err(&req.id, e);
+                }
                 let data_dir = self.env.data_dir.clone();
                 let sender = self
                     .event_sender
@@ -2463,14 +2506,22 @@ impl CoreState {
             }
             "keepVoiceCache" => {
                 let cache_path = param_str(&req.params, 0, "cachePath").unwrap_or_default();
-                match speech::keep_voice_cache(Path::new(cache_path.trim())) {
+                let p = Path::new(cache_path.trim());
+                if let Err(e) = dialogs::validate_local_path(p) {
+                    return RpcResponse::err(&req.id, e);
+                }
+                match speech::keep_voice_cache(&self.env.data_dir, p) {
                     Ok(()) => RpcResponse::ok(&req.id, json!(true)),
                     Err(e) => RpcResponse::err(&req.id, e),
                 }
             }
             "discardVoiceCache" => {
                 let cache_path = param_str(&req.params, 0, "cachePath").unwrap_or_default();
-                match speech::discard_voice_cache(Path::new(cache_path.trim())) {
+                let p = Path::new(cache_path.trim());
+                if let Err(e) = dialogs::validate_local_path(p) {
+                    return RpcResponse::err(&req.id, e);
+                }
+                match speech::discard_voice_cache(&self.env.data_dir, p) {
                     Ok(()) => RpcResponse::ok(&req.id, json!(true)),
                     Err(e) => RpcResponse::err(&req.id, e),
                 }
@@ -2741,21 +2792,7 @@ fn run_program_direct_async(
             },
         };
 
-        if let Some(tx) = sender {
-            let err_str = if res.exit_code != 0 && !res.error.is_empty() {
-                res.error.clone()
-            } else {
-                String::new()
-            };
-            tx(RpcEvent {
-                topic: "cli:result".to_string(),
-                payload: json!({
-                    "reqId": req_id,
-                    "result": res,
-                    "error": err_str
-                }),
-            });
-        }
+        shell_pipe::emit_cli_result(sender, req_id, res);
     });
 }
 
@@ -2862,11 +2899,20 @@ fn unique_note_path(dir: &Path, suggested_name: &str) -> PathBuf {
 
 fn resolve_dropped_file_in_dirs(name: &str, size: u64, dirs_raw: &str) -> String {
     let target = name.trim();
-    if target.is_empty() {
+    if target.is_empty() || target.contains(['/', '\\', ':', '\0']) {
         return String::new();
     }
+    let mut comps = Path::new(target).components();
+    match (comps.next(), comps.next()) {
+        (Some(std::path::Component::Normal(_)), None) => {}
+        _ => return String::new(),
+    }
     for dir in dirs_raw.lines().map(str::trim).filter(|d| !d.is_empty()) {
-        let candidate = Path::new(dir).join(target);
+        let dir_path = Path::new(dir);
+        if dialogs::validate_local_path(dir_path).is_err() {
+            continue;
+        }
+        let candidate = dir_path.join(target);
         if let Ok(meta) = std::fs::metadata(&candidate) {
             if meta.is_file() && (size == 0 || meta.len() == size) {
                 return candidate.to_string_lossy().into_owned();
@@ -3004,6 +3050,95 @@ mod tests {
     }
 
     #[test]
+    fn save_session_delta_and_sync_round_trip_through_get_session() {
+        let (root, state) = temp_env("session_delta");
+
+        let delta1 = json!({
+            "manifest": {
+                "version": 2,
+                "activeTabId": "tab-1",
+                "tabCounter": 3,
+                "tabs": [
+                    {
+                        "id": "tab-1",
+                        "title": "draft.md",
+                        "path": "",
+                        "isDirty": true,
+                        "encoding": "UTF-8",
+                        "cursorPos": 4,
+                        "contentRev": 1,
+                        "hasBuffer": true
+                    },
+                    {
+                        "id": "tab-2",
+                        "title": "clean.md",
+                        "path": "C:\\notes\\clean.md",
+                        "isDirty": false,
+                        "encoding": "UTF-8",
+                        "cursorPos": 0,
+                        "contentRev": 0,
+                        "hasBuffer": false
+                    }
+                ]
+            },
+            "buffers": {
+                "tab-1": "hello delta"
+            },
+            "removeBuffers": []
+        });
+
+        let save1 = state.dispatch(&req("saveSessionDelta", json!([delta1.to_string()])));
+        assert!(save1.ok, "saveSessionDelta failed: {:?}", save1.error);
+
+        let got1 = state.dispatch(&req("getSession", json!({})));
+        assert!(got1.ok);
+        let parsed1: Value =
+            serde_json::from_str(got1.result.unwrap().as_str().expect("json string")).unwrap();
+        assert_eq!(parsed1["activeTabId"], "tab-1");
+        assert_eq!(parsed1["tabs"][0]["content"], "hello delta");
+        assert!(parsed1["tabs"][1].get("content").is_none());
+
+        // Update via saveSessionDeltaSync and verify buffer replacement + missing payload rejection.
+        let delta2 = json!({
+            "manifest": {
+                "version": 2,
+                "activeTabId": "tab-1",
+                "tabCounter": 3,
+                "tabs": [
+                    {
+                        "id": "tab-1",
+                        "title": "draft.md",
+                        "path": "",
+                        "isDirty": true,
+                        "encoding": "UTF-8",
+                        "cursorPos": 11,
+                        "contentRev": 2,
+                        "hasBuffer": true
+                    }
+                ]
+            },
+            "buffers": {
+                "tab-1": "updated sync"
+            },
+            "removeBuffers": ["tab-2"]
+        });
+        let save2 = state.dispatch(&req("saveSessionDeltaSync", json!([delta2])));
+        assert!(save2.ok, "saveSessionDeltaSync failed: {:?}", save2.error);
+
+        let got2 = state.dispatch(&req("getSession", json!({})));
+        assert!(got2.ok);
+        let parsed2: Value =
+            serde_json::from_str(got2.result.unwrap().as_str().expect("json string")).unwrap();
+        assert_eq!(parsed2["tabs"].as_array().unwrap().len(), 1);
+        assert_eq!(parsed2["tabs"][0]["content"], "updated sync");
+
+        let missing = state.dispatch(&req("saveSessionDelta", json!([])));
+        assert!(!missing.ok);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn startup_file_is_consumed_once() {
         let (root, _) = temp_env("startup");
         let note = root.join("boot.md");
@@ -3133,6 +3268,18 @@ mod tests {
         let unimpl = state.dispatch(&req("someUnknownMethodForTest", json!([])));
         assert!(!unimpl.ok);
         assert!(unimpl.error.unwrap().starts_with("not_implemented_yet:"));
+        for removed in ["stopGhostServer", "stopDecisionServer", "ptyLaunchElevated"] {
+            let resp = state.dispatch(&req(removed, json!([])));
+            assert!(!resp.ok, "{removed} should not be dispatched");
+            assert!(
+                resp.error
+                    .as_deref()
+                    .unwrap_or_default()
+                    .starts_with("not_implemented_yet:"),
+                "{removed} should return not_implemented_yet, got {:?}",
+                resp.error
+            );
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -3862,22 +4009,6 @@ mod tests {
     }
 
     #[test]
-    fn pty_launch_elevated_is_denied_when_allow_pty_is_false() {
-        let (root, state) = temp_env("pty-launch-elevated-policy");
-        let denied = state.dispatch(&req("ptyLaunchElevated", json!(["cmd", "."])));
-        assert!(
-            !denied.ok,
-            "ptyLaunchElevated must be blocked when allow_pty is false"
-        );
-        let err = denied.error.unwrap_or_default();
-        assert!(
-            err.contains("PTY denied by policy"),
-            "unexpected error message: {err}"
-        );
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
     fn open_and_reveal_path_rpc_rejects_unc_device_and_executable_targets() {
         let (root, state) = temp_env("anchor-path-validation");
 
@@ -4037,8 +4168,16 @@ mod tests {
             "printPreview",
             "printSavePdf",
             "printSystem",
+            // Blocking terminal startup, Git worktree, recursive folder scan, and asset writes (7)
+            "ptyStart",
+            "ptyStartWithOptions",
+            "ptyLaunchElevated",
+            "ptyPrepareWorktree",
+            "scanFolderFiles",
+            "saveAsset",
+            "importAssetFile",
         ];
-        assert_eq!(blocking_methods.len(), 18);
+        assert_eq!(blocking_methods.len(), 25);
         for method in blocking_methods {
             assert_eq!(
                 classify_rpc_lane(method),
@@ -4054,12 +4193,16 @@ mod tests {
             "readFileByPath",
             "searchScraps",
             "ptyWrite",
+            "ptyResize",
+            "ptyClose",
             "setIMEMode",
             "getConfig",
             "saveConfig",
             "getSession",
             "saveSession",
             "saveSessionSync",
+            "saveSessionDelta",
+            "saveSessionDeltaSync",
             "getAppVersion",
             "uiReady",
             "getScrapDir",
@@ -4216,6 +4359,105 @@ mod tests {
                 );
             }
         }
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn resolve_dropped_file_in_dirs_rejects_traversal_absolute_and_unc_dirs() {
+        let (root, _) = temp_env("dropped-hardening");
+        let allowed_dir = root.join("allowed");
+        std::fs::create_dir_all(&allowed_dir).expect("mkdir allowed");
+        let valid_file = allowed_dir.join("note.md");
+        std::fs::write(&valid_file, "hello").expect("write valid file");
+        let outside_file = root.join("outside-drop-canary.txt");
+        std::fs::write(&outside_file, "outside").expect("write outside file");
+
+        let allowed_str = allowed_dir.to_string_lossy().into_owned();
+        assert_eq!(
+            resolve_dropped_file_in_dirs("note.md", 0, &allowed_str),
+            valid_file.to_string_lossy()
+        );
+        assert!(resolve_dropped_file_in_dirs("../outside.txt", 0, &allowed_str).is_empty());
+        assert!(
+            resolve_dropped_file_in_dirs("../outside-drop-canary.txt", 0, &allowed_str).is_empty()
+        );
+        assert!(
+            resolve_dropped_file_in_dirs(r"..\outside-drop-canary.txt", 0, &allowed_str).is_empty()
+        );
+        assert!(
+            resolve_dropped_file_in_dirs(&outside_file.to_string_lossy(), 0, &allowed_str,)
+                .is_empty()
+        );
+        assert!(resolve_dropped_file_in_dirs(r"C:\outside.txt", 0, &allowed_str).is_empty());
+        assert!(resolve_dropped_file_in_dirs("/etc/passwd", 0, &allowed_str).is_empty());
+        assert!(resolve_dropped_file_in_dirs("note.md:stream", 0, &allowed_str).is_empty());
+        assert!(resolve_dropped_file_in_dirs("..", 0, &allowed_str).is_empty());
+        assert!(resolve_dropped_file_in_dirs(".", 0, &allowed_str).is_empty());
+        assert!(resolve_dropped_file_in_dirs("note.md", 0, r"\\127.0.0.1\share\marker").is_empty());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn filesystem_rpc_handlers_reject_unc_device_and_ads_paths() {
+        let (root, state) = temp_env("rpc-path-validation");
+        let bad_paths = [
+            r"\\127.0.0.1\share\marker",
+            r"\\?\C:\note.md",
+            r"C:\notes\doc.md:stream",
+        ];
+
+        for bad in bad_paths {
+            let cases: [(&str, Value); 15] = [
+                ("scanFolderFiles", json!([bad])),
+                ("saveFile", json!([bad, "body", "UTF-8"])),
+                ("saveFileChecked", json!([bad, "body", "UTF-8", ""])),
+                ("saveFileCheckedAsync", json!([bad, "body", "UTF-8", ""])),
+                (
+                    "createNoteInFolder",
+                    json!(["body", "UTF-8", "note.md", bad]),
+                ),
+                ("resolveDroppedFile", json!(["note.md", 0, 0, bad])),
+                ("watchActiveFile", json!([bad])),
+                ("searchScraps", json!(["query", 10, "", [bad]])),
+                ("scrapFilterOptions", json!([[bad]])),
+                ("printSavePdf", json!([{}, bad])),
+                ("validateWhisperModelFile", json!([bad])),
+                ("transcribeVoiceCache", json!([bad, "{}"])),
+                ("retryVoiceCacheAsync", json!(["req-1", bad, "{}"])),
+                ("keepVoiceCache", json!([bad])),
+                ("discardVoiceCache", json!([bad])),
+            ];
+            for (method, params) in cases {
+                let resp = state.dispatch(&req(method, params));
+                assert!(
+                    !resp.ok,
+                    "expected {method} to reject invalid path {bad:?}, got ok: {:?}",
+                    resp.result
+                );
+            }
+        }
+
+        // Voice cache RPC handlers also reject valid local paths outside voice-cache.
+        let outside = root.join("outside.wav");
+        std::fs::write(&outside, b"outside").expect("write outside");
+        let outside_str = outside.to_string_lossy().into_owned();
+        for (method, params) in [
+            ("transcribeVoiceCache", json!([&outside_str, "{}"])),
+            ("retryVoiceCacheAsync", json!(["req-2", &outside_str, "{}"])),
+            ("keepVoiceCache", json!([&outside_str])),
+            ("discardVoiceCache", json!([&outside_str])),
+        ] {
+            let resp = state.dispatch(&req(method, params));
+            assert!(
+                !resp.ok,
+                "expected {method} to reject out-of-cache path, got ok: {:?}",
+                resp.result
+            );
+        }
+        assert!(outside.exists());
+        assert!(!outside.with_extension("kept").exists());
 
         let _ = std::fs::remove_dir_all(root);
     }

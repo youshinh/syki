@@ -33,8 +33,8 @@
 
   // ---- pure helpers (exported for Node tests) -----------------------------------------------
 
-  // nodes: the children of a pane, as { header, basic, plain }. Returns one entry per section header:
-  // { start, end (exclusive), basic, plain } - the nodes after a header, up to the next one, belong to its section.
+  // nodes: the children of a pane, as { header, basic, plain, hidden }. Returns one entry per section header:
+  // { start, end (exclusive), basic, plain, hidden } - the nodes after a header, up to the next one, belong to its section.
   // Nodes before the first header (the fields that need no heading) belong to no section and are left alone.
   function planSections(nodes) {
     const heads = [];
@@ -44,7 +44,8 @@
         start: start,
         end: k + 1 < heads.length ? heads[k + 1] : nodes.length,
         basic: !!nodes[start].basic,
-        plain: !!nodes[start].plain
+        plain: !!nodes[start].plain,
+        hidden: !!nodes[start].hidden
       };
     });
   }
@@ -80,11 +81,12 @@
       return {
         header: k.classList.contains('settings-section-header'),
         basic: k.hasAttribute('data-basic'),
-        plain: k.hasAttribute('data-plain')
+        plain: k.hasAttribute('data-plain'),
+        hidden: k.classList.contains('hidden')
       };
     }));
     plan.forEach(function (g) {
-      if (g.plain) return;
+      if (g.plain || g.hidden) return;
       const header = kids[g.start];
       const details = doc.createElement('details');
       details.className = 'settings-section' + (g.basic ? ' is-basic' : '');
@@ -288,6 +290,7 @@
       }
 
       pane.querySelectorAll('details.settings-section').forEach(function (sec) {
+        if (sec.classList.contains('hidden')) return;
         const heading = sec.querySelector('.settings-section-header h3, .settings-section-header h4');
         const headerMatches = heading && matchesTerms(heading.textContent, terms);
         const groups = sec.querySelectorAll('.settings-section-body > .form-group, .settings-section-body > .form-row, .settings-section-body > .agent-config-card, .settings-section-body > .voice-profile, .settings-section-body > details.ai-override-box, .settings-section-body > .ai-frame-card, .settings-section-body > .local-ai-card, .settings-section-body > #speech-engine-block, .settings-section-body > .settings-layout-body');

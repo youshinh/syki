@@ -124,6 +124,7 @@ body.dark-theme {
   --bg-print-stage: #1b1d29;
   --bg-scrim: rgba(0, 0, 0, 0.6);
   --bg-danger-solid: #c72e2e;
+  --bg-danger-solid-hover: #b02626;
   --bg-qr: #ffffff;
   --icon-knob-fill: #1e1e1e;
 
@@ -131,12 +132,13 @@ body.dark-theme {
   --line-row: rgba(255, 255, 255, 0.06);
   --border-input: rgba(255, 255, 255, 0.42);
   --border-button: rgba(255, 255, 255, 0.45);
-  --border-btn-action: rgba(255, 255, 255, 0.16);
+  --border-btn-action: rgba(255, 255, 255, 0.42);
   --outline-pane-focus: rgba(0, 122, 204, 0.4);
   --ring-focus-input: rgb(var(--accent-rgb) / 0.35);
 
   /* Switches */
   --switch-track: #3a3e52;
+  --switch-track-border: rgba(255, 255, 255, 0.42);
   --switch-thumb: #dcdde3;
   --switch-thumb-on: #ffffff;
 
@@ -550,13 +552,14 @@ body.look-paper {
   --line-row: rgba(22, 23, 27, 0.07);
   --border-input: rgba(22, 23, 27, 0.5);
   --border-button: rgba(22, 23, 27, 0.52);
-  --border-btn-action: rgba(22, 23, 27, 0.22);
+  --border-btn-action: rgba(22, 23, 27, 0.50);
   --outline-pane-focus: rgba(0, 105, 176, 0.45);
   --ring-focus-input: rgb(var(--accent-rgb) / 0.3);
 
   /* Switches */
-  --switch-track: #b4b4ad;
-  --switch-thumb: #ffffff;
+  --switch-track: #e8e8e3;
+  --switch-track-border: rgba(22, 23, 27, 0.50);
+  --switch-thumb: #55565e;
   --switch-thumb-on: #ffffff;
 
   /* Shadows */

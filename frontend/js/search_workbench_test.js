@@ -893,6 +893,77 @@ test('ranked/semantic notes and Show more render outside #scraps-search-results 
   }
 });
 
+test('isMac fallback resolves SykiPlatform, userAgentData.platform, userAgent, and missing navigator', () => {
+  const prevWin = global.window;
+  const prevDoc = global.document;
+  const prevNavDesc = Object.getOwnPropertyDescriptor(global, 'navigator');
+  function setMockNavigator(val) {
+    Object.defineProperty(global, 'navigator', {
+      value: val,
+      configurable: true,
+      writable: true
+    });
+  }
+  function getMeaningModLabel() {
+    const hint = { textContent: '' };
+    const bar = {
+      classList: { toggle() {} },
+      setAttribute() {}
+    };
+    global.document = {
+      getElementById(id) {
+        if (id === 'scraps-search-mode') return bar;
+        if (id === 'scraps-search-hint') return hint;
+        return null;
+      }
+    };
+    const { deps } = makeDeps();
+    deps.getConfig = () => ({ semantic: { enabled: true }, general: {} });
+    deps.t = (k, vars) => (vars && vars.mod ? `${k}:${vars.mod}` : k);
+    const wb = SykiSearchWorkbench.create(deps);
+    wb.setMode('meaning');
+    return hint.textContent;
+  }
+
+  try {
+    // 1. Delegates to window.SykiPlatform.isMac when deps.isMac is omitted
+    global.window = { SykiPlatform: { isMac: true } };
+    setMockNavigator({ userAgentData: { platform: 'Windows' }, userAgent: 'Windows NT 10.0' });
+    assert.strictEqual(getMeaningModLabel(), 'scrapsSearchHintMeaning:Cmd');
+
+    global.window = { SykiPlatform: { isMac: false } };
+    setMockNavigator({ userAgentData: { platform: 'macOS' }, userAgent: 'Macintosh' });
+    assert.strictEqual(getMeaningModLabel(), 'scrapsSearchHintMeaning:Ctrl');
+
+    // 2. Falls back to navigator.userAgentData.platform when SykiPlatform is absent
+    global.window = {};
+    setMockNavigator({ userAgentData: { platform: 'macOS' }, userAgent: 'X11; Linux x86_64' });
+    assert.strictEqual(getMeaningModLabel(), 'scrapsSearchHintMeaning:Cmd');
+
+    setMockNavigator({ userAgentData: { platform: 'Windows' }, userAgent: 'Macintosh' });
+    assert.strictEqual(getMeaningModLabel(), 'scrapsSearchHintMeaning:Ctrl');
+
+    // 3. Falls back to navigator.userAgent when userAgentData is absent or empty
+    setMockNavigator({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)' });
+    assert.strictEqual(getMeaningModLabel(), 'scrapsSearchHintMeaning:Cmd');
+
+    setMockNavigator({ userAgentData: { platform: '' }, userAgent: 'Mozilla/5.0 (iPod; CPU iPhone OS 15_0 like Mac OS X)' });
+    assert.strictEqual(getMeaningModLabel(), 'scrapsSearchHintMeaning:Cmd');
+
+    // 4. Safely defaults to Ctrl when window.SykiPlatform and navigator are undefined
+    delete global.window;
+    setMockNavigator(undefined);
+    assert.strictEqual(getMeaningModLabel(), 'scrapsSearchHintMeaning:Ctrl');
+  } finally {
+    if (prevWin === undefined) delete global.window;
+    else global.window = prevWin;
+    if (prevDoc === undefined) delete global.document;
+    else global.document = prevDoc;
+    if (prevNavDesc) Object.defineProperty(global, 'navigator', prevNavDesc);
+    else delete global.navigator;
+  }
+});
+
 (async () => {
   let passed = 0;
   for (const t of tests) {
