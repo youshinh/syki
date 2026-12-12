@@ -3899,6 +3899,7 @@
     cachedLineCount = lines;
     renderLineGutter(lineNumbersEl, lines, rows);
     updateResultAccent(lineNumbersEl, editorEl, rows);
+    if (lineNumbersEl && editorEl) lineNumbersEl.scrollTop = editorEl.scrollTop;
   }
 
   // Ultra-Fast Zero-HTML Line Numbers
@@ -3918,6 +3919,7 @@
       renderLineGutter(lineNumbersEl, lines, rows);
     }
     updateResultAccent(lineNumbersEl, editorEl, rows);
+    if (lineNumbersEl && editorEl) lineNumbersEl.scrollTop = editorEl.scrollTop;
   }
 
   // Screen rows per logical line, or null while nothing wraps (see line_gutter.js).
@@ -4776,6 +4778,7 @@
     cachedSecondaryLineCount = lines;
     renderLineGutter(secondaryLineNumbers, lines, rows);
     updateResultAccent(secondaryLineNumbers, editorSecondary, rows);
+    secondaryLineNumbers.scrollTop = editorSecondary.scrollTop;
   }
 
   function updateSecondaryLineNumbers() {
@@ -4789,6 +4792,7 @@
       renderLineGutter(secondaryLineNumbers, lines, rows);
     }
     updateResultAccent(secondaryLineNumbers, editorSecondary, rows);
+    secondaryLineNumbers.scrollTop = editorSecondary.scrollTop;
   }
 
   // Live preview debouncer for typing in split mode. The wait follows what the last render cost (three times that, from 120 ms to 2 s):
