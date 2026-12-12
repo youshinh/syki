@@ -11,6 +11,7 @@ pub mod host_lifecycle;
 pub mod ime;
 pub mod imgcap;
 pub mod lite_sidecar;
+pub(crate) mod llama_sidecar;
 pub mod llm;
 pub mod meeting_audio;
 pub(crate) mod model_installer;

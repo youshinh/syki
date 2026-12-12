@@ -207,4 +207,171 @@ const TabUndoHistory = require('./tab_undo_history.js');
   assert.equal(cur, 'hello');
 }
 
+// 8. syncBaseline preserves history when text matches and clears stale stacks on divergence
+{
+  let clock = 1000;
+  const mgr = TabUndoHistory.createManager({ coalesceMs: 600, now: () => clock });
+  mgr.syncBaseline('reloadTab', 'initial text');
+
+  // Make edits and create both undo and redo entries, leaving a batch open
+  mgr.record('reloadTab', 'initial text!', { atomic: true });
+  mgr.record('reloadTab', 'initial text!?', { atomic: true });
+  assert.equal(mgr.undo('reloadTab', 'initial text!?').text, 'initial text!');
+  clock += 50;
+  mgr.record('reloadTab', 'initial text!a', { selBefore: { start: 13, end: 13 }, selAfter: { start: 14, end: 14 } });
+  // Create a redo entry again
+  assert.equal(mgr.undo('reloadTab', 'initial text!a').text, 'initial text!');
+  assert.equal(mgr.canUndo('reloadTab'), true);
+  assert.equal(mgr.canRedo('reloadTab'), true);
+  assert.ok(mgr.getStats('reloadTab').totalBytes > 0);
+
+  // Normal tab switch with matching text preserves undo/redo stacks and totalBytes
+  const bytesBeforeSwitch = mgr.getStats('reloadTab').totalBytes;
+  mgr.syncBaseline('reloadTab', 'initial text!');
+  assert.equal(mgr.canUndo('reloadTab'), true);
+  assert.equal(mgr.canRedo('reloadTab'), true);
+  assert.equal(mgr.getStats('reloadTab').totalBytes, bytesBeforeSwitch);
+
+  // Baseline divergence (e.g. external text replacement) clears both stacks, zeroes totalBytes, closes batch
+  mgr.syncBaseline('reloadTab', 'reloaded from disk');
+  assert.equal(mgr.canUndo('reloadTab'), false);
+  assert.equal(mgr.canRedo('reloadTab'), false);
+  assert.equal(mgr.getLastText('reloadTab'), 'reloaded from disk');
+  assert.deepEqual(mgr.getStats('reloadTab'), {
+    undoCount: 0,
+    redoCount: 0,
+    totalBytes: 0,
+    hasTab: true,
+  });
+  assert.equal(mgr.undo('reloadTab', 'reloaded from disk'), null);
+  assert.equal(mgr.redo('reloadTab', 'reloaded from disk'), null);
+
+  // Subsequent edits on the reloaded baseline undo and redo normally
+  mgr.record('reloadTab', 'reloaded from disk + edit', { atomic: true });
+  assert.equal(mgr.undo('reloadTab', 'reloaded from disk + edit').text, 'reloaded from disk');
+  assert.equal(mgr.redo('reloadTab', 'reloaded from disk').text, 'reloaded from disk + edit');
+}
+
+// 9. Explicit reset() clears stacks, zeroes totalBytes, closes active batch, and updates baseline
+{
+  let clock = 2000;
+  const mgr = TabUndoHistory.createManager({ coalesceMs: 600, now: () => clock });
+  mgr.syncBaseline('diskTab', 'hello world');
+
+  // Delete text (pure-deletion entry) and leave batch open
+  mgr.record('diskTab', 'hello worl', { selBefore: { start: 11, end: 11 }, selAfter: { start: 10, end: 10 } });
+  clock += 50;
+  mgr.record('diskTab', 'hello wor', { selBefore: { start: 10, end: 10 }, selAfter: { start: 9, end: 9 } });
+  assert.equal(mgr.canUndo('diskTab'), true);
+  assert.ok(mgr.getStats('diskTab').totalBytes > 0);
+
+  // Simulate adoptDiskText / refreshTabFromDisk calling reset()
+  mgr.reset('diskTab', 'fresh disk document');
+  assert.equal(mgr.canUndo('diskTab'), false);
+  assert.equal(mgr.canRedo('diskTab'), false);
+  assert.equal(mgr.getLastText('diskTab'), 'fresh disk document');
+  assert.equal(mgr.getStats('diskTab').totalBytes, 0);
+  assert.equal(mgr.undo('diskTab', 'fresh disk document'), null);
+
+  // Explicit reset() with identical text also clears history
+  mgr.record('diskTab', 'fresh disk document!', { atomic: true });
+  assert.equal(mgr.canUndo('diskTab'), true);
+  mgr.reset('diskTab', 'fresh disk document!');
+  assert.equal(mgr.canUndo('diskTab'), false);
+  assert.equal(mgr.canRedo('diskTab'), false);
+  assert.equal(mgr.getStats('diskTab').totalBytes, 0);
+
+  // Top-level defaultManager API also exposes reset()
+  assert.equal(typeof TabUndoHistory.reset, 'function');
+}
+
+// 10. Pure-deletion drift guard in undo never splices deleted text into diverged document
+{
+  const mgr = TabUndoHistory.createManager();
+  mgr.syncBaseline('delDrift', 'hello secret world');
+  // Pure deletion: removes 'secret ' at pos 6 (inserted === '')
+  mgr.record('delDrift', 'hello world', { atomic: true });
+  assert.equal(mgr.canUndo('delDrift'), true);
+  assert.ok(mgr.getStats('delDrift').totalBytes > 0);
+
+  // External text drifted to a completely different document of sufficient length
+  const drifted = 'completely unrelated content';
+  const res = mgr.undo('delDrift', drifted);
+  assert.equal(res, null);
+  assert.equal(mgr.canUndo('delDrift'), false);
+  assert.equal(mgr.canRedo('delDrift'), false);
+  assert.equal(mgr.getLastText('delDrift'), drifted);
+  assert.equal(mgr.getStats('delDrift').totalBytes, 0);
+}
+
+// 11. Pure-insertion drift guard in undo and redo clears stale stacks instead of stalling
+{
+  const mgr = TabUndoHistory.createManager();
+  mgr.syncBaseline('insDrift', 'alpha');
+  // Pure insertion: inserts ' beta' at pos 5
+  mgr.record('insDrift', 'alpha beta', { atomic: true });
+  assert.equal(mgr.canUndo('insDrift'), true);
+
+  // Untracked divergence: undo must clear stacks, resync lastText, and return null (not stall with canUndo === true)
+  const resUndo = mgr.undo('insDrift', 'gamma');
+  assert.equal(resUndo, null);
+  assert.equal(mgr.canUndo('insDrift'), false);
+  assert.equal(mgr.canRedo('insDrift'), false);
+  assert.equal(mgr.getLastText('insDrift'), 'gamma');
+  assert.equal(mgr.getStats('insDrift').totalBytes, 0);
+
+  // Subsequent edit works cleanly on the resynced baseline
+  mgr.record('insDrift', 'gamma delta', { atomic: true });
+  assert.equal(mgr.undo('insDrift', 'gamma delta').text, 'gamma');
+  assert.equal(mgr.canRedo('insDrift'), true);
+
+  // Pure-insertion redo drift: entry.removed === '', so slice check alone would have spliced ' delta'
+  const resRedo = mgr.redo('insDrift', 'completely different text');
+  assert.equal(resRedo, null);
+  assert.equal(mgr.canUndo('insDrift'), false);
+  assert.equal(mgr.canRedo('insDrift'), false);
+  assert.equal(mgr.getLastText('insDrift'), 'completely different text');
+  assert.equal(mgr.getStats('insDrift').totalBytes, 0);
+}
+
+// 12. Atomic scrap-append and OCR-replacement recording on a dirty tab
+{
+  let clock = 3000;
+  const mgr = TabUndoHistory.createManager({ coalesceMs: 600, now: () => clock });
+  mgr.syncBaseline('scrapTab', '# Daily Scrap\n');
+
+  // User types unsaved edits into the scrap tab
+  mgr.record('scrapTab', '# Daily Scrap\nmy draft note', { atomic: true });
+  // Quick Capture appends an entry atomically (capturing prevText before mutation)
+  const beforeAppend = '# Daily Scrap\nmy draft note';
+  const afterAppend = beforeAppend + '\n\n- 10:00 Quick capture <!-- ocr:1 -->';
+  mgr.record('scrapTab', afterAppend, { prevText: beforeAppend, atomic: true });
+
+  // OCR replacement replaces the marker atomically
+  const afterOcr = afterAppend.replace('<!-- ocr:1 -->', 'OCR text result');
+  mgr.record('scrapTab', afterOcr, { prevText: afterAppend, atomic: true });
+
+  // Matching syncBaseline (as triggered by selectTab) preserves all steps
+  mgr.syncBaseline('scrapTab', afterOcr);
+  assert.equal(mgr.getStats('scrapTab').undoCount, 3);
+
+  // 1st Ctrl+Z undoes OCR replacement only
+  const u1 = mgr.undo('scrapTab', afterOcr);
+  assert.equal(u1.text, afterAppend);
+  // 2nd Ctrl+Z undoes Quick Capture append only
+  const u2 = mgr.undo('scrapTab', u1.text);
+  assert.equal(u2.text, beforeAppend);
+  // 3rd Ctrl+Z undoes user's earlier draft edit
+  const u3 = mgr.undo('scrapTab', u2.text);
+  assert.equal(u3.text, '# Daily Scrap\n');
+
+  // Redo restores all three steps in order
+  const r1 = mgr.redo('scrapTab', u3.text);
+  assert.equal(r1.text, beforeAppend);
+  const r2 = mgr.redo('scrapTab', r1.text);
+  assert.equal(r2.text, afterAppend);
+  const r3 = mgr.redo('scrapTab', r2.text);
+  assert.equal(r3.text, afterOcr);
+}
+
 console.log('PASS: tab_undo_history_test (all assertions passed)');

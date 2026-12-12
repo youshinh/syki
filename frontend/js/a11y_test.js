@@ -1364,4 +1364,223 @@ console.log('a11y_test: all assertions passed');
   console.log('PASS: Semantic list tab strips and sibling scraps search containers verified.');
 }
 
+// 15. Status overflow popover role alignment, bindPopover dialog normalization, and toggle/group labels
+{
+  const indexHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
+  assert.match(
+    indexHtml,
+    /<button\b[^>]*id="stat-overflow-btn"[^>]*aria-haspopup="dialog"[^>]*aria-controls="status-overflow-menu"/,
+    '#stat-overflow-btn must declare aria-haspopup="dialog" and aria-controls="status-overflow-menu"'
+  );
+  assert.ok(
+    !/<button\b[^>]*id="stat-overflow-btn"[^>]*aria-haspopup="menu"/.test(indexHtml),
+    '#stat-overflow-btn must not declare aria-haspopup="menu"'
+  );
+  assert.match(
+    indexHtml,
+    /<div\b[^>]*id="status-overflow-menu"[^>]*role="dialog"/,
+    '#status-overflow-menu must declare role="dialog"'
+  );
+
+  // bindPopover normalizes stale aria-haspopup="menu" on dialog popover triggers
+  {
+    const makeEl = (tag, id, initAttrs, initClasses) => {
+      const attrs = new Map(Object.entries(initAttrs || {}));
+      const cls = new Set(initClasses || []);
+      return {
+        tagName: tag.toUpperCase(),
+        id: id || '',
+        classList: {
+          add: (c) => cls.add(c),
+          remove: (c) => cls.delete(c),
+          contains: (c) => cls.has(c)
+        },
+        getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+        setAttribute: (k, v) => attrs.set(k, String(v)),
+        hasAttribute: (k) => attrs.has(k),
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        querySelectorAll: () => [],
+        contains: () => false,
+        focus: () => {}
+      };
+    };
+    const stubDoc = {
+      activeElement: null,
+      addEventListener: () => {},
+      removeEventListener: () => {}
+    };
+    const stubWin = {
+      addEventListener: () => {},
+      removeEventListener: () => {}
+    };
+
+    const staleTrigger = makeEl('BUTTON', 'stat-overflow-btn', { 'aria-haspopup': 'menu' });
+    const dialogPop = makeEl('DIV', 'status-overflow-menu', { role: 'dialog' }, ['hidden']);
+    A11y.bindPopover({ trigger: staleTrigger, popover: dialogPop, doc: stubDoc, win: stubWin });
+    assert.strictEqual(dialogPop.getAttribute('role'), 'dialog');
+    assert.strictEqual(staleTrigger.getAttribute('aria-haspopup'), 'dialog', 'bindPopover must normalize stale aria-haspopup="menu" to "dialog" for dialog popovers');
+
+    const defaultRoleTrigger = makeEl('BUTTON', 'stat-default-pop-btn', { 'aria-haspopup': 'menu' });
+    const defaultRolePop = makeEl('DIV', 'default-pop', {}, ['hidden']);
+    A11y.bindPopover({ trigger: defaultRoleTrigger, popover: defaultRolePop, doc: stubDoc, win: stubWin });
+    assert.strictEqual(defaultRolePop.getAttribute('role'), 'dialog');
+    assert.strictEqual(defaultRoleTrigger.getAttribute('aria-haspopup'), 'dialog', 'bindPopover must normalize trigger aria-haspopup when popover defaults to role="dialog"');
+  }
+
+  // renderStatusOverflowMenu sets aria-labelledby on toggle buttons, role="group" on Zoom/Encoding, and descriptive aria-label on zoom reset
+  {
+    const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+    const start = appSrc.indexOf('  function renderStatusOverflowMenu() {');
+    const end = appSrc.indexOf('\n  let statusOverflowController = null;', start);
+    assert.ok(start > 0 && end > start, 'should locate renderStatusOverflowMenu in app.js');
+    const fnSrc = appSrc.slice(start, end);
+
+    function createDomNode(tag, id, classes, initAttrs) {
+      const attrs = new Map(Object.entries(initAttrs || {}));
+      const cls = new Set(classes || []);
+      const node = {
+        tagName: String(tag || 'DIV').toUpperCase(),
+        id: id || '',
+        type: '',
+        textContent: '',
+        style: {},
+        children: [],
+        onclick: null,
+        get className() { return Array.from(cls).join(' '); },
+        set className(val) {
+          cls.clear();
+          String(val || '').split(/\s+/).filter(Boolean).forEach((c) => cls.add(c));
+        },
+        get innerHTML() { return ''; },
+        set innerHTML(val) {
+          if (val === '') node.children = [];
+        },
+        classList: {
+          add: (c) => cls.add(c),
+          remove: (c) => cls.delete(c),
+          contains: (c) => cls.has(c)
+        },
+        getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+        setAttribute: (k, v) => attrs.set(k, String(v)),
+        hasAttribute: (k) => attrs.has(k),
+        appendChild: (child) => { node.children.push(child); return child; },
+        querySelectorAll: (sel) => {
+          const out = [];
+          const walk = (n) => {
+            for (const c of n.children) {
+              if (sel.startsWith('.') && c.classList.contains(sel.slice(1))) out.push(c);
+              else if (sel.toUpperCase() === c.tagName) out.push(c);
+              walk(c);
+            }
+          };
+          walk(node);
+          return out;
+        }
+      };
+      return node;
+    }
+
+    const statusOverflowMenu = createDomNode('DIV', 'status-overflow-menu', ['hidden'], { role: 'dialog' });
+    const statHighContrast = createDomNode('BUTTON', 'stat-high-contrast', [], { 'aria-pressed': 'true' });
+    const statZoom = createDomNode('BUTTON', 'stat-zoom', [], {});
+    statZoom.textContent = '100%';
+    const statIme = createDomNode('BUTTON', 'stat-ime', [], { 'aria-pressed': 'true' });
+    statIme.style.display = '';
+    const statPii = createDomNode('BUTTON', 'stat-pii', [], { 'aria-pressed': 'false' });
+    const statAutosave = createDomNode('BUTTON', '', [], { 'aria-pressed': 'true' });
+    const statEncoding = createDomNode('BUTTON', 'stat-encoding', [], {});
+    statEncoding.textContent = 'UTF-8';
+
+    const ctx = {
+      document: { createElement: (tag) => createDomNode(tag) },
+      statusOverflowMenu,
+      statHighContrast,
+      statZoom,
+      statIme,
+      statPii,
+      statAutosave,
+      statEncoding,
+      config: { text: { provider: 'openai' } },
+      isCloudEndpoint: () => true,
+      toggleHighContrast: () => {
+        const next = statHighContrast.getAttribute('aria-pressed') === 'true' ? 'false' : 'true';
+        statHighContrast.setAttribute('aria-pressed', next);
+      },
+      zoomOut: () => { statZoom.textContent = '90%'; },
+      zoomReset: () => { statZoom.textContent = '100%'; },
+      zoomIn: () => { statZoom.textContent = '110%'; },
+      toggleIME: () => {
+        const next = statIme.getAttribute('aria-pressed') === 'true' ? 'false' : 'true';
+        statIme.setAttribute('aria-pressed', next);
+      },
+      togglePiiMask: () => {
+        const next = statPii.getAttribute('aria-pressed') === 'true' ? 'false' : 'true';
+        statPii.setAttribute('aria-pressed', next);
+      },
+      toggleAutoSave: () => {
+        const next = statAutosave.getAttribute('aria-pressed') === 'true' ? 'false' : 'true';
+        statAutosave.setAttribute('aria-pressed', next);
+      },
+      setEncoding: (enc) => { statEncoding.textContent = enc; }
+    };
+
+    vm.runInNewContext(fnSrc + '\nrenderStatusOverflowMenu();', ctx);
+
+    const rows = statusOverflowMenu.children;
+    assert.strictEqual(rows.length, 6, 'expected High Contrast, Zoom, IME, PII Mask, Autosave, and Encoding rows');
+
+    const byLabel = new Map();
+    for (const row of rows) {
+      const label = row.children[0];
+      byLabel.set(label.textContent, { row, label, control: row.children[1] });
+    }
+
+    // Toggle rows: High Contrast, IME, PII Mask (with sourceBtn.id) and Autosave (fallback slug when id is empty)
+    const expectedToggles = [
+      ['High Contrast', 'status-overflow-label-stat-high-contrast', 'true', 'ON'],
+      ['IME', 'status-overflow-label-stat-ime', 'true', 'ON'],
+      ['PII Mask', 'status-overflow-label-stat-pii', 'false', 'OFF'],
+      ['Autosave', 'status-overflow-label-autosave', 'true', 'ON']
+    ];
+    for (const [text, expectedId, expectedPressed, expectedBtnText] of expectedToggles) {
+      const entry = byLabel.get(text);
+      assert.ok(entry, `expected toggle row for ${text}`);
+      assert.strictEqual(entry.label.id, expectedId, `${text} label must have deterministic id`);
+      assert.strictEqual(entry.control.getAttribute('aria-labelledby'), expectedId, `${text} button must reference its label via aria-labelledby`);
+      assert.strictEqual(entry.control.getAttribute('aria-pressed'), expectedPressed);
+      assert.strictEqual(entry.control.textContent, expectedBtnText);
+    }
+
+    // Zoom group and reset button aria-label updates
+    const zoomEntry = byLabel.get('Zoom');
+    assert.ok(zoomEntry, 'expected Zoom row');
+    assert.strictEqual(zoomEntry.label.id, 'status-overflow-label-zoom');
+    assert.strictEqual(zoomEntry.control.getAttribute('role'), 'group');
+    assert.strictEqual(zoomEntry.control.getAttribute('aria-labelledby'), 'status-overflow-label-zoom');
+    const [btnOut, btnReset, btnIn] = zoomEntry.control.children;
+    assert.strictEqual(btnOut.getAttribute('aria-label'), 'Zoom out');
+    assert.strictEqual(btnIn.getAttribute('aria-label'), 'Zoom in');
+    assert.strictEqual(btnReset.textContent, '100%');
+    assert.strictEqual(btnReset.getAttribute('aria-label'), '100%, Reset zoom to 100%');
+
+    btnIn.onclick({ stopPropagation: () => {} });
+    assert.strictEqual(btnReset.textContent, '110%');
+    assert.strictEqual(btnReset.getAttribute('aria-label'), '110%, Reset zoom to 100%');
+
+    btnReset.onclick({ stopPropagation: () => {} });
+    assert.strictEqual(btnReset.textContent, '100%');
+    assert.strictEqual(btnReset.getAttribute('aria-label'), '100%, Reset zoom to 100%');
+
+    // Encoding group
+    const encEntry = byLabel.get('Encoding');
+    assert.ok(encEntry, 'expected Encoding row');
+    assert.strictEqual(encEntry.label.id, 'status-overflow-label-encoding');
+    assert.strictEqual(encEntry.control.getAttribute('role'), 'group');
+    assert.strictEqual(encEntry.control.getAttribute('aria-labelledby'), 'status-overflow-label-encoding');
+  }
+
+  console.log('PASS: Status overflow popover role, bindPopover dialog normalization, and toggle/group labels verified.');
+}
+
 console.log('a11y_test: all assertions passed');

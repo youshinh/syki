@@ -21,34 +21,6 @@
   font-size: 12px;
 }
 
-/* --- Settings package (export / import) dialog: js/config_pack.js --- */
-#pack-modal .modal-card {
-  width: 560px;
-  max-height: 88vh;
-  display: flex;
-  flex-direction: column;
-}
-
-#pack-modal .modal-header,
-#pack-modal .modal-footer {
-  flex: none;
-}
-
-#pack-body {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  gap: 12px;
-}
-
-#pack-modal .btn-primary:disabled,
-#pack-modal .btn-secondary:disabled,
-#pack-modal .btn-icon:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
-
 /* ---- Drop zones (js/drop_zones.js): the two places a dragged file can go, shown while it is dragged over the window ----
    Frosted glass: the page shows blurred through the two cards (the blur of the glass bars and panels above); an engine without
    backdrop-filter, and a person who asked for less transparency, get a nearly solid card. The one under the pointer is outlined in the
@@ -253,7 +225,7 @@
   padding: 1px 8px;
   border-radius: 10px;
   background: var(--veil-08);
-  color: var(--text-muted);
+  color: var(--text-soft);
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -265,7 +237,7 @@
 
 .section-status-badge.is-off {
   background: var(--veil-06);
-  color: var(--text-muted);
+  color: var(--text-soft);
 }
 
 details.ai-override-box {
@@ -513,8 +485,8 @@ details.ai-override-box > summary > span:first-child {
 }
 
 .btn-danger {
-  background: var(--status-error, #dc2626);
-  color: #fff;
+  background: var(--bg-danger-solid);
+  color: var(--text-on-danger);
   border: 1px solid transparent;
   border-radius: var(--radius-sm, 4px);
   padding: 4px 10px;
@@ -524,6 +496,6 @@ details.ai-override-box > summary > span:first-child {
 }
 
 .btn-danger:hover {
-  filter: brightness(1.08);
+  background: var(--bg-danger-solid-hover);
 }
 

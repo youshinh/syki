@@ -406,40 +406,15 @@
 
   // ---- Deterministic Heading Anchor Rules --------------------------------------------------
 
-  function slugifyHeading(text) {
-    let s = String(text || '');
-    if (typeof s.normalize === 'function') s = s.normalize('NFKC');
-    s = s
-      .trim()
-      .toLowerCase()
-      .replace(/[^\p{L}\p{M}\p{N}\s_-]+/gu, '')
-      .replace(/[\s]+/g, '-')
-      .replace(/-+/g, '-')
-      .replace(/^-+|-+$/g, '');
-    return s || 'section';
+  const HeadingSlug =
+    global.HeadingSlug ||
+    (typeof globalThis !== 'undefined' && globalThis.HeadingSlug) ||
+    (typeof require === 'function' ? require('./heading_slug.js') : null);
+  if (!HeadingSlug || typeof HeadingSlug.slugifyHeading !== 'function' || typeof HeadingSlug.createSlugger !== 'function') {
+    throw new Error('heading_slug.js must be loaded before preview_markdown.js');
   }
-
-  function createSlugger() {
-    const used = new Set();
-    const counts = new Map();
-    return function slug(text) {
-      const base = slugifyHeading(text);
-      if (!used.has(base)) {
-        used.add(base);
-        counts.set(base, 1);
-        return base;
-      }
-      let n = counts.get(base) || 1;
-      let candidate = base + '-' + n;
-      while (used.has(candidate)) {
-        n++;
-        candidate = base + '-' + n;
-      }
-      counts.set(base, n + 1);
-      used.add(candidate);
-      return candidate;
-    };
-  }
+  const slugifyHeading = HeadingSlug.slugifyHeading;
+  const createSlugger = HeadingSlug.createSlugger;
 
   function extractInlinePlainText(inlineToken) {
     if (!inlineToken) return '';
