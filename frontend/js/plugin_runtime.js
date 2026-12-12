@@ -24,6 +24,85 @@
     'backend', 'window', 'globalThis', 'self', 'top', 'parent',
     'chrome', 'document', 'localStorage', 'sessionStorage',
   ]);
+  const ALLOWED_HOST_PATHS = new Set([
+    // Editor API
+    'editor.getText',
+    'editor.setText',
+    'editor.getSelection',
+    'editor.getSelectionRange',
+    'editor.getSelectionRect',
+    'editor.insert',
+    'editor.replaceSelection',
+    'editor.replaceRange',
+    'editor.openTab',
+    'editor.getActiveTab',
+    'editor.listTabs',
+    'editor.getTabText',
+    // Knowledge API (search/index paths are permission-gated in assertPathAllowed)
+    'knowledge.searchSemantic',
+    'knowledge.searchFulltext',
+    'knowledge.updateSemanticIndex',
+    'knowledge.notes.read',
+    'knowledge.notes.list',
+    'knowledge.notes.create',
+    'knowledge.notes.append',
+    'knowledge.notes.update',
+    'knowledge.assets.save',
+    // Execution API (permission-gated in assertPathAllowed)
+    'exec.llm',
+    'exec.shell',
+    'exec.pty',
+    'exec.pty.open',
+    'exec.vision',
+    'exec.generateImage',
+    'exec.render.mermaidToPng',
+    'exec.render.htmlToPng',
+    'exec.render.htmlToPdf',
+    // UI API
+    'ui.registerAction',
+    'ui.mountPanel',
+    'ui.registerSettings',
+    'ui.form',
+    'ui.review',
+    'ui.diffConfirm',
+    'ui.decide',
+    'ui.toast',
+    'ui.getTheme',
+    'ui.setToken',
+    'ui.setChrome',
+    // Flow API (flow.decide is permission-gated in assertPathAllowed)
+    'flow.steps',
+    'flow.parallel',
+    'flow.decide',
+    'flow.loop',
+    // Multimodal Input API (permission-gated in assertPathAllowed)
+    'input.voice',
+    'input.meeting',
+    'input.captureScreen',
+    // System API (host-only emitters & dispatchShortcut are intentionally excluded)
+    'sys.on',
+    'sys.onPipeIn',
+    'sys.registerCommand',
+    'sys.getCommandMeta',
+    'sys.runCommand',
+    'sys.stripSecrets',
+    'sys.clipboard.read',
+    'sys.clipboard.writeText',
+    'sys.clipboard.writeImage',
+    'sys.pickFile',
+    'sys.storage.get',
+    'sys.storage.set',
+    // Top-level scoped host hooks
+    'registerAction',
+    'mountPanel',
+    'registerSettings',
+    'on',
+    'registerCommand',
+    'setToken',
+    'setChrome',
+    'toast',
+    'rpc',
+  ]);
   const UI_METHODS = new Set([
     'registerAction',
     'mountPanel',
@@ -674,14 +753,15 @@
       };
     }
 
-    function registerSettings(spec) {
+    function registerSettings(spec, maybeSchema) {
       if (disposed) return { dispose() {} };
+      const resolvedSpec = (typeof spec === 'string' && arguments.length >= 2) ? maybeSchema : spec;
       const res = typeof host.registerSettings === 'function'
-        ? (Array.isArray(spec)
-            ? host.registerSettings(pluginId, spec)
+        ? (Array.isArray(resolvedSpec)
+            ? host.registerSettings(pluginId, resolvedSpec)
             : (host.registerSettings.length >= 2
-                ? host.registerSettings(pluginId, spec || {})
-                : host.registerSettings(Object.assign({}, spec || {}, { pluginId }))))
+                ? host.registerSettings(pluginId, resolvedSpec || {})
+                : host.registerSettings(Object.assign({}, resolvedSpec || {}, { pluginId }))))
         : null;
       const release = track(res);
       return { dispose: release };
@@ -846,11 +926,17 @@
         throw err;
       }
       for (let i = 0; i < parts.length; i += 1) {
-        if (BLOCKED_PATH_SEGMENTS.has(parts[i])) {
+        if (!parts[i] || parts[i].includes('.') || BLOCKED_PATH_SEGMENTS.has(parts[i])) {
           const err = new Error('Blocked host path segment "' + parts[i] + '"');
           err.code = 'PERMISSION_DENIED';
           throw err;
         }
+      }
+      const pathKey = parts.join('.');
+      if (!ALLOWED_HOST_PATHS.has(pathKey)) {
+        const err = new Error('Plugin "' + pluginId + '" is not permitted to call "' + pathKey + '"');
+        err.code = 'PERMISSION_DENIED';
+        throw err;
       }
       const callArgs = Array.isArray(rawArgs) ? rawArgs.slice() : [];
       assertPathAllowed(parts, callArgs);
@@ -866,18 +952,51 @@
       const methodName = parts[parts.length - 1];
       const fn = parent && typeof parent === 'object' ? parent[methodName] : undefined;
       if (typeof fn !== 'function') {
-        throw new TypeError('Host API method "' + parts.join('.') + '" is not available');
+        throw new TypeError('Host API method "' + pathKey + '" is not available');
       }
 
-      if (parts.length === 3 && parts[0] === 'sys' && parts[1] === 'storage' && (methodName === 'get' || methodName === 'set')) {
+      if (pathKey === 'sys.storage.get' || pathKey === 'sys.storage.set') {
         const storageArgs = callArgs.slice(0, 2);
         while (storageArgs.length < 2) storageArgs.push(undefined);
         storageArgs[2] = { pluginId };
         return fn.apply(parent, storageArgs);
       }
-      if (parts.length === 2 && parts[0] === 'sys' && methodName === 'registerCommand' && callArgs[0] && typeof callArgs[0] === 'object') {
-        callArgs[0] = Object.assign({}, callArgs[0], { pluginId });
+      if (pathKey === 'sys.registerCommand' || pathKey === 'registerCommand') {
+        if (callArgs[0] && typeof callArgs[0] === 'object') {
+          callArgs[0] = Object.assign({}, callArgs[0], { pluginId });
+          return fn.apply(parent, callArgs);
+        }
+        if (typeof callArgs[0] === 'string') {
+          return fn.call(parent, { id: callArgs[0], pluginId, run: callArgs[1], handler: callArgs[1] });
+        }
         return fn.apply(parent, callArgs);
+      }
+      if (pathKey === 'sys.runCommand') {
+        const cmdId = callArgs[0];
+        const cmdArgs = callArgs[1];
+        const rawOpts = (callArgs[2] && typeof callArgs[2] === 'object') ? callArgs[2] : {};
+        if (typeof parent.getCommandMeta === 'function') {
+          const meta = parent.getCommandMeta(cmdId);
+          if (meta && meta.exposeRpc !== true && meta.pluginId !== pluginId) {
+            const err = new Error('RPC_FORBIDDEN: command "' + String(cmdId) + '" is not exposed over RPC');
+            err.code = 'RPC_FORBIDDEN';
+            throw err;
+          }
+        }
+        const gatedOpts = Object.assign({}, rawOpts, { viaRpc: true, callerPluginId: pluginId });
+        return fn.call(parent, cmdId, cmdArgs, gatedOpts);
+      }
+      if (pathKey === 'ui.registerSettings' || pathKey === 'registerSettings') {
+        const schema = (typeof callArgs[0] === 'string' && callArgs.length >= 2)
+          ? callArgs[1]
+          : callArgs[0];
+        const res = Array.isArray(schema)
+          ? fn.call(parent, pluginId, schema)
+          : (fn.length >= 2
+              ? fn.call(parent, pluginId, schema !== undefined ? schema : {})
+              : fn.call(parent, Object.assign({}, schema && typeof schema === 'object' ? schema : {}, { pluginId })));
+        track(res);
+        return res;
       }
       return fn.apply(parent, callArgs);
     }
@@ -995,8 +1114,12 @@
         }
 
         if (msg.type === 'registerSettings') {
-          const handle = registerSettings(msg.spec);
-          if (msg.handleId) handles.set(msg.handleId, handle);
+          try {
+            const handle = registerSettings(msg.spec);
+            if (msg.handleId) handles.set(msg.handleId, handle);
+          } catch (err) {
+            recordError('registerSettings', err);
+          }
           return;
         }
 
@@ -1023,8 +1146,12 @@
                 }
               : undefined,
           });
-          const handle = registerCommand(spec);
-          if (msg.handleId) handles.set(msg.handleId, handle);
+          try {
+            const handle = registerCommand(spec);
+            if (msg.handleId) handles.set(msg.handleId, handle);
+          } catch (err) {
+            recordError('command:' + String((spec && spec.id) || ''), err);
+          }
           return;
         }
 
