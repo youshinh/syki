@@ -185,6 +185,32 @@ steps:
     path.join(REPO_ROOT, '.github', 'workflows', 'weekly-autotune.yml'),
     'utf8'
   );
+  assert.match(
+    autotune,
+    /^permissions:\r?\n  contents: read/m,
+    'weekly-autotune.yml must set top-level contents: read'
+  );
+  const autotunePreWriteMatch = /^jobs:\r?\n([\s\S]*?)(?=\r?\n  commit-autotune:)/m.exec(autotune);
+  assert.ok(
+    autotunePreWriteMatch,
+    'weekly-autotune.yml must define autotune before commit-autotune'
+  );
+  const autotunePreWriteBlock = autotunePreWriteMatch[1];
+  assert.match(
+    autotunePreWriteBlock,
+    /^  autotune:/m,
+    'weekly-autotune.yml must define autotune before commit-autotune'
+  );
+  assert.doesNotMatch(
+    autotunePreWriteBlock,
+    /contents:\s*write/,
+    'autotune job must remain read-only'
+  );
+  assert.match(
+    autotune,
+    /  commit-autotune:\r?\n    needs: autotune/,
+    'commit-autotune must depend on autotune'
+  );
   assert.match(autotune, /ROUNDS:\s*\$\{\{\s*github\.event\.inputs\.rounds\s*\}\}/);
   assert.match(autotune, /ITERATIONS:\s*\$\{\{\s*github\.event\.inputs\.iterations\s*\}\}/);
   assert.match(autotune, /\$env:ROUNDS/);

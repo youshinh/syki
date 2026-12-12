@@ -181,6 +181,16 @@ assert.ok(!/@container\b/i.test(cleanModals), 'modals.css must not use @containe
 assert.ok(!/:has\(/i.test(cleanModals), 'modals.css must not use :has() (Safari 15.6 compat)');
 assert.ok(!/color-mix\(/i.test(cleanModals), 'modals.css must not use color-mix() (Safari 15.6 compat)');
 assert.match(
+  cleanStyle,
+  /\.font-row,\s*\.settings-input-row\s*\{[^}]*display:\s*flex[^}]*flex-wrap:\s*wrap/s,
+  'style.css must define shared flex-wrap: wrap rules on .font-row and .settings-input-row'
+);
+assert.match(
+  cleanStyle,
+  /\.font-row\s+input,\s*\.settings-input-row\s+input,\s*\.settings-input-row\s+select\s*\{[^}]*flex:\s*1\s+1\s+140px[^}]*min-width:\s*0/s,
+  'style.css must set flex: 1 1 140px and min-width: 0 on .font-row and .settings-input-row inputs/selects'
+);
+assert.match(
   cleanModals,
   /\.settings-tab-picker\s*\{[^}]*display:\s*none/s,
   'modals.css must hide .settings-tab-picker above 640px'
@@ -199,6 +209,12 @@ assert.match(
   cleanModals,
   /@media\s*\(max-width:\s*640px\)\s*\{[\s\S]*?#settings-modal\s+\.settings-input-row,\s*#settings-modal\s+\.font-row,\s*#settings-modal\s+\.form-row\s*\{[^}]*flex-direction:\s*column[^}]*align-items:\s*stretch/s,
   'modals.css must stack .settings-input-row, .font-row, and .form-row at <= 640px'
+);
+const settingsModalHtml = readFileSync(path.join(repoRoot, 'frontend/partials/settings-modal.html'), 'utf8');
+const inputRowCount = (settingsModalHtml.match(/class="settings-input-row"/g) || []).length;
+assert.ok(
+  inputRowCount >= 6,
+  `frontend/partials/settings-modal.html must use .settings-input-row for input+button rows (found ${inputRowCount})`
 );
 
 console.log('PASS: shared target-size tokens, Safari 15.6 compatibility, and responsive overflow/reflow breakpoints verified.');

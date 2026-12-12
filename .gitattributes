@@ -1,2 +1,3 @@
 evals/fixtures/** -text
 *.jsonl text eol=lf
+.githooks/* text eol=lf

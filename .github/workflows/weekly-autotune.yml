@@ -26,8 +26,8 @@ jobs:
   autotune:
     runs-on: windows-latest
     timeout-minutes: 90
-    permissions:
-      contents: write
+    outputs:
+      improved: ${{ steps.check.outputs.improved }}
 
     steps:
       - name: Checkout
@@ -91,16 +91,15 @@ jobs:
           node tests/smoke/run.mjs --jobs 1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Commit & Push Adopted Params
+      - name: Upload Adopted Params Artifact
         if: steps.check.outputs.improved == 'true'
-        shell: pwsh
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add config/perf_params.json docs/tuning-history-v2.jsonl
-          git commit -m "perf(autotune): weekly zero-token parameter optimization"
-          git pull --rebase origin main
-          git push
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: weekly-autotune-adopted-${{ github.run_id }}
+          path: |
+            config/perf_params.json
+            docs/tuning-history-v2.jsonl
+          if-no-files-found: error
 
       - name: Upload Autotune Summary Artifact
         if: always()
@@ -111,3 +110,43 @@ jobs:
             autotune-summary.json
             docs/tuning-history-v2.jsonl
           if-no-files-found: ignore
+
+  commit-autotune:
+    needs: autotune
+    if: needs.autotune.outputs.improved == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+
+      - name: Download Adopted Params Artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: weekly-autotune-adopted-${{ github.run_id }}
+          path: autotune-adopted
+
+      - name: Commit & Push Adopted Params
+        shell: pwsh
+        run: |
+          Copy-Item -Path autotune-adopted/config/perf_params.json -Destination config/perf_params.json -Force
+          Copy-Item -Path autotune-adopted/docs/tuning-history-v2.jsonl -Destination docs/tuning-history-v2.jsonl -Force
+          Remove-Item -Recurse -Force autotune-adopted
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add config/perf_params.json docs/tuning-history-v2.jsonl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $staged = git diff --cached --name-only
+          if ($staged) {
+            git commit -m "perf(autotune): weekly zero-token parameter optimization"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            git pull --rebase origin main
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            git push
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }

@@ -486,6 +486,7 @@ details.ai-override-box > summary > span:first-child {
   #settings-modal .settings-input-row > input,
   #settings-modal .settings-input-row > select,
   #settings-modal .font-row > input {
+    flex: 0 0 auto;
     width: 100%;
     min-width: 0;
     box-sizing: border-box;

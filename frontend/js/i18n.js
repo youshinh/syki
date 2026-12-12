@@ -120,6 +120,13 @@ const I18N = {
     saveFailedTabTitle: "The last save of this note failed. Autosave is paused; press Ctrl+S or click Autosave: FAILED to Retry or Save as...",
     statEncodingTooltip: "File encoding (Click to choose)",
     encodingPopoverTitle: "Encoding",
+    statOverflowBtn: "Status ⋯",
+    statOverflowTitle: "Status options",
+    statOverflowHighContrast: "High Contrast",
+    statOverflowIme: "IME",
+    statOverflowPii: "PII Mask",
+    statOverflowAutosave: "Autosave",
+    statOverflowZoomResetAria: "{pct}, Reset zoom to 100%",
     // The AI item of the status bar and its popover (status_ai.js), and the toasts of the other status-bar toggles
     statAiNotSet: "AI: not set up",
     statAiLocal: "AI: local",
@@ -438,6 +445,16 @@ const I18N = {
     // Ask Bar (Ctrl+L)
     askKeysHint: "Enter to run, Alt+M to switch mode, Esc to close",
     inlinePromptBadgeHint: "Click or press Alt+M to switch between Ask and Rewrite mode",
+    askPresetChat: "Chat reply (Slack/Teams: concise, conversational, fast)",
+    askPresetEmail: "Business email (polite, formal structure)",
+    askPresetSummary: "Summary (3 bullet points, key takeaways)",
+    askPresetProofread: "Proofread & fix typos (natural phrasing)",
+    askPresetPolite: "Rewrite in a more polite tone",
+    askPresetCasual: "Rewrite in a casual, friendly tone",
+    askPresetMarkdown: "Structure as Markdown (headings, lists, tables)",
+    askPresetTranslateEn: "Translate to English (natural & business English)",
+    askPresetTranslateJa: "Translate to Japanese (natural Japanese)",
+    askSkillPrefix: "Skill:",
 
     // Rewrite Bar (Ctrl+K): replaces the selection/line in place, unlike Ctrl+L which inserts below
     rewritePlaceholder: "How to rewrite it (leave blank to just polish)...",
@@ -1635,6 +1652,13 @@ const I18N = {
     saveFailedTabTitle: "このノートの直近の保存に失敗しました。自動保存は一時停止中です。Ctrl+S または「自動保存: 失敗」をクリックして再試行・別名で保存できます。",
     statEncodingTooltip: "文字コード（クリックして選択）",
     encodingPopoverTitle: "文字コード",
+    statOverflowBtn: "ステータス ⋯",
+    statOverflowTitle: "ステータス設定",
+    statOverflowHighContrast: "ハイコントラスト",
+    statOverflowIme: "IME",
+    statOverflowPii: "機密マスキング",
+    statOverflowAutosave: "自動保存",
+    statOverflowZoomResetAria: "{pct}、ズームを100%にリセット",
     // ステータスバーの AI 項目とそのポップオーバー (status_ai.js)、ほかの切替ボタンのトースト
     statAiNotSet: "AI: 未設定",
     statAiLocal: "AI: ローカル",
@@ -1953,6 +1977,16 @@ const I18N = {
     // Ask Bar (Ctrl+L)
     askKeysHint: "Enterで実行、Alt+Mでモード切替、Escで閉じる",
     inlinePromptBadgeHint: "クリックまたは Alt+M で質問モードと書き直しモードを切り替え",
+    askPresetChat: "チャット返信用 (Slack/Teams: 簡潔・口語調・迅速)",
+    askPresetEmail: "ビジネスメール本文用 (敬語・礼儀・定型挨拶)",
+    askPresetSummary: "要約 (3箇条書き・重要エッセンス抽出)",
+    askPresetProofread: "文章校正・誤字脱字修正 (自然な日本語)",
+    askPresetPolite: "より丁寧な表現に書き直す",
+    askPresetCasual: "フランク・親しみやすい表現に書き直す",
+    askPresetMarkdown: "Markdown構造化 (見出し・箇条書き・表整形)",
+    askPresetTranslateEn: "英語に翻訳 (自然な英語・ビジネス英語)",
+    askPresetTranslateJa: "日本語に翻訳 (自然な日本語)",
+    askSkillPrefix: "スキル:",
 
     // Rewrite Bar (Ctrl+K): Ctrl+Lと違い、選択範囲・現在行をその場で置き換える
     rewritePlaceholder: "書き直し方の指示（空欄で自然に整える）...",
