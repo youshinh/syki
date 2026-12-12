@@ -6388,41 +6388,6 @@
     }
   }
 
-  function applyPiiMaskWithSpans(raw, llmCfg, externalSpans) {
-    if (!raw || !window.PiiMasker || !isCloudEndpoint(llmCfg)) {
-      return { prompt: raw, mappings: null, cancelled: false };
-    }
-    const { settings, enabledCategories } = getActivePiiMaskConfig();
-    if (settings && settings.enabled === false) {
-      return { prompt: raw, mappings: null, cancelled: false };
-    }
-    const customEntries = typeof window.localStorage !== 'undefined'
-      ? window.PiiMasker.loadDictionary(window.localStorage)
-      : [];
-    const spans = Array.isArray(externalSpans) ? externalSpans : [];
-    const res = window.PiiMasker.maskText(raw, {
-      customEntries,
-      enabledCategories,
-      externalSpans: spans
-    });
-    if (!res || !res.hitCount) {
-      return { prompt: raw, mappings: null, cancelled: false };
-    }
-    const mappings = Array.isArray(res.mappings) ? res.mappings : [];
-    const formatPiiCount = (n) => t(n === 1 ? 'piiConfirmItemOne' : 'piiConfirmItemMany', { count: n });
-    const previewLines = mappings.slice(0, 8).map((m) => `- ${m.token} ← ${m.original} (${formatPiiCount(m.count)})`);
-    if (mappings.length > 8) previewLines.push(t('piiConfirmMoreItems', { count: mappings.length - 8 }));
-    if (res.hitCount > mappings.reduce((acc, m) => acc + (m.count || 0), 0)) {
-      previewLines.push(t('piiConfirmIrreversibleFallback'));
-    }
-    const msg = t('piiConfirmFallbackPrompt', { count: res.hitCount, preview: previewLines.join('\n') });
-    if (typeof window.confirm === 'function' && !window.confirm(msg)) {
-      return { prompt: raw, mappings: null, cancelled: true };
-    }
-    const preservationNote = '\n\n[Important: Keep all [[...]] anonymized placeholder tokens (e.g. [[ORG_A]], [[PER_A]]) verbatim in your response without translating, altering, or omitting them.]';
-    return { prompt: res.maskedText + preservationNote, mappings, cancelled: false };
-  }
-
   function computePayloadFnv1a64(text) {
     const str = String(text == null ? '' : text);
     if (window.EditLedger && typeof window.EditLedger.fnv1a64 === 'function') {
@@ -6436,31 +6401,6 @@
       h = (h * prime) & mask;
     }
     return h.toString(16).padStart(16, '0');
-  }
-
-  function preparePromptWithPiiMask(promptPayload, llmCfg, externalSpans) {
-    const raw = String(promptPayload == null ? '' : promptPayload);
-    if (!raw || !window.PiiMasker || !isCloudEndpoint(llmCfg)) {
-      return { prompt: raw, mappings: null, cancelled: false };
-    }
-    let syncSpans = Array.isArray(externalSpans) ? externalSpans : [];
-    const { settings, enabledCategories } = getActivePiiMaskConfig();
-    if (settings && settings.enabled === false) {
-      return { prompt: raw, mappings: null, cancelled: false };
-    }
-    if (syncSpans.length === 0 && typeof window.sykiPiiExtractor === 'function') {
-      if (window.PiiMasker.needsLayer2Model(enabledCategories)) {
-        try {
-          const maybe = window.sykiPiiExtractor(raw, enabledCategories);
-          if (Array.isArray(maybe)) syncSpans = maybe;
-        } catch (e) {
-          const errMsg = e && e.message ? e.message : String(e || 'Layer 2 PII extraction failed');
-          console.warn('Layer 2 PII extraction failed (Fail-Closed):', errMsg);
-          return { prompt: raw, mappings: null, cancelled: true, error: errMsg };
-        }
-      }
-    }
-    return applyPiiMaskWithSpans(raw, llmCfg, syncSpans);
   }
 
   function formatPiiDestinationLabel(llmCfg) {
@@ -8508,12 +8448,6 @@
     return true;
   }
 
-  function toggleEncoding() {
-    const tab = getActiveTab();
-    if (!tab) return;
-    setEncoding((tab.encoding === 'UTF-8') ? 'Shift_JIS' : 'UTF-8');
-  }
-
   // The AI item of the status bar (its label and its popover of switches) follows the config; see status_ai.js.
   // Before status_ai.js is lazy-loaded, update the #stat-ai badge directly so startup and live language switches stay accurate.
   function refreshStatusAI() {
@@ -8797,14 +8731,6 @@
 
   function suggestionsKeyLabel() {
     return isMac ? 'Cmd+J' : 'Ctrl+J';
-  }
-
-  function toggleSuggestions() {
-    setActionMode(actionMode() === 'off' ? 'auto' : 'off');
-  }
-
-  function toggleSuggestionsManual() {
-    setActionMode(actionMode() === 'manual' ? 'auto' : 'manual');
   }
 
   // The AI item of the status bar (status_ai.js): the popover holds Text prediction, Suggestions and Voice tidy-up as switches,
@@ -11646,20 +11572,6 @@
     return CLI_PRESET_SNIPPETS.map((p) => ({ value: p.value, label: cliPresetLabel(p.label) }));
   }
 
-  // 'win' / 'unix': which variant of a command snippet suits the shell the bar runs commands through.
-  function currentCommandOs() {
-    const os = String((platformCapabilities && platformCapabilities.os) || '').toLowerCase();
-    if (os === 'windows' || os === 'win32') return 'win';
-    if (os === 'darwin' || os === 'linux') return 'unix';
-    if (isMac) return 'unix';
-    if (typeof window !== 'undefined' && window.SykiPlatform && typeof window.SykiPlatform.isWindows === 'boolean') {
-      return window.SykiPlatform.isWindows ? 'win' : 'unix';
-    }
-    return (typeof navigator !== 'undefined' && !!navigator && /win/i.test((navigator.userAgentData && navigator.userAgentData.platform) || navigator.userAgent || '')) ? 'win' : 'unix';
-  }
-
-  function refreshCommandUserSnippets() {}
-
   function commandPresetItems() {
     return cliPresetSnippets();
   }
@@ -11804,7 +11716,6 @@
   // The preset list belongs to the manual mode: rebuilt whenever that mode is shown.
   function refreshCommandPresets() {
     refreshCliSnippetsDatalist();
-    refreshCommandUserSnippets();
   }
 
   // Badge click and Alt+M: switch between the manual and the AI mode (ignored while a command runs or is generated).
@@ -18995,10 +18906,6 @@ OUTPUT FORMAT:
   // The provider the last detection found ('' = none we know), null = no line is showing. A var, not a let: applyLanguage()
   // reads it through renderProviderDetectLine(), and it may run before this line has.
   var lastDetectedProvider = null;
-  function updateLLMProviderDetection() {
-    const ctrl = ensureSettingsModal();
-    if (ctrl) return ctrl.updateProviderDetection();
-  }
 
   // Writes the protocol line from the provider that was detected last, so that a change of the UI language can write it
   // again without asking the backend. Does nothing while no protocol has been detected.
