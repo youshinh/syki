@@ -128,6 +128,14 @@
   // card's tokens (css/tokens.css: --bg-mermaid-dark, --mermaid-primary, --text-mermaid-dark), read by the caller from the page,
   // because Mermaid parses colours itself (it derives lighter and darker shades) and cannot take var(). Without `palette`
   // (a caller that has no page) the dark tone leaves them to Mermaid's own dark theme.
+  function resolveSurfaceSelection(tone, bgStyle) {
+    const bg = normalizeBgStyle(bgStyle);
+    if (bg !== 'auto') return bg;
+    const t = normalizeTone(tone);
+    if (t === 'dark' || t === 'light') return t;
+    return 'auto';
+  }
+
   function resolveEffectiveTone(tone, look, styleOpts) {
     const base = resolveTone(tone, look);
     const bg = styleOpts ? normalizeBgStyle(styleOpts.bgStyle) : 'auto';
@@ -177,60 +185,122 @@
     return classes;
   }
 
-  const TONE_ICON =
-    '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" ' +
+  const STYLE_ICON =
+    '<svg class="mermaid-header-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" ' +
     'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-    '<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg>';
+    '<line x1="4" y1="7" x2="20" y2="7"/><circle cx="9" cy="7" r="2" fill="currentColor"/>' +
+    '<line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2" fill="currentColor"/>' +
+    '<line x1="4" y1="17" x2="20" y2="17"/><circle cx="10" cy="17" r="2" fill="currentColor"/>' +
+    '</svg>';
 
   const COPY_ICON =
-    '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" ' +
+    '<svg class="mermaid-header-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" ' +
     'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
     '<rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>' +
     '<path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>' +
     '</svg>';
 
   const SAVE_ICON =
-    '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" ' +
+    '<svg class="mermaid-header-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" ' +
     'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
     '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>' +
     '<polyline points="7 10 12 15 17 10"/>' +
     '<line x1="12" y1="15" x2="12" y2="3"/>' +
     '</svg>';
 
-  const DIR_TD_ICON =
-    '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" ' +
-    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-    '<line x1="12" y1="4" x2="12" y2="20"/>' +
-    '<polyline points="8 8 12 4 16 8"/>' +
-    '<polyline points="8 16 12 20 16 16"/>' +
-    '</svg>';
+  let activePopoverClose = null;
+  let popoverSeq = 0;
 
-  const DIR_LR_ICON =
-    '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" ' +
-    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-    '<line x1="4" y1="12" x2="20" y2="12"/>' +
-    '<polyline points="8 8 4 12 8 16"/>' +
-    '<polyline points="16 8 20 12 16 16"/>' +
-    '</svg>';
+  function closeActivePopover(returnFocus) {
+    if (typeof activePopoverClose === 'function') {
+      const fn = activePopoverClose;
+      activePopoverClose = null;
+      fn(Boolean(returnFocus));
+    }
+  }
 
-  const TEXT_STYLE_ICON =
-    '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" ' +
-    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-    '<polyline points="4 7 4 4 20 4 20 7"/>' +
-    '<line x1="9" y1="20" x2="15" y2="20"/>' +
-    '<line x1="12" y1="4" x2="12" y2="20"/>' +
-    '</svg>';
+  function buildHeaderButton(doc, className, iconSvg, label, title, onClick) {
+    const btn = doc.createElement('button');
+    btn.type = 'button';
+    btn.className = 'mermaid-header-btn ' + className;
+    if (title) btn.title = title;
+    btn.setAttribute('aria-label', title || label);
+    btn.innerHTML = iconSvg;
+    const textSpan = doc.createElement('span');
+    textSpan.className = 'mermaid-header-btn-label';
+    textSpan.textContent = label;
+    btn.appendChild(textSpan);
+    if (typeof onClick === 'function') {
+      btn.addEventListener('click', function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        onClick(e, btn);
+      });
+    }
+    return btn;
+  }
 
-  const BG_STYLE_ICON =
-    '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" ' +
-    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-    '<rect x="3" y="3" width="18" height="18" rx="2"/>' +
-    '<line x1="3" y1="12" x2="21" y2="12"/>' +
-    '<line x1="12" y1="3" x2="12" y2="21"/>' +
-    '</svg>';
+  function clampPopoverToBounds(popover, container, doc) {
+    if (!popover || !popover.style || typeof popover.getBoundingClientRect !== 'function') return;
+    popover.style.right = '0px';
+    popover.style.left = 'auto';
+    const boundsEl = (container && typeof container.closest === 'function' &&
+      container.closest('#preview-pane, #secondary-preview-pane, .agent-mermaid-body')) ||
+      (doc && doc.documentElement);
+    if (!boundsEl || typeof boundsEl.getBoundingClientRect !== 'function') return;
+    const pad = 8;
+    const popRect = popover.getBoundingClientRect();
+    const boundsRect = boundsEl.getBoundingClientRect();
+    if (!popRect.width || !boundsRect.width) return;
+    if (popRect.left < boundsRect.left + pad) {
+      const shiftRight = (boundsRect.left + pad) - popRect.left;
+      popover.style.right = (-shiftRight) + 'px';
+    } else if (popRect.right > boundsRect.right - pad) {
+      const shiftLeft = popRect.right - (boundsRect.right - pad);
+      popover.style.right = shiftLeft + 'px';
+    }
+  }
 
-  // Turns the <pre> that held the diagram source into the diagram's card and gives it action buttons.
-  // extraActions: { copyTitle, onCopy, saveTitle, onSave, dirTitle, flowDirection, onDirection, textTitle, textStyle, onTextStyle, bgTitle, bgStyle, onBackground }
+  function buildPillGroup(doc, groupId, groupLabel, options, activeValue, onSelect, closeFn) {
+    const section = doc.createElement('div');
+    section.className = 'mermaid-style-group';
+    section.setAttribute('role', 'group');
+    section.setAttribute('aria-labelledby', groupId);
+
+    const heading = doc.createElement('div');
+    heading.className = 'mermaid-style-group-label';
+    heading.id = groupId;
+    heading.textContent = groupLabel;
+    section.appendChild(heading);
+
+    const pillsWrap = doc.createElement('div');
+    pillsWrap.className = 'mermaid-style-pills';
+    const buttons = [];
+
+    options.forEach(function (opt) {
+      const pill = doc.createElement('button');
+      pill.type = 'button';
+      const isSelected = opt.value === activeValue;
+      pill.className = 'mermaid-style-pill' + (isSelected ? ' is-active' : '');
+      pill.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
+      pill.setAttribute('data-style-value', opt.value);
+      pill.textContent = opt.label;
+      pill.addEventListener('click', function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        closeFn(false);
+        if (typeof onSelect === 'function') onSelect(opt.value);
+      });
+      pillsWrap.appendChild(pill);
+      buttons.push(pill);
+    });
+
+    section.appendChild(pillsWrap);
+    return { section: section, buttons: buttons };
+  }
+
+  // Turns the <pre> that held the diagram source into the diagram's card with a dedicated header bar
+  // in normal document flow and an anchored Style popover.
   function decorate(container, tone, title, onFlip, look, extraActions) {
     if (!container) return;
     container.classList.remove(
@@ -238,126 +308,296 @@
       'mermaid-bg-light', 'mermaid-bg-dark', 'mermaid-bg-grid', 'mermaid-bg-transparent',
       'mermaid-text-large', 'mermaid-text-bold', 'mermaid-text-mono', 'mermaid-text-accent'
     );
-    const styleOpts = extraActions ? { textStyle: extraActions.textStyle, bgStyle: extraActions.bgStyle } : null;
+    const opts = extraActions || {};
+    const styleOpts = extraActions ? { textStyle: opts.textStyle, bgStyle: opts.bgStyle } : null;
     cardClasses(tone, look, styleOpts).forEach(function (c) { container.classList.add(c); });
     const doc = container.ownerDocument;
 
-    const toneBtn = doc.createElement('button');
-    toneBtn.type = 'button';
-    toneBtn.className = 'mermaid-tone-btn' + (extraActions ? ' mermaid-action-btn' : '');
-    toneBtn.title = title;
-    toneBtn.setAttribute('aria-label', title);
-    toneBtn.innerHTML = TONE_ICON;
-    toneBtn.addEventListener('click', function (e) {
-      e.preventDefault();
-      e.stopPropagation();
-      onFlip();
-    });
+    if (typeof container.querySelector === 'function') {
+      const oldHeader = container.querySelector('.mermaid-card-header');
+      if (oldHeader && typeof oldHeader.remove === 'function') oldHeader.remove();
+      const oldActions = container.querySelector('.mermaid-card-actions');
+      if (oldActions && typeof oldActions.remove === 'function') oldActions.remove();
+    }
 
-    const hasExtraBar = Boolean(
-      extraActions && (
-        extraActions.onCopy ||
-        extraActions.onSave ||
-        extraActions.onDirection ||
-        extraActions.onTextStyle ||
-        extraActions.onBackground
-      )
+    let bodyEl = typeof container.querySelector === 'function' ? container.querySelector('.mermaid-card-body') : null;
+    if (!bodyEl) {
+      bodyEl = doc.createElement('div');
+      bodyEl.className = 'mermaid-card-body';
+      if ('firstChild' in container) {
+        while (container.firstChild) {
+          bodyEl.appendChild(container.firstChild);
+        }
+      }
+      container.appendChild(bodyEl);
+    }
+
+    const header = doc.createElement('div');
+    header.className = 'mermaid-card-header';
+
+    const caption = doc.createElement('span');
+    caption.className = 'mermaid-card-caption';
+    caption.textContent = opts.caption || 'Mermaid';
+    header.appendChild(caption);
+
+    const actionsRow = doc.createElement('div');
+    actionsRow.className = 'mermaid-card-header-actions';
+
+    const hasPopoverControls = Boolean(
+      opts.onSelectSurface || opts.onSelectTextStyle || opts.onSelectFlowDirection || typeof onFlip === 'function'
     );
 
-    if (hasExtraBar) {
-      if (typeof container.querySelector === 'function') {
-        const oldActions = container.querySelector('.mermaid-card-actions');
-        if (oldActions && typeof oldActions.remove === 'function') oldActions.remove();
+    if (hasPopoverControls) {
+      const anchor = doc.createElement('div');
+      anchor.className = 'mermaid-style-anchor';
+
+      const popId = 'mermaid-style-popover-' + (++popoverSeq);
+      const popover = doc.createElement('div');
+      popover.className = 'mermaid-style-popover';
+      popover.id = popId;
+      popover.setAttribute('role', 'dialog');
+      popover.setAttribute('aria-label', opts.styleTitle || title || 'Diagram style options');
+      popover.hidden = true;
+
+      let isOpen = false;
+      let docKeyHandler = null;
+      let docClickHandler = null;
+      let styleBtn = null;
+      const groupRows = [];
+
+      const detachDocListeners = function () {
+        if (doc && typeof doc.removeEventListener === 'function') {
+          if (docKeyHandler) doc.removeEventListener('keydown', docKeyHandler, true);
+          if (docClickHandler) doc.removeEventListener('mousedown', docClickHandler, true);
+        }
+        docKeyHandler = null;
+        docClickHandler = null;
+      };
+
+      const closePopover = function (returnFocus) {
+        if (!isOpen) return;
+        isOpen = false;
+        popover.hidden = true;
+        if (styleBtn) {
+          styleBtn.setAttribute('aria-expanded', 'false');
+          if (styleBtn.classList) styleBtn.classList.remove('is-open');
+        }
+        detachDocListeners();
+        if (activePopoverClose === closePopover) activePopoverClose = null;
+        if (returnFocus && styleBtn && typeof styleBtn.focus === 'function') {
+          styleBtn.focus();
+        }
+      };
+
+      const surfaceLabels = opts.surfaceLabels || {};
+      const activeSurface = opts.surface || resolveSurfaceSelection(tone, opts.bgStyle);
+      const surfaceHandler = opts.onSelectSurface || (typeof onFlip === 'function' ? function () { onFlip(); } : null);
+      if (surfaceHandler) {
+        const gSurface = buildPillGroup(
+          doc,
+          popId + '-surface',
+          opts.surfaceLabel || 'Surface',
+          [
+            { value: 'auto', label: surfaceLabels.auto || 'Auto' },
+            { value: 'light', label: surfaceLabels.light || 'Light' },
+            { value: 'dark', label: surfaceLabels.dark || 'Dark' },
+            { value: 'grid', label: surfaceLabels.grid || 'Grid' },
+            { value: 'transparent', label: surfaceLabels.transparent || 'Transparent' }
+          ],
+          activeSurface,
+          surfaceHandler,
+          closePopover
+        );
+        popover.appendChild(gSurface.section);
+        groupRows.push(gSurface.buttons);
       }
 
-      const actionsBar = doc.createElement('div');
-      actionsBar.className = 'mermaid-card-actions';
+      if (opts.onSelectTextStyle) {
+        const textLabels = opts.textLabels || {};
+        const activeText = normalizeTextStyle(opts.textStyle);
+        const gText = buildPillGroup(
+          doc,
+          popId + '-text',
+          opts.textLabel || 'Text',
+          [
+            { value: 'default', label: textLabels.default || 'Default' },
+            { value: 'large', label: textLabels.large || 'Large' },
+            { value: 'bold', label: textLabels.bold || 'High contrast' },
+            { value: 'mono', label: textLabels.mono || 'Monospace' },
+            { value: 'accent', label: textLabels.accent || 'Accent color' }
+          ],
+          activeText,
+          opts.onSelectTextStyle,
+          closePopover
+        );
+        popover.appendChild(gText.section);
+        groupRows.push(gText.buttons);
+      }
 
-      if (extraActions.onDirection) {
-        const dirBtn = doc.createElement('button');
-        dirBtn.type = 'button';
-        dirBtn.className = 'mermaid-action-btn mermaid-dir-btn';
-        const activeDir = normalizeFlowDirection(extraActions.flowDirection);
-        dirBtn.title = extraActions.dirTitle || 'Switch flow direction (Vertical / Horizontal)';
-        dirBtn.setAttribute('aria-label', dirBtn.title);
-        dirBtn.setAttribute('data-flow-dir', activeDir);
-        dirBtn.innerHTML = activeDir === 'LR' ? DIR_LR_ICON : DIR_TD_ICON;
-        dirBtn.addEventListener('click', function (e) {
+      if (opts.isFlowchart && opts.onSelectFlowDirection) {
+        const flowLabels = opts.flowLabels || {};
+        const activeFlow = normalizeFlowDirection(opts.flowDirection);
+        const gFlow = buildPillGroup(
+          doc,
+          popId + '-flow',
+          opts.flowLabel || 'Flow',
+          [
+            { value: 'auto', label: flowLabels.auto || 'Auto' },
+            { value: 'TD', label: flowLabels.TD || 'Vertical (TD)' },
+            { value: 'LR', label: flowLabels.LR || 'Horizontal (LR)' }
+          ],
+          activeFlow,
+          opts.onSelectFlowDirection,
+          closePopover
+        );
+        popover.appendChild(gFlow.section);
+        groupRows.push(gFlow.buttons);
+      }
+
+      const note = doc.createElement('div');
+      note.className = 'mermaid-style-note';
+      note.textContent = opts.scopeNote || 'Applies to all preview diagrams';
+      popover.appendChild(note);
+
+      popover.addEventListener('keydown', function (e) {
+        if (!e || !e.key) return;
+        if (e.key === 'Escape') {
           e.preventDefault();
           e.stopPropagation();
-          extraActions.onDirection();
-        });
-        actionsBar.appendChild(dirBtn);
-      }
-
-      if (extraActions.onTextStyle) {
-        const textBtn = doc.createElement('button');
-        textBtn.type = 'button';
-        textBtn.className = 'mermaid-action-btn mermaid-text-btn';
-        const activeText = normalizeTextStyle(extraActions.textStyle);
-        textBtn.title = extraActions.textTitle || 'Switch diagram text style';
-        textBtn.setAttribute('aria-label', textBtn.title);
-        textBtn.setAttribute('data-text-style', activeText);
-        textBtn.innerHTML = TEXT_STYLE_ICON;
-        textBtn.addEventListener('click', function (e) {
+          closePopover(true);
+          return;
+        }
+        const target = e.target;
+        let rowIdx = -1;
+        let colIdx = -1;
+        for (let r = 0; r < groupRows.length; r++) {
+          const idx = groupRows[r].indexOf(target);
+          if (idx >= 0) { rowIdx = r; colIdx = idx; break; }
+        }
+        if (rowIdx < 0) return;
+        const row = groupRows[rowIdx];
+        let nextBtn = null;
+        if (e.key === 'ArrowRight') {
+          nextBtn = row[(colIdx + 1) % row.length];
+        } else if (e.key === 'ArrowLeft') {
+          nextBtn = row[(colIdx - 1 + row.length) % row.length];
+        } else if (e.key === 'Home') {
+          nextBtn = row[0];
+        } else if (e.key === 'End') {
+          nextBtn = row[row.length - 1];
+        } else if (e.key === 'ArrowDown' && groupRows.length > 1) {
+          const nextRow = groupRows[(rowIdx + 1) % groupRows.length];
+          nextBtn = nextRow.find(function (b) { return b.getAttribute && b.getAttribute('aria-pressed') === 'true'; }) || nextRow[0];
+        } else if (e.key === 'ArrowUp' && groupRows.length > 1) {
+          const prevRow = groupRows[(rowIdx - 1 + groupRows.length) % groupRows.length];
+          nextBtn = prevRow.find(function (b) { return b.getAttribute && b.getAttribute('aria-pressed') === 'true'; }) || prevRow[0];
+        }
+        if (nextBtn && typeof nextBtn.focus === 'function') {
           e.preventDefault();
-          e.stopPropagation();
-          extraActions.onTextStyle();
-        });
-        actionsBar.appendChild(textBtn);
-      }
+          nextBtn.focus();
+        }
+      });
 
-      if (extraActions.onBackground) {
-        const bgBtn = doc.createElement('button');
-        bgBtn.type = 'button';
-        bgBtn.className = 'mermaid-action-btn mermaid-bg-btn';
-        const activeBg = normalizeBgStyle(extraActions.bgStyle);
-        bgBtn.title = extraActions.bgTitle || 'Switch diagram background';
-        bgBtn.setAttribute('aria-label', bgBtn.title);
-        bgBtn.setAttribute('data-bg-style', activeBg);
-        bgBtn.innerHTML = BG_STYLE_ICON;
-        bgBtn.addEventListener('click', function (e) {
-          e.preventDefault();
-          e.stopPropagation();
-          extraActions.onBackground();
-        });
-        actionsBar.appendChild(bgBtn);
-      }
+      const openPopover = function () {
+        closeActivePopover(false);
+        isOpen = true;
+        popover.hidden = false;
+        if (styleBtn) {
+          styleBtn.setAttribute('aria-expanded', 'true');
+          if (styleBtn.classList) styleBtn.classList.add('is-open');
+        }
+        clampPopoverToBounds(popover, container, doc);
+        activePopoverClose = closePopover;
 
-      if (extraActions.onCopy) {
-        const copyBtn = doc.createElement('button');
-        copyBtn.type = 'button';
-        copyBtn.className = 'mermaid-action-btn';
-        copyBtn.title = extraActions.copyTitle || 'Copy as image';
-        copyBtn.setAttribute('aria-label', copyBtn.title);
-        copyBtn.innerHTML = COPY_ICON;
-        copyBtn.addEventListener('click', function (e) {
-          e.preventDefault();
-          e.stopPropagation();
-          extraActions.onCopy();
-        });
-        actionsBar.appendChild(copyBtn);
-      }
+        if (doc && typeof doc.addEventListener === 'function') {
+          docKeyHandler = function (e) {
+            if (e && e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              closePopover(true);
+            }
+          };
+          docClickHandler = function (e) {
+            const target = e && e.target;
+            if (popover.isConnected === false) {
+              closePopover(false);
+              return;
+            }
+            const inPop = typeof popover.contains === 'function' && target ? popover.contains(target) : false;
+            const inBtn = styleBtn && typeof styleBtn.contains === 'function' && target ? styleBtn.contains(target) : (target === styleBtn);
+            if (!inPop && !inBtn) {
+              closePopover(false);
+            }
+          };
+          doc.addEventListener('keydown', docKeyHandler, true);
+          doc.addEventListener('mousedown', docClickHandler, true);
+        }
 
-      if (extraActions.onSave) {
-        const saveBtn = doc.createElement('button');
-        saveBtn.type = 'button';
-        saveBtn.className = 'mermaid-action-btn';
-        saveBtn.title = extraActions.saveTitle || 'Save as image';
-        saveBtn.setAttribute('aria-label', saveBtn.title);
-        saveBtn.innerHTML = SAVE_ICON;
-        saveBtn.addEventListener('click', function (e) {
-          e.preventDefault();
-          e.stopPropagation();
-          extraActions.onSave();
-        });
-        actionsBar.appendChild(saveBtn);
-      }
+        const firstRow = groupRows[0] || [];
+        const focusTarget = firstRow.find(function (b) {
+          return b.getAttribute && b.getAttribute('aria-pressed') === 'true';
+        }) || firstRow[0];
+        if (focusTarget && typeof focusTarget.focus === 'function') {
+          focusTarget.focus();
+        }
+      };
 
-      actionsBar.appendChild(toneBtn);
-      container.appendChild(actionsBar);
+      styleBtn = buildHeaderButton(
+        doc,
+        'mermaid-style-btn',
+        STYLE_ICON,
+        opts.styleLabel || 'Style',
+        opts.styleTitle || title || 'Diagram style options',
+        function () {
+          if (isOpen) {
+            closePopover(false);
+          } else {
+            openPopover();
+          }
+        }
+      );
+      styleBtn.setAttribute('aria-haspopup', 'dialog');
+      styleBtn.setAttribute('aria-expanded', 'false');
+      styleBtn.setAttribute('aria-controls', popId);
+
+      anchor.appendChild(styleBtn);
+      anchor.appendChild(popover);
+      actionsRow.appendChild(anchor);
+    }
+
+    if (opts.onCopy) {
+      actionsRow.appendChild(
+        buildHeaderButton(
+          doc,
+          'mermaid-copy-btn',
+          COPY_ICON,
+          opts.copyLabel || 'Copy PNG',
+          opts.copyTitle || 'Copy diagram as PNG image to clipboard',
+          function () { opts.onCopy(); }
+        )
+      );
+    }
+
+    if (opts.onSave) {
+      actionsRow.appendChild(
+        buildHeaderButton(
+          doc,
+          'mermaid-save-btn',
+          SAVE_ICON,
+          opts.saveLabel || 'Save PNG',
+          opts.saveTitle || 'Save diagram as PNG file',
+          function () { opts.onSave(); }
+        )
+      );
+    }
+
+    header.appendChild(actionsRow);
+    if (typeof container.insertBefore === 'function' && bodyEl.parentNode === container) {
+      container.insertBefore(header, bodyEl);
+    } else if (typeof container.insertBefore === 'function' && container.firstChild) {
+      container.insertBefore(header, container.firstChild);
     } else {
-      container.appendChild(toneBtn);
+      container.appendChild(header);
     }
   }
 
@@ -562,6 +802,7 @@
     BG_STYLES: BG_STYLES,
     normalizeTone: normalizeTone,
     resolveTone: resolveTone,
+    resolveSurfaceSelection: resolveSurfaceSelection,
     resolveEffectiveTone: resolveEffectiveTone,
     toneToSave: toneToSave,
     flipTone: flipTone,

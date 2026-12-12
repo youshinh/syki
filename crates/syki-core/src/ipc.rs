@@ -507,14 +507,6 @@ pub fn build_plugin_rpc_envelope(
     }
 }
 
-/// Returns true if `method` is one of the plugin JSON-RPC methods.
-pub fn is_plugin_rpc_method(method: &str) -> bool {
-    matches!(
-        method,
-        METHOD_PLUGIN_LIST | METHOD_PLUGIN_STATUS | METHOD_PLUGIN_RELOAD | METHOD_PLUGIN_RUN
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -609,16 +601,5 @@ mod tests {
 
         let visible_env = build_plugin_rpc_envelope("tok", METHOD_PLUGIN_RUN, json!({}), false);
         assert!(!visible_env.headless);
-    }
-
-    #[test]
-    fn is_plugin_rpc_method_matches_only_plugin_methods() {
-        assert!(is_plugin_rpc_method(METHOD_PLUGIN_LIST));
-        assert!(is_plugin_rpc_method(METHOD_PLUGIN_STATUS));
-        assert!(is_plugin_rpc_method(METHOD_PLUGIN_RELOAD));
-        assert!(is_plugin_rpc_method(METHOD_PLUGIN_RUN));
-        assert!(!is_plugin_rpc_method("ui.activate"));
-        assert!(!is_plugin_rpc_method("plugin.unknown"));
-        assert!(!is_plugin_rpc_method(""));
     }
 }

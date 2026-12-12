@@ -42,6 +42,7 @@
     'openFolder',
     'scanFolderFiles',
     'readFileByPath',
+    'checkFilesDiskSig',
     'saveFile',
     'saveFileAs',
     'saveFileChecked',

@@ -253,15 +253,15 @@
           <label class="visually-hidden" for="inline-prompt-input" data-i18n="badgeAsk">Ask</label>
           <input type="text" id="inline-prompt-input" list="inline-prompt-suggestions" placeholder="Ask AI: summarize, translate, rewrite... (Enter to run, Esc to close)" data-i18n-placeholder="inlinePromptPlaceholder" spellcheck="false">
           <datalist id="inline-prompt-suggestions">
-            <option value="/chat">チャット返信用 (Slack/Teams: 簡潔・口語調・迅速)</option>
-            <option value="/email">ビジネスメール本文用 (敬語・礼儀・定型挨拶)</option>
-            <option value="/summary">要約 (3箇条書き・重要エッセンス抽出)</option>
-            <option value="/proofread">文章校正・誤字脱字修正 (自然な日本語)</option>
-            <option value="/polite">より丁寧な表現に書き直す</option>
-            <option value="/casual">フランク・親しみやすい表現に書き直す</option>
-            <option value="/markdown">Markdown構造化 (見出し・箇条書き・表整形)</option>
-            <option value="/translate-en">英語に翻訳 (自然な英語・ビジネス英語)</option>
-            <option value="/translate-ja">日本語に翻訳 (自然な日本語)</option>
+            <option value="/chat" data-i18n="askPresetChat">Chat reply (Slack/Teams: concise, conversational, fast)</option>
+            <option value="/email" data-i18n="askPresetEmail">Business email (polite, formal structure)</option>
+            <option value="/summary" data-i18n="askPresetSummary">Summary (3 bullet points, key takeaways)</option>
+            <option value="/proofread" data-i18n="askPresetProofread">Proofread &amp; fix typos (natural phrasing)</option>
+            <option value="/polite" data-i18n="askPresetPolite">Rewrite in a more polite tone</option>
+            <option value="/casual" data-i18n="askPresetCasual">Rewrite in a casual, friendly tone</option>
+            <option value="/markdown" data-i18n="askPresetMarkdown">Structure as Markdown (headings, lists, tables)</option>
+            <option value="/translate-en" data-i18n="askPresetTranslateEn">Translate to English (natural &amp; business English)</option>
+            <option value="/translate-ja" data-i18n="askPresetTranslateJa">Translate to Japanese (natural Japanese)</option>
           </datalist>
           <button id="btn-inline-prompt-send" data-i18n-title="tipRunEnter" class="btn-action" data-i18n="btnRunAI" title="Run (Enter)">Run</button>
           <button id="btn-inline-prompt-close" data-i18n-title="tipCloseEsc" class="btn-icon" title="Close (Esc)">✕</button>
@@ -519,7 +519,7 @@
       <div class="status-right">
         <!-- Every item on the right is a real <button> (a 24px target, in the Tab order). The AI item (status_ai.js) groups Text prediction / Suggestions / Voice tidy-up behind one popover and says which model answers. -->
         <div id="stat-recording" class="clickable-badge recording-status hidden" role="group" title="Recording. Click to stop (Esc discards)" data-i18n-title="voiceStatusTitle"><span class="rec-dot" aria-hidden="true"></span><span class="rec-label"></span><span class="rec-time"></span><span class="rec-mode"></span><button type="button" class="rec-split" aria-label="Split and continue" data-i18n-title="voiceSplitTitle"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" y1="5" x2="6" y2="19"/><polyline points="11 7 18 12 11 17"/></svg></button><button type="button" class="rec-stop" aria-label="Stop" data-i18n-title="voiceStopTitle"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg></button></div>
-        <button type="button" id="stat-tasks" class="clickable-badge hidden" data-i18n-title="taskListTitle" title="Task list (Alt+T)"><span class="task-badge-spinner"></span><span id="stat-tasks-count">実行中: 0件</span></button>
+        <button type="button" id="stat-tasks" class="clickable-badge hidden" data-i18n-title="taskListTitle" title="Task list (Alt+T)"><span class="task-badge-spinner"></span><span id="stat-tasks-count">Running: 0</span></button>
         <button type="button" id="stat-high-contrast" class="clickable-badge status-high-contrast status-action-secondary hidden" aria-pressed="false" data-i18n-title="statHighContrastTooltip" title="High Contrast mode is off (Click to toggle)">High Contrast: OFF</button>
         <button type="button" id="stat-zoom" class="clickable-badge status-action-secondary" aria-haspopup="dialog" aria-expanded="false" aria-controls="zoom-popover" data-i18n-title="statZoomTooltip" title="Zoom level (Click to reset)">100%</button>
         <button type="button" id="stat-ime" class="clickable-badge status-action-secondary" style="display: none;" aria-pressed="true" data-i18n-title="statImeTooltip" title="Auto Romaji-to-Japanese conversion (IME Guardian)">IME: ON</button>
@@ -527,7 +527,7 @@
         <button type="button" id="stat-pii" class="clickable-badge status-pii status-action-secondary hidden" aria-pressed="true" data-i18n-title="statPiiOnTooltip" data-i18n-aria-label="statPiiOnTooltip" title="クラウド送信前の機密マスキング: ON（クリックでOFF）" aria-label="クラウド送信前の機密マスキング: ON"><svg class="pii-shield-on" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg><svg class="pii-shield-off" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19.69 14a6.9 6.9 0 0 0 .31-2V5l-8-3-3.16 1.18"/><path d="M4.73 4.73 4 5v7c0 6 8 10 8 10a20.29 20.29 0 0 0 5.62-4.38"/><line x1="2" y1="2" x2="22" y2="22"/></svg></button>
         <button type="button" id="stat-autosave" class="clickable-badge status-action-secondary" aria-pressed="true" data-i18n-title="statAutosaveTooltip" title="Autosave is enabled (Click to toggle)">Autosave: ON</button>
         <button type="button" id="stat-encoding" class="clickable-badge status-action-secondary" aria-haspopup="dialog" aria-expanded="false" aria-controls="encoding-popover" data-i18n-title="statEncodingTooltip" title="File encoding (Click to choose)">UTF-8</button>
-        <button type="button" id="stat-overflow-btn" class="clickable-badge status-overflow-btn" data-a11y-keep aria-haspopup="dialog" aria-expanded="false" aria-controls="status-overflow-menu" title="Status options">Status ⋯</button>
+        <button type="button" id="stat-overflow-btn" class="clickable-badge status-overflow-btn" data-a11y-keep aria-haspopup="dialog" aria-expanded="false" aria-controls="status-overflow-menu" data-i18n="statOverflowBtn" data-i18n-title="statOverflowTitle" title="Status options">Status ⋯</button>
       </div>
     </footer>
 
@@ -538,7 +538,7 @@
     <div id="header-overflow-menu" class="chrome-overflow-popover header-overflow-popover hidden" role="menu" data-i18n-aria-label="headerMoreActionsTitle" aria-label="More actions"></div>
 
     <!-- Responsive Status Options Popover -->
-    <div id="status-overflow-menu" class="chrome-overflow-popover status-overflow-popover hidden" role="dialog" aria-modal="false" aria-label="Status options"></div>
+    <div id="status-overflow-menu" class="chrome-overflow-popover status-overflow-popover hidden" role="dialog" aria-modal="false" data-i18n-aria-label="statOverflowTitle" aria-label="Status options"></div>
 
     <!-- Zoom Popover -->
     <div id="zoom-popover" class="hidden" role="dialog" aria-modal="false" aria-label="Zoom" data-i18n-aria-label="zoomPopoverLabel">

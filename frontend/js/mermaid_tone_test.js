@@ -85,38 +85,223 @@ const MT = require('./mermaid_tone.js');
 })();
 
 (function testDecorate() {
-  const classes = new Set(['tone-dark']);
-  const children = [];
-  let handler = null;
-  const btn = {
-    attrs: {},
-    setAttribute(k, v) { this.attrs[k] = v; },
-    addEventListener(type, fn) { if (type === 'click') handler = fn; }
-  };
-  const container = {
-    ownerDocument: { createElement: (tag) => { assert.strictEqual(tag, 'button'); return btn; } },
-    classList: {
-      remove: (...names) => names.forEach((n) => classes.delete(n)),
-      add: (n) => classes.add(n)
-    },
-    appendChild: (c) => children.push(c)
-  };
-  let flips = 0;
-  MT.decorate(container, 'light', 'Switch colors', () => { flips++; });
-  assert.ok(classes.has('tone-light') && classes.has('mermaid-card'));
-  assert.ok(!classes.has('tone-dark'), 'the previous tone class is removed');
-  assert.strictEqual(children.length, 1);
-  assert.strictEqual(btn.type, 'button', 'must not submit or navigate anything');
-  assert.strictEqual(btn.className, 'mermaid-tone-btn');
-  assert.strictEqual(btn.title, 'Switch colors');
-  assert.strictEqual(btn.attrs['aria-label'], 'Switch colors');
-  assert.ok(/<svg/.test(btn.innerHTML) && !/[\u{1F300}-\u{1FAFF}]/u.test(btn.innerHTML), 'a line SVG icon, no emoji');
-  let stopped = 0;
-  let prevented = 0;
-  handler({ preventDefault() { prevented++; }, stopPropagation() { stopped++; } });
-  assert.strictEqual(flips, 1);
-  assert.strictEqual(stopped, 1, 'the click must not reach the preview pane link handler');
-  assert.strictEqual(prevented, 1);
+  function makeFakeDom() {
+    const docListeners = {};
+    const makeEl = (tag) => {
+      const el = {
+        tag,
+        className: '',
+        id: '',
+        textContent: '',
+        innerHTML: '',
+        hidden: false,
+        style: {},
+        attrs: {},
+        children: [],
+        parentNode: null,
+        handlers: {},
+        focused: 0,
+        isConnected: true,
+        classList: {
+          _set: new Set(),
+          add(...ns) { ns.forEach((n) => this._set.add(n)); },
+          remove(...ns) { ns.forEach((n) => this._set.delete(n)); },
+          contains(n) { return this._set.has(n); }
+        },
+        get firstChild() { return this.children[0] || null; },
+        setAttribute(k, v) { this.attrs[k] = String(v); },
+        getAttribute(k) { return this.attrs[k]; },
+        addEventListener(type, fn) { this.handlers[type] = fn; },
+        focus() { this.focused++; },
+        appendChild(c) {
+          if (c.parentNode) c.parentNode.children = c.parentNode.children.filter((x) => x !== c);
+          c.parentNode = this;
+          this.children.push(c);
+          return c;
+        },
+        insertBefore(c, ref) {
+          if (c.parentNode) c.parentNode.children = c.parentNode.children.filter((x) => x !== c);
+          c.parentNode = this;
+          const idx = this.children.indexOf(ref);
+          if (idx >= 0) this.children.splice(idx, 0, c);
+          else this.children.unshift(c);
+          return c;
+        },
+        contains(target) {
+          if (this === target) return true;
+          return this.children.some((c) => c.contains(target));
+        },
+        querySelector(sel) {
+          const cls = sel.startsWith('.') ? sel.slice(1) : null;
+          const walk = (node) => {
+            for (const c of node.children) {
+              if (cls && c.className.split(/\s+/).includes(cls)) return c;
+              const hit = walk(c);
+              if (hit) return hit;
+            }
+            return null;
+          };
+          return walk(this);
+        },
+        querySelectorAll(sel) {
+          const cls = sel.startsWith('.') ? sel.slice(1) : null;
+          const out = [];
+          const walk = (node) => {
+            for (const c of node.children) {
+              if (cls && c.className.split(/\s+/).includes(cls)) out.push(c);
+              walk(c);
+            }
+          };
+          walk(this);
+          return out;
+        },
+        remove() {
+          if (this.parentNode) {
+            this.parentNode.children = this.parentNode.children.filter((x) => x !== this);
+            this.parentNode = null;
+          }
+        }
+      };
+      return el;
+    };
+    const doc = {
+      createElement: makeEl,
+      addEventListener(type, fn) { (docListeners[type] = docListeners[type] || []).push(fn); },
+      removeEventListener(type, fn) {
+        if (!docListeners[type]) return;
+        docListeners[type] = docListeners[type].filter((f) => f !== fn);
+      },
+      dispatch(type, evt) {
+        (docListeners[type] || []).slice().forEach((fn) => fn(evt));
+      }
+    };
+    const container = makeEl('pre');
+    container.ownerDocument = doc;
+    return { doc, container, makeEl };
+  }
+
+  // resolveSurfaceSelection unifies mermaidTone and mermaidBgStyle
+  assert.strictEqual(MT.resolveSurfaceSelection('auto', 'auto'), 'auto');
+  assert.strictEqual(MT.resolveSurfaceSelection('dark', 'auto'), 'dark');
+  assert.strictEqual(MT.resolveSurfaceSelection('light', 'auto'), 'light');
+  assert.strictEqual(MT.resolveSurfaceSelection('forest', 'auto'), 'auto');
+  assert.strictEqual(MT.resolveSurfaceSelection('dark', 'grid'), 'grid');
+  assert.strictEqual(MT.resolveSurfaceSelection('auto', 'transparent'), 'transparent');
+
+  // decorate() wraps existing SVG in .mermaid-card-body and prepends .mermaid-card-header
+  const { doc, container, makeEl } = makeFakeDom();
+  container.classList.add('tone-dark');
+  const existingSvg = makeEl('svg');
+  container.appendChild(existingSvg);
+
+  let selectedSurface = null;
+  let selectedText = null;
+  let selectedFlow = null;
+  let copyClicks = 0;
+  let saveClicks = 0;
+
+  MT.decorate(container, 'light', 'Diagram style options', null, 'paper', {
+    caption: 'Mermaid',
+    styleLabel: 'Style',
+    copyLabel: 'Copy PNG',
+    saveLabel: 'Save PNG',
+    surface: 'light',
+    bgStyle: 'light',
+    onSelectSurface: (v) => { selectedSurface = v; },
+    textStyle: 'bold',
+    onSelectTextStyle: (v) => { selectedText = v; },
+    isFlowchart: true,
+    flowDirection: 'LR',
+    onSelectFlowDirection: (v) => { selectedFlow = v; },
+    onCopy: () => { copyClicks++; },
+    onSave: () => { saveClicks++; },
+    scopeNote: 'Applies to all preview diagrams'
+  });
+
+  assert.ok(container.classList.contains('tone-light') && container.classList.contains('mermaid-card'));
+  assert.ok(!container.classList.contains('tone-dark'), 'the previous tone class is removed');
+  assert.strictEqual(container.children.length, 2, 'header followed by body');
+  assert.strictEqual(container.children[0].className, 'mermaid-card-header');
+  assert.strictEqual(container.children[1].className, 'mermaid-card-body');
+  assert.strictEqual(container.children[1].children[0], existingSvg, 'existing SVG moved into .mermaid-card-body');
+
+  const header = container.children[0];
+  const styleBtn = header.querySelector('.mermaid-style-btn');
+  const copyBtn = header.querySelector('.mermaid-copy-btn');
+  const saveBtn = header.querySelector('.mermaid-save-btn');
+  const popover = header.querySelector('.mermaid-style-popover');
+  assert.ok(styleBtn && copyBtn && saveBtn && popover, 'header has Style, Copy PNG, Save PNG and popover');
+  assert.strictEqual(styleBtn.attrs['aria-haspopup'], 'dialog');
+  assert.strictEqual(styleBtn.attrs['aria-expanded'], 'false');
+  assert.strictEqual(popover.hidden, true, 'popover starts closed');
+
+  const evt = () => ({ preventDefault() {}, stopPropagation() {} });
+  copyBtn.handlers.click(evt());
+  saveBtn.handlers.click(evt());
+  assert.strictEqual(copyClicks, 1);
+  assert.strictEqual(saveClicks, 1);
+
+  // Open popover via Style button
+  styleBtn.handlers.click(evt());
+  assert.strictEqual(popover.hidden, false);
+  assert.strictEqual(styleBtn.attrs['aria-expanded'], 'true');
+
+  // Verify 3 labeled groups (Surface, Text, Flow) + scope note
+  const groups = popover.querySelectorAll('.mermaid-style-group');
+  assert.strictEqual(groups.length, 3, 'flowchart popover shows Surface, Text, and Flow groups');
+  const note = popover.querySelector('.mermaid-style-note');
+  assert.strictEqual(note.textContent, 'Applies to all preview diagrams');
+
+  // Verify active pills
+  const pills = popover.querySelectorAll('.mermaid-style-pill');
+  const activeValues = pills.filter((p) => p.attrs['aria-pressed'] === 'true').map((p) => p.attrs['data-style-value']);
+  assert.deepStrictEqual(activeValues, ['light', 'bold', 'LR']);
+
+  // Escape closes popover and returns focus to Style button
+  const focusBefore = styleBtn.focused;
+  doc.dispatch('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {} });
+  assert.strictEqual(popover.hidden, true);
+  assert.strictEqual(styleBtn.attrs['aria-expanded'], 'false');
+  assert.strictEqual(styleBtn.focused, focusBefore + 1, 'Escape returns focus to Style button');
+
+  // Outside click closes popover
+  styleBtn.handlers.click(evt());
+  assert.strictEqual(popover.hidden, false);
+  doc.dispatch('mousedown', { target: makeEl('div') });
+  assert.strictEqual(popover.hidden, true, 'outside click closes popover');
+
+  // Clicking pills invokes callbacks and closes popover
+  styleBtn.handlers.click(evt());
+  const gridPill = pills.find((p) => p.attrs['data-style-value'] === 'grid');
+  gridPill.handlers.click(evt());
+  assert.strictEqual(selectedSurface, 'grid');
+  assert.strictEqual(popover.hidden, true);
+
+  styleBtn.handlers.click(evt());
+  const monoPill = pills.find((p) => p.attrs['data-style-value'] === 'mono');
+  monoPill.handlers.click(evt());
+  assert.strictEqual(selectedText, 'mono');
+
+  styleBtn.handlers.click(evt());
+  const tdPill = pills.find((p) => p.attrs['data-style-value'] === 'TD');
+  tdPill.handlers.click(evt());
+  assert.strictEqual(selectedFlow, 'TD');
+
+  // Non-flowchart diagram hides Flow group
+  const seqDom = makeFakeDom();
+  MT.decorate(seqDom.container, 'dark', 'Diagram style options', null, 'ink', {
+    surface: 'dark',
+    bgStyle: 'dark',
+    onSelectSurface: () => {},
+    textStyle: 'default',
+    onSelectTextStyle: () => {},
+    isFlowchart: false,
+    flowDirection: 'auto',
+    onSelectFlowDirection: () => {}
+  });
+  const seqGroups = seqDom.container.querySelector('.mermaid-style-popover').querySelectorAll('.mermaid-style-group');
+  assert.strictEqual(seqGroups.length, 2, 'non-flowchart omits Flow group');
+
   MT.decorate(null, 'dark', 't', () => {}); // must not throw
 })();
 
@@ -278,64 +463,6 @@ const MT = require('./mermaid_tone.js');
 
   const classes = MT.cardClasses('dark', 'ink', { bgStyle: 'grid', textStyle: 'bold' });
   assert.deepStrictEqual(classes, ['mermaid-card', 'tone-light', 'mermaid-bg-grid', 'mermaid-text-bold']);
-
-  // decorate() renders direction, text, and background action buttons in .mermaid-card-actions
-  const created = [];
-  const makeEl = (tag) => {
-    const el = {
-      tag,
-      className: '',
-      attrs: {},
-      children: [],
-      handlers: {},
-      setAttribute(k, v) { this.attrs[k] = v; },
-      addEventListener(type, fn) { this.handlers[type] = fn; },
-      appendChild(c) { this.children.push(c); }
-    };
-    created.push(el);
-    return el;
-  };
-  const classSet = new Set();
-  const rootChildren = [];
-  const container = {
-    ownerDocument: { createElement: makeEl },
-    classList: {
-      remove: (...ns) => ns.forEach((n) => classSet.delete(n)),
-      add: (n) => classSet.add(n)
-    },
-    querySelector: () => null,
-    appendChild: (c) => rootChildren.push(c)
-  };
-  let dirClicks = 0;
-  let textClicks = 0;
-  let bgClicks = 0;
-  MT.decorate(container, 'dark', 'Tone', () => {}, 'ink', {
-    flowDirection: 'LR',
-    dirTitle: 'Switch dir',
-    onDirection: () => { dirClicks++; },
-    textStyle: 'bold',
-    textTitle: 'Switch text',
-    onTextStyle: () => { textClicks++; },
-    bgStyle: 'grid',
-    bgTitle: 'Switch bg',
-    onBackground: () => { bgClicks++; }
-  });
-  assert.ok(classSet.has('mermaid-bg-grid'));
-  assert.ok(classSet.has('mermaid-text-bold'));
-  assert.strictEqual(rootChildren.length, 1);
-  assert.strictEqual(rootChildren[0].className, 'mermaid-card-actions');
-  const btns = rootChildren[0].children;
-  const dirBtn = btns.find((b) => b.className.includes('mermaid-dir-btn'));
-  const textBtn = btns.find((b) => b.className.includes('mermaid-text-btn'));
-  const bgBtn = btns.find((b) => b.className.includes('mermaid-bg-btn'));
-  assert.ok(dirBtn && textBtn && bgBtn);
-  const evt = { preventDefault() {}, stopPropagation() {} };
-  dirBtn.handlers.click(evt);
-  textBtn.handlers.click(evt);
-  bgBtn.handlers.click(evt);
-  assert.strictEqual(dirClicks, 1);
-  assert.strictEqual(textClicks, 1);
-  assert.strictEqual(bgClicks, 1);
 })();
 
 console.log('mermaid_tone tests passed');

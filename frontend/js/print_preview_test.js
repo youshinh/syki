@@ -166,8 +166,32 @@ async function testImagesAreWaitedForButNotForever() {
   assert.ok(Date.now() - t0 >= 50 && Date.now() - t0 < 2000, 'waited about imageWaitMs and no longer');
 }
 
+async function testPrintPreservesSelectedTextStyleOnLightSurface() {
+  installMermaid(async (id, src) => ({ svg: '<svg>light ' + src + '</svg>' }));
+  const darkBold = card('dark', 'flowchart LR; A-->B');
+  const restoreBold = await PP.prepare(pane(darkBold.card), {
+    styleOpts: { textStyle: 'bold', bgStyle: 'dark' }
+  });
+  assert.strictEqual(mermaidCalls.initialize.length, 1);
+  assert.strictEqual(mermaidCalls.initialize[0].theme, 'default', 'print always uses light theme even when screen bgStyle was dark');
+  assert.strictEqual(mermaidCalls.initialize[0].themeVariables.fontSize, '16px', 'bold text style fontSize is preserved');
+  assert.strictEqual(mermaidCalls.initialize[0].themeVariables.textColor, '#111827', 'bold text style uses light-surface high contrast text');
+  restoreBold();
+
+  installMermaid(async (id, src) => ({ svg: '<svg>light ' + src + '</svg>' }));
+  const darkMono = card('dark', 'flowchart TD; X-->Y');
+  const restoreMono = await PP.prepare(pane(darkMono.card), {
+    styleOpts: { textStyle: 'mono', bgStyle: 'dark' }
+  });
+  assert.strictEqual(mermaidCalls.initialize.length, 1);
+  assert.strictEqual(mermaidCalls.initialize[0].theme, 'default');
+  assert.ok(mermaidCalls.initialize[0].themeVariables.fontFamily.includes('monospace'), 'mono text style fontFamily is preserved on print');
+  restoreMono();
+}
+
 (async () => {
   await testDarkDiagramsAreDrawnAgainInTheLightToneAndPutBack();
+  await testPrintPreservesSelectedTextStyleOnLightSurface();
   await testAFailingDiagramPrintsAsItIsAndTheRestIsDone();
   await testNothingToDoWithoutDarkDiagramsOrWithoutMermaid();
   await testAPreviewDrawnAgainMeanwhileIsNotTouchedByRestore();

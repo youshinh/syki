@@ -22,5 +22,8 @@ pub mod quick_capture;
 pub mod rpc_dispatch;
 pub mod shell_pipe;
 pub mod speech;
+#[cfg(test)]
+pub(crate) mod test_http;
+pub mod ui_locale;
 pub mod verified_download;
 pub mod webview_host;

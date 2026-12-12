@@ -77,70 +77,96 @@ const MAX_DRAFT_TEXT_BYTES: usize = 512 * 1024;
 const MAX_DRAFT_SNAPSHOTS: usize = 16;
 const MAX_DRAFT_TOTAL_BYTES: usize = 32 * 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum QcLocale {
-    Ja,
-    En,
+use crate::ui_locale::UiLocale;
+
+fn load_qc_locale(data_dir: &Path) -> UiLocale {
+    UiLocale::load_from_data_dir(data_dir)
 }
 
-fn load_qc_locale(data_dir: &Path) -> QcLocale {
-    let lang = std::fs::read_to_string(data_dir.join("config.json"))
-        .ok()
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-        .and_then(|v| {
-            v.pointer("/general/language")
-                .and_then(|l| l.as_str())
-                .map(|s| s.trim().to_ascii_lowercase())
-        });
-    match lang.as_deref() {
-        Some(s) if s.starts_with("en") => QcLocale::En,
-        _ => QcLocale::Ja,
-    }
-}
-
-fn format_vision_ocr_fallback(locale: QcLocale) -> &'static str {
+fn quick_capture_window_title(locale: UiLocale) -> &'static str {
     match locale {
-        QcLocale::Ja => "> (画像からテキストを抽出できませんでした)",
-        QcLocale::En => "> (Could not extract text from image)",
+        UiLocale::Ja => "クイックキャプチャ",
+        UiLocale::En => "Quick Capture",
     }
 }
 
-fn saving_status_hint(locale: QcLocale, has_mic: bool) -> String {
+fn recording_status_hint(locale: UiLocale) -> String {
+    match locale {
+        UiLocale::Ja => "録音中...".to_string(),
+        UiLocale::En => "Recording...".to_string(),
+    }
+}
+
+fn transcribing_status_hint(locale: UiLocale) -> String {
+    match locale {
+        UiLocale::Ja => "変換中...".to_string(),
+        UiLocale::En => "Transcribing...".to_string(),
+    }
+}
+
+fn captured_images_status_hint(locale: UiLocale, count: usize) -> String {
+    match locale {
+        UiLocale::Ja => format!("画像 {count} 枚"),
+        UiLocale::En => {
+            if count == 1 {
+                "1 image".to_string()
+            } else {
+                format!("{count} images")
+            }
+        }
+    }
+}
+
+fn vision_ocr_pending_marker(locale: UiLocale, stamp: &str, idx: usize) -> String {
+    match locale {
+        UiLocale::Ja => format!("> ⏳ 画像を文字起こし中... ({stamp}-{idx})"),
+        UiLocale::En => format!("> ⏳ Transcribing image... ({stamp}-{idx})"),
+    }
+}
+
+fn format_vision_ocr_fallback(locale: UiLocale) -> &'static str {
+    match locale {
+        UiLocale::Ja => "> (画像からテキストを抽出できませんでした)",
+        UiLocale::En => "> (Could not extract text from image)",
+    }
+}
+
+fn saving_status_hint(locale: UiLocale, has_mic: bool) -> String {
     match (locale, has_mic) {
-        (QcLocale::Ja, true) => "音声変換・保存中...".to_string(),
-        (QcLocale::Ja, false) => "保存中...".to_string(),
-        (QcLocale::En, true) => "Transcribing & saving...".to_string(),
-        (QcLocale::En, false) => "Saving...".to_string(),
+        (UiLocale::Ja, true) => "音声変換・保存中...".to_string(),
+        (UiLocale::Ja, false) => "保存中...".to_string(),
+        (UiLocale::En, true) => "Transcribing & saving...".to_string(),
+        (UiLocale::En, false) => "Saving...".to_string(),
     }
 }
 
-fn save_failed_status_hint(locale: QcLocale) -> String {
+fn save_failed_status_hint(locale: UiLocale) -> String {
     match locale {
-        QcLocale::Ja => "保存に失敗しました。再試行またはコピーしてください".to_string(),
-        QcLocale::En => "Save failed. Retry or copy your note.".to_string(),
+        UiLocale::Ja => "保存に失敗しました。再試行またはコピーしてください".to_string(),
+        UiLocale::En => "Save failed. Retry or copy your note.".to_string(),
     }
 }
 
-fn transcription_failed_status_hint(locale: QcLocale, has_wav: bool) -> String {
+fn transcription_failed_status_hint(locale: UiLocale, has_wav: bool) -> String {
     match (locale, has_wav) {
-        (QcLocale::Ja, true) => "音声変換失敗(録音保持)。再試行または再保存可".to_string(),
-        (QcLocale::Ja, false) => "音声変換に失敗しました。そのまま再保存できます".to_string(),
-        (QcLocale::En, true) => {
+        (UiLocale::Ja, true) => "音声変換失敗(録音保持)。再試行または再保存可".to_string(),
+        (UiLocale::Ja, false) => "音声変換に失敗しました。そのまま再保存できます".to_string(),
+        (UiLocale::En, true) => {
             "Transcription failed (audio kept). Retry or save as-is.".to_string()
         }
-        (QcLocale::En, false) => "Transcription failed. You can retry or save as-is.".to_string(),
+        (UiLocale::En, false) => "Transcription failed. You can retry or save as-is.".to_string(),
     }
 }
 
-fn draft_restored_status_hint(locale: QcLocale, snap_count: usize, has_wav: bool) -> String {
+fn draft_restored_status_hint(locale: UiLocale, snap_count: usize, has_wav: bool) -> String {
     match locale {
-        QcLocale::Ja => match (snap_count > 0, has_wav) {
+        UiLocale::Ja => match (snap_count > 0, has_wav) {
             (true, true) => format!("未保存の下書きを復元しました(画像{snap_count}枚・録音あり)"),
             (true, false) => format!("未保存の下書きを復元しました(画像{snap_count}枚)"),
             (false, true) => "未保存の下書きを復元しました(録音あり)".to_string(),
             (false, false) => "未保存の下書きを復元しました".to_string(),
         },
-        QcLocale::En => match (snap_count > 0, has_wav) {
+        UiLocale::En => match (snap_count > 0, has_wav) {
             (true, true) => format!("Restored unsaved draft ({snap_count} image(s), audio kept)"),
             (true, false) => format!("Restored unsaved draft ({snap_count} image(s))"),
             (false, true) => "Restored unsaved draft (audio kept)".to_string(),
@@ -696,13 +722,25 @@ fn take_matching_transcription_result(
 fn apply_transcription_outcome(
     existing_text: &str,
     result: Result<String, String>,
+    locale: UiLocale,
 ) -> (Option<String>, String) {
     match result {
         Ok(txt) if !txt.is_empty() => (
             Some(merge_transcript_text(existing_text, &txt)),
-            "音声入力完了".to_string(),
+            match locale {
+                UiLocale::Ja => "音声入力完了",
+                UiLocale::En => "Voice input complete",
+            }
+            .to_string(),
         ),
-        Ok(_) => (None, "音声が検出されませんでした".to_string()),
+        Ok(_) => (
+            None,
+            match locale {
+                UiLocale::Ja => "音声が検出されませんでした",
+                UiLocale::En => "No speech detected",
+            }
+            .to_string(),
+        ),
         Err(err) => (None, err),
     }
 }
@@ -935,7 +973,7 @@ fn apply_vision_ocr_outcome(
     target_path: &Path,
     marker: &str,
     ocr_result: Result<String, String>,
-    locale: QcLocale,
+    locale: UiLocale,
     sender: Option<&EventSender>,
 ) -> Result<bool, String> {
     let replacement = match ocr_result {
@@ -1000,7 +1038,7 @@ pub fn submit_quick_capture_with_snapshots(
         };
         body.push_str(&format!("![capture]({link})"));
         if vision_cfg.is_some() {
-            let marker = format!("> ⏳ 画像を文字起こし中... ({stamp}-{idx})");
+            let marker = vision_ocr_pending_marker(locale, &stamp, idx);
             body.push('\n');
             body.push_str(&marker);
             ocr_jobs.push((marker, b64));
@@ -1467,7 +1505,9 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                     if let Ok(mut guard) = ACTIVE_CTX.lock() {
                         if let Some(ctx) = guard.as_mut() {
                             ctx.snapshots.push(png);
-                            ctx.status_hint = format!("画像 {} 枚", ctx.snapshots.len());
+                            let locale = load_qc_locale(&ctx.data_dir);
+                            ctx.status_hint =
+                                captured_images_status_hint(locale, ctx.snapshots.len());
                         }
                     }
                 }
@@ -1494,7 +1534,8 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                                 let mic = ctx.mic.take();
                                 ctx.transcribing = true;
                                 ctx.pending_mic_result = None;
-                                ctx.status_hint = "変換中...".to_string();
+                                let locale = load_qc_locale(&ctx.data_dir);
+                                ctx.status_hint = transcribing_status_hint(locale);
                                 mic.map(|m| (m, ctx.data_dir.clone(), gen, hwnd.0 as isize))
                             }
                             MicButtonAction::StartRecording => {
@@ -1502,7 +1543,8 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                                     speech::prefetch_model_async(ctx.data_dir.clone());
                                 }
                                 ctx.mic = Some(start_mic_capture());
-                                ctx.status_hint = "録音中...".to_string();
+                                let locale = load_qc_locale(&ctx.data_dir);
+                                ctx.status_hint = recording_status_hint(locale);
                                 None
                             }
                         }
@@ -1763,7 +1805,13 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                         &mut ctx.pending_mic_result,
                         msg_gen,
                     )
-                    .map(|res| (res, HWND(ctx.edit_hwnd as *mut _)))
+                    .map(|res| {
+                        (
+                            res,
+                            HWND(ctx.edit_hwnd as *mut _),
+                            load_qc_locale(&ctx.data_dir),
+                        )
+                    })
                 } else {
                     None
                 }
@@ -1771,9 +1819,10 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                 None
             };
 
-            if let Some((result, edit)) = matched {
+            if let Some((result, edit, locale)) = matched {
                 let existing = read_edit_text(edit);
-                let (updated_text, status_hint) = apply_transcription_outcome(&existing, result);
+                let (updated_text, status_hint) =
+                    apply_transcription_outcome(&existing, result, locale);
                 if let Some(combined) = updated_text {
                     let h = HSTRING::from(combined);
                     let _ = SetWindowTextW(edit, &h);
@@ -1874,6 +1923,7 @@ pub fn open_quick_capture_popup(data_dir: PathBuf, event_sender: Option<EventSen
     let existing = POPUP_HWND.load(Ordering::Acquire);
     if existing != 0 && unsafe { IsWindow(Some(HWND(existing as *mut _))).as_bool() } {
         let hwnd = HWND(existing as *mut _);
+        let locale = load_qc_locale(&data_dir);
         let restored = if has_staged_draft(&data_dir) {
             load_staged_draft(&data_dir).ok().flatten()
         } else {
@@ -1895,7 +1945,6 @@ pub fn open_quick_capture_popup(data_dir: PathBuf, event_sender: Option<EventSen
                 );
                 let eh = HWND(ctx.edit_hwnd as *mut _);
                 if let Some(draft) = restored {
-                    let locale = load_qc_locale(&ctx.data_dir);
                     let snap_count = draft.snapshots.len();
                     let has_wav = draft.wav_path.is_some();
                     ctx.snapshots = draft.snapshots;
@@ -1921,6 +1970,8 @@ pub fn open_quick_capture_popup(data_dir: PathBuf, event_sender: Option<EventSen
             None
         };
         unsafe {
+            let title_h = HSTRING::from(quick_capture_window_title(locale));
+            let _ = SetWindowTextW(hwnd, &title_h);
             set_saving_controls_enabled(hwnd, true);
             let _ = ShowWindow(hwnd, SW_SHOW);
             let _ = SetForegroundWindow(hwnd);
@@ -1957,7 +2008,8 @@ fn create_quick_capture_window(
         let x = ((sw - width) / 2).max(0);
         let y = ((sh - height) / 4).max(0);
 
-        let title = HSTRING::from("Quick Capture");
+        let locale = load_qc_locale(&data_dir);
+        let title = HSTRING::from(quick_capture_window_title(locale));
         let Ok(hwnd) = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
             w!("SykiQuickCaptureClass"),
@@ -2267,7 +2319,8 @@ impl QuickCapturePendingQueue {
         self.buf.push_back(ev);
     }
 
-    pub fn drain_all(&mut self) -> Vec<QuickCaptureSavedEvent> {
+    #[cfg(test)]
+    fn drain_all(&mut self) -> Vec<QuickCaptureSavedEvent> {
         self.buf.drain(..).collect()
     }
 
@@ -2508,19 +2561,63 @@ mod tests {
         );
 
         assert_eq!(
-            apply_transcription_outcome("既存", Ok("新しい文".to_string())),
+            apply_transcription_outcome("既存", Ok("新しい文".to_string()), UiLocale::Ja),
             (
                 Some("既存\r\n新しい文".to_string()),
                 "音声入力完了".to_string()
             )
         );
         assert_eq!(
-            apply_transcription_outcome("既存", Ok(String::new())),
+            apply_transcription_outcome("既存", Ok(String::new()), UiLocale::Ja),
             (None, "音声が検出されませんでした".to_string())
         );
         assert_eq!(
-            apply_transcription_outcome("既存", Err("stt timeout".to_string())),
+            apply_transcription_outcome("existing", Ok("new line".to_string()), UiLocale::En),
+            (
+                Some("existing\r\nnew line".to_string()),
+                "Voice input complete".to_string()
+            )
+        );
+        assert_eq!(
+            apply_transcription_outcome("existing", Ok(String::new()), UiLocale::En),
+            (None, "No speech detected".to_string())
+        );
+        assert_eq!(
+            apply_transcription_outcome("既存", Err("stt timeout".to_string()), UiLocale::Ja),
             (None, "stt timeout".to_string())
+        );
+        assert_eq!(
+            apply_transcription_outcome("existing", Err("stt timeout".to_string()), UiLocale::En),
+            (None, "stt timeout".to_string())
+        );
+    }
+
+    #[test]
+    fn quick_capture_hints_and_title_localize_for_en_and_ja() {
+        assert_eq!(
+            quick_capture_window_title(UiLocale::Ja),
+            "クイックキャプチャ"
+        );
+        assert_eq!(quick_capture_window_title(UiLocale::En), "Quick Capture");
+
+        assert_eq!(recording_status_hint(UiLocale::Ja), "録音中...");
+        assert_eq!(recording_status_hint(UiLocale::En), "Recording...");
+
+        assert_eq!(transcribing_status_hint(UiLocale::Ja), "変換中...");
+        assert_eq!(transcribing_status_hint(UiLocale::En), "Transcribing...");
+
+        assert_eq!(captured_images_status_hint(UiLocale::Ja, 1), "画像 1 枚");
+        assert_eq!(captured_images_status_hint(UiLocale::Ja, 3), "画像 3 枚");
+        assert_eq!(captured_images_status_hint(UiLocale::En, 1), "1 image");
+        assert_eq!(captured_images_status_hint(UiLocale::En, 3), "3 images");
+
+        assert_eq!(
+            vision_ocr_pending_marker(UiLocale::Ja, "120000", 0),
+            "> ⏳ 画像を文字起こし中... (120000-0)"
+        );
+        assert_eq!(
+            vision_ocr_pending_marker(UiLocale::En, "120000", 0),
+            "> ⏳ Transcribing image... (120000-0)"
         );
     }
 
@@ -2804,7 +2901,7 @@ mod tests {
             &scrap_path,
             marker_ja,
             Err("ureq::Error::Transport(ConnectionRefused: 127.0.0.1:11434)".to_string()),
-            QcLocale::Ja,
+            UiLocale::Ja,
             None,
         )
         .unwrap();
@@ -2814,7 +2911,7 @@ mod tests {
             &scrap_path,
             marker_en,
             Err("HTTP 500 internal_server_error stacktrace".to_string()),
-            QcLocale::En,
+            UiLocale::En,
             None,
         )
         .unwrap();
@@ -2825,8 +2922,8 @@ mod tests {
         assert!(!body.contains("ureq"));
         assert!(!body.contains("ConnectionRefused"));
         assert!(!body.contains("HTTP 500"));
-        assert!(body.contains(format_vision_ocr_fallback(QcLocale::Ja)));
-        assert!(body.contains(format_vision_ocr_fallback(QcLocale::En)));
+        assert!(body.contains(format_vision_ocr_fallback(UiLocale::Ja)));
+        assert!(body.contains(format_vision_ocr_fallback(UiLocale::En)));
 
         let _ = std::fs::remove_dir_all(dir);
     }

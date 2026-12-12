@@ -811,6 +811,19 @@
     if (headerOverflowMenu) {
       headerOverflowMenu.setAttribute('aria-label', t('headerMoreActionsTitle'));
     }
+    if (statOverflowBtn) {
+      statOverflowBtn.textContent = t('statOverflowBtn');
+    }
+    if (statusOverflowMenu) {
+      statusOverflowMenu.setAttribute('aria-label', t('statOverflowTitle'));
+      if (!statusOverflowMenu.classList.contains('hidden') && typeof renderStatusOverflowMenu === 'function') {
+        renderStatusOverflowMenu();
+      }
+    }
+    if (!bootInitializing && typeof refreshInlinePromptSuggestions === 'function') {
+      const curTabForAsk = typeof getActiveTab === 'function' ? getActiveTab() : null;
+      refreshInlinePromptSuggestions(curTabForAsk ? curTabForAsk.path : '');
+    }
     if (!bootInitializing && typeof recomputeHeaderOverflow === 'function') recomputeHeaderOverflow();
     if (!deferHiddenModals) {
       renderProviderDetectLine(); // Settings > AI Models "Protocol: ...", written once when the dialog opened
@@ -910,7 +923,6 @@
   const statPii = document.getElementById('stat-pii');
   const statAutosave = document.getElementById('stat-autosave');
   const statEncoding = document.getElementById('stat-encoding');
-  const statMode = document.getElementById('stat-mode');
 
   const contextMenu = document.getElementById('context-menu');
   // Lazy modal DOM accessors: hidden modals are hydrated on first open via ensureModalHydrated().
@@ -920,7 +932,7 @@
   const getTabBtnGeneral = () => document.getElementById('tab-btn-general');
   const getTabBtnModel = () => document.getElementById('tab-btn-model');
   const getTabBtnMedia = () => document.getElementById('tab-btn-media');
-  const getTabBtnTools = () => document.getElementById('tab-btn-tools') || document.getElementById('tab-btn-agent') || document.getElementById('tab-btn-cli');
+  const getTabBtnTools = () => document.getElementById('tab-btn-tools');
   const getTabBtnShortcuts = () => document.getElementById('tab-btn-shortcuts');
   const btnHelp = document.getElementById('btn-help');
   const helpUpdateBadge = document.getElementById('help-update-badge');
@@ -934,11 +946,9 @@
   const btnHelpMenuAbout = document.getElementById('help-menu-about');
 
   const getPaneGeneral = () => document.getElementById('pane-general');
-  const getPaneText = () => document.getElementById('pane-text'); // legacy fallback
-  const getPaneImage = () => document.getElementById('pane-image'); // legacy fallback
   const getPaneModel = () => document.getElementById('pane-model');
   const getPaneMedia = () => document.getElementById('pane-media');
-  const getPaneTools = () => document.getElementById('pane-tools') || document.getElementById('pane-agent') || document.getElementById('pane-cli');
+  const getPaneTools = () => document.getElementById('pane-tools');
   const getPaneShortcuts = () => document.getElementById('pane-shortcuts');
   const getShortcutsListBody = () => document.getElementById('shortcuts-list-body');
   const getBtnResetShortcuts = () => document.getElementById('btn-reset-shortcuts');
@@ -1546,34 +1556,27 @@
     return tone;
   }
 
-  // The button on each diagram: flips dark <-> light, remembers it, and redraws the diagrams.
-  function flipMermaidTone() {
+  function setMermaidSurface(surface) {
     if (!config.general) config.general = {};
-    config.general.mermaidTone = window.MermaidTone.flipTone(config.general.mermaidTone, currentLook());
-    if (config.general.mermaidBgStyle === 'light' || config.general.mermaidBgStyle === 'dark') {
-      config.general.mermaidBgStyle = 'auto';
+    const nextBg = window.MermaidTone ? window.MermaidTone.normalizeBgStyle(surface) : 'auto';
+    config.general.mermaidBgStyle = nextBg;
+    if (nextBg === 'auto' && (config.general.mermaidTone === 'light' || config.general.mermaidTone === 'dark')) {
+      config.general.mermaidTone = 'auto';
     }
     savePersistentConfig();
     redrawAllMermaidPreviews();
   }
 
-  function flipMermaidFlowDirection(sourceDir) {
+  function setMermaidTextStyle(textStyle) {
     if (!config.general) config.general = {};
-    config.general.mermaidFlowDirection = window.MermaidTone.flipFlowDirection(config.general.mermaidFlowDirection, sourceDir);
+    config.general.mermaidTextStyle = window.MermaidTone ? window.MermaidTone.normalizeTextStyle(textStyle) : 'default';
     savePersistentConfig();
     redrawAllMermaidPreviews();
   }
 
-  function cycleMermaidTextStyle() {
+  function setMermaidFlowDirection(direction) {
     if (!config.general) config.general = {};
-    config.general.mermaidTextStyle = window.MermaidTone.cycleTextStyle(config.general.mermaidTextStyle);
-    savePersistentConfig();
-    redrawAllMermaidPreviews();
-  }
-
-  function cycleMermaidBgStyle() {
-    if (!config.general) config.general = {};
-    config.general.mermaidBgStyle = window.MermaidTone.cycleBgStyle(config.general.mermaidBgStyle);
+    config.general.mermaidFlowDirection = window.MermaidTone ? window.MermaidTone.normalizeFlowDirection(direction) : 'auto';
     savePersistentConfig();
     redrawAllMermaidPreviews();
   }
@@ -1581,46 +1584,59 @@
   function buildMermaidCardActions(container, rawSrc) {
     const styleOpts = getMermaidStyleOpts();
     const srcDir = window.MermaidTone && window.MermaidTone.detectFlowDirection ? window.MermaidTone.detectFlowDirection(rawSrc) : null;
-    const activeDir = styleOpts.flowDirection === 'auto' ? (srcDir || 'TD') : styleOpts.flowDirection;
-    const textLabelMap = {
-      default: t('mermaidTextDefault'),
-      large: t('mermaidTextLarge'),
-      bold: t('mermaidTextBold'),
-      mono: t('mermaidTextMono'),
-      accent: t('mermaidTextAccent')
-    };
-    const bgLabelMap = {
-      auto: t('mermaidBgAuto'),
-      light: t('mermaidBgLight'),
-      dark: t('mermaidBgDark'),
-      grid: t('mermaidBgGrid'),
-      transparent: t('mermaidBgTransparent')
-    };
-    const actions = {
-      textTitle: t('mermaidTextToggle', { style: textLabelMap[styleOpts.textStyle] || styleOpts.textStyle }),
-      textStyle: styleOpts.textStyle,
-      onTextStyle: cycleMermaidTextStyle,
-      bgTitle: t('mermaidBgToggle', { bg: bgLabelMap[styleOpts.bgStyle] || styleOpts.bgStyle }),
-      bgStyle: styleOpts.bgStyle,
-      onBackground: cycleMermaidBgStyle,
+    const rawTone = config.general && config.general.mermaidTone;
+    const activeSurface = window.MermaidTone && window.MermaidTone.resolveSurfaceSelection
+      ? window.MermaidTone.resolveSurfaceSelection(rawTone, styleOpts.bgStyle)
+      : styleOpts.bgStyle;
+    return {
+      caption: t('mermaidCardCaption'),
+      styleLabel: t('mermaidStyleBtn'),
+      styleTitle: t('mermaidStyleBtnTitle'),
+      copyLabel: t('mermaidCopyPngBtn'),
       copyTitle: t('mermaidCopyImage'),
       onCopy: () => copyMermaidDiagramAsPng(container),
+      saveLabel: t('mermaidSavePngBtn'),
       saveTitle: t('mermaidSaveImage'),
-      onSave: () => saveMermaidDiagramAsPng(container)
+      onSave: () => saveMermaidDiagramAsPng(container),
+      surface: activeSurface,
+      bgStyle: styleOpts.bgStyle,
+      surfaceLabel: t('mermaidStyleSurfaceLabel'),
+      surfaceLabels: {
+        auto: t('mermaidBgAuto'),
+        light: t('mermaidBgLight'),
+        dark: t('mermaidBgDark'),
+        grid: t('mermaidBgGrid'),
+        transparent: t('mermaidBgTransparent')
+      },
+      onSelectSurface: setMermaidSurface,
+      textStyle: styleOpts.textStyle,
+      textLabel: t('mermaidStyleTextLabel'),
+      textLabels: {
+        default: t('mermaidTextDefault'),
+        large: t('mermaidTextLarge'),
+        bold: t('mermaidTextBold'),
+        mono: t('mermaidTextMono'),
+        accent: t('mermaidTextAccent')
+      },
+      onSelectTextStyle: setMermaidTextStyle,
+      isFlowchart: Boolean(srcDir),
+      flowDirection: styleOpts.flowDirection,
+      flowLabel: t('mermaidStyleFlowLabel'),
+      flowLabels: {
+        auto: t('mermaidDirAuto'),
+        TD: t('mermaidDirTD'),
+        LR: t('mermaidDirLR')
+      },
+      onSelectFlowDirection: setMermaidFlowDirection,
+      scopeNote: t('mermaidStyleScopeNote')
     };
-    if (srcDir) {
-      actions.flowDirection = activeDir;
-      actions.dirTitle = t('mermaidDirToggle', { dir: activeDir === 'LR' ? t('mermaidDirLR') : t('mermaidDirTD') });
-      actions.onDirection = () => flipMermaidFlowDirection(srcDir);
-    }
-    return actions;
   }
 
   // The SVG to export. Mermaid draws labels as HTML inside <foreignObject>; the webview marks a canvas that an SVG with a
   // <foreignObject> was drawn on as tainted, so toBlob()/toDataURL() throw and nothing can be copied or saved. The diagram is
   // drawn once more from its source with plain SVG text labels (same theme), and that one is exported. The on-screen diagram is untouched.
   async function mermaidExportSvg(container) {
-    const shown = container.querySelector('svg');
+    const shown = container.querySelector('.mermaid-card-body svg, svg[id^="mermaid"], svg[id^="agent-mmd"]') || container.querySelector('svg');
     const src = container.dataset && container.dataset.mermaidSrc;
     if (!shown || !src || !window.mermaid) return shown;
     const exportId = 'mermaid-export-' + Date.now();
@@ -3250,10 +3266,18 @@
     }
   };
 
+  let windowRestoreVerifyTimer = null;
+
   window.__onWindowRestored = function () {
     window.refocusActiveEditor();
     if (typeof verifyRestoredTabsAgainstDisk === 'function') {
-      setTimeout(verifyRestoredTabsAgainstDisk, 500);
+      if (windowRestoreVerifyTimer !== null) {
+        clearTimeout(windowRestoreVerifyTimer);
+      }
+      windowRestoreVerifyTimer = setTimeout(() => {
+        windowRestoreVerifyTimer = null;
+        verifyRestoredTabsAgainstDisk();
+      }, 500);
     }
   };
 
@@ -3890,6 +3914,7 @@
     cachedLineCount = lines;
     renderLineGutter(lineNumbersEl, lines, rows);
     updateResultAccent(lineNumbersEl, editorEl, rows);
+    if (lineNumbersEl && editorEl) lineNumbersEl.scrollTop = editorEl.scrollTop;
   }
 
   // Ultra-Fast Zero-HTML Line Numbers
@@ -3909,6 +3934,7 @@
       renderLineGutter(lineNumbersEl, lines, rows);
     }
     updateResultAccent(lineNumbersEl, editorEl, rows);
+    if (lineNumbersEl && editorEl) lineNumbersEl.scrollTop = editorEl.scrollTop;
   }
 
   // Screen rows per logical line, or null while nothing wraps (see line_gutter.js).
@@ -4150,15 +4176,6 @@
     if (curTab && statEncoding) {
       const enc = curTab.encoding || 'UTF-8';
       if (statEncoding.textContent !== enc) statEncoding.textContent = enc;
-    }
-
-    if (statMode) {
-      const p = curTab ? curTab.path : '';
-      let modeStr = 'Markdown';
-      if (isHtmlDocument(text, p)) modeStr = 'HTML';
-      else if (/\.tsv$/i.test(p || '')) modeStr = 'TSV';
-      else if (/\.csv$/i.test(p || '')) modeStr = 'CSV';
-      if (statMode.textContent !== modeStr) statMode.textContent = modeStr;
     }
   }
 
@@ -4663,7 +4680,7 @@
           pre.dataset.mermaidSrc = drawn;
           pre.innerHTML = svg;
           if (window.MermaidTone && typeof window.MermaidTone.decorate === 'function') {
-            window.MermaidTone.decorate(pre, tone, t('mermaidToneToggle'), flipMermaidTone, currentLook(), buildMermaidCardActions(pre, code));
+            window.MermaidTone.decorate(pre, tone, t('mermaidStyleBtnTitle'), null, currentLook(), buildMermaidCardActions(pre, code));
           }
         } else {
           pre.textContent = code;
@@ -4776,6 +4793,7 @@
     cachedSecondaryLineCount = lines;
     renderLineGutter(secondaryLineNumbers, lines, rows);
     updateResultAccent(secondaryLineNumbers, editorSecondary, rows);
+    secondaryLineNumbers.scrollTop = editorSecondary.scrollTop;
   }
 
   function updateSecondaryLineNumbers() {
@@ -4789,6 +4807,7 @@
       renderLineGutter(secondaryLineNumbers, lines, rows);
     }
     updateResultAccent(secondaryLineNumbers, editorSecondary, rows);
+    secondaryLineNumbers.scrollTop = editorSecondary.scrollTop;
   }
 
   // Live preview debouncer for typing in split mode. The wait follows what the last render cost (three times that, from 120 ms to 2 s):
@@ -5244,7 +5263,7 @@
             }
             container.dataset.mermaidSrc = drawn;
             container.innerHTML = svg;
-            window.MermaidTone.decorate(container, tone, t('mermaidToneToggle'), flipMermaidTone, currentLook(), buildMermaidCardActions(container, diagramCode));
+            window.MermaidTone.decorate(container, tone, t('mermaidStyleBtnTitle'), null, currentLook(), buildMermaidCardActions(container, diagramCode));
           } catch (err) {
             removeMermaidLeftovers(id);
             removeMermaidLeftovers(id + '-retry');
@@ -5500,7 +5519,10 @@
       };
       try {
         if (!window.PrintPreview) await loadScript('js/print_preview.js?v=1.0.1');
-        restore = await window.PrintPreview.prepare(printTarget().pane, { resetMermaid: resetMermaid });
+        restore = await window.PrintPreview.prepare(printTarget().pane, {
+          resetMermaid: resetMermaid,
+          styleOpts: { textStyle: getMermaidStyleOpts().textStyle }
+        });
         if (isMac && window.backend && window.backend.printSystem) {
           // the native dialog; its answer comes when the dialog is closed (printed, saved or cancelled), and no afterprint
           const tab = printTarget().tab;
@@ -5538,7 +5560,10 @@
           t: t,
           backend: window.backend,
           note: () => { const tab = printTarget().tab; return { title: tab ? tab.title : '', path: tab ? tab.path : '' }; },
-          prepare: () => window.PrintPreview.prepare(printTarget().pane, { resetMermaid: resetMermaid }),
+          prepare: () => window.PrintPreview.prepare(printTarget().pane, {
+            resetMermaid: resetMermaid,
+            styleOpts: { textStyle: getMermaidStyleOpts().textStyle }
+          }),
           systemPrint: () => window.print(), // the diagrams are already light while the panel is open
           withNativeDialog: withNativeDialog,
           showMessage: showMessage,
@@ -6397,41 +6422,6 @@
     }
   }
 
-  function applyPiiMaskWithSpans(raw, llmCfg, externalSpans) {
-    if (!raw || !window.PiiMasker || !isCloudEndpoint(llmCfg)) {
-      return { prompt: raw, mappings: null, cancelled: false };
-    }
-    const { settings, enabledCategories } = getActivePiiMaskConfig();
-    if (settings && settings.enabled === false) {
-      return { prompt: raw, mappings: null, cancelled: false };
-    }
-    const customEntries = typeof window.localStorage !== 'undefined'
-      ? window.PiiMasker.loadDictionary(window.localStorage)
-      : [];
-    const spans = Array.isArray(externalSpans) ? externalSpans : [];
-    const res = window.PiiMasker.maskText(raw, {
-      customEntries,
-      enabledCategories,
-      externalSpans: spans
-    });
-    if (!res || !res.hitCount) {
-      return { prompt: raw, mappings: null, cancelled: false };
-    }
-    const mappings = Array.isArray(res.mappings) ? res.mappings : [];
-    const formatPiiCount = (n) => t(n === 1 ? 'piiConfirmItemOne' : 'piiConfirmItemMany', { count: n });
-    const previewLines = mappings.slice(0, 8).map((m) => `- ${m.token} ← ${m.original} (${formatPiiCount(m.count)})`);
-    if (mappings.length > 8) previewLines.push(t('piiConfirmMoreItems', { count: mappings.length - 8 }));
-    if (res.hitCount > mappings.reduce((acc, m) => acc + (m.count || 0), 0)) {
-      previewLines.push(t('piiConfirmIrreversibleFallback'));
-    }
-    const msg = t('piiConfirmFallbackPrompt', { count: res.hitCount, preview: previewLines.join('\n') });
-    if (typeof window.confirm === 'function' && !window.confirm(msg)) {
-      return { prompt: raw, mappings: null, cancelled: true };
-    }
-    const preservationNote = '\n\n[Important: Keep all [[...]] anonymized placeholder tokens (e.g. [[ORG_A]], [[PER_A]]) verbatim in your response without translating, altering, or omitting them.]';
-    return { prompt: res.maskedText + preservationNote, mappings, cancelled: false };
-  }
-
   function computePayloadFnv1a64(text) {
     const str = String(text == null ? '' : text);
     if (window.EditLedger && typeof window.EditLedger.fnv1a64 === 'function') {
@@ -6445,31 +6435,6 @@
       h = (h * prime) & mask;
     }
     return h.toString(16).padStart(16, '0');
-  }
-
-  function preparePromptWithPiiMask(promptPayload, llmCfg, externalSpans) {
-    const raw = String(promptPayload == null ? '' : promptPayload);
-    if (!raw || !window.PiiMasker || !isCloudEndpoint(llmCfg)) {
-      return { prompt: raw, mappings: null, cancelled: false };
-    }
-    let syncSpans = Array.isArray(externalSpans) ? externalSpans : [];
-    const { settings, enabledCategories } = getActivePiiMaskConfig();
-    if (settings && settings.enabled === false) {
-      return { prompt: raw, mappings: null, cancelled: false };
-    }
-    if (syncSpans.length === 0 && typeof window.sykiPiiExtractor === 'function') {
-      if (window.PiiMasker.needsLayer2Model(enabledCategories)) {
-        try {
-          const maybe = window.sykiPiiExtractor(raw, enabledCategories);
-          if (Array.isArray(maybe)) syncSpans = maybe;
-        } catch (e) {
-          const errMsg = e && e.message ? e.message : String(e || 'Layer 2 PII extraction failed');
-          console.warn('Layer 2 PII extraction failed (Fail-Closed):', errMsg);
-          return { prompt: raw, mappings: null, cancelled: true, error: errMsg };
-        }
-      }
-    }
-    return applyPiiMaskWithSpans(raw, llmCfg, syncSpans);
   }
 
   function formatPiiDestinationLabel(llmCfg) {
@@ -8517,12 +8482,6 @@
     return true;
   }
 
-  function toggleEncoding() {
-    const tab = getActiveTab();
-    if (!tab) return;
-    setEncoding((tab.encoding === 'UTF-8') ? 'Shift_JIS' : 'UTF-8');
-  }
-
   // The AI item of the status bar (its label and its popover of switches) follows the config; see status_ai.js.
   // Before status_ai.js is lazy-loaded, update the #stat-ai badge directly so startup and live language switches stay accurate.
   function refreshStatusAI() {
@@ -8646,15 +8605,23 @@
   }
 
   function renderAutosaveStatus() {
-    if (!statAutosave) return;
     const on = !!(config.general && config.general.autoSave);
     // A save that failed and has not worked since: "ON" would say the text is being kept (it is only in the tab and the session).
     const failed = tabs.some((tb) => tb.saveFailed && tb.isDirty);
-    statAutosave.textContent = failed ? t('statAutosaveFailed') : (on ? t('statAutosaveOn') : t('statAutosaveOff'));
-    statAutosave.title = failed ? t('statAutosaveFailedTooltip') : (on ? t('statAutosaveTooltip') : t('statAutosaveOffTooltip'));
-    statAutosave.style.opacity = on || failed ? '1' : '0.6';
-    statAutosave.classList.toggle('status-autosave-failed', failed);
-    statAutosave.setAttribute('aria-pressed', on ? 'true' : 'false');
+    if (statAutosave) {
+      statAutosave.textContent = failed ? t('statAutosaveFailed') : (on ? t('statAutosaveOn') : t('statAutosaveOff'));
+      statAutosave.title = failed ? t('statAutosaveFailedTooltip') : (on ? t('statAutosaveTooltip') : t('statAutosaveOffTooltip'));
+      statAutosave.style.opacity = on || failed ? '1' : '0.6';
+      statAutosave.classList.toggle('status-autosave-failed', failed);
+      statAutosave.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+    if (statOverflowBtn) {
+      statOverflowBtn.classList.toggle('status-autosave-failed', failed);
+      statOverflowBtn.title = failed ? t('statAutosaveFailedTooltip') : t('statOverflowTitle');
+    }
+    if (statusOverflowMenu && !statusOverflowMenu.classList.contains('hidden') && typeof renderStatusOverflowMenu === 'function') {
+      renderStatusOverflowMenu();
+    }
   }
 
   // The IME Guardian toggle: only in the Japanese UI. Words, look and pressed state follow the config.
@@ -8806,14 +8773,6 @@
 
   function suggestionsKeyLabel() {
     return isMac ? 'Cmd+J' : 'Ctrl+J';
-  }
-
-  function toggleSuggestions() {
-    setActionMode(actionMode() === 'off' ? 'auto' : 'off');
-  }
-
-  function toggleSuggestionsManual() {
-    setActionMode(actionMode() === 'manual' ? 'auto' : 'manual');
   }
 
   // The AI item of the status bar (status_ai.js): the popover holds Text prediction, Suggestions and Voice tidy-up as switches,
@@ -10372,15 +10331,15 @@
   }
 
   const INLINE_REWRITE_PRESETS = [
-    { value: '/chat', label: 'チャット返信用 (Slack/Teams: 簡潔・口語調・迅速)', instruction: 'SlackやTeamsなどのビジネスチャット向けに、結論ファースト・簡潔・自然な口語調で書き直してください。' },
-    { value: '/email', label: 'ビジネスメール本文用 (敬語・礼儀・定型挨拶)', instruction: '社外・社内向けの丁寧なビジネスメールの文体として、適切な敬語・挨拶・用件・締めの構成で書き直してください。' },
-    { value: '/summary', label: '要約 (3箇条書き・重要エッセンス抽出)', instruction: '内容の最重要ポイントを3点以内の簡潔な箇条書きで要約してください。' },
-    { value: '/proofread', label: '文章校正・誤字脱字修正 (自然な日本語)', instruction: '元の文意やニュアンスを完全に保ったまま、誤字脱字・不自然な表現・助詞の重複を整えて自然な日本語に校正してください。' },
-    { value: '/polite', label: 'より丁寧な表現に書き直す', instruction: '相手に敬意と配慮が伝わる丁寧で柔らかな敬語表現に書き直してください。' },
-    { value: '/casual', label: 'フランク・親しみやすい表現に書き直す', instruction: '親しみやすく自然でフランクな口語表現に書き直してください。' },
-    { value: '/markdown', label: 'Markdown構造化 (見出し・箇条書き・表整形)', instruction: 'Markdownの見出し、箇条書き、必要に応じて表形式を用いて論理的で読みやすい構造に整理してください。' },
-    { value: '/translate-en', label: '英語に翻訳 (自然な英語・ビジネス英語)', instruction: '自然でこなれた英語（ビジネスシーンでも通用する表現）に翻訳してください。解説は不要です。' },
-    { value: '/translate-ja', label: '日本語に翻訳 (自然な日本語)', instruction: '自然で読みやすい日本語に翻訳してください。解説は不要です。' },
+    { value: '/chat', labelKey: 'askPresetChat', instruction: 'SlackやTeamsなどのビジネスチャット向けに、結論ファースト・簡潔・自然な口語調で書き直してください。' },
+    { value: '/email', labelKey: 'askPresetEmail', instruction: '社外・社内向けの丁寧なビジネスメールの文体として、適切な敬語・挨拶・用件・締めの構成で書き直してください。' },
+    { value: '/summary', labelKey: 'askPresetSummary', instruction: '内容の最重要ポイントを3点以内の簡潔な箇条書きで要約してください。' },
+    { value: '/proofread', labelKey: 'askPresetProofread', instruction: '元の文意やニュアンスを完全に保ったまま、誤字脱字・不自然な表現・助詞の重複を整えて自然な日本語に校正してください。' },
+    { value: '/polite', labelKey: 'askPresetPolite', instruction: '相手に敬意と配慮が伝わる丁寧で柔らかな敬語表現に書き直してください。' },
+    { value: '/casual', labelKey: 'askPresetCasual', instruction: '親しみやすく自然でフランクな口語表現に書き直してください。' },
+    { value: '/markdown', labelKey: 'askPresetMarkdown', instruction: 'Markdownの見出し、箇条書き、必要に応じて表形式を用いて論理的で読みやすい構造に整理してください。' },
+    { value: '/translate-en', labelKey: 'askPresetTranslateEn', instruction: '自然でこなれた英語（ビジネスシーンでも通用する表現）に翻訳してください。解説は不要です。' },
+    { value: '/translate-ja', labelKey: 'askPresetTranslateJa', instruction: '自然で読みやすい日本語に翻訳してください。解説は不要です。' },
   ];
 
   async function refreshInlinePromptSuggestions(filePath) {
@@ -10392,7 +10351,8 @@
     INLINE_REWRITE_PRESETS.forEach(p => {
       const opt = document.createElement('option');
       opt.value = p.value;
-      opt.textContent = p.label;
+      opt.setAttribute('data-i18n', p.labelKey);
+      opt.textContent = t(p.labelKey);
       datalist.appendChild(opt);
     });
 
@@ -10402,11 +10362,12 @@
         const raw = await window.backend.getAvailableSkillsJSON(filePath || '');
         const skills = raw ? JSON.parse(raw) : [];
         if (Array.isArray(skills)) {
+          const skillPrefix = t('askSkillPrefix');
           skills.forEach(s => {
             if (s && s.name && !INLINE_REWRITE_PRESETS.some(p => p.value === '/' + s.name)) {
               const opt = document.createElement('option');
               opt.value = '/' + s.name;
-              opt.textContent = `スキル: ${s.name}${s.description ? ' (' + s.description + ')' : ''}`;
+              opt.textContent = `${skillPrefix} ${s.name}${s.description ? ' (' + s.description + ')' : ''}`;
               datalist.appendChild(opt);
             }
           });
@@ -10507,6 +10468,7 @@
     if (barVoice) barVoice.refresh(); // the voice button shows when the setting and the page allow it
     inlinePromptBar.classList.toggle('inline-prompt-rewrite', isRewrite);
     syncInlinePromptBadgeA11y();
+    if (!liteDownloading) setInlineLiteInstallUi({ active: false, statusText: '' });
     setInlinePromptError(null);
     setInlinePromptConsent(false);
     // The instruction typed before the bar was left for Settings (and the model fixed there) comes back once, for the same note and mode.
@@ -11135,6 +11097,9 @@
       }
     }
     if (!ctx.onSubmit && !forceSykiDiagram && !isLlmConfigured(false)) {
+      if (liteDownloading) return;
+      setInlinePromptChoiceState(false);
+      setInlinePromptSetupState(true);
       if (btnInlinePromptSetup) btnInlinePromptSetup.focus();
       return;
     }
@@ -11580,18 +11545,22 @@
     if (btnAiChoiceLiteCancel) btnAiChoiceLiteCancel.classList.toggle('hidden', !active);
   }
 
+  function commitSykiLiteConfig() {
+    const preset = TEXT_PROVIDER_PRESETS['syki-lite'];
+    if (!config.text) config.text = {};
+    config.text.baseUrl = (preset && preset.baseUrl) || 'syki-lite://local';
+    config.text.model = (preset && preset.defaultModel) || 'syki-lite-v5';
+    config.text.apiKey = '';
+    if (!config.general) config.general = {};
+    config.general.aiChoiceMade = true;
+    aiChoiceDismissedForSession = true;
+    savePersistentConfig();
+  }
+
   if (btnAiChoiceLite) {
     btnAiChoiceLite.onclick = async () => {
+      if (liteDownloading) return;
       const preset = TEXT_PROVIDER_PRESETS['syki-lite'];
-      if (preset) {
-        if (!config.text) config.text = {};
-        config.text.baseUrl = preset.baseUrl;
-        config.text.model = preset.defaultModel;
-        config.text.apiKey = '';
-      }
-      if (!config.general) config.general = {};
-      config.general.aiChoiceMade = true;
-      savePersistentConfig();
       const model = (preset && preset.defaultModel) || 'syki-lite-v5';
       if (window.backend && window.backend.installLiteAsync) {
         liteInstallReqId = 'lite_' + Date.now();
@@ -11608,10 +11577,13 @@
           liteInstallReqId = '';
           liteInstallFromAskBar = false;
           const formatted = formatStructuredBackendError(err);
+          setInlinePromptChoiceState(true);
           setInlineLiteInstallUi({ active: false, statusText: t('aiChoiceLiteFailed', { err: formatted.message }) });
           if (btnInlinePromptSend) btnInlinePromptSend.disabled = !isLlmConfigured(false);
+          refreshStatusAI();
         }
       } else {
+        commitSykiLiteConfig();
         setInlinePromptChoiceState(false);
         setInlinePromptSetupState(false);
         refreshStatusAI();
@@ -11634,68 +11606,8 @@
     btnAiChoiceLater.onclick = () => {
       aiChoiceDismissedForSession = true;
       setInlinePromptChoiceState(false);
-      if (inlinePromptInput) inlinePromptInput.focus();
-    };
-  }
-
-  function setInlineDiagramInstallUi(opts) {
-    const o = opts || {};
-    const active = !!o.active;
-    if (inlinePromptDiagramActions) inlinePromptDiagramActions.classList.toggle('hidden', active);
-    if (inlinePromptDiagramProgress) inlinePromptDiagramProgress.classList.toggle('hidden', !active && !o.statusText);
-    if (inlinePromptDiagramStatus && typeof o.statusText === 'string') {
-      inlinePromptDiagramStatus.textContent = o.statusText;
-    }
-    if (inlinePromptDiagramBar) {
-      inlinePromptDiagramBar.classList.toggle('hidden', !active);
-      if (typeof o.pct === 'number') inlinePromptDiagramBar.value = o.pct;
-    }
-    if (btnInlineDiagramCancel) btnInlineDiagramCancel.classList.toggle('hidden', !active);
-  }
-
-  async function startDiagramInstallFromAskBar() {
-    if (!window.backend || !window.backend.installLiteAsync || diagramDownloading || liteDownloading) return;
-    clearLocalModelFeedback('diagram-local-feedback');
-    diagramInstallReqId = 'diagram_' + Date.now();
-    diagramDownloading = true;
-    diagramInstallFromAskBar = true;
-    if (btnInlinePromptSend) btnInlinePromptSend.disabled = true;
-    setInlineDiagramInstallUi({ active: true, pct: 0, statusText: t('sykiDiagramInstallPreparing') });
-    refreshDiagramLocalUi();
-    try {
-      await window.backend.installLiteAsync(diagramInstallReqId, 'syki-diagram', '');
-    } catch (err) {
-      diagramDownloading = false;
-      diagramInstallReqId = '';
-      diagramInstallFromAskBar = false;
-      const formatted = formatStructuredBackendError(err);
-      setInlineDiagramInstallUi({ active: false, statusText: t('modelInstallFailed', { err: formatted.message }) });
-      syncInlinePromptDiagramState();
-      refreshDiagramLocalUi();
-    }
-  }
-
-  if (btnInlineDiagramInstall) {
-    btnInlineDiagramInstall.onclick = () => { startDiagramInstallFromAskBar(); };
-  }
-  if (btnInlineDiagramDismiss) {
-    btnInlineDiagramDismiss.onclick = () => {
-      if (currentInlinePromptContext) currentInlinePromptContext.diagramMode = false;
-      setInlineDiagramInstallUi({ active: false, statusText: '' });
-      syncInlinePromptDiagramState();
-      if (inlinePromptInput) inlinePromptInput.focus();
-    };
-  }
-  if (btnInlineDiagramCancel) {
-    btnInlineDiagramCancel.onclick = async () => {
-      if (window.backend && window.backend.cancelLiteInstall) {
-        try {
-          await window.backend.cancelLiteInstall();
-        } catch (err) {
-          const formatted = formatStructuredBackendError(err);
-          setInlineDiagramInstallUi({ active: false, statusText: t('modelInstallFailed', { err: formatted.message }) });
-        }
-      }
+      setInlinePromptSetupState(true);
+      if (btnInlinePromptSetup) btnInlinePromptSetup.focus();
     };
   }
 
@@ -11730,20 +11642,6 @@
   function cliPresetSnippets() {
     return CLI_PRESET_SNIPPETS.map((p) => ({ value: p.value, label: cliPresetLabel(p.label) }));
   }
-
-  // 'win' / 'unix': which variant of a command snippet suits the shell the bar runs commands through.
-  function currentCommandOs() {
-    const os = String((platformCapabilities && platformCapabilities.os) || '').toLowerCase();
-    if (os === 'windows' || os === 'win32') return 'win';
-    if (os === 'darwin' || os === 'linux') return 'unix';
-    if (isMac) return 'unix';
-    if (typeof window !== 'undefined' && window.SykiPlatform && typeof window.SykiPlatform.isWindows === 'boolean') {
-      return window.SykiPlatform.isWindows ? 'win' : 'unix';
-    }
-    return (typeof navigator !== 'undefined' && !!navigator && /win/i.test((navigator.userAgentData && navigator.userAgentData.platform) || navigator.userAgent || '')) ? 'win' : 'unix';
-  }
-
-  function refreshCommandUserSnippets() {}
 
   function commandPresetItems() {
     return cliPresetSnippets();
@@ -11889,7 +11787,6 @@
   // The preset list belongs to the manual mode: rebuilt whenever that mode is shown.
   function refreshCommandPresets() {
     refreshCliSnippetsDatalist();
-    refreshCommandUserSnippets();
   }
 
   // Badge click and Alt+M: switch between the manual and the AI mode (ignored while a command runs or is generated).
@@ -14746,28 +14643,17 @@ OUTPUT FORMAT:
   btnReplaceOne.onclick = replaceOne;
   btnReplaceAll.onclick = replaceAll;
 
-  // navigator.clipboard needs a secure context and a user gesture; some webviews refuse it, so
-  // fall back to a throw-away textarea + execCommand. Resolves to whether anything was copied.
+  // Writes plain text via the Async Clipboard API. Resolves to whether the write succeeded.
   async function copyTextToClipboard(text) {
+    if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+      return false;
+    }
     try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(text);
-        return true;
-      }
-    } catch (e) { /* fall through to the legacy path */ }
-    const previouslyFocused = document.activeElement;
-    const scratch = document.createElement('textarea');
-    scratch.value = text;
-    scratch.setAttribute('readonly', '');
-    scratch.style.position = 'fixed';
-    scratch.style.opacity = '0';
-    document.body.appendChild(scratch);
-    scratch.select();
-    let copied = false;
-    try { copied = document.execCommand('copy'); } catch (e) { copied = false; }
-    document.body.removeChild(scratch);
-    if (previouslyFocused && typeof previouslyFocused.focus === 'function') previouslyFocused.focus();
-    return copied;
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   // --- Toolbar / right-click menu layout (chrome_layout.js) ---
@@ -14809,7 +14695,12 @@ OUTPUT FORMAT:
   document.addEventListener('toggle', (e) => {
     const t0 = e.target;
     const layoutDetailsEl = getLayoutDetailsEl();
-    if (t0 && t0.matches && t0.matches('details.settings-section') && layoutDetailsEl && t0.contains(layoutDetailsEl) && t0.open) renderLayoutEditors();
+    if (t0 && t0.matches && t0.matches('details.settings-section') && layoutDetailsEl && t0.contains(layoutDetailsEl) && t0.open) {
+      const searchEl = document.getElementById('cfg-settings-search');
+      const toolbarHost = getLayoutToolbarHostEl();
+      if (searchEl && searchEl.value.trim() && toolbarHost && toolbarHost.children.length > 0) return;
+      renderLayoutEditors();
+    }
   }, true);
 
   // --- Go to Line Modal ---
@@ -15337,15 +15228,6 @@ OUTPUT FORMAT:
     if (isModStrict && (e.key === 'a' || e.key === 'A') && isEditable) {
       if (typeof activeEl.select === 'function') {
         activeEl.select();
-        e.preventDefault();
-        return;
-      }
-    }
-
-    // Direct Redo fallback for macOS webview (Cmd+Shift+Z)
-    if (isMac && e.metaKey && e.shiftKey && (e.key === 'z' || e.key === 'Z') && isEditable) {
-      if (document.execCommand) {
-        document.execCommand('redo');
         e.preventDefault();
         return;
       }
@@ -16491,20 +16373,36 @@ OUTPUT FORMAT:
       copyAsRichText();
     };
   }
-  document.getElementById('ctx-cut').onclick = () => {
+  document.getElementById('ctx-cut').onclick = async () => {
     contextMenu.classList.add('hidden');
-    document.execCommand('cut');
+    const ed = getActiveEditor();
+    if (!ed || typeof ed.selectionStart !== 'number' || typeof ed.selectionEnd !== 'number') return;
+    const start = ed.selectionStart;
+    const end = ed.selectionEnd;
+    if (end <= start) return;
+    const selected = ed.value.slice(start, end);
+    const copied = await copyTextToClipboard(selected);
+    if (!copied) return;
+    replaceRangeWithUndo(ed, start, end, '');
+    onEditorInput(ed);
   };
   document.getElementById('ctx-copy').onclick = () => {
     contextMenu.classList.add('hidden');
-    document.execCommand('copy');
+    const ed = getActiveEditor();
+    const editorSelected = (ed && typeof ed.selectionStart === 'number' && typeof ed.selectionEnd === 'number' && ed.selectionEnd > ed.selectionStart)
+      ? ed.value.slice(ed.selectionStart, ed.selectionEnd)
+      : '';
+    const docSelected = typeof window.getSelection === 'function' ? String(window.getSelection() || '') : '';
+    const text = editorSelected || docSelected;
+    if (text) copyTextToClipboard(text);
   };
   document.getElementById('ctx-paste').onclick = () => {
     contextMenu.classList.add('hidden');
+    if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function') return;
     navigator.clipboard.readText().then(text => {
       insertTextWithUndo(text);
       onEditorInput();
-    }).catch(() => document.execCommand('paste'));
+    }).catch(() => {});
   };
   document.getElementById('ctx-select-all').onclick = () => {
     contextMenu.classList.add('hidden');
@@ -17003,14 +16901,16 @@ OUTPUT FORMAT:
   function renderStatusOverflowMenu() {
     if (!statusOverflowMenu) return;
     statusOverflowMenu.innerHTML = '';
+    statusOverflowMenu.setAttribute('aria-label', t('statOverflowTitle'));
 
-    const addToggleRow = (labelText, sourceBtn, getBtnLabel, onClick) => {
+    const addToggleRow = (labelText, sourceBtn, getBtnLabel, onClick, opts) => {
       if (!sourceBtn) return;
       const row = document.createElement('div');
       row.className = 'status-overflow-row';
       const label = document.createElement('span');
       label.className = 'status-overflow-label';
       const labelKey = (sourceBtn.id && String(sourceBtn.id).trim())
+        || (opts && opts.fallbackKey)
         || String(labelText || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
         || 'toggle';
       const labelId = `status-overflow-label-${labelKey}`;
@@ -17025,12 +16925,18 @@ OUTPUT FORMAT:
         btn.textContent = getBtnLabel();
         const pressed = sourceBtn.getAttribute('aria-pressed');
         if (pressed !== null) btn.setAttribute('aria-pressed', pressed);
+        if (sourceBtn.title) btn.setAttribute('title', sourceBtn.title);
+        if (opts && typeof opts.onSync === 'function') opts.onSync(btn);
       };
       syncBtn();
       btn.onclick = (e) => {
         e.stopPropagation();
-        onClick();
-        syncBtn();
+        const res = onClick();
+        if (res && typeof res.then === 'function') {
+          res.then(() => syncBtn());
+        } else {
+          syncBtn();
+        }
       };
       row.appendChild(label);
       row.appendChild(btn);
@@ -17040,10 +16946,11 @@ OUTPUT FORMAT:
     // High Contrast (shown only while active; Settings > Appearance is the primary toggle)
     if (statHighContrast && !statHighContrast.classList.contains('hidden')) {
       addToggleRow(
-        'High Contrast',
+        t('statOverflowHighContrast'),
         statHighContrast,
-        () => (statHighContrast.getAttribute('aria-pressed') === 'true' ? 'ON' : 'OFF'),
-        () => toggleHighContrast()
+        () => (statHighContrast.getAttribute('aria-pressed') === 'true' ? t('badgeOn') : t('badgeOff')),
+        () => toggleHighContrast(),
+        { fallbackKey: 'high-contrast' }
       );
     }
 
@@ -17054,7 +16961,7 @@ OUTPUT FORMAT:
       const label = document.createElement('span');
       label.className = 'status-overflow-label';
       label.id = 'status-overflow-label-zoom';
-      label.textContent = 'Zoom';
+      label.textContent = t('zoomPopoverLabel');
       const group = document.createElement('div');
       group.className = 'status-overflow-zoom-group';
       group.setAttribute('role', 'group');
@@ -17063,25 +16970,27 @@ OUTPUT FORMAT:
       const btnOut = document.createElement('button');
       btnOut.type = 'button';
       btnOut.className = 'status-overflow-action';
-      btnOut.setAttribute('aria-label', 'Zoom out');
+      btnOut.setAttribute('aria-label', t('zoomOutTitle'));
+      btnOut.setAttribute('title', t('zoomOutTitle'));
       btnOut.textContent = '−';
 
       const btnReset = document.createElement('button');
       btnReset.type = 'button';
       btnReset.className = 'status-overflow-action';
       btnReset.setAttribute('data-source-id', 'stat-zoom');
-      btnReset.setAttribute('title', 'Reset zoom to 100%');
+      btnReset.setAttribute('title', t('zoomResetTitle'));
 
       const btnIn = document.createElement('button');
       btnIn.type = 'button';
       btnIn.className = 'status-overflow-action';
-      btnIn.setAttribute('aria-label', 'Zoom in');
+      btnIn.setAttribute('aria-label', t('zoomInTitle'));
+      btnIn.setAttribute('title', t('zoomInTitle'));
       btnIn.textContent = '＋';
 
       const syncZoom = () => {
         const pct = (statZoom && statZoom.textContent) || '100%';
         btnReset.textContent = pct;
-        btnReset.setAttribute('aria-label', `${pct}, Reset zoom to 100%`);
+        btnReset.setAttribute('aria-label', t('statOverflowZoomResetAria', { pct }));
       };
       syncZoom();
       btnOut.onclick = (e) => { e.stopPropagation(); zoomOut(); syncZoom(); };
@@ -17099,29 +17008,60 @@ OUTPUT FORMAT:
     // IME Guardian (shown when enabled/available on platform)
     if (statIme && statIme.style.display !== 'none') {
       addToggleRow(
-        'IME',
+        t('statOverflowIme'),
         statIme,
-        () => (statIme.getAttribute('aria-pressed') === 'true' ? 'ON' : 'OFF'),
-        () => toggleIME()
+        () => (statIme.getAttribute('aria-pressed') === 'true' ? t('badgeOn') : t('badgeOff')),
+        () => toggleIME(),
+        { fallbackKey: 'ime' }
       );
     }
 
     // PII Masking (only for cloud AI endpoints)
     if (statPii && isCloudEndpoint(config && config.text)) {
       addToggleRow(
-        'PII Mask',
+        t('statOverflowPii'),
         statPii,
-        () => (statPii.getAttribute('aria-pressed') === 'true' ? 'ON' : 'OFF'),
-        () => togglePiiMask()
+        () => (statPii.getAttribute('aria-pressed') === 'true' ? t('badgeOn') : t('badgeOff')),
+        () => togglePiiMask(),
+        { fallbackKey: 'pii-mask' }
       );
     }
 
-    // Autosave
+    // Autosave (mirrors failed dirty-tab state and recovery click path from renderAutosaveStatus)
+    const hasFailedDirtyTab = () => typeof tabs !== 'undefined' && Array.isArray(tabs) && tabs.some((tb) => tb.saveFailed && tb.isDirty);
     addToggleRow(
-      'Autosave',
+      t('statOverflowAutosave'),
       statAutosave,
-      () => (statAutosave && statAutosave.getAttribute('aria-pressed') === 'true' ? 'ON' : 'OFF'),
-      () => toggleAutoSave()
+      () => (hasFailedDirtyTab()
+        ? t('statAutosaveFailed')
+        : (statAutosave && statAutosave.getAttribute('aria-pressed') === 'true' ? t('badgeOn') : t('badgeOff'))),
+      () => {
+        if (hasFailedDirtyTab() && typeof statusOverflowController !== 'undefined' && statusOverflowController) {
+          statusOverflowController.close({ focus: false });
+        }
+        return typeof handleAutosaveStatusClick === 'function' ? handleAutosaveStatusClick() : toggleAutoSave();
+      },
+      {
+        fallbackKey: 'autosave',
+        onSync: (btn) => {
+          const failed = hasFailedDirtyTab();
+          if (btn.classList) {
+            if (typeof btn.classList.toggle === 'function') {
+              btn.classList.toggle('status-autosave-failed', failed);
+            } else if (failed) {
+              btn.classList.add('status-autosave-failed');
+            } else {
+              btn.classList.remove('status-autosave-failed');
+            }
+          }
+          if (failed) {
+            btn.setAttribute('title', t('statAutosaveFailedTooltip'));
+          } else {
+            const on = statAutosave && statAutosave.getAttribute('aria-pressed') === 'true';
+            btn.setAttribute('title', on ? t('statAutosaveTooltip') : t('statAutosaveOffTooltip'));
+          }
+        }
+      }
     );
 
     // Encoding (UTF-8 / Shift_JIS)
@@ -17131,7 +17071,7 @@ OUTPUT FORMAT:
       const label = document.createElement('span');
       label.className = 'status-overflow-label';
       label.id = 'status-overflow-label-encoding';
-      label.textContent = 'Encoding';
+      label.textContent = t('encodingPopoverTitle');
       const group = document.createElement('div');
       group.className = 'status-overflow-zoom-group';
       group.setAttribute('role', 'group');
@@ -17231,8 +17171,6 @@ OUTPUT FORMAT:
         tabBtnTools: getTabBtnTools(),
         tabBtnShortcuts: getTabBtnShortcuts(),
         paneGeneral: getPaneGeneral(),
-        paneText: getPaneText(),
-        paneImage: getPaneImage(),
         paneModel: getPaneModel(),
         paneMedia: getPaneMedia(),
         paneTools: getPaneTools(),
@@ -17909,22 +17847,25 @@ OUTPUT FORMAT:
 
     const filterInput = document.getElementById('cfg-shortcuts-filter');
     const filterQuery = (filterInput && filterInput.value ? filterInput.value.trim().toLowerCase() : '');
+    const filterTerms = filterQuery ? filterQuery.split(/\s+/).filter(Boolean) : [];
 
     const fragment = document.createDocumentFragment();
     let totalVisible = 0;
 
     SHORTCUT_GROUPS.forEach(group => {
       const groupTitle = t(group.titleKey);
-      const groupMatches = filterQuery && groupTitle.toLowerCase().includes(filterQuery);
+      const groupTitleLower = groupTitle.toLowerCase();
+      const groupMatches = filterTerms.length > 0 && filterTerms.every(term => groupTitleLower.includes(term));
 
       const visibleActions = group.actions.filter(act => {
         if (act.needsBackend && !(window.backend && window.backend[act.needsBackend])) return false;
-        if (!filterQuery || groupMatches) return true;
+        if (filterTerms.length === 0 || groupMatches) return true;
         const actLabel = t(act.labelKey).toLowerCase();
         const raw = ((config.shortcuts && config.shortcuts[act.key] !== undefined)
           ? config.shortcuts[act.key]
           : (DEFAULT_SHORTCUTS[act.key] || '')).toLowerCase();
-        return actLabel.includes(filterQuery) || act.key.toLowerCase().includes(filterQuery) || raw.includes(filterQuery);
+        const haystack = `${actLabel} ${act.key.toLowerCase()} ${raw} ${groupTitleLower}`;
+        return filterTerms.every(term => haystack.includes(term));
       });
 
       if (visibleActions.length === 0) return;
@@ -17941,6 +17882,7 @@ OUTPUT FORMAT:
       visibleActions.forEach(act => {
         totalVisible++;
         const tr = document.createElement('tr');
+        tr.className = 'shortcut-action-row';
 
         const tdAction = document.createElement('td');
         tdAction.textContent = t(act.labelKey);
@@ -17984,6 +17926,7 @@ OUTPUT FORMAT:
 
     if (totalVisible === 0 && filterQuery) {
       const emptyTr = document.createElement('tr');
+      emptyTr.className = 'shortcut-empty-row';
       const emptyTd = document.createElement('td');
       emptyTd.colSpan = 2;
       emptyTd.style.textAlign = 'center';
@@ -18721,18 +18664,28 @@ OUTPUT FORMAT:
     if (state === 'completed') {
       clearLocalModelFeedback(feedbackId);
       if (statusEl) statusEl.textContent = t('liteDownloadCompleted', { name: message || 'syki-lite' });
+      if (fromAskBar) {
+        commitSykiLiteConfig();
+      }
       invalidateLocalAiCapabilitiesCache();
       refreshStatusAI();
+      updateAskDestination(true);
       setInlineLiteInstallUi({ active: false, statusText: '' });
       setInlinePromptChoiceState(false);
+      if (btnInlinePromptSend) btnInlinePromptSend.disabled = !isLlmConfigured(false);
       syncInlinePromptDiagramState();
       showMessage(t('aiChoiceLiteDone'), 3000);
       if (fromAskBar && isAskBarOpen() && inlinePromptInput) inlinePromptInput.focus();
     } else if (state === 'canceled') {
       clearLocalModelFeedback(feedbackId);
       if (statusEl) statusEl.textContent = t('localDownloadCanceled');
-      if (updateInline) {
-        setInlineLiteInstallUi({ active: false, statusText: t('aiChoiceLiteCanceled') });
+      if (!isDiagramReq) {
+        refreshStatusAI();
+        if (updateInline) {
+          setInlinePromptChoiceState(true);
+          setInlineLiteInstallUi({ active: false, statusText: t('aiChoiceLiteCanceled') });
+          if (btnInlinePromptSend) btnInlinePromptSend.disabled = !isLlmConfigured(false);
+        }
       }
     } else {
       const formatted = renderLocalModelFeedbackError(
@@ -18742,8 +18695,13 @@ OUTPUT FORMAT:
         t('modelRetryInstallBtn')
       );
       if (statusEl) statusEl.textContent = t('modelInstallFailed', { err: formatted.message });
-      if (updateInline) {
-        setInlineLiteInstallUi({ active: false, statusText: t('aiChoiceLiteFailed', { err: formatted.message }) });
+      if (!isDiagramReq) {
+        refreshStatusAI();
+        if (updateInline) {
+          setInlinePromptChoiceState(true);
+          setInlineLiteInstallUi({ active: false, statusText: t('aiChoiceLiteFailed', { err: formatted.message }) });
+          if (btnInlinePromptSend) btnInlinePromptSend.disabled = !isLlmConfigured(false);
+        }
       }
     }
     refreshLiteLocalUi();
@@ -18826,6 +18784,67 @@ OUTPUT FORMAT:
         }
       }
     });
+  }
+
+  function setInlineDiagramInstallUi(opts) {
+    const o = opts || {};
+    const active = !!o.active;
+    if (inlinePromptDiagramActions) inlinePromptDiagramActions.classList.toggle('hidden', active);
+    if (inlinePromptDiagramProgress) inlinePromptDiagramProgress.classList.toggle('hidden', !active && !o.statusText);
+    if (inlinePromptDiagramStatus && typeof o.statusText === 'string') {
+      inlinePromptDiagramStatus.textContent = o.statusText;
+    }
+    if (inlinePromptDiagramBar) {
+      inlinePromptDiagramBar.classList.toggle('hidden', !active);
+      if (typeof o.pct === 'number') inlinePromptDiagramBar.value = o.pct;
+    }
+    if (btnInlineDiagramCancel) btnInlineDiagramCancel.classList.toggle('hidden', !active);
+  }
+
+  async function startDiagramInstallFromAskBar() {
+    if (!window.backend || !window.backend.installLiteAsync || diagramDownloading || liteDownloading) return;
+    clearLocalModelFeedback('diagram-local-feedback');
+    diagramInstallReqId = 'diagram_' + Date.now();
+    diagramDownloading = true;
+    diagramInstallFromAskBar = true;
+    if (btnInlinePromptSend) btnInlinePromptSend.disabled = true;
+    setInlineDiagramInstallUi({ active: true, pct: 0, statusText: t('sykiDiagramInstallPreparing') });
+    refreshDiagramLocalUi();
+    try {
+      await window.backend.installLiteAsync(diagramInstallReqId, 'syki-diagram', '');
+    } catch (err) {
+      diagramDownloading = false;
+      diagramInstallReqId = '';
+      diagramInstallFromAskBar = false;
+      const formatted = formatStructuredBackendError(err);
+      setInlineDiagramInstallUi({ active: false, statusText: t('modelInstallFailed', { err: formatted.message }) });
+      syncInlinePromptDiagramState();
+      refreshDiagramLocalUi();
+    }
+  }
+
+  if (btnInlineDiagramInstall) {
+    btnInlineDiagramInstall.onclick = () => { startDiagramInstallFromAskBar(); };
+  }
+  if (btnInlineDiagramDismiss) {
+    btnInlineDiagramDismiss.onclick = () => {
+      if (currentInlinePromptContext) currentInlinePromptContext.diagramMode = false;
+      setInlineDiagramInstallUi({ active: false, statusText: '' });
+      syncInlinePromptDiagramState();
+      if (inlinePromptInput) inlinePromptInput.focus();
+    };
+  }
+  if (btnInlineDiagramCancel) {
+    btnInlineDiagramCancel.onclick = async () => {
+      if (window.backend && window.backend.cancelLiteInstall) {
+        try {
+          await window.backend.cancelLiteInstall();
+        } catch (err) {
+          const formatted = formatStructuredBackendError(err);
+          setInlineDiagramInstallUi({ active: false, statusText: t('modelInstallFailed', { err: formatted.message }) });
+        }
+      }
+    };
   }
 
   async function refreshDiagramLocalUi() {
@@ -19292,10 +19311,6 @@ OUTPUT FORMAT:
   // The provider the last detection found ('' = none we know), null = no line is showing. A var, not a let: applyLanguage()
   // reads it through renderProviderDetectLine(), and it may run before this line has.
   var lastDetectedProvider = null;
-  function updateLLMProviderDetection() {
-    const ctrl = ensureSettingsModal();
-    if (ctrl) return ctrl.updateProviderDetection();
-  }
 
   // Writes the protocol line from the provider that was detected last, so that a change of the UI language can write it
   // again without asking the backend. Does nothing while no protocol has been detected.
@@ -19651,8 +19666,7 @@ OUTPUT FORMAT:
       { input: document.getElementById('cfg-voice-model-bt'), kind: 'voice', endpoint: visionEndpoint },
       { input: document.getElementById('cfg-voice-refine-model'), kind: 'text', endpoint: visionEndpoint },
       { input: document.getElementById('cfg-image-model'), kind: 'image', endpoint: imageEndpoint },
-      { input: document.getElementById('cfg-semantic-model'), kind: 'embed', endpoint: semanticEndpoint },
-      { input: document.getElementById('cfg-cli-model'), kind: 'text', endpoint: textEndpoint }
+      { input: document.getElementById('cfg-semantic-model'), kind: 'embed', endpoint: semanticEndpoint }
     ].forEach(field => {
       if (field.input) field.input.addEventListener('focus', () => {
         if (field.onFocus) field.onFocus();
@@ -19922,6 +19936,29 @@ OUTPUT FORMAT:
       });
     }
 
+    if (window.SettingsCompact && typeof window.SettingsCompact.setSearchHooks === 'function') {
+      window.SettingsCompact.setSearchHooks({
+        prepareSearch: () => {
+          if (!shortcutsTableRendered || shortcutsTableDirty) {
+            renderShortcutsTable();
+          }
+          const toolbarHost = getLayoutToolbarHostEl();
+          const contextHost = getLayoutContextHostEl();
+          const layoutUnrendered = (!toolbarHost || toolbarHost.children.length === 0) && (!contextHost || contextHost.children.length === 0);
+          if (layoutUnrendered) {
+            renderLayoutEditors();
+          }
+        },
+        syncShortcutsFilter: (query) => {
+          const el = document.getElementById('cfg-shortcuts-filter');
+          if (el) el.value = query || '';
+          if (shortcutsTableRendered || query) {
+            renderShortcutsTable(true);
+          }
+        }
+      });
+    }
+
     const btnResetShortcuts = getBtnResetShortcuts();
     if (btnResetShortcuts) {
       btnResetShortcuts.onclick = () => {
@@ -19935,9 +19972,7 @@ OUTPUT FORMAT:
     }
 
     // Clamp every numeric settings field on blur so users see what will be saved
-    wireNumberInputClamp('cfg-auto-delay', 200, 2000, 500);
     wireNumberInputClamp('cfg-auto-tokens', 5, 100, 30);
-    wireNumberInputClamp('cfg-max-pipe-size', 1, 100, 10);
 
     const sendToSection = document.getElementById('sendto-section');
     const sendToCard = document.getElementById('sendto-card');
@@ -20056,10 +20091,6 @@ OUTPUT FORMAT:
     config.autocomplete.baseUrl = document.getElementById('cfg-auto-base-url').value.trim() || 'http://localhost:11434';
     config.autocomplete.model = document.getElementById('cfg-auto-model').value.trim() || 'qwen2.5:latest';
     config.autocomplete.apiKey = document.getElementById('cfg-auto-api-key').value.trim();
-    const saveAutoDelayEl = document.getElementById('cfg-auto-delay');
-    if (saveAutoDelayEl) {
-      config.autocomplete.delayMs = clampNumber(saveAutoDelayEl.value, 200, 2000, 500);
-    }
     const saveAutoTokensEl = document.getElementById('cfg-auto-tokens');
     if (saveAutoTokensEl) {
       config.autocomplete.maxTokens = clampNumber(saveAutoTokensEl.value, 5, 100, 30);
@@ -20098,10 +20129,6 @@ OUTPUT FORMAT:
       }
     }
 
-    const saveRewriteHistDirEl = document.getElementById('cfg-rewrite-history-dir');
-    if (saveRewriteHistDirEl) {
-      config.general.rewriteHistoryDir = saveRewriteHistDirEl.value.trim() || 'history';
-    }
     const saveTabBarTopEl = document.getElementById('cfg-tab-bar-top');
     if (saveTabBarTopEl) {
       config.general.tabBarTop = saveTabBarTopEl.checked;
@@ -20110,25 +20137,6 @@ OUTPUT FORMAT:
     const saveTabDockEl = document.getElementById('cfg-tab-dock');
     if (saveTabDockEl) {
       config.general.tabDock = saveTabDockEl.checked;
-      const saveWidthEl = document.getElementById('cfg-tab-strip-width');
-      if (saveWidthEl) {
-        config.general.tabStripWidth = Math.max(12, Math.min(48, parseInt(saveWidthEl.value, 10) || 24));
-        applyTabStripWidth();
-      }
-      const saveOsEl = document.getElementById('cfg-tab-dock-follow-os');
-      if (saveOsEl) config.general.tabDockFollowOs = saveOsEl.checked;
-      const saveStrengthEl = document.getElementById('cfg-tab-dock-strength');
-      if (saveStrengthEl) config.general.tabDockStrength = Math.max(20, Math.min(100, parseInt(saveStrengthEl.value, 10) || 100));
-      const saveHideDelayEl = document.getElementById('cfg-tab-hide-delay');
-      if (saveHideDelayEl) {
-        const v = parseInt(saveHideDelayEl.value, 10);
-        config.general.tabHideDelayMs = Math.max(0, Math.min(1500, isFinite(v) ? v : 300));
-      }
-      const saveHideDurEl = document.getElementById('cfg-tab-hide-duration');
-      if (saveHideDurEl) {
-        const v = parseInt(saveHideDurEl.value, 10);
-        config.general.tabHideDurationMs = Math.max(100, Math.min(2000, isFinite(v) ? v : 250));
-      }
       applyTabDock();
     }
     const saveRewriteHistLinkEl = document.getElementById('cfg-rewrite-history-link');
@@ -20155,10 +20163,6 @@ OUTPUT FORMAT:
     if (saveVoiceModeEl) config.voice.mode = saveVoiceModeEl.value === 'verbatim' ? 'verbatim' : 'smart';
     const saveVoiceVocabularyEl = document.getElementById('cfg-voice-vocabulary');
     if (saveVoiceVocabularyEl) config.voice.customVocabulary = textToList(saveVoiceVocabularyEl.value, /\r?\n/);
-    const saveVoiceSilenceEl = document.getElementById('cfg-voice-silence');
-    if (saveVoiceSilenceEl) config.voice.silence_timeout_sec = clampNumber(saveVoiceSilenceEl.value, 1, 30, 5);
-    const saveBarSilenceEl = document.getElementById('cfg-voice-bar-silence');
-    if (saveBarSilenceEl) config.voice.barSilenceSec = clampNumber(saveBarSilenceEl.value, 1, 5, 1.5);
     const saveBarVoiceEl = document.getElementById('cfg-bar-voice');
     if (saveBarVoiceEl) config.general.barVoice = !!saveBarVoiceEl.checked;
     if (barVoice) barVoice.refresh();
@@ -20169,29 +20173,18 @@ OUTPUT FORMAT:
     const saveRefineEnabledEl = document.getElementById('cfg-voice-refine-enabled');
     if (saveRefineEnabledEl) {
       const saveRefineModelEl = document.getElementById('cfg-voice-refine-model');
-      const saveRefineTimeoutEl = document.getElementById('cfg-voice-refine-timeout');
       config.voice.refine = {
         enabled: saveRefineEnabledEl.checked,
         model: (saveRefineModelEl && saveRefineModelEl.value.trim()) || 'gemini-flash-lite-latest',
-        timeoutSec: saveRefineTimeoutEl ? clampNumber(saveRefineTimeoutEl.value, 1, 30, 5) : 5
+        timeoutSec: 5
       };
     }
 
     if (!config.cli) config.cli = {};
-    const saveCliModelEl = document.getElementById('cfg-cli-model');
-    if (saveCliModelEl) config.cli.model = saveCliModelEl.value.trim();
-    const saveCliBaseUrlEl = document.getElementById('cfg-cli-base-url');
-    if (saveCliBaseUrlEl) config.cli.baseUrl = saveCliBaseUrlEl.value.trim();
-    const saveCliApiKeyEl = document.getElementById('cfg-cli-api-key');
-    if (saveCliApiKeyEl) config.cli.apiKey = saveCliApiKeyEl.value.trim();
-    const saveCliPromptEl = document.getElementById('cfg-cli-system-prompt');
-    if (saveCliPromptEl) config.cli.systemPrompt = saveCliPromptEl.value.trim();
     const saveCliOpenNewTabEl = document.getElementById('cfg-cli-open-new-tab');
     if (saveCliOpenNewTabEl) config.cli.openResultInNewTab = saveCliOpenNewTabEl.checked;
     const saveCliResultPlacementEl = document.getElementById('cfg-cli-result-placement');
     if (saveCliResultPlacementEl) config.cli.resultPlacement = saveCliResultPlacementEl.value === 'replace' ? 'replace' : 'below';
-    const saveCliOpenErrorTabEl = document.getElementById('cfg-cli-open-error-tab');
-    if (saveCliOpenErrorTabEl) config.cli.openErrorInNewTab = saveCliOpenErrorTabEl.checked;
 
     updateActionStatus();
 
@@ -20270,10 +20263,6 @@ OUTPUT FORMAT:
         triggerCursorAuraDebounced();
       }
     }
-    const trimWebViewSaveEl = document.getElementById('cfg-trim-webview');
-    if (trimWebViewSaveEl) config.general.trimWebViewWhenHidden = trimWebViewSaveEl.checked;
-    const webViewGpuSaveEl = document.getElementById('cfg-webview-inproc-gpu');
-    if (webViewGpuSaveEl) config.general.webViewInProcessGpu = webViewGpuSaveEl.checked;
     const trayResidentSaveCheckbox = document.getElementById('cfg-tray-resident');
     if (trayResidentSaveCheckbox) {
       config.general.trayResident = trayResidentSaveCheckbox.checked;
@@ -20324,11 +20313,6 @@ OUTPUT FORMAT:
     if (saveScrapDirEl) {
       config.scraps.scrapDir = saveScrapDirEl.value.trim() || '~/Documents/syki-sok/scraps';
       config.scrap_dir = config.scraps.scrapDir;
-    }
-    const saveMaxPipeSizeEl = document.getElementById('cfg-max-pipe-size');
-    if (saveMaxPipeSizeEl) {
-      config.scraps.maxPipeSizeMB = clampNumber(saveMaxPipeSizeEl.value, 1, 100, 10);
-      config.max_pipe_size_mb = config.scraps.maxPipeSizeMB;
     }
 
     if (window.SpeechSettings) window.SpeechSettings.save(config);
@@ -22658,9 +22642,10 @@ OUTPUT FORMAT:
   // file changed under it: see flagDiskConflict) or '' (the file is what the tab knows, or nothing can be told).
   function reconcileWithDisk(tab, res) {
     if (!window.DiskSync || !res || typeof res.content !== 'string') return '';
+    const diskSig = (typeof res.sig === 'string' && res.sig) ? res.sig : window.DiskSync.sum(res.content);
     if (tab.needsDiskHydration && !tab.isDirty) {
       const prevSig = tab.diskSig || '';
-      const newSig = window.DiskSync.sum(res.content);
+      const newSig = diskSig;
       tab.content = res.content;
       tab.needsDiskHydration = false;
       tab.cursorPos = Math.min(Math.max(0, Number.isFinite(tab.cursorPos) ? tab.cursorPos : 0), res.content.length);
@@ -22679,7 +22664,7 @@ OUTPUT FORMAT:
     }
     const plan = window.DiskSync.planExternalChange({
       tabSig: tab.diskSig,
-      diskSig: window.DiskSync.sum(res.content),
+      diskSig: diskSig,
       hasUnsavedText: tabHasUnsavedText(tab),
       diskConflict: !!tab.diskConflict
     });
@@ -22717,22 +22702,89 @@ OUTPUT FORMAT:
   // sync client, another editor) would be written over by the next save of a tab that still shows the old text. After the first
   // paint, each file tab is checked against its file: one with nothing unsaved shows the new text, one with unsaved text is
   // flagged (autosave pauses, Ctrl+S asks). A file that is gone or unreadable leaves its tab as it is.
-  async function verifyRestoredTabsAgainstDisk() {
-    if (!window.DiskSync || !window.backend || !window.backend.readFileByPath) return;
+  let diskVerifyInFlight = false;
+  let diskVerifyRerunPending = false;
+
+  async function runVerifyRestoredTabsAgainstDiskOnce() {
+    const fileTabs = tabs.filter((x) => x.path).slice(0, 30);
+    if (!fileTabs.length) return;
     const refreshed = [];
-    for (const tab of tabs.filter((x) => x.path).slice(0, 30)) {
-      let res = null;
+    if (typeof window.backend.checkFilesDiskSig === 'function') {
+      let entries = null;
       try {
-        res = await window.backend.readFileByPath(tab.path);
+        entries = await window.backend.checkFilesDiskSig(fileTabs.map((tab) => tab.path));
       } catch (e) {
-        continue;
+        return;
       }
-      if (getTab(tab.id) !== tab) continue;
-      if (reconcileWithDisk(tab, res) === 'refreshed') refreshed.push(tab);
+      if (!Array.isArray(entries)) return;
+      for (let i = 0; i < fileTabs.length; i++) {
+        const tab = fileTabs[i];
+        const entry = entries[i];
+        if (!entry || !entry.ok || typeof entry.sig !== 'string' || !entry.sig) continue;
+        if (getTab(tab.id) !== tab) continue;
+        const plan = window.DiskSync.planExternalChange({
+          tabSig: tab.diskSig,
+          diskSig: entry.sig,
+          hasUnsavedText: tabHasUnsavedText(tab),
+          diskConflict: !!tab.diskConflict
+        });
+        if (plan === 'ignore') continue;
+        if (plan === 'clear') {
+          tab.diskConflict = false;
+          renderTabs();
+          continue;
+        }
+        if (plan === 'conflict') {
+          flagDiskConflict(tab);
+          continue;
+        }
+        if (plan === 'reload') {
+          if (typeof window.backend.readFileByPath !== 'function') continue;
+          let res = null;
+          try {
+            res = await window.backend.readFileByPath(tab.path);
+          } catch (e) {
+            continue;
+          }
+          if (getTab(tab.id) !== tab) continue;
+          if (reconcileWithDisk(tab, res) === 'refreshed') refreshed.push(tab);
+        }
+      }
+    } else {
+      for (const tab of fileTabs) {
+        let res = null;
+        try {
+          res = await window.backend.readFileByPath(tab.path);
+        } catch (e) {
+          continue;
+        }
+        if (getTab(tab.id) !== tab) continue;
+        if (reconcileWithDisk(tab, res) === 'refreshed') refreshed.push(tab);
+      }
     }
     if (refreshed.length === 1) showMessage(t('diskChangedWhileClosed', { title: refreshed[0].title || '' }), 5000);
     else if (refreshed.length > 1) showMessage(t('diskChangedWhileClosedMany', { count: refreshed.length }), 5000);
     if (refreshed.length) renderTabs();
+  }
+
+  async function verifyRestoredTabsAgainstDisk() {
+    if (!window.DiskSync || !window.backend) return;
+    const hasBatch = typeof window.backend.checkFilesDiskSig === 'function';
+    const hasRead = typeof window.backend.readFileByPath === 'function';
+    if (!hasBatch && !hasRead) return;
+    if (diskVerifyInFlight) {
+      diskVerifyRerunPending = true;
+      return;
+    }
+    diskVerifyInFlight = true;
+    try {
+      do {
+        diskVerifyRerunPending = false;
+        await runVerifyRestoredTabsAgainstDiskOnce();
+      } while (diskVerifyRerunPending);
+    } finally {
+      diskVerifyInFlight = false;
+    }
   }
 
   // True when a tab holds text that is not in its file: it is marked unsaved, or (the tab on screen) the editor differs from the tab.
@@ -22972,7 +23024,10 @@ OUTPUT FORMAT:
       await waitForDiagrams(previewPane, 4000);
       if (!window.PrintPreview) await loadScript('js/print_preview.js?v=1.0.1');
       if (!window.PrintPanel) await loadScript('js/print_panel.js?v=1.0.1');
-      restoreDiagrams = await window.PrintPreview.prepare(previewPane, { resetMermaid: () => { mermaidAppliedTone = null; applyMermaidTone(); } });
+      restoreDiagrams = await window.PrintPreview.prepare(previewPane, {
+        resetMermaid: () => { mermaidAppliedTone = null; applyMermaidTone(); },
+        styleOpts: { textStyle: getMermaidStyleOpts().textStyle }
+      });
       const asked = window.PrintPanel.requestOf({}, { title: tab.title, path: tab.path }, t('printUnsaved'));
       Object.assign(asked, {
         paper: settings.paper, landscape: settings.landscape === true, margin: settings.margin, scale: settings.scale,
@@ -23279,6 +23334,7 @@ OUTPUT FORMAT:
       'js/syki_api_flow.js?v=1.0.0',
       'js/syki_api_ext.js?v=1.0.0',
       'js/syki_api_media.js?v=1.0.0',
+      'js/plugin_rpc_codec.js?v=1.0.0',
       'js/plugin_runtime.js?v=1.0.0',
       'js/syki_bootstrap.js?v=1.0.0',
     ];

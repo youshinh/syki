@@ -34,7 +34,7 @@ const PER_PROFILE = [
   'speech-engine-choice', 'voice-gemini', 'speech-whisper', 'cfg-speech-engine', 'cfg-speech-model', 'cfg-speech-model-path',
   'cfg-speech-model-url', 'cfg-speech-model-sha', 'cfg-speech-streaming'
 ];
-const SHARED = ['speech-engine-block', 'cfg-speech-language', 'cfg-speech-threads', 'cfg-speech-prompt', 'cfg-speech-cloud-fallback', 'cfg-speech-diarize', 'cfg-speech-enhance', 'cfg-speech-timestamps'];
+const SHARED = ['speech-engine-block', 'cfg-speech-language', 'cfg-speech-prompt', 'cfg-speech-cloud-fallback', 'cfg-speech-diarize', 'cfg-speech-enhance', 'cfg-speech-timestamps'];
 const FORM_IDS = SHARED.concat(...['-rt', '-bt'].map((sfx) => PER_PROFILE.map((id) => id + sfx)));
 
 // formatSize / percent
@@ -81,7 +81,6 @@ const LEGACY_WHISPER = {
   S.load(config);
   assert.strictEqual(doc.els['cfg-speech-engine-bt'].value, 'whisper-local', 'the old engine is the batch profile\'s');
   assert.strictEqual(doc.els['cfg-speech-engine-rt'].value, 'gemini', 'voice input stays Gemini');
-  assert.strictEqual(doc.els['cfg-speech-threads'].value, '6');
   assert.strictEqual(doc.els['cfg-speech-cloud-fallback'].checked, true);
   assert.strictEqual(doc.els['cfg-speech-model-path-bt'].value, 'C:\\m\\x.bin');
   assert.ok(doc.els['speech-engine-block'].classList.contains('hidden'), 'no backend: the shared block is hidden');
@@ -112,11 +111,9 @@ const LEGACY_WHISPER = {
   S.load(config);
   assert.strictEqual(doc.els['cfg-speech-engine-rt'].value, 'gemini');
   assert.strictEqual(doc.els['cfg-speech-engine-bt'].value, 'whisper-local');
-  assert.strictEqual(doc.els['cfg-speech-threads'].value, '8', 'batch profile\'s threads show in the shared field');
 
-  // Change the form and save.
+  // Change the form and save; threads loaded from batch profile is preserved across both profiles.
   doc.els['cfg-speech-engine-rt'].value = 'whisper-local';
-  doc.els['cfg-speech-threads'].value = '4';
   doc.els['cfg-speech-language'].value = 'en';
   doc.els['cfg-speech-cloud-fallback'].checked = true;
 
@@ -124,8 +121,8 @@ const LEGACY_WHISPER = {
   S.save(out);
   assert.strictEqual(out.voice.realtime.engine, 'whisper-local');
   assert.strictEqual(out.voice.batch.engine, 'whisper-local');
-  assert.strictEqual(out.voice.realtime.whisper.threads, 4);
-  assert.strictEqual(out.voice.batch.whisper.threads, 4);
+  assert.strictEqual(out.voice.realtime.whisper.threads, 8);
+  assert.strictEqual(out.voice.batch.whisper.threads, 8);
   assert.strictEqual(out.voice.realtime.whisper.language, 'en');
   assert.strictEqual(out.voice.batch.whisper.cloudFallback, true);
   assert.strictEqual(out.voice.realtime.whisper.cloudFallback, true);
@@ -135,7 +132,7 @@ const LEGACY_WHISPER = {
 {
   const doc = fakeDoc(FORM_IDS);
   S.init({ t: (k) => k, backend: null, doc });
-  doc.els['cfg-speech-threads'].value = '';
+  S.load({ voice: { batch: { whisper: { threads: '' } } } });
   const out = {};
   S.save(out);
   assert.strictEqual(out.voice.realtime.whisper.threads, 0);
@@ -149,8 +146,11 @@ const LEGACY_WHISPER = {
   S.load({});
   assert.strictEqual(doc.els['cfg-speech-engine-rt'].value, 'gemini');
   assert.strictEqual(doc.els['cfg-speech-engine-bt'].value, 'gemini');
-  assert.strictEqual(doc.els['cfg-speech-threads'].value, '0');
   assert.strictEqual(doc.els['cfg-speech-cloud-fallback'].checked, false);
+  const out = {};
+  S.save(out);
+  assert.strictEqual(out.voice.realtime.whisper.threads, 0);
+  assert.strictEqual(out.voice.batch.whisper.threads, 0);
 }
 
 

@@ -10,25 +10,86 @@
   'use strict';
 
   const STORE_KEY = 'syki_print_settings';
+  const DYNAMIC_STYLE_ID = 'syki-print-dynamic';
   const DEBOUNCE_MS = 300;
   const DEFAULTS = Object.freeze({ paper: 'a4', landscape: false, margin: 'normal', scale: 100, pages: '', headerFooter: false });
   const PAPERS = ['a4', 'a3', 'b5', 'letter'];
   const SCALES = [50, 75, 90, 100, 110, 125, 150, 200];
+  const PAPER_CSS = { a4: 'A4', a3: 'A3', b5: 'B5', letter: 'letter' };
 
   // ---- pure helpers (exported for Node tests) -----------------------------------------------
+
+  // Normalizes full-width numerals, commas, spaces, and Japanese/Unicode dashes into ASCII equivalents.
+  function normalizePagesInput(raw) {
+    if (typeof raw !== 'string') return '';
+    return raw
+      .replace(/[０-９]/g, function (ch) { return String.fromCharCode(ch.charCodeAt(0) - 0xFEE0); })
+      .replace(/[、，]/g, ',')
+      .replace(/\u3000/g, ' ')
+      .replace(/[－ー〜～–—―−]/g, '-');
+  }
+
+  // Parses and validates a page range string (positive page numbers and ascending ranges like "1-3, 5").
+  function parsePages(raw) {
+    if (typeof raw !== 'string') return { valid: false, value: '' };
+    const ascii = normalizePagesInput(raw).trim();
+    if (!ascii) return { valid: true, value: '' };
+    if (ascii.length > 100) return { valid: false, value: '' };
+    const segments = ascii.split(',');
+    const out = [];
+    for (let i = 0; i < segments.length; i++) {
+      const part = segments[i].trim();
+      if (!part) return { valid: false, value: '' };
+      let m = /^(\d+)$/.exec(part);
+      if (m) {
+        const n = Number(m[1]);
+        if (!Number.isSafeInteger(n) || n < 1) return { valid: false, value: '' };
+        out.push(String(n));
+        continue;
+      }
+      m = /^(\d+)\s*-\s*(\d+)$/.exec(part);
+      if (m) {
+        const start = Number(m[1]);
+        const end = Number(m[2]);
+        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end < start) {
+          return { valid: false, value: '' };
+        }
+        out.push(start + '-' + end);
+        continue;
+      }
+      return { valid: false, value: '' };
+    }
+    const joined = out.join(', ');
+    if (joined.length > 100) return { valid: false, value: '' };
+    return { valid: true, value: joined };
+  }
 
   // The settings as they were remembered, made safe: anything unknown falls back to the default.
   function normalize(raw) {
     const o = raw && typeof raw === 'object' ? raw : {};
     const scale = Number(o.scale);
+    const parsedPages = typeof o.pages === 'string' ? parsePages(o.pages) : { valid: true, value: '' };
     return {
       paper: PAPERS.indexOf(o.paper) >= 0 ? o.paper : DEFAULTS.paper,
       landscape: o.landscape === true,
       margin: o.margin === 'narrow' ? 'narrow' : 'normal',
       scale: SCALES.indexOf(scale) >= 0 ? scale : DEFAULTS.scale,
-      pages: typeof o.pages === 'string' && /^[0-9 ,-]{0,100}$/.test(o.pages) ? o.pages.trim() : '',
+      pages: parsedPages.valid ? parsedPages.value : '',
       headerFooter: o.headerFooter === true // off unless the person switched it on
     };
+  }
+
+  // Dynamic @page + preview scale CSS injected right before window.print() so system print honors modal settings.
+  function buildDynamicPrintCss(settings) {
+    const s = normalize(settings);
+    const paper = PAPER_CSS[s.paper] || 'A4';
+    const orient = s.landscape ? 'landscape' : 'portrait';
+    const margin = s.margin === 'narrow' ? '10mm' : '20mm';
+    const zoom = Number((s.scale / 100).toFixed(4));
+    return '@media print {\n' +
+      '  @page { size: ' + paper + ' ' + orient + '; margin: ' + margin + '; }\n' +
+      '  :is(#preview-pane, #secondary-preview-pane) { zoom: ' + zoom + '; }\n' +
+      '}';
   }
 
   // The folder of a path, with whichever separator the path uses ('' for a name with no folder).
@@ -105,12 +166,14 @@
     const t = host.t;
     const stage = byId('print-stage');
     const status = byId('print-status');
-    const state = { settings: readStored(), seq: 0, timer: 0, restore: null, embed: null, pages: 0, closed: false };
+    const state = { settings: readStored(), seq: 0, timer: 0, restore: null, embed: null, pages: 0, pagesValid: true, closed: false, onAfterPrint: null };
     current = state;
 
     const els = {
-      paper: byId('print-paper'), scale: byId('print-scale'), pages: byId('print-pages'), header: byId('print-header-footer'),
-      orient: byId('print-orientation'), margin: byId('print-margin'), summary: byId('print-summary'),
+      paper: byId('print-paper'), scale: byId('print-scale'), pages: byId('print-pages'), pagesError: byId('print-pages-error'),
+      header: byId('print-header-footer'), orient: byId('print-orientation'), margin: byId('print-margin'), summary: byId('print-summary'),
+      error: byId('print-error'), errorHeading: byId('print-error-heading'), errorHint: byId('print-error-hint'),
+      errorDetails: byId('print-error-details'), errorDetail: byId('print-error-detail'), retry: byId('print-retry'),
       save: byId('print-save'), system: byId('print-system'), cancel: byId('print-cancel'), close: byId('print-close')
     };
 
@@ -122,7 +185,6 @@
       const s = state.settings;
       els.paper.value = s.paper;
       els.scale.value = String(s.scale);
-      els.pages.value = s.pages;
       els.header.checked = s.headerFooter;
       setPressed(els.orient, s.landscape ? 'landscape' : 'portrait');
       setPressed(els.margin, s.margin);
@@ -137,16 +199,78 @@
       status.classList.toggle('hidden', !text);
     }
 
+    function hideError() {
+      if (els.error) els.error.classList.add('hidden');
+      if (els.errorDetails) els.errorDetails.open = false;
+    }
+
+    function showError(detail) {
+      showStatus('', false);
+      if (!els.error) {
+        showStatus(t('printFailed', { message: detail }), true);
+        return;
+      }
+      if (els.errorHeading) els.errorHeading.textContent = t('printErrorHeading');
+      if (els.errorHint) els.errorHint.textContent = t('printErrorHint');
+      if (els.errorDetails && els.errorDetail) {
+        els.errorDetails.open = false;
+        if (detail) {
+          els.errorDetail.textContent = t('printFailed', { message: detail });
+          els.errorDetails.classList.remove('hidden');
+        } else {
+          els.errorDetail.textContent = '';
+          els.errorDetails.classList.add('hidden');
+        }
+      }
+      els.error.classList.remove('hidden');
+    }
+
     function removeEmbed() {
       if (state.embed && state.embed.parentNode) state.embed.parentNode.removeChild(state.embed);
       state.embed = null;
     }
 
+    function clearDynamicPrintStyle() {
+      if (state.onAfterPrint && typeof global.removeEventListener === 'function') {
+        global.removeEventListener('afterprint', state.onAfterPrint);
+      }
+      state.onAfterPrint = null;
+      const existing = byId(DYNAMIC_STYLE_ID);
+      if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+    }
+
+    function injectDynamicPrintStyle() {
+      clearDynamicPrintStyle();
+      const head = global.document && global.document.head;
+      if (!head) return;
+      const style = global.document.createElement('style');
+      style.id = DYNAMIC_STYLE_ID;
+      style.textContent = buildDynamicPrintCss(state.settings);
+      head.appendChild(style);
+      if (typeof global.addEventListener === 'function') {
+        state.onAfterPrint = function () { clearDynamicPrintStyle(); };
+        global.addEventListener('afterprint', state.onAfterPrint);
+      }
+    }
+
+    function setPagesValidationUi(valid) {
+      state.pagesValid = valid;
+      if (els.pages && typeof els.pages.setAttribute === 'function') {
+        els.pages.setAttribute('aria-invalid', valid ? 'false' : 'true');
+      }
+      if (els.pagesError) {
+        els.pagesError.textContent = t('printPagesInvalid');
+        els.pagesError.classList.toggle('hidden', valid);
+      }
+    }
+
     // Makes the PDF for the settings now and shows it. A newer request makes an older answer moot.
     async function refresh() {
+      if (state.closed || !state.pagesValid) return;
       const seq = ++state.seq;
       const asked = request();
       els.save.disabled = true;
+      hideError();
       showStatus(t('printMaking'), false);
       let res;
       try {
@@ -156,7 +280,7 @@
         removeEmbed();
         state.pages = 0;
         paint();
-        showStatus(t('printFailed', { message: oneLine(err) }), true);
+        showError(oneLine(err));
         return;
       }
       if (state.closed || seq !== state.seq) return;
@@ -169,19 +293,26 @@
       frame.src = String(res.url) + viewHash(state.settings.paper, state.settings.landscape, stage.clientWidth);
       stage.appendChild(frame);
       state.embed = frame;
+      hideError();
       showStatus('', false);
-      els.save.disabled = false;
+      els.save.disabled = !state.pagesValid;
       paint();
     }
 
     function changed() {
+      const parsedPages = parsePages(els.pages.value);
+      setPagesValidationUi(parsedPages.valid);
       state.settings = normalize({
         paper: els.paper.value, landscape: state.settings.landscape, margin: state.settings.margin, scale: Number(els.scale.value),
-        pages: els.pages.value, headerFooter: els.header.checked
+        pages: parsedPages.valid ? parsedPages.value : state.settings.pages, headerFooter: els.header.checked
       });
       writeStored(state.settings);
       paint();
       global.clearTimeout(state.timer);
+      if (!parsedPages.valid) {
+        els.save.disabled = true;
+        return;
+      }
       state.timer = global.setTimeout(refresh, DEBOUNCE_MS);
     }
 
@@ -197,6 +328,10 @@
         writeStored(normalize(state.settings));
         paint();
         global.clearTimeout(state.timer);
+        if (!state.pagesValid) {
+          els.save.disabled = true;
+          return;
+        }
         state.timer = global.setTimeout(refresh, 0);
       };
     }
@@ -210,6 +345,9 @@
       state.closed = true;
       global.clearTimeout(state.timer);
       state.seq++;
+      clearDynamicPrintStyle();
+      hideError();
+      setPagesValidationUi(true);
       removeEmbed();
       try { host.backend.printPreviewClose(); } catch (e) { /* nothing is kept either way */ }
       if (state.restore) state.restore();
@@ -218,6 +356,7 @@
       [els.orient, els.margin].forEach(function (g) { g.onclick = null; });
       els.paper.onchange = els.scale.onchange = els.header.onchange = els.pages.oninput = null;
       els.cancel.onclick = els.close.onclick = els.save.onclick = els.system.onclick = null;
+      if (els.retry) els.retry.onclick = null;
       current = null;
       if (typeof host.onClose === 'function') host.onClose();
     }
@@ -231,7 +370,7 @@
     }
 
     async function save() {
-      if (els.save.disabled) return;
+      if (els.save.disabled || !state.pagesValid) return;
       const asked = request();
       els.save.disabled = true;
       try {
@@ -244,13 +383,16 @@
       } catch (err) {
         showStatus(t('printSaveFailed', { message: oneLine(err) }), true);
       } finally {
-        if (!state.closed) els.save.disabled = !state.embed;
+        if (!state.closed) els.save.disabled = !state.embed || !state.pagesValid;
       }
     }
 
     // wiring
     els.orient.setAttribute('aria-label', t('printOrientation'));
     els.margin.setAttribute('aria-label', t('printMargin'));
+    els.pages.value = state.settings.pages;
+    setPagesValidationUi(true);
+    hideError();
     paint();
     showStatus(t('printMaking'), false);
     onSeg(els.orient, 'orientation');
@@ -260,7 +402,17 @@
     els.cancel.onclick = close;
     els.close.onclick = close;
     els.save.onclick = save;
-    els.system.onclick = function () { if (typeof host.systemPrint === 'function') host.systemPrint(); };
+    if (els.retry) els.retry.onclick = function () { refresh(); };
+    els.system.onclick = function () {
+      if (typeof host.systemPrint !== 'function') return;
+      injectDynamicPrintStyle();
+      try {
+        host.systemPrint(normalize(state.settings));
+      } catch (err) {
+        clearDynamicPrintStyle();
+        throw err;
+      }
+    };
     global.document.addEventListener('keydown', onKey, true);
 
     els.save.disabled = true;
@@ -274,7 +426,21 @@
     refresh();
   }
 
-  const api = { open: open, normalize: normalize, dirname: dirname, basename: basename, requestOf: requestOf, viewHash: viewHash, DEFAULTS: DEFAULTS, PAPERS: PAPERS, SCALES: SCALES };
+  const api = {
+    open: open,
+    normalize: normalize,
+    normalizePagesInput: normalizePagesInput,
+    parsePages: parsePages,
+    buildDynamicPrintCss: buildDynamicPrintCss,
+    dirname: dirname,
+    basename: basename,
+    requestOf: requestOf,
+    viewHash: viewHash,
+    DYNAMIC_STYLE_ID: DYNAMIC_STYLE_ID,
+    DEFAULTS: DEFAULTS,
+    PAPERS: PAPERS,
+    SCALES: SCALES
+  };
   global.PrintPanel = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

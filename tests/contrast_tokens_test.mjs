@@ -164,6 +164,46 @@ assert.ok(
   /\.submenu-item:hover\s+\.shortcut\s*,\s*\.submenu-item:focus-visible\s+\.shortcut\s*\{[^}]*color:\s*var\(--text-active\)/s.test(stripComments(styleCss)),
   'style.css must set .submenu-item:hover/.submenu-item:focus-visible .shortcut color to var(--text-active)',
 );
+assert.ok(
+  /\.quick-pick-item:hover\s+\.quick-pick-item-desc\s*,\s*\.quick-pick-item\.active\s+\.quick-pick-item-desc\s*\{[^}]*color:\s*var\(--text-soft\)/s.test(stripComments(styleCss)),
+  'style.css must set .quick-pick-item:hover/.quick-pick-item.active .quick-pick-item-desc color to var(--text-soft)',
+);
+assert.ok(
+  /body\.high-contrast\s+\.quick-pick-item:hover\s+\.quick-pick-item-desc\s*,\s*body\.high-contrast\s+\.quick-pick-item\.active\s+\.quick-pick-item-desc\s*\{[^}]*color:\s*var\(--text-active\)/s.test(stripComments(styleCss)),
+  'style.css must boost active/hovered .quick-pick-item-desc to var(--text-active) under body.high-contrast',
+);
+assert.ok(
+  /@media\s*\(prefers-contrast:\s*more\)\s*\{[^}]*\.quick-pick-item:hover\s+\.quick-pick-item-desc\s*,\s*\.quick-pick-item\.active\s+\.quick-pick-item-desc\s*\{[^}]*color:\s*var\(--text-active\)/s.test(stripComments(styleCss)),
+  'style.css must boost active/hovered .quick-pick-item-desc to var(--text-active) under @media (prefers-contrast: more)',
+);
+
+// 2a. Guardrail: sticky-note floating sheets stay opaque in default data-bars="light" with hairline border,
+// no backdrop-filter in light mode, and preserved frosted blur in data-bars="glass".
+const stickySheetBaseRule = /\.inline-prompt-bar::before\s*,\s*\.quick-pick-modal::before\s*,\s*\.tab-list-panel::before\s*,\s*\.status-ai-pop::before\s*\{([^}]*)\}/s.exec(stripComments(styleCss));
+assert.ok(stickySheetBaseRule, 'style.css must define shared sticky-note ::before sheet rule');
+assert.ok(
+  /border:\s*1px\s+solid\s+var\(--panel-line\)/.test(stickySheetBaseRule[1]),
+  'sticky-note ::before sheet rule must include 1px solid var(--panel-line) border separation',
+);
+const lightOverlayRule = /body\[data-bars="light"\]\s+\.inline-prompt-bar::before\s*,\s*body\[data-bars="light"\]\s+\.quick-pick-modal::before\s*,\s*body\[data-bars="light"\]\s+\.tab-list-panel::before\s*,\s*body\[data-bars="light"\]\s+\.status-ai-pop::before\s*\{([^}]*)\}/s.exec(stripComments(styleCss));
+assert.ok(lightOverlayRule, 'style.css must define shared body[data-bars="light"] sticky-note ::before rule');
+assert.ok(
+  /var\(--sheet\)/.test(lightOverlayRule[1]) &&
+    !/rgb\(\s*var\(--sheet-rgb\)\s*\//.test(lightOverlayRule[1]),
+  'body[data-bars="light"] floating sheets must use opaque var(--sheet) instead of translucent rgb(var(--sheet-rgb) / ...)',
+);
+assert.ok(
+  !/body\[data-bars="light"\][^{]*\.(?:inline-prompt-bar|quick-pick-modal|tab-list-panel|status-ai-pop)[^{]*\{[^}]*backdrop-filter/s.test(stripComments(styleCss)),
+  'body[data-bars="light"] floating sheets must not use backdrop-filter',
+);
+assert.ok(
+  /body\[data-bars="glass"\]\s+\.inline-prompt-bar\s*,\s*body\[data-bars="glass"\]\s+\.quick-pick-modal\s*,\s*body\[data-bars="glass"\]\s+\.tab-list-panel\s*,\s*body\[data-bars="glass"\]\s+\.status-ai-pop\s*\{[^}]*backdrop-filter:\s*blur\(8px\)\s+saturate\(1\.15\)/s.test(stripComments(styleCss)),
+  'body[data-bars="glass"] floating sheets must preserve backdrop-filter: blur(8px) saturate(1.15)',
+);
+assert.ok(
+  /body\[data-bars="glass"\]\s+\.inline-prompt-bar::before\s*,\s*body\[data-bars="glass"\]\s+\.quick-pick-modal::before\s*,\s*body\[data-bars="glass"\]\s+\.tab-list-panel::before\s*,\s*body\[data-bars="glass"\]\s+\.status-ai-pop::before\s*\{[^}]*rgb\(var\(--sheet-rgb\)\s*\/\s*0\.62\)/s.test(stripComments(styleCss)),
+  'body[data-bars="glass"] floating sheets must preserve rgb(var(--sheet-rgb) / 0.62)',
+);
 
 const cleanPanelsCss = stripComments(panelsCss);
 assert.ok(
@@ -505,6 +545,10 @@ for (const look of LOOKS) {
     // Req 9: Focused/hovered context menu shortcuts (--text-active on --bg-context-hover) >= 4.5:1
     check(`${id} context-menu hover/focus shortcut (--text-active on --bg-context-hover)`, contrastOver(t['--text-active'], t['--bg-context-hover']), 4.5);
     check(`${id}/hc context-menu hover/focus shortcut (--text-active on --bg-context-hover)`, contrastOver(hc['--text-active'], hc['--bg-context-hover']), 4.5);
+
+    // Req 10: Active/hovered Quick Pick descriptions (--text-soft on --accent-active-bg, --text-active in high-contrast) >= 4.5:1
+    check(`${id} quick-pick active/hover desc (--text-soft on --accent-active-bg)`, contrastOver(t['--text-soft'], t['--accent-active-bg']), 4.5);
+    check(`${id}/hc quick-pick active/hover desc (--text-active on --accent-active-bg)`, contrastOver(hc['--text-active'], hc['--accent-active-bg']), 4.5);
   }
 }
 
@@ -521,6 +565,7 @@ for (const look of LOOKS) {
     assert.ok(ct, `customAccent(${hex}, ${look}) must return tokens`);
     check(`custom ${look}/${hex} --text-on-accent-hover on --accent-hover`, Appearance.contrast(ct['--text-on-accent-hover'], ct['--accent-hover']), 4.5);
     check(`custom ${look}/${hex} context-menu hover/focus shortcut (--text-active on --bg-context-hover)`, contrastOver(baseTokens['--text-active'], ct['--bg-context-hover']), 4.5);
+    check(`custom ${look}/${hex} quick-pick active/hover desc (--text-soft on --accent-active-bg)`, contrastOver(baseTokens['--text-soft'], ct['--accent-active-bg']), 4.5);
     const focusColor = look === 'paper' ? ct['--accent-hover'] : ct['--accent-label'];
     for (const surfaceTok of ['--bg-editor', '--bg-modal', '--bg-input', '--bg-field']) {
       check(`custom ${look}/${hex} --focus-ring on ${surfaceTok}`, contrastOver(focusColor, baseTokens[surfaceTok]), 3.0);

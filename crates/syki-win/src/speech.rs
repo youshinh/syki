@@ -3185,31 +3185,13 @@ mod tests {
                     .ok();
                 let mut buf = Vec::new();
                 let mut tmp = [0u8; 1024];
-                let mut header_end = None;
-                let mut content_len = 0usize;
                 while let Ok(n) = stream.read(&mut tmp) {
                     if n == 0 {
                         break;
                     }
                     buf.extend_from_slice(&tmp[..n]);
-                    if header_end.is_none() {
-                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                            let end = pos + 4;
-                            header_end = Some(end);
-                            let headers = String::from_utf8_lossy(&buf[..pos]);
-                            for line in headers.lines() {
-                                if let Some((k, v)) = line.split_once(':') {
-                                    if k.trim().eq_ignore_ascii_case("content-length") {
-                                        content_len = v.trim().parse().unwrap_or(0);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if let Some(end) = header_end {
-                        if buf.len() >= end + content_len {
-                            break;
-                        }
+                    if crate::test_http::complete_http_request_len(&buf).is_some() {
+                        break;
                     }
                 }
                 let resp = format!(
@@ -3279,135 +3261,16 @@ mod tests {
         );
     }
 
-    fn spawn_keep_alive_gemini_server(
-        resp_body: &'static str,
-        delay: std::time::Duration,
-    ) -> (
-        String,
-        std::sync::Arc<std::sync::atomic::AtomicUsize>,
-        std::sync::Arc<std::sync::atomic::AtomicUsize>,
-        std::sync::Arc<std::sync::atomic::AtomicBool>,
-        std::thread::JoinHandle<()>,
-    ) {
-        use std::io::{Read, Write};
-        use std::net::TcpListener;
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-        use std::sync::Arc;
-
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind keep-alive listener");
-        listener.set_nonblocking(true).expect("set_nonblocking");
-        let addr = listener.local_addr().expect("local_addr");
-        let accepted = Arc::new(AtomicUsize::new(0));
-        let requests = Arc::new(AtomicUsize::new(0));
-        let done = Arc::new(AtomicBool::new(false));
-
-        let acc_bg = Arc::clone(&accepted);
-        let req_bg = Arc::clone(&requests);
-        let done_bg = Arc::clone(&done);
-        let handle = std::thread::spawn(move || {
-            let mut workers = Vec::new();
-            while !done_bg.load(Ordering::Acquire) {
-                match listener.accept() {
-                    Ok((mut stream, _)) => {
-                        acc_bg.fetch_add(1, Ordering::SeqCst);
-                        let _ = stream.set_nonblocking(false);
-                        let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(50)));
-                        let req_w = Arc::clone(&req_bg);
-                        let done_w = Arc::clone(&done_bg);
-                        workers.push(std::thread::spawn(move || {
-                            let mut buf = Vec::new();
-                            let mut tmp = [0u8; 2048];
-                            loop {
-                                let mut header_end = None;
-                                let mut content_len = 0usize;
-                                loop {
-                                    if header_end.is_none() {
-                                        if let Some(pos) =
-                                            buf.windows(4).position(|w| w == b"\r\n\r\n")
-                                        {
-                                            let end = pos + 4;
-                                            header_end = Some(end);
-                                            let headers = String::from_utf8_lossy(&buf[..pos]);
-                                            for line in headers.lines() {
-                                                if let Some((k, v)) = line.split_once(':') {
-                                                    if k.trim()
-                                                        .eq_ignore_ascii_case("content-length")
-                                                    {
-                                                        content_len =
-                                                            v.trim().parse().unwrap_or(0);
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if let Some(end) = header_end {
-                                        if buf.len() >= end + content_len {
-                                            buf.drain(..end + content_len);
-                                            break;
-                                        }
-                                    }
-                                    match stream.read(&mut tmp) {
-                                        Ok(0) => return,
-                                        Ok(n) => buf.extend_from_slice(&tmp[..n]),
-                                        Err(e)
-                                            if matches!(
-                                                e.kind(),
-                                                std::io::ErrorKind::TimedOut
-                                                    | std::io::ErrorKind::WouldBlock
-                                            ) =>
-                                        {
-                                            if done_w.load(Ordering::Acquire) {
-                                                return;
-                                            }
-                                        }
-                                        Err(_) => return,
-                                    }
-                                }
-                                req_w.fetch_add(1, Ordering::SeqCst);
-                                if !delay.is_zero() {
-                                    let deadline = std::time::Instant::now() + delay;
-                                    while std::time::Instant::now() < deadline {
-                                        if done_w.load(Ordering::Acquire) {
-                                            return;
-                                        }
-                                        std::thread::sleep(std::time::Duration::from_millis(10));
-                                    }
-                                }
-                                let resp = format!(
-                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{resp_body}",
-                                    resp_body.len()
-                                );
-                                if stream.write_all(resp.as_bytes()).is_err()
-                                    || stream.flush().is_err()
-                                {
-                                    return;
-                                }
-                            }
-                        }));
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        std::thread::sleep(std::time::Duration::from_millis(5));
-                    }
-                    Err(_) => break,
-                }
-            }
-            for w in workers {
-                let _ = w.join();
-            }
-        });
-
-        (format!("http://{addr}"), accepted, requests, done, handle)
-    }
-
     #[test]
     fn shared_agent_reuses_keep_alive_connections_for_sequential_and_parallel_chunks() {
         use std::sync::atomic::Ordering;
 
         // 1. Sequential post_gemini_json calls reuse 1 keep-alive connection.
-        let (base_url, accepted, requests, done, handle) = spawn_keep_alive_gemini_server(
-            r#"{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}"#,
-            std::time::Duration::ZERO,
-        );
+        let (base_url, accepted, requests, done, handle) =
+            crate::test_http::spawn_keep_alive_json_server(
+                r#"{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}"#,
+                std::time::Duration::ZERO,
+            );
         let url = format!("{base_url}/v1beta/models/gemini-2.5-flash:generateContent");
         let body = json!({"contents": []});
         let agent = crate::llm::shared_http_agent();
@@ -3431,10 +3294,11 @@ mod tests {
         );
 
         // 2. Parallel 8-chunk upload with 4 workers reuses pooled connections (<= 4 sockets).
-        let (base_url, accepted, requests, done, handle) = spawn_keep_alive_gemini_server(
-            r#"{"candidates":[{"content":{"parts":[{"text":"chunk"}]}}]}"#,
-            std::time::Duration::from_millis(20),
-        );
+        let (base_url, accepted, requests, done, handle) =
+            crate::test_http::spawn_keep_alive_json_server(
+                r#"{"candidates":[{"content":{"parts":[{"text":"chunk"}]}}]}"#,
+                std::time::Duration::from_millis(20),
+            );
         let cfg = json!({
             "baseUrl": base_url,
             "model": "gemini-2.5-flash",
@@ -3466,10 +3330,11 @@ mod tests {
     fn post_gemini_json_enforces_short_per_request_timeout() {
         use std::sync::atomic::Ordering;
 
-        let (base_url, _accepted, _requests, done, handle) = spawn_keep_alive_gemini_server(
-            r#"{"candidates":[{"content":{"parts":[{"text":"late"}]}}]}"#,
-            std::time::Duration::from_millis(700),
-        );
+        let (base_url, _accepted, _requests, done, handle) =
+            crate::test_http::spawn_keep_alive_json_server(
+                r#"{"candidates":[{"content":{"parts":[{"text":"late"}]}}]}"#,
+                std::time::Duration::from_millis(700),
+            );
         let url = format!("{base_url}/v1beta/models/gemini-2.5-flash:generateContent");
         let body = json!({"contents": []});
         let agent = crate::llm::shared_http_agent();
