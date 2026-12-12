@@ -2151,12 +2151,10 @@ impl CoreState {
             }
 
             "checkAppUpdate" => {
-                let agent = ureq::AgentBuilder::new()
-                    .timeout(std::time::Duration::from_secs(12))
-                    .user_agent("syki-app")
-                    .build();
-                match agent
+                match crate::llm::shared_http_agent()
                     .get("https://api.github.com/repos/youshinh/syki/releases/latest")
+                    .timeout(std::time::Duration::from_secs(12))
+                    .set("User-Agent", "syki-app")
                     .set("Accept", "application/vnd.github.v3+json")
                     .call()
                 {
