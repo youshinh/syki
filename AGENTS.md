@@ -10,8 +10,18 @@
 
 ## 2. PR 作成前のローカル必須チェック（順番に実行）
 
+### 初回クローン時の pre-commit フック有効化（1 回のみ実行）
+Git はセキュリティ上クローン時にフックを自動有効化しないため、クローン直後に以下を 1 回実行してバージョン管理された `.githooks/pre-commit` を有効化すること（Windows / Linux 共通・追加ランタイム不要）。
+
 ```powershell
-# 1. 静的契約 & JS ユニットテスト
+# ローカルの core.hooksPath を .githooks に設定（POSIX 環境では実行権限 0755 も付与）
+node tools/install_hooks.mjs
+```
+
+有効化後は `git commit` ごとに `.githooks/pre-commit` が `node evals/checks/static_contract.mjs` と `node tools/run_js_tests.mjs` を自動実行し、いずれかが失敗するとコミットを中止する（Windows 専用・低速な Rust ビルドやベンチマークは含まない）。`git commit --no-verify` 等でフックをバイパスする行為は「1. 絶対禁止事項（ゲート改変の禁止）」に違反するため禁止する。
+
+```powershell
+# 1. 静的契約 & JS ユニットテスト（pre-commit フックでも自動実行）
 node evals/checks/static_contract.mjs
 node tools/run_js_tests.mjs
 
