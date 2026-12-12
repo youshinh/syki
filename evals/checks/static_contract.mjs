@@ -232,6 +232,32 @@ function checkJsSyntax(repoRoot) {
   };
 }
 
+export function checkPluginJsSyntax(repoRoot) {
+  const pluginsDir = path.join(repoRoot, 'examples', 'plugins');
+  if (!fs.existsSync(pluginsDir)) {
+    return { ok: false, status: 'fail', detail: 'examples/plugins missing' };
+  }
+  const files = walkFiles(pluginsDir, (n) => n.endsWith('.js')).sort();
+  if (files.length === 0) {
+    return { ok: false, status: 'fail', detail: 'no .js files found under examples/plugins' };
+  }
+  const bad = [];
+  for (const filePath of files) {
+    const res = spawnSync(process.execPath, ['--check', filePath], { encoding: 'utf8' });
+    if (res.status !== 0) {
+      const rel = path.relative(repoRoot, filePath).replace(/\\/g, '/');
+      bad.push(`${rel}: ${(res.stderr || '').trim().split('\n')[0]}`);
+    }
+  }
+  return {
+    ok: bad.length === 0,
+    status: bad.length === 0 ? 'pass' : 'fail',
+    detail: bad.length === 0
+      ? `${files.length} bundled plugin JS file(s) pass node --check`
+      : `syntax errors: ${bad.join('; ')}`,
+  };
+}
+
 function checkBackendProxyPresent(repoRoot) {
   const proxyPath = path.join(repoRoot, 'frontend', 'js', 'backend_proxy.js');
   const htmlPath = path.join(repoRoot, 'frontend', 'index.html');
@@ -621,6 +647,7 @@ export function runStaticChecks(repoRoot = DEFAULT_ROOT) {
     'frontend.html_assets_resolve': checkHtmlAssetsResolve(repoRoot),
     'frontend.html_div_balance': checkHtmlDivBalance(repoRoot),
     'frontend.js_syntax': checkJsSyntax(repoRoot),
+    'plugins.js_syntax': checkPluginJsSyntax(repoRoot),
     'frontend.i18n_contract': checkI18nContract(repoRoot),
     'seam.backend_proxy_present': checkBackendProxyPresent(repoRoot),
     'fixtures.v1_valid': checkFixturesValid(repoRoot),

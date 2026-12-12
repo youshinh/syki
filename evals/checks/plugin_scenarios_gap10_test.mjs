@@ -208,9 +208,28 @@ await test('G08', 'flow.loop 暴走防止: maxTurns=999 は10回強制クラン�
   assert.equal(guard, 0);
 });
 
+function resolveSykiCliBin() {
+  const envPath = (process.env.SYKI_CLI_PATH || '').trim();
+  if (envPath) {
+    const resolvedEnv = path.resolve(envPath);
+    if (fs.existsSync(resolvedEnv)) return resolvedEnv;
+    throw new Error(`SYKI_CLI_PATH points to a missing binary: ${resolvedEnv}`);
+  }
+  const candidates = [
+    path.resolve('target/release/syki-cli.exe'),
+    path.resolve('target/debug/syki-cli.exe'),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  throw new Error(
+    `syki-cli binary not found. Set SYKI_CLI_PATH or build one of: ${candidates.join(', ')}`,
+  );
+}
+
 // G09: Real syki-cli.exe plugin check warnings (adjacent style.css raw hex) & unknown permissions
 await test('G09', '実機 syki-cli plugin check: 隣接 style.css 生色コード警告 & 未知権限/apiVersion欠落の拒否', async () => {
-  const cliBin = path.resolve('target/debug/syki-cli.exe');
+  const cliBin = resolveSykiCliBin();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'syki-check-'));
   try {
     // 1) Valid plugin.js + adjacent style.css with raw hex -> ok: true, warnings >= 1
@@ -243,7 +262,7 @@ await test('G09', '実機 syki-cli plugin check: 隣接 style.css 生色コー�
 
 // G10: Real syki-cli.exe plugin run invalid --args JSON exit code 2 & shortcut collision protection
 await test('G10', '実機 syki-cli plugin run 不正JSON(exit 2) & ショートカット衝突時の既存コマンド保護', async () => {
-  const cliBin = path.resolve('target/debug/syki-cli.exe');
+  const cliBin = resolveSykiCliBin();
   let exitCode = 0;
   try {
     execFileSync(cliBin, ['plugin', 'run', 'demo', '--args', '{not-valid-json'], { encoding: 'utf8', stdio: 'pipe' });

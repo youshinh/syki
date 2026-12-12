@@ -746,4 +746,25 @@ export default {
             .iter()
             .any(|w| w.contains("broad shell permission `shell:cmd.exe`")));
     }
+
+    #[test]
+    fn regex_literals_with_backticks_and_brackets_pass() {
+        let path = write_temp_plugin(
+            "plugin.js",
+            r#"
+export default {
+  id: 'regex-plugin',
+  apiVersion: 1,
+  permissions: ['llm'],
+  init(syki) {
+    const safe = String(syki.editor.getText()).replace(/```/g, '\\`\\`\\`');
+    const clean = safe.replace(/[\r\n\[\]()]/g, ' ');
+    return clean;
+  }
+};
+"#,
+        );
+        let report = check_plugin_file(&path);
+        assert!(report.ok, "expected ok, got errors: {:?}", report.errors);
+    }
 }
