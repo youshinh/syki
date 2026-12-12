@@ -600,7 +600,11 @@ impl CoreState {
                         "scanFolderFiles: missing dir",
                     );
                 }
-                let entries = scan_folder_entries(Path::new(dir.trim()));
+                let p = Path::new(dir.trim());
+                if let Err(e) = dialogs::validate_local_path(p) {
+                    return RpcResponse::err(&req.id, e);
+                }
+                let entries = scan_folder_entries(p);
                 RpcResponse::ok(&req.id, json!(entries))
             }
 
@@ -642,6 +646,9 @@ impl CoreState {
                     return rpc_err_coded(&req.id, "FILE_PATH_EMPTY", "saveFile: missing path");
                 }
                 let p = Path::new(path.trim());
+                if let Err(e) = dialogs::validate_local_path(p) {
+                    return RpcResponse::err(&req.id, e);
+                }
                 match NoteFileStore::write_atomic(p, &content, &encoding) {
                     Ok(_) => {
                         self.set_active_note_dir_from_file(p);
@@ -822,6 +829,9 @@ impl CoreState {
                     );
                 }
                 let p = Path::new(path.trim());
+                if let Err(e) = dialogs::validate_local_path(p) {
+                    return RpcResponse::err(&req.id, e);
+                }
                 let expected = expect_sig.trim();
                 if !expected.is_empty() && p.exists() {
                     match NoteFileStore::read_note(p) {
@@ -912,7 +922,15 @@ impl CoreState {
                     param_str(&req.params, 1, "encoding").unwrap_or_else(|| "UTF-8".into());
                 let suggested_name = param_str(&req.params, 2, "suggestedName").unwrap_or_default();
                 let folder = param_str(&req.params, 3, "folder").unwrap_or_default();
+                if !folder.trim().is_empty() {
+                    if let Err(e) = dialogs::validate_local_path(Path::new(folder.trim())) {
+                        return RpcResponse::err(&req.id, e);
+                    }
+                }
                 let target_dir = resolve_note_folder(&self.env, &folder);
+                if let Err(e) = dialogs::validate_local_path(&target_dir) {
+                    return RpcResponse::err(&req.id, e);
+                }
                 if let Err(e) = std::fs::create_dir_all(&target_dir) {
                     return RpcResponse::err(
                         &req.id,
@@ -959,6 +977,11 @@ impl CoreState {
                 let size = param_u64(&req.params, 1, "size").unwrap_or(0);
                 let _last_modified = param_u64(&req.params, 2, "lastModified");
                 let dirs_raw = param_str(&req.params, 3, "dirs").unwrap_or_default();
+                for dir in dirs_raw.lines().map(str::trim).filter(|d| !d.is_empty()) {
+                    if let Err(e) = dialogs::validate_local_path(Path::new(dir)) {
+                        return RpcResponse::err(&req.id, e);
+                    }
+                }
                 let resolved = resolve_dropped_file_in_dirs(&name, size, &dirs_raw);
                 RpcResponse::ok(&req.id, json!(resolved))
             }
@@ -969,6 +992,9 @@ impl CoreState {
                     return RpcResponse::err(&req.id, "watchActiveFile: missing path");
                 }
                 let watch_path = Path::new(path.trim());
+                if let Err(e) = dialogs::validate_local_path(watch_path) {
+                    return RpcResponse::err(&req.id, e);
+                }
                 if let Err(e) = self.ensure_watcher_and_watch(watch_path) {
                     return RpcResponse::err(&req.id, format!("watchActiveFile failed: {e}"));
                 }
@@ -1199,17 +1225,19 @@ impl CoreState {
                 let results = if raw_roots.is_empty() {
                     search_scraps_parallel(&default_dir, &query, limit, &filter)
                 } else {
-                    let roots: Vec<PathBuf> = raw_roots
-                        .into_iter()
-                        .map(|r| {
-                            let trimmed = r.trim();
-                            if trimmed.is_empty() {
-                                default_dir.clone()
-                            } else {
-                                PathBuf::from(trimmed)
+                    let mut roots = Vec::with_capacity(raw_roots.len());
+                    for r in raw_roots {
+                        let trimmed = r.trim();
+                        if trimmed.is_empty() {
+                            roots.push(default_dir.clone());
+                        } else {
+                            let p = PathBuf::from(trimmed);
+                            if let Err(e) = dialogs::validate_local_path(&p) {
+                                return RpcResponse::err(&req.id, e);
                             }
-                        })
-                        .collect();
+                            roots.push(p);
+                        }
+                    }
                     search_roots_parallel(&roots, &query, limit, &filter)
                 };
                 RpcResponse::ok(&req.id, serde_json::to_value(results).unwrap_or(json!([])))
@@ -1221,17 +1249,19 @@ impl CoreState {
                 let opts = if raw_roots.is_empty() {
                     scrap_filter_options(&default_dir)
                 } else {
-                    let roots: Vec<PathBuf> = raw_roots
-                        .into_iter()
-                        .map(|r| {
-                            let trimmed = r.trim();
-                            if trimmed.is_empty() {
-                                default_dir.clone()
-                            } else {
-                                PathBuf::from(trimmed)
+                    let mut roots = Vec::with_capacity(raw_roots.len());
+                    for r in raw_roots {
+                        let trimmed = r.trim();
+                        if trimmed.is_empty() {
+                            roots.push(default_dir.clone());
+                        } else {
+                            let p = PathBuf::from(trimmed);
+                            if let Err(e) = dialogs::validate_local_path(&p) {
+                                return RpcResponse::err(&req.id, e);
                             }
-                        })
-                        .collect();
+                            roots.push(p);
+                        }
+                    }
                     scrap_filter_options_for_roots(&roots)
                 };
                 RpcResponse::ok(&req.id, serde_json::to_value(opts).unwrap_or(json!({})))
@@ -1571,6 +1601,9 @@ impl CoreState {
                 let out_path = param_str(&req.params, 1, "outPath").unwrap_or_default();
                 if out_path.trim().is_empty() {
                     return RpcResponse::err(&req.id, "printSavePdf: missing output path");
+                }
+                if let Err(e) = dialogs::validate_local_path(Path::new(out_path.trim())) {
+                    return RpcResponse::err(&req.id, e);
                 }
                 let settings: printing::PrintSettings = match opts_val {
                     Value::String(s) => serde_json::from_str(&s).unwrap_or_default(),
@@ -2342,7 +2375,11 @@ impl CoreState {
             },
             "validateWhisperModelFile" => {
                 let path = param_str(&req.params, 0, "path").unwrap_or_default();
-                match speech::validate_whisper_model_file(Path::new(path.trim())) {
+                let p = Path::new(path.trim());
+                if let Err(e) = dialogs::validate_local_path(p) {
+                    return RpcResponse::err(&req.id, e);
+                }
+                match speech::validate_whisper_model_file(p) {
                     Ok(v) => RpcResponse::ok(&req.id, v),
                     Err(e) => {
                         let detail = speech::error_detail(&e, None);
@@ -2376,9 +2413,13 @@ impl CoreState {
                 let cache_path = param_str(&req.params, 0, "cachePath").unwrap_or_default();
                 let voice_cfg =
                     param_str(&req.params, 1, "voiceConfigJson").unwrap_or_else(|| "{}".into());
+                let p = Path::new(cache_path.trim());
+                if let Err(e) = dialogs::validate_local_path(p) {
+                    return RpcResponse::err(&req.id, e);
+                }
                 match speech::transcribe_cached_file_with_config(
                     &self.env.data_dir,
-                    Path::new(cache_path.trim()),
+                    p,
                     &voice_cfg,
                     true,
                 ) {
@@ -2394,6 +2435,13 @@ impl CoreState {
                 let cache_path = param_str(&req.params, 1, "cachePath").unwrap_or_default();
                 let voice_cfg =
                     param_str(&req.params, 2, "voiceConfigJson").unwrap_or_else(|| "{}".into());
+                let p = Path::new(cache_path.trim());
+                if let Err(e) = dialogs::validate_local_path(p) {
+                    return RpcResponse::err(&req.id, e);
+                }
+                if let Err(e) = speech::resolve_confined_voice_cache_path(&self.env.data_dir, p) {
+                    return RpcResponse::err(&req.id, e);
+                }
                 let data_dir = self.env.data_dir.clone();
                 let sender = self
                     .event_sender
@@ -2431,14 +2479,22 @@ impl CoreState {
             }
             "keepVoiceCache" => {
                 let cache_path = param_str(&req.params, 0, "cachePath").unwrap_or_default();
-                match speech::keep_voice_cache(Path::new(cache_path.trim())) {
+                let p = Path::new(cache_path.trim());
+                if let Err(e) = dialogs::validate_local_path(p) {
+                    return RpcResponse::err(&req.id, e);
+                }
+                match speech::keep_voice_cache(&self.env.data_dir, p) {
                     Ok(()) => RpcResponse::ok(&req.id, json!(true)),
                     Err(e) => RpcResponse::err(&req.id, e),
                 }
             }
             "discardVoiceCache" => {
                 let cache_path = param_str(&req.params, 0, "cachePath").unwrap_or_default();
-                match speech::discard_voice_cache(Path::new(cache_path.trim())) {
+                let p = Path::new(cache_path.trim());
+                if let Err(e) = dialogs::validate_local_path(p) {
+                    return RpcResponse::err(&req.id, e);
+                }
+                match speech::discard_voice_cache(&self.env.data_dir, p) {
                     Ok(()) => RpcResponse::ok(&req.id, json!(true)),
                     Err(e) => RpcResponse::err(&req.id, e),
                 }
@@ -2830,11 +2886,20 @@ fn unique_note_path(dir: &Path, suggested_name: &str) -> PathBuf {
 
 fn resolve_dropped_file_in_dirs(name: &str, size: u64, dirs_raw: &str) -> String {
     let target = name.trim();
-    if target.is_empty() {
+    if target.is_empty() || target.contains(['/', '\\', ':', '\0']) {
         return String::new();
     }
+    let mut comps = Path::new(target).components();
+    match (comps.next(), comps.next()) {
+        (Some(std::path::Component::Normal(_)), None) => {}
+        _ => return String::new(),
+    }
     for dir in dirs_raw.lines().map(str::trim).filter(|d| !d.is_empty()) {
-        let candidate = Path::new(dir).join(target);
+        let dir_path = Path::new(dir);
+        if dialogs::validate_local_path(dir_path).is_err() {
+            continue;
+        }
+        let candidate = dir_path.join(target);
         if let Ok(meta) = std::fs::metadata(&candidate) {
             if meta.is_file() && (size == 0 || meta.len() == size) {
                 return candidate.to_string_lossy().into_owned();
@@ -4180,6 +4245,105 @@ mod tests {
                 );
             }
         }
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn resolve_dropped_file_in_dirs_rejects_traversal_absolute_and_unc_dirs() {
+        let (root, _) = temp_env("dropped-hardening");
+        let allowed_dir = root.join("allowed");
+        std::fs::create_dir_all(&allowed_dir).expect("mkdir allowed");
+        let valid_file = allowed_dir.join("note.md");
+        std::fs::write(&valid_file, "hello").expect("write valid file");
+        let outside_file = root.join("outside-drop-canary.txt");
+        std::fs::write(&outside_file, "outside").expect("write outside file");
+
+        let allowed_str = allowed_dir.to_string_lossy().into_owned();
+        assert_eq!(
+            resolve_dropped_file_in_dirs("note.md", 0, &allowed_str),
+            valid_file.to_string_lossy()
+        );
+        assert!(resolve_dropped_file_in_dirs("../outside.txt", 0, &allowed_str).is_empty());
+        assert!(
+            resolve_dropped_file_in_dirs("../outside-drop-canary.txt", 0, &allowed_str).is_empty()
+        );
+        assert!(
+            resolve_dropped_file_in_dirs(r"..\outside-drop-canary.txt", 0, &allowed_str).is_empty()
+        );
+        assert!(
+            resolve_dropped_file_in_dirs(&outside_file.to_string_lossy(), 0, &allowed_str,)
+                .is_empty()
+        );
+        assert!(resolve_dropped_file_in_dirs(r"C:\outside.txt", 0, &allowed_str).is_empty());
+        assert!(resolve_dropped_file_in_dirs("/etc/passwd", 0, &allowed_str).is_empty());
+        assert!(resolve_dropped_file_in_dirs("note.md:stream", 0, &allowed_str).is_empty());
+        assert!(resolve_dropped_file_in_dirs("..", 0, &allowed_str).is_empty());
+        assert!(resolve_dropped_file_in_dirs(".", 0, &allowed_str).is_empty());
+        assert!(resolve_dropped_file_in_dirs("note.md", 0, r"\\127.0.0.1\share\marker").is_empty());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn filesystem_rpc_handlers_reject_unc_device_and_ads_paths() {
+        let (root, state) = temp_env("rpc-path-validation");
+        let bad_paths = [
+            r"\\127.0.0.1\share\marker",
+            r"\\?\C:\note.md",
+            r"C:\notes\doc.md:stream",
+        ];
+
+        for bad in bad_paths {
+            let cases: [(&str, Value); 15] = [
+                ("scanFolderFiles", json!([bad])),
+                ("saveFile", json!([bad, "body", "UTF-8"])),
+                ("saveFileChecked", json!([bad, "body", "UTF-8", ""])),
+                ("saveFileCheckedAsync", json!([bad, "body", "UTF-8", ""])),
+                (
+                    "createNoteInFolder",
+                    json!(["body", "UTF-8", "note.md", bad]),
+                ),
+                ("resolveDroppedFile", json!(["note.md", 0, 0, bad])),
+                ("watchActiveFile", json!([bad])),
+                ("searchScraps", json!(["query", 10, "", [bad]])),
+                ("scrapFilterOptions", json!([[bad]])),
+                ("printSavePdf", json!([{}, bad])),
+                ("validateWhisperModelFile", json!([bad])),
+                ("transcribeVoiceCache", json!([bad, "{}"])),
+                ("retryVoiceCacheAsync", json!(["req-1", bad, "{}"])),
+                ("keepVoiceCache", json!([bad])),
+                ("discardVoiceCache", json!([bad])),
+            ];
+            for (method, params) in cases {
+                let resp = state.dispatch(&req(method, params));
+                assert!(
+                    !resp.ok,
+                    "expected {method} to reject invalid path {bad:?}, got ok: {:?}",
+                    resp.result
+                );
+            }
+        }
+
+        // Voice cache RPC handlers also reject valid local paths outside voice-cache.
+        let outside = root.join("outside.wav");
+        std::fs::write(&outside, b"outside").expect("write outside");
+        let outside_str = outside.to_string_lossy().into_owned();
+        for (method, params) in [
+            ("transcribeVoiceCache", json!([&outside_str, "{}"])),
+            ("retryVoiceCacheAsync", json!(["req-2", &outside_str, "{}"])),
+            ("keepVoiceCache", json!([&outside_str])),
+            ("discardVoiceCache", json!([&outside_str])),
+        ] {
+            let resp = state.dispatch(&req(method, params));
+            assert!(
+                !resp.ok,
+                "expected {method} to reject out-of-cache path, got ok: {:?}",
+                resp.result
+            );
+        }
+        assert!(outside.exists());
+        assert!(!outside.with_extension("kept").exists());
 
         let _ = std::fs::remove_dir_all(root);
     }
