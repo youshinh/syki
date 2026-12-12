@@ -138,6 +138,7 @@ pub fn prefetch_model_async(data_dir: PathBuf) {
 }
 
 pub fn validate_whisper_model_file(path: &Path) -> Result<Value, String> {
+    crate::dialogs::validate_local_path(path)?;
     let meta = std::fs::metadata(path).map_err(|e| format!("model file unreadable: {e}"))?;
     if !meta.is_file() {
         return Err("path is not a file".to_string());
@@ -1222,18 +1223,66 @@ pub fn list_voice_caches(data_dir: &Path) -> Vec<VoiceCacheEntry> {
     out
 }
 
-pub fn keep_voice_cache(cache_path: &Path) -> Result<(), String> {
-    if !cache_path.is_file() {
-        return Err("cache file not found".to_string());
+/// Validates that `cache_path` is a safe local path confined inside canonical
+/// `voice_cache_dir(data_dir)` (including subdirectories such as `meetings`).
+///
+/// For missing files, resolves the parent directory canonically and requires a single
+/// `Component::Normal` filename inside the canonical cache directory so callers such as
+/// `discard_voice_cache` can safely handle already-removed cache files while still rejecting
+/// non-existent paths outside `voice-cache`.
+pub fn resolve_confined_voice_cache_path(
+    data_dir: &Path,
+    cache_path: &Path,
+) -> Result<PathBuf, String> {
+    crate::dialogs::validate_local_path(cache_path)?;
+    let cache_dir = voice_cache_dir(data_dir);
+    let canon_cache_dir = std::fs::canonicalize(&cache_dir)
+        .map_err(|_| "voice cache path is outside the voice cache directory".to_string())?;
+
+    match std::fs::canonicalize(cache_path) {
+        Ok(canon_path) => {
+            if canon_path.starts_with(&canon_cache_dir) && canon_path != canon_cache_dir {
+                Ok(canon_path)
+            } else {
+                Err("voice cache path is outside the voice cache directory".to_string())
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let Some(Component::Normal(file_name)) = cache_path.components().next_back() else {
+                return Err("voice cache path is outside the voice cache directory".to_string());
+            };
+            let Some(parent) = cache_path.parent() else {
+                return Err("voice cache path is outside the voice cache directory".to_string());
+            };
+            let canon_parent = std::fs::canonicalize(parent)
+                .map_err(|_| "voice cache path is outside the voice cache directory".to_string())?;
+            if canon_parent.starts_with(&canon_cache_dir) {
+                Ok(canon_parent.join(file_name))
+            } else {
+                Err("voice cache path is outside the voice cache directory".to_string())
+            }
+        }
+        Err(_) => Err("voice cache path is outside the voice cache directory".to_string()),
     }
-    write_atomic_bytes(&cache_path.with_extension("kept"), b"1").map_err(|e| e.to_string())
 }
 
-pub fn discard_voice_cache(cache_path: &Path) -> Result<(), String> {
-    if cache_path.exists() {
-        std::fs::remove_file(cache_path).map_err(|e| e.to_string())?;
+pub fn keep_voice_cache(data_dir: &Path, cache_path: &Path) -> Result<(), String> {
+    let confined = resolve_confined_voice_cache_path(data_dir, cache_path)?;
+    if !confined.is_file() {
+        return Err("cache file not found".to_string());
     }
-    let kept = cache_path.with_extension("kept");
+    write_atomic_bytes(&confined.with_extension("kept"), b"1").map_err(|e| e.to_string())
+}
+
+pub fn discard_voice_cache(data_dir: &Path, cache_path: &Path) -> Result<(), String> {
+    let confined = resolve_confined_voice_cache_path(data_dir, cache_path)?;
+    if confined.is_dir() {
+        return Err("voice cache path is a directory".to_string());
+    }
+    if confined.exists() {
+        std::fs::remove_file(&confined).map_err(|e| e.to_string())?;
+    }
+    let kept = confined.with_extension("kept");
     if kept.exists() {
         let _ = std::fs::remove_file(kept);
     }
@@ -2208,7 +2257,8 @@ pub fn transcribe_cached_file_with_config(
     voice_config_json: &str,
     delete_on_success: bool,
 ) -> Result<String, String> {
-    if !cache_path.is_file() {
+    let confined = resolve_confined_voice_cache_path(data_dir, cache_path)?;
+    if !confined.is_file() {
         return Err("キャッシュファイルが見つかりません".to_string());
     }
     let cfg: Value = serde_json::from_str(voice_config_json).unwrap_or_else(|_| json!({}));
@@ -2219,30 +2269,30 @@ pub fn transcribe_cached_file_with_config(
         .trim();
 
     let res = if engine == "whisper-local" {
-        let local_res = transcribe_local_with_config(data_dir, cache_path, &cfg);
+        let local_res = transcribe_local_with_config(data_dir, &confined, &cfg);
         if local_res.is_err()
             && cfg
                 .pointer("/whisper/cloudFallback")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false)
         {
-            let bytes = std::fs::read(cache_path).map_err(|e| e.to_string())?;
-            let mime = sniff_audio_mime(&bytes, Some(cache_path));
+            let bytes = std::fs::read(&confined).map_err(|e| e.to_string())?;
+            let mime = sniff_audio_mime(&bytes, Some(&confined));
             transcribe_cloud_bytes(data_dir, &bytes, mime, &cfg)
         } else {
             local_res
         }
     } else {
-        let bytes = std::fs::read(cache_path).map_err(|e| e.to_string())?;
-        let mime = sniff_audio_mime(&bytes, Some(cache_path));
+        let bytes = std::fs::read(&confined).map_err(|e| e.to_string())?;
+        let mime = sniff_audio_mime(&bytes, Some(&confined));
         transcribe_cloud_bytes(data_dir, &bytes, mime, &cfg)
     };
 
     let should_delete = delete_on_success
         && (res.is_ok() || res.as_ref().err().is_some_and(|e| is_no_speech_error(e)));
     if should_delete {
-        let _ = std::fs::remove_file(cache_path);
-        let kept = cache_path.with_extension("kept");
+        let _ = std::fs::remove_file(&confined);
+        let kept = confined.with_extension("kept");
         if kept.exists() {
             let _ = std::fs::remove_file(kept);
         }
@@ -2450,12 +2500,12 @@ mod tests {
         let p = save_audio_to_cache(&dir, &b64, "audio/wav").unwrap();
         assert!(p.is_file());
 
-        keep_voice_cache(&p).unwrap();
+        keep_voice_cache(&dir, &p).unwrap();
         let list = list_voice_caches(&dir);
         assert_eq!(list.len(), 1);
         assert!(list[0].kept);
 
-        discard_voice_cache(&p).unwrap();
+        discard_voice_cache(&dir, &p).unwrap();
         assert!(list_voice_caches(&dir).is_empty());
 
         let _ = std::fs::remove_dir_all(dir);
@@ -3451,5 +3501,74 @@ mod tests {
             elapsed < std::time::Duration::from_secs(5),
             "per-request timeout + single retry took too long: {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn voice_cache_operations_confine_paths_to_voice_cache_dir() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let work_dir = std::env::temp_dir().join(format!("syki-speech-confine-{nanos}"));
+        let data_dir = work_dir.join("data");
+        let cache_dir = voice_cache_dir(&data_dir);
+        let meetings_dir = cache_dir.join("meetings");
+        std::fs::create_dir_all(&meetings_dir).unwrap();
+
+        // Outside files must be rejected without deletion or `.kept` sidecar creation.
+        let outside_discard = work_dir.join("outside-discard-canary.txt");
+        std::fs::write(&outside_discard, b"inert-discard-canary").unwrap();
+        assert!(discard_voice_cache(&data_dir, &outside_discard).is_err());
+        assert!(outside_discard.exists());
+
+        let outside_keep = work_dir.join("outside-keep-canary.txt");
+        std::fs::write(&outside_keep, b"inert-keep-canary").unwrap();
+        assert!(keep_voice_cache(&data_dir, &outside_keep).is_err());
+        assert!(!outside_keep.with_extension("kept").exists());
+
+        assert!(transcribe_cached_file_with_config(
+            &data_dir,
+            &outside_keep,
+            r#"{"engine":"whisper-local"}"#,
+            false,
+        )
+        .is_err());
+
+        // Missing files outside voice-cache and traversal paths must also be rejected.
+        let missing_outside = work_dir.join("does-not-exist.wav");
+        assert!(discard_voice_cache(&data_dir, &missing_outside).is_err());
+        let traversal = cache_dir.join("..").join("outside-discard-canary.txt");
+        assert!(discard_voice_cache(&data_dir, &traversal).is_err());
+        assert!(keep_voice_cache(&data_dir, &traversal).is_err());
+
+        // Valid files in voice-cache and voice-cache/meetings must succeed.
+        let in_cache = cache_dir.join("voice-20260101-120000.wav");
+        std::fs::write(&in_cache, encode_wav_pcm16(&[1, 2, 3, 4], 16_000, 1)).unwrap();
+        keep_voice_cache(&data_dir, &in_cache).unwrap();
+        assert!(in_cache.with_extension("kept").is_file());
+        discard_voice_cache(&data_dir, &in_cache).unwrap();
+        assert!(!in_cache.exists());
+        assert!(!in_cache.with_extension("kept").exists());
+
+        // Calling discard_voice_cache on an already-missing valid in-cache file succeeds safely.
+        discard_voice_cache(&data_dir, &in_cache).unwrap();
+
+        let meeting_file = meetings_dir.join("meeting-20260101-120000.wav");
+        std::fs::write(&meeting_file, encode_wav_pcm16(&[1, 2, 3, 4], 16_000, 1)).unwrap();
+        keep_voice_cache(&data_dir, &meeting_file).unwrap();
+        assert!(meeting_file.with_extension("kept").is_file());
+        // Transcribe passes confinement check and fails only because local engine is not installed.
+        let transcribe_err = transcribe_cached_file_with_config(
+            &data_dir,
+            &meeting_file,
+            r#"{"engine":"whisper-local"}"#,
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(transcribe_err, "local speech engine/model not installed");
+        discard_voice_cache(&data_dir, &meeting_file).unwrap();
+        assert!(!meeting_file.exists());
+
+        let _ = std::fs::remove_dir_all(work_dir);
     }
 }

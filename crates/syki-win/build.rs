@@ -120,10 +120,6 @@ fn minify_js_safe(src: &str) -> String {
     out
 }
 
-// On-demand feature scripts are loaded via loadScript() on user trigger in frontend/js/app.js
-// rather than bundled into a timer-injected /__boot_deferred.js payload.
-const DEFERRED_BOOT_JS: &[&str] = &[];
-
 // Scripts in <body> that must execute synchronously in-place before first paint (not deferred).
 const SYNC_BODY_BOOT_JS: &[&str] = &["js/boot_look.js"];
 
@@ -133,7 +129,6 @@ struct BundledAssets {
     index_html: Vec<u8>,
     boot_head_js: Vec<u8>,
     boot_bundle_js: Vec<u8>,
-    deferred_js: Vec<u8>,
     boot_style_css: Vec<u8>,
     deferred_css: Vec<u8>,
 }
@@ -155,7 +150,6 @@ fn build_bundled_assets(frontend_root: &Path) -> Option<BundledAssets> {
     let mut deferred_css = String::with_capacity(32 * 1024);
     let mut boot_head_js = String::with_capacity(8 * 1024);
     let mut bundled_js = String::with_capacity(1024 * 1024);
-    let mut deferred_js = String::with_capacity(256 * 1024);
     let mut out_html = String::with_capacity(raw_html.len());
     let mut css_slot_inserted = false;
     let mut head_js_slot_inserted = false;
@@ -211,11 +205,6 @@ fn build_bundled_assets(frontend_root: &Path) -> Option<BundledAssets> {
                         out_html.push_str(&format!("<script src=\"/{rel}?v={hash}\"></script>\n"));
                         continue;
                     }
-                    if DEFERRED_BOOT_JS.contains(&rel.as_str()) {
-                        deferred_js.push_str(&minify_js_safe(&js));
-                        deferred_js.push_str(";\n");
-                        continue;
-                    }
                     bundled_js.push_str(&minify_js_safe(&js));
                     bundled_js.push_str(";\n");
                     if !js_slot_inserted {
@@ -241,17 +230,12 @@ fn build_bundled_assets(frontend_root: &Path) -> Option<BundledAssets> {
 
     let css_hash = fnv1a_hex(bundled_css.as_bytes());
     let head_js_hash = fnv1a_hex(boot_head_js.as_bytes());
-    let deferred_hint = if deferred_js.is_empty() {
-        ""
-    } else {
-        "window.__bootDeferredURL=\"/__boot_deferred.js\";\n"
-    };
     let deferred_css_hint = if deferred_css.is_empty() {
         ""
     } else {
         "window.__bootDeferredCSS=\"/__boot_deferred.css\";\n"
     };
-    let boot_bundle_js = format!("{deferred_hint}{deferred_css_hint}{bundled_js}");
+    let boot_bundle_js = format!("{deferred_css_hint}{bundled_js}");
     let bundle_hash = fnv1a_hex(boot_bundle_js.as_bytes());
     let style_tag = format!("<link rel=\"stylesheet\" href=\"/__boot_style.css?v={css_hash}\">\n");
     let head_script_tag = if boot_head_js.is_empty() {
@@ -274,7 +258,6 @@ fn build_bundled_assets(frontend_root: &Path) -> Option<BundledAssets> {
         index_html: final_html.into_bytes(),
         boot_head_js: boot_head_js.into_bytes(),
         boot_bundle_js: boot_bundle_js.into_bytes(),
-        deferred_js: deferred_js.into_bytes(),
         boot_style_css: bundled_css.into_bytes(),
         deferred_css: deferred_css.into_bytes(),
     })
@@ -335,13 +318,6 @@ fn main() {
         if !b.boot_bundle_js.is_empty() {
             entries.push((
                 "/__boot_bundle.js".to_string(),
-                "application/javascript; charset=utf-8",
-                String::new(),
-            ));
-        }
-        if !b.deferred_js.is_empty() {
-            entries.push((
-                "/__boot_deferred.js".to_string(),
                 "application/javascript; charset=utf-8",
                 String::new(),
             ));
@@ -422,13 +398,6 @@ fn main() {
         if url_path == "/__boot_bundle.js" {
             if let Some(ref b) = bundled {
                 emit_asset(next_idx, &url_path, mime, &b.boot_bundle_js, None);
-                next_idx += 1;
-                continue;
-            }
-        }
-        if url_path == "/__boot_deferred.js" {
-            if let Some(ref b) = bundled {
-                emit_asset(next_idx, &url_path, mime, &b.deferred_js, None);
                 next_idx += 1;
                 continue;
             }

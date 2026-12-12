@@ -135,7 +135,8 @@ async function run() {
     const pruned = [
       'startMobileDrop', 'jevPredict', 'jevExecuteAsync', 'runSlotAgentAsync',
       'lessonPlan', 'tagEdit', 'deepSearchPlan', 'packExport', 'triggerGitSync',
-      'testDiscordBridgeConnection', 'setupOllamaGemma4Async', 'startOllamaService'
+      'testDiscordBridgeConnection', 'setupOllamaGemma4Async', 'startOllamaService',
+      'stopGhostServer', 'stopDecisionServer', 'ptyLaunchElevated'
     ];
     for (const name of pruned) {
       assert.ok(!KEPT_METHODS.includes(name), `pruned method present in KEPT_METHODS: ${name}`);
