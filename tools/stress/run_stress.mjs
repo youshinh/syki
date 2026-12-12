@@ -552,7 +552,7 @@ async function runP5() {
     await waitTwoFrames(s);
     const expectedDirtyValue = await s.ev("document.getElementById('editor').value");
 
-    const settingsTabBtns = ['tab-btn-model', 'tab-btn-agent', 'tab-btn-sync', 'tab-btn-shortcuts', 'tab-btn-general'];
+    const settingsTabBtns = ['tab-btn-model', 'tab-btn-tools', 'tab-btn-sync', 'tab-btn-shortcuts', 'tab-btn-general'];
     const scrapEvents = 4;
     let totalScrapEvents = 0;
 

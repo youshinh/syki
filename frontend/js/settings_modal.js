@@ -54,8 +54,6 @@
         tabBtnTools,
         tabBtnShortcuts,
         paneGeneral,
-        paneText,
-        paneImage,
         paneModel,
         paneMedia,
         paneTools,
@@ -70,8 +68,6 @@
       if (tabBtnShortcuts) tabBtnShortcuts.classList.toggle('active', tabName === 'shortcuts');
 
       if (paneGeneral) paneGeneral.classList.toggle('hidden', tabName !== 'general');
-      if (paneText) paneText.classList.toggle('hidden', true);
-      if (paneImage) paneImage.classList.toggle('hidden', true);
       if (paneModel) paneModel.classList.toggle('hidden', tabName !== 'model');
       if (paneMedia) paneMedia.classList.toggle('hidden', tabName !== 'media');
       if (paneTools) paneTools.classList.toggle('hidden', tabName !== 'tools');

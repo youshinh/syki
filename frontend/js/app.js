@@ -923,7 +923,6 @@
   const statPii = document.getElementById('stat-pii');
   const statAutosave = document.getElementById('stat-autosave');
   const statEncoding = document.getElementById('stat-encoding');
-  const statMode = document.getElementById('stat-mode');
 
   const contextMenu = document.getElementById('context-menu');
   // Lazy modal DOM accessors: hidden modals are hydrated on first open via ensureModalHydrated().
@@ -933,7 +932,7 @@
   const getTabBtnGeneral = () => document.getElementById('tab-btn-general');
   const getTabBtnModel = () => document.getElementById('tab-btn-model');
   const getTabBtnMedia = () => document.getElementById('tab-btn-media');
-  const getTabBtnTools = () => document.getElementById('tab-btn-tools') || document.getElementById('tab-btn-agent') || document.getElementById('tab-btn-cli');
+  const getTabBtnTools = () => document.getElementById('tab-btn-tools');
   const getTabBtnShortcuts = () => document.getElementById('tab-btn-shortcuts');
   const btnHelp = document.getElementById('btn-help');
   const helpUpdateBadge = document.getElementById('help-update-badge');
@@ -947,11 +946,9 @@
   const btnHelpMenuAbout = document.getElementById('help-menu-about');
 
   const getPaneGeneral = () => document.getElementById('pane-general');
-  const getPaneText = () => document.getElementById('pane-text'); // legacy fallback
-  const getPaneImage = () => document.getElementById('pane-image'); // legacy fallback
   const getPaneModel = () => document.getElementById('pane-model');
   const getPaneMedia = () => document.getElementById('pane-media');
-  const getPaneTools = () => document.getElementById('pane-tools') || document.getElementById('pane-agent') || document.getElementById('pane-cli');
+  const getPaneTools = () => document.getElementById('pane-tools');
   const getPaneShortcuts = () => document.getElementById('pane-shortcuts');
   const getShortcutsListBody = () => document.getElementById('shortcuts-list-body');
   const getBtnResetShortcuts = () => document.getElementById('btn-reset-shortcuts');
@@ -4162,15 +4159,6 @@
     if (curTab && statEncoding) {
       const enc = curTab.encoding || 'UTF-8';
       if (statEncoding.textContent !== enc) statEncoding.textContent = enc;
-    }
-
-    if (statMode) {
-      const p = curTab ? curTab.path : '';
-      let modeStr = 'Markdown';
-      if (isHtmlDocument(text, p)) modeStr = 'HTML';
-      else if (/\.tsv$/i.test(p || '')) modeStr = 'TSV';
-      else if (/\.csv$/i.test(p || '')) modeStr = 'CSV';
-      if (statMode.textContent !== modeStr) statMode.textContent = modeStr;
     }
   }
 
@@ -17130,8 +17118,6 @@ OUTPUT FORMAT:
         tabBtnTools: getTabBtnTools(),
         tabBtnShortcuts: getTabBtnShortcuts(),
         paneGeneral: getPaneGeneral(),
-        paneText: getPaneText(),
-        paneImage: getPaneImage(),
         paneModel: getPaneModel(),
         paneMedia: getPaneMedia(),
         paneTools: getPaneTools(),
@@ -19334,8 +19320,7 @@ OUTPUT FORMAT:
       { input: document.getElementById('cfg-voice-model-bt'), kind: 'voice', endpoint: visionEndpoint },
       { input: document.getElementById('cfg-voice-refine-model'), kind: 'text', endpoint: visionEndpoint },
       { input: document.getElementById('cfg-image-model'), kind: 'image', endpoint: imageEndpoint },
-      { input: document.getElementById('cfg-semantic-model'), kind: 'embed', endpoint: semanticEndpoint },
-      { input: document.getElementById('cfg-cli-model'), kind: 'text', endpoint: textEndpoint }
+      { input: document.getElementById('cfg-semantic-model'), kind: 'embed', endpoint: semanticEndpoint }
     ].forEach(field => {
       if (field.input) field.input.addEventListener('focus', () => {
         if (field.onFocus) field.onFocus();
@@ -19618,9 +19603,7 @@ OUTPUT FORMAT:
     }
 
     // Clamp every numeric settings field on blur so users see what will be saved
-    wireNumberInputClamp('cfg-auto-delay', 200, 2000, 500);
     wireNumberInputClamp('cfg-auto-tokens', 5, 100, 30);
-    wireNumberInputClamp('cfg-max-pipe-size', 1, 100, 10);
 
     const sendToSection = document.getElementById('sendto-section');
     const sendToCard = document.getElementById('sendto-card');
@@ -19739,10 +19722,6 @@ OUTPUT FORMAT:
     config.autocomplete.baseUrl = document.getElementById('cfg-auto-base-url').value.trim() || 'http://localhost:11434';
     config.autocomplete.model = document.getElementById('cfg-auto-model').value.trim() || 'qwen2.5:latest';
     config.autocomplete.apiKey = document.getElementById('cfg-auto-api-key').value.trim();
-    const saveAutoDelayEl = document.getElementById('cfg-auto-delay');
-    if (saveAutoDelayEl) {
-      config.autocomplete.delayMs = clampNumber(saveAutoDelayEl.value, 200, 2000, 500);
-    }
     const saveAutoTokensEl = document.getElementById('cfg-auto-tokens');
     if (saveAutoTokensEl) {
       config.autocomplete.maxTokens = clampNumber(saveAutoTokensEl.value, 5, 100, 30);
@@ -19781,10 +19760,6 @@ OUTPUT FORMAT:
       }
     }
 
-    const saveRewriteHistDirEl = document.getElementById('cfg-rewrite-history-dir');
-    if (saveRewriteHistDirEl) {
-      config.general.rewriteHistoryDir = saveRewriteHistDirEl.value.trim() || 'history';
-    }
     const saveTabBarTopEl = document.getElementById('cfg-tab-bar-top');
     if (saveTabBarTopEl) {
       config.general.tabBarTop = saveTabBarTopEl.checked;
@@ -19793,25 +19768,6 @@ OUTPUT FORMAT:
     const saveTabDockEl = document.getElementById('cfg-tab-dock');
     if (saveTabDockEl) {
       config.general.tabDock = saveTabDockEl.checked;
-      const saveWidthEl = document.getElementById('cfg-tab-strip-width');
-      if (saveWidthEl) {
-        config.general.tabStripWidth = Math.max(12, Math.min(48, parseInt(saveWidthEl.value, 10) || 24));
-        applyTabStripWidth();
-      }
-      const saveOsEl = document.getElementById('cfg-tab-dock-follow-os');
-      if (saveOsEl) config.general.tabDockFollowOs = saveOsEl.checked;
-      const saveStrengthEl = document.getElementById('cfg-tab-dock-strength');
-      if (saveStrengthEl) config.general.tabDockStrength = Math.max(20, Math.min(100, parseInt(saveStrengthEl.value, 10) || 100));
-      const saveHideDelayEl = document.getElementById('cfg-tab-hide-delay');
-      if (saveHideDelayEl) {
-        const v = parseInt(saveHideDelayEl.value, 10);
-        config.general.tabHideDelayMs = Math.max(0, Math.min(1500, isFinite(v) ? v : 300));
-      }
-      const saveHideDurEl = document.getElementById('cfg-tab-hide-duration');
-      if (saveHideDurEl) {
-        const v = parseInt(saveHideDurEl.value, 10);
-        config.general.tabHideDurationMs = Math.max(100, Math.min(2000, isFinite(v) ? v : 250));
-      }
       applyTabDock();
     }
     const saveRewriteHistLinkEl = document.getElementById('cfg-rewrite-history-link');
@@ -19838,10 +19794,6 @@ OUTPUT FORMAT:
     if (saveVoiceModeEl) config.voice.mode = saveVoiceModeEl.value === 'verbatim' ? 'verbatim' : 'smart';
     const saveVoiceVocabularyEl = document.getElementById('cfg-voice-vocabulary');
     if (saveVoiceVocabularyEl) config.voice.customVocabulary = textToList(saveVoiceVocabularyEl.value, /\r?\n/);
-    const saveVoiceSilenceEl = document.getElementById('cfg-voice-silence');
-    if (saveVoiceSilenceEl) config.voice.silence_timeout_sec = clampNumber(saveVoiceSilenceEl.value, 1, 30, 5);
-    const saveBarSilenceEl = document.getElementById('cfg-voice-bar-silence');
-    if (saveBarSilenceEl) config.voice.barSilenceSec = clampNumber(saveBarSilenceEl.value, 1, 5, 1.5);
     const saveBarVoiceEl = document.getElementById('cfg-bar-voice');
     if (saveBarVoiceEl) config.general.barVoice = !!saveBarVoiceEl.checked;
     if (barVoice) barVoice.refresh();
@@ -19852,29 +19804,18 @@ OUTPUT FORMAT:
     const saveRefineEnabledEl = document.getElementById('cfg-voice-refine-enabled');
     if (saveRefineEnabledEl) {
       const saveRefineModelEl = document.getElementById('cfg-voice-refine-model');
-      const saveRefineTimeoutEl = document.getElementById('cfg-voice-refine-timeout');
       config.voice.refine = {
         enabled: saveRefineEnabledEl.checked,
         model: (saveRefineModelEl && saveRefineModelEl.value.trim()) || 'gemini-flash-lite-latest',
-        timeoutSec: saveRefineTimeoutEl ? clampNumber(saveRefineTimeoutEl.value, 1, 30, 5) : 5
+        timeoutSec: 5
       };
     }
 
     if (!config.cli) config.cli = {};
-    const saveCliModelEl = document.getElementById('cfg-cli-model');
-    if (saveCliModelEl) config.cli.model = saveCliModelEl.value.trim();
-    const saveCliBaseUrlEl = document.getElementById('cfg-cli-base-url');
-    if (saveCliBaseUrlEl) config.cli.baseUrl = saveCliBaseUrlEl.value.trim();
-    const saveCliApiKeyEl = document.getElementById('cfg-cli-api-key');
-    if (saveCliApiKeyEl) config.cli.apiKey = saveCliApiKeyEl.value.trim();
-    const saveCliPromptEl = document.getElementById('cfg-cli-system-prompt');
-    if (saveCliPromptEl) config.cli.systemPrompt = saveCliPromptEl.value.trim();
     const saveCliOpenNewTabEl = document.getElementById('cfg-cli-open-new-tab');
     if (saveCliOpenNewTabEl) config.cli.openResultInNewTab = saveCliOpenNewTabEl.checked;
     const saveCliResultPlacementEl = document.getElementById('cfg-cli-result-placement');
     if (saveCliResultPlacementEl) config.cli.resultPlacement = saveCliResultPlacementEl.value === 'replace' ? 'replace' : 'below';
-    const saveCliOpenErrorTabEl = document.getElementById('cfg-cli-open-error-tab');
-    if (saveCliOpenErrorTabEl) config.cli.openErrorInNewTab = saveCliOpenErrorTabEl.checked;
 
     updateActionStatus();
 
@@ -19953,10 +19894,6 @@ OUTPUT FORMAT:
         triggerCursorAuraDebounced();
       }
     }
-    const trimWebViewSaveEl = document.getElementById('cfg-trim-webview');
-    if (trimWebViewSaveEl) config.general.trimWebViewWhenHidden = trimWebViewSaveEl.checked;
-    const webViewGpuSaveEl = document.getElementById('cfg-webview-inproc-gpu');
-    if (webViewGpuSaveEl) config.general.webViewInProcessGpu = webViewGpuSaveEl.checked;
     const trayResidentSaveCheckbox = document.getElementById('cfg-tray-resident');
     if (trayResidentSaveCheckbox) {
       config.general.trayResident = trayResidentSaveCheckbox.checked;
@@ -20007,11 +19944,6 @@ OUTPUT FORMAT:
     if (saveScrapDirEl) {
       config.scraps.scrapDir = saveScrapDirEl.value.trim() || '~/Documents/syki-sok/scraps';
       config.scrap_dir = config.scraps.scrapDir;
-    }
-    const saveMaxPipeSizeEl = document.getElementById('cfg-max-pipe-size');
-    if (saveMaxPipeSizeEl) {
-      config.scraps.maxPipeSizeMB = clampNumber(saveMaxPipeSizeEl.value, 1, 100, 10);
-      config.max_pipe_size_mb = config.scraps.maxPipeSizeMB;
     }
 
     if (window.SpeechSettings) window.SpeechSettings.save(config);
