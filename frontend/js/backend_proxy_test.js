@@ -239,8 +239,30 @@ async function run() {
     assert.strictEqual(typeof backend.cancelLLMRequest, 'function');
     assert.strictEqual(typeof backend.saveSessionDelta, 'function');
     assert.strictEqual(typeof backend.saveSessionDeltaSync, 'function');
+    assert.strictEqual(typeof backend.checkFilesDiskSig, 'function');
     assert.ok(KEPT_METHODS.includes('saveSessionDelta'));
     assert.ok(KEPT_METHODS.includes('saveSessionDeltaSync'));
+    assert.ok(KEPT_METHODS.includes('checkFilesDiskSig'));
+
+    // Batch checkFilesDiskSig serializes paths array as positional param
+    const batchPromise = backend.checkFilesDiskSig(['C:\\notes\\a.md', 'C:\\notes\\b.md']);
+    assert.deepStrictEqual(wv.sent, [{
+      id: '1',
+      method: 'checkFilesDiskSig',
+      params: [['C:\\notes\\a.md', 'C:\\notes\\b.md']]
+    }]);
+    wv.emit({
+      id: '1',
+      ok: true,
+      result: [
+        { path: 'C:\\notes\\a.md', sig: '1-1c2ba782c97901', ok: true },
+        { path: 'C:\\notes\\b.md', sig: '', ok: false, error: 'not found' }
+      ]
+    });
+    assert.deepStrictEqual(await batchPromise, [
+      { path: 'C:\\notes\\a.md', sig: '1-1c2ba782c97901', ok: true },
+      { path: 'C:\\notes\\b.md', sig: '', ok: false, error: 'not found' }
+    ]);
 
     const ac = new AbortController();
     const d1 = backend.waitForEvent('llm:decisionResult', 'd-1');

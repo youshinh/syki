@@ -48,6 +48,17 @@ An instant, featherweight Markdown scratchpad. &nbsp;[日本語](README.ja.md)
 2. **Load Skill** — Add `skills/syki/SKILL.md` to your AI agent.
 3. **Ask & Extend** — Ask your agent how to use, configure, style, or extend `syki`.
 
+**Verify release downloads** (SHA-256 & GitHub build provenance):
+
+```powershell
+# Compare against SHA256SUMS.txt from the same release
+Get-FileHash .\syki-v<ver>-windows-x64.zip -Algorithm SHA256
+Get-Content .\SHA256SUMS.txt
+
+# Optional: verify GitHub Actions build provenance
+gh attestation verify .\syki-v<ver>-windows-x64.zip --repo youshinh/syki
+```
+
 ---
 
 ### Local Models

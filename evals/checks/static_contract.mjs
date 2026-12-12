@@ -391,7 +391,7 @@ function walkNonBinaryFiles(dir, excludePaths) {
   return out;
 }
 
-function checkI18nContract(repoRoot) {
+export function checkI18nContract(repoRoot) {
   const i18nPath = path.join(repoRoot, 'frontend', 'js', 'i18n.js');
   if (!fs.existsSync(i18nPath)) {
     return { ok: false, status: 'fail', detail: 'frontend/js/i18n.js missing' };
@@ -462,10 +462,10 @@ function checkI18nContract(repoRoot) {
     issues.push(`unresolved t() keys (${missingJsRefs.length}): ${missingJsRefs.slice(0, 8).join(', ')}`);
   }
 
-  // 3. Flag unlocalized Japanese text/attributes in frontend/partials/*.html
+  // 3. Flag unlocalized Japanese text/attributes in frontend/index.html and frontend/partials/*.html
   const jpRe = /[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF]/;
-  const unlocalizedPartials = [];
-  for (const p of partialFiles) {
+  const unlocalizedHtml = [];
+  for (const p of htmlFiles) {
     const rel = path.relative(repoRoot, p);
     const stripped = fs.readFileSync(p, 'utf8')
       .replace(/<!--[\s\S]*?-->/g, '')
@@ -484,7 +484,7 @@ function checkI18nContract(repoRoot) {
       ]) {
         const am = new RegExp(`\\b${attr}\\s*=\\s*["']([^"']*)["']`, 'i').exec(attrs);
         if (am && jpRe.test(am[1]) && !new RegExp(`\\b${i18nAttr}\\s*=`, 'i').test(attrs)) {
-          unlocalizedPartials.push(`${rel} <${tag} ${attr}="${am[1]}">`);
+          unlocalizedHtml.push(`${rel} <${tag} ${attr}="${am[1]}">`);
         }
       }
     }
@@ -498,12 +498,108 @@ function checkI18nContract(repoRoot) {
       // Allow language autonym option (e.g. <option value="ja">日本語 (Japanese)</option>)
       if (tag === 'option' && /\bvalue\s*=\s*["']ja["']/i.test(attrs)) continue;
       if (!/\bdata-i18n\s*=/i.test(attrs)) {
-        unlocalizedPartials.push(`${rel} <${tag}>"${text.slice(0, 32)}"`);
+        unlocalizedHtml.push(`${rel} <${tag}>"${text.slice(0, 32)}"`);
       }
     }
   }
-  if (unlocalizedPartials.length > 0) {
-    issues.push(`unlocalized HTML partials (${unlocalizedPartials.length}): ${unlocalizedPartials.slice(0, 8).join(', ')}`);
+  if (unlocalizedHtml.length > 0) {
+    issues.push(`unlocalized HTML strings (${unlocalizedHtml.length}): ${unlocalizedHtml.slice(0, 8).join(', ')}`);
+  }
+
+  // 3b. Targeted checks for hardcoded Japanese UI literals in frontend/js/app.js
+  const appJsPath = path.join(repoRoot, 'frontend', 'js', 'app.js');
+  const unlocalizedAppJs = [];
+  if (fs.existsSync(appJsPath)) {
+    const appSrc = fs.readFileSync(appJsPath, 'utf8');
+    const presetsMatch = appSrc.match(/const\s+INLINE_REWRITE_PRESETS\s*=\s*\[([\s\S]*?)\];/);
+    if (presetsMatch) {
+      const labelRe = /\blabel\s*:\s*(['"`])((?:\\.|(?!\1)[^\\])*)\1/g;
+      let lm;
+      while ((lm = labelRe.exec(presetsMatch[1]))) {
+        if (jpRe.test(lm[2])) {
+          unlocalizedAppJs.push(`INLINE_REWRITE_PRESETS.label:"${lm[2].slice(0, 24)}"`);
+        }
+      }
+    }
+
+    const extractJsFunction = (src, fnHeaderRe) => {
+      const hm = fnHeaderRe.exec(src);
+      if (!hm) return '';
+      const openIdx = src.indexOf('{', hm.index);
+      if (openIdx < 0) return '';
+      let depth = 0;
+      for (let i = openIdx; i < src.length; i++) {
+        const ch = src[i];
+        if (ch === '{') depth++;
+        else if (ch === '}') {
+          depth--;
+          if (depth === 0) return src.slice(openIdx, i + 1);
+        }
+      }
+      return '';
+    };
+
+    for (const [fnName, re] of [
+      ['refreshInlinePromptSuggestions', /async\s+function\s+refreshInlinePromptSuggestions\s*\(/],
+      ['renderStatusOverflowMenu', /function\s+renderStatusOverflowMenu\s*\(/],
+    ]) {
+      const body = extractJsFunction(appSrc, re);
+      if (!body) continue;
+      const strippedBody = body
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/\/\/[^\n]*/g, '');
+      const strRe = /(['"`])((?:\\.|(?!\1)[^\\])*)\1/g;
+      let sm;
+      while ((sm = strRe.exec(strippedBody))) {
+        if (jpRe.test(sm[2])) {
+          unlocalizedAppJs.push(`${fnName}:"${sm[2].slice(0, 24)}"`);
+        }
+      }
+    }
+  }
+  if (unlocalizedAppJs.length > 0) {
+    issues.push(`unlocalized app.js UI literals (${unlocalizedAppJs.length}): ${unlocalizedAppJs.slice(0, 8).join(', ')}`);
+  }
+
+  // 3c. Targeted check for hardcoded Japanese UI literals outside UiLocale::Ja arms in quick_capture.rs
+  const qcPath = path.join(repoRoot, 'crates', 'syki-win', 'src', 'quick_capture.rs');
+  const unlocalizedQc = [];
+  if (fs.existsSync(qcPath)) {
+    const qcLines = fs.readFileSync(qcPath, 'utf8').split(/\r?\n/);
+    let inTest = false;
+    let jaArmDepth = 0;
+    for (let i = 0; i < qcLines.length; i++) {
+      const raw = qcLines[i];
+      const trimmed = raw.trim();
+      if (/^#\[cfg\(test\)\]/.test(trimmed)) {
+        inTest = true;
+        break;
+      }
+      if (trimmed.startsWith('//')) continue;
+      const code = raw.replace(/\/\/.*$/, '');
+      const isJaArmStart = /\bUiLocale::Ja\b/.test(code) && code.includes('=>');
+      if (isJaArmStart) {
+        const opens = (code.match(/\{/g) || []).length;
+        const closes = (code.match(/\}/g) || []).length;
+        if (opens > closes) {
+          jaArmDepth += opens - closes;
+        }
+        continue;
+      }
+      if (jaArmDepth > 0) {
+        const opens = (code.match(/\{/g) || []).length;
+        const closes = (code.match(/\}/g) || []).length;
+        jaArmDepth = Math.max(0, jaArmDepth + opens - closes);
+        continue;
+      }
+      if (jpRe.test(code)) {
+        unlocalizedQc.push(`quick_capture.rs:L${i + 1}`);
+      }
+    }
+    void inTest;
+  }
+  if (unlocalizedQc.length > 0) {
+    issues.push(`unlocalized quick_capture.rs strings (${unlocalizedQc.length}): ${unlocalizedQc.slice(0, 8).join(', ')}`);
   }
 
   // 4. Reject unreferenced I18N keys across repository sources
@@ -537,7 +633,7 @@ function checkI18nContract(repoRoot) {
     ok: issues.length === 0,
     status: issues.length === 0 ? 'pass' : 'fail',
     detail: issues.length === 0
-      ? `${enKeys.size} en/ja keys in parity, all static t() & data-i18n* refs resolve, 0 unlocalized partial strings, 0 unreferenced keys`
+      ? `${enKeys.size} en/ja keys in parity, all static t() & data-i18n* refs resolve, 0 unlocalized HTML/UI strings, 0 unreferenced keys`
       : issues.join('; '),
   };
 }
