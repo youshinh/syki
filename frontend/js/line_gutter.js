@@ -383,6 +383,7 @@
         lastWidth: -1,
         lastFontSize: '',
         lastRows: null,
+        lastMaxChars: MAX_CHARS,
         wrappedCount: 0,
         metricsDirty: true,
         cachedWidth: 0,
@@ -572,7 +573,7 @@
       }
       st.lastRows = nextRows;
       st.wrappedCount = wrappedCount;
-      if (st.reconcileListeners) {
+      if (st.reconcileListeners && text.length <= MAX_CHARS) {
         st.reconcileListeners.forEach(function (fn) {
           try { fn(editor, nextRows); } catch (e) { /* listener error must not break gutter */ }
         });
@@ -627,12 +628,30 @@
   // Rows per logical line (Uint32Array, one entry per line) for `editor`'s text as it is laid out now,
   // or null when the plain 1..N numbering is already right: no line can wrap, the note is too big,
   // or the editor is not on screen.
-  function rowsFor(editor) {
+  function rowsFor(editor, maxChars) {
     if (!editor || !global.document || typeof global.getComputedStyle !== 'function') return null;
     const text = editor.value;
     const fontSizeInline = (editor.style && editor.style.fontSize) || '';
     const st = stateOf(editor);
-    if (typeof text !== 'string' || text.length === 0 || text.length > MAX_CHARS) {
+    const limit = (typeof maxChars === 'number' && maxChars > 0) ? maxChars : MAX_CHARS;
+    if (limit > st.lastMaxChars) st.lastMaxChars = limit;
+    if (typeof text !== 'string' || text.length === 0) {
+      cancelPendingReconcile(st);
+      st.pendingDeferred = null;
+      st.lastText = text;
+      st.lastWidth = -1;
+      st.lastFontSize = fontSizeInline;
+      st.lastRows = null;
+      st.wrappedCount = 0;
+      return null;
+    }
+    if (text.length > limit) {
+      // If a caller previously requested a higher limit (e.g. exactRowsFor up to
+      // CHAR_MIRROR_FULL_LIMIT), let default MAX_CHARS gutter queries return null without
+      // discarding the incremental cache for 120k-150k notes.
+      if (maxChars === undefined && text.length <= st.lastMaxChars) {
+        return null;
+      }
       cancelPendingReconcile(st);
       st.pendingDeferred = null;
       st.lastText = text;
@@ -821,8 +840,87 @@
     return result;
   }
 
+  // Like rowsFor(editor, maxChars), but synchronously reconciles any pending deferred DOM
+  // measurements (Canvas-uncertain, CJK Kinsoku, wide-character, or complex-script lines) so
+  // callers such as getCharPixelCoords get exact row counts immediately. When `beforeLine` is
+  // provided, only deferred lines strictly before `beforeLine` are reconciled synchronously.
+  function exactRowsFor(editor, maxChars, beforeLine) {
+    const rows = rowsFor(editor, maxChars);
+    if (!rows) return null;
+    const st = states.get(editor);
+    if (!st || !st.pendingDeferred || st.pendingDeferred.length === 0 || !st.lastRows) {
+      return rows;
+    }
+
+    const filterByLine = typeof beforeLine === 'number';
+    const toReconcile = [];
+    const remaining = [];
+    for (let k = 0; k < st.pendingDeferred.length; k++) {
+      const item = st.pendingDeferred[k];
+      if (!filterByLine || item.i < beforeLine) toReconcile.push(item);
+      else remaining.push(item);
+    }
+    if (toReconcile.length === 0) return rows;
+
+    const toMeasure = [];
+    for (let k = 0; k < toReconcile.length; k++) {
+      if (!st.cache.has(toReconcile[k].s)) toMeasure.push(toReconcile[k]);
+    }
+    if (toMeasure.length > 0) {
+      const style = st.cachedStyle || readStyleMetrics(editor);
+      const width = st.lastWidth > 0 ? st.lastWidth : editor.clientWidth;
+      if (width > 0) {
+        measure(editor, st, style, width, style.lineHeightNum, toMeasure, null);
+      }
+    }
+
+    let changed = false;
+    for (let k = 0; k < toReconcile.length; k++) {
+      const idx = toReconcile[k].i;
+      const r = st.cache.get(toReconcile[k].s);
+      if (r !== undefined && idx < st.lastRows.length && st.lastRows[idx] !== r) {
+        changed = true;
+        break;
+      }
+    }
+
+    if (changed) {
+      const nextRows = new Uint32Array(st.lastRows);
+      let wrappedCount = st.wrappedCount;
+      for (let k = 0; k < toReconcile.length; k++) {
+        const idx = toReconcile[k].i;
+        const r = st.cache.get(toReconcile[k].s);
+        if (r !== undefined && idx < nextRows.length) {
+          const prev = nextRows[idx];
+          if (prev !== r) {
+            if (prev > 1 && r <= 1) wrappedCount--;
+            else if (prev <= 1 && r > 1) wrappedCount++;
+            nextRows[idx] = r;
+          }
+        }
+      }
+      st.lastRows = nextRows;
+      st.wrappedCount = wrappedCount;
+      if (st.reconcileListeners && typeof st.lastText === 'string' && st.lastText.length <= MAX_CHARS) {
+        st.reconcileListeners.forEach(function (fn) {
+          try { fn(editor, nextRows); } catch (e) { /* listener error must not break gutter */ }
+        });
+      }
+    }
+
+    if (remaining.length === 0) {
+      cancelPendingReconcile(st);
+      st.pendingDeferred = null;
+    } else {
+      st.pendingDeferred = remaining;
+    }
+
+    return st.lastRows;
+  }
+
   global.LineGutter = {
     rowsFor: rowsFor,
+    exactRowsFor: exactRowsFor,
     gutterBlockText: gutterBlockText,
     invalidate: invalidate,
     onReconcile: onReconcile
@@ -837,6 +935,7 @@
       measureLineCanvas: measureLineCanvas,
       gutterBlockText: gutterBlockText,
       rowsFor: rowsFor,
+      exactRowsFor: exactRowsFor,
       invalidate: invalidate,
       onReconcile: onReconcile
     };
