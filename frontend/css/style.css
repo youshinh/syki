@@ -2454,14 +2454,15 @@ span.katex-error {
   color: var(--status-error);
 }
 #stat-autosave.status-autosave-failed {
-  color: #ff9b7a;
+  color: var(--text-on-danger);
 }
 #stat-autosave.status-autosave-failed::before {
-  background: #4a231b;
-  border-color: #7a3b2e;
+  background: var(--bg-danger-solid);
+  border-color: var(--bg-danger-solid);
 }
 #stat-autosave.status-autosave-failed:hover::before {
-  background: #5e2c22;
+  background: var(--bg-danger-solid-hover);
+  border-color: var(--bg-danger-solid-hover);
 }
 .status-ai[data-busy="1"]::after {
   content: '';
@@ -2767,101 +2768,6 @@ span.katex-error {
   to { transform: rotate(360deg); }
 }
 
-/* Mobile Drop QR Sync Modal */
-.mobile-drop-state {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  padding: 20px 0;
-  color: var(--text-muted);
-  font-size: 13px;
-}
-
-.mobile-drop-spinner {
-  width: 26px;
-  height: 26px;
-  border: 3px solid var(--border-color);
-  border-top-color: var(--accent-color);
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
-}
-
-#mobile-drop-content {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-  gap: 8px;
-}
-
-.mobile-drop-qr {
-  width: 200px;
-  height: 200px;
-  background: var(--bg-qr);
-  border-radius: 8px;
-  padding: 8px;
-  box-sizing: border-box;
-  transition: opacity 0.25s ease;
-}
-
-.mobile-drop-qr.swapping {
-  opacity: 0;
-}
-
-.mobile-drop-url {
-  font-size: 11px;
-  color: var(--text-muted);
-  word-break: break-all;
-  margin: 4px 0 0;
-  user-select: text;
-}
-
-.mobile-drop-hint {
-  font-size: 12px;
-  color: var(--text-main);
-  margin: 4px 0 0;
-  line-height: 1.5;
-}
-
-.mobile-drop-countdown {
-  font-size: 12px;
-  color: var(--accent-color);
-  margin: 2px 0 0;
-}
-
-.mobile-drop-error {
-  font-size: 13px;
-  color: var(--rose);
-  padding: 10px 0;
-  text-align: center;
-  line-height: 1.5;
-}
-
-.mobile-drop-tunnel-btn {
-  margin-top: 10px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-}
-
-.mobile-drop-icon {
-  flex: none;
-}
-
-.mobile-drop-tunnel-status {
-  font-size: 11px;
-  color: var(--text-muted);
-  margin: 6px 0 0;
-  text-align: center;
-  line-height: 1.4;
-}
-
-.mobile-drop-tunnel-status.error {
-  color: var(--rose);
-}
-
 /* Toolbar / right-click menu customisation (chrome_layout.js). Its own class rather than .hidden:
    other code toggles .hidden on some of these items and must not undo the user's choice. */
 .layout-hidden {
@@ -2947,37 +2853,6 @@ span.katex-error {
 
 .layout-reset {
   margin-top: 12px;
-}
-
-/* Install command shown when cloudflared is missing, with a Copy button. */
-.mobile-drop-install {
-  display: flex;
-  align-items: stretch;
-  gap: 8px;
-  margin-top: 8px;
-}
-
-.mobile-drop-install-cmd {
-  flex: 1;
-  min-width: 0;
-  padding: 6px 8px;
-  font-family: "Cascadia Code", "Consolas", "SF Mono", "Menlo", monospace;
-  font-size: 11px;
-  line-height: 1.4;
-  color: var(--text-main);
-  background: var(--bg-btn);
-  border: 1px solid var(--border-color);
-  border-radius: 4px;
-  word-break: break-all;
-  user-select: text;
-  -webkit-user-select: text;
-}
-
-.mobile-drop-install-copy {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 
 /* Context Menu */
@@ -4814,282 +4689,6 @@ button.inline-prompt-badge:disabled {
   text-overflow: ellipsis;
 }
 
-/* The tag picker (js/tag_edit.js) is the palette's shell and rows: a label, a box, the 28px context row (what the change is about), the
-   tags to pick from, a hint line. A tag name keeps its room; the count or the range ("This entry") at the right gives way. */
-.tag-pick-item .quick-pick-item-title {
-  flex: 1 1 auto;
-}
-.tag-pick-item .quick-pick-item-desc {
-  flex: 0 0 auto;
-  max-width: 45%;
-}
-.tag-pick-meta .inline-prompt-chip {
-  max-width: 100%; /* "Entry and everything under it (5 entries), lines 4-14: ..." has to fit before the heading is cut */
-}
-/* The "where" row (a tag under a heading applies to every smaller heading below it): the places from the entry up to its heading's parents,
-   the nearest first. Shown only when there is more than one; the chosen place has the accent. Wraps rather than cutting a name. */
-.tag-pick-where {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 6px;
-  padding: 5px 12px;
-  border-top: 1px solid var(--panel-line);
-  font-size: 12px;
-}
-.tag-pick-where-label {
-  flex: 0 0 auto;
-  color: var(--text-muted);
-}
-.tag-pick-place {
-  min-width: 0;
-  max-width: 100%;
-  padding: 1px 9px;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  background: var(--veil-07);
-  color: var(--text-muted);
-  cursor: pointer;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.tag-pick-place:hover {
-  color: var(--text-main);
-}
-.tag-pick-place.active {
-  color: var(--text-active, var(--text-main));
-  background: var(--accent-active-bg, var(--bg-context-hover));
-  border-color: var(--accent-hover, var(--accent-color));
-}
-.tag-pick-note {
-  padding: 8px 12px;
-  font-size: 12px;
-  line-height: 1.4;
-  color: var(--text-muted);
-  overflow-wrap: anywhere;
-}
-.tag-pick-note-warn {
-  color: var(--text-main);
-}
-.tag-pick-hint {
-  height: 28px;
-  display: flex;
-  align-items: center;
-  padding: 0 12px;
-  border-top: 1px solid var(--panel-line);
-  color: var(--text-muted);
-  font-size: 11px;
-}
-
-/* Lessons (js/lessons.js; docs/design/lessons-2026-10.md section 7): the palette's shell (a label, a 28px context row, the body, a line of keys)
-   with the buttons of a dialog under the body. What would be sent and to whom is plain text; a cloud destination gets the warm edge the Deep
-   search uses (the word "cloud" and the host are in the text too, so colour is never the only sign). */
-.lesson-card {
-  animation: promptFadeIn 0.12s ease-out;
-}
-.lesson-head {
-  min-width: 0;
-}
-.lesson-agent {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 50%;
-}
-.lesson-close {
-  margin-left: auto;
-  flex-shrink: 0;
-  background: transparent;
-  border: none;
-  color: var(--text-muted);
-  font-size: 13px;
-  width: 24px;
-  height: 24px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 4px;
-  cursor: pointer;
-  padding: 0;
-}
-.lesson-close:hover {
-  background: var(--bg-btn-hover);
-  color: var(--text-active);
-}
-.lesson-context {
-  flex: 1;
-  min-width: 0;
-  color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.lesson-body {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px;
-  max-height: min(52vh, 380px);
-  overflow-y: auto;
-  border-top: 1px solid var(--panel-line);
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--text-main);
-  line-break: strict; /* Japanese: no line starts with a long-vowel mark or a small kana */
-}
-.lesson-body p {
-  margin: 0;
-  overflow-wrap: break-word; /* (not "anywhere": that breaks Japanese before a long-vowel mark) */
-  user-select: text;
-}
-.lesson-section {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.lesson-muted {
-  color: var(--text-muted);
-  font-size: 12px;
-}
-.lesson-working {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--text-main);
-}
-.lesson-working .cli-spinner {
-  margin-right: 0;
-  flex-shrink: 0;
-}
-.lesson-banner {
-  padding: 8px 10px;
-  border: 1px solid var(--amber-40);
-  border-radius: 4px;
-  background: var(--amber-12);
-  font-size: 12px;
-  color: var(--text-main);
-  overflow-wrap: break-word;
-  user-select: text;
-}
-.lesson-banner[data-kind="error"] {
-  border-color: var(--rose-45);
-  background: var(--rose-12);
-}
-.lesson-dest[data-kind="cloud"] {
-  padding-left: 8px;
-  border-left: 2px solid var(--cloud-mark);
-}
-.lesson-check {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 8px 10px;
-  border: 1px solid var(--amber-40);
-  border-radius: 4px;
-  background: var(--amber-12);
-  font-size: 12px;
-  line-height: 1.5;
-  cursor: pointer;
-}
-.lesson-check input {
-  flex-shrink: 0;
-  margin: 2px 0 0;
-  accent-color: var(--accent-hover, var(--accent-color));
-}
-.lesson-check span {
-  min-width: 0;
-  overflow-wrap: break-word;
-}
-.lesson-label {
-  font-size: 12px;
-  color: var(--text-muted);
-}
-.lesson-note,
-.lesson-rule-input {
-  width: 100%;
-  background: var(--bg-main);
-  border: 1px solid var(--border-color);
-  border-radius: 4px;
-  color: var(--text-main);
-  font: inherit;
-  font-size: 13px;
-  user-select: text;
-}
-.lesson-note {
-  padding: 6px 8px;
-  min-height: 48px;
-  max-height: 120px;
-  resize: vertical;
-  line-height: 1.5;
-}
-.lesson-note::placeholder {
-  color: var(--text-placeholder);
-  opacity: 1;
-}
-.lesson-rule-input {
-  height: 28px;
-  padding: 0 8px;
-}
-.lesson-note:focus,
-.lesson-rule-input:focus {
-  border-color: var(--focus-ring);
-}
-.lesson-rules {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.lesson-rule {
-  display: grid;
-  grid-template-columns: 16px minmax(0, 1fr);
-  align-items: center;
-  column-gap: 8px;
-  row-gap: 4px;
-}
-.lesson-rule-check {
-  margin: 0;
-  accent-color: var(--accent-hover, var(--accent-color));
-}
-.lesson-rule-warn {
-  grid-column: 2;
-  font-size: 11px;
-  color: var(--text-error);
-}
-.lesson-pick {
-  margin: -12px;
-}
-.lesson-pick-list {
-  border-top: 0;
-  outline: none;
-}
-.lesson-pick-item .quick-pick-item-title {
-  flex: 1 1 auto;
-}
-.lesson-pick-item .quick-pick-item-desc {
-  flex: 0 0 auto;
-  max-width: 55%;
-}
-.lesson-footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  padding: 8px 12px;
-  border-top: 1px solid var(--panel-line);
-}
-.lesson-footer .btn-primary,
-.lesson-footer .btn-secondary {
-  min-height: 28px;
-  padding-top: 0;
-  padding-bottom: 0;
-}
-.lesson-footer .btn-primary:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-@media (prefers-reduced-motion: reduce) {
-  .lesson-card { animation: none; }
-}
-
 /* Shortcuts Table & Category Groups */
 .shortcuts-table-wrap {
   max-height: 48vh;
@@ -5286,62 +4885,6 @@ button.inline-prompt-badge:disabled {
   font-weight: 600;
 }
 
-.scraps-deep-btn {
-  flex-shrink: 0;
-  height: 28px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 4px;
-  background: var(--accent-color);
-  color: var(--text-on-accent);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.scraps-deep-btn:hover {
-  background: var(--accent-hover);
-  color: var(--text-on-accent-hover);
-}
-.scraps-deep-btn:disabled {
-  opacity: 0.6;
-  cursor: default;
-}
-.scraps-deep-model {
-  flex-shrink: 0;
-  height: 28px;
-  max-width: 170px;
-  padding: 0 6px;
-  border: 1px solid var(--border-color);
-  border-radius: 4px;
-  background: var(--bg-header);
-  color: var(--text-main);
-  font: inherit;
-  font-size: 11px;
-}
-.scraps-deep-skip-wrap {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 11px;
-  color: var(--text-muted);
-  white-space: nowrap;
-  cursor: pointer;
-  user-select: none;
-}
-.scraps-deep-skip-wrap input {
-  margin: 0;
-}
-.scraps-deep-length {
-  flex-shrink: 0;
-}
-.scraps-deep-length .scraps-mode-btn {
-  padding: 2px 7px;
-  font-size: 11px;
-}
-
 .scraps-search-status {
   display: flex;
   align-items: center;
@@ -5517,72 +5060,6 @@ button.inline-prompt-badge:disabled {
   background: var(--bg-btn-hover);
 }
 
-/* The question before anything is sent: the dialog states the size, the destination and what was left out. A cloud destination
-   gets a warm edge (the word "cloud" and the host are in the text too, so colour is never the only sign). */
-.deep-search-card {
-  width: 520px;
-}
-.deep-search-body {
-  gap: 10px;
-  padding: 14px 18px;
-  max-height: 62vh;
-  overflow-y: auto;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--text-main);
-}
-.deep-search-body p {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-.deep-search-query {
-  color: var(--text-muted);
-  font-size: 12px;
-}
-.deep-search-summary[data-kind="cloud"] {
-  padding-left: 8px;
-  border-left: 2px solid var(--cloud-mark);
-}
-.deep-search-sources > summary {
-  cursor: pointer;
-  width: max-content;
-  font-size: 12px;
-  color: var(--accent-label, var(--accent-color));
-}
-.deep-search-source-list {
-  margin: 6px 0 0;
-  padding-left: 22px;
-  max-height: 150px;
-  overflow-y: auto;
-  font-size: 12px;
-}
-.deep-search-source-list li {
-  margin: 2px 0;
-  overflow-wrap: anywhere;
-}
-.deep-search-source-meta {
-  color: var(--text-muted);
-}
-.deep-search-facts {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: 12px;
-  color: var(--text-muted);
-}
-.deep-search-facts:empty {
-  display: none;
-}
-.deep-search-consent {
-  padding: 8px 10px;
-  border: 1px solid var(--amber-40);
-  border-radius: 4px;
-  background: var(--amber-12);
-  font-size: 12px;
-  color: var(--text-main);
-  overflow-wrap: anywhere;
-}
-
 @keyframes scrapFlashHighlight {
   0% { background-color: var(--flash-yellow-65); box-shadow: 0 0 10px var(--flash-yellow-50); }
   60% { background-color: var(--flash-yellow-35); }
@@ -5605,137 +5082,6 @@ button.inline-prompt-badge:disabled {
   color: var(--jump-link-hover) !important;
   background-color: var(--jump-link-bg);
   border-radius: 4px;
-}
-
-/* ==========================================================================
-   Autonomous Agent Slot & Pipeline Mechanism Styles (v2.2.0-aligned)
-   ========================================================================== */
-
-/* Non-blocking Quick Snippet Selector Overlay */
-#slot-quick-selector {
-  position: absolute;
-  z-index: var(--z-critical);
-  min-width: 280px;
-  max-width: 360px;
-  padding: 6px;
-  pointer-events: none; /* Non-intrusive, never intercepts typing */
-  font-family: "Segoe UI", "Yu Gothic UI", "Meiryo", sans-serif;
-  user-select: none;
-  animation: slotFadeIn 0.1s ease-out;
-}
-
-#slot-quick-selector.active {
-  pointer-events: auto;
-}
-
-/* Floating "run this slot" affordance: appears next to a complete, not-yet-running
-   {{ }}-style block so Ctrl+Enter isn't the only, undiscoverable way to execute it. */
-#slot-run-button {
-  position: fixed;
-  z-index: calc(var(--z-critical) - 1);
-  display: none;
-  background: var(--accent-color);
-  color: var(--text-on-accent);
-  border: none;
-  border-radius: 4px;
-  padding: 3px 10px;
-  font-size: 11px;
-  font-weight: 600;
-  font-family: "Segoe UI", "Yu Gothic UI", "Meiryo", sans-serif;
-  cursor: pointer;
-  box-shadow: var(--shadow-button);
-  animation: slotFadeIn 0.1s ease-out;
-}
-
-#slot-run-button.active {
-  display: inline-block;
-}
-
-#slot-run-button svg {
-  vertical-align: -1px;
-  margin-right: 4px;
-}
-
-#slot-run-button:hover {
-  filter: brightness(1.15);
-}
-
-@keyframes slotFadeIn {
-  from { opacity: 0; transform: translateY(-4px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-.slot-selector-header {
-  font-size: 11px;
-  color: var(--text-muted);
-  padding: 4px 8px 6px 8px;
-  border-bottom: 1px solid var(--border-color);
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-
-.slot-selector-list {
-  margin: 4px 0 0 0;
-  padding: 0;
-  list-style: none;
-  max-height: 300px; /* the snippet rows make it long: it scrolls */
-  overflow-y: auto;
-}
-
-.slot-selector-item {
-  display: flex;
-  align-items: center;
-  padding: 6px 8px;
-  border-radius: 4px;
-  cursor: pointer;
-  font-size: 12px;
-  gap: 8px;
-  transition: background 0.1s ease;
-}
-
-.slot-selector-item:hover,
-.slot-selector-item.selected {
-  background: var(--accent-active-bg);
-  color: var(--text-active);
-}
-
-.slot-item-key {
-  font-size: 11px;
-  background: var(--veil-10);
-  padding: 1px 5px;
-  border-radius: 4px;
-  color: var(--text-muted);
-  font-weight: 600;
-}
-
-.slot-item-role {
-  font-weight: 600;
-  color: var(--accent-hover);
-  white-space: nowrap;
-}
-
-/* LLM / AGENT / CMD / TEXT tag of a snippet row: plain text, one quiet outline */
-.slot-item-kind {
-  flex-shrink: 0;
-  min-width: 34px;
-  text-align: center;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.4px;
-  padding: 1px 4px;
-  border-radius: 4px;
-  border: 1px solid var(--border-color);
-  color: var(--text-muted);
-}
-
-.slot-item-desc {
-  font-size: 11px;
-  color: var(--text-muted);
-  margin-left: auto;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 /* Ghost Diff Glowing & Fadeout (Spec 3.4.4)
@@ -5790,185 +5136,6 @@ button.inline-prompt-badge:disabled {
   background: var(--accent-active-bg);
   box-shadow: 0 0 0 1px var(--accent-hover);
   border-radius: 2px;
-}
-
-/* Jev Autonomous Action Panel — minimal, theme-harmonized */
-.jev-action-panel {
-  position: absolute;
-  left: 0;
-  right: 0;
-  margin: 0 auto;
-  width: min(var(--panel-width, 560px), calc(100% - 32px));
-  padding: 0;
-  overflow: hidden;
-  z-index: var(--z-modal);
-  color: var(--text-main);
-}
-
-.jev-action-panel.hidden {
-  display: none !important;
-}
-
-.jev-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  height: 44px;
-  padding: 0 12px;
-}
-
-.jev-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-/* The label follows the theme's accent (same look as the other panels' kind label: text and a divider, no fill) */
-.jev-badge {
-  position: relative;
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 20px;
-  color: var(--accent-label);
-  padding: 0 10px 0 0;
-  letter-spacing: 0.03em;
-}
-.jev-badge::after {
-  content: "";
-  position: absolute;
-  right: 0;
-  top: 2px;
-  bottom: 2px;
-  width: 1px;
-  background: var(--border-color);
-}
-
-.jev-hints {
-  font-size: 11px;
-  color: var(--text-muted);
-  white-space: nowrap;
-}
-
-.jev-kbd {
-  display: inline-block;
-  background: var(--bg-btn);
-  border: 1px solid var(--border-color);
-  border-radius: 4px;
-  padding: 0px 4px;
-  font-family: monospace;
-  font-size: 11px;
-  color: var(--text-main);
-}
-
-.jev-slots {
-  display: flex;
-  flex-direction: column;
-  border-top: 1px solid var(--panel-line);
-}
-
-/* A candidate is a row of the same kind as the palette's: number and verb, the command, and the explanation under it. */
-.jev-slot-card {
-  padding: 6px 12px;
-  min-height: 36px;
-  border-left: 2px solid transparent;
-  border-bottom: 1px solid var(--line-row);
-  background: transparent;
-  cursor: pointer;
-  transition: background 0.1s ease;
-}
-
-.jev-slot-card:hover {
-  background: var(--bg-btn-hover);
-}
-
-.jev-slot-card.selected {
-  background: var(--accent-active-bg);
-  border-left-color: var(--accent-hover, var(--accent-color));
-}
-
-/* Two lines: number, verb tag and the command; under them the explanation. The verb's own explanation (.jev-slot-axis) is the
-   card's tooltip, so the row stays as short as the other panels' rows. */
-.jev-slot-card {
-  display: grid;
-  grid-template-columns: 14px auto minmax(0, 1fr);
-  column-gap: 8px;
-  row-gap: 1px;
-  align-items: center;
-}
-.jev-slot-top {
-  display: contents;
-}
-.jev-slot-num { grid-column: 1; grid-row: 1; }
-.jev-slot-tag { grid-column: 2; grid-row: 1; }
-.jev-slot-axis { display: none; }
-.jev-slot-cmd { grid-column: 3; grid-row: 1; min-width: 0; }
-.jev-slot-desc {
-  grid-column: 2 / -1;
-  grid-row: 2;
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.jev-slot-num {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-muted);
-  width: 12px;
-  flex-shrink: 0;
-}
-
-/* タグは色なし・ボーダーのみで種別を表現 */
-.jev-slot-tag {
-  font-size: 11px;
-  font-weight: 600;
-  padding: 0px 4px;
-  border-radius: 4px;
-  border: 1px solid var(--border-color);
-  color: var(--text-muted);
-  background: transparent;
-  letter-spacing: 0.3px;
-}
-
-/* AI / SH / DOC 全て同一トーンで統一 — 色分けしない */
-.jev-tag-ai,
-.jev-tag-sh,
-.jev-tag-doc,
-.jev-tag-cli {
-  /* inherits from .jev-slot-tag — no override color */
-}
-
-.jev-slot-axis {
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-/* コマンドはアクセントではなくプレーンなモノスペース */
-.jev-slot-cmd {
-  font-size: 12px;
-  font-family: var(--font-mono, monospace);
-  color: var(--text-main);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.jev-slot-desc {
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-.jev-status {
-  padding: 6px 12px;
-  border-top: 1px solid var(--panel-line);
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-.jev-err {
-  color: var(--text-error);
-  font-weight: 600;
 }
 
 /* Running Tasks Status Badge & Drawer Panel (Dynamic Theme Variable Driven) */
@@ -6333,54 +5500,6 @@ button.inline-prompt-badge:disabled {
   margin-top: 2px;
 }
 
-/* The lessons row of a finished agent run (task_manager.js; docs/design/lessons-2026-10.md section 7): how many lessons went into the
-   run, and the button that turns the run into a rule. The button is a quiet outline, like the card's other actions. */
-.task-card-lessons {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.task-lessons-line {
-  flex: 1;
-  min-width: 0;
-  font-size: 11px;
-  color: var(--text-muted);
-  overflow-wrap: anywhere;
-}
-.btn-task-lessons {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex-shrink: 0;
-  background: transparent;
-  border: 1px solid var(--border-color);
-  color: var(--text-muted);
-  font-size: 11px;
-  font-weight: 500;
-  padding: 1px 7px;
-  border-radius: 4px;
-  cursor: pointer;
-  transition: all 0.15s;
-}
-.btn-task-lessons:hover {
-  background: var(--bg-btn-hover);
-  border-color: var(--accent-hover, var(--accent-color));
-  color: var(--text-active);
-}
-.task-lessons-icon {
-  flex-shrink: 0;
-}
-
-/* --- Input Interface Rev 3 (Mobile Drop shared-text preview) --- */
-.mobile-drop-shared-preview {
-  font-size: 11px;
-  color: var(--text-muted);
-  margin: 4px 0 0;
-  line-height: 1.4;
-  overflow-wrap: anywhere;
-}
-
 /* --- Settings package (export / import) dialog & Help menu moved to css/modals.css & css/panels.css --- */
 #about-modal .modal-card {
   display: flex;
@@ -6629,289 +5748,6 @@ button.inline-prompt-badge:disabled {
   padding: 0 10px;
   font-size: 12px;
 }
-
-.pack-group {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.pack-group-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.pack-group-hint {
-  font-size: 11px;
-  line-height: 1.4;
-  color: var(--text-muted);
-  overflow-wrap: anywhere;
-}
-
-.pack-listbox {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.pack-listbox.is-off .pack-group-head {
-  opacity: 0.5;
-}
-
-.pack-bulk {
-  display: inline-flex;
-  gap: 8px;
-  flex: none;
-}
-
-.pack-link {
-  background: none;
-  border: none;
-  padding: 0;
-  font-size: 11px;
-  color: var(--text-muted);
-  cursor: pointer;
-}
-
-.pack-link:hover:not(:disabled) {
-  color: var(--text-active);
-  text-decoration: underline;
-}
-
-.pack-link:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
-
-.pack-list {
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  overflow: hidden;
-}
-
-.pack-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 7px 10px;
-  cursor: pointer;
-}
-
-.pack-row + .pack-row {
-  border-top: 1px solid var(--border-color);
-}
-
-.pack-row:hover {
-  background: var(--bg-btn);
-}
-
-.pack-row.is-disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-.pack-row.is-disabled:hover {
-  background: none;
-}
-
-.pack-row input[type="checkbox"] {
-  flex: none;
-  margin: 2px 0 0;
-}
-
-.pack-row-main {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.pack-row-title {
-  font-size: 13px;
-  color: var(--text-main);
-  overflow-wrap: anywhere;
-}
-
-.pack-row-sub {
-  font-size: 11px;
-  line-height: 1.4;
-  color: var(--text-muted);
-  overflow-wrap: anywhere;
-}
-
-.pack-row.is-warn .pack-row-sub {
-  color: var(--caution);
-}
-
-.pack-tag {
-  flex: none;
-  align-self: flex-start;
-  margin-top: 1px;
-  padding: 0 7px;
-  font-size: 11px;
-  line-height: 16px;
-  border-radius: 8px;
-  border: 1px solid var(--border-color);
-  color: var(--text-muted);
-  white-space: nowrap;
-}
-
-.pack-tag.is-warn {
-  color: var(--caution);
-  border-color: var(--caution-50);
-  background: var(--caution-12);
-}
-
-.pack-subhead {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 10px;
-  font-size: 11px;
-  color: var(--text-muted);
-  background: var(--bg-btn);
-  border-bottom: 1px solid var(--border-color);
-}
-
-.pack-subhead-name {
-  flex: 1;
-  min-width: 0;
-  color: var(--text-main);
-  font-family: "Cascadia Code", "Consolas", "SF Mono", "Menlo", monospace;
-  overflow-wrap: anywhere;
-}
-
-.pack-subhead-count {
-  flex: none;
-  font-variant-numeric: tabular-nums;
-}
-
-.pack-note {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 7px 10px;
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--text-muted);
-}
-
-.pack-note-text {
-  flex: 1;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.pack-note.is-warn {
-  color: var(--text-main);
-  border-color: var(--caution-45);
-  background: var(--caution-10);
-}
-
-.pack-note.is-err {
-  color: var(--rose);
-  border-color: var(--rose-45);
-  background: var(--rose-10);
-}
-
-.pack-icon {
-  flex: none;
-  display: inline-flex;
-  margin-top: 2px;
-  color: var(--text-muted);
-}
-
-.pack-icon.is-ok {
-  color: var(--ok-text);
-}
-
-.pack-icon.is-warn {
-  color: var(--caution);
-}
-
-.pack-note.is-err .pack-icon {
-  color: var(--rose);
-}
-
-.pack-icon.is-pack {
-  color: var(--accent-hover);
-}
-
-.pack-empty,
-.pack-guard-hint,
-.pack-footnote {
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--text-muted);
-  overflow-wrap: anywhere;
-}
-
-.pack-footnote {
-  font-size: 11px;
-}
-
-.pack-source {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.pack-source .pack-icon {
-  margin-top: 0;
-}
-
-.pack-source .pack-icon svg {
-  width: 24px;
-  height: 24px;
-}
-
-.pack-source-main {
-  min-width: 0;
-}
-
-.pack-source-name {
-  font-size: 14px;
-  color: var(--text-active);
-  overflow-wrap: anywhere;
-}
-
-.pack-result-line {
-  display: flex;
-  gap: 8px;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--text-main);
-}
-
-.pack-result-line .pack-icon {
-  margin-top: 4px;
-}
-
-.pack-icon-spacer {
-  flex: none;
-  width: 14px;
-}
-
-.pack-result-text {
-  flex: 1;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.pack-selectable {
-  user-select: text;
-  -webkit-user-select: text;
-}
-
-
-
-
-
 
 /* Keyboard focus is visible everywhere (unified 2px --focus-ring outline, >= 4.97:1 across all themes). */
 :where(button, [role="button"], summary, a, input, textarea, select, [tabindex]):focus-visible {
@@ -7177,8 +6013,8 @@ body.look-paper .markdown-body a {
 }
 
 /* ---- The sticky note (v2 P5: docs/design/panel-template.md, "The face of a panel") --------------------------------------------------------------
-   Every floating panel is a sticky note: the ask / rewrite bar and the command bar (.inline-prompt-bar), the Quick Actions panel, the command
-   palette, the notes search, the tag picker and the lessons card (.quick-pick-modal), the All tabs list, the AI popover and the snippet selector.
+   Every floating panel is a sticky note: the ask / rewrite bar and the command bar (.inline-prompt-bar), the command
+   palette and the notes search (.quick-pick-modal), the All tabs list, and the AI popover.
    Position, width, the fade and the field's rules are those of v1.10.5 (they are above, in chrome.css and in js/panel_fade.js); only the face changed.
    - The paper is the ::before layer, three backgrounds stacked: the adhesive strip on top (a 6px band, the accent at 35%), a light tint of the accent,
      and --sheet under both. No color-mix(): the tint is rgb(var(--accent-rgb) / alpha), so a self-chosen accent colours the note by itself. On the ink
@@ -7194,10 +6030,8 @@ body.look-paper .markdown-body a {
    Safari 14.1, stacked backgrounds and rgb(r g b / a) with var() channels are older than both. */
 .inline-prompt-bar,
 .quick-pick-modal,
-.jev-action-panel,
 .tab-list-panel,
-.status-ai-pop,
-#slot-quick-selector {
+.status-ai-pop {
   background: transparent;
   border: 0;
   border-radius: 0;
@@ -7208,10 +6042,8 @@ body.look-paper .markdown-body a {
 
 .inline-prompt-bar::before,
 .quick-pick-modal::before,
-.jev-action-panel::before,
 .tab-list-panel::before,
-.status-ai-pop::before,
-#slot-quick-selector::before {
+.status-ai-pop::before {
   --note-strip: var(--note-tape);
   content: "";
   position: absolute;
@@ -7227,19 +6059,15 @@ body.look-paper .markdown-body a {
 
 .inline-prompt-bar:focus-within::before,
 .quick-pick-modal:focus-within::before,
-.jev-action-panel:focus-within::before,
 .tab-list-panel:focus-within::before,
-.status-ai-pop:focus-within::before,
-#slot-quick-selector:focus-within::before {
+.status-ai-pop:focus-within::before {
   --note-strip: var(--note-tape-focus);
 }
 
 .inline-prompt-bar::after,
 .quick-pick-modal::after,
-.jev-action-panel::after,
 .tab-list-panel::after,
-.status-ai-pop::after,
-#slot-quick-selector::after {
+.status-ai-pop::after {
   content: "";
   position: absolute;
   right: 0;
@@ -7253,10 +6081,8 @@ body.look-paper .markdown-body a {
 /* See-through and Frosted Glass for Sticky Notes (matching header & status-bar) */
 body[data-bars="light"] .inline-prompt-bar::before,
 body[data-bars="light"] .quick-pick-modal::before,
-body[data-bars="light"] .jev-action-panel::before,
 body[data-bars="light"] .tab-list-panel::before,
-body[data-bars="light"] .status-ai-pop::before,
-body[data-bars="light"] #slot-quick-selector::before {
+body[data-bars="light"] .status-ai-pop::before {
   background:
     linear-gradient(var(--note-strip), var(--note-strip)) top / 100% 6px no-repeat,
     linear-gradient(var(--note-tint), var(--note-tint)),
@@ -7266,20 +6092,16 @@ body[data-bars="light"] #slot-quick-selector::before {
 @supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
   body[data-bars="glass"] .inline-prompt-bar,
   body[data-bars="glass"] .quick-pick-modal,
-  body[data-bars="glass"] .jev-action-panel,
   body[data-bars="glass"] .tab-list-panel,
-  body[data-bars="glass"] .status-ai-pop,
-  body[data-bars="glass"] #slot-quick-selector {
+  body[data-bars="glass"] .status-ai-pop {
     -webkit-backdrop-filter: blur(8px) saturate(1.15);
     backdrop-filter: blur(8px) saturate(1.15);
   }
 
   body[data-bars="glass"] .inline-prompt-bar::before,
   body[data-bars="glass"] .quick-pick-modal::before,
-  body[data-bars="glass"] .jev-action-panel::before,
   body[data-bars="glass"] .tab-list-panel::before,
-  body[data-bars="glass"] .status-ai-pop::before,
-  body[data-bars="glass"] #slot-quick-selector::before {
+  body[data-bars="glass"] .status-ai-pop::before {
     background:
       linear-gradient(var(--note-strip), var(--note-strip)) top / 100% 6px no-repeat,
       linear-gradient(var(--note-tint), var(--note-tint)),
@@ -7291,10 +6113,6 @@ body[data-bars="light"] #slot-quick-selector::before {
 .inline-prompt-bar,
 .quick-pick-modal,
 .tab-list-panel,
-.jev-action-panel,
-.jev-header,
-.jev-title,
-.jev-hints,
 #settings-modal .modal-header {
   cursor: grab;
 }
@@ -7314,8 +6132,7 @@ body[data-bars="light"] #slot-quick-selector::before {
   cursor: auto;
 }
 
-.quick-pick-item,
-.jev-slot-card {
+.quick-pick-item {
   cursor: pointer;
 }
 
@@ -7326,12 +6143,10 @@ body.is-panel-dragging * {
   -webkit-user-select: none !important;
 }
 
-/* The notes that are modal (the palette, the notes search, the tag picker, the lessons card) dim the page less than a dialog does: a note is a quick
+/* The notes that are modal (the palette, the notes search) dim the page less than a dialog does: a note is a quick
    call, not a screen of its own. No blur: a blur over the whole window would cost a repaint of everything under it. */
 #quick-pick-modal,
-#tag-pick-modal,
-#scraps-search-modal,
-#lesson-modal {
+#scraps-search-modal {
   background: var(--bg-scrim-note);
 }
 
@@ -7339,10 +6154,8 @@ body.is-panel-dragging * {
 @media (forced-colors: active) {
   .inline-prompt-bar,
   .quick-pick-modal,
-  .jev-action-panel,
   .tab-list-panel,
-  .status-ai-pop,
-  #slot-quick-selector {
+  .status-ai-pop {
     background: Canvas;
     border: 1px solid CanvasText;
     box-shadow: none;
@@ -7351,25 +6164,19 @@ body.is-panel-dragging * {
 
   .inline-prompt-bar::before,
   .quick-pick-modal::before,
-  .jev-action-panel::before,
   .tab-list-panel::before,
   .status-ai-pop::before,
-  #slot-quick-selector::before,
   .inline-prompt-bar::after,
   .quick-pick-modal::after,
-  .jev-action-panel::after,
   .tab-list-panel::after,
-  .status-ai-pop::after,
-  #slot-quick-selector::after {
+  .status-ai-pop::after {
     display: none;
   }
 
   .inline-prompt-bar:focus-within,
   .quick-pick-modal:focus-within,
-  .jev-action-panel:focus-within,
   .tab-list-panel:focus-within,
-  .status-ai-pop:focus-within,
-  #slot-quick-selector:focus-within {
+  .status-ai-pop:focus-within {
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }

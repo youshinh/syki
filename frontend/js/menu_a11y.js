@@ -221,7 +221,10 @@
     let hasTabStop = false;
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
-      item.setAttribute('role', 'menuitem');
+      const existingRole = typeof item.getAttribute === 'function' ? item.getAttribute('role') : null;
+      if (existingRole !== 'menuitemcheckbox' && existingRole !== 'menuitemradio') {
+        item.setAttribute('role', 'menuitem');
+      }
       const disabled = hasClass(item, 'disabled') || !!item.disabled;
       if (disabled) {
         item.setAttribute('aria-disabled', 'true');
