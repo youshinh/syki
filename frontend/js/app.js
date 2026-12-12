@@ -1333,6 +1333,7 @@
       'js/markdown_editing.js?v=1.0.0',
     ],
     outline: [
+      'js/heading_slug.js?v=1.0.0',
       'js/doc_outline.js?v=1.0.0',
     ],
   };
@@ -1417,7 +1418,9 @@
           tasks.push(loadScript('vendor/katex.min.js'));
         }
         if (!window.PreviewMarkdown) {
-          tasks.push(loadScript('js/preview_markdown.js'));
+          tasks.push(
+            loadScript('js/heading_slug.js?v=1.0.0').then(() => loadScript('js/preview_markdown.js'))
+          );
         }
         if (!window.PreviewIncremental) {
           tasks.push(loadScript('js/preview_incremental.js'));
