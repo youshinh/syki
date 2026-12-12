@@ -1537,34 +1537,27 @@
     return tone;
   }
 
-  // The button on each diagram: flips dark <-> light, remembers it, and redraws the diagrams.
-  function flipMermaidTone() {
+  function setMermaidSurface(surface) {
     if (!config.general) config.general = {};
-    config.general.mermaidTone = window.MermaidTone.flipTone(config.general.mermaidTone, currentLook());
-    if (config.general.mermaidBgStyle === 'light' || config.general.mermaidBgStyle === 'dark') {
-      config.general.mermaidBgStyle = 'auto';
+    const nextBg = window.MermaidTone ? window.MermaidTone.normalizeBgStyle(surface) : 'auto';
+    config.general.mermaidBgStyle = nextBg;
+    if (nextBg === 'auto' && (config.general.mermaidTone === 'light' || config.general.mermaidTone === 'dark')) {
+      config.general.mermaidTone = 'auto';
     }
     savePersistentConfig();
     redrawAllMermaidPreviews();
   }
 
-  function flipMermaidFlowDirection(sourceDir) {
+  function setMermaidTextStyle(textStyle) {
     if (!config.general) config.general = {};
-    config.general.mermaidFlowDirection = window.MermaidTone.flipFlowDirection(config.general.mermaidFlowDirection, sourceDir);
+    config.general.mermaidTextStyle = window.MermaidTone ? window.MermaidTone.normalizeTextStyle(textStyle) : 'default';
     savePersistentConfig();
     redrawAllMermaidPreviews();
   }
 
-  function cycleMermaidTextStyle() {
+  function setMermaidFlowDirection(direction) {
     if (!config.general) config.general = {};
-    config.general.mermaidTextStyle = window.MermaidTone.cycleTextStyle(config.general.mermaidTextStyle);
-    savePersistentConfig();
-    redrawAllMermaidPreviews();
-  }
-
-  function cycleMermaidBgStyle() {
-    if (!config.general) config.general = {};
-    config.general.mermaidBgStyle = window.MermaidTone.cycleBgStyle(config.general.mermaidBgStyle);
+    config.general.mermaidFlowDirection = window.MermaidTone ? window.MermaidTone.normalizeFlowDirection(direction) : 'auto';
     savePersistentConfig();
     redrawAllMermaidPreviews();
   }
@@ -1572,46 +1565,59 @@
   function buildMermaidCardActions(container, rawSrc) {
     const styleOpts = getMermaidStyleOpts();
     const srcDir = window.MermaidTone && window.MermaidTone.detectFlowDirection ? window.MermaidTone.detectFlowDirection(rawSrc) : null;
-    const activeDir = styleOpts.flowDirection === 'auto' ? (srcDir || 'TD') : styleOpts.flowDirection;
-    const textLabelMap = {
-      default: t('mermaidTextDefault'),
-      large: t('mermaidTextLarge'),
-      bold: t('mermaidTextBold'),
-      mono: t('mermaidTextMono'),
-      accent: t('mermaidTextAccent')
-    };
-    const bgLabelMap = {
-      auto: t('mermaidBgAuto'),
-      light: t('mermaidBgLight'),
-      dark: t('mermaidBgDark'),
-      grid: t('mermaidBgGrid'),
-      transparent: t('mermaidBgTransparent')
-    };
-    const actions = {
-      textTitle: t('mermaidTextToggle', { style: textLabelMap[styleOpts.textStyle] || styleOpts.textStyle }),
-      textStyle: styleOpts.textStyle,
-      onTextStyle: cycleMermaidTextStyle,
-      bgTitle: t('mermaidBgToggle', { bg: bgLabelMap[styleOpts.bgStyle] || styleOpts.bgStyle }),
-      bgStyle: styleOpts.bgStyle,
-      onBackground: cycleMermaidBgStyle,
+    const rawTone = config.general && config.general.mermaidTone;
+    const activeSurface = window.MermaidTone && window.MermaidTone.resolveSurfaceSelection
+      ? window.MermaidTone.resolveSurfaceSelection(rawTone, styleOpts.bgStyle)
+      : styleOpts.bgStyle;
+    return {
+      caption: t('mermaidCardCaption'),
+      styleLabel: t('mermaidStyleBtn'),
+      styleTitle: t('mermaidStyleBtnTitle'),
+      copyLabel: t('mermaidCopyPngBtn'),
       copyTitle: t('mermaidCopyImage'),
       onCopy: () => copyMermaidDiagramAsPng(container),
+      saveLabel: t('mermaidSavePngBtn'),
       saveTitle: t('mermaidSaveImage'),
-      onSave: () => saveMermaidDiagramAsPng(container)
+      onSave: () => saveMermaidDiagramAsPng(container),
+      surface: activeSurface,
+      bgStyle: styleOpts.bgStyle,
+      surfaceLabel: t('mermaidStyleSurfaceLabel'),
+      surfaceLabels: {
+        auto: t('mermaidBgAuto'),
+        light: t('mermaidBgLight'),
+        dark: t('mermaidBgDark'),
+        grid: t('mermaidBgGrid'),
+        transparent: t('mermaidBgTransparent')
+      },
+      onSelectSurface: setMermaidSurface,
+      textStyle: styleOpts.textStyle,
+      textLabel: t('mermaidStyleTextLabel'),
+      textLabels: {
+        default: t('mermaidTextDefault'),
+        large: t('mermaidTextLarge'),
+        bold: t('mermaidTextBold'),
+        mono: t('mermaidTextMono'),
+        accent: t('mermaidTextAccent')
+      },
+      onSelectTextStyle: setMermaidTextStyle,
+      isFlowchart: Boolean(srcDir),
+      flowDirection: styleOpts.flowDirection,
+      flowLabel: t('mermaidStyleFlowLabel'),
+      flowLabels: {
+        auto: t('mermaidDirAuto'),
+        TD: t('mermaidDirTD'),
+        LR: t('mermaidDirLR')
+      },
+      onSelectFlowDirection: setMermaidFlowDirection,
+      scopeNote: t('mermaidStyleScopeNote')
     };
-    if (srcDir) {
-      actions.flowDirection = activeDir;
-      actions.dirTitle = t('mermaidDirToggle', { dir: activeDir === 'LR' ? t('mermaidDirLR') : t('mermaidDirTD') });
-      actions.onDirection = () => flipMermaidFlowDirection(srcDir);
-    }
-    return actions;
   }
 
   // The SVG to export. Mermaid draws labels as HTML inside <foreignObject>; the webview marks a canvas that an SVG with a
   // <foreignObject> was drawn on as tainted, so toBlob()/toDataURL() throw and nothing can be copied or saved. The diagram is
   // drawn once more from its source with plain SVG text labels (same theme), and that one is exported. The on-screen diagram is untouched.
   async function mermaidExportSvg(container) {
-    const shown = container.querySelector('svg');
+    const shown = container.querySelector('.mermaid-card-body svg, svg[id^="mermaid"], svg[id^="agent-mmd"]') || container.querySelector('svg');
     const src = container.dataset && container.dataset.mermaidSrc;
     if (!shown || !src || !window.mermaid) return shown;
     const exportId = 'mermaid-export-' + Date.now();
@@ -4654,7 +4660,7 @@
           pre.dataset.mermaidSrc = drawn;
           pre.innerHTML = svg;
           if (window.MermaidTone && typeof window.MermaidTone.decorate === 'function') {
-            window.MermaidTone.decorate(pre, tone, t('mermaidToneToggle'), flipMermaidTone, currentLook(), buildMermaidCardActions(pre, code));
+            window.MermaidTone.decorate(pre, tone, t('mermaidStyleBtnTitle'), null, currentLook(), buildMermaidCardActions(pre, code));
           }
         } else {
           pre.textContent = code;
@@ -5235,7 +5241,7 @@
             }
             container.dataset.mermaidSrc = drawn;
             container.innerHTML = svg;
-            window.MermaidTone.decorate(container, tone, t('mermaidToneToggle'), flipMermaidTone, currentLook(), buildMermaidCardActions(container, diagramCode));
+            window.MermaidTone.decorate(container, tone, t('mermaidStyleBtnTitle'), null, currentLook(), buildMermaidCardActions(container, diagramCode));
           } catch (err) {
             removeMermaidLeftovers(id);
             removeMermaidLeftovers(id + '-retry');
@@ -5491,7 +5497,10 @@
       };
       try {
         if (!window.PrintPreview) await loadScript('js/print_preview.js?v=1.0.1');
-        restore = await window.PrintPreview.prepare(printTarget().pane, { resetMermaid: resetMermaid });
+        restore = await window.PrintPreview.prepare(printTarget().pane, {
+          resetMermaid: resetMermaid,
+          styleOpts: { textStyle: getMermaidStyleOpts().textStyle }
+        });
         if (isMac && window.backend && window.backend.printSystem) {
           // the native dialog; its answer comes when the dialog is closed (printed, saved or cancelled), and no afterprint
           const tab = printTarget().tab;
@@ -5529,7 +5538,10 @@
           t: t,
           backend: window.backend,
           note: () => { const tab = printTarget().tab; return { title: tab ? tab.title : '', path: tab ? tab.path : '' }; },
-          prepare: () => window.PrintPreview.prepare(printTarget().pane, { resetMermaid: resetMermaid }),
+          prepare: () => window.PrintPreview.prepare(printTarget().pane, {
+            resetMermaid: resetMermaid,
+            styleOpts: { textStyle: getMermaidStyleOpts().textStyle }
+          }),
           systemPrint: () => window.print(), // the diagrams are already light while the panel is open
           withNativeDialog: withNativeDialog,
           showMessage: showMessage,
@@ -22675,7 +22687,10 @@ OUTPUT FORMAT:
       await waitForDiagrams(previewPane, 4000);
       if (!window.PrintPreview) await loadScript('js/print_preview.js?v=1.0.1');
       if (!window.PrintPanel) await loadScript('js/print_panel.js?v=1.0.1');
-      restoreDiagrams = await window.PrintPreview.prepare(previewPane, { resetMermaid: () => { mermaidAppliedTone = null; applyMermaidTone(); } });
+      restoreDiagrams = await window.PrintPreview.prepare(previewPane, {
+        resetMermaid: () => { mermaidAppliedTone = null; applyMermaidTone(); },
+        styleOpts: { textStyle: getMermaidStyleOpts().textStyle }
+      });
       const asked = window.PrintPanel.requestOf({}, { title: tab.title, path: tab.path }, t('printUnsaved'));
       Object.assign(asked, {
         paper: settings.paper, landscape: settings.landscape === true, margin: settings.margin, scale: settings.scale,
