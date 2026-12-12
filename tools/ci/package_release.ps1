@@ -8,13 +8,25 @@ $ErrorActionPreference = 'Stop'
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 Set-Location $RepoRoot
 
-if (-not $Version) {
-  $cargo = Get-Content (Join-Path $RepoRoot "Cargo.toml") -Raw
-  if ($cargo -match 'version\s*=\s*"([^"]+)"') {
-    $Version = $Matches[1]
-  } else {
-    throw "Could not determine version from Cargo.toml"
+$cargo = Get-Content (Join-Path $RepoRoot "Cargo.toml") -Raw
+$workspacePkgMatch = [regex]::Match($cargo, '(?ms)^\[workspace\.package\]\s*(.*?)(?=^\[|\z)')
+if (-not $workspacePkgMatch.Success) {
+  throw "Could not find [workspace.package] section in Cargo.toml"
+}
+$versionMatch = [regex]::Match($workspacePkgMatch.Groups[1].Value, '(?m)^\s*version\s*=\s*"([^"]+)"')
+if (-not $versionMatch.Success) {
+  throw "Could not determine [workspace.package] version from Cargo.toml"
+}
+$cargoVersion = $versionMatch.Groups[1].Value.Trim()
+
+if ($Version) {
+  $requestedVersion = $Version.Trim()
+  if ($requestedVersion -ne $cargoVersion) {
+    throw "Version mismatch: requested '$requestedVersion' does not match Cargo.toml [workspace.package] version '$cargoVersion'"
   }
+  $Version = $requestedVersion
+} else {
+  $Version = $cargoVersion
 }
 
 if (-not $OutDir) {
@@ -29,6 +41,7 @@ if (-not $SkipBuild) {
 $stage = Join-Path $OutDir "stage-v$Version"
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
+$OutDir = (Resolve-Path $OutDir).Path
 
 # 1. Core binaries & docs
 Copy-Item "target\release\syki.exe", "target\release\syki-cli.exe", "README.md", "README.ja.md", "LICENSE" -Destination $stage -Force
@@ -48,7 +61,8 @@ $cfgDst = Join-Path $stage "config"
 New-Item -ItemType Directory -Force -Path $cfgDst | Out-Null
 Copy-Item "config\perf_params.json" -Destination $cfgDst -Force
 
-$zipPath = Join-Path $OutDir "syki-v$Version-windows-x64.zip"
+$zipName = "syki-v$Version-windows-x64.zip"
+$zipPath = Join-Path $OutDir $zipName
 if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
 Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -Force
 
@@ -90,5 +104,11 @@ if ($missing.Count -gt 0) {
   throw "Release ZIP checklist FAILED! Missing entries: $($missing -join ', ')"
 }
 
+$sha256 = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+$checksumsPath = Join-Path $OutDir "SHA256SUMS.txt"
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText($checksumsPath, "$sha256  $zipName`n", $utf8NoBom)
+
 Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
-Write-Host "Release ZIP verified ($($entries.Count) entries, $((Get-Item $zipPath).Length) bytes): $zipPath"
+Write-Host "Release ZIP verified ($($entries.Count) entries, $((Get-Item $zipPath).Length) bytes, sha256=$sha256): $zipPath"
+Write-Host "Checksums written: $checksumsPath"

@@ -155,12 +155,12 @@ steps:
   }
   assert.doesNotMatch(
     preWriteBlock,
-    /contents:\s*write/,
+    /(?:contents|id-token|attestations):\s*write/,
     'all four verification jobs must remain read-only'
   );
   const expectedRootSkipFilter =
     "startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip ci]')";
-  for (const rootJob of ['node-checks', 'build-and-test']) {
+  for (const rootJob of ['node-checks', 'build-and-test', 'smoke-tests']) {
     const jobIfMatch = new RegExp(
       `^  ${rootJob}:\\r?\\n(?:    .*\\r?\\n)*?    if:\\s*(.+)$`,
       'm'
@@ -173,7 +173,19 @@ steps:
       `${rootJob} must exempt refs/tags/v and workflow_dispatch from [skip ci] while preserving the [skip ci] guard`
     );
   }
-  assert.match(ci, /  smoke-tests:\r?\n    needs: build-and-test/);
+  const smokeJobMatch = /^  smoke-tests:\r?\n([\s\S]*?)(?=\r?\n  [a-z0-9-]+:|$)/m.exec(preWriteBlock);
+  assert.ok(smokeJobMatch, 'ci.yml must define smoke-tests job');
+  const smokeJobBlock = smokeJobMatch[1];
+  assert.doesNotMatch(
+    smokeJobBlock,
+    /^    needs:/m,
+    'smoke-tests must not declare needs: so it runs in parallel with build-and-test'
+  );
+  assert.doesNotMatch(
+    smokeJobBlock,
+    /release-bins/,
+    'smoke-tests must not download release-bins artifacts'
+  );
   assert.match(ci, /  perf-and-cli-gates:\r?\n    needs: build-and-test/);
   assert.match(
     ci,
@@ -184,9 +196,94 @@ steps:
     /  publish-release:\r?\n    needs: \[node-checks, build-and-test, smoke-tests, perf-and-cli-gates\]/
   );
 
+  // Release artifact packaging uploads both the ZIP and SHA256SUMS.txt.
+  assert.match(
+    preWriteBlock,
+    /dist-release\/syki-v\*\.zip\r?\n\s+dist-release\/SHA256SUMS\.txt/,
+    'build-and-test must upload both release zip and SHA256SUMS.txt'
+  );
+
+  // commit-perf-history must not request attestation or OIDC write permissions.
+  const commitPerfMatch = /^  commit-perf-history:\r?\n([\s\S]*?)(?=\r?\n  publish-release:)/m.exec(ci);
+  assert.ok(commitPerfMatch, 'ci.yml must define commit-perf-history before publish-release');
+  assert.doesNotMatch(
+    commitPerfMatch[1],
+    /(?:id-token|attestations):\s*write/,
+    'commit-perf-history must not grant id-token or attestations write permissions'
+  );
+
+  // publish-release grants least-privilege attestation permissions, verifies SHA256SUMS.txt,
+  // attests build provenance with a 40-char SHA, and uploads both ZIP and SHA256SUMS.txt.
+  const publishReleaseMatch = /^  publish-release:\r?\n([\s\S]*)$/m.exec(ci);
+  assert.ok(publishReleaseMatch, 'ci.yml must define publish-release');
+  const publishBlock = publishReleaseMatch[1];
+  assert.match(publishBlock, /permissions:\r?\n(?:\s+\S+:.*\r?\n)*?\s+contents:\s*write/);
+  assert.match(publishBlock, /permissions:\r?\n(?:\s+\S+:.*\r?\n)*?\s+id-token:\s*write/);
+  assert.match(publishBlock, /permissions:\r?\n(?:\s+\S+:.*\r?\n)*?\s+attestations:\s*write/);
+  assert.match(
+    publishBlock,
+    /uses:\s*actions\/attest-build-provenance@[0-9a-f]{40}\b/,
+    'publish-release must pin actions/attest-build-provenance to a 40-char commit SHA'
+  );
+  assert.match(
+    publishBlock,
+    /Get-FileHash\s+-Path\s+\$zip\s+-Algorithm\s+SHA256/,
+    'publish-release must verify the release zip SHA-256 against SHA256SUMS.txt'
+  );
+  assert.match(
+    publishBlock,
+    /gh release upload \$tag \$zip \$sums\b/,
+    'publish-release must upload both $zip and $sums on existing releases'
+  );
+  assert.match(
+    publishBlock,
+    /gh release create \$tag \$zip \$sums\b/,
+    'publish-release must attach both $zip and $sums on new releases'
+  );
+
+  // package_release.ps1 always enforces Cargo.toml [workspace.package] version and writes SHA256SUMS.txt.
+  const pkgScript = fs.readFileSync(
+    path.join(REPO_ROOT, 'tools', 'ci', 'package_release.ps1'),
+    'utf8'
+  );
+  assert.match(pkgScript, /\\\[workspace\\\.package\\\]/, 'package_release.ps1 must parse [workspace.package]');
+  assert.match(pkgScript, /Version mismatch:/, 'package_release.ps1 must reject mismatched -Version');
+  assert.match(
+    pkgScript,
+    /Get-FileHash\s+-Path\s+\$zipPath\s+-Algorithm\s+SHA256/,
+    'package_release.ps1 must compute SHA-256 of the release zip'
+  );
+  assert.match(pkgScript, /SHA256SUMS\.txt/, 'package_release.ps1 must write SHA256SUMS.txt');
+
   const autotune = fs.readFileSync(
     path.join(REPO_ROOT, '.github', 'workflows', 'weekly-autotune.yml'),
     'utf8'
+  );
+  assert.match(
+    autotune,
+    /^permissions:\r?\n  contents: read/m,
+    'weekly-autotune.yml must set top-level contents: read'
+  );
+  const autotunePreWriteMatch = /^jobs:\r?\n([\s\S]*?)(?=\r?\n  commit-autotune:)/m.exec(autotune);
+  assert.ok(
+    autotunePreWriteMatch,
+    'weekly-autotune.yml must define autotune before commit-autotune'
+  );
+  const autotunePreWriteBlock = autotunePreWriteMatch[1];
+  assert.match(
+    autotunePreWriteBlock,
+    /^  autotune:/m,
+    'weekly-autotune.yml must define autotune before commit-autotune'
+  );
+  assert.doesNotMatch(
+    autotunePreWriteBlock,
+    /contents:\s*write/,
+    'autotune job must remain read-only'
+  );
+  assert.match(
+    autotune,
+    /  commit-autotune:\r?\n    needs: autotune/,
+    'commit-autotune must depend on autotune'
   );
   assert.match(autotune, /ROUNDS:\s*\$\{\{\s*github\.event\.inputs\.rounds\s*\}\}/);
   assert.match(autotune, /ITERATIONS:\s*\$\{\{\s*github\.event\.inputs\.iterations\s*\}\}/);
