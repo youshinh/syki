@@ -1,4 +1,4 @@
-//! Memory-mapped binary semantic vector index (`SYKISEM1`) + AVX2 SIMD cosine similarity (#07).
+//! Memory-mapped binary semantic vector index (`MDSV`) + AVX2 SIMD cosine similarity (#07).
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
@@ -14,8 +14,7 @@ use crate::storage::atomic::write_atomic_bytes;
 use crate::storage::{NoteFileStore, ScrapStore};
 
 const MAGIC_MDSV: &[u8; 4] = b"MDSV";
-const MAGIC_LEGACY: &[u8; 8] = b"SYKISEM1";
-const HEADER_LEN: usize = 16; // 16-byte header for both MDSV and SYKISEM1
+const HEADER_LEN: usize = 16; // 16-byte MDSV header
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -326,13 +325,10 @@ pub struct MmapVectorIndex {
 
 impl MmapVectorIndex {
     pub fn index_paths(index_dir: &Path) -> (PathBuf, PathBuf) {
-        let jsonl = index_dir.join("chunks.jsonl");
-        let meta = if jsonl.exists() {
-            jsonl
-        } else {
-            index_dir.join("chunks.json")
-        };
-        (index_dir.join("vectors.bin"), meta)
+        (
+            index_dir.join("vectors.bin"),
+            index_dir.join("chunks.jsonl"),
+        )
     }
 
     /// Writes `chunks` and `vectors` (`count * dim` f32s) atomically in Go v1 (`MDSV` + `chunks.jsonl` + `manifest.json`) format.
@@ -424,7 +420,7 @@ impl MmapVectorIndex {
         Ok(())
     }
 
-    /// Opens an existing index (`MDSV` + `chunks.jsonl` or legacy `SYKISEM1` + `chunks.json`) using OS `mmap`.
+    /// Opens an existing index (`MDSV` + `chunks.jsonl`) using OS `mmap`.
     pub fn open_mmap(index_dir: &Path) -> Result<Self, String> {
         let (vec_path, meta_path) = Self::index_paths(index_dir);
         let file = File::open(&vec_path).map_err(|e| format!("open vectors.bin: {e}"))?;
@@ -432,58 +428,40 @@ impl MmapVectorIndex {
         if mmap.len() < HEADER_LEN {
             return Err("truncated vectors.bin header".to_string());
         }
-
-        let (dim, count_hint) = if &mmap[..4] == MAGIC_MDSV {
-            let dim = u32::from_le_bytes(mmap[8..12].try_into().unwrap()) as usize;
-            if dim == 0 {
-                return Err("invalid MDSV dim=0".to_string());
-            }
-            let payload_bytes = mmap.len() - HEADER_LEN;
-            let count = payload_bytes / (dim * 4);
-            (dim, Some(count))
-        } else if &mmap[..8] == MAGIC_LEGACY {
-            let dim = u32::from_le_bytes(mmap[8..12].try_into().unwrap()) as usize;
-            let count = u32::from_le_bytes(mmap[12..16].try_into().unwrap()) as usize;
-            let expected_len = HEADER_LEN + dim.saturating_mul(count).saturating_mul(4);
-            if mmap.len() < expected_len {
-                return Err("truncated vectors.bin".to_string());
-            }
-            (dim, Some(count))
-        } else {
+        if &mmap[..4] != MAGIC_MDSV {
             return Err("invalid vectors.bin header".to_string());
-        };
+        }
 
-        let chunks: Vec<SemanticChunkMeta> =
-            if meta_path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
-                let raw = std::fs::read_to_string(&meta_path)
-                    .map_err(|e| format!("read chunks.jsonl: {e}"))?;
-                let mut out = Vec::with_capacity(count_hint.unwrap_or(0));
-                for line in raw.lines() {
-                    let t = line.trim();
-                    if t.is_empty() {
-                        continue;
-                    }
-                    let row: JsonlChunkRow =
-                        serde_json::from_str(t).map_err(|e| format!("parse chunks.jsonl: {e}"))?;
-                    let rel = row.rel.unwrap_or_default();
-                    let file_path = row.path.unwrap_or_else(|| rel.clone());
-                    let line_num = row.line.unwrap_or(1);
-                    let text = row.text.unwrap_or_default();
-                    out.push(SemanticChunkMeta {
-                        file_path,
-                        file_name: rel,
-                        line: line_num,
-                        text,
-                    });
-                }
-                out
-            } else {
-                let meta_raw =
-                    std::fs::read(&meta_path).map_err(|e| format!("read chunks.json: {e}"))?;
-                serde_json::from_slice(&meta_raw).map_err(|e| format!("parse chunks.json: {e}"))?
-            };
+        let dim = u32::from_le_bytes(mmap[8..12].try_into().unwrap()) as usize;
+        if dim == 0 {
+            return Err("invalid MDSV dim=0".to_string());
+        }
+        let payload_bytes = mmap.len() - HEADER_LEN;
+        let vec_count = payload_bytes / (dim * 4);
 
-        let count = count_hint.unwrap_or(chunks.len()).min(chunks.len());
+        let raw =
+            std::fs::read_to_string(&meta_path).map_err(|e| format!("read chunks.jsonl: {e}"))?;
+        let mut chunks = Vec::with_capacity(vec_count);
+        for line in raw.lines() {
+            let t = line.trim();
+            if t.is_empty() {
+                continue;
+            }
+            let row: JsonlChunkRow =
+                serde_json::from_str(t).map_err(|e| format!("parse chunks.jsonl: {e}"))?;
+            let rel = row.rel.unwrap_or_default();
+            let file_path = row.path.unwrap_or_else(|| rel.clone());
+            let line_num = row.line.unwrap_or(1);
+            let text = row.text.unwrap_or_default();
+            chunks.push(SemanticChunkMeta {
+                file_path,
+                file_name: rel,
+                line: line_num,
+                text,
+            });
+        }
+
+        let count = vec_count.min(chunks.len());
         let unique_files = {
             let mut seen: HashSet<&str> = HashSet::new();
             for c in &chunks[..count] {
@@ -992,12 +970,7 @@ fn try_load_incremental_manifest(
 }
 
 fn clear_index_files(index_dir: &Path) {
-    for name in [
-        "vectors.bin",
-        "chunks.jsonl",
-        "chunks.json",
-        "manifest.json",
-    ] {
+    for name in ["vectors.bin", "chunks.jsonl", "manifest.json"] {
         let _ = std::fs::remove_file(index_dir.join(name));
     }
 }
@@ -1219,33 +1192,20 @@ fn read_vectors_header(vec_path: &Path) -> Result<(usize, usize, u64), String> {
     let mut hdr = [0u8; HEADER_LEN];
     file.read_exact(&mut hdr)
         .map_err(|e| format!("read vectors.bin header: {e}"))?;
-    if &hdr[..4] == MAGIC_MDSV {
-        let dim = u32::from_le_bytes(hdr[8..12].try_into().unwrap()) as usize;
-        if dim == 0 {
-            return Err("invalid MDSV dim=0".to_string());
-        }
-        let payload_bytes = index_bytes - HEADER_LEN as u64;
-        let stride = (dim as u64).checked_mul(4).ok_or("MDSV dim overflow")?;
-        if !payload_bytes.is_multiple_of(stride) {
-            return Err("unaligned MDSV payload size".to_string());
-        }
-        let count = (payload_bytes / stride) as usize;
-        Ok((dim, count, index_bytes))
-    } else if &hdr[..8] == MAGIC_LEGACY {
-        let dim = u32::from_le_bytes(hdr[8..12].try_into().unwrap()) as usize;
-        let count = u32::from_le_bytes(hdr[12..16].try_into().unwrap()) as usize;
-        if dim == 0 {
-            return Err("invalid SYKISEM1 dim=0".to_string());
-        }
-        let expected_len = (HEADER_LEN as u64)
-            .saturating_add((dim as u64).saturating_mul(count as u64).saturating_mul(4));
-        if index_bytes < expected_len {
-            return Err("truncated vectors.bin".to_string());
-        }
-        Ok((dim, count, index_bytes))
-    } else {
-        Err("invalid vectors.bin header".to_string())
+    if &hdr[..4] != MAGIC_MDSV {
+        return Err("invalid vectors.bin header".to_string());
     }
+    let dim = u32::from_le_bytes(hdr[8..12].try_into().unwrap()) as usize;
+    if dim == 0 {
+        return Err("invalid MDSV dim=0".to_string());
+    }
+    let payload_bytes = index_bytes - HEADER_LEN as u64;
+    let stride = (dim as u64).checked_mul(4).ok_or("MDSV dim overflow")?;
+    if !payload_bytes.is_multiple_of(stride) {
+        return Err("unaligned MDSV payload size".to_string());
+    }
+    let count = (payload_bytes / stride) as usize;
+    Ok((dim, count, index_bytes))
 }
 
 fn try_manifest_status(index_dir: &Path, enabled: bool) -> Option<SemanticStatusReport> {
@@ -1941,55 +1901,78 @@ mod tests {
     }
 
     #[test]
-    fn opens_and_searches_legacy_sykisem1_format() {
-        let dir = temp_dir("legacy-sykisem1");
-        let dim = 4usize;
-        let chunks = vec![
-            SemanticChunkMeta {
-                file_path: "/legacy/a.md".to_string(),
-                file_name: "a.md".to_string(),
-                line: 10,
-                text: "legacy alpha".to_string(),
-            },
-            SemanticChunkMeta {
-                file_path: "/legacy/b.md".to_string(),
-                file_name: "b.md".to_string(),
-                line: 20,
-                text: "legacy beta".to_string(),
-            },
-        ];
-        let vectors: [f32; 8] = [0.0, 2.0, 0.0, 0.0, 3.0, 4.0, 0.0, 0.0];
-
-        let mut bin = Vec::with_capacity(HEADER_LEN + vectors.len() * 4);
-        bin.extend_from_slice(MAGIC_LEGACY);
-        bin.extend_from_slice(&(dim as u32).to_le_bytes());
-        bin.extend_from_slice(&(chunks.len() as u32).to_le_bytes());
-        for v in vectors {
-            bin.extend_from_slice(&v.to_le_bytes());
-        }
-        std::fs::write(dir.join("vectors.bin"), &bin).unwrap();
+    fn rejects_legacy_sykisem1_and_rebuilds_in_mdsv_format() {
+        let root = temp_dir("reject-legacy-sykisem1");
+        let scrap_dir = root.join("scraps");
+        let index_dir = root.join("semindex");
+        std::fs::create_dir_all(&scrap_dir).unwrap();
+        std::fs::create_dir_all(&index_dir).unwrap();
         std::fs::write(
-            dir.join("chunks.json"),
-            serde_json::to_vec(&chunks).unwrap(),
+            scrap_dir.join("note.md"),
+            "# Legacy Recovery\nSemantic index should rebuild into MDSV.\n",
         )
         .unwrap();
 
-        let idx = MmapVectorIndex::open_mmap(&dir).expect("open legacy SYKISEM1");
-        assert_eq!(idx.dim(), 4);
+        let dim = 4usize;
+        let legacy_chunks = vec![SemanticChunkMeta {
+            file_path: "/legacy/a.md".to_string(),
+            file_name: "a.md".to_string(),
+            line: 10,
+            text: "legacy alpha".to_string(),
+        }];
+        let legacy_vectors: [f32; 4] = [0.0, 2.0, 0.0, 0.0];
+
+        let mut bin = Vec::with_capacity(HEADER_LEN + legacy_vectors.len() * 4);
+        bin.extend_from_slice(b"SYKISEM1");
+        bin.extend_from_slice(&(dim as u32).to_le_bytes());
+        bin.extend_from_slice(&(legacy_chunks.len() as u32).to_le_bytes());
+        for v in legacy_vectors {
+            bin.extend_from_slice(&v.to_le_bytes());
+        }
+        let vec_path = index_dir.join("vectors.bin");
+        std::fs::write(&vec_path, &bin).unwrap();
+        std::fs::write(
+            index_dir.join("chunks.json"),
+            serde_json::to_vec(&legacy_chunks).unwrap(),
+        )
+        .unwrap();
+
+        let open_err = match MmapVectorIndex::open_mmap(&index_dir) {
+            Ok(_) => panic!("open_mmap must reject SYKISEM1 header"),
+            Err(err) => err,
+        };
+        assert_eq!(open_err, "invalid vectors.bin header");
+        assert_eq!(
+            read_vectors_header(&vec_path),
+            Err("invalid vectors.bin header".to_string())
+        );
+
+        let status = semantic_status(&index_dir, true);
+        assert_eq!(status.state, "empty");
+        assert_eq!(status.files_indexed, 0);
+        assert_eq!(status.chunks_indexed, 0);
+
+        let stats = update_local_semantic_index(&scrap_dir, &index_dir, false)
+            .expect("rebuild from legacy SYKISEM1");
+        assert!(stats.rebuilt);
+        assert_eq!(stats.files, 1);
+        assert_eq!(stats.chunks, 2);
+
+        let rebuilt_vec = std::fs::read(&vec_path).unwrap();
+        assert_eq!(&rebuilt_vec[..4], MAGIC_MDSV);
+        assert!(index_dir.join("chunks.jsonl").exists());
+        assert!(index_dir.join("manifest.json").exists());
+
+        let idx = MmapVectorIndex::open_mmap(&index_dir).expect("open rebuilt MDSV index");
         assert_eq!(idx.len(), 2);
-        assert_eq!(idx.unique_files(), 2);
+        assert_eq!(idx.unique_files(), 1);
 
-        let query = [3.0, 4.0, 0.0, 0.0];
-        let hits = idx.search(&query, 2);
-        assert_eq!(hits.len(), 2);
-        assert_eq!(hits[0].file_name, "b.md");
-        assert_eq!(hits[1].file_name, "a.md");
-        let expected0 = cosine_similarity_f32(&query, &vectors[4..8]);
-        let expected1 = cosine_similarity_f32(&query, &vectors[0..4]);
-        assert!(((hits[0].matches[0].score.unwrap() as f32) - expected0).abs() < 1e-6);
-        assert!(((hits[1].matches[0].score.unwrap() as f32) - expected1).abs() < 1e-6);
+        let ready_status = semantic_status(&index_dir, true);
+        assert_eq!(ready_status.state, "ready");
+        assert_eq!(ready_status.files_indexed, 1);
+        assert_eq!(ready_status.chunks_indexed, 2);
 
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
