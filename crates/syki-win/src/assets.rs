@@ -92,9 +92,9 @@ pub fn decode_asset_bytes(asset: EmbeddedAsset) -> Vec<u8> {
     (*decode_asset_arc(asset)).clone()
 }
 
-/// Pre-decompresses `/index.html`, `/__boot_head.js`, `/js/boot_look.js`, `/__boot_bundle.js`,
-/// `/__boot_deferred.js`, and `/__boot_deferred.css` on a background thread so they are already
-/// in memory when WebView2 finishes initializing.
+/// Pre-decompresses `/index.html`, `/__boot_style.css`, `/__boot_head.js`, `/js/boot_look.js`,
+/// and `/__boot_bundle.js` on a background thread so they are already in memory when WebView2
+/// finishes initializing.
 pub fn prewarm_boot_assets() {
     std::thread::spawn(|| {
         for path in [
@@ -174,5 +174,14 @@ mod tests {
         let look_js =
             resolve_static_asset("/js/boot_look.js").expect("/js/boot_look.js must be bundled");
         assert!(decode_asset(look_js).contains("syki_look"));
+
+        assert!(
+            resolve_static_asset("/__boot_deferred.js").is_none(),
+            "/__boot_deferred.js must not be bundled"
+        );
+        assert!(
+            resolve_static_asset("/__boot_deferred.css").is_some(),
+            "/__boot_deferred.css must remain bundled"
+        );
     }
 }
