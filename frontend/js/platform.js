@@ -13,12 +13,21 @@
 (function (global) {
   'use strict';
 
-  // Kept byte-identical to the expression app.js uses for its own private
-  // `isMac` constant so the two can never disagree about the current platform.
-  // (app.js also keeps a local fallback copy of this same expression in case it
-  // is ever evaluated before this file, or extracted standalone the way some of
-  // the tests under tests/*.mjs do.)
-  var isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPod|iPad/i.test(navigator.platform || navigator.userAgent);
+  // Read navigator.userAgentData.platform when available (Chromium/WebView2),
+  // falling back to navigator.userAgent for WebKit/WKWebView/WebKitGTK or
+  // standalone test harnesses where userAgentData is absent.
+  function detectPlatformString() {
+    if (typeof navigator === 'undefined' || !navigator) return '';
+    var uaDataPlatform = navigator.userAgentData && typeof navigator.userAgentData.platform === 'string'
+      ? navigator.userAgentData.platform
+      : '';
+    if (uaDataPlatform) return uaDataPlatform;
+    return typeof navigator.userAgent === 'string' ? navigator.userAgent : '';
+  }
+
+  var platformString = detectPlatformString();
+  var isMac = /Mac|iPhone|iPod|iPad/i.test(platformString);
+  var isWindows = /win/i.test(platformString);
 
   // True when the platform's own "primary" modifier is held: Cmd on macOS,
   // Ctrl everywhere else. Deliberately does NOT fold Ctrl->Cmd on macOS (unlike
@@ -53,6 +62,7 @@
 
   global.SykiPlatform = {
     isMac: isMac,
+    isWindows: isWindows,
     modLabel: isMac ? 'Cmd' : 'Ctrl',
     altLabel: isMac ? 'Option' : 'Alt',
     isModKey: isModKey,

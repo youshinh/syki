@@ -262,7 +262,7 @@
   // and evaluates app.js source in isolation without loading index.html).
   const isMac = (typeof window !== 'undefined' && window.SykiPlatform)
     ? window.SykiPlatform.isMac
-    : (typeof navigator !== 'undefined' && /Mac|iPhone|iPod|iPad/i.test(navigator.platform || navigator.userAgent));
+    : (typeof navigator !== 'undefined' && !!navigator && /Mac|iPhone|iPod|iPad/i.test((navigator.userAgentData && navigator.userAgentData.platform) || navigator.userAgent || ''));
 
   // Runtime OS capabilities, fetched (once, best-effort) from the Go backend via
   // window.backend.getPlatformCapabilities(). Conservative defaults (everything
@@ -11574,7 +11574,10 @@
     if (os === 'windows' || os === 'win32') return 'win';
     if (os === 'darwin' || os === 'linux') return 'unix';
     if (isMac) return 'unix';
-    return (typeof navigator !== 'undefined' && /win/i.test(navigator.platform || navigator.userAgent || '')) ? 'win' : 'unix';
+    if (typeof window !== 'undefined' && window.SykiPlatform && typeof window.SykiPlatform.isWindows === 'boolean') {
+      return window.SykiPlatform.isWindows ? 'win' : 'unix';
+    }
+    return (typeof navigator !== 'undefined' && !!navigator && /win/i.test((navigator.userAgentData && navigator.userAgentData.platform) || navigator.userAgent || '')) ? 'win' : 'unix';
   }
 
   function refreshCommandUserSnippets() {}
