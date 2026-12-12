@@ -145,8 +145,24 @@ assert.ok(
   'modals.css must set #cfg-settings-search::placeholder to var(--text-placeholder) with opacity: 1',
 );
 assert.ok(
+  /\.section-status-badge\s*\{[^}]*color:\s*var\(--text-soft\)/s.test(stripComments(modalsCss)),
+  'modals.css must set .section-status-badge color to var(--text-soft)',
+);
+assert.ok(
+  /\.section-status-badge\.is-off\s*\{[^}]*color:\s*var\(--text-soft\)/s.test(stripComments(modalsCss)),
+  'modals.css must set .section-status-badge.is-off color to var(--text-soft)',
+);
+assert.ok(
   /\.btn-primary:hover\s*\{[^}]*background:\s*var\(--accent-hover\)[^}]*color:\s*var\(--text-on-accent-hover\)/s.test(stripComments(styleCss)),
   'style.css must pair .btn-primary:hover background with var(--text-on-accent-hover)',
+);
+assert.ok(
+  /\.menu-item:hover\s+\.shortcut\s*,\s*\.menu-item:focus-visible\s+\.shortcut\s*\{[^}]*color:\s*var\(--text-active\)/s.test(stripComments(styleCss)),
+  'style.css must set .menu-item:hover/.menu-item:focus-visible .shortcut color to var(--text-active)',
+);
+assert.ok(
+  /\.submenu-item:hover\s+\.shortcut\s*,\s*\.submenu-item:focus-visible\s+\.shortcut\s*\{[^}]*color:\s*var\(--text-active\)/s.test(stripComments(styleCss)),
+  'style.css must set .submenu-item:hover/.submenu-item:focus-visible .shortcut color to var(--text-active)',
 );
 
 const cleanPanelsCss = stripComments(panelsCss);
@@ -194,6 +210,68 @@ assert.ok(
   /@media\s*\(forced-colors:\s*active\)[\s\S]*outline-color:\s*Highlight/.test(cleanChromeCss),
   'chrome.css must preserve forced-colors Highlight focus outlines',
 );
+
+// 2b-ii. Guardrail: all three toggle switch selectors share box-sizing: border-box and 1px solid var(--switch-track-border),
+// and clear the border to transparent when checked.
+const switchBorderRuleMatch = cleanStyleCss.match(
+  /\.status-ai-track,\s*#settings-modal\s+input\[type="checkbox"\]::before,\s*\.print-switch-row\s*>\s*input\[type="checkbox"\]\s*\{([^}]*)\}/s,
+);
+assert.ok(
+  switchBorderRuleMatch,
+  'style.css must consolidate .status-ai-track, #settings-modal input[type="checkbox"]::before, and .print-switch-row > input[type="checkbox"]',
+);
+assert.ok(
+  /box-sizing:\s*border-box/.test(switchBorderRuleMatch[1]) &&
+    /border:\s*1px\s+solid\s+var\(--switch-track-border\)/.test(switchBorderRuleMatch[1]),
+  'consolidated switch track rule must set box-sizing: border-box and border: 1px solid var(--switch-track-border)',
+);
+const switchCheckedRuleMatch = cleanStyleCss.match(
+  /\.status-ai-row\[aria-checked="true"\]\s+\.status-ai-track,\s*#settings-modal\s+input\[type="checkbox"\]:checked::before,\s*\.print-switch-row\s*>\s*input\[type="checkbox"\]:checked\s*\{([^}]*)\}/s,
+);
+assert.ok(
+  switchCheckedRuleMatch && /border-color:\s*transparent/.test(switchCheckedRuleMatch[1]),
+  'consolidated checked switch track rule must set border-color: transparent',
+);
+
+// 2d. Guardrail: status-bar cascade isolation and semantic alert/danger tokens.
+for (const m of cleanChromeCss.matchAll(/([^{}@]+)\{([^{}]+)\}/g)) {
+  const selBlock = m[1];
+  const declBlock = m[2];
+  if (!/(^|;)\s*color\s*:/i.test(declBlock)) continue;
+  for (const sel of selBlock.split(',').map((s) => s.trim()).filter(Boolean)) {
+    if (!/#status-bar\s+\.clickable-badge\b/.test(sel)) continue;
+    const isIsolated =
+      /:where\([^)]*#status-bar\s+\.clickable-badge/.test(sel) ||
+      (sel.includes(':not(.status-ai-unset)') &&
+        sel.includes(':not(.status-ai-error)') &&
+        sel.includes(':not(.status-autosave-failed)'));
+    assert.ok(
+      isIsolated,
+      `chrome.css status-bar color rule "${sel}" must isolate alert states (.status-ai-unset, .status-ai-error, .status-autosave-failed)`,
+    );
+  }
+}
+
+const autosaveFailedRules = [...cleanStyleCss.matchAll(/#stat-autosave\.status-autosave-failed[^{]*\{([^}]*)\}/g)];
+assert.ok(autosaveFailedRules.length >= 3, 'style.css must define #stat-autosave.status-autosave-failed base, ::before, and :hover::before rules');
+const autosaveFailedCombined = autosaveFailedRules.map((m) => m[1]).join('\n');
+assert.ok(!/#[0-9a-f]{3,8}\b/i.test(autosaveFailedCombined), 'style.css #stat-autosave.status-autosave-failed must not use hardcoded hex colors');
+for (const tok of ['--text-on-danger', '--bg-danger-solid', '--bg-danger-solid-hover']) {
+  assert.ok(
+    autosaveFailedCombined.includes(`var(${tok})`),
+    `style.css #stat-autosave.status-autosave-failed must reference var(${tok})`,
+  );
+}
+
+const btnDangerRule = /\.btn-danger\s*\{([^}]*)\}/s.exec(cleanModalsCss);
+const btnDangerHoverRule = /\.btn-danger:hover\s*\{([^}]*)\}/s.exec(cleanModalsCss);
+assert.ok(btnDangerRule && btnDangerHoverRule, 'modals.css must define .btn-danger and .btn-danger:hover rules');
+const btnDangerCombined = `${btnDangerRule[1]}\n${btnDangerHoverRule[1]}`;
+assert.ok(!/#[0-9a-f]{3,8}\b/i.test(btnDangerCombined), 'modals.css .btn-danger must not use hardcoded hex colors');
+assert.ok(!/filter\s*:\s*brightness\(/i.test(btnDangerHoverRule[1]), 'modals.css .btn-danger:hover must not use filter: brightness()');
+assert.ok(btnDangerRule[1].includes('var(--bg-danger-solid)'), 'modals.css .btn-danger must use var(--bg-danger-solid)');
+assert.ok(btnDangerRule[1].includes('var(--text-on-danger)'), 'modals.css .btn-danger must use var(--text-on-danger)');
+assert.ok(btnDangerHoverRule[1].includes('var(--bg-danger-solid-hover)'), 'modals.css .btn-danger:hover must use var(--bg-danger-solid-hover)');
 
 // 2c. Guardrail: #zoom-popover uses design tokens in modals.css, zero undefined color vars,
 // zero hardcoded rgba(79, 140, 255...), zero undefined .btn class, and standardized modal conventions.
@@ -346,7 +424,18 @@ for (const look of LOOKS) {
     check(`${id} status-bar text on --bg-statusbar`, contrastOver(t['--text-on-statusbar'], t['--bg-statusbar']), 4.5);
     const barRgb = parseColor(t['--bg-statusbar']).rgb;
     const pillBgRgb = composite(barRgb, parseColor(t['--shade-25']));
+    const pillHoverBgRgb = composite(barRgb, parseColor(t['--shade-45']));
     check(`${id} status-bar pill text`, Appearance.contrast(parseColor(t['--text-on-statusbar']).rgb, pillBgRgb), 4.5);
+
+    // Req 2b: Status bar alert badges (--status-warn, --status-error) >= 4.5:1 on pill & hover pill
+    check(`${id} status-bar --status-warn on pill`, Appearance.contrast(parseColor(t['--status-warn']).rgb, pillBgRgb), 4.5);
+    check(`${id} status-bar --status-warn on hover pill`, Appearance.contrast(parseColor(t['--status-warn']).rgb, pillHoverBgRgb), 4.5);
+    check(`${id} status-bar --status-error on pill`, Appearance.contrast(parseColor(t['--status-error']).rgb, pillBgRgb), 4.5);
+    check(`${id} status-bar --status-error on hover pill`, Appearance.contrast(parseColor(t['--status-error']).rgb, pillHoverBgRgb), 4.5);
+
+    // Req 2c: Destructive danger surfaces (#stat-autosave.status-autosave-failed, .btn-danger) >= 5.4:1 default, >= 4.5:1 hover
+    check(`${id} --text-on-danger on --bg-danger-solid`, contrastOver(t['--text-on-danger'], t['--bg-danger-solid']), 5.4);
+    check(`${id} --text-on-danger on --bg-danger-solid-hover`, contrastOver(t['--text-on-danger'], t['--bg-danger-solid-hover']), 4.5);
 
     // Req 3: Placeholder text >= 4.5:1 on --bg-input and --bg-editor
     check(`${id} --text-placeholder on --bg-input`, contrastOver(t['--text-placeholder'], t['--bg-input']), 4.5);
@@ -356,11 +445,15 @@ for (const look of LOOKS) {
     check(`${id} .btn-primary:hover (--text-on-accent-hover on --accent-hover)`, contrastOver(t['--text-on-accent-hover'], t['--accent-hover']), 4.5);
 
     // Req 5: Non-text border contrast >= 3:1 against --bg-modal, --bg-main, --bg-input
-    for (const borderTok of ['--border-color', '--border-input', '--border-button']) {
+    for (const borderTok of ['--border-color', '--border-input', '--border-button', '--border-btn-action']) {
       for (const surfaceTok of ['--bg-modal', '--bg-main', '--bg-input']) {
         check(`${id} ${borderTok} on ${surfaceTok}`, contrastOver(t[borderTok], t[surfaceTok]), 3.0);
       }
     }
+    for (const surfaceTok of ['--bg-modal', '--bg-main']) {
+      check(`${id} --switch-track-border on ${surfaceTok}`, contrastOver(t['--switch-track-border'], t[surfaceTok]), 3.0);
+    }
+    check(`${id} --switch-thumb on --switch-track`, contrastOver(t['--switch-thumb'], t['--switch-track']), 3.0);
 
     // Req 6: Focus ring and active split-pane bar >= 3:1 against editor, modal, input, and field surfaces
     assert.strictEqual(t['--pane-focus'], t['--focus-ring'], `${id} --pane-focus must equal --focus-ring`);
@@ -376,6 +469,42 @@ for (const look of LOOKS) {
     const hc = resolveTokensFor(look, accent, { highContrast: true });
     check(`${id}/hc #zoom-popover (--text-main on --sheet)`, contrastOver(hc['--text-main'], hc['--sheet']), 4.5);
     check(`${id}/hc #zoom-popover (--border-color on --sheet)`, contrastOver(hc['--border-color'], hc['--sheet']), 3.0);
+    check(`${id}/hc --switch-thumb on --switch-track`, contrastOver(hc['--switch-thumb'], hc['--switch-track']), 3.0);
+    for (const tok of ['--border-btn-action', '--switch-track-border']) {
+      const defRatio = contrastOver(t[tok], t['--bg-modal']);
+      const hcRatio = contrastOver(hc[tok], hc['--bg-modal']);
+      assert.ok(
+        hcRatio > defRatio,
+        `${id}/hc ${tok} (${hcRatio.toFixed(2)}:1) must strictly exceed default AA (${defRatio.toFixed(2)}:1)`,
+      );
+    }
+
+    // Req 8: .section-status-badge (--veil-08) and .section-status-badge.is-off (--veil-06)
+    // over details.settings-section surfaces (--veil-03 closed, --veil-04 open, --veil-05 hover) on --bg-modal >= 4.5:1
+    const modalBgRgb = parseColor(t['--bg-modal']).rgb;
+    const badgeTextRgb = parseColor(t['--text-soft']).rgb;
+    for (const [secState, secVeil] of [
+      ['closed', '--veil-03'],
+      ['open', '--veil-04'],
+      ['hover', '--veil-05'],
+    ]) {
+      const secBgRgb = composite(modalBgRgb, parseColor(t[secVeil]));
+      for (const [badgeName, badgeVeil] of [
+        ['.section-status-badge', '--veil-08'],
+        ['.section-status-badge.is-off', '--veil-06'],
+      ]) {
+        const badgeBgRgb = composite(secBgRgb, parseColor(t[badgeVeil]));
+        check(
+          `${id} ${badgeName} (${secState} ${secVeil} + ${badgeVeil} on --bg-modal)`,
+          Appearance.contrast(badgeTextRgb, badgeBgRgb),
+          4.5,
+        );
+      }
+    }
+
+    // Req 9: Focused/hovered context menu shortcuts (--text-active on --bg-context-hover) >= 4.5:1
+    check(`${id} context-menu hover/focus shortcut (--text-active on --bg-context-hover)`, contrastOver(t['--text-active'], t['--bg-context-hover']), 4.5);
+    check(`${id}/hc context-menu hover/focus shortcut (--text-active on --bg-context-hover)`, contrastOver(hc['--text-active'], hc['--bg-context-hover']), 4.5);
   }
 }
 
@@ -391,6 +520,7 @@ for (const look of LOOKS) {
     const ct = Appearance.customAccent(hex, look);
     assert.ok(ct, `customAccent(${hex}, ${look}) must return tokens`);
     check(`custom ${look}/${hex} --text-on-accent-hover on --accent-hover`, Appearance.contrast(ct['--text-on-accent-hover'], ct['--accent-hover']), 4.5);
+    check(`custom ${look}/${hex} context-menu hover/focus shortcut (--text-active on --bg-context-hover)`, contrastOver(baseTokens['--text-active'], ct['--bg-context-hover']), 4.5);
     const focusColor = look === 'paper' ? ct['--accent-hover'] : ct['--accent-label'];
     for (const surfaceTok of ['--bg-editor', '--bg-modal', '--bg-input', '--bg-field']) {
       check(`custom ${look}/${hex} --focus-ring on ${surfaceTok}`, contrastOver(focusColor, baseTokens[surfaceTok]), 3.0);
@@ -403,17 +533,20 @@ const pcMatch = /@media\s*\(prefers-contrast:\s*more\)\s*\{([\s\S]*?)\n\}/.exec(
 assert.ok(pcMatch, 'chrome.css must preserve @media (prefers-contrast: more)');
 const pcBody = pcMatch[1];
 assert.ok(/--text-muted-rgb:\s*var\(--ink-rgb\)/.test(pcBody), 'prefers-contrast: more must boost --text-muted-rgb to --ink-rgb');
-const pcBorderMatch = /--border-input:\s*rgb\(var\(--ink-rgb\)\s*\/\s*([\d.]+)\)/.exec(pcBody);
-assert.ok(pcBorderMatch, 'prefers-contrast: more must define --border-input');
-const pcBorderAlpha = Number(pcBorderMatch[1]);
-for (const look of LOOKS) {
-  const t = resolveTokensFor(look, 'olive');
-  const defaultRatio = contrastOver(t['--border-input'], t['--bg-modal']);
-  const enhancedRatio = contrastOver(`rgb(${t['--ink-rgb']} / ${pcBorderAlpha})`, t['--bg-modal']);
-  assert.ok(
-    enhancedRatio > defaultRatio,
-    `prefers-contrast: more border (${enhancedRatio.toFixed(2)}:1) must exceed default AA border (${defaultRatio.toFixed(2)}:1) on ${look}`,
-  );
+for (const borderTok of ['--border-input', '--border-btn-action', '--switch-track-border']) {
+  const pcBorderRe = new RegExp(`${borderTok}:\\s*rgb\\(var\\(--ink-rgb\\)\\s*\\/\\s*([\\d.]+)\\)`);
+  const pcBorderMatch = pcBorderRe.exec(pcBody);
+  assert.ok(pcBorderMatch, `prefers-contrast: more must define ${borderTok}`);
+  const pcBorderAlpha = Number(pcBorderMatch[1]);
+  for (const look of LOOKS) {
+    const t = resolveTokensFor(look, 'olive');
+    const defaultRatio = contrastOver(t[borderTok], t['--bg-modal']);
+    const enhancedRatio = contrastOver(`rgb(${t['--ink-rgb']} / ${pcBorderAlpha})`, t['--bg-modal']);
+    assert.ok(
+      enhancedRatio > defaultRatio,
+      `prefers-contrast: more ${borderTok} (${enhancedRatio.toFixed(2)}:1) must exceed default AA (${defaultRatio.toFixed(2)}:1) on ${look}`,
+    );
+  }
 }
 
 assert.deepStrictEqual(failures, [], `Contrast audit failed:\n  ${failures.join('\n  ')}`);

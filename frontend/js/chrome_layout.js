@@ -481,10 +481,20 @@
     down: `<svg ${CHEVRON_ATTRS}><polyline points="6 9 12 15 18 9"></polyline></svg>`
   };
 
+  function formatItemLabel(template, fallbackAction, itemName) {
+    if (template) {
+      return template.indexOf('{item}') >= 0 ? template.replace('{item}', () => itemName) : `${template}: ${itemName}`;
+    }
+    if (fallbackAction) {
+      return itemName ? `${fallbackAction}: ${itemName}` : fallbackAction;
+    }
+    return itemName || '';
+  }
+
   // Builds the settings rows for one surface: a checkbox (shown/hidden), the item's own icon and
   // name, and up/down arrows that reorder inside its group. Called only when the section is open.
-  // opts: { labels: { up, down, locked }, onChange(), doc }
-  function renderEditor(name, host, layout, opts) {
+  // opts: { labels: { up, down, moveItemUp, moveItemDown, movedUp, movedDown, locked }, onChange(), doc, a11y }
+  function renderEditor(name, host, layout, opts, focusTarget) {
     const surface = SURFACES[name];
     const doc = (opts && opts.doc) || global.document;
     const labels = (opts && opts.labels) || {};
@@ -493,8 +503,9 @@
     host.textContent = '';
     if (!container) return;
 
-    const rerender = () => { renderEditor(name, host, layout, opts); onChange(); };
+    const rerender = (target) => { renderEditor(name, host, layout, opts, target); onChange(); };
     const { groups } = readGroups(surface, container);
+    let pendingFocus = null;
 
     groups.forEach((group) => {
       if (!group.length) return;
@@ -505,8 +516,12 @@
         const row = doc.createElement('div');
         row.className = 'layout-row';
 
+        const checkId = `layout-${name}-${item.id}`;
+        const itemName = surface.label(item);
+
         const check = doc.createElement('input');
         check.type = 'checkbox';
+        check.id = checkId;
         check.checked = !hasClass(item, HIDDEN_CLASS);
         const locked = !!surface.locked[item.id];
         check.disabled = locked;
@@ -519,34 +534,69 @@
         const icon = doc.createElement('span');
         icon.className = 'layout-icon';
         const svg = item.querySelector('svg');
-        if (svg) icon.appendChild(svg.cloneNode(true));
+        if (svg) {
+          const clonedSvg = svg.cloneNode(true);
+          if (typeof clonedSvg.setAttribute === 'function') clonedSvg.setAttribute('aria-hidden', 'true');
+          icon.appendChild(clonedSvg);
+        }
 
-        const label = doc.createElement('span');
+        const label = doc.createElement('label');
         label.className = 'layout-label';
-        label.textContent = surface.label(item);
+        label.htmlFor = checkId;
+        if (typeof label.setAttribute === 'function') label.setAttribute('for', checkId);
+        label.textContent = itemName;
 
         const arrow = (dir, disabled) => {
           const button = doc.createElement('button');
           button.type = 'button';
           button.className = 'btn-icon layout-move';
           button.innerHTML = CHEVRON[dir];
-          if (labels[dir]) button.title = labels[dir];
+          const template = dir === 'up' ? labels.moveItemUp : labels.moveItemDown;
+          const fallbackAction = labels[dir] || (dir === 'up' ? 'Move up' : 'Move down');
+          const moveText = formatItemLabel(template, fallbackAction, itemName);
+          if (moveText) {
+            button.title = moveText;
+            if (typeof button.setAttribute === 'function') button.setAttribute('aria-label', moveText);
+          }
           button.disabled = disabled;
           button.addEventListener('click', () => {
-            if (move(name, layout, item.id, dir === 'up' ? -1 : 1, doc)) rerender();
+            if (move(name, layout, item.id, dir === 'up' ? -1 : 1, doc)) {
+              rerender({ itemId: item.id, dir });
+              const a11y = (opts && opts.a11y) || global.A11y;
+              if (a11y && typeof a11y.announce === 'function') {
+                const movedTemplate = dir === 'up' ? labels.movedUp : labels.movedDown;
+                const announcement = movedTemplate ? formatItemLabel(movedTemplate, '', itemName) : moveText;
+                if (announcement) a11y.announce(announcement, 'polite', doc);
+              }
+            }
           });
           return button;
         };
 
+        const upBtn = arrow('up', i === 0);
+        const downBtn = arrow('down', i === group.length - 1);
+
+        if (focusTarget && focusTarget.itemId === item.id) {
+          const primary = focusTarget.dir === 'up' ? upBtn : downBtn;
+          const opposite = focusTarget.dir === 'up' ? downBtn : upBtn;
+          if (!primary.disabled) pendingFocus = primary;
+          else if (!opposite.disabled) pendingFocus = opposite;
+          else if (!check.disabled) pendingFocus = check;
+        }
+
         row.appendChild(check);
         row.appendChild(icon);
         row.appendChild(label);
-        row.appendChild(arrow('up', i === 0));
-        row.appendChild(arrow('down', i === group.length - 1));
+        row.appendChild(upBtn);
+        row.appendChild(downBtn);
         groupEl.appendChild(row);
       });
       host.appendChild(groupEl);
     });
+
+    if (pendingFocus && typeof pendingFocus.focus === 'function') {
+      pendingFocus.focus();
+    }
   }
 
   global.ChromeLayout = {

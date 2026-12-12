@@ -21,34 +21,6 @@
   font-size: 12px;
 }
 
-/* --- Settings package (export / import) dialog: js/config_pack.js --- */
-#pack-modal .modal-card {
-  width: 560px;
-  max-height: 88vh;
-  display: flex;
-  flex-direction: column;
-}
-
-#pack-modal .modal-header,
-#pack-modal .modal-footer {
-  flex: none;
-}
-
-#pack-body {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  gap: 12px;
-}
-
-#pack-modal .btn-primary:disabled,
-#pack-modal .btn-secondary:disabled,
-#pack-modal .btn-icon:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
-
 /* ---- Drop zones (js/drop_zones.js): the two places a dragged file can go, shown while it is dragged over the window ----
    Frosted glass: the page shows blurred through the two cards (the blur of the glass bars and panels above); an engine without
    backdrop-filter, and a person who asked for less transparency, get a nearly solid card. The one under the pointer is outlined in the
@@ -253,7 +225,7 @@
   padding: 1px 8px;
   border-radius: 10px;
   background: var(--veil-08);
-  color: var(--text-muted);
+  color: var(--text-soft);
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -265,7 +237,7 @@
 
 .section-status-badge.is-off {
   background: var(--veil-06);
-  color: var(--text-muted);
+  color: var(--text-soft);
 }
 
 details.ai-override-box {
@@ -369,6 +341,50 @@ details.ai-override-box > summary > span:first-child {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+.ai-setup-intent-banner {
+  background: rgb(var(--accent-rgb) / 0.14);
+  border: 1px solid rgb(var(--accent-rgb) / 0.45);
+  border-radius: var(--radius-md, 6px);
+  padding: 7px 10px;
+  margin-bottom: 10px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-main);
+}
+.ai-setup-intent-banner.hidden {
+  display: none;
+}
+.ai-cloud-quick-picks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.ai-cloud-quick-picks.hidden {
+  display: none;
+}
+.ai-cloud-chip {
+  padding: 5px 10px;
+  border-radius: var(--radius-md, 6px);
+  font-size: 11px;
+  font-weight: 500;
+  border: 1px solid var(--border-color);
+  background: var(--bg-input);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: border-color 0.15s, background-color 0.15s, color 0.15s;
+}
+.ai-cloud-chip:hover {
+  border-color: var(--accent-color);
+  color: var(--text-main);
+}
+.ai-cloud-chip.active,
+.ai-cloud-chip[aria-pressed="true"] {
+  background: rgb(var(--accent-rgb) / 0.2);
+  border-color: var(--accent-color);
+  color: var(--text-main);
 }
 .ai-tier-tabs {
   display: grid;
@@ -513,8 +529,8 @@ details.ai-override-box > summary > span:first-child {
 }
 
 .btn-danger {
-  background: var(--status-error, #dc2626);
-  color: #fff;
+  background: var(--bg-danger-solid);
+  color: var(--text-on-danger);
   border: 1px solid transparent;
   border-radius: var(--radius-sm, 4px);
   padding: 4px 10px;
@@ -524,6 +540,6 @@ details.ai-override-box > summary > span:first-child {
 }
 
 .btn-danger:hover {
-  filter: brightness(1.08);
+  background: var(--bg-danger-solid-hover);
 }
 

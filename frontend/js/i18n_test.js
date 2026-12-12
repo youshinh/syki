@@ -251,11 +251,22 @@ const BACKFILLED_KEYS = [
   'liteDownloadProgress', 'liteDownloadCompleted', 'liteDownloadCanceled',
   'liteDownloadFailed', 'liteDownloadPreparing',
   'aiTierTabsLabel', 'thinkingMaxOutputPlaceholder',
+  'aiSetupBannerLocal', 'aiSetupBannerCloud', 'aiQuickPickAriaLabel',
+  'aiQuickPickGemini', 'aiQuickPickOpenAI', 'aiQuickPickClaude', 'aiQuickPickOpenRouter',
   'zoomPopoverLabel', 'zoomOutTitle', 'zoomInTitle', 'zoomResetTitle', 'zoomResetBtn',
 ];
 for (const key of BACKFILLED_KEYS) {
   assert.ok(typeof I18N.en[key] === 'string' && I18N.en[key].length > 0, `Missing or empty I18N.en.${key}`);
   assert.ok(typeof I18N.ja[key] === 'string' && I18N.ja[key].length > 0, `Missing or empty I18N.ja.${key}`);
+}
+
+assert.equal(I18N.en.tabSync, undefined, 'Unused tabSync should be removed from I18N.en');
+assert.equal(I18N.ja.tabSync, undefined, 'Unused tabSync should be removed from I18N.ja');
+for (const key of ['statAiTitleNotSet', 'askLlmNotConfigured', 'cmdPaletteAiSetupDesc']) {
+  assert.ok(I18N.en[key].includes('Settings › AI'), `I18N.en.${key} should reference Settings › AI`);
+  assert.ok(!I18N.en[key].includes('AI Models'), `I18N.en.${key} should not reference AI Models`);
+  assert.ok(I18N.ja[key].includes('設定 › AI'), `I18N.ja.${key} should reference 設定 › AI`);
+  assert.ok(!I18N.ja[key].includes('設定 › AIモデル'), `I18N.ja.${key} should not reference 設定 › AIモデル`);
 }
 
 // 5. Verify app.js t(key, params) respects string fallbacks without overriding caller fallback text

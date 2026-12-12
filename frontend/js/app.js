@@ -262,7 +262,7 @@
   // and evaluates app.js source in isolation without loading index.html).
   const isMac = (typeof window !== 'undefined' && window.SykiPlatform)
     ? window.SykiPlatform.isMac
-    : (typeof navigator !== 'undefined' && /Mac|iPhone|iPod|iPad/i.test(navigator.platform || navigator.userAgent));
+    : (typeof navigator !== 'undefined' && !!navigator && /Mac|iPhone|iPod|iPad/i.test((navigator.userAgentData && navigator.userAgentData.platform) || navigator.userAgent || ''));
 
   // Runtime OS capabilities, fetched (once, best-effort) from the Go backend via
   // window.backend.getPlatformCapabilities(). Conservative defaults (everything
@@ -1333,6 +1333,7 @@
       'js/markdown_editing.js?v=1.0.0',
     ],
     outline: [
+      'js/heading_slug.js?v=1.0.0',
       'js/doc_outline.js?v=1.0.0',
     ],
   };
@@ -1417,7 +1418,9 @@
           tasks.push(loadScript('vendor/katex.min.js'));
         }
         if (!window.PreviewMarkdown) {
-          tasks.push(loadScript('js/preview_markdown.js'));
+          tasks.push(
+            loadScript('js/heading_slug.js?v=1.0.0').then(() => loadScript('js/preview_markdown.js'))
+          );
         }
         if (!window.PreviewIncremental) {
           tasks.push(loadScript('js/preview_incremental.js'));
@@ -2889,6 +2892,10 @@
       }
     }
 
+    if (tab.needsDiskHydration) {
+      hydrateTabFromDisk(tab);
+    }
+
     if (editorEl && !bootInitializing) {
       editorEl.focus();
     }
@@ -2930,6 +2937,9 @@
     renderTabs();
     updateStatusBar();
     saveSessionDebounced();
+    if (tab.needsDiskHydration) {
+      hydrateTabFromDisk(tab);
+    }
     if (editorSecondary && secondaryViewMode === 'editor') {
       editorSecondary.focus();
     }
@@ -7185,6 +7195,39 @@
     });
   }
 
+  function insertCancellableLLMAnchor({
+    reqId,
+    anchorId,
+    tab,
+    selectionStart,
+    selectionEnd,
+    prefix = '\n\n',
+    targetEditor,
+    extraRequestInfo
+  }) {
+    const insertion = `${prefix}${anchorId}\n\n`;
+    editorEl.setSelectionRange(selectionStart, selectionEnd);
+    insertTextWithUndo(insertion, targetEditor);
+
+    tab.content = editorEl.value;
+    tab.isDirty = true;
+    renderTabs();
+    updateLineNumbers();
+    updateStatusBar();
+
+    registerPendingLLMRequest(reqId, Object.assign({
+      tabId: tab.id,
+      anchorId: anchorId,
+      persistedText: insertion,
+      persistRestore: ''
+    }, extraRequestInfo, {
+      listed: true // in the task panel, where it can be cancelled (listCancellableRequest)
+    }));
+    listCancellableRequest(reqId, anchorId);
+
+    updateLLMIndicator();
+  }
+
   let cachedNerveState = null;
 
   async function ensureNerveState() {
@@ -10740,15 +10783,77 @@
 
   const LOCAL_OR_UNSET_TEXT_PROVIDERS = new Set(['', 'custom', 'syki-lite', 'ollama', 'lmstudio']);
 
-  // Settings > AI Models with the connection card in view: 'local' scrolls the provider card into view, refreshes the
-  // syki-lite box, and focuses #cfg-text-provider; 'cloud' scrolls the same card into view and focuses #cfg-text-provider
-  // when a local/unset provider is active or #cfg-api-key when a cloud provider is already selected.
+  function isTextModelUnset() {
+    const textCfg = config && config.text;
+    if (window.FirstRun && typeof window.FirstRun.isDefaultTextModel === 'function') {
+      return window.FirstRun.isDefaultTextModel(textCfg);
+    }
+    if (!textCfg || typeof textCfg !== 'object') return true;
+    return !String(textCfg.baseUrl || '').trim()
+      && !String(textCfg.model || '').trim()
+      && !String(textCfg.apiKey || '').trim();
+  }
+
+  function syncCloudQuickPickChips(providerValue) {
+    const strip = document.getElementById('ai-cloud-quick-picks');
+    if (!strip) return;
+    const activeProv = String(providerValue || '').trim();
+    strip.querySelectorAll('.ai-cloud-chip[data-provider]').forEach((chip) => {
+      const matched = chip.getAttribute('data-provider') === activeProv;
+      chip.classList.toggle('active', matched);
+      chip.setAttribute('aria-pressed', matched ? 'true' : 'false');
+    });
+  }
+
+  function setAiSetupIntentUi(intent) {
+    const banner = document.getElementById('ai-setup-intent-banner');
+    const strip = document.getElementById('ai-cloud-quick-picks');
+    if (banner) {
+      if (intent === 'local' || intent === 'cloud') {
+        const key = intent === 'local' ? 'aiSetupBannerLocal' : 'aiSetupBannerCloud';
+        banner.setAttribute('data-i18n', key);
+        banner.textContent = t(key);
+        banner.classList.remove('hidden');
+      } else {
+        banner.removeAttribute('data-i18n');
+        banner.textContent = '';
+        banner.classList.add('hidden');
+      }
+    }
+    if (strip) {
+      const showCloud = intent === 'cloud';
+      strip.classList.toggle('hidden', !showCloud);
+      if (showCloud) {
+        const provSel = document.getElementById('cfg-text-provider');
+        syncCloudQuickPickChips(provSel ? provSel.value : '');
+      } else {
+        syncCloudQuickPickChips('');
+      }
+    }
+  }
+
+  // Settings > AI with the connection card in view: when config.text is unset, 'local' preselects Ollama (filling
+  // its base URL and default models), shows the local setup banner, and focuses #btn-fetch-models; 'cloud' shows
+  // the cloud setup banner and quick-pick provider strip. When config.text is already configured, existing settings
+  // are preserved and the guided banner/strip stay hidden.
   async function openAiModelsSettings(part) {
     closeAskBarForSettings();
     await openSettings('model');
     const provSel = document.getElementById('cfg-text-provider');
+    const unset = isTextModelUnset();
     if (part === 'local' && typeof refreshLiteLocalUi === 'function') {
       refreshLiteLocalUi();
+    }
+    if (unset && part === 'local') {
+      if (provSel) {
+        provSel.value = 'ollama';
+        provSel.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      setAiSetupIntentUi('local');
+    } else if (unset && part === 'cloud') {
+      setAiSetupIntentUi('cloud');
+    } else {
+      setAiSetupIntentUi(null);
     }
     const anchor = (part === 'local' || part === 'cloud')
       ? ((provSel && provSel.closest && provSel.closest('.ai-frame-card')) || provSel || document.getElementById('cfg-base-url'))
@@ -10764,6 +10869,20 @@
     }
     // openSettings() moves focus to its first tab after 50 ms; the field the person asked for gets it after that.
     setTimeout(() => {
+      if (unset && part === 'local') {
+        const fetchBtn = document.getElementById('btn-fetch-models');
+        if (fetchBtn) {
+          fetchBtn.focus({ preventScroll: true });
+          return;
+        }
+      }
+      if (unset && part === 'cloud') {
+        const firstChip = document.querySelector('#ai-cloud-quick-picks .ai-cloud-chip');
+        if (firstChip) {
+          firstChip.focus({ preventScroll: true });
+          return;
+        }
+      }
       let targetId = 'cfg-base-url';
       if (part === 'local') {
         targetId = 'cfg-text-provider';
@@ -11531,7 +11650,10 @@
     if (os === 'windows' || os === 'win32') return 'win';
     if (os === 'darwin' || os === 'linux') return 'unix';
     if (isMac) return 'unix';
-    return (typeof navigator !== 'undefined' && /win/i.test(navigator.platform || navigator.userAgent || '')) ? 'win' : 'unix';
+    if (typeof window !== 'undefined' && window.SykiPlatform && typeof window.SykiPlatform.isWindows === 'boolean') {
+      return window.SykiPlatform.isWindows ? 'win' : 'unix';
+    }
+    return (typeof navigator !== 'undefined' && !!navigator && /win/i.test((navigator.userAgentData && navigator.userAgentData.platform) || navigator.userAgent || '')) ? 'win' : 'unix';
   }
 
   function refreshCommandUserSnippets() {}
@@ -12535,29 +12657,18 @@ OUTPUT FORMAT:
     const anchorId = `[${t('generatingMermaidAnchor')}]`;
 
     const insertPos = selEnd > selStart ? selEnd : editorEl.selectionEnd;
-    editorEl.setSelectionRange(insertPos, insertPos);
-    const insertion = `\n\n${anchorId}\n\n`;
-    insertTextWithUndo(insertion);
-
-    curTab.content = editorEl.value;
-    curTab.isDirty = true;
-    renderTabs();
-    updateLineNumbers();
-    updateStatusBar();
-
     const useSykiDiagram = Boolean(config && config.general && config.general.sykiDiagramEnabled === true && window.SykiDiagram);
-    registerPendingLLMRequest(reqId, {
-      tabId: curTab.id,
-      anchorId: anchorId,
-      persistedText: insertion,
-      persistRestore: '',
-      isSykiDiagram: useSykiDiagram,
-      openPreviewOnComplete: useSykiDiagram,
-      listed: true // in the task panel, where it can be cancelled (listCancellableRequest)
+    insertCancellableLLMAnchor({
+      reqId,
+      anchorId,
+      tab: curTab,
+      selectionStart: insertPos,
+      selectionEnd: insertPos,
+      extraRequestInfo: {
+        isSykiDiagram: useSykiDiagram,
+        openPreviewOnComplete: useSykiDiagram
+      }
     });
-    listCancellableRequest(reqId, anchorId);
-
-    updateLLMIndicator();
 
     const detail = (config.general && config.general.diagramDetail) || 'balanced';
     let detailInstruction = '';
@@ -12721,26 +12832,13 @@ OUTPUT FORMAT:
       insertPos = val.length;
     }
 
-    editorEl.setSelectionRange(insertPos, insertPos);
-    const insertion = `\n\n${anchorId}\n\n`;
-    insertTextWithUndo(insertion);
-
-    curTab.content = editorEl.value;
-    curTab.isDirty = true;
-    renderTabs();
-    updateLineNumbers();
-    updateStatusBar();
-
-    registerPendingLLMRequest(reqId, {
-      tabId: curTab.id,
-      anchorId: anchorId,
-      persistedText: insertion,
-      persistRestore: '',
-      listed: true // in the task panel, where it can be cancelled (listCancellableRequest)
+    insertCancellableLLMAnchor({
+      reqId,
+      anchorId,
+      tab: curTab,
+      selectionStart: insertPos,
+      selectionEnd: insertPos
     });
-    listCancellableRequest(reqId, anchorId);
-
-    updateLLMIndicator();
 
     const defaultStyle = (config.general && config.general.diagramStyle) || 'material';
     const imageGenPrompt = (isMarkdownSource && typeof infoPromptMod.buildMarkdownInfographicPrompt === 'function')
@@ -12818,26 +12916,13 @@ OUTPUT FORMAT:
     const anchorId = `[${t('extractingPromptAnchor')}]`;
 
     const insertPos = Math.min(capturedInsertPos, editorEl.value.length);
-    editorEl.setSelectionRange(insertPos, insertPos);
-    const insertion = `\n\n${anchorId}\n\n`;
-    insertTextWithUndo(insertion);
-
-    curTab.content = editorEl.value;
-    curTab.isDirty = true;
-    renderTabs();
-    updateLineNumbers();
-    updateStatusBar();
-
-    registerPendingLLMRequest(reqId, {
-      tabId: curTab.id,
-      anchorId: anchorId,
-      persistedText: insertion,
-      persistRestore: '',
-      listed: true // in the task panel, where it can be cancelled (listCancellableRequest)
+    insertCancellableLLMAnchor({
+      reqId,
+      anchorId,
+      tab: curTab,
+      selectionStart: insertPos,
+      selectionEnd: insertPos
     });
-    listCancellableRequest(reqId, anchorId);
-
-    updateLLMIndicator();
 
     const defaultStyle = (config.general && config.general.diagramStyle) || 'material';
     const basePrompt = infoPromptMod.buildInfographicImagePrompt(mermaidCode, curTab.content, undefined, defaultStyle);
@@ -14496,7 +14581,17 @@ OUTPUT FORMAT:
     const layoutToolbarHostEl = getLayoutToolbarHostEl();
     const layoutContextHostEl = getLayoutContextHostEl();
     if (!layoutApi || !layoutToolbarHostEl || !layoutContextHostEl) return;
-    const opts = { labels: { up: t('layoutMoveUp'), down: t('layoutMoveDown'), locked: t('layoutAlwaysShown') } };
+    const opts = {
+      labels: {
+        up: t('layoutMoveUp'),
+        down: t('layoutMoveDown'),
+        moveItemUp: t('layoutMoveItemUp'),
+        moveItemDown: t('layoutMoveItemDown'),
+        movedUp: t('layoutMovedUp'),
+        movedDown: t('layoutMovedDown'),
+        locked: t('layoutAlwaysShown')
+      }
+    };
     layoutApi.renderEditor('toolbar', layoutToolbarHostEl, layoutApi.ensureLayout(config, 'toolbar'), opts);
     layoutApi.renderEditor('context', layoutContextHostEl, layoutApi.ensureLayout(config, 'context'), opts);
   }
@@ -14794,7 +14889,7 @@ OUTPUT FORMAT:
     rememberDiskText(tab, res.content); // the tab shows the file as it is now (or is about to): that is what its next save compares with
     if (res.content === tab.content || lfText(res.content) === lfText(tab.content)) return 'unchanged';
     tab.content = res.content;
-    if (tabUndoHistory) tabUndoHistory.syncBaseline(tab.id, tab.content);
+    if (tabUndoHistory) tabUndoHistory.reset(tab.id, tab.content);
     if (activeTabId === tab.id) {
       editorEl.value = res.content;
       updateLineNumbers();
@@ -14859,7 +14954,15 @@ OUTPUT FORMAT:
     if (targetTab) {
       if ((await refreshTabFromDisk(targetTab, data.filePath)) === 'kept') {
         if (data.ocrReplace && data.ocrReplace.marker && typeof targetTab.content === 'string' && targetTab.content.includes(data.ocrReplace.marker)) {
-          targetTab.content = targetTab.content.replace(data.ocrReplace.marker, data.ocrReplace.replacement || '');
+          const prevText = targetTab.content;
+          targetTab.content = prevText.replace(data.ocrReplace.marker, data.ocrReplace.replacement || '');
+          if (tabUndoHistory) {
+            tabUndoHistory.record(targetTab.id, targetTab.content, {
+              prevText: prevText,
+              atomic: true,
+              scrollTop: targetTab.id === activeTabId && editorEl ? (editorEl.scrollTop || 0) : 0,
+            });
+          }
           if (targetTab.id === activeTabId) {
             editorEl.value = targetTab.content;
             updateLineNumbers();
@@ -14869,10 +14972,20 @@ OUTPUT FORMAT:
           return;
         }
         if (data.appendedEntry) {
-          const cur = targetTab.content || '';
-          const sep = cur && !cur.endsWith('\n') ? '\n\n' : (cur ? '\n' : '');
-          targetTab.content = cur + sep + data.appendedEntry;
+          const prevText = targetTab.content || '';
+          const sep = prevText && !prevText.endsWith('\n') ? '\n\n' : (prevText ? '\n' : '');
+          targetTab.content = prevText + sep + data.appendedEntry;
+          if (tabUndoHistory) {
+            tabUndoHistory.record(targetTab.id, targetTab.content, {
+              prevText: prevText,
+              atomic: true,
+              scrollTop: targetTab.id === activeTabId && editorEl ? (editorEl.scrollTop || 0) : 0,
+            });
+          }
           targetTab.isDirty = true;
+          if (targetTab.id === activeTabId && editorEl) {
+            editorEl.value = targetTab.content;
+          }
           selectTab(targetTab.id);
           editorEl.value = targetTab.content;
           updateLineNumbers();
@@ -15675,25 +15788,15 @@ OUTPUT FORMAT:
     const start = editorEl.selectionStart || 0;
     const end = editorEl.selectionEnd || 0;
     const prefix = start > 0 && editorEl.value[start - 1] !== '\n' ? '\n\n' : '';
-    const insertion = `${prefix}${anchorId}\n\n`;
-    editorEl.setSelectionRange(start, end);
-    insertTextWithUndo(insertion, editorEl);
-
-    curTab.content = editorEl.value;
-    curTab.isDirty = true;
-    renderTabs();
-    updateLineNumbers();
-    updateStatusBar();
-
-    registerPendingLLMRequest(reqId, {
-      tabId: curTab.id,
-      anchorId: anchorId,
-      persistedText: insertion,
-      persistRestore: '',
-      listed: true
+    insertCancellableLLMAnchor({
+      reqId,
+      anchorId,
+      tab: curTab,
+      selectionStart: start,
+      selectionEnd: end,
+      prefix,
+      targetEditor: editorEl
     });
-    listCancellableRequest(reqId, anchorId);
-    updateLLMIndicator();
 
     const lang = (config && config.general && config.general.language) || 'ja';
     const clipped = cleaned.length > 12000 ? cleaned.slice(-12000) : cleaned;
@@ -16567,14 +16670,15 @@ OUTPUT FORMAT:
       const item = document.createElement('button');
       item.type = 'button';
       item.className = 'menu-item overflow-menu-item';
-      item.setAttribute('role', 'menuitem');
-      item.setAttribute('data-source-id', srcBtn.id);
+      const isToggle = srcBtn.hasAttribute('aria-pressed');
       const isPressed = srcBtn.getAttribute('aria-pressed') === 'true';
+      item.setAttribute('role', isToggle ? 'menuitemcheckbox' : 'menuitem');
+      item.setAttribute('data-source-id', srcBtn.id);
       if (srcBtn.classList.contains('active') || isPressed) {
         item.classList.add('active');
       }
-      if (srcBtn.hasAttribute('aria-pressed')) {
-        item.setAttribute('aria-pressed', isPressed ? 'true' : 'false');
+      if (isToggle) {
+        item.setAttribute('aria-checked', isPressed ? 'true' : 'false');
       }
       const svg = srcBtn.querySelector('svg');
       if (svg) {
@@ -16703,10 +16807,16 @@ OUTPUT FORMAT:
       row.className = 'status-overflow-row';
       const label = document.createElement('span');
       label.className = 'status-overflow-label';
+      const labelKey = (sourceBtn.id && String(sourceBtn.id).trim())
+        || String(labelText || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+        || 'toggle';
+      const labelId = `status-overflow-label-${labelKey}`;
+      label.id = labelId;
       label.textContent = labelText;
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'status-overflow-action';
+      btn.setAttribute('aria-labelledby', labelId);
       btn.setAttribute('data-source-id', sourceBtn.id);
       const syncBtn = () => {
         btn.textContent = getBtnLabel();
@@ -16740,9 +16850,12 @@ OUTPUT FORMAT:
       row.className = 'status-overflow-row';
       const label = document.createElement('span');
       label.className = 'status-overflow-label';
+      label.id = 'status-overflow-label-zoom';
       label.textContent = 'Zoom';
       const group = document.createElement('div');
       group.className = 'status-overflow-zoom-group';
+      group.setAttribute('role', 'group');
+      group.setAttribute('aria-labelledby', label.id);
 
       const btnOut = document.createElement('button');
       btnOut.type = 'button';
@@ -16763,7 +16876,9 @@ OUTPUT FORMAT:
       btnIn.textContent = '＋';
 
       const syncZoom = () => {
-        btnReset.textContent = (statZoom && statZoom.textContent) || '100%';
+        const pct = (statZoom && statZoom.textContent) || '100%';
+        btnReset.textContent = pct;
+        btnReset.setAttribute('aria-label', `${pct}, Reset zoom to 100%`);
       };
       syncZoom();
       btnOut.onclick = (e) => { e.stopPropagation(); zoomOut(); syncZoom(); };
@@ -16812,9 +16927,12 @@ OUTPUT FORMAT:
       row.className = 'status-overflow-row';
       const label = document.createElement('span');
       label.className = 'status-overflow-label';
+      label.id = 'status-overflow-label-encoding';
       label.textContent = 'Encoding';
       const group = document.createElement('div');
       group.className = 'status-overflow-zoom-group';
+      group.setAttribute('role', 'group');
+      group.setAttribute('aria-labelledby', label.id);
 
       const makeEncBtn = (enc) => {
         const b = document.createElement('button');
@@ -18481,6 +18599,7 @@ OUTPUT FORMAT:
       scrapDirEl.value = (config.scraps && config.scraps.scrapDir) || config.scrap_dir || '~/Documents/syki-sok/scraps';
     }
     if (ctrl) ctrl.open();
+    setAiSetupIntentUi(null);
     if (initialTab) switchSettingsTab(initialTab);
     refreshGhostLocalUi();
     refreshDecisionLocalUi();
@@ -18995,7 +19114,25 @@ OUTPUT FORMAT:
         if (!thinkingProviderEl || thinkingProviderEl.value === 'inherit') {
           updateModelSuggestionsList(preset.models, 'thinking-model-suggestions');
         }
+        syncCloudQuickPickChips(val);
         debouncedUpdateLLMProviderDetection();
+      });
+    }
+    const quickPicksEl = document.getElementById('ai-cloud-quick-picks');
+    if (quickPicksEl && !quickPicksEl.dataset.bound) {
+      quickPicksEl.dataset.bound = '1';
+      quickPicksEl.addEventListener('click', (e) => {
+        const chip = e.target && e.target.closest ? e.target.closest('.ai-cloud-chip[data-provider]') : null;
+        if (!chip) return;
+        const provider = chip.getAttribute('data-provider');
+        const provSel = document.getElementById('cfg-text-provider');
+        if (provSel && provider) {
+          provSel.value = provider;
+          provSel.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        syncCloudQuickPickChips(provider);
+        const keyInput = document.getElementById('cfg-api-key');
+        if (keyInput) keyInput.focus();
       });
     }
     bindTierProviderSelect('cfg-fast-provider', 'cfg-fast-url', 'cfg-fast-model', 'cfg-fast-key', 'fast-model-suggestions', 'fastModel');
@@ -20168,26 +20305,193 @@ OUTPUT FORMAT:
 
   // Session Management (Unsaved documents & Tabs Persistence)
   let sessionSaveTimer = null;
-  // Per-tab JSON fragment cache used by getSessionDataJson: when none of the fields
-  // that go into a tab's session entry changed since the last save, its previous
-  // JSON fragment is reused instead of being re-escaped by JSON.stringify. This
-  // matters because `content` can be tens of MB for a huge note, and otherwise every
-  // debounced save (triggered by typing in ANY tab) re-stringifies every open tab.
+  const SESSION_FORMAT_VERSION = 2;
+  // Per-tab JSON fragment cache used by legacy getSessionDataJson fallback.
   const sessionTabFragmentCache = new WeakMap();
+  // Per-tab content revision tracker: O(1) reference comparison on persistedContent(t)
+  // bumps contentRev only when the tab's persisted content actually changes.
+  const tabContentTracker = new WeakMap();
+  // Map<tabId, contentRev> acknowledged as persisted in backend session-buffers/.
+  const acknowledgedBufferRevs = new Map();
+  // Deduplicates concurrent disk rehydration reads for clean file-backed tabs.
+  const diskHydrationInFlight = new Map();
 
   function syncActiveEditorsIntoTabs() {
     const primaryTab = getTab(activeTabId);
-    if (primaryTab && editorEl) {
+    if (primaryTab && editorEl && !primaryTab.needsDiskHydration) {
       primaryTab.content = editorEl.value;
       primaryTab.cursorPos = editorEl.selectionStart;
     }
     if (isSplitMode && secondaryTabId && secondaryViewMode === 'editor' && editorSecondary) {
       const secTab = getTab(secondaryTabId);
-      if (secTab) {
+      if (secTab && !secTab.needsDiskHydration) {
         secTab.content = editorSecondary.value;
         secTab.cursorPos = editorSecondary.selectionStart;
       }
     }
+  }
+
+  function shouldPersistTabBuffer(tab) {
+    return !!(tab && (tab.isDirty === true || !tab.path));
+  }
+
+  function syncTabContentRev(tab) {
+    const content = persistedContent(tab);
+    const tracked = tabContentTracker.get(tab);
+    if (!tracked) {
+      const initialRev = Number.isInteger(tab.contentRev) && tab.contentRev > 0 ? tab.contentRev : 1;
+      tab.contentRev = initialRev;
+      tabContentTracker.set(tab, { lastContent: content, contentRev: initialRev });
+      return { content, contentRev: initialRev };
+    }
+    if (tracked.lastContent !== content) {
+      tracked.contentRev += 1;
+      tracked.lastContent = content;
+    }
+    tab.contentRev = tracked.contentRev;
+    return { content, contentRev: tracked.contentRev };
+  }
+
+  function buildSessionManifestTab(tab, includeContent) {
+    const hasBuffer = shouldPersistTabBuffer(tab);
+    let content = '';
+    let contentRev = Number.isInteger(tab.contentRev) && tab.contentRev >= 0 ? tab.contentRev : 0;
+    if (hasBuffer || includeContent) {
+      const synced = syncTabContentRev(tab);
+      content = typeof synced.content === 'string' ? synced.content : '';
+      contentRev = synced.contentRev;
+    }
+    const entry = {
+      id: tab.id,
+      title: tab.title,
+      path: tab.path,
+      isDirty: tab.isDirty,
+      encoding: tab.encoding,
+      cursorPos: tab.cursorPos,
+      diskSig: tab.diskSig,
+      eol: tab.eol,
+      contentRev: contentRev,
+      hasBuffer: hasBuffer
+    };
+    if (includeContent) {
+      entry.content = content;
+    }
+    return entry;
+  }
+
+  function buildCompactSessionManifest(includeContentPredicate) {
+    return {
+      version: SESSION_FORMAT_VERSION,
+      activeTabId: activeTabId,
+      tabCounter: tabCounter,
+      isSplitMode: !!isSplitMode,
+      secondaryTabId: secondaryTabId || null,
+      secondaryViewMode: secondaryViewMode || 'editor',
+      activePane: activePane || 'primary',
+      isPreviewMode: !!isPreviewMode,
+      closedTabs: closedTabs,
+      recentFiles: recentFiles,
+      tabs: tabs.map((tab) => buildSessionManifestTab(tab, !!(includeContentPredicate && includeContentPredicate(tab))))
+    };
+  }
+
+  // Compact localStorage snapshot: manifest metadata + content ONLY for the active pane
+  // (and secondary pane when split) so first paint stays synchronous without writing
+  // multi-MB background tabs to localStorage.
+  function buildLocalSessionJson() {
+    syncActiveEditorsIntoTabs();
+    const manifest = buildCompactSessionManifest((tab) => {
+      if (tab.id === activeTabId) return !tab.needsDiskHydration;
+      if (isSplitMode && secondaryTabId && tab.id === secondaryTabId) return !tab.needsDiskHydration;
+      return false;
+    });
+    return JSON.stringify(manifest);
+  }
+
+  // Incremental delta payload for saveSessionDelta / saveSessionDeltaSync:
+  // sends the compact manifest, persistedContent(t) ONLY for dirty/untitled tabs whose
+  // contentRev changed since the last acknowledged save, and removeBuffers for closed
+  // or newly clean tabs.
+  function buildSessionDeltaPayload() {
+    syncActiveEditorsIntoTabs();
+    const buffers = Object.create(null);
+    const sentBufferRevs = [];
+    const liveBufferIds = new Set();
+
+    for (let i = 0; i < tabs.length; i++) {
+      const tab = tabs[i];
+      if (!shouldPersistTabBuffer(tab)) continue;
+      liveBufferIds.add(tab.id);
+      const { content, contentRev } = syncTabContentRev(tab);
+      if (acknowledgedBufferRevs.get(tab.id) !== contentRev) {
+        buffers[tab.id] = typeof content === 'string' ? content : '';
+        sentBufferRevs.push([tab.id, contentRev]);
+      }
+    }
+
+    const removeBuffers = [];
+    for (const prevId of acknowledgedBufferRevs.keys()) {
+      if (!liveBufferIds.has(prevId)) {
+        removeBuffers.push(prevId);
+      }
+    }
+
+    const manifest = buildCompactSessionManifest(() => false);
+    return {
+      deltaJson: JSON.stringify({
+        manifest: manifest,
+        buffers: buffers,
+        removeBuffers: removeBuffers
+      }),
+      sentBufferRevs: sentBufferRevs,
+      removeBuffers: removeBuffers
+    };
+  }
+
+  function commitAcknowledgedDelta(sentBufferRevs, removeBuffers) {
+    for (let i = 0; i < sentBufferRevs.length; i++) {
+      const [id, rev] = sentBufferRevs[i];
+      const prev = acknowledgedBufferRevs.get(id);
+      if (prev === undefined || rev > prev) {
+        acknowledgedBufferRevs.set(id, rev);
+      }
+    }
+    for (let i = 0; i < removeBuffers.length; i++) {
+      acknowledgedBufferRevs.delete(removeBuffers[i]);
+    }
+  }
+
+  function seedAcknowledgedBuffersFromBackend(sessionData) {
+    acknowledgedBufferRevs.clear();
+    if (!sessionData || sessionData.version !== SESSION_FORMAT_VERSION || !Array.isArray(sessionData.tabs)) {
+      return;
+    }
+    for (let i = 0; i < sessionData.tabs.length; i++) {
+      const rawTab = sessionData.tabs[i];
+      if (!rawTab || rawTab.hasBuffer !== true || typeof rawTab.id !== 'string') continue;
+      const liveTab = getTab(rawTab.id);
+      if (!liveTab || !shouldPersistTabBuffer(liveTab)) continue;
+      const rev = Number.isInteger(rawTab.contentRev) && rawTab.contentRev > 0 ? rawTab.contentRev : 1;
+      liveTab.contentRev = rev;
+      tabContentTracker.set(liveTab, { lastContent: persistedContent(liveTab), contentRev: rev });
+      acknowledgedBufferRevs.set(liveTab.id, rev);
+    }
+  }
+
+  function cancelPendingSessionSaveTimer() {
+    if (sessionSaveTimer) {
+      clearTimeout(sessionSaveTimer);
+      sessionSaveTimer = null;
+    }
+    sessionSaveAskedAt = 0;
+  }
+
+  function writeLocalSessionCache() {
+    const localJson = buildLocalSessionJson();
+    try {
+      localStorage.setItem('syki_session_v1', localJson);
+    } catch (e) {}
+    return localJson;
   }
 
   function getSessionData() {
@@ -20297,25 +20601,99 @@ OUTPUT FORMAT:
     const delay = Math.max(0, Math.min(1000, 5000 - (now - sessionSaveAskedAt)));
     sessionSaveTimer = setTimeout(() => {
       sessionSaveAskedAt = 0;
+      sessionSaveTimer = null;
       savePersistentSession();
     }, delay);
   }
 
   async function savePersistentSession() {
     if (isSecondaryWindow || config.general.restoreSession === false) return;
-    const jsonStr = getSessionDataJson();
+    cancelPendingSessionSaveTimer();
+    writeLocalSessionCache();
 
-    try {
-      localStorage.setItem('syki_session_v1', jsonStr);
-    } catch (e) {}
+    if (window.backend && typeof window.backend.saveSessionDelta === 'function') {
+      const { deltaJson, sentBufferRevs, removeBuffers } = buildSessionDeltaPayload();
+      try {
+        await window.backend.saveSessionDelta(deltaJson);
+        commitAcknowledgedDelta(sentBufferRevs, removeBuffers);
+      } catch (e) {
+        console.warn('Failed to save session delta to backend:', e);
+      }
+      return;
+    }
 
     if (window.backend && window.backend.saveSession) {
       try {
-        await window.backend.saveSession(jsonStr);
+        await window.backend.saveSession(getSessionDataJson());
       } catch (e) {
         console.warn('Failed to save session to backend:', e);
       }
     }
+  }
+
+  function flushSessionSaveSync() {
+    if (isSecondaryWindow || config.general.restoreSession === false) return;
+    cancelPendingSessionSaveTimer();
+    writeLocalSessionCache();
+
+    if (window.backend && (typeof window.backend.saveSessionDeltaSync === 'function' || typeof window.backend.saveSessionDelta === 'function')) {
+      const { deltaJson, sentBufferRevs, removeBuffers } = buildSessionDeltaPayload();
+      if (typeof window.backend.saveSessionDeltaSync === 'function') {
+        window.backend.saveSessionDeltaSync(deltaJson);
+      } else {
+        window.backend.saveSessionDelta(deltaJson);
+      }
+      commitAcknowledgedDelta(sentBufferRevs, removeBuffers);
+      return;
+    }
+
+    const jsonStr = getSessionDataJson();
+    if (window.backend && window.backend.saveSessionSync) {
+      window.backend.saveSessionSync(jsonStr);
+    } else if (window.backend && window.backend.saveSession) {
+      window.backend.saveSession(jsonStr);
+    }
+  }
+
+  window.__sykiBeforeQuit = flushSessionSaveSync;
+
+  async function hydrateTabFromDisk(tab) {
+    if (!tab || !tab.needsDiskHydration || !tab.path) return false;
+    if (!window.backend || typeof window.backend.readFileByPath !== 'function') return false;
+    if (diskHydrationInFlight.has(tab.id)) return diskHydrationInFlight.get(tab.id);
+    const task = (async () => {
+      try {
+        const res = await window.backend.readFileByPath(tab.path);
+        if (getTab(tab.id) !== tab || !tab.needsDiskHydration) return false;
+        if (!res || typeof res.content !== 'string') return false;
+        if (tab.isDirty) {
+          tab.needsDiskHydration = false;
+          return false;
+        }
+        const prevSig = tab.diskSig || '';
+        tab.content = res.content;
+        tab.needsDiskHydration = false;
+        tab.cursorPos = Math.min(Math.max(0, Number.isFinite(tab.cursorPos) ? tab.cursorPos : 0), res.content.length);
+        rememberDiskText(tab, res.content, res.content);
+        if (tabUndoHistory) tabUndoHistory.syncBaseline(tab.id, tab.content);
+        if (activeTabId === tab.id && editorEl) {
+          editorEl.value = res.content;
+          editorEl.selectionStart = editorEl.selectionEnd = tab.cursorPos;
+          cachedLineCount = 0;
+          updateLineNumbers();
+          updateStatusBar();
+          if (isPreviewMode) renderPreview();
+        }
+        if (isSplitMode && secondaryTabId === tab.id) updateSecondaryPane();
+        return !!(prevSig && tab.diskSig && prevSig !== tab.diskSig);
+      } catch (_) {
+        return false;
+      } finally {
+        diskHydrationInFlight.delete(tab.id);
+      }
+    })();
+    diskHydrationInFlight.set(tab.id, task);
+    return task;
   }
 
   // The tabs of a saved session, made safe to use. session.json / localStorage are read back after a downgrade, a hand edit or a
@@ -20333,16 +20711,24 @@ OUTPUT FORMAT:
       while (!id || seen.has(id)) id = genReqId('tab_');
       seen.add(id);
       const path = typeof r.path === 'string' ? r.path : '';
-      const content = typeof r.content === 'string' ? r.content : '';
+      const hasContent = typeof r.content === 'string';
+      const content = hasContent ? r.content : '';
+      const isDirty = r.isDirty === true;
+      const needsDiskHydration = !!(path && !isDirty && !hasContent);
+      const cursorPos = Number.isFinite(r.cursorPos)
+        ? (needsDiskHydration ? Math.max(0, Math.floor(r.cursorPos)) : Math.min(Math.max(0, Math.floor(r.cursorPos)), content.length))
+        : content.length;
       const tab = {
         id: id,
         title: (typeof r.title === 'string' && r.title) || path.split(/[\\/]/).pop() || `${t('untitled')}.md`,
         path: path,
         content: content,
-        isDirty: r.isDirty === true,
+        isDirty: isDirty,
         encoding: (typeof r.encoding === 'string' && r.encoding) || 'UTF-8',
-        cursorPos: Number.isFinite(r.cursorPos) ? Math.min(Math.max(0, Math.floor(r.cursorPos)), content.length) : content.length
+        cursorPos: cursorPos
       };
+      if (needsDiskHydration) tab.needsDiskHydration = true;
+      if (Number.isInteger(r.contentRev) && r.contentRev >= 0) tab.contentRev = r.contentRev;
       if (typeof r.diskSig === 'string') tab.diskSig = r.diskSig;
       if (typeof r.eol === 'string') tab.eol = r.eol;
       if (r.isAutoTitle === true) tab.isAutoTitle = true; // written by older versions; the current session format leaves it out
@@ -20408,7 +20794,13 @@ OUTPUT FORMAT:
       if (!a.tabs || !b.tabs || a.tabs.length !== b.tabs.length) return false;
       if (String(a.activeTabId || '') !== String(b.activeTabId || '')) return false;
       for (let i = 0; i < a.tabs.length; i++) {
-        if (a.tabs[i].id !== b.tabs[i].id || a.tabs[i].content !== b.tabs[i].content || a.tabs[i].path !== b.tabs[i].path) {
+        if (
+          a.tabs[i].id !== b.tabs[i].id ||
+          typeof a.tabs[i].content !== typeof b.tabs[i].content ||
+          a.tabs[i].content !== b.tabs[i].content ||
+          a.tabs[i].path !== b.tabs[i].path ||
+          !!a.tabs[i].isDirty !== !!b.tabs[i].isDirty
+        ) {
           return false;
         }
       }
@@ -20433,17 +20825,7 @@ OUTPUT FORMAT:
 
   // Save session on window close or tab visibility change
   window.addEventListener('beforeunload', () => {
-    if (!isSecondaryWindow && config.general.restoreSession !== false) {
-      const jsonStr = getSessionDataJson();
-      try {
-        localStorage.setItem('syki_session_v1', jsonStr);
-      } catch (e) {}
-      if (window.backend && window.backend.saveSessionSync) {
-        window.backend.saveSessionSync(jsonStr);
-      } else if (window.backend && window.backend.saveSession) {
-        window.backend.saveSession(jsonStr);
-      }
-    }
+    flushSessionSaveSync();
   });
 
   document.addEventListener('visibilitychange', () => {
@@ -20760,7 +21142,9 @@ OUTPUT FORMAT:
       search: shortcut('searchScraps'),
       preview: shortcut('togglePreview'),
       save: shortcut('saveFile'),
-      scrapDir: (config.scraps && config.scraps.scrapDir) || ''
+      scrapDir: (config.scraps && config.scraps.scrapDir) || '',
+      tabGeneral: t('tabGeneral'),
+      tabModel: t('tabModel')
     };
   }
 
@@ -21063,9 +21447,9 @@ OUTPUT FORMAT:
           if (backendSessionStr) {
             backendSessionFound = true;
             if (restored && (backendSessionStr === lastRestoredSessionRaw || isEquivalentSession(backendSessionStr, lastRestoredSessionRaw))) {
-              // Local session matches open tabs; skip redundant DOM rebuild, but still sync history if raw JSON differs.
+              // Local session matches open tabs; skip redundant DOM rebuild, but still sync history & acks.
+              const backendData = JSON.parse(backendSessionStr);
               if (backendSessionStr !== lastRestoredSessionRaw) {
-                const backendData = JSON.parse(backendSessionStr);
                 if (backendData && typeof backendData === 'object') {
                   if (window.TabStrip && typeof window.TabStrip.normalizeClosedTabs === 'function') {
                     closedTabs = window.TabStrip.normalizeClosedTabs(backendData.closedTabs);
@@ -21076,10 +21460,25 @@ OUTPUT FORMAT:
                 }
                 lastRestoredSessionRaw = backendSessionStr;
               }
+              seedAcknowledgedBuffersFromBackend(backendData);
             } else {
               const sessionData = JSON.parse(backendSessionStr);
               if (sessionData && Array.isArray(sessionData.tabs) && sessionData.tabs.length > 0) {
+                // Preserve already-painted localStorage content for clean file-backed tabs
+                // when backend manifest intentionally omitted their content.
+                if (restored && Array.isArray(tabs) && tabs.length > 0) {
+                  const localById = new Map(tabs.map((lt) => [lt.id, lt]));
+                  for (let i = 0; i < sessionData.tabs.length; i++) {
+                    const bt = sessionData.tabs[i];
+                    if (!bt || typeof bt.content === 'string' || !bt.path || bt.isDirty === true) continue;
+                    const lt = localById.get(String(bt.id));
+                    if (lt && !lt.needsDiskHydration && lt.path === bt.path && (!bt.diskSig || lt.diskSig === bt.diskSig)) {
+                      bt.content = lt.content;
+                    }
+                  }
+                }
                 restoreSessionFromData(sessionData);
+                seedAcknowledgedBuffersFromBackend(sessionData);
                 lastRestoredSessionRaw = backendSessionStr;
                 focusEditorAtEnd(true);
               }
@@ -21813,7 +22212,7 @@ OUTPUT FORMAT:
     rememberDiskText(tab, text, rawText);
     if (same(tab.content)) return 'unchanged';
     tab.content = text;
-    if (tabUndoHistory) tabUndoHistory.syncBaseline(tab.id, tab.content);
+    if (tabUndoHistory) tabUndoHistory.reset(tab.id, tab.content);
     if (activeTabId === tab.id && editorEl) {
       const caret = Math.min(editorEl.selectionStart, text.length);
       editorEl.value = text;
@@ -21844,6 +22243,25 @@ OUTPUT FORMAT:
   // file changed under it: see flagDiskConflict) or '' (the file is what the tab knows, or nothing can be told).
   function reconcileWithDisk(tab, res) {
     if (!window.DiskSync || !res || typeof res.content !== 'string') return '';
+    if (tab.needsDiskHydration && !tab.isDirty) {
+      const prevSig = tab.diskSig || '';
+      const newSig = window.DiskSync.sum(res.content);
+      tab.content = res.content;
+      tab.needsDiskHydration = false;
+      tab.cursorPos = Math.min(Math.max(0, Number.isFinite(tab.cursorPos) ? tab.cursorPos : 0), res.content.length);
+      rememberDiskText(tab, res.content, res.content);
+      if (tabUndoHistory) tabUndoHistory.syncBaseline(tab.id, tab.content);
+      if (activeTabId === tab.id && editorEl) {
+        editorEl.value = res.content;
+        editorEl.selectionStart = editorEl.selectionEnd = tab.cursorPos;
+        cachedLineCount = 0;
+        updateLineNumbers();
+        updateStatusBar();
+        if (isPreviewMode) renderPreview();
+      }
+      if (isSplitMode && secondaryTabId === tab.id) updateSecondaryPane();
+      return (prevSig && prevSig !== newSig) ? 'refreshed' : '';
+    }
     const plan = window.DiskSync.planExternalChange({
       tabSig: tab.diskSig,
       diskSig: window.DiskSync.sum(res.content),
@@ -21905,6 +22323,7 @@ OUTPUT FORMAT:
   // True when a tab holds text that is not in its file: it is marked unsaved, or (the tab on screen) the editor differs from the tab.
   function tabHasUnsavedText(tab) {
     if (tab.isDirty) return true;
+    if (tab.needsDiskHydration) return false;
     if (tab.id !== activeTabId || !editorEl) return false;
     const live = editorEl.value;
     return live !== tab.content && lfText(live) !== lfText(tab.content); // the plain comparison first: a big note is scanned only when it differs

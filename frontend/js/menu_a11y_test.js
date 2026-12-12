@@ -316,4 +316,64 @@ test('header-overflow-menu syncs aria-expanded on #btn-header-overflow and suppo
   assert.strictEqual(doc.activeElement, trigger);
 });
 
+test('syncMenu and openMenu preserve menuitemcheckbox, menuitemradio, aria-checked, and keyboard navigation in header-overflow-menu', () => {
+  const doc = makeFakeDoc('en');
+  const trigger = doc.makeEl('button', 'btn-header-overflow', { attrs: { 'aria-expanded': 'false' } });
+  const overflowMenu = doc.makeEl('div', 'header-overflow-menu', { classes: ['hidden'] });
+  const mkOverflowItem = (label, attrs = {}, classes = []) => {
+    const item = doc.makeEl('button', '', { classes: ['menu-item', 'overflow-menu-item', ...classes], attrs });
+    item.appendChild(doc.makeEl('svg', '', { classes: ['menu-icon'] }));
+    item.appendChild(doc.makeEl('span', '', { classes: ['menu-label', 'overflow-menu-label'], text: label }));
+    return item;
+  };
+  const iPreview = mkOverflowItem('Toggle Preview');
+  const iFullscreen = mkOverflowItem('Full screen', { role: 'menuitemcheckbox', 'aria-checked': 'false' });
+  const iCheckedRadio = mkOverflowItem('Compact Density', { role: 'menuitemradio', 'aria-checked': 'true' }, ['active']);
+  const iLegacyRole = mkOverflowItem('Settings', { role: 'button' });
+  [iPreview, iFullscreen, iCheckedRadio, iLegacyRole].forEach((el) => overflowMenu.appendChild(el));
+
+  MenuA11y.init(doc);
+  assert.strictEqual(iPreview.getAttribute('role'), 'menuitem');
+  assert.strictEqual(iFullscreen.getAttribute('role'), 'menuitemcheckbox');
+  assert.strictEqual(iFullscreen.getAttribute('aria-checked'), 'false');
+  assert.strictEqual(iFullscreen.getAttribute('aria-pressed'), null);
+  assert.strictEqual(iCheckedRadio.getAttribute('role'), 'menuitemradio');
+  assert.strictEqual(iCheckedRadio.getAttribute('aria-checked'), 'true');
+  assert.strictEqual(iLegacyRole.getAttribute('role'), 'menuitem');
+
+  trigger.focus();
+  MenuA11y.openMenu(overflowMenu, { doc, opener: trigger });
+  assert.strictEqual(doc.activeElement, iPreview);
+  assert.strictEqual(iFullscreen.getAttribute('role'), 'menuitemcheckbox');
+  assert.strictEqual(iFullscreen.getAttribute('aria-checked'), 'false');
+  assert.strictEqual(iCheckedRadio.getAttribute('role'), 'menuitemradio');
+  assert.strictEqual(iCheckedRadio.getAttribute('aria-checked'), 'true');
+
+  // Re-syncing while open (e.g. during viewport resize) preserves roles and checked state
+  iFullscreen.setAttribute('aria-checked', 'true');
+  MenuA11y.syncMenu(overflowMenu, doc);
+  assert.strictEqual(iFullscreen.getAttribute('role'), 'menuitemcheckbox');
+  assert.strictEqual(iFullscreen.getAttribute('aria-checked'), 'true');
+  assert.strictEqual(iCheckedRadio.getAttribute('role'), 'menuitemradio');
+  assert.strictEqual(iCheckedRadio.getAttribute('aria-checked'), 'true');
+
+  // Keyboard navigation traverses menuitem, menuitemcheckbox, and menuitemradio seamlessly
+  overflowMenu.dispatchKey('ArrowDown');
+  assert.strictEqual(doc.activeElement, iFullscreen);
+  overflowMenu.dispatchKey(' ');
+  assert.strictEqual(iFullscreen.clicked, 1);
+
+  overflowMenu.dispatchKey('ArrowDown');
+  assert.strictEqual(doc.activeElement, iCheckedRadio);
+  overflowMenu.dispatchKey('Enter');
+  assert.strictEqual(iCheckedRadio.clicked, 1);
+
+  overflowMenu.dispatchKey('ArrowDown');
+  assert.strictEqual(doc.activeElement, iLegacyRole);
+
+  overflowMenu.dispatchKey('Escape');
+  assert.strictEqual(overflowMenu.classList.contains('hidden'), true);
+  assert.strictEqual(doc.activeElement, trigger);
+});
+
 console.log(`\nmenu_a11y_test: ${passed} passed`);
