@@ -1442,6 +1442,9 @@
             if (typeof window.PreviewMarkdown.installHeadingAnchorRules === 'function') {
               window.PreviewMarkdown.installHeadingAnchorRules(mdInstance);
             }
+            if (typeof window.PreviewMarkdown.installCjkEmphasisRules === 'function') {
+              window.PreviewMarkdown.installCjkEmphasisRules(mdInstance);
+            }
           }
         }
         rendererLibsLoaded = true;

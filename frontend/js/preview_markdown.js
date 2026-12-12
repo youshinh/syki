@@ -502,10 +502,61 @@
     }
   }
 
+  // ---- CJK-friendly emphasis (* / **) rules ------------------------------------------------
+  // CommonMark's strict flanking-delimiter rules prevent `**` / `*` from opening or closing when
+  // adjacent to CJK punctuation (e.g. `あいう**テスト（括弧）**えお`, `あいう**「テスト」**えお`,
+  // `あいう**テスト。**えお`). Relax only `*` delimiters touching non-space CJK characters while
+  // preserving whitespace guards so `2 * 3 * 4` and code spans stay untouched.
+  function isCjkNonSpaceCode(code) {
+    return (
+      (code >= 0x3001 && code <= 0x30FF) ||
+      (code >= 0x31F0 && code <= 0x31FF) ||
+      (code >= 0x3400 && code <= 0x4DBF) ||
+      (code >= 0x4E00 && code <= 0x9FFF) ||
+      (code >= 0xF900 && code <= 0xFAFF) ||
+      (code >= 0xFF01 && code <= 0xFF60) ||
+      (code >= 0xFF61 && code <= 0xFF9F) ||
+      (code >= 0xAC00 && code <= 0xD7AF)
+    );
+  }
+
+  function installCjkEmphasisRules(md) {
+    if (!md || !md.inline || !md.inline.State || !md.inline.State.prototype) return;
+    const proto = md.inline.State.prototype;
+    if (proto.__sykiCjkEmphasisRules) return;
+    proto.__sykiCjkEmphasisRules = true;
+
+    const origScanDelims = proto.scanDelims;
+    const isSpace = md.utils && typeof md.utils.isWhiteSpace === 'function'
+      ? md.utils.isWhiteSpace
+      : function (c) { return c === 0x20 || c === 0x09 || c === 0x3000; };
+
+    proto.scanDelims = function (start, canSplitWord) {
+      const res = origScanDelims.call(this, start, canSplitWord);
+      if (!canSplitWord || !res || res.length <= 0) return res;
+      if (this.src.charCodeAt(start) !== 0x2A) return res;
+
+      const lastChar = start > 0 ? this.src.charCodeAt(start - 1) : 0x20;
+      const nextPos = start + res.length;
+      const nextChar = nextPos < this.posMax ? this.src.charCodeAt(nextPos) : 0x20;
+      const lastIsSpace = isSpace(lastChar) || lastChar === 0x0A || lastChar === 0x0D;
+      const nextIsSpace = isSpace(nextChar) || nextChar === 0x0A || nextChar === 0x0D;
+
+      if (!res.can_open && !nextIsSpace && (isCjkNonSpaceCode(lastChar) || isCjkNonSpaceCode(nextChar))) {
+        res.can_open = true;
+      }
+      if (!res.can_close && !lastIsSpace && (isCjkNonSpaceCode(lastChar) || isCjkNonSpaceCode(nextChar))) {
+        res.can_close = true;
+      }
+      return res;
+    };
+  }
+
   const api = {
     installMathRules: installMathRules,
     installFootnoteRules: installFootnoteRules,
     installHeadingAnchorRules: installHeadingAnchorRules,
+    installCjkEmphasisRules: installCjkEmphasisRules,
     deduplicateHeadingIds: deduplicateHeadingIds,
     slugifyHeading: slugifyHeading,
     createSlugger: createSlugger,

@@ -63,7 +63,7 @@ export default {
     const css = (selector, prop) => s.ev(`getComputedStyle(document.querySelector(${JSON.stringify(selector)}))[${JSON.stringify(prop)}]`);
     const panelShown = () => s.ev("!document.getElementById('print-modal').classList.contains('hidden')");
     const calls = (fn) => s.ev(`window.__docshot.calls.filter(function (c) { return c.fn === ${JSON.stringify(fn)}; }).length`);
-    const panelReady = "!document.getElementById('print-modal').classList.contains('hidden') && !!document.querySelector('#print-stage embed')";
+    const panelReady = "!document.getElementById('print-modal').classList.contains('hidden') && !!document.querySelector('#print-stage iframe.print-embed')";
 
     t.step('in the editor there is no printer button, and nothing of the print code is loaded');
     assert.equal(await display('btn-preview-print'), 'none');
@@ -136,7 +136,7 @@ export default {
     assert.equal(await panelShown(), false);
     assert.equal(await tones(), 'dark', 'the diagram is back in its tone');
     assert.equal(await s.ev("document.querySelectorAll('#preview-pane pre.mermaid-card .mermaid-tone-btn').length"), 1, 'with its own tone button');
-    assert.equal(await s.ev("document.querySelectorAll('#print-stage embed').length"), 0, 'the viewer is taken out of the page');
+    assert.equal(await s.ev("document.querySelectorAll('#print-stage iframe.print-embed').length"), 0, 'the viewer is taken out of the page');
     assert.equal(await calls('printPreviewClose'), 1, 'the backend forgot the PDF');
     assert.equal(await s.ev("document.getElementById('btn-preview-print').disabled"), false);
 

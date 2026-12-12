@@ -460,4 +460,20 @@ class MockDocument {
   assert.ok(!html.includes('<script>alert(1)</script>'), 'Raw script tag must remain escaped');
 })();
 
+// ---- CJK-friendly emphasis (** / *) around Japanese punctuation ----
+{
+  const md = newMd();
+  PM.installCjkEmphasisRules(md);
+  assert.strictEqual(md.renderInline('あいう**太字テスト**えお'), 'あいう<strong>太字テスト</strong>えお');
+  assert.strictEqual(md.renderInline('あいう**テスト（括弧）**えお'), 'あいう<strong>テスト（括弧）</strong>えお');
+  assert.strictEqual(md.renderInline('あいう**「テスト」**えお'), 'あいう<strong>「テスト」</strong>えお');
+  assert.strictEqual(md.renderInline('あいう**テスト。**えお'), 'あいう<strong>テスト。</strong>えお');
+  assert.strictEqual(md.renderInline('Hello**「テスト」**World'), 'Hello<strong>「テスト」</strong>World');
+  assert.strictEqual(md.renderInline('あいう*「斜体」*えお'), 'あいう<em>「斜体」</em>えお');
+  assert.strictEqual(md.renderInline('あいう**テスト（括弧）**えお → (** のまま)'), 'あいう<strong>テスト（括弧）</strong>えお → (** のまま)');
+  assert.strictEqual(md.renderInline('2 * 3 * 4'), '2 * 3 * 4');
+  assert.strictEqual(md.renderInline('あ　**テスト**　い'), 'あ　<strong>テスト</strong>　い');
+  assert.strictEqual(md.renderInline('`**テスト。**`'), '<code>**テスト。**</code>');
+}
+
 console.log('preview_markdown tests passed');
