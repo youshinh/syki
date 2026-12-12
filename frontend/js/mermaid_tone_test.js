@@ -234,4 +234,108 @@ const MT = require('./mermaid_tone.js');
   assert.ok(!/\bunescape\s*\(/.test(appSrc), 'app.js must not call deprecated unescape()');
 })();
 
+
+(function testPreviewDirectionTextBackgroundControls() {
+  // Flow direction helpers
+  assert.strictEqual(MT.normalizeFlowDirection('LR'), 'LR');
+  assert.strictEqual(MT.normalizeFlowDirection('tb'), 'TD');
+  assert.strictEqual(MT.normalizeFlowDirection('invalid'), 'auto');
+  assert.strictEqual(MT.flipFlowDirection('auto', 'TD'), 'LR');
+  assert.strictEqual(MT.flipFlowDirection('LR', 'TD'), 'TD');
+  assert.strictEqual(MT.detectFlowDirection('flowchart TD\n  A --> B'), 'TD');
+  assert.strictEqual(MT.isFlowchartSource('graph LR\n  A --> B'), true);
+  assert.strictEqual(MT.isFlowchartSource('sequenceDiagram\n  A->>B: hi'), false);
+  assert.strictEqual(
+    MT.applyFlowDirection('flowchart TD\n  A --> B', 'LR'),
+    'flowchart LR\n  A --> B'
+  );
+  assert.strictEqual(
+    MT.applyFlowDirection('sequenceDiagram\n  A->>B: hi', 'LR'),
+    'sequenceDiagram\n  A->>B: hi'
+  );
+
+  // Text style cycling & mermaidConfig integration
+  assert.strictEqual(MT.cycleTextStyle('default'), 'large');
+  assert.strictEqual(MT.cycleTextStyle('large'), 'bold');
+  assert.strictEqual(MT.cycleTextStyle('bold'), 'mono');
+  assert.strictEqual(MT.cycleTextStyle('mono'), 'accent');
+  assert.strictEqual(MT.cycleTextStyle('accent'), 'default');
+
+  const cfgLarge = MT.mermaidConfig('light', null, 'paper', { textStyle: 'large', bgStyle: 'light' });
+  assert.strictEqual(cfgLarge.theme, 'default');
+  assert.strictEqual(cfgLarge.themeVariables.fontSize, '18px');
+
+  const cfgGridOnDark = MT.mermaidConfig('dark', null, 'ink', { textStyle: 'mono', bgStyle: 'grid' });
+  assert.strictEqual(cfgGridOnDark.theme, 'default', 'grid background uses readable light diagram theme');
+  assert.ok(cfgGridOnDark.themeVariables.fontFamily.includes('monospace'));
+
+  // Background style cycling & cardClasses
+  assert.strictEqual(MT.cycleBgStyle('auto'), 'light');
+  assert.strictEqual(MT.cycleBgStyle('light'), 'dark');
+  assert.strictEqual(MT.cycleBgStyle('dark'), 'grid');
+  assert.strictEqual(MT.cycleBgStyle('grid'), 'transparent');
+  assert.strictEqual(MT.cycleBgStyle('transparent'), 'auto');
+
+  const classes = MT.cardClasses('dark', 'ink', { bgStyle: 'grid', textStyle: 'bold' });
+  assert.deepStrictEqual(classes, ['mermaid-card', 'tone-light', 'mermaid-bg-grid', 'mermaid-text-bold']);
+
+  // decorate() renders direction, text, and background action buttons in .mermaid-card-actions
+  const created = [];
+  const makeEl = (tag) => {
+    const el = {
+      tag,
+      className: '',
+      attrs: {},
+      children: [],
+      handlers: {},
+      setAttribute(k, v) { this.attrs[k] = v; },
+      addEventListener(type, fn) { this.handlers[type] = fn; },
+      appendChild(c) { this.children.push(c); }
+    };
+    created.push(el);
+    return el;
+  };
+  const classSet = new Set();
+  const rootChildren = [];
+  const container = {
+    ownerDocument: { createElement: makeEl },
+    classList: {
+      remove: (...ns) => ns.forEach((n) => classSet.delete(n)),
+      add: (n) => classSet.add(n)
+    },
+    querySelector: () => null,
+    appendChild: (c) => rootChildren.push(c)
+  };
+  let dirClicks = 0;
+  let textClicks = 0;
+  let bgClicks = 0;
+  MT.decorate(container, 'dark', 'Tone', () => {}, 'ink', {
+    flowDirection: 'LR',
+    dirTitle: 'Switch dir',
+    onDirection: () => { dirClicks++; },
+    textStyle: 'bold',
+    textTitle: 'Switch text',
+    onTextStyle: () => { textClicks++; },
+    bgStyle: 'grid',
+    bgTitle: 'Switch bg',
+    onBackground: () => { bgClicks++; }
+  });
+  assert.ok(classSet.has('mermaid-bg-grid'));
+  assert.ok(classSet.has('mermaid-text-bold'));
+  assert.strictEqual(rootChildren.length, 1);
+  assert.strictEqual(rootChildren[0].className, 'mermaid-card-actions');
+  const btns = rootChildren[0].children;
+  const dirBtn = btns.find((b) => b.className.includes('mermaid-dir-btn'));
+  const textBtn = btns.find((b) => b.className.includes('mermaid-text-btn'));
+  const bgBtn = btns.find((b) => b.className.includes('mermaid-bg-btn'));
+  assert.ok(dirBtn && textBtn && bgBtn);
+  const evt = { preventDefault() {}, stopPropagation() {} };
+  dirBtn.handlers.click(evt);
+  textBtn.handlers.click(evt);
+  bgBtn.handlers.click(evt);
+  assert.strictEqual(dirClicks, 1);
+  assert.strictEqual(textClicks, 1);
+  assert.strictEqual(bgClicks, 1);
+})();
+
 console.log('mermaid_tone tests passed');
