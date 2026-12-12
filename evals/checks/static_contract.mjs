@@ -35,6 +35,37 @@ const PRUNED_APP_JS_CALLS = [
   'testDiscordBridgeConnection', 'setupOllamaGemma4Async', 'startOllamaService',
 ];
 
+const PRUNED_CSS_IDS = [
+  ...PRUNED_HTML_IDS,
+  'mobile-drop-content',
+  'pack-body',
+  'slot-quick-selector',
+  'slot-run-button',
+];
+
+const PRUNED_CSS_CLASS_PREFIXES = [
+  'mobile-drop-',
+  'tag-pick-',
+  'lesson-',
+  'scraps-deep-',
+  'deep-search-',
+  'slot-selector-',
+  'slot-item-',
+  'jev-',
+  'pack-',
+  'task-lessons-',
+];
+
+const PRUNED_CSS_EXACT_CLASSES = [
+  'is-pack',
+  'task-card-lessons',
+  'btn-task-lessons',
+];
+
+const PRUNED_CSS_KEYFRAMES = [
+  'slotFadeIn',
+];
+
 function walkFiles(dir, extFilter) {
   const out = [];
   if (!fs.existsSync(dir)) return out;
@@ -76,6 +107,63 @@ function checkAppJsPrunedCalls(repoRoot) {
     ok: hits.length === 0,
     status: hits.length === 0 ? 'pass' : 'fail',
     detail: hits.length === 0 ? '0 pruned backend calls in app.js' : `still present (${hits.length}): ${hits.join(', ')}`,
+  };
+}
+
+export function findPrunedCssSelectors(cssText) {
+  const stripped = cssText.replace(/\/\*[\s\S]*?\*\//g, '');
+  const hits = new Set();
+
+  for (const id of PRUNED_CSS_IDS) {
+    if (new RegExp(`(?<![A-Za-z0-9_-])#${id}(?![A-Za-z0-9_-])`).test(stripped)) {
+      hits.add(`#${id}`);
+    }
+  }
+
+  for (const prefix of PRUNED_CSS_CLASS_PREFIXES) {
+    const re = new RegExp(`(?<![A-Za-z0-9_-])\\.${prefix}[A-Za-z0-9_-]*`, 'g');
+    let m;
+    while ((m = re.exec(stripped))) {
+      hits.add(m[0]);
+    }
+  }
+
+  for (const cls of PRUNED_CSS_EXACT_CLASSES) {
+    if (new RegExp(`(?<![A-Za-z0-9_-])\\.${cls}(?![A-Za-z0-9_-])`).test(stripped)) {
+      hits.add(`.${cls}`);
+    }
+  }
+
+  for (const kf of PRUNED_CSS_KEYFRAMES) {
+    if (new RegExp(`@keyframes\\s+${kf}(?![A-Za-z0-9_-])`).test(stripped)) {
+      hits.add(`@keyframes ${kf}`);
+    }
+  }
+
+  return [...hits];
+}
+
+export function checkCssPrunedSelectors(repoRoot) {
+  const cssDir = path.join(repoRoot, 'frontend', 'css');
+  if (!fs.existsSync(cssDir)) return { ok: false, status: 'fail', detail: 'frontend/css missing' };
+  const cssFiles = walkFiles(cssDir, (n) => n.endsWith('.css')).sort();
+  const offending = [];
+  let totalHits = 0;
+  for (const p of cssFiles) {
+    const src = fs.readFileSync(p, 'utf8');
+    const hits = findPrunedCssSelectors(src);
+    if (hits.length > 0) {
+      totalHits += hits.length;
+      const rel = path.relative(repoRoot, p).replace(/\\/g, '/');
+      offending.push(`${rel}: ${hits.join(', ')}`);
+    }
+  }
+  return {
+    ok: offending.length === 0,
+    status: offending.length === 0 ? 'pass' : 'fail',
+    detail: offending.length === 0
+      ? `0 pruned selectors across ${cssFiles.length} CSS file(s)`
+      : `pruned selectors found (${totalHits}): ${offending.join('; ')}`,
   };
 }
 
@@ -367,6 +455,7 @@ export function runStaticChecks(repoRoot = DEFAULT_ROOT) {
     'prune.deleted_js_files': checkDeletedJsFiles(repoRoot),
     'prune.html_pruned_ids': checkHtmlPrunedIds(repoRoot),
     'prune.app_js_pruned_calls': checkAppJsPrunedCalls(repoRoot),
+    'prune.css_pruned_selectors': checkCssPrunedSelectors(repoRoot),
     'frontend.html_assets_resolve': checkHtmlAssetsResolve(repoRoot),
     'frontend.html_div_balance': checkHtmlDivBalance(repoRoot),
     'frontend.js_syntax': checkJsSyntax(repoRoot),
