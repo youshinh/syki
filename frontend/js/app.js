@@ -10449,6 +10449,7 @@
     const showChoice = (!llmReady && aiChoiceNeeded()) || liteDownloading;
     setInlinePromptSetupState(!llmReady && !showChoice);
     setInlinePromptChoiceState(showChoice);
+    if (!liteDownloading) setInlineLiteInstallUi({ active: false, statusText: '' });
     if (btnInlinePromptSend) btnInlinePromptSend.disabled = !llmReady || liteDownloading;
     setInlinePromptError(null);
     setInlinePromptConsent(false);
@@ -11060,6 +11061,9 @@
     }
 
     if (!ctx.onSubmit && !forceSykiDiagram && !isLlmConfigured(false)) {
+      if (liteDownloading) return;
+      setInlinePromptChoiceState(false);
+      setInlinePromptSetupState(true);
       if (btnInlinePromptSetup) btnInlinePromptSetup.focus();
       return;
     }
@@ -11505,18 +11509,22 @@
     if (btnAiChoiceLiteCancel) btnAiChoiceLiteCancel.classList.toggle('hidden', !active);
   }
 
+  function commitSykiLiteConfig() {
+    const preset = TEXT_PROVIDER_PRESETS['syki-lite'];
+    if (!config.text) config.text = {};
+    config.text.baseUrl = (preset && preset.baseUrl) || 'syki-lite://local';
+    config.text.model = (preset && preset.defaultModel) || 'syki-lite-v5';
+    config.text.apiKey = '';
+    if (!config.general) config.general = {};
+    config.general.aiChoiceMade = true;
+    aiChoiceDismissedForSession = true;
+    savePersistentConfig();
+  }
+
   if (btnAiChoiceLite) {
     btnAiChoiceLite.onclick = async () => {
+      if (liteDownloading) return;
       const preset = TEXT_PROVIDER_PRESETS['syki-lite'];
-      if (preset) {
-        if (!config.text) config.text = {};
-        config.text.baseUrl = preset.baseUrl;
-        config.text.model = preset.defaultModel;
-        config.text.apiKey = '';
-      }
-      if (!config.general) config.general = {};
-      config.general.aiChoiceMade = true;
-      savePersistentConfig();
       const model = (preset && preset.defaultModel) || 'syki-lite-v5';
       if (window.backend && window.backend.installLiteAsync) {
         liteInstallReqId = 'lite_' + Date.now();
@@ -11533,10 +11541,13 @@
           liteInstallReqId = '';
           liteInstallFromAskBar = false;
           const formatted = formatStructuredBackendError(err);
+          setInlinePromptChoiceState(true);
           setInlineLiteInstallUi({ active: false, statusText: t('aiChoiceLiteFailed', { err: formatted.message }) });
           if (btnInlinePromptSend) btnInlinePromptSend.disabled = !isLlmConfigured(false);
+          refreshStatusAI();
         }
       } else {
+        commitSykiLiteConfig();
         setInlinePromptChoiceState(false);
         setInlinePromptSetupState(false);
         refreshStatusAI();
@@ -11559,7 +11570,8 @@
     btnAiChoiceLater.onclick = () => {
       aiChoiceDismissedForSession = true;
       setInlinePromptChoiceState(false);
-      if (inlinePromptInput) inlinePromptInput.focus();
+      setInlinePromptSetupState(true);
+      if (btnInlinePromptSetup) btnInlinePromptSetup.focus();
     };
   }
 
@@ -18535,6 +18547,9 @@ OUTPUT FORMAT:
     if (state === 'completed') {
       clearLocalModelFeedback(feedbackId);
       if (statusEl) statusEl.textContent = t('liteDownloadCompleted', { name: message || (isDiagramReq ? 'syki-diagram' : 'syki-lite') });
+      if (!isDiagramReq && fromAskBar) {
+        commitSykiLiteConfig();
+      }
       invalidateLocalAiCapabilitiesCache();
       refreshStatusAI();
       updateAskDestination(true);
@@ -18551,8 +18566,13 @@ OUTPUT FORMAT:
     } else if (state === 'canceled') {
       clearLocalModelFeedback(feedbackId);
       if (statusEl) statusEl.textContent = t('localDownloadCanceled');
-      if (updateInline) {
-        setInlineLiteInstallUi({ active: false, statusText: t('aiChoiceLiteCanceled') });
+      if (!isDiagramReq) {
+        refreshStatusAI();
+        if (updateInline) {
+          setInlinePromptChoiceState(true);
+          setInlineLiteInstallUi({ active: false, statusText: t('aiChoiceLiteCanceled') });
+          if (btnInlinePromptSend) btnInlinePromptSend.disabled = !isLlmConfigured(false);
+        }
       }
     } else {
       const formatted = renderLocalModelFeedbackError(
@@ -18562,8 +18582,13 @@ OUTPUT FORMAT:
         t('modelRetryInstallBtn')
       );
       if (statusEl) statusEl.textContent = t('modelInstallFailed', { err: formatted.message });
-      if (updateInline) {
-        setInlineLiteInstallUi({ active: false, statusText: t('aiChoiceLiteFailed', { err: formatted.message }) });
+      if (!isDiagramReq) {
+        refreshStatusAI();
+        if (updateInline) {
+          setInlinePromptChoiceState(true);
+          setInlineLiteInstallUi({ active: false, statusText: t('aiChoiceLiteFailed', { err: formatted.message }) });
+          if (btnInlinePromptSend) btnInlinePromptSend.disabled = !isLlmConfigured(false);
+        }
       }
     }
     refreshLiteLocalUi();
