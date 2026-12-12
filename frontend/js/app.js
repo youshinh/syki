@@ -22982,6 +22982,7 @@ OUTPUT FORMAT:
       'js/syki_api_flow.js?v=1.0.0',
       'js/syki_api_ext.js?v=1.0.0',
       'js/syki_api_media.js?v=1.0.0',
+      'js/plugin_rpc_codec.js?v=1.0.0',
       'js/plugin_runtime.js?v=1.0.0',
       'js/syki_bootstrap.js?v=1.0.0',
     ];
