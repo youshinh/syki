@@ -77,8 +77,31 @@ pub fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
 }
 
-/// Strips JS line (`//`) and block (`/* */`) comments while preserving string/template literals
-/// and checking for basic syntax errors (unclosed literals/comments, unbalanced `{}`, `()`, `[]`).
+/// Returns `true` if `word` is a JavaScript keyword that can immediately precede
+/// a regular expression literal (e.g. `return /foo/g`).
+fn is_regex_preceding_keyword(word: &str) -> bool {
+    matches!(
+        word,
+        "return"
+            | "case"
+            | "throw"
+            | "in"
+            | "instanceof"
+            | "typeof"
+            | "void"
+            | "delete"
+            | "new"
+            | "yield"
+            | "await"
+            | "of"
+            | "else"
+            | "do"
+    )
+}
+
+/// Strips JS line (`//`) and block (`/* */`) comments while preserving string,
+/// template, and regular expression literals and checking for basic syntax errors
+/// (unclosed literals/comments, unbalanced `{}`, `()`, `[]`).
 pub fn lex_and_strip_js_comments(source: &str) -> (String, Vec<String>) {
     let bytes = source.as_bytes();
     let mut out = String::with_capacity(source.len());
@@ -86,6 +109,8 @@ pub fn lex_and_strip_js_comments(source: &str) -> (String, Vec<String>) {
     let mut stack: Vec<(char, bool)> = Vec::new(); // (opening_delim, is_template_expr)
     let mut i = 0;
     let mut in_template = false;
+    let mut prev_allows_regex = true;
+    let mut prev_was_dot = false;
 
     while i < bytes.len() {
         if in_template {
@@ -100,6 +125,8 @@ pub fn lex_and_strip_js_comments(source: &str) -> (String, Vec<String>) {
             if b == b'`' {
                 out.push('`');
                 in_template = false;
+                prev_allows_regex = false;
+                prev_was_dot = false;
                 i += 1;
                 continue;
             }
@@ -107,6 +134,8 @@ pub fn lex_and_strip_js_comments(source: &str) -> (String, Vec<String>) {
                 out.push_str("${");
                 stack.push(('{', true));
                 in_template = false;
+                prev_allows_regex = true;
+                prev_was_dot = false;
                 i += 2;
                 continue;
             }
@@ -117,6 +146,12 @@ pub fn lex_and_strip_js_comments(source: &str) -> (String, Vec<String>) {
         }
 
         let b = bytes[i];
+        // Whitespace preserves prev_allows_regex and prev_was_dot
+        if b.is_ascii_whitespace() {
+            out.push(b as char);
+            i += 1;
+            continue;
+        }
         // Line comment
         if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
             i += 2;
@@ -150,6 +185,60 @@ pub fn lex_and_strip_js_comments(source: &str) -> (String, Vec<String>) {
                 break;
             }
             out.push(' ');
+            continue;
+        }
+        // Regular expression literal (when `/` appears in expression-start position)
+        if b == b'/' && prev_allows_regex {
+            let start = i;
+            let mut j = i + 1;
+            let mut in_char_class = false;
+            let mut closed = false;
+            while j < bytes.len() {
+                let c = bytes[j];
+                if c == b'\\' && j + 1 < bytes.len() {
+                    if bytes[j + 1] == b'\n' || bytes[j + 1] == b'\r' {
+                        break;
+                    }
+                    let next_ch = source[j + 1..].chars().next().unwrap();
+                    j += 1 + next_ch.len_utf8();
+                    continue;
+                }
+                if c == b'\n' || c == b'\r' {
+                    break;
+                }
+                if c == b'[' {
+                    in_char_class = true;
+                    j += 1;
+                    continue;
+                }
+                if c == b']' && in_char_class {
+                    in_char_class = false;
+                    j += 1;
+                    continue;
+                }
+                if c == b'/' && !in_char_class {
+                    j += 1;
+                    while j < bytes.len() && bytes[j].is_ascii_alphabetic() {
+                        j += 1;
+                    }
+                    closed = true;
+                    break;
+                }
+                let ch = source[j..].chars().next().unwrap();
+                j += ch.len_utf8();
+            }
+            if closed {
+                out.push_str(&source[start..j]);
+                i = j;
+                prev_allows_regex = false;
+                prev_was_dot = false;
+                continue;
+            }
+            errors.push("syntax error: unclosed regular expression literal `/`".to_string());
+            out.push_str(&source[start..j]);
+            i = j;
+            prev_allows_regex = false;
+            prev_was_dot = false;
             continue;
         }
         // Single or double quoted string
@@ -186,20 +275,45 @@ pub fn lex_and_strip_js_comments(source: &str) -> (String, Vec<String>) {
                     quote as char
                 ));
             }
+            prev_allows_regex = false;
+            prev_was_dot = false;
             continue;
         }
         // Template literal start
         if b == b'`' {
             out.push('`');
             in_template = true;
+            prev_was_dot = false;
             i += 1;
             continue;
         }
-        // Delimiters
+        // Identifiers, keywords, and numeric literals
+        if is_ident_byte(b) {
+            let word_start = i;
+            while i < bytes.len() && is_ident_byte(bytes[i]) {
+                i += 1;
+            }
+            let word = &source[word_start..i];
+            out.push_str(word);
+            prev_allows_regex = !prev_was_dot && is_regex_preceding_keyword(word);
+            prev_was_dot = false;
+            continue;
+        }
+        // Increment / decrement operators preserve prev_allows_regex (e.g. `i++ / 2` is division)
+        if (b == b'+' || b == b'-') && i + 1 < bytes.len() && bytes[i + 1] == b {
+            out.push(b as char);
+            out.push(b as char);
+            prev_was_dot = false;
+            i += 2;
+            continue;
+        }
+        // Delimiters and operators
         match b {
             b'{' | b'(' | b'[' => {
                 stack.push((b as char, false));
                 out.push(b as char);
+                prev_allows_regex = true;
+                prev_was_dot = false;
                 i += 1;
             }
             b'}' | b')' | b']' => {
@@ -220,11 +334,28 @@ pub fn lex_and_strip_js_comments(source: &str) -> (String, Vec<String>) {
                     }
                 }
                 out.push(b as char);
+                prev_allows_regex = b == b'}';
+                prev_was_dot = false;
+                i += 1;
+            }
+            b'.' => {
+                out.push('.');
+                prev_allows_regex = false;
+                prev_was_dot = true;
+                i += 1;
+            }
+            b',' | b';' | b':' | b'?' | b'=' | b'!' | b'&' | b'|' | b'^' | b'~' | b'+' | b'-'
+            | b'*' | b'/' | b'%' | b'<' | b'>' => {
+                out.push(b as char);
+                prev_allows_regex = true;
+                prev_was_dot = false;
                 i += 1;
             }
             _ => {
                 let ch = source[i..].chars().next().unwrap();
                 out.push(ch);
+                prev_allows_regex = false;
+                prev_was_dot = false;
                 i += ch.len_utf8();
             }
         }
@@ -1127,6 +1258,34 @@ export default { permissions: ['llm'] };
         assert!(unclosed_errs
             .iter()
             .any(|e| e.contains("unclosed block comment")));
+    }
+
+    #[test]
+    fn lex_and_strip_js_comments_handles_regex_literals_and_division() {
+        let src = r#"
+export default {
+  id: 'regex-sample',
+  apiVersion: 1,
+  init(raw, a, b, obj) {
+    const safe = String(raw || '').replace(/```/g, '\\`\\`\\`');
+    const clean = safe.replace(/[\r\n\[\]()]/g, ' ').replace(/<\/?tag[^>]*>/gi, '');
+    const quotes = clean.replace(/['"`]/g, '');
+    const ratio = (a + b) / 2 / obj.return;
+    let i = 10;
+    const half = i++ / 2;
+    return /```(?:mermaid)?\r?\n([\s\S]*?)\r?\n```$/i.test(quotes) ? ratio + half : 0;
+  },
+};
+"#;
+        let (stripped, errors) = lex_and_strip_js_comments(src);
+        assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+        assert!(stripped.contains("/```/g"));
+        assert!(stripped.contains("(a + b) / 2 / obj.return"));
+
+        let (_out, unclosed_errs) = lex_and_strip_js_comments("const r = /unclosed\nconst x = 1;");
+        assert!(unclosed_errs
+            .iter()
+            .any(|e| e.contains("unclosed regular expression")));
     }
 
     #[test]
