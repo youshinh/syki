@@ -446,12 +446,6 @@ unsafe extern "system" fn overlay_wnd_proc(
     }
 }
 
-/// Launches a transparent Win32 region-selection overlay across the virtual screen
-/// and captures the selected rectangle as PNG bytes (`Ok(None)` if cancelled).
-pub fn capture_region_interactive() -> Result<Option<Vec<u8>>, String> {
-    capture_region_interactive_with_accent(0x00C2_7400)
-}
-
 /// Launches the screen-region capture overlay tinted with the given Win32 BGR accent color.
 pub fn capture_region_interactive_with_accent(accent_bgr: u32) -> Result<Option<Vec<u8>>, String> {
     unsafe {

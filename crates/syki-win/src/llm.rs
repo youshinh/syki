@@ -1408,7 +1408,8 @@ impl LlmCancelRegistry {
     }
 
     /// Returns whether `req_id` is currently marked cancelled.
-    pub fn is_cancelled(&self, req_id: &str) -> bool {
+    #[cfg(test)]
+    fn is_cancelled(&self, req_id: &str) -> bool {
         if let Ok(map) = self.flags.lock() {
             if let Some(flag) = map.get(req_id) {
                 return flag.load(Ordering::SeqCst);
@@ -1786,29 +1787,6 @@ fn query_gemini_decisions_sync(
     Ok((choice, reason))
 }
 
-/// Synchronously calls the Decision model with cancellation & timeout support.
-pub fn query_decision_sync(
-    req_id: &str,
-    prompt: &str,
-    choices: &[DecisionChoice],
-    fallback: &str,
-    cfg: &LlmConfig,
-    timeout: Duration,
-    cancel_flag: Option<&AtomicBool>,
-) -> DecisionResult {
-    query_decision_sync_with_options(
-        req_id,
-        prompt,
-        choices,
-        fallback,
-        cfg,
-        &DecisionConfig::default(),
-        timeout,
-        cancel_flag,
-        None,
-    )
-}
-
 /// Synchronously calls the Decision model with full `DecisionConfig` options and `data_dir`.
 #[allow(clippy::too_many_arguments)]
 pub fn query_decision_sync_with_options(
@@ -1914,24 +1892,6 @@ pub fn query_decision_sync_with_options(
     }
 }
 
-/// Cancellable variant of `query_llm_async` using `LlmCancelRegistry`.
-pub fn query_llm_async_cancellable(
-    req_id: String,
-    prompt: String,
-    config_json: String,
-    cancel_registry: Option<Arc<LlmCancelRegistry>>,
-    sender: Option<EventSender>,
-) {
-    query_llm_async_cancellable_with_data_dir(
-        req_id,
-        prompt,
-        config_json,
-        cancel_registry,
-        None,
-        sender,
-    );
-}
-
 /// Cancellable variant of `query_llm_async` with `data_dir` for `syki-lite://local`.
 pub fn query_llm_async_cancellable_with_data_dir(
     req_id: String,
@@ -1989,32 +1949,6 @@ pub fn query_llm_async_cancellable_with_data_dir(
             });
         }
     });
-}
-
-/// Asynchronously invokes the Decision model with `LlmCancelRegistry` and timeout (default 8s),
-/// emitting `llm:decisionResult` (`reqId`, `choiceId`, `reason`, `by`, `ok`).
-#[allow(clippy::too_many_arguments)]
-pub fn query_decision_async(
-    req_id: String,
-    prompt: String,
-    choices: Vec<DecisionChoice>,
-    fallback: String,
-    config_json: String,
-    default_config_json: String,
-    cancel_registry: Option<Arc<LlmCancelRegistry>>,
-    sender: Option<EventSender>,
-) {
-    query_decision_async_with_data_dir(
-        req_id,
-        prompt,
-        choices,
-        fallback,
-        config_json,
-        default_config_json,
-        cancel_registry,
-        sender,
-        None,
-    );
 }
 
 /// Asynchronously invokes the Decision model with an explicit `data_dir` for managed local models.
@@ -2651,7 +2585,7 @@ mod tests {
         })
         .to_string();
 
-        query_decision_async(
+        query_decision_async_with_data_dir(
             "dec-1".into(),
             "finish report by 5pm".into(),
             choices.clone(),
@@ -2660,6 +2594,7 @@ mod tests {
             "{}".into(),
             Some(Arc::clone(&reg)),
             Some(sender),
+            None,
         );
         let ev = rx
             .recv_timeout(Duration::from_secs(3))
@@ -2677,7 +2612,7 @@ mod tests {
         let sender2: EventSender = Arc::new(move |ev| {
             let _ = tx2.send(ev);
         });
-        query_decision_async(
+        query_decision_async_with_data_dir(
             "dec-2".into(),
             "anything".into(),
             choices.clone(),
@@ -2686,6 +2621,7 @@ mod tests {
             "{}".into(),
             Some(Arc::clone(&reg)),
             Some(sender2),
+            None,
         );
         let ev2 = rx2
             .recv_timeout(Duration::from_secs(2))
@@ -2711,7 +2647,7 @@ mod tests {
             "timeoutMs": 120
         })
         .to_string();
-        query_decision_async(
+        query_decision_async_with_data_dir(
             "dec-3".into(),
             "slow".into(),
             choices.clone(),
@@ -2720,6 +2656,7 @@ mod tests {
             "{}".into(),
             Some(Arc::clone(&reg)),
             Some(sender3),
+            None,
         );
         let ev3 = rx3
             .recv_timeout(Duration::from_secs(3))
@@ -2731,7 +2668,7 @@ mod tests {
 
         // 4. Pre-cancelled sync check (no network call)
         let flag = AtomicBool::new(true);
-        let cancelled = query_decision_sync(
+        let cancelled = query_decision_sync_with_options(
             "dec-4",
             "cancel me",
             &choices,
@@ -2742,8 +2679,10 @@ mod tests {
                 model: "gpt-6-luna".into(),
                 ..Default::default()
             },
+            &DecisionConfig::default(),
             Duration::from_secs(2),
             Some(&flag),
+            None,
         );
         assert_eq!(cancelled.choice_id, "memo");
         assert_eq!(cancelled.by, "cancelled");
@@ -2828,13 +2767,15 @@ mod tests {
                 description: "general note".into(),
             },
         ];
-        let res = query_decision_sync(
+        let res = query_decision_sync_with_options(
             "dec-g1",
             "明日の10時にAPI仕様書レビュー",
             &choices,
             "memo",
             &cfg,
+            &DecisionConfig::default(),
             Duration::from_secs(3),
+            None,
             None,
         );
         server.join().expect("server");
@@ -2858,7 +2799,7 @@ mod tests {
         );
 
         // 1. Quick Capture triage
-        let r1 = query_decision_sync(
+        let r1 = query_decision_sync_with_options(
             "live-1",
             "明日の10時にAPI仕様書をレビューする",
             &[
@@ -2877,14 +2818,16 @@ mod tests {
             ],
             "memo",
             &cfg,
+            &DecisionConfig::default(),
             Duration::from_secs(15),
+            None,
             None,
         );
         assert!(r1.ok, "r1 failed: {:?}", r1);
         assert_eq!(r1.choice_id, "task");
 
         // 2. Diagram type selection
-        let r2 = query_decision_sync(
+        let r2 = query_decision_sync_with_options(
             "live-2",
             "ユーザーがログインボタンを押すと、Authサーバーへ認証リクエストを送り、JWTを受け取ってDBからプロフィールを取得する",
             &[
@@ -2894,14 +2837,16 @@ mod tests {
             ],
             "sequence",
             &cfg,
+            &DecisionConfig::default(),
             Duration::from_secs(15),
+            None,
             None,
         );
         assert!(r2.ok, "r2 failed: {:?}", r2);
         assert_eq!(r2.choice_id, "sequence");
 
         // 3. Log anomaly detection
-        let r3 = query_decision_sync(
+        let r3 = query_decision_sync_with_options(
             "live-3",
             "2026-11-23T09:50:01Z FATAL OutOfMemoryError: worker process killed by OOM killer",
             &[
@@ -2920,7 +2865,9 @@ mod tests {
             ],
             "normal",
             &cfg,
+            &DecisionConfig::default(),
             Duration::from_secs(15),
+            None,
             None,
         );
         assert!(r3.ok, "r3 failed: {:?}", r3);
