@@ -157,7 +157,7 @@ steps:
   );
   const expectedRootSkipFilter =
     "startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip ci]')";
-  for (const rootJob of ['node-checks', 'build-and-test']) {
+  for (const rootJob of ['node-checks', 'build-and-test', 'smoke-tests']) {
     const jobIfMatch = new RegExp(
       `^  ${rootJob}:\\r?\\n(?:    .*\\r?\\n)*?    if:\\s*(.+)$`,
       'm'
@@ -170,7 +170,19 @@ steps:
       `${rootJob} must exempt refs/tags/v and workflow_dispatch from [skip ci] while preserving the [skip ci] guard`
     );
   }
-  assert.match(ci, /  smoke-tests:\r?\n    needs: build-and-test/);
+  const smokeJobMatch = /^  smoke-tests:\r?\n([\s\S]*?)(?=\r?\n  [a-z0-9-]+:|$)/m.exec(preWriteBlock);
+  assert.ok(smokeJobMatch, 'ci.yml must define smoke-tests job');
+  const smokeJobBlock = smokeJobMatch[1];
+  assert.doesNotMatch(
+    smokeJobBlock,
+    /^    needs:/m,
+    'smoke-tests must not declare needs: so it runs in parallel with build-and-test'
+  );
+  assert.doesNotMatch(
+    smokeJobBlock,
+    /release-bins/,
+    'smoke-tests must not download release-bins artifacts'
+  );
   assert.match(ci, /  perf-and-cli-gates:\r?\n    needs: build-and-test/);
   assert.match(
     ci,
