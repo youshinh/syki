@@ -930,9 +930,10 @@ pub fn install_speech_part_async(
             }
         };
 
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(std::time::Duration::from_secs(20))
-            .build();
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_connect(Some(std::time::Duration::from_secs(20)))
+            .build()
+            .into();
         let resp = match agent.get(&part.url).call() {
             Ok(r) => r,
             Err(e) => {
@@ -941,12 +942,14 @@ pub fn install_speech_part_async(
             }
         };
         let total = resp
-            .header("Content-Length")
+            .headers()
+            .get("Content-Length")
+            .and_then(|v| v.to_str().ok())
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(part.size);
 
         let tmp_path = dir.join(format!(".dl-{}.tmp", req_id.replace(['/', '\\', ':'], "_")));
-        let mut reader = resp.into_reader();
+        let mut reader = resp.into_body().into_reader();
         let dest_tmp = if part.is_zip {
             None
         } else {
@@ -1761,20 +1764,29 @@ fn post_gemini_json(
     let payload = serde_json::to_string(body).map_err(|e| format!("JSON encode error: {e}"))?;
     let mut last_err = String::new();
     for attempt in 0..2 {
-        let mut req = agent.post(url).set("Content-Type", "application/json");
+        let mut req = agent
+            .post(url)
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .header("Content-Type", "application/json");
         if let Some(k) = api_key_header {
-            req = req.set("x-goog-api-key", k);
+            req = req.header("x-goog-api-key", k);
         }
-        match req.send_string(&payload) {
+        match req.send(&payload) {
             Ok(resp) => {
-                let text = resp
-                    .into_string()
-                    .map_err(|e| format!("Gemini応答読込エラー: {e}"))?;
-                return serde_json::from_str(&text)
-                    .map_err(|e| format!("Gemini応答解析エラー: {e}"));
-            }
-            Err(ureq::Error::Status(code, r)) => {
-                let msg = redact_url_secrets(&r.into_string().unwrap_or_default());
+                let status = resp.status();
+                if status.is_success() {
+                    let text = resp
+                        .into_body()
+                        .read_to_string()
+                        .map_err(|e| format!("Gemini応答読込エラー: {e}"))?;
+                    return serde_json::from_str(&text)
+                        .map_err(|e| format!("Gemini応答解析エラー: {e}"));
+                }
+                let code = status.as_u16();
+                let msg =
+                    redact_url_secrets(&resp.into_body().read_to_string().unwrap_or_default());
                 last_err = format!("Gemini APIエラー ({code}): {msg}");
                 if (code == 429 || code == 503 || code == 504) && attempt == 0 {
                     std::thread::sleep(std::time::Duration::from_secs(2));
@@ -1782,8 +1794,8 @@ fn post_gemini_json(
                 }
                 return Err(last_err);
             }
-            Err(ureq::Error::Transport(t)) => {
-                last_err = format_gemini_transport_error(&t.to_string());
+            Err(e) => {
+                last_err = format_gemini_transport_error(&e.to_string());
                 if attempt == 0 {
                     std::thread::sleep(std::time::Duration::from_secs(2));
                     continue;
@@ -2041,11 +2053,12 @@ fn transcribe_cloud_single(
         .and_then(|v| v.as_u64())
         .filter(|&n| n > 0)
         .unwrap_or(default_timeout);
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(std::time::Duration::from_secs(30))
-        .timeout_read(std::time::Duration::from_secs(timeout_secs))
-        .timeout_write(std::time::Duration::from_secs(timeout_secs))
-        .build();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_connect(Some(std::time::Duration::from_secs(30)))
+        .timeout_per_read(Some(std::time::Duration::from_secs(timeout_secs)))
+        .timeout_per_write(Some(std::time::Duration::from_secs(timeout_secs)))
+        .build()
+        .into();
 
     if use_interactions {
         let mode_str = cfg.get("mode").and_then(|v| v.as_str()).unwrap_or("smart");
@@ -3178,11 +3191,12 @@ mod tests {
             )
         }
 
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(std::time::Duration::from_secs(2))
-            .timeout_read(std::time::Duration::from_secs(2))
-            .timeout_write(std::time::Duration::from_secs(2))
-            .build();
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_connect(Some(std::time::Duration::from_secs(2)))
+            .timeout_per_read(Some(std::time::Duration::from_secs(2)))
+            .timeout_per_write(Some(std::time::Duration::from_secs(2)))
+            .build()
+            .into();
         let body = json!({"contents": []});
 
         // 1. With API key: sent in x-goog-api-key header, absent from request target.

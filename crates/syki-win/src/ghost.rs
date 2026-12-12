@@ -357,9 +357,10 @@ pub fn ensure_running_url(data_dir: &Path) -> Result<String, String> {
 
     // Wait for /health == ok
     let health_url = format!("http://127.0.0.1:{port}/health");
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_millis(500))
-        .build();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_millis(500)))
+        .build()
+        .into();
     let deadline = Instant::now() + Duration::from_millis(HEALTH_POLL_TIMEOUT_MS);
     let mut ready = false;
     while Instant::now() < deadline {

@@ -2107,32 +2107,45 @@ impl CoreState {
             }
 
             "checkAppUpdate" => {
-                let agent = ureq::AgentBuilder::new()
-                    .timeout(std::time::Duration::from_secs(12))
+                let agent: ureq::Agent = ureq::Agent::config_builder()
+                    .timeout_global(Some(std::time::Duration::from_secs(12)))
                     .user_agent("syki-app")
-                    .build();
+                    .http_status_as_error(false)
+                    .build()
+                    .into();
                 match agent
                     .get("https://api.github.com/repos/youshinh/syki/releases/latest")
-                    .set("Accept", "application/vnd.github.v3+json")
+                    .header("Accept", "application/vnd.github.v3+json")
                     .call()
                 {
-                    Ok(resp) => match resp.into_string() {
-                        Ok(body) => match serde_json::from_str::<serde_json::Value>(&body) {
-                            Ok(val) => RpcResponse::ok(&req.id, val),
-                            Err(e) => RpcResponse::err(&req.id, format!("invalid JSON: {e}")),
-                        },
-                        Err(e) => RpcResponse::err(&req.id, format!("read response error: {e}")),
-                    },
-                    Err(ureq::Error::Status(404, _)) => RpcResponse::ok(
-                        &req.id,
-                        json!({
-                            "tag_name": syki_core::APP_VERSION,
-                            "html_url": "https://github.com/youshinh/syki/releases",
-                            "no_release": true
-                        }),
-                    ),
-                    Err(ureq::Error::Status(code, _)) => {
-                        RpcResponse::err(&req.id, format!("GitHub HTTP {code}"))
+                    Ok(resp) => {
+                        let status = resp.status();
+                        if status.is_success() {
+                            match resp.into_body().read_to_string() {
+                                Ok(body) => {
+                                    match serde_json::from_str::<serde_json::Value>(&body) {
+                                        Ok(val) => RpcResponse::ok(&req.id, val),
+                                        Err(e) => {
+                                            RpcResponse::err(&req.id, format!("invalid JSON: {e}"))
+                                        }
+                                    }
+                                }
+                                Err(e) => {
+                                    RpcResponse::err(&req.id, format!("read response error: {e}"))
+                                }
+                            }
+                        } else if status.as_u16() == 404 {
+                            RpcResponse::ok(
+                                &req.id,
+                                json!({
+                                    "tag_name": syki_core::APP_VERSION,
+                                    "html_url": "https://github.com/youshinh/syki/releases",
+                                    "no_release": true
+                                }),
+                            )
+                        } else {
+                            RpcResponse::err(&req.id, format!("GitHub HTTP {}", status.as_u16()))
+                        }
                     }
                     Err(e) => RpcResponse::err(&req.id, format!("GitHub check failed: {e}")),
                 }

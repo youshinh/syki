@@ -1135,9 +1135,10 @@ pub fn ensure_running_completion_url(
         .map_err(|e| format!("failed to launch syki-decision runtime: {e}"))?;
 
     let health_url = format!("http://127.0.0.1:{port}/health");
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_millis(500))
-        .build();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_millis(500)))
+        .build()
+        .into();
     let deadline = Instant::now() + Duration::from_millis(HEALTH_POLL_TIMEOUT_MS);
     let mut ready = false;
     while Instant::now() < deadline {
@@ -1190,12 +1191,13 @@ fn resolve_completion_endpoint(
 fn shared_http_agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
-        ureq::AgentBuilder::new()
+        ureq::Agent::config_builder()
             .no_delay(true)
-            .timeout_connect(Duration::from_millis(2000))
-            .timeout_read(Duration::from_secs(30))
-            .timeout_write(Duration::from_secs(5))
+            .timeout_connect(Some(Duration::from_millis(2000)))
+            .timeout_per_read(Some(Duration::from_secs(30)))
+            .timeout_per_write(Some(Duration::from_secs(5)))
             .build()
+            .into()
     })
 }
 
@@ -1281,14 +1283,19 @@ pub fn query_syki_decision_sync(
     let agent = shared_http_agent();
     let resp = match agent
         .post(&endpoint)
-        .timeout(timeout)
-        .set("Content-Type", "application/json")
-        .send_string(&body.to_string())
+        .config()
+        .timeout_global(Some(timeout))
+        .build()
+        .header("Content-Type", "application/json")
+        .send(&body.to_string())
     {
         Ok(r) => r,
         Err(e) => {
             let msg = e.to_string();
-            let by = if msg.to_ascii_lowercase().contains("timed out") {
+            let by = if matches!(e, ureq::Error::Timeout(_))
+                || msg.to_ascii_lowercase().contains("timed out")
+                || msg.to_ascii_lowercase().contains("timeout")
+            {
                 "timeout"
             } else {
                 "fallback"
@@ -1318,7 +1325,7 @@ pub fn query_syki_decision_sync(
         };
     }
 
-    let raw_str = match resp.into_string() {
+    let raw_str = match resp.into_body().read_to_string() {
         Ok(s) => s,
         Err(e) => {
             return DecisionResult {

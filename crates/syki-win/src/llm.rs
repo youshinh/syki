@@ -139,11 +139,12 @@ impl LlmConfig {
 
 /// Probes local Ollama (`127.0.0.1:11434/api/tags`) or configured API key presence.
 pub fn detect_llm_provider() -> Value {
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_millis(400))
-        .build();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_millis(400)))
+        .build()
+        .into();
     if let Ok(resp) = agent.get("http://127.0.0.1:11434/api/tags").call() {
-        if let Ok(raw) = resp.into_string() {
+        if let Ok(raw) = resp.into_body().read_to_string() {
             if let Ok(val) = serde_json::from_str::<Value>(&raw) {
                 let first_model = val
                     .get("models")
@@ -192,15 +193,29 @@ pub fn detect_llm_provider() -> Value {
 }
 
 fn http_agent_with_timeout(timeout: Duration) -> ureq::Agent {
-    ureq::AgentBuilder::new().timeout(timeout).build()
+    ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .build()
+        .into()
 }
 
 fn http_agent() -> ureq::Agent {
     http_agent_with_timeout(Duration::from_secs(60))
 }
 
-fn is_timeout_error(err: &dyn std::error::Error) -> bool {
-    let mut cur = err.source();
+fn is_timeout_error(err: &ureq::Error) -> bool {
+    if matches!(err, ureq::Error::Timeout(_)) {
+        return true;
+    }
+    if let ureq::Error::Io(io_err) = err {
+        if matches!(
+            io_err.kind(),
+            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+        ) {
+            return true;
+        }
+    }
+    let mut cur = std::error::Error::source(err);
     while let Some(e) = cur {
         if let Some(io_err) = e.downcast_ref::<std::io::Error>() {
             if matches!(
@@ -240,10 +255,13 @@ fn resolve_gemini_root(base: &str) -> &str {
         .unwrap_or(b)
 }
 
-fn send_json_post(req: ureq::Request, body: &Value) -> Result<Value, String> {
+fn send_json_post(
+    req: ureq::RequestBuilder<ureq::typestate::WithBody>,
+    body: &Value,
+) -> Result<Value, String> {
     let resp = req
-        .set("Content-Type", "application/json")
-        .send_string(&body.to_string())
+        .header("Content-Type", "application/json")
+        .send(&body.to_string())
         .map_err(|e| {
             let raw = redact_url_secrets(&e.to_string());
             if is_timeout_error(&e) {
@@ -252,8 +270,8 @@ fn send_json_post(req: ureq::Request, body: &Value) -> Result<Value, String> {
                 format!("HTTP request failed: {raw}")
             }
         })?;
-    let raw = resp.into_string().map_err(|e| {
-        if e.kind() == std::io::ErrorKind::TimedOut {
+    let raw = resp.into_body().read_to_string().map_err(|e| {
+        if is_timeout_error(&e) {
             format!("HTTP read timed out: {e}")
         } else {
             format!("HTTP read failed: {e}")
@@ -356,7 +374,7 @@ fn query_raw_completion_sync(prompt: &str, cfg: &LlmConfig) -> Result<String, St
     });
     let mut req = agent.post(&url);
     if !api_key.is_empty() {
-        req = req.set("Authorization", &format!("Bearer {api_key}"));
+        req = req.header("Authorization", &format!("Bearer {api_key}"));
     }
     let val = send_json_post(req, &body)?;
     if let Some(lp_arr) = val
@@ -484,9 +502,9 @@ pub fn query_llm_sync_with_data_dir(
         if !sys_prompt.is_empty() {
             body["system"] = json!(sys_prompt);
         }
-        let mut req = agent.post(&url).set("anthropic-version", "2023-06-01");
+        let mut req = agent.post(&url).header("anthropic-version", "2023-06-01");
         if !api_key.is_empty() {
-            req = req.set("x-api-key", &api_key);
+            req = req.header("x-api-key", &api_key);
         }
         let val = send_json_post(req, &body)?;
         return val
@@ -526,7 +544,7 @@ pub fn query_llm_sync_with_data_dir(
         }
         let mut req = agent.post(&url);
         if !api_key.is_empty() {
-            req = req.set("x-goog-api-key", &api_key);
+            req = req.header("x-goog-api-key", &api_key);
         }
         let val = send_json_post(req, &body)?;
         return extract_gemini_text(&val).ok_or_else(|| {
@@ -561,7 +579,7 @@ pub fn query_llm_sync_with_data_dir(
         }
         let mut req_a = agent.post(&url);
         if !api_key.is_empty() {
-            req_a = req_a.set("Authorization", &format!("Bearer {api_key}"));
+            req_a = req_a.header("Authorization", &format!("Bearer {api_key}"));
         }
         let val_a = send_json_post(req_a, &body_a)?;
         let hint = val_a
@@ -602,7 +620,7 @@ pub fn query_llm_sync_with_data_dir(
         }
         let mut req_b = agent.post(&url);
         if !api_key.is_empty() {
-            req_b = req_b.set("Authorization", &format!("Bearer {api_key}"));
+            req_b = req_b.header("Authorization", &format!("Bearer {api_key}"));
         }
         let val_b = send_json_post(req_b, &body_b)?;
         return val_b
@@ -642,7 +660,7 @@ pub fn query_llm_sync_with_data_dir(
     }
     let mut req = agent.post(&url);
     if !api_key.is_empty() {
-        req = req.set("Authorization", &format!("Bearer {api_key}"));
+        req = req.header("Authorization", &format!("Bearer {api_key}"));
     }
     let val = send_json_post(req, &body)?;
     val.pointer("/choices/0/message/content")
@@ -714,7 +732,7 @@ pub fn query_vision_sync(
         });
         let mut req = http_agent().post(&url);
         if !api_key.is_empty() {
-            req = req.set("x-goog-api-key", &api_key);
+            req = req.header("x-goog-api-key", &api_key);
         }
         let val = send_json_post(req, &body)?;
         return extract_gemini_text(&val).ok_or_else(|| {
@@ -739,7 +757,7 @@ pub fn query_vision_sync(
     }
     let mut req = http_agent().post(&url);
     if !api_key.is_empty() {
-        req = req.set("Authorization", &format!("Bearer {api_key}"));
+        req = req.header("Authorization", &format!("Bearer {api_key}"));
     }
     let val = send_json_post(req, &body)?;
     val.pointer("/choices/0/message/content")
@@ -943,7 +961,7 @@ pub fn generate_image_async(
             });
             let mut req = http_agent().post(&url);
             if !api_key.is_empty() {
-                req = req.set("x-goog-api-key", &api_key);
+                req = req.header("x-goog-api-key", &api_key);
             }
             match send_json_post(req, &body) {
                 Ok(val) => {
@@ -997,7 +1015,7 @@ pub fn generate_image_async(
             });
             let mut req = http_agent().post(&url);
             if !api_key.is_empty() {
-                req = req.set("Authorization", &format!("Bearer {api_key}"));
+                req = req.header("Authorization", &format!("Bearer {api_key}"));
             }
             match send_json_post(req, &body) {
                 Ok(val) => {
@@ -1658,15 +1676,19 @@ fn query_gemini_decisions_sync(
             }
         }
     });
-    let agent = ureq::AgentBuilder::new().timeout(timeout).build();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .build()
+        .into();
     let resp = agent
         .post(&endpoint)
-        .set("x-goog-api-key", &api_key)
-        .set("Content-Type", "application/json")
-        .send_string(&body.to_string())
+        .header("x-goog-api-key", &api_key)
+        .header("Content-Type", "application/json")
+        .send(&body.to_string())
         .map_err(|e| format!("gemini decisions error: {e}"))?;
     let raw_resp = resp
-        .into_string()
+        .into_body()
+        .read_to_string()
         .map_err(|e| format!("gemini decisions read error: {e}"))?;
     let val: Value = serde_json::from_str(&raw_resp)
         .map_err(|e| format!("gemini decisions parse error: {e}"))?;
@@ -2053,7 +2075,11 @@ pub fn resolve_models_list_url(base_url: &str) -> Result<(String, ModelsProvider
 pub fn fetch_models_sync(base_url: &str, api_key: &str) -> Result<Value, String> {
     let (url, kind) = resolve_models_list_url(base_url)?;
     let key = api_key.trim();
-    let agent = http_agent_with_timeout(Duration::from_secs(15));
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(15)))
+        .http_status_as_error(false)
+        .build()
+        .into();
     let mut req = agent.get(&url);
 
     match kind {
@@ -2061,19 +2087,19 @@ pub fn fetch_models_sync(base_url: &str, api_key: &str) -> Result<Value, String>
             if key.is_empty() {
                 return Err("API key is required for Gemini".to_string());
             }
-            req = req.set("x-goog-api-key", key);
+            req = req.header("x-goog-api-key", key);
         }
         ModelsProviderKind::Anthropic => {
             if key.is_empty() {
                 return Err("API key is required for Anthropic".to_string());
             }
             req = req
-                .set("x-api-key", key)
-                .set("anthropic-version", "2023-06-01");
+                .header("x-api-key", key)
+                .header("anthropic-version", "2023-06-01");
         }
         ModelsProviderKind::OpenAiCompat => {
             if !key.is_empty() {
-                req = req.set("Authorization", &format!("Bearer {key}"));
+                req = req.header("Authorization", &format!("Bearer {key}"));
             }
         }
         ModelsProviderKind::Ollama => {}
@@ -2081,22 +2107,26 @@ pub fn fetch_models_sync(base_url: &str, api_key: &str) -> Result<Value, String>
 
     match req.call() {
         Ok(resp) => {
-            let body = resp
-                .into_string()
-                .map_err(|e| format!("Failed to read models response: {e}"))?;
-            serde_json::from_str::<Value>(&body)
-                .map_err(|e| format!("Invalid JSON in models response: {e}"))
-        }
-        Err(ureq::Error::Status(code, resp)) => {
-            let body = resp.into_string().unwrap_or_default();
-            let snippet = body.trim().chars().take(200).collect::<String>();
-            if snippet.is_empty() {
-                Err(format!("HTTP {code}"))
+            let status = resp.status();
+            if status.is_success() {
+                let body = resp
+                    .into_body()
+                    .read_to_string()
+                    .map_err(|e| format!("Failed to read models response: {e}"))?;
+                serde_json::from_str::<Value>(&body)
+                    .map_err(|e| format!("Invalid JSON in models response: {e}"))
             } else {
-                Err(format!("HTTP {code}: {snippet}"))
+                let code = status.as_u16();
+                let body = resp.into_body().read_to_string().unwrap_or_default();
+                let snippet = body.trim().chars().take(200).collect::<String>();
+                if snippet.is_empty() {
+                    Err(format!("HTTP {code}"))
+                } else {
+                    Err(format!("HTTP {code}: {snippet}"))
+                }
             }
         }
-        Err(ureq::Error::Transport(t)) => Err(format!("Network error: {t}")),
+        Err(e) => Err(format!("Network error: {e}")),
     }
 }
 

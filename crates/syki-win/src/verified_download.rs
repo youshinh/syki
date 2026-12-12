@@ -193,29 +193,35 @@ where
         return Err("__CANCELED__".to_string());
     }
 
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(15))
-        .timeout_read(Duration::from_secs(60))
-        .build();
-    let mut req = agent.get(url).set("User-Agent", user_agent);
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_per_read(Some(Duration::from_secs(60)))
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let mut req = agent.get(url).header("User-Agent", user_agent);
     if let Some(tok) = bearer_token.map(str::trim).filter(|t| !t.is_empty()) {
-        req = req.set("Authorization", &format!("Bearer {tok}"));
+        req = req.header("Authorization", &format!("Bearer {tok}"));
     }
-    let resp = req.call().map_err(|e| match e {
-        ureq::Error::Status(code, resp) => {
-            format!(
-                "download failed ({url}): HTTP {code} {}",
-                resp.status_text()
-            )
-        }
-        other => format!("download failed ({url}): {other}"),
-    })?;
+    let resp = req
+        .call()
+        .map_err(|e| format!("download failed ({url}): {e}"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!(
+            "download failed ({url}): HTTP {} {}",
+            status.as_u16(),
+            status.canonical_reason().unwrap_or("")
+        ));
+    }
     let total = resp
-        .header("Content-Length")
+        .headers()
+        .get("Content-Length")
+        .and_then(|v| v.to_str().ok())
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(expected_size);
 
-    let mut reader = resp.into_reader();
+    let mut reader = resp.into_body().into_reader();
     read_and_verify_sha256(
         &mut reader,
         expected,

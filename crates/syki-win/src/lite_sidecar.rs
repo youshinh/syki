@@ -315,9 +315,10 @@ fn wait_for_health(
 ) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     let url = format!("http://127.0.0.1:{port}/health");
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_millis(800))
-        .build();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_millis(800)))
+        .build()
+        .into();
     loop {
         if STOP_GENERATION.load(Ordering::Acquire) != start_gen {
             return Err("syki-lite sidecar startup cancelled".to_string());
