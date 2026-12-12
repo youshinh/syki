@@ -1,6 +1,6 @@
 //! Meeting Recording via Windows WASAPI Loopback + Mic capture (#15).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -169,6 +169,77 @@ fn capture_wasapi_stream(
     }
 }
 
+struct AudioSnapshot {
+    loopback: Vec<f32>,
+    loopback_rate: u32,
+    loopback_channels: u16,
+    mic: Vec<f32>,
+    mic_rate: u32,
+    mic_channels: u16,
+}
+
+fn emit_voice_result(
+    sender: Option<EventSender>,
+    req_id: &str,
+    text: &str,
+    error: &str,
+    cache_path: &str,
+) {
+    if let Some(tx) = sender {
+        tx(RpcEvent {
+            topic: "voice:result".to_string(),
+            payload: json!({
+                "reqId": req_id,
+                "text": text,
+                "error": error,
+                "cachePath": cache_path,
+                "refineErr": ""
+            }),
+        });
+    }
+}
+
+fn transcribe_and_emit_snapshot(
+    snapshot: AudioSnapshot,
+    data_dir: &Path,
+    req_id: &str,
+    voice_config_json: &str,
+    sender: Option<EventSender>,
+    filename_prefix: &str,
+    timestamp_fmt: &str,
+) {
+    let wav = mix_streams_to_wav_16k(
+        &snapshot.loopback,
+        snapshot.loopback_rate,
+        snapshot.loopback_channels,
+        &snapshot.mic,
+        snapshot.mic_rate,
+        snapshot.mic_channels,
+    );
+    let cache_dir = speech::voice_cache_dir(data_dir);
+    let _ = std::fs::create_dir_all(&cache_dir);
+    let stamp = chrono::Local::now().format(timestamp_fmt).to_string();
+    let wav_path = cache_dir.join(format!("{filename_prefix}-{stamp}.wav"));
+    let _ = write_atomic_bytes(&wav_path, &wav);
+
+    let trimmed_cfg = voice_config_json.trim();
+    let effective_cfg_json = if trimmed_cfg.is_empty() || trimmed_cfg == "{}" {
+        speech::resolve_voice_profile_config(data_dir, "batch", "ja").to_string()
+    } else {
+        trimmed_cfg.to_string()
+    };
+    let (text, error, cache_out) = match speech::transcribe_cached_file_with_config(
+        data_dir,
+        &wav_path,
+        &effective_cfg_json,
+        true,
+    ) {
+        Ok(t) => (t, String::new(), String::new()),
+        Err(e) => (String::new(), e, wav_path.to_string_lossy().into_owned()),
+    };
+    emit_voice_result(sender, req_id, &text, &error, &cache_out);
+}
+
 struct ActiveRecording {
     stop: Arc<AtomicBool>,
     lb_samples: Arc<Mutex<Vec<f32>>>,
@@ -256,18 +327,7 @@ impl MeetingRecorder {
         let rec = self.active.lock().expect("recorder mutex").take();
         std::thread::spawn(move || {
             let Some(r) = rec else {
-                if let Some(tx) = sender {
-                    tx(RpcEvent {
-                        topic: "voice:result".to_string(),
-                        payload: json!({
-                            "reqId": req_id,
-                            "text": "",
-                            "error": "no active meeting recording",
-                            "cachePath": "",
-                            "refineErr": ""
-                        }),
-                    });
-                }
+                emit_voice_result(sender, &req_id, "", "no active meeting recording", "");
                 return;
             };
 
@@ -276,47 +336,24 @@ impl MeetingRecorder {
                 let _ = j.join();
             }
 
-            let lb = r.lb_samples.lock().expect("lb mutex").clone();
-            let lb_rate = *r.lb_rate.lock().expect("lb rate");
-            let lb_ch = *r.lb_channels.lock().expect("lb ch");
-            let mic = r.mic_samples.lock().expect("mic mutex").clone();
-            let mic_rate = *r.mic_rate.lock().expect("mic rate");
-            let mic_ch = *r.mic_channels.lock().expect("mic ch");
-
-            let wav = mix_streams_to_wav_16k(&lb, lb_rate, lb_ch, &mic, mic_rate, mic_ch);
-            let cache_dir = speech::voice_cache_dir(&data_dir);
-            let _ = std::fs::create_dir_all(&cache_dir);
-            let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
-            let wav_path = cache_dir.join(format!("meeting-{stamp}.wav"));
-            let _ = write_atomic_bytes(&wav_path, &wav);
-
-            let trimmed_cfg = voice_config_json.trim();
-            let effective_cfg_json = if trimmed_cfg.is_empty() || trimmed_cfg == "{}" {
-                speech::resolve_voice_profile_config(&data_dir, "batch", "ja").to_string()
-            } else {
-                trimmed_cfg.to_string()
+            let snapshot = AudioSnapshot {
+                loopback: r.lb_samples.lock().expect("lb mutex").clone(),
+                loopback_rate: *r.lb_rate.lock().expect("lb rate"),
+                loopback_channels: *r.lb_channels.lock().expect("lb ch"),
+                mic: r.mic_samples.lock().expect("mic mutex").clone(),
+                mic_rate: *r.mic_rate.lock().expect("mic rate"),
+                mic_channels: *r.mic_channels.lock().expect("mic ch"),
             };
-            let (text, error, cache_out) = match speech::transcribe_cached_file_with_config(
+
+            transcribe_and_emit_snapshot(
+                snapshot,
                 &data_dir,
-                &wav_path,
-                &effective_cfg_json,
-                true,
-            ) {
-                Ok(t) => (t, String::new(), String::new()),
-                Err(e) => (String::new(), e, wav_path.to_string_lossy().into_owned()),
-            };
-            if let Some(tx) = sender {
-                tx(RpcEvent {
-                    topic: "voice:result".to_string(),
-                    payload: json!({
-                        "reqId": req_id,
-                        "text": text,
-                        "error": error,
-                        "cachePath": cache_out,
-                        "refineErr": ""
-                    }),
-                });
-            }
+                &req_id,
+                &voice_config_json,
+                sender,
+                "meeting",
+                "%Y%m%d-%H%M%S",
+            );
         });
     }
 
@@ -331,73 +368,38 @@ impl MeetingRecorder {
     ) {
         let snapshot = {
             let guard = self.active.lock().expect("recorder mutex");
-            guard.as_ref().map(|r| {
-                let lb = std::mem::take(&mut *r.lb_samples.lock().expect("lb mutex"));
-                let lb_rate = *r.lb_rate.lock().expect("lb rate");
-                let lb_ch = *r.lb_channels.lock().expect("lb ch");
-                let mic = std::mem::take(&mut *r.mic_samples.lock().expect("mic mutex"));
-                let mic_rate = *r.mic_rate.lock().expect("mic rate");
-                let mic_ch = *r.mic_channels.lock().expect("mic ch");
-                (lb, lb_rate, lb_ch, mic, mic_rate, mic_ch)
+            guard.as_ref().map(|r| AudioSnapshot {
+                loopback: std::mem::take(&mut *r.lb_samples.lock().expect("lb mutex")),
+                loopback_rate: *r.lb_rate.lock().expect("lb rate"),
+                loopback_channels: *r.lb_channels.lock().expect("lb ch"),
+                mic: std::mem::take(&mut *r.mic_samples.lock().expect("mic mutex")),
+                mic_rate: *r.mic_rate.lock().expect("mic rate"),
+                mic_channels: *r.mic_channels.lock().expect("mic ch"),
             })
         };
         std::thread::spawn(move || {
-            let Some((lb, lb_rate, lb_ch, mic, mic_rate, mic_ch)) = snapshot else {
-                if let Some(tx) = sender {
-                    tx(RpcEvent {
-                        topic: "voice:result".to_string(),
-                        payload: json!({
-                            "reqId": req_id,
-                            "text": "",
-                            "error": "no active meeting recording",
-                            "cachePath": "",
-                            "refineErr": ""
-                        }),
-                    });
-                }
+            let Some(snapshot) = snapshot else {
+                emit_voice_result(sender, &req_id, "", "no active meeting recording", "");
                 return;
             };
 
-            let wav = mix_streams_to_wav_16k(&lb, lb_rate, lb_ch, &mic, mic_rate, mic_ch);
-            let cache_dir = speech::voice_cache_dir(&data_dir);
-            let _ = std::fs::create_dir_all(&cache_dir);
-            let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
-            let wav_path = cache_dir.join(format!("meeting-seg-{stamp}.wav"));
-            let _ = write_atomic_bytes(&wav_path, &wav);
-
-            let trimmed_cfg = voice_config_json.trim();
-            let effective_cfg_json = if trimmed_cfg.is_empty() || trimmed_cfg == "{}" {
-                speech::resolve_voice_profile_config(&data_dir, "batch", "ja").to_string()
-            } else {
-                trimmed_cfg.to_string()
-            };
-            let (text, error, cache_out) = match speech::transcribe_cached_file_with_config(
+            transcribe_and_emit_snapshot(
+                snapshot,
                 &data_dir,
-                &wav_path,
-                &effective_cfg_json,
-                true,
-            ) {
-                Ok(t) => (t, String::new(), String::new()),
-                Err(e) => (String::new(), e, wav_path.to_string_lossy().into_owned()),
-            };
-            if let Some(tx) = sender {
-                tx(RpcEvent {
-                    topic: "voice:result".to_string(),
-                    payload: json!({
-                        "reqId": req_id,
-                        "text": text,
-                        "error": error,
-                        "cachePath": cache_out,
-                        "refineErr": ""
-                    }),
-                });
-            }
+                &req_id,
+                &voice_config_json,
+                sender,
+                "meeting-seg",
+                "%Y%m%d-%H%M%S-%3f",
+            );
         });
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+
     use super::*;
 
     #[test]
@@ -414,5 +416,94 @@ mod tests {
         let val = probe_wasapi_endpoints();
         assert!(val.get("loopbackReady").is_some());
         assert!(val.get("micReady").is_some());
+    }
+
+    #[test]
+    fn emit_voice_result_sends_expected_payload_and_ignores_none_sender() {
+        emit_voice_result(None, "req-none", "ignored", "", "");
+
+        let (tx, rx) = mpsc::channel();
+        let sender: EventSender = Arc::new(move |ev| {
+            let _ = tx.send(ev);
+        });
+
+        emit_voice_result(
+            Some(sender),
+            "req-42",
+            "hello world",
+            "some error",
+            "/tmp/meeting.wav",
+        );
+
+        let ev = rx.recv_timeout(Duration::from_secs(5)).expect("event");
+        assert_eq!(ev.topic, "voice:result");
+        assert_eq!(
+            ev.payload,
+            json!({
+                "reqId": "req-42",
+                "text": "hello world",
+                "error": "some error",
+                "cachePath": "/tmp/meeting.wav",
+                "refineErr": ""
+            })
+        );
+    }
+
+    #[test]
+    fn stop_async_emits_error_when_no_recording_active() {
+        let recorder = MeetingRecorder::new();
+        let (tx, rx) = mpsc::channel();
+        let sender: EventSender = Arc::new(move |ev| {
+            let _ = tx.send(ev);
+        });
+
+        recorder.stop_async(
+            PathBuf::from("."),
+            "req-stop".to_string(),
+            String::new(),
+            Some(sender),
+        );
+
+        let ev = rx.recv_timeout(Duration::from_secs(5)).expect("event");
+        assert_eq!(ev.topic, "voice:result");
+        assert_eq!(
+            ev.payload,
+            json!({
+                "reqId": "req-stop",
+                "text": "",
+                "error": "no active meeting recording",
+                "cachePath": "",
+                "refineErr": ""
+            })
+        );
+    }
+
+    #[test]
+    fn split_async_emits_error_when_no_recording_active() {
+        let recorder = MeetingRecorder::new();
+        let (tx, rx) = mpsc::channel();
+        let sender: EventSender = Arc::new(move |ev| {
+            let _ = tx.send(ev);
+        });
+
+        recorder.split_async(
+            PathBuf::from("."),
+            "req-split".to_string(),
+            String::new(),
+            Some(sender),
+        );
+
+        let ev = rx.recv_timeout(Duration::from_secs(5)).expect("event");
+        assert_eq!(ev.topic, "voice:result");
+        assert_eq!(
+            ev.payload,
+            json!({
+                "reqId": "req-split",
+                "text": "",
+                "error": "no active meeting recording",
+                "cachePath": "",
+                "refineErr": ""
+            })
+        );
     }
 }
