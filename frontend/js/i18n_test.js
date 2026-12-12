@@ -240,8 +240,7 @@ assert.equal(I18N.ja.autoMaxTokensLabel, '入力予測 最大トークン数 (5�
 const BACKFILLED_KEYS = [
   'scrapsSearchError', 'agentHarnessNoTask', 'agentDispatchNoText',
   'piiConfirmSummary', 'piiConfirmItemOne', 'piiConfirmItemMany',
-  'piiConfirmIrreversible', 'piiConfirmIrreversibleFallback', 'piiConfirmMoreItems',
-  'piiConfirmFallbackPrompt', 'piiConfirmModalFallbackPrompt',
+  'piiConfirmIrreversible', 'piiConfirmModalFallbackPrompt',
   'piiLayer2Failed', 'piiCheckZeroHits', 'piiHashMismatch',
   'piiCatOrg', 'piiCatPerson', 'piiCatProject', 'piiCatEmail', 'piiCatPhone',
   'piiCatAddress', 'piiCatId', 'piiCatFin', 'piiCatTech', 'piiCatKey',
