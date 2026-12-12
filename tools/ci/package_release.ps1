@@ -34,8 +34,8 @@ if (-not $OutDir) {
 }
 
 if (-not $SkipBuild) {
-  cargo build --release --workspace
-  if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed" }
+  cargo build --locked --release --workspace
+  if ($LASTEXITCODE -ne 0) { throw "cargo build --locked --release failed" }
 }
 
 $stage = Join-Path $OutDir "stage-v$Version"

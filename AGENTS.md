@@ -27,9 +27,9 @@ node tools/run_js_tests.mjs
 
 # 2. Rust フォーマット・Clippy・テスト & リリースビルド
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo build --release --workspace
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+cargo build --locked --release --workspace
 
 # 3. 起動速度・CLI 速度・プローブ検証（全項目 pass 必須）
 #    CI の perf-and-cli-gates では build-and-test での重複実行を避けるため `-SkipCargoTest` を付与して実行する
@@ -48,7 +48,7 @@ node tests/smoke/run.mjs
 ### CI 4 ジョブ並列検証構成（`.github/workflows/ci.yml`）
 PR / push では以下の読み取り専用 4 ジョブが独立したチェックステータスを報告し、すべて成功した場合のみ後続の `commit-perf-history` / `publish-release` が実行される。通常のブランチ push ではコミットメッセージに `[skip ci]` が含まれるとルートジョブ（`node-checks` / `build-and-test` / `smoke-tests`）をスキップするが、`v*` リリースタグ push および手動実行（`workflow_dispatch`）は `[skip ci]` コミット上でも 4 つの検証ジョブすべてを必ず実行する。
 - `node-checks` (`ubuntu-latest`): `static_contract.mjs` と `run_js_tests.mjs` を即時実行。
-- `build-and-test` (`windows-latest`): `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（CI あたり 1 回のみ）、PII ゴールデン契約、`cargo build --release --workspace`、およびリリースバイナリ（`syki.exe`, `syki-cli.exe`）のアーティファクト共有・タグパッケージングを実行。
+- `build-and-test` (`windows-latest`): `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace`（CI あたり 1 回のみ）、PII ゴールデン契約、`cargo build --locked --release --workspace`、およびリリースバイナリ（`syki.exe`, `syki-cli.exe`）のアーティファクト共有・タグパッケージングを実行。
 - `smoke-tests` (`windows-latest`): `build-and-test` の完了やリリースバイナリ取得を待たずに即時実行し、モックバックエンド上のヘッドレス Edge で `node tests/smoke/run.mjs` を検証。
 - `perf-and-cli-gates` (`windows-latest`, `needs: build-and-test`): `evals/rust_and_perf_eval.ps1 -Json -SkipCargoTest` で CLI 2 項目（`cli.kept_subcommands`, `cli.pruned_subcommands_rejected`）とプローブ 3 項目（`perf.hotkey_wake_ms`, `perf.detached_ram_mb`, `perf.zero_powershell_runtime`）の全 5 ゲートを強制（`cli.cold_start_ms` は OS プロセス生成オーバーヘッドのため情報出力のみ）し、`native_load_bench.ps1` / `autotune_bench.mjs` を検証。
 
