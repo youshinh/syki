@@ -687,6 +687,10 @@ impl CoreState {
             .evaluate_rpc_plugin_run(plugin_id, command_id, expose_rpc)
     }
 
+    pub fn ui_locale(&self) -> crate::ui_locale::UiLocale {
+        crate::ui_locale::UiLocale::load_from_data_dir(&self.env.data_dir)
+    }
+
     pub fn set_event_sender(&self, sender: EventSender) {
         *self.event_sender.lock().unwrap_or_else(|e| e.into_inner()) = Some(sender);
     }
@@ -825,7 +829,7 @@ impl CoreState {
                 }
             }
 
-            "openFile" => match dialogs::pick_open_file(None, None) {
+            "openFile" => match dialogs::pick_open_file(None, None, self.ui_locale()) {
                 Ok(Some(path)) => match NoteFileStore::read_note(&path) {
                     Ok(loaded) => {
                         self.set_active_note_dir_from_file(&path);
@@ -1162,7 +1166,12 @@ impl CoreState {
                 let encoding =
                     param_str(&req.params, 1, "encoding").unwrap_or_else(|| "UTF-8".into());
                 let suggested = param_str(&req.params, 2, "suggestedPath");
-                match dialogs::pick_save_file(None, suggested.as_deref(), false) {
+                match dialogs::pick_save_file_with_kind(
+                    None,
+                    suggested.as_deref(),
+                    dialogs::SaveFileKind::Markdown,
+                    self.ui_locale(),
+                ) {
                     Ok(Some(path)) => match NoteFileStore::write_atomic(&path, &content, &encoding)
                     {
                         Ok(_) => {
@@ -1232,7 +1241,12 @@ impl CoreState {
             "exportPlainTextAs" => {
                 let content = param_str(&req.params, 0, "content").unwrap_or_default();
                 let suggested = param_str(&req.params, 1, "suggestedName");
-                match dialogs::pick_save_file(None, suggested.as_deref(), true) {
+                match dialogs::pick_save_file_with_kind(
+                    None,
+                    suggested.as_deref(),
+                    dialogs::SaveFileKind::PlainText,
+                    self.ui_locale(),
+                ) {
                     Ok(Some(path)) => match NoteFileStore::write_atomic(&path, &content, "UTF-8") {
                         Ok(_) => RpcResponse::ok(&req.id, save_result_json(&path, &content, false)),
                         Err(e) => RpcResponse::err(
@@ -1931,7 +1945,7 @@ impl CoreState {
 
             "printPickPdfPath" => {
                 let suggested = param_str(&req.params, 0, "suggestedName");
-                match printing::pick_pdf_save_path(suggested.as_deref()) {
+                match printing::pick_pdf_save_path(suggested.as_deref(), self.ui_locale()) {
                     Ok(Some(p)) => RpcResponse::ok(&req.id, json!(p.to_string_lossy())),
                     Ok(None) => RpcResponse::ok(&req.id, Value::Null),
                     Err(e) => RpcResponse::err(&req.id, e),
@@ -2741,7 +2755,7 @@ impl CoreState {
                     }
                 }
             }
-            "pickFilePath" => match dialogs::pick_open_file(None, None) {
+            "pickFilePath" => match dialogs::pick_open_file(None, None, self.ui_locale()) {
                 Ok(Some(p)) => RpcResponse::ok(&req.id, json!(p.to_string_lossy())),
                 Ok(None) => RpcResponse::ok(&req.id, Value::Null),
                 Err(e) => rpc_err_coded(&req.id, "FILE_DIALOG_FAILED", e),

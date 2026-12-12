@@ -1492,8 +1492,20 @@ console.log('a11y_test: all assertions passed');
     const statEncoding = createDomNode('BUTTON', 'stat-encoding', [], {});
     statEncoding.textContent = 'UTF-8';
 
+    const i18nSrc = fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8');
+    const I18N = vm.runInNewContext(`${i18nSrc}\n;I18N;`, {});
+    const t = (key, vars) => {
+      let s = (I18N.en && I18N.en[key]) || key;
+      if (vars) {
+        for (const [k, v] of Object.entries(vars)) s = s.replace(`{${k}}`, String(v));
+      }
+      return s;
+    };
+
     const ctx = {
       document: { createElement: (tag) => createDomNode(tag) },
+      t,
+      tabs: [],
       statusOverflowMenu,
       statHighContrast,
       statZoom,
