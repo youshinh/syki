@@ -61,6 +61,68 @@ const WM_APP_WINDOW_CMD: u32 = WM_APP + 3;
 const WM_APP_DEVTOOLS_CALL: u32 = WM_APP + 4;
 const WM_APP_ENSURE_ATTACHED: u32 = WM_APP + 5;
 
+const MAX_EVENTS_PER_PUMP_TICK: usize = 32;
+
+fn schedule_event_pump<F: FnOnce()>(event_pump_scheduled: &AtomicBool, post_wake: F) {
+    if event_pump_scheduled
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        post_wake();
+    }
+}
+
+fn enqueue_event_and_schedule<F: FnOnce()>(
+    event_queue: &Mutex<VecDeque<String>>,
+    event_pump_scheduled: &AtomicBool,
+    json: String,
+    post_wake: F,
+) {
+    {
+        let mut q = event_queue.lock().unwrap_or_else(|e| e.into_inner());
+        q.push_back(json);
+    }
+    schedule_event_pump(event_pump_scheduled, post_wake);
+}
+
+fn drain_event_queue_batch(
+    event_queue: &Mutex<VecDeque<String>>,
+    event_pump_scheduled: &AtomicBool,
+    max_batch: usize,
+) -> (Vec<String>, bool) {
+    let mut q = event_queue.lock().unwrap_or_else(|e| e.into_inner());
+    let take = q.len().min(max_batch);
+    let batch: Vec<String> = q.drain(..take).collect();
+    if q.is_empty() {
+        event_pump_scheduled.store(false, Ordering::Release);
+        (batch, false)
+    } else {
+        (batch, true)
+    }
+}
+
+fn clear_pump_scheduled_while_detached(
+    event_queue: &Mutex<VecDeque<String>>,
+    event_pump_scheduled: &AtomicBool,
+) {
+    let _q = event_queue.lock().unwrap_or_else(|e| e.into_inner());
+    event_pump_scheduled.store(false, Ordering::Release);
+}
+
+fn reschedule_pump_if_nonempty<F: FnOnce()>(
+    event_queue: &Mutex<VecDeque<String>>,
+    event_pump_scheduled: &AtomicBool,
+    post_wake: F,
+) {
+    let has_queued = !event_queue
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_empty();
+    if has_queued {
+        schedule_event_pump(event_pump_scheduled, post_wake);
+    }
+}
+
 const TIMER_IDLE_DETACH: usize = 1;
 const TIMER_DETACH_COMMIT: usize = 2;
 
@@ -488,6 +550,7 @@ struct WindowState {
     virtual_origin: &'static str,
     debug: bool,
     event_queue: Arc<Mutex<VecDeque<String>>>,
+    event_pump_scheduled: Arc<AtomicBool>,
     canvas: RefCell<CanvasHostState>,
     hotkey_main: Arc<Mutex<String>>,
     hotkey_qc: Arc<Mutex<String>>,
@@ -752,13 +815,16 @@ fn attach_webview_controller(
             Arc::clone(existing)
         } else {
             let hwnd_for_msg = hwnd.0 as isize;
-            let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || unsafe {
-                let _ = PostMessageW(
-                    Some(HWND(hwnd_for_msg as *mut _)),
-                    WM_APP_PUSH_EVENT,
-                    WPARAM(0),
-                    LPARAM(0),
-                );
+            let scheduled_for_notify = Arc::clone(&state.event_pump_scheduled);
+            let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                schedule_event_pump(&scheduled_for_notify, || unsafe {
+                    let _ = PostMessageW(
+                        Some(HWND(hwnd_for_msg as *mut _)),
+                        WM_APP_PUSH_EVENT,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                });
             });
             let pool = Arc::new(RpcWorkerPool::new(
                 Arc::clone(&state.rpc_handler),
@@ -1010,6 +1076,9 @@ fn attach_webview_controller(
             let _ = controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
         }
     }
+    reschedule_pump_if_nonempty(&state.event_queue, &state.event_pump_scheduled, || unsafe {
+        let _ = PostMessageW(Some(hwnd), WM_APP_PUSH_EVENT, WPARAM(0), LPARAM(0));
+    });
     Ok(())
 }
 
@@ -1045,15 +1114,28 @@ extern "system" fn host_wnd_proc(
             let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
             if !ptr.is_null() {
                 let state = unsafe { &*ptr };
-                if let Some(wv) = state.webview.borrow().as_ref() {
-                    let drained: Vec<String> = {
-                        let mut q = state.event_queue.lock().expect("event_queue mutex");
-                        q.drain(..).collect()
-                    };
-                    for json in drained {
+                let wv_opt = state.webview.borrow().clone();
+                if let Some(wv) = wv_opt {
+                    let (batch, has_more) = drain_event_queue_batch(
+                        &state.event_queue,
+                        &state.event_pump_scheduled,
+                        MAX_EVENTS_PER_PUMP_TICK,
+                    );
+                    for json in batch {
                         let w = CoTaskMemPWSTR::from(json.as_str());
                         let _ = unsafe { wv.PostWebMessageAsJson(*w.as_ref().as_pcwstr()) };
                     }
+                    if has_more {
+                        unsafe {
+                            let _ =
+                                PostMessageW(Some(hwnd), WM_APP_PUSH_EVENT, WPARAM(0), LPARAM(0));
+                        }
+                    }
+                } else {
+                    clear_pump_scheduled_while_detached(
+                        &state.event_queue,
+                        &state.event_pump_scheduled,
+                    );
                 }
             }
             LRESULT(0)
@@ -1484,6 +1566,7 @@ pub fn run_webview_host_with_handle(
         Arc::new(move || g.is_active())
     };
     let nav_ready = Arc::new(AtomicBool::new(false));
+    let event_pump_scheduled = Arc::new(AtomicBool::new(false));
     let lane_classifier = lane_classifier.unwrap_or_else(|| Arc::new(classify_rpc_lane));
     let boxed_state = Box::new(WindowState {
         controller: Rc::clone(&controller_slot),
@@ -1495,6 +1578,7 @@ pub fn run_webview_host_with_handle(
         virtual_origin: config.virtual_origin,
         debug: config.debug,
         event_queue: Arc::clone(&event_queue),
+        event_pump_scheduled: Arc::clone(&event_pump_scheduled),
         canvas: RefCell::new(CanvasHostState::new()),
         hotkey_main: Arc::clone(&hotkey_main),
         hotkey_qc: Arc::clone(&hotkey_qc),
@@ -1584,20 +1668,17 @@ pub fn run_webview_host_with_handle(
     if let Some(cb) = on_ready {
         let hwnd_raw = hwnd.0 as isize;
         let q_for_sender = Arc::clone(&event_queue);
+        let scheduled_for_sender = Arc::clone(&event_pump_scheduled);
         let sender: EventSender = Arc::new(move |ev: RpcEvent| {
             if let Ok(json) = serde_json::to_string(&ev) {
-                q_for_sender
-                    .lock()
-                    .expect("event_queue mutex")
-                    .push_back(json);
-                unsafe {
+                enqueue_event_and_schedule(&q_for_sender, &scheduled_for_sender, json, || unsafe {
                     let _ = PostMessageW(
                         Some(HWND(hwnd_raw as *mut _)),
                         WM_APP_PUSH_EVENT,
                         WPARAM(0),
                         LPARAM(0),
                     );
-                }
+                });
             }
         });
         *event_sender_slot.borrow_mut() = Some(sender.clone());
@@ -2070,6 +2151,256 @@ mod tests {
         assert!(
             !pool.has_blocking_pool(),
             "fast-only traffic must keep the blocking worker pool uninitialized"
+        );
+    }
+
+    #[test]
+    fn event_pump_coalesces_wakeups_bounds_batches_and_preserves_fifo() {
+        use std::sync::atomic::AtomicUsize;
+
+        const TOTAL_EVENTS: usize = 2560;
+        const PRODUCERS: usize = 8;
+        const PER_PRODUCER: usize = TOTAL_EVENTS / PRODUCERS;
+
+        let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let scheduled = Arc::new(AtomicBool::new(false));
+        let wake_posts = Arc::new(AtomicUsize::new(0));
+        let (wake_tx, wake_rx) = mpsc::channel::<()>();
+        let wake_tx = Arc::new(Mutex::new(wake_tx));
+
+        let mut handles = Vec::with_capacity(PRODUCERS);
+        for p in 0..PRODUCERS {
+            let q = Arc::clone(&event_queue);
+            let sched = Arc::clone(&scheduled);
+            let posts = Arc::clone(&wake_posts);
+            let tx = Arc::clone(&wake_tx);
+            handles.push(std::thread::spawn(move || {
+                for seq in 0..PER_PRODUCER {
+                    enqueue_event_and_schedule(&q, &sched, format!("{p}:{seq}"), || {
+                        posts.fetch_add(1, Ordering::Relaxed);
+                        let _ = tx.lock().unwrap().send(());
+                    });
+                }
+            }));
+        }
+
+        // Wait for all concurrent producers to finish enqueueing before pumping,
+        // proving wake-ups coalesce to 1 initial post for the entire 2560-item burst.
+        for h in handles {
+            h.join().expect("producer join");
+        }
+        let initial_posts = wake_posts.load(Ordering::Relaxed);
+        assert_eq!(
+            initial_posts, 1,
+            "2560 concurrent enqueues before drain must coalesce to 1 wake-up post"
+        );
+
+        let mut delivered = Vec::with_capacity(TOTAL_EVENTS);
+        let mut ticks = 0usize;
+        while wake_rx.try_recv().is_ok() {
+            ticks += 1;
+            let (batch, has_more) =
+                drain_event_queue_batch(&event_queue, &scheduled, MAX_EVENTS_PER_PUMP_TICK);
+            assert!(
+                batch.len() <= MAX_EVENTS_PER_PUMP_TICK,
+                "batch exceeded 32-item bound: {}",
+                batch.len()
+            );
+            delivered.extend(batch);
+            if has_more {
+                wake_posts.fetch_add(1, Ordering::Relaxed);
+                let _ = wake_tx.lock().unwrap().send(());
+            }
+        }
+
+        assert_eq!(delivered.len(), TOTAL_EVENTS);
+        assert_eq!(ticks, TOTAL_EVENTS / MAX_EVENTS_PER_PUMP_TICK);
+        assert_eq!(
+            wake_posts.load(Ordering::Relaxed),
+            TOTAL_EVENTS / MAX_EVENTS_PER_PUMP_TICK
+        );
+        assert!(!scheduled.load(Ordering::Acquire));
+
+        // Verify per-producer FIFO ordering across all 2560 concurrently queued items.
+        let mut next_expected = [0usize; PRODUCERS];
+        for item in delivered {
+            let (p_str, s_str) = item.split_once(':').expect("p:seq format");
+            let p: usize = p_str.parse().unwrap();
+            let s: usize = s_str.parse().unwrap();
+            assert_eq!(
+                s, next_expected[p],
+                "FIFO violation for producer {p}: got {s}, expected {}",
+                next_expected[p]
+            );
+            next_expected[p] += 1;
+        }
+        assert_eq!(next_expected, [PER_PRODUCER; PRODUCERS]);
+    }
+
+    #[test]
+    fn detached_webview_preserves_queued_events_and_reschedules_on_attach() {
+        use std::sync::atomic::AtomicUsize;
+
+        let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let scheduled = Arc::new(AtomicBool::new(false));
+        let wake_posts = Arc::new(AtomicUsize::new(0));
+
+        for i in 0..5 {
+            enqueue_event_and_schedule(&event_queue, &scheduled, format!("ev-{i}"), || {
+                wake_posts.fetch_add(1, Ordering::Relaxed);
+            });
+        }
+        assert_eq!(wake_posts.load(Ordering::Relaxed), 1);
+        assert!(scheduled.load(Ordering::Acquire));
+
+        // Simulate WM_APP_PUSH_EVENT arriving while WebView2 is detached (None).
+        clear_pump_scheduled_while_detached(&event_queue, &scheduled);
+        assert!(!scheduled.load(Ordering::Acquire));
+        assert_eq!(event_queue.lock().unwrap().len(), 5);
+
+        // Simulate attach_webview_controller re-attaching WebView2 and rescheduling the pump.
+        reschedule_pump_if_nonempty(&event_queue, &scheduled, || {
+            wake_posts.fetch_add(1, Ordering::Relaxed);
+        });
+        assert_eq!(wake_posts.load(Ordering::Relaxed), 2);
+        assert!(scheduled.load(Ordering::Acquire));
+
+        let (batch, has_more) =
+            drain_event_queue_batch(&event_queue, &scheduled, MAX_EVENTS_PER_PUMP_TICK);
+        assert!(!has_more);
+        assert!(!scheduled.load(Ordering::Acquire));
+        assert_eq!(batch, vec!["ev-0", "ev-1", "ev-2", "ev-3", "ev-4"]);
+    }
+
+    #[test]
+    fn burst_10mb_benchmark_reduces_events_postmessages_and_max_handler_duration() {
+        use base64::engine::general_purpose::STANDARD;
+        use base64::Engine as _;
+        use std::sync::atomic::AtomicUsize;
+
+        const CHUNK_SIZE: usize = 4096;
+        const CHUNK_COUNT: usize = 2560; // 10 MiB total
+        let mut payload = Vec::with_capacity(CHUNK_SIZE * CHUNK_COUNT);
+        for i in 0..(CHUNK_SIZE * CHUNK_COUNT) {
+            payload.push(((i * 19 + 7) & 0xff) as u8);
+        }
+
+        // Baseline (before): 4 KiB uncoalesced pty:data events, unconditional PostMessageW, unbounded drain.
+        let baseline_q: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let mut before_events = 0usize;
+        let mut before_post_messages = 0usize;
+        for chunk in payload.chunks(CHUNK_SIZE) {
+            let ev = RpcEvent {
+                topic: "pty:data".to_string(),
+                payload: serde_json::json!({
+                    "id": "bench-before",
+                    "b64": STANDARD.encode(chunk)
+                }),
+            };
+            let json = serde_json::to_string(&ev).unwrap();
+            baseline_q.lock().unwrap().push_back(json);
+            before_events += 1;
+            before_post_messages += 1;
+        }
+        let before_tick_start = std::time::Instant::now();
+        let drained_before: Vec<String> = baseline_q.lock().unwrap().drain(..).collect();
+        let mut before_utf16_units = 0usize;
+        for json in &drained_before {
+            let w = CoTaskMemPWSTR::from(json.as_str());
+            let _ = std::hint::black_box(*w.as_ref().as_pcwstr());
+            before_utf16_units += json.len();
+        }
+        let before_max_handler = before_tick_start.elapsed();
+
+        // After: coalesced pty:data + coalesced wake-ups + 32-item bounded drain.
+        let after_q: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let scheduled = Arc::new(AtomicBool::new(false));
+        let after_events = Arc::new(AtomicUsize::new(0));
+        let after_post_messages = Arc::new(AtomicUsize::new(0));
+        let (wake_tx, wake_rx) = mpsc::channel::<()>();
+        let wake_tx = Arc::new(Mutex::new(wake_tx));
+
+        let q_for_tx = Arc::clone(&after_q);
+        let sched_for_tx = Arc::clone(&scheduled);
+        let ev_count_for_tx = Arc::clone(&after_events);
+        let post_count_for_tx = Arc::clone(&after_post_messages);
+        let wake_for_tx = Arc::clone(&wake_tx);
+        let sender: EventSender = Arc::new(move |ev: RpcEvent| {
+            ev_count_for_tx.fetch_add(1, Ordering::Relaxed);
+            if let Ok(json) = serde_json::to_string(&ev) {
+                enqueue_event_and_schedule(&q_for_tx, &sched_for_tx, json, || {
+                    post_count_for_tx.fetch_add(1, Ordering::Relaxed);
+                    let _ = wake_for_tx.lock().unwrap().send(());
+                });
+            }
+        });
+
+        let (chunk_tx, chunk_rx) =
+            mpsc::sync_channel::<Vec<u8>>(crate::pty::TEST_PTY_COALESCE_CHANNEL_BOUND);
+        let coalescer = std::thread::spawn(move || {
+            crate::pty::run_pty_output_coalescer(
+                chunk_rx,
+                "bench-after",
+                crate::pty::TEST_PTY_COALESCE_MAX_BYTES,
+                crate::pty::TEST_PTY_COALESCE_WINDOW,
+                crate::pty::TEST_PTY_IDLE_GAP,
+                &sender,
+            );
+        });
+        for chunk in payload.chunks(CHUNK_SIZE) {
+            chunk_tx.send(chunk.to_vec()).unwrap();
+        }
+        drop(chunk_tx);
+        coalescer.join().unwrap();
+
+        let mut after_max_handler = std::time::Duration::ZERO;
+        let mut after_delivered = Vec::new();
+        let mut after_utf16_units = 0usize;
+        while wake_rx.try_recv().is_ok() {
+            let tick_start = std::time::Instant::now();
+            let (batch, has_more) =
+                drain_event_queue_batch(&after_q, &scheduled, MAX_EVENTS_PER_PUMP_TICK);
+            assert!(batch.len() <= MAX_EVENTS_PER_PUMP_TICK);
+            for json in &batch {
+                let w = CoTaskMemPWSTR::from(json.as_str());
+                let _ = std::hint::black_box(*w.as_ref().as_pcwstr());
+                after_utf16_units += json.len();
+            }
+            if has_more {
+                after_post_messages.fetch_add(1, Ordering::Relaxed);
+                let _ = wake_tx.lock().unwrap().send(());
+            }
+            let tick_dur = tick_start.elapsed();
+            if tick_dur > after_max_handler {
+                after_max_handler = tick_dur;
+            }
+            after_delivered.extend(batch);
+        }
+
+        let after_ev = after_events.load(Ordering::Relaxed);
+        let after_posts = after_post_messages.load(Ordering::Relaxed);
+        eprintln!(
+            "[10MB burst benchmark] pty:data events: {} -> {} | PostMessageW calls: {} -> {} | max WM_APP_PUSH_EVENT handler: {:?} -> {:?}",
+            before_events,
+            after_ev,
+            before_post_messages,
+            after_posts,
+            before_max_handler,
+            after_max_handler,
+        );
+
+        assert_eq!(before_events, CHUNK_COUNT);
+        assert_eq!(before_post_messages, CHUNK_COUNT);
+        assert!(after_ev < 170, "expected < 170 events, got {after_ev}");
+        assert!(
+            after_posts <= after_ev.div_ceil(MAX_EVENTS_PER_PUMP_TICK) + 2,
+            "expected coalesced PostMessageW count, got {after_posts}"
+        );
+        assert_eq!(after_delivered.len(), after_ev);
+        assert!(before_utf16_units > 0 && after_utf16_units > 0);
+        assert!(
+            after_max_handler < before_max_handler,
+            "expected bounded handler ({after_max_handler:?}) < unbounded handler ({before_max_handler:?})"
         );
     }
 }

@@ -3,21 +3,16 @@
 //! Provides zero-config on-demand startup, low-RAM defaults (`-np 1 -c 2048 --skip-chat-parsing`),
 //! and automatic 5-minute idle sleep so `llama-server.exe` consumes 0 MB when idle.
 
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::sync::atomic::AtomicBool;
 
 use serde_json::{json, Value};
 
 use crate::ghost::{GHOST_RUNTIME_SHA256, GHOST_RUNTIME_SIZE, GHOST_RUNTIME_URL};
+use crate::llama_sidecar::{LlamaSidecar, SidecarConfig, CREATE_NO_WINDOW};
 use crate::model_installer::{self, InstallState, StepError, VerifiedZipStep};
 use crate::rpc_dispatch::EventSender;
-
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
 
 pub const LITE_PRESET_BASE_URL: &str = "syki-lite://local";
 pub const LITE_HF_REPO_BASE: &str = "https://huggingface.co/youshinh/syki-lite/resolve/main";
@@ -59,64 +54,16 @@ pub const LITE_DEFAULT_CTX: usize = 2048;
 pub const LITE_DEFAULT_PARALLEL: usize = 1;
 const HEALTH_POLL_TIMEOUT_MS: u64 = 15_000;
 
-struct LiteServerState {
-    child: Option<Child>,
-    port: u16,
-    last_used: Instant,
-    model_path: Option<PathBuf>,
-    generation: u64,
-}
-
-static IDLE_WATCHER_STARTED: AtomicBool = AtomicBool::new(false);
 static INSTALL_STATE: InstallState = InstallState::new();
-static STOP_GENERATION: AtomicU64 = AtomicU64::new(0);
-
-fn server_state() -> &'static Mutex<LiteServerState> {
-    static STATE: OnceLock<Mutex<LiteServerState>> = OnceLock::new();
-    STATE.get_or_init(|| {
-        Mutex::new(LiteServerState {
-            child: None,
-            port: 0,
-            last_used: Instant::now(),
-            model_path: None,
-            generation: 0,
-        })
-    })
-}
-
-fn startup_lock() -> &'static Mutex<()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
-}
-
-fn terminate_child(mut child: Child) {
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-struct ChildCleanupGuard(Option<Child>);
-
-impl ChildCleanupGuard {
-    fn new(child: Child) -> Self {
-        Self(Some(child))
-    }
-
-    fn as_mut(&mut self) -> Option<&mut Child> {
-        self.0.as_mut()
-    }
-
-    fn take(&mut self) -> Option<Child> {
-        self.0.take()
-    }
-}
-
-impl Drop for ChildCleanupGuard {
-    fn drop(&mut self) {
-        if let Some(child) = self.0.take() {
-            terminate_child(child);
-        }
-    }
-}
+static SIDECAR: LlamaSidecar = LlamaSidecar::new(SidecarConfig {
+    label: "syki-lite",
+    endpoint_suffix: "/v1",
+    idle_sleep_secs: LITE_IDLE_SLEEP_SECS,
+    health_poll_timeout_ms: HEALTH_POLL_TIMEOUT_MS,
+    health_request_timeout_ms: 800,
+    poll_interval_ms: 80,
+    creation_flags: CREATE_NO_WINDOW,
+});
 
 /// Returns `true` when the config targets the managed `syki-lite://local` or `syki-diagram://local` sidecar.
 pub fn is_syki_lite_target(provider: &str, base_url: &str) -> bool {
@@ -297,177 +244,6 @@ pub fn build_server_args(model_path: &Path, port: u16) -> Vec<String> {
     ]
 }
 
-fn find_free_port() -> Result<u16, String> {
-    let listener =
-        TcpListener::bind("127.0.0.1:0").map_err(|e| format!("bind port failed: {e}"))?;
-    let port = listener
-        .local_addr()
-        .map_err(|e| format!("local_addr failed: {e}"))?
-        .port();
-    Ok(port)
-}
-
-fn wait_for_health(
-    child: &mut Child,
-    port: u16,
-    timeout_ms: u64,
-    start_gen: u64,
-) -> Result<(), String> {
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
-    let url = format!("http://127.0.0.1:{port}/health");
-    let agent: ureq::Agent = crate::http_agent_config()
-        .timeout_global(Some(Duration::from_millis(800)))
-        .build()
-        .into();
-    loop {
-        if STOP_GENERATION.load(Ordering::Acquire) != start_gen {
-            return Err("syki-lite sidecar startup cancelled".to_string());
-        }
-        if let Ok(Some(status)) = child.try_wait() {
-            return Err(format!(
-                "syki-lite sidecar exited early with status {status}"
-            ));
-        }
-        if Instant::now() >= deadline {
-            break;
-        }
-        if let Ok(resp) = agent.get(&url).call() {
-            if resp.status() == 200 {
-                return Ok(());
-            }
-        }
-        if STOP_GENERATION.load(Ordering::Acquire) != start_gen {
-            return Err("syki-lite sidecar startup cancelled".to_string());
-        }
-        std::thread::sleep(Duration::from_millis(80));
-    }
-    Err(format!("syki-lite sidecar health timeout on port {port}"))
-}
-
-fn spawn_idle_watcher() {
-    if IDLE_WATCHER_STARTED.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    std::thread::spawn(|| loop {
-        std::thread::sleep(Duration::from_secs(30));
-        let child_to_kill = {
-            let mut st = match server_state().lock() {
-                Ok(g) => g,
-                Err(_) => continue,
-            };
-            if let Some(mut child) = st.child.take() {
-                if let Ok(Some(_)) = child.try_wait() {
-                    st.port = 0;
-                    st.model_path = None;
-                    None
-                } else if st.last_used.elapsed() >= Duration::from_secs(LITE_IDLE_SLEEP_SECS) {
-                    st.port = 0;
-                    st.model_path = None;
-                    Some(child)
-                } else {
-                    st.child = Some(child);
-                    None
-                }
-            } else {
-                None
-            }
-        };
-        if let Some(child) = child_to_kill {
-            terminate_child(child);
-        }
-    });
-}
-
-fn try_reuse_running_server(model_path: &Path) -> Result<Option<String>, String> {
-    let mut st = server_state()
-        .lock()
-        .map_err(|_| "syki-lite server state mutex poisoned".to_string())?;
-    if let Some(ref mut child) = st.child {
-        let alive = matches!(child.try_wait(), Ok(None));
-        let same_model = st.model_path.as_deref() == Some(model_path);
-        if alive && same_model && st.port > 0 {
-            st.last_used = Instant::now();
-            return Ok(Some(format!("http://127.0.0.1:{}/v1", st.port)));
-        }
-    }
-    Ok(None)
-}
-
-fn ensure_lite_server_with<S, W>(
-    model_path: PathBuf,
-    mut spawn_child: S,
-    mut wait_health: W,
-) -> Result<String, String>
-where
-    S: FnMut(&Path, u16) -> Result<Child, String>,
-    W: FnMut(&mut Child, u16, u64) -> Result<(), String>,
-{
-    if let Some(url) = try_reuse_running_server(&model_path)? {
-        return Ok(url);
-    }
-
-    let _startup_guard = startup_lock().lock().unwrap_or_else(|e| e.into_inner());
-
-    let (start_gen, old_child) = {
-        let mut st = server_state()
-            .lock()
-            .map_err(|_| "syki-lite server state mutex poisoned".to_string())?;
-        if let Some(ref mut child) = st.child {
-            let alive = matches!(child.try_wait(), Ok(None));
-            let same_model = st.model_path.as_deref() == Some(model_path.as_path());
-            if alive && same_model && st.port > 0 {
-                st.last_used = Instant::now();
-                return Ok(format!("http://127.0.0.1:{}/v1", st.port));
-            }
-        }
-        let old_child = st.child.take();
-        st.port = 0;
-        st.model_path = None;
-        (st.generation, old_child)
-    };
-
-    if let Some(old) = old_child {
-        terminate_child(old);
-    }
-
-    if STOP_GENERATION.load(Ordering::Acquire) != start_gen {
-        return Err("syki-lite sidecar startup cancelled".to_string());
-    }
-
-    let port = find_free_port()?;
-    let child = spawn_child(&model_path, port)?;
-    let mut child_guard = ChildCleanupGuard::new(child);
-
-    {
-        let child_ref = child_guard
-            .as_mut()
-            .expect("child_guard must hold spawned child");
-        wait_health(child_ref, port, start_gen)?;
-    }
-
-    let cancelled = {
-        let mut st = server_state()
-            .lock()
-            .map_err(|_| "syki-lite server state mutex poisoned".to_string())?;
-        if st.generation != start_gen {
-            true
-        } else {
-            st.child = child_guard.take();
-            st.port = port;
-            st.last_used = Instant::now();
-            st.model_path = Some(model_path);
-            false
-        }
-    };
-
-    if cancelled {
-        drop(child_guard);
-        return Err("syki-lite sidecar startup cancelled".to_string());
-    }
-
-    Ok(format!("http://127.0.0.1:{port}/v1"))
-}
-
 /// Ensures the `syki-lite` sidecar server is running for `model` and returns its OpenAI `/v1` base URL.
 pub fn ensure_lite_server(model: &str, data_dir: Option<&Path>) -> Result<String, String> {
     let model_path = resolve_lite_model_path(model, data_dir).ok_or_else(|| {
@@ -480,43 +256,17 @@ pub fn ensure_lite_server(model: &str, data_dir: Option<&Path>) -> Result<String
         "llama-server.exe not found. Enable syki-decision/syki-ghost once or place llama-server.exe in <data_dir>.".to_string()
     })?;
 
-    spawn_idle_watcher();
-
-    ensure_lite_server_with(
-        model_path,
-        |model_path, port| {
-            let args = build_server_args(model_path, port);
-            let mut cmd = Command::new(&runtime_path);
-            cmd.args(&args)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            #[cfg(windows)]
-            {
-                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-                cmd.creation_flags(CREATE_NO_WINDOW);
-            }
-            cmd.spawn()
-                .map_err(|e| format!("failed to spawn llama-server.exe: {e}"))
-        },
-        |child, port, start_gen| wait_for_health(child, port, HEALTH_POLL_TIMEOUT_MS, start_gen),
-    )
+    SIDECAR.ensure_running(model_path, |model_path, port| {
+        let args = build_server_args(model_path, port);
+        let mut cmd = Command::new(&runtime_path);
+        cmd.args(&args);
+        Ok(cmd)
+    })
 }
 
 /// Explicitly stops the running `syki-lite` sidecar if active.
 pub fn stop_lite_server() {
-    let child_to_stop = if let Ok(mut st) = server_state().lock() {
-        st.generation = st.generation.wrapping_add(1);
-        STOP_GENERATION.store(st.generation, Ordering::Release);
-        st.port = 0;
-        st.model_path = None;
-        st.child.take()
-    } else {
-        None
-    };
-    if let Some(child) = child_to_stop {
-        terminate_child(child);
-    }
+    SIDECAR.stop();
 }
 
 /// Returns installation & running status for `syki-lite` models and runtime.
@@ -534,11 +284,7 @@ pub fn get_lite_status(data_dir: Option<&Path>) -> Value {
     });
     let diagram_path = resolve_lite_model_path("syki-diagram", data_dir)
         .filter(|p| p.file_name().and_then(|n| n.to_str()) == Some(DIAGRAM_MODEL_FILE));
-    let running = server_state()
-        .lock()
-        .ok()
-        .map(|st| st.child.is_some())
-        .unwrap_or(false);
+    let (running, _port) = SIDECAR.status();
     json!({
         "runtimeInstalled": runtime_path.is_some(),
         "v3Installed": v3_path.is_some(),
@@ -757,6 +503,14 @@ pub fn install_lite_async(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::TcpListener;
+    use std::process::{Child, Stdio};
+    use std::sync::atomic::Ordering;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    #[cfg(windows)]
+    use std::os::windows::process::CommandExt;
 
     #[test]
     fn target_detection_matches_provider_and_scheme() {
@@ -944,7 +698,7 @@ mod tests {
         let model_path = PathBuf::from("test-nonblocking-status.gguf");
 
         let handle = std::thread::spawn(move || {
-            ensure_lite_server_with(
+            SIDECAR.ensure_running_with(
                 model_path,
                 |_, _| spawn_dummy_child(),
                 |_, _, _| {
@@ -997,7 +751,7 @@ mod tests {
             let mp = model_path.clone();
             handles.push(std::thread::spawn(move || {
                 barrier.wait();
-                ensure_lite_server_with(
+                SIDECAR.ensure_running_with(
                     mp,
                     |_, _| {
                         spawn_count.fetch_add(1, Ordering::SeqCst);
@@ -1047,7 +801,7 @@ mod tests {
         let model_path = PathBuf::from("test-stop-during-startup.gguf");
 
         let handle = std::thread::spawn(move || {
-            ensure_lite_server_with(
+            SIDECAR.ensure_running_with(
                 model_path,
                 |_, _| {
                     let c = spawn_dummy_child()?;
@@ -1058,7 +812,7 @@ mod tests {
                     poll_started_bg.wait();
                     let deadline = Instant::now() + Duration::from_millis(500);
                     while Instant::now() < deadline {
-                        if STOP_GENERATION.load(Ordering::Acquire) != start_gen {
+                        if SIDECAR.stop_generation() != start_gen {
                             return Err("syki-lite sidecar startup cancelled".to_string());
                         }
                         std::thread::sleep(Duration::from_millis(10));
@@ -1089,13 +843,11 @@ mod tests {
             "dummy child should have been spawned before cancellation"
         );
 
-        let st = server_state().lock().unwrap();
-        assert!(
-            st.child.is_none(),
-            "server_state must hold no child after cancelled startup"
+        assert_eq!(
+            SIDECAR.status(),
+            (false, 0),
+            "SIDECAR must hold no child after cancelled startup"
         );
-        assert_eq!(st.port, 0);
-        assert!(st.model_path.is_none());
     }
 
     #[test]
@@ -1113,7 +865,7 @@ mod tests {
         let model_path = PathBuf::from("test-stop-before-commit.gguf");
 
         let handle = std::thread::spawn(move || {
-            ensure_lite_server_with(
+            SIDECAR.ensure_running_with(
                 model_path,
                 |_, _| spawn_dummy_child(),
                 |_, _, _| {
@@ -1134,10 +886,7 @@ mod tests {
             result.is_err(),
             "post-poll generation check must reject commit after stop_lite_server"
         );
-        let st = server_state().lock().unwrap();
-        assert!(st.child.is_none());
-        assert_eq!(st.port, 0);
-        assert!(st.model_path.is_none());
+        assert_eq!(SIDECAR.status(), (false, 0));
     }
 
     #[test]

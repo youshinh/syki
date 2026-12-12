@@ -87,6 +87,8 @@ const MIN_TAU: f32 = 0.05;
 const MAX_TAU: f32 = 0.95;
 const MAX_SEQ_LEN: usize = 512;
 const STRIDE: usize = 128;
+const B17_PROBE_CTX: &str = "出席者: ";
+const B17_BATCH_SIZE: usize = 32;
 
 const ID2LABEL: [&str; 9] = [
     "O", "B-ORG", "I-ORG", "B-PER", "I-PER", "B-LOC", "I-LOC", "B-ID", "I-ID",
@@ -572,11 +574,66 @@ pub fn trim_span_edges_and_honorifics(
     (byte_start, byte_end)
 }
 
+type ByteSpan = (usize, usize, String, f32);
+type WindowLogits = Vec<Vec<f32>>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct B17CandidateGroup<'a> {
+    text: &'a str,
+    offsets: Vec<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PaddedBatch {
+    batch_size: usize,
+    max_len: usize,
+    input_ids: Vec<i64>,
+    attention_mask: Vec<i64>,
+    seq_lens: Vec<usize>,
+}
+
+fn resolve_pad_token_id(tokenizer: &Tokenizer) -> u32 {
+    tokenizer
+        .get_padding()
+        .map(|p| p.pad_id)
+        .or_else(|| tokenizer.token_to_id("[PAD]"))
+        .or_else(|| tokenizer.token_to_id("<pad>"))
+        .unwrap_or(0)
+}
+
+fn build_padded_batch(items: &[(&[u32], &[u32])], pad_token_id: u32) -> PaddedBatch {
+    let batch_size = items.len();
+    let seq_lens: Vec<usize> = items
+        .iter()
+        .map(|(ids, mask)| ids.len().min(mask.len()))
+        .collect();
+    let max_len = seq_lens.iter().copied().max().unwrap_or(0);
+    let total = batch_size * max_len;
+    let mut input_ids = vec![pad_token_id as i64; total];
+    let mut attention_mask = vec![0i64; total];
+
+    for (b, ((ids, mask), &seq_len)) in items.iter().zip(seq_lens.iter()).enumerate() {
+        let row_base = b * max_len;
+        for t in 0..seq_len {
+            input_ids[row_base + t] = ids[t] as i64;
+            attention_mask[row_base + t] = mask[t] as i64;
+        }
+    }
+
+    PaddedBatch {
+        batch_size,
+        max_len,
+        input_ids,
+        attention_mask,
+        seq_lens,
+    }
+}
+
 fn run_window_logits(
     session: &mut Session,
     ids: &[u32],
     mask: &[u32],
-) -> Result<Vec<Vec<f32>>, String> {
+) -> Result<WindowLogits, String> {
     let seq_len = ids.len();
     let ids_i64: Vec<i64> = ids.iter().map(|&x| x as i64).collect();
     let mask_i64: Vec<i64> = mask.iter().map(|&x| x as i64).collect();
@@ -613,31 +670,70 @@ fn run_window_logits(
     Ok(rows)
 }
 
-pub fn extract_pii_spans(data_dir: &Path, text: &str) -> Result<Vec<PiiSpan>, String> {
-    if text.is_empty() {
+fn run_batched_window_logits(
+    session: &mut Session,
+    items: &[(&[u32], &[u32])],
+    pad_token_id: u32,
+) -> Result<Vec<WindowLogits>, String> {
+    if items.is_empty() {
         return Ok(Vec::new());
     }
 
-    let mutex = ENGINE_STATE.get_or_init(|| Mutex::new(None));
-    let mut guard = mutex
-        .lock()
-        .map_err(|_| "PII engine mutex poisoned".to_string())?;
-    if guard.is_none() {
-        *guard = Some(load_engine(data_dir)?);
-    }
-    let engine = guard.as_mut().expect("engine initialized");
-
-    // B4: Normalize CRLF/CR -> LF and trailing whitespace before inference, then map offsets back.
-    let norm = NormalizedTextLite::new(text);
-    if norm.text.is_empty() {
-        return Ok(Vec::new());
+    let batch = build_padded_batch(items, pad_token_id);
+    if batch.max_len == 0 {
+        return Ok(vec![Vec::new(); batch.batch_size]);
     }
 
-    let mut raw_byte_spans = run_ner_on_text(engine, &norm.text)?;
+    let ids_tensor = Tensor::from_array(([batch.batch_size, batch.max_len], batch.input_ids))
+        .map_err(|e| format!("Tensor input_ids error: {e}"))?;
+    let mask_tensor = Tensor::from_array(([batch.batch_size, batch.max_len], batch.attention_mask))
+        .map_err(|e| format!("Tensor attention_mask error: {e}"))?;
 
-    // B17: Enumeration fallback for lines with >=4 list separators (、 / , / ，)
+    let outputs = session
+        .run(ort::inputs![
+            "input_ids" => ids_tensor,
+            "attention_mask" => mask_tensor,
+        ])
+        .map_err(|e| format!("ORT batched inference failed: {e}"))?;
+
+    let (shape, data) = outputs["logits"]
+        .try_extract_tensor::<f32>()
+        .map_err(|e| format!("Failed to extract batched logits: {e}"))?;
+
+    let num_labels = ID2LABEL.len();
+    if shape.len() != 3
+        || shape[0] != batch.batch_size as i64
+        || shape[1] != batch.max_len as i64
+        || shape[2] != num_labels as i64
+    {
+        return Err(format!(
+            "Unexpected batched logits shape: {:?} (expected [{}, {}, {}])",
+            shape, batch.batch_size, batch.max_len, num_labels
+        ));
+    }
+
+    let mut out = Vec::with_capacity(batch.batch_size);
+    for (b, &seq_len) in batch.seq_lens.iter().enumerate() {
+        let mut rows = Vec::with_capacity(seq_len);
+        let batch_base = b * batch.max_len * num_labels;
+        for t in 0..seq_len {
+            let base = batch_base + t * num_labels;
+            rows.push(data[base..base + num_labels].to_vec());
+        }
+        out.push(rows);
+    }
+    Ok(out)
+}
+
+fn collect_b17_candidates<'a>(
+    norm_text: &'a str,
+    existing_spans: &[ByteSpan],
+) -> Vec<B17CandidateGroup<'a>> {
+    let mut groups: Vec<B17CandidateGroup<'a>> = Vec::new();
+    let mut index_by_text: HashMap<&'a str, usize> = HashMap::new();
     let mut line_off = 0usize;
-    for raw_line in norm.text.split_inclusive('\n') {
+
+    for raw_line in norm_text.split_inclusive('\n') {
         let line = raw_line.trim_end_matches(['\r', '\n']);
         if line.matches(['、', ',', '，']).count() >= 4 && line.chars().count() <= 2000 {
             let mut seg_start = 0usize;
@@ -667,42 +763,183 @@ pub fn extract_pii_spans(data_dir: &Path, text: &str) -> Result<Vec<PiiSpan>, St
                 let rtrim = ltrim.trim_end_matches(|c: char| {
                     c.is_whitespace() || c == '。' || c == '.' || c == '；' || c == ';'
                 });
-                if rtrim.chars().count() < 2 || rtrim.chars().count() > 40 {
+                let char_count = rtrim.chars().count();
+                if !(2..=40).contains(&char_count) {
+                    continue;
+                }
+                if !rtrim.chars().any(char::is_alphabetic) {
                     continue;
                 }
                 let abs_s = line_off + rel_s + prefix_skip + lead;
                 let abs_e = abs_s + rtrim.len();
-                if raw_byte_spans
+                if existing_spans
                     .iter()
                     .any(|&(rs, re, _, _)| abs_s < re && rs < abs_e)
                 {
                     continue;
                 }
-                const CTX: &str = "出席者: ";
-                let probe = format!("{CTX}{rtrim}");
-                if let Ok(sub_spans) = run_ner_on_text(engine, &probe) {
-                    for (ss, se, lbl, sc) in sub_spans {
-                        if ss >= CTX.len()
-                            && se <= CTX.len() + rtrim.len()
-                            && (lbl == "PER" || lbl == "ORG")
-                        {
-                            let ms = abs_s + (ss - CTX.len());
-                            let me = abs_s + (se - CTX.len());
-                            if norm.text.is_char_boundary(ms)
-                                && norm.text.is_char_boundary(me)
-                                && !raw_byte_spans
-                                    .iter()
-                                    .any(|&(rs, re, _, _)| ms < re && rs < me)
-                            {
-                                raw_byte_spans.push((ms, me, lbl, sc));
-                            }
-                        }
-                    }
+                if let Some(&group_idx) = index_by_text.get(rtrim) {
+                    groups[group_idx].offsets.push(abs_s);
+                } else {
+                    let group_idx = groups.len();
+                    index_by_text.insert(rtrim, group_idx);
+                    groups.push(B17CandidateGroup {
+                        text: rtrim,
+                        offsets: vec![abs_s],
+                    });
                 }
             }
         }
         line_off += raw_line.len();
     }
+
+    groups
+}
+
+fn replay_b17_spans(
+    norm_text: &str,
+    seg_len: usize,
+    offsets: &[usize],
+    probe_spans: &[ByteSpan],
+    raw_byte_spans: &mut Vec<ByteSpan>,
+) {
+    let ctx_len = B17_PROBE_CTX.len();
+    for (ss, se, lbl, sc) in probe_spans {
+        if *ss >= ctx_len && *se <= ctx_len + seg_len && (lbl == "PER" || lbl == "ORG") {
+            let rel_s = *ss - ctx_len;
+            let rel_e = *se - ctx_len;
+            for &abs_s in offsets {
+                let ms = abs_s + rel_s;
+                let me = abs_s + rel_e;
+                if norm_text.is_char_boundary(ms)
+                    && norm_text.is_char_boundary(me)
+                    && !raw_byte_spans
+                        .iter()
+                        .any(|&(rs, re, _, _)| ms < re && rs < me)
+                {
+                    raw_byte_spans.push((ms, me, lbl.clone(), *sc));
+                }
+            }
+        }
+    }
+}
+
+fn run_b17_enumeration_fallback(
+    engine: &mut LoadedPiiEngine,
+    norm_text: &str,
+    raw_byte_spans: &mut Vec<ByteSpan>,
+) {
+    let candidates = collect_b17_candidates(norm_text, raw_byte_spans);
+    if candidates.is_empty() {
+        return;
+    }
+
+    struct EncodedProbe<'a> {
+        probe_text: String,
+        seg_len: usize,
+        doc_offsets: &'a [usize],
+        ids: Vec<u32>,
+        mask: Vec<u32>,
+        token_offsets: Vec<(usize, usize)>,
+    }
+
+    let mut batchable: Vec<EncodedProbe<'_>> = Vec::with_capacity(candidates.len());
+
+    for group in &candidates {
+        let probe_text = format!("{B17_PROBE_CTX}{}", group.text);
+        let Ok(enc) = engine.tokenizer.encode(probe_text.as_str(), true) else {
+            continue;
+        };
+        let ids = enc.get_ids();
+        if ids.is_empty() {
+            continue;
+        }
+        if ids.len() > MAX_SEQ_LEN {
+            if let Ok(sub_spans) = run_ner_on_text(engine, &probe_text) {
+                replay_b17_spans(
+                    norm_text,
+                    group.text.len(),
+                    &group.offsets,
+                    &sub_spans,
+                    raw_byte_spans,
+                );
+            }
+            continue;
+        }
+        batchable.push(EncodedProbe {
+            probe_text,
+            seg_len: group.text.len(),
+            doc_offsets: &group.offsets,
+            ids: ids.to_vec(),
+            mask: enc.get_attention_mask().to_vec(),
+            token_offsets: enc.get_offsets().to_vec(),
+        });
+    }
+
+    if batchable.is_empty() {
+        return;
+    }
+
+    batchable.sort_by_key(|p| p.ids.len());
+    let pad_token_id = resolve_pad_token_id(&engine.tokenizer);
+
+    for chunk in batchable.chunks(B17_BATCH_SIZE) {
+        let items: Vec<(&[u32], &[u32])> = chunk
+            .iter()
+            .map(|p| (p.ids.as_slice(), p.mask.as_slice()))
+            .collect();
+        let Ok(batch_logits) = run_batched_window_logits(&mut engine.session, &items, pad_token_id)
+        else {
+            continue;
+        };
+        for (probe, item_logits) in chunk.iter().zip(batch_logits.iter()) {
+            let mut token_probs: Vec<(usize, usize, Vec<f32>)> =
+                Vec::with_capacity(probe.token_offsets.len());
+            for (i, &(s, e)) in probe.token_offsets.iter().enumerate() {
+                if e > s && i < item_logits.len() {
+                    token_probs.push((s, e, softmax_slice(&item_logits[i])));
+                }
+            }
+            let sub_spans =
+                decode_token_probs_to_spans(&probe.probe_text, &token_probs, engine.tau);
+            replay_b17_spans(
+                norm_text,
+                probe.seg_len,
+                probe.doc_offsets,
+                &sub_spans,
+                raw_byte_spans,
+            );
+        }
+    }
+}
+
+pub fn extract_pii_spans(data_dir: &Path, text: &str) -> Result<Vec<PiiSpan>, String> {
+    if text.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // B4: Normalize CRLF/CR -> LF and trailing whitespace before locking ENGINE_STATE.
+    let norm = NormalizedTextLite::new(text);
+    if norm.text.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut raw_byte_spans = {
+        let mutex = ENGINE_STATE.get_or_init(|| Mutex::new(None));
+        let mut guard = mutex
+            .lock()
+            .map_err(|_| "PII engine mutex poisoned".to_string())?;
+        if guard.is_none() {
+            *guard = Some(load_engine(data_dir)?);
+        }
+        let engine = guard.as_mut().expect("engine initialized");
+
+        let mut spans = run_ner_on_text(engine, &norm.text)?;
+        // B17: Enumeration fallback for lines with >=4 list separators (、 / , / ，)
+        run_b17_enumeration_fallback(engine, &norm.text, &mut spans);
+        spans
+    };
+
     raw_byte_spans.sort_by_key(|(s, e, _, _)| (*s, *e));
 
     let b2u16 = build_byte_to_utf16_map(text);
@@ -859,13 +1096,21 @@ fn run_ner_on_text(
         }
     }
 
+    Ok(decode_token_probs_to_spans(text, &token_probs, engine.tau))
+}
+
+fn decode_token_probs_to_spans(
+    text: &str,
+    token_probs: &[(usize, usize, Vec<f32>)],
+    tau: f32,
+) -> Vec<ByteSpan> {
     // Decode probabilities -> BIO tags
     let mut raw_tags = Vec::with_capacity(token_probs.len());
     let mut non_o_scores = Vec::with_capacity(token_probs.len());
-    for (_, _, probs) in &token_probs {
+    for (_, _, probs) in token_probs {
         let s_non_o = 1.0 - probs[0];
         non_o_scores.push(s_non_o);
-        if s_non_o < engine.tau {
+        if s_non_o < tau {
             raw_tags.push("O".to_string());
         } else {
             let best_id = (1..ID2LABEL.len())
@@ -922,7 +1167,7 @@ fn run_ner_on_text(
         raw_spans.push(c);
     }
 
-    let mut out: Vec<(usize, usize, String, f32)> = Vec::with_capacity(raw_spans.len());
+    let mut out: Vec<ByteSpan> = Vec::with_capacity(raw_spans.len());
     for sp in raw_spans {
         let (mut ts, mut te) =
             trim_span_edges_and_honorifics(text, sp.b_start, sp.b_end, &sp.label);
@@ -940,7 +1185,7 @@ fn run_ner_on_text(
 
     // Coalesce adjacent same-label spans
     out.sort_by_key(|(s, e, _, _)| (*s, *e));
-    let mut coalesced: Vec<(usize, usize, String, f32)> = Vec::with_capacity(out.len());
+    let mut coalesced: Vec<ByteSpan> = Vec::with_capacity(out.len());
     for item in out {
         if let Some(last) = coalesced.last_mut() {
             if last.2 == item.2 && item.0 <= last.1 {
@@ -951,7 +1196,7 @@ fn run_ner_on_text(
         }
         coalesced.push(item);
     }
-    Ok(coalesced)
+    coalesced
 }
 
 fn is_id_cont_byte_lite(b: u8) -> bool {
@@ -1452,5 +1697,275 @@ mod tests {
         let detail = error_detail("PII model SHA-256 mismatch (Fail-Closed)");
         assert_eq!(detail["code"], "PII_MODEL_SHA256_MISMATCH");
         assert_eq!(detail["model"], PII_MODEL_ID);
+    }
+
+    #[test]
+    fn test_b17_candidates_skip_non_alphabetic_and_keep_names() {
+        let text = "2026-04-01, 12345, ¥98000, 03-1234-5678, ---, 山田太郎, Acme Corp, 3M, A\n";
+        let groups = collect_b17_candidates(text, &[]);
+        let texts: Vec<&str> = groups.iter().map(|g| g.text).collect();
+        assert_eq!(texts, vec!["山田太郎", "Acme Corp", "3M"]);
+        for g in &groups {
+            for &off in &g.offsets {
+                assert_eq!(&text[off..off + g.text.len()], g.text);
+            }
+        }
+    }
+
+    #[test]
+    fn test_b17_candidates_deduplicate_and_respect_existing_spans() {
+        let text = concat!(
+            "担当者: 山田太郎、佐藤花子、株式会社銀河、山田太郎、鈴木一郎。\n",
+            "メンバー: 佐藤花子, 1000, 株式会社銀河, 2000, Alice Smith\n",
+        );
+        // Mark the first occurrence of 佐藤花子 as already covered by main NER pass.
+        let covered_start = text.find("佐藤花子").unwrap();
+        let covered_end = covered_start + "佐藤花子".len();
+        let existing = vec![(covered_start, covered_end, "PER".to_string(), 0.98)];
+
+        let groups = collect_b17_candidates(text, &existing);
+        let by_text: HashMap<&str, &Vec<usize>> =
+            groups.iter().map(|g| (g.text, &g.offsets)).collect();
+
+        // 山田太郎 appears twice on line 1 (with colon prefix stripped on first segment).
+        assert_eq!(by_text["山田太郎"].len(), 2);
+        for &off in by_text["山田太郎"] {
+            assert_eq!(&text[off..off + "山田太郎".len()], "山田太郎");
+        }
+
+        // 佐藤花子 first occurrence was already covered; second occurrence on line 2 is kept.
+        assert_eq!(by_text["佐藤花子"].len(), 1);
+        let sato_second = by_text["佐藤花子"][0];
+        assert!(sato_second > covered_end);
+        assert_eq!(
+            &text[sato_second..sato_second + "佐藤花子".len()],
+            "佐藤花子"
+        );
+
+        // 株式会社銀河 appears on both lines -> grouped into one candidate with 2 offsets.
+        assert_eq!(by_text["株式会社銀河"].len(), 2);
+        assert_eq!(by_text["鈴木一郎"].len(), 1);
+        assert_eq!(by_text["Alice Smith"].len(), 1);
+        assert!(!by_text.contains_key("1000"));
+        assert!(!by_text.contains_key("2000"));
+    }
+
+    #[test]
+    fn test_b17_replay_spans_applies_to_all_offsets_with_overlap_check() {
+        let text = "山田太郎, 100, 山田太郎, 200, 山田太郎\n";
+        let groups = collect_b17_candidates(text, &[]);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].offsets.len(), 3);
+
+        let ctx_len = B17_PROBE_CTX.len();
+        let seg_len = "山田太郎".len();
+        let probe_spans = vec![
+            (ctx_len, ctx_len + seg_len, "PER".to_string(), 0.95),
+            // Non-PER/ORG labels must be ignored by B17 replay
+            (ctx_len, ctx_len + seg_len, "LOC".to_string(), 0.99),
+            (ctx_len, ctx_len + seg_len, "ID".to_string(), 0.99),
+            // Out-of-range span overlapping the CTX prefix must be ignored
+            (0, ctx_len, "PER".to_string(), 0.99),
+        ];
+
+        // Pre-populate an overlapping span on the middle occurrence.
+        let mid_off = groups[0].offsets[1];
+        let mut raw_spans = vec![(mid_off, mid_off + seg_len, "PER".to_string(), 0.99)];
+
+        replay_b17_spans(
+            text,
+            seg_len,
+            &groups[0].offsets,
+            &probe_spans,
+            &mut raw_spans,
+        );
+
+        assert_eq!(raw_spans.len(), 3);
+        let mut starts: Vec<usize> = raw_spans.iter().map(|s| s.0).collect();
+        starts.sort_unstable();
+        assert_eq!(starts, groups[0].offsets);
+        for (s, e, lbl, _) in &raw_spans {
+            assert_eq!(lbl, "PER");
+            assert_eq!(&text[*s..*e], "山田太郎");
+        }
+    }
+
+    #[test]
+    fn test_build_padded_batch_padding_and_attention_mask() {
+        let ids_a = [101u32, 10, 20, 102];
+        let mask_a = [1u32, 1, 1, 1];
+        let ids_b = [101u32, 30, 40, 50, 60, 102];
+        let mask_b = [1u32, 1, 1, 1, 1, 1];
+        let ids_c = [101u32, 70, 102];
+        let mask_c = [1u32, 1, 1];
+
+        let pad_id = 50283u32;
+        let batch = build_padded_batch(
+            &[(&ids_a, &mask_a), (&ids_b, &mask_b), (&ids_c, &mask_c)],
+            pad_id,
+        );
+
+        assert_eq!(batch.batch_size, 3);
+        assert_eq!(batch.max_len, 6);
+        assert_eq!(batch.seq_lens, vec![4, 6, 3]);
+        assert_eq!(batch.input_ids.len(), 18);
+        assert_eq!(batch.attention_mask.len(), 18);
+
+        // Row 0: 4 real tokens + 2 pad tokens
+        assert_eq!(&batch.input_ids[0..6], &[101, 10, 20, 102, 50283, 50283]);
+        assert_eq!(&batch.attention_mask[0..6], &[1, 1, 1, 1, 0, 0]);
+        // Row 1: 6 real tokens, no padding
+        assert_eq!(&batch.input_ids[6..12], &[101, 30, 40, 50, 60, 102]);
+        assert_eq!(&batch.attention_mask[6..12], &[1, 1, 1, 1, 1, 1]);
+        // Row 2: 3 real tokens + 3 pad tokens
+        assert_eq!(
+            &batch.input_ids[12..18],
+            &[101, 70, 102, 50283, 50283, 50283]
+        );
+        assert_eq!(&batch.attention_mask[12..18], &[1, 1, 1, 0, 0, 0]);
+    }
+
+    #[test]
+    fn test_decode_token_probs_to_spans_shared_behavior() {
+        let text = "出席者: 山田太郎様";
+        let name_start = text.find("山田").unwrap();
+        let mid = name_start + "山田".len();
+        let name_end = text.len();
+
+        // Simulate probs with I-PER -> I-PER (BIO repair) and honorific trimming of 様
+        let mut p_i_per = vec![0.02f32; ID2LABEL.len()];
+        p_i_per[4] = 0.98; // I-PER
+        let mut p_o = vec![0.01f32; ID2LABEL.len()];
+        p_o[0] = 0.92; // O
+
+        let token_probs = vec![
+            (0, name_start, p_o),
+            (name_start, mid, p_i_per.clone()),
+            (mid, name_end, p_i_per),
+        ];
+
+        let spans = decode_token_probs_to_spans(text, &token_probs, DEFAULT_TAU);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(&text[spans[0].0..spans[0].1], "山田太郎");
+        assert_eq!(spans[0].2, "PER");
+        assert!((spans[0].3 - 0.98).abs() < 1e-4);
+    }
+
+    #[test]
+    fn test_b17_200_line_csv_fixture_bounded_batches() {
+        // 200-line CSV with 6 columns (5 commas/line = 1200 raw cells):
+        // id, date, amount, department/org, assignee, status
+        let orgs = ["株式会社銀河", "株式会社青空", "Acme Corp", "Globex Inc"];
+        let people = [
+            "山田太郎",
+            "佐藤花子",
+            "鈴木一郎",
+            "高橋美咲",
+            "Alice Smith",
+            "Bob Jones",
+        ];
+        let statuses = ["OPEN", "CLOSED", "PENDING"];
+
+        let mut csv = String::with_capacity(16 * 1024);
+        for i in 0..200usize {
+            let org = orgs[i % orgs.len()];
+            let person = people[i % people.len()];
+            let status = statuses[i % statuses.len()];
+            csv.push_str(&format!(
+                "{:04},2026-04-{:02},{}.00,{},{},{}\n",
+                i + 1,
+                (i % 28) + 1,
+                (i + 1) * 1500,
+                org,
+                person,
+                status
+            ));
+        }
+
+        let groups = collect_b17_candidates(&csv, &[]);
+        let unique_probes = groups.len();
+        let total_offsets: usize = groups.iter().map(|g| g.offsets.len()).sum();
+        let batch_count = unique_probes.div_ceil(B17_BATCH_SIZE);
+
+        // 3 numeric/date columns (600 cells) are skipped; 3 text columns (600 cells) deduplicate to 13 unique probes.
+        assert_eq!(unique_probes, orgs.len() + people.len() + statuses.len());
+        assert_eq!(total_offsets, 600);
+        // All 13 unique probes fit into a single ONNX batch (vs 1,200 batch-1 calls previously).
+        assert_eq!(batch_count, 1);
+    }
+
+    #[test]
+    fn test_resolve_pad_token_id_from_tokenizer_metadata_and_fallback() {
+        use std::str::FromStr;
+
+        // 1. Explicit padding metadata takes precedence.
+        let tok_with_padding = Tokenizer::from_str(
+            r#"{
+                "version": "1.0",
+                "truncation": null,
+                "padding": {
+                    "strategy": "BatchLongest",
+                    "direction": "Right",
+                    "pad_to_multiple_of": null,
+                    "pad_id": 50283,
+                    "pad_type_id": 0,
+                    "pad_token": "[PAD]"
+                },
+                "added_tokens": [],
+                "normalizer": null,
+                "pre_tokenizer": null,
+                "post_processor": null,
+                "decoder": null,
+                "model": {
+                    "type": "WordLevel",
+                    "vocab": {"[UNK]": 0, "[PAD]": 50283},
+                    "unk_token": "[UNK]"
+                }
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(resolve_pad_token_id(&tok_with_padding), 50283);
+
+        // 2. Without padding metadata, falls back to "[PAD]" token ID in vocab.
+        let tok_with_pad_vocab = Tokenizer::from_str(
+            r#"{
+                "version": "1.0",
+                "truncation": null,
+                "padding": null,
+                "added_tokens": [],
+                "normalizer": null,
+                "pre_tokenizer": null,
+                "post_processor": null,
+                "decoder": null,
+                "model": {
+                    "type": "WordLevel",
+                    "vocab": {"[UNK]": 0, "[PAD]": 42},
+                    "unk_token": "[UNK]"
+                }
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(resolve_pad_token_id(&tok_with_pad_vocab), 42);
+
+        // 3. Without padding metadata or pad token in vocab, falls back to 0.
+        let tok_no_pad = Tokenizer::from_str(
+            r#"{
+                "version": "1.0",
+                "truncation": null,
+                "padding": null,
+                "added_tokens": [],
+                "normalizer": null,
+                "pre_tokenizer": null,
+                "post_processor": null,
+                "decoder": null,
+                "model": {
+                    "type": "WordLevel",
+                    "vocab": {"[UNK]": 1},
+                    "unk_token": "[UNK]"
+                }
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(resolve_pad_token_id(&tok_no_pad), 0);
     }
 }

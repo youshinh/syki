@@ -8,18 +8,18 @@
 //! - SHA-256 verification and `-t 8` default threading for `llama-server.exe`
 
 use std::io::Read;
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Digest;
 
 use crate::ghost::{GHOST_RUNTIME_SHA256, GHOST_RUNTIME_SIZE, GHOST_RUNTIME_URL};
+use crate::llama_sidecar::{LlamaSidecar, SidecarConfig, CREATE_NO_WINDOW};
 use crate::llm::{DecisionChoice, DecisionConfig, DecisionResult, LlmConfig};
 use crate::model_installer::{self, InstallState, VerifiedFileStep, VerifiedZipStep};
 use crate::rpc_dispatch::EventSender;
@@ -51,26 +51,15 @@ const HEALTH_POLL_TIMEOUT_MS: u64 = 15_000;
 const SEL_MAX_CHARS: usize = 90;
 
 static INSTALL_STATE: InstallState = InstallState::new();
-static IDLE_WATCHER_STARTED: AtomicBool = AtomicBool::new(false);
-
-struct DecisionServerState {
-    child: Option<Child>,
-    port: u16,
-    last_used: Instant,
-    model_path: Option<PathBuf>,
-}
-
-fn server_state() -> &'static Mutex<DecisionServerState> {
-    static STATE: OnceLock<Mutex<DecisionServerState>> = OnceLock::new();
-    STATE.get_or_init(|| {
-        Mutex::new(DecisionServerState {
-            child: None,
-            port: 0,
-            last_used: Instant::now(),
-            model_path: None,
-        })
-    })
-}
+static SIDECAR: LlamaSidecar = LlamaSidecar::new(SidecarConfig {
+    label: "syki-decision",
+    endpoint_suffix: "/completion",
+    idle_sleep_secs: IDLE_SLEEP_SECS,
+    health_poll_timeout_ms: HEALTH_POLL_TIMEOUT_MS,
+    health_request_timeout_ms: 500,
+    poll_interval_ms: 60,
+    creation_flags: CREATE_NO_WINDOW,
+});
 
 fn verified_sha256_cache() -> &'static Mutex<Option<(PathBuf, u64, String)>> {
     static CACHE: OnceLock<Mutex<Option<(PathBuf, u64, String)>>> = OnceLock::new();
@@ -835,44 +824,9 @@ pub fn resolve_runtime_path(data_dir: Option<&Path>, _explicit: Option<&str>) ->
     resolve_in_trusted_dirs(&trusted_runtime_dirs(data_dir), DECISION_RUNTIME_FILE)
 }
 
-fn pick_ephemeral_port() -> Result<u16, String> {
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .map_err(|e| format!("failed to allocate decision port: {e}"))?;
-    let port = listener
-        .local_addr()
-        .map_err(|e| format!("failed to inspect decision port: {e}"))?
-        .port();
-    drop(listener);
-    Ok(port)
-}
-
-fn ensure_idle_watcher() {
-    if IDLE_WATCHER_STARTED.swap(true, Ordering::AcqRel) {
-        return;
-    }
-    std::thread::spawn(|| loop {
-        std::thread::sleep(Duration::from_secs(30));
-        let mut st = server_state().lock().unwrap_or_else(|e| e.into_inner());
-        if st.child.is_some() && st.last_used.elapsed() >= Duration::from_secs(IDLE_SLEEP_SECS) {
-            if let Some(mut child) = st.child.take() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-            st.port = 0;
-            st.model_path = None;
-        }
-    });
-}
-
 /// Stops the managed `syki-decision` sidecar process if running.
 pub fn stop_decision_server() {
-    let mut st = server_state().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(mut child) = st.child.take() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-    st.port = 0;
-    st.model_path = None;
+    SIDECAR.stop();
 }
 
 pub fn decision_dir(data_dir: &Path) -> PathBuf {
@@ -892,22 +846,7 @@ pub fn get_decision_status(data_dir: &Path) -> Value {
     let runtime_installed = resolve_runtime_path(Some(data_dir), None).is_some();
     let installed = model_installed && runtime_installed;
 
-    let (running, port) = {
-        let mut st = server_state().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(ref mut child) = st.child {
-            match child.try_wait() {
-                Ok(None) => (true, st.port),
-                _ => {
-                    st.child = None;
-                    st.port = 0;
-                    st.model_path = None;
-                    (false, 0)
-                }
-            }
-        } else {
-            (false, 0)
-        }
-    };
+    let (running, port) = SIDECAR.status();
 
     json!({
         "id": DECISION_MODEL_ID,
@@ -1054,45 +993,12 @@ pub fn ensure_running_completion_url(
     threads_opt: Option<usize>,
     _verify_sha256: bool,
 ) -> Result<String, String> {
-    ensure_idle_watcher();
-
     let model = resolve_model_path(data_dir, None)
         .ok_or_else(|| format!("{DECISION_MODEL_FILE} not found"))?;
     let runtime = resolve_runtime_path(data_dir, None)
         .ok_or_else(|| format!("{DECISION_RUNTIME_FILE} not found"))?;
 
-    {
-        let mut st = server_state().lock().unwrap_or_else(|e| e.into_inner());
-        let port = st.port;
-        let same_model = st.model_path.as_ref() == Some(&model);
-        let mut reuse_port = None;
-        if let Some(ref mut child) = st.child {
-            if matches!(child.try_wait(), Ok(None)) && port > 0 && same_model {
-                reuse_port = Some(port);
-            } else {
-                let _ = child.kill();
-                let _ = child.wait();
-                st.child = None;
-            }
-        }
-        if let Some(p) = reuse_port {
-            st.last_used = Instant::now();
-            return Ok(format!("http://127.0.0.1:{p}/completion"));
-        }
-        st.port = 0;
-        st.model_path = None;
-    }
-
-    verify_file_sha256(&model, DECISION_MODEL_SHA256)?;
-
-    if !is_in_trusted_dirs(&runtime, &trusted_runtime_dirs(data_dir)) {
-        return Err(format!(
-            "refusing to launch untrusted syki-decision runtime: {}",
-            runtime.display()
-        ));
-    }
-
-    let port = pick_ephemeral_port()?;
+    let trusted_dirs = trusted_runtime_dirs(data_dir);
     let threads = threads_opt
         .filter(|&t| t > 0)
         .or_else(|| {
@@ -1103,74 +1009,34 @@ pub fn ensure_running_completion_url(
         })
         .unwrap_or(DECISION_DEFAULT_THREADS);
 
-    let mut cmd = Command::new(&runtime);
-    cmd.current_dir(runtime.parent().unwrap_or_else(|| Path::new(".")))
-        .arg("-m")
-        .arg(&model)
-        .arg("--host")
-        .arg("127.0.0.1")
-        .arg("--port")
-        .arg(port.to_string())
-        .arg("-ngl")
-        .arg("0")
-        .arg("-t")
-        .arg(threads.to_string())
-        .arg("-np")
-        .arg("1")
-        .arg("-c")
-        .arg("2048")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+    SIDECAR.ensure_running(model, |model, port| {
+        verify_file_sha256(model, DECISION_MODEL_SHA256)?;
 
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("failed to launch syki-decision runtime: {e}"))?;
-
-    let health_url = format!("http://127.0.0.1:{port}/health");
-    let agent: ureq::Agent = crate::http_agent_config()
-        .timeout_global(Some(Duration::from_millis(500)))
-        .build()
-        .into();
-    let deadline = Instant::now() + Duration::from_millis(HEALTH_POLL_TIMEOUT_MS);
-    let mut ready = false;
-    while Instant::now() < deadline {
-        if let Ok(Some(status)) = child.try_wait() {
-            return Err(format!("syki-decision exited early with status {status}"));
+        if !is_in_trusted_dirs(&runtime, &trusted_dirs) {
+            return Err(format!(
+                "refusing to launch untrusted syki-decision runtime: {}",
+                runtime.display()
+            ));
         }
-        if let Ok(resp) = agent.get(&health_url).call() {
-            if resp.status() == 200 {
-                ready = true;
-                break;
-            }
-        }
-        std::thread::sleep(Duration::from_millis(60));
-    }
 
-    if !ready {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err("syki-decision timed out waiting for server health".to_string());
-    }
-
-    let mut st = server_state().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(mut old) = st.child.take() {
-        let _ = old.kill();
-        let _ = old.wait();
-    }
-    st.child = Some(child);
-    st.port = port;
-    st.last_used = Instant::now();
-    st.model_path = Some(model);
-
-    Ok(format!("http://127.0.0.1:{port}/completion"))
+        let mut cmd = Command::new(&runtime);
+        cmd.current_dir(runtime.parent().unwrap_or_else(|| Path::new(".")))
+            .arg("-m")
+            .arg(model)
+            .arg("--host")
+            .arg("127.0.0.1")
+            .arg("--port")
+            .arg(port.to_string())
+            .arg("-ngl")
+            .arg("0")
+            .arg("-t")
+            .arg(threads.to_string())
+            .arg("-np")
+            .arg("1")
+            .arg("-c")
+            .arg("2048");
+        Ok(cmd)
+    })
 }
 
 fn resolve_completion_endpoint(

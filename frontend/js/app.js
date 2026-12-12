@@ -1333,6 +1333,7 @@
       'js/markdown_editing.js?v=1.0.0',
     ],
     outline: [
+      'js/heading_slug.js?v=1.0.0',
       'js/doc_outline.js?v=1.0.0',
     ],
   };
@@ -1417,7 +1418,9 @@
           tasks.push(loadScript('vendor/katex.min.js'));
         }
         if (!window.PreviewMarkdown) {
-          tasks.push(loadScript('js/preview_markdown.js'));
+          tasks.push(
+            loadScript('js/heading_slug.js?v=1.0.0').then(() => loadScript('js/preview_markdown.js'))
+          );
         }
         if (!window.PreviewIncremental) {
           tasks.push(loadScript('js/preview_incremental.js'));
@@ -7185,6 +7188,39 @@
     });
   }
 
+  function insertCancellableLLMAnchor({
+    reqId,
+    anchorId,
+    tab,
+    selectionStart,
+    selectionEnd,
+    prefix = '\n\n',
+    targetEditor,
+    extraRequestInfo
+  }) {
+    const insertion = `${prefix}${anchorId}\n\n`;
+    editorEl.setSelectionRange(selectionStart, selectionEnd);
+    insertTextWithUndo(insertion, targetEditor);
+
+    tab.content = editorEl.value;
+    tab.isDirty = true;
+    renderTabs();
+    updateLineNumbers();
+    updateStatusBar();
+
+    registerPendingLLMRequest(reqId, Object.assign({
+      tabId: tab.id,
+      anchorId: anchorId,
+      persistedText: insertion,
+      persistRestore: ''
+    }, extraRequestInfo, {
+      listed: true // in the task panel, where it can be cancelled (listCancellableRequest)
+    }));
+    listCancellableRequest(reqId, anchorId);
+
+    updateLLMIndicator();
+  }
+
   let cachedNerveState = null;
 
   async function ensureNerveState() {
@@ -12535,29 +12571,18 @@ OUTPUT FORMAT:
     const anchorId = `[${t('generatingMermaidAnchor')}]`;
 
     const insertPos = selEnd > selStart ? selEnd : editorEl.selectionEnd;
-    editorEl.setSelectionRange(insertPos, insertPos);
-    const insertion = `\n\n${anchorId}\n\n`;
-    insertTextWithUndo(insertion);
-
-    curTab.content = editorEl.value;
-    curTab.isDirty = true;
-    renderTabs();
-    updateLineNumbers();
-    updateStatusBar();
-
     const useSykiDiagram = Boolean(config && config.general && config.general.sykiDiagramEnabled === true && window.SykiDiagram);
-    registerPendingLLMRequest(reqId, {
-      tabId: curTab.id,
-      anchorId: anchorId,
-      persistedText: insertion,
-      persistRestore: '',
-      isSykiDiagram: useSykiDiagram,
-      openPreviewOnComplete: useSykiDiagram,
-      listed: true // in the task panel, where it can be cancelled (listCancellableRequest)
+    insertCancellableLLMAnchor({
+      reqId,
+      anchorId,
+      tab: curTab,
+      selectionStart: insertPos,
+      selectionEnd: insertPos,
+      extraRequestInfo: {
+        isSykiDiagram: useSykiDiagram,
+        openPreviewOnComplete: useSykiDiagram
+      }
     });
-    listCancellableRequest(reqId, anchorId);
-
-    updateLLMIndicator();
 
     const detail = (config.general && config.general.diagramDetail) || 'balanced';
     let detailInstruction = '';
@@ -12721,26 +12746,13 @@ OUTPUT FORMAT:
       insertPos = val.length;
     }
 
-    editorEl.setSelectionRange(insertPos, insertPos);
-    const insertion = `\n\n${anchorId}\n\n`;
-    insertTextWithUndo(insertion);
-
-    curTab.content = editorEl.value;
-    curTab.isDirty = true;
-    renderTabs();
-    updateLineNumbers();
-    updateStatusBar();
-
-    registerPendingLLMRequest(reqId, {
-      tabId: curTab.id,
-      anchorId: anchorId,
-      persistedText: insertion,
-      persistRestore: '',
-      listed: true // in the task panel, where it can be cancelled (listCancellableRequest)
+    insertCancellableLLMAnchor({
+      reqId,
+      anchorId,
+      tab: curTab,
+      selectionStart: insertPos,
+      selectionEnd: insertPos
     });
-    listCancellableRequest(reqId, anchorId);
-
-    updateLLMIndicator();
 
     const defaultStyle = (config.general && config.general.diagramStyle) || 'material';
     const imageGenPrompt = (isMarkdownSource && typeof infoPromptMod.buildMarkdownInfographicPrompt === 'function')
@@ -12818,26 +12830,13 @@ OUTPUT FORMAT:
     const anchorId = `[${t('extractingPromptAnchor')}]`;
 
     const insertPos = Math.min(capturedInsertPos, editorEl.value.length);
-    editorEl.setSelectionRange(insertPos, insertPos);
-    const insertion = `\n\n${anchorId}\n\n`;
-    insertTextWithUndo(insertion);
-
-    curTab.content = editorEl.value;
-    curTab.isDirty = true;
-    renderTabs();
-    updateLineNumbers();
-    updateStatusBar();
-
-    registerPendingLLMRequest(reqId, {
-      tabId: curTab.id,
-      anchorId: anchorId,
-      persistedText: insertion,
-      persistRestore: '',
-      listed: true // in the task panel, where it can be cancelled (listCancellableRequest)
+    insertCancellableLLMAnchor({
+      reqId,
+      anchorId,
+      tab: curTab,
+      selectionStart: insertPos,
+      selectionEnd: insertPos
     });
-    listCancellableRequest(reqId, anchorId);
-
-    updateLLMIndicator();
 
     const defaultStyle = (config.general && config.general.diagramStyle) || 'material';
     const basePrompt = infoPromptMod.buildInfographicImagePrompt(mermaidCode, curTab.content, undefined, defaultStyle);
@@ -14496,7 +14495,17 @@ OUTPUT FORMAT:
     const layoutToolbarHostEl = getLayoutToolbarHostEl();
     const layoutContextHostEl = getLayoutContextHostEl();
     if (!layoutApi || !layoutToolbarHostEl || !layoutContextHostEl) return;
-    const opts = { labels: { up: t('layoutMoveUp'), down: t('layoutMoveDown'), locked: t('layoutAlwaysShown') } };
+    const opts = {
+      labels: {
+        up: t('layoutMoveUp'),
+        down: t('layoutMoveDown'),
+        moveItemUp: t('layoutMoveItemUp'),
+        moveItemDown: t('layoutMoveItemDown'),
+        movedUp: t('layoutMovedUp'),
+        movedDown: t('layoutMovedDown'),
+        locked: t('layoutAlwaysShown')
+      }
+    };
     layoutApi.renderEditor('toolbar', layoutToolbarHostEl, layoutApi.ensureLayout(config, 'toolbar'), opts);
     layoutApi.renderEditor('context', layoutContextHostEl, layoutApi.ensureLayout(config, 'context'), opts);
   }
@@ -14794,7 +14803,7 @@ OUTPUT FORMAT:
     rememberDiskText(tab, res.content); // the tab shows the file as it is now (or is about to): that is what its next save compares with
     if (res.content === tab.content || lfText(res.content) === lfText(tab.content)) return 'unchanged';
     tab.content = res.content;
-    if (tabUndoHistory) tabUndoHistory.syncBaseline(tab.id, tab.content);
+    if (tabUndoHistory) tabUndoHistory.reset(tab.id, tab.content);
     if (activeTabId === tab.id) {
       editorEl.value = res.content;
       updateLineNumbers();
@@ -14859,7 +14868,15 @@ OUTPUT FORMAT:
     if (targetTab) {
       if ((await refreshTabFromDisk(targetTab, data.filePath)) === 'kept') {
         if (data.ocrReplace && data.ocrReplace.marker && typeof targetTab.content === 'string' && targetTab.content.includes(data.ocrReplace.marker)) {
-          targetTab.content = targetTab.content.replace(data.ocrReplace.marker, data.ocrReplace.replacement || '');
+          const prevText = targetTab.content;
+          targetTab.content = prevText.replace(data.ocrReplace.marker, data.ocrReplace.replacement || '');
+          if (tabUndoHistory) {
+            tabUndoHistory.record(targetTab.id, targetTab.content, {
+              prevText: prevText,
+              atomic: true,
+              scrollTop: targetTab.id === activeTabId && editorEl ? (editorEl.scrollTop || 0) : 0,
+            });
+          }
           if (targetTab.id === activeTabId) {
             editorEl.value = targetTab.content;
             updateLineNumbers();
@@ -14869,10 +14886,20 @@ OUTPUT FORMAT:
           return;
         }
         if (data.appendedEntry) {
-          const cur = targetTab.content || '';
-          const sep = cur && !cur.endsWith('\n') ? '\n\n' : (cur ? '\n' : '');
-          targetTab.content = cur + sep + data.appendedEntry;
+          const prevText = targetTab.content || '';
+          const sep = prevText && !prevText.endsWith('\n') ? '\n\n' : (prevText ? '\n' : '');
+          targetTab.content = prevText + sep + data.appendedEntry;
+          if (tabUndoHistory) {
+            tabUndoHistory.record(targetTab.id, targetTab.content, {
+              prevText: prevText,
+              atomic: true,
+              scrollTop: targetTab.id === activeTabId && editorEl ? (editorEl.scrollTop || 0) : 0,
+            });
+          }
           targetTab.isDirty = true;
+          if (targetTab.id === activeTabId && editorEl) {
+            editorEl.value = targetTab.content;
+          }
           selectTab(targetTab.id);
           editorEl.value = targetTab.content;
           updateLineNumbers();
@@ -15675,25 +15702,15 @@ OUTPUT FORMAT:
     const start = editorEl.selectionStart || 0;
     const end = editorEl.selectionEnd || 0;
     const prefix = start > 0 && editorEl.value[start - 1] !== '\n' ? '\n\n' : '';
-    const insertion = `${prefix}${anchorId}\n\n`;
-    editorEl.setSelectionRange(start, end);
-    insertTextWithUndo(insertion, editorEl);
-
-    curTab.content = editorEl.value;
-    curTab.isDirty = true;
-    renderTabs();
-    updateLineNumbers();
-    updateStatusBar();
-
-    registerPendingLLMRequest(reqId, {
-      tabId: curTab.id,
-      anchorId: anchorId,
-      persistedText: insertion,
-      persistRestore: '',
-      listed: true
+    insertCancellableLLMAnchor({
+      reqId,
+      anchorId,
+      tab: curTab,
+      selectionStart: start,
+      selectionEnd: end,
+      prefix,
+      targetEditor: editorEl
     });
-    listCancellableRequest(reqId, anchorId);
-    updateLLMIndicator();
 
     const lang = (config && config.general && config.general.language) || 'ja';
     const clipped = cleaned.length > 12000 ? cleaned.slice(-12000) : cleaned;
@@ -16567,14 +16584,15 @@ OUTPUT FORMAT:
       const item = document.createElement('button');
       item.type = 'button';
       item.className = 'menu-item overflow-menu-item';
-      item.setAttribute('role', 'menuitem');
-      item.setAttribute('data-source-id', srcBtn.id);
+      const isToggle = srcBtn.hasAttribute('aria-pressed');
       const isPressed = srcBtn.getAttribute('aria-pressed') === 'true';
+      item.setAttribute('role', isToggle ? 'menuitemcheckbox' : 'menuitem');
+      item.setAttribute('data-source-id', srcBtn.id);
       if (srcBtn.classList.contains('active') || isPressed) {
         item.classList.add('active');
       }
-      if (srcBtn.hasAttribute('aria-pressed')) {
-        item.setAttribute('aria-pressed', isPressed ? 'true' : 'false');
+      if (isToggle) {
+        item.setAttribute('aria-checked', isPressed ? 'true' : 'false');
       }
       const svg = srcBtn.querySelector('svg');
       if (svg) {
@@ -16703,10 +16721,16 @@ OUTPUT FORMAT:
       row.className = 'status-overflow-row';
       const label = document.createElement('span');
       label.className = 'status-overflow-label';
+      const labelKey = (sourceBtn.id && String(sourceBtn.id).trim())
+        || String(labelText || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+        || 'toggle';
+      const labelId = `status-overflow-label-${labelKey}`;
+      label.id = labelId;
       label.textContent = labelText;
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'status-overflow-action';
+      btn.setAttribute('aria-labelledby', labelId);
       btn.setAttribute('data-source-id', sourceBtn.id);
       const syncBtn = () => {
         btn.textContent = getBtnLabel();
@@ -16740,9 +16764,12 @@ OUTPUT FORMAT:
       row.className = 'status-overflow-row';
       const label = document.createElement('span');
       label.className = 'status-overflow-label';
+      label.id = 'status-overflow-label-zoom';
       label.textContent = 'Zoom';
       const group = document.createElement('div');
       group.className = 'status-overflow-zoom-group';
+      group.setAttribute('role', 'group');
+      group.setAttribute('aria-labelledby', label.id);
 
       const btnOut = document.createElement('button');
       btnOut.type = 'button';
@@ -16763,7 +16790,9 @@ OUTPUT FORMAT:
       btnIn.textContent = '＋';
 
       const syncZoom = () => {
-        btnReset.textContent = (statZoom && statZoom.textContent) || '100%';
+        const pct = (statZoom && statZoom.textContent) || '100%';
+        btnReset.textContent = pct;
+        btnReset.setAttribute('aria-label', `${pct}, Reset zoom to 100%`);
       };
       syncZoom();
       btnOut.onclick = (e) => { e.stopPropagation(); zoomOut(); syncZoom(); };
@@ -16812,9 +16841,12 @@ OUTPUT FORMAT:
       row.className = 'status-overflow-row';
       const label = document.createElement('span');
       label.className = 'status-overflow-label';
+      label.id = 'status-overflow-label-encoding';
       label.textContent = 'Encoding';
       const group = document.createElement('div');
       group.className = 'status-overflow-zoom-group';
+      group.setAttribute('role', 'group');
+      group.setAttribute('aria-labelledby', label.id);
 
       const makeEncBtn = (enc) => {
         const b = document.createElement('button');
@@ -21813,7 +21845,7 @@ OUTPUT FORMAT:
     rememberDiskText(tab, text, rawText);
     if (same(tab.content)) return 'unchanged';
     tab.content = text;
-    if (tabUndoHistory) tabUndoHistory.syncBaseline(tab.id, tab.content);
+    if (tabUndoHistory) tabUndoHistory.reset(tab.id, tab.content);
     if (activeTabId === tab.id && editorEl) {
       const caret = Math.min(editorEl.selectionStart, text.length);
       editorEl.value = text;

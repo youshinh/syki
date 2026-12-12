@@ -231,17 +231,97 @@ fn is_timeout_error(err: &ureq::Error) -> bool {
     msg.contains("timed out") || msg.contains("timeout") || msg.contains("deadline")
 }
 
-fn redact_url_secrets(msg: &str) -> String {
+fn is_secret_query_param(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    matches!(
+        n.as_str(),
+        "key" | "sig" | "signature" | "auth" | "authorization"
+    ) || [
+        "apikey", "api_key", "api-key", "token", "secret", "password", "passwd",
+    ]
+    .iter()
+    .any(|w| n.contains(w))
+}
+
+fn redact_url_userinfo(msg: &str) -> String {
     let mut out = msg.to_string();
-    for marker in ["?key=", "&key="] {
-        if let Some(pos) = out.find(marker) {
-            let val_start = pos + marker.len();
-            let val_end = out[val_start..]
-                .find(['&', ':', ' ', '"', '\''])
-                .map(|i| val_start + i)
-                .unwrap_or(out.len());
-            out.replace_range(val_start..val_end, "[REDACTED]");
+    let mut search_from = 0usize;
+    while search_from < out.len() {
+        let bytes = out.as_bytes();
+        let mut found = None;
+        let mut i = search_from;
+        while i < bytes.len() {
+            if (bytes[i] == b'h' || bytes[i] == b'H')
+                && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+            {
+                let rest = &bytes[i..];
+                if rest.len() >= 8 && rest[..8].eq_ignore_ascii_case(b"https://") {
+                    found = Some((i, 8usize));
+                    break;
+                }
+                if rest.len() >= 7 && rest[..7].eq_ignore_ascii_case(b"http://") {
+                    found = Some((i, 7usize));
+                    break;
+                }
+            }
+            i += 1;
         }
+        let Some((scheme_start, scheme_len)) = found else {
+            break;
+        };
+        let scheme_end = scheme_start + scheme_len;
+        let auth_end = out[scheme_end..]
+            .find(|c: char| {
+                c.is_whitespace()
+                    || matches!(c, '/' | '?' | '#' | '"' | '\'' | ')' | ']' | '>' | '<')
+            })
+            .map(|rel| scheme_end + rel)
+            .unwrap_or(out.len());
+        if let Some(at_rel) = out[scheme_end..auth_end].rfind('@') {
+            let at_pos = scheme_end + at_rel;
+            out.replace_range(scheme_end..at_pos, "[REDACTED]");
+            search_from = scheme_end + "[REDACTED]".len() + 1;
+        } else {
+            search_from = auth_end;
+        }
+    }
+    out
+}
+
+fn redact_url_secrets(msg: &str) -> String {
+    let mut out = redact_url_userinfo(msg);
+    let mut search_from = 0usize;
+    while let Some(rel_sep) = out[search_from..].find(['?', '&']) {
+        let sep_pos = search_from + rel_sep;
+        let name_start = sep_pos + 1;
+        let name_end_rel = out[name_start..].find(|c: char| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '=' | '&' | '?' | '#' | '"' | '\'' | ')' | ']' | '>' | '<' | ':' | '/'
+                )
+        });
+        let Some(rel_end) = name_end_rel else {
+            break;
+        };
+        let eq_pos = name_start + rel_end;
+        if out.as_bytes().get(eq_pos) == Some(&b'=') {
+            let param_name = &out[name_start..eq_pos];
+            if !param_name.is_empty() && is_secret_query_param(param_name) {
+                let val_start = eq_pos + 1;
+                let val_end = out[val_start..]
+                    .find(|c: char| {
+                        c.is_whitespace()
+                            || matches!(c, '&' | '#' | '"' | '\'' | ')' | ']' | '>' | ':')
+                    })
+                    .map(|i| val_start + i)
+                    .unwrap_or(out.len());
+                out.replace_range(val_start..val_end, "[REDACTED]");
+                search_from = val_start + "[REDACTED]".len();
+                continue;
+            }
+        }
+        search_from = name_start;
     }
     out
 }
@@ -1685,7 +1765,12 @@ fn query_gemini_decisions_sync(
         .header("x-goog-api-key", &api_key)
         .header("Content-Type", "application/json")
         .send(&body.to_string())
-        .map_err(|e| format!("gemini decisions error: {e}"))?;
+        .map_err(|e| {
+            format!(
+                "gemini decisions error: {}",
+                redact_url_secrets(&e.to_string())
+            )
+        })?;
     let raw_resp = resp
         .into_body()
         .read_to_string()
@@ -2118,7 +2203,8 @@ pub fn fetch_models_sync(base_url: &str, api_key: &str) -> Result<Value, String>
             } else {
                 let code = status.as_u16();
                 let body = resp.into_body().read_to_string().unwrap_or_default();
-                let snippet = body.trim().chars().take(200).collect::<String>();
+                let snippet =
+                    redact_url_secrets(&body.trim().chars().take(200).collect::<String>());
                 if snippet.is_empty() {
                     Err(format!("HTTP {code}"))
                 } else {
@@ -2126,7 +2212,10 @@ pub fn fetch_models_sync(base_url: &str, api_key: &str) -> Result<Value, String>
                 }
             }
         }
-        Err(e) => Err(format!("Network error: {e}")),
+        Err(e) => Err(format!(
+            "Network error: {}",
+            redact_url_secrets(&e.to_string())
+        )),
     }
 }
 
@@ -2978,19 +3067,74 @@ mod tests {
             redact_url_secrets("https://example.com/v1?mode=fast"),
             "https://example.com/v1?mode=fast"
         );
-        // Repeated markers redact only the first match per marker to preserve exact behavior.
+        // Repeated markers redact every occurrence across the message.
         assert_eq!(
             redact_url_secrets("https://a.test?key=first1&foo=1 https://b.test?key=second2"),
-            "https://a.test?key=[REDACTED]&foo=1 https://b.test?key=second2"
+            "https://a.test?key=[REDACTED]&foo=1 https://b.test?key=[REDACTED]"
         );
         assert_eq!(
             redact_url_secrets("https://a.test?x=1&key=first1 https://b.test?x=2&key=second2"),
-            "https://a.test?x=1&key=[REDACTED] https://b.test?x=2&key=second2"
+            "https://a.test?x=1&key=[REDACTED] https://b.test?x=2&key=[REDACTED]"
         );
         assert_eq!(
             redact_url_secrets("https://a.test?key=qsecret&key=asecret"),
             "https://a.test?key=[REDACTED]&key=[REDACTED]"
         );
+        // Case-insensitive secret query parameters and additional credential keys.
+        assert_eq!(
+            redact_url_secrets(
+                "https://proxy.example/v1?KEY=upper1&api_key=k2&API-KEY=k3&access_token=t4&limit=10"
+            ),
+            "https://proxy.example/v1?KEY=[REDACTED]&api_key=[REDACTED]&API-KEY=[REDACTED]&access_token=[REDACTED]&limit=10"
+        );
+        assert_eq!(
+            redact_url_secrets(
+                "https://proxy.example/v1?auth=a1&authorization=a2&secret=s3&password=p4&passwd=p5&sig=g6&signature=g7#frag"
+            ),
+            "https://proxy.example/v1?auth=[REDACTED]&authorization=[REDACTED]&secret=[REDACTED]&password=[REDACTED]&passwd=[REDACTED]&sig=[REDACTED]&signature=[REDACTED]#frag"
+        );
+        // URL authority userinfo stripping while preserving non-URL @ symbols and localized text.
+        assert_eq!(
+            redact_url_secrets(
+                "エラー: https://user:p@ss@proxy.example:8080/v1?key=秘密値&mode=fast (support@example.com)"
+            ),
+            "エラー: https://[REDACTED]@proxy.example:8080/v1?key=[REDACTED]&mode=fast (support@example.com)"
+        );
+        assert_eq!(
+            redact_url_secrets(
+                "contact support@example.com for https://example.com/v1?email=user@example.com"
+            ),
+            "contact support@example.com for https://example.com/v1?email=user@example.com"
+        );
+        // Proof-harness canary cases.
+        let cases = [
+            (
+                "repeated_key_param",
+                "https://a.example/v1?key=CANARY_KEY_FIRST&x=1 https://b.example/v1?key=CANARY_KEY_SECOND",
+                "CANARY_KEY_SECOND",
+            ),
+            (
+                "api_key_param",
+                "https://proxy.example/v1/chat/completions?api_key=CANARY_API_KEY_VALUE",
+                "CANARY_API_KEY_VALUE",
+            ),
+            (
+                "token_param",
+                "https://proxy.example/v1/models?token=CANARY_TOKEN_VALUE&limit=10",
+                "CANARY_TOKEN_VALUE",
+            ),
+            (
+                "url_userinfo",
+                "https://user:CANARY_USERINFO_PASS@proxy.example/v1/chat/completions",
+                "CANARY_USERINFO_PASS",
+            ),
+        ];
+        for (name, input, canary) in cases {
+            assert!(
+                !redact_url_secrets(input).contains(canary),
+                "{name} leaked {canary}"
+            );
+        }
     }
 
     #[test]

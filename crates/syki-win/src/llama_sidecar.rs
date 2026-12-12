@@ -1,0 +1,653 @@
+//! Shared lifecycle controller for managed `llama-server.exe` sidecar processes.
+//!
+//! Instantiated once per local AI feature (`syki-decision`, `syki-ghost`, `syki-lite`)
+//! to provide consistent ephemeral port binding, startup serialization, generation-checked
+//! stop cancellation, RAII child cleanup, lock-free child termination, `/health` polling,
+//! non-blocking status inspection, and 30-second idle reclamation.
+
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+/// Win32 process creation flag: suppress console window creation.
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// Win32 process creation flag: run sidecar at below-normal CPU priority.
+pub const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+
+/// Per-feature configuration for a [`LlamaSidecar`] instance.
+#[derive(Debug, Clone, Copy)]
+pub struct SidecarConfig {
+    /// Display label used in error messages (e.g. `"syki-decision"`, `"syki-ghost"`, `"syki-lite"`).
+    pub label: &'static str,
+    /// HTTP path suffix appended to `http://127.0.0.1:{port}` (e.g. `"/completion"`, `"/v1/completions"`, `"/v1"`).
+    pub endpoint_suffix: &'static str,
+    /// Idle duration in seconds before the background watcher terminates the sidecar.
+    pub idle_sleep_secs: u64,
+    /// Maximum total time in milliseconds to poll `/health` during startup.
+    pub health_poll_timeout_ms: u64,
+    /// Per-request HTTP timeout in milliseconds for `/health` probes.
+    pub health_request_timeout_ms: u64,
+    /// Sleep interval in milliseconds between `/health` probes.
+    pub poll_interval_ms: u64,
+    /// Windows process creation flags passed to `CommandExt::creation_flags`.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub creation_flags: u32,
+}
+
+struct SidecarState {
+    child: Option<Child>,
+    port: u16,
+    last_used: Instant,
+    model_path: Option<PathBuf>,
+    generation: u64,
+}
+
+/// Managed `llama-server.exe` sidecar lifecycle controller, instantiated per feature.
+pub struct LlamaSidecar {
+    config: SidecarConfig,
+    state: OnceLock<Mutex<SidecarState>>,
+    startup_lock: OnceLock<Mutex<()>>,
+    idle_watcher_started: AtomicBool,
+    stop_generation: AtomicU64,
+}
+
+fn terminate_child(mut child: Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+struct ChildCleanupGuard(Option<Child>);
+
+impl ChildCleanupGuard {
+    fn new(child: Child) -> Self {
+        Self(Some(child))
+    }
+
+    fn as_mut(&mut self) -> Option<&mut Child> {
+        self.0.as_mut()
+    }
+
+    fn take(&mut self) -> Option<Child> {
+        self.0.take()
+    }
+}
+
+impl Drop for ChildCleanupGuard {
+    fn drop(&mut self) {
+        if let Some(child) = self.0.take() {
+            terminate_child(child);
+        }
+    }
+}
+
+fn pick_ephemeral_port() -> Result<u16, String> {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| format!("failed to allocate local port: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("failed to inspect local port: {e}"))?
+        .port();
+    drop(listener);
+    Ok(port)
+}
+
+impl LlamaSidecar {
+    /// Creates a new sidecar controller suitable for `static` initialization.
+    pub const fn new(config: SidecarConfig) -> Self {
+        Self {
+            config,
+            state: OnceLock::new(),
+            startup_lock: OnceLock::new(),
+            idle_watcher_started: AtomicBool::new(false),
+            stop_generation: AtomicU64::new(0),
+        }
+    }
+
+    fn state(&self) -> &Mutex<SidecarState> {
+        self.state.get_or_init(|| {
+            Mutex::new(SidecarState {
+                child: None,
+                port: 0,
+                last_used: Instant::now(),
+                model_path: None,
+                generation: 0,
+            })
+        })
+    }
+
+    fn startup_lock(&self) -> &Mutex<()> {
+        self.startup_lock.get_or_init(|| Mutex::new(()))
+    }
+
+    fn endpoint_url(&self, port: u16) -> String {
+        format!("http://127.0.0.1:{port}{}", self.config.endpoint_suffix)
+    }
+
+    #[cfg(windows)]
+    fn apply_creation_flags(&self, cmd: &mut Command) {
+        use std::os::windows::process::CommandExt;
+        if self.config.creation_flags != 0 {
+            cmd.creation_flags(self.config.creation_flags);
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn apply_creation_flags(&self, _cmd: &mut Command) {}
+
+    fn spawn_idle_watcher(&'static self) {
+        if self.idle_watcher_started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(30));
+            let child_to_kill = {
+                let mut st = match self.state().lock() {
+                    Ok(g) => g,
+                    Err(_) => continue,
+                };
+                if let Some(mut child) = st.child.take() {
+                    if let Ok(Some(_)) = child.try_wait() {
+                        st.port = 0;
+                        st.model_path = None;
+                        None
+                    } else if st.last_used.elapsed()
+                        >= Duration::from_secs(self.config.idle_sleep_secs)
+                    {
+                        st.port = 0;
+                        st.model_path = None;
+                        Some(child)
+                    } else {
+                        st.child = Some(child);
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some(child) = child_to_kill {
+                terminate_child(child);
+            }
+        });
+    }
+
+    fn wait_for_health(&self, child: &mut Child, port: u16, start_gen: u64) -> Result<(), String> {
+        let deadline = Instant::now() + Duration::from_millis(self.config.health_poll_timeout_ms);
+        let url = format!("http://127.0.0.1:{port}/health");
+        let agent: ureq::Agent = crate::http_agent_config()
+            .timeout_global(Some(Duration::from_millis(
+                self.config.health_request_timeout_ms,
+            )))
+            .build()
+            .into();
+        loop {
+            if self.stop_generation.load(Ordering::Acquire) != start_gen {
+                return Err(format!("{} sidecar startup cancelled", self.config.label));
+            }
+            if let Ok(Some(status)) = child.try_wait() {
+                return Err(format!(
+                    "{} sidecar exited early with status {status}",
+                    self.config.label
+                ));
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            if let Ok(resp) = agent.get(&url).call() {
+                if resp.status() == 200 {
+                    return Ok(());
+                }
+            }
+            if self.stop_generation.load(Ordering::Acquire) != start_gen {
+                return Err(format!("{} sidecar startup cancelled", self.config.label));
+            }
+            std::thread::sleep(Duration::from_millis(self.config.poll_interval_ms));
+        }
+        Err(format!(
+            "{} sidecar health timeout on port {port}",
+            self.config.label
+        ))
+    }
+
+    fn try_reuse_running(&self, model_path: &Path) -> Result<Option<String>, String> {
+        let mut st = self
+            .state()
+            .lock()
+            .map_err(|_| format!("{} server state mutex poisoned", self.config.label))?;
+        if let Some(ref mut child) = st.child {
+            let alive = matches!(child.try_wait(), Ok(None));
+            let same_model = st.model_path.as_deref() == Some(model_path);
+            if alive && same_model && st.port > 0 {
+                st.last_used = Instant::now();
+                return Ok(Some(self.endpoint_url(st.port)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Testable core lifecycle hook that accepts custom spawn and health-wait closures.
+    pub fn ensure_running_with<S, W>(
+        &self,
+        model_path: PathBuf,
+        mut spawn_child: S,
+        mut wait_health: W,
+    ) -> Result<String, String>
+    where
+        S: FnMut(&Path, u16) -> Result<Child, String>,
+        W: FnMut(&mut Child, u16, u64) -> Result<(), String>,
+    {
+        if let Some(url) = self.try_reuse_running(&model_path)? {
+            return Ok(url);
+        }
+
+        let _startup_guard = self
+            .startup_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        let (start_gen, old_child) = {
+            let mut st = self
+                .state()
+                .lock()
+                .map_err(|_| format!("{} server state mutex poisoned", self.config.label))?;
+            if let Some(ref mut child) = st.child {
+                let alive = matches!(child.try_wait(), Ok(None));
+                let same_model = st.model_path.as_deref() == Some(model_path.as_path());
+                if alive && same_model && st.port > 0 {
+                    st.last_used = Instant::now();
+                    return Ok(self.endpoint_url(st.port));
+                }
+            }
+            let old_child = st.child.take();
+            st.port = 0;
+            st.model_path = None;
+            (st.generation, old_child)
+        };
+
+        if let Some(old) = old_child {
+            terminate_child(old);
+        }
+
+        if self.stop_generation.load(Ordering::Acquire) != start_gen {
+            return Err(format!("{} sidecar startup cancelled", self.config.label));
+        }
+
+        let port = pick_ephemeral_port()?;
+        let child = spawn_child(&model_path, port)?;
+        let mut child_guard = ChildCleanupGuard::new(child);
+
+        {
+            let child_ref = child_guard
+                .as_mut()
+                .expect("child_guard must hold spawned child");
+            wait_health(child_ref, port, start_gen)?;
+        }
+
+        let cancelled = {
+            let mut st = self
+                .state()
+                .lock()
+                .map_err(|_| format!("{} server state mutex poisoned", self.config.label))?;
+            if st.generation != start_gen {
+                true
+            } else {
+                st.child = child_guard.take();
+                st.port = port;
+                st.last_used = Instant::now();
+                st.model_path = Some(model_path);
+                false
+            }
+        };
+
+        if cancelled {
+            drop(child_guard);
+            return Err(format!("{} sidecar startup cancelled", self.config.label));
+        }
+
+        Ok(self.endpoint_url(port))
+    }
+
+    /// Ensures the sidecar is running for `model_path`, starting the idle watcher if needed,
+    /// and returns its configured loopback endpoint URL.
+    pub fn ensure_running<F>(
+        &'static self,
+        model_path: PathBuf,
+        mut build_command: F,
+    ) -> Result<String, String>
+    where
+        F: FnMut(&Path, u16) -> Result<Command, String>,
+    {
+        self.spawn_idle_watcher();
+
+        self.ensure_running_with(
+            model_path,
+            |mp, port| {
+                let mut cmd = build_command(mp, port)?;
+                cmd.stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                self.apply_creation_flags(&mut cmd);
+                cmd.spawn()
+                    .map_err(|e| format!("failed to launch {} runtime: {e}", self.config.label))
+            },
+            |child, port, start_gen| self.wait_for_health(child, port, start_gen),
+        )
+    }
+
+    /// Returns `(running, port)` without blocking on in-flight startup.
+    ///
+    /// Checks `child.try_wait()` and clears exited child handles.
+    pub fn status(&self) -> (bool, u16) {
+        let mut st = self.state().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref mut child) = st.child {
+            match child.try_wait() {
+                Ok(None) => (true, st.port),
+                _ => {
+                    st.child = None;
+                    st.port = 0;
+                    st.model_path = None;
+                    (false, 0)
+                }
+            }
+        } else {
+            (false, 0)
+        }
+    }
+
+    /// Stops the running sidecar (if any) and cancels any in-flight startup.
+    ///
+    /// Never holds the state mutex while terminating the child process.
+    pub fn stop(&self) {
+        let child_to_stop = {
+            let mut st = self.state().lock().unwrap_or_else(|e| e.into_inner());
+            st.generation = st.generation.wrapping_add(1);
+            self.stop_generation.store(st.generation, Ordering::Release);
+            st.port = 0;
+            st.model_path = None;
+            st.child.take()
+        };
+        if let Some(child) = child_to_stop {
+            terminate_child(child);
+        }
+    }
+
+    /// Returns the current stop generation counter (used by tests to observe cancellation).
+    #[cfg(test)]
+    pub fn stop_generation(&self) -> u64 {
+        self.stop_generation.load(Ordering::Acquire)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, AtomicUsize};
+    use std::sync::{Arc, Barrier};
+
+    #[cfg(windows)]
+    use std::os::windows::process::CommandExt;
+
+    fn test_sidecar(suffix: &'static str) -> Arc<LlamaSidecar> {
+        Arc::new(LlamaSidecar::new(SidecarConfig {
+            label: "test-sidecar",
+            endpoint_suffix: suffix,
+            idle_sleep_secs: 300,
+            health_poll_timeout_ms: 10_000,
+            health_request_timeout_ms: 500,
+            poll_interval_ms: 50,
+            creation_flags: CREATE_NO_WINDOW,
+        }))
+    }
+
+    struct StopSidecarOnDrop(Arc<LlamaSidecar>);
+    impl Drop for StopSidecarOnDrop {
+        fn drop(&mut self) {
+            self.0.stop();
+        }
+    }
+
+    fn spawn_dummy_child() -> Result<Child, String> {
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = Command::new("ping");
+            c.args(["-n", "30", "127.0.0.1"]);
+            c.creation_flags(CREATE_NO_WINDOW);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut c = Command::new("sleep");
+            c.arg("30");
+            c
+        };
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("failed to spawn dummy child: {e}"))
+    }
+
+    fn spawn_exiting_child() -> Result<Child, String> {
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "exit", "0"]);
+            c.creation_flags(CREATE_NO_WINDOW);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = Command::new("true");
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("failed to spawn exiting child: {e}"))
+    }
+
+    #[test]
+    fn status_does_not_block_during_slow_startup() {
+        let sidecar = test_sidecar("/completion");
+        let _cleanup = StopSidecarOnDrop(Arc::clone(&sidecar));
+
+        let poll_started = Arc::new(Barrier::new(2));
+        let poll_started_bg = Arc::clone(&poll_started);
+        let sidecar_bg = Arc::clone(&sidecar);
+
+        let handle = std::thread::spawn(move || {
+            sidecar_bg.ensure_running_with(
+                PathBuf::from("test-nonblocking.gguf"),
+                |_, _| spawn_dummy_child(),
+                |_, _, _| {
+                    poll_started_bg.wait();
+                    std::thread::sleep(Duration::from_millis(400));
+                    Ok(())
+                },
+            )
+        });
+
+        poll_started.wait();
+        let t0 = Instant::now();
+        let (running, port) = sidecar.status();
+        let elapsed = t0.elapsed();
+
+        assert!(
+            elapsed < Duration::from_millis(50),
+            "status() blocked for {:?} during 400ms startup poll (expected < 50ms)",
+            elapsed
+        );
+        assert!(!running);
+        assert_eq!(port, 0);
+
+        let url = handle.join().expect("startup thread panicked").unwrap();
+        assert!(url.starts_with("http://127.0.0.1:") && url.ends_with("/completion"));
+        let (running_after, port_after) = sidecar.status();
+        assert!(running_after);
+        assert!(port_after > 0);
+    }
+
+    #[test]
+    fn concurrent_ensure_running_spawns_only_once_and_shares_url() {
+        let sidecar = test_sidecar("/v1/completions");
+        let _cleanup = StopSidecarOnDrop(Arc::clone(&sidecar));
+
+        let spawn_count = Arc::new(AtomicUsize::new(0));
+        let start_barrier = Arc::new(Barrier::new(2));
+        let model_path = PathBuf::from("test-concurrent.gguf");
+
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let sidecar_bg = Arc::clone(&sidecar);
+            let spawn_count_bg = Arc::clone(&spawn_count);
+            let barrier = Arc::clone(&start_barrier);
+            let mp = model_path.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                sidecar_bg.ensure_running_with(
+                    mp,
+                    |_, _| {
+                        spawn_count_bg.fetch_add(1, Ordering::SeqCst);
+                        spawn_dummy_child()
+                    },
+                    |_, _, _| {
+                        std::thread::sleep(Duration::from_millis(150));
+                        Ok(())
+                    },
+                )
+            }));
+        }
+
+        let url1 = handles
+            .remove(0)
+            .join()
+            .expect("thread 1 panicked")
+            .unwrap();
+        let url2 = handles
+            .remove(0)
+            .join()
+            .expect("thread 2 panicked")
+            .unwrap();
+        assert_eq!(url1, url2);
+        assert!(url1.ends_with("/v1/completions"));
+        assert_eq!(spawn_count.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn stop_during_startup_cancels_and_cleans_up_child() {
+        let sidecar = test_sidecar("/v1");
+        let _cleanup = StopSidecarOnDrop(Arc::clone(&sidecar));
+
+        let poll_started = Arc::new(Barrier::new(2));
+        let poll_started_bg = Arc::clone(&poll_started);
+        let child_pid = Arc::new(AtomicU32::new(0));
+        let child_pid_bg = Arc::clone(&child_pid);
+        let sidecar_bg = Arc::clone(&sidecar);
+
+        let handle = std::thread::spawn(move || {
+            let sidecar_ref = Arc::clone(&sidecar_bg);
+            sidecar_bg.ensure_running_with(
+                PathBuf::from("test-stop-mid-startup.gguf"),
+                |_, _| {
+                    let c = spawn_dummy_child()?;
+                    child_pid_bg.store(c.id(), Ordering::Release);
+                    Ok(c)
+                },
+                move |_, _, start_gen| {
+                    poll_started_bg.wait();
+                    let deadline = Instant::now() + Duration::from_millis(500);
+                    while Instant::now() < deadline {
+                        if sidecar_ref.stop_generation() != start_gen {
+                            return Err("test-sidecar sidecar startup cancelled".to_string());
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Ok(())
+                },
+            )
+        });
+
+        poll_started.wait();
+        let t0 = Instant::now();
+        sidecar.stop();
+        let stop_elapsed = t0.elapsed();
+
+        assert!(
+            stop_elapsed < Duration::from_millis(50),
+            "stop() blocked for {:?} during startup (expected < 50ms)",
+            stop_elapsed
+        );
+
+        let result = handle.join().expect("startup thread panicked");
+        assert!(result.is_err());
+        assert!(child_pid.load(Ordering::Acquire) > 0);
+        assert_eq!(sidecar.status(), (false, 0));
+    }
+
+    #[test]
+    fn stop_after_poll_but_before_commit_discards_child() {
+        let sidecar = test_sidecar("/v1");
+        let _cleanup = StopSidecarOnDrop(Arc::clone(&sidecar));
+
+        let poll_started = Arc::new(Barrier::new(2));
+        let stop_done = Arc::new(Barrier::new(2));
+        let poll_started_bg = Arc::clone(&poll_started);
+        let stop_done_bg = Arc::clone(&stop_done);
+        let sidecar_bg = Arc::clone(&sidecar);
+
+        let handle = std::thread::spawn(move || {
+            sidecar_bg.ensure_running_with(
+                PathBuf::from("test-stop-before-commit.gguf"),
+                |_, _| spawn_dummy_child(),
+                |_, _, _| {
+                    poll_started_bg.wait();
+                    stop_done_bg.wait();
+                    Ok(())
+                },
+            )
+        });
+
+        poll_started.wait();
+        sidecar.stop();
+        stop_done.wait();
+
+        let result = handle.join().expect("startup thread panicked");
+        assert!(result.is_err());
+        assert_eq!(sidecar.status(), (false, 0));
+    }
+
+    #[test]
+    fn status_clears_exited_child_handle_via_try_wait() {
+        let sidecar = test_sidecar("/v1");
+        let _cleanup = StopSidecarOnDrop(Arc::clone(&sidecar));
+
+        let url = sidecar
+            .ensure_running_with(
+                PathBuf::from("test-exited-child.gguf"),
+                |_, _| spawn_exiting_child(),
+                |_, _, _| Ok(()),
+            )
+            .expect("startup with exiting child should commit");
+        assert!(url.starts_with("http://127.0.0.1:") && url.ends_with("/v1"));
+
+        // Wait briefly for the short-lived child process to exit.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut observed_stopped = false;
+        while Instant::now() < deadline {
+            if sidecar.status() == (false, 0) {
+                observed_stopped = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            observed_stopped,
+            "status() must detect exited child via try_wait() and report (false, 0)"
+        );
+
+        let st = sidecar.state().lock().unwrap();
+        assert!(st.child.is_none());
+        assert_eq!(st.port, 0);
+        assert!(st.model_path.is_none());
+    }
+}

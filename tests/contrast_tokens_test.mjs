@@ -145,6 +145,14 @@ assert.ok(
   'modals.css must set #cfg-settings-search::placeholder to var(--text-placeholder) with opacity: 1',
 );
 assert.ok(
+  /\.section-status-badge\s*\{[^}]*color:\s*var\(--text-soft\)/s.test(stripComments(modalsCss)),
+  'modals.css must set .section-status-badge color to var(--text-soft)',
+);
+assert.ok(
+  /\.section-status-badge\.is-off\s*\{[^}]*color:\s*var\(--text-soft\)/s.test(stripComments(modalsCss)),
+  'modals.css must set .section-status-badge.is-off color to var(--text-soft)',
+);
+assert.ok(
   /\.btn-primary:hover\s*\{[^}]*background:\s*var\(--accent-hover\)[^}]*color:\s*var\(--text-on-accent-hover\)/s.test(stripComments(styleCss)),
   'style.css must pair .btn-primary:hover background with var(--text-on-accent-hover)',
 );
@@ -194,6 +202,46 @@ assert.ok(
   /@media\s*\(forced-colors:\s*active\)[\s\S]*outline-color:\s*Highlight/.test(cleanChromeCss),
   'chrome.css must preserve forced-colors Highlight focus outlines',
 );
+
+// 2d. Guardrail: status-bar cascade isolation and semantic alert/danger tokens.
+for (const m of cleanChromeCss.matchAll(/([^{}@]+)\{([^{}]+)\}/g)) {
+  const selBlock = m[1];
+  const declBlock = m[2];
+  if (!/(^|;)\s*color\s*:/i.test(declBlock)) continue;
+  for (const sel of selBlock.split(',').map((s) => s.trim()).filter(Boolean)) {
+    if (!/#status-bar\s+\.clickable-badge\b/.test(sel)) continue;
+    const isIsolated =
+      /:where\([^)]*#status-bar\s+\.clickable-badge/.test(sel) ||
+      (sel.includes(':not(.status-ai-unset)') &&
+        sel.includes(':not(.status-ai-error)') &&
+        sel.includes(':not(.status-autosave-failed)'));
+    assert.ok(
+      isIsolated,
+      `chrome.css status-bar color rule "${sel}" must isolate alert states (.status-ai-unset, .status-ai-error, .status-autosave-failed)`,
+    );
+  }
+}
+
+const autosaveFailedRules = [...cleanStyleCss.matchAll(/#stat-autosave\.status-autosave-failed[^{]*\{([^}]*)\}/g)];
+assert.ok(autosaveFailedRules.length >= 3, 'style.css must define #stat-autosave.status-autosave-failed base, ::before, and :hover::before rules');
+const autosaveFailedCombined = autosaveFailedRules.map((m) => m[1]).join('\n');
+assert.ok(!/#[0-9a-f]{3,8}\b/i.test(autosaveFailedCombined), 'style.css #stat-autosave.status-autosave-failed must not use hardcoded hex colors');
+for (const tok of ['--text-on-danger', '--bg-danger-solid', '--bg-danger-solid-hover']) {
+  assert.ok(
+    autosaveFailedCombined.includes(`var(${tok})`),
+    `style.css #stat-autosave.status-autosave-failed must reference var(${tok})`,
+  );
+}
+
+const btnDangerRule = /\.btn-danger\s*\{([^}]*)\}/s.exec(cleanModalsCss);
+const btnDangerHoverRule = /\.btn-danger:hover\s*\{([^}]*)\}/s.exec(cleanModalsCss);
+assert.ok(btnDangerRule && btnDangerHoverRule, 'modals.css must define .btn-danger and .btn-danger:hover rules');
+const btnDangerCombined = `${btnDangerRule[1]}\n${btnDangerHoverRule[1]}`;
+assert.ok(!/#[0-9a-f]{3,8}\b/i.test(btnDangerCombined), 'modals.css .btn-danger must not use hardcoded hex colors');
+assert.ok(!/filter\s*:\s*brightness\(/i.test(btnDangerHoverRule[1]), 'modals.css .btn-danger:hover must not use filter: brightness()');
+assert.ok(btnDangerRule[1].includes('var(--bg-danger-solid)'), 'modals.css .btn-danger must use var(--bg-danger-solid)');
+assert.ok(btnDangerRule[1].includes('var(--text-on-danger)'), 'modals.css .btn-danger must use var(--text-on-danger)');
+assert.ok(btnDangerHoverRule[1].includes('var(--bg-danger-solid-hover)'), 'modals.css .btn-danger:hover must use var(--bg-danger-solid-hover)');
 
 // 2c. Guardrail: #zoom-popover uses design tokens in modals.css, zero undefined color vars,
 // zero hardcoded rgba(79, 140, 255...), zero undefined .btn class, and standardized modal conventions.
@@ -346,7 +394,18 @@ for (const look of LOOKS) {
     check(`${id} status-bar text on --bg-statusbar`, contrastOver(t['--text-on-statusbar'], t['--bg-statusbar']), 4.5);
     const barRgb = parseColor(t['--bg-statusbar']).rgb;
     const pillBgRgb = composite(barRgb, parseColor(t['--shade-25']));
+    const pillHoverBgRgb = composite(barRgb, parseColor(t['--shade-45']));
     check(`${id} status-bar pill text`, Appearance.contrast(parseColor(t['--text-on-statusbar']).rgb, pillBgRgb), 4.5);
+
+    // Req 2b: Status bar alert badges (--status-warn, --status-error) >= 4.5:1 on pill & hover pill
+    check(`${id} status-bar --status-warn on pill`, Appearance.contrast(parseColor(t['--status-warn']).rgb, pillBgRgb), 4.5);
+    check(`${id} status-bar --status-warn on hover pill`, Appearance.contrast(parseColor(t['--status-warn']).rgb, pillHoverBgRgb), 4.5);
+    check(`${id} status-bar --status-error on pill`, Appearance.contrast(parseColor(t['--status-error']).rgb, pillBgRgb), 4.5);
+    check(`${id} status-bar --status-error on hover pill`, Appearance.contrast(parseColor(t['--status-error']).rgb, pillHoverBgRgb), 4.5);
+
+    // Req 2c: Destructive danger surfaces (#stat-autosave.status-autosave-failed, .btn-danger) >= 5.4:1 default, >= 4.5:1 hover
+    check(`${id} --text-on-danger on --bg-danger-solid`, contrastOver(t['--text-on-danger'], t['--bg-danger-solid']), 5.4);
+    check(`${id} --text-on-danger on --bg-danger-solid-hover`, contrastOver(t['--text-on-danger'], t['--bg-danger-solid-hover']), 4.5);
 
     // Req 3: Placeholder text >= 4.5:1 on --bg-input and --bg-editor
     check(`${id} --text-placeholder on --bg-input`, contrastOver(t['--text-placeholder'], t['--bg-input']), 4.5);
@@ -376,6 +435,29 @@ for (const look of LOOKS) {
     const hc = resolveTokensFor(look, accent, { highContrast: true });
     check(`${id}/hc #zoom-popover (--text-main on --sheet)`, contrastOver(hc['--text-main'], hc['--sheet']), 4.5);
     check(`${id}/hc #zoom-popover (--border-color on --sheet)`, contrastOver(hc['--border-color'], hc['--sheet']), 3.0);
+
+    // Req 8: .section-status-badge (--veil-08) and .section-status-badge.is-off (--veil-06)
+    // over details.settings-section surfaces (--veil-03 closed, --veil-04 open, --veil-05 hover) on --bg-modal >= 4.5:1
+    const modalBgRgb = parseColor(t['--bg-modal']).rgb;
+    const badgeTextRgb = parseColor(t['--text-soft']).rgb;
+    for (const [secState, secVeil] of [
+      ['closed', '--veil-03'],
+      ['open', '--veil-04'],
+      ['hover', '--veil-05'],
+    ]) {
+      const secBgRgb = composite(modalBgRgb, parseColor(t[secVeil]));
+      for (const [badgeName, badgeVeil] of [
+        ['.section-status-badge', '--veil-08'],
+        ['.section-status-badge.is-off', '--veil-06'],
+      ]) {
+        const badgeBgRgb = composite(secBgRgb, parseColor(t[badgeVeil]));
+        check(
+          `${id} ${badgeName} (${secState} ${secVeil} + ${badgeVeil} on --bg-modal)`,
+          Appearance.contrast(badgeTextRgb, badgeBgRgb),
+          4.5,
+        );
+      }
+    }
   }
 }
 
