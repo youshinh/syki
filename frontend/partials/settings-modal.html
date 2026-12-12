@@ -921,11 +921,11 @@
             </div>
 
             <!-- Whisper (on-device): the program and the options the two profiles share; each profile picks its engine and model above -->
+            <div class="settings-section-header" style="margin-top: 18px;">
+              <h3 data-i18n="sectionSpeechEngine">On-device speech recognition</h3>
+            </div>
             <div id="speech-engine-block">
-              <div class="settings-section-header" style="margin-top: 18px;">
-                <h3 data-i18n="sectionSpeechEngine">On-device speech recognition</h3>
-              </div>
-              <small data-i18n="speechEngineHint">Both kinds share one local speech engine and these options; each picks its own model above.</small>
+              <small data-keep data-i18n="speechEngineHint">Both kinds share one local speech engine and these options; each picks its own model above.</small>
               <div id="speech-whisper-panel">
                 <div id="speech-unsupported" class="form-group hidden"><small data-i18n="speechUnsupported">On-device Whisper is only available on Windows (x64) for now.</small></div>
                 <div class="form-group">
@@ -1208,6 +1208,12 @@
             <div style="margin-top: 10px; font-size: 11px; color: var(--text-muted); line-height: 1.4;" data-i18n="shortcutGlobalSummonDesc">
               Global hotkey to bring syki::sok to front from anywhere
             </div>
+          </div>
+
+          <div id="settings-search-empty" class="settings-search-empty hidden" role="status" aria-live="polite">
+            <p id="settings-search-empty-msg" class="settings-search-empty-msg"></p>
+            <p class="settings-search-empty-hint" data-i18n="settingsSearchNoMatchesHint">Try a different keyword, or clear the search to browse all tabs.</p>
+            <button type="button" id="btn-settings-search-clear" class="btn-secondary settings-search-clear-btn" data-i18n="settingsSearchClear">Clear search</button>
           </div>
         </div>
 
