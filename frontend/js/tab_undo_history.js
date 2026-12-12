@@ -139,15 +139,35 @@
       if (st.totalBytes < 0) st.totalBytes = 0;
     }
 
+    function clearStacks(st) {
+      st.undoStack.length = 0;
+      st.redoStack.length = 0;
+      st.totalBytes = 0;
+      st.batchOpen = false;
+    }
+
     function syncBaseline(tabId, text) {
       if (!tabId) return;
       const str = typeof text === 'string' ? text : '';
       const st = ensureState(tabId, str);
-      if (!st.hasBaseline || st.lastText !== str) {
+      if (!st.hasBaseline) {
         st.lastText = str;
         st.hasBaseline = true;
         st.batchOpen = false;
+      } else if (st.lastText !== str) {
+        clearStacks(st);
+        st.lastText = str;
+        st.hasBaseline = true;
       }
+    }
+
+    function reset(tabId, text) {
+      if (!tabId) return;
+      const str = typeof text === 'string' ? text : '';
+      const st = ensureState(tabId, str);
+      clearStacks(st);
+      st.lastText = str;
+      st.hasBaseline = true;
     }
 
     function flush(tabId) {
@@ -301,7 +321,12 @@
       const entry = st.undoStack[st.undoStack.length - 1];
 
       // Guard against unexpected external text drift
-      if (entry.pos > text.length || text.slice(entry.pos, entry.pos + entry.inserted.length) !== entry.inserted) {
+      if (text !== st.lastText ||
+          entry.pos > text.length ||
+          text.slice(entry.pos, entry.pos + entry.inserted.length) !== entry.inserted) {
+        clearStacks(st);
+        st.lastText = text;
+        st.hasBaseline = true;
         return null;
       }
 
@@ -329,7 +354,13 @@
       const text = typeof currentText === 'string' ? currentText : st.lastText;
       const entry = st.redoStack[st.redoStack.length - 1];
 
-      if (entry.pos > text.length || text.slice(entry.pos, entry.pos + entry.removed.length) !== entry.removed) {
+      // Guard against unexpected external text drift
+      if (text !== st.lastText ||
+          entry.pos > text.length ||
+          text.slice(entry.pos, entry.pos + entry.removed.length) !== entry.removed) {
+        clearStacks(st);
+        st.lastText = text;
+        st.hasBaseline = true;
         return null;
       }
 
@@ -385,6 +416,7 @@
 
     return {
       syncBaseline: syncBaseline,
+      reset: reset,
       flush: flush,
       record: record,
       undo: undo,
@@ -407,6 +439,7 @@
     changedSpan: changedSpan,
     createManager: createManager,
     syncBaseline: defaultManager.syncBaseline,
+    reset: defaultManager.reset,
     flush: defaultManager.flush,
     record: defaultManager.record,
     undo: defaultManager.undo,

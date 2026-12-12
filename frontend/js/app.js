@@ -14794,7 +14794,7 @@ OUTPUT FORMAT:
     rememberDiskText(tab, res.content); // the tab shows the file as it is now (or is about to): that is what its next save compares with
     if (res.content === tab.content || lfText(res.content) === lfText(tab.content)) return 'unchanged';
     tab.content = res.content;
-    if (tabUndoHistory) tabUndoHistory.syncBaseline(tab.id, tab.content);
+    if (tabUndoHistory) tabUndoHistory.reset(tab.id, tab.content);
     if (activeTabId === tab.id) {
       editorEl.value = res.content;
       updateLineNumbers();
@@ -14859,7 +14859,15 @@ OUTPUT FORMAT:
     if (targetTab) {
       if ((await refreshTabFromDisk(targetTab, data.filePath)) === 'kept') {
         if (data.ocrReplace && data.ocrReplace.marker && typeof targetTab.content === 'string' && targetTab.content.includes(data.ocrReplace.marker)) {
-          targetTab.content = targetTab.content.replace(data.ocrReplace.marker, data.ocrReplace.replacement || '');
+          const prevText = targetTab.content;
+          targetTab.content = prevText.replace(data.ocrReplace.marker, data.ocrReplace.replacement || '');
+          if (tabUndoHistory) {
+            tabUndoHistory.record(targetTab.id, targetTab.content, {
+              prevText: prevText,
+              atomic: true,
+              scrollTop: targetTab.id === activeTabId && editorEl ? (editorEl.scrollTop || 0) : 0,
+            });
+          }
           if (targetTab.id === activeTabId) {
             editorEl.value = targetTab.content;
             updateLineNumbers();
@@ -14869,10 +14877,20 @@ OUTPUT FORMAT:
           return;
         }
         if (data.appendedEntry) {
-          const cur = targetTab.content || '';
-          const sep = cur && !cur.endsWith('\n') ? '\n\n' : (cur ? '\n' : '');
-          targetTab.content = cur + sep + data.appendedEntry;
+          const prevText = targetTab.content || '';
+          const sep = prevText && !prevText.endsWith('\n') ? '\n\n' : (prevText ? '\n' : '');
+          targetTab.content = prevText + sep + data.appendedEntry;
+          if (tabUndoHistory) {
+            tabUndoHistory.record(targetTab.id, targetTab.content, {
+              prevText: prevText,
+              atomic: true,
+              scrollTop: targetTab.id === activeTabId && editorEl ? (editorEl.scrollTop || 0) : 0,
+            });
+          }
           targetTab.isDirty = true;
+          if (targetTab.id === activeTabId && editorEl) {
+            editorEl.value = targetTab.content;
+          }
           selectTab(targetTab.id);
           editorEl.value = targetTab.content;
           updateLineNumbers();
@@ -21813,7 +21831,7 @@ OUTPUT FORMAT:
     rememberDiskText(tab, text, rawText);
     if (same(tab.content)) return 'unchanged';
     tab.content = text;
-    if (tabUndoHistory) tabUndoHistory.syncBaseline(tab.id, tab.content);
+    if (tabUndoHistory) tabUndoHistory.reset(tab.id, tab.content);
     if (activeTabId === tab.id && editorEl) {
       const caret = Math.min(editorEl.selectionStart, text.length);
       editorEl.value = text;
