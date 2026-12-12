@@ -10783,15 +10783,77 @@
 
   const LOCAL_OR_UNSET_TEXT_PROVIDERS = new Set(['', 'custom', 'syki-lite', 'ollama', 'lmstudio']);
 
-  // Settings > AI Models with the connection card in view: 'local' scrolls the provider card into view, refreshes the
-  // syki-lite box, and focuses #cfg-text-provider; 'cloud' scrolls the same card into view and focuses #cfg-text-provider
-  // when a local/unset provider is active or #cfg-api-key when a cloud provider is already selected.
+  function isTextModelUnset() {
+    const textCfg = config && config.text;
+    if (window.FirstRun && typeof window.FirstRun.isDefaultTextModel === 'function') {
+      return window.FirstRun.isDefaultTextModel(textCfg);
+    }
+    if (!textCfg || typeof textCfg !== 'object') return true;
+    return !String(textCfg.baseUrl || '').trim()
+      && !String(textCfg.model || '').trim()
+      && !String(textCfg.apiKey || '').trim();
+  }
+
+  function syncCloudQuickPickChips(providerValue) {
+    const strip = document.getElementById('ai-cloud-quick-picks');
+    if (!strip) return;
+    const activeProv = String(providerValue || '').trim();
+    strip.querySelectorAll('.ai-cloud-chip[data-provider]').forEach((chip) => {
+      const matched = chip.getAttribute('data-provider') === activeProv;
+      chip.classList.toggle('active', matched);
+      chip.setAttribute('aria-pressed', matched ? 'true' : 'false');
+    });
+  }
+
+  function setAiSetupIntentUi(intent) {
+    const banner = document.getElementById('ai-setup-intent-banner');
+    const strip = document.getElementById('ai-cloud-quick-picks');
+    if (banner) {
+      if (intent === 'local' || intent === 'cloud') {
+        const key = intent === 'local' ? 'aiSetupBannerLocal' : 'aiSetupBannerCloud';
+        banner.setAttribute('data-i18n', key);
+        banner.textContent = t(key);
+        banner.classList.remove('hidden');
+      } else {
+        banner.removeAttribute('data-i18n');
+        banner.textContent = '';
+        banner.classList.add('hidden');
+      }
+    }
+    if (strip) {
+      const showCloud = intent === 'cloud';
+      strip.classList.toggle('hidden', !showCloud);
+      if (showCloud) {
+        const provSel = document.getElementById('cfg-text-provider');
+        syncCloudQuickPickChips(provSel ? provSel.value : '');
+      } else {
+        syncCloudQuickPickChips('');
+      }
+    }
+  }
+
+  // Settings > AI with the connection card in view: when config.text is unset, 'local' preselects Ollama (filling
+  // its base URL and default models), shows the local setup banner, and focuses #btn-fetch-models; 'cloud' shows
+  // the cloud setup banner and quick-pick provider strip. When config.text is already configured, existing settings
+  // are preserved and the guided banner/strip stay hidden.
   async function openAiModelsSettings(part) {
     closeAskBarForSettings();
     await openSettings('model');
     const provSel = document.getElementById('cfg-text-provider');
+    const unset = isTextModelUnset();
     if (part === 'local' && typeof refreshLiteLocalUi === 'function') {
       refreshLiteLocalUi();
+    }
+    if (unset && part === 'local') {
+      if (provSel) {
+        provSel.value = 'ollama';
+        provSel.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      setAiSetupIntentUi('local');
+    } else if (unset && part === 'cloud') {
+      setAiSetupIntentUi('cloud');
+    } else {
+      setAiSetupIntentUi(null);
     }
     const anchor = (part === 'local' || part === 'cloud')
       ? ((provSel && provSel.closest && provSel.closest('.ai-frame-card')) || provSel || document.getElementById('cfg-base-url'))
@@ -10807,6 +10869,20 @@
     }
     // openSettings() moves focus to its first tab after 50 ms; the field the person asked for gets it after that.
     setTimeout(() => {
+      if (unset && part === 'local') {
+        const fetchBtn = document.getElementById('btn-fetch-models');
+        if (fetchBtn) {
+          fetchBtn.focus({ preventScroll: true });
+          return;
+        }
+      }
+      if (unset && part === 'cloud') {
+        const firstChip = document.querySelector('#ai-cloud-quick-picks .ai-cloud-chip');
+        if (firstChip) {
+          firstChip.focus({ preventScroll: true });
+          return;
+        }
+      }
       let targetId = 'cfg-base-url';
       if (part === 'local') {
         targetId = 'cfg-text-provider';
@@ -18523,6 +18599,7 @@ OUTPUT FORMAT:
       scrapDirEl.value = (config.scraps && config.scraps.scrapDir) || config.scrap_dir || '~/Documents/syki-sok/scraps';
     }
     if (ctrl) ctrl.open();
+    setAiSetupIntentUi(null);
     if (initialTab) switchSettingsTab(initialTab);
     refreshGhostLocalUi();
     refreshDecisionLocalUi();
@@ -19037,7 +19114,25 @@ OUTPUT FORMAT:
         if (!thinkingProviderEl || thinkingProviderEl.value === 'inherit') {
           updateModelSuggestionsList(preset.models, 'thinking-model-suggestions');
         }
+        syncCloudQuickPickChips(val);
         debouncedUpdateLLMProviderDetection();
+      });
+    }
+    const quickPicksEl = document.getElementById('ai-cloud-quick-picks');
+    if (quickPicksEl && !quickPicksEl.dataset.bound) {
+      quickPicksEl.dataset.bound = '1';
+      quickPicksEl.addEventListener('click', (e) => {
+        const chip = e.target && e.target.closest ? e.target.closest('.ai-cloud-chip[data-provider]') : null;
+        if (!chip) return;
+        const provider = chip.getAttribute('data-provider');
+        const provSel = document.getElementById('cfg-text-provider');
+        if (provSel && provider) {
+          provSel.value = provider;
+          provSel.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        syncCloudQuickPickChips(provider);
+        const keyInput = document.getElementById('cfg-api-key');
+        if (keyInput) keyInput.focus();
       });
     }
     bindTierProviderSelect('cfg-fast-provider', 'cfg-fast-url', 'cfg-fast-model', 'cfg-fast-key', 'fast-model-suggestions', 'fastModel');
@@ -21047,7 +21142,9 @@ OUTPUT FORMAT:
       search: shortcut('searchScraps'),
       preview: shortcut('togglePreview'),
       save: shortcut('saveFile'),
-      scrapDir: (config.scraps && config.scraps.scrapDir) || ''
+      scrapDir: (config.scraps && config.scraps.scrapDir) || '',
+      tabGeneral: t('tabGeneral'),
+      tabModel: t('tabModel')
     };
   }
 

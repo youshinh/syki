@@ -82,7 +82,7 @@
         '## Ask the AI',
         '',
         '- Put the cursor on a line (or select some text) and press `{ask}`. Type what you want, for example "translate to English", then press Enter. The answer is written below.',
-        '- The AI needs a model. The first time you press `{ask}`, syki::sok lets you pick one: install the built-in `syki-lite` local model in one click, connect an existing Ollama server, or use a cloud API key. You can change it any time in Settings > AI Models (`{settings}`).',
+        '- The AI needs a model. The first time you press `{ask}`, syki::sok lets you pick one: install the built-in `syki-lite` local model in one click, connect an existing Ollama server, or use a cloud API key. You can change it any time in Settings > {tabModel} (`{settings}`).',
         '',
         '## Find your way around',
         '',
@@ -93,7 +93,7 @@
         '## Where your notes are',
         '',
         '- A note you save is an ordinary .md file, wherever you save it.',
-        '- Daily notes are one file per day in `{scrapDir}`. Text you send in from the terminal is added to today\'s file. You can change the folder in Settings > Sync.',
+        '- Daily notes are one file per day in `{scrapDir}`. Text you send in from the terminal is added to today\'s file. You can change the folder in Settings > {tabGeneral}.',
         '- Your notes stay on this computer unless you set up a cloud model.',
         ''
       ].join('\n')
@@ -114,7 +114,7 @@
         '## AI に聞く',
         '',
         '- 行にカーソルを置く（または文章を選ぶ）と、`{ask}` で聞けます。やりたいことを、たとえば「英語に翻訳」のように入力して Enter を押すと、答えがその下に書き込まれます。',
-        '- AI にはモデルが必要です。初めて `{ask}` を押したときに、組み込みの `syki-lite` ローカルモデルをワンクリックで導入するか、既存の Ollama サーバーに接続するか、クラウドの API キーを使うかを選べます。あとから、設定 > AIモデル（`{settings}`）でいつでも変えられます。',
+        '- AI にはモデルが必要です。初めて `{ask}` を押したときに、組み込みの `syki-lite` ローカルモデルをワンクリックで導入するか、既存の Ollama サーバーに接続するか、クラウドの API キーを使うかを選べます。あとから、設定 > {tabModel}（`{settings}`）でいつでも変えられます。',
         '',
         '## 使い方の入口',
         '',
@@ -125,7 +125,7 @@
         '## ノートの保存先',
         '',
         '- 保存したノートは、選んだ場所にある普通の .md ファイルです。',
-        '- 日付ノートは、`{scrapDir}` に 1 日 1 ファイルで置かれます。ターミナルから送った文章が、その日のファイルに追記されます。フォルダは 設定 > 同期 で変えられます。',
+        '- 日付ノートは、`{scrapDir}` に 1 日 1 ファイルで置かれます。ターミナルから送った文章が、その日のファイルに追記されます。フォルダは 設定 > {tabGeneral} で変えられます。',
         '- クラウドのモデルを設定しない限り、ノートはこのパソコンの外に出ません。',
         ''
       ].join('\n')
@@ -133,16 +133,24 @@
   };
 
   const FALLBACK_KEYS = { ask: 'Ctrl+L', palette: 'Ctrl+Shift+P', settings: 'Ctrl+,', search: 'Ctrl+Shift+F', preview: 'Ctrl+P', save: 'Ctrl+S', scrapDir: '~/Documents/syki-sok/scraps' };
+  const FALLBACK_TABS = {
+    en: { tabGeneral: 'General', tabModel: 'AI' },
+    ja: { tabGeneral: '一般', tabModel: 'AI' }
+  };
 
   // The welcome note for the UI language. keys: what the shortcuts are called on this computer ({ ask, palette, settings, search,
-  // preview, save } as shown to the person, e.g. "Cmd+L" on a Mac) and the daily notes folder ({ scrapDir }). A missing value
-  // falls back to the Windows default. Returns { title, content, cursorPos }: the cursor stays at the top so it reads from the top.
+  // preview, save } as shown to the person, e.g. "Cmd+L" on a Mac), the daily notes folder ({ scrapDir }), and the localized
+  // Settings tab names ({ tabGeneral, tabModel }). A missing value falls back to the default for that language. Returns
+  // { title, content, cursorPos }: the cursor stays at the top so it reads from the top.
   function welcomeNote(lang, keys) {
-    const doc = WELCOME[lang === 'ja' ? 'ja' : 'en'];
+    const langKey = lang === 'ja' ? 'ja' : 'en';
+    const doc = WELCOME[langKey];
+    const tabFallbacks = FALLBACK_TABS[langKey];
     const k = keys || {};
-    const content = doc.body.replace(/\{(ask|palette|settings|search|preview|save|scrapDir)\}/g, function (_, name) {
+    const content = doc.body.replace(/\{(ask|palette|settings|search|preview|save|scrapDir|tabGeneral|tabModel)\}/g, function (_, name) {
       const v = k[name];
-      return typeof v === 'string' && v.trim() ? v.trim() : FALLBACK_KEYS[name];
+      if (typeof v === 'string' && v.trim()) return v.trim();
+      return tabFallbacks[name] !== undefined ? tabFallbacks[name] : FALLBACK_KEYS[name];
     });
     return { title: doc.title, content: content, cursorPos: 0 };
   }
