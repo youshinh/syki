@@ -155,6 +155,21 @@ steps:
     /contents:\s*write/,
     'all four verification jobs must remain read-only'
   );
+  const expectedRootSkipFilter =
+    "startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip ci]')";
+  for (const rootJob of ['node-checks', 'build-and-test']) {
+    const jobIfMatch = new RegExp(
+      `^  ${rootJob}:\\r?\\n(?:    .*\\r?\\n)*?    if:\\s*(.+)$`,
+      'm'
+    ).exec(preWriteBlock);
+    assert.ok(jobIfMatch, `ci.yml must define an if: condition on ${rootJob}`);
+    const actualIf = jobIfMatch[1].trim().replace(/^(['"])(.*)\1$/, '$2');
+    assert.equal(
+      actualIf,
+      expectedRootSkipFilter,
+      `${rootJob} must exempt refs/tags/v and workflow_dispatch from [skip ci] while preserving the [skip ci] guard`
+    );
+  }
   assert.match(ci, /  smoke-tests:\r?\n    needs: build-and-test/);
   assert.match(ci, /  perf-and-cli-gates:\r?\n    needs: build-and-test/);
   assert.match(
