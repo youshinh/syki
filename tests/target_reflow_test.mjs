@@ -176,4 +176,29 @@ assert.match(
   'modals.css must stack .ai-tier-tabs into a single column below 640px'
 );
 
+// 8. Settings modal narrow-viewport section picker & stacked input-action rows (WCAG 2.2 SC 1.4.10 Reflow)
+assert.ok(!/@container\b/i.test(cleanModals), 'modals.css must not use @container (Safari 15.6 compat)');
+assert.ok(!/:has\(/i.test(cleanModals), 'modals.css must not use :has() (Safari 15.6 compat)');
+assert.ok(!/color-mix\(/i.test(cleanModals), 'modals.css must not use color-mix() (Safari 15.6 compat)');
+assert.match(
+  cleanModals,
+  /\.settings-tab-picker\s*\{[^}]*display:\s*none/s,
+  'modals.css must hide .settings-tab-picker above 640px'
+);
+assert.match(
+  cleanModals,
+  /@media\s*\(max-width:\s*640px\)\s*\{[\s\S]*?#settings-modal\s+\.settings-tabs\s*\{[^}]*display:\s*none/s,
+  'modals.css must hide .settings-tabs at <= 640px'
+);
+assert.match(
+  cleanModals,
+  /@media\s*\(max-width:\s*640px\)\s*\{[\s\S]*?#settings-modal\s+\.settings-tab-picker\s*\{[^}]*display:\s*block/s,
+  'modals.css must show .settings-tab-picker at <= 640px'
+);
+assert.match(
+  cleanModals,
+  /@media\s*\(max-width:\s*640px\)\s*\{[\s\S]*?#settings-modal\s+\.settings-input-row,\s*#settings-modal\s+\.font-row,\s*#settings-modal\s+\.form-row\s*\{[^}]*flex-direction:\s*column[^}]*align-items:\s*stretch/s,
+  'modals.css must stack .settings-input-row, .font-row, and .form-row at <= 640px'
+);
+
 console.log('PASS: shared target-size tokens, Safari 15.6 compatibility, and responsive overflow/reflow breakpoints verified.');

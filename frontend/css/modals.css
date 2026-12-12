@@ -145,12 +145,18 @@
   flex-shrink: 0;
 }
 
-.settings-search-label {
+.settings-search-label,
+.settings-tab-picker-label {
   display: block;
   font-size: 11.5px;
   color: var(--text-muted);
   line-height: 1.2;
   margin-bottom: 4px;
+}
+
+.settings-tab-picker {
+  display: none;
+  flex-shrink: 0;
 }
 
 #cfg-settings-search {
@@ -433,6 +439,62 @@ details.ai-override-box > summary > span:first-child {
 }
 
 @media (max-width: 640px) {
+  #settings-modal .modal-card {
+    height: min(620px, 94vh);
+  }
+  #settings-modal .modal-header {
+    height: 44px;
+    padding: 0 12px 0 14px;
+    gap: 8px;
+  }
+  #settings-modal .modal-header h2 {
+    font-size: 14px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  #settings-modal .settings-search-bar {
+    padding: 6px 14px 6px;
+  }
+  #settings-modal .settings-tabs {
+    display: none;
+  }
+  #settings-modal .settings-tab-picker {
+    display: block;
+    padding: 6px 14px 8px;
+    border-bottom: 1px solid var(--panel-line);
+  }
+  #settings-modal .modal-body {
+    padding: 12px 14px 16px;
+  }
+  #settings-modal .modal-footer {
+    padding: 8px 14px;
+  }
+  #settings-modal .settings-input-row,
+  #settings-modal .font-row,
+  #settings-modal .form-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px !important;
+  }
+  #settings-modal .form-row > .form-group {
+    flex: 0 0 auto !important;
+    width: 100%;
+    min-width: 0;
+  }
+  #settings-modal .settings-input-row > input,
+  #settings-modal .settings-input-row > select,
+  #settings-modal .font-row > input {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
+  #settings-modal .settings-input-row > button,
+  #settings-modal .font-row > button {
+    width: 100%;
+    min-width: 0;
+  }
   .ai-tier-tabs {
     grid-template-columns: 1fr;
   }

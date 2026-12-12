@@ -297,4 +297,57 @@ function createDoc(root) {
   assert.strictEqual(sendToDetails.open, false, 'hidden section remains closed');
 }
 
+// 4. applySearchFilter updates #cfg-settings-section option match counts, resets on clear, and syncs auto-jump
+{
+  const root = createEl('div', { classes: ['modal-card'] });
+  const searchEl = createEl('input', { id: 'cfg-settings-search', type: 'text' });
+  const tabGeneral = createEl('button', { id: 'tab-btn-general', classes: ['settings-tab-btn', 'active'], text: 'General' });
+  const tabTools = createEl('button', { id: 'tab-btn-tools', classes: ['settings-tab-btn'], text: 'Tools & Search' });
+  const picker = createEl('select', { id: 'cfg-settings-section', value: 'general' });
+  const optGeneral = createEl('option', { value: 'general', text: 'General' });
+  const optTools = createEl('option', { value: 'tools', text: 'Tools & Search' });
+  picker.appendChild(optGeneral);
+  picker.appendChild(optTools);
+
+  const paneGeneral = createEl('div', { id: 'pane-general', classes: ['settings-pane'] });
+  const genHeader = createEl('div', { classes: ['settings-section-header'], attrs: { 'data-basic': '' } });
+  genHeader.appendChild(createEl('h3', { text: 'Basic Settings' }));
+  const genGroup = createEl('div', { classes: ['form-group'], text: 'Editor font Cascadia Code' });
+  paneGeneral.appendChild(genHeader);
+  paneGeneral.appendChild(genGroup);
+
+  const paneTools = createEl('div', { id: 'pane-tools', classes: ['settings-pane'] });
+  const toolsHeader = createEl('div', { classes: ['settings-section-header'] });
+  toolsHeader.appendChild(createEl('h3', { text: 'Agent Commands' }));
+  const toolsGroup1 = createEl('div', { classes: ['form-group'], text: 'Semantic index rebuild' });
+  const toolsGroup2 = createEl('div', { classes: ['form-group'], text: 'Semantic vector threshold' });
+  paneTools.appendChild(toolsHeader);
+  paneTools.appendChild(toolsGroup1);
+  paneTools.appendChild(toolsGroup2);
+
+  root.appendChild(searchEl);
+  root.appendChild(tabGeneral);
+  root.appendChild(tabTools);
+  root.appendChild(picker);
+  root.appendChild(paneGeneral);
+  root.appendChild(paneTools);
+
+  const doc = createDoc(root);
+  SettingsCompact.init(doc);
+
+  searchEl.value = 'semantic';
+  searchEl.dispatch('input');
+
+  assert.strictEqual(optGeneral.textContent, 'General', 'non-matching tab option stays clean');
+  assert.strictEqual(optTools.textContent, 'Tools & Search (2)', 'matching tab option appends match count');
+  assert.strictEqual(tabTools.clicked, 1, 'auto-jump clicks matching tab button');
+  assert.strictEqual(picker.value, 'tools', 'auto-jump updates picker value to matching tab');
+
+  // Clearing search restores clean option labels
+  searchEl.value = '';
+  searchEl.dispatch('input');
+  assert.strictEqual(optGeneral.textContent, 'General');
+  assert.strictEqual(optTools.textContent, 'Tools & Search', 'clearing search removes match count suffix');
+}
+
 console.log('PASS: settings_compact_test.js');

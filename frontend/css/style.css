@@ -3424,16 +3424,20 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
 .accent-custom-row input[type="text"] {
   width: 110px;
 }
-.font-row {
+.font-row,
+.settings-input-row {
   display: flex;
   align-items: center;
   gap: 8px;
 }
-.font-row input {
+.font-row input,
+.settings-input-row input,
+.settings-input-row select {
   flex: 1 1 auto;
   min-width: 0;
 }
-.font-row button {
+.font-row button,
+.settings-input-row button {
   flex: 0 0 auto;
 }
 

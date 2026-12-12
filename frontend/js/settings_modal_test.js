@@ -339,5 +339,56 @@ function makeEl(initialClasses = []) {
     assert.strictEqual(events.length, 5, 'Revisiting tabs does not re-run deferred init');
   }
 
-  console.log('settings_modal_test: 8 passed');
+  // 9. Section picker <select> stays bidirectionally synced with switchTab
+  {
+    const listeners = {};
+    const picker = Object.assign(makeEl(), {
+      value: 'general',
+      addEventListener(type, fn) {
+        if (!listeners[type]) listeners[type] = [];
+        listeners[type].push(fn);
+      },
+      dispatch(type) {
+        (listeners[type] || []).forEach((fn) => fn({ target: picker }));
+      },
+    });
+    const els = {
+      settingsModal: makeEl(),
+      tabBtnGeneral: makeEl(['active']),
+      tabBtnModel: makeEl(),
+      tabBtnMedia: makeEl(),
+      tabBtnTools: makeEl(),
+      tabBtnShortcuts: makeEl(),
+      paneGeneral: makeEl(),
+      paneModel: makeEl(['hidden']),
+      paneMedia: makeEl(['hidden']),
+      paneTools: makeEl(['hidden']),
+      paneShortcuts: makeEl(['hidden']),
+    };
+    const modal = SykiSettingsModal.create({
+      document: {
+        getElementById: (id) => (id === 'cfg-settings-section' ? picker : null),
+        activeElement: null,
+      },
+      window: {},
+      getConfig: () => ({ general: {}, text: {} }),
+      getElements: () => els,
+    });
+
+    // Programmatic switchTab updates picker value (including legacy aliases)
+    modal.switchTab('voice');
+    assert.strictEqual(picker.value, 'media');
+    assert.strictEqual(els.tabBtnMedia.classList.contains('active'), true);
+    assert.strictEqual(els.paneMedia.classList.contains('hidden'), false);
+
+    // User changing picker switches active tab and pane
+    picker.value = 'shortcuts';
+    picker.dispatch('change');
+    assert.strictEqual(els.tabBtnShortcuts.classList.contains('active'), true);
+    assert.strictEqual(els.tabBtnMedia.classList.contains('active'), false);
+    assert.strictEqual(els.paneShortcuts.classList.contains('hidden'), false);
+    assert.strictEqual(els.paneMedia.classList.contains('hidden'), true);
+  }
+
+  console.log('settings_modal_test: 9 passed');
 })();

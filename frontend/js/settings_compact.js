@@ -254,6 +254,28 @@
     return txt;
   }
 
+  function updateTabPickerCounts(root, doc, tabCounts) {
+    const picker = (root && root.querySelector('#cfg-settings-section')) || (doc && doc.getElementById('cfg-settings-section'));
+    if (!picker) return null;
+    const options = picker.querySelectorAll ? picker.querySelectorAll('option') : Array.from(picker.options || []);
+    options.forEach(function (opt) {
+      const val = opt.value || (opt.getAttribute && opt.getAttribute('value')) || '';
+      if (!val) return;
+      const tabId = 'tab-btn-' + val;
+      const btn = (doc && doc.getElementById && doc.getElementById(tabId)) || (root && root.querySelector('#' + tabId));
+      const btnLabel = btn && btn.textContent ? btn.textContent.trim() : '';
+      if (btnLabel) {
+        if (opt.dataset) opt.dataset.baseLabel = btnLabel;
+      } else if (opt.dataset && !opt.dataset.baseLabel) {
+        opt.dataset.baseLabel = (opt.textContent || '').trim();
+      }
+      const baseLabel = (opt.dataset && opt.dataset.baseLabel) || (opt.textContent || '').trim();
+      const cnt = tabCounts ? (tabCounts[tabId] || 0) : 0;
+      opt.textContent = cnt > 0 ? (baseLabel + ' (' + cnt + ')') : baseLabel;
+    });
+    return picker;
+  }
+
   function applySearchFilter(root, doc, rawQuery) {
     const query = String(rawQuery || '').trim().toLowerCase();
     const terms = query ? query.split(/\s+/).filter(Boolean) : [];
@@ -268,6 +290,7 @@
       root.querySelectorAll('.settings-tab-btn').forEach(function (btn) {
         btn.removeAttribute('data-match-count');
       });
+      updateTabPickerCounts(root, doc, null);
       const toggle = doc.getElementById('cfg-show-advanced');
       applyShowAdvanced(root, !!(toggle && toggle.checked));
       refreshOverrideBoxes(root, doc, true);
@@ -331,9 +354,15 @@
       if (btn.classList.contains('active')) activeTabId = btn.id;
     });
 
+    const picker = updateTabPickerCounts(root, doc, tabCounts);
+
     if (activeTabId && (tabCounts[activeTabId] || 0) === 0 && firstMatchingTabId) {
       const nextBtn = doc.getElementById(firstMatchingTabId);
       if (nextBtn) nextBtn.click();
+      if (picker) {
+        const nextTab = firstMatchingTabId.replace(/^tab-btn-/, '');
+        if (picker.value !== nextTab) picker.value = nextTab;
+      }
     }
   }
 

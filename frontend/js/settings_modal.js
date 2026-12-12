@@ -37,6 +37,29 @@
       toolsTabInitialized = false;
     }
 
+    function getTabPicker(els) {
+      if (els && els.tabPicker) return els.tabPicker;
+      if (doc && typeof doc.getElementById === 'function') {
+        return doc.getElementById('cfg-settings-section');
+      }
+      return null;
+    }
+
+    function syncTabPicker(els, tabName) {
+      const picker = getTabPicker(els);
+      if (!picker) return null;
+      if (picker.dataset && !picker.dataset.tabPickerWired && typeof picker.addEventListener === 'function') {
+        picker.dataset.tabPickerWired = '1';
+        picker.addEventListener('change', () => {
+          if (picker.value) switchTab(picker.value);
+        });
+      }
+      if (picker.value !== tabName) {
+        picker.value = tabName;
+      }
+      return picker;
+    }
+
     function switchTab(tabName) {
       // Normalize legacy tab names
       if (tabName === 'text' || tabName === 'sync' || tabName === 'scraps') tabName = 'general';
@@ -68,6 +91,7 @@
       if (tabBtnMedia) tabBtnMedia.classList.toggle('active', tabName === 'media');
       if (tabBtnTools) tabBtnTools.classList.toggle('active', tabName === 'tools');
       if (tabBtnShortcuts) tabBtnShortcuts.classList.toggle('active', tabName === 'shortcuts');
+      syncTabPicker(els, tabName);
 
       if (paneGeneral) paneGeneral.classList.toggle('hidden', tabName !== 'general');
       if (paneText) paneText.classList.toggle('hidden', true);
@@ -423,8 +447,12 @@
         const shown = [tabBtnGeneral, tabBtnModel, tabBtnMedia, tabBtnTools, tabBtnShortcuts].find(
           (b) => b && b.classList && b.classList.contains('active')
         );
-        const target = shown || tabBtnGeneral;
-        if (target) target.focus();
+        const tabTarget = shown || tabBtnGeneral;
+        const picker = getTabPicker(els);
+        const targetHidden = tabTarget && typeof tabTarget.getBoundingClientRect === 'function' && (tabTarget.getBoundingClientRect().width <= 0 || tabTarget.getBoundingClientRect().height <= 0);
+        const pickerVisible = picker && (!picker.getBoundingClientRect || (picker.getBoundingClientRect().width > 0 && picker.getBoundingClientRect().height > 0));
+        const target = (targetHidden && pickerVisible) ? picker : tabTarget;
+        if (target && typeof target.focus === 'function') target.focus();
       }, 50);
     }
 
