@@ -7185,6 +7185,39 @@
     });
   }
 
+  function insertCancellableLLMAnchor({
+    reqId,
+    anchorId,
+    tab,
+    selectionStart,
+    selectionEnd,
+    prefix = '\n\n',
+    targetEditor,
+    extraRequestInfo
+  }) {
+    const insertion = `${prefix}${anchorId}\n\n`;
+    editorEl.setSelectionRange(selectionStart, selectionEnd);
+    insertTextWithUndo(insertion, targetEditor);
+
+    tab.content = editorEl.value;
+    tab.isDirty = true;
+    renderTabs();
+    updateLineNumbers();
+    updateStatusBar();
+
+    registerPendingLLMRequest(reqId, Object.assign({
+      tabId: tab.id,
+      anchorId: anchorId,
+      persistedText: insertion,
+      persistRestore: ''
+    }, extraRequestInfo, {
+      listed: true // in the task panel, where it can be cancelled (listCancellableRequest)
+    }));
+    listCancellableRequest(reqId, anchorId);
+
+    updateLLMIndicator();
+  }
+
   let cachedNerveState = null;
 
   async function ensureNerveState() {
@@ -12535,29 +12568,18 @@ OUTPUT FORMAT:
     const anchorId = `[${t('generatingMermaidAnchor')}]`;
 
     const insertPos = selEnd > selStart ? selEnd : editorEl.selectionEnd;
-    editorEl.setSelectionRange(insertPos, insertPos);
-    const insertion = `\n\n${anchorId}\n\n`;
-    insertTextWithUndo(insertion);
-
-    curTab.content = editorEl.value;
-    curTab.isDirty = true;
-    renderTabs();
-    updateLineNumbers();
-    updateStatusBar();
-
     const useSykiDiagram = Boolean(config && config.general && config.general.sykiDiagramEnabled === true && window.SykiDiagram);
-    registerPendingLLMRequest(reqId, {
-      tabId: curTab.id,
-      anchorId: anchorId,
-      persistedText: insertion,
-      persistRestore: '',
-      isSykiDiagram: useSykiDiagram,
-      openPreviewOnComplete: useSykiDiagram,
-      listed: true // in the task panel, where it can be cancelled (listCancellableRequest)
+    insertCancellableLLMAnchor({
+      reqId,
+      anchorId,
+      tab: curTab,
+      selectionStart: insertPos,
+      selectionEnd: insertPos,
+      extraRequestInfo: {
+        isSykiDiagram: useSykiDiagram,
+        openPreviewOnComplete: useSykiDiagram
+      }
     });
-    listCancellableRequest(reqId, anchorId);
-
-    updateLLMIndicator();
 
     const detail = (config.general && config.general.diagramDetail) || 'balanced';
     let detailInstruction = '';
@@ -12721,26 +12743,13 @@ OUTPUT FORMAT:
       insertPos = val.length;
     }
 
-    editorEl.setSelectionRange(insertPos, insertPos);
-    const insertion = `\n\n${anchorId}\n\n`;
-    insertTextWithUndo(insertion);
-
-    curTab.content = editorEl.value;
-    curTab.isDirty = true;
-    renderTabs();
-    updateLineNumbers();
-    updateStatusBar();
-
-    registerPendingLLMRequest(reqId, {
-      tabId: curTab.id,
-      anchorId: anchorId,
-      persistedText: insertion,
-      persistRestore: '',
-      listed: true // in the task panel, where it can be cancelled (listCancellableRequest)
+    insertCancellableLLMAnchor({
+      reqId,
+      anchorId,
+      tab: curTab,
+      selectionStart: insertPos,
+      selectionEnd: insertPos
     });
-    listCancellableRequest(reqId, anchorId);
-
-    updateLLMIndicator();
 
     const defaultStyle = (config.general && config.general.diagramStyle) || 'material';
     const imageGenPrompt = (isMarkdownSource && typeof infoPromptMod.buildMarkdownInfographicPrompt === 'function')
@@ -12818,26 +12827,13 @@ OUTPUT FORMAT:
     const anchorId = `[${t('extractingPromptAnchor')}]`;
 
     const insertPos = Math.min(capturedInsertPos, editorEl.value.length);
-    editorEl.setSelectionRange(insertPos, insertPos);
-    const insertion = `\n\n${anchorId}\n\n`;
-    insertTextWithUndo(insertion);
-
-    curTab.content = editorEl.value;
-    curTab.isDirty = true;
-    renderTabs();
-    updateLineNumbers();
-    updateStatusBar();
-
-    registerPendingLLMRequest(reqId, {
-      tabId: curTab.id,
-      anchorId: anchorId,
-      persistedText: insertion,
-      persistRestore: '',
-      listed: true // in the task panel, where it can be cancelled (listCancellableRequest)
+    insertCancellableLLMAnchor({
+      reqId,
+      anchorId,
+      tab: curTab,
+      selectionStart: insertPos,
+      selectionEnd: insertPos
     });
-    listCancellableRequest(reqId, anchorId);
-
-    updateLLMIndicator();
 
     const defaultStyle = (config.general && config.general.diagramStyle) || 'material';
     const basePrompt = infoPromptMod.buildInfographicImagePrompt(mermaidCode, curTab.content, undefined, defaultStyle);
@@ -15675,25 +15671,15 @@ OUTPUT FORMAT:
     const start = editorEl.selectionStart || 0;
     const end = editorEl.selectionEnd || 0;
     const prefix = start > 0 && editorEl.value[start - 1] !== '\n' ? '\n\n' : '';
-    const insertion = `${prefix}${anchorId}\n\n`;
-    editorEl.setSelectionRange(start, end);
-    insertTextWithUndo(insertion, editorEl);
-
-    curTab.content = editorEl.value;
-    curTab.isDirty = true;
-    renderTabs();
-    updateLineNumbers();
-    updateStatusBar();
-
-    registerPendingLLMRequest(reqId, {
-      tabId: curTab.id,
-      anchorId: anchorId,
-      persistedText: insertion,
-      persistRestore: '',
-      listed: true
+    insertCancellableLLMAnchor({
+      reqId,
+      anchorId,
+      tab: curTab,
+      selectionStart: start,
+      selectionEnd: end,
+      prefix,
+      targetEditor: editorEl
     });
-    listCancellableRequest(reqId, anchorId);
-    updateLLMIndicator();
 
     const lang = (config && config.general && config.general.language) || 'ja';
     const clipped = cleaned.length > 12000 ? cleaned.slice(-12000) : cleaned;
