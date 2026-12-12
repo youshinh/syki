@@ -1535,6 +1535,14 @@
 
   function redrawAllMermaidPreviews() {
     mermaidAppliedTone = null;
+    // The note text did not change, so the incremental preview would treat every section as clean and skip
+    // the diagrams: drop its cache so the next render redraws them with the new style.
+    if (window.PreviewIncremental && typeof window.PreviewIncremental.resetPaneState === 'function') {
+      window.PreviewIncremental.resetPaneState(previewPane);
+      if (typeof secondaryPreviewPane !== 'undefined' && secondaryPreviewPane) {
+        window.PreviewIncremental.resetPaneState(secondaryPreviewPane);
+      }
+    }
     renderPreview();
     renderSecondaryPreview();
     if (secondaryAgentPane && secondaryAgentPane.querySelector('.agent-mermaid-overlay')) {

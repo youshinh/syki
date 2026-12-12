@@ -419,6 +419,21 @@ const MT = require('./mermaid_tone.js');
   assert.ok(!/\bunescape\s*\(/.test(appSrc), 'app.js must not call deprecated unescape()');
 })();
 
+(function testStyleChangeInvalidatesIncrementalPreview() {
+  // Changing the diagram style leaves the note text untouched: the incremental preview must be reset first,
+  // or every section is "clean" and the diagrams are never redrawn (the Style buttons would do nothing).
+  const fs = require('fs');
+  const path = require('path');
+  const src = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const m = src.match(/function redrawAllMermaidPreviews\(\) \{[\s\S]*?\n  \}\r?\n/);
+  assert.ok(m, 'redrawAllMermaidPreviews must exist');
+  const body = m[0];
+  const resetAt = body.indexOf('resetPaneState(previewPane)');
+  const renderAt = body.indexOf('renderPreview()');
+  assert.ok(resetAt !== -1 && renderAt !== -1 && resetAt < renderAt,
+    'redrawAllMermaidPreviews must reset the incremental preview cache before renderPreview()');
+})();
+
 
 (function testPreviewDirectionTextBackgroundControls() {
   // Flow direction helpers

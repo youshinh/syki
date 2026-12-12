@@ -4618,7 +4618,8 @@ button.inline-prompt-badge:disabled {
   border: 0;
   color: var(--text-main);
   font-size: 14px;
-  padding: 0;
+  /* Side room so the inset focus outline (2px, offset -2px) never sits on the first/last character. */
+  padding: 0 8px;
   box-sizing: border-box;
   font-family: inherit;
   min-width: 0;
