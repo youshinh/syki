@@ -14591,28 +14591,17 @@ OUTPUT FORMAT:
   btnReplaceOne.onclick = replaceOne;
   btnReplaceAll.onclick = replaceAll;
 
-  // navigator.clipboard needs a secure context and a user gesture; some webviews refuse it, so
-  // fall back to a throw-away textarea + execCommand. Resolves to whether anything was copied.
+  // Writes plain text via the Async Clipboard API. Resolves to whether the write succeeded.
   async function copyTextToClipboard(text) {
+    if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+      return false;
+    }
     try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(text);
-        return true;
-      }
-    } catch (e) { /* fall through to the legacy path */ }
-    const previouslyFocused = document.activeElement;
-    const scratch = document.createElement('textarea');
-    scratch.value = text;
-    scratch.setAttribute('readonly', '');
-    scratch.style.position = 'fixed';
-    scratch.style.opacity = '0';
-    document.body.appendChild(scratch);
-    scratch.select();
-    let copied = false;
-    try { copied = document.execCommand('copy'); } catch (e) { copied = false; }
-    document.body.removeChild(scratch);
-    if (previouslyFocused && typeof previouslyFocused.focus === 'function') previouslyFocused.focus();
-    return copied;
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   // --- Toolbar / right-click menu layout (chrome_layout.js) ---
@@ -15182,15 +15171,6 @@ OUTPUT FORMAT:
     if (isModStrict && (e.key === 'a' || e.key === 'A') && isEditable) {
       if (typeof activeEl.select === 'function') {
         activeEl.select();
-        e.preventDefault();
-        return;
-      }
-    }
-
-    // Direct Redo fallback for macOS webview (Cmd+Shift+Z)
-    if (isMac && e.metaKey && e.shiftKey && (e.key === 'z' || e.key === 'Z') && isEditable) {
-      if (document.execCommand) {
-        document.execCommand('redo');
         e.preventDefault();
         return;
       }
@@ -16336,20 +16316,36 @@ OUTPUT FORMAT:
       copyAsRichText();
     };
   }
-  document.getElementById('ctx-cut').onclick = () => {
+  document.getElementById('ctx-cut').onclick = async () => {
     contextMenu.classList.add('hidden');
-    document.execCommand('cut');
+    const ed = getActiveEditor();
+    if (!ed || typeof ed.selectionStart !== 'number' || typeof ed.selectionEnd !== 'number') return;
+    const start = ed.selectionStart;
+    const end = ed.selectionEnd;
+    if (end <= start) return;
+    const selected = ed.value.slice(start, end);
+    const copied = await copyTextToClipboard(selected);
+    if (!copied) return;
+    replaceRangeWithUndo(ed, start, end, '');
+    onEditorInput(ed);
   };
   document.getElementById('ctx-copy').onclick = () => {
     contextMenu.classList.add('hidden');
-    document.execCommand('copy');
+    const ed = getActiveEditor();
+    const editorSelected = (ed && typeof ed.selectionStart === 'number' && typeof ed.selectionEnd === 'number' && ed.selectionEnd > ed.selectionStart)
+      ? ed.value.slice(ed.selectionStart, ed.selectionEnd)
+      : '';
+    const docSelected = typeof window.getSelection === 'function' ? String(window.getSelection() || '') : '';
+    const text = editorSelected || docSelected;
+    if (text) copyTextToClipboard(text);
   };
   document.getElementById('ctx-paste').onclick = () => {
     contextMenu.classList.add('hidden');
+    if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function') return;
     navigator.clipboard.readText().then(text => {
       insertTextWithUndo(text);
       onEditorInput();
-    }).catch(() => document.execCommand('paste'));
+    }).catch(() => {});
   };
   document.getElementById('ctx-select-all').onclick = () => {
     contextMenu.classList.add('hidden');
