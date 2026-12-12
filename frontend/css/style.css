@@ -2931,6 +2931,11 @@ span.katex-error {
   padding-left: 14px;
 }
 
+.menu-item:hover .shortcut,
+.menu-item:focus-visible .shortcut {
+  color: var(--text-active);
+}
+
 .menu-divider {
   height: 1px;
   background: var(--border-color);
@@ -3032,6 +3037,11 @@ span.katex-error {
   font-size: 11px;
   margin-left: auto;
   padding-left: 16px;
+}
+
+.submenu-item:hover .shortcut,
+.submenu-item:focus-visible .shortcut {
+  color: var(--text-active);
 }
 
 /* Shortcuts Settings Table */

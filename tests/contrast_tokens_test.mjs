@@ -156,6 +156,14 @@ assert.ok(
   /\.btn-primary:hover\s*\{[^}]*background:\s*var\(--accent-hover\)[^}]*color:\s*var\(--text-on-accent-hover\)/s.test(stripComments(styleCss)),
   'style.css must pair .btn-primary:hover background with var(--text-on-accent-hover)',
 );
+assert.ok(
+  /\.menu-item:hover\s+\.shortcut\s*,\s*\.menu-item:focus-visible\s+\.shortcut\s*\{[^}]*color:\s*var\(--text-active\)/s.test(stripComments(styleCss)),
+  'style.css must set .menu-item:hover/.menu-item:focus-visible .shortcut color to var(--text-active)',
+);
+assert.ok(
+  /\.submenu-item:hover\s+\.shortcut\s*,\s*\.submenu-item:focus-visible\s+\.shortcut\s*\{[^}]*color:\s*var\(--text-active\)/s.test(stripComments(styleCss)),
+  'style.css must set .submenu-item:hover/.submenu-item:focus-visible .shortcut color to var(--text-active)',
+);
 
 const cleanPanelsCss = stripComments(panelsCss);
 assert.ok(
@@ -458,6 +466,10 @@ for (const look of LOOKS) {
         );
       }
     }
+
+    // Req 9: Focused/hovered context menu shortcuts (--text-active on --bg-context-hover) >= 4.5:1
+    check(`${id} context-menu hover/focus shortcut (--text-active on --bg-context-hover)`, contrastOver(t['--text-active'], t['--bg-context-hover']), 4.5);
+    check(`${id}/hc context-menu hover/focus shortcut (--text-active on --bg-context-hover)`, contrastOver(hc['--text-active'], hc['--bg-context-hover']), 4.5);
   }
 }
 
@@ -473,6 +485,7 @@ for (const look of LOOKS) {
     const ct = Appearance.customAccent(hex, look);
     assert.ok(ct, `customAccent(${hex}, ${look}) must return tokens`);
     check(`custom ${look}/${hex} --text-on-accent-hover on --accent-hover`, Appearance.contrast(ct['--text-on-accent-hover'], ct['--accent-hover']), 4.5);
+    check(`custom ${look}/${hex} context-menu hover/focus shortcut (--text-active on --bg-context-hover)`, contrastOver(baseTokens['--text-active'], ct['--bg-context-hover']), 4.5);
     const focusColor = look === 'paper' ? ct['--accent-hover'] : ct['--accent-label'];
     for (const surfaceTok of ['--bg-editor', '--bg-modal', '--bg-input', '--bg-field']) {
       check(`custom ${look}/${hex} --focus-ring on ${surfaceTok}`, contrastOver(focusColor, baseTokens[surfaceTok]), 3.0);
