@@ -18,6 +18,8 @@
     'getSession',
     'saveSession',
     'saveSessionSync',
+    'saveSessionDelta',
+    'saveSessionDeltaSync',
     'getStartupFile',
     'trimMemory',
     'closeWindow',
