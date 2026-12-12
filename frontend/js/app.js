@@ -16567,14 +16567,15 @@ OUTPUT FORMAT:
       const item = document.createElement('button');
       item.type = 'button';
       item.className = 'menu-item overflow-menu-item';
-      item.setAttribute('role', 'menuitem');
-      item.setAttribute('data-source-id', srcBtn.id);
+      const isToggle = srcBtn.hasAttribute('aria-pressed');
       const isPressed = srcBtn.getAttribute('aria-pressed') === 'true';
+      item.setAttribute('role', isToggle ? 'menuitemcheckbox' : 'menuitem');
+      item.setAttribute('data-source-id', srcBtn.id);
       if (srcBtn.classList.contains('active') || isPressed) {
         item.classList.add('active');
       }
-      if (srcBtn.hasAttribute('aria-pressed')) {
-        item.setAttribute('aria-pressed', isPressed ? 'true' : 'false');
+      if (isToggle) {
+        item.setAttribute('aria-checked', isPressed ? 'true' : 'false');
       }
       const svg = srcBtn.querySelector('svg');
       if (svg) {
