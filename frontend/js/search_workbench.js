@@ -151,6 +151,7 @@
       if (scrapsSearchInput && typeof scrapsSearchInput.focus === 'function') scrapsSearchInput.focus();
       if (next === scrapsSearchScope) return;
       scrapsSearchScope = next;
+      scrapsSearchLimit = 10;
       paintScrapsSearchScope();
       if (scrapsFilterAreaOpen) {
         loadScrapsFilterOptions();
@@ -812,9 +813,13 @@
         scrapsSearchResults.innerHTML = `<div class="scraps-search-empty">${escapeHtml(t('scrapsSearchBusy'))}</div>`;
         if (scrapsCombobox) scrapsCombobox.syncOptions(-1, { expanded: false, announce: false });
       }
+      const filter = scrapsFilterForSearch();
+      const roots = resolveSearchRoots();
       let call;
       try {
-        call = Promise.resolve(window.backend.searchScrapsSemantic(q, limit, scrapsFilterForSearch()));
+        call = Promise.resolve(roots
+          ? window.backend.searchScrapsSemantic(q, limit, filter, roots)
+          : window.backend.searchScrapsSemantic(q, limit, filter));
       } catch (err) {
         call = Promise.reject(err);
       }
