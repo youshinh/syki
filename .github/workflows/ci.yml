@@ -32,6 +32,9 @@ jobs:
       - name: JS Unit Tests
         run: node tools/run_js_tests.mjs
 
+      - name: Plugin Scenarios (Random 20)
+        run: node evals/checks/plugin_scenarios_random20_test.mjs
+
   build-and-test:
     runs-on: windows-latest
     timeout-minutes: 20
@@ -163,6 +166,29 @@ jobs:
         with:
           name: release-bins-${{ github.sha }}
           path: target/release
+
+      - name: Bundled Plugin Contract Check
+        shell: pwsh
+        run: |
+          $plugins = @(Get-ChildItem -Path "examples/plugins/*/plugin.js" | Sort-Object FullName)
+          if ($plugins.Count -eq 0) { throw "No bundled plugins found under examples/plugins/*/plugin.js" }
+          foreach ($plugin in $plugins) {
+            Write-Host "Checking $($plugin.FullName)"
+            & target/release/syki-cli.exe plugin check $plugin.FullName
+            if ($LASTEXITCODE -ne 0) {
+              throw "syki-cli plugin check failed for $($plugin.FullName) (exit $LASTEXITCODE)"
+            }
+          }
+
+      - name: Plugin E2E & Gap Stress Suites
+        shell: pwsh
+        env:
+          SYKI_CLI_PATH: target/release/syki-cli.exe
+        run: |
+          node evals/checks/plugin_scenarios_e2e_test.mjs
+          if ($LASTEXITCODE -ne 0) { throw "plugin_scenarios_e2e_test.mjs exited with $LASTEXITCODE" }
+          node evals/checks/plugin_scenarios_gap10_test.mjs
+          if ($LASTEXITCODE -ne 0) { throw "plugin_scenarios_gap10_test.mjs exited with $LASTEXITCODE" }
 
       - name: Deploy Perf & Memory Benchmark & Regression Gate
         if: github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'

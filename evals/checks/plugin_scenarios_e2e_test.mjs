@@ -512,6 +512,25 @@ await scenario('14 (Combo#41/JSON-RPC)', '日本語IME変換中ショートカ�
   assert.equal(res2.choiceId, 'B');
 });
 
+function resolveSykiCliBin() {
+  const envPath = (process.env.SYKI_CLI_PATH || '').trim();
+  if (envPath) {
+    const resolvedEnv = path.resolve(envPath);
+    if (fs.existsSync(resolvedEnv)) return resolvedEnv;
+    throw new Error(`SYKI_CLI_PATH points to a missing binary: ${resolvedEnv}`);
+  }
+  const candidates = [
+    path.resolve('target/release/syki-cli.exe'),
+    path.resolve('target/debug/syki-cli.exe'),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  throw new Error(
+    `syki-cli binary not found. Set SYKI_CLI_PATH or build one of: ${candidates.join(', ')}`,
+  );
+}
+
 await scenario('15 (Combo#1/2)', 'ui.decide 多肢選択ゲート + 実機 syki-cli plugin check (正常サンプルPASS / 危険コードFAIL)', async () => {
   const { core } = createIntegratedHost();
   const pick = await core.ui.decide({
@@ -524,7 +543,7 @@ await scenario('15 (Combo#1/2)', 'ui.decide 多肢選択ゲート + 実機 syki-
   assert.equal(pick.choiceId, 'new-tab');
 
   // Run real compiled syki-cli.exe plugin check against valid sample and malicious temp plugin
-  const cliBin = path.resolve('target/debug/syki-cli.exe');
+  const cliBin = resolveSykiCliBin();
   const okOut = JSON.parse(execFileSync(cliBin, ['plugin', 'check', 'examples/plugins/voice-to-diagram/plugin.js'], { encoding: 'utf8' }));
   assert.equal(okOut.ok, true);
 
