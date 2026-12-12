@@ -2134,6 +2134,11 @@ span.katex-error {
   scrollbar-color: rgb(var(--ink-rgb) / 0.45) transparent;
 }
 
+.tp-scroll:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
 .markdown-body .tp-table {
   table-layout: fixed;
   border-collapse: separate;
@@ -2254,6 +2259,13 @@ span.katex-error {
 .tp-resizer.tp-resizing {
   background: var(--pane-focus, rgba(120, 160, 255, 0.7));
   opacity: 0.75;
+}
+
+.tp-resizer:focus-visible {
+  background: var(--pane-focus, rgba(120, 160, 255, 0.7));
+  opacity: 1;
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
 }
 
 .tp-is-resizing,

@@ -2060,7 +2060,11 @@ const I18N = {
     jevTimeout: "The run timed out (over 15 s)",
     jevBackendUnavailable: "The action backend is not available",
     jevNoteLeft: "You moved to another note while this ran, so the result was not inserted.",
-    btnDelete: "Delete"
+    btnDelete: "Delete",
+    tablePreviewRegion: "{format} table preview",
+    tablePreviewRowNumber: "Row number",
+    tablePreviewResizeCol: "Resize column {col}",
+    tablePreviewResizeHint: "Drag, click, or use arrow keys to resize / Double-click or press Enter to fit"
   },
   ja: {
     // Header
@@ -4121,6 +4125,10 @@ const I18N = {
     jevTimeout: "実行がタイムアウトしました (15秒超過)",
     jevBackendUnavailable: "アクション候補のバックエンドが利用できません",
     jevNoteLeft: "実行中に別のノートへ移ったため、結果は挿入しませんでした。",
-    btnDelete: "削除"
+    btnDelete: "削除",
+    tablePreviewRegion: "{format} テーブルプレビュー",
+    tablePreviewRowNumber: "行番号",
+    tablePreviewResizeCol: "列 {col} の幅を調整",
+    tablePreviewResizeHint: "ドラッグ・クリック・矢印キーで幅を調整 / ダブルクリックまたは Enter で自動調整"
   }
 };

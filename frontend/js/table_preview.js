@@ -11,9 +11,43 @@
   const DEFAULT_MAX_INIT_WIDTH = 260;
   const DEFAULT_MAX_FIT_WIDTH = 480;
   const ROWNUM_COL_WIDTH = 52;
+  const KEYBOARD_RESIZE_STEP = 16;
+  const KEYBOARD_RESIZE_SHIFT_STEP = 48;
+  const POINTER_CLICK_THRESHOLD = 4;
+  const CLICK_WIDTH_PRESETS = [80, 140, 220, 320, DEFAULT_MAX_FIT_WIDTH];
 
   // Per-tab/path column widths kept only for the current session.
   const sessionWidthStore = new Map();
+
+  function tpPhrase(key, fallback, vars) {
+    let text = fallback;
+    try {
+      const targetDoc = typeof document !== 'undefined' ? document : global.document;
+      const lang = targetDoc && targetDoc.documentElement && targetDoc.documentElement.lang === 'ja' ? 'ja' : 'en';
+      const dict = typeof I18N !== 'undefined' ? I18N : global.I18N;
+      if (dict && dict[lang] && dict[lang][key]) text = dict[lang][key];
+    } catch (_) { /* keep the English default */ }
+    if (vars && typeof vars === 'object') {
+      text = String(text).replace(/\{(\w+)\}/g, (m, k) => (
+        Object.prototype.hasOwnProperty.call(vars, k) ? String(vars[k]) : m
+      ));
+    }
+    return text;
+  }
+
+  function nextPresetWidth(currentWidth, reverse) {
+    const cur = Number.isFinite(currentWidth) ? currentWidth : DEFAULT_MIN_INIT_WIDTH;
+    if (reverse) {
+      for (let i = CLICK_WIDTH_PRESETS.length - 1; i >= 0; i--) {
+        if (CLICK_WIDTH_PRESETS[i] < cur) return CLICK_WIDTH_PRESETS[i];
+      }
+      return CLICK_WIDTH_PRESETS[CLICK_WIDTH_PRESETS.length - 1];
+    }
+    for (let i = 0; i < CLICK_WIDTH_PRESETS.length; i++) {
+      if (CLICK_WIDTH_PRESETS[i] > cur) return CLICK_WIDTH_PRESETS[i];
+    }
+    return CLICK_WIDTH_PRESETS[0];
+  }
 
   function detectDelimiter(filePath) {
     const p = String(filePath || '').trim().toLowerCase();
@@ -222,7 +256,23 @@
     }
   }
 
-  function syncHeaderCols(theadRow, colCount) {
+  function buildResizerHtml(colIdx, width) {
+    const colLbl = columnLabel(colIdx);
+    const curW = Math.max(MIN_COL_WIDTH, Math.round(Number.isFinite(width) ? width : DEFAULT_MIN_INIT_WIDTH));
+    const maxW = Math.max(DEFAULT_MAX_FIT_WIDTH, curW);
+    const ariaLabel = tpPhrase('tablePreviewResizeCol', 'Resize column {col}', { col: colLbl });
+    const title = tpPhrase(
+      'tablePreviewResizeHint',
+      'Drag, click, or use arrow keys to resize / Double-click or press Enter to fit'
+    );
+    return (
+      `<span class="tp-resizer" data-col="${colIdx}" role="separator" aria-orientation="vertical" tabindex="0"` +
+      ` aria-label="${escapeHtml(ariaLabel)}" aria-valuemin="${MIN_COL_WIDTH}" aria-valuemax="${maxW}"` +
+      ` aria-valuenow="${curW}" title="${escapeHtml(title)}"></span>`
+    );
+  }
+
+  function syncHeaderCols(theadRow, colCount, widths) {
     if (!theadRow) return;
     const existing = theadRow.children.length - 1;
     for (let c = existing; c < colCount; c++) {
@@ -231,9 +281,44 @@
       th.className = `tp-col-hdr ${parityClass}`;
       th.setAttribute('scope', 'col');
       th.dataset.col = String(c);
-      th.innerHTML = `<span class="tp-col-label">${columnLabel(c)}</span><span class="tp-resizer" data-col="${c}" title="Drag to resize / Double-click to fit"></span>`;
+      const colW = widths && Number.isFinite(widths[c]) ? widths[c] : DEFAULT_MIN_INIT_WIDTH;
+      th.innerHTML = `<span class="tp-col-label">${columnLabel(c)}</span>${buildResizerHtml(c, colW)}`;
       theadRow.appendChild(th);
     }
+  }
+
+  function applyColumnWidth(state, colIdx, width, resizerEl, persist) {
+    const colEl = state.colgroupEl && state.colgroupEl.children[colIdx + 1];
+    if (!colEl) return null;
+    const nextW = Math.max(MIN_COL_WIDTH, Math.round(width));
+    state.widths[colIdx] = nextW;
+    colEl.style.width = nextW + 'px';
+    const resizer = resizerEl || (state.theadRow && state.theadRow.querySelector && state.theadRow.querySelector(`.tp-resizer[data-col="${colIdx}"]`));
+    if (resizer && typeof resizer.setAttribute === 'function') {
+      resizer.setAttribute('aria-valuenow', String(nextW));
+      resizer.setAttribute('aria-valuemax', String(Math.max(DEFAULT_MAX_FIT_WIDTH, nextW)));
+    }
+    if (persist !== false) {
+      sessionWidthStore.set(state.storeKey, state.widths.slice());
+    }
+    return nextW;
+  }
+
+  function autoFitColumn(state, colIdx, resizerEl) {
+    const colEl = state.colgroupEl && state.colgroupEl.children[colIdx + 1];
+    if (!colEl || !state.tbodyEl) return null;
+
+    let maxUnits = visualCharUnits(columnLabel(colIdx)) + 2;
+    const trs = state.tbodyEl.rows;
+    const inspectLimit = Math.min(trs.length, 300);
+    for (let r = 0; r < inspectLimit; r++) {
+      const cell = trs[r].cells[colIdx + 1];
+      if (!cell) continue;
+      const u = visualCharUnits(cell.textContent || '');
+      if (u > maxUnits) maxUnits = u;
+    }
+    const fitW = Math.max(MIN_COL_WIDTH, Math.min(DEFAULT_MAX_FIT_WIDTH, Math.round(maxUnits * 8.5 + 28)));
+    return applyColumnWidth(state, colIdx, fitW, resizerEl, true);
   }
 
   function attachInteractionHandlers(wrap, state, targetPane) {
@@ -261,7 +346,7 @@
             state.widths[c] = extraWidths[c];
           }
           syncColGroup(state.colgroupEl, state.widths);
-          syncHeaderCols(state.theadRow, state.colCount);
+          syncHeaderCols(state.theadRow, state.colCount, state.widths);
           const existingRows = state.tbodyEl && state.tbodyEl.rows;
           if (existingRows) {
             for (let r = 0; r < existingRows.length; r++) {
@@ -285,9 +370,10 @@
 
     if (!scrollEl) return;
 
-    // Event delegation: single pointerdown listener for all column resizers
+    // Event delegation: pointer drag and single-pointer click resize for all column resizers
     scrollEl.addEventListener('pointerdown', (e) => {
-      const resizer = e.target.closest('.tp-resizer');
+      if (typeof e.button === 'number' && e.button !== 0) return;
+      const resizer = e.target && e.target.closest ? e.target.closest('.tp-resizer') : null;
       if (!resizer) return;
       e.preventDefault();
       e.stopPropagation();
@@ -297,24 +383,57 @@
       const colEl = state.colgroupEl && state.colgroupEl.children[colIdx + 1];
       if (!colEl) return;
 
-      const startX = e.clientX;
-      const startWidth = state.widths[colIdx] || colEl.getBoundingClientRect().width || 100;
+      const startX = Number.isFinite(e.clientX) ? e.clientX : 0;
+      const startY = Number.isFinite(e.clientY) ? e.clientY : 0;
+      const startWidth = state.widths[colIdx] || (colEl.getBoundingClientRect ? colEl.getBoundingClientRect().width : 0) || 100;
+      let maxTravel = 0;
+      let didDrag = false;
+
       resizer.classList.add('tp-resizing');
       targetPane.classList.add('tp-is-resizing');
 
       const onMove = (moveEv) => {
-        const dx = moveEv.clientX - startX;
-        const nextW = Math.max(MIN_COL_WIDTH, Math.round(startWidth + dx));
-        state.widths[colIdx] = nextW;
-        colEl.style.width = nextW + 'px';
+        const curX = Number.isFinite(moveEv.clientX) ? moveEv.clientX : startX;
+        const curY = Number.isFinite(moveEv.clientY) ? moveEv.clientY : startY;
+        const dx = curX - startX;
+        const dy = curY - startY;
+        const travel = Math.max(Math.abs(dx), Math.abs(dy));
+        if (travel > maxTravel) maxTravel = travel;
+        if (maxTravel < POINTER_CLICK_THRESHOLD) return;
+        didDrag = true;
+        applyColumnWidth(state, colIdx, startWidth + dx, resizer, false);
       };
 
-      const onEnd = () => {
+      const onEnd = (endEv) => {
         document.removeEventListener('pointermove', onMove);
         document.removeEventListener('pointerup', onEnd);
         document.removeEventListener('pointercancel', onEnd);
         resizer.classList.remove('tp-resizing');
         targetPane.classList.remove('tp-is-resizing');
+
+        if (endEv && endEv.type === 'pointercancel') {
+          if (didDrag) {
+            sessionWidthStore.set(state.storeKey, state.widths.slice());
+          }
+          return;
+        }
+
+        const endX = endEv && Number.isFinite(endEv.clientX) ? endEv.clientX : startX;
+        const endY = endEv && Number.isFinite(endEv.clientY) ? endEv.clientY : startY;
+        const finalTravel = Math.max(maxTravel, Math.abs(endX - startX), Math.abs(endY - startY));
+
+        if (!didDrag && finalTravel < POINTER_CLICK_THRESHOLD) {
+          const detail = (endEv && typeof endEv.detail === 'number')
+            ? endEv.detail
+            : (typeof e.detail === 'number' ? e.detail : 1);
+          if (detail < 2) {
+            const reverse = !!((endEv && endEv.shiftKey) || e.shiftKey);
+            const nextW = nextPresetWidth(startWidth, reverse);
+            applyColumnWidth(state, colIdx, nextW, resizer, true);
+          }
+          return;
+        }
+
         sessionWidthStore.set(state.storeKey, state.widths.slice());
       };
 
@@ -323,29 +442,37 @@
       document.addEventListener('pointercancel', onEnd);
     });
 
+    // Keyboard resize (ArrowLeft/ArrowRight, Shift for larger step, Enter/Space to auto-fit)
+    scrollEl.addEventListener('keydown', (e) => {
+      const resizer = e.target && e.target.closest ? e.target.closest('.tp-resizer') : null;
+      if (!resizer) return;
+      const colIdx = Number(resizer.dataset.col);
+      if (!Number.isFinite(colIdx) || colIdx < 0) return;
+
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        e.stopPropagation();
+        const colEl = state.colgroupEl && state.colgroupEl.children[colIdx + 1];
+        if (!colEl) return;
+        const currentW = state.widths[colIdx] || (colEl.getBoundingClientRect ? colEl.getBoundingClientRect().width : 0) || 100;
+        const step = e.shiftKey ? KEYBOARD_RESIZE_SHIFT_STEP : KEYBOARD_RESIZE_STEP;
+        const delta = e.key === 'ArrowRight' ? step : -step;
+        applyColumnWidth(state, colIdx, currentW + delta, resizer, true);
+      } else if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        e.stopPropagation();
+        autoFitColumn(state, colIdx, resizer);
+      }
+    });
+
     // Double-click resizer to auto-fit column width based on rendered cells
     scrollEl.addEventListener('dblclick', (e) => {
-      const resizer = e.target.closest('.tp-resizer');
+      const resizer = e.target && e.target.closest ? e.target.closest('.tp-resizer') : null;
       if (!resizer) return;
       e.preventDefault();
       const colIdx = Number(resizer.dataset.col);
       if (!Number.isFinite(colIdx) || colIdx < 0) return;
-      const colEl = state.colgroupEl && state.colgroupEl.children[colIdx + 1];
-      if (!colEl || !state.tbodyEl) return;
-
-      let maxUnits = visualCharUnits(columnLabel(colIdx)) + 2;
-      const trs = state.tbodyEl.rows;
-      const inspectLimit = Math.min(trs.length, 300);
-      for (let r = 0; r < inspectLimit; r++) {
-        const cell = trs[r].cells[colIdx + 1];
-        if (!cell) continue;
-        const u = visualCharUnits(cell.textContent || '');
-        if (u > maxUnits) maxUnits = u;
-      }
-      const fitW = Math.max(MIN_COL_WIDTH, Math.min(DEFAULT_MAX_FIT_WIDTH, Math.round(maxUnits * 8.5 + 28)));
-      state.widths[colIdx] = fitW;
-      colEl.style.width = fitW + 'px';
-      sessionWidthStore.set(state.storeKey, state.widths.slice());
+      autoFitColumn(state, colIdx, resizer);
     });
   }
 
@@ -362,15 +489,18 @@
     targetPane.classList.remove('html-mode');
     targetPane.classList.add('table-mode');
 
+    const regionLabel = tpPhrase('tablePreviewRegion', '{format} table preview', { format: formatLabel });
+    const rowNumLabel = tpPhrase('tablePreviewRowNumber', 'Row number');
+
     const colTags = [`<col class="tp-col-rownum" style="width:${ROWNUM_COL_WIDTH}px;">`];
-    const headTags = ['<th class="tp-corner" scope="col"></th>'];
+    const headTags = [`<th class="tp-corner" scope="col"><span class="visually-hidden">${escapeHtml(rowNumLabel)}</span></th>`];
     for (let c = 0; c < parsed.colCount; c++) {
       const parityClass = c % 2 === 0 ? 'tp-col-even' : 'tp-col-odd';
       colTags.push(`<col style="width:${widths[c]}px;">`);
       headTags.push(
         `<th class="tp-col-hdr ${parityClass}" scope="col" data-col="${c}">` +
         `<span class="tp-col-label">${columnLabel(c)}</span>` +
-        `<span class="tp-resizer" data-col="${c}" title="Drag to resize / Double-click to fit"></span>` +
+        buildResizerHtml(c, widths[c]) +
         `</th>`
       );
     }
@@ -382,7 +512,7 @@
 
     targetPane.innerHTML =
       `<div class="tp-wrap">` +
-        `<div class="tp-scroll">` +
+        `<div class="tp-scroll" tabindex="0" role="region" aria-label="${escapeHtml(regionLabel)}">` +
           `<table class="tp-table">` +
             `<colgroup>${colTags.join('')}</colgroup>` +
             `<thead><tr>${headTags.join('')}</tr></thead>` +
