@@ -2454,14 +2454,15 @@ span.katex-error {
   color: var(--status-error);
 }
 #stat-autosave.status-autosave-failed {
-  color: #ff9b7a;
+  color: var(--text-on-danger);
 }
 #stat-autosave.status-autosave-failed::before {
-  background: #4a231b;
-  border-color: #7a3b2e;
+  background: var(--bg-danger-solid);
+  border-color: var(--bg-danger-solid);
 }
 #stat-autosave.status-autosave-failed:hover::before {
-  background: #5e2c22;
+  background: var(--bg-danger-solid-hover);
+  border-color: var(--bg-danger-solid-hover);
 }
 .status-ai[data-busy="1"]::after {
   content: '';

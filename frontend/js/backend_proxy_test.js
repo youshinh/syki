@@ -237,6 +237,10 @@ async function run() {
     const backend = createPostMessageBackendProxy({ webview: wv, targetWindow });
     assert.strictEqual(typeof backend.queryDecisionAsync, 'function');
     assert.strictEqual(typeof backend.cancelLLMRequest, 'function');
+    assert.strictEqual(typeof backend.saveSessionDelta, 'function');
+    assert.strictEqual(typeof backend.saveSessionDeltaSync, 'function');
+    assert.ok(KEPT_METHODS.includes('saveSessionDelta'));
+    assert.ok(KEPT_METHODS.includes('saveSessionDeltaSync'));
 
     const ac = new AbortController();
     const d1 = backend.waitForEvent('llm:decisionResult', 'd-1');

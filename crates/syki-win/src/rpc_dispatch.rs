@@ -540,6 +540,27 @@ impl CoreState {
                     ),
                 }
             }
+            "saveSessionDelta" | "saveSessionDeltaSync" => {
+                let Some(delta) = param_value(&req.params, 0, "delta") else {
+                    return rpc_err_coded(
+                        &req.id,
+                        "INVALID_PARAMS",
+                        "saveSessionDelta: missing delta payload",
+                    );
+                };
+                let raw = match delta {
+                    Value::String(s) => s,
+                    other => serde_json::to_string(&other).unwrap_or_else(|_| "{}".to_string()),
+                };
+                match self.session_store.save_delta_raw(&raw) {
+                    Ok(()) => RpcResponse::ok(&req.id, json!(true)),
+                    Err(e) => rpc_err_coded(
+                        &req.id,
+                        "SESSION_SAVE_FAILED",
+                        format!("saveSessionDelta failed: {e}"),
+                    ),
+                }
+            }
 
             "getStartupFile" => {
                 let path_opt = self.startup_file.lock().expect("startup_file mutex").take();
@@ -2798,21 +2819,7 @@ fn run_program_direct_async(
             },
         };
 
-        if let Some(tx) = sender {
-            let err_str = if res.exit_code != 0 && !res.error.is_empty() {
-                res.error.clone()
-            } else {
-                String::new()
-            };
-            tx(RpcEvent {
-                topic: "cli:result".to_string(),
-                payload: json!({
-                    "reqId": req_id,
-                    "result": res,
-                    "error": err_str
-                }),
-            });
-        }
+        shell_pipe::emit_cli_result(sender, req_id, res);
     });
 }
 
@@ -3065,6 +3072,95 @@ mod tests {
             serde_json::from_str(sess_str.as_str().expect("getSession returns JSON string"))
                 .unwrap();
         assert_eq!(sess_parsed["activeTab"], 2);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn save_session_delta_and_sync_round_trip_through_get_session() {
+        let (root, state) = temp_env("session_delta");
+
+        let delta1 = json!({
+            "manifest": {
+                "version": 2,
+                "activeTabId": "tab-1",
+                "tabCounter": 3,
+                "tabs": [
+                    {
+                        "id": "tab-1",
+                        "title": "draft.md",
+                        "path": "",
+                        "isDirty": true,
+                        "encoding": "UTF-8",
+                        "cursorPos": 4,
+                        "contentRev": 1,
+                        "hasBuffer": true
+                    },
+                    {
+                        "id": "tab-2",
+                        "title": "clean.md",
+                        "path": "C:\\notes\\clean.md",
+                        "isDirty": false,
+                        "encoding": "UTF-8",
+                        "cursorPos": 0,
+                        "contentRev": 0,
+                        "hasBuffer": false
+                    }
+                ]
+            },
+            "buffers": {
+                "tab-1": "hello delta"
+            },
+            "removeBuffers": []
+        });
+
+        let save1 = state.dispatch(&req("saveSessionDelta", json!([delta1.to_string()])));
+        assert!(save1.ok, "saveSessionDelta failed: {:?}", save1.error);
+
+        let got1 = state.dispatch(&req("getSession", json!({})));
+        assert!(got1.ok);
+        let parsed1: Value =
+            serde_json::from_str(got1.result.unwrap().as_str().expect("json string")).unwrap();
+        assert_eq!(parsed1["activeTabId"], "tab-1");
+        assert_eq!(parsed1["tabs"][0]["content"], "hello delta");
+        assert!(parsed1["tabs"][1].get("content").is_none());
+
+        // Update via saveSessionDeltaSync and verify buffer replacement + missing payload rejection.
+        let delta2 = json!({
+            "manifest": {
+                "version": 2,
+                "activeTabId": "tab-1",
+                "tabCounter": 3,
+                "tabs": [
+                    {
+                        "id": "tab-1",
+                        "title": "draft.md",
+                        "path": "",
+                        "isDirty": true,
+                        "encoding": "UTF-8",
+                        "cursorPos": 11,
+                        "contentRev": 2,
+                        "hasBuffer": true
+                    }
+                ]
+            },
+            "buffers": {
+                "tab-1": "updated sync"
+            },
+            "removeBuffers": ["tab-2"]
+        });
+        let save2 = state.dispatch(&req("saveSessionDeltaSync", json!([delta2])));
+        assert!(save2.ok, "saveSessionDeltaSync failed: {:?}", save2.error);
+
+        let got2 = state.dispatch(&req("getSession", json!({})));
+        assert!(got2.ok);
+        let parsed2: Value =
+            serde_json::from_str(got2.result.unwrap().as_str().expect("json string")).unwrap();
+        assert_eq!(parsed2["tabs"].as_array().unwrap().len(), 1);
+        assert_eq!(parsed2["tabs"][0]["content"], "updated sync");
+
+        let missing = state.dispatch(&req("saveSessionDelta", json!([])));
+        assert!(!missing.ok);
 
         let _ = std::fs::remove_dir_all(root);
     }
@@ -4199,6 +4295,8 @@ mod tests {
             "getSession",
             "saveSession",
             "saveSessionSync",
+            "saveSessionDelta",
+            "saveSessionDeltaSync",
             "getAppVersion",
             "uiReady",
             "getScrapDir",

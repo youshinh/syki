@@ -124,6 +124,7 @@ body.dark-theme {
   --bg-print-stage: #1b1d29;
   --bg-scrim: rgba(0, 0, 0, 0.6);
   --bg-danger-solid: #c72e2e;
+  --bg-danger-solid-hover: #b02626;
   --bg-qr: #ffffff;
   --icon-knob-fill: #1e1e1e;
 
