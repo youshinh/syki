@@ -1949,12 +1949,19 @@ body:not([data-view="side"]) #btn-secondary-sync {
    The light tones draw the diagram on white so it stays readable on the dark preview. */
 .markdown-body pre.mermaid-card {
   position: relative;
+  padding: 0;
+  overflow: visible;
   /* Mermaid sizes every node to its label while the diagram is drawn OUTSIDE the preview, where the
      line height is the browser's `normal` (about 1.5 for these fonts, so 24px per line at 16px).
      Inside .markdown-body the labels would inherit the note text's line-height: 1.7 (27.2px per line),
      so a label of N lines ends up 3.2*N px taller than its box and the last line is cut off (more
      lines, more cut). Same `normal` here as at measuring time and the two always agree. */
   line-height: normal;
+}
+.markdown-body pre.mermaid-card .mermaid-card-body {
+  padding: 14px 16px;
+  overflow-x: auto;
+  border-radius: 0 0 8px 8px;
 }
 .markdown-body pre.mermaid-card.tone-light,
 .markdown-body pre.mermaid-card.tone-neutral,
@@ -2029,46 +2036,185 @@ body:not([data-view="side"]) #btn-secondary-sync {
   border-color: var(--accent-color);
   color: var(--text-on-accent);
 }
-.mermaid-card-actions {
-  position: absolute;
-  top: 6px;
-  right: 6px;
+.mermaid-card-header {
   display: flex;
-  gap: 4px;
   align-items: center;
-  z-index: 5;
+  justify-content: space-between;
+  gap: 8px;
+  height: 32px;
+  max-height: 32px;
+  padding: 0 8px 0 12px;
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--panel-line);
+  border-radius: 7px 7px 0 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 11px;
+  line-height: 1;
+  user-select: none;
 }
-.mermaid-card-actions .mermaid-action-btn,
-.mermaid-tone-btn {
-  width: 26px;
-  height: 26px;
-  padding: 0;
+.markdown-body pre.mermaid-card.tone-light .mermaid-card-header,
+.markdown-body pre.mermaid-card.tone-neutral .mermaid-card-header,
+.markdown-body pre.mermaid-card.tone-forest .mermaid-card-header,
+.markdown-body pre.mermaid-card.mermaid-bg-light .mermaid-card-header,
+.markdown-body pre.mermaid-card.mermaid-bg-grid .mermaid-card-header {
+  background: var(--bg-mermaid-light);
+  border-bottom-color: var(--border-mermaid-light);
+  color: var(--text-mermaid-light);
+}
+.markdown-body pre.mermaid-card.tone-dark .mermaid-card-header,
+.markdown-body pre.mermaid-card.mermaid-bg-dark .mermaid-card-header {
+  background: var(--bg-mermaid-dark);
+  border-bottom-color: var(--border-mermaid-dark);
+  color: var(--text-mermaid-dark);
+}
+.markdown-body pre.mermaid-card.mermaid-bg-transparent .mermaid-card-header {
+  background: transparent;
+  border-bottom-color: var(--hair);
+}
+.mermaid-card-caption {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  opacity: 0.65;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.mermaid-card-header-actions {
+  position: relative;
   display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.mermaid-style-anchor {
+  display: inline-flex;
+  align-items: center;
+}
+.mermaid-header-btn {
+  display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 5px;
+  height: var(--target-min, 24px);
+  min-height: var(--target-min, 24px);
+  padding: 0 8px;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: var(--radius-md, 6px);
   background: transparent;
   color: inherit;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
-  opacity: 0.35;
-  transition: opacity 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+  opacity: 0.85;
+  transition: opacity 0.15s ease, border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
 }
-.markdown-body pre.mermaid-card:hover .mermaid-card-actions .mermaid-action-btn,
-.markdown-body pre.mermaid-card:hover .mermaid-tone-btn,
-.mermaid-action-btn:focus-visible,
-.mermaid-tone-btn:focus-visible {
-  opacity: 0.9;
-}
-.mermaid-card-actions .mermaid-action-btn:hover,
-.mermaid-tone-btn:hover {
+.mermaid-header-btn:hover,
+.mermaid-header-btn:focus-visible {
   opacity: 1;
-  border-color: currentColor;
+  border-color: var(--hair);
   background: var(--veil-10);
 }
-@media (hover: none) {
-  .mermaid-card-actions .mermaid-action-btn,
-  .mermaid-tone-btn { opacity: 0.6; }
+.mermaid-header-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.mermaid-header-btn.is-open {
+  opacity: 1;
+  background: var(--accent-color);
+  border-color: var(--accent-color);
+  color: var(--text-on-accent);
+}
+.mermaid-header-icon {
+  flex-shrink: 0;
+  display: block;
+}
+.mermaid-style-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: var(--z-popover, 2000);
+  width: 296px;
+  max-width: calc(100vw - 24px);
+  padding: 10px 12px;
+  box-sizing: border-box;
+  border-radius: var(--radius-lg, 10px);
+  border: 1px solid var(--border-color);
+  background: var(--bg-context);
+  color: var(--text-main);
+  box-shadow: var(--shadow-popover);
+  text-align: left;
+  white-space: normal;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  line-height: 1.35;
+}
+.mermaid-style-popover[hidden] {
+  display: none;
+}
+.mermaid-style-group + .mermaid-style-group {
+  margin-top: 10px;
+}
+.mermaid-style-group-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-main);
+  margin-bottom: 6px;
+}
+.mermaid-style-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.mermaid-style-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--target-min, 24px);
+  padding: 3px 9px;
+  border-radius: var(--radius-pill, 999px);
+  border: 1px solid var(--hair);
+  background: var(--bg-btn);
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.mermaid-style-pill:hover {
+  background: var(--bg-btn-hover);
+  border-color: var(--border-color);
+}
+.mermaid-style-pill:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.mermaid-style-pill.is-active,
+.mermaid-style-pill[aria-pressed="true"] {
+  background: var(--accent-color);
+  border-color: var(--accent-color);
+  color: var(--text-on-accent);
+}
+.mermaid-style-note {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--panel-line);
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+@media (max-width: 400px) {
+  .mermaid-card-caption {
+    display: none;
+  }
+  .mermaid-card-header {
+    justify-content: flex-end;
+    padding: 0 6px;
+  }
 }
 
 /* KaTeX Math Display Styling */
@@ -4701,6 +4847,23 @@ button.inline-prompt-badge:disabled {
   text-overflow: ellipsis;
 }
 
+.quick-pick-item:hover .quick-pick-item-desc,
+.quick-pick-item.active .quick-pick-item-desc {
+  color: var(--text-soft);
+}
+
+body.high-contrast .quick-pick-item:hover .quick-pick-item-desc,
+body.high-contrast .quick-pick-item.active .quick-pick-item-desc {
+  color: var(--text-active);
+}
+
+@media (prefers-contrast: more) {
+  .quick-pick-item:hover .quick-pick-item-desc,
+  .quick-pick-item.active .quick-pick-item-desc {
+    color: var(--text-active);
+  }
+}
+
 /* Shortcuts Table & Category Groups */
 .shortcuts-table-wrap {
   max-height: 48vh;
@@ -5823,6 +5986,61 @@ button.inline-prompt-badge:disabled {
   color: var(--coral);
   border: 1px solid var(--coral-50);
 }
+.print-error-panel {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: min(360px, calc(100% - 32px));
+  padding: 18px 20px;
+  border-radius: 8px;
+  background: var(--sheet);
+  border: 1px solid var(--coral-50);
+  box-shadow: var(--shadow-modal);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  text-align: center;
+  z-index: 2;
+}
+.print-error-heading {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-active);
+}
+.print-error-hint {
+  margin: 0 0 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+.print-error-details {
+  width: 100%;
+  margin-top: 6px;
+  text-align: left;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.print-error-details > summary {
+  cursor: pointer;
+  user-select: none;
+  color: var(--text-muted);
+}
+.print-error-detail {
+  display: block;
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-color);
+  color: var(--coral);
+  font-size: 11px;
+  line-height: 1.4;
+  word-break: break-word;
+  max-height: 96px;
+  overflow-y: auto;
+}
 .print-side {
   flex: 0 0 280px;
   box-sizing: border-box;
@@ -5854,6 +6072,15 @@ button.inline-prompt-badge:disabled {
 }
 .print-input:focus {
   border-color: var(--focus-ring);
+}
+.print-input[aria-invalid="true"],
+.print-input[aria-invalid="true"]:focus {
+  border-color: var(--coral);
+}
+.print-field-error {
+  color: var(--coral);
+  font-size: 11px;
+  line-height: 1.4;
 }
 /* two buttons in one frame, the look of the Exact | Meaning switch of the notes search */
 .print-seg {
@@ -5970,12 +6197,22 @@ button.inline-prompt-badge:disabled {
   font-size: 11px;
   line-height: 1.5;
 }
-.print-summary {
+.print-meta {
   margin-top: auto;
   padding-top: 10px;
   border-top: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.print-summary {
   color: var(--text-muted);
   font-size: 12px;
+}
+.print-scope-note {
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.45;
 }
 .print-footer {
   justify-content: flex-start;
@@ -6091,10 +6328,13 @@ body.look-paper .markdown-body a {
   inset: 0;
   z-index: -1;
   pointer-events: none;
+  box-sizing: border-box;
+  border: 1px solid var(--panel-line);
   background:
     linear-gradient(var(--note-strip), var(--note-strip)) top / 100% 6px no-repeat,
     linear-gradient(var(--note-tint), var(--note-tint)),
     var(--sheet);
+  background-origin: border-box;
   clip-path: polygon(0 0, 100% 0, 100% calc(100% - var(--note-fold)), calc(100% - var(--note-fold)) 100%, 0 100%);
 }
 
@@ -6119,7 +6359,7 @@ body.look-paper .markdown-body a {
   background: linear-gradient(to bottom right, var(--note-flap) 50%, transparent 50%);
 }
 
-/* See-through and Frosted Glass for Sticky Notes (matching header & status-bar) */
+/* Opaque Sticky Notes in light bar mode (no backdrop-filter repaint cost; header & status-bar stay translucent) */
 body[data-bars="light"] .inline-prompt-bar::before,
 body[data-bars="light"] .quick-pick-modal::before,
 body[data-bars="light"] .tab-list-panel::before,
@@ -6127,7 +6367,8 @@ body[data-bars="light"] .status-ai-pop::before {
   background:
     linear-gradient(var(--note-strip), var(--note-strip)) top / 100% 6px no-repeat,
     linear-gradient(var(--note-tint), var(--note-tint)),
-    rgb(var(--sheet-rgb) / 0.86);
+    var(--sheet);
+  background-origin: border-box;
 }
 
 @supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {

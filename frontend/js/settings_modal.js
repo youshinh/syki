@@ -54,8 +54,6 @@
         tabBtnTools,
         tabBtnShortcuts,
         paneGeneral,
-        paneText,
-        paneImage,
         paneModel,
         paneMedia,
         paneTools,
@@ -70,8 +68,6 @@
       if (tabBtnShortcuts) tabBtnShortcuts.classList.toggle('active', tabName === 'shortcuts');
 
       if (paneGeneral) paneGeneral.classList.toggle('hidden', tabName !== 'general');
-      if (paneText) paneText.classList.toggle('hidden', true);
-      if (paneImage) paneImage.classList.toggle('hidden', true);
       if (paneModel) paneModel.classList.toggle('hidden', tabName !== 'model');
       if (paneMedia) paneMedia.classList.toggle('hidden', tabName !== 'media');
       if (paneTools) paneTools.classList.toggle('hidden', tabName !== 'tools');
@@ -123,6 +119,9 @@
                 doc: doc
               });
               win.SpeechSettings.load(config);
+              if (win.SettingsCompact && win.SettingsCompact.reapplySearch) {
+                win.SettingsCompact.reapplySearch(doc);
+              }
             }
           }
         } else if (tabName === 'tools') {
@@ -398,6 +397,10 @@
 
       setVal('cfg-scrap-dir', (config.scraps && config.scraps.scrapDir) || config.scrap_dir || '~/Documents/syki-sok/scraps');
 
+      const shortcutsFilterEl = byId('cfg-shortcuts-filter');
+      if (shortcutsFilterEl && shortcutsFilterEl.value) {
+        shortcutsFilterEl.value = '';
+      }
       switchTab('general');
       updateProviderDetection();
       if (win.SettingsCompact && win.SettingsCompact.refresh) {

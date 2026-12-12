@@ -4,12 +4,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  checkWorkflowCargoLocked,
   checkWorkflowNoInputInjection,
   checkWorkflowPwshNativeErrorHandling,
   checkWorkflowShaPinnedActions,
   checkWorkflowTopLevelReadOnly,
   findInputInterpolationsInRun,
   findUnguardedPwshNativeCommands,
+  findUnlockedCargoCommands,
   findUnpinnedUses,
   listWorkflowFiles,
   runWorkflowHardeningChecks,
@@ -29,6 +31,7 @@ const REPO_ROOT = path.resolve(HERE, '..');
     'ci.workflows_pwsh_native_error_handling' in results,
     'runWorkflowHardeningChecks must include ci.workflows_pwsh_native_error_handling'
   );
+  assert.ok('ci.workflows_cargo_locked' in results, 'expected ci.workflows_cargo_locked check');
   for (const [id, res] of Object.entries(results)) {
     assert.equal(res.ok, true, `${id} failed: ${res.detail}`);
   }
@@ -158,7 +161,7 @@ steps:
   }
   assert.doesNotMatch(
     preWriteBlock,
-    /contents:\s*write/,
+    /(?:contents|id-token|attestations):\s*write/,
     'all four verification jobs must remain read-only'
   );
   const expectedRootSkipFilter =
@@ -198,6 +201,65 @@ steps:
     ci,
     /  publish-release:\r?\n    needs: \[node-checks, build-and-test, smoke-tests, perf-and-cli-gates\]/
   );
+
+  // Release artifact packaging uploads both the ZIP and SHA256SUMS.txt.
+  assert.match(
+    preWriteBlock,
+    /dist-release\/syki-v\*\.zip\r?\n\s+dist-release\/SHA256SUMS\.txt/,
+    'build-and-test must upload both release zip and SHA256SUMS.txt'
+  );
+
+  // commit-perf-history must not request attestation or OIDC write permissions.
+  const commitPerfMatch = /^  commit-perf-history:\r?\n([\s\S]*?)(?=\r?\n  publish-release:)/m.exec(ci);
+  assert.ok(commitPerfMatch, 'ci.yml must define commit-perf-history before publish-release');
+  assert.doesNotMatch(
+    commitPerfMatch[1],
+    /(?:id-token|attestations):\s*write/,
+    'commit-perf-history must not grant id-token or attestations write permissions'
+  );
+
+  // publish-release grants least-privilege attestation permissions, verifies SHA256SUMS.txt,
+  // attests build provenance with a 40-char SHA, and uploads both ZIP and SHA256SUMS.txt.
+  const publishReleaseMatch = /^  publish-release:\r?\n([\s\S]*)$/m.exec(ci);
+  assert.ok(publishReleaseMatch, 'ci.yml must define publish-release');
+  const publishBlock = publishReleaseMatch[1];
+  assert.match(publishBlock, /permissions:\r?\n(?:\s+\S+:.*\r?\n)*?\s+contents:\s*write/);
+  assert.match(publishBlock, /permissions:\r?\n(?:\s+\S+:.*\r?\n)*?\s+id-token:\s*write/);
+  assert.match(publishBlock, /permissions:\r?\n(?:\s+\S+:.*\r?\n)*?\s+attestations:\s*write/);
+  assert.match(
+    publishBlock,
+    /uses:\s*actions\/attest-build-provenance@[0-9a-f]{40}\b/,
+    'publish-release must pin actions/attest-build-provenance to a 40-char commit SHA'
+  );
+  assert.match(
+    publishBlock,
+    /Get-FileHash\s+-Path\s+\$zip\s+-Algorithm\s+SHA256/,
+    'publish-release must verify the release zip SHA-256 against SHA256SUMS.txt'
+  );
+  assert.match(
+    publishBlock,
+    /gh release upload \$tag \$zip \$sums\b/,
+    'publish-release must upload both $zip and $sums on existing releases'
+  );
+  assert.match(
+    publishBlock,
+    /gh release create \$tag \$zip \$sums\b/,
+    'publish-release must attach both $zip and $sums on new releases'
+  );
+
+  // package_release.ps1 always enforces Cargo.toml [workspace.package] version and writes SHA256SUMS.txt.
+  const pkgScript = fs.readFileSync(
+    path.join(REPO_ROOT, 'tools', 'ci', 'package_release.ps1'),
+    'utf8'
+  );
+  assert.match(pkgScript, /\\\[workspace\\\.package\\\]/, 'package_release.ps1 must parse [workspace.package]');
+  assert.match(pkgScript, /Version mismatch:/, 'package_release.ps1 must reject mismatched -Version');
+  assert.match(
+    pkgScript,
+    /Get-FileHash\s+-Path\s+\$zipPath\s+-Algorithm\s+SHA256/,
+    'package_release.ps1 must compute SHA-256 of the release zip'
+  );
+  assert.match(pkgScript, /SHA256SUMS\.txt/, 'package_release.ps1 must write SHA256SUMS.txt');
 
   const autotune = fs.readFileSync(
     path.join(REPO_ROOT, '.github', 'workflows', 'weekly-autotune.yml'),
@@ -357,6 +419,96 @@ jobs:
   const beforeCmdletHits = findUnguardedPwshNativeCommands(nativeBeforeCmdletViolation);
   assert.equal(beforeCmdletHits.length, 1);
   assert.match(beforeCmdletHits[0].reason, /non-terminal native command 'git'/);
+}
+
+// 7. Cargo --locked / --frozen enforcement across single-line and multi-line run: blocks.
+{
+  const goodWorkflow = `
+jobs:
+  verify:
+    steps:
+      - name: Fmt (exempt)
+        run: cargo fmt --all -- --check
+      - name: Clippy locked
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Build frozen
+        run: cargo --frozen build --release --bins
+      - name: Multi-line locked and exempt
+        shell: pwsh
+        run: |
+          # cargo test --workspace (comment ignored)
+          echo "cargo build --release"
+          cargo --version
+          cargo test --locked --workspace
+          cargo metadata --locked --format-version 1
+          cargo check \`
+            --locked \`
+            --workspace
+`;
+  assert.deepEqual(findUnlockedCargoCommands(goodWorkflow), []);
+  assert.equal(
+    checkWorkflowCargoLocked([{ name: '.github/workflows/good.yml', content: goodWorkflow }]).ok,
+    true
+  );
+
+  const badSingleLine = `
+jobs:
+  verify:
+    steps:
+      - name: Unlocked clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Unlocked bench
+        run: cargo bench --workspace
+      - name: Locked after separator is invalid
+        run: cargo test --workspace -- --locked
+`;
+  const singleHits = findUnlockedCargoCommands(badSingleLine);
+  assert.equal(singleHits.length, 3);
+  assert.deepEqual(
+    singleHits.map((h) => [h.line, h.subcommand]),
+    [
+      [6, 'clippy'],
+      [8, 'bench'],
+      [10, 'test'],
+    ]
+  );
+
+  const badMultiLine = `
+jobs:
+  verify:
+    steps:
+      - name: Multi-line unlocked commands
+        shell: pwsh
+        run: |
+          cargo fmt --all -- --check
+          cargo build --release --workspace
+          RUST_BACKTRACE=1 cargo test -p syki-win pii # --locked
+          cargo doc --no-deps && cargo fetch
+          cargo run --bin syki-cli -- --version
+          cargo check --workspace
+          cargo metadata --format-version 1
+`;
+  const multiHits = findUnlockedCargoCommands(badMultiLine);
+  assert.equal(multiHits.length, 7);
+  assert.deepEqual(
+    multiHits.map((h) => [h.line, h.subcommand]),
+    [
+      [9, 'build'],
+      [10, 'test'],
+      [11, 'doc'],
+      [11, 'fetch'],
+      [12, 'run'],
+      [13, 'check'],
+      [14, 'metadata'],
+    ]
+  );
+
+  const checkRes = checkWorkflowCargoLocked([
+    { name: '.github/workflows/bad.yml', content: badSingleLine },
+  ]);
+  assert.equal(checkRes.ok, false);
+  assert.match(checkRes.detail, /\.github\/workflows\/bad\.yml:L6/);
+  assert.match(checkRes.detail, /\.github\/workflows\/bad\.yml:L10/);
 }
 
 console.log('workflow_hardening_test.mjs: all assertions passed');

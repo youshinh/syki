@@ -126,6 +126,7 @@
   // The supporting text of ink (--text-muted) and the strength of a sticky note's tint on ink (--note-tint-a of css/tokens.css; tests/look_contrast_test.mjs
   // keeps both honest). A note's paper is the sheet with the accent laid over it at that strength.
   const INK_MUTED = [157, 157, 157];
+  const INK_SOFT = [192, 194, 205];
   const NOTE_TINT_INK = 0.12;
   const PAPER = { page: [251, 251, 249], sheet: [255, 255, 255], dark: [217, 217, 211] };
 
@@ -249,7 +250,7 @@
       const on = onColor(base);
       const hover = tune(h, s, Math.min(hsl[2] + 0.08, 0.9), (c) => contrast(c, INK.page) >= 4.5, 1);
       const label = tune(h, Math.min(s, 0.7), 0.74, (c) => contrast(c, INK.light) >= 4.5, 1);
-      const active = tune(h, Math.min(s * 0.5, 0.5), 0.26, (c) => contrast(WHITE, c) >= 7, -1);
+      const active = tune(h, Math.min(s * 0.5, 0.5), 0.26, (c) => contrast(WHITE, c) >= 7 && contrast(INK_SOFT, c) >= 4.5, -1);
       const activeL = rgbToHsl(active)[2];
       const bar = tune(h, Math.min(s * 0.45, 0.5), 0.2, (c) => contrast(WHITE, c) >= 7, -1);
       out['--accent-color'] = rgbToHex(base);

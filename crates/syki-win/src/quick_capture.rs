@@ -2319,7 +2319,8 @@ impl QuickCapturePendingQueue {
         self.buf.push_back(ev);
     }
 
-    pub fn drain_all(&mut self) -> Vec<QuickCaptureSavedEvent> {
+    #[cfg(test)]
+    fn drain_all(&mut self) -> Vec<QuickCaptureSavedEvent> {
         self.buf.drain(..).collect()
     }
 

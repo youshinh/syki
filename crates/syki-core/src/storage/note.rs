@@ -236,24 +236,6 @@ impl NoteFileStore {
         atomic::write_atomic_bytes(path, &bytes)?;
         Ok(TextSignature::from_bytes(&bytes))
     }
-
-    pub fn write_checked(
-        path: &Path,
-        content: &str,
-        encoding: &str,
-        expect_sig: Option<&str>,
-    ) -> Result<TextSignature, StorageError> {
-        if let Some(expected) = expect_sig {
-            if path.exists() {
-                let existing = std::fs::read(path)?;
-                let current_sig = TextSignature::from_bytes(&existing);
-                if !current_sig.sha256_hex.eq_ignore_ascii_case(expected.trim()) {
-                    return Err(StorageError::Conflict { current_sig });
-                }
-            }
-        }
-        Self::write_atomic(path, content, encoding)
-    }
 }
 
 fn align_truncated_utf16_prefix(raw: &[u8]) -> &[u8] {
@@ -384,41 +366,6 @@ mod tests {
         let (text, enc) = NoteFileStore::decode_bytes(&raw);
         assert_eq!(enc, "UTF-8");
         assert_eq!(text, "こんにちは");
-    }
-
-    #[test]
-    fn write_checked_detects_external_conflict_and_preserves_disk() {
-        let dir = tempdir().expect("tempdir");
-        let note_path = dir.path().join("note.md");
-        let sig1 = NoteFileStore::write_atomic(&note_path, "v1\n", "UTF-8").expect("initial write");
-
-        NoteFileStore::write_atomic(&note_path, "external v2\n", "UTF-8")
-            .expect("external overwrite");
-
-        let err = NoteFileStore::write_checked(
-            &note_path,
-            "stale client edit\n",
-            "UTF-8",
-            Some(&sig1.sha256_hex),
-        )
-        .expect_err("stale sig must conflict");
-
-        match err {
-            StorageError::Conflict { current_sig } => {
-                assert_eq!(current_sig, TextSignature::from_bytes(b"external v2\n"));
-            }
-            other => panic!("expected Conflict, got {other:?}"),
-        }
-        assert_eq!(
-            std::fs::read_to_string(&note_path).expect("disk untouched"),
-            "external v2\n"
-        );
-
-        let expected = TextSignature::from_bytes(b"external v2\n").sha256_hex;
-        let sig3 =
-            NoteFileStore::write_checked(&note_path, "merged v3\n", "UTF-8", Some(&expected))
-                .expect("matching sig succeeds");
-        assert_eq!(sig3, TextSignature::from_bytes(b"merged v3\n"));
     }
 
     #[test]
