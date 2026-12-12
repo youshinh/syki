@@ -3241,10 +3241,18 @@
     }
   };
 
+  let windowRestoreVerifyTimer = null;
+
   window.__onWindowRestored = function () {
     window.refocusActiveEditor();
     if (typeof verifyRestoredTabsAgainstDisk === 'function') {
-      setTimeout(verifyRestoredTabsAgainstDisk, 500);
+      if (windowRestoreVerifyTimer !== null) {
+        clearTimeout(windowRestoreVerifyTimer);
+      }
+      windowRestoreVerifyTimer = setTimeout(() => {
+        windowRestoreVerifyTimer = null;
+        verifyRestoredTabsAgainstDisk();
+      }, 500);
     }
   };
 
@@ -22361,9 +22369,10 @@ OUTPUT FORMAT:
   // file changed under it: see flagDiskConflict) or '' (the file is what the tab knows, or nothing can be told).
   function reconcileWithDisk(tab, res) {
     if (!window.DiskSync || !res || typeof res.content !== 'string') return '';
+    const diskSig = (typeof res.sig === 'string' && res.sig) ? res.sig : window.DiskSync.sum(res.content);
     if (tab.needsDiskHydration && !tab.isDirty) {
       const prevSig = tab.diskSig || '';
-      const newSig = window.DiskSync.sum(res.content);
+      const newSig = diskSig;
       tab.content = res.content;
       tab.needsDiskHydration = false;
       tab.cursorPos = Math.min(Math.max(0, Number.isFinite(tab.cursorPos) ? tab.cursorPos : 0), res.content.length);
@@ -22382,7 +22391,7 @@ OUTPUT FORMAT:
     }
     const plan = window.DiskSync.planExternalChange({
       tabSig: tab.diskSig,
-      diskSig: window.DiskSync.sum(res.content),
+      diskSig: diskSig,
       hasUnsavedText: tabHasUnsavedText(tab),
       diskConflict: !!tab.diskConflict
     });
@@ -22420,22 +22429,89 @@ OUTPUT FORMAT:
   // sync client, another editor) would be written over by the next save of a tab that still shows the old text. After the first
   // paint, each file tab is checked against its file: one with nothing unsaved shows the new text, one with unsaved text is
   // flagged (autosave pauses, Ctrl+S asks). A file that is gone or unreadable leaves its tab as it is.
-  async function verifyRestoredTabsAgainstDisk() {
-    if (!window.DiskSync || !window.backend || !window.backend.readFileByPath) return;
+  let diskVerifyInFlight = false;
+  let diskVerifyRerunPending = false;
+
+  async function runVerifyRestoredTabsAgainstDiskOnce() {
+    const fileTabs = tabs.filter((x) => x.path).slice(0, 30);
+    if (!fileTabs.length) return;
     const refreshed = [];
-    for (const tab of tabs.filter((x) => x.path).slice(0, 30)) {
-      let res = null;
+    if (typeof window.backend.checkFilesDiskSig === 'function') {
+      let entries = null;
       try {
-        res = await window.backend.readFileByPath(tab.path);
+        entries = await window.backend.checkFilesDiskSig(fileTabs.map((tab) => tab.path));
       } catch (e) {
-        continue;
+        return;
       }
-      if (getTab(tab.id) !== tab) continue;
-      if (reconcileWithDisk(tab, res) === 'refreshed') refreshed.push(tab);
+      if (!Array.isArray(entries)) return;
+      for (let i = 0; i < fileTabs.length; i++) {
+        const tab = fileTabs[i];
+        const entry = entries[i];
+        if (!entry || !entry.ok || typeof entry.sig !== 'string' || !entry.sig) continue;
+        if (getTab(tab.id) !== tab) continue;
+        const plan = window.DiskSync.planExternalChange({
+          tabSig: tab.diskSig,
+          diskSig: entry.sig,
+          hasUnsavedText: tabHasUnsavedText(tab),
+          diskConflict: !!tab.diskConflict
+        });
+        if (plan === 'ignore') continue;
+        if (plan === 'clear') {
+          tab.diskConflict = false;
+          renderTabs();
+          continue;
+        }
+        if (plan === 'conflict') {
+          flagDiskConflict(tab);
+          continue;
+        }
+        if (plan === 'reload') {
+          if (typeof window.backend.readFileByPath !== 'function') continue;
+          let res = null;
+          try {
+            res = await window.backend.readFileByPath(tab.path);
+          } catch (e) {
+            continue;
+          }
+          if (getTab(tab.id) !== tab) continue;
+          if (reconcileWithDisk(tab, res) === 'refreshed') refreshed.push(tab);
+        }
+      }
+    } else {
+      for (const tab of fileTabs) {
+        let res = null;
+        try {
+          res = await window.backend.readFileByPath(tab.path);
+        } catch (e) {
+          continue;
+        }
+        if (getTab(tab.id) !== tab) continue;
+        if (reconcileWithDisk(tab, res) === 'refreshed') refreshed.push(tab);
+      }
     }
     if (refreshed.length === 1) showMessage(t('diskChangedWhileClosed', { title: refreshed[0].title || '' }), 5000);
     else if (refreshed.length > 1) showMessage(t('diskChangedWhileClosedMany', { count: refreshed.length }), 5000);
     if (refreshed.length) renderTabs();
+  }
+
+  async function verifyRestoredTabsAgainstDisk() {
+    if (!window.DiskSync || !window.backend) return;
+    const hasBatch = typeof window.backend.checkFilesDiskSig === 'function';
+    const hasRead = typeof window.backend.readFileByPath === 'function';
+    if (!hasBatch && !hasRead) return;
+    if (diskVerifyInFlight) {
+      diskVerifyRerunPending = true;
+      return;
+    }
+    diskVerifyInFlight = true;
+    try {
+      do {
+        diskVerifyRerunPending = false;
+        await runVerifyRestoredTabsAgainstDiskOnce();
+      } while (diskVerifyRerunPending);
+    } finally {
+      diskVerifyInFlight = false;
+    }
   }
 
   // True when a tab holds text that is not in its file: it is marked unsaved, or (the tab on screen) the editor differs from the tab.
