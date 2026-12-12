@@ -3,23 +3,25 @@
 (function (global) {
   'use strict';
 
+  const coreApi = (typeof module !== 'undefined' && module.exports && typeof require === 'function')
+    ? require('./syki_api_core.js')
+    : (global && global.SykiApiCore);
+  if (!coreApi) {
+    throw new Error('SykiApiCore module is required before SykiApiFlow');
+  }
+  const {
+    createAbortError,
+    isAbortError,
+    withDetachGuard,
+    raceWithSignal,
+  } = coreApi;
+
   const DEFAULT_DECIDE_TIMEOUT_MS = 8000;
   let reqSeq = 0;
 
   function nextReqId(prefix) {
     reqSeq += 1;
     return `${prefix || 'req'}_${Date.now().toString(36)}_${reqSeq}`;
-  }
-
-  function createAbortError(message) {
-    const err = new Error(message || 'The operation was aborted.');
-    err.name = 'AbortError';
-    err.code = 'ABORT_ERR';
-    return err;
-  }
-
-  function isAbortError(err) {
-    return Boolean(err && (err.name === 'AbortError' || err.code === 'ABORT_ERR'));
   }
 
   function createPolicyError(decision) {
@@ -242,47 +244,6 @@
     if (validIds.has(unquoted)) return unquoted;
 
     return null;
-  }
-
-  function withDetachGuard(deps, fn) {
-    if (deps && typeof deps.acquireDetachGuard === 'function') {
-      deps.acquireDetachGuard();
-    }
-    let result;
-    try {
-      result = fn();
-    } catch (err) {
-      if (deps && typeof deps.releaseDetachGuard === 'function') {
-        deps.releaseDetachGuard();
-      }
-      return Promise.reject(err);
-    }
-    return Promise.resolve(result).finally(() => {
-      if (deps && typeof deps.releaseDetachGuard === 'function') {
-        deps.releaseDetachGuard();
-      }
-    });
-  }
-
-  function raceWithSignal(promise, signal) {
-    if (!signal || typeof signal.addEventListener !== 'function') return promise;
-    if (signal.aborted) {
-      return Promise.reject(createAbortError());
-    }
-    return new Promise((resolve, reject) => {
-      const onAbort = () => reject(createAbortError());
-      signal.addEventListener('abort', onAbort, { once: true });
-      Promise.resolve(promise).then(
-        (val) => {
-          signal.removeEventListener('abort', onAbort);
-          resolve(val);
-        },
-        (err) => {
-          signal.removeEventListener('abort', onAbort);
-          reject(err);
-        }
-      );
-    });
   }
 
   function createLinkedAbort(externalSignal, timeoutMs) {
@@ -638,13 +599,13 @@
 
           let lastReason = 'no_decision_engine_available';
 
-          const runDecisionCall = async () => {
+          const runModelDecisionCall = async (invoker, promptText, by, invalidReason) => {
             const res = await raceWithSignal(
               Promise.resolve(
-                d.queryDecision({
+                invoker({
                   reqId,
                   input: cleanInput,
-                  prompt: cleanPrompt,
+                  prompt: promptText,
                   choices: normalizedChoices,
                   signal: linked.signal,
                 })
@@ -659,46 +620,12 @@
             if (extracted) {
               return {
                 choiceId: extracted,
-                by: 'decision',
+                by,
                 reason: (res && typeof res === 'object' && res.reason) || undefined,
                 reqId,
               };
             }
-            lastReason = 'invalid_decision_choice';
-            return null;
-          };
-
-          const runLlmFallbackCall = async () => {
-            const choiceIdsText = normalizedChoices.map((c) => c.id).join(', ');
-            const fallbackPrompt = cleanPrompt
-              ? `${cleanPrompt}\nReturn ONLY one exact choice ID from: [${choiceIdsText}]`
-              : `Choose exactly one ID from [${choiceIdsText}] for the input.`;
-            const res = await raceWithSignal(
-              Promise.resolve(
-                d.queryLlm({
-                  reqId,
-                  prompt: fallbackPrompt,
-                  input: cleanInput,
-                  choices: normalizedChoices,
-                  signal: linked.signal,
-                })
-              ),
-              linked.signal
-            );
-            if (res && typeof res === 'object' && res.reqId !== undefined && res.reqId !== reqId) {
-              lastReason = `reqId_mismatch:${res.reqId}`;
-              return null;
-            }
-            const extracted = extractChoiceId(res, validIds);
-            if (extracted) {
-              return {
-                choiceId: extracted,
-                by: 'llm',
-                reason: (res && typeof res === 'object' && res.reason) || undefined,
-                reqId,
-              };
-            }
-            lastReason = 'invalid_llm_choice';
+            lastReason = invalidReason;
             return null;
           };
 
@@ -708,7 +635,12 @@
 
             if (canUseDecision) {
               try {
-                const decisionOut = await runDecisionCall();
+                const decisionOut = await runModelDecisionCall(
+                  d.queryDecision,
+                  cleanPrompt,
+                  'decision',
+                  'invalid_decision_choice'
+                );
                 if (decisionOut) return decisionOut;
               } catch (err) {
                 if (signal && signal.aborted) {
@@ -729,7 +661,16 @@
                 throw createAbortError();
               }
               try {
-                const llmOut = await runLlmFallbackCall();
+                const choiceIdsText = normalizedChoices.map((c) => c.id).join(', ');
+                const fallbackPrompt = cleanPrompt
+                  ? `${cleanPrompt}\nReturn ONLY one exact choice ID from: [${choiceIdsText}]`
+                  : `Choose exactly one ID from [${choiceIdsText}] for the input.`;
+                const llmOut = await runModelDecisionCall(
+                  d.queryLlm,
+                  fallbackPrompt,
+                  'llm',
+                  'invalid_llm_choice'
+                );
                 if (llmOut) return llmOut;
               } catch (err) {
                 if (signal && signal.aborted) {

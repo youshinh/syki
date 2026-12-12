@@ -37,7 +37,10 @@ function createGuardTracker() {
 async function runTests() {
   // 0. UMD / CommonJS export & 0ms startup (zero probes on init)
   {
+    const SykiApiCore = require('./syki_api_core.js');
     assert.strictEqual(global.window.SykiApiFlow, SykiApiFlow, 'UMD attaches window.SykiApiFlow');
+    assert.strictEqual(SykiApiFlow.createAbortError, SykiApiCore.createAbortError, 're-exports shared createAbortError');
+    assert.strictEqual(SykiApiFlow.isAbortError, SykiApiCore.isAbortError, 're-exports shared isAbortError');
     let networkCalls = 0;
     const api = createSykiFlowApi({
       queryDecision() { networkCalls += 1; throw new Error('must not probe on init'); },

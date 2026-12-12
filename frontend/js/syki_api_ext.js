@@ -1,23 +1,22 @@
 (function (root, factory) {
+  const coreApi = (typeof module === 'object' && module.exports && typeof require === 'function')
+    ? require('./syki_api_core.js')
+    : (root && root.SykiApiCore);
+  const api = factory(coreApi);
   if (typeof module === 'object' && module.exports) {
-    module.exports = factory();
+    module.exports = api;
   } else {
-    root.SykiApiExt = factory();
+    root.SykiApiExt = api;
   }
-})(typeof globalThis !== 'undefined' ? globalThis : typeof window !== 'undefined' ? window : this, function () {
+})(typeof globalThis !== 'undefined' ? globalThis : typeof window !== 'undefined' ? window : this, function (coreApi) {
   'use strict';
 
-  const MAX_LOOP_TURNS = 10;
-
-  function createAbortError(reason) {
-    const message = typeof reason === 'string' && reason.length > 0 ? reason : 'flow.loop aborted';
-    const err = new Error(message);
-    err.name = 'AbortError';
-    if (reason !== undefined) {
-      err.cause = reason;
-    }
-    return err;
+  if (!coreApi) {
+    throw new Error('SykiApiCore module is required before SykiApiExt');
   }
+  const { createAbortError, withDetachGuard } = coreApi;
+
+  const MAX_LOOP_TURNS = 10;
 
   function normalizeMaxTurns(maxTurns) {
     if (typeof maxTurns !== 'number' || !Number.isFinite(maxTurns) || maxTurns <= 0) {
@@ -65,29 +64,25 @@
       const limit = normalizeMaxTurns(maxTurns);
 
       if (signal && signal.aborted) {
-        throw createAbortError(signal.reason);
-      }
-
-      if (typeof safeDeps.acquireDetachGuard === 'function') {
-        safeDeps.acquireDetachGuard();
+        throw createAbortError(signal.reason, 'flow.loop aborted');
       }
 
       const effectiveSignal = signal || (typeof AbortController !== 'undefined' ? new AbortController().signal : undefined);
 
-      try {
+      return withDetachGuard(safeDeps, async () => {
         let state = init;
         let turns = 0;
 
         for (let turn = 1; turn <= limit; turn++) {
           if (effectiveSignal && effectiveSignal.aborted) {
-            throw createAbortError(effectiveSignal.reason);
+            throw createAbortError(effectiveSignal.reason, 'flow.loop aborted');
           }
 
           state = await step(state, turn, effectiveSignal);
           turns = turn;
 
           if (effectiveSignal && effectiveSignal.aborted) {
-            throw createAbortError(effectiveSignal.reason);
+            throw createAbortError(effectiveSignal.reason, 'flow.loop aborted');
           }
 
           if (typeof until === 'function') {
@@ -99,11 +94,7 @@
         }
 
         return { state, turns, completed: false };
-      } finally {
-        if (typeof safeDeps.releaseDetachGuard === 'function') {
-          safeDeps.releaseDetachGuard();
-        }
-      }
+      });
     }
 
     return {

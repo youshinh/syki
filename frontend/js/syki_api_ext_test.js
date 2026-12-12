@@ -89,6 +89,8 @@ async function testFlowLoopAbortSignalAndGuardRelease() {
   }
   assert.ok(preErr, 'pre-aborted signal must throw');
   assert.strictEqual(preErr.name, 'AbortError');
+  assert.strictEqual(preErr.code, 'ABORT_ERR');
+  assert.strictEqual(preErr.cause, 'cancelled-before-start');
   assert.strictEqual(guardCount, 0);
 
   // Mid-loop abort stops immediately and releases detachGuard in finally.
@@ -114,8 +116,34 @@ async function testFlowLoopAbortSignalAndGuardRelease() {
   }
   assert.ok(midErr, 'mid-loop abort must throw');
   assert.strictEqual(midErr.name, 'AbortError');
+  assert.strictEqual(midErr.code, 'ABORT_ERR');
+  assert.strictEqual(midErr.cause, 'stop-at-2');
   assert.strictEqual(executedTurns, 2);
   assert.strictEqual(guardCount, 0, 'detachGuard must be released on AbortError');
+
+  // Object-style detachGuard is also acquired and released cleanly.
+  let objGuardActive = 0;
+  const objApi = createSykiExtApi({
+    detachGuard: {
+      acquire() {
+        objGuardActive += 1;
+        return () => {
+          objGuardActive -= 1;
+        };
+      },
+    },
+  });
+  const objRes = await objApi.flow.loop({
+    init: 1,
+    maxTurns: 2,
+    step: (s) => {
+      assert.strictEqual(objGuardActive, 1, 'object-style detachGuard must be held during step');
+      return s + 1;
+    },
+    until: (s) => s >= 3,
+  });
+  assert.deepStrictEqual(objRes, { state: 3, turns: 2, completed: true });
+  assert.strictEqual(objGuardActive, 0, 'object-style detachGuard must be released after loop');
 
   // Step error also releases detachGuard.
   let stepErr = null;

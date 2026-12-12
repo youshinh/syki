@@ -46,7 +46,10 @@ function deferred() {
 async function runTests() {
   // 0. UMD / CommonJS export & zero startup probes
   {
+    const SykiApiCore = require('./syki_api_core.js');
     assert.strictEqual(global.window.SykiApiMedia, SykiApiMedia, 'UMD attaches window.SykiApiMedia');
+    assert.strictEqual(SykiApiMedia.createAbortError, SykiApiCore.createAbortError, 're-exports shared createAbortError');
+    assert.strictEqual(SykiApiMedia.isAbortError, SykiApiCore.isAbortError, 're-exports shared isAbortError');
     let called = 0;
     const api = createSykiMediaApi({
       recordVoice: async () => { called += 1; return 'x'; },

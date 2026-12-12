@@ -4,6 +4,19 @@
 (function (global) {
   'use strict';
 
+  const coreApi = (typeof module !== 'undefined' && module.exports && typeof require === 'function')
+    ? require('./syki_api_core.js')
+    : (global && global.SykiApiCore);
+  if (!coreApi) {
+    throw new Error('SykiApiCore module is required before SykiApiMedia');
+  }
+  const {
+    createAbortError,
+    isAbortError,
+    withDetachGuard,
+    raceWithSignal,
+  } = coreApi;
+
   function makeCodedError(code, message, extra) {
     const err = new Error(message || code);
     err.code = code;
@@ -15,17 +28,6 @@
     return err;
   }
 
-  function createAbortError(message) {
-    const err = new Error(message || 'The operation was aborted.');
-    err.name = 'AbortError';
-    err.code = 'ABORT_ERR';
-    return err;
-  }
-
-  function isAbortError(err) {
-    return Boolean(err && (err.name === 'AbortError' || err.code === 'ABORT_ERR'));
-  }
-
   function createAudioBusyError(activeMode) {
     const detail = activeMode ? ` (${activeMode} recording in progress)` : '';
     const err = makeCodedError(
@@ -35,64 +37,6 @@
     );
     err.name = 'AudioBusyError';
     return err;
-  }
-
-  function acquireGuard(deps) {
-    if (!deps) return null;
-    if (typeof deps.acquireDetachGuard === 'function') {
-      deps.acquireDetachGuard();
-      return () => {
-        if (typeof deps.releaseDetachGuard === 'function') {
-          deps.releaseDetachGuard();
-        }
-      };
-    }
-    if (deps.detachGuard && typeof deps.detachGuard.acquire === 'function') {
-      const token = deps.detachGuard.acquire();
-      return () => {
-        if (typeof token === 'function') {
-          token();
-        } else if (typeof deps.detachGuard.release === 'function') {
-          deps.detachGuard.release(token);
-        }
-      };
-    }
-    return null;
-  }
-
-  function withDetachGuard(deps, fn) {
-    const release = acquireGuard(deps);
-    let result;
-    try {
-      result = fn();
-    } catch (err) {
-      if (release) release();
-      return Promise.reject(err);
-    }
-    return Promise.resolve(result).finally(() => {
-      if (release) release();
-    });
-  }
-
-  function raceWithSignal(promise, signal) {
-    if (!signal) return Promise.resolve(promise);
-    if (signal.aborted) {
-      return Promise.reject(createAbortError());
-    }
-    return new Promise((resolve, reject) => {
-      const onAbort = () => reject(createAbortError());
-      signal.addEventListener('abort', onAbort, { once: true });
-      Promise.resolve(promise).then(
-        (val) => {
-          signal.removeEventListener('abort', onAbort);
-          resolve(val);
-        },
-        (err) => {
-          signal.removeEventListener('abort', onAbort);
-          reject(err);
-        }
-      );
-    });
   }
 
   function createSykiMediaApi(deps) {

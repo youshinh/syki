@@ -453,6 +453,139 @@ test('ui & sys contracts: panel slots, CSS token prefix, chrome sync, locale, st
   assert.strictEqual((await api.sys.pickFile({ multiple: false })).path, '/tmp/a.md');
 });
 
+// 12. Shared abort & detach guard helpers
+test('shared helpers: createAbortError and isAbortError handle default, string, and non-string reasons', () => {
+  const { createAbortError, isAbortError } = SykiApiCore;
+  assert.strictEqual(typeof createAbortError, 'function');
+  assert.strictEqual(typeof isAbortError, 'function');
+
+  const eDefault = createAbortError();
+  assert.strictEqual(eDefault.name, 'AbortError');
+  assert.strictEqual(eDefault.code, 'ABORT_ERR');
+  assert.strictEqual(eDefault.message, 'The operation was aborted.');
+  assert.strictEqual('cause' in eDefault, false);
+  assert.strictEqual(isAbortError(eDefault), true);
+
+  const eFallbackMsg = createAbortError(undefined, 'flow.loop aborted');
+  assert.strictEqual(eFallbackMsg.message, 'flow.loop aborted');
+  assert.strictEqual(eFallbackMsg.code, 'ABORT_ERR');
+  assert.strictEqual('cause' in eFallbackMsg, false);
+
+  const eStr = createAbortError('user cancelled', 'flow.loop aborted');
+  assert.strictEqual(eStr.message, 'user cancelled');
+  assert.strictEqual(eStr.cause, 'user cancelled');
+  assert.strictEqual(eStr.code, 'ABORT_ERR');
+
+  const causeObj = { reason: 'timeout' };
+  const eObj = createAbortError(causeObj, 'custom fallback');
+  assert.strictEqual(eObj.message, 'custom fallback');
+  assert.strictEqual(eObj.cause, causeObj);
+  assert.strictEqual(eObj.name, 'AbortError');
+  assert.strictEqual(eObj.code, 'ABORT_ERR');
+
+  const eEmpty = createAbortError('', 'empty fallback');
+  assert.strictEqual(eEmpty.message, 'empty fallback');
+  assert.strictEqual(eEmpty.cause, '');
+
+  assert.strictEqual(isAbortError(null), false);
+  assert.strictEqual(isAbortError(new Error('nope')), false);
+  assert.strictEqual(isAbortError({ code: 'ABORT_ERR' }), true);
+  assert.strictEqual(isAbortError({ name: 'AbortError' }), true);
+});
+
+test('shared helpers: withDetachGuard supports callback hooks and object-style detachGuard', async () => {
+  const { withDetachGuard } = SykiApiCore;
+
+  // Callback hooks: normal, sync throw, async reject
+  let cbActive = 0;
+  const cbDeps = {
+    acquireDetachGuard: () => { cbActive += 1; },
+    releaseDetachGuard: () => { cbActive -= 1; },
+  };
+  const cbVal = await withDetachGuard(cbDeps, async () => {
+    assert.strictEqual(cbActive, 1);
+    return 'ok';
+  });
+  assert.strictEqual(cbVal, 'ok');
+  assert.strictEqual(cbActive, 0);
+
+  await assert.rejects(
+    () => withDetachGuard(cbDeps, () => { throw new Error('sync fail'); }),
+    /sync fail/
+  );
+  assert.strictEqual(cbActive, 0);
+
+  await assert.rejects(
+    () => withDetachGuard(cbDeps, async () => { throw new Error('async fail'); }),
+    /async fail/
+  );
+  assert.strictEqual(cbActive, 0);
+
+  // Object-style detachGuard returning a release callback
+  let fnGuardActive = 0;
+  const fnGuardDeps = {
+    detachGuard: {
+      acquire: () => {
+        fnGuardActive += 1;
+        return () => { fnGuardActive -= 1; };
+      },
+    },
+  };
+  await withDetachGuard(fnGuardDeps, async () => {
+    assert.strictEqual(fnGuardActive, 1);
+  });
+  assert.strictEqual(fnGuardActive, 0);
+
+  // Object-style detachGuard returning a token released via detachGuard.release(token)
+  const releasedTokens = [];
+  const tokenGuardDeps = {
+    detachGuard: {
+      acquire: () => 'tok-42',
+      release: (tok) => releasedTokens.push(tok),
+    },
+  };
+  await assert.rejects(
+    () => withDetachGuard(tokenGuardDeps, async () => { throw new Error('boom'); }),
+    /boom/
+  );
+  assert.deepStrictEqual(releasedTokens, ['tok-42']);
+});
+
+test('shared helpers: raceWithSignal handles missing, pre-aborted, and mid-flight signals', async () => {
+  const { raceWithSignal, isAbortError } = SykiApiCore;
+
+  // Missing signal or signal without addEventListener wraps in Promise.resolve
+  assert.strictEqual(await raceWithSignal(42, null), 42);
+  assert.strictEqual(await raceWithSignal('raw', {}), 'raw');
+
+  // Pre-aborted signal rejects with AbortError preserving reason
+  const pre = new AbortController();
+  pre.abort('pre-reason');
+  await assert.rejects(
+    () => raceWithSignal(Promise.resolve('never'), pre.signal),
+    (err) => isAbortError(err) && err.message === 'pre-reason' && err.cause === 'pre-reason'
+  );
+
+  // Mid-flight abort rejects with AbortError preserving reason
+  const mid = new AbortController();
+  const pending = raceWithSignal(new Promise(() => {}), mid.signal);
+  mid.abort('mid-reason');
+  await assert.rejects(
+    () => pending,
+    (err) => isAbortError(err) && err.message === 'mid-reason' && err.cause === 'mid-reason'
+  );
+
+  // Normal settlement cleans up abort listener
+  let removed = false;
+  const fakeSignal = {
+    aborted: false,
+    addEventListener: () => {},
+    removeEventListener: () => { removed = true; },
+  };
+  assert.strictEqual(await raceWithSignal(Promise.resolve('done'), fakeSignal), 'done');
+  assert.strictEqual(removed, true);
+});
+
 // ---- Runner ----
 (async function run() {
   let passed = 0;

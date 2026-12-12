@@ -35,6 +35,87 @@
     return err;
   }
 
+  function createAbortError(reasonOrMessage, defaultMessage) {
+    const message = (typeof reasonOrMessage === 'string' && reasonOrMessage.length > 0)
+      ? reasonOrMessage
+      : (defaultMessage || 'The operation was aborted.');
+    const err = new Error(message);
+    err.name = 'AbortError';
+    err.code = 'ABORT_ERR';
+    if (reasonOrMessage !== undefined) {
+      err.cause = reasonOrMessage;
+    }
+    return err;
+  }
+
+  function isAbortError(err) {
+    return Boolean(err && (err.name === 'AbortError' || err.code === 'ABORT_ERR'));
+  }
+
+  function acquireDetachGuard(deps) {
+    if (!deps) return null;
+    if (typeof deps.acquireDetachGuard === 'function') {
+      deps.acquireDetachGuard();
+      return () => {
+        if (typeof deps.releaseDetachGuard === 'function') {
+          deps.releaseDetachGuard();
+        }
+      };
+    }
+    if (deps.detachGuard && typeof deps.detachGuard.acquire === 'function') {
+      const token = deps.detachGuard.acquire();
+      return () => {
+        if (typeof token === 'function') {
+          token();
+        } else if (typeof deps.detachGuard.release === 'function') {
+          deps.detachGuard.release(token);
+        }
+      };
+    }
+    return null;
+  }
+
+  function withDetachGuard(deps, fn) {
+    const release = acquireDetachGuard(deps);
+    let result;
+    try {
+      result = fn();
+    } catch (err) {
+      if (release) release();
+      return Promise.reject(err);
+    }
+    return Promise.resolve(result).finally(() => {
+      if (release) release();
+    });
+  }
+
+  function raceWithSignal(promise, signal) {
+    if (!signal || typeof signal.addEventListener !== 'function') {
+      return Promise.resolve(promise);
+    }
+    if (signal.aborted) {
+      return Promise.reject(createAbortError(signal.reason));
+    }
+    return new Promise((resolve, reject) => {
+      const onAbort = () => reject(createAbortError(signal.reason));
+      signal.addEventListener('abort', onAbort, { once: true });
+      Promise.resolve(promise).then(
+        (val) => {
+          if (typeof signal.removeEventListener === 'function') {
+            signal.removeEventListener('abort', onAbort);
+          }
+          resolve(val);
+        },
+        (err) => {
+          if (typeof signal.removeEventListener === 'function') {
+            signal.removeEventListener('abort', onAbort);
+          }
+          reject(err);
+        }
+      );
+    });
+  }
+
   function toText(v) {
     return v === null || v === undefined ? '' : String(v);
   }
@@ -732,6 +813,10 @@
 
   return {
     createSykiCoreApi,
+    createAbortError,
+    isAbortError,
+    withDetachGuard,
+    raceWithSignal,
     ALLOWED_EVENTS,
     ALLOWED_PANEL_SLOTS,
     DEFAULT_DETACH_TIMEOUT_MS
