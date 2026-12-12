@@ -1341,13 +1341,13 @@ fn resolve_work_dir(dir: &str) -> PathBuf {
     let trimmed = dir.trim();
     if !trimmed.is_empty() {
         let p = PathBuf::from(trimmed);
-        if p.is_dir() {
+        if crate::dialogs::validate_local_path(&p).is_ok() && p.is_dir() {
             return p;
         }
     }
     std::env::var_os("USERPROFILE")
         .map(PathBuf::from)
-        .filter(|p| p.is_dir())
+        .filter(|p| crate::dialogs::validate_local_path(p).is_ok() && p.is_dir())
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
 }
 
@@ -1794,6 +1794,35 @@ mod tests {
         let mut wrong_tag =
             std::io::Cursor::new(vec![CTRL_TAG_STDIN, 3, 0, 0, 0, b'a', b'b', b'c']);
         assert!(verify_auth_handshake(&mut wrong_tag, "abc").is_err());
+    }
+
+    #[test]
+    fn resolve_work_dir_ignores_unc_and_device_paths() {
+        let tmp = std::env::temp_dir();
+        assert_eq!(resolve_work_dir(&tmp.to_string_lossy()), tmp);
+
+        for bad in [
+            r"\\127.0.0.1\share",
+            "//127.0.0.1/share",
+            r"\\?\C:\Windows",
+            r"\\.\pipe\test",
+            r"\??\C:\Windows",
+            r"C:\repo:stream",
+        ] {
+            let resolved = resolve_work_dir(bad);
+            assert_ne!(
+                resolved,
+                PathBuf::from(bad),
+                "resolve_work_dir must not accept {bad}"
+            );
+            assert!(
+                crate::dialogs::validate_local_path(&resolved).is_ok(),
+                "fallback path must be a valid local path"
+            );
+        }
+
+        let empty_fallback = resolve_work_dir("");
+        assert!(empty_fallback.is_dir());
     }
 
     #[test]

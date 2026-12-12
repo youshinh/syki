@@ -1503,6 +1503,14 @@ fn run_scenario_300_extra_rust_live() {
         "S322",
         "ptyPrepareWorktree 非Gitフォルダ安全処理",
         || {
+            let ap_pty = state.dispatch(&rpc_req("s322-pty", "approvePty", json!([])));
+            if !ap_pty.ok {
+                return Err(format!("approvePty failed: {:?}", ap_pty.error));
+            }
+            let ap_git = state.dispatch(&rpc_req("s322-git", "approveProgram", json!(["git"])));
+            if !ap_git.ok {
+                return Err(format!("approveProgram failed: {:?}", ap_git.error));
+            }
             let r = state.dispatch(&rpc_req(
                 "s322",
                 "ptyPrepareWorktree",
