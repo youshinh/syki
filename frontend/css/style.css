@@ -5840,6 +5840,61 @@ body.high-contrast .quick-pick-item.active .quick-pick-item-desc {
   color: var(--coral);
   border: 1px solid var(--coral-50);
 }
+.print-error-panel {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: min(360px, calc(100% - 32px));
+  padding: 18px 20px;
+  border-radius: 8px;
+  background: var(--sheet);
+  border: 1px solid var(--coral-50);
+  box-shadow: var(--shadow-modal);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  text-align: center;
+  z-index: 2;
+}
+.print-error-heading {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-active);
+}
+.print-error-hint {
+  margin: 0 0 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+.print-error-details {
+  width: 100%;
+  margin-top: 6px;
+  text-align: left;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.print-error-details > summary {
+  cursor: pointer;
+  user-select: none;
+  color: var(--text-muted);
+}
+.print-error-detail {
+  display: block;
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-color);
+  color: var(--coral);
+  font-size: 11px;
+  line-height: 1.4;
+  word-break: break-word;
+  max-height: 96px;
+  overflow-y: auto;
+}
 .print-side {
   flex: 0 0 280px;
   box-sizing: border-box;
@@ -5871,6 +5926,15 @@ body.high-contrast .quick-pick-item.active .quick-pick-item-desc {
 }
 .print-input:focus {
   border-color: var(--focus-ring);
+}
+.print-input[aria-invalid="true"],
+.print-input[aria-invalid="true"]:focus {
+  border-color: var(--coral);
+}
+.print-field-error {
+  color: var(--coral);
+  font-size: 11px;
+  line-height: 1.4;
 }
 /* two buttons in one frame, the look of the Exact | Meaning switch of the notes search */
 .print-seg {
@@ -5987,12 +6051,22 @@ body.high-contrast .quick-pick-item.active .quick-pick-item-desc {
   font-size: 11px;
   line-height: 1.5;
 }
-.print-summary {
+.print-meta {
   margin-top: auto;
   padding-top: 10px;
   border-top: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.print-summary {
   color: var(--text-muted);
   font-size: 12px;
+}
+.print-scope-note {
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.45;
 }
 .print-footer {
   justify-content: flex-start;
