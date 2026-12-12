@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::ui_locale::UiLocale;
 use windows::core::{w, HRESULT, HSTRING, PCWSTR};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{
@@ -295,10 +296,83 @@ fn show_dialog_and_get_path(
     }
 }
 
+/// Target file format for the native Win32 File Save dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveFileKind {
+    Markdown,
+    PlainText,
+    Pdf,
+}
+
+/// Returns localized `(label, pattern)` filter pairs for the native Win32 File Open dialog.
+pub fn open_file_filter_specs(locale: UiLocale) -> [(&'static str, &'static str); 2] {
+    match locale {
+        UiLocale::En => [
+            (
+                "Markdown / Text (*.md;*.markdown;*.txt)",
+                "*.md;*.markdown;*.txt",
+            ),
+            ("All Files (*.*)", "*.*"),
+        ],
+        UiLocale::Ja => [
+            (
+                "Markdown / テキスト (*.md;*.markdown;*.txt)",
+                "*.md;*.markdown;*.txt",
+            ),
+            ("すべてのファイル (*.*)", "*.*"),
+        ],
+    }
+}
+
+/// Returns localized `(filters, default_extension)` for the native Win32 File Save dialog.
+pub fn save_file_filter_spec(
+    kind: SaveFileKind,
+    locale: UiLocale,
+) -> (Vec<(&'static str, &'static str)>, &'static str) {
+    match (kind, locale) {
+        (SaveFileKind::PlainText, UiLocale::En) => (
+            vec![("Plain Text (*.txt)", "*.txt"), ("All Files (*.*)", "*.*")],
+            "txt",
+        ),
+        (SaveFileKind::PlainText, UiLocale::Ja) => (
+            vec![
+                ("テキスト (*.txt)", "*.txt"),
+                ("すべてのファイル (*.*)", "*.*"),
+            ],
+            "txt",
+        ),
+        (SaveFileKind::Pdf, UiLocale::En) => (
+            vec![("PDF (*.pdf)", "*.pdf"), ("All Files (*.*)", "*.*")],
+            "pdf",
+        ),
+        (SaveFileKind::Pdf, UiLocale::Ja) => (
+            vec![("PDF (*.pdf)", "*.pdf"), ("すべてのファイル (*.*)", "*.*")],
+            "pdf",
+        ),
+        (SaveFileKind::Markdown, UiLocale::En) => (
+            vec![
+                ("Markdown (*.md)", "*.md;*.markdown"),
+                ("Plain Text (*.txt)", "*.txt"),
+                ("All Files (*.*)", "*.*"),
+            ],
+            "md",
+        ),
+        (SaveFileKind::Markdown, UiLocale::Ja) => (
+            vec![
+                ("Markdown (*.md)", "*.md;*.markdown"),
+                ("テキスト (*.txt)", "*.txt"),
+                ("すべてのファイル (*.*)", "*.*"),
+            ],
+            "md",
+        ),
+    }
+}
+
 /// Opens a native Win32 File Open dialog for Markdown/text notes.
 pub fn pick_open_file(
     owner: Option<HWND>,
     start_dir: Option<&Path>,
+    locale: UiLocale,
 ) -> Result<Option<PathBuf>, String> {
     ensure_com_initialized();
     let dialog: IFileOpenDialog = unsafe {
@@ -308,19 +382,22 @@ pub fn pick_open_file(
     let file_dialog: IFileDialog = windows::core::Interface::cast(&dialog)
         .map_err(|e| format!("cast IFileDialog failed: {e}"))?;
 
+    let specs = open_file_filter_specs(locale);
+    let filter_hstrings: Vec<(HSTRING, HSTRING)> = specs
+        .iter()
+        .map(|(name, spec)| (HSTRING::from(*name), HSTRING::from(*spec)))
+        .collect();
+    let filters: Vec<COMDLG_FILTERSPEC> = filter_hstrings
+        .iter()
+        .map(|(name, spec)| COMDLG_FILTERSPEC {
+            pszName: PCWSTR(name.as_ptr()),
+            pszSpec: PCWSTR(spec.as_ptr()),
+        })
+        .collect();
+
     unsafe {
         let opts = file_dialog.GetOptions().unwrap_or_default();
         let _ = file_dialog.SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST);
-        let filters = [
-            COMDLG_FILTERSPEC {
-                pszName: w!("Markdown / Text (*.md;*.markdown;*.txt)"),
-                pszSpec: w!("*.md;*.markdown;*.txt"),
-            },
-            COMDLG_FILTERSPEC {
-                pszName: w!("All Files (*.*)"),
-                pszSpec: w!("*.*"),
-            },
-        ];
         let _ = file_dialog.SetFileTypes(&filters);
         let _ = file_dialog.SetFileTypeIndex(1);
     }
@@ -337,6 +414,22 @@ pub fn pick_save_file(
     owner: Option<HWND>,
     suggested_path: Option<&str>,
     plain_text: bool,
+    locale: UiLocale,
+) -> Result<Option<PathBuf>, String> {
+    let kind = if plain_text {
+        SaveFileKind::PlainText
+    } else {
+        SaveFileKind::Markdown
+    };
+    pick_save_file_with_kind(owner, suggested_path, kind, locale)
+}
+
+/// Opens a native Win32 File Save dialog with localized filters for the requested file kind.
+pub fn pick_save_file_with_kind(
+    owner: Option<HWND>,
+    suggested_path: Option<&str>,
+    kind: SaveFileKind,
+    locale: UiLocale,
 ) -> Result<Option<PathBuf>, String> {
     ensure_com_initialized();
     let dialog: IFileSaveDialog = unsafe {
@@ -346,40 +439,25 @@ pub fn pick_save_file(
     let file_dialog: IFileDialog = windows::core::Interface::cast(&dialog)
         .map_err(|e| format!("cast IFileDialog failed: {e}"))?;
 
+    let (specs, default_ext) = save_file_filter_spec(kind, locale);
+    let filter_hstrings: Vec<(HSTRING, HSTRING)> = specs
+        .iter()
+        .map(|(name, spec)| (HSTRING::from(*name), HSTRING::from(*spec)))
+        .collect();
+    let filters: Vec<COMDLG_FILTERSPEC> = filter_hstrings
+        .iter()
+        .map(|(name, spec)| COMDLG_FILTERSPEC {
+            pszName: PCWSTR(name.as_ptr()),
+            pszSpec: PCWSTR(spec.as_ptr()),
+        })
+        .collect();
+    let default_ext_h = HSTRING::from(default_ext);
+
     unsafe {
         let opts = file_dialog.GetOptions().unwrap_or_default();
         let _ = file_dialog.SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT);
-        if plain_text {
-            let filters = [
-                COMDLG_FILTERSPEC {
-                    pszName: w!("Plain Text (*.txt)"),
-                    pszSpec: w!("*.txt"),
-                },
-                COMDLG_FILTERSPEC {
-                    pszName: w!("All Files (*.*)"),
-                    pszSpec: w!("*.*"),
-                },
-            ];
-            let _ = file_dialog.SetFileTypes(&filters);
-            let _ = file_dialog.SetDefaultExtension(w!("txt"));
-        } else {
-            let filters = [
-                COMDLG_FILTERSPEC {
-                    pszName: w!("Markdown (*.md)"),
-                    pszSpec: w!("*.md;*.markdown"),
-                },
-                COMDLG_FILTERSPEC {
-                    pszName: w!("Plain Text (*.txt)"),
-                    pszSpec: w!("*.txt"),
-                },
-                COMDLG_FILTERSPEC {
-                    pszName: w!("All Files (*.*)"),
-                    pszSpec: w!("*.*"),
-                },
-            ];
-            let _ = file_dialog.SetFileTypes(&filters);
-            let _ = file_dialog.SetDefaultExtension(w!("md"));
-        }
+        let _ = file_dialog.SetFileTypes(&filters);
+        let _ = file_dialog.SetDefaultExtension(&default_ext_h);
     }
 
     if let Some(suggested) = suggested_path.map(str::trim).filter(|s| !s.is_empty()) {
@@ -561,5 +639,48 @@ mod tests {
         assert!(reveal_in_explorer(Path::new(r"\\127.0.0.1\share\marker.txt")).is_err());
         assert!(reveal_in_explorer(Path::new("//127.0.0.1/share/marker.txt")).is_err());
         assert!(reveal_in_explorer(Path::new(r"\\.\pipe\test")).is_err());
+    }
+
+    #[test]
+    fn open_and_save_filter_specs_localize_for_en_and_ja() {
+        let open_en = open_file_filter_specs(UiLocale::En);
+        assert_eq!(open_en[0].0, "Markdown / Text (*.md;*.markdown;*.txt)");
+        assert_eq!(open_en[1].0, "All Files (*.*)");
+
+        let open_ja = open_file_filter_specs(UiLocale::Ja);
+        assert_eq!(open_ja[0].0, "Markdown / テキスト (*.md;*.markdown;*.txt)");
+        assert_eq!(open_ja[1].0, "すべてのファイル (*.*)");
+
+        let (md_en, md_ext_en) = save_file_filter_spec(SaveFileKind::Markdown, UiLocale::En);
+        assert_eq!(md_ext_en, "md");
+        assert_eq!(md_en[0].0, "Markdown (*.md)");
+        assert_eq!(md_en[1].0, "Plain Text (*.txt)");
+        assert_eq!(md_en[2].0, "All Files (*.*)");
+
+        let (md_ja, md_ext_ja) = save_file_filter_spec(SaveFileKind::Markdown, UiLocale::Ja);
+        assert_eq!(md_ext_ja, "md");
+        assert_eq!(md_ja[0].0, "Markdown (*.md)");
+        assert_eq!(md_ja[1].0, "テキスト (*.txt)");
+        assert_eq!(md_ja[2].0, "すべてのファイル (*.*)");
+
+        let (txt_en, txt_ext_en) = save_file_filter_spec(SaveFileKind::PlainText, UiLocale::En);
+        assert_eq!(txt_ext_en, "txt");
+        assert_eq!(txt_en[0].0, "Plain Text (*.txt)");
+        assert_eq!(txt_en[1].0, "All Files (*.*)");
+
+        let (txt_ja, txt_ext_ja) = save_file_filter_spec(SaveFileKind::PlainText, UiLocale::Ja);
+        assert_eq!(txt_ext_ja, "txt");
+        assert_eq!(txt_ja[0].0, "テキスト (*.txt)");
+        assert_eq!(txt_ja[1].0, "すべてのファイル (*.*)");
+
+        let (pdf_en, pdf_ext_en) = save_file_filter_spec(SaveFileKind::Pdf, UiLocale::En);
+        assert_eq!(pdf_ext_en, "pdf");
+        assert_eq!(pdf_en[0].0, "PDF (*.pdf)");
+        assert_eq!(pdf_en[1].0, "All Files (*.*)");
+
+        let (pdf_ja, pdf_ext_ja) = save_file_filter_spec(SaveFileKind::Pdf, UiLocale::Ja);
+        assert_eq!(pdf_ext_ja, "pdf");
+        assert_eq!(pdf_ja[0].0, "PDF (*.pdf)");
+        assert_eq!(pdf_ja[1].0, "すべてのファイル (*.*)");
     }
 }

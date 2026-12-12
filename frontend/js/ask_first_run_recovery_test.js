@@ -1,0 +1,379 @@
+// Regression tests for Ask Bar first-run Later fallback and atomic syki-lite commit in frontend/js/app.js.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const FirstRun = require('./first_run.js');
+
+function extractSlice(src, startMarker, endMarker) {
+  const start = src.indexOf(startMarker);
+  assert.ok(start !== -1, `Could not find start marker: ${startMarker}`);
+  const end = src.indexOf(endMarker, start);
+  assert.ok(end !== -1, `Could not find end marker: ${endMarker}`);
+  return src.slice(start, end);
+}
+
+const IS_LLM_CONFIGURED_SRC = extractSlice(
+  APP_SRC,
+  'const LLM_KEY_HOSTS =',
+  '// The live text of a note'
+);
+
+const REFRESH_STATUS_AI_SRC = extractSlice(
+  APP_SRC,
+  'function refreshStatusAI() {',
+  '// The last text prediction'
+);
+
+const SETUP_AND_CHOICE_HELPERS_SRC = extractSlice(
+  APP_SRC,
+  'function setInlinePromptSetupState(needed) {',
+  'const LOCAL_OR_UNSET_TEXT_PROVIDERS ='
+);
+
+const CHOICE_HANDLERS_SRC = extractSlice(
+  APP_SRC,
+  "const btnAiChoiceLite = document.getElementById('btn-ai-choice-lite');",
+  '// --- Command bar (Ctrl+E):'
+);
+
+const ON_LITE_INSTALL_SRC = extractSlice(
+  APP_SRC,
+  'window.__onLiteInstall = function (reqId, stage, state, done, total, message) {',
+  'function syncInlineDiagramToggleUi() {'
+);
+
+function makeClassList(initial = []) {
+  const set = new Set(initial);
+  return {
+    add: (...c) => c.forEach((x) => set.add(x)),
+    remove: (...c) => c.forEach((x) => set.delete(x)),
+    contains: (x) => set.has(x),
+    toggle: (x, force) => {
+      const want = force === undefined ? !set.has(x) : !!force;
+      if (want) set.add(x); else set.delete(x);
+      return want;
+    }
+  };
+}
+
+function createHarness(opts = {}) {
+  const byId = new Map();
+  let activeElement = null;
+
+  function makeEl(id, hidden = false) {
+    const attrs = {};
+    const el = {
+      id,
+      disabled: false,
+      textContent: '',
+      title: '',
+      value: 0,
+      onclick: null,
+      classList: makeClassList(hidden ? ['hidden'] : []),
+      setAttribute(k, v) { attrs[k] = String(v); },
+      getAttribute(k) { return k in attrs ? attrs[k] : null; },
+      removeAttribute(k) { delete attrs[k]; },
+      focus() { activeElement = el; }
+    };
+    byId.set(id, el);
+    return el;
+  }
+
+  const inlinePromptBar = makeEl('inline-prompt-bar', false);
+  const inlinePromptInput = makeEl('inline-prompt-input', false);
+  const inlinePromptSetup = makeEl('inline-prompt-setup', true);
+  const btnInlinePromptSetup = makeEl('btn-inline-prompt-setup', false);
+  const inlinePromptChoice = makeEl('inline-prompt-choice', false);
+  const inlinePromptChoiceActions = makeEl('inline-prompt-choice-actions', false);
+  const inlinePromptLiteProgress = makeEl('inline-prompt-lite-progress', true);
+  const inlinePromptLiteStatus = makeEl('inline-prompt-lite-status', false);
+  const inlinePromptLiteBar = makeEl('inline-prompt-lite-bar', true);
+  const btnAiChoiceLite = makeEl('btn-ai-choice-lite', false);
+  const btnAiChoiceLocal = makeEl('btn-ai-choice-local', false);
+  const btnAiChoiceCloud = makeEl('btn-ai-choice-cloud', false);
+  const btnAiChoiceLater = makeEl('btn-ai-choice-later', false);
+  const btnAiChoiceLiteCancel = makeEl('btn-ai-choice-lite-cancel', true);
+  const btnInlinePromptSend = makeEl('btn-inline-prompt-send', false);
+  btnInlinePromptSend.disabled = true;
+  const statAi = makeEl('stat-ai', false);
+  const liteLocalStatus = makeEl('lite-local-status', false);
+  const diagramLocalStatus = makeEl('diagram-local-status', false);
+
+  const config = opts.config || {
+    general: {},
+    text: { baseUrl: '', model: '', apiKey: '' }
+  };
+
+  let saveCount = 0;
+  let savedSnapshots = [];
+  let refreshStatusCount = 0;
+  let destinationUpdates = [];
+  const messages = [];
+  const installCalls = [];
+  let cancelCalls = 0;
+
+  const backend = {
+    installLiteAsync: opts.installLiteAsync !== undefined
+      ? opts.installLiteAsync
+      : async (reqId, model, token) => {
+          installCalls.push({ reqId, model, token });
+        },
+    cancelLiteInstall: async () => { cancelCalls++; }
+  };
+
+  const sandbox = {
+    config,
+    Date,
+    Math,
+    String,
+    Boolean,
+    document: {
+      getElementById: (id) => byId.get(id) || null,
+      get activeElement() { return activeElement; }
+    },
+    window: {
+      FirstRun,
+      backend,
+      StatusAI: null
+    },
+    TEXT_PROVIDER_PRESETS: {
+      'syki-lite': {
+        baseUrl: 'syki-lite://local',
+        defaultModel: 'syki-lite-v5'
+      }
+    },
+    inlinePromptBar,
+    inlinePromptInput,
+    inlinePromptSetup,
+    btnInlinePromptSetup,
+    inlinePromptChoice,
+    btnInlinePromptSend,
+    liteDownloading: false,
+    liteInstallReqId: '',
+    liteInstallFromAskBar: false,
+    isAskBarOpen: () => !inlinePromptBar.classList.contains('hidden'),
+    isCloudEndpoint: (cfg) => {
+      const u = String((cfg && cfg.baseUrl) || '').toLowerCase();
+      return u.startsWith('https://');
+    },
+    t: (key, vars) => (vars ? `${key}:${JSON.stringify(vars)}` : key),
+    showMessage: (msg, ms) => messages.push({ msg, ms }),
+    savePersistentConfig: () => {
+      saveCount++;
+      savedSnapshots.push(JSON.parse(JSON.stringify(config)));
+    },
+    updateAskDestination: (show) => destinationUpdates.push(show),
+    invalidateLocalAiCapabilitiesCache: () => {},
+    clearLocalModelFeedback: () => {},
+    renderLocalModelFeedbackError: (_id, err) => ({ message: String(err && err.message ? err.message : err) }),
+    formatStructuredBackendError: (err) => ({ message: String(err && err.message ? err.message : err) }),
+    refreshLiteLocalUi: () => {},
+    refreshDiagramLocalUi: () => {},
+    openAiModelsSettings: () => {},
+    startLiteInstallFromSettings: () => {},
+    startDiagramInstallFromSettings: () => {}
+  };
+
+  vm.createContext(sandbox);
+  vm.runInContext(IS_LLM_CONFIGURED_SRC, sandbox);
+  vm.runInContext(REFRESH_STATUS_AI_SRC, sandbox);
+  const origRefreshStatusAI = sandbox.refreshStatusAI;
+  sandbox.refreshStatusAI = function () {
+    refreshStatusCount++;
+    return origRefreshStatusAI();
+  };
+  vm.runInContext(SETUP_AND_CHOICE_HELPERS_SRC, sandbox);
+  vm.runInContext(CHOICE_HANDLERS_SRC, sandbox);
+  vm.runInContext(ON_LITE_INSTALL_SRC, sandbox);
+
+  return {
+    sandbox,
+    config,
+    els: {
+      inlinePromptBar,
+      inlinePromptInput,
+      inlinePromptSetup,
+      btnInlinePromptSetup,
+      inlinePromptChoice,
+      inlinePromptChoiceActions,
+      inlinePromptLiteProgress,
+      inlinePromptLiteStatus,
+      inlinePromptLiteBar,
+      btnAiChoiceLite,
+      btnAiChoiceLater,
+      btnAiChoiceLiteCancel,
+      btnInlinePromptSend,
+      statAi,
+      liteLocalStatus,
+      diagramLocalStatus
+    },
+    get activeElement() { return activeElement; },
+    get saveCount() { return saveCount; },
+    get savedSnapshots() { return savedSnapshots; },
+    get refreshStatusCount() { return refreshStatusCount; },
+    get destinationUpdates() { return destinationUpdates; },
+    get installCalls() { return installCalls; },
+    get cancelCalls() { return cancelCalls; },
+    get messages() { return messages; }
+  };
+}
+
+(async () => {
+  // 1. Clicking Later hides #inline-prompt-choice, reveals #inline-prompt-setup, disables Run, and focuses #btn-inline-prompt-setup
+  {
+    const h = createHarness();
+    h.els.btnAiChoiceLater.onclick();
+
+    assert.equal(h.els.inlinePromptChoice.classList.contains('hidden'), true, 'choice banner hidden after Later');
+    assert.equal(h.els.inlinePromptSetup.classList.contains('hidden'), false, 'setup banner shown after Later');
+    assert.equal(h.els.btnInlinePromptSend.disabled, true, 'Run remains disabled after Later');
+    assert.equal(h.activeElement, h.els.btnInlinePromptSetup, 'Set up button receives focus after Later');
+    assert.equal(h.saveCount, 0, 'Later does not persist config');
+    assert.equal(h.config.general.aiChoiceMade, undefined, 'Later does not set aiChoiceMade');
+    console.log('PASS: Later reveals setup banner and focuses Set up button');
+  }
+
+  // 2. Starting syki-lite install does NOT persist config.text or aiChoiceMade; cancel leaves them unset and restores choice actions
+  {
+    const h = createHarness();
+    h.sandbox.refreshStatusAI();
+    assert.equal(h.els.statAi.textContent, 'statAiNotSet');
+
+    await h.els.btnAiChoiceLite.onclick();
+    assert.equal(h.installCalls.length, 1, 'installLiteAsync was called');
+    assert.equal(h.saveCount, 0, 'config is NOT saved when starting installLiteAsync');
+    assert.equal(h.config.text.baseUrl, '', 'config.text.baseUrl remains empty during download');
+    assert.equal(h.config.text.model, '', 'config.text.model remains empty during download');
+    assert.equal(h.config.general.aiChoiceMade, undefined, 'aiChoiceMade remains unset during download');
+    assert.equal(h.els.btnInlinePromptSend.disabled, true, 'Run disabled during download');
+    assert.equal(h.els.inlinePromptChoiceActions.classList.contains('hidden'), true, 'choice actions hidden while downloading');
+    assert.equal(h.els.inlinePromptLiteProgress.classList.contains('hidden'), false, 'progress shown while downloading');
+
+    // Progress event
+    const reqId = h.installCalls[0].reqId;
+    h.sandbox.window.__onLiteInstall(reqId, 'model', 'progress', 50 * 1024 * 1024, 100 * 1024 * 1024, 'syki-lite-v5');
+    assert.equal(h.saveCount, 0, 'config still not saved during progress');
+
+    // Cancel event
+    const statusCallsBefore = h.refreshStatusCount;
+    h.sandbox.window.__onLiteInstall(reqId, 'model', 'canceled', 0, 0, '');
+    assert.equal(h.saveCount, 0, 'config still not saved on cancel');
+    assert.equal(h.config.text.baseUrl, '', 'config.text.baseUrl empty after cancel');
+    assert.equal(h.config.text.model, '', 'config.text.model empty after cancel');
+    assert.equal(Boolean(h.config.general.aiChoiceMade), false, 'aiChoiceMade false after cancel');
+    assert.equal(h.els.btnInlinePromptSend.disabled, true, 'Run stays disabled after cancel');
+    assert.equal(h.els.statAi.textContent, 'statAiNotSet', 'status bar stays on AI: not set up');
+    assert.ok(h.refreshStatusCount > statusCallsBefore, 'refreshStatusAI called on cancel');
+    assert.equal(h.els.inlinePromptChoice.classList.contains('hidden'), false, 'choice banner stays visible');
+    assert.equal(h.els.inlinePromptChoiceActions.classList.contains('hidden'), false, 'choice actions restored on cancel');
+    assert.equal(h.els.inlinePromptLiteProgress.classList.contains('hidden'), false, 'status message visible on cancel');
+    assert.equal(h.els.inlinePromptLiteStatus.textContent, 'aiChoiceLiteCanceled');
+    assert.equal(FirstRun.shouldOfferAiChoice(h.config.general, h.config.text), true, 'reopening Ask Bar still offers first-run choice');
+    console.log('PASS: Canceled syki-lite install leaves config unset and restores choice actions');
+  }
+
+  // 3. Failed syki-lite install (via __onLiteInstall error and via rejected installLiteAsync) leaves config unset and restores choice actions
+  {
+    const h = createHarness();
+    await h.els.btnAiChoiceLite.onclick();
+    const reqId = h.installCalls[0].reqId;
+    const statusCallsBefore = h.refreshStatusCount;
+
+    h.sandbox.window.__onLiteInstall(reqId, 'model', 'error', 0, 0, 'network timeout');
+    assert.equal(h.saveCount, 0, 'config not saved on error');
+    assert.equal(h.config.text.baseUrl, '', 'config.text.baseUrl empty on error');
+    assert.equal(Boolean(h.config.general.aiChoiceMade), false, 'aiChoiceMade false on error');
+    assert.equal(h.els.btnInlinePromptSend.disabled, true, 'Run stays disabled on error');
+    assert.equal(h.els.statAi.textContent, 'statAiNotSet', 'status bar stays on AI: not set up');
+    assert.ok(h.refreshStatusCount > statusCallsBefore, 'refreshStatusAI called on error');
+    assert.equal(h.els.inlinePromptChoiceActions.classList.contains('hidden'), false, 'choice actions restored on error');
+    assert.ok(h.els.inlinePromptLiteStatus.textContent.includes('network timeout'), 'error message shown');
+    assert.equal(FirstRun.shouldOfferAiChoice(h.config.general, h.config.text), true, 'first-run choice still offered on reopen');
+    console.log('PASS: Failed syki-lite install (__onLiteInstall error) leaves config unset and restores choice actions');
+  }
+
+  {
+    const h = createHarness({
+      installLiteAsync: async () => { throw new Error('spawn failed'); }
+    });
+    const statusCallsBefore = h.refreshStatusCount;
+    await h.els.btnAiChoiceLite.onclick();
+    assert.equal(h.saveCount, 0, 'config not saved when installLiteAsync throws');
+    assert.equal(h.config.text.baseUrl, '', 'config.text.baseUrl empty when installLiteAsync throws');
+    assert.equal(Boolean(h.config.general.aiChoiceMade), false, 'aiChoiceMade false when installLiteAsync throws');
+    assert.equal(h.els.btnInlinePromptSend.disabled, true, 'Run stays disabled when installLiteAsync throws');
+    assert.equal(h.els.statAi.textContent, 'statAiNotSet', 'status bar stays on AI: not set up');
+    assert.ok(h.refreshStatusCount > statusCallsBefore, 'refreshStatusAI called when installLiteAsync throws');
+    assert.equal(h.els.inlinePromptChoiceActions.classList.contains('hidden'), false, 'choice actions restored when installLiteAsync throws');
+    assert.ok(h.els.inlinePromptLiteStatus.textContent.includes('spawn failed'), 'error message shown');
+    console.log('PASS: Rejected installLiteAsync leaves config unset and restores choice actions');
+  }
+
+  // 4. Completed syki-lite install atomically commits config.text, aiChoiceMade, enables Run, updates status bar to local, and focuses input
+  {
+    const h = createHarness();
+    await h.els.btnAiChoiceLite.onclick();
+    const reqId = h.installCalls[0].reqId;
+
+    h.sandbox.window.__onLiteInstall(reqId, 'done', 'completed', 100, 100, 'syki-lite-v5');
+    assert.equal(h.saveCount, 1, 'savePersistentConfig called once on completion');
+    assert.equal(h.config.text.baseUrl, 'syki-lite://local');
+    assert.equal(h.config.text.model, 'syki-lite-v5');
+    assert.equal(h.config.text.apiKey, '');
+    assert.equal(h.config.general.aiChoiceMade, true);
+    assert.equal(h.els.btnInlinePromptSend.disabled, false, 'Run enabled after completion');
+    assert.equal(h.els.inlinePromptChoice.classList.contains('hidden'), true, 'choice banner hidden after completion');
+    assert.equal(h.els.inlinePromptSetup.classList.contains('hidden'), true, 'setup banner hidden after completion');
+    assert.equal(h.els.statAi.textContent, 'statAiLocal', 'status bar updated to AI: local');
+    assert.equal(h.activeElement, h.els.inlinePromptInput, 'Ask Bar input focused after completion');
+    console.log('PASS: Completed syki-lite install commits config and enables Ask Bar');
+  }
+
+  // 5. Settings downloads (syki-lite from Settings and syki-diagram) preserve existing config.text
+  {
+    const h = createHarness({
+      config: {
+        general: { aiChoiceMade: true },
+        text: { baseUrl: 'http://localhost:11434', model: 'qwen2.5:latest', apiKey: '' }
+      }
+    });
+    h.sandbox.liteDownloading = true;
+    h.sandbox.liteInstallReqId = 'lite_settings_1';
+    h.sandbox.liteInstallFromAskBar = false;
+    h.sandbox.window.__onLiteInstall('lite_settings_1', 'done', 'completed', 100, 100, 'syki-lite-v5');
+    assert.equal(h.saveCount, 0, 'Settings syki-lite install does not overwrite existing config.text');
+    assert.equal(h.config.text.baseUrl, 'http://localhost:11434');
+    assert.equal(h.config.text.model, 'qwen2.5:latest');
+
+    h.sandbox.liteDownloading = true;
+    h.sandbox.liteInstallReqId = 'diagram_settings_1';
+    h.sandbox.liteInstallFromAskBar = false;
+    h.sandbox.window.__onLiteInstall('diagram_settings_1', 'done', 'completed', 100, 100, 'syki-diagram');
+    assert.equal(h.saveCount, 0, 'Settings syki-diagram install does not overwrite existing config.text');
+    assert.equal(h.config.text.baseUrl, 'http://localhost:11434');
+    console.log('PASS: Settings syki-lite and syki-diagram flows preserved');
+  }
+
+  // 6. Source contract check for executeInlinePromptQuery revealing #inline-prompt-setup before focusing #btn-inline-prompt-setup
+  {
+    const execGuard = extractSlice(
+      APP_SRC,
+      'if (!ctx.onSubmit && !forceSykiDiagram && !isLlmConfigured(false)) {',
+      '// The offsets the bar took when it opened'
+    );
+    const setupIdx = execGuard.indexOf('setInlinePromptSetupState(true)');
+    const focusIdx = execGuard.indexOf('btnInlinePromptSetup.focus()');
+    assert.ok(setupIdx !== -1, 'executeInlinePromptQuery calls setInlinePromptSetupState(true)');
+    assert.ok(focusIdx !== -1, 'executeInlinePromptQuery calls btnInlinePromptSetup.focus()');
+    assert.ok(setupIdx < focusIdx, 'setInlinePromptSetupState(true) runs before btnInlinePromptSetup.focus()');
+    console.log('PASS: executeInlinePromptQuery reveals setup banner before focusing Set up button');
+  }
+
+  console.log('All ask_first_run_recovery tests passed.');
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

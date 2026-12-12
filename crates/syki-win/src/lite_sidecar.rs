@@ -16,7 +16,6 @@ use crate::rpc_dispatch::EventSender;
 
 pub const LITE_PRESET_BASE_URL: &str = "syki-lite://local";
 pub const LITE_HF_REPO_BASE: &str = "https://huggingface.co/youshinh/syki-lite/resolve/main";
-pub const LITE_DEFAULT_MODEL_SIZE: u64 = 2_280_000_000;
 
 pub const LITE_V5_MODEL_FILE: &str = "syki-lite-v5-qwen3-Q4_K_M.gguf";
 pub const LITE_V5_MODEL_SHA256: &str =
@@ -337,10 +336,6 @@ pub fn resolve_download_spec(model: &str) -> LiteModelDownloadSpec {
     }
 }
 
-pub fn resolve_download_filename(model: &str) -> &'static str {
-    resolve_download_spec(model).filename
-}
-
 fn resolve_hf_token(explicit_token: &str) -> Option<String> {
     let t = explicit_token.trim();
     if !t.is_empty() && t.starts_with("hf_") {
@@ -552,15 +547,15 @@ mod tests {
     #[test]
     fn download_filename_and_status_work() {
         assert_eq!(
-            resolve_download_filename("syki-lite-v5"),
+            resolve_download_spec("syki-lite-v5").filename,
             "syki-lite-v5-qwen3-Q4_K_M.gguf"
         );
         assert_eq!(
-            resolve_download_filename("syki-lite-v4"),
+            resolve_download_spec("syki-lite-v4").filename,
             "syki-lite-v4-Q4_K_M.gguf"
         );
         assert_eq!(
-            resolve_download_filename("syki-lite-v3"),
+            resolve_download_spec("syki-lite-v3").filename,
             "syki-lite-v3-Q4_K_M.gguf"
         );
         let st = get_lite_status(None);

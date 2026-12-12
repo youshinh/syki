@@ -309,8 +309,15 @@ body[data-print-pane="secondary"] #workspace #secondary-pane #secondary-preview-
 
 :is(#preview-pane, #secondary-preview-pane) .mermaid-tone-btn,
 :is(#preview-pane, #secondary-preview-pane) .mermaid-card button,
-:is(#preview-pane, #secondary-preview-pane) .mermaid-card-actions {
+:is(#preview-pane, #secondary-preview-pane) .mermaid-card-actions,
+:is(#preview-pane, #secondary-preview-pane) .mermaid-card-header,
+:is(#preview-pane, #secondary-preview-pane) .mermaid-style-popover {
   display: none !important;
+}
+
+:is(#preview-pane, #secondary-preview-pane) pre.mermaid-card .mermaid-card-body {
+  padding: 0 !important;
+  overflow: visible !important;
 }
 
 :is(#preview-pane, #secondary-preview-pane) .katex-block {

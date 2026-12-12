@@ -53,7 +53,10 @@
     const done = [];
     if (cards.length && global.mermaid && global.MermaidTone) {
       try {
-        global.mermaid.initialize(global.MermaidTone.mermaidConfig('light'));
+        const printStyleOpts = host && host.styleOpts && host.styleOpts.textStyle
+          ? { textStyle: host.styleOpts.textStyle }
+          : undefined;
+        global.mermaid.initialize(global.MermaidTone.mermaidConfig('light', null, 'paper', printStyleOpts));
         for (let i = 0; i < cards.length; i++) {
           try {
             const record = await lighten(cards[i], i);

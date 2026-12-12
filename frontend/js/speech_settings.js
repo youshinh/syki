@@ -76,6 +76,7 @@
   // The saved model id of each profile, used until its <select> has been filled from the backend's catalog (and kept when there is no
   // backend at all, so saving never wipes it).
   const savedModel = { realtime: '', batch: '' };
+  let savedThreads = 0;
   const installs = { runtime: null, 'model-rt': null, 'model-bt': null };
   const pendingRemovals = {};
 
@@ -108,7 +109,7 @@
         customUrl: get('cfg-speech-model-url' + sfx).trim(),
         customSha256: get('cfg-speech-model-sha' + sfx).trim(),
         language: get('cfg-speech-language').trim(),
-        threads: get('cfg-speech-threads'),
+        threads: savedThreads,
         prompt: get('cfg-speech-prompt').trim(),
         cloudFallback: checked('cfg-speech-cloud-fallback'),
         streaming: key === 'realtime' ? checked('cfg-speech-streaming-rt') : false,
@@ -144,7 +145,7 @@
     // the advanced options are shared; the batch profile's block is where a config saved before the profiles kept them
     const shared = profileOfConfig(voice, 'batch').whisper;
     set('cfg-speech-language', shared.language);
-    set('cfg-speech-threads', String(shared.threads));
+    savedThreads = shared.threads;
     set('cfg-speech-prompt', shared.prompt);
     const cf = $('cfg-speech-cloud-fallback');
     if (cf) cf.checked = shared.cloudFallback;
@@ -685,7 +686,7 @@
       on('btn-speech-model-cancel' + p.sfx, 'click', () => cancelInstall('model' + p.sfx));
       on('btn-speech-model-remove' + p.sfx, 'click', () => removePart('model' + p.sfx));
     });
-    ['cfg-speech-language', 'cfg-speech-threads'].forEach((id) => on(id, 'input', scheduleRefresh));
+    on('cfg-speech-language', 'input', scheduleRefresh);
     on('cfg-speech-cloud-fallback', 'change', updatePanelVisibility);
     on('btn-speech-runtime-install', 'click', () => startInstall('runtime'));
     on('btn-speech-runtime-cancel', 'click', () => cancelInstall('runtime'));

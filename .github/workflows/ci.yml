@@ -59,20 +59,20 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Rust Clippy Lint
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Rust Workspace Tests
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
 
       - name: PII Golden Tokenizer Contract
         shell: pwsh
         run: |
           $lines = Get-Content tools/pii/golden_tokenizer.jsonl | Where-Object { $_.Trim() -ne "" }
           if ($lines.Count -lt 20) { throw "golden_tokenizer.jsonl must have >= 20 cases, got $($lines.Count)" }
-          cargo test -p syki-win pii
+          cargo test --locked -p syki-win pii
 
       - name: Build Release Binaries
-        run: cargo build --release --workspace
+        run: cargo build --locked --release --workspace
 
       - name: Upload Release Binaries
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -95,19 +95,23 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "package_release.ps1 exited with $LASTEXITCODE" }
           $zip = Join-Path $outDir "syki-v$ver-windows-x64.zip"
           if (-not (Test-Path $zip)) { throw "Expected release zip not found: $zip" }
+          $sums = Join-Path $outDir "SHA256SUMS.txt"
+          if (-not (Test-Path $sums)) { throw "Expected checksums file not found: $sums" }
 
       - name: Upload Release Artifact
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-zip-${{ github.sha }}
-          path: dist-release/syki-v*.zip
+          path: |
+            dist-release/syki-v*.zip
+            dist-release/SHA256SUMS.txt
           if-no-files-found: error
 
   smoke-tests:
-    needs: build-and-test
     runs-on: windows-latest
     timeout-minutes: 15
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip ci]')
 
     steps:
       - name: Checkout
@@ -117,12 +121,6 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
-
-      - name: Download Release Binaries
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: release-bins-${{ github.sha }}
-          path: target/release
 
       - name: Smoke Tests
         shell: pwsh
@@ -280,6 +278,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      id-token: write
+      attestations: write
 
     steps:
       - name: Download Release Artifact
@@ -287,6 +287,39 @@ jobs:
         with:
           name: release-zip-${{ github.sha }}
           path: dist-release
+
+      - name: Verify Release Checksums
+        id: verify
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $ver = $tag.TrimStart('v')
+          $zipName = "syki-v$ver-windows-x64.zip"
+          $zip = Join-Path $PWD "dist-release\$zipName"
+          $sums = Join-Path $PWD "dist-release\SHA256SUMS.txt"
+          if (-not (Test-Path $zip)) { throw "Expected release zip not found: $zip" }
+          if (-not (Test-Path $sums)) { throw "Expected checksums file not found: $sums" }
+          $lines = @(Get-Content $sums | Where-Object { $_.Trim() -ne "" })
+          if ($lines.Count -ne 1) { throw "Expected 1 entry in SHA256SUMS.txt, got $($lines.Count)" }
+          if ($lines[0] -notmatch '^([0-9a-f]{64})  (.+)$') {
+            throw "Malformed SHA256SUMS.txt entry: $($lines[0])"
+          }
+          $expectedHash = $Matches[1]
+          $expectedFile = $Matches[2].Trim()
+          if ($expectedFile -ne $zipName) {
+            throw "SHA256SUMS.txt filename mismatch: expected '$zipName', got '$expectedFile'"
+          }
+          $actualHash = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualHash -ne $expectedHash) {
+            throw "SHA-256 mismatch for ${zipName}: expected $expectedHash, got $actualHash"
+          }
+          Write-Host "Verified SHA-256 for $zipName ($actualHash)"
+          "zip_path=dist-release/$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Attest Build Provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ steps.verify.outputs.zip_path }}
 
       - name: Publish GitHub Release on Tag
         shell: pwsh
@@ -296,12 +329,15 @@ jobs:
           $tag = $env:GITHUB_REF_NAME
           $ver = $tag.TrimStart('v')
           $zip = Join-Path $PWD "dist-release\syki-v$ver-windows-x64.zip"
+          $sums = Join-Path $PWD "dist-release\SHA256SUMS.txt"
           if (-not (Test-Path $zip)) { throw "Expected release zip not found: $zip" }
+          if (-not (Test-Path $sums)) { throw "Expected checksums file not found: $sums" }
           $exists = $true
           try { gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null | Out-Null } catch { $exists = $false }
           if ($LASTEXITCODE -ne 0) { $exists = $false }
           if ($exists) {
-            gh release upload $tag $zip --repo $env:GITHUB_REPOSITORY --clobber
+            gh release upload $tag $zip $sums --repo $env:GITHUB_REPOSITORY --clobber
           } else {
-            gh release create $tag $zip --repo $env:GITHUB_REPOSITORY --title "syki $tag" --generate-notes
+            gh release create $tag $zip $sums --repo $env:GITHUB_REPOSITORY --title "syki $tag" --generate-notes
           }
+          if ($LASTEXITCODE -ne 0) { throw "gh release publish failed with exit code $LASTEXITCODE" }

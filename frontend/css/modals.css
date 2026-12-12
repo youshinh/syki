@@ -324,6 +324,47 @@ details.ai-override-box > summary > span:first-child {
   padding-left: 8px;
 }
 
+.modal-body.is-search-empty > .settings-pane {
+  display: none !important;
+}
+
+.settings-search-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+  padding: 36px 20px;
+  margin: 12px 0;
+  border: 1px dashed var(--border-color);
+  border-radius: var(--radius-md, 8px);
+  background: var(--veil-03);
+}
+
+.settings-search-empty.hidden {
+  display: none;
+}
+
+.settings-search-empty-msg {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-main);
+  word-break: break-word;
+}
+
+.settings-search-empty-hint {
+  margin: 0 0 6px 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.settings-search-clear-btn {
+  padding: 6px 14px;
+  font-size: 12px;
+}
+
 /* AI Model Settings: Cognitive-friendly framing & tier tabs */
 .ai-frame-card {
   border: 1px solid var(--border-color);
@@ -393,6 +434,7 @@ details.ai-override-box > summary > span:first-child {
   margin-bottom: 12px;
 }
 .ai-tier-tab {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -405,6 +447,20 @@ details.ai-override-box > summary > span:first-child {
   cursor: pointer;
   text-align: left;
   transition: border-color 0.15s, background-color 0.15s;
+}
+.ai-tier-tab[data-match-count]::after {
+  content: attr(data-match-count);
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  padding: 0 6px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.5;
+  border-radius: 9px;
+  background: rgb(var(--accent-rgb) / 0.22);
+  color: var(--accent-label);
+  border: 1px solid rgb(var(--accent-rgb) / 0.45);
 }
 .ai-tier-tab:hover {
   border-color: var(--accent-color);
@@ -444,6 +500,36 @@ details.ai-override-box > summary > span:first-child {
   .ai-tier-tab-desc {
     white-space: normal;
     word-break: break-word;
+  }
+  #settings-modal .modal-header {
+    padding: 0 12px 0 14px;
+    gap: 8px;
+  }
+  #settings-modal .settings-search-bar {
+    padding: 8px 14px 10px;
+  }
+  .settings-tabs {
+    flex-wrap: wrap;
+    height: auto;
+    overflow-x: visible;
+    gap: 6px 14px;
+    padding: 8px 14px 6px;
+  }
+  .settings-tab-btn {
+    padding: 4px 0;
+    margin-bottom: 0;
+  }
+  #settings-modal .modal-body {
+    padding: 12px 14px 18px;
+  }
+  #settings-modal .form-row {
+    flex-direction: column;
+    gap: 12px !important;
+  }
+  #settings-modal .form-row > .form-group {
+    flex: none !important;
+    width: 100%;
+    min-width: 0;
   }
 }
 

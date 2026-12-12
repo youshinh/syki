@@ -80,4 +80,251 @@ const PP = require('./print_panel.js');
   assert.ok(!src.includes("createElement('embed')"), 'print_panel.js must not use <embed> (blocked by object-src none)');
 }
 
-console.log('print_panel tests passed');
+(function testFullWidthNormalizationAndPageRangeParsing() {
+  assert.strictEqual(PP.normalizePagesInput('１－３、５'), '1-3,5');
+  assert.strictEqual(PP.normalizePagesInput('１ー３，　５'), '1-3, 5');
+  assert.strictEqual(PP.normalizePagesInput('1〜3, 5–7'), '1-3, 5-7');
+  assert.deepStrictEqual(PP.parsePages(''), { valid: true, value: '' });
+  assert.deepStrictEqual(PP.parsePages('   '), { valid: true, value: '' });
+  assert.deepStrictEqual(PP.parsePages('1-3, 5'), { valid: true, value: '1-3, 5' });
+  assert.deepStrictEqual(PP.parsePages('１－３、５'), { valid: true, value: '1-3, 5' });
+  assert.deepStrictEqual(PP.parsePages('1ー3, 5〜7, 9–10'), { valid: true, value: '1-3, 5-7, 9-10' });
+  assert.deepStrictEqual(PP.parsePages('2-2'), { valid: true, value: '2-2' });
+  assert.deepStrictEqual(PP.parsePages('1-'), { valid: false, value: '' });
+  assert.deepStrictEqual(PP.parsePages('1-3, '), { valid: false, value: '' });
+  assert.deepStrictEqual(PP.parsePages('5-3'), { valid: false, value: '' });
+  assert.deepStrictEqual(PP.parsePages('0'), { valid: false, value: '' });
+  assert.deepStrictEqual(PP.parsePages('0-2'), { valid: false, value: '' });
+  assert.deepStrictEqual(PP.parsePages('abc'), { valid: false, value: '' });
+  assert.deepStrictEqual(PP.parsePages('1 2'), { valid: false, value: '' });
+  assert.strictEqual(PP.normalize({ pages: '１－３、５' }).pages, '1-3, 5');
+  assert.strictEqual(PP.normalize({ pages: '5-3' }).pages, '');
+})();
+
+(function testDynamicPrintCssGeneration() {
+  const portrait = PP.buildDynamicPrintCss({ paper: 'a4', landscape: false, margin: 'normal', scale: 100 });
+  assert.ok(portrait.includes('@page { size: A4 portrait; margin: 20mm; }'), portrait);
+  assert.ok(portrait.includes('zoom: 1;'), portrait);
+
+  const landscapeNarrow = PP.buildDynamicPrintCss({ paper: 'letter', landscape: true, margin: 'narrow', scale: 125 });
+  assert.ok(landscapeNarrow.includes('@page { size: letter landscape; margin: 10mm; }'), landscapeNarrow);
+  assert.ok(landscapeNarrow.includes('zoom: 1.25;'), landscapeNarrow);
+
+  const b5Small = PP.buildDynamicPrintCss({ paper: 'b5', landscape: false, margin: 'narrow', scale: 75 });
+  assert.ok(b5Small.includes('@page { size: B5 portrait; margin: 10mm; }'), b5Small);
+  assert.ok(b5Small.includes('zoom: 0.75;'), b5Small);
+})();
+
+(async function testPanelValidationRetryAndDynamicCssLifecycle() {
+  function makeClassList(initial) {
+    const set = new Set(initial || []);
+    return {
+      add: (c) => set.add(c),
+      remove: (c) => set.delete(c),
+      toggle: (c, force) => {
+        if (force === undefined) {
+          if (set.has(c)) { set.delete(c); return false; }
+          set.add(c); return true;
+        }
+        if (force) set.add(c); else set.delete(c);
+        return !!force;
+      },
+      contains: (c) => set.has(c)
+    };
+  }
+
+  function makeEl(id, tag, classes) {
+    const attrs = {};
+    const el = {
+      id: id || '',
+      tagName: (tag || 'div').toUpperCase(),
+      classList: makeClassList(classes),
+      children: [],
+      parentNode: null,
+      textContent: '',
+      value: '',
+      checked: false,
+      disabled: false,
+      open: false,
+      clientWidth: 705,
+      onclick: null,
+      onchange: null,
+      oninput: null,
+      focus: () => {},
+      setAttribute: (k, v) => { attrs[k] = String(v); },
+      getAttribute: (k) => (k in attrs ? attrs[k] : null),
+      querySelectorAll: () => [],
+      appendChild: (child) => {
+        child.parentNode = el;
+        el.children.push(child);
+        if (child.id) byIdMap.set(child.id, child);
+        return child;
+      },
+      removeChild: (child) => {
+        const idx = el.children.indexOf(child);
+        if (idx >= 0) el.children.splice(idx, 1);
+        if (child.id && byIdMap.get(child.id) === child) byIdMap.delete(child.id);
+        child.parentNode = null;
+        return child;
+      }
+    };
+    if (id) byIdMap.set(id, el);
+    return el;
+  }
+
+  const byIdMap = new Map();
+  const head = makeEl('__head__', 'head');
+  const ids = [
+    ['print-modal', 'div', ['hidden']],
+    ['print-stage', 'div'],
+    ['print-status', 'div', ['hidden']],
+    ['print-error', 'div', ['hidden']],
+    ['print-error-heading', 'div'],
+    ['print-error-hint', 'p'],
+    ['print-error-details', 'details', ['hidden']],
+    ['print-error-detail', 'code'],
+    ['print-retry', 'button'],
+    ['print-paper', 'select'],
+    ['print-scale', 'select'],
+    ['print-pages', 'input'],
+    ['print-pages-error', 'small', ['hidden']],
+    ['print-header-footer', 'input'],
+    ['print-orientation', 'div'],
+    ['print-margin', 'div'],
+    ['print-summary', 'div'],
+    ['print-save', 'button'],
+    ['print-system', 'button'],
+    ['print-cancel', 'button'],
+    ['print-close', 'button']
+  ];
+  for (const [id, tag, cls] of ids) makeEl(id, tag, cls);
+
+  const listeners = new Map();
+  const prevDoc = global.document;
+  const prevAdd = global.addEventListener;
+  const prevRemove = global.removeEventListener;
+  const prevStorage = global.localStorage;
+  const storageMap = new Map();
+
+  global.localStorage = {
+    getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+    setItem: (k, v) => { storageMap.set(k, String(v)); }
+  };
+  global.document = {
+    head,
+    getElementById: (id) => byIdMap.get(id) || null,
+    createElement: (tag) => makeEl('', tag),
+    addEventListener: () => {},
+    removeEventListener: () => {}
+  };
+  global.addEventListener = (type, fn) => {
+    if (!listeners.has(type)) listeners.set(type, new Set());
+    listeners.get(type).add(fn);
+  };
+  global.removeEventListener = (type, fn) => {
+    if (listeners.has(type)) listeners.get(type).delete(fn);
+  };
+  function dispatchGlobal(type) {
+    if (!listeners.has(type)) return;
+    for (const fn of Array.from(listeners.get(type))) fn();
+  }
+
+  let previewCalls = [];
+  let shouldReject = false;
+  let sawStyleDuringSystemPrint = '';
+
+  const host = {
+    t: (k, params) => {
+      if (k === 'printFailed') return 'Failed: ' + (params && params.message);
+      if (k === 'printPageCount') return (params && params.n) + ' pages';
+      return k;
+    },
+    backend: {
+      printPreview: async (asked) => {
+        previewCalls.push(asked);
+        if (shouldReject) throw new Error('webview2 timeout');
+        return { url: 'data:application/pdf;base64,AA==', pages: 3 };
+      },
+      printPreviewClose: () => {}
+    },
+    note: () => ({ title: 'doc.md', path: '/tmp/doc.md' }),
+    prepare: async () => () => {},
+    systemPrint: () => {
+      const styleEl = byIdMap.get(PP.DYNAMIC_STYLE_ID);
+      sawStyleDuringSystemPrint = styleEl ? styleEl.textContent : '';
+    },
+    withNativeDialog: async (fn) => fn(),
+    showMessage: () => {},
+    onClose: () => {}
+  };
+
+  try {
+    await PP.open(host);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.strictEqual(previewCalls.length, 1, 'initial preview requested once');
+    assert.strictEqual(byIdMap.get('print-save').disabled, false);
+
+    // 1. Invalid range input preserves raw text, sets aria-invalid, pauses preview, disables Save
+    const pagesInput = byIdMap.get('print-pages');
+    pagesInput.value = '1-3, ';
+    pagesInput.oninput();
+    assert.strictEqual(pagesInput.value, '1-3, ', 'raw text must not be overwritten');
+    assert.strictEqual(pagesInput.getAttribute('aria-invalid'), 'true');
+    assert.strictEqual(byIdMap.get('print-pages-error').classList.contains('hidden'), false);
+    assert.strictEqual(byIdMap.get('print-save').disabled, true);
+    await new Promise((r) => setTimeout(r, 360));
+    assert.strictEqual(previewCalls.length, 1, 'invalid range must not trigger printPreview');
+
+    // 2. Full-width valid range preserves raw text in input and sends normalized ASCII to backend
+    pagesInput.value = '１－３、５';
+    pagesInput.oninput();
+    assert.strictEqual(pagesInput.value, '１－３、５', 'raw full-width input stays intact while typing');
+    assert.strictEqual(pagesInput.getAttribute('aria-invalid'), 'false');
+    assert.strictEqual(byIdMap.get('print-pages-error').classList.contains('hidden'), true);
+    await new Promise((r) => setTimeout(r, 360));
+    assert.strictEqual(previewCalls.length, 2);
+    assert.strictEqual(previewCalls[1].pages, '1-3, 5');
+    assert.strictEqual(byIdMap.get('print-save').disabled, false);
+
+    // 3. Preview rejection shows structured error panel and Retry re-runs refresh()
+    shouldReject = true;
+    byIdMap.get('print-scale').value = '125';
+    byIdMap.get('print-scale').onchange();
+    await new Promise((r) => setTimeout(r, 360));
+    assert.strictEqual(previewCalls.length, 3);
+    assert.strictEqual(byIdMap.get('print-error').classList.contains('hidden'), false);
+    assert.strictEqual(byIdMap.get('print-error-detail').textContent, 'Failed: webview2 timeout');
+    assert.strictEqual(byIdMap.get('print-save').disabled, true);
+
+    shouldReject = false;
+    byIdMap.get('print-retry').onclick();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.strictEqual(previewCalls.length, 4, 'clicking Retry re-runs refresh()');
+    assert.strictEqual(byIdMap.get('print-error').classList.contains('hidden'), true);
+    assert.strictEqual(byIdMap.get('print-save').disabled, false);
+
+    // 4. Dynamic print CSS injected before systemPrint and removed on afterprint
+    byIdMap.get('print-system').onclick();
+    assert.ok(sawStyleDuringSystemPrint.includes('@page { size: A4 portrait; margin: 20mm; }'));
+    assert.ok(sawStyleDuringSystemPrint.includes('zoom: 1.25;'));
+    assert.ok(byIdMap.get(PP.DYNAMIC_STYLE_ID), 'dynamic style remains until afterprint or close');
+    dispatchGlobal('afterprint');
+    assert.strictEqual(byIdMap.get(PP.DYNAMIC_STYLE_ID), undefined, 'afterprint removes dynamic style');
+
+    // 5. Closing modal also cleans up dynamic style if afterprint never fired
+    byIdMap.get('print-system').onclick();
+    assert.ok(byIdMap.get(PP.DYNAMIC_STYLE_ID));
+    byIdMap.get('print-close').onclick();
+    assert.strictEqual(byIdMap.get(PP.DYNAMIC_STYLE_ID), undefined, 'modal close removes dynamic style');
+
+    console.log('print_panel tests passed');
+  } finally {
+    global.document = prevDoc;
+    global.addEventListener = prevAdd;
+    global.removeEventListener = prevRemove;
+    global.localStorage = prevStorage;
+  }
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
