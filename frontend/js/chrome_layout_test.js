@@ -21,6 +21,7 @@ function makeDoc() {
   const byId = new Map();
   const doc = {
     mutations: 0,
+    activeElement: null,
     getElementById: (id) => byId.get(id) || null,
     createElement: (tag) => makeEl(tag),
     register(el) { byId.set(el.id, el); return el; }
@@ -35,6 +36,9 @@ function makeDoc() {
     if (opts.className) opts.className.split(' ').forEach((c) => el.classList.set.add(c));
     if (opts.title) el.attrs.title = opts.title;
     el.getAttribute = (k) => (k in el.attrs ? el.attrs[k] : null);
+    el.setAttribute = (k, v) => { el.attrs[k] = String(v); };
+    el.hasAttribute = (k) => k in el.attrs;
+    el.focus = () => { doc.activeElement = el; };
     el.appendChild = (child) => {
       if (child.parentNode) child.parentNode.children.splice(child.parentNode.children.indexOf(child), 1);
       child.parentNode = el; el.children.push(child); return child;
@@ -460,6 +464,138 @@ const dividerStates = (container, cls) => container.children.filter((c) => c.cla
   assert(!overflowBtn.classList.contains(CL.OVERFLOW_ACTIVE_CLASS), 'overflow trigger hides at 1280px');
   assert(toolbar.children.find((c) => c.id === 'btn-b').classList.contains('layout-hidden'), 'layout-hidden state is preserved across overflow recomputations');
   console.log('PASS: #btn-header-overflow dynamic overflow respects layout-hidden and viewport width');
+}
+
+// 17. Layout editor accessibility: <label for>, aria-hidden SVGs, item-scoped move names, focus restore, A11y.announce, and ARIA groups.
+{
+  fresh();
+  const { doc } = build();
+  const layout = { order: [], hidden: [] };
+  const host = doc.makeEl('div', 'host');
+  const announcements = [];
+  const mockA11y = {
+    announce(msg, politeness, d) { announcements.push({ msg, politeness, doc: d }); }
+  };
+  const enOpts = {
+    doc,
+    a11y: mockA11y,
+    labels: {
+      up: 'Move up',
+      down: 'Move down',
+      moveItemUp: 'Move {item} up',
+      moveItemDown: 'Move {item} down',
+      movedUp: 'Moved {item} up',
+      movedDown: 'Moved {item} down',
+      locked: 'Always shown'
+    }
+  };
+
+  CL.renderEditor('toolbar', host, layout, enOpts);
+  const rows = host.children.flatMap((g) => g.children);
+  const checkOf = (row) => row.children[0];
+  const iconOf = (row) => row.children[1];
+  const labelOf = (row) => row.children[2];
+  const upOf = (row) => row.children[3];
+  const downOf = (row) => row.children[4];
+
+  // Checkbox <-> <label for> pairing and unique IDs
+  const expectedIds = ['btn-a', 'btn-b', 'btn-c', 'btn-d', 'btn-settings', 'btn-help'];
+  const expectedNames = ['Open File', 'ファイルを開く', 'Split Editor Right', 'Mobile Drop (QR sync)', 'Settings', 'Help & Documentation'];
+  rows.forEach((row, idx) => {
+    const expectedCheckId = `layout-toolbar-${expectedIds[idx]}`;
+    assert.strictEqual(checkOf(row).id, expectedCheckId, 'checkbox id is prefixed with surface name');
+    assert.strictEqual(labelOf(row).tagName, 'LABEL', 'row label is a native <label>');
+    assert.strictEqual(labelOf(row).getAttribute('for'), expectedCheckId, '<label for> matches checkbox id');
+    assert.strictEqual(labelOf(row).htmlFor, expectedCheckId, 'label.htmlFor matches checkbox id');
+    assert.strictEqual(labelOf(row).textContent, expectedNames[idx]);
+    assert.strictEqual(iconOf(row).children[0].getAttribute('aria-hidden'), 'true', 'cloned decorative SVG is aria-hidden');
+    assert.strictEqual(upOf(row).getAttribute('aria-label'), `Move ${expectedNames[idx]} up`);
+    assert.strictEqual(upOf(row).title, `Move ${expectedNames[idx]} up`);
+    assert.strictEqual(downOf(row).getAttribute('aria-label'), `Move ${expectedNames[idx]} down`);
+    assert.strictEqual(downOf(row).title, `Move ${expectedNames[idx]} down`);
+    assert.strictEqual(upOf(row).hasAttribute('data-a11y-label'), false, 'hand-set aria-label must not set data-a11y-label');
+    assert.strictEqual(downOf(row).hasAttribute('data-a11y-label'), false, 'hand-set aria-label must not set data-a11y-label');
+  });
+
+  // Mid-group move: btn-a moves from index 0 -> 1 in [btn-a, btn-b, btn-c]; down arrow stays enabled and keeps focus
+  downOf(rows[0]).fire('click');
+  const rowsMid = host.children.flatMap((g) => g.children);
+  assert.strictEqual(labelOf(rowsMid[1]).textContent, 'Open File');
+  assert.strictEqual(doc.activeElement, downOf(rowsMid[1]), 'mid-group move keeps focus on the same arrow button');
+  assert.strictEqual(announcements.length, 1);
+  assert.deepStrictEqual(announcements[0], { msg: 'Moved Open File down', politeness: 'polite', doc });
+
+  // Group-edge move: btn-a moves from index 1 -> 2 (bottom edge); down arrow disables, focus falls back to opposite (up) arrow
+  downOf(rowsMid[1]).fire('click');
+  const rowsEdge = host.children.flatMap((g) => g.children);
+  assert.strictEqual(labelOf(rowsEdge[2]).textContent, 'Open File');
+  assert.strictEqual(downOf(rowsEdge[2]).disabled, true, 'down arrow is disabled at group bottom');
+  assert.strictEqual(doc.activeElement, upOf(rowsEdge[2]), 'boundary move focuses opposite enabled arrow');
+  assert.strictEqual(announcements.length, 2);
+  assert.deepStrictEqual(announcements[1], { msg: 'Moved Open File down', politeness: 'polite', doc });
+
+  // Move back up to top edge: index 2 -> 1 (retains up), then 1 -> 0 (falls back to down)
+  upOf(rowsEdge[2]).fire('click');
+  const rowsUpMid = host.children.flatMap((g) => g.children);
+  assert.strictEqual(doc.activeElement, upOf(rowsUpMid[1]), 'mid-group move up keeps focus on up arrow');
+  upOf(rowsUpMid[1]).fire('click');
+  const rowsTop = host.children.flatMap((g) => g.children);
+  assert.strictEqual(upOf(rowsTop[0]).disabled, true, 'up arrow is disabled at group top');
+  assert.strictEqual(doc.activeElement, downOf(rowsTop[0]), 'top-edge move focuses opposite enabled down arrow');
+  assert.strictEqual(announcements[announcements.length - 1].msg, 'Moved Open File up');
+
+  // Japanese templates & context surface prefix
+  const menuHost = doc.makeEl('div', 'menu-host');
+  const jaOpts = {
+    doc,
+    a11y: mockA11y,
+    labels: {
+      up: '上へ',
+      down: '下へ',
+      moveItemUp: '{item}を上へ移動',
+      moveItemDown: '{item}を下へ移動',
+      movedUp: '{item}を上へ移動しました',
+      movedDown: '{item}を下へ移動しました'
+    }
+  };
+  CL.renderEditor('context', menuHost, { order: [], hidden: [] }, jaOpts);
+  const ctxRows = menuHost.children.flatMap((g) => g.children);
+  assert.strictEqual(checkOf(ctxRows[0]).id, 'layout-context-ctx-1');
+  assert.strictEqual(labelOf(ctxRows[0]).getAttribute('for'), 'layout-context-ctx-1');
+  assert.strictEqual(upOf(ctxRows[0]).getAttribute('aria-label'), 'Undoを上へ移動');
+  assert.strictEqual(downOf(ctxRows[0]).getAttribute('aria-label'), 'Undoを下へ移動');
+
+  // Fallback formatter when templates are omitted
+  CL.renderEditor('context', menuHost, { order: [], hidden: [] }, { doc, labels: { up: 'Move up', down: 'Move down' } });
+  const fallbackRows = menuHost.children.flatMap((g) => g.children);
+  assert.strictEqual(upOf(fallbackRows[0]).getAttribute('aria-label'), 'Move up: Undo');
+  assert.strictEqual(downOf(fallbackRows[0]).getAttribute('aria-label'), 'Move down: Undo');
+
+  // Single-item group fallback: unlocked focuses checkbox; locked skips disabled checkbox
+  doc.activeElement = null;
+  CL.renderEditor('context', menuHost, { order: [], hidden: [] }, { doc }, { itemId: 'ctx-3', dir: 'up' });
+  const singleCtxRow = menuHost.children[1].children[0];
+  assert.strictEqual(doc.activeElement, checkOf(singleCtxRow), 'single-item unlocked group falls back to enabled checkbox');
+
+  const lockedDoc = makeDoc();
+  const lockedToolbar = lockedDoc.register(lockedDoc.makeEl('div', 'header-actions'));
+  const lockedBtn = lockedDoc.makeEl('button', 'btn-settings', { title: 'Settings' });
+  lockedToolbar.appendChild(lockedBtn);
+  lockedDoc.register(lockedBtn);
+  const lockedHost = lockedDoc.makeEl('div', 'locked-host');
+  CL.renderEditor('toolbar', lockedHost, { order: [], hidden: [] }, { doc: lockedDoc }, { itemId: 'btn-settings', dir: 'up' });
+  assert.strictEqual(lockedDoc.activeElement, null, 'single-item locked group does not focus disabled checkbox');
+
+  // settings-modal.html ARIA group contract
+  const fs = require('fs');
+  const path = require('path');
+  const modalHtml = fs.readFileSync(path.join(__dirname, '..', 'partials', 'settings-modal.html'), 'utf8');
+  assert.ok(/id="cfg-layout-toolbar-title"/.test(modalHtml), 'toolbar title heading has id');
+  assert.ok(/id="cfg-layout-toolbar"[^>]*role="group"[^>]*aria-labelledby="cfg-layout-toolbar-title"/.test(modalHtml), '#cfg-layout-toolbar has role=group and aria-labelledby');
+  assert.ok(/id="cfg-layout-context-title"/.test(modalHtml), 'context title heading has id');
+  assert.ok(/id="cfg-layout-context"[^>]*role="group"[^>]*aria-labelledby="cfg-layout-context-title"/.test(modalHtml), '#cfg-layout-context has role=group and aria-labelledby');
+
+  console.log('PASS: layout editor accessibility (labels, aria-hidden SVGs, move names, focus restore, announce, ARIA groups)');
 }
 
 console.log('\nAll chrome layout tests PASSED!');

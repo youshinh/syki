@@ -14496,7 +14496,17 @@ OUTPUT FORMAT:
     const layoutToolbarHostEl = getLayoutToolbarHostEl();
     const layoutContextHostEl = getLayoutContextHostEl();
     if (!layoutApi || !layoutToolbarHostEl || !layoutContextHostEl) return;
-    const opts = { labels: { up: t('layoutMoveUp'), down: t('layoutMoveDown'), locked: t('layoutAlwaysShown') } };
+    const opts = {
+      labels: {
+        up: t('layoutMoveUp'),
+        down: t('layoutMoveDown'),
+        moveItemUp: t('layoutMoveItemUp'),
+        moveItemDown: t('layoutMoveItemDown'),
+        movedUp: t('layoutMovedUp'),
+        movedDown: t('layoutMovedDown'),
+        locked: t('layoutAlwaysShown')
+      }
+    };
     layoutApi.renderEditor('toolbar', layoutToolbarHostEl, layoutApi.ensureLayout(config, 'toolbar'), opts);
     layoutApi.renderEditor('context', layoutContextHostEl, layoutApi.ensureLayout(config, 'context'), opts);
   }
