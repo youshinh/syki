@@ -22,5 +22,6 @@ pub mod quick_capture;
 pub mod rpc_dispatch;
 pub mod shell_pipe;
 pub mod speech;
+pub mod ui_locale;
 pub mod verified_download;
 pub mod webview_host;

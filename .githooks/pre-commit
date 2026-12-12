@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+if ! command -v node >/dev/null 2>&1; then
+  echo "pre-commit: error: 'node' was not found on PATH." >&2
+  echo "pre-commit: install Node.js 22+ (https://nodejs.org/) and ensure 'node' is on PATH before committing." >&2
+  exit 1
+fi
+
+echo "pre-commit: running static contract checks..."
+node evals/checks/static_contract.mjs
+
+echo "pre-commit: running JS unit tests..."
+node tools/run_js_tests.mjs

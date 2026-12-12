@@ -1,6 +1,9 @@
 // Unit tests for disk_sync.js: the fingerprint (shared vectors with pkg/textsig), the file's line ending, and the plan for a file seen
 // changed on disk. The behaviour in the real page (save refused, flagged tab, CRLF kept) is tests/smoke/66_file_changed_on_disk.mjs.
 const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
 const DS = require('./disk_sync.js');
 
 // The same vectors as pkg/textsig/textsig_test.go: the page and the Go side must agree on one text, or every save would be refused.
@@ -103,4 +106,309 @@ check('a 3.7 MB note is fingerprinted in well under half a second', () => {
   console.log(`      (3.7 MB: ${ms} ms)`);
 });
 
-console.log(`\ndisk_sync_test.js: ${passed} passed`);
+check('planExternalChange: clear when disk matches tabSig on a previously conflicted tab', () => {
+  const same = DS.sum('text');
+  const other = DS.sum('text changed elsewhere');
+  assert.strictEqual(DS.planExternalChange({ tabSig: same, diskSig: same, hasUnsavedText: true, diskConflict: true }), 'clear');
+  assert.strictEqual(DS.planExternalChange({ tabSig: same, diskSig: same, hasUnsavedText: false, diskConflict: true }), 'clear');
+  assert.strictEqual(DS.planExternalChange({ tabSig: same, diskSig: other, hasUnsavedText: true, diskConflict: true }), 'conflict');
+  assert.strictEqual(DS.planExternalChange({ tabSig: same, diskSig: other, hasUnsavedText: false, diskConflict: true }), 'reload');
+});
+
+const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+function extractSlice(source, startMarker, endMarker) {
+  const start = source.indexOf(startMarker);
+  assert.notStrictEqual(start, -1, `start marker not found: ${startMarker}`);
+  const end = source.indexOf(endMarker, start);
+  assert.notStrictEqual(end, -1, `end marker not found: ${endMarker}`);
+  return source.slice(start, end);
+}
+
+const windowRestoredSrc = extractSlice(
+  appSrc,
+  '  let windowRestoreVerifyTimer = null;',
+  '  window.__onNewTabRequested = function () {'
+);
+const reconcileSrc = extractSlice(appSrc, '  function reconcileWithDisk(', '  // slot_agent.js');
+const verifySrc = extractSlice(
+  appSrc,
+  '  let diskVerifyInFlight = false;',
+  '  // True when a tab holds text that is not in its file:'
+);
+
+function createDiskVerifyHarness(opts) {
+  const options = opts || {};
+  const tabs = options.tabs || [];
+  let sumCalls = 0;
+  let renderTabsCalls = 0;
+  const flaggedTabs = [];
+  const messages = [];
+  const adopted = [];
+  const timers = new Map();
+  let nextTimerId = 1;
+  let clearTimeoutCalls = 0;
+
+  const instrumentedDS = Object.assign({}, DS, {
+    sum(text) {
+      sumCalls++;
+      return DS.sum(text);
+    }
+  });
+
+  const winObj = {
+    DiskSync: instrumentedDS,
+    backend: options.backend || {},
+    refocusActiveEditor() {}
+  };
+
+  const ctx = {
+    tabs,
+    activeTabId: tabs[0] ? tabs[0].id : null,
+    secondaryTabId: null,
+    isSplitMode: false,
+    isPreviewMode: false,
+    editorEl: { value: tabs[0] ? tabs[0].content : '', selectionStart: 0, selectionEnd: 0 },
+    tabUndoHistory: null,
+    cachedLineCount: 0,
+    window: winObj,
+    setTimeout(fn, ms) {
+      const id = nextTimerId++;
+      timers.set(id, { fn, ms });
+      return id;
+    },
+    clearTimeout(id) {
+      clearTimeoutCalls++;
+      timers.delete(id);
+    },
+    getTab(id) { return tabs.find((t) => t.id === id) || null; },
+    tabHasUnsavedText(tab) { return !!tab.isDirty; },
+    rememberDiskText(tab, text) {
+      tab.diskSig = DS.sum(text);
+      tab.diskConflict = false;
+    },
+    adoptDiskText(tab, text) {
+      if (tab.content === text) return 'unchanged';
+      tab.content = text;
+      tab.diskSig = DS.sum(text);
+      tab.diskConflict = false;
+      adopted.push({ id: tab.id, text });
+      return 'refreshed';
+    },
+    flagDiskConflict(tab) {
+      if (tab.diskConflict) return;
+      tab.diskConflict = true;
+      renderTabsCalls++;
+      flaggedTabs.push(tab.id);
+    },
+    renderTabs() { renderTabsCalls++; },
+    updateLineNumbers() {},
+    updateStatusBar() {},
+    renderPreview() {},
+    updateSecondaryPane() {},
+    showMessage(msg) { messages.push(msg); },
+    t(key, params) { return `${key}:${JSON.stringify(params || {})}`; }
+  };
+
+  vm.runInNewContext(
+    `${windowRestoredSrc}\n${reconcileSrc}\n${verifySrc}\nthis.__api = { reconcileWithDisk, verifyRestoredTabsAgainstDisk, onWindowRestored: window.__onWindowRestored };`,
+    ctx
+  );
+
+  return {
+    api: ctx.__api,
+    timers,
+    flaggedTabs,
+    messages,
+    adopted,
+    getSumCalls: () => sumCalls,
+    getRenderTabsCalls: () => renderTabsCalls,
+    getClearTimeoutCalls: () => clearTimeoutCalls,
+    fireAllTimers() {
+      const list = Array.from(timers.entries());
+      timers.clear();
+      const out = [];
+      for (const [, entry] of list) out.push(entry.fn());
+      return out;
+    }
+  };
+}
+
+async function checkAsync(name, fn) {
+  await fn();
+  passed++;
+  console.log('PASS: ' + name);
+}
+
+(async () => {
+  await checkAsync('reconcileWithDisk prefers res.sig (0 DiskSync.sum calls) and falls back when absent', async () => {
+    const baseText = 'original note body';
+    const baseSig = DS.sum(baseText);
+    const otherSig = DS.sum('externally modified');
+
+    // 1. Unchanged with res.sig -> 'ignore', 0 DiskSync.sum calls
+    const tab1 = { id: 't1', path: 'C:\\a.md', content: baseText, diskSig: baseSig, isDirty: false, diskConflict: false };
+    const h1 = createDiskVerifyHarness({ tabs: [tab1] });
+    assert.strictEqual(h1.api.reconcileWithDisk(tab1, { content: baseText, sig: baseSig }), '');
+    assert.strictEqual(h1.getSumCalls(), 0, 'must not call DiskSync.sum when res.sig is provided');
+
+    // 2. Conflicted with res.sig -> 'conflict', 0 DiskSync.sum calls
+    const tab2 = { id: 't2', path: 'C:\\b.md', content: baseText, diskSig: baseSig, isDirty: true, diskConflict: false };
+    const h2 = createDiskVerifyHarness({ tabs: [tab2] });
+    assert.strictEqual(h2.api.reconcileWithDisk(tab2, { content: 'externally modified', sig: otherSig }), 'conflict');
+    assert.strictEqual(h2.getSumCalls(), 0, 'must not call DiskSync.sum on conflict when res.sig is provided');
+    assert.deepStrictEqual(h2.flaggedTabs, ['t2']);
+
+    // 3. Reverted conflict with res.sig -> 'clear', 0 DiskSync.sum calls
+    const tab3 = { id: 't3', path: 'C:\\c.md', content: baseText, diskSig: baseSig, isDirty: true, diskConflict: true };
+    const h3 = createDiskVerifyHarness({ tabs: [tab3] });
+    assert.strictEqual(h3.api.reconcileWithDisk(tab3, { content: baseText, sig: baseSig }), '');
+    assert.strictEqual(tab3.diskConflict, false);
+    assert.strictEqual(h3.getSumCalls(), 0);
+    assert.strictEqual(h3.getRenderTabsCalls(), 1);
+
+    // 4. Absent res.sig falls back to DiskSync.sum(res.content)
+    const tab4 = { id: 't4', path: 'C:\\d.md', content: baseText, diskSig: baseSig, isDirty: false, diskConflict: false };
+    const h4 = createDiskVerifyHarness({ tabs: [tab4] });
+    assert.strictEqual(h4.api.reconcileWithDisk(tab4, { content: 'new text' }), 'refreshed');
+    assert.strictEqual(h4.getSumCalls(), 1, 'must fall back to DiskSync.sum when res.sig is missing');
+  });
+
+  await checkAsync('verifyRestoredTabsAgainstDisk batches checkFilesDiskSig and fetches only reload tabs', async () => {
+    const unchangedText = 'same content';
+    const unchangedSig = DS.sum(unchangedText);
+    const updatedText = 'updated content on disk';
+    const updatedSig = DS.sum(updatedText);
+    const conflictSig = DS.sum('external conflict write');
+
+    const tabs = [
+      { id: 'scratch', title: 'scratch.md', path: '', content: 'unsaved', isDirty: true },
+      { id: 't-same', title: 'same.md', path: 'C:\\same.md', content: unchangedText, diskSig: unchangedSig, isDirty: false, diskConflict: false },
+      { id: 't-clear', title: 'clear.md', path: 'C:\\clear.md', content: unchangedText, diskSig: unchangedSig, isDirty: true, diskConflict: true },
+      { id: 't-reload', title: 'reload.md', path: 'C:\\reload.md', content: unchangedText, diskSig: unchangedSig, isDirty: false, diskConflict: false },
+      { id: 't-conflict', title: 'conflict.md', path: 'C:\\conflict.md', content: unchangedText, diskSig: unchangedSig, isDirty: true, diskConflict: false },
+      { id: 't-missing', title: 'missing.md', path: 'C:\\missing.md', content: unchangedText, diskSig: unchangedSig, isDirty: false, diskConflict: false }
+    ];
+
+    const batchCalls = [];
+    const readCalls = [];
+    const h = createDiskVerifyHarness({
+      tabs,
+      backend: {
+        async checkFilesDiskSig(paths) {
+          batchCalls.push(paths);
+          return [
+            { path: 'C:\\same.md', sig: unchangedSig, ok: true },
+            { path: 'C:\\clear.md', sig: unchangedSig, ok: true },
+            { path: 'C:\\reload.md', sig: updatedSig, ok: true },
+            { path: 'C:\\conflict.md', sig: conflictSig, ok: true },
+            { path: 'C:\\missing.md', sig: '', ok: false, error: 'not found' }
+          ];
+        },
+        async readFileByPath(p) {
+          readCalls.push(p);
+          return { path: p, content: updatedText, sig: updatedSig };
+        }
+      }
+    });
+
+    await h.api.verifyRestoredTabsAgainstDisk();
+    assert.strictEqual(batchCalls.length, 1, 'must send exactly 1 batch RPC');
+    assert.deepStrictEqual(batchCalls[0], ['C:\\same.md', 'C:\\clear.md', 'C:\\reload.md', 'C:\\conflict.md', 'C:\\missing.md']);
+    assert.deepStrictEqual(readCalls, ['C:\\reload.md'], 'must call readFileByPath ONLY for reload tabs');
+    assert.strictEqual(h.getSumCalls(), 0, '0 DiskSync.sum calls when res.sig is returned');
+    assert.strictEqual(tabs[2].diskConflict, false, 'clear plan must clear diskConflict');
+    assert.strictEqual(tabs[3].content, updatedText, 'reload plan must adopt disk text');
+    assert.deepStrictEqual(h.flaggedTabs, ['t-conflict'], 'conflict plan must flag unsaved tab');
+    assert.strictEqual(h.messages.length, 1);
+    assert.ok(h.messages[0].startsWith('diskChangedWhileClosed:'));
+  });
+
+  await checkAsync('verifyRestoredTabsAgainstDisk falls back to readFileByPath when checkFilesDiskSig is absent', async () => {
+    const oldText = 'v1';
+    const newText = 'v2';
+    const tabs = [
+      { id: 't1', title: 'one.md', path: 'C:\\one.md', content: oldText, diskSig: DS.sum(oldText), isDirty: false, diskConflict: false }
+    ];
+    const readCalls = [];
+    const h = createDiskVerifyHarness({
+      tabs,
+      backend: {
+        async readFileByPath(p) {
+          readCalls.push(p);
+          return { path: p, content: newText, sig: DS.sum(newText) };
+        }
+      }
+    });
+    await h.api.verifyRestoredTabsAgainstDisk();
+    assert.deepStrictEqual(readCalls, ['C:\\one.md']);
+    assert.strictEqual(tabs[0].content, newText);
+  });
+
+  await checkAsync('__onWindowRestored coalesces rapid timers and verifyRestoredTabsAgainstDisk prevents overlapping runs', async () => {
+    const body = 'stable text';
+    const sig = DS.sum(body);
+    const tabs = [
+      { id: 't1', title: 'a.md', path: 'C:\\a.md', content: body, diskSig: sig, isDirty: false, diskConflict: false }
+    ];
+
+    let active = 0;
+    let maxActive = 0;
+    let totalBatchCalls = 0;
+    const resolvers = [];
+
+    const h = createDiskVerifyHarness({
+      tabs,
+      backend: {
+        checkFilesDiskSig(paths) {
+          totalBatchCalls++;
+          active++;
+          if (active > maxActive) maxActive = active;
+          return new Promise((resolve) => {
+            resolvers.push(() => {
+              active--;
+              resolve(paths.map((p) => ({ path: p, sig, ok: true })));
+            });
+          });
+        }
+      }
+    });
+
+    // Rapid window activations coalesce to a single pending timer
+    h.api.onWindowRestored();
+    h.api.onWindowRestored();
+    h.api.onWindowRestored();
+    assert.strictEqual(h.timers.size, 1, 'rapid __onWindowRestored calls must coalesce to 1 timer');
+    assert.strictEqual(h.getClearTimeoutCalls(), 2, 'previous pending timers must be cleared');
+
+    // Fire the coalesced timer -> starts run #1
+    const run1Promises = h.fireAllTimers();
+    assert.strictEqual(totalBatchCalls, 1);
+    assert.strictEqual(maxActive, 1);
+
+    // While run #1 is in-flight, multiple triggers arrive (both via timer and direct call)
+    h.api.onWindowRestored();
+    h.fireAllTimers();
+    await h.api.verifyRestoredTabsAgainstDisk();
+    await h.api.verifyRestoredTabsAgainstDisk();
+    assert.strictEqual(totalBatchCalls, 1, 'must not start overlapping check while run #1 is in flight');
+    assert.strictEqual(maxActive, 1);
+
+    // Finish run #1 -> triggers exactly ONE trailing rerun (run #2)
+    resolvers.shift()();
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(totalBatchCalls, 2, 'coalesced in-flight triggers must produce exactly 1 trailing rerun');
+    assert.strictEqual(maxActive, 1, 'executions must never overlap');
+
+    // Finish run #2 -> no further reruns
+    resolvers.shift()();
+    await Promise.all(run1Promises);
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(totalBatchCalls, 2, 'no extra reruns after trailing check completes');
+    assert.strictEqual(maxActive, 1);
+  });
+
+  console.log(`\ndisk_sync_test.js: ${passed} passed`);
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

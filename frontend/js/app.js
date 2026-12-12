@@ -811,6 +811,19 @@
     if (headerOverflowMenu) {
       headerOverflowMenu.setAttribute('aria-label', t('headerMoreActionsTitle'));
     }
+    if (statOverflowBtn) {
+      statOverflowBtn.textContent = t('statOverflowBtn');
+    }
+    if (statusOverflowMenu) {
+      statusOverflowMenu.setAttribute('aria-label', t('statOverflowTitle'));
+      if (!statusOverflowMenu.classList.contains('hidden') && typeof renderStatusOverflowMenu === 'function') {
+        renderStatusOverflowMenu();
+      }
+    }
+    if (!bootInitializing && typeof refreshInlinePromptSuggestions === 'function') {
+      const curTabForAsk = typeof getActiveTab === 'function' ? getActiveTab() : null;
+      refreshInlinePromptSuggestions(curTabForAsk ? curTabForAsk.path : '');
+    }
     if (!bootInitializing && typeof recomputeHeaderOverflow === 'function') recomputeHeaderOverflow();
     if (!deferHiddenModals) {
       renderProviderDetectLine(); // Settings > AI Models "Protocol: ...", written once when the dialog opened
@@ -3242,6 +3255,7 @@
   };
 
   let windowRestoreVerifyTimer = null;
+
   window.__onWindowRestored = function () {
     window.refocusActiveEditor();
     if (typeof verifyRestoredTabsAgainstDisk === 'function') {
@@ -8645,15 +8659,23 @@
   }
 
   function renderAutosaveStatus() {
-    if (!statAutosave) return;
     const on = !!(config.general && config.general.autoSave);
     // A save that failed and has not worked since: "ON" would say the text is being kept (it is only in the tab and the session).
     const failed = tabs.some((tb) => tb.saveFailed && tb.isDirty);
-    statAutosave.textContent = failed ? t('statAutosaveFailed') : (on ? t('statAutosaveOn') : t('statAutosaveOff'));
-    statAutosave.title = failed ? t('statAutosaveFailedTooltip') : (on ? t('statAutosaveTooltip') : t('statAutosaveOffTooltip'));
-    statAutosave.style.opacity = on || failed ? '1' : '0.6';
-    statAutosave.classList.toggle('status-autosave-failed', failed);
-    statAutosave.setAttribute('aria-pressed', on ? 'true' : 'false');
+    if (statAutosave) {
+      statAutosave.textContent = failed ? t('statAutosaveFailed') : (on ? t('statAutosaveOn') : t('statAutosaveOff'));
+      statAutosave.title = failed ? t('statAutosaveFailedTooltip') : (on ? t('statAutosaveTooltip') : t('statAutosaveOffTooltip'));
+      statAutosave.style.opacity = on || failed ? '1' : '0.6';
+      statAutosave.classList.toggle('status-autosave-failed', failed);
+      statAutosave.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+    if (statOverflowBtn) {
+      statOverflowBtn.classList.toggle('status-autosave-failed', failed);
+      statOverflowBtn.title = failed ? t('statAutosaveFailedTooltip') : t('statOverflowTitle');
+    }
+    if (statusOverflowMenu && !statusOverflowMenu.classList.contains('hidden') && typeof renderStatusOverflowMenu === 'function') {
+      renderStatusOverflowMenu();
+    }
   }
 
   // The IME Guardian toggle: only in the Japanese UI. Words, look and pressed state follow the config.
@@ -10371,15 +10393,15 @@
   }
 
   const INLINE_REWRITE_PRESETS = [
-    { value: '/chat', label: 'チャット返信用 (Slack/Teams: 簡潔・口語調・迅速)', instruction: 'SlackやTeamsなどのビジネスチャット向けに、結論ファースト・簡潔・自然な口語調で書き直してください。' },
-    { value: '/email', label: 'ビジネスメール本文用 (敬語・礼儀・定型挨拶)', instruction: '社外・社内向けの丁寧なビジネスメールの文体として、適切な敬語・挨拶・用件・締めの構成で書き直してください。' },
-    { value: '/summary', label: '要約 (3箇条書き・重要エッセンス抽出)', instruction: '内容の最重要ポイントを3点以内の簡潔な箇条書きで要約してください。' },
-    { value: '/proofread', label: '文章校正・誤字脱字修正 (自然な日本語)', instruction: '元の文意やニュアンスを完全に保ったまま、誤字脱字・不自然な表現・助詞の重複を整えて自然な日本語に校正してください。' },
-    { value: '/polite', label: 'より丁寧な表現に書き直す', instruction: '相手に敬意と配慮が伝わる丁寧で柔らかな敬語表現に書き直してください。' },
-    { value: '/casual', label: 'フランク・親しみやすい表現に書き直す', instruction: '親しみやすく自然でフランクな口語表現に書き直してください。' },
-    { value: '/markdown', label: 'Markdown構造化 (見出し・箇条書き・表整形)', instruction: 'Markdownの見出し、箇条書き、必要に応じて表形式を用いて論理的で読みやすい構造に整理してください。' },
-    { value: '/translate-en', label: '英語に翻訳 (自然な英語・ビジネス英語)', instruction: '自然でこなれた英語（ビジネスシーンでも通用する表現）に翻訳してください。解説は不要です。' },
-    { value: '/translate-ja', label: '日本語に翻訳 (自然な日本語)', instruction: '自然で読みやすい日本語に翻訳してください。解説は不要です。' },
+    { value: '/chat', labelKey: 'askPresetChat', instruction: 'SlackやTeamsなどのビジネスチャット向けに、結論ファースト・簡潔・自然な口語調で書き直してください。' },
+    { value: '/email', labelKey: 'askPresetEmail', instruction: '社外・社内向けの丁寧なビジネスメールの文体として、適切な敬語・挨拶・用件・締めの構成で書き直してください。' },
+    { value: '/summary', labelKey: 'askPresetSummary', instruction: '内容の最重要ポイントを3点以内の簡潔な箇条書きで要約してください。' },
+    { value: '/proofread', labelKey: 'askPresetProofread', instruction: '元の文意やニュアンスを完全に保ったまま、誤字脱字・不自然な表現・助詞の重複を整えて自然な日本語に校正してください。' },
+    { value: '/polite', labelKey: 'askPresetPolite', instruction: '相手に敬意と配慮が伝わる丁寧で柔らかな敬語表現に書き直してください。' },
+    { value: '/casual', labelKey: 'askPresetCasual', instruction: '親しみやすく自然でフランクな口語表現に書き直してください。' },
+    { value: '/markdown', labelKey: 'askPresetMarkdown', instruction: 'Markdownの見出し、箇条書き、必要に応じて表形式を用いて論理的で読みやすい構造に整理してください。' },
+    { value: '/translate-en', labelKey: 'askPresetTranslateEn', instruction: '自然でこなれた英語（ビジネスシーンでも通用する表現）に翻訳してください。解説は不要です。' },
+    { value: '/translate-ja', labelKey: 'askPresetTranslateJa', instruction: '自然で読みやすい日本語に翻訳してください。解説は不要です。' },
   ];
 
   async function refreshInlinePromptSuggestions(filePath) {
@@ -10391,7 +10413,8 @@
     INLINE_REWRITE_PRESETS.forEach(p => {
       const opt = document.createElement('option');
       opt.value = p.value;
-      opt.textContent = p.label;
+      opt.setAttribute('data-i18n', p.labelKey);
+      opt.textContent = t(p.labelKey);
       datalist.appendChild(opt);
     });
 
@@ -10401,11 +10424,12 @@
         const raw = await window.backend.getAvailableSkillsJSON(filePath || '');
         const skills = raw ? JSON.parse(raw) : [];
         if (Array.isArray(skills)) {
+          const skillPrefix = t('askSkillPrefix');
           skills.forEach(s => {
             if (s && s.name && !INLINE_REWRITE_PRESETS.some(p => p.value === '/' + s.name)) {
               const opt = document.createElement('option');
               opt.value = '/' + s.name;
-              opt.textContent = `スキル: ${s.name}${s.description ? ' (' + s.description + ')' : ''}`;
+              opt.textContent = `${skillPrefix} ${s.name}${s.description ? ' (' + s.description + ')' : ''}`;
               datalist.appendChild(opt);
             }
           });
@@ -16926,14 +16950,16 @@ OUTPUT FORMAT:
   function renderStatusOverflowMenu() {
     if (!statusOverflowMenu) return;
     statusOverflowMenu.innerHTML = '';
+    statusOverflowMenu.setAttribute('aria-label', t('statOverflowTitle'));
 
-    const addToggleRow = (labelText, sourceBtn, getBtnLabel, onClick) => {
+    const addToggleRow = (labelText, sourceBtn, getBtnLabel, onClick, opts) => {
       if (!sourceBtn) return;
       const row = document.createElement('div');
       row.className = 'status-overflow-row';
       const label = document.createElement('span');
       label.className = 'status-overflow-label';
       const labelKey = (sourceBtn.id && String(sourceBtn.id).trim())
+        || (opts && opts.fallbackKey)
         || String(labelText || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
         || 'toggle';
       const labelId = `status-overflow-label-${labelKey}`;
@@ -16948,12 +16974,18 @@ OUTPUT FORMAT:
         btn.textContent = getBtnLabel();
         const pressed = sourceBtn.getAttribute('aria-pressed');
         if (pressed !== null) btn.setAttribute('aria-pressed', pressed);
+        if (sourceBtn.title) btn.setAttribute('title', sourceBtn.title);
+        if (opts && typeof opts.onSync === 'function') opts.onSync(btn);
       };
       syncBtn();
       btn.onclick = (e) => {
         e.stopPropagation();
-        onClick();
-        syncBtn();
+        const res = onClick();
+        if (res && typeof res.then === 'function') {
+          res.then(() => syncBtn());
+        } else {
+          syncBtn();
+        }
       };
       row.appendChild(label);
       row.appendChild(btn);
@@ -16963,10 +16995,11 @@ OUTPUT FORMAT:
     // High Contrast (shown only while active; Settings > Appearance is the primary toggle)
     if (statHighContrast && !statHighContrast.classList.contains('hidden')) {
       addToggleRow(
-        'High Contrast',
+        t('statOverflowHighContrast'),
         statHighContrast,
-        () => (statHighContrast.getAttribute('aria-pressed') === 'true' ? 'ON' : 'OFF'),
-        () => toggleHighContrast()
+        () => (statHighContrast.getAttribute('aria-pressed') === 'true' ? t('badgeOn') : t('badgeOff')),
+        () => toggleHighContrast(),
+        { fallbackKey: 'high-contrast' }
       );
     }
 
@@ -16977,7 +17010,7 @@ OUTPUT FORMAT:
       const label = document.createElement('span');
       label.className = 'status-overflow-label';
       label.id = 'status-overflow-label-zoom';
-      label.textContent = 'Zoom';
+      label.textContent = t('zoomPopoverLabel');
       const group = document.createElement('div');
       group.className = 'status-overflow-zoom-group';
       group.setAttribute('role', 'group');
@@ -16986,25 +17019,27 @@ OUTPUT FORMAT:
       const btnOut = document.createElement('button');
       btnOut.type = 'button';
       btnOut.className = 'status-overflow-action';
-      btnOut.setAttribute('aria-label', 'Zoom out');
+      btnOut.setAttribute('aria-label', t('zoomOutTitle'));
+      btnOut.setAttribute('title', t('zoomOutTitle'));
       btnOut.textContent = '−';
 
       const btnReset = document.createElement('button');
       btnReset.type = 'button';
       btnReset.className = 'status-overflow-action';
       btnReset.setAttribute('data-source-id', 'stat-zoom');
-      btnReset.setAttribute('title', 'Reset zoom to 100%');
+      btnReset.setAttribute('title', t('zoomResetTitle'));
 
       const btnIn = document.createElement('button');
       btnIn.type = 'button';
       btnIn.className = 'status-overflow-action';
-      btnIn.setAttribute('aria-label', 'Zoom in');
+      btnIn.setAttribute('aria-label', t('zoomInTitle'));
+      btnIn.setAttribute('title', t('zoomInTitle'));
       btnIn.textContent = '＋';
 
       const syncZoom = () => {
         const pct = (statZoom && statZoom.textContent) || '100%';
         btnReset.textContent = pct;
-        btnReset.setAttribute('aria-label', `${pct}, Reset zoom to 100%`);
+        btnReset.setAttribute('aria-label', t('statOverflowZoomResetAria', { pct }));
       };
       syncZoom();
       btnOut.onclick = (e) => { e.stopPropagation(); zoomOut(); syncZoom(); };
@@ -17022,29 +17057,60 @@ OUTPUT FORMAT:
     // IME Guardian (shown when enabled/available on platform)
     if (statIme && statIme.style.display !== 'none') {
       addToggleRow(
-        'IME',
+        t('statOverflowIme'),
         statIme,
-        () => (statIme.getAttribute('aria-pressed') === 'true' ? 'ON' : 'OFF'),
-        () => toggleIME()
+        () => (statIme.getAttribute('aria-pressed') === 'true' ? t('badgeOn') : t('badgeOff')),
+        () => toggleIME(),
+        { fallbackKey: 'ime' }
       );
     }
 
     // PII Masking (only for cloud AI endpoints)
     if (statPii && isCloudEndpoint(config && config.text)) {
       addToggleRow(
-        'PII Mask',
+        t('statOverflowPii'),
         statPii,
-        () => (statPii.getAttribute('aria-pressed') === 'true' ? 'ON' : 'OFF'),
-        () => togglePiiMask()
+        () => (statPii.getAttribute('aria-pressed') === 'true' ? t('badgeOn') : t('badgeOff')),
+        () => togglePiiMask(),
+        { fallbackKey: 'pii-mask' }
       );
     }
 
-    // Autosave
+    // Autosave (mirrors failed dirty-tab state and recovery click path from renderAutosaveStatus)
+    const hasFailedDirtyTab = () => typeof tabs !== 'undefined' && Array.isArray(tabs) && tabs.some((tb) => tb.saveFailed && tb.isDirty);
     addToggleRow(
-      'Autosave',
+      t('statOverflowAutosave'),
       statAutosave,
-      () => (statAutosave && statAutosave.getAttribute('aria-pressed') === 'true' ? 'ON' : 'OFF'),
-      () => toggleAutoSave()
+      () => (hasFailedDirtyTab()
+        ? t('statAutosaveFailed')
+        : (statAutosave && statAutosave.getAttribute('aria-pressed') === 'true' ? t('badgeOn') : t('badgeOff'))),
+      () => {
+        if (hasFailedDirtyTab() && typeof statusOverflowController !== 'undefined' && statusOverflowController) {
+          statusOverflowController.close({ focus: false });
+        }
+        return typeof handleAutosaveStatusClick === 'function' ? handleAutosaveStatusClick() : toggleAutoSave();
+      },
+      {
+        fallbackKey: 'autosave',
+        onSync: (btn) => {
+          const failed = hasFailedDirtyTab();
+          if (btn.classList) {
+            if (typeof btn.classList.toggle === 'function') {
+              btn.classList.toggle('status-autosave-failed', failed);
+            } else if (failed) {
+              btn.classList.add('status-autosave-failed');
+            } else {
+              btn.classList.remove('status-autosave-failed');
+            }
+          }
+          if (failed) {
+            btn.setAttribute('title', t('statAutosaveFailedTooltip'));
+          } else {
+            const on = statAutosave && statAutosave.getAttribute('aria-pressed') === 'true';
+            btn.setAttribute('title', on ? t('statAutosaveTooltip') : t('statAutosaveOffTooltip'));
+          }
+        }
+      }
     );
 
     // Encoding (UTF-8 / Shift_JIS)
@@ -17054,7 +17120,7 @@ OUTPUT FORMAT:
       const label = document.createElement('span');
       label.className = 'status-overflow-label';
       label.id = 'status-overflow-label-encoding';
-      label.textContent = 'Encoding';
+      label.textContent = t('encodingPopoverTitle');
       const group = document.createElement('div');
       group.className = 'status-overflow-zoom-group';
       group.setAttribute('role', 'group');
@@ -22428,47 +22494,95 @@ OUTPUT FORMAT:
   // sync client, another editor) would be written over by the next save of a tab that still shows the old text. After the first
   // paint, each file tab is checked against its file: one with nothing unsaved shows the new text, one with unsaved text is
   // flagged (autosave pauses, Ctrl+S asks). A file that is gone or unreadable leaves its tab as it is.
-  const DISK_VERIFY_CONCURRENCY = 4;
   let diskVerifyInFlight = false;
-  let diskVerifyPending = false;
+  let diskVerifyRerunPending = false;
+  const DISK_VERIFY_CONCURRENCY = 4;
+
+  async function runBoundedDiskReads(targets, refreshed) {
+    if (!targets.length || typeof window.backend.readFileByPath !== 'function') return;
+    let nextIdx = 0;
+    const workerCount = Math.min(DISK_VERIFY_CONCURRENCY, targets.length);
+    async function worker() {
+      while (nextIdx < targets.length) {
+        const tab = targets[nextIdx++];
+        if (!tab || getTab(tab.id) !== tab) continue;
+        let res = null;
+        try {
+          res = await window.backend.readFileByPath(tab.path);
+        } catch (e) {
+          continue;
+        }
+        if (getTab(tab.id) !== tab) continue;
+        if (reconcileWithDisk(tab, res) === 'refreshed') refreshed.push(tab);
+      }
+    }
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  }
+
+  async function runVerifyRestoredTabsAgainstDiskOnce() {
+    const fileTabs = tabs.filter((x) => x.path).slice(0, 30);
+    if (!fileTabs.length) return;
+    const refreshed = [];
+    if (typeof window.backend.checkFilesDiskSig === 'function') {
+      let entries = null;
+      try {
+        entries = await window.backend.checkFilesDiskSig(fileTabs.map((tab) => tab.path));
+      } catch (e) {
+        return;
+      }
+      if (!Array.isArray(entries)) return;
+      const reloadTargets = [];
+      for (let i = 0; i < fileTabs.length; i++) {
+        const tab = fileTabs[i];
+        const entry = entries[i];
+        if (!entry || !entry.ok || typeof entry.sig !== 'string' || !entry.sig) continue;
+        if (getTab(tab.id) !== tab) continue;
+        const plan = window.DiskSync.planExternalChange({
+          tabSig: tab.diskSig,
+          diskSig: entry.sig,
+          hasUnsavedText: tabHasUnsavedText(tab),
+          diskConflict: !!tab.diskConflict
+        });
+        if (plan === 'ignore') continue;
+        if (plan === 'clear') {
+          tab.diskConflict = false;
+          renderTabs();
+          continue;
+        }
+        if (plan === 'conflict') {
+          flagDiskConflict(tab);
+          continue;
+        }
+        if (plan === 'reload') {
+          reloadTargets.push(tab);
+        }
+      }
+      await runBoundedDiskReads(reloadTargets, refreshed);
+    } else {
+      await runBoundedDiskReads(fileTabs, refreshed);
+    }
+    if (refreshed.length === 1) showMessage(t('diskChangedWhileClosed', { title: refreshed[0].title || '' }), 5000);
+    else if (refreshed.length > 1) showMessage(t('diskChangedWhileClosedMany', { count: refreshed.length }), 5000);
+    if (refreshed.length) renderTabs();
+  }
 
   async function verifyRestoredTabsAgainstDisk() {
-    if (!window.DiskSync || !window.backend || !window.backend.readFileByPath) return;
+    if (!window.DiskSync || !window.backend) return;
+    const hasBatch = typeof window.backend.checkFilesDiskSig === 'function';
+    const hasRead = typeof window.backend.readFileByPath === 'function';
+    if (!hasBatch && !hasRead) return;
     if (diskVerifyInFlight) {
-      diskVerifyPending = true;
+      diskVerifyRerunPending = true;
       return;
     }
     diskVerifyInFlight = true;
     try {
       do {
-        diskVerifyPending = false;
-        const targets = tabs.filter((x) => x.path).slice(0, 30);
-        const refreshed = [];
-        let nextIdx = 0;
-        const workerCount = Math.min(DISK_VERIFY_CONCURRENCY, targets.length);
-        async function worker() {
-          while (nextIdx < targets.length) {
-            const tab = targets[nextIdx++];
-            if (!tab || getTab(tab.id) !== tab) continue;
-            let res = null;
-            try {
-              res = await window.backend.readFileByPath(tab.path);
-            } catch (e) {
-              continue;
-            }
-            if (getTab(tab.id) !== tab) continue;
-            if (reconcileWithDisk(tab, res) === 'refreshed') refreshed.push(tab);
-          }
-        }
-        if (workerCount > 0) {
-          await Promise.all(Array.from({ length: workerCount }, () => worker()));
-        }
-        if (refreshed.length === 1) showMessage(t('diskChangedWhileClosed', { title: refreshed[0].title || '' }), 5000);
-        else if (refreshed.length > 1) showMessage(t('diskChangedWhileClosedMany', { count: refreshed.length }), 5000);
-        if (refreshed.length) renderTabs();
-      } while (diskVerifyPending);
+        diskVerifyRerunPending = false;
+        await runVerifyRestoredTabsAgainstDiskOnce();
+      } while (diskVerifyRerunPending);
     } finally {
-      diskVerifyPending = false;
+      diskVerifyRerunPending = false;
       diskVerifyInFlight = false;
     }
   }

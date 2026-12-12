@@ -157,6 +157,54 @@ struct SemanticIndexStamp {
 }
 
 const MAX_CACHED_SEMANTIC_INDEXES: usize = 8;
+const MAX_CACHED_DISK_SIGS: usize = 128;
+const MAX_CHECK_FILES_DISK_SIG_BATCH: usize = 30;
+
+struct CachedDiskSig {
+    path_key: String,
+    stamp: FileStamp,
+    sig: String,
+}
+
+struct DiskSigCache {
+    entries: Vec<CachedDiskSig>,
+}
+
+impl DiskSigCache {
+    fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    fn get_and_touch(&mut self, path_key: &str, stamp: &FileStamp) -> Option<String> {
+        let pos = self
+            .entries
+            .iter()
+            .position(|e| e.path_key == path_key && e.stamp == *stamp)?;
+        let entry = self.entries.remove(pos);
+        let sig = entry.sig.clone();
+        self.entries.push(entry);
+        Some(sig)
+    }
+
+    fn insert(&mut self, path_key: String, stamp: FileStamp, sig: String) {
+        self.entries.retain(|e| e.path_key != path_key);
+        self.entries.push(CachedDiskSig {
+            path_key,
+            stamp,
+            sig,
+        });
+        while self.entries.len() > MAX_CACHED_DISK_SIGS {
+            self.entries.remove(0);
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
 
 struct CachedSemanticIndex {
     stamp: SemanticIndexStamp,
@@ -344,8 +392,11 @@ pub struct CoreState {
     policy: Arc<Mutex<PolicyDecisionEngine>>,
     llm_cancel: Arc<llm::LlmCancelRegistry>,
     semantic_index: Mutex<SemanticIndexCache>,
+    disk_sig_cache: Mutex<DiskSigCache>,
     #[cfg(test)]
     semantic_index_loads: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    disk_sig_reads: std::sync::atomic::AtomicUsize,
 }
 
 impl CoreState {
@@ -378,8 +429,80 @@ impl CoreState {
             policy: Arc::new(Mutex::new(PolicyDecisionEngine::new(trust_registry))),
             llm_cancel: Arc::new(llm::LlmCancelRegistry::new()),
             semantic_index: Mutex::new(SemanticIndexCache::new()),
+            disk_sig_cache: Mutex::new(DiskSigCache::new()),
             #[cfg(test)]
             semantic_index_loads: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            disk_sig_reads: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn check_file_disk_sig(&self, raw_path: &str) -> Value {
+        let trimmed = raw_path.trim();
+        if trimmed.is_empty() {
+            return json!({
+                "path": raw_path,
+                "sig": "",
+                "ok": false,
+                "error": "checkFilesDiskSig: missing path"
+            });
+        }
+        let p = Path::new(trimmed);
+        if let Err(e) = dialogs::validate_local_path(p) {
+            return json!({
+                "path": raw_path,
+                "sig": "",
+                "ok": false,
+                "error": e
+            });
+        }
+        let stamp = match std::fs::metadata(p) {
+            Ok(meta) => FileStamp {
+                len: meta.len(),
+                modified: meta.modified().ok(),
+            },
+            Err(e) => {
+                return json!({
+                    "path": raw_path,
+                    "sig": "",
+                    "ok": false,
+                    "error": format!("checkFilesDiskSig failed: {e}")
+                });
+            }
+        };
+        let path_key = normalize_path_key(p);
+        if stamp.modified.is_some() {
+            let mut guard = self.disk_sig_cache.lock().expect("disk_sig_cache mutex");
+            if let Some(sig) = guard.get_and_touch(&path_key, &stamp) {
+                return json!({
+                    "path": raw_path,
+                    "sig": sig,
+                    "ok": true
+                });
+            }
+        }
+        match NoteFileStore::read_note_content(p) {
+            Ok(content) => {
+                #[cfg(test)]
+                self.disk_sig_reads
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let sig = cyrb53_utf16_sig(&content);
+                if stamp.modified.is_some() {
+                    let mut guard = self.disk_sig_cache.lock().expect("disk_sig_cache mutex");
+                    guard.insert(path_key, stamp, sig.clone());
+                }
+                json!({
+                    "path": raw_path,
+                    "sig": sig,
+                    "ok": true
+                })
+            }
+            Err(e) => json!({
+                "path": raw_path,
+                "sig": "",
+                "ok": false,
+                "error": format!("checkFilesDiskSig failed: {e}")
+            }),
         }
     }
 
@@ -564,6 +687,10 @@ impl CoreState {
             .evaluate_rpc_plugin_run(plugin_id, command_id, expose_rpc)
     }
 
+    pub fn ui_locale(&self) -> crate::ui_locale::UiLocale {
+        crate::ui_locale::UiLocale::load_from_data_dir(&self.env.data_dir)
+    }
+
     pub fn set_event_sender(&self, sender: EventSender) {
         *self.event_sender.lock().unwrap_or_else(|e| e.into_inner()) = Some(sender);
     }
@@ -702,7 +829,7 @@ impl CoreState {
                 }
             }
 
-            "openFile" => match dialogs::pick_open_file(None, None) {
+            "openFile" => match dialogs::pick_open_file(None, None, self.ui_locale()) {
                 Ok(Some(path)) => match NoteFileStore::read_note(&path) {
                     Ok(loaded) => {
                         self.set_active_note_dir_from_file(&path);
@@ -775,6 +902,16 @@ impl CoreState {
                         )
                     }
                 }
+            }
+
+            "checkFilesDiskSig" => {
+                let paths = param_str_vec(&req.params, 0, "paths");
+                let mut results =
+                    Vec::with_capacity(paths.len().min(MAX_CHECK_FILES_DISK_SIG_BATCH));
+                for raw_path in paths.into_iter().take(MAX_CHECK_FILES_DISK_SIG_BATCH) {
+                    results.push(self.check_file_disk_sig(&raw_path));
+                }
+                RpcResponse::ok(&req.id, json!(results))
             }
 
             "saveFile" => {
@@ -1029,7 +1166,12 @@ impl CoreState {
                 let encoding =
                     param_str(&req.params, 1, "encoding").unwrap_or_else(|| "UTF-8".into());
                 let suggested = param_str(&req.params, 2, "suggestedPath");
-                match dialogs::pick_save_file(None, suggested.as_deref(), false) {
+                match dialogs::pick_save_file_with_kind(
+                    None,
+                    suggested.as_deref(),
+                    dialogs::SaveFileKind::Markdown,
+                    self.ui_locale(),
+                ) {
                     Ok(Some(path)) => match NoteFileStore::write_atomic(&path, &content, &encoding)
                     {
                         Ok(_) => {
@@ -1099,7 +1241,12 @@ impl CoreState {
             "exportPlainTextAs" => {
                 let content = param_str(&req.params, 0, "content").unwrap_or_default();
                 let suggested = param_str(&req.params, 1, "suggestedName");
-                match dialogs::pick_save_file(None, suggested.as_deref(), true) {
+                match dialogs::pick_save_file_with_kind(
+                    None,
+                    suggested.as_deref(),
+                    dialogs::SaveFileKind::PlainText,
+                    self.ui_locale(),
+                ) {
                     Ok(Some(path)) => match NoteFileStore::write_atomic(&path, &content, "UTF-8") {
                         Ok(_) => RpcResponse::ok(&req.id, save_result_json(&path, &content, false)),
                         Err(e) => RpcResponse::err(
@@ -1798,7 +1945,7 @@ impl CoreState {
 
             "printPickPdfPath" => {
                 let suggested = param_str(&req.params, 0, "suggestedName");
-                match printing::pick_pdf_save_path(suggested.as_deref()) {
+                match printing::pick_pdf_save_path(suggested.as_deref(), self.ui_locale()) {
                     Ok(Some(p)) => RpcResponse::ok(&req.id, json!(p.to_string_lossy())),
                     Ok(None) => RpcResponse::ok(&req.id, Value::Null),
                     Err(e) => RpcResponse::err(&req.id, e),
@@ -2608,7 +2755,7 @@ impl CoreState {
                     }
                 }
             }
-            "pickFilePath" => match dialogs::pick_open_file(None, None) {
+            "pickFilePath" => match dialogs::pick_open_file(None, None, self.ui_locale()) {
                 Ok(Some(p)) => RpcResponse::ok(&req.id, json!(p.to_string_lossy())),
                 Ok(None) => RpcResponse::ok(&req.id, Value::Null),
                 Err(e) => rpc_err_coded(&req.id, "FILE_DIALOG_FAILED", e),
@@ -4578,6 +4725,165 @@ mod tests {
     }
 
     #[test]
+    fn check_files_disk_sig_computes_sigs_isolates_errors_and_caches_by_stamp() {
+        let (root, state) = temp_env("check-files-disk-sig");
+        let notes_dir = root.join("notes");
+        std::fs::create_dir_all(&notes_dir).expect("mkdir notes");
+
+        let utf8_path = notes_dir.join("utf8.md");
+        let crlf_path = notes_dir.join("crlf.md");
+        let sjis_path = notes_dir.join("sjis.md");
+        let missing_path = notes_dir.join("missing.md");
+
+        let utf8_text = "# Hello\nWorld 日本語\n";
+        let crlf_text = "line1\r\nline2\r\n";
+        let sjis_text = "Shift_JIS メモ\n二行目";
+
+        std::fs::write(&utf8_path, utf8_text.as_bytes()).expect("write utf8");
+        std::fs::write(&crlf_path, crlf_text.as_bytes()).expect("write crlf");
+        std::fs::write(
+            &sjis_path,
+            NoteFileStore::encode_str(sjis_text, "Shift_JIS"),
+        )
+        .expect("write sjis");
+
+        let batch = vec![
+            utf8_path.to_string_lossy().to_string(),
+            crlf_path.to_string_lossy().to_string(),
+            sjis_path.to_string_lossy().to_string(),
+            missing_path.to_string_lossy().to_string(),
+            r"\\host\share\evil.md".to_string(),
+            String::new(),
+        ];
+
+        let active_dir_before = state
+            .active_note_dir
+            .lock()
+            .expect("active_note_dir mutex")
+            .clone();
+
+        let res1 = state.dispatch(&req("checkFilesDiskSig", json!([&batch])));
+        assert!(res1.ok, "batch RPC must succeed: {:?}", res1.error);
+        let items1 = res1
+            .result
+            .as_ref()
+            .and_then(Value::as_array)
+            .expect("result array");
+        assert_eq!(items1.len(), 6);
+
+        assert_eq!(items1[0]["ok"], json!(true));
+        assert_eq!(items1[0]["sig"], json!(cyrb53_utf16_sig(utf8_text)));
+        assert!(items1[0].get("content").is_none());
+
+        assert_eq!(items1[1]["ok"], json!(true));
+        assert_eq!(items1[1]["sig"], json!(cyrb53_utf16_sig(crlf_text)));
+        assert!(items1[1].get("content").is_none());
+
+        assert_eq!(items1[2]["ok"], json!(true));
+        assert_eq!(items1[2]["sig"], json!(cyrb53_utf16_sig(sjis_text)));
+
+        assert_eq!(items1[3]["ok"], json!(false));
+        assert_eq!(items1[4]["ok"], json!(false));
+        assert_eq!(items1[5]["ok"], json!(false));
+
+        // Background disk verification must not mutate active_note_dir.
+        let active_dir_after = state
+            .active_note_dir
+            .lock()
+            .expect("active_note_dir mutex")
+            .clone();
+        assert_eq!(active_dir_before, active_dir_after);
+
+        // Exactly 3 valid files were read on the first call.
+        assert_eq!(
+            state
+                .disk_sig_reads
+                .load(std::sync::atomic::Ordering::Relaxed),
+            3
+        );
+
+        // Second call with unchanged files hits FileStamp cache (0 additional reads).
+        let res2 = state.dispatch(&req("checkFilesDiskSig", json!([&batch])));
+        assert!(res2.ok);
+        let items2 = res2
+            .result
+            .as_ref()
+            .and_then(Value::as_array)
+            .expect("result array");
+        assert_eq!(items2[0]["sig"], json!(cyrb53_utf16_sig(utf8_text)));
+        assert_eq!(items2[1]["sig"], json!(cyrb53_utf16_sig(crlf_text)));
+        assert_eq!(items2[2]["sig"], json!(cyrb53_utf16_sig(sjis_text)));
+        assert_eq!(
+            state
+                .disk_sig_reads
+                .load(std::sync::atomic::Ordering::Relaxed),
+            3,
+            "unchanged files must hit FileStamp cache without re-reading"
+        );
+
+        // Modify one file (changing length so FileStamp always changes) -> only that file re-reads.
+        let updated_utf8 = "# Hello\nWorld 日本語 — modified!\n";
+        std::fs::write(&utf8_path, updated_utf8.as_bytes()).expect("rewrite utf8");
+        let res3 = state.dispatch(&req("checkFilesDiskSig", json!([&batch])));
+        assert!(res3.ok);
+        let items3 = res3
+            .result
+            .as_ref()
+            .and_then(Value::as_array)
+            .expect("result array");
+        assert_eq!(items3[0]["sig"], json!(cyrb53_utf16_sig(updated_utf8)));
+        assert_eq!(items3[1]["sig"], json!(cyrb53_utf16_sig(crlf_text)));
+        assert_eq!(items3[2]["sig"], json!(cyrb53_utf16_sig(sjis_text)));
+        assert_eq!(
+            state
+                .disk_sig_reads
+                .load(std::sync::atomic::Ordering::Relaxed),
+            4,
+            "only the modified file should trigger a re-read"
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn check_files_disk_sig_caps_batch_and_bounds_cache() {
+        let (root, state) = temp_env("check-files-disk-sig-bounds");
+        let notes_dir = root.join("notes");
+        std::fs::create_dir_all(&notes_dir).expect("mkdir notes");
+
+        let mut all_paths = Vec::with_capacity(140);
+        for i in 0..140 {
+            let p = notes_dir.join(format!("note_{i:03}.md"));
+            std::fs::write(&p, format!("note body {i}\n")).expect("write note");
+            all_paths.push(p.to_string_lossy().to_string());
+        }
+
+        // Single batch with >30 paths is capped at 30.
+        let res_over = state.dispatch(&req("checkFilesDiskSig", json!([&all_paths[..35]])));
+        assert!(res_over.ok);
+        let items_over = res_over
+            .result
+            .as_ref()
+            .and_then(Value::as_array)
+            .expect("result array");
+        assert_eq!(items_over.len(), MAX_CHECK_FILES_DISK_SIG_BATCH);
+
+        // Checking all 140 files across batches keeps cache bounded at MAX_CACHED_DISK_SIGS (128).
+        for chunk in all_paths.chunks(MAX_CHECK_FILES_DISK_SIG_BATCH) {
+            let res = state.dispatch(&req("checkFilesDiskSig", json!([chunk])));
+            assert!(res.ok);
+        }
+        let cache_len = state
+            .disk_sig_cache
+            .lock()
+            .expect("disk_sig_cache mutex")
+            .len();
+        assert_eq!(cache_len, MAX_CACHED_DISK_SIGS);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn scan_folder_entries_matches_read_note_and_is_faster_on_large_files() {
         let (root, _) = temp_env("scan-folder-large");
         let scan_dir = root.join("notes");
@@ -4692,6 +4998,7 @@ mod tests {
             "saveFileCheckedAsync",
             "saveFile",
             "readFileByPath",
+            "checkFilesDiskSig",
             "searchScraps",
             "ptyWrite",
             "ptyResize",
