@@ -370,6 +370,50 @@ details.ai-override-box > summary > span:first-child {
   justify-content: space-between;
   gap: 8px;
 }
+.ai-setup-intent-banner {
+  background: rgb(var(--accent-rgb) / 0.14);
+  border: 1px solid rgb(var(--accent-rgb) / 0.45);
+  border-radius: var(--radius-md, 6px);
+  padding: 7px 10px;
+  margin-bottom: 10px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-main);
+}
+.ai-setup-intent-banner.hidden {
+  display: none;
+}
+.ai-cloud-quick-picks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.ai-cloud-quick-picks.hidden {
+  display: none;
+}
+.ai-cloud-chip {
+  padding: 5px 10px;
+  border-radius: var(--radius-md, 6px);
+  font-size: 11px;
+  font-weight: 500;
+  border: 1px solid var(--border-color);
+  background: var(--bg-input);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: border-color 0.15s, background-color 0.15s, color 0.15s;
+}
+.ai-cloud-chip:hover {
+  border-color: var(--accent-color);
+  color: var(--text-main);
+}
+.ai-cloud-chip.active,
+.ai-cloud-chip[aria-pressed="true"] {
+  background: rgb(var(--accent-rgb) / 0.2);
+  border-color: var(--accent-color);
+  color: var(--text-main);
+}
 .ai-tier-tabs {
   display: grid;
   grid-template-columns: repeat(3, 1fr);

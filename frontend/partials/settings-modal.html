@@ -302,6 +302,13 @@
               <div class="ai-frame-title">
                 <span data-i18n="aiFrameConnection">1. 接続先（プロバイダ・APIキー）</span>
               </div>
+              <div id="ai-setup-intent-banner" class="ai-setup-intent-banner hidden" role="status" aria-live="polite"></div>
+              <div id="ai-cloud-quick-picks" class="ai-cloud-quick-picks hidden" role="group" data-i18n-aria-label="aiQuickPickAriaLabel" aria-label="Popular cloud providers">
+                <button type="button" class="ai-cloud-chip" data-provider="gemini" aria-pressed="false" data-i18n="aiQuickPickGemini">Google Gemini</button>
+                <button type="button" class="ai-cloud-chip" data-provider="openai" aria-pressed="false" data-i18n="aiQuickPickOpenAI">OpenAI</button>
+                <button type="button" class="ai-cloud-chip" data-provider="claude" aria-pressed="false" data-i18n="aiQuickPickClaude">Anthropic Claude</button>
+                <button type="button" class="ai-cloud-chip" data-provider="openrouter" aria-pressed="false" data-i18n="aiQuickPickOpenRouter">OpenRouter</button>
+              </div>
               <div class="form-group">
                 <label for="cfg-text-provider" data-i18n="textProviderLabel">プロバイダ:</label>
                 <div style="display: flex; gap: 8px;">
