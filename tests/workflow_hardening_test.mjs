@@ -5,9 +5,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   checkWorkflowNoInputInjection,
+  checkWorkflowPwshNativeErrorHandling,
   checkWorkflowShaPinnedActions,
   checkWorkflowTopLevelReadOnly,
   findInputInterpolationsInRun,
+  findUnguardedPwshNativeCommands,
   findUnpinnedUses,
   listWorkflowFiles,
   runWorkflowHardeningChecks,
@@ -23,6 +25,10 @@ const REPO_ROOT = path.resolve(HERE, '..');
   assert.ok(workflows.length >= 2, 'expected at least ci.yml and weekly-autotune.yml');
 
   const results = runWorkflowHardeningChecks(REPO_ROOT);
+  assert.ok(
+    'ci.workflows_pwsh_native_error_handling' in results,
+    'runWorkflowHardeningChecks must include ci.workflows_pwsh_native_error_handling'
+  );
   for (const [id, res] of Object.entries(results)) {
     assert.equal(res.ok, true, `${id} failed: ${res.detail}`);
   }
@@ -189,6 +195,130 @@ steps:
   assert.match(autotune, /ITERATIONS:\s*\$\{\{\s*github\.event\.inputs\.iterations\s*\}\}/);
   assert.match(autotune, /\$env:ROUNDS/);
   assert.match(autotune, /\$env:ITERATIONS/);
+}
+
+// 6. pwsh native command error handling lint catches piped & chained violations and allows safe/intentional patterns.
+{
+  const passingSteps = `
+jobs:
+  test:
+    steps:
+      - name: Strict preference enabled
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          node tools/perf/autotune_loop.mjs | Tee-Object -FilePath out.json
+          git status
+          git push
+
+      - name: Single trailing unpiped native command
+        shell: pwsh
+        run: |
+          $lines = Get-Content file.txt | Where-Object { $_.Trim() -ne "" }
+          cargo test -p syki-win pii
+
+      - name: Per-command LASTEXITCODE guards
+        shell: pwsh
+        run: |
+          node a.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Intentional LASTEXITCODE capture (Smoke Tests style)
+        shell: pwsh
+        run: |
+          node tests/smoke/run.mjs --json-out smoke-result.json
+          $ec = $LASTEXITCODE
+          if ($ec -ne 0 -and (Test-Path smoke-result.json)) {
+            Write-Host "::error::failed"
+          }
+          exit $ec
+
+      - name: Intentional probe and mutually exclusive terminal commands (Publish Release style)
+        shell: pwsh
+        run: |
+          $exists = $true
+          try { gh release view v1.0.0 2>$null | Out-Null } catch { $exists = $false }
+          if ($LASTEXITCODE -ne 0) { $exists = $false }
+          if ($exists) {
+            gh release upload v1.0.0 app.zip --clobber
+          } else {
+            gh release create v1.0.0 app.zip --generate-notes
+          }
+
+      - name: Non-pwsh bash step is ignored
+        shell: bash
+        run: |
+          node a.mjs | tee out.txt
+          git status
+          git push
+`;
+  assert.deepEqual(findUnguardedPwshNativeCommands(passingSteps), []);
+  assert.equal(
+    checkWorkflowPwshNativeErrorHandling([{ name: 'good.yml', content: passingSteps }]).ok,
+    true
+  );
+
+  const pipedViolation = `
+jobs:
+  test:
+    steps:
+      - name: Piped native command without guard
+        shell: pwsh
+        run: |
+          $evalJson = powershell -NoProfile -File evals/rust_and_perf_eval.ps1 | Out-String
+          $evalObj = $evalJson | ConvertFrom-Json
+      - name: Single-line piped native command
+        shell: pwsh
+        run: node tools/perf/autotune_loop.mjs | Tee-Object -FilePath out.json
+`;
+  const pipedHits = findUnguardedPwshNativeCommands(pipedViolation);
+  assert.equal(pipedHits.length, 2);
+  assert.match(pipedHits[0].reason, /piped native command 'powershell'/);
+  assert.match(pipedHits[1].reason, /piped native command 'node'/);
+  const pipedCheck = checkWorkflowPwshNativeErrorHandling([
+    { name: 'piped.yml', content: pipedViolation },
+  ]);
+  assert.equal(pipedCheck.ok, false);
+  assert.match(pipedCheck.detail, /piped\.yml:L\d+/);
+
+  const chainedViolation = `
+jobs:
+  test:
+    steps:
+      - name: Chained git commands without guard
+        shell: pwsh
+        run: |
+          git config user.name "bot"
+          git add file.txt
+          git commit -m "update"
+          git push
+`;
+  const chainedHits = findUnguardedPwshNativeCommands(chainedViolation);
+  assert.equal(chainedHits.length, 3);
+  assert.match(chainedHits[0].reason, /non-terminal native command 'git'/);
+  assert.equal(
+    checkWorkflowPwshNativeErrorHandling([{ name: 'chained.yml', content: chainedViolation }]).ok,
+    false
+  );
+
+  const nativeBeforeCmdletViolation = `
+jobs:
+  test:
+    steps:
+      - name: Native command followed by cmdlet
+        shell: pwsh
+        run: |
+          $changed = git diff --name-only config/perf_params.json
+          if ($changed) {
+            "improved=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
+`;
+  const beforeCmdletHits = findUnguardedPwshNativeCommands(nativeBeforeCmdletViolation);
+  assert.equal(beforeCmdletHits.length, 1);
+  assert.match(beforeCmdletHits[0].reason, /non-terminal native command 'git'/);
 }
 
 console.log('workflow_hardening_test.mjs: all assertions passed');

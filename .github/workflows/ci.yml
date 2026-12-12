@@ -168,8 +168,11 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           try {
             $evalJson = powershell -NoProfile -ExecutionPolicy Bypass -File evals/rust_and_perf_eval.ps1 -Json -SkipCargoTest | Out-String
+            if ($LASTEXITCODE -ne 0) { throw "rust_and_perf_eval.ps1 exited with $LASTEXITCODE" }
             $evalObj = $evalJson | ConvertFrom-Json
             Write-Host "CLI cold start (informational): $($evalObj.checks.'cli.cold_start_ms'.detail)"
             foreach ($gate in @(
@@ -253,10 +256,12 @@ jobs:
       - name: Commit Perf History on Deploy
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git fetch origin main 2>$null
-          git checkout origin/main -- docs/perf-history.jsonl docs/PERF_HISTORY.md docs/autotune-history.jsonl docs/AUTOTUNE_HISTORY.md 2>$null
+          try { git fetch origin main 2>$null } catch {}
+          try { git checkout origin/main -- docs/perf-history.jsonl docs/PERF_HISTORY.md docs/autotune-history.jsonl docs/AUTOTUNE_HISTORY.md 2>$null } catch {}
           node tools/perf/record_perf_history.mjs --in perf-artifacts/perf-latest.json --jsonl docs/perf-history.jsonl --md docs/PERF_HISTORY.md --summary "$env:GITHUB_STEP_SUMMARY"
           if ($LASTEXITCODE -ne 0) { throw "record_perf_history.mjs exited with $LASTEXITCODE" }
           node tools/perf/record_autotune_history.mjs --in perf-artifacts/autotune-latest.json --jsonl docs/autotune-history.jsonl --md docs/AUTOTUNE_HISTORY.md --summary "$env:GITHUB_STEP_SUMMARY"
