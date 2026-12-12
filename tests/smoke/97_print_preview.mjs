@@ -109,8 +109,8 @@ export default {
       assert.equal(await css('#preview-pane', 'contentVisibility'), 'visible');
       assert.equal(await css('#preview-pane img', 'maxWidth'), '100%', 'a picture is never wider than the page');
       assert.equal(await css('#preview-pane pre.mermaid-card', 'backgroundColor'), 'rgb(255, 255, 255)', 'a diagram sits on white');
-      // (the light drawing has no tone button of its own: the dark one is set aside until the panel is closed)
-      assert.equal(await s.ev("document.querySelectorAll('#preview-pane .mermaid-tone-btn').length"), 0, 'no tone button on the printed diagram');
+      // (the light drawing has no card header of its own: the dark one is set aside until the panel is closed)
+      assert.equal(await s.ev("document.querySelectorAll('#preview-pane .mermaid-card-header').length"), 0, 'no card header on the printed diagram');
       const pre = await s.ev("(function () { var p = document.querySelector('#preview-pane pre:not(.mermaid-card)'); var c = getComputedStyle(p); return { ws: c.whiteSpace, ov: c.overflow }; })()");
       assert.equal(pre.ws, 'pre-wrap', 'code wraps on paper');
       assert.equal(pre.ov, 'visible');
@@ -135,7 +135,7 @@ export default {
     await click(s, 'print-cancel');
     assert.equal(await panelShown(), false);
     assert.equal(await tones(), 'dark', 'the diagram is back in its tone');
-    assert.equal(await s.ev("document.querySelectorAll('#preview-pane pre.mermaid-card .mermaid-tone-btn').length"), 1, 'with its own tone button');
+    assert.equal(await s.ev("document.querySelectorAll('#preview-pane pre.mermaid-card .mermaid-style-btn').length"), 1, 'with its own style button');
     assert.equal(await s.ev("document.querySelectorAll('#print-stage iframe.print-embed').length"), 0, 'the viewer is taken out of the page');
     assert.equal(await calls('printPreviewClose'), 1, 'the backend forgot the PDF');
     assert.equal(await s.ev("document.getElementById('btn-preview-print').disabled"), false);

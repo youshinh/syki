@@ -47,7 +47,7 @@ jobs:
           node-version: "22"
 
       - name: Build Release Binaries
-        run: cargo build --release --bins
+        run: cargo build --locked --release --bins
 
       - name: Run Zero-Token Autotune Loop
         shell: pwsh
@@ -86,7 +86,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tools/run_js_tests.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --workspace
+          cargo test --locked --workspace
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tests/smoke/run.mjs --jobs 1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

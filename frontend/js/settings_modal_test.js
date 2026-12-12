@@ -46,8 +46,6 @@ function makeEl(initialClasses = []) {
     tabBtnTools: makeEl(),
     tabBtnShortcuts: makeEl(),
     paneGeneral: makeEl(['hidden']),
-    paneText: makeEl(),
-    paneImage: makeEl(),
     paneModel: makeEl(['hidden']),
     paneMedia: makeEl(['hidden']),
     paneTools: makeEl(['hidden']),

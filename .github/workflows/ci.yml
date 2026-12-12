@@ -58,20 +58,20 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Rust Clippy Lint
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Rust Workspace Tests
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
 
       - name: PII Golden Tokenizer Contract
         shell: pwsh
         run: |
           $lines = Get-Content tools/pii/golden_tokenizer.jsonl | Where-Object { $_.Trim() -ne "" }
           if ($lines.Count -lt 20) { throw "golden_tokenizer.jsonl must have >= 20 cases, got $($lines.Count)" }
-          cargo test -p syki-win pii
+          cargo test --locked -p syki-win pii
 
       - name: Build Release Binaries
-        run: cargo build --release --workspace
+        run: cargo build --locked --release --workspace
 
       - name: Upload Release Binaries
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

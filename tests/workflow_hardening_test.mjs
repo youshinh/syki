@@ -4,10 +4,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  checkWorkflowCargoLocked,
   checkWorkflowNoInputInjection,
   checkWorkflowShaPinnedActions,
   checkWorkflowTopLevelReadOnly,
   findInputInterpolationsInRun,
+  findUnlockedCargoCommands,
   findUnpinnedUses,
   listWorkflowFiles,
   runWorkflowHardeningChecks,
@@ -23,6 +25,7 @@ const REPO_ROOT = path.resolve(HERE, '..');
   assert.ok(workflows.length >= 2, 'expected at least ci.yml and weekly-autotune.yml');
 
   const results = runWorkflowHardeningChecks(REPO_ROOT);
+  assert.ok('ci.workflows_cargo_locked' in results, 'expected ci.workflows_cargo_locked check');
   for (const [id, res] of Object.entries(results)) {
     assert.equal(res.ok, true, `${id} failed: ${res.detail}`);
   }
@@ -286,6 +289,96 @@ steps:
   assert.match(autotune, /ITERATIONS:\s*\$\{\{\s*github\.event\.inputs\.iterations\s*\}\}/);
   assert.match(autotune, /\$env:ROUNDS/);
   assert.match(autotune, /\$env:ITERATIONS/);
+}
+
+// 6. Cargo --locked / --frozen enforcement across single-line and multi-line run: blocks.
+{
+  const goodWorkflow = `
+jobs:
+  verify:
+    steps:
+      - name: Fmt (exempt)
+        run: cargo fmt --all -- --check
+      - name: Clippy locked
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Build frozen
+        run: cargo --frozen build --release --bins
+      - name: Multi-line locked and exempt
+        shell: pwsh
+        run: |
+          # cargo test --workspace (comment ignored)
+          echo "cargo build --release"
+          cargo --version
+          cargo test --locked --workspace
+          cargo metadata --locked --format-version 1
+          cargo check \`
+            --locked \`
+            --workspace
+`;
+  assert.deepEqual(findUnlockedCargoCommands(goodWorkflow), []);
+  assert.equal(
+    checkWorkflowCargoLocked([{ name: '.github/workflows/good.yml', content: goodWorkflow }]).ok,
+    true
+  );
+
+  const badSingleLine = `
+jobs:
+  verify:
+    steps:
+      - name: Unlocked clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Unlocked bench
+        run: cargo bench --workspace
+      - name: Locked after separator is invalid
+        run: cargo test --workspace -- --locked
+`;
+  const singleHits = findUnlockedCargoCommands(badSingleLine);
+  assert.equal(singleHits.length, 3);
+  assert.deepEqual(
+    singleHits.map((h) => [h.line, h.subcommand]),
+    [
+      [6, 'clippy'],
+      [8, 'bench'],
+      [10, 'test'],
+    ]
+  );
+
+  const badMultiLine = `
+jobs:
+  verify:
+    steps:
+      - name: Multi-line unlocked commands
+        shell: pwsh
+        run: |
+          cargo fmt --all -- --check
+          cargo build --release --workspace
+          RUST_BACKTRACE=1 cargo test -p syki-win pii # --locked
+          cargo doc --no-deps && cargo fetch
+          cargo run --bin syki-cli -- --version
+          cargo check --workspace
+          cargo metadata --format-version 1
+`;
+  const multiHits = findUnlockedCargoCommands(badMultiLine);
+  assert.equal(multiHits.length, 7);
+  assert.deepEqual(
+    multiHits.map((h) => [h.line, h.subcommand]),
+    [
+      [9, 'build'],
+      [10, 'test'],
+      [11, 'doc'],
+      [11, 'fetch'],
+      [12, 'run'],
+      [13, 'check'],
+      [14, 'metadata'],
+    ]
+  );
+
+  const checkRes = checkWorkflowCargoLocked([
+    { name: '.github/workflows/bad.yml', content: badSingleLine },
+  ]);
+  assert.equal(checkRes.ok, false);
+  assert.match(checkRes.detail, /\.github\/workflows\/bad\.yml:L6/);
+  assert.match(checkRes.detail, /\.github\/workflows\/bad\.yml:L10/);
 }
 
 console.log('workflow_hardening_test.mjs: all assertions passed');
