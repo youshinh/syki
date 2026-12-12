@@ -2289,8 +2289,41 @@ impl CoreState {
                 Err(e) => RpcResponse::err(&req.id, e),
             },
             "ptyPrepareWorktree" => {
+                let pty_decision = self
+                    .policy
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .evaluate_pty_open();
+                if pty_decision.verdict != PolicyVerdict::Allow {
+                    return RpcResponse::err(
+                        &req.id,
+                        format!(
+                            "PTY denied by policy ({:?}): {}",
+                            pty_decision.verdict, pty_decision.reason
+                        ),
+                    );
+                }
+                let git_decision = self
+                    .policy
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .evaluate_program_exec("git", &[]);
+                if git_decision.verdict != PolicyVerdict::Allow {
+                    return RpcResponse::err(
+                        &req.id,
+                        format!(
+                            "command blocked by policy ({:?}): {}",
+                            git_decision.verdict, git_decision.reason
+                        ),
+                    );
+                }
                 let dir = param_str(&req.params, 0, "dir").unwrap_or_default();
                 let id = param_str(&req.params, 1, "id").unwrap_or_default();
+                if !dir.trim().is_empty() {
+                    if let Err(e) = dialogs::validate_local_path(Path::new(dir.trim())) {
+                        return RpcResponse::err(&req.id, e);
+                    }
+                }
                 RpcResponse::ok(&req.id, json!(pty::prepare_worktree(&dir, &id).to_string()))
             }
             "ptySuggestDirs" => RpcResponse::ok(&req.id, json!(pty::suggest_dirs())),
@@ -3874,6 +3907,83 @@ mod tests {
             err.contains("PTY denied by policy"),
             "unexpected error message: {err}"
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pty_prepare_worktree_is_denied_when_allow_pty_is_false() {
+        let (root, state) = temp_env("pty-prepare-worktree-pty-policy");
+        let denied = state.dispatch(&req(
+            "ptyPrepareWorktree",
+            json!([root.to_string_lossy(), "wt-1"]),
+        ));
+        assert!(
+            !denied.ok,
+            "ptyPrepareWorktree must be blocked when allow_pty is false"
+        );
+        let err = denied.error.unwrap_or_default();
+        assert!(
+            err.contains("PTY denied by policy"),
+            "unexpected error message: {err}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pty_prepare_worktree_is_denied_when_git_is_unapproved() {
+        let (root, state) = temp_env("pty-prepare-worktree-git-policy");
+        let approved_pty = state.dispatch(&req("approvePty", json!([])));
+        assert!(
+            approved_pty.ok,
+            "approvePty must succeed: {:?}",
+            approved_pty.error
+        );
+
+        let denied = state.dispatch(&req(
+            "ptyPrepareWorktree",
+            json!([root.to_string_lossy(), "wt-1"]),
+        ));
+        assert!(
+            !denied.ok,
+            "ptyPrepareWorktree must be blocked when git is not approved"
+        );
+        let err = denied.error.unwrap_or_default();
+        assert!(
+            err.contains("command blocked by policy"),
+            "unexpected error message: {err}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pty_prepare_worktree_rejects_unc_and_device_paths() {
+        let (root, state) = temp_env("pty-prepare-worktree-path-validation");
+        assert!(state.dispatch(&req("approvePty", json!([]))).ok);
+        assert!(state.dispatch(&req("approveProgram", json!(["git"]))).ok);
+
+        for target in [
+            r"\\127.0.0.1\share\repo",
+            "//127.0.0.1/share/repo",
+            r"/\127.0.0.1/share/repo",
+            r"\\?\C:\Windows",
+            r"\\.\pipe\test",
+            r"\??\C:\Windows",
+            r"C:\repo:stream",
+        ] {
+            let res = state.dispatch(&req("ptyPrepareWorktree", json!([target, "wt-1"])));
+            assert!(!res.ok, "ptyPrepareWorktree must reject {target}");
+        }
+
+        let allowed = state.dispatch(&req(
+            "ptyPrepareWorktree",
+            json!([root.to_string_lossy(), "wt-1"]),
+        ));
+        assert!(
+            allowed.ok,
+            "ptyPrepareWorktree must allow approved local dir: {:?}",
+            allowed.error
+        );
+
         let _ = std::fs::remove_dir_all(root);
     }
 
