@@ -154,6 +154,13 @@ function createHarness(opts = {}) {
     liteDownloading: false,
     liteInstallReqId: '',
     liteInstallFromAskBar: false,
+    diagramDownloading: false,
+    diagramInstallReqId: '',
+    diagramInstallFromAskBar: false,
+    diagramModelInstalled: null,
+    currentInlinePromptContext: null,
+    setInlineDiagramInstallUi: () => {},
+    syncInlinePromptDiagramState: () => {},
     isAskBarOpen: () => !inlinePromptBar.classList.contains('hidden'),
     isCloudEndpoint: (cfg) => {
       const u = String((cfg && cfg.baseUrl) || '').toLowerCase();

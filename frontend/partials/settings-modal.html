@@ -178,20 +178,6 @@
               </select>
               <small data-i18n="diagramDetailHint">Controls how much detail the AI includes when converting text to diagrams.</small>
             </div>
-            <div id="syki-diagram-local-box" class="form-group" style="padding: 8px 10px; border: 1px solid var(--border-color); border-radius: 6px; margin-bottom: 10px;">
-              <label style="display: flex; align-items: center; gap: 8px; margin-bottom: 6px; cursor: pointer;">
-                <input type="checkbox" id="cfg-syki-diagram-enabled" style="flex-shrink: 0; margin: 0;">
-                <span data-i18n="sykiDiagramEnableLabel">Use local syki-diagram model (ON: forced diagram processing / OFF: normal text model)</span>
-              </label>
-              <small style="display: block; margin-bottom: 6px; opacity: 0.85;" data-i18n="sykiDiagramEnableHint">When ON, diagram conversion and AI bar requests are forced through local syki-diagram (syki-dsl v1) and compiled deterministically. When OFF, the normal text generation model is used.</small>
-              <div id="diagram-local-status" role="status" aria-live="polite" style="font-size: 12px; margin-bottom: 6px;" data-i18n="sykiDiagramStatusChecking">Checking syki-diagram status...</div>
-              <div style="display: flex; gap: 8px; align-items: center;">
-                <button type="button" id="btn-diagram-install" class="btn-secondary" style="padding: 4px 10px; font-size: 12px;" data-i18n="sykiDiagramInstallBtn">Download syki-diagram (~510 MB)</button>
-                <button type="button" id="btn-diagram-cancel" class="btn-secondary hidden" style="padding: 4px 10px; font-size: 12px;" data-i18n="btnCancel">Cancel</button>
-              </div>
-              <div id="diagram-local-feedback" class="model-lifecycle-feedback hidden"></div>
-              <small style="display:block; margin-top:4px; opacity:0.8;" data-i18n="sykiDiagramInstallHint">Downloads from Hugging Face (youshinh/syki-diagram, Apache 2.0) without authentication (auto-sleeps after 5 min idle).</small>
-            </div>
             <div class="settings-subhead" data-i18n="subheadCursor">Cursor</div>
             <div class="form-group inline-group" style="margin-top: 10px;">
               <label>
@@ -519,6 +505,28 @@
               <label>
                 <input type="checkbox" id="cfg-ai-correction" checked> <span data-i18n="aiCorrectionLabel">Enable AI typo & error correction (Alt+C)</span>
               </label>
+            </div>
+
+            <!-- Local diagram model card (visible directly in AI Models tab) -->
+            <div id="syki-diagram-local-box" class="ai-frame-card" data-basic>
+              <div class="ai-frame-title" style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+                <span data-i18n="sykiDiagramCardTitle">Local diagram model (~510 MB)</span>
+                <span id="diagram-local-status" class="diagram-status-badge" role="status" aria-live="polite" aria-atomic="true" data-i18n="sykiDiagramStatusChecking">Checking local diagram model...</span>
+              </div>
+              <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px;">
+                <button type="button" id="btn-diagram-install" class="btn-secondary" style="padding: 4px 10px; font-size: 12px;" data-i18n="sykiDiagramInstallBtn">Download diagram model (~510 MB)</button>
+                <button type="button" id="btn-diagram-cancel" class="btn-secondary hidden" style="padding: 4px 10px; font-size: 12px;" data-i18n="btnCancel">Cancel</button>
+                <button type="button" id="btn-diagram-remove" class="btn-secondary hidden" style="padding: 4px 10px; font-size: 12px;" data-i18n="localRemoveBtn">Remove</button>
+              </div>
+              <div id="diagram-local-feedback" class="model-lifecycle-feedback hidden"></div>
+              <div class="form-group inline-group" style="margin-top: 6px; margin-bottom: 4px;">
+                <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+                  <input type="checkbox" id="cfg-syki-diagram-enabled" style="flex-shrink: 0; margin: 0;">
+                  <span data-i18n="sykiDiagramEnableLabel">Use local diagram model by default for diagram conversions</span>
+                </label>
+                <small style="display: block; margin-top: 4px; opacity: 0.85;" data-i18n="sykiDiagramEnableHint">Creates a diagram offline on your device. Turn off to use your regular text model instead.</small>
+              </div>
+              <small style="display: block; margin-top: 4px; opacity: 0.8;" data-i18n="sykiDiagramInstallHint">Downloads automatically with no sign-in required. Sleeps automatically after 5 minutes idle.</small>
             </div>
 
             <!-- クラウド送信前の機密マスキング (collapsed by default with live status badge) -->

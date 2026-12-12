@@ -979,6 +979,15 @@
   const inlinePromptBar = document.getElementById('inline-prompt-bar');
   const inlinePromptBadge = document.getElementById('inline-prompt-badge');
   const btnInlineDiagramMode = document.getElementById('btn-inline-diagram-mode');
+  const inlinePromptDiagramScope = document.getElementById('inline-prompt-diagram-scope');
+  const inlinePromptDiagramSetup = document.getElementById('inline-prompt-diagram-setup');
+  const inlinePromptDiagramActions = document.getElementById('inline-prompt-diagram-actions');
+  const btnInlineDiagramInstall = document.getElementById('btn-inline-diagram-install');
+  const btnInlineDiagramDismiss = document.getElementById('btn-inline-diagram-dismiss');
+  const inlinePromptDiagramProgress = document.getElementById('inline-prompt-diagram-progress');
+  const inlinePromptDiagramStatus = document.getElementById('inline-prompt-diagram-status');
+  const inlinePromptDiagramBar = document.getElementById('inline-prompt-diagram-bar');
+  const btnInlineDiagramCancel = document.getElementById('btn-inline-diagram-cancel');
   const inlinePromptInput = document.getElementById('inline-prompt-input');
   const inlinePromptTarget = document.getElementById('inline-prompt-target');
   const inlinePromptHint = document.getElementById('inline-prompt-hint');
@@ -10443,7 +10452,8 @@
       seenEnd: end,
       recordInstruction: !!o.recordInstruction,
       onSubmit: typeof o.onSubmit === 'function' ? o.onSubmit : null,
-      mode: isRewrite ? 'rewrite' : 'ask'
+      mode: isRewrite ? 'rewrite' : 'ask',
+      diagramMode: false
     };
 
     // Both bars float at the caret: an idle command bar makes room (one with text in it was dealt with above), a running one is left alone.
@@ -10458,11 +10468,7 @@
     if (barVoice) barVoice.refresh(); // the voice button shows when the setting and the page allow it
     inlinePromptBar.classList.toggle('inline-prompt-rewrite', isRewrite);
     syncInlinePromptBadgeA11y();
-    const showChoice = (!llmReady && aiChoiceNeeded()) || liteDownloading;
-    setInlinePromptSetupState(!llmReady && !showChoice);
-    setInlinePromptChoiceState(showChoice);
     if (!liteDownloading) setInlineLiteInstallUi({ active: false, statusText: '' });
-    if (btnInlinePromptSend) btnInlinePromptSend.disabled = !llmReady || liteDownloading;
     setInlinePromptError(null);
     setInlinePromptConsent(false);
     // The instruction typed before the bar was left for Settings (and the model fixed there) comes back once, for the same note and mode.
@@ -10472,14 +10478,12 @@
       Date.now() - draft.at < ASK_DRAFT_MS;
     inlinePromptInput.value = keptText !== null ? keptText : (draftFits ? draft.text : '');
     if (inlinePromptInput.value && askBarFade && askBarFade.markTyped) askBarFade.markTyped(); // text that is back counts as typed
-    inlinePromptInput.placeholder = t(isRewrite ? 'rewritePlaceholder' : (o.recordInstruction ? 'askPlaceholderRecord' : 'inlinePromptPlaceholder'));
     if (inlinePromptTarget) {
       inlinePromptTarget.textContent = askTargetLabel(target);
       inlinePromptTarget.title = target.text.length > 300 ? target.text.substring(0, 300) + '...' : target.text;
     }
     if (inlinePromptHint) inlinePromptHint.textContent = t(isRewrite ? 'rewriteKeysHint' : (o.recordInstruction ? 'askRecordHint' : 'askKeysHint'));
-    // Where the text goes. A bar that only collects a task instruction (onSubmit) does not know yet: the task decides.
-    updateAskDestination(llmReady && !o.onSubmit);
+    syncInlinePromptDiagramState();
 
     // Every panel opens in the same place (top centre, 560px); it moves to the bottom edge only when the target would sit under it.
     dockPanelBar(inlinePromptBar, editor, (target.kind === 'selection' || o.target) ? target.end : start);
@@ -10533,15 +10537,15 @@
     held.mode = newMode;
     held.target = target;
     const isRewrite = newMode === 'rewrite';
+    if (isRewrite) held.diagramMode = false;
     inlinePromptBar.classList.toggle('inline-prompt-rewrite', isRewrite);
     syncInlinePromptBadgeA11y();
-    inlinePromptInput.placeholder = t(isRewrite ? 'rewritePlaceholder' : (held.recordInstruction ? 'askPlaceholderRecord' : 'inlinePromptPlaceholder'));
     if (inlinePromptTarget) {
       inlinePromptTarget.textContent = askTargetLabel(target);
       inlinePromptTarget.title = target.text.length > 300 ? target.text.substring(0, 300) + '...' : target.text;
     }
     if (inlinePromptHint) inlinePromptHint.textContent = t(isRewrite ? 'rewriteKeysHint' : (held.recordInstruction ? 'askRecordHint' : 'askKeysHint'));
-    updateAskDestination(isLlmConfigured(false));
+    syncInlinePromptDiagramState();
   }
 
   // True when the open bar's target is no longer the one a fresh open would take: another note is in the pane the person works in, the
@@ -10655,14 +10659,20 @@
 
   // show: false hides the line (no model set up, or the bar only collects a task instruction and the destination is decided later).
   function updateAskDestination(show) {
-    if (show && config && config.general && config.general.sykiDiagramEnabled === true && (!currentInlinePromptContext || currentInlinePromptContext.mode !== 'rewrite')) {
+    const isPerRequestDiagram = Boolean(
+      currentInlinePromptContext &&
+      currentInlinePromptContext.diagramMode &&
+      currentInlinePromptContext.mode !== 'rewrite' &&
+      !currentInlinePromptContext.onSubmit
+    );
+    if (show && isPerRequestDiagram) {
       if (inlinePromptDest) {
         inlinePromptDest.classList.remove('hidden');
         inlinePromptDest.setAttribute('data-kind', 'local');
         if (inlinePromptDestText) {
-          inlinePromptDestText.textContent = t('askDestLocalServer', { model: 'syki-diagram' });
+          inlinePromptDestText.textContent = t('sykiDiagramDestLocal');
         }
-        inlinePromptDest.title = t('askDestTitleLocal', { host: 'syki-diagram://local' });
+        inlinePromptDest.title = t('sykiDiagramDestTitle');
       }
       return;
     }
@@ -10942,8 +10952,11 @@
     if (barVoice) barVoice.cancel('ask'); // Esc / closing: the recording and an answer on its way are thrown away
     if (askBarFade) askBarFade.cancel();
     setInlinePromptConsent(false);
+    if (inlinePromptDiagramSetup) inlinePromptDiagramSetup.classList.add('hidden');
+    if (inlinePromptDiagramScope) inlinePromptDiagramScope.classList.add('hidden');
     if (inlinePromptBar) inlinePromptBar.classList.add('hidden');
     currentInlinePromptContext = null;
+    syncInlineDiagramToggleUi();
     if (inlinePromptBarA11y) {
       inlinePromptBarA11y.restoreFocus(() => getActiveEditor());
     } else {
@@ -10960,7 +10973,7 @@
     const rawInstruction = inlinePromptInput.value.trim();
     let instruction = rawInstruction;
     let isDiagramRoute = false;
-    const forceSykiDiagram = !ctx.onSubmit && ctx.mode !== 'rewrite' && Boolean(config && config.general && config.general.sykiDiagramEnabled === true);
+    const forceSykiDiagram = !ctx.onSubmit && ctx.mode !== 'rewrite' && Boolean(ctx.diagramMode);
     if (forceSykiDiagram) {
       isDiagramRoute = true;
     }
@@ -11072,6 +11085,17 @@
       }
     }
 
+    if (forceSykiDiagram) {
+      if (diagramDownloading) return;
+      const diagramReady = await checkDiagramModelInstalled();
+      if (!diagramReady) {
+        syncInlinePromptDiagramState();
+        if (btnInlineDiagramInstall && !btnInlineDiagramInstall.classList.contains('hidden')) {
+          btnInlineDiagramInstall.focus();
+        }
+        return;
+      }
+    }
     if (!ctx.onSubmit && !forceSykiDiagram && !isLlmConfigured(false)) {
       if (liteDownloading) return;
       setInlinePromptChoiceState(false);
@@ -18480,6 +18504,24 @@ OUTPUT FORMAT:
   let liteDownloading = false;
   let liteInstallReqId = '';
   let liteInstallFromAskBar = false;
+  let diagramDownloading = false;
+  let diagramInstallReqId = '';
+  let diagramInstallFromAskBar = false;
+  let diagramModelInstalled = null;
+
+  async function checkDiagramModelInstalled() {
+    if (!window.backend || !window.backend.getLiteStatus) {
+      if (diagramModelInstalled === null) diagramModelInstalled = false;
+      return diagramModelInstalled === true;
+    }
+    try {
+      const st = await window.backend.getLiteStatus();
+      diagramModelInstalled = Boolean(st && st.diagramInstalled && st.runtimeInstalled);
+      return diagramModelInstalled;
+    } catch (_) {
+      return diagramModelInstalled === true;
+    }
+  }
 
   async function refreshLiteLocalUi() {
     const box = document.getElementById('syki-lite-local-box');
@@ -18546,12 +18588,65 @@ OUTPUT FORMAT:
   }
 
   window.__onLiteInstall = function (reqId, stage, state, done, total, message) {
-    if (liteInstallReqId && reqId && reqId !== liteInstallReqId) return;
-    const activeReqId = String(reqId || liteInstallReqId || '');
-    const isDiagramReq = activeReqId.startsWith('diagram_');
-    const statusEl = document.getElementById(isDiagramReq ? 'diagram-local-status' : 'lite-local-status');
-    const feedbackId = isDiagramReq ? 'diagram-local-feedback' : 'lite-local-feedback';
-    const updateInline = !isDiagramReq && (liteInstallFromAskBar || isAskBarOpen());
+    const reqStr = String(reqId || '');
+    const isDiagramReq = reqStr.startsWith('diagram_') || (!reqStr && diagramDownloading && !liteDownloading);
+    if (isDiagramReq) {
+      if (diagramInstallReqId && reqStr && reqStr !== diagramInstallReqId) return;
+      const statusEl = document.getElementById('diagram-local-status');
+      const feedbackId = 'diagram-local-feedback';
+      const updateInline = diagramInstallFromAskBar || (isAskBarOpen() && Boolean(currentInlinePromptContext && currentInlinePromptContext.diagramMode));
+      if (state === 'progress') {
+        const pct = total > 0 ? Math.min(99, Math.floor((done / total) * 100)) : 0;
+        const mb = Math.round((done || 0) / (1024 * 1024));
+        const progressText = t('sykiDiagramInstallProgress', { pct, mb });
+        if (statusEl) statusEl.textContent = progressText;
+        if (updateInline) {
+          if (inlinePromptDiagramSetup) inlinePromptDiagramSetup.classList.remove('hidden');
+          setInlineDiagramInstallUi({ active: true, pct, statusText: progressText });
+        }
+        return;
+      }
+      diagramDownloading = false;
+      diagramInstallReqId = '';
+      const fromAskBar = diagramInstallFromAskBar;
+      diagramInstallFromAskBar = false;
+      if (state === 'completed') {
+        diagramModelInstalled = true;
+        clearLocalModelFeedback(feedbackId);
+        if (statusEl) statusEl.textContent = t('sykiDiagramStatusInstalled');
+        invalidateLocalAiCapabilitiesCache();
+        setInlineDiagramInstallUi({ active: false, statusText: '' });
+        syncInlinePromptDiagramState();
+        showMessage(t('sykiDiagramInstallDone'), 3000);
+        if (fromAskBar && isAskBarOpen() && inlinePromptInput) inlinePromptInput.focus();
+      } else if (state === 'canceled') {
+        clearLocalModelFeedback(feedbackId);
+        if (statusEl) statusEl.textContent = t('sykiDiagramInstallCanceled');
+        if (updateInline) {
+          setInlineDiagramInstallUi({ active: false, statusText: t('sykiDiagramInstallCanceled') });
+        }
+        syncInlinePromptDiagramState();
+      } else {
+        const formatted = renderLocalModelFeedbackError(
+          feedbackId,
+          message || 'unknown error',
+          () => startDiagramInstallFromSettings(),
+          t('modelRetryInstallBtn')
+        );
+        if (statusEl) statusEl.textContent = t('modelInstallFailed', { err: formatted.message });
+        if (updateInline) {
+          setInlineDiagramInstallUi({ active: false, statusText: t('modelInstallFailed', { err: formatted.message }) });
+        }
+        syncInlinePromptDiagramState();
+      }
+      refreshDiagramLocalUi();
+      return;
+    }
+
+    if (liteInstallReqId && reqStr && reqStr !== liteInstallReqId) return;
+    const statusEl = document.getElementById('lite-local-status');
+    const feedbackId = 'lite-local-feedback';
+    const updateInline = liteInstallFromAskBar || isAskBarOpen();
     if (state === 'progress') {
       const pct = total > 0 ? Math.min(99, Math.floor((done / total) * 100)) : 0;
       const mb = Math.round((done || 0) / (1024 * 1024));
@@ -18568,23 +18663,19 @@ OUTPUT FORMAT:
     liteInstallFromAskBar = false;
     if (state === 'completed') {
       clearLocalModelFeedback(feedbackId);
-      if (statusEl) statusEl.textContent = t('liteDownloadCompleted', { name: message || (isDiagramReq ? 'syki-diagram' : 'syki-lite') });
-      if (!isDiagramReq && fromAskBar) {
+      if (statusEl) statusEl.textContent = t('liteDownloadCompleted', { name: message || 'syki-lite' });
+      if (fromAskBar) {
         commitSykiLiteConfig();
       }
       invalidateLocalAiCapabilitiesCache();
       refreshStatusAI();
       updateAskDestination(true);
-      if (!isDiagramReq) {
-        setInlineLiteInstallUi({ active: false, statusText: '' });
-        setInlinePromptChoiceState(false);
-        setInlinePromptSetupState(!isLlmConfigured(false));
-        if (btnInlinePromptSend) btnInlinePromptSend.disabled = !isLlmConfigured(false);
-        showMessage(t('aiChoiceLiteDone'), 3000);
-        if (fromAskBar && isAskBarOpen() && inlinePromptInput) inlinePromptInput.focus();
-      } else {
-        showMessage(t('liteDownloadCompleted', { name: message || 'syki-diagram' }), 3000);
-      }
+      setInlineLiteInstallUi({ active: false, statusText: '' });
+      setInlinePromptChoiceState(false);
+      if (btnInlinePromptSend) btnInlinePromptSend.disabled = !isLlmConfigured(false);
+      syncInlinePromptDiagramState();
+      showMessage(t('aiChoiceLiteDone'), 3000);
+      if (fromAskBar && isAskBarOpen() && inlinePromptInput) inlinePromptInput.focus();
     } else if (state === 'canceled') {
       clearLocalModelFeedback(feedbackId);
       if (statusEl) statusEl.textContent = t('localDownloadCanceled');
@@ -18600,7 +18691,7 @@ OUTPUT FORMAT:
       const formatted = renderLocalModelFeedbackError(
         feedbackId,
         message || 'unknown error',
-        () => (isDiagramReq ? startDiagramInstallFromSettings() : startLiteInstallFromSettings()),
+        () => startLiteInstallFromSettings(),
         t('modelRetryInstallBtn')
       );
       if (statusEl) statusEl.textContent = t('modelInstallFailed', { err: formatted.message });
@@ -18614,66 +18705,230 @@ OUTPUT FORMAT:
       }
     }
     refreshLiteLocalUi();
-    refreshDiagramLocalUi();
   };
 
   function syncInlineDiagramToggleUi() {
     if (!btnInlineDiagramMode) return;
-    const enabled = Boolean(config && config.general && config.general.sykiDiagramEnabled === true);
+    const ctx = currentInlinePromptContext;
+    const hideChip = !ctx || ctx.mode === 'rewrite' || Boolean(ctx.onSubmit);
+    const enabled = !hideChip && Boolean(ctx && ctx.diagramMode);
+    btnInlineDiagramMode.classList.toggle('hidden', hideChip);
     btnInlineDiagramMode.setAttribute('aria-pressed', enabled ? 'true' : 'false');
     btnInlineDiagramMode.classList.toggle('active', enabled);
   }
 
+  function syncInlinePromptDiagramState() {
+    syncInlineDiagramToggleUi();
+    const ctx = currentInlinePromptContext;
+    if (!ctx) {
+      if (inlinePromptDiagramScope) inlinePromptDiagramScope.classList.add('hidden');
+      if (inlinePromptDiagramSetup) inlinePromptDiagramSetup.classList.add('hidden');
+      return;
+    }
+    const isRewrite = ctx.mode === 'rewrite';
+    const isCollectOnly = Boolean(ctx.onSubmit);
+    const diagramActive = !isRewrite && !isCollectOnly && Boolean(ctx.diagramMode);
+    const llmReady = isLlmConfigured(false);
+
+    if (inlinePromptDiagramScope) {
+      inlinePromptDiagramScope.classList.toggle('hidden', !diagramActive);
+    }
+
+    if (diagramActive) {
+      if (inlinePromptInput) {
+        inlinePromptInput.placeholder = t('sykiDiagramPromptPlaceholder');
+      }
+      setInlinePromptSetupState(false);
+      setInlinePromptChoiceState(false);
+      const diagramReady = diagramModelInstalled === true && !diagramDownloading;
+      if (inlinePromptDiagramSetup) {
+        inlinePromptDiagramSetup.classList.toggle('hidden', diagramReady);
+      }
+      if (!diagramReady) {
+        if (diagramDownloading) {
+          setInlineDiagramInstallUi({ active: true });
+        } else {
+          setInlineDiagramInstallUi({ active: false });
+        }
+      }
+      if (btnInlinePromptSend) btnInlinePromptSend.disabled = !diagramReady;
+      updateAskDestination(diagramReady);
+      return;
+    }
+
+    if (inlinePromptDiagramSetup) inlinePromptDiagramSetup.classList.add('hidden');
+    if (inlinePromptInput) {
+      inlinePromptInput.placeholder = t(isRewrite ? 'rewritePlaceholder' : (ctx.recordInstruction ? 'askPlaceholderRecord' : 'inlinePromptPlaceholder'));
+    }
+    const showChoice = (!llmReady && aiChoiceNeeded()) || liteDownloading;
+    setInlinePromptSetupState(!llmReady && !showChoice);
+    setInlinePromptChoiceState(showChoice);
+    if (btnInlinePromptSend) btnInlinePromptSend.disabled = !llmReady || liteDownloading;
+    updateAskDestination(llmReady && !isCollectOnly);
+  }
+
   if (btnInlineDiagramMode) {
-    btnInlineDiagramMode.addEventListener('click', () => {
-      if (!config.general) config.general = {};
-      config.general.sykiDiagramEnabled = !config.general.sykiDiagramEnabled;
-      syncInlineDiagramToggleUi();
-      savePersistentConfig();
-      const cb = document.getElementById('cfg-syki-diagram-enabled');
-      if (cb) cb.checked = config.general.sykiDiagramEnabled;
-      showMessage(t(config.general.sykiDiagramEnabled ? 'sykiDiagramModeOnToast' : 'sykiDiagramModeOffToast'), 2500);
-      if (typeof updateAskDestination === 'function') updateAskDestination(true);
+    btnInlineDiagramMode.addEventListener('click', async () => {
+      const ctx = currentInlinePromptContext;
+      if (!ctx || ctx.mode === 'rewrite' || ctx.onSubmit) return;
+      ctx.diagramMode = !ctx.diagramMode;
+      if (!ctx.diagramMode) {
+        setInlineDiagramInstallUi({ active: false, statusText: '' });
+      }
+      syncInlinePromptDiagramState();
+      showMessage(t(ctx.diagramMode ? 'sykiDiagramModeOnToast' : 'sykiDiagramModeOffToast'), 2500);
+      if (ctx.diagramMode) {
+        await checkDiagramModelInstalled();
+        if (currentInlinePromptContext === ctx && ctx.diagramMode) {
+          syncInlinePromptDiagramState();
+        }
+      }
     });
+  }
+
+  function setInlineDiagramInstallUi(opts) {
+    const o = opts || {};
+    const active = !!o.active;
+    if (inlinePromptDiagramActions) inlinePromptDiagramActions.classList.toggle('hidden', active);
+    if (inlinePromptDiagramProgress) inlinePromptDiagramProgress.classList.toggle('hidden', !active && !o.statusText);
+    if (inlinePromptDiagramStatus && typeof o.statusText === 'string') {
+      inlinePromptDiagramStatus.textContent = o.statusText;
+    }
+    if (inlinePromptDiagramBar) {
+      inlinePromptDiagramBar.classList.toggle('hidden', !active);
+      if (typeof o.pct === 'number') inlinePromptDiagramBar.value = o.pct;
+    }
+    if (btnInlineDiagramCancel) btnInlineDiagramCancel.classList.toggle('hidden', !active);
+  }
+
+  async function startDiagramInstallFromAskBar() {
+    if (!window.backend || !window.backend.installLiteAsync || diagramDownloading || liteDownloading) return;
+    clearLocalModelFeedback('diagram-local-feedback');
+    diagramInstallReqId = 'diagram_' + Date.now();
+    diagramDownloading = true;
+    diagramInstallFromAskBar = true;
+    if (btnInlinePromptSend) btnInlinePromptSend.disabled = true;
+    setInlineDiagramInstallUi({ active: true, pct: 0, statusText: t('sykiDiagramInstallPreparing') });
+    refreshDiagramLocalUi();
+    try {
+      await window.backend.installLiteAsync(diagramInstallReqId, 'syki-diagram', '');
+    } catch (err) {
+      diagramDownloading = false;
+      diagramInstallReqId = '';
+      diagramInstallFromAskBar = false;
+      const formatted = formatStructuredBackendError(err);
+      setInlineDiagramInstallUi({ active: false, statusText: t('modelInstallFailed', { err: formatted.message }) });
+      syncInlinePromptDiagramState();
+      refreshDiagramLocalUi();
+    }
+  }
+
+  if (btnInlineDiagramInstall) {
+    btnInlineDiagramInstall.onclick = () => { startDiagramInstallFromAskBar(); };
+  }
+  if (btnInlineDiagramDismiss) {
+    btnInlineDiagramDismiss.onclick = () => {
+      if (currentInlinePromptContext) currentInlinePromptContext.diagramMode = false;
+      setInlineDiagramInstallUi({ active: false, statusText: '' });
+      syncInlinePromptDiagramState();
+      if (inlinePromptInput) inlinePromptInput.focus();
+    };
+  }
+  if (btnInlineDiagramCancel) {
+    btnInlineDiagramCancel.onclick = async () => {
+      if (window.backend && window.backend.cancelLiteInstall) {
+        try {
+          await window.backend.cancelLiteInstall();
+        } catch (err) {
+          const formatted = formatStructuredBackendError(err);
+          setInlineDiagramInstallUi({ active: false, statusText: t('modelInstallFailed', { err: formatted.message }) });
+        }
+      }
+    };
   }
 
   async function refreshDiagramLocalUi() {
     const statusEl = document.getElementById('diagram-local-status');
     const installBtn = document.getElementById('btn-diagram-install');
     const cancelBtn = document.getElementById('btn-diagram-cancel');
+    const removeBtn = document.getElementById('btn-diagram-remove');
     if (!statusEl) return;
-    if (installBtn) installBtn.disabled = liteDownloading;
-    if (cancelBtn) cancelBtn.classList.toggle('hidden', !liteDownloading);
-    if (!window.backend || !window.backend.getLiteStatus) return;
+    if (diagramDownloading) {
+      statusEl.classList.remove('is-installed');
+      if (installBtn) {
+        installBtn.disabled = true;
+        installBtn.classList.add('hidden');
+      }
+      if (cancelBtn) cancelBtn.classList.remove('hidden');
+      if (removeBtn) removeBtn.classList.add('hidden');
+      return;
+    }
+    if (cancelBtn) cancelBtn.classList.add('hidden');
+    if (!window.backend || !window.backend.getLiteStatus) {
+      const installed = diagramModelInstalled === true;
+      statusEl.classList.toggle('is-installed', installed);
+      statusEl.textContent = t(installed ? 'sykiDiagramStatusInstalled' : 'sykiDiagramStatusMissing');
+      if (installBtn) {
+        installBtn.disabled = false;
+        installBtn.classList.toggle('hidden', installed);
+      }
+      if (removeBtn) removeBtn.classList.toggle('hidden', !installed);
+      return;
+    }
     try {
       const st = await window.backend.getLiteStatus();
-      if (!liteDownloading && st) {
+      if (!diagramDownloading && st) {
         const installed = Boolean(st.diagramInstalled && st.runtimeInstalled);
+        diagramModelInstalled = installed;
+        statusEl.classList.toggle('is-installed', installed);
         statusEl.textContent = t(installed ? 'sykiDiagramStatusInstalled' : 'sykiDiagramStatusMissing');
+        if (installBtn) {
+          installBtn.disabled = false;
+          installBtn.classList.toggle('hidden', installed);
+        }
+        if (removeBtn) removeBtn.classList.toggle('hidden', !installed);
       }
     } catch (err) {
+      statusEl.classList.remove('is-installed');
+      if (installBtn) {
+        installBtn.disabled = false;
+        installBtn.classList.remove('hidden');
+      }
+      if (removeBtn) removeBtn.classList.add('hidden');
       const formatted = renderLocalModelFeedbackError('diagram-local-feedback', err, () => refreshDiagramLocalUi());
       statusEl.textContent = t('modelStatusFailed', { err: formatted.message });
     }
   }
 
   async function startDiagramInstallFromSettings() {
-    if (!window.backend || !window.backend.installLiteAsync || liteDownloading) return;
+    if (!window.backend || !window.backend.installLiteAsync || diagramDownloading || liteDownloading) return;
     const statusEl = document.getElementById('diagram-local-status');
     const installBtn = document.getElementById('btn-diagram-install');
     const cancelBtn = document.getElementById('btn-diagram-cancel');
+    const removeBtn = document.getElementById('btn-diagram-remove');
     clearLocalModelFeedback('diagram-local-feedback');
-    liteInstallReqId = 'diagram_' + Date.now();
-    liteDownloading = true;
-    if (installBtn) installBtn.disabled = true;
+    diagramInstallReqId = 'diagram_' + Date.now();
+    diagramDownloading = true;
+    diagramInstallFromAskBar = false;
+    if (statusEl) {
+      statusEl.classList.remove('is-installed');
+      statusEl.textContent = t('sykiDiagramInstallPreparing');
+    }
+    if (installBtn) {
+      installBtn.disabled = true;
+      installBtn.classList.add('hidden');
+    }
+    if (removeBtn) removeBtn.classList.add('hidden');
     if (cancelBtn) cancelBtn.classList.remove('hidden');
-    if (statusEl) statusEl.textContent = t('aiChoiceLitePreparing', { model: 'syki-diagram' });
     try {
-      await window.backend.installLiteAsync(liteInstallReqId, 'syki-diagram', '');
+      await window.backend.installLiteAsync(diagramInstallReqId, 'syki-diagram', '');
     } catch (err) {
-      liteDownloading = false;
-      liteInstallReqId = '';
-      if (installBtn) installBtn.disabled = false;
+      diagramDownloading = false;
+      diagramInstallReqId = '';
+      if (installBtn) {
+        installBtn.disabled = false;
+        installBtn.classList.remove('hidden');
+      }
       if (cancelBtn) cancelBtn.classList.add('hidden');
       const formatted = renderLocalModelFeedbackError(
         'diagram-local-feedback',
@@ -18682,6 +18937,33 @@ OUTPUT FORMAT:
         t('modelRetryInstallBtn')
       );
       if (statusEl) statusEl.textContent = t('modelInstallFailed', { err: formatted.message });
+    }
+  }
+
+  async function executeRemoveDiagram() {
+    if (!window.backend || !window.backend.removeDiagram) return;
+    const statusEl = document.getElementById('diagram-local-status');
+    const removeBtn = document.getElementById('btn-diagram-remove');
+    if (removeBtn) removeBtn.disabled = true;
+    if (statusEl) statusEl.textContent = t('modelRemovingStatus');
+    try {
+      await window.backend.removeDiagram();
+      diagramModelInstalled = false;
+      invalidateLocalAiCapabilitiesCache();
+      clearLocalModelFeedback('diagram-local-feedback');
+      showMessage(t('sykiDiagramRemoved'), 2500);
+      syncInlinePromptDiagramState();
+      await refreshDiagramLocalUi();
+    } catch (err) {
+      const formatted = renderLocalModelFeedbackError(
+        'diagram-local-feedback',
+        err,
+        () => executeRemoveDiagram(),
+        t('modelRetryBtn')
+      );
+      if (statusEl) statusEl.textContent = t('modelRemoveFailed', { err: formatted.message });
+    } finally {
+      if (removeBtn) removeBtn.disabled = false;
     }
   }
 
@@ -18706,6 +18988,7 @@ OUTPUT FORMAT:
     }
     const diagInstallBtn = document.getElementById('btn-diagram-install');
     const diagCancelBtn = document.getElementById('btn-diagram-cancel');
+    const diagRemoveBtn = document.getElementById('btn-diagram-remove');
     if (diagInstallBtn) {
       diagInstallBtn.onclick = () => { startDiagramInstallFromSettings(); };
     }
@@ -18717,6 +19000,22 @@ OUTPUT FORMAT:
           }
         } catch (err) {
           renderLocalModelFeedbackError('diagram-local-feedback', err);
+        }
+      };
+    }
+    if (diagRemoveBtn) {
+      diagRemoveBtn.onclick = () => {
+        if (!window.backend || !window.backend.removeDiagram) return;
+        const feedbackEl = document.getElementById('diagram-local-feedback');
+        if (feedbackEl && window.ModelLifecycle && typeof window.ModelLifecycle.renderRemoveConfirm === 'function') {
+          window.ModelLifecycle.renderRemoveConfirm(feedbackEl, {
+            name: t('sykiDiagramCardTitle'),
+            sizeLabel: '~510 MB',
+            t: t,
+            onConfirm: () => executeRemoveDiagram()
+          });
+        } else {
+          executeRemoveDiagram();
         }
       };
     }

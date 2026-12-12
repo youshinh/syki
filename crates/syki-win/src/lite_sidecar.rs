@@ -303,6 +303,20 @@ pub fn cancel_lite_install() {
     INSTALL_STATE.cancel();
 }
 
+/// Removes the managed local `syki-diagram` GGUF model file from app-owned directories under `data_dir`.
+pub fn remove_diagram(data_dir: &Path) -> Result<(), String> {
+    stop_lite_server();
+    for candidate in [
+        data_dir.join("models").join(DIAGRAM_MODEL_FILE),
+        data_dir.join(DIAGRAM_MODEL_FILE),
+    ] {
+        if candidate.is_file() {
+            std::fs::remove_file(&candidate).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 pub fn resolve_download_spec(model: &str) -> LiteModelDownloadSpec {
     let lower = model.trim().to_ascii_lowercase();
     if lower.contains("diagram") {

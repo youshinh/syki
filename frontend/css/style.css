@@ -2036,6 +2036,31 @@ body:not([data-view="side"]) #btn-secondary-sync {
   border-color: var(--accent-color);
   color: var(--text-on-accent);
 }
+.inline-prompt-diagram-scope {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.inline-prompt-bar .btn-action:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.diagram-status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+  background: var(--veil-07);
+}
+.diagram-status-badge.is-installed {
+  color: var(--accent-color);
+  border: 1px solid var(--accent-color);
+  background: transparent;
+}
 .mermaid-card-header {
   display: flex;
   align-items: center;
