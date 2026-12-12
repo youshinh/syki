@@ -789,7 +789,9 @@ mod tests {
             19999,
         );
         assert!(diag_args.windows(2).any(|w| w == ["-c", "4096"]));
-        assert!(diag_args.windows(2).any(|w| w == ["--alias", "syki-diagram"]));
+        assert!(diag_args
+            .windows(2)
+            .any(|w| w == ["--alias", "syki-diagram"]));
     }
 
     #[test]
