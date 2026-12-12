@@ -626,13 +626,13 @@ body[data-view="side"] #secondary-pane.pane-focused::before {
 #status-bar .status-left,
 #status-bar .status-center,
 #status-bar .editor-exit-hint,
-#status-bar .clickable-badge {
+#status-bar .clickable-badge:not(.status-ai-unset):not(.status-ai-error):not(.status-autosave-failed) {
   color: var(--text-on-statusbar);
   font-weight: 500;
 }
 
-#status-bar .clickable-badge:hover,
-#status-bar .clickable-badge:focus-visible {
+#status-bar .clickable-badge:not(.status-ai-unset):not(.status-ai-error):not(.status-autosave-failed):hover,
+#status-bar .clickable-badge:not(.status-ai-unset):not(.status-ai-error):not(.status-autosave-failed):focus-visible {
   color: var(--text-on-statusbar);
 }
 
@@ -701,7 +701,7 @@ body.high-contrast #workspace .secondary-editor-pane .line-numbers {
 body.high-contrast #status-bar .status-left,
 body.high-contrast #status-bar .status-center,
 body.high-contrast #status-bar .editor-exit-hint,
-body.high-contrast #status-bar .clickable-badge {
+body.high-contrast #status-bar .clickable-badge:not(.status-ai-unset):not(.status-ai-error):not(.status-autosave-failed) {
   color: var(--text-on-statusbar);
   opacity: 1;
 }
@@ -765,7 +765,7 @@ body.high-contrast .btn-primary:hover {
   #status-bar .status-left,
   #status-bar .status-center,
   #status-bar .editor-exit-hint,
-  #status-bar .clickable-badge {
+  #status-bar .clickable-badge:not(.status-ai-unset):not(.status-ai-error):not(.status-autosave-failed) {
     color: var(--text-on-statusbar);
     opacity: 1;
   }
