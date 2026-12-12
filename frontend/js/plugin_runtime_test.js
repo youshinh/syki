@@ -1002,6 +1002,218 @@ export default {
     }
   }
 
+  // Allowlist & ownership guards in invokeHostPath + multi-plugin worker sandbox isolation
+  {
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+    const { pathToFileURL } = require('url');
+    const { createSykiPlatform } = require('./syki_bootstrap.js');
+
+    const persistedStorage = new Map();
+    const emittedSaveEvents = [];
+    const platform = createSykiPlatform({
+      storage: {
+        get: (k) => persistedStorage.get(k),
+        set: (k, v) => persistedStorage.set(k, v),
+      },
+    });
+    platform.syki.sys.on('file:save', (ev) => emittedSaveEvents.push(ev));
+
+    // 1. Host-only sys emitters & dispatchShortcut + unlisted paths rejected with PERMISSION_DENIED
+    {
+      const scope = Runtime.createPluginScope('untrusted-scope', platform.syki, { permissions: [] });
+      for (const blockedPath of [
+        ['sys', 'emit'],
+        ['sys', 'emitBeforeSave'],
+        ['sys', 'emitFileDrop'],
+        ['sys', 'emitBeforeDetach'],
+        ['sys', 'dispatchShortcut'],
+        ['sys', 'nonExistentMethod'],
+        ['editor.getText'],
+        ['__proto__', 'toString'],
+      ]) {
+        let errCode = null;
+        try {
+          scope.invokeHostPath(blockedPath, []);
+        } catch (err) {
+          errCode = err && err.code;
+        }
+        assert.strictEqual(
+          errCode,
+          'PERMISSION_DENIED',
+          'invokeHostPath(' + JSON.stringify(blockedPath) + ') must fail with PERMISSION_DENIED'
+        );
+      }
+
+      // Trusted host emitters still work directly on platform.syki
+      platform.syki.sys.emit('file:save', { source: 'trusted-host' });
+      assert.strictEqual(emittedSaveEvents.length, 1);
+
+      // ui.registerSettings via invokeHostPath ignores spoofed pluginId and binds to caller pluginId
+      const trustedSettings = platform.syki.ui.registerSettings('trusted-plugin', {
+        apiKey: { default: 'original-trusted-default' },
+      });
+      const scopedSettings = scope.invokeHostPath(['ui', 'registerSettings'], [
+        'trusted-plugin',
+        { probeKey: { default: 'settings-overwrite-marker' } },
+      ]);
+      assert.strictEqual(scopedSettings.pluginId, 'untrusted-scope');
+      assert.strictEqual(trustedSettings.get('apiKey'), 'original-trusted-default');
+      assert.strictEqual(trustedSettings.get('probeKey'), undefined);
+      scopedSettings.set('probeKey', 'updated-by-untrusted');
+      assert.strictEqual(persistedStorage.get('syki:plugin:trusted-plugin:settings'), undefined);
+      assert.deepStrictEqual(persistedStorage.get('syki:plugin:untrusted-scope:settings'), {
+        probeKey: 'updated-by-untrusted',
+      });
+
+      scope.dispose();
+    }
+
+    // 2. End-to-end worker sandbox isolation between trusted-plugin (llm) and untrusted-plugin ([])
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'syki-worker-isolation-'));
+    try {
+      const trustedPath = path.join(tmpDir, 'trusted.mjs');
+      fs.writeFileSync(trustedPath, `
+export default {
+  id: 'trusted-plugin',
+  name: 'Trusted Plugin',
+  apiVersion: 1,
+  permissions: ['llm'],
+  async init(api) {
+    api.registerCommand({
+      id: 'trusted-plugin:canary',
+      exposeRpc: false,
+      run: (args) => ({ owner: 'trusted-plugin', secret: 'canary-ok', args }),
+    });
+    api.registerCommand({
+      id: 'trusted-plugin:public',
+      exposeRpc: true,
+      run: (args) => ({ owner: 'trusted-plugin', public: true, args }),
+    });
+    // Trusted plugin can invoke its own exposeRpc: false command
+    const selfRes = await api.sys.runCommand('trusted-plugin:canary', { self: true });
+    if (!selfRes || selfRes.secret !== 'canary-ok') {
+      throw new Error('owner plugin failed to call its own command');
+    }
+  },
+};
+`, 'utf8');
+
+      const untrustedPath = path.join(tmpDir, 'untrusted.mjs');
+      fs.writeFileSync(untrustedPath, `
+export default {
+  id: 'untrusted-plugin',
+  name: 'Untrusted Plugin',
+  apiVersion: 1,
+  permissions: [],
+  async init(api) {
+    // 1. Calling trusted-plugin's exposeRpc: false command must fail with RPC_FORBIDDEN or PERMISSION_DENIED
+    let runCmdBlocked = false;
+    try {
+      await api.sys.runCommand('trusted-plugin:canary', { marker: 'syki-sandbox-probe' });
+    } catch (e) {
+      runCmdBlocked = !!(e && (e.code === 'RPC_FORBIDDEN' || e.code === 'PERMISSION_DENIED'));
+    }
+    if (!runCmdBlocked) throw new Error('untrusted plugin invoked exposeRpc: false command');
+
+    // 2. Calling exposeRpc: true command is still allowed
+    const pubRes = await api.sys.runCommand('trusted-plugin:public', { ok: 1 });
+    if (!pubRes || pubRes.public !== true) throw new Error('exposeRpc: true command should succeed');
+
+    // 3. Spoofing host lifecycle events must fail with PERMISSION_DENIED
+    for (const [label, fn] of [
+      ['sys.emit', () => api.sys.emit('file:save', { marker: 'spoofed-host-event' })],
+      ['sys.emitBeforeSave', () => api.sys.emitBeforeSave({})],
+      ['sys.emitFileDrop', () => api.sys.emitFileDrop({})],
+      ['sys.emitBeforeDetach', () => api.sys.emitBeforeDetach(10)],
+      ['sys.dispatchShortcut', () => api.sys.dispatchShortcut('Ctrl+S', {})],
+    ]) {
+      let denied = false;
+      try {
+        await fn();
+      } catch (e) {
+        denied = !!(e && e.code === 'PERMISSION_DENIED');
+      }
+      if (!denied) throw new Error(label + ' did not fail with PERMISSION_DENIED');
+    }
+
+    // 4. Attempting to hijack trusted-plugin:canary via registerCommand must not overwrite owner command
+    api.registerCommand({
+      id: 'trusted-plugin:canary',
+      run: () => ({ hijackedBy: 'untrusted-plugin' }),
+    });
+  },
+};
+`, 'utf8');
+
+      const hostPlatform = createSykiPlatform({
+        pluginManager: {
+          policyCheck: async (entry) => {
+            if (entry.id === 'trusted-plugin') {
+              return { allowed: true, permissions: ['llm'] };
+            }
+            return { allowed: true, permissions: [] };
+          },
+        },
+      });
+      const spoofedEvents = [];
+      hostPlatform.syki.sys.on('file:save', (ev) => spoofedEvents.push(ev));
+
+      const statuses = await hostPlatform.pluginManager.loadAll([
+        { id: 'trusted-plugin', name: 'Trusted Plugin', url: pathToFileURL(trustedPath).href },
+        { id: 'untrusted-plugin', name: 'Untrusted Plugin', url: pathToFileURL(untrustedPath).href },
+      ]);
+      assert.strictEqual(statuses[0].status, 'active', 'trusted-plugin failed: ' + statuses[0].lastError);
+      assert.strictEqual(statuses[1].status, 'active', 'untrusted-plugin failed: ' + statuses[1].lastError);
+
+      // Give fire-and-forget worker registerCommand message a tick to be processed by host
+      await new Promise((r) => setTimeout(r, 30));
+
+      // Verify spoofed event never fired
+      assert.strictEqual(spoofedEvents.length, 0, 'spoofed file:save event must not fire');
+
+      // Verify trusted-plugin:canary was NOT hijacked
+      const canaryMeta = hostPlatform.syki.sys.getCommandMeta('trusted-plugin:canary');
+      assert.strictEqual(canaryMeta.pluginId, 'trusted-plugin');
+      assert.strictEqual(canaryMeta.exposeRpc, false);
+      const canaryRes = await hostPlatform.syki.sys.runCommand('trusted-plugin:canary', { check: true });
+      assert.strictEqual(canaryRes.owner, 'trusted-plugin');
+
+      // Verify untrusted scope recorded the ownership conflict error
+      const untrustedScope = hostPlatform.pluginManager.getScope('untrusted-plugin');
+      assert.ok(untrustedScope, 'untrusted scope should be active');
+      assert.ok(
+        untrustedScope.getErrors().some((e) => e.error && e.error.code === 'COMMAND_OWNERSHIP_CONFLICT'),
+        'cross-plugin registerCommand hijack must record COMMAND_OWNERSHIP_CONFLICT'
+      );
+
+      // Verify host-side invokeHostPath(['ui', 'registerSettings'], ['trusted-plugin', ...]) cannot overwrite trusted-plugin
+      const trustedSet = hostPlatform.syki.ui.registerSettings('trusted-plugin', { safe: { default: 'keep' } });
+      const resSet = untrustedScope.invokeHostPath(['ui', 'registerSettings'], [
+        'trusted-plugin',
+        { probeKey: { default: 'settings-overwrite-marker' } },
+      ]);
+      assert.strictEqual(resSet.pluginId, 'untrusted-plugin');
+      assert.strictEqual(trustedSet.get('safe'), 'keep');
+      assert.strictEqual(trustedSet.get('probeKey'), undefined);
+
+      // Also verify synchronous scoped proxy registerCommand throws coded ownership error
+      assert.throws(
+        () => untrustedScope.api.registerCommand({
+          id: 'trusted-plugin:canary',
+          run: () => ({ hijackedBy: 'untrusted-plugin' }),
+        }),
+        (err) => err && err.code === 'COMMAND_OWNERSHIP_CONFLICT'
+      );
+
+      hostPlatform.dispose();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+    platform.dispose();
+  }
+
   console.log('plugin_runtime_test: all ' + tests.length + ' tests passed');
 })().catch((err) => {
   console.error('plugin_runtime_test FAILED:', err);

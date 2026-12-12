@@ -248,6 +248,65 @@ test('sys.runCommand: enforces exposeRpc guard with RPC_FORBIDDEN when viaRpc is
   );
 });
 
+// 7b. registerCommand ownership enforcement & runCommand callerPluginId gating
+test('sys.registerCommand & sys.runCommand: enforce pluginId ownership and allow owner self-invocation', () => {
+  const api = createSykiCoreApi();
+  let calls = [];
+
+  api.sys.registerCommand({
+    id: 'trusted-plugin:canary',
+    pluginId: 'trusted-plugin',
+    title: 'Canary',
+    shortcut: 'Ctrl+Shift+K',
+    exposeRpc: false,
+    run: (args) => {
+      calls.push(args);
+      return { owner: 'trusted-plugin', args };
+    }
+  });
+
+  // Cross-plugin overwrite must fail with COMMAND_OWNERSHIP_CONFLICT and leave original command & shortcut intact
+  assert.throws(
+    () => api.sys.registerCommand({
+      id: 'trusted-plugin:canary',
+      pluginId: 'untrusted-plugin',
+      shortcut: 'Ctrl+Shift+L',
+      exposeRpc: true,
+      run: () => ({ hijackedBy: 'untrusted-plugin' })
+    }),
+    (err) => err && err.code === 'COMMAND_OWNERSHIP_CONFLICT'
+  );
+  assert.deepStrictEqual(api.sys.getCommandMeta('trusted-plugin:canary'), {
+    id: 'trusted-plugin:canary',
+    pluginId: 'trusted-plugin',
+    exposeRpc: false
+  });
+  assert.strictEqual(api.sys.dispatchShortcut('Ctrl+Shift+K', { isComposing: false }), true);
+  assert.strictEqual(calls.length, 1);
+
+  // Another plugin cannot invoke exposeRpc: false command via RPC
+  assert.throws(
+    () => api.sys.runCommand('trusted-plugin:canary', { x: 1 }, { viaRpc: true, callerPluginId: 'untrusted-plugin' }),
+    (err) => err && err.code === 'RPC_FORBIDDEN'
+  );
+
+  // Owner plugin CAN invoke its own exposeRpc: false command via RPC
+  const ownRes = api.sys.runCommand('trusted-plugin:canary', { x: 2 }, { viaRpc: true, callerPluginId: 'trusted-plugin' });
+  assert.deepStrictEqual(ownRes, { owner: 'trusted-plugin', args: { x: 2 } });
+
+  // Owner plugin CAN re-register its own command cleanly
+  api.sys.registerCommand({
+    id: 'trusted-plugin:canary',
+    pluginId: 'trusted-plugin',
+    exposeRpc: true,
+    run: (args) => ({ updated: true, args })
+  });
+  assert.deepStrictEqual(
+    api.sys.runCommand('trusted-plugin:canary', { x: 3 }, { viaRpc: true, callerPluginId: 'untrusted-plugin' }),
+    { updated: true, args: { x: 3 } }
+  );
+});
+
 // 8. ui.decide (empty options -> immediate null; non-empty -> decideModal)
 test('ui.decide: returns null immediately on empty options and delegates non-empty to decideModal', async () => {
   let modalCalls = 0;
