@@ -3267,10 +3267,11 @@ details.settings-section > summary:focus-visible {
 details.settings-section:not([open]) > summary .settings-section-header { margin-bottom: 0; border-bottom-color: transparent; }
 .settings-section-body { padding-top: 4px; }
 
-.form-group.has-hint { position: relative; }
-.form-group.has-hint > label:first-of-type { padding-right: 30px; }
-.form-group small.hint-collapsed { display: none; }
-.form-group.hint-open small.hint-collapsed { display: block; }
+.has-hint { position: relative; }
+.form-group.has-hint > label:first-of-type,
+.has-hint > .settings-subhead { padding-right: 30px; }
+.has-hint small.hint-collapsed { display: none; }
+.has-hint.hint-open small.hint-collapsed { display: block; }
 .hint-toggle {
   position: absolute;
   top: -2px;
@@ -3424,16 +3425,21 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
 .accent-custom-row input[type="text"] {
   width: 110px;
 }
-.font-row {
+.font-row,
+.settings-input-row {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
-.font-row input {
-  flex: 1 1 auto;
+.font-row input,
+.settings-input-row input[type="text"],
+.settings-input-row input[type="password"] {
+  flex: 1 1 140px;
   min-width: 0;
 }
-.font-row button {
+.font-row button,
+.settings-input-row button {
   flex: 0 0 auto;
 }
 
@@ -3609,6 +3615,12 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
 
 .settings-tab-btn:hover {
   color: var(--text-active);
+}
+
+.settings-tab-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: 2px;
 }
 
 .settings-tab-btn.active {
