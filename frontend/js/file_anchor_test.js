@@ -702,6 +702,50 @@ const FA = require('./file_anchor.js');
     assert.strictEqual(global.FileAnchor.isUnsafeLocalPath('//127.0.0.1/share/doc.md'), true);
     assert.strictEqual(global.FileAnchor.isUnsafeLocalPath('C:\\notes\\doc.md'), false);
 
+    // ---- modKey platform detection & SykiPlatform delegation ----
+    const prevSykiPlatform = global.SykiPlatform;
+    const prevNavDesc = Object.getOwnPropertyDescriptor(global, 'navigator');
+    function setMockNavigator(val) {
+      Object.defineProperty(global, 'navigator', {
+        value: val,
+        configurable: true,
+        writable: true
+      });
+    }
+    try {
+      // Delegates to global.SykiPlatform.modLabel when available
+      setMockNavigator({ userAgentData: { platform: 'Windows' }, userAgent: 'Windows NT 10.0' });
+      global.SykiPlatform = { modLabel: 'Cmd' };
+      assert.strictEqual(FA.modKey(), 'Cmd', 'modKey should delegate to SykiPlatform.modLabel (Cmd)');
+      global.SykiPlatform = { modLabel: 'Ctrl' };
+      setMockNavigator({ userAgentData: { platform: 'macOS' }, userAgent: 'Macintosh' });
+      assert.strictEqual(FA.modKey(), 'Ctrl', 'modKey should delegate to SykiPlatform.modLabel (Ctrl)');
+
+      // Falls back to navigator.userAgentData.platform when SykiPlatform is absent
+      delete global.SykiPlatform;
+      setMockNavigator({ userAgentData: { platform: 'macOS' }, userAgent: 'Linux x86_64' });
+      assert.strictEqual(FA.modKey(), 'Cmd', 'modKey should use userAgentData.platform for macOS');
+      setMockNavigator({ userAgentData: { platform: 'Windows' }, userAgent: 'Macintosh' });
+      assert.strictEqual(FA.modKey(), 'Ctrl', 'modKey should use userAgentData.platform for Windows');
+
+      // Falls back to navigator.userAgent (including iPod) when userAgentData is absent or empty
+      setMockNavigator({ userAgent: 'Mozilla/5.0 (iPod; CPU iPhone OS 15_0 like Mac OS X)' });
+      assert.strictEqual(FA.modKey(), 'Cmd', 'modKey should match iPod via userAgent fallback');
+      setMockNavigator({ userAgentData: { platform: '' }, userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)' });
+      assert.strictEqual(FA.modKey(), 'Cmd', 'modKey should fall back to userAgent when userAgentData.platform is empty');
+      setMockNavigator({ userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' });
+      assert.strictEqual(FA.modKey(), 'Ctrl', 'modKey should return Ctrl for Linux userAgent');
+
+      // Safely returns Ctrl when navigator is undefined
+      setMockNavigator(undefined);
+      assert.strictEqual(FA.modKey(), 'Ctrl', 'modKey should return Ctrl when navigator is undefined');
+    } finally {
+      if (prevSykiPlatform === undefined) delete global.SykiPlatform;
+      else global.SykiPlatform = prevSykiPlatform;
+      if (prevNavDesc) Object.defineProperty(global, 'navigator', prevNavDesc);
+      else delete global.navigator;
+    }
+
     console.log('file_anchor_test.js: all assertions passed');
   } finally {
     global.backend = prevBackend;
