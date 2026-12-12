@@ -211,6 +211,28 @@ assert.ok(
   'chrome.css must preserve forced-colors Highlight focus outlines',
 );
 
+// 2b-ii. Guardrail: all three toggle switch selectors share box-sizing: border-box and 1px solid var(--switch-track-border),
+// and clear the border to transparent when checked.
+const switchBorderRuleMatch = cleanStyleCss.match(
+  /\.status-ai-track,\s*#settings-modal\s+input\[type="checkbox"\]::before,\s*\.print-switch-row\s*>\s*input\[type="checkbox"\]\s*\{([^}]*)\}/s,
+);
+assert.ok(
+  switchBorderRuleMatch,
+  'style.css must consolidate .status-ai-track, #settings-modal input[type="checkbox"]::before, and .print-switch-row > input[type="checkbox"]',
+);
+assert.ok(
+  /box-sizing:\s*border-box/.test(switchBorderRuleMatch[1]) &&
+    /border:\s*1px\s+solid\s+var\(--switch-track-border\)/.test(switchBorderRuleMatch[1]),
+  'consolidated switch track rule must set box-sizing: border-box and border: 1px solid var(--switch-track-border)',
+);
+const switchCheckedRuleMatch = cleanStyleCss.match(
+  /\.status-ai-row\[aria-checked="true"\]\s+\.status-ai-track,\s*#settings-modal\s+input\[type="checkbox"\]:checked::before,\s*\.print-switch-row\s*>\s*input\[type="checkbox"\]:checked\s*\{([^}]*)\}/s,
+);
+assert.ok(
+  switchCheckedRuleMatch && /border-color:\s*transparent/.test(switchCheckedRuleMatch[1]),
+  'consolidated checked switch track rule must set border-color: transparent',
+);
+
 // 2d. Guardrail: status-bar cascade isolation and semantic alert/danger tokens.
 for (const m of cleanChromeCss.matchAll(/([^{}@]+)\{([^{}]+)\}/g)) {
   const selBlock = m[1];
@@ -423,11 +445,15 @@ for (const look of LOOKS) {
     check(`${id} .btn-primary:hover (--text-on-accent-hover on --accent-hover)`, contrastOver(t['--text-on-accent-hover'], t['--accent-hover']), 4.5);
 
     // Req 5: Non-text border contrast >= 3:1 against --bg-modal, --bg-main, --bg-input
-    for (const borderTok of ['--border-color', '--border-input', '--border-button']) {
+    for (const borderTok of ['--border-color', '--border-input', '--border-button', '--border-btn-action']) {
       for (const surfaceTok of ['--bg-modal', '--bg-main', '--bg-input']) {
         check(`${id} ${borderTok} on ${surfaceTok}`, contrastOver(t[borderTok], t[surfaceTok]), 3.0);
       }
     }
+    for (const surfaceTok of ['--bg-modal', '--bg-main']) {
+      check(`${id} --switch-track-border on ${surfaceTok}`, contrastOver(t['--switch-track-border'], t[surfaceTok]), 3.0);
+    }
+    check(`${id} --switch-thumb on --switch-track`, contrastOver(t['--switch-thumb'], t['--switch-track']), 3.0);
 
     // Req 6: Focus ring and active split-pane bar >= 3:1 against editor, modal, input, and field surfaces
     assert.strictEqual(t['--pane-focus'], t['--focus-ring'], `${id} --pane-focus must equal --focus-ring`);
@@ -443,6 +469,15 @@ for (const look of LOOKS) {
     const hc = resolveTokensFor(look, accent, { highContrast: true });
     check(`${id}/hc #zoom-popover (--text-main on --sheet)`, contrastOver(hc['--text-main'], hc['--sheet']), 4.5);
     check(`${id}/hc #zoom-popover (--border-color on --sheet)`, contrastOver(hc['--border-color'], hc['--sheet']), 3.0);
+    check(`${id}/hc --switch-thumb on --switch-track`, contrastOver(hc['--switch-thumb'], hc['--switch-track']), 3.0);
+    for (const tok of ['--border-btn-action', '--switch-track-border']) {
+      const defRatio = contrastOver(t[tok], t['--bg-modal']);
+      const hcRatio = contrastOver(hc[tok], hc['--bg-modal']);
+      assert.ok(
+        hcRatio > defRatio,
+        `${id}/hc ${tok} (${hcRatio.toFixed(2)}:1) must strictly exceed default AA (${defRatio.toFixed(2)}:1)`,
+      );
+    }
 
     // Req 8: .section-status-badge (--veil-08) and .section-status-badge.is-off (--veil-06)
     // over details.settings-section surfaces (--veil-03 closed, --veil-04 open, --veil-05 hover) on --bg-modal >= 4.5:1
@@ -498,17 +533,20 @@ const pcMatch = /@media\s*\(prefers-contrast:\s*more\)\s*\{([\s\S]*?)\n\}/.exec(
 assert.ok(pcMatch, 'chrome.css must preserve @media (prefers-contrast: more)');
 const pcBody = pcMatch[1];
 assert.ok(/--text-muted-rgb:\s*var\(--ink-rgb\)/.test(pcBody), 'prefers-contrast: more must boost --text-muted-rgb to --ink-rgb');
-const pcBorderMatch = /--border-input:\s*rgb\(var\(--ink-rgb\)\s*\/\s*([\d.]+)\)/.exec(pcBody);
-assert.ok(pcBorderMatch, 'prefers-contrast: more must define --border-input');
-const pcBorderAlpha = Number(pcBorderMatch[1]);
-for (const look of LOOKS) {
-  const t = resolveTokensFor(look, 'olive');
-  const defaultRatio = contrastOver(t['--border-input'], t['--bg-modal']);
-  const enhancedRatio = contrastOver(`rgb(${t['--ink-rgb']} / ${pcBorderAlpha})`, t['--bg-modal']);
-  assert.ok(
-    enhancedRatio > defaultRatio,
-    `prefers-contrast: more border (${enhancedRatio.toFixed(2)}:1) must exceed default AA border (${defaultRatio.toFixed(2)}:1) on ${look}`,
-  );
+for (const borderTok of ['--border-input', '--border-btn-action', '--switch-track-border']) {
+  const pcBorderRe = new RegExp(`${borderTok}:\\s*rgb\\(var\\(--ink-rgb\\)\\s*\\/\\s*([\\d.]+)\\)`);
+  const pcBorderMatch = pcBorderRe.exec(pcBody);
+  assert.ok(pcBorderMatch, `prefers-contrast: more must define ${borderTok}`);
+  const pcBorderAlpha = Number(pcBorderMatch[1]);
+  for (const look of LOOKS) {
+    const t = resolveTokensFor(look, 'olive');
+    const defaultRatio = contrastOver(t[borderTok], t['--bg-modal']);
+    const enhancedRatio = contrastOver(`rgb(${t['--ink-rgb']} / ${pcBorderAlpha})`, t['--bg-modal']);
+    assert.ok(
+      enhancedRatio > defaultRatio,
+      `prefers-contrast: more ${borderTok} (${enhancedRatio.toFixed(2)}:1) must exceed default AA (${defaultRatio.toFixed(2)}:1) on ${look}`,
+    );
+  }
 }
 
 assert.deepStrictEqual(failures, [], `Contrast audit failed:\n  ${failures.join('\n  ')}`);
