@@ -238,6 +238,45 @@ function checkRustStaticPattern(repoRoot, pattern, label) {
   };
 }
 
+// Dynamically constructed translation keys verified in runtime callers.
+// Keep this allowlist minimal and cite the caller for every entry.
+const DYNAMIC_I18N_KEY_ALLOWLIST = new Set([
+  // frontend/js/app.js (__onMeetingAudioCheck): t(key + 'Ok') / t(key + 'Fail')
+  // called with 'voiceMeetingMic' and 'voiceMeetingSys'
+  'voiceMeetingMicOk',
+  'voiceMeetingMicFail',
+  'voiceMeetingSysOk',
+  'voiceMeetingSysFail',
+]);
+
+const I18N_SCAN_DIRS = ['frontend', 'crates', 'tests', 'evals', 'examples', 'tools'];
+
+const BINARY_FILE_EXTS = new Set([
+  '.png', '.jpg', '.jpeg', '.gif', '.ico', '.webp', '.bmp',
+  '.wav', '.mp3', '.ogg', '.flac',
+  '.bin', '.exe', '.dll', '.so', '.dylib', '.pdb', '.lib',
+  '.pdf', '.zip', '.gz', '.tar', '.7z',
+  '.woff', '.woff2', '.ttf', '.otf', '.eot',
+]);
+
+function walkNonBinaryFiles(dir, excludePaths) {
+  const out = [];
+  if (!fs.existsSync(dir)) return out;
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (ent.name === 'node_modules' || ent.name === 'target' || ent.name === '.git') continue;
+    const p = path.join(dir, ent.name);
+    if (ent.isDirectory()) {
+      out.push(...walkNonBinaryFiles(p, excludePaths));
+    } else {
+      if (excludePaths.has(path.resolve(p))) continue;
+      const ext = path.extname(ent.name).toLowerCase();
+      if (BINARY_FILE_EXTS.has(ext)) continue;
+      out.push(p);
+    }
+  }
+  return out;
+}
+
 function checkI18nContract(repoRoot) {
   const i18nPath = path.join(repoRoot, 'frontend', 'js', 'i18n.js');
   if (!fs.existsSync(i18nPath)) {
@@ -353,11 +392,38 @@ function checkI18nContract(repoRoot) {
     issues.push(`unlocalized HTML partials (${unlocalizedPartials.length}): ${unlocalizedPartials.slice(0, 8).join(', ')}`);
   }
 
+  // 4. Reject unreferenced I18N keys across repository sources
+  const excludePaths = new Set([
+    path.resolve(i18nPath),
+    path.resolve(repoRoot, 'evals', 'checks', 'static_contract.mjs'),
+  ]);
+  const referencedTokens = new Set();
+  const identRe = /[A-Za-z0-9_]+/g;
+  for (const dirName of I18N_SCAN_DIRS) {
+    const files = walkNonBinaryFiles(path.join(repoRoot, dirName), excludePaths);
+    for (const f of files) {
+      const buf = fs.readFileSync(f);
+      if (buf.includes(0)) continue;
+      const text = buf.toString('utf8');
+      let m;
+      while ((m = identRe.exec(text))) {
+        referencedTokens.add(m[0]);
+      }
+    }
+  }
+  const allKeys = [...new Set([...enKeys, ...jaKeys])];
+  const unreferencedKeys = allKeys.filter(
+    (k) => !referencedTokens.has(k) && !DYNAMIC_I18N_KEY_ALLOWLIST.has(k)
+  );
+  if (unreferencedKeys.length > 0) {
+    issues.push(`unreferenced I18N keys (${unreferencedKeys.length}): ${unreferencedKeys.slice(0, 12).join(', ')}`);
+  }
+
   return {
     ok: issues.length === 0,
     status: issues.length === 0 ? 'pass' : 'fail',
     detail: issues.length === 0
-      ? `${enKeys.size} en/ja keys in parity, all static t() & data-i18n* refs resolve, 0 unlocalized partial strings`
+      ? `${enKeys.size} en/ja keys in parity, all static t() & data-i18n* refs resolve, 0 unlocalized partial strings, 0 unreferenced keys`
       : issues.join('; '),
   };
 }
