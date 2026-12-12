@@ -655,7 +655,17 @@ fn build_preload_script(data_dir: &std::path::Path) -> String {
         Some(raw)
     };
     let config_val = read_valid_json_str("config.json");
-    let session_val = read_valid_json_str("session.json");
+    let session_val = syki_core::storage::SessionStore::new(data_dir.join("session.json"))
+        .load_raw()
+        .ok()
+        .and_then(|raw| {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            serde_json::from_str::<serde_json::Value>(trimmed).ok()?;
+            Some(raw)
+        });
     let ext_flags = crate::ext_store::ExtRoots::new(
         crate::ext_store::portable_dir_from_exe(),
         data_dir.to_path_buf(),
@@ -1924,6 +1934,42 @@ mod tests {
         assert!(parsed["ext"]["hasPlugins"].is_boolean());
         assert!(parsed["ext"]["safeMode"].is_boolean());
         assert!(parsed["ext"]["isPortableCss"].is_boolean());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preload_script_reassembles_v2_session_buffers_and_reads_legacy() {
+        let dir = std::env::temp_dir().join(format!("syki_preload_sess_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        let store = syki_core::storage::SessionStore::new(dir.join("session.json"));
+        let delta = serde_json::json!({
+            "manifest": {
+                "version": 2,
+                "activeTabId": "t1",
+                "tabs": [
+                    { "id": "t1", "title": "draft.md", "path": "", "isDirty": true, "hasBuffer": true, "contentRev": 1 }
+                ]
+            },
+            "buffers": { "t1": "preloaded buffer text" }
+        });
+        store
+            .save_delta_raw(&delta.to_string())
+            .expect("save delta");
+
+        let script = build_preload_script(&dir);
+        let json_str = script
+            .strip_prefix("window.__sykiPreload = ")
+            .and_then(|s| s.strip_suffix(';'))
+            .expect("valid preload assignment");
+        let parsed: serde_json::Value = serde_json::from_str(json_str).expect("valid json");
+        let sess_str = parsed["session"]
+            .as_str()
+            .expect("preloaded session string");
+        let sess: serde_json::Value = serde_json::from_str(sess_str).expect("valid session json");
+        assert_eq!(sess["tabs"][0]["content"], "preloaded buffer text");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
