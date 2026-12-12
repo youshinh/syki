@@ -145,6 +145,14 @@ assert.ok(
   'modals.css must set #cfg-settings-search::placeholder to var(--text-placeholder) with opacity: 1',
 );
 assert.ok(
+  /\.section-status-badge\s*\{[^}]*color:\s*var\(--text-soft\)/s.test(stripComments(modalsCss)),
+  'modals.css must set .section-status-badge color to var(--text-soft)',
+);
+assert.ok(
+  /\.section-status-badge\.is-off\s*\{[^}]*color:\s*var\(--text-soft\)/s.test(stripComments(modalsCss)),
+  'modals.css must set .section-status-badge.is-off color to var(--text-soft)',
+);
+assert.ok(
   /\.btn-primary:hover\s*\{[^}]*background:\s*var\(--accent-hover\)[^}]*color:\s*var\(--text-on-accent-hover\)/s.test(stripComments(styleCss)),
   'style.css must pair .btn-primary:hover background with var(--text-on-accent-hover)',
 );
@@ -376,6 +384,29 @@ for (const look of LOOKS) {
     const hc = resolveTokensFor(look, accent, { highContrast: true });
     check(`${id}/hc #zoom-popover (--text-main on --sheet)`, contrastOver(hc['--text-main'], hc['--sheet']), 4.5);
     check(`${id}/hc #zoom-popover (--border-color on --sheet)`, contrastOver(hc['--border-color'], hc['--sheet']), 3.0);
+
+    // Req 8: .section-status-badge (--veil-08) and .section-status-badge.is-off (--veil-06)
+    // over details.settings-section surfaces (--veil-03 closed, --veil-04 open, --veil-05 hover) on --bg-modal >= 4.5:1
+    const modalBgRgb = parseColor(t['--bg-modal']).rgb;
+    const badgeTextRgb = parseColor(t['--text-soft']).rgb;
+    for (const [secState, secVeil] of [
+      ['closed', '--veil-03'],
+      ['open', '--veil-04'],
+      ['hover', '--veil-05'],
+    ]) {
+      const secBgRgb = composite(modalBgRgb, parseColor(t[secVeil]));
+      for (const [badgeName, badgeVeil] of [
+        ['.section-status-badge', '--veil-08'],
+        ['.section-status-badge.is-off', '--veil-06'],
+      ]) {
+        const badgeBgRgb = composite(secBgRgb, parseColor(t[badgeVeil]));
+        check(
+          `${id} ${badgeName} (${secState} ${secVeil} + ${badgeVeil} on --bg-modal)`,
+          Appearance.contrast(badgeTextRgb, badgeBgRgb),
+          4.5,
+        );
+      }
+    }
   }
 }
 
