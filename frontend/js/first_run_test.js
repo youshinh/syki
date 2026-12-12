@@ -91,16 +91,21 @@ const fresh = () => ({ welcomeShown: false, configFileFound: false, localConfigF
 
   for (const note of [en, ja]) {
     assert.ok(/^# /.test(note.content), 'it starts with a heading');
-    assert.ok(!/\{(ask|palette|settings|search|preview|save|scrapDir)\}/.test(note.content), 'every placeholder was filled');
+    assert.ok(!/\{(ask|palette|settings|search|preview|save|scrapDir|tabGeneral|tabModel)\}/.test(note.content), 'every placeholder was filled');
     // What the request asks it to say: how to write, ask the AI, the palette, Settings, search, and where notes are.
     for (const shown of ['`Cmd+L`', '`Cmd+Shift+P`', '`Cmd+,`', '`Cmd+Shift+F`', '`Cmd+P`', '`Cmd+S`', '`~/Documents/syki-sok/scraps`']) {
       assert.ok(note.content.indexOf(shown) !== -1, shown + ' is in the note');
     }
     assert.ok(note.content.split('\n').filter((l) => /^## /.test(l)).length >= 4, 'four sections: write, ask, around, where');
   }
-  assert.ok(/AI Models/.test(en.content) && /Ollama/.test(en.content) && /syki-lite/.test(en.content), 'the English note points at syki-lite and Ollama model set-up');
-  assert.ok(/AIモデル/.test(ja.content) && /Ollama/.test(ja.content) && /syki-lite/.test(ja.content), 'and so does the Japanese one');
-  assert.ok(/Settings > Sync/.test(en.content) && /設定 > 同期/.test(ja.content), 'both name the tab that holds the folder');
+  assert.ok(/Settings > AI/.test(en.content) && /Ollama/.test(en.content) && /syki-lite/.test(en.content), 'the English note points at Settings > AI, syki-lite, and Ollama model set-up');
+  assert.ok(/設定 > AI/.test(ja.content) && /Ollama/.test(ja.content) && /syki-lite/.test(ja.content), 'and so does the Japanese one');
+  assert.ok(/Settings > General/.test(en.content) && /設定 > 一般/.test(ja.content), 'both name the live tab that holds the folder');
+  assert.ok(!/AI Models/.test(en.content) && !/Sync/.test(en.content), 'the English note has no stale tab names');
+  assert.ok(!/AIモデル/.test(ja.content) && !/同期/.test(ja.content), 'the Japanese note has no stale tab names');
+
+  const customTabs = FR.welcomeNote('en', Object.assign({}, keys, { tabGeneral: 'Prefs', tabModel: 'Models' }));
+  assert.ok(/Settings > Models/.test(customTabs.content) && /Settings > Prefs/.test(customTabs.content), 'tabGeneral and tabModel keys override defaults');
 })();
 
 (function aMissingShortcutFallsBackToTheDefault() {

@@ -127,7 +127,15 @@ pub fn classify_rpc_lane(method: &str) -> RpcLane {
         | "transcribeVoiceCache"
         | "printPreview"
         | "printSavePdf"
-        | "printSystem" => RpcLane::Blocking,
+        | "printSystem"
+        // Blocking terminal startup, Git worktree, recursive folder scan, and asset writes (7)
+        | "ptyStart"
+        | "ptyStartWithOptions"
+        | "ptyLaunchElevated"
+        | "ptyPrepareWorktree"
+        | "scanFolderFiles"
+        | "saveAsset"
+        | "importAssetFile" => RpcLane::Blocking,
         _ => RpcLane::Fast,
     }
 }
@@ -2151,12 +2159,10 @@ impl CoreState {
             }
 
             "checkAppUpdate" => {
-                let agent = ureq::AgentBuilder::new()
-                    .timeout(std::time::Duration::from_secs(12))
-                    .user_agent("syki-app")
-                    .build();
-                match agent
+                match crate::llm::shared_http_agent()
                     .get("https://api.github.com/repos/youshinh/syki/releases/latest")
+                    .timeout(std::time::Duration::from_secs(12))
+                    .set("User-Agent", "syki-app")
                     .set("Accept", "application/vnd.github.v3+json")
                     .call()
                 {
@@ -4272,8 +4278,16 @@ mod tests {
             "printPreview",
             "printSavePdf",
             "printSystem",
+            // Blocking terminal startup, Git worktree, recursive folder scan, and asset writes (7)
+            "ptyStart",
+            "ptyStartWithOptions",
+            "ptyLaunchElevated",
+            "ptyPrepareWorktree",
+            "scanFolderFiles",
+            "saveAsset",
+            "importAssetFile",
         ];
-        assert_eq!(blocking_methods.len(), 18);
+        assert_eq!(blocking_methods.len(), 25);
         for method in blocking_methods {
             assert_eq!(
                 classify_rpc_lane(method),
@@ -4289,6 +4303,8 @@ mod tests {
             "readFileByPath",
             "searchScraps",
             "ptyWrite",
+            "ptyResize",
+            "ptyClose",
             "setIMEMode",
             "getConfig",
             "saveConfig",

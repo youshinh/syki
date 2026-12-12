@@ -67,4 +67,15 @@ for (const snippet of [
   assert.ok(haystack.includes(snippet), 'expected CSS selector: ' + snippet);
 }
 
+// 6. Both High Contrast blocks define --border-btn-action and --switch-track-border
+const hcBlockMatch = chromeCssNoComments.match(/body\.dark-theme\.high-contrast\s*\{([^}]*)\}/);
+assert.ok(hcBlockMatch, 'body.dark-theme.high-contrast block must exist in chrome.css');
+const pcBlockMatch = chromeCssNoComments.match(/@media\s*\(prefers-contrast:\s*more\)\s*\{([\s\S]*?)\n\}/);
+assert.ok(pcBlockMatch, '@media (prefers-contrast: more) block must exist in chrome.css');
+for (const tok of ['--border-btn-action', '--switch-track-border']) {
+  const re = new RegExp(`${tok}:\\s*rgb\\(var\\(--ink-rgb\\)\\s*\\/\\s*0\\.72\\)`);
+  assert.match(hcBlockMatch[1], re, `body.dark-theme.high-contrast must define ${tok}: rgb(var(--ink-rgb) / 0.72)`);
+  assert.match(pcBlockMatch[1], re, `@media (prefers-contrast: more) must define ${tok}: rgb(var(--ink-rgb) / 0.72)`);
+}
+
 console.log('high contrast tests passed');
