@@ -139,7 +139,11 @@ function createEl(tagName, opts = {}) {
     dispatch(type, evt = {}) {
       (listeners[type] || []).forEach((fn) => fn(Object.assign({ target: this }, evt)));
     },
-    click() { this.clicked = (this.clicked || 0) + 1; },
+    click() {
+      this.clicked = (this.clicked || 0) + 1;
+      (listeners.click || []).forEach((fn) => fn({ target: this }));
+    },
+    focus() { this.focused = true; },
     closest(sel) {
       let cur = this;
       while (cur) {
@@ -295,6 +299,322 @@ function createDoc(root) {
   assert.strictEqual(tabTools.getAttribute('data-match-count'), '1', 'visible matching section should report exact count');
   assert.strictEqual(detailsList[0].open, true, 'visible matching section should auto-open');
   assert.strictEqual(sendToDetails.open, false, 'hidden section remains closed');
+}
+
+// 4. AI tier panel search auto-selects Thinking tier, opens nested override drawer, highlights #cfg-force-thinking-input, and restores prior state on clear
+{
+  const root = createEl('div', { classes: ['modal-card'] });
+  const searchEl = createEl('input', { id: 'cfg-settings-search', type: 'search' });
+  const tabGeneral = createEl('button', { id: 'tab-btn-general', classes: ['settings-tab-btn', 'active'] });
+  const tabModel = createEl('button', { id: 'tab-btn-model', classes: ['settings-tab-btn'] });
+  const modalBody = createEl('div', { classes: ['modal-body'] });
+  const paneGeneral = createEl('div', { id: 'pane-general', classes: ['settings-pane'] });
+  const paneModel = createEl('div', { id: 'pane-model', classes: ['settings-pane', 'hidden'] });
+
+  const aiHeader = createEl('div', { classes: ['settings-section-header'], attrs: { 'data-basic': '' } });
+  aiHeader.appendChild(createEl('h3', { text: 'Writing & commands' }));
+
+  const tierCard = createEl('div', { classes: ['ai-frame-card'] });
+  const tierCardTitle = createEl('div', { classes: ['ai-frame-title'], text: '2. Models by Purpose' });
+  const tierSelect = createEl('select', { id: 'cfg-text-tier-select', value: 'standard' });
+  const tierTabs = createEl('div', { id: 'ai-tier-tabs', classes: ['ai-tier-tabs'] });
+  const tabStd = createEl('button', { classes: ['ai-tier-tab', 'active'], attrs: { 'data-tier': 'standard' }, text: 'Standard' });
+  tabStd.dataset.tier = 'standard';
+  const tabFast = createEl('button', { classes: ['ai-tier-tab'], attrs: { 'data-tier': 'fast' }, text: 'Fast' });
+  tabFast.dataset.tier = 'fast';
+  const tabThink = createEl('button', { classes: ['ai-tier-tab'], attrs: { 'data-tier': 'thinking' }, text: 'Thinking' });
+  tabThink.dataset.tier = 'thinking';
+  tierTabs.appendChild(tabStd);
+  tierTabs.appendChild(tabFast);
+  tierTabs.appendChild(tabThink);
+
+  const panelStd = createEl('div', { id: 'text-tier-panel-standard' });
+  const stdModelGrp = createEl('div', { classes: ['form-group'], text: 'Model Name:' });
+  const stdOverride = createEl('details', { classes: ['ai-override-box'] });
+  stdOverride.appendChild(createEl('summary', { text: 'Advanced (limits)' }));
+  stdOverride.appendChild(createEl('div', { classes: ['form-group'], text: 'Standard Max Output Chars (0 = default 1000)' }));
+  panelStd.appendChild(stdModelGrp);
+  panelStd.appendChild(stdOverride);
+
+  const panelFast = createEl('div', { id: 'text-tier-panel-fast', classes: ['hidden'] });
+  panelFast.appendChild(createEl('div', { classes: ['form-group'], text: 'Fast Model Name (optional):' }));
+  const fastOverride = createEl('details', { classes: ['ai-override-box'] });
+  fastOverride.appendChild(createEl('summary', { text: 'Advanced (limits & endpoint)' }));
+  fastOverride.appendChild(createEl('div', { classes: ['form-group'], text: 'Fast Tier Max Input Chars (0 = default 300)' }));
+  panelFast.appendChild(fastOverride);
+
+  const panelThink = createEl('div', { id: 'text-tier-panel-thinking', classes: ['hidden'] });
+  panelThink.appendChild(createEl('p', { classes: ['ai-tier-role-hint'], text: 'Automatically selected for long inputs (1500+ chars) or complex reasoning.' }));
+  const thinkModelGrp = createEl('div', { classes: ['form-group'], text: 'Thinking Model Name (optional):' });
+  const thinkOverride = createEl('details', { classes: ['ai-override-box'] });
+  thinkOverride.appendChild(createEl('summary', { text: 'Advanced (Character limits & custom endpoint)' }));
+  const thinkOverrideBody = createEl('div', { classes: ['ai-override-body'] });
+  const forceThinkGrp = createEl('div', { classes: ['form-group'], text: 'Force Thinking Input Chars (0 = default 1500):' });
+  forceThinkGrp.appendChild(createEl('input', { id: 'cfg-force-thinking-input', type: 'number', placeholder: '0 = 1500' }));
+  const thinkMaxOutGrp = createEl('div', { classes: ['form-group'], text: 'Thinking Max Output Chars (0 = unlimited):' });
+  thinkOverrideBody.appendChild(forceThinkGrp);
+  thinkOverrideBody.appendChild(thinkMaxOutGrp);
+  thinkOverride.appendChild(thinkOverrideBody);
+  panelThink.appendChild(thinkModelGrp);
+  panelThink.appendChild(thinkOverride);
+
+  tierCard.appendChild(tierCardTitle);
+  tierCard.appendChild(tierSelect);
+  tierCard.appendChild(tierTabs);
+  tierCard.appendChild(panelStd);
+  tierCard.appendChild(panelFast);
+  tierCard.appendChild(panelThink);
+
+  paneModel.appendChild(aiHeader);
+  paneModel.appendChild(tierCard);
+  modalBody.appendChild(paneGeneral);
+  modalBody.appendChild(paneModel);
+  root.appendChild(searchEl);
+  root.appendChild(tabGeneral);
+  root.appendChild(tabModel);
+  root.appendChild(modalBody);
+
+  const doc = createDoc(root);
+  SettingsCompact.setSearchHooks(null);
+  SettingsCompact.init(doc);
+
+  // User manually opens Standard override drawer before searching
+  stdOverride.open = true;
+
+  // Search "thinking"
+  searchEl.value = 'thinking';
+  searchEl.dispatch('input');
+
+  assert.strictEqual(tierSelect.value, 'thinking', 'should auto-select thinking tier');
+  assert.strictEqual(panelThink.classList.contains('hidden'), false, 'thinking panel should be visible');
+  assert.strictEqual(panelStd.classList.contains('hidden'), true, 'standard panel should be hidden');
+  assert.strictEqual(tabThink.classList.contains('active'), true, 'thinking tier tab should be active');
+  assert.strictEqual(tabThink.getAttribute('data-match-count'), '3', 'thinking tier tab should show exact 3 matches');
+  assert.strictEqual(tabModel.getAttribute('data-match-count'), '3', 'AI tab should show exact 3 matches');
+  assert.strictEqual(thinkOverride.open, true, 'nested thinking override drawer should open');
+  assert.strictEqual(forceThinkGrp.classList.contains('settings-search-hit'), true, '#cfg-force-thinking-input group should be highlighted');
+  assert.strictEqual(tabModel.clicked, 1, 'should auto-switch from General to AI tab');
+
+  // Search "1500"
+  searchEl.value = '1500';
+  searchEl.dispatch('input');
+
+  assert.strictEqual(tierSelect.value, 'thinking', '1500 should auto-select thinking tier');
+  assert.strictEqual(thinkOverride.open, true, '1500 should open thinking override drawer');
+  assert.strictEqual(forceThinkGrp.classList.contains('settings-search-hit'), true, '1500 should highlight force-thinking-input group');
+  assert.strictEqual(thinkMaxOutGrp.classList.contains('settings-search-miss'), true, 'non-matching sibling in override drawer should be hidden');
+
+  // Clear search -> restore prior tier (standard) and prior drawer open states
+  searchEl.value = '';
+  searchEl.dispatch('input');
+
+  assert.strictEqual(tierSelect.value, 'standard', 'clearing search should restore prior standard tier');
+  assert.strictEqual(panelStd.classList.contains('hidden'), false, 'standard panel should be visible again');
+  assert.strictEqual(panelThink.classList.contains('hidden'), true, 'thinking panel should be hidden again');
+  assert.strictEqual(thinkOverride.open, false, 'thinking override drawer should close again');
+  assert.strictEqual(stdOverride.open, true, 'previously opened standard override drawer should stay open');
+  assert.strictEqual(tabThink.getAttribute('data-match-count'), null, 'tier match badge should be cleared');
+}
+
+// 5. Flattened sectionSpeechEngine wraps independently and opens #speech-advanced on "diarization" / "whisper"
+{
+  const root = createEl('div', { classes: ['modal-card'] });
+  const searchEl = createEl('input', { id: 'cfg-settings-search', type: 'search' });
+  const tabGeneral = createEl('button', { id: 'tab-btn-general', classes: ['settings-tab-btn', 'active'] });
+  const tabMedia = createEl('button', { id: 'tab-btn-media', classes: ['settings-tab-btn'] });
+  const modalBody = createEl('div', { classes: ['modal-body'] });
+  const paneGeneral = createEl('div', { id: 'pane-general', classes: ['settings-pane'] });
+  const paneMedia = createEl('div', { id: 'pane-media', classes: ['settings-pane', 'hidden'] });
+
+  const voiceHeader = createEl('div', { classes: ['settings-section-header'] });
+  voiceHeader.appendChild(createEl('h3', { text: 'Voice input' }));
+  const voiceGrp = createEl('div', { classes: ['form-group'], text: 'Voice model' });
+
+  const speechHeader = createEl('div', { classes: ['settings-section-header'] });
+  speechHeader.appendChild(createEl('h3', { text: 'On-device speech recognition', attrs: { 'data-i18n': 'sectionSpeechEngine' } }));
+  const speechBlock = createEl('div', { id: 'speech-engine-block', classes: ['hidden'] });
+  const speechPanel = createEl('div', { id: 'speech-whisper-panel' });
+  const runtimeGrp = createEl('div', { classes: ['form-group'], text: 'On-device speech engine Whisper' });
+  const speechAdv = createEl('details', { id: 'speech-advanced', classes: ['form-group'] });
+  speechAdv.appendChild(createEl('summary', { text: 'Advanced' }));
+  const diarizeGrp = createEl('div', { classes: ['form-group'], text: 'Speaker identification (Diarization: label speakers in meetings)' });
+  const enhanceGrp = createEl('div', { classes: ['form-group'], text: 'Audio enhancement' });
+  speechAdv.appendChild(diarizeGrp);
+  speechAdv.appendChild(enhanceGrp);
+  speechPanel.appendChild(runtimeGrp);
+  speechPanel.appendChild(speechAdv);
+  speechBlock.appendChild(speechPanel);
+
+  paneMedia.appendChild(voiceHeader);
+  paneMedia.appendChild(voiceGrp);
+  paneMedia.appendChild(speechHeader);
+  paneMedia.appendChild(speechBlock);
+
+  modalBody.appendChild(paneGeneral);
+  modalBody.appendChild(paneMedia);
+  root.appendChild(searchEl);
+  root.appendChild(tabGeneral);
+  root.appendChild(tabMedia);
+  root.appendChild(modalBody);
+
+  const doc = createDoc(root);
+  SettingsCompact.setSearchHooks(null);
+  SettingsCompact.init(doc);
+
+  const mediaSections = paneMedia.querySelectorAll('details.settings-section');
+  assert.strictEqual(mediaSections.length, 2, 'Voice input and On-device speech recognition should be separate collapsible sections');
+
+  searchEl.value = 'diarization';
+  searchEl.dispatch('input');
+
+  assert.strictEqual(mediaSections[1].open, true, 'On-device speech recognition section should open');
+  assert.strictEqual(speechBlock.classList.contains('hidden'), false, 'speech-engine-block should be revealed during search');
+  assert.strictEqual(speechAdv.open, true, '#speech-advanced should expand');
+  assert.strictEqual(diarizeGrp.classList.contains('settings-search-hit'), true, 'diarization row should be highlighted');
+  assert.strictEqual(enhanceGrp.classList.contains('settings-search-miss'), true, 'non-matching sibling should be hidden');
+
+  // Clear restores #speech-advanced and #speech-engine-block hidden state
+  searchEl.value = '';
+  searchEl.dispatch('input');
+  assert.strictEqual(speechAdv.open, false, '#speech-advanced should close on clear');
+  assert.strictEqual(speechBlock.classList.contains('hidden'), true, 'speech-engine-block hidden state should be restored');
+}
+
+// 6. Lazy prepareSearch populates Shortcuts and Layout on first non-empty query, syncs filter, and reports exact shortcut row count
+{
+  const root = createEl('div', { classes: ['modal-card'] });
+  const searchEl = createEl('input', { id: 'cfg-settings-search', type: 'search' });
+  const tabGeneral = createEl('button', { id: 'tab-btn-general', classes: ['settings-tab-btn', 'active'] });
+  const tabShortcuts = createEl('button', { id: 'tab-btn-shortcuts', classes: ['settings-tab-btn'] });
+  const modalBody = createEl('div', { classes: ['modal-body'] });
+  const paneGeneral = createEl('div', { id: 'pane-general', classes: ['settings-pane'] });
+  const paneShortcuts = createEl('div', { id: 'pane-shortcuts', classes: ['settings-pane', 'hidden'] });
+
+  const layoutHeader = createEl('div', { classes: ['settings-section-header'] });
+  layoutHeader.appendChild(createEl('h3', { text: 'Toolbar & context menu' }));
+  const layoutBody = createEl('div', { id: 'cfg-layout-details', classes: ['settings-layout-body'] });
+  const layoutToolbar = createEl('div', { id: 'cfg-layout-toolbar', classes: ['layout-list'] });
+  layoutBody.appendChild(layoutToolbar);
+  paneGeneral.appendChild(layoutHeader);
+  paneGeneral.appendChild(layoutBody);
+
+  const scFilter = createEl('input', { id: 'cfg-shortcuts-filter', type: 'text' });
+  const scBody = createEl('tbody', { id: 'shortcuts-list-body' });
+  paneShortcuts.appendChild(scFilter);
+  paneShortcuts.appendChild(scBody);
+
+  modalBody.appendChild(paneGeneral);
+  modalBody.appendChild(paneShortcuts);
+  root.appendChild(searchEl);
+  root.appendChild(tabGeneral);
+  root.appendChild(tabShortcuts);
+  root.appendChild(modalBody);
+
+  let prepareCalls = 0;
+  let lastSyncedQuery = null;
+  const allShortcuts = [
+    { label: 'Save Note', key: 'Ctrl+S' },
+    { label: 'Save As', key: 'Ctrl+Shift+S' },
+    { label: 'Toggle Preview', key: 'Ctrl+P' },
+  ];
+  const renderSc = (q) => {
+    scBody.children = [];
+    const ql = String(q || '').trim().toLowerCase();
+    const matched = allShortcuts.filter((s) => !ql || s.label.toLowerCase().includes(ql) || s.key.toLowerCase().includes(ql));
+    if (matched.length === 0 && ql) {
+      scBody.appendChild(createEl('tr', { classes: ['shortcut-empty-row'], text: 'No matching shortcuts' }));
+      return;
+    }
+    matched.forEach((s) => {
+      scBody.appendChild(createEl('tr', { classes: ['shortcut-action-row'], text: `${s.label} ${s.key}` }));
+    });
+  };
+
+  const doc = createDoc(root);
+  SettingsCompact.setSearchHooks({
+    prepareSearch: () => {
+      prepareCalls++;
+      if (layoutToolbar.children.length === 0) {
+        const g = createEl('div', { classes: ['layout-group'] });
+        g.appendChild(createEl('div', { classes: ['layout-row'], text: 'Focus Mode' }));
+        g.appendChild(createEl('div', { classes: ['layout-row'], text: 'Quick Capture' }));
+        layoutToolbar.appendChild(g);
+      }
+      if (scBody.children.length === 0) renderSc('');
+    },
+    syncShortcutsFilter: (q) => {
+      lastSyncedQuery = q;
+      scFilter.value = q;
+      renderSc(q);
+    },
+  });
+  SettingsCompact.init(doc);
+
+  assert.strictEqual(prepareCalls, 0, 'lazy sections must not be rendered on init');
+
+  // Search matching 2 shortcuts
+  searchEl.value = 'save';
+  searchEl.dispatch('input');
+
+  assert.strictEqual(prepareCalls, 1, 'prepareSearch runs on first non-empty query');
+  assert.strictEqual(lastSyncedQuery, 'save', 'shortcuts filter synced');
+  assert.strictEqual(tabShortcuts.getAttribute('data-match-count'), '2', 'Shortcuts tab badge shows exact matching row count (2)');
+
+  // Search matching a lazily rendered layout row
+  searchEl.value = 'Focus Mode';
+  searchEl.dispatch('input');
+
+  const layoutSection = paneGeneral.querySelector('details.settings-section');
+  assert.strictEqual(layoutSection.open, true, 'Layout section auto-opens on matching toolbar item');
+  assert.strictEqual(tabGeneral.getAttribute('data-match-count'), '1', 'General tab shows 1 match for Focus Mode');
+  assert.strictEqual(tabShortcuts.getAttribute('data-match-count'), null, 'Shortcuts tab has no badge on 0 matches');
+
+  // Clear search restores unfiltered shortcuts table
+  searchEl.value = '';
+  searchEl.dispatch('input');
+
+  assert.strictEqual(lastSyncedQuery, '', 'shortcuts filter cleared');
+  assert.strictEqual(scBody.querySelectorAll('tr.shortcut-action-row').length, 3, 'all 3 shortcut rows restored');
+  SettingsCompact.setSearchHooks(null);
+}
+
+// 7. Zero-match query shows localized empty state with Clear search button that resets and focuses search input
+{
+  const root = createEl('div', { classes: ['modal-card'] });
+  const searchEl = createEl('input', { id: 'cfg-settings-search', type: 'search' });
+  const tabGeneral = createEl('button', { id: 'tab-btn-general', classes: ['settings-tab-btn', 'active'] });
+  const modalBody = createEl('div', { classes: ['modal-body'] });
+  const paneGeneral = createEl('div', { id: 'pane-general', classes: ['settings-pane'] });
+  const header = createEl('div', { classes: ['settings-section-header'], attrs: { 'data-basic': '' } });
+  header.appendChild(createEl('h3', { text: 'General' }));
+  paneGeneral.appendChild(header);
+  paneGeneral.appendChild(createEl('div', { classes: ['form-group'], text: 'Editor font' }));
+  modalBody.appendChild(paneGeneral);
+  root.appendChild(searchEl);
+  root.appendChild(tabGeneral);
+  root.appendChild(modalBody);
+
+  const doc = createDoc(root);
+  SettingsCompact.init(doc);
+
+  searchEl.value = 'zzzz-nonexistent';
+  searchEl.dispatch('input');
+
+  const emptyEl = doc.getElementById('settings-search-empty');
+  assert.ok(emptyEl, 'empty state element should exist inside .modal-body');
+  assert.strictEqual(emptyEl.classList.contains('hidden'), false, 'empty state should be visible on zero matches');
+  assert.strictEqual(modalBody.classList.contains('is-search-empty'), true, 'modal-body should have is-search-empty class');
+  const msgEl = emptyEl.querySelector('#settings-search-empty-msg');
+  assert.ok(msgEl.textContent.includes('zzzz-nonexistent'), 'empty state message should include the query');
+
+  const clearBtn = emptyEl.querySelector('#btn-settings-search-clear');
+  assert.ok(clearBtn, 'Clear search button should exist');
+  clearBtn.click();
+
+  assert.strictEqual(searchEl.value, '', 'Clear search should clear the search input');
+  assert.strictEqual(searchEl.focused, true, 'Clear search should return focus to #cfg-settings-search');
+  assert.strictEqual(emptyEl.classList.contains('hidden'), true, 'empty state should hide after clearing');
+  assert.strictEqual(modalBody.classList.contains('is-search-empty'), false, 'is-search-empty should be removed');
 }
 
 console.log('PASS: settings_compact_test.js');

@@ -119,6 +119,9 @@
                 doc: doc
               });
               win.SpeechSettings.load(config);
+              if (win.SettingsCompact && win.SettingsCompact.reapplySearch) {
+                win.SettingsCompact.reapplySearch(doc);
+              }
             }
           }
         } else if (tabName === 'tools') {
@@ -394,6 +397,10 @@
 
       setVal('cfg-scrap-dir', (config.scraps && config.scraps.scrapDir) || config.scrap_dir || '~/Documents/syki-sok/scraps');
 
+      const shortcutsFilterEl = byId('cfg-shortcuts-filter');
+      if (shortcutsFilterEl && shortcutsFilterEl.value) {
+        shortcutsFilterEl.value = '';
+      }
       switchTab('general');
       updateProviderDetection();
       if (win.SettingsCompact && win.SettingsCompact.refresh) {

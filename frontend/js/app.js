@@ -14671,7 +14671,12 @@ OUTPUT FORMAT:
   document.addEventListener('toggle', (e) => {
     const t0 = e.target;
     const layoutDetailsEl = getLayoutDetailsEl();
-    if (t0 && t0.matches && t0.matches('details.settings-section') && layoutDetailsEl && t0.contains(layoutDetailsEl) && t0.open) renderLayoutEditors();
+    if (t0 && t0.matches && t0.matches('details.settings-section') && layoutDetailsEl && t0.contains(layoutDetailsEl) && t0.open) {
+      const searchEl = document.getElementById('cfg-settings-search');
+      const toolbarHost = getLayoutToolbarHostEl();
+      if (searchEl && searchEl.value.trim() && toolbarHost && toolbarHost.children.length > 0) return;
+      renderLayoutEditors();
+    }
   }, true);
 
   // --- Go to Line Modal ---
@@ -17818,22 +17823,25 @@ OUTPUT FORMAT:
 
     const filterInput = document.getElementById('cfg-shortcuts-filter');
     const filterQuery = (filterInput && filterInput.value ? filterInput.value.trim().toLowerCase() : '');
+    const filterTerms = filterQuery ? filterQuery.split(/\s+/).filter(Boolean) : [];
 
     const fragment = document.createDocumentFragment();
     let totalVisible = 0;
 
     SHORTCUT_GROUPS.forEach(group => {
       const groupTitle = t(group.titleKey);
-      const groupMatches = filterQuery && groupTitle.toLowerCase().includes(filterQuery);
+      const groupTitleLower = groupTitle.toLowerCase();
+      const groupMatches = filterTerms.length > 0 && filterTerms.every(term => groupTitleLower.includes(term));
 
       const visibleActions = group.actions.filter(act => {
         if (act.needsBackend && !(window.backend && window.backend[act.needsBackend])) return false;
-        if (!filterQuery || groupMatches) return true;
+        if (filterTerms.length === 0 || groupMatches) return true;
         const actLabel = t(act.labelKey).toLowerCase();
         const raw = ((config.shortcuts && config.shortcuts[act.key] !== undefined)
           ? config.shortcuts[act.key]
           : (DEFAULT_SHORTCUTS[act.key] || '')).toLowerCase();
-        return actLabel.includes(filterQuery) || act.key.toLowerCase().includes(filterQuery) || raw.includes(filterQuery);
+        const haystack = `${actLabel} ${act.key.toLowerCase()} ${raw} ${groupTitleLower}`;
+        return filterTerms.every(term => haystack.includes(term));
       });
 
       if (visibleActions.length === 0) return;
@@ -17850,6 +17858,7 @@ OUTPUT FORMAT:
       visibleActions.forEach(act => {
         totalVisible++;
         const tr = document.createElement('tr');
+        tr.className = 'shortcut-action-row';
 
         const tdAction = document.createElement('td');
         tdAction.textContent = t(act.labelKey);
@@ -17893,6 +17902,7 @@ OUTPUT FORMAT:
 
     if (totalVisible === 0 && filterQuery) {
       const emptyTr = document.createElement('tr');
+      emptyTr.className = 'shortcut-empty-row';
       const emptyTd = document.createElement('td');
       emptyTd.colSpan = 2;
       emptyTd.style.textAlign = 'center';
@@ -19624,6 +19634,29 @@ OUTPUT FORMAT:
       shortcutsFilterEl.dataset.wired = '1';
       shortcutsFilterEl.addEventListener('input', () => {
         renderShortcutsTable(true);
+      });
+    }
+
+    if (window.SettingsCompact && typeof window.SettingsCompact.setSearchHooks === 'function') {
+      window.SettingsCompact.setSearchHooks({
+        prepareSearch: () => {
+          if (!shortcutsTableRendered || shortcutsTableDirty) {
+            renderShortcutsTable();
+          }
+          const toolbarHost = getLayoutToolbarHostEl();
+          const contextHost = getLayoutContextHostEl();
+          const layoutUnrendered = (!toolbarHost || toolbarHost.children.length === 0) && (!contextHost || contextHost.children.length === 0);
+          if (layoutUnrendered) {
+            renderLayoutEditors();
+          }
+        },
+        syncShortcutsFilter: (query) => {
+          const el = document.getElementById('cfg-shortcuts-filter');
+          if (el) el.value = query || '';
+          if (shortcutsTableRendered || query) {
+            renderShortcutsTable(true);
+          }
+        }
       });
     }
 
