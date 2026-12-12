@@ -127,7 +127,15 @@ pub fn classify_rpc_lane(method: &str) -> RpcLane {
         | "transcribeVoiceCache"
         | "printPreview"
         | "printSavePdf"
-        | "printSystem" => RpcLane::Blocking,
+        | "printSystem"
+        // Blocking terminal startup, Git worktree, recursive folder scan, and asset writes (7)
+        | "ptyStart"
+        | "ptyStartWithOptions"
+        | "ptyLaunchElevated"
+        | "ptyPrepareWorktree"
+        | "scanFolderFiles"
+        | "saveAsset"
+        | "importAssetFile" => RpcLane::Blocking,
         _ => RpcLane::Fast,
     }
 }
@@ -4037,8 +4045,16 @@ mod tests {
             "printPreview",
             "printSavePdf",
             "printSystem",
+            // Blocking terminal startup, Git worktree, recursive folder scan, and asset writes (7)
+            "ptyStart",
+            "ptyStartWithOptions",
+            "ptyLaunchElevated",
+            "ptyPrepareWorktree",
+            "scanFolderFiles",
+            "saveAsset",
+            "importAssetFile",
         ];
-        assert_eq!(blocking_methods.len(), 18);
+        assert_eq!(blocking_methods.len(), 25);
         for method in blocking_methods {
             assert_eq!(
                 classify_rpc_lane(method),
@@ -4054,6 +4070,8 @@ mod tests {
             "readFileByPath",
             "searchScraps",
             "ptyWrite",
+            "ptyResize",
+            "ptyClose",
             "setIMEMode",
             "getConfig",
             "saveConfig",

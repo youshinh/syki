@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -15,9 +16,13 @@ use serde_json::{json, Value};
 use syki_core::ipc::{generate_token, CurrentUserPipeSecurity};
 use syki_core::rpc::RpcEvent;
 use windows::core::{w, HSTRING, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE};
+use windows::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_BROKEN_PIPE, ERROR_HANDLE_EOF, ERROR_IO_PENDING,
+    ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+};
 use windows::Win32::Storage::FileSystem::{
-    FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_INBOUND, PIPE_ACCESS_OUTBOUND,
+    ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_INBOUND,
+    PIPE_ACCESS_OUTBOUND,
 };
 use windows::Win32::System::Console::{
     ClosePseudoConsole, CreatePseudoConsole, ResizePseudoConsole, COORD, HPCON,
@@ -27,16 +32,18 @@ use windows::Win32::System::Pipes::{
     PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
 use windows::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
+    CreateEventW, CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
     InitializeProcThreadAttributeList, TerminateProcess, UpdateProcThreadAttribute,
     WaitForSingleObject, EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST,
     PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
+use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
 use crate::rpc_dispatch::EventSender;
 
 const MAX_HISTORY_BYTES: usize = 256 * 1024;
 const STILL_ACTIVE_CODE: u32 = 259;
+const ELEVATED_PIPE_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 const CTRL_TAG_STDIN: u8 = 0;
 const CTRL_TAG_RESIZE: u8 = 1;
@@ -197,7 +204,196 @@ fn verify_elevated_pipe_client_pids(in_h: HANDLE, out_h: HANDLE) -> Result<(), S
     Ok(())
 }
 
-fn write_ctrl_frame(writer: &mut File, tag: u8, payload: &[u8]) -> std::io::Result<()> {
+struct OwnedEvent(HANDLE);
+
+impl OwnedEvent {
+    fn new_manual_reset() -> std::io::Result<Self> {
+        let handle = unsafe { CreateEventW(None, true, false, None) }
+            .map_err(|e| std::io::Error::from_raw_os_error(e.code().0))?;
+        Ok(Self(handle))
+    }
+
+    fn handle(&self) -> HANDLE {
+        self.0
+    }
+}
+
+impl Drop for OwnedEvent {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+/// Connects an overlapped named pipe server handle, failing if `deadline` elapses.
+fn connect_named_pipe_with_deadline(pipe: HANDLE, deadline: Instant) -> Result<(), String> {
+    let event = OwnedEvent::new_manual_reset().map_err(|e| format!("CreateEventW failed: {e}"))?;
+    let mut overlapped = OVERLAPPED {
+        hEvent: event.handle(),
+        ..Default::default()
+    };
+
+    if unsafe { ConnectNamedPipe(pipe, Some(&mut overlapped)) }.is_ok() {
+        return Ok(());
+    }
+
+    let err = unsafe { GetLastError() };
+    if err == ERROR_PIPE_CONNECTED {
+        return Ok(());
+    }
+    if err != ERROR_IO_PENDING {
+        return Err(format!("ConnectNamedPipe failed (err={})", err.0));
+    }
+
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let timeout_ms = remaining.as_millis().min(u32::MAX as u128) as u32;
+    let wait_status = unsafe { WaitForSingleObject(event.handle(), timeout_ms) };
+    if wait_status == WAIT_OBJECT_0 {
+        let mut transferred = 0u32;
+        unsafe { GetOverlappedResult(pipe, &overlapped, &mut transferred, false) }
+            .map_err(|e| format!("GetOverlappedResult(connect) failed: {e}"))?;
+        return Ok(());
+    }
+
+    // Cancel pending I/O and drain completion before `overlapped` leaves scope.
+    let cancel_res = unsafe { CancelIoEx(pipe, Some(&overlapped)) };
+    if cancel_res.is_ok() {
+        let mut transferred = 0u32;
+        let _ = unsafe { GetOverlappedResult(pipe, &overlapped, &mut transferred, true) };
+    }
+    Err(format!(
+        "ConnectNamedPipe timed out or failed (wait={})",
+        wait_status.0
+    ))
+}
+
+/// Synchronous `Read`/`Write` wrapper for a named pipe opened with `FILE_FLAG_OVERLAPPED`.
+struct OverlappedPipeHandle {
+    handle: isize,
+}
+
+impl OverlappedPipeHandle {
+    fn from_raw(handle: HANDLE) -> Self {
+        Self {
+            handle: handle.0 as isize,
+        }
+    }
+
+    fn raw(&self) -> HANDLE {
+        HANDLE(self.handle as *mut _)
+    }
+}
+
+impl Drop for OverlappedPipeHandle {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.raw());
+        }
+    }
+}
+
+impl Read for OverlappedPipeHandle {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let event = OwnedEvent::new_manual_reset()?;
+        let mut overlapped = OVERLAPPED {
+            hEvent: event.handle(),
+            ..Default::default()
+        };
+        let to_read = buf.len().min(u32::MAX as usize);
+        let res = unsafe {
+            ReadFile(
+                self.raw(),
+                Some(&mut buf[..to_read]),
+                None,
+                Some(&mut overlapped),
+            )
+        };
+        let mut transferred = 0u32;
+        match res {
+            Ok(()) => {
+                unsafe { GetOverlappedResult(self.raw(), &overlapped, &mut transferred, true) }
+                    .map_err(|_| std::io::Error::last_os_error())?;
+                Ok(transferred as usize)
+            }
+            Err(_) => {
+                let err = unsafe { GetLastError() };
+                if err == ERROR_IO_PENDING {
+                    if unsafe {
+                        GetOverlappedResult(self.raw(), &overlapped, &mut transferred, true)
+                    }
+                    .is_ok()
+                    {
+                        return Ok(transferred as usize);
+                    }
+                    let wait_err = unsafe { GetLastError() };
+                    if wait_err == ERROR_BROKEN_PIPE
+                        || wait_err == ERROR_PIPE_NOT_CONNECTED
+                        || wait_err == ERROR_HANDLE_EOF
+                    {
+                        return Ok(0);
+                    }
+                    return Err(std::io::Error::from_raw_os_error(wait_err.0 as i32));
+                }
+                if err == ERROR_BROKEN_PIPE
+                    || err == ERROR_PIPE_NOT_CONNECTED
+                    || err == ERROR_HANDLE_EOF
+                {
+                    return Ok(0);
+                }
+                Err(std::io::Error::from_raw_os_error(err.0 as i32))
+            }
+        }
+    }
+}
+
+impl Write for OverlappedPipeHandle {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let event = OwnedEvent::new_manual_reset()?;
+        let mut overlapped = OVERLAPPED {
+            hEvent: event.handle(),
+            ..Default::default()
+        };
+        let to_write = buf.len().min(u32::MAX as usize);
+        let res = unsafe {
+            WriteFile(
+                self.raw(),
+                Some(&buf[..to_write]),
+                None,
+                Some(&mut overlapped),
+            )
+        };
+        let mut transferred = 0u32;
+        match res {
+            Ok(()) => {
+                unsafe { GetOverlappedResult(self.raw(), &overlapped, &mut transferred, true) }
+                    .map_err(|_| std::io::Error::last_os_error())?;
+                Ok(transferred as usize)
+            }
+            Err(_) => {
+                let err = unsafe { GetLastError() };
+                if err == ERROR_IO_PENDING {
+                    unsafe { GetOverlappedResult(self.raw(), &overlapped, &mut transferred, true) }
+                        .map_err(|_| std::io::Error::last_os_error())?;
+                    return Ok(transferred as usize);
+                }
+                Err(std::io::Error::from_raw_os_error(err.0 as i32))
+            }
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn write_ctrl_frame<W: Write>(writer: &mut W, tag: u8, payload: &[u8]) -> std::io::Result<()> {
     let mut hdr = [0u8; 5];
     hdr[0] = tag;
     hdr[1..5].copy_from_slice(&(payload.len() as u32).to_le_bytes());
@@ -237,7 +433,7 @@ enum PtyBackend {
         writer: Mutex<File>,
     },
     ElevatedBridge {
-        ctrl_writer: Mutex<File>,
+        ctrl_writer: Mutex<OverlappedPipeHandle>,
     },
 }
 
@@ -420,7 +616,7 @@ impl PtyManager {
             }
             PtyBackend::ElevatedBridge { ctrl_writer } => {
                 let mut w = ctrl_writer.lock().expect("pty ctrl writer mutex");
-                write_ctrl_frame(&mut w, CTRL_TAG_STDIN, data)
+                write_ctrl_frame(&mut *w, CTRL_TAG_STDIN, data)
                     .map_err(|e| format!("ptyWrite(elevated) failed: {e}"))
             }
         }
@@ -452,7 +648,7 @@ impl PtyManager {
                 payload[0..2].copy_from_slice(&c.to_le_bytes());
                 payload[2..4].copy_from_slice(&r.to_le_bytes());
                 let mut w = ctrl_writer.lock().expect("pty ctrl writer mutex");
-                write_ctrl_frame(&mut w, CTRL_TAG_RESIZE, &payload)
+                write_ctrl_frame(&mut *w, CTRL_TAG_RESIZE, &payload)
                     .map_err(|e| format!("ptyResize(elevated) failed: {e}"))
             }
         }
@@ -516,7 +712,7 @@ impl PtyManager {
                 },
                 PtyBackend::ElevatedBridge { ctrl_writer } => {
                     if let Ok(mut w) = ctrl_writer.lock() {
-                        let _ = write_ctrl_frame(&mut w, CTRL_TAG_CLOSE, &[]);
+                        let _ = write_ctrl_frame(&mut *w, CTRL_TAG_CLOSE, &[]);
                     }
                 }
             }
@@ -564,7 +760,7 @@ impl PtyManager {
         let in_h = unsafe {
             CreateNamedPipeW(
                 &HSTRING::from(in_pipe_name.as_str()),
-                PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
                 1,
                 65536,
@@ -581,7 +777,7 @@ impl PtyManager {
         let out_h = unsafe {
             CreateNamedPipeW(
                 &HSTRING::from(out_pipe_name.as_str()),
-                PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
                 1,
                 65536,
@@ -617,23 +813,11 @@ impl PtyManager {
             return Err(format!("管理者起動に失敗しました (code {code})"));
         }
 
-        // Wait for the elevated helper to connect to both pipes.
-        let mut ok_in = unsafe { ConnectNamedPipe(in_h, None) }.is_ok();
-        if !ok_in && unsafe { windows::Win32::Foundation::GetLastError() } == ERROR_PIPE_CONNECTED {
-            ok_in = true;
-        }
-        let mut ok_out = if ok_in {
-            unsafe { ConnectNamedPipe(out_h, None) }.is_ok()
-        } else {
-            false
-        };
-        if !ok_out
-            && ok_in
-            && unsafe { windows::Win32::Foundation::GetLastError() } == ERROR_PIPE_CONNECTED
-        {
-            ok_out = true;
-        }
-        if !ok_in || !ok_out {
+        // Wait for the elevated helper to connect to both pipes within a shared 15-second deadline.
+        let deadline = Instant::now() + ELEVATED_PIPE_CONNECT_TIMEOUT;
+        let connected = connect_named_pipe_with_deadline(in_h, deadline)
+            .and_then(|()| connect_named_pipe_with_deadline(out_h, deadline));
+        if connected.is_err() {
             unsafe {
                 let _ = CloseHandle(in_h);
                 let _ = CloseHandle(out_h);
@@ -649,8 +833,8 @@ impl PtyManager {
             return Err(err);
         }
 
-        let mut ctrl_writer = unsafe { File::from_raw_handle(in_h.0 as *mut _) };
-        let mut reader = unsafe { File::from_raw_handle(out_h.0 as *mut _) };
+        let mut ctrl_writer = OverlappedPipeHandle::from_raw(in_h);
+        let mut reader = OverlappedPipeHandle::from_raw(out_h);
 
         if verify_auth_handshake(&mut reader, &auth_token).is_err() {
             return Err("管理者ターミナルヘルパーの認証に失敗しました".to_string());
@@ -1556,5 +1740,120 @@ mod tests {
         let mut wrong_tag =
             std::io::Cursor::new(vec![CTRL_TAG_STDIN, 3, 0, 0, 0, b'a', b'b', b'c']);
         assert!(verify_auth_handshake(&mut wrong_tag, "abc").is_err());
+    }
+
+    #[test]
+    fn connect_named_pipe_with_deadline_times_out_for_unconnected_pipe() {
+        let pipe_nonce = generate_token();
+        let pipe_name = format!(r"\\.\pipe\syki-test-timeout-{pipe_nonce}");
+        let pipe_sec = CurrentUserPipeSecurity::new().expect("pipe security");
+        let sa = pipe_sec.as_security_attributes();
+        let pipe_h = unsafe {
+            CreateNamedPipeW(
+                &HSTRING::from(pipe_name.as_str()),
+                PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                1,
+                4096,
+                4096,
+                0,
+                Some(&sa),
+            )
+        };
+        assert_ne!(pipe_h, INVALID_HANDLE_VALUE);
+
+        let timeout = Duration::from_millis(150);
+        let start = Instant::now();
+        let res = connect_named_pipe_with_deadline(pipe_h, start + timeout);
+        let elapsed = start.elapsed();
+
+        unsafe {
+            let _ = CloseHandle(pipe_h);
+        }
+
+        assert!(
+            res.is_err(),
+            "expected unconnected overlapped pipe to time out with Err"
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "expected bounded pipe wait to return promptly after timeout, took {elapsed:?}"
+        );
+        assert_eq!(ELEVATED_PIPE_CONNECT_TIMEOUT, Duration::from_secs(15));
+    }
+
+    #[test]
+    fn connect_named_pipe_with_deadline_connects_and_transfers_overlapped_io() {
+        let pipe_nonce = generate_token();
+        let auth_token = generate_token();
+        let pipe_base = format!(r"\\.\pipe\syki-test-ovl-io-{pipe_nonce}");
+        let in_pipe_name = format!("{pipe_base}-in");
+        let out_pipe_name = format!("{pipe_base}-out");
+        let pipe_sec = CurrentUserPipeSecurity::new().expect("pipe security");
+
+        let in_sa = pipe_sec.as_security_attributes();
+        let in_h = unsafe {
+            CreateNamedPipeW(
+                &HSTRING::from(in_pipe_name.as_str()),
+                PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                1,
+                4096,
+                4096,
+                0,
+                Some(&in_sa),
+            )
+        };
+        assert_ne!(in_h, INVALID_HANDLE_VALUE);
+
+        let out_sa = pipe_sec.as_security_attributes();
+        let out_h = unsafe {
+            CreateNamedPipeW(
+                &HSTRING::from(out_pipe_name.as_str()),
+                PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                1,
+                4096,
+                4096,
+                0,
+                Some(&out_sa),
+            )
+        };
+        assert_ne!(out_h, INVALID_HANDLE_VALUE);
+
+        let in_name_client = in_pipe_name.clone();
+        let out_name_client = out_pipe_name.clone();
+        let token_client = auth_token.clone();
+        let client = std::thread::spawn(move || {
+            let mut ctrl_r = OpenOptions::new()
+                .read(true)
+                .open(&in_name_client)
+                .expect("client open in pipe");
+            let mut data_w = OpenOptions::new()
+                .write(true)
+                .open(&out_name_client)
+                .expect("client open out pipe");
+            write_auth_handshake(&mut data_w, &token_client).expect("client send auth");
+            verify_auth_handshake(&mut ctrl_r, &token_client).expect("client verify auth");
+            data_w.write_all(b"OVERLAPPED_OK").expect("client write");
+            data_w.flush().expect("client flush");
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        connect_named_pipe_with_deadline(in_h, deadline).expect("connect in pipe");
+        connect_named_pipe_with_deadline(out_h, deadline).expect("connect out pipe");
+
+        let mut ctrl_w = OverlappedPipeHandle::from_raw(in_h);
+        let mut data_r = OverlappedPipeHandle::from_raw(out_h);
+
+        verify_auth_handshake(&mut data_r, &auth_token).expect("server verify auth");
+        write_auth_handshake(&mut ctrl_w, &auth_token).expect("server send auth");
+
+        let mut received = Vec::new();
+        data_r
+            .read_to_end(&mut received)
+            .expect("server read until EOF");
+        assert_eq!(received, b"OVERLAPPED_OK");
+        client.join().expect("client thread joined");
     }
 }
