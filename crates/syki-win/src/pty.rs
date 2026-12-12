@@ -1110,53 +1110,6 @@ pub fn available_presets() -> Value {
     ])
 }
 
-/// Launches an elevated (Administrator) external terminal window via Win32 `ShellExecuteW("runas")`.
-pub fn launch_elevated(preset: &str, dir: &str) -> Result<Value, String> {
-    use windows::Win32::UI::Shell::ShellExecuteW;
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-
-    let work_dir = resolve_work_dir(dir);
-    let work_dir_str = work_dir.to_string_lossy().into_owned();
-    let norm = preset.trim().to_ascii_lowercase();
-    let (exe, args) = match norm.as_str() {
-        "cmd" => ("cmd.exe", format!("/k cd /d \"{}\"", work_dir_str)),
-        "cc" | "claude" | "claude-code" => (
-            "cmd.exe",
-            format!("/k cd /d \"{}\" && claude", work_dir_str),
-        ),
-        "codex" => ("cmd.exe", format!("/k cd /d \"{}\" && codex", work_dir_str)),
-        "agy" | "antigravity" => ("cmd.exe", format!("/k cd /d \"{}\" && agy", work_dir_str)),
-        "gemini" => (
-            "cmd.exe",
-            format!("/k cd /d \"{}\" && gemini", work_dir_str),
-        ),
-        _ => {
-            let ps = resolve_ps_exe();
-            let escaped_dir = work_dir_str.replace('\'', "''");
-            (
-                ps,
-                format!(
-                    "-NoLogo -NoExit -Command \"Set-Location -LiteralPath '{}'\"",
-                    escaped_dir
-                ),
-            )
-        }
-    };
-
-    let exe_h = HSTRING::from(exe);
-    let args_h = HSTRING::from(args);
-    let dir_h = HSTRING::from(work_dir.as_os_str());
-    let res = unsafe { ShellExecuteW(None, w!("runas"), &exe_h, &args_h, &dir_h, SW_SHOWNORMAL) };
-    let code = res.0 as isize;
-    if code <= 32 {
-        if code == 5 || code == 1223 {
-            return Err("管理者権限での起動がキャンセルされました".to_string());
-        }
-        return Err(format!("管理者起動に失敗しました (code {code})"));
-    }
-    Ok(json!({ "ok": true, "exe": exe, "dir": work_dir_str }))
-}
-
 /// Detects the primary verification/test command for `dir`.
 pub fn detect_project_gate(dir: &Path) -> &'static str {
     if dir.join("Cargo.toml").is_file() {

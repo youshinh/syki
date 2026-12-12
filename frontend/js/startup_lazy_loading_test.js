@@ -1,6 +1,6 @@
 // Regression tests for on-demand script loading and lazy modal hydration.
-// Fails if any of the 35 idle feature scripts or 8 hidden modal subtrees return
-// to the initial frontend/index.html payload or DEFERRED_BOOT_JS in build.rs.
+// Fails if any of the 36 idle feature scripts or 8 hidden modal subtrees return
+// to the initial frontend/index.html payload or crates/syki-win/build.rs.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -153,12 +153,12 @@ for (const id of LAZY_MODAL_IDS) {
   assert.ok(bal.minDepth >= 0, `Negative <div> depth in ${id}.html (minDepth=${bal.minDepth})`);
 }
 
-// 5. build.rs DEFERRED_BOOT_JS does not re-introduce any of the 35 idle feature scripts
+// 5. build.rs omits the removed deferred boot script pipeline and all idle feature scripts
 const buildRs = fs.readFileSync(BUILD_RS_PATH, 'utf8');
-const deferredMatch = buildRs.match(/const DEFERRED_BOOT_JS:[\s\S]*?;/);
-assert.ok(deferredMatch, 'DEFERRED_BOOT_JS declaration missing in crates/syki-win/build.rs');
+assert.ok(!buildRs.includes('DEFERRED_BOOT_JS'), 'Removed DEFERRED_BOOT_JS returned to crates/syki-win/build.rs');
+assert.ok(!buildRs.includes('/__boot_deferred.js'), 'Removed /__boot_deferred.js returned to crates/syki-win/build.rs');
 for (const s of IDLE_FEATURE_SCRIPTS) {
-  assert.ok(!deferredMatch[0].includes(`"${s}"`), `Idle feature script returned to DEFERRED_BOOT_JS: ${s}`);
+  assert.ok(!buildRs.includes(`"${s}"`), `Idle feature script returned to crates/syki-win/build.rs: ${s}`);
 }
 
-console.log('PASS: startup_lazy_loading_test (28 core scripts, 0/36 idle scripts in index.html/DEFERRED_BOOT_JS, 8/8 modal partials extracted & valid)');
+console.log(`PASS: startup_lazy_loading_test (${CORE_SCRIPTS.length} core scripts, 0/${IDLE_FEATURE_SCRIPTS.length} idle scripts in index.html/build.rs, ${LAZY_MODAL_IDS.length}/${LAZY_MODAL_IDS.length} modal partials extracted & valid)`);

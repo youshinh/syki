@@ -1999,11 +1999,6 @@ impl CoreState {
                 Err(e) => RpcResponse::err(&req.id, e),
             },
 
-            "stopGhostServer" => {
-                crate::ghost::stop_ghost_server();
-                RpcResponse::ok(&req.id, json!(true))
-            }
-
             "getDecisionStatus" => RpcResponse::ok(
                 &req.id,
                 crate::decision::get_decision_status(&self.env.data_dir),
@@ -2030,11 +2025,6 @@ impl CoreState {
                 Ok(()) => RpcResponse::ok(&req.id, json!(true)),
                 Err(e) => rpc_err_coded(&req.id, "MODEL_REMOVE_FAILED", e),
             },
-
-            "stopDecisionServer" => {
-                crate::decision::stop_decision_server();
-                RpcResponse::ok(&req.id, json!(true))
-            }
 
             "queryVisionAsync" => {
                 let req_id = param_str(&req.params, 0, "reqId").unwrap_or_default();
@@ -2294,28 +2284,6 @@ impl CoreState {
                 RpcResponse::ok(&req.id, json!(pty::prepare_worktree(&dir, &id).to_string()))
             }
             "ptySuggestDirs" => RpcResponse::ok(&req.id, json!(pty::suggest_dirs())),
-            "ptyLaunchElevated" => {
-                let decision = self
-                    .policy
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .evaluate_pty_open();
-                if decision.verdict != PolicyVerdict::Allow {
-                    return RpcResponse::err(
-                        &req.id,
-                        format!(
-                            "PTY denied by policy ({:?}): {}",
-                            decision.verdict, decision.reason
-                        ),
-                    );
-                }
-                let preset = param_str(&req.params, 0, "preset").unwrap_or_else(|| "shell".into());
-                let dir = param_str(&req.params, 1, "dir").unwrap_or_default();
-                match pty::launch_elevated(&preset, &dir) {
-                    Ok(info) => RpcResponse::ok(&req.id, json!(info.to_string())),
-                    Err(e) => RpcResponse::err(&req.id, e),
-                }
-            }
 
             "getSpeechStatus" => {
                 let voice_cfg =
@@ -3133,6 +3101,18 @@ mod tests {
         let unimpl = state.dispatch(&req("someUnknownMethodForTest", json!([])));
         assert!(!unimpl.ok);
         assert!(unimpl.error.unwrap().starts_with("not_implemented_yet:"));
+        for removed in ["stopGhostServer", "stopDecisionServer", "ptyLaunchElevated"] {
+            let resp = state.dispatch(&req(removed, json!([])));
+            assert!(!resp.ok, "{removed} should not be dispatched");
+            assert!(
+                resp.error
+                    .as_deref()
+                    .unwrap_or_default()
+                    .starts_with("not_implemented_yet:"),
+                "{removed} should return not_implemented_yet, got {:?}",
+                resp.error
+            );
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -3858,22 +3838,6 @@ mod tests {
         assert_eq!(arr[2]["verdict"], "ask");
         assert_eq!(arr[3]["verdict"], "deny");
 
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn pty_launch_elevated_is_denied_when_allow_pty_is_false() {
-        let (root, state) = temp_env("pty-launch-elevated-policy");
-        let denied = state.dispatch(&req("ptyLaunchElevated", json!(["cmd", "."])));
-        assert!(
-            !denied.ok,
-            "ptyLaunchElevated must be blocked when allow_pty is false"
-        );
-        let err = denied.error.unwrap_or_default();
-        assert!(
-            err.contains("PTY denied by policy"),
-            "unexpected error message: {err}"
-        );
         let _ = std::fs::remove_dir_all(root);
     }
 
