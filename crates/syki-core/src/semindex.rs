@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 use memmap2::Mmap;
 use serde::{Deserialize, Serialize};
 
-use crate::search::{SearchMatch, SearchResult};
+use crate::search::{normalize_path_key, normalize_path_key_str, SearchMatch, SearchResult};
 use crate::storage::atomic::write_atomic_bytes;
-use crate::storage::NoteFileStore;
+use crate::storage::{NoteFileStore, ScrapStore};
 
 const MAGIC_MDSV: &[u8; 4] = b"MDSV";
 const MAGIC_LEGACY: &[u8; 8] = b"SYKISEM1";
@@ -615,6 +615,32 @@ impl MmapVectorIndex {
 
     /// Ranks all chunks against `query_vec` via zero-copy SIMD cosine similarity and returns top `limit`.
     pub fn search(&self, query_vec: &[f32], limit: usize) -> Vec<SearchResult> {
+        self.search_inner(query_vec, limit, None)
+    }
+
+    /// Ranks only chunks whose normalized `file_path` appears in `allowed_files` and returns top `limit`.
+    pub fn search_filtered(
+        &self,
+        query_vec: &[f32],
+        limit: usize,
+        allowed_files: &HashSet<String>,
+    ) -> Vec<SearchResult> {
+        if allowed_files.is_empty() {
+            return Vec::new();
+        }
+        let normalized: HashSet<String> = allowed_files
+            .iter()
+            .map(|p| normalize_path_key_str(p))
+            .collect();
+        self.search_inner(query_vec, limit, Some(&normalized))
+    }
+
+    fn search_inner(
+        &self,
+        query_vec: &[f32],
+        limit: usize,
+        allowed_files: Option<&HashSet<String>>,
+    ) -> Vec<SearchResult> {
         if query_vec.len() != self.dim || self.count == 0 || self.dim == 0 {
             return Vec::new();
         }
@@ -644,12 +670,24 @@ impl MmapVectorIndex {
             #[cfg(target_arch = "x86_64")]
             {
                 // Safety: runtime-guarded by `has_avx2()`.
-                self.search_with_dot(query_vec, query_norm, k, &mut heap, |q, v| unsafe {
-                    dot_product_avx2(q, v)
-                });
+                self.search_with_dot(
+                    query_vec,
+                    query_norm,
+                    k,
+                    allowed_files,
+                    &mut heap,
+                    |q, v| unsafe { dot_product_avx2(q, v) },
+                );
             }
         } else {
-            self.search_with_dot(query_vec, query_norm, k, &mut heap, dot_product_scalar);
+            self.search_with_dot(
+                query_vec,
+                query_norm,
+                k,
+                allowed_files,
+                &mut heap,
+                dot_product_scalar,
+            );
         }
 
         let mut top = heap.into_vec();
@@ -677,6 +715,7 @@ impl MmapVectorIndex {
         query_vec: &[f32],
         query_norm: f32,
         k: usize,
+        allowed_files: Option<&HashSet<String>>,
         heap: &mut BinaryHeap<ScoredChunk>,
         mut dot_fn: F,
     ) where
@@ -684,6 +723,11 @@ impl MmapVectorIndex {
     {
         if let Some(all) = self.vectors_as_slice() {
             for (i, &chunk_norm) in self.norms.iter().enumerate() {
+                if let Some(allowed) = allowed_files {
+                    if !allowed.contains(&normalize_path_key_str(&self.chunks[i].file_path)) {
+                        continue;
+                    }
+                }
                 let denom = query_norm * chunk_norm;
                 if denom <= 1e-12 || denom.is_nan() {
                     continue;
@@ -696,6 +740,11 @@ impl MmapVectorIndex {
         } else {
             let mut scratch = vec![0.0f32; self.dim];
             for (i, &chunk_norm) in self.norms.iter().enumerate() {
+                if let Some(allowed) = allowed_files {
+                    if !allowed.contains(&normalize_path_key_str(&self.chunks[i].file_path)) {
+                        continue;
+                    }
+                }
                 let denom = query_norm * chunk_norm;
                 if denom <= 1e-12 || denom.is_nan() {
                     continue;
@@ -706,6 +755,62 @@ impl MmapVectorIndex {
             }
         }
     }
+}
+
+fn fnv1a_128_hex(bytes: &[u8]) -> String {
+    let mut hash: u128 = 0x6c62272e07bb014262b821756295c58d;
+    const PRIME: u128 = 0x0000000001000000000000000000013b;
+    for &b in bytes {
+        hash ^= b as u128;
+        hash = hash.wrapping_mul(PRIME);
+    }
+    format!("{hash:032x}")
+}
+
+/// Resolves the on-disk semantic index directory for `root`.
+/// Keeps `data_dir/semindex` for the default `scrap_dir` and isolates workspace folders under
+/// `data_dir/semindex/roots/<root_hash>`.
+pub fn root_index_dir(data_dir: &Path, default_scrap_dir: &Path, root: &Path) -> PathBuf {
+    let resolved_default = ScrapStore::resolve_scrap_dir(default_scrap_dir);
+    let resolved_root = ScrapStore::resolve_scrap_dir(root);
+    let default_key = normalize_path_key(&resolved_default);
+    let root_key = normalize_path_key(&resolved_root);
+    if root_key == default_key {
+        data_dir.join("semindex")
+    } else {
+        data_dir
+            .join("semindex")
+            .join("roots")
+            .join(fnv1a_128_hex(root_key.as_bytes()))
+    }
+}
+
+/// Returns `true` when `index_dir` is missing, stale, or out of sync with the `.md` files
+/// under `root_dir`, checking only manifest and file `(size, mod_ns)` metadata without opening
+/// any memory-mapped file handles.
+pub fn semantic_index_needs_update(root_dir: &Path, index_dir: &Path) -> bool {
+    const DIM: usize = 64;
+    let mut scanned = Vec::new();
+    collect_semindex_md_meta(root_dir, &mut scanned);
+    let prev = try_load_incremental_manifest(index_dir, DIM);
+    if scanned.is_empty() {
+        return prev.is_some()
+            || index_dir.join("vectors.bin").exists()
+            || index_dir.join("manifest.json").exists();
+    }
+    let Some(prev) = prev else {
+        return true;
+    };
+    if prev.files.len() != scanned.len() {
+        return true;
+    }
+    for file in &scanned {
+        match prev.files.get(&file.path_key) {
+            Some(entry) if entry.size == Some(file.size) && entry.mod_ns == Some(file.mod_ns) => {}
+            _ => return true,
+        }
+    }
+    false
 }
 
 #[inline]
@@ -1572,6 +1677,98 @@ mod tests {
         assert!(!idx_dir.join("chunks.jsonl").exists());
         assert!(!idx_dir.join("manifest.json").exists());
         assert_eq!(semantic_status(&idx_dir, true).state, "empty");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn search_filtered_scores_only_allowed_files_before_limit_and_normalizes_paths() {
+        let dir = temp_dir("search-filtered");
+        let chunks = vec![
+            SemanticChunkMeta {
+                file_path: r"C:\Notes\blocked_best.md".to_string(),
+                file_name: "blocked_best.md".to_string(),
+                line: 1,
+                text: "perfect match in blocked file".to_string(),
+            },
+            SemanticChunkMeta {
+                file_path: r"C:\Notes\allowed_second.md".to_string(),
+                file_name: "allowed_second.md".to_string(),
+                line: 2,
+                text: "good match in allowed file".to_string(),
+            },
+            SemanticChunkMeta {
+                file_path: r"C:\Notes\allowed_third.md".to_string(),
+                file_name: "allowed_third.md".to_string(),
+                line: 3,
+                text: "weaker match in allowed file".to_string(),
+            },
+        ];
+        // Query is [1, 0, 0, 0]: blocked_best has score 1.0, allowed_second has ~0.8, allowed_third has ~0.5.
+        let vectors = vec![
+            1.0, 0.0, 0.0, 0.0, // blocked_best
+            0.8, 0.6, 0.0, 0.0, // allowed_second
+            0.5, 0.866, 0.0, 0.0, // allowed_third
+        ];
+        MmapVectorIndex::write_atomic(&dir, 4, &chunks, &vectors).unwrap();
+
+        let idx = MmapVectorIndex::open_mmap(&dir).unwrap();
+        let query = [1.0, 0.0, 0.0, 0.0];
+
+        // Unfiltered limit=1 picks blocked_best.
+        let unfiltered = idx.search(&query, 1);
+        assert_eq!(unfiltered.len(), 1);
+        assert_eq!(unfiltered[0].file_name, "blocked_best.md");
+
+        // Filtered with forward-slash path excludes blocked_best BEFORE applying limit=1.
+        let mut allowed = HashSet::new();
+        allowed.insert("C:/Notes/allowed_second.md".to_string());
+        allowed.insert("C:/Notes/allowed_third.md".to_string());
+        let filtered = idx.search_filtered(&query, 1, &allowed);
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].file_name, "allowed_second.md");
+
+        // Empty allowed set returns empty results.
+        let empty: HashSet<String> = HashSet::new();
+        assert!(idx.search_filtered(&query, 5, &empty).is_empty());
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn root_index_dir_and_needs_update_track_per_root_indexes() {
+        let dir = temp_dir("per-root-dir");
+        let data_dir = dir.join("data");
+        let scrap_dir = dir.join("scraps");
+        let ws_a = dir.join("workspace_a");
+        let ws_b = dir.join("workspace_b");
+        std::fs::create_dir_all(&scrap_dir).unwrap();
+        std::fs::create_dir_all(&ws_a).unwrap();
+        std::fs::create_dir_all(&ws_b).unwrap();
+
+        assert_eq!(
+            root_index_dir(&data_dir, &scrap_dir, &scrap_dir),
+            data_dir.join("semindex")
+        );
+        let idx_a = root_index_dir(&data_dir, &scrap_dir, &ws_a);
+        let idx_b = root_index_dir(&data_dir, &scrap_dir, &ws_b);
+        assert!(idx_a.starts_with(data_dir.join("semindex").join("roots")));
+        assert!(idx_b.starts_with(data_dir.join("semindex").join("roots")));
+        assert_ne!(idx_a, idx_b);
+
+        // Empty folder needs no update until a file exists.
+        assert!(!semantic_index_needs_update(&ws_a, &idx_a));
+
+        let note = ws_a.join("plan.md");
+        std::fs::write(&note, "Rust vector search\n").unwrap();
+        assert!(semantic_index_needs_update(&ws_a, &idx_a));
+
+        update_local_semantic_index(&ws_a, &idx_a, false).unwrap();
+        assert!(!semantic_index_needs_update(&ws_a, &idx_a));
+
+        // Editing the file marks the index stale again.
+        std::fs::write(&note, "Rust vector search updated with more content\n").unwrap();
+        assert!(semantic_index_needs_update(&ws_a, &idx_a));
 
         let _ = std::fs::remove_dir_all(dir);
     }

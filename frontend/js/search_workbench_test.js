@@ -893,6 +893,69 @@ test('ranked/semantic notes and Show more render outside #scraps-search-results 
   }
 });
 
+test('Meaning search forwards resolveSearchRoots() for Folder, Scraps, and All scopes and reruns on scope switch', async () => {
+  const { deps } = makeDeps();
+  deps.getConfig = () => ({ semantic: { enabled: true }, general: {} });
+  deps.getWorkspaceRootPath = () => '/workspace/project-a';
+
+  const semanticCalls = [];
+  const modal = {
+    hidden: true,
+    addEventListener() {},
+    classList: {
+      remove(c) { if (c === 'hidden') modal.hidden = false; },
+      add(c) { if (c === 'hidden') modal.hidden = true; },
+      contains(c) { return c === 'hidden' ? modal.hidden : false; }
+    }
+  };
+  const input = { value: '', addEventListener() {}, focus() {}, select() {} };
+  const results = { innerHTML: '', insertAdjacentHTML() {}, querySelectorAll() { return []; } };
+  deps.dom = { scrapsSearchModal: modal, scrapsSearchInput: input, scrapsSearchResults: results };
+
+  const prevWin = global.window;
+  const prevDoc = global.document;
+  global.document = { getElementById() { return null; } };
+  global.window = Object.assign({}, prevWin || {}, {
+    backend: {
+      getScrapDir: () => Promise.resolve('/daily/scraps'),
+      searchScraps: () => Promise.resolve([]),
+      searchScrapsSemantic: (...args) => {
+        semanticCalls.push(args);
+        return Promise.resolve({ results: [], semantic: true });
+      }
+    }
+  });
+
+  try {
+    const wb = SykiSearchWorkbench.create(deps);
+    // Opening with a workspace root defaults scope to 'folder'.
+    wb.openForRpc({ mode: 'meaning', query: 'architecture' });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.strictEqual(semanticCalls.length, 1);
+    assert.strictEqual(semanticCalls[0][0], 'architecture');
+    assert.strictEqual(semanticCalls[0][1], 10);
+    assert.deepStrictEqual(semanticCalls[0][3], ['/workspace/project-a']);
+
+    // Switching to 'all' passes both workspace root and cached scrapDir.
+    wb.setScope('all');
+    await new Promise((r) => setTimeout(r, 10));
+    assert.strictEqual(semanticCalls.length, 2);
+    assert.deepStrictEqual(semanticCalls[1][3], ['/workspace/project-a', '/daily/scraps']);
+
+    // Switching to 'scraps' omits roots (default scrap_dir).
+    wb.setScope('scraps');
+    await new Promise((r) => setTimeout(r, 10));
+    assert.strictEqual(semanticCalls.length, 3);
+    assert.strictEqual(semanticCalls[2].length, 3);
+    assert.strictEqual(semanticCalls[2][3], undefined);
+  } finally {
+    if (prevWin === undefined) delete global.window;
+    else global.window = prevWin;
+    if (prevDoc === undefined) delete global.document;
+    else global.document = prevDoc;
+  }
+});
+
 test('isMac fallback resolves SykiPlatform, userAgentData.platform, userAgent, and missing navigator', () => {
   const prevWin = global.window;
   const prevDoc = global.document;

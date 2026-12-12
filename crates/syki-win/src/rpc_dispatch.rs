@@ -8,12 +8,13 @@ use serde_json::{json, Value};
 use syki_core::policy::{PolicyDecisionEngine, PolicyVerdict, TrustRegistry};
 use syki_core::rpc::{RpcEvent, RpcRequest, RpcResponse, RuntimeEnv};
 use syki_core::search::{
-    invalidate_search_cache_for_path, scrap_filter_options, scrap_filter_options_for_roots,
-    search_roots_parallel, search_scraps_parallel, ScrapFilter,
+    filtered_file_paths_for_roots, invalidate_search_cache_for_path, normalize_path_key,
+    normalize_path_key_str, scrap_filter_options, scrap_filter_options_for_roots,
+    search_roots_parallel, search_scraps_parallel, ScrapFilter, SearchResult,
 };
 use syki_core::semindex::{
-    build_local_semantic_index, embed_local_hash, semantic_status, update_local_semantic_index,
-    MmapVectorIndex,
+    embed_local_hash, root_index_dir, semantic_index_needs_update, semantic_status,
+    update_local_semantic_index, MmapVectorIndex,
 };
 use syki_core::storage::note::cyrb53_utf16_sig;
 use syki_core::storage::{
@@ -155,9 +156,119 @@ struct SemanticIndexStamp {
     meta_file: FileStamp,
 }
 
+const MAX_CACHED_SEMANTIC_INDEXES: usize = 8;
+
 struct CachedSemanticIndex {
     stamp: SemanticIndexStamp,
     index: Arc<MmapVectorIndex>,
+}
+
+struct SemanticIndexCache {
+    entries: Vec<CachedSemanticIndex>,
+}
+
+impl SemanticIndexCache {
+    fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    fn get_if_fresh(
+        &self,
+        index_dir: &Path,
+        stamp: &SemanticIndexStamp,
+    ) -> Option<Arc<MmapVectorIndex>> {
+        self.entries
+            .iter()
+            .find(|e| e.stamp.index_dir == index_dir && e.stamp == *stamp)
+            .map(|e| Arc::clone(&e.index))
+    }
+
+    fn get_and_touch(
+        &mut self,
+        index_dir: &Path,
+        stamp: &SemanticIndexStamp,
+    ) -> Option<Arc<MmapVectorIndex>> {
+        let pos = self
+            .entries
+            .iter()
+            .position(|e| e.stamp.index_dir == index_dir && e.stamp == *stamp)?;
+        let entry = self.entries.remove(pos);
+        let arc = Arc::clone(&entry.index);
+        self.entries.push(entry);
+        Some(arc)
+    }
+
+    fn insert(&mut self, entry: CachedSemanticIndex) {
+        self.entries
+            .retain(|e| e.stamp.index_dir != entry.stamp.index_dir);
+        self.entries.push(entry);
+        while self.entries.len() > MAX_CACHED_SEMANTIC_INDEXES {
+            self.entries.remove(0);
+        }
+    }
+
+    fn remove(&mut self, index_dir: &Path) {
+        self.entries.retain(|e| e.stamp.index_dir != index_dir);
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[cfg(test)]
+    fn is_none(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    #[cfg(test)]
+    fn is_some(&self) -> bool {
+        !self.entries.is_empty()
+    }
+
+    #[cfg(test)]
+    fn as_ref(&self) -> Option<&CachedSemanticIndex> {
+        self.entries.last()
+    }
+}
+
+fn resolve_search_roots_param(
+    params: &Value,
+    index: usize,
+    default_dir: &Path,
+) -> Result<Vec<PathBuf>, String> {
+    let raw_roots = param_str_vec(params, index, "roots");
+    let candidates: Vec<PathBuf> = if raw_roots.is_empty() {
+        vec![default_dir.to_path_buf()]
+    } else {
+        let mut parsed = Vec::with_capacity(raw_roots.len());
+        for r in raw_roots {
+            let trimmed = r.trim();
+            if trimmed.is_empty() {
+                parsed.push(default_dir.to_path_buf());
+            } else {
+                let p = PathBuf::from(trimmed);
+                dialogs::validate_local_path(&p)?;
+                parsed.push(p);
+            }
+        }
+        parsed
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(candidates.len());
+    for root in candidates {
+        let resolved = ScrapStore::resolve_scrap_dir(&root);
+        if seen.insert(normalize_path_key(&resolved)) {
+            out.push(root);
+        }
+    }
+    Ok(out)
 }
 
 fn read_file_stamp(path: &Path) -> Option<FileStamp> {
@@ -232,7 +343,7 @@ pub struct CoreState {
     meeting: meeting_audio::MeetingRecorder,
     policy: Arc<Mutex<PolicyDecisionEngine>>,
     llm_cancel: Arc<llm::LlmCancelRegistry>,
-    semantic_index: Mutex<Option<CachedSemanticIndex>>,
+    semantic_index: Mutex<SemanticIndexCache>,
     #[cfg(test)]
     semantic_index_loads: std::sync::atomic::AtomicUsize,
 }
@@ -266,7 +377,7 @@ impl CoreState {
             meeting: meeting_audio::MeetingRecorder::new(),
             policy: Arc::new(Mutex::new(PolicyDecisionEngine::new(trust_registry))),
             llm_cancel: Arc::new(llm::LlmCancelRegistry::new()),
-            semantic_index: Mutex::new(None),
+            semantic_index: Mutex::new(SemanticIndexCache::new()),
             #[cfg(test)]
             semantic_index_loads: std::sync::atomic::AtomicUsize::new(0),
         }
@@ -274,7 +385,12 @@ impl CoreState {
 
     fn clear_semantic_index_cache(&self) {
         let mut guard = self.semantic_index.lock().expect("semantic_index mutex");
-        *guard = None;
+        guard.clear();
+    }
+
+    fn evict_semantic_index(&self, index_dir: &Path) {
+        let mut guard = self.semantic_index.lock().expect("semantic_index mutex");
+        guard.remove(index_dir);
     }
 
     fn cached_semantic_index_if_fresh(
@@ -283,22 +399,17 @@ impl CoreState {
     ) -> Option<(Arc<MmapVectorIndex>, SemanticIndexStamp)> {
         let stamp = read_semantic_index_stamp(index_dir)?;
         let guard = self.semantic_index.lock().expect("semantic_index mutex");
-        if let Some(entry) = guard.as_ref() {
-            if entry.stamp == stamp {
-                return Some((Arc::clone(&entry.index), stamp));
-            }
-        }
-        None
+        guard
+            .get_if_fresh(index_dir, &stamp)
+            .map(|idx| (idx, stamp))
     }
 
     fn load_or_cache_semantic_index(&self, index_dir: &Path) -> Option<Arc<MmapVectorIndex>> {
         let stamp = read_semantic_index_stamp(index_dir)?;
         {
-            let guard = self.semantic_index.lock().expect("semantic_index mutex");
-            if let Some(entry) = guard.as_ref() {
-                if entry.stamp == stamp {
-                    return (!entry.index.is_empty()).then(|| Arc::clone(&entry.index));
-                }
+            let mut guard = self.semantic_index.lock().expect("semantic_index mutex");
+            if let Some(idx) = guard.get_and_touch(index_dir, &stamp) {
+                return (!idx.is_empty()).then_some(idx);
             }
         }
         #[cfg(test)]
@@ -310,7 +421,7 @@ impl CoreState {
         }
         let arc = Arc::new(idx);
         let mut guard = self.semantic_index.lock().expect("semantic_index mutex");
-        *guard = Some(CachedSemanticIndex {
+        guard.insert(CachedSemanticIndex {
             stamp,
             index: Arc::clone(&arc),
         });
@@ -1249,48 +1360,28 @@ impl CoreState {
                     Ok(f) => f,
                     Err(e) => return RpcResponse::err(&req.id, e),
                 };
-                let raw_roots = param_str_vec(&req.params, 3, "roots");
                 let default_dir = self.config_store.scrap_dir();
-                let results = if raw_roots.is_empty() {
-                    search_scraps_parallel(&default_dir, &query, limit, &filter)
+                let roots = match resolve_search_roots_param(&req.params, 3, &default_dir) {
+                    Ok(roots) => roots,
+                    Err(e) => return RpcResponse::err(&req.id, e),
+                };
+                let results = if roots.len() == 1 {
+                    search_scraps_parallel(&roots[0], &query, limit, &filter)
                 } else {
-                    let mut roots = Vec::with_capacity(raw_roots.len());
-                    for r in raw_roots {
-                        let trimmed = r.trim();
-                        if trimmed.is_empty() {
-                            roots.push(default_dir.clone());
-                        } else {
-                            let p = PathBuf::from(trimmed);
-                            if let Err(e) = dialogs::validate_local_path(&p) {
-                                return RpcResponse::err(&req.id, e);
-                            }
-                            roots.push(p);
-                        }
-                    }
                     search_roots_parallel(&roots, &query, limit, &filter)
                 };
                 RpcResponse::ok(&req.id, serde_json::to_value(results).unwrap_or(json!([])))
             }
 
             "scrapFilterOptions" => {
-                let raw_roots = param_str_vec(&req.params, 0, "roots");
                 let default_dir = self.config_store.scrap_dir();
-                let opts = if raw_roots.is_empty() {
-                    scrap_filter_options(&default_dir)
+                let roots = match resolve_search_roots_param(&req.params, 0, &default_dir) {
+                    Ok(roots) => roots,
+                    Err(e) => return RpcResponse::err(&req.id, e),
+                };
+                let opts = if roots.len() == 1 {
+                    scrap_filter_options(&roots[0])
                 } else {
-                    let mut roots = Vec::with_capacity(raw_roots.len());
-                    for r in raw_roots {
-                        let trimmed = r.trim();
-                        if trimmed.is_empty() {
-                            roots.push(default_dir.clone());
-                        } else {
-                            let p = PathBuf::from(trimmed);
-                            if let Err(e) = dialogs::validate_local_path(&p) {
-                                return RpcResponse::err(&req.id, e);
-                            }
-                            roots.push(p);
-                        }
-                    }
                     scrap_filter_options_for_roots(&roots)
                 };
                 RpcResponse::ok(&req.id, serde_json::to_value(opts).unwrap_or(json!({})))
@@ -1436,26 +1527,19 @@ impl CoreState {
                     .or_else(|| param_value(&req.params, 2, "filter").map(|v| v.to_string()))
                     .unwrap_or_default();
                 let filter = ScrapFilter::parse(&filter_raw).unwrap_or_default();
-                let index_dir = self.env.data_dir.join("semindex");
-                let dir = self.config_store.scrap_dir();
-                let scrap_dir = ScrapStore::resolve_scrap_dir(&dir);
-
-                let idx_opt = match self.load_or_cache_semantic_index(&index_dir) {
-                    Some(idx) => Some(idx),
-                    None => {
-                        self.clear_semantic_index_cache();
-                        let _ = build_local_semantic_index(&scrap_dir, &index_dir);
-                        self.load_or_cache_semantic_index(&index_dir)
-                    }
+                let default_dir = self.config_store.scrap_dir();
+                let roots = match resolve_search_roots_param(&req.params, 3, &default_dir) {
+                    Ok(roots) => roots,
+                    Err(e) => return RpcResponse::err(&req.id, e),
                 };
-                if let Some(idx) = idx_opt {
-                    let q_vec = embed_local_hash(&query, idx.dim());
-                    let hits = idx.search(&q_vec, limit);
-                    if !hits.is_empty() {
+
+                let allowed_files = if !filter.is_empty() {
+                    let allowed = filtered_file_paths_for_roots(&roots, &filter);
+                    if allowed.is_empty() {
                         return RpcResponse::ok(
                             &req.id,
                             json!({
-                                "results": hits,
+                                "results": [],
                                 "notes": [],
                                 "truncated": false,
                                 "semantic": true,
@@ -1464,8 +1548,104 @@ impl CoreState {
                             }),
                         );
                     }
+                    Some(allowed)
+                } else {
+                    None
+                };
+
+                let default_index_dir = self.env.data_dir.join("semindex");
+                let mut merged_hits: Vec<SearchResult> = Vec::new();
+                let mut query_vecs: std::collections::HashMap<usize, Vec<f32>> =
+                    std::collections::HashMap::new();
+
+                for root in &roots {
+                    let resolved_root = ScrapStore::resolve_scrap_dir(root);
+                    let index_dir =
+                        root_index_dir(&self.env.data_dir, &default_dir, &resolved_root);
+                    let is_default_root = index_dir == default_index_dir;
+
+                    let idx_opt = if is_default_root {
+                        match self.load_or_cache_semantic_index(&index_dir) {
+                            Some(idx) => Some(idx),
+                            None => {
+                                self.evict_semantic_index(&index_dir);
+                                let _ =
+                                    update_local_semantic_index(&resolved_root, &index_dir, false);
+                                self.load_or_cache_semantic_index(&index_dir)
+                            }
+                        }
+                    } else {
+                        if semantic_index_needs_update(&resolved_root, &index_dir) {
+                            self.evict_semantic_index(&index_dir);
+                            let _ = update_local_semantic_index(&resolved_root, &index_dir, false);
+                        }
+                        self.load_or_cache_semantic_index(&index_dir)
+                    };
+
+                    if let Some(idx) = idx_opt {
+                        let dim = idx.dim();
+                        let q_vec = query_vecs
+                            .entry(dim)
+                            .or_insert_with(|| embed_local_hash(&query, dim));
+                        let hits = match allowed_files.as_ref() {
+                            Some(allowed) => idx.search_filtered(q_vec, limit, allowed),
+                            None => idx.search(q_vec, limit),
+                        };
+                        merged_hits.extend(hits);
+                    }
                 }
-                let fallback = search_scraps_parallel(&dir, &query, limit, &filter);
+
+                if !merged_hits.is_empty() {
+                    let mut best_by_key: std::collections::HashMap<(String, usize), SearchResult> =
+                        std::collections::HashMap::with_capacity(merged_hits.len());
+                    for hit in merged_hits {
+                        let line = hit.matches.first().map(|m| m.line).unwrap_or(0);
+                        let score = hit
+                            .matches
+                            .first()
+                            .and_then(|m| m.score)
+                            .unwrap_or(f64::NEG_INFINITY);
+                        let key = (normalize_path_key_str(&hit.file_path), line);
+                        match best_by_key.get(&key) {
+                            Some(existing)
+                                if existing
+                                    .matches
+                                    .first()
+                                    .and_then(|m| m.score)
+                                    .unwrap_or(f64::NEG_INFINITY)
+                                    >= score => {}
+                            _ => {
+                                best_by_key.insert(key, hit);
+                            }
+                        }
+                    }
+                    let mut ranked: Vec<SearchResult> = best_by_key.into_values().collect();
+                    ranked.sort_by(|a, b| {
+                        let sa = a.matches.first().and_then(|m| m.score).unwrap_or(0.0);
+                        let sb = b.matches.first().and_then(|m| m.score).unwrap_or(0.0);
+                        sb.total_cmp(&sa)
+                            .then_with(|| a.file_path.cmp(&b.file_path))
+                            .then_with(|| {
+                                let la = a.matches.first().map(|m| m.line).unwrap_or(0);
+                                let lb = b.matches.first().map(|m| m.line).unwrap_or(0);
+                                la.cmp(&lb)
+                            })
+                    });
+                    ranked.truncate(limit.max(1));
+                    return RpcResponse::ok(
+                        &req.id,
+                        json!({
+                            "results": ranked,
+                            "notes": [],
+                            "truncated": false,
+                            "semantic": true,
+                            "pending": 0,
+                            "leftOut": 0
+                        }),
+                    );
+                }
+
+                let fallback = search_roots_parallel(&roots, &query, limit, &filter);
                 RpcResponse::ok(
                     &req.id,
                     json!({
@@ -3575,6 +3755,217 @@ mod tests {
         assert_eq!(v5["embedded"], 2);
         assert_eq!(v5["rebuilt"], true);
         assert_eq!(v5["state"], "ready");
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn search_scraps_semantic_honors_roots_filters_merging_fallback_and_cache_bounds() {
+        use std::sync::atomic::Ordering;
+
+        let (root, state) = temp_env("sem-roots-filter");
+        let scrap_dir = root.join("scraps");
+        let ws_dir = root.join("workspace");
+        std::fs::create_dir_all(&scrap_dir).unwrap();
+        std::fs::create_dir_all(&ws_dir).unwrap();
+
+        std::fs::write(
+            scrap_dir.join("2026-12-10.md"),
+            "## [09:00] #daily\nRust distributed storage consensus protocol\n",
+        )
+        .unwrap();
+        std::fs::write(
+            scrap_dir.join("2026-11-01.md"),
+            "## [09:00] #daily\nOld November storage consensus notes\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ws_dir.join("2026-12-09.md"),
+            "# Design #project\nRust distributed storage consensus architecture\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ws_dir.join("notes.txt"),
+            "#txt_only\nPlaintext keyword fallback entry\n",
+        )
+        .unwrap();
+
+        state.dispatch(&req(
+            "saveConfig",
+            json!([{ "general": { "scrapDir": scrap_dir.to_string_lossy() } }]),
+        ));
+
+        // 1. Folder scope returns only workspace files and stores index under semindex/roots/<hash>/.
+        let ws_only = state.dispatch(&req(
+            "searchScrapsSemantic",
+            json!(["storage consensus", 10, null, [ws_dir.to_string_lossy()]]),
+        ));
+        assert!(ws_only.ok);
+        let ws_val = ws_only.result.unwrap();
+        assert_eq!(ws_val["semantic"], true);
+        let ws_results = ws_val["results"].as_array().unwrap();
+        assert!(!ws_results.is_empty());
+        assert!(ws_results
+            .iter()
+            .all(|r| r["fileName"].as_str() == Some("2026-12-09.md")));
+        let ws_idx_dir = root_index_dir(&state.env.data_dir, &scrap_dir, &ws_dir);
+        assert!(ws_idx_dir.starts_with(state.env.data_dir.join("semindex").join("roots")));
+        assert!(ws_idx_dir.join("vectors.bin").exists());
+
+        // Repeat search on unchanged workspace folder reuses cached mmap (zero extra loads).
+        let loads_after_first = state.semantic_index_loads.load(Ordering::SeqCst);
+        let ws_repeat = state.dispatch(&req(
+            "searchScrapsSemantic",
+            json!(["storage consensus", 10, null, [ws_dir.to_string_lossy()]]),
+        ));
+        assert!(ws_repeat.ok);
+        assert_eq!(
+            state.semantic_index_loads.load(Ordering::SeqCst),
+            loads_after_first
+        );
+
+        // 2. Scraps scope (empty/omitted roots) returns only scrap_dir files.
+        let scraps_only = state.dispatch(&req(
+            "searchScrapsSemantic",
+            json!(["storage consensus", 10, null]),
+        ));
+        assert!(scraps_only.ok);
+        let scraps_results = scraps_only.result.unwrap()["results"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert!(!scraps_results.is_empty());
+        assert!(scraps_results.iter().all(|r| {
+            matches!(
+                r["fileName"].as_str(),
+                Some("2026-12-10.md") | Some("2026-11-01.md")
+            )
+        }));
+
+        // 3. All scope ([ws_dir, ""]) merges both roots ranked by similarity score.
+        let all_res = state.dispatch(&req(
+            "searchScrapsSemantic",
+            json!([
+                "storage consensus",
+                10,
+                null,
+                [ws_dir.to_string_lossy(), ""]
+            ]),
+        ));
+        assert!(all_res.ok);
+        let all_arr = all_res.result.unwrap()["results"]
+            .as_array()
+            .unwrap()
+            .clone();
+        let all_names: std::collections::HashSet<&str> = all_arr
+            .iter()
+            .filter_map(|r| r["fileName"].as_str())
+            .collect();
+        assert!(all_names.contains("2026-12-09.md"));
+        assert!(all_names.contains("2026-12-10.md"));
+        for pair in all_arr.windows(2) {
+            let s0 = pair[0]["matches"][0]["score"].as_f64().unwrap_or(0.0);
+            let s1 = pair[1]["matches"][0]["score"].as_f64().unwrap_or(0.0);
+            assert!(s0 >= s1, "merged hits must be sorted by score descending");
+        }
+
+        // 4. Tag + date filter excludes non-matching files before applying limit.
+        let filtered_res = state.dispatch(&req(
+            "searchScrapsSemantic",
+            json!([
+                "storage consensus",
+                10,
+                { "tags": ["project"], "from": "2026-12-01", "to": "2026-12-31" },
+                [ws_dir.to_string_lossy(), ""]
+            ]),
+        ));
+        assert!(filtered_res.ok);
+        let filtered_arr = filtered_res.result.unwrap()["results"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert!(!filtered_arr.is_empty());
+        assert!(filtered_arr
+            .iter()
+            .all(|r| r["fileName"].as_str() == Some("2026-12-09.md")));
+
+        // 5. Active filter matching zero files returns empty results with semantic=true (no unfiltered fallback).
+        let zero_res = state.dispatch(&req(
+            "searchScrapsSemantic",
+            json!([
+                "storage consensus",
+                10,
+                { "tags": ["no_such_tag"] },
+                [ws_dir.to_string_lossy(), ""]
+            ]),
+        ));
+        assert!(zero_res.ok);
+        let zero_val = zero_res.result.unwrap();
+        assert_eq!(zero_val["semantic"], true);
+        assert!(zero_val["results"].as_array().unwrap().is_empty());
+
+        // 6. Keyword fallback honors resolved roots and filter (matches .txt file in workspace).
+        let fallback_res = state.dispatch(&req(
+            "searchScrapsSemantic",
+            json!([
+                "Plaintext",
+                10,
+                { "tags": ["txt_only"] },
+                [ws_dir.to_string_lossy()]
+            ]),
+        ));
+        assert!(fallback_res.ok);
+        let fallback_val = fallback_res.result.unwrap();
+        assert_eq!(fallback_val["semantic"], false);
+        let fallback_arr = fallback_val["results"].as_array().unwrap();
+        assert_eq!(fallback_arr.len(), 1);
+        assert_eq!(fallback_arr[0]["fileName"], "notes.txt");
+
+        // 7. Editing a workspace file drops cached mmap and updates incrementally without file-lock errors.
+        std::fs::write(
+            ws_dir.join("2026-12-09.md"),
+            "# Design #project\nQuantum lattice encryption handbook\n",
+        )
+        .unwrap();
+        let updated_ws = state.dispatch(&req(
+            "searchScrapsSemantic",
+            json!(["Quantum lattice", 5, null, [ws_dir.to_string_lossy()]]),
+        ));
+        assert!(updated_ws.ok);
+        let updated_arr = updated_ws.result.unwrap()["results"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert!(!updated_arr.is_empty());
+        assert!(updated_arr[0]["matches"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Quantum lattice"));
+
+        // 8. Bounded cache eviction caps simultaneously cached root indexes.
+        for i in 0..(MAX_CACHED_SEMANTIC_INDEXES + 3) {
+            let extra_root = root.join(format!("extra_ws_{i}"));
+            std::fs::create_dir_all(&extra_root).unwrap();
+            std::fs::write(
+                extra_root.join("note.md"),
+                format!("Workspace number {i} semantic note\n"),
+            )
+            .unwrap();
+            let resp = state.dispatch(&req(
+                "searchScrapsSemantic",
+                json!([
+                    format!("Workspace number {i}"),
+                    5,
+                    null,
+                    [extra_root.to_string_lossy()]
+                ]),
+            ));
+            assert!(resp.ok);
+            assert!(
+                state.semantic_index.lock().unwrap().len() <= MAX_CACHED_SEMANTIC_INDEXES,
+                "cached semantic index count must stay bounded"
+            );
+        }
 
         let _ = std::fs::remove_dir_all(root);
     }

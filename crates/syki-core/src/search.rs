@@ -1,6 +1,6 @@
 //! Parallel daily-scrap full-text search and tag/date filter extraction (#07).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
@@ -39,9 +39,9 @@ fn search_cache() -> &'static RwLock<HashMap<PathBuf, DirCache>> {
     SEARCH_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
-fn normalize_path_key(path: &Path) -> String {
-    let raw = path.to_string_lossy().replace('\\', "/");
-    let trimmed = raw.trim_end_matches('/');
+pub fn normalize_path_key_str(raw: &str) -> String {
+    let normalized = raw.replace('\\', "/");
+    let trimmed = normalized.trim_end_matches('/');
     #[cfg(windows)]
     {
         trimmed.to_ascii_lowercase()
@@ -50,6 +50,10 @@ fn normalize_path_key(path: &Path) -> String {
     {
         trimmed.to_string()
     }
+}
+
+pub fn normalize_path_key(path: &Path) -> String {
+    normalize_path_key_str(&path.to_string_lossy())
 }
 
 fn is_path_under_root(path_key: &str, root_key: &str) -> bool {
@@ -732,6 +736,24 @@ pub fn scrap_filter_options_for_roots(roots: &[PathBuf]) -> ScrapFilterOptions {
     filter_options_from_entries(&entries)
 }
 
+/// Returns the set of normalized file path keys under `roots` that match `filter`
+/// (both date-range and tag rules), using the shared in-memory `SEARCH_CACHE`.
+pub fn filtered_file_paths_for_roots(roots: &[PathBuf], filter: &ScrapFilter) -> HashSet<String> {
+    if roots.is_empty() {
+        return HashSet::new();
+    }
+    let entries: Vec<Arc<CachedFile>> = if roots.len() == 1 {
+        load_cached_entries(&roots[0]).as_ref().clone()
+    } else {
+        load_cached_entries_for_roots(roots)
+    };
+    filter_entries(&entries, filter)
+        .into_iter()
+        .filter(|file| file_matches_tags_cached(file, &filter.tags))
+        .map(|file| normalize_path_key(&file.path))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1072,5 +1094,61 @@ mod tests {
         assert_eq!(r1[0].file_name, "roadmap.md");
 
         let _ = std::fs::remove_dir_all(vault);
+    }
+
+    #[test]
+    fn filtered_file_paths_for_roots_applies_date_and_tag_filters() {
+        let vault = temp_dir("filtered_paths_vault");
+        let scraps = temp_dir("filtered_paths_scraps");
+
+        let p_vault_tagged = vault.join("2026-12-08.md");
+        let p_vault_undated = vault.join("roadmap.md");
+        let p_scrap_in_range = scraps.join("2026-12-10.md");
+        let p_scrap_old = scraps.join("2026-11-01.md");
+
+        std::fs::write(&p_vault_tagged, "# Note #rust\nworkspace tagged note\n").unwrap();
+        std::fs::write(
+            &p_vault_undated,
+            "# Roadmap #rust\nundated workspace note\n",
+        )
+        .unwrap();
+        std::fs::write(&p_scrap_in_range, "## [09:00] #rust\nrecent scrap note\n").unwrap();
+        std::fs::write(&p_scrap_old, "## [09:00] #rust\nold scrap note\n").unwrap();
+
+        let roots = vec![vault.clone(), scraps.clone()];
+
+        // Tag-only filter includes undated and dated files with #rust.
+        let tag_filter = ScrapFilter {
+            tags: vec!["rust".to_string()],
+            from: String::new(),
+            to: String::new(),
+        };
+        let by_tag = filtered_file_paths_for_roots(&roots, &tag_filter);
+        assert_eq!(by_tag.len(), 4);
+        assert!(by_tag.contains(&normalize_path_key(&p_vault_undated)));
+
+        // Date + tag filter excludes undated and out-of-range files.
+        let date_tag_filter = ScrapFilter {
+            tags: vec!["rust".to_string()],
+            from: "2026-12-01".to_string(),
+            to: "2026-12-31".to_string(),
+        };
+        let by_date_tag = filtered_file_paths_for_roots(&roots, &date_tag_filter);
+        assert_eq!(by_date_tag.len(), 2);
+        assert!(by_date_tag.contains(&normalize_path_key(&p_vault_tagged)));
+        assert!(by_date_tag.contains(&normalize_path_key(&p_scrap_in_range)));
+        assert!(!by_date_tag.contains(&normalize_path_key(&p_vault_undated)));
+        assert!(!by_date_tag.contains(&normalize_path_key(&p_scrap_old)));
+
+        // Non-existent tag yields empty set.
+        let empty_filter = ScrapFilter {
+            tags: vec!["nonexistent".to_string()],
+            from: String::new(),
+            to: String::new(),
+        };
+        assert!(filtered_file_paths_for_roots(&roots, &empty_filter).is_empty());
+
+        let _ = std::fs::remove_dir_all(vault);
+        let _ = std::fs::remove_dir_all(scraps);
     }
 }
