@@ -33,7 +33,7 @@ node tools/perf/autotune_bench.mjs --mode browser
 ```
 
 ### CI 4 ジョブ並列検証構成（`.github/workflows/ci.yml`）
-PR / push では以下の読み取り専用 4 ジョブが独立したチェックステータスを報告し、すべて成功した場合のみ後続の `commit-perf-history` / `publish-release` が実行される。
+PR / push では以下の読み取り専用 4 ジョブが独立したチェックステータスを報告し、すべて成功した場合のみ後続の `commit-perf-history` / `publish-release` が実行される。通常のブランチ push ではコミットメッセージに `[skip ci]` が含まれるとルートジョブ（`node-checks` / `build-and-test`）をスキップするが、`v*` リリースタグ push および手動実行（`workflow_dispatch`）は `[skip ci]` コミット上でも 4 つの検証ジョブすべてを必ず実行する。
 - `node-checks` (`ubuntu-latest`): `static_contract.mjs` と `run_js_tests.mjs` を即時実行。
 - `build-and-test` (`windows-latest`): `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（CI あたり 1 回のみ）、PII ゴールデン契約、`cargo build --release --workspace`、およびリリースバイナリ（`syki.exe`, `syki-cli.exe`）のアーティファクト共有・タグパッケージングを実行。
 - `smoke-tests` (`windows-latest`, `needs: build-and-test`): リリースバイナリを取得し、`tests/smoke/run.mjs` を並列実行。
