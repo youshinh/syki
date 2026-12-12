@@ -5,6 +5,50 @@ import path from 'node:path';
 
 const INPUT_INTERPOLATION_RE = /\$\{\{\s*(?:github\.event\.inputs|inputs)\b[^}]*\}\}/;
 const FULL_SHA_PIN_RE = /^[^@\s]+@[0-9a-f]{40}$/i;
+const NATIVE_COMMAND_NAMES = new Set([
+  'node',
+  'npm',
+  'npx',
+  'pnpm',
+  'yarn',
+  'git',
+  'gh',
+  'cargo',
+  'rustc',
+  'rustup',
+  'powershell',
+  'pwsh',
+  'python',
+  'python3',
+  'pip',
+  'pip3',
+  'dotnet',
+  'docker',
+  'curl',
+  'tar',
+  'cmake',
+  'msbuild',
+  'bash',
+  'sh',
+  'cmd',
+  'make',
+  'go',
+  'ruby',
+  'perl',
+  'java',
+  'javac',
+  'mvn',
+  'gradle',
+  'kubectl',
+  'helm',
+  'terraform',
+  'az',
+  'aws',
+  'gcloud',
+]);
+const PS_NATIVE_ERROR_PREF_RE =
+  /^\s*(?:\$(?:script:|global:|local:)?PSNativeCommandUseErrorActionPreference)\s*=\s*(\$true|\$false)\b/i;
+const LASTEXITCODE_RE = /\$(?:global:|script:|local:)?LASTEXITCODE\b/i;
 const LOCKABLE_CARGO_SUBCOMMANDS = new Set([
   'build',
   'test',
@@ -489,6 +533,325 @@ export function checkWorkflowShaPinnedActions(workflows) {
   };
 }
 
+function stripPwshComment(text) {
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inDouble && ch === '`') {
+      i++;
+      continue;
+    }
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+    } else if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+    } else if (ch === '#' && !inSingle && !inDouble && (i === 0 || /\s/.test(text[i - 1]))) {
+      return text.slice(0, i).trim();
+    }
+  }
+  return text.trim();
+}
+
+function hasUnquotedPipe(text) {
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inDouble && ch === '`') {
+      i++;
+      continue;
+    }
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+    } else if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+    } else if (ch === '|' && !inSingle && !inDouble) {
+      if (text[i + 1] === '|') {
+        i++;
+        continue;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+function braceDelta(text) {
+  let inSingle = false;
+  let inDouble = false;
+  let delta = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inDouble && ch === '`') {
+      i++;
+      continue;
+    }
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+    } else if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+    } else if (!inSingle && !inDouble) {
+      if (ch === '{') delta++;
+      else if (ch === '}') delta--;
+    }
+  }
+  return delta;
+}
+
+function extractPwshSteps(content) {
+  const lines = content.split(/\r?\n/);
+  const steps = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const itemMatch = /^(\s*)-\s+(.*)$/.exec(line);
+    if (!itemMatch) continue;
+
+    const itemIndent = itemMatch[1].length;
+    const firstKeyStart = line.indexOf(itemMatch[2], itemIndent + 1);
+    const propIndent = firstKeyStart >= 0 ? firstKeyStart : itemIndent + 2;
+
+    const step = { name: '', shell: '', runLines: [] };
+    let cursor = i;
+
+    const parseKeyValue = (key, rawVal, lineIdx) => {
+      if (key === 'name') {
+        step.name = unquoteYamlScalar(stripYamlComment(rawVal));
+        return lineIdx;
+      }
+      if (key === 'shell') {
+        step.shell = unquoteYamlScalar(stripYamlComment(rawVal)).toLowerCase();
+        return lineIdx;
+      }
+      if (key === 'run') {
+        const rest = stripYamlComment(rawVal);
+        if (/^[|>][+-]?\d*$/.test(rest)) {
+          let blockIndent = null;
+          let lastIdx = lineIdx;
+          for (let j = lineIdx + 1; j < lines.length; j++) {
+            const nextLine = lines[j];
+            if (!nextLine.trim()) {
+              lastIdx = j;
+              continue;
+            }
+            const indent = leadingSpaces(nextLine);
+            if (blockIndent === null) {
+              if (indent <= propIndent) break;
+              blockIndent = indent;
+            } else if (indent < blockIndent) {
+              break;
+            }
+            step.runLines.push({ line: j + 1, text: nextLine });
+            lastIdx = j;
+          }
+          return lastIdx;
+        }
+        if (rest) {
+          step.runLines.push({ line: lineIdx + 1, text: unquoteYamlScalar(rest) });
+        }
+      }
+      return lineIdx;
+    };
+
+    const firstKv = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(itemMatch[2]);
+    if (firstKv) {
+      cursor = parseKeyValue(firstKv[1], firstKv[2], i);
+    }
+
+    for (let j = cursor + 1; j < lines.length; j++) {
+      const sub = lines[j];
+      const trimmed = sub.trim();
+      if (!trimmed || trimmed.startsWith('#')) {
+        cursor = j;
+        continue;
+      }
+      const indent = leadingSpaces(sub);
+      if (indent <= itemIndent) break;
+      if (indent === propIndent) {
+        const kv = /^\s*([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(sub);
+        if (kv) {
+          j = parseKeyValue(kv[1], kv[2], j);
+        }
+      }
+      cursor = j;
+    }
+
+    if (step.shell === 'pwsh' && step.runLines.length > 0) {
+      steps.push(step);
+    }
+    i = cursor;
+  }
+
+  return steps;
+}
+
+function joinBacktickContinuations(runLines) {
+  const statements = [];
+  for (let i = 0; i < runLines.length; i++) {
+    let text = runLines[i].text;
+    const startLine = runLines[i].line;
+    while (/`\s*$/.test(text) && i + 1 < runLines.length) {
+      text = text.replace(/`\s*$/, ' ') + runLines[i + 1].text.trim();
+      i++;
+    }
+    const clean = stripPwshComment(text);
+    if (clean) {
+      statements.push({ line: startLine, clean });
+    }
+  }
+  return statements;
+}
+
+function extractNativeCommand(stmt) {
+  let s = stmt.trim();
+  let prev;
+  do {
+    prev = s;
+    s = s.replace(/^(?:try|else)\s*\{\s*/i, '');
+    s = s.replace(/^if\s*\([^)]*\)\s*\{\s*/i, '');
+    s = s.replace(/^\$[A-Za-z0-9_:]+\s*=\s*/, '');
+    s = s.replace(/^&\s*/, '');
+    s = s.trim();
+  } while (s !== prev);
+
+  if (!s) return null;
+
+  const tokenMatch = /^(?:"([^"]+)"|'([^']+)'|([^\s;|}&()]+))/.exec(s);
+  if (!tokenMatch) return null;
+  const rawToken = tokenMatch[1] ?? tokenMatch[2] ?? tokenMatch[3];
+  if (!rawToken || rawToken.startsWith('$')) return null;
+
+  const normalized = rawToken.replace(/\\/g, '/');
+  const base = normalized.split('/').pop().toLowerCase();
+  if (!base) return null;
+
+  if (/\.(?:exe|cmd|bat)$/i.test(base)) {
+    return base;
+  }
+  if ((normalized.startsWith('./') || normalized.includes('/')) && !/\.ps1$/i.test(base)) {
+    return base;
+  }
+  if (NATIVE_COMMAND_NAMES.has(base)) {
+    return base;
+  }
+  return null;
+}
+
+function isTerminalInControlFlow(statements, idx, depths) {
+  const stmtDepth = depths[idx];
+  let k = idx + 1;
+  while (k < statements.length) {
+    const s = statements[k].clean;
+    if (/^\}+(?:\s*;)?$/.test(s)) {
+      k++;
+      continue;
+    }
+    if (
+      stmtDepth > 0 &&
+      depths[k] === stmtDepth &&
+      /^\}\s*(?:else\b|elseif\b)/i.test(s)
+    ) {
+      let branchDepth = depths[k] + braceDelta(s);
+      k++;
+      while (k < statements.length && branchDepth >= stmtDepth) {
+        if (
+          branchDepth === stmtDepth &&
+          /^\}\s*(?:else\b|elseif\b)/i.test(statements[k].clean)
+        ) {
+          branchDepth += braceDelta(statements[k].clean);
+          k++;
+          continue;
+        }
+        branchDepth += braceDelta(statements[k].clean);
+        k++;
+      }
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+export function findUnguardedPwshNativeCommands(content) {
+  const steps = extractPwshSteps(content);
+  const violations = [];
+
+  for (const step of steps) {
+    const statements = joinBacktickContinuations(step.runLines);
+    const depths = [];
+    let currentDepth = 0;
+    for (const stmt of statements) {
+      depths.push(currentDepth);
+      currentDepth = Math.max(0, currentDepth + braceDelta(stmt.clean));
+    }
+
+    let nativeErrorPrefEnabled = false;
+    for (let i = 0; i < statements.length; i++) {
+      const { line, clean } = statements[i];
+      const prefMatch = PS_NATIVE_ERROR_PREF_RE.exec(clean);
+      if (prefMatch) {
+        nativeErrorPrefEnabled = prefMatch[1].toLowerCase() === '$true';
+        continue;
+      }
+
+      if (nativeErrorPrefEnabled) continue;
+
+      const cmd = extractNativeCommand(clean);
+      if (!cmd) continue;
+
+      const hasInlineLastExitCheck =
+        clean.includes(';') && LASTEXITCODE_RE.test(clean.slice(clean.indexOf(';') + 1));
+      const nextStmt = statements[i + 1];
+      const hasNextLastExitCheck = Boolean(nextStmt && LASTEXITCODE_RE.test(nextStmt.clean));
+      if (hasInlineLastExitCheck || hasNextLastExitCheck) {
+        continue;
+      }
+
+      if (hasUnquotedPipe(clean)) {
+        violations.push({
+          line,
+          stepName: step.name,
+          command: cmd,
+          reason: `piped native command '${cmd}' without $PSNativeCommandUseErrorActionPreference = $true or $LASTEXITCODE check`,
+        });
+        continue;
+      }
+
+      if (!isTerminalInControlFlow(statements, i, depths)) {
+        violations.push({
+          line,
+          stepName: step.name,
+          command: cmd,
+          reason: `non-terminal native command '${cmd}' without $PSNativeCommandUseErrorActionPreference = $true or $LASTEXITCODE check`,
+        });
+      }
+    }
+  }
+
+  return violations;
+}
+
+export function checkWorkflowPwshNativeErrorHandling(workflows) {
+  if (workflows.length === 0) {
+    return { ok: false, status: 'fail', detail: 'no workflow files found under .github/workflows' };
+  }
+  const hits = [];
+  for (const wf of workflows) {
+    for (const v of findUnguardedPwshNativeCommands(wf.content)) {
+      hits.push(`${wf.name}:L${v.line} (${v.reason})`);
+    }
+  }
+  return {
+    ok: hits.length === 0,
+    status: hits.length === 0 ? 'pass' : 'fail',
+    detail:
+      hits.length === 0
+        ? `all pwsh steps enforce native command error handling across ${workflows.length} workflow(s)`
+        : `unguarded pwsh native commands: ${hits.join('; ')}`,
+  };
+}
+
 export function checkWorkflowCargoLocked(workflows) {
   if (workflows.length === 0) {
     return { ok: false, status: 'fail', detail: 'no workflow files found under .github/workflows' };
@@ -515,6 +878,7 @@ export function runWorkflowHardeningChecks(repoRoot) {
     'ci.workflows_no_input_injection': checkWorkflowNoInputInjection(workflows),
     'ci.workflows_top_level_read_only': checkWorkflowTopLevelReadOnly(workflows),
     'ci.workflows_sha_pinned_actions': checkWorkflowShaPinnedActions(workflows),
+    'ci.workflows_pwsh_native_error_handling': checkWorkflowPwshNativeErrorHandling(workflows),
     'ci.workflows_cargo_locked': checkWorkflowCargoLocked(workflows),
   };
 }
