@@ -2583,26 +2583,18 @@ span.katex-error {
   width: 32px;
   height: 18px;
   border-radius: 9px;
-  background: var(--switch-track);
-  transition: background 0.15s ease;
 }
 .status-ai-track::after {
   content: '';
   position: absolute;
-  left: 2px;
-  top: 2px;
+  left: 1px;
+  top: 1px;
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: var(--switch-thumb);
-  transition: left 0.15s ease, background 0.15s ease;
-}
-.status-ai-row[aria-checked="true"] .status-ai-track {
-  background: var(--accent-color);
 }
 .status-ai-row[aria-checked="true"] .status-ai-track::after {
-  left: 16px;
-  background: var(--switch-thumb-on);
+  left: 15px;
 }
 /* The last text prediction failed: one line of red under the switches. */
 .status-ai-error-line {
@@ -3877,8 +3869,6 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   top: 3px;
   height: 18px;
   border-radius: 9px;
-  background: var(--switch-track);
-  transition: background 0.15s ease;
 }
 #settings-modal input[type="checkbox"]::after {
   content: "";
@@ -3888,15 +3878,9 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: var(--switch-thumb);
-  transition: left 0.15s ease, background 0.15s ease;
-}
-#settings-modal input[type="checkbox"]:checked::before {
-  background: var(--accent-color);
 }
 #settings-modal input[type="checkbox"]:checked::after {
   left: 16px;
-  background: var(--switch-thumb-on);
 }
 #settings-modal input[type="checkbox"]:disabled {
   opacity: 0.5;
@@ -7051,31 +7035,60 @@ button.inline-prompt-badge:disabled {
   height: 18px;
   margin: 0;
   border-radius: 9px;
-  background: var(--switch-track);
   cursor: pointer;
-  transition: background 0.15s ease;
 }
 .print-switch-row > input[type="checkbox"]::after {
   content: "";
   position: absolute;
-  left: 2px;
-  top: 2px;
+  left: 1px;
+  top: 1px;
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: var(--switch-thumb);
-  transition: left 0.15s ease, background 0.15s ease;
-}
-.print-switch-row > input[type="checkbox"]:checked {
-  background: var(--accent-color);
 }
 .print-switch-row > input[type="checkbox"]:checked::after {
-  left: 16px;
-  background: var(--switch-thumb-on);
+  left: 15px;
 }
 .print-switch-row > input[type="checkbox"]:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
+}
+
+/* Shared toggle switch border, track, and thumb rules across Status AI, Settings, and Print */
+.status-ai-track,
+#settings-modal input[type="checkbox"]::before,
+.print-switch-row > input[type="checkbox"] {
+  box-sizing: border-box;
+  border: 1px solid var(--switch-track-border);
+  background: var(--switch-track);
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.status-ai-row[aria-checked="true"] .status-ai-track,
+#settings-modal input[type="checkbox"]:checked::before,
+.print-switch-row > input[type="checkbox"]:checked {
+  background: var(--accent-color);
+  border-color: transparent;
+}
+.status-ai-track::after,
+#settings-modal input[type="checkbox"]::after,
+.print-switch-row > input[type="checkbox"]::after {
+  background: var(--switch-thumb);
+  transition: left 0.15s ease, background 0.15s ease;
+}
+.status-ai-row[aria-checked="true"] .status-ai-track::after,
+#settings-modal input[type="checkbox"]:checked::after,
+.print-switch-row > input[type="checkbox"]:checked::after {
+  background: var(--switch-thumb-on);
+}
+@media (prefers-reduced-motion: reduce) {
+  .status-ai-track,
+  .status-ai-track::after,
+  #settings-modal input[type="checkbox"]::before,
+  #settings-modal input[type="checkbox"]::after,
+  .print-switch-row > input[type="checkbox"],
+  .print-switch-row > input[type="checkbox"]::after {
+    transition: none;
+  }
 }
 .print-hint {
   grid-column: 1 / -1;

@@ -524,6 +524,7 @@ body.dark-theme.high-contrast {
   --border-input: rgb(var(--ink-rgb) / 0.72);
   --border-button: rgb(var(--ink-rgb) / 0.72);
   --border-btn-action: rgb(var(--ink-rgb) / 0.72);
+  --switch-track-border: rgb(var(--ink-rgb) / 0.72);
   --hair: rgb(var(--ink-rgb) / 0.45);
   --panel-line: rgb(var(--ink-rgb) / 0.45);
   --line-row: rgb(var(--ink-rgb) / 0.28);
@@ -547,6 +548,7 @@ body.zen-mode.high-contrast {
     --border-input: rgb(var(--ink-rgb) / 0.72);
     --border-button: rgb(var(--ink-rgb) / 0.72);
     --border-btn-action: rgb(var(--ink-rgb) / 0.72);
+    --switch-track-border: rgb(var(--ink-rgb) / 0.72);
     --hair: rgb(var(--ink-rgb) / 0.45);
     --panel-line: rgb(var(--ink-rgb) / 0.45);
     --line-row: rgb(var(--ink-rgb) / 0.28);
