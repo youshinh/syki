@@ -1198,15 +1198,6 @@ pub fn update_local_semantic_index(
     })
 }
 
-/// Indexes all `.md` files in `scrap_dir` (recursively) into `index_dir` using `dim`-dimensional local embeddings.
-pub fn build_local_semantic_index(
-    scrap_dir: &Path,
-    index_dir: &Path,
-) -> Result<(usize, usize), String> {
-    let stats = update_local_semantic_index(scrap_dir, index_dir, true)?;
-    Ok((stats.files, stats.chunks))
-}
-
 fn read_vectors_header(vec_path: &Path) -> Result<(usize, usize, u64), String> {
     let mut file = File::open(vec_path).map_err(|e| format!("open vectors.bin: {e}"))?;
     let index_bytes = file
@@ -1335,9 +1326,9 @@ mod tests {
         )
         .unwrap();
 
-        let (files, chunks) = build_local_semantic_index(&scrap_dir, &idx_dir).unwrap();
-        assert_eq!(files, 1);
-        assert_eq!(chunks, 2);
+        let stats = update_local_semantic_index(&scrap_dir, &idx_dir, true).unwrap();
+        assert_eq!(stats.files, 1);
+        assert_eq!(stats.chunks, 2);
 
         let idx = MmapVectorIndex::open_mmap(&idx_dir).unwrap();
         let q = embed_local_hash("vector search", idx.dim());

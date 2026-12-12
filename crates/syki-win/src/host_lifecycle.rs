@@ -128,7 +128,8 @@ impl ActiveTaskGuard {
 
     /// Increments the active task counter manually (for FFI/RPC bridges that
     /// pair explicit acquire/release calls) and returns the new count.
-    pub fn acquire_manual(&self) -> usize {
+    #[cfg(test)]
+    fn acquire_manual(&self) -> usize {
         self.count.fetch_add(1, Ordering::AcqRel) + 1
     }
 
