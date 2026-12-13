@@ -68,7 +68,7 @@ gh attestation verify .\syki-v<ver>-windows-x64.zip --repo youshinh/syki
 - **[`syki-ghost`](https://huggingface.co/youshinh/syki-ghost)** — インライン補完（`178 MB`, [MIT](LICENSE)）
 - **[`syki-decision`](https://huggingface.co/youshinh/syki-decision)** — ルーティング判定（`172 MB`, [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0)）
 - **[`syki-filter`](https://huggingface.co/youshinh/syki-filter)** — ローカル PII フィルタ（`133 MB`, [MIT](LICENSE)）
-- **[`syki-diagram`](https://huggingface.co/youshinh/syki-diagram)** — ローカル図解変換（`約 510 MB`, [MIT](LICENSE)）
+- **[`syki-diagram`](https://huggingface.co/youshinh/syki-diagram)** — ローカル図解変換（`510 MB`, [MIT](LICENSE)）
 - **[`syki-lite`](https://huggingface.co/youshinh/syki-lite)** — ローカル実行（`2.3 GB`, [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0)）
 
 <p align="center">
