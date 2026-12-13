@@ -251,6 +251,24 @@ struct ActiveRecording {
     joins: Vec<std::thread::JoinHandle<()>>,
 }
 
+impl ActiveRecording {
+    fn stop_and_take_snapshot(self) -> AudioSnapshot {
+        self.stop.store(true, Ordering::Release);
+        for j in self.joins {
+            let _ = j.join();
+        }
+
+        AudioSnapshot {
+            loopback: std::mem::take(&mut *self.lb_samples.lock().expect("lb mutex")),
+            loopback_rate: *self.lb_rate.lock().expect("lb rate"),
+            loopback_channels: *self.lb_channels.lock().expect("lb ch"),
+            mic: std::mem::take(&mut *self.mic_samples.lock().expect("mic mutex")),
+            mic_rate: *self.mic_rate.lock().expect("mic rate"),
+            mic_channels: *self.mic_channels.lock().expect("mic ch"),
+        }
+    }
+}
+
 /// Manages active WASAPI meeting recording session.
 #[derive(Default)]
 pub struct MeetingRecorder {
@@ -331,19 +349,7 @@ impl MeetingRecorder {
                 return;
             };
 
-            r.stop.store(true, Ordering::Release);
-            for j in r.joins {
-                let _ = j.join();
-            }
-
-            let snapshot = AudioSnapshot {
-                loopback: r.lb_samples.lock().expect("lb mutex").clone(),
-                loopback_rate: *r.lb_rate.lock().expect("lb rate"),
-                loopback_channels: *r.lb_channels.lock().expect("lb ch"),
-                mic: r.mic_samples.lock().expect("mic mutex").clone(),
-                mic_rate: *r.mic_rate.lock().expect("mic rate"),
-                mic_channels: *r.mic_channels.lock().expect("mic ch"),
-            };
+            let snapshot = r.stop_and_take_snapshot();
 
             transcribe_and_emit_snapshot(
                 snapshot,
@@ -505,5 +511,123 @@ mod tests {
                 "refineErr": ""
             })
         );
+    }
+
+    #[test]
+    fn stop_and_take_snapshot_moves_buffers_without_cloning_and_drops_recording() {
+        let lb_vec = vec![0.25f32; 960];
+        let mic_vec = vec![-0.5f32; 480];
+        let lb_ptr = lb_vec.as_ptr();
+        let mic_ptr = mic_vec.as_ptr();
+
+        let lb_samples = Arc::new(Mutex::new(lb_vec));
+        let mic_samples = Arc::new(Mutex::new(mic_vec));
+        let lb_weak = Arc::downgrade(&lb_samples);
+        let mic_weak = Arc::downgrade(&mic_samples);
+
+        let recording = ActiveRecording {
+            stop: Arc::new(AtomicBool::new(false)),
+            lb_samples,
+            lb_rate: Arc::new(Mutex::new(48_000)),
+            lb_channels: Arc::new(Mutex::new(2)),
+            mic_samples,
+            mic_rate: Arc::new(Mutex::new(48_000)),
+            mic_channels: Arc::new(Mutex::new(1)),
+            joins: Vec::new(),
+        };
+
+        let snapshot = recording.stop_and_take_snapshot();
+
+        assert_eq!(snapshot.loopback.as_ptr(), lb_ptr);
+        assert_eq!(snapshot.mic.as_ptr(), mic_ptr);
+        assert_eq!(snapshot.loopback.len(), 960);
+        assert_eq!(snapshot.mic.len(), 480);
+        assert_eq!(snapshot.loopback_rate, 48_000);
+        assert_eq!(snapshot.loopback_channels, 2);
+        assert_eq!(snapshot.mic_rate, 48_000);
+        assert_eq!(snapshot.mic_channels, 1);
+        assert!(lb_weak.upgrade().is_none());
+        assert!(mic_weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn stop_async_moves_buffers_drops_recording_and_writes_expected_wav() {
+        let expected_lb = vec![0.25f32; 960]; // 10ms @ 48k stereo
+        let expected_mic = vec![0.125f32; 480]; // 10ms @ 48k mono
+        let expected_wav =
+            mix_streams_to_wav_16k(&expected_lb, 48_000, 2, &expected_mic, 48_000, 1);
+
+        let lb_vec = expected_lb.clone();
+        let mic_vec = expected_mic.clone();
+        let orig_lb_ptr = lb_vec.as_ptr();
+        let orig_mic_ptr = mic_vec.as_ptr();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop);
+        let worker = std::thread::spawn(move || {
+            while !worker_stop.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+
+        let lb_samples = Arc::new(Mutex::new(lb_vec));
+        let mic_samples = Arc::new(Mutex::new(mic_vec));
+        let lb_handle = Arc::clone(&lb_samples);
+        let mic_handle = Arc::clone(&mic_samples);
+
+        let recorder = MeetingRecorder::new();
+        *recorder.active.lock().expect("recorder mutex") = Some(ActiveRecording {
+            stop,
+            lb_samples,
+            lb_rate: Arc::new(Mutex::new(48_000)),
+            lb_channels: Arc::new(Mutex::new(2)),
+            mic_samples,
+            mic_rate: Arc::new(Mutex::new(48_000)),
+            mic_channels: Arc::new(Mutex::new(1)),
+            joins: vec![worker],
+        });
+
+        let temp_dir =
+            std::env::temp_dir().join(format!("syki-meeting-stop-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).expect("create temp dir");
+
+        let (tx, rx) = mpsc::channel();
+        let sender: EventSender = Arc::new(move |ev| {
+            let _ = tx.send(ev);
+        });
+
+        recorder.stop_async(
+            temp_dir.clone(),
+            "req-stop-move".to_string(),
+            r#"{"engine":"whisper-local","whisper":{"cloudFallback":false}}"#.to_string(),
+            Some(sender),
+        );
+
+        let ev = rx.recv_timeout(Duration::from_secs(10)).expect("event");
+        assert_eq!(ev.topic, "voice:result");
+        assert_eq!(ev.payload["reqId"], "req-stop-move");
+
+        assert_eq!(Arc::strong_count(&lb_handle), 1);
+        assert_eq!(Arc::strong_count(&mic_handle), 1);
+        {
+            let lb_guard = lb_handle.lock().expect("lb mutex");
+            assert!(lb_guard.is_empty());
+            assert_eq!(lb_guard.capacity(), 0);
+            assert_ne!(lb_guard.as_ptr(), orig_lb_ptr);
+        }
+        {
+            let mic_guard = mic_handle.lock().expect("mic mutex");
+            assert!(mic_guard.is_empty());
+            assert_eq!(mic_guard.capacity(), 0);
+            assert_ne!(mic_guard.as_ptr(), orig_mic_ptr);
+        }
+
+        let cache_path = ev.payload["cachePath"].as_str().expect("cachePath string");
+        assert!(!cache_path.is_empty());
+        let written_wav = std::fs::read(cache_path).expect("read written wav");
+        assert_eq!(written_wav, expected_wav);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }
