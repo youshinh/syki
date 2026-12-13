@@ -129,7 +129,6 @@ struct BundledAssets {
     index_html: Vec<u8>,
     boot_head_js: Vec<u8>,
     boot_bundle_js: Vec<u8>,
-    boot_style_css: Vec<u8>,
     deferred_css: Vec<u8>,
 }
 
@@ -228,7 +227,6 @@ fn build_bundled_assets(frontend_root: &Path) -> Option<BundledAssets> {
         out_html.push('\n');
     }
 
-    let css_hash = fnv1a_hex(bundled_css.as_bytes());
     let head_js_hash = fnv1a_hex(boot_head_js.as_bytes());
     let deferred_css_hint = if deferred_css.is_empty() {
         ""
@@ -237,13 +235,16 @@ fn build_bundled_assets(frontend_root: &Path) -> Option<BundledAssets> {
     };
     let boot_bundle_js = format!("{deferred_css_hint}{bundled_js}");
     let bundle_hash = fnv1a_hex(boot_bundle_js.as_bytes());
-    let style_tag = format!("<link rel=\"stylesheet\" href=\"/__boot_style.css?v={css_hash}\">\n");
+    let style_tag = format!(
+        "<style>{}</style>\n",
+        bundled_css.replace("</style>", "<\\/style>")
+    );
     let head_script_tag = if boot_head_js.is_empty() {
         String::new()
     } else {
         format!("<script src=\"/__boot_head.js?v={head_js_hash}\"></script>\n")
     };
-    let script_tag = format!("<meta charset=\"UTF-8\">\n<link rel=\"preload\" as=\"style\" href=\"/__boot_style.css?v={css_hash}\">\n<link rel=\"preload\" as=\"script\" href=\"/__boot_bundle.js?v={bundle_hash}\">\n<script defer fetchpriority=\"high\" src=\"/__boot_bundle.js?v={bundle_hash}\"></script>\n");
+    let script_tag = format!("<meta charset=\"UTF-8\">\n<link rel=\"preload\" as=\"script\" href=\"/__boot_bundle.js?v={bundle_hash}\">\n<script defer fetchpriority=\"high\" src=\"/__boot_bundle.js?v={bundle_hash}\"></script>\n");
     let final_html = out_html
         .replace("<meta charset=\"UTF-8\">\n", &script_tag)
         .replace(
@@ -258,7 +259,6 @@ fn build_bundled_assets(frontend_root: &Path) -> Option<BundledAssets> {
         index_html: final_html.into_bytes(),
         boot_head_js: boot_head_js.into_bytes(),
         boot_bundle_js: boot_bundle_js.into_bytes(),
-        boot_style_css: bundled_css.into_bytes(),
         deferred_css: deferred_css.into_bytes(),
     })
 }
@@ -319,13 +319,6 @@ fn main() {
             entries.push((
                 "/__boot_bundle.js".to_string(),
                 "application/javascript; charset=utf-8",
-                String::new(),
-            ));
-        }
-        if !b.boot_style_css.is_empty() {
-            entries.push((
-                "/__boot_style.css".to_string(),
-                "text/css; charset=utf-8",
                 String::new(),
             ));
         }
@@ -398,13 +391,6 @@ fn main() {
         if url_path == "/__boot_bundle.js" {
             if let Some(ref b) = bundled {
                 emit_asset(next_idx, &url_path, mime, &b.boot_bundle_js, None);
-                next_idx += 1;
-                continue;
-            }
-        }
-        if url_path == "/__boot_style.css" {
-            if let Some(ref b) = bundled {
-                emit_asset(next_idx, &url_path, mime, &b.boot_style_css, None);
                 next_idx += 1;
                 continue;
             }

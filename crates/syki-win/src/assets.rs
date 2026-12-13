@@ -92,14 +92,13 @@ pub fn decode_asset_bytes(asset: EmbeddedAsset) -> Vec<u8> {
     (*decode_asset_arc(asset)).clone()
 }
 
-/// Pre-decompresses `/index.html`, `/__boot_style.css`, `/__boot_head.js`, `/js/boot_look.js`,
+/// Pre-decompresses `/index.html`, `/__boot_head.js`, `/js/boot_look.js`,
 /// and `/__boot_bundle.js` on a background thread so they are already in memory when WebView2
 /// finishes initializing.
 pub fn prewarm_boot_assets() {
     std::thread::spawn(|| {
         for path in [
             "/index.html",
-            "/__boot_style.css",
             "/__boot_head.js",
             "/js/boot_look.js",
             "/__boot_bundle.js",

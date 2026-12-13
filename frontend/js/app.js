@@ -901,9 +901,9 @@
   let agentController = null;
   let agentBridge = null;
   const paneResizer = document.getElementById('pane-resizer');
-  const ctxOpenToSide = document.getElementById('ctx-open-to-side');
-  const ctxPreviewSide = document.getElementById('ctx-preview-side');
-  const ctxSaveAs = document.getElementById('ctx-save-as');
+  let ctxOpenToSide = document.getElementById('ctx-open-to-side');
+  let ctxPreviewSide = document.getElementById('ctx-preview-side');
+  let ctxSaveAs = document.getElementById('ctx-save-as');
 
   const statCursor = document.getElementById('stat-cursor');
   const statChars = document.getElementById('stat-chars');
@@ -924,7 +924,7 @@
   const statAutosave = document.getElementById('stat-autosave');
   const statEncoding = document.getElementById('stat-encoding');
 
-  const contextMenu = document.getElementById('context-menu');
+  let contextMenu = document.getElementById('context-menu');
   // Lazy modal DOM accessors: hidden modals are hydrated on first open via ensureModalHydrated().
   const getSettingsModal = () => document.getElementById('settings-modal');
 
@@ -15661,20 +15661,23 @@ OUTPUT FORMAT:
     }
   }
 
-  const switchTabItem = document.getElementById('ctx-switch-tab');
-  const tabsSubmenuEl = document.getElementById('ctx-tabs-submenu');
-  if (switchTabItem && tabsSubmenuEl) {
-    switchTabItem.addEventListener('mouseenter', () => showTabsSubmenu({ focus: false }));
-    switchTabItem.addEventListener('mouseleave', () => hideTabsSubmenu(false));
-    tabsSubmenuEl.addEventListener('mouseenter', () => clearTimeout(submenuCloseTimer));
-    tabsSubmenuEl.addEventListener('mouseleave', () => hideTabsSubmenu(false));
+  function bindDeferredMenuSubmenus() {
+    const switchTabItem = document.getElementById('ctx-switch-tab');
+    const tabsSubmenuEl = document.getElementById('ctx-tabs-submenu');
+    if (switchTabItem && tabsSubmenuEl) {
+      switchTabItem.addEventListener('mouseenter', () => showTabsSubmenu({ focus: false }));
+      switchTabItem.addEventListener('mouseleave', () => hideTabsSubmenu(false));
+      tabsSubmenuEl.addEventListener('mouseenter', () => clearTimeout(submenuCloseTimer));
+      tabsSubmenuEl.addEventListener('mouseleave', () => hideTabsSubmenu(false));
+    }
+    if (window.MenuA11y && typeof window.MenuA11y.registerSubmenuHandlers === 'function') {
+      window.MenuA11y.registerSubmenuHandlers({
+        open: showTabsSubmenu,
+        close: hideTabsSubmenu
+      });
+    }
   }
-  if (window.MenuA11y && typeof window.MenuA11y.registerSubmenuHandlers === 'function') {
-    window.MenuA11y.registerSubmenuHandlers({
-      open: showTabsSubmenu,
-      close: hideTabsSubmenu
-    });
-  }
+  bindDeferredMenuSubmenus();
 
   function showFormatSubmenu(opts) {
     clearTimeout(formatSubmenuCloseTimer);
@@ -15728,29 +15731,32 @@ OUTPUT FORMAT:
     }
   }
 
-  const formatMenuItem = document.getElementById('ctx-format');
-  const formatSubmenuEl = document.getElementById('ctx-format-submenu');
-  if (formatMenuItem && formatSubmenuEl) {
-    formatMenuItem.addEventListener('mouseenter', () => showFormatSubmenu({ focus: false }));
-    formatMenuItem.addEventListener('mouseleave', () => hideFormatSubmenu(false));
-    formatSubmenuEl.addEventListener('mouseenter', () => clearTimeout(formatSubmenuCloseTimer));
-    formatSubmenuEl.addEventListener('mouseleave', () => hideFormatSubmenu(false));
-    formatSubmenuEl.querySelectorAll('.submenu-item[data-format-action]').forEach((el) => {
-      el.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const act = el.getAttribute('data-format-action');
-        const targetEd = contextMenuTargetEditor || getActiveEditor();
-        hideAllContextMenus();
-        executeMarkdownFormat(targetEd, act);
+  function bindDeferredFormatSubmenu() {
+    const formatMenuItem = document.getElementById('ctx-format');
+    const formatSubmenuEl = document.getElementById('ctx-format-submenu');
+    if (formatMenuItem && formatSubmenuEl) {
+      formatMenuItem.addEventListener('mouseenter', () => showFormatSubmenu({ focus: false }));
+      formatMenuItem.addEventListener('mouseleave', () => hideFormatSubmenu(false));
+      formatSubmenuEl.addEventListener('mouseenter', () => clearTimeout(formatSubmenuCloseTimer));
+      formatSubmenuEl.addEventListener('mouseleave', () => hideFormatSubmenu(false));
+      formatSubmenuEl.querySelectorAll('.submenu-item[data-format-action]').forEach((el) => {
+        el.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const act = el.getAttribute('data-format-action');
+          const targetEd = contextMenuTargetEditor || getActiveEditor();
+          hideAllContextMenus();
+          executeMarkdownFormat(targetEd, act);
+        });
       });
-    });
+    }
+    if (window.MenuA11y && typeof window.MenuA11y.registerSubmenuHandlers === 'function') {
+      window.MenuA11y.registerSubmenuHandlers('ctx-format', {
+        open: showFormatSubmenu,
+        close: hideFormatSubmenu
+      });
+    }
   }
-  if (window.MenuA11y && typeof window.MenuA11y.registerSubmenuHandlers === 'function') {
-    window.MenuA11y.registerSubmenuHandlers('ctx-format', {
-      open: showFormatSubmenu,
-      close: hideFormatSubmenu
-    });
-  }
+  bindDeferredFormatSubmenu();
 
   function syncTabsSubmenu() {
     const submenu = document.getElementById('ctx-tabs-submenu');
@@ -15807,9 +15813,45 @@ OUTPUT FORMAT:
     }
   }
 
-  const tabContextMenu = document.getElementById('tab-context-menu');
-  const agentTabContextMenu = document.getElementById('agent-tab-context-menu');
-  const statusContextMenu = document.getElementById('status-context-menu');
+  let tabContextMenu = document.getElementById('tab-context-menu');
+  let agentTabContextMenu = document.getElementById('agent-tab-context-menu');
+  let statusContextMenu = document.getElementById('status-context-menu');
+  let deferredMenusHydrated = false;
+
+  function ensureDeferredMenusHydrated() {
+    if (deferredMenusHydrated) return;
+    const tpl = document.getElementById('deferred-menus-template');
+    if (tpl && tpl.parentNode && tpl.content) {
+      tpl.parentNode.insertBefore(tpl.content, tpl);
+      tpl.remove();
+    }
+    deferredMenusHydrated = true;
+    contextMenu = document.getElementById('context-menu');
+    tabContextMenu = document.getElementById('tab-context-menu');
+    agentTabContextMenu = document.getElementById('agent-tab-context-menu');
+    statusContextMenu = document.getElementById('status-context-menu');
+    ctxOpenToSide = document.getElementById('ctx-open-to-side');
+    ctxPreviewSide = document.getElementById('ctx-preview-side');
+    ctxSaveAs = document.getElementById('ctx-save-as');
+    bindDeferredMenuSubmenus();
+    bindDeferredFormatSubmenu();
+    bindDeferredContextMenuActions();
+    bindDeferredPopovers();
+    bindZoomPopover();
+    if (window.ChromeLayout && typeof window.ChromeLayout.applyAll === 'function') {
+      window.ChromeLayout.applyAll(config);
+    }
+    const lang = (config && config.general && config.general.language) || 'en';
+    if (lang !== 'en') {
+      ['zoom-popover', 'encoding-popover', 'context-menu', 'ctx-tabs-submenu', 'ctx-format-submenu', 'tab-context-menu', 'agent-tab-context-menu', 'status-context-menu'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) translateDomSubtree(el, true);
+      });
+    }
+    if (window.MenuA11y && typeof window.MenuA11y.refresh === 'function') {
+      window.MenuA11y.refresh(document);
+    }
+  }
 
   function isAnyContextMenuOpen() {
     if (window.MenuA11y && typeof window.MenuA11y.hasOpenMenu === 'function') {
@@ -15989,6 +16031,7 @@ OUTPUT FORMAT:
   let lastKeyboardContextMenuAt = 0;
 
   function openContextMenuForTarget(target, x, y, openerEl) {
+    ensureDeferredMenusHydrated();
     const resolvedTarget = target || document.activeElement || editorEl;
     const resolvedOpener = openerEl !== undefined ? openerEl : document.activeElement;
     if (resolvedTarget === editorSecondary || (editorSecondary && resolvedOpener === editorSecondary)) {
@@ -16086,6 +16129,8 @@ OUTPUT FORMAT:
     }
   });
 
+  function bindDeferredContextMenuActions() {
+    if (!document.getElementById('context-menu') && !document.getElementById('tab-context-menu')) return;
   // Tab Header Context Menu Actions
   if (tabContextMenu) {
     const btnTabNew = document.getElementById('tab-ctx-new-file');
@@ -16478,6 +16523,8 @@ OUTPUT FORMAT:
       triggerVoiceToggle();
     };
   }
+  }
+  bindDeferredContextMenuActions();
 
   // Header Button Bindings
   btnNewTab.onclick = () => createTab();
@@ -16569,8 +16616,14 @@ OUTPUT FORMAT:
     });
   }
 
-  if (statEncoding) {
+  let deferredPopoversBound = false;
+  function bindDeferredPopovers() {
+    if (deferredPopoversBound) return;
     const encodingPopover = document.getElementById('encoding-popover');
+    const zoomPopover = document.getElementById('zoom-popover');
+    if (!encodingPopover && !zoomPopover) return;
+    deferredPopoversBound = true;
+    if (statEncoding && encodingPopover) {
     const encodingOptUtf8 = document.getElementById('encoding-opt-utf8');
     const encodingOptSjis = document.getElementById('encoding-opt-sjis');
     const encodingOpts = [encodingOptUtf8, encodingOptSjis].filter(Boolean);
@@ -16652,12 +16705,18 @@ OUTPUT FORMAT:
         closeEncodingPopover(true);
       };
     });
+    }
   }
   if (statPii) statPii.onclick = () => togglePiiMask();
   if (statAutosave) statAutosave.onclick = () => handleAutosaveStatusClick();
   if (statHighContrast) statHighContrast.onclick = () => toggleHighContrast();
-  if (statZoom) {
+  bindDeferredPopovers();
+  let deferredZoomBound = false;
+  function bindZoomPopover() {
+    if (deferredZoomBound) return;
     const zoomPopover = document.getElementById('zoom-popover');
+    if (!statZoom || !zoomPopover) return;
+    deferredZoomBound = true;
     const zoomPopOut = document.getElementById('zoom-pop-out');
     const zoomPopIn = document.getElementById('zoom-pop-in');
     const zoomPopReset = document.getElementById('zoom-pop-reset');
@@ -16696,6 +16755,7 @@ OUTPUT FORMAT:
     if (zoomPopIn) zoomPopIn.onclick = (e) => { e.stopPropagation(); zoomIn(); };
     if (zoomPopReset) zoomPopReset.onclick = (e) => { e.stopPropagation(); zoomReset(); };
   }
+  bindZoomPopover();
   let wheelZoomAttached = false;
   const onWheelZoom = (e) => {
     if (e.ctrlKey || e.metaKey) {
@@ -21795,6 +21855,7 @@ OUTPUT FORMAT:
             window.A11y.syncEditorExitHint(document, exitKey);
           }
         }
+        setTimeout(() => { ensureDeferredMenusHydrated(); }, 20);
       });
     } else if (typeof bindGutterObserversOnce === 'function') {
       bindGutterObserversOnce();

@@ -540,6 +540,28 @@
     <!-- Responsive Status Options Popover -->
     <div id="status-overflow-menu" class="chrome-overflow-popover status-overflow-popover hidden" role="dialog" aria-modal="false" data-i18n-aria-label="statOverflowTitle" aria-label="Status options"></div>
 
+    <!-- Running Tasks Panel (Drawer / HUD) -->
+    <div id="running-tasks-panel" class="running-tasks-panel hidden" data-syki-part="running-tasks">
+      <div class="tasks-panel-header">
+        <div class="tasks-panel-title">
+          <svg class="tasks-title-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+          </svg>
+          <span class="tasks-title-text" data-i18n="runningTasksTitle">実行中タスク</span>
+          <span class="tasks-active-badge" id="tasks-active-count">0</span>
+        </div>
+        <div class="tasks-panel-controls">
+          <button id="btn-tasks-clear-history" class="btn-task-action" data-i18n="taskClearButton" data-i18n-title="taskClearTitle" title="Clear history">Clear</button>
+          <button id="btn-tasks-close" class="btn-task-action" data-i18n-title="taskCloseTitle" title="Close (Esc)">✕</button>
+        </div>
+      </div>
+      <div class="tasks-panel-body" id="tasks-panel-list">
+        <!-- Live task cards and recent history dynamically injected -->
+      </div>
+    </div>
+
+    <!-- Deferred Context Menus & Popovers (hydrated after app_ready or on first menu open) -->
+    <template id="deferred-menus-template">
     <!-- Zoom Popover -->
     <div id="zoom-popover" class="hidden" role="dialog" aria-modal="false" aria-label="Zoom" data-i18n-aria-label="zoomPopoverLabel">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="opacity: 0.8;"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
@@ -561,26 +583,6 @@
           <span>Shift_JIS</span>
           <svg class="encoding-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
         </button>
-      </div>
-    </div>
-
-    <!-- Running Tasks Panel (Drawer / HUD) -->
-    <div id="running-tasks-panel" class="running-tasks-panel hidden" data-syki-part="running-tasks">
-      <div class="tasks-panel-header">
-        <div class="tasks-panel-title">
-          <svg class="tasks-title-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
-          </svg>
-          <span class="tasks-title-text" data-i18n="runningTasksTitle">実行中タスク</span>
-          <span class="tasks-active-badge" id="tasks-active-count">0</span>
-        </div>
-        <div class="tasks-panel-controls">
-          <button id="btn-tasks-clear-history" class="btn-task-action" data-i18n="taskClearButton" data-i18n-title="taskClearTitle" title="Clear history">Clear</button>
-          <button id="btn-tasks-close" class="btn-task-action" data-i18n-title="taskCloseTitle" title="Close (Esc)">✕</button>
-        </div>
-      </div>
-      <div class="tasks-panel-body" id="tasks-panel-list">
-        <!-- Live task cards and recent history dynamically injected -->
       </div>
     </div>
 
@@ -982,6 +984,7 @@
         <span class="shortcut">Alt+T</span>
       </div>
     </div>
+    </template>
 
 
 
