@@ -66,11 +66,11 @@ Offline GGUF / ONNX · SHA-256 verified · 0 MB idle sleep.
 
 | Model | Role | Size | License | Demo |
 | :--- | :--- | :--- | :--- | :--- |
-| **[`syki-ghost`](https://huggingface.co/youshinh/syki-ghost)** | Inline autocomplete | 178 MB | [MIT](LICENSE) | — |
-| **[`syki-decision`](https://huggingface.co/youshinh/syki-decision)** | Route classifier | 172 MB | [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0) | [Live Demo](https://huggingface.co/spaces/youshinh/syki-decision-demo) |
-| **[`syki-filter`](https://huggingface.co/youshinh/syki-filter)** | Local PII filter | 133 MB | [MIT](LICENSE) | [Live Demo](https://huggingface.co/spaces/youshinh/syki-filter-demo) |
-| **[`syki-diagram`](https://huggingface.co/youshinh/syki-diagram)** | Diagram conversion | 510 MB | [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0) | — |
-| **[`syki-lite`](https://huggingface.co/youshinh/syki-lite)** | Local assistant | 2.3 GB | [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0) | — |
+| **[`ghost`](https://huggingface.co/youshinh/syki-ghost)** | Inline autocomplete | 178 MB | [MIT](LICENSE) | — |
+| **[`decision`](https://huggingface.co/youshinh/syki-decision)** | Route classifier | 172 MB | [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0) | [Live Demo](https://huggingface.co/spaces/youshinh/syki-decision-demo) |
+| **[`filter`](https://huggingface.co/youshinh/syki-filter)** | Local PII filter | 133 MB | [MIT](LICENSE) | [Live Demo](https://huggingface.co/spaces/youshinh/syki-filter-demo) |
+| **[`diagram`](https://huggingface.co/youshinh/syki-diagram)** | Diagram conversion | 510 MB | [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0) | — |
+| **[`lite`](https://huggingface.co/youshinh/syki-lite)** | Local assistant | 2.3 GB | [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0) | — |
 
 <p align="center">
   <img src="img/routing.svg" width="440" alt="syki routing">
