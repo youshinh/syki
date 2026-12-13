@@ -1548,21 +1548,98 @@ console.log('a11y_test: all assertions passed');
       byLabel.set(label.textContent, { row, label, control: row.children[1] });
     }
 
+    const resolveAccessibleName = (el, root) => {
+      const ids = String(el.getAttribute('aria-labelledby') || '').trim().split(/\s+/).filter(Boolean);
+      const findById = (node, targetId) => {
+        if (node.id === targetId) return node;
+        for (const c of node.children) {
+          const found = findById(c, targetId);
+          if (found) return found;
+        }
+        return null;
+      };
+      return ids.map((id) => {
+        const ref = findById(root, id);
+        assert.ok(ref, `aria-labelledby target #${id} must exist in statusOverflowMenu`);
+        return ref.textContent;
+      }).join(' ');
+    };
+
     // Toggle rows: High Contrast, IME, PII Mask (with sourceBtn.id) and Autosave (fallback slug when id is empty)
     const expectedToggles = [
-      ['High Contrast', 'status-overflow-label-stat-high-contrast', 'true', 'ON'],
-      ['IME', 'status-overflow-label-stat-ime', 'true', 'ON'],
-      ['PII Mask', 'status-overflow-label-stat-pii', 'false', 'OFF'],
-      ['Autosave', 'status-overflow-label-autosave', 'true', 'ON']
+      ['High Contrast', 'stat-high-contrast', 'true', 'ON'],
+      ['IME', 'stat-ime', 'true', 'ON'],
+      ['PII Mask', 'stat-pii', 'false', 'OFF'],
+      ['Autosave', 'autosave', 'true', 'ON']
     ];
-    for (const [text, expectedId, expectedPressed, expectedBtnText] of expectedToggles) {
+    for (const [text, labelKey, expectedPressed, expectedBtnText] of expectedToggles) {
       const entry = byLabel.get(text);
+      const expectedLabelId = `status-overflow-label-${labelKey}`;
+      const expectedBtnId = `status-overflow-action-${labelKey}`;
       assert.ok(entry, `expected toggle row for ${text}`);
-      assert.strictEqual(entry.label.id, expectedId, `${text} label must have deterministic id`);
-      assert.strictEqual(entry.control.getAttribute('aria-labelledby'), expectedId, `${text} button must reference its label via aria-labelledby`);
+      assert.strictEqual(entry.label.id, expectedLabelId, `${text} label must have deterministic id`);
+      assert.strictEqual(entry.control.id, expectedBtnId, `${text} button must have deterministic id`);
+      assert.strictEqual(
+        entry.control.getAttribute('aria-labelledby'),
+        `${expectedLabelId} ${expectedBtnId}`,
+        `${text} button must reference both its label and itself via aria-labelledby`
+      );
       assert.strictEqual(entry.control.getAttribute('aria-pressed'), expectedPressed);
       assert.strictEqual(entry.control.textContent, expectedBtnText);
+      const computedName = resolveAccessibleName(entry.control, statusOverflowMenu);
+      assert.ok(computedName.includes(entry.label.textContent), `${text} accessible name must include row label`);
+      assert.ok(computedName.includes(entry.control.textContent), `${text} accessible name must include visible button text`);
     }
+
+    // Toggling ON -> OFF updates visible text and keeps accessible name in sync
+    const hcEntry = byLabel.get('High Contrast');
+    hcEntry.control.onclick({ stopPropagation: () => {} });
+    assert.strictEqual(hcEntry.control.getAttribute('aria-pressed'), 'false');
+    assert.strictEqual(hcEntry.control.textContent, 'OFF');
+    const toggledHcName = resolveAccessibleName(hcEntry.control, statusOverflowMenu);
+    assert.ok(toggledHcName.includes(hcEntry.label.textContent), 'toggled High Contrast accessible name must include row label');
+    assert.ok(toggledHcName.includes('OFF'), 'toggled High Contrast accessible name must include updated OFF button text');
+    // Restore High Contrast state
+    hcEntry.control.onclick({ stopPropagation: () => {} });
+    assert.strictEqual(hcEntry.control.textContent, 'ON');
+
+    // Autosave failure state (EN and JA): computed accessible name includes both label and failure text
+    ctx.tabs = [{ saveFailed: true, isDirty: true }];
+    ctx.renderStatusOverflowMenu();
+    const failedEnRow = statusOverflowMenu.children.find((r) => r.children[0].textContent === I18N.en.statOverflowAutosave);
+    assert.ok(failedEnRow, 'expected Autosave row in failed EN state');
+    const failedEnLabel = failedEnRow.children[0];
+    const failedEnBtn = failedEnRow.children[1];
+    assert.strictEqual(failedEnBtn.id, 'status-overflow-action-autosave');
+    assert.strictEqual(failedEnBtn.getAttribute('aria-labelledby'), 'status-overflow-label-autosave status-overflow-action-autosave');
+    assert.strictEqual(failedEnBtn.textContent, I18N.en.statAutosaveFailed);
+    const failedEnName = resolveAccessibleName(failedEnBtn, statusOverflowMenu);
+    assert.ok(failedEnName.includes(failedEnLabel.textContent), 'EN failed Autosave accessible name must include label');
+    assert.ok(failedEnName.includes(I18N.en.statAutosaveFailed), 'EN failed Autosave accessible name must include Autosave: FAILED');
+
+    ctx.t = (key, vars) => {
+      let s = (I18N.ja && I18N.ja[key]) || key;
+      if (vars) {
+        for (const [k, v] of Object.entries(vars)) s = s.replace(`{${k}}`, String(v));
+      }
+      return s;
+    };
+    ctx.renderStatusOverflowMenu();
+    const failedJaRow = statusOverflowMenu.children.find((r) => r.children[0].textContent === I18N.ja.statOverflowAutosave);
+    assert.ok(failedJaRow, 'expected Autosave row in failed JA state');
+    const failedJaLabel = failedJaRow.children[0];
+    const failedJaBtn = failedJaRow.children[1];
+    assert.strictEqual(failedJaBtn.id, 'status-overflow-action-autosave');
+    assert.strictEqual(failedJaBtn.getAttribute('aria-labelledby'), 'status-overflow-label-autosave status-overflow-action-autosave');
+    assert.strictEqual(failedJaBtn.textContent, I18N.ja.statAutosaveFailed);
+    const failedJaName = resolveAccessibleName(failedJaBtn, statusOverflowMenu);
+    assert.ok(failedJaName.includes(failedJaLabel.textContent), 'JA failed Autosave accessible name must include label');
+    assert.ok(failedJaName.includes(I18N.ja.statAutosaveFailed), 'JA failed Autosave accessible name must include 自動保存: 失敗');
+
+    // Restore EN locale and non-failed tabs for subsequent assertions
+    ctx.t = t;
+    ctx.tabs = [];
+    ctx.renderStatusOverflowMenu();
 
     // Zoom group and reset button aria-label updates
     const zoomEntry = byLabel.get('Zoom');
@@ -1595,7 +1672,147 @@ console.log('a11y_test: all assertions passed');
   console.log('PASS: Status overflow popover role, bindPopover dialog normalization, and toggle/group labels verified.');
 }
 
-// 16. Ask Bar progress bar accessible names and Diagram mode missing-model status announcements
+// 19. Deferred zoom popover buttons declare ARIA labels, localize with skipTitles=true, and hydration refreshes A11y once
+{
+  const indexHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
+  const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+
+  // 19a. Static markup in #deferred-menus-template
+  const zoomOutMatch = indexHtml.match(/<button\b[^>]*\bid="zoom-pop-out"[^>]*>/);
+  const zoomInMatch = indexHtml.match(/<button\b[^>]*\bid="zoom-pop-in"[^>]*>/);
+  assert.ok(zoomOutMatch, 'Missing #zoom-pop-out button in index.html');
+  assert.ok(zoomInMatch, 'Missing #zoom-pop-in button in index.html');
+  assert.match(zoomOutMatch[0], /\baria-label="Zoom out"/, '#zoom-pop-out must declare static aria-label="Zoom out"');
+  assert.match(zoomOutMatch[0], /\bdata-i18n-aria-label="zoomOutTitle"/, '#zoom-pop-out must bind data-i18n-aria-label="zoomOutTitle"');
+  assert.match(zoomOutMatch[0], /\btitle="Zoom out"/, '#zoom-pop-out must keep title="Zoom out"');
+  assert.match(zoomInMatch[0], /\baria-label="Zoom in"/, '#zoom-pop-in must declare static aria-label="Zoom in"');
+  assert.match(zoomInMatch[0], /\bdata-i18n-aria-label="zoomInTitle"/, '#zoom-pop-in must bind data-i18n-aria-label="zoomInTitle"');
+  assert.match(zoomInMatch[0], /\btitle="Zoom in"/, '#zoom-pop-in must keep title="Zoom in"');
+
+  // 19b. translateDomSubtree(el, true) updates data-i18n-aria-label across EN and JA switches
+  const tStart = appSrc.indexOf('  function translateDomSubtree(root, skipTitles) {');
+  const tEnd = appSrc.indexOf('\n  let deferredModalI18nPending', tStart);
+  assert.ok(tStart > 0 && tEnd > tStart, 'should locate translateDomSubtree in app.js');
+  let lang = 'en';
+  const tCtx = { t: (k) => (I18N[lang] && I18N[lang][k]) || k };
+  vm.runInNewContext(appSrc.slice(tStart, tEnd) + '\nthis.translateDomSubtree = translateDomSubtree;', tCtx);
+
+  function mkZoomEl(attrs) {
+    const map = Object.assign({}, attrs);
+    return {
+      textContent: map.textContent || '',
+      title: map.title || '',
+      placeholder: '',
+      getAttribute: (k) => (k in map ? map[k] : null),
+      setAttribute: (k, v) => { map[k] = String(v); },
+      querySelectorAll: () => [],
+    };
+  }
+  const zoomPopOut = mkZoomEl({
+    textContent: '−',
+    title: 'Zoom out',
+    'aria-label': 'Zoom out',
+    'data-i18n-title': 'zoomOutTitle',
+    'data-i18n-aria-label': 'zoomOutTitle',
+  });
+  const zoomPopIn = mkZoomEl({
+    textContent: '＋',
+    title: 'Zoom in',
+    'aria-label': 'Zoom in',
+    'data-i18n-title': 'zoomInTitle',
+    'data-i18n-aria-label': 'zoomInTitle',
+  });
+  const zoomPopover = {
+    getAttribute: (k) => (k === 'data-i18n-aria-label' ? 'zoomPopoverLabel' : (k === 'aria-label' ? zoomPopover._ariaLabel : null)),
+    setAttribute: (k, v) => { if (k === 'aria-label') zoomPopover._ariaLabel = String(v); },
+    _ariaLabel: 'Zoom',
+    querySelectorAll: (sel) => {
+      if (sel === '[data-i18n-aria-label]') return [zoomPopOut, zoomPopIn];
+      if (sel === '[data-i18n-title]') return [zoomPopOut, zoomPopIn];
+      return [];
+    },
+  };
+
+  lang = 'ja';
+  tCtx.translateDomSubtree(zoomPopover, true);
+  assert.strictEqual(zoomPopover._ariaLabel, I18N.ja.zoomPopoverLabel);
+  assert.strictEqual(zoomPopOut.getAttribute('aria-label'), I18N.ja.zoomOutTitle, 'JA hydration must translate #zoom-pop-out aria-label even with skipTitles=true');
+  assert.strictEqual(zoomPopIn.getAttribute('aria-label'), I18N.ja.zoomInTitle, 'JA hydration must translate #zoom-pop-in aria-label even with skipTitles=true');
+  assert.strictEqual(zoomPopOut.title, 'Zoom out', 'skipTitles=true must leave title untouched');
+
+  lang = 'en';
+  tCtx.translateDomSubtree(zoomPopover, true);
+  assert.strictEqual(zoomPopover._ariaLabel, I18N.en.zoomPopoverLabel);
+  assert.strictEqual(zoomPopOut.getAttribute('aria-label'), I18N.en.zoomOutTitle, 'EN switch must restore #zoom-pop-out aria-label');
+  assert.strictEqual(zoomPopIn.getAttribute('aria-label'), I18N.en.zoomInTitle, 'EN switch must restore #zoom-pop-in aria-label');
+
+  // 19c. ensureDeferredMenusHydrated() calls window.A11y.refresh(document) without duplicating MenuA11y.refresh(document),
+  //      and falls back to window.MenuA11y.refresh(document) only when window.A11y.refresh is unavailable.
+  const hStart = appSrc.indexOf('  function ensureDeferredMenusHydrated() {');
+  const hEnd = appSrc.indexOf('\n  function isAnyContextMenuOpen()', hStart);
+  assert.ok(hStart > 0 && hEnd > hStart, 'should locate ensureDeferredMenusHydrated in app.js');
+  const hydrateSrc = appSrc.slice(hStart, hEnd);
+
+  function runHydrateCase({ hasA11yRefresh, lang: caseLang }) {
+    const calls = { a11y: [], menuA11y: [], translated: [] };
+    const fakeDoc = {
+      getElementById: (id) => {
+        if (id === 'deferred-menus-template') {
+          return {
+            parentNode: { insertBefore: () => {} },
+            content: {},
+            remove: () => {},
+          };
+        }
+        return { id };
+      },
+    };
+    const fakeWindow = {
+      ChromeLayout: { applyAll: () => {} },
+      MenuA11y: { refresh: (d) => calls.menuA11y.push(d) },
+      A11y: hasA11yRefresh ? { refresh: (d) => calls.a11y.push(d) } : {},
+    };
+    const hCtx = {
+      deferredMenusHydrated: false,
+      contextMenu: null,
+      tabContextMenu: null,
+      agentTabContextMenu: null,
+      statusContextMenu: null,
+      ctxOpenToSide: null,
+      ctxPreviewSide: null,
+      ctxSaveAs: null,
+      document: fakeDoc,
+      window: fakeWindow,
+      config: { general: { language: caseLang } },
+      bindDeferredMenuSubmenus: () => {},
+      bindDeferredFormatSubmenu: () => {},
+      bindDeferredContextMenuActions: () => {},
+      bindDeferredPopovers: () => {},
+      bindZoomPopover: () => {},
+      translateDomSubtree: (el, skipTitles) => calls.translated.push({ id: el.id, skipTitles }),
+    };
+    vm.runInNewContext(hydrateSrc + '\nensureDeferredMenusHydrated();\nensureDeferredMenusHydrated();', hCtx);
+    return { calls, fakeDoc };
+  }
+
+  const withA11y = runHydrateCase({ hasA11yRefresh: true, lang: 'ja' });
+  assert.strictEqual(withA11y.calls.a11y.length, 1, 'ensureDeferredMenusHydrated must call window.A11y.refresh(document) once');
+  assert.strictEqual(withA11y.calls.a11y[0], withA11y.fakeDoc, 'window.A11y.refresh must receive document');
+  assert.strictEqual(withA11y.calls.menuA11y.length, 0, 'ensureDeferredMenusHydrated must not directly duplicate MenuA11y.refresh when A11y.refresh is available');
+  assert.ok(
+    withA11y.calls.translated.some((t) => t.id === 'zoom-popover' && t.skipTitles === true),
+    'JA hydration must call translateDomSubtree on zoom-popover with skipTitles=true'
+  );
+
+  const withoutA11y = runHydrateCase({ hasA11yRefresh: false, lang: 'en' });
+  assert.strictEqual(withoutA11y.calls.a11y.length, 0);
+  assert.strictEqual(withoutA11y.calls.menuA11y.length, 1, 'ensureDeferredMenusHydrated must fall back to window.MenuA11y.refresh(document) when A11y.refresh is unavailable');
+  assert.strictEqual(withoutA11y.calls.menuA11y[0], withoutA11y.fakeDoc);
+
+  console.log('PASS: Deferred zoom button ARIA labels, EN/JA translation, and A11y.refresh hydration verified.');
+}
+
+// 20. Ask Bar progress bar accessible names and Diagram mode missing-model status announcements
 {
   const indexHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
 

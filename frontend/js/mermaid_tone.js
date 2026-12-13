@@ -210,6 +210,7 @@
 
   let activePopoverClose = null;
   let popoverSeq = 0;
+  const popoverControllers = new WeakMap();
 
   function closeActivePopover(returnFocus) {
     if (typeof activePopoverClose === 'function') {
@@ -224,7 +225,10 @@
     btn.type = 'button';
     btn.className = 'mermaid-header-btn ' + className;
     if (title) btn.title = title;
-    btn.setAttribute('aria-label', title || label);
+    const visibleLabel = String(label == null ? '' : label).trim();
+    if (!visibleLabel && title) {
+      btn.setAttribute('aria-label', title);
+    }
     btn.innerHTML = iconSvg;
     const textSpan = doc.createElement('span');
     textSpan.className = 'mermaid-header-btn-label';
@@ -288,7 +292,7 @@
       pill.addEventListener('click', function (e) {
         e.preventDefault();
         e.stopPropagation();
-        closeFn(false);
+        closeFn(true);
         if (typeof onSelect === 'function') onSelect(opt.value);
       });
       pillsWrap.appendChild(pill);
@@ -312,6 +316,12 @@
     const styleOpts = extraActions ? { textStyle: opts.textStyle, bgStyle: opts.bgStyle } : null;
     cardClasses(tone, look, styleOpts).forEach(function (c) { container.classList.add(c); });
     const doc = container.ownerDocument;
+
+    const prevController = popoverControllers.get(container);
+    if (prevController && typeof prevController.destroy === 'function') {
+      prevController.destroy();
+    }
+    popoverControllers.delete(container);
 
     if (typeof container.querySelector === 'function') {
       const oldHeader = container.querySelector('.mermaid-card-header');
@@ -353,39 +363,61 @@
 
       const popId = 'mermaid-style-popover-' + (++popoverSeq);
       const popover = doc.createElement('div');
-      popover.className = 'mermaid-style-popover';
+      popover.className = 'mermaid-style-popover hidden';
+      if (popover.classList && typeof popover.classList.add === 'function') {
+        popover.classList.add('hidden');
+      }
       popover.id = popId;
       popover.setAttribute('role', 'dialog');
       popover.setAttribute('aria-label', opts.styleTitle || title || 'Diagram style options');
       popover.hidden = true;
 
-      let isOpen = false;
-      let docKeyHandler = null;
-      let docClickHandler = null;
-      let styleBtn = null;
       const groupRows = [];
-
-      const detachDocListeners = function () {
-        if (doc && typeof doc.removeEventListener === 'function') {
-          if (docKeyHandler) doc.removeEventListener('keydown', docKeyHandler, true);
-          if (docClickHandler) doc.removeEventListener('mousedown', docClickHandler, true);
-        }
-        docKeyHandler = null;
-        docClickHandler = null;
-      };
+      let styleBtn = null;
+      let popoverController = null;
 
       const closePopover = function (returnFocus) {
-        if (!isOpen) return;
-        isOpen = false;
-        popover.hidden = true;
-        if (styleBtn) {
-          styleBtn.setAttribute('aria-expanded', 'false');
-          if (styleBtn.classList) styleBtn.classList.remove('is-open');
+        if (popoverController && typeof popoverController.close === 'function') {
+          popoverController.close({ focus: Boolean(returnFocus) });
         }
-        detachDocListeners();
-        if (activePopoverClose === closePopover) activePopoverClose = null;
-        if (returnFocus && styleBtn && typeof styleBtn.focus === 'function') {
-          styleBtn.focus();
+      };
+
+      const findInitialFocus = function () {
+        const firstRow = groupRows[0] || [];
+        return firstRow.find(function (b) {
+          return b.getAttribute && b.getAttribute('aria-pressed') === 'true';
+        }) || firstRow[0] || null;
+      };
+
+      const handleArrowNav = function (e) {
+        const target = e.target;
+        let rowIdx = -1;
+        let colIdx = -1;
+        for (let r = 0; r < groupRows.length; r++) {
+          const idx = groupRows[r].indexOf(target);
+          if (idx >= 0) { rowIdx = r; colIdx = idx; break; }
+        }
+        if (rowIdx < 0) return;
+        const row = groupRows[rowIdx];
+        let nextBtn = null;
+        if (e.key === 'ArrowRight') {
+          nextBtn = row[(colIdx + 1) % row.length];
+        } else if (e.key === 'ArrowLeft') {
+          nextBtn = row[(colIdx - 1 + row.length) % row.length];
+        } else if (e.key === 'Home') {
+          nextBtn = row[0];
+        } else if (e.key === 'End') {
+          nextBtn = row[row.length - 1];
+        } else if (e.key === 'ArrowDown' && groupRows.length > 1) {
+          const nextRow = groupRows[(rowIdx + 1) % groupRows.length];
+          nextBtn = nextRow.find(function (b) { return b.getAttribute && b.getAttribute('aria-pressed') === 'true'; }) || nextRow[0];
+        } else if (e.key === 'ArrowUp' && groupRows.length > 1) {
+          const prevRow = groupRows[(rowIdx - 1 + groupRows.length) % groupRows.length];
+          nextBtn = prevRow.find(function (b) { return b.getAttribute && b.getAttribute('aria-pressed') === 'true'; }) || prevRow[0];
+        }
+        if (nextBtn && typeof nextBtn.focus === 'function') {
+          e.preventDefault();
+          nextBtn.focus();
         }
       };
 
@@ -459,107 +491,223 @@
       note.textContent = opts.scopeNote || 'Applies to all preview diagrams';
       popover.appendChild(note);
 
-      popover.addEventListener('keydown', function (e) {
-        if (!e || !e.key) return;
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          e.stopPropagation();
-          closePopover(true);
-          return;
-        }
-        const target = e.target;
-        let rowIdx = -1;
-        let colIdx = -1;
-        for (let r = 0; r < groupRows.length; r++) {
-          const idx = groupRows[r].indexOf(target);
-          if (idx >= 0) { rowIdx = r; colIdx = idx; break; }
-        }
-        if (rowIdx < 0) return;
-        const row = groupRows[rowIdx];
-        let nextBtn = null;
-        if (e.key === 'ArrowRight') {
-          nextBtn = row[(colIdx + 1) % row.length];
-        } else if (e.key === 'ArrowLeft') {
-          nextBtn = row[(colIdx - 1 + row.length) % row.length];
-        } else if (e.key === 'Home') {
-          nextBtn = row[0];
-        } else if (e.key === 'End') {
-          nextBtn = row[row.length - 1];
-        } else if (e.key === 'ArrowDown' && groupRows.length > 1) {
-          const nextRow = groupRows[(rowIdx + 1) % groupRows.length];
-          nextBtn = nextRow.find(function (b) { return b.getAttribute && b.getAttribute('aria-pressed') === 'true'; }) || nextRow[0];
-        } else if (e.key === 'ArrowUp' && groupRows.length > 1) {
-          const prevRow = groupRows[(rowIdx - 1 + groupRows.length) % groupRows.length];
-          nextBtn = prevRow.find(function (b) { return b.getAttribute && b.getAttribute('aria-pressed') === 'true'; }) || prevRow[0];
-        }
-        if (nextBtn && typeof nextBtn.focus === 'function') {
-          e.preventDefault();
-          nextBtn.focus();
-        }
-      });
+      const useSharedPopover = Boolean(global.A11y && typeof global.A11y.bindPopover === 'function');
+      const styleLabel = opts.styleLabel !== undefined ? opts.styleLabel : 'Style';
+      const styleTitle = opts.styleTitle || title || 'Diagram style options';
 
-      const openPopover = function () {
-        closeActivePopover(false);
-        isOpen = true;
-        popover.hidden = false;
-        if (styleBtn) {
-          styleBtn.setAttribute('aria-expanded', 'true');
-          if (styleBtn.classList) styleBtn.classList.add('is-open');
-        }
-        clampPopoverToBounds(popover, container, doc);
-        activePopoverClose = closePopover;
+      if (useSharedPopover) {
+        styleBtn = buildHeaderButton(
+          doc,
+          'mermaid-style-btn',
+          STYLE_ICON,
+          styleLabel,
+          styleTitle,
+          null
+        );
+        styleBtn.setAttribute('aria-haspopup', 'dialog');
+        styleBtn.setAttribute('aria-expanded', 'false');
+        styleBtn.setAttribute('aria-controls', popId);
 
-        if (doc && typeof doc.addEventListener === 'function') {
-          docKeyHandler = function (e) {
-            if (e && e.key === 'Escape') {
-              e.preventDefault();
-              e.stopPropagation();
-              closePopover(true);
-            }
-          };
-          docClickHandler = function (e) {
-            const target = e && e.target;
-            if (popover.isConnected === false) {
-              closePopover(false);
-              return;
-            }
-            const inPop = typeof popover.contains === 'function' && target ? popover.contains(target) : false;
-            const inBtn = styleBtn && typeof styleBtn.contains === 'function' && target ? styleBtn.contains(target) : (target === styleBtn);
-            if (!inPop && !inBtn) {
-              closePopover(false);
-            }
-          };
-          doc.addEventListener('keydown', docKeyHandler, true);
-          doc.addEventListener('mousedown', docClickHandler, true);
-        }
+        const onArrowKey = function (e) {
+          if (!e || !e.key) return;
+          handleArrowNav(e);
+        };
+        popover.addEventListener('keydown', onArrowKey);
 
-        const firstRow = groupRows[0] || [];
-        const focusTarget = firstRow.find(function (b) {
-          return b.getAttribute && b.getAttribute('aria-pressed') === 'true';
-        }) || firstRow[0];
-        if (focusTarget && typeof focusTarget.focus === 'function') {
-          focusTarget.focus();
-        }
-      };
-
-      styleBtn = buildHeaderButton(
-        doc,
-        'mermaid-style-btn',
-        STYLE_ICON,
-        opts.styleLabel || 'Style',
-        opts.styleTitle || title || 'Diagram style options',
-        function () {
-          if (isOpen) {
-            closePopover(false);
-          } else {
-            openPopover();
+        const sharedCtrl = global.A11y.bindPopover({
+          trigger: styleBtn,
+          popover: popover,
+          doc: doc,
+          win: (doc && doc.defaultView) || global,
+          initialFocus: findInitialFocus,
+          position: function () {
+            clampPopoverToBounds(popover, container, doc);
+          },
+          onOpen: function () {
+            closeActivePopover(false);
+            popover.hidden = false;
+            if (styleBtn && styleBtn.classList) styleBtn.classList.add('is-open');
+            activePopoverClose = closePopover;
+          },
+          onClose: function () {
+            popover.hidden = true;
+            if (styleBtn && styleBtn.classList) styleBtn.classList.remove('is-open');
+            if (activePopoverClose === closePopover) activePopoverClose = null;
           }
-        }
-      );
-      styleBtn.setAttribute('aria-haspopup', 'dialog');
-      styleBtn.setAttribute('aria-expanded', 'false');
-      styleBtn.setAttribute('aria-controls', popId);
+        });
 
+        popoverController = {
+          close: function (closeOpts) {
+            if (sharedCtrl && typeof sharedCtrl.close === 'function') {
+              sharedCtrl.close(closeOpts);
+            }
+          },
+          destroy: function () {
+            if (sharedCtrl && typeof sharedCtrl.destroy === 'function') {
+              sharedCtrl.destroy();
+            }
+            if (typeof popover.removeEventListener === 'function') {
+              popover.removeEventListener('keydown', onArrowKey);
+            }
+            if (activePopoverClose === closePopover) activePopoverClose = null;
+          }
+        };
+      } else {
+        let isOpen = false;
+        let docKeyHandler = null;
+        let docPressHandler = null;
+
+        const detachDocListeners = function () {
+          if (doc && typeof doc.removeEventListener === 'function') {
+            if (docKeyHandler) doc.removeEventListener('keydown', docKeyHandler, true);
+            if (docPressHandler) {
+              doc.removeEventListener('pointerdown', docPressHandler, true);
+              doc.removeEventListener('mousedown', docPressHandler, true);
+            }
+          }
+          docKeyHandler = null;
+          docPressHandler = null;
+        };
+
+        const closeFallback = function (closeOpts) {
+          if (!isOpen) return;
+          isOpen = false;
+          popover.hidden = true;
+          if (popover.classList && typeof popover.classList.add === 'function') {
+            popover.classList.add('hidden');
+          }
+          if (styleBtn) {
+            styleBtn.setAttribute('aria-expanded', 'false');
+            if (styleBtn.classList) styleBtn.classList.remove('is-open');
+          }
+          detachDocListeners();
+          if (activePopoverClose === closePopover) activePopoverClose = null;
+          if (closeOpts && closeOpts.focus && styleBtn && typeof styleBtn.focus === 'function') {
+            styleBtn.focus();
+          }
+        };
+
+        const openFallback = function () {
+          closeActivePopover(false);
+          isOpen = true;
+          popover.hidden = false;
+          if (popover.classList && typeof popover.classList.remove === 'function') {
+            popover.classList.remove('hidden');
+          }
+          if (styleBtn) {
+            styleBtn.setAttribute('aria-expanded', 'true');
+            if (styleBtn.classList) styleBtn.classList.add('is-open');
+          }
+          clampPopoverToBounds(popover, container, doc);
+          activePopoverClose = closePopover;
+
+          if (doc && typeof doc.addEventListener === 'function') {
+            docKeyHandler = function (e) {
+              if (e && e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                closeFallback({ focus: true });
+              }
+            };
+            docPressHandler = function (e) {
+              const target = e && e.target;
+              if (popover.isConnected === false) {
+                closeFallback({ focus: false });
+                return;
+              }
+              const inPop = typeof popover.contains === 'function' && target ? popover.contains(target) : false;
+              const inBtn = styleBtn && typeof styleBtn.contains === 'function' && target ? styleBtn.contains(target) : (target === styleBtn);
+              if (!inPop && !inBtn) {
+                closeFallback({ focus: false });
+              }
+            };
+            doc.addEventListener('keydown', docKeyHandler, true);
+            doc.addEventListener('pointerdown', docPressHandler, true);
+            doc.addEventListener('mousedown', docPressHandler, true);
+          }
+
+          const focusTarget = findInitialFocus();
+          if (focusTarget && typeof focusTarget.focus === 'function') {
+            focusTarget.focus();
+          }
+        };
+
+        const onFallbackPopKey = function (e) {
+          if (!e || !e.key) return;
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            closeFallback({ focus: true });
+            return;
+          }
+          if (e.key === 'Tab' && !e.altKey && !e.ctrlKey && !e.metaKey) {
+            const allPills = [];
+            for (let r = 0; r < groupRows.length; r++) {
+              for (let c = 0; c < groupRows[r].length; c++) {
+                if (!groupRows[r][c].disabled) allPills.push(groupRows[r][c]);
+              }
+            }
+            if (allPills.length > 0) {
+              const active = (doc && doc.activeElement) || e.target;
+              const idx = allPills.indexOf(active);
+              let nextIdx = null;
+              if (idx < 0) nextIdx = e.shiftKey ? allPills.length - 1 : 0;
+              else if (e.shiftKey && idx === 0) nextIdx = allPills.length - 1;
+              else if (!e.shiftKey && idx === allPills.length - 1) nextIdx = 0;
+              if (nextIdx !== null && allPills[nextIdx] && typeof allPills[nextIdx].focus === 'function') {
+                e.preventDefault();
+                allPills[nextIdx].focus();
+              }
+            }
+            return;
+          }
+          handleArrowNav(e);
+        };
+
+        const onFallbackFocusOut = function (e) {
+          const to = e && e.relatedTarget;
+          if (!isOpen || !to) return;
+          const inPop = typeof popover.contains === 'function' ? popover.contains(to) : false;
+          const inBtn = styleBtn && typeof styleBtn.contains === 'function' ? styleBtn.contains(to) : (to === styleBtn);
+          if (!inPop && !inBtn) {
+            closeFallback({ focus: false });
+          }
+        };
+
+        popover.addEventListener('keydown', onFallbackPopKey);
+        popover.addEventListener('focusout', onFallbackFocusOut);
+
+        styleBtn = buildHeaderButton(
+          doc,
+          'mermaid-style-btn',
+          STYLE_ICON,
+          styleLabel,
+          styleTitle,
+          function () {
+            if (isOpen) {
+              closeFallback({ focus: true });
+            } else {
+              openFallback();
+            }
+          }
+        );
+        styleBtn.setAttribute('aria-haspopup', 'dialog');
+        styleBtn.setAttribute('aria-expanded', 'false');
+        styleBtn.setAttribute('aria-controls', popId);
+
+        popoverController = {
+          close: closeFallback,
+          destroy: function () {
+            closeFallback({ focus: false });
+            if (typeof popover.removeEventListener === 'function') {
+              popover.removeEventListener('keydown', onFallbackPopKey);
+              popover.removeEventListener('focusout', onFallbackFocusOut);
+            }
+          }
+        };
+      }
+
+      popoverControllers.set(container, popoverController);
       anchor.appendChild(styleBtn);
       anchor.appendChild(popover);
       actionsRow.appendChild(anchor);

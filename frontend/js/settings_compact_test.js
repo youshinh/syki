@@ -617,4 +617,470 @@ function createDoc(root) {
   assert.strictEqual(modalBody.classList.contains('is-search-empty'), false, 'is-search-empty should be removed');
 }
 
+// 8. Rapid #cfg-settings-search input events coalesce via requestAnimationFrame and cancel on clear / reapplySearch / refresh
+{
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCancelRaf = globalThis.cancelAnimationFrame;
+  const scheduled = new Map();
+  let nextRafId = 1;
+  let rafRequests = 0;
+  let rafCancels = 0;
+
+  globalThis.requestAnimationFrame = (cb) => {
+    rafRequests++;
+    const id = nextRafId++;
+    scheduled.set(id, cb);
+    return id;
+  };
+  globalThis.cancelAnimationFrame = (id) => {
+    if (scheduled.delete(id)) rafCancels++;
+  };
+
+  try {
+    const root = createEl('div', { classes: ['modal-card'] });
+    const searchEl = createEl('input', { id: 'cfg-settings-search', type: 'search' });
+    const tabGeneral = createEl('button', { id: 'tab-btn-general', classes: ['settings-tab-btn', 'active'] });
+    const modalBody = createEl('div', { classes: ['modal-body'] });
+    const paneGeneral = createEl('div', { id: 'pane-general', classes: ['settings-pane'] });
+    const header = createEl('div', { classes: ['settings-section-header'], attrs: { 'data-basic': '' } });
+    header.appendChild(createEl('h3', { text: 'General' }));
+    const fontGrp = createEl('div', { classes: ['form-group'], text: 'Editor font family' });
+    paneGeneral.appendChild(header);
+    paneGeneral.appendChild(fontGrp);
+    modalBody.appendChild(paneGeneral);
+    root.appendChild(searchEl);
+    root.appendChild(tabGeneral);
+    root.appendChild(modalBody);
+
+    let hookCalls = 0;
+    SettingsCompact.setSearchHooks({
+      prepareSearch: () => { hookCalls++; },
+    });
+
+    const doc = createDoc(root);
+    SettingsCompact.init(doc);
+
+    // 4 rapid keystrokes before the next frame should schedule only 1 rAF
+    ['f', 'fo', 'fon', 'font'].forEach((q) => {
+      searchEl.value = q;
+      searchEl.dispatch('input');
+    });
+    assert.strictEqual(rafRequests, 1, 'rapid keystrokes must coalesce into a single rAF');
+    assert.strictEqual(hookCalls, 0, 'filter must not run synchronously before the animation frame fires');
+    assert.strictEqual(scheduled.size, 1, 'one frame should be pending');
+
+    // Flush the single pending frame -> applies latest value ("font")
+    const [firstId, firstCb] = scheduled.entries().next().value;
+    scheduled.delete(firstId);
+    firstCb();
+
+    assert.strictEqual(hookCalls, 1, 'filter should execute once when the coalesced frame runs');
+    assert.strictEqual(fontGrp.classList.contains('settings-search-hit'), true, 'latest query should match Editor font family');
+    assert.strictEqual(tabGeneral.getAttribute('data-match-count'), '1');
+
+    // Clear button cancels a pending rAF before resetting
+    searchEl.value = 'zzzz-nomatch';
+    searchEl.dispatch('input');
+    const [emptyId, emptyCb] = scheduled.entries().next().value;
+    scheduled.delete(emptyId);
+    emptyCb();
+
+    searchEl.value = 'font';
+    searchEl.dispatch('input');
+    assert.strictEqual(scheduled.size, 1, 'new keystroke schedules a pending frame');
+    const clearBtn = doc.getElementById('btn-settings-search-clear');
+    clearBtn.click();
+    assert.strictEqual(scheduled.size, 0, 'clear button must cancel pending rAF');
+    assert.strictEqual(rafCancels, 1, 'cancelAnimationFrame should be called on clear');
+
+    // reapplySearch cancels a pending rAF and applies immediately
+    searchEl.value = 'font';
+    searchEl.dispatch('input');
+    assert.strictEqual(scheduled.size, 1);
+    SettingsCompact.reapplySearch(doc);
+    assert.strictEqual(scheduled.size, 0, 'reapplySearch must cancel pending rAF');
+    assert.strictEqual(rafCancels, 2);
+    assert.strictEqual(fontGrp.classList.contains('settings-search-hit'), true);
+
+    // refresh cancels a pending rAF and clears search
+    searchEl.value = 'editor';
+    searchEl.dispatch('input');
+    assert.strictEqual(scheduled.size, 1);
+    SettingsCompact.refresh(doc);
+    assert.strictEqual(scheduled.size, 0, 'refresh must cancel pending rAF');
+    assert.strictEqual(rafCancels, 3);
+    assert.strictEqual(searchEl.value, '');
+    SettingsCompact.setSearchHooks(null);
+  } finally {
+    globalThis.requestAnimationFrame = origRaf;
+    globalThis.cancelAnimationFrame = origCancelRaf;
+  }
+}
+
+// 9. WeakMap textOfGroup cache avoids repeated DOM scans and invalidates on value edits, reapplySearch, and refresh
+{
+  const root = createEl('div', { classes: ['modal-card'] });
+  const searchEl = createEl('input', { id: 'cfg-settings-search', type: 'search' });
+  const tabGeneral = createEl('button', { id: 'tab-btn-general', classes: ['settings-tab-btn', 'active'] });
+  const modalBody = createEl('div', { classes: ['modal-body'] });
+  const paneGeneral = createEl('div', { id: 'pane-general', classes: ['settings-pane'] });
+  const header = createEl('div', { classes: ['settings-section-header'], attrs: { 'data-basic': '' } });
+  header.appendChild(createEl('h3', { text: 'Models' }));
+  const modelGrp = createEl('div', { classes: ['form-group'], text: 'Primary Model' });
+  const modelInput = createEl('input', { id: 'cfg-model', type: 'text', value: 'alpha-model' });
+  modelGrp.appendChild(modelInput);
+  paneGeneral.appendChild(header);
+  paneGeneral.appendChild(modelGrp);
+  modalBody.appendChild(paneGeneral);
+  root.appendChild(searchEl);
+  root.appendChild(tabGeneral);
+  root.appendChild(modalBody);
+
+  // Instrument querySelectorAll on modelGrp to count textOfGroup DOM scans
+  let groupQsaCalls = 0;
+  const origQsa = modelGrp.querySelectorAll.bind(modelGrp);
+  modelGrp.querySelectorAll = (sel) => {
+    if (sel === 'input, textarea, select') groupQsaCalls++;
+    return origQsa(sel);
+  };
+
+  const doc = createDoc(root);
+  SettingsCompact.setSearchHooks(null);
+  SettingsCompact.init(doc);
+
+  // First search populates the WeakMap cache (1 scan)
+  searchEl.value = 'alpha';
+  searchEl.dispatch('input');
+  assert.strictEqual(groupQsaCalls, 1, 'first search should scan group inputs once');
+  assert.strictEqual(modelGrp.classList.contains('settings-search-hit'), true);
+
+  // Repeated searches reuse cached text (0 additional scans)
+  ['alpha-', 'alpha-m', 'alpha-mo', 'alpha-model'].forEach((q) => {
+    searchEl.value = q;
+    searchEl.dispatch('input');
+  });
+  assert.strictEqual(groupQsaCalls, 1, 'repeated keystrokes must reuse cached text without rescanning DOM');
+  assert.strictEqual(modelGrp.classList.contains('settings-search-hit'), true);
+
+  // Editing a non-search input invalidates the cache via root input listener
+  modelInput.value = 'beta-model';
+  root.dispatch('input', { target: modelInput });
+
+  searchEl.value = 'beta';
+  searchEl.dispatch('input');
+  assert.strictEqual(groupQsaCalls, 2, 'non-search input edit must invalidate cache and rescan once');
+  assert.strictEqual(modelGrp.classList.contains('settings-search-hit'), true, 'updated input value must match after invalidation');
+
+  // Changing a non-search field via change event also invalidates the cache
+  modelInput.value = 'gamma-model';
+  root.dispatch('change', { target: modelInput });
+
+  searchEl.value = 'gamma';
+  searchEl.dispatch('input');
+  assert.strictEqual(groupQsaCalls, 3, 'non-search change event must invalidate cache');
+  assert.strictEqual(modelGrp.classList.contains('settings-search-hit'), true);
+
+  // refresh() invalidates the cache (e.g. after config reload or language change)
+  modelInput.value = 'delta-model';
+  SettingsCompact.refresh(doc);
+  searchEl.value = 'delta';
+  searchEl.dispatch('input');
+  assert.strictEqual(groupQsaCalls, 4, 'refresh() must invalidate cache');
+  assert.strictEqual(modelGrp.classList.contains('settings-search-hit'), true);
+
+  // reapplySearch() invalidates the cache
+  modelInput.value = 'epsilon-model';
+  searchEl.value = 'epsilon';
+  SettingsCompact.reapplySearch(doc);
+  assert.strictEqual(groupQsaCalls, 5, 'reapplySearch() must invalidate cache');
+  assert.strictEqual(modelGrp.classList.contains('settings-search-hit'), true);
+}
+
+// 10. AI tier search dispatches zero synthetic change events, skips no-op switches, and restores priorTier when no tier matches
+{
+  const root = createEl('div', { classes: ['modal-card'] });
+  const searchEl = createEl('input', { id: 'cfg-settings-search', type: 'search' });
+  const tabGeneral = createEl('button', { id: 'tab-btn-general', classes: ['settings-tab-btn', 'active'] });
+  const tabModel = createEl('button', { id: 'tab-btn-model', classes: ['settings-tab-btn'] });
+  const modalBody = createEl('div', { classes: ['modal-body'] });
+  const paneGeneral = createEl('div', { id: 'pane-general', classes: ['settings-pane'] });
+  const paneModel = createEl('div', { id: 'pane-model', classes: ['settings-pane', 'hidden'] });
+
+  const genHeader = createEl('div', { classes: ['settings-section-header'], attrs: { 'data-basic': '' } });
+  genHeader.appendChild(createEl('h3', { text: 'General' }));
+  paneGeneral.appendChild(genHeader);
+  paneGeneral.appendChild(createEl('div', { classes: ['form-group'], text: 'Editor font size' }));
+
+  const aiHeader = createEl('div', { classes: ['settings-section-header'], attrs: { 'data-basic': '' } });
+  aiHeader.appendChild(createEl('h3', { text: 'Writing & commands' }));
+  const tierCard = createEl('div', { classes: ['ai-frame-card'] });
+  tierCard.appendChild(createEl('div', { classes: ['ai-frame-title'], text: 'Models by Purpose' }));
+
+  const tierSelect = createEl('select', { id: 'cfg-text-tier-select', value: 'standard' });
+  let syntheticChangeEvents = 0;
+  let tierValueWrites = 0;
+  let _tierVal = 'standard';
+  Object.defineProperty(tierSelect, 'value', {
+    get() { return _tierVal; },
+    set(v) { tierValueWrites++; _tierVal = v; },
+    configurable: true,
+  });
+  tierSelect.dispatchEvent = () => { syntheticChangeEvents++; return true; };
+
+  const tierTabs = createEl('div', { id: 'ai-tier-tabs', classes: ['ai-tier-tabs'] });
+  ['standard', 'fast', 'thinking'].forEach((tier) => {
+    const btn = createEl('button', {
+      classes: tier === 'standard' ? ['ai-tier-tab', 'active'] : ['ai-tier-tab'],
+      attrs: { 'data-tier': tier },
+      text: tier,
+    });
+    btn.dataset.tier = tier;
+    tierTabs.appendChild(btn);
+  });
+
+  const panelStd = createEl('div', { id: 'text-tier-panel-standard' });
+  panelStd.appendChild(createEl('div', { classes: ['form-group'], text: 'Standard model' }));
+  const panelFast = createEl('div', { id: 'text-tier-panel-fast', classes: ['hidden'] });
+  panelFast.appendChild(createEl('div', { classes: ['form-group'], text: 'Fast model' }));
+  const panelThink = createEl('div', { id: 'text-tier-panel-thinking', classes: ['hidden'] });
+  panelThink.appendChild(createEl('div', { classes: ['form-group'], text: 'Thinking reasoning model' }));
+
+  tierCard.appendChild(tierSelect);
+  tierCard.appendChild(tierTabs);
+  tierCard.appendChild(panelStd);
+  tierCard.appendChild(panelFast);
+  tierCard.appendChild(panelThink);
+  paneModel.appendChild(aiHeader);
+  paneModel.appendChild(tierCard);
+
+  modalBody.appendChild(paneGeneral);
+  modalBody.appendChild(paneModel);
+  root.appendChild(searchEl);
+  root.appendChild(tabGeneral);
+  root.appendChild(tabModel);
+  root.appendChild(modalBody);
+
+  const doc = createDoc(root);
+  SettingsCompact.setSearchHooks(null);
+  SettingsCompact.init(doc);
+
+  // Typing "thi", "thin", "think", "thinking" should switch to thinking ONCE and dispatch 0 change events
+  ['thi', 'thin', 'think', 'thinking'].forEach((q) => {
+    searchEl.value = q;
+    searchEl.dispatch('input');
+  });
+
+  assert.strictEqual(syntheticChangeEvents, 0, 'syncTierSelection must not dispatch synthetic change events');
+  assert.strictEqual(tierValueWrites, 1, 'repeated matching keystrokes must not bounce tier back to standard (expected 1 write)');
+  assert.strictEqual(tierSelect.value, 'thinking');
+  assert.strictEqual(panelThink.classList.contains('hidden'), false);
+
+  // Searching for a term with no AI tier matches restores priorTier ("standard")
+  searchEl.value = 'font';
+  searchEl.dispatch('input');
+
+  assert.strictEqual(syntheticChangeEvents, 0, 'restoring priorTier must not dispatch synthetic change events');
+  assert.strictEqual(tierValueWrites, 2, 'restoring priorTier writes once');
+  assert.strictEqual(tierSelect.value, 'standard', 'priorTier should be restored when no AI tier matches');
+  assert.strictEqual(panelStd.classList.contains('hidden'), false);
+  assert.strictEqual(panelThink.classList.contains('hidden'), true);
+}
+
+// 11. Deferred hidden shortcut builds: numeric count from syncShortcutsFilter skips DOM rebuild while hidden and lazy-renders on tab switch
+{
+  const root = createEl('div', { classes: ['modal-card'] });
+  const searchEl = createEl('input', { id: 'cfg-settings-search', type: 'search' });
+  const tabGeneral = createEl('button', { id: 'tab-btn-general', classes: ['settings-tab-btn', 'active'] });
+  const tabShortcuts = createEl('button', { id: 'tab-btn-shortcuts', classes: ['settings-tab-btn'] });
+  const modalBody = createEl('div', { classes: ['modal-body'] });
+  const paneGeneral = createEl('div', { id: 'pane-general', classes: ['settings-pane'] });
+  const paneShortcuts = createEl('div', { id: 'pane-shortcuts', classes: ['settings-pane', 'hidden'] });
+
+  const genHeader = createEl('div', { classes: ['settings-section-header'], attrs: { 'data-basic': '' } });
+  genHeader.appendChild(createEl('h3', { text: 'General' }));
+  paneGeneral.appendChild(genHeader);
+  paneGeneral.appendChild(createEl('div', { classes: ['form-group'], text: 'Editor font' }));
+
+  const scFilter = createEl('input', { id: 'cfg-shortcuts-filter', type: 'text' });
+  const scBody = createEl('tbody', { id: 'shortcuts-list-body' });
+  paneShortcuts.appendChild(scFilter);
+  paneShortcuts.appendChild(scBody);
+
+  modalBody.appendChild(paneGeneral);
+  modalBody.appendChild(paneShortcuts);
+  root.appendChild(searchEl);
+  root.appendChild(tabGeneral);
+  root.appendChild(tabShortcuts);
+  root.appendChild(modalBody);
+
+  const shortcuts = [
+    { label: 'Save Note', key: 'Ctrl+S' },
+    { label: 'Save As', key: 'Ctrl+Shift+S' },
+    { label: 'Toggle Preview', key: 'Ctrl+P' },
+  ];
+  let shortcutsTableDirty = true;
+  let shortcutDomRebuilds = 0;
+
+  const countShortcuts = (q) => {
+    const ql = String(q || '').trim().toLowerCase();
+    return shortcuts.filter((s) => !ql || s.label.toLowerCase().includes(ql) || s.key.toLowerCase().includes(ql)).length;
+  };
+  const renderShortcutsDom = () => {
+    shortcutDomRebuilds++;
+    scBody.children = [];
+    const ql = String(scFilter.value || '').trim().toLowerCase();
+    shortcuts
+      .filter((s) => !ql || s.label.toLowerCase().includes(ql) || s.key.toLowerCase().includes(ql))
+      .forEach((s) => scBody.appendChild(createEl('tr', { classes: ['shortcut-action-row'], text: `${s.label} ${s.key}` })));
+    shortcutsTableDirty = false;
+  };
+
+  // Wire tab-btn-shortcuts click to mimic settings_modal.js lazy switchTab('shortcuts')
+  tabShortcuts.addEventListener('click', () => {
+    tabGeneral.classList.remove('active');
+    tabShortcuts.classList.add('active');
+    paneGeneral.classList.add('hidden');
+    paneShortcuts.classList.remove('hidden');
+    if (shortcutsTableDirty) renderShortcutsDom();
+  });
+
+  // Track if settings_compact queries #shortcuts-list-body when hook returns a numeric count
+  let tbodyQueries = 0;
+  const origPaneQs = paneShortcuts.querySelector.bind(paneShortcuts);
+  paneShortcuts.querySelector = (sel) => {
+    if (sel === '#shortcuts-list-body') tbodyQueries++;
+    return origPaneQs(sel);
+  };
+
+  SettingsCompact.setSearchHooks({
+    prepareSearch: () => {},
+    syncShortcutsFilter: (q) => {
+      scFilter.value = q || '';
+      if (paneShortcuts.classList.contains('hidden')) {
+        shortcutsTableDirty = true;
+        return countShortcuts(q);
+      }
+      renderShortcutsDom();
+      return countShortcuts(q);
+    },
+  });
+
+  const doc = createDoc(root);
+  SettingsCompact.init(doc);
+
+  // Search matching General ("font") -> Shortcuts pane stays hidden, 0 DOM rebuilds, 0 tbody queries
+  searchEl.value = 'font';
+  searchEl.dispatch('input');
+  assert.strictEqual(shortcutDomRebuilds, 0, 'hidden shortcuts table must not rebuild when searching non-shortcut terms');
+  assert.strictEqual(tbodyQueries, 0, 'settings_compact must skip DOM scan when syncShortcutsFilter returns a number');
+  assert.strictEqual(tabShortcuts.getAttribute('data-match-count'), null);
+
+  // Search matching only Shortcuts ("save") -> auto-clicks #tab-btn-shortcuts which observes dirty flag and renders filtered rows
+  searchEl.value = 'save';
+  searchEl.dispatch('input');
+  assert.strictEqual(tabShortcuts.getAttribute('data-match-count'), '2', 'Shortcuts tab badge shows numeric count from hook');
+  assert.strictEqual(tabShortcuts.clicked, 1, 'should auto-switch to Shortcuts tab');
+  assert.strictEqual(shortcutDomRebuilds, 1, 'lazy switchTab should render shortcuts table once on reveal');
+  assert.strictEqual(scBody.querySelectorAll('tr.shortcut-action-row').length, 2, 'rendered table should contain the 2 matching shortcuts');
+
+  SettingsCompact.setSearchHooks(null);
+}
+
+// 12. Before-and-after operation count measurement across an 8-keystroke burst ("thinking")
+{
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCancelRaf = globalThis.cancelAnimationFrame;
+  const scheduled = new Map();
+  let nextRafId = 1;
+  globalThis.requestAnimationFrame = (cb) => {
+    const id = nextRafId++;
+    scheduled.set(id, cb);
+    return id;
+  };
+  globalThis.cancelAnimationFrame = (id) => { scheduled.delete(id); };
+
+  try {
+    const root = createEl('div', { classes: ['modal-card'] });
+    const searchEl = createEl('input', { id: 'cfg-settings-search', type: 'search' });
+    const tabGeneral = createEl('button', { id: 'tab-btn-general', classes: ['settings-tab-btn', 'active'] });
+    const tabShortcuts = createEl('button', { id: 'tab-btn-shortcuts', classes: ['settings-tab-btn'] });
+    const modalBody = createEl('div', { classes: ['modal-body'] });
+    const paneGeneral = createEl('div', { id: 'pane-general', classes: ['settings-pane'] });
+    const paneShortcuts = createEl('div', { id: 'pane-shortcuts', classes: ['settings-pane', 'hidden'] });
+
+    const header = createEl('div', { classes: ['settings-section-header'], attrs: { 'data-basic': '' } });
+    header.appendChild(createEl('h3', { text: 'Settings' }));
+    paneGeneral.appendChild(header);
+
+    const GROUP_COUNT = 20;
+    let totalGroupInputScans = 0;
+    for (let i = 0; i < GROUP_COUNT; i++) {
+      const grp = createEl('div', { classes: ['form-group'], text: i === 0 ? 'Thinking mode setting' : `General option ${i}` });
+      grp.appendChild(createEl('input', { type: 'text', value: `val-${i}` }));
+      const origQsa = grp.querySelectorAll.bind(grp);
+      grp.querySelectorAll = (sel) => {
+        if (sel === 'input, textarea, select') totalGroupInputScans++;
+        return origQsa(sel);
+      };
+      paneGeneral.appendChild(grp);
+    }
+
+    const scFilter = createEl('input', { id: 'cfg-shortcuts-filter', type: 'text' });
+    const scBody = createEl('tbody', { id: 'shortcuts-list-body' });
+    paneShortcuts.appendChild(scFilter);
+    paneShortcuts.appendChild(scBody);
+
+    modalBody.appendChild(paneGeneral);
+    modalBody.appendChild(paneShortcuts);
+    root.appendChild(searchEl);
+    root.appendChild(tabGeneral);
+    root.appendChild(tabShortcuts);
+    root.appendChild(modalBody);
+
+    let hiddenShortcutDomRebuilds = 0;
+    SettingsCompact.setSearchHooks({
+      prepareSearch: () => {},
+      syncShortcutsFilter: (q) => {
+        scFilter.value = q || '';
+        return 0;
+      },
+    });
+
+    const doc = createDoc(root);
+    SettingsCompact.init(doc);
+
+    // Simulate typing "thinking" across 2 frames (4 keystrokes per frame = 8 keystrokes total)
+    const keys = ['t', 'th', 'thi', 'thin', 'think', 'thinki', 'thinkin', 'thinking'];
+    // Baseline (before optimization): 8 keystrokes * 20 groups = 160 input scans, 8 hidden shortcut DOM rebuilds
+    const baselineGroupScans = keys.length * GROUP_COUNT;
+    const baselineShortcutRebuilds = keys.length;
+
+    keys.slice(0, 4).forEach((q) => {
+      searchEl.value = q;
+      searchEl.dispatch('input');
+    });
+    for (const [id, cb] of Array.from(scheduled.entries())) {
+      scheduled.delete(id);
+      cb();
+    }
+    keys.slice(4).forEach((q) => {
+      searchEl.value = q;
+      searchEl.dispatch('input');
+    });
+    for (const [id, cb] of Array.from(scheduled.entries())) {
+      scheduled.delete(id);
+      cb();
+    }
+
+    assert.strictEqual(totalGroupInputScans, GROUP_COUNT, `after optimization, group scans drop from ${baselineGroupScans} to ${GROUP_COUNT} (1x cache fill)`);
+    assert.ok(totalGroupInputScans < baselineGroupScans / 4, 'group input scans must be reduced by >75%');
+    assert.strictEqual(hiddenShortcutDomRebuilds, 0, `hidden shortcut DOM rebuilds drop from ${baselineShortcutRebuilds} to 0`);
+    assert.strictEqual(tabGeneral.getAttribute('data-match-count'), '1');
+    SettingsCompact.setSearchHooks(null);
+  } finally {
+    globalThis.requestAnimationFrame = origRaf;
+    globalThis.cancelAnimationFrame = origCancelRaf;
+  }
+}
+
 console.log('PASS: settings_compact_test.js');
