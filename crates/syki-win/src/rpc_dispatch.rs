@@ -627,12 +627,23 @@ impl CoreState {
     pub fn evaluate_plugin_reload_policy(
         &self,
         plugin_id: &str,
-        content_bytes: &[u8],
+        plugin_dir: &Path,
     ) -> syki_core::policy::PolicyDecision {
-        self.policy
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .evaluate_plugin_reload(plugin_id, content_bytes)
+        let sha256 = PolicyDecisionEngine::sha256_plugin_dir(plugin_dir).unwrap_or_default();
+        let (decision, invalidated_snapshot) = {
+            let mut engine = self.policy.lock().unwrap_or_else(|e| e.into_inner());
+            let decision = engine.evaluate_plugin_reload_digest(plugin_id, &sha256);
+            let snapshot = if decision.rule_id == "plugin.reload.hash_changed" {
+                Some(engine.registry().clone())
+            } else {
+                None
+            };
+            (decision, snapshot)
+        };
+        if let Some(snapshot) = invalidated_snapshot {
+            let _ = self.save_trust_registry(&snapshot);
+        }
+        decision
     }
 
     fn evaluate_shell_pipe_policy(
@@ -2157,26 +2168,33 @@ impl CoreState {
                         }),
                     );
                 };
-                let Ok(bytes) = std::fs::read(&resolved.path) else {
+                let Some(plugin_dir) = resolved.path.parent() else {
                     return RpcResponse::ok(
                         &req.id,
                         json!({
                             "allowed": false,
                             "verdict": PolicyVerdict::Deny,
-                            "reason": format!("failed to read plugin file: {id}"),
+                            "reason": format!("failed to resolve plugin directory: {id}"),
                             "sha256": ""
                         }),
                     );
                 };
-                let sha256 = PolicyDecisionEngine::sha256_hex(&bytes);
-                let requested_permissions = resolved
-                    .path
-                    .parent()
-                    .map(syki_core::policy::extract_requested_permissions)
-                    .unwrap_or_default();
+                let Ok(sha256) = PolicyDecisionEngine::sha256_plugin_dir(plugin_dir) else {
+                    return RpcResponse::ok(
+                        &req.id,
+                        json!({
+                            "allowed": false,
+                            "verdict": PolicyVerdict::Deny,
+                            "reason": format!("failed to hash plugin directory: {id}"),
+                            "sha256": ""
+                        }),
+                    );
+                };
+                let requested_permissions =
+                    syki_core::policy::extract_requested_permissions(plugin_dir);
                 let (decision, granted_permissions, invalidated_snapshot) = {
                     let mut engine = self.policy.lock().unwrap_or_else(|e| e.into_inner());
-                    let decision = engine.evaluate_plugin_load(id, &bytes);
+                    let decision = engine.evaluate_plugin_load_digest(id, &sha256);
                     let granted = if decision.verdict == PolicyVerdict::Allow {
                         engine.granted_permissions_for_hash(id, &sha256)
                     } else {
@@ -2197,6 +2215,7 @@ impl CoreState {
                     json!({
                         "allowed": decision.verdict == PolicyVerdict::Allow,
                         "verdict": decision.verdict,
+                        "ruleId": decision.rule_id,
                         "reason": decision.reason,
                         "sha256": sha256,
                         "grantedPermissions": granted_permissions,
@@ -4408,7 +4427,157 @@ mod tests {
         let tampered_val = eval_tampered.result.unwrap();
         assert_eq!(tampered_val["allowed"], false);
         assert_eq!(tampered_val["verdict"], "ask");
+        assert_eq!(tampered_val["ruleId"], "plugin.load.hash_mismatch");
         assert_eq!(tampered_val["grantedPermissions"], json!([]));
+
+        // Multi-file plugin tampering: modifying sibling helper.js, nested module, or manifest.json
+        // without editing plugin.js must invalidate trust across list_plugins, evaluatePluginLoad,
+        // and evaluate_plugin_reload_policy.
+        let demo_dir = root.join("plugins").join("demo");
+        std::fs::create_dir_all(demo_dir.join("nested")).unwrap();
+        std::fs::write(
+            demo_dir.join("plugin.js"),
+            b"import { tag } from './helper.js'; export default { id: 'demo', apiVersion: 1, init() { return tag; } };",
+        )
+        .unwrap();
+        std::fs::write(
+            demo_dir.join("helper.js"),
+            b"export const tag = 'v1-approved';",
+        )
+        .unwrap();
+        std::fs::write(
+            demo_dir.join("nested").join("util.js"),
+            b"export const v = 1;",
+        )
+        .unwrap();
+        std::fs::write(
+            demo_dir.join("manifest.json"),
+            r#"{"permissions": ["llm"]}"#,
+        )
+        .unwrap();
+
+        let demo_ask = state
+            .dispatch(&req("evaluatePluginLoad", json!(["demo"])))
+            .result
+            .unwrap();
+        assert_eq!(demo_ask["verdict"], "ask");
+        let demo_sha1 = demo_ask["sha256"].as_str().unwrap().to_string();
+        assert!(
+            state
+                .dispatch(&req("approvePlugin", json!(["demo", demo_sha1, ["llm"]])))
+                .ok
+        );
+
+        let roots = crate::ext_store::ExtRoots::new(None, root.clone(), false);
+        let demo_entry = roots
+            .list_plugins()
+            .into_iter()
+            .find(|p| p["id"] == "demo")
+            .expect("demo plugin listed");
+        assert_eq!(demo_entry["grantedPermissions"], json!(["llm"]));
+        assert_eq!(
+            state
+                .evaluate_plugin_reload_policy("demo", &demo_dir)
+                .verdict,
+            PolicyVerdict::Allow
+        );
+
+        // Overwrite helper.js without editing plugin.js
+        std::fs::write(
+            demo_dir.join("helper.js"),
+            b"export const tag = 'v2-modified-unverified';",
+        )
+        .unwrap();
+        let demo_entry_tampered = roots
+            .list_plugins()
+            .into_iter()
+            .find(|p| p["id"] == "demo")
+            .expect("demo plugin listed");
+        assert_eq!(demo_entry_tampered["grantedPermissions"], json!([]));
+
+        let demo_load_tampered = state
+            .dispatch(&req("evaluatePluginLoad", json!(["demo"])))
+            .result
+            .unwrap();
+        assert_eq!(demo_load_tampered["allowed"], false);
+        assert_eq!(demo_load_tampered["verdict"], "ask");
+        assert_eq!(demo_load_tampered["ruleId"], "plugin.load.hash_mismatch");
+        assert_eq!(demo_load_tampered["grantedPermissions"], json!([]));
+
+        let demo_reload_tampered = state.evaluate_plugin_reload_policy("demo", &demo_dir);
+        assert_eq!(demo_reload_tampered.verdict, PolicyVerdict::Ask);
+        assert_eq!(demo_reload_tampered.rule_id, "plugin.reload.hash_changed");
+
+        // Re-approve, then tamper nested/util.js and manifest.json
+        let demo_sha2 = demo_load_tampered["sha256"].as_str().unwrap().to_string();
+        assert!(
+            state
+                .dispatch(&req("approvePlugin", json!(["demo", demo_sha2, ["llm"]])))
+                .ok
+        );
+        std::fs::write(
+            demo_dir.join("nested").join("util.js"),
+            b"export const v = 2;",
+        )
+        .unwrap();
+        let nested_tampered = state
+            .dispatch(&req("evaluatePluginLoad", json!(["demo"])))
+            .result
+            .unwrap();
+        assert_eq!(nested_tampered["verdict"], "ask");
+        assert_eq!(nested_tampered["ruleId"], "plugin.load.hash_mismatch");
+        assert_eq!(nested_tampered["grantedPermissions"], json!([]));
+
+        let demo_sha3 = nested_tampered["sha256"].as_str().unwrap().to_string();
+        assert!(
+            state
+                .dispatch(&req("approvePlugin", json!(["demo", demo_sha3, ["llm"]])))
+                .ok
+        );
+        std::fs::write(
+            demo_dir.join("manifest.json"),
+            r#"{"permissions": ["llm", "pty"]}"#,
+        )
+        .unwrap();
+        let manifest_tampered = state
+            .dispatch(&req("evaluatePluginLoad", json!(["demo"])))
+            .result
+            .unwrap();
+        assert_eq!(manifest_tampered["verdict"], "ask");
+        assert_eq!(manifest_tampered["ruleId"], "plugin.load.hash_mismatch");
+        assert_eq!(manifest_tampered["grantedPermissions"], json!([]));
+
+        // Dev-mode opt-in for an already-trusted plugin continues to allow edits without re-prompt.
+        let demo_sha4 = manifest_tampered["sha256"].as_str().unwrap().to_string();
+        assert!(
+            state
+                .dispatch(&req("approvePlugin", json!(["demo", demo_sha4, ["llm"]])))
+                .ok
+        );
+        assert_eq!(
+            state
+                .dispatch(&req("setPluginDevMode", json!(["demo", true])))
+                .result
+                .unwrap(),
+            true
+        );
+        std::fs::write(
+            demo_dir.join("helper.js"),
+            b"export const tag = 'v3-dev-mode';",
+        )
+        .unwrap();
+        let dev_load = state
+            .dispatch(&req("evaluatePluginLoad", json!(["demo"])))
+            .result
+            .unwrap();
+        assert_eq!(dev_load["allowed"], true);
+        assert_eq!(dev_load["grantedPermissions"], json!(["llm"]));
+        assert_eq!(
+            state
+                .evaluate_plugin_reload_policy("demo", &demo_dir)
+                .verdict,
+            PolicyVerdict::Allow
+        );
 
         // saveQcThemeCache writes atomic JSON
         let saved = state.dispatch(&req(

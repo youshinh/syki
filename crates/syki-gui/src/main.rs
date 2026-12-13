@@ -538,10 +538,13 @@ fn handle_ipc_envelope(
             );
             return IpcReply::err(req.id, format!("plugin not found: {plugin_id}"));
         };
-        let Ok(content_bytes) = std::fs::read(&resolved.path) else {
-            return IpcReply::err(req.id, format!("failed to read plugin entry: {plugin_id}"));
+        let Some(plugin_dir) = resolved.path.parent() else {
+            return IpcReply::err(
+                req.id,
+                format!("failed to resolve plugin directory: {plugin_id}"),
+            );
         };
-        let decision = core.evaluate_plugin_reload_policy(plugin_id, &content_bytes);
+        let decision = core.evaluate_plugin_reload_policy(plugin_id, plugin_dir);
         if decision.verdict != syki_core::policy::PolicyVerdict::Allow {
             return IpcReply::err(
                 req.id,
