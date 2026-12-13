@@ -519,6 +519,11 @@ body.dark-theme.high-contrast {
   --hair: rgb(var(--ink-rgb) / 0.45);
   --panel-line: rgb(var(--ink-rgb) / 0.45);
   --line-row: rgb(var(--ink-rgb) / 0.28);
+  --text-on-statusbar: #ffffff;
+}
+
+body.look-paper.high-contrast {
+  --text-on-statusbar: var(--text-main);
 }
 
 body.zen-mode.high-contrast {
@@ -543,6 +548,11 @@ body.zen-mode.high-contrast {
     --hair: rgb(var(--ink-rgb) / 0.45);
     --panel-line: rgb(var(--ink-rgb) / 0.45);
     --line-row: rgb(var(--ink-rgb) / 0.28);
+    --text-on-statusbar: #ffffff;
+  }
+
+  body.look-paper {
+    --text-on-statusbar: var(--text-main);
   }
 
   body.zen-mode {
@@ -615,13 +625,17 @@ body[data-view="side"] #secondary-pane.pane-focused::before {
   background: rgb(var(--ink-rgb) / 0.35);
 }
 
-/* 4. Status bar text: full contrast foreground token */
+/* 4. Status bar text: calm contrast foreground token & quiet badge borders */
 #status-bar .status-left,
 #status-bar .status-center,
 #status-bar .editor-exit-hint,
 #status-bar .clickable-badge:not(.status-ai-unset):not(.status-ai-error):not(.status-autosave-failed) {
   color: var(--text-on-statusbar);
-  font-weight: 500;
+  font-weight: 400;
+}
+
+#status-bar .clickable-badge:not(#stat-high-contrast):not(.status-autosave-failed)::before {
+  border-color: var(--hair);
 }
 
 #status-bar .clickable-badge:not(.status-ai-unset):not(.status-ai-error):not(.status-autosave-failed):hover,

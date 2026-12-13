@@ -75,7 +75,7 @@ body.dark-theme {
   --text-on-accent: #ffffff;
   --text-on-accent-hover: var(--wall);
   --text-on-danger: #ffffff;
-  --text-on-statusbar: #ffffff;
+  --text-on-statusbar: #b0b3bd;
   --text-soft: #c0c2cd;
   --text-editor: #e2e3e8;
   --text-placeholder: #b0b0b0;
@@ -339,6 +339,7 @@ body.theme-blue {
   /* the text on the full accent of a tab and hovered primary button: the fill is light, white reads at 4.2:1 or less, the wall colour at 4.8 or more */
   --tab-ink-hi: var(--wall);
   --text-on-accent-hover: var(--wall);
+  --text-on-statusbar: #ffffff;
 }
 
 /* Theme Option: Dark Olive (Default) */
@@ -503,7 +504,7 @@ body.look-paper {
   --text-on-accent: #ffffff;
   --text-on-accent-hover: var(--text-on-accent);
   --text-on-danger: #ffffff;
-  --text-on-statusbar: #33343a;
+  --text-on-statusbar: #55565e;
   --text-soft: #44454c;
   --text-editor: #16171b;
   --text-placeholder: #62636b;
