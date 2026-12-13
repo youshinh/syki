@@ -321,6 +321,8 @@ pub struct MmapVectorIndex {
     unique_files: usize,
     chunks: Vec<SemanticChunkMeta>,
     norms: Vec<f32>,
+    unique_file_keys: Vec<String>,
+    chunk_file_ids: Vec<u32>,
 }
 
 impl MmapVectorIndex {
@@ -462,13 +464,25 @@ impl MmapVectorIndex {
         }
 
         let count = vec_count.min(chunks.len());
-        let unique_files = {
-            let mut seen: HashSet<&str> = HashSet::new();
-            for c in &chunks[..count] {
-                seen.insert(c.file_path.as_str());
-            }
-            seen.len()
-        };
+        let mut seen_raw: HashSet<&str> = HashSet::new();
+        let mut key_to_id: HashMap<String, u32> = HashMap::new();
+        let mut unique_file_keys: Vec<String> = Vec::new();
+        let mut chunk_file_ids: Vec<u32> = Vec::with_capacity(count);
+        for c in &chunks[..count] {
+            seen_raw.insert(c.file_path.as_str());
+            let norm_key = normalize_path_key_str(&c.file_path);
+            let file_id = if let Some(&id) = key_to_id.get(&norm_key) {
+                id
+            } else {
+                let id = u32::try_from(unique_file_keys.len())
+                    .map_err(|_| "too many unique files in semantic index".to_string())?;
+                unique_file_keys.push(norm_key.clone());
+                key_to_id.insert(norm_key, id);
+                id
+            };
+            chunk_file_ids.push(file_id);
+        }
+        let unique_files = seen_raw.len();
         let mut index = Self {
             mmap,
             dim,
@@ -476,6 +490,8 @@ impl MmapVectorIndex {
             unique_files,
             chunks,
             norms: Vec::new(),
+            unique_file_keys,
+            chunk_file_ids,
         };
         index.norms = index.compute_norms();
         Ok(index)
@@ -596,6 +612,36 @@ impl MmapVectorIndex {
         self.search_inner(query_vec, limit, None)
     }
 
+    /// Ranks only chunks whose normalized `file_path` appears in `allowed_normalized_files`
+    /// (which must already contain keys normalized by `normalize_path_key` / `normalize_path_key_str`)
+    /// and returns top `limit`.
+    pub fn search_filtered_normalized(
+        &self,
+        query_vec: &[f32],
+        limit: usize,
+        allowed_normalized_files: &HashSet<String>,
+    ) -> Vec<SearchResult> {
+        if allowed_normalized_files.is_empty()
+            || self.count == 0
+            || self.dim == 0
+            || query_vec.len() != self.dim
+        {
+            return Vec::new();
+        }
+        let mut allowed_mask = vec![false; self.unique_file_keys.len()];
+        let mut any_allowed = false;
+        for (id, key) in self.unique_file_keys.iter().enumerate() {
+            if allowed_normalized_files.contains(key) {
+                allowed_mask[id] = true;
+                any_allowed = true;
+            }
+        }
+        if !any_allowed {
+            return Vec::new();
+        }
+        self.search_inner(query_vec, limit, Some(&allowed_mask))
+    }
+
     /// Ranks only chunks whose normalized `file_path` appears in `allowed_files` and returns top `limit`.
     pub fn search_filtered(
         &self,
@@ -603,21 +649,25 @@ impl MmapVectorIndex {
         limit: usize,
         allowed_files: &HashSet<String>,
     ) -> Vec<SearchResult> {
-        if allowed_files.is_empty() {
+        if allowed_files.is_empty()
+            || self.count == 0
+            || self.dim == 0
+            || query_vec.len() != self.dim
+        {
             return Vec::new();
         }
         let normalized: HashSet<String> = allowed_files
             .iter()
             .map(|p| normalize_path_key_str(p))
             .collect();
-        self.search_inner(query_vec, limit, Some(&normalized))
+        self.search_filtered_normalized(query_vec, limit, &normalized)
     }
 
     fn search_inner(
         &self,
         query_vec: &[f32],
         limit: usize,
-        allowed_files: Option<&HashSet<String>>,
+        allowed_mask: Option<&[bool]>,
     ) -> Vec<SearchResult> {
         if query_vec.len() != self.dim || self.count == 0 || self.dim == 0 {
             return Vec::new();
@@ -652,7 +702,7 @@ impl MmapVectorIndex {
                     query_vec,
                     query_norm,
                     k,
-                    allowed_files,
+                    allowed_mask,
                     &mut heap,
                     |q, v| unsafe { dot_product_avx2(q, v) },
                 );
@@ -662,7 +712,7 @@ impl MmapVectorIndex {
                 query_vec,
                 query_norm,
                 k,
-                allowed_files,
+                allowed_mask,
                 &mut heap,
                 dot_product_scalar,
             );
@@ -693,16 +743,23 @@ impl MmapVectorIndex {
         query_vec: &[f32],
         query_norm: f32,
         k: usize,
-        allowed_files: Option<&HashSet<String>>,
+        allowed_mask: Option<&[bool]>,
         heap: &mut BinaryHeap<ScoredChunk>,
         mut dot_fn: F,
     ) where
         F: FnMut(&[f32], &[f32]) -> f32,
     {
+        debug_assert_eq!(self.chunk_file_ids.len(), self.count);
+        debug_assert_eq!(self.norms.len(), self.count);
         if let Some(all) = self.vectors_as_slice() {
-            for (i, &chunk_norm) in self.norms.iter().enumerate() {
-                if let Some(allowed) = allowed_files {
-                    if !allowed.contains(&normalize_path_key_str(&self.chunks[i].file_path)) {
+            for (i, (&chunk_norm, &file_id)) in self
+                .norms
+                .iter()
+                .zip(self.chunk_file_ids.iter())
+                .enumerate()
+            {
+                if let Some(mask) = allowed_mask {
+                    if !mask.get(file_id as usize).copied().unwrap_or(false) {
                         continue;
                     }
                 }
@@ -717,9 +774,14 @@ impl MmapVectorIndex {
             }
         } else {
             let mut scratch = vec![0.0f32; self.dim];
-            for (i, &chunk_norm) in self.norms.iter().enumerate() {
-                if let Some(allowed) = allowed_files {
-                    if !allowed.contains(&normalize_path_key_str(&self.chunks[i].file_path)) {
+            for (i, (&chunk_norm, &file_id)) in self
+                .norms
+                .iter()
+                .zip(self.chunk_file_ids.iter())
+                .enumerate()
+            {
+                if let Some(mask) = allowed_mask {
+                    if !mask.get(file_id as usize).copied().unwrap_or(false) {
                         continue;
                     }
                 }
@@ -1682,8 +1744,109 @@ mod tests {
         // Empty allowed set returns empty results.
         let empty: HashSet<String> = HashSet::new();
         assert!(idx.search_filtered(&query, 5, &empty).is_empty());
+        assert!(idx.search_filtered_normalized(&query, 5, &empty).is_empty());
+
+        // Non-matching allowed set builds an all-false mask and returns empty immediately.
+        let mut unmatched = HashSet::new();
+        unmatched.insert(normalize_path_key_str(r"C:\Notes\does_not_exist.md"));
+        assert!(idx.search_filtered(&query, 5, &unmatched).is_empty());
+        assert!(idx
+            .search_filtered_normalized(&query, 5, &unmatched)
+            .is_empty());
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn search_filtered_and_normalized_parity_case_and_empty_index() {
+        let dir = temp_dir("search-filtered-parity");
+        let chunks = vec![
+            SemanticChunkMeta {
+                file_path: r"C:\Notes\Alpha.md".to_string(),
+                file_name: "Alpha.md".to_string(),
+                line: 1,
+                text: "alpha chunk 1".to_string(),
+            },
+            SemanticChunkMeta {
+                file_path: r"C:\Notes\Alpha.md".to_string(),
+                file_name: "Alpha.md".to_string(),
+                line: 10,
+                text: "alpha chunk 2".to_string(),
+            },
+            SemanticChunkMeta {
+                file_path: r"C:\Notes\Beta.md".to_string(),
+                file_name: "Beta.md".to_string(),
+                line: 1,
+                text: "beta chunk 1".to_string(),
+            },
+        ];
+        let vectors = vec![
+            0.9, 0.435, 0.0, 0.0, // Alpha line 1
+            0.7, 0.714, 0.0, 0.0, // Alpha line 10
+            1.0, 0.0, 0.0, 0.0, // Beta line 1
+        ];
+        MmapVectorIndex::write_atomic(&dir, 4, &chunks, &vectors).unwrap();
+
+        let idx = MmapVectorIndex::open_mmap(&dir).unwrap();
+        assert_eq!(idx.unique_files(), 2);
+        assert_eq!(idx.unique_file_keys.len(), 2);
+        assert_eq!(idx.chunk_file_ids.len(), 3);
+        assert_eq!(idx.chunk_file_ids[0], idx.chunk_file_ids[1]);
+        assert_ne!(idx.chunk_file_ids[0], idx.chunk_file_ids[2]);
+
+        let query = [1.0, 0.0, 0.0, 0.0];
+
+        // Parity between search_filtered (raw paths) and search_filtered_normalized (pre-normalized keys).
+        let raw_allowed: HashSet<String> = ["C:/Notes/Alpha.md/".to_string()].into_iter().collect();
+        let norm_allowed: HashSet<String> = raw_allowed
+            .iter()
+            .map(|p| normalize_path_key_str(p))
+            .collect();
+        let via_filtered = idx.search_filtered(&query, 5, &raw_allowed);
+        let via_normalized = idx.search_filtered_normalized(&query, 5, &norm_allowed);
+        assert_eq!(via_filtered.len(), 2);
+        assert_eq!(via_filtered.len(), via_normalized.len());
+        for (a, b) in via_filtered.iter().zip(via_normalized.iter()) {
+            assert_eq!(a.file_path, b.file_path);
+            assert_eq!(a.file_name, b.file_name);
+            assert_eq!(a.matches.len(), b.matches.len());
+            assert_eq!(a.matches[0].line, b.matches[0].line);
+            assert_eq!(a.matches[0].score, b.matches[0].score);
+        }
+
+        // Case sensitivity matches normalize_path_key_str: case-insensitive on Windows, case-sensitive on Unix.
+        let lower_raw: HashSet<String> = ["c:/notes/alpha.md".to_string()].into_iter().collect();
+        let lower_norm: HashSet<String> = lower_raw
+            .iter()
+            .map(|p| normalize_path_key_str(p))
+            .collect();
+        let case_filtered = idx.search_filtered(&query, 5, &lower_raw);
+        let case_normalized = idx.search_filtered_normalized(&query, 5, &lower_norm);
+        #[cfg(windows)]
+        {
+            assert_eq!(case_filtered.len(), 2);
+            assert_eq!(case_normalized.len(), 2);
+        }
+        #[cfg(not(windows))]
+        {
+            assert!(case_filtered.is_empty());
+            assert!(case_normalized.is_empty());
+        }
+
+        // Empty index returns empty results safely.
+        let empty_dir = temp_dir("search-filtered-empty");
+        MmapVectorIndex::write_atomic(&empty_dir, 4, &[], &[]).unwrap();
+        let empty_idx = MmapVectorIndex::open_mmap(&empty_dir).unwrap();
+        assert_eq!(empty_idx.len(), 0);
+        assert!(empty_idx
+            .search_filtered(&query, 5, &raw_allowed)
+            .is_empty());
+        assert!(empty_idx
+            .search_filtered_normalized(&query, 5, &norm_allowed)
+            .is_empty());
+
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(empty_dir);
     }
 
     #[test]
@@ -2021,6 +2184,86 @@ mod tests {
         let min_ms = samples_ms[0];
         println!(
             "bench_search_50k_64d_top20 [backend={}]: open={open_ms:.3}ms median={median_ms:.3}ms mean={mean_ms:.3}ms min={min_ms:.3}ms",
+            simd_backend_name()
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[ignore = "manual release benchmark: cargo test -p syki-core --release bench_search_filtered_50k_64d_top20 -- --ignored --nocapture"]
+    fn bench_search_filtered_50k_64d_top20() {
+        let dir = temp_dir("bench-filtered-50k");
+        let count = 50_000usize;
+        let dim = 64usize;
+        let mut chunks = Vec::with_capacity(count);
+        let mut vectors = vec![0.0f32; count * dim];
+        let mut chars_buf = Vec::new();
+        for i in 0..count {
+            let text = format!(
+                "note chunk {} rust memory mapped semantic search vector index topic {}",
+                i,
+                i % 97
+            );
+            embed_local_hash_with_scratch(
+                &text,
+                &mut vectors[i * dim..(i + 1) * dim],
+                &mut chars_buf,
+            );
+            chunks.push(SemanticChunkMeta {
+                file_path: format!(r"C:\Notes\Workspace\file_{}.md", i % 200),
+                file_name: format!("file_{}.md", i % 200),
+                line: (i % 500) + 1,
+                text,
+            });
+        }
+        MmapVectorIndex::write_atomic(&dir, dim, &chunks, &vectors).unwrap();
+
+        let t_open = std::time::Instant::now();
+        let idx = MmapVectorIndex::open_mmap(&dir).unwrap();
+        let open_ms = t_open.elapsed().as_secs_f64() * 1000.0;
+
+        let query = embed_local_hash("rust semantic search vector index topic 42", dim);
+        let allowed_raw: HashSet<String> = (0..50)
+            .map(|i| format!(r"C:\Notes\Workspace\file_{i}.md"))
+            .collect();
+        let allowed_norm: HashSet<String> = allowed_raw
+            .iter()
+            .map(|p| normalize_path_key_str(p))
+            .collect();
+
+        // Warmup
+        for _ in 0..5 {
+            let hits = idx.search_filtered(&query, 20, &allowed_raw);
+            assert_eq!(hits.len(), 20);
+            let hits_norm = idx.search_filtered_normalized(&query, 20, &allowed_norm);
+            assert_eq!(hits_norm.len(), 20);
+        }
+
+        let iters = 50usize;
+        let mut samples_raw_ms = Vec::with_capacity(iters);
+        let mut samples_norm_ms = Vec::with_capacity(iters);
+        for _ in 0..iters {
+            let t0 = std::time::Instant::now();
+            let hits = idx.search_filtered(&query, 20, &allowed_raw);
+            samples_raw_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+            std::hint::black_box(hits);
+
+            let t1 = std::time::Instant::now();
+            let hits_norm = idx.search_filtered_normalized(&query, 20, &allowed_norm);
+            samples_norm_ms.push(t1.elapsed().as_secs_f64() * 1000.0);
+            std::hint::black_box(hits_norm);
+        }
+        samples_raw_ms.sort_by(|a, b| a.total_cmp(b));
+        samples_norm_ms.sort_by(|a, b| a.total_cmp(b));
+        let raw_median_ms = samples_raw_ms[iters / 2];
+        let raw_mean_ms = samples_raw_ms.iter().sum::<f64>() / (iters as f64);
+        let raw_min_ms = samples_raw_ms[0];
+        let norm_median_ms = samples_norm_ms[iters / 2];
+        let norm_mean_ms = samples_norm_ms.iter().sum::<f64>() / (iters as f64);
+        let norm_min_ms = samples_norm_ms[0];
+        println!(
+            "bench_search_filtered_50k_64d_top20 [backend={}]: open={open_ms:.3}ms filtered(median={raw_median_ms:.3}ms mean={raw_mean_ms:.3}ms min={raw_min_ms:.3}ms) filtered_normalized(median={norm_median_ms:.3}ms mean={norm_mean_ms:.3}ms min={norm_min_ms:.3}ms)",
             simd_backend_name()
         );
 
