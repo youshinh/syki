@@ -16984,12 +16984,14 @@ OUTPUT FORMAT:
         || String(labelText || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
         || 'toggle';
       const labelId = `status-overflow-label-${labelKey}`;
+      const btnId = `status-overflow-action-${labelKey}`;
       label.id = labelId;
       label.textContent = labelText;
       const btn = document.createElement('button');
       btn.type = 'button';
+      btn.id = btnId;
       btn.className = 'status-overflow-action';
-      btn.setAttribute('aria-labelledby', labelId);
+      btn.setAttribute('aria-labelledby', `${labelId} ${btnId}`);
       btn.setAttribute('data-source-id', sourceBtn.id);
       const syncBtn = () => {
         btn.textContent = getBtnLabel();
