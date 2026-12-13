@@ -24,26 +24,26 @@ An instant, featherweight Markdown scratchpad for Windows. &nbsp;[日本語](REA
 
 ### Why syki?
 
-- **Zero lock-in:** Plain `.md` files — a lightweight membrane, not a closed vault.
-- **Extreme speed:** ~300 ms warm start, ~10 ms tray wake (~1 ms Quick Capture), ~1 MB detached idle.
+- **Zero lock-in:** Plain `.md` files — a membrane, not a vault.
+- **Extreme speed:** ~300 ms warm start, ~10 ms tray wake (~1 ms QuickCap), ~1 MB detached idle.
 - **Hackable:** Rust core with customizable `user.css` and `plugins/`.
 
 ---
 
 ### Features
 
-- **Instant Capture** — Win32 popup, screen grab, WASAPI + Cloud/Local STT, Vision OCR
-- **Markdown Studio** — Split tabs, IME Guardian, KaTeX / Mermaid, PDF export, PTY
-- **Hybrid Search** — Full-text + `mmap` SIMD semantic search
-- **Hybrid AI** — Local/Cloud inline rewrite, autocomplete, Vision OCR, Gemini image gen
-- **CLI & Extensibility** — `syki-cli` pipes & RPC, `user.css`, `window.syki` JS plugins
+- **Instant Capture** — screen grab, WASAPI + STT, OCR
+- **Markdown Studio** — Split tabs, IME Guardian, Mermaid
+- **Hybrid Search** — Full-text + `mmap` semantic search
+- **Hybrid AI** — Rewrite, autocomplete, OCR, PII
+- **CLI & Extensibility** — `syki-cli` pipes, `user.css` JS plugins
 
 ---
 
 ### Quick Start
 
-1. **Run:** Download and unzip `syki-*-windows-x64.zip` from [Releases](https://github.com/youshinh/syki/releases/latest), then launch `syki.exe`.
-2. **Connect AI:** Add `skills/syki/SKILL.md` to your AI agent to configure, style, or extend `syki` via natural language.
+1. **Run:** Download `syki-*.zip` from [Releases](https://github.com/youshinh/syki/releases/latest), then launch `syki.exe`.
+2. **Connect AI:** Add `skills/syki/SKILL.md` to your Agent to configure or extend `syki` via natural language.
 
 <details>
 <summary>Verify release downloads (SHA-256 & Attestation)</summary>
@@ -62,7 +62,7 @@ gh attestation verify .\syki-v<ver>-windows-x64.zip --repo youshinh/syki
 
 ### Local Models
 
-Offline GGUF / ONNX · SHA-256 verified · 0 MB idle sleep.
+Offline GGUF / ONNX · 0 MB idle sleep.
 
 | Model | Role | Size | License | Demo |
 | :--- | :--- | :--- | :--- | :--- |
