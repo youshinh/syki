@@ -13,8 +13,9 @@ use syki_core::search::{
     search_roots_parallel, search_scraps_parallel, ScrapFilter, SearchResult,
 };
 use syki_core::semindex::{
-    embed_local_hash, root_index_dir, semantic_index_needs_update, semantic_status,
-    update_local_semantic_index, MmapVectorIndex,
+    embed_local_hash, invalidate_semantic_freshness_cache,
+    invalidate_semantic_freshness_cache_for_path, root_index_dir, semantic_status,
+    sync_local_semantic_index_if_stale, update_local_semantic_index, MmapVectorIndex,
 };
 use syki_core::storage::note::cyrb53_utf16_sig;
 use syki_core::storage::{
@@ -942,6 +943,8 @@ impl CoreState {
                         self.set_active_note_dir_from_file(p);
                         syki_core::search::invalidate_search_cache(&self.config_store.scrap_dir());
                         invalidate_search_cache_for_path(p);
+                        invalidate_semantic_freshness_cache(&self.config_store.scrap_dir());
+                        invalidate_semantic_freshness_cache_for_path(p);
                         RpcResponse::ok(&req.id, save_result_json(p, &content, false))
                     }
                     Err(e) => {
@@ -1158,6 +1161,8 @@ impl CoreState {
                         self.set_active_note_dir_from_file(p);
                         syki_core::search::invalidate_search_cache(&self.config_store.scrap_dir());
                         invalidate_search_cache_for_path(p);
+                        invalidate_semantic_freshness_cache(&self.config_store.scrap_dir());
+                        invalidate_semantic_freshness_cache_for_path(p);
                         RpcResponse::ok(&req.id, save_result_json(p, &content, false))
                     }
                     Err(e) => {
@@ -1191,6 +1196,8 @@ impl CoreState {
                                 &self.config_store.scrap_dir(),
                             );
                             invalidate_search_cache_for_path(&path);
+                            invalidate_semantic_freshness_cache(&self.config_store.scrap_dir());
+                            invalidate_semantic_freshness_cache_for_path(&path);
                             RpcResponse::ok(&req.id, save_result_json(&path, &content, false))
                         }
                         Err(e) => {
@@ -1236,6 +1243,8 @@ impl CoreState {
                         self.set_active_note_dir_from_file(&target_path);
                         syki_core::search::invalidate_search_cache(&self.config_store.scrap_dir());
                         invalidate_search_cache_for_path(&target_path);
+                        invalidate_semantic_freshness_cache(&self.config_store.scrap_dir());
+                        invalidate_semantic_freshness_cache_for_path(&target_path);
                         RpcResponse::ok(&req.id, save_result_json(&target_path, &content, false))
                     }
                     Err(e) => RpcResponse::err(
@@ -1638,6 +1647,7 @@ impl CoreState {
                 let index_dir = self.env.data_dir.join("semindex");
                 // Drop any live cached mmap before rewriting vectors.bin on Windows.
                 self.clear_semantic_index_cache();
+                invalidate_semantic_freshness_cache(&scrap_dir);
                 let t0 = std::time::Instant::now();
                 match update_local_semantic_index(&scrap_dir, &index_dir, rebuild) {
                     Ok(stats) => {
@@ -1733,10 +1743,10 @@ impl CoreState {
                             }
                         }
                     } else {
-                        if semantic_index_needs_update(&resolved_root, &index_dir) {
-                            self.evict_semantic_index(&index_dir);
-                            let _ = update_local_semantic_index(&resolved_root, &index_dir, false);
-                        }
+                        let _ =
+                            sync_local_semantic_index_if_stale(&resolved_root, &index_dir, || {
+                                self.evict_semantic_index(&index_dir);
+                            });
                         self.load_or_cache_semantic_index(&index_dir)
                     };
 
@@ -4128,12 +4138,17 @@ mod tests {
         assert_eq!(fallback_arr.len(), 1);
         assert_eq!(fallback_arr[0]["fileName"], "notes.txt");
 
-        // 7. Editing a workspace file drops cached mmap and updates incrementally without file-lock errors.
-        std::fs::write(
-            ws_dir.join("2026-12-09.md"),
-            "# Design #project\nQuantum lattice encryption handbook\n",
-        )
-        .unwrap();
+        // 7. Editing a workspace file via saveFile invalidates freshness cache, drops cached mmap,
+        // and updates incrementally without file-lock errors.
+        let save_ws = state.dispatch(&req(
+            "saveFile",
+            json!([
+                ws_dir.join("2026-12-09.md").to_string_lossy(),
+                "# Design #project\nQuantum lattice encryption handbook\n",
+                "UTF-8"
+            ]),
+        ));
+        assert!(save_ws.ok);
         let updated_ws = state.dispatch(&req(
             "searchScrapsSemantic",
             json!(["Quantum lattice", 5, null, [ws_dir.to_string_lossy()]]),
@@ -4173,6 +4188,168 @@ mod tests {
                 "cached semantic index count must stay bounded"
             );
         }
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn search_scraps_semantic_uses_single_pass_scan_ttl_cache_and_save_invalidation() {
+        use std::sync::atomic::Ordering;
+
+        let (root, state) = temp_env("sem-ttl-single-pass");
+        let scrap_dir = root.join("scraps");
+        let ws_dir = root.join("workspace");
+        let docs_dir = ws_dir.join("docs");
+        let target_dir = ws_dir.join("target").join("debug");
+        std::fs::create_dir_all(&scrap_dir).unwrap();
+        std::fs::create_dir_all(&docs_dir).unwrap();
+        std::fs::create_dir_all(&target_dir).unwrap();
+
+        let note_path = docs_dir.join("guide.md");
+        std::fs::write(
+            &note_path,
+            "# Architecture\nPruned semantic index single pass alpha\n",
+        )
+        .unwrap();
+        // Should be ignored during pruned scan.
+        std::fs::write(
+            target_dir.join("generated.md"),
+            "Pruned semantic index generated target artifact\n",
+        )
+        .unwrap();
+
+        state.dispatch(&req(
+            "saveConfig",
+            json!([{ "general": { "scrapDir": scrap_dir.to_string_lossy() } }]),
+        ));
+
+        let idx_dir = root_index_dir(&state.env.data_dir, &scrap_dir, &ws_dir);
+        assert_eq!(
+            syki_core::semindex::semantic_freshness_scan_count(&ws_dir, &idx_dir),
+            0
+        );
+
+        // 1. Cold/stale non-default root performs exactly ONE directory walk before updating & loading.
+        let cold = state.dispatch(&req(
+            "searchScrapsSemantic",
+            json!(["single pass alpha", 10, null, [ws_dir.to_string_lossy()]]),
+        ));
+        assert!(cold.ok);
+        let cold_results = cold.result.unwrap()["results"].as_array().unwrap().clone();
+        assert_eq!(cold_results.len(), 2);
+        assert!(cold_results
+            .iter()
+            .all(|r| r["fileName"].as_str() == Some("guide.md")));
+        assert_eq!(
+            syki_core::semindex::semantic_freshness_scan_count(&ws_dir, &idx_dir),
+            1,
+            "stale non-default root must perform only one pruned directory walk"
+        );
+        let loads_after_cold = state.semantic_index_loads.load(Ordering::SeqCst);
+        assert_eq!(loads_after_cold, 1);
+
+        // 2. Repeated semantic queries within 3 seconds reuse cached freshness state (0 extra walks, 0 extra mmap loads).
+        for _ in 0..3 {
+            let warm = state.dispatch(&req(
+                "searchScrapsSemantic",
+                json!(["single pass alpha", 10, null, [ws_dir.to_string_lossy()]]),
+            ));
+            assert!(warm.ok);
+        }
+        assert_eq!(
+            syki_core::semindex::semantic_freshness_scan_count(&ws_dir, &idx_dir),
+            1,
+            "warm repeat queries within TTL must perform zero recursive directory walks"
+        );
+        assert_eq!(
+            state.semantic_index_loads.load(Ordering::SeqCst),
+            loads_after_cold
+        );
+
+        // 3. In-app saveFile immediately invalidates the freshness cache; next query does 1 walk and sees the edit.
+        let save_resp = state.dispatch(&req(
+            "saveFile",
+            json!([
+                note_path.to_string_lossy(),
+                "# Architecture\nFreshly saved nebula photon token\n",
+                "UTF-8"
+            ]),
+        ));
+        assert!(save_resp.ok);
+
+        let after_save = state.dispatch(&req(
+            "searchScrapsSemantic",
+            json!(["nebula photon", 5, null, [ws_dir.to_string_lossy()]]),
+        ));
+        assert!(after_save.ok);
+        let after_save_results = after_save.result.unwrap()["results"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert!(!after_save_results.is_empty());
+        assert!(after_save_results[0]["matches"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("nebula photon"));
+        assert_eq!(
+            syki_core::semindex::semantic_freshness_scan_count(&ws_dir, &idx_dir),
+            2,
+            "stale update after saveFile must perform exactly one pruned directory walk"
+        );
+
+        // 4. saveFileCheckedAsync also invalidates the freshness cache immediately.
+        let save_checked = state.dispatch(&req(
+            "saveFileCheckedAsync",
+            json!([
+                note_path.to_string_lossy(),
+                "# Architecture\nChecked async pulsar quasar token\n",
+                "UTF-8",
+                ""
+            ]),
+        ));
+        assert!(save_checked.ok);
+        let after_checked = state.dispatch(&req(
+            "searchScrapsSemantic",
+            json!(["pulsar quasar", 5, null, [ws_dir.to_string_lossy()]]),
+        ));
+        assert!(after_checked.ok);
+        assert!(
+            after_checked.result.unwrap()["results"][0]["matches"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("pulsar quasar")
+        );
+        assert_eq!(
+            syki_core::semindex::semantic_freshness_scan_count(&ws_dir, &idx_dir),
+            3
+        );
+
+        // 5. createNoteInFolder invalidates the freshness cache immediately.
+        let created = state.dispatch(&req(
+            "createNoteInFolder",
+            json!([
+                "# New Note\nCreated orbital telescope note\n",
+                "UTF-8",
+                "orbital.md",
+                docs_dir.to_string_lossy()
+            ]),
+        ));
+        assert!(created.ok);
+        let after_create = state.dispatch(&req(
+            "searchScrapsSemantic",
+            json!(["orbital telescope", 5, null, [ws_dir.to_string_lossy()]]),
+        ));
+        assert!(after_create.ok);
+        assert!(
+            after_create.result.unwrap()["results"][0]["matches"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("orbital telescope")
+        );
+        assert_eq!(
+            syki_core::semindex::semantic_freshness_scan_count(&ws_dir, &idx_dir),
+            4
+        );
 
         let _ = std::fs::remove_dir_all(root);
     }
