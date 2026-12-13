@@ -1533,7 +1533,64 @@
     };
   }
 
+  let pendingMermaidFocusRestore = null;
+  let mermaidFocusRestoreSeq = 0;
+
+  function captureMermaidFocusTarget() {
+    const active = document.activeElement;
+    if (!active || active === document.body || active === document.documentElement || typeof active.closest !== 'function') {
+      return null;
+    }
+    const card = active.closest('.mermaid-card');
+    if (!card) return null;
+    let pane = null;
+    if (previewPane && previewPane.contains(card)) {
+      pane = previewPane;
+    } else if (typeof secondaryPreviewPane !== 'undefined' && secondaryPreviewPane && secondaryPreviewPane.contains(card)) {
+      pane = secondaryPreviewPane;
+    } else if (secondaryAgentPane && secondaryAgentPane.contains(card)) {
+      pane = secondaryAgentPane;
+    }
+    if (!pane) return null;
+    const cards = Array.prototype.slice.call(pane.querySelectorAll('.mermaid-card'));
+    const cardIndex = cards.indexOf(card);
+    if (cardIndex < 0) return null;
+    return {
+      pane: pane,
+      cardIndex: cardIndex,
+      seq: ++mermaidFocusRestoreSeq,
+      bound: false
+    };
+  }
+
+  function clearMermaidFocusIfPending(pane, cardIndex, restoreSeq) {
+    if (!pendingMermaidFocusRestore) return;
+    if (pendingMermaidFocusRestore.pane !== pane) return;
+    if (restoreSeq && pendingMermaidFocusRestore.seq !== restoreSeq) return;
+    if (cardIndex !== null && cardIndex !== undefined && pendingMermaidFocusRestore.cardIndex !== cardIndex) return;
+    pendingMermaidFocusRestore = null;
+  }
+
+  function restoreMermaidFocusIfPending(pane, cardIndex, container, restoreSeq) {
+    if (!pendingMermaidFocusRestore) return;
+    if (pendingMermaidFocusRestore.pane !== pane) return;
+    if (restoreSeq && pendingMermaidFocusRestore.seq !== restoreSeq) return;
+    if (pendingMermaidFocusRestore.cardIndex !== cardIndex) return;
+    pendingMermaidFocusRestore = null;
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== document.documentElement && active.isConnected !== false) {
+      return;
+    }
+    const styleBtn = container && typeof container.querySelector === 'function'
+      ? container.querySelector('.mermaid-style-btn')
+      : null;
+    if (styleBtn && typeof styleBtn.focus === 'function') {
+      styleBtn.focus();
+    }
+  }
+
   function redrawAllMermaidPreviews() {
+    pendingMermaidFocusRestore = captureMermaidFocusTarget();
     mermaidAppliedTone = null;
     // The note text did not change, so the incremental preview would treat every section as clean and skip
     // the diagrams: drop its cache so the next render redraws them with the new style.
@@ -4608,10 +4665,20 @@
       ? ctrl.getLatestMermaids()
       : (ctrl.getLatestMermaid() ? [ctrl.getLatestMermaid()] : []);
     if (blocks.length === 0) {
+      clearMermaidFocusIfPending(secondaryAgentPane, null, 0);
       if (typeof showToast === 'function') {
         showToast(t('agentNoMermaidFound', 'No Mermaid block found in recent terminal output'));
       }
       return;
+    }
+    let agentFocusRestoreSeq = 0;
+    if (pendingMermaidFocusRestore && pendingMermaidFocusRestore.pane === secondaryAgentPane) {
+      if (pendingMermaidFocusRestore.bound || pendingMermaidFocusRestore.cardIndex >= blocks.length) {
+        pendingMermaidFocusRestore = null;
+      } else {
+        pendingMermaidFocusRestore.bound = true;
+        agentFocusRestoreSeq = pendingMermaidFocusRestore.seq;
+      }
     }
     await ensureMermaidLibraries();
     const prev = secondaryAgentPane.querySelector('.agent-mermaid-overlay');
@@ -4690,11 +4757,14 @@
           if (window.MermaidTone && typeof window.MermaidTone.decorate === 'function') {
             window.MermaidTone.decorate(pre, tone, t('mermaidStyleBtnTitle'), null, currentLook(), buildMermaidCardActions(pre, code));
           }
+          restoreMermaidFocusIfPending(secondaryAgentPane, Number(suffix), pre, agentFocusRestoreSeq);
         } else {
           pre.textContent = code;
+          clearMermaidFocusIfPending(secondaryAgentPane, Number(suffix), agentFocusRestoreSeq);
         }
       } catch (err) {
         removeMermaidLeftovers(id);
+        clearMermaidFocusIfPending(secondaryAgentPane, Number(suffix), agentFocusRestoreSeq);
         pre.innerHTML = '<div class="mermaid-error" style="color:var(--coral);">' + escapeHtml(t('mermaidError', 'Mermaid syntax error: ')) + escapeHtml(err && err.message ? err.message : String(err)) + '</div>';
       }
     };
@@ -5233,17 +5303,36 @@
       }
     }
 
+    let paneFocusRestoreSeq = 0;
+    if (pendingMermaidFocusRestore && pendingMermaidFocusRestore.pane === targetPane) {
+      if (pendingMermaidFocusRestore.bound || mermaidJobs.length === 0 || pendingMermaidFocusRestore.cardIndex >= mermaidJobs.length) {
+        pendingMermaidFocusRestore = null;
+      } else {
+        pendingMermaidFocusRestore.bound = true;
+        paneFocusRestoreSeq = pendingMermaidFocusRestore.seq;
+      }
+    }
+
     // Render Mermaid diagrams on demand (only for dirty sections)
     if (mermaidJobs.length > 0) {
       ensureMermaidLibraries().then(() => {
-        if (!window.mermaid || (targetPane._mermaidRenderGen || 0) !== paneMermaidGen) return;
+        if (!window.mermaid || (targetPane._mermaidRenderGen || 0) !== paneMermaidGen) {
+          clearMermaidFocusIfPending(targetPane, null, paneFocusRestoreSeq);
+          return;
+        }
         const tone = applyMermaidTone();
         mermaidJobs.forEach(async (job, idx) => {
           const { block, root, sectionGen } = job;
-          if ((targetPane._mermaidRenderGen || 0) !== paneMermaidGen || root._mermaidSectionGen !== sectionGen) return;
+          if ((targetPane._mermaidRenderGen || 0) !== paneMermaidGen || root._mermaidSectionGen !== sectionGen) {
+            clearMermaidFocusIfPending(targetPane, idx, paneFocusRestoreSeq);
+            return;
+          }
           const diagramCode = block.textContent;
           const container = block.parentElement;
-          if (!container || !container.isConnected) return;
+          if (!container || !container.isConnected) {
+            clearMermaidFocusIfPending(targetPane, idx, paneFocusRestoreSeq);
+            return;
+          }
           container.dataset.mermaidSrc = diagramCode; // printing draws a dark-tone diagram again in the light tone (print_preview.js)
           const id = 'mermaid-svg-' + idx + '-' + Date.now();
           try {
@@ -5267,14 +5356,17 @@
             if ((targetPane._mermaidRenderGen || 0) !== paneMermaidGen || root._mermaidSectionGen !== sectionGen || !container.isConnected) {
               removeMermaidLeftovers(id);
               removeMermaidLeftovers(id + '-retry');
+              clearMermaidFocusIfPending(targetPane, idx, paneFocusRestoreSeq);
               return;
             }
             container.dataset.mermaidSrc = drawn;
             container.innerHTML = svg;
             window.MermaidTone.decorate(container, tone, t('mermaidStyleBtnTitle'), null, currentLook(), buildMermaidCardActions(container, diagramCode));
+            restoreMermaidFocusIfPending(targetPane, idx, container, paneFocusRestoreSeq);
           } catch (err) {
             removeMermaidLeftovers(id);
             removeMermaidLeftovers(id + '-retry');
+            clearMermaidFocusIfPending(targetPane, idx, paneFocusRestoreSeq);
             if ((targetPane._mermaidRenderGen || 0) !== paneMermaidGen || root._mermaidSectionGen !== sectionGen || !container.isConnected) return;
             const hint = '例: subgraph id["名前"] のように引用符で囲むと描画できます。';
             container.innerHTML =
