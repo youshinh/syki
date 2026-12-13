@@ -10,7 +10,7 @@
 An instant, featherweight Markdown scratchpad for Windows. &nbsp;[日本語](README.ja.md)
 
 <p align="center">
-  <img src="img/poster_icon.svg" width="440" alt="syki">
+  <img src="img/poster_icon.webp" width="440" alt="syki">
   <img src="img/poster_spec.svg" width="440" alt="syki primitives">
 </p>
 

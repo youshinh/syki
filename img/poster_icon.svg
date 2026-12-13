@@ -2,7 +2,7 @@
   <defs>
     <!-- Soft organic fog blur (no sharp edges or lines) -->
     <filter id="softMist" x="-40%" y="-40%" width="180%" height="180%">
-      <feGaussianBlur stdDeviation="26" />
+      <feGaussianBlur stdDeviation="28" />
     </filter>
 
     <!-- Plate shadow -->
@@ -23,29 +23,36 @@
       </feMerge>
     </filter>
 
-    <!-- Translucent mist gradients -->
+    <!-- Translucent mist gradients (smooth multi-stop falloff) -->
     <radialGradient id="mistCore" cx="50%" cy="50%" r="50%">
       <stop offset="0%" stop-color="#e2e8f0" stop-opacity="0.11" />
-      <stop offset="45%" stop-color="#94a3b8" stop-opacity="0.045" />
+      <stop offset="28%" stop-color="#cbd5e1" stop-opacity="0.07" />
+      <stop offset="56%" stop-color="#94a3b8" stop-opacity="0.032" />
+      <stop offset="80%" stop-color="#475569" stop-opacity="0.01" />
       <stop offset="100%" stop-color="#080808" stop-opacity="0" />
     </radialGradient>
 
     <radialGradient id="mistDrift" cx="50%" cy="50%" r="50%">
       <stop offset="0%" stop-color="#cbd5e1" stop-opacity="0.08" />
-      <stop offset="55%" stop-color="#64748b" stop-opacity="0.025" />
+      <stop offset="35%" stop-color="#94a3b8" stop-opacity="0.045" />
+      <stop offset="68%" stop-color="#64748b" stop-opacity="0.015" />
       <stop offset="100%" stop-color="#080808" stop-opacity="0" />
     </radialGradient>
 
-    <!-- Emboss top-down ambient sheen -->
+    <!-- Emboss top-down ambient sheen (uniform linear progression to avoid center banding) -->
     <linearGradient id="plateSurface" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#17191d" />
-      <stop offset="50%" stop-color="#101114" />
+      <stop offset="0%" stop-color="#17191e" />
+      <stop offset="25%" stop-color="#14161a" />
+      <stop offset="50%" stop-color="#111216" />
+      <stop offset="75%" stop-color="#0e0f12" />
       <stop offset="100%" stop-color="#0b0c0e" />
     </linearGradient>
 
     <linearGradient id="rimHighlight" x1="0%" y1="0%" x2="0%" y2="100%">
       <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22" />
-      <stop offset="35%" stop-color="#ffffff" stop-opacity="0.04" />
+      <stop offset="22%" stop-color="#ffffff" stop-opacity="0.09" />
+      <stop offset="50%" stop-color="#ffffff" stop-opacity="0.02" />
+      <stop offset="80%" stop-color="#000000" stop-opacity="0.35" />
       <stop offset="100%" stop-color="#000000" stop-opacity="0.6" />
     </linearGradient>
 
@@ -56,52 +63,52 @@
         letter-spacing: 0.24em;
         fill: #6e7681;
       }
-      .txt-spec {
-        font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
-        font-size: 10.5px;
-        letter-spacing: 0.22em;
-        fill: #484f58;
-      }
 
-      /* Slow organic breathing of the translucent veil (no lines, no spinning) */
+      /* Slow organic breathing of the translucent veil (12s seamless loop) */
       @keyframes veilBreatheA {
         0%, 100% {
-          transform: translate(400px, 265px) scale(0.94, 0.88);
+          transform: translate(0px, 0px) scale(0.94, 0.88);
           opacity: 0.65;
         }
         50% {
-          transform: translate(392px, 260px) scale(1.12, 1.04);
+          transform: translate(-8px, -5px) scale(1.12, 1.04);
           opacity: 1;
         }
       }
 
       @keyframes veilBreatheB {
         0%, 100% {
-          transform: translate(408px, 270px) scale(1.06, 0.92);
+          transform: translate(8px, 5px) scale(1.06, 0.92);
           opacity: 0.85;
         }
         50% {
-          transform: translate(396px, 262px) scale(0.90, 1.08);
+          transform: translate(-4px, -3px) scale(0.90, 1.08);
           opacity: 0.45;
         }
       }
 
-      /* Subtle ambient light modulation on the embossed plate rim */
+      /* Subtle ambient light modulation on the embossed plate rim (6s seamless loop) */
       @keyframes embossGlow {
         0%, 100% { opacity: 0.55; }
         50% { opacity: 1; }
       }
 
-      /* Subtle bottom lip reflection inside the 4 debossed slits */
+      /* Subtle bottom lip reflection inside the 4 debossed slits (6s seamless loop) */
       @keyframes slitReflection {
         0%, 100% { opacity: 0.08; }
         50% { opacity: 0.22; }
       }
 
-      .veil-a { animation: veilBreatheA 11s ease-in-out infinite; }
-      .veil-b { animation: veilBreatheB 15s ease-in-out infinite; }
-      .emboss-rim { animation: embossGlow 9s ease-in-out infinite; }
-      .slit-lip { animation: slitReflection 9s ease-in-out infinite; }
+      .veil-a {
+        transform-origin: 400px 265px;
+        animation: veilBreatheA 12s ease-in-out infinite;
+      }
+      .veil-b {
+        transform-origin: 400px 265px;
+        animation: veilBreatheB 12s ease-in-out -4s infinite;
+      }
+      .emboss-rim { animation: embossGlow 6s ease-in-out infinite; }
+      .slit-lip { animation: slitReflection 6s ease-in-out infinite; }
     </style>
   </defs>
 
@@ -113,8 +120,8 @@
 
   <!-- Line-free organic translucent mist membrane around the icon -->
   <g filter="url(#softMist)">
-    <ellipse cx="0" cy="0" rx="220" ry="175" fill="url(#mistCore)" class="veil-a" />
-    <ellipse cx="0" cy="0" rx="185" ry="205" fill="url(#mistDrift)" class="veil-b" />
+    <ellipse cx="400" cy="265" rx="220" ry="175" fill="url(#mistCore)" class="veil-a" />
+    <ellipse cx="400" cy="265" rx="185" ry="205" fill="url(#mistDrift)" class="veil-b" />
   </g>
 
   <!-- Center Embossed Plate -->
