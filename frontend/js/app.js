@@ -1916,6 +1916,10 @@
   let isApplyingUndoRedo = false;
   let cachedPrimaryScrollTop = 0;
   let cachedSecondaryScrollTop = 0;
+  let lastSyncedPrimaryGutterScrollTop = 0;
+  let lastSyncedSecondaryGutterScrollTop = 0;
+  let primaryGutterScrollRaf = 0;
+  let secondaryGutterScrollRaf = 0;
   const pendingBeforeInput = new WeakMap();
   const pendingCompositionSnap = new WeakMap();
 
@@ -3847,11 +3851,13 @@
   // wrap; the number then sits on the line's first row and the wrapped rows stay blank. Without it
   // the gutter is the plain 1..N.
   function renderLineGutter(el, lines, rows) {
+    let changed = false;
     let gutter = lineGutters.get(el);
     if (!gutter) {
       gutter = { blocks: [], lines: 0, wrapped: false, texts: [], digits: 0, lastRows: null };
       lineGutters.set(el, gutter);
       el.textContent = '';
+      changed = true;
     }
     // The 44px of style.css holds four digits (the last one may reach into the padding). From 10,000 lines on, the last digit of a
     // number was cut off (99999 read as 9999), so the gutter is at least as wide as its digits then: 13px is its padding and border,
@@ -3861,13 +3867,14 @@
       gutter.digits = digits;
       el.style.minWidth = digits > 4 ? `calc(13px + ${digits}ch)` : '';
       if (el.id === 'line-numbers' && typeof noteHeaderGutterDigits === 'function') noteHeaderGutterDigits(digits);
+      changed = true;
     }
     if (rows) {
-      if (gutter.wrapped && gutter.lines === lines && gutter.lastRows === rows) return;
+      if (gutter.wrapped && gutter.lines === lines && gutter.lastRows === rows) return changed;
       const prevRows = gutter.wrapped ? gutter.lastRows : null;
       const prevLines = gutter.wrapped ? gutter.lines : 0;
       const blockCount = Math.ceil(lines / GUTTER_BLOCK_LINES);
-      while (gutter.blocks.length > blockCount) { el.removeChild(gutter.blocks.pop()); gutter.texts.pop(); }
+      while (gutter.blocks.length > blockCount) { el.removeChild(gutter.blocks.pop()); gutter.texts.pop(); changed = true; }
       for (let b = 0; b < blockCount; b++) {
         const from = b * GUTTER_BLOCK_LINES;
         const to = Math.min((b + 1) * GUTTER_BLOCK_LINES, lines);
@@ -3880,26 +3887,30 @@
         }
         const s = window.LineGutter.gutterBlockText(from, to, rows);
         if (b < gutter.blocks.length) {
-          if (gutter.texts[b] !== s) gutter.blocks[b].textContent = s;
+          if (gutter.texts[b] !== s) {
+            gutter.blocks[b].textContent = s;
+            changed = true;
+          }
         } else {
           const block = document.createElement('div');
           block.textContent = s;
           el.appendChild(block);
           gutter.blocks.push(block);
+          changed = true;
         }
         gutter.texts[b] = s;
       }
       gutter.lines = lines;
       gutter.wrapped = true;
       gutter.lastRows = rows;
-      return;
+      return changed;
     }
     // Back to plain numbering after a wrapped layout: every block has to be rewritten.
     if (gutter.wrapped) { gutter.lines = 0; gutter.wrapped = false; gutter.texts = []; gutter.lastRows = null; }
-    if (lines === gutter.lines) return;
+    if (lines === gutter.lines) return changed;
 
     const blockCount = Math.ceil(lines / GUTTER_BLOCK_LINES);
-    while (gutter.blocks.length > blockCount) el.removeChild(gutter.blocks.pop());
+    while (gutter.blocks.length > blockCount) { el.removeChild(gutter.blocks.pop()); changed = true; }
     // Lines 1..min(old, new) are unchanged: start at the block that holds the first changed line.
     for (let b = Math.floor(Math.min(gutter.lines, lines) / GUTTER_BLOCK_LINES); b < blockCount; b++) {
       const last = Math.min((b + 1) * GUTTER_BLOCK_LINES, lines);
@@ -3913,16 +3924,62 @@
         el.appendChild(block);
         gutter.blocks.push(block);
       }
+      changed = true;
     }
     gutter.lines = lines;
+    return changed;
+  }
+
+  function syncPrimaryGutterScrollNow() {
+    primaryGutterScrollRaf = 0;
+    if (!lineNumbersEl || !editorEl) return;
+    const target = editorEl.scrollTop || 0;
+    cachedPrimaryScrollTop = target;
+    if (lineNumbersEl.scrollTop !== target) {
+      lineNumbersEl.scrollTop = target;
+    }
+    lastSyncedPrimaryGutterScrollTop = target;
+  }
+
+  function schedulePrimaryGutterScrollSync() {
+    if (!lineNumbersEl || !editorEl) return;
+    if (typeof requestAnimationFrame === 'function') {
+      if (primaryGutterScrollRaf) return;
+      primaryGutterScrollRaf = requestAnimationFrame(syncPrimaryGutterScrollNow);
+    } else {
+      syncPrimaryGutterScrollNow();
+    }
+  }
+
+  function syncSecondaryGutterScrollNow() {
+    secondaryGutterScrollRaf = 0;
+    if (!isSplitMode || secondaryViewMode !== 'editor' || !secondaryLineNumbers || !editorSecondary) return;
+    const target = editorSecondary.scrollTop || 0;
+    cachedSecondaryScrollTop = target;
+    if (secondaryLineNumbers.scrollTop !== target) {
+      secondaryLineNumbers.scrollTop = target;
+    }
+    lastSyncedSecondaryGutterScrollTop = target;
+  }
+
+  function scheduleSecondaryGutterScrollSync() {
+    if (!secondaryLineNumbers || !editorSecondary) return;
+    if (typeof requestAnimationFrame === 'function') {
+      if (secondaryGutterScrollRaf) return;
+      secondaryGutterScrollRaf = requestAnimationFrame(syncSecondaryGutterScrollNow);
+    } else {
+      syncSecondaryGutterScrollNow();
+    }
   }
 
   function onPrimaryGutterReconcile(_editor, rows) {
     const lines = rows ? rows.length : (countNewlines(editorEl.value) + 1);
     cachedLineCount = lines;
-    renderLineGutter(lineNumbersEl, lines, rows);
+    const gutterChanged = renderLineGutter(lineNumbersEl, lines, rows);
     updateResultAccent(lineNumbersEl, editorEl, rows);
-    if (lineNumbersEl && editorEl) lineNumbersEl.scrollTop = editorEl.scrollTop;
+    if (gutterChanged || cachedPrimaryScrollTop !== lastSyncedPrimaryGutterScrollTop) {
+      schedulePrimaryGutterScrollSync();
+    }
   }
 
   // Ultra-Fast Zero-HTML Line Numbers
@@ -3932,17 +3989,21 @@
     // the note has links; the work happens once typing pauses).
     if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks(editorEl);
     if (window.LineGutter && window.LineGutter.onReconcile) window.LineGutter.onReconcile(editorEl, onPrimaryGutterReconcile);
+    const wasReset = cachedLineCount === 0;
     const val = editorEl.value;
     const rows = lineRowsOf(editorEl);
     const lines = rows ? rows.length : (val ? countNewlines(val) + 1 : 1);
     // Plain numbering only changes with the line count; a wrapped layout also changes when a line
     // wraps differently (typing, a resize, a zoom), so it is re-checked every time.
+    let gutterChanged = false;
     if (rows || lines !== cachedLineCount || isGutterWrapped(lineNumbersEl)) {
       cachedLineCount = lines;
-      renderLineGutter(lineNumbersEl, lines, rows);
+      gutterChanged = renderLineGutter(lineNumbersEl, lines, rows);
     }
     updateResultAccent(lineNumbersEl, editorEl, rows);
-    if (lineNumbersEl && editorEl) lineNumbersEl.scrollTop = editorEl.scrollTop;
+    if (gutterChanged || wasReset || cachedPrimaryScrollTop !== lastSyncedPrimaryGutterScrollTop) {
+      schedulePrimaryGutterScrollSync();
+    }
   }
 
   // Screen rows per logical line, or null while nothing wraps (see line_gutter.js).
@@ -4799,23 +4860,30 @@
     if (!isSplitMode || secondaryViewMode !== 'editor' || !editorSecondary || !secondaryLineNumbers) return;
     const lines = rows ? rows.length : (countNewlines(editorSecondary.value) + 1);
     cachedSecondaryLineCount = lines;
-    renderLineGutter(secondaryLineNumbers, lines, rows);
+    const gutterChanged = renderLineGutter(secondaryLineNumbers, lines, rows);
     updateResultAccent(secondaryLineNumbers, editorSecondary, rows);
-    secondaryLineNumbers.scrollTop = editorSecondary.scrollTop;
+    if (gutterChanged || cachedSecondaryScrollTop !== lastSyncedSecondaryGutterScrollTop) {
+      scheduleSecondaryGutterScrollSync();
+    }
   }
 
   function updateSecondaryLineNumbers() {
     if (!isSplitMode || secondaryViewMode !== 'editor' || !editorSecondary || !secondaryLineNumbers) return;
     if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks(editorSecondary);
     if (window.LineGutter && window.LineGutter.onReconcile) window.LineGutter.onReconcile(editorSecondary, onSecondaryGutterReconcile);
-    const lines = countNewlines(editorSecondary.value) + 1;
+    const wasReset = cachedSecondaryLineCount === 0;
+    const val = editorSecondary.value;
     const rows = lineRowsOf(editorSecondary);
+    const lines = rows ? rows.length : (val ? countNewlines(val) + 1 : 1);
+    let gutterChanged = false;
     if (rows || lines !== cachedSecondaryLineCount || isGutterWrapped(secondaryLineNumbers)) {
       cachedSecondaryLineCount = lines;
-      renderLineGutter(secondaryLineNumbers, lines, rows);
+      gutterChanged = renderLineGutter(secondaryLineNumbers, lines, rows);
     }
     updateResultAccent(secondaryLineNumbers, editorSecondary, rows);
-    secondaryLineNumbers.scrollTop = editorSecondary.scrollTop;
+    if (gutterChanged || wasReset || cachedSecondaryScrollTop !== lastSyncedSecondaryGutterScrollTop) {
+      scheduleSecondaryGutterScrollSync();
+    }
   }
 
   // Live preview debouncer for typing in split mode. The wait follows what the last render cost (three times that, from 120 ms to 2 s):
@@ -9215,8 +9283,10 @@
   });
   editorEl.addEventListener('scroll', () => {
     scheduleResetLayoutContainerScrolls();
-    cachedPrimaryScrollTop = editorEl.scrollTop || 0;
-    lineNumbersEl.scrollTop = editorEl.scrollTop;
+    const st = editorEl.scrollTop || 0;
+    cachedPrimaryScrollTop = st;
+    lineNumbersEl.scrollTop = st;
+    lastSyncedPrimaryGutterScrollTop = st;
     if (ghostSuggestion) syncGhostScroll();
     hideCursorAura(true);
     triggerCursorAuraDebounced();
@@ -9334,9 +9404,11 @@
 
     editorSecondary.addEventListener('scroll', () => {
       scheduleResetLayoutContainerScrolls();
-      cachedSecondaryScrollTop = editorSecondary.scrollTop || 0;
+      const st = editorSecondary.scrollTop || 0;
+      cachedSecondaryScrollTop = st;
       if (secondaryLineNumbers) {
-        secondaryLineNumbers.scrollTop = editorSecondary.scrollTop;
+        secondaryLineNumbers.scrollTop = st;
+        lastSyncedSecondaryGutterScrollTop = st;
       }
       hideCursorAura(true);
       triggerCursorAuraDebounced();
@@ -14320,9 +14392,17 @@ OUTPUT FORMAT:
       const targetScroll = Math.max(0, charTop - topReserved - Math.floor(availableHeight / 3));
       editor.scrollTop = targetScroll;
       if (editor === editorSecondary) {
-        if (secondaryLineNumbers) secondaryLineNumbers.scrollTop = targetScroll;
+        cachedSecondaryScrollTop = targetScroll;
+        if (secondaryLineNumbers) {
+          secondaryLineNumbers.scrollTop = targetScroll;
+          lastSyncedSecondaryGutterScrollTop = targetScroll;
+        }
       } else {
-        if (lineNumbersEl) lineNumbersEl.scrollTop = targetScroll;
+        cachedPrimaryScrollTop = targetScroll;
+        if (lineNumbersEl) {
+          lineNumbersEl.scrollTop = targetScroll;
+          lastSyncedPrimaryGutterScrollTop = targetScroll;
+        }
       }
     }
     revealCaretInHugeNote(editor); // (focuses the note for a moment in a huge note)
@@ -14788,9 +14868,17 @@ OUTPUT FORMAT:
     const targetScroll = Math.max(0, targetY - Math.floor(viewHeight / 3));
     editor.scrollTop = targetScroll;
     if (editor === editorSecondary) {
-      if (secondaryLineNumbers) secondaryLineNumbers.scrollTop = targetScroll;
+      cachedSecondaryScrollTop = targetScroll;
+      if (secondaryLineNumbers) {
+        secondaryLineNumbers.scrollTop = targetScroll;
+        lastSyncedSecondaryGutterScrollTop = targetScroll;
+      }
     } else {
-      if (lineNumbersEl) lineNumbersEl.scrollTop = targetScroll;
+      cachedPrimaryScrollTop = targetScroll;
+      if (lineNumbersEl) {
+        lineNumbersEl.scrollTop = targetScroll;
+        lastSyncedPrimaryGutterScrollTop = targetScroll;
+      }
       if (ghostSuggestion) syncGhostScroll();
     }
     revealCaretInHugeNote(editor);
@@ -21814,7 +21902,12 @@ OUTPUT FORMAT:
       } catch (_) {}
       if (onlyIfIdle && endPos > 0) {
         editorEl.scrollTop = editorEl.scrollHeight;
-        if (lineNumbersEl) lineNumbersEl.scrollTop = editorEl.scrollTop;
+        const st = editorEl.scrollTop || 0;
+        cachedPrimaryScrollTop = st;
+        if (lineNumbersEl) {
+          lineNumbersEl.scrollTop = st;
+          lastSyncedPrimaryGutterScrollTop = st;
+        }
       }
       const curTab = getTab(activeTabId);
       if (curTab) curTab.cursorPos = endPos;
