@@ -1548,21 +1548,98 @@ console.log('a11y_test: all assertions passed');
       byLabel.set(label.textContent, { row, label, control: row.children[1] });
     }
 
+    const resolveAccessibleName = (el, root) => {
+      const ids = String(el.getAttribute('aria-labelledby') || '').trim().split(/\s+/).filter(Boolean);
+      const findById = (node, targetId) => {
+        if (node.id === targetId) return node;
+        for (const c of node.children) {
+          const found = findById(c, targetId);
+          if (found) return found;
+        }
+        return null;
+      };
+      return ids.map((id) => {
+        const ref = findById(root, id);
+        assert.ok(ref, `aria-labelledby target #${id} must exist in statusOverflowMenu`);
+        return ref.textContent;
+      }).join(' ');
+    };
+
     // Toggle rows: High Contrast, IME, PII Mask (with sourceBtn.id) and Autosave (fallback slug when id is empty)
     const expectedToggles = [
-      ['High Contrast', 'status-overflow-label-stat-high-contrast', 'true', 'ON'],
-      ['IME', 'status-overflow-label-stat-ime', 'true', 'ON'],
-      ['PII Mask', 'status-overflow-label-stat-pii', 'false', 'OFF'],
-      ['Autosave', 'status-overflow-label-autosave', 'true', 'ON']
+      ['High Contrast', 'stat-high-contrast', 'true', 'ON'],
+      ['IME', 'stat-ime', 'true', 'ON'],
+      ['PII Mask', 'stat-pii', 'false', 'OFF'],
+      ['Autosave', 'autosave', 'true', 'ON']
     ];
-    for (const [text, expectedId, expectedPressed, expectedBtnText] of expectedToggles) {
+    for (const [text, labelKey, expectedPressed, expectedBtnText] of expectedToggles) {
       const entry = byLabel.get(text);
+      const expectedLabelId = `status-overflow-label-${labelKey}`;
+      const expectedBtnId = `status-overflow-action-${labelKey}`;
       assert.ok(entry, `expected toggle row for ${text}`);
-      assert.strictEqual(entry.label.id, expectedId, `${text} label must have deterministic id`);
-      assert.strictEqual(entry.control.getAttribute('aria-labelledby'), expectedId, `${text} button must reference its label via aria-labelledby`);
+      assert.strictEqual(entry.label.id, expectedLabelId, `${text} label must have deterministic id`);
+      assert.strictEqual(entry.control.id, expectedBtnId, `${text} button must have deterministic id`);
+      assert.strictEqual(
+        entry.control.getAttribute('aria-labelledby'),
+        `${expectedLabelId} ${expectedBtnId}`,
+        `${text} button must reference both its label and itself via aria-labelledby`
+      );
       assert.strictEqual(entry.control.getAttribute('aria-pressed'), expectedPressed);
       assert.strictEqual(entry.control.textContent, expectedBtnText);
+      const computedName = resolveAccessibleName(entry.control, statusOverflowMenu);
+      assert.ok(computedName.includes(entry.label.textContent), `${text} accessible name must include row label`);
+      assert.ok(computedName.includes(entry.control.textContent), `${text} accessible name must include visible button text`);
     }
+
+    // Toggling ON -> OFF updates visible text and keeps accessible name in sync
+    const hcEntry = byLabel.get('High Contrast');
+    hcEntry.control.onclick({ stopPropagation: () => {} });
+    assert.strictEqual(hcEntry.control.getAttribute('aria-pressed'), 'false');
+    assert.strictEqual(hcEntry.control.textContent, 'OFF');
+    const toggledHcName = resolveAccessibleName(hcEntry.control, statusOverflowMenu);
+    assert.ok(toggledHcName.includes(hcEntry.label.textContent), 'toggled High Contrast accessible name must include row label');
+    assert.ok(toggledHcName.includes('OFF'), 'toggled High Contrast accessible name must include updated OFF button text');
+    // Restore High Contrast state
+    hcEntry.control.onclick({ stopPropagation: () => {} });
+    assert.strictEqual(hcEntry.control.textContent, 'ON');
+
+    // Autosave failure state (EN and JA): computed accessible name includes both label and failure text
+    ctx.tabs = [{ saveFailed: true, isDirty: true }];
+    ctx.renderStatusOverflowMenu();
+    const failedEnRow = statusOverflowMenu.children.find((r) => r.children[0].textContent === I18N.en.statOverflowAutosave);
+    assert.ok(failedEnRow, 'expected Autosave row in failed EN state');
+    const failedEnLabel = failedEnRow.children[0];
+    const failedEnBtn = failedEnRow.children[1];
+    assert.strictEqual(failedEnBtn.id, 'status-overflow-action-autosave');
+    assert.strictEqual(failedEnBtn.getAttribute('aria-labelledby'), 'status-overflow-label-autosave status-overflow-action-autosave');
+    assert.strictEqual(failedEnBtn.textContent, I18N.en.statAutosaveFailed);
+    const failedEnName = resolveAccessibleName(failedEnBtn, statusOverflowMenu);
+    assert.ok(failedEnName.includes(failedEnLabel.textContent), 'EN failed Autosave accessible name must include label');
+    assert.ok(failedEnName.includes(I18N.en.statAutosaveFailed), 'EN failed Autosave accessible name must include Autosave: FAILED');
+
+    ctx.t = (key, vars) => {
+      let s = (I18N.ja && I18N.ja[key]) || key;
+      if (vars) {
+        for (const [k, v] of Object.entries(vars)) s = s.replace(`{${k}}`, String(v));
+      }
+      return s;
+    };
+    ctx.renderStatusOverflowMenu();
+    const failedJaRow = statusOverflowMenu.children.find((r) => r.children[0].textContent === I18N.ja.statOverflowAutosave);
+    assert.ok(failedJaRow, 'expected Autosave row in failed JA state');
+    const failedJaLabel = failedJaRow.children[0];
+    const failedJaBtn = failedJaRow.children[1];
+    assert.strictEqual(failedJaBtn.id, 'status-overflow-action-autosave');
+    assert.strictEqual(failedJaBtn.getAttribute('aria-labelledby'), 'status-overflow-label-autosave status-overflow-action-autosave');
+    assert.strictEqual(failedJaBtn.textContent, I18N.ja.statAutosaveFailed);
+    const failedJaName = resolveAccessibleName(failedJaBtn, statusOverflowMenu);
+    assert.ok(failedJaName.includes(failedJaLabel.textContent), 'JA failed Autosave accessible name must include label');
+    assert.ok(failedJaName.includes(I18N.ja.statAutosaveFailed), 'JA failed Autosave accessible name must include 自動保存: 失敗');
+
+    // Restore EN locale and non-failed tabs for subsequent assertions
+    ctx.t = t;
+    ctx.tabs = [];
+    ctx.renderStatusOverflowMenu();
 
     // Zoom group and reset button aria-label updates
     const zoomEntry = byLabel.get('Zoom');
