@@ -74,35 +74,124 @@
     return COMPLEX_LINE_RE.test(line);
   }
 
+  const CHECKPOINT_STRIDE = 64;
+
   function countNewlinesInRange(text, from, to) {
     let count = 0;
     for (let i = text.indexOf('\n', from); i !== -1 && i < to; i = text.indexOf('\n', i + 1)) count++;
     return count;
   }
 
+  function buildLineCheckpoints(text, startLine, startOffset, checkpoints) {
+    const out = checkpoints || [0];
+    if (out.length === 0) out.push(0);
+    let line = startLine || 0;
+    let pos = startOffset || 0;
+    for (let nl = text.indexOf('\n', pos); nl !== -1; nl = text.indexOf('\n', nl + 1)) {
+      line++;
+      if ((line % CHECKPOINT_STRIDE) === 0) {
+        out.push(nl + 1);
+      }
+    }
+    return out;
+  }
+
+  function resolveStartLine(text, editStart, checkpoints) {
+    if (editStart <= 0) return 0;
+    if (!checkpoints || checkpoints.length === 0) {
+      return countNewlinesInRange(text, 0, editStart);
+    }
+    let lo = 0;
+    let hi = checkpoints.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >>> 1;
+      if (checkpoints[mid] <= editStart) lo = mid;
+      else hi = mid - 1;
+    }
+    const baseLine = lo * CHECKPOINT_STRIDE;
+    const baseOffset = checkpoints[lo];
+    if (baseOffset === editStart) return baseLine;
+    return baseLine + countNewlinesInRange(text, baseOffset, editStart);
+  }
+
+  function updateLineCheckpoints(st, nextText, diff, newChangedLines, charDelta) {
+    const cps = st.lineCheckpoints;
+    if (!cps || cps.length === 0) {
+      st.lineCheckpoints = buildLineCheckpoints(nextText, 0, 0, null);
+      return;
+    }
+    const lineDelta = newChangedLines - diff.prevChangedLines;
+    const startBucket = Math.floor(diff.startLine / CHECKPOINT_STRIDE);
+    const endLine = newChangedLines > 0 ? (diff.startLine + newChangedLines - 1) : diff.startLine;
+    const endBucket = Math.floor(endLine / CHECKPOINT_STRIDE);
+    if (lineDelta === 0 && startBucket === endBucket) {
+      if (charDelta !== 0) {
+        for (let k = startBucket + 1; k < cps.length; k++) {
+          cps[k] += charDelta;
+        }
+      }
+      return;
+    }
+    const keepCount = Math.min(cps.length, startBucket + 1);
+    cps.length = keepCount;
+    const lastIdx = keepCount - 1;
+    buildLineCheckpoints(nextText, lastIdx * CHECKPOINT_STRIDE, cps[lastIdx], cps);
+  }
+
+  function isPureAsciiRange(text, start, end) {
+    for (let i = start; i < end; i++) {
+      if (text.charCodeAt(i) >= 128) return false;
+    }
+    return true;
+  }
+
   // Computes the minimal logical-line range that differs between `prevText` and `nextText`
-  // using common prefix and common suffix comparison.
-  function diffChangedRange(prevText, nextText, prevTotalLines) {
+  // using binary-searched common prefix and common suffix comparison.
+  function diffChangedRangeInternal(prevText, nextText, prevTotalLines, checkpoints) {
     const prevLen = prevText.length;
     const nextLen = nextText.length;
     const minLen = prevLen < nextLen ? prevLen : nextLen;
-    let prefixLen = 0;
-    while (prefixLen + 256 <= minLen && prevText.slice(prefixLen, prefixLen + 256) === nextText.slice(prefixLen, prefixLen + 256)) {
-      prefixLen += 256;
+
+    let lo = 0;
+    let hi = minLen;
+    while (hi - lo > 64) {
+      if (prevText.charCodeAt(lo) !== nextText.charCodeAt(lo)) {
+        hi = lo;
+        break;
+      }
+      const mid = (lo + hi) >>> 1;
+      if (prevText.slice(lo, mid) === nextText.slice(lo, mid)) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
     }
-    while (prefixLen < minLen && prevText.charCodeAt(prefixLen) === nextText.charCodeAt(prefixLen)) {
+    let prefixLen = lo;
+    while (prefixLen < hi && prevText.charCodeAt(prefixLen) === nextText.charCodeAt(prefixLen)) {
       prefixLen++;
     }
+
     const maxSuffix = minLen - prefixLen;
-    let suffixLen = 0;
-    while (
-      suffixLen + 256 <= maxSuffix &&
-      prevText.slice(prevLen - suffixLen - 256, prevLen - suffixLen) === nextText.slice(nextLen - suffixLen - 256, nextLen - suffixLen)
-    ) {
-      suffixLen += 256;
+    let sLo = 0;
+    let sHi = maxSuffix;
+    while (sHi - sLo > 64) {
+      if (prevText.charCodeAt(prevLen - 1 - sLo) !== nextText.charCodeAt(nextLen - 1 - sLo)) {
+        sHi = sLo;
+        break;
+      }
+      const mid = (sLo + sHi) >>> 1;
+      if (
+        prevText.slice(prevLen - mid, prevLen - sLo) ===
+        nextText.slice(nextLen - mid, nextLen - sLo)
+      ) {
+        sLo = mid;
+      } else {
+        sHi = mid;
+      }
     }
+    let suffixLen = sLo;
     while (
-      suffixLen < maxSuffix &&
+      suffixLen < sHi &&
       prevText.charCodeAt(prevLen - 1 - suffixLen) === nextText.charCodeAt(nextLen - 1 - suffixLen)
     ) {
       suffixLen++;
@@ -110,7 +199,7 @@
 
     const lastNlBeforePrefix = prefixLen > 0 ? nextText.lastIndexOf('\n', prefixLen - 1) : -1;
     const editStart = lastNlBeforePrefix + 1;
-    const startLine = editStart > 0 ? countNewlinesInRange(nextText, 0, editStart) : 0;
+    const startLine = resolveStartLine(nextText, editStart, checkpoints);
 
     const prevEditEndRaw = prevLen - suffixLen;
     const nextEditEndRaw = nextLen - suffixLen;
@@ -140,30 +229,43 @@
     };
   }
 
+  function diffChangedRange(prevText, nextText, prevTotalLines) {
+    return diffChangedRangeInternal(prevText, nextText, prevTotalLines, null);
+  }
+
   // Walks the lines of `text` once. Returns { lines, long } where lines is the number of logical
   // lines and long lists the ones that might wrap - { i: 0-based line, s: its text }. A tab counts as
-  // tabSize units.
-  function findLongLines(text, units, tabSize) {
+  // tabSize units. When `asciiUnits` > `units` (monospace font with zero letter-spacing), pure-ASCII
+  // tab-free lines up to `asciiUnits` are skipped because they are guaranteed to fit on one row.
+  function findLongLines(text, units, tabSize, asciiUnits) {
     const long = [];
     let lines = 0;
     let start = 0;
     let nextTab = text.indexOf('\t');
     const tabExtra = (tabSize > 1 ? tabSize : 4) - 1;
+    const effectiveAsciiUnits = (typeof asciiUnits === 'number' && asciiUnits > units) ? asciiUnits : units;
+    const useAsciiFastPath = effectiveAsciiUnits > units;
     WIDE_CHARS.lastIndex = 0;
     const hasWide = WIDE_CHARS.test(text);
     for (;;) {
       let end = text.indexOf('\n', start);
       if (end === -1) end = text.length;
       let len = end - start;
+      let hasTab = false;
       if (nextTab !== -1 && nextTab < start) nextTab = text.indexOf('\t', start);
       if (nextTab !== -1 && nextTab < end) {
+        hasTab = true;
         for (let p = nextTab; p !== -1 && p < end; p = text.indexOf('\t', p + 1)) len += tabExtra;
       }
       if (hasWide) {
         const wide = text.slice(start, end).match(WIDE_CHARS);
         if (wide) len += wide.length * WIDE_EXTRA;
       }
-      if (len > units) long.push({ i: lines, s: text.slice(start, end) });
+      if (len > units) {
+        if (!(useAsciiFastPath && !hasTab && len <= effectiveAsciiUnits && isPureAsciiRange(text, start, end))) {
+          long.push({ i: lines, s: text.slice(start, end) });
+        }
+      }
       lines++;
       if (end >= text.length) break;
       start = end + 1;
@@ -392,6 +494,7 @@
         lastWidth: -1,
         lastFontSize: '',
         lastRows: null,
+        lineCheckpoints: null,
         lastMaxChars: MAX_CHARS,
         wrappedCount: 0,
         metricsDirty: true,
@@ -651,6 +754,7 @@
       st.lastWidth = -1;
       st.lastFontSize = fontSizeInline;
       st.lastRows = null;
+      st.lineCheckpoints = null;
       st.wrappedCount = 0;
       return null;
     }
@@ -667,6 +771,7 @@
       st.lastWidth = -1;
       st.lastFontSize = fontSizeInline;
       st.lastRows = null;
+      st.lineCheckpoints = null;
       st.wrappedCount = 0;
       return null;
     }
@@ -701,11 +806,24 @@
       st.sig = sig;
     }
 
+    let asciiUnits = units;
+    if (contentWidth > 0 && isZeroLetterSpacing(style.letterSpacing)) {
+      const ctx = getCanvasCtx();
+      if (ctx) {
+        ensureCanvasFont(ctx, st, style, sig);
+        if (st.isMonospace && st.spaceWidth > 0) {
+          const monoUnits = Math.floor((contentWidth - 2) / st.spaceWidth);
+          if (monoUnits > asciiUnits) asciiUnits = monoUnits;
+        }
+      }
+    }
+
     // Incremental path: reuse unchanged prefix/suffix rows when signature and previous state match.
     if (!sigChanged && st.lastRows !== null && st.lastText !== null) {
-      const diff = diffChangedRange(st.lastText, text, st.lastRows.length);
+      const prevTextLen = st.lastText.length;
+      const diff = diffChangedRangeInternal(st.lastText, text, st.lastRows.length, st.lineCheckpoints);
       const changedSlice = text.slice(diff.editStart, diff.nextEditEnd);
-      const scan = findLongLines(changedSlice, units, style.tabSizeNum);
+      const scan = findLongLines(changedSlice, units, style.tabSizeNum, asciiUnits);
       const newChangedLines = scan.lines;
       const totalLines = diff.startLine + newChangedLines + diff.suffixLineCount;
       const lineDelta = newChangedLines - diff.prevChangedLines;
@@ -762,6 +880,7 @@
         st.lastWidth = width;
         st.lastFontSize = fontSizeInline;
         st.lastRows = null;
+        st.lineCheckpoints = null;
         st.wrappedCount = 0;
         return null;
       }
@@ -785,6 +904,7 @@
         }
       }
 
+      updateLineCheckpoints(st, text, diff, newChangedLines, text.length - prevTextLen);
       st.lastText = text;
       st.lastWidth = width;
       st.lastFontSize = fontSizeInline;
@@ -803,12 +923,13 @@
     // Full-scan fallback (first call, signature/width/style change, or previous state was unwrapped).
     cancelPendingReconcile(st);
     st.pendingDeferred = null;
-    const scan = findLongLines(text, units, style.tabSizeNum);
+    const scan = findLongLines(text, units, style.tabSizeNum, asciiUnits);
     if (scan.long.length === 0) {
       st.lastText = text;
       st.lastWidth = width;
       st.lastFontSize = fontSizeInline;
       st.lastRows = null;
+      st.lineCheckpoints = null;
       st.wrappedCount = 0;
       return null;
     }
@@ -841,6 +962,7 @@
     st.lastWidth = width;
     st.lastFontSize = fontSizeInline;
     st.lastRows = result;
+    st.lineCheckpoints = buildLineCheckpoints(text, 0, 0, null);
     st.wrappedCount = wrappedCount;
 
     if (deferred.length > 0) {
