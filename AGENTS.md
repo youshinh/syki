@@ -63,23 +63,24 @@ PR / push では以下の読み取り専用 4 ジョブが独立したチェッ�
 - `perf-and-cli-gates` (`windows-latest`, `needs: build-and-test`): ダウンロード済みの `target/release/syki-cli.exe` で全 `examples/plugins/*/plugin.js` に対する `syki-cli plugin check` と `plugin_scenarios_e2e_test.mjs` / `plugin_scenarios_gap10_test.mjs`（`SYKI_CLI_PATH=target/release/syki-cli.exe`）を実行した上で、`evals/rust_and_perf_eval.ps1 -Json -SkipCargoTest` で CLI 2 項目（`cli.kept_subcommands`, `cli.pruned_subcommands_rejected`）とプローブ 3 項目（`perf.hotkey_wake_ms`, `perf.detached_ram_mb`, `perf.zero_powershell_runtime`）の全 5 ゲートを強制（`cli.cold_start_ms` は OS プロセス生成オーバーヘッドのため情報出力のみ）し、`native_load_bench.ps1` / `autotune_bench.mjs` を検証。
 
 ## 3. 性能・省メモリバジェット（回帰させてはならない基準）
-- **CLI 起動 (`cli.cold_start_ms`)**: `< 5 ms`
+- **CLI 起動 (`cli.cold_start_ms`)**: `< 5 ms`（OS/Defender のプロセス生成負荷を含む環境では情報出力扱い）
 - **GUI 起動**:
-  - `warmAppReadyMedianMs`: `<= 600 ms`（目標 `~350 ms` 台）
-  - `coldAppReadyMs`: 回帰させない（ローカル `< 600 ms`・WR `480.2 ms`、CI 上で悪化傾向を監視）
+  - `warmAppReadyMedianMs`: `<= 600 ms`（目標 `~350 ms` 台・WR `362.6 ms`、単発最速 `359.2 ms`）
+  - `coldAppReadyMs`: 回帰させない（ローカル `< 600 ms`・WR `468.2 ms` / 内部 `app_ready` `449.19 ms`、CI 上で悪化傾向を監視）
 - **復帰速度**:
-  - Suspended（トレイ常駐・WebView2 保持）からの復帰: `<= 20 ms`（CI の `syki-cli` 経由ラウンドトリップ計測は `<= 100 ms`）
-  - Detached（WebView2 破棄）からの再アタッチ: `<= 900 ms`
+  - Suspended（トレイ常駐・WebView2 保持）からの復帰: `<= 20 ms`（内部 `perf.hotkey_wake_ms = 0 ms`、CI の `syki-cli` 経由ラウンドトリップ計測は `<= 100 ms`）
+  - Detached（WebView2 破棄）からの再アタッチ: `<= 600 ms`（現在ベースライン `~340 ms`・最速 `337.0 ms`）
 - **省メモリ**:
-  - `attached.appPwsMb <= 15 MB`、`detached.appPwsMb <= 12 MB`
-  - `attached.totalPwsMb`（WebView2 含む）を不要に増やさないこと（ベースライン `~102 MB`、CI 上限 `<= 140 MB`）
+  - `attached.appPwsMb <= 15 MB`、`detached.appPwsMb <= 5 MB`（WR `0.78 MB`）
+  - `attached.totalPwsMb`（WebView2 含む）を不要に増やさないこと（ベースライン `~105 MB`、CI 上限 `<= 140 MB`）
   - `detached` 遷移後は WebView2 プロセスおよび作業セットが解放されること（`detached.procs <= 1`, `detached.totalPwsMb <= 15 MB`）
-- **バイナリサイズ (`syki.exe`)**: `<= 8.3 MB`（現状 `8.06 MB` のため依存クレート・埋め込みアセット追加時は要注意）
+- **バイナリサイズ (`syki.exe`)**: `<= 8.3 MB`（現状 `8.10 MB` のため依存クレート・埋め込みアセット追加時は要注意）
 - **処理速度 / 応答性**:
-  - `typingP95Ms <= 35 ms`（目標 `<= 20 ms`・WR `18.03 ms`）
+  - `typingP95Ms <= 30 ms`（目標 `<= 20 ms`・WR `18.03 ms`、現行 40 回計測 `19.14 ms`）
   - `heartbeatMaxMs <= 50 ms`（WR `21 ms`）
   - `bulkInsertMs <= 90 ms`（目標 `<= 50 ms`・WR `44.99 ms`）
-  - `findMs <= 2 ms`（WR `0.21 ms`）
+  - `findMs <= 2 ms`（WR `0.20 ms`）
+  - `autotune` 総合指標: `composite` WR `1.68`、`anchorRoundtripMs` WR `4.5 ms`（`scriptMs` / `taskMs` はタイピング 40 回＋ウォームアップ 3 回の現行計測基準で評価し、`vadOvershootMs` は `perf_params.json` 下限に基づく `65.0 ms` を基準とする）
   - `onEditorInput` や `scroll` 等の高頻度イベント内に同期レイアウト計測・重い DOM 操作・同期 IPC を追加しない。
 
 ## 4. 設計・TDD・レビュー規約
