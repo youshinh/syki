@@ -5,6 +5,8 @@
 //! while recording every evaluation into a bounded in-memory audit ring buffer.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::io;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -12,6 +14,32 @@ use sha2::{Digest, Sha256};
 
 /// Maximum number of recent [`PolicyDecision`] entries retained in memory.
 pub const AUDIT_LOG_CAPACITY: usize = 128;
+
+/// Allowlisted file extensions hashed for plugin directory trust verification.
+/// Matches the static asset extensions served by `/__ext/plugins/<id>/...`
+/// and read by [`extract_requested_permissions`].
+pub const ALLOWED_PLUGIN_FILE_EXTENSIONS: &[&str] = &["css", "js", "json", "svg", "png", "woff2"];
+
+/// Maximum number of allowlisted files hashed in a single plugin directory.
+pub const MAX_PLUGIN_DIR_FILES: usize = 512;
+
+/// Maximum total byte size hashed across all allowlisted files in a plugin directory (16 MiB).
+pub const MAX_PLUGIN_DIR_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Maximum directory nesting depth traversed when hashing a plugin directory.
+pub const MAX_PLUGIN_DIR_DEPTH: usize = 16;
+
+const PLUGIN_DIR_DIGEST_DOMAIN: &[u8] = b"syki-plugin-dir-v1\0";
+
+/// Returns `true` if `path` has a file extension in [`ALLOWED_PLUGIN_FILE_EXTENSIONS`].
+pub fn is_allowed_plugin_file(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    ALLOWED_PLUGIN_FILE_EXTENSIONS
+        .iter()
+        .any(|allowed| ext.eq_ignore_ascii_case(allowed))
+}
 
 /// Exact capability permissions recognized by the plugin permission allowlist.
 /// Shared by both the runtime policy engine and `syki-cli plugin check`.
@@ -528,19 +556,104 @@ impl PolicyDecisionEngine {
     }
 
     pub fn sha256_hex(bytes: &[u8]) -> String {
-        let digest = Sha256::digest(bytes);
-        let mut hex = String::with_capacity(digest.len() * 2);
-        for byte in digest {
-            use std::fmt::Write as _;
-            let _ = write!(&mut hex, "{byte:02x}");
+        format_sha256_digest(&Sha256::digest(bytes))
+    }
+
+    /// Computes a deterministic SHA-256 hex digest over every allowlisted file in `plugin_dir`.
+    ///
+    /// Recursively walks `plugin_dir`, rejects symlinks that escape `plugin_dir` or form cycles,
+    /// enforces file-count, byte-size, and depth caps, normalizes relative paths to POSIX `/`
+    /// separators, sorts paths lexicographically, and hashes each relative path, byte length, and
+    /// file content under a versioned domain separator.
+    pub fn sha256_plugin_dir(plugin_dir: &Path) -> io::Result<String> {
+        Self::sha256_plugin_dir_with_limits(
+            plugin_dir,
+            MAX_PLUGIN_DIR_FILES,
+            MAX_PLUGIN_DIR_BYTES,
+            MAX_PLUGIN_DIR_DEPTH,
+        )
+    }
+
+    fn sha256_plugin_dir_with_limits(
+        plugin_dir: &Path,
+        max_files: usize,
+        max_bytes: u64,
+        max_depth: usize,
+    ) -> io::Result<String> {
+        let root_canonical = std::fs::canonicalize(plugin_dir)?;
+        if !root_canonical.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "plugin path is not a directory",
+            ));
         }
-        hex
+
+        let mut visited_dirs = BTreeSet::new();
+        visited_dirs.insert(root_canonical.clone());
+
+        let mut files: Vec<(String, PathBuf)> = Vec::new();
+        collect_plugin_dir_files(
+            plugin_dir,
+            &root_canonical,
+            "",
+            0,
+            max_files,
+            max_depth,
+            &mut visited_dirs,
+            &mut files,
+        )?;
+
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let mut hasher = Sha256::new();
+        hasher.update(PLUGIN_DIR_DIGEST_DOMAIN);
+        let mut total_bytes: u64 = 0;
+
+        for (rel_posix, full_path) in files {
+            let meta_len = std::fs::metadata(&full_path)?.len();
+            if total_bytes.saturating_add(meta_len) > max_bytes {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("plugin directory exceeds maximum total size of {max_bytes} bytes"),
+                ));
+            }
+            let bytes = std::fs::read(&full_path)?;
+            let next_total = total_bytes.checked_add(bytes.len() as u64).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "plugin directory size overflow")
+            })?;
+            if next_total > max_bytes {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("plugin directory exceeds maximum total size of {max_bytes} bytes"),
+                ));
+            }
+            total_bytes = next_total;
+
+            let path_bytes = rel_posix.as_bytes();
+            hasher.update((path_bytes.len() as u64).to_le_bytes());
+            hasher.update(path_bytes);
+            hasher.update(b"\0");
+            hasher.update((bytes.len() as u64).to_le_bytes());
+            hasher.update(&bytes);
+            hasher.update(b"\0");
+        }
+
+        Ok(format_sha256_digest(&hasher.finalize()))
     }
 
     pub fn evaluate_plugin_load(
         &mut self,
         plugin_id: &str,
         content_bytes: &[u8],
+    ) -> PolicyDecision {
+        let actual_hash = Self::sha256_hex(content_bytes);
+        self.evaluate_plugin_load_digest(plugin_id, &actual_hash)
+    }
+
+    pub fn evaluate_plugin_load_digest(
+        &mut self,
+        plugin_id: &str,
+        actual_hash: &str,
     ) -> PolicyDecision {
         let id = plugin_id.trim();
         if id.is_empty() {
@@ -552,7 +665,16 @@ impl PolicyDecisionEngine {
             );
         }
 
-        let actual_hash = Self::sha256_hex(content_bytes);
+        let actual_hash = actual_hash.trim();
+        if actual_hash.is_empty() {
+            return self.record(
+                PolicyVerdict::Deny,
+                "plugin.load.invalid_hash",
+                "plugin SHA-256 digest must not be empty",
+                id,
+            );
+        }
+
         match self.registry.plugins.get(id) {
             None => self.record(
                 PolicyVerdict::Ask,
@@ -560,7 +682,7 @@ impl PolicyDecisionEngine {
                 format!("untrusted plugin requires initial approval (sha256={actual_hash})"),
                 id,
             ),
-            Some(trusted_hash) if trusted_hash.eq_ignore_ascii_case(&actual_hash) => self.record(
+            Some(trusted_hash) if trusted_hash.eq_ignore_ascii_case(actual_hash) => self.record(
                 PolicyVerdict::Allow,
                 "plugin.load.trusted",
                 "plugin SHA-256 matches trusted registry entry",
@@ -595,6 +717,15 @@ impl PolicyDecisionEngine {
         plugin_id: &str,
         content_bytes: &[u8],
     ) -> PolicyDecision {
+        let actual_hash = Self::sha256_hex(content_bytes);
+        self.evaluate_plugin_reload_digest(plugin_id, &actual_hash)
+    }
+
+    pub fn evaluate_plugin_reload_digest(
+        &mut self,
+        plugin_id: &str,
+        actual_hash: &str,
+    ) -> PolicyDecision {
         let id = plugin_id.trim();
         if id.is_empty() {
             return self.record(
@@ -605,7 +736,16 @@ impl PolicyDecisionEngine {
             );
         }
 
-        let actual_hash = Self::sha256_hex(content_bytes);
+        let actual_hash = actual_hash.trim();
+        if actual_hash.is_empty() {
+            return self.record(
+                PolicyVerdict::Deny,
+                "plugin.reload.invalid_hash",
+                "plugin SHA-256 digest must not be empty",
+                id,
+            );
+        }
+
         match self.registry.plugins.get(id) {
             None => self.record(
                 PolicyVerdict::Deny,
@@ -613,7 +753,7 @@ impl PolicyDecisionEngine {
                 "untrusted plugins cannot be auto-enabled via plugin.reload",
                 id,
             ),
-            Some(trusted_hash) if trusted_hash.eq_ignore_ascii_case(&actual_hash) => self.record(
+            Some(trusted_hash) if trusted_hash.eq_ignore_ascii_case(actual_hash) => self.record(
                 PolicyVerdict::Allow,
                 "plugin.reload.trusted",
                 "reloaded plugin SHA-256 matches trusted registry entry",
@@ -900,6 +1040,105 @@ impl PolicyDecisionEngine {
         self.audit_log.push_back(decision.clone());
         decision
     }
+}
+
+fn format_sha256_digest(digest: &[u8]) -> String {
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_plugin_dir_files(
+    dir: &Path,
+    root_canonical: &Path,
+    rel_prefix: &str,
+    depth: usize,
+    max_files: usize,
+    max_depth: usize,
+    visited_dirs: &mut BTreeSet<PathBuf>,
+    out: &mut Vec<(String, PathBuf)>,
+) -> io::Result<()> {
+    if depth > max_depth {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("plugin directory exceeds maximum depth of {max_depth}"),
+        ));
+    }
+
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let file_name = entry.file_name();
+        let name = file_name.to_str().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "non-UTF-8 entry name in plugin directory",
+            )
+        })?;
+        let normalized_name = name.replace('\\', "/");
+        if normalized_name.contains('/') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid path separator in plugin directory entry name",
+            ));
+        }
+        let rel_posix = if rel_prefix.is_empty() {
+            normalized_name
+        } else {
+            format!("{rel_prefix}/{normalized_name}")
+        };
+
+        let meta = std::fs::symlink_metadata(&path)?;
+        let ft = meta.file_type();
+        let canonical = std::fs::canonicalize(&path).map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("unresolvable entry in plugin directory ({rel_posix}): {e}"),
+            )
+        })?;
+        if !canonical.starts_with(root_canonical) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("entry escapes plugin directory: {rel_posix}"),
+            ));
+        }
+
+        if canonical.is_dir() {
+            if !visited_dirs.insert(canonical) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("directory or symlink cycle in plugin directory: {rel_posix}"),
+                ));
+            }
+            collect_plugin_dir_files(
+                &path,
+                root_canonical,
+                &rel_posix,
+                depth + 1,
+                max_files,
+                max_depth,
+                visited_dirs,
+                out,
+            )?;
+        } else if (ft.is_file() || ft.is_symlink())
+            && canonical.is_file()
+            && is_allowed_plugin_file(&path)
+        {
+            if out.len() >= max_files {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("plugin directory exceeds maximum file count of {max_files}"),
+                ));
+            }
+            out.push((rel_posix, path));
+        }
+    }
+
+    Ok(())
 }
 
 fn extract_basename(program: &str) -> &str {
@@ -1346,6 +1585,157 @@ export default {
 
         let perms = extract_requested_permissions(&dir);
         assert_eq!(perms, vec!["voice".to_string(), "shell:pandoc".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sha256_plugin_dir_is_deterministic_and_detects_sibling_nested_and_manifest_changes() {
+        let dir = make_temp_plugin_dir("dir_hash_changes");
+        std::fs::create_dir_all(dir.join("nested")).unwrap();
+        let entry_src = b"import { tag } from './helper.js'; export default { id: 'demo', init() { return tag; } };";
+        std::fs::write(dir.join("plugin.js"), entry_src).unwrap();
+        std::fs::write(dir.join("helper.js"), b"export const tag = 'v1-approved';").unwrap();
+        std::fs::write(dir.join("nested").join("util.js"), b"export const n = 1;").unwrap();
+        std::fs::write(dir.join("manifest.json"), r#"{"permissions":["llm"]}"#).unwrap();
+        // Non-allowlisted file should not affect the digest.
+        std::fs::write(dir.join("README.md"), b"ignored doc v1").unwrap();
+
+        let h1 = PolicyDecisionEngine::sha256_plugin_dir(&dir).unwrap();
+        assert_eq!(h1.len(), 64);
+        // Domain-separated directory digest never collides with raw plugin.js hash.
+        assert_ne!(h1, PolicyDecisionEngine::sha256_hex(entry_src));
+
+        // Modifying non-allowlisted file leaves digest unchanged.
+        std::fs::write(dir.join("README.md"), b"ignored doc v2").unwrap();
+        assert_eq!(PolicyDecisionEngine::sha256_plugin_dir(&dir).unwrap(), h1);
+
+        // Modifying sibling helper.js changes digest.
+        std::fs::write(
+            dir.join("helper.js"),
+            b"export const tag = 'v2-modified-unverified';",
+        )
+        .unwrap();
+        let h2 = PolicyDecisionEngine::sha256_plugin_dir(&dir).unwrap();
+        assert_ne!(h2, h1);
+
+        // Modifying nested module changes digest.
+        std::fs::write(dir.join("nested").join("util.js"), b"export const n = 2;").unwrap();
+        let h3 = PolicyDecisionEngine::sha256_plugin_dir(&dir).unwrap();
+        assert_ne!(h3, h2);
+
+        // Modifying manifest.json changes digest.
+        std::fs::write(
+            dir.join("manifest.json"),
+            r#"{"permissions":["llm","pty"]}"#,
+        )
+        .unwrap();
+        let h4 = PolicyDecisionEngine::sha256_plugin_dir(&dir).unwrap();
+        assert_ne!(h4, h3);
+
+        // Adding an asset (.css) changes digest.
+        std::fs::write(dir.join("style.css"), b".x { color: red; }").unwrap();
+        let h5 = PolicyDecisionEngine::sha256_plugin_dir(&dir).unwrap();
+        assert_ne!(h5, h4);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sha256_plugin_dir_enforces_file_count_byte_and_depth_limits() {
+        let dir = make_temp_plugin_dir("dir_hash_limits");
+        std::fs::write(dir.join("plugin.js"), b"export default {};").unwrap();
+        std::fs::write(dir.join("a.js"), b"12345").unwrap();
+        std::fs::write(dir.join("b.js"), b"67890").unwrap();
+
+        // File count cap
+        let err_files = PolicyDecisionEngine::sha256_plugin_dir_with_limits(&dir, 2, 1024, 4)
+            .expect_err("expected file count error");
+        assert_eq!(err_files.kind(), io::ErrorKind::InvalidData);
+
+        // Total byte cap
+        let err_bytes = PolicyDecisionEngine::sha256_plugin_dir_with_limits(&dir, 10, 10, 4)
+            .expect_err("expected byte cap error");
+        assert_eq!(err_bytes.kind(), io::ErrorKind::InvalidData);
+
+        // Depth cap
+        let deep = dir.join("d1").join("d2").join("d3");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("deep.js"), b"export const x = 1;").unwrap();
+        let err_depth = PolicyDecisionEngine::sha256_plugin_dir_with_limits(&dir, 10, 1024, 2)
+            .expect_err("expected depth cap error");
+        assert_eq!(err_depth.kind(), io::ErrorKind::InvalidData);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sha256_plugin_dir_rejects_escaping_symlinks() {
+        let dir = make_temp_plugin_dir("dir_hash_symlink");
+        let outside = make_temp_plugin_dir("dir_hash_outside");
+        let secret = outside.join("secret.js");
+        std::fs::write(&secret, b"export const secret = 42;").unwrap();
+        std::fs::write(dir.join("plugin.js"), b"export default {};").unwrap();
+
+        let link_path = dir.join("escape.js");
+        #[cfg(unix)]
+        let link_res = std::os::unix::fs::symlink(&secret, &link_path);
+        #[cfg(windows)]
+        let link_res = std::os::windows::fs::symlink_file(&secret, &link_path);
+
+        if link_res.is_ok() {
+            let err = PolicyDecisionEngine::sha256_plugin_dir(&dir)
+                .expect_err("escaping symlink must be rejected");
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn evaluate_plugin_digest_handles_invalid_hash_and_dev_mode() {
+        let mut engine = PolicyDecisionEngine::new(TrustRegistry::default());
+        assert_eq!(
+            engine.evaluate_plugin_load_digest("demo", "").verdict,
+            PolicyVerdict::Deny
+        );
+        assert_eq!(
+            engine.evaluate_plugin_reload_digest("demo", "   ").verdict,
+            PolicyVerdict::Deny
+        );
+
+        let dir = make_temp_plugin_dir("digest_eval");
+        std::fs::write(dir.join("plugin.js"), b"export default { id: 'demo' };").unwrap();
+        std::fs::write(dir.join("helper.js"), b"export const v = 1;").unwrap();
+        let h1 = PolicyDecisionEngine::sha256_plugin_dir(&dir).unwrap();
+
+        engine.approve_plugin_with_permissions("demo", &h1, &["llm".into()]);
+        assert_eq!(
+            engine.evaluate_plugin_load_digest("demo", &h1).verdict,
+            PolicyVerdict::Allow
+        );
+
+        std::fs::write(dir.join("helper.js"), b"export const v = 2;").unwrap();
+        let h2 = PolicyDecisionEngine::sha256_plugin_dir(&dir).unwrap();
+        let d_load = engine.evaluate_plugin_load_digest("demo", &h2);
+        assert_eq!(d_load.verdict, PolicyVerdict::Ask);
+        assert_eq!(d_load.rule_id, "plugin.load.hash_mismatch");
+        assert!(engine.granted_permissions("demo").is_empty());
+
+        let d_reload = engine.evaluate_plugin_reload_digest("demo", &h2);
+        assert_eq!(d_reload.verdict, PolicyVerdict::Ask);
+        assert_eq!(d_reload.rule_id, "plugin.reload.hash_changed");
+
+        assert!(engine.set_dev_mode("demo", true));
+        assert_eq!(
+            engine.evaluate_plugin_load_digest("demo", &h2).verdict,
+            PolicyVerdict::Allow
+        );
+        assert_eq!(
+            engine.evaluate_plugin_reload_digest("demo", &h2).verdict,
+            PolicyVerdict::Allow
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

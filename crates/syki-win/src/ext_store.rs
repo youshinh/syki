@@ -165,9 +165,9 @@ impl ExtRoots {
                 .unwrap_or_default();
         seen.into_iter()
             .map(|(id, (is_portable, plugin_dir))| {
-                let sha256 = std::fs::read(plugin_dir.join("plugin.js"))
-                    .map(|bytes| syki_core::policy::PolicyDecisionEngine::sha256_hex(&bytes))
-                    .unwrap_or_default();
+                let sha256 =
+                    syki_core::policy::PolicyDecisionEngine::sha256_plugin_dir(&plugin_dir)
+                        .unwrap_or_default();
                 let granted = if sha256.is_empty() {
                     Vec::new()
                 } else {
@@ -682,17 +682,24 @@ mod tests {
     fn list_plugins_returns_hash_verified_granted_and_requested_permissions() {
         let tmp = TempRoots::new("list_plugins_perms");
         let alpha_dir = tmp.data.join("plugins").join("alpha");
-        std::fs::create_dir_all(&alpha_dir).unwrap();
+        std::fs::create_dir_all(alpha_dir.join("sub")).unwrap();
         let alpha_src =
             b"export default { id: 'alpha', apiVersion: 1, permissions: ['llm', '*'], init() {} };";
         std::fs::write(alpha_dir.join("plugin.js"), alpha_src).unwrap();
+        std::fs::write(alpha_dir.join("helper.js"), b"export const tag = 'v1';").unwrap();
+        std::fs::write(
+            alpha_dir.join("sub").join("util.js"),
+            b"export const n = 1;",
+        )
+        .unwrap();
         std::fs::write(
             alpha_dir.join("manifest.json"),
             r#"{"permissions": ["llm", "shell:git", "*", "bad:cap"]}"#,
         )
         .unwrap();
 
-        let alpha_hash = syki_core::policy::PolicyDecisionEngine::sha256_hex(alpha_src);
+        let alpha_hash =
+            syki_core::policy::PolicyDecisionEngine::sha256_plugin_dir(&alpha_dir).unwrap();
         let mut engine = syki_core::policy::PolicyDecisionEngine::new(
             syki_core::policy::TrustRegistry::default(),
         );
@@ -712,7 +719,58 @@ mod tests {
             serde_json::json!(["llm", "shell:git"])
         );
 
+        // Mutating sibling helper.js without editing plugin.js clears grantedPermissions.
+        std::fs::write(
+            alpha_dir.join("helper.js"),
+            b"export const tag = 'v2-modified-unverified';",
+        )
+        .unwrap();
+        let list_sibling_tampered = roots.list_plugins();
+        assert_eq!(
+            list_sibling_tampered[0]["grantedPermissions"],
+            serde_json::json!([])
+        );
+
+        // Restore helper.js -> grantedPermissions restored.
+        std::fs::write(alpha_dir.join("helper.js"), b"export const tag = 'v1';").unwrap();
+        assert_eq!(
+            roots.list_plugins()[0]["grantedPermissions"],
+            serde_json::json!(["llm"])
+        );
+
+        // Mutating nested module clears grantedPermissions.
+        std::fs::write(
+            alpha_dir.join("sub").join("util.js"),
+            b"export const n = 2;",
+        )
+        .unwrap();
+        assert_eq!(
+            roots.list_plugins()[0]["grantedPermissions"],
+            serde_json::json!([])
+        );
+        std::fs::write(
+            alpha_dir.join("sub").join("util.js"),
+            b"export const n = 1;",
+        )
+        .unwrap();
+
+        // Mutating manifest.json clears grantedPermissions.
+        std::fs::write(
+            alpha_dir.join("manifest.json"),
+            r#"{"permissions": ["llm", "pty"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            roots.list_plugins()[0]["grantedPermissions"],
+            serde_json::json!([])
+        );
+
         // Mutating plugin.js invalidates hash-verified grantedPermissions immediately.
+        std::fs::write(
+            alpha_dir.join("manifest.json"),
+            r#"{"permissions": ["llm", "shell:git", "*", "bad:cap"]}"#,
+        )
+        .unwrap();
         std::fs::write(
             alpha_dir.join("plugin.js"),
             b"export default { id: 'alpha', init() { /* tampered */ } };",
