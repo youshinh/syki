@@ -717,6 +717,21 @@ export default {
     if (!fetchDenied) throw new Error('direct fetch was not blocked');
 
     for (const [label, fn] of [
+      ['Worker', () => new Worker('/__ext/r/1/plugins/probe/nested.js')],
+      ['SharedWorker', () => new SharedWorker('/__ext/r/1/plugins/probe/nested.js')],
+      ['WebTransport', () => new WebTransport('https://example.invalid')],
+      ['WebSocket', () => new WebSocket('ws://127.0.0.1:1/')],
+    ]) {
+      let blocked = false;
+      try {
+        fn();
+      } catch (e) {
+        blocked = !!(e && e.name === 'SecurityError' && e.code === 'PERMISSION_DENIED');
+      }
+      if (!blocked) throw new Error(label + ' was not blocked with SecurityError/PERMISSION_DENIED');
+    }
+
+    for (const [label, fn] of [
       ['exec.shell', () => api.exec.shell('echo', ['hi'])],
       ['exec.pty', () => api.exec.pty()],
       ['exec.pty.open', () => api.exec.pty.open()],

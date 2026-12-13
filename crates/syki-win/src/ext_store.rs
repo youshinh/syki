@@ -327,6 +327,10 @@ pub fn content_security_policy() -> &'static str {
     "default-src 'self' https://app.syki.local; script-src 'self' https://app.syki.local; worker-src 'self' https://app.syki.local; style-src 'self' https://app.syki.local 'unsafe-inline'; img-src 'self' https://app.syki.local data: blob:; font-src 'self' https://app.syki.local data:; connect-src 'self' https://app.syki.local; object-src 'none'; frame-src 'self' https://app.syki.local; base-uri 'self';"
 }
 
+pub fn worker_content_security_policy() -> &'static str {
+    "default-src 'none'; script-src 'self' https://app.syki.local; connect-src 'none'; worker-src 'none'; object-src 'none';"
+}
+
 pub fn is_immutable_virtual_asset(status: u16, rel_path: &str) -> bool {
     let route = rel_path
         .split('?')

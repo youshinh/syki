@@ -89,22 +89,29 @@
       try { globalThis.fetch = blockedFetch; } catch (_) {}
     }
 
-    const blockedApis = ['XMLHttpRequest', 'WebSocket', 'EventSource', 'importScripts'];
+    const blockedApis = [
+      'XMLHttpRequest',
+      'WebSocket',
+      'WebSocketStream',
+      'WebTransport',
+      'EventSource',
+      'Worker',
+      'SharedWorker',
+      'importScripts',
+    ];
     for (let i = 0; i < blockedApis.length; i += 1) {
       const name = blockedApis[i];
-      if (name in globalThis) {
-        const stub = function () {
-          throw createBlockedNetworkError(name);
-        };
-        try {
-          Object.defineProperty(globalThis, name, {
-            value: stub,
-            writable: false,
-            configurable: false,
-          });
-        } catch (_) {
-          try { globalThis[name] = stub; } catch (_) {}
-        }
+      const stub = function () {
+        throw createBlockedNetworkError(name);
+      };
+      try {
+        Object.defineProperty(globalThis, name, {
+          value: stub,
+          writable: false,
+          configurable: false,
+        });
+      } catch (_) {
+        try { globalThis[name] = stub; } catch (_) {}
       }
     }
 
