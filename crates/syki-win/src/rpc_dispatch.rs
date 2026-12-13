@@ -1398,6 +1398,38 @@ impl CoreState {
                 }
             }
 
+            "loadImageDrawing" => {
+                let image_path = param_str(&req.params, 0, "imagePath").unwrap_or_default();
+                let extra_roots = self.allowed_asset_roots();
+                match assets_store::load_image_drawing(
+                    &image_path,
+                    self.active_note_dir().as_deref(),
+                    &self.env.data_dir,
+                    &extra_roots,
+                ) {
+                    Ok(opt) => {
+                        RpcResponse::ok(&req.id, serde_json::to_value(opt).unwrap_or(Value::Null))
+                    }
+                    Err(e) => RpcResponse::err(&req.id, e),
+                }
+            }
+
+            "saveImageDrawing" => {
+                let image_path = param_str(&req.params, 0, "imagePath").unwrap_or_default();
+                let data_json = param_str(&req.params, 1, "dataJson").unwrap_or_default();
+                let extra_roots = self.allowed_asset_roots();
+                match assets_store::save_image_drawing(
+                    &image_path,
+                    &data_json,
+                    self.active_note_dir().as_deref(),
+                    &self.env.data_dir,
+                    &extra_roots,
+                ) {
+                    Ok(ok) => RpcResponse::ok(&req.id, json!(ok)),
+                    Err(e) => RpcResponse::err(&req.id, e),
+                }
+            }
+
             "setIMEMode" => {
                 let enable = param_bool(&req.params, 0, "enableJapanese").unwrap_or(false);
                 ime::set_ime_mode(enable);

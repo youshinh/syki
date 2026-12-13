@@ -95,6 +95,8 @@
     'saveAsset',
     'importAssetFile',
     'copyPNGToClipboard',
+    'loadImageDrawing',
+    'saveImageDrawing',
     'runCommandFilter',
     'runCommandFilterAsync',
     'cancelCommandFilter',

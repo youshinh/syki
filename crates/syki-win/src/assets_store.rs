@@ -457,6 +457,126 @@ pub fn serve_local_image_route(
     }
 }
 
+const MAX_DRAW_JSON_BYTES: usize = 2 * 1024 * 1024;
+
+fn is_allowed_draw_image_ext(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    matches!(
+        ext.as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico"
+    )
+}
+
+fn resolve_confined_image_sidecar(
+    image_path: &str,
+    active_note_dir: Option<&Path>,
+    app_data_dir: &Path,
+    extra_roots: &[PathBuf],
+) -> Result<PathBuf, String> {
+    let trimmed = image_path.trim();
+    if trimmed.is_empty() || is_disallowed_image_path(trimmed) {
+        return Err("invalid image path".to_string());
+    }
+    let path = Path::new(trimmed);
+    if !is_allowed_draw_image_ext(path) {
+        return Err("unsupported image extension".to_string());
+    }
+
+    let mut allowed_roots = Vec::new();
+    if let Some(note_dir) = active_note_dir {
+        if let Ok(canon) = std::fs::canonicalize(note_dir) {
+            allowed_roots.push(canon);
+        }
+    }
+    if let Ok(canon) = std::fs::canonicalize(app_data_dir.join("assets")) {
+        allowed_roots.push(canon);
+    }
+    for root in extra_roots {
+        if let Ok(canon) = std::fs::canonicalize(root) {
+            if !allowed_roots.iter().any(|r| r == &canon) {
+                allowed_roots.push(canon);
+            }
+        }
+    }
+    if allowed_roots.is_empty() {
+        return Err("no allowed image root".to_string());
+    }
+
+    let candidate = if path.is_absolute() || trimmed.starts_with('/') || trimmed.starts_with('\\') {
+        path.to_path_buf()
+    } else if let Some(note_dir) = active_note_dir {
+        note_dir.join(path)
+    } else {
+        return Err("relative image path requires active note directory".to_string());
+    };
+
+    let canonical_img =
+        std::fs::canonicalize(&candidate).map_err(|_| "image file not found".to_string())?;
+    if !allowed_roots
+        .iter()
+        .any(|root| canonical_img.starts_with(root))
+    {
+        return Err("image path outside allowed roots".to_string());
+    }
+
+    let mut sidecar_os = canonical_img.into_os_string();
+    sidecar_os.push(".draw.json");
+    Ok(PathBuf::from(sidecar_os))
+}
+
+/// Loads the `<image>.draw.json` sidecar if present and within `MAX_DRAW_JSON_BYTES`.
+pub fn load_image_drawing(
+    image_path: &str,
+    active_note_dir: Option<&Path>,
+    app_data_dir: &Path,
+    extra_roots: &[PathBuf],
+) -> Result<Option<String>, String> {
+    let sidecar =
+        resolve_confined_image_sidecar(image_path, active_note_dir, app_data_dir, extra_roots)?;
+    let meta = match std::fs::metadata(&sidecar) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("failed to stat drawing sidecar: {e}")),
+    };
+    if meta.len() > MAX_DRAW_JSON_BYTES as u64 {
+        return Err("drawing sidecar exceeds size limit".to_string());
+    }
+    let text = std::fs::read_to_string(&sidecar)
+        .map_err(|e| format!("failed to read drawing sidecar: {e}"))?;
+    Ok(Some(text))
+}
+
+/// Saves or deletes `<image>.draw.json` sidecar. Empty `json_content` removes the sidecar.
+pub fn save_image_drawing(
+    image_path: &str,
+    json_content: &str,
+    active_note_dir: Option<&Path>,
+    app_data_dir: &Path,
+    extra_roots: &[PathBuf],
+) -> Result<bool, String> {
+    let sidecar =
+        resolve_confined_image_sidecar(image_path, active_note_dir, app_data_dir, extra_roots)?;
+    if json_content.trim().is_empty() {
+        match std::fs::remove_file(&sidecar) {
+            Ok(()) => return Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            Err(e) => return Err(format!("failed to remove drawing sidecar: {e}")),
+        }
+    }
+    if json_content.len() > MAX_DRAW_JSON_BYTES {
+        return Err("drawing JSON exceeds size limit".to_string());
+    }
+    serde_json::from_str::<serde_json::Value>(json_content)
+        .map_err(|e| format!("invalid drawing JSON: {e}"))?;
+    std::fs::write(&sidecar, json_content.as_bytes())
+        .map_err(|e| format!("failed to write drawing sidecar: {e}"))?;
+    Ok(true)
+}
+
 fn percent_decode_utf8(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -1035,5 +1155,93 @@ mod tests {
         assert!(default_store.get(&ids[2]).is_none());
         assert!(default_store.get(&ids[3]).is_some());
         assert!(default_store.get(&ids[34]).is_some());
+    }
+
+    #[test]
+    fn image_drawing_sidecar_roundtrip_and_security() {
+        let base = std::env::temp_dir().join(format!("syki_draw_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let note_dir = base.join("note");
+        let assets_dir = note_dir.join("assets");
+        let app_dir = base.join("app");
+        let outside_dir = base.join("outside");
+        std::fs::create_dir_all(&assets_dir).unwrap();
+        std::fs::create_dir_all(app_dir.join("assets")).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let img_path = assets_dir.join("shot.png");
+        std::fs::write(&img_path, b"PNGDATA").unwrap();
+        let outside_img = outside_dir.join("evil.png");
+        std::fs::write(&outside_img, b"PNGDATA").unwrap();
+
+        let extra_roots: Vec<PathBuf> = Vec::new();
+        // Missing sidecar -> Ok(None)
+        assert_eq!(
+            load_image_drawing("assets/shot.png", Some(&note_dir), &app_dir, &extra_roots).unwrap(),
+            None
+        );
+
+        // Save & load roundtrip
+        let payload = r#"{"version":1,"width":100,"height":80,"shapes":[]}"#;
+        assert!(save_image_drawing(
+            "assets/shot.png",
+            payload,
+            Some(&note_dir),
+            &app_dir,
+            &extra_roots
+        )
+        .unwrap());
+        assert_eq!(
+            load_image_drawing("assets/shot.png", Some(&note_dir), &app_dir, &extra_roots).unwrap(),
+            Some(payload.to_string())
+        );
+
+        // Empty string deletes sidecar
+        assert!(save_image_drawing(
+            "assets/shot.png",
+            "   ",
+            Some(&note_dir),
+            &app_dir,
+            &extra_roots
+        )
+        .unwrap());
+        assert_eq!(
+            load_image_drawing("assets/shot.png", Some(&note_dir), &app_dir, &extra_roots).unwrap(),
+            None
+        );
+
+        // Rejects invalid JSON
+        assert!(save_image_drawing(
+            "assets/shot.png",
+            "{not-json",
+            Some(&note_dir),
+            &app_dir,
+            &extra_roots
+        )
+        .is_err());
+
+        // Rejects traversal, UNC, non-image ext, outside roots
+        assert!(
+            load_image_drawing("../shot.png", Some(&note_dir), &app_dir, &extra_roots).is_err()
+        );
+        assert!(load_image_drawing(
+            "\\\\server\\share\\shot.png",
+            Some(&note_dir),
+            &app_dir,
+            &extra_roots
+        )
+        .is_err());
+        assert!(
+            load_image_drawing("assets/shot.exe", Some(&note_dir), &app_dir, &extra_roots).is_err()
+        );
+        assert!(load_image_drawing(
+            outside_img.to_str().unwrap(),
+            Some(&note_dir),
+            &app_dir,
+            &extra_roots
+        )
+        .is_err());
+
+        let _ = std::fs::remove_dir_all(base);
     }
 }

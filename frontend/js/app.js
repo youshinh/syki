@@ -1505,6 +1505,20 @@
     return tablePreviewLoadingPromise;
   }
 
+  let imageDrawLoadingPromise = null;
+  async function ensureImageDrawLibrary() {
+    if (window.ImageDraw) return;
+    if (imageDrawLoadingPromise) return imageDrawLoadingPromise;
+    imageDrawLoadingPromise = loadScript('js/image_draw.js')
+      .catch((e) => {
+        console.warn('ImageDraw script load error:', e);
+      })
+      .finally(() => {
+        imageDrawLoadingPromise = null;
+      });
+    return imageDrawLoadingPromise;
+  }
+
   let mermaidLoaded = false;
   let mermaidLoadingPromise = null;
   let mermaidAppliedTone = null;
@@ -5373,12 +5387,14 @@
 
     // Resolve local image paths and collect Mermaid blocks ONLY inside newly created/updated sections
     const mermaidJobs = [];
+    const imageDrawRoots = [];
     for (let r = 0; r < dirtyRoots.length; r++) {
       const root = dirtyRoots[r];
       if (!root) continue;
 
       try {
         const imgs = root.querySelectorAll('img');
+        if (imgs.length > 0) imageDrawRoots.push(root);
         imgs.forEach(img => {
           // preview_images.js: decodes the percent-escapes markdown-it puts in `src` (a space in
           // "Application Support", non-ASCII file names) so /api/image gets the real path.
@@ -5386,6 +5402,7 @@
           if (fullPath === null) return;
           // '' is a network path (//host/share/x.png): nothing is requested, the image just stays empty.
           if (fullPath === '') { img.removeAttribute('src'); return; }
+          img.dataset.localImagePath = fullPath;
           img.src = '/api/image?path=' + encodeURIComponent(fullPath);
         });
       } catch (e) {
@@ -5400,6 +5417,28 @@
           mermaidJobs.push({ block: block, root: root, sectionGen: sectionGen });
         });
       }
+    }
+
+    if (imageDrawRoots.length > 0) {
+      ensureImageDrawLibrary().then(() => {
+        if (!window.ImageDraw || typeof window.ImageDraw.enhancePreviewImages !== 'function') return;
+        const drawHelpers = {
+          t: t,
+          loadImageDrawing: (p) => (window.backend && typeof window.backend.loadImageDrawing === 'function')
+            ? window.backend.loadImageDrawing(p)
+            : Promise.resolve(null),
+          saveImageDrawing: (p, j) => (window.backend && typeof window.backend.saveImageDrawing === 'function')
+            ? window.backend.saveImageDrawing(p, j)
+            : Promise.resolve(false),
+          copyCanvasToClipboard: writeCanvasPngToClipboard,
+          showToast: (msg) => showMessage(msg, 2500)
+        };
+        for (let i = 0; i < imageDrawRoots.length; i++) {
+          if (imageDrawRoots[i].isConnected) {
+            window.ImageDraw.enhancePreviewImages(imageDrawRoots[i], drawHelpers);
+          }
+        }
+      });
     }
 
     let paneFocusRestoreSeq = 0;
