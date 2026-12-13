@@ -30,16 +30,6 @@ An instant, featherweight Markdown scratchpad for Windows. &nbsp;[日本語](REA
 
 ---
 
-### Features
-
-- **Instant Capture** — screen grab, WASAPI + STT, OCR
-- **Markdown Studio** — Split tabs, IME Guardian, Mermaid
-- **Hybrid Search** — Full-text + `mmap` semantic search
-- **Hybrid AI** — Rewrite, autocomplete, OCR, PII
-- **CLI & Extensibility** — `syki-cli` pipes, `user.css` JS plugins
-
----
-
 ### Quick Start
 
 1. **Run:** Download `syki-*.zip` from [Releases](https://github.com/youshinh/syki/releases/latest), then launch `syki.exe`.
