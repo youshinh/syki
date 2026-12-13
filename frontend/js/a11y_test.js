@@ -1595,4 +1595,154 @@ console.log('a11y_test: all assertions passed');
   console.log('PASS: Status overflow popover role, bindPopover dialog normalization, and toggle/group labels verified.');
 }
 
-console.log('a11y_test: all assertions passed');
+// 16. Ask Bar progress bar accessible names and Diagram mode missing-model status announcements
+{
+  const indexHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
+
+  const diagramBarMatch = indexHtml.match(/<progress\b[^>]*\bid="inline-prompt-diagram-bar"[^>]*>/);
+  assert.ok(diagramBarMatch, 'Missing #inline-prompt-diagram-bar in frontend/index.html');
+  assert.match(diagramBarMatch[0], /\baria-label="Diagram model download progress"/, '#inline-prompt-diagram-bar must declare static aria-label');
+  assert.match(diagramBarMatch[0], /\bdata-i18n-aria-label="sykiDiagramInstallProgressLabel"/, '#inline-prompt-diagram-bar must declare data-i18n-aria-label');
+  assert.match(diagramBarMatch[0], /\baria-describedby="inline-prompt-diagram-status"/, '#inline-prompt-diagram-bar must declare aria-describedby="inline-prompt-diagram-status"');
+
+  const liteBarMatch = indexHtml.match(/<progress\b[^>]*\bid="inline-prompt-lite-bar"[^>]*>/);
+  assert.ok(liteBarMatch, 'Missing #inline-prompt-lite-bar in frontend/index.html');
+  assert.match(liteBarMatch[0], /\baria-label="syki-lite download progress"/, '#inline-prompt-lite-bar must declare static aria-label');
+  assert.match(liteBarMatch[0], /\bdata-i18n-aria-label="aiChoiceLiteProgressLabel"/, '#inline-prompt-lite-bar must declare data-i18n-aria-label');
+  assert.match(liteBarMatch[0], /\baria-describedby="inline-prompt-lite-status"/, '#inline-prompt-lite-bar must declare aria-describedby="inline-prompt-lite-status"');
+
+  // Both i18n keys exist in EN and JA
+  for (const key of ['sykiDiagramInstallProgressLabel', 'aiChoiceLiteProgressLabel']) {
+    assert.ok(typeof I18N.en[key] === 'string' && I18N.en[key].length > 0, `Missing EN key ${key}`);
+    assert.ok(typeof I18N.ja[key] === 'string' && I18N.ja[key].length > 0, `Missing JA key ${key}`);
+  }
+
+  // #inline-prompt-diagram-setup keeps role="group" without aria-live
+  const diagramSetupMatch = indexHtml.match(/<div\b[^>]*\bid="inline-prompt-diagram-setup"[^>]*>/);
+  assert.ok(diagramSetupMatch, 'Missing #inline-prompt-diagram-setup in frontend/index.html');
+  assert.match(diagramSetupMatch[0], /\brole="group"/, '#inline-prompt-diagram-setup must keep role="group"');
+  assert.match(diagramSetupMatch[0], /\baria-labelledby="inline-prompt-diagram-setup-text"/, '#inline-prompt-diagram-setup must keep aria-labelledby');
+  assert.ok(!/\baria-live=/.test(diagramSetupMatch[0]), '#inline-prompt-diagram-setup must not set aria-live on the group container');
+
+  // Verify translateDomSubtree localizes both progress bar aria-labels across EN/JA switches
+  const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+  const transStart = appSrc.indexOf('  function translateDomSubtree(root, skipTitles) {');
+  const transEnd = appSrc.indexOf('\n  let deferredModalI18nPending', transStart);
+  assert.ok(transStart > 0 && transEnd > transStart, 'should locate translateDomSubtree in app.js');
+  let lang = 'en';
+  const transCtx = { t: (k) => (I18N[lang] && I18N[lang][k]) || k };
+  vm.runInNewContext(appSrc.slice(transStart, transEnd) + '\nthis.translateDomSubtree = translateDomSubtree;', transCtx);
+
+  const mkProgress = (key, initial) => {
+    const map = { 'data-i18n-aria-label': key, 'aria-label': initial };
+    return {
+      getAttribute: (k) => (k in map ? map[k] : null),
+      setAttribute: (k, v) => { map[k] = String(v); },
+      querySelectorAll: () => [],
+    };
+  };
+  const diagBarEl = mkProgress('sykiDiagramInstallProgressLabel', I18N.en.sykiDiagramInstallProgressLabel);
+  const liteBarEl = mkProgress('aiChoiceLiteProgressLabel', I18N.en.aiChoiceLiteProgressLabel);
+  const fakeRoot = {
+    querySelectorAll: (sel) => (sel === '[data-i18n-aria-label]' ? [diagBarEl, liteBarEl] : []),
+  };
+  lang = 'ja';
+  transCtx.translateDomSubtree(fakeRoot, false);
+  assert.strictEqual(diagBarEl.getAttribute('aria-label'), I18N.ja.sykiDiagramInstallProgressLabel);
+  assert.strictEqual(liteBarEl.getAttribute('aria-label'), I18N.ja.aiChoiceLiteProgressLabel);
+  lang = 'en';
+  transCtx.translateDomSubtree(fakeRoot, false);
+  assert.strictEqual(diagBarEl.getAttribute('aria-label'), I18N.en.sykiDiagramInstallProgressLabel);
+  assert.strictEqual(liteBarEl.getAttribute('aria-label'), I18N.en.aiChoiceLiteProgressLabel);
+
+  // Extract and exercise the #btn-inline-diagram-mode click handler from app.js
+  const clickStart = appSrc.indexOf('  if (btnInlineDiagramMode) {');
+  const clickEnd = appSrc.indexOf('\n  function setInlineDiagramInstallUi(opts) {', clickStart);
+  assert.ok(clickStart > 0 && clickEnd > clickStart, 'should locate #btn-inline-diagram-mode click handler in app.js');
+  const clickHandlerSrc = appSrc.slice(clickStart, clickEnd);
+
+  function createDiagramToggleHarness(opts) {
+    let clickFn = null;
+    const announcements = [];
+    const messages = [];
+    let syncCalls = 0;
+    const promptCtx = Object.assign({ mode: 'ask', diagramMode: false, onSubmit: null }, opts.ctx || {});
+    const sandbox = {
+      btnInlineDiagramMode: {
+        addEventListener(type, fn) {
+          if (type === 'click') clickFn = fn;
+        }
+      },
+      currentInlinePromptContext: promptCtx,
+      diagramModelInstalled: opts.initialInstalled !== undefined ? opts.initialInstalled : null,
+      diagramDownloading: !!opts.diagramDownloading,
+      t: (k) => (I18N.en[k] || k),
+      setInlineDiagramInstallUi: () => {},
+      syncInlinePromptDiagramState: () => { syncCalls++; },
+      showMessage: (msg) => { messages.push(msg); },
+      checkDiagramModelInstalled: async () => {
+        if (typeof opts.onCheck === 'function') {
+          await opts.onCheck(sandbox);
+        } else {
+          sandbox.diagramModelInstalled = opts.resolvedInstalled;
+        }
+      },
+      window: opts.omitA11y ? {} : {
+        A11y: {
+          announce(msg, politeness) {
+            announcements.push({ msg, politeness });
+          }
+        }
+      }
+    };
+    vm.runInNewContext(clickHandlerSrc, sandbox);
+    assert.strictEqual(typeof clickFn, 'function', 'click listener must be registered on #btn-inline-diagram-mode');
+    return { clickFn, announcements, messages, sandbox, getSyncCalls: () => syncCalls };
+  }
+
+  (async () => {
+    // Missing model -> announces setup text once with polite priority
+    const missing = createDiagramToggleHarness({ initialInstalled: null, resolvedInstalled: false, diagramDownloading: false });
+    await missing.clickFn();
+    assert.deepStrictEqual(missing.announcements, [
+      { msg: I18N.en.sykiDiagramInlineSetupText, politeness: 'polite' }
+    ], 'toggling Diagram mode without a model must announce setup text once with polite priority');
+    assert.strictEqual(missing.getSyncCalls(), 2);
+
+    // Installed model -> no missing-model announcement
+    const installed = createDiagramToggleHarness({ initialInstalled: null, resolvedInstalled: true, diagramDownloading: false });
+    await installed.clickFn();
+    assert.deepStrictEqual(installed.announcements, [], 'installed model must not trigger missing-model announcement');
+
+    // Downloading in progress -> no missing-model announcement
+    const downloading = createDiagramToggleHarness({ initialInstalled: false, resolvedInstalled: false, diagramDownloading: true });
+    await downloading.clickFn();
+    assert.deepStrictEqual(downloading.announcements, [], 'active download must not trigger missing-model announcement');
+
+    // Unchecked / null after check -> no false announcement
+    const unchecked = createDiagramToggleHarness({ initialInstalled: null, resolvedInstalled: null, diagramDownloading: false });
+    await unchecked.clickFn();
+    assert.deepStrictEqual(unchecked.announcements, [], 'null model status must not trigger missing-model announcement');
+
+    // Context closed while checkDiagramModelInstalled is awaiting -> no announcement
+    const closedMidCheck = createDiagramToggleHarness({
+      initialInstalled: null,
+      onCheck: async (sb) => {
+        sb.diagramModelInstalled = false;
+        sb.currentInlinePromptContext = null;
+      }
+    });
+    await closedMidCheck.clickFn();
+    assert.deepStrictEqual(closedMidCheck.announcements, [], 'closing Ask Bar mid-check must suppress announcement');
+
+    // Missing window.A11y -> does not throw
+    const noA11y = createDiagramToggleHarness({ initialInstalled: null, resolvedInstalled: false, omitA11y: true });
+    await noA11y.clickFn();
+
+    console.log('PASS: Ask Bar progress bar ARIA labels and Diagram mode missing-model announcements verified.');
+    console.log('a11y_test: all assertions passed');
+  })().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}
