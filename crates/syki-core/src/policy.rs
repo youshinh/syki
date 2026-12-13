@@ -470,7 +470,32 @@ const DANGEROUS_SHELL_INTERPRETERS: &[&str] = &[
     "cscript.exe",
     "mshta",
     "mshta.exe",
+    "sh",
+    "sh.exe",
+    "bash",
+    "bash.exe",
+    "zsh",
+    "zsh.exe",
+    "dash",
+    "dash.exe",
+    "fish",
+    "fish.exe",
 ];
+
+fn is_high_risk_permission(perm: &str) -> bool {
+    let trimmed = perm.trim();
+    trimmed == "pty" || trimmed.starts_with("shell:")
+}
+
+fn has_dangerous_exec_arg(args: &[String]) -> bool {
+    args.iter().any(|arg| {
+        let lower = arg.trim().to_ascii_lowercase();
+        matches!(
+            lower.as_str(),
+            "-c" | "/c" | "-enc" | "-encodedcommand" | "--eval" | "-e"
+        )
+    })
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -688,14 +713,17 @@ impl PolicyDecisionEngine {
                 "plugin SHA-256 matches trusted registry entry",
                 id,
             ),
-            Some(_) if self.registry.dev_mode_plugins.contains(id) => self.record(
-                PolicyVerdict::Allow,
-                "plugin.load.dev_mode_hash_changed",
-                format!(
-                    "initially trusted plugin changed hash under dev mode (sha256={actual_hash})"
-                ),
-                id,
-            ),
+            Some(_) if self.registry.dev_mode_plugins.contains(id) => {
+                self.strip_high_risk_permissions(id);
+                self.record(
+                    PolicyVerdict::Allow,
+                    "plugin.load.dev_mode_hash_changed",
+                    format!(
+                        "initially trusted plugin changed hash under dev mode (sha256={actual_hash}); high-risk permissions revoked"
+                    ),
+                    id,
+                )
+            }
             Some(trusted_hash) => {
                 let old_hash = trusted_hash.clone();
                 // Invalidate previously granted permissions when the plugin SHA-256 changes.
@@ -759,14 +787,17 @@ impl PolicyDecisionEngine {
                 "reloaded plugin SHA-256 matches trusted registry entry",
                 id,
             ),
-            Some(_) if self.registry.dev_mode_plugins.contains(id) => self.record(
-                PolicyVerdict::Allow,
-                "plugin.reload.dev_mode_allowed",
-                format!(
-                    "reloaded plugin hash changed under dev mode for initially trusted plugin (sha256={actual_hash})"
-                ),
-                id,
-            ),
+            Some(_) if self.registry.dev_mode_plugins.contains(id) => {
+                self.strip_high_risk_permissions(id);
+                self.record(
+                    PolicyVerdict::Allow,
+                    "plugin.reload.dev_mode_allowed",
+                    format!(
+                        "reloaded plugin hash changed under dev mode for initially trusted plugin (sha256={actual_hash}); high-risk permissions revoked"
+                    ),
+                    id,
+                )
+            }
             Some(trusted_hash) => {
                 let old_hash = trusted_hash.clone();
                 // Invalidate previously granted permissions when the reloaded plugin SHA-256 changes.
@@ -791,6 +822,14 @@ impl PolicyDecisionEngine {
                 "exec.invalid_program",
                 "program path is empty or contains NUL byte",
                 program,
+            );
+        }
+        if args.iter().any(|arg| arg.contains('\0')) {
+            return self.record(
+                PolicyVerdict::Deny,
+                "exec.invalid_args",
+                "program arguments must not contain NUL byte",
+                trimmed,
             );
         }
 
@@ -823,6 +862,16 @@ impl PolicyDecisionEngine {
                     PolicyVerdict::Deny,
                     "exec.denied_shell",
                     format!("dangerous shell interpreter '{basename_lower}' is denied by default"),
+                    trimmed,
+                );
+            }
+            if has_dangerous_exec_arg(args) {
+                return self.record(
+                    PolicyVerdict::Deny,
+                    "exec.denied_dangerous_args",
+                    format!(
+                        "unapproved executable '{basename_lower}' invoked with dangerous shell/eval argument"
+                    ),
                     trimmed,
                 );
             }
@@ -862,6 +911,17 @@ impl PolicyDecisionEngine {
                 PolicyVerdict::Allow,
                 "exec.allowed",
                 format!("program is in allowlist ({} args)", args.len()),
+                trimmed,
+            );
+        }
+
+        if has_dangerous_exec_arg(args) {
+            return self.record(
+                PolicyVerdict::Deny,
+                "exec.denied_dangerous_args",
+                format!(
+                    "unapproved program '{basename_lower}' invoked with dangerous shell/eval argument"
+                ),
                 trimmed,
             );
         }
@@ -938,6 +998,96 @@ impl PolicyDecisionEngine {
             "trusted plugin command explicitly opted in to expose_rpc",
             subject,
         )
+    }
+
+    /// Evaluates an RPC plugin command invocation while verifying runtime SHA-256
+    /// integrity and optional capability permission requirements.
+    pub fn evaluate_rpc_plugin_run_verified(
+        &mut self,
+        plugin_id: &str,
+        command_id: &str,
+        expose_rpc: bool,
+        actual_hash: &str,
+        required_permission: Option<&str>,
+    ) -> PolicyDecision {
+        let id = plugin_id.trim();
+        let cmd = command_id.trim();
+        let hash = actual_hash.trim();
+        let subject = format!("{id}:{cmd}");
+
+        if !expose_rpc {
+            return self.record(
+                PolicyVerdict::Deny,
+                "rpc.plugin_run.not_exposed",
+                "plugin command does not opt in to expose_rpc",
+                subject,
+            );
+        }
+
+        if id.is_empty() || cmd.is_empty() {
+            return self.record(
+                PolicyVerdict::Deny,
+                "rpc.plugin_run.invalid_target",
+                "plugin_id and command_id must not be empty",
+                subject,
+            );
+        }
+
+        if hash.is_empty() {
+            return self.record(
+                PolicyVerdict::Deny,
+                "rpc.plugin_run.invalid_hash",
+                "plugin SHA-256 digest must not be empty",
+                subject,
+            );
+        }
+
+        let Some(trusted_hash) = self.registry.plugins.get(id) else {
+            return self.record(
+                PolicyVerdict::Deny,
+                "rpc.plugin_run.untrusted_plugin",
+                "untrusted plugin cannot be invoked via RPC",
+                subject,
+            );
+        };
+
+        if !trusted_hash.eq_ignore_ascii_case(hash) {
+            return self.record(
+                PolicyVerdict::Deny,
+                "rpc.plugin_run.hash_mismatch",
+                "plugin SHA-256 does not match trusted registry entry",
+                subject,
+            );
+        }
+
+        if let Some(perm) = required_permission.map(str::trim).filter(|p| !p.is_empty()) {
+            let has_perm = self
+                .registry
+                .granted_permissions(id)
+                .iter()
+                .any(|granted| granted == perm);
+            if !has_perm {
+                return self.record(
+                    PolicyVerdict::Deny,
+                    "rpc.plugin_run.missing_permission",
+                    format!("plugin lacks required permission '{perm}'"),
+                    subject,
+                );
+            }
+        }
+
+        self.record(
+            PolicyVerdict::Allow,
+            "rpc.plugin_run.allowed",
+            "trusted plugin command verified hash, permission, and expose_rpc",
+            subject,
+        )
+    }
+
+    fn strip_high_risk_permissions(&mut self, plugin_id: &str) {
+        if let Some(perms) = self.registry.plugin_permissions.get_mut(plugin_id) {
+            perms.retain(|p| !is_high_risk_permission(p));
+        }
     }
 
     pub fn approve_plugin(&mut self, plugin_id: &str, sha256_hex: &str) {
@@ -1737,5 +1887,73 @@ export default {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn posix_shells_and_dangerous_args_are_denied() {
+        let mut engine = PolicyDecisionEngine::new(TrustRegistry::default());
+        for shell in ["sh", "bash", "zsh", "dash", "fish", "/bin/bash"] {
+            let d = engine.evaluate_program_exec(shell, &["-c".into(), "id".into()]);
+            assert_eq!(d.verdict, PolicyVerdict::Deny, "expected Deny for {shell}");
+        }
+
+        let nul_arg = engine.evaluate_program_exec("git", &["status\0".into()]);
+        assert_eq!(nul_arg.verdict, PolicyVerdict::Deny);
+        assert_eq!(nul_arg.rule_id, "exec.invalid_args");
+
+        let dangerous_arg =
+            engine.evaluate_program_exec("python", &["-c".into(), "print(1)".into()]);
+        assert_eq!(dangerous_arg.verdict, PolicyVerdict::Deny);
+        assert_eq!(dangerous_arg.rule_id, "exec.denied_dangerous_args");
+
+        engine.approve_program("git");
+        let approved_git =
+            engine.evaluate_program_exec("git", &["-c".into(), "core.autocrlf=false".into()]);
+        assert_eq!(approved_git.verdict, PolicyVerdict::Allow);
+    }
+
+    #[test]
+    fn dev_mode_hash_change_revokes_high_risk_permissions() {
+        let mut engine = PolicyDecisionEngine::new(TrustRegistry::default());
+        let h1 = PolicyDecisionEngine::sha256_hex(b"v1");
+        let h2 = PolicyDecisionEngine::sha256_hex(b"v2");
+        engine.approve_plugin_with_permissions(
+            "demo.plugin",
+            &h1,
+            &["llm".into(), "pty".into(), "shell:git".into()],
+        );
+        assert!(engine.set_dev_mode("demo.plugin", true));
+
+        let reload = engine.evaluate_plugin_reload_digest("demo.plugin", &h2);
+        assert_eq!(reload.verdict, PolicyVerdict::Allow);
+        let remaining = engine.registry().granted_permissions("demo.plugin");
+        assert_eq!(remaining, vec!["llm".to_string()]);
+    }
+
+    #[test]
+    fn rpc_verified_checks_hash_and_required_permission() {
+        let mut engine = PolicyDecisionEngine::new(TrustRegistry::default());
+        let h1 = PolicyDecisionEngine::sha256_hex(b"v1");
+        let h2 = PolicyDecisionEngine::sha256_hex(b"v2");
+        engine.approve_plugin_with_permissions("p1", &h1, &["llm".into()]);
+
+        assert_eq!(
+            engine
+                .evaluate_rpc_plugin_run_verified("p1", "cmd", true, &h2, Some("llm"))
+                .verdict,
+            PolicyVerdict::Deny
+        );
+        assert_eq!(
+            engine
+                .evaluate_rpc_plugin_run_verified("p1", "cmd", true, &h1, Some("pty"))
+                .verdict,
+            PolicyVerdict::Deny
+        );
+        assert_eq!(
+            engine
+                .evaluate_rpc_plugin_run_verified("p1", "cmd", true, &h1, Some("llm"))
+                .verdict,
+            PolicyVerdict::Allow
+        );
     }
 }
