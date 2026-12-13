@@ -499,7 +499,7 @@ const I18N = {
     sectionBasicGeneral: "Basic Settings (Look, Language, Save)",
     sectionAppearanceAdvanced: "Advanced: Window, Display & Startup",
     sectionEditor: "Editor & Typing",
-    sectionAIAdvanced: "Advanced: System Prompt, Inheritance & History",
+    sectionAIAdvanced: "Advanced: Inheritance, Prompts & History",
     // About syki::sok, the Help menu, the update check and the cloud consent line (UX review I1, I2, I3)
     sectionUpdatesPrivacy: "Updates & Privacy",
     checkUpdatesLabel: "Check for updates at start-up",
@@ -2055,7 +2055,7 @@ const I18N = {
     sectionBasicGeneral: "基本設定（外観・言語・保存）",
     sectionAppearanceAdvanced: "詳細設定：ウィンドウ・表示・起動",
     sectionEditor: "エディタ & 入力",
-    sectionAIAdvanced: "詳細設定：システムプロンプト・接続継承・書き換え履歴",
+    sectionAIAdvanced: "詳細設定：接続継承・プロンプト・書き換え履歴",
     // syki::sok について、ヘルプメニュー、更新の確認、クラウド送信の同意（UX レビュー I1、I2、I3）
     sectionUpdatesPrivacy: "更新とプライバシー",
     checkUpdatesLabel: "起動時に更新を確認する",
