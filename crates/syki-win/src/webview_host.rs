@@ -407,7 +407,11 @@ fn spawn_rpc_workers(
                     Err(_) => break,
                 }
             };
-            let reply_json = serialize_rpc_response(&rpc(&req));
+            let resp = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rpc(&req))) {
+                Ok(r) => r,
+                Err(_) => RpcResponse::err(&req.id, "internal rpc error"),
+            };
+            let reply_json = serialize_rpc_response(&resp);
             q.lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .push_back(reply_json);

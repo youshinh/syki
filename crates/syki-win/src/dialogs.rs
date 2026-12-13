@@ -6,9 +6,10 @@ use std::process::Command;
 
 use crate::ui_locale::UiLocale;
 use windows::core::{w, HRESULT, HSTRING, PCWSTR};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, RPC_E_CHANGED_MODE};
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
 };
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
@@ -37,24 +38,73 @@ pub fn validate_external_url(url: &str) -> Result<&str, String> {
     }
 }
 
+/// Runs `f` on a thread initialized for Single-Threaded Apartment (STA) COM, as required by
+/// `ShellExecuteW` and Windows shell handlers. If the current thread is already initialized in an
+/// incompatible COM mode (`RPC_E_CHANGED_MODE`), falls back to a dedicated STA worker thread.
+fn run_with_sta_com<T, F>(f: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+    if hr.is_ok() {
+        struct ComGuard;
+        impl Drop for ComGuard {
+            fn drop(&mut self) {
+                unsafe { CoUninitialize() };
+            }
+        }
+        let _guard = ComGuard;
+        return f();
+    }
+    if hr == RPC_E_CHANGED_MODE {
+        return std::thread::spawn(move || {
+            let sub_hr =
+                unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+            struct SubGuard(bool);
+            impl Drop for SubGuard {
+                fn drop(&mut self) {
+                    if self.0 {
+                        unsafe { CoUninitialize() };
+                    }
+                }
+            }
+            let _guard = SubGuard(sub_hr.is_ok());
+            f()
+        })
+        .join()
+        .map_err(|_| "STA shell helper thread panicked".to_string())?;
+    }
+    Err(format!("CoInitializeEx failed: {hr:?}"))
+}
+
+fn is_unc_canonical_path(canon_str: &str) -> bool {
+    canon_str
+        .as_bytes()
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(br"\\?\UNC\"))
+}
+
 /// Opens a validated external URL via Win32 `ShellExecuteW`.
 pub fn open_external_url(url: &str) -> Result<(), String> {
-    let valid = validate_external_url(url)?;
-    let url_h = HSTRING::from(valid);
-    let res = unsafe {
-        ShellExecuteW(
-            None,
-            w!("open"),
-            &url_h,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        )
-    };
-    if (res.0 as isize) <= 32 {
-        return Err(format!("ShellExecuteW failed with code {}", res.0 as isize));
-    }
-    Ok(())
+    let valid = validate_external_url(url)?.to_string();
+    run_with_sta_com(move || {
+        let url_h = HSTRING::from(valid);
+        let res = unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                &url_h,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if (res.0 as isize) <= 32 {
+            return Err(format!("ShellExecuteW failed with code {}", res.0 as isize));
+        }
+        Ok(())
+    })
 }
 
 const BLOCKED_OPEN_EXTENSIONS: &[&str] = &[
@@ -168,7 +218,7 @@ pub fn open_path_in_shell(path: &Path) -> Result<(), String> {
     if !path.is_dir() {
         if let Ok(canon) = std::fs::canonicalize(path) {
             let canon_str = canon.to_string_lossy().replace('/', "\\");
-            if canon_str.len() >= 8 && canon_str[..8].eq_ignore_ascii_case(r"\\?\UNC\") {
+            if is_unc_canonical_path(&canon_str) {
                 return Err(format!(
                     "refused to open network path target: {}",
                     path.display()
@@ -182,21 +232,24 @@ pub fn open_path_in_shell(path: &Path) -> Result<(), String> {
             }
         }
     }
-    let path_h = HSTRING::from(path.as_os_str());
-    let res = unsafe {
-        ShellExecuteW(
-            None,
-            w!("open"),
-            &path_h,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        )
-    };
-    if (res.0 as isize) <= 32 {
-        return Err(format!("ShellExecuteW failed with code {}", res.0 as isize));
-    }
-    Ok(())
+    let path_owned = path.to_path_buf();
+    run_with_sta_com(move || {
+        let path_h = HSTRING::from(path_owned.as_os_str());
+        let res = unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                &path_h,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if (res.0 as isize) <= 32 {
+            return Err(format!("ShellExecuteW failed with code {}", res.0 as isize));
+        }
+        Ok(())
+    })
 }
 
 /// Reveals a file in Windows Explorer (`/select,<path>`), or opens its parent folder if missing.
@@ -639,6 +692,14 @@ mod tests {
         assert!(reveal_in_explorer(Path::new(r"\\127.0.0.1\share\marker.txt")).is_err());
         assert!(reveal_in_explorer(Path::new("//127.0.0.1/share/marker.txt")).is_err());
         assert!(reveal_in_explorer(Path::new(r"\\.\pipe\test")).is_err());
+    }
+
+    #[test]
+    fn is_unc_canonical_path_handles_non_ascii_drive_root_without_panic() {
+        assert!(!is_unc_canonical_path(r"\\?\C:\履歴\history\test.md"));
+        assert!(!is_unc_canonical_path(r"\\?\D:\あ"));
+        assert!(is_unc_canonical_path(r"\\?\UNC\server\share\note.md"));
+        assert!(is_unc_canonical_path(r"\\?\unc\server\share\note.md"));
     }
 
     #[test]

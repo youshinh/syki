@@ -130,14 +130,18 @@ pub fn classify_rpc_lane(method: &str) -> RpcLane {
         | "printPreview"
         | "printSavePdf"
         | "printSystem"
-        // Blocking terminal startup, Git worktree, recursive folder scan, and asset writes (7)
+        // Blocking terminal startup, Git worktree, recursive folder scan, shell open/reveal, and asset writes (11)
         | "ptyStart"
         | "ptyStartWithOptions"
         | "ptyLaunchElevated"
         | "ptyPrepareWorktree"
         | "scanFolderFiles"
         | "saveAsset"
-        | "importAssetFile" => RpcLane::Blocking,
+        | "importAssetFile"
+        | "openPath"
+        | "openExternal"
+        | "revealPath"
+        | "showInFileExplorer" => RpcLane::Blocking,
         _ => RpcLane::Fast,
     }
 }
@@ -5329,7 +5333,7 @@ mod tests {
             "printPreview",
             "printSavePdf",
             "printSystem",
-            // Blocking terminal startup, Git worktree, recursive folder scan, and asset writes (7)
+            // Blocking terminal startup, Git worktree, recursive folder scan, shell open/reveal, and asset writes (11)
             "ptyStart",
             "ptyStartWithOptions",
             "ptyLaunchElevated",
@@ -5337,8 +5341,12 @@ mod tests {
             "scanFolderFiles",
             "saveAsset",
             "importAssetFile",
+            "openPath",
+            "openExternal",
+            "revealPath",
+            "showInFileExplorer",
         ];
-        assert_eq!(blocking_methods.len(), 25);
+        assert_eq!(blocking_methods.len(), 29);
         for method in blocking_methods {
             assert_eq!(
                 classify_rpc_lane(method),
