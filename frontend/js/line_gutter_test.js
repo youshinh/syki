@@ -645,4 +645,250 @@ function withMockCanvasDom(opts, fn) {
   });
 })();
 
+// ---- binary-searched diffChangedRange, sparse checkpoints & monospace asciiUnits ---------------
+
+(function testDiffChangedRangeLargeTextAndSignature() {
+  assert.strictEqual(LG.diffChangedRange.length, 3, 'diffChangedRange keeps its 3-argument signature');
+
+  // Build a large (~20KB, 400 lines) note so binary search exercises multiple halvings.
+  const lines = Array.from({ length: 400 }, (_, i) => `line-${String(i).padStart(4, '0')}: ` + 'x'.repeat(35));
+  const base = lines.join('\n');
+
+  // Identical text
+  const same = LG.diffChangedRange(base, base, lines.length);
+  assert.strictEqual(same.startLine, lines.length - 1);
+  assert.strictEqual(same.prevChangedLines, 1);
+  assert.strictEqual(same.suffixLineCount, 0);
+
+  // Edit at very start (char 0)
+  const editStartText = 'Z' + base.slice(1);
+  const dStart = LG.diffChangedRange(base, editStartText, lines.length);
+  assert.strictEqual(dStart.startLine, 0);
+  assert.strictEqual(dStart.prevChangedLines, 1);
+  assert.strictEqual(dStart.suffixLineCount, lines.length - 1);
+  assert.strictEqual(editStartText.slice(dStart.editStart, dStart.nextEditEnd), 'Z' + lines[0].slice(1));
+
+  // Edit in the middle (line 200)
+  const midLines = lines.slice();
+  midLines[200] = midLines[200] + '!';
+  const midText = midLines.join('\n');
+  const dMid = LG.diffChangedRange(base, midText, lines.length);
+  assert.strictEqual(dMid.startLine, 200);
+  assert.strictEqual(dMid.prevChangedLines, 1);
+  assert.strictEqual(dMid.suffixStartPrev, 201);
+  assert.strictEqual(dMid.suffixLineCount, lines.length - 201);
+  assert.strictEqual(midText.slice(dMid.editStart, dMid.nextEditEnd), midLines[200]);
+
+  // Edit at the very end (last char)
+  const endText = base + '?';
+  const dEnd = LG.diffChangedRange(base, endText, lines.length);
+  assert.strictEqual(dEnd.startLine, lines.length - 1);
+  assert.strictEqual(dEnd.prevChangedLines, 1);
+  assert.strictEqual(dEnd.suffixLineCount, 0);
+  assert.strictEqual(endText.slice(dEnd.editStart, dEnd.nextEditEnd), lines[lines.length - 1] + '?');
+
+  // Newline insertion at line 256 (checkpoint boundary)
+  const insLines = lines.slice();
+  insLines[256] = 'partA\npartB';
+  const insText = insLines.join('\n');
+  const dIns = LG.diffChangedRange(base, insText, lines.length);
+  assert.strictEqual(dIns.startLine, 256);
+  assert.strictEqual(dIns.prevChangedLines, 1);
+  assert.strictEqual(dIns.suffixLineCount, lines.length - 257);
+  assert.strictEqual(insText.slice(dIns.editStart, dIns.nextEditEnd), 'partA\npartB');
+})();
+
+(function testFindLongLinesAsciiUnitsThresholdAndFallbacks() {
+  // units = 14, asciiUnits = 24
+  const ascii14 = 'a'.repeat(14);
+  const ascii20 = 'b'.repeat(20); // between units and asciiUnits -> skipped
+  const ascii24 = 'c'.repeat(24); // exact asciiUnits boundary -> skipped
+  const ascii25 = 'd'.repeat(25); // asciiUnits + 1 -> flagged
+  const cjk16 = 'あ'.repeat(16);  // non-ASCII between units and asciiUnits -> falls back to units -> flagged
+  const latin18 = 'a'.repeat(17) + 'é'; // charCode >= 128 -> falls back to units -> flagged
+  const tab15 = '\t' + 'e'.repeat(12);  // tab + 12 = 16 units > 14, <= 24 -> falls back to units -> flagged
+  const bismillah = String.fromCharCode(0xFDFD);
+  const wideLine = bismillah.repeat(3); // 3 + 3*7 = 24 units > 14 -> non-ASCII + WIDE_CHARS -> flagged
+
+  const text = [ascii14, ascii20, ascii24, ascii25, cjk16, latin18, tab15, wideLine].join('\n');
+  const r = LG.findLongLines(text, 14, 4, 24);
+  assert.strictEqual(r.lines, 8);
+  assert.deepStrictEqual(
+    r.long.map((l) => l.i),
+    [3, 4, 5, 6, 7],
+    'skips pure-ASCII tab-free lines <= asciiUnits, flags asciiUnits+1, CJK, non-ASCII, tabs, and WIDE_CHARS'
+  );
+
+  // Omitting asciiUnits (or passing <= units) preserves original 1-em behavior
+  const rDefault = LG.findLongLines(text, 14, 4);
+  assert.deepStrictEqual(rDefault.long.map((l) => l.i), [1, 2, 3, 4, 5, 6, 7]);
+  const rEqual = LG.findLongLines(text, 14, 4, 14);
+  assert.deepStrictEqual(rEqual.long.map((l) => l.i), [1, 2, 3, 4, 5, 6, 7]);
+})();
+
+(function testRowsForMonospaceAsciiSkipAndProportionalFallback() {
+  // width = 200px, fontSize = 14px -> units = 14.
+  // Monospace mock: spaceWidth = 8px -> asciiUnits = floor((200 - 2) / 8) = 24.
+  withMockCanvasDom({}, (env) => {
+    // All lines are pure-ASCII <= 24 chars (between 14 and 24) -> rowsFor returns null (no wrap).
+    const edUnwrapped = {
+      value: ['a'.repeat(20), 'b'.repeat(24)].join('\n'),
+      style: { fontSize: '14px' },
+      clientWidth: 200
+    };
+    assert.strictEqual(LG.rowsFor(edUnwrapped), null, 'pure-ASCII lines <= asciiUnits do not trigger wrap measurement');
+    assert.strictEqual(env.getBcrCalls(), 0);
+
+    // Boundary: 25 chars (asciiUnits + 1) wraps into 2 rows (25 * 8 = 200px; 26 * 8 = 208px > 200px).
+    const edBoundary = {
+      value: ['a'.repeat(24), 'b'.repeat(26), 'あ'.repeat(16)].join('\n'),
+      style: { fontSize: '14px' },
+      clientWidth: 200
+    };
+    const r = LG.rowsFor(edBoundary);
+    assert.deepStrictEqual(Array.from(r), [1, 2, 2], 'boundary ASCII line (26 chars) and CJK line (16 chars) both wrap accurately');
+    assert.strictEqual(env.getBcrCalls(), 0);
+
+    // Non-zero letterSpacing disables asciiUnits fast-path and falls back to units (14).
+    const prevGcs = global.getComputedStyle;
+    global.getComputedStyle = () => ({
+      ...prevGcs(),
+      letterSpacing: '2px'
+    });
+    const edSpaced = {
+      value: 'a'.repeat(20),
+      style: { fontSize: '14px' },
+      clientWidth: 200
+    };
+    const rSpaced = LG.rowsFor(edSpaced);
+    assert.ok(rSpaced !== null, 'non-zero letterSpacing falls back to 1-em units and measures 20-char ASCII line');
+  });
+
+  // Proportional font (isMonospace === false) falls back to 1-em units.
+  const prevDoc = global.document;
+  const prevGcs = global.getComputedStyle;
+  const prevRo = global.ResizeObserver;
+  const prevCanvas = global.HTMLCanvasElement;
+  try {
+    let measuredStrings = [];
+    const propCtx = {
+      font: '',
+      measureText(s) {
+        measuredStrings.push(s);
+        let w = 0;
+        for (let i = 0; i < s.length; i++) {
+          const ch = s.charAt(i);
+          if (ch === 'i') w += 4;
+          else if (ch === ' ') w += 5;
+          else w += 12; // wide 'm' / 'W'
+        }
+        return { width: w };
+      }
+    };
+    global.HTMLCanvasElement = function () {};
+    global.ResizeObserver = function () {};
+    global.document = {
+      body: { appendChild() {} },
+      createElement(tag) {
+        if (tag === 'canvas') return { getContext: (k) => (k === '2d' ? propCtx : null) };
+        return { style: {}, children: [], setAttribute() {}, appendChild() {}, getBoundingClientRect: () => ({ height: 40 }) };
+      },
+      createDocumentFragment: () => ({ children: [], appendChild() {} })
+    };
+    global.getComputedStyle = () => ({
+      fontFamily: 'sans-serif',
+      fontSize: '14px',
+      fontWeight: '400',
+      fontStyle: 'normal',
+      lineHeight: '20px',
+      letterSpacing: '0px',
+      padding: '0px',
+      paddingLeft: '0px',
+      paddingRight: '0px',
+      tabSize: '4',
+      whiteSpace: 'pre-wrap',
+      wordBreak: 'normal',
+      overflowWrap: 'break-word'
+    });
+    // 20 x 'W' = 240px > 200px -> wraps to 2 rows in proportional font (must NOT be skipped!)
+    const edProp = {
+      value: 'W'.repeat(20),
+      style: { fontSize: '14px' },
+      clientWidth: 200
+    };
+    const rProp = LG.rowsFor(edProp);
+    assert.deepStrictEqual(Array.from(rProp), [2], 'proportional font falls back to units and detects wrapped wide-ASCII line');
+  } finally {
+    global.document = prevDoc;
+    global.getComputedStyle = prevGcs;
+    global.ResizeObserver = prevRo;
+    global.HTMLCanvasElement = prevCanvas;
+  }
+})();
+
+(function testSparseLineCheckpointsAcrossEdits() {
+  withMockCanvasDom({}, (env) => {
+    // 260 lines (> 4 checkpoints at stride 64) with wrapped lines at indices 10, 64, 150, 255
+    const makeLines = () => Array.from({ length: 260 }, (_, i) => {
+      if (i === 10 || i === 64 || i === 150 || i === 255) return 'w'.repeat(40); // 40 * 8 = 320px -> 2 rows
+      return `row ${i}`;
+    });
+    const lines = makeLines();
+    const editor = {
+      value: lines.join('\n'),
+      style: { fontSize: '14px' },
+      clientWidth: 200
+    };
+
+    const r1 = LG.rowsFor(editor);
+    assert.strictEqual(r1.length, 260);
+    assert.strictEqual(r1[10], 2);
+    assert.strictEqual(r1[64], 2);
+    assert.strictEqual(r1[150], 2);
+    assert.strictEqual(r1[255], 2);
+
+    // 1) Single-line edit at line 70 (shifts checkpoints after 64)
+    lines[70] = 'row 70 edited with extra text';
+    editor.value = lines.join('\n');
+    const r2 = LG.rowsFor(editor);
+    assert.strictEqual(r2.length, 260);
+    assert.strictEqual(r2[70], 2, 'line 70 now wraps to 2 rows');
+    assert.strictEqual(r2[150], 2);
+    assert.strictEqual(r2[255], 2);
+
+    // 2) Single-line edit at line 200 (uses shifted checkpoints!)
+    lines[200] = 'w'.repeat(60); // 60 * 8 = 480px -> 3 rows
+    editor.value = lines.join('\n');
+    const r3 = LG.rowsFor(editor);
+    assert.strictEqual(r3.length, 260);
+    assert.strictEqual(r3[200], 3, 'line 200 resolves accurately via shifted checkpoints');
+    assert.strictEqual(r3[255], 2);
+
+    // 3) Insert newlines at line 63 (crosses checkpoint boundary 64)
+    lines[63] = 'a\nb\nc';
+    editor.value = lines.join('\n');
+    const r4 = LG.rowsFor(editor);
+    assert.strictEqual(r4.length, 262);
+    assert.strictEqual(r4[66], 2, 'former line 64 shifted to 66');
+    assert.strictEqual(r4[152], 2, 'former line 150 shifted to 152');
+    assert.strictEqual(r4[202], 3, 'former line 200 shifted to 202');
+    assert.strictEqual(r4[257], 2, 'former line 255 shifted to 257');
+
+    // 4) Edit after newline insertion (line 257 -> unwrap it)
+    const flatLines = editor.value.split('\n');
+    flatLines[257] = 'short';
+    editor.value = flatLines.join('\n');
+    const r5 = LG.rowsFor(editor);
+    assert.strictEqual(r5.length, 262);
+    assert.strictEqual(r5[257], 1, 'rebuilt checkpoints resolve line 257 accurately');
+    assert.strictEqual(r5[202], 3);
+    assert.strictEqual(env.getBcrCalls(), 0);
+
+    // Verify exact match against a fresh full scan on a new editor instance
+    const freshEditor = { value: editor.value, style: { fontSize: '14px' }, clientWidth: 200 };
+    const rFresh = LG.rowsFor(freshEditor);
+    assert.deepStrictEqual(Array.from(r5), Array.from(rFresh), 'incremental checkpoint rows match fresh full scan');
+  });
+})();
+
 console.log('line_gutter_test.js: all assertions passed');

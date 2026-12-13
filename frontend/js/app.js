@@ -1533,7 +1533,64 @@
     };
   }
 
+  let pendingMermaidFocusRestore = null;
+  let mermaidFocusRestoreSeq = 0;
+
+  function captureMermaidFocusTarget() {
+    const active = document.activeElement;
+    if (!active || active === document.body || active === document.documentElement || typeof active.closest !== 'function') {
+      return null;
+    }
+    const card = active.closest('.mermaid-card');
+    if (!card) return null;
+    let pane = null;
+    if (previewPane && previewPane.contains(card)) {
+      pane = previewPane;
+    } else if (typeof secondaryPreviewPane !== 'undefined' && secondaryPreviewPane && secondaryPreviewPane.contains(card)) {
+      pane = secondaryPreviewPane;
+    } else if (secondaryAgentPane && secondaryAgentPane.contains(card)) {
+      pane = secondaryAgentPane;
+    }
+    if (!pane) return null;
+    const cards = Array.prototype.slice.call(pane.querySelectorAll('.mermaid-card'));
+    const cardIndex = cards.indexOf(card);
+    if (cardIndex < 0) return null;
+    return {
+      pane: pane,
+      cardIndex: cardIndex,
+      seq: ++mermaidFocusRestoreSeq,
+      bound: false
+    };
+  }
+
+  function clearMermaidFocusIfPending(pane, cardIndex, restoreSeq) {
+    if (!pendingMermaidFocusRestore) return;
+    if (pendingMermaidFocusRestore.pane !== pane) return;
+    if (restoreSeq && pendingMermaidFocusRestore.seq !== restoreSeq) return;
+    if (cardIndex !== null && cardIndex !== undefined && pendingMermaidFocusRestore.cardIndex !== cardIndex) return;
+    pendingMermaidFocusRestore = null;
+  }
+
+  function restoreMermaidFocusIfPending(pane, cardIndex, container, restoreSeq) {
+    if (!pendingMermaidFocusRestore) return;
+    if (pendingMermaidFocusRestore.pane !== pane) return;
+    if (restoreSeq && pendingMermaidFocusRestore.seq !== restoreSeq) return;
+    if (pendingMermaidFocusRestore.cardIndex !== cardIndex) return;
+    pendingMermaidFocusRestore = null;
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== document.documentElement && active.isConnected !== false) {
+      return;
+    }
+    const styleBtn = container && typeof container.querySelector === 'function'
+      ? container.querySelector('.mermaid-style-btn')
+      : null;
+    if (styleBtn && typeof styleBtn.focus === 'function') {
+      styleBtn.focus();
+    }
+  }
+
   function redrawAllMermaidPreviews() {
+    pendingMermaidFocusRestore = captureMermaidFocusTarget();
     mermaidAppliedTone = null;
     // The note text did not change, so the incremental preview would treat every section as clean and skip
     // the diagrams: drop its cache so the next render redraws them with the new style.
@@ -1916,6 +1973,10 @@
   let isApplyingUndoRedo = false;
   let cachedPrimaryScrollTop = 0;
   let cachedSecondaryScrollTop = 0;
+  let lastSyncedPrimaryGutterScrollTop = 0;
+  let lastSyncedSecondaryGutterScrollTop = 0;
+  let primaryGutterScrollRaf = 0;
+  let secondaryGutterScrollRaf = 0;
   const pendingBeforeInput = new WeakMap();
   const pendingCompositionSnap = new WeakMap();
 
@@ -3847,11 +3908,13 @@
   // wrap; the number then sits on the line's first row and the wrapped rows stay blank. Without it
   // the gutter is the plain 1..N.
   function renderLineGutter(el, lines, rows) {
+    let changed = false;
     let gutter = lineGutters.get(el);
     if (!gutter) {
       gutter = { blocks: [], lines: 0, wrapped: false, texts: [], digits: 0, lastRows: null };
       lineGutters.set(el, gutter);
       el.textContent = '';
+      changed = true;
     }
     // The 44px of style.css holds four digits (the last one may reach into the padding). From 10,000 lines on, the last digit of a
     // number was cut off (99999 read as 9999), so the gutter is at least as wide as its digits then: 13px is its padding and border,
@@ -3861,13 +3924,14 @@
       gutter.digits = digits;
       el.style.minWidth = digits > 4 ? `calc(13px + ${digits}ch)` : '';
       if (el.id === 'line-numbers' && typeof noteHeaderGutterDigits === 'function') noteHeaderGutterDigits(digits);
+      changed = true;
     }
     if (rows) {
-      if (gutter.wrapped && gutter.lines === lines && gutter.lastRows === rows) return;
+      if (gutter.wrapped && gutter.lines === lines && gutter.lastRows === rows) return changed;
       const prevRows = gutter.wrapped ? gutter.lastRows : null;
       const prevLines = gutter.wrapped ? gutter.lines : 0;
       const blockCount = Math.ceil(lines / GUTTER_BLOCK_LINES);
-      while (gutter.blocks.length > blockCount) { el.removeChild(gutter.blocks.pop()); gutter.texts.pop(); }
+      while (gutter.blocks.length > blockCount) { el.removeChild(gutter.blocks.pop()); gutter.texts.pop(); changed = true; }
       for (let b = 0; b < blockCount; b++) {
         const from = b * GUTTER_BLOCK_LINES;
         const to = Math.min((b + 1) * GUTTER_BLOCK_LINES, lines);
@@ -3880,26 +3944,30 @@
         }
         const s = window.LineGutter.gutterBlockText(from, to, rows);
         if (b < gutter.blocks.length) {
-          if (gutter.texts[b] !== s) gutter.blocks[b].textContent = s;
+          if (gutter.texts[b] !== s) {
+            gutter.blocks[b].textContent = s;
+            changed = true;
+          }
         } else {
           const block = document.createElement('div');
           block.textContent = s;
           el.appendChild(block);
           gutter.blocks.push(block);
+          changed = true;
         }
         gutter.texts[b] = s;
       }
       gutter.lines = lines;
       gutter.wrapped = true;
       gutter.lastRows = rows;
-      return;
+      return changed;
     }
     // Back to plain numbering after a wrapped layout: every block has to be rewritten.
     if (gutter.wrapped) { gutter.lines = 0; gutter.wrapped = false; gutter.texts = []; gutter.lastRows = null; }
-    if (lines === gutter.lines) return;
+    if (lines === gutter.lines) return changed;
 
     const blockCount = Math.ceil(lines / GUTTER_BLOCK_LINES);
-    while (gutter.blocks.length > blockCount) el.removeChild(gutter.blocks.pop());
+    while (gutter.blocks.length > blockCount) { el.removeChild(gutter.blocks.pop()); changed = true; }
     // Lines 1..min(old, new) are unchanged: start at the block that holds the first changed line.
     for (let b = Math.floor(Math.min(gutter.lines, lines) / GUTTER_BLOCK_LINES); b < blockCount; b++) {
       const last = Math.min((b + 1) * GUTTER_BLOCK_LINES, lines);
@@ -3913,16 +3981,62 @@
         el.appendChild(block);
         gutter.blocks.push(block);
       }
+      changed = true;
     }
     gutter.lines = lines;
+    return changed;
+  }
+
+  function syncPrimaryGutterScrollNow() {
+    primaryGutterScrollRaf = 0;
+    if (!lineNumbersEl || !editorEl) return;
+    const target = editorEl.scrollTop || 0;
+    cachedPrimaryScrollTop = target;
+    if (lineNumbersEl.scrollTop !== target) {
+      lineNumbersEl.scrollTop = target;
+    }
+    lastSyncedPrimaryGutterScrollTop = target;
+  }
+
+  function schedulePrimaryGutterScrollSync() {
+    if (!lineNumbersEl || !editorEl) return;
+    if (typeof requestAnimationFrame === 'function') {
+      if (primaryGutterScrollRaf) return;
+      primaryGutterScrollRaf = requestAnimationFrame(syncPrimaryGutterScrollNow);
+    } else {
+      syncPrimaryGutterScrollNow();
+    }
+  }
+
+  function syncSecondaryGutterScrollNow() {
+    secondaryGutterScrollRaf = 0;
+    if (!isSplitMode || secondaryViewMode !== 'editor' || !secondaryLineNumbers || !editorSecondary) return;
+    const target = editorSecondary.scrollTop || 0;
+    cachedSecondaryScrollTop = target;
+    if (secondaryLineNumbers.scrollTop !== target) {
+      secondaryLineNumbers.scrollTop = target;
+    }
+    lastSyncedSecondaryGutterScrollTop = target;
+  }
+
+  function scheduleSecondaryGutterScrollSync() {
+    if (!secondaryLineNumbers || !editorSecondary) return;
+    if (typeof requestAnimationFrame === 'function') {
+      if (secondaryGutterScrollRaf) return;
+      secondaryGutterScrollRaf = requestAnimationFrame(syncSecondaryGutterScrollNow);
+    } else {
+      syncSecondaryGutterScrollNow();
+    }
   }
 
   function onPrimaryGutterReconcile(_editor, rows) {
     const lines = rows ? rows.length : (countNewlines(editorEl.value) + 1);
     cachedLineCount = lines;
-    renderLineGutter(lineNumbersEl, lines, rows);
+    const gutterChanged = renderLineGutter(lineNumbersEl, lines, rows);
     updateResultAccent(lineNumbersEl, editorEl, rows);
-    if (lineNumbersEl && editorEl) lineNumbersEl.scrollTop = editorEl.scrollTop;
+    if (gutterChanged || cachedPrimaryScrollTop !== lastSyncedPrimaryGutterScrollTop) {
+      schedulePrimaryGutterScrollSync();
+    }
   }
 
   // Ultra-Fast Zero-HTML Line Numbers
@@ -3932,17 +4046,21 @@
     // the note has links; the work happens once typing pauses).
     if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks(editorEl);
     if (window.LineGutter && window.LineGutter.onReconcile) window.LineGutter.onReconcile(editorEl, onPrimaryGutterReconcile);
+    const wasReset = cachedLineCount === 0;
     const val = editorEl.value;
     const rows = lineRowsOf(editorEl);
     const lines = rows ? rows.length : (val ? countNewlines(val) + 1 : 1);
     // Plain numbering only changes with the line count; a wrapped layout also changes when a line
     // wraps differently (typing, a resize, a zoom), so it is re-checked every time.
+    let gutterChanged = false;
     if (rows || lines !== cachedLineCount || isGutterWrapped(lineNumbersEl)) {
       cachedLineCount = lines;
-      renderLineGutter(lineNumbersEl, lines, rows);
+      gutterChanged = renderLineGutter(lineNumbersEl, lines, rows);
     }
     updateResultAccent(lineNumbersEl, editorEl, rows);
-    if (lineNumbersEl && editorEl) lineNumbersEl.scrollTop = editorEl.scrollTop;
+    if (gutterChanged || wasReset || cachedPrimaryScrollTop !== lastSyncedPrimaryGutterScrollTop) {
+      schedulePrimaryGutterScrollSync();
+    }
   }
 
   // Screen rows per logical line, or null while nothing wraps (see line_gutter.js).
@@ -4666,10 +4784,20 @@
       ? ctrl.getLatestMermaids()
       : (ctrl.getLatestMermaid() ? [ctrl.getLatestMermaid()] : []);
     if (blocks.length === 0) {
+      clearMermaidFocusIfPending(secondaryAgentPane, null, 0);
       if (typeof showToast === 'function') {
         showToast(t('agentNoMermaidFound', 'No Mermaid block found in recent terminal output'));
       }
       return;
+    }
+    let agentFocusRestoreSeq = 0;
+    if (pendingMermaidFocusRestore && pendingMermaidFocusRestore.pane === secondaryAgentPane) {
+      if (pendingMermaidFocusRestore.bound || pendingMermaidFocusRestore.cardIndex >= blocks.length) {
+        pendingMermaidFocusRestore = null;
+      } else {
+        pendingMermaidFocusRestore.bound = true;
+        agentFocusRestoreSeq = pendingMermaidFocusRestore.seq;
+      }
     }
     await ensureMermaidLibraries();
     const prev = secondaryAgentPane.querySelector('.agent-mermaid-overlay');
@@ -4748,11 +4876,14 @@
           if (window.MermaidTone && typeof window.MermaidTone.decorate === 'function') {
             window.MermaidTone.decorate(pre, tone, t('mermaidStyleBtnTitle'), null, currentLook(), buildMermaidCardActions(pre, code));
           }
+          restoreMermaidFocusIfPending(secondaryAgentPane, Number(suffix), pre, agentFocusRestoreSeq);
         } else {
           pre.textContent = code;
+          clearMermaidFocusIfPending(secondaryAgentPane, Number(suffix), agentFocusRestoreSeq);
         }
       } catch (err) {
         removeMermaidLeftovers(id);
+        clearMermaidFocusIfPending(secondaryAgentPane, Number(suffix), agentFocusRestoreSeq);
         pre.innerHTML = '<div class="mermaid-error" style="color:var(--coral);">' + escapeHtml(t('mermaidError', 'Mermaid syntax error: ')) + escapeHtml(err && err.message ? err.message : String(err)) + '</div>';
       }
     };
@@ -4857,23 +4988,30 @@
     if (!isSplitMode || secondaryViewMode !== 'editor' || !editorSecondary || !secondaryLineNumbers) return;
     const lines = rows ? rows.length : (countNewlines(editorSecondary.value) + 1);
     cachedSecondaryLineCount = lines;
-    renderLineGutter(secondaryLineNumbers, lines, rows);
+    const gutterChanged = renderLineGutter(secondaryLineNumbers, lines, rows);
     updateResultAccent(secondaryLineNumbers, editorSecondary, rows);
-    secondaryLineNumbers.scrollTop = editorSecondary.scrollTop;
+    if (gutterChanged || cachedSecondaryScrollTop !== lastSyncedSecondaryGutterScrollTop) {
+      scheduleSecondaryGutterScrollSync();
+    }
   }
 
   function updateSecondaryLineNumbers() {
     if (!isSplitMode || secondaryViewMode !== 'editor' || !editorSecondary || !secondaryLineNumbers) return;
     if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks(editorSecondary);
     if (window.LineGutter && window.LineGutter.onReconcile) window.LineGutter.onReconcile(editorSecondary, onSecondaryGutterReconcile);
-    const lines = countNewlines(editorSecondary.value) + 1;
+    const wasReset = cachedSecondaryLineCount === 0;
+    const val = editorSecondary.value;
     const rows = lineRowsOf(editorSecondary);
+    const lines = rows ? rows.length : (val ? countNewlines(val) + 1 : 1);
+    let gutterChanged = false;
     if (rows || lines !== cachedSecondaryLineCount || isGutterWrapped(secondaryLineNumbers)) {
       cachedSecondaryLineCount = lines;
-      renderLineGutter(secondaryLineNumbers, lines, rows);
+      gutterChanged = renderLineGutter(secondaryLineNumbers, lines, rows);
     }
     updateResultAccent(secondaryLineNumbers, editorSecondary, rows);
-    secondaryLineNumbers.scrollTop = editorSecondary.scrollTop;
+    if (gutterChanged || wasReset || cachedSecondaryScrollTop !== lastSyncedSecondaryGutterScrollTop) {
+      scheduleSecondaryGutterScrollSync();
+    }
   }
 
   // Live preview debouncer for typing in split mode. The wait follows what the last render cost (three times that, from 120 ms to 2 s):
@@ -5291,17 +5429,36 @@
       }
     }
 
+    let paneFocusRestoreSeq = 0;
+    if (pendingMermaidFocusRestore && pendingMermaidFocusRestore.pane === targetPane) {
+      if (pendingMermaidFocusRestore.bound || mermaidJobs.length === 0 || pendingMermaidFocusRestore.cardIndex >= mermaidJobs.length) {
+        pendingMermaidFocusRestore = null;
+      } else {
+        pendingMermaidFocusRestore.bound = true;
+        paneFocusRestoreSeq = pendingMermaidFocusRestore.seq;
+      }
+    }
+
     // Render Mermaid diagrams on demand (only for dirty sections)
     if (mermaidJobs.length > 0) {
       ensureMermaidLibraries().then(() => {
-        if (!window.mermaid || (targetPane._mermaidRenderGen || 0) !== paneMermaidGen) return;
+        if (!window.mermaid || (targetPane._mermaidRenderGen || 0) !== paneMermaidGen) {
+          clearMermaidFocusIfPending(targetPane, null, paneFocusRestoreSeq);
+          return;
+        }
         const tone = applyMermaidTone();
         mermaidJobs.forEach(async (job, idx) => {
           const { block, root, sectionGen } = job;
-          if ((targetPane._mermaidRenderGen || 0) !== paneMermaidGen || root._mermaidSectionGen !== sectionGen) return;
+          if ((targetPane._mermaidRenderGen || 0) !== paneMermaidGen || root._mermaidSectionGen !== sectionGen) {
+            clearMermaidFocusIfPending(targetPane, idx, paneFocusRestoreSeq);
+            return;
+          }
           const diagramCode = block.textContent;
           const container = block.parentElement;
-          if (!container || !container.isConnected) return;
+          if (!container || !container.isConnected) {
+            clearMermaidFocusIfPending(targetPane, idx, paneFocusRestoreSeq);
+            return;
+          }
           container.dataset.mermaidSrc = diagramCode; // printing draws a dark-tone diagram again in the light tone (print_preview.js)
           const id = 'mermaid-svg-' + idx + '-' + Date.now();
           try {
@@ -5325,14 +5482,17 @@
             if ((targetPane._mermaidRenderGen || 0) !== paneMermaidGen || root._mermaidSectionGen !== sectionGen || !container.isConnected) {
               removeMermaidLeftovers(id);
               removeMermaidLeftovers(id + '-retry');
+              clearMermaidFocusIfPending(targetPane, idx, paneFocusRestoreSeq);
               return;
             }
             container.dataset.mermaidSrc = drawn;
             container.innerHTML = svg;
             window.MermaidTone.decorate(container, tone, t('mermaidStyleBtnTitle'), null, currentLook(), buildMermaidCardActions(container, diagramCode));
+            restoreMermaidFocusIfPending(targetPane, idx, container, paneFocusRestoreSeq);
           } catch (err) {
             removeMermaidLeftovers(id);
             removeMermaidLeftovers(id + '-retry');
+            clearMermaidFocusIfPending(targetPane, idx, paneFocusRestoreSeq);
             if ((targetPane._mermaidRenderGen || 0) !== paneMermaidGen || root._mermaidSectionGen !== sectionGen || !container.isConnected) return;
             const hint = '例: subgraph id["名前"] のように引用符で囲むと描画できます。';
             container.innerHTML =
@@ -9273,8 +9433,10 @@
   });
   editorEl.addEventListener('scroll', () => {
     scheduleResetLayoutContainerScrolls();
-    cachedPrimaryScrollTop = editorEl.scrollTop || 0;
-    lineNumbersEl.scrollTop = editorEl.scrollTop;
+    const st = editorEl.scrollTop || 0;
+    cachedPrimaryScrollTop = st;
+    lineNumbersEl.scrollTop = st;
+    lastSyncedPrimaryGutterScrollTop = st;
     if (ghostSuggestion) syncGhostScroll();
     hideCursorAura(true);
     triggerCursorAuraDebounced();
@@ -9392,9 +9554,11 @@
 
     editorSecondary.addEventListener('scroll', () => {
       scheduleResetLayoutContainerScrolls();
-      cachedSecondaryScrollTop = editorSecondary.scrollTop || 0;
+      const st = editorSecondary.scrollTop || 0;
+      cachedSecondaryScrollTop = st;
       if (secondaryLineNumbers) {
-        secondaryLineNumbers.scrollTop = editorSecondary.scrollTop;
+        secondaryLineNumbers.scrollTop = st;
+        lastSyncedSecondaryGutterScrollTop = st;
       }
       hideCursorAura(true);
       triggerCursorAuraDebounced();
@@ -14423,9 +14587,17 @@ OUTPUT FORMAT:
       const targetScroll = Math.max(0, charTop - topReserved - Math.floor(availableHeight / 3));
       editor.scrollTop = targetScroll;
       if (editor === editorSecondary) {
-        if (secondaryLineNumbers) secondaryLineNumbers.scrollTop = targetScroll;
+        cachedSecondaryScrollTop = targetScroll;
+        if (secondaryLineNumbers) {
+          secondaryLineNumbers.scrollTop = targetScroll;
+          lastSyncedSecondaryGutterScrollTop = targetScroll;
+        }
       } else {
-        if (lineNumbersEl) lineNumbersEl.scrollTop = targetScroll;
+        cachedPrimaryScrollTop = targetScroll;
+        if (lineNumbersEl) {
+          lineNumbersEl.scrollTop = targetScroll;
+          lastSyncedPrimaryGutterScrollTop = targetScroll;
+        }
       }
     }
     revealCaretInHugeNote(editor); // (focuses the note for a moment in a huge note)
@@ -14891,9 +15063,17 @@ OUTPUT FORMAT:
     const targetScroll = Math.max(0, targetY - Math.floor(viewHeight / 3));
     editor.scrollTop = targetScroll;
     if (editor === editorSecondary) {
-      if (secondaryLineNumbers) secondaryLineNumbers.scrollTop = targetScroll;
+      cachedSecondaryScrollTop = targetScroll;
+      if (secondaryLineNumbers) {
+        secondaryLineNumbers.scrollTop = targetScroll;
+        lastSyncedSecondaryGutterScrollTop = targetScroll;
+      }
     } else {
-      if (lineNumbersEl) lineNumbersEl.scrollTop = targetScroll;
+      cachedPrimaryScrollTop = targetScroll;
+      if (lineNumbersEl) {
+        lineNumbersEl.scrollTop = targetScroll;
+        lastSyncedPrimaryGutterScrollTop = targetScroll;
+      }
       if (ghostSuggestion) syncGhostScroll();
     }
     revealCaretInHugeNote(editor);
@@ -15951,7 +16131,9 @@ OUTPUT FORMAT:
         if (el) translateDomSubtree(el, true);
       });
     }
-    if (window.MenuA11y && typeof window.MenuA11y.refresh === 'function') {
+    if (window.A11y && typeof window.A11y.refresh === 'function') {
+      window.A11y.refresh(document);
+    } else if (window.MenuA11y && typeof window.MenuA11y.refresh === 'function') {
       window.MenuA11y.refresh(document);
     }
   }
@@ -17085,12 +17267,14 @@ OUTPUT FORMAT:
         || String(labelText || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
         || 'toggle';
       const labelId = `status-overflow-label-${labelKey}`;
+      const btnId = `status-overflow-action-${labelKey}`;
       label.id = labelId;
       label.textContent = labelText;
       const btn = document.createElement('button');
       btn.type = 'button';
+      btn.id = btnId;
       btn.className = 'status-overflow-action';
-      btn.setAttribute('aria-labelledby', labelId);
+      btn.setAttribute('aria-labelledby', `${labelId} ${btnId}`);
       btn.setAttribute('data-source-id', sourceBtn.id);
       const syncBtn = () => {
         btn.textContent = getBtnLabel();
@@ -18005,6 +18189,35 @@ OUTPUT FORMAT:
     }
   ];
 
+  function getMatchingShortcutsForGroup(group, filterTerms) {
+    const groupTitle = t(group.titleKey);
+    const groupTitleLower = groupTitle.toLowerCase();
+    const groupMatches = filterTerms.length > 0 && filterTerms.every(term => groupTitleLower.includes(term));
+
+    const visibleActions = group.actions.filter(act => {
+      if (act.needsBackend && !(window.backend && window.backend[act.needsBackend])) return false;
+      if (filterTerms.length === 0 || groupMatches) return true;
+      const actLabel = t(act.labelKey).toLowerCase();
+      const raw = ((config.shortcuts && config.shortcuts[act.key] !== undefined)
+        ? config.shortcuts[act.key]
+        : (DEFAULT_SHORTCUTS[act.key] || '')).toLowerCase();
+      const haystack = `${actLabel} ${act.key.toLowerCase()} ${raw} ${groupTitleLower}`;
+      return filterTerms.every(term => haystack.includes(term));
+    });
+    return { groupTitle, visibleActions };
+  }
+
+  function countMatchingShortcuts(query) {
+    const filterQuery = String(query || '').trim().toLowerCase();
+    const filterTerms = filterQuery ? filterQuery.split(/\s+/).filter(Boolean) : [];
+    let total = 0;
+    SHORTCUT_GROUPS.forEach(group => {
+      const { visibleActions } = getMatchingShortcutsForGroup(group, filterTerms);
+      total += visibleActions.length;
+    });
+    return total;
+  }
+
   function renderShortcutsTable(force) {
     const shortcutsListBody = getShortcutsListBody();
     if (!shortcutsListBody) return;
@@ -18024,20 +18237,7 @@ OUTPUT FORMAT:
     let totalVisible = 0;
 
     SHORTCUT_GROUPS.forEach(group => {
-      const groupTitle = t(group.titleKey);
-      const groupTitleLower = groupTitle.toLowerCase();
-      const groupMatches = filterTerms.length > 0 && filterTerms.every(term => groupTitleLower.includes(term));
-
-      const visibleActions = group.actions.filter(act => {
-        if (act.needsBackend && !(window.backend && window.backend[act.needsBackend])) return false;
-        if (filterTerms.length === 0 || groupMatches) return true;
-        const actLabel = t(act.labelKey).toLowerCase();
-        const raw = ((config.shortcuts && config.shortcuts[act.key] !== undefined)
-          ? config.shortcuts[act.key]
-          : (DEFAULT_SHORTCUTS[act.key] || '')).toLowerCase();
-        const haystack = `${actLabel} ${act.key.toLowerCase()} ${raw} ${groupTitleLower}`;
-        return filterTerms.every(term => haystack.includes(term));
-      });
+      const { groupTitle, visibleActions } = getMatchingShortcutsForGroup(group, filterTerms);
 
       if (visibleActions.length === 0) return;
 
@@ -19198,6 +19398,7 @@ OUTPUT FORMAT:
       ensureFeature('settings')
     ]);
     bindSettingsModalControlsOnce();
+    bindSettingsSearchHooksOnce();
     const ctrl = ensureSettingsModal();
     const scrapDirEl = document.getElementById('cfg-scrap-dir');
     if (scrapDirEl) {
@@ -20028,6 +20229,36 @@ OUTPUT FORMAT:
     }
   }
 
+  let settingsSearchHooksBound = false;
+  function bindSettingsSearchHooksOnce() {
+    if (settingsSearchHooksBound) return;
+    if (!window.SettingsCompact || typeof window.SettingsCompact.setSearchHooks !== 'function') return;
+    settingsSearchHooksBound = true;
+    window.SettingsCompact.setSearchHooks({
+      prepareSearch: () => {
+        const toolbarHost = getLayoutToolbarHostEl();
+        const contextHost = getLayoutContextHostEl();
+        const layoutUnrendered = (!toolbarHost || toolbarHost.children.length === 0) && (!contextHost || contextHost.children.length === 0);
+        if (layoutUnrendered) {
+          renderLayoutEditors();
+        }
+      },
+      syncShortcutsFilter: (query) => {
+        const q = query || '';
+        const el = document.getElementById('cfg-shortcuts-filter');
+        if (el) el.value = q;
+        const pane = getPaneShortcuts();
+        const paneHidden = !pane || pane.classList.contains('hidden');
+        if (paneHidden) {
+          shortcutsTableDirty = true;
+          return countMatchingShortcuts(q);
+        }
+        renderShortcutsTable(true);
+        return countMatchingShortcuts(q);
+      }
+    });
+  }
+
   let settingsControlsBound = false;
   function bindSettingsModalControlsOnce() {
     if (settingsControlsBound) return;
@@ -20107,28 +20338,7 @@ OUTPUT FORMAT:
       });
     }
 
-    if (window.SettingsCompact && typeof window.SettingsCompact.setSearchHooks === 'function') {
-      window.SettingsCompact.setSearchHooks({
-        prepareSearch: () => {
-          if (!shortcutsTableRendered || shortcutsTableDirty) {
-            renderShortcutsTable();
-          }
-          const toolbarHost = getLayoutToolbarHostEl();
-          const contextHost = getLayoutContextHostEl();
-          const layoutUnrendered = (!toolbarHost || toolbarHost.children.length === 0) && (!contextHost || contextHost.children.length === 0);
-          if (layoutUnrendered) {
-            renderLayoutEditors();
-          }
-        },
-        syncShortcutsFilter: (query) => {
-          const el = document.getElementById('cfg-shortcuts-filter');
-          if (el) el.value = query || '';
-          if (shortcutsTableRendered || query) {
-            renderShortcutsTable(true);
-          }
-        }
-      });
-    }
+    bindSettingsSearchHooksOnce();
 
     const btnResetShortcuts = getBtnResetShortcuts();
     if (btnResetShortcuts) {
@@ -22034,7 +22244,12 @@ OUTPUT FORMAT:
       } catch (_) {}
       if (onlyIfIdle && endPos > 0) {
         editorEl.scrollTop = editorEl.scrollHeight;
-        if (lineNumbersEl) lineNumbersEl.scrollTop = editorEl.scrollTop;
+        const st = editorEl.scrollTop || 0;
+        cachedPrimaryScrollTop = st;
+        if (lineNumbersEl) {
+          lineNumbersEl.scrollTop = st;
+          lastSyncedPrimaryGutterScrollTop = st;
+        }
       }
       const curTab = getTab(activeTabId);
       if (curTab) curTab.cursorPos = endPos;
