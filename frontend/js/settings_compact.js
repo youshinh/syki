@@ -15,6 +15,7 @@
   'use strict';
 
   const STORE_KEY = 'syki_settings_show_advanced';
+  const SEARCH_ANNOUNCE_DEBOUNCE_MS = 300;
 
   const SECTION_TOGGLES = {
     sectionAutocomplete: 'cfg-auto-enabled',
@@ -67,10 +68,36 @@
   function tLabel(doc, key, fallback) {
     try {
       const lang = (doc && doc.documentElement && doc.documentElement.lang) || 'en';
-      const dict = global.I18N && (global.I18N[lang] || global.I18N.en);
+      const i18nObj = typeof I18N !== 'undefined' ? I18N : global.I18N;
+      const dict = i18nObj && (i18nObj[lang] || i18nObj.en);
       if (dict && dict[key]) return dict[key];
     } catch (e) { /* ignore */ }
     return fallback;
+  }
+
+  function formatSearchAnnouncement(totalMatches, switchedTabName, switchedTierName, doc) {
+    const count = Number(totalMatches) || 0;
+    if (count <= 0) return '';
+    doc = doc || global.document;
+    const countKey = count === 1 ? 'settingsSearchMatchesOne' : 'settingsSearchMatchesMany';
+    const countFallback = count === 1 ? '{count} setting matched' : '{count} settings matched';
+    const parts = [tLabel(doc, countKey, countFallback).replace('{count}', String(count))];
+
+    const tabLabel = String(switchedTabName || '').trim();
+    if (tabLabel) {
+      const tabTpl = tLabel(doc, 'settingsSearchSwitchedTab', 'Switched to {tab} tab');
+      parts.push(tabTpl.replace('{tab}', tabLabel));
+    }
+
+    const tierLabel = String(switchedTierName || '').trim();
+    if (tierLabel) {
+      const tierTpl = tLabel(doc, 'settingsSearchSwitchedTier', 'Switched to {tier} tier');
+      parts.push(tierTpl.replace('{tier}', tierLabel));
+    }
+
+    const lang = (doc && doc.documentElement && doc.documentElement.lang) || 'en';
+    const sep = String(lang).toLowerCase().indexOf('ja') === 0 ? '。' : '. ';
+    return parts.join(sep);
   }
 
   // ---- DOM ----------------------------------------------------------------------------------
@@ -245,13 +272,25 @@
     });
   }
 
+  let groupTextCache = new WeakMap();
+
+  function clearGroupTextCache() {
+    groupTextCache = new WeakMap();
+  }
+
   function textOfGroup(el) {
+    if (!el) return '';
+    if (groupTextCache.has(el)) {
+      return groupTextCache.get(el);
+    }
     let txt = el.textContent || '';
     el.querySelectorAll('input, textarea, select').forEach(function (inp) {
       if (inp.placeholder) txt += ' ' + inp.placeholder;
       if (inp.type !== 'password' && inp.value) txt += ' ' + inp.value;
     });
-    return txt;
+    const normalized = txt.toLowerCase();
+    groupTextCache.set(el, normalized);
+    return normalized;
   }
 
   let searchHooks = null;
@@ -267,16 +306,93 @@
         priorTier: null,
         priorDetailsOpen: new Map(),
         priorHiddenEls: new Map(),
-        priorShortcutsFilter: ''
+        priorShortcutsFilter: '',
+        announceTimer: null,
+        pendingBaseTabId: null,
+        pendingBaseTier: null,
+        pendingRaf: null
       };
     }
     return root._settingsSearchState;
+  }
+
+  function cancelPendingAnnouncement(state, clearBaseline) {
+    if (state && state.announceTimer != null) {
+      if (typeof global.clearTimeout === 'function') {
+        global.clearTimeout(state.announceTimer);
+      }
+      state.announceTimer = null;
+    }
+    if (state && clearBaseline !== false) {
+      state.pendingBaseTabId = null;
+      state.pendingBaseTier = null;
+    }
+  }
+
+  function getTierDisplayName(root, doc, tier) {
+    if (!tier) return '';
+    const tierTabsEl = (doc && typeof doc.getElementById === 'function' && doc.getElementById('ai-tier-tabs')) ||
+      (root && typeof root.querySelector === 'function' && root.querySelector('#ai-tier-tabs'));
+    if (tierTabsEl && typeof tierTabsEl.querySelector === 'function') {
+      const btn = tierTabsEl.querySelector('.ai-tier-tab[data-tier="' + tier + '"]');
+      if (btn) {
+        const nameEl = typeof btn.querySelector === 'function' ? btn.querySelector('.ai-tier-tab-name') : null;
+        const label = String((nameEl ? nameEl.textContent : btn.textContent) || '').trim();
+        if (label) return label;
+      }
+    }
+    return String(tier);
+  }
+
+  function scheduleSearchAnnouncement(root, doc, state, message) {
+    cancelPendingAnnouncement(state, false);
+    if (!message || typeof global.setTimeout !== 'function') return;
+    state.announceTimer = global.setTimeout(function () {
+      state.announceTimer = null;
+      state.pendingBaseTabId = null;
+      state.pendingBaseTier = null;
+      if (!state.active) return;
+      const backdrop = root && typeof root.closest === 'function' ? root.closest('.modal-backdrop') : null;
+      if (backdrop && backdrop.classList && backdrop.classList.contains('hidden')) return;
+      if (global.A11y && typeof global.A11y.announce === 'function') {
+        try {
+          global.A11y.announce(message, 'polite', doc);
+        } catch (e) { /* ignore */ }
+      }
+    }, SEARCH_ANNOUNCE_DEBOUNCE_MS);
+  }
+
+  function cancelPendingSearch(root) {
+    const state = root && root._settingsSearchState;
+    if (!state || state.pendingRaf == null) return;
+    if (typeof global.cancelAnimationFrame === 'function') {
+      global.cancelAnimationFrame(state.pendingRaf);
+    }
+    state.pendingRaf = null;
+  }
+
+  function scheduleSearchFilter(root, doc, searchEl) {
+    if (typeof global.requestAnimationFrame !== 'function') {
+      applySearchFilter(root, doc, searchEl.value);
+      return;
+    }
+    const state = getSearchState(root);
+    if (state.pendingRaf != null) return;
+    state.pendingRaf = global.requestAnimationFrame(function () {
+      state.pendingRaf = null;
+      applySearchFilter(root, doc, searchEl.value);
+    });
   }
 
   function syncTierSelection(doc, tier) {
     const tierSelectEl = doc.getElementById('cfg-text-tier-select');
     const tierTabsEl = doc.getElementById('ai-tier-tabs');
     const val = tier || 'standard';
+    const targetPanel = doc.getElementById('text-tier-panel-' + val);
+    const panelAlreadyShown = !targetPanel || !targetPanel.classList.contains('hidden');
+    if (tierSelectEl && tierSelectEl.value === val && panelAlreadyShown) {
+      return;
+    }
     if (tierSelectEl) {
       tierSelectEl.value = val;
     }
@@ -290,9 +406,6 @@
         btn.classList.toggle('active', active);
         btn.setAttribute('aria-selected', active ? 'true' : 'false');
       });
-    }
-    if (tierSelectEl && typeof tierSelectEl.dispatchEvent === 'function' && typeof Event === 'function') {
-      try { tierSelectEl.dispatchEvent(new Event('change')); } catch (e) { /* ignore */ }
     }
   }
 
@@ -339,6 +452,7 @@
       if (clearBtn && !clearBtn.dataset.wired) {
         clearBtn.dataset.wired = '1';
         clearBtn.addEventListener('click', function () {
+          cancelPendingSearch(root);
           const searchEl = doc.getElementById('cfg-settings-search');
           if (searchEl) {
             searchEl.value = '';
@@ -382,7 +496,7 @@
     return 0;
   }
 
-  function filterAiTierCard(card, doc, terms, headerMatches) {
+  function filterAiTierCard(card, doc, terms, headerMatches, priorTier, tierSwitchOut) {
     const tierTabsEl = card.querySelector('#ai-tier-tabs');
     if (!tierTabsEl) return null;
 
@@ -450,6 +564,9 @@
 
     if (firstMatchingTier) {
       syncTierSelection(doc, firstMatchingTier);
+      if (tierSwitchOut) tierSwitchOut.tier = firstMatchingTier;
+    } else if (priorTier) {
+      syncTierSelection(doc, priorTier);
     }
 
     if (totalTierHits > 0 || cardTitleMatches) {
@@ -560,6 +677,7 @@
     root.querySelectorAll('.settings-search-hit').forEach(function (el) { el.classList.remove('settings-search-hit'); });
 
     if (terms.length === 0) {
+      cancelPendingAnnouncement(state);
       root.querySelectorAll('.settings-tab-btn').forEach(function (btn) {
         btn.removeAttribute('data-match-count');
       });
@@ -599,10 +717,22 @@
       return;
     }
 
+    let prevTabId = null;
+    root.querySelectorAll('.settings-tab-btn').forEach(function (btn) {
+      if (btn.classList.contains('active')) prevTabId = btn.id;
+    });
+    const tierSelectBefore = doc.getElementById('cfg-text-tier-select');
+    const prevTier = tierSelectBefore ? (tierSelectBefore.value || 'standard') : null;
+    const baseTabId = state.announceTimer != null ? state.pendingBaseTabId : prevTabId;
+    const baseTier = state.announceTimer != null ? state.pendingBaseTier : prevTier;
+    if (state.announceTimer == null) {
+      state.pendingBaseTabId = prevTabId;
+      state.pendingBaseTier = prevTier;
+    }
+
     if (!state.active) {
       state.active = true;
-      const tierSelectEl = doc.getElementById('cfg-text-tier-select');
-      state.priorTier = tierSelectEl ? (tierSelectEl.value || 'standard') : null;
+      state.priorTier = prevTier;
       state.priorDetailsOpen.clear();
       state.priorHiddenEls.clear();
       root.querySelectorAll('details').forEach(function (dEl) {
@@ -619,9 +749,6 @@
       state.priorHiddenEls.forEach(function (wasHidden, hEl) {
         if (wasHidden) hEl.classList.add('hidden');
       });
-      if (state.priorTier) {
-        syncTierSelection(doc, state.priorTier);
-      }
     }
 
     if (searchHooks && typeof searchHooks.prepareSearch === 'function') {
@@ -629,6 +756,7 @@
     }
 
     clearTierBadges(root);
+    const tierSwitchOut = { tier: null };
 
     panes.forEach(function (pane) {
       const paneId = pane.id; // e.g. pane-model
@@ -636,39 +764,44 @@
       let paneHits = 0;
 
       if (paneId === 'pane-shortcuts') {
+        let hookCount;
         if (searchHooks && typeof searchHooks.syncShortcutsFilter === 'function') {
-          searchHooks.syncShortcutsFilter(trimmed);
+          hookCount = searchHooks.syncShortcutsFilter(trimmed);
         } else {
           const scFilter = doc.getElementById('cfg-shortcuts-filter');
           if (scFilter) scFilter.value = trimmed;
         }
-        const tbody = pane.querySelector('#shortcuts-list-body');
-        if (tbody) {
-          const actionRows = tbody.querySelectorAll('tr.shortcut-action-row');
-          if (actionRows.length > 0) {
-            paneHits = actionRows.length;
-          } else if (tbody.querySelector('tr.shortcut-empty-row')) {
-            paneHits = 0;
-          } else {
-            const rows = tbody.querySelectorAll('tr');
-            if (rows.length > 0) {
-              rows.forEach(function (tr) {
-                if (tr.classList.contains('shortcut-category-row') || tr.classList.contains('shortcut-empty-row')) return;
-                if (matchesTerms(textOfGroup(tr), terms)) {
-                  tr.classList.add('settings-search-hit');
-                  paneHits++;
-                } else {
-                  tr.classList.add('settings-search-miss');
-                }
-              });
-            } else {
-              const scText = pane.textContent || '';
-              if (matchesTerms(scText, terms)) paneHits = 1;
-            }
-          }
+        if (typeof hookCount === 'number' && !isNaN(hookCount)) {
+          paneHits = hookCount;
         } else {
-          const scText = pane.textContent || '';
-          if (matchesTerms(scText, terms)) paneHits = 1;
+          const tbody = pane.querySelector('#shortcuts-list-body');
+          if (tbody) {
+            const actionRows = tbody.querySelectorAll('tr.shortcut-action-row');
+            if (actionRows.length > 0) {
+              paneHits = actionRows.length;
+            } else if (tbody.querySelector('tr.shortcut-empty-row')) {
+              paneHits = 0;
+            } else {
+              const rows = tbody.querySelectorAll('tr');
+              if (rows.length > 0) {
+                rows.forEach(function (tr) {
+                  if (tr.classList.contains('shortcut-category-row') || tr.classList.contains('shortcut-empty-row')) return;
+                  if (matchesTerms(textOfGroup(tr), terms)) {
+                    tr.classList.add('settings-search-hit');
+                    paneHits++;
+                  } else {
+                    tr.classList.add('settings-search-miss');
+                  }
+                });
+              } else {
+                const scText = pane.textContent || '';
+                if (matchesTerms(scText, terms)) paneHits = 1;
+              }
+            }
+          } else {
+            const scText = pane.textContent || '';
+            if (matchesTerms(scText, terms)) paneHits = 1;
+          }
         }
         tabCounts[tabId] = paneHits;
         if (paneHits > 0 && !firstMatchingTabId) firstMatchingTabId = tabId;
@@ -684,7 +817,7 @@
 
         groups.forEach(function (grp) {
           if (grp.classList.contains('ai-frame-card') && grp.querySelector('#ai-tier-tabs')) {
-            const tierHits = filterAiTierCard(grp, doc, terms, headerMatches);
+            const tierHits = filterAiTierCard(grp, doc, terms, headerMatches, state.priorTier, tierSwitchOut);
             if (tierHits !== null) {
               secHits += tierHits;
               return;
@@ -742,6 +875,7 @@
 
     const emptyEl = ensureEmptyState(root, doc);
     if (totalMatches === 0) {
+      cancelPendingAnnouncement(state);
       if (modalBody) modalBody.classList.add('is-search-empty');
       if (emptyEl) {
         emptyEl.classList.remove('hidden');
@@ -765,20 +899,44 @@
     if (modalBody) modalBody.classList.remove('is-search-empty');
     if (emptyEl) emptyEl.classList.add('hidden');
 
+    let finalTabId = activeTabId;
     if (activeTabId && (tabCounts[activeTabId] || 0) === 0 && firstMatchingTabId) {
       const nextBtn = doc.getElementById(firstMatchingTabId);
-      if (nextBtn) nextBtn.click();
+      if (nextBtn) {
+        nextBtn.click();
+        finalTabId = firstMatchingTabId;
+      }
     }
+
+    let switchedTabName = '';
+    if (finalTabId && baseTabId && finalTabId !== baseTabId) {
+      const finalTabBtn = doc.getElementById(finalTabId);
+      if (finalTabBtn) {
+        switchedTabName = String(finalTabBtn.textContent || '').trim();
+      }
+    }
+
+    let switchedTierName = '';
+    const tierSelectAfter = doc.getElementById('cfg-text-tier-select');
+    const finalTier = tierSelectAfter ? (tierSelectAfter.value || 'standard') : tierSwitchOut.tier;
+    if (tierSwitchOut.tier && finalTier && baseTier && finalTier !== baseTier) {
+      switchedTierName = getTierDisplayName(root, doc, finalTier);
+    }
+
+    const announcement = formatSearchAnnouncement(totalMatches, switchedTabName, switchedTierName, doc);
+    scheduleSearchAnnouncement(root, doc, state, announcement);
   }
 
   function reapplySearch(doc) {
     doc = doc || global.document;
     if (!doc) return;
-    const searchEl = doc.getElementById('cfg-settings-search');
-    if (!searchEl || !String(searchEl.value || '').trim()) return;
     const firstPane = doc.getElementById('pane-general');
     const root = firstPane && firstPane.closest('.modal-card');
     if (!root) return;
+    cancelPendingSearch(root);
+    clearGroupTextCache();
+    const searchEl = doc.getElementById('cfg-settings-search');
+    if (!searchEl || !String(searchEl.value || '').trim()) return;
     applySearchFilter(root, doc, searchEl.value);
   }
 
@@ -800,7 +958,10 @@
     if (root.getAttribute('data-compact') !== '1') {
       init(doc);
     }
+    cancelPendingSearch(root);
+    clearGroupTextCache();
     const searchEl = doc.getElementById('cfg-settings-search');
+    cancelPendingAnnouncement(getSearchState(root));
     if (searchEl && searchEl.value) {
       searchEl.value = '';
       applySearchFilter(root, doc, '');
@@ -835,17 +996,21 @@
     if (searchEl && !searchEl.dataset.wired) {
       searchEl.dataset.wired = '1';
       searchEl.addEventListener('input', function () {
-        applySearchFilter(root, doc, searchEl.value);
+        scheduleSearchFilter(root, doc, searchEl);
       });
     }
     ensureEmptyState(root, doc);
 
-    root.addEventListener('change', function () {
+    root.addEventListener('change', function (e) {
+      if (!e || !e.target || e.target.id !== 'cfg-settings-search') {
+        clearGroupTextCache();
+      }
       refreshSectionBadges(root, doc);
       refreshOverrideBoxes(root, doc, false);
     });
     root.addEventListener('input', function (e) {
       if (e.target && e.target.id !== 'cfg-settings-search') {
+        clearGroupTextCache();
         refreshSectionBadges(root, doc);
         refreshOverrideBoxes(root, doc, false);
       }
@@ -860,6 +1025,7 @@
     isHelpHint: isHelpHint,
     matchesTerms: matchesTerms,
     isOverrideCustomized: isOverrideCustomized,
+    formatSearchAnnouncement: formatSearchAnnouncement,
     setSearchHooks: setSearchHooks,
     reapplySearch: reapplySearch,
     init: init,

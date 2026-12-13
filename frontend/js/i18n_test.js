@@ -253,6 +253,7 @@ const BACKFILLED_KEYS = [
   'aiSetupBannerLocal', 'aiSetupBannerCloud', 'aiQuickPickAriaLabel',
   'aiQuickPickGemini', 'aiQuickPickOpenAI', 'aiQuickPickClaude', 'aiQuickPickOpenRouter',
   'zoomPopoverLabel', 'zoomOutTitle', 'zoomInTitle', 'zoomResetTitle', 'zoomResetBtn',
+  'sykiDiagramInstallProgressLabel', 'aiChoiceLiteProgressLabel',
 ];
 for (const key of BACKFILLED_KEYS) {
   assert.ok(typeof I18N.en[key] === 'string' && I18N.en[key].length > 0, `Missing or empty I18N.en.${key}`);
