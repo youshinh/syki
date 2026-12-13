@@ -1917,7 +1917,11 @@ export default {
         let mut engine = PolicyDecisionEngine::new(TrustRegistry::default());
         let h1 = PolicyDecisionEngine::sha256_hex(b"v1");
         let h2 = PolicyDecisionEngine::sha256_hex(b"v2");
-        engine.approve_plugin_with_permissions("demo.plugin", &h1, &["llm".into(), "pty".into(), "shell:git".into()]);
+        engine.approve_plugin_with_permissions(
+            "demo.plugin",
+            &h1,
+            &["llm".into(), "pty".into(), "shell:git".into()],
+        );
         assert!(engine.set_dev_mode("demo.plugin", true));
 
         let reload = engine.evaluate_plugin_reload_digest("demo.plugin", &h2);
