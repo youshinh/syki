@@ -1915,13 +1915,21 @@
 
   // --- Autonomous Memory Reclaimer (OS WorkingSet & Go Heap Compression) ---
   let memoryTrimTimer = null;
+  let lastMemoryTrimScheduledAt = 0;
   function isVoiceRecordingNow() {
     return !!(window.VoiceInput && typeof window.VoiceInput.isRecording === 'function' && window.VoiceInput.isRecording());
   }
   function scheduleMemoryTrim(delayMs = 60000) {
-    clearTimeout(memoryTrimTimer);
-    if (isVoiceRecordingNow()) return;
+    if (isVoiceRecordingNow()) {
+      if (memoryTrimTimer) { clearTimeout(memoryTrimTimer); memoryTrimTimer = null; }
+      return;
+    }
+    const now = Date.now();
+    if (memoryTrimTimer && delayMs >= 60000 && (now - lastMemoryTrimScheduledAt) < 5000) return;
+    if (memoryTrimTimer) clearTimeout(memoryTrimTimer);
+    lastMemoryTrimScheduledAt = now;
     memoryTrimTimer = setTimeout(() => {
+      memoryTrimTimer = null;
       if (!document.hidden || isVoiceRecordingNow()) return;
       triggerMemoryTrimNow();
     }, delayMs);
@@ -1987,13 +1995,14 @@
   function recordAutoHistory(editor, tab) {
     if (!tabUndoHistory || !editor || !tab || isComposing || isApplyingUndoRedo || suppressAutoHistoryDepth > 0) return;
     const bi = pendingBeforeInput.get(editor);
-    if (bi) pendingBeforeInput.delete(editor);
+    const hasBi = !!(bi && bi.active);
+    if (hasBi) bi.active = false;
     const bulkAtomic = !!(editor.__sykiBulkInsertAtomic);
     tabUndoHistory.record(tab.id, editor.value, {
-      selBefore: bi ? { start: bi.start, end: bi.end } : undefined,
+      selBefore: hasBi ? { start: bi.start, end: bi.end } : undefined,
       selAfter: { start: editor.selectionStart, end: editor.selectionEnd },
       scrollTop: getCachedScrollTop(editor),
-      atomic: !!(bulkAtomic || (bi && bi.atomic)),
+      atomic: !!(bulkAtomic || (hasBi && bi.atomic)),
     });
   }
 
@@ -4253,6 +4262,12 @@
     return n;
   }
 
+  let lastStatCursorStr = null;
+  let lastStatCharsStr = null;
+  let lastStatSelStr = null;
+  let lastStatSelHidden = true;
+  let lastStatEncStr = null;
+
   function updateStatusBar() {
     const editor = getActiveEditor();
     if (!editor) return;
@@ -4269,7 +4284,10 @@
     const colNum = start - lastNewline;
 
     const curStr = t('lineCol', { line: lineNum, col: colNum });
-    if (statCursor.textContent !== curStr) statCursor.textContent = curStr;
+    if (lastStatCursorStr !== curStr) {
+      lastStatCursorStr = curStr;
+      statCursor.textContent = curStr;
+    }
     if (text !== lastStatusText) {
       const prevLen = lastStatusText !== null ? lastStatusText.length : -1;
       const delta = prevLen > 0 ? text.length - prevLen : 0;
@@ -4287,21 +4305,34 @@
       lastStatusText = text;
     }
     const charStr = t('charCount', { count: lastStatusCharCount });
-    if (statChars.textContent !== charStr) statChars.textContent = charStr;
+    if (lastStatCharsStr !== charStr) {
+      lastStatCharsStr = charStr;
+      statChars.textContent = charStr;
+    }
 
     const selLength = Math.abs(end - start);
     if (selLength > 0) {
       const selStr = t('selectionCount', { count: countChars(text.substring(Math.min(start, end), Math.max(start, end))) });
-      if (statSelection.textContent !== selStr) statSelection.textContent = selStr;
-      if (statSelection.classList.contains('hidden')) statSelection.classList.remove('hidden');
-    } else if (!statSelection.classList.contains('hidden')) {
+      if (lastStatSelStr !== selStr) {
+        lastStatSelStr = selStr;
+        statSelection.textContent = selStr;
+      }
+      if (lastStatSelHidden) {
+        lastStatSelHidden = false;
+        statSelection.classList.remove('hidden');
+      }
+    } else if (!lastStatSelHidden) {
+      lastStatSelHidden = true;
       statSelection.classList.add('hidden');
     }
 
     const curTab = getActiveTab();
     if (curTab && statEncoding) {
       const enc = curTab.encoding || 'UTF-8';
-      if (statEncoding.textContent !== enc) statEncoding.textContent = enc;
+      if (lastStatEncStr !== enc) {
+        lastStatEncStr = enc;
+        statEncoding.textContent = enc;
+      }
     }
   }
 
@@ -6377,7 +6408,10 @@
   let isComposing = false;
 
   function triggerAutocompleteDebounced() {
-    clearTimeout(autocompleteTimer);
+    if (autocompleteTimer) {
+      clearTimeout(autocompleteTimer);
+      autocompleteTimer = null;
+    }
 
     // Instant synchronous check for IME Guardian suggestion first
     if (checkImeSuggestion()) {
@@ -9136,8 +9170,10 @@
 
       // Zero-Taxonomy: If tab is unfiled/untitled, update tab title dynamically from 1st line
       if (tab.isAutoTitle && !tab.path) {
-        const headSlice = editor.value.slice(0, 1024);
-        if (tab._lastTitleHead !== headSlice) {
+        const val = editor.value;
+        const headLen = val.length < 1024 ? val.length : 1024;
+        if (typeof tab._lastTitleHead !== 'string' || tab._lastTitleHead.length !== headLen || !val.startsWith(tab._lastTitleHead)) {
+          const headSlice = val.slice(0, 1024);
           tab._lastTitleHead = headSlice;
           const newTitle = deriveTitleFromContent(headSlice);
           if (newTitle && tab.title !== `${newTitle}.md`) {
@@ -9197,11 +9233,15 @@
     if (isComposing || isApplyingUndoRedo || suppressAutoHistoryDepth > 0) return;
     const t = e && e.inputType;
     const atomic = t === 'insertFromPaste' || t === 'deleteByCut' || t === 'insertFromDrop';
-    pendingBeforeInput.set(editorEl, {
-      start: editorEl.selectionStart,
-      end: editorEl.selectionEnd,
-      atomic: atomic,
-    });
+    let hint = pendingBeforeInput.get(editorEl);
+    if (!hint) {
+      hint = { start: 0, end: 0, atomic: false, active: false };
+      pendingBeforeInput.set(editorEl, hint);
+    }
+    hint.start = editorEl.selectionStart;
+    hint.end = editorEl.selectionEnd;
+    hint.atomic = atomic;
+    hint.active = true;
   });
 
   editorEl.addEventListener('compositionstart', () => {
@@ -13222,8 +13262,16 @@ OUTPUT FORMAT:
   let ambientDebounceTimer = null;
 
   function triggerAmbientContextDebounced() {
-    clearTimeout(ambientDebounceTimer);
+    if (!statAmbientContainer || !workspaceNotes || workspaceNotes.length === 0) {
+      if (ambientDebounceTimer) {
+        clearTimeout(ambientDebounceTimer);
+        ambientDebounceTimer = null;
+      }
+      return;
+    }
+    if (ambientDebounceTimer) clearTimeout(ambientDebounceTimer);
     ambientDebounceTimer = setTimeout(() => {
+      ambientDebounceTimer = null;
       triggerAmbientContextImmediate();
     }, 1200);
   }
@@ -15331,9 +15379,32 @@ OUTPUT FORMAT:
       !!(window.AboutDialog && window.AboutDialog.isOpen && window.AboutDialog.isOpen());
   }
 
+  let cachedShortcutsRef = null;
+  let cachedHasUnmodCharShortcut = false;
+  function hasUnmodifiedCharShortcut() {
+    const sc = config && config.shortcuts;
+    if (sc === cachedShortcutsRef) return cachedHasUnmodCharShortcut;
+    cachedShortcutsRef = sc;
+    cachedHasUnmodCharShortcut = false;
+    if (sc && typeof sc === 'object') {
+      for (const v of Object.values(sc)) {
+        if (typeof v === 'string' && v.length === 1) {
+          cachedHasUnmodCharShortcut = true;
+          break;
+        }
+      }
+    }
+    return cachedHasUnmodCharShortcut;
+  }
+
   // Global Keyboard Shortcuts
   window.addEventListener('keydown', (e) => {
     const isCtrl = e.ctrlKey || e.metaKey;
+    if (!isCtrl && !e.altKey && e.key && e.key.length === 1 &&
+        (e.target === editorEl || (editorSecondary && e.target === editorSecondary)) &&
+        !hasUnmodifiedCharShortcut()) {
+      return;
+    }
 
     // On macOS, physical Ctrl+<letter> is reserved by the OS/WebKit for the
     // standard Emacs-style text-editing bindings on A, E, K, D, F, B, N, P, H,
@@ -21273,18 +21344,31 @@ OUTPUT FORMAT:
   }
 
   let sessionSaveAskedAt = 0; // when the session was first asked to be saved since it last was
-  function saveSessionDebounced() {
-    clearTimeout(sessionSaveTimer);
-    // 0.5 s after the last change, but never later than 5 s after the first one: with keystrokes closer together than 0.5 s a plain
-    // debounce writes nothing while the person types, and a crash loses all of it.
-    const now = Date.now();
-    if (!sessionSaveAskedAt) sessionSaveAskedAt = now;
-    const delay = Math.max(0, Math.min(1000, 5000 - (now - sessionSaveAskedAt)));
+  let sessionSaveDirtyAt = 0;
+  function scheduleSessionSaveFlush(delay) {
     sessionSaveTimer = setTimeout(() => {
+      const now = Date.now();
+      const maxWaitRemaining = 5000 - (now - sessionSaveAskedAt);
+      const idleRemaining = 1000 - (now - sessionSaveDirtyAt);
+      if (maxWaitRemaining > 0 && idleRemaining > 0) {
+        scheduleSessionSaveFlush(Math.min(idleRemaining, maxWaitRemaining));
+        return;
+      }
       sessionSaveAskedAt = 0;
+      sessionSaveDirtyAt = 0;
       sessionSaveTimer = null;
       savePersistentSession();
     }, delay);
+  }
+  function saveSessionDebounced() {
+    // 1 s after the last change, but never later than 5 s after the first one: with keystrokes closer together than 1 s a plain
+    // debounce writes nothing while the person types, and a crash loses all of it.
+    const now = Date.now();
+    sessionSaveDirtyAt = now;
+    if (!sessionSaveAskedAt) sessionSaveAskedAt = now;
+    if (sessionSaveTimer) return;
+    const delay = Math.max(0, Math.min(1000, 5000 - (now - sessionSaveAskedAt)));
+    scheduleSessionSaveFlush(delay);
   }
 
   async function savePersistentSession() {

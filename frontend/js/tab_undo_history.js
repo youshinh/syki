@@ -56,13 +56,17 @@
 
     const max = Math.min(aLen, bLen);
     let from = 0;
-    while (from + 512 <= max && a.slice(from, from + 512) === b.slice(from, from + 512)) from += 512;
-    while (from + 64 <= max && a.slice(from, from + 64) === b.slice(from, from + 64)) from += 64;
+    while (from + 16384 <= max && a.slice(from, from + 16384) === b.slice(from, from + 16384)) from += 16384;
+    while (from + 2048 <= max && a.slice(from, from + 2048) === b.slice(from, from + 2048)) from += 2048;
+    while (from + 256 <= max && a.slice(from, from + 256) === b.slice(from, from + 256)) from += 256;
+    while (from + 32 <= max && a.slice(from, from + 32) === b.slice(from, from + 32)) from += 32;
     while (from < max && a.charCodeAt(from) === b.charCodeAt(from)) from++;
     let tail = 0;
     const rem = max - from;
-    while (tail + 512 <= rem && a.slice(aLen - tail - 512, aLen - tail) === b.slice(bLen - tail - 512, bLen - tail)) tail += 512;
-    while (tail + 64 <= rem && a.slice(aLen - tail - 64, aLen - tail) === b.slice(bLen - tail - 64, bLen - tail)) tail += 64;
+    while (tail + 16384 <= rem && a.slice(aLen - tail - 16384, aLen - tail) === b.slice(bLen - tail - 16384, bLen - tail)) tail += 16384;
+    while (tail + 2048 <= rem && a.slice(aLen - tail - 2048, aLen - tail) === b.slice(bLen - tail - 2048, bLen - tail)) tail += 2048;
+    while (tail + 256 <= rem && a.slice(aLen - tail - 256, aLen - tail) === b.slice(bLen - tail - 256, bLen - tail)) tail += 256;
+    while (tail + 32 <= rem && a.slice(aLen - tail - 32, aLen - tail) === b.slice(bLen - tail - 32, bLen - tail)) tail += 32;
     while (tail < rem && a.charCodeAt(aLen - 1 - tail) === b.charCodeAt(bLen - 1 - tail)) tail++;
     if (from > 0 && isHighSurrogate(a.charCodeAt(from - 1))) from--;
     if (tail > 0 && isLowSurrogate(a.charCodeAt(aLen - tail))) tail--;

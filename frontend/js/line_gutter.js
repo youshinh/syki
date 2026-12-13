@@ -377,7 +377,7 @@
     const tabSize = style.tabSizeNum > 0 ? style.tabSizeNum : 4;
     const spaceW = st.spaceWidth > 0 ? st.spaceWidth : (style.fontSizeNum * 0.6);
     const tabStopPx = tabSize * spaceW;
-    const eps = st.isMonospace ? Math.max(1.0, contentWidth * 0.002) : Math.max(2.5, contentWidth * 0.015);
+    const eps = st.isMonospace ? 0.5 : Math.max(1.2, contentWidth * 0.004);
     const limit = contentWidth + 1e-4;
 
     let rows = 1;
@@ -391,7 +391,6 @@
     }
 
     while (i < len) {
-      const ch = line.charAt(i);
       const code = line.charCodeAt(i);
 
       // Whitespace run (' ' or '\t'): preserved in pre-wrap; trailing spaces hang at end of line.
@@ -441,17 +440,18 @@
       }
 
       // Measure the segment width.
+      const asciiWidths = st.asciiWidths;
       let segW = 0;
       for (let j = i; j < segEnd; j++) {
-        segW += charWidth(ctx, st, line.charAt(j), line.charCodeAt(j));
+        const jc = line.charCodeAt(j);
+        const aw = jc < 128 ? asciiWidths[jc] : -1;
+        segW += aw >= 0 ? aw : charWidth(ctx, st, line.charAt(j), jc);
       }
 
       if (x > 0 && x + segW > limit) {
         checkEdge(x + segW);
         rows++;
         x = 0;
-      } else if (x > 0) {
-        checkEdge(x + segW);
       }
 
       if (segW <= limit) {
@@ -460,7 +460,9 @@
       } else {
         // Segment itself is wider than contentWidth -> break character-by-character (overflow-wrap: break-word).
         for (let j = i; j < segEnd; j++) {
-          const cw = charWidth(ctx, st, line.charAt(j), line.charCodeAt(j));
+          const jc = line.charCodeAt(j);
+          const aw = jc < 128 ? asciiWidths[jc] : -1;
+          const cw = aw >= 0 ? aw : charWidth(ctx, st, line.charAt(j), jc);
           if (x > 0 && x + cw > limit) {
             checkEdge(x + cw);
             rows++;
