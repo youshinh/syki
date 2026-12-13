@@ -617,7 +617,254 @@ function createDoc(root) {
   assert.strictEqual(modalBody.classList.contains('is-search-empty'), false, 'is-search-empty should be removed');
 }
 
-// 8. Rapid #cfg-settings-search input events coalesce via requestAnimationFrame and cancel on clear / reapplySearch / refresh
+// 8. formatSearchAnnouncement produces concise localized EN and JA status strings
+{
+  const fs = require('fs');
+  const path = require('path');
+  const vm = require('vm');
+  const i18nCtx = {};
+  vm.runInNewContext(
+    fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8') + '\nthis.I18N = I18N;',
+    i18nCtx
+  );
+
+  const prevI18n = global.I18N;
+  global.I18N = i18nCtx.I18N;
+  try {
+    const enDoc = { documentElement: { lang: 'en' } };
+    const jaDoc = { documentElement: { lang: 'ja' } };
+
+    assert.strictEqual(SettingsCompact.formatSearchAnnouncement(0, '', '', enDoc), '');
+    assert.strictEqual(SettingsCompact.formatSearchAnnouncement(1, '', '', enDoc), '1 setting matched');
+    assert.strictEqual(SettingsCompact.formatSearchAnnouncement(3, '', '', enDoc), '3 settings matched');
+    assert.strictEqual(
+      SettingsCompact.formatSearchAnnouncement(2, 'AI', '', enDoc),
+      '2 settings matched. Switched to AI tab'
+    );
+    assert.strictEqual(
+      SettingsCompact.formatSearchAnnouncement(3, 'AI', 'Thinking', enDoc),
+      '3 settings matched. Switched to AI tab. Switched to Thinking tier'
+    );
+
+    assert.strictEqual(SettingsCompact.formatSearchAnnouncement(1, '', '', jaDoc), '1件の設定が一致');
+    assert.strictEqual(SettingsCompact.formatSearchAnnouncement(3, '', '', jaDoc), '3件の設定が一致');
+    assert.strictEqual(
+      SettingsCompact.formatSearchAnnouncement(3, 'AI', '思考', jaDoc),
+      '3件の設定が一致。AIタブに切り替え。思考モデルに切り替え'
+    );
+  } finally {
+    global.I18N = prevI18n;
+  }
+}
+
+// 9. Debounced A11y.announce on positive matches, auto tab/tier switches, cancellation, hidden modal guard, and missing A11y fallback
+{
+  const fs = require('fs');
+  const path = require('path');
+  const vm = require('vm');
+  const i18nCtx = {};
+  vm.runInNewContext(
+    fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8') + '\nthis.I18N = I18N;',
+    i18nCtx
+  );
+
+  const prevI18n = global.I18N;
+  const prevA11y = global.A11y;
+  const realSetTimeout = global.setTimeout;
+  const realClearTimeout = global.clearTimeout;
+
+  let nextTimerId = 1;
+  const pendingTimers = new Map();
+  global.setTimeout = (fn, delay) => {
+    const id = nextTimerId++;
+    pendingTimers.set(id, { fn, delay });
+    return id;
+  };
+  global.clearTimeout = (id) => {
+    pendingTimers.delete(id);
+  };
+
+  const flushTimers = () => {
+    const entries = Array.from(pendingTimers.entries());
+    pendingTimers.clear();
+    entries.forEach(([, t]) => t.fn());
+  };
+
+  const announced = [];
+  global.I18N = i18nCtx.I18N;
+  global.A11y = {
+    announce: (msg, politeness, doc) => {
+      announced.push({ msg, politeness, doc });
+      return msg;
+    },
+  };
+
+  try {
+    const backdrop = createEl('div', { id: 'settings-modal', classes: ['modal-backdrop'] });
+    const root = createEl('div', { classes: ['modal-card'] });
+    backdrop.appendChild(root);
+
+    const searchEl = createEl('input', { id: 'cfg-settings-search', type: 'search' });
+    const tabGeneral = createEl('button', { id: 'tab-btn-general', classes: ['settings-tab-btn', 'active'], text: 'General' });
+    const tabModel = createEl('button', { id: 'tab-btn-model', classes: ['settings-tab-btn'], text: 'AI' });
+    tabGeneral.addEventListener('click', () => {
+      tabGeneral.classList.add('active');
+      tabModel.classList.remove('active');
+    });
+    tabModel.addEventListener('click', () => {
+      tabModel.classList.add('active');
+      tabGeneral.classList.remove('active');
+    });
+
+    const modalBody = createEl('div', { classes: ['modal-body'] });
+    const paneGeneral = createEl('div', { id: 'pane-general', classes: ['settings-pane'] });
+    const genHeader = createEl('div', { classes: ['settings-section-header'], attrs: { 'data-basic': '' } });
+    genHeader.appendChild(createEl('h3', { text: 'General' }));
+    paneGeneral.appendChild(genHeader);
+    paneGeneral.appendChild(createEl('div', { classes: ['form-group'], text: 'Editor font' }));
+
+    const paneModel = createEl('div', { id: 'pane-model', classes: ['settings-pane', 'hidden'] });
+    const aiHeader = createEl('div', { classes: ['settings-section-header'], attrs: { 'data-basic': '' } });
+    aiHeader.appendChild(createEl('h3', { text: 'Models' }));
+    const tierCard = createEl('div', { classes: ['ai-frame-card'] });
+    const tierSelect = createEl('select', { id: 'cfg-text-tier-select', value: 'standard' });
+    const tierTabs = createEl('div', { id: 'ai-tier-tabs', classes: ['ai-tier-tabs'] });
+
+    const makeTierTab = (tier, name, desc, active) => {
+      const btn = createEl('button', {
+        classes: active ? ['ai-tier-tab', 'active'] : ['ai-tier-tab'],
+        attrs: { 'data-tier': tier },
+      });
+      btn.dataset.tier = tier;
+      btn.appendChild(createEl('span', { classes: ['ai-tier-tab-name'], text: name }));
+      btn.appendChild(createEl('span', { classes: ['ai-tier-tab-desc'], text: desc }));
+      return btn;
+    };
+    tierTabs.appendChild(makeTierTab('standard', 'Standard', 'Daily / Writing', true));
+    tierTabs.appendChild(makeTierTab('fast', 'Fast', 'Short / Commands', false));
+    tierTabs.appendChild(makeTierTab('thinking', 'Thinking', 'Long / Deep Reasoning', false));
+
+    const panelStd = createEl('div', { id: 'text-tier-panel-standard' });
+    panelStd.appendChild(createEl('div', { classes: ['form-group'], text: 'Standard Model Name' }));
+    const panelFast = createEl('div', { id: 'text-tier-panel-fast', classes: ['hidden'] });
+    panelFast.appendChild(createEl('div', { classes: ['form-group'], text: 'Fast Model Name' }));
+    const panelThink = createEl('div', { id: 'text-tier-panel-thinking', classes: ['hidden'] });
+    panelThink.appendChild(createEl('div', { classes: ['form-group'], text: 'Thinking Reasoning Budget' }));
+
+    tierCard.appendChild(tierSelect);
+    tierCard.appendChild(tierTabs);
+    tierCard.appendChild(panelStd);
+    tierCard.appendChild(panelFast);
+    tierCard.appendChild(panelThink);
+    paneModel.appendChild(aiHeader);
+    paneModel.appendChild(tierCard);
+
+    modalBody.appendChild(paneGeneral);
+    modalBody.appendChild(paneModel);
+    root.appendChild(searchEl);
+    root.appendChild(tabGeneral);
+    root.appendChild(tabModel);
+    root.appendChild(modalBody);
+
+    const doc = createDoc(root);
+    SettingsCompact.init(doc);
+
+    // 9a. Positive match with automatic tab + AI tier switch schedules a 300ms debounced polite announcement
+    searchEl.value = 'Reasoning';
+    searchEl.dispatch('input');
+    assert.strictEqual(announced.length, 0, 'announcement must be debounced, not synchronous');
+    assert.strictEqual(pendingTimers.size, 1, 'exactly one debounce timer should be scheduled');
+    assert.strictEqual(Array.from(pendingTimers.values())[0].delay, 300, 'debounce delay must be 300ms');
+
+    flushTimers();
+    assert.strictEqual(announced.length, 1, 'announcement fires after debounce delay');
+    assert.strictEqual(announced[0].politeness, 'polite');
+    assert.strictEqual(announced[0].doc, doc);
+    assert.strictEqual(
+      announced[0].msg,
+      '1 setting matched. Switched to AI tab. Switched to Thinking tier',
+      'should announce singular match count, switched tab label, and .ai-tier-tab-name without description'
+    );
+
+    // 9b. Subsequent keystroke staying on AI tab & Thinking tier does not re-announce tab/tier switch
+    announced.length = 0;
+    searchEl.value = 'Reasoning Budget';
+    searchEl.dispatch('input');
+    flushTimers();
+    assert.strictEqual(announced.length, 1);
+    assert.strictEqual(announced[0].msg, '1 setting matched', 'staying on same tab and tier should not repeat switch notices');
+
+    // 9c. Rapid typing collapses into a single announcement
+    announced.length = 0;
+    searchEl.value = 'font';
+    searchEl.dispatch('input');
+    searchEl.value = 'Editor font';
+    searchEl.dispatch('input');
+    assert.strictEqual(pendingTimers.size, 1, 'previous debounce timer should be canceled on rapid input');
+    flushTimers();
+    assert.strictEqual(announced.length, 1);
+    assert.strictEqual(announced[0].msg, '1 setting matched. Switched to General tab');
+
+    // 9d. Transitioning to zero matches cancels pending positive announcement
+    announced.length = 0;
+    searchEl.value = 'Editor font';
+    searchEl.dispatch('input');
+    assert.strictEqual(pendingTimers.size, 1);
+    searchEl.value = 'zzzz-no-match';
+    searchEl.dispatch('input');
+    assert.strictEqual(pendingTimers.size, 0, 'zero-match query must cancel pending positive announcement');
+    flushTimers();
+    assert.strictEqual(announced.length, 0, 'no stale positive announcement should fire after zero matches');
+
+    // 9e. Clearing search cancels pending announcement
+    announced.length = 0;
+    searchEl.value = 'Editor font';
+    searchEl.dispatch('input');
+    assert.strictEqual(pendingTimers.size, 1);
+    searchEl.value = '';
+    searchEl.dispatch('input');
+    assert.strictEqual(pendingTimers.size, 0, 'clearing search must cancel pending announcement');
+    flushTimers();
+    assert.strictEqual(announced.length, 0);
+
+    // 9f. SettingsCompact.refresh(doc) cancels pending announcement
+    announced.length = 0;
+    searchEl.value = 'Editor font';
+    searchEl.dispatch('input');
+    assert.strictEqual(pendingTimers.size, 1);
+    SettingsCompact.refresh(doc);
+    assert.strictEqual(pendingTimers.size, 0, 'refresh must cancel pending announcement');
+    flushTimers();
+    assert.strictEqual(announced.length, 0);
+
+    // 9g. Closing modal (.modal-backdrop.hidden) before timer fires suppresses announcement
+    announced.length = 0;
+    searchEl.value = 'Editor font';
+    searchEl.dispatch('input');
+    assert.strictEqual(pendingTimers.size, 1);
+    backdrop.classList.add('hidden');
+    flushTimers();
+    assert.strictEqual(announced.length, 0, 'hidden modal backdrop must suppress late announcement');
+    backdrop.classList.remove('hidden');
+
+    // 9h. Missing global.A11y falls back safely without throwing
+    global.A11y = undefined;
+    searchEl.value = 'Editor font';
+    searchEl.dispatch('input');
+    assert.doesNotThrow(() => flushTimers(), 'missing A11y must not throw');
+
+    // Clean up search state
+    searchEl.value = '';
+    searchEl.dispatch('input');
+  } finally {
+    global.I18N = prevI18n;
+    global.A11y = prevA11y;
+    global.setTimeout = realSetTimeout;
+    global.clearTimeout = realClearTimeout;
+  }
+}
+
+// 10. Rapid #cfg-settings-search input events coalesce via requestAnimationFrame and cancel on clear / reapplySearch / refresh
 {
   const origRaf = globalThis.requestAnimationFrame;
   const origCancelRaf = globalThis.cancelAnimationFrame;
@@ -717,7 +964,7 @@ function createDoc(root) {
   }
 }
 
-// 9. WeakMap textOfGroup cache avoids repeated DOM scans and invalidates on value edits, reapplySearch, and refresh
+// 11. WeakMap textOfGroup cache avoids repeated DOM scans and invalidates on value edits, reapplySearch, and refresh
 {
   const root = createEl('div', { classes: ['modal-card'] });
   const searchEl = createEl('input', { id: 'cfg-settings-search', type: 'search' });
@@ -796,7 +1043,7 @@ function createDoc(root) {
   assert.strictEqual(modelGrp.classList.contains('settings-search-hit'), true);
 }
 
-// 10. AI tier search dispatches zero synthetic change events, skips no-op switches, and restores priorTier when no tier matches
+// 12. AI tier search dispatches zero synthetic change events, skips no-op switches, and restores priorTier when no tier matches
 {
   const root = createEl('div', { classes: ['modal-card'] });
   const searchEl = createEl('input', { id: 'cfg-settings-search', type: 'search' });
@@ -886,7 +1133,7 @@ function createDoc(root) {
   assert.strictEqual(panelThink.classList.contains('hidden'), true);
 }
 
-// 11. Deferred hidden shortcut builds: numeric count from syncShortcutsFilter skips DOM rebuild while hidden and lazy-renders on tab switch
+// 13. Deferred hidden shortcut builds: numeric count from syncShortcutsFilter skips DOM rebuild while hidden and lazy-renders on tab switch
 {
   const root = createEl('div', { classes: ['modal-card'] });
   const searchEl = createEl('input', { id: 'cfg-settings-search', type: 'search' });
@@ -986,7 +1233,7 @@ function createDoc(root) {
   SettingsCompact.setSearchHooks(null);
 }
 
-// 12. Before-and-after operation count measurement across an 8-keystroke burst ("thinking")
+// 14. Before-and-after operation count measurement across an 8-keystroke burst ("thinking")
 {
   const origRaf = globalThis.requestAnimationFrame;
   const origCancelRaf = globalThis.cancelAnimationFrame;

@@ -19049,6 +19049,10 @@ OUTPUT FORMAT:
         await checkDiagramModelInstalled();
         if (currentInlinePromptContext === ctx && ctx.diagramMode) {
           syncInlinePromptDiagramState();
+          if (diagramModelInstalled === false && !diagramDownloading &&
+              typeof window !== 'undefined' && window.A11y && typeof window.A11y.announce === 'function') {
+            window.A11y.announce(t('sykiDiagramInlineSetupText'), 'polite');
+          }
         }
       }
     });
