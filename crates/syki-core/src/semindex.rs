@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::{OnceLock, RwLock};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use memmap2::Mmap;
 use serde::{Deserialize, Serialize};
@@ -15,6 +17,106 @@ use crate::storage::{NoteFileStore, ScrapStore};
 
 const MAGIC_MDSV: &[u8; 4] = b"MDSV";
 const HEADER_LEN: usize = 16; // 16-byte MDSV header
+/// Short TTL for reusing semantic index freshness state when tracked directory timestamps match.
+const FRESHNESS_CACHE_TTL: Duration = Duration::from_secs(3);
+
+#[derive(Debug, Clone)]
+struct SemanticFreshnessEntry {
+    last_scan: Instant,
+    dir_mtimes: Vec<(PathBuf, u128)>,
+    scan_count: usize,
+}
+
+static SEMANTIC_FRESHNESS_CACHE: OnceLock<
+    RwLock<HashMap<(String, String), SemanticFreshnessEntry>>,
+> = OnceLock::new();
+
+fn semantic_freshness_cache() -> &'static RwLock<HashMap<(String, String), SemanticFreshnessEntry>>
+{
+    SEMANTIC_FRESHNESS_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn is_path_under_root(path_key: &str, root_key: &str) -> bool {
+    if root_key.is_empty() || path_key.is_empty() {
+        return false;
+    }
+    if path_key == root_key {
+        return true;
+    }
+    path_key
+        .strip_prefix(root_key)
+        .map(|rest| rest.starts_with('/'))
+        .unwrap_or(false)
+}
+
+fn dir_mtime_ns(dir: &Path) -> u128 {
+    std::fs::metadata(dir)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0)
+}
+
+fn all_dir_mtimes_unchanged(dir_mtimes: &[(PathBuf, u128)]) -> bool {
+    !dir_mtimes.is_empty()
+        && dir_mtimes
+            .iter()
+            .all(|(p, prev)| *prev != 0 && dir_mtime_ns(p) == *prev)
+}
+
+fn freshness_cache_key(root_dir: &Path, index_dir: &Path) -> (String, String) {
+    let resolved_root = ScrapStore::resolve_scrap_dir(root_dir);
+    (
+        normalize_path_key(&resolved_root),
+        normalize_path_key(index_dir),
+    )
+}
+
+/// Invalidates the cached semantic freshness state for `root_dir` so the next query rescans immediately.
+pub fn invalidate_semantic_freshness_cache(root_dir: &Path) {
+    let resolved = ScrapStore::resolve_scrap_dir(root_dir);
+    let root_key = normalize_path_key(&resolved);
+    if root_key.is_empty() {
+        return;
+    }
+    if let Ok(mut map) = semantic_freshness_cache().write() {
+        for ((cached_root, _), entry) in map.iter_mut() {
+            if cached_root == &root_key || is_path_under_root(&root_key, cached_root) {
+                entry.dir_mtimes.clear();
+            }
+        }
+    }
+}
+
+/// Invalidates every cached semantic freshness entry whose root equals or contains `path`.
+/// Used when saving a file inside an opened workspace folder so subsequent semantic queries see edits immediately.
+pub fn invalidate_semantic_freshness_cache_for_path(path: &Path) {
+    let resolved = ScrapStore::resolve_scrap_dir(path);
+    let path_key = normalize_path_key(&resolved);
+    if path_key.is_empty() {
+        return;
+    }
+    if let Ok(mut map) = semantic_freshness_cache().write() {
+        for ((cached_root, _), entry) in map.iter_mut() {
+            if is_path_under_root(&path_key, cached_root) {
+                entry.dir_mtimes.clear();
+            }
+        }
+    }
+}
+
+/// Returns the number of recursive directory walks performed by `sync_local_semantic_index_if_stale`
+/// for `(root_dir, index_dir)`. Exposed for integration tests.
+#[doc(hidden)]
+pub fn semantic_freshness_scan_count(root_dir: &Path, index_dir: &Path) -> usize {
+    let key = freshness_cache_key(root_dir, index_dir);
+    semantic_freshness_cache()
+        .read()
+        .ok()
+        .and_then(|guard| guard.get(&key).map(|e| e.scan_count))
+        .unwrap_or(0)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -763,14 +865,11 @@ pub fn root_index_dir(data_dir: &Path, default_scrap_dir: &Path, root: &Path) ->
     }
 }
 
-/// Returns `true` when `index_dir` is missing, stale, or out of sync with the `.md` files
-/// under `root_dir`, checking only manifest and file `(size, mod_ns)` metadata without opening
-/// any memory-mapped file handles.
-pub fn semantic_index_needs_update(root_dir: &Path, index_dir: &Path) -> bool {
-    const DIM: usize = 64;
-    let mut scanned = Vec::new();
-    collect_semindex_md_meta(root_dir, &mut scanned);
-    let prev = try_load_incremental_manifest(index_dir, DIM);
+fn needs_update_for_scanned(
+    scanned: &[ScannedMdFile],
+    prev: Option<&ManifestIncremental>,
+    index_dir: &Path,
+) -> bool {
     if scanned.is_empty() {
         return prev.is_some()
             || index_dir.join("vectors.bin").exists()
@@ -782,13 +881,98 @@ pub fn semantic_index_needs_update(root_dir: &Path, index_dir: &Path) -> bool {
     if prev.files.len() != scanned.len() {
         return true;
     }
-    for file in &scanned {
+    for file in scanned {
         match prev.files.get(&file.path_key) {
             Some(entry) if entry.size == Some(file.size) && entry.mod_ns == Some(file.mod_ns) => {}
             _ => return true,
         }
     }
     false
+}
+
+/// Returns `true` when `index_dir` is missing, stale, or out of sync with the `.md` files
+/// under `root_dir`, checking only manifest and file `(size, mod_ns)` metadata without opening
+/// any memory-mapped file handles.
+pub fn semantic_index_needs_update(root_dir: &Path, index_dir: &Path) -> bool {
+    const DIM: usize = 64;
+    let mut scanned = Vec::new();
+    collect_semindex_md_meta(root_dir, &mut scanned);
+    let prev = try_load_incremental_manifest(index_dir, DIM);
+    needs_update_for_scanned(&scanned, prev.as_ref(), index_dir)
+}
+
+/// Single-pass freshness check + incremental update with a 3-second TTL cache per `(root_dir, index_dir)`.
+///
+/// - Within `FRESHNESS_CACHE_TTL`, if all tracked non-pruned directory modification timestamps are
+///   unchanged, returns `Ok(None)` with zero recursive directory walks.
+/// - Otherwise performs at most one pruned directory walk (`collect_semindex_md_meta_with_dirs`),
+///   reuses the scanned file list and loaded manifest, invokes `before_write` ONLY when an on-disk
+///   update is actually required (so callers can drop cached `MmapVectorIndex` handles before atomic
+///   replacement on Windows), and updates the index in place.
+pub fn sync_local_semantic_index_if_stale<F>(
+    root_dir: &Path,
+    index_dir: &Path,
+    before_write: F,
+) -> Result<Option<SemanticUpdateStats>, String>
+where
+    F: FnOnce(),
+{
+    const DIM: usize = 64;
+    let resolved_root = ScrapStore::resolve_scrap_dir(root_dir);
+    let cache_key = (
+        normalize_path_key(&resolved_root),
+        normalize_path_key(index_dir),
+    );
+
+    // Snapshot cache metadata under a brief read lock and drop the guard before touching the filesystem.
+    let cached_snapshot = semantic_freshness_cache().read().ok().and_then(|guard| {
+        guard
+            .get(&cache_key)
+            .map(|entry| (entry.last_scan, entry.dir_mtimes.clone()))
+    });
+
+    if let Some((last_scan, ref dir_mtimes)) = cached_snapshot {
+        if last_scan.elapsed() < FRESHNESS_CACHE_TTL && all_dir_mtimes_unchanged(dir_mtimes) {
+            return Ok(None);
+        }
+    }
+
+    let mut scanned = Vec::new();
+    let mut dir_mtimes = Vec::new();
+    collect_semindex_md_meta_with_dirs(&resolved_root, &mut scanned, &mut dir_mtimes);
+
+    let prev_manifest = try_load_incremental_manifest(index_dir, DIM);
+    if !needs_update_for_scanned(&scanned, prev_manifest.as_ref(), index_dir) {
+        if let Ok(mut map) = semantic_freshness_cache().write() {
+            let prev_count = map.get(&cache_key).map(|e| e.scan_count).unwrap_or(0);
+            map.insert(
+                cache_key,
+                SemanticFreshnessEntry {
+                    last_scan: Instant::now(),
+                    dir_mtimes,
+                    scan_count: prev_count + 1,
+                },
+            );
+        }
+        return Ok(None);
+    }
+
+    // Evict any caller-cached mmap handles before rewriting or clearing index files on Windows.
+    before_write();
+
+    let stats = update_local_semantic_index_from_scanned(scanned, prev_manifest, index_dir, false)?;
+    if let Ok(mut map) = semantic_freshness_cache().write() {
+        let prev_count = map.get(&cache_key).map(|e| e.scan_count).unwrap_or(0);
+        map.insert(
+            cache_key,
+            SemanticFreshnessEntry {
+                last_scan: Instant::now(),
+                dir_mtimes,
+                scan_count: prev_count + 1,
+            },
+        );
+    }
+    Ok(Some(stats))
 }
 
 #[inline]
@@ -895,31 +1079,41 @@ struct ScannedMdFile {
     mod_ns: u128,
 }
 
-fn collect_semindex_md_meta(dir: &Path, out: &mut Vec<ScannedMdFile>) {
+fn collect_semindex_md_meta_with_dirs(
+    dir: &Path,
+    out: &mut Vec<ScannedMdFile>,
+    dir_mtimes: &mut Vec<(PathBuf, u128)>,
+) {
+    dir_mtimes.push((dir.to_path_buf(), dir_mtime_ns(dir)));
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in rd.flatten() {
-        let p = entry.path();
-        let Ok(meta) = std::fs::metadata(&p) else {
+        let Ok(ft) = entry.file_type() else {
             continue;
         };
-        if meta.is_dir() {
+        let p = entry.path();
+        if ft.is_dir() {
             let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if !name.starts_with('.') && name != "node_modules" {
-                collect_semindex_md_meta(&p, out);
+            if !name.starts_with('.')
+                && !matches!(name, "node_modules" | "target" | "dist" | "build")
+            {
+                collect_semindex_md_meta_with_dirs(&p, out, dir_mtimes);
             }
-        } else if meta.is_file()
+        } else if ft.is_file()
             && p.extension()
                 .and_then(|e| e.to_str())
                 .map(|e| e.eq_ignore_ascii_case("md"))
                 .unwrap_or(false)
         {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
             let size = meta.len();
             let mod_ns = meta
                 .modified()
                 .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map(|d| d.as_nanos())
                 .unwrap_or(0);
             let path_key = p.to_string_lossy().into_owned();
@@ -931,6 +1125,11 @@ fn collect_semindex_md_meta(dir: &Path, out: &mut Vec<ScannedMdFile>) {
             });
         }
     }
+}
+
+fn collect_semindex_md_meta(dir: &Path, out: &mut Vec<ScannedMdFile>) {
+    let mut dir_mtimes = Vec::new();
+    collect_semindex_md_meta_with_dirs(dir, out, &mut dir_mtimes);
 }
 
 fn try_load_incremental_manifest(
@@ -987,13 +1186,25 @@ pub fn update_local_semantic_index(
 
     let mut scanned = Vec::new();
     collect_semindex_md_meta(scrap_dir, &mut scanned);
-    scanned.sort_by(|a, b| a.path.cmp(&b.path));
 
     let prev_manifest = if rebuild {
         None
     } else {
         try_load_incremental_manifest(index_dir, DIM)
     };
+
+    update_local_semantic_index_from_scanned(scanned, prev_manifest, index_dir, rebuild)
+}
+
+fn update_local_semantic_index_from_scanned(
+    mut scanned: Vec<ScannedMdFile>,
+    prev_manifest: Option<ManifestIncremental>,
+    index_dir: &Path,
+    rebuild: bool,
+) -> Result<SemanticUpdateStats, String> {
+    const DIM: usize = 64;
+
+    scanned.sort_by(|a, b| a.path.cmp(&b.path));
 
     let mut did_full_rebuild = rebuild || prev_manifest.is_none();
     let mut files_removed = 0usize;
@@ -2023,6 +2234,197 @@ mod tests {
             "bench_search_50k_64d_top20 [backend={}]: open={open_ms:.3}ms median={median_ms:.3}ms mean={mean_ms:.3}ms min={min_ms:.3}ms",
             simd_backend_name()
         );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[ignore = "manual benchmark: cargo test -p syki-core --release bench_workspace_semantic_freshness_with_build_dirs -- --ignored --nocapture"]
+    fn bench_workspace_semantic_freshness_with_build_dirs() {
+        let dir = temp_dir("bench-ws-freshness");
+        let ws_dir = dir.join("workspace");
+        let idx_dir = dir.join("semindex");
+        std::fs::create_dir_all(ws_dir.join("docs")).unwrap();
+
+        // Real markdown notes in workspace.
+        for i in 0..24 {
+            std::fs::write(
+                ws_dir.join("docs").join(format!("note_{i:02}.md")),
+                format!("# Note {i}\nRust semantic search benchmark document {i}\n"),
+            )
+            .unwrap();
+        }
+        // Large build/dependency directories mimicking a Rust + frontend repo.
+        for build_root in ["target", "dist", "build", "node_modules"] {
+            for sub in 0..10 {
+                let sub_dir = ws_dir.join(build_root).join(format!("pkg_{sub:02}"));
+                std::fs::create_dir_all(&sub_dir).unwrap();
+                for f in 0..40 {
+                    let ext = if f % 20 == 0 { "md" } else { "js" };
+                    std::fs::write(
+                        sub_dir.join(format!("artifact_{f:02}.{ext}")),
+                        "generated build artifact content\n",
+                    )
+                    .unwrap();
+                }
+            }
+        }
+
+        // Cold query (index missing).
+        let t_cold = std::time::Instant::now();
+        sync_local_semantic_index_if_stale(&ws_dir, &idx_dir, || {}).unwrap();
+        let cold_ms = t_cold.elapsed().as_secs_f64() * 1000.0;
+
+        // Warm queries (unchanged workspace within 3s TTL, 10 iterations).
+        let mut warm_samples = Vec::with_capacity(10);
+        for _ in 0..10 {
+            let t0 = std::time::Instant::now();
+            sync_local_semantic_index_if_stale(&ws_dir, &idx_dir, || {}).unwrap();
+            warm_samples.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        warm_samples.sort_by(|a, b| a.total_cmp(b));
+        let warm_median_ms = warm_samples[warm_samples.len() / 2];
+
+        // Stale query (one markdown file edited + cache invalidated as saveFile does).
+        let edited_note = ws_dir.join("docs").join("note_00.md");
+        std::fs::write(
+            &edited_note,
+            "# Note 0\nRust semantic search benchmark updated document 0\n",
+        )
+        .unwrap();
+        invalidate_semantic_freshness_cache_for_path(&edited_note);
+        let t_stale = std::time::Instant::now();
+        sync_local_semantic_index_if_stale(&ws_dir, &idx_dir, || {}).unwrap();
+        let stale_ms = t_stale.elapsed().as_secs_f64() * 1000.0;
+
+        println!(
+            "bench_workspace_semantic_freshness_with_build_dirs [AFTER]: cold={cold_ms:.3}ms stale={stale_ms:.3}ms warm_median={warm_median_ms:.3}ms"
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn collect_semindex_md_meta_prunes_build_and_dot_dirs_and_ignores_non_md_files() {
+        let dir = temp_dir("prune-meta");
+        let docs = dir.join("docs");
+        std::fs::create_dir_all(&docs).unwrap();
+
+        std::fs::write(dir.join("root.md"), "root markdown\n").unwrap();
+        std::fs::write(docs.join("UPPER.MD"), "uppercase markdown\n").unwrap();
+        std::fs::write(docs.join("ignore.txt"), "plain text\n").unwrap();
+        std::fs::write(docs.join("ignore.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(docs.join("ignore.markdown"), "not .md extension\n").unwrap();
+
+        for skip in ["target", "dist", "build", "node_modules", ".git", ".hidden"] {
+            let skip_dir = dir.join(skip).join("nested");
+            std::fs::create_dir_all(&skip_dir).unwrap();
+            std::fs::write(skip_dir.join("skipped.md"), "must be pruned\n").unwrap();
+            std::fs::write(skip_dir.join("artifact.o"), "binary\n").unwrap();
+        }
+
+        let mut scanned = Vec::new();
+        let mut dir_mtimes = Vec::new();
+        collect_semindex_md_meta_with_dirs(&dir, &mut scanned, &mut dir_mtimes);
+
+        let file_names: HashSet<String> = scanned
+            .iter()
+            .filter_map(|f| f.path.file_name().and_then(|n| n.to_str()))
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(file_names.len(), 2);
+        assert!(file_names.contains("root.md"));
+        assert!(file_names.contains("UPPER.MD"));
+
+        // Only root and docs should be in tracked dir_mtimes; pruned directories must be absent.
+        let tracked_dirs: HashSet<PathBuf> = dir_mtimes.into_iter().map(|(p, _)| p).collect();
+        assert_eq!(tracked_dirs.len(), 2);
+        assert!(tracked_dirs.contains(&dir));
+        assert!(tracked_dirs.contains(&docs));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn sync_local_semantic_index_if_stale_uses_ttl_cache_invalidation_and_dir_mtime_checks() {
+        let dir = temp_dir("sync-ttl");
+        let ws = dir.join("ws");
+        let sub = ws.join("notes");
+        let idx = dir.join("idx");
+        std::fs::create_dir_all(&sub).unwrap();
+
+        let note_a = sub.join("a.md");
+        std::fs::write(&note_a, "initial alpha content\n").unwrap();
+
+        // 1. Cold sync performs 1 walk and invokes before_write once.
+        let mut evictions = 0usize;
+        let cold = sync_local_semantic_index_if_stale(&ws, &idx, || {
+            evictions += 1;
+        })
+        .unwrap();
+        assert!(cold.is_some());
+        assert_eq!(evictions, 1);
+        assert_eq!(semantic_freshness_scan_count(&ws, &idx), 1);
+
+        // 2. Warm repeat within 3s TTL performs 0 walks and 0 evictions.
+        let warm = sync_local_semantic_index_if_stale(&ws, &idx, || {
+            evictions += 1;
+        })
+        .unwrap();
+        assert!(warm.is_none());
+        assert_eq!(evictions, 1);
+        assert_eq!(semantic_freshness_scan_count(&ws, &idx), 1);
+
+        // 3. In-place edit + invalidate_semantic_freshness_cache_for_path triggers 1 walk & 1 eviction.
+        std::fs::write(&note_a, "updated beta content with more bytes\n").unwrap();
+        invalidate_semantic_freshness_cache_for_path(&note_a);
+        let stale = sync_local_semantic_index_if_stale(&ws, &idx, || {
+            evictions += 1;
+        })
+        .unwrap();
+        assert!(stale.is_some());
+        assert_eq!(stale.unwrap().files_changed, 1);
+        assert_eq!(evictions, 2);
+        assert_eq!(semantic_freshness_scan_count(&ws, &idx), 2);
+
+        // 4. Expired TTL with unchanged files rescans once, sees no changes, and does NOT invoke before_write.
+        let cache_key = freshness_cache_key(&ws, &idx);
+        {
+            let mut guard = semantic_freshness_cache().write().unwrap();
+            let entry = guard.get_mut(&cache_key).unwrap();
+            entry.last_scan = Instant::now() - FRESHNESS_CACHE_TTL - Duration::from_secs(1);
+        }
+        let expired_clean = sync_local_semantic_index_if_stale(&ws, &idx, || {
+            evictions += 1;
+        })
+        .unwrap();
+        assert!(expired_clean.is_none());
+        assert_eq!(
+            evictions, 2,
+            "unchanged rescan after TTL expiry must not evict cached mmap"
+        );
+        assert_eq!(semantic_freshness_scan_count(&ws, &idx), 3);
+
+        // 5. External directory change (new .md file added) is detected via dir mtime or TTL expiry.
+        // Force a distinct directory mtime by creating a file after a brief pause or backdating dir_mtime.
+        let note_b = sub.join("b.md");
+        std::fs::write(&note_b, "external gamma note\n").unwrap();
+        {
+            let mut guard = semantic_freshness_cache().write().unwrap();
+            let entry = guard.get_mut(&cache_key).unwrap();
+            // Simulate a distinct directory mtime even on coarse filesystem timestamp granularity.
+            for (_, mtime) in &mut entry.dir_mtimes {
+                *mtime = mtime.saturating_sub(1);
+            }
+        }
+        let external = sync_local_semantic_index_if_stale(&ws, &idx, || {
+            evictions += 1;
+        })
+        .unwrap();
+        assert!(external.is_some());
+        assert_eq!(external.unwrap().files, 2);
+        assert_eq!(evictions, 3);
+        assert_eq!(semantic_freshness_scan_count(&ws, &idx), 4);
 
         let _ = std::fs::remove_dir_all(dir);
     }
