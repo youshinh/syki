@@ -225,7 +225,7 @@ fn collect_md_meta_recursive(
 }
 
 fn build_cached_file(path: PathBuf, mtime_ns: u128, len: u64) -> Option<Arc<CachedFile>> {
-    let loaded = NoteFileStore::read_note(&path).ok()?;
+    let content = NoteFileStore::read_note_content(&path).ok()?;
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -236,10 +236,10 @@ fn build_cached_file(path: PathBuf, mtime_ns: u128, len: u64) -> Option<Arc<Cach
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_string();
-    let content_lower = loaded.content.to_ascii_lowercase();
+    let content_lower = content.to_ascii_lowercase();
     let mut tags_lower = BTreeSet::new();
     let mut counts: HashMap<String, usize> = HashMap::new();
-    for line in loaded.content.lines() {
+    for line in content.lines() {
         for tag in extract_tags_from_line(line) {
             tags_lower.insert(tag.to_ascii_lowercase());
             *counts.entry(tag).or_insert(0) += 1;
@@ -252,7 +252,7 @@ fn build_cached_file(path: PathBuf, mtime_ns: u128, len: u64) -> Option<Arc<Cach
         stem,
         mtime_ns,
         len,
-        content: loaded.content,
+        content,
         content_lower,
         tags_lower,
         tag_counts,
@@ -394,35 +394,41 @@ fn is_date_stem(s: &str) -> bool {
 }
 
 fn extract_tags_from_line(line: &str) -> Vec<String> {
+    if !line.contains('#') {
+        return Vec::new();
+    }
     let mut out = Vec::new();
-    let chars: Vec<char> = line.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '#' {
-            let prev_ok = i == 0 || chars[i - 1].is_whitespace();
+    let mut pos = 0;
+    while let Some(rel_hash) = line[pos..].find('#') {
+        let hash_idx = pos + rel_hash;
+        let prev_ok = hash_idx == 0
+            || line[..hash_idx]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_whitespace);
+        let after_hash = hash_idx + 1;
+        if prev_ok {
+            let rest = &line[after_hash..];
             // Skip markdown headings (`# `, `## `).
-            if prev_ok
-                && i + 1 < chars.len()
-                && chars[i + 1] != '#'
-                && !chars[i + 1].is_whitespace()
-            {
-                let start = i + 1;
-                let mut end = start;
-                while end < chars.len()
-                    && !chars[end].is_whitespace()
-                    && !matches!(chars[end], ',' | '.' | ';' | ':' | ')' | ']' | '"' | '\'')
-                {
-                    end += 1;
+            if let Some(first_ch) = rest.chars().next() {
+                if first_ch != '#' && !first_ch.is_whitespace() {
+                    let rel_end = rest
+                        .char_indices()
+                        .find(|&(_, ch)| {
+                            ch.is_whitespace()
+                                || matches!(ch, ',' | '.' | ';' | ':' | ')' | ']' | '"' | '\'')
+                        })
+                        .map_or(rest.len(), |(idx, _)| idx);
+                    let end = after_hash + rel_end;
+                    if end > after_hash {
+                        out.push(line[after_hash..end].to_string());
+                    }
+                    pos = end;
+                    continue;
                 }
-                if end > start {
-                    let tag: String = chars[start..end].iter().collect();
-                    out.push(tag);
-                }
-                i = end;
-                continue;
             }
         }
-        i += 1;
+        pos = after_hash;
     }
     out
 }
@@ -1150,5 +1156,181 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(vault);
         let _ = std::fs::remove_dir_all(scraps);
+    }
+
+    #[test]
+    fn extract_tags_handles_tag_free_lines_and_markdown_headings() {
+        assert!(extract_tags_from_line("").is_empty());
+        assert!(extract_tags_from_line("plain text without any hashtags 123 日本語").is_empty());
+        assert!(extract_tags_from_line("# Heading 1").is_empty());
+        assert!(extract_tags_from_line("## Heading 2").is_empty());
+        assert!(extract_tags_from_line("### Heading 3").is_empty());
+        assert!(extract_tags_from_line("##notatag").is_empty());
+        assert!(extract_tags_from_line("#").is_empty());
+        assert!(extract_tags_from_line("   #   ").is_empty());
+        assert_eq!(extract_tags_from_line("## [09:00] #work"), vec!["work"]);
+        assert_eq!(extract_tags_from_line("# Roadmap #vault"), vec!["vault"]);
+    }
+
+    #[test]
+    fn extract_tags_handles_frontmatter_inline_punctuation_and_embedded_hashes() {
+        assert_eq!(
+            extract_tags_from_line("tags: #work, #rust, #notes."),
+            vec!["work", "rust", "notes"]
+        );
+        assert_eq!(
+            extract_tags_from_line("#a, #b. #c; #d: #e) #f] #g\" #h'"),
+            vec!["a", "b", "c", "d", "e", "f", "g", "h"]
+        );
+        assert!(
+            extract_tags_from_line("(#not_prev_ws) [#also_not] \"#quoted\" '#single'").is_empty()
+        );
+        assert!(extract_tags_from_line("foo#bar https://example.com#anchor").is_empty());
+        assert!(extract_tags_from_line("#, #. #; #: #) #] #\" #'").is_empty());
+        assert_eq!(
+            extract_tags_from_line("#,#not_extracted #, #extracted"),
+            vec!["extracted"]
+        );
+        assert_eq!(extract_tags_from_line("#a#b #c#d#e"), vec!["a#b", "c#d#e"]);
+        assert_eq!(
+            extract_tags_from_line("#start_of_line\t#after_tab"),
+            vec!["start_of_line", "after_tab"]
+        );
+    }
+
+    #[test]
+    fn extract_tags_handles_unicode_and_cjk_boundaries() {
+        assert!(extract_tags_from_line("日本語#notatag").is_empty());
+        assert_eq!(
+            extract_tags_from_line("日本語\u{3000}#fullwidth_space"),
+            vec!["fullwidth_space"]
+        );
+        assert_eq!(
+            extract_tags_from_line("#日本語 #タグ, #テスト\u{3000}#次"),
+            vec!["日本語", "タグ", "テスト", "次"]
+        );
+        assert_eq!(
+            extract_tags_from_line("😀#emoji_no_space 😀 #emoji_tag"),
+            vec!["emoji_tag"]
+        );
+        assert_eq!(extract_tags_from_line("#日本語#複合"), vec!["日本語#複合"]);
+    }
+
+    #[test]
+    fn build_cached_file_decodes_multiple_encodings_and_extracts_tags() {
+        let dir = temp_dir("multi_encoding");
+
+        // UTF-8 with BOM
+        let mut utf8_bom = vec![0xEF, 0xBB, 0xBF];
+        utf8_bom.extend_from_slice("## [09:00] #bom\nhello bom\n".as_bytes());
+        std::fs::write(dir.join("2026-12-01.md"), utf8_bom).unwrap();
+
+        // UTF-16LE with BOM
+        let mut utf16_le = vec![0xFF, 0xFE];
+        for unit in "#utf16le\n日本語テスト\n".encode_utf16() {
+            utf16_le.extend_from_slice(&unit.to_le_bytes());
+        }
+        std::fs::write(dir.join("2026-12-02.md"), utf16_le).unwrap();
+
+        // Shift_JIS
+        let sjis = NoteFileStore::encode_str("## [10:00] #sjis\nシフトジス検索\n", "Shift_JIS");
+        std::fs::write(dir.join("2026-12-03.md"), sjis).unwrap();
+
+        // EUC-JP
+        let eucjp = NoteFileStore::encode_str("## [11:00] #eucjp\nイーユーシー検索\n", "EUC-JP");
+        std::fs::write(dir.join("2026-12-04.md"), eucjp).unwrap();
+
+        // Invalid UTF-8 bytes (lossy UTF-8 fallback)
+        std::fs::write(dir.join("2026-12-05.md"), b"#lossy \x80\xFF fallback\n").unwrap();
+
+        let opts = scrap_filter_options(&dir);
+        assert_eq!(opts.files, 5);
+        for expected_tag in ["bom", "utf16le", "sjis", "eucjp", "lossy"] {
+            assert!(
+                opts.tags
+                    .iter()
+                    .any(|t| t.tag == expected_tag && t.files == 1),
+                "expected tag #{expected_tag} to be extracted"
+            );
+        }
+
+        let sjis_hits = search_scraps_parallel(&dir, "シフトジス", 10, &ScrapFilter::default());
+        assert_eq!(sjis_hits.len(), 1);
+        assert_eq!(sjis_hits[0].file_name, "2026-12-03.md");
+
+        let eucjp_hits = search_scraps_parallel(&dir, "イーユーシー", 10, &ScrapFilter::default());
+        assert_eq!(eucjp_hits.len(), 1);
+        assert_eq!(eucjp_hits[0].file_name, "2026-12-04.md");
+
+        let utf16_hits = search_scraps_parallel(&dir, "日本語テスト", 10, &ScrapFilter::default());
+        assert_eq!(utf16_hits.len(), 1);
+        assert_eq!(utf16_hits[0].file_name, "2026-12-02.md");
+
+        let lossy_hits = search_scraps_parallel(&dir, "fallback", 10, &ScrapFilter::default());
+        assert_eq!(lossy_hits.len(), 1);
+        assert_eq!(lossy_hits[0].file_name, "2026-12-05.md");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[ignore = "manual release benchmark: cargo test -p syki-core --release bench_cold_load_cached_entries_and_extract_tags -- --ignored --nocapture"]
+    fn bench_cold_load_cached_entries_and_extract_tags() {
+        let dir = temp_dir("bench_search");
+        let file_count = 300usize;
+        let mut body = String::with_capacity(8192);
+        body.push_str("---\ntags: #work, #rust\n---\n");
+        body.push_str("# Daily Scrap Note\n\n");
+        for line_idx in 0..140 {
+            if line_idx % 12 == 0 {
+                body.push_str("## [09:30] #daily #dev 日本語メモ\u{3000}#検索\n");
+            } else if line_idx % 12 == 5 {
+                body.push_str("See https://example.com#section and foo#bar for details.\n");
+            } else {
+                body.push_str(
+                    "Regular markdown prose line with English words and 日本語テキスト without tags.\n",
+                );
+            }
+        }
+        for i in 0..file_count {
+            std::fs::write(dir.join(format!("2026-01-{:03}.md", i)), &body).unwrap();
+        }
+
+        let resolved = ScrapStore::resolve_scrap_dir(&dir);
+        let rounds = 5usize;
+        let mut cold_total = Duration::ZERO;
+        for _ in 0..rounds {
+            if let Ok(mut guard) = search_cache().write() {
+                guard.remove(&resolved);
+            }
+            let start = Instant::now();
+            let entries = load_cached_entries(&dir);
+            cold_total += start.elapsed();
+            assert_eq!(entries.len(), file_count);
+        }
+
+        let sample_lines: Vec<&str> = body.lines().collect();
+        let tag_start = Instant::now();
+        let mut tag_count = 0usize;
+        for _ in 0..400 {
+            for &line in &sample_lines {
+                tag_count += std::hint::black_box(extract_tags_from_line(line)).len();
+            }
+        }
+        let tag_elapsed = tag_start.elapsed();
+
+        println!(
+            "BENCH cold_load_cached_entries ({file_count} files x {rounds} rounds): avg={:.2}ms total={:.2}ms",
+            cold_total.as_secs_f64() * 1000.0 / (rounds as f64),
+            cold_total.as_secs_f64() * 1000.0
+        );
+        println!(
+            "BENCH extract_tags_from_line ({} lines, {} tags): {:.2}ms",
+            sample_lines.len() * 400,
+            tag_count,
+            tag_elapsed.as_secs_f64() * 1000.0
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

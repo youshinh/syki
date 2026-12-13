@@ -107,6 +107,7 @@ impl ScrapStore {
         file.write_all(entry.as_bytes())?;
         file.sync_all()?;
         crate::search::invalidate_search_cache(&resolved_dir);
+        crate::semindex::invalidate_semantic_freshness_cache(&resolved_dir);
         Ok(target)
     }
 
@@ -145,6 +146,7 @@ impl ScrapStore {
         if let Some(parent) = scrap_path.parent() {
             crate::search::invalidate_search_cache(parent);
         }
+        crate::semindex::invalidate_semantic_freshness_cache_for_path(scrap_path);
         Ok(true)
     }
 }

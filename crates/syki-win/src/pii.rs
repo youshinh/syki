@@ -87,6 +87,7 @@ const MIN_TAU: f32 = 0.05;
 const MAX_TAU: f32 = 0.95;
 const MAX_SEQ_LEN: usize = 512;
 const STRIDE: usize = 128;
+const NER_WINDOW_BATCH_SIZE: usize = 8;
 const B17_PROBE_CTX: &str = "出席者: ";
 const B17_BATCH_SIZE: usize = 32;
 
@@ -565,10 +566,15 @@ pub fn build_byte_to_utf16_map(text: &str) -> HashMap<usize, usize> {
     map
 }
 
-fn softmax_slice(logits: &[f32]) -> Vec<f32> {
+fn softmax_slice(logits: &LabelScores) -> LabelScores {
     let max_v = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let mut exps: Vec<f32> = logits.iter().map(|&v| (v - max_v).exp()).collect();
-    let sum: f32 = exps.iter().sum();
+    let mut exps = [0.0f32; ID2LABEL.len()];
+    let mut sum = 0.0f32;
+    for (dst, &v) in exps.iter_mut().zip(logits.iter()) {
+        let e = (v - max_v).exp();
+        *dst = e;
+        sum += e;
+    }
     if sum > 0.0 {
         for v in &mut exps {
             *v /= sum;
@@ -639,7 +645,8 @@ pub fn trim_span_edges_and_honorifics(
 }
 
 type ByteSpan = (usize, usize, String, f32);
-type WindowLogits = Vec<Vec<f32>>;
+type LabelScores = [f32; ID2LABEL.len()];
+type WindowLogits = Vec<LabelScores>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct B17CandidateGroup<'a> {
@@ -729,7 +736,9 @@ fn run_window_logits(
     let mut rows = Vec::with_capacity(seq_len);
     for t in 0..seq_len {
         let base = t * num_labels;
-        rows.push(data[base..base + num_labels].to_vec());
+        let mut row = [0.0f32; ID2LABEL.len()];
+        row.copy_from_slice(&data[base..base + num_labels]);
+        rows.push(row);
     }
     Ok(rows)
 }
@@ -782,7 +791,9 @@ fn run_batched_window_logits(
         let batch_base = b * batch.max_len * num_labels;
         for t in 0..seq_len {
             let base = batch_base + t * num_labels;
-            rows.push(data[base..base + num_labels].to_vec());
+            let mut row = [0.0f32; ID2LABEL.len()];
+            row.copy_from_slice(&data[base..base + num_labels]);
+            rows.push(row);
         }
         out.push(rows);
     }
@@ -957,7 +968,7 @@ fn run_b17_enumeration_fallback(
             continue;
         };
         for (probe, item_logits) in chunk.iter().zip(batch_logits.iter()) {
-            let mut token_probs: Vec<(usize, usize, Vec<f32>)> =
+            let mut token_probs: Vec<(usize, usize, LabelScores)> =
                 Vec::with_capacity(probe.token_offsets.len());
             for (i, &(s, e)) in probe.token_offsets.iter().enumerate() {
                 if e > s && i < item_logits.len() {
@@ -1098,6 +1109,68 @@ fn build_sliding_windows(
     windows
 }
 
+fn partition_sliding_windows(
+    windows: &[SlidingWindow],
+    max_seq_len: usize,
+) -> (&[SlidingWindow], Option<&SlidingWindow>) {
+    if let Some((last, leading)) = windows.split_last() {
+        if last.0.len() < max_seq_len {
+            return (leading, Some(last));
+        }
+    }
+    (windows, None)
+}
+
+fn accumulate_window_logits(
+    win_len: usize,
+    win_offsets: &[(usize, usize)],
+    logits: &[LabelScores],
+    span_acc: &mut HashMap<(usize, usize), (LabelScores, f32)>,
+    ordered_keys: &mut Vec<(usize, usize)>,
+) {
+    let center = win_len as f32 / 2.0;
+
+    for (i, &(s, e)) in win_offsets.iter().enumerate() {
+        if e <= s || i >= logits.len() {
+            continue;
+        }
+        let dist = (i as f32 - center).abs();
+        let weight = (1.0 - dist / center.max(1.0)).max(0.1);
+        let key = (s, e);
+        if let Some((acc_l, acc_w)) = span_acc.get_mut(&key) {
+            for (a, &b) in acc_l.iter_mut().zip(logits[i].iter()) {
+                *a += b * weight;
+            }
+            *acc_w += weight;
+        } else {
+            ordered_keys.push(key);
+            let mut weighted = [0.0f32; ID2LABEL.len()];
+            for (dst, &v) in weighted.iter_mut().zip(logits[i].iter()) {
+                *dst = v * weight;
+            }
+            span_acc.insert(key, (weighted, weight));
+        }
+    }
+}
+
+fn finalize_merged_token_probs(
+    mut span_acc: HashMap<(usize, usize), (LabelScores, f32)>,
+    mut ordered_keys: Vec<(usize, usize)>,
+) -> Vec<(usize, usize, LabelScores)> {
+    ordered_keys.sort_unstable();
+    let mut token_probs = Vec::with_capacity(ordered_keys.len());
+    for key in ordered_keys {
+        if let Some((acc_l, acc_w)) = span_acc.remove(&key) {
+            let mut avg = [0.0f32; ID2LABEL.len()];
+            for (dst, v) in avg.iter_mut().zip(acc_l) {
+                *dst = v / acc_w;
+            }
+            token_probs.push((key.0, key.1, softmax_slice(&avg)));
+        }
+    }
+    token_probs
+}
+
 fn run_ner_on_text(
     engine: &mut LoadedPiiEngine,
     text: &str,
@@ -1112,60 +1185,70 @@ fn run_ner_on_text(
     let all_offsets = enc.get_offsets();
     let total_len = all_ids.len();
 
-    let mut token_probs: Vec<(usize, usize, Vec<f32>)> = Vec::new();
-
-    if total_len <= MAX_SEQ_LEN {
+    let token_probs: Vec<(usize, usize, LabelScores)> = if total_len <= MAX_SEQ_LEN {
         let logits = run_window_logits(&mut engine.session, all_ids, all_mask)?;
+        let mut probs = Vec::with_capacity(all_offsets.len());
         for (i, &(s, e)) in all_offsets.iter().enumerate() {
             if e > s {
-                token_probs.push((s, e, softmax_slice(&logits[i])));
+                probs.push((s, e, softmax_slice(&logits[i])));
             }
         }
+        probs
     } else {
         // Sliding window with [CLS]/[SEP] re-insertion per chunk (aligned with Python tokenizer stride)
         let windows = build_sliding_windows(all_ids, all_mask, all_offsets, MAX_SEQ_LEN, STRIDE);
-        let mut span_acc: HashMap<(usize, usize), (Vec<f32>, f32)> = HashMap::new();
+        let (full_windows, tail_window) = partition_sliding_windows(&windows, MAX_SEQ_LEN);
+        let mut span_acc: HashMap<(usize, usize), (LabelScores, f32)> = HashMap::new();
         let mut ordered_keys: Vec<(usize, usize)> = Vec::new();
 
-        for (win_ids, win_mask, win_offsets) in windows {
-            let logits = run_window_logits(&mut engine.session, &win_ids, &win_mask)?;
-            let center = win_ids.len() as f32 / 2.0;
-
-            for (i, &(s, e)) in win_offsets.iter().enumerate() {
-                if e <= s {
-                    continue;
+        if !full_windows.is_empty() {
+            let pad_token_id = resolve_pad_token_id(&engine.tokenizer);
+            for chunk in full_windows.chunks(NER_WINDOW_BATCH_SIZE) {
+                let items: Vec<(&[u32], &[u32])> = chunk
+                    .iter()
+                    .map(|(ids, mask, _)| (ids.as_slice(), mask.as_slice()))
+                    .collect();
+                let batch_logits =
+                    run_batched_window_logits(&mut engine.session, &items, pad_token_id)?;
+                if batch_logits.len() != chunk.len() {
+                    return Err(format!(
+                        "Unexpected batched window count: got {}, expected {}",
+                        batch_logits.len(),
+                        chunk.len()
+                    ));
                 }
-                let dist = (i as f32 - center).abs();
-                let weight = (1.0 - dist / center.max(1.0)).max(0.1);
-                let key = (s, e);
-                if let Some((acc_l, acc_w)) = span_acc.get_mut(&key) {
-                    for (a, &b) in acc_l.iter_mut().zip(logits[i].iter()) {
-                        *a += b * weight;
-                    }
-                    *acc_w += weight;
-                } else {
-                    ordered_keys.push(key);
-                    let weighted: Vec<f32> = logits[i].iter().map(|&v| v * weight).collect();
-                    span_acc.insert(key, (weighted, weight));
+                for ((win_ids, _, win_offsets), logits) in chunk.iter().zip(batch_logits.iter()) {
+                    accumulate_window_logits(
+                        win_ids.len(),
+                        win_offsets,
+                        logits,
+                        &mut span_acc,
+                        &mut ordered_keys,
+                    );
                 }
             }
         }
 
-        ordered_keys.sort_unstable();
-        for key in ordered_keys {
-            if let Some((acc_l, acc_w)) = span_acc.remove(&key) {
-                let avg: Vec<f32> = acc_l.into_iter().map(|v| v / acc_w).collect();
-                token_probs.push((key.0, key.1, softmax_slice(&avg)));
-            }
+        if let Some((win_ids, win_mask, win_offsets)) = tail_window {
+            let logits = run_window_logits(&mut engine.session, win_ids, win_mask)?;
+            accumulate_window_logits(
+                win_ids.len(),
+                win_offsets,
+                &logits,
+                &mut span_acc,
+                &mut ordered_keys,
+            );
         }
-    }
+
+        finalize_merged_token_probs(span_acc, ordered_keys)
+    };
 
     Ok(decode_token_probs_to_spans(text, &token_probs, engine.tau))
 }
 
 fn decode_token_probs_to_spans(
     text: &str,
-    token_probs: &[(usize, usize, Vec<f32>)],
+    token_probs: &[(usize, usize, LabelScores)],
     tau: f32,
 ) -> Vec<ByteSpan> {
     // Decode probabilities -> BIO tags
@@ -1484,6 +1567,94 @@ mod tests {
         assert!(spans
             .iter()
             .any(|s| s.label == "PER" && s.text == "山田太郎"));
+    }
+
+    #[test]
+    fn test_live_onnx_multi_window_batched_parity_and_timing_if_present() {
+        use std::time::Instant;
+
+        let model =
+            Path::new("../../tools/pii/artifacts/stage2_modernbert/onnx/model_int8_full.onnx");
+        let tok = Path::new("../../tools/pii/artifacts/stage2_modernbert/best/tokenizer.json");
+        if !model.is_file() || !tok.is_file() {
+            return;
+        }
+        let _cwd_lock = CWD_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dll = Path::new(
+            r"C:\Users\yoush\.venv-train\Lib\site-packages\onnxruntime\capi\onnxruntime.dll",
+        );
+        if dll.is_file() {
+            std::env::set_var("SYKI_ORT_DLL_PATH", dll);
+        }
+        let orig_dir = std::env::current_dir().unwrap();
+        if orig_dir.ends_with("syki-win") {
+            std::env::set_current_dir("../..").unwrap();
+        }
+
+        let unit = "株式会社銀河ソフトの山田太郎様と佐藤花子様が東京本社で会議を行い、社員ID EMP-99812 を確認しました。\n";
+        let long_text = unit.repeat(90);
+
+        let result = (|| -> Result<(), String> {
+            let mut engine = load_engine(Path::new("target/test_pii_data"))?;
+            let enc = engine
+                .tokenizer
+                .encode(long_text.as_str(), true)
+                .map_err(|e| format!("encode failed: {e}"))?;
+            assert!(
+                enc.get_ids().len() > MAX_SEQ_LEN * 2,
+                "expected multi-window input, got {} tokens",
+                enc.get_ids().len()
+            );
+
+            // Serial reference pass via batch-1 run_window_logits
+            let t_serial = Instant::now();
+            let windows = build_sliding_windows(
+                enc.get_ids(),
+                enc.get_attention_mask(),
+                enc.get_offsets(),
+                MAX_SEQ_LEN,
+                STRIDE,
+            );
+            let mut span_acc: HashMap<(usize, usize), (LabelScores, f32)> = HashMap::new();
+            let mut ordered_keys: Vec<(usize, usize)> = Vec::new();
+            for (win_ids, win_mask, win_offsets) in &windows {
+                let logits = run_window_logits(&mut engine.session, win_ids, win_mask)?;
+                accumulate_window_logits(
+                    win_ids.len(),
+                    win_offsets,
+                    &logits,
+                    &mut span_acc,
+                    &mut ordered_keys,
+                );
+            }
+            let serial_probs = finalize_merged_token_probs(span_acc, ordered_keys);
+            let serial_spans = decode_token_probs_to_spans(&long_text, &serial_probs, engine.tau);
+            let serial_ms = t_serial.elapsed().as_secs_f64() * 1000.0;
+
+            // Batched pass via run_ner_on_text
+            let t_batched = Instant::now();
+            let batched_spans = run_ner_on_text(&mut engine, &long_text)?;
+            let batched_ms = t_batched.elapsed().as_secs_f64() * 1000.0;
+
+            assert_eq!(batched_spans, serial_spans);
+            let speedup = if batched_ms > 0.0 {
+                serial_ms / batched_ms
+            } else {
+                1.0
+            };
+            eprintln!(
+                "[pii multi-window timing] windows={} serial={:.2}ms batched={:.2}ms speedup={:.2}x spans={}",
+                windows.len(),
+                serial_ms,
+                batched_ms,
+                speedup,
+                batched_spans.len()
+            );
+            Ok(())
+        })();
+
+        std::env::set_current_dir(orig_dir).unwrap();
+        result.unwrap();
     }
 
     static CWD_TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -1902,14 +2073,14 @@ mod tests {
         let name_end = text.len();
 
         // Simulate probs with I-PER -> I-PER (BIO repair) and honorific trimming of 様
-        let mut p_i_per = vec![0.02f32; ID2LABEL.len()];
+        let mut p_i_per: LabelScores = [0.02f32; ID2LABEL.len()];
         p_i_per[4] = 0.98; // I-PER
-        let mut p_o = vec![0.01f32; ID2LABEL.len()];
+        let mut p_o: LabelScores = [0.01f32; ID2LABEL.len()];
         p_o[0] = 0.92; // O
 
         let token_probs = vec![
             (0, name_start, p_o),
-            (name_start, mid, p_i_per.clone()),
+            (name_start, mid, p_i_per),
             (mid, name_end, p_i_per),
         ];
 
@@ -1918,6 +2089,219 @@ mod tests {
         assert_eq!(&text[spans[0].0..spans[0].1], "山田太郎");
         assert_eq!(spans[0].2, "PER");
         assert!((spans[0].3 - 0.98).abs() < 1e-4);
+    }
+
+    #[test]
+    fn test_partition_sliding_windows_full_and_tail_cases() {
+        let make_seq = |content_tokens: usize| {
+            let mut ids = vec![101u32];
+            let mut mask = vec![1u32];
+            let mut offsets = vec![(0usize, 0usize)];
+            for i in 0..content_tokens {
+                ids.push(1000 + i as u32);
+                mask.push(1);
+                offsets.push((i * 2, i * 2 + 2));
+            }
+            ids.push(102u32);
+            mask.push(1);
+            offsets.push((0, 0));
+            (ids, mask, offsets)
+        };
+
+        // 1. Exact stride multiple (510 + 382 = 892 content tokens -> 2 full 512-token windows, no tail)
+        let chunk_max = MAX_SEQ_LEN - 2; // 510
+        let step = chunk_max - STRIDE; // 382
+        let (ids_exact, mask_exact, off_exact) = make_seq(chunk_max + step);
+        let win_exact =
+            build_sliding_windows(&ids_exact, &mask_exact, &off_exact, MAX_SEQ_LEN, STRIDE);
+        let (full_exact, tail_exact) = partition_sliding_windows(&win_exact, MAX_SEQ_LEN);
+        assert_eq!(full_exact.len(), 2);
+        assert!(tail_exact.is_none());
+        assert!(full_exact.iter().all(|w| w.0.len() == MAX_SEQ_LEN));
+
+        // 2. One full-length window + one shorter tail window
+        let (ids_one_plus_tail, mask_one_plus_tail, off_one_plus_tail) = make_seq(chunk_max + 50);
+        let win_one_plus_tail = build_sliding_windows(
+            &ids_one_plus_tail,
+            &mask_one_plus_tail,
+            &off_one_plus_tail,
+            MAX_SEQ_LEN,
+            STRIDE,
+        );
+        let (full_one, tail_one) = partition_sliding_windows(&win_one_plus_tail, MAX_SEQ_LEN);
+        assert_eq!(full_one.len(), 1);
+        assert_eq!(full_one[0].0.len(), MAX_SEQ_LEN);
+        let tail = tail_one.expect("expected shorter tail window");
+        assert!(tail.0.len() < MAX_SEQ_LEN);
+        assert_eq!(tail.0.len(), STRIDE + 50 + 2);
+
+        // 3. Multiple full-length windows + one shorter tail window
+        let (ids_multi, mask_multi, off_multi) = make_seq(chunk_max + step * 3 + 17);
+        let win_multi =
+            build_sliding_windows(&ids_multi, &mask_multi, &off_multi, MAX_SEQ_LEN, STRIDE);
+        let (full_multi, tail_multi) = partition_sliding_windows(&win_multi, MAX_SEQ_LEN);
+        assert_eq!(full_multi.len(), 4);
+        assert!(full_multi.iter().all(|w| w.0.len() == MAX_SEQ_LEN));
+        assert!(tail_multi.expect("expected tail").0.len() < MAX_SEQ_LEN);
+
+        // 4. Empty windows slice
+        let (full_empty, tail_empty) = partition_sliding_windows(&[], MAX_SEQ_LEN);
+        assert!(full_empty.is_empty());
+        assert!(tail_empty.is_none());
+    }
+
+    #[test]
+    fn test_ner_window_micro_batch_chunk_bounds_and_zero_padding() {
+        let chunk_max = MAX_SEQ_LEN - 2;
+        let step = chunk_max - STRIDE;
+        // Build 11 full-length windows + 1 shorter tail window (12 total)
+        let content_tokens = chunk_max + step * 10 + 25;
+        let mut ids = vec![101u32];
+        let mut mask = vec![1u32];
+        let mut offsets = vec![(0usize, 0usize)];
+        for i in 0..content_tokens {
+            ids.push(1000 + (i % 5000) as u32);
+            mask.push(1);
+            offsets.push((i * 2, i * 2 + 2));
+        }
+        ids.push(102u32);
+        mask.push(1);
+        offsets.push((0, 0));
+
+        let windows = build_sliding_windows(&ids, &mask, &offsets, MAX_SEQ_LEN, STRIDE);
+        let (full_windows, tail_window) = partition_sliding_windows(&windows, MAX_SEQ_LEN);
+        assert_eq!(full_windows.len(), 11);
+        assert!(tail_window.is_some());
+
+        let chunks: Vec<&[SlidingWindow]> = full_windows.chunks(NER_WINDOW_BATCH_SIZE).collect();
+        assert_eq!(chunks.len(), 11usize.div_ceil(NER_WINDOW_BATCH_SIZE));
+        assert_eq!(chunks[0].len(), NER_WINDOW_BATCH_SIZE);
+        assert_eq!(chunks[1].len(), 11 - NER_WINDOW_BATCH_SIZE);
+
+        for chunk in chunks {
+            assert!(chunk.len() <= NER_WINDOW_BATCH_SIZE);
+            let items: Vec<(&[u32], &[u32])> = chunk
+                .iter()
+                .map(|(w_ids, w_mask, _)| (w_ids.as_slice(), w_mask.as_slice()))
+                .collect();
+            let batch = build_padded_batch(&items, 0);
+            assert_eq!(batch.batch_size, chunk.len());
+            assert_eq!(batch.max_len, MAX_SEQ_LEN);
+            assert!(batch.seq_lens.iter().all(|&l| l == MAX_SEQ_LEN));
+            // Zero padding: every attention mask element is 1
+            assert!(batch.attention_mask.iter().all(|&m| m == 1));
+        }
+    }
+
+    #[test]
+    fn test_center_weighted_logit_merge_exact_equivalence() {
+        let win_max = 10usize;
+        let stride = 4usize;
+        // 19 content tokens + CLS + SEP -> 4 windows: 3 full (len 10) + 1 shorter tail (len 9)
+        let mut ids = vec![101u32];
+        let mut mask = vec![1u32];
+        let mut offsets = vec![(0usize, 0usize)];
+        for i in 0..19usize {
+            ids.push(200 + i as u32);
+            mask.push(1);
+            offsets.push((i * 3, i * 3 + 3));
+        }
+        ids.push(102u32);
+        mask.push(1);
+        offsets.push((0, 0));
+
+        let windows = build_sliding_windows(&ids, &mask, &offsets, win_max, stride);
+        assert_eq!(windows.len(), 4);
+        let (full_windows, tail_window) = partition_sliding_windows(&windows, win_max);
+        assert_eq!(full_windows.len(), 3);
+        assert!(tail_window.is_some());
+
+        // Deterministic synthetic logits per window & position
+        let synthetic_logits: Vec<WindowLogits> = windows
+            .iter()
+            .enumerate()
+            .map(|(w_idx, (w_ids, _, _))| {
+                (0..w_ids.len())
+                    .map(|pos| {
+                        let mut row = [0.0f32; ID2LABEL.len()];
+                        for (c, slot) in row.iter_mut().enumerate() {
+                            *slot = ((w_idx * 31 + pos * 7 + c * 3) as f32) * 0.13 - 1.5;
+                        }
+                        row
+                    })
+                    .collect()
+            })
+            .collect();
+
+        // Reference serial Vec<f32> merge
+        let mut ref_acc: HashMap<(usize, usize), (Vec<f32>, f32)> = HashMap::new();
+        let mut ref_keys: Vec<(usize, usize)> = Vec::new();
+        for ((w_ids, _, w_off), w_logits) in windows.iter().zip(synthetic_logits.iter()) {
+            let center = w_ids.len() as f32 / 2.0;
+            for (i, &(s, e)) in w_off.iter().enumerate() {
+                if e <= s {
+                    continue;
+                }
+                let dist = (i as f32 - center).abs();
+                let weight = (1.0 - dist / center.max(1.0)).max(0.1);
+                let key = (s, e);
+                if let Some((acc_l, acc_w)) = ref_acc.get_mut(&key) {
+                    for (a, &b) in acc_l.iter_mut().zip(w_logits[i].iter()) {
+                        *a += b * weight;
+                    }
+                    *acc_w += weight;
+                } else {
+                    ref_keys.push(key);
+                    let weighted: Vec<f32> = w_logits[i].iter().map(|&v| v * weight).collect();
+                    ref_acc.insert(key, (weighted, weight));
+                }
+            }
+        }
+        ref_keys.sort_unstable();
+        let mut ref_probs: Vec<(usize, usize, Vec<f32>)> = Vec::with_capacity(ref_keys.len());
+        for key in ref_keys {
+            if let Some((acc_l, acc_w)) = ref_acc.remove(&key) {
+                let avg: Vec<f32> = acc_l.into_iter().map(|v| v / acc_w).collect();
+                let max_v = avg.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                let mut exps: Vec<f32> = avg.iter().map(|&v| (v - max_v).exp()).collect();
+                let sum: f32 = exps.iter().sum();
+                if sum > 0.0 {
+                    for v in &mut exps {
+                        *v /= sum;
+                    }
+                }
+                ref_probs.push((key.0, key.1, exps));
+            }
+        }
+
+        // Fixed-array partitioned merge
+        let mut fixed_acc: HashMap<(usize, usize), (LabelScores, f32)> = HashMap::new();
+        let mut fixed_keys: Vec<(usize, usize)> = Vec::new();
+        for (idx, (w_ids, _, w_off)) in full_windows.iter().enumerate() {
+            accumulate_window_logits(
+                w_ids.len(),
+                w_off,
+                &synthetic_logits[idx],
+                &mut fixed_acc,
+                &mut fixed_keys,
+            );
+        }
+        if let Some((w_ids, _, w_off)) = tail_window {
+            accumulate_window_logits(
+                w_ids.len(),
+                w_off,
+                &synthetic_logits[full_windows.len()],
+                &mut fixed_acc,
+                &mut fixed_keys,
+            );
+        }
+        let fixed_probs = finalize_merged_token_probs(fixed_acc, fixed_keys);
+
+        assert_eq!(fixed_probs.len(), ref_probs.len());
+        for ((fs, fe, fp), (rs, re, rp)) in fixed_probs.iter().zip(ref_probs.iter()) {
+            assert_eq!((fs, fe), (rs, re));
+            assert_eq!(fp.as_slice(), rp.as_slice());
+        }
     }
 
     #[test]
