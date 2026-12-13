@@ -209,32 +209,53 @@ fn validate_manifest_tau(tau: f32) -> Result<f32, String> {
     Ok(tau)
 }
 
-fn resolve_model_paths(data_dir: &Path) -> Option<(PathBuf, PathBuf, Option<PathBuf>)> {
+struct ResolvedModelPaths {
+    model_path: PathBuf,
+    tokenizer_path: PathBuf,
+    manifest_path: Option<PathBuf>,
+    is_dev_fallback: bool,
+}
+
+fn resolve_model_paths(data_dir: &Path) -> Option<ResolvedModelPaths> {
     let prod_dir = data_dir.join("pii");
-    let prod_model = prod_dir.join("model_int8_full.onnx");
-    let prod_tok = prod_dir.join("tokenizer.json");
+    let prod_model = prod_dir.join(PII_MODEL_FILE);
+    let prod_tok = prod_dir.join(PII_TOKENIZER_FILE);
     if prod_model.is_file() && prod_tok.is_file() {
-        let manifest = prod_dir.join("manifest.json");
-        return Some((prod_model, prod_tok, manifest.is_file().then_some(manifest)));
+        let manifest = prod_dir.join(PII_MANIFEST_FILE);
+        return Some(ResolvedModelPaths {
+            model_path: prod_model,
+            tokenizer_path: prod_tok,
+            manifest_path: manifest.is_file().then_some(manifest),
+            is_dev_fallback: false,
+        });
     }
 
-    // Dev workspace fallback (bilingual v1.1 preferred, stage2 fallback)
-    for (m, t) in [
-        (
-            "tools/pii/artifacts/bilingual_modernbert/onnx/model_int8_full.onnx",
-            "tools/pii/artifacts/bilingual_modernbert/best/tokenizer.json",
-        ),
-        (
-            "tools/pii/artifacts/stage2_modernbert/onnx/model_int8_full.onnx",
-            "tools/pii/artifacts/stage2_modernbert/best/tokenizer.json",
-        ),
-    ] {
-        let dev_model = PathBuf::from(m);
-        let dev_tok = PathBuf::from(t);
-        if dev_model.is_file() && dev_tok.is_file() {
-            return Some((dev_model, dev_tok, None));
+    #[cfg(debug_assertions)]
+    {
+        // Dev workspace fallback (bilingual v1.1 preferred, stage2 fallback; debug builds only)
+        for (m, t) in [
+            (
+                "tools/pii/artifacts/bilingual_modernbert/onnx/model_int8_full.onnx",
+                "tools/pii/artifacts/bilingual_modernbert/best/tokenizer.json",
+            ),
+            (
+                "tools/pii/artifacts/stage2_modernbert/onnx/model_int8_full.onnx",
+                "tools/pii/artifacts/stage2_modernbert/best/tokenizer.json",
+            ),
+        ] {
+            let dev_model = PathBuf::from(m);
+            let dev_tok = PathBuf::from(t);
+            if dev_model.is_file() && dev_tok.is_file() {
+                return Some(ResolvedModelPaths {
+                    model_path: dev_model,
+                    tokenizer_path: dev_tok,
+                    manifest_path: None,
+                    is_dev_fallback: true,
+                });
+            }
         }
     }
+
     None
 }
 
@@ -254,28 +275,69 @@ fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-fn load_engine(data_dir: &Path) -> Result<LoadedPiiEngine, String> {
-    let (model_path, tokenizer_path, manifest_path) = resolve_model_paths(data_dir)
-        .ok_or_else(|| "Layer 2 PII model not installed".to_string())?;
-
-    let actual_sha = sha256_file(&model_path)?;
-    let mut tau = DEFAULT_TAU;
-    if let Some(mpath) = manifest_path {
-        let raw = fs::read_to_string(&mpath)
-            .map_err(|e| format!("Failed to read manifest {}: {e}", mpath.display()))?;
-        let manifest: PiiManifest =
-            serde_json::from_str(&raw).map_err(|e| format!("Invalid PII manifest: {e}"))?;
-        if let Some(expected) = manifest.sha256 {
-            if !expected.eq_ignore_ascii_case(&actual_sha) {
-                return Err("PII model SHA-256 mismatch (Fail-Closed)".to_string());
-            }
-        }
-        if let Some(t) = manifest.tau {
-            tau = validate_manifest_tau(t)?;
-        }
+fn verify_installed_artifacts(
+    model_path: &Path,
+    tokenizer_path: &Path,
+    manifest_path: Option<&Path>,
+    expected_model_sha256: &str,
+    expected_tokenizer_sha256: &str,
+    expected_manifest_sha256: &str,
+) -> Result<(String, f32), String> {
+    let actual_model_sha = sha256_file(model_path)?;
+    if !expected_model_sha256.eq_ignore_ascii_case(&actual_model_sha) {
+        return Err("PII model SHA-256 mismatch (Fail-Closed)".to_string());
     }
 
-    let mut tokenizer = Tokenizer::from_file(&tokenizer_path)
+    let actual_tokenizer_sha = sha256_file(tokenizer_path)?;
+    if !expected_tokenizer_sha256.eq_ignore_ascii_case(&actual_tokenizer_sha) {
+        return Err("PII model SHA-256 mismatch (Fail-Closed)".to_string());
+    }
+
+    let mpath = manifest_path.ok_or_else(|| {
+        "Invalid PII manifest: manifest.json missing in trusted directory (Fail-Closed)".to_string()
+    })?;
+    let manifest_bytes =
+        fs::read(mpath).map_err(|e| format!("Failed to read manifest {}: {e}", mpath.display()))?;
+    let actual_manifest_sha = format!("{:x}", Sha256::digest(&manifest_bytes));
+    if !expected_manifest_sha256.eq_ignore_ascii_case(&actual_manifest_sha) {
+        return Err("PII model SHA-256 mismatch (Fail-Closed)".to_string());
+    }
+
+    let manifest: PiiManifest = serde_json::from_slice(&manifest_bytes)
+        .map_err(|e| format!("Invalid PII manifest: {e}"))?;
+    let expected = manifest
+        .sha256
+        .as_deref()
+        .ok_or_else(|| "Invalid PII manifest: missing sha256 field (Fail-Closed)".to_string())?;
+    if !expected.eq_ignore_ascii_case(&actual_model_sha) {
+        return Err("PII model SHA-256 mismatch (Fail-Closed)".to_string());
+    }
+
+    let tau = match manifest.tau {
+        Some(t) => validate_manifest_tau(t)?,
+        None => DEFAULT_TAU,
+    };
+    Ok((actual_model_sha, tau))
+}
+
+fn load_engine(data_dir: &Path) -> Result<LoadedPiiEngine, String> {
+    let resolved = resolve_model_paths(data_dir)
+        .ok_or_else(|| "Layer 2 PII model not installed".to_string())?;
+
+    let (actual_sha, tau) = if resolved.is_dev_fallback {
+        (sha256_file(&resolved.model_path)?, DEFAULT_TAU)
+    } else {
+        verify_installed_artifacts(
+            &resolved.model_path,
+            &resolved.tokenizer_path,
+            resolved.manifest_path.as_deref(),
+            PII_MODEL_SHA256,
+            PII_TOKENIZER_SHA256,
+            PII_MANIFEST_SHA256,
+        )?
+    };
+
+    let mut tokenizer = Tokenizer::from_file(&resolved.tokenizer_path)
         .map_err(|e| format!("Failed to load tokenizer: {e}"))?;
     // B25: Disable tokenizer-level truncation (e.g. max_length=512) so full text enters sliding window.
     let _ = tokenizer.with_truncation(None);
@@ -290,14 +352,14 @@ fn load_engine(data_dir: &Path) -> Result<LoadedPiiEngine, String> {
         .map_err(|e| format!("ORT session builder error: {e}"))?
         .with_intra_threads(threads)
         .map_err(|e| format!("ORT thread config error: {e}"))?
-        .commit_from_file(&model_path)
+        .commit_from_file(&resolved.model_path)
         .map_err(|e| format!("Failed to load ONNX model: {e}"))?;
 
     Ok(LoadedPiiEngine {
         session,
         tokenizer,
-        _model_path: model_path,
-        _tokenizer_path: tokenizer_path,
+        _model_path: resolved.model_path,
+        _tokenizer_path: resolved.tokenizer_path,
         _sha256: actual_sha,
         tau,
     })
@@ -314,16 +376,18 @@ pub fn get_status(data_dir: &Path) -> PiiModelStatus {
     let ort_ready = is_ort_dll_available(data_dir);
 
     match resolve_model_paths(data_dir) {
-        Some((m, t, _)) => {
-            let size_bytes = fs::metadata(&m).map(|md| md.len()).unwrap_or(0);
+        Some(resolved) => {
+            let size_bytes = fs::metadata(&resolved.model_path)
+                .map(|md| md.len())
+                .unwrap_or(0);
             PiiModelStatus {
                 available: true,
                 installed: prod_installed,
                 downloading,
                 onnxruntime_ready: ort_ready,
                 size_bytes,
-                model_path: Some(m.to_string_lossy().into_owned()),
-                tokenizer_path: Some(t.to_string_lossy().into_owned()),
+                model_path: Some(resolved.model_path.to_string_lossy().into_owned()),
+                tokenizer_path: Some(resolved.tokenizer_path.to_string_lossy().into_owned()),
                 sha256: None,
                 error: None,
             }
@@ -1422,9 +1486,13 @@ mod tests {
             .any(|s| s.label == "PER" && s.text == "山田太郎"));
     }
 
+    static CWD_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn test_cwd_onnxruntime_dll_ignored_and_absolute_override_required() {
         use std::time::{SystemTime, UNIX_EPOCH};
+
+        let _cwd_lock = CWD_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
         struct EnvCwdGuard {
             orig_cwd: PathBuf,
@@ -1636,6 +1704,7 @@ mod tests {
         assert!(serialized["sha256"].is_null());
 
         // When model files are absent (and no dev fallback exists), status reports unavailable
+        let _cwd_lock = CWD_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let empty_dir = make_temp_test_dir("status-empty");
         let dev_fallback_present =
             Path::new("tools/pii/artifacts/bilingual_modernbert/onnx/model_int8_full.onnx")
@@ -1967,5 +2036,184 @@ mod tests {
         )
         .unwrap();
         assert_eq!(resolve_pad_token_id(&tok_no_pad), 0);
+    }
+
+    #[test]
+    fn test_cwd_model_fallback_disabled_in_release_builds() {
+        struct CwdGuard {
+            orig_cwd: PathBuf,
+        }
+        impl Drop for CwdGuard {
+            fn drop(&mut self) {
+                let _ = std::env::set_current_dir(&self.orig_cwd);
+            }
+        }
+
+        let _cwd_lock = CWD_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = make_temp_test_dir("cwd-model-fallback");
+        let untrusted_cwd = root.join("untrusted_cwd");
+        let empty_data_dir = root.join("empty_data");
+        let onnx_dir = untrusted_cwd.join("tools/pii/artifacts/bilingual_modernbert/onnx");
+        let tok_dir = untrusted_cwd.join("tools/pii/artifacts/bilingual_modernbert/best");
+        fs::create_dir_all(&onnx_dir).unwrap();
+        fs::create_dir_all(&tok_dir).unwrap();
+        fs::create_dir_all(&empty_data_dir).unwrap();
+        fs::write(
+            onnx_dir.join(PII_MODEL_FILE),
+            b"INERT_UNVERIFIED_ONNX_MARKER",
+        )
+        .unwrap();
+        fs::write(
+            tok_dir.join(PII_TOKENIZER_FILE),
+            b"{invalid-tokenizer-marker}",
+        )
+        .unwrap();
+
+        let _guard = CwdGuard {
+            orig_cwd: std::env::current_dir().unwrap(),
+        };
+        std::env::set_current_dir(&untrusted_cwd).unwrap();
+
+        let status = get_status(&empty_data_dir);
+        if cfg!(debug_assertions) {
+            // Debug builds preserve the workspace dev fallback.
+            assert!(status.available);
+            assert!(!status.installed);
+            let resolved = resolve_model_paths(&empty_data_dir).unwrap();
+            assert!(resolved.is_dev_fallback);
+        } else {
+            // Release builds must never probe CWD-relative artifact paths.
+            assert!(!status.available);
+            assert!(!status.installed);
+            let err = extract_pii_spans(&empty_data_dir, "Test User").unwrap_err();
+            assert_eq!(error_code(&err), "PII_MODEL_NOT_INSTALLED");
+        }
+
+        drop(_guard);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_load_engine_rejects_tampered_artifacts_without_manifest() {
+        let root = make_temp_test_dir("tampered-no-manifest");
+        let pii_dir = root.join("pii");
+        fs::create_dir_all(&pii_dir).unwrap();
+
+        // Tampered model and tokenizer in <data_dir>/pii with no manifest.json
+        fs::write(pii_dir.join(PII_MODEL_FILE), b"tampered-onnx-bytes").unwrap();
+        fs::write(pii_dir.join(PII_TOKENIZER_FILE), b"{invalid-tokenizer}").unwrap();
+
+        let err = match load_engine(&root) {
+            Ok(_) => panic!("load_engine must fail closed on tampered model without manifest"),
+            Err(e) => e,
+        };
+        assert_eq!(err, "PII model SHA-256 mismatch (Fail-Closed)");
+        assert_eq!(error_code(&err), "PII_MODEL_SHA256_MISMATCH");
+
+        // Even if a manifest.json is present without a sha256 field, fail closed on pinned hash.
+        fs::write(pii_dir.join(PII_MANIFEST_FILE), r#"{"tau": 0.5}"#).unwrap();
+        let err = match load_engine(&root) {
+            Ok(_) => {
+                panic!("load_engine must fail closed on tampered model with sha256-less manifest")
+            }
+            Err(e) => e,
+        };
+        assert_eq!(err, "PII model SHA-256 mismatch (Fail-Closed)");
+        assert_eq!(error_code(&err), "PII_MODEL_SHA256_MISMATCH");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_verify_installed_artifacts_enforces_pinning_and_manifest() {
+        let root = make_temp_test_dir("verify-artifacts");
+        let pii_dir = root.join("pii");
+        fs::create_dir_all(&pii_dir).unwrap();
+
+        let model_bytes = b"valid-model-fixture-bytes";
+        let tok_bytes = b"{\"version\":\"1.0\"}";
+        let model_sha = format!("{:x}", Sha256::digest(model_bytes));
+        let tok_sha = format!("{:x}", Sha256::digest(tok_bytes));
+        let manifest_json = format!(r#"{{"sha256":"{model_sha}","tau":0.6}}"#);
+        let manifest_sha = format!("{:x}", Sha256::digest(manifest_json.as_bytes()));
+
+        let model_path = pii_dir.join(PII_MODEL_FILE);
+        let tok_path = pii_dir.join(PII_TOKENIZER_FILE);
+        let manifest_path = pii_dir.join(PII_MANIFEST_FILE);
+
+        fs::write(&model_path, model_bytes).unwrap();
+        fs::write(&tok_path, tok_bytes).unwrap();
+        fs::write(&manifest_path, &manifest_json).unwrap();
+
+        // 1. All hashes and manifest valid -> Ok
+        let (sha, tau) = verify_installed_artifacts(
+            &model_path,
+            &tok_path,
+            Some(&manifest_path),
+            &model_sha,
+            &tok_sha,
+            &manifest_sha,
+        )
+        .unwrap();
+        assert_eq!(sha, model_sha);
+        assert!((tau - 0.6).abs() < 1e-6);
+
+        // 2. Tampered tokenizer without manifest -> PII_MODEL_SHA256_MISMATCH
+        fs::write(&tok_path, b"{tampered-tokenizer}").unwrap();
+        let err = verify_installed_artifacts(
+            &model_path,
+            &tok_path,
+            None,
+            &model_sha,
+            &tok_sha,
+            &manifest_sha,
+        )
+        .unwrap_err();
+        assert_eq!(err, "PII model SHA-256 mismatch (Fail-Closed)");
+        assert_eq!(error_code(&err), "PII_MODEL_SHA256_MISMATCH");
+        fs::write(&tok_path, tok_bytes).unwrap();
+
+        // 3. Missing manifest.json -> PII_MANIFEST_INVALID
+        let err = verify_installed_artifacts(
+            &model_path,
+            &tok_path,
+            None,
+            &model_sha,
+            &tok_sha,
+            &manifest_sha,
+        )
+        .unwrap_err();
+        assert_eq!(error_code(&err), "PII_MANIFEST_INVALID");
+
+        // 4. Tampered manifest.json -> PII_MODEL_SHA256_MISMATCH
+        fs::write(&manifest_path, r#"{"sha256":"deadbeef","tau":0.5}"#).unwrap();
+        let err = verify_installed_artifacts(
+            &model_path,
+            &tok_path,
+            Some(&manifest_path),
+            &model_sha,
+            &tok_sha,
+            &manifest_sha,
+        )
+        .unwrap_err();
+        assert_eq!(err, "PII model SHA-256 mismatch (Fail-Closed)");
+        assert_eq!(error_code(&err), "PII_MODEL_SHA256_MISMATCH");
+
+        // 5. Manifest omitting sha256 (even if its own hash matches) -> PII_MANIFEST_INVALID
+        let no_sha_manifest = r#"{"tau":0.5}"#;
+        let no_sha_manifest_hash = format!("{:x}", Sha256::digest(no_sha_manifest.as_bytes()));
+        fs::write(&manifest_path, no_sha_manifest).unwrap();
+        let err = verify_installed_artifacts(
+            &model_path,
+            &tok_path,
+            Some(&manifest_path),
+            &model_sha,
+            &tok_sha,
+            &no_sha_manifest_hash,
+        )
+        .unwrap_err();
+        assert_eq!(error_code(&err), "PII_MANIFEST_INVALID");
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
