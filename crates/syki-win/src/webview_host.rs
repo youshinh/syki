@@ -690,6 +690,22 @@ fn build_preload_script(data_dir: &std::path::Path) -> String {
     format!("window.__sykiPreload = {payload};")
 }
 
+const WEB_RESOURCE_FILTER_PATTERNS: [&str; 4] = ["https://*", "http://*", "ws://*", "wss://*"];
+
+fn is_worker_csp_script(route: &str, mime: &str) -> bool {
+    if route == "js/plugin_worker.js" || route == "js/plugin_rpc_codec.js" {
+        return true;
+    }
+    if route.starts_with("__ext/") {
+        let media_type = mime.split(';').next().unwrap_or("").trim();
+        return media_type.eq_ignore_ascii_case("application/javascript")
+            || media_type.eq_ignore_ascii_case("text/javascript")
+            || route.ends_with(".js")
+            || route.ends_with(".mjs");
+    }
+    false
+}
+
 fn build_response_headers(status: u16, mime: &str, rel_path: &str) -> String {
     let route = rel_path
         .split('?')
@@ -715,6 +731,11 @@ fn build_response_headers(status: u16, mime: &str, rel_path: &str) -> String {
     } else if route.starts_with("__ext/") && mime == "image/svg+xml" {
         format!(
             "Content-Type: {mime}\r\nCache-Control: {cache_hdr}\r\nContent-Security-Policy: default-src 'none'; sandbox\r\nX-Content-Type-Options: nosniff"
+        )
+    } else if is_worker_csp_script(route, mime) {
+        format!(
+            "Content-Type: {mime}\r\nCache-Control: {cache_hdr}\r\nContent-Security-Policy: {}\r\nX-Content-Type-Options: nosniff",
+            crate::ext_store::worker_content_security_policy()
         )
     } else {
         format!(
@@ -894,7 +915,9 @@ fn attach_webview_controller(
     }
 
     // `https://*` already matches `https://app.syki.local/*`, saving one redundant COM filter call.
-    for pat in ["https://*", "http://*"] {
+    // `ws://*` and `wss://*` ensure outbound WebSocket handshakes are intercepted and rejected by
+    // `is_allowed_virtual_uri`.
+    for pat in WEB_RESOURCE_FILTER_PATTERNS {
         let filter_pattern = CoTaskMemPWSTR::from(pat);
         unsafe {
             webview.AddWebResourceRequestedFilter(
@@ -1849,6 +1872,10 @@ mod tests {
             "https://app.syki.local.evil.example/",
             "http://app.syki.local/",
             "http://app.syki.local/index.html",
+            "ws://app.syki.local/",
+            "wss://app.syki.local/",
+            "ws://127.0.0.1:1/",
+            "wss://evil.example/socket",
             "https://evil.example/",
             "https://evil.example/index.html",
             "file:///C:/Windows/win.ini",
@@ -1912,6 +1939,43 @@ mod tests {
             assert!(svg_hdr.contains("Content-Security-Policy: default-src 'none'; sandbox"));
             assert!(svg_hdr.contains("X-Content-Type-Options: nosniff"));
         }
+
+        let worker_csp = crate::ext_store::worker_content_security_policy();
+        assert!(worker_csp.contains("worker-src 'none'"));
+        assert!(worker_csp.contains("connect-src 'none'"));
+        assert!(worker_csp.contains("script-src 'self' https://app.syki.local"));
+        assert!(worker_csp.contains("object-src 'none'"));
+
+        for worker_path in ["js/plugin_worker.js", "/js/plugin_worker.js"] {
+            let hdr =
+                build_response_headers(200, "application/javascript; charset=utf-8", worker_path);
+            assert!(hdr.contains("Cache-Control: public, max-age=31536000, immutable"));
+            assert!(hdr.contains(&format!("Content-Security-Policy: {worker_csp}")));
+            assert!(hdr.contains("X-Content-Type-Options: nosniff"));
+        }
+
+        let codec_hdr = build_response_headers(
+            200,
+            "application/javascript; charset=utf-8",
+            "js/plugin_rpc_codec.js",
+        );
+        assert!(codec_hdr.contains(&format!("Content-Security-Policy: {worker_csp}")));
+        assert!(codec_hdr.contains("X-Content-Type-Options: nosniff"));
+
+        for ext_js_path in [
+            "__ext/r/1/plugins/p1/plugin.js",
+            "/__ext/r/1/plugins/p1/plugin.js",
+            "__ext/r/1/plugins/p1/nested.js?v=1",
+        ] {
+            let hdr =
+                build_response_headers(200, "application/javascript; charset=utf-8", ext_js_path);
+            assert!(hdr.contains("Cache-Control: no-store"));
+            assert!(hdr.contains(&format!("Content-Security-Policy: {worker_csp}")));
+            assert!(hdr.contains("X-Content-Type-Options: nosniff"));
+        }
+
+        assert!(WEB_RESOURCE_FILTER_PATTERNS.contains(&"ws://*"));
+        assert!(WEB_RESOURCE_FILTER_PATTERNS.contains(&"wss://*"));
     }
 
     #[test]
