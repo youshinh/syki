@@ -223,6 +223,14 @@
       head.appendChild(badge);
       const count = el('span', 'tab-list-count');
       head.appendChild(count);
+      const moveBtn = el('button', 'btn-icon panel-move-trigger');
+      moveBtn.type = 'button';
+      moveBtn.setAttribute('data-panel-move-trigger', '1');
+      moveBtn.setAttribute('aria-haspopup', 'dialog');
+      moveBtn.setAttribute('aria-expanded', 'false');
+      moveBtn.setAttribute('aria-controls', 'layout-adjust-popover');
+      moveBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="5 9 2 12 5 15"></polyline><polyline points="9 5 12 2 15 5"></polyline><polyline points="15 19 12 22 9 19"></polyline><polyline points="19 9 22 12 19 15"></polyline><line x1="2" y1="12" x2="22" y2="12"></line><line x1="12" y1="2" x2="12" y2="22"></line></svg>';
+      head.appendChild(moveBtn);
       panel.appendChild(head);
 
       const rows = el('div', 'tab-list-rows');
@@ -235,11 +243,21 @@
       panel.appendChild(hint);
 
       // A click on a row must not take focus from the list first (that would close it before the click lands).
-      panel.addEventListener('mousedown', (e) => { if (e.preventDefault) e.preventDefault(); });
+      panel.addEventListener('mousedown', (e) => {
+        if (e && e.target && e.target.closest && e.target.closest('.panel-move-trigger')) return;
+        if (e.preventDefault) e.preventDefault();
+      });
+      panel.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !e.defaultPrevented) {
+          e.preventDefault();
+          closeList(true);
+        }
+      });
       rows.addEventListener('keydown', onListKey);
       rows.addEventListener('focusout', (e) => {
         const next = e.relatedTarget;
         if (next && panel.contains && panel.contains(next)) return;
+        if (next && next.closest && next.closest('.layout-adjust-popover')) return;
         closeList(false);
       });
 
@@ -247,6 +265,7 @@
       state.rows = rows;
       state.countEl = count;
       state.badgeEl = badge;
+      state.moveBtnEl = moveBtn;
       state.hintEl = hint;
       (doc.body || doc.documentElement).appendChild(panel);
       return panel;
@@ -258,6 +277,10 @@
       state.rows.setAttribute('aria-label', label('allTabsTitle'));
       state.badgeEl.textContent = label('allTabsHead');
       state.hintEl.textContent = label('allTabsHint');
+      if (state.moveBtnEl) {
+        state.moveBtnEl.setAttribute('aria-label', label('panelMoveLabel'));
+        state.moveBtnEl.setAttribute('title', label('panelMoveTitle'));
+      }
     }
 
     function setCursor(index, scroll) {
@@ -341,7 +364,8 @@
       const target = e.target;
       const inside = state.panel && state.panel.contains && state.panel.contains(target);
       const onButton = !!(allBtn && allBtn.contains && allBtn.contains(target)); // its own click toggles the list
-      if (!inside && !onButton) closeList(false);
+      const inPopover = !!(target && target.closest && target.closest('.layout-adjust-popover'));
+      if (!inside && !onButton && !inPopover) closeList(false);
     }
 
     function openList() {

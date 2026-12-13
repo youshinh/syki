@@ -4311,9 +4311,23 @@
     invalidateCharPixelMirrors();
   }
 
+  let layoutAdjustController = null;
+  function getLayoutAdjustController() {
+    if (!layoutAdjustController && window.A11y && typeof window.A11y.createLayoutAdjustController === 'function') {
+      layoutAdjustController = window.A11y.createLayoutAdjustController({ doc: document, win: window });
+    }
+    return layoutAdjustController;
+  }
+
+  function announceA11y(message) {
+    if (window.A11y && typeof window.A11y.announce === 'function') {
+      window.A11y.announce(message, 'polite', document);
+    }
+  }
+
   // The divider is a separator the keyboard can move: F6 reaches it (the editors keep Tab for indenting; the round of chromeOverlay stops
   // here); the arrows move it two points (Shift: ten), Home and End to the ends, Enter back to half and half (the double click's job).
-  // The mouse works as it always did.
+  // The mouse works as it always did, and the compact trigger button opens single-pointer step & preset controls.
   function initPaneResizer() {
     if (!paneResizer) return;
     const VL = window.ViewLayout;
@@ -4322,8 +4336,23 @@
     let startX = 0;
     let startLeftWidth = 0;
 
+    const safeT = (k, p) => (typeof t === 'function' ? t(k, p) : k);
+    const notify = (msg) => { if (typeof announceA11y === 'function') announceA11y(msg); };
+    const formatPaneAnnounce = (ratio, isReset) => {
+      if (isReset) return safeT('adjustPaneResetAnnounce');
+      const left = VL ? VL.percentOf(ratio) : Math.round(ratio * 100);
+      return safeT('adjustPaneAnnounce', { left, right: 100 - left });
+    };
+
+    const setSplitRatio = (nextRatio, isReset) => {
+      splitRatio = VL ? VL.clampRatio(nextRatio) : Math.max(0.15, Math.min(0.85, nextRatio));
+      applySplitRatio();
+      return formatPaneAnnounce(splitRatio, isReset);
+    };
+
     paneResizer.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
+      if (e.target && e.target.closest && e.target.closest('.resizer-adjust-trigger')) return;
       isResizing = true;
       startX = e.clientX;
       startLeftWidth = editorPane.getBoundingClientRect().width;
@@ -4367,20 +4396,49 @@
     });
 
     // Double-click to reset 50:50 equal split
-    paneResizer.addEventListener('dblclick', () => {
-      splitRatio = 0.5;
-      applySplitRatio();
+    paneResizer.addEventListener('dblclick', (e) => {
+      if (e && e.target && e.target.closest && e.target.closest('.resizer-adjust-trigger')) return;
+      notify(setSplitRatio(0.5, true));
     });
 
     paneResizer.addEventListener('keydown', (e) => {
+      if (e.target && e.target.closest && e.target.closest('.resizer-adjust-trigger')) return;
       if (!VL || e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
       const next = VL.ratioAfterKey(splitRatio, e.key, e.shiftKey);
       if (next === null) return;
       e.preventDefault();
       e.stopPropagation();
-      splitRatio = next;
-      applySplitRatio();
+      notify(setSplitRatio(next, e.key === 'Enter'));
     });
+
+    const adjustBtn = document.getElementById('btn-pane-resizer-adjust');
+    const ctrl = typeof getLayoutAdjustController === 'function' ? getLayoutAdjustController() : null;
+    if (adjustBtn && ctrl) {
+      ctrl.attach(adjustBtn, () => ({
+        title: t('paneResizerLabel'),
+        getValueText: () => {
+          const left = VL ? VL.percentOf(splitRatio) : Math.round(splitRatio * 100);
+          return `${left}/${100 - left}`;
+        },
+        getActivePreset: () => {
+          const left = VL ? VL.percentOf(splitRatio) : Math.round(splitRatio * 100);
+          return left === 35 ? '35' : left === 50 ? '50' : left === 65 ? '65' : null;
+        },
+        steps: [
+          { id: 'left', glyph: '←', ariaLabel: t('adjustPaneLeft'), onClick: () => setSplitRatio(splitRatio - 0.05, false) },
+          { id: 'right', glyph: '→', ariaLabel: t('adjustPaneRight'), onClick: () => setSplitRatio(splitRatio + 0.05, false) }
+        ],
+        presets: [
+          { id: '35', label: '35/65', onClick: () => setSplitRatio(0.35, false) },
+          { id: '50', label: '50/50', onClick: () => setSplitRatio(0.50, false) },
+          { id: '65', label: '65/35', onClick: () => setSplitRatio(0.65, false) }
+        ],
+        reset: {
+          label: t('adjustReset'),
+          onClick: () => setSplitRatio(0.50, true)
+        }
+      }));
+    }
   }
 
   // Open / Switch Split Editor (Right Pane)
@@ -10052,11 +10110,22 @@
     if (saved !== TS.PINNED_DEFAULT) setPinnedWidth(saved); // the default is the CSS's own 200px: nothing to write at start-up
     else syncTabResizerAria(saved);
     const remember = (px) => { try { localStorage.setItem(TAB_WIDTH_KEY, String(px)); } catch (_) {} };
+    const safeT = (k, p) => (typeof t === 'function' ? t(k, p) : k);
+    const notify = (msg) => { if (typeof announceA11y === 'function') announceA11y(msg); };
+    const TAB_PRESET_COMPACT = 144;
+    const TAB_PRESET_WIDE = 300;
+    const applyTabWidth = (rawPx, isReset) => {
+      saved = TS.pinnedWidth(rawPx).width;
+      setPinnedWidth(saved);
+      remember(saved);
+      return isReset ? safeT('adjustTabResetAnnounce', { width: saved }) : safeT('adjustTabAnnounce', { width: saved });
+    };
 
     let dragging = false;
     let last = { width: saved, unpin: false };
     handle.addEventListener('pointerdown', (e) => {
       if (e.button !== 0 || !isTabsPinned) return;
+      if (e.target && e.target.closest && e.target.closest('.resizer-adjust-trigger')) return;
       dragging = true;
       last = { width: saved, unpin: false };
       handle.setPointerCapture(e.pointerId);
@@ -10085,19 +10154,53 @@
     };
     handle.addEventListener('pointerup', finish);
     handle.addEventListener('pointercancel', finish);
-    handle.addEventListener('dblclick', () => {
-      saved = TS.PINNED_DEFAULT;
-      setPinnedWidth(saved);
-      remember(saved);
+    handle.addEventListener('dblclick', (e) => {
+      if (e && e.target && e.target.closest && e.target.closest('.resizer-adjust-trigger')) return;
+      notify(applyTabWidth(TS.PINNED_DEFAULT, true));
     });
     handle.addEventListener('keydown', (e) => {
-      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      if (e.target && e.target.closest && e.target.closest('.resizer-adjust-trigger')) return;
+      if (e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
+      let targetWidth = null;
+      let isReset = false;
+      if (e.key === 'ArrowLeft') targetWidth = saved - 16 * (e.shiftKey ? 3 : 1);
+      else if (e.key === 'ArrowRight') targetWidth = saved + 16 * (e.shiftKey ? 3 : 1);
+      else if (e.key === 'Home') targetWidth = TS.PINNED_MIN;
+      else if (e.key === 'End') targetWidth = TS.PINNED_MAX;
+      else if (e.key === 'Enter') { targetWidth = TS.PINNED_DEFAULT; isReset = true; }
+      else return;
       e.preventDefault();
-      const next = TS.pinnedWidth(saved + (e.key === 'ArrowRight' ? 16 : -16) * (e.shiftKey ? 3 : 1));
-      saved = next.width;
-      setPinnedWidth(saved);
-      remember(saved);
+      if (typeof e.stopPropagation === 'function') e.stopPropagation();
+      notify(applyTabWidth(targetWidth, isReset));
     });
+
+    const adjustBtn = document.getElementById('btn-tab-resizer-adjust');
+    const ctrl = typeof getLayoutAdjustController === 'function' ? getLayoutAdjustController() : null;
+    if (adjustBtn && ctrl) {
+      ctrl.attach(adjustBtn, () => ({
+        title: t('tabResizerLabel'),
+        getValueText: () => `${saved}px`,
+        getActivePreset: () => (
+          saved === TAB_PRESET_COMPACT ? 'compact'
+            : saved === TS.PINNED_DEFAULT ? 'default'
+              : saved === TAB_PRESET_WIDE ? 'wide'
+                : null
+        ),
+        steps: [
+          { id: 'left', glyph: '←', ariaLabel: t('adjustTabLeft'), onClick: () => applyTabWidth(saved - 16, false) },
+          { id: 'right', glyph: '→', ariaLabel: t('adjustTabRight'), onClick: () => applyTabWidth(saved + 16, false) }
+        ],
+        presets: [
+          { id: 'compact', label: t('adjustTabCompact'), onClick: () => applyTabWidth(TAB_PRESET_COMPACT, false) },
+          { id: 'default', label: t('adjustTabDefault'), onClick: () => applyTabWidth(TS.PINNED_DEFAULT, false) },
+          { id: 'wide', label: t('adjustTabWide'), onClick: () => applyTabWidth(TAB_PRESET_WIDE, false) }
+        ],
+        reset: {
+          label: t('adjustReset'),
+          onClick: () => applyTabWidth(TS.PINNED_DEFAULT, true)
+        }
+      }));
+    }
   }
 
   // --- Full screen: the window covers the whole monitor (the native window does it; the browser API is the fallback) ---
@@ -21698,13 +21801,130 @@ OUTPUT FORMAT:
       return { x: 0, y: 0 };
     }
 
+    function applyPanelOffset(panel, targetX, targetY, isReset) {
+      if (!panel || !panel.style) return '';
+      if (isReset) {
+        panel.style.transform = 'translate3d(0px, 0px, 0px)';
+        return t('adjustPanelResetAnnounce');
+      }
+      const cur = getTransformXY(panel);
+      const rect = typeof panel.getBoundingClientRect === 'function' ? panel.getBoundingClientRect() : null;
+      const viewport = { width: window.innerWidth || 1280, height: window.innerHeight || 800 };
+      const clamped = (window.A11y && typeof window.A11y.clampPanelOffset === 'function')
+        ? window.A11y.clampPanelOffset(rect, cur, { x: targetX, y: targetY }, viewport, 8)
+        : { x: Math.round(targetX), y: Math.round(targetY) };
+      panel.style.transform = `translate3d(${clamped.x}px, ${clamped.y}px, 0px)`;
+      return t('adjustPanelMovedAnnounce', { x: clamped.x, y: clamped.y });
+    }
+
+    function nudgePanel(panel, dx, dy) {
+      const cur = getTransformXY(panel);
+      return applyPanelOffset(panel, cur.x + dx, cur.y + dy, false);
+    }
+
+    let activeMoveTrigger = null;
+    function setMoveMode(trigger, on, silent) {
+      if (!trigger) return;
+      if (on) {
+        if (activeMoveTrigger && activeMoveTrigger !== trigger) {
+          setMoveMode(activeMoveTrigger, false, true);
+        }
+        activeMoveTrigger = trigger;
+        trigger.setAttribute('data-move-mode', 'true');
+        if (trigger.classList) trigger.classList.add('is-move-mode');
+        if (!silent) announceA11y(t('panelMoveModeOn'));
+      } else {
+        const wasOn = trigger.getAttribute('data-move-mode') === 'true';
+        if (activeMoveTrigger === trigger) activeMoveTrigger = null;
+        trigger.removeAttribute('data-move-mode');
+        if (trigger.classList) trigger.classList.remove('is-move-mode');
+        if (wasOn && !silent) announceA11y(t('panelMoveModeOff'));
+      }
+    }
+
+    // Single-pointer move popover via delegated click on .panel-move-trigger
+    document.addEventListener('click', (e) => {
+      if (!e || !e.target || typeof e.target.closest !== 'function') return;
+      const trigger = e.target.closest('.panel-move-trigger');
+      if (!trigger) return;
+      const panel = trigger.closest(PANEL_SELECTOR);
+      if (!panel) return;
+      e.stopPropagation();
+      setMoveMode(trigger, false, true);
+      const ctrl = getLayoutAdjustController();
+      if (!ctrl) return;
+      ctrl.openFor(trigger, {
+        title: t('panelMoveLabel'),
+        steps: [
+          { id: 'left', glyph: '←', ariaLabel: t('adjustPanelLeft'), onClick: () => nudgePanel(panel, -32, 0) },
+          { id: 'right', glyph: '→', ariaLabel: t('adjustPanelRight'), onClick: () => nudgePanel(panel, 32, 0) },
+          { id: 'up', glyph: '↑', ariaLabel: t('adjustPanelUp'), onClick: () => nudgePanel(panel, 0, -32) },
+          { id: 'down', glyph: '↓', ariaLabel: t('adjustPanelDown'), onClick: () => nudgePanel(panel, 0, 32) }
+        ],
+        reset: {
+          label: t('adjustReset'),
+          onClick: () => applyPanelOffset(panel, 0, 0, true)
+        }
+      });
+    });
+
+    // Keyboard move mode on .panel-move-trigger (capture phase so Escape exits move mode without closing the parent panel/modal)
+    document.addEventListener('keydown', (e) => {
+      if (!e || !e.target || typeof e.target.closest !== 'function') return;
+      const trigger = e.target.closest('.panel-move-trigger');
+      if (!trigger) return;
+      if (e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
+      const panel = trigger.closest(PANEL_SELECTOR);
+      if (!panel) return;
+      const inMoveMode = trigger.getAttribute('data-move-mode') === 'true';
+
+      if ((e.key === 'Enter' || e.key === ' ') && !inMoveMode) {
+        e.preventDefault();
+        e.stopPropagation();
+        const ctrl = getLayoutAdjustController();
+        if (ctrl && ctrl.isOpen()) ctrl.close({ focus: false });
+        setMoveMode(trigger, true, false);
+        return;
+      }
+
+      if (inMoveMode && (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ')) {
+        e.preventDefault();
+        e.stopPropagation();
+        setMoveMode(trigger, false, false);
+        return;
+      }
+
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!inMoveMode) setMoveMode(trigger, true, true);
+        const step = e.shiftKey ? 64 : 24;
+        const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+        const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+        announceA11y(nudgePanel(panel, dx, dy));
+        return;
+      }
+
+      if (e.key === 'Home') {
+        e.preventDefault();
+        e.stopPropagation();
+        announceA11y(applyPanelOffset(panel, 0, 0, true));
+      }
+    }, true);
+
+    document.addEventListener('focusout', (e) => {
+      if (activeMoveTrigger && e && e.target === activeMoveTrigger) {
+        setMoveMode(activeMoveTrigger, false, true);
+      }
+    });
+
     // ダブルクリックで中央初期位置にリセット
     document.addEventListener('dblclick', (e) => {
       if (!e || !e.target || typeof e.target.closest !== 'function') return;
       if (e.target.closest(INTERACTIVE_SELECTOR)) return;
       const panel = e.target.closest(PANEL_SELECTOR);
       if (!panel || !panel.style) return;
-      panel.style.transform = 'translate3d(0px, 0px, 0px)';
+      announceA11y(applyPanelOffset(panel, 0, 0, true));
     });
 
     let currentPanel = null;

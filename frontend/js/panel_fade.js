@@ -66,6 +66,7 @@
 
     function inside(node) {
       if (!node) return false;
+      if (node.closest && node.closest('[data-a11y-popover-open="1"]')) return true;
       if (typeof o.isInside === 'function') return !!o.isInside(node);
       return !!(el && el.contains && el.contains(node));
     }

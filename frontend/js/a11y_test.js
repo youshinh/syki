@@ -1595,4 +1595,325 @@ console.log('a11y_test: all assertions passed');
   console.log('PASS: Status overflow popover role, bindPopover dialog normalization, and toggle/group labels verified.');
 }
 
+// 15. Shared layout-adjustment popover, viewport clamping, modal Tab/Escape layering, resizer ARIA, and 6-panel move triggers
+{
+  // 15a. placeAdjustPopover clamps horizontally and flips above when near viewport bottom
+  const placedBelow = A11y.placeAdjustPopover(
+    { left: 500, top: 200, right: 524, bottom: 224, width: 24, height: 24 },
+    { width: 200, height: 96 },
+    { width: 1280, height: 800 },
+    8
+  );
+  assert.strictEqual(placedBelow.left, 412);
+  assert.strictEqual(placedBelow.top, 232);
+
+  const placedFlipped = A11y.placeAdjustPopover(
+    { left: 4, top: 750, right: 28, bottom: 774, width: 24, height: 24 },
+    { width: 200, height: 96 },
+    { width: 1280, height: 800 },
+    8
+  );
+  assert.strictEqual(placedFlipped.left, 8, 'popover left edge must clamp to viewport margin');
+  assert.strictEqual(placedFlipped.top, 646, 'popover must flip above trigger when bottom would clip');
+
+  // 15b. clampPanelOffset keeps transformed panels inside viewport bounds
+  const clampedRight = A11y.clampPanelOffset(
+    { left: 1000, top: 100, width: 240, height: 120 },
+    { x: 0, y: 0 },
+    { x: 500, y: -500 },
+    { width: 1280, height: 800 },
+    8
+  );
+  assert.strictEqual(clampedRight.x, 32, 'panel right edge must clamp to viewport - margin');
+  assert.strictEqual(clampedRight.y, -92, 'panel top edge must clamp to margin');
+
+  const clampedLeft = A11y.clampPanelOffset(
+    { left: 100, top: 700, width: 240, height: 120 },
+    { x: 20, y: 40 },
+    { x: -400, y: 400 },
+    { width: 1280, height: 800 },
+    8
+  );
+  assert.strictEqual(clampedLeft.x, -72, 'panel left edge must clamp to margin');
+  assert.strictEqual(clampedLeft.y, 12, 'panel bottom edge must clamp to viewport - margin');
+
+  // 15c. createLayoutAdjustController: mounts inside .modal-backdrop, wraps Tab, stops Escape, announces changes
+  function makeMockNode(tag, doc) {
+    const attrs = new Map();
+    const cls = new Set();
+    const listeners = new Map();
+    const node = {
+      tagName: String(tag || 'DIV').toUpperCase(),
+      nodeType: 1,
+      id: '',
+      textContent: '',
+      style: {},
+      children: [],
+      parentNode: null,
+      ownerDocument: doc,
+      disabled: false,
+      get className() { return Array.from(cls).join(' '); },
+      set className(v) {
+        cls.clear();
+        String(v || '').split(/\s+/).filter(Boolean).forEach((c) => cls.add(c));
+      },
+      get innerHTML() { return ''; },
+      set innerHTML(v) {
+        if (v === '') {
+          node.children.forEach((c) => { c.parentNode = null; });
+          node.children = [];
+        }
+      },
+      classList: {
+        add: (c) => cls.add(c),
+        remove: (c) => cls.delete(c),
+        contains: (c) => cls.has(c),
+        toggle: (c, force) => {
+          const on = force === undefined ? !cls.has(c) : !!force;
+          if (on) cls.add(c); else cls.delete(c);
+          return on;
+        }
+      },
+      getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      removeAttribute: (k) => attrs.delete(k),
+      hasAttribute: (k) => attrs.has(k),
+      appendChild: (child) => {
+        if (child.parentNode && child.parentNode.children) {
+          const i = child.parentNode.children.indexOf(child);
+          if (i >= 0) child.parentNode.children.splice(i, 1);
+        }
+        child.parentNode = node;
+        node.children.push(child);
+        return child;
+      },
+      contains: (other) => {
+        let cur = other;
+        while (cur) {
+          if (cur === node) return true;
+          cur = cur.parentNode;
+        }
+        return false;
+      },
+      closest: (sel) => {
+        let cur = node;
+        while (cur) {
+          if (sel === '.modal-backdrop' && cur.classList && cur.classList.contains('modal-backdrop')) return cur;
+          if (sel === '[data-a11y-popover-open="1"]' && cur.getAttribute && cur.getAttribute('data-a11y-popover-open') === '1') return cur;
+          cur = cur.parentNode;
+        }
+        return null;
+      },
+      querySelectorAll: (sel) => {
+        const out = [];
+        const walk = (n) => {
+          for (const c of n.children) {
+            if (sel === '.modal-backdrop' && c.classList.contains('modal-backdrop')) out.push(c);
+            else if (sel.includes('button') && c.tagName === 'BUTTON' && !c.disabled) out.push(c);
+            walk(c);
+          }
+        };
+        walk(node);
+        return out;
+      },
+      getBoundingClientRect: () => ({ left: 200, top: 100, right: 224, bottom: 124, width: 24, height: 24 }),
+      focus: () => { doc.activeElement = node; },
+      addEventListener: (type, fn) => {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      removeEventListener: (type, fn) => {
+        const list = listeners.get(type);
+        if (!list) return;
+        const i = list.indexOf(fn);
+        if (i >= 0) list.splice(i, 1);
+      },
+      dispatch: (type, ev) => {
+        const list = (listeners.get(type) || []).slice();
+        for (const fn of list) fn(ev);
+      }
+    };
+    return node;
+  }
+
+  const docListeners = new Map();
+  const mockDoc = {
+    activeElement: null,
+    documentElement: { lang: 'en', clientWidth: 1280, clientHeight: 800 },
+    body: null,
+    createElement: (tag) => makeMockNode(tag, mockDoc),
+    getElementById: (id) => {
+      const find = (n) => {
+        if (!n) return null;
+        if (n.id === id) return n;
+        for (const c of n.children || []) {
+          const hit = find(c);
+          if (hit) return hit;
+        }
+        return null;
+      };
+      return find(mockDoc.body);
+    },
+    querySelectorAll: (sel) => (mockDoc.body ? mockDoc.body.querySelectorAll(sel) : []),
+    addEventListener: (type, fn) => {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    },
+    removeEventListener: (type, fn) => {
+      const list = docListeners.get(type);
+      if (!list) return;
+      const i = list.indexOf(fn);
+      if (i >= 0) list.splice(i, 1);
+    },
+    dispatch: (type, ev) => {
+      const list = (docListeners.get(type) || []).slice();
+      for (const fn of list) fn(ev);
+    }
+  };
+  mockDoc.body = makeMockNode('BODY', mockDoc);
+  const modalBackdrop = makeMockNode('DIV', mockDoc);
+  modalBackdrop.className = 'modal-backdrop';
+  const modalTrigger = makeMockNode('BUTTON', mockDoc);
+  const modalOtherBtn = makeMockNode('BUTTON', mockDoc);
+  modalBackdrop.appendChild(modalTrigger);
+  modalBackdrop.appendChild(modalOtherBtn);
+  mockDoc.body.appendChild(modalBackdrop);
+
+  const ctrl = A11y.createLayoutAdjustController({ doc: mockDoc, win: { innerWidth: 1280, innerHeight: 800 } });
+  let ratio = 50;
+  ctrl.attach(modalTrigger, () => ({
+    title: 'Resize split panes',
+    getValueText: () => `${ratio}/${100 - ratio}`,
+    getActivePreset: () => (ratio === 35 ? '35' : ratio === 50 ? '50' : ratio === 65 ? '65' : null),
+    steps: [
+      { id: 'left', glyph: '←', ariaLabel: 'Make left pane narrower', onClick: () => { ratio -= 5; return `Split panes: ${ratio}% / ${100 - ratio}%`; } },
+      { id: 'right', glyph: '→', ariaLabel: 'Make left pane wider', onClick: () => { ratio += 5; return `Split panes: ${ratio}% / ${100 - ratio}%`; } }
+    ],
+    presets: [
+      { id: '35', label: '35/65', onClick: () => { ratio = 35; return 'Split panes: 35% / 65%'; } },
+      { id: '50', label: '50/50', onClick: () => { ratio = 50; return 'Split panes: 50% / 50%'; } },
+      { id: '65', label: '65/35', onClick: () => { ratio = 65; return 'Split panes: 65% / 35%'; } }
+    ],
+    reset: { label: 'Reset', onClick: () => { ratio = 50; return 'Split panes reset to 50% / 50%'; } }
+  }));
+
+  modalTrigger.dispatch('click', { stopPropagation: () => {} });
+  assert.strictEqual(ctrl.isOpen(), true, 'clicking trigger must open layout-adjust popover');
+  const pop = ctrl.getPopover();
+  assert.strictEqual(pop.parentNode, modalBackdrop, 'popover opened inside a modal must mount inside .modal-backdrop');
+  assert.strictEqual(pop.getAttribute('data-a11y-popover-open'), '1');
+  assert.strictEqual(modalTrigger.getAttribute('aria-expanded'), 'true');
+
+  const popButtons = pop.querySelectorAll('button');
+  assert.strictEqual(popButtons.length, 6, 'expected ←, →, Reset, 35/65, 50/50, 65/35 buttons');
+  assert.strictEqual(mockDoc.activeElement, popButtons[0], 'opening popover focuses first action button');
+
+  // trapTab must NOT steal focus away from open popover to modalOtherBtn
+  let tabPreventedByModal = false;
+  A11y.trapTab(mockDoc, { key: 'Tab', shiftKey: false, preventDefault: () => { tabPreventedByModal = true; } });
+  assert.strictEqual(tabPreventedByModal, false, 'modal trapTab must yield when focus is inside an open popover');
+  assert.strictEqual(mockDoc.activeElement, popButtons[0]);
+
+  // Tab wrapping inside popover from last button back to first
+  popButtons[popButtons.length - 1].focus();
+  let tabPreventedByPop = false;
+  pop.dispatch('keydown', { key: 'Tab', shiftKey: false, preventDefault: () => { tabPreventedByPop = true; }, stopPropagation: () => {} });
+  assert.strictEqual(tabPreventedByPop, true);
+  assert.strictEqual(mockDoc.activeElement, popButtons[0], 'Tab wraps from last popover button to first');
+
+  // Clicking 35/65 preset updates state, active aria-pressed, and live region
+  popButtons[3].dispatch('click', { stopPropagation: () => {} });
+  assert.strictEqual(ratio, 35);
+  assert.strictEqual(popButtons[3].getAttribute('aria-pressed'), 'true');
+  assert.strictEqual(popButtons[4].getAttribute('aria-pressed'), 'false');
+  const livePolite = mockDoc.getElementById('a11y-live-polite');
+  assert.ok(livePolite && livePolite.textContent.includes('35% / 65%'), 'preset click announces via A11y.announce');
+
+  // Escape closes popover with stopPropagation and restores focus to trigger without closing modal
+  let escPrevented = false;
+  let escStopped = false;
+  pop.dispatch('keydown', {
+    key: 'Escape',
+    preventDefault: () => { escPrevented = true; },
+    stopPropagation: () => { escStopped = true; }
+  });
+  assert.strictEqual(escPrevented, true);
+  assert.strictEqual(escStopped, true, 'Escape in popover must stopPropagation so parent modal stays open');
+  assert.strictEqual(ctrl.isOpen(), false);
+  assert.strictEqual(modalTrigger.getAttribute('aria-expanded'), 'false');
+  assert.strictEqual(mockDoc.activeElement, modalTrigger, 'Escape restores focus to trigger');
+
+  // 15d. Markup contracts: #pane-resizer aria-label, #tab-index-resizer non-drag-only title, and all 6 panel move triggers
+  const indexHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
+  const quickPickHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'partials', 'quick-pick-modal.html'), 'utf8');
+  const scrapsSearchHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'partials', 'scraps-search-modal.html'), 'utf8');
+  const settingsHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'partials', 'settings-modal.html'), 'utf8');
+  const tabOverflowJs = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'tab_overflow.js'), 'utf8');
+  const styleCss = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'style.css'), 'utf8');
+
+  const paneResizerTag = indexHtml.match(/<div\b[^>]*\bid="pane-resizer"[^>]*>/);
+  assert.ok(paneResizerTag, '#pane-resizer must exist in index.html');
+  assert.match(paneResizerTag[0], /\baria-label="Resize split panes"/, '#pane-resizer must have explicit aria-label');
+  assert.match(paneResizerTag[0], /\bdata-i18n-aria-label="paneResizerLabel"/, '#pane-resizer must bind data-i18n-aria-label');
+  assert.ok(indexHtml.includes('id="btn-pane-resizer-adjust"'), '#pane-resizer must include single-pointer adjust trigger');
+
+  const tabResizerTag = indexHtml.match(/<div\b[^>]*\bid="tab-index-resizer"[^>]*>/);
+  assert.ok(tabResizerTag, '#tab-index-resizer must exist in index.html');
+  assert.ok(!/\btitle="Drag to resize"/.test(tabResizerTag[0]), '#tab-index-resizer must not use drag-only title');
+  assert.ok(indexHtml.includes('id="btn-tab-resizer-adjust"'), '#tab-index-resizer must include single-pointer adjust trigger');
+
+  assert.strictEqual((indexHtml.match(/panel-move-trigger/g) || []).length >= 2, true, 'index.html must include move triggers for #inline-prompt-bar and #cli-filter-bar');
+  assert.ok(quickPickHtml.includes('panel-move-trigger'), 'quick-pick-modal.html must include move trigger');
+  assert.ok(scrapsSearchHtml.includes('panel-move-trigger'), 'scraps-search-modal.html must include move trigger');
+  assert.ok(settingsHtml.includes('panel-move-trigger'), 'settings-modal.html must include move trigger');
+  assert.ok(tabOverflowJs.includes('panel-move-trigger'), 'tab_overflow.js must include move trigger for #tab-list-panel');
+
+  // 15e. CSS 24x24 target size contract (--target-min)
+  assert.match(styleCss, /\.resizer-adjust-trigger\s*\{[^}]*min-width:\s*var\(--target-min\)[^}]*min-height:\s*var\(--target-min\)/s);
+  assert.match(styleCss, /\.panel-move-trigger\s*\{[^}]*min-width:\s*var\(--target-min\)[^}]*min-height:\s*var\(--target-min\)/s);
+  assert.match(styleCss, /\.layout-adjust-btn\s*\{[^}]*min-width:\s*var\(--target-min\)[^}]*min-height:\s*var\(--target-min\)/s);
+
+  // 15f. initTabResizer Home / End / Enter keyboard handling
+  const appJsSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+  const tabStripSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'tab_strip.js'), 'utf8');
+  const startIdx = appJsSrc.indexOf('  function initTabResizer() {');
+  const endIdx = appJsSrc.indexOf('\n  // --- Full screen:', startIdx);
+  assert.ok(startIdx > 0 && endIdx > startIdx, 'expected initTabResizer in app.js');
+  const initTabResizerSrc = appJsSrc.slice(startIdx, endIdx);
+  const tabListeners = {};
+  let pinnedW = 200;
+  const savedStore = {};
+  const tabHandle = {
+    addEventListener: (ev, fn) => { tabListeners[ev] = fn; },
+    classList: { add: () => {}, remove: () => {}, toggle: () => {} },
+    setPointerCapture: () => {}
+  };
+  const tabCtx = {
+    window: {},
+    document: {
+      getElementById: (id) => (id === 'tab-index-resizer' ? tabHandle : null),
+      body: { classList: { add: () => {}, remove: () => {} } }
+    },
+    tabIndexLeft: { getBoundingClientRect: () => ({ left: 0 }) },
+    TAB_WIDTH_KEY: 'syki_tab_w',
+    isTabsPinned: true,
+    localStorage: {
+      getItem: (k) => savedStore[k] || null,
+      setItem: (k, v) => { savedStore[k] = String(v); }
+    },
+    setPinnedWidth: (px) => { pinnedW = px; },
+    syncTabResizerAria: () => {},
+    setPinTabs: () => {}
+  };
+  vm.runInNewContext(tabStripSrc + '\n' + initTabResizerSrc + '\ninitTabResizer();', tabCtx);
+  tabListeners.keydown({ key: 'Home', preventDefault: () => {}, stopPropagation: () => {} });
+  assert.strictEqual(pinnedW, 96, 'Home on #tab-index-resizer must set minimum width 96px');
+  tabListeners.keydown({ key: 'End', preventDefault: () => {}, stopPropagation: () => {} });
+  assert.strictEqual(pinnedW, 480, 'End on #tab-index-resizer must set maximum width 480px');
+  tabListeners.keydown({ key: 'Enter', preventDefault: () => {}, stopPropagation: () => {} });
+  assert.strictEqual(pinnedW, 200, 'Enter on #tab-index-resizer must reset width to default 200px');
+
+  console.log('PASS: Shared layout-adjustment popover, viewport clamping, modal Tab/Escape layering, resizer keyboard shortcuts, and 24x24 target contracts verified.');
+}
+
 console.log('a11y_test: all assertions passed');

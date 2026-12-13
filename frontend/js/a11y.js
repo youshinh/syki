@@ -481,11 +481,14 @@
 
   function trapTab(doc, e) {
     if (e.key !== 'Tab' || e.altKey || e.ctrlKey || e.metaKey) return;
+    const active = doc.activeElement;
+    // If focus is inside an open non-modal popover (e.g. layout adjustment popover nested inside a modal),
+    // let bindPopover's keydown handler wrap Tab within the popover instead of jumping to the modal behind it.
+    if (active && active.closest && active.closest('[data-a11y-popover-open="1"]')) return;
     const dialogs = openDialogs(doc);
     if (!dialogs.length) return;
     const top = dialogs[dialogs.length - 1];
     const items = Array.prototype.filter.call(top.querySelectorAll(FOCUSABLE), isVisible);
-    const active = doc.activeElement;
     const idx = items.indexOf(active);
     const next = (idx < 0 && active && active !== top && top.contains(active))
       ? neighbourIndex(items, active, e.shiftKey)
@@ -741,6 +744,7 @@
       if (isOpen) return;
       if (typeof opts.onOpen === 'function') opts.onOpen();
       popover.classList.remove('hidden');
+      if (typeof popover.setAttribute === 'function') popover.setAttribute('data-a11y-popover-open', '1');
       if (typeof opts.position === 'function') opts.position();
       isOpen = true;
       trigger.setAttribute('aria-expanded', 'true');
@@ -767,6 +771,7 @@
       if (!isOpen) return;
       isOpen = false;
       popover.classList.add('hidden');
+      if (typeof popover.removeAttribute === 'function') popover.removeAttribute('data-a11y-popover-open');
       trigger.setAttribute('aria-expanded', 'false');
       doc.removeEventListener('pointerdown', onDocPress, true);
       doc.removeEventListener('keydown', onDocKey, true);
@@ -781,7 +786,8 @@
       else open();
     }
 
-    trigger.addEventListener('click', onTriggerClick);
+    const bindClick = opts.bindTriggerClick !== false;
+    if (bindClick) trigger.addEventListener('click', onTriggerClick);
     popover.addEventListener('keydown', onPopKey);
     popover.addEventListener('focusout', onFocusOut);
 
@@ -792,10 +798,305 @@
       isOpen: function () { return isOpen; },
       destroy: function () {
         close({ focus: false });
-        trigger.removeEventListener('click', onTriggerClick);
+        if (bindClick) trigger.removeEventListener('click', onTriggerClick);
         popover.removeEventListener('keydown', onPopKey);
         popover.removeEventListener('focusout', onFocusOut);
       }
+    };
+  }
+
+  // Compute viewport-clamped fixed coordinates for an adjustment popover anchored to `triggerRect`.
+  function placeAdjustPopover(triggerRect, popSize, viewport, margin) {
+    const pad = typeof margin === 'number' && isFinite(margin) ? margin : 8;
+    const gap = 8;
+    const vw = Math.max(0, Number(viewport && viewport.width) || 0);
+    const vh = Math.max(0, Number(viewport && viewport.height) || 0);
+    const pw = Math.max(0, Number(popSize && popSize.width) || 0);
+    const ph = Math.max(0, Number(popSize && popSize.height) || 0);
+    const tr = triggerRect || { left: pad, top: pad, right: pad, bottom: pad, width: 0, height: 0 };
+
+    // Prefer centering horizontally on the trigger, clamped inside [pad, vw - pw - pad].
+    const idealLeft = tr.left + (tr.width || 0) / 2 - pw / 2;
+    const maxLeft = Math.max(pad, vw - pw - pad);
+    const left = Math.round(Math.min(maxLeft, Math.max(pad, idealLeft)));
+
+    // Prefer opening below the trigger; flip above if below would clip the bottom edge.
+    let top = tr.bottom + gap;
+    if (top + ph > vh - pad && tr.top - gap - ph >= pad) {
+      top = tr.top - gap - ph;
+    }
+    const maxTop = Math.max(pad, vh - ph - pad);
+    top = Math.round(Math.min(maxTop, Math.max(pad, top)));
+
+    return { left: left, top: top };
+  }
+
+  // Clamp a draggable panel's translate3d(x, y, 0) offset so the panel stays reachable inside the viewport.
+  function clampPanelOffset(panelRect, currentXY, targetXY, viewport, margin) {
+    const pad = typeof margin === 'number' && isFinite(margin) ? margin : 8;
+    const curX = Number(currentXY && currentXY.x) || 0;
+    const curY = Number(currentXY && currentXY.y) || 0;
+    const tx = Number(targetXY && targetXY.x) || 0;
+    const ty = Number(targetXY && targetXY.y) || 0;
+    const vw = Number(viewport && viewport.width) || 0;
+    const vh = Number(viewport && viewport.height) || 0;
+    if (!panelRect || !(vw > 0) || !(vh > 0) || (!(panelRect.width > 0) && !(panelRect.height > 0))) {
+      return { x: Math.round(tx), y: Math.round(ty) };
+    }
+    const baseLeft = panelRect.left - curX;
+    const baseTop = panelRect.top - curY;
+    const minLeft = pad;
+    const maxLeft = Math.max(minLeft, vw - panelRect.width - pad);
+    const clampedLeft = Math.min(maxLeft, Math.max(minLeft, baseLeft + tx));
+
+    const minTop = pad;
+    const maxTop = Math.max(minTop, vh - panelRect.height - pad);
+    const clampedTop = Math.min(maxTop, Math.max(minTop, baseTop + ty));
+
+    return {
+      x: Math.round(clampedLeft - baseLeft),
+      y: Math.round(clampedTop - baseTop)
+    };
+  }
+
+  // Shared layout-adjustment popover controller built on A11y.bindPopover.
+  // Anchors one reusable popover element to resizer triggers and draggable panel move triggers.
+  function createLayoutAdjustController(options) {
+    const opts = options || {};
+    const doc = opts.doc || global.document;
+    const win = opts.win || global;
+    const popoverId = opts.id || 'layout-adjust-popover';
+    if (!doc) return null;
+
+    let popover = null;
+    let activeBinding = null;
+    let activeTrigger = null;
+    let activeConfig = null;
+    let presetButtons = [];
+    let readoutEl = null;
+
+    function ensurePopover() {
+      if (popover) return popover;
+      popover = doc.createElement('div');
+      popover.id = popoverId;
+      popover.className = 'layout-adjust-popover hidden';
+      popover.setAttribute('role', 'dialog');
+      popover.setAttribute('aria-modal', 'false');
+      return popover;
+    }
+
+    function mountFor(trigger) {
+      const pop = ensurePopover();
+      const modalHost = trigger && typeof trigger.closest === 'function' ? trigger.closest('.modal-backdrop') : null;
+      const targetParent = modalHost || doc.body || doc.documentElement;
+      if (targetParent && pop.parentNode !== targetParent) {
+        targetParent.appendChild(pop);
+      }
+      return pop;
+    }
+
+    function positionFor(trigger) {
+      if (!popover || !trigger || typeof trigger.getBoundingClientRect !== 'function') return;
+      const tr = trigger.getBoundingClientRect();
+      const pr = typeof popover.getBoundingClientRect === 'function'
+        ? popover.getBoundingClientRect()
+        : { width: 220, height: 100 };
+      const vw = (win && win.innerWidth) || (doc.documentElement && doc.documentElement.clientWidth) || 1280;
+      const vh = (win && win.innerHeight) || (doc.documentElement && doc.documentElement.clientHeight) || 800;
+      const pos = placeAdjustPopover(tr, { width: pr.width || 220, height: pr.height || 100 }, { width: vw, height: vh }, 8);
+      if (popover.style) {
+        popover.style.left = pos.left + 'px';
+        popover.style.top = pos.top + 'px';
+      }
+    }
+
+    function syncState() {
+      if (!activeConfig) return;
+      if (readoutEl && typeof activeConfig.getValueText === 'function') {
+        readoutEl.textContent = String(activeConfig.getValueText() || '');
+      }
+      const activeId = typeof activeConfig.getActivePreset === 'function' ? activeConfig.getActivePreset() : null;
+      for (let i = 0; i < presetButtons.length; i++) {
+        const entry = presetButtons[i];
+        const isCurrent = activeId !== null && entry.id === activeId;
+        if (entry.btn.classList) entry.btn.classList.toggle('active', isCurrent);
+        entry.btn.setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
+      }
+    }
+
+    function render(config, trigger) {
+      const pop = ensurePopover();
+      pop.innerHTML = '';
+      presetButtons = [];
+      readoutEl = null;
+
+      const titleText = String((typeof config.title === 'function' ? config.title() : config.title) || '');
+      if (titleText) pop.setAttribute('aria-label', titleText);
+
+      const head = doc.createElement('div');
+      head.className = 'layout-adjust-head';
+      const titleEl = doc.createElement('span');
+      titleEl.className = 'layout-adjust-title';
+      titleEl.textContent = titleText;
+      head.appendChild(titleEl);
+
+      if (typeof config.getValueText === 'function') {
+        readoutEl = doc.createElement('span');
+        readoutEl.className = 'layout-adjust-value';
+        head.appendChild(readoutEl);
+      }
+      pop.appendChild(head);
+
+      const runAction = function (action) {
+        if (!action || typeof action.onClick !== 'function') return;
+        const msg = action.onClick();
+        syncState();
+        positionFor(trigger);
+        if (msg) announce(msg, 'polite', doc);
+      };
+
+      const steps = Array.isArray(config.steps) ? config.steps : [];
+      const reset = config.reset || null;
+      if (steps.length || reset) {
+        const stepRow = doc.createElement('div');
+        stepRow.className = 'layout-adjust-row layout-adjust-steps';
+        for (let i = 0; i < steps.length; i++) {
+          const step = steps[i];
+          const btn = doc.createElement('button');
+          btn.type = 'button';
+          btn.className = 'layout-adjust-btn layout-adjust-step';
+          btn.textContent = step.glyph || step.label || '';
+          if (step.ariaLabel) {
+            btn.setAttribute('aria-label', step.ariaLabel);
+            btn.setAttribute('title', step.ariaLabel);
+            btn.setAttribute('data-a11y-keep', '1');
+          }
+          if (step.id) btn.setAttribute('data-adjust-action', step.id);
+          btn.addEventListener('click', function (ev) {
+            if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+            runAction(step);
+          });
+          stepRow.appendChild(btn);
+        }
+        if (reset) {
+          const resetBtn = doc.createElement('button');
+          resetBtn.type = 'button';
+          resetBtn.className = 'layout-adjust-btn layout-adjust-reset';
+          resetBtn.textContent = reset.label || 'Reset';
+          if (reset.ariaLabel) {
+            resetBtn.setAttribute('aria-label', reset.ariaLabel);
+            resetBtn.setAttribute('title', reset.ariaLabel);
+            resetBtn.setAttribute('data-a11y-keep', '1');
+          }
+          resetBtn.setAttribute('data-adjust-action', 'reset');
+          resetBtn.addEventListener('click', function (ev) {
+            if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+            runAction(reset);
+          });
+          stepRow.appendChild(resetBtn);
+        }
+        pop.appendChild(stepRow);
+      }
+
+      const presets = Array.isArray(config.presets) ? config.presets : [];
+      if (presets.length) {
+        const presetRow = doc.createElement('div');
+        presetRow.className = 'layout-adjust-row layout-adjust-presets';
+        for (let i = 0; i < presets.length; i++) {
+          const preset = presets[i];
+          const btn = doc.createElement('button');
+          btn.type = 'button';
+          btn.className = 'layout-adjust-btn layout-adjust-preset';
+          btn.textContent = preset.label || '';
+          btn.setAttribute('aria-pressed', 'false');
+          if (preset.ariaLabel) {
+            btn.setAttribute('aria-label', preset.ariaLabel);
+            btn.setAttribute('title', preset.ariaLabel);
+            btn.setAttribute('data-a11y-keep', '1');
+          }
+          if (preset.id) btn.setAttribute('data-adjust-preset', preset.id);
+          btn.addEventListener('click', function (ev) {
+            if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+            runAction(preset);
+          });
+          presetRow.appendChild(btn);
+          presetButtons.push({ id: preset.id, btn: btn });
+        }
+        pop.appendChild(presetRow);
+      }
+
+      syncState();
+    }
+
+    function close(closeOpts) {
+      if (!activeBinding) return;
+      const binding = activeBinding;
+      activeBinding = null;
+      activeTrigger = null;
+      activeConfig = null;
+      binding.close(closeOpts || { focus: false });
+      binding.destroy();
+    }
+
+    function openFor(trigger, config) {
+      if (!trigger || !config) return;
+      if (activeTrigger === trigger && activeBinding && activeBinding.isOpen()) {
+        close({ focus: true });
+        return;
+      }
+      if (activeBinding) {
+        close({ focus: false });
+      }
+      const pop = mountFor(trigger);
+      activeTrigger = trigger;
+      activeConfig = config;
+      render(config, trigger);
+
+      let closingFromBind = false;
+      activeBinding = bindPopover({
+        trigger: trigger,
+        popover: pop,
+        doc: doc,
+        win: win,
+        bindTriggerClick: false,
+        position: function () { positionFor(trigger); },
+        onClose: function () {
+          if (closingFromBind) return;
+          closingFromBind = true;
+          const b = activeBinding;
+          activeBinding = null;
+          activeTrigger = null;
+          activeConfig = null;
+          if (b) b.destroy();
+        }
+      });
+      if (activeBinding) activeBinding.open();
+    }
+
+    function attach(trigger, configOrFactory) {
+      if (!trigger) return null;
+      trigger.setAttribute('aria-haspopup', 'dialog');
+      trigger.setAttribute('aria-expanded', 'false');
+      trigger.setAttribute('aria-controls', popoverId);
+      const onClick = function (e) {
+        if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+        const cfg = typeof configOrFactory === 'function' ? configOrFactory(trigger) : configOrFactory;
+        if (cfg) openFor(trigger, cfg);
+      };
+      trigger.addEventListener('click', onClick);
+      return function detach() {
+        if (activeTrigger === trigger) close({ focus: false });
+        trigger.removeEventListener('click', onClick);
+      };
+    }
+
+    return {
+      openFor: openFor,
+      close: close,
+      attach: attach,
+      isOpen: function () { return !!(activeBinding && activeBinding.isOpen()); },
+      getPopover: function () { return popover; },
+      getActiveTrigger: function () { return activeTrigger; }
     };
   }
 
@@ -846,6 +1147,9 @@
     refresh: refresh,
     registerDialog: registerDialog,
     bindPopover: bindPopover,
+    placeAdjustPopover: placeAdjustPopover,
+    clampPanelOffset: clampPanelOffset,
+    createLayoutAdjustController: createLayoutAdjustController,
     announce: announce,
     activateSkipLink: activateSkipLink,
     wireSkipLinks: wireSkipLinks,
