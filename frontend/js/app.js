@@ -17902,6 +17902,35 @@ OUTPUT FORMAT:
     }
   ];
 
+  function getMatchingShortcutsForGroup(group, filterTerms) {
+    const groupTitle = t(group.titleKey);
+    const groupTitleLower = groupTitle.toLowerCase();
+    const groupMatches = filterTerms.length > 0 && filterTerms.every(term => groupTitleLower.includes(term));
+
+    const visibleActions = group.actions.filter(act => {
+      if (act.needsBackend && !(window.backend && window.backend[act.needsBackend])) return false;
+      if (filterTerms.length === 0 || groupMatches) return true;
+      const actLabel = t(act.labelKey).toLowerCase();
+      const raw = ((config.shortcuts && config.shortcuts[act.key] !== undefined)
+        ? config.shortcuts[act.key]
+        : (DEFAULT_SHORTCUTS[act.key] || '')).toLowerCase();
+      const haystack = `${actLabel} ${act.key.toLowerCase()} ${raw} ${groupTitleLower}`;
+      return filterTerms.every(term => haystack.includes(term));
+    });
+    return { groupTitle, visibleActions };
+  }
+
+  function countMatchingShortcuts(query) {
+    const filterQuery = String(query || '').trim().toLowerCase();
+    const filterTerms = filterQuery ? filterQuery.split(/\s+/).filter(Boolean) : [];
+    let total = 0;
+    SHORTCUT_GROUPS.forEach(group => {
+      const { visibleActions } = getMatchingShortcutsForGroup(group, filterTerms);
+      total += visibleActions.length;
+    });
+    return total;
+  }
+
   function renderShortcutsTable(force) {
     const shortcutsListBody = getShortcutsListBody();
     if (!shortcutsListBody) return;
@@ -17921,20 +17950,7 @@ OUTPUT FORMAT:
     let totalVisible = 0;
 
     SHORTCUT_GROUPS.forEach(group => {
-      const groupTitle = t(group.titleKey);
-      const groupTitleLower = groupTitle.toLowerCase();
-      const groupMatches = filterTerms.length > 0 && filterTerms.every(term => groupTitleLower.includes(term));
-
-      const visibleActions = group.actions.filter(act => {
-        if (act.needsBackend && !(window.backend && window.backend[act.needsBackend])) return false;
-        if (filterTerms.length === 0 || groupMatches) return true;
-        const actLabel = t(act.labelKey).toLowerCase();
-        const raw = ((config.shortcuts && config.shortcuts[act.key] !== undefined)
-          ? config.shortcuts[act.key]
-          : (DEFAULT_SHORTCUTS[act.key] || '')).toLowerCase();
-        const haystack = `${actLabel} ${act.key.toLowerCase()} ${raw} ${groupTitleLower}`;
-        return filterTerms.every(term => haystack.includes(term));
-      });
+      const { groupTitle, visibleActions } = getMatchingShortcutsForGroup(group, filterTerms);
 
       if (visibleActions.length === 0) return;
 
@@ -19095,6 +19111,7 @@ OUTPUT FORMAT:
       ensureFeature('settings')
     ]);
     bindSettingsModalControlsOnce();
+    bindSettingsSearchHooksOnce();
     const ctrl = ensureSettingsModal();
     const scrapDirEl = document.getElementById('cfg-scrap-dir');
     if (scrapDirEl) {
@@ -19925,6 +19942,36 @@ OUTPUT FORMAT:
     }
   }
 
+  let settingsSearchHooksBound = false;
+  function bindSettingsSearchHooksOnce() {
+    if (settingsSearchHooksBound) return;
+    if (!window.SettingsCompact || typeof window.SettingsCompact.setSearchHooks !== 'function') return;
+    settingsSearchHooksBound = true;
+    window.SettingsCompact.setSearchHooks({
+      prepareSearch: () => {
+        const toolbarHost = getLayoutToolbarHostEl();
+        const contextHost = getLayoutContextHostEl();
+        const layoutUnrendered = (!toolbarHost || toolbarHost.children.length === 0) && (!contextHost || contextHost.children.length === 0);
+        if (layoutUnrendered) {
+          renderLayoutEditors();
+        }
+      },
+      syncShortcutsFilter: (query) => {
+        const q = query || '';
+        const el = document.getElementById('cfg-shortcuts-filter');
+        if (el) el.value = q;
+        const pane = getPaneShortcuts();
+        const paneHidden = !pane || pane.classList.contains('hidden');
+        if (paneHidden) {
+          shortcutsTableDirty = true;
+          return countMatchingShortcuts(q);
+        }
+        renderShortcutsTable(true);
+        return countMatchingShortcuts(q);
+      }
+    });
+  }
+
   let settingsControlsBound = false;
   function bindSettingsModalControlsOnce() {
     if (settingsControlsBound) return;
@@ -20004,28 +20051,7 @@ OUTPUT FORMAT:
       });
     }
 
-    if (window.SettingsCompact && typeof window.SettingsCompact.setSearchHooks === 'function') {
-      window.SettingsCompact.setSearchHooks({
-        prepareSearch: () => {
-          if (!shortcutsTableRendered || shortcutsTableDirty) {
-            renderShortcutsTable();
-          }
-          const toolbarHost = getLayoutToolbarHostEl();
-          const contextHost = getLayoutContextHostEl();
-          const layoutUnrendered = (!toolbarHost || toolbarHost.children.length === 0) && (!contextHost || contextHost.children.length === 0);
-          if (layoutUnrendered) {
-            renderLayoutEditors();
-          }
-        },
-        syncShortcutsFilter: (query) => {
-          const el = document.getElementById('cfg-shortcuts-filter');
-          if (el) el.value = query || '';
-          if (shortcutsTableRendered || query) {
-            renderShortcutsTable(true);
-          }
-        }
-      });
-    }
+    bindSettingsSearchHooksOnce();
 
     const btnResetShortcuts = getBtnResetShortcuts();
     if (btnResetShortcuts) {
