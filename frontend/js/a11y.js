@@ -866,6 +866,10 @@
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = api;
   } else if (typeof document !== 'undefined') {
-    init(document);
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(function () { init(document); });
+    } else {
+      setTimeout(function () { init(document); }, 0);
+    }
   }
 })(typeof window !== 'undefined' ? window : globalThis);

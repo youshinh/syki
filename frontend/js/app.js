@@ -840,7 +840,7 @@
     if (typeof syncInlinePromptBadgeA11y === 'function') syncInlinePromptBadgeA11y();
     if (typeof updateCliFilterBarModeUI === 'function') updateCliFilterBarModeUI();
     // Icon-only buttons are named by their (translated) title: name them again.
-    if (window.A11y) {
+    if (!bootInitializing && window.A11y) {
       window.A11y.refresh();
       if (typeof window.A11y.syncEditorExitHint === 'function') {
         const exitKey = formatShortcutForDisplay((config && config.shortcuts && config.shortcuts.focusChrome) || 'F6');
@@ -3933,8 +3933,8 @@
     if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks(editorEl);
     if (window.LineGutter && window.LineGutter.onReconcile) window.LineGutter.onReconcile(editorEl, onPrimaryGutterReconcile);
     const val = editorEl.value;
-    const lines = val ? countNewlines(val) + 1 : 1;
     const rows = lineRowsOf(editorEl);
+    const lines = rows ? rows.length : (val ? countNewlines(val) + 1 : 1);
     // Plain numbering only changes with the line count; a wrapped layout also changes when a line
     // wraps differently (typing, a resize, a zoom), so it is re-checked every time.
     if (rows || lines !== cachedLineCount || isGutterWrapped(lineNumbersEl)) {
@@ -21787,6 +21787,14 @@ OUTPUT FORMAT:
         notifyTabOverflow();
         if (typeof bindGutterObserversOnce === 'function') bindGutterObserversOnce();
         if (typeof recomputeHeaderOverflow === 'function') recomputeHeaderOverflow();
+        if (window.A11y) {
+          if (typeof window.A11y.init === 'function') window.A11y.init(document);
+          if (typeof window.A11y.refresh === 'function') window.A11y.refresh();
+          if (typeof window.A11y.syncEditorExitHint === 'function') {
+            const exitKey = formatShortcutForDisplay((config && config.shortcuts && config.shortcuts.focusChrome) || 'F6');
+            window.A11y.syncEditorExitHint(document, exitKey);
+          }
+        }
       });
     } else if (typeof bindGutterObserversOnce === 'function') {
       bindGutterObserversOnce();

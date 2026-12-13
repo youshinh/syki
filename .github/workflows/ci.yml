@@ -259,6 +259,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      pull-requests: write
 
     steps:
       - name: Checkout
@@ -277,15 +278,17 @@ jobs:
           name: perf-history-${{ github.sha }}
           path: perf-artifacts
 
-      - name: Commit Perf History on Deploy
+      - name: Record Perf History via PR
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          try { git fetch origin main 2>$null } catch {}
-          try { git checkout origin/main -- docs/perf-history.jsonl docs/PERF_HISTORY.md docs/autotune-history.jsonl docs/AUTOTUNE_HISTORY.md 2>$null } catch {}
+          git fetch origin main
+          git checkout -B chore/perf-history origin/main
           node tools/perf/record_perf_history.mjs --in perf-artifacts/perf-latest.json --jsonl docs/perf-history.jsonl --md docs/PERF_HISTORY.md --summary "$env:GITHUB_STEP_SUMMARY"
           if ($LASTEXITCODE -ne 0) { throw "record_perf_history.mjs exited with $LASTEXITCODE" }
           node tools/perf/record_autotune_history.mjs --in perf-artifacts/autotune-latest.json --jsonl docs/autotune-history.jsonl --md docs/AUTOTUNE_HISTORY.md --summary "$env:GITHUB_STEP_SUMMARY"
@@ -294,8 +297,12 @@ jobs:
           $staged = git diff --cached --name-only
           if ($staged) {
             git commit -m "chore(perf): record CI startup & memory metrics [skip ci]"
-            git pull --rebase origin main
-            git push
+            git push --force origin chore/perf-history
+            $existingPr = gh pr list --head chore/perf-history --base main --state open --json number --jq '.[0].number'
+            if (-not $existingPr) {
+              gh pr create --base main --head chore/perf-history --title "chore(perf): record CI performance & autotune history" --body "Automated performance and autotune history update from CI run ${{ github.run_id }}."
+            }
+            try { gh pr merge chore/perf-history --auto --squash } catch { Write-Host "Auto-merge not enabled or pending checks: $_" }
           }
 
   publish-release:

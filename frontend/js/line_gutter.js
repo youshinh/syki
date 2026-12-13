@@ -87,11 +87,20 @@
     const nextLen = nextText.length;
     const minLen = prevLen < nextLen ? prevLen : nextLen;
     let prefixLen = 0;
+    while (prefixLen + 256 <= minLen && prevText.slice(prefixLen, prefixLen + 256) === nextText.slice(prefixLen, prefixLen + 256)) {
+      prefixLen += 256;
+    }
     while (prefixLen < minLen && prevText.charCodeAt(prefixLen) === nextText.charCodeAt(prefixLen)) {
       prefixLen++;
     }
     const maxSuffix = minLen - prefixLen;
     let suffixLen = 0;
+    while (
+      suffixLen + 256 <= maxSuffix &&
+      prevText.slice(prevLen - suffixLen - 256, prevLen - suffixLen) === nextText.slice(nextLen - suffixLen - 256, nextLen - suffixLen)
+    ) {
+      suffixLen += 256;
+    }
     while (
       suffixLen < maxSuffix &&
       prevText.charCodeAt(prevLen - 1 - suffixLen) === nextText.charCodeAt(nextLen - 1 - suffixLen)
