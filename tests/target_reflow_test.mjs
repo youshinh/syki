@@ -204,4 +204,16 @@ assert.ok(
   `frontend/partials/settings-modal.html must use .settings-input-row for the 6 input+button rows (found ${inputRowCount})`
 );
 
+// 9. Pinned split-view secondary pane header clearance (WCAG 2.2 SC 2.4.11 Focus Not Obscured)
+assert.match(
+  cleanChrome,
+  /body\.tabs-pinned\[data-view="pair"\]\s+\.pane-header\s*\{[^}]*right:\s*calc\(max\(var\(--tab-strip-gap-right\),\s*var\(--tab-scrollbar-w,\s*0px\)\)\s*\+\s*var\(--tab-open-w\)\s*\+\s*var\(--tab-strip-w\)\)/s,
+  'chrome.css must offset .pane-header left of #tab-index-right using var(--tab-open-w) when tabs are pinned in split view'
+);
+assert.match(
+  cleanChrome,
+  /body\.tabs-pinned\[data-view="pair"\]\s+\.pane-header\s*\{[^}]*max-width:\s*calc\(100%\s*-\s*max\(var\(--tab-strip-gap-right\),\s*var\(--tab-scrollbar-w,\s*0px\)\)\s*-\s*var\(--tab-open-w\)\s*-\s*var\(--tab-strip-w\)\s*-\s*var\(--pad-x\)\)/s,
+  'chrome.css must constrain .pane-header max-width using var(--tab-open-w) when tabs are pinned in split view'
+);
+
 console.log('PASS: shared target-size tokens, Safari 15.6 compatibility, and responsive overflow/reflow breakpoints verified.');
