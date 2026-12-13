@@ -16,12 +16,12 @@
       "previewResponsiveCharLimit": 250000,
       "charMirrorFullLimit": 150000,
       "bulkInsertWorkLimit": 16000,
-      "linkMarkDebounceMs": 400,
+      "linkMarkDebounceMs": 350,
       "linkHoverDebounceMs": 300,
       "linkMarkMaxChars": 150000,
-      "lineNumbersThrottleMs": 120,
-      "statusBarThrottleMs": 120,
-      "imeSyncDebounceMs": 100
+      "lineNumbersThrottleMs": 100,
+      "statusBarThrottleMs": 100,
+      "imeSyncDebounceMs": 60
     },
     "voice": {
       "sampleIntervalMs": 50,
