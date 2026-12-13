@@ -1746,7 +1746,7 @@ impl CoreState {
                             .entry(dim)
                             .or_insert_with(|| embed_local_hash(&query, dim));
                         let hits = match allowed_files.as_ref() {
-                            Some(allowed) => idx.search_filtered(q_vec, limit, allowed),
+                            Some(allowed) => idx.search_filtered_normalized(q_vec, limit, allowed),
                             None => idx.search(q_vec, limit),
                         };
                         merged_hits.extend(hits);

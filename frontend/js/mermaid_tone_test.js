@@ -234,6 +234,15 @@ const MT = require('./mermaid_tone.js');
   assert.strictEqual(styleBtn.attrs['aria-haspopup'], 'dialog');
   assert.strictEqual(styleBtn.attrs['aria-expanded'], 'false');
   assert.strictEqual(popover.hidden, true, 'popover starts closed');
+  assert.ok(popover.classList.contains('hidden'), 'popover starts with .hidden class');
+
+  // WCAG 2.2 SC 2.5.3 Label in Name: omit aria-label when visible label text is present, keep title for hover tooltip
+  assert.strictEqual(styleBtn.attrs['aria-label'], undefined, 'Style button omits aria-label when visible label is present');
+  assert.strictEqual(styleBtn.title, 'Diagram style options', 'Style button keeps tooltip title');
+  assert.strictEqual(copyBtn.attrs['aria-label'], undefined, 'Copy PNG button omits aria-label when visible label is present');
+  assert.strictEqual(copyBtn.title, 'Copy diagram as PNG image to clipboard', 'Copy PNG button keeps tooltip title');
+  assert.strictEqual(saveBtn.attrs['aria-label'], undefined, 'Save PNG button omits aria-label when visible label is present');
+  assert.strictEqual(saveBtn.title, 'Save diagram as PNG file', 'Save PNG button keeps tooltip title');
 
   const evt = () => ({ preventDefault() {}, stopPropagation() {} });
   copyBtn.handlers.click(evt());
@@ -244,7 +253,9 @@ const MT = require('./mermaid_tone.js');
   // Open popover via Style button
   styleBtn.handlers.click(evt());
   assert.strictEqual(popover.hidden, false);
+  assert.ok(!popover.classList.contains('hidden'));
   assert.strictEqual(styleBtn.attrs['aria-expanded'], 'true');
+  assert.ok(styleBtn.classList.contains('is-open'));
 
   // Verify 3 labeled groups (Surface, Text, Flow) + scope note
   const groups = popover.querySelectorAll('.mermaid-style-group');
@@ -257,7 +268,36 @@ const MT = require('./mermaid_tone.js');
   const activeValues = pills.filter((p) => p.attrs['aria-pressed'] === 'true').map((p) => p.attrs['data-style-value']);
   assert.deepStrictEqual(activeValues, ['light', 'bold', 'LR']);
 
+  // Tab and Shift+Tab wrap inside popover in fallback mode
+  const firstPill = pills[0];
+  const lastPill = pills[pills.length - 1];
+  const firstFocusedBefore = firstPill.focused;
+  const lastFocusedBefore = lastPill.focused;
+  let tabPrevented = false;
+  doc.activeElement = lastPill;
+  popover.handlers.keydown({ key: 'Tab', shiftKey: false, target: lastPill, preventDefault() { tabPrevented = true; } });
+  assert.strictEqual(tabPrevented, true, 'Tab at last pill prevents default');
+  assert.strictEqual(firstPill.focused, firstFocusedBefore + 1, 'Tab wraps from last pill to first pill');
+
+  let shiftTabPrevented = false;
+  doc.activeElement = firstPill;
+  popover.handlers.keydown({ key: 'Tab', shiftKey: true, target: firstPill, preventDefault() { shiftTabPrevented = true; } });
+  assert.strictEqual(shiftTabPrevented, true, 'Shift+Tab at first pill prevents default');
+  assert.strictEqual(lastPill.focused, lastFocusedBefore + 1, 'Shift+Tab wraps from first pill to last pill');
+  doc.activeElement = null;
+
+  // focusout stays open when focus moves within popover or trigger, closes when moving outside
+  popover.handlers.focusout({ relatedTarget: pills[1] });
+  assert.strictEqual(popover.hidden, false, 'focusout to sibling pill keeps popover open');
+  popover.handlers.focusout({ relatedTarget: styleBtn });
+  assert.strictEqual(popover.hidden, false, 'focusout to trigger keeps popover open');
+  popover.handlers.focusout({ relatedTarget: makeEl('button') });
+  assert.strictEqual(popover.hidden, true, 'focusout outside popover closes it');
+  assert.ok(popover.classList.contains('hidden'));
+  assert.strictEqual(styleBtn.attrs['aria-expanded'], 'false');
+
   // Escape closes popover and returns focus to Style button
+  styleBtn.handlers.click(evt());
   const focusBefore = styleBtn.focused;
   doc.dispatch('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {} });
   assert.strictEqual(popover.hidden, true);
@@ -270,12 +310,14 @@ const MT = require('./mermaid_tone.js');
   doc.dispatch('mousedown', { target: makeEl('div') });
   assert.strictEqual(popover.hidden, true, 'outside click closes popover');
 
-  // Clicking pills invokes callbacks and closes popover
+  // Clicking pills invokes callbacks, closes popover, and returns focus to Style button via closeFn(true)
   styleBtn.handlers.click(evt());
+  const focusBeforePill = styleBtn.focused;
   const gridPill = pills.find((p) => p.attrs['data-style-value'] === 'grid');
   gridPill.handlers.click(evt());
   assert.strictEqual(selectedSurface, 'grid');
   assert.strictEqual(popover.hidden, true);
+  assert.strictEqual(styleBtn.focused, focusBeforePill + 1, 'selecting a pill returns focus to Style button');
 
   styleBtn.handlers.click(evt());
   const monoPill = pills.find((p) => p.attrs['data-style-value'] === 'mono');
@@ -286,6 +328,15 @@ const MT = require('./mermaid_tone.js');
   const tdPill = pills.find((p) => p.attrs['data-style-value'] === 'TD');
   tdPill.handlers.click(evt());
   assert.strictEqual(selectedFlow, 'TD');
+
+  // Icon-only button (empty label) still receives aria-label from title
+  const iconOnlyDom = makeFakeDom();
+  MT.decorate(iconOnlyDom.container, 'dark', 'Diagram style options', () => {}, 'ink', {
+    styleLabel: '',
+    styleTitle: 'Diagram style options'
+  });
+  const iconOnlyStyleBtn = iconOnlyDom.container.querySelector('.mermaid-style-btn');
+  assert.strictEqual(iconOnlyStyleBtn.attrs['aria-label'], 'Diagram style options', 'empty label falls back to aria-label from title');
 
   // Non-flowchart diagram hides Flow group
   const seqDom = makeFakeDom();
@@ -303,6 +354,210 @@ const MT = require('./mermaid_tone.js');
   assert.strictEqual(seqGroups.length, 2, 'non-flowchart omits Flow group');
 
   MT.decorate(null, 'dark', 't', () => {}); // must not throw
+})();
+
+(function testDecorateWithA11yBindPopover() {
+  const prevA11y = global.A11y;
+  const A11y = require('./a11y.js');
+  global.A11y = A11y;
+
+  try {
+    function makeA11yFakeDom() {
+      const docListeners = {};
+      const winListeners = {};
+      const doc = {
+        activeElement: null,
+        body: { tag: 'body' },
+        documentElement: { lang: 'en', getBoundingClientRect() { return { left: 0, right: 800, width: 800, height: 600 }; } },
+        defaultView: {
+          addEventListener(type, fn) { (winListeners[type] = winListeners[type] || []).push(fn); },
+          removeEventListener(type, fn) {
+            if (!winListeners[type]) return;
+            winListeners[type] = winListeners[type].filter((f) => f !== fn);
+          }
+        },
+        addEventListener(type, fn) { (docListeners[type] = docListeners[type] || []).push(fn); },
+        removeEventListener(type, fn) {
+          if (!docListeners[type]) return;
+          docListeners[type] = docListeners[type].filter((f) => f !== fn);
+        },
+        dispatch(type, evt) {
+          (docListeners[type] || []).slice().forEach((fn) => fn(evt));
+        }
+      };
+
+      const makeEl = (tag) => {
+        const listeners = {};
+        const el = {
+          tag,
+          className: '',
+          id: '',
+          textContent: '',
+          innerHTML: '',
+          hidden: false,
+          disabled: false,
+          style: {},
+          attrs: {},
+          children: [],
+          parentNode: null,
+          ownerDocument: doc,
+          focused: 0,
+          isConnected: true,
+          classList: {
+            _set: new Set(),
+            add(...ns) { ns.forEach((n) => this._set.add(n)); },
+            remove(...ns) { ns.forEach((n) => this._set.delete(n)); },
+            contains(n) { return this._set.has(n); }
+          },
+          get firstChild() { return this.children[0] || null; },
+          setAttribute(k, v) { this.attrs[k] = String(v); },
+          getAttribute(k) { return this.attrs[k]; },
+          hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k); },
+          addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
+          removeEventListener(type, fn) {
+            if (!listeners[type]) return;
+            listeners[type] = listeners[type].filter((f) => f !== fn);
+          },
+          dispatch(type, evt) {
+            (listeners[type] || []).slice().forEach((fn) => fn(evt));
+          },
+          focus() {
+            this.focused++;
+            doc.activeElement = this;
+          },
+          getBoundingClientRect() {
+            if (this.hidden || this.classList.contains('hidden')) return { left: 0, right: 0, width: 0, height: 0 };
+            return { left: 100, right: 200, width: 100, height: 28 };
+          },
+          appendChild(c) {
+            if (c.parentNode) c.parentNode.children = c.parentNode.children.filter((x) => x !== c);
+            c.parentNode = this;
+            this.children.push(c);
+            return c;
+          },
+          insertBefore(c, ref) {
+            if (c.parentNode) c.parentNode.children = c.parentNode.children.filter((x) => x !== c);
+            c.parentNode = this;
+            const idx = this.children.indexOf(ref);
+            if (idx >= 0) this.children.splice(idx, 0, c);
+            else this.children.unshift(c);
+            return c;
+          },
+          contains(target) {
+            if (this === target) return true;
+            return this.children.some((c) => c.contains(target));
+          },
+          querySelector(sel) {
+            const cls = sel.startsWith('.') ? sel.slice(1) : null;
+            const walk = (node) => {
+              for (const c of node.children) {
+                if (cls && c.className.split(/\s+/).includes(cls)) return c;
+                const hit = walk(c);
+                if (hit) return hit;
+              }
+              return null;
+            };
+            return walk(this);
+          },
+          querySelectorAll(sel) {
+            const out = [];
+            const wantButtons = sel.includes('button');
+            const cls = sel.startsWith('.') ? sel.slice(1) : null;
+            const walk = (node) => {
+              for (const c of node.children) {
+                if (cls && c.className.split(/\s+/).includes(cls)) out.push(c);
+                else if (wantButtons && c.tag === 'button' && !c.disabled) out.push(c);
+                walk(c);
+              }
+            };
+            walk(this);
+            return out;
+          },
+          remove() {
+            if (this.parentNode) {
+              this.parentNode.children = this.parentNode.children.filter((x) => x !== this);
+              this.parentNode = null;
+            }
+          }
+        };
+        return el;
+      };
+
+      doc.createElement = makeEl;
+      const container = makeEl('pre');
+      return { doc, container, makeEl, docListeners };
+    }
+
+    const { doc, container, makeEl, docListeners } = makeA11yFakeDom();
+    let chosenSurface = null;
+    MT.decorate(container, 'light', 'Diagram style options', null, 'paper', {
+      styleLabel: 'Style',
+      surface: 'light',
+      bgStyle: 'light',
+      onSelectSurface: (v) => { chosenSurface = v; },
+      textStyle: 'bold',
+      onSelectTextStyle: () => {}
+    });
+
+    const styleBtn = container.querySelector('.mermaid-style-btn');
+    const popover = container.querySelector('.mermaid-style-popover');
+    const pills = popover.querySelectorAll('.mermaid-style-pill');
+    const lightPill = pills.find((p) => p.attrs['data-style-value'] === 'light');
+
+    assert.strictEqual(styleBtn.attrs['aria-label'], undefined, 'Style button omits aria-label under A11y.bindPopover');
+    assert.strictEqual(popover.hidden, true);
+    assert.ok(popover.classList.contains('hidden'));
+    assert.strictEqual(styleBtn.attrs['aria-expanded'], 'false');
+
+    // Open via click: syncs hidden + .hidden + .is-open and focuses active pill
+    styleBtn.dispatch('click', { stopPropagation() {} });
+    assert.strictEqual(popover.hidden, false);
+    assert.ok(!popover.classList.contains('hidden'));
+    assert.strictEqual(styleBtn.attrs['aria-expanded'], 'true');
+    assert.ok(styleBtn.classList.contains('is-open'));
+    assert.strictEqual(doc.activeElement, lightPill, 'A11y.bindPopover focuses active pill via initialFocus');
+
+    // Tab wraps from last pill to first pill
+    const firstPill = pills[0];
+    const lastPill = pills[pills.length - 1];
+    lastPill.focus();
+    let tabWrapped = false;
+    popover.dispatch('keydown', { key: 'Tab', shiftKey: false, preventDefault() { tabWrapped = true; }, stopPropagation() {} });
+    assert.strictEqual(tabWrapped, true);
+    assert.strictEqual(doc.activeElement, firstPill, 'A11y.bindPopover wraps Tab to first pill');
+
+    // focusout to external element dismisses popover and syncs hidden + .hidden + .is-open
+    popover.dispatch('focusout', { relatedTarget: makeEl('button') });
+    assert.strictEqual(popover.hidden, true);
+    assert.ok(popover.classList.contains('hidden'));
+    assert.strictEqual(styleBtn.attrs['aria-expanded'], 'false');
+    assert.ok(!styleBtn.classList.contains('is-open'));
+
+    // Re-open and pick a pill: closes popover, restores focus to Style button, invokes callback
+    styleBtn.dispatch('click', { stopPropagation() {} });
+    const darkPill = pills.find((p) => p.attrs['data-style-value'] === 'dark');
+    darkPill.dispatch('click', { preventDefault() {}, stopPropagation() {} });
+    assert.strictEqual(chosenSurface, 'dark');
+    assert.strictEqual(popover.hidden, true);
+    assert.ok(popover.classList.contains('hidden'));
+    assert.strictEqual(doc.activeElement, styleBtn, 'pill selection returns focus to Style button');
+
+    // Re-decorating while open destroys prior controller and detaches document listeners
+    styleBtn.dispatch('click', { stopPropagation() {} });
+    assert.strictEqual(popover.hidden, false);
+    assert.ok((docListeners.pointerdown || []).length > 0);
+    MT.decorate(container, 'dark', 'Diagram style options', null, 'ink', {
+      styleLabel: 'Style',
+      surface: 'dark',
+      bgStyle: 'dark',
+      onSelectSurface: () => {}
+    });
+    assert.strictEqual((docListeners.pointerdown || []).length, 0, 're-decorate destroys previous bindPopover controller');
+    assert.strictEqual((docListeners.keydown || []).length, 0, 're-decorate detaches previous document keydown listener');
+  } finally {
+    if (prevA11y === undefined) delete global.A11y;
+    else global.A11y = prevA11y;
+  }
 })();
 
 // sanitizeSource regressions (sub-graph, Unicode arrows, missing [] brackets, smart quotes)
