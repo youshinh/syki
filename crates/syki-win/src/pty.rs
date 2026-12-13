@@ -1397,6 +1397,9 @@ pub fn available_presets() -> Value {
 
 /// Detects the primary verification/test command for `dir`.
 pub fn detect_project_gate(dir: &Path) -> &'static str {
+    if crate::dialogs::validate_local_path(dir).is_err() {
+        return "";
+    }
     if dir.join("Cargo.toml").is_file() {
         "cargo test"
     } else if dir.join("package.json").is_file() {
@@ -1497,6 +1500,27 @@ mod tests {
         std::fs::write(root.join("Cargo.toml"), "[package]").unwrap();
         assert_eq!(detect_project_gate(&root), "cargo test");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn detect_project_gate_rejects_unc_and_device_paths() {
+        for bad in [
+            "",
+            "   ",
+            r"\\127.0.0.1\share",
+            "//127.0.0.1/share",
+            r"\\?\C:\test",
+            r"\\.\pipe\syki",
+            r"\??\C:\test",
+            r"C:\project:stream",
+            "C:\\project\0bad",
+        ] {
+            assert_eq!(
+                detect_project_gate(Path::new(bad)),
+                "",
+                "expected detect_project_gate to reject invalid path {bad:?}"
+            );
+        }
     }
 
     #[test]

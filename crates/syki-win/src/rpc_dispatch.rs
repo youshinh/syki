@@ -2660,10 +2660,13 @@ impl CoreState {
             }
             "ptyDetectGate" => {
                 let dir = param_str(&req.params, 0, "dir").unwrap_or_default();
-                RpcResponse::ok(
-                    &req.id,
-                    json!(pty::detect_project_gate(Path::new(dir.trim()))),
-                )
+                let trimmed = dir.trim();
+                if !trimmed.is_empty() {
+                    if let Err(e) = dialogs::validate_local_path(Path::new(trimmed)) {
+                        return RpcResponse::err(&req.id, e);
+                    }
+                }
+                RpcResponse::ok(&req.id, json!(pty::detect_project_gate(Path::new(trimmed))))
             }
             "ptyPickFolder" => match dialogs::pick_folder(None, None) {
                 Ok(Some(p)) => RpcResponse::ok(&req.id, json!(p.to_string_lossy())),
@@ -5222,7 +5225,7 @@ mod tests {
         ];
 
         for bad in bad_paths {
-            let cases: [(&str, Value); 15] = [
+            let cases: [(&str, Value); 16] = [
                 ("scanFolderFiles", json!([bad])),
                 ("saveFile", json!([bad, "body", "UTF-8"])),
                 ("saveFileChecked", json!([bad, "body", "UTF-8", ""])),
@@ -5241,6 +5244,7 @@ mod tests {
                 ("retryVoiceCacheAsync", json!(["req-1", bad, "{}"])),
                 ("keepVoiceCache", json!([bad])),
                 ("discardVoiceCache", json!([bad])),
+                ("ptyDetectGate", json!([bad])),
             ];
             for (method, params) in cases {
                 let resp = state.dispatch(&req(method, params));
@@ -5271,6 +5275,48 @@ mod tests {
         }
         assert!(outside.exists());
         assert!(!outside.with_extension("kept").exists());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pty_detect_gate_rejects_unc_and_device_paths_and_allows_local_and_empty_dirs() {
+        let (root, state) = temp_env("pty-detect-gate-validation");
+        for bad in [
+            r"\\127.0.0.1\share",
+            "//127.0.0.1/share",
+            r"\\?\C:\test",
+            r"C:\project:stream",
+            "C:\\project\0bad",
+        ] {
+            let resp = state.dispatch(&req("ptyDetectGate", json!([bad])));
+            assert!(
+                !resp.ok,
+                "expected ptyDetectGate to reject invalid path {bad:?}, got ok: {:?}",
+                resp.result
+            );
+        }
+
+        for empty in ["", "   "] {
+            let resp = state.dispatch(&req("ptyDetectGate", json!([empty])));
+            assert!(
+                resp.ok,
+                "expected ptyDetectGate to allow empty dir {empty:?}, got err: {:?}",
+                resp.error
+            );
+            assert_eq!(resp.result, Some(json!("")));
+        }
+
+        let proj_dir = root.join("rust_proj");
+        std::fs::create_dir_all(&proj_dir).expect("mkdir rust_proj");
+        std::fs::write(proj_dir.join("Cargo.toml"), "[package]").expect("write Cargo.toml");
+        let resp = state.dispatch(&req("ptyDetectGate", json!([proj_dir.to_string_lossy()])));
+        assert!(
+            resp.ok,
+            "expected local project dir to succeed: {:?}",
+            resp.error
+        );
+        assert_eq!(resp.result, Some(json!("cargo test")));
 
         let _ = std::fs::remove_dir_all(root);
     }

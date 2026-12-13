@@ -157,6 +157,9 @@ pub fn resolve_lite_model_path(model: &str, data_dir: Option<&Path>) -> Option<P
     let trimmed = model.trim();
     if !trimmed.is_empty() {
         let direct = PathBuf::from(trimmed);
+        if crate::dialogs::validate_local_path(&direct).is_err() {
+            return None;
+        }
         if direct.is_file() {
             return Some(direct);
         }
@@ -166,6 +169,9 @@ pub fn resolve_lite_model_path(model: &str, data_dir: Option<&Path>) -> Option<P
     for name in &candidates {
         for dir in &dirs {
             let p = dir.join(name);
+            if crate::dialogs::validate_local_path(&p).is_err() {
+                continue;
+            }
             if p.is_file() {
                 return Some(p);
             }
@@ -1107,5 +1113,59 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&run_dir);
+    }
+
+    #[test]
+    fn resolve_lite_model_path_rejects_unc_and_device_paths_and_resolves_local_models() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("syki-lite-model-path-{nanos}"));
+        let data_dir = root.join("data");
+        let models_dir = data_dir.join("models");
+        std::fs::create_dir_all(&models_dir).unwrap();
+
+        let v5_file = models_dir.join(LITE_V5_MODEL_FILE);
+        std::fs::write(&v5_file, b"stub-gguf").unwrap();
+        let custom_file = models_dir.join("custom-local.gguf");
+        std::fs::write(&custom_file, b"stub-custom").unwrap();
+        let direct_file = root.join("direct-local.gguf");
+        std::fs::write(&direct_file, b"stub-direct").unwrap();
+
+        for bad in [
+            r"\\127.0.0.1\share",
+            "//127.0.0.1/share",
+            r"\\?\C:\test",
+            r"\\127.0.0.1\share\model.gguf",
+            "//127.0.0.1/share/model.gguf",
+            r"\\?\C:\test\model.gguf",
+            r"C:\models\model.gguf:stream",
+            "C:\\models\\a\0b.gguf",
+        ] {
+            assert_eq!(
+                resolve_lite_model_path(bad, Some(&data_dir)),
+                None,
+                "expected resolve_lite_model_path to reject invalid path {bad:?}"
+            );
+        }
+
+        // Valid local model names and direct local paths continue to resolve.
+        assert_eq!(
+            resolve_lite_model_path("syki-lite-v5", Some(&data_dir)),
+            Some(v5_file)
+        );
+        assert_eq!(
+            resolve_lite_model_path("custom-local.gguf", Some(&data_dir)),
+            Some(custom_file)
+        );
+        assert_eq!(
+            resolve_lite_model_path(&direct_file.to_string_lossy(), Some(&data_dir)),
+            Some(direct_file)
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
