@@ -15848,7 +15848,9 @@ OUTPUT FORMAT:
         if (el) translateDomSubtree(el, true);
       });
     }
-    if (window.MenuA11y && typeof window.MenuA11y.refresh === 'function') {
+    if (window.A11y && typeof window.A11y.refresh === 'function') {
+      window.A11y.refresh(document);
+    } else if (window.MenuA11y && typeof window.MenuA11y.refresh === 'function') {
       window.MenuA11y.refresh(document);
     }
   }

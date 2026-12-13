@@ -1595,4 +1595,144 @@ console.log('a11y_test: all assertions passed');
   console.log('PASS: Status overflow popover role, bindPopover dialog normalization, and toggle/group labels verified.');
 }
 
+// 19. Deferred zoom popover buttons declare ARIA labels, localize with skipTitles=true, and hydration refreshes A11y once
+{
+  const indexHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
+  const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+
+  // 19a. Static markup in #deferred-menus-template
+  const zoomOutMatch = indexHtml.match(/<button\b[^>]*\bid="zoom-pop-out"[^>]*>/);
+  const zoomInMatch = indexHtml.match(/<button\b[^>]*\bid="zoom-pop-in"[^>]*>/);
+  assert.ok(zoomOutMatch, 'Missing #zoom-pop-out button in index.html');
+  assert.ok(zoomInMatch, 'Missing #zoom-pop-in button in index.html');
+  assert.match(zoomOutMatch[0], /\baria-label="Zoom out"/, '#zoom-pop-out must declare static aria-label="Zoom out"');
+  assert.match(zoomOutMatch[0], /\bdata-i18n-aria-label="zoomOutTitle"/, '#zoom-pop-out must bind data-i18n-aria-label="zoomOutTitle"');
+  assert.match(zoomOutMatch[0], /\btitle="Zoom out"/, '#zoom-pop-out must keep title="Zoom out"');
+  assert.match(zoomInMatch[0], /\baria-label="Zoom in"/, '#zoom-pop-in must declare static aria-label="Zoom in"');
+  assert.match(zoomInMatch[0], /\bdata-i18n-aria-label="zoomInTitle"/, '#zoom-pop-in must bind data-i18n-aria-label="zoomInTitle"');
+  assert.match(zoomInMatch[0], /\btitle="Zoom in"/, '#zoom-pop-in must keep title="Zoom in"');
+
+  // 19b. translateDomSubtree(el, true) updates data-i18n-aria-label across EN and JA switches
+  const tStart = appSrc.indexOf('  function translateDomSubtree(root, skipTitles) {');
+  const tEnd = appSrc.indexOf('\n  let deferredModalI18nPending', tStart);
+  assert.ok(tStart > 0 && tEnd > tStart, 'should locate translateDomSubtree in app.js');
+  let lang = 'en';
+  const tCtx = { t: (k) => (I18N[lang] && I18N[lang][k]) || k };
+  vm.runInNewContext(appSrc.slice(tStart, tEnd) + '\nthis.translateDomSubtree = translateDomSubtree;', tCtx);
+
+  function mkZoomEl(attrs) {
+    const map = Object.assign({}, attrs);
+    return {
+      textContent: map.textContent || '',
+      title: map.title || '',
+      placeholder: '',
+      getAttribute: (k) => (k in map ? map[k] : null),
+      setAttribute: (k, v) => { map[k] = String(v); },
+      querySelectorAll: () => [],
+    };
+  }
+  const zoomPopOut = mkZoomEl({
+    textContent: '−',
+    title: 'Zoom out',
+    'aria-label': 'Zoom out',
+    'data-i18n-title': 'zoomOutTitle',
+    'data-i18n-aria-label': 'zoomOutTitle',
+  });
+  const zoomPopIn = mkZoomEl({
+    textContent: '＋',
+    title: 'Zoom in',
+    'aria-label': 'Zoom in',
+    'data-i18n-title': 'zoomInTitle',
+    'data-i18n-aria-label': 'zoomInTitle',
+  });
+  const zoomPopover = {
+    getAttribute: (k) => (k === 'data-i18n-aria-label' ? 'zoomPopoverLabel' : (k === 'aria-label' ? zoomPopover._ariaLabel : null)),
+    setAttribute: (k, v) => { if (k === 'aria-label') zoomPopover._ariaLabel = String(v); },
+    _ariaLabel: 'Zoom',
+    querySelectorAll: (sel) => {
+      if (sel === '[data-i18n-aria-label]') return [zoomPopOut, zoomPopIn];
+      if (sel === '[data-i18n-title]') return [zoomPopOut, zoomPopIn];
+      return [];
+    },
+  };
+
+  lang = 'ja';
+  tCtx.translateDomSubtree(zoomPopover, true);
+  assert.strictEqual(zoomPopover._ariaLabel, I18N.ja.zoomPopoverLabel);
+  assert.strictEqual(zoomPopOut.getAttribute('aria-label'), I18N.ja.zoomOutTitle, 'JA hydration must translate #zoom-pop-out aria-label even with skipTitles=true');
+  assert.strictEqual(zoomPopIn.getAttribute('aria-label'), I18N.ja.zoomInTitle, 'JA hydration must translate #zoom-pop-in aria-label even with skipTitles=true');
+  assert.strictEqual(zoomPopOut.title, 'Zoom out', 'skipTitles=true must leave title untouched');
+
+  lang = 'en';
+  tCtx.translateDomSubtree(zoomPopover, true);
+  assert.strictEqual(zoomPopover._ariaLabel, I18N.en.zoomPopoverLabel);
+  assert.strictEqual(zoomPopOut.getAttribute('aria-label'), I18N.en.zoomOutTitle, 'EN switch must restore #zoom-pop-out aria-label');
+  assert.strictEqual(zoomPopIn.getAttribute('aria-label'), I18N.en.zoomInTitle, 'EN switch must restore #zoom-pop-in aria-label');
+
+  // 19c. ensureDeferredMenusHydrated() calls window.A11y.refresh(document) without duplicating MenuA11y.refresh(document),
+  //      and falls back to window.MenuA11y.refresh(document) only when window.A11y.refresh is unavailable.
+  const hStart = appSrc.indexOf('  function ensureDeferredMenusHydrated() {');
+  const hEnd = appSrc.indexOf('\n  function isAnyContextMenuOpen()', hStart);
+  assert.ok(hStart > 0 && hEnd > hStart, 'should locate ensureDeferredMenusHydrated in app.js');
+  const hydrateSrc = appSrc.slice(hStart, hEnd);
+
+  function runHydrateCase({ hasA11yRefresh, lang: caseLang }) {
+    const calls = { a11y: [], menuA11y: [], translated: [] };
+    const fakeDoc = {
+      getElementById: (id) => {
+        if (id === 'deferred-menus-template') {
+          return {
+            parentNode: { insertBefore: () => {} },
+            content: {},
+            remove: () => {},
+          };
+        }
+        return { id };
+      },
+    };
+    const fakeWindow = {
+      ChromeLayout: { applyAll: () => {} },
+      MenuA11y: { refresh: (d) => calls.menuA11y.push(d) },
+      A11y: hasA11yRefresh ? { refresh: (d) => calls.a11y.push(d) } : {},
+    };
+    const hCtx = {
+      deferredMenusHydrated: false,
+      contextMenu: null,
+      tabContextMenu: null,
+      agentTabContextMenu: null,
+      statusContextMenu: null,
+      ctxOpenToSide: null,
+      ctxPreviewSide: null,
+      ctxSaveAs: null,
+      document: fakeDoc,
+      window: fakeWindow,
+      config: { general: { language: caseLang } },
+      bindDeferredMenuSubmenus: () => {},
+      bindDeferredFormatSubmenu: () => {},
+      bindDeferredContextMenuActions: () => {},
+      bindDeferredPopovers: () => {},
+      bindZoomPopover: () => {},
+      translateDomSubtree: (el, skipTitles) => calls.translated.push({ id: el.id, skipTitles }),
+    };
+    vm.runInNewContext(hydrateSrc + '\nensureDeferredMenusHydrated();\nensureDeferredMenusHydrated();', hCtx);
+    return { calls, fakeDoc };
+  }
+
+  const withA11y = runHydrateCase({ hasA11yRefresh: true, lang: 'ja' });
+  assert.strictEqual(withA11y.calls.a11y.length, 1, 'ensureDeferredMenusHydrated must call window.A11y.refresh(document) once');
+  assert.strictEqual(withA11y.calls.a11y[0], withA11y.fakeDoc, 'window.A11y.refresh must receive document');
+  assert.strictEqual(withA11y.calls.menuA11y.length, 0, 'ensureDeferredMenusHydrated must not directly duplicate MenuA11y.refresh when A11y.refresh is available');
+  assert.ok(
+    withA11y.calls.translated.some((t) => t.id === 'zoom-popover' && t.skipTitles === true),
+    'JA hydration must call translateDomSubtree on zoom-popover with skipTitles=true'
+  );
+
+  const withoutA11y = runHydrateCase({ hasA11yRefresh: false, lang: 'en' });
+  assert.strictEqual(withoutA11y.calls.a11y.length, 0);
+  assert.strictEqual(withoutA11y.calls.menuA11y.length, 1, 'ensureDeferredMenusHydrated must fall back to window.MenuA11y.refresh(document) when A11y.refresh is unavailable');
+  assert.strictEqual(withoutA11y.calls.menuA11y[0], withoutA11y.fakeDoc);
+
+  console.log('PASS: Deferred zoom button ARIA labels, EN/JA translation, and A11y.refresh hydration verified.');
+}
+
 console.log('a11y_test: all assertions passed');
