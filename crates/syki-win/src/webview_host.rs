@@ -15,9 +15,11 @@ use syki_core::rpc::{RpcEvent, RpcRequest, RpcResponse};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2Controller,
     ICoreWebView2Controller2, ICoreWebView2Environment, ICoreWebView2EnvironmentOptions,
-    ICoreWebView2Settings3, ICoreWebView2_19, ICoreWebView2_3, COREWEBVIEW2_COLOR,
-    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
-    COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+    ICoreWebView2File, ICoreWebView2Settings3, ICoreWebView2WebMessageReceivedEventArgs,
+    ICoreWebView2WebMessageReceivedEventArgs2, ICoreWebView2_19, ICoreWebView2_3,
+    COREWEBVIEW2_COLOR, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
 };
 use webview2_com::{
     CallDevToolsProtocolMethodCompletedHandler, CoTaskMemPWSTR,
@@ -373,6 +375,43 @@ fn invalid_rpc_request_json(err: &serde_json::Error) -> String {
     let resp = RpcResponse::err("", format!("invalid rpc request: {err}"));
     serde_json::to_string(&resp)
         .unwrap_or_else(|_| "{\"id\":\"\",\"ok\":false,\"error\":\"invalid\"}".into())
+}
+
+fn extract_additional_file_paths(args: &ICoreWebView2WebMessageReceivedEventArgs) -> Vec<String> {
+    let Ok(args2) = args.cast::<ICoreWebView2WebMessageReceivedEventArgs2>() else {
+        return Vec::new();
+    };
+    let Ok(collection) = (unsafe { args2.AdditionalObjects() }) else {
+        return Vec::new();
+    };
+    let mut count: u32 = 0;
+    if unsafe { collection.Count(&mut count) }.is_err() || count == 0 {
+        return Vec::new();
+    }
+    let mut paths = Vec::with_capacity(count as usize);
+    for i in 0..count {
+        let path = unsafe { collection.GetValueAtIndex(i) }
+            .ok()
+            .and_then(|obj| obj.cast::<ICoreWebView2File>().ok())
+            .and_then(|file| {
+                let mut pwstr = PWSTR::null();
+                unsafe { file.Path(&mut pwstr) }.ok()?;
+                Some(CoTaskMemPWSTR::from(pwstr).to_string())
+            })
+            .unwrap_or_default();
+        paths.push(path);
+    }
+    paths
+}
+
+fn inject_resolved_dropped_paths(raw_json: &str, paths: &[String]) -> Option<String> {
+    let mut v: serde_json::Value = serde_json::from_str(raw_json).ok()?;
+    let obj = v.as_object_mut()?;
+    if obj.get("method").and_then(|m| m.as_str()) != Some("resolveDroppedFilePaths") {
+        return None;
+    }
+    obj.insert("params".to_string(), serde_json::json!([paths]));
+    serde_json::to_string(&v).ok()
 }
 
 /// Parses an inbound JSON RPC request and serializes the [`RpcResponse`].
@@ -1083,6 +1122,13 @@ fn attach_webview_controller(
                                 );
                                 return Ok(());
                             }
+                        }
+                    }
+                    if raw_json.contains("\"resolveDroppedFilePaths\"") {
+                        let paths = extract_additional_file_paths(&args);
+                        if let Some(rewritten) = inject_resolved_dropped_paths(&raw_json, &paths) {
+                            rpc_pool.submit_raw(&rewritten);
+                            return Ok(());
                         }
                     }
                     rpc_pool.submit_raw(&raw_json);
@@ -2627,5 +2673,28 @@ mod tests {
             after_max_handler < before_max_handler,
             "expected bounded handler ({after_max_handler:?}) < unbounded handler ({before_max_handler:?})"
         );
+    }
+
+    #[test]
+    fn inject_resolved_dropped_paths_rewrites_matching_method_only() {
+        let paths = vec![r"C:\outside\note.md".to_string(), String::new()];
+        let rewritten = inject_resolved_dropped_paths(
+            r#"{"id":"7","method":"resolveDroppedFilePaths","params":[]}"#,
+            &paths,
+        )
+        .expect("should rewrite resolveDroppedFilePaths");
+        let parsed: serde_json::Value = serde_json::from_str(&rewritten).expect("valid json");
+        assert_eq!(parsed["id"], "7");
+        assert_eq!(parsed["method"], "resolveDroppedFilePaths");
+        assert_eq!(
+            parsed["params"],
+            serde_json::json!([[r"C:\outside\note.md", ""]])
+        );
+
+        assert!(inject_resolved_dropped_paths(
+            r#"{"id":"8","method":"readFileByPath","params":["a.md"]}"#,
+            &paths,
+        )
+        .is_none());
     }
 }

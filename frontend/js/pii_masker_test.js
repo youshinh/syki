@@ -651,4 +651,30 @@ console.log('pii_masker_test: all assertions passed');
   assert.deepEqual(literalReport.corruptedTokens, []);
 })();
 
-
+// Mermaid-induced bracket drift (fullwidth brackets, escaped underscores, and non-bracketed custom tokens)
+(() => {
+  const r = PM.maskText('株式会社テストの田中太郎が担当', {
+    customEntries: [
+      { term: '株式会社テスト', category: 'org' },
+      { term: '田中太郎', category: 'person' }
+    ]
+  });
+  const mappings = r.mappings.concat([{ token: 'CUST_PERSON_1', original: '鈴木一郎' }]);
+  const mermaidOut = [
+    'flowchart TD',
+    '  A["【ORG_A】"] --> B["［［PER_A］］"]',
+    '  B --> C["[[PER\\_A]] / （ORG_A）"]',
+    '  C --> D["CUST_PERSON_1"]'
+  ].join('\n');
+  const u = PM.unmaskTextWithReport(mermaidOut, mappings);
+  assert.equal(
+    u.restoredText,
+    [
+      'flowchart TD',
+      '  A["株式会社テスト"] --> B["田中太郎"]',
+      '  B --> C["田中太郎 / 株式会社テスト"]',
+      '  C --> D["鈴木一郎"]'
+    ].join('\n')
+  );
+  assert.equal(u.missingTokens.length, 0);
+})();
