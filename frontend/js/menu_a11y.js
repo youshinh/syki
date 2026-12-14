@@ -156,11 +156,6 @@
     return doc || (typeof document !== 'undefined' ? document : null);
   }
 
-  function currentLang(doc) {
-    const d = getDoc(doc);
-    return (d && d.documentElement && d.documentElement.lang === 'ja') ? 'ja' : 'en';
-  }
-
   function menuItemsOf(menuEl) {
     if (!menuEl || typeof menuEl.querySelectorAll !== 'function') return [];
     const selector = Object.prototype.hasOwnProperty.call(SUBMENU_TRIGGERS, menuEl.id) ? '.submenu-item' : '.menu-item';
@@ -197,7 +192,9 @@
   function syncMenu(menuEl, doc) {
     if (!menuEl) return;
     const d = getDoc(doc);
-    const lang = currentLang(d);
+    const lang = global.SykiI18n
+      ? global.SykiI18n.getUILang({ doc: d, defaultLang: 'en' })
+      : ((d && d.documentElement && d.documentElement.lang === 'ja') ? 'ja' : 'en');
     if (menuEl.getAttribute('role') !== 'menu') {
       menuEl.setAttribute('role', 'menu');
     }

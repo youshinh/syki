@@ -18,6 +18,312 @@
     let toolsTabInitialized = false;
     let providerDetectReqToken = 0;
     let openerEl = null;
+    let preDiscardFocusEl = null;
+    const baselineFormState = new Map();
+
+    const IGNORED_DIRTY_IDS = new Set([
+      'cfg-settings-search',
+      'cfg-shortcuts-filter',
+      'cfg-show-advanced',
+      'cfg-text-tier-select',
+    ]);
+
+    const URL_VALIDATION_FIELDS = [
+      { id: 'cfg-base-url', pane: 'model', allowedProtocols: ['http:', 'https:', 'syki-lite:'] },
+      { id: 'cfg-fast-url', pane: 'model', tier: 'fast', allowedProtocols: ['http:', 'https:', 'syki-lite:'] },
+      { id: 'cfg-thinking-url', pane: 'model', tier: 'thinking', allowedProtocols: ['http:', 'https:', 'syki-lite:'] },
+      { id: 'cfg-auto-base-url', pane: 'model', allowedProtocols: ['http:', 'https:', 'syki-lite:', 'syki-ghost:'] },
+      { id: 'cfg-action-base-url', pane: 'model', allowedProtocols: ['http:', 'https:', 'syki-lite:', 'syki-decision:'] },
+      { id: 'cfg-vision-base-url', pane: 'media', allowedProtocols: ['http:', 'https:', 'syki-lite:'] },
+    ];
+
+    const NUMERIC_VALIDATION_FIELDS = [
+      { id: 'cfg-text-max-output', pane: 'model', tier: 'standard', min: 0, max: 32000, allowEmpty: true },
+      { id: 'cfg-fast-max-input', pane: 'model', tier: 'fast', min: 0, max: 50000, allowEmpty: true },
+      { id: 'cfg-fast-max-output', pane: 'model', tier: 'fast', min: 0, max: 32000, allowEmpty: true },
+      { id: 'cfg-force-thinking-input', pane: 'model', tier: 'thinking', min: 0, max: 100000, allowEmpty: true },
+      { id: 'cfg-thinking-max-output', pane: 'model', tier: 'thinking', min: 0, max: 100000, allowEmpty: true },
+      { id: 'cfg-auto-tokens', pane: 'model', min: 5, max: 100, allowEmpty: false },
+    ];
+
+    function translate(key, vars, fallback) {
+      if (deps.t) return deps.t(key, vars);
+      let s = fallback || key;
+      if (vars) {
+        Object.keys(vars).forEach((k) => {
+          s = s.replace(`{${k}}`, String(vars[k]));
+        });
+      }
+      return s;
+    }
+
+    function readControlValue(el) {
+      if (!el) return '';
+      if (el.type === 'checkbox' || el.type === 'radio') return !!el.checked;
+      return String(el.value == null ? '' : el.value);
+    }
+
+    function captureBaselineFromContainer(container, clearExisting) {
+      if (clearExisting) baselineFormState.clear();
+      if (!container || typeof container.querySelectorAll !== 'function') return;
+      const controls = container.querySelectorAll('input, select, textarea');
+      controls.forEach((el) => {
+        if (!el || !el.id || IGNORED_DIRTY_IDS.has(el.id)) return;
+        baselineFormState.set(el.id, readControlValue(el));
+      });
+    }
+
+    function isLiveConfigDirty() {
+      const snap = deps.getSnapshot ? deps.getSnapshot() : null;
+      const config = deps.getConfig ? deps.getConfig() : null;
+      if (!snap || !config) return false;
+      if (config.general && snap.general) {
+        if (config.general.language !== snap.general.language) return true;
+        if (config.general.theme !== snap.general.theme) return true;
+        for (const key of ['toolbarLayout', 'contextMenuLayout', 'cloudConsent']) {
+          if (JSON.stringify(config.general[key]) !== JSON.stringify(snap.general[key])) return true;
+        }
+      }
+      if (snap.shortcuts && JSON.stringify(config.shortcuts) !== JSON.stringify(snap.shortcuts)) {
+        return true;
+      }
+      return false;
+    }
+
+    function isDirty() {
+      for (const [id, initialVal] of baselineFormState.entries()) {
+        const el = doc.getElementById(id);
+        if (el && readControlValue(el) !== initialVal) return true;
+      }
+      return isLiveConfigDirty();
+    }
+
+    function isDiscardBarVisible() {
+      const discardBar = doc.getElementById('settings-discard-bar');
+      return !!(discardBar && discardBar.classList && !discardBar.classList.contains('hidden'));
+    }
+
+    function updateDirtyUi() {
+      const dirty = isDirty();
+      const indicator = doc.getElementById('settings-dirty-indicator');
+      if (indicator && indicator.classList) {
+        indicator.classList.toggle('hidden', !dirty);
+      }
+      if (!dirty && isDiscardBarVisible()) {
+        hideDiscardBar({ restoreFocus: false });
+      }
+      return dirty;
+    }
+
+    function showDiscardBar() {
+      const defaultFooter = doc.getElementById('settings-footer-default');
+      const discardBar = doc.getElementById('settings-discard-bar');
+      const keepBtn = doc.getElementById('btn-keep-editing-settings');
+      if (!discardBar) return false;
+      const active = doc && doc.activeElement;
+      const els = deps.getElements ? deps.getElements() : {};
+      if (active && els.settingsModal && typeof els.settingsModal.contains === 'function' && els.settingsModal.contains(active)) {
+        preDiscardFocusEl = active;
+      } else {
+        preDiscardFocusEl = null;
+      }
+      if (defaultFooter && defaultFooter.classList) defaultFooter.classList.add('hidden');
+      if (discardBar.classList) discardBar.classList.remove('hidden');
+      if (keepBtn && typeof keepBtn.focus === 'function') keepBtn.focus();
+      return true;
+    }
+
+    function hideDiscardBar(opts) {
+      const defaultFooter = doc.getElementById('settings-footer-default');
+      const discardBar = doc.getElementById('settings-discard-bar');
+      if (discardBar && discardBar.classList) discardBar.classList.add('hidden');
+      if (defaultFooter && defaultFooter.classList) defaultFooter.classList.remove('hidden');
+      const indicator = doc.getElementById('settings-dirty-indicator');
+      if (indicator && indicator.classList) {
+        indicator.classList.toggle('hidden', !isDirty());
+      }
+      if (opts && opts.restoreFocus) {
+        const target = preDiscardFocusEl;
+        preDiscardFocusEl = null;
+        if (isRestorableOpener(target)) {
+          target.focus();
+        } else {
+          const saveBtn = doc.getElementById('btn-save-settings');
+          if (saveBtn && typeof saveBtn.focus === 'function') saveBtn.focus();
+        }
+      } else {
+        preDiscardFocusEl = null;
+      }
+    }
+
+    function clearFieldError(el) {
+      if (!el || !el.id) return;
+      if (typeof el.removeAttribute === 'function') {
+        el.removeAttribute('aria-invalid');
+      }
+      const errId = `${el.id}-error`;
+      if (typeof el.getAttribute === 'function' && typeof el.setAttribute === 'function') {
+        const cur = String(el.getAttribute('aria-describedby') || '').trim();
+        if (cur) {
+          const next = cur.split(/\s+/).filter((token) => token && token !== errId).join(' ');
+          if (next) el.setAttribute('aria-describedby', next);
+          else if (typeof el.removeAttribute === 'function') el.removeAttribute('aria-describedby');
+        }
+      }
+      const errEl = doc.getElementById(errId);
+      if (errEl && errEl.parentNode && typeof errEl.parentNode.removeChild === 'function') {
+        errEl.parentNode.removeChild(errEl);
+      }
+    }
+
+    function clearValidationErrors() {
+      URL_VALIDATION_FIELDS.forEach((f) => clearFieldError(doc.getElementById(f.id)));
+      NUMERIC_VALIDATION_FIELDS.forEach((f) => clearFieldError(doc.getElementById(f.id)));
+    }
+
+    function showFieldError(el, message) {
+      if (!el || !el.id) return;
+      clearFieldError(el);
+      const errId = `${el.id}-error`;
+      if (typeof el.setAttribute === 'function') {
+        el.setAttribute('aria-invalid', 'true');
+        const cur = String((typeof el.getAttribute === 'function' && el.getAttribute('aria-describedby')) || '').trim();
+        const tokens = cur ? cur.split(/\s+/).filter(Boolean) : [];
+        if (!tokens.includes(errId)) tokens.push(errId);
+        el.setAttribute('aria-describedby', tokens.join(' '));
+      }
+      if (typeof doc.createElement === 'function' && el.parentNode && typeof el.parentNode.insertBefore === 'function') {
+        const errEl = doc.createElement('p');
+        errEl.id = errId;
+        errEl.className = 'settings-field-error';
+        if (typeof errEl.setAttribute === 'function') errEl.setAttribute('role', 'alert');
+        errEl.textContent = message;
+        el.parentNode.insertBefore(errEl, el.nextSibling || null);
+      }
+    }
+
+    function activateTextTier(tier) {
+      if (!tier) return;
+      const tierSelectEl = doc.getElementById('cfg-text-tier-select');
+      if (tierSelectEl) tierSelectEl.value = tier;
+      const panels = {
+        standard: doc.getElementById('text-tier-panel-standard'),
+        fast: doc.getElementById('text-tier-panel-fast'),
+        thinking: doc.getElementById('text-tier-panel-thinking'),
+      };
+      Object.entries(panels).forEach(([k, panelEl]) => {
+        if (panelEl && panelEl.classList) panelEl.classList.toggle('hidden', k !== tier);
+      });
+      const tierTabsEl = doc.getElementById('ai-tier-tabs');
+      if (tierTabsEl && typeof tierTabsEl.querySelectorAll === 'function') {
+        tierTabsEl.querySelectorAll('.ai-tier-tab').forEach((btn) => {
+          const active = btn.dataset && btn.dataset.tier === tier;
+          if (btn.classList) btn.classList.toggle('active', active);
+          if (typeof btn.setAttribute === 'function') btn.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+      }
+    }
+
+    function revealFieldForValidation(field, el) {
+      if (field.pane) switchTab(field.pane);
+      if (field.tier) activateTextTier(field.tier);
+      let cur = el ? el.parentElement : null;
+      let needsAdvanced = false;
+      while (cur) {
+        if (cur.tagName && String(cur.tagName).toUpperCase() === 'DETAILS') {
+          cur.open = true;
+        }
+        if (typeof cur.hasAttribute === 'function' && cur.hasAttribute('data-advanced')) {
+          needsAdvanced = true;
+        }
+        if (cur.classList && cur.classList.contains('settings-search-miss')) {
+          cur.classList.remove('settings-search-miss');
+        }
+        cur = cur.parentElement;
+      }
+      if (needsAdvanced) {
+        const advToggle = doc.getElementById('cfg-show-advanced');
+        if (advToggle && !advToggle.checked) {
+          advToggle.checked = true;
+          if (typeof advToggle.dispatchEvent === 'function' && typeof Event === 'function') {
+            advToggle.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        }
+      }
+      if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ block: 'nearest' });
+      }
+      if (el && typeof el.focus === 'function') {
+        el.focus();
+      }
+    }
+
+    function validateForm() {
+      clearValidationErrors();
+      const errors = [];
+
+      for (const field of URL_VALIDATION_FIELDS) {
+        const el = doc.getElementById(field.id);
+        if (!el) continue;
+        const res = validateUrlValue(el.value, { allowedProtocols: field.allowedProtocols });
+        if (!res.valid) {
+          const msg = translate(
+            'settingsValidationInvalidUrl',
+            null,
+            'Enter a valid http://, https://, or syki-lite:// URL.'
+          );
+          showFieldError(el, msg);
+          errors.push({ field, el, message: msg });
+        }
+      }
+
+      for (const field of NUMERIC_VALIDATION_FIELDS) {
+        const el = doc.getElementById(field.id);
+        if (!el) continue;
+        const attrMin = typeof el.getAttribute === 'function' ? el.getAttribute('min') : null;
+        const attrMax = typeof el.getAttribute === 'function' ? el.getAttribute('max') : null;
+        const min = attrMin !== null && attrMin !== '' && Number.isFinite(Number(attrMin)) ? Number(attrMin) : field.min;
+        const max = attrMax !== null && attrMax !== '' && Number.isFinite(Number(attrMax)) ? Number(attrMax) : field.max;
+        const badInput = !!(el.validity && el.validity.badInput);
+        const res = validateNumericValue(el.value, { min, max, allowEmpty: field.allowEmpty, badInput });
+        if (!res.valid) {
+          const msg = res.reason === 'number'
+            ? translate('settingsValidationInvalidNumber', null, 'Enter a valid number.')
+            : translate('settingsValidationNumberRange', { min: res.min, max: res.max }, `Enter a number between ${res.min} and ${res.max}.`);
+          showFieldError(el, msg);
+          errors.push({ field, el, message: msg });
+        }
+      }
+
+      if (errors.length > 0) {
+        if (isDiscardBarVisible()) hideDiscardBar({ restoreFocus: false });
+        revealFieldForValidation(errors[0].field, errors[0].el);
+        return { valid: false, errors };
+      }
+      return { valid: true, errors: [] };
+    }
+
+    function wireModalDirtyListeners(settingsModal) {
+      if (!settingsModal || !settingsModal.dataset || settingsModal.dataset.dirtyListenersWired === '1') return;
+      if (typeof settingsModal.addEventListener !== 'function') return;
+      settingsModal.dataset.dirtyListenersWired = '1';
+      const handleEdit = (e) => {
+        const target = e && e.target;
+        if (target && target.id && IGNORED_DIRTY_IDS.has(target.id)) return;
+        if (target && target.id) {
+          clearFieldError(target);
+          if (target.id === 'cfg-text-provider') clearFieldError(doc.getElementById('cfg-base-url'));
+          if (target.id === 'cfg-fast-provider') clearFieldError(doc.getElementById('cfg-fast-url'));
+          if (target.id === 'cfg-thinking-provider') clearFieldError(doc.getElementById('cfg-thinking-url'));
+        }
+        if (isDiscardBarVisible()) {
+          hideDiscardBar({ restoreFocus: false });
+        }
+        updateDirtyUi();
+      };
+      settingsModal.addEventListener('input', handleEdit);
+      settingsModal.addEventListener('change', handleEdit);
+    }
 
     function isRestorableOpener(el) {
       if (!el || typeof el.focus !== 'function') return false;
@@ -119,6 +425,8 @@
                 doc: doc
               });
               win.SpeechSettings.load(config);
+              captureBaselineFromContainer(doc.getElementById('pane-media'), false);
+              updateDirtyUi();
               if (win.SettingsCompact && win.SettingsCompact.reapplySearch) {
                 win.SettingsCompact.reapplySearch(doc);
               }
@@ -135,6 +443,8 @@
                 oneLine: deps.oneLineFailure,
               });
               win.SemanticSettings.load(config);
+              captureBaselineFromContainer(doc.getElementById('pane-tools'), false);
+              updateDirtyUi();
             }
           }
         }
@@ -413,7 +723,14 @@
         mainKeyInput.addEventListener('input', deps.updateApiKeyPlaceholders);
       }
 
-      if (settingsModal) settingsModal.classList.remove('hidden');
+      if (settingsModal) {
+        settingsModal.classList.remove('hidden');
+        wireModalDirtyListeners(settingsModal);
+        captureBaselineFromContainer(settingsModal, true);
+      }
+      clearValidationErrors();
+      hideDiscardBar({ restoreFocus: false });
+      updateDirtyUi();
 
       resetTabInit();
 
@@ -433,6 +750,11 @@
 
     function close() {
       if (deps.clearRecordingAction) deps.clearRecordingAction();
+      clearValidationErrors();
+      hideDiscardBar({ restoreFocus: false });
+      baselineFormState.clear();
+      const indicator = doc.getElementById('settings-dirty-indicator');
+      if (indicator && indicator.classList) indicator.classList.add('hidden');
       const els = deps.getElements ? deps.getElements() : {};
       if (els.settingsModal) els.settingsModal.classList.add('hidden');
       const opener = openerEl;
@@ -491,15 +813,77 @@
       close();
     }
 
+    function requestCancel() {
+      if (isDiscardBarVisible()) {
+        hideDiscardBar({ restoreFocus: true });
+        return false;
+      }
+      if (isDirty() && doc.getElementById('settings-discard-bar')) {
+        showDiscardBar();
+        return false;
+      }
+      cancel();
+      return true;
+    }
+
     return {
       switchTab,
       open,
       close,
       restoreLiveConfigFromSnapshot,
       cancel,
+      requestCancel,
+      isDirty,
+      updateDirtyUi,
+      showDiscardBar,
+      hideDiscardBar,
+      isDiscardBarVisible,
+      validateForm,
+      clearValidationErrors,
+      clearFieldError,
       updateProviderDetection,
       resetTabInit,
     };
+  }
+
+  const DEFAULT_URL_PROTOCOLS = new Set(['http:', 'https:', 'syki-lite:']);
+
+  function validateUrlValue(raw, opts) {
+    const trimmed = String(raw == null ? '' : raw).trim();
+    if (!trimmed) return { valid: true };
+    if (/\s/.test(trimmed)) return { valid: false, reason: 'url' };
+    const allowed = (opts && opts.allowedProtocols) ? new Set(opts.allowedProtocols) : DEFAULT_URL_PROTOCOLS;
+    try {
+      const parsed = new URL(trimmed);
+      if (!allowed.has(parsed.protocol)) return { valid: false, reason: 'url' };
+      if (!parsed.hostname) return { valid: false, reason: 'url' };
+      return { valid: true };
+    } catch (_) {
+      return { valid: false, reason: 'url' };
+    }
+  }
+
+  function validateNumericValue(raw, opts) {
+    const cfg = opts || {};
+    if (cfg.badInput) return { valid: false, reason: 'number' };
+    const trimmed = String(raw == null ? '' : raw).trim();
+    if (!trimmed) {
+      if (cfg.allowEmpty) return { valid: true };
+      const min = typeof cfg.min === 'number' && Number.isFinite(cfg.min) ? cfg.min : 0;
+      const max = typeof cfg.max === 'number' && Number.isFinite(cfg.max) ? cfg.max : Infinity;
+      return { valid: false, reason: 'range', min, max };
+    }
+    if (!/^[+-]?\d+(\.\d+)?$/.test(trimmed)) {
+      return { valid: false, reason: 'number' };
+    }
+    const num = Number(trimmed);
+    if (!Number.isFinite(num)) return { valid: false, reason: 'number' };
+    const min = typeof cfg.min === 'number' && Number.isFinite(cfg.min) ? cfg.min : 0;
+    const max = typeof cfg.max === 'number' && Number.isFinite(cfg.max) ? cfg.max : Infinity;
+    if (num < min || num > max) {
+      return { valid: false, reason: 'range', min, max };
+    }
+    return { valid: true };
   }
 
   const KNOWN_PRESET_BASE_URLS = new Set([
@@ -587,7 +971,7 @@
     return KNOWN_PRESET_BASE_URLS.has(current);
   }
 
-  const api = { create, inferBaseUrlForModel, shouldAutoFillBaseUrl };
+  const api = { create, inferBaseUrlForModel, shouldAutoFillBaseUrl, validateUrlValue, validateNumericValue };
   global.SykiSettingsModal = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

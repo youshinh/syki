@@ -56,6 +56,11 @@ function extractFunctionSource(src, signature) {
 
 const fnIsCloudEndpoint = extractFunctionSource(appSrc, 'function isCloudEndpoint(');
 const fnGetActivePiiMaskConfig = extractFunctionSource(appSrc, 'function getActivePiiMaskConfig(');
+const fnFormatDestination = extractFunctionSource(appSrc, 'function formatPiiDestinationLabel(');
+const fnRenderPiiStatus = extractFunctionSource(appSrc, 'function renderPiiStatus(');
+const fnBuildCategorySummary = extractFunctionSource(appSrc, 'function buildPiiCategorySummary(');
+const fnFormatCategoryCount = extractFunctionSource(appSrc, 'function formatPiiCategoryCountLabel(');
+const fnFormatCategoryBreakdown = extractFunctionSource(appSrc, 'function formatPiiCategoryBreakdown(');
 const fnFormatStructured = extractFunctionSource(appSrc, 'function formatStructuredBackendError(');
 const fnExtractL2 = extractFunctionSource(appSrc, 'async function extractLayer2PiiSpansAsync(');
 const fnShowNotice = extractFunctionSource(appSrc, 'function showPiiFailClosedNotice(');
@@ -338,6 +343,201 @@ async function runRoutedScenario(opts) {
     assert.strictEqual(res.extractPiiSpansCalls, 0, 'local endpoint must not invoke Layer 2 extractor');
     assert.strictEqual(res.queryLLMCalls.length, 1, 'local endpoint must dispatch directly');
     console.log('PASS: Routed local endpoint receives skip_local and bypasses PII masking');
+  }
+
+  // 6. Empty baseUrl classification & default cloud host resolution (aligned with backend LlmConfig)
+  {
+    const t = (key, params) => {
+      let s = I18N.en[key] !== undefined ? I18N.en[key] : key;
+      if (params && typeof params === 'object') {
+        for (const k of Object.keys(params)) {
+          s = s.replace(new RegExp('\\{' + k + '\\}', 'g'), String(params[k]));
+        }
+      }
+      return s;
+    };
+
+    const queryLLMCalls = [];
+    const sandbox = {
+      config: { general: { language: 'en' }, text: { provider: '', baseUrl: '', model: '' } },
+      pendingLLMRequests: new Map(),
+      t,
+      goErr: (e) => GoText.localizeError(e, 'en', t),
+      getActivePiiMaskConfig: () => ({
+        settings: { enabled: true, confirmMode: 'auto', groups: { key: true, contact: true, entities: false, id: true, fin: true, tech: true } },
+        enabledCategories: PiiMasker.resolveEnabledCategories({
+          enabled: true,
+          confirmMode: 'auto',
+          groups: { key: true, contact: true, entities: false, id: true, fin: true, tech: true }
+        })
+      }),
+      showMessage: () => {},
+      openSettings: () => {},
+      computePayloadFnv1a64: (txt) => 'hash:' + String(txt || '').length,
+      showPiiConfirmModalAsync: async () => ({ accepted: true }),
+      URL,
+      console,
+      Promise,
+      JSON,
+      String,
+      Boolean,
+      Array,
+      Math,
+      Number,
+      Object,
+      Error
+    };
+    sandbox.window = {
+      GoText,
+      PiiMasker,
+      backend: {
+        queryLLMAsync: (...args) => { queryLLMCalls.push(args); return Promise.resolve(); }
+      },
+      __onLLMResult: () => {}
+    };
+
+    vm.createContext(sandbox);
+    vm.runInContext(
+      [
+        fnIsCloudEndpoint,
+        fnFormatDestination,
+        fnBuildCategorySummary,
+        fnFormatCategoryCount,
+        fnFormatCategoryBreakdown,
+        fnFormatStructured,
+        fnExtractL2,
+        fnShowNotice,
+        fnPrepare,
+        fnDispatch
+      ].join('\n\n') +
+      '\nthis.isCloudEndpoint = isCloudEndpoint;\nthis.formatPiiDestinationLabel = formatPiiDestinationLabel;\nthis.preparePromptWithPiiMaskAsync = preparePromptWithPiiMaskAsync;\nthis.dispatchProtectedQueryLLM = dispatchProtectedQueryLLM;',
+      sandbox
+    );
+
+    const inertPrompt = 'Contact alice@example.com with token sk-test12345678901234567890';
+    const cloudCases = [
+      { cfg: { provider: 'openai', baseUrl: '', model: 'gpt-4o-mini' }, expectedHost: 'api.openai.com' },
+      { cfg: { provider: 'anthropic', baseUrl: '', model: 'claude-3-5-sonnet-latest' }, expectedHost: 'api.anthropic.com' },
+      { cfg: { provider: 'gemini', baseUrl: '', model: 'gemini-2.5-flash' }, expectedHost: 'generativelanguage.googleapis.com' },
+      { cfg: { provider: '', baseUrl: '', model: 'gpt-4o-mini' }, expectedHost: 'api.openai.com' }
+    ];
+
+    for (let i = 0; i < cloudCases.length; i++) {
+      const { cfg, expectedHost } = cloudCases[i];
+      assert.strictEqual(
+        sandbox.isCloudEndpoint(cfg),
+        true,
+        `isCloudEndpoint must fail closed (true) for empty baseUrl with provider="${cfg.provider}"`
+      );
+      const destLabel = sandbox.formatPiiDestinationLabel(cfg);
+      assert.ok(
+        destLabel.includes(expectedHost),
+        `formatPiiDestinationLabel must resolve default host ${expectedHost} for provider="${cfg.provider}", got: ${destLabel}`
+      );
+
+      const prep = await sandbox.preparePromptWithPiiMaskAsync(inertPrompt, cfg);
+      assert.strictEqual(prep.cancelled, false);
+      assert.ok(!prep.prompt.includes('alice@example.com'), `preparePromptWithPiiMaskAsync must mask email for provider="${cfg.provider}"`);
+      assert.ok(!prep.prompt.includes('sk-test12345678901234567890'), `preparePromptWithPiiMaskAsync must mask secret token for provider="${cfg.provider}"`);
+
+      const reqId = `req-cloud-${i}`;
+      sandbox.pendingLLMRequests.set(reqId, { kind: 'ask' });
+      const prevCount = queryLLMCalls.length;
+      sandbox.dispatchProtectedQueryLLM(reqId, inertPrompt, cfg);
+      await new Promise((r) => setTimeout(r, 15));
+      assert.strictEqual(queryLLMCalls.length, prevCount + 1, `dispatchProtectedQueryLLM must invoke queryLLMAsync for provider="${cfg.provider}"`);
+      const sentPrompt = queryLLMCalls[queryLLMCalls.length - 1][1];
+      assert.ok(!sentPrompt.includes('alice@example.com'), `dispatched prompt must not contain raw email for provider="${cfg.provider}"`);
+      assert.ok(!sentPrompt.includes('sk-test12345678901234567890'), `dispatched prompt must not contain raw secret for provider="${cfg.provider}"`);
+    }
+
+    // Explicitly local providers with empty baseUrl remain local and unmasked
+    const localCases = [
+      { provider: 'ollama', baseUrl: '', model: 'qwen2.5:7b' },
+      { provider: 'syki-lite', baseUrl: '', model: 'gemma-3-1b' },
+      { provider: 'syki-diagram', baseUrl: '', model: 'syki-diagram' },
+      { provider: 'syki-ghost', baseUrl: '', model: 'syki-ghost' },
+      { provider: 'syki-decision', baseUrl: '', model: 'syki-decision' },
+      { provider: 'openai', baseUrl: 'http://127.0.0.1:8080/v1', model: 'local-model' },
+      { provider: 'openai', baseUrl: 'http://localhost:8080/v1', model: 'local-model' },
+      { provider: 'openai', baseUrl: 'http://[::1]:8080/v1', model: 'local-model' },
+      { provider: 'openai', baseUrl: 'http://llm.local/v1', model: 'local-model' },
+      { provider: 'openai', baseUrl: 'http://llm.localhost/v1', model: 'local-model' }
+    ];
+    for (let i = 0; i < localCases.length; i++) {
+      const cfg = localCases[i];
+      assert.strictEqual(
+        sandbox.isCloudEndpoint(cfg),
+        false,
+        `isCloudEndpoint must return false for local config provider="${cfg.provider}" baseUrl="${cfg.baseUrl}"`
+      );
+    }
+
+    // Explicit remote baseUrl with ollama provider must still fail closed as cloud
+    assert.strictEqual(
+      sandbox.isCloudEndpoint({ provider: 'ollama', baseUrl: 'https://remote-ollama.example.com', model: 'qwen2.5:7b' }),
+      true,
+      'isCloudEndpoint must return true for remote baseUrl even when provider is ollama'
+    );
+
+    // Local ollama & syki-lite with empty baseUrl skip masking
+    for (const localCfg of [
+      { provider: 'ollama', baseUrl: '', model: 'qwen2.5:7b' },
+      { provider: 'syki-lite', baseUrl: '', model: 'gemma-3-1b' }
+    ]) {
+      const prep = await sandbox.preparePromptWithPiiMaskAsync(inertPrompt, localCfg);
+      assert.strictEqual(prep.prompt, inertPrompt, `local provider="${localCfg.provider}" must not mask prompt`);
+    }
+
+    console.log('PASS: empty baseUrl fails closed to cloud PII masking and resolves default cloud hosts');
+  }
+
+  // 7. renderPiiStatus handles unconfigured config.text cleanly without showing #stat-pii
+  {
+    const classes = new Set(['hidden']);
+    const attrs = {};
+    const statPii = {
+      title: '',
+      classList: {
+        toggle: (name, force) => {
+          if (force) classes.add(name);
+          else classes.delete(name);
+        }
+      },
+      setAttribute: (k, v) => { attrs[k] = String(v); }
+    };
+    const statusSandbox = {
+      config: { text: { provider: '', baseUrl: '', model: '' } },
+      statPii,
+      isPiiMaskActive: () => true,
+      t: (k) => k,
+      URL,
+      String,
+      Boolean
+    };
+    vm.createContext(statusSandbox);
+    vm.runInContext(
+      [fnIsCloudEndpoint, fnRenderPiiStatus].join('\n\n') +
+      '\nthis.renderPiiStatus = renderPiiStatus;\nthis.isCloudEndpoint = isCloudEndpoint;',
+      statusSandbox
+    );
+
+    // Unconfigured: isCloudEndpoint fails closed (true), but #stat-pii stays hidden
+    assert.strictEqual(statusSandbox.isCloudEndpoint(statusSandbox.config.text), true);
+    statusSandbox.renderPiiStatus();
+    assert.strictEqual(classes.has('hidden'), true, 'renderPiiStatus must hide #stat-pii when config.text is completely unconfigured');
+
+    // Configured cloud provider with empty baseUrl: #stat-pii becomes visible
+    statusSandbox.config.text = { provider: 'openai', baseUrl: '', model: 'gpt-4o-mini' };
+    statusSandbox.renderPiiStatus();
+    assert.strictEqual(classes.has('hidden'), false, 'renderPiiStatus must show #stat-pii for configured empty-baseUrl cloud provider');
+
+    // Configured local ollama with empty baseUrl: #stat-pii stays hidden
+    statusSandbox.config.text = { provider: 'ollama', baseUrl: '', model: 'qwen2.5:7b' };
+    statusSandbox.renderPiiStatus();
+    assert.strictEqual(classes.has('hidden'), true, 'renderPiiStatus must hide #stat-pii for local ollama provider');
+
+    console.log('PASS: renderPiiStatus handles unconfigured, cloud-default, and local configs cleanly');
   }
 
   console.log('All pii_fail_closed tests passed.');

@@ -65,12 +65,27 @@
     return terms.every(function (term) { return lower.indexOf(term) !== -1; });
   }
 
-  function tLabel(doc, key, fallback) {
+  function tLabel(doc, key, fallback, params) {
+    const i18n = global.SykiI18n;
+    if (i18n && typeof i18n.translate === 'function') {
+      return i18n.translate(key, {
+        doc: doc || global.document,
+        defaultLang: 'en',
+        fallback: fallback,
+        params: params
+      });
+    }
     try {
       const lang = (doc && doc.documentElement && doc.documentElement.lang) || 'en';
       const i18nObj = typeof I18N !== 'undefined' ? I18N : global.I18N;
       const dict = i18nObj && (i18nObj[lang] || i18nObj.en);
-      if (dict && dict[key]) return dict[key];
+      let text = (dict && dict[key]) ? dict[key] : fallback;
+      if (params) {
+        Object.keys(params).forEach(function (k) {
+          text = String(text).split('{' + k + '}').join(String(params[k]));
+        });
+      }
+      return text;
     } catch (e) { /* ignore */ }
     return fallback;
   }
@@ -81,21 +96,21 @@
     doc = doc || global.document;
     const countKey = count === 1 ? 'settingsSearchMatchesOne' : 'settingsSearchMatchesMany';
     const countFallback = count === 1 ? '{count} setting matched' : '{count} settings matched';
-    const parts = [tLabel(doc, countKey, countFallback).replace('{count}', String(count))];
+    const parts = [tLabel(doc, countKey, countFallback, { count: count })];
 
     const tabLabel = String(switchedTabName || '').trim();
     if (tabLabel) {
-      const tabTpl = tLabel(doc, 'settingsSearchSwitchedTab', 'Switched to {tab} tab');
-      parts.push(tabTpl.replace('{tab}', tabLabel));
+      parts.push(tLabel(doc, 'settingsSearchSwitchedTab', 'Switched to {tab} tab', { tab: tabLabel }));
     }
 
     const tierLabel = String(switchedTierName || '').trim();
     if (tierLabel) {
-      const tierTpl = tLabel(doc, 'settingsSearchSwitchedTier', 'Switched to {tier} tier');
-      parts.push(tierTpl.replace('{tier}', tierLabel));
+      parts.push(tLabel(doc, 'settingsSearchSwitchedTier', 'Switched to {tier} tier', { tier: tierLabel }));
     }
 
-    const lang = (doc && doc.documentElement && doc.documentElement.lang) || 'en';
+    const lang = global.SykiI18n
+      ? global.SykiI18n.getUILang({ doc: doc, defaultLang: 'en' })
+      : ((doc && doc.documentElement && doc.documentElement.lang) || 'en');
     const sep = String(lang).toLowerCase().indexOf('ja') === 0 ? '。' : '. ';
     return parts.join(sep);
   }
@@ -949,6 +964,24 @@
     refreshSectionBadges(root, doc);
   }
 
+  function clearSearchIfActive(doc) {
+    doc = doc || global.document;
+    if (!doc) return false;
+    const searchEl = doc.getElementById('cfg-settings-search');
+    if (!searchEl || !String(searchEl.value || '').length) return false;
+    const firstPane = doc.getElementById('pane-general');
+    const root = firstPane && firstPane.closest('.modal-card');
+    if (root) {
+      cancelPendingSearch(root);
+      cancelPendingAnnouncement(getSearchState(root));
+    }
+    searchEl.value = '';
+    if (root) {
+      applySearchFilter(root, doc, '');
+    }
+    return true;
+  }
+
   function refresh(doc) {
     doc = doc || global.document;
     if (!doc) return;
@@ -998,6 +1031,16 @@
       searchEl.addEventListener('input', function () {
         scheduleSearchFilter(root, doc, searchEl);
       });
+      searchEl.addEventListener('keydown', function (e) {
+        if (!e || e.key !== 'Escape') return;
+        if (!String(searchEl.value || '').length) return;
+        if (typeof e.preventDefault === 'function') e.preventDefault();
+        if (typeof e.stopPropagation === 'function') e.stopPropagation();
+        cancelPendingSearch(root);
+        cancelPendingAnnouncement(getSearchState(root));
+        searchEl.value = '';
+        applySearchFilter(root, doc, '');
+      });
     }
     ensureEmptyState(root, doc);
 
@@ -1028,6 +1071,7 @@
     formatSearchAnnouncement: formatSearchAnnouncement,
     setSearchHooks: setSearchHooks,
     reapplySearch: reapplySearch,
+    clearSearchIfActive: clearSearchIfActive,
     init: init,
     refresh: refresh,
     refreshBadges: refreshBadges

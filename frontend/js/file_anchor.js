@@ -459,13 +459,6 @@
 
   // ---- i18n / toast ----------------------------------------------------------------------------
 
-  function getUILang() {
-    try {
-      if (global.document && global.document.documentElement && global.document.documentElement.lang === 'en') return 'en';
-    } catch (e) { /* ignore */ }
-    return 'ja';
-  }
-
   function tr(bridge, key, params) {
     try {
       if (bridge && typeof bridge.t === 'function') {
@@ -473,10 +466,19 @@
         if (v && v !== key) return v;
       }
     } catch (e) { /* ignore, fall back below */ }
-    const lang = getUILang();
+    const i18n = global.SykiI18n;
+    if (i18n && typeof i18n.translate === 'function') {
+      return i18n.translate(key, {
+        doc: global.document,
+        defaultLang: 'ja',
+        params: params,
+        fallbackTable: I18N_FALLBACK
+      });
+    }
+    const lang = (global.document && global.document.documentElement && global.document.documentElement.lang === 'en') ? 'en' : 'ja';
     let text = (I18N_FALLBACK[lang] && I18N_FALLBACK[lang][key]) || I18N_FALLBACK.ja[key] || key;
     if (params) {
-      Object.keys(params).forEach((k) => { text = text.replace(new RegExp('\\{' + k + '\\}', 'g'), params[k]); });
+      Object.keys(params).forEach((k) => { text = text.split('{' + k + '}').join(String(params[k])); });
     }
     return text;
   }
@@ -1257,21 +1259,6 @@
     clearDropFeedback();
   }
 
-  function fileToBase64(file) {
-    return new Promise((resolve, reject) => {
-      try {
-        const reader = new global.FileReader();
-        reader.onerror = () => reject(reader.error || new Error('read failed'));
-        reader.onload = () => {
-          const result = String(reader.result || '');
-          const idx = result.indexOf(',');
-          resolve(idx >= 0 ? result.slice(idx + 1) : result);
-        };
-        reader.readAsDataURL(file);
-      } catch (e) { reject(e); }
-    });
-  }
-
   async function insertOneFile(file, noteDir, bridge) {
     const label = escapeLabel(file.name || 'file');
     const image = isImageName(file.name, file.type);
@@ -1289,7 +1276,11 @@
       return null;
     }
     try {
-      const dataBase64 = await fileToBase64(file);
+      const sykiBlob = global.SykiBlob || (typeof require === 'function' ? require('./blob_base64.js') : null);
+      if (!sykiBlob || typeof sykiBlob.blobToBase64 !== 'function') {
+        throw new Error('SykiBlob.blobToBase64 is unavailable');
+      }
+      const dataBase64 = await sykiBlob.blobToBase64(file, global.FileReader);
       const res = await backend.importAssetFile(noteDir, file.name, dataBase64);
       if (res && res.error) {
         throw new Error(String(res.error));

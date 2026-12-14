@@ -1737,34 +1737,201 @@ fn sniff_audio_mime(bytes: &[u8], path: Option<&Path>) -> &'static str {
     "audio/webm"
 }
 
+const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com";
+const DEFAULT_GEMINI_HOST: &str = "generativelanguage.googleapis.com";
+
 fn strip_v1beta_suffix(base: &str) -> String {
     let s = base.trim().trim_end_matches('/');
     s.strip_suffix("/v1beta").unwrap_or(s).to_string()
 }
 
-fn read_fallback_gemini_key(data_dir: &Path) -> String {
+fn resolve_cloud_base_url(cfg: &Value) -> String {
+    let raw_base = cfg
+        .get("baseUrl")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if raw_base.is_empty() {
+        DEFAULT_GEMINI_BASE_URL.to_string()
+    } else {
+        strip_v1beta_suffix(raw_base)
+    }
+}
+
+fn normalize_api_host(base_url: &str) -> Option<String> {
+    let trimmed = base_url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let first_delim = trimmed.find(['/', '?', '#']).unwrap_or(trimmed.len());
+    let (scheme_lower, after_scheme) = match trimmed.find("://") {
+        Some(idx) if idx < first_delim => {
+            let scheme = &trimmed[..idx];
+            let mut chars = scheme.chars();
+            let first = chars.next()?;
+            if !first.is_ascii_alphabetic()
+                || !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+            {
+                return None;
+            }
+            (Some(scheme.to_ascii_lowercase()), &trimmed[idx + 3..])
+        }
+        _ => (None, trimmed),
+    };
+
+    let authority_end = after_scheme
+        .find(['/', '?', '#'])
+        .unwrap_or(after_scheme.len());
+    let authority = &after_scheme[..authority_end];
+    if authority.is_empty()
+        || authority
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+    {
+        return None;
+    }
+
+    let host_port = match authority.rsplit_once('@') {
+        Some((_, hp)) => {
+            scheme_lower.as_ref()?;
+            hp
+        }
+        None => authority,
+    };
+    if host_port.is_empty() {
+        return None;
+    }
+
+    let (host, port) = if host_port.starts_with('[') {
+        let close = host_port.find(']')?;
+        let bracketed = &host_port[..=close];
+        let inner = &host_port[1..close];
+        if inner.is_empty()
+            || !inner.contains(':')
+            || !inner
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.')
+        {
+            return None;
+        }
+        let after = &host_port[close + 1..];
+        let port = if after.is_empty() {
+            None
+        } else {
+            let port_str = after.strip_prefix(':')?;
+            if port_str.is_empty() {
+                None
+            } else if !port_str.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            } else {
+                Some(port_str.parse::<u16>().ok().filter(|&p| p > 0)?)
+            }
+        };
+        (bracketed, port)
+    } else if let Some((h, port_str)) = host_port.split_once(':') {
+        if port_str.contains(':') {
+            return None;
+        }
+        let port = if port_str.is_empty() {
+            None
+        } else if !port_str.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        } else {
+            Some(port_str.parse::<u16>().ok().filter(|&p| p > 0)?)
+        };
+        (h, port)
+    } else {
+        (host_port, None)
+    };
+
+    if !host.starts_with('[')
+        && (host.is_empty()
+            || host.starts_with('.')
+            || host.contains("..")
+            || host.contains(['[', ']', ':', '\\', '@']))
+    {
+        return None;
+    }
+
+    let host_lower = host.to_ascii_lowercase();
+    let effective_port = match (scheme_lower.as_deref(), port) {
+        (Some("https"), Some(443)) => None,
+        (Some("http"), Some(80)) => None,
+        (_, p) => p,
+    };
+
+    match effective_port {
+        Some(p) => Some(format!("{host_lower}:{p}")),
+        None => Some(host_lower),
+    }
+}
+
+fn resolve_slot_host(raw_base: &str, default_to_gemini: bool) -> Option<String> {
+    if raw_base.trim().is_empty() {
+        if default_to_gemini {
+            Some(DEFAULT_GEMINI_HOST.to_string())
+        } else {
+            None
+        }
+    } else {
+        normalize_api_host(raw_base)
+    }
+}
+
+fn is_google_gemini_host(base_url: &str) -> bool {
+    normalize_api_host(base_url).as_deref() == Some(DEFAULT_GEMINI_HOST)
+}
+
+fn read_fallback_gemini_key_with_env(
+    data_dir: &Path,
+    target_base: &str,
+    env_gemini_key: Option<&str>,
+) -> String {
+    let Some(target_host) = resolve_slot_host(target_base, true) else {
+        return String::new();
+    };
     if let Ok(raw) = std::fs::read_to_string(data_dir.join("config.json")) {
         if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-            for ptr in [
-                "/voice/apiKey",
-                "/vision/apiKey",
-                "/text/apiKey",
-                "/llm/apiKey",
+            for (slot, default_to_gemini) in [
+                ("voice", true),
+                ("vision", true),
+                ("text", false),
+                ("llm", false),
             ] {
-                if let Some(k) = val.pointer(ptr).and_then(|v| v.as_str()) {
-                    let trimmed = k.trim();
-                    if !trimmed.is_empty() {
-                        return trimmed.to_string();
-                    }
+                let Some(slot_obj) = val.get(slot) else {
+                    continue;
+                };
+                let api_key = slot_obj
+                    .get("apiKey")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or("");
+                if api_key.is_empty() {
+                    continue;
+                }
+                let raw_slot_base = slot_obj
+                    .get("baseUrl")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let slot_host = resolve_slot_host(raw_slot_base, default_to_gemini);
+                if slot_host.as_deref() == Some(target_host.as_str()) {
+                    return api_key.to_string();
                 }
             }
         }
     }
-    std::env::var("GEMINI_API_KEY")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_default()
+    if target_host == DEFAULT_GEMINI_HOST {
+        if let Some(env_key) = env_gemini_key.map(str::trim).filter(|s| !s.is_empty()) {
+            return env_key.to_string();
+        }
+    }
+    String::new()
+}
+
+fn read_fallback_gemini_key(data_dir: &Path, target_base: &str) -> String {
+    let env_key = std::env::var("GEMINI_API_KEY").ok();
+    read_fallback_gemini_key_with_env(data_dir, target_base, env_key.as_deref())
 }
 
 fn redact_url_secrets(msg: &str) -> String {
@@ -2048,16 +2215,7 @@ fn transcribe_cloud_single(
     mime_type: &str,
     cfg: &Value,
 ) -> Result<String, String> {
-    let raw_base = cfg
-        .get("baseUrl")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim();
-    let base = if raw_base.is_empty() {
-        "https://generativelanguage.googleapis.com".to_string()
-    } else {
-        strip_v1beta_suffix(raw_base)
-    };
+    let base = resolve_cloud_base_url(cfg);
     let model = cfg
         .get("model")
         .and_then(|v| v.as_str())
@@ -2071,9 +2229,9 @@ fn transcribe_cloud_single(
         .trim()
         .to_string();
     if api_key.is_empty() {
-        api_key = read_fallback_gemini_key(data_dir);
+        api_key = read_fallback_gemini_key(data_dir, &base);
     }
-    if api_key.is_empty() && base.contains("googleapis.com") {
+    if api_key.is_empty() && is_google_gemini_host(&base) {
         return Err("Gemini APIキーが設定されていません".to_string());
     }
 
@@ -2131,7 +2289,8 @@ fn transcribe_cloud_single(
             }
         });
         let url = format!("{base}/v1beta/interactions");
-        let val = post_gemini_json(agent, &url, Some(&api_key), &body, timeout)?;
+        let api_key_header = (!api_key.is_empty()).then_some(api_key.as_str());
+        let val = post_gemini_json(agent, &url, api_key_header, &body, timeout)?;
         if let Some(status) = val.get("status").and_then(|v| v.as_str()) {
             if !status.is_empty() && status != "completed" {
                 return Err(format!("Gemini APIエラー (status: {status})"));
@@ -2426,12 +2585,13 @@ pub fn transcribe_dropped_audio_async(
             .unwrap_or("")
             .trim();
         let effective_mime = infer_audio_mime(&file_name, &mime_type);
+        let target_base = resolve_cloud_base_url(&cfg);
         let has_cloud_key = cfg
             .get("apiKey")
             .and_then(|v| v.as_str())
             .map(|s| !s.trim().is_empty())
             .unwrap_or(false)
-            || !read_fallback_gemini_key(&data_dir).is_empty();
+            || !read_fallback_gemini_key(&data_dir, &target_base).is_empty();
         let use_local = engine == "whisper-local" || (engine.is_empty() && !has_cloud_key);
 
         let res = if use_local {
@@ -3435,5 +3595,342 @@ mod tests {
         assert!(!meeting_file.exists());
 
         let _ = std::fs::remove_dir_all(work_dir);
+    }
+
+    #[test]
+    fn normalize_api_host_handles_urls_and_rejects_unparseable_inputs() {
+        assert_eq!(
+            normalize_api_host("https://generativelanguage.googleapis.com"),
+            Some("generativelanguage.googleapis.com".to_string())
+        );
+        assert_eq!(
+            normalize_api_host("HTTPS://GENERATIVELANGUAGE.GOOGLEAPIS.COM:443/v1beta/openai/"),
+            Some("generativelanguage.googleapis.com".to_string())
+        );
+        assert_eq!(
+            normalize_api_host("https://user:p@ss@generativelanguage.googleapis.com:443/v1beta"),
+            Some("generativelanguage.googleapis.com".to_string())
+        );
+        assert_eq!(
+            normalize_api_host("https://generativelanguage.googleapis.com@evil.example/v1beta"),
+            Some("evil.example".to_string())
+        );
+        assert_eq!(
+            normalize_api_host("https://evil.example/generativelanguage.googleapis.com"),
+            Some("evil.example".to_string())
+        );
+        assert_eq!(
+            normalize_api_host("http://LOCALHOST:80/v1"),
+            Some("localhost".to_string())
+        );
+        assert_eq!(
+            normalize_api_host("http://127.0.0.1:8080/v1/"),
+            Some("127.0.0.1:8080".to_string())
+        );
+        assert_eq!(
+            normalize_api_host("http://[::1]:8080/v1"),
+            Some("[::1]:8080".to_string())
+        );
+        assert_eq!(
+            normalize_api_host("https://speech.example.com:8443/v1beta"),
+            Some("speech.example.com:8443".to_string())
+        );
+
+        // Unparseable or empty URLs must not match anything.
+        for bad in [
+            "",
+            "   ",
+            "https://",
+            "https:///v1beta",
+            "://generativelanguage.googleapis.com",
+            "1http://generativelanguage.googleapis.com",
+            "http://bad host/v1",
+            "http://example.com:notaport/v1",
+            "http://example.com:0/v1",
+            "http://evil\\@generativelanguage.googleapis.com",
+            "http://[::1/v1",
+            "mailto:user@example.com",
+        ] {
+            assert_eq!(normalize_api_host(bad), None, "expected None for {bad:?}");
+        }
+
+        assert!(is_google_gemini_host(
+            "https://GENERATIVELANGUAGE.GOOGLEAPIS.COM:443/v1beta"
+        ));
+        assert!(!is_google_gemini_host(
+            "https://evil.example/generativelanguage.googleapis.com"
+        ));
+        assert!(!is_google_gemini_host(
+            "https://generativelanguage.googleapis.com@evil.example"
+        ));
+        assert!(!is_google_gemini_host(
+            "https://generativelanguage.googleapis.com.evil.example"
+        ));
+    }
+
+    #[test]
+    fn read_fallback_gemini_key_restricts_borrowing_to_matching_hosts() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let data_dir = std::env::temp_dir().join(format!("syki-speech-fallback-host-{nanos}"));
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        // 1. Custom voice.baseUrl with empty voice.apiKey must never borrow keys from other hosts or GEMINI_API_KEY.
+        let cfg = json!({
+            "voice": { "baseUrl": "https://custom-speech.example/v1beta", "apiKey": "" },
+            "vision": { "baseUrl": "", "apiKey": "vision-gemini-key" },
+            "text": { "baseUrl": "https://api.openai.com/v1", "apiKey": "openai-key" },
+            "llm": { "baseUrl": "https://openrouter.ai/api/v1", "apiKey": "openrouter-key" }
+        });
+        std::fs::write(data_dir.join("config.json"), cfg.to_string()).unwrap();
+
+        assert_eq!(
+            read_fallback_gemini_key_with_env(
+                &data_dir,
+                "https://custom-speech.example/v1beta",
+                Some("env-gemini-key")
+            ),
+            ""
+        );
+        // Spoofed userinfo or path containing googleapis.com must not borrow Gemini keys.
+        assert_eq!(
+            read_fallback_gemini_key_with_env(
+                &data_dir,
+                "https://generativelanguage.googleapis.com@evil.example/v1beta",
+                Some("env-gemini-key")
+            ),
+            ""
+        );
+        assert_eq!(
+            read_fallback_gemini_key_with_env(
+                &data_dir,
+                "https://evil.example/generativelanguage.googleapis.com",
+                Some("env-gemini-key")
+            ),
+            ""
+        );
+        // Unparseable target_base must never borrow any key.
+        assert_eq!(
+            read_fallback_gemini_key_with_env(&data_dir, "://invalid", Some("env-gemini-key")),
+            ""
+        );
+
+        // 2. Default Gemini target (empty or canonical/uppercase/:443) still borrows vision.apiKey with empty baseUrl.
+        assert_eq!(
+            read_fallback_gemini_key_with_env(&data_dir, "", Some("env-gemini-key")),
+            "vision-gemini-key"
+        );
+        assert_eq!(
+            read_fallback_gemini_key_with_env(
+                &data_dir,
+                "https://GENERATIVELANGUAGE.GOOGLEAPIS.COM:443/v1beta/",
+                Some("env-gemini-key")
+            ),
+            "vision-gemini-key"
+        );
+
+        // 3. Matching custom host on text/llm borrows that slot's key.
+        assert_eq!(
+            read_fallback_gemini_key_with_env(
+                &data_dir,
+                "https://API.OPENAI.COM:443/v1beta",
+                Some("env-gemini-key")
+            ),
+            "openai-key"
+        );
+        assert_eq!(
+            read_fallback_gemini_key_with_env(
+                &data_dir,
+                "https://openrouter.ai/api/v1",
+                Some("env-gemini-key")
+            ),
+            "openrouter-key"
+        );
+
+        // 4. text/llm slots with empty baseUrl (default local Ollama) must NOT default to Google Gemini.
+        let cfg_empty_text_llm = json!({
+            "voice": { "baseUrl": "", "apiKey": "" },
+            "vision": { "baseUrl": "", "apiKey": "" },
+            "text": { "baseUrl": "", "apiKey": "ollama-local-key" },
+            "llm": { "apiKey": "legacy-local-key" }
+        });
+        std::fs::write(data_dir.join("config.json"), cfg_empty_text_llm.to_string()).unwrap();
+        assert_eq!(
+            read_fallback_gemini_key_with_env(
+                &data_dir,
+                "https://generativelanguage.googleapis.com",
+                None
+            ),
+            ""
+        );
+        // GEMINI_API_KEY is still borrowed for Google Gemini when no matching config slot has a key.
+        assert_eq!(
+            read_fallback_gemini_key_with_env(
+                &data_dir,
+                "https://generativelanguage.googleapis.com",
+                Some("env-gemini-key")
+            ),
+            "env-gemini-key"
+        );
+
+        // 5. Explicit Google Gemini baseUrl on text/llm (including /v1beta/openai) matches Google Gemini target.
+        let cfg_text_gemini = json!({
+            "text": {
+                "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
+                "apiKey": "text-gemini-key"
+            }
+        });
+        std::fs::write(data_dir.join("config.json"), cfg_text_gemini.to_string()).unwrap();
+        assert_eq!(
+            read_fallback_gemini_key_with_env(
+                &data_dir,
+                "https://generativelanguage.googleapis.com",
+                Some("env-gemini-key")
+            ),
+            "text-gemini-key"
+        );
+
+        let _ = std::fs::remove_dir_all(data_dir);
+    }
+
+    #[test]
+    fn transcribe_cloud_single_omits_foreign_keys_on_generate_content_and_interactions() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        fn spawn_capture_server(
+            resp_body: &'static str,
+        ) -> (String, std::thread::JoinHandle<String>) {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+            let addr = listener.local_addr().unwrap();
+            let handle = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                loop {
+                    match stream.read(&mut tmp) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            buf.extend_from_slice(&tmp[..n]);
+                            if let Some(h_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                let headers = String::from_utf8_lossy(&buf[..h_end]).to_string();
+                                let cl = headers
+                                    .lines()
+                                    .find_map(|l| {
+                                        let (k, v) = l.split_once(':')?;
+                                        k.eq_ignore_ascii_case("content-length")
+                                            .then(|| v.trim().parse::<usize>().ok())
+                                            .flatten()
+                                    })
+                                    .unwrap_or(0);
+                                if buf.len() >= h_end + 4 + cl {
+                                    break;
+                                }
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_body.len(),
+                    resp_body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+                String::from_utf8_lossy(&buf).to_string()
+            });
+            (format!("http://{addr}"), handle)
+        }
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let data_dir = std::env::temp_dir().join(format!("syki-speech-no-leak-{nanos}"));
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::write(
+            data_dir.join("config.json"),
+            json!({
+                "vision": { "baseUrl": "", "apiKey": "AIzaForeignVisionSecret" },
+                "text": { "baseUrl": "https://api.openai.com/v1", "apiKey": "sk-foreign-text" }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let audio_b64 = STANDARD.encode(b"dummy-audio");
+
+        // 1. generateContent path to custom local host must omit x-goog-api-key.
+        let (base_url, handle) =
+            spawn_capture_server(r#"{"candidates":[{"content":{"parts":[{"text":"hello"}]}}]}"#);
+        let cfg = json!({
+            "baseUrl": base_url,
+            "model": "gemini-2.5-flash",
+            "apiKey": "",
+            "timeout": 5
+        });
+        let out = transcribe_cloud_single(&data_dir, &audio_b64, "audio/wav", &cfg)
+            .expect("generateContent without key should succeed on custom host");
+        assert_eq!(out, "hello");
+        let raw_req = handle.join().expect("server thread");
+        assert!(
+            !raw_req.to_ascii_lowercase().contains("x-goog-api-key:"),
+            "foreign key leaked on generateContent: {raw_req}"
+        );
+
+        // 2. interactions path to custom local host must also omit x-goog-api-key when empty.
+        let (base_url, handle) =
+            spawn_capture_server(r#"{"status":"completed","output_text":"world"}"#);
+        let cfg = json!({
+            "baseUrl": base_url,
+            "model": "gemini-3.5-transcribe",
+            "apiStyle": "interactions",
+            "apiKey": "",
+            "timeout": 5
+        });
+        let out = transcribe_cloud_single(&data_dir, &audio_b64, "audio/wav", &cfg)
+            .expect("interactions without key should succeed on custom host");
+        assert_eq!(out, "world");
+        let raw_req = handle.join().expect("server thread");
+        assert!(
+            !raw_req.to_ascii_lowercase().contains("x-goog-api-key:"),
+            "foreign key leaked on interactions: {raw_req}"
+        );
+
+        // 3. Matching-host slot in config.json IS borrowed and sent via x-goog-api-key.
+        let (base_url, handle) =
+            spawn_capture_server(r#"{"status":"completed","output_text":"matched"}"#);
+        std::fs::write(
+            data_dir.join("config.json"),
+            json!({
+                "vision": { "baseUrl": base_url, "apiKey": "same-host-secret" }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let cfg = json!({
+            "baseUrl": base_url,
+            "model": "gemini-3.5-transcribe",
+            "apiStyle": "interactions",
+            "apiKey": "",
+            "timeout": 5
+        });
+        let out = transcribe_cloud_single(&data_dir, &audio_b64, "audio/wav", &cfg)
+            .expect("interactions with matching-host fallback key should succeed");
+        assert_eq!(out, "matched");
+        let raw_req = handle.join().expect("server thread");
+        assert!(
+            raw_req
+                .to_ascii_lowercase()
+                .contains("x-goog-api-key: same-host-secret"),
+            "expected matching-host key header: {raw_req}"
+        );
+
+        let _ = std::fs::remove_dir_all(data_dir);
     }
 }

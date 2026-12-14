@@ -31,11 +31,6 @@
 
   // ---- DOM controller -----------------------------------------------------------------------
 
-  function currentLang(doc) {
-    const d = doc || (typeof document !== 'undefined' ? document : null);
-    return (d && d.documentElement && d.documentElement.lang === 'ja') ? 'ja' : 'en';
-  }
-
   function createController(cfg) {
     const input = cfg && cfg.input ? cfg.input : null;
     const listbox = cfg && cfg.listbox ? cfg.listbox : null;
@@ -163,9 +158,12 @@
       }
 
       if (o.announce) {
+        const lang = o.lang || (global.SykiI18n
+          ? global.SykiI18n.getUILang({ doc: doc, defaultLang: 'en' })
+          : ((doc && doc.documentElement && doc.documentElement.lang === 'ja') ? 'ja' : 'en'));
         const msg = o.announcementText !== undefined
           ? o.announcementText
-          : formatResultCount(count, o.lang || currentLang(doc));
+          : formatResultCount(count, lang);
         announce(msg);
       }
 

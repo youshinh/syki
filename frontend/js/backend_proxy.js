@@ -16,8 +16,6 @@
     'getConfig',
     'saveConfig',
     'getSession',
-    'saveSession',
-    'saveSessionSync',
     'saveSessionDelta',
     'saveSessionDeltaSync',
     'getStartupFile',

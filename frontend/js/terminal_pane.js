@@ -1309,41 +1309,67 @@
       card.appendChild(heading);
 
       const cliLabel = doc.createElement('div');
+      cliLabel.id = 'agent-launcher-cli-label';
       cliLabel.className = 'agent-launcher-label';
       cliLabel.textContent = 'CLI';
       card.appendChild(cliLabel);
 
       const cliRow = doc.createElement('div');
       cliRow.className = 'agent-preset-grid';
+      cliRow.setAttribute('role', 'group');
+      cliRow.setAttribute('aria-labelledby', cliLabel.id);
       DEFAULT_PRESETS.forEach((p) => {
         const btn = doc.createElement('button');
         btn.type = 'button';
-        btn.className = 'agent-preset-btn' + (selectedPreset === p.id ? ' active' : '');
+        const isActive = selectedPreset === p.id;
+        btn.className = 'agent-preset-btn' + (isActive ? ' active' : '');
+        btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
         btn.textContent = p.label;
         btn.onclick = () => {
           selectedPreset = p.id;
           userPickedPreset = true;
-          const all = cliRow.querySelectorAll('.agent-preset-btn');
-          for (let i = 0; i < all.length; i++) all[i].classList.remove('active');
-          btn.classList.add('active');
+          const all = typeof cliRow.querySelectorAll === 'function'
+            ? cliRow.querySelectorAll('.agent-preset-btn')
+            : (cliRow.children || []);
+          for (let i = 0; i < all.length; i++) {
+            if (all[i].classList && typeof all[i].classList.remove === 'function') {
+              all[i].classList.remove('active');
+            }
+            if (typeof all[i].setAttribute === 'function') {
+              all[i].setAttribute('aria-pressed', 'false');
+            }
+          }
+          if (btn.classList && typeof btn.classList.add === 'function') {
+            btn.classList.add('active');
+          }
+          btn.setAttribute('aria-pressed', 'true');
         };
         cliRow.appendChild(btn);
       });
       card.appendChild(cliRow);
 
       const dirLabel = doc.createElement('div');
+      dirLabel.id = 'agent-launcher-dir-label';
       dirLabel.className = 'agent-launcher-label';
       dirLabel.textContent = t('agentWorkingFolder', 'Working Folder');
       card.appendChild(dirLabel);
 
       const dirList = doc.createElement('div');
       dirList.className = 'agent-dir-list';
-      const renderDirs = () => {
+      dirList.setAttribute('role', 'group');
+      dirList.setAttribute('aria-labelledby', dirLabel.id);
+      const renderDirs = (focusPath) => {
         dirList.innerHTML = '';
+        if (Array.isArray(dirList.children) && dirList.children.length > 0) {
+          dirList.children.length = 0;
+        }
+        let focusTarget = null;
         merged.forEach((item) => {
           const row = doc.createElement('button');
           row.type = 'button';
-          row.className = 'agent-dir-option' + (selectedDir === item.path ? ' active' : '');
+          const isSelected = selectedDir === item.path;
+          row.className = 'agent-dir-option' + (isSelected ? ' active' : '');
+          row.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
           const nameSpan = doc.createElement('span');
           nameSpan.className = 'agent-dir-name';
           nameSpan.textContent = item.path;
@@ -1354,10 +1380,16 @@
           row.appendChild(tagSpan);
           row.onclick = () => {
             selectedDir = item.path;
-            renderDirs();
+            renderDirs(item.path);
           };
           dirList.appendChild(row);
+          if (focusPath && item.path === focusPath) {
+            focusTarget = row;
+          }
         });
+        if (focusTarget && typeof focusTarget.focus === 'function') {
+          focusTarget.focus();
+        }
       };
       renderDirs();
       card.appendChild(dirList);
@@ -1386,7 +1418,8 @@
           hInfo.className = 'agent-history-info';
           const badge = formatSessionBadge(entry);
           const dirBase = entry.dir ? String(entry.dir).split(/[\\/]/).pop() : '';
-          hInfo.textContent = dirBase ? `${badge} (${dirBase})` : badge;
+          const sessionSummary = dirBase ? `${badge} (${dirBase})` : badge;
+          hInfo.textContent = sessionSummary;
           hInfo.title = entry.dir || badge;
           hRow.appendChild(hInfo);
 
@@ -1400,7 +1433,9 @@
           const hBtn = doc.createElement('button');
           hBtn.type = 'button';
           hBtn.className = 'btn-secondary agent-launcher-btn';
-          hBtn.textContent = t('agentResumeBtn', 'Resume');
+          const resumeText = t('agentResumeBtn', 'Resume');
+          hBtn.textContent = resumeText;
+          hBtn.setAttribute('aria-label', `${resumeText} ${sessionSummary}`);
           hBtn.onclick = async () => {
             hideLauncher();
             await startSession(entry.preset, entry.dir, {
@@ -1487,6 +1522,25 @@
 
     function hideLauncher() {
       if (launcherEl) launcherEl.classList.add('hidden');
+    }
+
+    let approveDialogSeq = 0;
+
+    function canRestoreFocusTo(el) {
+      if (!el || el === doc.body || el.disabled || typeof el.focus !== 'function') return false;
+      if (el.isConnected === false) return false;
+      if (typeof el.checkVisibility === 'function' && !el.checkVisibility()) return false;
+      if (typeof el.getBoundingClientRect === 'function') {
+        const r = el.getBoundingClientRect();
+        if (!r || r.width <= 0 || r.height <= 0) return false;
+      }
+      if (el.classList && typeof el.classList.contains === 'function' && el.classList.contains('hidden')) {
+        return false;
+      }
+      if (el.style && (el.style.display === 'none' || el.style.visibility === 'hidden')) {
+        return false;
+      }
+      return true;
     }
 
     function flushSessionReady(s) {
@@ -1623,6 +1677,8 @@
             approvedByUser = Boolean(await d.confirm(promptMsg, { multiline: true, okLabel: allowLabel }));
           } else if (doc && doc.body && typeof doc.createElement === 'function') {
             approvedByUser = await new Promise((resolve) => {
+              const opener = (doc.activeElement && doc.activeElement !== doc.body) ? doc.activeElement : null;
+              const msgId = `agent-approve-dialog-msg-${++approveDialogSeq}`;
               const backdrop = doc.createElement('div');
               backdrop.className = 'modal-backdrop';
               backdrop.setAttribute('data-terminal-approve-modal', 'true');
@@ -1630,10 +1686,12 @@
               card.className = 'modal-card';
               card.setAttribute('role', 'dialog');
               card.setAttribute('aria-modal', 'true');
+              card.setAttribute('aria-labelledby', msgId);
               card.style && (card.style.maxWidth = '420px');
               const body = doc.createElement('div');
               body.className = 'modal-body';
               const msgEl = doc.createElement('p');
+              msgEl.id = msgId;
               msgEl.textContent = promptMsg;
               if (msgEl.style) msgEl.style.whiteSpace = 'pre-line';
               body.appendChild(msgEl);
@@ -1666,12 +1724,35 @@
                 if (win && typeof win.removeEventListener === 'function') {
                   win.removeEventListener('keydown', onKey, true);
                 }
+                if (canRestoreFocusTo(opener)) {
+                  opener.focus();
+                }
                 resolve(ok);
               };
               const onKey = (e) => {
-                if (e && e.key === 'Escape') {
+                if (!e) return;
+                if (e.key === 'Escape') {
                   if (typeof e.preventDefault === 'function') e.preventDefault();
+                  if (typeof e.stopPropagation === 'function') e.stopPropagation();
                   finish(false);
+                  return;
+                }
+                if (e.key === 'Tab' && !e.altKey && !e.ctrlKey && !e.metaKey) {
+                  const focusables = [btnCancel, btnAllow];
+                  const idx = focusables.indexOf(doc.activeElement);
+                  const shift = Boolean(e.shiftKey);
+                  const next = (win && win.A11y && typeof win.A11y.nextTrapIndex === 'function')
+                    ? win.A11y.nextTrapIndex(focusables.length, idx, shift)
+                    : (idx < 0
+                      ? (shift ? focusables.length - 1 : 0)
+                      : (shift && idx === 0
+                        ? focusables.length - 1
+                        : (!shift && idx === focusables.length - 1 ? 0 : null)));
+                  if (next !== null && focusables[next]) {
+                    if (typeof e.preventDefault === 'function') e.preventDefault();
+                    if (typeof e.stopPropagation === 'function') e.stopPropagation();
+                    if (typeof focusables[next].focus === 'function') focusables[next].focus();
+                  }
                 }
               };
               btnAllow.onclick = () => finish(true);
@@ -1682,7 +1763,12 @@
                 win.addEventListener('keydown', onKey, true);
               }
               doc.body.appendChild(backdrop);
-              if (typeof btnAllow.focus === 'function') btnAllow.focus();
+              if (win && win.A11y && typeof win.A11y.registerDialog === 'function') {
+                win.A11y.registerDialog(backdrop, { doc, opener, initialFocus: btnAllow });
+              }
+              if (doc.activeElement !== btnAllow && typeof btnAllow.focus === 'function') {
+                btnAllow.focus();
+              }
             });
           } else {
             throw err;

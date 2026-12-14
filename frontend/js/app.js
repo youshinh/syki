@@ -1321,6 +1321,7 @@
     voice: [
       'js/voice_profiles.js?v=1.0.1',
       'js/speech_stream.js?v=1.0.1',
+      'js/blob_base64.js?v=1.0.0',
       'js/voice_input.js?v=1.0.1',
       'js/bar_voice.js?v=1.0.1',
     ],
@@ -1356,6 +1357,7 @@
       'js/comment_toggle.js?v=1.0.1',
       'js/html_comments.js?v=1.0.1',
       'js/editor_zoom.js?v=1.0.1',
+      'js/blob_base64.js?v=1.0.0',
       'js/file_anchor.js?v=1.1.0',
       'js/markdown_editing.js?v=1.0.0',
     ],
@@ -2966,6 +2968,10 @@
     if (window.EditLedger && typeof window.EditLedger.flushForEditor === 'function') window.EditLedger.flushForEditor(editorEl);
     if (tabUndoHistory && activeTabId) tabUndoHistory.flush(activeTabId);
     if (window.Activity) window.Activity.flushEdit(); // the stretch of writing in the note that is leaving
+    flushActiveImageDrawings(previewPane);
+    if (isSplitMode && secondaryViewMode === 'preview') {
+      flushActiveImageDrawings(secondaryPreviewPane);
+    }
     activeTabId = tabId;
     const tab = getTab(tabId);
     if (!tab) return;
@@ -3048,6 +3054,7 @@
 
     if (window.EditLedger && typeof window.EditLedger.flushForEditor === 'function') window.EditLedger.flushForEditor(editorSecondary);
     if (tabUndoHistory && secondaryTabId) tabUndoHistory.flush(secondaryTabId);
+    flushActiveImageDrawings(secondaryPreviewPane);
     secondaryTabId = tabId;
     const tab = getTab(tabId);
     if (!tab) return;
@@ -3322,6 +3329,11 @@
     const tabIndex = tabs.findIndex(t => t.id === tabId);
     if (tabIndex === -1) return false;
 
+    flushActiveImageDrawings(previewPane);
+    if (isSplitMode && secondaryViewMode === 'preview') {
+      flushActiveImageDrawings(secondaryPreviewPane);
+    }
+
     const tab = tabs[tabIndex];
     if (tab) {
       if (tab.id === activeTabId && editorEl) {
@@ -3389,6 +3401,11 @@
     }
 
     if (confirmed.length === 0) return 0;
+
+    flushActiveImageDrawings(previewPane);
+    if (isSplitMode && secondaryViewMode === 'preview') {
+      flushActiveImageDrawings(secondaryPreviewPane);
+    }
 
     // Re-validate against live `tabs` after async dialogs: tabs may have opened or closed while prompts were up.
     const toRemove = [];
@@ -4584,6 +4601,7 @@
       }
       renderPreview();
     } else {
+      flushActiveImageDrawings(previewPane);
       if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(previewPane);
       previewPane.innerHTML = '';
       previewPane.classList.add('hidden');
@@ -4788,6 +4806,7 @@
     paneResizer.classList.add('hidden');
     editorPane.style.flex = '';
     if (secondaryPreviewPane) {
+      flushActiveImageDrawings(secondaryPreviewPane);
       if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(secondaryPreviewPane);
       secondaryPreviewPane.innerHTML = '';
     }
@@ -5453,8 +5472,16 @@
     return baseDir;
   }
 
+  function flushActiveImageDrawings(root) {
+    if (window.ImageDraw && typeof window.ImageDraw.flushActiveDrawings === 'function') {
+      return window.ImageDraw.flushActiveDrawings(root);
+    }
+    return null;
+  }
+
   function renderMarkdownContentTo(rawContent, targetPane, tabObj, opts) {
     if (!targetPane) return;
+    flushActiveImageDrawings(targetPane);
     const text = rawContent || '';
 
     if (isHtmlDocument(text, (tabObj && (tabObj.path || tabObj.title)) || '')) {
@@ -5543,6 +5570,7 @@
           // '' is a network path (//host/share/x.png): nothing is requested, the image just stays empty.
           if (fullPath === '') { img.removeAttribute('src'); return; }
           img.dataset.localImagePath = fullPath;
+          if (noteDir) img.dataset.noteDir = noteDir;
           img.src = '/api/image?path=' + encodeURIComponent(fullPath);
         });
       } catch (e) {
@@ -5564,11 +5592,12 @@
         if (!window.ImageDraw || typeof window.ImageDraw.enhancePreviewImages !== 'function') return;
         const drawHelpers = {
           t: t,
-          loadImageDrawing: (p) => (window.backend && typeof window.backend.loadImageDrawing === 'function')
-            ? window.backend.loadImageDrawing(p)
+          noteDir: noteDir,
+          loadImageDrawing: (p, dir) => (window.backend && typeof window.backend.loadImageDrawing === 'function')
+            ? window.backend.loadImageDrawing(p, dir || noteDir || '')
             : Promise.resolve(null),
-          saveImageDrawing: (p, j) => (window.backend && typeof window.backend.saveImageDrawing === 'function')
-            ? window.backend.saveImageDrawing(p, j)
+          saveImageDrawing: (p, j, dir) => (window.backend && typeof window.backend.saveImageDrawing === 'function')
+            ? window.backend.saveImageDrawing(p, j, dir || noteDir || '')
             : Promise.resolve(false),
           copyCanvasToClipboard: writeCanvasPngToClipboard,
           showToast: (msg) => showMessage(msg, 2500)
@@ -5731,6 +5760,7 @@
   }
 
   async function renderPreview() {
+    flushActiveImageDrawings(previewPane);
     const activeTab = getActiveTab();
     const tabPath = (activeTab && (activeTab.path || activeTab.title)) || '';
     if (isTableDocument(tabPath)) {
@@ -5747,6 +5777,7 @@
 
   async function renderSecondaryPreview() {
     if (!isSplitMode || secondaryViewMode !== 'preview') return;
+    flushActiveImageDrawings(secondaryPreviewPane);
     const secTab = getTab(secondaryTabId) || getActiveTab();
     if (!secTab) return;
     const tabPath = secTab.path || secTab.title || '';
@@ -6759,7 +6790,9 @@
       return false;
     }
     const base = String(c.baseUrl || '').trim().toLowerCase();
-    if (!base) return false;
+    if (!base) {
+      return provider !== 'ollama';
+    }
     if (base.startsWith('syki-lite://') || base.startsWith('syki-diagram://') || base.startsWith('syki-ghost://') || base.startsWith('syki-decision://')) {
       return false;
     }
@@ -6820,8 +6853,20 @@
 
   function formatPiiDestinationLabel(llmCfg) {
     const cfg = llmCfg || (config && config.text) || {};
-    const model = String(cfg.model || 'unknown').trim();
-    const base = String(cfg.baseUrl || '').trim();
+    const model = String(cfg.model || 'unknown').trim() || 'unknown';
+    let base = String(cfg.baseUrl || '').trim();
+    if (!base) {
+      const provider = String(cfg.provider || '').trim().toLowerCase();
+      if (provider === 'anthropic') {
+        base = 'https://api.anthropic.com/v1';
+      } else if (provider === 'gemini') {
+        base = 'https://generativelanguage.googleapis.com/v1beta/openai';
+      } else if (provider === 'ollama') {
+        base = 'http://127.0.0.1:11434';
+      } else if (provider !== 'syki-lite' && provider !== 'syki-diagram' && provider !== 'syki-ghost' && provider !== 'syki-decision') {
+        base = 'https://api.openai.com/v1';
+      }
+    }
     let host = base;
     try {
       if (base) host = new URL(base).host;
@@ -9265,7 +9310,15 @@
 
   function renderPiiStatus() {
     if (!statPii) return;
-    const cloud = isCloudEndpoint(config && config.text);
+    const textCfg = config && config.text;
+    const hasConfiguredEndpoint = Boolean(
+      textCfg && (
+        String(textCfg.provider || '').trim() ||
+        String(textCfg.baseUrl || '').trim() ||
+        String(textCfg.model || '').trim()
+      )
+    );
+    const cloud = hasConfiguredEndpoint && isCloudEndpoint(config && config.text);
     statPii.classList.toggle('hidden', !cloud);
     const on = isPiiMaskActive();
     statPii.classList.toggle('status-disabled', !on);
@@ -16362,6 +16415,17 @@ OUTPUT FORMAT:
       }
       const _settingsModal = getSettingsModal();
       if (_settingsModal && !_settingsModal.classList.contains('hidden')) {
+        if (window.SettingsCompact && typeof window.SettingsCompact.clearSearchIfActive === 'function' && window.SettingsCompact.clearSearchIfActive(document)) {
+          e.preventDefault();
+          return;
+        }
+        const _scFilter = document.getElementById('cfg-shortcuts-filter');
+        if (_scFilter && document.activeElement === _scFilter && String(_scFilter.value || '').length > 0) {
+          e.preventDefault();
+          _scFilter.value = '';
+          renderShortcutsTable(true);
+          return;
+        }
         cancelSettings();
         return;
       }
@@ -18229,8 +18293,16 @@ OUTPUT FORMAT:
       );
     }
 
-    // PII Masking (only for cloud AI endpoints)
-    if (statPii && isCloudEndpoint(config && config.text)) {
+    // PII Masking (only for configured cloud AI endpoints)
+    const overflowTextCfg = config && config.text;
+    const overflowHasTextEndpoint = Boolean(
+      overflowTextCfg && (
+        String(overflowTextCfg.provider || '').trim() ||
+        String(overflowTextCfg.baseUrl || '').trim() ||
+        String(overflowTextCfg.model || '').trim()
+      )
+    );
+    if (statPii && overflowHasTextEndpoint && isCloudEndpoint(overflowTextCfg)) {
       addToggleRow(
         t('statOverflowPii'),
         statPii,
@@ -20587,9 +20659,14 @@ OUTPUT FORMAT:
     if (ctrl) ctrl.restoreLiveConfigFromSnapshot();
   }
 
-  // Cancel / × / Esc path: undo anything applied live, then hide the dialog.
+  // Cancel / × / Esc path: prompt inline when unsaved edits exist, otherwise revert & hide.
   // Never persists to disk (agents.yaml, config.json) — only Save does that.
   function cancelSettings() {
+    const ctrl = ensureSettingsModal();
+    if (ctrl && typeof ctrl.requestCancel === 'function') {
+      ctrl.requestCancel();
+      return;
+    }
     restoreLiveConfigFromSnapshot();
     closeSettings();
   }
@@ -21245,6 +21322,8 @@ OUTPUT FORMAT:
         layoutApi.reset('toolbar', layoutApi.ensureLayout(config, 'toolbar'));
         layoutApi.reset('context', layoutApi.ensureLayout(config, 'context'));
         renderLayoutEditors();
+        const ctrl = ensureSettingsModal();
+        if (ctrl && typeof ctrl.updateDirtyUi === 'function') ctrl.updateDirtyUi();
       };
     }
 
@@ -21252,6 +21331,14 @@ OUTPUT FORMAT:
     if (shortcutsFilterEl && !shortcutsFilterEl.dataset.wired) {
       shortcutsFilterEl.dataset.wired = '1';
       shortcutsFilterEl.addEventListener('input', () => {
+        renderShortcutsTable(true);
+      });
+      shortcutsFilterEl.addEventListener('keydown', (e) => {
+        if (!e || e.key !== 'Escape') return;
+        if (!String(shortcutsFilterEl.value || '').length) return;
+        e.preventDefault();
+        e.stopPropagation();
+        shortcutsFilterEl.value = '';
         renderShortcutsTable(true);
       });
     }
@@ -21267,11 +21354,10 @@ OUTPUT FORMAT:
         shortcutsTableDirty = true;
         renderShortcutsTable();
         updateShortcutLabels();
+        const ctrl = ensureSettingsModal();
+        if (ctrl && typeof ctrl.updateDirtyUi === 'function') ctrl.updateDirtyUi();
       };
     }
-
-    // Clamp every numeric settings field on blur so users see what will be saved
-    wireNumberInputClamp('cfg-auto-tokens', 5, 100, 30);
 
     const sendToSection = document.getElementById('sendto-section');
     const sendToCard = document.getElementById('sendto-card');
@@ -21352,12 +21438,32 @@ OUTPUT FORMAT:
     const modalCloseBtn = document.getElementById('modal-close');
     const cancelBtn = document.getElementById('btn-cancel-settings');
     const saveBtn = document.getElementById('btn-save-settings');
+    const discardBtn = document.getElementById('btn-discard-settings');
+    const keepEditingBtn = document.getElementById('btn-keep-editing-settings');
     if (modalCloseBtn) modalCloseBtn.onclick = cancelSettings;
     if (cancelBtn) cancelBtn.onclick = cancelSettings;
     if (saveBtn) saveBtn.onclick = saveSettingsFromModal;
+    if (discardBtn) {
+      discardBtn.onclick = () => {
+        const ctrl = ensureSettingsModal();
+        if (ctrl && typeof ctrl.cancel === 'function') ctrl.cancel();
+        else { restoreLiveConfigFromSnapshot(); closeSettings(); }
+      };
+    }
+    if (keepEditingBtn) {
+      keepEditingBtn.onclick = () => {
+        const ctrl = ensureSettingsModal();
+        if (ctrl && typeof ctrl.hideDiscardBar === 'function') ctrl.hideDiscardBar({ restoreFocus: true });
+      };
+    }
   }
 
   async function saveSettingsFromModal() {
+    const settingsCtrl = ensureSettingsModal();
+    if (settingsCtrl && typeof settingsCtrl.validateForm === 'function') {
+      const validation = settingsCtrl.validateForm();
+      if (!validation.valid) return;
+    }
     config.text.baseUrl = document.getElementById('cfg-base-url').value.trim() || 'http://localhost:11434';
     config.text.model = document.getElementById('cfg-model').value.trim() || 'qwen2.5:latest';
     config.text.apiKey = document.getElementById('cfg-api-key').value.trim();
@@ -21989,8 +22095,6 @@ OUTPUT FORMAT:
   // Session Management (Unsaved documents & Tabs Persistence)
   let sessionSaveTimer = null;
   const SESSION_FORMAT_VERSION = 2;
-  // Per-tab JSON fragment cache used by legacy getSessionDataJson fallback.
-  const sessionTabFragmentCache = new WeakMap();
   // Per-tab content revision tracker: O(1) reference comparison on persistedContent(t)
   // bumps contentRev only when the tab's persisted content actually changes.
   const tabContentTracker = new WeakMap();
@@ -22177,103 +22281,6 @@ OUTPUT FORMAT:
     return localJson;
   }
 
-  function getSessionData() {
-    syncActiveEditorsIntoTabs();
-    return {
-      activeTabId: activeTabId,
-      tabCounter: tabCounter,
-      isSplitMode: !!isSplitMode,
-      secondaryTabId: secondaryTabId || null,
-      secondaryViewMode: secondaryViewMode || 'editor',
-      activePane: activePane || 'primary',
-      isPreviewMode: !!isPreviewMode,
-      closedTabs: closedTabs,
-      recentFiles: recentFiles,
-      tabs: tabs.map(t => ({
-        id: t.id,
-        title: t.title,
-        path: t.path,
-        content: persistedContent(t),
-        isDirty: t.isDirty,
-        encoding: t.encoding,
-        cursorPos: t.cursorPos,
-        diskSig: t.diskSig,
-        eol: t.eol
-      }))
-    };
-  }
-
-  // JSON fragment for one tab's session entry (same shape/key order as the object
-  // literal in getSessionData's tabs.map above), reusing the previous serialization
-  // when id/title/path/content/isDirty/encoding/cursorPos are all unchanged. An
-  // unchanged `content` compares equal by reference in O(1); a changed-but-equal
-  // string still costs an O(n) comparison here, but that is cheaper than the
-  // O(n) escaping scan JSON.stringify would do anyway, so this is never a loss.
-  function sessionTabFragment(t) {
-    // what belongs on disk: a request still waiting for its answer has not changed the person's note (see persistedContent)
-    const content = persistedContent(t);
-    const cached = sessionTabFragmentCache.get(t);
-    if (
-      cached &&
-      cached.id === t.id &&
-      cached.title === t.title &&
-      cached.path === t.path &&
-      cached.content === content &&
-      cached.isDirty === t.isDirty &&
-      cached.encoding === t.encoding &&
-      cached.cursorPos === t.cursorPos &&
-      cached.diskSig === t.diskSig &&
-      cached.eol === t.eol
-    ) {
-      return cached.json;
-    }
-    const json = JSON.stringify({
-      id: t.id,
-      title: t.title,
-      path: t.path,
-      content: content,
-      isDirty: t.isDirty,
-      encoding: t.encoding,
-      cursorPos: t.cursorPos,
-      diskSig: t.diskSig,
-      eol: t.eol
-    });
-    sessionTabFragmentCache.set(t, {
-      id: t.id,
-      title: t.title,
-      path: t.path,
-      content: content,
-      isDirty: t.isDirty,
-      encoding: t.encoding,
-      cursorPos: t.cursorPos,
-      diskSig: t.diskSig,
-      eol: t.eol,
-      json: json
-    });
-    return json;
-  }
-
-  // Byte-identical to JSON.stringify(getSessionData()), built by splicing per-tab
-  // fragments (see sessionTabFragment) into the small "head" object's JSON instead
-  // of re-stringifying every open tab's full content on every save.
-  function getSessionDataJson() {
-    syncActiveEditorsIntoTabs();
-    const head = JSON.stringify({
-      activeTabId: activeTabId,
-      tabCounter: tabCounter,
-      isSplitMode: !!isSplitMode,
-      secondaryTabId: secondaryTabId || null,
-      secondaryViewMode: secondaryViewMode || 'editor',
-      activePane: activePane || 'primary',
-      isPreviewMode: !!isPreviewMode,
-      closedTabs: closedTabs,
-      recentFiles: recentFiles
-    });
-    const tabsJson = '[' + tabs.map(sessionTabFragment).join(',') + ']';
-    if (head === '{}') return '{"tabs":' + tabsJson + '}';
-    return head.slice(0, -1) + ',"tabs":' + tabsJson + '}';
-  }
-
   let sessionSaveAskedAt = 0; // when the session was first asked to be saved since it last was
   let sessionSaveDirtyAt = 0;
   function scheduleSessionSaveFlush(delay) {
@@ -22315,15 +22322,6 @@ OUTPUT FORMAT:
       } catch (e) {
         console.warn('Failed to save session delta to backend:', e);
       }
-      return;
-    }
-
-    if (window.backend && window.backend.saveSession) {
-      try {
-        await window.backend.saveSession(getSessionDataJson());
-      } catch (e) {
-        console.warn('Failed to save session to backend:', e);
-      }
     }
   }
 
@@ -22340,14 +22338,6 @@ OUTPUT FORMAT:
         window.backend.saveSessionDelta(deltaJson);
       }
       commitAcknowledgedDelta(sentBufferRevs, removeBuffers);
-      return;
-    }
-
-    const jsonStr = getSessionDataJson();
-    if (window.backend && window.backend.saveSessionSync) {
-      window.backend.saveSessionSync(jsonStr);
-    } else if (window.backend && window.backend.saveSession) {
-      window.backend.saveSession(jsonStr);
     }
   }
 
