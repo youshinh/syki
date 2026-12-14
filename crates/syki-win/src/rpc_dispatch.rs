@@ -1297,6 +1297,37 @@ impl CoreState {
                 RpcResponse::ok(&req.id, json!(resolved))
             }
 
+            "resolveDroppedFilePaths" => {
+                let paths = req
+                    .params
+                    .get(0)
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .map(|item| {
+                                let p = item.as_str().map(str::trim).unwrap_or("");
+                                if p.is_empty() {
+                                    return String::new();
+                                }
+                                let path = Path::new(p);
+                                if dialogs::validate_local_path(path).is_err() {
+                                    return String::new();
+                                }
+                                if std::fs::metadata(path)
+                                    .map(|m| m.is_file())
+                                    .unwrap_or(false)
+                                {
+                                    p.to_string()
+                                } else {
+                                    String::new()
+                                }
+                            })
+                            .collect::<Vec<String>>()
+                    })
+                    .unwrap_or_default();
+                RpcResponse::ok(&req.id, json!(paths))
+            }
+
             "watchActiveFile" => {
                 let path = param_str(&req.params, 0, "path").unwrap_or_default();
                 if path.trim().is_empty() {
@@ -5703,6 +5734,47 @@ mod tests {
             resp.error
         );
         assert_eq!(resp.result, Some(json!("cargo test")));
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn resolve_dropped_file_paths_validates_local_files_and_filters_unsafe_paths() {
+        let root = std::env::temp_dir().join(format!(
+            "syki-drop-paths-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("time")
+                .as_nanos()
+        ));
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&outside).expect("mkdir outside");
+        let file_path = outside.join("external.txt");
+        std::fs::write(&file_path, "hello").expect("write external.txt");
+
+        let state = CoreState::new(
+            RuntimeEnv {
+                data_dir: root.clone(),
+                instance_id: "test".to_string(),
+            },
+            None,
+        );
+        let resp = state.dispatch(&req(
+            "resolveDroppedFilePaths",
+            json!([[
+                file_path.to_string_lossy(),
+                outside.join("missing.txt").to_string_lossy(),
+                outside.to_string_lossy(),
+                r"\\127.0.0.1\share\evil.txt",
+                r"C:\outside.txt:stream",
+                ""
+            ]]),
+        ));
+        assert!(resp.ok, "resolveDroppedFilePaths failed: {:?}", resp.error);
+        assert_eq!(
+            resp.result,
+            Some(json!([file_path.to_string_lossy(), "", "", "", "", ""]))
+        );
 
         let _ = std::fs::remove_dir_all(root);
     }

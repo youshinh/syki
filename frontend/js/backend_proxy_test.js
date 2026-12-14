@@ -296,6 +296,29 @@ async function run() {
     await assert.rejects(dangling, /backend proxy disposed/);
   }
 
+  // 10. resolveDroppedFilePaths uses postMessageWithAdditionalObjects when supported, or falls back to []
+  {
+    const additionalCalls = [];
+    const wvWithAdd = makeMockWebView();
+    wvWithAdd.postMessageWithAdditionalObjects = (msg, objs) => {
+      additionalCalls.push({ msg, objs });
+    };
+    const backendWithAdd = createPostMessageBackendProxy({ webview: wvWithAdd, targetWindow: {} });
+    const fakeFile = { name: 'external.txt' };
+    const p = backendWithAdd.resolveDroppedFilePaths([fakeFile]);
+    assert.strictEqual(additionalCalls.length, 1);
+    assert.strictEqual(additionalCalls[0].msg.method, 'resolveDroppedFilePaths');
+    assert.strictEqual(additionalCalls[0].objs[0], fakeFile);
+    wvWithAdd.emit({ id: additionalCalls[0].msg.id, ok: true, result: ['C:\\outside\\external.txt'] });
+    assert.deepStrictEqual(await p, ['C:\\outside\\external.txt']);
+    backendWithAdd.__dispose();
+
+    const wvWithoutAdd = makeMockWebView();
+    const backendWithoutAdd = createPostMessageBackendProxy({ webview: wvWithoutAdd, targetWindow: {} });
+    assert.deepStrictEqual(await backendWithoutAdd.resolveDroppedFilePaths([fakeFile]), []);
+    backendWithoutAdd.__dispose();
+  }
+
 }
 
 run().catch((err) => {

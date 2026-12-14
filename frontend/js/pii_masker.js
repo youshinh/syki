@@ -961,15 +961,20 @@
     const seenTokens = Object.create(null);
     let restoredCount = 0;
 
-    // Build flexible matchers per token so minor LLM formatting drift (spaces, casing, single brackets) still restores.
+    // Build flexible matchers per token so minor LLM formatting drift (spaces, casing, single/fullwidth brackets, escaped underscores) still restores.
     const innerToToken = Object.create(null);
     const flexPatterns = [];
     for (let i = 0; i < tokens.length; i++) {
       const tok = tokens[i];
-      const inner = tok.replace(/^\[+/, '').replace(/\]+$/, '').trim();
+      const isBracketed = tok.startsWith('[') && tok.endsWith(']');
+      const inner = isBracketed ? tok.replace(/^\[+/, '').replace(/\]+$/, '').trim() : '';
       if (inner) {
         innerToToken[inner.toUpperCase()] = tok;
-        flexPatterns.push('\\[\\[?\\s*' + escapeRegExp(inner) + '\\s*\\]\\]?');
+        const innerPattern = escapeRegExp(inner).replace(/_/g, '\\\\?_');
+        const isStructuredCode = /^[A-Z]{2,}_[A-Z0-9]+$/i.test(inner);
+        const openBracket = isStructuredCode ? '(?:\\[\\[?|［［?|【|（)' : '(?:\\[\\[?|［［?|【)';
+        const closeBracket = isStructuredCode ? '(?:\\]\\]?|］］?|】|）)' : '(?:\\]\\]?|］］?|】)';
+        flexPatterns.push(openBracket + '\\s*' + innerPattern + '\\s*' + closeBracket);
       } else {
         flexPatterns.push(escapeRegExp(tok));
       }
@@ -982,7 +987,12 @@
         restoredCount += 1;
         return tokenToOriginal[matched];
       }
-      const normInner = matched.replace(/^\[+/, '').replace(/\]+$/, '').trim().toUpperCase();
+      const normInner = matched
+        .replace(/^(?:\[+|［+|【|（)/, '')
+        .replace(/(?:\]+|］+|】|）)$/, '')
+        .replace(/\\_/g, '_')
+        .trim()
+        .toUpperCase();
       const canonical = innerToToken[normInner];
       if (canonical && Object.prototype.hasOwnProperty.call(tokenToOriginal, canonical)) {
         seenTokens[canonical] = true;
