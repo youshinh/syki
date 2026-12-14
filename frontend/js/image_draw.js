@@ -5,6 +5,14 @@
 
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const PALETTE = ['#ef4444', '#3b82f6', '#eab308', '#22c55e', '#111827', '#ffffff'];
+  const PALETTE_COLOR_KEYS = {
+    '#ef4444': 'imgDrawColorRed',
+    '#3b82f6': 'imgDrawColorBlue',
+    '#eab308': 'imgDrawColorYellow',
+    '#22c55e': 'imgDrawColorGreen',
+    '#111827': 'imgDrawColorBlack',
+    '#ffffff': 'imgDrawColorWhite'
+  };
   const WIDTHS = [2, 4, 6, 8, 12];
   const ALLOWED_DRAW_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico']);
   const activeControllers = new Set();
@@ -566,7 +574,7 @@
       '.img-draw-retry-btn:hover{background:var(--rose-25,rgba(224,108,117,0.25));}',
       '.img-draw-retry-btn:disabled{opacity:0.5;cursor:default;}',
       '.img-draw-sep{width:1px;height:18px;background:var(--border-color);margin:0 2px;}',
-      '.img-draw-group{display:inline-flex;align-items:center;gap:3px;}',
+      '.img-draw-group{display:inline-flex;align-items:center;gap:4px;}',
       '.img-draw-swatch{position:relative;width:var(--target-min,24px);height:var(--target-min,24px);min-width:var(--target-min,24px);min-height:var(--target-min,24px);border-radius:50%;border:1.5px solid var(--border-button);padding:0;cursor:pointer;background:transparent;box-sizing:border-box;}',
       '.img-draw-swatch.active{outline:2px solid var(--accent-color);outline-offset:1px;}',
       '.img-draw-swatch.is-transparent{background:#ffffff;overflow:hidden;}',
@@ -886,13 +894,24 @@
               : (sel.type === 'line' || sel.type === 'arrow')
                 ? [['start', sel.x1, sel.y1], ['end', sel.x2, sel.y2]]
                 : [];
+            const d = naturalDims();
+            const rect = typeof svg.getBoundingClientRect === 'function' ? svg.getBoundingClientRect() : null;
+            const scaleX = rect && rect.width > 0 ? (d.w / rect.width) : 1;
+            const scaleY = rect && rect.height > 0 ? (d.h / rect.height) : scaleX;
+            const hitR = Math.max(12, Math.ceil(12 * Math.max(scaleX, scaleY, 1)));
             for (let h = 0; h < handles.length; h++) {
               const hh = handles[h];
               const hEl = svgEl('circle', {
                 cx: hh[1], cy: hh[2], r: 5,
                 fill: 'var(--sheet)', stroke: 'var(--accent-color)', 'stroke-width': 2,
-                'data-handle': hh[0], style: 'cursor:pointer'
+                'pointer-events': 'none'
               });
+              svg.appendChild(svgEl('circle', {
+                cx: hh[1], cy: hh[2], r: hitR,
+                class: 'img-draw-handle-hit',
+                fill: 'transparent', stroke: 'none',
+                'data-handle': hh[0], style: 'cursor:pointer'
+              }));
               svg.appendChild(hEl);
               svgRefs.handles.push({ name: hh[0], el: hEl });
             }
@@ -1054,6 +1073,7 @@
         const ta = document.createElement('textarea');
         ta.className = 'img-draw-text-editor';
         ta.placeholder = t('imgDrawTextPlaceholder');
+        ta.setAttribute('aria-label', t('imgDrawTextInput'));
         const fs = isExisting ? (shapeOrPos.fontSize || 18) : Math.max(14, state.strokeWidth * 4 + 8);
         ta.style.fontSize = Math.max(12, fs * sy) + 'px';
         ta.style.color = isExisting ? shapeOrPos.stroke : state.stroke;
@@ -1126,6 +1146,8 @@
 
         const bar = document.createElement('div');
         bar.className = 'img-draw-bar';
+        bar.setAttribute('role', 'toolbar');
+        bar.setAttribute('aria-label', t('imgDrawToolbar'));
 
         const toolDefs = [
           ['select', 'imgDrawSelect'],
@@ -1138,6 +1160,8 @@
         ];
         const toolGroup = document.createElement('div');
         toolGroup.className = 'img-draw-group';
+        toolGroup.setAttribute('role', 'group');
+        toolGroup.setAttribute('aria-label', t('imgDrawTools'));
         const toolBtns = {};
         toolDefs.forEach(([id, key]) => {
           const b = document.createElement('button');
@@ -1156,13 +1180,16 @@
         });
         bar.appendChild(toolGroup);
 
-        const sep1 = document.createElement('span'); sep1.className = 'img-draw-sep'; bar.appendChild(sep1);
+        const sep1 = document.createElement('span'); sep1.className = 'img-draw-sep'; sep1.setAttribute('aria-hidden', 'true'); bar.appendChild(sep1);
 
         // Stroke color group (icon + swatches + native color input)
         const strokeGroup = document.createElement('div');
         strokeGroup.className = 'img-draw-group';
+        strokeGroup.setAttribute('role', 'group');
+        strokeGroup.setAttribute('aria-label', t('imgDrawStroke'));
         const strokeIcon = document.createElement('span');
         strokeIcon.title = t('imgDrawStroke');
+        strokeIcon.setAttribute('aria-hidden', 'true');
         strokeIcon.style.display = 'inline-flex';
         strokeIcon.style.color = 'var(--text-muted,#a1a1aa)';
         strokeIcon.innerHTML = iconSvg('stroke', 14);
@@ -1172,7 +1199,10 @@
           sw.type = 'button';
           sw.className = 'img-draw-swatch';
           sw.style.background = c;
-          sw.title = t('imgDrawStroke');
+          const colorName = PALETTE_COLOR_KEYS[c] ? t(PALETTE_COLOR_KEYS[c]) : c;
+          const swLabel = t('imgDrawStroke') + ': ' + colorName;
+          sw.title = swLabel;
+          sw.setAttribute('aria-label', swLabel);
           sw.addEventListener('click', () => applyStyle({ stroke: c }));
           strokeGroup.appendChild(sw);
           return [c, sw];
@@ -1180,19 +1210,24 @@
         const strokeInput = document.createElement('input');
         strokeInput.type = 'color';
         strokeInput.className = 'img-draw-color-input';
-        strokeInput.title = t('imgDrawStroke');
+        const strokeCustomLabel = t('imgDrawStrokeCustom');
+        strokeInput.title = strokeCustomLabel;
+        strokeInput.setAttribute('aria-label', strokeCustomLabel);
         strokeInput.value = state.stroke;
         strokeInput.addEventListener('input', () => applyStyle({ stroke: strokeInput.value }));
         strokeGroup.appendChild(strokeInput);
         bar.appendChild(strokeGroup);
 
-        const sep2 = document.createElement('span'); sep2.className = 'img-draw-sep'; bar.appendChild(sep2);
+        const sep2 = document.createElement('span'); sep2.className = 'img-draw-sep'; sep2.setAttribute('aria-hidden', 'true'); bar.appendChild(sep2);
 
         // Fill color group (icon + transparent swatch + swatches + native color input)
         const fillGroup = document.createElement('div');
         fillGroup.className = 'img-draw-group';
+        fillGroup.setAttribute('role', 'group');
+        fillGroup.setAttribute('aria-label', t('imgDrawFill'));
         const fillIcon = document.createElement('span');
         fillIcon.title = t('imgDrawFill');
+        fillIcon.setAttribute('aria-hidden', 'true');
         fillIcon.style.display = 'inline-flex';
         fillIcon.style.color = 'var(--text-muted,#a1a1aa)';
         fillIcon.innerHTML = iconSvg('fill', 14);
@@ -1200,7 +1235,9 @@
         const transpSw = document.createElement('button');
         transpSw.type = 'button';
         transpSw.className = 'img-draw-swatch is-transparent';
-        transpSw.title = t('imgDrawTransparent');
+        const transpLabel = t('imgDrawFill') + ': ' + t('imgDrawTransparent');
+        transpSw.title = transpLabel;
+        transpSw.setAttribute('aria-label', transpLabel);
         transpSw.addEventListener('click', () => applyStyle({ fill: 'transparent' }));
         fillGroup.appendChild(transpSw);
         const fillSwatches = PALETTE.slice(0, 4).map(c => {
@@ -1208,7 +1245,10 @@
           sw.type = 'button';
           sw.className = 'img-draw-swatch';
           sw.style.background = c;
-          sw.title = t('imgDrawFill');
+          const colorName = PALETTE_COLOR_KEYS[c] ? t(PALETTE_COLOR_KEYS[c]) : c;
+          const swLabel = t('imgDrawFill') + ': ' + colorName;
+          sw.title = swLabel;
+          sw.setAttribute('aria-label', swLabel);
           sw.addEventListener('click', () => applyStyle({ fill: c }));
           fillGroup.appendChild(sw);
           return [c, sw];
@@ -1216,21 +1256,27 @@
         const fillInput = document.createElement('input');
         fillInput.type = 'color';
         fillInput.className = 'img-draw-color-input';
-        fillInput.title = t('imgDrawFill');
+        const fillCustomLabel = t('imgDrawFillCustom');
+        fillInput.title = fillCustomLabel;
+        fillInput.setAttribute('aria-label', fillCustomLabel);
         fillInput.addEventListener('input', () => applyStyle({ fill: fillInput.value }));
         fillGroup.appendChild(fillInput);
         bar.appendChild(fillGroup);
 
-        const sep3 = document.createElement('span'); sep3.className = 'img-draw-sep'; bar.appendChild(sep3);
+        const sep3 = document.createElement('span'); sep3.className = 'img-draw-sep'; sep3.setAttribute('aria-hidden', 'true'); bar.appendChild(sep3);
 
         // Stroke width visual dots
         const widthGroup = document.createElement('div');
         widthGroup.className = 'img-draw-group';
+        widthGroup.setAttribute('role', 'group');
+        widthGroup.setAttribute('aria-label', t('imgDrawWidth'));
         const widthBtns = WIDTHS.map(w => {
           const wb = document.createElement('button');
           wb.type = 'button';
           wb.className = 'img-draw-wbtn';
-          wb.title = t('imgDrawWidth') + ' (' + w + 'px)';
+          const widthLabel = t('imgDrawWidth') + ' (' + w + 'px)';
+          wb.title = widthLabel;
+          wb.setAttribute('aria-label', widthLabel);
           const dotSize = Math.min(14, Math.max(4, w + 2));
           wb.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="' + (dotSize / 2) + '" fill="currentColor"></circle></svg>';
           wb.addEventListener('click', () => applyStyle({ strokeWidth: w }));
@@ -1239,10 +1285,12 @@
         });
         bar.appendChild(widthGroup);
 
-        const sep4 = document.createElement('span'); sep4.className = 'img-draw-sep'; bar.appendChild(sep4);
+        const sep4 = document.createElement('span'); sep4.className = 'img-draw-sep'; sep4.setAttribute('aria-hidden', 'true'); bar.appendChild(sep4);
 
         const actGroup = document.createElement('div');
         actGroup.className = 'img-draw-group';
+        actGroup.setAttribute('role', 'group');
+        actGroup.setAttribute('aria-label', t('imgDrawActions'));
         const btnUndo = mkActionBtn('undo', 'imgDrawUndo', () => {
           state.shapes = state.history.undo();
           state.selectedId = null;
@@ -1326,14 +1374,20 @@
           updateToolbarState();
         }
 
+        function setPressed(btn, active) {
+          const isActive = !!active;
+          btn.classList.toggle('active', isActive);
+          btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+        }
+
         updateToolbarState = () => {
-          Object.keys(toolBtns).forEach(k => toolBtns[k].classList.toggle('active', state.tool === k));
-          strokeSwatches.forEach(([c, sw]) => sw.classList.toggle('active', state.stroke.toLowerCase() === c.toLowerCase()));
+          Object.keys(toolBtns).forEach(k => setPressed(toolBtns[k], state.tool === k));
+          strokeSwatches.forEach(([c, sw]) => setPressed(sw, state.stroke.toLowerCase() === c.toLowerCase()));
           if (/^#[0-9a-f]{6}$/i.test(state.stroke)) strokeInput.value = state.stroke;
-          transpSw.classList.toggle('active', state.fill === 'transparent');
-          fillSwatches.forEach(([c, sw]) => sw.classList.toggle('active', state.fill.toLowerCase() === c.toLowerCase()));
+          setPressed(transpSw, state.fill === 'transparent');
+          fillSwatches.forEach(([c, sw]) => setPressed(sw, state.fill.toLowerCase() === c.toLowerCase()));
           if (/^#[0-9a-f]{6}$/i.test(state.fill)) fillInput.value = state.fill;
-          widthBtns.forEach(([w, wb]) => wb.classList.toggle('active', state.strokeWidth === w));
+          widthBtns.forEach(([w, wb]) => setPressed(wb, state.strokeWidth === w));
           btnUndo.disabled = !state.history.canUndo();
           btnRedo.disabled = !state.history.canRedo();
           btnDel.disabled = !state.selectedId;
