@@ -104,7 +104,13 @@
     en: { recording: 'Recording...', transcribing: 'Transcribing...', failed: 'Transcription failed:', retry: 'Retry', keep: 'Save audio', discard: 'Discard' }
   };
 
-  function anchorWords(lang) { return ANCHOR_WORDS[lang] || ANCHOR_WORDS[getUILang()]; }
+  function anchorWords(lang) {
+    if (ANCHOR_WORDS[lang]) return ANCHOR_WORDS[lang];
+    const uiLang = global.SykiI18n
+      ? global.SykiI18n.getUILang({ doc: global.document, defaultLang: 'ja' })
+      : ((global.document && global.document.documentElement && global.document.documentElement.lang === 'en') ? 'en' : 'ja');
+    return ANCHOR_WORDS[uiLang];
+  }
 
   function buildRecordingAnchor(id, lang) { return `⦅${anchorWords(lang).recording} [id:${id}]⦆`; }
   function buildStreamingAnchor(id, partial, lang) {
@@ -312,13 +318,6 @@
 
   // ---- i18n / toast (falls back to a built-in JA/EN table when bridge.t doesn't know the key) --
 
-  function getUILang() {
-    try {
-      if (global.document && global.document.documentElement && global.document.documentElement.lang === 'en') return 'en';
-    } catch (e) { /* ignore */ }
-    return 'ja';
-  }
-
   function tr(bridge, key, params) {
     try {
       if (bridge && typeof bridge.t === 'function') {
@@ -326,10 +325,19 @@
         if (v && v !== key) return v;
       }
     } catch (e) { /* ignore, fall back below */ }
-    const lang = getUILang();
+    const i18n = global.SykiI18n;
+    if (i18n && typeof i18n.translate === 'function') {
+      return i18n.translate(key, {
+        doc: global.document,
+        defaultLang: 'ja',
+        params: params,
+        fallbackTable: I18N_FALLBACK
+      });
+    }
+    const lang = (global.document && global.document.documentElement && global.document.documentElement.lang === 'en') ? 'en' : 'ja';
     let text = (I18N_FALLBACK[lang] && I18N_FALLBACK[lang][key]) || I18N_FALLBACK.ja[key] || key;
     if (params) {
-      Object.keys(params).forEach((k) => { text = text.replace(new RegExp('\\{' + k + '\\}', 'g'), params[k]); });
+      Object.keys(params).forEach((k) => { text = text.split('{' + k + '}').join(String(params[k])); });
     }
     return text;
   }
@@ -716,21 +724,6 @@
     } catch (e) { /* silence auto-stop is best effort; manual stop / ESC still work */ }
   }
 
-  function blobToBase64(blob) {
-    return new Promise((resolve, reject) => {
-      try {
-        const reader = new global.FileReader();
-        reader.onerror = () => reject(reader.error || new Error('read failed'));
-        reader.onload = () => {
-          const result = String(reader.result || '');
-          const idx = result.indexOf(',');
-          resolve(idx >= 0 ? result.slice(idx + 1) : result);
-        };
-        reader.readAsDataURL(blob);
-      } catch (e) { reject(e); }
-    });
-  }
-
   // The rendered preview hides the editor; recording into it would insert text nobody can see.
   function editorIsVisible(bridge) {
     return !(bridge && typeof bridge.isEditorVisible === 'function' && !bridge.isEditorVisible());
@@ -1104,7 +1097,10 @@
         toast(bridge, 'voiceTranscribeUnavailable');
         return;
       }
-      blobToBase64(blob).then((base64) => {
+      const sykiBlob = global.SykiBlob || (typeof require === 'function' ? require('./blob_base64.js') : null);
+      (sykiBlob && typeof sykiBlob.blobToBase64 === 'function'
+        ? sykiBlob.blobToBase64(blob, global.FileReader)
+        : Promise.reject(new Error('SykiBlob.blobToBase64 is unavailable'))).then((base64) => {
         rememberInflight(oldId, { tabId: tabId, base64: base64, mimeType: oldMime, timer: null, timedOut: false });
         sendForTranscription(oldId, inflight.get(oldId), cfg);
       }).catch(() => {
@@ -1251,7 +1247,10 @@
     }
 
     const cfg = resolveVoiceConfig(bridge.getConfig ? bridge.getConfig() : {});
-    blobToBase64(blob).then((base64) => {
+    const sykiBlob = global.SykiBlob || (typeof require === 'function' ? require('./blob_base64.js') : null);
+    (sykiBlob && typeof sykiBlob.blobToBase64 === 'function'
+      ? sykiBlob.blobToBase64(blob, global.FileReader)
+      : Promise.reject(new Error('SykiBlob.blobToBase64 is unavailable'))).then((base64) => {
       rememberInflight(id, { tabId: tabId, base64: base64, mimeType: mimeType, timer: null, timedOut: false });
       sendForTranscription(id, inflight.get(id), cfg);
     }).catch(() => {

@@ -295,7 +295,14 @@
       let b64;
       try {
         const blob = new (deps.Blob || win.Blob)(a.chunks, { type: a.mime });
-        b64 = await (deps.blobToBase64 ? deps.blobToBase64(blob) : blobToBase64(blob));
+        const encodeBlob = deps.blobToBase64 || ((b) => {
+          const sb = win.SykiBlob || global.SykiBlob || (typeof require === 'function' ? require('./blob_base64.js') : null);
+          if (!sb || typeof sb.blobToBase64 !== 'function') {
+            return Promise.reject(new Error('SykiBlob.blobToBase64 is unavailable'));
+          }
+          return sb.blobToBase64(b, win.FileReader);
+        });
+        b64 = await encodeBlob(blob);
       } catch (e) {
         if (active === a) finish(a.id, t('barVoiceFailed', { error: String((e && e.message) || e) }), 'error');
         return;
@@ -314,18 +321,6 @@
       } catch (e) {
         finish(a.id, t('barVoiceFailed', { error: String((e && e.message) || e) }), 'error');
       }
-    }
-
-    function blobToBase64(blob) {
-      return new Promise((resolve, reject) => {
-        const reader = new win.FileReader();
-        reader.onerror = () => reject(reader.error || new Error('read failed'));
-        reader.onload = () => {
-          const s = String(reader.result || '');
-          resolve(s.slice(s.indexOf(',') + 1));
-        };
-        reader.readAsDataURL(blob);
-      });
     }
 
     function toggle(id) {

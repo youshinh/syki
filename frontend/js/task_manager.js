@@ -14,18 +14,6 @@
 
   const COMPLETION_BADGE_MS = 4000;
 
-  // Least-invasive language detection:
-  // app.js's applyLanguage() sets document.documentElement.lang, so read that
-  // instead of reaching into app.js's private `config` closure variable.
-  function getUILang() {
-    try {
-      if (typeof document !== 'undefined' && document.documentElement && document.documentElement.lang === 'en') {
-        return 'en';
-      }
-    } catch (e) { /* ignore */ }
-    return 'ja';
-  }
-
   // 'Alt' on Windows/Linux, 'Option' on macOS (platform.js loads before this
   // file in index.html). Falls back to 'Alt' when platform.js hasn't run, e.g.
   // this file required standalone under the Node unit tests.
@@ -61,19 +49,18 @@
   };
 
   function tt(key, params) {
-    let text;
-    try {
-      const lang = getUILang();
-      if (typeof I18N !== 'undefined' && I18N[lang] && I18N[lang][key] !== undefined) {
-        text = I18N[lang][key];
-      }
-    } catch (e) { /* ignore, fall back below */ }
-    if (text === undefined) {
-      text = TASK_I18N_FALLBACK_JA[key] || key;
+    const i18n = global.SykiI18n;
+    if (i18n && typeof i18n.translate === 'function') {
+      return i18n.translate(key, {
+        defaultLang: 'ja',
+        params: params,
+        fallbackTable: TASK_I18N_FALLBACK_JA
+      });
     }
+    let text = TASK_I18N_FALLBACK_JA[key] || key;
     if (params) {
       Object.keys(params).forEach((k) => {
-        text = text.replace(new RegExp('\\{' + k + '\\}', 'g'), params[k]);
+        text = text.split('{' + k + '}').join(String(params[k]));
       });
     }
     return text;
