@@ -179,17 +179,77 @@
   }
 }
 
-/* Pending Voice Recovery Bar (AAA) */
-.voice-recovery-bar {
-  position: fixed;
-  top: 40%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  width: min(640px, calc(100% - 32px));
+/* Non-modal Inline Voice Setup / Warning Banner */
+.voice-inline-banner {
+  position: absolute;
+  top: var(--ov-top);
+  left: 0;
+  right: 0;
   z-index: var(--z-floating);
   display: flex;
   align-items: center;
-  padding: 8px 14px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 7px 14px;
+  background: var(--bg-modal);
+  border-bottom: 1px solid var(--amber-40);
+  color: var(--text-main);
+  font-size: 12px;
+  box-shadow: var(--panel-shadow);
+}
+
+.voice-inline-banner.is-error {
+  border-bottom-color: var(--red-50);
+}
+
+.voice-inline-banner-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
+.voice-inline-banner-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--crimson);
+  flex-shrink: 0;
+}
+
+.voice-inline-banner-text {
+  color: var(--text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.voice-inline-banner-meta {
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.voice-inline-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* Pending Voice Recovery Bar (AAA) */
+.voice-recovery-bar {
+  position: fixed;
+  top: calc(var(--ov-top) + 46px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(720px, calc(100% - 32px));
+  z-index: var(--z-floating);
+  display: flex;
+  align-items: center;
+  padding: 10px 14px;
   background: var(--bg-modal);
   border: 1px solid var(--accent-color);
   border-radius: 8px;
@@ -201,8 +261,9 @@
 .voice-recovery-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   width: 100%;
-  gap: 12px;
+  gap: 10px 12px;
 }
 
 .voice-recovery-icon {
@@ -213,8 +274,15 @@
   flex-shrink: 0;
 }
 
+.voice-recovery-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
 .voice-recovery-text {
-  flex: 1;
   font-size: 13px;
   color: var(--text-main);
   white-space: nowrap;
@@ -222,11 +290,58 @@
   text-overflow: ellipsis;
 }
 
+.voice-recovery-progress-wrap {
+  width: 100%;
+}
+
+.voice-recovery-progress {
+  width: 100%;
+  height: 5px;
+  border: none;
+  border-radius: 999px;
+  overflow: hidden;
+  accent-color: var(--accent-color);
+  background: var(--veil-07);
+}
+
 .voice-recovery-actions {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
+}
+
+/* Floating Dictation / Meeting Transcription Rescue Pill */
+.voice-rescue-pill {
+  position: fixed;
+  right: 16px;
+  bottom: calc(var(--ov-bottom, 28px) + 14px);
+  z-index: var(--z-floating);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: min(560px, calc(100% - 32px));
+  padding: 7px 12px;
+  background: var(--bg-modal);
+  color: var(--text-main);
+  border: 1px solid var(--red-50);
+  border-radius: 8px;
+  font-size: 12px;
+  box-shadow: var(--panel-shadow);
+}
+
+.voice-rescue-pill-label {
+  font-weight: 500;
+  color: var(--text-main);
+  margin-right: 4px;
+}
+
+.voice-rescue-pill-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .btn-recovery-primary {

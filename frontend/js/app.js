@@ -1042,6 +1042,7 @@
   // Custom In-App Confirm Dialog (lazy — hydrated on first open)
   const getConfirmModal = () => document.getElementById('confirm-modal');
   const getConfirmModalMessage = () => document.getElementById('confirm-modal-message');
+  const getConfirmModalDiff = () => document.getElementById('confirm-modal-diff');
   const getConfirmModalSave = () => document.getElementById('confirm-modal-save');
   const getConfirmModalDontSave = () => document.getElementById('confirm-modal-dontsave');
   const getConfirmModalOk = () => document.getElementById('confirm-modal-ok');
@@ -1090,6 +1091,7 @@
     const els = {
       modal: getConfirmModal(),
       message: getConfirmModalMessage(),
+      diff: getConfirmModalDiff(),
       save: getConfirmModalSave(),
       dontSave: getConfirmModalDontSave(),
       ok: getConfirmModalOk(),
@@ -1111,6 +1113,10 @@
         settled = true;
         els.modal.classList.add('hidden');
         els.message.style.whiteSpace = '';
+        if (els.diff) {
+          els.diff.classList.add('hidden');
+          els.diff.textContent = '';
+        }
         if (onCleanup) onCleanup(els);
         [els.save, els.dontSave, els.ok, els.cancel, els.close].forEach((el) => {
           if (el) el.onclick = null;
@@ -3121,9 +3127,13 @@
     tab.closePrompt = true;
     let outcome = 'cancel';
     try {
-      const action = await confirmSaveDialog(tab.title);
-      if (action === 'dontsave') outcome = 'discard';
-      else if (action === 'save' && (await saveTab(tab, false))) outcome = 'saved';
+      if (tab.diskConflict && tab.path) {
+        if (await saveTab(tab, false)) outcome = 'saved';
+      } else {
+        const action = await confirmSaveDialog(tab.title);
+        if (action === 'dontsave') outcome = 'discard';
+        else if (action === 'save' && (await saveTab(tab, false))) outcome = 'saved';
+      }
     } finally {
       if (owner) {
         tab.closePrompt = false;
@@ -3274,6 +3284,43 @@
     updateLLMIndicator();
   }
 
+  function recordClosedTabHistoryAndRecent(tab, discarded) {
+    if (!tab) return;
+    const skipClosedHistory = isEmptyDefaultScratchTab(tab) || (!tab.path && (tab.isDirty || discarded));
+    if (!skipClosedHistory && window.TabStrip && typeof window.TabStrip.pushClosedTab === 'function') {
+      if (tab.path) {
+        closedTabs = window.TabStrip.pushClosedTab(closedTabs, {
+          path: tab.path,
+          title: tab.title,
+          encoding: tab.encoding,
+          cursorPos: tab.cursorPos,
+          closedAt: Date.now()
+        });
+      } else {
+        closedTabs = window.TabStrip.pushClosedTab(closedTabs, {
+          path: '',
+          title: tab.title,
+          content: persistedContent(tab),
+          encoding: tab.encoding,
+          cursorPos: tab.cursorPos,
+          closedAt: Date.now()
+        });
+      }
+    }
+    if (tab.path) {
+      trackRecentFile(tab);
+    }
+  }
+
+  function cleanupClosedTabResources(tabId) {
+    if (tabUndoHistory) tabUndoHistory.deleteTab(tabId);
+    settleRequestsOfClosedTab(tabId);
+    if (rpcAutoSaveTimers) {
+      clearTimeout(rpcAutoSaveTimers.get(tabId));
+      rpcAutoSaveTimers.delete(tabId);
+    }
+  }
+
   // Takes a tab out without asking anything (closeTab asks; the RPC tab.close decides for itself). The index is
   // looked up now, not before a dialog: tabs may have come and gone while the prompt was open.
   function removeTab(tabId, opts) {
@@ -3294,39 +3341,11 @@
         tab.content = editorSecondary.value;
         tab.cursorPos = editorSecondary.selectionStart;
       }
-      const skipClosedHistory = isEmptyDefaultScratchTab(tab) || (!tab.path && (tab.isDirty || (opts && opts.discarded)));
-      if (!skipClosedHistory && window.TabStrip && typeof window.TabStrip.pushClosedTab === 'function') {
-        if (tab.path) {
-          closedTabs = window.TabStrip.pushClosedTab(closedTabs, {
-            path: tab.path,
-            title: tab.title,
-            encoding: tab.encoding,
-            cursorPos: tab.cursorPos,
-            closedAt: Date.now()
-          });
-        } else {
-          closedTabs = window.TabStrip.pushClosedTab(closedTabs, {
-            path: '',
-            title: tab.title,
-            content: persistedContent(tab),
-            encoding: tab.encoding,
-            cursorPos: tab.cursorPos,
-            closedAt: Date.now()
-          });
-        }
-      }
-      if (tab.path) {
-        trackRecentFile(tab);
-      }
+      recordClosedTabHistoryAndRecent(tab, !!(opts && opts.discarded));
     }
 
     tabs.splice(tabIndex, 1);
-    if (tabUndoHistory) tabUndoHistory.deleteTab(tabId);
-    settleRequestsOfClosedTab(tabId);
-    if (rpcAutoSaveTimers) {
-      clearTimeout(rpcAutoSaveTimers.get(tabId));
-      rpcAutoSaveTimers.delete(tabId);
-    }
+    cleanupClosedTabResources(tabId);
     if (isSplitMode && secondaryTabId === tabId) {
       const remaining = tabs.filter(t => t.id !== tabId);
       if (remaining.length > 0) {
@@ -3346,6 +3365,124 @@
       saveSessionDebounced();
     }
     scheduleMemoryTrim(1000);
+  }
+
+  // Closes multiple tabs in one state and DOM pass after resolving any unsaved-change prompts sequentially.
+  async function closeTabsBatch(tabIds) {
+    if (!Array.isArray(tabIds) || tabIds.length === 0) return 0;
+
+    const seen = new Set();
+    const uniqueIds = [];
+    for (let i = 0; i < tabIds.length; i++) {
+      const id = tabIds[i];
+      if (!seen.has(id)) {
+        seen.add(id);
+        uniqueIds.push(id);
+      }
+    }
+
+    const confirmed = [];
+    for (let i = 0; i < uniqueIds.length; i++) {
+      const tabId = uniqueIds[i];
+      const tab = getTab(tabId);
+      if (!tab) continue;
+
+      let discarded = false;
+      if (tab.isDirty) {
+        const outcome = await askToSaveBeforeClosing(tab);
+        if (outcome === 'cancel') {
+          continue;
+        }
+        if (outcome === 'discard') discarded = true;
+      }
+      confirmed.push({ id: tabId, discarded });
+    }
+
+    if (confirmed.length === 0) return 0;
+
+    flushActiveImageDrawings(previewPane);
+    if (isSplitMode && secondaryViewMode === 'preview') {
+      flushActiveImageDrawings(secondaryPreviewPane);
+    }
+
+    // Re-validate against live `tabs` after async dialogs: tabs may have opened or closed while prompts were up.
+    const toRemove = [];
+    const removeSet = new Set();
+    for (let i = 0; i < confirmed.length; i++) {
+      const item = confirmed[i];
+      const tab = getTab(item.id);
+      if (!tab || removeSet.has(tab.id)) continue;
+      removeSet.add(tab.id);
+      toRemove.push({ tab, discarded: item.discarded });
+    }
+
+    if (toRemove.length === 0) return 0;
+
+    // Snapshot active primary and secondary editor text/cursor before mutating `tabs`.
+    const activeTab = getTab(activeTabId);
+    if (activeTab && editorEl) {
+      activeTab.content = editorEl.value;
+      activeTab.cursorPos = editorEl.selectionStart;
+    }
+    if (isSplitMode && secondaryTabId && editorSecondary && secondaryViewMode === 'editor') {
+      const secTab = getTab(secondaryTabId);
+      if (secTab && secTab !== activeTab) {
+        secTab.content = editorSecondary.value;
+        secTab.cursorPos = editorSecondary.selectionStart;
+      }
+    }
+
+    const prevActiveIndex = tabs.findIndex(t => t.id === activeTabId);
+    const activeRemoved = prevActiveIndex !== -1 && removeSet.has(activeTabId);
+    let survivedBeforeActive = 0;
+    if (activeRemoved) {
+      for (let i = 0; i < prevActiveIndex; i++) {
+        if (!removeSet.has(tabs[i].id)) survivedBeforeActive++;
+      }
+    }
+    const secondaryRemoved = isSplitMode && !!secondaryTabId && removeSet.has(secondaryTabId);
+
+    for (let i = 0; i < toRemove.length; i++) {
+      recordClosedTabHistoryAndRecent(toRemove[i].tab, toRemove[i].discarded);
+    }
+
+    // Remove all confirmed tabs in a single pass.
+    let writeIdx = 0;
+    for (let i = 0; i < tabs.length; i++) {
+      if (!removeSet.has(tabs[i].id)) {
+        tabs[writeIdx++] = tabs[i];
+      }
+    }
+    tabs.length = writeIdx;
+
+    for (let i = 0; i < toRemove.length; i++) {
+      cleanupClosedTabResources(toRemove[i].tab.id);
+    }
+
+    if (tabs.length === 0) {
+      if (isSplitMode && (secondaryRemoved || !getTab(secondaryTabId))) {
+        secondaryTabId = null;
+        closeSecondaryPane();
+      }
+      createTab();
+    } else if (activeRemoved) {
+      if (isSplitMode && secondaryRemoved && secondaryViewMode !== 'preview') {
+        secondaryTabId = tabs[0].id;
+        updateSecondaryPane();
+      }
+      const nextIndex = Math.min(tabs.length - 1, Math.max(0, survivedBeforeActive - 1));
+      selectTab(tabs[nextIndex].id);
+    } else {
+      if (isSplitMode && secondaryRemoved) {
+        secondaryTabId = tabs[0].id;
+        updateSecondaryPane();
+      }
+      renderTabs();
+      saveSessionDebounced();
+    }
+
+    scheduleMemoryTrim(1000);
+    return toRemove.length;
   }
 
   function getTab(tabId) {
@@ -3593,12 +3730,20 @@
         v.warnEl = null;
       } else {
         if (!v.warnEl) {
-          v.warnEl = document.createElement('span');
+          v.warnEl = document.createElement('button');
+          v.warnEl.type = 'button';
           v.warnEl.className = 'tab-conflict-mark';
           v.warnEl.textContent = '!';
-          hostEl.appendChild(v.warnEl);
+          v.warnEl.onclick = (e) => {
+            if (e) e.stopPropagation();
+            if (e && e.detail !== 0) return;
+            const current = getTab(tab.id);
+            if (current) saveTab(current, false);
+          };
+          el.insertBefore(v.warnEl, v.closeEl || null);
         }
         v.warnEl.title = warnTitle;
+        v.warnEl.setAttribute('aria-label', warnTitle);
       }
       v.warnTitle = warnTitle;
     }
@@ -3640,7 +3785,7 @@
     });
     el.addEventListener('pointerdown', (e) => onTabPointerDown(e, el, id, strip));
     el.addEventListener('dblclick', (e) => {
-      if (e.target && e.target.closest && e.target.closest('.tab-close')) return;
+      if (e.target && e.target.closest && e.target.closest('.tab-close, .tab-conflict-mark')) return;
       const targetTab = getTab(id);
       if (targetTab) {
         saveTabNow(targetTab, true);
@@ -3773,7 +3918,7 @@
       e.stopPropagation();
       const tab = getTab(tabId);
       if (tab) {
-        saveTabNow(tab, false);
+        saveTab(tab, false);
       }
       return;
     }
@@ -6609,9 +6754,9 @@
 
   // The text that replaces a task's anchor: the caller's wrapper (a throwing wrapper falls back to the plain text).
   // A failure is always one line: providers answer with multi-line JSON.
-  function llmTaskReplacement(info, cleanedResult, errorText) {
+  function llmTaskReplacement(info, cleanedResult, errorText, cfg) {
     if (errorText && info.restoreOnError) return info.cancelReplacement || '';
-    const message = errorText ? plainLlmError(errorText) : '';
+    const message = errorText ? plainLlmError(errorText, cfg) : '';
     const fallback = errorText ? `[${t('llmError')}${message}]` : cleanedResult;
     const wrap = errorText ? info.wrapError : info.wrapResult;
     if (typeof wrap !== 'function') return fallback;
@@ -6862,16 +7007,136 @@
     return { message: msg || t('errCodeUnknown'), code: (err && err.code) || '', detail: '' };
   }
 
-  function showPiiFailClosedNotice(err) {
+  function buildPiiCategorySummary(mappings, hitCount, mode) {
+    const categories = Object.create(null);
+    let mappedTotal = 0;
+    const list = Array.isArray(mappings) ? mappings : [];
+    for (let i = 0; i < list.length; i++) {
+      const m = list[i];
+      if (!m) continue;
+      const cat = String(m.category || 'entity').trim().toLowerCase() || 'entity';
+      const c = typeof m.count === 'number' && m.count > 0 ? m.count : 1;
+      categories[cat] = (categories[cat] || 0) + c;
+      mappedTotal += c;
+    }
+    const rawTotal = typeof hitCount === 'number' && hitCount > 0 ? hitCount : mappedTotal;
+    const irreversibleCount = Math.max(0, rawTotal - mappedTotal);
+    if (irreversibleCount > 0) {
+      categories.key = (categories.key || 0) + irreversibleCount;
+    }
+    const total = mappedTotal + irreversibleCount;
+    return {
+      total,
+      categories,
+      mode: mode === 'auto' ? 'auto' : 'ask'
+    };
+  }
+
+  function formatPiiCategoryCountLabel(cat, count) {
+    const lang = (config && config.general && config.general.language) || 'en';
+    const baseLabel = (window.PiiMasker && typeof window.PiiMasker.getCategoryLabel === 'function')
+      ? window.PiiMasker.getCategoryLabel(cat, t)
+      : String(cat || 'entity');
+    if (lang === 'ja') {
+      return `${baseLabel} ${count}`;
+    }
+    if (count === 1) {
+      return `${count} ${baseLabel}`;
+    }
+    let plural = baseLabel;
+    if (baseLabel === 'Person') plural = 'People';
+    else if (baseLabel === 'Address') plural = 'Addresses';
+    else if (baseLabel === 'Sensitive') plural = 'Sensitive items';
+    else if (!baseLabel.endsWith('s')) plural = baseLabel + 's';
+    return `${count} ${plural}`;
+  }
+
+  function formatPiiCategoryBreakdown(categories) {
+    if (!categories || typeof categories !== 'object') return '';
+    const lang = (config && config.general && config.general.language) || 'en';
+    const sep = lang === 'ja' ? '、' : ', ';
+    const parts = [];
+    const keys = Object.keys(categories);
+    for (let i = 0; i < keys.length; i++) {
+      const cat = keys[i];
+      const count = Number(categories[cat]) || 0;
+      if (count > 0) {
+        parts.push(formatPiiCategoryCountLabel(cat, count));
+      }
+    }
+    return parts.join(sep);
+  }
+
+  function switchPiiConfirmModeToAsk() {
+    if (!window.PiiMasker || typeof window.localStorage === 'undefined') return;
+    const current = window.PiiMasker.loadMaskSettings(window.localStorage);
+    window.PiiMasker.saveMaskSettings(window.localStorage, {
+      enabled: current.enabled,
+      confirmMode: 'ask',
+      groups: current.groups
+    });
+    if (typeof syncPiiMaskSettingsUi === 'function') syncPiiMaskSettingsUi();
+    if (typeof showMessage === 'function') {
+      showMessage(t('piiSwitchedToAskNotice'), 3500);
+    }
+  }
+
+  function formatPiiUnmaskWarning(report, mappings) {
+    const missing = Array.isArray(report && report.missingTokens) ? report.missingTokens : [];
+    const corrupted = Array.isArray(report && report.corruptedTokens) ? report.corruptedTokens : [];
+    if (missing.length === 0 && corrupted.length === 0) return '';
+
+    const tokenToCat = Object.create(null);
+    if (Array.isArray(mappings)) {
+      for (let i = 0; i < mappings.length; i++) {
+        const m = mappings[i];
+        if (m && m.token && m.category) tokenToCat[m.token] = m.category;
+      }
+    }
+
+    const inferCat = (tok) => {
+      if (Object.prototype.hasOwnProperty.call(tokenToCat, tok)) return tokenToCat[tok];
+      if (window.PiiMasker && typeof window.PiiMasker.inferCategoryFromToken === 'function') {
+        return window.PiiMasker.inferCategoryFromToken(tok);
+      }
+      return 'entity';
+    };
+
+    const seenCats = new Set();
+    const labels = [];
+    const addToken = (tok) => {
+      const cat = inferCat(tok);
+      if (seenCats.has(cat)) return;
+      seenCats.add(cat);
+      const label = (window.PiiMasker && typeof window.PiiMasker.getCategoryLabel === 'function')
+        ? window.PiiMasker.getCategoryLabel(cat, t)
+        : cat;
+      labels.push(label);
+    };
+    missing.forEach(addToken);
+    corrupted.forEach(addToken);
+
+    const lang = (config && config.general && config.general.language) || 'en';
+    const categories = labels.join(lang === 'ja' ? '、' : ', ');
+    if (missing.length > 0 && corrupted.length > 0) {
+      return t('piiUnmaskMixedWarning', { categories });
+    }
+    if (corrupted.length > 0) {
+      return t('piiUnmaskCorruptedWarning', { categories });
+    }
+    return t('piiUnmaskMissingWarning', { categories });
+  }
+
+  function showPiiFailClosedNotice(err, opts) {
     const formatted = formatStructuredBackendError(err);
     const noticeMsg = t('piiFailClosedNotice', { reason: formatted.message });
-    if (typeof showMessage === 'function') {
+    if (!(opts && opts.suppressToast) && typeof showMessage === 'function') {
       showMessage(noticeMsg, 9000, {
         important: true,
         action: {
           label: t('piiOpenAiModelsBtn'),
           onClick: () => {
-            if (typeof openSettings === 'function') openSettings('model');
+            if (typeof openSettings === 'function') openSettings('model', { scrollTo: 'pii-filter-status' });
           }
         }
       });
@@ -6879,66 +7144,89 @@
     return { reason: formatted.message, code: formatted.code, detail: formatted.detail, noticeMsg };
   }
 
-  async function preparePromptWithPiiMaskAsync(promptPayload, llmCfg) {
+  async function preparePromptWithPiiMaskAsync(promptPayload, llmCfg, opts) {
     const raw = String(promptPayload == null ? '' : promptPayload);
     if (!raw || !window.PiiMasker || !isCloudEndpoint(llmCfg)) {
-      return { prompt: raw, mappings: null, cancelled: false };
+      return { prompt: raw, mappings: null, cancelled: false, piiSummary: null };
     }
     const { settings, enabledCategories } = getActivePiiMaskConfig();
     if (settings && settings.enabled === false) {
-      return { prompt: raw, mappings: null, cancelled: false };
+      return { prompt: raw, mappings: null, cancelled: false, piiSummary: null };
     }
     const skipLayer2 = Boolean(llmCfg && llmCfg._piiMode === 'layer1_only');
     const l2 = skipLayer2
       ? { spans: [], error: null, ran: false }
       : await extractLayer2PiiSpansAsync(raw, enabledCategories);
     if (l2 && l2.error) {
-      // Fail-Closed: block cloud transmission if Layer 2 inspection errored
-      const notice = showPiiFailClosedNotice(l2.errorObj || l2.error);
+      // Fail-Closed: block cloud transmission if on-device privacy detector errored
+      const suppressToast = Boolean(opts && opts.suppressFailClosedToast);
+      const notice = showPiiFailClosedNotice(l2.errorObj || l2.error, { suppressToast });
       return {
         prompt: raw,
         mappings: null,
         cancelled: true,
         failClosed: true,
-        alreadyNotified: true,
+        alreadyNotified: !suppressToast,
         error: notice.reason,
-        errorCode: notice.code
+        errorCode: notice.code,
+        detail: notice.detail,
+        noticeMsg: notice.noticeMsg
       };
     }
     const externalSpans = l2 && Array.isArray(l2.spans) ? l2.spans : [];
     const customEntries = typeof window.localStorage !== 'undefined'
       ? window.PiiMasker.loadDictionary(window.localStorage)
       : [];
+    const secretPlaceholder = typeof t === 'function' ? t('piiSecretRemovedToken') : '[Secret removed]';
     const res = window.PiiMasker.maskText(raw, {
       customEntries,
       enabledCategories,
-      externalSpans
+      externalSpans,
+      secretPlaceholder
     });
     if (!res || !res.hitCount) {
       if (l2 && l2.ran && typeof showMessage === 'function') {
         showMessage(t('piiCheckZeroHits'), 2200);
       }
-      return { prompt: raw, mappings: null, cancelled: false };
+      return { prompt: raw, mappings: null, cancelled: false, piiSummary: null };
     }
     const previewHash = computePayloadFnv1a64(res.maskedText);
     if (settings && settings.confirmMode === 'auto') {
       const verifiedAutoHash = computePayloadFnv1a64(res.maskedText);
       if (!previewHash || verifiedAutoHash !== previewHash) {
         if (typeof showMessage === 'function') {
-          showMessage('送信前プレビューと送信内容のハッシュが一致しないため送信を中止しました', 5000);
+          showMessage(t('piiHashMismatch'), 5000);
         }
         return { prompt: raw, mappings: null, cancelled: true, error: 'PII payload hash mismatch' };
       }
+      const mappings = Array.isArray(res.mappings) ? res.mappings : [];
+      const piiSummary = buildPiiCategorySummary(mappings, res.hitCount, 'auto');
       if (typeof showMessage === 'function') {
-        const toastMsg = typeof t === 'function'
-          ? t('piiAutoMaskedToast', { count: String(res.hitCount) })
-          : `送信前に機密情報を ${res.hitCount} 件自動でマスクしました`;
-        showMessage(toastMsg, 3000);
+        const details = formatPiiCategoryBreakdown(piiSummary.categories);
+        const toastMsg = details
+          ? t(piiSummary.total === 1 ? 'piiAutoMaskedSummaryOne' : 'piiAutoMaskedSummaryMany', { count: String(piiSummary.total), details })
+          : t('piiAutoMaskedToast', { count: String(res.hitCount) });
+        showMessage(toastMsg, 7000, {
+          actions: [
+            {
+              label: t('piiSwitchToAskBtn'),
+              onClick: () => { switchPiiConfirmModeToAsk(); }
+            },
+            {
+              label: t('piiOpenActivityLogBtn'),
+              secondary: true,
+              onClick: () => {
+                if (typeof openAiActivityLogModal === 'function') openAiActivityLogModal();
+              }
+            }
+          ]
+        });
       }
       return {
         prompt: res.maskedText,
-        mappings: Array.isArray(res.mappings) ? res.mappings : [],
-        cancelled: false
+        mappings,
+        cancelled: false,
+        piiSummary
       };
     }
     const modalResult = await showPiiConfirmModalAsync(res, llmCfg);
@@ -6954,7 +7242,8 @@
       if (computePayloadFnv1a64(res.maskedText) !== previewHash) {
         return { prompt: raw, mappings: null, cancelled: true, error: 'PII payload hash mismatch' };
       }
-      return { prompt: res.maskedText, mappings, cancelled: false };
+      const piiSummary = buildPiiCategorySummary(mappings, res.hitCount, 'ask');
+      return { prompt: res.maskedText, mappings, cancelled: false, piiSummary };
     }
     if (!modalResult.accepted) {
       return { prompt: raw, mappings: null, cancelled: true };
@@ -6966,7 +7255,10 @@
       }
       return { prompt: raw, mappings: null, cancelled: true, error: 'PII payload hash mismatch' };
     }
-    return { prompt: modalResult.maskedText, mappings: modalResult.mappings, cancelled: false };
+    const irreversibleCount = Math.max(0, res.hitCount - (Array.isArray(res.mappings) ? res.mappings.reduce((acc, m) => acc + (m.count || 0), 0) : 0));
+    const activeMappedCount = Array.isArray(modalResult.mappings) ? modalResult.mappings.reduce((acc, m) => acc + (m.count || 1), 0) : 0;
+    const piiSummary = buildPiiCategorySummary(modalResult.mappings, activeMappedCount + irreversibleCount, 'ask');
+    return { prompt: modalResult.maskedText, mappings: modalResult.mappings, cancelled: false, piiSummary };
   }
 
   let localAiCapsCache = null;
@@ -7090,6 +7382,9 @@
       if (piiRes && piiRes.mappings) {
         reqInfo.piiMappings = piiRes.mappings;
       }
+      if (piiRes && piiRes.piiSummary) {
+        reqInfo.piiSummary = piiRes.piiSummary;
+      }
       const finalPrompt = piiRes ? piiRes.prompt : promptPayload;
       Promise.resolve(window.backend.queryLLMAsync(reqId, finalPrompt, JSON.stringify(cfg))).catch((err) => {
         window.__onLLMResult(reqId, '', goErr(err || 'queryLLMAsync failed'));
@@ -7193,6 +7488,7 @@
 
     let effectivePrompt = o.prompt;
     let piiMappings = Array.isArray(o.piiMappings) ? o.piiMappings : null;
+    let piiSummary = o.piiSummary || null;
     if (o.piiMappings === undefined) {
       const masked = await preparePromptWithPiiMaskAsync(effectivePrompt, o.llmCfg || (config && config.text));
       if (masked.cancelled) {
@@ -7201,6 +7497,7 @@
       }
       effectivePrompt = masked.prompt;
       piiMappings = masked.mappings;
+      piiSummary = masked.piiSummary || null;
     }
 
     const reqId = genReqId('llm_');
@@ -7209,11 +7506,13 @@
       anchorId: o.anchorText,
       prompt: effectivePrompt,
       piiMappings: piiMappings,
+      piiSummary: piiSummary,
       originalText: typeof o.originalText === 'string' ? o.originalText : '',
       baseline: o.baseline,
       persistRestore: typeof o.persistRestore === 'string' ? o.persistRestore : undefined,
       isTask: true,
       isSykiDiagram: !!o.isSykiDiagram,
+      llmCfg: o.llmCfg || null,
       isActionPlan: !!o.isActionPlan,
       injectedNerves: Array.isArray(o.injectedNerves) ? o.injectedNerves : [],
       nerveVersion: o.nerveVersion !== undefined ? o.nerveVersion : null,
@@ -7620,6 +7919,26 @@
     }
   }
 
+  function sanitizePiiSummaryForLog(summary) {
+    if (!summary || typeof summary !== 'object') return null;
+    const total = Number(summary.total) || 0;
+    if (total <= 0) return null;
+    const categories = {};
+    if (summary.categories && typeof summary.categories === 'object') {
+      const keys = Object.keys(summary.categories);
+      for (let i = 0; i < keys.length; i++) {
+        const k = String(keys[i]).toLowerCase();
+        const c = Number(summary.categories[keys[i]]) || 0;
+        if (k && c > 0) categories[k] = c;
+      }
+    }
+    return {
+      total,
+      categories,
+      mode: summary.mode === 'auto' ? 'auto' : 'ask'
+    };
+  }
+
   function recordAiActivity(reqId, reqInfo, resultText, errorText) {
     try {
       const list = loadAiActivityLogs();
@@ -7628,14 +7947,19 @@
       const detail = errorText
         ? String(errorText).trim().slice(0, 300)
         : String(resultText || '').replace(/\s+/g, ' ').trim().slice(0, 140);
-      list.unshift({
+      const entry = {
         ts: Date.now(),
         kind,
         model: modelName || '-',
         security: secLabel || '-',
         ok: !errorText,
         detail
-      });
+      };
+      const safePii = sanitizePiiSummaryForLog(reqInfo && reqInfo.piiSummary);
+      if (safePii) {
+        entry.pii = safePii;
+      }
+      list.unshift(entry);
       localStorage.setItem(AI_ACTIVITY_LOG_KEY, JSON.stringify(list.slice(0, AI_ACTIVITY_LOG_MAX)));
     } catch (_) { /* ignore storage quota */ }
   }
@@ -7717,12 +8041,26 @@
         right.style.color = item.ok ? 'var(--accent-color, #4f8cff)' : '#ef4444';
         top.appendChild(left);
         top.appendChild(right);
+        row.appendChild(top);
+        if (item.pii && typeof item.pii === 'object' && Number(item.pii.total) > 0) {
+          const piiLine = document.createElement('div');
+          piiLine.className = 'ai-activity-pii-summary';
+          piiLine.style.fontSize = '11px';
+          piiLine.style.opacity = '0.82';
+          piiLine.style.marginBottom = '4px';
+          const modeLabel = item.pii.mode === 'auto' ? t('piiLogModeAuto') : t('piiLogModeAsk');
+          const breakdown = formatPiiCategoryBreakdown(item.pii.categories);
+          piiLine.textContent = t('piiLogMaskedSummary', {
+            mode: modeLabel,
+            details: breakdown || String(item.pii.total)
+          });
+          row.appendChild(piiLine);
+        }
         const detail = document.createElement('div');
         detail.style.opacity = '0.88';
         detail.style.whiteSpace = 'pre-wrap';
         detail.style.wordBreak = 'break-word';
         detail.textContent = item.detail || '-';
-        row.appendChild(top);
         row.appendChild(detail);
         body.appendChild(row);
       });
@@ -7891,9 +8229,26 @@
     return window.LlmError ? window.LlmError.oneLine(errorText, 300) : String(errorText || '').replace(/\s+/g, ' ').trim().substring(0, 300);
   }
 
-  // The settings of the model a request went to: an image read by the vision model reports on config.vision,
-  // and image generation (Mermaid diagram, etc.) reports on config.image.
-  function llmConfigOf(reqId) {
+  const SYKI_DIAGRAM_COMPILE_ERROR_PREFIX = '__SYKI_DIAGRAM_COMPILE_ERROR__:';
+
+  function isSykiDiagramConfig(cfg) {
+    if (!cfg || typeof cfg !== 'object') return false;
+    const provider = String(cfg.provider || '').trim().toLowerCase();
+    const baseUrl = String(cfg.baseUrl || '').trim().toLowerCase();
+    const model = String(cfg.model || '').trim().toLowerCase();
+    return provider === 'syki-diagram' || baseUrl.startsWith('syki-diagram://') || model === 'syki-diagram';
+  }
+
+  // The settings of the model a request went to: a local diagram request reports on syki-diagram,
+  // an image read by the vision model reports on config.vision, and image generation reports on config.image.
+  function llmConfigOf(reqId, reqInfo) {
+    if (reqInfo && reqInfo.llmCfg) return reqInfo.llmCfg;
+    if (reqInfo && reqInfo.isSykiDiagram) {
+      if (window.SykiDiagram && typeof window.SykiDiagram.buildForcedConfig === 'function') {
+        return window.SykiDiagram.buildForcedConfig();
+      }
+      return { provider: 'syki-diagram', baseUrl: 'syki-diagram://local', model: 'syki-diagram' };
+    }
     if (String(reqId).startsWith('vision_')) return config.vision;
     if (String(reqId).startsWith('img_')) return config.image;
     return config.text;
@@ -7925,8 +8280,11 @@
       if (typeof window.PiiMasker.unmaskTextWithReport === 'function') {
         const report = window.PiiMasker.unmaskTextWithReport(cleanedResult, reqInfo.piiMappings);
         cleanedResult = report.restoredText;
-        if (report.missingTokens && report.missingTokens.length > 0 && typeof showMessage === 'function') {
-          showMessage(`注意: 一部の仮名化プレースホルダが応答から省略されました (${report.missingTokens.join(', ')})`, 5000);
+        const hasMissing = Array.isArray(report.missingTokens) && report.missingTokens.length > 0;
+        const hasCorrupted = Array.isArray(report.corruptedTokens) && report.corruptedTokens.length > 0;
+        if ((hasMissing || hasCorrupted) && typeof showMessage === 'function') {
+          const warnMsg = formatPiiUnmaskWarning(report, reqInfo.piiMappings);
+          if (warnMsg) showMessage(warnMsg, 5500, { important: true });
         }
       } else {
         cleanedResult = window.PiiMasker.unmaskText(cleanedResult, reqInfo.piiMappings);
@@ -8011,15 +8369,30 @@
     } else if (reqId.startsWith('vision_') || reqId.startsWith('ocr_')) {
       cleanedResult = stripMarkdownCodeFences(cleanedResult);
     } else if (reqInfo.isSykiDiagram && !errorText) {
+      let diagramCompileOk = true;
       if (window.SykiDiagram && typeof window.SykiDiagram.compileOutput === 'function') {
         const compiled = window.SykiDiagram.compileOutput(cleanedResult, {
           flowDirection: config.general && config.general.mermaidFlowDirection
         });
-        cleanedResult = compiled.markdown || cleanedResult;
+        if (!compiled || !compiled.ok) {
+          diagramCompileOk = false;
+          const warnings = Array.isArray(compiled && compiled.warnings) && compiled.warnings.length > 0
+            ? compiled.warnings.join(', ')
+            : 'compile_failed';
+          const snippet = cleanedResult
+            ? (window.LlmError ? window.LlmError.oneLine(cleanedResult, 180) : String(cleanedResult).replace(/\s+/g, ' ').trim().slice(0, 180))
+            : '';
+          errorText = snippet
+            ? `${SYKI_DIAGRAM_COMPILE_ERROR_PREFIX}syki-diagram (${warnings}): ${snippet}`
+            : `${SYKI_DIAGRAM_COMPILE_ERROR_PREFIX}syki-diagram (${warnings})`;
+          cleanedResult = '';
+        } else {
+          cleanedResult = compiled.markdown;
+        }
       } else {
         cleanedResult = stripMarkdownCodeFences(cleanedResult, true);
       }
-      if (reqInfo.openPreviewOnComplete && targetTab.id === activeTabId) {
+      if (diagramCompileOk && reqInfo.openPreviewOnComplete && targetTab.id === activeTabId) {
         setTimeout(() => {
           if (!isPreviewMode && !(isSplitMode && secondaryViewMode === 'preview' && secondaryTabId === targetTab.id)) {
             openPreviewToSide(targetTab.id);
@@ -8051,25 +8424,30 @@
     const emptyAnswer = !errorText && !cleanedResult && !reqInfo.isCorrection && !reqInfo.isRewrite;
     if (emptyAnswer && reqInfo.isTask) errorText = t('llmEmptyAnswer');
 
+    const reqCfg = llmConfigOf(reqId, reqInfo);
+    const shouldRestoreNonTask = !reqInfo.isTask && !reqInfo.isCorrection && !reqInfo.isRewrite &&
+      (emptyAnswer || (!!errorText && (!!reqInfo.restoreOnError || !!reqInfo.isSykiDiagram)));
     let replacement = reqInfo.isTask
-      ? llmTaskReplacement(reqInfo, cleanedResult, errorText)
-      : ((errorText && !reqInfo.isCorrection && !reqInfo.isRewrite) ? `[${t('llmError')}${plainLlmError(errorText, llmConfigOf(reqId))}]` : cleanedResult);
+      ? llmTaskReplacement(reqInfo, cleanedResult, errorText, reqCfg)
+      : (shouldRestoreNonTask
+        ? ''
+        : ((errorText && !reqInfo.isCorrection && !reqInfo.isRewrite) ? `[${t('llmError')}${plainLlmError(errorText, reqCfg)}]` : cleanedResult));
 
     // What the answer lands on is the waiting text (the whole insertion, with its line breaks, when nothing is to be written).
     let landOn = reqInfo.anchorId;
     const liveText = getTabText(reqInfo.tabId);
-    if (emptyAnswer && !reqInfo.isTask) {
+    if (shouldRestoreNonTask) {
       replacement = '';
       const whole = reqInfo.persistedText || `\n\n${reqInfo.anchorId}\n\n`;
       if (liveText !== null && liveText.indexOf(whole) !== -1) landOn = whole;
     }
     // A pure restore (a failed or empty answer puts the person's own text back, or nothing) has nothing to do once the waiting text
     // is gone from the note (Ctrl+Z took it out, and with it the request's reason to write): appending would duplicate the line.
-    const restoreOnly = isRollback || (reqInfo.isTask && !!errorText && !!reqInfo.restoreOnError) || (emptyAnswer && !reqInfo.isTask);
+    const restoreOnly = isRollback || (reqInfo.isTask && !!errorText && !!reqInfo.restoreOnError) || shouldRestoreNonTask;
     const nothingToRestore = restoreOnly && liveText !== null && liveText.indexOf(landOn) === -1;
     if (!nothingToRestore) applyAnchorReplacement(reqInfo.tabId, landOn, replacement, reqInfo.baseline);
     if (!nothingToRestore && window.EditLedger && config.general && config.general.editLedger === true) {
-      const cfg = llmConfigOf(reqId);
+      const cfg = reqCfg;
       const edEl = reqInfo.tabId === activeTabId ? editorEl : (isSplitMode && reqInfo.tabId === secondaryTabId ? editorSecondary : null);
       const liveAfter = edEl ? edEl.value : '';
       const piiMappingsSnapshot = Array.isArray(reqInfo.piiMappings) ? reqInfo.piiMappings.slice().sort((a, b) => ((b && b.original ? b.original.length : 0) - (a && a.original ? a.original.length : 0))) : [];
@@ -8109,7 +8487,7 @@
     const notViewedTitle = (reqInfo.tabId !== activeTabId && !(isSplitMode && reqInfo.tabId === secondaryTabId)) ? (targetTab.title || '') : '';
     if (notViewedTitle && !nothingToRestore && !errorText && typeof armAutoSave === 'function') armAutoSave(targetTab);
     // The task list gets the same plain words as the note and the toast, not the raw line (Japanese text, a Go error, an address).
-    finishLlmTask(reqId, reqInfo, errorText ? 'failed' : 'completed', errorText ? plainLlmError(errorText, llmConfigOf(reqId)) : undefined);
+    finishLlmTask(reqId, reqInfo, errorText ? 'failed' : 'completed', errorText ? plainLlmError(errorText, reqCfg) : undefined);
 
     // The ask / rewrite bars show a failure themselves (plain words, Retry, AI settings) instead of a toast.
     if (errorText && typeof reqInfo.onFailure === 'function') {
@@ -8140,7 +8518,7 @@
         showMessage(notViewedTitle ? elsewhere() : t('rewriteSuccess'), 3000);
       }
     } else if (errorText) {
-      showMessage(`${t('llmError')}${plainLlmError(errorText, llmConfigOf(reqId))}`, 5000, { important: true });
+      showMessage(`${t('llmError')}${plainLlmError(errorText, reqCfg)}`, 5000, { important: true });
     } else if (emptyAnswer) {
       showMessage(`${t('llmError')}${t('llmEmptyAnswer')}`, 5000, { important: true });
     } else {
@@ -8239,6 +8617,7 @@
   // the close prompt, so it is never stacked on another question; no letter shortcuts, Esc cancels, and Enter presses the focused
   // button (Save as first: it destroys nothing).
   async function confirmDiskConflict(title) {
+    const diffSummary = arguments.length > 1 ? arguments[1] : null;
     return openConfirmModal({
       busyResult: 'cancel',
       missingDomResult: 'cancel',
@@ -8246,6 +8625,45 @@
       setup(els) {
         els.message.textContent = t('diskConflictMessage', { title: title || t('untitled') });
         els.message.style.whiteSpace = 'pre-line';
+        if (els.diff) {
+          els.diff.textContent = '';
+          if (diffSummary && typeof document !== 'undefined' && typeof document.createElement === 'function') {
+            const header = document.createElement('div');
+            header.className = 'confirm-diff-header';
+            const heading = document.createElement('span');
+            heading.className = 'confirm-diff-title';
+            heading.textContent = t('diskConflictDiffTitle');
+            const stats = document.createElement('span');
+            stats.className = 'confirm-diff-stats';
+            const delta = Number(diffSummary.charDelta) || 0;
+            const signedChars = delta >= 0 ? `+${delta}` : String(delta);
+            stats.textContent = t('diskConflictDiffStats', {
+              added: Number(diffSummary.addedLines) || 0,
+              removed: Number(diffSummary.removedLines) || 0,
+              chars: signedChars
+            });
+            header.appendChild(heading);
+            header.appendChild(stats);
+            els.diff.appendChild(header);
+
+            const preview = Array.isArray(diffSummary.previewLines) ? diffSummary.previewLines.slice(0, 3) : [];
+            if (preview.length > 0) {
+              const list = document.createElement('div');
+              list.className = 'confirm-diff-lines';
+              preview.forEach((entry) => {
+                const row = document.createElement('div');
+                const isAdd = entry && entry.type === 'add';
+                row.className = `confirm-diff-line ${isAdd ? 'confirm-diff-add' : 'confirm-diff-remove'}`;
+                row.textContent = `${isAdd ? '+ ' : '- '}${entry && entry.text != null ? entry.text : ''}`;
+                list.appendChild(row);
+              });
+              els.diff.appendChild(list);
+            }
+            els.diff.classList.remove('hidden');
+          } else {
+            els.diff.classList.add('hidden');
+          }
+        }
         const labelled = [
           [els.save, 'diskConflictSaveAs'],
           [els.dontSave, 'diskConflictReload'],
@@ -8386,29 +8804,37 @@
     });
   }
 
-  // Opens recovery for the first failed dirty tab (preferring the active tab), or toggles autosave when healthy.
+  // Opens recovery for the first failed dirty tab (preferring the active tab), then any conflicted tab, or toggles autosave when healthy.
   async function handleAutosaveStatusClick() {
     const active = getActiveTab();
     const failedTab = (active && active.saveFailed && active.isDirty)
       ? active
       : tabs.find((tb) => tb.saveFailed && tb.isDirty);
-    if (!failedTab) {
-      toggleAutoSave();
+    if (failedTab) {
+      if (failedTab.id !== activeTabId) selectTab(failedTab.id);
+      if (confirmModalTaken()) {
+        showMessage(`${t('saveError')}${goErr(failedTab.saveError || '')}`, 4000, { important: true });
+        return;
+      }
+      const choice = await confirmSaveFailure(failedTab);
+      if (choice === 'saveas') {
+        await saveTab(failedTab, true);
+      } else if (choice === 'retry') {
+        await saveTab(failedTab, false);
+      } else if (choice === 'busy') {
+        showMessage(`${t('saveError')}${goErr(failedTab.saveError || '')}`, 4000, { important: true });
+      }
       return;
     }
-    if (failedTab.id !== activeTabId) selectTab(failedTab.id);
-    if (confirmModalTaken()) {
-      showMessage(`${t('saveError')}${goErr(failedTab.saveError || '')}`, 4000, { important: true });
+    const conflictTab = (active && active.diskConflict)
+      ? active
+      : tabs.find((tb) => tb.diskConflict);
+    if (conflictTab) {
+      if (conflictTab.id !== activeTabId) selectTab(conflictTab.id);
+      await saveTab(conflictTab, false);
       return;
     }
-    const choice = await confirmSaveFailure(failedTab);
-    if (choice === 'saveas') {
-      await saveTab(failedTab, true);
-    } else if (choice === 'retry') {
-      await saveTab(failedTab, false);
-    } else if (choice === 'busy') {
-      showMessage(`${t('saveError')}${goErr(failedTab.saveError || '')}`, 4000, { important: true });
-    }
+    toggleAutoSave();
   }
 
   // The name a new note is saved under: "YYYY-MM-DD_<summary>.md" (the note's own date heading, else today) for a note that still has its
@@ -8525,7 +8951,18 @@
             flagDiskConflict(tab);
             return false;
           }
-          const choice = await confirmDiskConflict(tab.title);
+          let diffSummary = null;
+          if (window.DiskSync && typeof window.DiskSync.summarizeDiff === 'function' && window.backend && typeof window.backend.readFileByPath === 'function') {
+            try {
+              const diskRes = await window.backend.readFileByPath(tab.path);
+              if (diskRes && typeof diskRes.content === 'string') {
+                diffSummary = window.DiskSync.summarizeDiff(sent, diskRes.content);
+              }
+            } catch (_) {
+              diffSummary = null;
+            }
+          }
+          const choice = await confirmDiskConflict(tab.title, diffSummary);
           if (choice === 'saveas') return saveTabNow(tab, true, opts);
           if (choice === 'reload') {
             await reloadTabFromDisk(tab, sent);
@@ -8747,6 +9184,16 @@
     return true;
   }
 
+  let liteDownloading = false;
+  let liteDownloadPct = 0;
+  let liteInstallReqId = '';
+  let liteInstallFromAskBar = false;
+  let diagramDownloading = false;
+  let diagramDownloadPct = 0;
+  let diagramInstallReqId = '';
+  let diagramInstallFromAskBar = false;
+  let diagramModelInstalled = null;
+
   // The AI item of the status bar (its label and its popover of switches) follows the config; see status_ai.js.
   // Before status_ai.js is lazy-loaded, update the #stat-ai badge directly so startup and live language switches stay accurate.
   function refreshStatusAI() {
@@ -8756,6 +9203,23 @@
     }
     const trigger = document.getElementById('stat-ai');
     if (!trigger) return;
+    const dl = getActiveModelDownload();
+    if (dl) {
+      trigger.textContent = t('statAiInstalling', { pct: dl.pct });
+      trigger.title = t('statAiTitleInstalling', { pct: dl.pct });
+      trigger.classList.remove('status-ai-unset', 'status-ai-error');
+      trigger.classList.add('status-ai-downloading');
+      if (trigger.style && typeof trigger.style.setProperty === 'function') {
+        trigger.style.setProperty('--ai-download-pct', dl.pct + '%');
+      }
+      trigger.removeAttribute('aria-haspopup');
+      trigger.setAttribute('aria-expanded', 'false');
+      return;
+    }
+    trigger.classList.remove('status-ai-downloading');
+    if (trigger.style && typeof trigger.style.removeProperty === 'function') {
+      trigger.style.removeProperty('--ai-download-pct');
+    }
     const configured = !!isLlmConfigured(false);
     if (!configured) {
       trigger.textContent = t('statAiNotSet');
@@ -8773,6 +9237,22 @@
       trigger.setAttribute('aria-haspopup', 'dialog');
     }
     trigger.setAttribute('aria-expanded', 'false');
+  }
+
+  function getActiveModelDownload() {
+    if (liteDownloading) {
+      const pct = (typeof liteDownloadPct === 'number' && Number.isFinite(liteDownloadPct))
+        ? Math.max(0, Math.min(99, Math.floor(liteDownloadPct)))
+        : 0;
+      return { kind: 'lite', pct };
+    }
+    if (diagramDownloading) {
+      const pct = (typeof diagramDownloadPct === 'number' && Number.isFinite(diagramDownloadPct))
+        ? Math.max(0, Math.min(99, Math.floor(diagramDownloadPct)))
+        : 0;
+      return { kind: 'diagram', pct };
+    }
+    return null;
   }
 
   // The last text prediction as the AI item shows it: 'busy' while a request is out, 'error' with the message, else 'ok'.
@@ -8873,16 +9353,25 @@
     const on = !!(config.general && config.general.autoSave);
     // A save that failed and has not worked since: "ON" would say the text is being kept (it is only in the tab and the session).
     const failed = tabs.some((tb) => tb.saveFailed && tb.isDirty);
+    const conflicted = !failed && tabs.some((tb) => tb.diskConflict);
     if (statAutosave) {
-      statAutosave.textContent = failed ? t('statAutosaveFailed') : (on ? t('statAutosaveOn') : t('statAutosaveOff'));
-      statAutosave.title = failed ? t('statAutosaveFailedTooltip') : (on ? t('statAutosaveTooltip') : t('statAutosaveOffTooltip'));
-      statAutosave.style.opacity = on || failed ? '1' : '0.6';
+      statAutosave.textContent = failed
+        ? t('statAutosaveFailed')
+        : (conflicted ? t('statAutosaveConflict') : (on ? t('statAutosaveOn') : t('statAutosaveOff')));
+      statAutosave.title = failed
+        ? t('statAutosaveFailedTooltip')
+        : (conflicted ? t('statAutosaveConflictTooltip') : (on ? t('statAutosaveTooltip') : t('statAutosaveOffTooltip')));
+      statAutosave.style.opacity = on || failed || conflicted ? '1' : '0.6';
       statAutosave.classList.toggle('status-autosave-failed', failed);
+      statAutosave.classList.toggle('status-autosave-conflict', conflicted);
       statAutosave.setAttribute('aria-pressed', on ? 'true' : 'false');
     }
     if (statOverflowBtn) {
       statOverflowBtn.classList.toggle('status-autosave-failed', failed);
-      statOverflowBtn.title = failed ? t('statAutosaveFailedTooltip') : t('statOverflowTitle');
+      statOverflowBtn.classList.toggle('status-autosave-conflict', conflicted);
+      statOverflowBtn.title = failed
+        ? t('statAutosaveFailedTooltip')
+        : (conflicted ? t('statAutosaveConflictTooltip') : t('statOverflowTitle'));
     }
     if (statusOverflowMenu && !statusOverflowMenu.classList.contains('hidden') && typeof renderStatusOverflowMenu === 'function') {
       renderStatusOverflowMenu();
@@ -9042,6 +9531,41 @@
 
   // The AI item of the status bar (status_ai.js): the popover holds Text prediction, Suggestions and Voice tidy-up as switches,
   // and the item says which model answers. Every toggle is the function the rest of the app already uses.
+  function reopenAskBarForDownload(kind) {
+    const isDiagram = kind === 'diagram' || (!liteDownloading && diagramDownloading);
+    if (!isAskBarOpen()) {
+      openInlinePromptBar();
+    }
+    if (isDiagram) {
+      if (currentInlinePromptContext) currentInlinePromptContext.diagramMode = true;
+      syncInlinePromptDiagramState();
+      const pct = (typeof diagramDownloadPct === 'number' && Number.isFinite(diagramDownloadPct)) ? diagramDownloadPct : 0;
+      const statusText = (inlinePromptDiagramStatus && inlinePromptDiagramStatus.textContent)
+        ? undefined
+        : t('sykiDiagramInstallPreparing');
+      setInlineDiagramInstallUi({ active: true, pct, statusText });
+      if (btnInlineDiagramCancel && !btnInlineDiagramCancel.classList.contains('hidden')) {
+        btnInlineDiagramCancel.focus();
+      }
+      return;
+    }
+    if (currentInlinePromptContext) currentInlinePromptContext.diagramMode = false;
+    syncInlinePromptDiagramState();
+    setInlinePromptSetupState(false);
+    setInlinePromptChoiceState(true);
+    if (btnInlinePromptSend) btnInlinePromptSend.disabled = true;
+    const pct = (typeof liteDownloadPct === 'number' && Number.isFinite(liteDownloadPct)) ? liteDownloadPct : 0;
+    const preset = TEXT_PROVIDER_PRESETS['syki-lite'];
+    const model = (preset && preset.defaultModel) || 'syki-lite-v5';
+    const statusText = (inlinePromptLiteStatus && inlinePromptLiteStatus.textContent)
+      ? undefined
+      : t('aiChoiceLitePreparing', { model });
+    setInlineLiteInstallUi({ active: true, pct, statusText });
+    if (btnAiChoiceLiteCancel && !btnAiChoiceLiteCancel.classList.contains('hidden')) {
+      btnAiChoiceLiteCancel.focus();
+    }
+  }
+
   let statusAiInitialized = false;
   let statusAiBootstrapHandler = null;
   function attachStatusAiBootstrap() {
@@ -9049,6 +9573,11 @@
     if (!trigger || statusAiBootstrapHandler || statusAiInitialized) return;
     statusAiBootstrapHandler = async () => {
       if (statusAiInitialized) return;
+      const dl = getActiveModelDownload();
+      if (dl) {
+        reopenAskBarForDownload(dl.kind);
+        return;
+      }
       if (!isLlmConfigured(false)) {
         openSettings('model');
         return;
@@ -9080,6 +9609,7 @@
       t,
       getConfig: () => config,
       isConfigured: () => isLlmConfigured(false),
+      getDownload: getActiveModelDownload,
       isPiiActive: () => isPiiMaskActive(),
       actions: {
         prediction: toggleAutocomplete,
@@ -9087,6 +9617,9 @@
         pii: togglePiiMask,
         openSettings: () => {
           openSettings('model');
+        },
+        openDownloadProgress: (kind) => {
+          reopenAskBarForDownload(kind);
         },
         openHistory: openAiActivityLogModal
       }
@@ -9136,28 +9669,41 @@
     if (floatingToast) {
       const isZen = document.body && document.body.classList.contains('zen-mode');
       const isNarrow = typeof window !== 'undefined' && window.innerWidth <= NARROW_CHROME_BREAKPOINT;
-      const action = opts && opts.action && typeof opts.action.onClick === 'function' ? opts.action : null;
-      const shouldFloat = trimmed.length > 0 && (isImportant || Boolean(action) || (isNarrow && !isZen));
+      const actions = [];
+      if (opts && Array.isArray(opts.actions)) {
+        opts.actions.forEach((a) => {
+          if (a && typeof a.onClick === 'function') actions.push(a);
+        });
+      } else if (opts && opts.action && typeof opts.action.onClick === 'function') {
+        actions.push(opts.action);
+      }
+      const hasActions = actions.length > 0;
+      const shouldFloat = trimmed.length > 0 && (isImportant || hasActions || (isNarrow && !isZen));
       if (shouldFloat) {
         floatingToast.textContent = '';
         floatingToast.classList.toggle('floating-toast-important', isImportant);
-        floatingToast.classList.toggle('floating-toast-interactive', Boolean(action));
-        if (action) {
+        floatingToast.classList.toggle('floating-toast-interactive', hasActions);
+        if (hasActions) {
           const span = document.createElement('span');
           span.className = 'floating-toast-text';
           span.textContent = text;
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = 'floating-toast-action';
-          btn.textContent = action.label || '';
-          btn.addEventListener('click', () => {
-            floatingToast.classList.add('hidden');
-            floatingToast.classList.remove('floating-toast-interactive', 'floating-toast-important');
-            floatingToast.setAttribute('aria-hidden', 'true');
-            action.onClick();
-          });
           floatingToast.appendChild(span);
-          floatingToast.appendChild(btn);
+          const actionsWrap = actions.length > 1 ? document.createElement('span') : floatingToast;
+          if (actions.length > 1) actionsWrap.className = 'floating-toast-actions';
+          actions.forEach((act) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = act.secondary ? 'floating-toast-action floating-toast-action-secondary' : 'floating-toast-action';
+            btn.textContent = act.label || '';
+            btn.addEventListener('click', () => {
+              floatingToast.classList.add('hidden');
+              floatingToast.classList.remove('floating-toast-interactive', 'floating-toast-important');
+              floatingToast.setAttribute('aria-hidden', 'true');
+              act.onClick();
+            });
+            actionsWrap.appendChild(btn);
+          });
+          if (actions.length > 1) floatingToast.appendChild(actionsWrap);
           floatingToast.setAttribute('aria-hidden', 'false');
         } else {
           floatingToast.textContent = text;
@@ -10728,7 +11274,7 @@
       recordInstruction: !!o.recordInstruction,
       onSubmit: typeof o.onSubmit === 'function' ? o.onSubmit : null,
       mode: isRewrite ? 'rewrite' : 'ask',
-      diagramMode: false
+      diagramMode: !isRewrite && !o.onSubmit && !!o.diagramMode
     };
 
     // Both bars float at the caret: an idle command bar makes room (one with text in it was dealt with above), a running one is left alone.
@@ -10759,6 +11305,14 @@
     }
     if (inlinePromptHint) inlinePromptHint.textContent = t(isRewrite ? 'rewriteKeysHint' : (o.recordInstruction ? 'askRecordHint' : 'askKeysHint'));
     syncInlinePromptDiagramState();
+    if (currentInlinePromptContext.diagramMode && diagramModelInstalled === null && typeof checkDiagramModelInstalled === 'function') {
+      const openedCtx = currentInlinePromptContext;
+      checkDiagramModelInstalled().then(() => {
+        if (currentInlinePromptContext === openedCtx && openedCtx.diagramMode) {
+          syncInlinePromptDiagramState();
+        }
+      }).catch(() => {});
+    }
 
     // Every panel opens in the same place (top centre, 560px); it moves to the bottom edge only when the target would sit under it.
     dockPanelBar(inlinePromptBar, editor, (target.kind === 'selection' || o.target) ? target.end : start);
@@ -11148,6 +11702,30 @@
   // is only the detail.
   // cfg: the model the request went to (config.text unless it was the image reader's).
   function describeLlmFailure(errorText, cfg) {
+    const rawErr = String(errorText == null ? '' : errorText);
+    if (rawErr.startsWith(SYKI_DIAGRAM_COMPILE_ERROR_PREFIX)) {
+      const rawDetail = rawErr.slice(SYKI_DIAGRAM_COMPILE_ERROR_PREFIX.length);
+      return {
+        kind: 'diagram_compile',
+        summary: t('sykiDiagramErrCompile'),
+        detail: window.LlmError ? window.LlmError.oneLine(redactLlmSecrets(rawDetail), 300) : rawDetail
+      };
+    }
+    if (isSykiDiagramConfig(cfg)) {
+      if (errorText === t('llmEmptyAnswer')) {
+        return {
+          kind: 'diagram_compile',
+          summary: t('sykiDiagramErrCompile'),
+          detail: errorText
+        };
+      }
+      const info = window.LlmError ? window.LlmError.classify(errorText) : { kind: 'other', status: null };
+      return {
+        kind: info.kind === 'other' ? 'diagram_runtime' : info.kind,
+        summary: t('sykiDiagramErrRuntime'),
+        detail: window.LlmError ? window.LlmError.oneLine(redactLlmSecrets(errorText), 300) : rawErr
+      };
+    }
     // The model answered, with nothing: not a connection or setup problem, so it has no kind of its own to sort into.
     if (errorText === t('llmEmptyAnswer')) return { kind: 'empty', summary: errorText, detail: errorText };
     const info = window.LlmError ? window.LlmError.classify(errorText) : { kind: 'other', status: null };
@@ -11172,15 +11750,29 @@
   }
 
   let askErrorShown = false;
+  let askErrorPiiFailClosed = false;
   function setInlinePromptError(failure) {
     askErrorShown = !!failure;
+    askErrorPiiFailClosed = !!(failure && failure.isPiiFailClosed);
     if (!inlinePromptError) return;
     inlinePromptError.classList.toggle('hidden', !failure);
     if (failure) {
       setInlinePromptChoiceState(false); // a failure is shown alone, never next to the one-time choice
       if (inlinePromptErrorText) inlinePromptErrorText.textContent = failure.summary;
-      if (inlinePromptErrorDetail) inlinePromptErrorDetail.textContent = failure.detail;
-      if (inlinePromptErrorDetails) inlinePromptErrorDetails.open = false;
+      const detailText = failure.detail || '';
+      if (inlinePromptErrorDetail) inlinePromptErrorDetail.textContent = detailText;
+      if (inlinePromptErrorDetails) {
+        inlinePromptErrorDetails.open = false;
+        inlinePromptErrorDetails.classList.toggle('hidden', !detailText);
+      }
+      if (btnInlinePromptErrorSettings) {
+        btnInlinePromptErrorSettings.textContent = askErrorPiiFailClosed
+          ? t('piiOpenPrivacyDetectorBtn')
+          : t('askErrSettings');
+      }
+    } else {
+      if (inlinePromptErrorDetails) inlinePromptErrorDetails.classList.remove('hidden');
+      if (btnInlinePromptErrorSettings) btnInlinePromptErrorSettings.textContent = t('askErrSettings');
     }
   }
 
@@ -11195,7 +11787,7 @@
   }
 
   function showAskFailure(f) {
-    const failure = describeLlmFailure(f.errorText);
+    const failure = describeLlmFailure(f.errorText, f.llmCfg);
     // "The note the person is in" is the one in the focused pane: with the right pane focused, that is not activeTabId (the left one).
     if (f.tabId !== getTabIdForEditor(getActiveEditor()) || isAskBarOpen()) {
       showMessage(askFailureToast(f, failure), 7000, { important: true });
@@ -11210,7 +11802,11 @@
       target = at === -1 ? null : { kind: target.kind, text: target.text, start: at, end: at + target.text.length };
     }
     const sameText = !!(editor && target);
-    openInlinePromptBar(sameText ? { tabId: f.tabId, target: target, mode: f.mode === 'rewrite' ? 'rewrite' : undefined } : {});
+    const reopenOpts = sameText
+      ? { tabId: f.tabId, target: target, mode: f.mode === 'rewrite' ? 'rewrite' : undefined }
+      : {};
+    if (f.diagramMode && f.mode !== 'rewrite') reopenOpts.diagramMode = true;
+    openInlinePromptBar(reopenOpts);
     if (!isAskBarOpen()) {
       showMessage(askFailureToast(f, failure), 7000, { important: true });
       return true;
@@ -11430,10 +12026,10 @@
       if (!curTab.path && window.backend && typeof window.backend.getScrapDir === 'function') {
         try { rewriteScrapDir = (await window.backend.getScrapDir()) || ''; } catch (e) { /* no folder: reported when the answer arrives */ }
       }
-      closeInlinePromptBar();
 
       const editor = editorForTab(curTab.id);
       if (!editor) { // the tab isn't on screen: nothing to replace in place - and the person is told, not left with a bar that just closed
+        closeInlinePromptBar();
         showMessage(t('askTargetMoved'), 5000);
         return;
       }
@@ -11460,10 +12056,20 @@
         explicitSlot: routedRewrite.by === 'syki-decision' ? rewriteSlot : undefined,
         defaultSlot: rewriteSlot,
       });
-      const piiRewrite = await preparePromptWithPiiMaskAsync(nerveApplied.promptPayload, routedRewrite.cfg);
+      const piiRewrite = await preparePromptWithPiiMaskAsync(nerveApplied.promptPayload, routedRewrite.cfg, {
+        suppressFailClosedToast: true
+      });
       if (piiRewrite.cancelled) {
+        if (piiRewrite.failClosed) {
+          setInlinePromptError({
+            summary: piiRewrite.noticeMsg || t('piiFailClosedNotice', { reason: piiRewrite.error || t('errCodePiiInferenceFailed') }),
+            detail: piiRewrite.detail || '',
+            isPiiFailClosed: true
+          });
+        }
         return;
       }
+      closeInlinePromptBar();
       const promptPayload = piiRewrite.prompt;
 
       const reqId = genReqId('rewrite_');
@@ -11503,6 +12109,7 @@
         instruction: instruction,
         prompt: promptPayload,
         piiMappings: piiRewrite.mappings,
+        piiSummary: piiRewrite.piiSummary || null,
         targetKind: ctx.target.kind,
         baseline: baseline,
         persistRestore: originalText,
@@ -11546,32 +12153,11 @@
     const wrapResult = onOwnLine ? (answer) => `${answer}\n` : (answer) => `\n\n${answer}\n`;
     const wrapError = (message) => wrapResult(`[${t('llmError')}${message}]`);
 
-    const editor = editorForTab(curTab.id);
-    const baseline = { content: editor ? editor.value : (curTab.content || ''), dirty: !!curTab.isDirty };
-    if (editor) {
-      const insertPos = Math.min(ctx.insertPos, editor.value.length);
-      editor.setSelectionRange(insertPos, insertPos);
-      insertTextWithUndo(anchorText, editor);
-      curTab.content = editor.value;
-    } else {
-      const content = curTab.content || '';
-      const insertPos = Math.min(ctx.insertPos, content.length);
-      curTab.content = content.substring(0, insertPos) + anchorText + content.substring(insertPos);
-    }
-    curTab.isDirty = true;
-    renderTabs();
-    if (editor === editorSecondary) {
-      updateSecondaryLineNumbers();
-    } else if (editor) {
-      updateLineNumbers();
-    }
-    updateStatusBar();
-    closeInlinePromptBar();
-
     const useSykiDiagram = forceSykiDiagram || (isDiagramRoute && Boolean(config && config.general && config.general.sykiDiagramEnabled === true));
     let askPromptToSend = finalPrompt;
     let askCfgToSend = null;
     let askPiiMappings = [];
+    let askPiiSummary = null;
     let askInjectedNerves = [];
     let askNerveVersion = null;
     let askSlotName = '';
@@ -11603,23 +12189,55 @@
         explicitSlot: routedAsk.by === 'syki-decision' ? askSlot : undefined,
         defaultSlot: askSlot,
       });
-      const piiAsk = await preparePromptWithPiiMaskAsync(nerveAppliedAsk.promptPayload, routedAsk.cfg);
+      const piiAsk = await preparePromptWithPiiMaskAsync(nerveAppliedAsk.promptPayload, routedAsk.cfg, {
+        suppressFailClosedToast: true
+      });
       if (piiAsk.cancelled) {
-        applyAnchorReplacement(curTab.id, anchorText, '', baseline);
+        if (piiAsk.failClosed) {
+          setInlinePromptError({
+            summary: piiAsk.noticeMsg || t('piiFailClosedNotice', { reason: piiAsk.error || t('errCodePiiInferenceFailed') }),
+            detail: piiAsk.detail || '',
+            isPiiFailClosed: true
+          });
+        }
         return;
       }
       askPromptToSend = piiAsk.prompt;
       askCfgToSend = routedAsk.cfg;
       askPiiMappings = piiAsk.mappings;
+      askPiiSummary = piiAsk.piiSummary || null;
       askInjectedNerves = nerveAppliedAsk.injectedNerves;
       askNerveVersion = nerveAppliedAsk.nerveVersion;
       askSlotName = nerveAppliedAsk.slot;
     }
 
+    const editor = editorForTab(curTab.id);
+    const baseline = { content: editor ? editor.value : (curTab.content || ''), dirty: !!curTab.isDirty };
+    if (editor) {
+      const insertPos = Math.min(ctx.insertPos, editor.value.length);
+      editor.setSelectionRange(insertPos, insertPos);
+      insertTextWithUndo(anchorText, editor);
+      curTab.content = editor.value;
+    } else {
+      const content = curTab.content || '';
+      const insertPos = Math.min(ctx.insertPos, content.length);
+      curTab.content = content.substring(0, insertPos) + anchorText + content.substring(insertPos);
+    }
+    curTab.isDirty = true;
+    renderTabs();
+    if (editor === editorSecondary) {
+      updateSecondaryLineNumbers();
+    } else if (editor) {
+      updateLineNumbers();
+    }
+    updateStatusBar();
+    closeInlinePromptBar();
+
     const askReqId = startLlmTask({
       tabId: curTab.id,
       prompt: askPromptToSend,
       piiMappings: askPiiMappings,
+      piiSummary: askPiiSummary,
       llmCfg: askCfgToSend,
       isSykiDiagram: useSykiDiagram,
       anchorText: anchorText,
@@ -11632,7 +12250,15 @@
       restoreOnError: true,
       baseline: baseline,
       persistRestore: '',
-      onFailure: (errorText) => showAskFailure({ tabId: curTab.id, mode: 'ask', target: ctx.target, instruction: instruction, errorText: errorText }),
+      onFailure: (errorText) => showAskFailure({
+        tabId: curTab.id,
+        mode: 'ask',
+        target: ctx.target,
+        instruction: rawInstruction,
+        errorText: errorText,
+        diagramMode: useSykiDiagram,
+        llmCfg: askCfgToSend
+      }),
       onFinish: isDiagramRoute ? (status) => {
         if (status === 'completed' && curTab.id === activeTabId) {
           if (!isPreviewMode && !(isSplitMode && secondaryViewMode === 'preview' && secondaryTabId === curTab.id)) {
@@ -11778,8 +12404,18 @@
   }
   if (btnInlinePromptSend) btnInlinePromptSend.onclick = executeInlinePromptQuery;
   if (btnInlinePromptSetup) {
-    // Same as the choice's buttons: the field to fill in gets the focus (it used to stay on the General tab of a window showing AI Models)
-    btnInlinePromptSetup.onclick = () => openAiModelsSettings('text');
+    btnInlinePromptSetup.onclick = () => {
+      aiChoiceDismissedForSession = false;
+      if (aiChoiceNeeded() || isTextModelUnset()) {
+        setInlinePromptSetupState(false);
+        setInlinePromptChoiceState(true);
+        if (btnInlinePromptSend) btnInlinePromptSend.disabled = !isLlmConfigured(false);
+        const liteBtn = document.getElementById('btn-ai-choice-lite');
+        if (liteBtn) liteBtn.focus();
+        return;
+      }
+      openAiModelsSettings('text');
+    };
   }
   if (btnInlinePromptRetry) btnInlinePromptRetry.onclick = executeInlinePromptQuery;
   if (btnInlinePromptConsentAllow) {
@@ -11790,8 +12426,12 @@
   if (btnInlinePromptConsentCancel) btnInlinePromptConsentCancel.onclick = declineCloudConsent;
   if (btnInlinePromptErrorSettings) {
     btnInlinePromptErrorSettings.onclick = () => {
-      closeAskBarForSettings();
-      openSettings('model');
+      if (askErrorPiiFailClosed) {
+        openSettings('model', { scrollTo: 'pii-filter-status' });
+      } else {
+        closeAskBarForSettings();
+        openSettings('model');
+      }
     };
   }
   if (btnInlinePromptClose) btnInlinePromptClose.onclick = closeInlinePromptBar;
@@ -11840,17 +12480,26 @@
       if (window.backend && window.backend.installLiteAsync) {
         liteInstallReqId = 'lite_' + Date.now();
         liteDownloading = true;
+        liteDownloadPct = 0;
         liteInstallFromAskBar = true;
+        btnAiChoiceLite.disabled = true;
+        const settingsLiteBtn = document.getElementById('btn-lite-install');
+        if (settingsLiteBtn) settingsLiteBtn.disabled = true;
         setInlinePromptSetupState(false);
         setInlinePromptChoiceState(true);
         if (btnInlinePromptSend) btnInlinePromptSend.disabled = true;
         setInlineLiteInstallUi({ active: true, pct: 0, statusText: t('aiChoiceLitePreparing', { model }) });
+        refreshStatusAI();
         try {
           await window.backend.installLiteAsync(liteInstallReqId, model, '');
         } catch (err) {
           liteDownloading = false;
+          liteDownloadPct = 0;
           liteInstallReqId = '';
           liteInstallFromAskBar = false;
+          btnAiChoiceLite.disabled = false;
+          const settingsBtn = document.getElementById('btn-lite-install');
+          if (settingsBtn) settingsBtn.disabled = false;
           const formatted = formatStructuredBackendError(err);
           setInlinePromptChoiceState(true);
           setInlineLiteInstallUi({ active: false, statusText: t('aiChoiceLiteFailed', { err: formatted.message }) });
@@ -12228,7 +12877,17 @@
     if (window.BarVoice) {
       barVoice = window.BarVoice.create({
         document: document, window: window, navigator: navigator, VoiceInput: window.VoiceInput,
-        getConfig: () => config, getBackend: () => window.backend, t: (key, params) => t(key, params)
+        getConfig: () => config, getBackend: () => window.backend, t: (key, params) => t(key, params),
+        onSetupNeeded: (preflight) => {
+          const key = preflight && preflight.kind === 'local' ? 'voiceSetupLocalMissing' : 'voiceSetupCloudMissing';
+          showVoiceBanner({
+            kind: 'setup',
+            text: t(key),
+            showInstallLocal: !(preflight && preflight.localReady),
+            showSettings: true,
+            showCheckAudio: false
+          });
+        }
       });
       if (inlinePromptInput && inlinePromptBar) {
         barVoice.attach('ask', {
@@ -12918,6 +13577,14 @@ OUTPUT FORMAT:
 
     const insertPos = selEnd > selStart ? selEnd : editorEl.selectionEnd;
     const useSykiDiagram = Boolean(config && config.general && config.general.sykiDiagramEnabled === true && window.SykiDiagram);
+    const baseline = { content: editorEl.value, dirty: !!curTab.isDirty };
+    const diagramPlan = useSykiDiagram
+      ? window.SykiDiagram.buildExecutionPlan({
+        enabled: true,
+        targetText,
+        flowDirection: config.general && config.general.mermaidFlowDirection
+      })
+      : null;
     insertCancellableLLMAnchor({
       reqId,
       anchorId,
@@ -12926,7 +13593,10 @@ OUTPUT FORMAT:
       selectionEnd: insertPos,
       extraRequestInfo: {
         isSykiDiagram: useSykiDiagram,
-        openPreviewOnComplete: useSykiDiagram
+        openPreviewOnComplete: useSykiDiagram,
+        restoreOnError: useSykiDiagram,
+        baseline: baseline,
+        llmCfg: diagramPlan ? diagramPlan.cfg : undefined
       }
     });
 
@@ -12945,13 +13615,8 @@ OUTPUT FORMAT:
     });
 
     if (window.backend && window.backend.queryLLMAsync) {
-      if (useSykiDiagram) {
-        const plan = window.SykiDiagram.buildExecutionPlan({
-          enabled: true,
-          targetText,
-          flowDirection: config.general && config.general.mermaidFlowDirection
-        });
-        dispatchProtectedQueryLLM(reqId, plan.prompt, plan.cfg);
+      if (useSykiDiagram && diagramPlan) {
+        dispatchProtectedQueryLLM(reqId, diagramPlan.prompt, diagramPlan.cfg);
       } else {
         resolveRoutedTextModelAsync({
           inputText: targetText,
@@ -13428,9 +14093,17 @@ OUTPUT FORMAT:
 
   // --- Quick Pick Palette & Fast Fuzzy Search (Ctrl+Shift+P / Ctrl+P) ---
   let quickPickItems = [];
+  let quickPickRenderedItems = [];
   let quickPickSelectedIndex = 0;
   let quickPickMode = 'all'; // 'all' | 'headings'
   let quickPickHeadingsLoading = false;
+  let quickPickHeadingCache = { source: null, headings: null };
+
+  function resetQuickPickSessionCache() {
+    quickPickRenderedItems = [];
+    quickPickHeadingCache.source = null;
+    quickPickHeadingCache.headings = null;
+  }
 
   // The things a newcomer looks for first and the palette used to lack.
   function basicPaletteCommands() {
@@ -13601,17 +14274,16 @@ OUTPUT FORMAT:
                 ? (quickPickSelectedIndex - 1 + items.length) % items.length
                 : e.key === 'Home' ? 0 : items.length - 1);
           if (nextIdx !== null && nextIdx >= 0) {
-            quickPickSelectedIndex = nextIdx;
-            renderQuickPickList({ announce: false });
+            updateQuickPickSelection(nextIdx);
           }
         }
       } else if (e.key === 'Enter') {
         if (isImeComposingKey(e)) return; // the Enter that confirms a conversion must not run the first command
         e.preventDefault();
-        const matched = getQuickPickFilteredItems();
-        if (matched.length > 0 && matched[quickPickSelectedIndex]) {
+        const selectedItem = quickPickRenderedItems[quickPickSelectedIndex];
+        if (selectedItem && typeof selectedItem.action === 'function') {
           closeQuickPick();
-          matched[quickPickSelectedIndex].action();
+          selectedItem.action();
         }
       } else if (e.key === 'Escape') {
         e.preventDefault();
@@ -13838,10 +14510,14 @@ OUTPUT FORMAT:
     const quickPickInput = getQuickPickInput();
     if (!quickPickModal || !quickPickInput) return;
     quickPickMode = mode === 'headings' ? 'headings' : 'all';
+    resetQuickPickSessionCache();
     if (quickPickMode === 'headings' && !window.DocOutline) {
       await ensureFeature('outline');
     }
-    quickPickItems = [...baseCommands, ...recentCommands, ...noteCommands];
+    quickPickItems = [...baseCommands, ...recentCommands, ...noteCommands].map((item) => ({
+      ...item,
+      searchText: `${item.title || ''}\n${item.desc || ''}`.toLowerCase()
+    }));
     quickPickSelectedIndex = 0;
     quickPickInput.value = '';
     quickPickInput.placeholder = quickPickMode === 'headings'
@@ -13868,7 +14544,15 @@ OUTPUT FORMAT:
 
   function buildQuickPickHeadingItems(filterQuery) {
     if (!window.DocOutline) return [];
-    const headings = window.DocOutline.parseHeadings(getOutlineSourceContent());
+    const source = getOutlineSourceContent();
+    let headings;
+    if (quickPickHeadingCache.headings !== null && quickPickHeadingCache.source === source) {
+      headings = quickPickHeadingCache.headings;
+    } else {
+      headings = window.DocOutline.parseHeadings(source);
+      quickPickHeadingCache.source = source;
+      quickPickHeadingCache.headings = headings;
+    }
     const filtered = window.DocOutline.filterHeadings(headings, filterQuery);
     return filtered.map((h) => ({
       id: `heading_${h.line}_${h.slug}`,
@@ -13889,9 +14573,12 @@ OUTPUT FORMAT:
       return buildQuickPickHeadingItems(query);
     }
     const filter = raw.trim().toLowerCase();
+    if (!filter) return quickPickItems;
     return quickPickItems.filter(item => {
-      if (!filter) return true;
-      return item.title.toLowerCase().includes(filter) || (item.desc && item.desc.toLowerCase().includes(filter));
+      if (typeof item.searchText === 'string') {
+        return item.searchText.includes(filter);
+      }
+      return String(item.title || '').toLowerCase().includes(filter) || (item.desc && String(item.desc).toLowerCase().includes(filter));
     });
   }
 
@@ -13900,10 +14587,39 @@ OUTPUT FORMAT:
     const quickPickModal = getQuickPickModal();
     if (quickPickModal) quickPickModal.classList.add('hidden');
     quickPickMode = 'all';
+    resetQuickPickSessionCache();
     // Back to the pane the person was working in: the palette's command runs right after this and acts on the focused pane
     // (focusing #editor would make the left pane the working one and send the command to the wrong note).
     if (!isPreviewMode) {
       (getActiveEditor() || editorEl).focus();
+    }
+  }
+
+  function updateQuickPickSelection(nextIndex) {
+    const quickPickList = getQuickPickList();
+    if (!quickPickList) return;
+    const items = quickPickList.querySelectorAll('.quick-pick-item');
+    if (items.length === 0) {
+      quickPickSelectedIndex = 0;
+      if (quickPickCombobox) quickPickCombobox.syncOptions(-1, { expanded: false, announce: false });
+      return;
+    }
+    if (typeof nextIndex === 'number' && nextIndex >= 0 && nextIndex < items.length) {
+      quickPickSelectedIndex = nextIndex;
+    } else {
+      quickPickSelectedIndex = Math.max(0, Math.min(quickPickSelectedIndex, items.length - 1));
+    }
+    let activeItemEl = null;
+    items.forEach((el, idx) => {
+      const isActive = idx === quickPickSelectedIndex;
+      el.classList.toggle('active', isActive);
+      if (isActive) {
+        activeItemEl = el;
+      }
+    });
+    if (quickPickCombobox) quickPickCombobox.syncOptions(quickPickSelectedIndex, { expanded: true, announce: false });
+    if (activeItemEl) {
+      activeItemEl.scrollIntoView({ block: 'nearest' });
     }
   }
 
@@ -13920,6 +14636,7 @@ OUTPUT FORMAT:
     }
 
     if (headingMode && !window.DocOutline) {
+      quickPickRenderedItems = [];
       if (!quickPickHeadingsLoading) {
         quickPickHeadingsLoading = true;
         ensureFeature('outline').then(() => {
@@ -13932,6 +14649,7 @@ OUTPUT FORMAT:
         });
       }
       quickPickList.innerHTML = `<div role="presentation" style="padding: 12px 16px; color: var(--text-muted); font-size: 13px;">${escapeHtml(t('rendererLoading'))}</div>`;
+      if (quickPickCombobox) quickPickCombobox.syncOptions(-1, { expanded: false, announce: false });
       return;
     }
 
@@ -13939,15 +14657,18 @@ OUTPUT FORMAT:
 
     quickPickList.innerHTML = '';
     if (matched.length === 0) {
+      quickPickRenderedItems = [];
       quickPickList.innerHTML = `<div role="presentation" style="padding: 12px 16px; color: var(--text-muted); font-size: 13px;">${t('noMatches')}</div>`;
       if (quickPickCombobox) quickPickCombobox.syncOptions(-1, { expanded: false, announce: shouldAnnounce });
       return;
     }
 
+    quickPickRenderedItems = matched;
     if (quickPickSelectedIndex >= matched.length) {
       quickPickSelectedIndex = Math.max(0, matched.length - 1);
     }
 
+    const frag = document.createDocumentFragment();
     matched.forEach((item, idx) => {
       const el = document.createElement('div');
       el.className = `quick-pick-item ${idx === quickPickSelectedIndex ? 'active' : ''}`;
@@ -13971,8 +14692,9 @@ OUTPUT FORMAT:
         closeQuickPick();
         item.action();
       };
-      quickPickList.appendChild(el);
+      frag.appendChild(el);
     });
+    quickPickList.appendChild(frag);
 
     if (quickPickCombobox) quickPickCombobox.syncOptions(quickPickSelectedIndex, { expanded: true, announce: shouldAnnounce });
 
@@ -15282,8 +16004,9 @@ OUTPUT FORMAT:
     if (!res || typeof res.content !== 'string') return 'failed';
     rememberDiskText(tab, res.content); // the tab shows the file as it is now (or is about to): that is what its next save compares with
     if (res.content === tab.content || lfText(res.content) === lfText(tab.content)) return 'unchanged';
+    const prevText = tab.content;
     tab.content = res.content;
-    if (tabUndoHistory) tabUndoHistory.reset(tab.id, tab.content);
+    if (tabUndoHistory) tabUndoHistory.record(tab.id, res.content, { prevText, atomic: true });
     if (activeTabId === tab.id) {
       editorEl.value = res.content;
       updateLineNumbers();
@@ -16493,10 +17216,8 @@ OUTPUT FORMAT:
         hideAllContextMenus();
         const targetId = contextMenuTargetTabId || activeTabId;
         contextMenuTargetTabId = null;
-        const otherTabs = tabs.filter(t => t.id !== targetId);
-        for (const t of otherTabs) {
-          await closeTab(t.id);
-        }
+        const otherTabIds = tabs.filter(t => t.id !== targetId).map(t => t.id);
+        await closeTabsBatch(otherTabIds);
       };
     }
 
@@ -16508,10 +17229,8 @@ OUTPUT FORMAT:
         contextMenuTargetTabId = null;
         const targetIdx = tabs.findIndex(t => t.id === targetId);
         if (targetIdx !== -1) {
-          const belowTabs = tabs.slice(targetIdx + 1);
-          for (const t of belowTabs) {
-            await closeTab(t.id);
-          }
+          const belowTabIds = tabs.slice(targetIdx + 1).map(t => t.id);
+          await closeTabsBatch(belowTabIds);
         }
       };
     }
@@ -16521,10 +17240,8 @@ OUTPUT FORMAT:
       btnTabCloseSaved.onclick = async () => {
         hideAllContextMenus();
         contextMenuTargetTabId = null;
-        const savedTabs = tabs.filter(t => !t.isDirty && t.path);
-        for (const t of savedTabs) {
-          await closeTab(t.id);
-        }
+        const savedTabIds = tabs.filter(t => !t.isDirty && t.path).map(t => t.id);
+        await closeTabsBatch(savedTabIds);
       };
     }
 
@@ -16533,10 +17250,8 @@ OUTPUT FORMAT:
       btnTabCloseAll.onclick = async () => {
         hideAllContextMenus();
         contextMenuTargetTabId = null;
-        const allTabs = [...tabs];
-        for (const t of allTabs) {
-          await closeTab(t.id);
-        }
+        const allTabIds = tabs.map(t => t.id);
+        await closeTabsBatch(allTabIds);
       };
     }
 
@@ -17144,69 +17859,212 @@ OUTPUT FORMAT:
     }
   }
 
+  function createHeaderOverflowDivider() {
+    const div = document.createElement('div');
+    div.className = 'menu-divider';
+    div.setAttribute('role', 'separator');
+    return div;
+  }
+
+  function createHeaderOverflowToolItem(srcBtn) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'menu-item overflow-menu-item';
+    const isToggle = srcBtn.hasAttribute('aria-pressed');
+    const isPressed = srcBtn.getAttribute('aria-pressed') === 'true';
+    item.setAttribute('role', isToggle ? 'menuitemcheckbox' : 'menuitem');
+    item.setAttribute('data-source-id', srcBtn.id);
+    if (srcBtn.classList.contains('active') || isPressed) {
+      item.classList.add('active');
+    }
+    if (isToggle) {
+      item.setAttribute('aria-checked', isPressed ? 'true' : 'false');
+    }
+    const svg = srcBtn.querySelector('svg');
+    if (svg) {
+      const iconClone = svg.cloneNode(true);
+      iconClone.classList.add('menu-icon');
+      iconClone.setAttribute('aria-hidden', 'true');
+      item.appendChild(iconClone);
+    }
+    const rawTitle = srcBtn.getAttribute('title') || srcBtn.getAttribute('aria-label') || srcBtn.id;
+    const cleanLabel = (window.ChromeLayout && typeof window.ChromeLayout.stripShortcut === 'function')
+      ? window.ChromeLayout.stripShortcut(rawTitle)
+      : rawTitle;
+    const labelSpan = document.createElement('span');
+    labelSpan.className = 'menu-label overflow-menu-label';
+    labelSpan.textContent = cleanLabel || srcBtn.id;
+    item.appendChild(labelSpan);
+
+    const shortcut = (window.ChromeLayout && typeof window.ChromeLayout.extractShortcut === 'function')
+      ? window.ChromeLayout.extractShortcut(rawTitle)
+      : '';
+    if (shortcut) {
+      const scSpan = document.createElement('span');
+      scSpan.className = 'overflow-menu-shortcut';
+      scSpan.setAttribute('aria-hidden', 'true');
+      scSpan.textContent = shortcut;
+      item.appendChild(scSpan);
+    }
+
+    if (srcBtn.id === 'btn-help' && helpUpdateBadge && !helpUpdateBadge.classList.contains('hidden')) {
+      const dot = document.createElement('span');
+      dot.className = 'overflow-update-badge';
+      dot.setAttribute('aria-hidden', 'true');
+      if (helpUpdateBadge.title) dot.title = helpUpdateBadge.title;
+      item.appendChild(dot);
+    }
+
+    item.onclick = (e) => {
+      e.stopPropagation();
+      closeHeaderOverflowMenu(false);
+      srcBtn.click();
+    };
+    return item;
+  }
+
+  function createHeaderOverflowUtilityItem({ actionId, iconSvg, label, shortcut, onClick }) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'menu-item overflow-menu-item overflow-menu-utility-item';
+    item.setAttribute('role', 'menuitem');
+    item.setAttribute('data-overflow-action', actionId);
+    if (iconSvg) {
+      item.insertAdjacentHTML('beforeend', iconSvg);
+    }
+    const labelSpan = document.createElement('span');
+    labelSpan.className = 'menu-label overflow-menu-label';
+    labelSpan.textContent = label;
+    item.appendChild(labelSpan);
+    if (shortcut) {
+      const scSpan = document.createElement('span');
+      scSpan.className = 'overflow-menu-shortcut';
+      scSpan.setAttribute('aria-hidden', 'true');
+      scSpan.textContent = shortcut;
+      item.appendChild(scSpan);
+    }
+    item.onclick = (e) => {
+      e.stopPropagation();
+      closeHeaderOverflowMenu(false);
+      onClick();
+    };
+    return item;
+  }
+
+  async function openCustomizeToolbarSettings() {
+    await openSettings('general');
+    const layoutDetailsEl = getLayoutDetailsEl();
+    const section = layoutDetailsEl && layoutDetailsEl.closest ? layoutDetailsEl.closest('details.settings-section') : null;
+    if (section) {
+      section.open = true;
+    }
+    renderLayoutEditors();
+    const target = section || layoutDetailsEl;
+    if (target && typeof target.scrollIntoView === 'function') {
+      const scrollNow = () => {
+        try {
+          target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        } catch (_) {
+          target.scrollIntoView();
+        }
+      };
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(scrollNow);
+      } else {
+        scrollNow();
+      }
+    }
+  }
+
   function populateHeaderOverflowMenu() {
     if (!headerOverflowMenu) return [];
-    const overflowed = (window.ChromeLayout && typeof window.ChromeLayout.getOverflowedToolbarButtons === 'function')
+    const overflowedRaw = (window.ChromeLayout && typeof window.ChromeLayout.getOverflowedToolbarButtons === 'function')
       ? window.ChromeLayout.getOverflowedToolbarButtons(document)
       : [];
-    headerOverflowMenu.innerHTML = '';
-    const created = [];
-    overflowed.forEach((srcBtn) => {
-      if (!srcBtn || srcBtn.classList.contains('hidden') || srcBtn.classList.contains('layout-hidden')) return;
-      const item = document.createElement('button');
-      item.type = 'button';
-      item.className = 'menu-item overflow-menu-item';
-      const isToggle = srcBtn.hasAttribute('aria-pressed');
-      const isPressed = srcBtn.getAttribute('aria-pressed') === 'true';
-      item.setAttribute('role', isToggle ? 'menuitemcheckbox' : 'menuitem');
-      item.setAttribute('data-source-id', srcBtn.id);
-      if (srcBtn.classList.contains('active') || isPressed) {
-        item.classList.add('active');
-      }
-      if (isToggle) {
-        item.setAttribute('aria-checked', isPressed ? 'true' : 'false');
-      }
-      const svg = srcBtn.querySelector('svg');
-      if (svg) {
-        const iconClone = svg.cloneNode(true);
-        iconClone.classList.add('menu-icon');
-        iconClone.setAttribute('aria-hidden', 'true');
-        item.appendChild(iconClone);
-      }
-      const rawTitle = srcBtn.getAttribute('title') || srcBtn.getAttribute('aria-label') || srcBtn.id;
-      const cleanLabel = (window.ChromeLayout && typeof window.ChromeLayout.stripShortcut === 'function')
-        ? window.ChromeLayout.stripShortcut(rawTitle)
-        : rawTitle;
-      const labelSpan = document.createElement('span');
-      labelSpan.className = 'menu-label overflow-menu-label';
-      labelSpan.textContent = cleanLabel || srcBtn.id;
-      item.appendChild(labelSpan);
-
-      if (srcBtn.id === 'btn-help' && helpUpdateBadge && !helpUpdateBadge.classList.contains('hidden')) {
-        const dot = document.createElement('span');
-        dot.className = 'overflow-update-badge';
-        dot.setAttribute('aria-hidden', 'true');
-        if (helpUpdateBadge.title) dot.title = helpUpdateBadge.title;
-        item.appendChild(dot);
-      }
-
-      item.onclick = (e) => {
-        e.stopPropagation();
-        closeHeaderOverflowMenu(false);
-        srcBtn.click();
-      };
-      headerOverflowMenu.appendChild(item);
-      created.push(item);
+    const layoutHiddenRaw = (window.ChromeLayout && typeof window.ChromeLayout.getLayoutHiddenToolbarButtons === 'function')
+      ? window.ChromeLayout.getLayoutHiddenToolbarButtons(document)
+      : [];
+    const seenIds = new Set();
+    const overflowed = [];
+    overflowedRaw.forEach((srcBtn) => {
+      if (!srcBtn || !srcBtn.id || srcBtn.classList.contains('hidden') || srcBtn.classList.contains('layout-hidden')) return;
+      if (seenIds.has(srcBtn.id)) return;
+      seenIds.add(srcBtn.id);
+      overflowed.push(srcBtn);
     });
+    const layoutHidden = [];
+    layoutHiddenRaw.forEach((srcBtn) => {
+      if (!srcBtn || !srcBtn.id || srcBtn.classList.contains('hidden') || !srcBtn.classList.contains('layout-hidden')) return;
+      if (seenIds.has(srcBtn.id)) return;
+      seenIds.add(srcBtn.id);
+      layoutHidden.push(srcBtn);
+    });
+
+    headerOverflowMenu.innerHTML = '';
+    if (!overflowed.length && !layoutHidden.length) return [];
+
+    const created = [];
+    if (overflowed.length) {
+      overflowed.forEach((srcBtn) => {
+        const item = createHeaderOverflowToolItem(srcBtn);
+        headerOverflowMenu.appendChild(item);
+        created.push(item);
+      });
+    }
+
+    if (overflowed.length && layoutHidden.length) {
+      headerOverflowMenu.appendChild(createHeaderOverflowDivider());
+    }
+
+    if (layoutHidden.length) {
+      const heading = document.createElement('div');
+      heading.className = 'overflow-menu-section-label';
+      heading.setAttribute('role', 'presentation');
+      heading.textContent = t('headerOverflowHiddenSection');
+      headerOverflowMenu.appendChild(heading);
+
+      layoutHidden.forEach((srcBtn) => {
+        const item = createHeaderOverflowToolItem(srcBtn);
+        headerOverflowMenu.appendChild(item);
+        created.push(item);
+      });
+    }
+
+    headerOverflowMenu.appendChild(createHeaderOverflowDivider());
+
+    const quickPickSc = getShortcutDisplay('quickPick', isMac ? 'Cmd+Shift+P' : 'Ctrl+Shift+P');
+    const cmdPaletteItem = createHeaderOverflowUtilityItem({
+      actionId: 'command-palette',
+      iconSvg: '<svg class="menu-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z"></path></svg>',
+      label: t('headerOverflowCommandPalette'),
+      shortcut: quickPickSc,
+      onClick: () => openQuickPick()
+    });
+    headerOverflowMenu.appendChild(cmdPaletteItem);
+    created.push(cmdPaletteItem);
+
+    const customizeItem = createHeaderOverflowUtilityItem({
+      actionId: 'customize-toolbar',
+      iconSvg: '<svg class="menu-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"></line><circle cx="9" cy="6" r="2"></circle><line x1="4" y1="12" x2="20" y2="12"></line><circle cx="15" cy="12" r="2"></circle><line x1="4" y1="18" x2="20" y2="18"></line><circle cx="11" cy="18" r="2"></circle></svg>',
+      label: t('headerOverflowCustomizeToolbar'),
+      shortcut: '',
+      onClick: () => { openCustomizeToolbarSettings(); }
+    });
+    headerOverflowMenu.appendChild(customizeItem);
+    created.push(customizeItem);
+
     return created;
   }
 
   function recomputeHeaderOverflow() {
     if (!window.ChromeLayout || typeof window.ChromeLayout.recomputeToolbarOverflow !== 'function') return [];
     const overflowed = window.ChromeLayout.recomputeToolbarOverflow(document);
+    const layoutHidden = (typeof window.ChromeLayout.getLayoutHiddenToolbarButtons === 'function')
+      ? window.ChromeLayout.getLayoutHiddenToolbarButtons(document)
+      : [];
     syncHeaderOverflowUpdateBadge();
     if (isHeaderOverflowOpen()) {
-      if (!overflowed.length) {
+      if (!overflowed.length && !layoutHidden.length) {
         closeHeaderOverflowMenu(false);
       } else {
         populateHeaderOverflowMenu();
@@ -17414,16 +18272,19 @@ OUTPUT FORMAT:
       );
     }
 
-    // Autosave (mirrors failed dirty-tab state and recovery click path from renderAutosaveStatus)
+    // Autosave (mirrors failed dirty-tab / conflict state and recovery click path from renderAutosaveStatus)
     const hasFailedDirtyTab = () => typeof tabs !== 'undefined' && Array.isArray(tabs) && tabs.some((tb) => tb.saveFailed && tb.isDirty);
+    const hasConflictTab = () => typeof tabs !== 'undefined' && Array.isArray(tabs) && tabs.some((tb) => tb.diskConflict);
     addToggleRow(
       t('statOverflowAutosave'),
       statAutosave,
       () => (hasFailedDirtyTab()
         ? t('statAutosaveFailed')
-        : (statAutosave && statAutosave.getAttribute('aria-pressed') === 'true' ? t('badgeOn') : t('badgeOff'))),
+        : (hasConflictTab()
+          ? t('statAutosaveConflict')
+          : (statAutosave && statAutosave.getAttribute('aria-pressed') === 'true' ? t('badgeOn') : t('badgeOff')))),
       () => {
-        if (hasFailedDirtyTab() && typeof statusOverflowController !== 'undefined' && statusOverflowController) {
+        if ((hasFailedDirtyTab() || hasConflictTab()) && typeof statusOverflowController !== 'undefined' && statusOverflowController) {
           statusOverflowController.close({ focus: false });
         }
         return typeof handleAutosaveStatusClick === 'function' ? handleAutosaveStatusClick() : toggleAutoSave();
@@ -17432,17 +18293,22 @@ OUTPUT FORMAT:
         fallbackKey: 'autosave',
         onSync: (btn) => {
           const failed = hasFailedDirtyTab();
+          const conflicted = !failed && hasConflictTab();
           if (btn.classList) {
             if (typeof btn.classList.toggle === 'function') {
               btn.classList.toggle('status-autosave-failed', failed);
-            } else if (failed) {
-              btn.classList.add('status-autosave-failed');
+              btn.classList.toggle('status-autosave-conflict', conflicted);
             } else {
-              btn.classList.remove('status-autosave-failed');
+              if (failed) btn.classList.add('status-autosave-failed');
+              else btn.classList.remove('status-autosave-failed');
+              if (conflicted) btn.classList.add('status-autosave-conflict');
+              else btn.classList.remove('status-autosave-conflict');
             }
           }
           if (failed) {
             btn.setAttribute('title', t('statAutosaveFailedTooltip'));
+          } else if (conflicted) {
+            btn.setAttribute('title', t('statAutosaveConflictTooltip'));
           } else {
             const on = statAutosave && statAutosave.getAttribute('aria-pressed') === 'true';
             btn.setAttribute('title', on ? t('statAutosaveTooltip') : t('statAutosaveOffTooltip'));
@@ -18904,14 +19770,6 @@ OUTPUT FORMAT:
     }
   }
 
-  let liteDownloading = false;
-  let liteInstallReqId = '';
-  let liteInstallFromAskBar = false;
-  let diagramDownloading = false;
-  let diagramInstallReqId = '';
-  let diagramInstallFromAskBar = false;
-  let diagramModelInstalled = null;
-
   async function checkDiagramModelInstalled() {
     if (!window.backend || !window.backend.getLiteStatus) {
       if (diagramModelInstalled === null) diagramModelInstalled = false;
@@ -18938,6 +19796,7 @@ OUTPUT FORMAT:
     box.classList.toggle('hidden', !isLite);
     if (!isLite) return;
     if (installBtn) installBtn.disabled = liteDownloading;
+    if (btnAiChoiceLite) btnAiChoiceLite.disabled = liteDownloading;
     if (cancelBtn) cancelBtn.classList.toggle('hidden', !liteDownloading);
     if (!window.backend || !window.backend.getLiteStatus) return;
     try {
@@ -18951,8 +19810,11 @@ OUTPUT FORMAT:
       }
     } catch (err) {
       liteDownloading = false;
+      liteDownloadPct = 0;
       if (installBtn) installBtn.disabled = false;
+      if (btnAiChoiceLite) btnAiChoiceLite.disabled = false;
       if (cancelBtn) cancelBtn.classList.add('hidden');
+      refreshStatusAI();
       const formatted = renderLocalModelFeedbackError('lite-local-feedback', err, () => refreshLiteLocalUi());
       if (statusEl) statusEl.textContent = t('modelStatusFailed', { err: formatted.message });
     }
@@ -18970,16 +19832,22 @@ OUTPUT FORMAT:
     clearLocalModelFeedback('lite-local-feedback');
     liteInstallReqId = 'lite_' + Date.now();
     liteDownloading = true;
+    liteDownloadPct = 0;
     if (installBtn) installBtn.disabled = true;
+    if (btnAiChoiceLite) btnAiChoiceLite.disabled = true;
     if (cancelBtn) cancelBtn.classList.remove('hidden');
     if (statusEl) statusEl.textContent = `ダウンロード準備中 (${model})...`;
+    refreshStatusAI();
     try {
       await window.backend.installLiteAsync(liteInstallReqId, model, hfToken);
     } catch (err) {
       liteDownloading = false;
+      liteDownloadPct = 0;
       liteInstallReqId = '';
       if (installBtn) installBtn.disabled = false;
+      if (btnAiChoiceLite) btnAiChoiceLite.disabled = false;
       if (cancelBtn) cancelBtn.classList.add('hidden');
+      refreshStatusAI();
       const formatted = renderLocalModelFeedbackError(
         'lite-local-feedback',
         err,
@@ -19000,6 +19868,7 @@ OUTPUT FORMAT:
       const updateInline = diagramInstallFromAskBar || (isAskBarOpen() && Boolean(currentInlinePromptContext && currentInlinePromptContext.diagramMode));
       if (state === 'progress') {
         const pct = total > 0 ? Math.min(99, Math.floor((done / total) * 100)) : 0;
+        diagramDownloadPct = pct;
         const mb = Math.round((done || 0) / (1024 * 1024));
         const progressText = t('sykiDiagramInstallProgress', { pct, mb });
         if (statusEl) statusEl.textContent = progressText;
@@ -19007,12 +19876,15 @@ OUTPUT FORMAT:
           if (inlinePromptDiagramSetup) inlinePromptDiagramSetup.classList.remove('hidden');
           setInlineDiagramInstallUi({ active: true, pct, statusText: progressText });
         }
+        refreshStatusAI();
         return;
       }
       diagramDownloading = false;
+      diagramDownloadPct = 0;
       diagramInstallReqId = '';
       const fromAskBar = diagramInstallFromAskBar;
       diagramInstallFromAskBar = false;
+      refreshStatusAI();
       if (state === 'completed') {
         diagramModelInstalled = true;
         clearLocalModelFeedback(feedbackId);
@@ -19052,18 +19924,22 @@ OUTPUT FORMAT:
     const updateInline = liteInstallFromAskBar || isAskBarOpen();
     if (state === 'progress') {
       const pct = total > 0 ? Math.min(99, Math.floor((done / total) * 100)) : 0;
+      liteDownloadPct = pct;
       const mb = Math.round((done || 0) / (1024 * 1024));
       if (statusEl) statusEl.textContent = t('liteDownloadProgress', { stage: message || stage || '', pct, mb });
       if (updateInline) {
         setInlinePromptChoiceState(true);
         setInlineLiteInstallUi({ active: true, pct, statusText: t('aiChoiceLiteProgress', { stage: message || stage || 'model', pct, mb }) });
       }
+      refreshStatusAI();
       return;
     }
     liteDownloading = false;
+    liteDownloadPct = 0;
     liteInstallReqId = '';
     const fromAskBar = liteInstallFromAskBar;
     liteInstallFromAskBar = false;
+    if (btnAiChoiceLite) btnAiChoiceLite.disabled = false;
     if (state === 'completed') {
       clearLocalModelFeedback(feedbackId);
       if (statusEl) statusEl.textContent = t('liteDownloadCompleted', { name: message || 'syki-lite' });
@@ -19213,20 +20089,24 @@ OUTPUT FORMAT:
     clearLocalModelFeedback('diagram-local-feedback');
     diagramInstallReqId = 'diagram_' + Date.now();
     diagramDownloading = true;
+    diagramDownloadPct = 0;
     diagramInstallFromAskBar = true;
     if (btnInlinePromptSend) btnInlinePromptSend.disabled = true;
     setInlineDiagramInstallUi({ active: true, pct: 0, statusText: t('sykiDiagramInstallPreparing') });
     refreshDiagramLocalUi();
+    refreshStatusAI();
     try {
       await window.backend.installLiteAsync(diagramInstallReqId, 'syki-diagram', '');
     } catch (err) {
       diagramDownloading = false;
+      diagramDownloadPct = 0;
       diagramInstallReqId = '';
       diagramInstallFromAskBar = false;
       const formatted = formatStructuredBackendError(err);
       setInlineDiagramInstallUi({ active: false, statusText: t('modelInstallFailed', { err: formatted.message }) });
       syncInlinePromptDiagramState();
       refreshDiagramLocalUi();
+      refreshStatusAI();
     }
   }
 
@@ -19316,6 +20196,7 @@ OUTPUT FORMAT:
     clearLocalModelFeedback('diagram-local-feedback');
     diagramInstallReqId = 'diagram_' + Date.now();
     diagramDownloading = true;
+    diagramDownloadPct = 0;
     diagramInstallFromAskBar = false;
     if (statusEl) {
       statusEl.classList.remove('is-installed');
@@ -19327,16 +20208,19 @@ OUTPUT FORMAT:
     }
     if (removeBtn) removeBtn.classList.add('hidden');
     if (cancelBtn) cancelBtn.classList.remove('hidden');
+    refreshStatusAI();
     try {
       await window.backend.installLiteAsync(diagramInstallReqId, 'syki-diagram', '');
     } catch (err) {
       diagramDownloading = false;
+      diagramDownloadPct = 0;
       diagramInstallReqId = '';
       if (installBtn) {
         installBtn.disabled = false;
         installBtn.classList.remove('hidden');
       }
       if (cancelBtn) cancelBtn.classList.add('hidden');
+      refreshStatusAI();
       const formatted = renderLocalModelFeedbackError(
         'diagram-local-feedback',
         err,
@@ -19428,7 +20312,7 @@ OUTPUT FORMAT:
     }
   }
 
-  async function openSettings(initialTab) {
+  async function openSettings(initialTab, options) {
     await Promise.all([
       ensureModalHydrated('settings-modal', 'partials/settings-modal.html', bindSettingsModalControlsOnce),
       ensureFeature('settings')
@@ -19438,7 +20322,7 @@ OUTPUT FORMAT:
     const ctrl = ensureSettingsModal();
     const scrapDirEl = document.getElementById('cfg-scrap-dir');
     if (scrapDirEl) {
-      scrapDirEl.value = (config.scraps && config.scraps.scrapDir) || config.scrap_dir || '~/Documents/syki-sok/scraps';
+      scrapDirEl.value = (config.scraps && config.scraps.scrapDir) || '~/Documents/syki-sok/scraps';
     }
     if (ctrl) ctrl.open();
     setAiSetupIntentUi(null);
@@ -19450,6 +20334,36 @@ OUTPUT FORMAT:
     syncPiiMaskSettingsUi();
     if (window.SettingsCompact && window.SettingsCompact.refreshBadges) {
       window.SettingsCompact.refreshBadges(document);
+    }
+    const scrollTargetId = typeof options === 'string'
+      ? options
+      : (options && typeof options.scrollTo === 'string' ? options.scrollTo : '');
+    if (scrollTargetId) {
+      const focusTarget = () => {
+        const el = document.getElementById(scrollTargetId);
+        if (!el) return;
+        let parent = el.parentElement;
+        while (parent) {
+          if (parent.tagName && String(parent.tagName).toUpperCase() === 'DETAILS') {
+            parent.open = true;
+          }
+          parent = parent.parentElement;
+        }
+        if (typeof el.scrollIntoView === 'function') {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        el.classList.remove('settings-focus-highlight');
+        void el.offsetWidth;
+        el.classList.add('settings-focus-highlight');
+        setTimeout(() => {
+          el.classList.remove('settings-focus-highlight');
+        }, 1800);
+      };
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(focusTarget);
+      } else {
+        focusTarget();
+      }
     }
   }
 
@@ -20729,7 +21643,6 @@ OUTPUT FORMAT:
     const saveScrapDirEl = document.getElementById('cfg-scrap-dir');
     if (saveScrapDirEl) {
       config.scraps.scrapDir = saveScrapDirEl.value.trim() || '~/Documents/syki-sok/scraps';
-      config.scrap_dir = config.scraps.scrapDir;
     }
 
     if (window.SpeechSettings) window.SpeechSettings.save(config);
@@ -20840,6 +21753,8 @@ OUTPUT FORMAT:
   // said here, in the status bar, every time - not only in the console - so no caller has to remember to (and none can show a
   // "saved" that is not true). It never rejects.
   async function savePersistentConfig() {
+    delete config.scrap_dir;
+    delete config.max_pipe_size_mb;
     try {
       // The copy kept in this WebView's storage has no API keys or tokens: config.json (through
       // window.backend below, and read back by syncBackendConfig) is the only place they live.
@@ -20937,21 +21852,6 @@ OUTPUT FORMAT:
     applyChromeLayout(); // synchronous, before the first paint: no flash of hidden icons
   }
 
-  // The scrap settings that only the older flat keys of config.json decide (scrap_dir, git_sync_enabled, ...), as `scraps.*` names.
-  // The backend reads both forms (parseScrapConfig in app_scrap.go) and the nested `scraps` object wins, but only with a usable value
-  // (not "", not 0); the page used to read only the nested one, so Settings showed the defaults and the next Save wrote them over the
-  // person's own folder (and switched Git sync back on).
-  function legacyScrapSettings(fileConfig) {
-    const out = {};
-    if (!fileConfig || typeof fileConfig !== 'object') return out;
-    const nested = fileConfig.scraps && typeof fileConfig.scraps === 'object' ? fileConfig.scraps : {};
-    const usable = (v, kind) => (kind === 'bool' ? typeof v === 'boolean' : kind === 'str' ? typeof v === 'string' && v !== '' : typeof v === 'number' && v > 0);
-    [['scrap_dir', 'scrapDir', 'str'], ['max_pipe_size_mb', 'maxPipeSizeMB', 'num']].forEach(([flat, name, kind]) => {
-      if (usable(fileConfig[flat], kind) && !usable(nested[name], kind)) out[name] = fileConfig[flat];
-    });
-    return out;
-  }
-
   // Resolves to true / false: config.json exists / does not (first_run.js needs a definite false), or null when that could not be told.
   async function syncBackendConfig() {
     let configFileFound = null;
@@ -20983,10 +21883,9 @@ OUTPUT FORMAT:
             if (!config.image) config.image = {};
             Object.assign(config.image, fileConfig.image);
           }
-          const flatScraps = legacyScrapSettings(fileConfig);
-          if (fileConfig.scraps || Object.keys(flatScraps).length) {
+          if (fileConfig.scraps) {
             if (!config.scraps) config.scraps = {};
-            Object.assign(config.scraps, fileConfig.scraps || {}, flatScraps);
+            Object.assign(config.scraps, fileConfig.scraps);
           }
           // The semantic index's settings have no screen yet. They are kept exactly as the file has them: the notes search reads
           // config.semantic.enabled to offer "Meaning", and this page rewrites the whole file on a save, so a group it did not
@@ -22425,6 +23324,75 @@ OUTPUT FORMAT:
 
   // Asynchronous background update checker (Zero impact on startup)
 
+  // Non-modal Inline Voice Setup / Warning Banner
+  let voiceBannerKind = '';
+  let voiceBannerWired = false;
+  function ensureVoiceBannerWired() {
+    if (voiceBannerWired) return;
+    const banner = document.getElementById('voice-inline-banner');
+    if (!banner) return;
+    voiceBannerWired = true;
+    const btnClose = document.getElementById('btn-voice-banner-close');
+    const btnSettings = document.getElementById('btn-voice-banner-settings');
+    const btnInstallLocal = document.getElementById('btn-voice-banner-install-local');
+    const btnCheckAudio = document.getElementById('btn-voice-banner-check-audio');
+    if (btnClose) btnClose.onclick = () => hideVoiceBanner();
+    if (btnSettings) btnSettings.onclick = () => {
+      hideVoiceBanner('setup');
+      openSettings('media');
+    };
+    if (btnInstallLocal) btnInstallLocal.onclick = async () => {
+      hideVoiceBanner('setup');
+      await openSettings('media');
+      setTimeout(() => {
+        const installBtn = document.getElementById('btn-speech-rt-install') || document.getElementById('btn-speech-batch-install');
+        if (installBtn && !installBtn.disabled && !installBtn.classList.contains('hidden')) {
+          installBtn.click();
+        }
+      }, 120);
+    };
+    if (btnCheckAudio) btnCheckAudio.onclick = async () => {
+      await openSettings('media');
+      setTimeout(() => {
+        const checkBtn = document.getElementById('btn-check-meeting-audio');
+        if (checkBtn && !checkBtn.disabled) checkBtn.click();
+      }, 120);
+    };
+  }
+
+  function showVoiceBanner(opts) {
+    const banner = document.getElementById('voice-inline-banner');
+    const textEl = document.getElementById('voice-inline-banner-text');
+    const metaEl = document.getElementById('voice-inline-banner-meta');
+    const btnCheckAudio = document.getElementById('btn-voice-banner-check-audio');
+    const btnInstallLocal = document.getElementById('btn-voice-banner-install-local');
+    const btnSettings = document.getElementById('btn-voice-banner-settings');
+    if (!banner || !textEl) return;
+    ensureVoiceBannerWired();
+    const o = opts || {};
+    voiceBannerKind = o.kind || 'setup';
+    const isErr = voiceBannerKind === 'meeting-error';
+    banner.setAttribute('role', isErr ? 'alert' : 'status');
+    banner.setAttribute('aria-live', isErr ? 'assertive' : 'polite');
+    banner.classList.toggle('is-error', isErr);
+    textEl.textContent = o.text || '';
+    if (metaEl) {
+      metaEl.textContent = o.meta || '';
+      metaEl.classList.toggle('hidden', !o.meta);
+    }
+    if (btnCheckAudio) btnCheckAudio.classList.toggle('hidden', !o.showCheckAudio);
+    if (btnInstallLocal) btnInstallLocal.classList.toggle('hidden', !o.showInstallLocal);
+    if (btnSettings) btnSettings.classList.toggle('hidden', o.showSettings === false);
+    banner.classList.remove('hidden');
+  }
+
+  function hideVoiceBanner(expectedKind) {
+    if (expectedKind && voiceBannerKind && voiceBannerKind !== expectedKind) return;
+    const banner = document.getElementById('voice-inline-banner');
+    if (banner) banner.classList.add('hidden');
+    voiceBannerKind = '';
+  }
+
   // Pending Voice Recovery Banner (AAA)
   async function checkPendingVoiceCaches() {
     if (!window.backend || typeof window.backend.listVoiceCaches !== 'function') return;
@@ -22434,30 +23402,64 @@ OUTPUT FORMAT:
 
       const bar = document.getElementById('voice-recovery-bar');
       const textEl = document.getElementById('voice-recovery-text');
+      const progressWrap = document.getElementById('voice-recovery-progress-wrap');
+      const progressEl = document.getElementById('voice-recovery-progress');
       const btnTranscribe = document.getElementById('btn-voice-recovery-transcribe');
+      const btnRetry = document.getElementById('btn-voice-recovery-retry');
+      const btnSettings = document.getElementById('btn-voice-recovery-settings');
+      const btnCancel = document.getElementById('btn-voice-recovery-cancel');
       const btnDiscard = document.getElementById('btn-voice-recovery-discard');
       const btnClose = document.getElementById('btn-voice-recovery-close');
       if (!bar || !textEl || !btnTranscribe || !btnDiscard) return;
 
-      const count = caches.length;
-      const latest = caches[0];
-      const countMsg = count === 1
-        ? t('voiceRecoverySingle', { timestamp: latest.timestamp, size: latest.sizeStr })
-        : t('voiceRecoveryMultiple', { count: String(count), timestamp: latest.timestamp, size: latest.sizeStr });
-      textEl.textContent = countMsg;
-      bar.classList.remove('hidden');
+      let activeItems = caches.slice();
+      let running = false;
+      let cancelRequested = false;
 
-      const hideBar = () => { bar.classList.add('hidden'); };
+      const setBarMode = (mode) => {
+        if (progressWrap) progressWrap.classList.toggle('hidden', mode !== 'running' && mode !== 'failed');
+        btnTranscribe.classList.toggle('hidden', mode !== 'idle');
+        if (btnRetry) btnRetry.classList.toggle('hidden', mode !== 'failed');
+        if (btnSettings) btnSettings.classList.toggle('hidden', mode !== 'failed');
+        if (btnCancel) btnCancel.classList.toggle('hidden', mode !== 'running');
+        btnDiscard.classList.toggle('hidden', mode === 'running');
+        if (btnClose) btnClose.classList.toggle('hidden', mode === 'running');
+      };
+
+      const renderIdle = () => {
+        const count = activeItems.length;
+        const latest = activeItems[0];
+        textEl.textContent = count === 1
+          ? t('voiceRecoverySingle', { timestamp: latest.timestamp, size: latest.sizeStr })
+          : t('voiceRecoveryMultiple', { count: String(count), timestamp: latest.timestamp, size: latest.sizeStr });
+        setBarMode('idle');
+        bar.classList.remove('hidden');
+      };
+
+      renderIdle();
+
+      const hideBar = () => {
+        if (running) cancelRequested = true;
+        bar.classList.add('hidden');
+      };
 
       if (btnClose) btnClose.onclick = hideBar;
+      if (btnSettings) btnSettings.onclick = () => openSettings('media');
+      if (btnCancel) btnCancel.onclick = () => {
+        if (!running) return;
+        cancelRequested = true;
+        btnCancel.disabled = true;
+      };
 
       btnDiscard.onclick = async () => {
+        if (running) return;
+        const count = activeItems.length;
         if (!(await customConfirm(t('voiceRecoveryDiscardConfirm', { count: String(count) })))) return;
         try {
-          if (window.backend.discardAllVoiceCaches) {
+          if (activeItems.length === caches.length && window.backend.discardAllVoiceCaches) {
             await window.backend.discardAllVoiceCaches();
           } else {
-            for (const c of caches) {
+            for (const c of activeItems) {
               await window.backend.discardVoiceCache(c.path);
             }
           }
@@ -22468,16 +23470,14 @@ OUTPUT FORMAT:
         hideBar();
       };
 
-      btnTranscribe.onclick = async () => {
-        hideBar();
-        showMessage(
-          count === 1
-            ? t('voiceRecoveryTranscribingOne')
-            : t('voiceRecoveryTranscribingMany', { count: String(count) }),
-          5000
-        );
+      const runBatch = async (itemsToRun) => {
+        if (running || !itemsToRun.length) return;
+        running = true;
+        cancelRequested = false;
+        if (btnCancel) btnCancel.disabled = false;
+        setBarMode('running');
 
-        const jobs = caches.map((item) => {
+        const jobs = itemsToRun.map((item) => {
           const profile = item.kind === 'meeting' ? 'batch' : 'realtime';
           const timeout = item.kind === 'meeting' ? 300 : 0;
           const voiceJSON = window.VoiceInput && window.VoiceInput.configJSON
@@ -22488,17 +23488,43 @@ OUTPUT FORMAT:
           return { item, voiceJSON, isLocal: engine === 'whisper-local' };
         });
 
-        // Cloud models run in parallel (bounded); local whisper stays serial to protect CPU/RAM.
+        const total = jobs.length;
+        if (progressEl) {
+          progressEl.max = total;
+          progressEl.value = 0;
+        }
+
         const hasLocal = jobs.some(j => j.isLocal);
-        const concurrency = hasLocal ? 1 : Math.min(4, jobs.length);
-        const results = new Array(jobs.length);
-        let successCount = 0;
+        const concurrency = hasLocal ? 1 : Math.min(4, total);
+        const successResults = [];
+        const failedItems = [];
+        const started = new Array(total).fill(false);
+        let completed = 0;
         let nextJobIdx = 0;
+
+        const updateProgressUi = (currentItem) => {
+          if (progressEl) progressEl.value = completed;
+          const shownIdx = Math.min(completed + 1, total);
+          const item = currentItem || (jobs[Math.min(completed, total - 1)] && jobs[Math.min(completed, total - 1)].item) || { timestamp: '', sizeStr: '' };
+          const key = failedItems.length > 0 ? 'voiceRecoveryProgressWithFailed' : 'voiceRecoveryProgress';
+          textEl.textContent = t(key, {
+            done: String(shownIdx),
+            total: String(total),
+            timestamp: item.timestamp || '',
+            size: item.sizeStr || '',
+            failed: String(failedItems.length)
+          });
+        };
+
+        updateProgressUi(jobs[0].item);
 
         async function runRecoveryWorker() {
           while (nextJobIdx < jobs.length) {
+            if (cancelRequested) break;
             const idx = nextJobIdx++;
+            started[idx] = true;
             const { item, voiceJSON } = jobs[idx];
+            updateProgressUi(item);
             const headingLine = `## ${t('voiceRecoveryHeading', { timestamp: item.timestamp, size: item.sizeStr })}`;
             try {
               let text = '';
@@ -22506,36 +23532,63 @@ OUTPUT FORMAT:
                 text = await window.backend.transcribeVoiceCache(item.path, voiceJSON);
               }
               if (text && text.trim()) {
-                results[idx] = `${headingLine}\n\n${text.trim()}`;
-                successCount++;
+                successResults.push({ idx, content: `${headingLine}\n\n${text.trim()}` });
               } else {
-                results[idx] = `${headingLine}\n\n> ${t('voiceRecoveryEmpty')}`;
+                successResults.push({ idx, content: `${headingLine}\n\n> ${t('voiceRecoveryEmpty')}` });
               }
             } catch (err) {
-              results[idx] = `${headingLine}\n\n> ${t('voiceRecoveryFailed', { error: err.message || String(err) })}`;
+              failedItems.push(item);
+            }
+            completed++;
+            if (progressEl) progressEl.value = completed;
+            if (!cancelRequested && completed < total) {
+              updateProgressUi(jobs[Math.min(nextJobIdx, total - 1)].item);
             }
           }
         }
 
         await Promise.all(Array.from({ length: concurrency }, () => runRecoveryWorker()));
+        running = false;
 
-        if (results.length > 0) {
+        // Unstarted items (when canceled) stay on disk alongside failed items for retry.
+        const remainingItems = failedItems.slice();
+        for (let i = 0; i < jobs.length; i++) {
+          if (!started[i]) remainingItems.push(jobs[i].item);
+        }
+
+        if (successResults.length > 0) {
+          successResults.sort((a, b) => a.idx - b.idx);
           const nowStr = new Date().toISOString().slice(0, 10);
           const tabTitle = `${t('voiceRecoveryTabPrefix')}${nowStr}.md`;
-          const body = results.join('\n\n---\n\n') + '\n';
+          const body = successResults.map(r => r.content).join('\n\n---\n\n') + '\n';
           const tab = createTab(tabTitle, body);
           tab.isAutoTitle = false;
           tab.isDirty = true;
           armAutoSave(tab);
           renderTabs();
+        }
+
+        if (remainingItems.length > 0) {
+          activeItems = remainingItems;
+          if (progressEl) progressEl.value = completed;
+          textEl.textContent = cancelRequested
+            ? t('voiceRecoveryCanceled', { done: String(successResults.length), remaining: String(remainingItems.length) })
+            : t('voiceRecoveryPartialFailed', { done: String(successResults.length), failed: String(remainingItems.length) });
+          setBarMode('failed');
+          bar.classList.remove('hidden');
+        } else {
           showMessage(
-            successCount > 0
-              ? t('voiceRecoveryRestored', { count: String(successCount) })
+            successResults.length > 0
+              ? t('voiceRecoveryRestored', { count: String(successResults.length) })
               : t('voiceRecoveryEmpty'),
             3500
           );
+          hideBar();
         }
       };
+
+      btnTranscribe.onclick = () => runBatch(activeItems);
+      if (btnRetry) btnRetry.onclick = () => runBatch(activeItems);
     } catch (e) {
       console.warn('checkPendingVoiceCaches failed:', e);
     }
@@ -23061,8 +24114,9 @@ OUTPUT FORMAT:
     }
     rememberDiskText(tab, text, rawText);
     if (same(tab.content)) return 'unchanged';
+    const prevText = tab.content;
     tab.content = text;
-    if (tabUndoHistory) tabUndoHistory.reset(tab.id, tab.content);
+    if (tabUndoHistory) tabUndoHistory.record(tab.id, text, { prevText, atomic: true });
     if (activeTabId === tab.id && editorEl) {
       const caret = Math.min(editorEl.selectionStart, text.length);
       editorEl.value = text;
@@ -23145,8 +24199,10 @@ OUTPUT FORMAT:
   window.__onDiskTextWritten = function (path, text) {
     const tab = path ? findTabByPath(path) : null;
     if (!tab || !window.DiskSync || typeof text !== 'string') return;
+    const hadConflict = !!tab.diskConflict;
     tab.diskSig = window.DiskSync.sum(text);
     tab.diskConflict = false;
+    if (hadConflict) renderTabs();
   };
 
   // The tabs of the last session show the text they held when the app closed. A file that changed in the meantime (a Git pull, a
@@ -23160,6 +24216,7 @@ OUTPUT FORMAT:
     const fileTabs = tabs.filter((x) => x.path).slice(0, 30);
     if (!fileTabs.length) return;
     const refreshed = [];
+    const missing = [];
     if (typeof window.backend.checkFilesDiskSig === 'function') {
       let entries = null;
       try {
@@ -23171,8 +24228,15 @@ OUTPUT FORMAT:
       for (let i = 0; i < fileTabs.length; i++) {
         const tab = fileTabs[i];
         const entry = entries[i];
-        if (!entry || !entry.ok || typeof entry.sig !== 'string' || !entry.sig) continue;
+        if (!entry) continue;
         if (getTab(tab.id) !== tab) continue;
+        if (!entry.ok) {
+          tab.diskMissing = true;
+          missing.push(tab);
+          continue;
+        }
+        tab.diskMissing = false;
+        if (typeof entry.sig !== 'string' || !entry.sig) continue;
         const plan = window.DiskSync.planExternalChange({
           tabSig: tab.diskSig,
           diskSig: entry.sig,
@@ -23207,15 +24271,22 @@ OUTPUT FORMAT:
         try {
           res = await window.backend.readFileByPath(tab.path);
         } catch (e) {
+          if (getTab(tab.id) === tab) {
+            tab.diskMissing = true;
+            missing.push(tab);
+          }
           continue;
         }
         if (getTab(tab.id) !== tab) continue;
+        tab.diskMissing = false;
         if (reconcileWithDisk(tab, res) === 'refreshed') refreshed.push(tab);
       }
     }
     if (refreshed.length === 1) showMessage(t('diskChangedWhileClosed', { title: refreshed[0].title || '' }), 5000);
     else if (refreshed.length > 1) showMessage(t('diskChangedWhileClosedMany', { count: refreshed.length }), 5000);
-    if (refreshed.length) renderTabs();
+    if (missing.length === 1) showMessage(t('diskMissingWhileClosed', { title: missing[0].title || '' }), 6000, { important: true });
+    else if (missing.length > 1) showMessage(t('diskMissingWhileClosedMany', { count: missing.length }), 6000, { important: true });
+    if (refreshed.length || missing.length) renderTabs();
   }
 
   async function verifyRestoredTabsAgainstDisk() {
@@ -23728,7 +24799,10 @@ OUTPUT FORMAT:
     // The live text of a note wherever it is shown, or null when the tab is gone.
     getTabText: getTabText,
     // The pane that shows a note right now (the focused one when both do), or null when it is not on screen.
-    editorForTab: editorForTab
+    editorForTab: editorForTab,
+    openVoiceSettings: function () { return openSettings('media'); },
+    showVoiceBanner: showVoiceBanner,
+    hideVoiceBanner: hideVoiceBanner
   };
 
   // Expose test and screenshot automation helpers safely

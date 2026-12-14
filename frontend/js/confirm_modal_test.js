@@ -57,6 +57,19 @@ class FakeElement {
     this.style = { display: '', whiteSpace: '' };
     this.textContent = '';
     this.onclick = null;
+    this.children = [];
+    this._className = classes.join(' ');
+  }
+  get className() {
+    return this._className;
+  }
+  set className(val) {
+    this._className = String(val || '');
+    this.classList = new FakeClassList(this._className.split(/\s+/).filter(Boolean));
+  }
+  appendChild(child) {
+    this.children.push(child);
+    return child;
   }
   focus() {
     this.doc.activeElement = this;
@@ -79,11 +92,17 @@ function createHarness(opts = {}) {
     getElementById(id) {
       return this._els.get(id) || null;
     },
+    createElement(tag) {
+      const el = new FakeElement(doc, '');
+      el.tagName = String(tag).toUpperCase();
+      return el;
+    },
   };
 
   function populateDom() {
     doc._els.set('confirm-modal', new FakeElement(doc, 'confirm-modal', ['modal-backdrop', 'hidden']));
     doc._els.set('confirm-modal-message', new FakeElement(doc, 'confirm-modal-message'));
+    doc._els.set('confirm-modal-diff', new FakeElement(doc, 'confirm-modal-diff', ['confirm-diff', 'hidden']));
     doc._els.set('confirm-modal-save', new FakeElement(doc, 'confirm-modal-save', ['btn-primary']));
     doc._els.set('confirm-modal-dontsave', new FakeElement(doc, 'confirm-modal-dontsave', ['btn-secondary']));
     doc._els.set('confirm-modal-ok', new FakeElement(doc, 'confirm-modal-ok', ['btn-primary', 'hidden']));
@@ -438,6 +457,36 @@ test('confirmSaveFailure sets up Save as / Retry / Cancel, focuses Save as, and 
   assert.equal(h.el('confirm-modal-message').textContent, 'saveFailureMessageDiskFull:{"title":"full.md"}');
   h.pressKey({ key: 'Escape' });
   assert.equal(await p3, 'cancel');
+});
+
+test('confirmDiskConflict renders compact diff summary and cleans it up on close', async () => {
+  const h = createHarness();
+  const diff = {
+    addedLines: 4,
+    removedLines: 2,
+    charDelta: 118,
+    previewLines: [
+      { type: 'remove', text: 'old line' },
+      { type: 'add', text: 'new line 1' },
+      { type: 'add', text: 'new line 2' },
+    ],
+  };
+
+  const p1 = h.confirmDiskConflict('release.md', diff);
+  await h.flushMicrotasks();
+  const diffEl = h.el('confirm-modal-diff');
+  assert.equal(diffEl.classList.contains('hidden'), false);
+  assert.equal(diffEl.children.length, 2, 'header + preview list');
+  assert.equal(diffEl.children[0].children[0].textContent, 'diskConflictDiffTitle');
+  assert.equal(diffEl.children[0].children[1].textContent, 'diskConflictDiffStats:{"added":4,"removed":2,"chars":"+118"}');
+  assert.equal(diffEl.children[1].children.length, 3);
+  assert.equal(diffEl.children[1].children[0].textContent, '- old line');
+  assert.equal(diffEl.children[1].children[1].textContent, '+ new line 1');
+
+  h.el('confirm-modal-cancel').click();
+  assert.equal(await p1, 'cancel');
+  assert.equal(diffEl.classList.contains('hidden'), true);
+  assert.equal(diffEl.textContent, '');
 });
 
 queue.then(() => {

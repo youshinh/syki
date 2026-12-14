@@ -60,9 +60,14 @@
   }
 
   // What the item says about the text model. `configured` is the app's own answer (isLlmConfigured): nothing is guessed here.
-  //   { kind: 'unset' }                      no model can answer
-  //   { kind: 'local' | 'cloud', model }     where it runs
-  function modelState(cfg, configured, isLocalFn) {
+  //   { kind: 'downloading', downloadKind, pct }  a local model download is in progress
+  //   { kind: 'unset' }                           no model can answer
+  //   { kind: 'local' | 'cloud', model }          where it runs
+  function modelState(cfg, configured, isLocalFn, download) {
+    if (download && download.kind) {
+      const pct = Number.isFinite(download.pct) ? Math.max(0, Math.min(99, Math.floor(download.pct))) : 0;
+      return { kind: 'downloading', model: '', downloadKind: download.kind, pct: pct };
+    }
     if (!configured) return { kind: 'unset', model: '' };
     const text = (cfg && cfg.text) || {};
     const local = typeof isLocalFn === 'function' ? isLocalFn : fallbackIsLocal;
@@ -81,18 +86,32 @@
   // How the item looks and what its tooltip says. `predict` is the last text-prediction outcome ({ state: 'error', message }).
   // The keys are i18n keys; the caller translates. `opensSettings` is true when a click should skip the popover.
   function itemView(state, predict) {
+    if (state.kind === 'downloading') {
+      const pct = Number.isFinite(state.pct) ? Math.max(0, Math.min(99, Math.floor(state.pct))) : 0;
+      return {
+        level: 'downloading',
+        labelKey: 'statAiInstalling',
+        labelVars: { pct: pct },
+        titleKey: 'statAiTitleInstalling',
+        titleVars: { pct: pct },
+        opensSettings: false,
+        opensDownload: true
+      };
+    }
     if (state.kind === 'unset') {
-      return { level: 'unset', labelKey: 'statAiNotSet', titleKey: 'statAiTitleNotSet', titleVars: {}, opensSettings: true };
+      return { level: 'unset', labelKey: 'statAiNotSet', labelVars: null, titleKey: 'statAiTitleNotSet', titleVars: {}, opensSettings: true, opensDownload: false };
     }
     if (predict && predict.state === 'error') {
-      return { level: 'error', labelKey: 'statAiError', titleKey: 'statAiTitleError', titleVars: { error: predict.message || '' }, opensSettings: false };
+      return { level: 'error', labelKey: 'statAiError', labelVars: null, titleKey: 'statAiTitleError', titleVars: { error: predict.message || '' }, opensSettings: false, opensDownload: false };
     }
     return {
       level: 'ok',
       labelKey: state.kind === 'local' ? 'statAiLocal' : 'statAiCloud',
+      labelVars: null,
       titleKey: state.kind === 'local' ? 'statAiTitleLocal' : 'statAiTitleCloud',
       titleVars: { model: state.model },
-      opensSettings: false
+      opensSettings: false,
+      opensDownload: false
     };
   }
 
@@ -149,7 +168,8 @@
     let lastKey = '';
 
     function state() {
-      return modelState(deps.getConfig(), !!deps.isConfigured(), isLocalFn);
+      const dl = typeof deps.getDownload === 'function' ? deps.getDownload() : null;
+      return modelState(deps.getConfig(), !!deps.isConfigured(), isLocalFn, dl);
     }
 
     function setText(node, text) {
@@ -166,18 +186,25 @@
       const st = state();
       view = itemView(st, predict);
       // The words, not just their keys: a change of the UI language changes the words behind the same keys.
-      const label = t(view.labelKey);
+      const label = view.labelVars ? t(view.labelKey, view.labelVars) : t(view.labelKey);
       const title = t(view.titleKey, view.titleVars);
-      const key = [view.labelKey, label, title, open, predict.state === 'busy'].join('|');
+      const isDownloading = view.level === 'downloading';
+      const pctKey = isDownloading ? String(st.pct) : '';
+      const key = [view.labelKey, label, title, open, predict.state === 'busy', pctKey].join('|');
       if (key !== lastKey) {
         lastKey = key;
         setText(trigger, label);
         trigger.title = title;
         trigger.classList.toggle('status-ai-unset', view.level === 'unset');
         trigger.classList.toggle('status-ai-error', view.level === 'error');
-        setAttr(trigger, 'data-busy', predict.state === 'busy' ? '1' : '0');
-        // Not set up: a click opens Settings, so it is a plain button; otherwise it opens the popover.
-        if (view.opensSettings) trigger.removeAttribute('aria-haspopup');
+        trigger.classList.toggle('status-ai-downloading', isDownloading);
+        if (trigger.style && typeof trigger.style.setProperty === 'function') {
+          if (isDownloading) trigger.style.setProperty('--ai-download-pct', st.pct + '%');
+          else if (typeof trigger.style.removeProperty === 'function') trigger.style.removeProperty('--ai-download-pct');
+        }
+        setAttr(trigger, 'data-busy', !isDownloading && predict.state === 'busy' ? '1' : '0');
+        // Not set up or downloading: a click opens Settings or Ask Bar progress, so it is a plain button; otherwise it opens the popover.
+        if (view.opensSettings || view.opensDownload) trigger.removeAttribute('aria-haspopup');
         else setAttr(trigger, 'aria-haspopup', 'dialog');
         setAttr(trigger, 'aria-expanded', open ? 'true' : 'false');
       }
@@ -397,7 +424,12 @@
 
     function openPop() {
       if (open) return;
-      if (state().kind === 'unset') {
+      const st = state();
+      if (st.kind === 'downloading') {
+        if (deps.actions && typeof deps.actions.openDownloadProgress === 'function') deps.actions.openDownloadProgress(st.downloadKind);
+        return;
+      }
+      if (st.kind === 'unset') {
         if (deps.actions && typeof deps.actions.openSettings === 'function') deps.actions.openSettings();
         return;
       }
@@ -436,7 +468,7 @@
       // Redraw from the config: the label, and the popover if it has been built.
       refresh: function () {
         const st = drawItem();
-        if (open && st.kind === 'unset') close({ focus: false });
+        if (open && (st.kind === 'unset' || st.kind === 'downloading')) close({ focus: false });
         drawPop();
       },
       open: openPop,

@@ -4,14 +4,21 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
+use crate::fs_walk::{
+    is_dir_cache_fresh, is_path_under_root, resolved_path_key, walk_files_recursive,
+    MetadataErrorPolicy, WalkOptions, WalkedFile,
+};
+pub use crate::fs_walk::{normalize_path_key, normalize_path_key_str};
 use crate::storage::{NoteFileStore, ScrapStore};
 
-/// Short TTL for reusing cached directory snapshots when tracked directory timestamps match.
-const CACHE_TTL: Duration = Duration::from_secs(3);
+const SEARCH_WALK_OPTIONS: WalkOptions<'static> = WalkOptions {
+    allowed_extensions: &["md", "markdown", "txt"],
+    on_metadata_error: MetadataErrorPolicy::FallbackZero,
+};
 
 #[derive(Debug, Clone)]
 struct CachedFile {
@@ -39,36 +46,6 @@ fn search_cache() -> &'static RwLock<HashMap<PathBuf, DirCache>> {
     SEARCH_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
-pub fn normalize_path_key_str(raw: &str) -> String {
-    let normalized = raw.replace('\\', "/");
-    let trimmed = normalized.trim_end_matches('/');
-    #[cfg(windows)]
-    {
-        trimmed.to_ascii_lowercase()
-    }
-    #[cfg(not(windows))]
-    {
-        trimmed.to_string()
-    }
-}
-
-pub fn normalize_path_key(path: &Path) -> String {
-    normalize_path_key_str(&path.to_string_lossy())
-}
-
-fn is_path_under_root(path_key: &str, root_key: &str) -> bool {
-    if root_key.is_empty() || path_key.is_empty() {
-        return false;
-    }
-    if path_key == root_key {
-        return true;
-    }
-    path_key
-        .strip_prefix(root_key)
-        .map(|rest| rest.starts_with('/'))
-        .unwrap_or(false)
-}
-
 /// Invalidates the cached directory scan TTL for `scrap_dir` so the next search picks up writes immediately.
 pub fn invalidate_search_cache(scrap_dir: &Path) {
     let resolved = ScrapStore::resolve_scrap_dir(scrap_dir);
@@ -82,11 +59,9 @@ pub fn invalidate_search_cache(scrap_dir: &Path) {
 /// Invalidates every cached directory snapshot whose root equals or contains `path`.
 /// Used when saving a file inside an opened workspace folder so subsequent searches see edits immediately.
 pub fn invalidate_search_cache_for_path(path: &Path) {
-    let resolved = ScrapStore::resolve_scrap_dir(path);
-    let path_key = normalize_path_key(&resolved);
-    if path_key.is_empty() {
+    let Some(path_key) = resolved_path_key(path) else {
         return;
-    }
+    };
     if let Ok(mut map) = search_cache().write() {
         for (root, dc) in map.iter_mut() {
             let root_key = normalize_path_key(root);
@@ -95,32 +70,6 @@ pub fn invalidate_search_cache_for_path(path: &Path) {
             }
         }
     }
-}
-
-fn dir_mtime_ns(dir: &Path) -> u128 {
-    std::fs::metadata(dir)
-        .ok()
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos())
-        .unwrap_or(0)
-}
-
-fn all_dir_mtimes_unchanged(dir_mtimes: &[(PathBuf, u128)]) -> bool {
-    !dir_mtimes.is_empty()
-        && dir_mtimes
-            .iter()
-            .all(|(p, prev)| *prev != 0 && dir_mtime_ns(p) == *prev)
-}
-
-fn meta_mtime_len(meta: &std::fs::Metadata) -> (u128, u64) {
-    let mtime_ns = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    (mtime_ns, meta.len())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -184,46 +133,6 @@ pub struct ScrapFilterOptions {
     pub undated: usize,
 }
 
-fn collect_md_meta_recursive(
-    dir: &Path,
-    out: &mut Vec<(PathBuf, u128, u64)>,
-    dir_mtimes: &mut Vec<(PathBuf, u128)>,
-) {
-    dir_mtimes.push((dir.to_path_buf(), dir_mtime_ns(dir)));
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in rd.flatten() {
-        let Ok(ft) = entry.file_type() else {
-            continue;
-        };
-        let p = entry.path();
-        if ft.is_dir() {
-            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if !name.starts_with('.')
-                && !matches!(name, "node_modules" | "target" | "dist" | "build")
-            {
-                collect_md_meta_recursive(&p, out, dir_mtimes);
-            }
-        } else if ft.is_file()
-            && p.extension()
-                .and_then(|e| e.to_str())
-                .map(|e| {
-                    e.eq_ignore_ascii_case("md")
-                        || e.eq_ignore_ascii_case("markdown")
-                        || e.eq_ignore_ascii_case("txt")
-                })
-                .unwrap_or(false)
-        {
-            let (mtime_ns, len) = entry
-                .metadata()
-                .map(|m| meta_mtime_len(&m))
-                .unwrap_or((0, 0));
-            out.push((p, mtime_ns, len));
-        }
-    }
-}
-
 fn build_cached_file(path: PathBuf, mtime_ns: u128, len: u64) -> Option<Arc<CachedFile>> {
     let content = NoteFileStore::read_note_content(&path).ok()?;
     let file_name = path
@@ -276,7 +185,7 @@ fn load_cached_entries(scrap_dir: &Path) -> Arc<Vec<Arc<CachedFile>>> {
     // Fast path: reuse cached directory snapshot within TTL as long as the root and every tracked
     // subdirectory mtime has not changed.
     if let Some((last_scan, ref dir_mtimes, ref cached_entries)) = cached_snapshot {
-        if last_scan.elapsed() < CACHE_TTL && all_dir_mtimes_unchanged(dir_mtimes) {
+        if is_dir_cache_fresh(last_scan, dir_mtimes) {
             return Arc::clone(cached_entries);
         }
     }
@@ -292,14 +201,27 @@ fn load_cached_entries(scrap_dir: &Path) -> Arc<Vec<Arc<CachedFile>>> {
 
     let mut raw_files = Vec::new();
     let mut dir_mtimes = Vec::new();
-    collect_md_meta_recursive(&resolved, &mut raw_files, &mut dir_mtimes);
+    walk_files_recursive(
+        &resolved,
+        SEARCH_WALK_OPTIONS,
+        &mut raw_files,
+        &mut dir_mtimes,
+    );
     // Newest files first (YYYY-MM-DD.md descending).
-    raw_files.sort_by(|a, b| b.0.file_name().cmp(&a.0.file_name()));
+    raw_files.sort_by(|a, b| b.path.file_name().cmp(&a.path.file_name()));
 
     let mut to_load: Vec<(usize, PathBuf, u128, u64)> = Vec::new();
     let mut slots: Vec<Option<Arc<CachedFile>>> = vec![None; raw_files.len()];
 
-    for (idx, (path, mtime_ns, len)) in raw_files.into_iter().enumerate() {
+    for (
+        idx,
+        WalkedFile {
+            path,
+            mtime_ns,
+            len,
+        },
+    ) in raw_files.into_iter().enumerate()
+    {
         if let Some(prev) = prev_by_path.get(&path) {
             if mtime_ns != 0 && prev.mtime_ns == mtime_ns && prev.len == len {
                 slots[idx] = Some(Arc::clone(prev));
@@ -763,7 +685,8 @@ pub fn filtered_file_paths_for_roots(roots: &[PathBuf], filter: &ScrapFilter) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use crate::fs_walk::meta_mtime_len;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     fn temp_dir(label: &str) -> PathBuf {
         let nanos = SystemTime::now()

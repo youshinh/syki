@@ -95,13 +95,138 @@
     return { kind: 'io', raw: raw };
   }
 
+  function splitDiffLines(text) {
+    if (!text) return [];
+    return text.split('\n');
+  }
+
+  function trimPreviewLine(line) {
+    const s = String(line == null ? '' : line);
+    return s.length > 160 ? s.slice(0, 159) + '\u2026' : s;
+  }
+
+  // Summarizes how diskText differs from localText without external dependencies:
+  // returns { addedLines, removedLines, charDelta, previewLines } with up to 3 changed preview lines.
+  function summarizeDiff(localText, diskText) {
+    const local = lf(localText);
+    const disk = lf(diskText);
+    const charDelta = disk.length - local.length;
+    if (local === disk) {
+      return { addedLines: 0, removedLines: 0, charDelta: 0, previewLines: [] };
+    }
+
+    const a = splitDiffLines(local);
+    const b = splitDiffLines(disk);
+
+    // Trim unchanged prefix and suffix lines first (O(N)).
+    let start = 0;
+    while (start < a.length && start < b.length && a[start] === b[start]) start++;
+    let endA = a.length - 1;
+    let endB = b.length - 1;
+    while (endA >= start && endB >= start && a[endA] === b[endB]) {
+      endA--;
+      endB--;
+    }
+
+    const midA = a.slice(start, endA + 1);
+    const midB = b.slice(start, endB + 1);
+    const m = midA.length;
+    const n = midB.length;
+    const MAX_PREVIEW = 3;
+    const previewLines = [];
+
+    if (m === 0) {
+      for (let j = 0; j < n && previewLines.length < MAX_PREVIEW; j++) {
+        previewLines.push({ type: 'add', text: trimPreviewLine(midB[j]) });
+      }
+      return { addedLines: n, removedLines: 0, charDelta: charDelta, previewLines: previewLines };
+    }
+    if (n === 0) {
+      for (let i = 0; i < m && previewLines.length < MAX_PREVIEW; i++) {
+        previewLines.push({ type: 'remove', text: trimPreviewLine(midA[i]) });
+      }
+      return { addedLines: 0, removedLines: m, charDelta: charDelta, previewLines: previewLines };
+    }
+
+    // Exact LCS DP for bounded changed regions; frequency fallback for very large scattered diffs.
+    if (m * n <= 250000) {
+      const cols = n + 1;
+      const dp = new Int32Array((m + 1) * cols);
+      for (let i = m - 1; i >= 0; i--) {
+        const row = i * cols;
+        const nextRow = (i + 1) * cols;
+        for (let j = n - 1; j >= 0; j--) {
+          if (midA[i] === midB[j]) {
+            dp[row + j] = dp[nextRow + j + 1] + 1;
+          } else {
+            const down = dp[nextRow + j];
+            const right = dp[row + j + 1];
+            dp[row + j] = down >= right ? down : right;
+          }
+        }
+      }
+      const lcsLen = dp[0];
+      const removedLines = m - lcsLen;
+      const addedLines = n - lcsLen;
+
+      // Walk forward to collect the first changed lines in order (removals before additions per hunk).
+      let i = 0;
+      let j = 0;
+      while ((i < m || j < n) && previewLines.length < MAX_PREVIEW) {
+        if (i < m && j < n && midA[i] === midB[j]) {
+          i++;
+          j++;
+        } else if (i < m && (j === n || dp[(i + 1) * cols + j] >= dp[i * cols + j + 1])) {
+          previewLines.push({ type: 'remove', text: trimPreviewLine(midA[i]) });
+          i++;
+        } else {
+          previewLines.push({ type: 'add', text: trimPreviewLine(midB[j]) });
+          j++;
+        }
+      }
+      return {
+        addedLines: addedLines,
+        removedLines: removedLines,
+        charDelta: charDelta,
+        previewLines: previewLines
+      };
+    }
+
+    // O(M + N) multiset fallback for huge diffs.
+    const counts = new Map();
+    for (let i = 0; i < m; i++) {
+      counts.set(midA[i], (counts.get(midA[i]) || 0) + 1);
+    }
+    let common = 0;
+    for (let j = 0; j < n; j++) {
+      const c = counts.get(midB[j]) || 0;
+      if (c > 0) {
+        counts.set(midB[j], c - 1);
+        common++;
+      }
+    }
+    if (m > 0 && previewLines.length < MAX_PREVIEW) {
+      previewLines.push({ type: 'remove', text: trimPreviewLine(midA[0]) });
+    }
+    for (let j = 0; j < n && previewLines.length < MAX_PREVIEW; j++) {
+      previewLines.push({ type: 'add', text: trimPreviewLine(midB[j]) });
+    }
+    return {
+      addedLines: n - common,
+      removedLines: m - common,
+      charDelta: charDelta,
+      previewLines: previewLines
+    };
+  }
+
   const api = {
     sum: sum,
     lf: lf,
     detectEol: detectEol,
     applyEol: applyEol,
     planExternalChange: planExternalChange,
-    classifySaveError: classifySaveError
+    classifySaveError: classifySaveError,
+    summarizeDiff: summarizeDiff
   };
   global.DiskSync = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

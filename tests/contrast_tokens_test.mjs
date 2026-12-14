@@ -21,6 +21,7 @@ const panelsCss = readFileSync(path.join(repoRoot, 'frontend/css/panels.css'), '
 const styleCss = readFileSync(path.join(repoRoot, 'frontend/css/style.css'), 'utf8');
 const indexHtml = readFileSync(path.join(repoRoot, 'frontend/index.html'), 'utf8');
 const appJs = readFileSync(path.join(repoRoot, 'frontend/js/app.js'), 'utf8');
+const imageDrawJs = readFileSync(path.join(repoRoot, 'frontend/js/image_draw.js'), 'utf8');
 const partialsDir = path.join(repoRoot, 'frontend/partials');
 const partialFiles = readdirSync(partialsDir)
   .filter((f) => f.endsWith('.html'))
@@ -116,13 +117,21 @@ function contrastOver(fgStr, bgStr) {
 const LOOKS = ['ink', 'paper'];
 const ACCENTS = ['olive', 'blue', 'forest', 'charcoal', 'vermilion'];
 
-// 1. Guardrail: no color-mix() in tokens.css, chrome.css, modals.css, panels.css, or style.css (Safari 15.6 compat).
+// Extract injected CSS from frontend/js/image_draw.js injectStyles().
+const imageDrawCssBlockMatch = /function\s+injectStyles\(\)\s*\{[\s\S]*?style\.textContent\s*=\s*\[([\s\S]*?)\]\.join\('\\n'\);/.exec(imageDrawJs);
+assert.ok(imageDrawCssBlockMatch, 'frontend/js/image_draw.js must define injectStyles() with style.textContent array');
+const imageDrawCssLines = [...imageDrawCssBlockMatch[1].matchAll(/'((?:\\'|[^'])*)'/g)].map((m) => m[1].replace(/\\'/g, "'"));
+assert.ok(imageDrawCssLines.length > 0, 'frontend/js/image_draw.js injectStyles() must contain CSS rules');
+const imageDrawCss = imageDrawCssLines.join('\n');
+
+// 1. Guardrail: no color-mix() in tokens.css, chrome.css, modals.css, panels.css, style.css, or image_draw.js (Safari 15.6 compat).
 for (const [name, content] of [
   ['tokens.css', tokensCss],
   ['chrome.css', chromeCss],
   ['modals.css', modalsCss],
   ['panels.css', panelsCss],
   ['style.css', styleCss],
+  ['image_draw.js', imageDrawCss],
 ]) {
   assert.ok(!/color-mix\(/i.test(stripComments(content)), `${name} must not use color-mix()`);
 }
@@ -377,6 +386,7 @@ for (const [name, content] of [
   ['modals.css', modalsCss],
   ['panels.css', panelsCss],
   ['style.css', styleCss],
+  ['image_draw.js', imageDrawCss],
 ]) {
   const clean = stripComments(content);
   assert.ok(!/rgba\(\s*79\s*,\s*140\s*,\s*255/i.test(clean), `${name} must not hardcode rgba(79, 140, 255, ...)`);
@@ -385,6 +395,50 @@ for (const [name, content] of [
     checkColorVarsInDecls(name, m[1], localDefined);
   }
 }
+
+// 2e. Guardrail: image_draw.js semantic tokens, --target-min hit targets, :focus-visible outlines,
+// theme-aware .img-draw-text-editor, and accent-themed SVG selection chrome.
+const cleanImageDrawCss = stripComments(imageDrawCss);
+for (const [selLabel, selRe] of [
+  ['.img-draw-swatch', /\.img-draw-swatch\s*\{([^}]*)\}/],
+  ['.img-draw-color-input', /\.img-draw-color-input\s*\{([^}]*)\}/],
+  ['.img-draw-wbtn', /\.img-draw-wbtn\s*\{([^}]*)\}/],
+]) {
+  const m = selRe.exec(cleanImageDrawCss);
+  assert.ok(m, `image_draw.js must define ${selLabel} rule`);
+  assert.ok(
+    /width:\s*var\(--target-min\b/.test(m[1]) && /height:\s*var\(--target-min\b/.test(m[1]),
+    `image_draw.js ${selLabel} must enforce var(--target-min) width and height`,
+  );
+}
+const imgDrawSwatchRule = /\.img-draw-swatch\s*\{([^}]*)\}/.exec(cleanImageDrawCss);
+assert.ok(
+  imgDrawSwatchRule && /border:[^;]*var\(--border-button\)/.test(imgDrawSwatchRule[1]),
+  'image_draw.js .img-draw-swatch must use var(--border-button) border',
+);
+const imgDrawTextEditorRule = /\.img-draw-text-editor\s*\{([^}]*)\}/.exec(cleanImageDrawCss);
+assert.ok(imgDrawTextEditorRule, 'image_draw.js must define .img-draw-text-editor rule');
+assert.ok(
+  /background:\s*rgb\(var\(--sheet-rgb\)\s*\/\s*0\.92\)/.test(imgDrawTextEditorRule[1]) &&
+    /color:\s*var\(--text-main\)/.test(imgDrawTextEditorRule[1]) &&
+    /border:[^;]*var\(--accent-color\)/.test(imgDrawTextEditorRule[1]),
+  'image_draw.js .img-draw-text-editor must use rgb(var(--sheet-rgb) / 0.92), var(--text-main), and var(--accent-color)',
+);
+for (const focusSel of ['.img-draw-btn:focus-visible', '.img-draw-swatch:focus-visible', '.img-draw-wbtn:focus-visible', '.img-draw-color-input:focus-visible']) {
+  const escaped = focusSel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  assert.ok(
+    new RegExp(`${escaped}[^{]*\\{[^}]*outline:\\s*2px\\s+solid\\s+var\\(--focus-ring\\)`).test(cleanImageDrawCss),
+    `image_draw.js must define ${focusSel} with 2px solid var(--focus-ring)`,
+  );
+}
+const renderSvgSelMatch = /if\s*\(state\.editing\s*&&\s*state\.selectedId\)\s*\{([\s\S]*?)\n\s{8}\}/.exec(imageDrawJs);
+assert.ok(renderSvgSelMatch, 'image_draw.js renderSvg() must contain selection chrome block');
+assert.ok(
+  !/#3b82f6/i.test(renderSvgSelMatch[1]) &&
+    /stroke:\s*'var\(--accent-color\)'/.test(renderSvgSelMatch[1]) &&
+    /fill:\s*'var\(--sheet\)'/.test(renderSvgSelMatch[1]),
+  'image_draw.js renderSvg() selection chrome must use var(--accent-color) stroke and var(--sheet) handle fill',
+);
 
 for (const { name, content } of [{ name: 'index.html', content: indexHtml }, ...partialFiles]) {
   const withoutComments = content.replace(/<!--[\s\S]*?-->/g, '');
@@ -549,6 +603,19 @@ for (const look of LOOKS) {
     // Req 10: Active/hovered Quick Pick descriptions (--text-soft on --accent-active-bg, --text-active in high-contrast) >= 4.5:1
     check(`${id} quick-pick active/hover desc (--text-soft on --accent-active-bg)`, contrastOver(t['--text-soft'], t['--accent-active-bg']), 4.5);
     check(`${id}/hc quick-pick active/hover desc (--text-active on --accent-active-bg)`, contrastOver(hc['--text-active'], hc['--accent-active-bg']), 4.5);
+
+    // Req 11: Drawing toolbar (frontend/js/image_draw.js) foreground, hover, active, border, and focus-ring contrast
+    for (const [tierId, tok] of [[id, t], [`${id}/hc`, hc]]) {
+      check(`${tierId} image-draw toolbar fg (--text-main on --sheet)`, contrastOver(tok['--text-main'], tok['--sheet']), 4.5);
+      check(`${tierId} image-draw button fg (--text-main on --bg-btn)`, contrastOver(tok['--text-main'], tok['--bg-btn']), 4.5);
+      check(`${tierId} image-draw button hover (--text-active on --bg-btn-hover)`, contrastOver(tok['--text-active'], tok['--bg-btn-hover']), 4.5);
+      check(`${tierId} image-draw button active (--text-on-accent on --accent-color)`, contrastOver(tok['--text-on-accent'], tok['--accent-color']), 4.5);
+      check(`${tierId} image-draw toolbar border (--border-color on --sheet)`, contrastOver(tok['--border-color'], tok['--sheet']), 3.0);
+      check(`${tierId} image-draw swatch/button border (--border-button on --sheet)`, contrastOver(tok['--border-button'], tok['--sheet']), 3.0);
+      check(`${tierId} image-draw button border (--border-button on --bg-btn)`, contrastOver(tok['--border-button'], tok['--bg-btn']), 3.0);
+      check(`${tierId} image-draw focus ring (--focus-ring on --sheet)`, contrastOver(tok['--focus-ring'], tok['--sheet']), 3.0);
+      check(`${tierId} image-draw focus ring (--focus-ring on --bg-btn)`, contrastOver(tok['--focus-ring'], tok['--bg-btn']), 3.0);
+    }
   }
 }
 

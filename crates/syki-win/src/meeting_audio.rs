@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -75,29 +75,67 @@ pub fn probe_wasapi_endpoints() -> Value {
     }
 }
 
+/// Startup readiness status for the loopback and microphone WASAPI capture streams.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MeetingStartInfo {
+    pub loopback: bool,
+    pub microphone: bool,
+    pub loopback_error: String,
+    pub microphone_error: String,
+}
+
+impl MeetingStartInfo {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "loopback": self.loopback,
+            "microphone": self.microphone,
+            "loopbackError": self.loopback_error,
+            "microphoneError": self.microphone_error,
+        })
+    }
+}
+
+const STREAM_INIT_TIMEOUT: Duration = Duration::from_secs(5);
+
 fn capture_wasapi_stream(
     is_loopback: bool,
     stop: Arc<AtomicBool>,
     out_samples: Arc<Mutex<Vec<f32>>>,
     out_rate: Arc<Mutex<u32>>,
     out_channels: Arc<Mutex<u16>>,
+    ready_tx: mpsc::SyncSender<Result<(), String>>,
 ) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let Ok(enumerator): Result<IMMDeviceEnumerator, _> =
-            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
-        else {
-            return;
-        };
+        let enumerator: IMMDeviceEnumerator =
+            match CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) {
+                Ok(e) => e,
+                Err(e) => {
+                    let _ = ready_tx.send(Err(format!("MMDeviceEnumerator unavailable: {e}")));
+                    return;
+                }
+            };
         let flow = if is_loopback { eRender } else { eCapture };
-        let Ok(device) = enumerator.GetDefaultAudioEndpoint(flow, eConsole) else {
-            return;
+        let device = match enumerator.GetDefaultAudioEndpoint(flow, eConsole) {
+            Ok(d) => d,
+            Err(e) => {
+                let _ = ready_tx.send(Err(format!("GetDefaultAudioEndpoint failed: {e}")));
+                return;
+            }
         };
-        let Ok(client): Result<IAudioClient, _> = device.Activate(CLSCTX_ALL, None) else {
-            return;
+        let client: IAudioClient = match device.Activate(CLSCTX_ALL, None) {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = ready_tx.send(Err(format!("IAudioClient activate failed: {e}")));
+                return;
+            }
         };
-        let Ok(fmt_ptr) = client.GetMixFormat() else {
-            return;
+        let fmt_ptr = match client.GetMixFormat() {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = ready_tx.send(Err(format!("GetMixFormat failed: {e}")));
+                return;
+            }
         };
         let fmt: WAVEFORMATEX = *fmt_ptr;
         let rate = fmt.nSamplesPerSec;
@@ -111,26 +149,32 @@ fn capture_wasapi_stream(
         } else {
             0
         };
-        let init_ok = client
-            .Initialize(
-                AUDCLNT_SHAREMODE_SHARED,
-                flags,
-                10_000_000,
-                0,
-                fmt_ptr,
-                None,
-            )
-            .is_ok();
+        let init_res = client.Initialize(
+            AUDCLNT_SHAREMODE_SHARED,
+            flags,
+            10_000_000,
+            0,
+            fmt_ptr,
+            None,
+        );
         CoTaskMemFree(Some(fmt_ptr as *const _));
-        if !init_ok {
+        if let Err(e) = init_res {
+            let _ = ready_tx.send(Err(format!("IAudioClient initialize failed: {e}")));
             return;
         }
-        let Ok(capture): Result<IAudioCaptureClient, _> = client.GetService() else {
-            return;
+        let capture: IAudioCaptureClient = match client.GetService() {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = ready_tx.send(Err(format!("IAudioCaptureClient unavailable: {e}")));
+                return;
+            }
         };
-        if client.Start().is_err() {
+        if let Err(e) = client.Start() {
+            let _ = ready_tx.send(Err(format!("IAudioClient start failed: {e}")));
             return;
         }
+
+        let _ = ready_tx.send(Ok(()));
 
         while !stop.load(Ordering::Acquire) {
             std::thread::sleep(Duration::from_millis(20));
@@ -284,7 +328,25 @@ impl MeetingRecorder {
         self.active.lock().expect("recorder mutex").is_some()
     }
 
-    pub fn start(&self) -> Result<(), String> {
+    pub fn start(&self) -> Result<MeetingStartInfo, String> {
+        self.start_with_spawner(|is_loopback, stop, samples, rate, channels, ready_tx| {
+            std::thread::spawn(move || {
+                capture_wasapi_stream(is_loopback, stop, samples, rate, channels, ready_tx);
+            })
+        })
+    }
+
+    fn start_with_spawner<F>(&self, mut spawn_stream: F) -> Result<MeetingStartInfo, String>
+    where
+        F: FnMut(
+            bool,
+            Arc<AtomicBool>,
+            Arc<Mutex<Vec<f32>>>,
+            Arc<Mutex<u32>>,
+            Arc<Mutex<u16>>,
+            mpsc::SyncSender<Result<(), String>>,
+        ) -> std::thread::JoinHandle<()>,
+    {
         let mut guard = self.active.lock().expect("recorder mutex");
         if guard.is_some() {
             return Err("meeting recording already active".to_string());
@@ -297,17 +359,66 @@ impl MeetingRecorder {
         let mic_rate = Arc::new(Mutex::new(48_000u32));
         let mic_channels = Arc::new(Mutex::new(1u16));
 
-        let s1 = Arc::clone(&stop);
-        let l1 = Arc::clone(&lb_samples);
-        let r1 = Arc::clone(&lb_rate);
-        let c1 = Arc::clone(&lb_channels);
-        let j1 = std::thread::spawn(move || capture_wasapi_stream(true, s1, l1, r1, c1));
+        let (lb_tx, lb_rx) = mpsc::sync_channel(1);
+        let j1 = spawn_stream(
+            true,
+            Arc::clone(&stop),
+            Arc::clone(&lb_samples),
+            Arc::clone(&lb_rate),
+            Arc::clone(&lb_channels),
+            lb_tx,
+        );
 
-        let s2 = Arc::clone(&stop);
-        let m2 = Arc::clone(&mic_samples);
-        let r2 = Arc::clone(&mic_rate);
-        let c2 = Arc::clone(&mic_channels);
-        let j2 = std::thread::spawn(move || capture_wasapi_stream(false, s2, m2, r2, c2));
+        let (mic_tx, mic_rx) = mpsc::sync_channel(1);
+        let j2 = spawn_stream(
+            false,
+            Arc::clone(&stop),
+            Arc::clone(&mic_samples),
+            Arc::clone(&mic_rate),
+            Arc::clone(&mic_channels),
+            mic_tx,
+        );
+
+        let lb_res = match lb_rx.recv_timeout(STREAM_INIT_TIMEOUT) {
+            Ok(r) => r,
+            Err(mpsc::RecvTimeoutError::Timeout) => Err("loopback init timed out".to_string()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Err("loopback stream exited before ready".to_string())
+            }
+        };
+        let mic_res = match mic_rx.recv_timeout(STREAM_INIT_TIMEOUT) {
+            Ok(r) => r,
+            Err(mpsc::RecvTimeoutError::Timeout) => Err("microphone init timed out".to_string()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Err("microphone stream exited before ready".to_string())
+            }
+        };
+
+        let loopback_ok = lb_res.is_ok();
+        let mic_ok = mic_res.is_ok();
+        let loopback_error = lb_res.err().unwrap_or_default();
+        let microphone_error = mic_res.err().unwrap_or_default();
+
+        if !loopback_ok && !mic_ok {
+            stop.store(true, Ordering::Release);
+            let _ = j1.join();
+            let _ = j2.join();
+            return Err(format!(
+                "WASAPI audio capture failed (loopback: {loopback_error}; microphone: {microphone_error})"
+            ));
+        }
+
+        let mut joins = Vec::with_capacity(2);
+        if loopback_ok {
+            joins.push(j1);
+        } else {
+            let _ = j1.join();
+        }
+        if mic_ok {
+            joins.push(j2);
+        } else {
+            let _ = j2.join();
+        }
 
         *guard = Some(ActiveRecording {
             stop,
@@ -317,9 +428,14 @@ impl MeetingRecorder {
             mic_samples,
             mic_rate,
             mic_channels,
-            joins: vec![j1, j2],
+            joins,
         });
-        Ok(())
+        Ok(MeetingStartInfo {
+            loopback: loopback_ok,
+            microphone: mic_ok,
+            loopback_error,
+            microphone_error,
+        })
     }
 
     pub fn abort(&self) -> bool {
@@ -629,5 +745,82 @@ mod tests {
         assert_eq!(written_wav, expected_wav);
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn start_with_spawner_reports_both_ready_and_serializes_json() {
+        let recorder = MeetingRecorder::new();
+        let info = recorder
+            .start_with_spawner(|_is_lb, stop, _samples, _rate, _ch, tx| {
+                std::thread::spawn(move || {
+                    let _ = tx.send(Ok(()));
+                    while !stop.load(Ordering::Acquire) {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                })
+            })
+            .expect("both streams ready");
+        assert!(recorder.is_recording());
+        assert_eq!(
+            info.to_json(),
+            json!({
+                "loopback": true,
+                "microphone": true,
+                "loopbackError": "",
+                "microphoneError": ""
+            })
+        );
+        assert!(recorder.abort());
+        assert!(!recorder.is_recording());
+    }
+
+    #[test]
+    fn start_with_spawner_allows_loopback_only_when_mic_fails() {
+        let recorder = MeetingRecorder::new();
+        let info = recorder
+            .start_with_spawner(|is_lb, stop, _samples, _rate, _ch, tx| {
+                std::thread::spawn(move || {
+                    if is_lb {
+                        let _ = tx.send(Ok(()));
+                        while !stop.load(Ordering::Acquire) {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                    } else {
+                        let _ = tx.send(Err("no capture device".to_string()));
+                    }
+                })
+            })
+            .expect("loopback alone should start");
+        assert!(recorder.is_recording());
+        assert_eq!(
+            info.to_json(),
+            json!({
+                "loopback": true,
+                "microphone": false,
+                "loopbackError": "",
+                "microphoneError": "no capture device"
+            })
+        );
+        assert!(recorder.abort());
+    }
+
+    #[test]
+    fn start_with_spawner_returns_err_and_stays_idle_when_both_streams_fail() {
+        let recorder = MeetingRecorder::new();
+        let err = recorder
+            .start_with_spawner(|is_lb, _stop, _samples, _rate, _ch, tx| {
+                std::thread::spawn(move || {
+                    let msg = if is_lb {
+                        "no render device"
+                    } else {
+                        "no capture device"
+                    };
+                    let _ = tx.send(Err(msg.to_string()));
+                })
+            })
+            .expect_err("both failing must abort start");
+        assert!(!recorder.is_recording());
+        assert!(err.contains("no render device"), "err={err}");
+        assert!(err.contains("no capture device"), "err={err}");
     }
 }

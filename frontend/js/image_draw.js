@@ -8,6 +8,7 @@
   const WIDTHS = [2, 4, 6, 8, 12];
   const ALLOWED_DRAW_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico']);
   const activeControllers = new Set();
+  let activeEditSession = null;
 
   function isPersistableLocalImagePath(localPath) {
     if (typeof localPath !== 'string') return false;
@@ -33,6 +34,21 @@
     if (!err) return '';
     const raw = typeof err === 'string' ? err : (err.message ? String(err.message) : String(err));
     return raw.replace(/\s+/g, ' ').trim();
+  }
+
+  function shouldHandleEditKeyDown(wrap, activeElement) {
+    if (!wrap || !activeElement) return false;
+    if (activeElement.classList && activeElement.classList.contains('img-draw-text-editor')) {
+      return false;
+    }
+    if (typeof activeElement.closest === 'function' && activeElement.closest('.img-draw-text-editor')) {
+      return false;
+    }
+    if (wrap === activeElement) return true;
+    if (typeof wrap.contains === 'function') {
+      return !!wrap.contains(activeElement);
+    }
+    return false;
   }
 
   // Unified Lucide-style 24x24 stroke=1.8 icons (icon-only UI, no visible text labels)
@@ -479,6 +495,7 @@
     style.id = 'syki-img-draw-style';
     style.textContent = [
       '.img-draw-wrap{display:inline-block;max-width:100%;vertical-align:top;}',
+      '.img-draw-wrap:focus:not(:focus-visible){outline:none;}',
       '.img-draw-stage{position:relative;display:inline-block;max-width:100%;line-height:0;}',
       '.img-draw-stage>img{display:block;max-width:100%;height:auto;}',
       '.img-draw-svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:hidden;}',
@@ -488,13 +505,13 @@
       '.img-draw-wrap:hover .img-draw-hover,.img-draw-wrap:focus-within .img-draw-hover{opacity:1;}',
       '.img-draw-wrap.is-editing .img-draw-hover{display:none;}',
       '.img-draw-btn-wrap{position:relative;display:inline-flex;align-items:center;}',
-      '.img-draw-local-tooltip{position:absolute;top:calc(100% + 6px);right:0;padding:4px 8px;border-radius:var(--radius-sm,4px);border:1px solid var(--hair,rgba(255,255,255,0.16));background:var(--bg-modal,var(--sheet,#252526));color:var(--text-main,#dcdde3);font-family:"Segoe UI",system-ui,sans-serif;font-size:11px;line-height:1.3;white-space:nowrap;box-shadow:var(--shadow-tooltip,0 4px 16px rgba(0,0,0,0.35));pointer-events:none;opacity:0;transition:opacity 0.12s ease;z-index:8;}',
+      '.img-draw-local-tooltip{position:absolute;top:calc(100% + 6px);right:0;padding:4px 8px;border-radius:var(--radius-sm,4px);border:1px solid var(--border-color);background:var(--sheet);color:var(--text-main);font-family:"Segoe UI",system-ui,sans-serif;font-size:11px;line-height:1.3;white-space:nowrap;box-shadow:var(--shadow-tooltip,0 4px 16px rgba(0,0,0,0.35));pointer-events:none;opacity:0;transition:opacity 0.12s ease;z-index:8;}',
       '.img-draw-btn-wrap:hover .img-draw-local-tooltip,.img-draw-btn-wrap:focus-within .img-draw-local-tooltip{opacity:1;}',
-      '.img-draw-btn{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:1px solid var(--hair,var(--border,#3f3f46));border-radius:6px;background:var(--bg-modal,var(--sheet,#1e1e22));color:var(--text-main,#e4e4e7);cursor:pointer;box-shadow:0 2px 6px rgba(0,0,0,0.22);}',
-      '.img-draw-btn:hover:not(:disabled){background:var(--bg-btn-hover,var(--bg-hover,#2a2a30));color:var(--text-active,#ffffff);}',
-      '.img-draw-btn.active{background:var(--accent-color,var(--accent,#3b82f6));border-color:var(--accent-color,var(--accent,#3b82f6));color:var(--text-on-accent,#ffffff);}',
+      '.img-draw-btn{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;min-width:var(--target-min,24px);min-height:var(--target-min,24px);padding:0;border:1px solid var(--border-button);border-radius:6px;background:var(--bg-btn);color:var(--text-main);cursor:pointer;box-shadow:var(--shadow-button);box-sizing:border-box;}',
+      '.img-draw-btn:hover:not(:disabled){background:var(--bg-btn-hover);color:var(--text-active);}',
+      '.img-draw-btn.active{background:var(--accent-color);border-color:var(--accent-color);color:var(--text-on-accent);}',
       '.img-draw-btn:disabled{opacity:0.4;cursor:not-allowed;}',
-      '.img-draw-bar{position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:4px 6px;margin-bottom:6px;border:1px solid var(--hair,var(--border,#3f3f46));border-radius:8px;background:var(--bg-modal,var(--sheet,#1e1e22));box-shadow:var(--shadow-bar,0 4px 12px rgba(0,0,0,0.25));z-index:10;}',
+      '.img-draw-bar{position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:4px 6px;margin-bottom:6px;border:1px solid var(--border-color);border-radius:8px;background:var(--sheet);box-shadow:var(--shadow-bar);z-index:10;}',
       '.img-draw-error{display:inline-flex;align-items:center;gap:6px;margin-left:auto;padding:2px 8px;border:1px solid var(--fail-line,var(--danger-banner-border,rgba(220,53,69,0.3)));border-radius:var(--radius-md,6px);background:var(--fail-bg,var(--danger-banner-bg,rgba(184,96,103,0.15)));color:var(--fail-text,var(--status-error,#f48771));font-family:"Segoe UI",system-ui,sans-serif;font-size:11px;line-height:1.3;max-width:100%;}',
       '.img-draw-error[hidden]{display:none;}',
       '.img-draw-error-text{font-weight:500;white-space:nowrap;}',
@@ -502,17 +519,19 @@
       '.img-draw-retry-btn{padding:2px 7px;border:1px solid var(--fail-line,var(--danger-banner-border,rgba(220,53,69,0.3)));border-radius:var(--radius-sm,4px);background:var(--rose-20,rgba(224,108,117,0.2));color:var(--fail-text,var(--status-error,#f48771));font-family:"Segoe UI",system-ui,sans-serif;font-size:11px;font-weight:500;line-height:1.2;cursor:pointer;}',
       '.img-draw-retry-btn:hover{background:var(--rose-25,rgba(224,108,117,0.25));}',
       '.img-draw-retry-btn:disabled{opacity:0.5;cursor:default;}',
-      '.img-draw-sep{width:1px;height:18px;background:var(--border,#3f3f46);margin:0 2px;}',
+      '.img-draw-sep{width:1px;height:18px;background:var(--border-color);margin:0 2px;}',
       '.img-draw-group{display:inline-flex;align-items:center;gap:3px;}',
-      '.img-draw-swatch{position:relative;width:18px;height:18px;border-radius:50%;border:1.5px solid rgba(255,255,255,0.35);padding:0;cursor:pointer;background:transparent;}',
-      '.img-draw-swatch.active{outline:2px solid var(--accent,#3b82f6);outline-offset:1px;}',
+      '.img-draw-swatch{position:relative;width:var(--target-min,24px);height:var(--target-min,24px);min-width:var(--target-min,24px);min-height:var(--target-min,24px);border-radius:50%;border:1.5px solid var(--border-button);padding:0;cursor:pointer;background:transparent;box-sizing:border-box;}',
+      '.img-draw-swatch.active{outline:2px solid var(--accent-color);outline-offset:1px;}',
       '.img-draw-swatch.is-transparent{background:#ffffff;overflow:hidden;}',
       '.img-draw-swatch.is-transparent::after{content:"";position:absolute;inset:0;background:linear-gradient(135deg,transparent 44%,#ef4444 45%,#ef4444 55%,transparent 56%);}',
-      '.img-draw-color-input{width:20px;height:20px;padding:0;border:1px solid var(--border,#3f3f46);border-radius:4px;background:transparent;cursor:pointer;}',
-      '.img-draw-wbtn{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:1px solid transparent;border-radius:5px;background:transparent;color:var(--text,#e4e4e7);cursor:pointer;}',
-      '.img-draw-wbtn:hover{background:var(--bg-hover,#2a2a30);}',
-      '.img-draw-wbtn.active{border-color:var(--accent,#3b82f6);background:var(--bg-hover,#2a2a30);}',
-      '.img-draw-text-editor{position:absolute;z-index:6;min-width:90px;min-height:28px;padding:2px 4px;border:1.5px dashed var(--accent,#3b82f6);border-radius:4px;background:rgba(15,15,18,0.78);color:#ffffff;font-family:"Segoe UI",system-ui,sans-serif;font-weight:600;line-height:1.25;outline:none;resize:both;}'
+      '.img-draw-color-input{width:var(--target-min,24px);height:var(--target-min,24px);min-width:var(--target-min,24px);min-height:var(--target-min,24px);padding:0;border:1px solid var(--border-button);border-radius:4px;background:transparent;cursor:pointer;box-sizing:border-box;}',
+      '.img-draw-wbtn{display:inline-flex;align-items:center;justify-content:center;width:var(--target-min,24px);height:var(--target-min,24px);min-width:var(--target-min,24px);min-height:var(--target-min,24px);padding:0;border:1px solid transparent;border-radius:5px;background:transparent;color:var(--text-main);cursor:pointer;box-sizing:border-box;}',
+      '.img-draw-wbtn:hover{background:var(--bg-btn-hover);color:var(--text-active);}',
+      '.img-draw-wbtn.active{border-color:var(--accent-color);background:var(--bg-btn-hover);color:var(--text-active);}',
+      '.img-draw-btn:focus-visible,.img-draw-swatch:focus-visible,.img-draw-wbtn:focus-visible,.img-draw-color-input:focus-visible{outline:2px solid var(--focus-ring);outline-offset:2px;}',
+      '.img-draw-text-editor{position:absolute;z-index:6;min-width:90px;min-height:28px;padding:2px 4px;border:1.5px dashed var(--accent-color);border-radius:4px;background:rgb(var(--sheet-rgb) / 0.92);color:var(--text-main);font-family:"Segoe UI",system-ui,sans-serif;font-weight:600;line-height:1.25;resize:both;}',
+      '.img-draw-text-editor:focus-visible{outline:2px solid var(--focus-ring);outline-offset:1px;}'
     ].join('\n');
     document.head.appendChild(style);
   }
@@ -537,6 +556,7 @@
       if (!img.parentNode || img.closest('.img-draw-wrap')) return;
       const wrap = document.createElement('span');
       wrap.className = 'img-draw-wrap';
+      wrap.setAttribute('tabindex', '-1');
       const stage = document.createElement('span');
       stage.className = 'img-draw-stage';
       img.parentNode.insertBefore(wrap, img);
@@ -645,6 +665,14 @@
         syncErrorUi();
       }
 
+      function focusWrap() {
+        if (typeof wrap.focus !== 'function') return;
+        try {
+          wrap.focus({ preventScroll: true });
+        } catch (_) {
+          wrap.focus();
+        }
+      }
       function naturalDims() {
         const w = img.naturalWidth || img.clientWidth || 800;
         const h = img.naturalHeight || img.clientHeight || 600;
@@ -772,7 +800,7 @@
             const b = getShapeBounds(sel);
             svg.appendChild(svgEl('rect', {
               x: b.x - 4, y: b.y - 4, width: b.w + 8, height: b.h + 8,
-              fill: 'none', stroke: '#3b82f6', 'stroke-width': 1.5, 'stroke-dasharray': '4 3'
+              fill: 'none', stroke: 'var(--accent-color)', 'stroke-width': 1.5, 'stroke-dasharray': '4 3'
             }));
             const handles = (sel.type === 'rect' || sel.type === 'ellipse')
               ? [['nw', b.x, b.y], ['ne', b.x + b.w, b.y], ['sw', b.x, b.y + b.h], ['se', b.x + b.w, b.y + b.h]]
@@ -783,7 +811,7 @@
               const hh = handles[h];
               svg.appendChild(svgEl('circle', {
                 cx: hh[1], cy: hh[2], r: 5,
-                fill: '#ffffff', stroke: '#3b82f6', 'stroke-width': 2,
+                fill: 'var(--sheet)', stroke: 'var(--accent-color)', 'stroke-width': 2,
                 'data-handle': hh[0], style: 'cursor:pointer'
               }));
             }
@@ -891,9 +919,11 @@
             committed = true;
             if (state.commitTextEditor === commit) state.commitTextEditor = null;
             ta.remove();
+            focusWrap();
           } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
             e.preventDefault();
             commit();
+            focusWrap();
           }
         });
       }
@@ -902,7 +932,11 @@
 
       function enterEditMode() {
         if (!canDraw || state.editing) return;
+        if (activeEditSession && activeEditSession.exit !== exitEditMode) {
+          activeEditSession.exit();
+        }
         state.editing = true;
+        activeEditSession = { wrap: wrap, exit: exitEditMode };
         wrap.classList.add('is-editing');
         wrap.classList.toggle('tool-select', state.tool === 'select');
 
@@ -1029,11 +1063,13 @@
           state.shapes = state.history.undo();
           state.selectedId = null;
           renderSvg(); updateToolbarState(); scheduleSave(false);
+          if (!shouldHandleEditKeyDown(wrap, document.activeElement)) focusWrap();
         });
         const btnRedo = mkActionBtn('redo', 'imgDrawRedo', () => {
           state.shapes = state.history.redo();
           state.selectedId = null;
           renderSvg(); updateToolbarState(); scheduleSave(false);
+          if (!shouldHandleEditKeyDown(wrap, document.activeElement)) focusWrap();
         });
         const btnDel = mkActionBtn('del', 'imgDrawDelete', () => {
           if (!state.selectedId) return;
@@ -1041,6 +1077,7 @@
           state.selectedId = null;
           state.history.push(state.shapes);
           renderSvg(); updateToolbarState(); scheduleSave(false);
+          if (!shouldHandleEditKeyDown(wrap, document.activeElement)) focusWrap();
         });
         const btnCopyEdit = mkActionBtn('copy', 'imgDrawCopy', copyCompositePng);
         const btnDone = mkActionBtn('done', 'imgDrawDone', exitEditMode);
@@ -1123,16 +1160,16 @@
         document.addEventListener('keydown', onEditKeyDown, true);
         updateToolbarState();
         renderSvg();
+        focusWrap();
       }
 
       function onEditKeyDown(e) {
         if (!state.editing) return;
         if (!wrap.isConnected) {
-          document.removeEventListener('keydown', onEditKeyDown, true);
+          exitEditMode();
           return;
         }
-        const active = document.activeElement;
-        if (active && active.classList && active.classList.contains('img-draw-text-editor')) {
+        if (!shouldHandleEditKeyDown(wrap, document.activeElement)) {
           return;
         }
         if (e.key === 'Escape') {
@@ -1254,6 +1291,9 @@
         state.editing = false;
         state.selectedId = null;
         document.removeEventListener('keydown', onEditKeyDown, true);
+        if (activeEditSession && activeEditSession.exit === exitEditMode) {
+          activeEditSession = null;
+        }
         wrap.classList.remove('is-editing', 'tool-select');
         if (state.toolbar) { state.toolbar.remove(); state.toolbar = null; }
         state.errorEl = null;
@@ -1270,6 +1310,7 @@
       svg.addEventListener('pointerdown', (e) => {
         if (!state.editing || e.button !== 0) return;
         e.preventDefault();
+        focusWrap();
         const pt = toSvgPoint(e);
         const handleAttr = e.target && e.target.getAttribute && e.target.getAttribute('data-handle');
         if (handleAttr && state.selectedId) {
@@ -1469,6 +1510,7 @@
     resizeShape: resizeShape,
     createHistory: createHistory,
     renderShapesToCanvas: renderShapesToCanvas,
+    shouldHandleEditKeyDown: shouldHandleEditKeyDown,
     enhancePreviewImages: enhancePreviewImages,
     flushActiveDrawings: flushActiveDrawings
   };
