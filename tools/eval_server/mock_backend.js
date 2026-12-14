@@ -310,8 +310,6 @@
     getConfig: function () { return resolve(FRESH ? '' : JSON.stringify(B.config)); },
     saveConfig: function (json) { try { D.savedConfig = JSON.parse(json); } catch (e) { /* ignore */ } return resolve(null); },
     getSession: function () { return resolve(NOSESSION ? '' : JSON.stringify(B.session)); },
-    saveSession: function () { return resolve(null); },
-    saveSessionSync: function () { return resolve(null); },
     saveSessionDelta: function () { return resolve(true); },
     saveSessionDeltaSync: function () { return resolve(true); },
     getStartupFile: function () { return resolve(null); },
