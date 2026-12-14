@@ -1,4 +1,4 @@
-// Unit tests for model_lifecycle.js: error recovery, downloading/removing state reset, Details toggle,
+// Unit tests for model_lifecycle.js: clearContainer, inline error strip (message, Details toggle, Retry),
 // and inline two-step removal confirmation (without window.confirm).
 const assert = require('assert');
 const fs = require('fs');
@@ -6,7 +6,6 @@ const path = require('path');
 const vm = require('vm');
 
 global.window = global;
-const GoText = require('./go_text.js');
 const ModelLifecycle = require('./model_lifecycle.js');
 
 const i18nCtx = {};
@@ -74,147 +73,162 @@ const fakeDoc = { createElement: (tag) => makeNode(tag) };
   // Guard: window.confirm must never be called by ModelLifecycle
   global.window.confirm = () => { throw new Error('window.confirm must not be used'); };
 
-  // 1. runStatus failure renders localized error + Retry button, and Retry recovers cleanly
+  // 0. Public API exposes only the three DOM helpers
   {
-    const feedbackEl = makeNode('div');
-    feedbackEl.classList.add('hidden');
-    let attempts = 0;
-    const ctrl = ModelLifecycle.createController({
-      getLang: () => 'en',
-      t: makeT('en'),
-      getFeedbackEl: () => feedbackEl,
-      doc: fakeDoc
-    });
-
-    const res1 = await ctrl.runStatus(async () => {
-      attempts++;
-      if (attempts === 1) {
-        const err = new Error('RPC timeout: getPiiModelStatus');
-        err.code = 'RPC_TIMEOUT';
-        throw err;
-      }
-      return { installed: true };
-    });
-
-    assert.strictEqual(res1.ok, false);
-    assert.strictEqual(ctrl.state.phase, 'error');
-    assert.strictEqual(ctrl.state.downloading, false);
-    assert.ok(!feedbackEl.classList.contains('hidden'), 'feedback container visible on error');
-    const msgEl = findByClass(feedbackEl, 'model-error-strip-msg');
-    assert.ok(msgEl.textContent.includes(I18N.en.errCodeRpcTimeout), 'localized timeout error rendered');
-
-    const retryBtn = findByClass(feedbackEl, 'model-error-retry-btn');
-    assert.ok(retryBtn, 'Retry button rendered');
-    retryBtn.click();
-    await new Promise((r) => setTimeout(r, 10));
-    assert.strictEqual(attempts, 2, 'Retry button re-invoked status check');
-    assert.strictEqual(ctrl.state.phase, 'idle');
-    assert.ok(feedbackEl.classList.contains('hidden'), 'feedback hidden after successful retry');
-    console.log('PASS: runStatus failure & retry recovery');
+    assert.deepStrictEqual(
+      Object.keys(ModelLifecycle).sort(),
+      ['clearContainer', 'renderInlineError', 'renderRemoveConfirm']
+    );
+    assert.strictEqual(typeof ModelLifecycle.clearContainer, 'function');
+    assert.strictEqual(typeof ModelLifecycle.renderInlineError, 'function');
+    assert.strictEqual(typeof ModelLifecycle.renderRemoveConfirm, 'function');
+    console.log('PASS: public API exports only DOM helpers');
   }
 
-  // 2. runInstall rejection resets downloading flag and renders Details toggle + Retry
+  // 1. clearContainer clears children and hides container (with and without replaceChildren)
   {
+    ModelLifecycle.clearContainer(null);
+    ModelLifecycle.clearContainer(undefined);
+
+    const elWithReplace = makeNode('div');
+    elWithReplace.appendChild(makeNode('span'));
+    assert.strictEqual(elWithReplace.childNodes.length, 1);
+    ModelLifecycle.clearContainer(elWithReplace);
+    assert.strictEqual(elWithReplace.childNodes.length, 0);
+    assert.ok(elWithReplace.classList.contains('hidden'), 'container hidden after clearContainer');
+
+    const elWithoutReplace = makeNode('div');
+    delete elWithoutReplace.replaceChildren;
+    elWithoutReplace.appendChild(makeNode('span'));
+    ModelLifecycle.clearContainer(elWithoutReplace);
+    assert.strictEqual(elWithoutReplace.childNodes.length, 0);
+    assert.ok(elWithoutReplace.classList.contains('hidden'), 'fallback container hidden after clearContainer');
+
+    const addedClasses = [];
+    const plainEl = {
+      innerHTML: '<span>stale</span>',
+      classList: { add(c) { addedClasses.push(c); } }
+    };
+    ModelLifecycle.clearContainer(plainEl);
+    assert.strictEqual(plainEl.innerHTML, '');
+    assert.deepStrictEqual(addedClasses, ['hidden']);
+    console.log('PASS: clearContainer handles replaceChildren and innerHTML fallback');
+  }
+
+  // 2. renderInlineError renders message, Details toggle, Retry callback, and handles fallbacks/guards
+  {
+    assert.strictEqual(ModelLifecycle.renderInlineError(null, { doc: fakeDoc }), null);
+    assert.strictEqual(ModelLifecycle.renderInlineError(makeNode('div'), { doc: {} }), null);
+    assert.strictEqual(ModelLifecycle.renderInlineError(makeNode('div'), {}), null);
+
     const feedbackEl = makeNode('div');
-    const ctrl = ModelLifecycle.createController({
-      getLang: () => 'en',
+    feedbackEl.classList.add('hidden');
+    let retried = 0;
+    const strip = ModelLifecycle.renderInlineError(feedbackEl, {
+      message: I18N.en.errCodePiiSha256Mismatch,
+      detail: 'PII model SHA-256 mismatch: expected aaa got bbb',
+      retryLabel: 'Retry install (127MB)',
+      onRetry: () => { retried++; },
       t: makeT('en'),
-      getFeedbackEl: () => feedbackEl,
       doc: fakeDoc
     });
 
-    const err = new Error('PII model SHA-256 mismatch: expected aaa got bbb');
-    err.code = 'PII_MODEL_SHA256_MISMATCH';
-    const res = await ctrl.runInstall(async () => { throw err; }, { retryLabel: 'Retry install (127MB)' });
-    assert.strictEqual(res.ok, false);
-    assert.strictEqual(ctrl.state.downloading, false, 'downloading flag must reset on rejection');
-    assert.strictEqual(ctrl.state.phase, 'error');
+    assert.ok(strip, 'strip element returned');
+    assert.strictEqual(strip.getAttribute('role'), 'alert');
+    assert.ok(!feedbackEl.classList.contains('hidden'), 'container visible on error');
 
     const msgEl = findByClass(feedbackEl, 'model-error-strip-msg');
-    assert.ok(msgEl.textContent.includes(I18N.en.errCodePiiSha256Mismatch));
-    assert.ok(!msgEl.textContent.includes('expected aaa'), 'raw hash detail hidden from primary message');
+    assert.strictEqual(msgEl.textContent, I18N.en.errCodePiiSha256Mismatch);
+    assert.ok(!msgEl.textContent.includes('expected aaa'), 'raw detail kept out of primary message');
 
     const detailsBtn = findByClass(feedbackEl, 'model-error-details-btn');
     const detailsPre = findByClass(feedbackEl, 'model-error-details');
     assert.ok(detailsBtn && detailsPre, 'Details button and pre rendered');
     assert.strictEqual(detailsBtn.getAttribute('aria-expanded'), 'false');
+    assert.strictEqual(detailsBtn.textContent, I18N.en.modelDetailsBtn);
     assert.ok(detailsPre.classList.contains('hidden'));
-    detailsBtn.click();
-    assert.strictEqual(detailsBtn.getAttribute('aria-expanded'), 'true');
-    assert.ok(!detailsPre.classList.contains('hidden'));
     assert.ok(detailsPre.textContent.includes('expected aaa'));
 
+    detailsBtn.click();
+    assert.strictEqual(detailsBtn.getAttribute('aria-expanded'), 'true');
+    assert.strictEqual(detailsBtn.textContent, I18N.en.modelHideDetailsBtn);
+    assert.ok(!detailsPre.classList.contains('hidden'));
+
+    detailsBtn.click();
+    assert.strictEqual(detailsBtn.getAttribute('aria-expanded'), 'false');
+    assert.strictEqual(detailsBtn.textContent, I18N.en.modelDetailsBtn);
+    assert.ok(detailsPre.classList.contains('hidden'));
+
     const retryBtn = findByClass(feedbackEl, 'model-error-retry-btn');
+    assert.ok(retryBtn, 'Retry button rendered');
     assert.strictEqual(retryBtn.textContent, 'Retry install (127MB)');
-    console.log('PASS: runInstall rejection resets downloading state & renders Details + Retry');
+    retryBtn.click();
+    assert.strictEqual(retried, 1, 'Retry callback invoked');
+    assert.ok(feedbackEl.classList.contains('hidden'), 'container cleared and hidden on Retry click');
+
+    // Default translate fallback when opts.t and opts.message are omitted, and no actions when detail/onRetry absent
+    const fallbackEl = makeNode('div');
+    ModelLifecycle.renderInlineError(fallbackEl, { doc: fakeDoc });
+    assert.strictEqual(findByClass(fallbackEl, 'model-error-strip-msg').textContent, 'errCodeUnknown');
+    assert.strictEqual(findByClass(fallbackEl, 'model-error-strip-actions'), null);
+    console.log('PASS: renderInlineError message, Details toggle, Retry, and fallback guards');
   }
 
-  // 3. requestRemove two-step inline confirmation (Cancel & Confirm + rejected removal surfaces error)
+  // 3. renderRemoveConfirm renders localized prompt and wires Cancel & Confirm callbacks (without window.confirm)
   {
-    const feedbackEl = makeNode('div');
-    let removeCalls = 0;
-    let shouldFail = true;
-    const ctrl = ModelLifecycle.createController({
-      getLang: () => 'ja',
-      t: makeT('ja'),
-      getFeedbackEl: () => feedbackEl,
-      doc: fakeDoc
-    });
+    assert.strictEqual(ModelLifecycle.renderRemoveConfirm(null, { doc: fakeDoc }), null);
+    assert.strictEqual(ModelLifecycle.renderRemoveConfirm(makeNode('div'), { doc: {} }), null);
+    assert.strictEqual(ModelLifecycle.renderRemoveConfirm(makeNode('div'), {}), null);
 
-    const started = ctrl.requestRemove({
+    const feedbackEl = makeNode('div');
+    feedbackEl.classList.add('hidden');
+    let cancelCalls = 0;
+    let confirmCalls = 0;
+
+    const strip = ModelLifecycle.renderRemoveConfirm(feedbackEl, {
       name: 'syki-filter',
       sizeLabel: '127MB',
-      removeFn: async () => {
-        removeCalls++;
-        if (shouldFail) {
-          const e = new Error('removePiiFilter failed: EBUSY');
-          e.code = 'PII_REMOVE_FAILED';
-          throw e;
-        }
-        return '';
-      }
+      t: makeT('ja'),
+      doc: fakeDoc,
+      onCancel: () => { cancelCalls++; },
+      onConfirm: () => { confirmCalls++; }
     });
-    assert.strictEqual(started, true);
-    assert.strictEqual(removeCalls, 0, 'removeFn must NOT be called before Confirm');
+
+    assert.ok(strip, 'confirm strip returned');
+    assert.strictEqual(strip.getAttribute('role'), 'region');
+    assert.ok(!feedbackEl.classList.contains('hidden'), 'container visible on confirm prompt');
     const promptEl = findByClass(feedbackEl, 'model-remove-confirm-msg');
     assert.ok(promptEl.textContent.includes('syki-filter') && promptEl.textContent.includes('127MB'));
+    assert.strictEqual(cancelCalls, 0);
+    assert.strictEqual(confirmCalls, 0);
 
-    // Cancel aborts removal cleanly
+    // Cancel clears container and invokes onCancel only
     findByClass(feedbackEl, 'model-confirm-cancel-btn').click();
-    assert.strictEqual(removeCalls, 0);
-    assert.strictEqual(ctrl.state.confirmingRemove, false);
+    assert.strictEqual(cancelCalls, 1);
+    assert.strictEqual(confirmCalls, 0);
     assert.ok(feedbackEl.classList.contains('hidden'));
 
-    // Trigger again and Confirm -> rejected removal surfaces localized error (not swallowed)
-    ctrl.requestRemove({
+    // Re-render and Confirm clears container and invokes onConfirm only
+    ModelLifecycle.renderRemoveConfirm(feedbackEl, {
       name: 'syki-filter',
       sizeLabel: '127MB',
-      removeFn: async () => {
-        removeCalls++;
-        if (shouldFail) {
-          const e = new Error('removePiiFilter failed: EBUSY');
-          e.code = 'PII_REMOVE_FAILED';
-          throw e;
-        }
-        return '';
-      }
+      t: makeT('en'),
+      doc: fakeDoc,
+      onCancel: () => { cancelCalls++; },
+      onConfirm: () => { confirmCalls++; }
     });
     findByClass(feedbackEl, 'model-confirm-remove-btn').click();
-    await new Promise((r) => setTimeout(r, 10));
-    assert.strictEqual(removeCalls, 1);
-    assert.strictEqual(ctrl.state.removing, false, 'removing flag reset after rejection');
-    assert.strictEqual(ctrl.state.phase, 'error');
-    const errMsg = findByClass(feedbackEl, 'model-error-strip-msg');
-    assert.ok(errMsg.textContent.includes(I18N.ja.errCodePiiRemoveFailed), 'localized Japanese remove error rendered');
-
-    // Retry removal succeeds
-    shouldFail = false;
-    findByClass(feedbackEl, 'model-error-retry-btn').click();
-    await new Promise((r) => setTimeout(r, 10));
-    assert.strictEqual(removeCalls, 2);
-    assert.strictEqual(ctrl.state.phase, 'idle');
+    assert.strictEqual(cancelCalls, 1);
+    assert.strictEqual(confirmCalls, 1);
     assert.ok(feedbackEl.classList.contains('hidden'));
-    console.log('PASS: inline two-step remove confirmation & rejection recovery');
+
+    // Fallback to defaultTranslate when opts.t is omitted
+    const fallbackEl = makeNode('div');
+    ModelLifecycle.renderRemoveConfirm(fallbackEl, { name: 'syki-lite', doc: fakeDoc });
+    assert.strictEqual(findByClass(fallbackEl, 'model-remove-confirm-msg').textContent, 'modelRemoveConfirmPrompt');
+    assert.strictEqual(findByClass(fallbackEl, 'model-confirm-cancel-btn').textContent, 'modelCancelBtn');
+    assert.strictEqual(findByClass(fallbackEl, 'model-confirm-remove-btn').textContent, 'modelConfirmRemoveBtn');
+    console.log('PASS: renderRemoveConfirm prompt, Cancel, Confirm, and fallback guards');
   }
 
   console.log('All model_lifecycle tests passed.');
