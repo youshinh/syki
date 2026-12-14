@@ -12862,6 +12862,7 @@ STRICT SYNTAX SAFETY RULES:
 10. quadrantChart: put EVERY text in double quotes (x-axis "Low" --> "High", quadrant-1 "Do now", "Item A": [0.3, 0.8]); coordinates are between 0 and 1.
 11. stateDiagram-v2: a label is written state "Label" as ID (label first).
     mindmap: STRICTLY indentation-based (2 spaces per level) with EXACTLY ONE root: \`  root((Main Topic))\`. Write child nodes as plain text without IDs, without \`id["..."]\`, without double quotes, without \`<br/>\`, and without ASCII brackets \`()[]{}\` inside text (use fullwidth （ ） if needed).
+12. If the user's text contains anonymized placeholders like [[ORG_A]] or [[PER_A]], NEVER use them as ASCII node IDs or strip their double brackets: keep them verbatim inside quoted labels (e.g. A["[[ORG_A]]"]) or plain text labels so they can be restored cleanly.
 
 HOW MANY DIAGRAMS (one is the default; split only when it makes the result clearer):
 - ONE diagram when the text is about a single subject or a single flow that fits on a screen (up to about 15 nodes). Do not split a cohesive text just to produce more diagrams.
@@ -21908,6 +21909,11 @@ OUTPUT FORMAT:
     e.preventDefault();
     e.stopPropagation();
 
+    // Ask the WebView2 host for the real disk paths synchronously before any await yields the drop event.
+    const hostPathsPromise = (!editor && dropped.length > 0 && window.backend && typeof window.backend.resolveDroppedFilePaths === 'function')
+      ? window.backend.resolveDroppedFilePaths(dropped).catch(() => [])
+      : null;
+
     // Many files at once: ask before opening or linking all of them.
     if (dropped.length >= DROP_CONFIRM_FILES) {
       const ok = await customConfirm(t(editor ? 'dropManyLinkConfirm' : 'dropManyOpenConfirm', { n: dropped.length }),
@@ -21921,8 +21927,10 @@ OUTPUT FORMAT:
     }
 
     if (dropped.length > 0) {
+      const hostPaths = hostPathsPromise ? await hostPathsPromise : [];
       const mediaBatch = []; // the images and recordings of this drop: one note, read in parallel (openDroppedMediaBatch)
-      for (const file of dropped) {
+      for (let i = 0; i < dropped.length; i++) {
+        const file = dropped[i];
         try {
           const mediaKind = droppedMediaKind(file);
           if (mediaKind) {
@@ -21933,10 +21941,10 @@ OUTPUT FORMAT:
             showMessage(t('dropNotTextFile', { name: file.name }), 4000);
             continue;
           }
-          // The webview gives a dropped file no path, and a note without a file asks "Save as" on every save. The file it came from
-          // is looked for by name, size and modification time (app_drop.go); when it is found the note is that file (read the way
-          // Open reads it, so a Shift_JIS file is not garbled) and Ctrl+S overwrites it. Not found, or two copies that fit: a new note.
-          const linked = await resolveDroppedFilePath(file);
+          // Prefer the real filesystem path resolved by the WebView2 host from AdditionalObjects
+          // so files dropped from outside the workspace open in place instead of creating a copy.
+          const hostPath = typeof hostPaths[i] === 'string' ? hostPaths[i] : '';
+          const linked = hostPath || (await resolveDroppedFilePath(file));
           if (linked) {
             const res = await window.backend.readFileByPath(linked).catch(() => null);
             if (res && typeof res.content === 'string') {
