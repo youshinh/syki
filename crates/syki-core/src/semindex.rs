@@ -6,19 +6,25 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::Instant;
 
 use memmap2::Mmap;
 use serde::{Deserialize, Serialize};
 
-use crate::search::{normalize_path_key, normalize_path_key_str, SearchMatch, SearchResult};
+use crate::fs_walk::{
+    is_dir_cache_fresh, is_path_under_root, normalize_path_key, normalize_path_key_str,
+    resolved_path_key, walk_files_recursive, MetadataErrorPolicy, WalkOptions,
+};
+use crate::search::{SearchMatch, SearchResult};
 use crate::storage::atomic::write_atomic_bytes;
 use crate::storage::{NoteFileStore, ScrapStore};
 
 const MAGIC_MDSV: &[u8; 4] = b"MDSV";
 const HEADER_LEN: usize = 16; // 16-byte MDSV header
-/// Short TTL for reusing semantic index freshness state when tracked directory timestamps match.
-const FRESHNESS_CACHE_TTL: Duration = Duration::from_secs(3);
+const SEMINDEX_WALK_OPTIONS: WalkOptions<'static> = WalkOptions {
+    allowed_extensions: &["md"],
+    on_metadata_error: MetadataErrorPolicy::SkipEntry,
+};
 
 #[derive(Debug, Clone)]
 struct SemanticFreshnessEntry {
@@ -36,35 +42,6 @@ fn semantic_freshness_cache() -> &'static RwLock<HashMap<(String, String), Seman
     SEMANTIC_FRESHNESS_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
-fn is_path_under_root(path_key: &str, root_key: &str) -> bool {
-    if root_key.is_empty() || path_key.is_empty() {
-        return false;
-    }
-    if path_key == root_key {
-        return true;
-    }
-    path_key
-        .strip_prefix(root_key)
-        .map(|rest| rest.starts_with('/'))
-        .unwrap_or(false)
-}
-
-fn dir_mtime_ns(dir: &Path) -> u128 {
-    std::fs::metadata(dir)
-        .ok()
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos())
-        .unwrap_or(0)
-}
-
-fn all_dir_mtimes_unchanged(dir_mtimes: &[(PathBuf, u128)]) -> bool {
-    !dir_mtimes.is_empty()
-        && dir_mtimes
-            .iter()
-            .all(|(p, prev)| *prev != 0 && dir_mtime_ns(p) == *prev)
-}
-
 fn freshness_cache_key(root_dir: &Path, index_dir: &Path) -> (String, String) {
     let resolved_root = ScrapStore::resolve_scrap_dir(root_dir);
     (
@@ -75,11 +52,9 @@ fn freshness_cache_key(root_dir: &Path, index_dir: &Path) -> (String, String) {
 
 /// Invalidates the cached semantic freshness state for `root_dir` so the next query rescans immediately.
 pub fn invalidate_semantic_freshness_cache(root_dir: &Path) {
-    let resolved = ScrapStore::resolve_scrap_dir(root_dir);
-    let root_key = normalize_path_key(&resolved);
-    if root_key.is_empty() {
+    let Some(root_key) = resolved_path_key(root_dir) else {
         return;
-    }
+    };
     if let Ok(mut map) = semantic_freshness_cache().write() {
         for ((cached_root, _), entry) in map.iter_mut() {
             if cached_root == &root_key || is_path_under_root(&root_key, cached_root) {
@@ -92,11 +67,9 @@ pub fn invalidate_semantic_freshness_cache(root_dir: &Path) {
 /// Invalidates every cached semantic freshness entry whose root equals or contains `path`.
 /// Used when saving a file inside an opened workspace folder so subsequent semantic queries see edits immediately.
 pub fn invalidate_semantic_freshness_cache_for_path(path: &Path) {
-    let resolved = ScrapStore::resolve_scrap_dir(path);
-    let path_key = normalize_path_key(&resolved);
-    if path_key.is_empty() {
+    let Some(path_key) = resolved_path_key(path) else {
         return;
-    }
+    };
     if let Ok(mut map) = semantic_freshness_cache().write() {
         for ((cached_root, _), entry) in map.iter_mut() {
             if is_path_under_root(&path_key, cached_root) {
@@ -965,7 +938,7 @@ pub fn semantic_index_needs_update(root_dir: &Path, index_dir: &Path) -> bool {
 
 /// Single-pass freshness check + incremental update with a 3-second TTL cache per `(root_dir, index_dir)`.
 ///
-/// - Within `FRESHNESS_CACHE_TTL`, if all tracked non-pruned directory modification timestamps are
+/// - Within `DIR_CACHE_TTL`, if all tracked non-pruned directory modification timestamps are
 ///   unchanged, returns `Ok(None)` with zero recursive directory walks.
 /// - Otherwise performs at most one pruned directory walk (`collect_semindex_md_meta_with_dirs`),
 ///   reuses the scanned file list and loaded manifest, invokes `before_write` ONLY when an on-disk
@@ -994,7 +967,7 @@ where
     });
 
     if let Some((last_scan, ref dir_mtimes)) = cached_snapshot {
-        if last_scan.elapsed() < FRESHNESS_CACHE_TTL && all_dir_mtimes_unchanged(dir_mtimes) {
+        if is_dir_cache_fresh(last_scan, dir_mtimes) {
             return Ok(None);
         }
     }
@@ -1146,47 +1119,17 @@ fn collect_semindex_md_meta_with_dirs(
     out: &mut Vec<ScannedMdFile>,
     dir_mtimes: &mut Vec<(PathBuf, u128)>,
 ) {
-    dir_mtimes.push((dir.to_path_buf(), dir_mtime_ns(dir)));
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in rd.flatten() {
-        let Ok(ft) = entry.file_type() else {
-            continue;
-        };
-        let p = entry.path();
-        if ft.is_dir() {
-            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if !name.starts_with('.')
-                && !matches!(name, "node_modules" | "target" | "dist" | "build")
-            {
-                collect_semindex_md_meta_with_dirs(&p, out, dir_mtimes);
-            }
-        } else if ft.is_file()
-            && p.extension()
-                .and_then(|e| e.to_str())
-                .map(|e| e.eq_ignore_ascii_case("md"))
-                .unwrap_or(false)
-        {
-            let Ok(meta) = entry.metadata() else {
-                continue;
-            };
-            let size = meta.len();
-            let mod_ns = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_nanos())
-                .unwrap_or(0);
-            let path_key = p.to_string_lossy().into_owned();
-            out.push(ScannedMdFile {
-                path: p,
-                path_key,
-                size,
-                mod_ns,
-            });
+    let mut walked = Vec::new();
+    walk_files_recursive(dir, SEMINDEX_WALK_OPTIONS, &mut walked, dir_mtimes);
+    out.extend(walked.into_iter().map(|file| {
+        let path_key = file.path.to_string_lossy().into_owned();
+        ScannedMdFile {
+            path: file.path,
+            path_key,
+            size: file.len,
+            mod_ns: file.mtime_ns,
         }
-    }
+    }));
 }
 
 fn collect_semindex_md_meta(dir: &Path, out: &mut Vec<ScannedMdFile>) {
@@ -1526,7 +1469,8 @@ pub fn semantic_status(index_dir: &Path, enabled: bool) -> SemanticStatusReport 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use crate::fs_walk::DIR_CACHE_TTL;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     fn temp_dir(label: &str) -> PathBuf {
         let nanos = SystemTime::now()
@@ -2555,7 +2499,7 @@ mod tests {
         {
             let mut guard = semantic_freshness_cache().write().unwrap();
             let entry = guard.get_mut(&cache_key).unwrap();
-            entry.last_scan = Instant::now() - FRESHNESS_CACHE_TTL - Duration::from_secs(1);
+            entry.last_scan = Instant::now() - DIR_CACHE_TTL - Duration::from_secs(1);
         }
         let expired_clean = sync_local_semantic_index_if_stale(&ws, &idx, || {
             evictions += 1;
