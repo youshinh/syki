@@ -2960,6 +2960,10 @@
     if (window.EditLedger && typeof window.EditLedger.flushForEditor === 'function') window.EditLedger.flushForEditor(editorEl);
     if (tabUndoHistory && activeTabId) tabUndoHistory.flush(activeTabId);
     if (window.Activity) window.Activity.flushEdit(); // the stretch of writing in the note that is leaving
+    flushActiveImageDrawings(previewPane);
+    if (isSplitMode && secondaryViewMode === 'preview') {
+      flushActiveImageDrawings(secondaryPreviewPane);
+    }
     activeTabId = tabId;
     const tab = getTab(tabId);
     if (!tab) return;
@@ -3042,6 +3046,7 @@
 
     if (window.EditLedger && typeof window.EditLedger.flushForEditor === 'function') window.EditLedger.flushForEditor(editorSecondary);
     if (tabUndoHistory && secondaryTabId) tabUndoHistory.flush(secondaryTabId);
+    flushActiveImageDrawings(secondaryPreviewPane);
     secondaryTabId = tabId;
     const tab = getTab(tabId);
     if (!tab) return;
@@ -3274,6 +3279,11 @@
   function removeTab(tabId, opts) {
     const tabIndex = tabs.findIndex(t => t.id === tabId);
     if (tabIndex === -1) return false;
+
+    flushActiveImageDrawings(previewPane);
+    if (isSplitMode && secondaryViewMode === 'preview') {
+      flushActiveImageDrawings(secondaryPreviewPane);
+    }
 
     const tab = tabs[tabIndex];
     if (tab) {
@@ -4444,6 +4454,7 @@
       }
       renderPreview();
     } else {
+      flushActiveImageDrawings(previewPane);
       if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(previewPane);
       previewPane.innerHTML = '';
       previewPane.classList.add('hidden');
@@ -4648,6 +4659,7 @@
     paneResizer.classList.add('hidden');
     editorPane.style.flex = '';
     if (secondaryPreviewPane) {
+      flushActiveImageDrawings(secondaryPreviewPane);
       if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(secondaryPreviewPane);
       secondaryPreviewPane.innerHTML = '';
     }
@@ -5313,8 +5325,16 @@
     return baseDir;
   }
 
+  function flushActiveImageDrawings(root) {
+    if (window.ImageDraw && typeof window.ImageDraw.flushActiveDrawings === 'function') {
+      return window.ImageDraw.flushActiveDrawings(root);
+    }
+    return null;
+  }
+
   function renderMarkdownContentTo(rawContent, targetPane, tabObj, opts) {
     if (!targetPane) return;
+    flushActiveImageDrawings(targetPane);
     const text = rawContent || '';
 
     if (isHtmlDocument(text, (tabObj && (tabObj.path || tabObj.title)) || '')) {
@@ -5403,6 +5423,7 @@
           // '' is a network path (//host/share/x.png): nothing is requested, the image just stays empty.
           if (fullPath === '') { img.removeAttribute('src'); return; }
           img.dataset.localImagePath = fullPath;
+          if (noteDir) img.dataset.noteDir = noteDir;
           img.src = '/api/image?path=' + encodeURIComponent(fullPath);
         });
       } catch (e) {
@@ -5424,11 +5445,12 @@
         if (!window.ImageDraw || typeof window.ImageDraw.enhancePreviewImages !== 'function') return;
         const drawHelpers = {
           t: t,
-          loadImageDrawing: (p) => (window.backend && typeof window.backend.loadImageDrawing === 'function')
-            ? window.backend.loadImageDrawing(p)
+          noteDir: noteDir,
+          loadImageDrawing: (p, dir) => (window.backend && typeof window.backend.loadImageDrawing === 'function')
+            ? window.backend.loadImageDrawing(p, dir || noteDir || '')
             : Promise.resolve(null),
-          saveImageDrawing: (p, j) => (window.backend && typeof window.backend.saveImageDrawing === 'function')
-            ? window.backend.saveImageDrawing(p, j)
+          saveImageDrawing: (p, j, dir) => (window.backend && typeof window.backend.saveImageDrawing === 'function')
+            ? window.backend.saveImageDrawing(p, j, dir || noteDir || '')
             : Promise.resolve(false),
           copyCanvasToClipboard: writeCanvasPngToClipboard,
           showToast: (msg) => showMessage(msg, 2500)
@@ -5591,6 +5613,7 @@
   }
 
   async function renderPreview() {
+    flushActiveImageDrawings(previewPane);
     const activeTab = getActiveTab();
     const tabPath = (activeTab && (activeTab.path || activeTab.title)) || '';
     if (isTableDocument(tabPath)) {
@@ -5607,6 +5630,7 @@
 
   async function renderSecondaryPreview() {
     if (!isSplitMode || secondaryViewMode !== 'preview') return;
+    flushActiveImageDrawings(secondaryPreviewPane);
     const secTab = getTab(secondaryTabId) || getActiveTab();
     if (!secTab) return;
     const tabPath = secTab.path || secTab.title || '';
