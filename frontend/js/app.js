@@ -13403,9 +13403,17 @@ OUTPUT FORMAT:
 
   // --- Quick Pick Palette & Fast Fuzzy Search (Ctrl+Shift+P / Ctrl+P) ---
   let quickPickItems = [];
+  let quickPickRenderedItems = [];
   let quickPickSelectedIndex = 0;
   let quickPickMode = 'all'; // 'all' | 'headings'
   let quickPickHeadingsLoading = false;
+  let quickPickHeadingCache = { source: null, headings: null };
+
+  function resetQuickPickSessionCache() {
+    quickPickRenderedItems = [];
+    quickPickHeadingCache.source = null;
+    quickPickHeadingCache.headings = null;
+  }
 
   // The things a newcomer looks for first and the palette used to lack.
   function basicPaletteCommands() {
@@ -13576,17 +13584,16 @@ OUTPUT FORMAT:
                 ? (quickPickSelectedIndex - 1 + items.length) % items.length
                 : e.key === 'Home' ? 0 : items.length - 1);
           if (nextIdx !== null && nextIdx >= 0) {
-            quickPickSelectedIndex = nextIdx;
-            renderQuickPickList({ announce: false });
+            updateQuickPickSelection(nextIdx);
           }
         }
       } else if (e.key === 'Enter') {
         if (isImeComposingKey(e)) return; // the Enter that confirms a conversion must not run the first command
         e.preventDefault();
-        const matched = getQuickPickFilteredItems();
-        if (matched.length > 0 && matched[quickPickSelectedIndex]) {
+        const selectedItem = quickPickRenderedItems[quickPickSelectedIndex];
+        if (selectedItem && typeof selectedItem.action === 'function') {
           closeQuickPick();
-          matched[quickPickSelectedIndex].action();
+          selectedItem.action();
         }
       } else if (e.key === 'Escape') {
         e.preventDefault();
@@ -13813,10 +13820,14 @@ OUTPUT FORMAT:
     const quickPickInput = getQuickPickInput();
     if (!quickPickModal || !quickPickInput) return;
     quickPickMode = mode === 'headings' ? 'headings' : 'all';
+    resetQuickPickSessionCache();
     if (quickPickMode === 'headings' && !window.DocOutline) {
       await ensureFeature('outline');
     }
-    quickPickItems = [...baseCommands, ...recentCommands, ...noteCommands];
+    quickPickItems = [...baseCommands, ...recentCommands, ...noteCommands].map((item) => ({
+      ...item,
+      searchText: `${item.title || ''}\n${item.desc || ''}`.toLowerCase()
+    }));
     quickPickSelectedIndex = 0;
     quickPickInput.value = '';
     quickPickInput.placeholder = quickPickMode === 'headings'
@@ -13843,7 +13854,15 @@ OUTPUT FORMAT:
 
   function buildQuickPickHeadingItems(filterQuery) {
     if (!window.DocOutline) return [];
-    const headings = window.DocOutline.parseHeadings(getOutlineSourceContent());
+    const source = getOutlineSourceContent();
+    let headings;
+    if (quickPickHeadingCache.headings !== null && quickPickHeadingCache.source === source) {
+      headings = quickPickHeadingCache.headings;
+    } else {
+      headings = window.DocOutline.parseHeadings(source);
+      quickPickHeadingCache.source = source;
+      quickPickHeadingCache.headings = headings;
+    }
     const filtered = window.DocOutline.filterHeadings(headings, filterQuery);
     return filtered.map((h) => ({
       id: `heading_${h.line}_${h.slug}`,
@@ -13864,9 +13883,12 @@ OUTPUT FORMAT:
       return buildQuickPickHeadingItems(query);
     }
     const filter = raw.trim().toLowerCase();
+    if (!filter) return quickPickItems;
     return quickPickItems.filter(item => {
-      if (!filter) return true;
-      return item.title.toLowerCase().includes(filter) || (item.desc && item.desc.toLowerCase().includes(filter));
+      if (typeof item.searchText === 'string') {
+        return item.searchText.includes(filter);
+      }
+      return String(item.title || '').toLowerCase().includes(filter) || (item.desc && String(item.desc).toLowerCase().includes(filter));
     });
   }
 
@@ -13875,10 +13897,39 @@ OUTPUT FORMAT:
     const quickPickModal = getQuickPickModal();
     if (quickPickModal) quickPickModal.classList.add('hidden');
     quickPickMode = 'all';
+    resetQuickPickSessionCache();
     // Back to the pane the person was working in: the palette's command runs right after this and acts on the focused pane
     // (focusing #editor would make the left pane the working one and send the command to the wrong note).
     if (!isPreviewMode) {
       (getActiveEditor() || editorEl).focus();
+    }
+  }
+
+  function updateQuickPickSelection(nextIndex) {
+    const quickPickList = getQuickPickList();
+    if (!quickPickList) return;
+    const items = quickPickList.querySelectorAll('.quick-pick-item');
+    if (items.length === 0) {
+      quickPickSelectedIndex = 0;
+      if (quickPickCombobox) quickPickCombobox.syncOptions(-1, { expanded: false, announce: false });
+      return;
+    }
+    if (typeof nextIndex === 'number' && nextIndex >= 0 && nextIndex < items.length) {
+      quickPickSelectedIndex = nextIndex;
+    } else {
+      quickPickSelectedIndex = Math.max(0, Math.min(quickPickSelectedIndex, items.length - 1));
+    }
+    let activeItemEl = null;
+    items.forEach((el, idx) => {
+      const isActive = idx === quickPickSelectedIndex;
+      el.classList.toggle('active', isActive);
+      if (isActive) {
+        activeItemEl = el;
+      }
+    });
+    if (quickPickCombobox) quickPickCombobox.syncOptions(quickPickSelectedIndex, { expanded: true, announce: false });
+    if (activeItemEl) {
+      activeItemEl.scrollIntoView({ block: 'nearest' });
     }
   }
 
@@ -13895,6 +13946,7 @@ OUTPUT FORMAT:
     }
 
     if (headingMode && !window.DocOutline) {
+      quickPickRenderedItems = [];
       if (!quickPickHeadingsLoading) {
         quickPickHeadingsLoading = true;
         ensureFeature('outline').then(() => {
@@ -13907,6 +13959,7 @@ OUTPUT FORMAT:
         });
       }
       quickPickList.innerHTML = `<div role="presentation" style="padding: 12px 16px; color: var(--text-muted); font-size: 13px;">${escapeHtml(t('rendererLoading'))}</div>`;
+      if (quickPickCombobox) quickPickCombobox.syncOptions(-1, { expanded: false, announce: false });
       return;
     }
 
@@ -13914,15 +13967,18 @@ OUTPUT FORMAT:
 
     quickPickList.innerHTML = '';
     if (matched.length === 0) {
+      quickPickRenderedItems = [];
       quickPickList.innerHTML = `<div role="presentation" style="padding: 12px 16px; color: var(--text-muted); font-size: 13px;">${t('noMatches')}</div>`;
       if (quickPickCombobox) quickPickCombobox.syncOptions(-1, { expanded: false, announce: shouldAnnounce });
       return;
     }
 
+    quickPickRenderedItems = matched;
     if (quickPickSelectedIndex >= matched.length) {
       quickPickSelectedIndex = Math.max(0, matched.length - 1);
     }
 
+    const frag = document.createDocumentFragment();
     matched.forEach((item, idx) => {
       const el = document.createElement('div');
       el.className = `quick-pick-item ${idx === quickPickSelectedIndex ? 'active' : ''}`;
@@ -13946,8 +14002,9 @@ OUTPUT FORMAT:
         closeQuickPick();
         item.action();
       };
-      quickPickList.appendChild(el);
+      frag.appendChild(el);
     });
+    quickPickList.appendChild(frag);
 
     if (quickPickCombobox) quickPickCombobox.syncOptions(quickPickSelectedIndex, { expanded: true, announce: shouldAnnounce });
 
