@@ -69,6 +69,33 @@
     entity: 'PII_'
   };
 
+  function inferCategoryFromToken(token) {
+    if (typeof token !== 'string' || !token) return 'entity';
+    const inner = token.replace(/^\[+/, '').replace(/\]+$/, '').trim().toUpperCase();
+    const prefixes = Object.keys(CATEGORY_TOKENS);
+    for (let i = 0; i < prefixes.length; i++) {
+      const cat = prefixes[i];
+      if (inner.startsWith(CATEGORY_TOKENS[cat])) {
+        return cat;
+      }
+    }
+    return 'entity';
+  }
+
+  function resolveSecretPlaceholder(opts) {
+    if (opts && typeof opts.secretPlaceholder === 'string' && opts.secretPlaceholder.trim()) {
+      return opts.secretPlaceholder;
+    }
+    const translate = (opts && typeof opts.t === 'function')
+      ? opts.t
+      : (typeof global.t === 'function' ? global.t : null);
+    if (translate) {
+      const translated = translate('piiSecretRemovedToken');
+      if (translated && translated !== 'piiSecretRemovedToken') return translated;
+    }
+    return '[秘密除去]';
+  }
+
   const CATEGORY_ALIASES = {
     per: 'person',
     loc: 'address',
@@ -817,10 +844,11 @@
     }
 
     // Assign deterministic tokens in document order, skipping collisions with original text.
+    const secretPlaceholder = resolveSecretPlaceholder(opts);
     for (let i = 0; i < selected.length; i++) {
       const span = selected[i];
       if (span.irreversible) {
-        replacements[i] = '[秘密除去]';
+        replacements[i] = secretPlaceholder;
         continue;
       }
 
@@ -934,11 +962,11 @@
 
   function unmaskTextWithReport(text, mappings) {
     if (text === null || text === undefined) {
-      return { restoredText: '', restoredCount: 0, missingTokens: [] };
+      return { restoredText: '', restoredCount: 0, missingTokens: [], corruptedTokens: [] };
     }
     const input = typeof text === 'string' ? text : String(text);
     if (!input || !Array.isArray(mappings) || mappings.length === 0) {
-      return { restoredText: input, restoredCount: 0, missingTokens: [] };
+      return { restoredText: input, restoredCount: 0, missingTokens: [], corruptedTokens: [] };
     }
 
     const tokenToOriginal = Object.create(null);
@@ -953,7 +981,7 @@
     }
 
     if (tokens.length === 0) {
-      return { restoredText: input, restoredCount: 0, missingTokens: [] };
+      return { restoredText: input, restoredCount: 0, missingTokens: [], corruptedTokens: [] };
     }
 
     // Longest token first so [[ORG_AA]] is matched before [[ORG_A]].
@@ -999,7 +1027,35 @@
       }
     }
 
-    return { restoredText, restoredCount, missingTokens };
+    // Detect leftover corrupted double-bracket placeholder tokens, ignoring literals legitimately present in restored originals.
+    const corruptedTokens = [];
+    if (restoredText.indexOf('[[') !== -1) {
+      const allowedFromOriginals = new Set();
+      const bracketRe = /\[\[[^\[\]\r\n]{1,64}\]\]/g;
+      for (let i = 0; i < tokens.length; i++) {
+        if (!Object.prototype.hasOwnProperty.call(seenTokens, tokens[i])) continue;
+        const orig = tokenToOriginal[tokens[i]];
+        if (orig && orig.indexOf('[[') !== -1) {
+          bracketRe.lastIndex = 0;
+          let om;
+          while ((om = bracketRe.exec(orig)) !== null) {
+            allowedFromOriginals.add(om[0]);
+          }
+        }
+      }
+      const seenCorrupted = new Set();
+      bracketRe.lastIndex = 0;
+      let cm;
+      while ((cm = bracketRe.exec(restoredText)) !== null) {
+        const leftover = cm[0];
+        if (!allowedFromOriginals.has(leftover) && !seenCorrupted.has(leftover)) {
+          seenCorrupted.add(leftover);
+          corruptedTokens.push(leftover);
+        }
+      }
+    }
+
+    return { restoredText, restoredCount, missingTokens, corruptedTokens };
   }
 
   function unmaskText(text, mappings) {
@@ -1012,6 +1068,7 @@
     CATEGORY_LABELS,
     CATEGORY_I18N_KEYS,
     getCategoryLabel,
+    inferCategoryFromToken,
     MASK_GROUPS,
     MASK_PRESETS,
     maskText,

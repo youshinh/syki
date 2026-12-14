@@ -6838,16 +6838,136 @@
     return { message: msg || t('errCodeUnknown'), code: (err && err.code) || '', detail: '' };
   }
 
-  function showPiiFailClosedNotice(err) {
+  function buildPiiCategorySummary(mappings, hitCount, mode) {
+    const categories = Object.create(null);
+    let mappedTotal = 0;
+    const list = Array.isArray(mappings) ? mappings : [];
+    for (let i = 0; i < list.length; i++) {
+      const m = list[i];
+      if (!m) continue;
+      const cat = String(m.category || 'entity').trim().toLowerCase() || 'entity';
+      const c = typeof m.count === 'number' && m.count > 0 ? m.count : 1;
+      categories[cat] = (categories[cat] || 0) + c;
+      mappedTotal += c;
+    }
+    const rawTotal = typeof hitCount === 'number' && hitCount > 0 ? hitCount : mappedTotal;
+    const irreversibleCount = Math.max(0, rawTotal - mappedTotal);
+    if (irreversibleCount > 0) {
+      categories.key = (categories.key || 0) + irreversibleCount;
+    }
+    const total = mappedTotal + irreversibleCount;
+    return {
+      total,
+      categories,
+      mode: mode === 'auto' ? 'auto' : 'ask'
+    };
+  }
+
+  function formatPiiCategoryCountLabel(cat, count) {
+    const lang = (config && config.general && config.general.language) || 'en';
+    const baseLabel = (window.PiiMasker && typeof window.PiiMasker.getCategoryLabel === 'function')
+      ? window.PiiMasker.getCategoryLabel(cat, t)
+      : String(cat || 'entity');
+    if (lang === 'ja') {
+      return `${baseLabel} ${count}`;
+    }
+    if (count === 1) {
+      return `${count} ${baseLabel}`;
+    }
+    let plural = baseLabel;
+    if (baseLabel === 'Person') plural = 'People';
+    else if (baseLabel === 'Address') plural = 'Addresses';
+    else if (baseLabel === 'Sensitive') plural = 'Sensitive items';
+    else if (!baseLabel.endsWith('s')) plural = baseLabel + 's';
+    return `${count} ${plural}`;
+  }
+
+  function formatPiiCategoryBreakdown(categories) {
+    if (!categories || typeof categories !== 'object') return '';
+    const lang = (config && config.general && config.general.language) || 'en';
+    const sep = lang === 'ja' ? '、' : ', ';
+    const parts = [];
+    const keys = Object.keys(categories);
+    for (let i = 0; i < keys.length; i++) {
+      const cat = keys[i];
+      const count = Number(categories[cat]) || 0;
+      if (count > 0) {
+        parts.push(formatPiiCategoryCountLabel(cat, count));
+      }
+    }
+    return parts.join(sep);
+  }
+
+  function switchPiiConfirmModeToAsk() {
+    if (!window.PiiMasker || typeof window.localStorage === 'undefined') return;
+    const current = window.PiiMasker.loadMaskSettings(window.localStorage);
+    window.PiiMasker.saveMaskSettings(window.localStorage, {
+      enabled: current.enabled,
+      confirmMode: 'ask',
+      groups: current.groups
+    });
+    if (typeof syncPiiMaskSettingsUi === 'function') syncPiiMaskSettingsUi();
+    if (typeof showMessage === 'function') {
+      showMessage(t('piiSwitchedToAskNotice'), 3500);
+    }
+  }
+
+  function formatPiiUnmaskWarning(report, mappings) {
+    const missing = Array.isArray(report && report.missingTokens) ? report.missingTokens : [];
+    const corrupted = Array.isArray(report && report.corruptedTokens) ? report.corruptedTokens : [];
+    if (missing.length === 0 && corrupted.length === 0) return '';
+
+    const tokenToCat = Object.create(null);
+    if (Array.isArray(mappings)) {
+      for (let i = 0; i < mappings.length; i++) {
+        const m = mappings[i];
+        if (m && m.token && m.category) tokenToCat[m.token] = m.category;
+      }
+    }
+
+    const inferCat = (tok) => {
+      if (Object.prototype.hasOwnProperty.call(tokenToCat, tok)) return tokenToCat[tok];
+      if (window.PiiMasker && typeof window.PiiMasker.inferCategoryFromToken === 'function') {
+        return window.PiiMasker.inferCategoryFromToken(tok);
+      }
+      return 'entity';
+    };
+
+    const seenCats = new Set();
+    const labels = [];
+    const addToken = (tok) => {
+      const cat = inferCat(tok);
+      if (seenCats.has(cat)) return;
+      seenCats.add(cat);
+      const label = (window.PiiMasker && typeof window.PiiMasker.getCategoryLabel === 'function')
+        ? window.PiiMasker.getCategoryLabel(cat, t)
+        : cat;
+      labels.push(label);
+    };
+    missing.forEach(addToken);
+    corrupted.forEach(addToken);
+
+    const lang = (config && config.general && config.general.language) || 'en';
+    const categories = labels.join(lang === 'ja' ? '、' : ', ');
+    if (missing.length > 0 && corrupted.length > 0) {
+      return t('piiUnmaskMixedWarning', { categories });
+    }
+    if (corrupted.length > 0) {
+      return t('piiUnmaskCorruptedWarning', { categories });
+    }
+    return t('piiUnmaskMissingWarning', { categories });
+  }
+
+  function showPiiFailClosedNotice(err, opts) {
     const formatted = formatStructuredBackendError(err);
     const noticeMsg = t('piiFailClosedNotice', { reason: formatted.message });
-    if (typeof showMessage === 'function') {
+    if (!(opts && opts.suppressToast) && typeof showMessage === 'function') {
       showMessage(noticeMsg, 9000, {
         important: true,
         action: {
           label: t('piiOpenAiModelsBtn'),
           onClick: () => {
-            if (typeof openSettings === 'function') openSettings('model');
+            if (typeof openSettings === 'function') openSettings('model', { scrollTo: 'pii-filter-status' });
           }
         }
       });
@@ -6855,66 +6975,89 @@
     return { reason: formatted.message, code: formatted.code, detail: formatted.detail, noticeMsg };
   }
 
-  async function preparePromptWithPiiMaskAsync(promptPayload, llmCfg) {
+  async function preparePromptWithPiiMaskAsync(promptPayload, llmCfg, opts) {
     const raw = String(promptPayload == null ? '' : promptPayload);
     if (!raw || !window.PiiMasker || !isCloudEndpoint(llmCfg)) {
-      return { prompt: raw, mappings: null, cancelled: false };
+      return { prompt: raw, mappings: null, cancelled: false, piiSummary: null };
     }
     const { settings, enabledCategories } = getActivePiiMaskConfig();
     if (settings && settings.enabled === false) {
-      return { prompt: raw, mappings: null, cancelled: false };
+      return { prompt: raw, mappings: null, cancelled: false, piiSummary: null };
     }
     const skipLayer2 = Boolean(llmCfg && llmCfg._piiMode === 'layer1_only');
     const l2 = skipLayer2
       ? { spans: [], error: null, ran: false }
       : await extractLayer2PiiSpansAsync(raw, enabledCategories);
     if (l2 && l2.error) {
-      // Fail-Closed: block cloud transmission if Layer 2 inspection errored
-      const notice = showPiiFailClosedNotice(l2.errorObj || l2.error);
+      // Fail-Closed: block cloud transmission if on-device privacy detector errored
+      const suppressToast = Boolean(opts && opts.suppressFailClosedToast);
+      const notice = showPiiFailClosedNotice(l2.errorObj || l2.error, { suppressToast });
       return {
         prompt: raw,
         mappings: null,
         cancelled: true,
         failClosed: true,
-        alreadyNotified: true,
+        alreadyNotified: !suppressToast,
         error: notice.reason,
-        errorCode: notice.code
+        errorCode: notice.code,
+        detail: notice.detail,
+        noticeMsg: notice.noticeMsg
       };
     }
     const externalSpans = l2 && Array.isArray(l2.spans) ? l2.spans : [];
     const customEntries = typeof window.localStorage !== 'undefined'
       ? window.PiiMasker.loadDictionary(window.localStorage)
       : [];
+    const secretPlaceholder = typeof t === 'function' ? t('piiSecretRemovedToken') : '[Secret removed]';
     const res = window.PiiMasker.maskText(raw, {
       customEntries,
       enabledCategories,
-      externalSpans
+      externalSpans,
+      secretPlaceholder
     });
     if (!res || !res.hitCount) {
       if (l2 && l2.ran && typeof showMessage === 'function') {
         showMessage(t('piiCheckZeroHits'), 2200);
       }
-      return { prompt: raw, mappings: null, cancelled: false };
+      return { prompt: raw, mappings: null, cancelled: false, piiSummary: null };
     }
     const previewHash = computePayloadFnv1a64(res.maskedText);
     if (settings && settings.confirmMode === 'auto') {
       const verifiedAutoHash = computePayloadFnv1a64(res.maskedText);
       if (!previewHash || verifiedAutoHash !== previewHash) {
         if (typeof showMessage === 'function') {
-          showMessage('送信前プレビューと送信内容のハッシュが一致しないため送信を中止しました', 5000);
+          showMessage(t('piiHashMismatch'), 5000);
         }
         return { prompt: raw, mappings: null, cancelled: true, error: 'PII payload hash mismatch' };
       }
+      const mappings = Array.isArray(res.mappings) ? res.mappings : [];
+      const piiSummary = buildPiiCategorySummary(mappings, res.hitCount, 'auto');
       if (typeof showMessage === 'function') {
-        const toastMsg = typeof t === 'function'
-          ? t('piiAutoMaskedToast', { count: String(res.hitCount) })
-          : `送信前に機密情報を ${res.hitCount} 件自動でマスクしました`;
-        showMessage(toastMsg, 3000);
+        const details = formatPiiCategoryBreakdown(piiSummary.categories);
+        const toastMsg = details
+          ? t(piiSummary.total === 1 ? 'piiAutoMaskedSummaryOne' : 'piiAutoMaskedSummaryMany', { count: String(piiSummary.total), details })
+          : t('piiAutoMaskedToast', { count: String(res.hitCount) });
+        showMessage(toastMsg, 7000, {
+          actions: [
+            {
+              label: t('piiSwitchToAskBtn'),
+              onClick: () => { switchPiiConfirmModeToAsk(); }
+            },
+            {
+              label: t('piiOpenActivityLogBtn'),
+              secondary: true,
+              onClick: () => {
+                if (typeof openAiActivityLogModal === 'function') openAiActivityLogModal();
+              }
+            }
+          ]
+        });
       }
       return {
         prompt: res.maskedText,
-        mappings: Array.isArray(res.mappings) ? res.mappings : [],
-        cancelled: false
+        mappings,
+        cancelled: false,
+        piiSummary
       };
     }
     const modalResult = await showPiiConfirmModalAsync(res, llmCfg);
@@ -6930,7 +7073,8 @@
       if (computePayloadFnv1a64(res.maskedText) !== previewHash) {
         return { prompt: raw, mappings: null, cancelled: true, error: 'PII payload hash mismatch' };
       }
-      return { prompt: res.maskedText, mappings, cancelled: false };
+      const piiSummary = buildPiiCategorySummary(mappings, res.hitCount, 'ask');
+      return { prompt: res.maskedText, mappings, cancelled: false, piiSummary };
     }
     if (!modalResult.accepted) {
       return { prompt: raw, mappings: null, cancelled: true };
@@ -6942,7 +7086,10 @@
       }
       return { prompt: raw, mappings: null, cancelled: true, error: 'PII payload hash mismatch' };
     }
-    return { prompt: modalResult.maskedText, mappings: modalResult.mappings, cancelled: false };
+    const irreversibleCount = Math.max(0, res.hitCount - (Array.isArray(res.mappings) ? res.mappings.reduce((acc, m) => acc + (m.count || 0), 0) : 0));
+    const activeMappedCount = Array.isArray(modalResult.mappings) ? modalResult.mappings.reduce((acc, m) => acc + (m.count || 1), 0) : 0;
+    const piiSummary = buildPiiCategorySummary(modalResult.mappings, activeMappedCount + irreversibleCount, 'ask');
+    return { prompt: modalResult.maskedText, mappings: modalResult.mappings, cancelled: false, piiSummary };
   }
 
   let localAiCapsCache = null;
@@ -7066,6 +7213,9 @@
       if (piiRes && piiRes.mappings) {
         reqInfo.piiMappings = piiRes.mappings;
       }
+      if (piiRes && piiRes.piiSummary) {
+        reqInfo.piiSummary = piiRes.piiSummary;
+      }
       const finalPrompt = piiRes ? piiRes.prompt : promptPayload;
       Promise.resolve(window.backend.queryLLMAsync(reqId, finalPrompt, JSON.stringify(cfg))).catch((err) => {
         window.__onLLMResult(reqId, '', goErr(err || 'queryLLMAsync failed'));
@@ -7169,6 +7319,7 @@
 
     let effectivePrompt = o.prompt;
     let piiMappings = Array.isArray(o.piiMappings) ? o.piiMappings : null;
+    let piiSummary = o.piiSummary || null;
     if (o.piiMappings === undefined) {
       const masked = await preparePromptWithPiiMaskAsync(effectivePrompt, o.llmCfg || (config && config.text));
       if (masked.cancelled) {
@@ -7177,6 +7328,7 @@
       }
       effectivePrompt = masked.prompt;
       piiMappings = masked.mappings;
+      piiSummary = masked.piiSummary || null;
     }
 
     const reqId = genReqId('llm_');
@@ -7185,6 +7337,7 @@
       anchorId: o.anchorText,
       prompt: effectivePrompt,
       piiMappings: piiMappings,
+      piiSummary: piiSummary,
       originalText: typeof o.originalText === 'string' ? o.originalText : '',
       baseline: o.baseline,
       persistRestore: typeof o.persistRestore === 'string' ? o.persistRestore : undefined,
@@ -7596,6 +7749,26 @@
     }
   }
 
+  function sanitizePiiSummaryForLog(summary) {
+    if (!summary || typeof summary !== 'object') return null;
+    const total = Number(summary.total) || 0;
+    if (total <= 0) return null;
+    const categories = {};
+    if (summary.categories && typeof summary.categories === 'object') {
+      const keys = Object.keys(summary.categories);
+      for (let i = 0; i < keys.length; i++) {
+        const k = String(keys[i]).toLowerCase();
+        const c = Number(summary.categories[keys[i]]) || 0;
+        if (k && c > 0) categories[k] = c;
+      }
+    }
+    return {
+      total,
+      categories,
+      mode: summary.mode === 'auto' ? 'auto' : 'ask'
+    };
+  }
+
   function recordAiActivity(reqId, reqInfo, resultText, errorText) {
     try {
       const list = loadAiActivityLogs();
@@ -7604,14 +7777,19 @@
       const detail = errorText
         ? String(errorText).trim().slice(0, 300)
         : String(resultText || '').replace(/\s+/g, ' ').trim().slice(0, 140);
-      list.unshift({
+      const entry = {
         ts: Date.now(),
         kind,
         model: modelName || '-',
         security: secLabel || '-',
         ok: !errorText,
         detail
-      });
+      };
+      const safePii = sanitizePiiSummaryForLog(reqInfo && reqInfo.piiSummary);
+      if (safePii) {
+        entry.pii = safePii;
+      }
+      list.unshift(entry);
       localStorage.setItem(AI_ACTIVITY_LOG_KEY, JSON.stringify(list.slice(0, AI_ACTIVITY_LOG_MAX)));
     } catch (_) { /* ignore storage quota */ }
   }
@@ -7693,12 +7871,26 @@
         right.style.color = item.ok ? 'var(--accent-color, #4f8cff)' : '#ef4444';
         top.appendChild(left);
         top.appendChild(right);
+        row.appendChild(top);
+        if (item.pii && typeof item.pii === 'object' && Number(item.pii.total) > 0) {
+          const piiLine = document.createElement('div');
+          piiLine.className = 'ai-activity-pii-summary';
+          piiLine.style.fontSize = '11px';
+          piiLine.style.opacity = '0.82';
+          piiLine.style.marginBottom = '4px';
+          const modeLabel = item.pii.mode === 'auto' ? t('piiLogModeAuto') : t('piiLogModeAsk');
+          const breakdown = formatPiiCategoryBreakdown(item.pii.categories);
+          piiLine.textContent = t('piiLogMaskedSummary', {
+            mode: modeLabel,
+            details: breakdown || String(item.pii.total)
+          });
+          row.appendChild(piiLine);
+        }
         const detail = document.createElement('div');
         detail.style.opacity = '0.88';
         detail.style.whiteSpace = 'pre-wrap';
         detail.style.wordBreak = 'break-word';
         detail.textContent = item.detail || '-';
-        row.appendChild(top);
         row.appendChild(detail);
         body.appendChild(row);
       });
@@ -7901,8 +8093,11 @@
       if (typeof window.PiiMasker.unmaskTextWithReport === 'function') {
         const report = window.PiiMasker.unmaskTextWithReport(cleanedResult, reqInfo.piiMappings);
         cleanedResult = report.restoredText;
-        if (report.missingTokens && report.missingTokens.length > 0 && typeof showMessage === 'function') {
-          showMessage(`注意: 一部の仮名化プレースホルダが応答から省略されました (${report.missingTokens.join(', ')})`, 5000);
+        const hasMissing = Array.isArray(report.missingTokens) && report.missingTokens.length > 0;
+        const hasCorrupted = Array.isArray(report.corruptedTokens) && report.corruptedTokens.length > 0;
+        if ((hasMissing || hasCorrupted) && typeof showMessage === 'function') {
+          const warnMsg = formatPiiUnmaskWarning(report, reqInfo.piiMappings);
+          if (warnMsg) showMessage(warnMsg, 5500, { important: true });
         }
       } else {
         cleanedResult = window.PiiMasker.unmaskText(cleanedResult, reqInfo.piiMappings);
@@ -9112,28 +9307,41 @@
     if (floatingToast) {
       const isZen = document.body && document.body.classList.contains('zen-mode');
       const isNarrow = typeof window !== 'undefined' && window.innerWidth <= NARROW_CHROME_BREAKPOINT;
-      const action = opts && opts.action && typeof opts.action.onClick === 'function' ? opts.action : null;
-      const shouldFloat = trimmed.length > 0 && (isImportant || Boolean(action) || (isNarrow && !isZen));
+      const actions = [];
+      if (opts && Array.isArray(opts.actions)) {
+        opts.actions.forEach((a) => {
+          if (a && typeof a.onClick === 'function') actions.push(a);
+        });
+      } else if (opts && opts.action && typeof opts.action.onClick === 'function') {
+        actions.push(opts.action);
+      }
+      const hasActions = actions.length > 0;
+      const shouldFloat = trimmed.length > 0 && (isImportant || hasActions || (isNarrow && !isZen));
       if (shouldFloat) {
         floatingToast.textContent = '';
         floatingToast.classList.toggle('floating-toast-important', isImportant);
-        floatingToast.classList.toggle('floating-toast-interactive', Boolean(action));
-        if (action) {
+        floatingToast.classList.toggle('floating-toast-interactive', hasActions);
+        if (hasActions) {
           const span = document.createElement('span');
           span.className = 'floating-toast-text';
           span.textContent = text;
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = 'floating-toast-action';
-          btn.textContent = action.label || '';
-          btn.addEventListener('click', () => {
-            floatingToast.classList.add('hidden');
-            floatingToast.classList.remove('floating-toast-interactive', 'floating-toast-important');
-            floatingToast.setAttribute('aria-hidden', 'true');
-            action.onClick();
-          });
           floatingToast.appendChild(span);
-          floatingToast.appendChild(btn);
+          const actionsWrap = actions.length > 1 ? document.createElement('span') : floatingToast;
+          if (actions.length > 1) actionsWrap.className = 'floating-toast-actions';
+          actions.forEach((act) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = act.secondary ? 'floating-toast-action floating-toast-action-secondary' : 'floating-toast-action';
+            btn.textContent = act.label || '';
+            btn.addEventListener('click', () => {
+              floatingToast.classList.add('hidden');
+              floatingToast.classList.remove('floating-toast-interactive', 'floating-toast-important');
+              floatingToast.setAttribute('aria-hidden', 'true');
+              act.onClick();
+            });
+            actionsWrap.appendChild(btn);
+          });
+          if (actions.length > 1) floatingToast.appendChild(actionsWrap);
           floatingToast.setAttribute('aria-hidden', 'false');
         } else {
           floatingToast.textContent = text;
@@ -11148,15 +11356,29 @@
   }
 
   let askErrorShown = false;
+  let askErrorPiiFailClosed = false;
   function setInlinePromptError(failure) {
     askErrorShown = !!failure;
+    askErrorPiiFailClosed = !!(failure && failure.isPiiFailClosed);
     if (!inlinePromptError) return;
     inlinePromptError.classList.toggle('hidden', !failure);
     if (failure) {
       setInlinePromptChoiceState(false); // a failure is shown alone, never next to the one-time choice
       if (inlinePromptErrorText) inlinePromptErrorText.textContent = failure.summary;
-      if (inlinePromptErrorDetail) inlinePromptErrorDetail.textContent = failure.detail;
-      if (inlinePromptErrorDetails) inlinePromptErrorDetails.open = false;
+      const detailText = failure.detail || '';
+      if (inlinePromptErrorDetail) inlinePromptErrorDetail.textContent = detailText;
+      if (inlinePromptErrorDetails) {
+        inlinePromptErrorDetails.open = false;
+        inlinePromptErrorDetails.classList.toggle('hidden', !detailText);
+      }
+      if (btnInlinePromptErrorSettings) {
+        btnInlinePromptErrorSettings.textContent = askErrorPiiFailClosed
+          ? t('piiOpenPrivacyDetectorBtn')
+          : t('askErrSettings');
+      }
+    } else {
+      if (inlinePromptErrorDetails) inlinePromptErrorDetails.classList.remove('hidden');
+      if (btnInlinePromptErrorSettings) btnInlinePromptErrorSettings.textContent = t('askErrSettings');
     }
   }
 
@@ -11406,10 +11628,10 @@
       if (!curTab.path && window.backend && typeof window.backend.getScrapDir === 'function') {
         try { rewriteScrapDir = (await window.backend.getScrapDir()) || ''; } catch (e) { /* no folder: reported when the answer arrives */ }
       }
-      closeInlinePromptBar();
 
       const editor = editorForTab(curTab.id);
       if (!editor) { // the tab isn't on screen: nothing to replace in place - and the person is told, not left with a bar that just closed
+        closeInlinePromptBar();
         showMessage(t('askTargetMoved'), 5000);
         return;
       }
@@ -11436,10 +11658,20 @@
         explicitSlot: routedRewrite.by === 'syki-decision' ? rewriteSlot : undefined,
         defaultSlot: rewriteSlot,
       });
-      const piiRewrite = await preparePromptWithPiiMaskAsync(nerveApplied.promptPayload, routedRewrite.cfg);
+      const piiRewrite = await preparePromptWithPiiMaskAsync(nerveApplied.promptPayload, routedRewrite.cfg, {
+        suppressFailClosedToast: true
+      });
       if (piiRewrite.cancelled) {
+        if (piiRewrite.failClosed) {
+          setInlinePromptError({
+            summary: piiRewrite.noticeMsg || t('piiFailClosedNotice', { reason: piiRewrite.error || t('errCodePiiInferenceFailed') }),
+            detail: piiRewrite.detail || '',
+            isPiiFailClosed: true
+          });
+        }
         return;
       }
+      closeInlinePromptBar();
       const promptPayload = piiRewrite.prompt;
 
       const reqId = genReqId('rewrite_');
@@ -11479,6 +11711,7 @@
         instruction: instruction,
         prompt: promptPayload,
         piiMappings: piiRewrite.mappings,
+        piiSummary: piiRewrite.piiSummary || null,
         targetKind: ctx.target.kind,
         baseline: baseline,
         persistRestore: originalText,
@@ -11522,32 +11755,11 @@
     const wrapResult = onOwnLine ? (answer) => `${answer}\n` : (answer) => `\n\n${answer}\n`;
     const wrapError = (message) => wrapResult(`[${t('llmError')}${message}]`);
 
-    const editor = editorForTab(curTab.id);
-    const baseline = { content: editor ? editor.value : (curTab.content || ''), dirty: !!curTab.isDirty };
-    if (editor) {
-      const insertPos = Math.min(ctx.insertPos, editor.value.length);
-      editor.setSelectionRange(insertPos, insertPos);
-      insertTextWithUndo(anchorText, editor);
-      curTab.content = editor.value;
-    } else {
-      const content = curTab.content || '';
-      const insertPos = Math.min(ctx.insertPos, content.length);
-      curTab.content = content.substring(0, insertPos) + anchorText + content.substring(insertPos);
-    }
-    curTab.isDirty = true;
-    renderTabs();
-    if (editor === editorSecondary) {
-      updateSecondaryLineNumbers();
-    } else if (editor) {
-      updateLineNumbers();
-    }
-    updateStatusBar();
-    closeInlinePromptBar();
-
     const useSykiDiagram = forceSykiDiagram || (isDiagramRoute && Boolean(config && config.general && config.general.sykiDiagramEnabled === true));
     let askPromptToSend = finalPrompt;
     let askCfgToSend = null;
     let askPiiMappings = [];
+    let askPiiSummary = null;
     let askInjectedNerves = [];
     let askNerveVersion = null;
     let askSlotName = '';
@@ -11579,23 +11791,55 @@
         explicitSlot: routedAsk.by === 'syki-decision' ? askSlot : undefined,
         defaultSlot: askSlot,
       });
-      const piiAsk = await preparePromptWithPiiMaskAsync(nerveAppliedAsk.promptPayload, routedAsk.cfg);
+      const piiAsk = await preparePromptWithPiiMaskAsync(nerveAppliedAsk.promptPayload, routedAsk.cfg, {
+        suppressFailClosedToast: true
+      });
       if (piiAsk.cancelled) {
-        applyAnchorReplacement(curTab.id, anchorText, '', baseline);
+        if (piiAsk.failClosed) {
+          setInlinePromptError({
+            summary: piiAsk.noticeMsg || t('piiFailClosedNotice', { reason: piiAsk.error || t('errCodePiiInferenceFailed') }),
+            detail: piiAsk.detail || '',
+            isPiiFailClosed: true
+          });
+        }
         return;
       }
       askPromptToSend = piiAsk.prompt;
       askCfgToSend = routedAsk.cfg;
       askPiiMappings = piiAsk.mappings;
+      askPiiSummary = piiAsk.piiSummary || null;
       askInjectedNerves = nerveAppliedAsk.injectedNerves;
       askNerveVersion = nerveAppliedAsk.nerveVersion;
       askSlotName = nerveAppliedAsk.slot;
     }
 
+    const editor = editorForTab(curTab.id);
+    const baseline = { content: editor ? editor.value : (curTab.content || ''), dirty: !!curTab.isDirty };
+    if (editor) {
+      const insertPos = Math.min(ctx.insertPos, editor.value.length);
+      editor.setSelectionRange(insertPos, insertPos);
+      insertTextWithUndo(anchorText, editor);
+      curTab.content = editor.value;
+    } else {
+      const content = curTab.content || '';
+      const insertPos = Math.min(ctx.insertPos, content.length);
+      curTab.content = content.substring(0, insertPos) + anchorText + content.substring(insertPos);
+    }
+    curTab.isDirty = true;
+    renderTabs();
+    if (editor === editorSecondary) {
+      updateSecondaryLineNumbers();
+    } else if (editor) {
+      updateLineNumbers();
+    }
+    updateStatusBar();
+    closeInlinePromptBar();
+
     const askReqId = startLlmTask({
       tabId: curTab.id,
       prompt: askPromptToSend,
       piiMappings: askPiiMappings,
+      piiSummary: askPiiSummary,
       llmCfg: askCfgToSend,
       isSykiDiagram: useSykiDiagram,
       anchorText: anchorText,
@@ -11766,8 +12010,12 @@
   if (btnInlinePromptConsentCancel) btnInlinePromptConsentCancel.onclick = declineCloudConsent;
   if (btnInlinePromptErrorSettings) {
     btnInlinePromptErrorSettings.onclick = () => {
-      closeAskBarForSettings();
-      openSettings('model');
+      if (askErrorPiiFailClosed) {
+        openSettings('model', { scrollTo: 'pii-filter-status' });
+      } else {
+        closeAskBarForSettings();
+        openSettings('model');
+      }
     };
   }
   if (btnInlinePromptClose) btnInlinePromptClose.onclick = closeInlinePromptBar;
@@ -19403,7 +19651,7 @@ OUTPUT FORMAT:
     }
   }
 
-  async function openSettings(initialTab) {
+  async function openSettings(initialTab, options) {
     await Promise.all([
       ensureModalHydrated('settings-modal', 'partials/settings-modal.html', bindSettingsModalControlsOnce),
       ensureFeature('settings')
@@ -19425,6 +19673,36 @@ OUTPUT FORMAT:
     syncPiiMaskSettingsUi();
     if (window.SettingsCompact && window.SettingsCompact.refreshBadges) {
       window.SettingsCompact.refreshBadges(document);
+    }
+    const scrollTargetId = typeof options === 'string'
+      ? options
+      : (options && typeof options.scrollTo === 'string' ? options.scrollTo : '');
+    if (scrollTargetId) {
+      const focusTarget = () => {
+        const el = document.getElementById(scrollTargetId);
+        if (!el) return;
+        let parent = el.parentElement;
+        while (parent) {
+          if (parent.tagName && String(parent.tagName).toUpperCase() === 'DETAILS') {
+            parent.open = true;
+          }
+          parent = parent.parentElement;
+        }
+        if (typeof el.scrollIntoView === 'function') {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        el.classList.remove('settings-focus-highlight');
+        void el.offsetWidth;
+        el.classList.add('settings-focus-highlight');
+        setTimeout(() => {
+          el.classList.remove('settings-focus-highlight');
+        }, 1800);
+      };
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(focusTarget);
+      } else {
+        focusTarget();
+      }
     }
   }
 
