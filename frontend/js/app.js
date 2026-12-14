@@ -6761,7 +6761,9 @@
       return false;
     }
     const base = String(c.baseUrl || '').trim().toLowerCase();
-    if (!base) return false;
+    if (!base) {
+      return provider !== 'ollama';
+    }
     if (base.startsWith('syki-lite://') || base.startsWith('syki-diagram://') || base.startsWith('syki-ghost://') || base.startsWith('syki-decision://')) {
       return false;
     }
@@ -6822,8 +6824,20 @@
 
   function formatPiiDestinationLabel(llmCfg) {
     const cfg = llmCfg || (config && config.text) || {};
-    const model = String(cfg.model || 'unknown').trim();
-    const base = String(cfg.baseUrl || '').trim();
+    const model = String(cfg.model || 'unknown').trim() || 'unknown';
+    let base = String(cfg.baseUrl || '').trim();
+    if (!base) {
+      const provider = String(cfg.provider || '').trim().toLowerCase();
+      if (provider === 'anthropic') {
+        base = 'https://api.anthropic.com/v1';
+      } else if (provider === 'gemini') {
+        base = 'https://generativelanguage.googleapis.com/v1beta/openai';
+      } else if (provider === 'ollama') {
+        base = 'http://127.0.0.1:11434';
+      } else if (provider !== 'syki-lite' && provider !== 'syki-diagram' && provider !== 'syki-ghost' && provider !== 'syki-decision') {
+        base = 'https://api.openai.com/v1';
+      }
+    }
     let host = base;
     try {
       if (base) host = new URL(base).host;
@@ -9270,7 +9284,15 @@
 
   function renderPiiStatus() {
     if (!statPii) return;
-    const cloud = isCloudEndpoint(config && config.text);
+    const textCfg = config && config.text;
+    const hasConfiguredEndpoint = Boolean(
+      textCfg && (
+        String(textCfg.provider || '').trim() ||
+        String(textCfg.baseUrl || '').trim() ||
+        String(textCfg.model || '').trim()
+      )
+    );
+    const cloud = hasConfiguredEndpoint && isCloudEndpoint(config && config.text);
     statPii.classList.toggle('hidden', !cloud);
     const on = isPiiMaskActive();
     statPii.classList.toggle('status-disabled', !on);
@@ -18234,8 +18256,16 @@ OUTPUT FORMAT:
       );
     }
 
-    // PII Masking (only for cloud AI endpoints)
-    if (statPii && isCloudEndpoint(config && config.text)) {
+    // PII Masking (only for configured cloud AI endpoints)
+    const overflowTextCfg = config && config.text;
+    const overflowHasTextEndpoint = Boolean(
+      overflowTextCfg && (
+        String(overflowTextCfg.provider || '').trim() ||
+        String(overflowTextCfg.baseUrl || '').trim() ||
+        String(overflowTextCfg.model || '').trim()
+      )
+    );
+    if (statPii && overflowHasTextEndpoint && isCloudEndpoint(overflowTextCfg)) {
       addToggleRow(
         t('statOverflowPii'),
         statPii,
