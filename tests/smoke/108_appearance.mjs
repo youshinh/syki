@@ -56,6 +56,8 @@ export default {
 
     t.step('Cancel puts the saved look back');
     await click(s, 'btn-cancel-settings');
+    await waitShown(s, 'settings-discard-bar');
+    await click(s, 'btn-discard-settings');
     await waitHidden(s, 'settings-modal');
     const cancelled = await body(s);
     assert.ok(!/look-paper/.test(cancelled.cls) && !/look-paper/.test(cancelled.html) && /theme-olive/.test(cancelled.cls), 'ink + olive again: ' + cancelled.cls);
@@ -125,12 +127,14 @@ export default {
     assert.equal(saved2.general.theme, 'blue', 'a built-in accent is written to general.theme as well');
     assert.equal(saved2.appearance.look, 'paper', 'the look is kept');
 
-    t.step('Escape closes the dialog and also puts an unsaved preview back');
+    t.step('Escape prompts to discard and Discard puts an unsaved preview back');
     await openSettings(s);
     await pick(s, 'cfg-look', 'ink');
     assert.ok(!/look-paper/.test((await body(s)).cls), 'the preview is ink');
     await s.key('Escape');
+    await waitShown(s, 'settings-discard-bar');
+    await click(s, 'btn-discard-settings');
     await waitHidden(s, 'settings-modal');
-    assert.ok(/look-paper/.test((await body(s)).cls), 'Escape put the saved paper look back');
+    assert.ok(/look-paper/.test((await body(s)).cls), 'Discard put the saved paper look back');
   }
 };
