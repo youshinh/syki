@@ -640,10 +640,15 @@ impl CoreState {
         plugin_dir: &Path,
     ) -> syki_core::policy::PolicyDecision {
         let sha256 = PolicyDecisionEngine::sha256_plugin_dir(plugin_dir).unwrap_or_default();
+        let id = plugin_id.trim();
         let (decision, invalidated_snapshot) = {
             let mut engine = self.policy.lock().unwrap_or_else(|e| e.into_inner());
+            let prev_perms = engine.registry().plugin_permissions.get(id).cloned();
             let decision = engine.evaluate_plugin_reload_digest(plugin_id, &sha256);
-            let snapshot = if decision.rule_id == "plugin.reload.hash_changed" {
+            let perms_changed = engine.registry().plugin_permissions.get(id) != prev_perms.as_ref();
+            let snapshot = if decision.rule_id == "plugin.reload.hash_changed"
+                || (decision.rule_id == "plugin.reload.dev_mode_allowed" && perms_changed)
+            {
                 Some(engine.registry().clone())
             } else {
                 None
@@ -2276,13 +2281,19 @@ impl CoreState {
                     syki_core::policy::extract_requested_permissions(plugin_dir);
                 let (decision, granted_permissions, invalidated_snapshot) = {
                     let mut engine = self.policy.lock().unwrap_or_else(|e| e.into_inner());
+                    let prev_perms = engine.registry().plugin_permissions.get(id).cloned();
                     let decision = engine.evaluate_plugin_load_digest(id, &sha256);
                     let granted = if decision.verdict == PolicyVerdict::Allow {
                         engine.granted_permissions_for_hash(id, &sha256)
                     } else {
                         Vec::new()
                     };
-                    let snapshot = if decision.rule_id == "plugin.load.hash_mismatch" {
+                    let perms_changed =
+                        engine.registry().plugin_permissions.get(id) != prev_perms.as_ref();
+                    let snapshot = if decision.rule_id == "plugin.load.hash_mismatch"
+                        || (decision.rule_id == "plugin.load.dev_mode_hash_changed"
+                            && perms_changed)
+                    {
                         Some(engine.registry().clone())
                     } else {
                         None
@@ -5783,6 +5794,114 @@ mod tests {
             resp.result,
             Some(json!([file_path.to_string_lossy(), "", "", "", "", ""]))
         );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn dev_mode_hash_change_strips_and_persists_high_risk_revocations() {
+        let (root, state) = temp_env("dev-mode-revoke-persist");
+        let demo_dir = root.join("plugins").join("demo");
+        std::fs::create_dir_all(&demo_dir).unwrap();
+        let v1_src = b"export default { id: 'demo', apiVersion: 1, permissions: ['llm', 'pty', 'shell:git'], init() {} };";
+        let v2_src = b"export default { id: 'demo', apiVersion: 1, permissions: ['llm', 'pty', 'shell:git'], init() { /* edited */ } };";
+        std::fs::write(demo_dir.join("plugin.js"), v1_src).unwrap();
+
+        let h1 = PolicyDecisionEngine::sha256_plugin_dir(&demo_dir).unwrap();
+        assert!(
+            state
+                .dispatch(&req(
+                    "approvePlugin",
+                    json!(["demo", h1, ["llm", "pty", "shell:git"]])
+                ))
+                .ok
+        );
+        assert_eq!(
+            state
+                .dispatch(&req("setPluginDevMode", json!(["demo", true])))
+                .result
+                .unwrap(),
+            true
+        );
+
+        let roots = crate::ext_store::ExtRoots::new(None, root.clone(), false);
+        let unmodified = roots
+            .list_plugins()
+            .into_iter()
+            .find(|p| p["id"] == "demo")
+            .expect("demo plugin listed");
+        assert_eq!(
+            unmodified["grantedPermissions"],
+            json!(["llm", "pty", "shell:git"])
+        );
+
+        // Modify plugin.js under dev mode: even before reload/load evaluation, list_plugins strips high-risk permissions.
+        std::fs::write(demo_dir.join("plugin.js"), v2_src).unwrap();
+        let h2 = PolicyDecisionEngine::sha256_plugin_dir(&demo_dir).unwrap();
+        let modified_before_eval = roots
+            .list_plugins()
+            .into_iter()
+            .find(|p| p["id"] == "demo")
+            .expect("demo plugin listed");
+        assert_eq!(modified_before_eval["grantedPermissions"], json!(["llm"]));
+
+        // Reload evaluation allows dev mode and persists stripped permissions to trust-registry.json.
+        let reload_decision = state.evaluate_plugin_reload_policy("demo", &demo_dir);
+        assert_eq!(reload_decision.verdict, PolicyVerdict::Allow);
+        assert_eq!(reload_decision.rule_id, "plugin.reload.dev_mode_allowed");
+
+        let persisted_after_reload: TrustRegistry = serde_json::from_str(
+            &std::fs::read_to_string(root.join("trust-registry.json")).unwrap(),
+        )
+        .unwrap();
+        let reload_perms = persisted_after_reload.granted_permissions_for_hash("demo", &h2);
+        assert!(!reload_perms
+            .iter()
+            .any(|p| p == "pty" || p.starts_with("shell:")));
+        assert_eq!(reload_perms, vec!["llm".to_string()]);
+        // Reverting to original hash still keeps high-risk permissions revoked until explicit re-approval.
+        assert_eq!(
+            persisted_after_reload.granted_permissions_for_hash("demo", &h1),
+            vec!["llm".to_string()]
+        );
+
+        // Re-approve at h2 with high-risk permissions, edit again, and verify evaluatePluginLoad also persists revocation.
+        assert!(
+            state
+                .dispatch(&req(
+                    "approvePlugin",
+                    json!(["demo", h2, ["llm", "pty", "shell:git"]])
+                ))
+                .ok
+        );
+        std::fs::write(demo_dir.join("plugin.js"), v1_src).unwrap();
+        let load_resp = state
+            .dispatch(&req("evaluatePluginLoad", json!(["demo"])))
+            .result
+            .unwrap();
+        assert_eq!(load_resp["allowed"], true);
+        assert_eq!(load_resp["ruleId"], "plugin.load.dev_mode_hash_changed");
+        assert_eq!(load_resp["grantedPermissions"], json!(["llm"]));
+
+        let persisted_after_load: TrustRegistry = serde_json::from_str(
+            &std::fs::read_to_string(root.join("trust-registry.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            persisted_after_load.granted_permissions_for_hash("demo", &h1),
+            vec!["llm".to_string()]
+        );
+        assert_eq!(
+            persisted_after_load.granted_permissions_for_hash("demo", &h2),
+            vec!["llm".to_string()]
+        );
+
+        let listed_after_load = roots
+            .list_plugins()
+            .into_iter()
+            .find(|p| p["id"] == "demo")
+            .expect("demo plugin listed");
+        assert_eq!(listed_after_load["grantedPermissions"], json!(["llm"]));
 
         let _ = std::fs::remove_dir_all(root);
     }
