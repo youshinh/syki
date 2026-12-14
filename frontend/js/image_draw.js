@@ -8,12 +8,22 @@
   const WIDTHS = [2, 4, 6, 8, 12];
   let activeEditSession = null;
 
+  const MIN_SHAPE_SIZE = 8;
+
+  function isTextEditorElement(el) {
+    if (!el) return false;
+    if (el.classList && el.classList.contains('img-draw-text-editor')) {
+      return true;
+    }
+    if (typeof el.closest === 'function' && el.closest('.img-draw-text-editor')) {
+      return true;
+    }
+    return false;
+  }
+
   function shouldHandleEditKeyDown(wrap, activeElement) {
     if (!wrap || !activeElement) return false;
-    if (activeElement.classList && activeElement.classList.contains('img-draw-text-editor')) {
-      return false;
-    }
-    if (typeof activeElement.closest === 'function' && activeElement.closest('.img-draw-text-editor')) {
+    if (isTextEditorElement(activeElement)) {
       return false;
     }
     if (wrap === activeElement) return true;
@@ -39,6 +49,10 @@
     undo: '<path d="M9 14 4 9l5-5"></path><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"></path>',
     redo: '<path d="m15 14 5-5-5-5"></path><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"></path>',
     del: '<polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>',
+    narrow: '<polyline points="9 8 5 12 9 16"></polyline><polyline points="15 8 19 12 15 16"></polyline><line x1="12" y1="6" x2="12" y2="18"></line>',
+    widen: '<polyline points="7 8 3 12 7 16"></polyline><polyline points="17 8 21 12 17 16"></polyline><line x1="3" y1="12" x2="21" y2="12"></line>',
+    shorter: '<polyline points="8 9 12 5 16 9"></polyline><polyline points="8 15 12 19 16 15"></polyline><line x1="6" y1="12" x2="18" y2="12"></line>',
+    taller: '<polyline points="8 7 12 3 16 7"></polyline><polyline points="8 17 12 21 16 17"></polyline><line x1="12" y1="3" x2="12" y2="21"></line>',
     done: '<polyline points="20 6 9 17 4 12"></polyline>'
   };
 
@@ -321,6 +335,82 @@
     return copy;
   }
 
+  function isResizableShape(s) {
+    return !!s && (s.type === 'rect' || s.type === 'ellipse' || s.type === 'line' || s.type === 'arrow');
+  }
+
+  function nudgeResizeShape(s, dw, dh, bounds) {
+    if (!isResizableShape(s)) return null;
+    const maxW = Math.max(MIN_SHAPE_SIZE, Number(bounds && bounds.w) || 800);
+    const maxH = Math.max(MIN_SHAPE_SIZE, Number(bounds && bounds.h) || 600);
+    if (s.type === 'rect' || s.type === 'ellipse') {
+      const b = getShapeBounds(s);
+      const minX2 = Math.min(maxW, b.x + MIN_SHAPE_SIZE);
+      const minY2 = Math.min(maxH, b.y + MIN_SHAPE_SIZE);
+      const nx = Math.max(minX2, Math.min(maxW, b.x + b.w + dw));
+      const ny = Math.max(minY2, Math.min(maxH, b.y + b.h + dh));
+      return resizeShape(s, 'se', nx, ny);
+    }
+    if (s.type === 'line' || s.type === 'arrow') {
+      let nx = Math.max(0, Math.min(maxW, s.x2 + dw));
+      let ny = Math.max(0, Math.min(maxH, s.y2 + dh));
+      const len = Math.hypot(nx - s.x1, ny - s.y1);
+      if (len < MIN_SHAPE_SIZE) {
+        const curDx = s.x2 - s.x1;
+        const curDy = s.y2 - s.y1;
+        const curLen = Math.hypot(curDx, curDy);
+        if (curLen >= MIN_SHAPE_SIZE) {
+          nx = Math.max(0, Math.min(maxW, s.x1 + (curDx / curLen) * MIN_SHAPE_SIZE));
+          ny = Math.max(0, Math.min(maxH, s.y1 + (curDy / curLen) * MIN_SHAPE_SIZE));
+        } else {
+          nx = Math.min(maxW, s.x1 + MIN_SHAPE_SIZE);
+          ny = s.y1;
+        }
+      }
+      return resizeShape(s, 'end', nx, ny);
+    }
+    return null;
+  }
+
+  function createCenteredShape(tool, bounds, style) {
+    const maxW = Math.max(MIN_SHAPE_SIZE, Number(bounds && bounds.w) || 800);
+    const maxH = Math.max(MIN_SHAPE_SIZE, Number(bounds && bounds.h) || 600);
+    const dw = Math.max(MIN_SHAPE_SIZE, Math.min(160, Math.round(maxW * 0.3), Math.max(MIN_SHAPE_SIZE, maxW - 16)));
+    const dh = Math.max(MIN_SHAPE_SIZE, Math.min(100, Math.round(maxH * 0.25), Math.max(MIN_SHAPE_SIZE, maxH - 16)));
+    const cx = Math.round(maxW / 2);
+    const cy = Math.round(maxH / 2);
+    const stroke = (style && style.stroke) || '#ef4444';
+    const fill = (style && style.fill) || 'transparent';
+    const strokeWidth = (style && style.strokeWidth) || 4;
+    if (tool === 'rect' || tool === 'ellipse') {
+      return normalizeShape({
+        type: tool,
+        x: Math.max(0, Math.min(maxW - dw, Math.round(cx - dw / 2))),
+        y: Math.max(0, Math.min(maxH - dh, Math.round(cy - dh / 2))),
+        w: dw,
+        h: dh,
+        stroke: stroke,
+        fill: fill,
+        strokeWidth: strokeWidth
+      });
+    }
+    if (tool === 'line' || tool === 'arrow') {
+      const x1 = Math.max(0, Math.round(cx - dw / 2));
+      const x2 = Math.min(maxW, Math.max(x1 + MIN_SHAPE_SIZE, Math.round(cx + dw / 2)));
+      return normalizeShape({
+        type: tool,
+        x1: x1,
+        y1: cy,
+        x2: x2,
+        y2: cy,
+        stroke: stroke,
+        fill: fill,
+        strokeWidth: strokeWidth
+      });
+    }
+    return null;
+  }
+
   function constrainLinePoint(x1, y1, x2, y2, snapAngle) {
     if (!snapAngle) return { x: x2, y: y2 };
     const dx = x2 - x1;
@@ -484,14 +574,14 @@
       '.img-draw-sep{width:1px;height:18px;background:var(--border-color);margin:0 2px;}',
       '.img-draw-group{display:inline-flex;align-items:center;gap:3px;}',
       '.img-draw-swatch{position:relative;width:var(--target-min,24px);height:var(--target-min,24px);min-width:var(--target-min,24px);min-height:var(--target-min,24px);border-radius:50%;border:1.5px solid var(--border-button);padding:0;cursor:pointer;background:transparent;box-sizing:border-box;}',
-      '.img-draw-swatch.active{outline:2px solid var(--accent-color);outline-offset:1px;}',
+      '.img-draw-swatch.active{box-shadow:0 0 0 2px var(--accent-color);}',
       '.img-draw-swatch.is-transparent{background:#ffffff;overflow:hidden;}',
       '.img-draw-swatch.is-transparent::after{content:"";position:absolute;inset:0;background:linear-gradient(135deg,transparent 44%,#ef4444 45%,#ef4444 55%,transparent 56%);}',
       '.img-draw-color-input{width:var(--target-min,24px);height:var(--target-min,24px);min-width:var(--target-min,24px);min-height:var(--target-min,24px);padding:0;border:1px solid var(--border-button);border-radius:4px;background:transparent;cursor:pointer;box-sizing:border-box;}',
       '.img-draw-wbtn{display:inline-flex;align-items:center;justify-content:center;width:var(--target-min,24px);height:var(--target-min,24px);min-width:var(--target-min,24px);min-height:var(--target-min,24px);padding:0;border:1px solid transparent;border-radius:5px;background:transparent;color:var(--text-main);cursor:pointer;box-sizing:border-box;}',
       '.img-draw-wbtn:hover{background:var(--bg-btn-hover);color:var(--text-active);}',
       '.img-draw-wbtn.active{border-color:var(--accent-color);background:var(--bg-btn-hover);color:var(--text-active);}',
-      '.img-draw-btn:focus-visible,.img-draw-swatch:focus-visible,.img-draw-wbtn:focus-visible,.img-draw-color-input:focus-visible{outline:2px solid var(--focus-ring);outline-offset:2px;}',
+      '.img-draw-btn:focus-visible,.img-draw-swatch:focus-visible,.img-draw-swatch.active:focus-visible,.img-draw-wbtn:focus-visible,.img-draw-color-input:focus-visible,.img-draw-svg:focus-visible{outline:2px solid var(--focus-ring);outline-offset:2px;}',
       '.img-draw-text-editor{position:absolute;z-index:6;min-width:90px;min-height:28px;padding:2px 4px;border:1.5px dashed var(--accent-color);border-radius:4px;background:rgb(var(--sheet-rgb) / 0.92);color:var(--text-main);font-family:"Segoe UI",system-ui,sans-serif;font-weight:600;line-height:1.25;resize:both;}',
       '.img-draw-text-editor:focus-visible{outline:2px solid var(--focus-ring);outline-offset:1px;}'
     ].join('\n');
@@ -562,13 +652,44 @@
         saveTimer: null
       };
 
-      function focusWrap() {
-        if (typeof wrap.focus !== 'function') return;
+      function focusEl(el) {
+        if (!el || typeof el.focus !== 'function') return;
         try {
-          wrap.focus({ preventScroll: true });
+          el.focus({ preventScroll: true });
         } catch (_) {
-          wrap.focus();
+          el.focus();
         }
+      }
+
+      function focusSvg() {
+        focusEl(svg);
+      }
+
+      function selectShapeByIndex(idx) {
+        if (idx < 0 || idx >= state.shapes.length) return;
+        const s = state.shapes[idx];
+        state.selectedId = s.id;
+        state.stroke = s.stroke;
+        state.fill = s.fill;
+        state.strokeWidth = s.strokeWidth;
+        renderSvg();
+        updateToolbarState();
+      }
+
+      function nudgeResizeSelected(dw, dh) {
+        if (!state.selectedId) return false;
+        const idx = state.shapes.findIndex(s => s.id === state.selectedId);
+        if (idx === -1) return false;
+        const cur = state.shapes[idx];
+        const next = nudgeResizeShape(cur, dw, dh, naturalDims());
+        if (!next) return false;
+        if (JSON.stringify(cur) === JSON.stringify(next)) return false;
+        state.shapes[idx] = next;
+        state.history.push(state.shapes);
+        renderSvg();
+        updateToolbarState();
+        scheduleSave(false);
+        return true;
       }
 
       function naturalDims() {
@@ -734,7 +855,7 @@
         stage.appendChild(ta);
         ta.focus();
         let committed = false;
-        function commit() {
+        function commit(restoreFocus) {
           if (committed) return;
           committed = true;
           const val = ta.value.trim();
@@ -759,11 +880,25 @@
           renderSvg();
           updateToolbarState();
           scheduleSave(false);
+          if (restoreFocus && state.editing) focusSvg();
         }
-        ta.addEventListener('blur', commit);
+        ta.addEventListener('blur', (e) => {
+          const nextFocus = e && e.relatedTarget;
+          const dropped = !nextFocus || (typeof document !== 'undefined' && nextFocus === document.body);
+          commit(dropped);
+        });
         ta.addEventListener('keydown', (e) => {
-          if (e.key === 'Escape') { committed = true; ta.remove(); focusWrap(); }
-          else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); commit(); focusWrap(); }
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            committed = true;
+            ta.remove();
+            if (state.editing) focusSvg();
+          } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+            e.preventDefault();
+            e.stopPropagation();
+            commit(true);
+          }
         });
       }
 
@@ -778,6 +913,8 @@
         activeEditSession = { wrap: wrap, exit: exitEditMode };
         wrap.classList.add('is-editing');
         wrap.classList.toggle('tool-select', state.tool === 'select');
+        svg.setAttribute('tabindex', '0');
+        svg.setAttribute('aria-label', t('imgDrawCanvas'));
 
         const bar = document.createElement('div');
         bar.className = 'img-draw-bar';
@@ -896,19 +1033,31 @@
 
         const sep4 = document.createElement('span'); sep4.className = 'img-draw-sep'; bar.appendChild(sep4);
 
+        const resizeGroup = document.createElement('div');
+        resizeGroup.className = 'img-draw-group';
+        const btnNarrow = mkResizeBtn('narrow', t('imgDrawNarrow'), (e) => nudgeResizeSelected(e && e.shiftKey ? -20 : -10, 0));
+        const btnWiden = mkResizeBtn('widen', t('imgDrawWiden'), (e) => nudgeResizeSelected(e && e.shiftKey ? 20 : 10, 0));
+        const btnShorter = mkResizeBtn('shorter', t('imgDrawShorter'), (e) => nudgeResizeSelected(0, e && e.shiftKey ? -20 : -10));
+        const btnTaller = mkResizeBtn('taller', t('imgDrawTaller'), (e) => nudgeResizeSelected(0, e && e.shiftKey ? 20 : 10));
+        const resizeBtns = [btnNarrow, btnWiden, btnShorter, btnTaller];
+        resizeBtns.forEach(b => resizeGroup.appendChild(b));
+        bar.appendChild(resizeGroup);
+
+        const sep5 = document.createElement('span'); sep5.className = 'img-draw-sep'; bar.appendChild(sep5);
+
         const actGroup = document.createElement('div');
         actGroup.className = 'img-draw-group';
         const btnUndo = mkActionBtn('undo', 'imgDrawUndo', () => {
           state.shapes = state.history.undo();
           state.selectedId = null;
           renderSvg(); updateToolbarState(); scheduleSave(false);
-          if (!shouldHandleEditKeyDown(wrap, document.activeElement)) focusWrap();
+          if (btnUndo.disabled || !shouldHandleEditKeyDown(wrap, document.activeElement)) focusSvg();
         });
         const btnRedo = mkActionBtn('redo', 'imgDrawRedo', () => {
           state.shapes = state.history.redo();
           state.selectedId = null;
           renderSvg(); updateToolbarState(); scheduleSave(false);
-          if (!shouldHandleEditKeyDown(wrap, document.activeElement)) focusWrap();
+          if (btnRedo.disabled || !shouldHandleEditKeyDown(wrap, document.activeElement)) focusSvg();
         });
         const btnDel = mkActionBtn('del', 'imgDrawDelete', () => {
           if (!state.selectedId) return;
@@ -916,7 +1065,7 @@
           state.selectedId = null;
           state.history.push(state.shapes);
           renderSvg(); updateToolbarState(); scheduleSave(false);
-          if (!shouldHandleEditKeyDown(wrap, document.activeElement)) focusWrap();
+          if (btnDel.disabled || !shouldHandleEditKeyDown(wrap, document.activeElement)) focusSvg();
         });
         const btnCopyEdit = mkActionBtn('copy', 'imgDrawCopy', copyCompositePng);
         const btnDone = mkActionBtn('done', 'imgDrawDone', exitEditMode);
@@ -926,6 +1075,18 @@
         actGroup.appendChild(btnCopyEdit);
         actGroup.appendChild(btnDone);
         bar.appendChild(actGroup);
+
+        function mkResizeBtn(kind, label, onClick) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'img-draw-btn';
+          b.setAttribute('data-resize', kind);
+          b.title = label;
+          b.setAttribute('aria-label', label);
+          b.innerHTML = iconSvg(kind, 15);
+          b.addEventListener('click', onClick);
+          return b;
+        }
 
         function mkActionBtn(icon, key, onClick) {
           const b = document.createElement('button');
@@ -962,6 +1123,9 @@
           fillSwatches.forEach(([c, sw]) => sw.classList.toggle('active', state.fill.toLowerCase() === c.toLowerCase()));
           if (/^#[0-9a-f]{6}$/i.test(state.fill)) fillInput.value = state.fill;
           widthBtns.forEach(([w, wb]) => wb.classList.toggle('active', state.strokeWidth === w));
+          const sel = state.selectedId ? state.shapes.find(s => s.id === state.selectedId) : null;
+          const canResize = isResizableShape(sel);
+          resizeBtns.forEach(b => { b.disabled = !canResize; });
           btnUndo.disabled = !state.history.canUndo();
           btnRedo.disabled = !state.history.canRedo();
           btnDel.disabled = !state.selectedId;
@@ -972,17 +1136,83 @@
         document.addEventListener('keydown', onEditKeyDown, true);
         updateToolbarState();
         renderSvg();
-        focusWrap();
+        focusEl(toolBtns[state.tool] || svg);
       }
 
       function onEditKeyDown(e) {
         if (!state.editing) return;
+        if (e.isComposing || e.keyCode === 229) return;
         if (!wrap.isConnected) {
           exitEditMode();
           return;
         }
-        if (!shouldHandleEditKeyDown(wrap, document.activeElement)) {
+        const activeEl = document.activeElement;
+        const targetEl = e.target;
+        if (isTextEditorElement(activeEl) || isTextEditorElement(targetEl)) {
           return;
+        }
+        if (!shouldHandleEditKeyDown(wrap, activeEl) && !shouldHandleEditKeyDown(wrap, targetEl)) {
+          return;
+        }
+        const onCanvas = activeEl === svg || targetEl === svg;
+        if (e.key === 'Tab' && onCanvas && !e.ctrlKey && !e.metaKey && !e.altKey && state.shapes.length > 0) {
+          const curIdx = state.selectedId ? state.shapes.findIndex(s => s.id === state.selectedId) : -1;
+          if (!e.shiftKey) {
+            if (curIdx < state.shapes.length - 1) {
+              e.preventDefault();
+              e.stopPropagation();
+              selectShapeByIndex(curIdx === -1 ? 0 : curIdx + 1);
+            }
+          } else if (curIdx > 0) {
+            e.preventDefault();
+            e.stopPropagation();
+            selectShapeByIndex(curIdx - 1);
+          }
+          return;
+        }
+        if ((e.key === '[' || e.key === ']') && !e.ctrlKey && !e.metaKey && !e.altKey && state.shapes.length > 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          const curIdx = state.selectedId ? state.shapes.findIndex(s => s.id === state.selectedId) : -1;
+          const nextIdx = e.key === ']'
+            ? (curIdx === -1 ? 0 : (curIdx + 1) % state.shapes.length)
+            : (curIdx === -1 ? state.shapes.length - 1 : (curIdx - 1 + state.shapes.length) % state.shapes.length);
+          selectShapeByIndex(nextIdx);
+          return;
+        }
+        if (onCanvas && (e.key === 'Enter' || e.key === ' ') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          const sel = state.selectedId ? state.shapes.find(s => s.id === state.selectedId) : null;
+          if (e.key === 'Enter' && sel && sel.type === 'text' && (state.tool === 'select' || state.tool === 'text')) {
+            e.preventDefault();
+            e.stopPropagation();
+            openTextEditor(sel);
+            return;
+          }
+          if (state.tool === 'text') {
+            e.preventDefault();
+            e.stopPropagation();
+            const d = naturalDims();
+            openTextEditor({ x: Math.round(d.w / 2), y: Math.round(d.h / 2) });
+            return;
+          }
+          if (state.tool === 'rect' || state.tool === 'ellipse' || state.tool === 'line' || state.tool === 'arrow') {
+            e.preventDefault();
+            e.stopPropagation();
+            const created = createCenteredShape(state.tool, naturalDims(), {
+              stroke: state.stroke,
+              fill: state.fill,
+              strokeWidth: state.strokeWidth
+            });
+            if (created) {
+              state.shapes.push(created);
+              state.selectedId = created.id;
+              state.history.push(state.shapes);
+              renderSvg();
+              updateToolbarState();
+              scheduleSave(false);
+            }
+            return;
+          }
         }
         if (e.key === 'Escape') {
           e.preventDefault();
@@ -1081,24 +1311,47 @@
           }
           return;
         }
-        if (state.selectedId && (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
-          e.preventDefault();
-          e.stopPropagation();
-          const step = e.shiftKey ? 10 : 1;
-          const dx = e.key === 'ArrowLeft' ? -step : (e.key === 'ArrowRight' ? step : 0);
-          const dy = e.key === 'ArrowUp' ? -step : (e.key === 'ArrowDown' ? step : 0);
-          const idx = state.shapes.findIndex(s => s.id === state.selectedId);
-          if (idx !== -1) {
-            state.shapes[idx] = moveShape(state.shapes[idx], dx, dy);
-            state.history.push(state.shapes);
-            renderSvg();
-            scheduleSave(false);
+        if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+          if (state.selectedId && e.altKey && !e.ctrlKey && !e.metaKey) {
+            e.preventDefault();
+            e.stopPropagation();
+            const step = e.shiftKey ? 10 : 1;
+            const dw = e.key === 'ArrowLeft' ? -step : (e.key === 'ArrowRight' ? step : 0);
+            const dh = e.key === 'ArrowUp' ? -step : (e.key === 'ArrowDown' ? step : 0);
+            nudgeResizeSelected(dw, dh);
+            return;
+          }
+          if (!state.selectedId && !e.altKey && !e.ctrlKey && !e.metaKey && (onCanvas || activeEl === wrap) && state.shapes.length > 0) {
+            e.preventDefault();
+            e.stopPropagation();
+            selectShapeByIndex((e.key === 'ArrowLeft' || e.key === 'ArrowUp') ? state.shapes.length - 1 : 0);
+            return;
+          }
+          if (state.selectedId) {
+            e.preventDefault();
+            e.stopPropagation();
+            const step = e.shiftKey ? 10 : 1;
+            const dx = e.key === 'ArrowLeft' ? -step : (e.key === 'ArrowRight' ? step : 0);
+            const dy = e.key === 'ArrowUp' ? -step : (e.key === 'ArrowDown' ? step : 0);
+            const idx = state.shapes.findIndex(s => s.id === state.selectedId);
+            if (idx !== -1) {
+              state.shapes[idx] = moveShape(state.shapes[idx], dx, dy);
+              state.history.push(state.shapes);
+              renderSvg();
+              scheduleSave(false);
+            }
           }
         }
       }
 
       function exitEditMode() {
         if (!state.editing) return;
+        const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+        const shouldRestoreFocus = wrap.isConnected && (
+          wrap === activeEl ||
+          (typeof wrap.contains === 'function' && wrap.contains(activeEl)) ||
+          (state.toolbar && typeof state.toolbar.contains === 'function' && state.toolbar.contains(activeEl))
+        );
         state.editing = false;
         state.selectedId = null;
         document.removeEventListener('keydown', onEditKeyDown, true);
@@ -1106,9 +1359,14 @@
           activeEditSession = null;
         }
         wrap.classList.remove('is-editing', 'tool-select');
+        if (typeof svg.removeAttribute === 'function') {
+          svg.removeAttribute('tabindex');
+          svg.removeAttribute('aria-label');
+        }
         if (state.toolbar) { state.toolbar.remove(); state.toolbar = null; }
         renderSvg();
         scheduleSave(true);
+        if (shouldRestoreFocus) focusEl(btnDraw);
       }
 
       let shapeClipboard = null;
@@ -1117,7 +1375,7 @@
       svg.addEventListener('pointerdown', (e) => {
         if (!state.editing || e.button !== 0) return;
         e.preventDefault();
-        focusWrap();
+        focusSvg();
         const pt = toSvgPoint(e);
         const handleAttr = e.target && e.target.getAttribute && e.target.getAttribute('data-handle');
         if (handleAttr && state.selectedId) {
@@ -1283,6 +1541,8 @@
     hitTestShape: hitTestShape,
     moveShape: moveShape,
     resizeShape: resizeShape,
+    nudgeResizeShape: nudgeResizeShape,
+    createCenteredShape: createCenteredShape,
     createHistory: createHistory,
     renderShapesToCanvas: renderShapesToCanvas,
     shouldHandleEditKeyDown: shouldHandleEditKeyDown,
