@@ -4,7 +4,7 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use base64::engine::general_purpose::STANDARD;
@@ -994,6 +994,44 @@ fn apply_vision_ocr_outcome(
     Ok(replaced)
 }
 
+const OCR_MAX_CONCURRENCY: usize = 4;
+
+fn run_vision_ocr_jobs_parallel<F>(
+    ocr_jobs: &[(String, String)],
+    target_path: &Path,
+    locale: UiLocale,
+    sender: Option<&EventSender>,
+    ocr_fn: F,
+) where
+    F: Fn(&str) -> Result<String, String> + Sync,
+{
+    if ocr_jobs.is_empty() {
+        return;
+    }
+    if ocr_jobs.len() == 1 {
+        let (marker, b64) = &ocr_jobs[0];
+        let ocr_result = ocr_fn(b64);
+        let _ = apply_vision_ocr_outcome(target_path, marker, ocr_result, locale, sender);
+        return;
+    }
+
+    let workers = OCR_MAX_CONCURRENCY.min(ocr_jobs.len());
+    let next_idx = AtomicUsize::new(0);
+
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                let Some((marker, b64)) = ocr_jobs.get(idx) else {
+                    break;
+                };
+                let ocr_result = ocr_fn(b64);
+                let _ = apply_vision_ocr_outcome(target_path, marker, ocr_result, locale, sender);
+            });
+        }
+    });
+}
+
 /// Appends Quick Capture text and optional PNG snapshots (`./assets/...`) to today's daily scrap
 /// and triggers background Vision AI OCR for snapshots when a vision provider is configured.
 pub fn submit_quick_capture_with_snapshots(
@@ -1061,17 +1099,13 @@ pub fn submit_quick_capture_with_snapshots(
         let target_path = scrap_path.clone();
         let sender_cloned = event_sender.cloned();
         std::thread::spawn(move || {
-            for (marker, b64) in ocr_jobs {
-                let ocr_result =
-                    crate::llm::query_vision_sync(&prompt, &b64, "image/png", &llm_cfg);
-                let _ = apply_vision_ocr_outcome(
-                    &target_path,
-                    &marker,
-                    ocr_result,
-                    locale,
-                    sender_cloned.as_ref(),
-                );
-            }
+            run_vision_ocr_jobs_parallel(
+                &ocr_jobs,
+                &target_path,
+                locale,
+                sender_cloned.as_ref(),
+                |b64| crate::llm::query_vision_sync(&prompt, b64, "image/png", &llm_cfg),
+            );
         });
     }
 
@@ -2924,6 +2958,164 @@ mod tests {
         assert!(!body.contains("HTTP 500"));
         assert!(body.contains(format_vision_ocr_fallback(UiLocale::Ja)));
         assert!(body.contains(format_vision_ocr_fallback(UiLocale::En)));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn run_vision_ocr_jobs_parallel_speeds_up_delayed_http_requests_and_replaces_all_markers() {
+        use std::time::{Duration, Instant};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("syki-qc-ocr-parallel-http-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let scrap_path = dir.join("2026-12-14.md");
+
+        let delay = Duration::from_millis(180);
+        let (base_url, accepted, requests, done, handle) =
+            crate::test_http::spawn_keep_alive_json_server(
+                r#"{"message":{"content":"extracted text"}}"#,
+                delay,
+            );
+        let llm_cfg = crate::llm::LlmConfig {
+            provider: "ollama".to_string(),
+            base_url,
+            model: "llava".to_string(),
+            ..Default::default()
+        };
+
+        let mut scrap_initial = String::from("---\n## [12:00:00] Quick Capture\n\n");
+        let mut ocr_jobs = Vec::new();
+        for idx in 0..4 {
+            let marker = vision_ocr_pending_marker(UiLocale::En, "20261214120000000", idx);
+            scrap_initial.push_str(&format!("![capture](./assets/img-{idx}.png)\n{marker}\n\n"));
+            ocr_jobs.push((marker, STANDARD.encode(format!("png-payload-{idx}"))));
+        }
+        std::fs::write(&scrap_path, &scrap_initial).unwrap();
+
+        let started = Instant::now();
+        run_vision_ocr_jobs_parallel(&ocr_jobs, &scrap_path, UiLocale::En, None, |b64| {
+            crate::llm::query_vision_sync("Extract text", b64, "image/png", &llm_cfg)
+        });
+        let elapsed = started.elapsed();
+
+        done.store(true, Ordering::Release);
+        handle.join().expect("mock server thread");
+
+        // Serial execution of 4 * 180ms = 720ms; parallel with 4 workers should complete well under 540ms.
+        assert!(
+            elapsed < Duration::from_millis(540),
+            "expected parallel speedup for 4 delayed OCR jobs, took {elapsed:?}"
+        );
+        assert_eq!(requests.load(Ordering::SeqCst), 4);
+        assert!(
+            accepted.load(Ordering::SeqCst) <= OCR_MAX_CONCURRENCY,
+            "expected <= {} connections, got {}",
+            OCR_MAX_CONCURRENCY,
+            accepted.load(Ordering::SeqCst)
+        );
+
+        let body = std::fs::read_to_string(&scrap_path).unwrap();
+        assert!(
+            !body.contains("⏳"),
+            "all pending markers should be replaced: {body}"
+        );
+        assert_eq!(body.matches("> extracted text").count(), 4);
+        for idx in 0..4 {
+            assert!(body.contains(&format!("![capture](./assets/img-{idx}.png)")));
+        }
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn run_vision_ocr_jobs_parallel_bounds_concurrency_and_isolates_errors() {
+        use std::time::Duration;
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("syki-qc-ocr-parallel-bound-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let scrap_path = dir.join("2026-12-14.md");
+
+        let mut scrap_initial = String::from("---\n## [12:00:00] Quick Capture\n\n");
+        let mut ocr_jobs = Vec::new();
+        for idx in 0..6 {
+            let marker = vision_ocr_pending_marker(UiLocale::En, "20261214120001000", idx);
+            scrap_initial.push_str(&format!("![capture](./assets/s-{idx}.png)\n{marker}\n\n"));
+            ocr_jobs.push((marker, format!("img-{idx}")));
+        }
+        std::fs::write(&scrap_path, &scrap_initial).unwrap();
+
+        let active = AtomicUsize::new(0);
+        let max_active = AtomicUsize::new(0);
+        let events = Arc::new(Mutex::new(Vec::<String>::new()));
+        let events_bg = Arc::clone(&events);
+        let sender: EventSender = Arc::new(move |ev| {
+            if let Some(marker) = ev
+                .payload
+                .pointer("/ocrReplace/marker")
+                .and_then(|v| v.as_str())
+            {
+                events_bg.lock().unwrap().push(marker.to_string());
+            }
+        });
+
+        run_vision_ocr_jobs_parallel(&ocr_jobs, &scrap_path, UiLocale::En, Some(&sender), |b64| {
+            let cur = active.fetch_add(1, Ordering::SeqCst) + 1;
+            max_active.fetch_max(cur, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(40));
+            active.fetch_sub(1, Ordering::SeqCst);
+            match b64 {
+                "img-1" => Err("simulated vision error".to_string()),
+                "img-3" => Ok("   ".to_string()),
+                other => Ok(format!("ocr-{other}")),
+            }
+        });
+
+        let peak = max_active.load(Ordering::SeqCst);
+        assert!(
+            (2..=OCR_MAX_CONCURRENCY).contains(&peak),
+            "expected peak concurrency in 2..={OCR_MAX_CONCURRENCY}, got {peak}"
+        );
+
+        let body = std::fs::read_to_string(&scrap_path).unwrap();
+        assert!(!body.contains("⏳"));
+        assert!(!body.contains("simulated vision error"));
+        assert!(body.contains("> ocr-img-0"));
+        assert!(body.contains("> ocr-img-2"));
+        assert!(body.contains("> ocr-img-4"));
+        assert!(body.contains("> ocr-img-5"));
+        assert_eq!(
+            body.matches(format_vision_ocr_fallback(UiLocale::En))
+                .count(),
+            2
+        );
+        assert_eq!(events.lock().unwrap().len(), 6);
+
+        // Single-job fast path executes inline on the caller thread without spawning extra workers.
+        let single_path = dir.join("2026-12-14-single.md");
+        let single_marker = vision_ocr_pending_marker(UiLocale::Ja, "20261214120002000", 0);
+        std::fs::write(
+            &single_path,
+            format!("![capture](./assets/one.png)\n{single_marker}\n"),
+        )
+        .unwrap();
+        let caller_tid = std::thread::current().id();
+        let worker_tid = Mutex::new(None);
+        let single_jobs = vec![(single_marker, "img-single".to_string())];
+        run_vision_ocr_jobs_parallel(&single_jobs, &single_path, UiLocale::Ja, None, |_| {
+            *worker_tid.lock().unwrap() = Some(std::thread::current().id());
+            Ok("単一画像".to_string())
+        });
+        assert_eq!(*worker_tid.lock().unwrap(), Some(caller_tid));
+        let single_body = std::fs::read_to_string(&single_path).unwrap();
+        assert!(single_body.contains("> 単一画像"));
 
         let _ = std::fs::remove_dir_all(dir);
     }
