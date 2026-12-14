@@ -31,7 +31,6 @@ function createHarness(opts) {
   const storage = new Map();
   const deltaCalls = [];
   const deltaSyncCalls = [];
-  const legacyCalls = [];
   const readCalls = [];
   const winListeners = new Map();
   const docListeners = new Map();
@@ -56,10 +55,6 @@ function createHarness(opts) {
     },
     saveSessionDeltaSync(json) {
       deltaSyncCalls.push(json);
-      return true;
-    },
-    async saveSession(json) {
-      legacyCalls.push(json);
       return true;
     },
     async readFileByPath(filePath) {
@@ -226,7 +221,6 @@ function createHarness(opts) {
     storage,
     deltaCalls,
     deltaSyncCalls,
-    legacyCalls,
     readCalls,
     timers,
     getClearedTimers: () => clearedTimers,

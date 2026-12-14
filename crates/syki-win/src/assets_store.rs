@@ -1,7 +1,9 @@
 //! Asset persistence (`saveAsset` / `importAssetFile`) for pasted images & dropped files (#05).
 
 use std::collections::{HashMap, VecDeque};
+use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -459,6 +461,77 @@ pub fn serve_local_image_route(
 
 const MAX_DRAW_JSON_BYTES: usize = 2 * 1024 * 1024;
 
+static SIDECAR_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn ensure_sidecar_is_regular_or_missing(
+    sidecar: &Path,
+) -> Result<Option<std::fs::Metadata>, String> {
+    let meta = match std::fs::symlink_metadata(sidecar) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("failed to stat drawing sidecar: {e}")),
+    };
+    if meta.file_type().is_symlink() {
+        return Err(format!(
+            "drawing sidecar must not be a symlink: {}",
+            sidecar.display()
+        ));
+    }
+    if !meta.file_type().is_file() {
+        return Err(format!(
+            "drawing sidecar must be a regular file: {}",
+            sidecar.display()
+        ));
+    }
+    Ok(Some(meta))
+}
+
+fn validate_confined_sidecar(sidecar: &Path, allowed_roots: &[PathBuf]) -> Result<(), String> {
+    if ensure_sidecar_is_regular_or_missing(sidecar)?.is_none() {
+        return Ok(());
+    }
+    let canon_sidecar = std::fs::canonicalize(sidecar)
+        .map_err(|e| format!("failed to resolve drawing sidecar: {e}"))?;
+    if !allowed_roots
+        .iter()
+        .any(|root| canon_sidecar.starts_with(root))
+    {
+        return Err(format!(
+            "drawing sidecar resolves outside allowed roots: {}",
+            sidecar.display()
+        ));
+    }
+    Ok(())
+}
+
+fn write_sidecar_via_temp_file(sidecar: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = sidecar
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| "invalid drawing sidecar path".to_string())?;
+    let seq = SIDECAR_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".syki-draw-{}-{seq}.tmp", std::process::id()));
+    let write_res: Result<(), String> = (|| {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+            .map_err(|e| format!("failed to create drawing sidecar temp file: {e}"))?;
+        file.write_all(bytes)
+            .and_then(|()| file.sync_all())
+            .map_err(|e| format!("failed to write drawing sidecar: {e}"))?;
+        drop(file);
+        ensure_sidecar_is_regular_or_missing(sidecar)?;
+        std::fs::rename(&tmp_path, sidecar)
+            .map_err(|e| format!("failed to replace drawing sidecar: {e}"))?;
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    write_res
+}
+
 fn is_allowed_draw_image_ext(path: &Path) -> bool {
     let ext = path
         .extension()
@@ -525,7 +598,9 @@ fn resolve_confined_image_sidecar(
 
     let mut sidecar_os = canonical_img.into_os_string();
     sidecar_os.push(".draw.json");
-    Ok(PathBuf::from(sidecar_os))
+    let sidecar = PathBuf::from(sidecar_os);
+    validate_confined_sidecar(&sidecar, &allowed_roots)?;
+    Ok(sidecar)
 }
 
 /// Loads the `<image>.draw.json` sidecar if present and within `MAX_DRAW_JSON_BYTES`.
@@ -537,10 +612,8 @@ pub fn load_image_drawing(
 ) -> Result<Option<String>, String> {
     let sidecar =
         resolve_confined_image_sidecar(image_path, active_note_dir, app_data_dir, extra_roots)?;
-    let meta = match std::fs::metadata(&sidecar) {
-        Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("failed to stat drawing sidecar: {e}")),
+    let Some(meta) = ensure_sidecar_is_regular_or_missing(&sidecar)? else {
+        return Ok(None);
     };
     if meta.len() > MAX_DRAW_JSON_BYTES as u64 {
         return Err("drawing sidecar exceeds size limit".to_string());
@@ -561,6 +634,9 @@ pub fn save_image_drawing(
     let sidecar =
         resolve_confined_image_sidecar(image_path, active_note_dir, app_data_dir, extra_roots)?;
     if json_content.trim().is_empty() {
+        if ensure_sidecar_is_regular_or_missing(&sidecar)?.is_none() {
+            return Ok(true);
+        }
         match std::fs::remove_file(&sidecar) {
             Ok(()) => return Ok(true),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
@@ -572,8 +648,8 @@ pub fn save_image_drawing(
     }
     serde_json::from_str::<serde_json::Value>(json_content)
         .map_err(|e| format!("invalid drawing JSON: {e}"))?;
-    std::fs::write(&sidecar, json_content.as_bytes())
-        .map_err(|e| format!("failed to write drawing sidecar: {e}"))?;
+    ensure_sidecar_is_regular_or_missing(&sidecar)?;
+    write_sidecar_via_temp_file(&sidecar, json_content.as_bytes())?;
     Ok(true)
 }
 
@@ -1181,7 +1257,7 @@ mod tests {
             None
         );
 
-        // Save & load roundtrip
+        // Save, update & load roundtrip
         let payload = r#"{"version":1,"width":100,"height":80,"shapes":[]}"#;
         assert!(save_image_drawing(
             "assets/shot.png",
@@ -1195,8 +1271,21 @@ mod tests {
             load_image_drawing("assets/shot.png", Some(&note_dir), &app_dir, &extra_roots).unwrap(),
             Some(payload.to_string())
         );
+        let updated_payload = r#"{"version":1,"width":100,"height":80,"shapes":[{"type":"rect"}]}"#;
+        assert!(save_image_drawing(
+            "assets/shot.png",
+            updated_payload,
+            Some(&note_dir),
+            &app_dir,
+            &extra_roots
+        )
+        .unwrap());
+        assert_eq!(
+            load_image_drawing("assets/shot.png", Some(&note_dir), &app_dir, &extra_roots).unwrap(),
+            Some(updated_payload.to_string())
+        );
 
-        // Empty string deletes sidecar
+        // Empty string deletes sidecar (and deleting an already-missing sidecar succeeds)
         assert!(save_image_drawing(
             "assets/shot.png",
             "   ",
@@ -1209,6 +1298,14 @@ mod tests {
             load_image_drawing("assets/shot.png", Some(&note_dir), &app_dir, &extra_roots).unwrap(),
             None
         );
+        assert!(save_image_drawing(
+            "assets/shot.png",
+            "",
+            Some(&note_dir),
+            &app_dir,
+            &extra_roots
+        )
+        .unwrap());
 
         // Rejects invalid JSON
         assert!(save_image_drawing(
@@ -1241,6 +1338,151 @@ mod tests {
             &extra_roots
         )
         .is_err());
+
+        // Rejects non-regular-file (directory) sidecar
+        let dir_sidecar_img = note_dir.join("dir_case.png");
+        std::fs::write(&dir_sidecar_img, b"PNGDATA").unwrap();
+        let dir_sidecar = note_dir.join("dir_case.png.draw.json");
+        std::fs::create_dir(&dir_sidecar).unwrap();
+        assert!(
+            load_image_drawing("dir_case.png", Some(&note_dir), &app_dir, &extra_roots).is_err()
+        );
+        assert!(save_image_drawing(
+            "dir_case.png",
+            payload,
+            Some(&note_dir),
+            &app_dir,
+            &extra_roots
+        )
+        .is_err());
+        assert!(
+            save_image_drawing("dir_case.png", "", Some(&note_dir), &app_dir, &extra_roots)
+                .is_err()
+        );
+        assert!(dir_sidecar.is_dir());
+
+        // Rejects symlinked sidecars (outside target, dangling target, and in-root target)
+        fn create_file_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(target, link)
+            }
+            #[cfg(windows)]
+            {
+                std::os::windows::fs::symlink_file(target, link)
+            }
+        }
+
+        let symlink_img = note_dir.join("pic.png");
+        std::fs::write(&symlink_img, b"PNGDATA").unwrap();
+        let canary_path = outside_dir.join("canary.json");
+        let canary_original = r#"{"secret":"do_not_touch"}"#;
+        std::fs::write(&canary_path, canary_original).unwrap();
+        let sidecar_link = note_dir.join("pic.png.draw.json");
+
+        match create_file_symlink(&canary_path, &sidecar_link) {
+            Ok(()) => {
+                assert!(
+                    load_image_drawing("pic.png", Some(&note_dir), &app_dir, &extra_roots).is_err(),
+                    "load_image_drawing must reject symlinked sidecar pointing outside allowed roots"
+                );
+                assert!(
+                    save_image_drawing(
+                        "pic.png",
+                        r#"{"shapes":["overwritten_canary"]}"#,
+                        Some(&note_dir),
+                        &app_dir,
+                        &extra_roots
+                    )
+                    .is_err(),
+                    "save_image_drawing must reject symlinked sidecar pointing outside allowed roots"
+                );
+                assert!(
+                    save_image_drawing("pic.png", "", Some(&note_dir), &app_dir, &extra_roots)
+                        .is_err(),
+                    "save_image_drawing delete must reject symlinked sidecar"
+                );
+                assert_eq!(
+                    std::fs::read_to_string(&canary_path).unwrap(),
+                    canary_original,
+                    "outside canary file must remain untouched"
+                );
+                assert!(
+                    std::fs::symlink_metadata(&sidecar_link)
+                        .unwrap()
+                        .file_type()
+                        .is_symlink(),
+                    "symlinked sidecar must not be modified or removed"
+                );
+
+                // Dangling symlink sidecar must also be rejected (not treated as missing)
+                let dangling_img = note_dir.join("dangling.png");
+                std::fs::write(&dangling_img, b"PNGDATA").unwrap();
+                let outside_missing = outside_dir.join("should_not_be_created.json");
+                let dangling_link = note_dir.join("dangling.png.draw.json");
+                create_file_symlink(&outside_missing, &dangling_link)
+                    .expect("create dangling sidecar symlink");
+                assert!(
+                    load_image_drawing("dangling.png", Some(&note_dir), &app_dir, &extra_roots)
+                        .is_err(),
+                    "load_image_drawing must reject dangling symlink sidecar"
+                );
+                assert!(
+                    save_image_drawing(
+                        "dangling.png",
+                        payload,
+                        Some(&note_dir),
+                        &app_dir,
+                        &extra_roots
+                    )
+                    .is_err(),
+                    "save_image_drawing must reject dangling symlink sidecar"
+                );
+                assert!(
+                    save_image_drawing("dangling.png", "", Some(&note_dir), &app_dir, &extra_roots)
+                        .is_err(),
+                    "save_image_drawing delete must reject dangling symlink sidecar"
+                );
+                assert!(
+                    !outside_missing.exists(),
+                    "dangling symlink target outside allowed roots must not be created"
+                );
+
+                // In-root symlink sidecar must also be rejected
+                let inside_target = note_dir.join("other.json");
+                let inside_original = r#"{"inside":true}"#;
+                std::fs::write(&inside_target, inside_original).unwrap();
+                let inside_img = note_dir.join("inside_sym.png");
+                std::fs::write(&inside_img, b"PNGDATA").unwrap();
+                let inside_link = note_dir.join("inside_sym.png.draw.json");
+                create_file_symlink(&inside_target, &inside_link)
+                    .expect("create in-root sidecar symlink");
+                assert!(load_image_drawing(
+                    "inside_sym.png",
+                    Some(&note_dir),
+                    &app_dir,
+                    &extra_roots
+                )
+                .is_err());
+                assert!(save_image_drawing(
+                    "inside_sym.png",
+                    payload,
+                    Some(&note_dir),
+                    &app_dir,
+                    &extra_roots
+                )
+                .is_err());
+                assert_eq!(
+                    std::fs::read_to_string(&inside_target).unwrap(),
+                    inside_original
+                );
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                // On unprivileged Windows environments without Developer Mode, symlink_file fails
+                // with ERROR_PRIVILEGE_NOT_HELD; skip only in that environment.
+            }
+            Err(e) => panic!("failed to create file symlink for test: {e}"),
+        }
 
         let _ = std::fs::remove_dir_all(base);
     }
