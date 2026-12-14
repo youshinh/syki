@@ -371,7 +371,7 @@ function makeEl(initialClasses = []) {
 
   // 10. savePersistentConfig strips legacy flat scrap keys before serializing, and app.js has no legacy scrap shims
   {
-    const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+    const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
     assert.ok(!appSrc.includes('legacyScrapSettings'), 'legacyScrapSettings shim is removed from app.js');
     assert.ok(!appSrc.includes('config.scrap_dir ='), 'Settings save does not dual-write config.scrap_dir');
     assert.ok(!appSrc.includes('|| config.scrap_dir'), 'openSettings does not fall back to config.scrap_dir');
