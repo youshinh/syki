@@ -609,6 +609,27 @@ impl CoreState {
         roots
     }
 
+    fn resolve_drawing_note_dir(
+        &self,
+        note_dir_param: Option<String>,
+    ) -> Result<Option<PathBuf>, String> {
+        if let Some(raw) = note_dir_param
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            let dir_path = Path::new(&raw);
+            dialogs::validate_local_path(dir_path)?;
+            if dir_path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                return Err("parent directory traversal is not allowed in noteDir".to_string());
+            }
+            return Ok(Some(dir_path.to_path_buf()));
+        }
+        Ok(self.active_note_dir())
+    }
+
     fn resolve_default_folder_dir(&self, override_dir: Option<&str>) -> Option<PathBuf> {
         let mut candidates: Vec<PathBuf> = Vec::new();
         if let Some(raw) = override_dir.map(str::trim).filter(|s| !s.is_empty()) {
@@ -1441,10 +1462,15 @@ impl CoreState {
 
             "loadImageDrawing" => {
                 let image_path = param_str(&req.params, 0, "imagePath").unwrap_or_default();
+                let note_dir =
+                    match self.resolve_drawing_note_dir(param_str(&req.params, 1, "noteDir")) {
+                        Ok(dir) => dir,
+                        Err(e) => return RpcResponse::err(&req.id, e),
+                    };
                 let extra_roots = self.allowed_asset_roots();
                 match assets_store::load_image_drawing(
                     &image_path,
-                    self.active_note_dir().as_deref(),
+                    note_dir.as_deref(),
                     &self.env.data_dir,
                     &extra_roots,
                 ) {
@@ -1458,11 +1484,16 @@ impl CoreState {
             "saveImageDrawing" => {
                 let image_path = param_str(&req.params, 0, "imagePath").unwrap_or_default();
                 let data_json = param_str(&req.params, 1, "dataJson").unwrap_or_default();
+                let note_dir =
+                    match self.resolve_drawing_note_dir(param_str(&req.params, 2, "noteDir")) {
+                        Ok(dir) => dir,
+                        Err(e) => return RpcResponse::err(&req.id, e),
+                    };
                 let extra_roots = self.allowed_asset_roots();
                 match assets_store::save_image_drawing(
                     &image_path,
                     &data_json,
-                    self.active_note_dir().as_deref(),
+                    note_dir.as_deref(),
                     &self.env.data_dir,
                     &extra_roots,
                 ) {
@@ -5753,6 +5784,74 @@ mod tests {
             resp.error
         );
         assert_eq!(resp.result, Some(json!("cargo test")));
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn save_image_drawing_uses_originating_note_dir_after_active_note_switch() {
+        let (root, state) = temp_env("image-draw-origin-note-dir");
+        let note_a_dir = root.join("note_a");
+        let note_b_dir = root.join("note_b");
+        std::fs::create_dir_all(note_a_dir.join("assets")).expect("mkdir note_a/assets");
+        std::fs::create_dir_all(&note_b_dir).expect("mkdir note_b");
+
+        let note_a_file = note_a_dir.join("a.md");
+        let note_b_file = note_b_dir.join("b.md");
+        std::fs::write(&note_a_file, "![img](assets/diagram.png)").expect("write a.md");
+        std::fs::write(&note_b_file, "# Note B").expect("write b.md");
+        let img_a = note_a_dir.join("assets").join("diagram.png");
+        std::fs::write(&img_a, b"PNGDATA").expect("write diagram.png");
+
+        // Switch active_note_dir to note_b before delayed save for note_a arrives.
+        state.set_active_note_dir_from_file(&note_b_file);
+        assert_eq!(
+            state.active_note_dir().as_deref(),
+            Some(note_b_dir.as_path())
+        );
+
+        let payload = r##"{"version":1,"width":200,"height":100,"shapes":[{"id":"s1","type":"rect","x":1,"y":2,"w":30,"h":20,"stroke":"#ef4444","fill":"transparent","strokeWidth":4}]}"##;
+        let resp = state.dispatch(&req(
+            "saveImageDrawing",
+            json!(["assets/diagram.png", payload, note_a_dir.to_string_lossy()]),
+        ));
+        assert!(
+            resp.ok,
+            "expected saveImageDrawing with originating noteDir to succeed: {:?}",
+            resp.error
+        );
+        assert_eq!(resp.result, Some(json!(true)));
+
+        let sidecar = note_a_dir.join("assets").join("diagram.png.draw.json");
+        assert!(sidecar.exists(), "sidecar must be written under note_a");
+        assert_eq!(
+            std::fs::read_to_string(&sidecar).expect("read sidecar"),
+            payload
+        );
+
+        // Load with originating noteDir also succeeds while active_note_dir is note_b.
+        let load_resp = state.dispatch(&req(
+            "loadImageDrawing",
+            json!(["assets/diagram.png", note_a_dir.to_string_lossy()]),
+        ));
+        assert!(
+            load_resp.ok,
+            "loadImageDrawing should succeed: {:?}",
+            load_resp.error
+        );
+        assert_eq!(load_resp.result, Some(json!(payload)));
+
+        // Unsafe noteDir values (UNC, device path, parent traversal) are rejected.
+        for bad_dir in [r"\\127.0.0.1\share", r"\\?\C:\temp", "../outside"] {
+            let bad_resp = state.dispatch(&req(
+                "saveImageDrawing",
+                json!(["assets/diagram.png", payload, bad_dir]),
+            ));
+            assert!(
+                !bad_resp.ok,
+                "expected unsafe noteDir {bad_dir:?} to be rejected"
+            );
+        }
 
         let _ = std::fs::remove_dir_all(root);
     }

@@ -6,7 +6,35 @@
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const PALETTE = ['#ef4444', '#3b82f6', '#eab308', '#22c55e', '#111827', '#ffffff'];
   const WIDTHS = [2, 4, 6, 8, 12];
+  const ALLOWED_DRAW_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico']);
+  const activeControllers = new Set();
   let activeEditSession = null;
+
+  function isPersistableLocalImagePath(localPath) {
+    if (typeof localPath !== 'string') return false;
+    const trimmed = localPath.trim();
+    if (!trimmed) return false;
+    if (/^(?:https?:|data:)/i.test(trimmed)) return false;
+    const clean = trimmed.split(/[?#]/)[0];
+    const base = clean.split(/[\\/]/).pop() || '';
+    const dot = base.lastIndexOf('.');
+    if (dot <= 0 || dot === base.length - 1) return false;
+    const ext = base.slice(dot + 1).toLowerCase();
+    return ALLOWED_DRAW_IMAGE_EXTS.has(ext);
+  }
+
+  function isCanvasSecurityError(err) {
+    if (!err) return false;
+    if (err.name === 'SecurityError' || err.code === 18) return true;
+    const msg = typeof err === 'string' ? err : String(err.message || err);
+    return /securityerror|tainted canvas/i.test(msg);
+  }
+
+  function extractSaveErrorReason(err) {
+    if (!err) return '';
+    const raw = typeof err === 'string' ? err : (err.message ? String(err.message) : String(err));
+    return raw.replace(/\s+/g, ' ').trim();
+  }
 
   function shouldHandleEditKeyDown(wrap, activeElement) {
     if (!wrap || !activeElement) return false;
@@ -522,11 +550,21 @@
       '.img-draw-hover{position:absolute;top:8px;right:8px;display:flex;gap:4px;opacity:0;transition:opacity 0.14s ease;z-index:4;}',
       '.img-draw-wrap:hover .img-draw-hover,.img-draw-wrap:focus-within .img-draw-hover{opacity:1;}',
       '.img-draw-wrap.is-editing .img-draw-hover{display:none;}',
+      '.img-draw-btn-wrap{position:relative;display:inline-flex;align-items:center;}',
+      '.img-draw-local-tooltip{position:absolute;top:calc(100% + 6px);right:0;padding:4px 8px;border-radius:var(--radius-sm,4px);border:1px solid var(--border-color);background:var(--sheet);color:var(--text-main);font-family:"Segoe UI",system-ui,sans-serif;font-size:11px;line-height:1.3;white-space:nowrap;box-shadow:var(--shadow-tooltip,0 4px 16px rgba(0,0,0,0.35));pointer-events:none;opacity:0;transition:opacity 0.12s ease;z-index:8;}',
+      '.img-draw-btn-wrap:hover .img-draw-local-tooltip,.img-draw-btn-wrap:focus-within .img-draw-local-tooltip{opacity:1;}',
       '.img-draw-btn{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;min-width:var(--target-min,24px);min-height:var(--target-min,24px);padding:0;border:1px solid var(--border-button);border-radius:6px;background:var(--bg-btn);color:var(--text-main);cursor:pointer;box-shadow:var(--shadow-button);box-sizing:border-box;}',
-      '.img-draw-btn:hover{background:var(--bg-btn-hover);color:var(--text-active);}',
+      '.img-draw-btn:hover:not(:disabled){background:var(--bg-btn-hover);color:var(--text-active);}',
       '.img-draw-btn.active{background:var(--accent-color);border-color:var(--accent-color);color:var(--text-on-accent);}',
-      '.img-draw-btn:disabled{opacity:0.4;cursor:default;}',
+      '.img-draw-btn:disabled{opacity:0.4;cursor:not-allowed;}',
       '.img-draw-bar{position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:4px 6px;margin-bottom:6px;border:1px solid var(--border-color);border-radius:8px;background:var(--sheet);box-shadow:var(--shadow-bar);z-index:10;}',
+      '.img-draw-error{display:inline-flex;align-items:center;gap:6px;margin-left:auto;padding:2px 8px;border:1px solid var(--fail-line,var(--danger-banner-border,rgba(220,53,69,0.3)));border-radius:var(--radius-md,6px);background:var(--fail-bg,var(--danger-banner-bg,rgba(184,96,103,0.15)));color:var(--fail-text,var(--status-error,#f48771));font-family:"Segoe UI",system-ui,sans-serif;font-size:11px;line-height:1.3;max-width:100%;}',
+      '.img-draw-error[hidden]{display:none;}',
+      '.img-draw-error-text{font-weight:500;white-space:nowrap;}',
+      '.img-draw-error-reason{opacity:0.85;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
+      '.img-draw-retry-btn{padding:2px 7px;border:1px solid var(--fail-line,var(--danger-banner-border,rgba(220,53,69,0.3)));border-radius:var(--radius-sm,4px);background:var(--rose-20,rgba(224,108,117,0.2));color:var(--fail-text,var(--status-error,#f48771));font-family:"Segoe UI",system-ui,sans-serif;font-size:11px;font-weight:500;line-height:1.2;cursor:pointer;}',
+      '.img-draw-retry-btn:hover{background:var(--rose-25,rgba(224,108,117,0.25));}',
+      '.img-draw-retry-btn:disabled{opacity:0.5;cursor:default;}',
       '.img-draw-sep{width:1px;height:18px;background:var(--border-color);margin:0 2px;}',
       '.img-draw-group{display:inline-flex;align-items:center;gap:3px;}',
       '.img-draw-swatch{position:relative;width:var(--target-min,24px);height:var(--target-min,24px);min-width:var(--target-min,24px);min-height:var(--target-min,24px);border-radius:50%;border:1.5px solid var(--border-button);padding:0;cursor:pointer;background:transparent;box-sizing:border-box;}',
@@ -573,15 +611,37 @@
       const svg = svgEl('svg', { class: 'img-draw-svg' });
       stage.appendChild(svg);
 
+      const localPath = (img.dataset && img.dataset.localImagePath) || '';
+      const originNoteDir = (img.dataset && img.dataset.noteDir) || (helpers && helpers.noteDir) || '';
+      const canDraw = isPersistableLocalImagePath(localPath);
+
       const hoverBar = document.createElement('div');
       hoverBar.className = 'img-draw-hover';
 
       const btnDraw = document.createElement('button');
       btnDraw.type = 'button';
       btnDraw.className = 'img-draw-btn';
-      btnDraw.title = t('imgDrawOpen');
-      btnDraw.setAttribute('aria-label', t('imgDrawOpen'));
       btnDraw.innerHTML = iconSvg('draw', 15);
+      if (canDraw) {
+        btnDraw.title = t('imgDrawOpen');
+        btnDraw.setAttribute('aria-label', t('imgDrawOpen'));
+        hoverBar.appendChild(btnDraw);
+      } else {
+        const localOnlyLabel = t('imgDrawLocalOnly');
+        btnDraw.disabled = true;
+        btnDraw.title = localOnlyLabel;
+        btnDraw.setAttribute('aria-label', localOnlyLabel);
+        const drawWrap = document.createElement('span');
+        drawWrap.className = 'img-draw-btn-wrap';
+        drawWrap.title = localOnlyLabel;
+        drawWrap.appendChild(btnDraw);
+        const tip = document.createElement('span');
+        tip.className = 'img-draw-local-tooltip';
+        tip.setAttribute('role', 'tooltip');
+        tip.textContent = localOnlyLabel;
+        drawWrap.appendChild(tip);
+        hoverBar.appendChild(drawWrap);
+      }
 
       const btnCopy = document.createElement('button');
       btnCopy.type = 'button';
@@ -590,7 +650,6 @@
       btnCopy.setAttribute('aria-label', t('imgDrawCopy'));
       btnCopy.innerHTML = iconSvg('copy', 15);
 
-      hoverBar.appendChild(btnDraw);
       hoverBar.appendChild(btnCopy);
       stage.appendChild(hoverBar);
       wrap.appendChild(stage);
@@ -605,8 +664,52 @@
         strokeWidth: 4,
         selectedId: null,
         toolbar: null,
-        saveTimer: null
+        saveTimer: null,
+        pendingSave: false,
+        saveSeq: 0,
+        saveError: null,
+        errorEl: null,
+        errorTextEl: null,
+        errorReasonEl: null,
+        retryBtn: null,
+        commitTextEditor: null
       };
+
+      function syncErrorUi() {
+        if (!state.errorEl) return;
+        if (state.saveError === null) {
+          state.errorEl.hidden = true;
+          state.errorEl.removeAttribute('title');
+          if (state.errorReasonEl) {
+            state.errorReasonEl.textContent = '';
+            state.errorReasonEl.hidden = true;
+          }
+          if (state.retryBtn) state.retryBtn.disabled = false;
+          return;
+        }
+        const reason = state.saveError;
+        state.errorEl.hidden = false;
+        if (state.errorTextEl) state.errorTextEl.textContent = t('imgDrawSaveFailed');
+        if (state.errorReasonEl) {
+          state.errorReasonEl.textContent = reason;
+          state.errorReasonEl.hidden = !reason;
+        }
+        state.errorEl.title = reason ? (t('imgDrawSaveFailed') + ': ' + reason) : t('imgDrawSaveFailed');
+        if (state.retryBtn) state.retryBtn.disabled = false;
+      }
+
+      function setSaveError(reason) {
+        state.saveError = reason || '';
+        syncErrorUi();
+        if (!state.editing && helpers && typeof helpers.showToast === 'function') {
+          helpers.showToast(reason ? (t('imgDrawSaveFailed') + ': ' + reason) : t('imgDrawSaveFailed'));
+        }
+      }
+
+      function clearSaveError() {
+        state.saveError = null;
+        syncErrorUi();
+      }
 
       function focusWrap() {
         if (typeof wrap.focus !== 'function') return;
@@ -616,7 +719,6 @@
           wrap.focus();
         }
       }
-
       function naturalDims() {
         const w = img.naturalWidth || img.clientWidth || 800;
         const h = img.naturalHeight || img.clientHeight || 600;
@@ -629,17 +731,57 @@
       }
 
       function scheduleSave(immediate) {
-        const localPath = img.dataset.localImagePath;
-        if (!localPath || !helpers || typeof helpers.saveImageDrawing !== 'function') return;
+        if (!canDraw || !helpers || typeof helpers.saveImageDrawing !== 'function') return null;
         if (state.saveTimer) { clearTimeout(state.saveTimer); state.saveTimer = null; }
         const run = () => {
+          state.pendingSave = false;
+          const seq = ++state.saveSeq;
           const d = naturalDims();
           const json = serializeDrawing({ width: d.w, height: d.h, shapes: state.shapes });
-          Promise.resolve(helpers.saveImageDrawing(localPath, json)).catch(() => {});
+          if (state.retryBtn && state.saveError !== null) state.retryBtn.disabled = true;
+          let p;
+          try {
+            p = Promise.resolve(helpers.saveImageDrawing(localPath, json, originNoteDir));
+          } catch (syncErr) {
+            p = Promise.reject(syncErr);
+          }
+          return p.then((ok) => {
+            if (seq !== state.saveSeq) return ok;
+            if (ok === false) {
+              setSaveError('');
+              return false;
+            }
+            clearSaveError();
+            return ok;
+          }).catch((err) => {
+            if (seq !== state.saveSeq) return false;
+            setSaveError(extractSaveErrorReason(err));
+            return false;
+          });
         };
-        if (immediate) run();
-        else state.saveTimer = setTimeout(run, 350);
+        if (immediate) return run();
+        state.pendingSave = true;
+        state.saveTimer = setTimeout(() => {
+          state.saveTimer = null;
+          run();
+        }, 350);
+        return null;
       }
+
+      function flush() {
+        let flushedPromise = null;
+        if (state.commitTextEditor) {
+          flushedPromise = state.commitTextEditor({ immediate: true });
+        }
+        if (state.saveTimer || state.pendingSave) {
+          flushedPromise = scheduleSave(true);
+        }
+        return flushedPromise;
+      }
+
+      wrap._imgDrawFlush = flush;
+      const controller = { wrap: wrap, flush: flush };
+      activeControllers.add(controller);
 
       const svgRefs = {
         shapeEls: Object.create(null),
@@ -858,7 +1000,9 @@
             helpers.showToast(ok ? t('imgDrawCopied') : t('imgDrawCopyFailed'));
           }
         } catch (err) {
-          if (helpers && typeof helpers.showToast === 'function') helpers.showToast(t('imgDrawCopyFailed'));
+          if (helpers && typeof helpers.showToast === 'function') {
+            helpers.showToast(isCanvasSecurityError(err) ? t('imgDrawCopyCrossOrigin') : t('imgDrawCopyFailed'));
+          }
         } finally {
           canvas.width = 0;
           canvas.height = 0;
@@ -901,6 +1045,7 @@
       }
 
       function openTextEditor(shapeOrPos) {
+        if (state.commitTextEditor) state.commitTextEditor({ immediate: false });
         const isExisting = !!shapeOrPos.id;
         const d = naturalDims();
         const rect = svg.getBoundingClientRect();
@@ -918,11 +1063,13 @@
         stage.appendChild(ta);
         ta.focus();
         let committed = false;
-        function commit() {
-          if (committed) return;
+        function commit(opts) {
+          if (committed) return null;
           committed = true;
+          if (state.commitTextEditor === commit) state.commitTextEditor = null;
           const val = ta.value.trim();
           ta.remove();
+          let changed = false;
           if (isExisting) {
             if (!val) {
               state.shapes = state.shapes.filter(s => s.id !== shapeOrPos.id);
@@ -931,6 +1078,7 @@
               shapeOrPos.text = val;
             }
             state.history.push(state.shapes);
+            changed = true;
           } else if (val) {
             const ns = normalizeShape({
               type: 'text', x: shapeOrPos.x, y: shapeOrPos.y, text: val,
@@ -939,22 +1087,35 @@
             state.shapes.push(ns);
             state.selectedId = ns.id;
             state.history.push(state.shapes);
+            changed = true;
           }
           renderSvg();
           updateToolbarState();
-          scheduleSave(false);
+          if (changed) {
+            return scheduleSave(!!(opts && opts.immediate));
+          }
+          return null;
         }
-        ta.addEventListener('blur', commit);
+        state.commitTextEditor = commit;
+        ta.addEventListener('blur', () => commit());
         ta.addEventListener('keydown', (e) => {
-          if (e.key === 'Escape') { committed = true; ta.remove(); focusWrap(); }
-          else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); commit(); focusWrap(); }
+          if (e.key === 'Escape') {
+            committed = true;
+            if (state.commitTextEditor === commit) state.commitTextEditor = null;
+            ta.remove();
+            focusWrap();
+          } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+            e.preventDefault();
+            commit();
+            focusWrap();
+          }
         });
       }
 
       let updateToolbarState = () => {};
 
       function enterEditMode() {
-        if (state.editing) return;
+        if (!canDraw || state.editing) return;
         if (activeEditSession && activeEditSession.exit !== exitEditMode) {
           activeEditSession.exit();
         }
@@ -1110,6 +1271,33 @@
         actGroup.appendChild(btnCopyEdit);
         actGroup.appendChild(btnDone);
         bar.appendChild(actGroup);
+
+        const errorEl = document.createElement('div');
+        errorEl.className = 'img-draw-error';
+        errorEl.setAttribute('role', 'alert');
+        errorEl.hidden = true;
+        const errorTextEl = document.createElement('span');
+        errorTextEl.className = 'img-draw-error-text';
+        errorTextEl.textContent = t('imgDrawSaveFailed');
+        const errorReasonEl = document.createElement('span');
+        errorReasonEl.className = 'img-draw-error-reason';
+        errorReasonEl.hidden = true;
+        const retryBtn = document.createElement('button');
+        retryBtn.type = 'button';
+        retryBtn.className = 'img-draw-retry-btn';
+        retryBtn.textContent = t('imgDrawRetry');
+        retryBtn.addEventListener('click', () => {
+          scheduleSave(true);
+        });
+        errorEl.appendChild(errorTextEl);
+        errorEl.appendChild(errorReasonEl);
+        errorEl.appendChild(retryBtn);
+        bar.appendChild(errorEl);
+        state.errorEl = errorEl;
+        state.errorTextEl = errorTextEl;
+        state.errorReasonEl = errorReasonEl;
+        state.retryBtn = retryBtn;
+        syncErrorUi();
 
         function mkActionBtn(icon, key, onClick) {
           const b = document.createElement('button');
@@ -1300,6 +1488,7 @@
       function exitEditMode() {
         if (!state.editing) return;
         if (drag) finalizeDrag(null);
+        const committed = state.commitTextEditor ? state.commitTextEditor({ immediate: true }) : null;
         state.editing = false;
         state.selectedId = null;
         detachEditListeners();
@@ -1309,8 +1498,12 @@
         }
         wrap.classList.remove('is-editing', 'tool-select');
         if (state.toolbar) { state.toolbar.remove(); state.toolbar = null; }
+        state.errorEl = null;
+        state.errorTextEl = null;
+        state.errorReasonEl = null;
+        state.retryBtn = null;
         renderSvg();
-        scheduleSave(true);
+        if (!committed) scheduleSave(true);
       }
 
       let shapeClipboard = null;
@@ -1616,15 +1809,16 @@
         }
       });
 
-      btnDraw.addEventListener('click', enterEditMode);
+      if (canDraw) {
+        btnDraw.addEventListener('click', enterEditMode);
+      }
       btnCopy.addEventListener('click', copyCompositePng);
 
       if (img.complete) syncViewBox();
       else img.addEventListener('load', syncViewBox, { once: true });
 
-      const localPath = img.dataset.localImagePath;
-      if (localPath && helpers && typeof helpers.loadImageDrawing === 'function') {
-        Promise.resolve(helpers.loadImageDrawing(localPath)).then((jsonStr) => {
+      if (canDraw && helpers && typeof helpers.loadImageDrawing === 'function') {
+        Promise.resolve(helpers.loadImageDrawing(localPath, originNoteDir)).then((jsonStr) => {
           if (!jsonStr) return;
           const parsed = parseDrawing(jsonStr);
           if (parsed.shapes.length > 0) {
@@ -1637,7 +1831,38 @@
     });
   }
 
+  function flushActiveDrawings(root) {
+    const promises = [];
+    if (root && typeof root.querySelectorAll === 'function') {
+      if (root.classList && root.classList.contains('img-draw-wrap') && typeof root._imgDrawFlush === 'function') {
+        const p = root._imgDrawFlush();
+        if (p) promises.push(p);
+      }
+      const wraps = root.querySelectorAll('.img-draw-wrap');
+      for (let i = 0; i < wraps.length; i++) {
+        if (typeof wraps[i]._imgDrawFlush === 'function') {
+          const p = wraps[i]._imgDrawFlush();
+          if (p) promises.push(p);
+        }
+      }
+      return promises.length > 0 ? Promise.all(promises) : Promise.resolve([]);
+    }
+    activeControllers.forEach((ctrl) => {
+      if (!ctrl || !ctrl.wrap) {
+        activeControllers.delete(ctrl);
+        return;
+      }
+      const p = ctrl.flush();
+      if (p) promises.push(p);
+      if (ctrl.wrap.isConnected === false) {
+        activeControllers.delete(ctrl);
+      }
+    });
+    return promises.length > 0 ? Promise.all(promises) : Promise.resolve([]);
+  }
+
   const api = {
+    isPersistableLocalImagePath: isPersistableLocalImagePath,
     computeBlockArrowPoints: computeBlockArrowPoints,
     constrainLinePoint: constrainLinePoint,
     computeBoxFromDrag: computeBoxFromDrag,
@@ -1652,7 +1877,8 @@
     createHistory: createHistory,
     renderShapesToCanvas: renderShapesToCanvas,
     shouldHandleEditKeyDown: shouldHandleEditKeyDown,
-    enhancePreviewImages: enhancePreviewImages
+    enhancePreviewImages: enhancePreviewImages,
+    flushActiveDrawings: flushActiveDrawings
   };
 
   global.ImageDraw = api;

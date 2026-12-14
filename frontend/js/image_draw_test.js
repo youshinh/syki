@@ -207,6 +207,7 @@ const ImageDraw = require('./image_draw.js');
           if (k === 'class') node.className = v;
         },
         getAttribute: (k) => (k in attrs ? attrs[k] : null),
+        removeAttribute: (k) => { delete attrs[k]; },
         appendChild: (child) => {
           if (child.parentNode) child.parentNode.removeChild(child);
           child.parentNode = node;
@@ -401,8 +402,429 @@ const ImageDraw = require('./image_draw.js');
 }
 
 
+// 7. Persistable local image path gating (matches assets_store.rs is_allowed_draw_image_ext)
+{
+  const ok = [
+    'C:\\notes\\assets\\diagram.png',
+    '/Users/me/Application Support/diagram.PNG',
+    'assets/photo.jpg',
+    'assets/photo.JPEG',
+    'assets/anim.gif',
+    'assets/pic.webp',
+    'assets/vec.svg',
+    'assets/raw.bmp',
+    'assets/fav.ico'
+  ];
+  for (const p of ok) {
+    assert.strictEqual(ImageDraw.isPersistableLocalImagePath(p), true, `expected persistable: ${p}`);
+  }
+  const bad = [
+    '',
+    '   ',
+    null,
+    undefined,
+    'http://example.com/diagram.png',
+    'https://example.com/diagram.png',
+    'data:image/png;base64,AAAA',
+    'C:\\notes\\assets\\photo.avif',
+    'C:\\notes\\assets\\photo.tiff',
+    'C:\\notes\\assets\\evil.exe',
+    'C:\\notes\\assets\\noext',
+    'C:\\notes\\assets\\.hidden'
+  ];
+  for (const p of bad) {
+    assert.strictEqual(ImageDraw.isPersistableLocalImagePath(p), false, `expected non-persistable: ${p}`);
+  }
+}
+
+// Minimal DOM harness for behavioral tests of enhancePreviewImages, retry UI, flushActiveDrawings, and copyCompositePng
+function createFakeDom() {
+  const docListeners = {};
+  class FakeEl {
+    constructor(tag, ns) {
+      this.tagName = String(tag).toUpperCase();
+      this.namespaceURI = ns || null;
+      this.parentNode = null;
+      this.childNodes = [];
+      this.attributes = {};
+      this.dataset = {};
+      this.style = {};
+      this.listeners = {};
+      this.disabled = false;
+      this.hidden = false;
+      this.title = '';
+      this.value = '';
+      this.type = '';
+      this.placeholder = '';
+      this._textContent = '';
+      this._innerHTML = '';
+      this._classes = new Set();
+      this.isConnected = true;
+      this.naturalWidth = 400;
+      this.naturalHeight = 300;
+      this.clientWidth = 400;
+      this.clientHeight = 300;
+      this.complete = true;
+      this.classList = {
+        add: (...cs) => cs.forEach(c => this._classes.add(c)),
+        remove: (...cs) => cs.forEach(c => this._classes.delete(c)),
+        contains: (c) => this._classes.has(c),
+        toggle: (c, force) => {
+          const want = force === undefined ? !this._classes.has(c) : !!force;
+          if (want) this._classes.add(c);
+          else this._classes.delete(c);
+          return want;
+        }
+      };
+    }
+    get firstChild() { return this.childNodes[0] || null; }
+    get className() { return Array.from(this._classes).join(' '); }
+    set className(v) {
+      this._classes.clear();
+      String(v || '').split(/\s+/).filter(Boolean).forEach(c => this._classes.add(c));
+    }
+    get textContent() { return this._textContent; }
+    set textContent(v) { this._textContent = String(v); }
+    get innerHTML() { return this._innerHTML; }
+    set innerHTML(v) { this._innerHTML = String(v); }
+    setAttribute(k, v) {
+      this.attributes[k] = String(v);
+      if (k === 'class') this.className = v;
+    }
+    getAttribute(k) {
+      return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null;
+    }
+    removeAttribute(k) { delete this.attributes[k]; }
+    appendChild(child) {
+      if (child.parentNode) child.parentNode.removeChild(child);
+      child.parentNode = this;
+      this.childNodes.push(child);
+      return child;
+    }
+    insertBefore(child, ref) {
+      if (child.parentNode) child.parentNode.removeChild(child);
+      const idx = this.childNodes.indexOf(ref);
+      child.parentNode = this;
+      if (idx === -1) this.childNodes.push(child);
+      else this.childNodes.splice(idx, 0, child);
+      return child;
+    }
+    removeChild(child) {
+      const idx = this.childNodes.indexOf(child);
+      if (idx !== -1) {
+        this.childNodes.splice(idx, 1);
+        child.parentNode = null;
+      }
+      return child;
+    }
+    remove() {
+      if (this.parentNode) this.parentNode.removeChild(this);
+    }
+    closest(sel) {
+      let cur = this;
+      while (cur) {
+        if (matchesSimpleSelector(cur, sel)) return cur;
+        cur = cur.parentNode;
+      }
+      return null;
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (node) => {
+        for (const c of node.childNodes) {
+          if (matchesSimpleSelector(c, sel)) out.push(c);
+          walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) {
+      return this.querySelectorAll(sel)[0] || null;
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners[type]) this.listeners[type] = [];
+      this.listeners[type].push(fn);
+    }
+    dispatchEvent(type, evt) {
+      const list = this.listeners[type] || [];
+      const event = Object.assign({
+        target: this,
+        button: 0,
+        pointerId: 1,
+        clientX: 0,
+        clientY: 0,
+        preventDefault() {},
+        stopPropagation() {}
+      }, evt);
+      for (const fn of list.slice()) fn(event);
+    }
+    click() {
+      if (this.disabled) return;
+      this.dispatchEvent('click');
+    }
+    focus() { fakeDoc.activeElement = this; }
+    getBoundingClientRect() { return { left: 0, top: 0, width: 400, height: 300 }; }
+    setPointerCapture() {}
+    releasePointerCapture() {}
+    getContext() {
+      return {
+        drawImage() {},
+        save() {},
+        restore() {},
+        beginPath() {},
+        moveTo() {},
+        lineTo() {},
+        closePath() {},
+        stroke() {},
+        fill() {},
+        strokeRect() {},
+        fillRect() {},
+        ellipse() {},
+        fillText() {}
+      };
+    }
+  }
+
+  function matchesSimpleSelector(el, sel) {
+    if (sel.startsWith('.')) return el.classList.contains(sel.slice(1));
+    return el.tagName === sel.toUpperCase();
+  }
+
+  const head = new FakeEl('head');
+  const fakeDoc = {
+    head,
+    activeElement: null,
+    getElementById(id) {
+      return head.childNodes.find(c => c.id === id) || null;
+    },
+    createElement(tag) { return new FakeEl(tag); },
+    createElementNS(ns, tag) { return new FakeEl(tag, ns); },
+    addEventListener(type, fn) {
+      if (!docListeners[type]) docListeners[type] = [];
+      docListeners[type].push(fn);
+    },
+    removeEventListener(type, fn) {
+      if (!docListeners[type]) return;
+      docListeners[type] = docListeners[type].filter(f => f !== fn);
+    }
+  };
+  return { document: fakeDoc, FakeEl };
+}
+
+const LABELS = {
+  imgDrawOpen: 'Draw',
+  imgDrawLocalOnly: 'Draw requires a local image',
+  imgDrawCopy: 'Copy image',
+  imgDrawCopied: 'Copied image to clipboard',
+  imgDrawCopyFailed: 'Failed to copy image',
+  imgDrawCopyCrossOrigin: 'Cannot copy cross-origin web image',
+  imgDrawSaveFailed: 'Save failed',
+  imgDrawRetry: 'Retry',
+  imgDrawDone: 'Done',
+  imgDrawSelect: 'Select',
+  imgDrawRect: 'Rectangle',
+  imgDrawEllipse: 'Ellipse',
+  imgDrawLine: 'Line',
+  imgDrawArrow: 'Arrow',
+  imgDrawPen: 'Pen',
+  imgDrawText: 'Text',
+  imgDrawStroke: 'Stroke color',
+  imgDrawFill: 'Fill color',
+  imgDrawTransparent: 'Transparent',
+  imgDrawWidth: 'Stroke width',
+  imgDrawUndo: 'Undo (Ctrl+Z)',
+  imgDrawRedo: 'Redo (Ctrl+Y)',
+  imgDrawDelete: 'Delete',
+  imgDrawTextPlaceholder: 'Type text...'
+};
+const t = (k) => LABELS[k] || k;
+
+async function runDomTests() {
+  const prevDoc = global.document;
+  const { document: fakeDoc, FakeEl } = createFakeDom();
+  global.document = fakeDoc;
+
+  try {
+    // 8. Non-persistable images (web, data:, unsupported ext) disable Draw with tooltip, keep Copy active
+    {
+      const root = new FakeEl('div');
+      const webImg = new FakeEl('img');
+      webImg.src = 'https://example.com/diagram.png';
+      const dataImg = new FakeEl('img');
+      dataImg.src = 'data:image/png;base64,AAAA';
+      const avifImg = new FakeEl('img');
+      avifImg.dataset.localImagePath = 'C:\\notes\\assets\\photo.avif';
+      root.appendChild(webImg);
+      root.appendChild(dataImg);
+      root.appendChild(avifImg);
+
+      let loadCalled = 0;
+      ImageDraw.enhancePreviewImages(root, {
+        t,
+        loadImageDrawing: () => { loadCalled++; return Promise.resolve(null); },
+        saveImageDrawing: () => Promise.resolve(true)
+      });
+
+      assert.strictEqual(loadCalled, 0, 'loadImageDrawing must not run for non-persistable images');
+      const wraps = root.querySelectorAll('.img-draw-wrap');
+      assert.strictEqual(wraps.length, 3);
+      for (const wrap of wraps) {
+        const hover = wrap.querySelector('.img-draw-hover');
+        const btns = hover.querySelectorAll('button');
+        assert.strictEqual(btns.length, 2, 'hover bar must contain disabled Draw + Copy');
+        const [btnDraw, btnCopy] = btns;
+        assert.strictEqual(btnDraw.disabled, true, 'Draw button must be disabled for non-persistable image');
+        assert.strictEqual(btnDraw.title, 'Draw requires a local image');
+        assert.strictEqual(btnDraw.getAttribute('aria-label'), 'Draw requires a local image');
+        const tip = hover.querySelector('.img-draw-local-tooltip');
+        assert.ok(tip && tip.textContent === 'Draw requires a local image', 'visual tooltip must explain local requirement');
+        assert.strictEqual(btnCopy.disabled, false, 'Copy button must remain enabled');
+        // Attempting click does not enter edit mode
+        btnDraw.dispatchEvent('click');
+        assert.strictEqual(wrap.classList.contains('is-editing'), false);
+        assert.strictEqual(wrap.querySelector('.img-draw-bar'), null);
+      }
+    }
+
+    // 9. Save failure shows inline error + Retry without clearing shapes; Retry succeeds and clears error
+    {
+      const root = new FakeEl('div');
+      const localImg = new FakeEl('img');
+      localImg.dataset.localImagePath = 'C:\\notes\\a\\assets\\diagram.png';
+      localImg.dataset.noteDir = 'C:\\notes\\a';
+      root.appendChild(localImg);
+
+      let shouldFail = 'reject';
+      const saveCalls = [];
+      ImageDraw.enhancePreviewImages(root, {
+        t,
+        noteDir: 'C:\\notes\\a',
+        loadImageDrawing: () => Promise.resolve(null),
+        saveImageDrawing: (p, json, noteDir) => {
+          saveCalls.push({ p, json, noteDir });
+          if (shouldFail === 'reject') return Promise.reject(new Error('drawing JSON exceeds size limit'));
+          if (shouldFail === 'false') return Promise.resolve(false);
+          return Promise.resolve(true);
+        }
+      });
+
+      const wrap = root.querySelector('.img-draw-wrap');
+      const btnDraw = wrap.querySelector('.img-draw-hover').querySelectorAll('button')[0];
+      assert.strictEqual(btnDraw.disabled, false, 'local PNG must allow drawing');
+      btnDraw.click();
+      assert.strictEqual(wrap.classList.contains('is-editing'), true);
+
+      // Draw a rectangle on the SVG
+      const svg = wrap.querySelector('.img-draw-svg');
+      svg.dispatchEvent('pointerdown', { clientX: 20, clientY: 20, button: 0 });
+      svg.dispatchEvent('pointermove', { clientX: 120, clientY: 90 });
+      svg.dispatchEvent('pointerup', { clientX: 120, clientY: 90 });
+
+      // Flush immediately to trigger the failing save
+      await ImageDraw.flushActiveDrawings(root);
+      assert.strictEqual(saveCalls.length, 1);
+      assert.strictEqual(saveCalls[0].noteDir, 'C:\\notes\\a');
+
+      const errorEl = wrap.querySelector('.img-draw-error');
+      const retryBtn = wrap.querySelector('.img-draw-retry-btn');
+      assert.ok(errorEl && errorEl.hidden === false, 'inline error strip must be visible on rejected save');
+      assert.strictEqual(wrap.querySelector('.img-draw-error-text').textContent, 'Save failed');
+      assert.strictEqual(wrap.querySelector('.img-draw-error-reason').textContent, 'drawing JSON exceeds size limit');
+      assert.strictEqual(retryBtn.textContent, 'Retry');
+      assert.ok(svg.querySelectorAll('rect').length >= 1, 'shapes must remain in memory on save failure');
+
+      // Also verify resolving to false keeps error visible
+      shouldFail = 'false';
+      retryBtn.click();
+      await new Promise(r => setTimeout(r, 0));
+      assert.strictEqual(saveCalls.length, 2);
+      assert.strictEqual(errorEl.hidden, false, 'inline error strip must stay visible when save resolves false');
+
+      // Recover backend and click Retry -> saves and clears error
+      shouldFail = null;
+      retryBtn.click();
+      await new Promise(r => setTimeout(r, 0));
+      assert.strictEqual(saveCalls.length, 3);
+      assert.strictEqual(errorEl.hidden, true, 'inline error strip must hide after successful retry');
+      assert.ok(saveCalls[2].json.includes('"type":"rect"'), 'retried payload must still include drawn rect');
+    }
+
+    // 10. flushActiveDrawings commits open .img-draw-text-editor and cancels pending timer with originating noteDir
+    {
+      const root = new FakeEl('div');
+      const localImg = new FakeEl('img');
+      localImg.dataset.localImagePath = 'assets/callout.png';
+      localImg.dataset.noteDir = 'C:\\notes\\origin_note';
+      root.appendChild(localImg);
+
+      const saveCalls = [];
+      ImageDraw.enhancePreviewImages(root, {
+        t,
+        noteDir: 'C:\\notes\\origin_note',
+        loadImageDrawing: () => Promise.resolve(null),
+        saveImageDrawing: (p, json, noteDir) => {
+          saveCalls.push({ p, json, noteDir });
+          return Promise.resolve(true);
+        }
+      });
+
+      const wrap = root.querySelector('.img-draw-wrap');
+      wrap.querySelector('.img-draw-hover').querySelectorAll('button')[0].click();
+
+      // Switch to text tool (index 6 in tool group)
+      const toolBtns = wrap.querySelector('.img-draw-bar').querySelector('.img-draw-group').querySelectorAll('button');
+      toolBtns[6].click();
+
+      // Open text editor without blurring
+      const svg = wrap.querySelector('.img-draw-svg');
+      svg.dispatchEvent('pointerdown', { clientX: 50, clientY: 60, button: 0 });
+      const ta = wrap.querySelector('.img-draw-text-editor');
+      assert.ok(ta, 'text editor must be open');
+      ta.value = 'WAL bottleneck';
+
+      // Flush synchronously (simulating note switch or preview re-render before blur)
+      const flushPromise = ImageDraw.flushActiveDrawings(root);
+      assert.strictEqual(wrap.querySelector('.img-draw-text-editor'), null, 'text editor must be committed and removed');
+      assert.strictEqual(saveCalls.length, 1, 'saveImageDrawing must be called immediately on flush');
+      assert.strictEqual(saveCalls[0].p, 'assets/callout.png');
+      assert.strictEqual(saveCalls[0].noteDir, 'C:\\notes\\origin_note');
+      assert.ok(saveCalls[0].json.includes('WAL bottleneck'), 'committed text must be serialized in flushed save');
+      await flushPromise;
+    }
+
+    // 11. copyCompositePng detects SecurityError and displays cross-origin toast
+    {
+      const root = new FakeEl('div');
+      const webImg = new FakeEl('img');
+      webImg.src = 'https://remote.example/diagram.png';
+      root.appendChild(webImg);
+
+      const toasts = [];
+      let copyError = Object.assign(new Error('Tainted canvases may not be exported.'), { name: 'SecurityError' });
+      ImageDraw.enhancePreviewImages(root, {
+        t,
+        copyCanvasToClipboard: () => Promise.reject(copyError),
+        showToast: (msg) => toasts.push(msg)
+      });
+
+      const btnCopy = root.querySelector('.img-draw-hover').querySelectorAll('button')[1];
+      btnCopy.click();
+      await new Promise(r => setTimeout(r, 0));
+      assert.strictEqual(toasts[0], 'Cannot copy cross-origin web image', 'SecurityError must show specific cross-origin toast');
+
+      copyError = new Error('Clipboard unavailable');
+      btnCopy.click();
+      await new Promise(r => setTimeout(r, 0));
+      assert.strictEqual(toasts[1], 'Failed to copy image', 'generic errors keep generic copy-failed toast');
+    }
+  } finally {
+    global.document = prevDoc;
+  }
+}
+
 // 9. DOM-mocked pointermove performance & correctness regression tests
-(async function runDomPointermoveTests() {
+async function runDomPointermoveTests() {
   const origDoc = globalThis.document;
   const origWin = globalThis.window;
   const origRaf = globalThis.requestAnimationFrame;
@@ -493,6 +915,7 @@ const ImageDraw = require('./image_draw.js');
         }
       }
       getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+      removeAttribute(k) { delete this.attrs[k]; }
       addEventListener(type, fn) {
         if (!this.listeners[type]) this.listeners[type] = [];
         this.listeners[type].push(fn);
@@ -819,6 +1242,7 @@ const ImageDraw = require('./image_draw.js');
       const env = makeMockEnv({ noRaf: true });
       const root = new env.MockElement('div');
       const img = new env.MockElement('img');
+      img.dataset.localImagePath = 'sample.png';
       root.appendChild(img);
 
       ImageDraw.enhancePreviewImages(root, { t: k => k });
@@ -846,11 +1270,15 @@ const ImageDraw = require('./image_draw.js');
       assert.strictEqual((env.winListeners.scroll || []).length, 0, 'detached wrap cleans up scroll listener');
       assert.strictEqual((env.docListeners.keydown || []).length, 0, 'detached wrap cleans up keydown listener');
     }
-
-    console.log('PASS: image_draw_test.js');
   } finally {
     restoreEnv();
   }
+}
+
+(async () => {
+  await runDomTests();
+  await runDomPointermoveTests();
+  console.log('PASS: image_draw_test.js');
 })().catch((err) => {
   console.error(err);
   process.exit(1);
