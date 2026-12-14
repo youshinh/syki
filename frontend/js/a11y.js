@@ -49,12 +49,7 @@
 
   // The name of a close button that has no title: a bare x (or the check glyph) in the UI language.
   function closeText() {
-    let text = 'Close';
-    try {
-      const lang = global.document.documentElement.lang === 'ja' ? 'ja' : 'en';
-      if (typeof I18N !== 'undefined' && I18N[lang] && I18N[lang].dialogClose) text = I18N[lang].dialogClose;
-    } catch (e) { /* keep the English default */ }
-    return text;
+    return phrase('dialogClose', 'Close', global.document);
   }
 
   // Where Tab goes next inside a dialog with `count` focusable elements: `index` is where focus is now (-1 = outside).
@@ -256,6 +251,14 @@
 
   // A phrase of the UI language (the tables load before this file; the English default when they are not there).
   function phrase(key, fallback, doc) {
+    const i18n = global.SykiI18n;
+    if (i18n && typeof i18n.translate === 'function') {
+      return i18n.translate(key, {
+        doc: doc || global.document,
+        defaultLang: 'en',
+        fallback: fallback
+      });
+    }
     let text = fallback;
     try {
       const targetDoc = doc || global.document;

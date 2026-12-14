@@ -818,14 +818,468 @@ async function runDomTests() {
       await new Promise(r => setTimeout(r, 0));
       assert.strictEqual(toasts[1], 'Failed to copy image', 'generic errors keep generic copy-failed toast');
     }
-
-    console.log('PASS: image_draw_test.js');
   } finally {
     global.document = prevDoc;
   }
 }
 
-runDomTests().catch((err) => {
+// 9. DOM-mocked pointermove performance & correctness regression tests
+async function runDomPointermoveTests() {
+  const origDoc = globalThis.document;
+  const origWin = globalThis.window;
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCancelRaf = globalThis.cancelAnimationFrame;
+  const origJsonParse = JSON.parse;
+  const origJsonStringify = JSON.stringify;
+
+  function makeMockEnv(opts) {
+    const withRaf = !(opts && opts.noRaf);
+    const counters = {
+      createElementNS: 0,
+      removeChild: 0,
+      setAttribute: 0,
+      getBoundingClientRect: 0,
+      jsonParse: 0,
+      jsonStringify: 0,
+      rafScheduled: 0,
+      rafCancelled: 0
+    };
+    let rectBox = { left: 0, top: 0, width: 800, height: 600 };
+
+    class MockClassList {
+      constructor(el) { this.el = el; this.set = new Set(); }
+      add(...cls) { cls.forEach(c => this.set.add(c)); this.el.className = [...this.set].join(' '); }
+      remove(...cls) { cls.forEach(c => this.set.delete(c)); this.el.className = [...this.set].join(' '); }
+      toggle(c, force) {
+        const on = force === undefined ? !this.set.has(c) : !!force;
+        if (on) this.set.add(c); else this.set.delete(c);
+        this.el.className = [...this.set].join(' ');
+        return on;
+      }
+      contains(c) { return this.set.has(c); }
+    }
+
+    class MockElement {
+      constructor(tag, ns) {
+        this.tagName = tag;
+        this.namespaceURI = ns || null;
+        this.children = [];
+        this.parentNode = null;
+        this.attrs = Object.create(null);
+        this.listeners = Object.create(null);
+        this.style = Object.create(null);
+        this.dataset = Object.create(null);
+        this.className = '';
+        this.classList = new MockClassList(this);
+        this.isConnected = true;
+        this.complete = true;
+        this.naturalWidth = 800;
+        this.naturalHeight = 600;
+        this.clientWidth = 800;
+        this.clientHeight = 600;
+        this.textContent = '';
+      }
+      get firstChild() { return this.children[0] || null; }
+      appendChild(child) {
+        if (child.parentNode) child.parentNode.removeChild(child);
+        child.parentNode = this;
+        this.children.push(child);
+        return child;
+      }
+      insertBefore(child, ref) {
+        if (child.parentNode) child.parentNode.removeChild(child);
+        child.parentNode = this;
+        const idx = ref ? this.children.indexOf(ref) : -1;
+        if (idx === -1) this.children.push(child);
+        else this.children.splice(idx, 0, child);
+        return child;
+      }
+      removeChild(child) {
+        counters.removeChild++;
+        const idx = this.children.indexOf(child);
+        if (idx !== -1) {
+          this.children.splice(idx, 1);
+          child.parentNode = null;
+        }
+        return child;
+      }
+      remove() {
+        if (this.parentNode) this.parentNode.removeChild(this);
+      }
+      setAttribute(k, v) {
+        counters.setAttribute++;
+        this.attrs[k] = String(v);
+        if (k === 'class') {
+          this.className = String(v);
+          this.classList.set = new Set(this.className.split(/\s+/).filter(Boolean));
+        }
+      }
+      getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+      removeAttribute(k) { delete this.attrs[k]; }
+      addEventListener(type, fn) {
+        if (!this.listeners[type]) this.listeners[type] = [];
+        this.listeners[type].push(fn);
+      }
+      removeEventListener(type, fn) {
+        const list = this.listeners[type];
+        if (!list) return;
+        const idx = list.indexOf(fn);
+        if (idx !== -1) list.splice(idx, 1);
+      }
+      dispatchEvent(type, evt) {
+        const list = this.listeners[type] || [];
+        const e = Object.assign({
+          target: this,
+          preventDefault() {},
+          stopPropagation() {},
+          button: 0,
+          pointerId: 1
+        }, evt || {});
+        for (const fn of list.slice()) fn(e);
+      }
+      closest(sel) {
+        let cur = this;
+        const cls = sel.startsWith('.') ? sel.slice(1) : null;
+        while (cur) {
+          if (cls && cur.classList.contains(cls)) return cur;
+          cur = cur.parentNode;
+        }
+        return null;
+      }
+      querySelectorAll(tag) {
+        const out = [];
+        const walk = (n) => {
+          for (const c of n.children) {
+            if (c.tagName === tag) out.push(c);
+            walk(c);
+          }
+        };
+        walk(this);
+        return out;
+      }
+      getBoundingClientRect() {
+        counters.getBoundingClientRect++;
+        return Object.assign({}, rectBox);
+      }
+      setPointerCapture() {}
+      releasePointerCapture() {}
+    }
+
+    const docListeners = Object.create(null);
+    const winListeners = Object.create(null);
+    let rafQueue = [];
+    let nextRafId = 1;
+
+    const mockDoc = {
+      head: new MockElement('head'),
+      body: new MockElement('body'),
+      activeElement: null,
+      getElementById() { return null; },
+      createElement(tag) { return new MockElement(tag); },
+      createElementNS(ns, tag) {
+        counters.createElementNS++;
+        return new MockElement(tag, ns);
+      },
+      addEventListener(t, fn) {
+        if (!docListeners[t]) docListeners[t] = [];
+        docListeners[t].push(fn);
+      },
+      removeEventListener(t, fn) {
+        const l = docListeners[t];
+        if (!l) return;
+        const i = l.indexOf(fn);
+        if (i !== -1) l.splice(i, 1);
+      }
+    };
+
+    const mockWin = {
+      addEventListener(t, fn) {
+        if (!winListeners[t]) winListeners[t] = [];
+        winListeners[t].push(fn);
+      },
+      removeEventListener(t, fn) {
+        const l = winListeners[t];
+        if (!l) return;
+        const i = l.indexOf(fn);
+        if (i !== -1) l.splice(i, 1);
+      },
+      dispatchWindowEvent(t) {
+        const l = winListeners[t] || [];
+        for (const fn of l.slice()) fn({});
+      }
+    };
+
+    if (withRaf) {
+      mockWin.requestAnimationFrame = function (cb) {
+        counters.rafScheduled++;
+        const id = nextRafId++;
+        rafQueue.push({ id, cb });
+        return id;
+      };
+      mockWin.cancelAnimationFrame = function (id) {
+        counters.rafCancelled++;
+        rafQueue = rafQueue.filter(x => x.id !== id);
+      };
+    }
+
+    function flushRaf() {
+      const q = rafQueue;
+      rafQueue = [];
+      for (const item of q) item.cb(0);
+    }
+
+    function resetCounters() {
+      for (const k of Object.keys(counters)) counters[k] = 0;
+    }
+
+    function setRectBox(box) {
+      rectBox = box;
+    }
+
+    globalThis.document = mockDoc;
+    globalThis.window = mockWin;
+    globalThis.requestAnimationFrame = withRaf ? mockWin.requestAnimationFrame : undefined;
+    globalThis.cancelAnimationFrame = withRaf ? mockWin.cancelAnimationFrame : undefined;
+    JSON.parse = function () { counters.jsonParse++; return origJsonParse.apply(this, arguments); };
+    JSON.stringify = function () { counters.jsonStringify++; return origJsonStringify.apply(this, arguments); };
+
+    return { MockElement, counters, docListeners, winListeners, mockWin, flushRaf, resetCounters, setRectBox };
+  }
+
+  function restoreEnv() {
+    globalThis.document = origDoc;
+    globalThis.window = origWin;
+    globalThis.requestAnimationFrame = origRaf;
+    globalThis.cancelAnimationFrame = origCancelRaf;
+    JSON.parse = origJsonParse;
+    JSON.stringify = origJsonStringify;
+  }
+
+  try {
+    // 7a. Main rAF-coalesced drag tests: create (rect, ellipse, line, arrow, pen), move, resize, cancel, resize/scroll invalidation
+    {
+      const env = makeMockEnv();
+      const root = new env.MockElement('div');
+      const img = new env.MockElement('img');
+      img.dataset.localImagePath = 'sample.png';
+      root.appendChild(img);
+
+      let savedJson = '';
+      const seedShapes = [];
+      for (let i = 0; i < 10; i++) {
+        seedShapes.push(ImageDraw.normalizeShape({
+          id: 'seed_' + i,
+          type: 'rect',
+          x: 20 + i * 30,
+          y: 20 + i * 20,
+          w: 40,
+          h: 30,
+          stroke: '#ef4444',
+          fill: '#3b82f6',
+          strokeWidth: 4
+        }));
+      }
+      const initialSerialized = origJsonStringify({ version: 1, width: 800, height: 600, shapes: seedShapes });
+
+      ImageDraw.enhancePreviewImages(root, {
+        t: k => k,
+        loadImageDrawing: () => initialSerialized,
+        saveImageDrawing: (_p, json) => { savedJson = json; }
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const wrap = root.children[0];
+      const stage = wrap.children[0];
+      const svg = stage.children[1];
+      const hoverBar = stage.children[2];
+      const btnDraw = hoverBar.children[0];
+      btnDraw.dispatchEvent('click');
+
+      const toolbar = wrap.children[0];
+      const toolGroup = toolbar.children[0];
+      const actGroup = toolbar.children[8];
+      const btnUndo = actGroup.children[0];
+      const btnDone = actGroup.children[4];
+      // toolDefs: 0:select, 1:rect, 2:ellipse, 3:line, 4:arrow, 5:pen, 6:text
+
+      // Verify window resize & scroll listeners registered on enterEditMode
+      assert.strictEqual((env.winListeners.resize || []).length, 1, 'resize listener attached in edit mode');
+      assert.strictEqual((env.winListeners.scroll || []).length, 1, 'scroll listener attached in edit mode');
+
+      // --- Pen creation: sub-2px skips DOM updates, >=2px coalesces into 1 rAF, zero rebuilds/layout/JSON ---
+      toolGroup.children[5].dispatchEvent('click');
+      svg.dispatchEvent('pointerdown', { clientX: 100, clientY: 100 });
+      env.resetCounters();
+
+      // Sub-2px moves must not schedule rAF or set attributes
+      svg.dispatchEvent('pointermove', { clientX: 100.5, clientY: 100.5 });
+      svg.dispatchEvent('pointermove', { clientX: 101.0, clientY: 100.8 });
+      assert.strictEqual(env.counters.rafScheduled, 0, 'sub-2px pen moves skip rAF scheduling');
+      assert.strictEqual(env.counters.setAttribute, 0, 'sub-2px pen moves skip attribute updates');
+
+      // Qualifying >= 2px moves coalesce into a single rAF callback
+      svg.dispatchEvent('pointermove', { clientX: 110, clientY: 100 });
+      svg.dispatchEvent('pointermove', { clientX: 120, clientY: 110 });
+      svg.dispatchEvent('pointermove', { clientX: 130, clientY: 120 });
+      assert.strictEqual(env.counters.rafScheduled, 1, 'multiple pen moves coalesce into one rAF');
+      assert.strictEqual(env.counters.setAttribute, 0, 'no DOM attribute writes before rAF fires');
+      env.flushRaf();
+      assert.strictEqual(env.counters.createElementNS, 0, 'pen pointermove creates 0 SVG nodes');
+      assert.strictEqual(env.counters.removeChild, 0, 'pen pointermove removes 0 SVG nodes');
+      assert.strictEqual(env.counters.getBoundingClientRect, 0, 'pen pointermove reads 0 layout rects');
+      assert.strictEqual(env.counters.jsonParse, 0, 'pen pointermove runs 0 JSON.parse');
+      assert.strictEqual(env.counters.jsonStringify, 0, 'pen pointermove runs 0 JSON.stringify');
+
+      const penNode = svg.children.find(c => c.tagName === 'polyline');
+      assert.strictEqual(penNode.getAttribute('points'), '100.0,100.0 110.0,100.0 120.0,110.0 130.0,120.0');
+
+      // Fast final point right before pointerup (before rAF fires) must be flushed synchronously
+      svg.dispatchEvent('pointermove', { clientX: 140, clientY: 130 });
+      svg.dispatchEvent('pointerup', { clientX: 140, clientY: 130 });
+      const penNodeAfterUp = svg.children.find(c => c.tagName === 'polyline');
+      assert.strictEqual(penNodeAfterUp.getAttribute('points'), '100.0,100.0 110.0,100.0 120.0,110.0 130.0,120.0 140.0,130.0', 'fast stroke final point preserved on pointerup');
+
+      // --- Rect creation: coalesced in-place update + fast pointerup flush ---
+      toolGroup.children[1].dispatchEvent('click');
+      svg.dispatchEvent('pointerdown', { clientX: 200, clientY: 200 });
+      env.resetCounters();
+      svg.dispatchEvent('pointermove', { clientX: 240, clientY: 230 });
+      svg.dispatchEvent('pointermove', { clientX: 280, clientY: 260 });
+      assert.strictEqual(env.counters.rafScheduled, 1, 'rect pointermove coalesces into one rAF');
+      env.flushRaf();
+      assert.strictEqual(env.counters.createElementNS, 0, 'rect pointermove creates 0 SVG nodes');
+      assert.strictEqual(env.counters.removeChild, 0, 'rect pointermove removes 0 SVG nodes');
+      assert.strictEqual(env.counters.getBoundingClientRect, 0, 'rect pointermove reads 0 layout rects');
+      assert.strictEqual(env.counters.jsonParse, 0, 'rect pointermove runs 0 JSON.parse');
+      assert.strictEqual(env.counters.jsonStringify, 0, 'rect pointermove runs 0 JSON.stringify');
+      const rectEls = svg.children.filter(c => c.tagName === 'rect' && c.getAttribute('data-shape-id'));
+      const activeRect = rectEls[rectEls.length - 1];
+      assert.strictEqual(activeRect.getAttribute('width'), '80');
+      assert.strictEqual(activeRect.getAttribute('height'), '60');
+      // Pending move before pointerup
+      svg.dispatchEvent('pointermove', { clientX: 300, clientY: 290 });
+      svg.dispatchEvent('pointerup', { clientX: 300, clientY: 290 });
+      const rectElsAfterUp = svg.children.filter(c => c.tagName === 'rect' && c.getAttribute('data-shape-id'));
+      const committedRect = rectElsAfterUp[rectElsAfterUp.length - 1];
+      assert.strictEqual(committedRect.getAttribute('width'), '100');
+      assert.strictEqual(committedRect.getAttribute('height'), '90');
+
+      // --- Move drag: transform="translate(dx, dy)" during drag, committed on pointerup with no stale transform ---
+      toolGroup.children[0].dispatchEvent('click'); // select
+      svg.dispatchEvent('pointerdown', { clientX: 200, clientY: 200 }); // hits committedRect border
+      env.resetCounters();
+      svg.dispatchEvent('pointermove', { clientX: 215, clientY: 210 });
+      svg.dispatchEvent('pointermove', { clientX: 225, clientY: 220 });
+      assert.strictEqual(env.counters.rafScheduled, 1, 'move pointermove coalesces into one rAF');
+      env.flushRaf();
+      assert.strictEqual(env.counters.createElementNS, 0, 'move pointermove creates 0 SVG nodes');
+      assert.strictEqual(env.counters.removeChild, 0, 'move pointermove removes 0 SVG nodes');
+      assert.strictEqual(env.counters.getBoundingClientRect, 0, 'move pointermove reads 0 layout rects');
+      assert.strictEqual(env.counters.jsonParse, 0, 'move pointermove runs 0 JSON.parse');
+      assert.strictEqual(env.counters.jsonStringify, 0, 'move pointermove runs 0 JSON.stringify');
+
+      const movedRectNode = svg.children.filter(c => c.tagName === 'rect' && c.getAttribute('data-shape-id')).pop();
+      const selBoxNode = svg.children.find(c => c.getAttribute('data-selection-box') === '1');
+      assert.strictEqual(movedRectNode.getAttribute('transform'), 'translate(25, 20)', 'move drag applies translate transform to shape');
+      assert.strictEqual(selBoxNode.getAttribute('transform'), 'translate(25, 20)', 'move drag applies translate transform to selection box');
+
+      svg.dispatchEvent('pointerup', { clientX: 225, clientY: 220 });
+      const committedMovedRect = svg.children.filter(c => c.tagName === 'rect' && c.getAttribute('data-shape-id')).pop();
+      assert.strictEqual(committedMovedRect.getAttribute('transform'), null, 'pointerup clears transform attribute');
+      assert.strictEqual(committedMovedRect.getAttribute('x'), '225', 'pointerup commits final x');
+      assert.strictEqual(committedMovedRect.getAttribute('y'), '220', 'pointerup commits final y');
+
+      // --- Resize drag: in-place patching with zero rebuilds/layout/JSON ---
+      const seHandle = svg.children.find(c => c.getAttribute('data-handle') === 'se');
+      assert.ok(seHandle, 'se handle exists on selected rect');
+      svg.dispatchEvent('pointerdown', { clientX: 325, clientY: 310, target: seHandle });
+      env.resetCounters();
+      svg.dispatchEvent('pointermove', { clientX: 350, clientY: 340 });
+      env.flushRaf();
+      assert.strictEqual(env.counters.createElementNS, 0, 'resize pointermove creates 0 SVG nodes');
+      assert.strictEqual(env.counters.removeChild, 0, 'resize pointermove removes 0 SVG nodes');
+      assert.strictEqual(env.counters.getBoundingClientRect, 0, 'resize pointermove reads 0 layout rects');
+      assert.strictEqual(env.counters.jsonParse, 0, 'resize pointermove runs 0 JSON.parse');
+      assert.strictEqual(env.counters.jsonStringify, 0, 'resize pointermove runs 0 JSON.stringify');
+      const resizedNode = svg.children.filter(c => c.tagName === 'rect' && c.getAttribute('data-shape-id')).pop();
+      assert.strictEqual(resizedNode.getAttribute('width'), '125');
+      assert.strictEqual(resizedNode.getAttribute('height'), '120');
+      // pointercancel flushes and clears drag cleanly
+      svg.dispatchEvent('pointercancel', { clientX: 350, clientY: 340 });
+      const seAfterCancel = svg.children.find(c => c.getAttribute('data-handle') === 'se');
+      assert.strictEqual(seAfterCancel.getAttribute('cx'), '350');
+      assert.strictEqual(seAfterCancel.getAttribute('cy'), '340');
+
+      // --- Window resize/scroll invalidates cached layout metrics ---
+      svg.dispatchEvent('pointerdown', { clientX: 225, clientY: 220 });
+      env.resetCounters();
+      env.setRectBox({ left: 50, top: 40, width: 800, height: 600 });
+      env.mockWin.dispatchWindowEvent('scroll');
+      svg.dispatchEvent('pointermove', { clientX: 285, clientY: 270 });
+      env.flushRaf();
+      assert.strictEqual(env.counters.getBoundingClientRect, 1, 'scroll invalidates cached metrics and re-measures once');
+      svg.dispatchEvent('pointermove', { clientX: 295, clientY: 280 });
+      env.flushRaf();
+      assert.strictEqual(env.counters.getBoundingClientRect, 1, 'subsequent move reuses refreshed cached metrics');
+      svg.dispatchEvent('pointerup', { clientX: 295, clientY: 280 });
+
+      // Undo works after pointer drags
+      btnUndo.dispatchEvent('click');
+
+      // exitEditMode saves immediately, removes resize/scroll/keydown listeners, and clears transforms
+      btnDone.dispatchEvent('click');
+      assert.strictEqual((env.winListeners.resize || []).length, 0, 'resize listener removed on exitEditMode');
+      assert.strictEqual((env.winListeners.scroll || []).length, 0, 'scroll listener removed on exitEditMode');
+      assert.strictEqual((env.docListeners.keydown || []).length, 0, 'keydown listener removed on exitEditMode');
+      assert.ok(savedJson.length > 0, 'serializeDrawing output saved on exitEditMode');
+      const parsedSaved = ImageDraw.parseDrawing(savedJson);
+      assert.strictEqual(parsedSaved.shapes.length, 12, '10 seed + 1 pen + 1 rect saved');
+    }
+
+    // 7b. Synchronous fallback when requestAnimationFrame is absent & detached element safety
+    {
+      const env = makeMockEnv({ noRaf: true });
+      const root = new env.MockElement('div');
+      const img = new env.MockElement('img');
+      img.dataset.localImagePath = 'sample.png';
+      root.appendChild(img);
+
+      ImageDraw.enhancePreviewImages(root, { t: k => k });
+      const wrap = root.children[0];
+      const stage = wrap.children[0];
+      const svg = stage.children[1];
+      const btnDraw = stage.children[2].children[0];
+      btnDraw.dispatchEvent('click');
+
+      const toolGroup = wrap.children[0].children[0];
+      toolGroup.children[1].dispatchEvent('click'); // rect
+      svg.dispatchEvent('pointerdown', { clientX: 50, clientY: 50 });
+      env.resetCounters();
+      svg.dispatchEvent('pointermove', { clientX: 120, clientY: 100 });
+      assert.strictEqual(env.counters.createElementNS, 0, 'sync fallback creates 0 SVG nodes on pointermove');
+      assert.strictEqual(env.counters.getBoundingClientRect, 0, 'sync fallback reads 0 layout rects on pointermove');
+      const rectEl = svg.children.find(c => c.tagName === 'rect' && c.getAttribute('data-shape-id'));
+      assert.strictEqual(rectEl.getAttribute('width'), '70', 'sync fallback patches width immediately');
+      assert.strictEqual(rectEl.getAttribute('height'), '50', 'sync fallback patches height immediately');
+
+      // Detach wrap mid-drag and verify no throw + listeners cleaned up
+      wrap.isConnected = false;
+      svg.dispatchEvent('pointermove', { clientX: 150, clientY: 130 });
+      assert.strictEqual((env.winListeners.resize || []).length, 0, 'detached wrap cleans up resize listener');
+      assert.strictEqual((env.winListeners.scroll || []).length, 0, 'detached wrap cleans up scroll listener');
+      assert.strictEqual((env.docListeners.keydown || []).length, 0, 'detached wrap cleans up keydown listener');
+    }
+  } finally {
+    restoreEnv();
+  }
+}
+
+(async () => {
+  await runDomTests();
+  await runDomPointermoveTests();
+  console.log('PASS: image_draw_test.js');
+})().catch((err) => {
   console.error(err);
   process.exit(1);
 });

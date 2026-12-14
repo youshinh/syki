@@ -65,12 +65,27 @@
     return terms.every(function (term) { return lower.indexOf(term) !== -1; });
   }
 
-  function tLabel(doc, key, fallback) {
+  function tLabel(doc, key, fallback, params) {
+    const i18n = global.SykiI18n;
+    if (i18n && typeof i18n.translate === 'function') {
+      return i18n.translate(key, {
+        doc: doc || global.document,
+        defaultLang: 'en',
+        fallback: fallback,
+        params: params
+      });
+    }
     try {
       const lang = (doc && doc.documentElement && doc.documentElement.lang) || 'en';
       const i18nObj = typeof I18N !== 'undefined' ? I18N : global.I18N;
       const dict = i18nObj && (i18nObj[lang] || i18nObj.en);
-      if (dict && dict[key]) return dict[key];
+      let text = (dict && dict[key]) ? dict[key] : fallback;
+      if (params) {
+        Object.keys(params).forEach(function (k) {
+          text = String(text).split('{' + k + '}').join(String(params[k]));
+        });
+      }
+      return text;
     } catch (e) { /* ignore */ }
     return fallback;
   }
@@ -81,21 +96,21 @@
     doc = doc || global.document;
     const countKey = count === 1 ? 'settingsSearchMatchesOne' : 'settingsSearchMatchesMany';
     const countFallback = count === 1 ? '{count} setting matched' : '{count} settings matched';
-    const parts = [tLabel(doc, countKey, countFallback).replace('{count}', String(count))];
+    const parts = [tLabel(doc, countKey, countFallback, { count: count })];
 
     const tabLabel = String(switchedTabName || '').trim();
     if (tabLabel) {
-      const tabTpl = tLabel(doc, 'settingsSearchSwitchedTab', 'Switched to {tab} tab');
-      parts.push(tabTpl.replace('{tab}', tabLabel));
+      parts.push(tLabel(doc, 'settingsSearchSwitchedTab', 'Switched to {tab} tab', { tab: tabLabel }));
     }
 
     const tierLabel = String(switchedTierName || '').trim();
     if (tierLabel) {
-      const tierTpl = tLabel(doc, 'settingsSearchSwitchedTier', 'Switched to {tier} tier');
-      parts.push(tierTpl.replace('{tier}', tierLabel));
+      parts.push(tLabel(doc, 'settingsSearchSwitchedTier', 'Switched to {tier} tier', { tier: tierLabel }));
     }
 
-    const lang = (doc && doc.documentElement && doc.documentElement.lang) || 'en';
+    const lang = global.SykiI18n
+      ? global.SykiI18n.getUILang({ doc: doc, defaultLang: 'en' })
+      : ((doc && doc.documentElement && doc.documentElement.lang) || 'en');
     const sep = String(lang).toLowerCase().indexOf('ja') === 0 ? '。' : '. ';
     return parts.join(sep);
   }
