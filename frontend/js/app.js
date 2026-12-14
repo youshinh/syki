@@ -19414,7 +19414,7 @@ OUTPUT FORMAT:
     const ctrl = ensureSettingsModal();
     const scrapDirEl = document.getElementById('cfg-scrap-dir');
     if (scrapDirEl) {
-      scrapDirEl.value = (config.scraps && config.scraps.scrapDir) || config.scrap_dir || '~/Documents/syki-sok/scraps';
+      scrapDirEl.value = (config.scraps && config.scraps.scrapDir) || '~/Documents/syki-sok/scraps';
     }
     if (ctrl) ctrl.open();
     setAiSetupIntentUi(null);
@@ -20705,7 +20705,6 @@ OUTPUT FORMAT:
     const saveScrapDirEl = document.getElementById('cfg-scrap-dir');
     if (saveScrapDirEl) {
       config.scraps.scrapDir = saveScrapDirEl.value.trim() || '~/Documents/syki-sok/scraps';
-      config.scrap_dir = config.scraps.scrapDir;
     }
 
     if (window.SpeechSettings) window.SpeechSettings.save(config);
@@ -20816,6 +20815,8 @@ OUTPUT FORMAT:
   // said here, in the status bar, every time - not only in the console - so no caller has to remember to (and none can show a
   // "saved" that is not true). It never rejects.
   async function savePersistentConfig() {
+    delete config.scrap_dir;
+    delete config.max_pipe_size_mb;
     try {
       // The copy kept in this WebView's storage has no API keys or tokens: config.json (through
       // window.backend below, and read back by syncBackendConfig) is the only place they live.
@@ -20913,21 +20914,6 @@ OUTPUT FORMAT:
     applyChromeLayout(); // synchronous, before the first paint: no flash of hidden icons
   }
 
-  // The scrap settings that only the older flat keys of config.json decide (scrap_dir, git_sync_enabled, ...), as `scraps.*` names.
-  // The backend reads both forms (parseScrapConfig in app_scrap.go) and the nested `scraps` object wins, but only with a usable value
-  // (not "", not 0); the page used to read only the nested one, so Settings showed the defaults and the next Save wrote them over the
-  // person's own folder (and switched Git sync back on).
-  function legacyScrapSettings(fileConfig) {
-    const out = {};
-    if (!fileConfig || typeof fileConfig !== 'object') return out;
-    const nested = fileConfig.scraps && typeof fileConfig.scraps === 'object' ? fileConfig.scraps : {};
-    const usable = (v, kind) => (kind === 'bool' ? typeof v === 'boolean' : kind === 'str' ? typeof v === 'string' && v !== '' : typeof v === 'number' && v > 0);
-    [['scrap_dir', 'scrapDir', 'str'], ['max_pipe_size_mb', 'maxPipeSizeMB', 'num']].forEach(([flat, name, kind]) => {
-      if (usable(fileConfig[flat], kind) && !usable(nested[name], kind)) out[name] = fileConfig[flat];
-    });
-    return out;
-  }
-
   // Resolves to true / false: config.json exists / does not (first_run.js needs a definite false), or null when that could not be told.
   async function syncBackendConfig() {
     let configFileFound = null;
@@ -20959,10 +20945,9 @@ OUTPUT FORMAT:
             if (!config.image) config.image = {};
             Object.assign(config.image, fileConfig.image);
           }
-          const flatScraps = legacyScrapSettings(fileConfig);
-          if (fileConfig.scraps || Object.keys(flatScraps).length) {
+          if (fileConfig.scraps) {
             if (!config.scraps) config.scraps = {};
-            Object.assign(config.scraps, fileConfig.scraps || {}, flatScraps);
+            Object.assign(config.scraps, fileConfig.scraps);
           }
           // The semantic index's settings have no screen yet. They are kept exactly as the file has them: the notes search reads
           // config.semantic.enabled to offer "Meaning", and this page rewrites the whole file on a save, so a group it did not
