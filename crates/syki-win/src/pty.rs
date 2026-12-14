@@ -1,6 +1,6 @@
 //! Embedded Windows ConPTY terminal manager, gate detection, and Git worktree helper (#13).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::windows::io::FromRawHandle;
@@ -151,10 +151,36 @@ pub(crate) fn run_pty_output_coalescer(
     }
 }
 
+fn append_history_chunk(history: &mut VecDeque<u8>, chunk: &[u8]) {
+    if chunk.len() >= MAX_HISTORY_BYTES {
+        history.clear();
+        history.extend(&chunk[chunk.len() - MAX_HISTORY_BYTES..]);
+        return;
+    }
+    let total = history.len() + chunk.len();
+    if total > MAX_HISTORY_BYTES {
+        let excess = total - MAX_HISTORY_BYTES;
+        history.drain(..excess);
+    }
+    history.extend(chunk);
+}
+
+fn decode_history(history: &Mutex<VecDeque<u8>>) -> String {
+    let bytes = {
+        let h = history.lock().expect("pty history mutex");
+        let (front, back) = h.as_slices();
+        let mut out = Vec::with_capacity(front.len() + back.len());
+        out.extend_from_slice(front);
+        out.extend_from_slice(back);
+        out
+    };
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 fn forward_pty_output<R: Read>(
     mut reader: R,
     id: String,
-    hist_bg: Arc<Mutex<Vec<u8>>>,
+    hist_bg: Arc<Mutex<VecDeque<u8>>>,
     sender: Option<EventSender>,
 ) {
     let mut coalescer = sender.map(|tx| {
@@ -180,11 +206,7 @@ fn forward_pty_output<R: Read>(
                 let chunk = &buf[..n];
                 {
                     let mut h = hist_bg.lock().unwrap_or_else(|e| e.into_inner());
-                    h.extend_from_slice(chunk);
-                    if h.len() > MAX_HISTORY_BYTES {
-                        let drain = h.len() - MAX_HISTORY_BYTES;
-                        h.drain(..drain);
-                    }
+                    append_history_chunk(&mut h, chunk);
                 }
                 if let Some((chunk_tx, _)) = coalescer.as_ref() {
                     if chunk_tx.send(chunk.to_vec()).is_err() {
@@ -592,7 +614,7 @@ struct PtySession {
     _id: String,
     _label: String,
     backend: PtyBackend,
-    history: Arc<Mutex<Vec<u8>>>,
+    history: Arc<Mutex<VecDeque<u8>>>,
     closed: Arc<AtomicBool>,
 }
 
@@ -656,7 +678,7 @@ impl PtyManager {
 
         let (hpcon, proc_handle, writer, reader) =
             spawn_conpty_process(preset, &work_dir, cols, rows)?;
-        let history = Arc::new(Mutex::new(Vec::new()));
+        let history = Arc::new(Mutex::new(VecDeque::new()));
         let closed = Arc::new(AtomicBool::new(false));
         let lbl = if label.trim().is_empty() {
             preset.to_string()
@@ -813,10 +835,7 @@ impl PtyManager {
             .get(id)
             .cloned();
         match session {
-            Some(s) => {
-                let h = s.history.lock().expect("pty history mutex");
-                String::from_utf8_lossy(&h).into_owned()
-            }
+            Some(s) => decode_history(&s.history),
             None => String::new(),
         }
     }
@@ -968,7 +987,7 @@ impl PtyManager {
         if write_auth_handshake(&mut ctrl_writer, &auth_token).is_err() {
             return Err("管理者ターミナルヘルパーへの認証応答に失敗しました".to_string());
         }
-        let history = Arc::new(Mutex::new(Vec::new()));
+        let history = Arc::new(Mutex::new(VecDeque::new()));
         let closed = Arc::new(AtomicBool::new(false));
         let lbl = if label.trim().is_empty() {
             format!("Admin {preset}")
@@ -2113,7 +2132,7 @@ mod tests {
     fn forward_pty_output_updates_history_and_drains_before_exit() {
         let payload =
             b"hello \xE3\x81\x93\xE3\x82\x93\xE3\x81\xAB\xE3\x81\xA1\xE3\x81\xAF world".to_vec();
-        let hist = Arc::new(Mutex::new(Vec::new()));
+        let hist = Arc::new(Mutex::new(VecDeque::new()));
         let events: Arc<Mutex<Vec<RpcEvent>>> = Arc::new(Mutex::new(Vec::new()));
         let events_for_tx = Arc::clone(&events);
         let sender: EventSender = Arc::new(move |ev: RpcEvent| {
@@ -2131,7 +2150,13 @@ mod tests {
             payload: json!({ "id": "pty-fwd", "code": 0, "error": "" }),
         });
 
-        assert_eq!(*hist.lock().unwrap(), payload);
+        let hist_bytes: Vec<u8> = {
+            let h = hist.lock().unwrap();
+            let (front, back) = h.as_slices();
+            [front, back].concat()
+        };
+        assert_eq!(hist_bytes, payload);
+        assert_eq!(decode_history(&hist), String::from_utf8_lossy(&payload));
         let evs = events.lock().unwrap();
         assert_eq!(evs.len(), 2);
         assert_eq!(evs[0].topic, "pty:data");
@@ -2142,5 +2167,142 @@ mod tests {
             payload
         );
         assert_eq!(evs[1].topic, "pty:exit");
+    }
+
+    #[test]
+    fn history_ring_buffer_exact_fill() {
+        let hist = Mutex::new(VecDeque::new());
+        let data: Vec<u8> = (0..MAX_HISTORY_BYTES)
+            .map(|i| b'a' + (i % 26) as u8)
+            .collect();
+        {
+            let mut h = hist.lock().unwrap();
+            append_history_chunk(&mut h, &data[..MAX_HISTORY_BYTES / 2]);
+            append_history_chunk(&mut h, &data[MAX_HISTORY_BYTES / 2..]);
+            assert_eq!(h.len(), MAX_HISTORY_BYTES);
+            let (front, back) = h.as_slices();
+            assert_eq!([front, back].concat(), data);
+        }
+        assert_eq!(decode_history(&hist), String::from_utf8(data).unwrap());
+    }
+
+    #[test]
+    fn history_ring_buffer_wraparound_and_split_utf8_decoding() {
+        let hist = Mutex::new(VecDeque::new());
+        let mut expected = Vec::new();
+
+        // Fill buffer to MAX_HISTORY_BYTES with a 3-byte UTF-8 sequence ("あ" = E3 81 82)
+        // placed so trimming will slice through its leading byte.
+        let prefix = vec![b'A'; MAX_HISTORY_BYTES - 10];
+        let utf8_tail = "あいう".as_bytes(); // 9 bytes
+        let mut first = prefix;
+        first.extend_from_slice(utf8_tail);
+        first.push(b'Z');
+        assert_eq!(first.len(), MAX_HISTORY_BYTES);
+
+        // Append 10 bytes more than the prefix length + 1 byte into "あ" to force wraparound
+        // and split UTF-8 at the trimmed head.
+        let overflow_len = MAX_HISTORY_BYTES - 10 + 1;
+        let second: Vec<u8> = (0..overflow_len).map(|i| b'0' + (i % 10) as u8).collect();
+
+        expected.extend_from_slice(&first);
+        expected.extend_from_slice(&second);
+        let expected_tail = expected[expected.len() - MAX_HISTORY_BYTES..].to_vec();
+
+        {
+            let mut h = hist.lock().unwrap();
+            append_history_chunk(&mut h, &first);
+            append_history_chunk(&mut h, &second);
+            assert_eq!(h.len(), MAX_HISTORY_BYTES);
+            let (front, back) = h.as_slices();
+            assert!(
+                !front.is_empty() && !back.is_empty(),
+                "expected ring buffer to wrap around across both slices"
+            );
+            assert_eq!([front, back].concat(), expected_tail);
+        }
+
+        let decoded = decode_history(&hist);
+        assert_eq!(decoded, String::from_utf8_lossy(&expected_tail));
+        assert!(decoded.starts_with('\u{FFFD}'));
+    }
+
+    #[test]
+    fn history_ring_buffer_multi_chunk_overflow_via_forward_pty_output() {
+        let total_len = MAX_HISTORY_BYTES + 3 * PTY_READ_BUF_SIZE + 123;
+        let payload: Vec<u8> = (0..total_len).map(|i| (i % 251) as u8).collect();
+        let hist = Arc::new(Mutex::new(VecDeque::new()));
+
+        forward_pty_output(
+            std::io::Cursor::new(payload.clone()),
+            "pty-overflow".to_string(),
+            Arc::clone(&hist),
+            None,
+        );
+
+        let h = hist.lock().unwrap();
+        assert_eq!(h.len(), MAX_HISTORY_BYTES);
+        let (front, back) = h.as_slices();
+        assert_eq!(
+            [front, back].concat(),
+            payload[payload.len() - MAX_HISTORY_BYTES..]
+        );
+    }
+
+    #[test]
+    fn history_ring_buffer_single_chunk_larger_than_max() {
+        let mut h = VecDeque::new();
+        append_history_chunk(&mut h, b"stale-prefix");
+
+        let huge: Vec<u8> = (0..(MAX_HISTORY_BYTES + 4096))
+            .map(|i| (i % 256) as u8)
+            .collect();
+        append_history_chunk(&mut h, &huge);
+
+        assert_eq!(h.len(), MAX_HISTORY_BYTES);
+        assert!(
+            h.capacity() <= MAX_HISTORY_BYTES * 2,
+            "capacity grew excessively: {}",
+            h.capacity()
+        );
+        let (front, back) = h.as_slices();
+        assert_eq!(
+            [front, back].concat(),
+            huge[huge.len() - MAX_HISTORY_BYTES..]
+        );
+    }
+
+    #[test]
+    fn history_ring_buffer_16mib_trimming_regression_benchmark() {
+        const TOTAL_BYTES: usize = 16 * 1024 * 1024;
+        const CHUNK_SIZE: usize = 1024;
+        const ITERATIONS: usize = TOTAL_BYTES / CHUNK_SIZE;
+
+        let mut h = VecDeque::new();
+        let mut chunk = [0u8; CHUNK_SIZE];
+        let start = Instant::now();
+        for i in 0..ITERATIONS {
+            chunk.fill((i & 0xFF) as u8);
+            append_history_chunk(&mut h, &chunk);
+        }
+        let elapsed = start.elapsed();
+
+        assert_eq!(h.len(), MAX_HISTORY_BYTES);
+        let (front, back) = h.as_slices();
+        let actual = [front, back].concat();
+        let tail_chunks = MAX_HISTORY_BYTES / CHUNK_SIZE;
+        let first_kept = ITERATIONS - tail_chunks;
+        for offset in 0..tail_chunks {
+            let expected_byte = ((first_kept + offset) & 0xFF) as u8;
+            let slice = &actual[offset * CHUNK_SIZE..(offset + 1) * CHUNK_SIZE];
+            assert!(slice.iter().all(|&b| b == expected_byte));
+        }
+
+        // O(N) ring-buffer trimming completes in a few milliseconds in release and well
+        // under 1 second even in unoptimized debug builds (vs. multi-second Vec::drain).
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "16 MiB ring-buffer trimming regressed: took {elapsed:?}"
+        );
     }
 }
