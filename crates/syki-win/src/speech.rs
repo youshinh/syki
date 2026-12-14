@@ -586,7 +586,8 @@ pub fn get_speech_status(data_dir: &Path, voice_config_json: &str) -> Value {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .trim();
-        !mp.is_empty() && Path::new(mp).is_file()
+        let path = Path::new(mp);
+        !mp.is_empty() && crate::dialogs::validate_local_path(path).is_ok() && path.is_file()
     } else if let Some(mp) = resolve_model_part(&cfg) {
         part_entry_path(&dir, &mp).is_file()
     } else {
@@ -1440,12 +1441,14 @@ pub fn transcribe_local_with_config(
         "whisper-cli.exe"
     });
     let model_path = if mid == "custom-path" {
-        PathBuf::from(
+        let p = PathBuf::from(
             cfg.pointer("/whisper/modelPath")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .trim(),
-        )
+        );
+        crate::dialogs::validate_local_path(&p)?;
+        p
     } else if let Some(part) = resolve_model_part(cfg) {
         part_entry_path(&dir, &part)
     } else {
@@ -3932,5 +3935,122 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(data_dir);
+    }
+
+    #[test]
+    fn get_speech_status_validates_custom_model_path_before_filesystem_io() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let work_dir = std::env::temp_dir().join(format!("syki-speech-status-path-{nanos}"));
+        let data_dir = work_dir.join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let invalid_paths = [
+            "",
+            "   ",
+            r"\\127.0.0.1\share\model.gguf",
+            "//127.0.0.1/share/model.gguf",
+            r"\\.\pipe\x",
+            r"\\?\C:\model.gguf",
+            r"\??\C:\x",
+            "C:\\m.gguf\0bad",
+            r"C:\m.gguf:stream",
+        ];
+
+        for bad in invalid_paths {
+            let cfg = json!({
+                "whisper": {
+                    "model": "custom-path",
+                    "modelPath": bad,
+                }
+            });
+            let status = get_speech_status(&data_dir, &cfg.to_string());
+            assert_eq!(
+                status.pointer("/local/modelInstalled"),
+                Some(&json!(false)),
+                "expected modelInstalled=false for invalid custom model path {bad:?}"
+            );
+            assert_eq!(
+                status["available"],
+                json!(false),
+                "expected available=false for invalid custom model path {bad:?}"
+            );
+        }
+
+        // Standard local drive file continues to report modelInstalled=true.
+        let local_model = work_dir.join("custom-model.gguf");
+        std::fs::write(&local_model, [0u8; 2048]).unwrap();
+        let valid_cfg = json!({
+            "whisper": {
+                "model": "custom-path",
+                "modelPath": local_model.to_string_lossy(),
+            }
+        });
+        let valid_status = get_speech_status(&data_dir, &valid_cfg.to_string());
+        assert_eq!(
+            valid_status.pointer("/local/modelInstalled"),
+            Some(&json!(true)),
+            "expected modelInstalled=true for existing local model file"
+        );
+
+        let _ = std::fs::remove_dir_all(work_dir);
+    }
+
+    #[test]
+    fn transcribe_local_with_config_rejects_unsafe_custom_model_paths() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let work_dir = std::env::temp_dir().join(format!("syki-speech-transcribe-path-{nanos}"));
+        let data_dir = work_dir.join("data");
+        let sdir = speech_dir(&data_dir);
+        std::fs::create_dir_all(&sdir).unwrap();
+        let audio_path = work_dir.join("clip.wav");
+        std::fs::write(&audio_path, encode_wav_pcm16(&[1, 2, 3, 4], 16_000, 1)).unwrap();
+
+        let invalid_paths = [
+            "",
+            "   ",
+            r"\\127.0.0.1\share\model.gguf",
+            "//127.0.0.1/share/model.gguf",
+            r"\\.\pipe\x",
+            r"\\?\C:\model.gguf",
+            r"\??\C:\x",
+            "C:\\m.gguf\0bad",
+            r"C:\m.gguf:stream",
+        ];
+
+        // Even when no local engine is installed, validation must fail before engine.is_file().
+        for bad in invalid_paths {
+            let cfg = json!({
+                "whisper": {
+                    "model": "custom-path",
+                    "modelPath": bad,
+                }
+            });
+            let err = transcribe_local_with_config(&data_dir, &audio_path, &cfg)
+                .expect_err("expected validation error for unsafe custom model path");
+            assert_ne!(
+                err, "local speech engine/model not installed",
+                "expected validate_local_path error before engine check for {bad:?}, got: {err}"
+            );
+        }
+
+        // Valid local path passes validation and reaches the engine/model installed check.
+        let valid_missing = work_dir.join("missing-local-model.gguf");
+        let valid_cfg = json!({
+            "whisper": {
+                "model": "custom-path",
+                "modelPath": valid_missing.to_string_lossy(),
+            }
+        });
+        let err = transcribe_local_with_config(&data_dir, &audio_path, &valid_cfg)
+            .expect_err("expected missing engine/model error for valid local path");
+        assert_eq!(err, "local speech engine/model not installed");
+
+        let _ = std::fs::remove_dir_all(work_dir);
     }
 }
