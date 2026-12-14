@@ -165,9 +165,8 @@
     return choices;
   }
 
-  function defaultPiiMode(isCloud, filterInstalled) {
-    if (!isCloud) return 'skip_local';
-    return filterInstalled ? 'layer2_filter' : 'layer1_only';
+  function defaultPiiMode(isCloud) {
+    return isCloud ? 'layer2_filter' : 'skip_local';
   }
 
   function parseRouteChoice(choiceId, opts) {
@@ -180,7 +179,7 @@
       if (caps.liteInstalled) {
         return { target: 'local_lite', tier: 'local_lite', useLocalLite: true, piiMode: 'skip_local' };
       }
-      return { target: 'standard', tier: 'standard', useLocalLite: false, piiMode: defaultPiiMode(isCloud, caps.filterInstalled) };
+      return { target: 'standard', tier: 'standard', useLocalLite: false, piiMode: defaultPiiMode(isCloud) };
     }
 
     const piiMatch = /^(fast|standard|thinking)_pii$/.exec(id);
@@ -190,7 +189,7 @@
         target: tier,
         tier,
         useLocalLite: false,
-        piiMode: defaultPiiMode(isCloud, caps.filterInstalled)
+        piiMode: defaultPiiMode(isCloud)
       };
     }
 
@@ -199,7 +198,7 @@
         target: id,
         tier: id,
         useLocalLite: false,
-        piiMode: defaultPiiMode(isCloud, caps.filterInstalled)
+        piiMode: defaultPiiMode(isCloud)
       };
     }
 
@@ -213,7 +212,7 @@
     const isCloud = Boolean(o.isCloud);
     const inputLen = String(o.inputText || '').length + String(o.instruction || '').length;
     const thresholds = resolveThresholds(config);
-    const failClosedPii = defaultPiiMode(isCloud, caps.filterInstalled);
+    const failClosedPii = defaultPiiMode(isCloud);
     const hasTierOverride = hasAnyTierOverride(config);
 
     // 1. Force thinking tier when input exceeds threshold (fail-closed PII on cloud)

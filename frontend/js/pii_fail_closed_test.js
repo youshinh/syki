@@ -17,6 +17,8 @@ vm.runInContext(i18nSrc + '; this.I18N = I18N;', i18nCtx);
 const I18N = i18nCtx.I18N;
 
 const GoText = require('./go_text.js');
+const ModelRouter = require('./model_router.js');
+const PiiMasker = require('./pii_masker.js');
 
 // Verify app.js contains the fail-closed structured error plumbing and does not drop error objects
 assert.ok(appSrc.includes('function showPiiFailClosedNotice('), 'app.js defines showPiiFailClosedNotice');
@@ -29,10 +31,20 @@ assert.ok(appSrc.includes('window.__onLLMResult = function (reqId, resultText, e
 function extractFunctionSource(src, signature) {
   const start = src.indexOf(signature);
   assert.ok(start !== -1, 'Expected function not found in app.js: ' + signature);
+  let parenDepth = 0;
+  let seenParams = false;
   let braceDepth = 0;
   let inFunc = false;
   for (let i = start; i < src.length; i++) {
     const ch = src[i];
+    if (!seenParams) {
+      if (ch === '(') parenDepth++;
+      else if (ch === ')') {
+        parenDepth--;
+        if (parenDepth === 0) seenParams = true;
+      }
+      continue;
+    }
     if (ch === '{') { braceDepth++; inFunc = true; }
     else if (ch === '}') {
       braceDepth--;
@@ -51,14 +63,15 @@ const fnFormatStructured = extractFunctionSource(appSrc, 'function formatStructu
 const fnIsCloudEndpoint = extractFunctionSource(appSrc, 'function isCloudEndpoint(');
 const fnIsAutocompleteCloud = extractFunctionSource(appSrc, 'function isAutocompleteCloudEndpoint(');
 const fnGetActivePii = extractFunctionSource(appSrc, 'function getActivePiiMaskConfig(');
+const fnGetActivePiiMaskConfig = fnGetActivePii;
 const fnExtractL2 = extractFunctionSource(appSrc, 'async function extractLayer2PiiSpansAsync(');
 const fnShowNotice = extractFunctionSource(appSrc, 'function showPiiFailClosedNotice(');
 const fnPrepare = extractFunctionSource(appSrc, 'async function preparePromptWithPiiMaskAsync(');
+const fnGetLocalCaps = extractFunctionSource(appSrc, 'async function getLocalAiCapabilitiesAsync(');
+const fnResolveRouted = extractFunctionSource(appSrc, 'async function resolveRoutedTextModelAsync(');
 const fnDispatch = extractFunctionSource(appSrc, 'function dispatchProtectedQueryLLM(');
 const fnTriggerAutocomplete = extractFunctionSource(appSrc, 'function triggerAutocompleteDebounced(');
 const fnOnAutocompleteResult = extractFunctionSource(appSrc, 'window.__onAutocompleteResult = function (');
-
-const PiiMasker = require('./pii_masker.js');
 
 async function runFailClosedScenario(lang, rpcError) {
   const shownMessages = [];
@@ -129,6 +142,125 @@ async function runFailClosedScenario(lang, rpcError) {
   await new Promise((r) => setTimeout(r, 15));
 
   return { shownMessages, openSettingsCalls, queryLLMCalls, llmResults };
+}
+
+async function runRoutedScenario(opts) {
+  const lang = (opts && opts.lang) || 'en';
+  const shownMessages = [];
+  const openSettingsCalls = [];
+  const queryLLMCalls = [];
+  const llmResults = [];
+  let extractPiiSpansCalls = 0;
+
+  const storageMap = new Map();
+  if (opts && opts.piiSettings) {
+    PiiMasker.saveMaskSettings({
+      getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+      setItem: (k, v) => { storageMap.set(k, String(v)); }
+    }, opts.piiSettings);
+  }
+  const mockLocalStorage = {
+    getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+    setItem: (k, v) => { storageMap.set(k, String(v)); }
+  };
+
+  const t = (key, params) => {
+    let s = I18N[lang][key] !== undefined ? I18N[lang][key] : key;
+    if (params && typeof params === 'object') {
+      for (const k of Object.keys(params)) {
+        s = s.replace(new RegExp('\\{' + k + '\\}', 'g'), String(params[k]));
+      }
+    }
+    return s;
+  };
+
+  const textCfg = (opts && opts.textCfg) || {
+    provider: 'openai',
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-4o',
+    apiKey: 'sk-test'
+  };
+
+  const sandbox = {
+    config: { general: { language: lang }, text: textCfg },
+    pendingLLMRequests: new Map([['req-1', { kind: 'ask' }]]),
+    localAiCapsCache: null,
+    localAiCapsFetchedAt: 0,
+    LOCAL_AI_CAPS_TTL_MS: 30000,
+    t,
+    goErr: (e) => GoText.localizeError(e, lang, t),
+    showMessage: (msg, duration, mOpts) => { shownMessages.push({ msg, duration, opts: mOpts }); },
+    openSettings: (tab) => { openSettingsCalls.push(tab); },
+    computePayloadFnv1a64: () => 'hash',
+    showPiiConfirmModalAsync: async () => ({ accepted: true }),
+    formatPiiDestinationLabel: () => 'Cloud',
+    console,
+    URL,
+    Date,
+    Object,
+    RegExp,
+    Promise,
+    JSON,
+    String,
+    Boolean,
+    Array,
+    Math,
+    Error
+  };
+  sandbox.window = {
+    GoText,
+    ModelRouter,
+    PiiMasker,
+    localStorage: mockLocalStorage,
+    backend: {
+      getDecisionStatus: async () => ({ installed: false, available: false }),
+      getLiteStatus: async () => ({ installed: false, available: false }),
+      getPiiModelStatus: (opts && opts.getPiiModelStatus) || (async () => ({ installed: false, available: false })),
+      extractPiiSpans: () => {
+        extractPiiSpansCalls += 1;
+        if (opts && opts.extractError) return Promise.reject(opts.extractError);
+        return Promise.resolve([]);
+      },
+      queryLLMAsync: (...args) => { queryLLMCalls.push(args); return Promise.resolve(); }
+    },
+    __onLLMResult: (reqId, result, error, meta) => {
+      llmResults.push({ reqId, result, error, meta });
+      const suppressToast = Boolean(meta && meta.suppressToast);
+      if (error && !suppressToast) {
+        sandbox.showMessage('LLM Error: ' + error, 5000);
+      }
+    }
+  };
+
+  vm.createContext(sandbox);
+  vm.runInContext(
+    [
+      fnIsCloudEndpoint,
+      fnGetActivePiiMaskConfig,
+      fnFormatStructured,
+      fnExtractL2,
+      fnShowNotice,
+      fnPrepare,
+      fnGetLocalCaps,
+      fnResolveRouted,
+      fnDispatch
+    ].join('\n\n') +
+    '\nthis.resolveRoutedTextModelAsync = resolveRoutedTextModelAsync;' +
+    '\nthis.dispatchProtectedQueryLLM = dispatchProtectedQueryLLM;',
+    sandbox
+  );
+
+  const promptPayload = (opts && opts.promptPayload) || 'Please summarize the meeting notes with Jane Doe from Example Corp.';
+  const routed = await sandbox.resolveRoutedTextModelAsync({
+    inputText: promptPayload,
+    instruction: 'summarize',
+    opKind: 'ask',
+    promptPayload
+  });
+  sandbox.dispatchProtectedQueryLLM('req-1', routed.prompt, routed.cfg);
+  await new Promise((r) => setTimeout(r, 15));
+
+  return { routed, extractPiiSpansCalls, shownMessages, openSettingsCalls, queryLLMCalls, llmResults };
 }
 
 (async () => {
@@ -642,6 +774,58 @@ async function runFailClosedScenario(lang, rpcError) {
     assert.strictEqual(ctx.autocompleteCalls[0].suffix, line2);
   }
   console.log('PASS: Local autocomplete bypasses PII masking (127.0.0.1, syki-ghost://, empty+syki-ghost)');
+
+  // 3. Routed cloud request must stay fail-closed when getPiiModelStatus reports uninstalled
+  {
+    const err = new Error('Layer 2 PII model not installed');
+    err.code = 'PII_MODEL_NOT_INSTALLED';
+    const res = await runRoutedScenario({
+      lang: 'en',
+      getPiiModelStatus: async () => ({ installed: false, available: false }),
+      extractError: err
+    });
+
+    assert.strictEqual(res.routed.piiMode, 'layer2_filter', 'cloud route must keep layer2_filter piiMode even when filterInstalled is false');
+    assert.strictEqual(res.extractPiiSpansCalls, 1, 'Layer 2 extractor must be invoked for standard PII settings');
+    assert.strictEqual(res.queryLLMCalls.length, 0, 'fail-closed: routed cloud LLM must NOT be called when Layer 2 model is missing');
+    assert.strictEqual(res.shownMessages.length, 1, 'exactly one fail-closed notice must be shown');
+    assert.ok(res.shownMessages[0].msg.includes(I18N.en.errCodePiiModelMissing));
+    console.log('PASS: Routed cloud request stays fail-closed when getPiiModelStatus reports uninstalled');
+  }
+
+  // 4. Routed cloud request with minimal preset skips Layer 2 without failing closed
+  {
+    const err = new Error('Layer 2 PII model not installed');
+    err.code = 'PII_MODEL_NOT_INSTALLED';
+    const res = await runRoutedScenario({
+      lang: 'en',
+      piiSettings: { enabled: true, preset: 'minimal', confirmMode: 'auto' },
+      getPiiModelStatus: async () => ({ installed: false, available: false }),
+      extractError: err
+    });
+
+    assert.strictEqual(res.routed.piiMode, 'layer2_filter');
+    assert.strictEqual(res.extractPiiSpansCalls, 0, 'minimal preset does not require Layer 2 model');
+    assert.strictEqual(res.queryLLMCalls.length, 1, 'cloud LLM is allowed when user chose minimal preset');
+    console.log('PASS: Routed cloud request with minimal preset skips Layer 2 cleanly');
+  }
+
+  // 5. Routed local endpoint continues to receive skip_local and bypass PII masking
+  {
+    const err = new Error('Layer 2 PII model not installed');
+    err.code = 'PII_MODEL_NOT_INSTALLED';
+    const res = await runRoutedScenario({
+      lang: 'en',
+      textCfg: { provider: 'ollama', baseUrl: 'http://127.0.0.1:11434/v1', model: 'llama3', apiKey: '' },
+      getPiiModelStatus: async () => ({ installed: false, available: false }),
+      extractError: err
+    });
+
+    assert.strictEqual(res.routed.piiMode, 'skip_local', 'local endpoint must receive skip_local');
+    assert.strictEqual(res.extractPiiSpansCalls, 0, 'local endpoint must not invoke Layer 2 extractor');
+    assert.strictEqual(res.queryLLMCalls.length, 1, 'local endpoint must dispatch directly');
+    console.log('PASS: Routed local endpoint receives skip_local and bypasses PII masking');
+  }
 
   console.log('All pii_fail_closed tests passed.');
 })().catch((err) => {
