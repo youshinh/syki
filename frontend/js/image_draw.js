@@ -459,22 +459,24 @@
       '.img-draw-hover{position:absolute;top:8px;right:8px;display:flex;gap:4px;opacity:0;transition:opacity 0.14s ease;z-index:4;}',
       '.img-draw-wrap:hover .img-draw-hover,.img-draw-wrap:focus-within .img-draw-hover{opacity:1;}',
       '.img-draw-wrap.is-editing .img-draw-hover{display:none;}',
-      '.img-draw-btn{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:1px solid var(--border,#3f3f46);border-radius:6px;background:var(--bg-surface,#1e1e22);color:var(--text,#e4e4e7);cursor:pointer;box-shadow:0 2px 6px rgba(0,0,0,0.22);}',
-      '.img-draw-btn:hover{background:var(--bg-hover,#2a2a30);color:var(--text-active,#ffffff);}',
-      '.img-draw-btn.active{background:var(--accent,#3b82f6);border-color:var(--accent,#3b82f6);color:#ffffff;}',
+      '.img-draw-btn{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;min-width:var(--target-min,24px);min-height:var(--target-min,24px);padding:0;border:1px solid var(--border-button);border-radius:6px;background:var(--bg-btn);color:var(--text-main);cursor:pointer;box-shadow:var(--shadow-button);box-sizing:border-box;}',
+      '.img-draw-btn:hover{background:var(--bg-btn-hover);color:var(--text-active);}',
+      '.img-draw-btn.active{background:var(--accent-color);border-color:var(--accent-color);color:var(--text-on-accent);}',
       '.img-draw-btn:disabled{opacity:0.4;cursor:default;}',
-      '.img-draw-bar{position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:4px 6px;margin-bottom:6px;border:1px solid var(--border,#3f3f46);border-radius:8px;background:var(--bg-surface,#1e1e22);box-shadow:0 4px 12px rgba(0,0,0,0.25);z-index:10;}',
-      '.img-draw-sep{width:1px;height:18px;background:var(--border,#3f3f46);margin:0 2px;}',
+      '.img-draw-bar{position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:4px 6px;margin-bottom:6px;border:1px solid var(--border-color);border-radius:8px;background:var(--sheet);box-shadow:var(--shadow-bar);z-index:10;}',
+      '.img-draw-sep{width:1px;height:18px;background:var(--border-color);margin:0 2px;}',
       '.img-draw-group{display:inline-flex;align-items:center;gap:3px;}',
-      '.img-draw-swatch{position:relative;width:18px;height:18px;border-radius:50%;border:1.5px solid rgba(255,255,255,0.35);padding:0;cursor:pointer;background:transparent;}',
-      '.img-draw-swatch.active{outline:2px solid var(--accent,#3b82f6);outline-offset:1px;}',
+      '.img-draw-swatch{position:relative;width:var(--target-min,24px);height:var(--target-min,24px);min-width:var(--target-min,24px);min-height:var(--target-min,24px);border-radius:50%;border:1.5px solid var(--border-button);padding:0;cursor:pointer;background:transparent;box-sizing:border-box;}',
+      '.img-draw-swatch.active{outline:2px solid var(--accent-color);outline-offset:1px;}',
       '.img-draw-swatch.is-transparent{background:#ffffff;overflow:hidden;}',
       '.img-draw-swatch.is-transparent::after{content:"";position:absolute;inset:0;background:linear-gradient(135deg,transparent 44%,#ef4444 45%,#ef4444 55%,transparent 56%);}',
-      '.img-draw-color-input{width:20px;height:20px;padding:0;border:1px solid var(--border,#3f3f46);border-radius:4px;background:transparent;cursor:pointer;}',
-      '.img-draw-wbtn{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:1px solid transparent;border-radius:5px;background:transparent;color:var(--text,#e4e4e7);cursor:pointer;}',
-      '.img-draw-wbtn:hover{background:var(--bg-hover,#2a2a30);}',
-      '.img-draw-wbtn.active{border-color:var(--accent,#3b82f6);background:var(--bg-hover,#2a2a30);}',
-      '.img-draw-text-editor{position:absolute;z-index:6;min-width:90px;min-height:28px;padding:2px 4px;border:1.5px dashed var(--accent,#3b82f6);border-radius:4px;background:rgba(15,15,18,0.78);color:#ffffff;font-family:"Segoe UI",system-ui,sans-serif;font-weight:600;line-height:1.25;outline:none;resize:both;}'
+      '.img-draw-color-input{width:var(--target-min,24px);height:var(--target-min,24px);min-width:var(--target-min,24px);min-height:var(--target-min,24px);padding:0;border:1px solid var(--border-button);border-radius:4px;background:transparent;cursor:pointer;box-sizing:border-box;}',
+      '.img-draw-wbtn{display:inline-flex;align-items:center;justify-content:center;width:var(--target-min,24px);height:var(--target-min,24px);min-width:var(--target-min,24px);min-height:var(--target-min,24px);padding:0;border:1px solid transparent;border-radius:5px;background:transparent;color:var(--text-main);cursor:pointer;box-sizing:border-box;}',
+      '.img-draw-wbtn:hover{background:var(--bg-btn-hover);color:var(--text-active);}',
+      '.img-draw-wbtn.active{border-color:var(--accent-color);background:var(--bg-btn-hover);color:var(--text-active);}',
+      '.img-draw-btn:focus-visible,.img-draw-swatch:focus-visible,.img-draw-wbtn:focus-visible,.img-draw-color-input:focus-visible{outline:2px solid var(--focus-ring);outline-offset:2px;}',
+      '.img-draw-text-editor{position:absolute;z-index:6;min-width:90px;min-height:28px;padding:2px 4px;border:1.5px dashed var(--accent-color);border-radius:4px;background:rgb(var(--sheet-rgb) / 0.92);color:var(--text-main);font-family:"Segoe UI",system-ui,sans-serif;font-weight:600;line-height:1.25;resize:both;}',
+      '.img-draw-text-editor:focus-visible{outline:2px solid var(--focus-ring);outline-offset:1px;}'
     ].join('\n');
     document.head.appendChild(style);
   }
@@ -629,7 +631,7 @@
             const b = getShapeBounds(sel);
             svg.appendChild(svgEl('rect', {
               x: b.x - 4, y: b.y - 4, width: b.w + 8, height: b.h + 8,
-              fill: 'none', stroke: '#3b82f6', 'stroke-width': 1.5, 'stroke-dasharray': '4 3'
+              fill: 'none', stroke: 'var(--accent-color)', 'stroke-width': 1.5, 'stroke-dasharray': '4 3'
             }));
             const handles = (sel.type === 'rect' || sel.type === 'ellipse')
               ? [['nw', b.x, b.y], ['ne', b.x + b.w, b.y], ['sw', b.x, b.y + b.h], ['se', b.x + b.w, b.y + b.h]]
@@ -640,7 +642,7 @@
               const hh = handles[h];
               svg.appendChild(svgEl('circle', {
                 cx: hh[1], cy: hh[2], r: 5,
-                fill: '#ffffff', stroke: '#3b82f6', 'stroke-width': 2,
+                fill: 'var(--sheet)', stroke: 'var(--accent-color)', 'stroke-width': 2,
                 'data-handle': hh[0], style: 'cursor:pointer'
               }));
             }
