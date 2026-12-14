@@ -1042,6 +1042,7 @@
   // Custom In-App Confirm Dialog (lazy — hydrated on first open)
   const getConfirmModal = () => document.getElementById('confirm-modal');
   const getConfirmModalMessage = () => document.getElementById('confirm-modal-message');
+  const getConfirmModalDiff = () => document.getElementById('confirm-modal-diff');
   const getConfirmModalSave = () => document.getElementById('confirm-modal-save');
   const getConfirmModalDontSave = () => document.getElementById('confirm-modal-dontsave');
   const getConfirmModalOk = () => document.getElementById('confirm-modal-ok');
@@ -1090,6 +1091,7 @@
     const els = {
       modal: getConfirmModal(),
       message: getConfirmModalMessage(),
+      diff: getConfirmModalDiff(),
       save: getConfirmModalSave(),
       dontSave: getConfirmModalDontSave(),
       ok: getConfirmModalOk(),
@@ -1111,6 +1113,10 @@
         settled = true;
         els.modal.classList.add('hidden');
         els.message.style.whiteSpace = '';
+        if (els.diff) {
+          els.diff.classList.add('hidden');
+          els.diff.textContent = '';
+        }
         if (onCleanup) onCleanup(els);
         [els.save, els.dontSave, els.ok, els.cancel, els.close].forEach((el) => {
           if (el) el.onclick = null;
@@ -3116,9 +3122,13 @@
     tab.closePrompt = true;
     let outcome = 'cancel';
     try {
-      const action = await confirmSaveDialog(tab.title);
-      if (action === 'dontsave') outcome = 'discard';
-      else if (action === 'save' && (await saveTab(tab, false))) outcome = 'saved';
+      if (tab.diskConflict && tab.path) {
+        if (await saveTab(tab, false)) outcome = 'saved';
+      } else {
+        const action = await confirmSaveDialog(tab.title);
+        if (action === 'dontsave') outcome = 'discard';
+        else if (action === 'save' && (await saveTab(tab, false))) outcome = 'saved';
+      }
     } finally {
       if (owner) {
         tab.closePrompt = false;
@@ -3705,12 +3715,20 @@
         v.warnEl = null;
       } else {
         if (!v.warnEl) {
-          v.warnEl = document.createElement('span');
+          v.warnEl = document.createElement('button');
+          v.warnEl.type = 'button';
           v.warnEl.className = 'tab-conflict-mark';
           v.warnEl.textContent = '!';
-          hostEl.appendChild(v.warnEl);
+          v.warnEl.onclick = (e) => {
+            if (e) e.stopPropagation();
+            if (e && e.detail !== 0) return;
+            const current = getTab(tab.id);
+            if (current) saveTab(current, false);
+          };
+          el.insertBefore(v.warnEl, v.closeEl || null);
         }
         v.warnEl.title = warnTitle;
+        v.warnEl.setAttribute('aria-label', warnTitle);
       }
       v.warnTitle = warnTitle;
     }
@@ -3752,7 +3770,7 @@
     });
     el.addEventListener('pointerdown', (e) => onTabPointerDown(e, el, id, strip));
     el.addEventListener('dblclick', (e) => {
-      if (e.target && e.target.closest && e.target.closest('.tab-close')) return;
+      if (e.target && e.target.closest && e.target.closest('.tab-close, .tab-conflict-mark')) return;
       const targetTab = getTab(id);
       if (targetTab) {
         saveTabNow(targetTab, true);
@@ -3885,7 +3903,7 @@
       e.stopPropagation();
       const tab = getTab(tabId);
       if (tab) {
-        saveTabNow(tab, false);
+        saveTab(tab, false);
       }
       return;
     }
@@ -8337,6 +8355,7 @@
   // the close prompt, so it is never stacked on another question; no letter shortcuts, Esc cancels, and Enter presses the focused
   // button (Save as first: it destroys nothing).
   async function confirmDiskConflict(title) {
+    const diffSummary = arguments.length > 1 ? arguments[1] : null;
     return openConfirmModal({
       busyResult: 'cancel',
       missingDomResult: 'cancel',
@@ -8344,6 +8363,45 @@
       setup(els) {
         els.message.textContent = t('diskConflictMessage', { title: title || t('untitled') });
         els.message.style.whiteSpace = 'pre-line';
+        if (els.diff) {
+          els.diff.textContent = '';
+          if (diffSummary && typeof document !== 'undefined' && typeof document.createElement === 'function') {
+            const header = document.createElement('div');
+            header.className = 'confirm-diff-header';
+            const heading = document.createElement('span');
+            heading.className = 'confirm-diff-title';
+            heading.textContent = t('diskConflictDiffTitle');
+            const stats = document.createElement('span');
+            stats.className = 'confirm-diff-stats';
+            const delta = Number(diffSummary.charDelta) || 0;
+            const signedChars = delta >= 0 ? `+${delta}` : String(delta);
+            stats.textContent = t('diskConflictDiffStats', {
+              added: Number(diffSummary.addedLines) || 0,
+              removed: Number(diffSummary.removedLines) || 0,
+              chars: signedChars
+            });
+            header.appendChild(heading);
+            header.appendChild(stats);
+            els.diff.appendChild(header);
+
+            const preview = Array.isArray(diffSummary.previewLines) ? diffSummary.previewLines.slice(0, 3) : [];
+            if (preview.length > 0) {
+              const list = document.createElement('div');
+              list.className = 'confirm-diff-lines';
+              preview.forEach((entry) => {
+                const row = document.createElement('div');
+                const isAdd = entry && entry.type === 'add';
+                row.className = `confirm-diff-line ${isAdd ? 'confirm-diff-add' : 'confirm-diff-remove'}`;
+                row.textContent = `${isAdd ? '+ ' : '- '}${entry && entry.text != null ? entry.text : ''}`;
+                list.appendChild(row);
+              });
+              els.diff.appendChild(list);
+            }
+            els.diff.classList.remove('hidden');
+          } else {
+            els.diff.classList.add('hidden');
+          }
+        }
         const labelled = [
           [els.save, 'diskConflictSaveAs'],
           [els.dontSave, 'diskConflictReload'],
@@ -8484,29 +8542,37 @@
     });
   }
 
-  // Opens recovery for the first failed dirty tab (preferring the active tab), or toggles autosave when healthy.
+  // Opens recovery for the first failed dirty tab (preferring the active tab), then any conflicted tab, or toggles autosave when healthy.
   async function handleAutosaveStatusClick() {
     const active = getActiveTab();
     const failedTab = (active && active.saveFailed && active.isDirty)
       ? active
       : tabs.find((tb) => tb.saveFailed && tb.isDirty);
-    if (!failedTab) {
-      toggleAutoSave();
+    if (failedTab) {
+      if (failedTab.id !== activeTabId) selectTab(failedTab.id);
+      if (confirmModalTaken()) {
+        showMessage(`${t('saveError')}${goErr(failedTab.saveError || '')}`, 4000, { important: true });
+        return;
+      }
+      const choice = await confirmSaveFailure(failedTab);
+      if (choice === 'saveas') {
+        await saveTab(failedTab, true);
+      } else if (choice === 'retry') {
+        await saveTab(failedTab, false);
+      } else if (choice === 'busy') {
+        showMessage(`${t('saveError')}${goErr(failedTab.saveError || '')}`, 4000, { important: true });
+      }
       return;
     }
-    if (failedTab.id !== activeTabId) selectTab(failedTab.id);
-    if (confirmModalTaken()) {
-      showMessage(`${t('saveError')}${goErr(failedTab.saveError || '')}`, 4000, { important: true });
+    const conflictTab = (active && active.diskConflict)
+      ? active
+      : tabs.find((tb) => tb.diskConflict);
+    if (conflictTab) {
+      if (conflictTab.id !== activeTabId) selectTab(conflictTab.id);
+      await saveTab(conflictTab, false);
       return;
     }
-    const choice = await confirmSaveFailure(failedTab);
-    if (choice === 'saveas') {
-      await saveTab(failedTab, true);
-    } else if (choice === 'retry') {
-      await saveTab(failedTab, false);
-    } else if (choice === 'busy') {
-      showMessage(`${t('saveError')}${goErr(failedTab.saveError || '')}`, 4000, { important: true });
-    }
+    toggleAutoSave();
   }
 
   // The name a new note is saved under: "YYYY-MM-DD_<summary>.md" (the note's own date heading, else today) for a note that still has its
@@ -8623,7 +8689,18 @@
             flagDiskConflict(tab);
             return false;
           }
-          const choice = await confirmDiskConflict(tab.title);
+          let diffSummary = null;
+          if (window.DiskSync && typeof window.DiskSync.summarizeDiff === 'function' && window.backend && typeof window.backend.readFileByPath === 'function') {
+            try {
+              const diskRes = await window.backend.readFileByPath(tab.path);
+              if (diskRes && typeof diskRes.content === 'string') {
+                diffSummary = window.DiskSync.summarizeDiff(sent, diskRes.content);
+              }
+            } catch (_) {
+              diffSummary = null;
+            }
+          }
+          const choice = await confirmDiskConflict(tab.title, diffSummary);
           if (choice === 'saveas') return saveTabNow(tab, true, opts);
           if (choice === 'reload') {
             await reloadTabFromDisk(tab, sent);
@@ -9014,16 +9091,25 @@
     const on = !!(config.general && config.general.autoSave);
     // A save that failed and has not worked since: "ON" would say the text is being kept (it is only in the tab and the session).
     const failed = tabs.some((tb) => tb.saveFailed && tb.isDirty);
+    const conflicted = !failed && tabs.some((tb) => tb.diskConflict);
     if (statAutosave) {
-      statAutosave.textContent = failed ? t('statAutosaveFailed') : (on ? t('statAutosaveOn') : t('statAutosaveOff'));
-      statAutosave.title = failed ? t('statAutosaveFailedTooltip') : (on ? t('statAutosaveTooltip') : t('statAutosaveOffTooltip'));
-      statAutosave.style.opacity = on || failed ? '1' : '0.6';
+      statAutosave.textContent = failed
+        ? t('statAutosaveFailed')
+        : (conflicted ? t('statAutosaveConflict') : (on ? t('statAutosaveOn') : t('statAutosaveOff')));
+      statAutosave.title = failed
+        ? t('statAutosaveFailedTooltip')
+        : (conflicted ? t('statAutosaveConflictTooltip') : (on ? t('statAutosaveTooltip') : t('statAutosaveOffTooltip')));
+      statAutosave.style.opacity = on || failed || conflicted ? '1' : '0.6';
       statAutosave.classList.toggle('status-autosave-failed', failed);
+      statAutosave.classList.toggle('status-autosave-conflict', conflicted);
       statAutosave.setAttribute('aria-pressed', on ? 'true' : 'false');
     }
     if (statOverflowBtn) {
       statOverflowBtn.classList.toggle('status-autosave-failed', failed);
-      statOverflowBtn.title = failed ? t('statAutosaveFailedTooltip') : t('statOverflowTitle');
+      statOverflowBtn.classList.toggle('status-autosave-conflict', conflicted);
+      statOverflowBtn.title = failed
+        ? t('statAutosaveFailedTooltip')
+        : (conflicted ? t('statAutosaveConflictTooltip') : t('statOverflowTitle'));
     }
     if (statusOverflowMenu && !statusOverflowMenu.classList.contains('hidden') && typeof renderStatusOverflowMenu === 'function') {
       renderStatusOverflowMenu();
@@ -15543,8 +15629,9 @@ OUTPUT FORMAT:
     if (!res || typeof res.content !== 'string') return 'failed';
     rememberDiskText(tab, res.content); // the tab shows the file as it is now (or is about to): that is what its next save compares with
     if (res.content === tab.content || lfText(res.content) === lfText(tab.content)) return 'unchanged';
+    const prevText = tab.content;
     tab.content = res.content;
-    if (tabUndoHistory) tabUndoHistory.reset(tab.id, tab.content);
+    if (tabUndoHistory) tabUndoHistory.record(tab.id, res.content, { prevText, atomic: true });
     if (activeTabId === tab.id) {
       editorEl.value = res.content;
       updateLineNumbers();
@@ -17810,16 +17897,19 @@ OUTPUT FORMAT:
       );
     }
 
-    // Autosave (mirrors failed dirty-tab state and recovery click path from renderAutosaveStatus)
+    // Autosave (mirrors failed dirty-tab / conflict state and recovery click path from renderAutosaveStatus)
     const hasFailedDirtyTab = () => typeof tabs !== 'undefined' && Array.isArray(tabs) && tabs.some((tb) => tb.saveFailed && tb.isDirty);
+    const hasConflictTab = () => typeof tabs !== 'undefined' && Array.isArray(tabs) && tabs.some((tb) => tb.diskConflict);
     addToggleRow(
       t('statOverflowAutosave'),
       statAutosave,
       () => (hasFailedDirtyTab()
         ? t('statAutosaveFailed')
-        : (statAutosave && statAutosave.getAttribute('aria-pressed') === 'true' ? t('badgeOn') : t('badgeOff'))),
+        : (hasConflictTab()
+          ? t('statAutosaveConflict')
+          : (statAutosave && statAutosave.getAttribute('aria-pressed') === 'true' ? t('badgeOn') : t('badgeOff')))),
       () => {
-        if (hasFailedDirtyTab() && typeof statusOverflowController !== 'undefined' && statusOverflowController) {
+        if ((hasFailedDirtyTab() || hasConflictTab()) && typeof statusOverflowController !== 'undefined' && statusOverflowController) {
           statusOverflowController.close({ focus: false });
         }
         return typeof handleAutosaveStatusClick === 'function' ? handleAutosaveStatusClick() : toggleAutoSave();
@@ -17828,17 +17918,22 @@ OUTPUT FORMAT:
         fallbackKey: 'autosave',
         onSync: (btn) => {
           const failed = hasFailedDirtyTab();
+          const conflicted = !failed && hasConflictTab();
           if (btn.classList) {
             if (typeof btn.classList.toggle === 'function') {
               btn.classList.toggle('status-autosave-failed', failed);
-            } else if (failed) {
-              btn.classList.add('status-autosave-failed');
+              btn.classList.toggle('status-autosave-conflict', conflicted);
             } else {
-              btn.classList.remove('status-autosave-failed');
+              if (failed) btn.classList.add('status-autosave-failed');
+              else btn.classList.remove('status-autosave-failed');
+              if (conflicted) btn.classList.add('status-autosave-conflict');
+              else btn.classList.remove('status-autosave-conflict');
             }
           }
           if (failed) {
             btn.setAttribute('title', t('statAutosaveFailedTooltip'));
+          } else if (conflicted) {
+            btn.setAttribute('title', t('statAutosaveConflictTooltip'));
           } else {
             const on = statAutosave && statAutosave.getAttribute('aria-pressed') === 'true';
             btn.setAttribute('title', on ? t('statAutosaveTooltip') : t('statAutosaveOffTooltip'));
@@ -23460,8 +23555,9 @@ OUTPUT FORMAT:
     }
     rememberDiskText(tab, text, rawText);
     if (same(tab.content)) return 'unchanged';
+    const prevText = tab.content;
     tab.content = text;
-    if (tabUndoHistory) tabUndoHistory.reset(tab.id, tab.content);
+    if (tabUndoHistory) tabUndoHistory.record(tab.id, text, { prevText, atomic: true });
     if (activeTabId === tab.id && editorEl) {
       const caret = Math.min(editorEl.selectionStart, text.length);
       editorEl.value = text;
@@ -23544,8 +23640,10 @@ OUTPUT FORMAT:
   window.__onDiskTextWritten = function (path, text) {
     const tab = path ? findTabByPath(path) : null;
     if (!tab || !window.DiskSync || typeof text !== 'string') return;
+    const hadConflict = !!tab.diskConflict;
     tab.diskSig = window.DiskSync.sum(text);
     tab.diskConflict = false;
+    if (hadConflict) renderTabs();
   };
 
   // The tabs of the last session show the text they held when the app closed. A file that changed in the meantime (a Git pull, a
@@ -23559,6 +23657,7 @@ OUTPUT FORMAT:
     const fileTabs = tabs.filter((x) => x.path).slice(0, 30);
     if (!fileTabs.length) return;
     const refreshed = [];
+    const missing = [];
     if (typeof window.backend.checkFilesDiskSig === 'function') {
       let entries = null;
       try {
@@ -23570,8 +23669,15 @@ OUTPUT FORMAT:
       for (let i = 0; i < fileTabs.length; i++) {
         const tab = fileTabs[i];
         const entry = entries[i];
-        if (!entry || !entry.ok || typeof entry.sig !== 'string' || !entry.sig) continue;
+        if (!entry) continue;
         if (getTab(tab.id) !== tab) continue;
+        if (!entry.ok) {
+          tab.diskMissing = true;
+          missing.push(tab);
+          continue;
+        }
+        tab.diskMissing = false;
+        if (typeof entry.sig !== 'string' || !entry.sig) continue;
         const plan = window.DiskSync.planExternalChange({
           tabSig: tab.diskSig,
           diskSig: entry.sig,
@@ -23606,15 +23712,22 @@ OUTPUT FORMAT:
         try {
           res = await window.backend.readFileByPath(tab.path);
         } catch (e) {
+          if (getTab(tab.id) === tab) {
+            tab.diskMissing = true;
+            missing.push(tab);
+          }
           continue;
         }
         if (getTab(tab.id) !== tab) continue;
+        tab.diskMissing = false;
         if (reconcileWithDisk(tab, res) === 'refreshed') refreshed.push(tab);
       }
     }
     if (refreshed.length === 1) showMessage(t('diskChangedWhileClosed', { title: refreshed[0].title || '' }), 5000);
     else if (refreshed.length > 1) showMessage(t('diskChangedWhileClosedMany', { count: refreshed.length }), 5000);
-    if (refreshed.length) renderTabs();
+    if (missing.length === 1) showMessage(t('diskMissingWhileClosed', { title: missing[0].title || '' }), 6000, { important: true });
+    else if (missing.length > 1) showMessage(t('diskMissingWhileClosedMany', { count: missing.length }), 6000, { important: true });
+    if (refreshed.length || missing.length) renderTabs();
   }
 
   async function verifyRestoredTabsAgainstDisk() {

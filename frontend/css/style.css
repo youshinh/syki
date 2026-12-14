@@ -297,6 +297,10 @@ body.dark-theme {
 }
 
 /* The question "the file changed on disk" has four long choices: stacked, full width. */
+#confirm-modal.confirm-stacked .modal-card {
+  width: min(440px, calc(100vw - 32px));
+  max-width: 440px;
+}
 #confirm-modal.confirm-stacked .modal-footer {
   flex-direction: column;
   align-items: stretch;
@@ -305,6 +309,73 @@ body.dark-theme {
 #confirm-modal.confirm-stacked .modal-footer button {
   width: 100%;
   white-space: normal;
+}
+#confirm-modal.confirm-stacked #confirm-modal-save {
+  order: 1;
+}
+#confirm-modal.confirm-stacked #confirm-modal-dontsave {
+  order: 2;
+}
+#confirm-modal.confirm-stacked #confirm-modal-ok {
+  order: 3;
+}
+#confirm-modal.confirm-stacked #confirm-modal-cancel {
+  order: 4;
+}
+
+.confirm-diff {
+  margin-top: 10px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  background: var(--bg-main);
+  overflow: hidden;
+}
+.confirm-diff-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+  padding: 6px 10px;
+  background: var(--bg-header);
+  border-bottom: 1px solid var(--line-row);
+}
+.confirm-diff-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-main);
+  white-space: nowrap;
+}
+.confirm-diff-stats {
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.confirm-diff-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 8px;
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.confirm-diff-line {
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.confirm-diff-add {
+  background: var(--ok-bg);
+  color: var(--ok-text);
+}
+.confirm-diff-remove {
+  background: var(--fail-bg);
+  color: var(--fail-text);
 }
 
 /* Save-failure recovery dialog: Cancel | Retry | Save as... (primary on the right). */
@@ -320,14 +391,27 @@ body.dark-theme {
 
 .tab-item .tab-conflict-mark {
   flex: none;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   margin: 0 6px 0 0;
   padding: 0 5px;
+  min-width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: var(--radius-sm);
   background: var(--tab-base);
   color: var(--tab-conflict);
+  font: inherit;
   font-size: 12px;
   font-weight: 700;
   line-height: 16px;
-  cursor: help;
+  cursor: pointer;
+}
+.tab-item .tab-conflict-mark:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
 }
 
 /* The close mark is there for the row under the pointer, the keyboard's row and the selected one; its native bounding box meets
@@ -1119,6 +1203,19 @@ body.tab-dock-off .tab-index.dock-live {
   background: var(--bg-danger-solid-hover);
   border-color: var(--bg-danger-solid-hover);
   color: var(--text-on-danger);
+}
+
+.status-overflow-action.status-autosave-conflict {
+  background: var(--bg-warn-solid);
+  border-color: var(--bg-warn-solid);
+  color: var(--text-on-warn);
+}
+
+.status-overflow-action.status-autosave-conflict:hover,
+.status-overflow-action.status-autosave-conflict:focus-visible {
+  background: var(--bg-warn-solid-hover);
+  border-color: var(--bg-warn-solid-hover);
+  color: var(--text-on-warn);
 }
 
 .status-overflow-zoom-group {
@@ -2687,6 +2784,21 @@ span.katex-error {
 #stat-overflow-btn.status-autosave-failed:hover::before {
   background: var(--bg-danger-solid-hover);
   border-color: var(--bg-danger-solid-hover);
+}
+#stat-autosave.status-autosave-conflict,
+#stat-overflow-btn.status-autosave-conflict {
+  color: var(--text-on-warn);
+  font-weight: 600;
+}
+#stat-autosave.status-autosave-conflict::before,
+#stat-overflow-btn.status-autosave-conflict::before {
+  background: var(--bg-warn-solid);
+  border-color: var(--bg-warn-solid);
+}
+#stat-autosave.status-autosave-conflict:hover::before,
+#stat-overflow-btn.status-autosave-conflict:hover::before {
+  background: var(--bg-warn-solid-hover);
+  border-color: var(--bg-warn-solid-hover);
 }
 .status-ai[data-busy="1"]::after {
   content: '';
