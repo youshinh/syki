@@ -2661,6 +2661,19 @@ span.katex-error {
 .status-ai.status-ai-error {
   color: var(--status-error);
 }
+.status-ai.status-ai-downloading::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  bottom: 4px;
+  width: var(--ai-download-pct, 0%);
+  max-width: calc(100% - 8px);
+  height: 2px;
+  border-radius: 1px;
+  background: currentColor;
+  opacity: 0.85;
+  pointer-events: none;
+}
 #stat-autosave.status-autosave-failed,
 #stat-overflow-btn.status-autosave-failed {
   color: var(--text-on-danger);

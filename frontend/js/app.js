@@ -8845,6 +8845,16 @@
     return true;
   }
 
+  let liteDownloading = false;
+  let liteDownloadPct = 0;
+  let liteInstallReqId = '';
+  let liteInstallFromAskBar = false;
+  let diagramDownloading = false;
+  let diagramDownloadPct = 0;
+  let diagramInstallReqId = '';
+  let diagramInstallFromAskBar = false;
+  let diagramModelInstalled = null;
+
   // The AI item of the status bar (its label and its popover of switches) follows the config; see status_ai.js.
   // Before status_ai.js is lazy-loaded, update the #stat-ai badge directly so startup and live language switches stay accurate.
   function refreshStatusAI() {
@@ -8854,6 +8864,23 @@
     }
     const trigger = document.getElementById('stat-ai');
     if (!trigger) return;
+    const dl = getActiveModelDownload();
+    if (dl) {
+      trigger.textContent = t('statAiInstalling', { pct: dl.pct });
+      trigger.title = t('statAiTitleInstalling', { pct: dl.pct });
+      trigger.classList.remove('status-ai-unset', 'status-ai-error');
+      trigger.classList.add('status-ai-downloading');
+      if (trigger.style && typeof trigger.style.setProperty === 'function') {
+        trigger.style.setProperty('--ai-download-pct', dl.pct + '%');
+      }
+      trigger.removeAttribute('aria-haspopup');
+      trigger.setAttribute('aria-expanded', 'false');
+      return;
+    }
+    trigger.classList.remove('status-ai-downloading');
+    if (trigger.style && typeof trigger.style.removeProperty === 'function') {
+      trigger.style.removeProperty('--ai-download-pct');
+    }
     const configured = !!isLlmConfigured(false);
     if (!configured) {
       trigger.textContent = t('statAiNotSet');
@@ -8871,6 +8898,22 @@
       trigger.setAttribute('aria-haspopup', 'dialog');
     }
     trigger.setAttribute('aria-expanded', 'false');
+  }
+
+  function getActiveModelDownload() {
+    if (liteDownloading) {
+      const pct = (typeof liteDownloadPct === 'number' && Number.isFinite(liteDownloadPct))
+        ? Math.max(0, Math.min(99, Math.floor(liteDownloadPct)))
+        : 0;
+      return { kind: 'lite', pct };
+    }
+    if (diagramDownloading) {
+      const pct = (typeof diagramDownloadPct === 'number' && Number.isFinite(diagramDownloadPct))
+        ? Math.max(0, Math.min(99, Math.floor(diagramDownloadPct)))
+        : 0;
+      return { kind: 'diagram', pct };
+    }
+    return null;
   }
 
   // The last text prediction as the AI item shows it: 'busy' while a request is out, 'error' with the message, else 'ok'.
@@ -9140,6 +9183,41 @@
 
   // The AI item of the status bar (status_ai.js): the popover holds Text prediction, Suggestions and Voice tidy-up as switches,
   // and the item says which model answers. Every toggle is the function the rest of the app already uses.
+  function reopenAskBarForDownload(kind) {
+    const isDiagram = kind === 'diagram' || (!liteDownloading && diagramDownloading);
+    if (!isAskBarOpen()) {
+      openInlinePromptBar();
+    }
+    if (isDiagram) {
+      if (currentInlinePromptContext) currentInlinePromptContext.diagramMode = true;
+      syncInlinePromptDiagramState();
+      const pct = (typeof diagramDownloadPct === 'number' && Number.isFinite(diagramDownloadPct)) ? diagramDownloadPct : 0;
+      const statusText = (inlinePromptDiagramStatus && inlinePromptDiagramStatus.textContent)
+        ? undefined
+        : t('sykiDiagramInstallPreparing');
+      setInlineDiagramInstallUi({ active: true, pct, statusText });
+      if (btnInlineDiagramCancel && !btnInlineDiagramCancel.classList.contains('hidden')) {
+        btnInlineDiagramCancel.focus();
+      }
+      return;
+    }
+    if (currentInlinePromptContext) currentInlinePromptContext.diagramMode = false;
+    syncInlinePromptDiagramState();
+    setInlinePromptSetupState(false);
+    setInlinePromptChoiceState(true);
+    if (btnInlinePromptSend) btnInlinePromptSend.disabled = true;
+    const pct = (typeof liteDownloadPct === 'number' && Number.isFinite(liteDownloadPct)) ? liteDownloadPct : 0;
+    const preset = TEXT_PROVIDER_PRESETS['syki-lite'];
+    const model = (preset && preset.defaultModel) || 'syki-lite-v5';
+    const statusText = (inlinePromptLiteStatus && inlinePromptLiteStatus.textContent)
+      ? undefined
+      : t('aiChoiceLitePreparing', { model });
+    setInlineLiteInstallUi({ active: true, pct, statusText });
+    if (btnAiChoiceLiteCancel && !btnAiChoiceLiteCancel.classList.contains('hidden')) {
+      btnAiChoiceLiteCancel.focus();
+    }
+  }
+
   let statusAiInitialized = false;
   let statusAiBootstrapHandler = null;
   function attachStatusAiBootstrap() {
@@ -9147,6 +9225,11 @@
     if (!trigger || statusAiBootstrapHandler || statusAiInitialized) return;
     statusAiBootstrapHandler = async () => {
       if (statusAiInitialized) return;
+      const dl = getActiveModelDownload();
+      if (dl) {
+        reopenAskBarForDownload(dl.kind);
+        return;
+      }
       if (!isLlmConfigured(false)) {
         openSettings('model');
         return;
@@ -9178,6 +9261,7 @@
       t,
       getConfig: () => config,
       isConfigured: () => isLlmConfigured(false),
+      getDownload: getActiveModelDownload,
       isPiiActive: () => isPiiMaskActive(),
       actions: {
         prediction: toggleAutocomplete,
@@ -9185,6 +9269,9 @@
         pii: togglePiiMask,
         openSettings: () => {
           openSettings('model');
+        },
+        openDownloadProgress: (kind) => {
+          reopenAskBarForDownload(kind);
         },
         openHistory: openAiActivityLogModal
       }
@@ -11876,8 +11963,18 @@
   }
   if (btnInlinePromptSend) btnInlinePromptSend.onclick = executeInlinePromptQuery;
   if (btnInlinePromptSetup) {
-    // Same as the choice's buttons: the field to fill in gets the focus (it used to stay on the General tab of a window showing AI Models)
-    btnInlinePromptSetup.onclick = () => openAiModelsSettings('text');
+    btnInlinePromptSetup.onclick = () => {
+      aiChoiceDismissedForSession = false;
+      if (aiChoiceNeeded() || isTextModelUnset()) {
+        setInlinePromptSetupState(false);
+        setInlinePromptChoiceState(true);
+        if (btnInlinePromptSend) btnInlinePromptSend.disabled = !isLlmConfigured(false);
+        const liteBtn = document.getElementById('btn-ai-choice-lite');
+        if (liteBtn) liteBtn.focus();
+        return;
+      }
+      openAiModelsSettings('text');
+    };
   }
   if (btnInlinePromptRetry) btnInlinePromptRetry.onclick = executeInlinePromptQuery;
   if (btnInlinePromptConsentAllow) {
@@ -11938,17 +12035,26 @@
       if (window.backend && window.backend.installLiteAsync) {
         liteInstallReqId = 'lite_' + Date.now();
         liteDownloading = true;
+        liteDownloadPct = 0;
         liteInstallFromAskBar = true;
+        btnAiChoiceLite.disabled = true;
+        const settingsLiteBtn = document.getElementById('btn-lite-install');
+        if (settingsLiteBtn) settingsLiteBtn.disabled = true;
         setInlinePromptSetupState(false);
         setInlinePromptChoiceState(true);
         if (btnInlinePromptSend) btnInlinePromptSend.disabled = true;
         setInlineLiteInstallUi({ active: true, pct: 0, statusText: t('aiChoiceLitePreparing', { model }) });
+        refreshStatusAI();
         try {
           await window.backend.installLiteAsync(liteInstallReqId, model, '');
         } catch (err) {
           liteDownloading = false;
+          liteDownloadPct = 0;
           liteInstallReqId = '';
           liteInstallFromAskBar = false;
+          btnAiChoiceLite.disabled = false;
+          const settingsBtn = document.getElementById('btn-lite-install');
+          if (settingsBtn) settingsBtn.disabled = false;
           const formatted = formatStructuredBackendError(err);
           setInlinePromptChoiceState(true);
           setInlineLiteInstallUi({ active: false, statusText: t('aiChoiceLiteFailed', { err: formatted.message }) });
@@ -19194,14 +19300,6 @@ OUTPUT FORMAT:
     }
   }
 
-  let liteDownloading = false;
-  let liteInstallReqId = '';
-  let liteInstallFromAskBar = false;
-  let diagramDownloading = false;
-  let diagramInstallReqId = '';
-  let diagramInstallFromAskBar = false;
-  let diagramModelInstalled = null;
-
   async function checkDiagramModelInstalled() {
     if (!window.backend || !window.backend.getLiteStatus) {
       if (diagramModelInstalled === null) diagramModelInstalled = false;
@@ -19228,6 +19326,7 @@ OUTPUT FORMAT:
     box.classList.toggle('hidden', !isLite);
     if (!isLite) return;
     if (installBtn) installBtn.disabled = liteDownloading;
+    if (btnAiChoiceLite) btnAiChoiceLite.disabled = liteDownloading;
     if (cancelBtn) cancelBtn.classList.toggle('hidden', !liteDownloading);
     if (!window.backend || !window.backend.getLiteStatus) return;
     try {
@@ -19241,8 +19340,11 @@ OUTPUT FORMAT:
       }
     } catch (err) {
       liteDownloading = false;
+      liteDownloadPct = 0;
       if (installBtn) installBtn.disabled = false;
+      if (btnAiChoiceLite) btnAiChoiceLite.disabled = false;
       if (cancelBtn) cancelBtn.classList.add('hidden');
+      refreshStatusAI();
       const formatted = renderLocalModelFeedbackError('lite-local-feedback', err, () => refreshLiteLocalUi());
       if (statusEl) statusEl.textContent = t('modelStatusFailed', { err: formatted.message });
     }
@@ -19260,16 +19362,22 @@ OUTPUT FORMAT:
     clearLocalModelFeedback('lite-local-feedback');
     liteInstallReqId = 'lite_' + Date.now();
     liteDownloading = true;
+    liteDownloadPct = 0;
     if (installBtn) installBtn.disabled = true;
+    if (btnAiChoiceLite) btnAiChoiceLite.disabled = true;
     if (cancelBtn) cancelBtn.classList.remove('hidden');
     if (statusEl) statusEl.textContent = `ダウンロード準備中 (${model})...`;
+    refreshStatusAI();
     try {
       await window.backend.installLiteAsync(liteInstallReqId, model, hfToken);
     } catch (err) {
       liteDownloading = false;
+      liteDownloadPct = 0;
       liteInstallReqId = '';
       if (installBtn) installBtn.disabled = false;
+      if (btnAiChoiceLite) btnAiChoiceLite.disabled = false;
       if (cancelBtn) cancelBtn.classList.add('hidden');
+      refreshStatusAI();
       const formatted = renderLocalModelFeedbackError(
         'lite-local-feedback',
         err,
@@ -19290,6 +19398,7 @@ OUTPUT FORMAT:
       const updateInline = diagramInstallFromAskBar || (isAskBarOpen() && Boolean(currentInlinePromptContext && currentInlinePromptContext.diagramMode));
       if (state === 'progress') {
         const pct = total > 0 ? Math.min(99, Math.floor((done / total) * 100)) : 0;
+        diagramDownloadPct = pct;
         const mb = Math.round((done || 0) / (1024 * 1024));
         const progressText = t('sykiDiagramInstallProgress', { pct, mb });
         if (statusEl) statusEl.textContent = progressText;
@@ -19297,12 +19406,15 @@ OUTPUT FORMAT:
           if (inlinePromptDiagramSetup) inlinePromptDiagramSetup.classList.remove('hidden');
           setInlineDiagramInstallUi({ active: true, pct, statusText: progressText });
         }
+        refreshStatusAI();
         return;
       }
       diagramDownloading = false;
+      diagramDownloadPct = 0;
       diagramInstallReqId = '';
       const fromAskBar = diagramInstallFromAskBar;
       diagramInstallFromAskBar = false;
+      refreshStatusAI();
       if (state === 'completed') {
         diagramModelInstalled = true;
         clearLocalModelFeedback(feedbackId);
@@ -19342,18 +19454,22 @@ OUTPUT FORMAT:
     const updateInline = liteInstallFromAskBar || isAskBarOpen();
     if (state === 'progress') {
       const pct = total > 0 ? Math.min(99, Math.floor((done / total) * 100)) : 0;
+      liteDownloadPct = pct;
       const mb = Math.round((done || 0) / (1024 * 1024));
       if (statusEl) statusEl.textContent = t('liteDownloadProgress', { stage: message || stage || '', pct, mb });
       if (updateInline) {
         setInlinePromptChoiceState(true);
         setInlineLiteInstallUi({ active: true, pct, statusText: t('aiChoiceLiteProgress', { stage: message || stage || 'model', pct, mb }) });
       }
+      refreshStatusAI();
       return;
     }
     liteDownloading = false;
+    liteDownloadPct = 0;
     liteInstallReqId = '';
     const fromAskBar = liteInstallFromAskBar;
     liteInstallFromAskBar = false;
+    if (btnAiChoiceLite) btnAiChoiceLite.disabled = false;
     if (state === 'completed') {
       clearLocalModelFeedback(feedbackId);
       if (statusEl) statusEl.textContent = t('liteDownloadCompleted', { name: message || 'syki-lite' });
@@ -19503,20 +19619,24 @@ OUTPUT FORMAT:
     clearLocalModelFeedback('diagram-local-feedback');
     diagramInstallReqId = 'diagram_' + Date.now();
     diagramDownloading = true;
+    diagramDownloadPct = 0;
     diagramInstallFromAskBar = true;
     if (btnInlinePromptSend) btnInlinePromptSend.disabled = true;
     setInlineDiagramInstallUi({ active: true, pct: 0, statusText: t('sykiDiagramInstallPreparing') });
     refreshDiagramLocalUi();
+    refreshStatusAI();
     try {
       await window.backend.installLiteAsync(diagramInstallReqId, 'syki-diagram', '');
     } catch (err) {
       diagramDownloading = false;
+      diagramDownloadPct = 0;
       diagramInstallReqId = '';
       diagramInstallFromAskBar = false;
       const formatted = formatStructuredBackendError(err);
       setInlineDiagramInstallUi({ active: false, statusText: t('modelInstallFailed', { err: formatted.message }) });
       syncInlinePromptDiagramState();
       refreshDiagramLocalUi();
+      refreshStatusAI();
     }
   }
 
@@ -19606,6 +19726,7 @@ OUTPUT FORMAT:
     clearLocalModelFeedback('diagram-local-feedback');
     diagramInstallReqId = 'diagram_' + Date.now();
     diagramDownloading = true;
+    diagramDownloadPct = 0;
     diagramInstallFromAskBar = false;
     if (statusEl) {
       statusEl.classList.remove('is-installed');
@@ -19617,16 +19738,19 @@ OUTPUT FORMAT:
     }
     if (removeBtn) removeBtn.classList.add('hidden');
     if (cancelBtn) cancelBtn.classList.remove('hidden');
+    refreshStatusAI();
     try {
       await window.backend.installLiteAsync(diagramInstallReqId, 'syki-diagram', '');
     } catch (err) {
       diagramDownloading = false;
+      diagramDownloadPct = 0;
       diagramInstallReqId = '';
       if (installBtn) {
         installBtn.disabled = false;
         installBtn.classList.remove('hidden');
       }
       if (cancelBtn) cancelBtn.classList.add('hidden');
+      refreshStatusAI();
       const formatted = renderLocalModelFeedbackError(
         'diagram-local-feedback',
         err,
