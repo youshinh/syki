@@ -6586,6 +6586,23 @@
 
   let isComposing = false;
 
+  function isAutocompleteCloudEndpoint(cfg) {
+    const c = cfg || {};
+    const base = String(c.baseUrl || '').trim();
+    if (base) {
+      return isCloudEndpoint(c);
+    }
+    const provider = String(c.provider || '').trim().toLowerCase();
+    if (provider === 'syki-ghost' || provider === 'syki-lite' || provider === 'syki-diagram' || provider === 'syki-decision' || provider === 'ollama' || provider === 'local') {
+      return false;
+    }
+    const model = String(c.model || '').trim().toLowerCase();
+    if (model === 'syki-ghost') {
+      return false;
+    }
+    return true;
+  }
+
   function triggerAutocompleteDebounced() {
     if (autocompleteTimer) {
       clearTimeout(autocompleteTimer);
@@ -6606,7 +6623,7 @@
     const isBoundary = cursorPos > 0 && /[\n、。．，：:\s\-・はがをにでともへ]/.test(editorEl.value.charAt(cursorPos - 1));
     const delay = isBoundary ? baseDelay : baseDelay + 300;
 
-    autocompleteTimer = setTimeout(() => {
+    autocompleteTimer = setTimeout(async () => {
       if (isComposing || isPreviewMode || !config.autocomplete.enabled) return;
 
       const cursor = editorEl.selectionStart;
@@ -6631,12 +6648,101 @@
 
       const reqId = genReqId('ac_');
       currentAutocompleteReqId = reqId;
-      pendingAutocomplete = { prefix, tabId: activeTabId };
+      const requestedTabId = activeTabId;
+
+      if (!isAutocompleteCloudEndpoint(config.autocomplete)) {
+        pendingAutocomplete = { prefix, tabId: requestedTabId, piiMappings: null };
+
+        if (config.autocomplete.enabled) setPredictStatus('busy');
+
+        if (window.backend && window.backend.autocompleteAsync) {
+          window.backend.autocompleteAsync(reqId, prefix, suffix, JSON.stringify(config.autocomplete));
+        }
+        return;
+      }
+
+      let sendPrefix = prefix;
+      let sendSuffix = suffix;
+      let piiMappings = null;
+
+      try {
+        if (!window.PiiMasker && typeof loadScript === 'function') {
+          await loadScript('js/pii_masker.js?v=1.0.0');
+          if (!window.PiiMasker) return;
+          if (reqId !== currentAutocompleteReqId || isComposing || isPreviewMode || !config.autocomplete.enabled) return;
+        }
+
+        if (window.PiiMasker) {
+          const { settings, enabledCategories } = getActivePiiMaskConfig();
+          if (!settings || settings.enabled !== false) {
+            const prefixTail = prefix.length > 600 ? prefix.slice(-600) : prefix;
+            const suffixHead = suffix.length > 400 ? suffix.slice(0, 400) : suffix;
+            let sep = '\n\uE000\uE001\uE002\n';
+            while (prefixTail.includes(sep) || suffixHead.includes(sep)) {
+              sep += '\uE000';
+            }
+            const combined = prefixTail + sep + suffixHead;
+            const sepStart = prefixTail.length;
+            const sepEnd = sepStart + sep.length;
+
+            const l2 = await extractLayer2PiiSpansAsync(combined, enabledCategories);
+            if (reqId !== currentAutocompleteReqId || isComposing || isPreviewMode || !config.autocomplete.enabled) return;
+            if (activeTabId !== requestedTabId || editorEl.selectionStart !== cursor || editorEl.selectionEnd !== cursor || !editorEl.value.startsWith(prefix)) return;
+            if (l2 && l2.error) {
+              return;
+            }
+
+            const rawExternalSpans = l2 && Array.isArray(l2.spans) ? l2.spans : [];
+            const externalSpans = rawExternalSpans.filter((sp) => {
+              if (!sp || typeof sp !== 'object') return false;
+              if (typeof sp.start === 'number' && typeof sp.end === 'number') {
+                return sp.end <= sepStart || sp.start >= sepEnd;
+              }
+              if (typeof sp.text === 'string' && sp.text.includes(sep)) return false;
+              return true;
+            });
+
+            const customEntries = typeof window.localStorage !== 'undefined'
+              ? window.PiiMasker.loadDictionary(window.localStorage)
+              : [];
+            const secretPlaceholder = typeof t === 'function' ? t('piiSecretRemovedToken') : '[Secret removed]';
+            const res = window.PiiMasker.maskText(combined, {
+              customEntries,
+              enabledCategories,
+              externalSpans,
+              secretPlaceholder
+            });
+
+            if (res && res.hitCount > 0) {
+              if (!settings || settings.confirmMode !== 'auto') {
+                return;
+              }
+              const splitIdx = res.maskedText.indexOf(sep);
+              if (splitIdx === -1) {
+                return;
+              }
+              sendPrefix = res.maskedText.slice(0, splitIdx);
+              sendSuffix = res.maskedText.slice(splitIdx + sep.length);
+              piiMappings = Array.isArray(res.mappings) && res.mappings.length > 0 ? res.mappings : null;
+            } else {
+              sendPrefix = prefixTail;
+              sendSuffix = suffixHead;
+            }
+          }
+        }
+      } catch (_) {
+        return;
+      }
+
+      if (reqId !== currentAutocompleteReqId || isComposing || isPreviewMode || !config.autocomplete.enabled) return;
+      if (activeTabId !== requestedTabId || editorEl.selectionStart !== cursor || editorEl.selectionEnd !== cursor || !editorEl.value.startsWith(prefix)) return;
+
+      pendingAutocomplete = { prefix, tabId: requestedTabId, piiMappings };
 
       if (config.autocomplete.enabled) setPredictStatus('busy');
 
       if (window.backend && window.backend.autocompleteAsync) {
-        window.backend.autocompleteAsync(reqId, prefix, suffix, JSON.stringify(config.autocomplete));
+        window.backend.autocompleteAsync(reqId, sendPrefix, sendSuffix, JSON.stringify(config.autocomplete));
       }
     }, delay);
   }
@@ -6675,7 +6781,13 @@
       return;
     }
 
-    renderGhostText(asked.prefix, suggestion);
+    let restoredSuggestion = suggestion;
+    if (Array.isArray(asked.piiMappings) && asked.piiMappings.length > 0 &&
+        window.PiiMasker && typeof window.PiiMasker.unmaskText === 'function') {
+      restoredSuggestion = window.PiiMasker.unmaskText(suggestion, asked.piiMappings);
+    }
+
+    renderGhostText(asked.prefix, restoredSuggestion);
   };
 
   // --- LLM tasks: one engine for "send a prompt, swap an in-note anchor for the answer" (ask bar, Auto Selector) ---
