@@ -87,7 +87,7 @@
   function isLocal(baseUrl) {
     const raw = String(baseUrl == null ? '' : baseUrl).trim();
     if (!raw) return true; // nothing configured falls back to the local default
-    if (/^syki-(?:lite|ghost|decision):\/\//i.test(raw)) return true;
+    if (/^syki-(?:lite|diagram|ghost|decision):\/\//i.test(raw)) return true;
     const p = parseBase(baseUrl);
     if (!p) return false;
     const host = p.host;
