@@ -17291,69 +17291,212 @@ OUTPUT FORMAT:
     }
   }
 
+  function createHeaderOverflowDivider() {
+    const div = document.createElement('div');
+    div.className = 'menu-divider';
+    div.setAttribute('role', 'separator');
+    return div;
+  }
+
+  function createHeaderOverflowToolItem(srcBtn) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'menu-item overflow-menu-item';
+    const isToggle = srcBtn.hasAttribute('aria-pressed');
+    const isPressed = srcBtn.getAttribute('aria-pressed') === 'true';
+    item.setAttribute('role', isToggle ? 'menuitemcheckbox' : 'menuitem');
+    item.setAttribute('data-source-id', srcBtn.id);
+    if (srcBtn.classList.contains('active') || isPressed) {
+      item.classList.add('active');
+    }
+    if (isToggle) {
+      item.setAttribute('aria-checked', isPressed ? 'true' : 'false');
+    }
+    const svg = srcBtn.querySelector('svg');
+    if (svg) {
+      const iconClone = svg.cloneNode(true);
+      iconClone.classList.add('menu-icon');
+      iconClone.setAttribute('aria-hidden', 'true');
+      item.appendChild(iconClone);
+    }
+    const rawTitle = srcBtn.getAttribute('title') || srcBtn.getAttribute('aria-label') || srcBtn.id;
+    const cleanLabel = (window.ChromeLayout && typeof window.ChromeLayout.stripShortcut === 'function')
+      ? window.ChromeLayout.stripShortcut(rawTitle)
+      : rawTitle;
+    const labelSpan = document.createElement('span');
+    labelSpan.className = 'menu-label overflow-menu-label';
+    labelSpan.textContent = cleanLabel || srcBtn.id;
+    item.appendChild(labelSpan);
+
+    const shortcut = (window.ChromeLayout && typeof window.ChromeLayout.extractShortcut === 'function')
+      ? window.ChromeLayout.extractShortcut(rawTitle)
+      : '';
+    if (shortcut) {
+      const scSpan = document.createElement('span');
+      scSpan.className = 'overflow-menu-shortcut';
+      scSpan.setAttribute('aria-hidden', 'true');
+      scSpan.textContent = shortcut;
+      item.appendChild(scSpan);
+    }
+
+    if (srcBtn.id === 'btn-help' && helpUpdateBadge && !helpUpdateBadge.classList.contains('hidden')) {
+      const dot = document.createElement('span');
+      dot.className = 'overflow-update-badge';
+      dot.setAttribute('aria-hidden', 'true');
+      if (helpUpdateBadge.title) dot.title = helpUpdateBadge.title;
+      item.appendChild(dot);
+    }
+
+    item.onclick = (e) => {
+      e.stopPropagation();
+      closeHeaderOverflowMenu(false);
+      srcBtn.click();
+    };
+    return item;
+  }
+
+  function createHeaderOverflowUtilityItem({ actionId, iconSvg, label, shortcut, onClick }) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'menu-item overflow-menu-item overflow-menu-utility-item';
+    item.setAttribute('role', 'menuitem');
+    item.setAttribute('data-overflow-action', actionId);
+    if (iconSvg) {
+      item.insertAdjacentHTML('beforeend', iconSvg);
+    }
+    const labelSpan = document.createElement('span');
+    labelSpan.className = 'menu-label overflow-menu-label';
+    labelSpan.textContent = label;
+    item.appendChild(labelSpan);
+    if (shortcut) {
+      const scSpan = document.createElement('span');
+      scSpan.className = 'overflow-menu-shortcut';
+      scSpan.setAttribute('aria-hidden', 'true');
+      scSpan.textContent = shortcut;
+      item.appendChild(scSpan);
+    }
+    item.onclick = (e) => {
+      e.stopPropagation();
+      closeHeaderOverflowMenu(false);
+      onClick();
+    };
+    return item;
+  }
+
+  async function openCustomizeToolbarSettings() {
+    await openSettings('general');
+    const layoutDetailsEl = getLayoutDetailsEl();
+    const section = layoutDetailsEl && layoutDetailsEl.closest ? layoutDetailsEl.closest('details.settings-section') : null;
+    if (section) {
+      section.open = true;
+    }
+    renderLayoutEditors();
+    const target = section || layoutDetailsEl;
+    if (target && typeof target.scrollIntoView === 'function') {
+      const scrollNow = () => {
+        try {
+          target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        } catch (_) {
+          target.scrollIntoView();
+        }
+      };
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(scrollNow);
+      } else {
+        scrollNow();
+      }
+    }
+  }
+
   function populateHeaderOverflowMenu() {
     if (!headerOverflowMenu) return [];
-    const overflowed = (window.ChromeLayout && typeof window.ChromeLayout.getOverflowedToolbarButtons === 'function')
+    const overflowedRaw = (window.ChromeLayout && typeof window.ChromeLayout.getOverflowedToolbarButtons === 'function')
       ? window.ChromeLayout.getOverflowedToolbarButtons(document)
       : [];
-    headerOverflowMenu.innerHTML = '';
-    const created = [];
-    overflowed.forEach((srcBtn) => {
-      if (!srcBtn || srcBtn.classList.contains('hidden') || srcBtn.classList.contains('layout-hidden')) return;
-      const item = document.createElement('button');
-      item.type = 'button';
-      item.className = 'menu-item overflow-menu-item';
-      const isToggle = srcBtn.hasAttribute('aria-pressed');
-      const isPressed = srcBtn.getAttribute('aria-pressed') === 'true';
-      item.setAttribute('role', isToggle ? 'menuitemcheckbox' : 'menuitem');
-      item.setAttribute('data-source-id', srcBtn.id);
-      if (srcBtn.classList.contains('active') || isPressed) {
-        item.classList.add('active');
-      }
-      if (isToggle) {
-        item.setAttribute('aria-checked', isPressed ? 'true' : 'false');
-      }
-      const svg = srcBtn.querySelector('svg');
-      if (svg) {
-        const iconClone = svg.cloneNode(true);
-        iconClone.classList.add('menu-icon');
-        iconClone.setAttribute('aria-hidden', 'true');
-        item.appendChild(iconClone);
-      }
-      const rawTitle = srcBtn.getAttribute('title') || srcBtn.getAttribute('aria-label') || srcBtn.id;
-      const cleanLabel = (window.ChromeLayout && typeof window.ChromeLayout.stripShortcut === 'function')
-        ? window.ChromeLayout.stripShortcut(rawTitle)
-        : rawTitle;
-      const labelSpan = document.createElement('span');
-      labelSpan.className = 'menu-label overflow-menu-label';
-      labelSpan.textContent = cleanLabel || srcBtn.id;
-      item.appendChild(labelSpan);
-
-      if (srcBtn.id === 'btn-help' && helpUpdateBadge && !helpUpdateBadge.classList.contains('hidden')) {
-        const dot = document.createElement('span');
-        dot.className = 'overflow-update-badge';
-        dot.setAttribute('aria-hidden', 'true');
-        if (helpUpdateBadge.title) dot.title = helpUpdateBadge.title;
-        item.appendChild(dot);
-      }
-
-      item.onclick = (e) => {
-        e.stopPropagation();
-        closeHeaderOverflowMenu(false);
-        srcBtn.click();
-      };
-      headerOverflowMenu.appendChild(item);
-      created.push(item);
+    const layoutHiddenRaw = (window.ChromeLayout && typeof window.ChromeLayout.getLayoutHiddenToolbarButtons === 'function')
+      ? window.ChromeLayout.getLayoutHiddenToolbarButtons(document)
+      : [];
+    const seenIds = new Set();
+    const overflowed = [];
+    overflowedRaw.forEach((srcBtn) => {
+      if (!srcBtn || !srcBtn.id || srcBtn.classList.contains('hidden') || srcBtn.classList.contains('layout-hidden')) return;
+      if (seenIds.has(srcBtn.id)) return;
+      seenIds.add(srcBtn.id);
+      overflowed.push(srcBtn);
     });
+    const layoutHidden = [];
+    layoutHiddenRaw.forEach((srcBtn) => {
+      if (!srcBtn || !srcBtn.id || srcBtn.classList.contains('hidden') || !srcBtn.classList.contains('layout-hidden')) return;
+      if (seenIds.has(srcBtn.id)) return;
+      seenIds.add(srcBtn.id);
+      layoutHidden.push(srcBtn);
+    });
+
+    headerOverflowMenu.innerHTML = '';
+    if (!overflowed.length && !layoutHidden.length) return [];
+
+    const created = [];
+    if (overflowed.length) {
+      overflowed.forEach((srcBtn) => {
+        const item = createHeaderOverflowToolItem(srcBtn);
+        headerOverflowMenu.appendChild(item);
+        created.push(item);
+      });
+    }
+
+    if (overflowed.length && layoutHidden.length) {
+      headerOverflowMenu.appendChild(createHeaderOverflowDivider());
+    }
+
+    if (layoutHidden.length) {
+      const heading = document.createElement('div');
+      heading.className = 'overflow-menu-section-label';
+      heading.setAttribute('role', 'presentation');
+      heading.textContent = t('headerOverflowHiddenSection');
+      headerOverflowMenu.appendChild(heading);
+
+      layoutHidden.forEach((srcBtn) => {
+        const item = createHeaderOverflowToolItem(srcBtn);
+        headerOverflowMenu.appendChild(item);
+        created.push(item);
+      });
+    }
+
+    headerOverflowMenu.appendChild(createHeaderOverflowDivider());
+
+    const quickPickSc = getShortcutDisplay('quickPick', isMac ? 'Cmd+Shift+P' : 'Ctrl+Shift+P');
+    const cmdPaletteItem = createHeaderOverflowUtilityItem({
+      actionId: 'command-palette',
+      iconSvg: '<svg class="menu-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z"></path></svg>',
+      label: t('headerOverflowCommandPalette'),
+      shortcut: quickPickSc,
+      onClick: () => openQuickPick()
+    });
+    headerOverflowMenu.appendChild(cmdPaletteItem);
+    created.push(cmdPaletteItem);
+
+    const customizeItem = createHeaderOverflowUtilityItem({
+      actionId: 'customize-toolbar',
+      iconSvg: '<svg class="menu-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"></line><circle cx="9" cy="6" r="2"></circle><line x1="4" y1="12" x2="20" y2="12"></line><circle cx="15" cy="12" r="2"></circle><line x1="4" y1="18" x2="20" y2="18"></line><circle cx="11" cy="18" r="2"></circle></svg>',
+      label: t('headerOverflowCustomizeToolbar'),
+      shortcut: '',
+      onClick: () => { openCustomizeToolbarSettings(); }
+    });
+    headerOverflowMenu.appendChild(customizeItem);
+    created.push(customizeItem);
+
     return created;
   }
 
   function recomputeHeaderOverflow() {
     if (!window.ChromeLayout || typeof window.ChromeLayout.recomputeToolbarOverflow !== 'function') return [];
     const overflowed = window.ChromeLayout.recomputeToolbarOverflow(document);
+    const layoutHidden = (typeof window.ChromeLayout.getLayoutHiddenToolbarButtons === 'function')
+      ? window.ChromeLayout.getLayoutHiddenToolbarButtons(document)
+      : [];
     syncHeaderOverflowUpdateBadge();
     if (isHeaderOverflowOpen()) {
-      if (!overflowed.length) {
+      if (!overflowed.length && !layoutHidden.length) {
         closeHeaderOverflowMenu(false);
       } else {
         populateHeaderOverflowMenu();

@@ -418,6 +418,10 @@ body.zen-mode #secondary-pane-header:not(:focus-within):not([data-pin]) {
     color: CanvasText;
   }
 
+  .chrome-overflow-popover .menu-divider {
+    background: CanvasText;
+  }
+
   /* A pressed toggle, the chosen chip, the mode you are in: a ring in the highlight colour, inside the control. (Not the swap of the highlight
      fill and its text: a chip has children with a fill of their own, which forced colours make the window colour, and the text the swap
      gives them is then the colour of that fill.) */
@@ -697,7 +701,9 @@ body.high-contrast #header-overflow-menu {
   color: var(--text-main);
 }
 
-body.high-contrast #header-overflow-menu .overflow-menu-item {
+body.high-contrast #header-overflow-menu .overflow-menu-item,
+body.high-contrast #header-overflow-menu .overflow-menu-section-label,
+body.high-contrast #header-overflow-menu .overflow-menu-shortcut {
   color: var(--text-main);
 }
 
@@ -761,7 +767,9 @@ body.high-contrast .btn-primary:hover {
     color: var(--text-main);
   }
 
-  #header-overflow-menu .overflow-menu-item {
+  #header-overflow-menu .overflow-menu-item,
+  #header-overflow-menu .overflow-menu-section-label,
+  #header-overflow-menu .overflow-menu-shortcut {
     color: var(--text-main);
   }
 
