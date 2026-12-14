@@ -180,6 +180,9 @@ function createHarness(opts = {}) {
     set contextMenuTargetTabId(v) { contextMenuTargetTabId = v; },
     editorEl,
     editorSecondary,
+    previewPane: null,
+    secondaryPreviewPane: null,
+    flushActiveImageDrawings() {},
     pendingLLMRequests,
     rpcAutoSaveTimers,
     tabUndoHistory: {
