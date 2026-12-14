@@ -5542,9 +5542,22 @@ body.high-contrast .quick-pick-item.active .quick-pick-item-desc {
   font-weight: 400;
   opacity: 0.9;
 }
+#stat-recording .rec-warn {
+  font-weight: 500;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-left: 6px;
+  border-left: 1px solid var(--veil-45);
+}
 #stat-recording .rec-label:empty,
-#stat-recording .rec-mode:empty {
+#stat-recording .rec-mode:empty,
+#stat-recording .rec-warn:empty {
   display: none;
+}
+#stat-recording.is-warning::before {
+  background: var(--amber-40);
 }
 #stat-recording .rec-split,
 #stat-recording .rec-stop {

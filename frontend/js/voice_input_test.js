@@ -1213,6 +1213,235 @@ function rescueAnchor(id) {
     console.log('PASS: A11y.announce fires on start, split, stop, and abort without firing on 1s timer ticks.');
   }
 
+  // 12. Shared pre-flight speech check blocks unconfigured dictation, meeting, and BarVoice before opening any audio device.
+  {
+    const BarVoice = require('./bar_voice.js');
+    // Direct checkSpeechPreflight assertions
+    const cloudUnconfigured = await VI.checkSpeechPreflight(
+      VI.resolveVoiceConfig({ voice: { engine: 'gemini', apiKey: '' } }),
+      { getSpeechStatus: () => JSON.stringify({ available: false, local: { ready: false } }) }
+    );
+    assert.strictEqual(cloudUnconfigured.ready, false);
+    assert.strictEqual(cloudUnconfigured.kind, 'cloud');
+
+    const localUnconfigured = await VI.checkSpeechPreflight(
+      { engine: 'whisper-local', whisper: { cloudFallback: false }, apiKey: '', baseUrl: 'https://generativelanguage.googleapis.com' },
+      { getSpeechStatus: () => JSON.stringify({ available: false, local: { ready: false, reason: 'model missing' } }) }
+    );
+    assert.strictEqual(localUnconfigured.ready, false);
+    assert.strictEqual(localUnconfigured.kind, 'local');
+
+    const localReady = await VI.checkSpeechPreflight(
+      { engine: 'whisper-local', whisper: { cloudFallback: false }, apiKey: '', baseUrl: 'https://generativelanguage.googleapis.com' },
+      { getSpeechStatus: () => JSON.stringify({ available: true, local: { ready: true } }) }
+    );
+    assert.strictEqual(localReady.ready, true);
+
+    const cloudReady = await VI.checkSpeechPreflight(
+      VI.resolveVoiceConfig({ voice: { apiKey: 'AIza-test-key' } }),
+      { getSpeechStatus: () => JSON.stringify({ available: false, local: { ready: false } }) }
+    );
+    assert.strictEqual(cloudReady.ready, true);
+
+    // VoiceInput.start never calls getUserMedia when unconfigured and shows inline setup banner
+    const banners = [];
+    let micCalls = 0;
+    makeBridge({
+      getConfig: () => ({ voice: { includeSystemAudio: false, apiKey: '' } }),
+      showVoiceBanner: (opts) => banners.push(opts),
+      hideVoiceBanner: () => {}
+    });
+    global.backend = {
+      getSpeechStatus: () => Promise.resolve(JSON.stringify({ available: false, local: { ready: false } }))
+    };
+    setNavigator({ mediaDevices: { getUserMedia: () => { micCalls++; return Promise.resolve({ getTracks: () => [{ stop() {} }] }); } } });
+    global.MediaRecorder = function () {};
+    await VI.start();
+    assert.strictEqual(micCalls, 0, 'getUserMedia must never be called when speech setup is incomplete');
+    assert.strictEqual(banners.length, 1, 'inline setup banner shown');
+    assert.strictEqual(banners[0].kind, 'setup');
+    assert.strictEqual(banners[0].showInstallLocal, true);
+    assert.strictEqual(banners[0].showSettings, true);
+
+    // BarVoice.start never calls getUserMedia when unconfigured and invokes onSetupNeeded
+    let barMicCalls = 0;
+    const barSetupEvents = [];
+    const makeEl = () => ({
+      className: '', textContent: '', innerHTML: '', title: '', disabled: false,
+      attrs: {}, classes: new Set(),
+      setAttribute(k, v) { this.attrs[k] = v; },
+      addEventListener() {},
+      insertBefore() {},
+      classList: {
+        add(c) { this._s.add(c); },
+        remove(c) { this._s.delete(c); },
+        toggle(c, f) { if (f === undefined) { if (this._s.has(c)) this._s.delete(c); else this._s.add(c); } else if (f) this._s.add(c); else this._s.delete(c); },
+        contains(c) { return this._s.has(c); }
+      }
+    });
+    const makeTrackedEl = () => { const el = makeEl(); el.classList._s = el.classes; return el; };
+    const fakeDoc = { createElement: () => makeTrackedEl() };
+    const barRow = makeTrackedEl();
+    barRow.parentNode = makeTrackedEl();
+    const bv = BarVoice.create({
+      document: fakeDoc,
+      window: global,
+      navigator: { mediaDevices: { getUserMedia: () => { barMicCalls++; return Promise.resolve({ getTracks: () => [] }); } } },
+      VoiceInput: global.VoiceInput,
+      MediaRecorder: function () {},
+      getConfig: () => ({ voice: { apiKey: '' } }),
+      getBackend: () => ({
+        transcribeAudioAsync: () => Promise.resolve(),
+        getSpeechStatus: () => Promise.resolve(JSON.stringify({ available: false, local: { ready: false } }))
+      }),
+      t: (k) => 'T:' + k,
+      onSetupNeeded: (pf) => barSetupEvents.push(pf)
+    });
+    bv.attach('ask', { input: makeTrackedEl(), row: barRow, send: makeTrackedEl() });
+    bv.toggle('ask');
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(barMicCalls, 0, 'BarVoice must never call getUserMedia when unconfigured');
+    assert.strictEqual(barSetupEvents.length, 1, 'BarVoice triggers onSetupNeeded');
+    assert.strictEqual(barSetupEvents[0].ready, false);
+    console.log('PASS: shared pre-flight speech check blocks VoiceInput and BarVoice before opening audio devices.');
+  }
+
+  // 13. Meeting no-mic warning persists inside #stat-recording and inline banner; failure shows Check audio devices banner.
+  {
+    const parts = {};
+    const part = (sel) => parts[sel] || (parts[sel] = { textContent: '', title: '', attrs: {}, listeners: {}, setAttribute(k, v) { this.attrs[k] = v; }, addEventListener(t, fn) { (this.listeners[t] = this.listeners[t] || []).push(fn); } });
+    const host = {
+      classes: new Set(['hidden']), title: '', attrs: {}, listeners: {}, recWired: false,
+      classList: {
+        add: (c) => host.classes.add(c),
+        remove: (c) => host.classes.delete(c),
+        toggle: (c, f) => { if (f) host.classes.add(c); else host.classes.delete(c); },
+        contains: (c) => host.classes.has(c)
+      },
+      setAttribute: (k, v) => { host.attrs[k] = v; },
+      addEventListener: (type, fn) => { (host.listeners[type] = host.listeners[type] || []).push(fn); },
+      querySelector: (sel) => part(sel),
+      part
+    };
+    const realGet = global.document.getElementById;
+    global.document.getElementById = (id) => (id === 'stat-recording' ? host : null);
+    const banners = [];
+    const hiddenBanners = [];
+    makeBridge({
+      getConfig: () => ({ voice: { includeSystemAudio: true, apiKey: 'AIza-key' } }),
+      showVoiceBanner: (o) => banners.push(o),
+      hideVoiceBanner: (k) => hiddenBanners.push(k)
+    });
+    global.backend = {
+      getSpeechStatus: () => Promise.resolve(JSON.stringify({ available: true, local: { ready: true } })),
+      startMeetingRecording: () => Promise.resolve({ loopback: true, microphone: false, loopbackError: '', microphoneError: 'no mic' }),
+      abortMeetingRecording: () => {}
+    };
+    await VI.start();
+    assert.strictEqual(host.classes.has('hidden'), false);
+    assert.strictEqual(host.classes.has('is-warning'), true, 'recording bar marks warning state');
+    assert.strictEqual(host.part('.rec-warn').textContent, 'T:voiceMeetingNoMic', 'voiceMeetingNoMic is surfaced inside recording indicator');
+    assert.strictEqual(banners.at(-1).kind, 'meeting-no-mic', 'inline meeting-no-mic banner shown');
+    global.VoiceInput.abort();
+    assert.strictEqual(host.classes.has('is-warning'), false, 'warning state cleared on abort');
+    assert.strictEqual(host.part('.rec-warn').textContent, '', 'warning text cleared on abort');
+    assert.ok(hiddenBanners.includes('meeting-no-mic'), 'inline meeting-no-mic banner hidden on abort');
+
+    // Both WASAPI streams fail -> error banner with Check audio devices, stays idle
+    global.backend.startMeetingRecording = () => Promise.reject(new Error('WASAPI audio capture failed'));
+    await VI.start();
+    assert.strictEqual(global.VoiceInput.isRecording(), false);
+    assert.strictEqual(banners.at(-1).kind, 'meeting-error');
+    assert.strictEqual(banners.at(-1).showCheckAudio, true);
+    global.document.getElementById = realGet;
+    console.log('PASS: meeting no-mic warning persists in recording bar and total WASAPI failure shows Check audio devices banner.');
+  }
+
+  // 14. Failed transcription displays floating rescue pill (Retry/Save audio/Discard/Voice Settings) and Voice Settings toast action.
+  {
+    const realCreate = global.document.createElement;
+    const realBody = global.document.body;
+    const appended = [];
+    const makeNode = (tag) => {
+      const node = {
+        tag, id: '', className: '', textContent: '', type: '', attrs: {}, children: [], listeners: {}, parentNode: null,
+        setAttribute(k, v) { this.attrs[k] = v; },
+        addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
+        appendChild(child) { child.parentNode = this; this.children.push(child); return child; },
+        removeChild(child) { child.parentNode = null; this.children = this.children.filter((c) => c !== child); }
+      };
+      return node;
+    };
+    global.document.createElement = (tag) => makeNode(tag);
+    global.document.body = {
+      appendChild(el) { el.parentNode = this; appended.push(el); return el; },
+      removeChild(el) { el.parentNode = null; const i = appended.indexOf(el); if (i >= 0) appended.splice(i, 1); }
+    };
+
+    const toastCalls = [];
+    let settingsOpened = 0;
+    const retried = [];
+    makeBridge({
+      getConfig: () => ({ voice: { includeSystemAudio: false, apiKey: 'AIza-key' } }),
+      showMessage: (text, ms, opts) => toastCalls.push({ text, ms, opts }),
+      openVoiceSettings: () => { settingsOpened++; }
+    });
+    class RescueRecorder {
+      constructor() { this.state = 'inactive'; this.mimeType = 'audio/webm'; }
+      start() { this.state = 'recording'; }
+      stop() { this.state = 'inactive'; if (this.onstop) this.onstop(); }
+      static isTypeSupported() { return true; }
+    }
+    global.MediaRecorder = RescueRecorder;
+    global.Blob = function (parts, opts) { this.parts = parts; this.type = opts && opts.type; };
+    global.FileReader = function () {
+      this.readAsDataURL = () => {
+        this.result = 'data:audio/webm;base64,AAAA';
+        if (this.onload) this.onload();
+      };
+    };
+    let lastReqId = '';
+    global.backend = {
+      getSpeechStatus: () => Promise.resolve(JSON.stringify({ available: true, local: { ready: true } })),
+      transcribeAudioAsync: (reqId) => { lastReqId = reqId; return Promise.resolve(); },
+      retryVoiceCacheAsync: (reqId, path) => { retried.push([reqId, path]); return Promise.resolve(); }
+    };
+    setNavigator({ mediaDevices: { getUserMedia: () => Promise.resolve({ getTracks: () => [{ stop() {} }] }) } });
+
+    await VI.start();
+    global.VoiceInput.toggle();
+    await tick();
+    global.__onVoiceResult(lastReqId, '', 'network timeout', 'C:/cache/rec.wav', '');
+
+    const pill = appended.find((el) => el.id === 'voice-rescue-pill');
+    assert.ok(pill, 'floating rescue pill is mounted on transcription failure');
+    const buttons = pill.children[1].children;
+    assert.deepStrictEqual(
+      buttons.slice(0, 4).map((b) => b.textContent),
+      ['T:voiceRescueRetry', 'T:voiceRescueKeep', 'T:voiceRescueDiscard', 'T:voiceOpenSettings'],
+      'rescue pill offers Retry, Save audio, Discard, and Voice Settings buttons'
+    );
+    const failToast = toastCalls.find((c) => c.text === 'T:voiceTranscribeFailed');
+    assert.ok(failToast && failToast.opts && failToast.opts.action, 'voiceTranscribeFailed toast carries Voice Settings action');
+    assert.strictEqual(failToast.opts.action.label, 'T:voiceOpenSettings');
+    failToast.opts.action.onClick();
+    assert.strictEqual(settingsOpened, 1, 'toast Voice Settings action opens voice settings');
+
+    // Click Voice Settings in pill
+    buttons[3].listeners.click[0]({ stopPropagation() {} });
+    assert.strictEqual(settingsOpened, 2);
+
+    // Click Retry in pill -> calls retryVoiceCacheAsync and removes pill
+    buttons[0].listeners.click[0]({ stopPropagation() {} });
+    assert.strictEqual(retried.length, 1, 'clicking Retry in floating pill retries cached audio');
+    assert.strictEqual(retried[0][1], 'C:/cache/rec.wav');
+    assert.strictEqual(appended.find((el) => el.id === 'voice-rescue-pill'), undefined, 'pill hides after retry');
+
+    global.document.createElement = realCreate;
+    global.document.body = realBody;
+    console.log('PASS: failed transcription shows floating rescue pill and Voice Settings toast action.');
+  }
+
   restore();
 })().then(() => {
   console.log('voice_input_test.js: all assertions passed');
