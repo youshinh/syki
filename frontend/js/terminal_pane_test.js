@@ -1356,6 +1356,204 @@ function makeMockEnv() {
     console.log('PASS: syncHarnessContextMenuItems gates all 7 agent items and collapses orphaned dividers');
   }
 
+  // Test: launcher exposes group labels, aria-pressed states, folder focus restoration, and session-specific Resume aria-labels
+  {
+    const env = makeMockEnv();
+    const origCreate = env.doc.createElement;
+    env.doc.activeElement = env.doc.body;
+    let initialFocusCalls = 0;
+    env.doc.createElement = (tag) => {
+      const el = origCreate(tag);
+      el.focusCalls = 0;
+      el.focus = () => {
+        el.focusCalls++;
+        env.doc.activeElement = el;
+      };
+      return el;
+    };
+    const backend = {
+      ptySuggestDirs: async () => JSON.stringify([
+        { path: '/repo/alpha', label: 'alpha', reason: 'workspace' },
+        { path: '/repo/beta', label: 'beta', reason: 'recent' }
+      ]),
+      ptyHistory: async () => JSON.stringify([
+        { id: 'cc-1', preset: 'cc', dir: '/repo/syki-sok', label: 'auth-fix', status: 'closed' },
+        { id: 'codex-2', preset: 'codex', dir: '', label: '', status: 'dormant' }
+      ])
+    };
+    const ctrl = TP.createController({ doc: env.doc, win: env.win, backend });
+    await ctrl.openPane(env.root);
+
+    const launcherEl = env.root.children.find((c) => c.className && c.className.includes('agent-launcher'));
+    assert.ok(launcherEl, 'launcher element should be mounted');
+    const card = launcherEl.children[0];
+    const cliLabel = card.children.find((c) => c.id === 'agent-launcher-cli-label');
+    const cliRow = card.children.find((c) => c.className === 'agent-preset-grid');
+    assert.ok(cliLabel, 'cliLabel should have stable id');
+    assert.strictEqual(cliRow._attrs.role, 'group');
+    assert.strictEqual(cliRow._attrs['aria-labelledby'], cliLabel.id);
+
+    const presetBtns = cliRow.children;
+    assert.strictEqual(presetBtns.length, TP.DEFAULT_PRESETS.length);
+    assert.strictEqual(presetBtns.filter((b) => b._attrs['aria-pressed'] === 'true').length, 1);
+    assert.strictEqual(presetBtns.filter((b) => b._attrs['aria-pressed'] === 'false').length, presetBtns.length - 1);
+    const nextPresetIdx = presetBtns[0]._attrs['aria-pressed'] === 'true' ? 1 : 0;
+    presetBtns[nextPresetIdx].onclick();
+    assert.strictEqual(presetBtns[nextPresetIdx]._attrs['aria-pressed'], 'true');
+    for (let i = 0; i < presetBtns.length; i++) {
+      if (i !== nextPresetIdx) {
+        assert.strictEqual(presetBtns[i]._attrs['aria-pressed'], 'false');
+      }
+    }
+
+    const dirLabel = card.children.find((c) => c.id === 'agent-launcher-dir-label');
+    const dirList = card.children.find((c) => c.className === 'agent-dir-list');
+    assert.ok(dirLabel, 'dirLabel should have stable id');
+    assert.strictEqual(dirList._attrs.role, 'group');
+    assert.strictEqual(dirList._attrs['aria-labelledby'], dirLabel.id);
+    assert.strictEqual(dirList.children.length, 2);
+    assert.strictEqual(dirList.children[0]._attrs['aria-pressed'], 'true');
+    assert.strictEqual(dirList.children[1]._attrs['aria-pressed'], 'false');
+    initialFocusCalls = dirList.children.reduce((sum, b) => sum + b.focusCalls, 0);
+    assert.strictEqual(initialFocusCalls, 0, 'initial renderDirs() mount must not steal focus');
+
+    // Clicking second folder option rebuilds list, updates aria-pressed, and restores focus to matching rebuilt button
+    dirList.children[1].onclick();
+    assert.strictEqual(dirList.children.length, 2);
+    assert.strictEqual(dirList.children[0]._attrs['aria-pressed'], 'false');
+    assert.strictEqual(dirList.children[1]._attrs['aria-pressed'], 'true');
+    assert.strictEqual(dirList.children[1].focusCalls, 1, 'rebuilt selected folder button must receive focus');
+    assert.strictEqual(env.doc.activeElement, dirList.children[1]);
+
+    const histList = card.children.find((c) => c.className === 'agent-history-list');
+    assert.ok(histList && histList.children.length === 2);
+    const resumeBtnWithDir = histList.children[0].children[2];
+    const resumeBtnWithoutDir = histList.children[1].children[2];
+    assert.strictEqual(resumeBtnWithDir.textContent, 'Resume');
+    assert.strictEqual(resumeBtnWithDir._attrs['aria-label'], 'Resume #cc-1 @auth-fix (syki-sok)');
+    assert.strictEqual(resumeBtnWithoutDir.textContent, 'Resume');
+    assert.strictEqual(resumeBtnWithoutDir._attrs['aria-label'], 'Resume #codex-2');
+
+    passed++;
+    console.log('PASS: launcher sets group labels, aria-pressed, folder focus restoration, and session-specific Resume aria-labels');
+  }
+
+  // Test: fallback PTY approval dialog wires aria-labelledby, A11y.registerDialog, Tab trap, and opener focus return
+  {
+    const env = makeMockEnv();
+    const origCreate = env.doc.createElement;
+    env.doc.createElement = (tag) => {
+      const el = origCreate(tag);
+      el.isConnected = true;
+      el.getBoundingClientRect = () => ({ width: 80, height: 28 });
+      el.focus = () => { env.doc.activeElement = el; };
+      return el;
+    };
+    const keyListeners = [];
+    env.win.addEventListener = (type, fn, capture) => {
+      if (type === 'keydown') keyListeners.push({ fn, capture });
+    };
+    env.win.removeEventListener = (type, fn, capture) => {
+      for (let i = keyListeners.length - 1; i >= 0; i--) {
+        if (keyListeners[i].fn === fn && keyListeners[i].capture === capture) keyListeners.splice(i, 1);
+      }
+    };
+    const registered = [];
+    const A11y = require('./a11y.js');
+    env.win.A11y = {
+      nextTrapIndex: A11y.nextTrapIndex,
+      registerDialog: (backdrop, opts) => {
+        registered.push({ backdrop, opts });
+        if (opts && opts.initialFocus && typeof opts.initialFocus.focus === 'function') {
+          opts.initialFocus.focus();
+        }
+      }
+    };
+    const openerBtn = env.doc.createElement('button');
+    env.doc.activeElement = openerBtn;
+
+    const backend = {
+      approvePty: async () => true,
+      ptyStartWithOptions: async () => {
+        throw new Error('PTY denied by policy (Ask): PTY creation requires explicit user approval');
+      }
+    };
+    const ctrl = TP.createController({ doc: env.doc, win: env.win, backend, getLanguage: () => 'en' });
+    await ctrl.openPane(env.root, { skipLauncher: true });
+
+    const p1 = ctrl.startSession('shell', '/repo').catch(() => 'cancelled');
+    await new Promise((r) => setTimeout(r, 0));
+    const modal1 = env.doc.body.children.find((el) => el._attrs['data-terminal-approve-modal'] === 'true');
+    assert.ok(modal1);
+    const card1 = modal1.children[0];
+    const msgEl1 = card1.children[0].children[0];
+    const btnCancel1 = card1.children[1].children[0];
+    const btnAllow1 = card1.children[1].children[1];
+    assert.ok(msgEl1.id, 'approval dialog message must have an id');
+    assert.strictEqual(card1._attrs['aria-labelledby'], msgEl1.id);
+    assert.strictEqual(registered.length, 1);
+    assert.strictEqual(registered[0].backdrop, modal1);
+    assert.strictEqual(registered[0].opts.opener, openerBtn);
+    assert.strictEqual(registered[0].opts.initialFocus, btnAllow1);
+    assert.strictEqual(env.doc.activeElement, btnAllow1);
+
+    // Tab from btnAllow wraps to btnCancel
+    let prevented = false;
+    keyListeners[0].fn({ key: 'Tab', shiftKey: false, preventDefault: () => { prevented = true; } });
+    assert.strictEqual(prevented, true);
+    assert.strictEqual(env.doc.activeElement, btnCancel1);
+
+    // Forward Tab from btnCancel lets browser move naturally (no preventDefault)
+    prevented = false;
+    keyListeners[0].fn({ key: 'Tab', shiftKey: false, preventDefault: () => { prevented = true; } });
+    assert.strictEqual(prevented, false);
+
+    // Shift+Tab from btnCancel wraps to btnAllow
+    prevented = false;
+    keyListeners[0].fn({ key: 'Tab', shiftKey: true, preventDefault: () => { prevented = true; } });
+    assert.strictEqual(prevented, true);
+    assert.strictEqual(env.doc.activeElement, btnAllow1);
+
+    // Escape closes dialog and restores focus to openerBtn
+    keyListeners[0].fn({ key: 'Escape', preventDefault: () => {} });
+    assert.strictEqual(await p1, 'cancelled');
+    assert.strictEqual(keyListeners.length, 0);
+    assert.strictEqual(env.doc.activeElement, openerBtn);
+
+    // Second dialog without win.A11y: local Tab wrap fallback, distinct msgEl.id, and skip focus restore for disconnected opener
+    delete env.win.A11y;
+    const staleOpener = env.doc.createElement('button');
+    let staleFocusCalls = 0;
+    staleOpener.focus = () => { staleFocusCalls++; env.doc.activeElement = staleOpener; };
+    env.doc.activeElement = staleOpener;
+
+    const p2 = ctrl.startSession('shell', '/repo').catch(() => 'cancelled');
+    await new Promise((r) => setTimeout(r, 0));
+    const modal2 = env.doc.body.children.find((el) => el._attrs['data-terminal-approve-modal'] === 'true');
+    const card2 = modal2.children[0];
+    const msgEl2 = card2.children[0].children[0];
+    const btnCancel2 = card2.children[1].children[0];
+    const btnAllow2 = card2.children[1].children[1];
+    assert.notStrictEqual(msgEl2.id, msgEl1.id, 'each fallback approval dialog should have a unique msgEl id');
+    assert.strictEqual(card2._attrs['aria-labelledby'], msgEl2.id);
+    assert.strictEqual(env.doc.activeElement, btnAllow2);
+
+    // Local Tab wrap without win.A11y
+    keyListeners[0].fn({ key: 'Tab', shiftKey: false, preventDefault: () => {} });
+    assert.strictEqual(env.doc.activeElement, btnCancel2);
+    keyListeners[0].fn({ key: 'Tab', shiftKey: true, preventDefault: () => {} });
+    assert.strictEqual(env.doc.activeElement, btnAllow2);
+
+    // Disconnected opener must not be refocused
+    staleOpener.isConnected = false;
+    btnCancel2.onclick();
+    assert.strictEqual(await p2, 'cancelled');
+    assert.strictEqual(staleFocusCalls, 0, 'disconnected opener must not receive focus on close');
+
+    passed++;
+    console.log('PASS: fallback PTY approval dialog wires aria-labelledby, A11y.registerDialog, Tab wrap, and opener focus return');
+  }
+
   console.log('\n' + passed + ' passed, 0 failed');
 })().catch((e) => {
   console.error(e);
