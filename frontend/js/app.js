@@ -17615,6 +17615,12 @@ OUTPUT FORMAT:
   }
   document.getElementById('ctx-cut').onclick = async () => {
     contextMenu.classList.add('hidden');
+    const drawWrap = contextMenuTargetDrawWrap;
+    contextMenuTargetDrawWrap = null;
+    if (drawWrap && typeof drawWrap._imgDrawCut === 'function') {
+      drawWrap._imgDrawCut();
+      return;
+    }
     const ed = getActiveEditor();
     if (!ed || typeof ed.selectionStart !== 'number' || typeof ed.selectionEnd !== 'number') return;
     const start = ed.selectionStart;

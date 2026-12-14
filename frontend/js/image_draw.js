@@ -922,6 +922,10 @@
         copyCompositePng();
         return true;
       };
+      wrap._imgDrawCut = () => {
+        if (!state.editing) return false;
+        return cutSelectedShape();
+      };
       wrap._imgDrawPaste = () => {
         if (!state.editing) return false;
         const ok = pasteShapeFromClipboard();
@@ -1743,6 +1747,12 @@
           }
           return;
         }
+        if ((e.ctrlKey || e.metaKey) && (keyLower === 'x' || e.code === 'KeyX') && state.selectedId) {
+          e.preventDefault();
+          e.stopPropagation();
+          cutSelectedShape();
+          return;
+        }
         if ((e.ctrlKey || e.metaKey) && (keyLower === 'v' || e.code === 'KeyV') && shapeClipboard) {
           e.preventDefault();
           e.stopPropagation();
@@ -1838,6 +1848,18 @@
         pasteCount = 0;
         if (typeof updateToolbarState === 'function') updateToolbarState();
         if (helpers && typeof helpers.showToast === 'function') helpers.showToast(t('imgDrawShapeCopied'));
+        return true;
+      }
+
+      function cutSelectedShape() {
+        if (!state.selectedId) return false;
+        if (!copySelectedShape()) return false;
+        state.shapes = state.shapes.filter(s => s.id !== state.selectedId);
+        state.selectedId = null;
+        state.history.push(state.shapes);
+        renderSvg();
+        updateToolbarState();
+        scheduleSave(false);
         return true;
       }
 

@@ -2029,11 +2029,17 @@ async function runDomPointermoveTests() {
     btnPasteWrap2.dispatch('click');
     assert.ok(svg2.children.length > countBeforeBtnPaste, 'clicking toolbar paste button inserts copied shape');
 
-    // Right-click context menu hooks (_imgDrawCopy / _imgDrawPaste)
+    // Right-click context menu hooks (_imgDrawCopy / _imgDrawCut / _imgDrawPaste)
     const countBeforeHookPaste = svg2.children.length;
     assert.strictEqual(wrap2._imgDrawCopy(), true, '_imgDrawCopy copies selected shape');
     assert.strictEqual(wrap2._imgDrawPaste(), true, '_imgDrawPaste pastes copied shape');
     assert.ok(svg2.children.length > countBeforeHookPaste, '_imgDrawPaste renders pasted shape');
+
+    const countBeforeCut = svg2.children.length;
+    assert.strictEqual(wrap2._imgDrawCut(), true, '_imgDrawCut removes and copies selected shape');
+    assert.ok(svg2.children.length < countBeforeCut, '_imgDrawCut removes cut shape from canvas');
+    assert.strictEqual(wrap2._imgDrawPaste(), true, '_imgDrawPaste restores cut shape');
+    assert.strictEqual(svg2.children.length, countBeforeCut, 'cut then paste restores shape count');
 
     wrap2.querySelectorAll('button').find(b => b.getAttribute('aria-label') === 'T:imgDrawDone').dispatch('click');
     assert.ok(saved2.length > 0, 'pasted shape persisted on wrap2 exit');
