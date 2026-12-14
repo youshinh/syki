@@ -33,6 +33,18 @@ const SAVE_TAB_NOW_AND_SCHEDULE_SRC = extractSlice(
   '// Explicit Plain Text Export'
 );
 
+const RENDER_AUTOSAVE_STATUS_SRC = extractSlice(
+  APP_SRC,
+  'function renderAutosaveStatus() {',
+  '// The IME Guardian toggle:'
+);
+
+const ASK_TO_SAVE_BEFORE_CLOSING_SRC = extractSlice(
+  APP_SRC,
+  'async function askToSaveBeforeClosing(tab) {',
+  'function isEmptyDefaultScratchTab('
+);
+
 function createSaveHarness(opts = {}) {
   const tabs = (opts.tabs || []).map((tb) => ({ ...tb }));
   let activeTabId = opts.activeTabId != null ? opts.activeTabId : (tabs[0] ? tabs[0].id : null);
@@ -292,6 +304,110 @@ test('handleAutosaveStatusClick routes to recovery and focuses failed tab when s
   // Now no tab has a save failure -> clicking status bar toggles autosave normally
   await h.handleAutosaveStatusClick();
   assert.equal(h.getToggleAutoSaveCalls(), 1);
+});
+
+test('handleAutosaveStatusClick routes conflicted tab to saveTab without toggling autosave and prioritizes failed dirty tabs', async () => {
+  const h = createSaveHarness({
+    tabs: [
+      { id: 1, title: 'clean.md', path: 'C:\\notes\\clean.md', content: 'ok', encoding: 'UTF-8', isDirty: false, diskConflict: false },
+      { id: 2, title: 'conflict.md', path: 'C:\\notes\\conflict.md', content: 'mine', encoding: 'UTF-8', isDirty: true, diskConflict: true },
+    ],
+    activeTabId: 1,
+  });
+
+  await h.handleAutosaveStatusClick();
+  assert.equal(h.getToggleAutoSaveCalls(), 0, 'must not toggle global autosave while conflict exists');
+  assert.deepEqual(h.selectedTabs, [2], 'must focus the conflicted tab');
+  assert.equal(h.saveTabCalls.length, 1);
+  assert.deepEqual(h.saveTabCalls[0], { tabId: 2, forceSaveAs: false, auto: false });
+
+  // When both failed dirty tab and conflicted tab exist, failed dirty tab takes precedence
+  const hBoth = createSaveHarness({
+    tabs: [
+      { id: 1, title: 'conflict.md', path: 'C:\\notes\\conflict.md', content: 'mine', encoding: 'UTF-8', isDirty: true, diskConflict: true },
+      { id: 2, title: 'failed.md', path: 'C:\\notes\\failed.md', content: 'err', encoding: 'UTF-8', isDirty: true, saveFailed: true, saveError: '[io] err' },
+    ],
+    activeTabId: 1,
+    confirmDecisions: ['cancel'],
+  });
+  await hBoth.handleAutosaveStatusClick();
+  assert.equal(hBoth.getToggleAutoSaveCalls(), 0);
+  assert.deepEqual(hBoth.selectedTabs, [2], 'failed dirty tab takes precedence over conflicted tab');
+  assert.equal(hBoth.confirmCalls.length, 1);
+  assert.equal(hBoth.saveTabCalls.length, 0);
+});
+
+test('renderAutosaveStatus displays paused conflict label and class, with saveFailed taking precedence', async () => {
+  function makeBadge() {
+    const classes = new Set();
+    const attrs = {};
+    return {
+      textContent: '',
+      title: '',
+      style: {},
+      classList: {
+        toggle(name, force) {
+          if (force) classes.add(name);
+          else classes.delete(name);
+        },
+        contains(name) { return classes.has(name); }
+      },
+      setAttribute(k, v) { attrs[k] = String(v); },
+      getAttribute(k) { return attrs[k]; }
+    };
+  }
+  const statAutosave = makeBadge();
+  const statOverflowBtn = makeBadge();
+  const state = {
+    tabs: [{ id: 1, isDirty: true, diskConflict: true, saveFailed: false }],
+    config: { general: { autoSave: true } },
+    statAutosave,
+    statOverflowBtn,
+    statusOverflowMenu: null,
+    t: (k) => k
+  };
+  vm.createContext(state);
+  const render = vm.runInContext(`(function () {\n${RENDER_AUTOSAVE_STATUS_SRC}\nreturn renderAutosaveStatus;\n})()`, state);
+
+  render();
+  assert.equal(statAutosave.textContent, 'statAutosaveConflict');
+  assert.equal(statAutosave.title, 'statAutosaveConflictTooltip');
+  assert.equal(statAutosave.classList.contains('status-autosave-conflict'), true);
+  assert.equal(statAutosave.classList.contains('status-autosave-failed'), false);
+  assert.equal(statOverflowBtn.classList.contains('status-autosave-conflict'), true);
+
+  // saveFailed takes precedence over diskConflict
+  state.tabs.push({ id: 2, isDirty: true, saveFailed: true, diskConflict: false });
+  render();
+  assert.equal(statAutosave.textContent, 'statAutosaveFailed');
+  assert.equal(statAutosave.classList.contains('status-autosave-failed'), true);
+  assert.equal(statAutosave.classList.contains('status-autosave-conflict'), false);
+  assert.equal(statOverflowBtn.classList.contains('status-autosave-failed'), true);
+  assert.equal(statOverflowBtn.classList.contains('status-autosave-conflict'), false);
+});
+
+test('askToSaveBeforeClosing routes conflicted dirty tab directly to saveTab without chaining confirmSaveDialog', async () => {
+  let confirmSaveCalls = 0;
+  let saveCalls = 0;
+  let saveResult = true;
+  const tab = { id: 1, title: 'c.md', path: 'C:\\notes\\c.md', isDirty: true, diskConflict: true };
+  const ctx = {
+    confirmSaveDialog: async () => { confirmSaveCalls++; return 'save'; },
+    saveTab: async () => { saveCalls++; return saveResult; },
+    getTab: (id) => (id === 1 ? tab : null),
+    armAutoSave: () => {}
+  };
+  vm.createContext(ctx);
+  const askToSaveBeforeClosing = vm.runInContext(`(function () {\n${ASK_TO_SAVE_BEFORE_CLOSING_SRC}\nreturn askToSaveBeforeClosing;\n})()`, ctx);
+
+  assert.equal(await askToSaveBeforeClosing(tab), 'saved');
+  assert.equal(confirmSaveCalls, 0, 'must not open confirmSaveDialog for conflicted tab');
+  assert.equal(saveCalls, 1);
+
+  saveResult = false;
+  assert.equal(await askToSaveBeforeClosing(tab), 'cancel');
+  assert.equal(confirmSaveCalls, 0);
+  assert.equal(saveCalls, 2);
 });
 
 queue.then(() => {

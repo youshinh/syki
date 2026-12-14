@@ -172,6 +172,58 @@ function makeFakeDom() {
     console.log('PASS: StatusAI popover shows PII masking switch only for cloud endpoints and handles async toggles');
   }
 
+  // 1b. StatusAI active download state: renders percentage progress and routes clicks to openDownloadProgress
+  {
+    const { doc, win, trigger } = makeFakeDom();
+    let download = { kind: 'lite', pct: 42 };
+    let configured = false;
+    const progressClicks = [];
+    const settingsClicks = [];
+
+    const ctrl = StatusAI.create({
+      doc,
+      win,
+      t: (k, vars) => (vars ? `${k}:${JSON.stringify(vars)}` : k),
+      getConfig: () => ({ text: { baseUrl: '', model: '', apiKey: '' } }),
+      isConfigured: () => configured,
+      getDownload: () => download,
+      actions: {
+        openSettings: () => { settingsClicks.push(true); },
+        openDownloadProgress: (kind) => { progressClicks.push(kind); }
+      }
+    });
+
+    ctrl.refresh();
+    assert.strictEqual(trigger.textContent, 'statAiInstalling:{"pct":42}', 'StatusAI renders localized download percentage');
+    assert.strictEqual(trigger.classList.contains('status-ai-downloading'), true, 'downloading class applied');
+    assert.strictEqual(trigger.classList.contains('status-ai-unset'), false, 'unset class cleared during download');
+    assert.strictEqual(trigger.getAttribute('aria-haspopup'), null, 'aria-haspopup removed during download');
+
+    // Clicking trigger during active download reopens Ask Bar progress instead of Settings or popover
+    trigger.click();
+    assert.deepStrictEqual(progressClicks, ['lite'], 'click routes to openDownloadProgress with download kind');
+    assert.strictEqual(settingsClicks.length, 0, 'click does not open Settings while downloading');
+    assert.strictEqual(ctrl.isOpen(), false, 'popover does not open while downloading');
+
+    // Progress update refreshes label
+    download = { kind: 'lite', pct: 78 };
+    ctrl.refresh();
+    assert.strictEqual(trigger.textContent, 'statAiInstalling:{"pct":78}', 'StatusAI updates percentage on refresh');
+
+    // Download completes: returns to normal configured/unset state
+    download = null;
+    ctrl.refresh();
+    assert.strictEqual(trigger.classList.contains('status-ai-downloading'), false, 'downloading class removed when done');
+    assert.strictEqual(trigger.classList.contains('status-ai-unset'), true, 'returns to unset when still unconfigured');
+    assert.strictEqual(trigger.textContent, 'statAiNotSet');
+
+    configured = true;
+    ctrl.refresh();
+    assert.strictEqual(trigger.classList.contains('status-ai-unset'), false);
+    assert.strictEqual(trigger.getAttribute('aria-haspopup'), 'dialog');
+    console.log('PASS: StatusAI tracks active download percentage and routes clicks to Ask Bar progress');
+  }
+
   // 2. HTML & app.js contracts for #stat-high-contrast, #stat-pii, and guarded #stat-encoding popover
   {
     const frontendDir = path.resolve(__dirname, '..');

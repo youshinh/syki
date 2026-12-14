@@ -75,6 +75,7 @@ body.dark-theme {
   --text-on-accent: #ffffff;
   --text-on-accent-hover: var(--wall);
   --text-on-danger: #ffffff;
+  --text-on-warn: #1e1400;
   --text-on-statusbar: #b0b3bd;
   --text-soft: #c0c2cd;
   --text-editor: #e2e3e8;
@@ -125,6 +126,8 @@ body.dark-theme {
   --bg-scrim: rgba(0, 0, 0, 0.6);
   --bg-danger-solid: #c72e2e;
   --bg-danger-solid-hover: #b02626;
+  --bg-warn-solid: #f59e0b;
+  --bg-warn-solid-hover: #fbbf24;
   --bg-qr: #ffffff;
   --icon-knob-fill: #1e1e1e;
 
@@ -609,6 +612,8 @@ body.look-paper {
   --crimson-60: rgba(211, 53, 58, 0.3);
   --rec-dot: #d3353a;
   --amber: #d97706;
+  --bg-warn-solid: #f59e0b;
+  --bg-warn-solid-hover: #d97706;
   --amber-12: rgba(217, 119, 6, 0.1);
   --amber-15: rgba(217, 119, 6, 0.12);
   --amber-18: rgba(217, 119, 6, 0.16);

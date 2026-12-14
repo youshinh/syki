@@ -239,4 +239,343 @@ const SD = require('./syki_diagram.js');
   assert.ok(proxy.KEPT_METHODS.includes('removeDiagram'), 'backend_proxy KEPT_METHODS must include removeDiagram');
 })();
 
+// 10. LlmError.isLocal recognizes syki-diagram://local
+(() => {
+  const LlmError = require('./llm_error.js');
+  assert.equal(LlmError.isLocal('syki-diagram://local'), true);
+})();
+
+// 11. Compile gate, syki-diagram error attribution, anchor restoration, and showAskFailure retry state
+(() => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const vm = require('node:vm');
+  const LlmError = require('./llm_error.js');
+  const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const i18nSrc = fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8');
+
+  const i18nBox = { window: {}, globalThis: {} };
+  i18nBox.self = i18nBox.window;
+  vm.runInNewContext(i18nSrc + '\n;window.I18N = typeof I18N !== "undefined" ? I18N : window.I18N;', i18nBox);
+  const enDict = i18nBox.window.I18N.en;
+
+  function extractFn(src, sig) {
+    const start = src.indexOf(sig);
+    assert.ok(start !== -1, `Expected function not found: ${sig}`);
+    let paren = 0;
+    let seenParen = false;
+    let brace = 0;
+    let inBody = false;
+    for (let i = start; i < src.length; i++) {
+      const ch = src[i];
+      if (!inBody) {
+        if (ch === '(') { paren++; seenParen = true; }
+        else if (ch === ')') paren--;
+        else if (ch === '{' && seenParen && paren === 0) { brace = 1; inBody = true; }
+        continue;
+      }
+      if (ch === '{') brace++;
+      else if (ch === '}') {
+        brace--;
+        if (brace === 0) return src.slice(start, i + 1);
+      }
+    }
+    throw new Error(`Unclosed function: ${sig}`);
+  }
+
+  function extractAssignmentFn(src, sig) {
+    const start = src.indexOf(sig);
+    assert.ok(start !== -1, `Expected assignment not found: ${sig}`);
+    const bodyStart = src.indexOf('{', start);
+    let brace = 0;
+    for (let i = bodyStart; i < src.length; i++) {
+      if (src[i] === '{') brace++;
+      else if (src[i] === '}') {
+        brace--;
+        if (brace === 0) return src.slice(start, i + 1) + ';';
+      }
+    }
+    throw new Error(`Unclosed assignment: ${sig}`);
+  }
+
+  const pieces = [
+    "const SYKI_DIAGRAM_COMPILE_ERROR_PREFIX = '__SYKI_DIAGRAM_COMPILE_ERROR__:';",
+    extractFn(appSrc, 'function llmTaskReplacement('),
+    extractFn(appSrc, 'function plainLlmError('),
+    extractFn(appSrc, 'function isSykiDiagramConfig('),
+    extractFn(appSrc, 'function llmConfigOf('),
+    extractFn(appSrc, 'function describeLlmFailure('),
+    extractFn(appSrc, 'function askFailureToast('),
+    extractFn(appSrc, 'function showAskFailure('),
+    extractAssignmentFn(appSrc, 'window.__onLLMResult = function (')
+  ].join('\n\n');
+
+  function makeHarness(configOverrides) {
+    const pendingLLMRequests = new Map();
+    const finishedTasks = [];
+    const toasts = [];
+    const replacements = [];
+    const openedBars = [];
+    let previewOpened = 0;
+    let shownError = null;
+    const tab = { id: 'tab-1', title: 'Release Pipeline.md', content: '# Release Pipeline\n\n- Step 1\n', isDirty: false };
+    const editor = {
+      value: tab.content,
+      selectionStart: 0,
+      selectionEnd: 0,
+      setSelectionRange() {},
+      focus() {}
+    };
+    const inlinePromptInput = {
+      value: '',
+      focus() {},
+      setSelectionRange() {}
+    };
+
+    const sandbox = {
+      window: null,
+      console,
+      setTimeout: (fn) => { fn(); return 1; },
+      pendingLLMRequests,
+      config: Object.assign({
+        text: { provider: '', baseUrl: '', model: '' },
+        vision: { provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o' },
+        image: { provider: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com', model: 'imagen' },
+        general: { mermaidFlowDirection: 'auto', editLedger: false }
+      }, configOverrides || {}),
+      activeTabId: 'tab-1',
+      secondaryTabId: null,
+      isPreviewMode: false,
+      isSplitMode: false,
+      secondaryViewMode: 'editor',
+      inlinePromptInput,
+      t: (k, params) => {
+        let s = enDict[k] || k;
+        if (params) {
+          for (const [pk, pv] of Object.entries(params)) {
+            s = s.split(`{${pk}}`).join(String(pv));
+          }
+        }
+        return s;
+      },
+      redactLlmSecrets: (s) => String(s || ''),
+      clearPendingLLMTimer() {},
+      updateLLMIndicator() {},
+      recordAiActivity() {},
+      getTab: (id) => (id === tab.id ? tab : null),
+      getTabText: (id) => (id === tab.id ? editor.value : null),
+      getActiveEditor: () => editor,
+      getTabIdForEditor: () => tab.id,
+      editorForTab: (id) => (id === tab.id ? editor : null),
+      isAskBarOpen: () => openedBars.length > 0,
+      openInlinePromptBar: (opts) => { openedBars.push(opts); },
+      setInlinePromptError: (failure) => { shownError = failure; },
+      nearestOccurrence: (text, sub) => text.indexOf(sub),
+      stripMarkdownCodeFences: (s) => s,
+      unwrapFencedHtmlDocument: () => null,
+      openPreviewToSide: () => { previewOpened++; },
+      updateSecondaryPane() {},
+      renderPreview() {},
+      applyAnchorReplacement: (tabId, landOn, replacement, baseline) => {
+        replacements.push({ tabId, landOn, replacement, baseline });
+        if (editor.value.includes(landOn)) {
+          editor.value = editor.value.replace(landOn, replacement);
+          tab.content = editor.value;
+        }
+        if (baseline && tab.content === baseline.content) {
+          tab.isDirty = !!baseline.dirty;
+        }
+      },
+      finishLlmTask: (reqId, info, status, err) => {
+        finishedTasks.push({ reqId, status, err });
+        if (info && typeof info.onFinish === 'function') info.onFinish(status);
+      },
+      showMessage: (msg, dur, opts) => { toasts.push({ msg, dur, opts }); }
+    };
+    sandbox.window = sandbox;
+    sandbox.LlmError = LlmError;
+    sandbox.SykiDiagram = SD;
+
+    vm.createContext(sandbox);
+    vm.runInContext(pieces, sandbox);
+    return {
+      sandbox,
+      tab,
+      editor,
+      inlinePromptInput,
+      pendingLLMRequests,
+      finishedTasks,
+      toasts,
+      replacements,
+      openedBars,
+      getPreviewOpened: () => previewOpened,
+      getShownError: () => shownError
+    };
+  }
+
+  // 11a. llmConfigOf resolves syki-diagram instead of config.text
+  {
+    const h = makeHarness({ text: { provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o' } });
+    const cfg = h.sandbox.llmConfigOf('mermaid_1', { isSykiDiagram: true });
+    assert.equal(cfg.provider, 'syki-diagram');
+    assert.equal(cfg.baseUrl, 'syki-diagram://local');
+    assert.equal(cfg.model, 'syki-diagram');
+  }
+
+  // 11b. Ask Bar uncompilable output (compile_no_blocks & empty_output) restores note, skips Preview, preserves diagramMode + prompt
+  for (const rawBad of ['not valid dsl at all', '   ']) {
+    const h = makeHarness();
+    const baseline = { content: h.tab.content, dirty: false };
+    const anchor = '\n\n[Generating...]\n';
+    h.editor.value += anchor;
+    h.tab.content = h.editor.value;
+    h.tab.isDirty = true;
+    const diagramCfg = SD.buildForcedConfig();
+    let previewFromOnFinish = 0;
+
+    h.pendingLLMRequests.set('llm_bad', {
+      tabId: 'tab-1',
+      anchorId: anchor,
+      baseline,
+      isTask: true,
+      isSykiDiagram: true,
+      llmCfg: diagramCfg,
+      restoreOnError: true,
+      cancelReplacement: '',
+      onFailure: (errorText) => h.sandbox.showAskFailure({
+        tabId: 'tab-1',
+        mode: 'ask',
+        target: { kind: 'selection', text: '- Step 1', start: 20, end: 28 },
+        instruction: 'Turn this into a sequence diagram',
+        errorText,
+        diagramMode: true,
+        llmCfg: diagramCfg
+      }),
+      onFinish: (status) => { if (status === 'completed') previewFromOnFinish++; }
+    });
+
+    h.sandbox.__onLLMResult('llm_bad', rawBad, '');
+
+    assert.equal(h.tab.content, baseline.content, 'note content must match pre-request baseline');
+    assert.equal(h.tab.isDirty, false, 'note dirty flag must be restored');
+    assert.equal(h.getPreviewOpened(), 0, 'Preview must not open on compilation failure');
+    assert.equal(previewFromOnFinish, 0, 'onFinish must not open Preview on failure');
+    assert.equal(h.finishedTasks[0].status, 'failed');
+    assert.equal(h.openedBars.length, 1);
+    assert.equal(h.openedBars[0].diagramMode, true, 'Ask Bar must reopen with diagramMode: true');
+    assert.equal(h.inlinePromptInput.value, 'Turn this into a sequence diagram', 'original raw prompt must be preserved');
+    assert.equal(h.getShownError().summary, enDict.sykiDiagramErrCompile);
+    assert.ok(!/localhost:11434|Ollama/i.test(h.getShownError().summary), 'alert must never mention localhost:11434 or Ollama');
+    assert.ok(!h.getShownError().detail.includes('__SYKI_DIAGRAM_COMPILE_ERROR__'), 'internal prefix must be stripped from detail');
+  }
+
+  // 11c. Ask Bar runtime timeout with empty config.text attributes error to syki-diagram and preserves diagramMode
+  {
+    const h = makeHarness({ text: { provider: '', baseUrl: '', model: '' } });
+    const baseline = { content: h.tab.content, dirty: false };
+    const anchor = '\n\n[Generating...]\n';
+    h.editor.value += anchor;
+    h.tab.content = h.editor.value;
+    h.tab.isDirty = true;
+    const diagramCfg = SD.buildForcedConfig();
+
+    h.pendingLLMRequests.set('llm_timeout', {
+      tabId: 'tab-1',
+      anchorId: anchor,
+      baseline,
+      isTask: true,
+      isSykiDiagram: true,
+      llmCfg: diagramCfg,
+      restoreOnError: true,
+      cancelReplacement: '',
+      onFailure: (errorText) => h.sandbox.showAskFailure({
+        tabId: 'tab-1',
+        mode: 'ask',
+        target: { kind: 'selection', text: '- Step 1', start: 20, end: 28 },
+        instruction: 'Draw architecture',
+        errorText,
+        diagramMode: true,
+        llmCfg: diagramCfg
+      })
+    });
+
+    h.sandbox.__onLLMResult('llm_timeout', '', 'request timed out after 60s');
+
+    assert.equal(h.tab.content, baseline.content);
+    assert.equal(h.openedBars.length, 1);
+    assert.equal(h.openedBars[0].diagramMode, true);
+    assert.equal(h.inlinePromptInput.value, 'Draw architecture');
+    assert.equal(h.getShownError().summary, enDict.sykiDiagramErrRuntime);
+    assert.ok(!/localhost:11434|Ollama/i.test(h.getShownError().summary));
+    assert.ok(/syki-diagram|Local diagram model/i.test(h.finishedTasks[0].err));
+  }
+
+  // 11d. Toolbar diagram conversion (mermaid_ prefix, non-task) restores note cleanly, skips Preview, and shows syki-diagram toast
+  for (const [resultText, errText, expectedSummary] of [
+    ['uncompilable junk', '', enDict.sykiDiagramErrCompile],
+    ['', 'connection refused', enDict.sykiDiagramErrRuntime]
+  ]) {
+    const h = makeHarness({ text: { provider: '', baseUrl: '', model: '' } });
+    const baseline = { content: h.tab.content, dirty: false };
+    const anchorId = '[Generating Mermaid...]';
+    const insertion = `\n\n${anchorId}\n\n`;
+    h.editor.value += insertion;
+    h.tab.content = h.editor.value;
+    h.tab.isDirty = true;
+
+    h.pendingLLMRequests.set('mermaid_99', {
+      tabId: 'tab-1',
+      anchorId,
+      persistedText: insertion,
+      persistRestore: '',
+      baseline,
+      isSykiDiagram: true,
+      openPreviewOnComplete: true,
+      restoreOnError: true,
+      llmCfg: SD.buildForcedConfig(),
+      listed: true
+    });
+
+    h.sandbox.__onLLMResult('mermaid_99', resultText, errText);
+
+    assert.equal(h.tab.content, baseline.content, 'toolbar failure must restore exact pre-request note');
+    assert.equal(h.tab.isDirty, false, 'toolbar failure must restore dirty flag');
+    assert.equal(h.getPreviewOpened(), 0, 'toolbar failure must not open Preview');
+    assert.equal(h.finishedTasks[0].status, 'failed');
+    assert.equal(h.toasts.length, 1);
+    assert.ok(h.toasts[0].msg.includes(expectedSummary), `toast must contain "${expectedSummary}", got: ${h.toasts[0].msg}`);
+    assert.ok(!/localhost:11434|Ollama/i.test(h.toasts[0].msg));
+  }
+
+  // 11e. Toolbar diagram conversion succeeds and opens Preview when compiled.ok is true
+  {
+    const h = makeHarness();
+    const baseline = { content: h.tab.content, dirty: false };
+    const anchorId = '[Generating Mermaid...]';
+    const insertion = `\n\n${anchorId}\n\n`;
+    h.editor.value += insertion;
+    h.tab.content = h.editor.value;
+    h.tab.isDirty = true;
+
+    h.pendingLLMRequests.set('mermaid_100', {
+      tabId: 'tab-1',
+      anchorId,
+      persistedText: insertion,
+      persistRestore: '',
+      baseline,
+      isSykiDiagram: true,
+      openPreviewOnComplete: true,
+      restoreOnError: true,
+      llmCfg: SD.buildForcedConfig(),
+      listed: true
+    });
+
+    h.sandbox.__onLLMResult('mermaid_100', '@F Deploy\n  Build -> Test -> Ship', '');
+
+    assert.ok(h.tab.content.includes('```mermaid'), 'valid compiled diagram must be inserted');
+    assert.equal(h.getPreviewOpened(), 1, 'Preview must open on valid compiled diagram');
+    assert.equal(h.finishedTasks[0].status, 'completed');
+  }
+})();
+
 console.log('syki_diagram tests passed');

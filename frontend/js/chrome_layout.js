@@ -19,6 +19,12 @@
     return String(text || '').replace(/\s*[(（][^()（）]*[)）]\s*$/, '').trim();
   }
 
+  // Extracts a trailing "(Ctrl+O)" / "（Ctrl+O）" shortcut hint from a tooltip, or '' if absent.
+  function extractShortcut(text) {
+    const m = String(text || '').match(/[(（]([^()（）]+)[)）]\s*$/);
+    return m ? m[1].trim() : '';
+  }
+
   const SURFACES = {
     toolbar: {
       key: 'toolbarLayout',
@@ -236,9 +242,26 @@
     return out;
   }
 
+  function getLayoutHiddenToolbarButtons(doc) {
+    const d = doc || global.document;
+    const container = d && typeof d.getElementById === 'function' ? d.getElementById('header-actions') : null;
+    if (!container) return [];
+    const surface = SURFACES.toolbar;
+    const out = [];
+    const kids = container.children || [];
+    for (let i = 0; i < kids.length; i++) {
+      const el = kids[i];
+      if (!surface.isItem(el)) continue;
+      if (hasClass(el, 'hidden')) continue;
+      if (hasClass(el, HIDDEN_CLASS)) out.push(el);
+    }
+    return out;
+  }
+
   // Measures available #header width and hides right-side #header-actions buttons that exceed it
-  // using OVERFLOW_CLASS (never colliding with layout-hidden). Hides #btn-header-overflow when all
-  // enabled buttons fit. Returns the list of overflowed button elements in DOM order.
+  // using OVERFLOW_CLASS (never colliding with layout-hidden). Keeps #btn-header-overflow active
+  // whenever either viewport-overflowed buttons or layout-hidden buttons exist, and hides it when
+  // all enabled buttons fit and none are layout-hidden. Returns viewport-overflowed buttons in DOM order.
   function recomputeToolbarOverflow(doc, opts) {
     const d = doc || global.document;
     if (!d || typeof d.getElementById !== 'function') return [];
@@ -286,6 +309,7 @@
     const allButtons = [];
     const allDividers = [];
     let measuredBtnW = 0;
+    let hasLayoutHidden = false;
 
     for (let i = 0; i < kids.length; i++) {
       const el = kids[i];
@@ -302,6 +326,9 @@
           }
           entries.push({ kind: 'button', el });
         } else {
+          if (!hasClass(el, 'hidden') && hasClass(el, HIDDEN_CLASS)) {
+            hasLayoutHidden = true;
+          }
           // Ensure layout-hidden / hidden items don't carry stale overflow class
           el.classList.remove(OVERFLOW_CLASS);
         }
@@ -320,8 +347,8 @@
     if (activeButtons.length === 0) {
       allDividers.forEach((div) => div.classList.remove(OVERFLOW_CLASS));
       if (trigger) {
-        trigger.classList.remove(OVERFLOW_ACTIVE_CLASS);
-        trigger.setAttribute('aria-expanded', 'false');
+        trigger.classList.toggle(OVERFLOW_ACTIVE_CLASS, hasLayoutHidden);
+        if (!hasLayoutHidden) trigger.setAttribute('aria-expanded', 'false');
       }
       return [];
     }
@@ -346,17 +373,18 @@
       return divs;
     }
 
-    // Pass 1: check if all enabled buttons + their between-dividers fit without the overflow trigger.
+    // Pass 1: check if all enabled buttons + their between-dividers fit (reserving trigger width when layout-hidden items exist).
     const allBetweenDivs = countBetweenDividers(activeButtons.length);
     const totalCount = activeButtons.length + allBetweenDivs;
     const totalAllWidth = activeButtons.length * itemW + allBetweenDivs * dividerW + Math.max(0, totalCount - 1) * gap;
+    const triggerReserve = hasLayoutHidden ? (triggerW + (totalCount > 0 ? gap : 0)) : 0;
 
-    if (totalAllWidth <= available) {
+    if (totalAllWidth + triggerReserve <= available) {
       for (let i = 0; i < activeButtons.length; i++) activeButtons[i].classList.remove(OVERFLOW_CLASS);
       for (let i = 0; i < allDividers.length; i++) allDividers[i].classList.remove(OVERFLOW_CLASS);
       if (trigger) {
-        trigger.classList.remove(OVERFLOW_ACTIVE_CLASS);
-        trigger.setAttribute('aria-expanded', 'false');
+        trigger.classList.toggle(OVERFLOW_ACTIVE_CLASS, hasLayoutHidden);
+        if (!hasLayoutHidden) trigger.setAttribute('aria-expanded', 'false');
       }
       return [];
     }
@@ -401,9 +429,10 @@
       }
     }
 
+    const triggerActive = overflowed.length > 0 || hasLayoutHidden;
     if (trigger) {
-      trigger.classList.toggle(OVERFLOW_ACTIVE_CLASS, overflowed.length > 0);
-      if (overflowed.length === 0) trigger.setAttribute('aria-expanded', 'false');
+      trigger.classList.toggle(OVERFLOW_ACTIVE_CLASS, triggerActive);
+      if (!triggerActive) trigger.setAttribute('aria-expanded', 'false');
     }
     return overflowed;
   }
@@ -606,12 +635,14 @@
     renderEditor,
     reset,
     stripShortcut,
+    extractShortcut,
     calmToolbarLayout,
     CALM_TOOLBAR_HIDDEN,
     OVERFLOW_CLASS,
     OVERFLOW_ACTIVE_CLASS,
     recomputeToolbarOverflow,
     getOverflowedToolbarButtons,
+    getLayoutHiddenToolbarButtons,
     onToolbarLayoutChange,
     calmContextMenuLayout,
     CALM_CONTEXT_MENU_HIDDEN,

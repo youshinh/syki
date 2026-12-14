@@ -30,7 +30,13 @@ const REFRESH_STATUS_AI_SRC = extractSlice(
 const SETUP_AND_CHOICE_HELPERS_SRC = extractSlice(
   APP_SRC,
   'function setInlinePromptSetupState(needed) {',
-  'const LOCAL_OR_UNSET_TEXT_PROVIDERS ='
+  'function syncCloudQuickPickChips('
+);
+
+const SETUP_BUTTON_HANDLER_SRC = extractSlice(
+  APP_SRC,
+  'if (btnInlinePromptSetup) {',
+  'if (btnInlinePromptRetry)'
 );
 
 const CHOICE_HANDLERS_SRC = extractSlice(
@@ -111,6 +117,7 @@ function createHarness(opts = {}) {
   let savedSnapshots = [];
   let refreshStatusCount = 0;
   let destinationUpdates = [];
+  const openSettingsCalls = [];
   const messages = [];
   const installCalls = [];
   let cancelCalls = 0;
@@ -152,9 +159,11 @@ function createHarness(opts = {}) {
     inlinePromptChoice,
     btnInlinePromptSend,
     liteDownloading: false,
+    liteDownloadPct: 0,
     liteInstallReqId: '',
     liteInstallFromAskBar: false,
     diagramDownloading: false,
+    diagramDownloadPct: 0,
     diagramInstallReqId: '',
     diagramInstallFromAskBar: false,
     diagramModelInstalled: null,
@@ -179,7 +188,7 @@ function createHarness(opts = {}) {
     formatStructuredBackendError: (err) => ({ message: String(err && err.message ? err.message : err) }),
     refreshLiteLocalUi: () => {},
     refreshDiagramLocalUi: () => {},
-    openAiModelsSettings: () => {},
+    openAiModelsSettings: (part) => { openSettingsCalls.push(part); },
     startLiteInstallFromSettings: () => {},
     startDiagramInstallFromSettings: () => {}
   };
@@ -193,6 +202,7 @@ function createHarness(opts = {}) {
     return origRefreshStatusAI();
   };
   vm.runInContext(SETUP_AND_CHOICE_HELPERS_SRC, sandbox);
+  vm.runInContext(SETUP_BUTTON_HANDLER_SRC, sandbox);
   vm.runInContext(CHOICE_HANDLERS_SRC, sandbox);
   vm.runInContext(ON_LITE_INSTALL_SRC, sandbox);
 
@@ -222,6 +232,7 @@ function createHarness(opts = {}) {
     get savedSnapshots() { return savedSnapshots; },
     get refreshStatusCount() { return refreshStatusCount; },
     get destinationUpdates() { return destinationUpdates; },
+    get openSettingsCalls() { return openSettingsCalls; },
     get installCalls() { return installCalls; },
     get cancelCalls() { return cancelCalls; },
     get messages() { return messages; }
@@ -377,6 +388,83 @@ function createHarness(opts = {}) {
     assert.ok(focusIdx !== -1, 'executeInlinePromptQuery calls btnInlinePromptSetup.focus()');
     assert.ok(setupIdx < focusIdx, 'setInlinePromptSetupState(true) runs before btnInlinePromptSetup.focus()');
     console.log('PASS: executeInlinePromptQuery reveals setup banner before focusing Set up button');
+  }
+
+  // 7. Clicking Later then Set up restores #inline-prompt-choice inline and focuses #btn-ai-choice-lite
+  {
+    const h = createHarness();
+    h.els.btnAiChoiceLater.onclick();
+    assert.equal(h.els.inlinePromptChoice.classList.contains('hidden'), true);
+    assert.equal(h.els.inlinePromptSetup.classList.contains('hidden'), false);
+
+    h.els.btnInlinePromptSetup.onclick();
+    assert.equal(h.openSettingsCalls.length, 0, 'Set up does not jump to Settings when model is unset');
+    assert.equal(h.els.inlinePromptSetup.classList.contains('hidden'), true, 'setup banner hidden after Set up');
+    assert.equal(h.els.inlinePromptChoice.classList.contains('hidden'), false, '3-choice picker restored after Set up');
+    assert.equal(h.els.btnInlinePromptSend.disabled, true, 'Run stays disabled while picking model');
+    assert.equal(h.activeElement, h.els.btnAiChoiceLite, 'focus moves to #btn-ai-choice-lite');
+    console.log('PASS: Later -> Set up restores 3-choice Ask Bar picker and focuses #btn-ai-choice-lite');
+  }
+
+  // 8. Partially configured cloud model without API key still routes Set up to Settings > AI Models
+  {
+    const h = createHarness({
+      config: {
+        general: {},
+        text: { baseUrl: 'https://generativelanguage.googleapis.com', model: 'gemini-flash-lite-latest', apiKey: '' }
+      }
+    });
+    h.els.btnInlinePromptSetup.onclick();
+    assert.deepEqual(h.openSettingsCalls, ['text'], 'partially configured cloud model opens Settings > AI Models');
+    console.log('PASS: Partially configured cloud model still routes Set up to Settings');
+  }
+
+  // 9. Active download updates #stat-ai with live percentage even when Ask Bar is closed, disables install CTA, and clears on cancel/complete
+  {
+    const h = createHarness();
+    await h.els.btnAiChoiceLite.onclick();
+    const reqId = h.installCalls[0].reqId;
+    assert.equal(h.els.btnAiChoiceLite.disabled, true, '#btn-ai-choice-lite disabled during download');
+    assert.equal(h.els.statAi.textContent, 'statAiInstalling:{"pct":0}', '#stat-ai shows 0% immediately on download start');
+    assert.equal(h.els.statAi.classList.contains('status-ai-downloading'), true);
+    assert.equal(h.els.statAi.classList.contains('status-ai-unset'), false);
+
+    // Simulate closing Ask Bar via Esc
+    h.els.inlinePromptBar.classList.add('hidden');
+    h.sandbox.window.__onLiteInstall(reqId, 'model', 'progress', 42 * 1024 * 1024, 100 * 1024 * 1024, 'syki-lite-v5');
+    assert.equal(h.els.statAi.textContent, 'statAiInstalling:{"pct":42}', '#stat-ai tracks 42% while Ask Bar is closed');
+    assert.equal(h.els.statAi.classList.contains('status-ai-downloading'), true);
+
+    // Cancel restores unset state and re-enables CTA
+    h.sandbox.window.__onLiteInstall(reqId, 'model', 'canceled', 0, 0, '');
+    assert.equal(h.els.btnAiChoiceLite.disabled, false, '#btn-ai-choice-lite re-enabled after cancel');
+    assert.equal(h.els.statAi.classList.contains('status-ai-downloading'), false);
+    assert.equal(h.els.statAi.classList.contains('status-ai-unset'), true);
+    assert.equal(h.els.statAi.textContent, 'statAiNotSet');
+
+    // Diagram download progress also updates #stat-ai and clears on completion
+    h.sandbox.diagramDownloading = true;
+    h.sandbox.diagramInstallReqId = 'diagram_test_1';
+    h.sandbox.window.__onLiteInstall('diagram_test_1', 'model', 'progress', 65, 100, 'syki-diagram');
+    assert.equal(h.els.statAi.textContent, 'statAiInstalling:{"pct":65}', '#stat-ai tracks diagram download progress');
+    h.sandbox.window.__onLiteInstall('diagram_test_1', 'done', 'completed', 100, 100, 'syki-diagram');
+    assert.equal(h.els.statAi.classList.contains('status-ai-downloading'), false);
+    assert.equal(h.els.statAi.textContent, 'statAiNotSet');
+    console.log('PASS: Active lite and diagram downloads update #stat-ai live and clear on terminal states');
+  }
+
+  // 10. Download size disclosure contract (~2.5 GB / 約2.5 GB) in index.html, settings-modal.html, and i18n.js
+  {
+    const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+    const settingsHtml = fs.readFileSync(path.join(__dirname, '..', 'partials', 'settings-modal.html'), 'utf8');
+    const i18nSrc = fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8');
+    assert.match(indexHtml, /id="btn-ai-choice-lite"[^>]*>Install syki-lite \(~2\.5 GB\)<\/button>/);
+    assert.match(settingsHtml, /id="btn-lite-install"[^>]*>モデルをダウンロード \(約2\.5 GB\)<\/button>/);
+    assert.match(i18nSrc, /aiChoiceLite:\s*"Install syki-lite \(~2\.5 GB\)"/);
+    assert.match(i18nSrc, /aiChoiceLite:\s*"syki-lite を導入（約2\.5 GB）"/);
+    assert.match(i18nSrc, /liteInstallBtn:\s*"Download model \(~2\.5 GB\)"/);
+    assert.match(i18nSrc, /liteInstallBtn:\s*"モデルをダウンロード \(約2\.5 GB\)"/);
+    console.log('PASS: Download size (~2.5 GB / 約2.5 GB) disclosed consistently across Ask Bar, Settings, and i18n');
   }
 
   console.log('All ask_first_run_recovery tests passed.');
