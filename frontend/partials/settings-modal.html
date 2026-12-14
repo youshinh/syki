@@ -327,9 +327,10 @@
               </div>
               <div id="syki-lite-local-box" class="form-group hidden" style="padding: 8px 10px; border: 1px solid var(--border-color); border-radius: 6px; margin-bottom: 10px;">
                 <div id="lite-local-status" role="status" aria-live="polite" style="font-size: 12px; margin-bottom: 6px;" data-i18n="liteStatusChecking">syki-lite 状態を確認中...</div>
-                <div style="display: flex; gap: 8px; align-items: center;">
+                <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
                   <button type="button" id="btn-lite-install" class="btn-secondary" style="padding: 4px 10px; font-size: 12px;" data-i18n="liteInstallBtn">モデルをダウンロード (約2.5 GB)</button>
                   <button type="button" id="btn-lite-cancel" class="btn-secondary hidden" style="padding: 4px 10px; font-size: 12px;" data-i18n="btnCancel">キャンセル</button>
+                  <span class="settings-immediate-note" data-i18n="settingsAppliesImmediately">Applies immediately</span>
                 </div>
                 <div id="lite-local-feedback" class="model-lifecycle-feedback hidden"></div>
                 <small style="display:block; margin-top:4px; opacity:0.8;" data-i18n="liteInstallHint">※ Hugging Face (youshinh/syki-lite) から認証不要でダウンロードできます（5分無通信で自動休眠）。</small>
@@ -1134,6 +1135,7 @@
                 <button type="button" id="btn-semantic-rebuild" class="btn-secondary" data-i18n="semanticRebuild">Rebuild</button>
                 <button type="button" id="btn-semantic-go" class="btn-secondary hidden" data-i18n="semanticGoAhead">Go ahead</button>
                 <button type="button" id="btn-semantic-cancel" class="btn-secondary hidden" data-i18n="semanticCancel">Stop</button>
+                <span class="settings-immediate-note" data-i18n="settingsAppliesImmediately">Applies immediately</span>
               </div>
               <small data-i18n="semanticIndexHint">The index is kept outside your notes folder and can be deleted at any time. The same index is made by the command syki scrap index. Deep search also needs the text model (Text LLM above).</small>
             </div>
@@ -1166,7 +1168,8 @@
                   <strong style="font-size: 13px;" data-i18n="sendToLabel">Send To menu (image → OCR)</strong>
                   <span id="sendto-status-badge" role="status" aria-live="polite" aria-atomic="true" data-i18n="statusChecking" style="font-size: 11px; padding: 2px 8px; border-radius: 10px; background: var(--veil-10); color: var(--text-muted);">Checking...</span>
                 </div>
-                <div style="display: flex; gap: 6px;">
+                <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
+                  <span class="settings-immediate-note" data-i18n="settingsAppliesImmediately">Applies immediately</span>
                   <button type="button" id="btn-install-sendto" class="btn-secondary hidden" style="padding: 3px 10px; font-size: 11px;" data-i18n="btnInstallSendTo">Add</button>
                   <button type="button" id="btn-uninstall-sendto" class="btn-secondary hidden" style="padding: 3px 10px; font-size: 11px;" data-i18n="btnUninstallSendTo">Remove</button>
                 </div>
@@ -1225,10 +1228,18 @@
           </div>
         </div>
 
-        <div class="modal-footer" style="display: flex; justify-content: flex-end; align-items: center;">
-          <div style="display: flex; gap: 8px;">
-            <button id="btn-cancel-settings" class="btn-secondary" data-i18n="btnCancel">Cancel</button>
-            <button id="btn-save-settings" class="btn-primary" data-i18n="btnSave">Save</button>
+        <div id="settings-footer-default" class="modal-footer settings-modal-footer settings-footer-default">
+          <span id="settings-dirty-indicator" class="settings-dirty-indicator hidden" role="status" aria-live="polite" data-i18n="settingsUnsavedChanges">Unsaved changes</span>
+          <div id="settings-footer-actions" class="settings-footer-actions">
+            <button type="button" id="btn-cancel-settings" class="btn-secondary" data-i18n="btnCancel">Cancel</button>
+            <button type="button" id="btn-save-settings" class="btn-primary" data-i18n="btnSave">Save</button>
+          </div>
+        </div>
+        <div id="settings-discard-bar" class="modal-footer settings-modal-footer settings-discard-bar hidden" role="group" aria-labelledby="settings-discard-prompt">
+          <span id="settings-discard-prompt" class="settings-discard-prompt" data-i18n="settingsDiscardPrompt">Discard unsaved changes?</span>
+          <div class="settings-discard-actions">
+            <button type="button" id="btn-discard-settings" class="btn-secondary" data-i18n="settingsDiscardBtn">Discard</button>
+            <button type="button" id="btn-keep-editing-settings" class="btn-primary" data-i18n="settingsKeepEditingBtn">Keep editing</button>
           </div>
         </div>
       </div>
