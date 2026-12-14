@@ -6725,9 +6725,9 @@
 
   // The text that replaces a task's anchor: the caller's wrapper (a throwing wrapper falls back to the plain text).
   // A failure is always one line: providers answer with multi-line JSON.
-  function llmTaskReplacement(info, cleanedResult, errorText) {
+  function llmTaskReplacement(info, cleanedResult, errorText, cfg) {
     if (errorText && info.restoreOnError) return info.cancelReplacement || '';
-    const message = errorText ? plainLlmError(errorText) : '';
+    const message = errorText ? plainLlmError(errorText, cfg) : '';
     const fallback = errorText ? `[${t('llmError')}${message}]` : cleanedResult;
     const wrap = errorText ? info.wrapError : info.wrapResult;
     if (typeof wrap !== 'function') return fallback;
@@ -7330,6 +7330,7 @@
       persistRestore: typeof o.persistRestore === 'string' ? o.persistRestore : undefined,
       isTask: true,
       isSykiDiagram: !!o.isSykiDiagram,
+      llmCfg: o.llmCfg || null,
       isActionPlan: !!o.isActionPlan,
       injectedNerves: Array.isArray(o.injectedNerves) ? o.injectedNerves : [],
       nerveVersion: o.nerveVersion !== undefined ? o.nerveVersion : null,
@@ -8007,9 +8008,26 @@
     return window.LlmError ? window.LlmError.oneLine(errorText, 300) : String(errorText || '').replace(/\s+/g, ' ').trim().substring(0, 300);
   }
 
-  // The settings of the model a request went to: an image read by the vision model reports on config.vision,
-  // and image generation (Mermaid diagram, etc.) reports on config.image.
-  function llmConfigOf(reqId) {
+  const SYKI_DIAGRAM_COMPILE_ERROR_PREFIX = '__SYKI_DIAGRAM_COMPILE_ERROR__:';
+
+  function isSykiDiagramConfig(cfg) {
+    if (!cfg || typeof cfg !== 'object') return false;
+    const provider = String(cfg.provider || '').trim().toLowerCase();
+    const baseUrl = String(cfg.baseUrl || '').trim().toLowerCase();
+    const model = String(cfg.model || '').trim().toLowerCase();
+    return provider === 'syki-diagram' || baseUrl.startsWith('syki-diagram://') || model === 'syki-diagram';
+  }
+
+  // The settings of the model a request went to: a local diagram request reports on syki-diagram,
+  // an image read by the vision model reports on config.vision, and image generation reports on config.image.
+  function llmConfigOf(reqId, reqInfo) {
+    if (reqInfo && reqInfo.llmCfg) return reqInfo.llmCfg;
+    if (reqInfo && reqInfo.isSykiDiagram) {
+      if (window.SykiDiagram && typeof window.SykiDiagram.buildForcedConfig === 'function') {
+        return window.SykiDiagram.buildForcedConfig();
+      }
+      return { provider: 'syki-diagram', baseUrl: 'syki-diagram://local', model: 'syki-diagram' };
+    }
     if (String(reqId).startsWith('vision_')) return config.vision;
     if (String(reqId).startsWith('img_')) return config.image;
     return config.text;
@@ -8127,15 +8145,30 @@
     } else if (reqId.startsWith('vision_') || reqId.startsWith('ocr_')) {
       cleanedResult = stripMarkdownCodeFences(cleanedResult);
     } else if (reqInfo.isSykiDiagram && !errorText) {
+      let diagramCompileOk = true;
       if (window.SykiDiagram && typeof window.SykiDiagram.compileOutput === 'function') {
         const compiled = window.SykiDiagram.compileOutput(cleanedResult, {
           flowDirection: config.general && config.general.mermaidFlowDirection
         });
-        cleanedResult = compiled.markdown || cleanedResult;
+        if (!compiled || !compiled.ok) {
+          diagramCompileOk = false;
+          const warnings = Array.isArray(compiled && compiled.warnings) && compiled.warnings.length > 0
+            ? compiled.warnings.join(', ')
+            : 'compile_failed';
+          const snippet = cleanedResult
+            ? (window.LlmError ? window.LlmError.oneLine(cleanedResult, 180) : String(cleanedResult).replace(/\s+/g, ' ').trim().slice(0, 180))
+            : '';
+          errorText = snippet
+            ? `${SYKI_DIAGRAM_COMPILE_ERROR_PREFIX}syki-diagram (${warnings}): ${snippet}`
+            : `${SYKI_DIAGRAM_COMPILE_ERROR_PREFIX}syki-diagram (${warnings})`;
+          cleanedResult = '';
+        } else {
+          cleanedResult = compiled.markdown;
+        }
       } else {
         cleanedResult = stripMarkdownCodeFences(cleanedResult, true);
       }
-      if (reqInfo.openPreviewOnComplete && targetTab.id === activeTabId) {
+      if (diagramCompileOk && reqInfo.openPreviewOnComplete && targetTab.id === activeTabId) {
         setTimeout(() => {
           if (!isPreviewMode && !(isSplitMode && secondaryViewMode === 'preview' && secondaryTabId === targetTab.id)) {
             openPreviewToSide(targetTab.id);
@@ -8167,25 +8200,30 @@
     const emptyAnswer = !errorText && !cleanedResult && !reqInfo.isCorrection && !reqInfo.isRewrite;
     if (emptyAnswer && reqInfo.isTask) errorText = t('llmEmptyAnswer');
 
+    const reqCfg = llmConfigOf(reqId, reqInfo);
+    const shouldRestoreNonTask = !reqInfo.isTask && !reqInfo.isCorrection && !reqInfo.isRewrite &&
+      (emptyAnswer || (!!errorText && (!!reqInfo.restoreOnError || !!reqInfo.isSykiDiagram)));
     let replacement = reqInfo.isTask
-      ? llmTaskReplacement(reqInfo, cleanedResult, errorText)
-      : ((errorText && !reqInfo.isCorrection && !reqInfo.isRewrite) ? `[${t('llmError')}${plainLlmError(errorText, llmConfigOf(reqId))}]` : cleanedResult);
+      ? llmTaskReplacement(reqInfo, cleanedResult, errorText, reqCfg)
+      : (shouldRestoreNonTask
+        ? ''
+        : ((errorText && !reqInfo.isCorrection && !reqInfo.isRewrite) ? `[${t('llmError')}${plainLlmError(errorText, reqCfg)}]` : cleanedResult));
 
     // What the answer lands on is the waiting text (the whole insertion, with its line breaks, when nothing is to be written).
     let landOn = reqInfo.anchorId;
     const liveText = getTabText(reqInfo.tabId);
-    if (emptyAnswer && !reqInfo.isTask) {
+    if (shouldRestoreNonTask) {
       replacement = '';
       const whole = reqInfo.persistedText || `\n\n${reqInfo.anchorId}\n\n`;
       if (liveText !== null && liveText.indexOf(whole) !== -1) landOn = whole;
     }
     // A pure restore (a failed or empty answer puts the person's own text back, or nothing) has nothing to do once the waiting text
     // is gone from the note (Ctrl+Z took it out, and with it the request's reason to write): appending would duplicate the line.
-    const restoreOnly = isRollback || (reqInfo.isTask && !!errorText && !!reqInfo.restoreOnError) || (emptyAnswer && !reqInfo.isTask);
+    const restoreOnly = isRollback || (reqInfo.isTask && !!errorText && !!reqInfo.restoreOnError) || shouldRestoreNonTask;
     const nothingToRestore = restoreOnly && liveText !== null && liveText.indexOf(landOn) === -1;
     if (!nothingToRestore) applyAnchorReplacement(reqInfo.tabId, landOn, replacement, reqInfo.baseline);
     if (!nothingToRestore && window.EditLedger && config.general && config.general.editLedger === true) {
-      const cfg = llmConfigOf(reqId);
+      const cfg = reqCfg;
       const edEl = reqInfo.tabId === activeTabId ? editorEl : (isSplitMode && reqInfo.tabId === secondaryTabId ? editorSecondary : null);
       const liveAfter = edEl ? edEl.value : '';
       const piiMappingsSnapshot = Array.isArray(reqInfo.piiMappings) ? reqInfo.piiMappings.slice().sort((a, b) => ((b && b.original ? b.original.length : 0) - (a && a.original ? a.original.length : 0))) : [];
@@ -8225,7 +8263,7 @@
     const notViewedTitle = (reqInfo.tabId !== activeTabId && !(isSplitMode && reqInfo.tabId === secondaryTabId)) ? (targetTab.title || '') : '';
     if (notViewedTitle && !nothingToRestore && !errorText && typeof armAutoSave === 'function') armAutoSave(targetTab);
     // The task list gets the same plain words as the note and the toast, not the raw line (Japanese text, a Go error, an address).
-    finishLlmTask(reqId, reqInfo, errorText ? 'failed' : 'completed', errorText ? plainLlmError(errorText, llmConfigOf(reqId)) : undefined);
+    finishLlmTask(reqId, reqInfo, errorText ? 'failed' : 'completed', errorText ? plainLlmError(errorText, reqCfg) : undefined);
 
     // The ask / rewrite bars show a failure themselves (plain words, Retry, AI settings) instead of a toast.
     if (errorText && typeof reqInfo.onFailure === 'function') {
@@ -8256,7 +8294,7 @@
         showMessage(notViewedTitle ? elsewhere() : t('rewriteSuccess'), 3000);
       }
     } else if (errorText) {
-      showMessage(`${t('llmError')}${plainLlmError(errorText, llmConfigOf(reqId))}`, 5000, { important: true });
+      showMessage(`${t('llmError')}${plainLlmError(errorText, reqCfg)}`, 5000, { important: true });
     } else if (emptyAnswer) {
       showMessage(`${t('llmError')}${t('llmEmptyAnswer')}`, 5000, { important: true });
     } else {
@@ -10999,7 +11037,7 @@
       recordInstruction: !!o.recordInstruction,
       onSubmit: typeof o.onSubmit === 'function' ? o.onSubmit : null,
       mode: isRewrite ? 'rewrite' : 'ask',
-      diagramMode: false
+      diagramMode: !isRewrite && !o.onSubmit && !!o.diagramMode
     };
 
     // Both bars float at the caret: an idle command bar makes room (one with text in it was dealt with above), a running one is left alone.
@@ -11030,6 +11068,14 @@
     }
     if (inlinePromptHint) inlinePromptHint.textContent = t(isRewrite ? 'rewriteKeysHint' : (o.recordInstruction ? 'askRecordHint' : 'askKeysHint'));
     syncInlinePromptDiagramState();
+    if (currentInlinePromptContext.diagramMode && diagramModelInstalled === null && typeof checkDiagramModelInstalled === 'function') {
+      const openedCtx = currentInlinePromptContext;
+      checkDiagramModelInstalled().then(() => {
+        if (currentInlinePromptContext === openedCtx && openedCtx.diagramMode) {
+          syncInlinePromptDiagramState();
+        }
+      }).catch(() => {});
+    }
 
     // Every panel opens in the same place (top centre, 560px); it moves to the bottom edge only when the target would sit under it.
     dockPanelBar(inlinePromptBar, editor, (target.kind === 'selection' || o.target) ? target.end : start);
@@ -11419,6 +11465,30 @@
   // is only the detail.
   // cfg: the model the request went to (config.text unless it was the image reader's).
   function describeLlmFailure(errorText, cfg) {
+    const rawErr = String(errorText == null ? '' : errorText);
+    if (rawErr.startsWith(SYKI_DIAGRAM_COMPILE_ERROR_PREFIX)) {
+      const rawDetail = rawErr.slice(SYKI_DIAGRAM_COMPILE_ERROR_PREFIX.length);
+      return {
+        kind: 'diagram_compile',
+        summary: t('sykiDiagramErrCompile'),
+        detail: window.LlmError ? window.LlmError.oneLine(redactLlmSecrets(rawDetail), 300) : rawDetail
+      };
+    }
+    if (isSykiDiagramConfig(cfg)) {
+      if (errorText === t('llmEmptyAnswer')) {
+        return {
+          kind: 'diagram_compile',
+          summary: t('sykiDiagramErrCompile'),
+          detail: errorText
+        };
+      }
+      const info = window.LlmError ? window.LlmError.classify(errorText) : { kind: 'other', status: null };
+      return {
+        kind: info.kind === 'other' ? 'diagram_runtime' : info.kind,
+        summary: t('sykiDiagramErrRuntime'),
+        detail: window.LlmError ? window.LlmError.oneLine(redactLlmSecrets(errorText), 300) : rawErr
+      };
+    }
     // The model answered, with nothing: not a connection or setup problem, so it has no kind of its own to sort into.
     if (errorText === t('llmEmptyAnswer')) return { kind: 'empty', summary: errorText, detail: errorText };
     const info = window.LlmError ? window.LlmError.classify(errorText) : { kind: 'other', status: null };
@@ -11466,7 +11536,7 @@
   }
 
   function showAskFailure(f) {
-    const failure = describeLlmFailure(f.errorText);
+    const failure = describeLlmFailure(f.errorText, f.llmCfg);
     // "The note the person is in" is the one in the focused pane: with the right pane focused, that is not activeTabId (the left one).
     if (f.tabId !== getTabIdForEditor(getActiveEditor()) || isAskBarOpen()) {
       showMessage(askFailureToast(f, failure), 7000, { important: true });
@@ -11481,7 +11551,11 @@
       target = at === -1 ? null : { kind: target.kind, text: target.text, start: at, end: at + target.text.length };
     }
     const sameText = !!(editor && target);
-    openInlinePromptBar(sameText ? { tabId: f.tabId, target: target, mode: f.mode === 'rewrite' ? 'rewrite' : undefined } : {});
+    const reopenOpts = sameText
+      ? { tabId: f.tabId, target: target, mode: f.mode === 'rewrite' ? 'rewrite' : undefined }
+      : {};
+    if (f.diagramMode && f.mode !== 'rewrite') reopenOpts.diagramMode = true;
+    openInlinePromptBar(reopenOpts);
     if (!isAskBarOpen()) {
       showMessage(askFailureToast(f, failure), 7000, { important: true });
       return true;
@@ -11903,7 +11977,15 @@
       restoreOnError: true,
       baseline: baseline,
       persistRestore: '',
-      onFailure: (errorText) => showAskFailure({ tabId: curTab.id, mode: 'ask', target: ctx.target, instruction: instruction, errorText: errorText }),
+      onFailure: (errorText) => showAskFailure({
+        tabId: curTab.id,
+        mode: 'ask',
+        target: ctx.target,
+        instruction: rawInstruction,
+        errorText: errorText,
+        diagramMode: useSykiDiagram,
+        llmCfg: askCfgToSend
+      }),
       onFinish: isDiagramRoute ? (status) => {
         if (status === 'completed' && curTab.id === activeTabId) {
           if (!isPreviewMode && !(isSplitMode && secondaryViewMode === 'preview' && secondaryTabId === curTab.id)) {
@@ -13208,6 +13290,14 @@ OUTPUT FORMAT:
 
     const insertPos = selEnd > selStart ? selEnd : editorEl.selectionEnd;
     const useSykiDiagram = Boolean(config && config.general && config.general.sykiDiagramEnabled === true && window.SykiDiagram);
+    const baseline = { content: editorEl.value, dirty: !!curTab.isDirty };
+    const diagramPlan = useSykiDiagram
+      ? window.SykiDiagram.buildExecutionPlan({
+        enabled: true,
+        targetText,
+        flowDirection: config.general && config.general.mermaidFlowDirection
+      })
+      : null;
     insertCancellableLLMAnchor({
       reqId,
       anchorId,
@@ -13216,7 +13306,10 @@ OUTPUT FORMAT:
       selectionEnd: insertPos,
       extraRequestInfo: {
         isSykiDiagram: useSykiDiagram,
-        openPreviewOnComplete: useSykiDiagram
+        openPreviewOnComplete: useSykiDiagram,
+        restoreOnError: useSykiDiagram,
+        baseline: baseline,
+        llmCfg: diagramPlan ? diagramPlan.cfg : undefined
       }
     });
 
@@ -13235,13 +13328,8 @@ OUTPUT FORMAT:
     });
 
     if (window.backend && window.backend.queryLLMAsync) {
-      if (useSykiDiagram) {
-        const plan = window.SykiDiagram.buildExecutionPlan({
-          enabled: true,
-          targetText,
-          flowDirection: config.general && config.general.mermaidFlowDirection
-        });
-        dispatchProtectedQueryLLM(reqId, plan.prompt, plan.cfg);
+      if (useSykiDiagram && diagramPlan) {
+        dispatchProtectedQueryLLM(reqId, diagramPlan.prompt, diagramPlan.cfg);
       } else {
         resolveRoutedTextModelAsync({
           inputText: targetText,
