@@ -141,7 +141,12 @@ pub fn classify_rpc_lane(method: &str) -> RpcLane {
         | "openPath"
         | "openExternal"
         | "revealPath"
-        | "showInFileExplorer" => RpcLane::Blocking,
+        | "showInFileExplorer"
+        // Disk-heavy scrap search, semantic index status fallback, and plugin directory hashing (4)
+        | "searchScraps"
+        | "scrapFilterOptions"
+        | "semanticStatus"
+        | "evaluatePluginLoad" => RpcLane::Blocking,
         _ => RpcLane::Fast,
     }
 }
@@ -5377,8 +5382,13 @@ mod tests {
             "openExternal",
             "revealPath",
             "showInFileExplorer",
+            // Disk-heavy scrap search, semantic index status fallback, and plugin directory hashing (4)
+            "searchScraps",
+            "scrapFilterOptions",
+            "semanticStatus",
+            "evaluatePluginLoad",
         ];
-        assert_eq!(blocking_methods.len(), 29);
+        assert_eq!(blocking_methods.len(), 33);
         for method in blocking_methods {
             assert_eq!(
                 classify_rpc_lane(method),
@@ -5393,7 +5403,6 @@ mod tests {
             "saveFile",
             "readFileByPath",
             "checkFilesDiskSig",
-            "searchScraps",
             "ptyWrite",
             "ptyResize",
             "ptyClose",
@@ -5408,7 +5417,6 @@ mod tests {
             "getAppVersion",
             "uiReady",
             "getScrapDir",
-            "semanticStatus",
             "cancelCommandFilter",
             "cancelLLMRequest",
             "unknownFutureMethod",
