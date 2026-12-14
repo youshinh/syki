@@ -2128,6 +2128,12 @@ body:not([data-view="side"]) #btn-secondary-sync {
   border-color: var(--border-mermaid-light);
   color: var(--text-mermaid-light);
 }
+.markdown-body pre.mermaid-card.mermaid-bg-gray,
+.markdown-body pre.mermaid-card.tone-neutral {
+  background: #e5e7eb;
+  border-color: #cbd5e1;
+  color: #111827;
+}
 .markdown-body pre.mermaid-card.mermaid-bg-dark {
   background: var(--bg-mermaid-dark);
   border-color: var(--border-mermaid-dark);
@@ -2145,6 +2151,18 @@ body:not([data-view="side"]) #btn-secondary-sync {
 .markdown-body pre.mermaid-card.mermaid-bg-transparent {
   background: transparent;
   border-style: dashed;
+}
+.markdown-body pre.mermaid-card.tone-light .mermaid-card-body,
+.markdown-body pre.mermaid-card.tone-neutral .mermaid-card-body,
+.markdown-body pre.mermaid-card.tone-forest .mermaid-card-body,
+.markdown-body pre.mermaid-card.mermaid-bg-light .mermaid-card-body,
+.markdown-body pre.mermaid-card.mermaid-bg-gray .mermaid-card-body,
+.markdown-body pre.mermaid-card.mermaid-bg-grid .mermaid-card-body {
+  color: #111827;
+}
+.markdown-body pre.mermaid-card.tone-dark .mermaid-card-body,
+.markdown-body pre.mermaid-card.mermaid-bg-dark .mermaid-card-body {
+  color: var(--text-mermaid-dark);
 }
 /* Preview text style switch presets (mermaid_tone.js) */
 .markdown-body pre.mermaid-card.mermaid-text-large svg text,
@@ -2224,13 +2242,18 @@ body:not([data-view="side"]) #btn-secondary-sync {
   user-select: none;
 }
 .markdown-body pre.mermaid-card.tone-light .mermaid-card-header,
-.markdown-body pre.mermaid-card.tone-neutral .mermaid-card-header,
 .markdown-body pre.mermaid-card.tone-forest .mermaid-card-header,
 .markdown-body pre.mermaid-card.mermaid-bg-light .mermaid-card-header,
 .markdown-body pre.mermaid-card.mermaid-bg-grid .mermaid-card-header {
   background: var(--bg-mermaid-light);
   border-bottom-color: var(--border-mermaid-light);
   color: var(--text-mermaid-light);
+}
+.markdown-body pre.mermaid-card.tone-neutral .mermaid-card-header,
+.markdown-body pre.mermaid-card.mermaid-bg-gray .mermaid-card-header {
+  background: #dde1e7;
+  border-bottom-color: #cbd5e1;
+  color: #1e293b;
 }
 .markdown-body pre.mermaid-card.tone-dark .mermaid-card-header,
 .markdown-body pre.mermaid-card.mermaid-bg-dark .mermaid-card-header {

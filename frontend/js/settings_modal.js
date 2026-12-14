@@ -673,7 +673,9 @@
       }
       const mermaidToneSelect = byId('cfg-mermaid-tone');
       if (mermaidToneSelect && win.MermaidTone) {
-        mermaidToneSelect.value = win.MermaidTone.normalizeTone(config.general.mermaidTone);
+        mermaidToneSelect.value = typeof win.MermaidTone.resolveToneForSettingsSelect === 'function'
+          ? win.MermaidTone.resolveToneForSettingsSelect(config.general.mermaidTone, config.general.mermaidBgStyle)
+          : win.MermaidTone.normalizeTone(config.general.mermaidTone);
       }
       setVal('cfg-diagram-detail', (config.general && config.general.diagramDetail) || 'balanced');
       setVal('cfg-diagram-style', (config.general && config.general.diagramStyle) || 'material');

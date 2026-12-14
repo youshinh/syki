@@ -1647,7 +1647,9 @@
     if (!config.general) config.general = {};
     const nextBg = window.MermaidTone ? window.MermaidTone.normalizeBgStyle(surface) : 'auto';
     config.general.mermaidBgStyle = nextBg;
-    if (nextBg === 'auto' && (config.general.mermaidTone === 'light' || config.general.mermaidTone === 'dark')) {
+    if (window.MermaidTone && typeof window.MermaidTone.surfaceToTone === 'function') {
+      config.general.mermaidTone = window.MermaidTone.surfaceToTone(nextBg, config.general.mermaidTone);
+    } else if (nextBg === 'auto' && (config.general.mermaidTone === 'light' || config.general.mermaidTone === 'dark')) {
       config.general.mermaidTone = 'auto';
     }
     savePersistentConfig();
@@ -1691,6 +1693,7 @@
       surfaceLabels: {
         auto: t('mermaidBgAuto'),
         light: t('mermaidBgLight'),
+        gray: t('mermaidBgGray'),
         dark: t('mermaidBgDark'),
         grid: t('mermaidBgGrid'),
         transparent: t('mermaidBgTransparent')
@@ -16159,6 +16162,7 @@ OUTPUT FORMAT:
       const prevTheme = (config.general && config.general.theme) || '';
       const prevAppearance = appearanceSignature();
       const prevMermaid = config.general ? config.general.mermaidTone : undefined;
+      const prevMermaidBg = config.general ? config.general.mermaidBgStyle : undefined;
       for (const grp of ['text', 'autocomplete', 'vision', 'voice', 'cli', 'image', 'scraps', 'action', 'general']) {
         if (next[grp] && typeof next[grp] === 'object' && !Array.isArray(next[grp])) {
           if (!config[grp] || typeof config[grp] !== 'object') config[grp] = {};
@@ -16186,9 +16190,11 @@ OUTPUT FORMAT:
       refreshStatusAI();
       applyTabBarTop();
       applyTabDock();
-      if (window.MermaidTone && window.MermaidTone.normalizeTone(config.general && config.general.mermaidTone) !== window.MermaidTone.normalizeTone(prevMermaid)) {
-        renderPreview();
-        renderSecondaryPreview();
+      if (window.MermaidTone && (
+        window.MermaidTone.normalizeTone(config.general && config.general.mermaidTone) !== window.MermaidTone.normalizeTone(prevMermaid) ||
+        window.MermaidTone.normalizeBgStyle(config.general && config.general.mermaidBgStyle) !== window.MermaidTone.normalizeBgStyle(prevMermaidBg)
+      )) {
+        redrawAllMermaidPreviews();
       }
     } catch (e) {
       console.warn('__onConfigChanged failed:', e);
@@ -17213,11 +17219,16 @@ OUTPUT FORMAT:
   ensureAgentBridge();
 
   let lastKeyboardContextMenuAt = 0;
+  let contextMenuTargetDrawWrap = null;
 
   function openContextMenuForTarget(target, x, y, openerEl) {
     ensureDeferredMenusHydrated();
     const resolvedTarget = target || document.activeElement || editorEl;
     const resolvedOpener = openerEl !== undefined ? openerEl : document.activeElement;
+    const inDrawTextEditor = resolvedTarget && resolvedTarget.classList && resolvedTarget.classList.contains('img-draw-text-editor');
+    contextMenuTargetDrawWrap = (!inDrawTextEditor && resolvedTarget && typeof resolvedTarget.closest === 'function')
+      ? resolvedTarget.closest('.img-draw-wrap.is-editing')
+      : null;
     if (resolvedTarget === editorSecondary || (editorSecondary && resolvedOpener === editorSecondary)) {
       contextMenuTargetEditor = editorSecondary;
     } else if (resolvedTarget === editorEl || resolvedOpener === editorEl) {
@@ -17617,6 +17628,12 @@ OUTPUT FORMAT:
   };
   document.getElementById('ctx-copy').onclick = () => {
     contextMenu.classList.add('hidden');
+    const drawWrap = contextMenuTargetDrawWrap;
+    contextMenuTargetDrawWrap = null;
+    if (drawWrap && typeof drawWrap._imgDrawCopy === 'function') {
+      drawWrap._imgDrawCopy();
+      return;
+    }
     const ed = getActiveEditor();
     const editorSelected = (ed && typeof ed.selectionStart === 'number' && typeof ed.selectionEnd === 'number' && ed.selectionEnd > ed.selectionStart)
       ? ed.value.slice(ed.selectionStart, ed.selectionEnd)
@@ -17627,6 +17644,12 @@ OUTPUT FORMAT:
   };
   document.getElementById('ctx-paste').onclick = () => {
     contextMenu.classList.add('hidden');
+    const drawWrap = contextMenuTargetDrawWrap;
+    contextMenuTargetDrawWrap = null;
+    if (drawWrap && typeof drawWrap._imgDrawPaste === 'function') {
+      drawWrap._imgDrawPaste();
+      return;
+    }
     if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function') return;
     navigator.clipboard.readText().then(text => {
       insertTextWithUndo(text);
@@ -21727,12 +21750,22 @@ OUTPUT FORMAT:
       if (themeSelect) config.general.theme = themeSelect.value || 'olive';
     }
     const mermaidToneSelect = document.getElementById('cfg-mermaid-tone');
-    if (mermaidToneSelect) {
+    if (mermaidToneSelect && window.MermaidTone) {
       // a saved 'dark' is what every config held before 'auto' existed: moving to paper without touching the tone makes it 'auto'
       const snapGeneral = (openedConfigSnapshot && openedConfigSnapshot.general) || {};
       const lookBefore = window.Appearance ? window.Appearance.normalize(openedConfigSnapshot && openedConfigSnapshot.appearance, snapGeneral.theme).look : 'ink';
       const lookAfter = window.Appearance && config.appearance ? config.appearance.look : lookBefore;
-      config.general.mermaidTone = window.MermaidTone.toneToSave(mermaidToneSelect.value, snapGeneral.mermaidTone === undefined ? 'auto' : window.MermaidTone.normalizeTone(snapGeneral.mermaidTone), lookBefore, lookAfter);
+      const prevSelectVal = window.MermaidTone.resolveToneForSettingsSelect
+        ? window.MermaidTone.resolveToneForSettingsSelect(snapGeneral.mermaidTone, snapGeneral.mermaidBgStyle)
+        : (snapGeneral.mermaidTone === undefined ? 'auto' : window.MermaidTone.normalizeTone(snapGeneral.mermaidTone));
+      const nextTone = window.MermaidTone.toneToSave(mermaidToneSelect.value, prevSelectVal, lookBefore, lookAfter);
+      config.general.mermaidTone = nextTone;
+      if (window.MermaidTone.normalizeTone(mermaidToneSelect.value) !== prevSelectVal ||
+          (nextTone === 'auto' && prevSelectVal !== 'auto')) {
+        if (typeof window.MermaidTone.toneToBgStyle === 'function') {
+          config.general.mermaidBgStyle = window.MermaidTone.toneToBgStyle(nextTone);
+        }
+      }
     }
     const saveDiagramDetailSelect = document.getElementById('cfg-diagram-detail');
     if (saveDiagramDetailSelect) {
@@ -21848,9 +21881,11 @@ OUTPUT FORMAT:
     renderPiiStatus();
     refreshStatusAI();
     // Diagram colors: redraw the diagrams already on screen (preview panes only; nothing when unchanged).
-    if (window.MermaidTone.normalizeTone(config.general.mermaidTone) !== window.MermaidTone.normalizeTone(prevGeneral.mermaidTone)) {
-      renderPreview();
-      renderSecondaryPreview();
+    if (window.MermaidTone && (
+      window.MermaidTone.normalizeTone(config.general.mermaidTone) !== window.MermaidTone.normalizeTone(prevGeneral.mermaidTone) ||
+      window.MermaidTone.normalizeBgStyle(config.general.mermaidBgStyle) !== window.MermaidTone.normalizeBgStyle(prevGeneral.mermaidBgStyle)
+    )) {
+      redrawAllMermaidPreviews();
     }
 
     // Whether the global OS shortcut needs updating is decided here (before the

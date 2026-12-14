@@ -1107,7 +1107,7 @@ async function runDomPointermoveTests() {
       const toolGroup = groups[0];
       const actGroup = groups[groups.length - 1];
       const btnUndo = actGroup.children[0];
-      const btnDone = actGroup.children[4];
+      const btnDone = actGroup.children[actGroup.children.length - 1];
       // toolDefs: 0:select, 1:rect, 2:ellipse, 3:line, 4:arrow, 5:pen, 6:text
 
       // Verify window resize & scroll listeners registered on enterEditMode
@@ -1512,7 +1512,7 @@ async function runDomPointermoveTests() {
       assert.strictEqual(strokeSwatches.length, 6);
       assert.strictEqual(fillButtons.length, 5); // 1 transparent + 4 palette
       assert.strictEqual(widthButtons.length, 5);
-      assert.strictEqual(actionButtons.length, 5);
+      assert.strictEqual(actionButtons.length, 6);
 
       // Unique aria-label matching title on all controls
       const namedControls = [...toolButtons, ...strokeSwatches, strokeInput, ...fillButtons, fillInput, ...widthButtons, ...actionButtons];
@@ -1606,7 +1606,7 @@ async function runDomPointermoveTests() {
       });
 
       // Exit edit mode cleanly
-      actionButtons[4].dispatch('click'); // Done
+      actionButtons[actionButtons.length - 1].dispatch('click'); // Done
     }
   } finally {
     global.document = prevDocument;
@@ -1991,12 +1991,56 @@ async function runDomPointermoveTests() {
     assert.strictEqual(mockDoc.activeElement, btnDraw, 'exitEditMode restores focus to btnDraw');
     assert.strictEqual(svg.getAttribute('tabindex'), null, 'exitEditMode removes tabindex from svg');
     assert.ok(lastSavedJson.includes('Note B'), 'edited text persisted on exit');
+
+    // Cross-image copy/paste (and IME keyCode 229 + KeyV fallback)
+    const root2 = createMockNode('div', mockDoc);
+    const img2 = createMockNode('img', mockDoc);
+    img2.dataset.localImagePath = 'copy-target.png';
+    root2.appendChild(img2);
+    let saved2 = '';
+    ImageDraw.enhancePreviewImages(root2, {
+      t: k => 'T:' + k,
+      saveImageDrawing: (_p, json) => { saved2 = json; }
+    });
+    const wrap2 = root2.children[0];
+    const svg2 = wrap2.children[0].children[1];
+    const btnDraw2 = wrap2.children[0].children[2].children[0];
+
+    // Copy selected shape from wrap1
+    btnDraw.dispatch('click');
+    mockDoc.dispatchKeyDown({ key: ']' }); // selects first shape
+    const copyEv = mockDoc.dispatchKeyDown({ key: 'c', ctrlKey: true });
+    assert.strictEqual(copyEv.defaultPrevented, true, 'Ctrl+C copies selected shape');
+    wrap.querySelectorAll('button').find(b => b.getAttribute('aria-label') === 'T:imgDrawDone').dispatch('click');
+
+    // Paste into wrap2 even with IME keyCode 229 and code='KeyV'
+    btnDraw2.dispatch('click');
+    const pasteEv = mockDoc.dispatchKeyDown({ key: 'Process', code: 'KeyV', keyCode: 229, ctrlKey: true });
+    assert.strictEqual(pasteEv.defaultPrevented, true, 'Ctrl+V pastes copied shape into another image');
+    assert.ok(svg2.querySelectorAll('rect').length + svg2.querySelectorAll('circle').length + svg2.querySelectorAll('ellipse').length + svg2.querySelectorAll('line').length + svg2.querySelectorAll('path').length + svg2.querySelectorAll('text').length >= 1, 'pasted shape rendered in wrap2');
+
+    // Toolbar copy & paste icon buttons work for shapes as well
+    const btnCopyWrap2 = wrap2.querySelectorAll('button').find(b => b.getAttribute('aria-label') === 'T:imgDrawCopy');
+    const btnPasteWrap2 = wrap2.querySelectorAll('button').find(b => b.getAttribute('aria-label') === 'T:imgDrawPaste');
+    assert.ok(btnCopyWrap2 && btnPasteWrap2, 'toolbar has both copy and paste icon buttons');
+    assert.strictEqual(btnPasteWrap2.disabled, false, 'paste button is enabled when shapeClipboard is populated');
+    btnCopyWrap2.dispatch('click');
+    const countBeforeBtnPaste = svg2.children.length;
+    btnPasteWrap2.dispatch('click');
+    assert.ok(svg2.children.length > countBeforeBtnPaste, 'clicking toolbar paste button inserts copied shape');
+
+    // Right-click context menu hooks (_imgDrawCopy / _imgDrawPaste)
+    const countBeforeHookPaste = svg2.children.length;
+    assert.strictEqual(wrap2._imgDrawCopy(), true, '_imgDrawCopy copies selected shape');
+    assert.strictEqual(wrap2._imgDrawPaste(), true, '_imgDrawPaste pastes copied shape');
+    assert.ok(svg2.children.length > countBeforeHookPaste, '_imgDrawPaste renders pasted shape');
+
+    wrap2.querySelectorAll('button').find(b => b.getAttribute('aria-label') === 'T:imgDrawDone').dispatch('click');
+    assert.ok(saved2.length > 0, 'pasted shape persisted on wrap2 exit');
   } finally {
     global.document = prevDocument;
   }
 }
-
-console.log('PASS: image_draw_test.js');
 
   console.log('PASS: image_draw_test.js');
 })().catch((err) => {

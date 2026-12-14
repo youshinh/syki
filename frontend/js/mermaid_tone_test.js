@@ -184,9 +184,23 @@ const MT = require('./mermaid_tone.js');
   assert.strictEqual(MT.resolveSurfaceSelection('auto', 'auto'), 'auto');
   assert.strictEqual(MT.resolveSurfaceSelection('dark', 'auto'), 'dark');
   assert.strictEqual(MT.resolveSurfaceSelection('light', 'auto'), 'light');
+  assert.strictEqual(MT.resolveSurfaceSelection('neutral', 'auto'), 'gray');
   assert.strictEqual(MT.resolveSurfaceSelection('forest', 'auto'), 'auto');
   assert.strictEqual(MT.resolveSurfaceSelection('dark', 'grid'), 'grid');
   assert.strictEqual(MT.resolveSurfaceSelection('auto', 'transparent'), 'transparent');
+
+  // Bidirectional sync helpers between settings tone and style surface
+  assert.strictEqual(MT.surfaceToTone('auto', 'dark'), 'auto');
+  assert.strictEqual(MT.surfaceToTone('light', 'dark'), 'light');
+  assert.strictEqual(MT.surfaceToTone('gray', 'dark'), 'neutral');
+  assert.strictEqual(MT.surfaceToTone('dark', 'light'), 'dark');
+  assert.strictEqual(MT.surfaceToTone('grid', 'dark'), 'light');
+  assert.strictEqual(MT.toneToBgStyle('neutral'), 'gray');
+  assert.strictEqual(MT.toneToBgStyle('light'), 'light');
+  assert.strictEqual(MT.toneToBgStyle('dark'), 'dark');
+  assert.strictEqual(MT.toneToBgStyle('forest'), 'auto');
+  assert.strictEqual(MT.resolveToneForSettingsSelect('auto', 'gray'), 'neutral');
+  assert.strictEqual(MT.resolveToneForSettingsSelect('forest', 'transparent'), 'forest');
 
   // decorate() wraps existing SVG in .mermaid-card-body and prepends .mermaid-card-header
   const { doc, container, makeEl } = makeFakeDom();
@@ -726,13 +740,23 @@ const MT = require('./mermaid_tone.js');
 
   // Background style cycling & cardClasses
   assert.strictEqual(MT.cycleBgStyle('auto'), 'light');
-  assert.strictEqual(MT.cycleBgStyle('light'), 'dark');
+  assert.strictEqual(MT.cycleBgStyle('light'), 'gray');
+  assert.strictEqual(MT.cycleBgStyle('gray'), 'dark');
   assert.strictEqual(MT.cycleBgStyle('dark'), 'grid');
   assert.strictEqual(MT.cycleBgStyle('grid'), 'transparent');
   assert.strictEqual(MT.cycleBgStyle('transparent'), 'auto');
 
   const classes = MT.cardClasses('dark', 'ink', { bgStyle: 'grid', textStyle: 'bold' });
   assert.deepStrictEqual(classes, ['mermaid-card', 'tone-light', 'mermaid-bg-grid', 'mermaid-text-bold']);
+
+  // Gray surface uses neutral theme with high-contrast dark text, and transparent adapts to window look
+  const cfgGray = MT.mermaidConfig('dark', null, 'ink', { bgStyle: 'gray' });
+  assert.strictEqual(cfgGray.theme, 'neutral');
+  assert.strictEqual(cfgGray.themeVariables.textColor, '#111827');
+  assert.deepStrictEqual(MT.cardClasses('dark', 'ink', { bgStyle: 'gray' }), ['mermaid-card', 'tone-neutral', 'mermaid-bg-gray']);
+
+  assert.strictEqual(MT.resolveEffectiveTone('light', 'ink', { bgStyle: 'transparent' }), 'dark');
+  assert.strictEqual(MT.resolveEffectiveTone('dark', 'paper', { bgStyle: 'transparent' }), 'light');
 })();
 
 console.log('mermaid_tone tests passed');

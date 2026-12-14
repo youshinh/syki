@@ -17,6 +17,8 @@
   const ALLOWED_DRAW_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico']);
   const activeControllers = new Set();
   let activeEditSession = null;
+  let shapeClipboard = null;
+  let pasteCount = 0;
 
   function isPersistableLocalImagePath(localPath) {
     if (typeof localPath !== 'string') return false;
@@ -73,6 +75,7 @@
   const ICONS = {
     draw: '<path d="M12 20h9"></path><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"></path>',
     copy: '<rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>',
+    paste: '<path d="M15 2H9a1 1 0 0 0-1 1v2c0 .6.4 1 1 1h6c.6 0 1-.4 1-1V3a1 1 0 0 0-1-1Z"></path><path d="M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2"></path>',
     select: '<path d="m4 4 7 16 2.5-6.5L20 11Z"></path>',
     rect: '<rect x="4" y="5" width="16" height="14" rx="2"></rect>',
     ellipse: '<circle cx="12" cy="12" r="8"></circle>',
@@ -913,6 +916,18 @@
       }
 
       wrap._imgDrawFlush = flush;
+      wrap._imgDrawCopy = () => {
+        if (!state.editing) return false;
+        if (state.selectedId) return copySelectedShape();
+        copyCompositePng();
+        return true;
+      };
+      wrap._imgDrawPaste = () => {
+        if (!state.editing) return false;
+        const ok = pasteShapeFromClipboard();
+        if (ok) focusSvg();
+        return ok;
+      };
       const controller = { wrap: wrap, flush: flush };
       activeControllers.add(controller);
 
@@ -1455,12 +1470,22 @@
           renderSvg(); updateToolbarState(); scheduleSave(false);
           if (btnDel.disabled || !shouldHandleEditKeyDown(wrap, document.activeElement)) focusSvg();
         });
-        const btnCopyEdit = mkActionBtn('copy', 'imgDrawCopy', copyCompositePng);
+        const btnCopyEdit = mkActionBtn('copy', 'imgDrawCopy', () => {
+          if (state.selectedId) {
+            copySelectedShape();
+          } else {
+            copyCompositePng();
+          }
+        });
+        const btnPasteEdit = mkActionBtn('paste', 'imgDrawPaste', () => {
+          if (pasteShapeFromClipboard()) focusSvg();
+        });
         const btnDone = mkActionBtn('done', 'imgDrawDone', exitEditMode);
         actGroup.appendChild(btnUndo);
         actGroup.appendChild(btnRedo);
         actGroup.appendChild(btnDel);
         actGroup.appendChild(btnCopyEdit);
+        actGroup.appendChild(btnPasteEdit);
         actGroup.appendChild(btnDone);
         bar.appendChild(actGroup);
 
@@ -1550,6 +1575,7 @@
           btnUndo.disabled = !state.history.canUndo();
           btnRedo.disabled = !state.history.canRedo();
           btnDel.disabled = !state.selectedId;
+          btnPasteEdit.disabled = !shapeClipboard;
         };
 
         wrap.insertBefore(bar, stage);
@@ -1562,6 +1588,7 @@
 
       function attachEditListeners() {
         document.addEventListener('keydown', onEditKeyDown, true);
+        document.addEventListener('paste', onEditPaste, true);
         if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
           window.addEventListener('resize', invalidateLayoutMetrics);
           window.addEventListener('scroll', invalidateLayoutMetrics, true);
@@ -1570,6 +1597,7 @@
 
       function detachEditListeners() {
         document.removeEventListener('keydown', onEditKeyDown, true);
+        document.removeEventListener('paste', onEditPaste, true);
         if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
           window.removeEventListener('resize', invalidateLayoutMetrics);
           window.removeEventListener('scroll', invalidateLayoutMetrics, true);
@@ -1578,7 +1606,8 @@
 
       function onEditKeyDown(e) {
         if (!state.editing) return;
-        if (e.isComposing || e.keyCode === 229) return;
+        const isModKey = !!(e.ctrlKey || e.metaKey);
+        if (e.isComposing || (!isModKey && e.keyCode === 229)) return;
         if (!wrap.isConnected) {
           exitEditMode();
           return;
@@ -1679,7 +1708,8 @@
           scheduleSave(false);
           return;
         }
-        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+        const keyLower = typeof e.key === 'string' ? e.key.toLowerCase() : '';
+        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (keyLower === 'z' || e.code === 'KeyZ')) {
           e.preventDefault();
           e.stopPropagation();
           if (state.history.canUndo()) {
@@ -1691,7 +1721,7 @@
           }
           return;
         }
-        if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z'))) {
+        if ((e.ctrlKey || e.metaKey) && ((keyLower === 'y' || e.code === 'KeyY') || (e.shiftKey && (keyLower === 'z' || e.code === 'KeyZ')))) {
           e.preventDefault();
           e.stopPropagation();
           if (state.history.canRedo()) {
@@ -1703,36 +1733,23 @@
           }
           return;
         }
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+        if ((e.ctrlKey || e.metaKey) && (keyLower === 'c' || e.code === 'KeyC')) {
           e.preventDefault();
           e.stopPropagation();
           if (state.selectedId) {
-            const sel = state.shapes.find(s => s.id === state.selectedId);
-            if (sel) {
-              shapeClipboard = cloneShape(sel);
-              pasteCount = 0;
-              if (helpers && typeof helpers.showToast === 'function') helpers.showToast(t('imgDrawShapeCopied'));
-            }
+            copySelectedShape();
           } else {
             copyCompositePng();
           }
           return;
         }
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v' && shapeClipboard) {
+        if ((e.ctrlKey || e.metaKey) && (keyLower === 'v' || e.code === 'KeyV') && shapeClipboard) {
           e.preventDefault();
           e.stopPropagation();
-          pasteCount++;
-          const pasted = moveShape(shapeClipboard, 16 * pasteCount, 16 * pasteCount);
-          pasted.id = nextId();
-          state.shapes.push(pasted);
-          state.selectedId = pasted.id;
-          state.history.push(state.shapes);
-          renderSvg();
-          updateToolbarState();
-          scheduleSave(false);
+          pasteShapeFromClipboard();
           return;
         }
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && state.selectedId) {
+        if ((e.ctrlKey || e.metaKey) && (keyLower === 'd' || e.code === 'KeyD') && state.selectedId) {
           e.preventDefault();
           e.stopPropagation();
           const sel = state.shapes.find(s => s.id === state.selectedId);
@@ -1813,8 +1830,54 @@
         if (shouldRestoreFocus) focusEl(btnDraw);
       }
 
-      let shapeClipboard = null;
-      let pasteCount = 0;
+      function copySelectedShape() {
+        if (!state.selectedId) return false;
+        const sel = state.shapes.find(s => s.id === state.selectedId);
+        if (!sel) return false;
+        shapeClipboard = cloneShape(sel);
+        pasteCount = 0;
+        if (typeof updateToolbarState === 'function') updateToolbarState();
+        if (helpers && typeof helpers.showToast === 'function') helpers.showToast(t('imgDrawShapeCopied'));
+        return true;
+      }
+
+      function pasteShapeFromClipboard() {
+        if (!shapeClipboard) return false;
+        pasteCount++;
+        let pasted = moveShape(shapeClipboard, 16 * pasteCount, 16 * pasteCount);
+        const dims = naturalDims();
+        const b = getShapeBounds(pasted);
+        if (dims && dims.w > 0 && dims.h > 0 && b) {
+          let shiftX = 0;
+          let shiftY = 0;
+          if (b.x + b.w > dims.w) shiftX = Math.max(-b.x, dims.w - (b.x + b.w));
+          if (b.y + b.h > dims.h) shiftY = Math.max(-b.y, dims.h - (b.y + b.h));
+          if (b.x + shiftX < 0) shiftX = -b.x;
+          if (b.y + shiftY < 0) shiftY = -b.y;
+          if (shiftX !== 0 || shiftY !== 0) {
+            pasted = moveShape(pasted, shiftX, shiftY);
+          }
+        }
+        pasted.id = nextId();
+        state.shapes.push(pasted);
+        state.selectedId = pasted.id;
+        state.history.push(state.shapes);
+        renderSvg();
+        updateToolbarState();
+        scheduleSave(false);
+        return true;
+      }
+
+      function onEditPaste(e) {
+        if (!state.editing || !shapeClipboard || !wrap.isConnected) return;
+        const activeEl = document.activeElement;
+        const targetEl = e && e.target;
+        if (isTextEditorElement(activeEl) || isTextEditorElement(targetEl)) return;
+        if (!shouldHandleEditKeyDown(wrap, activeEl) && !shouldHandleEditKeyDown(wrap, targetEl)) return;
+        if (typeof e.preventDefault === 'function') e.preventDefault();
+        if (typeof e.stopPropagation === 'function') e.stopPropagation();
+        pasteShapeFromClipboard();
+      }
       let drag = null;
       let dragRafId = null;
 

@@ -17,7 +17,7 @@
 
   const FLOW_DIRECTIONS = ['auto', 'TD', 'LR'];
   const TEXT_STYLES = ['default', 'large', 'bold', 'mono', 'accent'];
-  const BG_STYLES = ['auto', 'light', 'dark', 'grid', 'transparent'];
+  const BG_STYLES = ['auto', 'light', 'gray', 'dark', 'grid', 'transparent'];
 
   function normalizeFlowDirection(value) {
     const v = String(value || '').trim().toUpperCase();
@@ -133,19 +133,52 @@
     if (bg !== 'auto') return bg;
     const t = normalizeTone(tone);
     if (t === 'dark' || t === 'light') return t;
+    if (t === 'neutral') return 'gray';
     return 'auto';
+  }
+
+  function surfaceToTone(surface, currentTone) {
+    const bg = normalizeBgStyle(surface);
+    if (bg === 'auto') return 'auto';
+    if (bg === 'light') return 'light';
+    if (bg === 'gray') return 'neutral';
+    if (bg === 'dark') return 'dark';
+    const cur = normalizeTone(currentTone);
+    if (bg === 'grid') return cur === 'dark' ? 'light' : cur;
+    return cur;
+  }
+
+  function toneToBgStyle(tone) {
+    const t = normalizeTone(tone);
+    if (t === 'light') return 'light';
+    if (t === 'dark') return 'dark';
+    if (t === 'neutral') return 'gray';
+    return 'auto';
+  }
+
+  function resolveToneForSettingsSelect(tone, bgStyle) {
+    const bg = normalizeBgStyle(bgStyle);
+    if (bg === 'light') return 'light';
+    if (bg === 'dark') return 'dark';
+    if (bg === 'gray') return 'neutral';
+    const t = normalizeTone(tone);
+    if (bg === 'grid') return t === 'dark' ? 'light' : t;
+    return t;
   }
 
   function resolveEffectiveTone(tone, look, styleOpts) {
     const base = resolveTone(tone, look);
     const bg = styleOpts ? normalizeBgStyle(styleOpts.bgStyle) : 'auto';
     if (bg === 'dark') return 'dark';
+    if (bg === 'gray') return 'neutral';
     if (bg === 'light' || bg === 'grid') return base === 'dark' ? 'light' : base;
+    if (bg === 'transparent') return look === 'paper' ? (base === 'forest' ? 'forest' : 'light') : 'dark';
     return base;
   }
 
   function mermaidConfig(tone, palette, look, styleOpts) {
     const t = resolveEffectiveTone(tone, look, styleOpts);
+    const bg = styleOpts ? normalizeBgStyle(styleOpts.bgStyle) : 'auto';
     const cfg = { startOnLoad: false, securityLevel: 'strict', theme: THEME[t] };
     const textStyle = styleOpts ? normalizeTextStyle(styleOpts.textStyle) : 'default';
     if (t === 'dark') {
@@ -153,6 +186,16 @@
       if (palette && palette.background) cfg.themeVariables.background = palette.background;
       if (palette && palette.primary) cfg.themeVariables.primaryColor = palette.primary;
       if (palette && palette.text) cfg.themeVariables.textColor = palette.text;
+    } else if (bg === 'gray') {
+      cfg.themeVariables = {
+        background: '#e5e7eb',
+        textColor: '#111827',
+        primaryTextColor: '#111827',
+        secondaryTextColor: '#111827',
+        tertiaryTextColor: '#111827',
+        nodeTextColor: '#111827',
+        lineColor: '#334155'
+      };
     }
     if (textStyle !== 'default') {
       if (!cfg.themeVariables) cfg.themeVariables = {};
@@ -309,7 +352,7 @@
     if (!container) return;
     container.classList.remove(
       'tone-dark', 'tone-light', 'tone-neutral', 'tone-forest',
-      'mermaid-bg-light', 'mermaid-bg-dark', 'mermaid-bg-grid', 'mermaid-bg-transparent',
+      'mermaid-bg-light', 'mermaid-bg-gray', 'mermaid-bg-dark', 'mermaid-bg-grid', 'mermaid-bg-transparent',
       'mermaid-text-large', 'mermaid-text-bold', 'mermaid-text-mono', 'mermaid-text-accent'
     );
     const opts = extraActions || {};
@@ -432,6 +475,7 @@
           [
             { value: 'auto', label: surfaceLabels.auto || 'Auto' },
             { value: 'light', label: surfaceLabels.light || 'Light' },
+            { value: 'gray', label: surfaceLabels.gray || 'Gray' },
             { value: 'dark', label: surfaceLabels.dark || 'Dark' },
             { value: 'grid', label: surfaceLabels.grid || 'Grid' },
             { value: 'transparent', label: surfaceLabels.transparent || 'Transparent' }
@@ -951,6 +995,9 @@
     normalizeTone: normalizeTone,
     resolveTone: resolveTone,
     resolveSurfaceSelection: resolveSurfaceSelection,
+    surfaceToTone: surfaceToTone,
+    toneToBgStyle: toneToBgStyle,
+    resolveToneForSettingsSelect: resolveToneForSettingsSelect,
     resolveEffectiveTone: resolveEffectiveTone,
     toneToSave: toneToSave,
     flipTone: flipTone,
