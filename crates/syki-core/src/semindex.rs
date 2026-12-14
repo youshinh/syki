@@ -139,7 +139,8 @@ pub struct SemanticStatusReport {
 }
 
 /// Computes cosine similarity using AVX2 on `x86_64` when available, else scalar.
-pub fn cosine_similarity_f32(a: &[f32], b: &[f32]) -> f32 {
+#[cfg(test)]
+fn cosine_similarity_f32(a: &[f32], b: &[f32]) -> f32 {
     if a.len() != b.len() || a.is_empty() {
         return 0.0;
     }
@@ -170,7 +171,7 @@ pub fn cosine_similarity_scalar(a: &[f32], b: &[f32]) -> f32 {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(test, target_arch = "x86_64"))]
 #[target_feature(enable = "avx2")]
 unsafe fn cosine_similarity_avx2(a: &[f32], b: &[f32]) -> f32 {
     use std::arch::x86_64::*;
@@ -698,7 +699,8 @@ impl MmapVectorIndex {
         }
     }
 
-    pub fn vector_at(&self, idx: usize) -> Vec<f32> {
+    #[cfg(test)]
+    fn vector_at(&self, idx: usize) -> Vec<f32> {
         let start = HEADER_LEN + idx * self.dim * 4;
         let slice = &self.mmap[start..start + self.dim * 4];
         slice
@@ -742,27 +744,6 @@ impl MmapVectorIndex {
             return Vec::new();
         }
         self.search_inner(query_vec, limit, Some(&allowed_mask))
-    }
-
-    /// Ranks only chunks whose normalized `file_path` appears in `allowed_files` and returns top `limit`.
-    pub fn search_filtered(
-        &self,
-        query_vec: &[f32],
-        limit: usize,
-        allowed_files: &HashSet<String>,
-    ) -> Vec<SearchResult> {
-        if allowed_files.is_empty()
-            || self.count == 0
-            || self.dim == 0
-            || query_vec.len() != self.dim
-        {
-            return Vec::new();
-        }
-        let normalized: HashSet<String> = allowed_files
-            .iter()
-            .map(|p| normalize_path_key_str(p))
-            .collect();
-        self.search_filtered_normalized(query_vec, limit, &normalized)
     }
 
     fn search_inner(
@@ -950,17 +931,6 @@ fn needs_update_for_scanned(
         }
     }
     false
-}
-
-/// Returns `true` when `index_dir` is missing, stale, or out of sync with the `.md` files
-/// under `root_dir`, checking only manifest and file `(size, mod_ns)` metadata without opening
-/// any memory-mapped file handles.
-pub fn semantic_index_needs_update(root_dir: &Path, index_dir: &Path) -> bool {
-    const DIM: usize = 64;
-    let mut scanned = Vec::new();
-    collect_semindex_md_meta(root_dir, &mut scanned);
-    let prev = try_load_incremental_manifest(index_dir, DIM);
-    needs_update_for_scanned(&scanned, prev.as_ref(), index_dir)
 }
 
 /// Single-pass freshness check + incremental update with a 3-second TTL cache per `(root_dir, index_dir)`.
@@ -1946,21 +1916,19 @@ mod tests {
 
         // Filtered with forward-slash path excludes blocked_best BEFORE applying limit=1.
         let mut allowed = HashSet::new();
-        allowed.insert("C:/Notes/allowed_second.md".to_string());
-        allowed.insert("C:/Notes/allowed_third.md".to_string());
-        let filtered = idx.search_filtered(&query, 1, &allowed);
+        allowed.insert(normalize_path_key_str("C:/Notes/allowed_second.md"));
+        allowed.insert(normalize_path_key_str("C:/Notes/allowed_third.md"));
+        let filtered = idx.search_filtered_normalized(&query, 1, &allowed);
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].file_name, "allowed_second.md");
 
         // Empty allowed set returns empty results.
         let empty: HashSet<String> = HashSet::new();
-        assert!(idx.search_filtered(&query, 5, &empty).is_empty());
         assert!(idx.search_filtered_normalized(&query, 5, &empty).is_empty());
 
         // Non-matching allowed set builds an all-false mask and returns empty immediately.
         let mut unmatched = HashSet::new();
         unmatched.insert(normalize_path_key_str(r"C:\Notes\does_not_exist.md"));
-        assert!(idx.search_filtered(&query, 5, &unmatched).is_empty());
         assert!(idx
             .search_filtered_normalized(&query, 5, &unmatched)
             .is_empty());
@@ -2007,23 +1975,17 @@ mod tests {
 
         let query = [1.0, 0.0, 0.0, 0.0];
 
-        // Parity between search_filtered (raw paths) and search_filtered_normalized (pre-normalized keys).
+        // Normalized key matching with trailing slash and forward slashes.
         let raw_allowed: HashSet<String> = ["C:/Notes/Alpha.md/".to_string()].into_iter().collect();
         let norm_allowed: HashSet<String> = raw_allowed
             .iter()
             .map(|p| normalize_path_key_str(p))
             .collect();
-        let via_filtered = idx.search_filtered(&query, 5, &raw_allowed);
         let via_normalized = idx.search_filtered_normalized(&query, 5, &norm_allowed);
-        assert_eq!(via_filtered.len(), 2);
-        assert_eq!(via_filtered.len(), via_normalized.len());
-        for (a, b) in via_filtered.iter().zip(via_normalized.iter()) {
-            assert_eq!(a.file_path, b.file_path);
-            assert_eq!(a.file_name, b.file_name);
-            assert_eq!(a.matches.len(), b.matches.len());
-            assert_eq!(a.matches[0].line, b.matches[0].line);
-            assert_eq!(a.matches[0].score, b.matches[0].score);
-        }
+        assert_eq!(via_normalized.len(), 2);
+        assert!(via_normalized.iter().all(|r| r.file_name == "Alpha.md"));
+        assert_eq!(via_normalized[0].matches[0].line, 1);
+        assert_eq!(via_normalized[1].matches[0].line, 10);
 
         // Case sensitivity matches normalize_path_key_str: case-insensitive on Windows, case-sensitive on Unix.
         let lower_raw: HashSet<String> = ["c:/notes/alpha.md".to_string()].into_iter().collect();
@@ -2031,16 +1993,13 @@ mod tests {
             .iter()
             .map(|p| normalize_path_key_str(p))
             .collect();
-        let case_filtered = idx.search_filtered(&query, 5, &lower_raw);
         let case_normalized = idx.search_filtered_normalized(&query, 5, &lower_norm);
         #[cfg(windows)]
         {
-            assert_eq!(case_filtered.len(), 2);
             assert_eq!(case_normalized.len(), 2);
         }
         #[cfg(not(windows))]
         {
-            assert!(case_filtered.is_empty());
             assert!(case_normalized.is_empty());
         }
 
@@ -2049,9 +2008,6 @@ mod tests {
         MmapVectorIndex::write_atomic(&empty_dir, 4, &[], &[]).unwrap();
         let empty_idx = MmapVectorIndex::open_mmap(&empty_dir).unwrap();
         assert_eq!(empty_idx.len(), 0);
-        assert!(empty_idx
-            .search_filtered(&query, 5, &raw_allowed)
-            .is_empty());
         assert!(empty_idx
             .search_filtered_normalized(&query, 5, &norm_allowed)
             .is_empty());
@@ -2082,18 +2038,28 @@ mod tests {
         assert_ne!(idx_a, idx_b);
 
         // Empty folder needs no update until a file exists.
-        assert!(!semantic_index_needs_update(&ws_a, &idx_a));
+        assert!(sync_local_semantic_index_if_stale(&ws_a, &idx_a, || {})
+            .unwrap()
+            .is_none());
 
         let note = ws_a.join("plan.md");
         std::fs::write(&note, "Rust vector search\n").unwrap();
-        assert!(semantic_index_needs_update(&ws_a, &idx_a));
+        invalidate_semantic_freshness_cache(&ws_a);
+        assert!(sync_local_semantic_index_if_stale(&ws_a, &idx_a, || {})
+            .unwrap()
+            .is_some());
 
-        update_local_semantic_index(&ws_a, &idx_a, false).unwrap();
-        assert!(!semantic_index_needs_update(&ws_a, &idx_a));
+        invalidate_semantic_freshness_cache(&ws_a);
+        assert!(sync_local_semantic_index_if_stale(&ws_a, &idx_a, || {})
+            .unwrap()
+            .is_none());
 
         // Editing the file marks the index stale again.
         std::fs::write(&note, "Rust vector search updated with more content\n").unwrap();
-        assert!(semantic_index_needs_update(&ws_a, &idx_a));
+        invalidate_semantic_freshness_cache_for_path(&note);
+        assert!(sync_local_semantic_index_if_stale(&ws_a, &idx_a, || {})
+            .unwrap()
+            .is_some());
 
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2636,36 +2602,24 @@ mod tests {
 
         // Warmup
         for _ in 0..5 {
-            let hits = idx.search_filtered(&query, 20, &allowed_raw);
-            assert_eq!(hits.len(), 20);
             let hits_norm = idx.search_filtered_normalized(&query, 20, &allowed_norm);
             assert_eq!(hits_norm.len(), 20);
         }
 
         let iters = 50usize;
-        let mut samples_raw_ms = Vec::with_capacity(iters);
         let mut samples_norm_ms = Vec::with_capacity(iters);
         for _ in 0..iters {
-            let t0 = std::time::Instant::now();
-            let hits = idx.search_filtered(&query, 20, &allowed_raw);
-            samples_raw_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
-            std::hint::black_box(hits);
-
             let t1 = std::time::Instant::now();
             let hits_norm = idx.search_filtered_normalized(&query, 20, &allowed_norm);
             samples_norm_ms.push(t1.elapsed().as_secs_f64() * 1000.0);
             std::hint::black_box(hits_norm);
         }
-        samples_raw_ms.sort_by(|a, b| a.total_cmp(b));
         samples_norm_ms.sort_by(|a, b| a.total_cmp(b));
-        let raw_median_ms = samples_raw_ms[iters / 2];
-        let raw_mean_ms = samples_raw_ms.iter().sum::<f64>() / (iters as f64);
-        let raw_min_ms = samples_raw_ms[0];
         let norm_median_ms = samples_norm_ms[iters / 2];
         let norm_mean_ms = samples_norm_ms.iter().sum::<f64>() / (iters as f64);
         let norm_min_ms = samples_norm_ms[0];
         println!(
-            "bench_search_filtered_50k_64d_top20 [backend={}]: open={open_ms:.3}ms filtered(median={raw_median_ms:.3}ms mean={raw_mean_ms:.3}ms min={raw_min_ms:.3}ms) filtered_normalized(median={norm_median_ms:.3}ms mean={norm_mean_ms:.3}ms min={norm_min_ms:.3}ms)",
+            "bench_search_filtered_50k_64d_top20 [backend={}]: open={open_ms:.3}ms filtered_normalized(median={norm_median_ms:.3}ms mean={norm_mean_ms:.3}ms min={norm_min_ms:.3}ms)",
             simd_backend_name()
         );
 
