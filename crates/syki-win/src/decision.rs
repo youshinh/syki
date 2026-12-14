@@ -1716,8 +1716,16 @@ mod tests {
 
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("accept");
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut raw = Vec::new();
             let mut buf = [0u8; 4096];
-            let _ = stream.read(&mut buf);
+            while crate::test_http::complete_http_request_len(&raw).is_none() {
+                match stream.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => raw.extend_from_slice(&buf[..n]),
+                    Err(_) => break,
+                }
+            }
             server_flag.store(true, Ordering::SeqCst);
             let body = r#"{"content":"0"}"#;
             let resp = format!(
@@ -1726,6 +1734,7 @@ mod tests {
                 body
             );
             let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
         });
 
         let cfg = LlmConfig {
