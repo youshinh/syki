@@ -1284,13 +1284,17 @@ fn run_scenario_300_extra_rust_live() {
         },
     );
 
-    rec.run("S312", "saveSession ペイロード欠落拒否", || {
-        let r = state.dispatch(&rpc_req("s312", "saveSession", json!([])));
-        if r.ok {
-            return Err("accepted empty saveSession".into());
-        }
-        Ok("missing session rejected".into())
-    });
+    rec.run(
+        "S312",
+        "saveSessionDelta ペイロード欠落拒否",
+        || {
+            let r = state.dispatch(&rpc_req("s312", "saveSessionDelta", json!([])));
+            if r.ok {
+                return Err("accepted empty saveSessionDelta".into());
+            }
+            Ok("missing session delta rejected".into())
+        },
+    );
 
     rec.run(
         "S313",

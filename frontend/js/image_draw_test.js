@@ -792,4 +792,884 @@ const ImageDraw = require('./image_draw.js');
   }
 }
 
-console.log('PASS: image_draw_test.js');
+// 7. Persistable local image path gating (matches assets_store.rs is_allowed_draw_image_ext)
+{
+  const ok = [
+    'C:\\notes\\assets\\diagram.png',
+    '/Users/me/Application Support/diagram.PNG',
+    'assets/photo.jpg',
+    'assets/photo.JPEG',
+    'assets/anim.gif',
+    'assets/pic.webp',
+    'assets/vec.svg',
+    'assets/raw.bmp',
+    'assets/fav.ico'
+  ];
+  for (const p of ok) {
+    assert.strictEqual(ImageDraw.isPersistableLocalImagePath(p), true, `expected persistable: ${p}`);
+  }
+  const bad = [
+    '',
+    '   ',
+    null,
+    undefined,
+    'http://example.com/diagram.png',
+    'https://example.com/diagram.png',
+    'data:image/png;base64,AAAA',
+    'C:\\notes\\assets\\photo.avif',
+    'C:\\notes\\assets\\photo.tiff',
+    'C:\\notes\\assets\\evil.exe',
+    'C:\\notes\\assets\\noext',
+    'C:\\notes\\assets\\.hidden'
+  ];
+  for (const p of bad) {
+    assert.strictEqual(ImageDraw.isPersistableLocalImagePath(p), false, `expected non-persistable: ${p}`);
+  }
+}
+
+// Minimal DOM harness for behavioral tests of enhancePreviewImages, retry UI, flushActiveDrawings, and copyCompositePng
+function createFakeDom() {
+  const docListeners = {};
+  class FakeEl {
+    constructor(tag, ns) {
+      this.tagName = String(tag).toUpperCase();
+      this.namespaceURI = ns || null;
+      this.parentNode = null;
+      this.childNodes = [];
+      this.attributes = {};
+      this.dataset = {};
+      this.style = {};
+      this.listeners = {};
+      this.disabled = false;
+      this.hidden = false;
+      this.title = '';
+      this.value = '';
+      this.type = '';
+      this.placeholder = '';
+      this._textContent = '';
+      this._innerHTML = '';
+      this._classes = new Set();
+      this.isConnected = true;
+      this.naturalWidth = 400;
+      this.naturalHeight = 300;
+      this.clientWidth = 400;
+      this.clientHeight = 300;
+      this.complete = true;
+      this.classList = {
+        add: (...cs) => cs.forEach(c => this._classes.add(c)),
+        remove: (...cs) => cs.forEach(c => this._classes.delete(c)),
+        contains: (c) => this._classes.has(c),
+        toggle: (c, force) => {
+          const want = force === undefined ? !this._classes.has(c) : !!force;
+          if (want) this._classes.add(c);
+          else this._classes.delete(c);
+          return want;
+        }
+      };
+    }
+    get firstChild() { return this.childNodes[0] || null; }
+    get className() { return Array.from(this._classes).join(' '); }
+    set className(v) {
+      this._classes.clear();
+      String(v || '').split(/\s+/).filter(Boolean).forEach(c => this._classes.add(c));
+    }
+    get textContent() { return this._textContent; }
+    set textContent(v) { this._textContent = String(v); }
+    get innerHTML() { return this._innerHTML; }
+    set innerHTML(v) { this._innerHTML = String(v); }
+    setAttribute(k, v) {
+      this.attributes[k] = String(v);
+      if (k === 'class') this.className = v;
+    }
+    getAttribute(k) {
+      return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null;
+    }
+    removeAttribute(k) { delete this.attributes[k]; }
+    appendChild(child) {
+      if (child.parentNode) child.parentNode.removeChild(child);
+      child.parentNode = this;
+      this.childNodes.push(child);
+      return child;
+    }
+    insertBefore(child, ref) {
+      if (child.parentNode) child.parentNode.removeChild(child);
+      const idx = this.childNodes.indexOf(ref);
+      child.parentNode = this;
+      if (idx === -1) this.childNodes.push(child);
+      else this.childNodes.splice(idx, 0, child);
+      return child;
+    }
+    removeChild(child) {
+      const idx = this.childNodes.indexOf(child);
+      if (idx !== -1) {
+        this.childNodes.splice(idx, 1);
+        child.parentNode = null;
+      }
+      return child;
+    }
+    remove() {
+      if (this.parentNode) this.parentNode.removeChild(this);
+    }
+    closest(sel) {
+      let cur = this;
+      while (cur) {
+        if (matchesSimpleSelector(cur, sel)) return cur;
+        cur = cur.parentNode;
+      }
+      return null;
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (node) => {
+        for (const c of node.childNodes) {
+          if (matchesSimpleSelector(c, sel)) out.push(c);
+          walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) {
+      return this.querySelectorAll(sel)[0] || null;
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners[type]) this.listeners[type] = [];
+      this.listeners[type].push(fn);
+    }
+    dispatchEvent(type, evt) {
+      const list = this.listeners[type] || [];
+      const event = Object.assign({
+        target: this,
+        button: 0,
+        pointerId: 1,
+        clientX: 0,
+        clientY: 0,
+        preventDefault() {},
+        stopPropagation() {}
+      }, evt);
+      for (const fn of list.slice()) fn(event);
+    }
+    click() {
+      if (this.disabled) return;
+      this.dispatchEvent('click');
+    }
+    focus() { fakeDoc.activeElement = this; }
+    getBoundingClientRect() { return { left: 0, top: 0, width: 400, height: 300 }; }
+    setPointerCapture() {}
+    releasePointerCapture() {}
+    getContext() {
+      return {
+        drawImage() {},
+        save() {},
+        restore() {},
+        beginPath() {},
+        moveTo() {},
+        lineTo() {},
+        closePath() {},
+        stroke() {},
+        fill() {},
+        strokeRect() {},
+        fillRect() {},
+        ellipse() {},
+        fillText() {}
+      };
+    }
+  }
+
+  function matchesSimpleSelector(el, sel) {
+    if (sel.startsWith('.')) return el.classList.contains(sel.slice(1));
+    return el.tagName === sel.toUpperCase();
+  }
+
+  const head = new FakeEl('head');
+  const fakeDoc = {
+    head,
+    activeElement: null,
+    getElementById(id) {
+      return head.childNodes.find(c => c.id === id) || null;
+    },
+    createElement(tag) { return new FakeEl(tag); },
+    createElementNS(ns, tag) { return new FakeEl(tag, ns); },
+    addEventListener(type, fn) {
+      if (!docListeners[type]) docListeners[type] = [];
+      docListeners[type].push(fn);
+    },
+    removeEventListener(type, fn) {
+      if (!docListeners[type]) return;
+      docListeners[type] = docListeners[type].filter(f => f !== fn);
+    }
+  };
+  return { document: fakeDoc, FakeEl };
+}
+
+const LABELS = {
+  imgDrawOpen: 'Draw',
+  imgDrawLocalOnly: 'Draw requires a local image',
+  imgDrawCopy: 'Copy image',
+  imgDrawCopied: 'Copied image to clipboard',
+  imgDrawCopyFailed: 'Failed to copy image',
+  imgDrawCopyCrossOrigin: 'Cannot copy cross-origin web image',
+  imgDrawSaveFailed: 'Save failed',
+  imgDrawRetry: 'Retry',
+  imgDrawDone: 'Done',
+  imgDrawSelect: 'Select',
+  imgDrawRect: 'Rectangle',
+  imgDrawEllipse: 'Ellipse',
+  imgDrawLine: 'Line',
+  imgDrawArrow: 'Arrow',
+  imgDrawPen: 'Pen',
+  imgDrawText: 'Text',
+  imgDrawStroke: 'Stroke color',
+  imgDrawFill: 'Fill color',
+  imgDrawTransparent: 'Transparent',
+  imgDrawWidth: 'Stroke width',
+  imgDrawUndo: 'Undo (Ctrl+Z)',
+  imgDrawRedo: 'Redo (Ctrl+Y)',
+  imgDrawDelete: 'Delete',
+  imgDrawTextPlaceholder: 'Type text...'
+};
+const t = (k) => LABELS[k] || k;
+
+async function runDomTests() {
+  const prevDoc = global.document;
+  const { document: fakeDoc, FakeEl } = createFakeDom();
+  global.document = fakeDoc;
+
+  try {
+    // 8. Non-persistable images (web, data:, unsupported ext) disable Draw with tooltip, keep Copy active
+    {
+      const root = new FakeEl('div');
+      const webImg = new FakeEl('img');
+      webImg.src = 'https://example.com/diagram.png';
+      const dataImg = new FakeEl('img');
+      dataImg.src = 'data:image/png;base64,AAAA';
+      const avifImg = new FakeEl('img');
+      avifImg.dataset.localImagePath = 'C:\\notes\\assets\\photo.avif';
+      root.appendChild(webImg);
+      root.appendChild(dataImg);
+      root.appendChild(avifImg);
+
+      let loadCalled = 0;
+      ImageDraw.enhancePreviewImages(root, {
+        t,
+        loadImageDrawing: () => { loadCalled++; return Promise.resolve(null); },
+        saveImageDrawing: () => Promise.resolve(true)
+      });
+
+      assert.strictEqual(loadCalled, 0, 'loadImageDrawing must not run for non-persistable images');
+      const wraps = root.querySelectorAll('.img-draw-wrap');
+      assert.strictEqual(wraps.length, 3);
+      for (const wrap of wraps) {
+        const hover = wrap.querySelector('.img-draw-hover');
+        const btns = hover.querySelectorAll('button');
+        assert.strictEqual(btns.length, 2, 'hover bar must contain disabled Draw + Copy');
+        const [btnDraw, btnCopy] = btns;
+        assert.strictEqual(btnDraw.disabled, true, 'Draw button must be disabled for non-persistable image');
+        assert.strictEqual(btnDraw.title, 'Draw requires a local image');
+        assert.strictEqual(btnDraw.getAttribute('aria-label'), 'Draw requires a local image');
+        const tip = hover.querySelector('.img-draw-local-tooltip');
+        assert.ok(tip && tip.textContent === 'Draw requires a local image', 'visual tooltip must explain local requirement');
+        assert.strictEqual(btnCopy.disabled, false, 'Copy button must remain enabled');
+        // Attempting click does not enter edit mode
+        btnDraw.dispatchEvent('click');
+        assert.strictEqual(wrap.classList.contains('is-editing'), false);
+        assert.strictEqual(wrap.querySelector('.img-draw-bar'), null);
+      }
+    }
+
+    // 9. Save failure shows inline error + Retry without clearing shapes; Retry succeeds and clears error
+    {
+      const root = new FakeEl('div');
+      const localImg = new FakeEl('img');
+      localImg.dataset.localImagePath = 'C:\\notes\\a\\assets\\diagram.png';
+      localImg.dataset.noteDir = 'C:\\notes\\a';
+      root.appendChild(localImg);
+
+      let shouldFail = 'reject';
+      const saveCalls = [];
+      ImageDraw.enhancePreviewImages(root, {
+        t,
+        noteDir: 'C:\\notes\\a',
+        loadImageDrawing: () => Promise.resolve(null),
+        saveImageDrawing: (p, json, noteDir) => {
+          saveCalls.push({ p, json, noteDir });
+          if (shouldFail === 'reject') return Promise.reject(new Error('drawing JSON exceeds size limit'));
+          if (shouldFail === 'false') return Promise.resolve(false);
+          return Promise.resolve(true);
+        }
+      });
+
+      const wrap = root.querySelector('.img-draw-wrap');
+      const btnDraw = wrap.querySelector('.img-draw-hover').querySelectorAll('button')[0];
+      assert.strictEqual(btnDraw.disabled, false, 'local PNG must allow drawing');
+      btnDraw.click();
+      assert.strictEqual(wrap.classList.contains('is-editing'), true);
+
+      // Draw a rectangle on the SVG
+      const svg = wrap.querySelector('.img-draw-svg');
+      svg.dispatchEvent('pointerdown', { clientX: 20, clientY: 20, button: 0 });
+      svg.dispatchEvent('pointermove', { clientX: 120, clientY: 90 });
+      svg.dispatchEvent('pointerup', { clientX: 120, clientY: 90 });
+
+      // Flush immediately to trigger the failing save
+      await ImageDraw.flushActiveDrawings(root);
+      assert.strictEqual(saveCalls.length, 1);
+      assert.strictEqual(saveCalls[0].noteDir, 'C:\\notes\\a');
+
+      const errorEl = wrap.querySelector('.img-draw-error');
+      const retryBtn = wrap.querySelector('.img-draw-retry-btn');
+      assert.ok(errorEl && errorEl.hidden === false, 'inline error strip must be visible on rejected save');
+      assert.strictEqual(wrap.querySelector('.img-draw-error-text').textContent, 'Save failed');
+      assert.strictEqual(wrap.querySelector('.img-draw-error-reason').textContent, 'drawing JSON exceeds size limit');
+      assert.strictEqual(retryBtn.textContent, 'Retry');
+      assert.ok(svg.querySelectorAll('rect').length >= 1, 'shapes must remain in memory on save failure');
+
+      // Also verify resolving to false keeps error visible
+      shouldFail = 'false';
+      retryBtn.click();
+      await new Promise(r => setTimeout(r, 0));
+      assert.strictEqual(saveCalls.length, 2);
+      assert.strictEqual(errorEl.hidden, false, 'inline error strip must stay visible when save resolves false');
+
+      // Recover backend and click Retry -> saves and clears error
+      shouldFail = null;
+      retryBtn.click();
+      await new Promise(r => setTimeout(r, 0));
+      assert.strictEqual(saveCalls.length, 3);
+      assert.strictEqual(errorEl.hidden, true, 'inline error strip must hide after successful retry');
+      assert.ok(saveCalls[2].json.includes('"type":"rect"'), 'retried payload must still include drawn rect');
+    }
+
+    // 10. flushActiveDrawings commits open .img-draw-text-editor and cancels pending timer with originating noteDir
+    {
+      const root = new FakeEl('div');
+      const localImg = new FakeEl('img');
+      localImg.dataset.localImagePath = 'assets/callout.png';
+      localImg.dataset.noteDir = 'C:\\notes\\origin_note';
+      root.appendChild(localImg);
+
+      const saveCalls = [];
+      ImageDraw.enhancePreviewImages(root, {
+        t,
+        noteDir: 'C:\\notes\\origin_note',
+        loadImageDrawing: () => Promise.resolve(null),
+        saveImageDrawing: (p, json, noteDir) => {
+          saveCalls.push({ p, json, noteDir });
+          return Promise.resolve(true);
+        }
+      });
+
+      const wrap = root.querySelector('.img-draw-wrap');
+      wrap.querySelector('.img-draw-hover').querySelectorAll('button')[0].click();
+
+      // Switch to text tool (index 6 in tool group)
+      const toolBtns = wrap.querySelector('.img-draw-bar').querySelector('.img-draw-group').querySelectorAll('button');
+      toolBtns[6].click();
+
+      // Open text editor without blurring
+      const svg = wrap.querySelector('.img-draw-svg');
+      svg.dispatchEvent('pointerdown', { clientX: 50, clientY: 60, button: 0 });
+      const ta = wrap.querySelector('.img-draw-text-editor');
+      assert.ok(ta, 'text editor must be open');
+      ta.value = 'WAL bottleneck';
+
+      // Flush synchronously (simulating note switch or preview re-render before blur)
+      const flushPromise = ImageDraw.flushActiveDrawings(root);
+      assert.strictEqual(wrap.querySelector('.img-draw-text-editor'), null, 'text editor must be committed and removed');
+      assert.strictEqual(saveCalls.length, 1, 'saveImageDrawing must be called immediately on flush');
+      assert.strictEqual(saveCalls[0].p, 'assets/callout.png');
+      assert.strictEqual(saveCalls[0].noteDir, 'C:\\notes\\origin_note');
+      assert.ok(saveCalls[0].json.includes('WAL bottleneck'), 'committed text must be serialized in flushed save');
+      await flushPromise;
+    }
+
+    // 11. copyCompositePng detects SecurityError and displays cross-origin toast
+    {
+      const root = new FakeEl('div');
+      const webImg = new FakeEl('img');
+      webImg.src = 'https://remote.example/diagram.png';
+      root.appendChild(webImg);
+
+      const toasts = [];
+      let copyError = Object.assign(new Error('Tainted canvases may not be exported.'), { name: 'SecurityError' });
+      ImageDraw.enhancePreviewImages(root, {
+        t,
+        copyCanvasToClipboard: () => Promise.reject(copyError),
+        showToast: (msg) => toasts.push(msg)
+      });
+
+      const btnCopy = root.querySelector('.img-draw-hover').querySelectorAll('button')[1];
+      btnCopy.click();
+      await new Promise(r => setTimeout(r, 0));
+      assert.strictEqual(toasts[0], 'Cannot copy cross-origin web image', 'SecurityError must show specific cross-origin toast');
+
+      copyError = new Error('Clipboard unavailable');
+      btnCopy.click();
+      await new Promise(r => setTimeout(r, 0));
+      assert.strictEqual(toasts[1], 'Failed to copy image', 'generic errors keep generic copy-failed toast');
+    }
+  } finally {
+    global.document = prevDoc;
+  }
+}
+
+// 9. DOM-mocked pointermove performance & correctness regression tests
+async function runDomPointermoveTests() {
+  const origDoc = globalThis.document;
+  const origWin = globalThis.window;
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCancelRaf = globalThis.cancelAnimationFrame;
+  const origJsonParse = JSON.parse;
+  const origJsonStringify = JSON.stringify;
+
+  function makeMockEnv(opts) {
+    const withRaf = !(opts && opts.noRaf);
+    const counters = {
+      createElementNS: 0,
+      removeChild: 0,
+      setAttribute: 0,
+      getBoundingClientRect: 0,
+      jsonParse: 0,
+      jsonStringify: 0,
+      rafScheduled: 0,
+      rafCancelled: 0
+    };
+    let rectBox = { left: 0, top: 0, width: 800, height: 600 };
+
+    class MockClassList {
+      constructor(el) { this.el = el; this.set = new Set(); }
+      add(...cls) { cls.forEach(c => this.set.add(c)); this.el.className = [...this.set].join(' '); }
+      remove(...cls) { cls.forEach(c => this.set.delete(c)); this.el.className = [...this.set].join(' '); }
+      toggle(c, force) {
+        const on = force === undefined ? !this.set.has(c) : !!force;
+        if (on) this.set.add(c); else this.set.delete(c);
+        this.el.className = [...this.set].join(' ');
+        return on;
+      }
+      contains(c) { return this.set.has(c); }
+    }
+
+    class MockElement {
+      constructor(tag, ns) {
+        this.tagName = tag;
+        this.namespaceURI = ns || null;
+        this.children = [];
+        this.parentNode = null;
+        this.attrs = Object.create(null);
+        this.listeners = Object.create(null);
+        this.style = Object.create(null);
+        this.dataset = Object.create(null);
+        this.className = '';
+        this.classList = new MockClassList(this);
+        this.isConnected = true;
+        this.complete = true;
+        this.naturalWidth = 800;
+        this.naturalHeight = 600;
+        this.clientWidth = 800;
+        this.clientHeight = 600;
+        this.textContent = '';
+      }
+      get firstChild() { return this.children[0] || null; }
+      appendChild(child) {
+        if (child.parentNode) child.parentNode.removeChild(child);
+        child.parentNode = this;
+        this.children.push(child);
+        return child;
+      }
+      insertBefore(child, ref) {
+        if (child.parentNode) child.parentNode.removeChild(child);
+        child.parentNode = this;
+        const idx = ref ? this.children.indexOf(ref) : -1;
+        if (idx === -1) this.children.push(child);
+        else this.children.splice(idx, 0, child);
+        return child;
+      }
+      removeChild(child) {
+        counters.removeChild++;
+        const idx = this.children.indexOf(child);
+        if (idx !== -1) {
+          this.children.splice(idx, 1);
+          child.parentNode = null;
+        }
+        return child;
+      }
+      remove() {
+        if (this.parentNode) this.parentNode.removeChild(this);
+      }
+      setAttribute(k, v) {
+        counters.setAttribute++;
+        this.attrs[k] = String(v);
+        if (k === 'class') {
+          this.className = String(v);
+          this.classList.set = new Set(this.className.split(/\s+/).filter(Boolean));
+        }
+      }
+      getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+      removeAttribute(k) { delete this.attrs[k]; }
+      addEventListener(type, fn) {
+        if (!this.listeners[type]) this.listeners[type] = [];
+        this.listeners[type].push(fn);
+      }
+      removeEventListener(type, fn) {
+        const list = this.listeners[type];
+        if (!list) return;
+        const idx = list.indexOf(fn);
+        if (idx !== -1) list.splice(idx, 1);
+      }
+      dispatchEvent(type, evt) {
+        const list = this.listeners[type] || [];
+        const e = Object.assign({
+          target: this,
+          preventDefault() {},
+          stopPropagation() {},
+          button: 0,
+          pointerId: 1
+        }, evt || {});
+        for (const fn of list.slice()) fn(e);
+      }
+      closest(sel) {
+        let cur = this;
+        const cls = sel.startsWith('.') ? sel.slice(1) : null;
+        while (cur) {
+          if (cls && cur.classList.contains(cls)) return cur;
+          cur = cur.parentNode;
+        }
+        return null;
+      }
+      querySelectorAll(tag) {
+        const out = [];
+        const walk = (n) => {
+          for (const c of n.children) {
+            if (c.tagName === tag) out.push(c);
+            walk(c);
+          }
+        };
+        walk(this);
+        return out;
+      }
+      getBoundingClientRect() {
+        counters.getBoundingClientRect++;
+        return Object.assign({}, rectBox);
+      }
+      setPointerCapture() {}
+      releasePointerCapture() {}
+    }
+
+    const docListeners = Object.create(null);
+    const winListeners = Object.create(null);
+    let rafQueue = [];
+    let nextRafId = 1;
+
+    const mockDoc = {
+      head: new MockElement('head'),
+      body: new MockElement('body'),
+      activeElement: null,
+      getElementById() { return null; },
+      createElement(tag) { return new MockElement(tag); },
+      createElementNS(ns, tag) {
+        counters.createElementNS++;
+        return new MockElement(tag, ns);
+      },
+      addEventListener(t, fn) {
+        if (!docListeners[t]) docListeners[t] = [];
+        docListeners[t].push(fn);
+      },
+      removeEventListener(t, fn) {
+        const l = docListeners[t];
+        if (!l) return;
+        const i = l.indexOf(fn);
+        if (i !== -1) l.splice(i, 1);
+      }
+    };
+
+    const mockWin = {
+      addEventListener(t, fn) {
+        if (!winListeners[t]) winListeners[t] = [];
+        winListeners[t].push(fn);
+      },
+      removeEventListener(t, fn) {
+        const l = winListeners[t];
+        if (!l) return;
+        const i = l.indexOf(fn);
+        if (i !== -1) l.splice(i, 1);
+      },
+      dispatchWindowEvent(t) {
+        const l = winListeners[t] || [];
+        for (const fn of l.slice()) fn({});
+      }
+    };
+
+    if (withRaf) {
+      mockWin.requestAnimationFrame = function (cb) {
+        counters.rafScheduled++;
+        const id = nextRafId++;
+        rafQueue.push({ id, cb });
+        return id;
+      };
+      mockWin.cancelAnimationFrame = function (id) {
+        counters.rafCancelled++;
+        rafQueue = rafQueue.filter(x => x.id !== id);
+      };
+    }
+
+    function flushRaf() {
+      const q = rafQueue;
+      rafQueue = [];
+      for (const item of q) item.cb(0);
+    }
+
+    function resetCounters() {
+      for (const k of Object.keys(counters)) counters[k] = 0;
+    }
+
+    function setRectBox(box) {
+      rectBox = box;
+    }
+
+    globalThis.document = mockDoc;
+    globalThis.window = mockWin;
+    globalThis.requestAnimationFrame = withRaf ? mockWin.requestAnimationFrame : undefined;
+    globalThis.cancelAnimationFrame = withRaf ? mockWin.cancelAnimationFrame : undefined;
+    JSON.parse = function () { counters.jsonParse++; return origJsonParse.apply(this, arguments); };
+    JSON.stringify = function () { counters.jsonStringify++; return origJsonStringify.apply(this, arguments); };
+
+    return { MockElement, counters, docListeners, winListeners, mockWin, flushRaf, resetCounters, setRectBox };
+  }
+
+  function restoreEnv() {
+    globalThis.document = origDoc;
+    globalThis.window = origWin;
+    globalThis.requestAnimationFrame = origRaf;
+    globalThis.cancelAnimationFrame = origCancelRaf;
+    JSON.parse = origJsonParse;
+    JSON.stringify = origJsonStringify;
+  }
+
+  try {
+    // 7a. Main rAF-coalesced drag tests: create (rect, ellipse, line, arrow, pen), move, resize, cancel, resize/scroll invalidation
+    {
+      const env = makeMockEnv();
+      const root = new env.MockElement('div');
+      const img = new env.MockElement('img');
+      img.dataset.localImagePath = 'sample.png';
+      root.appendChild(img);
+
+      let savedJson = '';
+      const seedShapes = [];
+      for (let i = 0; i < 10; i++) {
+        seedShapes.push(ImageDraw.normalizeShape({
+          id: 'seed_' + i,
+          type: 'rect',
+          x: 20 + i * 30,
+          y: 20 + i * 20,
+          w: 40,
+          h: 30,
+          stroke: '#ef4444',
+          fill: '#3b82f6',
+          strokeWidth: 4
+        }));
+      }
+      const initialSerialized = origJsonStringify({ version: 1, width: 800, height: 600, shapes: seedShapes });
+
+      ImageDraw.enhancePreviewImages(root, {
+        t: k => k,
+        loadImageDrawing: () => initialSerialized,
+        saveImageDrawing: (_p, json) => { savedJson = json; }
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const wrap = root.children[0];
+      const stage = wrap.children[0];
+      const svg = stage.children[1];
+      const hoverBar = stage.children[2];
+      const btnDraw = hoverBar.children[0];
+      btnDraw.dispatchEvent('click');
+
+      const toolbar = wrap.children[0];
+      const toolGroup = toolbar.children[0];
+      const actGroup = toolbar.children.find(g => Array.isArray(g.children) && g.children.some(b => b.getAttribute && b.getAttribute('aria-label') === 'imgDrawDone'));
+      const btnUndo = actGroup.children[0];
+      const btnDone = actGroup.children[4];
+      // toolDefs: 0:select, 1:rect, 2:ellipse, 3:line, 4:arrow, 5:pen, 6:text
+
+      // Verify window resize & scroll listeners registered on enterEditMode
+      assert.strictEqual((env.winListeners.resize || []).length, 1, 'resize listener attached in edit mode');
+      assert.strictEqual((env.winListeners.scroll || []).length, 1, 'scroll listener attached in edit mode');
+
+      // --- Pen creation: sub-2px skips DOM updates, >=2px coalesces into 1 rAF, zero rebuilds/layout/JSON ---
+      toolGroup.children[5].dispatchEvent('click');
+      svg.dispatchEvent('pointerdown', { clientX: 100, clientY: 100 });
+      env.resetCounters();
+
+      // Sub-2px moves must not schedule rAF or set attributes
+      svg.dispatchEvent('pointermove', { clientX: 100.5, clientY: 100.5 });
+      svg.dispatchEvent('pointermove', { clientX: 101.0, clientY: 100.8 });
+      assert.strictEqual(env.counters.rafScheduled, 0, 'sub-2px pen moves skip rAF scheduling');
+      assert.strictEqual(env.counters.setAttribute, 0, 'sub-2px pen moves skip attribute updates');
+
+      // Qualifying >= 2px moves coalesce into a single rAF callback
+      svg.dispatchEvent('pointermove', { clientX: 110, clientY: 100 });
+      svg.dispatchEvent('pointermove', { clientX: 120, clientY: 110 });
+      svg.dispatchEvent('pointermove', { clientX: 130, clientY: 120 });
+      assert.strictEqual(env.counters.rafScheduled, 1, 'multiple pen moves coalesce into one rAF');
+      assert.strictEqual(env.counters.setAttribute, 0, 'no DOM attribute writes before rAF fires');
+      env.flushRaf();
+      assert.strictEqual(env.counters.createElementNS, 0, 'pen pointermove creates 0 SVG nodes');
+      assert.strictEqual(env.counters.removeChild, 0, 'pen pointermove removes 0 SVG nodes');
+      assert.strictEqual(env.counters.getBoundingClientRect, 0, 'pen pointermove reads 0 layout rects');
+      assert.strictEqual(env.counters.jsonParse, 0, 'pen pointermove runs 0 JSON.parse');
+      assert.strictEqual(env.counters.jsonStringify, 0, 'pen pointermove runs 0 JSON.stringify');
+
+      const penNode = svg.children.find(c => c.tagName === 'polyline');
+      assert.strictEqual(penNode.getAttribute('points'), '100.0,100.0 110.0,100.0 120.0,110.0 130.0,120.0');
+
+      // Fast final point right before pointerup (before rAF fires) must be flushed synchronously
+      svg.dispatchEvent('pointermove', { clientX: 140, clientY: 130 });
+      svg.dispatchEvent('pointerup', { clientX: 140, clientY: 130 });
+      const penNodeAfterUp = svg.children.find(c => c.tagName === 'polyline');
+      assert.strictEqual(penNodeAfterUp.getAttribute('points'), '100.0,100.0 110.0,100.0 120.0,110.0 130.0,120.0 140.0,130.0', 'fast stroke final point preserved on pointerup');
+
+      // --- Rect creation: coalesced in-place update + fast pointerup flush ---
+      toolGroup.children[1].dispatchEvent('click');
+      svg.dispatchEvent('pointerdown', { clientX: 200, clientY: 200 });
+      env.resetCounters();
+      svg.dispatchEvent('pointermove', { clientX: 240, clientY: 230 });
+      svg.dispatchEvent('pointermove', { clientX: 280, clientY: 260 });
+      assert.strictEqual(env.counters.rafScheduled, 1, 'rect pointermove coalesces into one rAF');
+      env.flushRaf();
+      assert.strictEqual(env.counters.createElementNS, 0, 'rect pointermove creates 0 SVG nodes');
+      assert.strictEqual(env.counters.removeChild, 0, 'rect pointermove removes 0 SVG nodes');
+      assert.strictEqual(env.counters.getBoundingClientRect, 0, 'rect pointermove reads 0 layout rects');
+      assert.strictEqual(env.counters.jsonParse, 0, 'rect pointermove runs 0 JSON.parse');
+      assert.strictEqual(env.counters.jsonStringify, 0, 'rect pointermove runs 0 JSON.stringify');
+      const rectEls = svg.children.filter(c => c.tagName === 'rect' && c.getAttribute('data-shape-id'));
+      const activeRect = rectEls[rectEls.length - 1];
+      assert.strictEqual(activeRect.getAttribute('width'), '80');
+      assert.strictEqual(activeRect.getAttribute('height'), '60');
+      // Pending move before pointerup
+      svg.dispatchEvent('pointermove', { clientX: 300, clientY: 290 });
+      svg.dispatchEvent('pointerup', { clientX: 300, clientY: 290 });
+      const rectElsAfterUp = svg.children.filter(c => c.tagName === 'rect' && c.getAttribute('data-shape-id'));
+      const committedRect = rectElsAfterUp[rectElsAfterUp.length - 1];
+      assert.strictEqual(committedRect.getAttribute('width'), '100');
+      assert.strictEqual(committedRect.getAttribute('height'), '90');
+
+      // --- Move drag: transform="translate(dx, dy)" during drag, committed on pointerup with no stale transform ---
+      toolGroup.children[0].dispatchEvent('click'); // select
+      svg.dispatchEvent('pointerdown', { clientX: 200, clientY: 200 }); // hits committedRect border
+      env.resetCounters();
+      svg.dispatchEvent('pointermove', { clientX: 215, clientY: 210 });
+      svg.dispatchEvent('pointermove', { clientX: 225, clientY: 220 });
+      assert.strictEqual(env.counters.rafScheduled, 1, 'move pointermove coalesces into one rAF');
+      env.flushRaf();
+      assert.strictEqual(env.counters.createElementNS, 0, 'move pointermove creates 0 SVG nodes');
+      assert.strictEqual(env.counters.removeChild, 0, 'move pointermove removes 0 SVG nodes');
+      assert.strictEqual(env.counters.getBoundingClientRect, 0, 'move pointermove reads 0 layout rects');
+      assert.strictEqual(env.counters.jsonParse, 0, 'move pointermove runs 0 JSON.parse');
+      assert.strictEqual(env.counters.jsonStringify, 0, 'move pointermove runs 0 JSON.stringify');
+
+      const movedRectNode = svg.children.filter(c => c.tagName === 'rect' && c.getAttribute('data-shape-id')).pop();
+      const selBoxNode = svg.children.find(c => c.getAttribute('data-selection-box') === '1');
+      assert.strictEqual(movedRectNode.getAttribute('transform'), 'translate(25, 20)', 'move drag applies translate transform to shape');
+      assert.strictEqual(selBoxNode.getAttribute('transform'), 'translate(25, 20)', 'move drag applies translate transform to selection box');
+
+      svg.dispatchEvent('pointerup', { clientX: 225, clientY: 220 });
+      const committedMovedRect = svg.children.filter(c => c.tagName === 'rect' && c.getAttribute('data-shape-id')).pop();
+      assert.strictEqual(committedMovedRect.getAttribute('transform'), null, 'pointerup clears transform attribute');
+      assert.strictEqual(committedMovedRect.getAttribute('x'), '225', 'pointerup commits final x');
+      assert.strictEqual(committedMovedRect.getAttribute('y'), '220', 'pointerup commits final y');
+
+      // --- Resize drag: in-place patching with zero rebuilds/layout/JSON ---
+      const seHandle = svg.children.find(c => c.getAttribute('data-handle') === 'se');
+      assert.ok(seHandle, 'se handle exists on selected rect');
+      svg.dispatchEvent('pointerdown', { clientX: 325, clientY: 310, target: seHandle });
+      env.resetCounters();
+      svg.dispatchEvent('pointermove', { clientX: 350, clientY: 340 });
+      env.flushRaf();
+      assert.strictEqual(env.counters.createElementNS, 0, 'resize pointermove creates 0 SVG nodes');
+      assert.strictEqual(env.counters.removeChild, 0, 'resize pointermove removes 0 SVG nodes');
+      assert.strictEqual(env.counters.getBoundingClientRect, 0, 'resize pointermove reads 0 layout rects');
+      assert.strictEqual(env.counters.jsonParse, 0, 'resize pointermove runs 0 JSON.parse');
+      assert.strictEqual(env.counters.jsonStringify, 0, 'resize pointermove runs 0 JSON.stringify');
+      const resizedNode = svg.children.filter(c => c.tagName === 'rect' && c.getAttribute('data-shape-id')).pop();
+      assert.strictEqual(resizedNode.getAttribute('width'), '125');
+      assert.strictEqual(resizedNode.getAttribute('height'), '120');
+      // pointercancel flushes and clears drag cleanly
+      svg.dispatchEvent('pointercancel', { clientX: 350, clientY: 340 });
+      const seAfterCancel = svg.children.find(c => c.getAttribute('data-handle') === 'se');
+      assert.strictEqual(seAfterCancel.getAttribute('cx'), '350');
+      assert.strictEqual(seAfterCancel.getAttribute('cy'), '340');
+
+      // --- Window resize/scroll invalidates cached layout metrics ---
+      svg.dispatchEvent('pointerdown', { clientX: 225, clientY: 220 });
+      env.resetCounters();
+      env.setRectBox({ left: 50, top: 40, width: 800, height: 600 });
+      env.mockWin.dispatchWindowEvent('scroll');
+      svg.dispatchEvent('pointermove', { clientX: 285, clientY: 270 });
+      env.flushRaf();
+      assert.strictEqual(env.counters.getBoundingClientRect, 1, 'scroll invalidates cached metrics and re-measures once');
+      svg.dispatchEvent('pointermove', { clientX: 295, clientY: 280 });
+      env.flushRaf();
+      assert.strictEqual(env.counters.getBoundingClientRect, 1, 'subsequent move reuses refreshed cached metrics');
+      svg.dispatchEvent('pointerup', { clientX: 295, clientY: 280 });
+
+      // Undo works after pointer drags
+      btnUndo.dispatchEvent('click');
+
+      // exitEditMode saves immediately, removes resize/scroll/keydown listeners, and clears transforms
+      btnDone.dispatchEvent('click');
+      assert.strictEqual((env.winListeners.resize || []).length, 0, 'resize listener removed on exitEditMode');
+      assert.strictEqual((env.winListeners.scroll || []).length, 0, 'scroll listener removed on exitEditMode');
+      assert.strictEqual((env.docListeners.keydown || []).length, 0, 'keydown listener removed on exitEditMode');
+      assert.ok(savedJson.length > 0, 'serializeDrawing output saved on exitEditMode');
+      const parsedSaved = ImageDraw.parseDrawing(savedJson);
+      assert.strictEqual(parsedSaved.shapes.length, 12, '10 seed + 1 pen + 1 rect saved');
+    }
+
+    // 7b. Synchronous fallback when requestAnimationFrame is absent & detached element safety
+    {
+      const env = makeMockEnv({ noRaf: true });
+      const root = new env.MockElement('div');
+      const img = new env.MockElement('img');
+      img.dataset.localImagePath = 'sample.png';
+      root.appendChild(img);
+
+      ImageDraw.enhancePreviewImages(root, { t: k => k });
+      const wrap = root.children[0];
+      const stage = wrap.children[0];
+      const svg = stage.children[1];
+      const btnDraw = stage.children[2].children[0];
+      btnDraw.dispatchEvent('click');
+
+      const toolGroup = wrap.children[0].children[0];
+      toolGroup.children[1].dispatchEvent('click'); // rect
+      svg.dispatchEvent('pointerdown', { clientX: 50, clientY: 50 });
+      env.resetCounters();
+      svg.dispatchEvent('pointermove', { clientX: 120, clientY: 100 });
+      assert.strictEqual(env.counters.createElementNS, 0, 'sync fallback creates 0 SVG nodes on pointermove');
+      assert.strictEqual(env.counters.getBoundingClientRect, 0, 'sync fallback reads 0 layout rects on pointermove');
+      const rectEl = svg.children.find(c => c.tagName === 'rect' && c.getAttribute('data-shape-id'));
+      assert.strictEqual(rectEl.getAttribute('width'), '70', 'sync fallback patches width immediately');
+      assert.strictEqual(rectEl.getAttribute('height'), '50', 'sync fallback patches height immediately');
+
+      // Detach wrap mid-drag and verify no throw + listeners cleaned up
+      wrap.isConnected = false;
+      svg.dispatchEvent('pointermove', { clientX: 150, clientY: 130 });
+      assert.strictEqual((env.winListeners.resize || []).length, 0, 'detached wrap cleans up resize listener');
+      assert.strictEqual((env.winListeners.scroll || []).length, 0, 'detached wrap cleans up scroll listener');
+      assert.strictEqual((env.docListeners.keydown || []).length, 0, 'detached wrap cleans up keydown listener');
+    }
+  } finally {
+    restoreEnv();
+  }
+}
+
+(async () => {
+  await runDomTests();
+  await runDomPointermoveTests();
+  console.log('PASS: image_draw_test.js');
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

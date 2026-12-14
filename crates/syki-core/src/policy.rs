@@ -544,22 +544,32 @@ impl TrustRegistry {
             .unwrap_or_default()
     }
 
-    /// Returns granted permissions for `plugin_id` only if `sha256_hex` matches the trusted
-    /// digest (or dev mode is enabled for an already-trusted plugin).
+    /// Returns granted permissions for `plugin_id` if `sha256_hex` matches the trusted digest.
+    /// For already-trusted plugins with dev mode enabled, a hash mismatch returns only
+    /// non-high-risk permissions (excluding `pty` and `shell:*`).
     pub fn granted_permissions_for_hash(&self, plugin_id: &str, sha256_hex: &str) -> Vec<String> {
         let id = plugin_id.trim();
-        if id.is_empty() {
+        let actual_hash = sha256_hex.trim();
+        if id.is_empty() || actual_hash.is_empty() {
             return Vec::new();
         }
         let Some(trusted_hash) = self.plugins.get(id) else {
             return Vec::new();
         };
-        if trusted_hash.eq_ignore_ascii_case(sha256_hex.trim())
-            || self.dev_mode_plugins.contains(id)
-        {
+        if trusted_hash.eq_ignore_ascii_case(actual_hash) {
             self.plugin_permissions
                 .get(id)
                 .map(|list| sanitize_permissions(list))
+                .unwrap_or_default()
+        } else if self.dev_mode_plugins.contains(id) {
+            self.plugin_permissions
+                .get(id)
+                .map(|list| {
+                    sanitize_permissions(list)
+                        .into_iter()
+                        .filter(|p| !is_high_risk_permission(p))
+                        .collect()
+                })
                 .unwrap_or_default()
         } else {
             Vec::new()
@@ -1922,6 +1932,49 @@ export default {
         assert_eq!(reload.verdict, PolicyVerdict::Allow);
         let remaining = engine.registry().granted_permissions("demo.plugin");
         assert_eq!(remaining, vec!["llm".to_string()]);
+    }
+
+    #[test]
+    fn granted_permissions_for_hash_strips_high_risk_on_dev_mode_mismatch() {
+        let mut engine = PolicyDecisionEngine::new(TrustRegistry::default());
+        let h1 = PolicyDecisionEngine::sha256_hex(b"v1");
+        let h2 = PolicyDecisionEngine::sha256_hex(b"v2");
+        engine.approve_plugin_with_permissions(
+            "demo",
+            &h1,
+            &["llm".into(), "pty".into(), "shell:git".into()],
+        );
+        assert!(engine.set_dev_mode("demo", true));
+
+        // Unmodified dev-mode plugin with matching hash retains all approved permissions.
+        assert_eq!(
+            engine.registry().granted_permissions_for_hash("demo", &h1),
+            vec![
+                "llm".to_string(),
+                "pty".to_string(),
+                "shell:git".to_string(),
+            ]
+        );
+
+        // Modified dev-mode plugin (hash mismatch) strips high-risk permissions while keeping low-risk ones.
+        let mismatched = engine.registry().granted_permissions_for_hash("demo", &h2);
+        assert!(!mismatched
+            .iter()
+            .any(|p| p == "pty" || p.starts_with("shell:")));
+        assert_eq!(mismatched, vec!["llm".to_string()]);
+
+        // Empty hash never grants permissions even in dev mode.
+        assert!(engine
+            .registry()
+            .granted_permissions_for_hash("demo", "   ")
+            .is_empty());
+
+        // Non-dev-mode plugin still receives no permissions on hash mismatch.
+        assert!(engine.set_dev_mode("demo", false));
+        assert!(engine
+            .registry()
+            .granted_permissions_for_hash("demo", &h2)
+            .is_empty());
     }
 
     #[test]

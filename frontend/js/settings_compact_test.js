@@ -1330,4 +1330,68 @@ function createDoc(root) {
   }
 }
 
+// 15. Escape in #cfg-settings-search clears active query, resets filter, and stops propagation (no-op when empty)
+{
+  const root = createEl('div', { classes: ['modal-card'] });
+  const searchEl = createEl('input', { id: 'cfg-settings-search', type: 'text' });
+  const tabGeneral = createEl('button', { id: 'tab-btn-general', classes: ['settings-tab-btn', 'active'] });
+  const paneGeneral = createEl('div', { id: 'pane-general', classes: ['settings-pane'] });
+  const header = createEl('div', { classes: ['settings-section-header'], attrs: { 'data-basic': '' } });
+  header.appendChild(createEl('h3', { text: 'Appearance' }));
+  const g1 = createEl('div', { classes: ['form-group'] });
+  g1.appendChild(createEl('label', { text: 'Font size' }));
+  const g2 = createEl('div', { classes: ['form-group'] });
+  g2.appendChild(createEl('label', { text: 'Language' }));
+  paneGeneral.appendChild(header);
+  paneGeneral.appendChild(g1);
+  paneGeneral.appendChild(g2);
+  root.appendChild(searchEl);
+  root.appendChild(tabGeneral);
+  root.appendChild(paneGeneral);
+
+  const doc = createDoc(root);
+  SettingsCompact.init(doc);
+
+  // Type a search query and verify filter applies
+  searchEl.value = 'font';
+  searchEl.dispatch('input');
+  assert.strictEqual(g2.classList.contains('settings-search-miss'), true, 'non-matching group hidden during search');
+
+  // Press Escape with non-empty query -> clears query, restores groups, stops propagation
+  let prevented = false;
+  let stopped = false;
+  const escEv = {
+    key: 'Escape',
+    target: searchEl,
+    preventDefault: () => { prevented = true; },
+    stopPropagation: () => { stopped = true; },
+  };
+  searchEl.dispatch('keydown', escEv);
+  assert.strictEqual(searchEl.value, '', 'Escape clears #cfg-settings-search');
+  assert.strictEqual(prevented, true, 'Escape calls preventDefault when search has text');
+  assert.strictEqual(stopped, true, 'Escape calls stopPropagation when search has text');
+  assert.strictEqual(g2.classList.contains('settings-search-miss'), false, 'filter is reset after Escape');
+
+  // Press Escape when empty -> does not stop propagation so modal can handle Escape
+  let preventedEmpty = false;
+  let stoppedEmpty = false;
+  searchEl.dispatch('keydown', {
+    key: 'Escape',
+    target: searchEl,
+    preventDefault: () => { preventedEmpty = true; },
+    stopPropagation: () => { stoppedEmpty = true; },
+  });
+  assert.strictEqual(preventedEmpty, false, 'Escape does not preventDefault when search is empty');
+  assert.strictEqual(stoppedEmpty, false, 'Escape does not stopPropagation when search is empty');
+
+  // clearSearchIfActive clears search from anywhere and returns boolean
+  assert.strictEqual(SettingsCompact.clearSearchIfActive(doc), false, 'returns false when search is empty');
+  searchEl.value = 'lang';
+  searchEl.dispatch('input');
+  assert.strictEqual(g1.classList.contains('settings-search-miss'), true);
+  assert.strictEqual(SettingsCompact.clearSearchIfActive(doc), true, 'returns true when search had text');
+  assert.strictEqual(searchEl.value, '', 'clearSearchIfActive clears query');
+  assert.strictEqual(g1.classList.contains('settings-search-miss'), false, 'clearSearchIfActive resets filter');
+}
+
 console.log('PASS: settings_compact_test.js');

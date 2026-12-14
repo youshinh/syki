@@ -416,5 +416,245 @@ function makeEl(initialClasses = []) {
     assert.strictEqual(saved.scraps.maxPipeSizeMB, 25);
   }
 
-  console.log('settings_modal_test: 10 passed');
+  // 11. validateUrlValue and validateNumericValue pure helpers
+  {
+    const { validateUrlValue, validateNumericValue } = SykiSettingsModal;
+    assert.strictEqual(validateUrlValue('').valid, true, 'empty URL is allowed');
+    assert.strictEqual(validateUrlValue('https://api.openai.com/v1').valid, true, 'https URL valid');
+    assert.strictEqual(validateUrlValue('http://localhost:11434').valid, true, 'http URL valid');
+    assert.strictEqual(validateUrlValue('syki-lite://local').valid, true, 'syki-lite URL valid');
+    assert.strictEqual(validateUrlValue('ftp://bad').valid, false, 'ftp URL rejected');
+    assert.strictEqual(validateUrlValue('not a url').valid, false, 'malformed URL rejected');
+    assert.strictEqual(validateUrlValue('http://').valid, false, 'URL without host rejected');
+    assert.strictEqual(validateUrlValue('syki-lite://').valid, false, 'syki-lite without host rejected');
+    assert.strictEqual(validateUrlValue('https://api.openai.com/v1 bad').valid, false, 'URL with whitespace rejected');
+    assert.strictEqual(
+      validateUrlValue('syki-ghost://local', { allowedProtocols: ['http:', 'https:', 'syki-lite:', 'syki-ghost:'] }).valid,
+      true,
+      'syki-ghost allowed for autocomplete override'
+    );
+
+    assert.strictEqual(validateNumericValue('', { min: 0, max: 32000, allowEmpty: true }).valid, true, 'empty optional numeric allowed');
+    assert.strictEqual(validateNumericValue('', { min: 5, max: 100, allowEmpty: false }).valid, false, 'empty required numeric rejected');
+    assert.strictEqual(validateNumericValue('30', { min: 5, max: 100, allowEmpty: false }).valid, true, 'in-range numeric valid');
+    assert.strictEqual(validateNumericValue('-1', { min: 0, max: 32000, allowEmpty: true }).valid, false, 'negative numeric rejected');
+    assert.strictEqual(validateNumericValue('32001', { min: 0, max: 32000, allowEmpty: true }).valid, false, 'above max rejected');
+    assert.strictEqual(validateNumericValue('4', { min: 5, max: 100, allowEmpty: false }).valid, false, 'below min rejected');
+    assert.strictEqual(validateNumericValue('abc', { min: 0, max: 100, allowEmpty: true }).valid, false, 'non-numeric string rejected');
+    assert.strictEqual(validateNumericValue('', { min: 0, max: 100, allowEmpty: true, badInput: true }).valid, false, 'DOM badInput rejected');
+  }
+
+  // 12. Dirty tracking, inline discard guard, Keep editing, and Discard
+  {
+    const listeners = {};
+    const makeRichEl = (id, opts = {}) => {
+      const attrs = Object.assign({}, opts.attrs || {});
+      const el = {
+        id,
+        tagName: (opts.tagName || 'DIV').toUpperCase(),
+        type: opts.type || '',
+        value: opts.value || '',
+        checked: !!opts.checked,
+        disabled: false,
+        textContent: '',
+        dataset: {},
+        focused: false,
+        open: !!opts.open,
+        children: [],
+        parentElement: null,
+        parentNode: null,
+        nextSibling: null,
+        classList: makeClassList(opts.classes || []),
+        addEventListener: (ev, fn) => { (listeners[id + ':' + ev] ||= []).push(fn); },
+        focus() { this.focused = true; },
+        getAttribute: (k) => (k in attrs ? attrs[k] : null),
+        setAttribute: (k, v) => { attrs[k] = String(v); },
+        removeAttribute: (k) => { delete attrs[k]; },
+        hasAttribute: (k) => k in attrs,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        contains: () => false,
+        closest: () => null,
+      };
+      return el;
+    };
+
+    const docEls = {};
+    const reg = (el) => { docEls[el.id] = el; return el; };
+    const settingsModal = reg(makeRichEl('settings-modal', { classes: ['hidden'] }));
+    const footerDefault = reg(makeRichEl('settings-footer-default'));
+    const dirtyIndicator = reg(makeRichEl('settings-dirty-indicator', { classes: ['hidden'] }));
+    const discardBar = reg(makeRichEl('settings-discard-bar', { classes: ['hidden'] }));
+    const keepBtn = reg(makeRichEl('btn-keep-editing-settings'));
+    const saveBtn = reg(makeRichEl('btn-save-settings'));
+    const baseUrlInput = reg(makeRichEl('cfg-base-url', { tagName: 'INPUT', type: 'text' }));
+    const autoSaveCb = reg(makeRichEl('cfg-autosave', { tagName: 'INPUT', type: 'checkbox' }));
+    const searchInput = reg(makeRichEl('cfg-settings-search', { tagName: 'INPUT', type: 'text' }));
+    settingsModal.querySelectorAll = (sel) => (sel.includes('input') ? [baseUrlInput, autoSaveCb, searchInput] : []);
+
+    const config = {
+      general: { language: 'en', theme: 'olive', autoSave: true },
+      text: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-6.1-sol' },
+      vision: {},
+    };
+    let snap = null;
+    const modal = SykiSettingsModal.create({
+      document: {
+        getElementById: (id) => docEls[id] || null,
+        activeElement: null,
+      },
+      window: {},
+      getConfig: () => config,
+      getSnapshot: () => snap,
+      setSnapshot: (s) => { snap = s; },
+      getElements: () => ({ settingsModal }),
+    });
+
+    modal.open();
+    assert.strictEqual(modal.isDirty(), false, 'modal starts clean after open()');
+    assert.strictEqual(dirtyIndicator.classList.contains('hidden'), true, 'dirty indicator hidden when clean');
+
+    // Clean requestCancel closes immediately without showing discard bar
+    assert.strictEqual(modal.requestCancel(), true, 'clean requestCancel closes immediately');
+    assert.strictEqual(settingsModal.classList.contains('hidden'), true);
+    assert.strictEqual(discardBar.classList.contains('hidden'), true);
+
+    // Reopen, edit a field -> dirty indicator shows, requestCancel shows discard bar & focuses Keep editing
+    modal.open();
+    searchInput.value = 'api';
+    (listeners['settings-modal:input'] || []).forEach((fn) => fn({ target: searchInput }));
+    assert.strictEqual(modal.isDirty(), false, 'typing in #cfg-settings-search does not mark modal dirty');
+
+    baseUrlInput.value = 'https://custom.example.com/v1';
+    (listeners['settings-modal:input'] || []).forEach((fn) => fn({ target: baseUrlInput }));
+    assert.strictEqual(modal.isDirty(), true, 'editing #cfg-base-url marks modal dirty');
+    assert.strictEqual(dirtyIndicator.classList.contains('hidden'), false, 'dirty indicator visible when dirty');
+
+    assert.strictEqual(modal.requestCancel(), false, 'dirty requestCancel intercepts dismissal');
+    assert.strictEqual(settingsModal.classList.contains('hidden'), false, 'modal stays open');
+    assert.strictEqual(discardBar.classList.contains('hidden'), false, 'inline discard bar shown');
+    assert.strictEqual(footerDefault.classList.contains('hidden'), true, 'default footer hidden while discard bar shown');
+    assert.strictEqual(keepBtn.focused, true, 'Keep editing receives focus');
+
+    // Keep editing hides discard bar and keeps modal open
+    modal.hideDiscardBar({ restoreFocus: true });
+    assert.strictEqual(discardBar.classList.contains('hidden'), true);
+    assert.strictEqual(footerDefault.classList.contains('hidden'), false);
+    assert.strictEqual(saveBtn.focused, true, 'focus restored to Save button fallback');
+
+    // Editing back to original value clears dirty state
+    baseUrlInput.value = 'https://api.openai.com/v1';
+    (listeners['settings-modal:input'] || []).forEach((fn) => fn({ target: baseUrlInput }));
+    assert.strictEqual(modal.isDirty(), false, 'reverting field value restores clean state');
+    assert.strictEqual(dirtyIndicator.classList.contains('hidden'), true);
+  }
+
+  // 13. validateForm switches tab/tier, opens ancestor <details>, renders aria-describedby error, focuses, and clears on input
+  {
+    const createdById = {};
+    const modalListeners = {};
+    const makeDomNode = (id, opts = {}) => {
+      const attrs = Object.assign({}, opts.attrs || {});
+      const node = {
+        id: id || '',
+        tagName: (opts.tagName || 'DIV').toUpperCase(),
+        type: opts.type || '',
+        value: opts.value || '',
+        checked: !!opts.checked,
+        textContent: '',
+        className: '',
+        dataset: Object.assign({}, opts.dataset || {}),
+        focused: false,
+        open: !!opts.open,
+        children: [],
+        parentElement: null,
+        parentNode: null,
+        nextSibling: null,
+        classList: makeClassList(opts.classes || []),
+        addEventListener: (ev, fn) => { (modalListeners[ev] ||= []).push(fn); },
+        focus() { this.focused = true; },
+        getAttribute: (k) => (k in attrs ? attrs[k] : null),
+        setAttribute: (k, v) => { attrs[k] = String(v); },
+        removeAttribute: (k) => { delete attrs[k]; },
+        hasAttribute: (k) => k in attrs,
+        appendChild(child) {
+          child.parentElement = this;
+          child.parentNode = this;
+          this.children.push(child);
+          if (child.id) createdById[child.id] = child;
+          return child;
+        },
+        insertBefore(child, _ref) {
+          return this.appendChild(child);
+        },
+        removeChild(child) {
+          const idx = this.children.indexOf(child);
+          if (idx >= 0) this.children.splice(idx, 1);
+          if (child.id) delete createdById[child.id];
+          child.parentElement = null;
+          child.parentNode = null;
+        },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+      };
+      if (id) createdById[id] = node;
+      return node;
+    };
+
+    const settingsModal = makeDomNode('settings-modal', { classes: ['hidden'] });
+    settingsModal.contains = () => false;
+    const tabBtnGeneral = makeDomNode('tab-btn-general', { classes: ['active'] });
+    const tabBtnModel = makeDomNode('tab-btn-model');
+    const paneGeneral = makeDomNode('pane-general');
+    const paneModel = makeDomNode('pane-model', { classes: ['hidden'] });
+    const tierSelect = makeDomNode('cfg-text-tier-select', { value: 'standard' });
+    const tierPanelStd = makeDomNode('text-tier-panel-standard');
+    const tierPanelFast = makeDomNode('text-tier-panel-fast', { classes: ['hidden'] });
+    const detailsBox = makeDomNode('fast-override-details', { tagName: 'DETAILS', open: false });
+    const formGroup = makeDomNode('fast-url-group');
+    const fastUrlInput = makeDomNode('cfg-fast-url', { tagName: 'INPUT', type: 'text', value: 'ftp://bad' });
+    const baseUrlInput = makeDomNode('cfg-base-url', { tagName: 'INPUT', type: 'text', value: 'https://api.openai.com/v1' });
+    const autoTokensInput = makeDomNode('cfg-auto-tokens', { tagName: 'INPUT', type: 'number', value: '30', attrs: { min: '5', max: '100' } });
+
+    formGroup.appendChild(fastUrlInput);
+    detailsBox.appendChild(formGroup);
+    tierPanelFast.appendChild(detailsBox);
+    paneModel.appendChild(tierPanelStd);
+    paneModel.appendChild(tierPanelFast);
+    settingsModal.querySelectorAll = (sel) => (sel.includes('input') ? [baseUrlInput, fastUrlInput, autoTokensInput] : []);
+
+    const modal = SykiSettingsModal.create({
+      document: {
+        getElementById: (id) => createdById[id] || null,
+        createElement: (tag) => makeDomNode('', { tagName: tag }),
+        activeElement: null,
+      },
+      window: {},
+      t: (k) => (k === 'settingsValidationInvalidUrl' ? 'Invalid URL (localized)' : k),
+      getConfig: () => ({ general: {}, text: { baseUrl: 'https://api.openai.com/v1' }, textFast: { baseUrl: 'ftp://bad' }, autocomplete: { maxTokens: 30 }, vision: {} }),
+      getElements: () => ({ settingsModal, tabBtnGeneral, tabBtnModel, paneGeneral, paneModel }),
+    });
+
+    modal.open();
+    const res = modal.validateForm();
+    assert.strictEqual(res.valid, false, 'invalid fast URL fails validation');
+    assert.strictEqual(paneModel.classList.contains('hidden'), false, 'switches to AI tab');
+    assert.strictEqual(tierSelect.value, 'fast', 'switches to Fast tier');
+    assert.strictEqual(tierPanelFast.classList.contains('hidden'), false, 'shows Fast tier panel');
+    assert.strictEqual(detailsBox.open, true, 'opens ancestor <details>');
+    assert.strictEqual(fastUrlInput.getAttribute('aria-invalid'), 'true', 'sets aria-invalid="true"');
+    assert.strictEqual(fastUrlInput.getAttribute('aria-describedby'), 'cfg-fast-url-error', 'links aria-describedby');
+    assert.strictEqual(createdById['cfg-fast-url-error'].textContent, 'Invalid URL (localized)', 'renders localized inline error');
+    assert.strictEqual(fastUrlInput.focused, true, 'focuses first invalid field');
+
+    // Correcting input clears error state and message
+    fastUrlInput.value = 'https://api.openai.com/v1';
+    (modalListeners.input || []).forEach((fn) => fn({ target: fastUrlInput }));
+    assert.strictEqual(fastUrlInput.getAttribute('aria-invalid'), null, 'clears aria-invalid on input');
+    assert.strictEqual(fastUrlInput.getAttribute('aria-describedby'), null, 'clears aria-describedby on input');
+    assert.strictEqual(createdById['cfg-fast-url-error'], undefined, 'removes error node on input');
+    assert.strictEqual(modal.validateForm().valid, true, 're-validation succeeds after correction');
+  }
+
+  console.log('settings_modal_test: 13 passed');
 })();

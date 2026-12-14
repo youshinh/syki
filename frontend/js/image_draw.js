@@ -6,6 +6,8 @@
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const PALETTE = ['#ef4444', '#3b82f6', '#eab308', '#22c55e', '#111827', '#ffffff'];
   const WIDTHS = [2, 4, 6, 8, 12];
+  const ALLOWED_DRAW_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico']);
+  const activeControllers = new Set();
   let activeEditSession = null;
 
   const MIN_SHAPE_SIZE = 8;
@@ -19,6 +21,32 @@
       return true;
     }
     return false;
+  }
+
+  function isPersistableLocalImagePath(localPath) {
+    if (typeof localPath !== 'string') return false;
+    const trimmed = localPath.trim();
+    if (!trimmed) return false;
+    if (/^(?:https?:|data:)/i.test(trimmed)) return false;
+    const clean = trimmed.split(/[?#]/)[0];
+    const base = clean.split(/[\\/]/).pop() || '';
+    const dot = base.lastIndexOf('.');
+    if (dot <= 0 || dot === base.length - 1) return false;
+    const ext = base.slice(dot + 1).toLowerCase();
+    return ALLOWED_DRAW_IMAGE_EXTS.has(ext);
+  }
+
+  function isCanvasSecurityError(err) {
+    if (!err) return false;
+    if (err.name === 'SecurityError' || err.code === 18) return true;
+    const msg = typeof err === 'string' ? err : String(err.message || err);
+    return /securityerror|tainted canvas/i.test(msg);
+  }
+
+  function extractSaveErrorReason(err) {
+    if (!err) return '';
+    const raw = typeof err === 'string' ? err : (err.message ? String(err.message) : String(err));
+    return raw.replace(/\s+/g, ' ').trim();
   }
 
   function shouldHandleEditKeyDown(wrap, activeElement) {
@@ -65,8 +93,48 @@
     return 's_' + Math.random().toString(36).slice(2, 9);
   }
 
+  function cloneShape(s) {
+    if (!s || typeof s !== 'object') return s;
+    const copy = {
+      id: s.id,
+      type: s.type,
+      stroke: s.stroke,
+      fill: s.fill,
+      strokeWidth: s.strokeWidth
+    };
+    if (s.type === 'rect' || s.type === 'ellipse') {
+      copy.x = s.x;
+      copy.y = s.y;
+      copy.w = s.w;
+      copy.h = s.h;
+    } else if (s.type === 'line' || s.type === 'arrow') {
+      copy.x1 = s.x1;
+      copy.y1 = s.y1;
+      copy.x2 = s.x2;
+      copy.y2 = s.y2;
+    } else if (s.type === 'pen') {
+      const pts = Array.isArray(s.points) ? s.points : [];
+      const clonedPts = new Array(pts.length);
+      for (let i = 0; i < pts.length; i++) {
+        clonedPts[i] = [pts[i][0], pts[i][1]];
+      }
+      copy.points = clonedPts;
+    } else if (s.type === 'text') {
+      copy.x = s.x;
+      copy.y = s.y;
+      copy.text = s.text;
+      copy.fontSize = s.fontSize;
+    }
+    return copy;
+  }
+
   function cloneShapes(shapes) {
-    return JSON.parse(JSON.stringify(shapes || []));
+    if (!Array.isArray(shapes)) return [];
+    const out = new Array(shapes.length);
+    for (let i = 0; i < shapes.length; i++) {
+      out[i] = cloneShape(shapes[i]);
+    }
+    return out;
   }
 
   function normalizeShape(s) {
@@ -284,7 +352,7 @@
   }
 
   function moveShape(s, dx, dy) {
-    const copy = cloneShapes([s])[0];
+    const copy = cloneShape(s);
     if (copy.type === 'rect' || copy.type === 'ellipse' || copy.type === 'text') {
       copy.x += dx;
       copy.y += dy;
@@ -294,16 +362,18 @@
       copy.x2 += dx;
       copy.y2 += dy;
     } else if (copy.type === 'pen') {
-      copy.points = (copy.points || []).map(p => [p[0] + dx, p[1] + dy]);
+      const pts = copy.points || [];
+      for (let i = 0; i < pts.length; i++) {
+        pts[i][0] += dx;
+        pts[i][1] += dy;
+      }
     }
     return copy;
   }
 
-  function resizeShape(s, handle, x, y, opts) {
-    const copy = cloneShapes([s])[0];
-    const snap = !!(opts && opts.snap);
-    if (copy.type === 'rect' || copy.type === 'ellipse') {
-      const b = getShapeBounds(copy);
+  function applyResizeInPlace(target, handle, x, y, snap) {
+    if (target.type === 'rect' || target.type === 'ellipse') {
+      const b = getShapeBounds(target);
       let x1 = b.x, y1 = b.y, x2 = b.x + b.w, y2 = b.y + b.h;
       let ax = x1, ay = y1, mx = x, my = y;
       if (handle === 'nw') { ax = x2; ay = y2; }
@@ -319,20 +389,24 @@
       }
       x1 = Math.min(ax, mx); y1 = Math.min(ay, my);
       x2 = Math.max(ax, mx); y2 = Math.max(ay, my);
-      copy.x = x1;
-      copy.y = y1;
-      copy.w = x2 - x1;
-      copy.h = y2 - y1;
-    } else if (copy.type === 'line' || copy.type === 'arrow') {
+      target.x = x1;
+      target.y = y1;
+      target.w = x2 - x1;
+      target.h = y2 - y1;
+    } else if (target.type === 'line' || target.type === 'arrow') {
       if (handle === 'start') {
-        const pt = snap ? constrainLinePoint(copy.x2, copy.y2, x, y, true) : { x: x, y: y };
-        copy.x1 = pt.x; copy.y1 = pt.y;
+        const pt = snap ? constrainLinePoint(target.x2, target.y2, x, y, true) : { x: x, y: y };
+        target.x1 = pt.x; target.y1 = pt.y;
       } else if (handle === 'end') {
-        const pt = snap ? constrainLinePoint(copy.x1, copy.y1, x, y, true) : { x: x, y: y };
-        copy.x2 = pt.x; copy.y2 = pt.y;
+        const pt = snap ? constrainLinePoint(target.x1, target.y1, x, y, true) : { x: x, y: y };
+        target.x2 = pt.x; target.y2 = pt.y;
       }
     }
-    return copy;
+    return target;
+  }
+
+  function resizeShape(s, handle, x, y, opts) {
+    return applyResizeInPlace(cloneShape(s), handle, x, y, !!(opts && opts.snap));
   }
 
   function isResizableShape(s) {
@@ -566,11 +640,21 @@
       '.img-draw-hover{position:absolute;top:8px;right:8px;display:flex;gap:4px;opacity:0;transition:opacity 0.14s ease;z-index:4;}',
       '.img-draw-wrap:hover .img-draw-hover,.img-draw-wrap:focus-within .img-draw-hover{opacity:1;}',
       '.img-draw-wrap.is-editing .img-draw-hover{display:none;}',
+      '.img-draw-btn-wrap{position:relative;display:inline-flex;align-items:center;}',
+      '.img-draw-local-tooltip{position:absolute;top:calc(100% + 6px);right:0;padding:4px 8px;border-radius:var(--radius-sm,4px);border:1px solid var(--border-color);background:var(--sheet);color:var(--text-main);font-family:"Segoe UI",system-ui,sans-serif;font-size:11px;line-height:1.3;white-space:nowrap;box-shadow:var(--shadow-tooltip,0 4px 16px rgba(0,0,0,0.35));pointer-events:none;opacity:0;transition:opacity 0.12s ease;z-index:8;}',
+      '.img-draw-btn-wrap:hover .img-draw-local-tooltip,.img-draw-btn-wrap:focus-within .img-draw-local-tooltip{opacity:1;}',
       '.img-draw-btn{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;min-width:var(--target-min,24px);min-height:var(--target-min,24px);padding:0;border:1px solid var(--border-button);border-radius:6px;background:var(--bg-btn);color:var(--text-main);cursor:pointer;box-shadow:var(--shadow-button);box-sizing:border-box;}',
-      '.img-draw-btn:hover{background:var(--bg-btn-hover);color:var(--text-active);}',
+      '.img-draw-btn:hover:not(:disabled){background:var(--bg-btn-hover);color:var(--text-active);}',
       '.img-draw-btn.active{background:var(--accent-color);border-color:var(--accent-color);color:var(--text-on-accent);}',
-      '.img-draw-btn:disabled{opacity:0.4;cursor:default;}',
+      '.img-draw-btn:disabled{opacity:0.4;cursor:not-allowed;}',
       '.img-draw-bar{position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:4px 6px;margin-bottom:6px;border:1px solid var(--border-color);border-radius:8px;background:var(--sheet);box-shadow:var(--shadow-bar);z-index:10;}',
+      '.img-draw-error{display:inline-flex;align-items:center;gap:6px;margin-left:auto;padding:2px 8px;border:1px solid var(--fail-line,var(--danger-banner-border,rgba(220,53,69,0.3)));border-radius:var(--radius-md,6px);background:var(--fail-bg,var(--danger-banner-bg,rgba(184,96,103,0.15)));color:var(--fail-text,var(--status-error,#f48771));font-family:"Segoe UI",system-ui,sans-serif;font-size:11px;line-height:1.3;max-width:100%;}',
+      '.img-draw-error[hidden]{display:none;}',
+      '.img-draw-error-text{font-weight:500;white-space:nowrap;}',
+      '.img-draw-error-reason{opacity:0.85;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
+      '.img-draw-retry-btn{padding:2px 7px;border:1px solid var(--fail-line,var(--danger-banner-border,rgba(220,53,69,0.3)));border-radius:var(--radius-sm,4px);background:var(--rose-20,rgba(224,108,117,0.2));color:var(--fail-text,var(--status-error,#f48771));font-family:"Segoe UI",system-ui,sans-serif;font-size:11px;font-weight:500;line-height:1.2;cursor:pointer;}',
+      '.img-draw-retry-btn:hover{background:var(--rose-25,rgba(224,108,117,0.25));}',
+      '.img-draw-retry-btn:disabled{opacity:0.5;cursor:default;}',
       '.img-draw-sep{width:1px;height:18px;background:var(--border-color);margin:0 2px;}',
       '.img-draw-group{display:inline-flex;align-items:center;gap:3px;}',
       '.img-draw-swatch{position:relative;width:var(--target-min,24px);height:var(--target-min,24px);min-width:var(--target-min,24px);min-height:var(--target-min,24px);border-radius:50%;border:1.5px solid var(--border-button);padding:0;cursor:pointer;background:transparent;box-sizing:border-box;}',
@@ -617,15 +701,37 @@
       const svg = svgEl('svg', { class: 'img-draw-svg' });
       stage.appendChild(svg);
 
+      const localPath = (img.dataset && img.dataset.localImagePath) || '';
+      const originNoteDir = (img.dataset && img.dataset.noteDir) || (helpers && helpers.noteDir) || '';
+      const canDraw = isPersistableLocalImagePath(localPath);
+
       const hoverBar = document.createElement('div');
       hoverBar.className = 'img-draw-hover';
 
       const btnDraw = document.createElement('button');
       btnDraw.type = 'button';
       btnDraw.className = 'img-draw-btn';
-      btnDraw.title = t('imgDrawOpen');
-      btnDraw.setAttribute('aria-label', t('imgDrawOpen'));
       btnDraw.innerHTML = iconSvg('draw', 15);
+      if (canDraw) {
+        btnDraw.title = t('imgDrawOpen');
+        btnDraw.setAttribute('aria-label', t('imgDrawOpen'));
+        hoverBar.appendChild(btnDraw);
+      } else {
+        const localOnlyLabel = t('imgDrawLocalOnly');
+        btnDraw.disabled = true;
+        btnDraw.title = localOnlyLabel;
+        btnDraw.setAttribute('aria-label', localOnlyLabel);
+        const drawWrap = document.createElement('span');
+        drawWrap.className = 'img-draw-btn-wrap';
+        drawWrap.title = localOnlyLabel;
+        drawWrap.appendChild(btnDraw);
+        const tip = document.createElement('span');
+        tip.className = 'img-draw-local-tooltip';
+        tip.setAttribute('role', 'tooltip');
+        tip.textContent = localOnlyLabel;
+        drawWrap.appendChild(tip);
+        hoverBar.appendChild(drawWrap);
+      }
 
       const btnCopy = document.createElement('button');
       btnCopy.type = 'button';
@@ -634,7 +740,6 @@
       btnCopy.setAttribute('aria-label', t('imgDrawCopy'));
       btnCopy.innerHTML = iconSvg('copy', 15);
 
-      hoverBar.appendChild(btnDraw);
       hoverBar.appendChild(btnCopy);
       stage.appendChild(hoverBar);
       wrap.appendChild(stage);
@@ -649,8 +754,52 @@
         strokeWidth: 4,
         selectedId: null,
         toolbar: null,
-        saveTimer: null
+        saveTimer: null,
+        pendingSave: false,
+        saveSeq: 0,
+        saveError: null,
+        errorEl: null,
+        errorTextEl: null,
+        errorReasonEl: null,
+        retryBtn: null,
+        commitTextEditor: null
       };
+
+      function syncErrorUi() {
+        if (!state.errorEl) return;
+        if (state.saveError === null) {
+          state.errorEl.hidden = true;
+          state.errorEl.removeAttribute('title');
+          if (state.errorReasonEl) {
+            state.errorReasonEl.textContent = '';
+            state.errorReasonEl.hidden = true;
+          }
+          if (state.retryBtn) state.retryBtn.disabled = false;
+          return;
+        }
+        const reason = state.saveError;
+        state.errorEl.hidden = false;
+        if (state.errorTextEl) state.errorTextEl.textContent = t('imgDrawSaveFailed');
+        if (state.errorReasonEl) {
+          state.errorReasonEl.textContent = reason;
+          state.errorReasonEl.hidden = !reason;
+        }
+        state.errorEl.title = reason ? (t('imgDrawSaveFailed') + ': ' + reason) : t('imgDrawSaveFailed');
+        if (state.retryBtn) state.retryBtn.disabled = false;
+      }
+
+      function setSaveError(reason) {
+        state.saveError = reason || '';
+        syncErrorUi();
+        if (!state.editing && helpers && typeof helpers.showToast === 'function') {
+          helpers.showToast(reason ? (t('imgDrawSaveFailed') + ': ' + reason) : t('imgDrawSaveFailed'));
+        }
+      }
+
+      function clearSaveError() {
+        state.saveError = null;
+        syncErrorUi();
+      }
 
       function focusEl(el) {
         if (!el || typeof el.focus !== 'function') return;
@@ -691,7 +840,6 @@
         scheduleSave(false);
         return true;
       }
-
       function naturalDims() {
         const w = img.naturalWidth || img.clientWidth || 800;
         const h = img.naturalHeight || img.clientHeight || 600;
@@ -704,60 +852,128 @@
       }
 
       function scheduleSave(immediate) {
-        const localPath = img.dataset.localImagePath;
-        if (!localPath || !helpers || typeof helpers.saveImageDrawing !== 'function') return;
+        if (!canDraw || !helpers || typeof helpers.saveImageDrawing !== 'function') return null;
         if (state.saveTimer) { clearTimeout(state.saveTimer); state.saveTimer = null; }
         const run = () => {
+          state.pendingSave = false;
+          const seq = ++state.saveSeq;
           const d = naturalDims();
           const json = serializeDrawing({ width: d.w, height: d.h, shapes: state.shapes });
-          Promise.resolve(helpers.saveImageDrawing(localPath, json)).catch(() => {});
+          if (state.retryBtn && state.saveError !== null) state.retryBtn.disabled = true;
+          let p;
+          try {
+            p = Promise.resolve(helpers.saveImageDrawing(localPath, json, originNoteDir));
+          } catch (syncErr) {
+            p = Promise.reject(syncErr);
+          }
+          return p.then((ok) => {
+            if (seq !== state.saveSeq) return ok;
+            if (ok === false) {
+              setSaveError('');
+              return false;
+            }
+            clearSaveError();
+            return ok;
+          }).catch((err) => {
+            if (seq !== state.saveSeq) return false;
+            setSaveError(extractSaveErrorReason(err));
+            return false;
+          });
         };
-        if (immediate) run();
-        else state.saveTimer = setTimeout(run, 350);
+        if (immediate) return run();
+        state.pendingSave = true;
+        state.saveTimer = setTimeout(() => {
+          state.saveTimer = null;
+          run();
+        }, 350);
+        return null;
       }
+
+      function flush() {
+        let flushedPromise = null;
+        if (state.commitTextEditor) {
+          flushedPromise = state.commitTextEditor({ immediate: true });
+        }
+        if (state.saveTimer || state.pendingSave) {
+          flushedPromise = scheduleSave(true);
+        }
+        return flushedPromise;
+      }
+
+      wrap._imgDrawFlush = flush;
+      const controller = { wrap: wrap, flush: flush };
+      activeControllers.add(controller);
+
+      const svgRefs = {
+        shapeEls: Object.create(null),
+        selBox: null,
+        handles: []
+      };
 
       function renderSvg() {
         syncViewBox();
         while (svg.firstChild) svg.removeChild(svg.firstChild);
+        svgRefs.shapeEls = Object.create(null);
+        svgRefs.selBox = null;
+        svgRefs.handles = [];
         for (let i = 0; i < state.shapes.length; i++) {
           const s = state.shapes[i];
           const fill = s.fill || 'transparent';
           if (s.type === 'rect') {
             const b = getShapeBounds(s);
-            svg.appendChild(svgEl('rect', {
+            const el = svgEl('rect', {
+              'data-shape-id': s.id,
               x: b.x, y: b.y, width: b.w, height: b.h,
               stroke: s.stroke, fill: fill, 'stroke-width': s.strokeWidth, 'stroke-linejoin': 'round'
-            }));
+            });
+            svg.appendChild(el);
+            svgRefs.shapeEls[s.id] = [el];
           } else if (s.type === 'ellipse') {
             const b = getShapeBounds(s);
-            svg.appendChild(svgEl('ellipse', {
+            const el = svgEl('ellipse', {
+              'data-shape-id': s.id,
               cx: b.x + b.w / 2, cy: b.y + b.h / 2,
               rx: Math.max(0.5, b.w / 2), ry: Math.max(0.5, b.h / 2),
               stroke: s.stroke, fill: fill, 'stroke-width': s.strokeWidth
-            }));
+            });
+            svg.appendChild(el);
+            svgRefs.shapeEls[s.id] = [el];
           } else if (s.type === 'line') {
-            svg.appendChild(svgEl('line', {
+            const el = svgEl('line', {
+              'data-shape-id': s.id,
               x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2,
               stroke: s.stroke, 'stroke-width': s.strokeWidth, 'stroke-linecap': 'round'
-            }));
+            });
+            svg.appendChild(el);
+            svgRefs.shapeEls[s.id] = [el];
           } else if (s.type === 'arrow') {
             const pts = computeBlockArrowPoints(s.x1, s.y1, s.x2, s.y2, s.strokeWidth);
-            svg.appendChild(svgEl('polygon', {
+            const el = svgEl('polygon', {
+              'data-shape-id': s.id,
               points: pts.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' '),
               stroke: s.stroke, fill: fill, 'stroke-width': s.strokeWidth, 'stroke-linejoin': 'round'
-            }));
+            });
+            svg.appendChild(el);
+            svgRefs.shapeEls[s.id] = [el];
           } else if (s.type === 'pen' && s.points && s.points.length > 0) {
-            svg.appendChild(svgEl('polyline', {
+            const el = svgEl('polyline', {
+              'data-shape-id': s.id,
               points: s.points.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' '),
               stroke: s.stroke, fill: 'none', 'stroke-width': s.strokeWidth, 'stroke-linecap': 'round', 'stroke-linejoin': 'round'
-            }));
+            });
+            svg.appendChild(el);
+            svgRefs.shapeEls[s.id] = [el];
           } else if (s.type === 'text' && s.text) {
             const fs = s.fontSize || 18;
             const b = getShapeBounds(s);
+            const nodes = [];
             if (fill !== 'transparent') {
-              svg.appendChild(svgEl('rect', { x: b.x - 4, y: b.y - 2, width: b.w + 8, height: b.h + 4, fill: fill, rx: 3 }));
+              const bg = svgEl('rect', { 'data-shape-id': s.id, x: b.x - 4, y: b.y - 2, width: b.w + 8, height: b.h + 4, fill: fill, rx: 3 });
+              svg.appendChild(bg);
+              nodes.push(bg);
             }
             const txt = svgEl('text', {
+              'data-shape-id': s.id,
               x: s.x, y: s.y, fill: s.stroke,
               'font-size': fs, 'font-weight': '600',
               'font-family': '"Segoe UI", system-ui, sans-serif',
@@ -770,6 +986,8 @@
               txt.appendChild(tspan);
             }
             svg.appendChild(txt);
+            nodes.push(txt);
+            svgRefs.shapeEls[s.id] = nodes;
           }
         }
 
@@ -777,10 +995,13 @@
           const sel = state.shapes.find(s => s.id === state.selectedId);
           if (sel) {
             const b = getShapeBounds(sel);
-            svg.appendChild(svgEl('rect', {
+            const selBox = svgEl('rect', {
+              'data-selection-box': '1',
               x: b.x - 4, y: b.y - 4, width: b.w + 8, height: b.h + 8,
               fill: 'none', stroke: 'var(--accent-color)', 'stroke-width': 1.5, 'stroke-dasharray': '4 3'
-            }));
+            });
+            svg.appendChild(selBox);
+            svgRefs.selBox = selBox;
             const handles = (sel.type === 'rect' || sel.type === 'ellipse')
               ? [['nw', b.x, b.y], ['ne', b.x + b.w, b.y], ['sw', b.x, b.y + b.h], ['se', b.x + b.w, b.y + b.h]]
               : (sel.type === 'line' || sel.type === 'arrow')
@@ -788,13 +1009,94 @@
                 : [];
             for (let h = 0; h < handles.length; h++) {
               const hh = handles[h];
-              svg.appendChild(svgEl('circle', {
+              const hEl = svgEl('circle', {
                 cx: hh[1], cy: hh[2], r: 5,
                 fill: 'var(--sheet)', stroke: 'var(--accent-color)', 'stroke-width': 2,
                 'data-handle': hh[0], style: 'cursor:pointer'
-              }));
+              });
+              svg.appendChild(hEl);
+              svgRefs.handles.push({ name: hh[0], el: hEl });
             }
           }
+        }
+      }
+
+      function patchActiveShapeNode(s, penPointsStr) {
+        const els = svgRefs.shapeEls[s.id];
+        if (!els || els.length === 0) return;
+        const el = els[0];
+        if (s.type === 'rect') {
+          const b = getShapeBounds(s);
+          el.setAttribute('x', String(b.x));
+          el.setAttribute('y', String(b.y));
+          el.setAttribute('width', String(b.w));
+          el.setAttribute('height', String(b.h));
+        } else if (s.type === 'ellipse') {
+          const b = getShapeBounds(s);
+          el.setAttribute('cx', String(b.x + b.w / 2));
+          el.setAttribute('cy', String(b.y + b.h / 2));
+          el.setAttribute('rx', String(Math.max(0.5, b.w / 2)));
+          el.setAttribute('ry', String(Math.max(0.5, b.h / 2)));
+        } else if (s.type === 'line') {
+          el.setAttribute('x1', String(s.x1));
+          el.setAttribute('y1', String(s.y1));
+          el.setAttribute('x2', String(s.x2));
+          el.setAttribute('y2', String(s.y2));
+        } else if (s.type === 'arrow') {
+          const pts = computeBlockArrowPoints(s.x1, s.y1, s.x2, s.y2, s.strokeWidth);
+          el.setAttribute('points', pts.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' '));
+        } else if (s.type === 'pen') {
+          el.setAttribute('points', penPointsStr !== null && penPointsStr !== undefined
+            ? penPointsStr
+            : (s.points || []).map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' '));
+        }
+      }
+
+      function patchSelectionOverlay(s, boundsOverride) {
+        const b = boundsOverride || getShapeBounds(s);
+        if (svgRefs.selBox) {
+          svgRefs.selBox.setAttribute('x', String(b.x - 4));
+          svgRefs.selBox.setAttribute('y', String(b.y - 4));
+          svgRefs.selBox.setAttribute('width', String(b.w + 8));
+          svgRefs.selBox.setAttribute('height', String(b.h + 8));
+        }
+        for (let i = 0; i < svgRefs.handles.length; i++) {
+          const h = svgRefs.handles[i];
+          if (h.name === 'nw') {
+            h.el.setAttribute('cx', String(b.x));
+            h.el.setAttribute('cy', String(b.y));
+          } else if (h.name === 'ne') {
+            h.el.setAttribute('cx', String(b.x + b.w));
+            h.el.setAttribute('cy', String(b.y));
+          } else if (h.name === 'sw') {
+            h.el.setAttribute('cx', String(b.x));
+            h.el.setAttribute('cy', String(b.y + b.h));
+          } else if (h.name === 'se') {
+            h.el.setAttribute('cx', String(b.x + b.w));
+            h.el.setAttribute('cy', String(b.y + b.h));
+          } else if (h.name === 'start') {
+            h.el.setAttribute('cx', String(s.x1));
+            h.el.setAttribute('cy', String(s.y1));
+          } else if (h.name === 'end') {
+            h.el.setAttribute('cx', String(s.x2));
+            h.el.setAttribute('cy', String(s.y2));
+          }
+        }
+      }
+
+      function patchMoveTransform(shapeId, dx, dy) {
+        const tf = 'translate(' + dx + ', ' + dy + ')';
+        const els = svgRefs.shapeEls[shapeId];
+        if (els) {
+          for (let i = 0; i < els.length; i++) {
+            els[i].setAttribute('transform', tf);
+          }
+        }
+        if (svgRefs.selBox) {
+          svgRefs.selBox.setAttribute('transform', tf);
+        }
+        for (let i = 0; i < svgRefs.handles.length; i++) {
+          svgRefs.handles[i].el.setAttribute('transform', tf);
         }
       }
 
@@ -819,25 +1121,52 @@
             helpers.showToast(ok ? t('imgDrawCopied') : t('imgDrawCopyFailed'));
           }
         } catch (err) {
-          if (helpers && typeof helpers.showToast === 'function') helpers.showToast(t('imgDrawCopyFailed'));
+          if (helpers && typeof helpers.showToast === 'function') {
+            helpers.showToast(isCanvasSecurityError(err) ? t('imgDrawCopyCrossOrigin') : t('imgDrawCopyFailed'));
+          }
         } finally {
           canvas.width = 0;
           canvas.height = 0;
         }
       }
 
-      function toSvgPoint(evt) {
+      let cachedMetrics = null;
+
+      function measureLayoutMetrics() {
         const rect = svg.getBoundingClientRect();
         const d = naturalDims();
-        const rx = rect.width ? (d.w / rect.width) : 1;
-        const ry = rect.height ? (d.h / rect.height) : 1;
+        cachedMetrics = {
+          left: rect.left,
+          top: rect.top,
+          width: rect.width,
+          height: rect.height,
+          w: d.w,
+          h: d.h,
+          rx: rect.width ? (d.w / rect.width) : 1,
+          ry: rect.height ? (d.h / rect.height) : 1
+        };
+        return cachedMetrics;
+      }
+
+      function invalidateLayoutMetrics() {
+        cachedMetrics = null;
+        if (!wrap.isConnected) {
+          detachEditListeners();
+          cancelDragRaf();
+          drag = null;
+        }
+      }
+
+      function toSvgPoint(evt) {
+        const m = cachedMetrics || measureLayoutMetrics();
         return {
-          x: Math.max(0, Math.min(d.w, (evt.clientX - rect.left) * rx)),
-          y: Math.max(0, Math.min(d.h, (evt.clientY - rect.top) * ry))
+          x: Math.max(0, Math.min(m.w, (evt.clientX - m.left) * m.rx)),
+          y: Math.max(0, Math.min(m.h, (evt.clientY - m.top) * m.ry))
         };
       }
 
       function openTextEditor(shapeOrPos) {
+        if (state.commitTextEditor) state.commitTextEditor({ immediate: false });
         const isExisting = !!shapeOrPos.id;
         const d = naturalDims();
         const rect = svg.getBoundingClientRect();
@@ -855,11 +1184,13 @@
         stage.appendChild(ta);
         ta.focus();
         let committed = false;
-        function commit(restoreFocus) {
-          if (committed) return;
+        function commit(opts) {
+          if (committed) return null;
           committed = true;
+          if (state.commitTextEditor === commit) state.commitTextEditor = null;
           const val = ta.value.trim();
           ta.remove();
+          let changed = false;
           if (isExisting) {
             if (!val) {
               state.shapes = state.shapes.filter(s => s.id !== shapeOrPos.id);
@@ -868,6 +1199,7 @@
               shapeOrPos.text = val;
             }
             state.history.push(state.shapes);
+            changed = true;
           } else if (val) {
             const ns = normalizeShape({
               type: 'text', x: shapeOrPos.x, y: shapeOrPos.y, text: val,
@@ -876,28 +1208,32 @@
             state.shapes.push(ns);
             state.selectedId = ns.id;
             state.history.push(state.shapes);
+            changed = true;
           }
           renderSvg();
           updateToolbarState();
-          scheduleSave(false);
-          if (restoreFocus && state.editing) focusSvg();
+          const savePromise = changed ? scheduleSave(!!(opts && opts.immediate)) : null;
+          if (opts && opts.restoreFocus && state.editing) focusSvg();
+          return savePromise;
         }
+        state.commitTextEditor = commit;
         ta.addEventListener('blur', (e) => {
           const nextFocus = e && e.relatedTarget;
           const dropped = !nextFocus || (typeof document !== 'undefined' && nextFocus === document.body);
-          commit(dropped);
+          commit({ restoreFocus: dropped });
         });
         ta.addEventListener('keydown', (e) => {
           if (e.key === 'Escape') {
             e.preventDefault();
             e.stopPropagation();
             committed = true;
+            if (state.commitTextEditor === commit) state.commitTextEditor = null;
             ta.remove();
             if (state.editing) focusSvg();
           } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
             e.preventDefault();
             e.stopPropagation();
-            commit(true);
+            commit({ restoreFocus: true });
           }
         });
       }
@@ -905,7 +1241,7 @@
       let updateToolbarState = () => {};
 
       function enterEditMode() {
-        if (state.editing) return;
+        if (!canDraw || state.editing) return;
         if (activeEditSession && activeEditSession.exit !== exitEditMode) {
           activeEditSession.exit();
         }
@@ -1076,6 +1412,33 @@
         actGroup.appendChild(btnDone);
         bar.appendChild(actGroup);
 
+        const errorEl = document.createElement('div');
+        errorEl.className = 'img-draw-error';
+        errorEl.setAttribute('role', 'alert');
+        errorEl.hidden = true;
+        const errorTextEl = document.createElement('span');
+        errorTextEl.className = 'img-draw-error-text';
+        errorTextEl.textContent = t('imgDrawSaveFailed');
+        const errorReasonEl = document.createElement('span');
+        errorReasonEl.className = 'img-draw-error-reason';
+        errorReasonEl.hidden = true;
+        const retryBtn = document.createElement('button');
+        retryBtn.type = 'button';
+        retryBtn.className = 'img-draw-retry-btn';
+        retryBtn.textContent = t('imgDrawRetry');
+        retryBtn.addEventListener('click', () => {
+          scheduleSave(true);
+        });
+        errorEl.appendChild(errorTextEl);
+        errorEl.appendChild(errorReasonEl);
+        errorEl.appendChild(retryBtn);
+        bar.appendChild(errorEl);
+        state.errorEl = errorEl;
+        state.errorTextEl = errorTextEl;
+        state.errorReasonEl = errorReasonEl;
+        state.retryBtn = retryBtn;
+        syncErrorUi();
+
         function mkResizeBtn(kind, label, onClick) {
           const b = document.createElement('button');
           b.type = 'button';
@@ -1133,10 +1496,26 @@
 
         wrap.insertBefore(bar, stage);
         state.toolbar = bar;
-        document.addEventListener('keydown', onEditKeyDown, true);
+        attachEditListeners();
         updateToolbarState();
         renderSvg();
         focusEl(toolBtns[state.tool] || svg);
+      }
+
+      function attachEditListeners() {
+        document.addEventListener('keydown', onEditKeyDown, true);
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+          window.addEventListener('resize', invalidateLayoutMetrics);
+          window.addEventListener('scroll', invalidateLayoutMetrics, true);
+        }
+      }
+
+      function detachEditListeners() {
+        document.removeEventListener('keydown', onEditKeyDown, true);
+        if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+          window.removeEventListener('resize', invalidateLayoutMetrics);
+          window.removeEventListener('scroll', invalidateLayoutMetrics, true);
+        }
       }
 
       function onEditKeyDown(e) {
@@ -1272,7 +1651,7 @@
           if (state.selectedId) {
             const sel = state.shapes.find(s => s.id === state.selectedId);
             if (sel) {
-              shapeClipboard = cloneShapes([sel])[0];
+              shapeClipboard = cloneShape(sel);
               pasteCount = 0;
               if (helpers && typeof helpers.showToast === 'function') helpers.showToast(t('imgDrawShapeCopied'));
             }
@@ -1352,9 +1731,12 @@
           (typeof wrap.contains === 'function' && wrap.contains(activeEl)) ||
           (state.toolbar && typeof state.toolbar.contains === 'function' && state.toolbar.contains(activeEl))
         );
+        if (drag) finalizeDrag(null);
+        const committed = state.commitTextEditor ? state.commitTextEditor({ immediate: true }) : null;
         state.editing = false;
         state.selectedId = null;
-        document.removeEventListener('keydown', onEditKeyDown, true);
+        detachEditListeners();
+        cachedMetrics = null;
         if (activeEditSession && activeEditSession.exit === exitEditMode) {
           activeEditSession = null;
         }
@@ -1364,45 +1746,214 @@
           svg.removeAttribute('aria-label');
         }
         if (state.toolbar) { state.toolbar.remove(); state.toolbar = null; }
+        state.errorEl = null;
+        state.errorTextEl = null;
+        state.errorReasonEl = null;
+        state.retryBtn = null;
         renderSvg();
-        scheduleSave(true);
+        if (!committed) scheduleSave(true);
         if (shouldRestoreFocus) focusEl(btnDraw);
       }
 
       let shapeClipboard = null;
       let pasteCount = 0;
       let drag = null;
+      let dragRafId = null;
+
+      function scheduleRaf(cb) {
+        if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+          return window.requestAnimationFrame(cb);
+        }
+        if (typeof global.requestAnimationFrame === 'function') {
+          return global.requestAnimationFrame(cb);
+        }
+        if (typeof requestAnimationFrame === 'function') {
+          return requestAnimationFrame(cb);
+        }
+        return null;
+      }
+
+      function cancelDragRaf() {
+        if (dragRafId === null) return;
+        const id = dragRafId;
+        dragRafId = null;
+        if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+          window.cancelAnimationFrame(id);
+        } else if (typeof global.cancelAnimationFrame === 'function') {
+          global.cancelAnimationFrame(id);
+        } else if (typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(id);
+        }
+      }
+
+      function resolveDragShapeIndex(activeDrag) {
+        if (!activeDrag) return -1;
+        if (activeDrag.idx >= 0 && activeDrag.idx < state.shapes.length && state.shapes[activeDrag.idx].id === activeDrag.id) {
+          return activeDrag.idx;
+        }
+        const idx = state.shapes.findIndex(s => s.id === activeDrag.id);
+        activeDrag.idx = idx;
+        return idx;
+      }
+
+      function flushPendingDragFrame() {
+        if (!drag) return;
+        if (!wrap.isConnected) {
+          detachEditListeners();
+          cancelDragRaf();
+          drag = null;
+          cachedMetrics = null;
+          return;
+        }
+        const idx = resolveDragShapeIndex(drag);
+        if (idx === -1) return;
+        const s = state.shapes[idx];
+
+        if (drag.mode === 'create' && s.type === 'pen') {
+          if (!drag.penDirty) return;
+          drag.penDirty = false;
+          patchActiveShapeNode(s, drag.penPointsStr);
+          patchSelectionOverlay(s, {
+            x: drag.minX,
+            y: drag.minY,
+            w: drag.maxX - drag.minX,
+            h: drag.maxY - drag.minY
+          });
+          return;
+        }
+
+        const mv = drag.pendingMove;
+        if (!mv) return;
+        drag.pendingMove = null;
+        const pt = toSvgPoint(mv);
+
+        if (drag.mode === 'create') {
+          if (s.type === 'rect' || s.type === 'ellipse') {
+            const box = computeBoxFromDrag(drag.startX, drag.startY, pt.x, pt.y, {
+              square: mv.shiftKey,
+              fromCenter: mv.ctrlKey || mv.altKey
+            });
+            s.x = box.x;
+            s.y = box.y;
+            s.w = box.w;
+            s.h = box.h;
+          } else if (s.type === 'line' || s.type === 'arrow') {
+            const ln = computeLineFromDrag(drag.startX, drag.startY, pt.x, pt.y, {
+              snapAngle: mv.shiftKey,
+              fromCenter: mv.ctrlKey || mv.altKey
+            });
+            s.x1 = ln.x1;
+            s.y1 = ln.y1;
+            s.x2 = ln.x2;
+            s.y2 = ln.y2;
+          }
+          patchActiveShapeNode(s, null);
+          patchSelectionOverlay(s, null);
+        } else if (drag.mode === 'move') {
+          let dx = pt.x - drag.originX;
+          let dy = pt.y - drag.originY;
+          if (mv.shiftKey) {
+            if (Math.abs(dx) >= Math.abs(dy)) dy = 0;
+            else dx = 0;
+          }
+          drag.dx = dx;
+          drag.dy = dy;
+          patchMoveTransform(s.id, dx, dy);
+        } else if (drag.mode === 'resize') {
+          applyResizeInPlace(s, drag.handle, pt.x, pt.y, mv.shiftKey);
+          patchActiveShapeNode(s, null);
+          patchSelectionOverlay(s, null);
+        }
+      }
+
+      function onDragRaf() {
+        dragRafId = null;
+        flushPendingDragFrame();
+      }
+
+      function scheduleDragFrame() {
+        if (dragRafId !== null) return;
+        const id = scheduleRaf(onDragRaf);
+        if (id === null) {
+          flushPendingDragFrame();
+        } else {
+          dragRafId = id;
+        }
+      }
+
+      function finalizeDrag(e) {
+        if (!drag) return;
+        if (e && e.pointerId !== undefined) {
+          try { svg.releasePointerCapture(e.pointerId); } catch (_) {}
+        }
+        cancelDragRaf();
+        flushPendingDragFrame();
+        const activeDrag = drag;
+        drag = null;
+        if (!activeDrag) return;
+        const idx = resolveDragShapeIndex(activeDrag);
+        if (idx !== -1 && activeDrag.mode === 'create') {
+          const s = state.shapes[idx];
+          const b = getShapeBounds(s);
+          if (b.w < 3 && b.h < 3 && (!s.points || s.points.length < 2)) {
+            state.shapes.splice(idx, 1);
+            state.selectedId = null;
+          } else {
+            state.history.push(state.shapes);
+          }
+        } else if (idx !== -1 && activeDrag.mode === 'move') {
+          state.shapes[idx] = moveShape(activeDrag.orig, activeDrag.dx, activeDrag.dy);
+          state.history.push(state.shapes);
+        } else if (idx !== -1 && activeDrag.mode === 'resize') {
+          state.history.push(state.shapes);
+        }
+      }
+
       svg.addEventListener('pointerdown', (e) => {
         if (!state.editing || e.button !== 0) return;
         e.preventDefault();
         focusSvg();
+        measureLayoutMetrics();
         const pt = toSvgPoint(e);
         const handleAttr = e.target && e.target.getAttribute && e.target.getAttribute('data-handle');
         if (handleAttr && state.selectedId) {
-          const sel = state.shapes.find(s => s.id === state.selectedId);
-          if (sel) {
-            drag = { mode: 'resize', id: sel.id, handle: handleAttr };
+          const selIdx = state.shapes.findIndex(s => s.id === state.selectedId);
+          if (selIdx !== -1) {
+            const sel = state.shapes[selIdx];
+            drag = { mode: 'resize', id: sel.id, idx: selIdx, handle: handleAttr, pendingMove: null };
             svg.setPointerCapture(e.pointerId);
             return;
           }
         }
         if (state.tool === 'select') {
           let hit = null;
+          let hitIdx = -1;
           for (let i = state.shapes.length - 1; i >= 0; i--) {
-            if (hitTestShape(state.shapes[i], pt.x, pt.y, 8)) { hit = state.shapes[i]; break; }
+            if (hitTestShape(state.shapes[i], pt.x, pt.y, 8)) { hit = state.shapes[i]; hitIdx = i; break; }
           }
           if (hit && e.altKey) {
-            const dup = cloneShapes([hit])[0];
+            const dup = cloneShape(hit);
             dup.id = nextId();
             state.shapes.push(dup);
             hit = dup;
+            hitIdx = state.shapes.length - 1;
           }
           state.selectedId = hit ? hit.id : null;
           if (hit) {
             state.stroke = hit.stroke;
             state.fill = hit.fill;
             state.strokeWidth = hit.strokeWidth;
-            drag = { mode: 'move', id: hit.id, originX: pt.x, originY: pt.y, orig: cloneShapes([hit])[0] };
+            drag = {
+              mode: 'move',
+              id: hit.id,
+              idx: hitIdx,
+              originX: pt.x,
+              originY: pt.y,
+              orig: cloneShape(hit),
+              dx: 0,
+              dy: 0,
+              pendingMove: null
+            };
             svg.setPointerCapture(e.pointerId);
           }
           renderSvg();
@@ -1424,7 +1975,20 @@
         if (draft) {
           state.shapes.push(draft);
           state.selectedId = draft.id;
-          drag = { mode: 'create', id: draft.id, startX: pt.x, startY: pt.y };
+          drag = {
+            mode: 'create',
+            id: draft.id,
+            idx: state.shapes.length - 1,
+            startX: pt.x,
+            startY: pt.y,
+            pendingMove: null,
+            penPointsStr: draft.type === 'pen' ? (pt.x.toFixed(1) + ',' + pt.y.toFixed(1)) : null,
+            penDirty: false,
+            minX: pt.x,
+            minY: pt.y,
+            maxX: pt.x,
+            maxY: pt.y
+          };
           svg.setPointerCapture(e.pointerId);
           renderSvg();
         }
@@ -1432,66 +1996,52 @@
 
       svg.addEventListener('pointermove', (e) => {
         if (!drag) return;
-        const pt = toSvgPoint(e);
-        const idx = state.shapes.findIndex(s => s.id === drag.id);
-        if (idx === -1) return;
-        const s = state.shapes[idx];
-        if (drag.mode === 'create') {
-          if (s.type === 'rect' || s.type === 'ellipse') {
-            const box = computeBoxFromDrag(drag.startX, drag.startY, pt.x, pt.y, {
-              square: e.shiftKey,
-              fromCenter: e.ctrlKey || e.altKey
-            });
-            s.x = box.x;
-            s.y = box.y;
-            s.w = box.w;
-            s.h = box.h;
-          } else if (s.type === 'line' || s.type === 'arrow') {
-            const ln = computeLineFromDrag(drag.startX, drag.startY, pt.x, pt.y, {
-              snapAngle: e.shiftKey,
-              fromCenter: e.ctrlKey || e.altKey
-            });
-            s.x1 = ln.x1;
-            s.y1 = ln.y1;
-            s.x2 = ln.x2;
-            s.y2 = ln.y2;
-          } else if (s.type === 'pen') {
-            const last = s.points[s.points.length - 1];
-            if (!last || Math.hypot(pt.x - last[0], pt.y - last[1]) >= 2) {
-              s.points.push([pt.x, pt.y]);
-            }
-          }
-        } else if (drag.mode === 'move') {
-          let dx = pt.x - drag.originX;
-          let dy = pt.y - drag.originY;
-          if (e.shiftKey) {
-            if (Math.abs(dx) >= Math.abs(dy)) dy = 0;
-            else dx = 0;
-          }
-          state.shapes[idx] = moveShape(drag.orig, dx, dy);
-        } else if (drag.mode === 'resize') {
-          state.shapes[idx] = resizeShape(s, drag.handle, pt.x, pt.y, { snap: e.shiftKey });
+        if (!wrap.isConnected) {
+          detachEditListeners();
+          cancelDragRaf();
+          drag = null;
+          cachedMetrics = null;
+          return;
         }
-        renderSvg();
+        if (drag.mode === 'create' && drag.penPointsStr !== null) {
+          const idx = resolveDragShapeIndex(drag);
+          if (idx === -1) return;
+          const s = state.shapes[idx];
+          const pt = toSvgPoint(e);
+          const last = s.points[s.points.length - 1];
+          if (!last || Math.hypot(pt.x - last[0], pt.y - last[1]) >= 2) {
+            s.points.push([pt.x, pt.y]);
+            drag.penPointsStr += ' ' + pt.x.toFixed(1) + ',' + pt.y.toFixed(1);
+            if (pt.x < drag.minX) drag.minX = pt.x;
+            if (pt.y < drag.minY) drag.minY = pt.y;
+            if (pt.x > drag.maxX) drag.maxX = pt.x;
+            if (pt.y > drag.maxY) drag.maxY = pt.y;
+            drag.penDirty = true;
+            scheduleDragFrame();
+          }
+          return;
+        }
+        drag.pendingMove = {
+          clientX: e.clientX,
+          clientY: e.clientY,
+          shiftKey: !!e.shiftKey,
+          ctrlKey: !!e.ctrlKey,
+          altKey: !!e.altKey
+        };
+        scheduleDragFrame();
       });
 
       svg.addEventListener('pointerup', (e) => {
         if (!drag) return;
-        try { svg.releasePointerCapture(e.pointerId); } catch (_) {}
-        const idx = state.shapes.findIndex(s => s.id === drag.id);
-        if (idx !== -1 && drag.mode === 'create') {
-          const s = state.shapes[idx];
-          const b = getShapeBounds(s);
-          if (b.w < 3 && b.h < 3 && (!s.points || s.points.length < 2)) {
-            state.shapes.splice(idx, 1);
-            state.selectedId = null;
-          } else {
-            state.history.push(state.shapes);
-          }
-        } else if (drag.mode === 'move' || drag.mode === 'resize') {
-          state.history.push(state.shapes);
-        }
-        drag = null;
+        finalizeDrag(e);
+        renderSvg();
+        updateToolbarState();
+        scheduleSave(false);
+      });
+
+      svg.addEventListener('pointercancel', (e) => {
+        if (!drag) return;
+        finalizeDrag(e);
         renderSvg();
         updateToolbarState();
         scheduleSave(false);
@@ -1508,15 +2058,16 @@
         }
       });
 
-      btnDraw.addEventListener('click', enterEditMode);
+      if (canDraw) {
+        btnDraw.addEventListener('click', enterEditMode);
+      }
       btnCopy.addEventListener('click', copyCompositePng);
 
       if (img.complete) syncViewBox();
       else img.addEventListener('load', syncViewBox, { once: true });
 
-      const localPath = img.dataset.localImagePath;
-      if (localPath && helpers && typeof helpers.loadImageDrawing === 'function') {
-        Promise.resolve(helpers.loadImageDrawing(localPath)).then((jsonStr) => {
+      if (canDraw && helpers && typeof helpers.loadImageDrawing === 'function') {
+        Promise.resolve(helpers.loadImageDrawing(localPath, originNoteDir)).then((jsonStr) => {
           if (!jsonStr) return;
           const parsed = parseDrawing(jsonStr);
           if (parsed.shapes.length > 0) {
@@ -1529,7 +2080,38 @@
     });
   }
 
+  function flushActiveDrawings(root) {
+    const promises = [];
+    if (root && typeof root.querySelectorAll === 'function') {
+      if (root.classList && root.classList.contains('img-draw-wrap') && typeof root._imgDrawFlush === 'function') {
+        const p = root._imgDrawFlush();
+        if (p) promises.push(p);
+      }
+      const wraps = root.querySelectorAll('.img-draw-wrap');
+      for (let i = 0; i < wraps.length; i++) {
+        if (typeof wraps[i]._imgDrawFlush === 'function') {
+          const p = wraps[i]._imgDrawFlush();
+          if (p) promises.push(p);
+        }
+      }
+      return promises.length > 0 ? Promise.all(promises) : Promise.resolve([]);
+    }
+    activeControllers.forEach((ctrl) => {
+      if (!ctrl || !ctrl.wrap) {
+        activeControllers.delete(ctrl);
+        return;
+      }
+      const p = ctrl.flush();
+      if (p) promises.push(p);
+      if (ctrl.wrap.isConnected === false) {
+        activeControllers.delete(ctrl);
+      }
+    });
+    return promises.length > 0 ? Promise.all(promises) : Promise.resolve([]);
+  }
+
   const api = {
+    isPersistableLocalImagePath: isPersistableLocalImagePath,
     computeBlockArrowPoints: computeBlockArrowPoints,
     constrainLinePoint: constrainLinePoint,
     computeBoxFromDrag: computeBoxFromDrag,
@@ -1546,7 +2128,8 @@
     createHistory: createHistory,
     renderShapesToCanvas: renderShapesToCanvas,
     shouldHandleEditKeyDown: shouldHandleEditKeyDown,
-    enhancePreviewImages: enhancePreviewImages
+    enhancePreviewImages: enhancePreviewImages,
+    flushActiveDrawings: flushActiveDrawings
   };
 
   global.ImageDraw = api;

@@ -729,18 +729,25 @@ fn run_scenario_200_rust_live() {
     );
 
     rec.run("S044", "セッション保存・復元", || {
-        let sess =
-            json!({ "tabs": [{ "id": "t1", "title": "A.md" }], "activeTabId": "t1" }).to_string();
-        let sv = state.dispatch(&rpc_req("s044-s", "saveSession", json!([sess])));
+        let delta = json!({
+            "manifest": {
+                "version": 2,
+                "tabs": [{ "id": "t1", "title": "A.md", "hasBuffer": true }],
+                "activeTabId": "t1"
+            },
+            "buffers": { "t1": "hello A" }
+        })
+        .to_string();
+        let sv = state.dispatch(&rpc_req("s044-s", "saveSessionDelta", json!([delta])));
         if !sv.ok {
-            return Err(format!("saveSession failed: {:?}", sv.error));
+            return Err(format!("saveSessionDelta failed: {:?}", sv.error));
         }
         let gd = state.dispatch(&rpc_req("s044-g", "getSession", json!([])));
         let got = gd
             .result
             .and_then(|v| v.as_str().map(str::to_string))
             .unwrap_or_default();
-        if !got.contains("A.md") {
+        if !got.contains("A.md") || !got.contains("hello A") {
             return Err(format!("session mismatch: {got}"));
         }
         Ok("session roundtrip ok".into())
