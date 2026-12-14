@@ -3269,6 +3269,43 @@
     updateLLMIndicator();
   }
 
+  function recordClosedTabHistoryAndRecent(tab, discarded) {
+    if (!tab) return;
+    const skipClosedHistory = isEmptyDefaultScratchTab(tab) || (!tab.path && (tab.isDirty || discarded));
+    if (!skipClosedHistory && window.TabStrip && typeof window.TabStrip.pushClosedTab === 'function') {
+      if (tab.path) {
+        closedTabs = window.TabStrip.pushClosedTab(closedTabs, {
+          path: tab.path,
+          title: tab.title,
+          encoding: tab.encoding,
+          cursorPos: tab.cursorPos,
+          closedAt: Date.now()
+        });
+      } else {
+        closedTabs = window.TabStrip.pushClosedTab(closedTabs, {
+          path: '',
+          title: tab.title,
+          content: persistedContent(tab),
+          encoding: tab.encoding,
+          cursorPos: tab.cursorPos,
+          closedAt: Date.now()
+        });
+      }
+    }
+    if (tab.path) {
+      trackRecentFile(tab);
+    }
+  }
+
+  function cleanupClosedTabResources(tabId) {
+    if (tabUndoHistory) tabUndoHistory.deleteTab(tabId);
+    settleRequestsOfClosedTab(tabId);
+    if (rpcAutoSaveTimers) {
+      clearTimeout(rpcAutoSaveTimers.get(tabId));
+      rpcAutoSaveTimers.delete(tabId);
+    }
+  }
+
   // Takes a tab out without asking anything (closeTab asks; the RPC tab.close decides for itself). The index is
   // looked up now, not before a dialog: tabs may have come and gone while the prompt was open.
   function removeTab(tabId, opts) {
@@ -3284,39 +3321,11 @@
         tab.content = editorSecondary.value;
         tab.cursorPos = editorSecondary.selectionStart;
       }
-      const skipClosedHistory = isEmptyDefaultScratchTab(tab) || (!tab.path && (tab.isDirty || (opts && opts.discarded)));
-      if (!skipClosedHistory && window.TabStrip && typeof window.TabStrip.pushClosedTab === 'function') {
-        if (tab.path) {
-          closedTabs = window.TabStrip.pushClosedTab(closedTabs, {
-            path: tab.path,
-            title: tab.title,
-            encoding: tab.encoding,
-            cursorPos: tab.cursorPos,
-            closedAt: Date.now()
-          });
-        } else {
-          closedTabs = window.TabStrip.pushClosedTab(closedTabs, {
-            path: '',
-            title: tab.title,
-            content: persistedContent(tab),
-            encoding: tab.encoding,
-            cursorPos: tab.cursorPos,
-            closedAt: Date.now()
-          });
-        }
-      }
-      if (tab.path) {
-        trackRecentFile(tab);
-      }
+      recordClosedTabHistoryAndRecent(tab, !!(opts && opts.discarded));
     }
 
     tabs.splice(tabIndex, 1);
-    if (tabUndoHistory) tabUndoHistory.deleteTab(tabId);
-    settleRequestsOfClosedTab(tabId);
-    if (rpcAutoSaveTimers) {
-      clearTimeout(rpcAutoSaveTimers.get(tabId));
-      rpcAutoSaveTimers.delete(tabId);
-    }
+    cleanupClosedTabResources(tabId);
     if (isSplitMode && secondaryTabId === tabId) {
       const remaining = tabs.filter(t => t.id !== tabId);
       if (remaining.length > 0) {
@@ -3336,6 +3345,119 @@
       saveSessionDebounced();
     }
     scheduleMemoryTrim(1000);
+  }
+
+  // Closes multiple tabs in one state and DOM pass after resolving any unsaved-change prompts sequentially.
+  async function closeTabsBatch(tabIds) {
+    if (!Array.isArray(tabIds) || tabIds.length === 0) return 0;
+
+    const seen = new Set();
+    const uniqueIds = [];
+    for (let i = 0; i < tabIds.length; i++) {
+      const id = tabIds[i];
+      if (!seen.has(id)) {
+        seen.add(id);
+        uniqueIds.push(id);
+      }
+    }
+
+    const confirmed = [];
+    for (let i = 0; i < uniqueIds.length; i++) {
+      const tabId = uniqueIds[i];
+      const tab = getTab(tabId);
+      if (!tab) continue;
+
+      let discarded = false;
+      if (tab.isDirty) {
+        const outcome = await askToSaveBeforeClosing(tab);
+        if (outcome === 'cancel') {
+          continue;
+        }
+        if (outcome === 'discard') discarded = true;
+      }
+      confirmed.push({ id: tabId, discarded });
+    }
+
+    if (confirmed.length === 0) return 0;
+
+    // Re-validate against live `tabs` after async dialogs: tabs may have opened or closed while prompts were up.
+    const toRemove = [];
+    const removeSet = new Set();
+    for (let i = 0; i < confirmed.length; i++) {
+      const item = confirmed[i];
+      const tab = getTab(item.id);
+      if (!tab || removeSet.has(tab.id)) continue;
+      removeSet.add(tab.id);
+      toRemove.push({ tab, discarded: item.discarded });
+    }
+
+    if (toRemove.length === 0) return 0;
+
+    // Snapshot active primary and secondary editor text/cursor before mutating `tabs`.
+    const activeTab = getTab(activeTabId);
+    if (activeTab && editorEl) {
+      activeTab.content = editorEl.value;
+      activeTab.cursorPos = editorEl.selectionStart;
+    }
+    if (isSplitMode && secondaryTabId && editorSecondary && secondaryViewMode === 'editor') {
+      const secTab = getTab(secondaryTabId);
+      if (secTab && secTab !== activeTab) {
+        secTab.content = editorSecondary.value;
+        secTab.cursorPos = editorSecondary.selectionStart;
+      }
+    }
+
+    const prevActiveIndex = tabs.findIndex(t => t.id === activeTabId);
+    const activeRemoved = prevActiveIndex !== -1 && removeSet.has(activeTabId);
+    let survivedBeforeActive = 0;
+    if (activeRemoved) {
+      for (let i = 0; i < prevActiveIndex; i++) {
+        if (!removeSet.has(tabs[i].id)) survivedBeforeActive++;
+      }
+    }
+    const secondaryRemoved = isSplitMode && !!secondaryTabId && removeSet.has(secondaryTabId);
+
+    for (let i = 0; i < toRemove.length; i++) {
+      recordClosedTabHistoryAndRecent(toRemove[i].tab, toRemove[i].discarded);
+    }
+
+    // Remove all confirmed tabs in a single pass.
+    let writeIdx = 0;
+    for (let i = 0; i < tabs.length; i++) {
+      if (!removeSet.has(tabs[i].id)) {
+        tabs[writeIdx++] = tabs[i];
+      }
+    }
+    tabs.length = writeIdx;
+
+    for (let i = 0; i < toRemove.length; i++) {
+      cleanupClosedTabResources(toRemove[i].tab.id);
+    }
+
+    if (tabs.length === 0) {
+      if (isSplitMode && (secondaryRemoved || !getTab(secondaryTabId))) {
+        secondaryTabId = null;
+        closeSecondaryPane();
+      }
+      createTab();
+    } else if (activeRemoved) {
+      if (isSplitMode && secondaryRemoved && secondaryViewMode !== 'preview') {
+        secondaryTabId = tabs[0].id;
+        updateSecondaryPane();
+      }
+      const nextIndex = Math.min(tabs.length - 1, Math.max(0, survivedBeforeActive - 1));
+      selectTab(tabs[nextIndex].id);
+    } else {
+      if (isSplitMode && secondaryRemoved) {
+        secondaryTabId = tabs[0].id;
+        updateSecondaryPane();
+      }
+      renderTabs();
+      saveSessionDebounced();
+    }
+
+    scheduleMemoryTrim(1000);
+    return toRemove.length;
   }
 
   function getTab(tabId) {
@@ -16469,10 +16591,8 @@ OUTPUT FORMAT:
         hideAllContextMenus();
         const targetId = contextMenuTargetTabId || activeTabId;
         contextMenuTargetTabId = null;
-        const otherTabs = tabs.filter(t => t.id !== targetId);
-        for (const t of otherTabs) {
-          await closeTab(t.id);
-        }
+        const otherTabIds = tabs.filter(t => t.id !== targetId).map(t => t.id);
+        await closeTabsBatch(otherTabIds);
       };
     }
 
@@ -16484,10 +16604,8 @@ OUTPUT FORMAT:
         contextMenuTargetTabId = null;
         const targetIdx = tabs.findIndex(t => t.id === targetId);
         if (targetIdx !== -1) {
-          const belowTabs = tabs.slice(targetIdx + 1);
-          for (const t of belowTabs) {
-            await closeTab(t.id);
-          }
+          const belowTabIds = tabs.slice(targetIdx + 1).map(t => t.id);
+          await closeTabsBatch(belowTabIds);
         }
       };
     }
@@ -16497,10 +16615,8 @@ OUTPUT FORMAT:
       btnTabCloseSaved.onclick = async () => {
         hideAllContextMenus();
         contextMenuTargetTabId = null;
-        const savedTabs = tabs.filter(t => !t.isDirty && t.path);
-        for (const t of savedTabs) {
-          await closeTab(t.id);
-        }
+        const savedTabIds = tabs.filter(t => !t.isDirty && t.path).map(t => t.id);
+        await closeTabsBatch(savedTabIds);
       };
     }
 
@@ -16509,10 +16625,8 @@ OUTPUT FORMAT:
       btnTabCloseAll.onclick = async () => {
         hideAllContextMenus();
         contextMenuTargetTabId = null;
-        const allTabs = [...tabs];
-        for (const t of allTabs) {
-          await closeTab(t.id);
-        }
+        const allTabIds = tabs.map(t => t.id);
+        await closeTabsBatch(allTabIds);
       };
     }
 
