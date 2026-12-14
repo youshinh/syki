@@ -42,17 +42,21 @@ function extractFunctionSource(src, signature) {
   throw new Error('Could not find closing brace for ' + signature);
 }
 
-const fnIsCloudEndpoint = extractFunctionSource(appSrc, 'function isCloudEndpoint(');
 const fnFormatDestination = extractFunctionSource(appSrc, 'function formatPiiDestinationLabel(');
 const fnRenderPiiStatus = extractFunctionSource(appSrc, 'function renderPiiStatus(');
 const fnBuildCategorySummary = extractFunctionSource(appSrc, 'function buildPiiCategorySummary(');
 const fnFormatCategoryCount = extractFunctionSource(appSrc, 'function formatPiiCategoryCountLabel(');
 const fnFormatCategoryBreakdown = extractFunctionSource(appSrc, 'function formatPiiCategoryBreakdown(');
 const fnFormatStructured = extractFunctionSource(appSrc, 'function formatStructuredBackendError(');
+const fnIsCloudEndpoint = extractFunctionSource(appSrc, 'function isCloudEndpoint(');
+const fnIsAutocompleteCloud = extractFunctionSource(appSrc, 'function isAutocompleteCloudEndpoint(');
+const fnGetActivePii = extractFunctionSource(appSrc, 'function getActivePiiMaskConfig(');
 const fnExtractL2 = extractFunctionSource(appSrc, 'async function extractLayer2PiiSpansAsync(');
 const fnShowNotice = extractFunctionSource(appSrc, 'function showPiiFailClosedNotice(');
 const fnPrepare = extractFunctionSource(appSrc, 'async function preparePromptWithPiiMaskAsync(');
 const fnDispatch = extractFunctionSource(appSrc, 'function dispatchProtectedQueryLLM(');
+const fnTriggerAutocomplete = extractFunctionSource(appSrc, 'function triggerAutocompleteDebounced(');
+const fnOnAutocompleteResult = extractFunctionSource(appSrc, 'window.__onAutocompleteResult = function (');
 
 const PiiMasker = require('./pii_masker.js');
 
@@ -355,6 +359,289 @@ async function runFailClosedScenario(lang, rpcError) {
 
     console.log('PASS: renderPiiStatus handles unconfigured, cloud-default, and local configs cleanly');
   }
+
+  // --- Cloud autocomplete PII masking, fail-closed, local bypass, and unmasking ---
+  function createAutocompleteSandbox(opts) {
+    const autocompleteCalls = [];
+    const extractCalls = [];
+    const ghostRenders = [];
+    const predictStatuses = [];
+    let maskTextCalls = 0;
+    let reqSeq = 0;
+
+    const storageMap = new Map();
+    const localStorage = {
+      getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+      setItem: (k, v) => { storageMap.set(k, String(v)); }
+    };
+    if (opts.maskSettings) {
+      PiiMasker.saveMaskSettings(localStorage, opts.maskSettings);
+    }
+
+    const wrappedPiiMasker = Object.assign({}, PiiMasker, {
+      maskText: (...args) => {
+        maskTextCalls += 1;
+        return PiiMasker.maskText(...args);
+      }
+    });
+
+    const pendingTimers = [];
+    const editorEl = {
+      value: opts.editorValue,
+      selectionStart: opts.cursor,
+      selectionEnd: opts.cursor
+    };
+
+    const sandbox = {
+      URL,
+      config: {
+        general: { language: 'en' },
+        autocomplete: Object.assign({ enabled: true, delayMs: 300 }, opts.autocompleteCfg || {})
+      },
+      editorEl,
+      autocompleteTimer: null,
+      isPreviewMode: false,
+      isComposing: false,
+      activeTabId: 'tab-1',
+      activeImeSuggestion: null,
+      currentAutocompleteReqId: null,
+      pendingAutocomplete: null,
+      checkImeSuggestion: () => false,
+      clearGhostText: () => {},
+      renderGhostText: (prefix, suggestion) => { ghostRenders.push({ prefix, suggestion }); },
+      setPredictStatus: (state, detail) => { predictStatuses.push({ state, detail }); },
+      describeLlmFailure: (err) => ({ summary: String(err) }),
+      genReqId: (p) => `${p}${++reqSeq}`,
+      t: (key) => (I18N.en[key] !== undefined ? I18N.en[key] : key),
+      setTimeout: (fn) => {
+        const id = pendingTimers.length + 1;
+        pendingTimers.push({ id, fn, cleared: false });
+        return id;
+      },
+      clearTimeout: (id) => {
+        const entry = pendingTimers.find((t) => t.id === id);
+        if (entry) entry.cleared = true;
+      },
+      console,
+      Promise,
+      JSON,
+      String,
+      Boolean,
+      Array,
+      Math,
+      Error
+    };
+    sandbox.window = {
+      localStorage,
+      PiiMasker: wrappedPiiMasker,
+      backend: {
+        extractPiiSpans: (raw) => {
+          extractCalls.push(raw);
+          if (opts.extractPiiSpans) return opts.extractPiiSpans(raw, sandbox);
+          return Promise.resolve([]);
+        },
+        autocompleteAsync: (reqId, prefix, suffix, cfgJson) => {
+          autocompleteCalls.push({ reqId, prefix, suffix, cfgJson });
+          return Promise.resolve();
+        }
+      }
+    };
+
+    vm.createContext(sandbox);
+    vm.runInContext(
+      [
+        fnIsCloudEndpoint,
+        fnIsAutocompleteCloud,
+        fnGetActivePii,
+        fnExtractL2,
+        fnTriggerAutocomplete,
+        fnOnAutocompleteResult
+      ].join('\n\n') +
+      '\nthis.triggerAutocompleteDebounced = triggerAutocompleteDebounced;' +
+      '\nthis.getPendingAutocomplete = () => pendingAutocomplete;' +
+      '\nthis.setCurrentAutocompleteReqId = (v) => { currentAutocompleteReqId = v; };',
+      sandbox
+    );
+
+    return {
+      sandbox,
+      autocompleteCalls,
+      extractCalls,
+      ghostRenders,
+      predictStatuses,
+      getMaskTextCalls: () => maskTextCalls,
+      async flushTimers() {
+        const active = pendingTimers.filter((t) => !t.cleared);
+        pendingTimers.length = 0;
+        for (const item of active) {
+          await item.fn();
+        }
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    };
+  }
+
+  // 3. Cloud autocomplete masks prefix & suffix (auto mode) and unmasks ghost suggestion
+  {
+    const line1 = 'Contact: alice@example.com, API_KEY=sk-test123456789012 ';
+    const line2 = '\nBackup: bob@example.com';
+    const ctx = createAutocompleteSandbox({
+      editorValue: line1 + line2,
+      cursor: line1.length,
+      autocompleteCfg: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+      maskSettings: {
+        enabled: true,
+        confirmMode: 'auto',
+        groups: { key: true, entities: false, contact: true, id: true, fin: false, tech: false }
+      }
+    });
+
+    ctx.sandbox.triggerAutocompleteDebounced();
+    await ctx.flushTimers();
+
+    assert.strictEqual(ctx.autocompleteCalls.length, 1, 'cloud autocomplete should dispatch once in auto mode');
+    const call = ctx.autocompleteCalls[0];
+    const leaked = [];
+    if (call.prefix.includes('alice@example.com')) leaked.push('prefix_email');
+    if (call.prefix.includes('sk-test123456789012')) leaked.push('prefix_api_key');
+    if (call.suffix.includes('bob@example.com')) leaked.push('suffix_email');
+    assert.deepStrictEqual(leaked, [], 'cloud autocomplete must not leak raw PII or secrets');
+
+    const pending = ctx.sandbox.getPendingAutocomplete();
+    assert.strictEqual(pending.prefix, line1, 'pendingAutocomplete.prefix keeps original unmasked prefix for cursor-drift checks');
+    assert.ok(Array.isArray(pending.piiMappings) && pending.piiMappings.length >= 2, 'pendingAutocomplete stores piiMappings');
+
+    const aliceMapping = pending.piiMappings.find((m) => m.original === 'alice@example.com');
+    const bobMapping = pending.piiMappings.find((m) => m.original === 'bob@example.com');
+    assert.ok(aliceMapping && bobMapping, 'both emails must have reversible mappings');
+
+    ctx.sandbox.window.__onAutocompleteResult(call.reqId, `or reach ${aliceMapping.token} / ${bobMapping.token}`, '');
+    assert.strictEqual(ctx.ghostRenders.length, 1, 'ghost suggestion should render after unmasking');
+    assert.strictEqual(ctx.ghostRenders[0].prefix, line1);
+    assert.strictEqual(ctx.ghostRenders[0].suggestion, 'or reach alice@example.com / bob@example.com', 'placeholder tokens must be restored in ghost suggestion');
+    console.log('PASS: Cloud autocomplete masks prefix/suffix and restores tokens in __onAutocompleteResult');
+  }
+
+  // 4. Empty baseUrl with non-ghost model is treated as cloud and masked
+  {
+    const line1 = 'Email alice@example.com ';
+    const ctx = createAutocompleteSandbox({
+      editorValue: line1,
+      cursor: line1.length,
+      autocompleteCfg: { baseUrl: '', model: 'gpt-4o-mini' },
+      maskSettings: {
+        enabled: true,
+        confirmMode: 'auto',
+        groups: { key: true, entities: false, contact: true, id: true, fin: false, tech: false }
+      }
+    });
+
+    ctx.sandbox.triggerAutocompleteDebounced();
+    await ctx.flushTimers();
+
+    assert.strictEqual(ctx.autocompleteCalls.length, 1);
+    assert.ok(!ctx.autocompleteCalls[0].prefix.includes('alice@example.com'), 'empty baseUrl with non-ghost model must be masked as cloud');
+    console.log('PASS: Empty baseUrl with non-ghost model treated as cloud');
+  }
+
+  // 5. Fail-closed abort when Layer 2 extractPiiSpans rejects
+  {
+    const line1 = 'Contact Alice Smith at alice@example.com ';
+    const ctx = createAutocompleteSandbox({
+      editorValue: line1,
+      cursor: line1.length,
+      autocompleteCfg: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+      maskSettings: {
+        enabled: true,
+        confirmMode: 'auto',
+        groups: { key: true, entities: true, contact: true, id: true, fin: false, tech: false }
+      },
+      extractPiiSpans: () => Promise.reject(new Error('ONNX model missing'))
+    });
+
+    ctx.sandbox.triggerAutocompleteDebounced();
+    await ctx.flushTimers();
+
+    assert.strictEqual(ctx.extractCalls.length, 1, 'Layer 2 extractor should be invoked');
+    assert.strictEqual(ctx.autocompleteCalls.length, 0, 'fail-closed: autocompleteAsync must NOT be called when Layer 2 rejects');
+    console.log('PASS: Cloud autocomplete fails closed when Layer 2 extractPiiSpans rejects');
+  }
+
+  // 6. Abort when confirmMode requires interactive confirmation ('ask') and PII is detected
+  {
+    const line1 = 'Contact alice@example.com ';
+    const ctx = createAutocompleteSandbox({
+      editorValue: line1,
+      cursor: line1.length,
+      autocompleteCfg: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+      maskSettings: {
+        enabled: true,
+        confirmMode: 'ask',
+        groups: { key: true, entities: false, contact: true, id: true, fin: false, tech: false }
+      }
+    });
+
+    ctx.sandbox.triggerAutocompleteDebounced();
+    await ctx.flushTimers();
+
+    assert.strictEqual(ctx.autocompleteCalls.length, 0, 'cloud autocomplete must abort when confirmMode=ask and PII is found');
+    console.log('PASS: Cloud autocomplete aborts when confirmMode requires interactive confirmation');
+  }
+
+  // 7. Stale request aborted if user types / reqId changes during async Layer 2 extraction
+  {
+    const line1 = 'Contact Alice Smith ';
+    const ctx = createAutocompleteSandbox({
+      editorValue: line1,
+      cursor: line1.length,
+      autocompleteCfg: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+      maskSettings: {
+        enabled: true,
+        confirmMode: 'auto',
+        groups: { key: true, entities: true, contact: true, id: true, fin: false, tech: false }
+      },
+      extractPiiSpans: async (_raw, sb) => {
+        sb.setCurrentAutocompleteReqId('ac_newer');
+        return [];
+      }
+    });
+
+    ctx.sandbox.triggerAutocompleteDebounced();
+    await ctx.flushTimers();
+
+    assert.strictEqual(ctx.autocompleteCalls.length, 0, 'stale autocomplete request must not dispatch after reqId changes');
+    console.log('PASS: Stale cloud autocomplete request aborted after async Layer 2');
+  }
+
+  // 8. Local bypass for 127.0.0.1 and syki-ghost:// (zero-overhead path without masking)
+  for (const localCfg of [
+    { baseUrl: 'http://127.0.0.1:11434', model: 'qwen2.5:7b' },
+    { baseUrl: 'syki-ghost://local', model: 'syki-ghost' },
+    { baseUrl: '', model: 'syki-ghost' }
+  ]) {
+    const line1 = 'Contact: alice@example.com, API_KEY=sk-test123456789012 ';
+    const line2 = '\nBackup: bob@example.com';
+    const ctx = createAutocompleteSandbox({
+      editorValue: line1 + line2,
+      cursor: line1.length,
+      autocompleteCfg: localCfg,
+      maskSettings: {
+        enabled: true,
+        confirmMode: 'ask',
+        groups: { key: true, entities: true, contact: true, id: true, fin: true, tech: true }
+      }
+    });
+
+    ctx.sandbox.triggerAutocompleteDebounced();
+    await ctx.flushTimers();
+
+    assert.strictEqual(ctx.getMaskTextCalls(), 0, 'local autocomplete must not invoke PiiMasker.maskText');
+    assert.strictEqual(ctx.extractCalls.length, 0, 'local autocomplete must not invoke extractPiiSpans');
+    assert.strictEqual(ctx.autocompleteCalls.length, 1, 'local autocomplete must dispatch directly');
+    assert.strictEqual(ctx.autocompleteCalls[0].prefix, line1);
+    assert.strictEqual(ctx.autocompleteCalls[0].suffix, line2);
+  }
+  console.log('PASS: Local autocomplete bypasses PII masking (127.0.0.1, syki-ghost://, empty+syki-ghost)');
 
   console.log('All pii_fail_closed tests passed.');
 })().catch((err) => {
