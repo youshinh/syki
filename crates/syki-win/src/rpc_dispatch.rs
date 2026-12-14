@@ -2987,7 +2987,7 @@ impl CoreState {
                 RpcResponse::ok(&req.id, json!(true))
             }
             "startMeetingRecording" => match self.meeting.start() {
-                Ok(()) => RpcResponse::ok(&req.id, json!(true)),
+                Ok(info) => RpcResponse::ok(&req.id, info.to_json()),
                 Err(e) => RpcResponse::err(&req.id, e),
             },
             "stopMeetingRecordingAsync" => {

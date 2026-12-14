@@ -12204,7 +12204,17 @@
     if (window.BarVoice) {
       barVoice = window.BarVoice.create({
         document: document, window: window, navigator: navigator, VoiceInput: window.VoiceInput,
-        getConfig: () => config, getBackend: () => window.backend, t: (key, params) => t(key, params)
+        getConfig: () => config, getBackend: () => window.backend, t: (key, params) => t(key, params),
+        onSetupNeeded: (preflight) => {
+          const key = preflight && preflight.kind === 'local' ? 'voiceSetupLocalMissing' : 'voiceSetupCloudMissing';
+          showVoiceBanner({
+            kind: 'setup',
+            text: t(key),
+            showInstallLocal: !(preflight && preflight.localReady),
+            showSettings: true,
+            showCheckAudio: false
+          });
+        }
       });
       if (inlinePromptInput && inlinePromptBar) {
         barVoice.attach('ask', {
@@ -22393,6 +22403,75 @@ OUTPUT FORMAT:
 
   // Asynchronous background update checker (Zero impact on startup)
 
+  // Non-modal Inline Voice Setup / Warning Banner
+  let voiceBannerKind = '';
+  let voiceBannerWired = false;
+  function ensureVoiceBannerWired() {
+    if (voiceBannerWired) return;
+    const banner = document.getElementById('voice-inline-banner');
+    if (!banner) return;
+    voiceBannerWired = true;
+    const btnClose = document.getElementById('btn-voice-banner-close');
+    const btnSettings = document.getElementById('btn-voice-banner-settings');
+    const btnInstallLocal = document.getElementById('btn-voice-banner-install-local');
+    const btnCheckAudio = document.getElementById('btn-voice-banner-check-audio');
+    if (btnClose) btnClose.onclick = () => hideVoiceBanner();
+    if (btnSettings) btnSettings.onclick = () => {
+      hideVoiceBanner('setup');
+      openSettings('media');
+    };
+    if (btnInstallLocal) btnInstallLocal.onclick = async () => {
+      hideVoiceBanner('setup');
+      await openSettings('media');
+      setTimeout(() => {
+        const installBtn = document.getElementById('btn-speech-rt-install') || document.getElementById('btn-speech-batch-install');
+        if (installBtn && !installBtn.disabled && !installBtn.classList.contains('hidden')) {
+          installBtn.click();
+        }
+      }, 120);
+    };
+    if (btnCheckAudio) btnCheckAudio.onclick = async () => {
+      await openSettings('media');
+      setTimeout(() => {
+        const checkBtn = document.getElementById('btn-check-meeting-audio');
+        if (checkBtn && !checkBtn.disabled) checkBtn.click();
+      }, 120);
+    };
+  }
+
+  function showVoiceBanner(opts) {
+    const banner = document.getElementById('voice-inline-banner');
+    const textEl = document.getElementById('voice-inline-banner-text');
+    const metaEl = document.getElementById('voice-inline-banner-meta');
+    const btnCheckAudio = document.getElementById('btn-voice-banner-check-audio');
+    const btnInstallLocal = document.getElementById('btn-voice-banner-install-local');
+    const btnSettings = document.getElementById('btn-voice-banner-settings');
+    if (!banner || !textEl) return;
+    ensureVoiceBannerWired();
+    const o = opts || {};
+    voiceBannerKind = o.kind || 'setup';
+    const isErr = voiceBannerKind === 'meeting-error';
+    banner.setAttribute('role', isErr ? 'alert' : 'status');
+    banner.setAttribute('aria-live', isErr ? 'assertive' : 'polite');
+    banner.classList.toggle('is-error', isErr);
+    textEl.textContent = o.text || '';
+    if (metaEl) {
+      metaEl.textContent = o.meta || '';
+      metaEl.classList.toggle('hidden', !o.meta);
+    }
+    if (btnCheckAudio) btnCheckAudio.classList.toggle('hidden', !o.showCheckAudio);
+    if (btnInstallLocal) btnInstallLocal.classList.toggle('hidden', !o.showInstallLocal);
+    if (btnSettings) btnSettings.classList.toggle('hidden', o.showSettings === false);
+    banner.classList.remove('hidden');
+  }
+
+  function hideVoiceBanner(expectedKind) {
+    if (expectedKind && voiceBannerKind && voiceBannerKind !== expectedKind) return;
+    const banner = document.getElementById('voice-inline-banner');
+    if (banner) banner.classList.add('hidden');
+    voiceBannerKind = '';
+  }
+
   // Pending Voice Recovery Banner (AAA)
   async function checkPendingVoiceCaches() {
     if (!window.backend || typeof window.backend.listVoiceCaches !== 'function') return;
@@ -22402,30 +22481,64 @@ OUTPUT FORMAT:
 
       const bar = document.getElementById('voice-recovery-bar');
       const textEl = document.getElementById('voice-recovery-text');
+      const progressWrap = document.getElementById('voice-recovery-progress-wrap');
+      const progressEl = document.getElementById('voice-recovery-progress');
       const btnTranscribe = document.getElementById('btn-voice-recovery-transcribe');
+      const btnRetry = document.getElementById('btn-voice-recovery-retry');
+      const btnSettings = document.getElementById('btn-voice-recovery-settings');
+      const btnCancel = document.getElementById('btn-voice-recovery-cancel');
       const btnDiscard = document.getElementById('btn-voice-recovery-discard');
       const btnClose = document.getElementById('btn-voice-recovery-close');
       if (!bar || !textEl || !btnTranscribe || !btnDiscard) return;
 
-      const count = caches.length;
-      const latest = caches[0];
-      const countMsg = count === 1
-        ? t('voiceRecoverySingle', { timestamp: latest.timestamp, size: latest.sizeStr })
-        : t('voiceRecoveryMultiple', { count: String(count), timestamp: latest.timestamp, size: latest.sizeStr });
-      textEl.textContent = countMsg;
-      bar.classList.remove('hidden');
+      let activeItems = caches.slice();
+      let running = false;
+      let cancelRequested = false;
 
-      const hideBar = () => { bar.classList.add('hidden'); };
+      const setBarMode = (mode) => {
+        if (progressWrap) progressWrap.classList.toggle('hidden', mode !== 'running' && mode !== 'failed');
+        btnTranscribe.classList.toggle('hidden', mode !== 'idle');
+        if (btnRetry) btnRetry.classList.toggle('hidden', mode !== 'failed');
+        if (btnSettings) btnSettings.classList.toggle('hidden', mode !== 'failed');
+        if (btnCancel) btnCancel.classList.toggle('hidden', mode !== 'running');
+        btnDiscard.classList.toggle('hidden', mode === 'running');
+        if (btnClose) btnClose.classList.toggle('hidden', mode === 'running');
+      };
+
+      const renderIdle = () => {
+        const count = activeItems.length;
+        const latest = activeItems[0];
+        textEl.textContent = count === 1
+          ? t('voiceRecoverySingle', { timestamp: latest.timestamp, size: latest.sizeStr })
+          : t('voiceRecoveryMultiple', { count: String(count), timestamp: latest.timestamp, size: latest.sizeStr });
+        setBarMode('idle');
+        bar.classList.remove('hidden');
+      };
+
+      renderIdle();
+
+      const hideBar = () => {
+        if (running) cancelRequested = true;
+        bar.classList.add('hidden');
+      };
 
       if (btnClose) btnClose.onclick = hideBar;
+      if (btnSettings) btnSettings.onclick = () => openSettings('media');
+      if (btnCancel) btnCancel.onclick = () => {
+        if (!running) return;
+        cancelRequested = true;
+        btnCancel.disabled = true;
+      };
 
       btnDiscard.onclick = async () => {
+        if (running) return;
+        const count = activeItems.length;
         if (!(await customConfirm(t('voiceRecoveryDiscardConfirm', { count: String(count) })))) return;
         try {
-          if (window.backend.discardAllVoiceCaches) {
+          if (activeItems.length === caches.length && window.backend.discardAllVoiceCaches) {
             await window.backend.discardAllVoiceCaches();
           } else {
-            for (const c of caches) {
+            for (const c of activeItems) {
               await window.backend.discardVoiceCache(c.path);
             }
           }
@@ -22436,16 +22549,14 @@ OUTPUT FORMAT:
         hideBar();
       };
 
-      btnTranscribe.onclick = async () => {
-        hideBar();
-        showMessage(
-          count === 1
-            ? t('voiceRecoveryTranscribingOne')
-            : t('voiceRecoveryTranscribingMany', { count: String(count) }),
-          5000
-        );
+      const runBatch = async (itemsToRun) => {
+        if (running || !itemsToRun.length) return;
+        running = true;
+        cancelRequested = false;
+        if (btnCancel) btnCancel.disabled = false;
+        setBarMode('running');
 
-        const jobs = caches.map((item) => {
+        const jobs = itemsToRun.map((item) => {
           const profile = item.kind === 'meeting' ? 'batch' : 'realtime';
           const timeout = item.kind === 'meeting' ? 300 : 0;
           const voiceJSON = window.VoiceInput && window.VoiceInput.configJSON
@@ -22456,17 +22567,43 @@ OUTPUT FORMAT:
           return { item, voiceJSON, isLocal: engine === 'whisper-local' };
         });
 
-        // Cloud models run in parallel (bounded); local whisper stays serial to protect CPU/RAM.
+        const total = jobs.length;
+        if (progressEl) {
+          progressEl.max = total;
+          progressEl.value = 0;
+        }
+
         const hasLocal = jobs.some(j => j.isLocal);
-        const concurrency = hasLocal ? 1 : Math.min(4, jobs.length);
-        const results = new Array(jobs.length);
-        let successCount = 0;
+        const concurrency = hasLocal ? 1 : Math.min(4, total);
+        const successResults = [];
+        const failedItems = [];
+        const started = new Array(total).fill(false);
+        let completed = 0;
         let nextJobIdx = 0;
+
+        const updateProgressUi = (currentItem) => {
+          if (progressEl) progressEl.value = completed;
+          const shownIdx = Math.min(completed + 1, total);
+          const item = currentItem || (jobs[Math.min(completed, total - 1)] && jobs[Math.min(completed, total - 1)].item) || { timestamp: '', sizeStr: '' };
+          const key = failedItems.length > 0 ? 'voiceRecoveryProgressWithFailed' : 'voiceRecoveryProgress';
+          textEl.textContent = t(key, {
+            done: String(shownIdx),
+            total: String(total),
+            timestamp: item.timestamp || '',
+            size: item.sizeStr || '',
+            failed: String(failedItems.length)
+          });
+        };
+
+        updateProgressUi(jobs[0].item);
 
         async function runRecoveryWorker() {
           while (nextJobIdx < jobs.length) {
+            if (cancelRequested) break;
             const idx = nextJobIdx++;
+            started[idx] = true;
             const { item, voiceJSON } = jobs[idx];
+            updateProgressUi(item);
             const headingLine = `## ${t('voiceRecoveryHeading', { timestamp: item.timestamp, size: item.sizeStr })}`;
             try {
               let text = '';
@@ -22474,36 +22611,63 @@ OUTPUT FORMAT:
                 text = await window.backend.transcribeVoiceCache(item.path, voiceJSON);
               }
               if (text && text.trim()) {
-                results[idx] = `${headingLine}\n\n${text.trim()}`;
-                successCount++;
+                successResults.push({ idx, content: `${headingLine}\n\n${text.trim()}` });
               } else {
-                results[idx] = `${headingLine}\n\n> ${t('voiceRecoveryEmpty')}`;
+                successResults.push({ idx, content: `${headingLine}\n\n> ${t('voiceRecoveryEmpty')}` });
               }
             } catch (err) {
-              results[idx] = `${headingLine}\n\n> ${t('voiceRecoveryFailed', { error: err.message || String(err) })}`;
+              failedItems.push(item);
+            }
+            completed++;
+            if (progressEl) progressEl.value = completed;
+            if (!cancelRequested && completed < total) {
+              updateProgressUi(jobs[Math.min(nextJobIdx, total - 1)].item);
             }
           }
         }
 
         await Promise.all(Array.from({ length: concurrency }, () => runRecoveryWorker()));
+        running = false;
 
-        if (results.length > 0) {
+        // Unstarted items (when canceled) stay on disk alongside failed items for retry.
+        const remainingItems = failedItems.slice();
+        for (let i = 0; i < jobs.length; i++) {
+          if (!started[i]) remainingItems.push(jobs[i].item);
+        }
+
+        if (successResults.length > 0) {
+          successResults.sort((a, b) => a.idx - b.idx);
           const nowStr = new Date().toISOString().slice(0, 10);
           const tabTitle = `${t('voiceRecoveryTabPrefix')}${nowStr}.md`;
-          const body = results.join('\n\n---\n\n') + '\n';
+          const body = successResults.map(r => r.content).join('\n\n---\n\n') + '\n';
           const tab = createTab(tabTitle, body);
           tab.isAutoTitle = false;
           tab.isDirty = true;
           armAutoSave(tab);
           renderTabs();
+        }
+
+        if (remainingItems.length > 0) {
+          activeItems = remainingItems;
+          if (progressEl) progressEl.value = completed;
+          textEl.textContent = cancelRequested
+            ? t('voiceRecoveryCanceled', { done: String(successResults.length), remaining: String(remainingItems.length) })
+            : t('voiceRecoveryPartialFailed', { done: String(successResults.length), failed: String(remainingItems.length) });
+          setBarMode('failed');
+          bar.classList.remove('hidden');
+        } else {
           showMessage(
-            successCount > 0
-              ? t('voiceRecoveryRestored', { count: String(successCount) })
+            successResults.length > 0
+              ? t('voiceRecoveryRestored', { count: String(successResults.length) })
               : t('voiceRecoveryEmpty'),
             3500
           );
+          hideBar();
         }
       };
+
+      btnTranscribe.onclick = () => runBatch(activeItems);
+      if (btnRetry) btnRetry.onclick = () => runBatch(activeItems);
     } catch (e) {
       console.warn('checkPendingVoiceCaches failed:', e);
     }
@@ -23696,7 +23860,10 @@ OUTPUT FORMAT:
     // The live text of a note wherever it is shown, or null when the tab is gone.
     getTabText: getTabText,
     // The pane that shows a note right now (the focused one when both do), or null when it is not on screen.
-    editorForTab: editorForTab
+    editorForTab: editorForTab,
+    openVoiceSettings: function () { return openSettings('media'); },
+    showVoiceBanner: showVoiceBanner,
+    hideVoiceBanner: hideVoiceBanner
   };
 
   // Expose test and screenshot automation helpers safely

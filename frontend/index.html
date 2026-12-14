@@ -202,6 +202,26 @@
           <div id="tabs-list-right" role="list" aria-label="Tabs of the right page"></div>
         </div>
       </div>
+      <!-- Non-modal Inline Voice Setup / Warning Banner -->
+      <div id="voice-inline-banner" class="voice-inline-banner hidden" role="status" aria-live="polite" aria-label="Voice status and setup" data-i18n-aria-label="voiceInlineBannerRegion">
+        <div class="voice-inline-banner-main">
+          <span class="voice-inline-banner-icon" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="10"></circle>
+              <line x1="12" y1="8" x2="12" y2="12"></line>
+              <line x1="12" y1="16" x2="12.01" y2="16"></line>
+            </svg>
+          </span>
+          <span id="voice-inline-banner-text" class="voice-inline-banner-text"></span>
+          <span id="voice-inline-banner-meta" class="voice-inline-banner-meta hidden"></span>
+        </div>
+        <div class="voice-inline-banner-actions">
+          <button type="button" id="btn-voice-banner-check-audio" class="btn-recovery-secondary hidden" data-i18n="voiceMeetingCheck">Check audio devices</button>
+          <button type="button" id="btn-voice-banner-install-local" class="btn-recovery-primary hidden" data-i18n="voiceInstallLocalModel">Install Local Model</button>
+          <button type="button" id="btn-voice-banner-settings" class="btn-recovery-secondary" data-i18n="voiceOpenSettings">Voice Settings</button>
+          <button type="button" id="btn-voice-banner-close" class="btn-recovery-close" title="Close" aria-label="Close" data-i18n-title="dialogClose" data-i18n-aria-label="dialogClose">✕</button>
+        </div>
+      </div>
       <!-- Pending Voice Recovery Bar (AAA) -->
       <div id="voice-recovery-bar" class="voice-recovery-bar hidden" role="region" aria-label="Unprocessed recording recovery" data-i18n-aria-label="voiceRecoveryRegion">
         <div class="voice-recovery-row">
@@ -212,9 +232,17 @@
               <line x1="12" y1="19" x2="12" y2="22"></line>
             </svg>
           </span>
-          <span id="voice-recovery-text" class="voice-recovery-text" data-i18n="voiceRecoveryTextDefault">Unprocessed recording available</span>
+          <div class="voice-recovery-body">
+            <span id="voice-recovery-text" class="voice-recovery-text" aria-live="polite" data-i18n="voiceRecoveryTextDefault">Unprocessed recording available</span>
+            <div id="voice-recovery-progress-wrap" class="voice-recovery-progress-wrap hidden">
+              <progress id="voice-recovery-progress" class="voice-recovery-progress" max="100" value="0" aria-label="Voice recovery progress" data-i18n-aria-label="voiceRecoveryProgressLabel"></progress>
+            </div>
+          </div>
           <div class="voice-recovery-actions">
             <button type="button" id="btn-voice-recovery-transcribe" class="btn-recovery-primary" data-i18n="voiceRecoveryTranscribe">Transcribe</button>
+            <button type="button" id="btn-voice-recovery-retry" class="btn-recovery-primary hidden" data-i18n="voiceRecoveryRetryFailed">Retry Failed</button>
+            <button type="button" id="btn-voice-recovery-settings" class="btn-recovery-secondary hidden" data-i18n="voiceOpenSettings">Voice Settings</button>
+            <button type="button" id="btn-voice-recovery-cancel" class="btn-recovery-secondary hidden" data-i18n="btnCancel">Cancel</button>
             <button type="button" id="btn-voice-recovery-discard" class="btn-recovery-secondary" data-i18n="voiceRecoveryDiscard">Discard</button>
             <button type="button" id="btn-voice-recovery-close" class="btn-recovery-close" title="Close" aria-label="Close" data-i18n-title="dialogClose" data-i18n-aria-label="dialogClose">✕</button>
           </div>
@@ -518,7 +546,7 @@
       </div>
       <div class="status-right">
         <!-- Every item on the right is a real <button> (a 24px target, in the Tab order). The AI item (status_ai.js) groups Text prediction / Suggestions / Voice tidy-up behind one popover and says which model answers. -->
-        <div id="stat-recording" class="clickable-badge recording-status hidden" role="group" title="Recording. Click to stop (Esc discards)" data-i18n-title="voiceStatusTitle"><span class="rec-dot" aria-hidden="true"></span><span class="rec-label"></span><span class="rec-time"></span><span class="rec-mode"></span><button type="button" class="rec-split" aria-label="Split and continue" data-i18n-title="voiceSplitTitle"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" y1="5" x2="6" y2="19"/><polyline points="11 7 18 12 11 17"/></svg></button><button type="button" class="rec-stop" aria-label="Stop" data-i18n-title="voiceStopTitle"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg></button></div>
+        <div id="stat-recording" class="clickable-badge recording-status hidden" role="group" title="Recording. Click to stop (Esc discards)" data-i18n-title="voiceStatusTitle"><span class="rec-dot" aria-hidden="true"></span><span class="rec-label"></span><span class="rec-time"></span><span class="rec-mode"></span><span class="rec-warn"></span><button type="button" class="rec-split" aria-label="Split and continue" data-i18n-title="voiceSplitTitle"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" y1="5" x2="6" y2="19"/><polyline points="11 7 18 12 11 17"/></svg></button><button type="button" class="rec-stop" aria-label="Stop" data-i18n-title="voiceStopTitle"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg></button></div>
         <button type="button" id="stat-tasks" class="clickable-badge hidden" data-i18n-title="taskListTitle" title="Task list (Alt+T)"><span class="task-badge-spinner"></span><span id="stat-tasks-count">Running: 0</span></button>
         <button type="button" id="stat-high-contrast" class="clickable-badge status-high-contrast status-action-secondary hidden" aria-pressed="false" data-i18n-title="statHighContrastTooltip" title="High Contrast mode is off (Click to toggle)">High Contrast: OFF</button>
         <button type="button" id="stat-zoom" class="clickable-badge status-action-secondary" aria-haspopup="dialog" aria-expanded="false" aria-controls="zoom-popover" data-i18n-title="statZoomTooltip" title="Zoom level (Click to reset)">100%</button>
