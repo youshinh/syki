@@ -10,7 +10,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -20,7 +20,7 @@ use sha2::Digest;
 
 use crate::ghost::{GHOST_RUNTIME_SHA256, GHOST_RUNTIME_SIZE, GHOST_RUNTIME_URL};
 use crate::llama_sidecar::{LlamaSidecar, SidecarConfig, CREATE_NO_WINDOW};
-use crate::llm::{DecisionChoice, DecisionConfig, DecisionResult, LlmConfig};
+use crate::llm::{is_cancelled, DecisionChoice, DecisionConfig, DecisionResult, LlmConfig};
 use crate::model_installer::{self, InstallState, VerifiedFileStep, VerifiedZipStep};
 use crate::rpc_dispatch::EventSender;
 
@@ -1079,61 +1079,24 @@ pub fn query_syki_decision_sync(
     cancel_flag: Option<&AtomicBool>,
     data_dir: Option<&Path>,
 ) -> DecisionResult {
-    if cancel_flag
-        .map(|f| f.load(Ordering::SeqCst))
-        .unwrap_or(false)
-    {
-        return DecisionResult {
-            req_id: req_id.to_string(),
-            choice_id: fallback.to_string(),
-            reason: Some("cancelled before request".to_string()),
-            by: "cancelled".to_string(),
-            ok: false,
-            top_prob: None,
-        };
+    if is_cancelled(cancel_flag) {
+        return DecisionResult::cancelled_before_request(req_id, fallback);
     }
 
     let prompt = match resolve_syki_decision_prompt(raw_prompt, choices) {
         Ok(p) => p,
-        Err(e) => {
-            return DecisionResult {
-                req_id: req_id.to_string(),
-                choice_id: fallback.to_string(),
-                reason: Some(e),
-                by: "fallback".to_string(),
-                ok: false,
-                top_prob: None,
-            };
-        }
+        Err(e) => return DecisionResult::fallback(req_id, fallback, e),
     };
 
     let allowed = extract_allowed_choice_mask(&prompt, choices);
     let grammar = match build_dynamic_grammar_with_mask(&allowed) {
         Ok(g) => g,
-        Err(e) => {
-            return DecisionResult {
-                req_id: req_id.to_string(),
-                choice_id: fallback.to_string(),
-                reason: Some(e),
-                by: "fallback".to_string(),
-                ok: false,
-                top_prob: None,
-            };
-        }
+        Err(e) => return DecisionResult::fallback(req_id, fallback, e),
     };
 
     let endpoint = match resolve_completion_endpoint(cfg, decision_cfg, data_dir) {
         Ok(u) => u,
-        Err(e) => {
-            return DecisionResult {
-                req_id: req_id.to_string(),
-                choice_id: fallback.to_string(),
-                reason: Some(e),
-                by: "fallback".to_string(),
-                ok: false,
-                top_prob: None,
-            };
-        }
+        Err(e) => return DecisionResult::fallback(req_id, fallback, e),
     };
 
     let body = json!({
@@ -1153,63 +1116,32 @@ pub fn query_syki_decision_sync(
         .send_string(&body.to_string())
     {
         Ok(r) => r,
-        Err(e) => {
-            let msg = e.to_string();
-            let by = if msg.to_ascii_lowercase().contains("timed out") {
-                "timeout"
-            } else {
-                "fallback"
-            };
-            return DecisionResult {
-                req_id: req_id.to_string(),
-                choice_id: fallback.to_string(),
-                reason: Some(msg),
-                by: by.to_string(),
-                ok: false,
-                top_prob: None,
-            };
-        }
+        Err(e) => return DecisionResult::from_std_error(req_id, fallback, &e),
     };
 
-    if cancel_flag
-        .map(|f| f.load(Ordering::SeqCst))
-        .unwrap_or(false)
-    {
-        return DecisionResult {
-            req_id: req_id.to_string(),
-            choice_id: fallback.to_string(),
-            reason: Some("cancelled".to_string()),
-            by: "cancelled".to_string(),
-            ok: false,
-            top_prob: None,
-        };
+    if is_cancelled(cancel_flag) {
+        return DecisionResult::cancelled(req_id, fallback);
     }
 
     let raw_str = match resp.into_string() {
         Ok(s) => s,
         Err(e) => {
-            return DecisionResult {
-                req_id: req_id.to_string(),
-                choice_id: fallback.to_string(),
-                reason: Some(format!("read completion error: {e}")),
-                by: "fallback".to_string(),
-                ok: false,
-                top_prob: None,
-            };
+            return DecisionResult::fallback(
+                req_id,
+                fallback,
+                format!("read completion error: {e}"),
+            );
         }
     };
 
     let val: Value = match serde_json::from_str(&raw_str) {
         Ok(v) => v,
         Err(e) => {
-            return DecisionResult {
-                req_id: req_id.to_string(),
-                choice_id: fallback.to_string(),
-                reason: Some(format!("parse completion error: {e}")),
-                by: "fallback".to_string(),
-                ok: false,
-                top_prob: None,
-            };
+            return DecisionResult::fallback(
+                req_id,
+                fallback,
+                format!("parse completion error: {e}"),
+            );
         }
     };
 
@@ -1729,5 +1661,158 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn query_syki_decision_sync_pre_request_cancellation_returns_cancelled() {
+        let flag = AtomicBool::new(true);
+        let cfg = LlmConfig {
+            provider: "syki-decision".to_string(),
+            base_url: "http://127.0.0.1:1".to_string(),
+            model: DECISION_MODEL_ID.to_string(),
+            ..Default::default()
+        };
+        let choices = vec![
+            DecisionChoice {
+                id: "a".to_string(),
+                description: "Choice A".to_string(),
+            },
+            DecisionChoice {
+                id: "b".to_string(),
+                description: "Choice B".to_string(),
+            },
+        ];
+
+        let res = query_syki_decision_sync(
+            "dec-pre-cancel",
+            "classify this",
+            &choices,
+            "a",
+            &cfg,
+            &DecisionConfig::default(),
+            Duration::from_secs(2),
+            Some(&flag),
+            None,
+        );
+        assert_eq!(res.req_id, "dec-pre-cancel");
+        assert_eq!(res.choice_id, "a");
+        assert_eq!(res.by, "cancelled");
+        assert_eq!(res.reason.as_deref(), Some("cancelled before request"));
+        assert!(!res.ok);
+        assert_eq!(res.top_prob, None);
+    }
+
+    #[test]
+    fn query_syki_decision_sync_post_request_cancellation_returns_cancelled() {
+        use std::io::Write;
+        use std::net::TcpListener;
+        use std::sync::atomic::Ordering;
+        use std::sync::Arc;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let server_flag = Arc::clone(&cancel_flag);
+
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            server_flag.store(true, Ordering::SeqCst);
+            let body = r#"{"content":"0"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        });
+
+        let cfg = LlmConfig {
+            provider: "syki-decision".to_string(),
+            base_url: format!("http://{addr}"),
+            model: DECISION_MODEL_ID.to_string(),
+            ..Default::default()
+        };
+        let choices = vec![
+            DecisionChoice {
+                id: "a".to_string(),
+                description: "Choice A".to_string(),
+            },
+            DecisionChoice {
+                id: "b".to_string(),
+                description: "Choice B".to_string(),
+            },
+        ];
+
+        let res = query_syki_decision_sync(
+            "dec-post-cancel",
+            "classify this",
+            &choices,
+            "b",
+            &cfg,
+            &DecisionConfig::default(),
+            Duration::from_secs(2),
+            Some(cancel_flag.as_ref()),
+            None,
+        );
+        server.join().expect("server");
+        assert_eq!(res.req_id, "dec-post-cancel");
+        assert_eq!(res.choice_id, "b");
+        assert_eq!(res.by, "cancelled");
+        assert_eq!(res.reason.as_deref(), Some("cancelled"));
+        assert!(!res.ok);
+        assert_eq!(res.top_prob, None);
+    }
+
+    #[test]
+    fn query_syki_decision_sync_timeout_returns_timeout_by() {
+        use std::net::TcpListener;
+        use std::sync::mpsc;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+
+        let server = std::thread::spawn(move || {
+            let (_stream, _) = listener.accept().expect("accept");
+            let _ = done_rx.recv_timeout(Duration::from_secs(3));
+        });
+
+        let cfg = LlmConfig {
+            provider: "syki-decision".to_string(),
+            base_url: format!("http://{addr}"),
+            model: DECISION_MODEL_ID.to_string(),
+            ..Default::default()
+        };
+        let choices = vec![
+            DecisionChoice {
+                id: "a".to_string(),
+                description: "Choice A".to_string(),
+            },
+            DecisionChoice {
+                id: "b".to_string(),
+                description: "Choice B".to_string(),
+            },
+        ];
+
+        let res = query_syki_decision_sync(
+            "dec-timeout",
+            "classify this",
+            &choices,
+            "a",
+            &cfg,
+            &DecisionConfig::default(),
+            Duration::from_millis(120),
+            None,
+            None,
+        );
+        let _ = done_tx.send(());
+        server.join().expect("server");
+        assert_eq!(res.req_id, "dec-timeout");
+        assert_eq!(res.choice_id, "a");
+        assert_eq!(res.by, "timeout");
+        assert!(!res.ok);
+        assert_eq!(res.top_prob, None);
     }
 }

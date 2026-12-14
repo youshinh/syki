@@ -217,8 +217,13 @@ fn http_post(url: &str) -> ureq::Request {
     http_post_with_timeout(url, DEFAULT_HTTP_TIMEOUT)
 }
 
-fn is_timeout_error(err: &dyn std::error::Error) -> bool {
-    let mut cur = err.source();
+pub(crate) fn is_timeout_message(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("timed out") || lower.contains("timeout") || lower.contains("deadline")
+}
+
+pub(crate) fn is_timeout_error(err: &(dyn std::error::Error + 'static)) -> bool {
+    let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(err);
     while let Some(e) = cur {
         if let Some(io_err) = e.downcast_ref::<std::io::Error>() {
             if matches!(
@@ -230,8 +235,7 @@ fn is_timeout_error(err: &dyn std::error::Error) -> bool {
         }
         cur = e.source();
     }
-    let msg = err.to_string().to_ascii_lowercase();
-    msg.contains("timed out") || msg.contains("timeout") || msg.contains("deadline")
+    is_timeout_message(&err.to_string())
 }
 
 fn is_secret_query_param(name: &str) -> bool {
@@ -1367,6 +1371,84 @@ pub struct DecisionResult {
     pub top_prob: Option<f64>,
 }
 
+pub(crate) fn is_cancelled(cancel_flag: Option<&AtomicBool>) -> bool {
+    cancel_flag
+        .map(|f| f.load(Ordering::SeqCst))
+        .unwrap_or(false)
+}
+
+impl DecisionResult {
+    pub(crate) fn cancelled_before_request(req_id: &str, fallback: &str) -> Self {
+        Self {
+            req_id: req_id.to_string(),
+            choice_id: fallback.to_string(),
+            reason: Some("cancelled before request".to_string()),
+            by: "cancelled".to_string(),
+            ok: false,
+            top_prob: None,
+        }
+    }
+
+    pub(crate) fn cancelled(req_id: &str, fallback: &str) -> Self {
+        Self {
+            req_id: req_id.to_string(),
+            choice_id: fallback.to_string(),
+            reason: Some("cancelled".to_string()),
+            by: "cancelled".to_string(),
+            ok: false,
+            top_prob: None,
+        }
+    }
+
+    pub(crate) fn fallback(req_id: &str, fallback: &str, reason: impl Into<String>) -> Self {
+        Self {
+            req_id: req_id.to_string(),
+            choice_id: fallback.to_string(),
+            reason: Some(reason.into()),
+            by: "fallback".to_string(),
+            ok: false,
+            top_prob: None,
+        }
+    }
+
+    pub(crate) fn from_error(req_id: &str, fallback: &str, err: impl Into<String>) -> Self {
+        let reason = err.into();
+        let by = if is_timeout_message(&reason) {
+            "timeout"
+        } else {
+            "fallback"
+        };
+        Self {
+            req_id: req_id.to_string(),
+            choice_id: fallback.to_string(),
+            reason: Some(reason),
+            by: by.to_string(),
+            ok: false,
+            top_prob: None,
+        }
+    }
+
+    pub(crate) fn from_std_error(
+        req_id: &str,
+        fallback: &str,
+        err: &(dyn std::error::Error + 'static),
+    ) -> Self {
+        let by = if is_timeout_error(err) {
+            "timeout"
+        } else {
+            "fallback"
+        };
+        Self {
+            req_id: req_id.to_string(),
+            choice_id: fallback.to_string(),
+            reason: Some(err.to_string()),
+            by: by.to_string(),
+            ok: false,
+            top_prob: None,
+        }
+    }
+}
+
 /// Thread-safe cancellation registry keyed by `req_id`.
 #[derive(Debug, Default, Clone)]
 pub struct LlmCancelRegistry {
@@ -1800,18 +1882,8 @@ pub fn query_decision_sync_with_options(
     cancel_flag: Option<&AtomicBool>,
     data_dir: Option<&Path>,
 ) -> DecisionResult {
-    if cancel_flag
-        .map(|f| f.load(Ordering::SeqCst))
-        .unwrap_or(false)
-    {
-        return DecisionResult {
-            req_id: req_id.to_string(),
-            choice_id: fallback.to_string(),
-            reason: Some("cancelled before request".to_string()),
-            by: "cancelled".to_string(),
-            ok: false,
-            top_prob: None,
-        };
+    if is_cancelled(cancel_flag) {
+        return DecisionResult::cancelled_before_request(req_id, fallback);
     }
 
     if crate::decision::is_syki_decision_target(&cfg.provider, &cfg.base_url, &cfg.model) {
@@ -1842,18 +1914,8 @@ pub fn query_decision_sync_with_options(
         query_llm_sync_with_timeout(&full_prompt, cfg, timeout)
     };
 
-    if cancel_flag
-        .map(|f| f.load(Ordering::SeqCst))
-        .unwrap_or(false)
-    {
-        return DecisionResult {
-            req_id: req_id.to_string(),
-            choice_id: fallback.to_string(),
-            reason: Some("cancelled".to_string()),
-            by: "cancelled".to_string(),
-            ok: false,
-            top_prob: None,
-        };
+    if is_cancelled(cancel_flag) {
+        return DecisionResult::cancelled(req_id, fallback);
     }
 
     match raw_res {
@@ -1873,22 +1935,7 @@ pub fn query_decision_sync_with_options(
                 top_prob: None,
             }
         }
-        Err(err) => {
-            let lower = err.to_ascii_lowercase();
-            let by = if lower.contains("timed out") || lower.contains("timeout") {
-                "timeout"
-            } else {
-                "fallback"
-            };
-            DecisionResult {
-                req_id: req_id.to_string(),
-                choice_id: fallback.to_string(),
-                reason: Some(err),
-                by: by.to_string(),
-                ok: false,
-                top_prob: None,
-            }
-        }
+        Err(err) => DecisionResult::from_error(req_id, fallback, err),
     }
 }
 
@@ -1996,14 +2043,7 @@ pub fn query_decision_async_with_data_dir(
                 cancel_flag.as_deref(),
                 data_dir.as_deref(),
             ),
-            None => DecisionResult {
-                req_id: req_id.clone(),
-                choice_id: fallback.clone(),
-                reason: Some("decision model not configured".to_string()),
-                by: "fallback".to_string(),
-                ok: false,
-                top_prob: None,
-            },
+            None => DecisionResult::fallback(&req_id, &fallback, "decision model not configured"),
         };
 
         drop(_guard);
@@ -2688,6 +2728,72 @@ mod tests {
         assert_eq!(cancelled.choice_id, "memo");
         assert_eq!(cancelled.by, "cancelled");
         assert!(!cancelled.ok);
+    }
+
+    #[test]
+    fn decision_result_from_error_classifies_timeout_and_fallback() {
+        let timed_out = DecisionResult::from_error("r1", "memo", "HTTP request timed out: 2s");
+        assert_eq!(timed_out.req_id, "r1");
+        assert_eq!(timed_out.choice_id, "memo");
+        assert_eq!(timed_out.by, "timeout");
+        assert!(!timed_out.ok);
+        assert_eq!(timed_out.top_prob, None);
+        assert_eq!(
+            timed_out.reason.as_deref(),
+            Some("HTTP request timed out: 2s")
+        );
+
+        let timeout = DecisionResult::from_error("r2", "memo", "Gateway Timeout while routing");
+        assert_eq!(timeout.by, "timeout");
+        assert!(!timeout.ok);
+        assert_eq!(timeout.top_prob, None);
+
+        let other = DecisionResult::from_error("r3", "memo", "connection refused");
+        assert_eq!(other.by, "fallback");
+        assert!(!other.ok);
+        assert_eq!(other.top_prob, None);
+        assert_eq!(other.reason.as_deref(), Some("connection refused"));
+
+        let io_timeout = std::io::Error::new(std::io::ErrorKind::TimedOut, "os error 10060");
+        let std_timed_out = DecisionResult::from_std_error("r4", "memo", &io_timeout);
+        assert_eq!(std_timed_out.by, "timeout");
+        assert!(!std_timed_out.ok);
+        assert_eq!(std_timed_out.top_prob, None);
+        assert_eq!(std_timed_out.reason.as_deref(), Some("os error 10060"));
+
+        let io_other = std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "refused");
+        let std_other = DecisionResult::from_std_error("r5", "memo", &io_other);
+        assert_eq!(std_other.by, "fallback");
+        assert!(!std_other.ok);
+    }
+
+    #[test]
+    fn decision_result_helpers_and_is_cancelled_preserve_expected_fields() {
+        assert!(!is_cancelled(None));
+        let flag = AtomicBool::new(false);
+        assert!(!is_cancelled(Some(&flag)));
+        flag.store(true, Ordering::SeqCst);
+        assert!(is_cancelled(Some(&flag)));
+
+        let pre = DecisionResult::cancelled_before_request("c1", "memo");
+        assert_eq!(pre.req_id, "c1");
+        assert_eq!(pre.choice_id, "memo");
+        assert_eq!(pre.reason.as_deref(), Some("cancelled before request"));
+        assert_eq!(pre.by, "cancelled");
+        assert!(!pre.ok);
+        assert_eq!(pre.top_prob, None);
+
+        let post = DecisionResult::cancelled("c2", "memo");
+        assert_eq!(post.reason.as_deref(), Some("cancelled"));
+        assert_eq!(post.by, "cancelled");
+        assert!(!post.ok);
+        assert_eq!(post.top_prob, None);
+
+        let fb = DecisionResult::fallback("f1", "memo", "decision model not configured");
+        assert_eq!(fb.reason.as_deref(), Some("decision model not configured"));
+        assert_eq!(fb.by, "fallback");
+        assert!(!fb.ok);
+        assert_eq!(fb.top_prob, None);
     }
 
     #[test]
