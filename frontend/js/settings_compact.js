@@ -964,6 +964,24 @@
     refreshSectionBadges(root, doc);
   }
 
+  function clearSearchIfActive(doc) {
+    doc = doc || global.document;
+    if (!doc) return false;
+    const searchEl = doc.getElementById('cfg-settings-search');
+    if (!searchEl || !String(searchEl.value || '').length) return false;
+    const firstPane = doc.getElementById('pane-general');
+    const root = firstPane && firstPane.closest('.modal-card');
+    if (root) {
+      cancelPendingSearch(root);
+      cancelPendingAnnouncement(getSearchState(root));
+    }
+    searchEl.value = '';
+    if (root) {
+      applySearchFilter(root, doc, '');
+    }
+    return true;
+  }
+
   function refresh(doc) {
     doc = doc || global.document;
     if (!doc) return;
@@ -1013,6 +1031,16 @@
       searchEl.addEventListener('input', function () {
         scheduleSearchFilter(root, doc, searchEl);
       });
+      searchEl.addEventListener('keydown', function (e) {
+        if (!e || e.key !== 'Escape') return;
+        if (!String(searchEl.value || '').length) return;
+        if (typeof e.preventDefault === 'function') e.preventDefault();
+        if (typeof e.stopPropagation === 'function') e.stopPropagation();
+        cancelPendingSearch(root);
+        cancelPendingAnnouncement(getSearchState(root));
+        searchEl.value = '';
+        applySearchFilter(root, doc, '');
+      });
     }
     ensureEmptyState(root, doc);
 
@@ -1043,6 +1071,7 @@
     formatSearchAnnouncement: formatSearchAnnouncement,
     setSearchHooks: setSearchHooks,
     reapplySearch: reapplySearch,
+    clearSearchIfActive: clearSearchIfActive,
     init: init,
     refresh: refresh,
     refreshBadges: refreshBadges
