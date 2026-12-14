@@ -995,6 +995,13 @@ body.tab-dock-off .tab-index.dock-live {
   text-align: left;
 }
 
+.floating-toast-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
 .floating-toast-action {
   flex-shrink: 0;
   padding: 3px 10px;
@@ -1008,8 +1015,26 @@ body.tab-dock-off .tab-index.dock-live {
   white-space: nowrap;
 }
 
+.floating-toast-action.floating-toast-action-secondary {
+  background: transparent;
+  color: var(--text-muted);
+  border-color: var(--border-color);
+}
+
+.floating-toast-action.floating-toast-action-secondary:hover {
+  color: var(--text-main);
+}
+
 .floating-toast-action:hover {
   filter: brightness(1.08);
+}
+
+.settings-focus-highlight {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 3px;
+  border-radius: 4px;
+  background: var(--veil-07);
+  transition: background-color 0.4s ease, outline-color 0.4s ease;
 }
 
 .floating-toast.hidden {
