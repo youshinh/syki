@@ -48,10 +48,14 @@ const I18N = {
     closePaneTitle: "Close Pane",
     syncScrollTitle: "Toggle Scroll Synchronization",
     imgDrawOpen: "Draw",
+    imgDrawLocalOnly: "Draw requires a local image",
     imgDrawCopy: "Copy image",
     imgDrawCopied: "Copied image to clipboard",
     imgDrawShapeCopied: "Shape copied",
     imgDrawCopyFailed: "Failed to copy image",
+    imgDrawCopyCrossOrigin: "Cannot copy cross-origin web image",
+    imgDrawSaveFailed: "Save failed",
+    imgDrawRetry: "Retry",
     imgDrawDone: "Done",
     imgDrawSelect: "Select",
     imgDrawRect: "Rectangle",
@@ -1460,6 +1464,14 @@ const I18N = {
     settingsSearchMatchesMany: "{count} settings matched",
     settingsSearchSwitchedTab: "Switched to {tab} tab",
     settingsSearchSwitchedTier: "Switched to {tier} tier",
+    settingsUnsavedChanges: "Unsaved changes",
+    settingsDiscardPrompt: "Discard unsaved changes?",
+    settingsDiscardBtn: "Discard",
+    settingsKeepEditingBtn: "Keep editing",
+    settingsAppliesImmediately: "Applies immediately",
+    settingsValidationInvalidUrl: "Enter a valid http://, https://, or syki-lite:// URL.",
+    settingsValidationInvalidNumber: "Enter a valid number.",
+    settingsValidationNumberRange: "Enter a number between {min} and {max}.",
     aiOverrideSummary: "Connection & model override",
     textMaxOutputLabel: "Standard Max Output Chars (0 = default 1000):",
     fastMaxInputLabel: "Fast Tier Max Input Chars (0 = default 300):",
@@ -1673,10 +1685,14 @@ const I18N = {
     closePaneTitle: "ペインを閉じる",
     syncScrollTitle: "スクロール同期切替",
     imgDrawOpen: "描画",
+    imgDrawLocalOnly: "描画にはローカル画像が必要です",
     imgDrawCopy: "画像をコピー",
     imgDrawCopied: "画像をクリップボードにコピーしました",
     imgDrawShapeCopied: "図形をコピーしました",
     imgDrawCopyFailed: "画像のコピーに失敗しました",
+    imgDrawCopyCrossOrigin: "外部サイトの画像はセキュリティ制限によりコピーできません",
+    imgDrawSaveFailed: "保存に失敗しました",
+    imgDrawRetry: "再試行",
     imgDrawDone: "完了",
     imgDrawSelect: "選択",
     imgDrawRect: "四角",
@@ -3085,6 +3101,14 @@ const I18N = {
     settingsSearchMatchesMany: "{count}件の設定が一致",
     settingsSearchSwitchedTab: "{tab}タブに切り替え",
     settingsSearchSwitchedTier: "{tier}モデルに切り替え",
+    settingsUnsavedChanges: "未保存の変更があります",
+    settingsDiscardPrompt: "未保存の変更を破棄しますか？",
+    settingsDiscardBtn: "破棄",
+    settingsKeepEditingBtn: "編集を続ける",
+    settingsAppliesImmediately: "即時反映",
+    settingsValidationInvalidUrl: "有効な http://、https://、または syki-lite:// の URL を入力してください。",
+    settingsValidationInvalidNumber: "有効な数値を入力してください。",
+    settingsValidationNumberRange: "{min} から {max} までの数値を入力してください。",
     aiOverrideSummary: "接続先・モデルを個別に設定",
     textMaxOutputLabel: "標準モデル 最大出力文字数 (0 = 既定1000文字):",
     fastMaxInputLabel: "軽量モデル 入力文字数上限 (0 = 既定300文字):",
@@ -3251,3 +3275,78 @@ const I18N = {
     btnDelete: "削除"
   }
 };
+
+(function (global) {
+  'use strict';
+
+  function normalizeDefaultLang(defaultLang) {
+    return defaultLang === 'ja' ? 'ja' : 'en';
+  }
+
+  function getUILang(options) {
+    const opts = options || {};
+    const fallbackLang = normalizeDefaultLang(opts.defaultLang);
+    try {
+      const doc = opts.doc || (typeof document !== 'undefined' ? document : (global && global.document)) || null;
+      const raw = doc && doc.documentElement && doc.documentElement.lang;
+      const norm = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+      if (norm === 'ja' || norm.indexOf('ja-') === 0) return 'ja';
+      if (norm === 'en' || norm.indexOf('en-') === 0) return 'en';
+    } catch (e) { /* ignore */ }
+    return fallbackLang;
+  }
+
+  function interpolate(text, params) {
+    let out = String(text == null ? '' : text);
+    if (!params || typeof params !== 'object') return out;
+    const keys = Object.keys(params);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (params[k] === undefined) continue;
+      out = out.split('{' + k + '}').join(String(params[k]));
+    }
+    return out;
+  }
+
+  function lookupFallbackTable(table, lang, defaultLang, key) {
+    if (!table || typeof table !== 'object') return undefined;
+    if (table[lang] && typeof table[lang] === 'object' && table[lang][key] !== undefined) {
+      return table[lang][key];
+    }
+    if (defaultLang && table[defaultLang] && typeof table[defaultLang] === 'object' && table[defaultLang][key] !== undefined) {
+      return table[defaultLang][key];
+    }
+    if (typeof table[key] === 'string') {
+      return table[key];
+    }
+    return undefined;
+  }
+
+  function translate(key, options) {
+    const opts = options || {};
+    const defaultLang = normalizeDefaultLang(opts.defaultLang);
+    const lang = opts.lang || getUILang({ doc: opts.doc, defaultLang: defaultLang });
+    let text;
+    try {
+      const dict = opts.dict || (typeof I18N !== 'undefined' ? I18N : (global && global.I18N));
+      if (dict && dict[lang] && dict[lang][key] !== undefined) {
+        text = dict[lang][key];
+      }
+    } catch (e) { /* ignore */ }
+    if (text === undefined && opts.fallbackTable) {
+      text = lookupFallbackTable(opts.fallbackTable, lang, defaultLang, key);
+    }
+    if (text === undefined) {
+      text = opts.fallback !== undefined ? opts.fallback : key;
+    }
+    return opts.params ? interpolate(text, opts.params) : text;
+  }
+
+  const api = {
+    getUILang: getUILang,
+    interpolate: interpolate,
+    translate: translate
+  };
+  if (global) global.SykiI18n = api;
+})(typeof window !== 'undefined' ? window : globalThis);
+

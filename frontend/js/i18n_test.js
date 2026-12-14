@@ -284,4 +284,75 @@ for (const key of ['statAiTitleNotSet', 'askLlmNotConfigured', 'cmdPaletteAiSetu
   assert.equal(tFn('piiConfirmSummary', { masked: 3, total: 4 }), '3/4件を仮名化（外すとそのまま送信）');
 }
 
-console.log(`PASS: i18n_test (0 duplicate keys, ${enKeys.length} en/ja keys in parity, active strings & fallback verified)`);
+// 6. Verify SykiI18n helpers exposed on globalThis in a blank sandbox (no window/document)
+{
+  const sandbox = {};
+  vm.runInNewContext(source, sandbox);
+  const SykiI18n = sandbox.SykiI18n;
+  assert.ok(SykiI18n && typeof SykiI18n === 'object', 'Expected SykiI18n on globalThis');
+  assert.equal(typeof SykiI18n.getUILang, 'function');
+  assert.equal(typeof SykiI18n.interpolate, 'function');
+  assert.equal(typeof SykiI18n.translate, 'function');
+
+  // getUILang: empty/missing documentElement.lang respects defaultLang
+  const emptyDoc = { documentElement: { lang: '' } };
+  const unsetDoc = { documentElement: {} };
+  const enDoc = { documentElement: { lang: 'en' } };
+  const jaDoc = { documentElement: { lang: 'ja' } };
+  const jaJpDoc = { documentElement: { lang: 'ja-JP' } };
+  const enUsDoc = { documentElement: { lang: 'en-US' } };
+
+  assert.equal(SykiI18n.getUILang({ doc: emptyDoc }), 'en');
+  assert.equal(SykiI18n.getUILang({ doc: emptyDoc, defaultLang: 'ja' }), 'ja');
+  assert.equal(SykiI18n.getUILang({ doc: unsetDoc, defaultLang: 'ja' }), 'ja');
+  assert.equal(SykiI18n.getUILang({ defaultLang: 'ja' }), 'ja');
+  assert.equal(SykiI18n.getUILang({ doc: enDoc, defaultLang: 'ja' }), 'en');
+  assert.equal(SykiI18n.getUILang({ doc: jaDoc, defaultLang: 'en' }), 'ja');
+  assert.equal(SykiI18n.getUILang({ doc: jaJpDoc, defaultLang: 'en' }), 'ja');
+  assert.equal(SykiI18n.getUILang({ doc: enUsDoc, defaultLang: 'ja' }), 'en');
+
+  // interpolate: placeholder substitution
+  assert.equal(SykiI18n.interpolate('Hello {name}', { name: 'Syki' }), 'Hello Syki');
+  assert.equal(SykiI18n.interpolate('{a}/{b} ({a})', { a: 0, b: 4 }), '0/4 (0)');
+  assert.equal(SykiI18n.interpolate('No params {x}'), 'No params {x}');
+  assert.equal(SykiI18n.interpolate('Price: {p}', { p: '$& $$' }), 'Price: $& $$');
+
+  // translate: en, ja, placeholder substitution, missing keys, fallback & fallbackTable
+  assert.equal(SykiI18n.translate('tabShortcuts', { doc: enDoc }), 'Shortcuts');
+  assert.equal(SykiI18n.translate('tabShortcuts', { doc: jaDoc }), 'ショートカット');
+  assert.equal(SykiI18n.translate('tabShortcuts', { doc: emptyDoc, defaultLang: 'ja' }), 'ショートカット');
+  assert.equal(SykiI18n.translate('tabShortcuts', { doc: emptyDoc, defaultLang: 'en' }), 'Shortcuts');
+  assert.equal(
+    SykiI18n.translate('cliError', { doc: enDoc, params: { err: 'boom' } }),
+    'CLI error: boom'
+  );
+  assert.equal(
+    SykiI18n.translate('cliError', { doc: jaDoc, params: { err: 'boom' } }),
+    'CLIエラー: boom'
+  );
+  assert.equal(SykiI18n.translate('missingKeyXYZ', { doc: enDoc }), 'missingKeyXYZ');
+  assert.equal(
+    SykiI18n.translate('missingKeyXYZ', { doc: enDoc, fallback: 'Fallback {n}', params: { n: 2 } }),
+    'Fallback 2'
+  );
+  assert.equal(
+    SykiI18n.translate('customOnlyKey', {
+      doc: enDoc,
+      defaultLang: 'ja',
+      fallbackTable: { en: { customOnlyKey: 'EN {v}' }, ja: { customOnlyKey: 'JA {v}' } },
+      params: { v: 7 }
+    }),
+    'EN 7'
+  );
+  assert.equal(
+    SykiI18n.translate('flatOnlyKey', {
+      doc: emptyDoc,
+      defaultLang: 'ja',
+      fallbackTable: { flatOnlyKey: 'Flat {v}' },
+      params: { v: 9 }
+    }),
+    'Flat 9'
+  );
+}
+
+console.log(`PASS: i18n_test (0 duplicate keys, ${enKeys.length} en/ja keys in parity, active strings, SykiI18n & fallback verified)`);

@@ -7289,7 +7289,6 @@ body.tabs-pinned[data-view="agent"] .agent-mermaid-bar {
   color: var(--text-main);
   font-family: inherit;
   font-size: 12px;
-  outline: none;
   pointer-events: auto;
 }
 

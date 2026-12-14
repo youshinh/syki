@@ -28,6 +28,8 @@ export default {
     await click(s, SWITCH);
     assert.equal(await checked(s), false, 'the click flipped the switch');
     await click(s, 'btn-cancel-settings');
+    await waitShown(s, 'settings-discard-bar');
+    await click(s, 'btn-discard-settings');
     await waitHidden(s, 'settings-modal');
     assert.equal((await backendCalls(s, 'saveConfig')).length, savesBefore, 'Cancel saved nothing');
     assert.equal((await liveConfig(s)).general.autoSave, true, 'the app still has Autosave on');
