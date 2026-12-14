@@ -1009,6 +1009,21 @@ body.tab-dock-off .tab-index.dock-live {
   color: var(--text-active);
 }
 
+.overflow-menu-section-label {
+  padding: 5px 10px 3px;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  user-select: none;
+  pointer-events: none;
+}
+
+.chrome-overflow-popover .menu-divider {
+  margin: 4px 2px;
+}
+
 .overflow-menu-label {
   flex: 1 1 auto;
   min-width: 0;
@@ -1019,8 +1034,17 @@ body.tab-dock-off .tab-index.dock-live {
 
 .overflow-menu-shortcut {
   flex-shrink: 0;
+  margin-left: 12px;
+  font-family: var(--font-mono, monospace);
   font-size: 11px;
   color: var(--text-muted);
+}
+
+.overflow-menu-item:hover .overflow-menu-shortcut,
+.overflow-menu-item:focus .overflow-menu-shortcut,
+.overflow-menu-item:focus-visible .overflow-menu-shortcut,
+.overflow-menu-item.active .overflow-menu-shortcut {
+  color: var(--text-active);
 }
 
 .overflow-update-badge {

@@ -235,7 +235,7 @@ const dividerStates = (container, cls) => container.children.filter((c) => c.cla
   console.log('PASS: move() swaps within a group only');
 }
 
-// 10. Labels: shortcut hints are stripped from tooltips.
+// 10. Labels: shortcut hints are stripped from tooltips and extractable.
 {
   assert.strictEqual(CL.stripShortcut('Open File (Ctrl+O)'), 'Open File');
   assert.strictEqual(CL.stripShortcut('ファイルを開く（Ctrl+O）'), 'ファイルを開く');
@@ -243,7 +243,13 @@ const dividerStates = (container, cls) => container.children.filter((c) => c.cla
   assert.strictEqual(CL.stripShortcut('Mobile Drop (QR sync) (Ctrl+Shift+U)'), 'Mobile Drop (QR sync)');
   assert.strictEqual(CL.stripShortcut('Settings'), 'Settings');
   assert.strictEqual(CL.stripShortcut('Help & Documentation'), 'Help & Documentation');
-  console.log('PASS: tooltip shortcuts are stripped from labels');
+  assert.strictEqual(CL.extractShortcut('Open File (Ctrl+O)'), 'Ctrl+O');
+  assert.strictEqual(CL.extractShortcut('ファイルを開く（Ctrl+O）'), 'Ctrl+O');
+  assert.strictEqual(CL.extractShortcut('Split Editor Right (Ctrl+\\)'), 'Ctrl+\\');
+  assert.strictEqual(CL.extractShortcut('Mobile Drop (QR sync) (Ctrl+Shift+U)'), 'Ctrl+Shift+U');
+  assert.strictEqual(CL.extractShortcut('Settings'), '');
+  assert.strictEqual(CL.extractShortcut('Help & Documentation'), '');
+  console.log('PASS: tooltip shortcuts are stripped and extracted from labels');
 }
 
 // 11. The settings editor: rows, icons, labels, locked / edge states, and it drives the layout.
@@ -426,7 +432,7 @@ const dividerStates = (container, cls) => container.children.filter((c) => c.cla
   console.log('PASS: CALM_CONTEXT_MENU_HIDDEN shows 11 core items and collapses dividers cleanly');
 }
 
-// 16. Responsive overflow trigger (#btn-header-overflow) is excluded and dynamic recomputeToolbarOverflow works.
+// 16. Responsive overflow trigger (#btn-header-overflow) is excluded, surfaces layout-hidden tools, and dynamic recomputeToolbarOverflow works.
 {
   fresh();
   const { doc, toolbar } = build();
@@ -445,11 +451,25 @@ const dividerStates = (container, cls) => container.children.filter((c) => c.cla
   assert(!overflowBtn.classList.contains('layout-hidden'), '#btn-header-overflow must never be hidden by toolbar layout');
   assert.strictEqual(toolbar.children[toolbar.children.length - 1], overflowBtn, '#btn-header-overflow must stay at the end');
 
-  // Narrow viewport (320px, available after 86px title + 8px pad = 226px): with 5 enabled buttons (btn-b is layout-hidden), all 5 fit!
-  // 5 * 28 + 9 (divider) + 5 * 2 = 159 <= 226 -> no overflow!
+  // getLayoutHiddenToolbarButtons returns layout-hidden buttons in DOM order and excludes dynamically hidden ones
+  assert.deepStrictEqual(CL.getLayoutHiddenToolbarButtons(doc).map((e) => e.id), ['btn-b'], 'returns layout-hidden toolbar buttons');
+  doc.getElementById('btn-b').classList.add('hidden');
+  assert.deepStrictEqual(CL.getLayoutHiddenToolbarButtons(doc).map((e) => e.id), [], 'excludes dynamically hidden buttons');
+  doc.getElementById('btn-b').classList.remove('hidden');
+
+  // Narrow viewport (320px, available after 86px title + 8px pad = 226px):
+  // 5 enabled buttons + divider = 5*28 + 9 + 5*2 = 159; with trigger reserved (+ 28 + 2 = 189 <= 226), all 5 fit,
+  // and trigger stays active because btn-b is layout-hidden!
   let overflowed = CL.recomputeToolbarOverflow(doc, { headerWidth: 320 });
-  assert.deepStrictEqual(overflowed.map((e) => e.id), [], 'all 5 enabled buttons fit at 320px');
-  assert(!overflowBtn.classList.contains(CL.OVERFLOW_ACTIVE_CLASS), 'overflow trigger hides when all enabled buttons fit');
+  assert.deepStrictEqual(overflowed.map((e) => e.id), [], 'all 5 enabled buttons fit alongside trigger at 320px');
+  assert(overflowBtn.classList.contains(CL.OVERFLOW_ACTIVE_CLASS), 'overflow trigger stays active when layout-hidden buttons exist');
+
+  // Tight viewport (260px, available = 260 - 8 - 86 = 166px):
+  // 5 enabled buttons alone need 159px (<= 166px), but reserving trigger (+ 30px = 189px > 166px) forces right-most button to overflow!
+  overflowed = CL.recomputeToolbarOverflow(doc, { headerWidth: 260 });
+  assert.deepStrictEqual(overflowed.map((e) => e.id), ['btn-help'], 'trigger width is reserved when layout-hidden buttons exist');
+  assert(overflowBtn.classList.contains(CL.OVERFLOW_ACTIVE_CLASS), 'overflow trigger stays active when both overflowed and layout-hidden exist');
+  assert(!doc.getElementById('btn-b').classList.contains(CL.OVERFLOW_CLASS), 'layout-hidden button never receives overflow class');
 
   // Very narrow viewport (180px, available = 180 - 8 - 86 = 86px): budget = 86 - 28 - 2 = 56px -> only 1 button fits (28px; 2 would need 58px)
   overflowed = CL.recomputeToolbarOverflow(doc, { headerWidth: 180 });
@@ -458,12 +478,26 @@ const dividerStates = (container, cls) => container.children.filter((c) => c.cla
   assert(!toolbar.children.find((c) => c.id === 'btn-b').classList.contains(CL.OVERFLOW_CLASS), 'layout-hidden button must not get overflow class');
   assert(toolbar.children.find((c) => c.classList.contains('header-divider')).classList.contains(CL.OVERFLOW_CLASS), 'orphaned divider collapses when second group overflows');
 
-  // Wide viewport (1280px): all enabled buttons return inline and trigger hides
+  // Wide viewport (1280px) with layout-hidden btn-b: all enabled buttons return inline, trigger stays active for hidden tool
   overflowed = CL.recomputeToolbarOverflow(doc, { headerWidth: 1280 });
   assert.deepStrictEqual(overflowed, [], 'no buttons overflow at 1280px');
-  assert(!overflowBtn.classList.contains(CL.OVERFLOW_ACTIVE_CLASS), 'overflow trigger hides at 1280px');
+  assert(overflowBtn.classList.contains(CL.OVERFLOW_ACTIVE_CLASS), 'overflow trigger stays active at 1280px when layout-hidden buttons exist');
   assert(toolbar.children.find((c) => c.id === 'btn-b').classList.contains('layout-hidden'), 'layout-hidden state is preserved across overflow recomputations');
-  console.log('PASS: #btn-header-overflow dynamic overflow respects layout-hidden and viewport width');
+
+  // Restore all toolbar buttons so none are layout-hidden: trigger hides automatically when everything fits
+  CL._apply('toolbar', { order: [], hidden: [] }, doc);
+  assert.deepStrictEqual(CL.getLayoutHiddenToolbarButtons(doc), [], 'no layout-hidden buttons after restoring all');
+  overflowed = CL.recomputeToolbarOverflow(doc, { headerWidth: 1280 });
+  assert.deepStrictEqual(overflowed, [], 'no buttons overflow at 1280px with all buttons restored');
+  assert(!overflowBtn.classList.contains(CL.OVERFLOW_ACTIVE_CLASS), 'overflow trigger hides when no items are hidden or overflowed');
+  assert.strictEqual(overflowBtn.getAttribute('aria-expanded'), 'false', 'aria-expanded resets when trigger hides');
+
+  // Even if all enabled buttons fit at 320px with no layout-hidden buttons, trigger stays hidden
+  // 6 * 28 + 9 + 6 * 2 = 189 <= 226
+  overflowed = CL.recomputeToolbarOverflow(doc, { headerWidth: 320 });
+  assert.deepStrictEqual(overflowed, [], 'all 6 buttons fit at 320px without trigger');
+  assert(!overflowBtn.classList.contains(CL.OVERFLOW_ACTIVE_CLASS), 'overflow trigger hides at 320px when all fit and none are layout-hidden');
+  console.log('PASS: #btn-header-overflow dynamic overflow respects layout-hidden, reserves trigger width, and hides when empty');
 }
 
 // 17. Layout editor accessibility: <label for>, aria-hidden SVGs, item-scoped move names, focus restore, A11y.announce, and ARIA groups.

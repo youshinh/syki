@@ -115,6 +115,9 @@ const I18N = {
     llmTitle: "Ask AI (Ctrl+L)",
     settingsTitle: "Settings",
     headerMoreActionsTitle: "More actions",
+    headerOverflowHiddenSection: "Hidden toolbar tools",
+    headerOverflowCommandPalette: "Command Palette",
+    headerOverflowCustomizeToolbar: "Customize toolbar...",
     untitled: "Untitled",
 
     // Editor
@@ -1697,6 +1700,9 @@ const I18N = {
     llmTitle: "AIに質問 (Ctrl+L)",
     settingsTitle: "設定",
     headerMoreActionsTitle: "その他の操作",
+    headerOverflowHiddenSection: "非表示のツールバー項目",
+    headerOverflowCommandPalette: "コマンドパレット",
+    headerOverflowCustomizeToolbar: "ツールバーをカスタマイズ...",
     untitled: "無題",
 
     // Editor
