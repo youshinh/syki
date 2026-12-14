@@ -35,8 +35,48 @@
     return 's_' + Math.random().toString(36).slice(2, 9);
   }
 
+  function cloneShape(s) {
+    if (!s || typeof s !== 'object') return s;
+    const copy = {
+      id: s.id,
+      type: s.type,
+      stroke: s.stroke,
+      fill: s.fill,
+      strokeWidth: s.strokeWidth
+    };
+    if (s.type === 'rect' || s.type === 'ellipse') {
+      copy.x = s.x;
+      copy.y = s.y;
+      copy.w = s.w;
+      copy.h = s.h;
+    } else if (s.type === 'line' || s.type === 'arrow') {
+      copy.x1 = s.x1;
+      copy.y1 = s.y1;
+      copy.x2 = s.x2;
+      copy.y2 = s.y2;
+    } else if (s.type === 'pen') {
+      const pts = Array.isArray(s.points) ? s.points : [];
+      const clonedPts = new Array(pts.length);
+      for (let i = 0; i < pts.length; i++) {
+        clonedPts[i] = [pts[i][0], pts[i][1]];
+      }
+      copy.points = clonedPts;
+    } else if (s.type === 'text') {
+      copy.x = s.x;
+      copy.y = s.y;
+      copy.text = s.text;
+      copy.fontSize = s.fontSize;
+    }
+    return copy;
+  }
+
   function cloneShapes(shapes) {
-    return JSON.parse(JSON.stringify(shapes || []));
+    if (!Array.isArray(shapes)) return [];
+    const out = new Array(shapes.length);
+    for (let i = 0; i < shapes.length; i++) {
+      out[i] = cloneShape(shapes[i]);
+    }
+    return out;
   }
 
   function normalizeShape(s) {
@@ -254,7 +294,7 @@
   }
 
   function moveShape(s, dx, dy) {
-    const copy = cloneShapes([s])[0];
+    const copy = cloneShape(s);
     if (copy.type === 'rect' || copy.type === 'ellipse' || copy.type === 'text') {
       copy.x += dx;
       copy.y += dy;
@@ -264,16 +304,18 @@
       copy.x2 += dx;
       copy.y2 += dy;
     } else if (copy.type === 'pen') {
-      copy.points = (copy.points || []).map(p => [p[0] + dx, p[1] + dy]);
+      const pts = copy.points || [];
+      for (let i = 0; i < pts.length; i++) {
+        pts[i][0] += dx;
+        pts[i][1] += dy;
+      }
     }
     return copy;
   }
 
-  function resizeShape(s, handle, x, y, opts) {
-    const copy = cloneShapes([s])[0];
-    const snap = !!(opts && opts.snap);
-    if (copy.type === 'rect' || copy.type === 'ellipse') {
-      const b = getShapeBounds(copy);
+  function applyResizeInPlace(target, handle, x, y, snap) {
+    if (target.type === 'rect' || target.type === 'ellipse') {
+      const b = getShapeBounds(target);
       let x1 = b.x, y1 = b.y, x2 = b.x + b.w, y2 = b.y + b.h;
       let ax = x1, ay = y1, mx = x, my = y;
       if (handle === 'nw') { ax = x2; ay = y2; }
@@ -289,20 +331,24 @@
       }
       x1 = Math.min(ax, mx); y1 = Math.min(ay, my);
       x2 = Math.max(ax, mx); y2 = Math.max(ay, my);
-      copy.x = x1;
-      copy.y = y1;
-      copy.w = x2 - x1;
-      copy.h = y2 - y1;
-    } else if (copy.type === 'line' || copy.type === 'arrow') {
+      target.x = x1;
+      target.y = y1;
+      target.w = x2 - x1;
+      target.h = y2 - y1;
+    } else if (target.type === 'line' || target.type === 'arrow') {
       if (handle === 'start') {
-        const pt = snap ? constrainLinePoint(copy.x2, copy.y2, x, y, true) : { x: x, y: y };
-        copy.x1 = pt.x; copy.y1 = pt.y;
+        const pt = snap ? constrainLinePoint(target.x2, target.y2, x, y, true) : { x: x, y: y };
+        target.x1 = pt.x; target.y1 = pt.y;
       } else if (handle === 'end') {
-        const pt = snap ? constrainLinePoint(copy.x1, copy.y1, x, y, true) : { x: x, y: y };
-        copy.x2 = pt.x; copy.y2 = pt.y;
+        const pt = snap ? constrainLinePoint(target.x1, target.y1, x, y, true) : { x: x, y: y };
+        target.x2 = pt.x; target.y2 = pt.y;
       }
     }
-    return copy;
+    return target;
+  }
+
+  function resizeShape(s, handle, x, y, opts) {
+    return applyResizeInPlace(cloneShape(s), handle, x, y, !!(opts && opts.snap));
   }
 
   function constrainLinePoint(x1, y1, x2, y2, snapAngle) {
@@ -566,48 +612,76 @@
         else state.saveTimer = setTimeout(run, 350);
       }
 
+      const svgRefs = {
+        shapeEls: Object.create(null),
+        selBox: null,
+        handles: []
+      };
+
       function renderSvg() {
         syncViewBox();
         while (svg.firstChild) svg.removeChild(svg.firstChild);
+        svgRefs.shapeEls = Object.create(null);
+        svgRefs.selBox = null;
+        svgRefs.handles = [];
         for (let i = 0; i < state.shapes.length; i++) {
           const s = state.shapes[i];
           const fill = s.fill || 'transparent';
           if (s.type === 'rect') {
             const b = getShapeBounds(s);
-            svg.appendChild(svgEl('rect', {
+            const el = svgEl('rect', {
+              'data-shape-id': s.id,
               x: b.x, y: b.y, width: b.w, height: b.h,
               stroke: s.stroke, fill: fill, 'stroke-width': s.strokeWidth, 'stroke-linejoin': 'round'
-            }));
+            });
+            svg.appendChild(el);
+            svgRefs.shapeEls[s.id] = [el];
           } else if (s.type === 'ellipse') {
             const b = getShapeBounds(s);
-            svg.appendChild(svgEl('ellipse', {
+            const el = svgEl('ellipse', {
+              'data-shape-id': s.id,
               cx: b.x + b.w / 2, cy: b.y + b.h / 2,
               rx: Math.max(0.5, b.w / 2), ry: Math.max(0.5, b.h / 2),
               stroke: s.stroke, fill: fill, 'stroke-width': s.strokeWidth
-            }));
+            });
+            svg.appendChild(el);
+            svgRefs.shapeEls[s.id] = [el];
           } else if (s.type === 'line') {
-            svg.appendChild(svgEl('line', {
+            const el = svgEl('line', {
+              'data-shape-id': s.id,
               x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2,
               stroke: s.stroke, 'stroke-width': s.strokeWidth, 'stroke-linecap': 'round'
-            }));
+            });
+            svg.appendChild(el);
+            svgRefs.shapeEls[s.id] = [el];
           } else if (s.type === 'arrow') {
             const pts = computeBlockArrowPoints(s.x1, s.y1, s.x2, s.y2, s.strokeWidth);
-            svg.appendChild(svgEl('polygon', {
+            const el = svgEl('polygon', {
+              'data-shape-id': s.id,
               points: pts.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' '),
               stroke: s.stroke, fill: fill, 'stroke-width': s.strokeWidth, 'stroke-linejoin': 'round'
-            }));
+            });
+            svg.appendChild(el);
+            svgRefs.shapeEls[s.id] = [el];
           } else if (s.type === 'pen' && s.points && s.points.length > 0) {
-            svg.appendChild(svgEl('polyline', {
+            const el = svgEl('polyline', {
+              'data-shape-id': s.id,
               points: s.points.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' '),
               stroke: s.stroke, fill: 'none', 'stroke-width': s.strokeWidth, 'stroke-linecap': 'round', 'stroke-linejoin': 'round'
-            }));
+            });
+            svg.appendChild(el);
+            svgRefs.shapeEls[s.id] = [el];
           } else if (s.type === 'text' && s.text) {
             const fs = s.fontSize || 18;
             const b = getShapeBounds(s);
+            const nodes = [];
             if (fill !== 'transparent') {
-              svg.appendChild(svgEl('rect', { x: b.x - 4, y: b.y - 2, width: b.w + 8, height: b.h + 4, fill: fill, rx: 3 }));
+              const bg = svgEl('rect', { 'data-shape-id': s.id, x: b.x - 4, y: b.y - 2, width: b.w + 8, height: b.h + 4, fill: fill, rx: 3 });
+              svg.appendChild(bg);
+              nodes.push(bg);
             }
             const txt = svgEl('text', {
+              'data-shape-id': s.id,
               x: s.x, y: s.y, fill: s.stroke,
               'font-size': fs, 'font-weight': '600',
               'font-family': '"Segoe UI", system-ui, sans-serif',
@@ -620,6 +694,8 @@
               txt.appendChild(tspan);
             }
             svg.appendChild(txt);
+            nodes.push(txt);
+            svgRefs.shapeEls[s.id] = nodes;
           }
         }
 
@@ -627,10 +703,13 @@
           const sel = state.shapes.find(s => s.id === state.selectedId);
           if (sel) {
             const b = getShapeBounds(sel);
-            svg.appendChild(svgEl('rect', {
+            const selBox = svgEl('rect', {
+              'data-selection-box': '1',
               x: b.x - 4, y: b.y - 4, width: b.w + 8, height: b.h + 8,
               fill: 'none', stroke: '#3b82f6', 'stroke-width': 1.5, 'stroke-dasharray': '4 3'
-            }));
+            });
+            svg.appendChild(selBox);
+            svgRefs.selBox = selBox;
             const handles = (sel.type === 'rect' || sel.type === 'ellipse')
               ? [['nw', b.x, b.y], ['ne', b.x + b.w, b.y], ['sw', b.x, b.y + b.h], ['se', b.x + b.w, b.y + b.h]]
               : (sel.type === 'line' || sel.type === 'arrow')
@@ -638,13 +717,94 @@
                 : [];
             for (let h = 0; h < handles.length; h++) {
               const hh = handles[h];
-              svg.appendChild(svgEl('circle', {
+              const hEl = svgEl('circle', {
                 cx: hh[1], cy: hh[2], r: 5,
                 fill: '#ffffff', stroke: '#3b82f6', 'stroke-width': 2,
                 'data-handle': hh[0], style: 'cursor:pointer'
-              }));
+              });
+              svg.appendChild(hEl);
+              svgRefs.handles.push({ name: hh[0], el: hEl });
             }
           }
+        }
+      }
+
+      function patchActiveShapeNode(s, penPointsStr) {
+        const els = svgRefs.shapeEls[s.id];
+        if (!els || els.length === 0) return;
+        const el = els[0];
+        if (s.type === 'rect') {
+          const b = getShapeBounds(s);
+          el.setAttribute('x', String(b.x));
+          el.setAttribute('y', String(b.y));
+          el.setAttribute('width', String(b.w));
+          el.setAttribute('height', String(b.h));
+        } else if (s.type === 'ellipse') {
+          const b = getShapeBounds(s);
+          el.setAttribute('cx', String(b.x + b.w / 2));
+          el.setAttribute('cy', String(b.y + b.h / 2));
+          el.setAttribute('rx', String(Math.max(0.5, b.w / 2)));
+          el.setAttribute('ry', String(Math.max(0.5, b.h / 2)));
+        } else if (s.type === 'line') {
+          el.setAttribute('x1', String(s.x1));
+          el.setAttribute('y1', String(s.y1));
+          el.setAttribute('x2', String(s.x2));
+          el.setAttribute('y2', String(s.y2));
+        } else if (s.type === 'arrow') {
+          const pts = computeBlockArrowPoints(s.x1, s.y1, s.x2, s.y2, s.strokeWidth);
+          el.setAttribute('points', pts.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' '));
+        } else if (s.type === 'pen') {
+          el.setAttribute('points', penPointsStr !== null && penPointsStr !== undefined
+            ? penPointsStr
+            : (s.points || []).map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' '));
+        }
+      }
+
+      function patchSelectionOverlay(s, boundsOverride) {
+        const b = boundsOverride || getShapeBounds(s);
+        if (svgRefs.selBox) {
+          svgRefs.selBox.setAttribute('x', String(b.x - 4));
+          svgRefs.selBox.setAttribute('y', String(b.y - 4));
+          svgRefs.selBox.setAttribute('width', String(b.w + 8));
+          svgRefs.selBox.setAttribute('height', String(b.h + 8));
+        }
+        for (let i = 0; i < svgRefs.handles.length; i++) {
+          const h = svgRefs.handles[i];
+          if (h.name === 'nw') {
+            h.el.setAttribute('cx', String(b.x));
+            h.el.setAttribute('cy', String(b.y));
+          } else if (h.name === 'ne') {
+            h.el.setAttribute('cx', String(b.x + b.w));
+            h.el.setAttribute('cy', String(b.y));
+          } else if (h.name === 'sw') {
+            h.el.setAttribute('cx', String(b.x));
+            h.el.setAttribute('cy', String(b.y + b.h));
+          } else if (h.name === 'se') {
+            h.el.setAttribute('cx', String(b.x + b.w));
+            h.el.setAttribute('cy', String(b.y + b.h));
+          } else if (h.name === 'start') {
+            h.el.setAttribute('cx', String(s.x1));
+            h.el.setAttribute('cy', String(s.y1));
+          } else if (h.name === 'end') {
+            h.el.setAttribute('cx', String(s.x2));
+            h.el.setAttribute('cy', String(s.y2));
+          }
+        }
+      }
+
+      function patchMoveTransform(shapeId, dx, dy) {
+        const tf = 'translate(' + dx + ', ' + dy + ')';
+        const els = svgRefs.shapeEls[shapeId];
+        if (els) {
+          for (let i = 0; i < els.length; i++) {
+            els[i].setAttribute('transform', tf);
+          }
+        }
+        if (svgRefs.selBox) {
+          svgRefs.selBox.setAttribute('transform', tf);
+        }
+        for (let i = 0; i < svgRefs.handles.length; i++) {
+          svgRefs.handles[i].el.setAttribute('transform', tf);
         }
       }
 
@@ -676,14 +836,38 @@
         }
       }
 
-      function toSvgPoint(evt) {
+      let cachedMetrics = null;
+
+      function measureLayoutMetrics() {
         const rect = svg.getBoundingClientRect();
         const d = naturalDims();
-        const rx = rect.width ? (d.w / rect.width) : 1;
-        const ry = rect.height ? (d.h / rect.height) : 1;
+        cachedMetrics = {
+          left: rect.left,
+          top: rect.top,
+          width: rect.width,
+          height: rect.height,
+          w: d.w,
+          h: d.h,
+          rx: rect.width ? (d.w / rect.width) : 1,
+          ry: rect.height ? (d.h / rect.height) : 1
+        };
+        return cachedMetrics;
+      }
+
+      function invalidateLayoutMetrics() {
+        cachedMetrics = null;
+        if (!wrap.isConnected) {
+          detachEditListeners();
+          cancelDragRaf();
+          drag = null;
+        }
+      }
+
+      function toSvgPoint(evt) {
+        const m = cachedMetrics || measureLayoutMetrics();
         return {
-          x: Math.max(0, Math.min(d.w, (evt.clientX - rect.left) * rx)),
-          y: Math.max(0, Math.min(d.h, (evt.clientY - rect.top) * ry))
+          x: Math.max(0, Math.min(m.w, (evt.clientX - m.left) * m.rx)),
+          y: Math.max(0, Math.min(m.h, (evt.clientY - m.top) * m.ry))
         };
       }
 
@@ -933,15 +1117,34 @@
 
         wrap.insertBefore(bar, stage);
         state.toolbar = bar;
-        document.addEventListener('keydown', onEditKeyDown, true);
+        attachEditListeners();
         updateToolbarState();
         renderSvg();
+      }
+
+      function attachEditListeners() {
+        document.addEventListener('keydown', onEditKeyDown, true);
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+          window.addEventListener('resize', invalidateLayoutMetrics);
+          window.addEventListener('scroll', invalidateLayoutMetrics, true);
+        }
+      }
+
+      function detachEditListeners() {
+        document.removeEventListener('keydown', onEditKeyDown, true);
+        if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+          window.removeEventListener('resize', invalidateLayoutMetrics);
+          window.removeEventListener('scroll', invalidateLayoutMetrics, true);
+        }
       }
 
       function onEditKeyDown(e) {
         if (!state.editing) return;
         if (!wrap.isConnected) {
-          document.removeEventListener('keydown', onEditKeyDown, true);
+          detachEditListeners();
+          cancelDragRaf();
+          drag = null;
+          cachedMetrics = null;
           return;
         }
         const active = document.activeElement;
@@ -1006,7 +1209,7 @@
           if (state.selectedId) {
             const sel = state.shapes.find(s => s.id === state.selectedId);
             if (sel) {
-              shapeClipboard = cloneShapes([sel])[0];
+              shapeClipboard = cloneShape(sel);
               pasteCount = 0;
               if (helpers && typeof helpers.showToast === 'function') helpers.showToast(t('imgDrawShapeCopied'));
             }
@@ -1063,9 +1266,11 @@
 
       function exitEditMode() {
         if (!state.editing) return;
+        if (drag) finalizeDrag(null);
         state.editing = false;
         state.selectedId = null;
-        document.removeEventListener('keydown', onEditKeyDown, true);
+        detachEditListeners();
+        cachedMetrics = null;
         wrap.classList.remove('is-editing', 'tool-select');
         if (state.toolbar) { state.toolbar.remove(); state.toolbar = null; }
         renderSvg();
@@ -1075,36 +1280,201 @@
       let shapeClipboard = null;
       let pasteCount = 0;
       let drag = null;
+      let dragRafId = null;
+
+      function scheduleRaf(cb) {
+        if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+          return window.requestAnimationFrame(cb);
+        }
+        if (typeof global.requestAnimationFrame === 'function') {
+          return global.requestAnimationFrame(cb);
+        }
+        if (typeof requestAnimationFrame === 'function') {
+          return requestAnimationFrame(cb);
+        }
+        return null;
+      }
+
+      function cancelDragRaf() {
+        if (dragRafId === null) return;
+        const id = dragRafId;
+        dragRafId = null;
+        if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+          window.cancelAnimationFrame(id);
+        } else if (typeof global.cancelAnimationFrame === 'function') {
+          global.cancelAnimationFrame(id);
+        } else if (typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(id);
+        }
+      }
+
+      function resolveDragShapeIndex(activeDrag) {
+        if (!activeDrag) return -1;
+        if (activeDrag.idx >= 0 && activeDrag.idx < state.shapes.length && state.shapes[activeDrag.idx].id === activeDrag.id) {
+          return activeDrag.idx;
+        }
+        const idx = state.shapes.findIndex(s => s.id === activeDrag.id);
+        activeDrag.idx = idx;
+        return idx;
+      }
+
+      function flushPendingDragFrame() {
+        if (!drag) return;
+        if (!wrap.isConnected) {
+          detachEditListeners();
+          cancelDragRaf();
+          drag = null;
+          cachedMetrics = null;
+          return;
+        }
+        const idx = resolveDragShapeIndex(drag);
+        if (idx === -1) return;
+        const s = state.shapes[idx];
+
+        if (drag.mode === 'create' && s.type === 'pen') {
+          if (!drag.penDirty) return;
+          drag.penDirty = false;
+          patchActiveShapeNode(s, drag.penPointsStr);
+          patchSelectionOverlay(s, {
+            x: drag.minX,
+            y: drag.minY,
+            w: drag.maxX - drag.minX,
+            h: drag.maxY - drag.minY
+          });
+          return;
+        }
+
+        const mv = drag.pendingMove;
+        if (!mv) return;
+        drag.pendingMove = null;
+        const pt = toSvgPoint(mv);
+
+        if (drag.mode === 'create') {
+          if (s.type === 'rect' || s.type === 'ellipse') {
+            const box = computeBoxFromDrag(drag.startX, drag.startY, pt.x, pt.y, {
+              square: mv.shiftKey,
+              fromCenter: mv.ctrlKey || mv.altKey
+            });
+            s.x = box.x;
+            s.y = box.y;
+            s.w = box.w;
+            s.h = box.h;
+          } else if (s.type === 'line' || s.type === 'arrow') {
+            const ln = computeLineFromDrag(drag.startX, drag.startY, pt.x, pt.y, {
+              snapAngle: mv.shiftKey,
+              fromCenter: mv.ctrlKey || mv.altKey
+            });
+            s.x1 = ln.x1;
+            s.y1 = ln.y1;
+            s.x2 = ln.x2;
+            s.y2 = ln.y2;
+          }
+          patchActiveShapeNode(s, null);
+          patchSelectionOverlay(s, null);
+        } else if (drag.mode === 'move') {
+          let dx = pt.x - drag.originX;
+          let dy = pt.y - drag.originY;
+          if (mv.shiftKey) {
+            if (Math.abs(dx) >= Math.abs(dy)) dy = 0;
+            else dx = 0;
+          }
+          drag.dx = dx;
+          drag.dy = dy;
+          patchMoveTransform(s.id, dx, dy);
+        } else if (drag.mode === 'resize') {
+          applyResizeInPlace(s, drag.handle, pt.x, pt.y, mv.shiftKey);
+          patchActiveShapeNode(s, null);
+          patchSelectionOverlay(s, null);
+        }
+      }
+
+      function onDragRaf() {
+        dragRafId = null;
+        flushPendingDragFrame();
+      }
+
+      function scheduleDragFrame() {
+        if (dragRafId !== null) return;
+        const id = scheduleRaf(onDragRaf);
+        if (id === null) {
+          flushPendingDragFrame();
+        } else {
+          dragRafId = id;
+        }
+      }
+
+      function finalizeDrag(e) {
+        if (!drag) return;
+        if (e && e.pointerId !== undefined) {
+          try { svg.releasePointerCapture(e.pointerId); } catch (_) {}
+        }
+        cancelDragRaf();
+        flushPendingDragFrame();
+        const activeDrag = drag;
+        drag = null;
+        if (!activeDrag) return;
+        const idx = resolveDragShapeIndex(activeDrag);
+        if (idx !== -1 && activeDrag.mode === 'create') {
+          const s = state.shapes[idx];
+          const b = getShapeBounds(s);
+          if (b.w < 3 && b.h < 3 && (!s.points || s.points.length < 2)) {
+            state.shapes.splice(idx, 1);
+            state.selectedId = null;
+          } else {
+            state.history.push(state.shapes);
+          }
+        } else if (idx !== -1 && activeDrag.mode === 'move') {
+          state.shapes[idx] = moveShape(activeDrag.orig, activeDrag.dx, activeDrag.dy);
+          state.history.push(state.shapes);
+        } else if (idx !== -1 && activeDrag.mode === 'resize') {
+          state.history.push(state.shapes);
+        }
+      }
+
       svg.addEventListener('pointerdown', (e) => {
         if (!state.editing || e.button !== 0) return;
         e.preventDefault();
+        measureLayoutMetrics();
         const pt = toSvgPoint(e);
         const handleAttr = e.target && e.target.getAttribute && e.target.getAttribute('data-handle');
         if (handleAttr && state.selectedId) {
-          const sel = state.shapes.find(s => s.id === state.selectedId);
-          if (sel) {
-            drag = { mode: 'resize', id: sel.id, handle: handleAttr };
+          const selIdx = state.shapes.findIndex(s => s.id === state.selectedId);
+          if (selIdx !== -1) {
+            const sel = state.shapes[selIdx];
+            drag = { mode: 'resize', id: sel.id, idx: selIdx, handle: handleAttr, pendingMove: null };
             svg.setPointerCapture(e.pointerId);
             return;
           }
         }
         if (state.tool === 'select') {
           let hit = null;
+          let hitIdx = -1;
           for (let i = state.shapes.length - 1; i >= 0; i--) {
-            if (hitTestShape(state.shapes[i], pt.x, pt.y, 8)) { hit = state.shapes[i]; break; }
+            if (hitTestShape(state.shapes[i], pt.x, pt.y, 8)) { hit = state.shapes[i]; hitIdx = i; break; }
           }
           if (hit && e.altKey) {
-            const dup = cloneShapes([hit])[0];
+            const dup = cloneShape(hit);
             dup.id = nextId();
             state.shapes.push(dup);
             hit = dup;
+            hitIdx = state.shapes.length - 1;
           }
           state.selectedId = hit ? hit.id : null;
           if (hit) {
             state.stroke = hit.stroke;
             state.fill = hit.fill;
             state.strokeWidth = hit.strokeWidth;
-            drag = { mode: 'move', id: hit.id, originX: pt.x, originY: pt.y, orig: cloneShapes([hit])[0] };
+            drag = {
+              mode: 'move',
+              id: hit.id,
+              idx: hitIdx,
+              originX: pt.x,
+              originY: pt.y,
+              orig: cloneShape(hit),
+              dx: 0,
+              dy: 0,
+              pendingMove: null
+            };
             svg.setPointerCapture(e.pointerId);
           }
           renderSvg();
@@ -1126,7 +1496,20 @@
         if (draft) {
           state.shapes.push(draft);
           state.selectedId = draft.id;
-          drag = { mode: 'create', id: draft.id, startX: pt.x, startY: pt.y };
+          drag = {
+            mode: 'create',
+            id: draft.id,
+            idx: state.shapes.length - 1,
+            startX: pt.x,
+            startY: pt.y,
+            pendingMove: null,
+            penPointsStr: draft.type === 'pen' ? (pt.x.toFixed(1) + ',' + pt.y.toFixed(1)) : null,
+            penDirty: false,
+            minX: pt.x,
+            minY: pt.y,
+            maxX: pt.x,
+            maxY: pt.y
+          };
           svg.setPointerCapture(e.pointerId);
           renderSvg();
         }
@@ -1134,66 +1517,52 @@
 
       svg.addEventListener('pointermove', (e) => {
         if (!drag) return;
-        const pt = toSvgPoint(e);
-        const idx = state.shapes.findIndex(s => s.id === drag.id);
-        if (idx === -1) return;
-        const s = state.shapes[idx];
-        if (drag.mode === 'create') {
-          if (s.type === 'rect' || s.type === 'ellipse') {
-            const box = computeBoxFromDrag(drag.startX, drag.startY, pt.x, pt.y, {
-              square: e.shiftKey,
-              fromCenter: e.ctrlKey || e.altKey
-            });
-            s.x = box.x;
-            s.y = box.y;
-            s.w = box.w;
-            s.h = box.h;
-          } else if (s.type === 'line' || s.type === 'arrow') {
-            const ln = computeLineFromDrag(drag.startX, drag.startY, pt.x, pt.y, {
-              snapAngle: e.shiftKey,
-              fromCenter: e.ctrlKey || e.altKey
-            });
-            s.x1 = ln.x1;
-            s.y1 = ln.y1;
-            s.x2 = ln.x2;
-            s.y2 = ln.y2;
-          } else if (s.type === 'pen') {
-            const last = s.points[s.points.length - 1];
-            if (!last || Math.hypot(pt.x - last[0], pt.y - last[1]) >= 2) {
-              s.points.push([pt.x, pt.y]);
-            }
-          }
-        } else if (drag.mode === 'move') {
-          let dx = pt.x - drag.originX;
-          let dy = pt.y - drag.originY;
-          if (e.shiftKey) {
-            if (Math.abs(dx) >= Math.abs(dy)) dy = 0;
-            else dx = 0;
-          }
-          state.shapes[idx] = moveShape(drag.orig, dx, dy);
-        } else if (drag.mode === 'resize') {
-          state.shapes[idx] = resizeShape(s, drag.handle, pt.x, pt.y, { snap: e.shiftKey });
+        if (!wrap.isConnected) {
+          detachEditListeners();
+          cancelDragRaf();
+          drag = null;
+          cachedMetrics = null;
+          return;
         }
-        renderSvg();
+        if (drag.mode === 'create' && drag.penPointsStr !== null) {
+          const idx = resolveDragShapeIndex(drag);
+          if (idx === -1) return;
+          const s = state.shapes[idx];
+          const pt = toSvgPoint(e);
+          const last = s.points[s.points.length - 1];
+          if (!last || Math.hypot(pt.x - last[0], pt.y - last[1]) >= 2) {
+            s.points.push([pt.x, pt.y]);
+            drag.penPointsStr += ' ' + pt.x.toFixed(1) + ',' + pt.y.toFixed(1);
+            if (pt.x < drag.minX) drag.minX = pt.x;
+            if (pt.y < drag.minY) drag.minY = pt.y;
+            if (pt.x > drag.maxX) drag.maxX = pt.x;
+            if (pt.y > drag.maxY) drag.maxY = pt.y;
+            drag.penDirty = true;
+            scheduleDragFrame();
+          }
+          return;
+        }
+        drag.pendingMove = {
+          clientX: e.clientX,
+          clientY: e.clientY,
+          shiftKey: !!e.shiftKey,
+          ctrlKey: !!e.ctrlKey,
+          altKey: !!e.altKey
+        };
+        scheduleDragFrame();
       });
 
       svg.addEventListener('pointerup', (e) => {
         if (!drag) return;
-        try { svg.releasePointerCapture(e.pointerId); } catch (_) {}
-        const idx = state.shapes.findIndex(s => s.id === drag.id);
-        if (idx !== -1 && drag.mode === 'create') {
-          const s = state.shapes[idx];
-          const b = getShapeBounds(s);
-          if (b.w < 3 && b.h < 3 && (!s.points || s.points.length < 2)) {
-            state.shapes.splice(idx, 1);
-            state.selectedId = null;
-          } else {
-            state.history.push(state.shapes);
-          }
-        } else if (drag.mode === 'move' || drag.mode === 'resize') {
-          state.history.push(state.shapes);
-        }
-        drag = null;
+        finalizeDrag(e);
+        renderSvg();
+        updateToolbarState();
+        scheduleSave(false);
+      });
+
+      svg.addEventListener('pointercancel', (e) => {
+        if (!drag) return;
+        finalizeDrag(e);
         renderSvg();
         updateToolbarState();
         scheduleSave(false);
