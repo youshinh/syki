@@ -462,21 +462,6 @@ pub fn pick_open_file(
     show_dialog_and_get_path(&file_dialog, owner)
 }
 
-/// Opens a native Win32 File Save dialog for Markdown or plain-text export.
-pub fn pick_save_file(
-    owner: Option<HWND>,
-    suggested_path: Option<&str>,
-    plain_text: bool,
-    locale: UiLocale,
-) -> Result<Option<PathBuf>, String> {
-    let kind = if plain_text {
-        SaveFileKind::PlainText
-    } else {
-        SaveFileKind::Markdown
-    };
-    pick_save_file_with_kind(owner, suggested_path, kind, locale)
-}
-
 /// Opens a native Win32 File Save dialog with localized filters for the requested file kind.
 pub fn pick_save_file_with_kind(
     owner: Option<HWND>,

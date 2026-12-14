@@ -630,17 +630,6 @@ impl PtyManager {
         Self::default()
     }
 
-    pub fn start_session(
-        &self,
-        explicit_id: &str,
-        preset: &str,
-        dir: &str,
-        label: &str,
-        sender: Option<EventSender>,
-    ) -> Result<Value, String> {
-        self.start_session_with_size(explicit_id, preset, dir, label, 100, 30, sender)
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub fn start_session_with_size(
         &self,
@@ -863,19 +852,6 @@ impl PtyManager {
             }
         }
         true
-    }
-
-    pub fn close_all(&self) {
-        let ids: Vec<String> = self
-            .sessions
-            .lock()
-            .expect("pty sessions mutex")
-            .keys()
-            .cloned()
-            .collect();
-        for id in ids {
-            self.close(&id);
-        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1547,11 +1523,13 @@ mod tests {
         let mgr = PtyManager::new();
         let (tx, rx) = std::sync::mpsc::channel::<RpcEvent>();
         let started = mgr
-            .start_session(
+            .start_session_with_size(
                 "test-pty",
                 "cmd",
                 ".",
                 "Test Shell",
+                100,
+                30,
                 Some(Arc::new(move |ev| {
                     let _ = tx.send(ev);
                 })),
