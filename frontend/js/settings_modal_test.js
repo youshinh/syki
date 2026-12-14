@@ -1,4 +1,6 @@
 const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
 const SykiSettingsModal = require('./settings_modal.js');
 
 function makeClassList(initial = []) {
@@ -337,5 +339,82 @@ function makeEl(initialClasses = []) {
     assert.strictEqual(events.length, 5, 'Revisiting tabs does not re-run deferred init');
   }
 
-  console.log('settings_modal_test: 8 passed');
+  // 9. open() populates cfg-scrap-dir from config.scraps.scrapDir and ignores legacy flat config.scrap_dir
+  {
+    const makeModalWithConfig = (cfg) => {
+      const docEls = { 'settings-modal': makeEl(['hidden']) };
+      const getOrCreateEl = (id) => {
+        if (!docEls[id]) docEls[id] = makeEl();
+        return docEls[id];
+      };
+      const modal = SykiSettingsModal.create({
+        document: { getElementById: (id) => getOrCreateEl(id), activeElement: null },
+        window: {},
+        getConfig: () => cfg,
+        getElements: () => ({ settingsModal: getOrCreateEl('settings-modal') }),
+      });
+      modal.open();
+      return docEls['cfg-scrap-dir'].value;
+    };
+
+    assert.strictEqual(
+      makeModalWithConfig({ general: {}, text: {}, scraps: { scrapDir: 'D:\\my-scraps' }, scrap_dir: 'C:\\legacy-scraps' }),
+      'D:\\my-scraps',
+      'cfg-scrap-dir reads canonical config.scraps.scrapDir'
+    );
+    assert.strictEqual(
+      makeModalWithConfig({ general: {}, text: {}, scrap_dir: 'C:\\legacy-scraps' }),
+      '~/Documents/syki-sok/scraps',
+      'cfg-scrap-dir falls back to default path instead of legacy flat config.scrap_dir'
+    );
+  }
+
+  // 10. savePersistentConfig strips legacy flat scrap keys before serializing, and app.js has no legacy scrap shims
+  {
+    const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+    assert.ok(!appSrc.includes('legacyScrapSettings'), 'legacyScrapSettings shim is removed from app.js');
+    assert.ok(!appSrc.includes('config.scrap_dir ='), 'Settings save does not dual-write config.scrap_dir');
+    assert.ok(!appSrc.includes('|| config.scrap_dir'), 'openSettings does not fall back to config.scrap_dir');
+
+    const start = appSrc.indexOf('async function savePersistentConfig()');
+    assert.ok(start > 0, 'savePersistentConfig found in app.js');
+    const fnSrc = appSrc.slice(start, appSrc.indexOf('\n  }\n', start) + 4);
+    const runSave = new Function(
+      'config', 'localStorage', 'window', 'backendConfigLoadFailed', 'showMessage', 't',
+      `${fnSrc}\nreturn savePersistentConfig();`
+    );
+
+    const cfg = {
+      scraps: { scrapDir: 'D:\\canonical-scraps', maxPipeSizeMB: 25 },
+      scrap_dir: 'C:\\legacy-scraps',
+      max_pipe_size_mb: 12,
+    };
+    let localCopy = null;
+    let savedJson = null;
+    const ok = await runSave(
+      cfg,
+      {},
+      {
+        SecretStrip: { saveLocalCopy: (_ls, c) => { localCopy = JSON.parse(JSON.stringify(c)); } },
+        backend: { saveConfig: async (json) => { savedJson = json; } },
+      },
+      false,
+      () => {},
+      (k) => k
+    );
+    assert.strictEqual(ok, true);
+    assert.ok(localCopy, 'localStorage copy written');
+    assert.ok(!('scrap_dir' in localCopy), 'localStorage payload omits scrap_dir');
+    assert.ok(!('max_pipe_size_mb' in localCopy), 'localStorage payload omits max_pipe_size_mb');
+    assert.strictEqual(localCopy.scraps.scrapDir, 'D:\\canonical-scraps');
+    assert.strictEqual(localCopy.scraps.maxPipeSizeMB, 25);
+
+    const saved = JSON.parse(savedJson);
+    assert.ok(!('scrap_dir' in saved), 'saveConfig payload omits scrap_dir');
+    assert.ok(!('max_pipe_size_mb' in saved), 'saveConfig payload omits max_pipe_size_mb');
+    assert.strictEqual(saved.scraps.scrapDir, 'D:\\canonical-scraps');
+    assert.strictEqual(saved.scraps.maxPipeSizeMB, 25);
+  }
+
+  console.log('settings_modal_test: 10 passed');
 })();
