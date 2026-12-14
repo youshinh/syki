@@ -201,6 +201,16 @@
       if (!enabled() || !canRecord() || (bar.available && !bar.available())) return;
       const h = helpers();
       const cfg = h.resolveVoiceConfig(config());
+      if (typeof h.checkSpeechPreflight === 'function') {
+        const preflight = await h.checkSpeechPreflight(cfg, backend());
+        if (!preflight.ready) {
+          setStatus(bar, t('barVoiceSetupNeeded'), 'error');
+          if (typeof deps.onSetupNeeded === 'function') {
+            try { deps.onSetupNeeded(preflight); } catch (e) { /* ignore */ }
+          }
+          return;
+        }
+      }
       const a = { id: id, phase: 'starting', cfg: cfg, chunks: [], discard: false, reqId: '' };
       active = a;
       setStatus(bar, t('barVoiceStarting'));

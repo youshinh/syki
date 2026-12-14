@@ -622,8 +622,9 @@ fn run_scenario_300_extra_rust_live() {
             let b1 = b"export default { id: 'p1', apiVersion: 1 };";
             let b2 = b"export default { id: 'p1', apiVersion: 1, evil: true };";
             let h1 = PolicyDecisionEngine::sha256_hex(b1);
-            eng.approve_plugin("p1", &h1);
-            let d = eng.evaluate_plugin_load("p1", b2);
+            let h2 = PolicyDecisionEngine::sha256_hex(b2);
+            eng.approve_plugin_with_permissions("p1", &h1, &[]);
+            let d = eng.evaluate_plugin_load_digest("p1", &h2);
             if d.verdict == PolicyVerdict::Allow {
                 return Err("tampered plugin hash was allowed!".into());
             }
@@ -638,8 +639,8 @@ fn run_scenario_300_extra_rust_live() {
             let mut eng = PolicyDecisionEngine::new(TrustRegistry::default());
             let b1 = b"valid plugin";
             let h1 = PolicyDecisionEngine::sha256_hex(b1);
-            eng.approve_plugin("p1", &h1);
-            let d = eng.evaluate_plugin_load("p1", b1);
+            eng.approve_plugin_with_permissions("p1", &h1, &[]);
+            let d = eng.evaluate_plugin_load_digest("p1", &h1);
             if d.verdict != PolicyVerdict::Allow {
                 return Err(format!("expected Allow, got {:?}", d.verdict));
             }
@@ -655,13 +656,14 @@ fn run_scenario_300_extra_rust_live() {
             let b1 = b"v1";
             let b2 = b"v2";
             let h1 = PolicyDecisionEngine::sha256_hex(b1);
-            eng.approve_plugin("p1", &h1);
-            let d_no_dev = eng.evaluate_plugin_reload("p1", b2);
+            let h2 = PolicyDecisionEngine::sha256_hex(b2);
+            eng.approve_plugin_with_permissions("p1", &h1, &[]);
+            let d_no_dev = eng.evaluate_plugin_reload_digest("p1", &h2);
             if d_no_dev.verdict == PolicyVerdict::Allow {
                 return Err("reload allowed without dev mode".into());
             }
             eng.set_dev_mode("p1", true);
-            let d_dev = eng.evaluate_plugin_reload("p1", b2);
+            let d_dev = eng.evaluate_plugin_reload_digest("p1", &h2);
             if d_dev.verdict != PolicyVerdict::Allow {
                 return Err(format!("dev mode reload denied: {:?}", d_dev.verdict));
             }
@@ -704,7 +706,7 @@ fn run_scenario_300_extra_rust_live() {
         || {
             let mut eng = PolicyDecisionEngine::new(TrustRegistry::default());
             let h = PolicyDecisionEngine::sha256_hex(b"approved");
-            eng.approve_plugin("p1", &h);
+            eng.approve_plugin_with_permissions("p1", &h, &[]);
             let d = eng.evaluate_rpc_plugin_run("p1", "p1.pub", true);
             if d.verdict != PolicyVerdict::Allow {
                 return Err(format!("expected Allow, got {:?}", d.verdict));

@@ -595,3 +595,86 @@ console.log('pii_masker_test: all assertions passed');
   assert.equal(PM.getCategoryLabel('org', (k) => k), '組織');
 })();
 
+// ---- locale-aware secretPlaceholder & corrupted token detection in unmaskTextWithReport -----------
+(function testSecretPlaceholderAndCorruptedTokenReport() {
+  const input = 'Token: SUPER_SECRET_999 for Acme Corp';
+  const spans = [
+    { start: input.indexOf('SUPER_SECRET_999'), end: input.indexOf('SUPER_SECRET_999') + 'SUPER_SECRET_999'.length, category: 'key', layer: 0, irreversible: true },
+    { start: input.indexOf('Acme Corp'), end: input.indexOf('Acme Corp') + 'Acme Corp'.length, category: 'org', layer: 2 }
+  ];
+
+  // Explicit English secretPlaceholder
+  const enRes = PM.maskText(input, { externalSpans: spans, secretPlaceholder: '[Secret removed]' });
+  assert.ok(enRes.maskedText.includes('[Secret removed]'));
+  assert.ok(!enRes.maskedText.includes('[秘密除去]'));
+  assert.ok(!enRes.maskedText.includes('SUPER_SECRET_999'));
+
+  // Explicit Japanese secretPlaceholder via translator option
+  const jaRes = PM.maskText(input, { externalSpans: spans, t: (k) => (k === 'piiSecretRemovedToken' ? '[秘密除去]' : k) });
+  assert.ok(jaRes.maskedText.includes('[秘密除去]'));
+
+  // inferCategoryFromToken
+  assert.equal(PM.inferCategoryFromToken('[[ORG_X]]'), 'org');
+  assert.equal(PM.inferCategoryFromToken('[[MAIL_1]]'), 'email');
+  assert.equal(PM.inferCategoryFromToken('[[PER_99]]'), 'person');
+  assert.equal(PM.inferCategoryFromToken('[[UNKNOWN_TOKEN]]'), 'entity');
+
+  // unmaskTextWithReport detects missing and corrupted bracket tokens
+  const mappings = [
+    { token: '[[ORG_A]]', original: 'Acme Corp', category: 'org', count: 1 },
+    { token: '[[MAIL_A]]', original: 'sarah@acme.com', category: 'email', count: 1 }
+  ];
+
+  const cleanReport = PM.unmaskTextWithReport('Sent to [[ORG_A]] at [[MAIL_A]].', mappings);
+  assert.equal(cleanReport.restoredText, 'Sent to Acme Corp at sarah@acme.com.');
+  assert.deepEqual(cleanReport.missingTokens, []);
+  assert.deepEqual(cleanReport.corruptedTokens, []);
+
+  // Mutated token [[MAIL_1]] -> missing [[MAIL_A]] + corrupted [[MAIL_1]]
+  const mutatedReport = PM.unmaskTextWithReport('Sent to [[ORG_A]] at [[MAIL_1]].', mappings);
+  assert.equal(mutatedReport.restoredText, 'Sent to Acme Corp at [[MAIL_1]].');
+  assert.deepEqual(mutatedReport.missingTokens, ['[[MAIL_A]]']);
+  assert.deepEqual(mutatedReport.corruptedTokens, ['[[MAIL_1]]']);
+
+  // Corrupted extra token while known tokens are all restored
+  const extraCorruptReport = PM.unmaskTextWithReport('[[ORG_A]] / [[MAIL_A]] / [[PER_9]]', mappings);
+  assert.deepEqual(extraCorruptReport.missingTokens, []);
+  assert.deepEqual(extraCorruptReport.corruptedTokens, ['[[PER_9]]']);
+
+  // Legitimate [[ORG_B]] inside a restored original must NOT be flagged as corrupted
+  const literalMappings = [
+    { token: '[[PRJ_A]]', original: 'Spec [[ORG_B]]', category: 'project', count: 1 }
+  ];
+  const literalReport = PM.unmaskTextWithReport('Check [[PRJ_A]] now.', literalMappings);
+  assert.equal(literalReport.restoredText, 'Check Spec [[ORG_B]] now.');
+  assert.deepEqual(literalReport.missingTokens, []);
+  assert.deepEqual(literalReport.corruptedTokens, []);
+})();
+
+// Mermaid-induced bracket drift (fullwidth brackets, escaped underscores, and non-bracketed custom tokens)
+(() => {
+  const r = PM.maskText('株式会社テストの田中太郎が担当', {
+    customEntries: [
+      { term: '株式会社テスト', category: 'org' },
+      { term: '田中太郎', category: 'person' }
+    ]
+  });
+  const mappings = r.mappings.concat([{ token: 'CUST_PERSON_1', original: '鈴木一郎' }]);
+  const mermaidOut = [
+    'flowchart TD',
+    '  A["【ORG_A】"] --> B["［［PER_A］］"]',
+    '  B --> C["[[PER\\_A]] / （ORG_A）"]',
+    '  C --> D["CUST_PERSON_1"]'
+  ].join('\n');
+  const u = PM.unmaskTextWithReport(mermaidOut, mappings);
+  assert.equal(
+    u.restoredText,
+    [
+      'flowchart TD',
+      '  A["株式会社テスト"] --> B["田中太郎"]',
+      '  B --> C["田中太郎 / 株式会社テスト"]',
+      '  C --> D["鈴木一郎"]'
+    ].join('\n')
+  );
+  assert.equal(u.missingTokens.length, 0);
+})();

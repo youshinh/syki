@@ -115,6 +115,46 @@ check('planExternalChange: clear when disk matches tabSig on a previously confli
   assert.strictEqual(DS.planExternalChange({ tabSig: same, diskSig: other, hasUnsavedText: false, diskConflict: true }), 'reload');
 });
 
+check('summarizeDiff: computes line additions, deletions, char delta, and up to 3 preview lines', () => {
+  // Identical (including CRLF vs LF)
+  assert.deepStrictEqual(DS.summarizeDiff('a\nb', 'a\r\nb'), {
+    addedLines: 0,
+    removedLines: 0,
+    charDelta: 0,
+    previewLines: []
+  });
+
+  // Replacement + additions
+  const local = '# Release\nLine A\nInternal checksum verified. Ready for staging sign-off.';
+  const disk = '# Release\nLine A\nInternal checksum verified (SHA-256).\nSigned off by release-bot.\nExtra line 3.\nExtra line 4.';
+  const s = DS.summarizeDiff(local, disk);
+  assert.strictEqual(s.removedLines, 1);
+  assert.strictEqual(s.addedLines, 4);
+  assert.strictEqual(s.charDelta, disk.length - local.length);
+  assert.strictEqual(s.previewLines.length, 3, 'previewLines must be capped at 3');
+  assert.deepStrictEqual(s.previewLines[0], { type: 'remove', text: 'Internal checksum verified. Ready for staging sign-off.' });
+  assert.deepStrictEqual(s.previewLines[1], { type: 'add', text: 'Internal checksum verified (SHA-256).' });
+  assert.deepStrictEqual(s.previewLines[2], { type: 'add', text: 'Signed off by release-bot.' });
+
+  // Pure deletion
+  const del = DS.summarizeDiff('one\ntwo\nthree', 'one');
+  assert.strictEqual(del.addedLines, 0);
+  assert.strictEqual(del.removedLines, 2);
+  assert.strictEqual(del.charDelta, 'one'.length - 'one\ntwo\nthree'.length);
+  assert.deepStrictEqual(del.previewLines, [
+    { type: 'remove', text: 'two' },
+    { type: 'remove', text: 'three' }
+  ]);
+
+  // Large diff fallback stays fast and bounded
+  const bigA = Array.from({ length: 600 }, (_, i) => `old-${i}`).join('\n');
+  const bigB = Array.from({ length: 605 }, (_, i) => `new-${i}`).join('\n');
+  const bigDiff = DS.summarizeDiff(bigA, bigB);
+  assert.strictEqual(bigDiff.removedLines, 600);
+  assert.strictEqual(bigDiff.addedLines, 605);
+  assert.strictEqual(bigDiff.previewLines.length, 3);
+});
+
 const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
 function extractSlice(source, startMarker, endMarker) {
   const start = source.indexOf(startMarker);
@@ -319,8 +359,10 @@ async function checkAsync(name, fn) {
     assert.strictEqual(tabs[2].diskConflict, false, 'clear plan must clear diskConflict');
     assert.strictEqual(tabs[3].content, updatedText, 'reload plan must adopt disk text');
     assert.deepStrictEqual(h.flaggedTabs, ['t-conflict'], 'conflict plan must flag unsaved tab');
-    assert.strictEqual(h.messages.length, 1);
+    assert.strictEqual(tabs[5].diskMissing, true, 'missing file must be marked diskMissing');
+    assert.strictEqual(h.messages.length, 2);
     assert.ok(h.messages[0].startsWith('diskChangedWhileClosed:'));
+    assert.ok(h.messages[1].startsWith('diskMissingWhileClosed:'));
   });
 
   await checkAsync('verifyRestoredTabsAgainstDisk falls back to readFileByPath when checkFilesDiskSig is absent', async () => {
@@ -405,6 +447,60 @@ async function checkAsync(name, fn) {
     await new Promise((r) => setImmediate(r));
     assert.strictEqual(totalBatchCalls, 2, 'no extra reruns after trailing check completes');
     assert.strictEqual(maxActive, 1);
+  });
+
+  await checkAsync('adoptDiskText and refreshTabFromDisk record atomic undo entries so Ctrl+Z restores prior text', async () => {
+    const TabUndoHistory = require('./tab_undo_history.js');
+    const adoptSrc = extractSlice(appSrc, '  function adoptDiskText(', '  // The tab now knows what its file holds:');
+    const refreshSrc = extractSlice(appSrc, '  async function refreshTabFromDisk(', '  // --- Feature 2: Webview Scrap Appended Listener ---');
+    const history = TabUndoHistory.createManager();
+    const tab1 = { id: 't1', path: 'C:\\a.md', content: 'local draft before reload', diskSig: DS.sum('base'), isDirty: false };
+    const tab2 = { id: 't2', path: 'C:\\b.md', content: 'scrap before append', diskSig: DS.sum('scrap before append'), isDirty: false };
+    const tabs = [tab1, tab2];
+    const editorEl = { value: tab1.content, selectionStart: 5, selectionEnd: 5 };
+    const ctx = {
+      tabs,
+      activeTabId: 't1',
+      secondaryTabId: null,
+      isSplitMode: false,
+      isPreviewMode: false,
+      editorEl,
+      tabUndoHistory: history,
+      cachedLineCount: 0,
+      window: {
+        DiskSync: DS,
+        backend: {
+          async readFileByPath() {
+            return { content: 'scrap before append\n+ appended line' };
+          }
+        }
+      },
+      lfText: (s) => DS.lf(s),
+      getTab: (id) => tabs.find((x) => x.id === id) || null,
+      getTabText: (id) => { const x = tabs.find((t) => t.id === id); return x ? x.content : ''; },
+      tabHasUnsavedText: (tb) => !!tb.isDirty,
+      rememberDiskText(tb, text) { tb.diskSig = DS.sum(text); tb.diskConflict = false; },
+      updateLineNumbers() {},
+      renderPreview() {},
+      updateSecondaryPane() {},
+      saveSessionDebounced() {},
+      console
+    };
+    vm.runInNewContext(`${adoptSrc}\n${refreshSrc}\nthis.__api = { adoptDiskText, refreshTabFromDisk };`, ctx);
+
+    // adoptDiskText records atomic undo entry
+    assert.strictEqual(ctx.__api.adoptDiskText(tab1, 'disk version after pull', 'disk version after pull'), 'refreshed');
+    assert.strictEqual(tab1.content, 'disk version after pull');
+    const undone1 = history.undo('t1', tab1.content);
+    assert.ok(undone1, 'undo after adoptDiskText must return previous state');
+    assert.strictEqual(undone1.text, 'local draft before reload');
+
+    // refreshTabFromDisk records atomic undo entry
+    assert.strictEqual(await ctx.__api.refreshTabFromDisk(tab2, tab2.path), 'refreshed');
+    assert.strictEqual(tab2.content, 'scrap before append\n+ appended line');
+    const undone2 = history.undo('t2', tab2.content);
+    assert.ok(undone2, 'undo after refreshTabFromDisk must return previous state');
+    assert.strictEqual(undone2.text, 'scrap before append');
   });
 
   console.log(`\ndisk_sync_test.js: ${passed} passed`);

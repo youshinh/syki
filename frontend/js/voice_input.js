@@ -53,7 +53,18 @@
       voiceRefineFailed: '推敲できなかったため、文字起こしをそのまま入れました: {error}',
       voiceEditFailed: '選択範囲を書き換えられなかったため、元のテキストに戻しました: {error}',
       voiceEditTooLong: '音声で書き換えられる選択範囲は {max} 文字までです。範囲を狭めてください',
-      voiceEditNeedsCloud: '文字を選択したまま話して書き換えるには、音声入力(リアルタイム)をクラウドにしてください。選択を外すと、そのまま音声入力できます'
+      voiceEditNeedsCloud: '文字を選択したまま話して書き換えるには、音声入力(リアルタイム)をクラウドにしてください。選択を外すと、そのまま音声入力できます',
+      voiceSetupCloudMissing: '音声入力にはクラウド API キーまたはローカル Whisper モデルの設定が必要です。',
+      voiceSetupLocalMissing: 'ローカル Whisper モデルがまだインストールされていません。',
+      voiceOpenSettings: '音声設定',
+      voiceMeetingPlaybackOnly: '再生音のみ',
+      voiceEngineLocalReady: '音声エンジン: Whisper ローカル（準備完了）',
+      voiceEngineCloudReady: '音声エンジン: クラウド',
+      voiceRescuePillRegion: '文字起こし失敗の復元操作',
+      voiceRescuePillTitle: '文字起こしに失敗しました',
+      voiceRescueRetry: '再試行',
+      voiceRescueKeep: '音声保存',
+      voiceRescueDiscard: '破棄'
     },
     en: {
       voiceMicDenied: 'Could not use the microphone',
@@ -77,7 +88,18 @@
       voiceRefineFailed: 'Could not tidy the text, so the transcript was inserted as spoken: {error}',
       voiceEditFailed: 'Could not rewrite the selection, so the original text was put back: {error}',
       voiceEditTooLong: 'Speak-to-edit works on selections of up to {max} characters. Select less text.',
-      voiceEditNeedsCloud: 'Speaking over a selection needs the cloud engine for realtime voice input. Clear the selection to dictate with the on-device engine.'
+      voiceEditNeedsCloud: 'Speaking over a selection needs the cloud engine for realtime voice input. Clear the selection to dictate with the on-device engine.',
+      voiceSetupCloudMissing: 'Voice input needs a cloud API key or a local Whisper model.',
+      voiceSetupLocalMissing: 'Local Whisper model is not installed yet.',
+      voiceOpenSettings: 'Voice Settings',
+      voiceMeetingPlaybackOnly: 'Playback only',
+      voiceEngineLocalReady: 'Speech engine: Whisper Local (Ready)',
+      voiceEngineCloudReady: 'Speech engine: Cloud',
+      voiceRescuePillRegion: 'Transcription recovery actions',
+      voiceRescuePillTitle: 'Transcription failed',
+      voiceRescueRetry: 'Retry',
+      voiceRescueKeep: 'Save audio',
+      voiceRescueDiscard: 'Discard'
     }
   };
 
@@ -306,6 +328,61 @@
     return requestConfigJSON(resolveVoiceConfig(rawConfig, opts));
   }
 
+  function isLocalBaseUrl(baseUrl) {
+    const host = apiHost(baseUrl);
+    return host === 'localhost' || host.startsWith('localhost:') || host === '127.0.0.1' || host.startsWith('127.0.0.1:') || host === '[::1]' || host.startsWith('[::1]:');
+  }
+
+  function hasCloudCredentials(cfg) {
+    if (!cfg) return false;
+    if (String(cfg.apiKey || '').trim().length > 0) return true;
+    return isLocalBaseUrl(cfg.baseUrl);
+  }
+
+  // Shared pre-flight speech readiness check used by VoiceInput.start, VoiceInput.startMeeting, and BarVoice.start.
+  // Calls backend.getSpeechStatus before opening any microphone or WASAPI device.
+  async function checkSpeechPreflight(cfg, backend) {
+    if (!backend || typeof backend.getSpeechStatus !== 'function') {
+      return { ready: true, skipped: true, engine: (cfg && cfg.engine) || 'gemini', status: null };
+    }
+    let status = null;
+    try {
+      const raw = await backend.getSpeechStatus(requestConfigJSON(cfg || {}, null));
+      status = typeof raw === 'string' ? JSON.parse(raw || '{}') : (raw || {});
+    } catch (e) {
+      status = null;
+    }
+    const localReady = !!(status && ((status.local && status.local.ready === true) || status.available === true));
+    const isLocal = !!(cfg && cfg.engine === 'whisper-local');
+    if (isLocal) {
+      if (localReady) {
+        return { ready: true, engine: 'whisper-local', localReady: true, status: status };
+      }
+      if (cfg && cfg.whisper && cfg.whisper.cloudFallback === true && hasCloudCredentials(cfg)) {
+        return { ready: true, engine: 'gemini', localReady: false, status: status };
+      }
+      return {
+        ready: false,
+        kind: 'local',
+        engine: 'whisper-local',
+        localReady: false,
+        reason: (status && status.local && status.local.reason) || '',
+        status: status
+      };
+    }
+    if (hasCloudCredentials(cfg)) {
+      return { ready: true, engine: (cfg && cfg.engine) || 'gemini', localReady: localReady, status: status };
+    }
+    return {
+      ready: false,
+      kind: 'cloud',
+      engine: (cfg && cfg.engine) || 'gemini',
+      localReady: localReady,
+      reason: '',
+      status: status
+    };
+  }
+
   function idFromReqId(reqId) {
     if (typeof reqId !== 'string') return null;
     const idx = reqId.lastIndexOf('_');
@@ -347,11 +424,42 @@
   const FAILURE_KEYS = ['voiceBarBusy', 'voiceMicBlocked', 'voiceMicNotFound', 'voiceMicBusy', 'voiceMicDenied', 'voiceMeetingFailed', 'voiceMeetingNoMic',
     'voiceTranscribeUnavailable', 'voiceTranscribeTimeout', 'voiceTranscribeFailed', 'voiceEditFailed', 'voiceRefineFailed', 'voiceCacheMissing', 'voiceKeepFailed', 'voiceDiscardFailed'];
 
-  function toast(bridge, key, params, durationMs) {
+  function toast(bridge, key, params, durationMs, extraOpts) {
     try {
       const text = tr(bridge, key, params);
-      if (bridge && typeof bridge.showMessage === 'function') bridge.showMessage(text, durationMs || 4000, FAILURE_KEYS.indexOf(key) >= 0 ? { important: true } : undefined);
+      if (bridge && typeof bridge.showMessage === 'function') {
+        const base = FAILURE_KEYS.indexOf(key) >= 0 ? { important: true } : {};
+        const opts = extraOpts ? Object.assign(base, extraOpts) : (Object.keys(base).length ? base : undefined);
+        bridge.showMessage(text, durationMs || 4000, opts);
+      }
     } catch (e) { /* ignore */ }
+  }
+
+  function voiceSettingsToastOpts(bridge) {
+    if (!bridge || typeof bridge.openVoiceSettings !== 'function') return undefined;
+    return {
+      action: {
+        label: tr(bridge, 'voiceOpenSettings'),
+        onClick: () => bridge.openVoiceSettings()
+      }
+    };
+  }
+
+  function notifySetupNeeded(bridge, preflight) {
+    if (!bridge) return;
+    const key = preflight && preflight.kind === 'local' ? 'voiceSetupLocalMissing' : 'voiceSetupCloudMissing';
+    const text = (preflight && preflight.reason) ? tr(bridge, key) : tr(bridge, key);
+    if (typeof bridge.showVoiceBanner === 'function') {
+      bridge.showVoiceBanner({
+        kind: 'setup',
+        text: text,
+        showInstallLocal: !(preflight && preflight.localReady),
+        showSettings: true,
+        showCheckAudio: false
+      });
+    } else {
+      toast(bridge, key, null, ERROR_TOAST_MS, voiceSettingsToastOpts(bridge));
+    }
   }
 
   // getUserMedia failure -> the i18n key that says what to do about it.
@@ -400,8 +508,11 @@
 
   let recording = false;
   let meetingMode = false; // the recording is made by the backend (mic + PC sound), not by a MediaRecorder here
+  let meetingNoMic = false; // true when meeting recording started with loopback only (no microphone)
   let stopping = false;
   let aborting = false;
+  let rescuePillEl = null;
+  let rescuePillId = null;
   let mediaStreamRef = null;
   let mediaRecorder = null;
   let audioCtx = null;
@@ -495,7 +606,8 @@
     if (tabId != null && bridge && typeof bridge.replaceAnchor === 'function') {
       bridge.replaceAnchor(tabId, buildTranscribingAnchor(id), buildRescueAnchor(id));
     }
-    toast(bridge, toastKey, null, ERROR_TOAST_MS);
+    showRescuePill(bridge, id, tabId, buildRescueAnchor(id));
+    toast(bridge, toastKey, null, ERROR_TOAST_MS, voiceSettingsToastOpts(bridge));
   }
 
   function armWatchdog(id, cfg) {
@@ -578,7 +690,11 @@
     indicatorHost = host;
     const set = (sel, text) => { const el = host.querySelector && host.querySelector(sel); if (el) el.textContent = text; };
     set('.rec-label', '');
-    set('.rec-mode', meetingMode ? tr(bridge, 'voiceMeetingTag') : '');
+    set('.rec-mode', meetingMode ? (meetingNoMic ? (tr(bridge, 'voiceMeetingTag') + ' (' + tr(bridge, 'voiceMeetingPlaybackOnly') + ')') : tr(bridge, 'voiceMeetingTag')) : '');
+    set('.rec-warn', (meetingMode && meetingNoMic) ? tr(bridge, 'voiceMeetingNoMic') : '');
+    if (host.classList && typeof host.classList.toggle === 'function') {
+      host.classList.toggle('is-warning', !!(meetingMode && meetingNoMic));
+    }
     const stopEl = host.querySelector && host.querySelector('.rec-stop');
     if (stopEl) {
       stopEl.title = tr(bridge, 'voiceStopTitle');
@@ -605,7 +721,7 @@
         });
       }
     }
-    host.title = tr(bridge, 'voiceStatusTitle');
+    host.title = (meetingMode && meetingNoMic) ? tr(bridge, 'voiceMeetingNoMic') : tr(bridge, 'voiceStatusTitle');
     if (host.setAttribute) host.setAttribute('aria-label', tr(bridge, 'voiceRecordingLabel') + ' - ' + tr(bridge, 'voiceStopLabel'));
     if (!host.recWired) {
       host.recWired = true;
@@ -661,7 +777,11 @@
     const escEl = indicatorEl.querySelector && indicatorEl.querySelector('.voice-esc');
     if (escEl) escEl.textContent = tr(bridge, 'voiceEscHint');
     const modeEl = indicatorEl.querySelector && indicatorEl.querySelector('.voice-mode');
-    if (modeEl) modeEl.textContent = meetingMode ? tr(bridge, 'voiceMeetingTag') : '';
+    if (modeEl) {
+      modeEl.textContent = meetingMode
+        ? (meetingNoMic ? (tr(bridge, 'voiceMeetingTag') + ' — ' + tr(bridge, 'voiceMeetingNoMic')) : tr(bridge, 'voiceMeetingTag'))
+        : '';
+    }
     const splitEl = indicatorEl.querySelector && indicatorEl.querySelector('.voice-split');
     if (splitEl) {
       splitEl.title = tr(bridge, 'voiceSplitTitle');
@@ -679,9 +799,94 @@
 
   function hideIndicator() {
     if (indicatorTimer) { global.clearInterval(indicatorTimer); indicatorTimer = null; }
-    if (indicatorHost) { indicatorHost.classList.add('hidden'); indicatorHost = null; }
+    if (indicatorHost) {
+      const warnEl = indicatorHost.querySelector && indicatorHost.querySelector('.rec-warn');
+      if (warnEl) warnEl.textContent = '';
+      if (indicatorHost.classList && typeof indicatorHost.classList.remove === 'function') {
+        indicatorHost.classList.remove('is-warning');
+      }
+      indicatorHost.classList.add('hidden');
+      indicatorHost = null;
+    }
     if (indicatorEl && indicatorEl.parentNode) indicatorEl.parentNode.removeChild(indicatorEl);
     indicatorEl = null;
+  }
+
+  function hideRescuePill(id) {
+    if (id && rescuePillId && id !== rescuePillId) return;
+    if (rescuePillEl && rescuePillEl.parentNode) {
+      rescuePillEl.parentNode.removeChild(rescuePillEl);
+    }
+    rescuePillEl = null;
+    rescuePillId = null;
+  }
+
+  function showRescuePill(bridge, id, tabId, rescueAnchor) {
+    const doc = global.document;
+    if (!doc || !doc.body || typeof doc.createElement !== 'function') return;
+    hideRescuePill();
+    const pill = doc.createElement('div');
+    pill.id = 'voice-rescue-pill';
+    pill.className = 'voice-rescue-pill';
+    if (pill.setAttribute) {
+      pill.setAttribute('role', 'region');
+      pill.setAttribute('aria-label', tr(bridge, 'voiceRescuePillRegion'));
+    }
+    const label = doc.createElement('span');
+    label.className = 'voice-rescue-pill-label';
+    label.textContent = tr(bridge, 'voiceRescuePillTitle');
+
+    const actions = doc.createElement('div');
+    actions.className = 'voice-rescue-pill-actions';
+
+    const makeBtn = (cls, text, onClick) => {
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = cls;
+      btn.textContent = text;
+      if (typeof btn.addEventListener === 'function') {
+        btn.addEventListener('click', (ev) => {
+          if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+          onClick();
+        });
+      }
+      return btn;
+    };
+
+    const btnRetry = makeBtn('btn-recovery-primary', tr(bridge, 'voiceRescueRetry'), () => {
+      hideRescuePill(id);
+      handleRescueAction({ action: 'retry', id: id }, rescueAnchor, tabId, bridge);
+    });
+    const btnKeep = makeBtn('btn-recovery-secondary', tr(bridge, 'voiceRescueKeep'), () => {
+      hideRescuePill(id);
+      handleRescueAction({ action: 'keep', id: id }, rescueAnchor, tabId, bridge);
+    });
+    const btnDiscard = makeBtn('btn-recovery-secondary', tr(bridge, 'voiceRescueDiscard'), () => {
+      hideRescuePill(id);
+      handleRescueAction({ action: 'discard', id: id }, rescueAnchor, tabId, bridge);
+    });
+    const btnSettings = makeBtn('btn-recovery-secondary', tr(bridge, 'voiceOpenSettings'), () => {
+      if (bridge && typeof bridge.openVoiceSettings === 'function') bridge.openVoiceSettings();
+    });
+    const btnClose = makeBtn('btn-recovery-close', '✕', () => {
+      hideRescuePill(id);
+    });
+    if (btnClose.setAttribute) btnClose.setAttribute('aria-label', tr(bridge, 'dialogClose'));
+
+    if (typeof actions.appendChild === 'function') {
+      actions.appendChild(btnRetry);
+      actions.appendChild(btnKeep);
+      actions.appendChild(btnDiscard);
+      actions.appendChild(btnSettings);
+      actions.appendChild(btnClose);
+    }
+    if (typeof pill.appendChild === 'function') {
+      pill.appendChild(label);
+      pill.appendChild(actions);
+    }
+    doc.body.appendChild(pill);
+    rescuePillEl = pill;
+    rescuePillId = id;
   }
 
   // ---- recording lifecycle --------------------------------------------------------------------
@@ -749,6 +954,12 @@
       return;
     }
     const backend = global.backend;
+    const cfgBatch = resolveVoiceConfig(bridge.getConfig ? bridge.getConfig() : {}, { profile: 'batch', timeout: MEETING_REQUEST_TIMEOUT_SEC });
+    const preflight = await checkSpeechPreflight(cfgBatch, backend);
+    if (!preflight.ready) {
+      notifySetupNeeded(bridge, preflight);
+      return;
+    }
     const id = genId();
     starting = true;
     toast(bridge, 'voiceStarting', null, STARTING_TOAST_MS);
@@ -758,7 +969,17 @@
       info = typeof res === 'string' ? JSON.parse(res || '{}') : (res || {});
     } catch (e) {
       starting = false;
-      toast(bridge, 'voiceMeetingFailed', { error: String((e && e.message) || e || '') }, ERROR_TOAST_MS);
+      const errText = String((e && e.message) || e || '');
+      toast(bridge, 'voiceMeetingFailed', { error: errText }, ERROR_TOAST_MS);
+      if (typeof bridge.showVoiceBanner === 'function') {
+        bridge.showVoiceBanner({
+          kind: 'meeting-error',
+          text: tr(bridge, 'voiceMeetingFailed', { error: errText }),
+          showCheckAudio: true,
+          showSettings: true,
+          showInstallLocal: false
+        });
+      }
       return;
     }
     starting = false;
@@ -775,6 +996,7 @@
     rememberJob(id, { refine: false, line: '', selection: '', meeting: true });
     recording = true;
     meetingMode = true;
+    meetingNoMic = !!(info && info.microphone === false);
     stopping = false;
     aborting = false;
     currentId = id;
@@ -784,7 +1006,21 @@
     notifyState();
     announceVoice(bridge, 'voiceAnnounceMeetingStart');
     try { if (typeof bridge.showMessage === 'function') bridge.showMessage('', 1); } catch (e) { /* ignore */ }
-    if (info && info.microphone === false) toast(bridge, 'voiceMeetingNoMic', null, ERROR_TOAST_MS);
+    if (meetingNoMic) {
+      if (typeof bridge.showVoiceBanner === 'function') {
+        const meta = cfgBatch.engine === 'whisper-local' ? tr(bridge, 'voiceEngineLocalReady') : tr(bridge, 'voiceEngineCloudReady');
+        bridge.showVoiceBanner({
+          kind: 'meeting-no-mic',
+          text: tr(bridge, 'voiceMeetingNoMic'),
+          meta: meta,
+          showCheckAudio: true,
+          showSettings: true,
+          showInstallLocal: false
+        });
+      }
+    } else if (typeof bridge.hideVoiceBanner === 'function') {
+      bridge.hideVoiceBanner();
+    }
   }
 
   // The recording is over: hand it to the backend, which stops the devices, transcribes the pieces and answers through
@@ -796,8 +1032,10 @@
     const anchorText = currentAnchor;
     recording = false;
     meetingMode = false;
+    meetingNoMic = false;
     stopping = false;
     hideIndicator();
+    if (bridge && typeof bridge.hideVoiceBanner === 'function') bridge.hideVoiceBanner('meeting-no-mic');
     notifyState();
     announceVoice(bridge, 'voiceAnnounceStop');
     if (!id) return;
@@ -884,6 +1122,13 @@
       toast(bridge, 'voiceEditTooLong', { max: MAX_EDIT_SELECTION }, ERROR_TOAST_MS);
       return;
     }
+
+    const preflight = await checkSpeechPreflight(cfgNow, global.backend);
+    if (!preflight.ready) {
+      notifySetupNeeded(bridge, preflight);
+      return;
+    }
+    if (typeof bridge.hideVoiceBanner === 'function') bridge.hideVoiceBanner('setup');
 
     // Something must show on screen the moment the shortcut / button is used, so the user can tell
     // the press arrived even when the microphone takes a while (or a permission prompt is up).
@@ -1170,8 +1415,10 @@
       try { if (global.backend && global.backend.abortMeetingRecording) global.backend.abortMeetingRecording('voice_' + id); } catch (e) { /* ignore */ }
       recording = false;
       meetingMode = false;
+      meetingNoMic = false;
       stopping = false;
       hideIndicator();
+      if (bridge && typeof bridge.hideVoiceBanner === 'function') bridge.hideVoiceBanner('meeting-no-mic');
       notifyState();
       announceVoice(bridge, 'voiceAnnounceAbort');
       if (anchorText) removeMarker(bridge, tabId, anchorText, id);
@@ -1293,7 +1540,8 @@
         }
         jobs.delete(id);
         dropInflight(id);
-        toast(bridge, 'voiceTranscribeFailed', { error: err }, ERROR_TOAST_MS * 2);
+        hideRescuePill(id);
+        toast(bridge, 'voiceTranscribeFailed', { error: err }, ERROR_TOAST_MS * 2, voiceSettingsToastOpts(bridge));
         return;
       }
       const nextAnchor = partial ? (partial + '\n\n' + rescueAnchor) : rescueAnchor;
@@ -1307,7 +1555,8 @@
         clearInflightTimer(entry); // it could not: keep the copy in memory so [Retry] (再試行) still has something to send
         entry.timedOut = true;
       }
-      toast(bridge, 'voiceTranscribeFailed', { error: err }, (failedJob && failedJob.meeting) ? ERROR_TOAST_MS * 2 : undefined);
+      showRescuePill(bridge, id, tabId, rescueAnchor);
+      toast(bridge, 'voiceTranscribeFailed', { error: err }, (failedJob && failedJob.meeting) ? ERROR_TOAST_MS * 2 : undefined, voiceSettingsToastOpts(bridge));
     } else {
       // A plain dictation whose second stage failed keeps the transcript. A spoken rewrite has nothing
       // useful to insert then (the transcript is an instruction), so the selection is put back.
@@ -1320,6 +1569,7 @@
       jobs.delete(id);
       dropInflight(id);
       clearCacheEntry(id);
+      hideRescuePill(id);
       if (refineErr) toast(bridge, editFailed ? 'voiceEditFailed' : 'voiceRefineFailed', { error: refineErr }, ERROR_TOAST_MS);
     }
   };
@@ -1327,6 +1577,7 @@
   async function handleRescueAction(found, anchorText, tabId, bridge) {
     const id = found.id;
     if (!id) { toast(bridge, 'voiceCacheMissing'); return; }
+    hideRescuePill(id);
 
     if (found.action === 'retry') {
       const cachePath = getCachePath(id);
@@ -1485,7 +1736,8 @@
     // what the bars' voice button (js/bar_voice.js) shares with the dictation: one config, one request shape, one set of mic errors
     helpers: {
       resolveVoiceConfig: resolveVoiceConfig, requestConfigJSON: requestConfigJSON, chooseMimeType: chooseMimeType,
-      micErrorKey: micErrorKey, watchdogMs: watchdogMs, RMS_THRESHOLD: RMS_THRESHOLD
+      micErrorKey: micErrorKey, watchdogMs: watchdogMs, RMS_THRESHOLD: RMS_THRESHOLD,
+      checkSpeechPreflight: checkSpeechPreflight, hasCloudCredentials: hasCloudCredentials
     },
     handleEditorClick: handleEditorClick,
     handleKeydown: handleKeydown
@@ -1507,6 +1759,8 @@
       MAX_EDIT_SELECTION: MAX_EDIT_SELECTION,
       requestConfigJSON: requestConfigJSON,
       configJSON: configJSON,
+      checkSpeechPreflight: checkSpeechPreflight,
+      hasCloudCredentials: hasCloudCredentials,
       onStateChange: onStateChange,
       notifyState: notifyState,
       micErrorKey: micErrorKey,

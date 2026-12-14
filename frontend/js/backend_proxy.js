@@ -53,6 +53,7 @@
     'createNoteInFolder',
     'exportPlainTextAs',
     'resolveDroppedFile',
+    'resolveDroppedFilePaths',
     'watchActiveFile',
     'unwatchActiveFile',
     'openExternal',
@@ -512,8 +513,12 @@
       if (!webview || typeof webview.postMessage !== 'function') {
         return Promise.reject(new Error('WebView2 postMessage bridge unavailable'));
       }
-      const id = String(nextSeq++);
       const params = args.length === 0 ? {} : Array.prototype.slice.call(args);
+      return sendRpc(method, (id) => webview.postMessage({ id, method, params }));
+    }
+
+    function sendRpc(method, dispatchFn) {
+      const id = String(nextSeq++);
       return new Promise((resolve, reject) => {
         const entry = { resolve, reject, timer: null };
         if (timeoutMs > 0) {
@@ -525,7 +530,7 @@
         }
         pending.set(id, entry);
         try {
-          webview.postMessage({ id, method, params });
+          dispatchFn(id);
         } catch (err) {
           pending.delete(id);
           if (entry.timer) clearTimeout(entry.timer);
@@ -579,6 +584,21 @@
         return callMethod(method, arguments);
       };
     }
+
+    proxy.resolveDroppedFilePaths = function (files) {
+      if (disposed) return Promise.reject(new Error('backend proxy disposed'));
+      const list = files ? Array.from(files) : [];
+      if (list.length === 0) return Promise.resolve([]);
+      if (!webview || typeof webview.postMessageWithAdditionalObjects !== 'function') {
+        return Promise.resolve([]);
+      }
+      return sendRpc('resolveDroppedFilePaths', (id) => {
+        webview.postMessageWithAdditionalObjects(
+          { id, method: 'resolveDroppedFilePaths', params: [] },
+          list
+        );
+      });
+    };
 
     return proxy;
   }

@@ -395,7 +395,7 @@
       if (deps.updateCheckAtStartup) setChecked('cfg-check-updates', deps.updateCheckAtStartup());
       if (deps.renderCloudConsentRow) deps.renderCloudConsentRow();
 
-      setVal('cfg-scrap-dir', (config.scraps && config.scraps.scrapDir) || config.scrap_dir || '~/Documents/syki-sok/scraps');
+      setVal('cfg-scrap-dir', (config.scraps && config.scraps.scrapDir) || '~/Documents/syki-sok/scraps');
 
       const shortcutsFilterEl = byId('cfg-shortcuts-filter');
       if (shortcutsFilterEl && shortcutsFilterEl.value) {

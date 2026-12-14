@@ -418,6 +418,10 @@ body.zen-mode #secondary-pane-header:not(:focus-within):not([data-pin]) {
     color: CanvasText;
   }
 
+  .chrome-overflow-popover .menu-divider {
+    background: CanvasText;
+  }
+
   /* A pressed toggle, the chosen chip, the mode you are in: a ring in the highlight colour, inside the control. (Not the swap of the highlight
      fill and its text: a chip has children with a fill of their own, which forced colours make the window colour, and the text the swap
      gives them is then the colour of that fill.) */
@@ -629,17 +633,17 @@ body[data-view="side"] #secondary-pane.pane-focused::before {
 #status-bar .status-left,
 #status-bar .status-center,
 #status-bar .editor-exit-hint,
-#status-bar .clickable-badge:not(.status-ai-unset):not(.status-ai-error):not(.status-autosave-failed) {
+#status-bar .clickable-badge:not(.status-ai-unset):not(.status-ai-error):not(.status-autosave-failed):not(.status-autosave-conflict) {
   color: var(--text-on-statusbar);
   font-weight: 400;
 }
 
-#status-bar .clickable-badge:not(#stat-high-contrast):not(.status-autosave-failed)::before {
+#status-bar .clickable-badge:not(#stat-high-contrast):not(.status-autosave-failed):not(.status-autosave-conflict)::before {
   border-color: var(--hair);
 }
 
-#status-bar .clickable-badge:not(.status-ai-unset):not(.status-ai-error):not(.status-autosave-failed):hover,
-#status-bar .clickable-badge:not(.status-ai-unset):not(.status-ai-error):not(.status-autosave-failed):focus-visible {
+#status-bar .clickable-badge:not(.status-ai-unset):not(.status-ai-error):not(.status-autosave-failed):not(.status-autosave-conflict):hover,
+#status-bar .clickable-badge:not(.status-ai-unset):not(.status-ai-error):not(.status-autosave-failed):not(.status-autosave-conflict):focus-visible {
   color: var(--text-on-statusbar);
 }
 
@@ -697,7 +701,9 @@ body.high-contrast #header-overflow-menu {
   color: var(--text-main);
 }
 
-body.high-contrast #header-overflow-menu .overflow-menu-item {
+body.high-contrast #header-overflow-menu .overflow-menu-item,
+body.high-contrast #header-overflow-menu .overflow-menu-section-label,
+body.high-contrast #header-overflow-menu .overflow-menu-shortcut {
   color: var(--text-main);
 }
 
@@ -713,7 +719,7 @@ body.high-contrast #workspace .secondary-editor-pane .line-numbers {
 body.high-contrast #status-bar .status-left,
 body.high-contrast #status-bar .status-center,
 body.high-contrast #status-bar .editor-exit-hint,
-body.high-contrast #status-bar .clickable-badge:not(.status-ai-unset):not(.status-ai-error):not(.status-autosave-failed) {
+body.high-contrast #status-bar .clickable-badge:not(.status-ai-unset):not(.status-ai-error):not(.status-autosave-failed):not(.status-autosave-conflict) {
   color: var(--text-on-statusbar);
   opacity: 1;
 }
@@ -761,7 +767,9 @@ body.high-contrast .btn-primary:hover {
     color: var(--text-main);
   }
 
-  #header-overflow-menu .overflow-menu-item {
+  #header-overflow-menu .overflow-menu-item,
+  #header-overflow-menu .overflow-menu-section-label,
+  #header-overflow-menu .overflow-menu-shortcut {
     color: var(--text-main);
   }
 
@@ -777,7 +785,7 @@ body.high-contrast .btn-primary:hover {
   #status-bar .status-left,
   #status-bar .status-center,
   #status-bar .editor-exit-hint,
-  #status-bar .clickable-badge:not(.status-ai-unset):not(.status-ai-error):not(.status-autosave-failed) {
+  #status-bar .clickable-badge:not(.status-ai-unset):not(.status-ai-error):not(.status-autosave-failed):not(.status-autosave-conflict) {
     color: var(--text-on-statusbar);
     opacity: 1;
   }

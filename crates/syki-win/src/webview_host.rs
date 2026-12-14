@@ -15,9 +15,11 @@ use syki_core::rpc::{RpcEvent, RpcRequest, RpcResponse};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2Controller,
     ICoreWebView2Controller2, ICoreWebView2Environment, ICoreWebView2EnvironmentOptions,
-    ICoreWebView2Settings3, ICoreWebView2_19, ICoreWebView2_3, COREWEBVIEW2_COLOR,
-    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
-    COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+    ICoreWebView2File, ICoreWebView2Settings3, ICoreWebView2WebMessageReceivedEventArgs,
+    ICoreWebView2WebMessageReceivedEventArgs2, ICoreWebView2_19, ICoreWebView2_3,
+    COREWEBVIEW2_COLOR, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
 };
 use webview2_com::{
     CallDevToolsProtocolMethodCompletedHandler, CoTaskMemPWSTR,
@@ -373,6 +375,43 @@ fn invalid_rpc_request_json(err: &serde_json::Error) -> String {
     let resp = RpcResponse::err("", format!("invalid rpc request: {err}"));
     serde_json::to_string(&resp)
         .unwrap_or_else(|_| "{\"id\":\"\",\"ok\":false,\"error\":\"invalid\"}".into())
+}
+
+fn extract_additional_file_paths(args: &ICoreWebView2WebMessageReceivedEventArgs) -> Vec<String> {
+    let Ok(args2) = args.cast::<ICoreWebView2WebMessageReceivedEventArgs2>() else {
+        return Vec::new();
+    };
+    let Ok(collection) = (unsafe { args2.AdditionalObjects() }) else {
+        return Vec::new();
+    };
+    let mut count: u32 = 0;
+    if unsafe { collection.Count(&mut count) }.is_err() || count == 0 {
+        return Vec::new();
+    }
+    let mut paths = Vec::with_capacity(count as usize);
+    for i in 0..count {
+        let path = unsafe { collection.GetValueAtIndex(i) }
+            .ok()
+            .and_then(|obj| obj.cast::<ICoreWebView2File>().ok())
+            .and_then(|file| {
+                let mut pwstr = PWSTR::null();
+                unsafe { file.Path(&mut pwstr) }.ok()?;
+                Some(CoTaskMemPWSTR::from(pwstr).to_string())
+            })
+            .unwrap_or_default();
+        paths.push(path);
+    }
+    paths
+}
+
+fn inject_resolved_dropped_paths(raw_json: &str, paths: &[String]) -> Option<String> {
+    let mut v: serde_json::Value = serde_json::from_str(raw_json).ok()?;
+    let obj = v.as_object_mut()?;
+    if obj.get("method").and_then(|m| m.as_str()) != Some("resolveDroppedFilePaths") {
+        return None;
+    }
+    obj.insert("params".to_string(), serde_json::json!([paths]));
+    serde_json::to_string(&v).ok()
 }
 
 /// Parses an inbound JSON RPC request and serializes the [`RpcResponse`].
@@ -1083,6 +1122,13 @@ fn attach_webview_controller(
                                 );
                                 return Ok(());
                             }
+                        }
+                    }
+                    if raw_json.contains("\"resolveDroppedFilePaths\"") {
+                        let paths = extract_additional_file_paths(&args);
+                        if let Some(rewritten) = inject_resolved_dropped_paths(&raw_json, &paths) {
+                            rpc_pool.submit_raw(&rewritten);
+                            return Ok(());
                         }
                     }
                     rpc_pool.submit_raw(&raw_json);
@@ -2380,6 +2426,121 @@ mod tests {
     }
 
     #[test]
+    fn search_and_plugin_blocking_rpcs_do_not_stall_fast_interactive_rpcs() {
+        let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let (notify_tx, notify_rx) = mpsc::channel::<()>();
+        let notify_tx = Mutex::new(notify_tx);
+        let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            let _ = notify_tx.lock().unwrap_or_else(|e| e.into_inner()).send(());
+        });
+
+        let enter_barrier = Arc::new(std::sync::Barrier::new(BLOCKING_RPC_WORKERS + 1));
+        let release_barrier = Arc::new(std::sync::Barrier::new(BLOCKING_RPC_WORKERS + 1));
+        let enter_for_handler = Arc::clone(&enter_barrier);
+        let release_for_handler = Arc::clone(&release_barrier);
+
+        let handler: Arc<dyn Fn(&RpcRequest) -> RpcResponse + Send + Sync> =
+            Arc::new(move |req: &RpcRequest| {
+                if matches!(
+                    req.method.as_str(),
+                    "searchScraps" | "scrapFilterOptions" | "semanticStatus" | "evaluatePluginLoad"
+                ) {
+                    enter_for_handler.wait();
+                    release_for_handler.wait();
+                    RpcResponse::ok(
+                        &req.id,
+                        serde_json::json!({ "method": req.method, "lane": "blocking" }),
+                    )
+                } else {
+                    RpcResponse::ok(
+                        &req.id,
+                        serde_json::json!({ "method": req.method, "lane": "fast" }),
+                    )
+                }
+            });
+
+        let pool = RpcWorkerPool::new(
+            handler,
+            Arc::new(classify_rpc_lane),
+            Arc::clone(&event_queue),
+            notify,
+        );
+
+        let disk_heavy_methods = [
+            "searchScraps",
+            "scrapFilterOptions",
+            "semanticStatus",
+            "evaluatePluginLoad",
+        ];
+        for (idx, method) in disk_heavy_methods.iter().enumerate() {
+            pool.submit_raw(&format!(
+                r#"{{"id":"disk-{idx}","method":"{method}","params":{{}}}}"#
+            ));
+        }
+
+        // Wait until all 4 disk-heavy RPCs are actively held inside the handler.
+        enter_barrier.wait();
+        assert!(
+            pool.has_blocking_pool(),
+            "search and plugin RPCs must initialize and run on the blocking worker pool"
+        );
+
+        for (id, method) in [
+            ("fast-pty", "ptyWrite"),
+            ("fast-read", "readFileByPath"),
+            ("fast-ver", "getAppVersion"),
+        ] {
+            let start = std::time::Instant::now();
+            pool.submit_raw(&format!(
+                r#"{{"id":"{id}","method":"{method}","params":{{}}}}"#
+            ));
+            notify_rx
+                .recv_timeout(std::time::Duration::from_millis(50))
+                .unwrap_or_else(|_| {
+                    panic!(
+                        "{method} must complete within 50 ms while all 4 search/plugin RPCs hold blocking workers"
+                    )
+                });
+            let elapsed = start.elapsed();
+            assert!(
+                elapsed < std::time::Duration::from_millis(50),
+                "expected {method} to complete in < 50 ms, took {elapsed:?}"
+            );
+
+            let raw_reply = event_queue
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("fast interactive response queued");
+            let resp: RpcResponse =
+                serde_json::from_str(&raw_reply).expect("valid RpcResponse envelope");
+            assert!(resp.ok, "expected ok=true for {method}");
+            assert_eq!(resp.id, id);
+            assert!(resp.error.is_none());
+            assert_eq!(
+                resp.result,
+                Some(serde_json::json!({ "method": method, "lane": "fast" }))
+            );
+        }
+
+        // Release the 4 disk-heavy RPCs and verify all 4 complete cleanly.
+        release_barrier.wait();
+        for _ in 0..BLOCKING_RPC_WORKERS {
+            notify_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("disk-heavy blocking RPC should finish after barrier release");
+        }
+        let drained: Vec<String> = event_queue.lock().unwrap().drain(..).collect();
+        assert_eq!(drained.len(), BLOCKING_RPC_WORKERS);
+        for raw in drained {
+            let resp: RpcResponse =
+                serde_json::from_str(&raw).expect("valid blocking RpcResponse envelope");
+            assert!(resp.ok);
+            assert!(resp.id.starts_with("disk-"));
+        }
+    }
+
+    #[test]
     fn event_pump_coalesces_wakeups_bounds_batches_and_preserves_fifo() {
         use std::sync::atomic::AtomicUsize;
 
@@ -2627,5 +2788,28 @@ mod tests {
             after_max_handler < before_max_handler,
             "expected bounded handler ({after_max_handler:?}) < unbounded handler ({before_max_handler:?})"
         );
+    }
+
+    #[test]
+    fn inject_resolved_dropped_paths_rewrites_matching_method_only() {
+        let paths = vec![r"C:\outside\note.md".to_string(), String::new()];
+        let rewritten = inject_resolved_dropped_paths(
+            r#"{"id":"7","method":"resolveDroppedFilePaths","params":[]}"#,
+            &paths,
+        )
+        .expect("should rewrite resolveDroppedFilePaths");
+        let parsed: serde_json::Value = serde_json::from_str(&rewritten).expect("valid json");
+        assert_eq!(parsed["id"], "7");
+        assert_eq!(parsed["method"], "resolveDroppedFilePaths");
+        assert_eq!(
+            parsed["params"],
+            serde_json::json!([[r"C:\outside\note.md", ""]])
+        );
+
+        assert!(inject_resolved_dropped_paths(
+            r#"{"id":"8","method":"readFileByPath","params":["a.md"]}"#,
+            &paths,
+        )
+        .is_none());
     }
 }

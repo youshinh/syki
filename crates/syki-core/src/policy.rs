@@ -666,15 +666,6 @@ impl PolicyDecisionEngine {
         Ok(format_sha256_digest(&hasher.finalize()))
     }
 
-    pub fn evaluate_plugin_load(
-        &mut self,
-        plugin_id: &str,
-        content_bytes: &[u8],
-    ) -> PolicyDecision {
-        let actual_hash = Self::sha256_hex(content_bytes);
-        self.evaluate_plugin_load_digest(plugin_id, &actual_hash)
-    }
-
     pub fn evaluate_plugin_load_digest(
         &mut self,
         plugin_id: &str,
@@ -738,15 +729,6 @@ impl PolicyDecisionEngine {
                 )
             }
         }
-    }
-
-    pub fn evaluate_plugin_reload(
-        &mut self,
-        plugin_id: &str,
-        content_bytes: &[u8],
-    ) -> PolicyDecision {
-        let actual_hash = Self::sha256_hex(content_bytes);
-        self.evaluate_plugin_reload_digest(plugin_id, &actual_hash)
     }
 
     pub fn evaluate_plugin_reload_digest(
@@ -1090,10 +1072,6 @@ impl PolicyDecisionEngine {
         }
     }
 
-    pub fn approve_plugin(&mut self, plugin_id: &str, sha256_hex: &str) {
-        self.approve_plugin_with_permissions(plugin_id, sha256_hex, &[]);
-    }
-
     pub fn approve_plugin_with_permissions(
         &mut self,
         plugin_id: &str,
@@ -1322,11 +1300,12 @@ mod tests {
     fn untrusted_plugin_asks_on_load_and_denies_on_reload() {
         let mut engine = PolicyDecisionEngine::new(TrustRegistry::default());
         let code = b"console.log('hello');";
+        let code_hash = PolicyDecisionEngine::sha256_hex(code);
 
-        let load = engine.evaluate_plugin_load("demo.plugin", code);
+        let load = engine.evaluate_plugin_load_digest("demo.plugin", &code_hash);
         assert_eq!(load.verdict, PolicyVerdict::Ask);
 
-        let reload = engine.evaluate_plugin_reload("demo.plugin", code);
+        let reload = engine.evaluate_plugin_reload_digest("demo.plugin", &code_hash);
         assert_eq!(reload.verdict, PolicyVerdict::Deny);
 
         // Dev mode cannot be enabled before initial trust.
@@ -1340,43 +1319,58 @@ mod tests {
         let v1 = b"export const v = 1;";
         let v2 = b"export const v = 2;";
         let v1_hash = PolicyDecisionEngine::sha256_hex(v1);
+        let v2_hash = PolicyDecisionEngine::sha256_hex(v2);
 
-        engine.approve_plugin("demo.plugin", &v1_hash);
+        engine.approve_plugin_with_permissions("demo.plugin", &v1_hash, &[]);
 
         assert_eq!(
-            engine.evaluate_plugin_load("demo.plugin", v1).verdict,
+            engine
+                .evaluate_plugin_load_digest("demo.plugin", &v1_hash)
+                .verdict,
             PolicyVerdict::Allow
         );
         assert_eq!(
-            engine.evaluate_plugin_reload("demo.plugin", v1).verdict,
+            engine
+                .evaluate_plugin_reload_digest("demo.plugin", &v1_hash)
+                .verdict,
             PolicyVerdict::Allow
         );
 
         // Hash changed without dev mode -> Ask on both load and reload.
         assert_eq!(
-            engine.evaluate_plugin_load("demo.plugin", v2).verdict,
+            engine
+                .evaluate_plugin_load_digest("demo.plugin", &v2_hash)
+                .verdict,
             PolicyVerdict::Ask
         );
         assert_eq!(
-            engine.evaluate_plugin_reload("demo.plugin", v2).verdict,
+            engine
+                .evaluate_plugin_reload_digest("demo.plugin", &v2_hash)
+                .verdict,
             PolicyVerdict::Ask
         );
 
         // Enable dev mode after initial trust -> Allow on hash change.
         assert!(engine.set_dev_mode("demo.plugin", true));
         assert_eq!(
-            engine.evaluate_plugin_load("demo.plugin", v2).verdict,
+            engine
+                .evaluate_plugin_load_digest("demo.plugin", &v2_hash)
+                .verdict,
             PolicyVerdict::Allow
         );
         assert_eq!(
-            engine.evaluate_plugin_reload("demo.plugin", v2).verdict,
+            engine
+                .evaluate_plugin_reload_digest("demo.plugin", &v2_hash)
+                .verdict,
             PolicyVerdict::Allow
         );
 
         // Disabling dev mode reverts hash-change reload to Ask.
         assert!(engine.set_dev_mode("demo.plugin", false));
         assert_eq!(
-            engine.evaluate_plugin_reload("demo.plugin", v2).verdict,
+            engine
+                .evaluate_plugin_reload_digest("demo.plugin", &v2_hash)
+                .verdict,
             PolicyVerdict::Ask
         );
     }
@@ -1504,7 +1498,7 @@ mod tests {
 
         // Trusted but not exposed -> still Deny
         let hash = PolicyDecisionEngine::sha256_hex(b"ok");
-        engine.approve_plugin("p1", &hash);
+        engine.approve_plugin_with_permissions("p1", &hash, &[]);
         assert_eq!(
             engine.evaluate_rpc_plugin_run("p1", "cmd", false).verdict,
             PolicyVerdict::Deny
@@ -1603,7 +1597,7 @@ mod tests {
             .is_empty());
 
         // Evaluating load with modified bytes asks for re-approval and invalidates stored grants.
-        let decision = engine.evaluate_plugin_load("p1", v2);
+        let decision = engine.evaluate_plugin_load_digest("p1", &v2_hash);
         assert_eq!(decision.verdict, PolicyVerdict::Ask);
         assert!(engine.granted_permissions("p1").is_empty());
         assert!(engine
