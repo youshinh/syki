@@ -109,7 +109,7 @@ const MR = require('./model_router.js');
   assert.equal(pPii.target, 'thinking');
   assert.equal(pPii.piiMode, 'layer2_filter');
 
-  // 8. Uninstalled syki-lite & syki-filter: graceful fallback
+  // 8. Uninstalled syki-lite & syki-filter: fail-closed Layer 2 on cloud, skip_local on local
   const noLiteNoFilter = { decisionInstalled: true, liteInstalled: false, filterInstalled: false };
   let limitedChoices = [];
   const pNoLite = await MR.resolveRoutePlanAsync({
@@ -126,7 +126,16 @@ const MR = require('./model_router.js');
   assert.ok(!limitedChoices.includes('standard_pii'));
   assert.equal(pNoLite.useLocalLite, false);
   assert.equal(pNoLite.target, 'standard');
-  assert.equal(pNoLite.piiMode, 'layer1_only');
+  assert.equal(pNoLite.piiMode, 'layer2_filter');
+
+  const pLocalNoFilter = await MR.resolveRoutePlanAsync({
+    inputText: 'hello',
+    config: cfgBase,
+    capabilities: noLiteNoFilter,
+    isCloud: false,
+    decisionFn: async () => ({ choiceId: 'standard', ok: true })
+  });
+  assert.equal(pLocalNoFilter.piiMode, 'skip_local');
 
   // 9. Uninstalled syki-decision (or failure): fail-closed PII when filter is installed
   const pNoDec = await MR.resolveRoutePlanAsync({

@@ -7124,10 +7124,7 @@
     if (settings && settings.enabled === false) {
       return { prompt: raw, mappings: null, cancelled: false, piiSummary: null };
     }
-    const skipLayer2 = Boolean(llmCfg && llmCfg._piiMode === 'layer1_only');
-    const l2 = skipLayer2
-      ? { spans: [], error: null, ran: false }
-      : await extractLayer2PiiSpansAsync(raw, enabledCategories);
+    const l2 = await extractLayer2PiiSpansAsync(raw, enabledCategories);
     if (l2 && l2.error) {
       // Fail-Closed: block cloud transmission if on-device privacy detector errored
       const suppressToast = Boolean(opts && opts.suppressFailClosedToast);
