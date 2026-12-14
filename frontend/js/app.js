@@ -21992,8 +21992,6 @@ OUTPUT FORMAT:
   // Session Management (Unsaved documents & Tabs Persistence)
   let sessionSaveTimer = null;
   const SESSION_FORMAT_VERSION = 2;
-  // Per-tab JSON fragment cache used by legacy getSessionDataJson fallback.
-  const sessionTabFragmentCache = new WeakMap();
   // Per-tab content revision tracker: O(1) reference comparison on persistedContent(t)
   // bumps contentRev only when the tab's persisted content actually changes.
   const tabContentTracker = new WeakMap();
@@ -22180,103 +22178,6 @@ OUTPUT FORMAT:
     return localJson;
   }
 
-  function getSessionData() {
-    syncActiveEditorsIntoTabs();
-    return {
-      activeTabId: activeTabId,
-      tabCounter: tabCounter,
-      isSplitMode: !!isSplitMode,
-      secondaryTabId: secondaryTabId || null,
-      secondaryViewMode: secondaryViewMode || 'editor',
-      activePane: activePane || 'primary',
-      isPreviewMode: !!isPreviewMode,
-      closedTabs: closedTabs,
-      recentFiles: recentFiles,
-      tabs: tabs.map(t => ({
-        id: t.id,
-        title: t.title,
-        path: t.path,
-        content: persistedContent(t),
-        isDirty: t.isDirty,
-        encoding: t.encoding,
-        cursorPos: t.cursorPos,
-        diskSig: t.diskSig,
-        eol: t.eol
-      }))
-    };
-  }
-
-  // JSON fragment for one tab's session entry (same shape/key order as the object
-  // literal in getSessionData's tabs.map above), reusing the previous serialization
-  // when id/title/path/content/isDirty/encoding/cursorPos are all unchanged. An
-  // unchanged `content` compares equal by reference in O(1); a changed-but-equal
-  // string still costs an O(n) comparison here, but that is cheaper than the
-  // O(n) escaping scan JSON.stringify would do anyway, so this is never a loss.
-  function sessionTabFragment(t) {
-    // what belongs on disk: a request still waiting for its answer has not changed the person's note (see persistedContent)
-    const content = persistedContent(t);
-    const cached = sessionTabFragmentCache.get(t);
-    if (
-      cached &&
-      cached.id === t.id &&
-      cached.title === t.title &&
-      cached.path === t.path &&
-      cached.content === content &&
-      cached.isDirty === t.isDirty &&
-      cached.encoding === t.encoding &&
-      cached.cursorPos === t.cursorPos &&
-      cached.diskSig === t.diskSig &&
-      cached.eol === t.eol
-    ) {
-      return cached.json;
-    }
-    const json = JSON.stringify({
-      id: t.id,
-      title: t.title,
-      path: t.path,
-      content: content,
-      isDirty: t.isDirty,
-      encoding: t.encoding,
-      cursorPos: t.cursorPos,
-      diskSig: t.diskSig,
-      eol: t.eol
-    });
-    sessionTabFragmentCache.set(t, {
-      id: t.id,
-      title: t.title,
-      path: t.path,
-      content: content,
-      isDirty: t.isDirty,
-      encoding: t.encoding,
-      cursorPos: t.cursorPos,
-      diskSig: t.diskSig,
-      eol: t.eol,
-      json: json
-    });
-    return json;
-  }
-
-  // Byte-identical to JSON.stringify(getSessionData()), built by splicing per-tab
-  // fragments (see sessionTabFragment) into the small "head" object's JSON instead
-  // of re-stringifying every open tab's full content on every save.
-  function getSessionDataJson() {
-    syncActiveEditorsIntoTabs();
-    const head = JSON.stringify({
-      activeTabId: activeTabId,
-      tabCounter: tabCounter,
-      isSplitMode: !!isSplitMode,
-      secondaryTabId: secondaryTabId || null,
-      secondaryViewMode: secondaryViewMode || 'editor',
-      activePane: activePane || 'primary',
-      isPreviewMode: !!isPreviewMode,
-      closedTabs: closedTabs,
-      recentFiles: recentFiles
-    });
-    const tabsJson = '[' + tabs.map(sessionTabFragment).join(',') + ']';
-    if (head === '{}') return '{"tabs":' + tabsJson + '}';
-    return head.slice(0, -1) + ',"tabs":' + tabsJson + '}';
-  }
-
   let sessionSaveAskedAt = 0; // when the session was first asked to be saved since it last was
   let sessionSaveDirtyAt = 0;
   function scheduleSessionSaveFlush(delay) {
@@ -22318,15 +22219,6 @@ OUTPUT FORMAT:
       } catch (e) {
         console.warn('Failed to save session delta to backend:', e);
       }
-      return;
-    }
-
-    if (window.backend && window.backend.saveSession) {
-      try {
-        await window.backend.saveSession(getSessionDataJson());
-      } catch (e) {
-        console.warn('Failed to save session to backend:', e);
-      }
     }
   }
 
@@ -22343,14 +22235,6 @@ OUTPUT FORMAT:
         window.backend.saveSessionDelta(deltaJson);
       }
       commitAcknowledgedDelta(sentBufferRevs, removeBuffers);
-      return;
-    }
-
-    const jsonStr = getSessionDataJson();
-    if (window.backend && window.backend.saveSessionSync) {
-      window.backend.saveSessionSync(jsonStr);
-    } else if (window.backend && window.backend.saveSession) {
-      window.backend.saveSession(jsonStr);
     }
   }
 

@@ -786,27 +786,6 @@ impl CoreState {
                     format!("getSession failed: {e}"),
                 ),
             },
-            "saveSession" | "saveSessionSync" => {
-                let Some(sess) = param_value(&req.params, 0, "session") else {
-                    return rpc_err_coded(
-                        &req.id,
-                        "INVALID_PARAMS",
-                        "saveSession: missing session payload",
-                    );
-                };
-                let raw = match sess {
-                    Value::String(s) => s,
-                    other => serde_json::to_string(&other).unwrap_or_else(|_| "{}".to_string()),
-                };
-                match self.session_store.save_raw(&raw) {
-                    Ok(()) => RpcResponse::ok(&req.id, json!(true)),
-                    Err(e) => rpc_err_coded(
-                        &req.id,
-                        "SESSION_SAVE_FAILED",
-                        format!("saveSession failed: {e}"),
-                    ),
-                }
-            }
             "saveSessionDelta" | "saveSessionDeltaSync" => {
                 let Some(delta) = param_value(&req.params, 0, "delta") else {
                     return rpc_err_coded(
@@ -3506,14 +3485,23 @@ mod tests {
             serde_json::from_str(cfg_str.as_str().expect("getConfig returns JSON string")).unwrap();
         assert_eq!(cfg_parsed["general"]["language"], "ja");
 
-        let save_sess = state.dispatch(&req("saveSessionSync", json!([{ "activeTab": 2 }])));
+        let save_sess = state.dispatch(&req(
+            "saveSessionDeltaSync",
+            json!([{
+                "manifest": {
+                    "version": 2,
+                    "activeTabId": "tab-2",
+                    "tabs": [{ "id": "tab-2", "title": "note.md", "hasBuffer": false }]
+                }
+            }]),
+        ));
         assert!(save_sess.ok);
         let got_sess = state.dispatch(&req("getSession", json!({})));
         let sess_str = got_sess.result.unwrap();
         let sess_parsed: Value =
             serde_json::from_str(sess_str.as_str().expect("getSession returns JSON string"))
                 .unwrap();
-        assert_eq!(sess_parsed["activeTab"], 2);
+        assert_eq!(sess_parsed["activeTabId"], "tab-2");
 
         let _ = std::fs::remove_dir_all(root);
     }
@@ -5441,8 +5429,6 @@ mod tests {
             "getConfig",
             "saveConfig",
             "getSession",
-            "saveSession",
-            "saveSessionSync",
             "saveSessionDelta",
             "saveSessionDeltaSync",
             "getAppVersion",
