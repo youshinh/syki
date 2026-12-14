@@ -6,6 +6,22 @@
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const PALETTE = ['#ef4444', '#3b82f6', '#eab308', '#22c55e', '#111827', '#ffffff'];
   const WIDTHS = [2, 4, 6, 8, 12];
+  let activeEditSession = null;
+
+  function shouldHandleEditKeyDown(wrap, activeElement) {
+    if (!wrap || !activeElement) return false;
+    if (activeElement.classList && activeElement.classList.contains('img-draw-text-editor')) {
+      return false;
+    }
+    if (typeof activeElement.closest === 'function' && activeElement.closest('.img-draw-text-editor')) {
+      return false;
+    }
+    if (wrap === activeElement) return true;
+    if (typeof wrap.contains === 'function') {
+      return !!wrap.contains(activeElement);
+    }
+    return false;
+  }
 
   // Unified Lucide-style 24x24 stroke=1.8 icons (icon-only UI, no visible text labels)
   const ICONS = {
@@ -497,6 +513,7 @@
     style.id = 'syki-img-draw-style';
     style.textContent = [
       '.img-draw-wrap{display:inline-block;max-width:100%;vertical-align:top;}',
+      '.img-draw-wrap:focus:not(:focus-visible){outline:none;}',
       '.img-draw-stage{position:relative;display:inline-block;max-width:100%;line-height:0;}',
       '.img-draw-stage>img{display:block;max-width:100%;height:auto;}',
       '.img-draw-svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:hidden;}',
@@ -505,22 +522,24 @@
       '.img-draw-hover{position:absolute;top:8px;right:8px;display:flex;gap:4px;opacity:0;transition:opacity 0.14s ease;z-index:4;}',
       '.img-draw-wrap:hover .img-draw-hover,.img-draw-wrap:focus-within .img-draw-hover{opacity:1;}',
       '.img-draw-wrap.is-editing .img-draw-hover{display:none;}',
-      '.img-draw-btn{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:1px solid var(--border,#3f3f46);border-radius:6px;background:var(--bg-surface,#1e1e22);color:var(--text,#e4e4e7);cursor:pointer;box-shadow:0 2px 6px rgba(0,0,0,0.22);}',
-      '.img-draw-btn:hover{background:var(--bg-hover,#2a2a30);color:var(--text-active,#ffffff);}',
-      '.img-draw-btn.active{background:var(--accent,#3b82f6);border-color:var(--accent,#3b82f6);color:#ffffff;}',
+      '.img-draw-btn{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;min-width:var(--target-min,24px);min-height:var(--target-min,24px);padding:0;border:1px solid var(--border-button);border-radius:6px;background:var(--bg-btn);color:var(--text-main);cursor:pointer;box-shadow:var(--shadow-button);box-sizing:border-box;}',
+      '.img-draw-btn:hover{background:var(--bg-btn-hover);color:var(--text-active);}',
+      '.img-draw-btn.active{background:var(--accent-color);border-color:var(--accent-color);color:var(--text-on-accent);}',
       '.img-draw-btn:disabled{opacity:0.4;cursor:default;}',
-      '.img-draw-bar{position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:4px 6px;margin-bottom:6px;border:1px solid var(--border,#3f3f46);border-radius:8px;background:var(--bg-surface,#1e1e22);box-shadow:0 4px 12px rgba(0,0,0,0.25);z-index:10;}',
-      '.img-draw-sep{width:1px;height:18px;background:var(--border,#3f3f46);margin:0 2px;}',
+      '.img-draw-bar{position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:4px 6px;margin-bottom:6px;border:1px solid var(--border-color);border-radius:8px;background:var(--sheet);box-shadow:var(--shadow-bar);z-index:10;}',
+      '.img-draw-sep{width:1px;height:18px;background:var(--border-color);margin:0 2px;}',
       '.img-draw-group{display:inline-flex;align-items:center;gap:3px;}',
-      '.img-draw-swatch{position:relative;width:18px;height:18px;border-radius:50%;border:1.5px solid rgba(255,255,255,0.35);padding:0;cursor:pointer;background:transparent;}',
-      '.img-draw-swatch.active{outline:2px solid var(--accent,#3b82f6);outline-offset:1px;}',
+      '.img-draw-swatch{position:relative;width:var(--target-min,24px);height:var(--target-min,24px);min-width:var(--target-min,24px);min-height:var(--target-min,24px);border-radius:50%;border:1.5px solid var(--border-button);padding:0;cursor:pointer;background:transparent;box-sizing:border-box;}',
+      '.img-draw-swatch.active{outline:2px solid var(--accent-color);outline-offset:1px;}',
       '.img-draw-swatch.is-transparent{background:#ffffff;overflow:hidden;}',
       '.img-draw-swatch.is-transparent::after{content:"";position:absolute;inset:0;background:linear-gradient(135deg,transparent 44%,#ef4444 45%,#ef4444 55%,transparent 56%);}',
-      '.img-draw-color-input{width:20px;height:20px;padding:0;border:1px solid var(--border,#3f3f46);border-radius:4px;background:transparent;cursor:pointer;}',
-      '.img-draw-wbtn{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:1px solid transparent;border-radius:5px;background:transparent;color:var(--text,#e4e4e7);cursor:pointer;}',
-      '.img-draw-wbtn:hover{background:var(--bg-hover,#2a2a30);}',
-      '.img-draw-wbtn.active{border-color:var(--accent,#3b82f6);background:var(--bg-hover,#2a2a30);}',
-      '.img-draw-text-editor{position:absolute;z-index:6;min-width:90px;min-height:28px;padding:2px 4px;border:1.5px dashed var(--accent,#3b82f6);border-radius:4px;background:rgba(15,15,18,0.78);color:#ffffff;font-family:"Segoe UI",system-ui,sans-serif;font-weight:600;line-height:1.25;outline:none;resize:both;}'
+      '.img-draw-color-input{width:var(--target-min,24px);height:var(--target-min,24px);min-width:var(--target-min,24px);min-height:var(--target-min,24px);padding:0;border:1px solid var(--border-button);border-radius:4px;background:transparent;cursor:pointer;box-sizing:border-box;}',
+      '.img-draw-wbtn{display:inline-flex;align-items:center;justify-content:center;width:var(--target-min,24px);height:var(--target-min,24px);min-width:var(--target-min,24px);min-height:var(--target-min,24px);padding:0;border:1px solid transparent;border-radius:5px;background:transparent;color:var(--text-main);cursor:pointer;box-sizing:border-box;}',
+      '.img-draw-wbtn:hover{background:var(--bg-btn-hover);color:var(--text-active);}',
+      '.img-draw-wbtn.active{border-color:var(--accent-color);background:var(--bg-btn-hover);color:var(--text-active);}',
+      '.img-draw-btn:focus-visible,.img-draw-swatch:focus-visible,.img-draw-wbtn:focus-visible,.img-draw-color-input:focus-visible{outline:2px solid var(--focus-ring);outline-offset:2px;}',
+      '.img-draw-text-editor{position:absolute;z-index:6;min-width:90px;min-height:28px;padding:2px 4px;border:1.5px dashed var(--accent-color);border-radius:4px;background:rgb(var(--sheet-rgb) / 0.92);color:var(--text-main);font-family:"Segoe UI",system-ui,sans-serif;font-weight:600;line-height:1.25;resize:both;}',
+      '.img-draw-text-editor:focus-visible{outline:2px solid var(--focus-ring);outline-offset:1px;}'
     ].join('\n');
     document.head.appendChild(style);
   }
@@ -545,6 +564,7 @@
       if (!img.parentNode || img.closest('.img-draw-wrap')) return;
       const wrap = document.createElement('span');
       wrap.className = 'img-draw-wrap';
+      wrap.setAttribute('tabindex', '-1');
       const stage = document.createElement('span');
       stage.className = 'img-draw-stage';
       img.parentNode.insertBefore(wrap, img);
@@ -587,6 +607,15 @@
         toolbar: null,
         saveTimer: null
       };
+
+      function focusWrap() {
+        if (typeof wrap.focus !== 'function') return;
+        try {
+          wrap.focus({ preventScroll: true });
+        } catch (_) {
+          wrap.focus();
+        }
+      }
 
       function naturalDims() {
         const w = img.naturalWidth || img.clientWidth || 800;
@@ -706,7 +735,7 @@
             const selBox = svgEl('rect', {
               'data-selection-box': '1',
               x: b.x - 4, y: b.y - 4, width: b.w + 8, height: b.h + 8,
-              fill: 'none', stroke: '#3b82f6', 'stroke-width': 1.5, 'stroke-dasharray': '4 3'
+              fill: 'none', stroke: 'var(--accent-color)', 'stroke-width': 1.5, 'stroke-dasharray': '4 3'
             });
             svg.appendChild(selBox);
             svgRefs.selBox = selBox;
@@ -719,7 +748,7 @@
               const hh = handles[h];
               const hEl = svgEl('circle', {
                 cx: hh[1], cy: hh[2], r: 5,
-                fill: '#ffffff', stroke: '#3b82f6', 'stroke-width': 2,
+                fill: 'var(--sheet)', stroke: 'var(--accent-color)', 'stroke-width': 2,
                 'data-handle': hh[0], style: 'cursor:pointer'
               });
               svg.appendChild(hEl);
@@ -917,8 +946,8 @@
         }
         ta.addEventListener('blur', commit);
         ta.addEventListener('keydown', (e) => {
-          if (e.key === 'Escape') { committed = true; ta.remove(); }
-          else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); commit(); }
+          if (e.key === 'Escape') { committed = true; ta.remove(); focusWrap(); }
+          else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); commit(); focusWrap(); }
         });
       }
 
@@ -926,7 +955,11 @@
 
       function enterEditMode() {
         if (state.editing) return;
+        if (activeEditSession && activeEditSession.exit !== exitEditMode) {
+          activeEditSession.exit();
+        }
         state.editing = true;
+        activeEditSession = { wrap: wrap, exit: exitEditMode };
         wrap.classList.add('is-editing');
         wrap.classList.toggle('tool-select', state.tool === 'select');
 
@@ -1053,11 +1086,13 @@
           state.shapes = state.history.undo();
           state.selectedId = null;
           renderSvg(); updateToolbarState(); scheduleSave(false);
+          if (!shouldHandleEditKeyDown(wrap, document.activeElement)) focusWrap();
         });
         const btnRedo = mkActionBtn('redo', 'imgDrawRedo', () => {
           state.shapes = state.history.redo();
           state.selectedId = null;
           renderSvg(); updateToolbarState(); scheduleSave(false);
+          if (!shouldHandleEditKeyDown(wrap, document.activeElement)) focusWrap();
         });
         const btnDel = mkActionBtn('del', 'imgDrawDelete', () => {
           if (!state.selectedId) return;
@@ -1065,6 +1100,7 @@
           state.selectedId = null;
           state.history.push(state.shapes);
           renderSvg(); updateToolbarState(); scheduleSave(false);
+          if (!shouldHandleEditKeyDown(wrap, document.activeElement)) focusWrap();
         });
         const btnCopyEdit = mkActionBtn('copy', 'imgDrawCopy', copyCompositePng);
         const btnDone = mkActionBtn('done', 'imgDrawDone', exitEditMode);
@@ -1120,6 +1156,7 @@
         attachEditListeners();
         updateToolbarState();
         renderSvg();
+        focusWrap();
       }
 
       function attachEditListeners() {
@@ -1141,14 +1178,10 @@
       function onEditKeyDown(e) {
         if (!state.editing) return;
         if (!wrap.isConnected) {
-          detachEditListeners();
-          cancelDragRaf();
-          drag = null;
-          cachedMetrics = null;
+          exitEditMode();
           return;
         }
-        const active = document.activeElement;
-        if (active && active.classList && active.classList.contains('img-draw-text-editor')) {
+        if (!shouldHandleEditKeyDown(wrap, document.activeElement)) {
           return;
         }
         if (e.key === 'Escape') {
@@ -1271,6 +1304,9 @@
         state.selectedId = null;
         detachEditListeners();
         cachedMetrics = null;
+        if (activeEditSession && activeEditSession.exit === exitEditMode) {
+          activeEditSession = null;
+        }
         wrap.classList.remove('is-editing', 'tool-select');
         if (state.toolbar) { state.toolbar.remove(); state.toolbar = null; }
         renderSvg();
@@ -1434,6 +1470,7 @@
       svg.addEventListener('pointerdown', (e) => {
         if (!state.editing || e.button !== 0) return;
         e.preventDefault();
+        focusWrap();
         measureLayoutMetrics();
         const pt = toSvgPoint(e);
         const handleAttr = e.target && e.target.getAttribute && e.target.getAttribute('data-handle');
@@ -1614,6 +1651,7 @@
     resizeShape: resizeShape,
     createHistory: createHistory,
     renderShapesToCanvas: renderShapesToCanvas,
+    shouldHandleEditKeyDown: shouldHandleEditKeyDown,
     enhancePreviewImages: enhancePreviewImages
   };
 

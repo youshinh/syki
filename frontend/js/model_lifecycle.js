@@ -1,6 +1,6 @@
-// Shared model lifecycle controller for local AI models (syki-decision, syki-lite, syki-filter, speech parts).
+// Shared DOM helpers for local AI model lifecycle feedback (syki-decision, syki-lite, syki-filter, speech parts).
 // Provides:
-//   1. try/catch/finally wrappers for status, install, cancel, and remove RPCs so downloading/removing flags never freeze.
+//   1. Container clearing helper (clearContainer).
 //   2. Inline localized error recovery strips (plain localized reason, optional Details toggle, Retry button).
 //   3. Inline two-step removal confirmation strips (model name + approximate size, Confirm Remove / Cancel; no window.confirm).
 (function (global) {
@@ -14,14 +14,6 @@
       });
     }
     return s;
-  }
-
-  function formatErr(err, lang, tr) {
-    if (global.GoText && typeof global.GoText.formatError === 'function') {
-      return global.GoText.formatError(err, lang || 'en', tr);
-    }
-    const msg = err && typeof err === 'object' ? String(err.message || err) : String(err == null ? '' : err);
-    return { message: msg || 'Error', code: (err && err.code) || '', detail: '' };
   }
 
   function clearContainer(container) {
@@ -160,218 +152,10 @@
     return strip;
   }
 
-  function createController(options) {
-    const opts = options || {};
-    const getLang = typeof opts.getLang === 'function' ? opts.getLang : () => 'en';
-    const tr = typeof opts.t === 'function' ? opts.t : defaultTranslate;
-    const getFeedbackEl = typeof opts.getFeedbackEl === 'function' ? opts.getFeedbackEl : () => opts.feedbackEl || null;
-    const onStateChange = typeof opts.onStateChange === 'function' ? opts.onStateChange : () => {};
-
-    const state = {
-      phase: 'idle', // 'idle' | 'checking' | 'downloading' | 'removing' | 'confirming' | 'error'
-      downloading: false,
-      removing: false,
-      confirmingRemove: false,
-      lastError: null
-    };
-
-    function notify() {
-      onStateChange({
-        phase: state.phase,
-        downloading: state.downloading,
-        removing: state.removing,
-        confirmingRemove: state.confirmingRemove,
-        lastError: state.lastError
-      });
-    }
-
-    function clearFeedback() {
-      state.confirmingRemove = false;
-      state.lastError = null;
-      if (!state.downloading && !state.removing) state.phase = 'idle';
-      clearContainer(getFeedbackEl());
-      notify();
-    }
-
-    function showError(err, errOpts) {
-      const eo = errOpts || {};
-      const formatted = formatErr(err, getLang(), tr);
-      const primaryMsg = eo.prefixKey
-        ? tr(eo.prefixKey, { err: formatted.message })
-        : formatted.message;
-      state.downloading = false;
-      state.removing = false;
-      state.confirmingRemove = false;
-      state.phase = 'error';
-      state.lastError = {
-        message: primaryMsg,
-        code: formatted.code,
-        detail: formatted.detail
-      };
-      const el = getFeedbackEl();
-      if (el) {
-        renderInlineError(el, {
-          message: primaryMsg,
-          detail: formatted.detail,
-          onRetry: eo.onRetry,
-          retryLabel: eo.retryLabel,
-          t: tr,
-          doc: opts.doc
-        });
-      }
-      notify();
-      return state.lastError;
-    }
-
-    async function runStatus(fetchFn, onRetry) {
-      state.phase = state.downloading ? 'downloading' : 'checking';
-      notify();
-      try {
-        const result = await fetchFn();
-        state.lastError = null;
-        if (!state.downloading && !state.removing && !state.confirmingRemove) {
-          state.phase = 'idle';
-          clearContainer(getFeedbackEl());
-        }
-        notify();
-        return { ok: true, value: result };
-      } catch (err) {
-        const errorInfo = showError(err, {
-          prefixKey: 'modelStatusFailed',
-          onRetry: onRetry || (() => runStatus(fetchFn, onRetry))
-        });
-        return { ok: false, error: errorInfo };
-      }
-    }
-
-    async function runInstall(installFn, installOpts) {
-      const io = installOpts || {};
-      if (state.downloading) return { ok: false, busy: true };
-      clearFeedback();
-      state.downloading = true;
-      state.phase = 'downloading';
-      notify();
-      try {
-        const result = await installFn();
-        return { ok: true, value: result };
-      } catch (err) {
-        const errorInfo = showError(err, {
-          prefixKey: io.prefixKey || 'modelInstallFailed',
-          retryLabel: io.retryLabel || tr('modelRetryInstallBtn'),
-          onRetry: io.onRetry || (() => runInstall(installFn, io))
-        });
-        return { ok: false, error: errorInfo };
-      } finally {
-        if (state.phase === 'error') {
-          state.downloading = false;
-          notify();
-        }
-      }
-    }
-
-    function finishInstall(outcome, finishOpts) {
-      const fo = finishOpts || {};
-      state.downloading = false;
-      if (outcome === 'error') {
-        showError(fo.error || fo.message || 'Install failed', {
-          prefixKey: fo.prefixKey,
-          retryLabel: fo.retryLabel || tr('modelRetryInstallBtn'),
-          onRetry: fo.onRetry
-        });
-        return;
-      }
-      state.phase = 'idle';
-      state.lastError = null;
-      clearContainer(getFeedbackEl());
-      notify();
-    }
-
-    async function runCancel(cancelFn) {
-      try {
-        if (typeof cancelFn === 'function') await cancelFn();
-        return { ok: true };
-      } catch (err) {
-        const errorInfo = showError(err, {});
-        return { ok: false, error: errorInfo };
-      }
-    }
-
-    function requestRemove(removeOpts) {
-      const ro = removeOpts || {};
-      if (state.downloading || state.removing) return false;
-      state.confirmingRemove = true;
-      state.phase = 'confirming';
-      state.lastError = null;
-      notify();
-      const el = getFeedbackEl();
-      if (!el) return false;
-      renderRemoveConfirm(el, {
-        name: ro.name,
-        sizeLabel: ro.sizeLabel,
-        t: tr,
-        doc: opts.doc,
-        onCancel: () => {
-          state.confirmingRemove = false;
-          state.phase = 'idle';
-          notify();
-          if (typeof ro.onCancel === 'function') ro.onCancel();
-        },
-        onConfirm: () => {
-          runRemove(ro.removeFn, ro);
-        }
-      });
-      return true;
-    }
-
-    async function runRemove(removeFn, removeOpts) {
-      const ro = removeOpts || {};
-      state.confirmingRemove = false;
-      state.removing = true;
-      state.phase = 'removing';
-      notify();
-      try {
-        const result = await removeFn();
-        if (typeof result === 'string' && result.trim() !== '') {
-          throw new Error(result.trim());
-        }
-        state.lastError = null;
-        state.phase = 'idle';
-        clearContainer(getFeedbackEl());
-        if (typeof ro.onSuccess === 'function') ro.onSuccess(result);
-        return { ok: true, value: result };
-      } catch (err) {
-        const errorInfo = showError(err, {
-          prefixKey: 'modelRemoveFailed',
-          onRetry: () => runRemove(removeFn, ro)
-        });
-        if (typeof ro.onError === 'function') ro.onError(errorInfo);
-        return { ok: false, error: errorInfo };
-      } finally {
-        state.removing = false;
-        if (state.phase === 'removing') state.phase = 'idle';
-        notify();
-      }
-    }
-
-    return {
-      state,
-      clearFeedback,
-      showError,
-      runStatus,
-      runInstall,
-      finishInstall,
-      runCancel,
-      requestRemove,
-      runRemove
-    };
-  }
-
   const api = {
-    createController,
     renderInlineError,
     renderRemoveConfirm,
-    clearContainer,
-    formatError: formatErr
+    clearContainer
   };
 
   global.ModelLifecycle = api;

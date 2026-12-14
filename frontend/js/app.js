@@ -3269,6 +3269,43 @@
     updateLLMIndicator();
   }
 
+  function recordClosedTabHistoryAndRecent(tab, discarded) {
+    if (!tab) return;
+    const skipClosedHistory = isEmptyDefaultScratchTab(tab) || (!tab.path && (tab.isDirty || discarded));
+    if (!skipClosedHistory && window.TabStrip && typeof window.TabStrip.pushClosedTab === 'function') {
+      if (tab.path) {
+        closedTabs = window.TabStrip.pushClosedTab(closedTabs, {
+          path: tab.path,
+          title: tab.title,
+          encoding: tab.encoding,
+          cursorPos: tab.cursorPos,
+          closedAt: Date.now()
+        });
+      } else {
+        closedTabs = window.TabStrip.pushClosedTab(closedTabs, {
+          path: '',
+          title: tab.title,
+          content: persistedContent(tab),
+          encoding: tab.encoding,
+          cursorPos: tab.cursorPos,
+          closedAt: Date.now()
+        });
+      }
+    }
+    if (tab.path) {
+      trackRecentFile(tab);
+    }
+  }
+
+  function cleanupClosedTabResources(tabId) {
+    if (tabUndoHistory) tabUndoHistory.deleteTab(tabId);
+    settleRequestsOfClosedTab(tabId);
+    if (rpcAutoSaveTimers) {
+      clearTimeout(rpcAutoSaveTimers.get(tabId));
+      rpcAutoSaveTimers.delete(tabId);
+    }
+  }
+
   // Takes a tab out without asking anything (closeTab asks; the RPC tab.close decides for itself). The index is
   // looked up now, not before a dialog: tabs may have come and gone while the prompt was open.
   function removeTab(tabId, opts) {
@@ -3284,39 +3321,11 @@
         tab.content = editorSecondary.value;
         tab.cursorPos = editorSecondary.selectionStart;
       }
-      const skipClosedHistory = isEmptyDefaultScratchTab(tab) || (!tab.path && (tab.isDirty || (opts && opts.discarded)));
-      if (!skipClosedHistory && window.TabStrip && typeof window.TabStrip.pushClosedTab === 'function') {
-        if (tab.path) {
-          closedTabs = window.TabStrip.pushClosedTab(closedTabs, {
-            path: tab.path,
-            title: tab.title,
-            encoding: tab.encoding,
-            cursorPos: tab.cursorPos,
-            closedAt: Date.now()
-          });
-        } else {
-          closedTabs = window.TabStrip.pushClosedTab(closedTabs, {
-            path: '',
-            title: tab.title,
-            content: persistedContent(tab),
-            encoding: tab.encoding,
-            cursorPos: tab.cursorPos,
-            closedAt: Date.now()
-          });
-        }
-      }
-      if (tab.path) {
-        trackRecentFile(tab);
-      }
+      recordClosedTabHistoryAndRecent(tab, !!(opts && opts.discarded));
     }
 
     tabs.splice(tabIndex, 1);
-    if (tabUndoHistory) tabUndoHistory.deleteTab(tabId);
-    settleRequestsOfClosedTab(tabId);
-    if (rpcAutoSaveTimers) {
-      clearTimeout(rpcAutoSaveTimers.get(tabId));
-      rpcAutoSaveTimers.delete(tabId);
-    }
+    cleanupClosedTabResources(tabId);
     if (isSplitMode && secondaryTabId === tabId) {
       const remaining = tabs.filter(t => t.id !== tabId);
       if (remaining.length > 0) {
@@ -3336,6 +3345,119 @@
       saveSessionDebounced();
     }
     scheduleMemoryTrim(1000);
+  }
+
+  // Closes multiple tabs in one state and DOM pass after resolving any unsaved-change prompts sequentially.
+  async function closeTabsBatch(tabIds) {
+    if (!Array.isArray(tabIds) || tabIds.length === 0) return 0;
+
+    const seen = new Set();
+    const uniqueIds = [];
+    for (let i = 0; i < tabIds.length; i++) {
+      const id = tabIds[i];
+      if (!seen.has(id)) {
+        seen.add(id);
+        uniqueIds.push(id);
+      }
+    }
+
+    const confirmed = [];
+    for (let i = 0; i < uniqueIds.length; i++) {
+      const tabId = uniqueIds[i];
+      const tab = getTab(tabId);
+      if (!tab) continue;
+
+      let discarded = false;
+      if (tab.isDirty) {
+        const outcome = await askToSaveBeforeClosing(tab);
+        if (outcome === 'cancel') {
+          continue;
+        }
+        if (outcome === 'discard') discarded = true;
+      }
+      confirmed.push({ id: tabId, discarded });
+    }
+
+    if (confirmed.length === 0) return 0;
+
+    // Re-validate against live `tabs` after async dialogs: tabs may have opened or closed while prompts were up.
+    const toRemove = [];
+    const removeSet = new Set();
+    for (let i = 0; i < confirmed.length; i++) {
+      const item = confirmed[i];
+      const tab = getTab(item.id);
+      if (!tab || removeSet.has(tab.id)) continue;
+      removeSet.add(tab.id);
+      toRemove.push({ tab, discarded: item.discarded });
+    }
+
+    if (toRemove.length === 0) return 0;
+
+    // Snapshot active primary and secondary editor text/cursor before mutating `tabs`.
+    const activeTab = getTab(activeTabId);
+    if (activeTab && editorEl) {
+      activeTab.content = editorEl.value;
+      activeTab.cursorPos = editorEl.selectionStart;
+    }
+    if (isSplitMode && secondaryTabId && editorSecondary && secondaryViewMode === 'editor') {
+      const secTab = getTab(secondaryTabId);
+      if (secTab && secTab !== activeTab) {
+        secTab.content = editorSecondary.value;
+        secTab.cursorPos = editorSecondary.selectionStart;
+      }
+    }
+
+    const prevActiveIndex = tabs.findIndex(t => t.id === activeTabId);
+    const activeRemoved = prevActiveIndex !== -1 && removeSet.has(activeTabId);
+    let survivedBeforeActive = 0;
+    if (activeRemoved) {
+      for (let i = 0; i < prevActiveIndex; i++) {
+        if (!removeSet.has(tabs[i].id)) survivedBeforeActive++;
+      }
+    }
+    const secondaryRemoved = isSplitMode && !!secondaryTabId && removeSet.has(secondaryTabId);
+
+    for (let i = 0; i < toRemove.length; i++) {
+      recordClosedTabHistoryAndRecent(toRemove[i].tab, toRemove[i].discarded);
+    }
+
+    // Remove all confirmed tabs in a single pass.
+    let writeIdx = 0;
+    for (let i = 0; i < tabs.length; i++) {
+      if (!removeSet.has(tabs[i].id)) {
+        tabs[writeIdx++] = tabs[i];
+      }
+    }
+    tabs.length = writeIdx;
+
+    for (let i = 0; i < toRemove.length; i++) {
+      cleanupClosedTabResources(toRemove[i].tab.id);
+    }
+
+    if (tabs.length === 0) {
+      if (isSplitMode && (secondaryRemoved || !getTab(secondaryTabId))) {
+        secondaryTabId = null;
+        closeSecondaryPane();
+      }
+      createTab();
+    } else if (activeRemoved) {
+      if (isSplitMode && secondaryRemoved && secondaryViewMode !== 'preview') {
+        secondaryTabId = tabs[0].id;
+        updateSecondaryPane();
+      }
+      const nextIndex = Math.min(tabs.length - 1, Math.max(0, survivedBeforeActive - 1));
+      selectTab(tabs[nextIndex].id);
+    } else {
+      if (isSplitMode && secondaryRemoved) {
+        secondaryTabId = tabs[0].id;
+        updateSecondaryPane();
+      }
+      renderTabs();
+      saveSessionDebounced();
+    }
+
+    scheduleMemoryTrim(1000);
+    return toRemove.length;
   }
 
   function getTab(tabId) {
@@ -12838,6 +12960,7 @@ STRICT SYNTAX SAFETY RULES:
 10. quadrantChart: put EVERY text in double quotes (x-axis "Low" --> "High", quadrant-1 "Do now", "Item A": [0.3, 0.8]); coordinates are between 0 and 1.
 11. stateDiagram-v2: a label is written state "Label" as ID (label first).
     mindmap: STRICTLY indentation-based (2 spaces per level) with EXACTLY ONE root: \`  root((Main Topic))\`. Write child nodes as plain text without IDs, without \`id["..."]\`, without double quotes, without \`<br/>\`, and without ASCII brackets \`()[]{}\` inside text (use fullwidth （ ） if needed).
+12. If the user's text contains anonymized placeholders like [[ORG_A]] or [[PER_A]], NEVER use them as ASCII node IDs or strip their double brackets: keep them verbatim inside quoted labels (e.g. A["[[ORG_A]]"]) or plain text labels so they can be restored cleanly.
 
 HOW MANY DIAGRAMS (one is the default; split only when it makes the result clearer):
 - ONE diagram when the text is about a single subject or a single flow that fits on a screen (up to about 15 nodes). Do not split a cohesive text just to produce more diagrams.
@@ -16468,10 +16591,8 @@ OUTPUT FORMAT:
         hideAllContextMenus();
         const targetId = contextMenuTargetTabId || activeTabId;
         contextMenuTargetTabId = null;
-        const otherTabs = tabs.filter(t => t.id !== targetId);
-        for (const t of otherTabs) {
-          await closeTab(t.id);
-        }
+        const otherTabIds = tabs.filter(t => t.id !== targetId).map(t => t.id);
+        await closeTabsBatch(otherTabIds);
       };
     }
 
@@ -16483,10 +16604,8 @@ OUTPUT FORMAT:
         contextMenuTargetTabId = null;
         const targetIdx = tabs.findIndex(t => t.id === targetId);
         if (targetIdx !== -1) {
-          const belowTabs = tabs.slice(targetIdx + 1);
-          for (const t of belowTabs) {
-            await closeTab(t.id);
-          }
+          const belowTabIds = tabs.slice(targetIdx + 1).map(t => t.id);
+          await closeTabsBatch(belowTabIds);
         }
       };
     }
@@ -16496,10 +16615,8 @@ OUTPUT FORMAT:
       btnTabCloseSaved.onclick = async () => {
         hideAllContextMenus();
         contextMenuTargetTabId = null;
-        const savedTabs = tabs.filter(t => !t.isDirty && t.path);
-        for (const t of savedTabs) {
-          await closeTab(t.id);
-        }
+        const savedTabIds = tabs.filter(t => !t.isDirty && t.path).map(t => t.id);
+        await closeTabsBatch(savedTabIds);
       };
     }
 
@@ -16508,10 +16625,8 @@ OUTPUT FORMAT:
       btnTabCloseAll.onclick = async () => {
         hideAllContextMenus();
         contextMenuTargetTabId = null;
-        const allTabs = [...tabs];
-        for (const t of allTabs) {
-          await closeTab(t.id);
-        }
+        const allTabIds = tabs.map(t => t.id);
+        await closeTabsBatch(allTabIds);
       };
     }
 
@@ -19413,7 +19528,7 @@ OUTPUT FORMAT:
     const ctrl = ensureSettingsModal();
     const scrapDirEl = document.getElementById('cfg-scrap-dir');
     if (scrapDirEl) {
-      scrapDirEl.value = (config.scraps && config.scraps.scrapDir) || config.scrap_dir || '~/Documents/syki-sok/scraps';
+      scrapDirEl.value = (config.scraps && config.scraps.scrapDir) || '~/Documents/syki-sok/scraps';
     }
     if (ctrl) ctrl.open();
     setAiSetupIntentUi(null);
@@ -20704,7 +20819,6 @@ OUTPUT FORMAT:
     const saveScrapDirEl = document.getElementById('cfg-scrap-dir');
     if (saveScrapDirEl) {
       config.scraps.scrapDir = saveScrapDirEl.value.trim() || '~/Documents/syki-sok/scraps';
-      config.scrap_dir = config.scraps.scrapDir;
     }
 
     if (window.SpeechSettings) window.SpeechSettings.save(config);
@@ -20815,6 +20929,8 @@ OUTPUT FORMAT:
   // said here, in the status bar, every time - not only in the console - so no caller has to remember to (and none can show a
   // "saved" that is not true). It never rejects.
   async function savePersistentConfig() {
+    delete config.scrap_dir;
+    delete config.max_pipe_size_mb;
     try {
       // The copy kept in this WebView's storage has no API keys or tokens: config.json (through
       // window.backend below, and read back by syncBackendConfig) is the only place they live.
@@ -20912,21 +21028,6 @@ OUTPUT FORMAT:
     applyChromeLayout(); // synchronous, before the first paint: no flash of hidden icons
   }
 
-  // The scrap settings that only the older flat keys of config.json decide (scrap_dir, git_sync_enabled, ...), as `scraps.*` names.
-  // The backend reads both forms (parseScrapConfig in app_scrap.go) and the nested `scraps` object wins, but only with a usable value
-  // (not "", not 0); the page used to read only the nested one, so Settings showed the defaults and the next Save wrote them over the
-  // person's own folder (and switched Git sync back on).
-  function legacyScrapSettings(fileConfig) {
-    const out = {};
-    if (!fileConfig || typeof fileConfig !== 'object') return out;
-    const nested = fileConfig.scraps && typeof fileConfig.scraps === 'object' ? fileConfig.scraps : {};
-    const usable = (v, kind) => (kind === 'bool' ? typeof v === 'boolean' : kind === 'str' ? typeof v === 'string' && v !== '' : typeof v === 'number' && v > 0);
-    [['scrap_dir', 'scrapDir', 'str'], ['max_pipe_size_mb', 'maxPipeSizeMB', 'num']].forEach(([flat, name, kind]) => {
-      if (usable(fileConfig[flat], kind) && !usable(nested[name], kind)) out[name] = fileConfig[flat];
-    });
-    return out;
-  }
-
   // Resolves to true / false: config.json exists / does not (first_run.js needs a definite false), or null when that could not be told.
   async function syncBackendConfig() {
     let configFileFound = null;
@@ -20958,10 +21059,9 @@ OUTPUT FORMAT:
             if (!config.image) config.image = {};
             Object.assign(config.image, fileConfig.image);
           }
-          const flatScraps = legacyScrapSettings(fileConfig);
-          if (fileConfig.scraps || Object.keys(flatScraps).length) {
+          if (fileConfig.scraps) {
             if (!config.scraps) config.scraps = {};
-            Object.assign(config.scraps, fileConfig.scraps || {}, flatScraps);
+            Object.assign(config.scraps, fileConfig.scraps);
           }
           // The semantic index's settings have no screen yet. They are kept exactly as the file has them: the notes search reads
           // config.semantic.enabled to offer "Meaning", and this page rewrites the whole file on a save, so a group it did not
@@ -21884,6 +21984,11 @@ OUTPUT FORMAT:
     e.preventDefault();
     e.stopPropagation();
 
+    // Ask the WebView2 host for the real disk paths synchronously before any await yields the drop event.
+    const hostPathsPromise = (!editor && dropped.length > 0 && window.backend && typeof window.backend.resolveDroppedFilePaths === 'function')
+      ? window.backend.resolveDroppedFilePaths(dropped).catch(() => [])
+      : null;
+
     // Many files at once: ask before opening or linking all of them.
     if (dropped.length >= DROP_CONFIRM_FILES) {
       const ok = await customConfirm(t(editor ? 'dropManyLinkConfirm' : 'dropManyOpenConfirm', { n: dropped.length }),
@@ -21897,8 +22002,10 @@ OUTPUT FORMAT:
     }
 
     if (dropped.length > 0) {
+      const hostPaths = hostPathsPromise ? await hostPathsPromise : [];
       const mediaBatch = []; // the images and recordings of this drop: one note, read in parallel (openDroppedMediaBatch)
-      for (const file of dropped) {
+      for (let i = 0; i < dropped.length; i++) {
+        const file = dropped[i];
         try {
           const mediaKind = droppedMediaKind(file);
           if (mediaKind) {
@@ -21909,10 +22016,10 @@ OUTPUT FORMAT:
             showMessage(t('dropNotTextFile', { name: file.name }), 4000);
             continue;
           }
-          // The webview gives a dropped file no path, and a note without a file asks "Save as" on every save. The file it came from
-          // is looked for by name, size and modification time (app_drop.go); when it is found the note is that file (read the way
-          // Open reads it, so a Shift_JIS file is not garbled) and Ctrl+S overwrites it. Not found, or two copies that fit: a new note.
-          const linked = await resolveDroppedFilePath(file);
+          // Prefer the real filesystem path resolved by the WebView2 host from AdditionalObjects
+          // so files dropped from outside the workspace open in place instead of creating a copy.
+          const hostPath = typeof hostPaths[i] === 'string' ? hostPaths[i] : '';
+          const linked = hostPath || (await resolveDroppedFilePath(file));
           if (linked) {
             const res = await window.backend.readFileByPath(linked).catch(() => null);
             if (res && typeof res.content === 'string') {

@@ -450,33 +450,6 @@ pub fn run_parsed_command(
     }
 }
 
-/// Parses and runs `cmd_str` (preferring direct argv execution over `cmd.exe`)
-/// with `input` piped to stdin and an optional cancellation flag.
-pub fn run_command_filter(
-    cmd_str: &str,
-    input: &str,
-    cancel_flag: Option<Arc<AtomicBool>>,
-) -> CommandResult {
-    if let Err(reason) = validate_cli_command(cmd_str) {
-        return CommandResult {
-            output: String::new(),
-            error: reason,
-            exit_code: 126,
-        };
-    }
-    let parsed = match parse_cli_command(cmd_str) {
-        Ok(p) => p,
-        Err(reason) => {
-            return CommandResult {
-                output: String::new(),
-                error: reason,
-                exit_code: 126,
-            };
-        }
-    };
-    run_parsed_command(&parsed, input, cancel_flag)
-}
-
 /// Emits a `cli:result` RPC event for a finished command when `sender` is present.
 pub(crate) fn emit_cli_result(sender: Option<EventSender>, req_id: String, res: CommandResult) {
     if let Some(tx) = sender {
@@ -522,18 +495,6 @@ impl ShellPipeManager {
             let res = run(flag);
             cancels.lock().expect("cancels mutex").remove(&req_id);
             emit_cli_result(sender, req_id, res);
-        });
-    }
-
-    pub fn run_async(
-        &self,
-        req_id: String,
-        cmd_str: String,
-        input: String,
-        sender: Option<EventSender>,
-    ) {
-        self.spawn_with_cancel(req_id, sender, move |flag| {
-            run_command_filter(&cmd_str, &input, Some(flag))
         });
     }
 
@@ -635,7 +596,8 @@ mod tests {
 
     #[test]
     fn run_command_filter_pipes_stdin_directly() {
-        let res = run_command_filter("findstr /i world", "hello\nworld\nbye\n", None);
+        let parsed = parse_cli_command("findstr /i world").expect("parse cli command");
+        let res = run_parsed_command(&parsed, "hello\nworld\nbye\n", None);
         assert_eq!(res.exit_code, 0);
         assert!(res.output.trim().contains("world"));
     }
@@ -644,9 +606,10 @@ mod tests {
     fn shell_pipe_manager_async_emits_cli_result() {
         let mgr = ShellPipeManager::new();
         let (tx, rx) = std::sync::mpsc::channel::<RpcEvent>();
-        mgr.run_async(
+        let parsed = parse_cli_command("echo ok").expect("parse cli command");
+        mgr.run_parsed_async(
             "cli-1".to_string(),
-            "echo ok".to_string(),
+            parsed,
             String::new(),
             Some(Arc::new(move |ev| {
                 let _ = tx.send(ev);
