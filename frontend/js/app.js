@@ -16418,6 +16418,17 @@ OUTPUT FORMAT:
       }
       const _settingsModal = getSettingsModal();
       if (_settingsModal && !_settingsModal.classList.contains('hidden')) {
+        if (window.SettingsCompact && typeof window.SettingsCompact.clearSearchIfActive === 'function' && window.SettingsCompact.clearSearchIfActive(document)) {
+          e.preventDefault();
+          return;
+        }
+        const _scFilter = document.getElementById('cfg-shortcuts-filter');
+        if (_scFilter && document.activeElement === _scFilter && String(_scFilter.value || '').length > 0) {
+          e.preventDefault();
+          _scFilter.value = '';
+          renderShortcutsTable(true);
+          return;
+        }
         cancelSettings();
         return;
       }
@@ -20651,9 +20662,14 @@ OUTPUT FORMAT:
     if (ctrl) ctrl.restoreLiveConfigFromSnapshot();
   }
 
-  // Cancel / × / Esc path: undo anything applied live, then hide the dialog.
+  // Cancel / × / Esc path: prompt inline when unsaved edits exist, otherwise revert & hide.
   // Never persists to disk (agents.yaml, config.json) — only Save does that.
   function cancelSettings() {
+    const ctrl = ensureSettingsModal();
+    if (ctrl && typeof ctrl.requestCancel === 'function') {
+      ctrl.requestCancel();
+      return;
+    }
     restoreLiveConfigFromSnapshot();
     closeSettings();
   }
@@ -21309,6 +21325,8 @@ OUTPUT FORMAT:
         layoutApi.reset('toolbar', layoutApi.ensureLayout(config, 'toolbar'));
         layoutApi.reset('context', layoutApi.ensureLayout(config, 'context'));
         renderLayoutEditors();
+        const ctrl = ensureSettingsModal();
+        if (ctrl && typeof ctrl.updateDirtyUi === 'function') ctrl.updateDirtyUi();
       };
     }
 
@@ -21316,6 +21334,14 @@ OUTPUT FORMAT:
     if (shortcutsFilterEl && !shortcutsFilterEl.dataset.wired) {
       shortcutsFilterEl.dataset.wired = '1';
       shortcutsFilterEl.addEventListener('input', () => {
+        renderShortcutsTable(true);
+      });
+      shortcutsFilterEl.addEventListener('keydown', (e) => {
+        if (!e || e.key !== 'Escape') return;
+        if (!String(shortcutsFilterEl.value || '').length) return;
+        e.preventDefault();
+        e.stopPropagation();
+        shortcutsFilterEl.value = '';
         renderShortcutsTable(true);
       });
     }
@@ -21331,11 +21357,10 @@ OUTPUT FORMAT:
         shortcutsTableDirty = true;
         renderShortcutsTable();
         updateShortcutLabels();
+        const ctrl = ensureSettingsModal();
+        if (ctrl && typeof ctrl.updateDirtyUi === 'function') ctrl.updateDirtyUi();
       };
     }
-
-    // Clamp every numeric settings field on blur so users see what will be saved
-    wireNumberInputClamp('cfg-auto-tokens', 5, 100, 30);
 
     const sendToSection = document.getElementById('sendto-section');
     const sendToCard = document.getElementById('sendto-card');
@@ -21416,12 +21441,32 @@ OUTPUT FORMAT:
     const modalCloseBtn = document.getElementById('modal-close');
     const cancelBtn = document.getElementById('btn-cancel-settings');
     const saveBtn = document.getElementById('btn-save-settings');
+    const discardBtn = document.getElementById('btn-discard-settings');
+    const keepEditingBtn = document.getElementById('btn-keep-editing-settings');
     if (modalCloseBtn) modalCloseBtn.onclick = cancelSettings;
     if (cancelBtn) cancelBtn.onclick = cancelSettings;
     if (saveBtn) saveBtn.onclick = saveSettingsFromModal;
+    if (discardBtn) {
+      discardBtn.onclick = () => {
+        const ctrl = ensureSettingsModal();
+        if (ctrl && typeof ctrl.cancel === 'function') ctrl.cancel();
+        else { restoreLiveConfigFromSnapshot(); closeSettings(); }
+      };
+    }
+    if (keepEditingBtn) {
+      keepEditingBtn.onclick = () => {
+        const ctrl = ensureSettingsModal();
+        if (ctrl && typeof ctrl.hideDiscardBar === 'function') ctrl.hideDiscardBar({ restoreFocus: true });
+      };
+    }
   }
 
   async function saveSettingsFromModal() {
+    const settingsCtrl = ensureSettingsModal();
+    if (settingsCtrl && typeof settingsCtrl.validateForm === 'function') {
+      const validation = settingsCtrl.validateForm();
+      if (!validation.valid) return;
+    }
     config.text.baseUrl = document.getElementById('cfg-base-url').value.trim() || 'http://localhost:11434';
     config.text.model = document.getElementById('cfg-model').value.trim() || 'qwen2.5:latest';
     config.text.apiKey = document.getElementById('cfg-api-key').value.trim();
