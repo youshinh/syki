@@ -6,6 +6,22 @@
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const PALETTE = ['#ef4444', '#3b82f6', '#eab308', '#22c55e', '#111827', '#ffffff'];
   const WIDTHS = [2, 4, 6, 8, 12];
+  let activeEditSession = null;
+
+  function shouldHandleEditKeyDown(wrap, activeElement) {
+    if (!wrap || !activeElement) return false;
+    if (activeElement.classList && activeElement.classList.contains('img-draw-text-editor')) {
+      return false;
+    }
+    if (typeof activeElement.closest === 'function' && activeElement.closest('.img-draw-text-editor')) {
+      return false;
+    }
+    if (wrap === activeElement) return true;
+    if (typeof wrap.contains === 'function') {
+      return !!wrap.contains(activeElement);
+    }
+    return false;
+  }
 
   // Unified Lucide-style 24x24 stroke=1.8 icons (icon-only UI, no visible text labels)
   const ICONS = {
@@ -451,6 +467,7 @@
     style.id = 'syki-img-draw-style';
     style.textContent = [
       '.img-draw-wrap{display:inline-block;max-width:100%;vertical-align:top;}',
+      '.img-draw-wrap:focus:not(:focus-visible){outline:none;}',
       '.img-draw-stage{position:relative;display:inline-block;max-width:100%;line-height:0;}',
       '.img-draw-stage>img{display:block;max-width:100%;height:auto;}',
       '.img-draw-svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:hidden;}',
@@ -499,6 +516,7 @@
       if (!img.parentNode || img.closest('.img-draw-wrap')) return;
       const wrap = document.createElement('span');
       wrap.className = 'img-draw-wrap';
+      wrap.setAttribute('tabindex', '-1');
       const stage = document.createElement('span');
       stage.className = 'img-draw-stage';
       img.parentNode.insertBefore(wrap, img);
@@ -541,6 +559,15 @@
         toolbar: null,
         saveTimer: null
       };
+
+      function focusWrap() {
+        if (typeof wrap.focus !== 'function') return;
+        try {
+          wrap.focus({ preventScroll: true });
+        } catch (_) {
+          wrap.focus();
+        }
+      }
 
       function naturalDims() {
         const w = img.naturalWidth || img.clientWidth || 800;
@@ -733,8 +760,8 @@
         }
         ta.addEventListener('blur', commit);
         ta.addEventListener('keydown', (e) => {
-          if (e.key === 'Escape') { committed = true; ta.remove(); }
-          else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); commit(); }
+          if (e.key === 'Escape') { committed = true; ta.remove(); focusWrap(); }
+          else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); commit(); focusWrap(); }
         });
       }
 
@@ -742,7 +769,11 @@
 
       function enterEditMode() {
         if (state.editing) return;
+        if (activeEditSession && activeEditSession.exit !== exitEditMode) {
+          activeEditSession.exit();
+        }
         state.editing = true;
+        activeEditSession = { wrap: wrap, exit: exitEditMode };
         wrap.classList.add('is-editing');
         wrap.classList.toggle('tool-select', state.tool === 'select');
 
@@ -869,11 +900,13 @@
           state.shapes = state.history.undo();
           state.selectedId = null;
           renderSvg(); updateToolbarState(); scheduleSave(false);
+          if (!shouldHandleEditKeyDown(wrap, document.activeElement)) focusWrap();
         });
         const btnRedo = mkActionBtn('redo', 'imgDrawRedo', () => {
           state.shapes = state.history.redo();
           state.selectedId = null;
           renderSvg(); updateToolbarState(); scheduleSave(false);
+          if (!shouldHandleEditKeyDown(wrap, document.activeElement)) focusWrap();
         });
         const btnDel = mkActionBtn('del', 'imgDrawDelete', () => {
           if (!state.selectedId) return;
@@ -881,6 +914,7 @@
           state.selectedId = null;
           state.history.push(state.shapes);
           renderSvg(); updateToolbarState(); scheduleSave(false);
+          if (!shouldHandleEditKeyDown(wrap, document.activeElement)) focusWrap();
         });
         const btnCopyEdit = mkActionBtn('copy', 'imgDrawCopy', copyCompositePng);
         const btnDone = mkActionBtn('done', 'imgDrawDone', exitEditMode);
@@ -936,16 +970,16 @@
         document.addEventListener('keydown', onEditKeyDown, true);
         updateToolbarState();
         renderSvg();
+        focusWrap();
       }
 
       function onEditKeyDown(e) {
         if (!state.editing) return;
         if (!wrap.isConnected) {
-          document.removeEventListener('keydown', onEditKeyDown, true);
+          exitEditMode();
           return;
         }
-        const active = document.activeElement;
-        if (active && active.classList && active.classList.contains('img-draw-text-editor')) {
+        if (!shouldHandleEditKeyDown(wrap, document.activeElement)) {
           return;
         }
         if (e.key === 'Escape') {
@@ -1066,6 +1100,9 @@
         state.editing = false;
         state.selectedId = null;
         document.removeEventListener('keydown', onEditKeyDown, true);
+        if (activeEditSession && activeEditSession.exit === exitEditMode) {
+          activeEditSession = null;
+        }
         wrap.classList.remove('is-editing', 'tool-select');
         if (state.toolbar) { state.toolbar.remove(); state.toolbar = null; }
         renderSvg();
@@ -1078,6 +1115,7 @@
       svg.addEventListener('pointerdown', (e) => {
         if (!state.editing || e.button !== 0) return;
         e.preventDefault();
+        focusWrap();
         const pt = toSvgPoint(e);
         const handleAttr = e.target && e.target.getAttribute && e.target.getAttribute('data-handle');
         if (handleAttr && state.selectedId) {
@@ -1245,6 +1283,7 @@
     resizeShape: resizeShape,
     createHistory: createHistory,
     renderShapesToCanvas: renderShapesToCanvas,
+    shouldHandleEditKeyDown: shouldHandleEditKeyDown,
     enhancePreviewImages: enhancePreviewImages
   };
 
