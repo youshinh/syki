@@ -1009,8 +1009,8 @@ body.tab-dock-off .tab-index.dock-live {
   font-weight: 600;
   border-radius: var(--radius-sm, 4px);
   border: 1px solid var(--border-color);
-  background: var(--accent-color, #4f8cff);
-  color: #fff;
+  background: var(--accent-color);
+  color: var(--text-on-accent);
   cursor: pointer;
   white-space: nowrap;
 }
@@ -2130,9 +2130,9 @@ body:not([data-view="side"]) #btn-secondary-sync {
 }
 .markdown-body pre.mermaid-card.mermaid-bg-gray,
 .markdown-body pre.mermaid-card.tone-neutral {
-  background: #e5e7eb;
-  border-color: #cbd5e1;
-  color: #111827;
+  background: var(--bg-mermaid-gray);
+  border-color: var(--border-mermaid-gray);
+  color: var(--text-mermaid-gray);
 }
 .markdown-body pre.mermaid-card.mermaid-bg-dark {
   background: var(--bg-mermaid-dark);
@@ -2158,7 +2158,7 @@ body:not([data-view="side"]) #btn-secondary-sync {
 .markdown-body pre.mermaid-card.mermaid-bg-light .mermaid-card-body,
 .markdown-body pre.mermaid-card.mermaid-bg-gray .mermaid-card-body,
 .markdown-body pre.mermaid-card.mermaid-bg-grid .mermaid-card-body {
-  color: #111827;
+  color: var(--text-mermaid-gray);
 }
 .markdown-body pre.mermaid-card.tone-dark .mermaid-card-body,
 .markdown-body pre.mermaid-card.mermaid-bg-dark .mermaid-card-body {
@@ -2221,7 +2221,7 @@ body:not([data-view="side"]) #btn-secondary-sync {
   background: var(--veil-07);
 }
 .diagram-status-badge.is-installed {
-  color: var(--accent-color);
+  color: var(--accent-label);
   border: 1px solid var(--accent-color);
   background: transparent;
 }
@@ -2251,9 +2251,9 @@ body:not([data-view="side"]) #btn-secondary-sync {
 }
 .markdown-body pre.mermaid-card.tone-neutral .mermaid-card-header,
 .markdown-body pre.mermaid-card.mermaid-bg-gray .mermaid-card-header {
-  background: #dde1e7;
-  border-bottom-color: #cbd5e1;
-  color: #1e293b;
+  background: var(--bg-mermaid-gray-header);
+  border-bottom-color: var(--border-mermaid-gray);
+  color: var(--text-mermaid-gray-header);
 }
 .markdown-body pre.mermaid-card.tone-dark .mermaid-card-header,
 .markdown-body pre.mermaid-card.mermaid-bg-dark .mermaid-card-header {
@@ -3106,7 +3106,7 @@ span.katex-error {
   width: 156px;
   padding: 6px 0;
   background: var(--bg-context);
-  border: 1px solid var(--border-color, #3e403a);
+  border: 1px solid var(--border-color);
   border-radius: 6px;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
   color: var(--text-main);
@@ -3585,7 +3585,7 @@ span.katex-error {
 .settings-section-header h3 {
   font-size: 13px;
   font-weight: 600;
-  color: var(--accent-color);
+  color: var(--accent-label);
   margin: 0;
 }
 
@@ -5216,7 +5216,7 @@ body.high-contrast .quick-pick-item.active .quick-pick-item-desc {
 
 .shortcut-category-row th {
   background: var(--bg-table-head) !important;
-  color: var(--accent-color) !important;
+  color: var(--accent-label) !important;
   font-size: 11px !important;
   font-weight: 600 !important;
   letter-spacing: 0.5px;
@@ -6624,7 +6624,11 @@ body.look-paper .btn-action .cli-spinner {
   border-color: currentColor;
   border-top-color: transparent;
 }
-/* Links in the preview are the accent (the browser's own blue is for pages that do not set one) */
+/* Links in the preview and Settings modal use the accessible accent label on Ink; Paper preview keeps --accent-hover */
+.markdown-body a,
+#settings-modal a {
+  color: var(--accent-label);
+}
 body.look-paper .markdown-body a {
   color: var(--accent-hover);
 }
@@ -7569,7 +7573,7 @@ body.tabs-pinned[data-view="agent"] .agent-mermaid-bar {
   border-radius: 999px;
   border: 1px solid var(--border-color);
   background: var(--bg-tab);
-  color: var(--accent-color);
+  color: var(--accent-label);
   font-size: 11px;
   font-weight: 600;
   line-height: 1;
@@ -7577,7 +7581,7 @@ body.tabs-pinned[data-view="agent"] .agent-mermaid-bar {
 }
 
 #btn-pty-loop-stop.stop-pending {
-  color: var(--accent-color);
+  color: var(--text-active);
   background: var(--accent-active-bg);
 }
 
@@ -7589,7 +7593,7 @@ body.tabs-pinned[data-view="agent"] .agent-mermaid-bar {
   margin-left: 4px;
   border-radius: 999px;
   background: var(--accent-active-bg);
-  color: var(--accent-color);
+  color: var(--text-active);
   line-height: 1.2;
 }
 
@@ -7611,7 +7615,7 @@ body.tabs-pinned[data-view="agent"] .agent-mermaid-bar {
 
 .btn-task-action:hover {
   border-color: var(--accent-color);
-  color: var(--accent-color);
+  color: var(--accent-label);
 }
 
 .preview-large-notice {

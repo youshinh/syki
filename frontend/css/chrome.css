@@ -529,6 +529,7 @@ body.dark-theme.high-contrast {
   --ink-2: var(--text-soft);
   --text-muted-rgb: var(--ink-rgb);
   --text-placeholder: var(--text-soft);
+  --text-key-empty: var(--text-soft);
   --border-color: rgb(var(--ink-rgb) / 0.72);
   --border-input: rgb(var(--ink-rgb) / 0.72);
   --border-button: rgb(var(--ink-rgb) / 0.72);
@@ -537,7 +538,7 @@ body.dark-theme.high-contrast {
   --hair: rgb(var(--ink-rgb) / 0.45);
   --panel-line: rgb(var(--ink-rgb) / 0.45);
   --line-row: rgb(var(--ink-rgb) / 0.28);
-  --text-on-statusbar: #ffffff;
+  --text-on-statusbar: var(--text-active);
 }
 
 body.look-paper.high-contrast {
@@ -558,6 +559,7 @@ body.zen-mode.high-contrast {
     --ink-2: var(--text-soft);
     --text-muted-rgb: var(--ink-rgb);
     --text-placeholder: var(--text-soft);
+    --text-key-empty: var(--text-soft);
     --border-color: rgb(var(--ink-rgb) / 0.72);
     --border-input: rgb(var(--ink-rgb) / 0.72);
     --border-button: rgb(var(--ink-rgb) / 0.72);
@@ -566,7 +568,7 @@ body.zen-mode.high-contrast {
     --hair: rgb(var(--ink-rgb) / 0.45);
     --panel-line: rgb(var(--ink-rgb) / 0.45);
     --line-row: rgb(var(--ink-rgb) / 0.28);
-    --text-on-statusbar: #ffffff;
+    --text-on-statusbar: var(--text-active);
   }
 
   body.look-paper {

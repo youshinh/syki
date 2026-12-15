@@ -440,6 +440,60 @@ assert.ok(
   'image_draw.js renderSvg() selection chrome must use var(--accent-color) stroke and var(--sheet) handle fill',
 );
 
+// 2f. Guardrail: no raw hex color literals and no foreground color: var(--accent-color) outside tokens.css.
+for (const [name, clean] of [
+  ['chrome.css', cleanChromeCss],
+  ['modals.css', cleanModalsCss],
+  ['panels.css', cleanPanelsCss],
+  ['style.css', cleanStyleCss],
+]) {
+  for (const m of clean.matchAll(/\{([^{}]+)\}/g)) {
+    for (const rawDecl of m[1].split(';')) {
+      const idx = rawDecl.indexOf(':');
+      if (idx === -1) continue;
+      const prop = rawDecl.slice(0, idx).trim().toLowerCase();
+      const val = rawDecl.slice(idx + 1).trim();
+      assert.ok(
+        !/#[0-9a-f]{3,8}\b/i.test(val),
+        `${name} must not hardcode raw hex color literal in "${prop}: ${val}" (define in tokens.css)`,
+      );
+      if (prop === 'color') {
+        assert.ok(
+          !/^var\(\s*--accent-color\b/i.test(val),
+          `${name} must not use foreground "color: var(--accent-color)" in "${prop}: ${val}" (use --accent-label or --text-active)`,
+        );
+      }
+    }
+  }
+}
+
+// 2g. Guardrail: remapped foreground badges, hover/active icons, links, and Mermaid gray tokens.
+for (const [label, css, re] of [
+  ['.pty-loop-badge', cleanStyleCss, /\.pty-loop-badge\s*\{[^}]*color:\s*var\(--accent-label\)/s],
+  ['.diagram-status-badge.is-installed', cleanStyleCss, /\.diagram-status-badge\.is-installed\s*\{[^}]*color:\s*var\(--accent-label\)/s],
+  ['.btn-task-action:hover', cleanStyleCss, /\.btn-task-action:hover\s*\{[^}]*color:\s*var\(--accent-label\)/s],
+  ['#btn-pty-loop-stop.stop-pending', cleanStyleCss, /#btn-pty-loop-stop\.stop-pending\s*\{[^}]*color:\s*var\(--text-active\)/s],
+  ['.tab-loop-badge', cleanStyleCss, /\.tab-loop-badge\s*\{[^}]*color:\s*var\(--text-active\)/s],
+  ['.immersive-exit:hover', cleanPanelsCss, /\.immersive-exit:hover\s*\{[^}]*color:\s*var\(--accent-label\)/s],
+  ['.voice-recovery-icon', cleanPanelsCss, /\.voice-recovery-icon\s*\{[^}]*color:\s*var\(--accent-label\)/s],
+  ['.drop-zone.is-hot .drop-zone-icon', cleanModalsCss, /\.drop-zone\.is-hot\s+\.drop-zone-icon\s*\{[^}]*color:\s*var\(--accent-label\)/s],
+  ['.ai-override-badge', cleanModalsCss, /\.ai-override-badge\s*\{[^}]*color:\s*var\(--text-soft\)/s],
+  ['.markdown-body a & #settings-modal a', cleanStyleCss, /\.markdown-body\s+a\s*,\s*#settings-modal\s+a\s*\{[^}]*color:\s*var\(--accent-label\)/s],
+  ['body.look-paper .markdown-body a', cleanStyleCss, /body\.look-paper\s+\.markdown-body\s+a\s*\{[^}]*color:\s*var\(--accent-hover\)/s],
+]) {
+  assert.ok(re.test(css), `CSS guardrail failed for ${label}`);
+}
+for (const tok of [
+  '--bg-mermaid-gray',
+  '--bg-mermaid-gray-header',
+  '--border-mermaid-gray',
+  '--text-mermaid-gray',
+  '--text-mermaid-gray-header',
+]) {
+  assert.ok(definedTokens.has(tok), `tokens.css must define ${tok}`);
+  assert.ok(cleanStyleCss.includes(`var(${tok})`), `style.css must reference var(${tok})`);
+}
+
 for (const { name, content } of [{ name: 'index.html', content: indexHtml }, ...partialFiles]) {
   const withoutComments = content.replace(/<!--[\s\S]*?-->/g, '');
   assert.ok(!/rgba\(\s*79\s*,\s*140\s*,\s*255/i.test(withoutComments), `${name} must not hardcode rgba(79, 140, 255, ...)`);
@@ -616,6 +670,55 @@ for (const look of LOOKS) {
       check(`${tierId} image-draw focus ring (--focus-ring on --sheet)`, contrastOver(tok['--focus-ring'], tok['--sheet']), 3.0);
       check(`${tierId} image-draw focus ring (--focus-ring on --bg-btn)`, contrastOver(tok['--focus-ring'], tok['--bg-btn']), 3.0);
     }
+
+    // Req 12: --text-key-empty >= 4.5:1 on --bg-modal and --bg-main (default & high-contrast, HC strictly stronger)
+    for (const surfaceTok of ['--bg-modal', '--bg-main']) {
+      const defKeyEmpty = contrastOver(t['--text-key-empty'], t[surfaceTok]);
+      const hcKeyEmpty = contrastOver(hc['--text-key-empty'], hc[surfaceTok]);
+      check(`${id} --text-key-empty on ${surfaceTok}`, defKeyEmpty, 4.5);
+      check(`${id}/hc --text-key-empty on ${surfaceTok}`, hcKeyEmpty, 4.5);
+      assert.ok(
+        hcKeyEmpty > defKeyEmpty,
+        `${id}/hc --text-key-empty on ${surfaceTok} (${hcKeyEmpty.toFixed(2)}:1) must strictly exceed default AA (${defKeyEmpty.toFixed(2)}:1)`,
+      );
+    }
+
+    // Req 13: .ai-override-badge (--text-soft over stacked settings-section + ai-override-box + badge veils on --bg-modal) >= 4.5:1
+    for (const [secState, secVeil] of [
+      ['closed', '--veil-03'],
+      ['open', '--veil-04'],
+      ['hover', '--veil-05'],
+    ]) {
+      const secBgRgb = composite(modalBgRgb, parseColor(t[secVeil]));
+      const overrideBoxBgRgb = composite(secBgRgb, parseColor(t['--veil-03']));
+      const overrideBadgeBgRgb = composite(overrideBoxBgRgb, parseColor(t['--veil-08']));
+      check(
+        `${id} .ai-override-badge (${secState} ${secVeil} + --veil-03 + --veil-08 on --bg-modal)`,
+        Appearance.contrast(badgeTextRgb, overrideBadgeBgRgb),
+        4.5,
+      );
+    }
+
+    // Req 14: Markdown preview links and Settings modal links >= 4.5:1
+    const mdLinkTok = look === 'paper' ? '--accent-hover' : '--accent-label';
+    check(`${id} .markdown-body a (${mdLinkTok} on --bg-preview)`, contrastOver(t[mdLinkTok], t['--bg-preview']), 4.5);
+    check(`${id} .markdown-body a (${mdLinkTok} on --bg-editor)`, contrastOver(t[mdLinkTok], t['--bg-editor']), 4.5);
+    check(`${id} #settings-modal a (--accent-label on --bg-modal)`, contrastOver(t['--accent-label'], t['--bg-modal']), 4.5);
+    check(`${id} #settings-modal a (--accent-label on --bg-field)`, contrastOver(t['--accent-label'], t['--bg-field']), 4.5);
+
+    // Req 15: Loop badges, diagram installed badge, and hover/active icons >= 4.5:1
+    check(`${id} .pty-loop-badge (--accent-label on --bg-tab)`, contrastOver(t['--accent-label'], t['--bg-tab']), 4.5);
+    check(`${id} .diagram-status-badge.is-installed (--accent-label on --bg-modal)`, contrastOver(t['--accent-label'], t['--bg-modal']), 4.5);
+    check(`${id} .diagram-status-badge.is-installed (--accent-label on --bg-field)`, contrastOver(t['--accent-label'], t['--bg-field']), 4.5);
+    check(`${id} .tab-loop-badge / #btn-pty-loop-stop.stop-pending (--text-active on --accent-active-bg)`, contrastOver(t['--text-active'], t['--accent-active-bg']), 4.5);
+    check(`${id} .btn-task-action:hover (--accent-label on --bg-tab)`, contrastOver(t['--accent-label'], t['--bg-tab']), 4.5);
+    check(`${id} .immersive-exit:hover (--accent-label on --sheet)`, contrastOver(t['--accent-label'], t['--sheet']), 4.5);
+    check(`${id} .voice-recovery-icon (--accent-label on --bg-modal)`, contrastOver(t['--accent-label'], t['--bg-modal']), 4.5);
+    check(`${id} .drop-zone.is-hot .drop-zone-icon (--accent-label on --sheet)`, contrastOver(t['--accent-label'], t['--sheet']), 4.5);
+
+    // Req 16: Mermaid gray/neutral card tokens >= 4.5:1
+    check(`${id} mermaid gray body (--text-mermaid-gray on --bg-mermaid-gray)`, contrastOver(t['--text-mermaid-gray'], t['--bg-mermaid-gray']), 4.5);
+    check(`${id} mermaid gray header (--text-mermaid-gray-header on --bg-mermaid-gray-header)`, contrastOver(t['--text-mermaid-gray-header'], t['--bg-mermaid-gray-header']), 4.5);
   }
 }
 
@@ -645,6 +748,7 @@ const pcMatch = /@media\s*\(prefers-contrast:\s*more\)\s*\{([\s\S]*?)\n\}/.exec(
 assert.ok(pcMatch, 'chrome.css must preserve @media (prefers-contrast: more)');
 const pcBody = pcMatch[1];
 assert.ok(/--text-muted-rgb:\s*var\(--ink-rgb\)/.test(pcBody), 'prefers-contrast: more must boost --text-muted-rgb to --ink-rgb');
+assert.ok(/--text-key-empty:\s*var\(--text-soft\)/.test(pcBody), 'prefers-contrast: more must boost --text-key-empty to --text-soft');
 for (const borderTok of ['--border-input', '--border-btn-action', '--switch-track-border']) {
   const pcBorderRe = new RegExp(`${borderTok}:\\s*rgb\\(var\\(--ink-rgb\\)\\s*\\/\\s*([\\d.]+)\\)`);
   const pcBorderMatch = pcBorderRe.exec(pcBody);

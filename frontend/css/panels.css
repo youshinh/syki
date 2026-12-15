@@ -109,7 +109,7 @@
 
 .immersive-exit:hover {
   border-color: var(--accent-color);
-  color: var(--accent-color);
+  color: var(--accent-label);
 }
 
 @supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
@@ -270,7 +270,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--accent-color);
+  color: var(--accent-label);
   flex-shrink: 0;
 }
 
