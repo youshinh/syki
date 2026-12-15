@@ -1260,6 +1260,8 @@ pub const DEFAULT_DECISION_TIMEOUT_MS: u64 = 8_000;
 #[serde(rename_all = "camelCase")]
 pub struct DecisionConfig {
     #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
     pub provider: String,
     #[serde(default)]
     pub base_url: String,
@@ -1297,6 +1299,9 @@ impl DecisionConfig {
     }
 
     pub fn to_llm_config(&self) -> LlmConfig {
+        if self.enabled == Some(false) {
+            return LlmConfig::default();
+        }
         LlmConfig {
             provider: self.provider.clone(),
             base_url: self.base_url.clone(),
@@ -1997,15 +2002,17 @@ pub fn query_decision_async_with_data_dir(
             req_id: req_id.clone(),
         };
         let mut decision_cfg = DecisionConfig::from_json_str(&config_json);
-        let had_legacy_model_path = decision_cfg
-            .model_path
-            .as_deref()
-            .map(|s| !s.trim().is_empty())
-            .unwrap_or(false);
+        let action_disabled = decision_cfg.enabled == Some(false);
+        let had_legacy_model_path = !action_disabled
+            && decision_cfg
+                .model_path
+                .as_deref()
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false);
         decision_cfg.strip_untrusted_overrides();
         let timeout = decision_cfg.resolved_timeout();
         let mut action_llm_cfg = decision_cfg.to_llm_config();
-        if action_llm_cfg.model.trim().is_empty() && had_legacy_model_path {
+        if !action_disabled && action_llm_cfg.model.trim().is_empty() && had_legacy_model_path {
             action_llm_cfg.provider = "syki-decision".to_string();
         }
         let default_llm_cfg = LlmConfig::from_json_str(&default_config_json);
@@ -2501,6 +2508,28 @@ mod tests {
             ..Default::default()
         };
         let resolved = resolve_decision_config(&empty, &gemini_key_only).expect("gemini fallback");
+        assert_eq!(resolved.model, "gemini-decision-1");
+
+        // Disabled cloud DecisionConfig (enabled: false) is treated as unconfigured
+        let disabled_cloud = DecisionConfig::from_json_str(
+            r#"{"enabled":false,"baseUrl":"https://openrouter.ai/api/v1","model":"gemini-decision-1","apiKey":"sk-test"}"#,
+        );
+        assert_eq!(disabled_cloud.enabled, Some(false));
+        let disabled_action = disabled_cloud.to_llm_config();
+        assert!(resolve_decision_config(&disabled_action, &empty).is_none());
+        let resolved = resolve_decision_config(&disabled_action, &ollama_action)
+            .expect("disabled action falls back to local default");
+        assert_eq!(resolved.provider, "ollama");
+        assert_eq!(resolved.base_url, "http://127.0.0.1:11434");
+
+        // Explicitly enabled DecisionConfig continues to resolve normally
+        let enabled_cloud = DecisionConfig::from_json_str(
+            r#"{"enabled":true,"baseUrl":"https://openrouter.ai/api/v1","model":"gemini-decision-1","apiKey":"sk-test"}"#,
+        );
+        assert_eq!(enabled_cloud.enabled, Some(true));
+        let enabled_action = enabled_cloud.to_llm_config();
+        let resolved = resolve_decision_config(&enabled_action, &empty).expect("enabled action");
+        assert_eq!(resolved.base_url, "https://openrouter.ai/api/v1");
         assert_eq!(resolved.model, "gemini-decision-1");
     }
 

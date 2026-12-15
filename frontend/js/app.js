@@ -7374,7 +7374,7 @@
       secretPlaceholder
     });
     if (!res || !res.hitCount) {
-      if (l2 && l2.ran && typeof showMessage === 'function') {
+      if (l2 && l2.ran && !(opts && opts.nonInteractive) && typeof showMessage === 'function') {
         showMessage(t('piiCheckZeroHits'), 2200);
       }
       return { prompt: raw, mappings: null, cancelled: false, piiSummary: null };
@@ -7383,14 +7383,14 @@
     if (settings && settings.confirmMode === 'auto') {
       const verifiedAutoHash = computePayloadFnv1a64(res.maskedText);
       if (!previewHash || verifiedAutoHash !== previewHash) {
-        if (typeof showMessage === 'function') {
+        if (!(opts && opts.nonInteractive) && typeof showMessage === 'function') {
           showMessage(t('piiHashMismatch'), 5000);
         }
         return { prompt: raw, mappings: null, cancelled: true, error: 'PII payload hash mismatch' };
       }
       const mappings = Array.isArray(res.mappings) ? res.mappings : [];
       const piiSummary = buildPiiCategorySummary(mappings, res.hitCount, 'auto');
-      if (typeof showMessage === 'function') {
+      if (!(opts && opts.nonInteractive) && typeof showMessage === 'function') {
         const details = formatPiiCategoryBreakdown(piiSummary.categories);
         const toastMsg = details
           ? t(piiSummary.total === 1 ? 'piiAutoMaskedSummaryOne' : 'piiAutoMaskedSummaryMany', { count: String(piiSummary.total), details })
@@ -7416,6 +7416,15 @@
         mappings,
         cancelled: false,
         piiSummary
+      };
+    }
+    if (opts && opts.nonInteractive) {
+      return {
+        prompt: raw,
+        mappings: null,
+        cancelled: true,
+        requiresInteractiveConfirm: true,
+        piiSummary: null
       };
     }
     const modalResult = await showPiiConfirmModalAsync(res, llmCfg);
@@ -7511,12 +7520,22 @@
               req && req.instruction ? `instruction=${String(req.instruction).slice(0, 300)}` : '',
               req && req.inputText ? `input(${req.inputLen || 0} chars)=${String(req.inputText).slice(0, 300)}` : ''
             ].filter(Boolean).join('\n');
+            const localDecisionCfg = (capabilities && capabilities.decisionInstalled)
+              ? {
+                  enabled: true,
+                  provider: 'syki-decision',
+                  baseUrl: 'syki-decision://local',
+                  model: 'syki-decision-v2',
+                  apiKey: ''
+                }
+              : null;
             return await queryDecisionModel({
               input: summary,
               choices: req.choices,
               fallback: req.fallback || 'standard',
               prompt: 'Choose the best execution target and PII protection level for the request.',
-              timeoutMs: 6000
+              timeoutMs: 6000,
+              actionConfig: localDecisionCfg
             });
           }
         })
@@ -25528,13 +25547,101 @@ OUTPUT FORMAT:
     settle({ choiceId: String(choiceId || ''), reason: String(reason || ''), by: String(by || ''), ok: !!ok });
   };
 
-  async function queryDecisionModel({ input, choices, fallback, prompt, timeoutMs }) {
+  function resolveEffectiveDecisionConfig(actionCfg, textCfg) {
+    const isConfigured = (cfg) => {
+      if (!cfg || typeof cfg !== 'object') return false;
+      if (cfg.enabled === false) return false;
+      return Boolean(
+        String(cfg.model || '').trim() ||
+        String(cfg.baseUrl || '').trim() ||
+        String(cfg.provider || '').trim() ||
+        String(cfg.apiKey || '').trim()
+      );
+    };
+    const normalize = (raw, fallbackCfg) => {
+      let provider = String(raw.provider || '').trim();
+      let baseUrl = String(raw.baseUrl || '').trim();
+      const model = String(raw.model || '').trim();
+      const apiKey = String(raw.apiKey || '').trim();
+      const modelLower = model.toLowerCase();
+      const baseLower = baseUrl.toLowerCase();
+
+      if (!provider) {
+        if (
+          baseLower === 'syki-decision://local' ||
+          baseLower.startsWith('syki-decision://') ||
+          modelLower.startsWith('syki-decision')
+        ) {
+          provider = 'syki-decision';
+        } else if (baseLower.includes('11434') || baseLower.includes('ollama')) {
+          provider = 'ollama';
+        } else if (modelLower.startsWith('gemini-') || baseLower.includes('generativelanguage.googleapis.com')) {
+          provider = 'gemini';
+        } else if (modelLower.startsWith('claude-') || baseLower.includes('anthropic')) {
+          provider = 'anthropic';
+        } else if (modelLower.startsWith('gpt-') || modelLower.startsWith('jev-')) {
+          provider = 'openai';
+        } else if (baseLower.includes('anthropic')) {
+          provider = 'anthropic';
+        } else if (baseLower.includes('generativelanguage.googleapis.com')) {
+          provider = 'gemini';
+        } else {
+          provider = 'openai';
+        }
+      }
+
+      if (!baseUrl) {
+        if (provider.toLowerCase() === 'syki-decision') {
+          baseUrl = 'syki-decision://local';
+        } else if (modelLower.startsWith('jev-') && fallbackCfg && String(fallbackCfg.baseUrl || '').trim()) {
+          baseUrl = String(fallbackCfg.baseUrl).trim().replace(/\/+$/, '');
+        }
+      }
+
+      return { provider, baseUrl, model, apiKey };
+    };
+
+    if (isConfigured(actionCfg)) {
+      return normalize(actionCfg, textCfg);
+    }
+    if (isConfigured(textCfg)) {
+      return normalize(textCfg, null);
+    }
+    return null;
+  }
+
+  async function queryDecisionModel({ input, choices, fallback, prompt, timeoutMs, actionConfig }) {
     if (!window.backend || typeof window.backend.queryDecisionAsync !== 'function') {
       return { choiceId: String(fallback || ''), reason: 'backend unavailable', by: 'fallback', ok: false };
     }
+    const rawActionCfg = (actionConfig && typeof actionConfig === 'object')
+      ? actionConfig
+      : ((config && config.action) || {});
+    const rawTextCfg = (config && config.text) || {};
+    const effectiveCfg = resolveEffectiveDecisionConfig(rawActionCfg, rawTextCfg);
+    if (!effectiveCfg) {
+      return { choiceId: String(fallback || ''), reason: 'decision model not configured', by: 'fallback', ok: false };
+    }
+
+    let effectiveInput = String(input || '');
+    if (isCloudEndpoint(effectiveCfg)) {
+      try {
+        const piiRes = await preparePromptWithPiiMaskAsync(effectiveInput, effectiveCfg, {
+          suppressFailClosedToast: true,
+          nonInteractive: true
+        });
+        if (!piiRes || piiRes.cancelled || piiRes.failClosed) {
+          return { choiceId: String(fallback || ''), reason: 'pii_blocked', by: 'fallback', ok: false };
+        }
+        effectiveInput = String(piiRes.prompt == null ? '' : piiRes.prompt);
+      } catch (_) {
+        return { choiceId: String(fallback || ''), reason: 'pii_blocked', by: 'fallback', ok: false };
+      }
+    }
+
     const reqId = genReqId('dec_');
-    const actionCfg = JSON.stringify((config && config.action) || {});
-    const defaultCfg = JSON.stringify((config && config.text) || {});
+    const actionCfg = JSON.stringify(rawActionCfg);
+    const defaultCfg = JSON.stringify(rawTextCfg);
     return new Promise((resolve) => {
       const ms = Number(timeoutMs) > 0 ? Number(timeoutMs) : 15000;
       const timer = setTimeout(() => {
@@ -25557,7 +25664,7 @@ OUTPUT FORMAT:
           reqId,
           actionCfg,
           defaultCfg,
-          String(input || ''),
+          effectiveInput,
           Array.isArray(choices) ? choices : [],
           String(fallback || ''),
           String(prompt || ''),
