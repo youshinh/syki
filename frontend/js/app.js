@@ -2153,23 +2153,83 @@
     return true;
   }
 
-  // Chromium drops the space that follows the insertion point when the inserted text itself
-  // contains whitespace (seen with an overflow:hidden ancestor). Replacing that space together
-  // with the selection keeps it, in a single undo step.
-  // A long many-line text does not go through the 'insertText' command: Chromium applies it line by line, each line costing a pass
-  // over the whole note and an input event of its own (2,000 lines froze the window for ~6 s, 4,000 for ~20 s). bulk_insert.js
-  // inserts it as one editing step (still one Ctrl+Z) with a single input event.
+  // Replaces [start, end) of `editor` via setRangeText (or .value slicing fallback), dispatching one
+  // bubbling InputEvent while marking the edit atomic and passing the pre-edit selection hint for
+  // TabUndoHistory (matching BulkInsert.exec).
+  function mutateEditorRange(editor, start, end, text, opts) {
+    if (typeof text !== 'string' || !editor || editor.disabled || editor.readOnly) {
+      return false;
+    }
+    const hasSetRangeText = typeof editor.setRangeText === 'function';
+    const hasVal = typeof editor.value === 'string';
+    if (!hasSetRangeText && !hasVal) {
+      return false;
+    }
+    const len = hasVal ? editor.value.length : 0;
+    let s = typeof start === 'number' && !isNaN(start) ? start : len;
+    let e = typeof end === 'number' && !isNaN(end) ? end : s;
+    if (s < 0) s = 0;
+    if (hasVal && s > len) s = len;
+    if (e < s) e = s;
+    if (hasVal && e > len) e = len;
+
+    const o = opts || {};
+    const selBefore = (o.selBefore && typeof o.selBefore.start === 'number' && typeof o.selBefore.end === 'number')
+      ? { start: o.selBefore.start, end: o.selBefore.end }
+      : { start: s, end: e };
+
+    editor.__sykiBulkInsertAtomic = true;
+    editor.__sykiBulkInsertSelBefore = selBefore;
+    try {
+      if (hasSetRangeText) {
+        editor.setRangeText(text, s, e, 'end');
+      } else {
+        editor.value = editor.value.slice(0, s) + text + editor.value.slice(e);
+      }
+
+      const nextLen = typeof editor.value === 'string' ? editor.value.length : (s + text.length);
+      let afterStart = s + text.length;
+      let afterEnd = afterStart;
+      if (o.selAfter && typeof o.selAfter.start === 'number' && typeof o.selAfter.end === 'number') {
+        afterStart = Math.max(0, Math.min(nextLen, o.selAfter.start));
+        afterEnd = Math.max(afterStart, Math.min(nextLen, o.selAfter.end));
+      } else {
+        afterStart = Math.max(0, Math.min(nextLen, afterStart));
+        afterEnd = afterStart;
+      }
+
+      if (!hasSetRangeText || o.selAfter) {
+        if (typeof editor.setSelectionRange === 'function') {
+          editor.setSelectionRange(afterStart, afterEnd);
+        } else {
+          editor.selectionStart = afterStart;
+          editor.selectionEnd = afterEnd;
+        }
+      }
+
+      if (typeof editor.dispatchEvent === 'function') {
+        const inputType = text.length > 0 ? 'insertText' : 'deleteContentBackward';
+        const Ev = typeof InputEvent === 'function' ? InputEvent : (typeof Event === 'function' ? Event : null);
+        if (Ev) {
+          editor.dispatchEvent(new Ev('input', { bubbles: true, inputType: inputType }));
+        }
+      }
+    } finally {
+      editor.__sykiBulkInsertAtomic = false;
+      editor.__sykiBulkInsertSelBefore = null;
+    }
+    return true;
+  }
+
+  // Inserts `text` at the current selection of `editor` via BulkInsert.exec (for large multi-line
+  // inserts) or the shared mutateEditorRange helper, keeping the exact expected text and caret.
   function execInsertTextExact(editor, text) {
+    if (!editor) return false;
     const start = editor.selectionStart;
     const end = editor.selectionEnd;
     const before = editor.value;
-    const next = before.charAt(end);
-    const guard = next === ' ' && /\s/.test(text);
-    if (guard) editor.setSelectionRange(start, end + 1);
-    const payload = guard ? text + next : text;
-    const bulk = !!(window.BulkInsert && window.BulkInsert.wanted(payload, before));
-    if (!(bulk ? window.BulkInsert.exec(editor, payload) : document.execCommand('insertText', false, payload))) {
-      if (guard) editor.setSelectionRange(start, end);
+    const bulk = !!(window.BulkInsert && window.BulkInsert.wanted(text, before));
+    if (!(bulk ? window.BulkInsert.exec(editor, text) : mutateEditorRange(editor, start, end, text))) {
       return false;
     }
     const expected = before.substring(0, start) + text + before.substring(end);
@@ -2177,14 +2237,6 @@
     const caret = start + text.length;
     editor.setSelectionRange(caret, caret);
     return true;
-  }
-
-  // True when the editor has the focus after focus() was asked of it: only then does the insertText command go into it. An editor that
-  // cannot be focused (the full preview covers it) leaves the focus where it was - in the ask bar's input, say - and the text would
-  // go there, with the fix-up in execInsertTextExact then setting the note's text behind its back (and the undo history with it).
-  // The caller puts the text in itself then.
-  function takesInsertCommand(editor) {
-    return document.activeElement === editor;
   }
 
   // Undo/Redo Friendly Text Insertion & Range Replacement
@@ -2199,12 +2251,11 @@
       editor.focus();
       let success = false;
       try {
-        success = takesInsertCommand(editor) && execInsertTextExact(editor, text);
+        success = execInsertTextExact(editor, text);
       } catch (e) {
         success = false;
       }
-      if (!success) {
-        // Fallback if browser environment restricts execCommand
+      if (!success && !editor.disabled && !editor.readOnly) {
         const start = editor.selectionStart;
         const end = editor.selectionEnd;
         const val = editor.value;
@@ -2341,11 +2392,11 @@
         editor.setSelectionRange(anchorIdx, anchorEnd);
         let success = false;
         try {
-          success = takesInsertCommand(editor) && execInsertTextExact(editor, replacementText);
+          success = execInsertTextExact(editor, replacementText);
         } catch (e) {
           success = false;
         }
-        if (!success) {
+        if (!success && !editor.disabled && !editor.readOnly) {
           // A function, so that "$&", "$$", "$`" and "$'" in a model's answer stay what they are
           editor.value = currentVal.replace(anchorId, () => replacementText);
         }
@@ -2514,29 +2565,23 @@
       if (!res) return; // At top
 
       editor.focus();
-      editor.setSelectionRange(res.prevLineStart, res.lineEnd);
-      let success = false;
-      try {
-        success = document.execCommand('insertText', false, res.newBlock);
-      } catch (e) {}
-      if (!success) {
-        editor.value = res.value;
+      if (!mutateEditorRange(editor, res.prevLineStart, res.lineEnd, res.newBlock, {
+        selBefore: { start: start, end: end },
+        selAfter: { start: res.selectionStart, end: res.selectionEnd },
+      })) {
+        return;
       }
-      editor.setSelectionRange(res.selectionStart, res.selectionEnd);
     } else if (direction === 'down') {
       const res = lo.computeMoveLineDown(val, start, end);
       if (!res) return; // At bottom
 
       editor.focus();
-      editor.setSelectionRange(res.lineStart, res.nextLineEnd);
-      let success = false;
-      try {
-        success = document.execCommand('insertText', false, res.newBlock);
-      } catch (e) {}
-      if (!success) {
-        editor.value = res.value;
+      if (!mutateEditorRange(editor, res.lineStart, res.nextLineEnd, res.newBlock, {
+        selBefore: { start: start, end: end },
+        selAfter: { start: res.selectionStart, end: res.selectionEnd },
+      })) {
+        return;
       }
-      editor.setSelectionRange(res.selectionStart, res.selectionEnd);
     }
 
     onEditorInput(editor);
@@ -2561,15 +2606,12 @@
       : lo.computeDuplicateLineUp(val, start, end);
 
     editor.focus();
-    editor.setSelectionRange(res.insertPos, res.insertPos);
-    let success = false;
-    try {
-      success = document.execCommand('insertText', false, res.toInsert);
-    } catch (e) {}
-    if (!success) {
-      editor.value = res.value;
+    if (!mutateEditorRange(editor, res.insertPos, res.insertPos, res.toInsert, {
+      selBefore: { start: start, end: end },
+      selAfter: { start: res.selectionStart, end: res.selectionEnd },
+    })) {
+      return;
     }
-    editor.setSelectionRange(res.selectionStart, res.selectionEnd);
 
     onEditorInput(editor);
     hideCursorAura(true);
@@ -2589,18 +2631,15 @@
     const start = editor.selectionStart;
     const end = editor.selectionEnd;
     const res = lo.computeDeleteLine(val, start, end);
+    const newPos = Math.min(res.selectionStart, res.value.length);
 
     editor.focus();
-    editor.setSelectionRange(res.deleteStart, res.deleteEnd);
-    let success = false;
-    try {
-      success = document.execCommand('delete');
-    } catch (e) {}
-    if (!success) {
-      editor.value = res.value;
+    if (!mutateEditorRange(editor, res.deleteStart, res.deleteEnd, '', {
+      selBefore: { start: start, end: end },
+      selAfter: { start: newPos, end: newPos },
+    })) {
+      return;
     }
-    const newPos = Math.min(res.selectionStart, editor.value.length);
-    editor.setSelectionRange(newPos, newPos);
 
     onEditorInput(editor);
     hideCursorAura(true);
@@ -2636,21 +2675,25 @@
   // (Ctrl+Z brings the block back). The commands are in the palette and can be given keys in Settings -> Shortcuts.
   const RESULT_ACTIONS = ['resultNext', 'resultPrev', 'resultCopy', 'resultDelete', 'resultConfirm'];
 
-  // Replaces text[start, end) of the editor as one step of the browser's own undo history, then tells the app the
-  // text changed (line numbers, tab state, autosave). Setting .value would drop the undo history, so that is only the
-  // fallback when the editing command is refused.
+  // Replaces text[start, end) of the editor as one atomic TabUndoHistory step, then tells the app the
+  // text changed (line numbers, tab state, autosave).
   function replaceEditorRange(editor, start, end, replacement) {
+    if (!editor || editor.disabled || editor.readOnly) return;
     const before = editor.value;
-    const expected = before.slice(0, start) + replacement + before.slice(end);
+    const text = typeof replacement === 'string' ? replacement : '';
+    const expected = before.slice(0, start) + text + before.slice(end);
+    const caret = Math.min(start, expected.length);
     editor.focus();
-    editor.setSelectionRange(start, end);
-    try {
-      if (replacement) insertTextWithUndo(replacement, editor);
-      else document.execCommand('delete');
-    } catch (e) { /* checked below */ }
-    if (editor.value !== expected) editor.value = expected;
-    const caret = Math.min(start, editor.value.length);
-    editor.setSelectionRange(caret, caret);
+    const ok = mutateEditorRange(editor, start, end, text, {
+      selBefore: { start: start, end: end },
+      selAfter: { start: caret, end: caret },
+    });
+    if (!ok) return;
+    if (editor.value !== expected) {
+      editor.value = expected;
+      const clampedCaret = Math.min(start, editor.value.length);
+      editor.setSelectionRange(clampedCaret, clampedCaret);
+    }
     onEditorInput(editor);
     hideCursorAura(true);
     triggerCursorAuraDebounced();
@@ -6329,11 +6372,16 @@
   }
 
   function startImeRetype(startPos, endPos, romaji, hiragana) {
+    if (!editorEl || editorEl.disabled || editorEl.readOnly) return;
     editorEl.focus();
     const before = editorEl.value;
-    editorEl.setSelectionRange(startPos, endPos);
     let removed = false;
-    try { removed = document.execCommand('delete'); } catch (_) { removed = false; }
+    try {
+      removed = mutateEditorRange(editorEl, startPos, endPos, '', {
+        selBefore: { start: startPos, end: endPos },
+        selAfter: { start: startPos, end: startPos },
+      });
+    } catch (_) { removed = false; }
     const expected = before.substring(0, startPos) + before.substring(endPos);
     if (!removed || editorEl.value !== expected) {
       editorEl.value = expected;
@@ -24636,12 +24684,12 @@ OUTPUT FORMAT:
       editor.setSelectionRange(start, end);
       let ok = false;
       try {
-        if (!text && start === end) ok = true; // nothing to insert or remove ('delete' on a bare caret would eat a character)
-        else ok = text ? execInsertTextExact(editor, text) : document.execCommand('delete');
+        if (!text && start === end) ok = true; // nothing to insert or remove
+        else ok = text ? execInsertTextExact(editor, text) : mutateEditorRange(editor, start, end, '');
       } catch (e) {
         ok = false;
       }
-      if (!ok || editor.value !== expected) editor.value = expected;
+      if ((!ok || editor.value !== expected) && !editor.disabled && !editor.readOnly) editor.value = expected;
       restoreEditorUserContext(editor, snap, mapOffset(snap.start), mapOffset(snap.end));
       if (!snap.activeEl || snap.activeEl === document.body) {
         if (typeof editor.blur === 'function') editor.blur(); // nothing had the focus before
