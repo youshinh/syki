@@ -41,14 +41,6 @@
     return added * (countNewlines(String(noteText || '')) + added) >= WORK_LIMIT;
   }
 
-  // Text -> the HTML that reads back as exactly that text. Line breaks stay as they are: the editor keeps them (white-space: pre-wrap),
-  // and this way the command needs no <br> elements to unwrap.
-  function escapeHtml(text) {
-    if (typeof text !== 'string') text = String(text == null ? '' : text);
-    if (text.indexOf('&') === -1 && text.indexOf('<') === -1 && text.indexOf('>') === -1) return text;
-    return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  }
-
   // Replaces the selection of `editor` with `text` directly via setRangeText (or value slicing fallback), avoiding
   // execCommand('insertHTML') synchronous HTML parsing and layout. Dispatches one bubbling `input` event while
   // marking the edit atomic and passing the pre-insertion selection hint for TabUndoHistory.
@@ -97,7 +89,7 @@
     return true;
   }
 
-  const api = { wanted: wanted, exec: exec, escapeHtml: escapeHtml, MIN_NEWLINES: MIN_NEWLINES, WORK_LIMIT: WORK_LIMIT };
+  const api = { wanted: wanted, exec: exec, MIN_NEWLINES: MIN_NEWLINES, WORK_LIMIT: WORK_LIMIT };
   global.BulkInsert = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

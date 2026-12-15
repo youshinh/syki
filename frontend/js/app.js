@@ -591,18 +591,6 @@
     return prefix + Date.now() + '_' + Math.random().toString(36).substring(2, 8);
   }
 
-  // Wires a number input so that on blur its value is clamped/reflected back,
-  // giving the user immediate feedback about what will actually be saved.
-  function wireNumberInputClamp(id, min, max, fallback, isFloat) {
-    const el = document.getElementById(id);
-    if (!el) return;
-    el.addEventListener('blur', () => {
-      if (el.value === '') return; // let placeholder/fallback logic handle empty on save
-      const clamped = clampNumber(el.value, min, max, fallback, isFloat);
-      el.value = clamped;
-    });
-  }
-
   // The look (ink / paper), the accent and the editor font (js/appearance.js): config.appearance, with config.general.theme as the
   // accent of a config that has none. Applying writes only what differs, so the default look writes nothing at start-up.
   // True while the Settings dialog shows a look, accent or font that is not saved (Cancel puts the saved one back).
@@ -9730,27 +9718,6 @@
   function updateActionStatus() {
     ensureActionConfig();
     refreshStatusAI();
-  }
-
-  function actionMode() {
-    const isEn = ensureActionConfig().enabled !== false;
-    return !isEn ? 'off' : (config.action.manualOnly ? 'manual' : 'auto');
-  }
-
-  function setActionMode(mode) {
-    ensureActionConfig();
-    config.action.enabled = mode !== 'off';
-    config.action.manualOnly = mode === 'manual';
-
-    updateActionStatus();
-
-    const toastKey = mode === 'off' ? 'toastSuggestionsOff' : (mode === 'manual' ? 'toastSuggestionsManual' : 'toastSuggestionsOn');
-    showMessage(t(toastKey, { key: suggestionsKeyLabel() }), 2500);
-    savePersistentConfig();
-  }
-
-  function suggestionsKeyLabel() {
-    return isMac ? 'Cmd+J' : 'Ctrl+J';
   }
 
   // The AI item of the status bar (status_ai.js): the popover holds Text prediction, Suggestions and Voice tidy-up as switches,

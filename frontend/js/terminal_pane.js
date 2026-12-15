@@ -116,11 +116,6 @@
     return blocks;
   }
 
-  function extractLastMermaidBlock(text) {
-    const blocks = extractMermaidBlocks(text);
-    return blocks.length > 0 ? blocks[blocks.length - 1] : '';
-  }
-
   function parsePtyLink(href) {
     const s = String(href || '').trim();
     const m = /^syki-pty:\/\/([a-zA-Z0-9_-]+)/i.exec(s);
@@ -220,14 +215,6 @@
     }
     s.ansiPending = nextPending;
     return toStrip ? stripAnsi(toStrip) : '';
-  }
-
-  function decodeUtf8Base64ToString(b64) {
-    if (!b64) return '';
-    if (typeof Buffer !== 'undefined' && !sharedUtf8Decoder) {
-      return Buffer.from(b64, 'base64').toString('utf8');
-    }
-    return decodeUtf8BytesToString(decodeUtf8Base64ToBytes(b64));
   }
 
   function pickCrossModelPreset(preset, available) {
@@ -1065,10 +1052,6 @@
         if (phase === 'checker' && loop.checkerSessionId === sessionId) return loop;
       }
       return null;
-    }
-
-    function hasExplicitReasonAfterFail(cleanText) {
-      return /(?:^|\r?\n)\s*(?:[-*>#`]+\s*)?VERDICT:\s*FAIL[^\r\n]*\r?\n\s*(?:[-*>#`]+\s*)?REASON:\s*\S[^\r\n]*\r?\n/i.test(cleanText || '');
     }
 
     function hasInteractivePromptTail(cleanText) {
@@ -4288,11 +4271,9 @@
     bracketedPaste,
     encodeUtf8Base64,
     decodeUtf8Base64ToBytes,
-    decodeUtf8Base64ToString,
     stripAnsi,
     extractRecentOutput,
     extractMermaidBlocks,
-    extractLastMermaidBlock,
     readXtermTheme,
     parsePtyLink,
     formatSessionBadge,

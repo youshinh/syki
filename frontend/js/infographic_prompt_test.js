@@ -25,12 +25,7 @@ assert.ok(prompt.includes('Arch'));
 assert.ok(prompt.includes('from top to bottom'));
 assert.ok(prompt.includes('Material Design 3'));
 
-// 5. Dedicated image model check
-assert.strictEqual(InfoPrompt.isDedicatedImageModel('imagen-3.0-generate-002'), true);
-assert.strictEqual(InfoPrompt.isDedicatedImageModel('nano-banana-image'), true);
-assert.strictEqual(InfoPrompt.isDedicatedImageModel('gemini-1.5-pro'), false);
-
-// 6. Input classification (mermaid / infographic / free)
+// 5. Input classification (mermaid / infographic / free)
 assert.strictEqual(InfoPrompt.classifyImageInput('flowchart LR\n  A --> B'), 'mermaid');
 assert.strictEqual(InfoPrompt.classifyImageInput('```mermaid\nsequenceDiagram\n  A->>B: Hi\n```'), 'mermaid');
 assert.strictEqual(InfoPrompt.classifyImageInput('- 項目1\n- 項目2'), 'infographic');

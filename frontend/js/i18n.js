@@ -220,9 +220,6 @@ const I18N = {
     toastAutosaveOff: "Autosave: off",
     toastPredictionOn: "Text prediction: on",
     toastPredictionOff: "Text prediction: off",
-    toastSuggestionsOn: "Suggestions: on",
-    toastSuggestionsManual: "Suggestions: only when you press {key}",
-    toastSuggestionsOff: "Suggestions: off",
     toastImeOn: "Romaji conversion: on",
     toastImeOff: "Romaji conversion: off",
 
@@ -1923,9 +1920,6 @@ const I18N = {
     toastAutosaveOff: "自動保存: オフ",
     toastPredictionOn: "入力予測: オン",
     toastPredictionOff: "入力予測: オフ",
-    toastSuggestionsOn: "提案: オン",
-    toastSuggestionsManual: "提案: {key} を押したときだけ",
-    toastSuggestionsOff: "提案: オフ",
     toastImeOn: "ローマ字の自動変換: オン",
     toastImeOff: "ローマ字の自動変換: オフ",
 
