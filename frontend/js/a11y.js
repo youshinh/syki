@@ -154,9 +154,17 @@
 
   function markLiveRegions(doc) {
     const msg = doc.getElementById('stat-message');
-    if (msg) { msg.setAttribute('role', 'status'); msg.setAttribute('aria-live', 'polite'); }
+    if (msg) {
+      msg.setAttribute('role', 'status');
+      if (msg.getAttribute('aria-live') !== 'off') msg.setAttribute('aria-live', 'polite');
+    }
     const llm = doc.getElementById('stat-llm-indicator');
     if (llm) { llm.setAttribute('role', 'status'); llm.setAttribute('aria-live', 'polite'); }
+    const toast = doc.getElementById('floating-toast');
+    if (toast) {
+      toast.setAttribute('role', 'region');
+      toast.setAttribute('aria-label', phrase('floatingToastRegion', 'Notification', doc));
+    }
     ensureLiveRegion(doc, false);
     ensureLiveRegion(doc, true);
   }
@@ -819,6 +827,7 @@
     doc = doc || global.document;
     if (!doc) return;
     markDialogs(doc);
+    markLiveRegions(doc);
     watchNewDialogs(doc);
     labelButtons(doc);
     labelRecordingControls(doc);
