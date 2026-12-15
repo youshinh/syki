@@ -48,6 +48,14 @@
   // Gets the pane ready for paper and returns restore(). host.resetMermaid() puts Mermaid's own configuration back to the tone of the
   // settings (it is called as soon as the light diagrams are drawn, not at restore()); host.imageWaitMs shortens the wait for images.
   async function prepare(pane, host) {
+    if (global.ImageDraw) {
+      if (typeof global.ImageDraw.exitActiveSession === 'function') {
+        try { global.ImageDraw.exitActiveSession(pane); } catch (e) { /* continue preparing print */ }
+      }
+      if (typeof global.ImageDraw.flushActiveDrawings === 'function') {
+        try { await global.ImageDraw.flushActiveDrawings(pane); } catch (e) { /* continue preparing print */ }
+      }
+    }
     await imagesReady(pane, host && host.imageWaitMs);
     const cards = Array.prototype.slice.call(pane.querySelectorAll('pre.mermaid-card.tone-dark'));
     const done = [];

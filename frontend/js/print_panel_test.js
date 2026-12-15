@@ -78,6 +78,9 @@ const PP = require('./print_panel.js');
   const src = fs.readFileSync(path.join(__dirname, 'print_panel.js'), 'utf8');
   assert.ok(src.includes("createElement('iframe')"), 'print_panel.js must mount PDF preview in an <iframe>');
   assert.ok(!src.includes("createElement('embed')"), 'print_panel.js must not use <embed> (blocked by object-src none)');
+
+  const modalHtml = fs.readFileSync(path.join(__dirname, '..', 'partials', 'print-modal.html'), 'utf8');
+  assert.ok(/<button[^>]*id="print-system"[^>]*\bdisabled\b/.test(modalHtml), 'print-modal.html must mark #print-system as disabled by default');
 }
 
 (function testFullWidthNormalizationAndPageRangeParsing() {
@@ -316,6 +319,30 @@ const PP = require('./print_panel.js');
     assert.ok(byIdMap.get(PP.DYNAMIC_STYLE_ID));
     byIdMap.get('print-close').onclick();
     assert.strictEqual(byIdMap.get(PP.DYNAMIC_STYLE_ID), undefined, 'modal close removes dynamic style');
+
+    // 6. #print-system stays disabled and ignores clicks while host.prepare() is pending, then enables once prepare() settles even if printPreview fails
+    let resolvePrepare;
+    let systemPrintCalls = 0;
+    shouldReject = true;
+    const gatedHost = {
+      ...host,
+      prepare: () => new Promise((resolve) => { resolvePrepare = resolve; }),
+      systemPrint: () => { systemPrintCalls++; }
+    };
+    const openPromise = PP.open(gatedHost);
+    assert.strictEqual(byIdMap.get('print-system').disabled, true, '#print-system must be disabled while host.prepare() is pending');
+    byIdMap.get('print-system').onclick();
+    assert.strictEqual(systemPrintCalls, 0, 'clicking #print-system while disabled must not invoke systemPrint');
+    assert.strictEqual(byIdMap.get(PP.DYNAMIC_STYLE_ID), undefined, 'disabled #print-system click must not inject dynamic print style');
+
+    resolvePrepare(() => {});
+    await openPromise;
+    await new Promise((r) => setTimeout(r, 20));
+    assert.strictEqual(byIdMap.get('print-system').disabled, false, '#print-system must be enabled after host.prepare() settles even if printPreview rejects');
+    assert.strictEqual(byIdMap.get('print-save').disabled, true, '#print-save stays disabled when printPreview fails');
+    byIdMap.get('print-system').onclick();
+    assert.strictEqual(systemPrintCalls, 1, 'clicking #print-system after prepare() settles invokes systemPrint');
+    byIdMap.get('print-close').onclick();
 
     console.log('print_panel tests passed');
   } finally {

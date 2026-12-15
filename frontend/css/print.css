@@ -290,6 +290,18 @@ body[data-print-pane="secondary"] #workspace #secondary-pane #secondary-preview-
   break-inside: avoid;
 }
 
+/* Image drawing controls and selection chrome: never printed; keep rendered .img-draw-svg shapes visible. */
+:is(#preview-pane, #secondary-preview-pane) .img-draw-bar,
+:is(#preview-pane, #secondary-preview-pane) .img-draw-hover,
+:is(#preview-pane, #secondary-preview-pane) .img-draw-local-tooltip,
+:is(#preview-pane, #secondary-preview-pane) .img-draw-text-editor,
+:is(#preview-pane, #secondary-preview-pane) .img-draw-error,
+:is(#preview-pane, #secondary-preview-pane) [data-selection-box],
+:is(#preview-pane, #secondary-preview-pane) .img-draw-handle-hit,
+:is(#preview-pane, #secondary-preview-pane) .img-draw-handle {
+  display: none !important;
+}
+
 /* A diagram: white, as wide as the page at most. The SVG keeps the "max-width: Npx" that Mermaid gives it (its natural size) and
    "width: 100%", so a diagram wider than the page shrinks to the page and a small one is not enlarged. */
 :is(#preview-pane, #secondary-preview-pane) pre.mermaid-card {

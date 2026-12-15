@@ -2760,6 +2760,79 @@ async function runDomPointermoveTests() {
     wrapFb.isConnected = false;
     await ImageDraw.flushActiveDrawings(root);
     assert.ok(lastSaved !== undefined);
+
+    // 14. exitActiveSession scopes to target root, commits text editor, clears chrome, and injects @media print hide rules
+    {
+      // Ensure clean state before test
+      ImageDraw.exitActiveSession();
+      assert.strictEqual(ImageDraw.exitActiveSession(), false, 'returns false cleanly when no session is active');
+
+      const paneA = new FakeEl('div');
+      const paneB = new FakeEl('div');
+      const imgA = new FakeEl('img');
+      imgA.dataset.localImagePath = 'assets/print_check.png';
+      paneA.appendChild(imgA);
+
+      const savedPayloads = [];
+      ImageDraw.enhancePreviewImages(paneA, {
+        t,
+        loadImageDrawing: () => Promise.resolve(ImageDraw.serializeDrawing({
+          width: 400, height: 300,
+          shapes: [ImageDraw.normalizeShape({ id: 'rect_keep', type: 'rect', x: 10, y: 10, w: 60, h: 40 })]
+        })),
+        saveImageDrawing: (_p, json) => {
+          savedPayloads.push(json);
+          return Promise.resolve(true);
+        }
+      });
+      await new Promise(r => setTimeout(r, 0));
+
+      const styleEl = fakeDoc.getElementById('syki-img-draw-style');
+      assert.ok(styleEl, 'injectStyles must create #syki-img-draw-style');
+      assert.ok(styleEl.textContent.includes('@media print{'), 'injected styles must include @media print rule');
+      for (const sel of ['.img-draw-bar', '.img-draw-hover', '.img-draw-local-tooltip', '.img-draw-text-editor', '.img-draw-error', '[data-selection-box]', '.img-draw-handle-hit', '.img-draw-handle']) {
+        assert.ok(styleEl.textContent.includes(sel), 'injected @media print rule must include ' + sel);
+      }
+
+      const wrapA = paneA.querySelector('.img-draw-wrap');
+      const svgA = wrapA.querySelector('.img-draw-svg');
+      // Enter edit mode and select existing rect to verify .img-draw-handle class
+      wrapA.querySelector('.img-draw-hover').querySelectorAll('button')[0].click();
+      svgA.focus();
+      fakeDoc.dispatchKeyDown({ key: ']', target: svgA });
+      assert.strictEqual(svgA.querySelectorAll('.img-draw-handle').length, 4, 'visible handle circles must have class img-draw-handle');
+      assert.ok(svgA.childNodes.some(c => c.getAttribute('data-selection-box') === '1'), 'selection box must exist while editing');
+
+      // Open text editor without blurring
+      const toolBtnsA = wrapA.querySelector('.img-draw-bar').querySelector('.img-draw-group').querySelectorAll('button');
+      toolBtnsA[6].click();
+      svgA.dispatchEvent('pointerdown', { clientX: 80, clientY: 90, button: 0 });
+      const taA = wrapA.querySelector('.img-draw-text-editor');
+      assert.ok(taA, 'text editor must be open before print');
+      taA.value = 'Print label';
+
+      // Exiting with another pane must NOT affect paneA's active session
+      assert.strictEqual(ImageDraw.exitActiveSession(paneB), false, 'exitActiveSession(otherPane) must not exit session in paneA');
+      assert.strictEqual(wrapA.classList.contains('is-editing'), true, 'paneA must remain in edit mode');
+      assert.ok(wrapA.querySelector('.img-draw-bar'), 'toolbar must remain when another pane is targeted');
+      assert.ok(wrapA.querySelector('.img-draw-text-editor'), 'text editor must remain when another pane is targeted');
+
+      // Exiting with paneA commits text, closes toolbar and selection chrome, keeps SVG shapes
+      assert.strictEqual(ImageDraw.exitActiveSession(paneA), true, 'exitActiveSession(paneA) must exit active session');
+      assert.strictEqual(wrapA.classList.contains('is-editing'), false, 'is-editing class must be removed');
+      assert.strictEqual(wrapA.querySelector('.img-draw-bar'), null, 'toolbar must be removed');
+      assert.strictEqual(wrapA.querySelector('.img-draw-text-editor'), null, 'text editor must be committed and removed');
+      assert.strictEqual(svgA.querySelectorAll('.img-draw-handle').length, 0, 'selection handles must be removed');
+      assert.strictEqual(svgA.childNodes.some(c => c.getAttribute('data-selection-box') === '1'), false, 'selection box must be removed');
+      assert.ok(svgA.childNodes.some(c => c.getAttribute('data-shape-id') === 'rect_keep'), 'existing SVG shape must remain visible');
+      assert.ok(savedPayloads.some(j => j.includes('Print label')), 'committed text must be saved');
+
+      // Second call returns false cleanly
+      assert.strictEqual(ImageDraw.exitActiveSession(paneA), false, 'subsequent exitActiveSession returns false cleanly');
+
+      wrapA.isConnected = false;
+      await ImageDraw.flushActiveDrawings(paneA);
+    }
   } finally {
     global.document = prevDoc;
     global.window = prevWin;
