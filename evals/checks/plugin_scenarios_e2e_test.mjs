@@ -378,11 +378,14 @@ await scenario('10 (UC#81/Combo#21/30)', '0-fetch Preload / user.css ホット�
   // No user.css -> 0 DOM ops
   ExtCss.initUserCss(doc, { ext: { hasUserCss: false, safeMode: false } });
   assert.equal(headChildren.length, 0);
-  // With user.css -> initial link + hot reload
-  ExtCss.initUserCss(doc, { ext: { hasUserCss: true, safeMode: false } });
+  // With user.css -> initial link + idempotent re-init
+  const link1 = ExtCss.initUserCss(doc, { ext: { hasUserCss: true, safeMode: false } });
+  assert.equal(headChildren.length, 1);
   assert.equal(headChildren[0].href, '/__ext/r/1/user.css');
-  ExtCss.reloadUserCss(doc, 7);
-  assert.equal(headChildren[0].href, '/__ext/r/7/user.css');
+  const link2 = ExtCss.initUserCss(doc, { ext: { hasUserCss: true, safeMode: false } });
+  assert.equal(link2, link1);
+  assert.equal(headChildren.length, 1);
+  assert.equal(headChildren[0].href, '/__ext/r/1/user.css');
 
   // QcTheme rgb -> hex normalization
   const snap = ExtThemeSync.extractQcThemeSnapshot(

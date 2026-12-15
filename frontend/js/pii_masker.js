@@ -424,17 +424,6 @@
     }
   }
 
-  function saveDictionary(storage, entries) {
-    const normalized = normalizeDictionary(entries);
-    if (!storage || typeof storage.setItem !== 'function') return normalized;
-    try {
-      storage.setItem(STORAGE_KEY, JSON.stringify(normalized));
-    } catch (e) {
-      // Storage unavailable or quota exceeded; return normalized entries without throwing.
-    }
-    return normalized;
-  }
-
   function trimAddressTailJs(str) {
     const particles = ['から', 'まで', 'より', 'にて', 'の', 'で', 'に', 'へ', 'を', 'が', 'は', 'と'];
     let end = str.length;
@@ -1087,7 +1076,6 @@
     unmaskTextWithReport,
     normalizeDictionary,
     loadDictionary,
-    saveDictionary,
     normalizeMaskSettings,
     loadMaskSettings,
     saveMaskSettings,

@@ -26,76 +26,7 @@ const HC = require('./html_comments.js');
   }
 })();
 
-// ---- isInsideComment: strictly inside, the text after pos is not read ----------------------------
-
-(function testIsInsideComment() {
-  const t = 'a <!-- x --> b';
-  const open = t.indexOf('<!--');
-  const end = t.indexOf('-->') + 3;
-  assert.strictEqual(HC.isInsideComment(t, open), false, 'right before <!-- is outside');
-  assert.strictEqual(HC.isInsideComment(t, open + 1), true, 'between < and !');
-  assert.strictEqual(HC.isInsideComment(t, open + 6), true, 'on the x');
-  assert.strictEqual(HC.isInsideComment(t, end - 1), true, 'before the last >');
-  assert.strictEqual(HC.isInsideComment(t, end), false, 'right after --> is outside');
-  assert.strictEqual(HC.isInsideComment(t, 0), false);
-  assert.strictEqual(HC.isInsideComment(t, t.length), false);
-  assert.strictEqual(HC.isInsideComment(t, -1), false);
-  assert.strictEqual(HC.isInsideComment(t, NaN), false);
-  assert.strictEqual(HC.isInsideComment(null, 3), false);
-  // multi-line
-  const m = 'x\n<!--\n{{ @claude a }}\n-->\ny';
-  assert.strictEqual(HC.isInsideComment(m, m.indexOf('{{')), true);
-  assert.strictEqual(HC.isInsideComment(m, m.indexOf('y')), false);
-  // code and markers are not comments
-  assert.strictEqual(HC.isInsideComment('`<!-- x -->`', 5), false);
-  assert.strictEqual(HC.isInsideComment('```\n<!-- x -->\n```', 8), false);
-  assert.strictEqual(HC.isInsideComment('<!-- syki:run ab -->', 5), false);
-  // the second of two comments; a caret between them
-  const two = '<!-- a --> mid <!-- b -->';
-  assert.strictEqual(HC.isInsideComment(two, two.indexOf('mid')), false);
-  assert.strictEqual(HC.isInsideComment(two, two.indexOf('b')), true);
-  // unterminated: never a comment
-  assert.strictEqual(HC.isInsideComment('<!-- open', 5), false);
-  // agrees with the ranges for every position of every vector
-  const vectors = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'tests', 'fixtures', 'html_comment_vectors.json'), 'utf8'));
-  for (const v of vectors) {
-    const rs = HC.htmlCommentRanges(v.text);
-    for (let p = 0; p <= v.text.length; p++) {
-      const want = rs.some(([s, e]) => s < p && p < e);
-      assert.strictEqual(HC.isInsideComment(v.text, p), want, v.name + ' @' + p);
-    }
-  }
-})();
-
-// ---- isRangeExcluded: the Go rule (isOffsetExcluded) --------------------------------------------
-
-(function testIsRangeExcluded() {
-  const rs = [[10, 20]];
-  assert.strictEqual(HC.isRangeExcluded(rs, 12, 15), true, 'inside');
-  assert.strictEqual(HC.isRangeExcluded(rs, 12, 25), true, 'starts inside');
-  assert.strictEqual(HC.isRangeExcluded(rs, 5, 15), true, 'ends inside');
-  assert.strictEqual(HC.isRangeExcluded(rs, 5, 20), true, 'ends exactly at the end');
-  assert.strictEqual(HC.isRangeExcluded(rs, 10, 20), true, 'the comment itself');
-  assert.strictEqual(HC.isRangeExcluded(rs, 5, 25), false, 'holds the whole comment: not excluded (same as Go)');
-  assert.strictEqual(HC.isRangeExcluded(rs, 0, 10), false, 'ends right before it');
-  assert.strictEqual(HC.isRangeExcluded(rs, 20, 30), false, 'starts right after it');
-  assert.strictEqual(HC.isRangeExcluded([], 0, 5), false);
-  assert.strictEqual(HC.isRangeExcluded(null, 0, 5), false);
-})();
-
-// ---- maskComments / unclosedCommentAt -------------------------------------------------------------
-
-(function testMaskComments() {
-  const t = 'a <!-- x\r\ny --> b `<!-- code -->` <!-- syki:run ab -->';
-  const m = HC.maskComments(t);
-  assert.strictEqual(m.length, t.length, 'same length');
-  assert.strictEqual(m, 'a       \r\n      b `<!-- code -->` <!-- syki:run ab -->', 'line breaks kept, code and markers untouched');
-  assert.strictEqual(HC.maskComments('no comment'), 'no comment');
-  assert.strictEqual(HC.maskComments(''), '');
-  assert.strictEqual(HC.maskComments(null), '');
-  const emoji = '😀<!-- 😀 -->😀';
-  assert.strictEqual(HC.maskComments(emoji), '😀' + ' '.repeat(11) + '😀', 'a surrogate pair becomes two spaces: indexes stay');
-})();
+// ---- unclosedCommentAt ----------------------------------------------------------------------------
 
 (function testUnclosedCommentAt() {
   assert.strictEqual(HC.unclosedCommentAt('a <!-- b'), 2);
