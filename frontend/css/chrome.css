@@ -457,7 +457,8 @@ body.zen-mode #secondary-pane-header:not(:focus-within):not([data-pin]) {
   }
 
   /* The PREVIEW label was a filled pill. */
-  .preview-badge {
+  .preview-badge,
+  .find-scope-badge {
     border: 1px solid CanvasText;
   }
 
@@ -465,6 +466,19 @@ body.zen-mode #secondary-pane-header:not(:focus-within):not([data-pin]) {
      the rows the AI just changed were fills. A ghost suggestion was told from the text by its colour: now by the grey of disabled text. */
   .find-match-rect {
     background: none;
+    box-shadow: none;
+    outline: 2px solid Highlight;
+  }
+
+  mark.preview-find-match {
+    background: none;
+    box-shadow: none;
+    outline: 1px solid CanvasText;
+  }
+
+  mark.preview-find-match.active {
+    background: Highlight;
+    color: HighlightText;
     box-shadow: none;
     outline: 2px solid Highlight;
   }

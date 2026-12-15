@@ -220,6 +220,23 @@ test('ui.registerSettings: emits settings:change and persists via namespaced sys
   // No-op when setting identical value
   settings.set('fontSize', 18);
   assert.strictEqual(events.length, 1);
+
+  // listRegisteredSettings & updateRegisteredSetting
+  const list = api.ui.listRegisteredSettings();
+  assert.strictEqual(list.length, 1);
+  assert.strictEqual(list[0].pluginId, 'my-plugin');
+  assert.strictEqual(list[0].values.fontSize, 18);
+  assert.strictEqual(list[0].values.autoWrap, true);
+
+  const upd = api.ui.updateRegisteredSetting('my-plugin', 'autoWrap', false);
+  assert.ok(upd && upd.changed === true);
+  assert.strictEqual(upd.values.autoWrap, false);
+  assert.strictEqual(events.length, 2);
+  assert.strictEqual(events[1].pluginId, 'my-plugin');
+  assert.strictEqual(events[1].key, 'autoWrap');
+  assert.strictEqual(events[1].value, false);
+  assert.strictEqual(persisted.get('syki:plugin:my-plugin:autoWrap'), false);
+  assert.strictEqual(api.ui.updateRegisteredSetting('unknown-plugin', 'k', 'v'), null);
 });
 
 // 7. exposeRpc guard on sys.runCommand

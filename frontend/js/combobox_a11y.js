@@ -41,6 +41,8 @@
     const doc = (cfg && cfg.doc) || (input && input.ownerDocument) || (typeof document !== 'undefined' ? document : null);
 
     let lastAnnouncement = '';
+    let cachedOptions = [];
+    let cachedActiveIndex = -1;
 
     function setEmptyContainerRole() {
       if (!listbox) return;
@@ -86,9 +88,13 @@
           input.removeAttribute('aria-activedescendant');
         }
       }
-      if (!isOpen && statusEl) {
-        statusEl.textContent = '';
-        lastAnnouncement = '';
+      if (!isOpen) {
+        cachedOptions = [];
+        cachedActiveIndex = -1;
+        if (statusEl) {
+          statusEl.textContent = '';
+          lastAnnouncement = '';
+        }
       }
     }
 
@@ -112,6 +118,8 @@
     function syncOptions(activeIndex, opts) {
       const o = opts || {};
       if (!listbox || typeof listbox.querySelectorAll !== 'function') {
+        cachedOptions = [];
+        cachedActiveIndex = -1;
         if (input) input.removeAttribute('aria-activedescendant');
         return null;
       }
@@ -126,6 +134,8 @@
       const safeIndex = (count > 0 && typeof activeIndex === 'number' && activeIndex >= 0 && activeIndex < count)
         ? activeIndex
         : (count > 0 ? 0 : -1);
+      cachedOptions = options;
+      cachedActiveIndex = safeIndex;
 
       let activeId = null;
       for (let i = 0; i < count; i++) {
@@ -170,12 +180,47 @@
       return activeId;
     }
 
+    function setActiveIndex(nextIndex, opts) {
+      const o = opts || {};
+      const count = cachedOptions.length;
+      if (count === 0) {
+        return syncOptions(nextIndex, o);
+      }
+      const safeIndex = (typeof nextIndex === 'number' && nextIndex >= 0 && nextIndex < count)
+        ? nextIndex
+        : 0;
+      const prevEl = (cachedActiveIndex >= 0 && cachedActiveIndex < count) ? cachedOptions[cachedActiveIndex] : null;
+      const nextEl = cachedOptions[safeIndex] || null;
+      if (!nextEl || nextEl.isConnected === false || (prevEl && prevEl.isConnected === false)) {
+        return syncOptions(nextIndex, o);
+      }
+
+      if (prevEl && prevEl !== nextEl) {
+        prevEl.setAttribute('aria-selected', 'false');
+      }
+      if (prevEl !== nextEl || nextEl.getAttribute('aria-selected') !== 'true') {
+        nextEl.setAttribute('aria-selected', 'true');
+      }
+      cachedActiveIndex = safeIndex;
+
+      const activeId = nextEl.id || optionId(idPrefix, safeIndex);
+      if (!nextEl.id) {
+        nextEl.id = activeId;
+      }
+      if (input) {
+        input.setAttribute('aria-activedescendant', activeId);
+        input.setAttribute('aria-expanded', o.expanded === false ? 'false' : 'true');
+      }
+      return activeId;
+    }
+
     init();
 
     return {
       init: init,
       setExpanded: setExpanded,
       syncOptions: syncOptions,
+      setActiveIndex: setActiveIndex,
       announce: announce
     };
   }

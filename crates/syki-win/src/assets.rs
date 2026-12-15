@@ -88,7 +88,8 @@ pub fn decode_asset_arc(asset: EmbeddedAsset) -> std::sync::Arc<Vec<u8>> {
     }
 }
 
-pub fn decode_asset_bytes(asset: EmbeddedAsset) -> Vec<u8> {
+#[cfg(test)]
+pub(crate) fn decode_asset_bytes(asset: EmbeddedAsset) -> Vec<u8> {
     (*decode_asset_arc(asset)).clone()
 }
 

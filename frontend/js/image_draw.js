@@ -549,13 +549,13 @@
   }
 
   function createHistory(initialShapes) {
-    let stack = [cloneShapes(initialShapes || [])];
+    let stack = [Array.isArray(initialShapes) ? initialShapes.slice() : []];
     let idx = 0;
     return {
-      current: function () { return cloneShapes(stack[idx]); },
+      current: function () { return stack[idx].slice(); },
       push: function (shapes) {
         stack = stack.slice(0, idx + 1);
-        stack.push(cloneShapes(shapes));
+        stack.push(Array.isArray(shapes) ? shapes.slice() : []);
         if (stack.length > 80) {
           stack.shift();
         } else {
@@ -566,11 +566,11 @@
       canRedo: function () { return idx < stack.length - 1; },
       undo: function () {
         if (idx > 0) idx--;
-        return cloneShapes(stack[idx]);
+        return stack[idx].slice();
       },
       redo: function () {
         if (idx < stack.length - 1) idx++;
-        return cloneShapes(stack[idx]);
+        return stack[idx].slice();
       }
     };
   }
@@ -863,7 +863,10 @@
 
       function syncViewBox() {
         const d = naturalDims();
-        svg.setAttribute('viewBox', '0 0 ' + d.w + ' ' + d.h);
+        const vb = '0 0 ' + d.w + ' ' + d.h;
+        if (svg.getAttribute('viewBox') !== vb) {
+          svg.setAttribute('viewBox', vb);
+        }
       }
 
       function scheduleSave(immediate) {
@@ -932,132 +935,338 @@
         if (ok) focusSvg();
         return ok;
       };
-      const controller = { wrap: wrap, flush: flush };
+      function cleanupDetached() {
+        detachEditListeners();
+        cancelDragRaf();
+        drag = null;
+        cachedMetrics = null;
+        if (state.editing) {
+          state.editing = false;
+          state.selectedId = null;
+          if (activeEditSession && activeEditSession.exit === exitEditMode) {
+            activeEditSession = null;
+          }
+          wrap.classList.remove('is-editing', 'tool-select');
+          if (state.toolbar) { state.toolbar.remove(); state.toolbar = null; }
+          state.errorEl = null;
+          state.errorTextEl = null;
+          state.errorReasonEl = null;
+          state.retryBtn = null;
+        }
+        activeControllers.delete(controller);
+      }
+
+      const controller = { wrap: wrap, flush: flush, cleanup: cleanupDetached };
       activeControllers.add(controller);
 
       const svgRefs = {
         shapeEls: Object.create(null),
+        shapeTypes: Object.create(null),
         selBox: null,
         handles: []
       };
 
+      function setAttr(el, name, val) {
+        const str = String(val);
+        if (el.getAttribute(name) !== str) {
+          el.setAttribute(name, str);
+        }
+      }
+
+      function clearTransform(el) {
+        if (el && el.getAttribute('transform') !== null && typeof el.removeAttribute === 'function') {
+          el.removeAttribute('transform');
+        }
+      }
+
+      function removeSvgNode(node) {
+        if (node && node.parentNode === svg) {
+          svg.removeChild(node);
+        }
+      }
+
       function renderSvg() {
+        const sel = (state.editing && state.selectedId)
+          ? (state.shapes.find(s => s.id === state.selectedId) || null)
+          : null;
+        const needHandles = !!(sel && (sel.type === 'rect' || sel.type === 'ellipse' || sel.type === 'line' || sel.type === 'arrow'));
+        let hitR = 12;
+        if (needHandles) {
+          const m = cachedMetrics || measureLayoutMetrics();
+          const d = naturalDims();
+          const scaleX = m && m.width > 0 ? (d.w / m.width) : 1;
+          const scaleY = m && m.height > 0 ? (d.h / m.height) : 1;
+          hitR = Math.max(12, Math.ceil(12 * Math.max(scaleX, scaleY, 1)));
+        }
+
         syncViewBox();
-        while (svg.firstChild) svg.removeChild(svg.firstChild);
-        svgRefs.shapeEls = Object.create(null);
-        svgRefs.selBox = null;
-        svgRefs.handles = [];
+
+        const liveIds = Object.create(null);
         for (let i = 0; i < state.shapes.length; i++) {
-          const s = state.shapes[i];
-          const fill = s.fill || 'transparent';
-          if (s.type === 'rect') {
-            const b = getShapeBounds(s);
-            const el = svgEl('rect', {
-              'data-shape-id': s.id,
-              x: b.x, y: b.y, width: b.w, height: b.h,
-              stroke: s.stroke, fill: fill, 'stroke-width': s.strokeWidth, 'stroke-linejoin': 'round'
-            });
-            svg.appendChild(el);
-            svgRefs.shapeEls[s.id] = [el];
-          } else if (s.type === 'ellipse') {
-            const b = getShapeBounds(s);
-            const el = svgEl('ellipse', {
-              'data-shape-id': s.id,
-              cx: b.x + b.w / 2, cy: b.y + b.h / 2,
-              rx: Math.max(0.5, b.w / 2), ry: Math.max(0.5, b.h / 2),
-              stroke: s.stroke, fill: fill, 'stroke-width': s.strokeWidth
-            });
-            svg.appendChild(el);
-            svgRefs.shapeEls[s.id] = [el];
-          } else if (s.type === 'line') {
-            const el = svgEl('line', {
-              'data-shape-id': s.id,
-              x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2,
-              stroke: s.stroke, 'stroke-width': s.strokeWidth, 'stroke-linecap': 'round'
-            });
-            svg.appendChild(el);
-            svgRefs.shapeEls[s.id] = [el];
-          } else if (s.type === 'arrow') {
-            const pts = computeBlockArrowPoints(s.x1, s.y1, s.x2, s.y2, s.strokeWidth);
-            const el = svgEl('polygon', {
-              'data-shape-id': s.id,
-              points: pts.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' '),
-              stroke: s.stroke, fill: fill, 'stroke-width': s.strokeWidth, 'stroke-linejoin': 'round'
-            });
-            svg.appendChild(el);
-            svgRefs.shapeEls[s.id] = [el];
-          } else if (s.type === 'pen' && s.points && s.points.length > 0) {
-            const el = svgEl('polyline', {
-              'data-shape-id': s.id,
-              points: s.points.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' '),
-              stroke: s.stroke, fill: 'none', 'stroke-width': s.strokeWidth, 'stroke-linecap': 'round', 'stroke-linejoin': 'round'
-            });
-            svg.appendChild(el);
-            svgRefs.shapeEls[s.id] = [el];
-          } else if (s.type === 'text' && s.text) {
-            const fs = s.fontSize || 18;
-            const b = getShapeBounds(s);
-            const nodes = [];
-            if (fill !== 'transparent') {
-              const bg = svgEl('rect', { 'data-shape-id': s.id, x: b.x - 4, y: b.y - 2, width: b.w + 8, height: b.h + 4, fill: fill, rx: 3 });
-              svg.appendChild(bg);
-              nodes.push(bg);
+          liveIds[state.shapes[i].id] = true;
+        }
+        const prevIds = Object.keys(svgRefs.shapeEls);
+        for (let i = 0; i < prevIds.length; i++) {
+          const id = prevIds[i];
+          if (!liveIds[id]) {
+            const oldNodes = svgRefs.shapeEls[id];
+            if (oldNodes) {
+              for (let k = 0; k < oldNodes.length; k++) removeSvgNode(oldNodes[k]);
             }
-            const txt = svgEl('text', {
-              'data-shape-id': s.id,
-              x: s.x, y: s.y, fill: s.stroke,
-              'font-size': fs, 'font-weight': '600',
-              'font-family': '"Segoe UI", system-ui, sans-serif',
-              'dominant-baseline': 'hanging'
-            });
-            const lines = String(s.text).split('\n');
-            for (let k = 0; k < lines.length; k++) {
-              const tspan = svgEl('tspan', { x: s.x, dy: k === 0 ? 0 : fs * 1.25 });
-              tspan.textContent = lines[k];
-              txt.appendChild(tspan);
-            }
-            svg.appendChild(txt);
-            nodes.push(txt);
-            svgRefs.shapeEls[s.id] = nodes;
+            delete svgRefs.shapeEls[id];
+            delete svgRefs.shapeTypes[id];
           }
         }
 
-        if (state.editing && state.selectedId) {
-          const sel = state.shapes.find(s => s.id === state.selectedId);
-          if (sel) {
-            const b = getShapeBounds(sel);
-            const selBox = svgEl('rect', {
-              'data-selection-box': '1',
-              x: b.x - 4, y: b.y - 4, width: b.w + 8, height: b.h + 8,
-              fill: 'none', stroke: 'var(--accent-color)', 'stroke-width': 1.5, 'stroke-dasharray': '4 3'
+        const desiredNodes = [];
+        for (let i = 0; i < state.shapes.length; i++) {
+          const s = state.shapes[i];
+          const fill = s.fill || 'transparent';
+          const renderable = (s.type === 'pen')
+            ? !!(s.points && s.points.length > 0)
+            : (s.type === 'text' ? !!s.text : (s.type === 'rect' || s.type === 'ellipse' || s.type === 'line' || s.type === 'arrow'));
+          if (!renderable) {
+            const oldNodes = svgRefs.shapeEls[s.id];
+            if (oldNodes) {
+              for (let k = 0; k < oldNodes.length; k++) removeSvgNode(oldNodes[k]);
+              delete svgRefs.shapeEls[s.id];
+              delete svgRefs.shapeTypes[s.id];
+            }
+            continue;
+          }
+          if (svgRefs.shapeTypes[s.id] && svgRefs.shapeTypes[s.id] !== s.type) {
+            const oldNodes = svgRefs.shapeEls[s.id];
+            if (oldNodes) {
+              for (let k = 0; k < oldNodes.length; k++) removeSvgNode(oldNodes[k]);
+            }
+            delete svgRefs.shapeEls[s.id];
+            delete svgRefs.shapeTypes[s.id];
+          }
+          const existing = svgRefs.shapeEls[s.id] || null;
+          if (s.type === 'rect') {
+            const b = getShapeBounds(s);
+            const el = (existing && existing[0]) || svgEl('rect', {
+              'data-shape-id': s.id,
+              'stroke-linejoin': 'round'
             });
-            svg.appendChild(selBox);
-            svgRefs.selBox = selBox;
+            setAttr(el, 'x', b.x);
+            setAttr(el, 'y', b.y);
+            setAttr(el, 'width', b.w);
+            setAttr(el, 'height', b.h);
+            setAttr(el, 'stroke', s.stroke);
+            setAttr(el, 'fill', fill);
+            setAttr(el, 'stroke-width', s.strokeWidth);
+            clearTransform(el);
+            svgRefs.shapeEls[s.id] = [el];
+            svgRefs.shapeTypes[s.id] = s.type;
+            desiredNodes.push(el);
+          } else if (s.type === 'ellipse') {
+            const b = getShapeBounds(s);
+            const el = (existing && existing[0]) || svgEl('ellipse', {
+              'data-shape-id': s.id
+            });
+            setAttr(el, 'cx', b.x + b.w / 2);
+            setAttr(el, 'cy', b.y + b.h / 2);
+            setAttr(el, 'rx', Math.max(0.5, b.w / 2));
+            setAttr(el, 'ry', Math.max(0.5, b.h / 2));
+            setAttr(el, 'stroke', s.stroke);
+            setAttr(el, 'fill', fill);
+            setAttr(el, 'stroke-width', s.strokeWidth);
+            clearTransform(el);
+            svgRefs.shapeEls[s.id] = [el];
+            svgRefs.shapeTypes[s.id] = s.type;
+            desiredNodes.push(el);
+          } else if (s.type === 'line') {
+            const el = (existing && existing[0]) || svgEl('line', {
+              'data-shape-id': s.id,
+              'stroke-linecap': 'round'
+            });
+            setAttr(el, 'x1', s.x1);
+            setAttr(el, 'y1', s.y1);
+            setAttr(el, 'x2', s.x2);
+            setAttr(el, 'y2', s.y2);
+            setAttr(el, 'stroke', s.stroke);
+            setAttr(el, 'stroke-width', s.strokeWidth);
+            clearTransform(el);
+            svgRefs.shapeEls[s.id] = [el];
+            svgRefs.shapeTypes[s.id] = s.type;
+            desiredNodes.push(el);
+          } else if (s.type === 'arrow') {
+            const pts = computeBlockArrowPoints(s.x1, s.y1, s.x2, s.y2, s.strokeWidth);
+            const el = (existing && existing[0]) || svgEl('polygon', {
+              'data-shape-id': s.id,
+              'stroke-linejoin': 'round'
+            });
+            setAttr(el, 'points', pts.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' '));
+            setAttr(el, 'stroke', s.stroke);
+            setAttr(el, 'fill', fill);
+            setAttr(el, 'stroke-width', s.strokeWidth);
+            clearTransform(el);
+            svgRefs.shapeEls[s.id] = [el];
+            svgRefs.shapeTypes[s.id] = s.type;
+            desiredNodes.push(el);
+          } else if (s.type === 'pen') {
+            const el = (existing && existing[0]) || svgEl('polyline', {
+              'data-shape-id': s.id,
+              fill: 'none',
+              'stroke-linecap': 'round',
+              'stroke-linejoin': 'round'
+            });
+            setAttr(el, 'points', s.points.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' '));
+            setAttr(el, 'stroke', s.stroke);
+            setAttr(el, 'stroke-width', s.strokeWidth);
+            clearTransform(el);
+            svgRefs.shapeEls[s.id] = [el];
+            svgRefs.shapeTypes[s.id] = s.type;
+            desiredNodes.push(el);
+          } else if (s.type === 'text') {
+            const fs = s.fontSize || 18;
+            const b = getShapeBounds(s);
+            let bg = null;
+            let txt = null;
+            if (existing) {
+              for (let k = 0; k < existing.length; k++) {
+                const tag = existing[k].tagName ? existing[k].tagName.toLowerCase() : '';
+                if (tag === 'rect') bg = existing[k];
+                else if (tag === 'text') txt = existing[k];
+              }
+            }
+            const nodes = [];
+            if (fill !== 'transparent') {
+              if (!bg) {
+                bg = svgEl('rect', { 'data-shape-id': s.id, rx: 3 });
+              }
+              setAttr(bg, 'x', b.x - 4);
+              setAttr(bg, 'y', b.y - 2);
+              setAttr(bg, 'width', b.w + 8);
+              setAttr(bg, 'height', b.h + 4);
+              setAttr(bg, 'fill', fill);
+              clearTransform(bg);
+              nodes.push(bg);
+              desiredNodes.push(bg);
+            } else if (bg) {
+              removeSvgNode(bg);
+              bg = null;
+            }
+            if (!txt) {
+              txt = svgEl('text', {
+                'data-shape-id': s.id,
+                'font-weight': '600',
+                'font-family': '"Segoe UI", system-ui, sans-serif',
+                'dominant-baseline': 'hanging'
+              });
+            }
+            setAttr(txt, 'x', s.x);
+            setAttr(txt, 'y', s.y);
+            setAttr(txt, 'fill', s.stroke);
+            setAttr(txt, 'font-size', fs);
+            clearTransform(txt);
+            const lines = String(s.text).split('\n');
+            const tspanKids = txt.childNodes || txt.children || [];
+            while (tspanKids.length > lines.length) {
+              txt.removeChild(tspanKids[tspanKids.length - 1]);
+            }
+            for (let k = 0; k < lines.length; k++) {
+              let tspan = tspanKids[k];
+              if (!tspan) {
+                tspan = svgEl('tspan', {});
+                txt.appendChild(tspan);
+              }
+              setAttr(tspan, 'x', s.x);
+              setAttr(tspan, 'dy', k === 0 ? 0 : fs * 1.25);
+              if (tspan.textContent !== lines[k]) {
+                tspan.textContent = lines[k];
+              }
+            }
+            nodes.push(txt);
+            desiredNodes.push(txt);
+            svgRefs.shapeEls[s.id] = nodes;
+            svgRefs.shapeTypes[s.id] = s.type;
+          }
+        }
+
+        let hasSelectionChrome = false;
+        if (state.editing && state.selectedId) {
+          if (sel) {
+            hasSelectionChrome = true;
+            const b = getShapeBounds(sel);
+            if (!svgRefs.selBox) {
+              svgRefs.selBox = svgEl('rect', {
+                'data-selection-box': '1',
+                fill: 'none', stroke: 'var(--accent-color)', 'stroke-width': 1.5, 'stroke-dasharray': '4 3'
+              });
+            }
+            setAttr(svgRefs.selBox, 'x', b.x - 4);
+            setAttr(svgRefs.selBox, 'y', b.y - 4);
+            setAttr(svgRefs.selBox, 'width', b.w + 8);
+            setAttr(svgRefs.selBox, 'height', b.h + 8);
+            clearTransform(svgRefs.selBox);
+            desiredNodes.push(svgRefs.selBox);
+
             const handles = (sel.type === 'rect' || sel.type === 'ellipse')
               ? [['nw', b.x, b.y], ['ne', b.x + b.w, b.y], ['sw', b.x, b.y + b.h], ['se', b.x + b.w, b.y + b.h]]
               : (sel.type === 'line' || sel.type === 'arrow')
                 ? [['start', sel.x1, sel.y1], ['end', sel.x2, sel.y2]]
                 : [];
-            const d = naturalDims();
-            const rect = typeof svg.getBoundingClientRect === 'function' ? svg.getBoundingClientRect() : null;
-            const scaleX = rect && rect.width > 0 ? (d.w / rect.width) : 1;
-            const scaleY = rect && rect.height > 0 ? (d.h / rect.height) : scaleX;
-            const hitR = Math.max(12, Math.ceil(12 * Math.max(scaleX, scaleY, 1)));
+            while (svgRefs.handles.length > handles.length) {
+              const removed = svgRefs.handles.pop();
+              removeSvgNode(removed.hitEl);
+              removeSvgNode(removed.el);
+            }
             for (let h = 0; h < handles.length; h++) {
               const hh = handles[h];
-              const hEl = svgEl('circle', {
-                cx: hh[1], cy: hh[2], r: 5,
-                fill: 'var(--sheet)', stroke: 'var(--accent-color)', 'stroke-width': 2,
-                'pointer-events': 'none'
-              });
-              svg.appendChild(svgEl('circle', {
-                cx: hh[1], cy: hh[2], r: hitR,
-                class: 'img-draw-handle-hit',
-                fill: 'transparent', stroke: 'none',
-                'data-handle': hh[0], style: 'cursor:pointer'
-              }));
-              svg.appendChild(hEl);
-              svgRefs.handles.push({ name: hh[0], el: hEl });
+              let entry = svgRefs.handles[h];
+              if (!entry) {
+                const hitEl = svgEl('circle', {
+                  class: 'img-draw-handle-hit',
+                  fill: 'transparent', stroke: 'none',
+                  style: 'cursor:pointer'
+                });
+                const hEl = svgEl('circle', {
+                  r: 5,
+                  fill: 'var(--sheet)', stroke: 'var(--accent-color)', 'stroke-width': 2,
+                  'pointer-events': 'none'
+                });
+                entry = { name: hh[0], el: hEl, hitEl: hitEl };
+                svgRefs.handles.push(entry);
+              }
+              entry.name = hh[0];
+              setAttr(entry.hitEl, 'cx', hh[1]);
+              setAttr(entry.hitEl, 'cy', hh[2]);
+              setAttr(entry.hitEl, 'r', hitR);
+              setAttr(entry.hitEl, 'data-handle', hh[0]);
+              clearTransform(entry.hitEl);
+              setAttr(entry.el, 'cx', hh[1]);
+              setAttr(entry.el, 'cy', hh[2]);
+              clearTransform(entry.el);
+              desiredNodes.push(entry.hitEl);
+              desiredNodes.push(entry.el);
+            }
+          }
+        }
+        if (!hasSelectionChrome) {
+          if (svgRefs.selBox) {
+            removeSvgNode(svgRefs.selBox);
+            svgRefs.selBox = null;
+          }
+          if (svgRefs.handles.length > 0) {
+            for (let h = 0; h < svgRefs.handles.length; h++) {
+              removeSvgNode(svgRefs.handles[h].hitEl);
+              removeSvgNode(svgRefs.handles[h].el);
+            }
+            svgRefs.handles = [];
+          }
+        }
+
+        const kids = svg.childNodes || svg.children;
+        for (let i = 0; i < desiredNodes.length; i++) {
+          const node = desiredNodes[i];
+          const cur = kids ? kids[i] : null;
+          if (cur !== node) {
+            if (cur) {
+              svg.insertBefore(node, cur);
+            } else {
+              svg.appendChild(node);
             }
           }
         }
@@ -1104,24 +1313,21 @@
         }
         for (let i = 0; i < svgRefs.handles.length; i++) {
           const h = svgRefs.handles[i];
-          if (h.name === 'nw') {
-            h.el.setAttribute('cx', String(b.x));
-            h.el.setAttribute('cy', String(b.y));
-          } else if (h.name === 'ne') {
-            h.el.setAttribute('cx', String(b.x + b.w));
-            h.el.setAttribute('cy', String(b.y));
-          } else if (h.name === 'sw') {
-            h.el.setAttribute('cx', String(b.x));
-            h.el.setAttribute('cy', String(b.y + b.h));
-          } else if (h.name === 'se') {
-            h.el.setAttribute('cx', String(b.x + b.w));
-            h.el.setAttribute('cy', String(b.y + b.h));
-          } else if (h.name === 'start') {
-            h.el.setAttribute('cx', String(s.x1));
-            h.el.setAttribute('cy', String(s.y1));
-          } else if (h.name === 'end') {
-            h.el.setAttribute('cx', String(s.x2));
-            h.el.setAttribute('cy', String(s.y2));
+          let cx, cy;
+          if (h.name === 'nw') { cx = b.x; cy = b.y; }
+          else if (h.name === 'ne') { cx = b.x + b.w; cy = b.y; }
+          else if (h.name === 'sw') { cx = b.x; cy = b.y + b.h; }
+          else if (h.name === 'se') { cx = b.x + b.w; cy = b.y + b.h; }
+          else if (h.name === 'start') { cx = s.x1; cy = s.y1; }
+          else if (h.name === 'end') { cx = s.x2; cy = s.y2; }
+          else continue;
+          const scx = String(cx);
+          const scy = String(cy);
+          h.el.setAttribute('cx', scx);
+          h.el.setAttribute('cy', scy);
+          if (h.hitEl) {
+            h.hitEl.setAttribute('cx', scx);
+            h.hitEl.setAttribute('cy', scy);
           }
         }
       }
@@ -1139,6 +1345,9 @@
         }
         for (let i = 0; i < svgRefs.handles.length; i++) {
           svgRefs.handles[i].el.setAttribute('transform', tf);
+          if (svgRefs.handles[i].hitEl) {
+            svgRefs.handles[i].hitEl.setAttribute('transform', tf);
+          }
         }
       }
 
@@ -1175,17 +1384,19 @@
       let cachedMetrics = null;
 
       function measureLayoutMetrics() {
-        const rect = svg.getBoundingClientRect();
+        const rect = typeof svg.getBoundingClientRect === 'function' ? svg.getBoundingClientRect() : null;
         const d = naturalDims();
+        const width = rect && rect.width > 0 ? rect.width : 0;
+        const height = rect && rect.height > 0 ? rect.height : 0;
         cachedMetrics = {
-          left: rect.left,
-          top: rect.top,
-          width: rect.width,
-          height: rect.height,
+          left: rect && Number.isFinite(rect.left) ? rect.left : 0,
+          top: rect && Number.isFinite(rect.top) ? rect.top : 0,
+          width: width,
+          height: height,
           w: d.w,
           h: d.h,
-          rx: rect.width ? (d.w / rect.width) : 1,
-          ry: rect.height ? (d.h / rect.height) : 1
+          rx: width > 0 ? (d.w / width) : 1,
+          ry: height > 0 ? (d.h / height) : 1
         };
         return cachedMetrics;
       }
@@ -1193,9 +1404,7 @@
       function invalidateLayoutMetrics() {
         cachedMetrics = null;
         if (!wrap.isConnected) {
-          detachEditListeners();
-          cancelDragRaf();
-          drag = null;
+          cleanupDetached();
         }
       }
 
@@ -1239,7 +1448,12 @@
               state.shapes = state.shapes.filter(s => s.id !== shapeOrPos.id);
               state.selectedId = null;
             } else {
-              shapeOrPos.text = val;
+              const idx = state.shapes.findIndex(s => s.id === shapeOrPos.id);
+              if (idx !== -1) {
+                const updated = cloneShape(state.shapes[idx]);
+                updated.text = val;
+                state.shapes[idx] = updated;
+              }
             }
             state.history.push(state.shapes);
             changed = true;
@@ -1548,9 +1762,11 @@
           if (patch.fill !== undefined) state.fill = patch.fill;
           if (patch.strokeWidth !== undefined) state.strokeWidth = patch.strokeWidth;
           if (state.selectedId) {
-            const sel = state.shapes.find(s => s.id === state.selectedId);
-            if (sel) {
-              Object.assign(sel, patch);
+            const idx = state.shapes.findIndex(s => s.id === state.selectedId);
+            if (idx !== -1) {
+              const updated = cloneShape(state.shapes[idx]);
+              Object.assign(updated, patch);
+              state.shapes[idx] = updated;
               state.history.push(state.shapes);
               renderSvg();
               scheduleSave(false);
@@ -1614,6 +1830,7 @@
         if (e.isComposing || (!isModKey && e.keyCode === 229)) return;
         if (!wrap.isConnected) {
           exitEditMode();
+          activeControllers.delete(controller);
           return;
         }
         const activeEl = document.activeElement;
@@ -1942,10 +2159,7 @@
       function flushPendingDragFrame() {
         if (!drag) return;
         if (!wrap.isConnected) {
-          detachEditListeners();
-          cancelDragRaf();
-          drag = null;
-          cachedMetrics = null;
+          cleanupDetached();
           return;
         }
         const idx = resolveDragShapeIndex(drag);
@@ -2062,7 +2276,8 @@
         if (handleAttr && state.selectedId) {
           const selIdx = state.shapes.findIndex(s => s.id === state.selectedId);
           if (selIdx !== -1) {
-            const sel = state.shapes[selIdx];
+            const sel = cloneShape(state.shapes[selIdx]);
+            state.shapes[selIdx] = sel;
             drag = { mode: 'resize', id: sel.id, idx: selIdx, handle: handleAttr, pendingMove: null };
             svg.setPointerCapture(e.pointerId);
             return;
@@ -2140,10 +2355,7 @@
       svg.addEventListener('pointermove', (e) => {
         if (!drag) return;
         if (!wrap.isConnected) {
-          detachEditListeners();
-          cancelDragRaf();
-          drag = null;
-          cachedMetrics = null;
+          cleanupDetached();
           return;
         }
         if (drag.mode === 'create' && drag.penPointsStr !== null) {
@@ -2223,20 +2435,44 @@
     });
   }
 
+  function pruneDetachedControllers(flushedWraps, promises) {
+    activeControllers.forEach((ctrl) => {
+      if (!ctrl || !ctrl.wrap) {
+        activeControllers.delete(ctrl);
+        return;
+      }
+      if (ctrl.wrap.isConnected === false) {
+        if (!flushedWraps || !flushedWraps.has(ctrl.wrap)) {
+          const p = ctrl.flush();
+          if (p && promises) promises.push(p);
+        }
+        if (typeof ctrl.cleanup === 'function') {
+          ctrl.cleanup();
+        }
+        activeControllers.delete(ctrl);
+      }
+    });
+  }
+
   function flushActiveDrawings(root) {
     const promises = [];
+    const flushedWraps = new Set();
     if (root && typeof root.querySelectorAll === 'function') {
       if (root.classList && root.classList.contains('img-draw-wrap') && typeof root._imgDrawFlush === 'function') {
+        flushedWraps.add(root);
         const p = root._imgDrawFlush();
         if (p) promises.push(p);
       }
       const wraps = root.querySelectorAll('.img-draw-wrap');
       for (let i = 0; i < wraps.length; i++) {
-        if (typeof wraps[i]._imgDrawFlush === 'function') {
-          const p = wraps[i]._imgDrawFlush();
+        const w = wraps[i];
+        if (!flushedWraps.has(w) && typeof w._imgDrawFlush === 'function') {
+          flushedWraps.add(w);
+          const p = w._imgDrawFlush();
           if (p) promises.push(p);
         }
       }
+      pruneDetachedControllers(flushedWraps, promises);
       return promises.length > 0 ? Promise.all(promises) : Promise.resolve([]);
     }
     activeControllers.forEach((ctrl) => {
@@ -2244,12 +2480,13 @@
         activeControllers.delete(ctrl);
         return;
       }
-      const p = ctrl.flush();
-      if (p) promises.push(p);
-      if (ctrl.wrap.isConnected === false) {
-        activeControllers.delete(ctrl);
+      if (ctrl.wrap.isConnected !== false) {
+        flushedWraps.add(ctrl.wrap);
+        const p = ctrl.flush();
+        if (p) promises.push(p);
       }
     });
+    pruneDetachedControllers(flushedWraps, promises);
     return promises.length > 0 ? Promise.all(promises) : Promise.resolve([]);
   }
 
@@ -2272,7 +2509,8 @@
     renderShapesToCanvas: renderShapesToCanvas,
     shouldHandleEditKeyDown: shouldHandleEditKeyDown,
     enhancePreviewImages: enhancePreviewImages,
-    flushActiveDrawings: flushActiveDrawings
+    flushActiveDrawings: flushActiveDrawings,
+    _getActiveControllerCount: function () { return activeControllers.size; }
   };
 
   global.ImageDraw = api;

@@ -164,44 +164,6 @@
     return scan(text).unclosed;
   }
 
-  // True when pos lies strictly inside a comment: between its "<" and its last ">". A caret right before "<!--"
-  // or right after "-->" is outside. Only the text before pos is read.
-  function isInsideComment(text, pos) {
-    if (typeof pos !== 'number' || !(pos > 0)) return false;
-    const rs = scan(text, pos).ranges;
-    const last = rs.length ? rs[rs.length - 1] : null;
-    return !!last && last[0] < pos && pos < last[1];
-  }
-
-  // True when a span [start, end) is cut off by a comment: it starts inside one, ends inside one, or lies inside one.
-  // The same test as isOffsetExcluded in pkg/slotagent/parser.go, so a task the frontend runs is a slot the Go
-  // parser accepts (a span that holds a whole comment is not excluded by it).
-  function isRangeExcluded(ranges, start, end) {
-    const rs = ranges || [];
-    for (let i = 0; i < rs.length; i++) {
-      const s = rs[i][0];
-      const e = rs[i][1];
-      if ((start >= s && start < e) || (end > s && end <= e) || (s <= start && end <= e)) return true;
-    }
-    return false;
-  }
-
-  // The text with every comment character replaced by a space; line breaks (CR and LF) and the length stay, so every
-  // index still points at the same place. For code that scans with regular expressions. ranges: optional, from
-  // htmlCommentRanges(text).
-  function maskComments(text, ranges) {
-    const t = str(text);
-    const rs = ranges || htmlCommentRanges(t);
-    if (!rs.length) return t;
-    let out = '';
-    let pos = 0;
-    for (let i = 0; i < rs.length; i++) {
-      out += t.slice(pos, rs[i][0]) + t.slice(rs[i][0], rs[i][1]).replace(/[^\r\n]/g, ' ');
-      pos = rs[i][1];
-    }
-    return out + t.slice(pos);
-  }
-
   // The text the preview renders: every comment taken out. A line that is left with nothing but spaces (or
   // blockquote marks) goes away with its line break, so the paragraph around a comment line is not split in two;
   // a comment inside a line is cut out in place. Code, markers and an unclosed "<!--" stay as they are.
@@ -240,9 +202,6 @@
   const api = {
     htmlCommentRanges,
     unclosedCommentAt,
-    isInsideComment,
-    isRangeExcluded,
-    maskComments,
     removeComments
   };
 

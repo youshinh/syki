@@ -362,15 +362,15 @@ pub fn open_file_filter_specs(locale: UiLocale) -> [(&'static str, &'static str)
     match locale {
         UiLocale::En => [
             (
-                "Markdown / Text (*.md;*.markdown;*.txt)",
-                "*.md;*.markdown;*.txt",
+                "Markdown / Text (*.md;*.markdown;*.txt;*.csv;*.tsv)",
+                "*.md;*.markdown;*.txt;*.csv;*.tsv",
             ),
             ("All Files (*.*)", "*.*"),
         ],
         UiLocale::Ja => [
             (
-                "Markdown / テキスト (*.md;*.markdown;*.txt)",
-                "*.md;*.markdown;*.txt",
+                "Markdown / テキスト (*.md;*.markdown;*.txt;*.csv;*.tsv)",
+                "*.md;*.markdown;*.txt;*.csv;*.tsv",
             ),
             ("すべてのファイル (*.*)", "*.*"),
         ],
@@ -690,11 +690,17 @@ mod tests {
     #[test]
     fn open_and_save_filter_specs_localize_for_en_and_ja() {
         let open_en = open_file_filter_specs(UiLocale::En);
-        assert_eq!(open_en[0].0, "Markdown / Text (*.md;*.markdown;*.txt)");
+        assert_eq!(
+            open_en[0].0,
+            "Markdown / Text (*.md;*.markdown;*.txt;*.csv;*.tsv)"
+        );
         assert_eq!(open_en[1].0, "All Files (*.*)");
 
         let open_ja = open_file_filter_specs(UiLocale::Ja);
-        assert_eq!(open_ja[0].0, "Markdown / テキスト (*.md;*.markdown;*.txt)");
+        assert_eq!(
+            open_ja[0].0,
+            "Markdown / テキスト (*.md;*.markdown;*.txt;*.csv;*.tsv)"
+        );
         assert_eq!(open_ja[1].0, "すべてのファイル (*.*)");
 
         let (md_en, md_ext_en) = save_file_filter_spec(SaveFileKind::Markdown, UiLocale::En);

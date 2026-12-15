@@ -276,8 +276,6 @@ function show(o) {
   const text = '- {{ @claude a }}\n  [[ @llm b ]]\n[[ $ ls ]]';
   for (const style of ['line', 'block']) {
     const out = apply(text, CT.toggleComment(text, 0, text.length, style)).text;
-    const masked = HC.maskComments(out);
-    assert.ok(masked.indexOf('{{') === -1 && masked.indexOf('[[') === -1, style + ': nothing runnable is left outside the comments: ' + out);
     assert.strictEqual(HC.removeComments(out), '', style + ': the preview shows nothing: ' + JSON.stringify(HC.removeComments(out)));
   }
 })();

@@ -228,12 +228,12 @@ for (const locale of ['en', 'ja']) {
 // 3. Verify active runtime strings for the previously shadowed keys
 assert.equal(I18N.en.tabShortcuts, 'Shortcuts');
 assert.equal(I18N.en.cliError, 'CLI error: {err}');
-assert.equal(I18N.en.cliModelHint, 'Blank = use the Text model from the AI Models tab.');
+assert.equal(I18N.en.cliModelHint, 'Blank = use the Text model from the AI tab.');
 assert.equal(I18N.en.autoMaxTokensLabel, 'Ghost Text Max Tokens (5–100, default 30):');
 
 assert.equal(I18N.ja.tabShortcuts, 'ショートカット');
 assert.equal(I18N.ja.cliError, 'CLIエラー: {err}');
-assert.equal(I18N.ja.cliModelHint, '空欄なら『AIモデル』タブのテキスト用モデルを使います');
+assert.equal(I18N.ja.cliModelHint, '空欄なら『AI』タブのテキスト用モデルを使います');
 assert.equal(I18N.ja.autoMaxTokensLabel, '入力予測 最大トークン数 (5–100, 既定30):');
 
 // 4. Verify backfilled keys exist in both en and ja with expected values
@@ -268,6 +268,16 @@ for (const key of ['statAiTitleNotSet', 'askLlmNotConfigured', 'cmdPaletteAiSetu
   assert.ok(I18N.ja[key].includes('設定 › AI'), `I18N.ja.${key} should reference 設定 › AI`);
   assert.ok(!I18N.ja[key].includes('設定 › AIモデル'), `I18N.ja.${key} should not reference 設定 › AIモデル`);
 }
+for (const key of ['llmErrConnCloud', 'llmErrAuth', 'llmErrModel', 'piiOpenAiModelsBtn', 'pasteImageSavedNoVision', 'cliModelHint']) {
+  assert.ok(I18N.en[key].includes('AI'), `I18N.en.${key} should reference the AI tab`);
+  assert.ok(!I18N.en[key].includes('AI Models'), `I18N.en.${key} should not reference AI Models`);
+  assert.ok(I18N.ja[key].includes('AI'), `I18N.ja.${key} should reference the AI tab`);
+  assert.ok(!/AI\s*モデル/.test(I18N.ja[key]), `I18N.ja.${key} should not reference AIモデル`);
+}
+assert.ok(I18N.en.askUnknownCommand.includes('{command}'), 'I18N.en.askUnknownCommand should include {command}');
+assert.ok(!I18N.en.askUnknownCommand.includes('SKILL.md'), 'I18N.en.askUnknownCommand must not expose SKILL.md');
+assert.ok(I18N.ja.askUnknownCommand.includes('{command}'), 'I18N.ja.askUnknownCommand should include {command}');
+assert.ok(!I18N.ja.askUnknownCommand.includes('SKILL.md'), 'I18N.ja.askUnknownCommand must not expose SKILL.md');
 
 // 5. Verify app.js t(key, params) respects string fallbacks without overriding caller fallback text
 {
@@ -353,6 +363,48 @@ for (const key of ['statAiTitleNotSet', 'askLlmNotConfigured', 'cmdPaletteAiSetu
     }),
     'Flat 9'
   );
+}
+
+// 7. Verify CommonJS require('./i18n.js') export, bridge.t precedence, and global.I18N override
+{
+  const cjsI18n = require('./i18n.js');
+  assert.ok(cjsI18n && typeof cjsI18n === 'object', 'Expected CommonJS export from i18n.js');
+  assert.equal(typeof cjsI18n.getUILang, 'function');
+  assert.equal(typeof cjsI18n.interpolate, 'function');
+  assert.equal(typeof cjsI18n.translate, 'function');
+  assert.equal(globalThis.SykiI18n, cjsI18n, 'Expected globalThis.SykiI18n to match CommonJS export');
+
+  // bridge.t precedence and fallback on identity/throw
+  const okBridge = { t: (k, p) => (k === 'tabShortcuts' ? `Bridged:${p && p.v}` : k) };
+  const throwingBridge = { t: () => { throw new Error('boom'); } };
+  const enDoc = { documentElement: { lang: 'en' } };
+  assert.equal(
+    cjsI18n.translate('tabShortcuts', { bridge: okBridge, doc: enDoc, params: { v: 42 } }),
+    'Bridged:42'
+  );
+  assert.equal(
+    cjsI18n.translate('cliError', { bridge: okBridge, doc: enDoc, params: { err: 'x' } }),
+    'CLI error: x'
+  );
+  assert.equal(
+    cjsI18n.translate('tabShortcuts', { bridge: throwingBridge, doc: enDoc }),
+    'Shortcuts'
+  );
+
+  // global.I18N override in Node is honored
+  const prevGlobalI18N = global.I18N;
+  try {
+    global.I18N = { en: { tabShortcuts: 'Overridden Shortcuts' }, ja: { tabShortcuts: '上書き' } };
+    assert.equal(cjsI18n.translate('tabShortcuts', { doc: enDoc }), 'Overridden Shortcuts');
+    assert.equal(
+      cjsI18n.translate('tabShortcuts', { doc: { documentElement: { lang: 'ja' } } }),
+      '上書き'
+    );
+  } finally {
+    if (prevGlobalI18N === undefined) delete global.I18N;
+    else global.I18N = prevGlobalI18N;
+  }
+  assert.equal(cjsI18n.translate('tabShortcuts', { doc: enDoc }), 'Shortcuts');
 }
 
 console.log(`PASS: i18n_test (0 duplicate keys, ${enKeys.length} en/ja keys in parity, active strings, SykiI18n & fallback verified)`);

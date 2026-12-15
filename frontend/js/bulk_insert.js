@@ -49,33 +49,52 @@
     return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   }
 
-  // Replaces the selection of the focused `editor` with `text`. False when the browser refused the command; it may throw.
-  // The app relies on the `input` event (dirty mark, autosave, line numbers, the tab's copy of the text). Chromium sends one for this
-  // command; where an engine sends none, exactly one is sent here, so the caller can count on it either way.
+  // Replaces the selection of `editor` with `text` directly via setRangeText (or value slicing fallback), avoiding
+  // execCommand('insertHTML') synchronous HTML parsing and layout. Dispatches one bubbling `input` event while
+  // marking the edit atomic and passing the pre-insertion selection hint for TabUndoHistory.
   function exec(editor, text) {
-    if (typeof text !== 'string' || !global.document || typeof global.document.execCommand !== 'function') {
+    if (typeof text !== 'string' || !editor || editor.disabled || editor.readOnly) {
       return false;
     }
-    let seen = false;
-    const mark = function () { seen = true; };
-    const canListen = !!editor && typeof editor.addEventListener === 'function';
-    if (editor) editor.__sykiBulkInsertAtomic = true;
-    if (canListen) editor.addEventListener('input', mark, true);
-    let ok;
-    try {
-      ok = global.document.execCommand('insertHTML', false, escapeHtml(text));
-    } finally {
-      if (canListen) editor.removeEventListener('input', mark, true);
+    const hasSetRangeText = typeof editor.setRangeText === 'function';
+    const hasVal = typeof editor.value === 'string';
+    if (!hasSetRangeText && !hasVal) {
+      return false;
     }
+    const len = hasVal ? editor.value.length : 0;
+    let start = typeof editor.selectionStart === 'number' && !isNaN(editor.selectionStart) ? editor.selectionStart : len;
+    let end = typeof editor.selectionEnd === 'number' && !isNaN(editor.selectionEnd) ? editor.selectionEnd : start;
+    if (start < 0) start = 0;
+    if (hasVal && start > len) start = len;
+    if (end < start) end = start;
+    if (hasVal && end > len) end = len;
+
+    editor.__sykiBulkInsertAtomic = true;
+    editor.__sykiBulkInsertSelBefore = { start: start, end: end };
     try {
-      if (ok && !seen && editor && typeof editor.dispatchEvent === 'function') {
+      if (hasSetRangeText) {
+        editor.setRangeText(text, start, end, 'end');
+      } else {
+        editor.value = editor.value.slice(0, start) + text + editor.value.slice(end);
+        const caret = start + text.length;
+        if (typeof editor.setSelectionRange === 'function') {
+          editor.setSelectionRange(caret, caret);
+        } else {
+          editor.selectionStart = caret;
+          editor.selectionEnd = caret;
+        }
+      }
+      if (typeof editor.dispatchEvent === 'function') {
         const Ev = typeof global.InputEvent === 'function' ? global.InputEvent : global.Event;
-        if (typeof Ev === 'function') editor.dispatchEvent(new Ev('input', { bubbles: true, inputType: 'insertText' }));
+        if (typeof Ev === 'function') {
+          editor.dispatchEvent(new Ev('input', { bubbles: true, inputType: 'insertText' }));
+        }
       }
     } finally {
-      if (editor) editor.__sykiBulkInsertAtomic = false;
+      editor.__sykiBulkInsertAtomic = false;
+      editor.__sykiBulkInsertSelBefore = null;
     }
-    return ok;
+    return true;
   }
 
   const api = { wanted: wanted, exec: exec, escapeHtml: escapeHtml, MIN_NEWLINES: MIN_NEWLINES, WORK_LIMIT: WORK_LIMIT };

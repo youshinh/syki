@@ -839,6 +839,10 @@
     if (layoutSectionOpen()) renderLayoutEditors();
     if (typeof syncInlinePromptBadgeA11y === 'function') syncInlinePromptBadgeA11y();
     if (typeof updateCliFilterBarModeUI === 'function') updateCliFilterBarModeUI();
+    if (typeof updatePluginStatusPill === 'function') updatePluginStatusPill();
+    if (typeof refreshPluginsHub === 'function' && document.getElementById('plugins-list')) {
+      refreshPluginsHub();
+    }
     // Icon-only buttons are named by their (translated) title: name them again.
     if (!bootInitializing && window.A11y) {
       window.A11y.refresh();
@@ -963,6 +967,7 @@
   const findReplaceBar = document.getElementById('find-replace-bar');
   const findInput = document.getElementById('find-input');
   const findCount = document.getElementById('find-count');
+  const findScopeBadge = document.getElementById('find-scope-badge');
   const btnToggleReplace = document.getElementById('btn-toggle-replace');
   const btnFindCase = document.getElementById('btn-find-case');
   const btnFindWord = document.getElementById('btn-find-word');
@@ -2023,8 +2028,14 @@
     const hasBi = !!(bi && bi.active);
     if (hasBi) bi.active = false;
     const bulkAtomic = !!(editor.__sykiBulkInsertAtomic);
+    const bulkSelBefore = editor.__sykiBulkInsertSelBefore;
+    const selBefore = hasBi
+      ? { start: bi.start, end: bi.end }
+      : (bulkSelBefore && typeof bulkSelBefore.start === 'number' && typeof bulkSelBefore.end === 'number'
+        ? { start: bulkSelBefore.start, end: bulkSelBefore.end }
+        : undefined);
     tabUndoHistory.record(tab.id, editor.value, {
-      selBefore: hasBi ? { start: bi.start, end: bi.end } : undefined,
+      selBefore: selBefore,
       selAfter: { start: editor.selectionStart, end: editor.selectionEnd },
       scrollTop: getCachedScrollTop(editor),
       atomic: !!(bulkAtomic || (hasBi && bi.atomic)),
@@ -3538,6 +3549,28 @@
     return getTab(activeTabId);
   }
 
+  // Resolve the active pane's paired { pane, editor, tab, previewPane } from a single
+  // condition so editor reads/writes and tab state updates always target the same pane.
+  function getActivePaneTarget() {
+    if (isSplitMode && activePane === 'secondary' && secondaryViewMode === 'editor' && editorSecondary) {
+      const secondaryTab = secondaryTabId ? getTab(secondaryTabId) : null;
+      if (secondaryTab) {
+        return {
+          pane: 'secondary',
+          editor: editorSecondary,
+          tab: secondaryTab,
+          previewPane: typeof secondaryPreviewPane !== 'undefined' ? secondaryPreviewPane : null
+        };
+      }
+    }
+    return {
+      pane: 'primary',
+      editor: editorEl,
+      tab: getTab(activeTabId),
+      previewPane: typeof previewPane !== 'undefined' ? previewPane : null
+    };
+  }
+
   let contextMenuTargetTabId = null; // the note a right-click on a tab named, for "Open to the Side"; any other right-click clears it
 
   // Which page a choice of a note goes to (a click on a tab with no strip of its own to say, Ctrl+Tab, the list of all tabs, a note that
@@ -4578,6 +4611,7 @@
   // 1-Screen Toggle: Editor ⇄ Preview
   async function togglePreview() {
     clearGhostText();
+    clearPreviewFindHighlights();
     if (isSplitMode) {
       closeSecondaryPane();
     }
@@ -4602,7 +4636,17 @@
       if (!isTableDocument(activeTab && (activeTab.path || activeTab.title))) {
         await ensureRendererLibraries();
       }
-      renderPreview();
+      await renderPreview();
+      if (findReplaceBar && !findReplaceBar.classList.contains('hidden')) {
+        if (replaceRow) replaceRow.classList.add('hidden');
+        if (btnToggleReplace) btnToggleReplace.textContent = '▶';
+        syncFindScopeIndicator();
+        if (isPreviewFindActive() && findInput && findInput.value) {
+          searchMatches();
+        }
+      } else {
+        syncFindScopeIndicator();
+      }
     } else {
       flushActiveImageDrawings(previewPane);
       if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(previewPane);
@@ -4615,6 +4659,10 @@
       }
       syncStripMode();
       applyViewMode();
+      syncFindScopeIndicator();
+      if (findReplaceBar && !findReplaceBar.classList.contains('hidden')) {
+        searchMatches();
+      }
       editorEl.focus();
       triggerCursorAuraDebounced();
       scheduleMemoryTrim(1000);
@@ -4850,6 +4898,7 @@
       getLanguage: () => (config && config.general && config.general.language) || 'ja',
       confirm: (message, opts) => customConfirm(message, opts),
       t,
+      showMessage,
       copyTextToClipboard,
       onSessionsChanged: () => {
         syncAgentRunningBadge();
@@ -5527,8 +5576,8 @@
     const baseDir = resolvePreviewBaseDir(tabObj);
 
     // Render Markdown incrementally by section (caching unchanged sections and linkifying VS Code
-    // paths on the HTML string before DOM insertion), falling back to full-document rendering
-    // whenever global constructs (footnotes / reference links) are present.
+    // paths on the HTML string before DOM insertion), keeping incremental patching active while
+    // global definitions (footnotes / reference links) stay unchanged.
     let dirtyRoots;
     let isFullRender = false;
     if (window.PreviewIncremental && typeof window.PreviewIncremental.renderPane === 'function') {
@@ -5539,8 +5588,15 @@
       });
       dirtyRoots = result.dirtyElements;
       isFullRender = !!result.fullFallback;
-      if (!isFullRender && window.PreviewMarkdown && typeof window.PreviewMarkdown.deduplicateHeadingIds === 'function') {
-        window.PreviewMarkdown.deduplicateHeadingIds(targetPane);
+      if (window.PreviewMarkdown && typeof window.PreviewMarkdown.deduplicateHeadingIds === 'function') {
+        const shouldDeduplicateHeadings = isFullRender
+          ? dirtyRoots.length > 0
+          : (typeof result.headingsChanged === 'boolean'
+            ? result.headingsChanged
+            : dirtyRoots.some((root) => root && typeof root.querySelector === 'function' && !!root.querySelector('h1, h2, h3, h4, h5, h6')));
+        if (shouldDeduplicateHeadings) {
+          window.PreviewMarkdown.deduplicateHeadingIds(targetPane);
+        }
       }
     } else {
       const html = mdInstance.render(rawText);
@@ -5763,6 +5819,7 @@
   }
 
   async function renderPreview() {
+    clearPreviewFindHighlights();
     flushActiveImageDrawings(previewPane);
     const activeTab = getActiveTab();
     const tabPath = (activeTab && (activeTab.path || activeTab.title)) || '';
@@ -5855,8 +5912,12 @@
         if (isUnsafePreviewLocalPath(targetPath)) {
           return;
         }
-        // If relative path and current tab has a file path, resolve against current tab's folder
-        const curTab = getActiveTab();
+        // If relative path and clicked pane's tab has a file path, resolve against that tab's folder
+        const curTab = typeof getTab === 'function'
+          ? (pane === secondaryPreviewPane
+            ? (getTab(secondaryTabId) || getActiveTab())
+            : getTab(activeTabId))
+          : getActiveTab();
         if (curTab && curTab.path && !targetPath.includes(':') && !targetPath.startsWith('/') && !targetPath.startsWith('\\')) {
           const sep = curTab.path.includes('\\') ? '\\' : '/';
           const dir = curTab.path.substring(0, curTab.path.lastIndexOf(sep));
@@ -7873,15 +7934,42 @@
     targetEditor,
     extraRequestInfo
   }) {
+    const editor = targetEditor || (typeof getActiveEditor === 'function' ? getActiveEditor() : editorEl);
+    if (!editor) return;
+    const isSecondary = typeof editorSecondary !== 'undefined' && editorSecondary && editor === editorSecondary;
     const insertion = `${prefix}${anchorId}\n\n`;
-    editorEl.setSelectionRange(selectionStart, selectionEnd);
-    insertTextWithUndo(insertion, targetEditor);
+    editor.setSelectionRange(selectionStart, selectionEnd);
+    insertTextWithUndo(insertion, editor);
 
-    tab.content = editorEl.value;
+    tab.content = editor.value;
     tab.isDirty = true;
     renderTabs();
-    updateLineNumbers();
+    if (isSecondary) {
+      updateSecondaryLineNumbers();
+    } else {
+      if (typeof cachedLineCount !== 'undefined') cachedLineCount = 0;
+      updateLineNumbers();
+    }
     updateStatusBar();
+
+    if (isSecondary) {
+      if (typeof activeTabId !== 'undefined' && tab.id === activeTabId && editorEl && editorEl.value !== editor.value) {
+        mirrorEditorText(editorEl, editor);
+        if (typeof cachedLineCount !== 'undefined') cachedLineCount = 0;
+        updateLineNumbers();
+        if (typeof isPreviewMode !== 'undefined' && isPreviewMode) renderPreview();
+      }
+    } else {
+      if (typeof isPreviewMode !== 'undefined' && isPreviewMode) renderPreview();
+      if (typeof isSplitMode !== 'undefined' && isSplitMode && typeof secondaryTabId !== 'undefined' && secondaryTabId === tab.id) {
+        if (typeof secondaryViewMode !== 'undefined' && secondaryViewMode === 'preview') {
+          renderSecondaryPreview();
+        } else if (typeof editorSecondary !== 'undefined' && editorSecondary && editorSecondary.value !== editor.value) {
+          mirrorEditorText(editorSecondary, editor);
+          updateSecondaryLineNumbers();
+        }
+      }
+    }
 
     registerPendingLLMRequest(reqId, Object.assign({
       tabId: tab.id,
@@ -10171,6 +10259,9 @@
   editorEl.addEventListener('focus', () => {
     activePane = 'primary';
     updatePaneFocusClasses();
+    if (findReplaceBar && !findReplaceBar.classList.contains('hidden') && !isPreviewMode) {
+      searchMatches();
+    }
     scheduleUpdateStatusBar();
     triggerCursorAuraDebounced();
     warmEditorToolsLazily();
@@ -10294,6 +10385,9 @@
     editorSecondary.addEventListener('focus', () => {
       activePane = 'secondary';
       updatePaneFocusClasses();
+      if (findReplaceBar && !findReplaceBar.classList.contains('hidden') && !isPreviewMode) {
+        searchMatches();
+      }
       scheduleUpdateStatusBar();
       triggerCursorAuraDebounced();
       warmEditorToolsLazily();
@@ -11288,16 +11382,95 @@
   }
 
   const INLINE_REWRITE_PRESETS = [
-    { value: '/chat', labelKey: 'askPresetChat', instruction: 'SlackやTeamsなどのビジネスチャット向けに、結論ファースト・簡潔・自然な口語調で書き直してください。' },
-    { value: '/email', labelKey: 'askPresetEmail', instruction: '社外・社内向けの丁寧なビジネスメールの文体として、適切な敬語・挨拶・用件・締めの構成で書き直してください。' },
-    { value: '/summary', labelKey: 'askPresetSummary', instruction: '内容の最重要ポイントを3点以内の簡潔な箇条書きで要約してください。' },
-    { value: '/proofread', labelKey: 'askPresetProofread', instruction: '元の文意やニュアンスを完全に保ったまま、誤字脱字・不自然な表現・助詞の重複を整えて自然な日本語に校正してください。' },
-    { value: '/polite', labelKey: 'askPresetPolite', instruction: '相手に敬意と配慮が伝わる丁寧で柔らかな敬語表現に書き直してください。' },
-    { value: '/casual', labelKey: 'askPresetCasual', instruction: '親しみやすく自然でフランクな口語表現に書き直してください。' },
-    { value: '/markdown', labelKey: 'askPresetMarkdown', instruction: 'Markdownの見出し、箇条書き、必要に応じて表形式を用いて論理的で読みやすい構造に整理してください。' },
-    { value: '/translate-en', labelKey: 'askPresetTranslateEn', instruction: '自然でこなれた英語（ビジネスシーンでも通用する表現）に翻訳してください。解説は不要です。' },
-    { value: '/translate-ja', labelKey: 'askPresetTranslateJa', instruction: '自然で読みやすい日本語に翻訳してください。解説は不要です。' },
+    {
+      value: '/chat',
+      labelKey: 'askPresetChat',
+      instruction: {
+        en: 'Rewrite for business chat (such as Slack or Teams): lead with the main point, keep it concise, and use a natural conversational tone.',
+        ja: 'SlackやTeamsなどのビジネスチャット向けに、結論ファースト・簡潔・自然な口語調で書き直してください。'
+      }
+    },
+    {
+      value: '/email',
+      labelKey: 'askPresetEmail',
+      instruction: {
+        en: 'Rewrite as a polite, professional business email with an appropriate greeting, clear main point, and closing.',
+        ja: '社外・社内向けの丁寧なビジネスメールの文体として、適切な敬語・挨拶・用件・締めの構成で書き直してください。'
+      }
+    },
+    {
+      value: '/summary',
+      labelKey: 'askPresetSummary',
+      instruction: {
+        en: 'Summarize the key points concisely in at most 3 bullet points.',
+        ja: '内容の最重要ポイントを3点以内の簡潔な箇条書きで要約してください。'
+      }
+    },
+    {
+      value: '/proofread',
+      labelKey: 'askPresetProofread',
+      instruction: {
+        en: 'Proofread and fix typos, awkward phrasing, and grammatical errors into natural English while fully preserving the original meaning and nuance.',
+        ja: '元の文意やニュアンスを完全に保ったまま、誤字脱字・不自然な表現・助詞の重複を整えて自然な日本語に校正してください。'
+      }
+    },
+    {
+      value: '/polite',
+      labelKey: 'askPresetPolite',
+      instruction: {
+        en: 'Rewrite in a polite, respectful, and courteous tone.',
+        ja: '相手に敬意と配慮が伝わる丁寧で柔らかな敬語表現に書き直してください。'
+      }
+    },
+    {
+      value: '/casual',
+      labelKey: 'askPresetCasual',
+      instruction: {
+        en: 'Rewrite in a friendly, natural, and casual conversational tone.',
+        ja: '親しみやすく自然でフランクな口語表現に書き直してください。'
+      }
+    },
+    {
+      value: '/markdown',
+      labelKey: 'askPresetMarkdown',
+      instruction: {
+        en: 'Organize into a clear, logical Markdown structure using headings, bullet lists, and tables where helpful.',
+        ja: 'Markdownの見出し、箇条書き、必要に応じて表形式を用いて論理的で読みやすい構造に整理してください。'
+      }
+    },
+    {
+      value: '/translate-en',
+      labelKey: 'askPresetTranslateEn',
+      instruction: {
+        en: 'Translate into natural, idiomatic English suitable for business contexts. Output only the translation with no explanations.',
+        ja: '自然でこなれた英語（ビジネスシーンでも通用する表現）に翻訳してください。解説は不要です。'
+      }
+    },
+    {
+      value: '/translate-ja',
+      labelKey: 'askPresetTranslateJa',
+      instruction: {
+        en: 'Translate into natural, easy-to-read Japanese. Output only the translation with no explanations.',
+        ja: '自然で読みやすい日本語に翻訳してください。解説は不要です。'
+      }
+    },
   ];
+
+  function isJapanesePromptContext(text) {
+    const hasJapanese = /[一-龠ぁ-んァ-ヶ]/.test(text || '');
+    return hasJapanese || Boolean(config && config.general && config.general.language === 'ja');
+  }
+
+  function resolveInlineRewritePresetInstruction(preset, isJa) {
+    if (!preset) return '';
+    if (typeof preset.instruction === 'string') return preset.instruction;
+    if (preset.instruction && typeof preset.instruction === 'object') {
+      return isJa
+        ? (preset.instruction.ja || preset.instruction.en || '')
+        : (preset.instruction.en || preset.instruction.ja || '');
+    }
+    return '';
+  }
 
   async function refreshInlinePromptSuggestions(filePath) {
     const datalist = document.getElementById('inline-prompt-suggestions');
@@ -11993,11 +12166,19 @@
     // Resolve /command: built-in presets or /skill-name command
     const skillMatch = instruction.match(/^[/@]([a-zA-Z0-9_\-]+)(?:\s+([\s\S]*))?$/);
     if (skillMatch) {
+      const commandPrefix = skillMatch[0].charAt(0);
       const skillName = skillMatch[1];
       const userPrompt = (skillMatch[2] || '').trim();
+      const targetHint = (ctx.target && ctx.target.text) || '';
+      const isJaCommand = isJapanesePromptContext(`${targetHint}\n${userPrompt}`);
       const preset = INLINE_REWRITE_PRESETS.find(p => p.value === '/' + skillName);
       if (preset) {
-        instruction = userPrompt ? `${preset.instruction}\n\n【追加指示】: ${userPrompt}` : preset.instruction;
+        const presetInstruction = resolveInlineRewritePresetInstruction(preset, isJaCommand);
+        instruction = userPrompt
+          ? (isJaCommand
+            ? `${presetInstruction}\n\n【追加指示】: ${userPrompt}`
+            : `${presetInstruction}\n\n[Additional Instruction]: ${userPrompt}`)
+          : presetInstruction;
       } else {
         let skillInstruction = '';
         if (window.backend && typeof window.backend.getSkillInstruction === 'function') {
@@ -12009,12 +12190,18 @@
         }
         if (skillInstruction) {
           if (userPrompt) {
-            instruction = `【スキル: ${skillName}】\n${skillInstruction}\n\n【指示】:\n${userPrompt}`;
+            instruction = isJaCommand
+              ? `【スキル: ${skillName}】\n${skillInstruction}\n\n【指示】:\n${userPrompt}`
+              : `[Skill: ${skillName}]\n${skillInstruction}\n\n[Instruction]:\n${userPrompt}`;
           } else {
-            instruction = `【スキル: ${skillName}】\n${skillInstruction}`;
+            instruction = isJaCommand
+              ? `【スキル: ${skillName}】\n${skillInstruction}`
+              : `[Skill: ${skillName}]\n${skillInstruction}`;
           }
         } else {
-          showMessage(`Skill "${skillName}" not found (skills/${skillName}/SKILL.md)`, 4000);
+          showMessage(t('askUnknownCommand', { command: `${commandPrefix}${skillName}` }), 4000);
+          if (inlinePromptInput && typeof inlinePromptInput.focus === 'function') inlinePromptInput.focus();
+          return;
         }
       }
     }
@@ -12170,8 +12357,7 @@
         return;
       }
 
-      const hasJapanese = /[一-龠ぁ-んァ-ヶ]/.test(targetText);
-      const isJa = hasJapanese || (config.general && config.general.language === 'ja');
+      const isJa = isJapanesePromptContext(targetText);
       const effectiveInstruction = instruction || t('rewriteDefaultInstruction');
       const rawPromptPayload = isJa
         ? `以下のテキストを、次の指示に沿って自然に書き直し、書き直した後のテキストのみを出力してください。挨拶・解説・前置き・引用符などは一切含めず、書き直した本文のみを直接出力してください。\n\n【指示】:\n${effectiveInstruction}\n\n【対象テキスト】:\n${targetText}`
@@ -12273,7 +12459,10 @@
 
     let finalPrompt = targetText;
     if (instruction && targetText) {
-      finalPrompt = `【指示】:\n${instruction}\n\n【対象テキスト】:\n${targetText}`;
+      const isJaAsk = isJapanesePromptContext(`${targetText}\n${instruction}`);
+      finalPrompt = isJaAsk
+        ? `【指示】:\n${instruction}\n\n【対象テキスト】:\n${targetText}`
+        : `[Instruction]:\n${instruction}\n\n[Text]:\n${targetText}`;
     } else if (instruction) {
       finalPrompt = instruction;
     }
@@ -13679,20 +13868,20 @@ OUTPUT FORMAT:
 - SEVERAL diagrams: for each one, a Markdown heading line "### Title" (a short title in the language of the text), then its fenced code block (\`\`\`mermaid ... \`\`\`). Blank line between the diagrams. No other text.`;
 
   async function convertSelectionToMermaid() {
+    const { editor, tab: curTab } = getActivePaneTarget();
+    if (!curTab || !editor) return;
     await ensureFeature('ai');
     clearGhostText();
-    const curTab = getActiveTab();
-    if (!curTab) return;
 
     let targetText = '';
-    const selStart = editorEl.selectionStart;
-    const selEnd = editorEl.selectionEnd;
+    const selStart = editor.selectionStart;
+    const selEnd = editor.selectionEnd;
 
     if (selEnd > selStart) {
-      targetText = editorEl.value.substring(selStart, selEnd);
+      targetText = editor.value.substring(selStart, selEnd);
     } else {
       // If nothing selected, use current paragraph or full content
-      const val = editorEl.value;
+      const val = editor.value;
       const prevBreak = val.lastIndexOf('\n\n', selStart - 1);
       const nextBreak = val.indexOf('\n\n', selStart);
       const pStart = prevBreak === -1 ? 0 : prevBreak + 2;
@@ -13711,9 +13900,9 @@ OUTPUT FORMAT:
     const reqId = genReqId('mermaid_');
     const anchorId = `[${t('generatingMermaidAnchor')}]`;
 
-    const insertPos = selEnd > selStart ? selEnd : editorEl.selectionEnd;
+    const insertPos = selEnd > selStart ? selEnd : editor.selectionEnd;
     const useSykiDiagram = Boolean(config && config.general && config.general.sykiDiagramEnabled === true && window.SykiDiagram);
-    const baseline = { content: editorEl.value, dirty: !!curTab.isDirty };
+    const baseline = { content: editor.value, dirty: !!curTab.isDirty };
     const diagramPlan = useSykiDiagram
       ? window.SykiDiagram.buildExecutionPlan({
         enabled: true,
@@ -13727,6 +13916,7 @@ OUTPUT FORMAT:
       tab: curTab,
       selectionStart: insertPos,
       selectionEnd: insertPos,
+      targetEditor: editor,
       extraRequestInfo: {
         isSykiDiagram: useSykiDiagram,
         openPreviewOnComplete: useSykiDiagram,
@@ -13774,13 +13964,15 @@ OUTPUT FORMAT:
     }
   }
 
-  function extractMermaidAtCursor() {
-    const val = editorEl.value;
-    const curPos = editorEl.selectionStart;
+  function extractMermaidAtCursor(targetEditor) {
+    const editor = targetEditor || getActiveEditor();
+    if (!editor) return null;
+    const val = editor.value;
+    const curPos = editor.selectionStart;
 
     // Check if selection itself is a mermaid block
-    const selStart = editorEl.selectionStart;
-    const selEnd = editorEl.selectionEnd;
+    const selStart = editor.selectionStart;
+    const selEnd = editor.selectionEnd;
     if (selEnd > selStart) {
       const selected = val.substring(selStart, selEnd).trim();
       if (
@@ -13813,22 +14005,24 @@ OUTPUT FORMAT:
   // --- Feature 6: Mermaid Diagram to Infographic Image via Gemini / nano-banana (delegated to js/infographic_prompt.js) ---
   async function generateImageFromMermaid() {
     clearGhostText();
-    const curTab = getActiveTab();
-    if (!curTab) return;
+    const { editor, tab: curTab, previewPane: targetPreviewPane } = getActivePaneTarget();
+    if (!curTab || !editor) return;
 
-    const selStart = editorEl ? editorEl.selectionStart : 0;
-    const selEnd = editorEl ? editorEl.selectionEnd : 0;
-    const selectedText = (editorEl && selStart !== selEnd)
-      ? editorEl.value.slice(selStart, selEnd).trim()
+    const selStart = editor.selectionStart;
+    const selEnd = editor.selectionEnd;
+    const selectedText = (selStart !== selEnd)
+      ? editor.value.slice(selStart, selEnd).trim()
       : '';
 
     let sourceText = selectedText;
     let isFromSelection = Boolean(selectedText);
     let isMarkdownSource = false;
     if (!sourceText) {
-      let mermaidCode = extractMermaidAtCursor();
+      let mermaidCode = extractMermaidAtCursor(editor);
       if (!mermaidCode) {
-        const previewEl = document.querySelector("[data-mermaid-src]");
+        const previewEl = (targetPreviewPane && typeof targetPreviewPane.querySelector === 'function'
+          ? targetPreviewPane.querySelector("[data-mermaid-src]")
+          : null) || document.querySelector("[data-mermaid-src]");
         if (previewEl && previewEl.dataset && previewEl.dataset.mermaidSrc) {
           mermaidCode = previewEl.dataset.mermaidSrc;
         }
@@ -13879,7 +14073,7 @@ OUTPUT FORMAT:
     const anchorId = `[${t('generatingImageAnchor')}]`;
 
     // Insert directly below the selection or the mermaid block
-    const val = editorEl.value;
+    const val = editor.value;
     let insertPos = Math.min(selEnd, val.length);
     if (!isFromSelection && !isMarkdownSource) {
       const mermaidBlockIdx = val.indexOf(sourceText);
@@ -13898,7 +14092,8 @@ OUTPUT FORMAT:
       anchorId,
       tab: curTab,
       selectionStart: insertPos,
-      selectionEnd: insertPos
+      selectionEnd: insertPos,
+      targetEditor: editor
     });
 
     const defaultStyle = (config.general && config.general.diagramStyle) || 'material';
@@ -13952,16 +14147,16 @@ OUTPUT FORMAT:
 
   async function generateImagePromptFromMermaid() {
     clearGhostText();
-    const curTab = getActiveTab();
-    if (!curTab) return;
+    const { editor, tab: curTab } = getActivePaneTarget();
+    if (!curTab || !editor) return;
 
-    const mermaidCode = extractMermaidAtCursor();
+    const mermaidCode = extractMermaidAtCursor(editor);
     if (!mermaidCode) {
       showMessage(t('noMermaidFound'), 4000);
       return;
     }
 
-    const capturedInsertPos = editorEl.selectionEnd;
+    const capturedInsertPos = editor.selectionEnd;
 
     if (!window.InfographicPrompt) {
       try {
@@ -13976,13 +14171,14 @@ OUTPUT FORMAT:
     const reqId = genReqId('imgprompt_');
     const anchorId = `[${t('extractingPromptAnchor')}]`;
 
-    const insertPos = Math.min(capturedInsertPos, editorEl.value.length);
+    const insertPos = Math.min(capturedInsertPos, editor.value.length);
     insertCancellableLLMAnchor({
       reqId,
       anchorId,
       tab: curTab,
       selectionStart: insertPos,
-      selectionEnd: insertPos
+      selectionEnd: insertPos,
+      targetEditor: editor
     });
 
     const defaultStyle = (config.general && config.general.diagramStyle) || 'material';
@@ -14010,12 +14206,14 @@ OUTPUT FORMAT:
   // --- Local Fallback / Offline PNG Renderer ---
   async function renderMermaidToImage() {
     clearGhostText();
-    const curTab = getActiveTab();
-    if (!curTab) return;
+    const { editor, tab: curTab, previewPane: targetPreviewPane } = getActivePaneTarget();
+    if (!curTab || !editor) return;
 
-    let mermaidCode = extractMermaidAtCursor();
+    let mermaidCode = extractMermaidAtCursor(editor);
     if (!mermaidCode) {
-      const previewEl = document.querySelector("[data-mermaid-src]");
+      const previewEl = (targetPreviewPane && typeof targetPreviewPane.querySelector === 'function'
+        ? targetPreviewPane.querySelector("[data-mermaid-src]")
+        : null) || document.querySelector("[data-mermaid-src]");
       if (previewEl && previewEl.dataset && previewEl.dataset.mermaidSrc) {
         mermaidCode = previewEl.dataset.mermaidSrc;
       }
@@ -14082,22 +14280,46 @@ OUTPUT FORMAT:
               : relSlash.replace(/%/g, "%25").replace(/ /g, "%20").replace(/\(/g, "%28").replace(/\)/g, "%29");
             const imgMarkdown = `\n\n![Diagram](${safePath})\n`;
 
-            const val = editorEl.value;
+            const val = editor.value;
             const mermaidBlockIdx = val.indexOf(mermaidCode);
-            let insertPos = editorEl.selectionEnd;
+            let insertPos = editor.selectionEnd;
             if (mermaidBlockIdx !== -1) {
               const fenceEnd = val.indexOf("```", mermaidBlockIdx + mermaidCode.length);
               if (fenceEnd !== -1) {
                 insertPos = fenceEnd + 3;
               }
             }
-            editorEl.setSelectionRange(insertPos, insertPos);
-            insertTextWithUndo(imgMarkdown);
-            curTab.content = editorEl.value;
+            editor.setSelectionRange(insertPos, insertPos);
+            insertTextWithUndo(imgMarkdown, editor);
+            curTab.content = editor.value;
             curTab.isDirty = true;
             renderTabs();
-            updateLineNumbers();
+            const isSecondary = typeof editorSecondary !== 'undefined' && editorSecondary && editor === editorSecondary;
+            if (isSecondary) {
+              updateSecondaryLineNumbers();
+            } else {
+              if (typeof cachedLineCount !== 'undefined') cachedLineCount = 0;
+              updateLineNumbers();
+            }
             updateStatusBar();
+            if (isSecondary) {
+              if (typeof activeTabId !== 'undefined' && curTab.id === activeTabId && editorEl && editorEl.value !== editor.value) {
+                mirrorEditorText(editorEl, editor);
+                if (typeof cachedLineCount !== 'undefined') cachedLineCount = 0;
+                updateLineNumbers();
+                if (typeof isPreviewMode !== 'undefined' && isPreviewMode) renderPreview();
+              }
+            } else {
+              if (typeof isPreviewMode !== 'undefined' && isPreviewMode) renderPreview();
+              if (typeof isSplitMode !== 'undefined' && isSplitMode && typeof secondaryTabId !== 'undefined' && secondaryTabId === curTab.id) {
+                if (typeof secondaryViewMode !== 'undefined' && secondaryViewMode === 'preview') {
+                  renderSecondaryPreview();
+                } else if (typeof editorSecondary !== 'undefined' && editorSecondary && editorSecondary.value !== editor.value) {
+                  mirrorEditorText(editorSecondary, editor);
+                  updateSecondaryLineNumbers();
+                }
+              }
+            }
             insertedInNote = true;
           }
         } catch (assetErr) {
@@ -14149,8 +14371,11 @@ OUTPUT FORMAT:
       return;
     }
 
-    const val = editorEl.value;
-    const curPos = editorEl.selectionStart;
+    const { editor, tab: curTab } = getActivePaneTarget();
+    if (!editor) return;
+
+    const val = editor.value;
+    const curPos = editor.selectionStart;
     // Extract context: current line and recent 250 characters before cursor
     const lineStart = Math.max(0, val.lastIndexOf('\n', curPos - 1) + 1);
     const lineEnd = val.indexOf('\n', curPos);
@@ -14169,7 +14394,6 @@ OUTPUT FORMAT:
       return;
     }
 
-    const curTab = getActiveTab();
     const currentPath = (curTab && curTab.path) || '';
 
     const lowerKeywords = uniqueKeywords.map(k => k.toLowerCase());
@@ -14230,6 +14454,7 @@ OUTPUT FORMAT:
   // --- Quick Pick Palette & Fast Fuzzy Search (Ctrl+Shift+P / Ctrl+P) ---
   let quickPickItems = [];
   let quickPickRenderedItems = [];
+  let quickPickRenderedEls = [];
   let quickPickSelectedIndex = 0;
   let quickPickMode = 'all'; // 'all' | 'headings'
   let quickPickHeadingsLoading = false;
@@ -14237,6 +14462,7 @@ OUTPUT FORMAT:
 
   function resetQuickPickSessionCache() {
     quickPickRenderedItems = [];
+    quickPickRenderedEls = [];
     quickPickHeadingCache.source = null;
     quickPickHeadingCache.headings = null;
   }
@@ -14396,19 +14622,18 @@ OUTPUT FORMAT:
       renderQuickPickList({ announce: true });
     });
     quickPickInput.addEventListener('keydown', (e) => {
-      const listEl = getQuickPickList();
-      const items = listEl ? listEl.querySelectorAll('.quick-pick-item') : [];
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || ((e.key === 'Home' || e.key === 'End') && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey)) {
         if (isImeComposingKey(e)) return;
-        if (items.length > 0) {
+        const itemCount = quickPickRenderedItems.length;
+        if (itemCount > 0) {
           e.preventDefault();
           const nextIdx = (window.ComboboxA11y && typeof window.ComboboxA11y.nextActiveIndex === 'function')
-            ? window.ComboboxA11y.nextActiveIndex(items.length, quickPickSelectedIndex, e.key)
+            ? window.ComboboxA11y.nextActiveIndex(itemCount, quickPickSelectedIndex, e.key)
             : (e.key === 'ArrowDown'
-              ? (quickPickSelectedIndex + 1) % items.length
+              ? (quickPickSelectedIndex + 1) % itemCount
               : e.key === 'ArrowUp'
-                ? (quickPickSelectedIndex - 1 + items.length) % items.length
-                : e.key === 'Home' ? 0 : items.length - 1);
+                ? (quickPickSelectedIndex - 1 + itemCount) % itemCount
+                : e.key === 'Home' ? 0 : itemCount - 1);
           if (nextIdx !== null && nextIdx >= 0) {
             updateQuickPickSelection(nextIdx);
           }
@@ -14734,26 +14959,56 @@ OUTPUT FORMAT:
   function updateQuickPickSelection(nextIndex) {
     const quickPickList = getQuickPickList();
     if (!quickPickList) return;
-    const items = quickPickList.querySelectorAll('.quick-pick-item');
+    let items = quickPickRenderedEls;
+    let cacheStale = items.length === 0;
+    if (!cacheStale) {
+      const candidateIdx = (typeof nextIndex === 'number' && nextIndex >= 0 && nextIndex < items.length)
+        ? nextIndex
+        : Math.max(0, Math.min(quickPickSelectedIndex, items.length - 1));
+      const checkPrev = (quickPickSelectedIndex >= 0 && quickPickSelectedIndex < items.length)
+        ? items[quickPickSelectedIndex]
+        : null;
+      const checkNext = items[candidateIdx] || null;
+      if ((checkPrev && checkPrev.isConnected === false) || (checkNext && checkNext.isConnected === false)) {
+        cacheStale = true;
+      }
+    }
+    if (cacheStale) {
+      items = Array.prototype.slice.call(quickPickList.querySelectorAll('.quick-pick-item'));
+      quickPickRenderedEls = items;
+    }
     if (items.length === 0) {
       quickPickSelectedIndex = 0;
       if (quickPickCombobox) quickPickCombobox.syncOptions(-1, { expanded: false, announce: false });
       return;
     }
+    const prevIndex = quickPickSelectedIndex;
     if (typeof nextIndex === 'number' && nextIndex >= 0 && nextIndex < items.length) {
       quickPickSelectedIndex = nextIndex;
     } else {
       quickPickSelectedIndex = Math.max(0, Math.min(quickPickSelectedIndex, items.length - 1));
     }
-    let activeItemEl = null;
-    items.forEach((el, idx) => {
-      const isActive = idx === quickPickSelectedIndex;
-      el.classList.toggle('active', isActive);
-      if (isActive) {
-        activeItemEl = el;
+    const prevEl = (prevIndex >= 0 && prevIndex < items.length) ? items[prevIndex] : null;
+    const activeItemEl = items[quickPickSelectedIndex] || null;
+    if (cacheStale) {
+      items.forEach((el, idx) => {
+        el.classList.toggle('active', idx === quickPickSelectedIndex);
+      });
+    } else {
+      if (prevEl && prevEl !== activeItemEl) {
+        prevEl.classList.remove('active');
       }
-    });
-    if (quickPickCombobox) quickPickCombobox.syncOptions(quickPickSelectedIndex, { expanded: true, announce: false });
+      if (activeItemEl) {
+        activeItemEl.classList.add('active');
+      }
+    }
+    if (quickPickCombobox) {
+      if (typeof quickPickCombobox.setActiveIndex === 'function') {
+        quickPickCombobox.setActiveIndex(quickPickSelectedIndex, { expanded: true });
+      } else {
+        quickPickCombobox.syncOptions(quickPickSelectedIndex, { expanded: true, announce: false });
+      }
+    }
     if (activeItemEl) {
       activeItemEl.scrollIntoView({ block: 'nearest' });
     }
@@ -14773,6 +15028,7 @@ OUTPUT FORMAT:
 
     if (headingMode && !window.DocOutline) {
       quickPickRenderedItems = [];
+      quickPickRenderedEls = [];
       if (!quickPickHeadingsLoading) {
         quickPickHeadingsLoading = true;
         ensureFeature('outline').then(() => {
@@ -14794,12 +15050,14 @@ OUTPUT FORMAT:
     quickPickList.innerHTML = '';
     if (matched.length === 0) {
       quickPickRenderedItems = [];
+      quickPickRenderedEls = [];
       quickPickList.innerHTML = `<div role="presentation" style="padding: 12px 16px; color: var(--text-muted); font-size: 13px;">${t('noMatches')}</div>`;
       if (quickPickCombobox) quickPickCombobox.syncOptions(-1, { expanded: false, announce: shouldAnnounce });
       return;
     }
 
     quickPickRenderedItems = matched;
+    quickPickRenderedEls = [];
     if (quickPickSelectedIndex >= matched.length) {
       quickPickSelectedIndex = Math.max(0, matched.length - 1);
     }
@@ -14829,13 +15087,14 @@ OUTPUT FORMAT:
         item.action();
       };
       frag.appendChild(el);
+      quickPickRenderedEls.push(el);
     });
     quickPickList.appendChild(frag);
 
     if (quickPickCombobox) quickPickCombobox.syncOptions(quickPickSelectedIndex, { expanded: true, announce: shouldAnnounce });
 
     // Auto-scroll selected item into view
-    const activeItemEl = quickPickList.children[quickPickSelectedIndex];
+    const activeItemEl = quickPickRenderedEls[quickPickSelectedIndex];
     if (activeItemEl) {
       activeItemEl.scrollIntoView({ block: 'nearest' });
     }
@@ -15283,6 +15542,61 @@ OUTPUT FORMAT:
   }
 
   let findBarEpoch = 0;
+  let previewFindMatches = [];
+  let hasPreviewFindHighlights = false;
+
+  function isPreviewFindActive() {
+    return !!(isPreviewMode && previewPane && !previewPane.classList.contains('hidden') && !previewPane.classList.contains('html-mode'));
+  }
+
+  function clearPreviewFindHighlights() {
+    previewFindMatches = [];
+    if (!hasPreviewFindHighlights) return;
+    hasPreviewFindHighlights = false;
+    if (window.FindReplaceEngine && typeof window.FindReplaceEngine.clearPreviewHighlights === 'function' && previewPane) {
+      window.FindReplaceEngine.clearPreviewHighlights(previewPane);
+    }
+  }
+
+  function syncFindScopeIndicator() {
+    const previewScope = isPreviewFindActive();
+    if (findScopeBadge) findScopeBadge.classList.toggle('hidden', !previewScope);
+    if (findReplaceBar) findReplaceBar.classList.toggle('is-preview-scope', previewScope);
+  }
+
+  function scrollPreviewMatchIntoView(matchEl) {
+    if (!matchEl || !previewPane) return;
+    if (typeof matchEl.getBoundingClientRect !== 'function' || typeof previewPane.getBoundingClientRect !== 'function') {
+      if (typeof matchEl.scrollIntoView === 'function') matchEl.scrollIntoView({ block: 'center' });
+      return;
+    }
+    const paneRect = previewPane.getBoundingClientRect();
+    const matchRect = matchEl.getBoundingClientRect();
+    const matchTop = matchRect.top - paneRect.top + (previewPane.scrollTop || 0);
+    const matchBottom = matchTop + (matchRect.height || 24);
+    const ov = overlayInsets(previewPane);
+    let topReserved = ov.top + 85;
+    if (findReplaceBar && !findReplaceBar.classList.contains('hidden') && typeof findReplaceBar.getBoundingClientRect === 'function') {
+      const barRect = findReplaceBar.getBoundingClientRect();
+      if (barRect.height > 0) {
+        topReserved = Math.max(topReserved, Math.ceil(barRect.bottom - paneRect.top) + 16);
+      }
+    }
+    const bottomReserved = ov.bottom + 20;
+    const currentScroll = previewPane.scrollTop || 0;
+    const viewHeight = previewPane.clientHeight || 0;
+    const isVisible = (matchTop >= currentScroll + topReserved) && (matchBottom <= currentScroll + viewHeight - bottomReserved);
+    if (isVisible) return;
+
+    const availableHeight = Math.max(100, viewHeight - topReserved - bottomReserved);
+    const targetScroll = Math.max(0, matchTop - topReserved - Math.floor(availableHeight / 3));
+    const reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    if (typeof previewPane.scrollTo === 'function') {
+      previewPane.scrollTo({ top: targetScroll, behavior: reduceMotion ? 'auto' : 'smooth' });
+    } else {
+      previewPane.scrollTop = targetScroll;
+    }
+  }
 
   async function openFindBar(showReplace = false) {
     const epoch = ++findBarEpoch;
@@ -15293,12 +15607,20 @@ OUTPUT FORMAT:
       if (epoch !== findBarEpoch) return;
     }
     const seed = window.ScrapQuote ? getSearchSeed(false) : '';
+    if (isPreviewMode && (showReplace || (previewPane && previewPane.classList.contains('html-mode')))) {
+      await togglePreview();
+      if (epoch !== findBarEpoch) return;
+    }
     const wasOpen = !findReplaceBar.classList.contains('hidden');
     findReplaceBar.classList.remove('hidden');
     if (showReplace) {
       replaceRow.classList.remove('hidden');
       btnToggleReplace.textContent = '▼';
+    } else if (isPreviewMode) {
+      replaceRow.classList.add('hidden');
+      btnToggleReplace.textContent = '▶';
     }
+    syncFindScopeIndicator();
     if (seed && !(wasOpen && findInput.value)) findInput.value = seed;
     searchMatches();
     if (showReplace && findInput.value) {
@@ -15314,15 +15636,29 @@ OUTPUT FORMAT:
     findBarEpoch++;
     cancelPendingSearch();
     hideFindMark();
+    clearPreviewFindHighlights();
     findReplaceBar.classList.add('hidden');
+    syncFindScopeIndicator();
     findMatches = [];
     findSearchedText = null;
     currentMatchIndex = -1;
-    const editor = getActiveEditor();
-    if (editor) editor.focus();
+    if (!isPreviewMode) {
+      const editor = getActiveEditor();
+      if (editor) editor.focus();
+    }
   }
 
-  function toggleReplaceRow() {
+  async function toggleReplaceRow() {
+    const openingReplace = replaceRow.classList.contains('hidden');
+    if (openingReplace && isPreviewMode) {
+      await togglePreview();
+      replaceRow.classList.remove('hidden');
+      btnToggleReplace.textContent = '▼';
+      syncFindScopeIndicator();
+      searchMatches();
+      replaceInput.focus();
+      return;
+    }
     const isHidden = replaceRow.classList.toggle('hidden');
     btnToggleReplace.textContent = isHidden ? '▶' : '▼';
     if (!isHidden) {
@@ -15364,16 +15700,31 @@ OUTPUT FORMAT:
   // the list first searches again when the text is no longer the one the list was made from (comparing two strings costs far less
   // than a search). A list that is still good is left alone, so the match the person navigated to stays current.
   function ensureFreshMatches() {
+    const hadPending = !!findSearchTimer;
     flushPendingSearch();
+    if (isPreviewFindActive()) {
+      const detached = previewFindMatches.length > 0 && previewPane && !previewPane.contains(previewFindMatches[0]);
+      if (previewFindMatches.length === 0 || detached) {
+        searchMatches();
+        return true;
+      }
+      return hadPending;
+    }
     const editor = getActiveEditor();
     const text = editor ? editor.value : '';
-    if (findMatches.length === 0 || text !== findSearchedText) searchMatches();
+    if (findMatches.length === 0 || text !== findSearchedText) {
+      searchMatches();
+      return true;
+    }
+    return hadPending;
   }
 
   // Search and replace regex/word-boundary/expansion helpers live in js/find_replace_engine.js.
   function searchMatches() {
     cancelPendingSearch();
     hideFindMark(); // a new search: the box drawn for the old current match no longer says anything
+    clearPreviewFindHighlights();
+    syncFindScopeIndicator();
     const query = findInput.value;
     if (!query) {
       findMatches = [];
@@ -15390,6 +15741,31 @@ OUTPUT FORMAT:
           searchMatches();
         }
       }).catch(() => {});
+      return;
+    }
+
+    if (isPreviewFindActive()) {
+      findMatches = [];
+      findSearchedText = null;
+      try {
+        previewFindMatches = engine.highlightPreviewMatches(previewPane, query, {
+          useRegex: isRegex,
+          caseSensitive: isCaseSensitive,
+          wholeWord: isWholeWord
+        });
+        hasPreviewFindHighlights = previewFindMatches.length > 0;
+      } catch (e) {
+        previewFindMatches = [];
+        currentMatchIndex = -1;
+        findCount.textContent = '!';
+        return;
+      }
+      if (previewFindMatches.length === 0) {
+        currentMatchIndex = -1;
+        findCount.textContent = '0/0';
+      } else {
+        goToMatch(0);
+      }
       return;
     }
 
@@ -15421,6 +15797,18 @@ OUTPUT FORMAT:
   }
 
   function goToMatch(index) {
+    if (isPreviewFindActive()) {
+      if (previewFindMatches.length === 0) return;
+      currentMatchIndex = (index + previewFindMatches.length) % previewFindMatches.length;
+      const engine = window.FindReplaceEngine;
+      const activeEl = (engine && typeof engine.setActivePreviewMatch === 'function')
+        ? engine.setActivePreviewMatch(previewFindMatches, currentMatchIndex)
+        : previewFindMatches[currentMatchIndex];
+      scrollPreviewMatchIntoView(activeEl);
+      findCount.textContent = `${currentMatchIndex + 1}/${previewFindMatches.length}`;
+      return;
+    }
+
     if (findMatches.length === 0) return;
     const editor = getActiveEditor();
     if (!editor) return;
@@ -15570,7 +15958,12 @@ OUTPUT FORMAT:
   }
 
   function findNext() {
-    ensureFreshMatches();
+    const refreshed = ensureFreshMatches();
+    if (isPreviewFindActive()) {
+      if (previewFindMatches.length === 0) return;
+      if (!refreshed) goToMatch(currentMatchIndex + 1);
+      return;
+    }
     if (findMatches.length === 0) return;
 
     const editor = getActiveEditor();
@@ -15583,7 +15976,13 @@ OUTPUT FORMAT:
   }
 
   function findPrev() {
-    ensureFreshMatches();
+    const refreshed = ensureFreshMatches();
+    if (isPreviewFindActive()) {
+      if (previewFindMatches.length === 0) return;
+      if (refreshed) goToMatch(previewFindMatches.length - 1);
+      else goToMatch(currentMatchIndex - 1);
+      return;
+    }
     if (findMatches.length === 0) return;
 
     const editor = getActiveEditor();
@@ -15595,7 +15994,7 @@ OUTPUT FORMAT:
     }
   }
 
-  function replaceOne() {
+  async function replaceOne() {
     if (!window.FindReplaceEngine) {
       ensureFeature('search').then(() => {
         if (window.FindReplaceEngine && findReplaceBar && !findReplaceBar.classList.contains('hidden')) {
@@ -15603,6 +16002,9 @@ OUTPUT FORMAT:
         }
       }).catch(() => {});
       return;
+    }
+    if (isPreviewMode) {
+      await togglePreview();
     }
     ensureFreshMatches(); // (offsets of an earlier search would replace whatever sits there now)
     if (findMatches.length === 0 || currentMatchIndex === -1) return;
@@ -15633,6 +16035,9 @@ OUTPUT FORMAT:
     }
     scheduleUpdateStatusBar();
     saveSessionDebounced();
+    if (isPreviewMode || (isSplitMode && secondaryViewMode === 'preview')) {
+      debouncedLivePreview();
+    }
 
     // Re-run search matches on new content
     searchMatches();
@@ -15646,7 +16051,7 @@ OUTPUT FORMAT:
     }
   }
 
-  function replaceAll() {
+  async function replaceAll() {
     if (!window.FindReplaceEngine) {
       ensureFeature('search').then(() => {
         if (window.FindReplaceEngine && findReplaceBar && !findReplaceBar.classList.contains('hidden')) {
@@ -15654,6 +16059,9 @@ OUTPUT FORMAT:
         }
       }).catch(() => {});
       return;
+    }
+    if (isPreviewMode) {
+      await togglePreview();
     }
     ensureFreshMatches();
     if (findMatches.length === 0) return;
@@ -15704,6 +16112,9 @@ OUTPUT FORMAT:
       }
       scheduleUpdateStatusBar();
       saveSessionDebounced();
+      if (isPreviewMode || (isSplitMode && secondaryViewMode === 'preview')) {
+        debouncedLivePreview();
+      }
       searchMatches();
     } catch (e) {
       console.warn('Replace all regex error:', e);
@@ -15879,6 +16290,9 @@ OUTPUT FORMAT:
   }
 
   async function openGotoLineModal() {
+    if (isPreviewMode) {
+      await togglePreview();
+    }
     const editor = getActiveEditor();
     if (!editor) return;
     await Promise.all([
@@ -16200,6 +16614,48 @@ OUTPUT FORMAT:
       console.warn('__onConfigChanged failed:', e);
     }
   };
+
+  async function openExternalNotePayload(data) {
+    if (!data) return null;
+    if (data.newTab && !data.path && !data.filePath) {
+      if (isPreviewMode) await togglePreview();
+      const tab = createTab('', '');
+      if (editorEl) editorEl.focus();
+      return tab;
+    }
+    const filePath = data.path || data.filePath;
+    if (!filePath) return null;
+    if (isPreviewMode) {
+      await togglePreview();
+    }
+    let content = typeof data.content === 'string' ? data.content : undefined;
+    let encoding = data.encoding;
+    let title = data.title || data.fileName;
+    if (content === undefined && window.backend && typeof window.backend.readFileByPath === 'function') {
+      try {
+        const res = await window.backend.readFileByPath(filePath);
+        if (res && res.content !== undefined) {
+          content = res.content;
+          if (!encoding) encoding = res.encoding;
+          if (!title) title = res.title;
+        }
+      } catch (e) {
+        console.warn('Failed to read external file:', e);
+      }
+    }
+    if (!title) title = String(filePath).split(/[\\/]/).pop() || 'untitled.md';
+    const first = tabs.length === 1 ? tabs[0] : null;
+    const FR = window.FirstRun;
+    const emptyFirstNote = !!first && !first.path && !first.isDirty &&
+      (FR ? FR.isUntouchedNewTab(first, first.id === activeTabId ? editorEl.value : undefined) : String(first.content == null ? '' : first.content).trim() === '');
+    const tab = createTab(title, content, filePath, encoding);
+    if (tab && typeof data.isScrap === 'boolean') tab.isScrap = data.isScrap;
+    if (emptyFirstNote && tabs.length > 1 && getTab(first.id)) removeTab(first.id);
+    if (editorEl) editorEl.focus();
+    return tab;
+  }
+
+  window.__onHostOpenFile = openExternalNotePayload;
 
   window.onScrapAppended = async function(data) {
     if (!data) return;
@@ -17103,7 +17559,7 @@ OUTPUT FORMAT:
   function summarizeTerminalOutputToLeftNote(rawOutput) {
     const cleaned = String(rawOutput || '').trim();
     if (!cleaned) return;
-    const curTab = getActiveTab();
+    const curTab = getTab(activeTabId);
     if (!curTab || !editorEl) return;
 
     const reqId = genReqId('pty_sum_');
@@ -18632,6 +19088,7 @@ OUTPUT FORMAT:
       updateShortcutLabels: () => updateShortcutLabels(),
       refreshSendToStatus: () => refreshSendToStatus(),
       refreshFileTypesStatus: () => refreshFileTypesStatus(),
+      refreshPluginsHub: () => refreshPluginsHub(),
       refreshPiiFilterLocalUi: () => refreshPiiFilterLocalUi(),
       applyLanguage: () => applyLanguage(),
       applyTheme: () => applyTheme(),
@@ -19580,6 +20037,7 @@ OUTPUT FORMAT:
 
   let ghostInstallReqId = '';
   let ghostDownloading = false;
+  let ghostLastStatus = null;
 
   function formatGhostBytes(bytes) {
     const n = Number(bytes || 0);
@@ -19588,7 +20046,7 @@ OUTPUT FORMAT:
     return n + ' B';
   }
 
-  function applySykiGhostPreset(persistNow) {
+  async function applySykiGhostPreset(persistNow) {
     const enEl = document.getElementById('cfg-auto-enabled');
     const urlEl = document.getElementById('cfg-auto-base-url');
     const modEl = document.getElementById('cfg-auto-model');
@@ -19605,12 +20063,15 @@ OUTPUT FORMAT:
     config.autocomplete.delayMs = 350;
     config.autocomplete.maxTokens = 24;
     if (persistNow) {
-      saveConfig();
-      if (typeof refreshStatusAi === 'function') refreshStatusAi();
+      const saved = await savePersistentConfig();
+      if (typeof refreshStatusAI === 'function') refreshStatusAI();
+      return saved;
     }
+    return true;
   }
 
-  async function refreshGhostLocalUi() {
+  async function refreshGhostLocalUi(opts) {
+    const preserveStatus = !!(opts && opts.preserveStatus);
     const statusEl = document.getElementById('ghost-local-status');
     const installBtn = document.getElementById('btn-ghost-install');
     const useBtn = document.getElementById('btn-ghost-use');
@@ -19620,16 +20081,23 @@ OUTPUT FORMAT:
     if (!statusEl || !window.backend || !window.backend.getGhostStatus) return;
     try {
       const st = await window.backend.getGhostStatus();
+      ghostLastStatus = st || null;
       const installed = !!(st && st.installed);
       const installing = ghostDownloading || !!(st && st.installing);
       const isActivePreset = !!(config.autocomplete && config.autocomplete.enabled &&
         String(config.autocomplete.baseUrl || '').toLowerCase().startsWith('syki-ghost://'));
-      if (installBtn) installBtn.hidden = installed || installing;
+      if (installBtn) {
+        installBtn.hidden = installed || installing;
+        installBtn.disabled = false;
+      }
       if (useBtn) useBtn.hidden = !installed || installing || isActivePreset;
       if (cancelBtn) cancelBtn.hidden = !installing;
-      if (removeBtn) removeBtn.hidden = !installed || installing;
+      if (removeBtn) {
+        removeBtn.hidden = !installed || installing;
+        removeBtn.disabled = false;
+      }
       if (progEl) progEl.hidden = !installing;
-      if (!installing) {
+      if (!installing && !preserveStatus) {
         if (installed) {
           const runText = st.running ? t('localRunningPort', { port: st.port }) : t('ghostStandby');
           statusEl.textContent = isActivePreset
@@ -19640,11 +20108,76 @@ OUTPUT FORMAT:
         }
       }
     } catch (e) {
-      statusEl.textContent = t('localStatusError', { err: e && e.message ? e.message : e });
+      ghostDownloading = false;
+      if (installBtn) { installBtn.hidden = false; installBtn.disabled = false; }
+      if (cancelBtn) cancelBtn.hidden = true;
+      if (progEl) progEl.hidden = true;
+      const formatted = renderLocalModelFeedbackError('ghost-local-feedback', e, () => refreshGhostLocalUi());
+      statusEl.textContent = t('localStatusError', { err: formatted.message });
     }
   }
 
-  window.__onGhostInstall = function (reqId, stage, state, done, total, message) {
+  async function startGhostInstall() {
+    if (!window.backend || !window.backend.installGhostAsync || ghostDownloading) return;
+    const statusEl = document.getElementById('ghost-local-status');
+    const installBtn = document.getElementById('btn-ghost-install');
+    const useBtn = document.getElementById('btn-ghost-use');
+    const cancelBtn = document.getElementById('btn-ghost-cancel');
+    const removeBtn = document.getElementById('btn-ghost-remove');
+    const progEl = document.getElementById('ghost-local-progress');
+    clearLocalModelFeedback('ghost-local-feedback');
+    ghostInstallReqId = 'ghost_' + Date.now();
+    ghostDownloading = true;
+    if (installBtn) { installBtn.hidden = true; installBtn.disabled = true; }
+    if (useBtn) useBtn.hidden = true;
+    if (removeBtn) removeBtn.hidden = true;
+    if (cancelBtn) cancelBtn.hidden = false;
+    if (progEl) { progEl.hidden = false; progEl.value = 0; }
+    if (statusEl) statusEl.textContent = t('localDownloadPreparing');
+    try {
+      await window.backend.installGhostAsync(ghostInstallReqId);
+    } catch (err) {
+      ghostDownloading = false;
+      ghostInstallReqId = '';
+      if (progEl) { progEl.hidden = true; progEl.value = 0; }
+      if (cancelBtn) cancelBtn.hidden = true;
+      if (installBtn) { installBtn.hidden = false; installBtn.disabled = false; }
+      const formatted = renderLocalModelFeedbackError(
+        'ghost-local-feedback',
+        err,
+        () => startGhostInstall(),
+        t('modelRetryInstallBtn')
+      );
+      if (statusEl) statusEl.textContent = t('localInstallFailed', { err: formatted.message });
+    }
+  }
+
+  async function executeRemoveGhost() {
+    if (!window.backend || !window.backend.removeGhost) return;
+    const statusEl = document.getElementById('ghost-local-status');
+    const removeBtn = document.getElementById('btn-ghost-remove');
+    if (removeBtn) removeBtn.disabled = true;
+    if (statusEl) statusEl.textContent = t('modelRemovingStatus');
+    try {
+      await window.backend.removeGhost();
+      invalidateLocalAiCapabilitiesCache();
+      clearLocalModelFeedback('ghost-local-feedback');
+      showMessage(t('ghostRemoved'), 2500);
+      await refreshGhostLocalUi();
+    } catch (err) {
+      const formatted = renderLocalModelFeedbackError(
+        'ghost-local-feedback',
+        err,
+        () => executeRemoveGhost(),
+        t('modelRetryBtn')
+      );
+      if (statusEl) statusEl.textContent = t('modelRemoveFailed', { err: formatted.message });
+    } finally {
+      if (removeBtn) removeBtn.disabled = false;
+    }
+  }
+
+  window.__onGhostInstall = async function (reqId, stage, state, done, total, message) {
     if (ghostInstallReqId && reqId && reqId !== ghostInstallReqId) return;
     const statusEl = document.getElementById('ghost-local-status');
     const progEl = document.getElementById('ghost-local-progress');
@@ -19660,17 +20193,25 @@ OUTPUT FORMAT:
     }
     ghostDownloading = false;
     ghostInstallReqId = '';
-    if (progEl) progEl.hidden = true;
+    if (progEl) { progEl.hidden = true; progEl.value = 0; }
     if (state === 'done') {
-      applySykiGhostPreset(true);
-      showMessage(t('ghostInstallDone'), 3500);
-      refreshGhostLocalUi();
+      clearLocalModelFeedback('ghost-local-feedback');
+      const saved = await applySykiGhostPreset(true);
+      if (saved) showMessage(t('ghostInstallDone'), 3500);
+      await refreshGhostLocalUi();
     } else if (state === 'canceled') {
+      clearLocalModelFeedback('ghost-local-feedback');
       if (statusEl) statusEl.textContent = t('localDownloadCanceled');
-      refreshGhostLocalUi();
+      await refreshGhostLocalUi({ preserveStatus: true });
     } else {
-      if (statusEl) statusEl.textContent = t('localInstallFailed', { err: message || 'unknown error' });
-      refreshGhostLocalUi();
+      const formatted = renderLocalModelFeedbackError(
+        'ghost-local-feedback',
+        message || 'unknown error',
+        () => startGhostInstall(),
+        t('modelRetryInstallBtn')
+      );
+      if (statusEl) statusEl.textContent = t('localInstallFailed', { err: formatted.message });
+      await refreshGhostLocalUi({ preserveStatus: true });
     }
   };
 
@@ -19680,36 +20221,39 @@ OUTPUT FORMAT:
     const cancelBtn = document.getElementById('btn-ghost-cancel');
     const removeBtn = document.getElementById('btn-ghost-remove');
     if (installBtn) {
-      installBtn.onclick = async () => {
-        if (!window.backend || !window.backend.installGhostAsync) return;
-        ghostInstallReqId = 'ghost_' + Date.now();
-        ghostDownloading = true;
-        refreshGhostLocalUi();
-        const statusEl = document.getElementById('ghost-local-status');
-        if (statusEl) statusEl.textContent = t('localDownloadPreparing');
-        await window.backend.installGhostAsync(ghostInstallReqId);
-      };
+      installBtn.onclick = () => { startGhostInstall(); };
     }
     if (useBtn) {
-      useBtn.onclick = () => {
-        applySykiGhostPreset(true);
-        showMessage(t('ghostSwitched'), 2500);
-        refreshGhostLocalUi();
+      useBtn.onclick = async () => {
+        const saved = await applySykiGhostPreset(true);
+        if (saved) showMessage(t('ghostSwitched'), 2500);
+        await refreshGhostLocalUi();
       };
     }
     if (cancelBtn) {
       cancelBtn.onclick = async () => {
-        if (window.backend && window.backend.cancelGhostInstall) {
-          await window.backend.cancelGhostInstall();
+        try {
+          if (window.backend && window.backend.cancelGhostInstall) {
+            await window.backend.cancelGhostInstall();
+          }
+        } catch (err) {
+          renderLocalModelFeedbackError('ghost-local-feedback', err);
         }
       };
     }
     if (removeBtn) {
-      removeBtn.onclick = async () => {
+      removeBtn.onclick = () => {
         if (!window.backend || !window.backend.removeGhost) return;
-        await window.backend.removeGhost();
-        showMessage(t('ghostRemoved'), 2500);
-        refreshGhostLocalUi();
+        const sizeLabel = formatGhostBytes((ghostLastStatus && ghostLastStatus.totalSize) || 212239997);
+        const feedbackEl = document.getElementById('ghost-local-feedback');
+        if (feedbackEl && window.ModelLifecycle && typeof window.ModelLifecycle.renderRemoveConfirm === 'function') {
+          window.ModelLifecycle.renderRemoveConfirm(feedbackEl, {
+            name: 'syki-ghost v4.7',
+            sizeLabel: sizeLabel,
+            t: t,
+            onConfirm: () => executeRemoveGhost()
+          });
+        }
       };
     }
   }
@@ -19717,7 +20261,7 @@ OUTPUT FORMAT:
   let decisionInstallReqId = '';
   let decisionDownloading = false;
 
-  function applySykiDecisionPreset(persistNow) {
+  async function applySykiDecisionPreset(persistNow) {
     const routerEl = document.getElementById('cfg-action-intent-router');
     const urlEl = document.getElementById('cfg-action-base-url');
     const modEl = document.getElementById('cfg-action-model');
@@ -19732,9 +20276,11 @@ OUTPUT FORMAT:
     config.action.model = 'syki-decision-v2';
     config.action.apiKey = '';
     if (persistNow) {
-      saveConfig();
-      if (typeof refreshStatusAi === 'function') refreshStatusAi();
+      const saved = await savePersistentConfig();
+      if (typeof refreshStatusAI === 'function') refreshStatusAI();
+      return saved;
     }
+    return true;
   }
 
   let decisionLastStatus = null;
@@ -19870,7 +20416,7 @@ OUTPUT FORMAT:
     }
   }
 
-  window.__onDecisionInstall = function (reqId, stage, state, done, total, message) {
+  window.__onDecisionInstall = async function (reqId, stage, state, done, total, message) {
     if (decisionInstallReqId && reqId && reqId !== decisionInstallReqId) return;
     const statusEl = document.getElementById('decision-local-status');
     const progEl = document.getElementById('decision-local-progress');
@@ -19889,9 +20435,9 @@ OUTPUT FORMAT:
     if (progEl) progEl.hidden = true;
     if (state === 'done') {
       clearLocalModelFeedback('decision-local-feedback');
-      applySykiDecisionPreset(true);
-      showMessage(t('decisionInstallDone'), 3500);
-      refreshDecisionLocalUi();
+      const saved = await applySykiDecisionPreset(true);
+      if (saved) showMessage(t('decisionInstallDone'), 3500);
+      await refreshDecisionLocalUi();
     } else if (state === 'canceled') {
       clearLocalModelFeedback('decision-local-feedback');
       if (statusEl) statusEl.textContent = t('localDownloadCanceled');
@@ -19917,10 +20463,10 @@ OUTPUT FORMAT:
       installBtn.onclick = () => { startDecisionInstall(); };
     }
     if (useBtn) {
-      useBtn.onclick = () => {
-        applySykiDecisionPreset(true);
-        showMessage(t('decisionSwitched'), 2500);
-        refreshDecisionLocalUi();
+      useBtn.onclick = async () => {
+        const saved = await applySykiDecisionPreset(true);
+        if (saved) showMessage(t('decisionSwitched'), 2500);
+        await refreshDecisionLocalUi();
       };
     }
     if (cancelBtn) {
@@ -20017,7 +20563,7 @@ OUTPUT FORMAT:
     if (installBtn) installBtn.disabled = true;
     if (btnAiChoiceLite) btnAiChoiceLite.disabled = true;
     if (cancelBtn) cancelBtn.classList.remove('hidden');
-    if (statusEl) statusEl.textContent = `ダウンロード準備中 (${model})...`;
+    if (statusEl) statusEl.textContent = t('aiChoiceLitePreparing', { model });
     refreshStatusAI();
     try {
       await window.backend.installLiteAsync(liteInstallReqId, model, hfToken);
@@ -23354,16 +23900,7 @@ OUTPUT FORMAT:
       // The file given on the command line / opened from Explorer or Finder. The restored tabs stay; only an untouched first note
       // (the empty note a start with no session begins with) gives way to it, so nothing anyone wrote is replaced.
       if (startupFile && startupFile.path) {
-        if (isPreviewMode) {
-          await togglePreview();
-        }
-        const first = tabs.length === 1 ? tabs[0] : null;
-        const FR = window.FirstRun;
-        const emptyFirstNote = !!first && !first.path && !first.isDirty &&
-          (FR ? FR.isUntouchedNewTab(first, first.id === activeTabId ? editorEl.value : undefined) : String(first.content == null ? '' : first.content).trim() === '');
-        createTab(startupFile.title, startupFile.content, startupFile.path, startupFile.encoding);
-        if (emptyFirstNote && tabs.length > 1 && getTab(first.id)) removeTab(first.id);
-        editorEl.focus();
+        await openExternalNotePayload(startupFile);
       } else if (startupError) {
         // Go's message names the file; say what was being done as well, so a failed start-up file is not a silent blank note.
         showMessage(t('startupFileFailed', { err: startupError }), 8000, { important: true });
@@ -25182,6 +25719,9 @@ OUTPUT FORMAT:
       };
 
       deps.pluginManager = {
+        breaker: (window.SykiPluginRuntime && typeof window.SykiPluginRuntime.createCircuitBreaker === 'function')
+          ? window.SykiPluginRuntime.createCircuitBreaker(typeof localStorage !== 'undefined' ? localStorage : null)
+          : undefined,
         async policyCheck(entry) {
           if (!entry || !entry.id) return { allowed: false, reason: 'Missing plugin id' };
           if (!window.backend || typeof window.backend.evaluatePluginLoad !== 'function') {
@@ -25198,27 +25738,23 @@ OUTPUT FORMAT:
             };
           }
           const verdict = String(res.verdict || '').toLowerCase();
-          if (
-            verdict === 'ask'
-            && res.sha256
-            && typeof window.confirm === 'function'
-            && typeof window.backend.approvePlugin === 'function'
-          ) {
+          if (verdict === 'ask') {
             const requested = filterAllowedPluginPermissions(
               Array.isArray(res.requestedPermissions) ? res.requestedPermissions : entry.requestedPermissions
             );
-            const permText = requested.length > 0 ? requested.join(', ') : '(none)';
-            const msg = 'Plugin "' + String(entry.name || entry.id) + '" requires approval before loading.\n\n'
-              + 'SHA-256: ' + String(res.sha256) + '\n'
-              + 'Requested permissions: ' + permText + '\n'
-              + (res.reason ? '\n' + String(res.reason) + '\n' : '')
-              + '\nAllow and trust this plugin with these permissions?';
-            if (window.confirm(msg)) {
-              await window.backend.approvePlugin(String(entry.id), String(res.sha256), requested);
-              return { allowed: true, permissions: requested };
-            }
+            return {
+              allowed: false,
+              status: 'pending_approval',
+              sha256: String(res.sha256 || ''),
+              requestedPermissions: requested,
+              reason: res.reason || 'Approval required',
+            };
           }
-          return { allowed: false, reason: res.reason || 'Blocked by plugin trust policy' };
+          return {
+            allowed: false,
+            sha256: String(res.sha256 || ''),
+            reason: res.reason || 'Blocked by plugin trust policy',
+          };
         },
       };
 
@@ -25229,7 +25765,529 @@ OUTPUT FORMAT:
     return pluginPlatformPromise;
   }
 
+  const PLUGIN_PERM_I18N_KEYS = {
+    llm: 'pluginPermLlm',
+    decision: 'pluginPermDecision',
+    voice: 'pluginPermVoice',
+    meeting: 'pluginPermMeeting',
+    vision: 'pluginPermVision',
+    image: 'pluginPermImage',
+    semantic: 'pluginPermSemantic',
+    pty: 'pluginPermPty',
+  };
+
+  function formatPluginPermission(perm) {
+    const raw = typeof perm === 'string' ? perm.trim() : '';
+    if (!raw) return t('pluginPermNone');
+    if (Object.prototype.hasOwnProperty.call(PLUGIN_PERM_I18N_KEYS, raw)) {
+      return t(PLUGIN_PERM_I18N_KEYS[raw]);
+    }
+    if (raw.startsWith('shell:')) {
+      const program = raw.slice('shell:'.length).trim();
+      return t('pluginPermShell', { program: program || raw });
+    }
+    return raw;
+  }
+
+  function pluginStatusBadgeMeta(status) {
+    switch (String(status || '')) {
+      case 'pending_approval':
+        return { label: t('pluginStatusPending'), cls: 'is-pending' };
+      case 'active':
+        return { label: t('pluginStatusActive'), cls: 'is-active' };
+      case 'isolated':
+        return { label: t('pluginStatusIsolated'), cls: 'is-isolated' };
+      case 'blocked':
+        return { label: t('pluginStatusBlocked'), cls: 'is-blocked' };
+      case 'error':
+        return { label: t('pluginStatusError'), cls: 'is-error' };
+      case 'disabled':
+        return { label: t('pluginStatusDisabled'), cls: 'is-disabled' };
+      default:
+        return { label: t('pluginStatusUnloaded'), cls: 'is-unloaded' };
+    }
+  }
+
+  const dismissedPluginNotices = new Set();
+  let pluginStatusPillBound = false;
+
+  function getCachedPluginStatuses() {
+    if (!pluginPlatformState || !pluginPlatformState.platform || !pluginPlatformState.platform.pluginManager) {
+      return [];
+    }
+    return pluginPlatformState.platform.pluginManager.getStatus();
+  }
+
+  function bindPluginStatusPillOnce() {
+    if (pluginStatusPillBound) return;
+    const reviewBtn = document.getElementById('stat-plugin-review-btn');
+    const dismissBtn = document.getElementById('stat-plugin-dismiss-btn');
+    if (!reviewBtn && !dismissBtn) return;
+    pluginStatusPillBound = true;
+    if (reviewBtn) {
+      reviewBtn.addEventListener('click', () => {
+        openSettings('tools', { scrollTo: 'plugins-section' });
+      });
+    }
+    if (dismissBtn) {
+      dismissBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const list = getCachedPluginStatuses();
+        for (let i = 0; i < list.length; i += 1) {
+          const item = list[i];
+          if (item && (item.status === 'pending_approval' || item.status === 'isolated')) {
+            dismissedPluginNotices.add(item.id);
+          }
+        }
+        updatePluginStatusPill(list);
+      });
+    }
+  }
+
+  function updatePluginStatusPill(statusesOverride) {
+    const pillEl = document.getElementById('stat-plugin-pill');
+    const textEl = document.getElementById('stat-plugin-pill-text');
+    if (!pillEl || !textEl) return;
+    bindPluginStatusPillOnce();
+    const list = Array.isArray(statusesOverride) ? statusesOverride : getCachedPluginStatuses();
+    const attention = list.filter(
+      (p) => p && (p.status === 'pending_approval' || p.status === 'isolated') && !dismissedPluginNotices.has(p.id)
+    );
+    if (attention.length === 0) {
+      pillEl.classList.add('hidden');
+      textEl.textContent = '';
+      return;
+    }
+    textEl.textContent = attention.length === 1
+      ? t('pluginPillOne')
+      : t('pluginPillMany', { count: attention.length });
+    pillEl.classList.remove('hidden');
+  }
+
+  function normalizePluginSettingFields(schema, values) {
+    const vals = values && typeof values === 'object' ? values : {};
+    const fields = [];
+    if (Array.isArray(schema)) {
+      for (let i = 0; i < schema.length; i += 1) {
+        const item = schema[i];
+        if (!item || typeof item !== 'object' || !item.key) continue;
+        const key = String(item.key);
+        const defVal = 'defaultValue' in item ? item.defaultValue : ('default' in item ? item.default : '');
+        fields.push({
+          key,
+          label: item.label ? String(item.label) : key,
+          type: item.type ? String(item.type) : (Array.isArray(item.options) ? 'select' : 'text'),
+          value: Object.prototype.hasOwnProperty.call(vals, key) ? vals[key] : defVal,
+          options: Array.isArray(item.options) ? item.options : [],
+        });
+      }
+      return fields;
+    }
+    if (schema && typeof schema === 'object') {
+      const keys = Object.keys(schema);
+      for (let i = 0; i < keys.length; i += 1) {
+        const key = keys[i];
+        const spec = schema[key];
+        if (!spec || typeof spec !== 'object') continue;
+        const defVal = 'defaultValue' in spec ? spec.defaultValue : ('default' in spec ? spec.default : '');
+        fields.push({
+          key,
+          label: spec.label ? String(spec.label) : key,
+          type: spec.type ? String(spec.type) : (Array.isArray(spec.options) ? 'select' : typeof defVal === 'boolean' ? 'boolean' : typeof defVal === 'number' ? 'number' : 'text'),
+          value: Object.prototype.hasOwnProperty.call(vals, key) ? vals[key] : defVal,
+          options: Array.isArray(spec.options) ? spec.options : [],
+        });
+      }
+    }
+    return fields;
+  }
+
+  async function approveAndReloadPlugin(pluginId, sha256, requestedPermissions) {
+    const id = String(pluginId);
+    const perms = Array.isArray(requestedPermissions) ? requestedPermissions : [];
+    if (window.backend && typeof window.backend.approvePlugin === 'function') {
+      await window.backend.approvePlugin(id, String(sha256 || ''), perms);
+    }
+    dismissedPluginNotices.delete(id);
+    const { platform } = await ensurePluginPlatform();
+    const res = await platform.pluginManager.reload(id, Date.now());
+    updatePluginStatusPill();
+    await refreshPluginsHub();
+    return res;
+  }
+
+  async function resetAndReloadPlugin(pluginId) {
+    const id = String(pluginId);
+    const { platform } = await ensurePluginPlatform();
+    if (typeof platform.pluginManager.resetBreaker === 'function') {
+      platform.pluginManager.resetBreaker(id);
+    }
+    dismissedPluginNotices.delete(id);
+    const res = await platform.pluginManager.reload(id, Date.now());
+    updatePluginStatusPill();
+    await refreshPluginsHub();
+    return res;
+  }
+
+  async function revokeAndUnloadPlugin(pluginId) {
+    const id = String(pluginId);
+    if (window.backend && typeof window.backend.revokePlugin === 'function') {
+      await window.backend.revokePlugin(id);
+    }
+    const { platform } = await ensurePluginPlatform();
+    if (typeof platform.pluginManager.setDevMode === 'function') {
+      platform.pluginManager.setDevMode(id, false);
+    }
+    platform.pluginManager.unload(id);
+    dismissedPluginNotices.delete(id);
+    const res = await platform.pluginManager.reload(id, Date.now());
+    updatePluginStatusPill();
+    await refreshPluginsHub();
+    return res;
+  }
+
+  async function setPluginDevModeFlag(pluginId, enabled) {
+    const id = String(pluginId);
+    const next = Boolean(enabled);
+    let ok = true;
+    if (window.backend && typeof window.backend.setPluginDevMode === 'function') {
+      ok = Boolean(await window.backend.setPluginDevMode(id, next));
+    }
+    if (ok && pluginPlatformState && pluginPlatformState.platform && pluginPlatformState.platform.pluginManager) {
+      if (typeof pluginPlatformState.platform.pluginManager.setDevMode === 'function') {
+        pluginPlatformState.platform.pluginManager.setDevMode(id, next);
+      }
+    }
+    return ok;
+  }
+
+  async function refreshPluginsHub() {
+    const listEl = document.getElementById('plugins-list');
+    const emptyEl = document.getElementById('plugins-empty-state');
+    const countEl = document.getElementById('plugins-count-badge');
+    if (!listEl || !emptyEl) return;
+
+    const preloadExt = window.__sykiPreload && window.__sykiPreload.ext;
+    const hasPreloadPlugins = preloadExt && !preloadExt.safeMode && Array.isArray(preloadExt.plugins) && preloadExt.plugins.length > 0;
+    let statuses = [];
+    let settingsByPlugin = new Map();
+
+    if (pluginPlatformState || hasPreloadPlugins) {
+      try {
+        const { platform } = await ensurePluginPlatform();
+        statuses = platform.pluginManager.getStatus();
+        if (platform.syki && platform.syki.ui && typeof platform.syki.ui.listRegisteredSettings === 'function') {
+          const allSettings = platform.syki.ui.listRegisteredSettings();
+          for (let i = 0; i < allSettings.length; i += 1) {
+            settingsByPlugin.set(allSettings[i].pluginId, allSettings[i]);
+          }
+        }
+      } catch (err) {
+        console.warn('refreshPluginsHub failed:', err);
+      }
+    }
+
+    updatePluginStatusPill(statuses);
+
+    if (countEl) {
+      countEl.textContent = statuses.length > 0 ? t('pluginsCountInstalled', { count: statuses.length }) : '';
+    }
+    emptyEl.classList.toggle('hidden', statuses.length > 0);
+    listEl.innerHTML = '';
+    if (statuses.length === 0) return;
+
+    const orderRank = (st) => {
+      if (st === 'pending_approval') return 0;
+      if (st === 'active') return 1;
+      if (st === 'isolated') return 2;
+      return 3;
+    };
+    const sorted = statuses.slice().sort((a, b) => orderRank(a.status) - orderRank(b.status));
+
+    for (let i = 0; i < sorted.length; i += 1) {
+      const rec = sorted[i];
+      const badge = pluginStatusBadgeMeta(rec.status);
+      const card = document.createElement('div');
+      card.className = 'plugin-card ' + badge.cls;
+      card.dataset.pluginId = rec.id;
+      card.dataset.pluginStatus = rec.status;
+
+      const header = document.createElement('div');
+      header.className = 'plugin-card-header';
+      const titleRow = document.createElement('div');
+      titleRow.className = 'plugin-card-title-row';
+      const nameEl = document.createElement('span');
+      nameEl.className = 'plugin-card-name';
+      nameEl.textContent = rec.name || rec.id;
+      const badgeEl = document.createElement('span');
+      badgeEl.className = 'plugin-status-badge ' + badge.cls;
+      badgeEl.textContent = badge.label;
+      titleRow.appendChild(nameEl);
+      titleRow.appendChild(badgeEl);
+      header.appendChild(titleRow);
+      card.appendChild(header);
+
+      if (rec.status === 'pending_approval') {
+        const perms = Array.isArray(rec.requestedPermissions) ? rec.requestedPermissions : [];
+        if (perms.length === 0) {
+          const p = document.createElement('p');
+          p.className = 'plugin-card-desc';
+          p.textContent = t('pluginPermNone');
+          card.appendChild(p);
+        } else if (perms.length === 1) {
+          const p = document.createElement('p');
+          p.className = 'plugin-card-desc';
+          p.textContent = formatPluginPermission(perms[0]);
+          card.appendChild(p);
+        } else {
+          const ul = document.createElement('ul');
+          ul.className = 'plugin-perm-list';
+          for (let j = 0; j < perms.length; j += 1) {
+            const li = document.createElement('li');
+            li.textContent = formatPluginPermission(perms[j]);
+            ul.appendChild(li);
+          }
+          card.appendChild(ul);
+        }
+
+        const details = document.createElement('details');
+        details.className = 'plugin-tech-details';
+        const summary = document.createElement('summary');
+        summary.textContent = t('pluginTechDetails');
+        const techBody = document.createElement('div');
+        techBody.className = 'plugin-tech-body';
+        if (rec.sha256) {
+          const hashLine = document.createElement('div');
+          hashLine.textContent = 'sha256:' + rec.sha256;
+          techBody.appendChild(hashLine);
+        }
+        if (rec.policyReason) {
+          const reasonLine = document.createElement('div');
+          reasonLine.textContent = rec.policyReason;
+          techBody.appendChild(reasonLine);
+        }
+        details.appendChild(summary);
+        details.appendChild(techBody);
+        card.appendChild(details);
+
+        const actions = document.createElement('div');
+        actions.className = 'plugin-card-actions';
+        const dismissBtn = document.createElement('button');
+        dismissBtn.type = 'button';
+        dismissBtn.className = 'btn-secondary';
+        dismissBtn.dataset.pluginAction = 'dismiss';
+        dismissBtn.textContent = t('pluginBtnDismiss');
+        dismissBtn.addEventListener('click', () => {
+          dismissedPluginNotices.add(rec.id);
+          updatePluginStatusPill();
+        });
+
+        const allowBtn = document.createElement('button');
+        allowBtn.type = 'button';
+        allowBtn.className = 'btn-primary';
+        allowBtn.dataset.pluginAction = 'allow';
+        allowBtn.textContent = t('pluginBtnAllow');
+        allowBtn.addEventListener('click', async () => {
+          allowBtn.disabled = true;
+          try {
+            await approveAndReloadPlugin(rec.id, rec.sha256, rec.requestedPermissions);
+          } catch (err) {
+            allowBtn.disabled = false;
+            console.warn('approveAndReloadPlugin failed:', err);
+          }
+        });
+        actions.appendChild(dismissBtn);
+        actions.appendChild(allowBtn);
+        card.appendChild(actions);
+      } else if (rec.status === 'active') {
+        const row = document.createElement('div');
+        row.className = 'plugin-card-row';
+
+        const regEntry = settingsByPlugin.get(rec.id);
+        const fields = regEntry ? normalizePluginSettingFields(regEntry.schema, regEntry.values) : [];
+        if (fields.length > 0) {
+          const fieldsWrap = document.createElement('div');
+          fieldsWrap.className = 'plugin-settings-fields';
+          for (let j = 0; j < fields.length; j += 1) {
+            const f = fields[j];
+            const labelEl = document.createElement('label');
+            labelEl.className = 'plugin-setting-field';
+            const span = document.createElement('span');
+            span.textContent = f.label;
+            labelEl.appendChild(span);
+
+            let inputEl;
+            if (f.type === 'select' || (Array.isArray(f.options) && f.options.length > 0)) {
+              inputEl = document.createElement('select');
+              for (let k = 0; k < f.options.length; k += 1) {
+                const opt = f.options[k];
+                const optEl = document.createElement('option');
+                if (opt && typeof opt === 'object') {
+                  optEl.value = String(opt.value);
+                  optEl.textContent = String(opt.label != null ? opt.label : opt.value);
+                } else {
+                  optEl.value = String(opt);
+                  optEl.textContent = String(opt);
+                }
+                if (String(f.value) === optEl.value) optEl.selected = true;
+                inputEl.appendChild(optEl);
+              }
+              inputEl.addEventListener('change', () => {
+                if (pluginPlatformState && pluginPlatformState.platform && pluginPlatformState.platform.syki && pluginPlatformState.platform.syki.ui) {
+                  pluginPlatformState.platform.syki.ui.updateRegisteredSetting(rec.id, f.key, inputEl.value);
+                }
+              });
+            } else if (f.type === 'boolean' || f.type === 'checkbox') {
+              inputEl = document.createElement('input');
+              inputEl.type = 'checkbox';
+              inputEl.checked = Boolean(f.value);
+              inputEl.addEventListener('change', () => {
+                if (pluginPlatformState && pluginPlatformState.platform && pluginPlatformState.platform.syki && pluginPlatformState.platform.syki.ui) {
+                  pluginPlatformState.platform.syki.ui.updateRegisteredSetting(rec.id, f.key, Boolean(inputEl.checked));
+                }
+              });
+            } else if (f.type === 'number') {
+              inputEl = document.createElement('input');
+              inputEl.type = 'number';
+              inputEl.value = f.value == null ? '' : String(f.value);
+              inputEl.addEventListener('change', () => {
+                const num = Number(inputEl.value);
+                if (!Number.isNaN(num) && pluginPlatformState && pluginPlatformState.platform && pluginPlatformState.platform.syki && pluginPlatformState.platform.syki.ui) {
+                  pluginPlatformState.platform.syki.ui.updateRegisteredSetting(rec.id, f.key, num);
+                }
+              });
+            } else {
+              inputEl = document.createElement('input');
+              inputEl.type = 'text';
+              inputEl.value = f.value == null ? '' : String(f.value);
+              inputEl.addEventListener('change', () => {
+                if (pluginPlatformState && pluginPlatformState.platform && pluginPlatformState.platform.syki && pluginPlatformState.platform.syki.ui) {
+                  pluginPlatformState.platform.syki.ui.updateRegisteredSetting(rec.id, f.key, inputEl.value);
+                }
+              });
+            }
+            inputEl.dataset.pluginSettingKey = f.key;
+            labelEl.appendChild(inputEl);
+            fieldsWrap.appendChild(labelEl);
+          }
+          row.appendChild(fieldsWrap);
+        }
+
+        const actions = document.createElement('div');
+        actions.className = 'plugin-card-actions';
+
+        const devLabel = document.createElement('label');
+        devLabel.className = 'plugin-dev-toggle';
+        const devInput = document.createElement('input');
+        devInput.type = 'checkbox';
+        devInput.checked = Boolean(rec.devMode);
+        devInput.dataset.pluginAction = 'dev-mode';
+        devInput.addEventListener('change', async () => {
+          const desired = Boolean(devInput.checked);
+          const ok = await setPluginDevModeFlag(rec.id, desired);
+          if (!ok) devInput.checked = !desired;
+        });
+        const devText = document.createElement('span');
+        devText.textContent = t('pluginDevMode');
+        devLabel.appendChild(devInput);
+        devLabel.appendChild(devText);
+        actions.appendChild(devLabel);
+
+        const revokeBtn = document.createElement('button');
+        revokeBtn.type = 'button';
+        revokeBtn.className = 'btn-secondary';
+        revokeBtn.dataset.pluginAction = 'revoke';
+        revokeBtn.textContent = t('pluginBtnRevoke');
+        revokeBtn.addEventListener('click', async () => {
+          revokeBtn.disabled = true;
+          try {
+            await revokeAndUnloadPlugin(rec.id);
+          } catch (err) {
+            revokeBtn.disabled = false;
+            console.warn('revokeAndUnloadPlugin failed:', err);
+          }
+        });
+        actions.appendChild(revokeBtn);
+
+        row.appendChild(actions);
+        card.appendChild(row);
+      } else if (rec.status === 'isolated') {
+        const row = document.createElement('div');
+        row.className = 'plugin-card-row';
+        const desc = document.createElement('p');
+        desc.className = 'plugin-card-desc';
+        desc.textContent = t('pluginIsolatedHint');
+        row.appendChild(desc);
+
+        const actions = document.createElement('div');
+        actions.className = 'plugin-card-actions';
+        const resetBtn = document.createElement('button');
+        resetBtn.type = 'button';
+        resetBtn.className = 'btn-secondary';
+        resetBtn.dataset.pluginAction = 'reset-reload';
+        resetBtn.textContent = t('pluginBtnResetReload');
+        resetBtn.addEventListener('click', async () => {
+          resetBtn.disabled = true;
+          try {
+            await resetAndReloadPlugin(rec.id);
+          } catch (err) {
+            resetBtn.disabled = false;
+            console.warn('resetAndReloadPlugin failed:', err);
+          }
+        });
+        actions.appendChild(resetBtn);
+        row.appendChild(actions);
+        card.appendChild(row);
+      } else {
+        if (rec.lastError || rec.policyReason) {
+          const desc = document.createElement('p');
+          desc.className = 'plugin-card-desc';
+          desc.textContent = rec.lastError || rec.policyReason;
+          card.appendChild(desc);
+        }
+        if (rec.sha256) {
+          const details = document.createElement('details');
+          details.className = 'plugin-tech-details';
+          const summary = document.createElement('summary');
+          summary.textContent = t('pluginTechDetails');
+          const techBody = document.createElement('div');
+          techBody.className = 'plugin-tech-body';
+          techBody.textContent = 'sha256:' + rec.sha256;
+          details.appendChild(summary);
+          details.appendChild(techBody);
+          card.appendChild(details);
+        }
+        if (rec.status === 'error' || rec.status === 'unloaded' || rec.status === 'blocked') {
+          const actions = document.createElement('div');
+          actions.className = 'plugin-card-actions';
+          const reloadBtn = document.createElement('button');
+          reloadBtn.type = 'button';
+          reloadBtn.className = 'btn-secondary';
+          reloadBtn.dataset.pluginAction = 'reload';
+          reloadBtn.textContent = t('pluginBtnReload');
+          reloadBtn.addEventListener('click', async () => {
+            reloadBtn.disabled = true;
+            try {
+              const { platform } = await ensurePluginPlatform();
+              await platform.pluginManager.reload(rec.id, Date.now());
+              updatePluginStatusPill();
+              await refreshPluginsHub();
+            } catch (err) {
+              reloadBtn.disabled = false;
+              console.warn('plugin reload failed:', err);
+            }
+          });
+          actions.appendChild(reloadBtn);
+          card.appendChild(actions);
+        }
+      }
+
+      listEl.appendChild(card);
+    }
+  }
+
   function initPluginPlatform() {
+    bindPluginStatusPillOnce();
     if (!window.__sykiPlugins) {
       window.__sykiPlugins = {
         async list() {
@@ -25250,7 +26308,40 @@ OUTPUT FORMAT:
         },
         async reload(pluginId) {
           const { platform } = await ensurePluginPlatform();
-          return await platform.pluginManager.reload(pluginId, Date.now());
+          const res = await platform.pluginManager.reload(pluginId, Date.now());
+          updatePluginStatusPill();
+          return res;
+        },
+        async resetBreaker(pluginId) {
+          return await resetAndReloadPlugin(pluginId);
+        },
+        async approve(pluginId, sha256, requestedPermissions) {
+          return await approveAndReloadPlugin(pluginId, sha256, requestedPermissions);
+        },
+        async revoke(pluginId) {
+          return await revokeAndUnloadPlugin(pluginId);
+        },
+        async setDevMode(pluginId, enabled) {
+          return await setPluginDevModeFlag(pluginId, enabled);
+        },
+        async listSettings() {
+          if (!pluginPlatformState) return [];
+          const { platform } = pluginPlatformState;
+          if (platform && platform.syki && platform.syki.ui && typeof platform.syki.ui.listRegisteredSettings === 'function') {
+            return platform.syki.ui.listRegisteredSettings();
+          }
+          return [];
+        },
+        async updateSetting(pluginId, key, value) {
+          const { platform } = await ensurePluginPlatform();
+          if (platform && platform.syki && platform.syki.ui && typeof platform.syki.ui.updateRegisteredSetting === 'function') {
+            return platform.syki.ui.updateRegisteredSetting(pluginId, key, value);
+          }
+          return null;
+        },
+        async refreshUi() {
+          updatePluginStatusPill();
+          await refreshPluginsHub();
         },
         async remove(pluginId) {
           if (!pluginPlatformState) return;
@@ -25258,6 +26349,7 @@ OUTPUT FORMAT:
           if (platform && platform.pluginManager && typeof platform.pluginManager.remove === 'function') {
             platform.pluginManager.remove(pluginId);
           }
+          updatePluginStatusPill();
         },
         async prune(validIds) {
           if (!pluginPlatformState) return;
@@ -25265,6 +26357,7 @@ OUTPUT FORMAT:
           if (platform && platform.pluginManager && typeof platform.pluginManager.prune === 'function') {
             platform.pluginManager.prune(validIds);
           }
+          updatePluginStatusPill();
         },
         async getCommandMeta(commandId) {
           const { platform } = await ensurePluginPlatform();
@@ -25297,6 +26390,12 @@ OUTPUT FORMAT:
       setTimeout(() => {
         ensurePluginPlatform()
           .then(({ platform }) => platform.pluginManager.loadAll(preloadExt.plugins))
+          .then((statuses) => {
+            updatePluginStatusPill(statuses);
+            if (document.getElementById('plugins-list')) {
+              refreshPluginsHub();
+            }
+          })
           .catch((err) => { console.warn('Plugin loadAll failed:', err); });
       }, BOOT_POLICY.pluginBootDelayMs);
     }

@@ -321,8 +321,7 @@
           defaults,
           persisted && typeof persisted === 'object' ? persisted : {}
         );
-        const entry = { pluginId: pid, schema, values: initial };
-        registeredSettings.set(pid, entry);
+        const entry = { pluginId: pid, schema, values: initial, applyChange: null };
 
         function applyChange(key, value) {
           const prevValue = entry.values[key];
@@ -332,6 +331,9 @@
           entry.values[key] = value;
           const snapshot = Object.assign({}, entry.values);
           storage.set('settings', snapshot, { pluginId: pid });
+          if (key && key !== 'settings') {
+            storage.set(key, value, { pluginId: pid });
+          }
           emitSyncOrCollect('settings:change', {
             pluginId: pid,
             key,
@@ -341,6 +343,9 @@
           });
           return { changed: true, values: snapshot };
         }
+
+        entry.applyChange = applyChange;
+        registeredSettings.set(pid, entry);
 
         return {
           pluginId: pid,
@@ -366,6 +371,26 @@
             registeredSettings.delete(pid);
           }
         };
+      },
+
+      listRegisteredSettings() {
+        const out = [];
+        registeredSettings.forEach((entry) => {
+          out.push({
+            pluginId: entry.pluginId,
+            schema: entry.schema,
+            values: Object.assign({}, entry.values),
+          });
+        });
+        return out;
+      },
+
+      updateRegisteredSetting(pluginId, key, value) {
+        if (typeof pluginId !== 'string' || !pluginId.trim()) return null;
+        const pid = pluginId.trim();
+        const entry = registeredSettings.get(pid);
+        if (!entry || typeof entry.applyChange !== 'function') return null;
+        return entry.applyChange(key, value);
       },
 
       form(schema) {

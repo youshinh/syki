@@ -48,8 +48,13 @@
     taskOpenPane: '開く'
   };
 
+  function resolveI18n() {
+    if (global.SykiI18n) return global.SykiI18n;
+    try { return typeof require === 'function' ? require('./i18n.js') : null; } catch (e) { return null; }
+  }
+
   function tt(key, params) {
-    const i18n = global.SykiI18n;
+    const i18n = resolveI18n();
     if (i18n && typeof i18n.translate === 'function') {
       return i18n.translate(key, {
         defaultLang: 'ja',
@@ -57,13 +62,7 @@
         fallbackTable: TASK_I18N_FALLBACK_JA
       });
     }
-    let text = TASK_I18N_FALLBACK_JA[key] || key;
-    if (params) {
-      Object.keys(params).forEach((k) => {
-        text = text.split('{' + k + '}').join(String(params[k]));
-      });
-    }
-    return text;
+    return key;
   }
 
   // The tasks list DOM is only worth rebuilding when the user can actually see it.
