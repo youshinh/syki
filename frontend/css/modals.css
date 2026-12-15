@@ -614,6 +614,36 @@ details.ai-override-box > summary > span:first-child {
   flex-shrink: 0;
 }
 
+#lite-local-status.is-installed {
+  color: var(--accent-label);
+}
+
+#lite-local-status.is-installed::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent-color);
+  margin-right: 6px;
+  vertical-align: middle;
+}
+
+#cfg-syki-diagram-enabled-label.is-disabled {
+  opacity: 0.6;
+  cursor: not-allowed !important;
+}
+
+.diagram-install-cue {
+  display: block;
+  margin-top: 3px;
+  color: var(--text-muted);
+}
+
+.diagram-install-cue.hidden {
+  display: none;
+}
+
 .btn-danger {
   background: var(--bg-danger-solid);
   color: var(--text-on-danger);

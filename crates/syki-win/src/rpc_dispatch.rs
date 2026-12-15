@@ -2635,6 +2635,11 @@ impl CoreState {
                 Err(e) => RpcResponse::err(&req.id, e),
             },
 
+            "removeLite" => match crate::lite_sidecar::remove_lite(&self.env.data_dir) {
+                Ok(()) => RpcResponse::ok(&req.id, json!(true)),
+                Err(e) => RpcResponse::err(&req.id, e),
+            },
+
             "removeGhost" => match crate::ghost::remove_ghost(&self.env.data_dir) {
                 Ok(()) => RpcResponse::ok(&req.id, json!(true)),
                 Err(e) => RpcResponse::err(&req.id, e),

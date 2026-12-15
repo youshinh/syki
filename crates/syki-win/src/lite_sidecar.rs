@@ -323,6 +323,26 @@ pub fn remove_diagram(data_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Removes managed local `syki-lite` GGUF model files from app-owned directories under `data_dir`,
+/// leaving `DIAGRAM_MODEL_FILE` and `llama-server.exe` untouched.
+pub fn remove_lite(data_dir: &Path) -> Result<(), String> {
+    stop_lite_server();
+    let models_dir = data_dir.join("models");
+    for filename in [
+        LITE_V5_MODEL_FILE,
+        "syki-lite-v5-Q4_K_M.gguf",
+        LITE_V4_MODEL_FILE,
+        LITE_V3_MODEL_FILE,
+    ] {
+        for candidate in [models_dir.join(filename), data_dir.join(filename)] {
+            if candidate.is_file() {
+                std::fs::remove_file(&candidate).map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn resolve_download_spec(model: &str) -> LiteModelDownloadSpec {
     let lower = model.trim().to_ascii_lowercase();
     if lower.contains("diagram") {
@@ -1165,6 +1185,58 @@ mod tests {
             resolve_lite_model_path(&direct_file.to_string_lossy(), Some(&data_dir)),
             Some(direct_file)
         );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn remove_lite_deletes_managed_lite_models_only() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("syki-lite-remove-{nanos}"));
+        let data_dir = root.join("data");
+        let models_dir = data_dir.join("models");
+        std::fs::create_dir_all(&models_dir).unwrap();
+
+        let v5_models = models_dir.join(LITE_V5_MODEL_FILE);
+        let v4_models = models_dir.join(LITE_V4_MODEL_FILE);
+        let v3_models = models_dir.join(LITE_V3_MODEL_FILE);
+        let v3_root = data_dir.join(LITE_V3_MODEL_FILE);
+        let diagram_file = models_dir.join(DIAGRAM_MODEL_FILE);
+        let runtime_file = models_dir.join("llama-server.exe");
+
+        for f in [
+            &v5_models,
+            &v4_models,
+            &v3_models,
+            &v3_root,
+            &diagram_file,
+            &runtime_file,
+        ] {
+            std::fs::write(f, b"stub").unwrap();
+        }
+
+        remove_lite(&data_dir).expect("remove_lite should succeed");
+
+        assert!(!v5_models.exists(), "LITE_V5_MODEL_FILE should be deleted");
+        assert!(!v4_models.exists(), "LITE_V4_MODEL_FILE should be deleted");
+        assert!(
+            !v3_models.exists(),
+            "LITE_V3_MODEL_FILE in models/ should be deleted"
+        );
+        assert!(
+            !v3_root.exists(),
+            "LITE_V3_MODEL_FILE in data_dir should be deleted"
+        );
+        assert!(
+            diagram_file.exists(),
+            "DIAGRAM_MODEL_FILE must be preserved"
+        );
+        assert!(runtime_file.exists(), "llama-server.exe must be preserved");
 
         let _ = std::fs::remove_dir_all(&root);
     }

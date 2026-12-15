@@ -86,6 +86,7 @@
     'getLiteStatus',
     'installLiteAsync',
     'cancelLiteInstall',
+    'removeLite',
     'removeDiagram',
     'queryVisionAsync',
     'generateImageAsync',
