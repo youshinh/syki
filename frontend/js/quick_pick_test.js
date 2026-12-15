@@ -466,6 +466,57 @@ async function run() {
     console.log('PASS: mid-session @ heading switch lazily loads outline and switches cleanly back to commands.');
   }
 
+  // 5. Arrow, Home, and End keypresses execute zero querySelectorAll calls per keypress
+  {
+    const h = createHarness();
+    await h.api.openQuickPick('all');
+
+    const initialNodes = h.list.querySelectorAll('.quick-pick-item');
+    assert.ok(initialNodes.length > 5, 'command palette renders multiple items');
+
+    let qsaCalls = 0;
+    const origListQsa = h.list.querySelectorAll;
+    h.list.querySelectorAll = (sel) => {
+      qsaCalls++;
+      return origListQsa(sel);
+    };
+    for (const node of initialNodes) {
+      const origNodeQsa = node.querySelectorAll;
+      node.querySelectorAll = (sel) => {
+        qsaCalls++;
+        return origNodeQsa(sel);
+      };
+    }
+
+    const lastIdx = initialNodes.length - 1;
+    const steps = [
+      { key: 'ArrowDown', expected: 1 },
+      { key: 'ArrowDown', expected: 2 },
+      { key: 'ArrowUp', expected: 1 },
+      { key: 'End', expected: lastIdx },
+      { key: 'Home', expected: 0 },
+      { key: 'Home', expected: 0 },
+      { key: 'ArrowUp', expected: lastIdx }
+    ];
+
+    for (const step of steps) {
+      qsaCalls = 0;
+      h.input.dispatch('keydown', { key: step.key });
+      assert.strictEqual(qsaCalls, 0, `${step.key} must execute zero querySelectorAll calls`);
+      assert.strictEqual(h.input.getAttribute('aria-activedescendant'), `quick-pick-option-${step.expected}`);
+      assert.strictEqual(initialNodes[step.expected].classList.contains('active'), true);
+      assert.strictEqual(initialNodes[step.expected].getAttribute('aria-selected'), 'true');
+    }
+
+    // Verify only the active option has .active and aria-selected="true"
+    for (let i = 0; i < initialNodes.length; i++) {
+      const isLast = i === lastIdx;
+      assert.strictEqual(initialNodes[i].classList.contains('active'), isLast);
+      assert.strictEqual(initialNodes[i].getAttribute('aria-selected'), isLast ? 'true' : 'false');
+    }
+    console.log('PASS: arrow, Home, and End keypresses execute zero querySelectorAll calls per keypress.');
+  }
+
   console.log('\nAll quick_pick regression tests PASSED!');
 }
 

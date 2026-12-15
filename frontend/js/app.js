@@ -14230,6 +14230,7 @@ OUTPUT FORMAT:
   // --- Quick Pick Palette & Fast Fuzzy Search (Ctrl+Shift+P / Ctrl+P) ---
   let quickPickItems = [];
   let quickPickRenderedItems = [];
+  let quickPickRenderedEls = [];
   let quickPickSelectedIndex = 0;
   let quickPickMode = 'all'; // 'all' | 'headings'
   let quickPickHeadingsLoading = false;
@@ -14237,6 +14238,7 @@ OUTPUT FORMAT:
 
   function resetQuickPickSessionCache() {
     quickPickRenderedItems = [];
+    quickPickRenderedEls = [];
     quickPickHeadingCache.source = null;
     quickPickHeadingCache.headings = null;
   }
@@ -14396,19 +14398,18 @@ OUTPUT FORMAT:
       renderQuickPickList({ announce: true });
     });
     quickPickInput.addEventListener('keydown', (e) => {
-      const listEl = getQuickPickList();
-      const items = listEl ? listEl.querySelectorAll('.quick-pick-item') : [];
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || ((e.key === 'Home' || e.key === 'End') && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey)) {
         if (isImeComposingKey(e)) return;
-        if (items.length > 0) {
+        const itemCount = quickPickRenderedItems.length;
+        if (itemCount > 0) {
           e.preventDefault();
           const nextIdx = (window.ComboboxA11y && typeof window.ComboboxA11y.nextActiveIndex === 'function')
-            ? window.ComboboxA11y.nextActiveIndex(items.length, quickPickSelectedIndex, e.key)
+            ? window.ComboboxA11y.nextActiveIndex(itemCount, quickPickSelectedIndex, e.key)
             : (e.key === 'ArrowDown'
-              ? (quickPickSelectedIndex + 1) % items.length
+              ? (quickPickSelectedIndex + 1) % itemCount
               : e.key === 'ArrowUp'
-                ? (quickPickSelectedIndex - 1 + items.length) % items.length
-                : e.key === 'Home' ? 0 : items.length - 1);
+                ? (quickPickSelectedIndex - 1 + itemCount) % itemCount
+                : e.key === 'Home' ? 0 : itemCount - 1);
           if (nextIdx !== null && nextIdx >= 0) {
             updateQuickPickSelection(nextIdx);
           }
@@ -14734,26 +14735,56 @@ OUTPUT FORMAT:
   function updateQuickPickSelection(nextIndex) {
     const quickPickList = getQuickPickList();
     if (!quickPickList) return;
-    const items = quickPickList.querySelectorAll('.quick-pick-item');
+    let items = quickPickRenderedEls;
+    let cacheStale = items.length === 0;
+    if (!cacheStale) {
+      const candidateIdx = (typeof nextIndex === 'number' && nextIndex >= 0 && nextIndex < items.length)
+        ? nextIndex
+        : Math.max(0, Math.min(quickPickSelectedIndex, items.length - 1));
+      const checkPrev = (quickPickSelectedIndex >= 0 && quickPickSelectedIndex < items.length)
+        ? items[quickPickSelectedIndex]
+        : null;
+      const checkNext = items[candidateIdx] || null;
+      if ((checkPrev && checkPrev.isConnected === false) || (checkNext && checkNext.isConnected === false)) {
+        cacheStale = true;
+      }
+    }
+    if (cacheStale) {
+      items = Array.prototype.slice.call(quickPickList.querySelectorAll('.quick-pick-item'));
+      quickPickRenderedEls = items;
+    }
     if (items.length === 0) {
       quickPickSelectedIndex = 0;
       if (quickPickCombobox) quickPickCombobox.syncOptions(-1, { expanded: false, announce: false });
       return;
     }
+    const prevIndex = quickPickSelectedIndex;
     if (typeof nextIndex === 'number' && nextIndex >= 0 && nextIndex < items.length) {
       quickPickSelectedIndex = nextIndex;
     } else {
       quickPickSelectedIndex = Math.max(0, Math.min(quickPickSelectedIndex, items.length - 1));
     }
-    let activeItemEl = null;
-    items.forEach((el, idx) => {
-      const isActive = idx === quickPickSelectedIndex;
-      el.classList.toggle('active', isActive);
-      if (isActive) {
-        activeItemEl = el;
+    const prevEl = (prevIndex >= 0 && prevIndex < items.length) ? items[prevIndex] : null;
+    const activeItemEl = items[quickPickSelectedIndex] || null;
+    if (cacheStale) {
+      items.forEach((el, idx) => {
+        el.classList.toggle('active', idx === quickPickSelectedIndex);
+      });
+    } else {
+      if (prevEl && prevEl !== activeItemEl) {
+        prevEl.classList.remove('active');
       }
-    });
-    if (quickPickCombobox) quickPickCombobox.syncOptions(quickPickSelectedIndex, { expanded: true, announce: false });
+      if (activeItemEl) {
+        activeItemEl.classList.add('active');
+      }
+    }
+    if (quickPickCombobox) {
+      if (typeof quickPickCombobox.setActiveIndex === 'function') {
+        quickPickCombobox.setActiveIndex(quickPickSelectedIndex, { expanded: true });
+      } else {
+        quickPickCombobox.syncOptions(quickPickSelectedIndex, { expanded: true, announce: false });
+      }
+    }
     if (activeItemEl) {
       activeItemEl.scrollIntoView({ block: 'nearest' });
     }
@@ -14773,6 +14804,7 @@ OUTPUT FORMAT:
 
     if (headingMode && !window.DocOutline) {
       quickPickRenderedItems = [];
+      quickPickRenderedEls = [];
       if (!quickPickHeadingsLoading) {
         quickPickHeadingsLoading = true;
         ensureFeature('outline').then(() => {
@@ -14794,12 +14826,14 @@ OUTPUT FORMAT:
     quickPickList.innerHTML = '';
     if (matched.length === 0) {
       quickPickRenderedItems = [];
+      quickPickRenderedEls = [];
       quickPickList.innerHTML = `<div role="presentation" style="padding: 12px 16px; color: var(--text-muted); font-size: 13px;">${t('noMatches')}</div>`;
       if (quickPickCombobox) quickPickCombobox.syncOptions(-1, { expanded: false, announce: shouldAnnounce });
       return;
     }
 
     quickPickRenderedItems = matched;
+    quickPickRenderedEls = [];
     if (quickPickSelectedIndex >= matched.length) {
       quickPickSelectedIndex = Math.max(0, matched.length - 1);
     }
@@ -14829,13 +14863,14 @@ OUTPUT FORMAT:
         item.action();
       };
       frag.appendChild(el);
+      quickPickRenderedEls.push(el);
     });
     quickPickList.appendChild(frag);
 
     if (quickPickCombobox) quickPickCombobox.syncOptions(quickPickSelectedIndex, { expanded: true, announce: shouldAnnounce });
 
     // Auto-scroll selected item into view
-    const activeItemEl = quickPickList.children[quickPickSelectedIndex];
+    const activeItemEl = quickPickRenderedEls[quickPickSelectedIndex];
     if (activeItemEl) {
       activeItemEl.scrollIntoView({ block: 'nearest' });
     }

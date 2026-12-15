@@ -1027,6 +1027,157 @@ test('isMac fallback resolves SykiPlatform, userAgentData.platform, userAgent, a
   }
 });
 
+test('Scraps Search arrow/Home/End navigation performs O(1) active-index updates with zero querySelectorAll calls', async () => {
+  const ComboboxA11y = require('./combobox_a11y.js');
+  const prevWin = global.window;
+  const prevDoc = global.document;
+  const prevCombo = global.ComboboxA11y;
+
+  const makeMockOption = (idx) => {
+    const attrs = { 'data-idx': String(idx) };
+    const classes = new Set(idx === 0 ? ['scraps-match-item', 'active'] : ['scraps-match-item']);
+    return {
+      id: '',
+      onclick: null,
+      scrollIntoViewCalls: 0,
+      classList: {
+        add(c) { classes.add(c); },
+        remove(c) { classes.delete(c); },
+        contains(c) { return classes.has(c); },
+        toggle(c, force) {
+          if (force) classes.add(c);
+          else classes.delete(c);
+        }
+      },
+      getAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k) ? String(attrs[k]) : null; },
+      setAttribute(k, v) { attrs[k] = String(v); },
+      removeAttribute(k) { delete attrs[k]; },
+      scrollIntoView() { this.scrollIntoViewCalls++; },
+      querySelectorAll() {
+        qsaCalls++;
+        return [];
+      }
+    };
+  };
+
+  let qsaCalls = 0;
+  let renderedOptions = [];
+  const inputAttrs = {};
+  const inputListeners = {};
+  const input = {
+    value: '',
+    addEventListener(type, fn) { (inputListeners[type] = inputListeners[type] || []).push(fn); },
+    focus() {},
+    select() {},
+    getAttribute(k) { return Object.prototype.hasOwnProperty.call(inputAttrs, k) ? String(inputAttrs[k]) : null; },
+    setAttribute(k, v) { inputAttrs[k] = String(v); },
+    removeAttribute(k) { delete inputAttrs[k]; }
+  };
+  const resultsAttrs = {};
+  const results = {
+    id: 'scraps-search-results',
+    _html: '',
+    get innerHTML() { return this._html; },
+    set innerHTML(val) {
+      this._html = String(val || '');
+      const matches = this._html.match(/data-idx="(\d+)"/g) || [];
+      renderedOptions = matches.map((_, i) => makeMockOption(i));
+    },
+    getAttribute(k) { return Object.prototype.hasOwnProperty.call(resultsAttrs, k) ? String(resultsAttrs[k]) : null; },
+    setAttribute(k, v) { resultsAttrs[k] = String(v); },
+    removeAttribute(k) { delete resultsAttrs[k]; },
+    querySelectorAll(sel) {
+      qsaCalls++;
+      if (sel === '.scraps-match-item') return renderedOptions.slice();
+      return [];
+    }
+  };
+  const modal = {
+    hidden: true,
+    addEventListener() {},
+    classList: {
+      remove(c) { if (c === 'hidden') modal.hidden = false; },
+      add(c) { if (c === 'hidden') modal.hidden = true; },
+      contains(c) { return c === 'hidden' ? modal.hidden : false; }
+    }
+  };
+
+  const { deps } = makeDeps();
+  deps.dom = { scrapsSearchModal: modal, scrapsSearchInput: input, scrapsSearchResults: results };
+  global.ComboboxA11y = ComboboxA11y;
+  global.document = { getElementById() { return null; } };
+  global.window = {
+    backend: {
+      searchScraps() {
+        return Promise.resolve([
+          {
+            filePath: '/scraps/2026-10-03.md',
+            fileName: '2026-10-03.md',
+            matches: [
+              { lineNumber: 1, lineText: 'match 0' },
+              { lineNumber: 2, lineText: 'match 1' },
+              { lineNumber: 3, lineText: 'match 2' },
+              { lineNumber: 4, lineText: 'match 3' }
+            ]
+          }
+        ]);
+      }
+    }
+  };
+
+  try {
+    const wb = SykiSearchWorkbench.create(deps);
+    wb.openForRpc({ query: 'match' });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.strictEqual(renderedOptions.length, 4);
+    assert.strictEqual(input.getAttribute('aria-activedescendant'), 'scraps-search-option-0');
+
+    const dispatchKey = (key) => {
+      inputListeners.keydown.forEach((fn) => fn({
+        key,
+        isComposing: false,
+        keyCode: 0,
+        shiftKey: false,
+        ctrlKey: false,
+        altKey: false,
+        metaKey: false,
+        preventDefault() {},
+        stopPropagation() {}
+      }));
+    };
+
+    const steps = [
+      { key: 'ArrowDown', expected: 1 },
+      { key: 'End', expected: 3 },
+      { key: 'Home', expected: 0 },
+      { key: 'Home', expected: 0 },
+      { key: 'ArrowUp', expected: 3 }
+    ];
+
+    for (const step of steps) {
+      qsaCalls = 0;
+      dispatchKey(step.key);
+      assert.strictEqual(qsaCalls, 0, `Scraps Search ${step.key} must execute zero querySelectorAll calls`);
+      assert.strictEqual(input.getAttribute('aria-activedescendant'), `scraps-search-option-${step.expected}`);
+      assert.strictEqual(renderedOptions[step.expected].classList.contains('active'), true);
+      assert.strictEqual(renderedOptions[step.expected].getAttribute('aria-selected'), 'true');
+    }
+
+    for (let i = 0; i < renderedOptions.length; i++) {
+      const isLast = i === 3;
+      assert.strictEqual(renderedOptions[i].classList.contains('active'), isLast);
+      assert.strictEqual(renderedOptions[i].getAttribute('aria-selected'), isLast ? 'true' : 'false');
+    }
+  } finally {
+    if (prevWin === undefined) delete global.window;
+    else global.window = prevWin;
+    if (prevDoc === undefined) delete global.document;
+    else global.document = prevDoc;
+    if (prevCombo === undefined) delete global.ComboboxA11y;
+    else global.ComboboxA11y = prevCombo;
+  }
+});
+
 (async () => {
   let passed = 0;
   for (const t of tests) {
