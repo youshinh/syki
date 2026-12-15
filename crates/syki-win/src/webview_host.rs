@@ -699,16 +699,9 @@ fn build_preload_script(data_dir: &std::path::Path) -> String {
     };
     let config_val = read_valid_json_str("config.json");
     let session_val = syki_core::storage::SessionStore::new(data_dir.join("session.json"))
-        .load_raw()
+        .load_valid_raw()
         .ok()
-        .and_then(|raw| {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                return None;
-            }
-            serde_json::from_str::<serde_json::Value>(trimmed).ok()?;
-            Some(raw)
-        });
+        .flatten();
     let ext_flags = crate::ext_store::ExtRoots::new(
         crate::ext_store::portable_dir_from_exe(),
         data_dir.to_path_buf(),
