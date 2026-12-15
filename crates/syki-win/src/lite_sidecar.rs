@@ -1167,6 +1167,8 @@ mod tests {
     fn remove_lite_deletes_managed_lite_models_only() {
         use std::time::{SystemTime, UNIX_EPOCH};
 
+        let _serial = test_serial_lock();
+
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
