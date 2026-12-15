@@ -826,7 +826,15 @@ fn resolve_confined_image_sidecar(
     let candidate = if path.is_absolute() || trimmed.starts_with('/') || trimmed.starts_with('\\') {
         path.to_path_buf()
     } else if let Some(note_dir) = active_note_dir {
-        note_dir.join(path)
+        let mut joined = note_dir.to_path_buf();
+        for comp in path.components() {
+            match comp {
+                std::path::Component::CurDir => {}
+                std::path::Component::Normal(part) => joined.push(part),
+                _ => return Err("invalid image path".to_string()),
+            }
+        }
+        joined
     } else {
         return Err("relative image path requires active note directory".to_string());
     };

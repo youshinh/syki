@@ -751,7 +751,7 @@ impl CoreState {
         let mut roots = Vec::new();
         for root in self.allowed_asset_roots() {
             if let Ok(canon) = std::fs::canonicalize(&root) {
-                if !roots.iter().any(|r| r == &canon) {
+                if !roots.contains(&canon) {
                     roots.push(canon);
                 }
             }
@@ -761,7 +761,7 @@ impl CoreState {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         for dir in guard.iter() {
-            if !roots.iter().any(|r| r == dir) {
+            if !roots.contains(dir) {
                 roots.push(dir.clone());
             }
         }
@@ -5995,7 +5995,20 @@ mod tests {
 
     #[test]
     fn save_image_drawing_uses_originating_note_dir_after_active_note_switch() {
-        let (root, state) = temp_env("image-draw-origin-note-dir");
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("syki-rpc-image-draw-origin-{nanos}"));
+        let data_dir = root.join("app_data");
+        std::fs::create_dir_all(&data_dir).expect("mkdir app_data");
+        let state = CoreState::new(
+            RuntimeEnv {
+                data_dir,
+                instance_id: "test".to_string(),
+            },
+            None,
+        );
         let note_a_dir = root.join("note_a");
         let note_b_dir = root.join("note_b");
         std::fs::create_dir_all(note_a_dir.join("assets")).expect("mkdir note_a/assets");
@@ -6078,7 +6091,20 @@ mod tests {
 
     #[test]
     fn image_drawing_rejects_unopened_outside_note_dir_and_symlinks() {
-        let (root, state) = temp_env("image-draw-confine-note-dir");
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("syki-rpc-image-draw-confine-{nanos}"));
+        let data_dir = root.join("app_data");
+        std::fs::create_dir_all(&data_dir).expect("mkdir app_data");
+        let state = CoreState::new(
+            RuntimeEnv {
+                data_dir,
+                instance_id: "test".to_string(),
+            },
+            None,
+        );
         let active_dir = root.join("active_note");
         let outside_dir = root.join("outside_dir");
         std::fs::create_dir_all(&active_dir).expect("mkdir active_note");
@@ -6181,7 +6207,17 @@ mod tests {
 
     #[test]
     fn restored_session_tabs_authorize_drawing_note_dirs() {
-        let (root, initial_state) = temp_env("image-draw-restored-session");
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("syki-rpc-image-draw-session-{nanos}"));
+        let data_dir = root.join("app_data");
+        std::fs::create_dir_all(&data_dir).expect("mkdir app_data");
+        let env = RuntimeEnv {
+            data_dir: data_dir.clone(),
+            instance_id: "test".to_string(),
+        };
         let tab_a_dir = root.join("tab_a");
         std::fs::create_dir_all(&tab_a_dir).expect("mkdir tab_a");
         let tab_a_file = tab_a_dir.join("restored.md");
@@ -6189,7 +6225,7 @@ mod tests {
         let tab_a_img = tab_a_dir.join("pic.png");
         std::fs::write(&tab_a_img, b"PNGDATA").expect("write pic.png");
 
-        let session_path = initial_state.env.data_dir.join("session.json");
+        let session_path = data_dir.join("session.json");
         std::fs::write(
             &session_path,
             json!({
@@ -6203,7 +6239,7 @@ mod tests {
         .expect("write session.json");
 
         // Create a fresh CoreState as if restarting the app with session.json on disk.
-        let restarted = CoreState::new(initial_state.env.clone(), None);
+        let restarted = CoreState::new(env, None);
         let payload = r#"{"version":1,"shapes":[]}"#;
         let save_resp = restarted.dispatch(&req(
             "saveImageDrawing",
