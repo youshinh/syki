@@ -1147,54 +1147,6 @@ fn apply_vision_ocr_outcome(
     Ok(replaced)
 }
 
-/// Retries Vision OCR on a previously saved Quick Capture PNG asset and replaces the
-/// existing placeholder or error blockquote in the target scrap note.
-pub fn retry_vision_ocr_for_asset(
-    data_dir: &Path,
-    scrap_path: &Path,
-    marker_or_error_block: &str,
-    asset_path: &Path,
-    event_sender: Option<&EventSender>,
-) -> Result<bool, String> {
-    let locale = load_qc_locale(data_dir);
-    let (llm_cfg, prompt) =
-        load_vision_ocr_config(data_dir).ok_or_else(|| "vision OCR not configured".to_string())?;
-    retry_vision_ocr_for_asset_with_fn(
-        scrap_path,
-        marker_or_error_block,
-        asset_path,
-        locale,
-        event_sender,
-        |b64| crate::llm::query_vision_sync(&prompt, b64, "image/png", &llm_cfg),
-    )
-}
-
-fn retry_vision_ocr_for_asset_with_fn<F>(
-    scrap_path: &Path,
-    marker_or_error_block: &str,
-    asset_path: &Path,
-    locale: UiLocale,
-    sender: Option<&EventSender>,
-    ocr_fn: F,
-) -> Result<bool, String>
-where
-    F: FnOnce(&str) -> Result<String, String>,
-{
-    let png_bytes = std::fs::read(asset_path)
-        .map_err(|e| format!("failed to read saved PNG for OCR retry: {e}"))?;
-    let b64 = STANDARD.encode(&png_bytes);
-    let ocr_result = ocr_fn(&b64);
-    let asset_path_str = asset_path.to_string_lossy();
-    apply_vision_ocr_outcome(
-        scrap_path,
-        marker_or_error_block,
-        Some(asset_path_str.as_ref()),
-        ocr_result,
-        locale,
-        sender,
-    )
-}
-
 const OCR_MAX_CONCURRENCY: usize = 4;
 
 fn run_vision_ocr_jobs_parallel<F>(
@@ -3272,24 +3224,6 @@ mod tests {
         assert!(body.contains(&expected_ja));
         assert!(body.contains(&expected_en));
         assert!(body.contains("syki-cli ocr run"));
-
-        // Retry OCR directly on the saved PNG without re-capturing replaces the error blockquote.
-        let retried = retry_vision_ocr_for_asset_with_fn(
-            &scrap_path,
-            &expected_en,
-            &asset_b,
-            UiLocale::En,
-            None,
-            |b64| {
-                assert_eq!(b64, STANDARD.encode(b"fake-png-b"));
-                Ok("Recovered OCR text".to_string())
-            },
-        )
-        .unwrap();
-        assert!(retried);
-        let body_after_retry = std::fs::read_to_string(&scrap_path).unwrap();
-        assert!(!body_after_retry.contains(&expected_en));
-        assert!(body_after_retry.contains("> Recovered OCR text"));
 
         let _ = std::fs::remove_dir_all(dir);
     }

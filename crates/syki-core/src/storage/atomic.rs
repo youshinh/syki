@@ -113,18 +113,6 @@ pub fn write_atomic_bytes(path: &std::path::Path, data: &[u8]) -> Result<(), Sto
     write_atomic_bytes_with_options(path, data, true, true)
 }
 
-/// Writes `data` to `path` atomically via temp file + close + rename, without
-/// issuing `file.sync_all()`.
-///
-/// Parent directories are created on demand, temp files are cleaned up
-/// best-effort on failure, and transient Windows rename failures are retried
-/// with the same `[5, 10, 20, 40, 80]` ms backoff as [`write_atomic_bytes`].
-/// Intended for high-frequency autosave buffers that are followed by a synced
-/// manifest commit.
-pub fn write_atomic_bytes_nosync(path: &std::path::Path, data: &[u8]) -> Result<(), StorageError> {
-    write_atomic_bytes_with_options(path, data, false, true)
-}
-
 /// Writes `data` to `path` atomically assuming its parent directory already
 /// exists, avoiding repeated `create_dir_all` calls in batch writes.
 pub(crate) fn write_atomic_bytes_in_existing_dir(
@@ -228,20 +216,23 @@ mod tests {
     }
 
     #[test]
-    fn write_atomic_bytes_nosync_creates_parents_replaces_content_and_retries_transient_errors() {
+    fn write_atomic_bytes_in_existing_dir_nosync_replaces_content_and_retries_transient_errors() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let target = dir.path().join("nested").join("buffers").join("tab-1.txt");
+        let parent = dir.path().join("nested").join("buffers");
+        std::fs::create_dir_all(&parent).expect("create parent dir");
+        let target = parent.join("tab-1.txt");
 
-        // Creates missing parent directories and writes content.
-        write_atomic_bytes_nosync(&target, b"draft v1").expect("first nosync write");
+        // Writes content into an existing parent directory without sync_all().
+        write_atomic_bytes_in_existing_dir(&target, b"draft v1", false)
+            .expect("first nosync write");
         assert_eq!(std::fs::read(&target).expect("read v1"), b"draft v1");
 
         // Atomically replaces existing content without leaving temp files behind.
-        write_atomic_bytes_nosync(&target, b"draft v2").expect("second nosync write");
+        write_atomic_bytes_in_existing_dir(&target, b"draft v2", false)
+            .expect("second nosync write");
         assert_eq!(std::fs::read(&target).expect("read v2"), b"draft v2");
 
-        let parent = target.parent().expect("parent dir");
-        let leftovers: Vec<std::path::PathBuf> = std::fs::read_dir(parent)
+        let leftovers: Vec<std::path::PathBuf> = std::fs::read_dir(&parent)
             .expect("read dir")
             .flatten()
             .map(|entry| entry.path())
@@ -257,7 +248,7 @@ mod tests {
         // Retries transient rename failures (directory blocking target) and cleans up temp files.
         let blocked = dir.path().join("blocked-nosync");
         std::fs::create_dir_all(&blocked).expect("blocking dir");
-        let err = write_atomic_bytes_nosync(&blocked, b"data")
+        let err = write_atomic_bytes_in_existing_dir(&blocked, b"data", false)
             .expect_err("rename onto a directory must fail");
         assert!(matches!(err, StorageError::Io(_)));
         assert!(blocked.is_dir(), "blocking target must stay intact");

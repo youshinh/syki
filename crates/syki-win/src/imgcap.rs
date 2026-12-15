@@ -463,12 +463,6 @@ unsafe extern "system" fn overlay_wnd_proc(
 }
 
 /// Launches the screen-region capture overlay tinted with the given Win32 BGR accent color
-/// using Japanese instructions by default.
-pub fn capture_region_interactive_with_accent(accent_bgr: u32) -> Result<Option<Vec<u8>>, String> {
-    capture_region_interactive_with_accent_and_locale(accent_bgr, UiLocale::Ja)
-}
-
-/// Launches the screen-region capture overlay tinted with the given Win32 BGR accent color
 /// and localized instruction banner / window title.
 pub fn capture_region_interactive_with_accent_and_locale(
     accent_bgr: u32,
