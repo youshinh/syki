@@ -213,6 +213,9 @@ function createHarness(opts = {}) {
       return { message: raw, detail: `stack: ${raw}` };
     },
   };
+  if (typeof opts.ensureSettingsModal === 'function') {
+    sandbox.ensureSettingsModal = opts.ensureSettingsModal;
+  }
 
   vm.createContext(sandbox);
   vm.runInContext(
@@ -440,6 +443,45 @@ function createHarness(opts = {}) {
       'syki-lite のダウンロードを準備中 (syki-lite-v5)...'
     );
     console.log('PASS: startLiteInstallFromSettings uses localized aiChoiceLitePreparing in EN and JA');
+  }
+
+  // 8. Preset saves sync Settings modal baseline on success and skip on failed or non-persisted calls
+  {
+    const syncedCalls = [];
+    const h = createHarness({
+      ensureSettingsModal: () => ({
+        syncBaselineControls(ids) {
+          syncedCalls.push(Array.from(ids));
+        },
+      }),
+    });
+
+    // Successful ghost preset save syncs the 4 mutated autocomplete controls
+    const ghostSaved = await h.exports.applySykiGhostPreset(true);
+    assert.strictEqual(ghostSaved, true);
+    assert.deepStrictEqual(syncedCalls, [
+      ['cfg-auto-enabled', 'cfg-auto-base-url', 'cfg-auto-model', 'cfg-auto-api-key'],
+    ]);
+
+    // Successful decision preset save syncs the 4 mutated action controls
+    const decisionSaved = await h.exports.applySykiDecisionPreset(true);
+    assert.strictEqual(decisionSaved, true);
+    assert.deepStrictEqual(syncedCalls, [
+      ['cfg-auto-enabled', 'cfg-auto-base-url', 'cfg-auto-model', 'cfg-auto-api-key'],
+      ['cfg-action-intent-router', 'cfg-action-base-url', 'cfg-action-model', 'cfg-action-api-key'],
+    ]);
+
+    // Non-persisted calls skip baseline sync
+    await h.exports.applySykiGhostPreset(false);
+    await h.exports.applySykiDecisionPreset(false);
+    assert.strictEqual(syncedCalls.length, 2, 'non-persisted preset updates do not sync baseline');
+
+    // Failed saves (savePersistentConfig() === false) skip baseline sync
+    h.setSaveResult(false);
+    assert.strictEqual(await h.exports.applySykiGhostPreset(true), false);
+    assert.strictEqual(await h.exports.applySykiDecisionPreset(true), false);
+    assert.strictEqual(syncedCalls.length, 2, 'failed preset saves must not sync baseline');
+    console.log('PASS: ghost & decision preset saves sync baseline only when savePersistentConfig succeeds');
   }
 
   console.log('All ghost_decision_lifecycle tests passed.');
