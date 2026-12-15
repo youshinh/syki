@@ -42,16 +42,24 @@ fn attempt_write_and_rename(
     tmp_path: &std::path::Path,
     target: &std::path::Path,
     data: &[u8],
+    sync: bool,
 ) -> Result<(), (std::io::Error, bool)> {
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(tmp_path)
         .map_err(|err| (err, false))?;
-    match file.write_all(data).and_then(|_| file.sync_all()) {
+    let write_result = if sync {
+        file.write_all(data).and_then(|_| file.sync_all())
+    } else {
+        file.write_all(data)
+    };
+    match write_result {
         Ok(()) => {}
         Err(err) => {
-            let _ = file.sync_all();
+            if sync {
+                let _ = file.sync_all();
+            }
             drop(file);
             return Err((err, false));
         }
@@ -62,23 +70,24 @@ fn attempt_write_and_rename(
     std::fs::rename(tmp_path, target).map_err(|err| (err, true))
 }
 
-/// Writes `data` to `path` atomically: temp file, flush, close, rename.
-///
-/// Parent directories are created on demand. Transient Windows rename failures
-/// are retried up to five times with a `[5, 10, 20, 40, 80]` ms backoff. On
-/// any error the temp file is removed best-effort so the target file is never
-/// corrupted or left half-written.
-pub fn write_atomic_bytes(path: &std::path::Path, data: &[u8]) -> Result<(), StorageError> {
+fn write_atomic_bytes_with_options(
+    path: &std::path::Path,
+    data: &[u8],
+    sync: bool,
+    ensure_parent: bool,
+) -> Result<(), StorageError> {
     let parent = match path.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
         _ => std::path::PathBuf::from("."),
     };
-    std::fs::create_dir_all(&parent)?;
+    if ensure_parent {
+        std::fs::create_dir_all(&parent)?;
+    }
 
     let mut attempt = 0_usize;
     loop {
         let tmp_path = temp_path_in(&parent, attempt);
-        match attempt_write_and_rename(&tmp_path, path, data) {
+        match attempt_write_and_rename(&tmp_path, path, data, sync) {
             Ok(()) => return Ok(()),
             Err((err, from_rename)) => {
                 let _ = std::fs::remove_file(&tmp_path);
@@ -92,6 +101,38 @@ pub fn write_atomic_bytes(path: &std::path::Path, data: &[u8]) -> Result<(), Sto
             }
         }
     }
+}
+
+/// Writes `data` to `path` atomically: temp file, flush, close, rename.
+///
+/// Parent directories are created on demand. Transient Windows rename failures
+/// are retried up to five times with a `[5, 10, 20, 40, 80]` ms backoff. On
+/// any error the temp file is removed best-effort so the target file is never
+/// corrupted or left half-written.
+pub fn write_atomic_bytes(path: &std::path::Path, data: &[u8]) -> Result<(), StorageError> {
+    write_atomic_bytes_with_options(path, data, true, true)
+}
+
+/// Writes `data` to `path` atomically via temp file + close + rename, without
+/// issuing `file.sync_all()`.
+///
+/// Parent directories are created on demand, temp files are cleaned up
+/// best-effort on failure, and transient Windows rename failures are retried
+/// with the same `[5, 10, 20, 40, 80]` ms backoff as [`write_atomic_bytes`].
+/// Intended for high-frequency autosave buffers that are followed by a synced
+/// manifest commit.
+pub fn write_atomic_bytes_nosync(path: &std::path::Path, data: &[u8]) -> Result<(), StorageError> {
+    write_atomic_bytes_with_options(path, data, false, true)
+}
+
+/// Writes `data` to `path` atomically assuming its parent directory already
+/// exists, avoiding repeated `create_dir_all` calls in batch writes.
+pub(crate) fn write_atomic_bytes_in_existing_dir(
+    path: &std::path::Path,
+    data: &[u8],
+    sync: bool,
+) -> Result<(), StorageError> {
+    write_atomic_bytes_with_options(path, data, sync, false)
 }
 
 #[cfg(test)]
@@ -184,5 +225,56 @@ mod tests {
             );
             assert!(file_name.ends_with(".tmp"), "unexpected name: {file_name}");
         }
+    }
+
+    #[test]
+    fn write_atomic_bytes_nosync_creates_parents_replaces_content_and_retries_transient_errors() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let target = dir.path().join("nested").join("buffers").join("tab-1.txt");
+
+        // Creates missing parent directories and writes content.
+        write_atomic_bytes_nosync(&target, b"draft v1").expect("first nosync write");
+        assert_eq!(std::fs::read(&target).expect("read v1"), b"draft v1");
+
+        // Atomically replaces existing content without leaving temp files behind.
+        write_atomic_bytes_nosync(&target, b"draft v2").expect("second nosync write");
+        assert_eq!(std::fs::read(&target).expect("read v2"), b"draft v2");
+
+        let parent = target.parent().expect("parent dir");
+        let leftovers: Vec<std::path::PathBuf> = std::fs::read_dir(parent)
+            .expect("read dir")
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .map(|name| name.starts_with(".syki-tmp-"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        assert!(leftovers.is_empty(), "temp files must not survive");
+
+        // Retries transient rename failures (directory blocking target) and cleans up temp files.
+        let blocked = dir.path().join("blocked-nosync");
+        std::fs::create_dir_all(&blocked).expect("blocking dir");
+        let err = write_atomic_bytes_nosync(&blocked, b"data")
+            .expect_err("rename onto a directory must fail");
+        assert!(matches!(err, StorageError::Io(_)));
+        assert!(blocked.is_dir(), "blocking target must stay intact");
+        let blocked_leftovers: Vec<std::path::PathBuf> = std::fs::read_dir(dir.path())
+            .expect("read dir")
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .map(|name| name.starts_with(".syki-tmp-"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        assert!(
+            blocked_leftovers.is_empty(),
+            "failed nosync write must clean its temp file"
+        );
     }
 }

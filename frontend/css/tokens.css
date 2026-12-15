@@ -62,6 +62,7 @@ body.dark-theme {
   --accent-label: #a6c26a;
   --accent-active-bg: #424e30;
   --bg-preview: #1e2227;
+  --preview-find-match-bg: rgb(var(--ink-rgb) / 0.14);
 
   --text-main: #dcdde3;
   --text-muted: #9d9d9d;
@@ -490,6 +491,7 @@ body.look-paper {
   --accent-label: #3f5226;
   --accent-active-bg: #dfe7cc;
   --bg-preview: #fafbf6;
+  --preview-find-match-bg: rgb(var(--accent-rgb) / 0.16);
   --accent-rgb: 85 107 47;
   --aura-gradient: radial-gradient(circle, rgba(135, 175, 55, 0.22) 0%, rgba(155, 190, 75, 0.11) 40%, rgba(175, 205, 95, 0.03) 65%, transparent 75%);
   --aura-blend: normal;

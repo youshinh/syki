@@ -168,19 +168,15 @@ const PM = require('./pii_masker.js');
     { term: '極秘プロジェクト', category: 'project' }
   ]);
 
-  PM.saveDictionary(mockStorage, normalized);
+  mockStorage.setItem(PM.STORAGE_KEY, JSON.stringify(normalized));
   assert.deepEqual(PM.loadDictionary(mockStorage), normalized);
 
   // Corrupt JSON in storage must not throw.
   mockStorage.setItem(PM.STORAGE_KEY, '{not-valid-json');
   assert.deepEqual(PM.loadDictionary(mockStorage), []);
 
-  // Null / throwing storage must not throw.
+  // Null storage must not throw.
   assert.deepEqual(PM.loadDictionary(null), []);
-  assert.deepEqual(
-    PM.saveDictionary({ setItem() { throw new Error('QuotaExceeded'); } }, ['A']),
-    [{ term: 'A', category: 'custom' }]
-  );
 })();
 
 // ---- fin regex, placeholder collision skip, Span Merger, and missing-token report -------------

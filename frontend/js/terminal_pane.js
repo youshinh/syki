@@ -741,6 +741,116 @@
     }
   }
 
+  function resolvePresetLabel(presetId) {
+    const raw = String(presetId || '').trim();
+    if (!raw) return 'Terminal';
+    const clean = raw.replace(/^admin:/i, '');
+    const found = DEFAULT_PRESETS.find((p) => p.id === clean);
+    return found ? found.label : clean;
+  }
+
+  function interpolateTemplate(text, params) {
+    if (!params || typeof params !== 'object' || typeof text !== 'string') return text;
+    let out = text;
+    const keys = Object.keys(params);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const v = params[k];
+      out = out.replace(new RegExp('\\{' + k + '\\}', 'g'), () => String(v == null ? '' : v));
+    }
+    return out;
+  }
+
+  function classifyStartupError(err, presetId, translateFn) {
+    const raw = (err && typeof err === 'object' && err.message)
+      ? String(err.message)
+      : String(err == null ? '' : err);
+    const trimmed = raw.trim();
+    const lower = trimmed.toLowerCase();
+    const presetLabel = resolvePresetLabel(presetId);
+    const tr = (key, fallback, params) => {
+      if (typeof translateFn === 'function') {
+        const val = translateFn(key, fallback, params);
+        if (val && val !== key) return interpolateTemplate(val, params);
+      }
+      return interpolateTemplate(fallback, params);
+    };
+
+    if (
+      lower.includes('pty denied by policy (ask)') ||
+      lower.includes('requires explicit user approval') ||
+      lower.includes('approval_canceled') ||
+      lower.includes('approval canceled')
+    ) {
+      return {
+        code: 'approval_canceled',
+        message: tr('agentErrApprovalCanceled', 'Terminal approval was canceled. Allow access to start a session.')
+      };
+    }
+
+    if (
+      trimmed.includes('管理者権限での起動がキャンセル') ||
+      lower.includes('error_cancelled') ||
+      /\b1223\b/.test(lower) ||
+      ((lower.includes('uac') || lower.includes('elevat') || lower.includes('runas') || lower.includes('administrator')) && lower.includes('cancel'))
+    ) {
+      return {
+        code: 'uac_canceled',
+        message: tr('agentErrUacCanceled', 'Administrator elevation (UAC) was canceled.')
+      };
+    }
+
+    if (
+      lower.includes('failed to load xterm') ||
+      lower.includes('xterm-addon-fit') ||
+      lower.includes('document unavailable')
+    ) {
+      return {
+        code: 'xterm_load',
+        message: tr('agentErrXtermLoad', 'Failed to load the terminal renderer. Try again.')
+      };
+    }
+
+    if (
+      lower.includes('pty backend unavailable') ||
+      lower.includes('backend unavailable')
+    ) {
+      return {
+        code: 'backend_unavailable',
+        message: tr('agentErrBackendUnavailable', 'The terminal backend is unavailable in this environment.')
+      };
+    }
+
+    if (
+      lower.includes('not found') ||
+      lower.includes('cannot find the file') ||
+      lower.includes('error_file_not_found') ||
+      lower.includes('os error 2') ||
+      lower.includes('enoent') ||
+      trimmed.includes('指定されたファイルが見つかりません') ||
+      lower.includes('is not recognized') ||
+      lower.includes('not installed') ||
+      lower.includes('command not found')
+    ) {
+      return {
+        code: 'missing_cli',
+        message: tr('agentErrMissingCli', '{preset} was not found on PATH. Install the CLI or choose another preset.', { preset: presetLabel })
+      };
+    }
+
+    if (trimmed) {
+      return {
+        code: 'generic',
+        message: tr('agentErrStartFailed', 'Could not start {preset}: {detail}', { preset: presetLabel, detail: trimmed })
+      };
+    }
+
+    return {
+      code: 'generic',
+      message: tr('agentErrStartGeneric', 'Could not start {preset}.', { preset: presetLabel })
+    };
+  }
+
   function createController(deps) {
     const d = deps || {};
     const doc = d.doc || (typeof document !== 'undefined' ? document : null);
@@ -758,6 +868,7 @@
     let selectedDir = '';
     let hooksRegistered = false;
     let availablePresetsCache = null;
+    let startingSession = false;
     const loops = new Map();
     let loopsSeq = 0;
 
@@ -849,12 +960,23 @@
       } catch (_) {}
     }
 
-    function t(key, fallback) {
+    function t(key, fallback, params) {
+      let text = '';
       if (typeof d.t === 'function') {
-        const val = d.t(key);
-        if (val && val !== key) return val;
+        const val = params && typeof params === 'object' ? d.t(key, params) : d.t(key);
+        if (val && val !== key) text = val;
       }
-      return fallback || key;
+      if (!text) text = fallback || key;
+      return interpolateTemplate(text, params);
+    }
+
+    function notifyUser(msg, ms, opts) {
+      if (!msg) return;
+      if (typeof d.showMessage === 'function') {
+        d.showMessage(msg, ms || 4500, opts);
+      } else if (typeof d.showToast === 'function') {
+        d.showToast(msg, ms || 4500);
+      }
     }
 
     function notifyChange() {
@@ -1129,10 +1251,16 @@
           const s2 = doc.createElement('script');
           s2.src = 'vendor/xterm/addon-fit.js';
           s2.onload = () => resolve();
-          s2.onerror = () => reject(new Error('Failed to load xterm-addon-fit'));
+          s2.onerror = () => {
+            xtermPromise = null;
+            reject(new Error('Failed to load xterm-addon-fit'));
+          };
           doc.head.appendChild(s2);
         };
-        s1.onerror = () => reject(new Error('Failed to load xterm.js'));
+        s1.onerror = () => {
+          xtermPromise = null;
+          reject(new Error('Failed to load xterm.js'));
+        };
         doc.head.appendChild(s1);
       });
       return xtermPromise;
@@ -1264,7 +1392,8 @@
       } catch (_) {}
     }
 
-    async function showLauncher(container) {
+    async function showLauncher(container, opts) {
+      const o = opts || {};
       if (container) ensureDOM(container);
       if (!launcherEl) return;
       const avail = await ensureAvailablePresets();
@@ -1300,13 +1429,128 @@
       if (!selectedDir && merged.length > 0) selectedDir = merged[0].path;
 
       launcherEl.innerHTML = '';
+      if (Array.isArray(launcherEl.children) && launcherEl.children.length > 0) {
+        launcherEl.children.length = 0;
+      }
       const card = doc.createElement('div');
       card.className = 'agent-launcher-card';
+      card.setAttribute('tabindex', '-1');
 
       const heading = doc.createElement('div');
       heading.className = 'agent-launcher-title';
       heading.textContent = t('agentNewTabTitle', 'New Agent Terminal');
       card.appendChild(heading);
+
+      const errorBanner = doc.createElement('div');
+      errorBanner.className = 'agent-launcher-error hidden';
+      if (errorBanner.classList && typeof errorBanner.classList.add === 'function') {
+        errorBanner.classList.add('hidden');
+      }
+      errorBanner.setAttribute('role', 'alert');
+      const errorMsgEl = doc.createElement('span');
+      errorMsgEl.className = 'agent-launcher-error-msg';
+      const errorActions = doc.createElement('div');
+      errorActions.className = 'agent-launcher-error-actions';
+      const retryBtn = doc.createElement('button');
+      retryBtn.type = 'button';
+      retryBtn.className = 'agent-launcher-error-retry';
+      retryBtn.textContent = t('agentLauncherRetry', 'Retry');
+      const dismissBtn = doc.createElement('button');
+      dismissBtn.type = 'button';
+      dismissBtn.className = 'agent-launcher-error-dismiss';
+      dismissBtn.textContent = '×';
+      dismissBtn.setAttribute('aria-label', t('agentLauncherDismiss', 'Dismiss error'));
+      errorActions.appendChild(retryBtn);
+      errorActions.appendChild(dismissBtn);
+      errorBanner.appendChild(errorMsgEl);
+      errorBanner.appendChild(errorActions);
+      card.appendChild(errorBanner);
+
+      const resumeButtons = [];
+      let startBtn = null;
+      let currentRetryFn = null;
+
+      const setLauncherBusy = (busy, mode, activeBtn) => {
+        if (startBtn) {
+          startBtn.disabled = !!busy;
+          startBtn.textContent = (busy && mode === 'start')
+            ? t('agentLauncherStarting', 'Starting...')
+            : t('agentLaunch', 'Launch');
+        }
+        for (let i = 0; i < resumeButtons.length; i++) {
+          const rb = resumeButtons[i];
+          rb.disabled = !!busy;
+          rb.textContent = (busy && mode === 'resume' && rb === activeBtn)
+            ? t('agentLauncherResuming', 'Resuming...')
+            : t('agentResumeBtn', 'Resume');
+        }
+        retryBtn.disabled = !!busy;
+      };
+
+      const clearBannerError = () => {
+        currentRetryFn = null;
+        if (errorBanner.classList && typeof errorBanner.classList.add === 'function') {
+          errorBanner.classList.add('hidden');
+        }
+      };
+
+      const showBannerError = (err, retryFn, presetId) => {
+        const classified = classifyStartupError(err, presetId, t);
+        errorMsgEl.textContent = classified.message;
+        currentRetryFn = typeof retryFn === 'function' ? retryFn : null;
+        if (retryBtn.classList && typeof retryBtn.classList.toggle === 'function') {
+          retryBtn.classList.toggle('hidden', !currentRetryFn);
+        }
+        if (errorBanner.classList && typeof errorBanner.classList.remove === 'function') {
+          errorBanner.classList.remove('hidden');
+        }
+        if (currentRetryFn && !retryBtn.disabled && typeof retryBtn.focus === 'function') {
+          retryBtn.focus();
+        } else if (typeof card.focus === 'function') {
+          card.focus();
+        }
+      };
+
+      retryBtn.onclick = async () => {
+        if (startingSession || typeof currentRetryFn !== 'function') return;
+        const fn = currentRetryFn;
+        await fn();
+      };
+
+      dismissBtn.onclick = () => {
+        clearBannerError();
+        if (startBtn && !startBtn.disabled && typeof startBtn.focus === 'function') {
+          startBtn.focus();
+        } else if (typeof card.focus === 'function') {
+          card.focus();
+        }
+      };
+
+      const runLauncherStart = async (mode, triggerBtn, presetId, launchFn) => {
+        if (startingSession) return;
+        startingSession = true;
+        clearBannerError();
+        setLauncherBusy(true, mode, triggerBtn);
+        try {
+          const sess = await launchFn();
+          if (sess) {
+            hideLauncher();
+            return;
+          }
+          startingSession = false;
+          setLauncherBusy(false, mode, triggerBtn);
+          showBannerError(new Error(''), () => runLauncherStart(mode, triggerBtn, presetId, launchFn), presetId);
+        } catch (err) {
+          startingSession = false;
+          setLauncherBusy(false, mode, triggerBtn);
+          showBannerError(err, () => runLauncherStart(mode, triggerBtn, presetId, launchFn), presetId);
+        } finally {
+          if (startingSession) {
+            startingSession = false;
+            setLauncherBusy(false, mode, triggerBtn);
+          }
+        }
+      };
 
       const cliLabel = doc.createElement('div');
       cliLabel.id = 'agent-launcher-cli-label';
@@ -1318,13 +1562,28 @@
       cliRow.className = 'agent-preset-grid';
       cliRow.setAttribute('role', 'group');
       cliRow.setAttribute('aria-labelledby', cliLabel.id);
+      const hasKnownAvailability = Array.isArray(avail);
+      const notInstalledText = t('agentPresetNotInstalled', 'Not installed');
       DEFAULT_PRESETS.forEach((p) => {
         const btn = doc.createElement('button');
         btn.type = 'button';
         const isActive = selectedPreset === p.id;
-        btn.className = 'agent-preset-btn' + (isActive ? ' active' : '');
+        const isAvailable = !hasKnownAvailability || avail.indexOf(p.id) >= 0;
+        btn.className = 'agent-preset-btn' + (isActive ? ' active' : '') + (!isAvailable ? ' unavailable' : '');
         btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
-        btn.textContent = p.label;
+        if (hasKnownAvailability) {
+          btn.setAttribute('data-available', isAvailable ? 'true' : 'false');
+        }
+        const nameEl = doc.createElement('span');
+        nameEl.className = 'agent-preset-name';
+        nameEl.textContent = p.label;
+        btn.appendChild(nameEl);
+        if (!isAvailable) {
+          const statusEl = doc.createElement('span');
+          statusEl.className = 'agent-preset-status';
+          statusEl.textContent = notInstalledText;
+          btn.appendChild(statusEl);
+        }
         btn.onclick = () => {
           selectedPreset = p.id;
           userPickedPreset = true;
@@ -1436,14 +1695,14 @@
           const resumeText = t('agentResumeBtn', 'Resume');
           hBtn.textContent = resumeText;
           hBtn.setAttribute('aria-label', `${resumeText} ${sessionSummary}`);
+          resumeButtons.push(hBtn);
           hBtn.onclick = async () => {
-            hideLauncher();
-            await startSession(entry.preset, entry.dir, {
+            await runLauncherStart('resume', hBtn, entry.preset, () => startSession(entry.preset, entry.dir, {
               explicitId: entry.id,
               label: entry.label || '',
               cliSessionId: entry.cliSessionId || '',
               resume: true
-            });
+            }));
           };
           hRow.appendChild(hBtn);
           histList.appendChild(hRow);
@@ -1496,28 +1755,31 @@
         actions.appendChild(cancelBtn);
       }
 
-      const startBtn = doc.createElement('button');
+      startBtn = doc.createElement('button');
       startBtn.type = 'button';
       startBtn.className = 'btn-primary agent-launcher-btn primary';
-      startBtn.textContent = t('agentLaunch', 'Start');
+      startBtn.textContent = t('agentLaunch', 'Launch');
       startBtn.onclick = async () => {
-        hideLauncher();
         const presetId = selectedPreset || 'shell';
-        if (adminChk.checked) {
-          const found = DEFAULT_PRESETS.find((p) => p.id === presetId);
-          const pLabel = found ? found.label : presetId;
-          await startSession('admin:' + presetId, selectedDir || '', {
-            label: 'Admin ' + pLabel
-          });
-          return;
-        }
-        await startSession(presetId, selectedDir);
+        const isAdmin = !!adminChk.checked;
+        const targetDir = selectedDir || '';
+        const targetPreset = isAdmin ? ('admin:' + presetId) : presetId;
+        const found = DEFAULT_PRESETS.find((p) => p.id === presetId);
+        const pLabel = found ? found.label : presetId;
+        await runLauncherStart('start', startBtn, targetPreset, () => (
+          isAdmin
+            ? startSession(targetPreset, targetDir, { label: 'Admin ' + pLabel })
+            : startSession(presetId, targetDir)
+        ));
       };
       actions.appendChild(startBtn);
 
       card.appendChild(actions);
       launcherEl.appendChild(card);
       launcherEl.classList.remove('hidden');
+      if (o.error) {
+        showBannerError(o.error, o.retryFn || null, o.presetId);
+      }
     }
 
     function hideLauncher() {
@@ -2034,21 +2296,36 @@
       }
       const backend = d.backend || (win && win.backend);
       if (!backend || typeof backend.ptyHistory !== 'function') return false;
+      let match = null;
       try {
         const raw = await backend.ptyHistory();
         const list = JSON.parse(raw || '[]');
-        const match = Array.isArray(list) ? list.find((e) => e && e.id === id) : null;
+        match = Array.isArray(list) ? list.find((e) => e && e.id === id) : null;
         if (!match) return false;
-        hideLauncher();
-        await startSession(match.preset, match.dir, {
+        const sess = await startSession(match.preset, match.dir, {
           explicitId: match.id,
           label: match.label || '',
           cliSessionId: match.cliSessionId || '',
           resume: true,
           preserveFocus: !!o.preserveFocus
         });
+        if (!sess) return false;
+        hideLauncher();
         return true;
-      } catch (_) {
+      } catch (err) {
+        const presetId = match ? match.preset : '';
+        const classified = classifyStartupError(err, presetId, t);
+        if (hasRunningSession()) {
+          notifyUser(classified.message, 4500, { important: true });
+        } else {
+          await showLauncher(container || rootEl, {
+            error: err,
+            presetId,
+            retryFn: async () => {
+              await openOrReviveById(id, container || rootEl, opts);
+            }
+          });
+        }
         return false;
       }
     }
@@ -2686,12 +2963,14 @@
     const cfg = deps || {};
     const doc = cfg.doc || (typeof document !== 'undefined' ? document : null);
     const win = cfg.win || global;
-    function t(key, fallback) {
+    function t(key, fallback, params) {
+      let text = '';
       if (typeof cfg.t === 'function') {
-        const val = cfg.t(key, fallback);
-        if (val && val !== key) return val;
+        const val = params && typeof params === 'object' ? cfg.t(key, params) : cfg.t(key, fallback);
+        if (val && val !== key) text = val;
       }
-      return fallback || key;
+      if (!text) text = fallback || key;
+      return interpolateTemplate(text, params);
     }
 
     let lastEditorSelection = { start: 0, end: 0, text: '', tabId: null };
@@ -2718,6 +2997,32 @@
     function notifyMessage(msg, ms, opts) {
       if (typeof cfg.showMessage === 'function') {
         cfg.showMessage(msg, ms, opts);
+      }
+    }
+
+    async function handleContextStartError(err, ctrl, presetId, retryFn) {
+      const classified = classifyStartupError(err, presetId, t);
+      const hasActive = !!(ctrl && typeof ctrl.hasRunningSession === 'function' && ctrl.hasRunningSession());
+      if (hasActive) {
+        if (typeof cfg.showToast === 'function') {
+          toast(classified.message, 4500);
+        } else {
+          notifyMessage(classified.message, 4500, { important: true });
+        }
+        return;
+      }
+      if (ctrl && typeof ctrl.showLauncher === 'function' && cfg.secondaryAgentPane) {
+        await ctrl.showLauncher(cfg.secondaryAgentPane, {
+          error: err,
+          presetId,
+          retryFn
+        });
+        return;
+      }
+      if (typeof cfg.showToast === 'function') {
+        toast(classified.message, 4500);
+      } else {
+        notifyMessage(classified.message, 4500, { important: true });
       }
     }
 
@@ -3418,11 +3723,19 @@
           hideMenus();
           const { ctrl, target } = resolveTarget();
           agentContextMenuTargetId = null;
-          if (ctrl && typeof ctrl.startSession === 'function') {
-            await ctrl.startSession('admin:shell', (target && target.dir) || '', {
-              label: 'Admin PowerShell'
-            });
-          }
+          if (!ctrl || typeof ctrl.startSession !== 'function') return;
+          const targetDir = (target && target.dir) || '';
+          const runAdminShell = async () => {
+            try {
+              const sess = await ctrl.startSession('admin:shell', targetDir, {
+                label: 'Admin PowerShell'
+              });
+              if (sess && typeof ctrl.hideLauncher === 'function') ctrl.hideLauncher();
+            } catch (err) {
+              await handleContextStartError(err, ctrl, 'admin:shell', runAdminShell);
+            }
+          };
+          await runAdminShell();
         });
         bindAgentCtx('agent-ctx-copy-to-note', () => {
           hideMenus();
@@ -3516,13 +3829,22 @@
             : '';
           const block = parseSelectedHarnessBlock() || { title: 'Cross-Model Session Review', criteria: [] };
           const sessionsList = ctrl.getSessionsMeta ? ctrl.getSessionsMeta() : [];
-          let revSess = sessionsList.find((s) => s.running && s.preset === revPreset && s.id !== target.id);
-          if (!revSess) {
-            revSess = await ctrl.startSession(revPreset, dir, { label: 'Checker', preserveFocus: true });
-          }
-          if (!revSess) return;
-          const prompt = buildCheckerPrompt(block, gateCmd, '', 1, 1);
-          ctrl.sendToSession(revSess.id, prompt, { submit: true, select: true, preserveFocus: true });
+          const runReviewStart = async () => {
+            let revSess = sessionsList.find((s) => s.running && s.preset === revPreset && s.id !== target.id);
+            if (!revSess) {
+              try {
+                revSess = await ctrl.startSession(revPreset, dir, { label: 'Checker', preserveFocus: true });
+                if (revSess && typeof ctrl.hideLauncher === 'function') ctrl.hideLauncher();
+              } catch (err) {
+                await handleContextStartError(err, ctrl, revPreset, runReviewStart);
+                return;
+              }
+            }
+            if (!revSess) return;
+            const prompt = buildCheckerPrompt(block, gateCmd, '', 1, 1);
+            ctrl.sendToSession(revSess.id, prompt, { submit: true, select: true, preserveFocus: true });
+          };
+          await runReviewStart();
         });
         bindAgentCtx('agent-ctx-copy-path', async () => {
           hideMenus();
@@ -3986,6 +4308,7 @@
     parseLoopSignal,
     isTerminalElement,
     mergeRecentDirs,
+    classifyStartupError,
     createController,
     createWorkspaceBridge
   };

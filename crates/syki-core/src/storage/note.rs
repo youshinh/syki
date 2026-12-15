@@ -94,13 +94,29 @@ impl NoteFileStore {
 
     /// Detects encoding (`UTF-8` with/without BOM, `UTF-16LE/BE`, strict `Shift_JIS`,
     /// strict `EUC-JP`) and decodes raw bytes to a UTF-8 string + canonical encoding name.
+    /// When strict decoding fails (e.g. a Shift_JIS file containing a stray invalid byte),
+    /// selects the lossy candidate with the fewest replacement characters (`U+FFFD`) instead
+    /// of unconditionally mangling the entire file as lossy UTF-8.
     pub fn decode_bytes(raw: &[u8]) -> (String, String) {
-        Self::decode_bytes_strict(raw).unwrap_or_else(|_| {
-            (
-                String::from_utf8_lossy(raw).into_owned(),
-                "UTF-8".to_string(),
-            )
-        })
+        if let Ok(decoded) = Self::decode_bytes_strict(raw) {
+            return decoded;
+        }
+        let utf8_text = String::from_utf8_lossy(raw).into_owned();
+        let utf8_rep = utf8_text.chars().filter(|&c| c == '\u{FFFD}').count();
+
+        let (sjis_cow, _) = encoding_rs::SHIFT_JIS.decode_without_bom_handling(raw);
+        let sjis_rep = sjis_cow.chars().filter(|&c| c == '\u{FFFD}').count();
+
+        let (euc_cow, _) = encoding_rs::EUC_JP.decode_without_bom_handling(raw);
+        let euc_rep = euc_cow.chars().filter(|&c| c == '\u{FFFD}').count();
+
+        if sjis_rep < utf8_rep && sjis_rep <= euc_rep {
+            (sjis_cow.into_owned(), "Shift_JIS".to_string())
+        } else if euc_rep < utf8_rep && euc_rep < sjis_rep {
+            (euc_cow.into_owned(), "EUC-JP".to_string())
+        } else {
+            (utf8_text, "UTF-8".to_string())
+        }
     }
 
     /// Encodes `content` into raw bytes for the requested encoding name.
@@ -358,6 +374,36 @@ mod tests {
             .expect("write sjis");
         assert_eq!(std::fs::read(&out_path).expect("re-read"), original_bytes);
         assert_eq!(sig, loaded.sig);
+    }
+
+    #[test]
+    fn shift_jis_csv_tsv_and_partially_invalid_sjis_decode_without_mojibake() {
+        let dir = tempdir().expect("tempdir");
+        let csv_path = dir.path().join("data.csv");
+        let tsv_path = dir.path().join("data.tsv");
+
+        let csv_sjis = NoteFileStore::encode_str("名前,備考\r\n陽伸,テスト①\r\n", "Shift_JIS");
+        let tsv_sjis = NoteFileStore::encode_str("項目\t値\r\n売上\t1000円\r\n", "Shift_JIS");
+        std::fs::write(&csv_path, &csv_sjis).expect("write csv");
+        std::fs::write(&tsv_path, &tsv_sjis).expect("write tsv");
+
+        let loaded_csv = NoteFileStore::read_note(&csv_path).expect("read csv");
+        assert_eq!(loaded_csv.encoding_name, "Shift_JIS");
+        assert_eq!(loaded_csv.content, "名前,備考\r\n陽伸,テスト①\r\n");
+
+        let loaded_tsv = NoteFileStore::read_note(&tsv_path).expect("read tsv");
+        assert_eq!(loaded_tsv.encoding_name, "Shift_JIS");
+        assert_eq!(loaded_tsv.content, "項目\t値\r\n売上\t1000円\r\n");
+
+        // Shift_JIS with a single stray invalid byte (0x80) must still decode as Shift_JIS
+        // rather than falling back to lossy UTF-8 and turning the whole file into U+FFFD.
+        let mut noisy = NoteFileStore::encode_str("日本語テスト,", "Shift_JIS");
+        noisy.push(0x80);
+        noisy.extend_from_slice(&NoteFileStore::encode_str(",末尾データ", "Shift_JIS"));
+        let (decoded, enc) = NoteFileStore::decode_bytes(&noisy);
+        assert_eq!(enc, "Shift_JIS");
+        assert!(decoded.starts_with("日本語テスト,"));
+        assert!(decoded.ends_with(",末尾データ"));
     }
 
     #[test]

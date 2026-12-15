@@ -145,21 +145,6 @@
     return id;
   }
 
-  function recordCorrection(id, correctedTo, storage) {
-    if (!id || !VALID_ROUTES.has(correctedTo)) return false;
-    const list = loadHistory(storage);
-    let updated = false;
-    for (let i = list.length - 1; i >= 0; i--) {
-      if (list[i] && list[i].id === id) {
-        list[i].correctedTo = correctedTo;
-        updated = true;
-        break;
-      }
-    }
-    if (updated) saveHistory(list, storage);
-    return updated;
-  }
-
   function formatHistoryHint(history, maxItems) {
     const limit = typeof maxItems === 'number' && maxItems > 0 ? maxItems : 5;
     if (!Array.isArray(history) || history.length === 0) return '';
@@ -275,7 +260,6 @@
     matchFastRule,
     loadHistory,
     recordIntent,
-    recordCorrection,
     formatHistoryHint,
     buildDecisionPayload,
     routeIntent

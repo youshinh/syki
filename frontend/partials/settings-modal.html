@@ -625,6 +625,7 @@
               </div>
               <div id="ghost-local-status" role="status" aria-live="polite" style="margin-top:6px; font-size:12px; color: var(--text-muted);" data-i18n="localCheckingStatus">確認中...</div>
               <progress id="ghost-local-progress" max="100" value="0" style="width:100%; height:6px; margin-top:6px;" hidden></progress>
+              <div id="ghost-local-feedback" class="model-lifecycle-feedback hidden"></div>
             </div>
             <div class="form-group">
               <label for="cfg-auto-tokens" data-i18n="autoMaxTokensLabel">Ghost Text Max Tokens (5–100, default 30):</label>
@@ -1190,6 +1191,16 @@
               </div>
               <small data-i18n="fileTypesHint">Adds syki to "Open with" and to the Default apps of Windows for .md, .txt, .log, .csv, .json, .html and other text types. Windows lets only you choose the default: after registering, Settings opens, where you pick syki for the types you want. Registered for this copy of the program: register again if you move it.</small>
               <small id="filetypes-result-hint" role="status" aria-live="polite" style="display: block; margin-top: 4px; color: var(--text-muted);"></small>
+            </div>
+
+            <!-- Section 6: Plugins (Unified approval, recovery, trust & settings hub) -->
+            <div id="plugins-section" class="settings-section-header" data-basic style="margin-top: 18px;">
+              <h3 data-i18n="sectionPlugins">Plugins</h3>
+              <span id="plugins-count-badge" class="plugin-section-count"></span>
+            </div>
+            <div id="plugins-hub" class="plugins-hub">
+              <div id="plugins-empty-state" class="plugins-empty-state" data-i18n="pluginsEmptyState">No plugins installed.</div>
+              <div id="plugins-list" class="plugins-list"></div>
             </div>
           </div>
 

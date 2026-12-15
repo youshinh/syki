@@ -236,7 +236,7 @@ class MockDocument {
   assert.strictEqual(combinedHtml, fullHtml, 'Rich Markdown section HTML must match full-document HTML exactly');
 })();
 
-// ---- 2. Global construct detection (footnotes & reference links) -------------------------
+// ---- 2. Global construct handling (footnotes & reference links) -------------------------
 
 (function testGlobalConstructsTriggerFullFallbackAndRecover() {
   const mdInst = newMd();
@@ -249,41 +249,174 @@ class MockDocument {
   assert.strictEqual(r1.mode, 'incremental');
   assert.strictEqual(r1.fullFallback, false);
   assert.strictEqual(r1.totalSections, 3);
+  assert.strictEqual(r1.headingsChanged, true);
 
-  // Step 2: Add footnote definition -> full fallback with exact parity
-  const withFn = '# Intro\n\nParagraph with ref[^1].\n\n[^1]: Footnote **body**';
+  // Step 2: Add footnote definition -> rebuilds sections cleanly with exact parity
+  const withFn = '# Intro\n\nParagraph with ref[^1].\n\nMiddle body paragraph.\n\n[^1]: Footnote **body**';
   const r2 = PI.renderPane(pane, withFn, { mdInstance: mdInst, baseDir: '' });
-  assert.strictEqual(r2.mode, 'full');
-  assert.strictEqual(r2.fullFallback, true);
+  assert.strictEqual(r2.mode, 'incremental');
+  assert.strictEqual(r2.fullFallback, false);
   assert.strictEqual(pane.innerHTML, PI.linkifyVsCodePathsHtml(mdInst.render(withFn), ''));
   assert.ok(pane.innerHTML.includes('class="footnote-ref"'));
   assert.ok(pane.innerHTML.includes('<li id="fn-1">Footnote <strong>body</strong>'));
 
-  // Step 3: Modify footnote definition -> still full fallback with updated body
-  const modFn = '# Intro\n\nParagraph with ref[^1].\n\n[^1]: Updated footnote body';
+  // Step 2b: Edit a body paragraph while globalSignature stays unchanged -> incremental single-section patch
+  const childrenBeforeEdit = pane.childNodes.slice();
+  const withFnBodyEdit = '# Intro\n\nParagraph with ref[^1].\n\nMiddle body paragraph EDITED.\n\n[^1]: Footnote **body**';
+  const r2b = PI.renderPane(pane, withFnBodyEdit, { mdInstance: mdInst, baseDir: '' });
+  assert.strictEqual(r2b.mode, 'incremental');
+  assert.strictEqual(r2b.fullFallback, false);
+  assert.strictEqual(r2b.dirtyElements.length, 1, 'Only the edited body section should be dirty when globalSignature is unchanged');
+  assert.strictEqual(r2b.renderedSections, 1, 'Only 1 section should be re-rendered when globalSignature is unchanged');
+  assert.strictEqual(r2b.headingsChanged, false, 'Body-only edit must not mark headingsChanged');
+  assert.strictEqual(pane.innerHTML, PI.linkifyVsCodePathsHtml(mdInst.render(withFnBodyEdit), ''));
+  assert.strictEqual(pane.childNodes[0], childrenBeforeEdit[0], 'Heading section DOM node must be preserved');
+  assert.strictEqual(pane.childNodes[1], childrenBeforeEdit[1], 'Footnote-ref section DOM node must be preserved');
+  assert.strictEqual(pane.lastChild, childrenBeforeEdit[childrenBeforeEdit.length - 1], 'Footnote tail DOM node must be preserved');
+
+  // Step 3: Modify footnote definition -> globalSignature changes, rebuilds with updated body
+  const modFn = '# Intro\n\nParagraph with ref[^1].\n\nMiddle body paragraph EDITED.\n\n[^1]: Updated footnote body';
   const r3 = PI.renderPane(pane, modFn, { mdInstance: mdInst, baseDir: '' });
-  assert.strictEqual(r3.mode, 'full');
+  assert.strictEqual(r3.mode, 'incremental');
   assert.strictEqual(pane.innerHTML, PI.linkifyVsCodePathsHtml(mdInst.render(modFn), ''));
   assert.ok(pane.innerHTML.includes('Updated footnote body'));
+  assert.ok(!pane.innerHTML.includes('Footnote <strong>body</strong>'));
 
-  // Step 4: Remove footnote definition -> recovers to incremental mode cleanly
+  // Step 4: Remove footnote definition -> recovers cleanly and removes footnote tail
   const r4 = PI.renderPane(pane, plain, { mdInstance: mdInst, baseDir: '' });
   assert.strictEqual(r4.mode, 'incremental');
   assert.strictEqual(r4.fullFallback, false);
+  assert.strictEqual(pane.innerHTML, PI.linkifyVsCodePathsHtml(mdInst.render(plain), ''));
   assert.ok(!pane.innerHTML.includes('footnote-ref'));
+  assert.ok(!pane.innerHTML.includes('footnotes-list'));
 
-  // Step 5: Reference link definition -> full fallback with exact parity
-  const withRef = 'Check [the docs][docs-id] now.\n\n[docs-id]: https://example.com/docs "Docs Title"';
+  // Step 5: Reference link definition -> incremental patching on body edits with exact parity
+  const withRef = '# Docs\n\nCheck [the docs][docs-id] now.\n\nOther paragraph.\n\n[docs-id]: https://example.com/docs "Docs Title"';
   const r5 = PI.renderPane(pane, withRef, { mdInstance: mdInst, baseDir: '' });
-  assert.strictEqual(r5.mode, 'full');
-  assert.strictEqual(r5.fullFallback, true);
+  assert.strictEqual(r5.mode, 'incremental');
+  assert.strictEqual(r5.fullFallback, false);
   assert.strictEqual(pane.innerHTML, PI.linkifyVsCodePathsHtml(mdInst.render(withRef), ''));
   assert.ok(pane.innerHTML.includes('<a href="https://example.com/docs" title="Docs Title">the docs</a>'));
 
-  // Footnote/ref syntax inside fenced code blocks must NOT trigger global fallback
+  const refChildrenBefore = pane.childNodes.slice();
+  const withRefBodyEdit = '# Docs\n\nCheck [the docs][docs-id] now.\n\nOther paragraph EDITED with [docs-id].\n\n[docs-id]: https://example.com/docs "Docs Title"';
+  const r5b = PI.renderPane(pane, withRefBodyEdit, { mdInstance: mdInst, baseDir: '' });
+  assert.strictEqual(r5b.mode, 'incremental');
+  assert.strictEqual(r5b.dirtyElements.length, 1, 'Only edited section should be dirty with unchanged reference defs');
+  assert.strictEqual(r5b.headingsChanged, false);
+  assert.strictEqual(pane.innerHTML, PI.linkifyVsCodePathsHtml(mdInst.render(withRefBodyEdit), ''));
+  assert.strictEqual(pane.childNodes[0], refChildrenBefore[0]);
+  assert.strictEqual(pane.childNodes[1], refChildrenBefore[1]);
+
+  // Step 5b: Edit reference link definition -> globalSignature changes and updates all links
+  const withRefDefEdit = '# Docs\n\nCheck [the docs][docs-id] now.\n\nOther paragraph EDITED with [docs-id].\n\n[docs-id]: https://example.org/new "New Title"';
+  const r5c = PI.renderPane(pane, withRefDefEdit, { mdInstance: mdInst, baseDir: '' });
+  assert.strictEqual(r5c.mode, 'incremental');
+  assert.strictEqual(pane.innerHTML, PI.linkifyVsCodePathsHtml(mdInst.render(withRefDefEdit), ''));
+  assert.ok(pane.innerHTML.includes('https://example.org/new'));
+  assert.ok(!pane.innerHTML.includes('https://example.com/docs'));
+
+  // Footnote/ref syntax inside fenced code blocks must NOT trigger global defs
   const fencedDef = 'Normal paragraph.\n\n```\n[^1]: inside code\n[id]: https://example.com\n```';
   const splitFenced = PI.splitMarkdownSections(fencedDef);
   assert.strictEqual(splitFenced.hasGlobalDefs, false, 'Defs inside code fences must be ignored');
+})();
+
+(function testFootnoteNumberingUpdatesOnRefOrderChanges() {
+  const mdInst = newMd();
+  const doc = new MockDocument();
+  const pane = doc.createElement('div');
+
+  const defs = '[^a]: Alpha body\n[^b]: Beta body\n[^c]: Gamma body';
+
+  // Initial: [^b] is [1], [^a] is [2]
+  const doc1 = '# Title\n\nFirst[^b].\n\nPlain body.\n\nSecond[^a].\n\n' + defs;
+  PI.renderPane(pane, doc1, { mdInstance: mdInst, baseDir: '' });
+  assert.strictEqual(pane.innerHTML, PI.linkifyVsCodePathsHtml(mdInst.render(doc1), ''));
+  assert.ok(pane.innerHTML.includes('<li id="fn-1">Beta body'));
+  assert.ok(pane.innerHTML.includes('<li id="fn-2">Alpha body'));
+
+  // Insert [^c] before [^b] in a new edit -> [^c] becomes [1], [^b] becomes [2], [^a] becomes [3]
+  const plainBodyEl = pane.childNodes[2];
+  const doc2 = '# Title\n\nZero[^c] then First[^b].\n\nPlain body.\n\nSecond[^a].\n\n' + defs;
+  const r2 = PI.renderPane(pane, doc2, { mdInstance: mdInst, baseDir: '' });
+  assert.strictEqual(r2.mode, 'incremental');
+  assert.strictEqual(pane.innerHTML, PI.linkifyVsCodePathsHtml(mdInst.render(doc2), ''));
+  assert.strictEqual(pane.childNodes[2], plainBodyEl, 'Unrelated plain body section must keep DOM identity on footnote renumber');
+  assert.ok(pane.innerHTML.includes('<li id="fn-1">Gamma body'));
+  assert.ok(pane.innerHTML.includes('<li id="fn-2">Beta body'));
+  assert.ok(pane.innerHTML.includes('<li id="fn-3">Alpha body'));
+
+  // Remove [^c] and [^b] -> only [^a] remains as [1]
+  const doc3 = '# Title\n\nNo refs here.\n\nPlain body.\n\nSecond[^a].\n\n' + defs;
+  PI.renderPane(pane, doc3, { mdInstance: mdInst, baseDir: '' });
+  assert.strictEqual(pane.innerHTML, PI.linkifyVsCodePathsHtml(mdInst.render(doc3), ''));
+  assert.ok(pane.innerHTML.includes('<li id="fn-1">Alpha body'));
+  assert.ok(!pane.innerHTML.includes('id="fn-2"'));
+
+  // Remove all footnote refs while keeping defs -> footnote tail disappears cleanly
+  const doc4 = '# Title\n\nNo refs here.\n\nPlain body.\n\nNo refs either.\n\n' + defs;
+  PI.renderPane(pane, doc4, { mdInstance: mdInst, baseDir: '' });
+  assert.strictEqual(pane.innerHTML, PI.linkifyVsCodePathsHtml(mdInst.render(doc4), ''));
+  assert.ok(!pane.innerHTML.includes('footnotes-list'));
+
+  // Re-add a ref with .preview-large-notice present -> footnote tail inserts before notice
+  const notice = doc.createElement('div');
+  notice.className = 'preview-large-notice';
+  pane.appendChild(notice);
+  const doc5 = '# Title\n\nBack[^b].\n\nPlain body.\n\nNo refs either.\n\n' + defs;
+  PI.renderPane(pane, doc5, { mdInstance: mdInst, baseDir: '' });
+  assert.strictEqual(pane.lastChild, notice, '.preview-large-notice must stay after footnote tail');
+  assert.ok(pane.innerHTML.includes('<li id="fn-1">Beta body'));
+})();
+
+(function testHeadingsChangedTrackingOnAddEditDelete() {
+  const mdInst = newMd();
+  const doc = new MockDocument();
+  const pane = doc.createElement('div');
+
+  // Initial render with heading -> headingsChanged = true
+  const v1 = '# Title\n\nBody paragraph.\n\n## Sub\n\nTail paragraph.';
+  const r1 = PI.renderPane(pane, v1, { mdInstance: mdInst, baseDir: '' });
+  assert.strictEqual(r1.headingsChanged, true);
+
+  // No-op re-render -> headingsChanged = false
+  const rNoop = PI.renderPane(pane, v1, { mdInstance: mdInst, baseDir: '' });
+  assert.strictEqual(rNoop.headingsChanged, false);
+
+  // Body-only paragraph edit -> headingsChanged = false
+  const v2 = '# Title\n\nBody paragraph edited.\n\n## Sub\n\nTail paragraph.';
+  const r2 = PI.renderPane(pane, v2, { mdInstance: mdInst, baseDir: '' });
+  assert.strictEqual(r2.headingsChanged, false);
+
+  // Add plain paragraph -> headingsChanged = false
+  const v3 = '# Title\n\nBody paragraph edited.\n\nExtra body paragraph.\n\n## Sub\n\nTail paragraph.';
+  const r3 = PI.renderPane(pane, v3, { mdInstance: mdInst, baseDir: '' });
+  assert.strictEqual(r3.headingsChanged, false);
+
+  // Delete plain paragraph -> headingsChanged = false
+  const r4 = PI.renderPane(pane, v2, { mdInstance: mdInst, baseDir: '' });
+  assert.strictEqual(r4.headingsChanged, false);
+
+  // Add a new heading -> headingsChanged = true
+  const v5 = '# Title\n\nBody paragraph edited.\n\n## Sub\n\n## Sub\n\nTail paragraph.';
+  const r5 = PI.renderPane(pane, v5, { mdInstance: mdInst, baseDir: '' });
+  assert.strictEqual(r5.headingsChanged, true);
+
+  // Edit an existing heading -> headingsChanged = true
+  const v6 = '# Title\n\nBody paragraph edited.\n\n## Sub\n\n## Sub Renamed\n\nTail paragraph.';
+  const r6 = PI.renderPane(pane, v6, { mdInstance: mdInst, baseDir: '' });
+  assert.strictEqual(r6.headingsChanged, true);
+
+  // Turn a heading into a plain paragraph -> headingsChanged = true
+  const v7 = '# Title\n\nBody paragraph edited.\n\n## Sub\n\nJust a paragraph now.\n\nTail paragraph.';
+  const r7 = PI.renderPane(pane, v7, { mdInstance: mdInst, baseDir: '' });
+  assert.strictEqual(r7.headingsChanged, true);
+
+  // Delete a heading section -> headingsChanged = true
+  const v8 = '# Title\n\nBody paragraph edited.\n\nJust a paragraph now.\n\nTail paragraph.';
+  const r8 = PI.renderPane(pane, v8, { mdInstance: mdInst, baseDir: '' });
+  assert.strictEqual(r8.headingsChanged, true);
 })();
 
 // ---- 3. String-stage VS Code path linkification tests ------------------------------------

@@ -113,6 +113,18 @@ const I18N = {
     agentResumeBtn: "Resume",
     agentDormantBadge: "dormant",
     agentClosedBadge: "closed",
+    agentPresetNotInstalled: "Not installed",
+    agentLauncherRetry: "Retry",
+    agentLauncherDismiss: "Dismiss error",
+    agentLauncherStarting: "Starting...",
+    agentLauncherResuming: "Resuming...",
+    agentErrApprovalCanceled: "Terminal approval was canceled. Allow access to start a session.",
+    agentErrMissingCli: "{preset} was not found on PATH. Install the CLI or choose another preset.",
+    agentErrUacCanceled: "Administrator elevation (UAC) was canceled.",
+    agentErrXtermLoad: "Failed to load the terminal renderer. Try again.",
+    agentErrBackendUnavailable: "The terminal backend is unavailable in this environment.",
+    agentErrStartFailed: "Could not start {preset}: {detail}",
+    agentErrStartGeneric: "Could not start {preset}.",
     agentRelayTitle: "Relay Output to Another Session",
     agentRelayNoTarget: "Open another agent session to relay output",
     agentCtxCopy: "Copy",
@@ -489,6 +501,8 @@ const I18N = {
     replaceLabel: "Replace",
     findPlaceholder: "Find...",
     replacePlaceholder: "Replace...",
+    findScopePreview: "Preview",
+    findScopePreviewTitle: "Searching rendered preview. Opening Replace switches to the editor.",
     btnReplace: "Replace",
     btnReplaceAll: "Replace All",
     btnGo: "Go",
@@ -511,6 +525,7 @@ const I18N = {
     askPresetTranslateEn: "Translate to English (natural & business English)",
     askPresetTranslateJa: "Translate to Japanese (natural Japanese)",
     askSkillPrefix: "Skill:",
+    askUnknownCommand: "Unknown command \"{command}\". Choose a preset from the list or check the spelling.",
 
     // Rewrite Bar (Ctrl+K): replaces the selection/line in place, unlike Ctrl+L which inserts below
     rewritePlaceholder: "How to rewrite it (leave blank to just polish)...",
@@ -668,7 +683,7 @@ const I18N = {
     modelRemovingStatus: "Removing...",
     piiFilterInstallRetryBtn: "Retry install (127MB)",
     piiFailClosedNotice: "Cloud send blocked (On-device privacy detector failed): {reason}",
-    piiOpenAiModelsBtn: "Open AI Models",
+    piiOpenAiModelsBtn: "Open Settings › AI",
     piiOpenPrivacyDetectorBtn: "Open Privacy Detector",
     piiSecretRemovedToken: "[Secret removed]",
     piiSendCancelled: "Cloud send canceled (PII protection)",
@@ -873,7 +888,7 @@ const I18N = {
     pasteImageSaved: "Image saved to assets",
     pasteImageNoText: "No text to read in the picture: it was put in as a picture",
     pasteImageSavedOcrOff: "Image saved to assets (automatic image transcription is off)",
-    pasteImageSavedNoVision: "Image saved to assets (transcription needs an API key: Settings → AI Models)",
+    pasteImageSavedNoVision: "Image saved to assets (transcription needs an API key: Settings → AI)",
     pasteClipboardUnreadable: "Could not read the clipboard (pasting a picture with Ctrl+Shift+V needs clipboard permission)",
     pasteImageOcrHint: "When it is off, or the image model has no API setup, a pasted image is saved to assets and linked instead (like Ctrl+Shift+V).",
     pasteHtmlMdLabel: "Ctrl+V turns web, Word and Excel content into Markdown",
@@ -1423,7 +1438,7 @@ const I18N = {
     // --- Settings screen mistake-proofing & clarity ---
     languageImeGuardianHint: "Choosing Japanese also turns on IME Guardian, in the Editor & Input section below (you can turn it off there).",
     statusChecking: "Checking...",
-    cliModelHint: "Blank = use the Text model from the AI Models tab.",
+    cliModelHint: "Blank = use the Text model from the AI tab.",
     actionModelHint: "Blank = gemini-decision-1. Decision models: gemini-decision-1 (Google), jev-latest (TypeSafe) or gpt-6-luna (OpenAI Decisions API).",
     actionIntentRouterLabel: "Auto-route AI bar & voice input by intent (search / diagram / edit / agent)",
     actionIntentRouterHint: "Uses the Decision Model (~360ms, 0 output tokens) with screen state and recent history to jump straight to the right action.",
@@ -1617,9 +1632,9 @@ const I18N = {
     aiQuickPickClaude: "Anthropic Claude",
     aiQuickPickOpenRouter: "OpenRouter",
     llmErrConnLocal: "Can't reach the AI model at {target}. Is Ollama (or your model server) running?",
-    llmErrConnCloud: "Can't reach {target}. Check your internet connection and the Base URL in AI Models.",
-    llmErrAuth: "The AI service refused the API key ({status}). Check the key in AI Models.",
-    llmErrModel: "The server has no model called \"{model}\". Check the model name in AI Models.",
+    llmErrConnCloud: "Can't reach {target}. Check your internet connection and the Base URL in Settings › AI.",
+    llmErrAuth: "The AI service refused the API key ({status}). Check the key in Settings › AI.",
+    llmErrModel: "The server has no model called \"{model}\". Check the model name in Settings › AI.",
     llmErrTimeout: "The AI did not answer in time. Try again, or pick a faster model.",
     llmErrRate: "The AI service says you have reached a limit (rate or quota). Wait a moment and try again.",
     llmErrServer: "The AI service had a problem on its side ({status}). Try again in a moment.",
@@ -1654,7 +1669,39 @@ const I18N = {
     taskCloseTitle: "Close (Esc)",
     taskListTitle: "Task list (Alt+T)",
     cliExpandTitle: "Toggle command preview",
-    btnDelete: "Delete"
+    btnDelete: "Delete",
+    // Plugins review pill & Settings > Tools & Search Plugins hub
+    sectionPlugins: "Plugins",
+    pluginsCountInstalled: "{count} installed",
+    pluginsEmptyState: "No plugins installed.",
+    pluginPillOne: "1 plugin needs review · Review",
+    pluginPillMany: "{count} plugins need review · Review",
+    pluginPillDismiss: "Dismiss plugin review notice",
+    pluginStatusPending: "Pending approval",
+    pluginStatusActive: "Active",
+    pluginStatusIsolated: "Isolated after crash",
+    pluginStatusBlocked: "Blocked",
+    pluginStatusError: "Error",
+    pluginStatusDisabled: "Disabled",
+    pluginStatusUnloaded: "Unloaded",
+    pluginTechDetails: "Technical details (SHA-256)",
+    pluginBtnDismiss: "Dismiss",
+    pluginBtnAllow: "Allow plugin",
+    pluginBtnRevoke: "Revoke trust",
+    pluginBtnResetReload: "Reset & Reload",
+    pluginBtnReload: "Reload",
+    pluginDevMode: "Dev mode",
+    pluginIsolatedHint: "Stopped after a startup crash.",
+    pluginPermLlm: "Use AI text models",
+    pluginPermDecision: "Run AI classification & routing",
+    pluginPermVoice: "Record and transcribe voice",
+    pluginPermMeeting: "Record and transcribe meetings",
+    pluginPermVision: "Analyze images with AI",
+    pluginPermImage: "Generate images with AI",
+    pluginPermSemantic: "Search your local notes index",
+    pluginPermPty: "Run interactive terminal sessions",
+    pluginPermShell: "Run external program: {program}",
+    pluginPermNone: "No special permissions requested."
   },
   ja: {
     // Header
@@ -1769,6 +1816,18 @@ const I18N = {
     agentResumeBtn: "再開",
     agentDormantBadge: "休止中",
     agentClosedBadge: "終了",
+    agentPresetNotInstalled: "未インストール",
+    agentLauncherRetry: "再試行",
+    agentLauncherDismiss: "エラーを閉じる",
+    agentLauncherStarting: "起動中...",
+    agentLauncherResuming: "再開中...",
+    agentErrApprovalCanceled: "ターミナル起動の承認がキャンセルされました。セッションを開始するには許可してください。",
+    agentErrMissingCli: "{preset} が見つかりません。CLI をインストールするか別のプリセットを選択してください。",
+    agentErrUacCanceled: "管理者権限での起動 (UAC) がキャンセルされました。",
+    agentErrXtermLoad: "ターミナル描画コンポーネントの読み込みに失敗しました。再試行してください。",
+    agentErrBackendUnavailable: "この環境ではターミナルバックエンドを利用できません。",
+    agentErrStartFailed: "{preset} を起動できませんでした: {detail}",
+    agentErrStartGeneric: "{preset} を起動できませんでした。",
     agentRelayTitle: "出力を別セッションへ転送",
     agentRelayNoTarget: "転送先の別セッションを開いてください",
     agentCtxCopy: "コピー",
@@ -2145,6 +2204,8 @@ const I18N = {
     replaceLabel: "置換",
     findPlaceholder: "検索...",
     replacePlaceholder: "置換...",
+    findScopePreview: "プレビュー",
+    findScopePreviewTitle: "プレビュー内を検索しています。置換を開くとエディタに切り替わります。",
     btnReplace: "置換",
     btnReplaceAll: "すべて置換",
     btnGo: "移動",
@@ -2167,6 +2228,7 @@ const I18N = {
     askPresetTranslateEn: "英語に翻訳 (自然な英語・ビジネス英語)",
     askPresetTranslateJa: "日本語に翻訳 (自然な日本語)",
     askSkillPrefix: "スキル:",
+    askUnknownCommand: "コマンド「{command}」が見つかりません。一覧から選ぶか、入力内容を確認してください。",
 
     // Rewrite Bar (Ctrl+K): Ctrl+Lと違い、選択範囲・現在行をその場で置き換える
     rewritePlaceholder: "書き直し方の指示（空欄で自然に整える）...",
@@ -2325,7 +2387,7 @@ const I18N = {
     modelRemovingStatus: "削除中...",
     piiFilterInstallRetryBtn: "再試行 (127MB)",
     piiFailClosedNotice: "端末内プライバシー検出に失敗したためクラウド送信を中止しました: {reason}",
-    piiOpenAiModelsBtn: "AI モデル設定を開く",
+    piiOpenAiModelsBtn: "設定 › AI を開く",
     piiOpenPrivacyDetectorBtn: "プライバシー検出設定を開く",
     piiSecretRemovedToken: "[秘密除去]",
     piiSendCancelled: "送信がキャンセルされました（PII保護）",
@@ -2530,7 +2592,7 @@ const I18N = {
     pasteImageSaved: "画像を assets に保存しました",
     pasteImageNoText: "読み取れる文字がなかったので、画像として入れました",
     pasteImageSavedOcrOff: "画像を assets に保存しました（画像の自動文字起こしがオフです）",
-    pasteImageSavedNoVision: "画像を assets に保存しました（文字起こしには API キーが必要です: 設定 → AIモデル）",
+    pasteImageSavedNoVision: "画像を assets に保存しました（文字起こしには API キーが必要です: 設定 → AI）",
     pasteClipboardUnreadable: "クリップボードを読み取れませんでした（Ctrl+Shift+V で画像を貼るにはクリップボードの許可が必要です）",
     pasteImageOcrHint: "オフのとき、または画像モデルの API が未設定のときは、貼り付けた画像を assets に保存してリンクで貼ります（Ctrl+Shift+V と同じ）。",
     pasteHtmlMdLabel: "Ctrl+V で Web・Word・Excel の内容を Markdown にして貼る",
@@ -3080,7 +3142,7 @@ const I18N = {
     // --- 設定画面: 誤操作防止・明確化 ---
     languageImeGuardianHint: "日本語を選ぶと、下の「エディタ & 入力」にある IME Guardian も自動でオンになります（そこで変更できます）。",
     statusChecking: "確認中...",
-    cliModelHint: "空欄なら『AIモデル』タブのテキスト用モデルを使います",
+    cliModelHint: "空欄なら『AI』タブのテキスト用モデルを使います",
     actionModelHint: "空欄なら gemini-decision-1。判定専用モデル: gemini-decision-1 (Google)、jev-latest (TypeSafe) または gpt-6-luna (OpenAI Decisions API)",
     actionIntentRouterLabel: "AIバー／音声入力の意図を自動判定して次の操作へ繋ぐ（検索・図解・編集・Agent）",
     actionIntentRouterHint: "画面状態と直近の指示履歴を元に Decision Model（~360ms・出力トークン0）で最適な操作へ振り分けます。",
@@ -3273,9 +3335,9 @@ const I18N = {
     aiQuickPickClaude: "Anthropic Claude",
     aiQuickPickOpenRouter: "OpenRouter",
     llmErrConnLocal: "{target} のAIモデルに接続できません。Ollama（またはモデルサーバー）は起動していますか。",
-    llmErrConnCloud: "{target} に接続できません。ネットワークと、AIモデル設定のBase URLを確認してください。",
-    llmErrAuth: "AIサービスがAPIキーを受け付けませんでした（{status}）。AIモデル設定のキーを確認してください。",
-    llmErrModel: "サーバーに「{model}」というモデルがありません。AIモデル設定のモデル名を確認してください。",
+    llmErrConnCloud: "{target} に接続できません。ネットワークと、設定 › AI のBase URLを確認してください。",
+    llmErrAuth: "AIサービスがAPIキーを受け付けませんでした（{status}）。設定 › AI のキーを確認してください。",
+    llmErrModel: "サーバーに「{model}」というモデルがありません。設定 › AI のモデル名を確認してください。",
     llmErrTimeout: "AIの応答が時間内に返りませんでした。もう一度試すか、速いモデルを選んでください。",
     llmErrRate: "AIサービスの利用上限（回数または枠）に達したようです。少し待ってからやり直してください。",
     llmErrServer: "AIサービス側で問題が起きました（{status}）。少し待ってからやり直してください。",
@@ -3310,7 +3372,39 @@ const I18N = {
     taskCloseTitle: "閉じる (Esc)",
     taskListTitle: "タスク一覧 (Alt+T)",
     cliExpandTitle: "コマンド全文プレビュー切替",
-    btnDelete: "削除"
+    btnDelete: "削除",
+    // Plugins review pill & Settings > Tools & Search Plugins hub
+    sectionPlugins: "プラグイン",
+    pluginsCountInstalled: "{count} 件インストール済み",
+    pluginsEmptyState: "インストール済みのプラグインはありません。",
+    pluginPillOne: "1 件のプラグインを確認 · 確認",
+    pluginPillMany: "{count} 件のプラグインを確認 · 確認",
+    pluginPillDismiss: "プラグイン確認通知を閉じる",
+    pluginStatusPending: "承認待ち",
+    pluginStatusActive: "有効",
+    pluginStatusIsolated: "クラッシュ後に隔離",
+    pluginStatusBlocked: "ブロック",
+    pluginStatusError: "エラー",
+    pluginStatusDisabled: "無効",
+    pluginStatusUnloaded: "未読み込み",
+    pluginTechDetails: "技術詳細 (SHA-256)",
+    pluginBtnDismiss: "後で",
+    pluginBtnAllow: "プラグインを許可",
+    pluginBtnRevoke: "信頼を取り消す",
+    pluginBtnResetReload: "リセットして再読み込み",
+    pluginBtnReload: "再読み込み",
+    pluginDevMode: "開発モード",
+    pluginIsolatedHint: "起動時のクラッシュにより停止しました。",
+    pluginPermLlm: "AI テキストモデルを使用",
+    pluginPermDecision: "AI 分類・ルーティングを実行",
+    pluginPermVoice: "音声の録音・文字起こし",
+    pluginPermMeeting: "会議の録音・文字起こし",
+    pluginPermVision: "AI で画像を解析",
+    pluginPermImage: "AI で画像を生成",
+    pluginPermSemantic: "ローカルのノート検索インデックスを利用",
+    pluginPermPty: "対話型ターミナルセッションを実行",
+    pluginPermShell: "外部プログラムを実行: {program}",
+    pluginPermNone: "特別な権限は不要です。"
   }
 };
 
@@ -3362,11 +3456,17 @@ const I18N = {
 
   function translate(key, options) {
     const opts = options || {};
+    if (opts.bridge && typeof opts.bridge.t === 'function') {
+      try {
+        const bridged = opts.bridge.t(key, opts.params);
+        if (bridged && bridged !== key) return bridged;
+      } catch (e) { /* ignore, fall back below */ }
+    }
     const defaultLang = normalizeDefaultLang(opts.defaultLang);
     const lang = opts.lang || getUILang({ doc: opts.doc, defaultLang: defaultLang });
     let text;
     try {
-      const dict = opts.dict || (typeof I18N !== 'undefined' ? I18N : (global && global.I18N));
+      const dict = opts.dict || (global && global.I18N) || (typeof globalThis !== 'undefined' && globalThis.I18N) || (typeof I18N !== 'undefined' ? I18N : null);
       if (dict && dict[lang] && dict[lang][key] !== undefined) {
         text = dict[lang][key];
       }
@@ -3386,5 +3486,6 @@ const I18N = {
     translate: translate
   };
   if (global) global.SykiI18n = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);
 

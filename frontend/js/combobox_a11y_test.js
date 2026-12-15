@@ -149,4 +149,86 @@ test('syncOptions assigns role=option, unique IDs, aria-selected, aria-activedes
   assert.strictEqual(statusEl.textContent, '');
 });
 
+test('setActiveIndex updates aria-selected and aria-activedescendant with zero querySelectorAll calls after syncOptions', () => {
+  const input = makeEl('input', 'quick-pick-input');
+  const listbox = makeEl('div', 'quick-pick-list');
+  const statusEl = makeEl('div', 'quick-pick-status');
+
+  const opt0 = makeEl('div', '', ['quick-pick-item']);
+  opt0.appendChild(makeEl('span', '', ['quick-pick-item-icon']));
+  const opt1 = makeEl('div', '', ['quick-pick-item']);
+  const opt2 = makeEl('div', '', ['quick-pick-item']);
+  listbox.appendChild(opt0);
+  listbox.appendChild(opt1);
+  listbox.appendChild(opt2);
+
+  let qsaCalls = 0;
+  const origListboxQsa = listbox.querySelectorAll;
+  listbox.querySelectorAll = (sel) => {
+    qsaCalls++;
+    return origListboxQsa(sel);
+  };
+  for (const opt of [opt0, opt1, opt2]) {
+    const origOptQsa = opt.querySelectorAll;
+    opt.querySelectorAll = (sel) => {
+      qsaCalls++;
+      return origOptQsa(sel);
+    };
+  }
+
+  const ctrl = ComboboxA11y.createController({
+    input,
+    listbox,
+    statusEl,
+    optionSelector: '.quick-pick-item',
+    idPrefix: 'quick-pick',
+    label: 'Commands'
+  });
+
+  ctrl.syncOptions(0, { expanded: true, announce: true });
+  assert.ok(qsaCalls > 0, 'syncOptions queries DOM on initial full render');
+  qsaCalls = 0;
+
+  // Move to index 2 with zero querySelectorAll calls (isConnected is undefined on mock nodes)
+  const id2 = ctrl.setActiveIndex(2, { expanded: true });
+  assert.strictEqual(qsaCalls, 0, 'setActiveIndex must not call querySelectorAll');
+  assert.strictEqual(id2, 'quick-pick-option-2');
+  assert.strictEqual(input.getAttribute('aria-activedescendant'), 'quick-pick-option-2');
+  assert.strictEqual(input.getAttribute('aria-expanded'), 'true');
+  assert.strictEqual(opt0.getAttribute('aria-selected'), 'false');
+  assert.strictEqual(opt1.getAttribute('aria-selected'), 'false');
+  assert.strictEqual(opt2.getAttribute('aria-selected'), 'true');
+
+  // Same index preserves aria-selected="true" without clearing it or querying DOM
+  const idSame = ctrl.setActiveIndex(2, { expanded: true });
+  assert.strictEqual(qsaCalls, 0, 'setActiveIndex on same index must not call querySelectorAll');
+  assert.strictEqual(idSame, 'quick-pick-option-2');
+  assert.strictEqual(opt2.getAttribute('aria-selected'), 'true');
+
+  // Move to index 1
+  const id1 = ctrl.setActiveIndex(1, { expanded: true });
+  assert.strictEqual(qsaCalls, 0);
+  assert.strictEqual(id1, 'quick-pick-option-1');
+  assert.strictEqual(opt2.getAttribute('aria-selected'), 'false');
+  assert.strictEqual(opt1.getAttribute('aria-selected'), 'true');
+  assert.strictEqual(input.getAttribute('aria-activedescendant'), 'quick-pick-option-1');
+
+  // Detached option (isConnected === false) falls back to syncOptions
+  opt1.isConnected = false;
+  const fallbackId = ctrl.setActiveIndex(0, { expanded: true });
+  assert.ok(qsaCalls > 0, 'detached cached option triggers syncOptions fallback');
+  assert.strictEqual(fallbackId, 'quick-pick-option-0');
+  assert.strictEqual(opt0.getAttribute('aria-selected'), 'true');
+  assert.strictEqual(opt1.getAttribute('aria-selected'), 'false');
+
+  // setExpanded(false) resets cache so a subsequent setActiveIndex falls back to syncOptions
+  delete opt1.isConnected;
+  ctrl.setExpanded(false);
+  qsaCalls = 0;
+  const afterCollapseId = ctrl.setActiveIndex(1, { expanded: true });
+  assert.ok(qsaCalls > 0, 'setExpanded(false) clears option cache');
+  assert.strictEqual(afterCollapseId, 'quick-pick-option-1');
+  assert.strictEqual(opt1.getAttribute('aria-selected'), 'true');
+});
+
 console.log(`\ncombobox_a11y_test: ${passed} passed`);

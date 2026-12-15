@@ -19,7 +19,7 @@ use syki_core::storage::config::{
 use syki_core::storage::{NoteFileStore, ScrapStore};
 use syki_win::ext_store::{content_security_policy, is_immutable_virtual_asset, ExtRoots};
 use syki_win::host_lifecycle::{parse_shortcut, ActiveTaskGuard, CanvasHostState, CanvasState};
-use syki_win::quick_capture::{save_qc_theme_cache, submit_quick_capture_text};
+use syki_win::quick_capture::submit_quick_capture_with_snapshots;
 use syki_win::rpc_dispatch::CoreState;
 use syki_win::shell_pipe::{strip_ansi, validate_cli_command};
 use syki_win::speech::{encode_wav_pcm16, is_audio_media};
@@ -1160,14 +1160,14 @@ fn run_scenario_300_extra_rust_live() {
             let mut h = CanvasHostState::new();
             let g = ActiveTaskGuard::new();
             let tok = g.acquire();
-            if h.detach_if_idle(&g) {
+            if !g.is_active() && h.detach() {
                 return Err("detached while guard active!".into());
             }
             if !g.is_active() || g.active_count() != 1 {
                 return Err("guard count wrong".into());
             }
             tok.release();
-            if !h.detach_if_idle(&g) || h.state() != CanvasState::Detached {
+            if g.is_active() || !h.detach() || h.state() != CanvasState::Detached {
                 return Err("failed to detach after guard release".into());
             }
             Ok("ActiveTaskGuard protected detach".into())
@@ -1762,29 +1762,36 @@ fn run_scenario_300_extra_rust_live() {
         },
     );
 
-    rec.run(
-        "S342",
-        "QuickCapture save_qc_theme_cache 正常保存",
-        || {
-            save_qc_theme_cache(&root, &json!({ "bgModal": "#101010", "accent": "#336699" }))?;
-            if !root.join("qc-theme-cache.json").is_file() {
-                return Err("cache missing".into());
-            }
-            Ok("qc-theme-cache saved".into())
-        },
-    );
+    rec.run("S342", "QuickCapture saveQcThemeCache 正常保存", || {
+        let r = state.dispatch(&rpc_req(
+            "s342",
+            "saveQcThemeCache",
+            json!([{ "bgModal": "#101010", "accent": "#336699" }]),
+        ));
+        if !r.ok {
+            return Err(format!("{:?}", r.error));
+        }
+        if !root.join("qc-theme-cache.json").is_file() {
+            return Err("cache missing".into());
+        }
+        Ok("qc-theme-cache saved".into())
+    });
 
     rec.run(
         "S343",
-        "QuickCapture submit_quick_capture_text スクラップ保存",
+        "QuickCapture submit_quick_capture_with_snapshots スクラップ保存",
         || {
             let (qtx, qrx) = mpsc::channel();
             let sender: syki_win::rpc_dispatch::EventSender = Arc::new(move |ev| {
                 let _ = qtx.send(ev);
             });
-            let saved =
-                submit_quick_capture_text(&root, "QuickCapture S343 test note", Some(&sender))?
-                    .ok_or("expected saved path")?;
+            let saved = submit_quick_capture_with_snapshots(
+                &root,
+                "QuickCapture S343 test note",
+                &[],
+                Some(&sender),
+            )?
+            .ok_or("expected saved path")?;
             let ev = qrx
                 .recv_timeout(Duration::from_secs(2))
                 .map_err(|_| "no host:openFile event")?;
@@ -1799,7 +1806,7 @@ fn run_scenario_300_extra_rust_live() {
         "S344",
         "QuickCapture 空白のみ入力の拒否/スキップ",
         || {
-            let res = submit_quick_capture_text(&root, "   \n  ", None)?;
+            let res = submit_quick_capture_with_snapshots(&root, "   \n  ", &[], None)?;
             if res.is_some() {
                 return Err("expected None for blank quick capture".into());
             }

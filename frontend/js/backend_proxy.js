@@ -159,6 +159,7 @@
     'getPolicyAuditLog',
     'evaluatePluginLoad',
     'approvePlugin',
+    'revokePlugin',
     'setPluginDevMode',
     'approveProgram',
     'saveQcThemeCache'

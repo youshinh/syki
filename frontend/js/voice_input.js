@@ -126,11 +126,17 @@
     en: { recording: 'Recording...', transcribing: 'Transcribing...', failed: 'Transcription failed:', retry: 'Retry', keep: 'Save audio', discard: 'Discard' }
   };
 
+  function resolveI18n() {
+    if (global.SykiI18n) return global.SykiI18n;
+    try { return typeof require === 'function' ? require('./i18n.js') : null; } catch (e) { return null; }
+  }
+
   function anchorWords(lang) {
     if (ANCHOR_WORDS[lang]) return ANCHOR_WORDS[lang];
-    const uiLang = global.SykiI18n
-      ? global.SykiI18n.getUILang({ doc: global.document, defaultLang: 'ja' })
-      : ((global.document && global.document.documentElement && global.document.documentElement.lang === 'en') ? 'en' : 'ja');
+    const i18n = resolveI18n();
+    const uiLang = i18n && typeof i18n.getUILang === 'function'
+      ? i18n.getUILang({ doc: global.document, defaultLang: 'ja' })
+      : 'ja';
     return ANCHOR_WORDS[uiLang];
   }
 
@@ -396,27 +402,8 @@
   // ---- i18n / toast (falls back to a built-in JA/EN table when bridge.t doesn't know the key) --
 
   function tr(bridge, key, params) {
-    try {
-      if (bridge && typeof bridge.t === 'function') {
-        const v = bridge.t(key, params);
-        if (v && v !== key) return v;
-      }
-    } catch (e) { /* ignore, fall back below */ }
-    const i18n = global.SykiI18n;
-    if (i18n && typeof i18n.translate === 'function') {
-      return i18n.translate(key, {
-        doc: global.document,
-        defaultLang: 'ja',
-        params: params,
-        fallbackTable: I18N_FALLBACK
-      });
-    }
-    const lang = (global.document && global.document.documentElement && global.document.documentElement.lang === 'en') ? 'en' : 'ja';
-    let text = (I18N_FALLBACK[lang] && I18N_FALLBACK[lang][key]) || I18N_FALLBACK.ja[key] || key;
-    if (params) {
-      Object.keys(params).forEach((k) => { text = text.split('{' + k + '}').join(String(params[k])); });
-    }
-    return text;
+    const i18n = resolveI18n();
+    return i18n ? i18n.translate(key, { bridge, defaultLang: 'ja', params, fallbackTable: I18N_FALLBACK }) : key;
   }
 
   // What went wrong with a recording or its text. In Zen mode an ordinary message is not shown, but these are failures: the status bar is
