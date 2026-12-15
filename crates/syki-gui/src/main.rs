@@ -447,23 +447,6 @@ fn handle_ipc_envelope(
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_else(|| json!({}));
         let vision_obj = resolved.get("vision").and_then(|v| v.as_object());
-        let text_obj = resolved.get("text").and_then(|v| v.as_object());
-        let pick_str = |k: &str| -> String {
-            vision_obj
-                .and_then(|m| m.get(k))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    text_obj
-                        .and_then(|m| m.get(k))
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                })
-                .unwrap_or("")
-                .to_string()
-        };
         let prompt = vision_obj
             .and_then(|m| m.get("prompt"))
             .and_then(|v| v.as_str())
@@ -472,17 +455,7 @@ fn handle_ipc_envelope(
             .unwrap_or(
                 "Extract all visible text accurately from this image. Preserve layout as Markdown.",
             );
-        let cfg = syki_win::llm::LlmConfig {
-            provider: pick_str("provider"),
-            base_url: pick_str("baseUrl"),
-            model: pick_str("model"),
-            api_key: pick_str("apiKey"),
-            system_prompt: String::new(),
-            temperature: None,
-            max_tokens: None,
-            two_stage_json: None,
-            json_schema: None,
-        };
+        let cfg = resolve_ocr_llm_config(&resolved);
         let b64 = STANDARD.encode(&bytes);
         match syki_win::llm::query_vision_sync(prompt, &b64, mime, &cfg) {
             Ok(text) => IpcReply::ok(
@@ -732,6 +705,70 @@ fn main() {
     }
 }
 
+fn json_str_field(obj: Option<&serde_json::Map<String, serde_json::Value>>, key: &str) -> String {
+    obj.and_then(|m| m.get(key))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn resolve_ocr_llm_config(resolved: &serde_json::Value) -> syki_win::llm::LlmConfig {
+    let vision_obj = resolved.get("vision").and_then(|v| v.as_object());
+    let text_obj = resolved.get("text").and_then(|v| v.as_object());
+
+    let vision_provider = json_str_field(vision_obj, "provider");
+    let vision_base_url = json_str_field(vision_obj, "baseUrl");
+    let vision_model = json_str_field(vision_obj, "model");
+    let vision_api_key = json_str_field(vision_obj, "apiKey");
+
+    let text_provider = json_str_field(text_obj, "provider");
+    let text_base_url = json_str_field(text_obj, "baseUrl");
+    let text_model = json_str_field(text_obj, "model");
+    let text_api_key = json_str_field(text_obj, "apiKey");
+
+    let text_cfg = syki_win::llm::LlmConfig {
+        provider: text_provider.clone(),
+        base_url: text_base_url.clone(),
+        ..Default::default()
+    };
+
+    let mut cfg = syki_win::llm::LlmConfig {
+        provider: if !vision_provider.is_empty() {
+            vision_provider
+        } else {
+            text_provider
+        },
+        base_url: if !vision_base_url.is_empty() {
+            vision_base_url
+        } else {
+            text_base_url
+        },
+        model: if !vision_model.is_empty() {
+            vision_model
+        } else {
+            text_model
+        },
+        api_key: vision_api_key,
+        system_prompt: String::new(),
+        temperature: None,
+        max_tokens: None,
+        two_stage_json: None,
+        json_schema: None,
+    };
+
+    if cfg.api_key.is_empty() && !text_api_key.is_empty() {
+        let vision_host = syki_win::llm::normalize_api_host(&cfg.resolved_base_url());
+        let text_host = syki_win::llm::normalize_api_host(&text_cfg.resolved_base_url());
+        if vision_host.is_some() && vision_host == text_host {
+            cfg.api_key = text_api_key;
+        }
+    }
+
+    cfg
+}
+
 fn parse_startup_file_arg(args: &[String]) -> Option<PathBuf> {
     let mut after_double_dash = false;
     for raw in args.iter().skip(1) {
@@ -755,7 +792,8 @@ fn parse_startup_file_arg(args: &[String]) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_startup_file_arg;
+    use super::{parse_startup_file_arg, resolve_ocr_llm_config};
+    use serde_json::json;
     use std::path::PathBuf;
 
     #[test]
@@ -781,6 +819,102 @@ mod tests {
         assert_eq!(
             parse_startup_file_arg(&args),
             Some(PathBuf::from("-note.txt"))
+        );
+    }
+
+    #[test]
+    fn resolve_ocr_llm_config_blocks_cross_host_text_api_key_fallback() {
+        // Different hosts: vision points to local/custom endpoint, text holds OpenAI key.
+        let cross_host = json!({
+            "vision": {
+                "baseUrl": "http://127.0.0.1:1234/v1",
+                "model": "llava",
+                "apiKey": ""
+            },
+            "text": {
+                "baseUrl": "https://api.openai.com/v1",
+                "model": "gpt-4o-mini",
+                "apiKey": "sk-openai-secret"
+            }
+        });
+        let cfg = resolve_ocr_llm_config(&cross_host);
+        assert_eq!(cfg.base_url, "http://127.0.0.1:1234/v1");
+        assert!(cfg.api_key.is_empty());
+
+        // Spoofed URL containing text host must not borrow text.apiKey.
+        let spoofed = json!({
+            "vision": {
+                "baseUrl": "https://api.openai.com@evil.example/v1",
+                "apiKey": ""
+            },
+            "text": {
+                "baseUrl": "https://api.openai.com/v1",
+                "apiKey": "sk-openai-secret"
+            }
+        });
+        assert!(resolve_ocr_llm_config(&spoofed).api_key.is_empty());
+
+        // Malformed URLs on both slots must fail closed.
+        let malformed = json!({
+            "vision": { "baseUrl": "://bad", "apiKey": "" },
+            "text": { "baseUrl": "://bad", "apiKey": "sk-secret" }
+        });
+        assert!(resolve_ocr_llm_config(&malformed).api_key.is_empty());
+
+        // Different providers with blank baseUrl resolve to different official hosts -> no borrow.
+        let diff_providers = json!({
+            "vision": { "provider": "anthropic", "baseUrl": "", "apiKey": "" },
+            "text": { "provider": "openai", "baseUrl": "", "apiKey": "sk-openai-secret" }
+        });
+        assert!(resolve_ocr_llm_config(&diff_providers).api_key.is_empty());
+    }
+
+    #[test]
+    fn resolve_ocr_llm_config_allows_same_host_and_inherited_base_url_fallback() {
+        // Blank vision.baseUrl inherits text.baseUrl and borrows text.apiKey.
+        let inherited = json!({
+            "vision": { "baseUrl": "", "model": "gpt-4o", "apiKey": "" },
+            "text": {
+                "baseUrl": "https://openrouter.ai/api/v1",
+                "model": "gpt-4o-mini",
+                "apiKey": "sk-openrouter"
+            }
+        });
+        let cfg = resolve_ocr_llm_config(&inherited);
+        assert_eq!(cfg.base_url, "https://openrouter.ai/api/v1");
+        assert_eq!(cfg.api_key, "sk-openrouter");
+
+        // Matching normalized host (case + default port) borrows text.apiKey.
+        let same_host = json!({
+            "vision": {
+                "baseUrl": "https://API.OPENAI.COM:443/v1/",
+                "model": "gpt-4o",
+                "apiKey": ""
+            },
+            "text": {
+                "baseUrl": "https://api.openai.com/v1",
+                "apiKey": "sk-openai-secret"
+            }
+        });
+        assert_eq!(
+            resolve_ocr_llm_config(&same_host).api_key,
+            "sk-openai-secret"
+        );
+
+        // Explicit vision.apiKey is always preserved.
+        let explicit = json!({
+            "vision": {
+                "baseUrl": "http://127.0.0.1:1234/v1",
+                "apiKey": "local-vision-key"
+            },
+            "text": {
+                "baseUrl": "https://api.openai.com/v1",
+                "apiKey": "sk-openai-secret"
+            }
+        });
+        assert_eq!(
+            resolve_ocr_llm_config(&explicit).api_key,
+            "local-vision-key"
         );
     }
 }

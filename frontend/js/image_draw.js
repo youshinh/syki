@@ -139,15 +139,6 @@
     return copy;
   }
 
-  function cloneShapes(shapes) {
-    if (!Array.isArray(shapes)) return [];
-    const out = new Array(shapes.length);
-    for (let i = 0; i < shapes.length; i++) {
-      out[i] = cloneShape(shapes[i]);
-    }
-    return out;
-  }
-
   function normalizeShape(s) {
     if (!s || typeof s !== 'object') return null;
     const type = s.type;
@@ -548,6 +539,23 @@
     return { x1: startX, y1: startY, x2: end.x, y2: end.y };
   }
 
+  function mergeLoadedShapes(loadedShapes, localShapes) {
+    const loaded = Array.isArray(loadedShapes) ? loadedShapes : [];
+    const local = Array.isArray(localShapes) ? localShapes : [];
+    const localIds = new Set();
+    for (let i = 0; i < local.length; i++) {
+      if (local[i] && local[i].id) localIds.add(local[i].id);
+    }
+    const prefix = [];
+    for (let i = 0; i < loaded.length; i++) {
+      const s = loaded[i];
+      if (s && (!s.id || !localIds.has(s.id))) {
+        prefix.push(s);
+      }
+    }
+    return prefix.concat(local);
+  }
+
   function createHistory(initialShapes) {
     let stack = [Array.isArray(initialShapes) ? initialShapes.slice() : []];
     let idx = 0;
@@ -561,6 +569,10 @@
         } else {
           idx++;
         }
+      },
+      prependBase: function (baseShapes) {
+        if (!Array.isArray(baseShapes) || baseShapes.length === 0) return;
+        stack = stack.map(entry => mergeLoadedShapes(baseShapes, entry));
       },
       canUndo: function () { return idx > 0; },
       canRedo: function () { return idx < stack.length - 1; },
@@ -678,7 +690,8 @@
       '.img-draw-wbtn.active{border-color:var(--accent-color);background:var(--bg-btn-hover);color:var(--text-active);}',
       '.img-draw-btn:focus-visible,.img-draw-swatch:focus-visible,.img-draw-swatch.active:focus-visible,.img-draw-wbtn:focus-visible,.img-draw-color-input:focus-visible,.img-draw-svg:focus-visible{outline:2px solid var(--focus-ring);outline-offset:2px;}',
       '.img-draw-text-editor{position:absolute;z-index:6;min-width:90px;min-height:28px;padding:2px 4px;border:1.5px dashed var(--accent-color);border-radius:4px;background:rgb(var(--sheet-rgb) / 0.92);color:var(--text-main);font-family:"Segoe UI",system-ui,sans-serif;font-weight:600;line-height:1.25;resize:both;}',
-      '.img-draw-text-editor:focus-visible{outline:2px solid var(--focus-ring);outline-offset:1px;}'
+      '.img-draw-text-editor:focus-visible{outline:2px solid var(--focus-ring);outline-offset:1px;}',
+      '@media print{.img-draw-bar,.img-draw-hover,.img-draw-local-tooltip,.img-draw-text-editor,.img-draw-error,[data-selection-box],.img-draw-handle-hit,.img-draw-handle{display:none !important;}}'
     ].join('\n');
     document.head.appendChild(style);
   }
@@ -755,6 +768,7 @@
       stage.appendChild(hoverBar);
       wrap.appendChild(stage);
 
+      const hasLoader = canDraw && helpers && typeof helpers.loadImageDrawing === 'function';
       const state = {
         shapes: [],
         history: createHistory([]),
@@ -769,6 +783,11 @@
         pendingSave: false,
         saveSeq: 0,
         saveError: null,
+        loadStatus: hasLoader ? 'loading' : 'loaded',
+        loadError: null,
+        loadSeq: 0,
+        dirty: false,
+        editSeq: 0,
         errorEl: null,
         errorTextEl: null,
         errorReasonEl: null,
@@ -776,9 +795,16 @@
         commitTextEditor: null
       };
 
+      function markDirty() {
+        state.dirty = true;
+        state.editSeq++;
+      }
+
       function syncErrorUi() {
         if (!state.errorEl) return;
-        if (state.saveError === null) {
+        const isLoadError = state.loadError !== null;
+        const isSaveError = !isLoadError && state.saveError !== null;
+        if (!isLoadError && !isSaveError) {
           state.errorEl.hidden = true;
           state.errorEl.removeAttribute('title');
           if (state.errorReasonEl) {
@@ -788,15 +814,16 @@
           if (state.retryBtn) state.retryBtn.disabled = false;
           return;
         }
-        const reason = state.saveError;
+        const label = isLoadError ? t('imgDrawLoadFailed') : t('imgDrawSaveFailed');
+        const reason = isLoadError ? state.loadError : state.saveError;
         state.errorEl.hidden = false;
-        if (state.errorTextEl) state.errorTextEl.textContent = t('imgDrawSaveFailed');
+        if (state.errorTextEl) state.errorTextEl.textContent = label;
         if (state.errorReasonEl) {
           state.errorReasonEl.textContent = reason;
           state.errorReasonEl.hidden = !reason;
         }
-        state.errorEl.title = reason ? (t('imgDrawSaveFailed') + ': ' + reason) : t('imgDrawSaveFailed');
-        if (state.retryBtn) state.retryBtn.disabled = false;
+        state.errorEl.title = reason ? (label + ': ' + reason) : label;
+        if (state.retryBtn) state.retryBtn.disabled = isLoadError && state.loadStatus === 'loading';
       }
 
       function setSaveError(reason) {
@@ -812,6 +839,19 @@
         syncErrorUi();
       }
 
+      function setLoadError(reason) {
+        state.loadError = reason || '';
+        syncErrorUi();
+        if (helpers && typeof helpers.showToast === 'function') {
+          helpers.showToast(reason ? (t('imgDrawLoadFailed') + ': ' + reason) : t('imgDrawLoadFailed'));
+        }
+      }
+
+      function clearLoadError() {
+        state.loadError = null;
+        syncErrorUi();
+      }
+
       function focusEl(el) {
         if (!el || typeof el.focus !== 'function') return;
         try {
@@ -819,10 +859,6 @@
         } catch (_) {
           el.focus();
         }
-      }
-
-      function focusWrap() {
-        focusEl(wrap);
       }
 
       function focusSvg() {
@@ -850,6 +886,7 @@
         if (JSON.stringify(cur) === JSON.stringify(next)) return false;
         state.shapes[idx] = next;
         state.history.push(state.shapes);
+        markDirty();
         renderSvg();
         updateToolbarState();
         scheduleSave(false);
@@ -872,9 +909,24 @@
       function scheduleSave(immediate) {
         if (!canDraw || !helpers || typeof helpers.saveImageDrawing !== 'function') return null;
         if (state.saveTimer) { clearTimeout(state.saveTimer); state.saveTimer = null; }
+        if (state.loadStatus === 'failed') {
+          if (state.dirty) state.pendingSave = true;
+          return null;
+        }
+        if (state.loadStatus === 'loading') {
+          if (!immediate) {
+            state.pendingSave = true;
+            return null;
+          }
+          if (state.shapes.length === 0) {
+            state.pendingSave = false;
+            return null;
+          }
+        }
         const run = () => {
           state.pendingSave = false;
           const seq = ++state.saveSeq;
+          const saveEditSeq = state.editSeq;
           const d = naturalDims();
           const json = serializeDrawing({ width: d.w, height: d.h, shapes: state.shapes });
           if (state.retryBtn && state.saveError !== null) state.retryBtn.disabled = true;
@@ -889,6 +941,9 @@
             if (ok === false) {
               setSaveError('');
               return false;
+            }
+            if (state.editSeq === saveEditSeq) {
+              state.dirty = false;
             }
             clearSaveError();
             return ok;
@@ -1223,6 +1278,7 @@
                   style: 'cursor:pointer'
                 });
                 const hEl = svgEl('circle', {
+                  class: 'img-draw-handle',
                   r: 5,
                   fill: 'var(--sheet)', stroke: 'var(--accent-color)', 'stroke-width': 2,
                   'pointer-events': 'none'
@@ -1467,6 +1523,7 @@
             state.history.push(state.shapes);
             changed = true;
           }
+          if (changed) markDirty();
           renderSvg();
           updateToolbarState();
           const savePromise = changed ? scheduleSave(!!(opts && opts.immediate)) : null;
@@ -1669,14 +1726,18 @@
         actGroup.setAttribute('role', 'group');
         actGroup.setAttribute('aria-label', t('imgDrawActions'));
         const btnUndo = mkActionBtn('undo', 'imgDrawUndo', () => {
+          if (!state.history.canUndo()) return;
           state.shapes = state.history.undo();
           state.selectedId = null;
+          markDirty();
           renderSvg(); updateToolbarState(); scheduleSave(false);
           if (btnUndo.disabled || !shouldHandleEditKeyDown(wrap, document.activeElement)) focusSvg();
         });
         const btnRedo = mkActionBtn('redo', 'imgDrawRedo', () => {
+          if (!state.history.canRedo()) return;
           state.shapes = state.history.redo();
           state.selectedId = null;
+          markDirty();
           renderSvg(); updateToolbarState(); scheduleSave(false);
           if (btnRedo.disabled || !shouldHandleEditKeyDown(wrap, document.activeElement)) focusSvg();
         });
@@ -1685,6 +1746,7 @@
           state.shapes = state.shapes.filter(s => s.id !== state.selectedId);
           state.selectedId = null;
           state.history.push(state.shapes);
+          markDirty();
           renderSvg(); updateToolbarState(); scheduleSave(false);
           if (btnDel.disabled || !shouldHandleEditKeyDown(wrap, document.activeElement)) focusSvg();
         });
@@ -1722,7 +1784,11 @@
         retryBtn.className = 'img-draw-retry-btn';
         retryBtn.textContent = t('imgDrawRetry');
         retryBtn.addEventListener('click', () => {
-          scheduleSave(true);
+          if (state.loadStatus === 'failed' || state.loadError !== null) {
+            loadDrawing();
+          } else {
+            scheduleSave(true);
+          }
         });
         errorEl.appendChild(errorTextEl);
         errorEl.appendChild(errorReasonEl);
@@ -1768,6 +1834,7 @@
               Object.assign(updated, patch);
               state.shapes[idx] = updated;
               state.history.push(state.shapes);
+              markDirty();
               renderSvg();
               scheduleSave(false);
             }
@@ -1894,6 +1961,7 @@
               state.shapes.push(created);
               state.selectedId = created.id;
               state.history.push(state.shapes);
+              markDirty();
               renderSvg();
               updateToolbarState();
               scheduleSave(false);
@@ -1924,6 +1992,7 @@
           state.shapes = state.shapes.filter(s => s.id !== state.selectedId);
           state.selectedId = null;
           state.history.push(state.shapes);
+          markDirty();
           renderSvg();
           updateToolbarState();
           scheduleSave(false);
@@ -1936,6 +2005,7 @@
           if (state.history.canUndo()) {
             state.shapes = state.history.undo();
             state.selectedId = null;
+            markDirty();
             renderSvg();
             updateToolbarState();
             scheduleSave(false);
@@ -1948,6 +2018,7 @@
           if (state.history.canRedo()) {
             state.shapes = state.history.redo();
             state.selectedId = null;
+            markDirty();
             renderSvg();
             updateToolbarState();
             scheduleSave(false);
@@ -1986,6 +2057,7 @@
             state.shapes.push(dup);
             state.selectedId = dup.id;
             state.history.push(state.shapes);
+            markDirty();
             renderSvg();
             updateToolbarState();
             scheduleSave(false);
@@ -2018,6 +2090,7 @@
             if (idx !== -1) {
               state.shapes[idx] = moveShape(state.shapes[idx], dx, dy);
               state.history.push(state.shapes);
+              markDirty();
               renderSvg();
               scheduleSave(false);
             }
@@ -2053,7 +2126,9 @@
         state.errorReasonEl = null;
         state.retryBtn = null;
         renderSvg();
-        if (!committed) scheduleSave(true);
+        if (!committed && (state.dirty || state.pendingSave || state.saveTimer)) {
+          scheduleSave(true);
+        }
         if (shouldRestoreFocus) focusEl(btnDraw);
       }
 
@@ -2074,6 +2149,7 @@
         state.shapes = state.shapes.filter(s => s.id !== state.selectedId);
         state.selectedId = null;
         state.history.push(state.shapes);
+        markDirty();
         renderSvg();
         updateToolbarState();
         scheduleSave(false);
@@ -2101,6 +2177,7 @@
         state.shapes.push(pasted);
         state.selectedId = pasted.id;
         state.history.push(state.shapes);
+        markDirty();
         renderSvg();
         updateToolbarState();
         scheduleSave(false);
@@ -2239,7 +2316,7 @@
       }
 
       function finalizeDrag(e) {
-        if (!drag) return;
+        if (!drag) return false;
         if (e && e.pointerId !== undefined) {
           try { svg.releasePointerCapture(e.pointerId); } catch (_) {}
         }
@@ -2247,7 +2324,7 @@
         flushPendingDragFrame();
         const activeDrag = drag;
         drag = null;
-        if (!activeDrag) return;
+        if (!activeDrag) return false;
         const idx = resolveDragShapeIndex(activeDrag);
         if (idx !== -1 && activeDrag.mode === 'create') {
           const s = state.shapes[idx];
@@ -2255,15 +2332,26 @@
           if (b.w < 3 && b.h < 3 && (!s.points || s.points.length < 2)) {
             state.shapes.splice(idx, 1);
             state.selectedId = null;
+            return false;
           } else {
             state.history.push(state.shapes);
+            markDirty();
+            return true;
           }
         } else if (idx !== -1 && activeDrag.mode === 'move') {
-          state.shapes[idx] = moveShape(activeDrag.orig, activeDrag.dx, activeDrag.dy);
-          state.history.push(state.shapes);
+          if (activeDrag.dx !== 0 || activeDrag.dy !== 0 || activeDrag.duplicated) {
+            state.shapes[idx] = moveShape(activeDrag.orig, activeDrag.dx, activeDrag.dy);
+            state.history.push(state.shapes);
+            markDirty();
+            return true;
+          }
+          return false;
         } else if (idx !== -1 && activeDrag.mode === 'resize') {
           state.history.push(state.shapes);
+          markDirty();
+          return true;
         }
+        return false;
       }
 
       svg.addEventListener('pointerdown', (e) => {
@@ -2289,12 +2377,14 @@
           for (let i = state.shapes.length - 1; i >= 0; i--) {
             if (hitTestShape(state.shapes[i], pt.x, pt.y, 8)) { hit = state.shapes[i]; hitIdx = i; break; }
           }
+          let duplicated = false;
           if (hit && e.altKey) {
             const dup = cloneShape(hit);
             dup.id = nextId();
             state.shapes.push(dup);
             hit = dup;
             hitIdx = state.shapes.length - 1;
+            duplicated = true;
           }
           state.selectedId = hit ? hit.id : null;
           if (hit) {
@@ -2310,6 +2400,7 @@
               orig: cloneShape(hit),
               dx: 0,
               dy: 0,
+              duplicated: duplicated,
               pendingMove: null
             };
             svg.setPointerCapture(e.pointerId);
@@ -2388,18 +2479,18 @@
 
       svg.addEventListener('pointerup', (e) => {
         if (!drag) return;
-        finalizeDrag(e);
+        const mutated = finalizeDrag(e);
         renderSvg();
         updateToolbarState();
-        scheduleSave(false);
+        if (mutated) scheduleSave(false);
       });
 
       svg.addEventListener('pointercancel', (e) => {
         if (!drag) return;
-        finalizeDrag(e);
+        const mutated = finalizeDrag(e);
         renderSvg();
         updateToolbarState();
-        scheduleSave(false);
+        if (mutated) scheduleSave(false);
       });
 
       svg.addEventListener('dblclick', (e) => {
@@ -2421,16 +2512,53 @@
       if (img.complete) syncViewBox();
       else img.addEventListener('load', syncViewBox, { once: true });
 
-      if (canDraw && helpers && typeof helpers.loadImageDrawing === 'function') {
-        Promise.resolve(helpers.loadImageDrawing(localPath, originNoteDir)).then((jsonStr) => {
-          if (!jsonStr) return;
-          const parsed = parseDrawing(jsonStr);
+      function loadDrawing() {
+        if (!canDraw || !helpers || typeof helpers.loadImageDrawing !== 'function') {
+          state.loadStatus = 'loaded';
+          clearLoadError();
+          return Promise.resolve(true);
+        }
+        const seq = ++state.loadSeq;
+        state.loadStatus = 'loading';
+        if (state.retryBtn && state.loadError !== null) state.retryBtn.disabled = true;
+        let p;
+        try {
+          p = Promise.resolve(helpers.loadImageDrawing(localPath, originNoteDir));
+        } catch (syncErr) {
+          p = Promise.reject(syncErr);
+        }
+        return p.then((jsonStr) => {
+          if (seq !== state.loadSeq || wrap.isConnected === false) return false;
+          state.loadStatus = 'loaded';
+          clearLoadError();
+          const parsed = jsonStr ? parseDrawing(jsonStr) : { shapes: [] };
+          let mergedWithLocal = false;
           if (parsed.shapes.length > 0) {
-            state.shapes = parsed.shapes;
-            state.history = createHistory(parsed.shapes);
+            if (state.dirty || state.shapes.length > 0) {
+              state.shapes = mergeLoadedShapes(parsed.shapes, state.shapes);
+              state.history.prependBase(parsed.shapes);
+              mergedWithLocal = true;
+            } else {
+              state.shapes = parsed.shapes;
+              state.history = createHistory(parsed.shapes);
+            }
             renderSvg();
+            updateToolbarState();
           }
-        }).catch(() => {});
+          if (!drag && (state.pendingSave || mergedWithLocal)) {
+            scheduleSave(true);
+          }
+          return true;
+        }).catch((err) => {
+          if (seq !== state.loadSeq || wrap.isConnected === false) return false;
+          state.loadStatus = 'failed';
+          setLoadError(extractSaveErrorReason(err));
+          return false;
+        });
+      }
+
+      if (hasLoader) {
+        loadDrawing();
       }
     });
   }
@@ -2490,6 +2618,26 @@
     return promises.length > 0 ? Promise.all(promises) : Promise.resolve([]);
   }
 
+  function isNodeWithinRoot(node, root) {
+    if (!node || !root) return false;
+    if (node === root) return true;
+    if (typeof root.contains === 'function') return root.contains(node);
+    let cur = node.parentNode;
+    while (cur) {
+      if (cur === root) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+
+  function exitActiveSession(root) {
+    if (!activeEditSession || typeof activeEditSession.exit !== 'function') return false;
+    if (root && !isNodeWithinRoot(activeEditSession.wrap, root)) return false;
+    const exit = activeEditSession.exit;
+    exit();
+    return true;
+  }
+
   const api = {
     isPersistableLocalImagePath: isPersistableLocalImagePath,
     computeBlockArrowPoints: computeBlockArrowPoints,
@@ -2509,6 +2657,7 @@
     renderShapesToCanvas: renderShapesToCanvas,
     shouldHandleEditKeyDown: shouldHandleEditKeyDown,
     enhancePreviewImages: enhancePreviewImages,
+    exitActiveSession: exitActiveSession,
     flushActiveDrawings: flushActiveDrawings,
     _getActiveControllerCount: function () { return activeControllers.size; }
   };

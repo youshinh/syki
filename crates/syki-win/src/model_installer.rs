@@ -16,6 +16,15 @@ use crate::rpc_dispatch::EventSender;
 /// Sentinel error string returned by verified and streaming downloaders when canceled.
 pub const CANCELED_SENTINEL: &str = "__CANCELED__";
 
+/// Shared `llama-server.exe` runtime archive metadata used by managed local AI installers.
+pub const LLAMA_RUNTIME_FILE: &str = "llama-server.exe";
+pub const LLAMA_RUNTIME_URL: &str =
+    "https://github.com/ggml-org/llama.cpp/releases/download/b12818/llama-b12818-bin-win-cpu-x64.zip";
+pub const LLAMA_RUNTIME_SHA256: &str =
+    "cc1e850be7b46be0e1e425c7c6df7eb2608970748862fd120611a1cd263e9d94";
+pub const LLAMA_RUNTIME_SIZE: u64 = 25_368_893;
+pub const LLAMA_RUNTIME_PATTERNS: &[&str] = &["llama-server.exe", "*.dll", "LICENSE*"];
+
 /// Shared atomic installation state for a single offline AI installer module.
 pub struct InstallState {
     in_progress: AtomicBool,
@@ -101,6 +110,17 @@ pub struct VerifiedZipStep<'a> {
     pub patterns: &'a [&'a str],
 }
 
+/// Parameters for downloading, extracting, and verifying the shared `llama-server.exe` runtime.
+pub struct LlamaRuntimeStep<'a> {
+    pub done: u64,
+    pub total: u64,
+    pub error_total: u64,
+    pub use_stream_total: bool,
+    pub label: &'a str,
+    pub user_agent: &'a str,
+    pub error_prefix: &'a str,
+}
+
 /// Parameters for downloading a SHA-256 verified file and swapping it into place.
 pub struct VerifiedFileStep<'a> {
     pub stage: &'a str,
@@ -169,32 +189,60 @@ impl InstallContext {
         }
     }
 
-    /// Emits initial progress, downloads/extracts a verified ZIP archive, and dispatches
-    /// `"canceled"` or `"error"` events on failure. Returns `true` on success.
-    pub fn run_verified_zip_step<F>(
+    /// Downloads, extracts, and verifies the shared `llama-server.exe` runtime archive,
+    /// emitting progress, `"canceled"`, and `"error"` events on the `"runtime"` stage.
+    /// Returns `true` only when extraction succeeds and `llama-server.exe` is present.
+    pub fn run_llama_runtime_step(&self, step: &LlamaRuntimeStep<'_>) -> bool {
+        self.run_llama_runtime_step_with_zip(
+            step,
+            &VerifiedZipStep {
+                url: LLAMA_RUNTIME_URL,
+                expected_sha256: LLAMA_RUNTIME_SHA256,
+                expected_size: LLAMA_RUNTIME_SIZE,
+                user_agent: step.user_agent,
+                patterns: LLAMA_RUNTIME_PATTERNS,
+            },
+        )
+    }
+
+    fn run_llama_runtime_step_with_zip(
         &self,
-        stage: &str,
-        done: u64,
-        total: u64,
-        label: &str,
-        step: &VerifiedZipStep<'_>,
-        on_progress: F,
-    ) -> bool
-    where
-        F: FnMut(u64, u64),
-    {
-        self.emit(stage, "progress", done, total, label);
-        match self.download_verified_zip(step, on_progress) {
-            Ok(()) => true,
+        step: &LlamaRuntimeStep<'_>,
+        zip: &VerifiedZipStep<'_>,
+    ) -> bool {
+        self.emit("runtime", "progress", step.done, step.total, step.label);
+        match self.download_verified_zip(zip, |d, t| {
+            let total = if step.use_stream_total && t > 0 {
+                t
+            } else {
+                step.total
+            };
+            self.emit("runtime", "progress", step.done + d, total, step.label);
+        }) {
+            Ok(()) => {}
             Err(StepError::Canceled) => {
-                self.emit(stage, "canceled", done, total, "");
-                false
+                self.emit("runtime", "canceled", step.done, step.total, "");
+                return false;
             }
             Err(StepError::Failed(e)) => {
-                self.emit(stage, "error", done, total, &e);
-                false
+                let msg = if step.error_prefix.is_empty() {
+                    e
+                } else {
+                    format!("{}{e}", step.error_prefix)
+                };
+                self.emit("runtime", "error", step.done, step.error_total, &msg);
+                return false;
             }
         }
+        if !self.dir.join(LLAMA_RUNTIME_FILE).is_file() {
+            let msg = format!(
+                "{}{LLAMA_RUNTIME_FILE} not found in runtime archive",
+                step.error_prefix
+            );
+            self.emit("runtime", "error", step.done, step.error_total, &msg);
+            return false;
+        }
+        true
     }
 
     /// Emits initial progress, downloads a SHA-256 verified file into `step.tmp_path`,
@@ -611,6 +659,336 @@ mod tests {
         assert_eq!(last.payload["done"], expected_size);
         assert_eq!(last.payload["total"], expected_size);
         assert_eq!(last.payload["message"], "");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn make_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut body = Vec::new();
+        let mut cd = Vec::new();
+        for (name, data) in entries {
+            let off = body.len() as u32;
+            let nb = name.as_bytes();
+            body.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
+            body.extend_from_slice(&20u16.to_le_bytes());
+            body.extend_from_slice(&0u16.to_le_bytes());
+            body.extend_from_slice(&0u16.to_le_bytes());
+            body.extend_from_slice(&0u32.to_le_bytes());
+            body.extend_from_slice(&0u32.to_le_bytes());
+            body.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            body.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            body.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+            body.extend_from_slice(&0u16.to_le_bytes());
+            body.extend_from_slice(nb);
+            body.extend_from_slice(data);
+
+            cd.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            cd.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&off.to_le_bytes());
+            cd.extend_from_slice(nb);
+        }
+        let cd_off = body.len() as u32;
+        let cd_size = cd.len() as u32;
+        body.extend_from_slice(&cd);
+        body.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+        body.extend_from_slice(&0u16.to_le_bytes());
+        body.extend_from_slice(&0u16.to_le_bytes());
+        body.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        body.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        body.extend_from_slice(&cd_size.to_le_bytes());
+        body.extend_from_slice(&cd_off.to_le_bytes());
+        body.extend_from_slice(&0u16.to_le_bytes());
+        body
+    }
+
+    fn serve_once(payload: Vec<u8>) -> (String, JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut req_buf = [0u8; 1024];
+                let _ = stream.read(&mut req_buf);
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&payload);
+                let _ = stream.flush();
+            }
+        });
+        (format!("http://127.0.0.1:{port}/runtime.zip"), handle)
+    }
+
+    #[test]
+    fn llama_runtime_step_extracts_verified_archive_and_emits_progress() {
+        static STATE: InstallState = InstallState::new();
+        let dir = temp_test_dir("llama-ok");
+        let zip_bytes = make_stored_zip(&[
+            ("llama-server.exe", b"fake-llama-server"),
+            ("ggml.dll", b"fake-ggml-dll"),
+            ("LICENSE", b"MIT"),
+            ("ignored.txt", b"should-not-extract"),
+        ]);
+        let zip_sha = sha256_hex(&zip_bytes);
+        let zip_size = zip_bytes.len() as u64;
+        let grand_total = zip_size + 1000;
+        let (url, server) = serve_once(zip_bytes);
+
+        let (events, sender) = capture_sender();
+        let handle = spawn_install(
+            &STATE,
+            "ghost:install",
+            "busy",
+            "req-llama-ok".to_string(),
+            sender,
+            dir.clone(),
+            move |ctx| {
+                let ok = ctx.run_llama_runtime_step_with_zip(
+                    &LlamaRuntimeStep {
+                        done: 100,
+                        total: grand_total,
+                        error_total: grand_total,
+                        use_stream_total: false,
+                        label: "llama-server",
+                        user_agent: "syki-test/1.0",
+                        error_prefix: "",
+                    },
+                    &VerifiedZipStep {
+                        url: &url,
+                        expected_sha256: &zip_sha,
+                        expected_size: zip_size,
+                        user_agent: "syki-test/1.0",
+                        patterns: LLAMA_RUNTIME_PATTERNS,
+                    },
+                );
+                assert!(ok);
+            },
+        )
+        .expect("worker should spawn");
+
+        handle.join().unwrap();
+        let _ = server.join();
+
+        assert_eq!(
+            std::fs::read(dir.join(LLAMA_RUNTIME_FILE)).unwrap(),
+            b"fake-llama-server"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("ggml.dll")).unwrap(),
+            b"fake-ggml-dll"
+        );
+        assert_eq!(std::fs::read(dir.join("LICENSE")).unwrap(), b"MIT");
+        assert!(!dir.join("ignored.txt").exists());
+
+        let evs = events.lock().unwrap();
+        assert!(evs.len() >= 2, "expected initial and final progress events");
+        assert_eq!(evs[0].topic, "ghost:install");
+        assert_eq!(evs[0].payload["stage"], "runtime");
+        assert_eq!(evs[0].payload["state"], "progress");
+        assert_eq!(evs[0].payload["done"], 100);
+        assert_eq!(evs[0].payload["total"], grand_total);
+        assert_eq!(evs[0].payload["message"], "llama-server");
+
+        let last = evs.last().unwrap();
+        assert_eq!(last.payload["stage"], "runtime");
+        assert_eq!(last.payload["state"], "progress");
+        assert_eq!(last.payload["done"], 100 + zip_size);
+        assert_eq!(last.payload["total"], grand_total);
+        assert_eq!(last.payload["message"], "llama-server");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn llama_runtime_step_emits_canceled_with_empty_message_when_cancel_flag_set() {
+        static STATE: InstallState = InstallState::new();
+        let dir = temp_test_dir("llama-cancel");
+        let zip_sha = sha256_hex(b"unused");
+
+        let (events, sender) = capture_sender();
+        let handle = spawn_install(
+            &STATE,
+            "decision:install",
+            "busy",
+            "req-llama-cancel".to_string(),
+            sender,
+            dir.clone(),
+            move |ctx| {
+                ctx.cancel_flag().store(true, Ordering::Release);
+                let ok = ctx.run_llama_runtime_step_with_zip(
+                    &LlamaRuntimeStep {
+                        done: 0,
+                        total: 5000,
+                        error_total: 5000,
+                        use_stream_total: false,
+                        label: "llama-server",
+                        user_agent: "syki-test/1.0",
+                        error_prefix: "",
+                    },
+                    &VerifiedZipStep {
+                        url: "http://127.0.0.1:1/unreachable.zip",
+                        expected_sha256: &zip_sha,
+                        expected_size: 5000,
+                        user_agent: "syki-test/1.0",
+                        patterns: LLAMA_RUNTIME_PATTERNS,
+                    },
+                );
+                assert!(!ok);
+            },
+        )
+        .expect("worker should spawn");
+
+        handle.join().unwrap();
+        assert!(!dir.join(LLAMA_RUNTIME_FILE).exists());
+
+        let evs = events.lock().unwrap();
+        let last = evs.last().expect("should emit canceled event");
+        assert_eq!(last.topic, "decision:install");
+        assert_eq!(last.payload["stage"], "runtime");
+        assert_eq!(last.payload["state"], "canceled");
+        assert_eq!(last.payload["done"], 0);
+        assert_eq!(last.payload["total"], 5000);
+        assert_eq!(last.payload["message"], "");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn llama_runtime_step_applies_custom_error_prefix_and_zero_error_total() {
+        static STATE: InstallState = InstallState::new();
+        let dir = temp_test_dir("llama-error-prefix");
+        let payload = b"corrupted-runtime-zip".to_vec();
+        let wrong_sha = sha256_hex(b"expected-something-else");
+        let payload_size = payload.len() as u64;
+        let (url, server) = serve_once(payload);
+
+        let (events, sender) = capture_sender();
+        let handle = spawn_install(
+            &STATE,
+            "lite:install",
+            "busy",
+            "req-llama-err".to_string(),
+            sender,
+            dir.clone(),
+            move |ctx| {
+                let ok = ctx.run_llama_runtime_step_with_zip(
+                    &LlamaRuntimeStep {
+                        done: 0,
+                        total: payload_size,
+                        error_total: 0,
+                        use_stream_total: true,
+                        label: "llama-server.exe",
+                        user_agent: "syki-lite-installer/1.0",
+                        error_prefix: "llama-server 取得失敗: ",
+                    },
+                    &VerifiedZipStep {
+                        url: &url,
+                        expected_sha256: &wrong_sha,
+                        expected_size: payload_size,
+                        user_agent: "syki-lite-installer/1.0",
+                        patterns: LLAMA_RUNTIME_PATTERNS,
+                    },
+                );
+                assert!(!ok);
+            },
+        )
+        .expect("worker should spawn");
+
+        handle.join().unwrap();
+        let _ = server.join();
+
+        let evs = events.lock().unwrap();
+        let last = evs.last().expect("should emit error event");
+        assert_eq!(last.topic, "lite:install");
+        assert_eq!(last.payload["stage"], "runtime");
+        assert_eq!(last.payload["state"], "error");
+        assert_eq!(last.payload["done"], 0);
+        assert_eq!(last.payload["total"], 0);
+        let msg = last.payload["message"].as_str().unwrap();
+        assert!(
+            msg.starts_with("llama-server 取得失敗: "),
+            "expected custom prefix, got: {msg}"
+        );
+        assert!(
+            msg.contains("SHA-256 verification failed"),
+            "expected SHA-256 detail, got: {msg}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn llama_runtime_step_fails_when_verified_archive_omits_binary() {
+        static STATE: InstallState = InstallState::new();
+        let dir = temp_test_dir("llama-missing-bin");
+        let zip_bytes = make_stored_zip(&[("ggml.dll", b"dll-only"), ("LICENSE", b"MIT")]);
+        let zip_sha = sha256_hex(&zip_bytes);
+        let zip_size = zip_bytes.len() as u64;
+        let (url, server) = serve_once(zip_bytes);
+
+        let (events, sender) = capture_sender();
+        let handle = spawn_install(
+            &STATE,
+            "lite:install",
+            "busy",
+            "req-llama-missing".to_string(),
+            sender,
+            dir.clone(),
+            move |ctx| {
+                let ok = ctx.run_llama_runtime_step_with_zip(
+                    &LlamaRuntimeStep {
+                        done: 0,
+                        total: zip_size,
+                        error_total: 0,
+                        use_stream_total: true,
+                        label: "llama-server.exe",
+                        user_agent: "syki-lite-installer/1.0",
+                        error_prefix: "llama-server 取得失敗: ",
+                    },
+                    &VerifiedZipStep {
+                        url: &url,
+                        expected_sha256: &zip_sha,
+                        expected_size: zip_size,
+                        user_agent: "syki-lite-installer/1.0",
+                        patterns: LLAMA_RUNTIME_PATTERNS,
+                    },
+                );
+                assert!(!ok);
+            },
+        )
+        .expect("worker should spawn");
+
+        handle.join().unwrap();
+        let _ = server.join();
+
+        assert!(dir.join("ggml.dll").is_file());
+        assert!(!dir.join(LLAMA_RUNTIME_FILE).exists());
+
+        let evs = events.lock().unwrap();
+        let last = evs.last().expect("should emit error event");
+        assert_eq!(last.topic, "lite:install");
+        assert_eq!(last.payload["stage"], "runtime");
+        assert_eq!(last.payload["state"], "error");
+        assert_eq!(last.payload["done"], 0);
+        assert_eq!(last.payload["total"], 0);
+        assert_eq!(
+            last.payload["message"],
+            "llama-server 取得失敗: llama-server.exe not found in runtime archive"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

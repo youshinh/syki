@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use syki_core::rpc::RpcEvent;
 use syki_core::storage::atomic::write_atomic_bytes;
 
+use crate::llm::normalize_api_host;
 use crate::rpc_dispatch::EventSender;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -358,43 +359,79 @@ fn runtime_for_model(model_id: &str, cfg: &Value) -> CatalogPart {
     }
 }
 
-fn validate_custom_model_url(raw_url: &str) -> Result<(String, String), String> {
+fn validate_custom_model_url_with_code(
+    raw_url: &str,
+) -> Result<(String, String), (&'static str, String)> {
     let url = raw_url.trim();
     if url.is_empty() {
-        return Err("カスタムモデルの URL が空です".to_string());
+        return Err((
+            "custom_url_empty",
+            "カスタムモデルの URL が空です".to_string(),
+        ));
     }
     if url.chars().any(|c| c.is_control()) {
-        return Err("カスタムモデルの URL に不正な文字が含まれています".to_string());
+        return Err((
+            "custom_url_invalid_chars",
+            "カスタムモデルの URL に不正な文字が含まれています".to_string(),
+        ));
     }
     if !url.starts_with("https://") {
-        return Err("カスタムモデルの URL は https:// のみ指定できます".to_string());
+        return Err((
+            "custom_url_https_only",
+            "カスタムモデルの URL は https:// のみ指定できます".to_string(),
+        ));
     }
     let without_query_or_frag = url.split(['?', '#']).next().unwrap_or(url);
     let after_scheme = &without_query_or_frag["https://".len()..];
     let Some((host, path)) = after_scheme.split_once('/') else {
-        return Err("カスタムモデルの URL にファイル名が含まれていません".to_string());
+        return Err((
+            "custom_url_missing_filename",
+            "カスタムモデルの URL にファイル名が含まれていません".to_string(),
+        ));
     };
     if host.is_empty() || host.contains(char::is_whitespace) || host.contains('\\') {
-        return Err("カスタムモデルの URL のホスト名が不正です".to_string());
+        return Err((
+            "custom_url_invalid_host",
+            "カスタムモデルの URL のホスト名が不正です".to_string(),
+        ));
     }
     if path.is_empty()
         || path.contains('\\')
         || path.contains('\0')
         || path.split('/').any(|seg| seg == "..")
     {
-        return Err("カスタムモデルの URL パスが安全ではありません".to_string());
+        return Err((
+            "custom_url_unsafe_path",
+            "カスタムモデルの URL パスが安全ではありません".to_string(),
+        ));
     }
     let base = path
         .rsplit('/')
         .next()
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| "カスタムモデルの URL にファイル名が含まれていません".to_string())?;
-    validate_safe_filename(base)
-        .map_err(|_| format!("カスタムモデルのファイル名が安全ではありません: {base}"))?;
+        .ok_or_else(|| {
+            (
+                "custom_url_missing_filename",
+                "カスタムモデルの URL にファイル名が含まれていません".to_string(),
+            )
+        })?;
+    validate_safe_filename(base).map_err(|_| {
+        (
+            "custom_url_unsafe_filename",
+            format!("カスタムモデルのファイル名が安全ではありません: {base}"),
+        )
+    })?;
     if base.to_ascii_lowercase().ends_with(".tar.bz2") {
-        return Err("カスタムモデル URL では .tar.bz2 アーカイブを使用できません".to_string());
+        return Err((
+            "custom_url_unsupported_archive",
+            "カスタムモデル URL では .tar.bz2 アーカイブを使用できません".to_string(),
+        ));
     }
     Ok((url.to_string(), base.to_string()))
+}
+
+fn validate_custom_model_url(raw_url: &str) -> Result<(String, String), String> {
+    validate_custom_model_url_with_code(raw_url).map_err(|(_, msg)| msg)
 }
 
 fn validate_speech_entry_rel(entry: &str, allow_subdir: bool) -> Result<Vec<&str>, String> {
@@ -594,7 +631,7 @@ pub fn get_speech_status(data_dir: &Path, voice_config_json: &str) -> Value {
         false
     };
 
-    let custom_url_err = if mid == "custom-url" {
+    let custom_url_err: Option<(&'static str, String)> = if mid == "custom-url" {
         let raw_url = cfg
             .pointer("/whisper/customUrl")
             .and_then(|v| v.as_str())
@@ -603,13 +640,16 @@ pub fn get_speech_status(data_dir: &Path, voice_config_json: &str) -> Value {
         if raw_url.is_empty() {
             None
         } else {
-            validate_custom_model_url(raw_url).err()
+            validate_custom_model_url_with_code(raw_url).err()
         }
     } else {
         None
     };
 
-    let custom_sha_err = if mid == "custom-url" && !model_installed && custom_url_err.is_none() {
+    let custom_sha_err: Option<(&'static str, String)> = if mid == "custom-url"
+        && !model_installed
+        && custom_url_err.is_none()
+    {
         let raw_url = cfg
             .pointer("/whisper/customUrl")
             .and_then(|v| v.as_str())
@@ -621,7 +661,11 @@ pub fn get_speech_status(data_dir: &Path, voice_config_json: &str) -> Value {
             .unwrap_or("")
             .trim();
         if !raw_url.is_empty() && crate::verified_download::validate_sha256_hex(raw_sha).is_err() {
-            Some("カスタムモデルのダウンロードには 64 文字の 16 進数 SHA-256 ダイジェストが必要です。".to_string())
+            Some((
+                    "custom_sha256_invalid",
+                    "カスタムモデルのダウンロードには 64 文字の 16 進数 SHA-256 ダイジェストが必要です。"
+                        .to_string(),
+                ))
         } else {
             None
         }
@@ -629,17 +673,23 @@ pub fn get_speech_status(data_dir: &Path, voice_config_json: &str) -> Value {
         None
     };
 
-    let reason = if rt_installed && model_installed {
-        String::new()
-    } else if let Some(err) = custom_url_err {
-        err
-    } else if let Some(err) = custom_sha_err {
-        err
+    let (reason_code, reason) = if rt_installed && model_installed {
+        ("", String::new())
+    } else if let Some((code, err)) = custom_url_err {
+        (code, err)
+    } else if let Some((code, err)) = custom_sha_err {
+        (code, err)
     } else if !model_installed {
-        "ローカル音声認識モデルが未ダウンロードです。下のボタンからダウンロードしてください。"
-            .to_string()
+        (
+            "model_missing",
+            "ローカル音声認識モデルが未ダウンロードです。下のボタンからダウンロードしてください。"
+                .to_string(),
+        )
     } else {
-        "音声認識を実行するプログラム（実行ファイル）が未ダウンロードです。".to_string()
+        (
+            "runtime_missing",
+            "音声認識を実行するプログラム（実行ファイル）が未ダウンロードです。".to_string(),
+        )
     };
 
     let models: Vec<Value> = catalog_asr_models()
@@ -670,6 +720,7 @@ pub fn get_speech_status(data_dir: &Path, voice_config_json: &str) -> Value {
             "runtimeInstalled": rt_installed,
             "modelInstalled": model_installed,
             "reason": reason,
+            "reasonCode": reason_code,
             "modelWarning": "",
         }
     })
@@ -1758,115 +1809,6 @@ fn resolve_cloud_base_url(cfg: &Value) -> String {
         DEFAULT_GEMINI_BASE_URL.to_string()
     } else {
         strip_v1beta_suffix(raw_base)
-    }
-}
-
-fn normalize_api_host(base_url: &str) -> Option<String> {
-    let trimmed = base_url.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-
-    let first_delim = trimmed.find(['/', '?', '#']).unwrap_or(trimmed.len());
-    let (scheme_lower, after_scheme) = match trimmed.find("://") {
-        Some(idx) if idx < first_delim => {
-            let scheme = &trimmed[..idx];
-            let mut chars = scheme.chars();
-            let first = chars.next()?;
-            if !first.is_ascii_alphabetic()
-                || !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-            {
-                return None;
-            }
-            (Some(scheme.to_ascii_lowercase()), &trimmed[idx + 3..])
-        }
-        _ => (None, trimmed),
-    };
-
-    let authority_end = after_scheme
-        .find(['/', '?', '#'])
-        .unwrap_or(after_scheme.len());
-    let authority = &after_scheme[..authority_end];
-    if authority.is_empty()
-        || authority
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
-    {
-        return None;
-    }
-
-    let host_port = match authority.rsplit_once('@') {
-        Some((_, hp)) => {
-            scheme_lower.as_ref()?;
-            hp
-        }
-        None => authority,
-    };
-    if host_port.is_empty() {
-        return None;
-    }
-
-    let (host, port) = if host_port.starts_with('[') {
-        let close = host_port.find(']')?;
-        let bracketed = &host_port[..=close];
-        let inner = &host_port[1..close];
-        if inner.is_empty()
-            || !inner.contains(':')
-            || !inner
-                .chars()
-                .all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.')
-        {
-            return None;
-        }
-        let after = &host_port[close + 1..];
-        let port = if after.is_empty() {
-            None
-        } else {
-            let port_str = after.strip_prefix(':')?;
-            if port_str.is_empty() {
-                None
-            } else if !port_str.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            } else {
-                Some(port_str.parse::<u16>().ok().filter(|&p| p > 0)?)
-            }
-        };
-        (bracketed, port)
-    } else if let Some((h, port_str)) = host_port.split_once(':') {
-        if port_str.contains(':') {
-            return None;
-        }
-        let port = if port_str.is_empty() {
-            None
-        } else if !port_str.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        } else {
-            Some(port_str.parse::<u16>().ok().filter(|&p| p > 0)?)
-        };
-        (h, port)
-    } else {
-        (host_port, None)
-    };
-
-    if !host.starts_with('[')
-        && (host.is_empty()
-            || host.starts_with('.')
-            || host.contains("..")
-            || host.contains(['[', ']', ':', '\\', '@']))
-    {
-        return None;
-    }
-
-    let host_lower = host.to_ascii_lowercase();
-    let effective_port = match (scheme_lower.as_deref(), port) {
-        (Some("https"), Some(443)) => None,
-        (Some("http"), Some(80)) => None,
-        (_, p) => p,
-    };
-
-    match effective_port {
-        Some(p) => Some(format!("{host_lower}:{p}")),
-        None => Some(host_lower),
     }
 }
 
@@ -4050,6 +3992,93 @@ mod tests {
         let err = transcribe_local_with_config(&data_dir, &audio_path, &valid_cfg)
             .expect_err("expected missing engine/model error for valid local path");
         assert_eq!(err, "local speech engine/model not installed");
+
+        let _ = std::fs::remove_dir_all(work_dir);
+    }
+
+    #[test]
+    fn get_speech_status_emits_structured_reason_codes() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let work_dir = std::env::temp_dir().join(format!("syki-speech-reason-codes-{nanos}"));
+        let data_dir = work_dir.join("data");
+        let sdir = speech_dir(&data_dir);
+        std::fs::create_dir_all(&sdir).unwrap();
+
+        // 1. Missing model -> model_missing
+        let default_cfg = json!({ "whisper": { "model": "haas-ja-v1.0-q8_0" } });
+        let missing_model = get_speech_status(&data_dir, &default_cfg.to_string());
+        assert_eq!(
+            missing_model.pointer("/local/reasonCode"),
+            Some(&json!("model_missing"))
+        );
+
+        // 2. Model installed without runtime -> runtime_missing
+        let model_path = sdir.join("Haas-616M-ja-v1.0-Q8_0.gguf");
+        std::fs::write(&model_path, [1u8; 16]).unwrap();
+        let missing_rt = get_speech_status(&data_dir, &default_cfg.to_string());
+        assert_eq!(
+            missing_rt.pointer("/local/reasonCode"),
+            Some(&json!("runtime_missing"))
+        );
+        assert_eq!(
+            missing_rt.pointer("/local/modelInstalled"),
+            Some(&json!(true))
+        );
+        assert_eq!(
+            missing_rt.pointer("/local/runtimeInstalled"),
+            Some(&json!(false))
+        );
+
+        // 3. Both model and runtime installed -> empty reasonCode
+        let rt_path = sdir.join("speech.exe");
+        std::fs::write(&rt_path, [1u8; 16]).unwrap();
+        let ready = get_speech_status(&data_dir, &default_cfg.to_string());
+        assert_eq!(ready.pointer("/local/ready"), Some(&json!(true)));
+        assert_eq!(ready.pointer("/local/reasonCode"), Some(&json!("")));
+
+        // 4. Custom URL validation error codes
+        let url_cases = [
+            ("http://example.com/model.bin", "custom_url_https_only"),
+            ("https://example.com", "custom_url_missing_filename"),
+            ("https://bad host/model.bin", "custom_url_invalid_host"),
+            ("https://example.com/../model.bin", "custom_url_unsafe_path"),
+            (
+                "https://example.com/model.tar.bz2",
+                "custom_url_unsupported_archive",
+            ),
+        ];
+        for (url, expected_code) in url_cases {
+            let cfg = json!({
+                "whisper": {
+                    "model": "custom-url",
+                    "customUrl": url,
+                    "customSha256": ""
+                }
+            });
+            let st = get_speech_status(&data_dir, &cfg.to_string());
+            assert_eq!(
+                st.pointer("/local/reasonCode"),
+                Some(&json!(expected_code)),
+                "unexpected reasonCode for url {url}"
+            );
+        }
+
+        // 5. Valid custom URL with missing/invalid SHA-256 -> custom_sha256_invalid
+        let sha_cfg = json!({
+            "whisper": {
+                "model": "custom-url",
+                "customUrl": "https://example.com/custom.bin",
+                "customSha256": "not-a-sha"
+            }
+        });
+        let sha_st = get_speech_status(&data_dir, &sha_cfg.to_string());
+        assert_eq!(
+            sha_st.pointer("/local/reasonCode"),
+            Some(&json!("custom_sha256_invalid"))
+        );
 
         let _ = std::fs::remove_dir_all(work_dir);
     }

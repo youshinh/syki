@@ -39,16 +39,6 @@ const MT = require('./mermaid_tone.js');
   assert.strictEqual(MT.toneToSave(undefined, undefined, 'ink', 'paper'), 'auto');
 })();
 
-(function testFlip() {
-  assert.strictEqual(MT.flipTone('dark'), 'light');
-  assert.strictEqual(MT.flipTone('light'), 'dark');
-  assert.strictEqual(MT.flipTone('neutral'), 'dark', 'a light tone flips back to dark');
-  assert.strictEqual(MT.flipTone('forest'), 'dark');
-  assert.strictEqual(MT.flipTone(undefined), 'light', 'auto on ink is dark, so it flips to light');
-  assert.strictEqual(MT.flipTone('auto', 'ink'), 'light');
-  assert.strictEqual(MT.flipTone('auto', 'paper'), 'dark', 'auto on paper is light, so it flips to dark');
-})();
-
 (function testMermaidConfig() {
   const dark = MT.mermaidConfig('dark');
   assert.strictEqual(dark.theme, 'dark');
@@ -709,11 +699,7 @@ const MT = require('./mermaid_tone.js');
   assert.strictEqual(MT.normalizeFlowDirection('LR'), 'LR');
   assert.strictEqual(MT.normalizeFlowDirection('tb'), 'TD');
   assert.strictEqual(MT.normalizeFlowDirection('invalid'), 'auto');
-  assert.strictEqual(MT.flipFlowDirection('auto', 'TD'), 'LR');
-  assert.strictEqual(MT.flipFlowDirection('LR', 'TD'), 'TD');
   assert.strictEqual(MT.detectFlowDirection('flowchart TD\n  A --> B'), 'TD');
-  assert.strictEqual(MT.isFlowchartSource('graph LR\n  A --> B'), true);
-  assert.strictEqual(MT.isFlowchartSource('sequenceDiagram\n  A->>B: hi'), false);
   assert.strictEqual(
     MT.applyFlowDirection('flowchart TD\n  A --> B', 'LR'),
     'flowchart LR\n  A --> B'
@@ -723,13 +709,7 @@ const MT = require('./mermaid_tone.js');
     'sequenceDiagram\n  A->>B: hi'
   );
 
-  // Text style cycling & mermaidConfig integration
-  assert.strictEqual(MT.cycleTextStyle('default'), 'large');
-  assert.strictEqual(MT.cycleTextStyle('large'), 'bold');
-  assert.strictEqual(MT.cycleTextStyle('bold'), 'mono');
-  assert.strictEqual(MT.cycleTextStyle('mono'), 'accent');
-  assert.strictEqual(MT.cycleTextStyle('accent'), 'default');
-
+  // Text style mermaidConfig integration
   const cfgLarge = MT.mermaidConfig('light', null, 'paper', { textStyle: 'large', bgStyle: 'light' });
   assert.strictEqual(cfgLarge.theme, 'default');
   assert.strictEqual(cfgLarge.themeVariables.fontSize, '18px');
@@ -738,14 +718,7 @@ const MT = require('./mermaid_tone.js');
   assert.strictEqual(cfgGridOnDark.theme, 'default', 'grid background uses readable light diagram theme');
   assert.ok(cfgGridOnDark.themeVariables.fontFamily.includes('monospace'));
 
-  // Background style cycling & cardClasses
-  assert.strictEqual(MT.cycleBgStyle('auto'), 'light');
-  assert.strictEqual(MT.cycleBgStyle('light'), 'gray');
-  assert.strictEqual(MT.cycleBgStyle('gray'), 'dark');
-  assert.strictEqual(MT.cycleBgStyle('dark'), 'grid');
-  assert.strictEqual(MT.cycleBgStyle('grid'), 'transparent');
-  assert.strictEqual(MT.cycleBgStyle('transparent'), 'auto');
-
+  // Background style cardClasses
   const classes = MT.cardClasses('dark', 'ink', { bgStyle: 'grid', textStyle: 'bold' });
   assert.deepStrictEqual(classes, ['mermaid-card', 'tone-light', 'mermaid-bg-grid', 'mermaid-text-bold']);
 

@@ -512,7 +512,7 @@
       </div>
 
       <!-- Preview View (1-Screen Full Preview Toggle) -->
-      <div id="preview-pane" class="pane markdown-body hidden" data-syki-part="preview"></div>
+      <div id="preview-pane" class="pane markdown-body hidden" data-syki-part="preview" tabindex="-1"></div>
       <!-- Shown by CSS (sibling selector) only while #preview-pane is visible: no script involved. -->
       <div id="preview-badge" class="preview-badge" data-i18n="preview" aria-hidden="true">
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -564,7 +564,7 @@
     </footer>
 
     <!-- Floating Status / Error Toast Overlay (mirrors #stat-message on narrow viewports and important notices) -->
-    <div id="floating-toast" class="floating-toast hidden" aria-hidden="true"></div>
+    <div id="floating-toast" class="floating-toast hidden" role="region" aria-label="Notification" data-i18n-aria-label="floatingToastRegion" aria-hidden="true"></div>
 
     <!-- Responsive Header Overflow Menu -->
     <div id="header-overflow-menu" class="chrome-overflow-popover header-overflow-popover hidden" role="menu" data-i18n-aria-label="headerMoreActionsTitle" aria-label="More actions"></div>

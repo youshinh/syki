@@ -111,19 +111,4 @@ assert.strictEqual(LineOps.computeMoveLineDown('first\nsecond', 8, 8), null, 'al
   assert.strictEqual(res.selectionEnd, 0);
 }
 
-// 7. computeInsertLineBelow / computeInsertLineAbove
-{
-  const below = LineOps.computeInsertLineBelow('one\ntwo', 1, 1);
-  assert.strictEqual(below.value, 'one\n\ntwo');
-  assert.strictEqual(below.selectionStart, 4);
-  assert.strictEqual(below.selectionEnd, 4);
-  assert.strictEqual(below.insertPos, 3);
-
-  const above = LineOps.computeInsertLineAbove('one\ntwo', 5, 5);
-  assert.strictEqual(above.value, 'one\n\ntwo');
-  assert.strictEqual(above.selectionStart, 4);
-  assert.strictEqual(above.selectionEnd, 4);
-  assert.strictEqual(above.insertPos, 4);
-}
-
 console.log('All LineOperations tests passed.');

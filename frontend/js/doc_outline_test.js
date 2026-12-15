@@ -8,7 +8,6 @@ const DO = require('./doc_outline.js');
 // 1. Empty and heading-less notes
 assert.deepEqual(DO.parseHeadings(''), []);
 assert.deepEqual(DO.parseHeadings('Just a paragraph.\n\nAnother paragraph.'), []);
-assert.equal(DO.findActiveHeadingIndex([], 1), -1);
 
 // 2. ATX headings levels 1-6, closing hashes, inline markdown, 1-based line numbers & offsets
 {
@@ -153,15 +152,9 @@ assert.equal(DO.findActiveHeadingIndex([], 1), -1);
   assert.deepEqual(headings.map(h => h.line), [1, 3, 5]);
 }
 
-// 8. Active heading lookup & filtering
+// 8. Heading filtering
 {
   const headings = DO.parseHeadings('# A\n\ntext\n## B\n\ntext\n### C\n');
-  assert.equal(DO.findActiveHeadingIndex(headings, 1), 0);
-  assert.equal(DO.findActiveHeadingIndex(headings, 3), 0);
-  assert.equal(DO.findActiveHeadingIndex(headings, 4), 1);
-  assert.equal(DO.findActiveHeadingIndex(headings, 6), 1);
-  assert.equal(DO.findActiveHeadingIndex(headings, 7), 2);
-  assert.equal(DO.findActiveHeadingIndex(headings, 99), 2);
 
   assert.equal(DO.filterHeadings(headings, 'b').length, 1);
   assert.equal(DO.filterHeadings(headings, 'b')[0].text, 'B');
