@@ -1957,6 +1957,375 @@ console.log('a11y_test: all assertions passed');
     await noA11y.clickFn();
 
     console.log('PASS: Ask Bar progress bar ARIA labels and Diagram mode missing-model announcements verified.');
+
+    // 21. Shared bindRecoverySurface controller, #voice-inline-banner landmark & live announcements, and #voice-recovery-bar focus handoff
+    {
+      // 21a. Markup contract: #voice-inline-banner uses role="region" without aria-live
+      const voiceBannerTag = indexHtml.match(/<div\b[^>]*\bid="voice-inline-banner"[^>]*>/);
+      assert.ok(voiceBannerTag, 'Missing #voice-inline-banner in frontend/index.html');
+      assert.match(voiceBannerTag[0], /\brole="region"/, '#voice-inline-banner must declare role="region"');
+      assert.ok(!/\baria-live=/.test(voiceBannerTag[0]), '#voice-inline-banner must not declare aria-live');
+      assert.match(voiceBannerTag[0], /\bdata-i18n-aria-label="voiceInlineBannerRegion"/, '#voice-inline-banner must keep data-i18n-aria-label');
+
+      // 21b. Direct unit tests for A11y.bindRecoverySurface
+      function makeSurfaceDom() {
+        const byId = {};
+        const makeEl = (id, tag, classes) => {
+          const classSet = new Set(classes || []);
+          const attrs = new Map();
+          const listeners = {};
+          const node = {
+            id: id || '',
+            tagName: (tag || 'DIV').toUpperCase(),
+            disabled: false,
+            isConnected: true,
+            parentNode: null,
+            children: [],
+            textContent: '',
+            onclick: null,
+            classList: {
+              add: (...cs) => cs.forEach((c) => classSet.add(c)),
+              remove: (...cs) => cs.forEach((c) => classSet.delete(c)),
+              toggle: (c, force) => {
+                const shouldAdd = force === undefined ? !classSet.has(c) : !!force;
+                if (shouldAdd) classSet.add(c);
+                else classSet.delete(c);
+              },
+              contains: (c) => classSet.has(c)
+            },
+            getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+            setAttribute: (k, v) => { attrs.set(k, String(v)); },
+            hasAttribute: (k) => attrs.has(k),
+            removeAttribute: (k) => { attrs.delete(k); },
+            getBoundingClientRect: () => (node.isConnected && !classSet.has('hidden') ? { width: 80, height: 24 } : { width: 0, height: 0 }),
+            appendChild(child) {
+              child.parentNode = this;
+              this.children.push(child);
+              if (child.id) byId[child.id] = child;
+              return child;
+            },
+            contains(other) {
+              let cur = other;
+              while (cur) {
+                if (cur === this) return true;
+                cur = cur.parentNode;
+              }
+              return false;
+            },
+            querySelectorAll(sel) {
+              const out = [];
+              const walk = (n) => {
+                for (const c of n.children) {
+                  if (sel.includes('button') && c.tagName === 'BUTTON' && !c.disabled) out.push(c);
+                  walk(c);
+                }
+              };
+              walk(this);
+              return out;
+            },
+            addEventListener(type, fn) {
+              (listeners[type] = listeners[type] || []).push(fn);
+            },
+            removeEventListener(type, fn) {
+              if (!listeners[type]) return;
+              listeners[type] = listeners[type].filter((f) => f !== fn);
+            },
+            dispatch(type, ev) {
+              const event = Object.assign({
+                target: this,
+                key: '',
+                code: '',
+                isComposing: false,
+                keyCode: 0,
+                defaultPrevented: false,
+                propagationStopped: false,
+                preventDefault() { this.defaultPrevented = true; },
+                stopPropagation() { this.propagationStopped = true; }
+              }, ev || {});
+              (listeners[type] || []).slice().forEach((fn) => fn(event));
+              return event;
+            },
+            listenerCount(type) {
+              return (listeners[type] || []).length;
+            },
+            focus() {
+              if (this.disabled) return;
+              const prev = doc.activeElement;
+              doc.activeElement = this;
+              if (prev && prev !== this) {
+                let p = prev;
+                while (p) {
+                  p.dispatch('focusout', { target: prev, relatedTarget: this });
+                  p = p.parentNode;
+                }
+              }
+              let cur = this;
+              while (cur) {
+                cur.dispatch('focusin', { target: this });
+                cur = cur.parentNode;
+              }
+            }
+          };
+          if (id) byId[id] = node;
+          return node;
+        };
+
+        const body = makeEl('', 'BODY', []);
+        const editor = makeEl('editor', 'TEXTAREA', []);
+        const openerBtn = makeEl('btn-opener', 'BUTTON', []);
+        const settingsInput = makeEl('cfg-voice-model', 'INPUT', []);
+        body.appendChild(editor);
+        body.appendChild(openerBtn);
+        body.appendChild(settingsInput);
+
+        const doc = {
+          body,
+          activeElement: body,
+          getElementById: (id) => byId[id] || null
+        };
+        return { doc, body, editor, openerBtn, settingsInput, makeEl };
+      }
+
+      {
+        const { doc, body, editor, openerBtn, settingsInput, makeEl } = makeSurfaceDom();
+        const surface = makeEl('test-recovery-surface', 'DIV', []);
+        const btnA = makeEl('btn-a', 'BUTTON', []);
+        const btnB = makeEl('btn-b', 'BUTTON', ['hidden']);
+        surface.appendChild(btnA);
+        surface.appendChild(btnB);
+        body.appendChild(surface);
+
+        let closed = 0;
+        let open = true;
+        const ctrl = A11y.bindRecoverySurface(surface, {
+          doc,
+          isOpen: () => open,
+          onClose: () => { closed++; open = false; surface.classList.add('hidden'); ctrl.restoreFocus(); }
+        });
+
+        // Captures opener outside surface; ignores inside controls
+        openerBtn.focus();
+        ctrl.rememberOpener();
+        btnA.focus();
+        ctrl.rememberOpener(); // inside surface -> ignored
+
+        // Tab passes through untouched
+        const tabEv = surface.dispatch('keydown', { key: 'Tab', code: 'Tab' });
+        assert.strictEqual(tabEv.defaultPrevented, false, 'Tab must not be trapped in recovery surface');
+
+        // IME composing suppresses Escape
+        const imeEsc1 = surface.dispatch('keydown', { key: 'Escape', isComposing: true });
+        const imeEsc2 = surface.dispatch('keydown', { key: 'Escape', keyCode: 229 });
+        assert.strictEqual(imeEsc1.defaultPrevented, false);
+        assert.strictEqual(imeEsc2.defaultPrevented, false);
+        assert.strictEqual(closed, 0);
+
+        // handoffFocus moves focus from hidden btnA to visible btnB
+        btnA.classList.add('hidden');
+        btnB.classList.remove('hidden');
+        assert.strictEqual(ctrl.handoffFocus([btnB]), btnB, 'handoffFocus moves focus to preferred visible control');
+        assert.strictEqual(doc.activeElement, btnB);
+
+        // handoffFocus recovers when focused button is disabled and browser drops focus to body
+        btnB.disabled = true;
+        doc.activeElement = body;
+        btnA.classList.remove('hidden');
+        assert.strictEqual(ctrl.handoffFocus([btnA]), btnA, 'handoffFocus recovers when focused button drops to body');
+        assert.strictEqual(doc.activeElement, btnA);
+
+        // Escape dismisses and restores focus to openerBtn
+        const escEv = surface.dispatch('keydown', { key: 'Escape', code: 'Escape' });
+        assert.strictEqual(escEv.defaultPrevented, true);
+        assert.strictEqual(escEv.propagationStopped, true);
+        assert.strictEqual(closed, 1);
+        assert.strictEqual(doc.activeElement, openerBtn, 'Escape restores focus to opener');
+
+        // When opener is hidden/disconnected, falls back to #editor
+        open = true;
+        surface.classList.remove('hidden');
+        openerBtn.focus();
+        ctrl.rememberOpener();
+        openerBtn.isConnected = false;
+        btnA.focus();
+        assert.strictEqual(ctrl.restoreFocus(), editor, 'disconnected opener falls back to #editor');
+        assert.strictEqual(doc.activeElement, editor);
+
+        // Does NOT pull focus back if focus already moved into Settings dialog
+        ctrl.rememberOpener(editor);
+        settingsInput.focus();
+        assert.strictEqual(ctrl.restoreFocus(), null, 'restoreFocus must not pull focus out of Settings');
+        assert.strictEqual(doc.activeElement, settingsInput);
+
+        // handoffFocus does NOT steal focus when user is typing in #editor
+        editor.focus();
+        btnA.classList.add('hidden');
+        assert.strictEqual(ctrl.handoffFocus([btnB]), null, 'handoffFocus must not steal focus from #editor');
+        assert.strictEqual(doc.activeElement, editor);
+
+        ctrl.destroy();
+        assert.strictEqual(surface.listenerCount('keydown'), 0);
+        assert.strictEqual(surface.listenerCount('focusin'), 0);
+        assert.strictEqual(surface.listenerCount('focusout'), 0);
+      }
+
+      // 21c. Extracted #voice-inline-banner and #voice-recovery-bar behavior from app.js
+      const voiceStart = appSrc.indexOf('  // Non-modal Inline Voice Setup / Warning Banner');
+      const voiceEnd = appSrc.indexOf('\n  function isNewerVersion(', voiceStart);
+      assert.ok(voiceStart > 0 && voiceEnd > voiceStart, 'should locate voice banner and recovery bar in app.js');
+      const voiceRecoverySrc = appSrc.slice(voiceStart, voiceEnd);
+
+      function createRecoveryHarness(opts) {
+        const o = opts || {};
+        const dom = makeSurfaceDom();
+        const banner = dom.makeEl('voice-inline-banner', 'DIV', ['voice-inline-banner', 'hidden']);
+        banner.setAttribute('role', 'region');
+        const bannerText = dom.makeEl('voice-inline-banner-text', 'SPAN', []);
+        const bannerMeta = dom.makeEl('voice-inline-banner-meta', 'SPAN', ['hidden']);
+        const btnCheckAudio = dom.makeEl('btn-voice-banner-check-audio', 'BUTTON', ['hidden']);
+        const btnInstallLocal = dom.makeEl('btn-voice-banner-install-local', 'BUTTON', ['hidden']);
+        const btnBannerSettings = dom.makeEl('btn-voice-banner-settings', 'BUTTON', []);
+        const btnBannerClose = dom.makeEl('btn-voice-banner-close', 'BUTTON', []);
+        [bannerText, bannerMeta, btnCheckAudio, btnInstallLocal, btnBannerSettings, btnBannerClose].forEach((n) => banner.appendChild(n));
+        dom.body.appendChild(banner);
+
+        const bar = dom.makeEl('voice-recovery-bar', 'DIV', ['voice-recovery-bar', 'hidden']);
+        const barText = dom.makeEl('voice-recovery-text', 'SPAN', []);
+        const progressWrap = dom.makeEl('voice-recovery-progress-wrap', 'DIV', ['hidden']);
+        const progressEl = dom.makeEl('voice-recovery-progress', 'PROGRESS', []);
+        const btnTranscribe = dom.makeEl('btn-voice-recovery-transcribe', 'BUTTON', []);
+        const btnRetry = dom.makeEl('btn-voice-recovery-retry', 'BUTTON', ['hidden']);
+        const btnBarSettings = dom.makeEl('btn-voice-recovery-settings', 'BUTTON', ['hidden']);
+        const btnCancel = dom.makeEl('btn-voice-recovery-cancel', 'BUTTON', ['hidden']);
+        const btnDiscard = dom.makeEl('btn-voice-recovery-discard', 'BUTTON', []);
+        const btnBarClose = dom.makeEl('btn-voice-recovery-close', 'BUTTON', []);
+        [barText, progressWrap, progressEl, btnTranscribe, btnRetry, btnBarSettings, btnCancel, btnDiscard, btnBarClose].forEach((n) => bar.appendChild(n));
+        dom.body.appendChild(bar);
+
+        const announcements = [];
+        const settingsCalls = [];
+        const fakeWindow = {
+          A11y: o.omitA11y ? undefined : {
+            bindRecoverySurface: (el, cfg) => A11y.bindRecoverySurface(el, Object.assign({ doc: dom.doc }, cfg)),
+            announce: (msg, politeness) => announcements.push({ msg, politeness })
+          },
+          backend: o.backend || {}
+        };
+        const sandbox = {
+          document: dom.doc,
+          window: fakeWindow,
+          config: {},
+          t: (k) => k,
+          setTimeout,
+          showMessage: () => {},
+          customConfirm: async () => true,
+          createTab: () => ({}),
+          armAutoSave: () => {},
+          renderTabs: () => {},
+          openSettings: async (tab) => {
+            settingsCalls.push(tab);
+            dom.settingsInput.focus();
+          },
+          console
+        };
+        vm.runInNewContext(
+          voiceRecoverySrc + '\nthis.showVoiceBanner = showVoiceBanner;\nthis.hideVoiceBanner = hideVoiceBanner;\nthis.checkPendingVoiceCaches = checkPendingVoiceCaches;',
+          sandbox
+        );
+        return {
+          dom, sandbox, announcements, settingsCalls,
+          banner, btnBannerSettings, btnBannerClose,
+          bar, btnTranscribe, btnRetry, btnBarSettings, btnCancel, btnDiscard, btnBarClose
+        };
+      }
+
+      // Voice inline banner: polite vs assertive announce, no role/aria-live toggle, close & Escape restore, Settings preserves focus
+      {
+        const h = createRecoveryHarness();
+        h.dom.openerBtn.focus();
+        h.sandbox.showVoiceBanner({ kind: 'setup', text: 'Configure speech engine', showInstallLocal: true });
+        assert.strictEqual(h.banner.getAttribute('role'), 'region', 'showVoiceBanner must keep role="region"');
+        assert.strictEqual(h.banner.getAttribute('aria-live'), null, 'showVoiceBanner must not add aria-live');
+        assert.deepStrictEqual(h.announcements, [{ msg: 'Configure speech engine', politeness: 'polite' }]);
+        assert.strictEqual(h.dom.doc.activeElement, h.dom.openerBtn, 'opening banner must not steal focus');
+
+        h.btnBannerClose.focus();
+        h.btnBannerClose.onclick();
+        assert.ok(h.banner.classList.contains('hidden'));
+        assert.strictEqual(h.dom.doc.activeElement, h.dom.openerBtn, 'closing banner via close button restores focus to opener');
+
+        // meeting-error announces assertively; Escape restores focus to #editor when opener was hidden
+        h.dom.editor.focus();
+        h.sandbox.showVoiceBanner({ kind: 'meeting-error', text: 'WASAPI failed', showCheckAudio: true });
+        assert.strictEqual(h.banner.getAttribute('role'), 'region', 'meeting-error must not overwrite role="region"');
+        assert.strictEqual(h.banner.getAttribute('aria-live'), null, 'meeting-error must not add aria-live');
+        assert.deepStrictEqual(h.announcements.at(-1), { msg: 'WASAPI failed', politeness: 'assertive' });
+        h.btnBannerClose.focus();
+        h.banner.dispatch('keydown', { key: 'Escape' });
+        assert.ok(h.banner.classList.contains('hidden'));
+        assert.strictEqual(h.dom.doc.activeElement, h.dom.editor, 'Escape closes banner and restores focus to #editor');
+
+        // Opening Settings from banner leaves focus inside Settings dialog
+        h.dom.openerBtn.focus();
+        h.sandbox.showVoiceBanner({ kind: 'setup', text: 'Setup needed' });
+        h.btnBannerSettings.focus();
+        h.btnBannerSettings.onclick();
+        assert.deepStrictEqual(h.settingsCalls, ['media']);
+        assert.strictEqual(h.dom.doc.activeElement, h.dom.settingsInput, 'opening Settings from banner leaves focus inside Settings');
+
+        // Missing window.A11y does not throw
+        const noA11y = createRecoveryHarness({ omitA11y: true });
+        noA11y.sandbox.showVoiceBanner({ kind: 'setup', text: 'No A11y' });
+        noA11y.sandbox.hideVoiceBanner();
+      }
+
+      // Voice recovery bar: idle -> running -> failed focus handoff, Escape/close restore, Settings focus preservation
+      {
+        const rejectJobs = [];
+        const h = createRecoveryHarness({
+          backend: {
+            listVoiceCaches: async () => [
+              { path: 'a.wav', timestamp: '10:00', sizeStr: '1MB' },
+              { path: 'b.wav', timestamp: '10:05', sizeStr: '2MB' }
+            ],
+            transcribeVoiceCache: () => new Promise((_, reject) => { rejectJobs.push(() => reject(new Error('network'))); })
+          }
+        });
+        h.dom.openerBtn.focus();
+        await h.sandbox.checkPendingVoiceCaches();
+        assert.ok(!h.bar.classList.contains('hidden'), 'recovery bar opens when pending caches exist');
+        assert.strictEqual(h.dom.doc.activeElement, h.dom.openerBtn, 'opening recovery bar does not steal focus');
+
+        // idle -> running moves focus from Transcribe to Cancel
+        h.btnTranscribe.focus();
+        const runPromise = h.btnTranscribe.onclick();
+        assert.ok(h.btnTranscribe.classList.contains('hidden'));
+        assert.ok(!h.btnCancel.classList.contains('hidden'));
+        assert.strictEqual(h.dom.doc.activeElement, h.btnCancel, 'idle -> running moves focus to #btn-voice-recovery-cancel');
+
+        // Cancel disables btnCancel (simulate browser dropping focus to body), then running -> failed moves focus to Retry
+        h.btnCancel.onclick();
+        assert.strictEqual(h.btnCancel.disabled, true);
+        h.dom.doc.activeElement = h.dom.body;
+        rejectJobs.splice(0).forEach((fn) => fn());
+        await runPromise;
+        assert.ok(!h.btnRetry.classList.contains('hidden'));
+        assert.strictEqual(h.dom.doc.activeElement, h.btnRetry, 'running -> failed moves focus to #btn-voice-recovery-retry');
+
+        // Opening Settings from recovery bar leaves focus inside Settings
+        h.btnBarSettings.focus();
+        h.btnBarSettings.onclick();
+        assert.strictEqual(h.dom.doc.activeElement, h.dom.settingsInput, 'opening Settings from recovery bar focuses Settings');
+
+        // Closing recovery bar via Escape restores focus to opener
+        h.btnBarClose.focus();
+        h.bar.dispatch('keydown', { key: 'Escape' });
+        assert.ok(h.bar.classList.contains('hidden'));
+        assert.strictEqual(h.dom.doc.activeElement, h.dom.openerBtn, 'Escape on recovery bar restores focus to opener');
+      }
+
+      console.log('PASS: bindRecoverySurface, #voice-inline-banner announcements, and #voice-recovery-bar focus handoff verified.');
+    }
+
     console.log('a11y_test: all assertions passed');
   })().catch((err) => {
     console.error(err);

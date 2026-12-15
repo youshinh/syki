@@ -500,6 +500,7 @@
   let aborting = false;
   let rescuePillEl = null;
   let rescuePillId = null;
+  let rescuePillA11y = null;
   let mediaStreamRef = null;
   let mediaRecorder = null;
   let audioCtx = null;
@@ -801,11 +802,18 @@
 
   function hideRescuePill(id) {
     if (id && rescuePillId && id !== rescuePillId) return;
-    if (rescuePillEl && rescuePillEl.parentNode) {
-      rescuePillEl.parentNode.removeChild(rescuePillEl);
-    }
+    const ctrl = rescuePillA11y;
+    const pill = rescuePillEl;
+    rescuePillA11y = null;
     rescuePillEl = null;
     rescuePillId = null;
+    if (pill && pill.parentNode) {
+      pill.parentNode.removeChild(pill);
+    }
+    if (ctrl) {
+      ctrl.restoreFocus();
+      ctrl.destroy();
+    }
   }
 
   function showRescuePill(bridge, id, tabId, rescueAnchor) {
@@ -874,6 +882,15 @@
     doc.body.appendChild(pill);
     rescuePillEl = pill;
     rescuePillId = id;
+    const a11y = global.A11y || (global.window && global.window.A11y);
+    if (a11y && typeof a11y.bindRecoverySurface === 'function') {
+      rescuePillA11y = a11y.bindRecoverySurface(pill, {
+        doc: doc,
+        isOpen: () => !!(rescuePillEl && rescuePillEl.parentNode),
+        onClose: () => hideRescuePill(id)
+      });
+      rescuePillA11y.rememberOpener();
+    }
   }
 
   // ---- recording lifecycle --------------------------------------------------------------------

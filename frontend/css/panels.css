@@ -345,6 +345,11 @@
 }
 
 .btn-recovery-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--target-min);
+  min-height: var(--target-min);
   background: var(--accent-color);
   color: var(--text-on-accent);
   border: none;
@@ -361,6 +366,11 @@
 }
 
 .btn-recovery-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--target-min);
+  min-height: var(--target-min);
   background: transparent;
   color: var(--text-muted);
   border: 1px solid var(--border-color);
@@ -377,6 +387,11 @@
 }
 
 .btn-recovery-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--target-min);
+  min-height: var(--target-min);
   background: transparent;
   color: var(--text-muted);
   border: none;

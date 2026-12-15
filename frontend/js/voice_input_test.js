@@ -1442,6 +1442,139 @@ function rescueAnchor(id) {
     console.log('PASS: failed transcription shows floating rescue pill and Voice Settings toast action.');
   }
 
+  // 15. Floating rescue pill focus restoration on Retry, Keep, Discard, Close, Escape, IME guard, and Settings focus preservation.
+  {
+    const A11y = require('./a11y.js');
+    const prevA11y = global.A11y;
+    const realCreate = global.document.createElement;
+    const realBody = global.document.body;
+    const realGetById = global.document.getElementById;
+    const realActive = global.document.activeElement;
+
+    const byId = {};
+    const makeNode = (tag, id) => {
+      const node = {
+        tag, tagName: String(tag || 'DIV').toUpperCase(), id: id || '', className: '', textContent: '', type: '',
+        disabled: false, isConnected: true, attrs: {}, children: [], listeners: {}, parentNode: null,
+        setAttribute(k, v) { this.attrs[k] = v; },
+        getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
+        addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
+        removeEventListener(type, fn) { if (this.listeners[type]) this.listeners[type] = this.listeners[type].filter((f) => f !== fn); },
+        appendChild(child) { child.parentNode = this; child.isConnected = true; this.children.push(child); if (child.id) byId[child.id] = child; return child; },
+        removeChild(child) { child.parentNode = null; child.isConnected = false; this.children = this.children.filter((c) => c !== child); },
+        contains(other) {
+          let cur = other;
+          while (cur) { if (cur === this) return true; cur = cur.parentNode; }
+          return false;
+        },
+        focus() { global.document.activeElement = this; },
+        dispatch(type, ev) {
+          const event = Object.assign({
+            target: this, key: '', code: '', isComposing: false, keyCode: 0,
+            preventDefault() { this.defaultPrevented = true; },
+            stopPropagation() { this.propagationStopped = true; }
+          }, ev || {});
+          (this.listeners[type] || []).slice().forEach((fn) => fn(event));
+          return event;
+        }
+      };
+      if (id) byId[id] = node;
+      return node;
+    };
+
+    const body = makeNode('body', '');
+    const editor = makeNode('textarea', 'editor');
+    const openerBtn = makeNode('button', 'btn-voice-trigger');
+    const settingsField = makeNode('input', 'cfg-voice-model');
+    body.appendChild(editor);
+    body.appendChild(openerBtn);
+    body.appendChild(settingsField);
+
+    global.A11y = A11y;
+    global.document.createElement = (tag) => makeNode(tag, '');
+    global.document.body = body;
+    global.document.getElementById = (id) => byId[id] || null;
+
+    let lastReqId = '';
+    makeBridge({
+      getConfig: () => ({ voice: { includeSystemAudio: false, apiKey: 'AIza-key' } }),
+      openVoiceSettings: () => { settingsField.focus(); }
+    });
+    class PillFocusRecorder {
+      constructor() { this.state = 'inactive'; this.mimeType = 'audio/webm'; }
+      start() { this.state = 'recording'; }
+      stop() { this.state = 'inactive'; if (this.onstop) this.onstop(); }
+      static isTypeSupported() { return true; }
+    }
+    global.MediaRecorder = PillFocusRecorder;
+    global.Blob = function (parts, opts) { this.parts = parts; this.type = opts && opts.type; };
+    global.FileReader = function () {
+      this.readAsDataURL = () => { this.result = 'data:audio/webm;base64,AAAA'; if (this.onload) this.onload(); };
+    };
+    global.backend = {
+      getSpeechStatus: () => Promise.resolve(JSON.stringify({ available: true, local: { ready: true } })),
+      transcribeAudioAsync: (reqId) => { lastReqId = reqId; return Promise.resolve(); },
+      retryVoiceCacheAsync: () => Promise.resolve(),
+      saveVoiceCacheAs: () => Promise.resolve('saved.wav'),
+      discardVoiceCache: () => Promise.resolve()
+    };
+    setNavigator({ mediaDevices: { getUserMedia: () => Promise.resolve({ getTracks: () => [{ stop() {} }] }) } });
+
+    async function mountFailedPill(opener) {
+      opener.focus();
+      await VI.start();
+      global.VoiceInput.toggle();
+      await tick();
+      global.__onVoiceResult(lastReqId, '', 'network timeout', 'C:/cache/rec.wav', '');
+      const pill = body.children.find((el) => el.id === 'voice-rescue-pill');
+      assert.ok(pill, 'rescue pill must mount on transcription failure');
+      assert.strictEqual(global.document.activeElement, opener, 'mounting rescue pill must not steal focus');
+      return { pill, buttons: pill.children[1].children };
+    }
+
+    // Retry, Keep, Discard, Close all remove the pill and restore focus to opener
+    for (const [idx, label] of [[0, 'Retry'], [1, 'Keep'], [2, 'Discard'], [4, 'Close']]) {
+      const { pill, buttons } = await mountFailedPill(openerBtn);
+      buttons[idx].focus();
+      buttons[idx].listeners.click[0]({ stopPropagation() {} });
+      assert.strictEqual(body.children.find((el) => el.id === 'voice-rescue-pill'), undefined, `${label} removes rescue pill`);
+      assert.strictEqual(global.document.activeElement, openerBtn, `${label} restores focus to opener (never body)`);
+      assert.strictEqual((pill.listeners.keydown || []).length, 0, `${label} destroys keydown listener`);
+    }
+
+    // Escape dismisses pill (ignoring IME) and falls back to #editor when opener is disconnected
+    {
+      const { pill, buttons } = await mountFailedPill(openerBtn);
+      openerBtn.isConnected = false;
+      buttons[4].focus();
+      pill.dispatch('keydown', { key: 'Escape', isComposing: true });
+      assert.ok(body.children.find((el) => el.id === 'voice-rescue-pill'), 'IME composing Escape must not dismiss rescue pill');
+      const escEv = pill.dispatch('keydown', { key: 'Escape' });
+      assert.strictEqual(escEv.defaultPrevented, true);
+      assert.strictEqual(body.children.find((el) => el.id === 'voice-rescue-pill'), undefined, 'Escape removes rescue pill');
+      assert.strictEqual(global.document.activeElement, editor, 'Escape falls back to #editor when opener is disconnected');
+      openerBtn.isConnected = true;
+    }
+
+    // Clicking Voice Settings moves focus to Settings; dismissing pill while Settings has focus keeps focus in Settings
+    {
+      const { pill, buttons } = await mountFailedPill(openerBtn);
+      buttons[3].focus();
+      buttons[3].listeners.click[0]({ stopPropagation() {} });
+      assert.strictEqual(global.document.activeElement, settingsField, 'Voice Settings moves focus into Settings');
+      pill.dispatch('keydown', { key: 'Escape' });
+      assert.strictEqual(global.document.activeElement, settingsField, 'hiding rescue pill must not pull focus out of Settings');
+    }
+
+    if (prevA11y === undefined) delete global.A11y;
+    else global.A11y = prevA11y;
+    global.document.createElement = realCreate;
+    global.document.body = realBody;
+    global.document.getElementById = realGetById;
+    global.document.activeElement = realActive;
+    console.log('PASS: floating rescue pill restores focus on Retry/Keep/Discard/Close/Escape without stealing from Settings.');
+  }
+
   restore();
 })().then(() => {
   console.log('voice_input_test.js: all assertions passed');

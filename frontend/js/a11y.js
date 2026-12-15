@@ -480,6 +480,138 @@
     };
   }
 
+  // Shared accessibility controller for non-modal voice recovery surfaces
+  // (#voice-inline-banner, #voice-recovery-bar, #voice-rescue-pill):
+  // standardizes opener capture, safe focus restoration, in-surface focus handoff,
+  // and Escape dismissal without trapping Tab/Shift+Tab or stealing focus on open (WCAG 2.2 G59).
+  function bindRecoverySurface(surfaceEl, opts) {
+    const o = opts || {};
+    const doc = o.doc || (surfaceEl && surfaceEl.ownerDocument) || global.document;
+    let opener = null;
+    let focusInside = false;
+
+    function containsNode(node) {
+      return !!(node && surfaceEl && typeof surfaceEl.contains === 'function' && surfaceEl.contains(node));
+    }
+
+    function resolveFallback(fallbackEl) {
+      const candidate = fallbackEl !== undefined ? fallbackEl : o.fallbackFocus;
+      if (typeof candidate === 'function') return candidate();
+      if (candidate) return candidate;
+      return doc && typeof doc.getElementById === 'function' ? doc.getElementById('editor') : null;
+    }
+
+    function canFocusNode(node) {
+      if (!node || node.disabled || node.isConnected === false || typeof node.focus !== 'function') return false;
+      if (node.classList && typeof node.classList.contains === 'function' && node.classList.contains('hidden')) return false;
+      if (typeof node.getBoundingClientRect === 'function' && !isVisible(node)) return false;
+      return true;
+    }
+
+    function rememberOpener(candidate) {
+      const target = candidate !== undefined ? candidate : (doc ? doc.activeElement : null);
+      if (!target || target === (doc && doc.body)) return;
+      if (containsNode(target)) return;
+      opener = target;
+    }
+
+    function restoreFocus(fallbackEl) {
+      const remembered = opener;
+      const active = doc ? doc.activeElement : null;
+      const shouldRestore = !active || active === (doc && doc.body) || containsNode(active);
+      opener = null;
+      focusInside = false;
+      if (!shouldRestore) return null;
+
+      const canFocusOpener = !!(
+        remembered &&
+        !containsNode(remembered) &&
+        canFocusNode(remembered)
+      );
+      if (canFocusOpener) {
+        remembered.focus();
+        return remembered;
+      }
+      const fallback = resolveFallback(fallbackEl);
+      if (fallback && typeof fallback.focus === 'function') {
+        fallback.focus();
+        return fallback;
+      }
+      return null;
+    }
+
+    function handoffFocus(preferredTargets, fallbackEl) {
+      const active = doc ? doc.activeElement : null;
+      const activeInSurface = containsNode(active);
+      const activeLostToBody = (!active || active === (doc && doc.body)) && focusInside;
+      if (!activeInSurface && !activeLostToBody) return null;
+      if (activeInSurface && canFocusNode(active)) return active;
+
+      const list = Array.isArray(preferredTargets) ? preferredTargets : (preferredTargets ? [preferredTargets] : []);
+      for (let i = 0; i < list.length; i++) {
+        const candidate = typeof list[i] === 'function' ? list[i]() : list[i];
+        if (candidate && containsNode(candidate) && canFocusNode(candidate)) {
+          candidate.focus();
+          focusInside = true;
+          return candidate;
+        }
+      }
+      if (surfaceEl && typeof surfaceEl.querySelectorAll === 'function') {
+        const items = Array.prototype.filter.call(surfaceEl.querySelectorAll(FOCUSABLE), canFocusNode);
+        if (items.length > 0) {
+          items[0].focus();
+          focusInside = true;
+          return items[0];
+        }
+      }
+      return restoreFocus(fallbackEl);
+    }
+
+    function onFocusIn(e) {
+      if (containsNode(e && e.target)) focusInside = true;
+    }
+
+    function onFocusOut(e) {
+      const next = e && e.relatedTarget;
+      if (next && !containsNode(next) && next !== (doc && doc.body)) {
+        focusInside = false;
+      }
+    }
+
+    function onKeyDown(e) {
+      if (!e || isImeComposingKey(e)) return;
+      if (typeof o.isOpen === 'function' && !o.isOpen()) return;
+      if (e.key === 'Escape') {
+        if (typeof o.onClose === 'function') {
+          e.preventDefault();
+          if (typeof e.stopPropagation === 'function') e.stopPropagation();
+          o.onClose(e);
+        }
+      }
+    }
+
+    if (surfaceEl && typeof surfaceEl.addEventListener === 'function') {
+      surfaceEl.addEventListener('keydown', onKeyDown);
+      surfaceEl.addEventListener('focusin', onFocusIn);
+      surfaceEl.addEventListener('focusout', onFocusOut);
+    }
+
+    return {
+      rememberOpener: rememberOpener,
+      restoreFocus: restoreFocus,
+      handoffFocus: handoffFocus,
+      destroy: function () {
+        focusInside = false;
+        opener = null;
+        if (surfaceEl && typeof surfaceEl.removeEventListener === 'function') {
+          surfaceEl.removeEventListener('keydown', onKeyDown);
+          surfaceEl.removeEventListener('focusin', onFocusIn);
+          surfaceEl.removeEventListener('focusout', onFocusOut);
+        }
+      }
+    };
+  }
+
   function trapTab(doc, e) {
     if (e.key !== 'Tab' || e.altKey || e.ctrlKey || e.metaKey) return;
     const dialogs = openDialogs(doc);
@@ -857,6 +989,7 @@
     trapTab: trapTab,
     isFloatingBarModeToggleKey: isFloatingBarModeToggleKey,
     bindFloatingBar: bindFloatingBar,
+    bindRecoverySurface: bindRecoverySurface,
     syncEditorExitHint: syncEditorExitHint,
     updateEditorExitHintVisibility: updateEditorExitHintVisibility,
     resolveEditorExitShortcut: resolveEditorExitShortcut,

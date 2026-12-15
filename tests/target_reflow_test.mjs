@@ -12,6 +12,7 @@ const repoRoot = path.resolve(__dirname, '..');
 const tokensCss = readFileSync(path.join(repoRoot, 'frontend/css/tokens.css'), 'utf8');
 const chromeCss = readFileSync(path.join(repoRoot, 'frontend/css/chrome.css'), 'utf8');
 const styleCss = readFileSync(path.join(repoRoot, 'frontend/css/style.css'), 'utf8');
+const panelsCss = readFileSync(path.join(repoRoot, 'frontend/css/panels.css'), 'utf8');
 
 function stripComments(css) {
   return css.replace(/\/\*[\s\S]*?\*\//g, '');
@@ -20,12 +21,14 @@ function stripComments(css) {
 const cleanTokens = stripComments(tokensCss);
 const cleanChrome = stripComments(chromeCss);
 const cleanStyle = stripComments(styleCss);
+const cleanPanels = stripComments(panelsCss);
 
 // 1. Safari 15.6 / macOS 10.15 compatibility guardrails (no @container, :has(), color-mix())
 for (const [name, content] of [
   ['tokens.css', cleanTokens],
   ['chrome.css', cleanChrome],
   ['style.css', cleanStyle],
+  ['panels.css', cleanPanels],
 ]) {
   assert.ok(!/@container\b/i.test(content), `${name} must not use @container (Safari 15.6 compat)`);
   assert.ok(!/:has\(/i.test(content), `${name} must not use :has() (Safari 15.6 compat)`);
@@ -215,5 +218,19 @@ assert.match(
   /body\.tabs-pinned\[data-view="pair"\]\s+\.pane-header\s*\{[^}]*max-width:\s*calc\(100%\s*-\s*max\(var\(--tab-strip-gap-right\),\s*var\(--tab-scrollbar-w,\s*0px\)\)\s*-\s*var\(--tab-open-w\)\s*-\s*var\(--tab-strip-w\)\s*-\s*var\(--pad-x\)\)/s,
   'chrome.css must constrain .pane-header max-width using var(--tab-open-w) when tabs are pinned in split view'
 );
+
+// 10. Voice recovery button target sizes (WCAG 2.2 SC 2.5.8 / C42)
+for (const cls of ['.btn-recovery-primary', '.btn-recovery-secondary', '.btn-recovery-close']) {
+  const escaped = cls.replace('.', '\\.');
+  const re = new RegExp(
+    `${escaped}\\s*\\{[^}]*display:\\s*inline-flex[^}]*align-items:\\s*center[^}]*justify-content:\\s*center[^}]*min-width:\\s*var\\(--target-min\\)[^}]*min-height:\\s*var\\(--target-min\\)`,
+    's'
+  );
+  assert.match(
+    cleanPanels,
+    re,
+    `panels.css ${cls} must declare display: inline-flex, center alignment, min-width: var(--target-min), and min-height: var(--target-min)`
+  );
+}
 
 console.log('PASS: shared target-size tokens, Safari 15.6 compatibility, and responsive overflow/reflow breakpoints verified.');
