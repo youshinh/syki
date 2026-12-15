@@ -7,13 +7,9 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use crate::assets_store::{
-    etag_from_metadata, if_none_match_matches, last_modified_from_metadata, ResourceResponse,
-};
+use crate::assets_store::{hex_val, serve_canonical_file, ResourceResponse};
 
 pub const EXT_ROUTE_PREFIX: &str = "/__ext/";
-
-const MIME_PLAIN: &str = "text/plain; charset=utf-8";
 
 #[derive(Debug, Clone)]
 pub struct ExtRoots {
@@ -260,16 +256,16 @@ impl ExtRoots {
         let raw_rest = stripped.strip_prefix(EXT_ROUTE_PREFIX)?;
 
         if self.safe_mode {
-            return Some(not_found());
+            return Some(ResourceResponse::not_found());
         }
 
         let decoded = match percent_decode_strict(raw_rest) {
             Some(s) => s,
-            None => return Some(forbidden()),
+            None => return Some(ResourceResponse::forbidden()),
         };
 
         if has_forbidden_chars(&decoded) {
-            return Some(forbidden());
+            return Some(ResourceResponse::forbidden());
         }
 
         let segments: Vec<&str> = decoded.split('/').collect();
@@ -278,7 +274,7 @@ impl ExtRoots {
                 .iter()
                 .any(|s| s.is_empty() || *s == "." || *s == "..")
         {
-            return Some(forbidden());
+            return Some(ResourceResponse::forbidden());
         }
 
         let mut slice = segments.as_slice();
@@ -289,18 +285,18 @@ impl ExtRoots {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
             {
-                return Some(forbidden());
+                return Some(ResourceResponse::forbidden());
             }
             slice = &slice[2..];
         }
 
         let last_seg = match slice.last() {
             Some(s) => *s,
-            None => return Some(forbidden()),
+            None => return Some(ResourceResponse::forbidden()),
         };
         let mime = match mime_for_filename(last_seg) {
             Some(m) => m,
-            None => return Some(forbidden()),
+            None => return Some(ResourceResponse::forbidden()),
         };
 
         let (base_canonical, candidate) = match slice {
@@ -310,24 +306,24 @@ impl ExtRoots {
                 });
                 if use_portable {
                     let Some(canon_root) = self.canonical_portable_dir() else {
-                        return Some(not_found());
+                        return Some(ResourceResponse::not_found());
                     };
                     let portable = self.portable_dir.as_ref().expect("portable_dir checked");
                     (canon_root, portable.join("user.css"))
                 } else {
                     let Some(canon_root) = self.canonical_data_dir() else {
-                        return Some(not_found());
+                        return Some(ResourceResponse::not_found());
                     };
                     (canon_root, self.data_dir.join("user.css"))
                 }
             }
             ["plugins", plugin_id, rest @ ..] if !rest.is_empty() => {
                 if !is_safe_segment(plugin_id) || rest.iter().any(|s| !is_safe_segment(s)) {
-                    return Some(forbidden());
+                    return Some(ResourceResponse::forbidden());
                 }
                 let (base, canon_root_opt) = self.resolve_plugin_base_dir_and_root(plugin_id);
                 let Some(canon_root) = canon_root_opt else {
-                    return Some(not_found());
+                    return Some(ResourceResponse::not_found());
                 };
                 let base_canon = canon_root.join("plugins").join(plugin_id);
                 let mut candidate = base;
@@ -336,64 +332,28 @@ impl ExtRoots {
                 }
                 (base_canon, candidate)
             }
-            _ => return Some(not_found()),
+            _ => return Some(ResourceResponse::not_found()),
         };
 
         if std::fs::symlink_metadata(&candidate).is_err() {
-            return Some(not_found());
+            return Some(ResourceResponse::not_found());
         }
 
         let Ok(canonical) = std::fs::canonicalize(&candidate) else {
-            return Some(not_found());
+            return Some(ResourceResponse::not_found());
         };
 
         if !canonical.starts_with(&base_canonical) {
-            return Some(forbidden());
-        }
-        let Ok(meta) = std::fs::metadata(&canonical) else {
-            return Some(not_found());
-        };
-        if !meta.is_file() {
-            return Some(not_found());
+            return Some(ResourceResponse::forbidden());
         }
 
-        let etag = etag_from_metadata(&meta);
-        let last_modified = last_modified_from_metadata(&meta);
-        if if_none_match.is_some_and(|inm| if_none_match_matches(inm, &etag)) {
-            return Some(ResourceResponse {
-                status: 304,
-                mime,
-                body: Vec::new(),
-                etag: Some(etag),
-                last_modified,
-                content_length: None,
-            });
-        }
-        if method.eq_ignore_ascii_case("HEAD") {
-            return Some(ResourceResponse {
-                status: 200,
-                mime,
-                body: Vec::new(),
-                etag: Some(etag),
-                last_modified,
-                content_length: Some(meta.len()),
-            });
-        }
-
-        match std::fs::read(&canonical) {
-            Ok(bytes) => {
-                let len = bytes.len() as u64;
-                Some(ResourceResponse {
-                    status: 200,
-                    mime,
-                    body: bytes,
-                    etag: Some(etag),
-                    last_modified,
-                    content_length: Some(len),
-                })
-            }
-            Err(_) => Some(not_found()),
-        }
+        Some(serve_canonical_file(
+            &canonical,
+            mime,
+            method,
+            if_none_match,
+            None,
+        ))
     }
 
     fn resolve_plugin_base_dir_and_root(&self, plugin_id: &str) -> (PathBuf, Option<PathBuf>) {
@@ -435,14 +395,6 @@ pub fn is_immutable_virtual_asset(status: u16, rel_path: &str) -> bool {
             || route.ends_with(".svg")
             || route.ends_with(".woff2")
             || route.ends_with(".ico"))
-}
-
-fn forbidden() -> ResourceResponse {
-    ResourceResponse::simple(403, MIME_PLAIN, b"Forbidden".to_vec())
-}
-
-fn not_found() -> ResourceResponse {
-    ResourceResponse::simple(404, MIME_PLAIN, b"Not Found".to_vec())
 }
 
 fn has_forbidden_chars(s: &str) -> bool {
@@ -493,15 +445,6 @@ fn percent_decode_strict(input: &str) -> Option<String> {
         }
     }
     String::from_utf8(out).ok()
-}
-
-fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
 }
 
 #[cfg(test)]
