@@ -839,6 +839,10 @@
     if (layoutSectionOpen()) renderLayoutEditors();
     if (typeof syncInlinePromptBadgeA11y === 'function') syncInlinePromptBadgeA11y();
     if (typeof updateCliFilterBarModeUI === 'function') updateCliFilterBarModeUI();
+    if (typeof updatePluginStatusPill === 'function') updatePluginStatusPill();
+    if (typeof refreshPluginsHub === 'function' && document.getElementById('plugins-list')) {
+      refreshPluginsHub();
+    }
     // Icon-only buttons are named by their (translated) title: name them again.
     if (!bootInitializing && window.A11y) {
       window.A11y.refresh();
@@ -19042,6 +19046,7 @@ OUTPUT FORMAT:
       updateShortcutLabels: () => updateShortcutLabels(),
       refreshSendToStatus: () => refreshSendToStatus(),
       refreshFileTypesStatus: () => refreshFileTypesStatus(),
+      refreshPluginsHub: () => refreshPluginsHub(),
       refreshPiiFilterLocalUi: () => refreshPiiFilterLocalUi(),
       applyLanguage: () => applyLanguage(),
       applyTheme: () => applyTheme(),
@@ -25681,6 +25686,9 @@ OUTPUT FORMAT:
       };
 
       deps.pluginManager = {
+        breaker: (window.SykiPluginRuntime && typeof window.SykiPluginRuntime.createCircuitBreaker === 'function')
+          ? window.SykiPluginRuntime.createCircuitBreaker(typeof localStorage !== 'undefined' ? localStorage : null)
+          : undefined,
         async policyCheck(entry) {
           if (!entry || !entry.id) return { allowed: false, reason: 'Missing plugin id' };
           if (!window.backend || typeof window.backend.evaluatePluginLoad !== 'function') {
@@ -25697,27 +25705,23 @@ OUTPUT FORMAT:
             };
           }
           const verdict = String(res.verdict || '').toLowerCase();
-          if (
-            verdict === 'ask'
-            && res.sha256
-            && typeof window.confirm === 'function'
-            && typeof window.backend.approvePlugin === 'function'
-          ) {
+          if (verdict === 'ask') {
             const requested = filterAllowedPluginPermissions(
               Array.isArray(res.requestedPermissions) ? res.requestedPermissions : entry.requestedPermissions
             );
-            const permText = requested.length > 0 ? requested.join(', ') : '(none)';
-            const msg = 'Plugin "' + String(entry.name || entry.id) + '" requires approval before loading.\n\n'
-              + 'SHA-256: ' + String(res.sha256) + '\n'
-              + 'Requested permissions: ' + permText + '\n'
-              + (res.reason ? '\n' + String(res.reason) + '\n' : '')
-              + '\nAllow and trust this plugin with these permissions?';
-            if (window.confirm(msg)) {
-              await window.backend.approvePlugin(String(entry.id), String(res.sha256), requested);
-              return { allowed: true, permissions: requested };
-            }
+            return {
+              allowed: false,
+              status: 'pending_approval',
+              sha256: String(res.sha256 || ''),
+              requestedPermissions: requested,
+              reason: res.reason || 'Approval required',
+            };
           }
-          return { allowed: false, reason: res.reason || 'Blocked by plugin trust policy' };
+          return {
+            allowed: false,
+            sha256: String(res.sha256 || ''),
+            reason: res.reason || 'Blocked by plugin trust policy',
+          };
         },
       };
 
@@ -25728,7 +25732,529 @@ OUTPUT FORMAT:
     return pluginPlatformPromise;
   }
 
+  const PLUGIN_PERM_I18N_KEYS = {
+    llm: 'pluginPermLlm',
+    decision: 'pluginPermDecision',
+    voice: 'pluginPermVoice',
+    meeting: 'pluginPermMeeting',
+    vision: 'pluginPermVision',
+    image: 'pluginPermImage',
+    semantic: 'pluginPermSemantic',
+    pty: 'pluginPermPty',
+  };
+
+  function formatPluginPermission(perm) {
+    const raw = typeof perm === 'string' ? perm.trim() : '';
+    if (!raw) return t('pluginPermNone');
+    if (Object.prototype.hasOwnProperty.call(PLUGIN_PERM_I18N_KEYS, raw)) {
+      return t(PLUGIN_PERM_I18N_KEYS[raw]);
+    }
+    if (raw.startsWith('shell:')) {
+      const program = raw.slice('shell:'.length).trim();
+      return t('pluginPermShell', { program: program || raw });
+    }
+    return raw;
+  }
+
+  function pluginStatusBadgeMeta(status) {
+    switch (String(status || '')) {
+      case 'pending_approval':
+        return { label: t('pluginStatusPending'), cls: 'is-pending' };
+      case 'active':
+        return { label: t('pluginStatusActive'), cls: 'is-active' };
+      case 'isolated':
+        return { label: t('pluginStatusIsolated'), cls: 'is-isolated' };
+      case 'blocked':
+        return { label: t('pluginStatusBlocked'), cls: 'is-blocked' };
+      case 'error':
+        return { label: t('pluginStatusError'), cls: 'is-error' };
+      case 'disabled':
+        return { label: t('pluginStatusDisabled'), cls: 'is-disabled' };
+      default:
+        return { label: t('pluginStatusUnloaded'), cls: 'is-unloaded' };
+    }
+  }
+
+  const dismissedPluginNotices = new Set();
+  let pluginStatusPillBound = false;
+
+  function getCachedPluginStatuses() {
+    if (!pluginPlatformState || !pluginPlatformState.platform || !pluginPlatformState.platform.pluginManager) {
+      return [];
+    }
+    return pluginPlatformState.platform.pluginManager.getStatus();
+  }
+
+  function bindPluginStatusPillOnce() {
+    if (pluginStatusPillBound) return;
+    const reviewBtn = document.getElementById('stat-plugin-review-btn');
+    const dismissBtn = document.getElementById('stat-plugin-dismiss-btn');
+    if (!reviewBtn && !dismissBtn) return;
+    pluginStatusPillBound = true;
+    if (reviewBtn) {
+      reviewBtn.addEventListener('click', () => {
+        openSettings('tools', { scrollTo: 'plugins-section' });
+      });
+    }
+    if (dismissBtn) {
+      dismissBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const list = getCachedPluginStatuses();
+        for (let i = 0; i < list.length; i += 1) {
+          const item = list[i];
+          if (item && (item.status === 'pending_approval' || item.status === 'isolated')) {
+            dismissedPluginNotices.add(item.id);
+          }
+        }
+        updatePluginStatusPill(list);
+      });
+    }
+  }
+
+  function updatePluginStatusPill(statusesOverride) {
+    const pillEl = document.getElementById('stat-plugin-pill');
+    const textEl = document.getElementById('stat-plugin-pill-text');
+    if (!pillEl || !textEl) return;
+    bindPluginStatusPillOnce();
+    const list = Array.isArray(statusesOverride) ? statusesOverride : getCachedPluginStatuses();
+    const attention = list.filter(
+      (p) => p && (p.status === 'pending_approval' || p.status === 'isolated') && !dismissedPluginNotices.has(p.id)
+    );
+    if (attention.length === 0) {
+      pillEl.classList.add('hidden');
+      textEl.textContent = '';
+      return;
+    }
+    textEl.textContent = attention.length === 1
+      ? t('pluginPillOne')
+      : t('pluginPillMany', { count: attention.length });
+    pillEl.classList.remove('hidden');
+  }
+
+  function normalizePluginSettingFields(schema, values) {
+    const vals = values && typeof values === 'object' ? values : {};
+    const fields = [];
+    if (Array.isArray(schema)) {
+      for (let i = 0; i < schema.length; i += 1) {
+        const item = schema[i];
+        if (!item || typeof item !== 'object' || !item.key) continue;
+        const key = String(item.key);
+        const defVal = 'defaultValue' in item ? item.defaultValue : ('default' in item ? item.default : '');
+        fields.push({
+          key,
+          label: item.label ? String(item.label) : key,
+          type: item.type ? String(item.type) : (Array.isArray(item.options) ? 'select' : 'text'),
+          value: Object.prototype.hasOwnProperty.call(vals, key) ? vals[key] : defVal,
+          options: Array.isArray(item.options) ? item.options : [],
+        });
+      }
+      return fields;
+    }
+    if (schema && typeof schema === 'object') {
+      const keys = Object.keys(schema);
+      for (let i = 0; i < keys.length; i += 1) {
+        const key = keys[i];
+        const spec = schema[key];
+        if (!spec || typeof spec !== 'object') continue;
+        const defVal = 'defaultValue' in spec ? spec.defaultValue : ('default' in spec ? spec.default : '');
+        fields.push({
+          key,
+          label: spec.label ? String(spec.label) : key,
+          type: spec.type ? String(spec.type) : (Array.isArray(spec.options) ? 'select' : typeof defVal === 'boolean' ? 'boolean' : typeof defVal === 'number' ? 'number' : 'text'),
+          value: Object.prototype.hasOwnProperty.call(vals, key) ? vals[key] : defVal,
+          options: Array.isArray(spec.options) ? spec.options : [],
+        });
+      }
+    }
+    return fields;
+  }
+
+  async function approveAndReloadPlugin(pluginId, sha256, requestedPermissions) {
+    const id = String(pluginId);
+    const perms = Array.isArray(requestedPermissions) ? requestedPermissions : [];
+    if (window.backend && typeof window.backend.approvePlugin === 'function') {
+      await window.backend.approvePlugin(id, String(sha256 || ''), perms);
+    }
+    dismissedPluginNotices.delete(id);
+    const { platform } = await ensurePluginPlatform();
+    const res = await platform.pluginManager.reload(id, Date.now());
+    updatePluginStatusPill();
+    await refreshPluginsHub();
+    return res;
+  }
+
+  async function resetAndReloadPlugin(pluginId) {
+    const id = String(pluginId);
+    const { platform } = await ensurePluginPlatform();
+    if (typeof platform.pluginManager.resetBreaker === 'function') {
+      platform.pluginManager.resetBreaker(id);
+    }
+    dismissedPluginNotices.delete(id);
+    const res = await platform.pluginManager.reload(id, Date.now());
+    updatePluginStatusPill();
+    await refreshPluginsHub();
+    return res;
+  }
+
+  async function revokeAndUnloadPlugin(pluginId) {
+    const id = String(pluginId);
+    if (window.backend && typeof window.backend.revokePlugin === 'function') {
+      await window.backend.revokePlugin(id);
+    }
+    const { platform } = await ensurePluginPlatform();
+    if (typeof platform.pluginManager.setDevMode === 'function') {
+      platform.pluginManager.setDevMode(id, false);
+    }
+    platform.pluginManager.unload(id);
+    dismissedPluginNotices.delete(id);
+    const res = await platform.pluginManager.reload(id, Date.now());
+    updatePluginStatusPill();
+    await refreshPluginsHub();
+    return res;
+  }
+
+  async function setPluginDevModeFlag(pluginId, enabled) {
+    const id = String(pluginId);
+    const next = Boolean(enabled);
+    let ok = true;
+    if (window.backend && typeof window.backend.setPluginDevMode === 'function') {
+      ok = Boolean(await window.backend.setPluginDevMode(id, next));
+    }
+    if (ok && pluginPlatformState && pluginPlatformState.platform && pluginPlatformState.platform.pluginManager) {
+      if (typeof pluginPlatformState.platform.pluginManager.setDevMode === 'function') {
+        pluginPlatformState.platform.pluginManager.setDevMode(id, next);
+      }
+    }
+    return ok;
+  }
+
+  async function refreshPluginsHub() {
+    const listEl = document.getElementById('plugins-list');
+    const emptyEl = document.getElementById('plugins-empty-state');
+    const countEl = document.getElementById('plugins-count-badge');
+    if (!listEl || !emptyEl) return;
+
+    const preloadExt = window.__sykiPreload && window.__sykiPreload.ext;
+    const hasPreloadPlugins = preloadExt && !preloadExt.safeMode && Array.isArray(preloadExt.plugins) && preloadExt.plugins.length > 0;
+    let statuses = [];
+    let settingsByPlugin = new Map();
+
+    if (pluginPlatformState || hasPreloadPlugins) {
+      try {
+        const { platform } = await ensurePluginPlatform();
+        statuses = platform.pluginManager.getStatus();
+        if (platform.syki && platform.syki.ui && typeof platform.syki.ui.listRegisteredSettings === 'function') {
+          const allSettings = platform.syki.ui.listRegisteredSettings();
+          for (let i = 0; i < allSettings.length; i += 1) {
+            settingsByPlugin.set(allSettings[i].pluginId, allSettings[i]);
+          }
+        }
+      } catch (err) {
+        console.warn('refreshPluginsHub failed:', err);
+      }
+    }
+
+    updatePluginStatusPill(statuses);
+
+    if (countEl) {
+      countEl.textContent = statuses.length > 0 ? t('pluginsCountInstalled', { count: statuses.length }) : '';
+    }
+    emptyEl.classList.toggle('hidden', statuses.length > 0);
+    listEl.innerHTML = '';
+    if (statuses.length === 0) return;
+
+    const orderRank = (st) => {
+      if (st === 'pending_approval') return 0;
+      if (st === 'active') return 1;
+      if (st === 'isolated') return 2;
+      return 3;
+    };
+    const sorted = statuses.slice().sort((a, b) => orderRank(a.status) - orderRank(b.status));
+
+    for (let i = 0; i < sorted.length; i += 1) {
+      const rec = sorted[i];
+      const badge = pluginStatusBadgeMeta(rec.status);
+      const card = document.createElement('div');
+      card.className = 'plugin-card ' + badge.cls;
+      card.dataset.pluginId = rec.id;
+      card.dataset.pluginStatus = rec.status;
+
+      const header = document.createElement('div');
+      header.className = 'plugin-card-header';
+      const titleRow = document.createElement('div');
+      titleRow.className = 'plugin-card-title-row';
+      const nameEl = document.createElement('span');
+      nameEl.className = 'plugin-card-name';
+      nameEl.textContent = rec.name || rec.id;
+      const badgeEl = document.createElement('span');
+      badgeEl.className = 'plugin-status-badge ' + badge.cls;
+      badgeEl.textContent = badge.label;
+      titleRow.appendChild(nameEl);
+      titleRow.appendChild(badgeEl);
+      header.appendChild(titleRow);
+      card.appendChild(header);
+
+      if (rec.status === 'pending_approval') {
+        const perms = Array.isArray(rec.requestedPermissions) ? rec.requestedPermissions : [];
+        if (perms.length === 0) {
+          const p = document.createElement('p');
+          p.className = 'plugin-card-desc';
+          p.textContent = t('pluginPermNone');
+          card.appendChild(p);
+        } else if (perms.length === 1) {
+          const p = document.createElement('p');
+          p.className = 'plugin-card-desc';
+          p.textContent = formatPluginPermission(perms[0]);
+          card.appendChild(p);
+        } else {
+          const ul = document.createElement('ul');
+          ul.className = 'plugin-perm-list';
+          for (let j = 0; j < perms.length; j += 1) {
+            const li = document.createElement('li');
+            li.textContent = formatPluginPermission(perms[j]);
+            ul.appendChild(li);
+          }
+          card.appendChild(ul);
+        }
+
+        const details = document.createElement('details');
+        details.className = 'plugin-tech-details';
+        const summary = document.createElement('summary');
+        summary.textContent = t('pluginTechDetails');
+        const techBody = document.createElement('div');
+        techBody.className = 'plugin-tech-body';
+        if (rec.sha256) {
+          const hashLine = document.createElement('div');
+          hashLine.textContent = 'sha256:' + rec.sha256;
+          techBody.appendChild(hashLine);
+        }
+        if (rec.policyReason) {
+          const reasonLine = document.createElement('div');
+          reasonLine.textContent = rec.policyReason;
+          techBody.appendChild(reasonLine);
+        }
+        details.appendChild(summary);
+        details.appendChild(techBody);
+        card.appendChild(details);
+
+        const actions = document.createElement('div');
+        actions.className = 'plugin-card-actions';
+        const dismissBtn = document.createElement('button');
+        dismissBtn.type = 'button';
+        dismissBtn.className = 'btn-secondary';
+        dismissBtn.dataset.pluginAction = 'dismiss';
+        dismissBtn.textContent = t('pluginBtnDismiss');
+        dismissBtn.addEventListener('click', () => {
+          dismissedPluginNotices.add(rec.id);
+          updatePluginStatusPill();
+        });
+
+        const allowBtn = document.createElement('button');
+        allowBtn.type = 'button';
+        allowBtn.className = 'btn-primary';
+        allowBtn.dataset.pluginAction = 'allow';
+        allowBtn.textContent = t('pluginBtnAllow');
+        allowBtn.addEventListener('click', async () => {
+          allowBtn.disabled = true;
+          try {
+            await approveAndReloadPlugin(rec.id, rec.sha256, rec.requestedPermissions);
+          } catch (err) {
+            allowBtn.disabled = false;
+            console.warn('approveAndReloadPlugin failed:', err);
+          }
+        });
+        actions.appendChild(dismissBtn);
+        actions.appendChild(allowBtn);
+        card.appendChild(actions);
+      } else if (rec.status === 'active') {
+        const row = document.createElement('div');
+        row.className = 'plugin-card-row';
+
+        const regEntry = settingsByPlugin.get(rec.id);
+        const fields = regEntry ? normalizePluginSettingFields(regEntry.schema, regEntry.values) : [];
+        if (fields.length > 0) {
+          const fieldsWrap = document.createElement('div');
+          fieldsWrap.className = 'plugin-settings-fields';
+          for (let j = 0; j < fields.length; j += 1) {
+            const f = fields[j];
+            const labelEl = document.createElement('label');
+            labelEl.className = 'plugin-setting-field';
+            const span = document.createElement('span');
+            span.textContent = f.label;
+            labelEl.appendChild(span);
+
+            let inputEl;
+            if (f.type === 'select' || (Array.isArray(f.options) && f.options.length > 0)) {
+              inputEl = document.createElement('select');
+              for (let k = 0; k < f.options.length; k += 1) {
+                const opt = f.options[k];
+                const optEl = document.createElement('option');
+                if (opt && typeof opt === 'object') {
+                  optEl.value = String(opt.value);
+                  optEl.textContent = String(opt.label != null ? opt.label : opt.value);
+                } else {
+                  optEl.value = String(opt);
+                  optEl.textContent = String(opt);
+                }
+                if (String(f.value) === optEl.value) optEl.selected = true;
+                inputEl.appendChild(optEl);
+              }
+              inputEl.addEventListener('change', () => {
+                if (pluginPlatformState && pluginPlatformState.platform && pluginPlatformState.platform.syki && pluginPlatformState.platform.syki.ui) {
+                  pluginPlatformState.platform.syki.ui.updateRegisteredSetting(rec.id, f.key, inputEl.value);
+                }
+              });
+            } else if (f.type === 'boolean' || f.type === 'checkbox') {
+              inputEl = document.createElement('input');
+              inputEl.type = 'checkbox';
+              inputEl.checked = Boolean(f.value);
+              inputEl.addEventListener('change', () => {
+                if (pluginPlatformState && pluginPlatformState.platform && pluginPlatformState.platform.syki && pluginPlatformState.platform.syki.ui) {
+                  pluginPlatformState.platform.syki.ui.updateRegisteredSetting(rec.id, f.key, Boolean(inputEl.checked));
+                }
+              });
+            } else if (f.type === 'number') {
+              inputEl = document.createElement('input');
+              inputEl.type = 'number';
+              inputEl.value = f.value == null ? '' : String(f.value);
+              inputEl.addEventListener('change', () => {
+                const num = Number(inputEl.value);
+                if (!Number.isNaN(num) && pluginPlatformState && pluginPlatformState.platform && pluginPlatformState.platform.syki && pluginPlatformState.platform.syki.ui) {
+                  pluginPlatformState.platform.syki.ui.updateRegisteredSetting(rec.id, f.key, num);
+                }
+              });
+            } else {
+              inputEl = document.createElement('input');
+              inputEl.type = 'text';
+              inputEl.value = f.value == null ? '' : String(f.value);
+              inputEl.addEventListener('change', () => {
+                if (pluginPlatformState && pluginPlatformState.platform && pluginPlatformState.platform.syki && pluginPlatformState.platform.syki.ui) {
+                  pluginPlatformState.platform.syki.ui.updateRegisteredSetting(rec.id, f.key, inputEl.value);
+                }
+              });
+            }
+            inputEl.dataset.pluginSettingKey = f.key;
+            labelEl.appendChild(inputEl);
+            fieldsWrap.appendChild(labelEl);
+          }
+          row.appendChild(fieldsWrap);
+        }
+
+        const actions = document.createElement('div');
+        actions.className = 'plugin-card-actions';
+
+        const devLabel = document.createElement('label');
+        devLabel.className = 'plugin-dev-toggle';
+        const devInput = document.createElement('input');
+        devInput.type = 'checkbox';
+        devInput.checked = Boolean(rec.devMode);
+        devInput.dataset.pluginAction = 'dev-mode';
+        devInput.addEventListener('change', async () => {
+          const desired = Boolean(devInput.checked);
+          const ok = await setPluginDevModeFlag(rec.id, desired);
+          if (!ok) devInput.checked = !desired;
+        });
+        const devText = document.createElement('span');
+        devText.textContent = t('pluginDevMode');
+        devLabel.appendChild(devInput);
+        devLabel.appendChild(devText);
+        actions.appendChild(devLabel);
+
+        const revokeBtn = document.createElement('button');
+        revokeBtn.type = 'button';
+        revokeBtn.className = 'btn-secondary';
+        revokeBtn.dataset.pluginAction = 'revoke';
+        revokeBtn.textContent = t('pluginBtnRevoke');
+        revokeBtn.addEventListener('click', async () => {
+          revokeBtn.disabled = true;
+          try {
+            await revokeAndUnloadPlugin(rec.id);
+          } catch (err) {
+            revokeBtn.disabled = false;
+            console.warn('revokeAndUnloadPlugin failed:', err);
+          }
+        });
+        actions.appendChild(revokeBtn);
+
+        row.appendChild(actions);
+        card.appendChild(row);
+      } else if (rec.status === 'isolated') {
+        const row = document.createElement('div');
+        row.className = 'plugin-card-row';
+        const desc = document.createElement('p');
+        desc.className = 'plugin-card-desc';
+        desc.textContent = t('pluginIsolatedHint');
+        row.appendChild(desc);
+
+        const actions = document.createElement('div');
+        actions.className = 'plugin-card-actions';
+        const resetBtn = document.createElement('button');
+        resetBtn.type = 'button';
+        resetBtn.className = 'btn-secondary';
+        resetBtn.dataset.pluginAction = 'reset-reload';
+        resetBtn.textContent = t('pluginBtnResetReload');
+        resetBtn.addEventListener('click', async () => {
+          resetBtn.disabled = true;
+          try {
+            await resetAndReloadPlugin(rec.id);
+          } catch (err) {
+            resetBtn.disabled = false;
+            console.warn('resetAndReloadPlugin failed:', err);
+          }
+        });
+        actions.appendChild(resetBtn);
+        row.appendChild(actions);
+        card.appendChild(row);
+      } else {
+        if (rec.lastError || rec.policyReason) {
+          const desc = document.createElement('p');
+          desc.className = 'plugin-card-desc';
+          desc.textContent = rec.lastError || rec.policyReason;
+          card.appendChild(desc);
+        }
+        if (rec.sha256) {
+          const details = document.createElement('details');
+          details.className = 'plugin-tech-details';
+          const summary = document.createElement('summary');
+          summary.textContent = t('pluginTechDetails');
+          const techBody = document.createElement('div');
+          techBody.className = 'plugin-tech-body';
+          techBody.textContent = 'sha256:' + rec.sha256;
+          details.appendChild(summary);
+          details.appendChild(techBody);
+          card.appendChild(details);
+        }
+        if (rec.status === 'error' || rec.status === 'unloaded' || rec.status === 'blocked') {
+          const actions = document.createElement('div');
+          actions.className = 'plugin-card-actions';
+          const reloadBtn = document.createElement('button');
+          reloadBtn.type = 'button';
+          reloadBtn.className = 'btn-secondary';
+          reloadBtn.dataset.pluginAction = 'reload';
+          reloadBtn.textContent = t('pluginBtnReload');
+          reloadBtn.addEventListener('click', async () => {
+            reloadBtn.disabled = true;
+            try {
+              const { platform } = await ensurePluginPlatform();
+              await platform.pluginManager.reload(rec.id, Date.now());
+              updatePluginStatusPill();
+              await refreshPluginsHub();
+            } catch (err) {
+              reloadBtn.disabled = false;
+              console.warn('plugin reload failed:', err);
+            }
+          });
+          actions.appendChild(reloadBtn);
+          card.appendChild(actions);
+        }
+      }
+
+      listEl.appendChild(card);
+    }
+  }
+
   function initPluginPlatform() {
+    bindPluginStatusPillOnce();
     if (!window.__sykiPlugins) {
       window.__sykiPlugins = {
         async list() {
@@ -25749,7 +26275,40 @@ OUTPUT FORMAT:
         },
         async reload(pluginId) {
           const { platform } = await ensurePluginPlatform();
-          return await platform.pluginManager.reload(pluginId, Date.now());
+          const res = await platform.pluginManager.reload(pluginId, Date.now());
+          updatePluginStatusPill();
+          return res;
+        },
+        async resetBreaker(pluginId) {
+          return await resetAndReloadPlugin(pluginId);
+        },
+        async approve(pluginId, sha256, requestedPermissions) {
+          return await approveAndReloadPlugin(pluginId, sha256, requestedPermissions);
+        },
+        async revoke(pluginId) {
+          return await revokeAndUnloadPlugin(pluginId);
+        },
+        async setDevMode(pluginId, enabled) {
+          return await setPluginDevModeFlag(pluginId, enabled);
+        },
+        async listSettings() {
+          if (!pluginPlatformState) return [];
+          const { platform } = pluginPlatformState;
+          if (platform && platform.syki && platform.syki.ui && typeof platform.syki.ui.listRegisteredSettings === 'function') {
+            return platform.syki.ui.listRegisteredSettings();
+          }
+          return [];
+        },
+        async updateSetting(pluginId, key, value) {
+          const { platform } = await ensurePluginPlatform();
+          if (platform && platform.syki && platform.syki.ui && typeof platform.syki.ui.updateRegisteredSetting === 'function') {
+            return platform.syki.ui.updateRegisteredSetting(pluginId, key, value);
+          }
+          return null;
+        },
+        async refreshUi() {
+          updatePluginStatusPill();
+          await refreshPluginsHub();
         },
         async remove(pluginId) {
           if (!pluginPlatformState) return;
@@ -25757,6 +26316,7 @@ OUTPUT FORMAT:
           if (platform && platform.pluginManager && typeof platform.pluginManager.remove === 'function') {
             platform.pluginManager.remove(pluginId);
           }
+          updatePluginStatusPill();
         },
         async prune(validIds) {
           if (!pluginPlatformState) return;
@@ -25764,6 +26324,7 @@ OUTPUT FORMAT:
           if (platform && platform.pluginManager && typeof platform.pluginManager.prune === 'function') {
             platform.pluginManager.prune(validIds);
           }
+          updatePluginStatusPill();
         },
         async getCommandMeta(commandId) {
           const { platform } = await ensurePluginPlatform();
@@ -25796,6 +26357,12 @@ OUTPUT FORMAT:
       setTimeout(() => {
         ensurePluginPlatform()
           .then(({ platform }) => platform.pluginManager.loadAll(preloadExt.plugins))
+          .then((statuses) => {
+            updatePluginStatusPill(statuses);
+            if (document.getElementById('plugins-list')) {
+              refreshPluginsHub();
+            }
+          })
           .catch((err) => { console.warn('Plugin loadAll failed:', err); });
       }, BOOT_POLICY.pluginBootDelayMs);
     }

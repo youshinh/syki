@@ -1300,10 +1300,18 @@
         loadMs: 0,
         lastError: null,
         devMode: Boolean(entry.devMode),
+        sha256: entry.sha256 ? String(entry.sha256) : null,
+        requestedPermissions: filterAllowedPermissions(entry.requestedPermissions),
+        grantedPermissions: filterAllowedPermissions(entry.grantedPermissions),
+        policyReason: null,
       };
       if (entry.name) rec.name = entry.name;
       if (Object.prototype.hasOwnProperty.call(entry, 'devMode')) {
         rec.devMode = Boolean(entry.devMode);
+      }
+      if (entry.sha256) rec.sha256 = String(entry.sha256);
+      if (Array.isArray(entry.requestedPermissions)) {
+        rec.requestedPermissions = filterAllowedPermissions(entry.requestedPermissions);
       }
       records.set(id, rec);
       entriesById.set(id, Object.assign({}, entriesById.get(id) || {}, entry, { id }));
@@ -1334,20 +1342,40 @@
           ? Boolean(decision.allowed)
           : Boolean(decision);
         if (!allowed) {
-          rec.status = 'blocked';
+          const isPendingApproval = Boolean(
+            decision && typeof decision === 'object' && decision.status === 'pending_approval'
+          );
+          rec.status = isPendingApproval ? 'pending_approval' : 'blocked';
           rec.loadMs = 0;
-          rec.lastError = (decision && decision.reason) ? String(decision.reason) : 'Blocked by policy';
+          if (decision && typeof decision === 'object' && decision.sha256) {
+            rec.sha256 = String(decision.sha256);
+          }
+          if (decision && typeof decision === 'object' && Array.isArray(decision.requestedPermissions)) {
+            rec.requestedPermissions = filterAllowedPermissions(decision.requestedPermissions);
+          }
+          rec.grantedPermissions = [];
+          rec.policyReason = (decision && decision.reason)
+            ? String(decision.reason)
+            : (isPendingApproval ? 'Approval required' : 'Blocked by policy');
+          rec.lastError = rec.policyReason;
           return Object.assign({}, rec);
+        }
+        if (decision && typeof decision === 'object' && decision.sha256) {
+          rec.sha256 = String(decision.sha256);
         }
         if (decision && typeof decision === 'object' && Array.isArray(decision.permissions)) {
           grantedPermissions = filterAllowedPermissions(decision.permissions);
         } else if (Array.isArray(entry.grantedPermissions)) {
           grantedPermissions = filterAllowedPermissions(entry.grantedPermissions);
         }
+        rec.grantedPermissions = grantedPermissions.slice();
+        rec.policyReason = null;
       } catch (err) {
         rec.status = 'blocked';
         rec.loadMs = 0;
-        rec.lastError = formatError(err);
+        rec.grantedPermissions = [];
+        rec.policyReason = formatError(err);
+        rec.lastError = rec.policyReason;
         return Object.assign({}, rec);
       }
 
@@ -1560,6 +1588,31 @@
       }
     }
 
+    function resetBreaker(pluginId) {
+      const id = String(pluginId);
+      if (breaker && typeof breaker.reset === 'function') {
+        breaker.reset(id);
+      }
+      const rec = records.get(id);
+      if (rec && rec.status === 'isolated') {
+        rec.status = 'pending';
+        rec.lastError = null;
+      }
+    }
+
+    function setDevMode(pluginId, enabled) {
+      const id = String(pluginId);
+      const val = Boolean(enabled);
+      const rec = records.get(id);
+      if (rec) {
+        rec.devMode = val;
+      }
+      const prevEntry = entriesById.get(id);
+      if (prevEntry) {
+        prevEntry.devMode = val;
+      }
+    }
+
     function getStatus() {
       const out = [];
       for (const rec of records.values()) {
@@ -1570,6 +1623,10 @@
           loadMs: rec.loadMs,
           lastError: rec.lastError,
           devMode: rec.devMode,
+          sha256: rec.sha256 || null,
+          requestedPermissions: Array.isArray(rec.requestedPermissions) ? rec.requestedPermissions.slice() : [],
+          grantedPermissions: Array.isArray(rec.grantedPermissions) ? rec.grantedPermissions.slice() : [],
+          policyReason: rec.policyReason || null,
         });
       }
       return out;
@@ -1586,6 +1643,8 @@
       remove,
       prune,
       disposeAll,
+      resetBreaker,
+      setDevMode,
       getStatus,
       getScope,
     };

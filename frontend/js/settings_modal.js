@@ -447,6 +447,9 @@
               updateDirtyUi();
             }
           }
+          if (deps.refreshPluginsHub) {
+            deps.refreshPluginsHub();
+          }
         }
       }, 20);
     }
@@ -739,6 +742,7 @@
       setTimeout(() => {
         if (deps.refreshSendToStatus) deps.refreshSendToStatus();
         if (deps.refreshFileTypesStatus) deps.refreshFileTypesStatus();
+        if (deps.refreshPluginsHub) deps.refreshPluginsHub();
         if (deps.updateShortcutLabels) deps.updateShortcutLabels();
       }, 20);
       setTimeout(() => {

@@ -2473,6 +2473,25 @@ impl CoreState {
                 }
             }
 
+            "revokePlugin" => {
+                let plugin_id = param_str(&req.params, 0, "pluginId").unwrap_or_default();
+                let id = plugin_id.trim();
+                if id.is_empty() {
+                    return RpcResponse::err(&req.id, "pluginId is required");
+                }
+                let (changed, snapshot) = {
+                    let mut engine = self.policy.lock().expect("policy mutex");
+                    let ok = engine.revoke_plugin(id);
+                    (ok, engine.registry().clone())
+                };
+                if changed {
+                    if let Err(e) = self.save_trust_registry(&snapshot) {
+                        return RpcResponse::err(&req.id, e);
+                    }
+                }
+                RpcResponse::ok(&req.id, json!(changed))
+            }
+
             "setPluginDevMode" => {
                 let plugin_id = param_str(&req.params, 0, "pluginId").unwrap_or_default();
                 let enabled = param_bool(&req.params, 1, "enabled").unwrap_or(false);
@@ -4737,6 +4756,26 @@ mod tests {
         let ok_val = eval_ok.result.unwrap();
         assert_eq!(ok_val["allowed"], true);
         assert_eq!(ok_val["grantedPermissions"], json!(["llm", "shell:git"]));
+
+        // revokePlugin removes trust and resets evaluatePluginLoad to ask
+        let revoke_ok = state.dispatch(&req("revokePlugin", json!(["perm-plugin"])));
+        assert!(revoke_ok.ok);
+        assert_eq!(revoke_ok.result.unwrap(), true);
+        let revoke_again = state.dispatch(&req("revokePlugin", json!(["perm-plugin"])));
+        assert!(revoke_again.ok);
+        assert_eq!(revoke_again.result.unwrap(), false);
+        let eval_after_revoke = state.dispatch(&req("evaluatePluginLoad", json!(["perm-plugin"])));
+        assert!(eval_after_revoke.ok);
+        let revoked_val = eval_after_revoke.result.unwrap();
+        assert_eq!(revoked_val["allowed"], false);
+        assert_eq!(revoked_val["verdict"], "ask");
+        assert_eq!(revoked_val["grantedPermissions"], json!([]));
+        // Re-approve so subsequent checks in this test keep working
+        let reapprove_perms = state.dispatch(&req(
+            "approvePlugin",
+            json!(["perm-plugin", sha1, ["llm", "*", "shell:git"]]),
+        ));
+        assert!(reapprove_perms.ok);
 
         // Tampering plugin.js invalidates stored permissions and requires re-approval.
         std::fs::write(
