@@ -82,7 +82,7 @@ body.dark-theme {
   --text-placeholder: #b0b0b0;
   --text-badge: #ffffff;
   --text-key: #aeb0bd;
-  --text-key-empty: #70727f;
+  --text-key-empty: #8e909e;
   --text-ambient: #c5d4bc;
   --text-dim: #7d7f8d;
   --text-code-preview: #9cdcfe;
@@ -108,6 +108,11 @@ body.dark-theme {
   --bg-mermaid-light: #ffffff;
   --border-mermaid-light: #d0d7de;
   --text-mermaid-light: #24292f;
+  --bg-mermaid-gray: #e5e7eb;
+  --bg-mermaid-gray-header: #dde1e7;
+  --border-mermaid-gray: #cbd5e1;
+  --text-mermaid-gray: #111827;
+  --text-mermaid-gray-header: #1e293b;
   --bg-mermaid-dark: #13151e;
   --border-mermaid-dark: rgba(255, 255, 255, 0.1);
   --text-mermaid-dark: #dcdde3;
@@ -513,7 +518,7 @@ body.look-paper {
   --text-placeholder: #62636b;
   --text-badge: #ffffff;
   --text-key: #55565e;
-  --text-key-empty: #85868e;
+  --text-key-empty: #6b6c75;
   --text-ambient: #4a5a3a;
   --text-dim: #7a7b84;
   --text-code-preview: #1f5f8b;

@@ -77,5 +77,15 @@ for (const tok of ['--border-btn-action', '--switch-track-border']) {
   assert.match(hcBlockMatch[1], re, `body.dark-theme.high-contrast must define ${tok}: rgb(var(--ink-rgb) / 0.72)`);
   assert.match(pcBlockMatch[1], re, `@media (prefers-contrast: more) must define ${tok}: rgb(var(--ink-rgb) / 0.72)`);
 }
+assert.match(
+  hcBlockMatch[1],
+  /--text-key-empty:\s*var\(--text-soft\)/,
+  'body.dark-theme.high-contrast must define --text-key-empty: var(--text-soft)'
+);
+assert.match(
+  pcBlockMatch[1],
+  /--text-key-empty:\s*var\(--text-soft\)/,
+  '@media (prefers-contrast: more) must define --text-key-empty: var(--text-soft)'
+);
 
 console.log('high contrast tests passed');
