@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use syki_core::rpc::RpcEvent;
 use syki_core::storage::atomic::write_atomic_bytes;
 
+use crate::llm::normalize_api_host;
 use crate::rpc_dispatch::EventSender;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -1808,115 +1809,6 @@ fn resolve_cloud_base_url(cfg: &Value) -> String {
         DEFAULT_GEMINI_BASE_URL.to_string()
     } else {
         strip_v1beta_suffix(raw_base)
-    }
-}
-
-fn normalize_api_host(base_url: &str) -> Option<String> {
-    let trimmed = base_url.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-
-    let first_delim = trimmed.find(['/', '?', '#']).unwrap_or(trimmed.len());
-    let (scheme_lower, after_scheme) = match trimmed.find("://") {
-        Some(idx) if idx < first_delim => {
-            let scheme = &trimmed[..idx];
-            let mut chars = scheme.chars();
-            let first = chars.next()?;
-            if !first.is_ascii_alphabetic()
-                || !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-            {
-                return None;
-            }
-            (Some(scheme.to_ascii_lowercase()), &trimmed[idx + 3..])
-        }
-        _ => (None, trimmed),
-    };
-
-    let authority_end = after_scheme
-        .find(['/', '?', '#'])
-        .unwrap_or(after_scheme.len());
-    let authority = &after_scheme[..authority_end];
-    if authority.is_empty()
-        || authority
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
-    {
-        return None;
-    }
-
-    let host_port = match authority.rsplit_once('@') {
-        Some((_, hp)) => {
-            scheme_lower.as_ref()?;
-            hp
-        }
-        None => authority,
-    };
-    if host_port.is_empty() {
-        return None;
-    }
-
-    let (host, port) = if host_port.starts_with('[') {
-        let close = host_port.find(']')?;
-        let bracketed = &host_port[..=close];
-        let inner = &host_port[1..close];
-        if inner.is_empty()
-            || !inner.contains(':')
-            || !inner
-                .chars()
-                .all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.')
-        {
-            return None;
-        }
-        let after = &host_port[close + 1..];
-        let port = if after.is_empty() {
-            None
-        } else {
-            let port_str = after.strip_prefix(':')?;
-            if port_str.is_empty() {
-                None
-            } else if !port_str.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            } else {
-                Some(port_str.parse::<u16>().ok().filter(|&p| p > 0)?)
-            }
-        };
-        (bracketed, port)
-    } else if let Some((h, port_str)) = host_port.split_once(':') {
-        if port_str.contains(':') {
-            return None;
-        }
-        let port = if port_str.is_empty() {
-            None
-        } else if !port_str.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        } else {
-            Some(port_str.parse::<u16>().ok().filter(|&p| p > 0)?)
-        };
-        (h, port)
-    } else {
-        (host_port, None)
-    };
-
-    if !host.starts_with('[')
-        && (host.is_empty()
-            || host.starts_with('.')
-            || host.contains("..")
-            || host.contains(['[', ']', ':', '\\', '@']))
-    {
-        return None;
-    }
-
-    let host_lower = host.to_ascii_lowercase();
-    let effective_port = match (scheme_lower.as_deref(), port) {
-        (Some("https"), Some(443)) => None,
-        (Some("http"), Some(80)) => None,
-        (_, p) => p,
-    };
-
-    match effective_port {
-        Some(p) => Some(format!("{host_lower}:{p}")),
-        None => Some(host_lower),
     }
 }
 
