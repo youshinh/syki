@@ -4894,6 +4894,7 @@
       getLanguage: () => (config && config.general && config.general.language) || 'ja',
       confirm: (message, opts) => customConfirm(message, opts),
       t,
+      showMessage,
       copyTextToClipboard,
       onSessionsChanged: () => {
         syncAgentRunningBadge();

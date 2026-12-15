@@ -1554,6 +1554,352 @@ function makeMockEnv() {
     console.log('PASS: fallback PTY approval dialog wires aria-labelledby, A11y.registerDialog, Tab wrap, and opener focus return');
   }
 
+  // Test: classifyStartupError maps approval cancel, missing CLI, UAC cancel, xterm load, backend unavailable, and generic errors in EN & JA
+  {
+    const fs = require('fs');
+    const path = require('path');
+    const vm = require('vm');
+    const i18nSrc = fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8');
+    const I18N = vm.runInNewContext(`${i18nSrc}\n;I18N;`, {});
+    const makeT = (lang) => (key, fallback, params) => {
+      let text = (I18N[lang] && I18N[lang][key]) || fallback || key;
+      if (params && typeof params === 'object') {
+        for (const [k, v] of Object.entries(params)) {
+          text = text.replace(new RegExp('\\{' + k + '\\}', 'g'), () => String(v));
+        }
+      }
+      return text;
+    };
+
+    for (const lang of ['en', 'ja']) {
+      const tr = makeT(lang);
+      const c1 = TP.classifyStartupError(new Error('PTY denied by policy (Ask): requires explicit user approval'), 'cc', tr);
+      assert.strictEqual(c1.code, 'approval_canceled');
+      assert.strictEqual(c1.message, I18N[lang].agentErrApprovalCanceled);
+
+      const c2 = TP.classifyStartupError(new Error('CreateProcessW failed: The system cannot find the file specified (os error 2)'), 'cc', tr);
+      assert.strictEqual(c2.code, 'missing_cli');
+      assert.ok(c2.message.includes('Claude Code'));
+
+      const c3 = TP.classifyStartupError(new Error('管理者権限での起動がキャンセルされました'), 'admin:shell', tr);
+      assert.strictEqual(c3.code, 'uac_canceled');
+      assert.strictEqual(c3.message, I18N[lang].agentErrUacCanceled);
+
+      const c4 = TP.classifyStartupError(new Error('Failed to load xterm.js'), 'codex', tr);
+      assert.strictEqual(c4.code, 'xterm_load');
+      assert.strictEqual(c4.message, I18N[lang].agentErrXtermLoad);
+
+      const c5 = TP.classifyStartupError(new Error('PTY backend unavailable'), 'shell', tr);
+      assert.strictEqual(c5.code, 'backend_unavailable');
+      assert.strictEqual(c5.message, I18N[lang].agentErrBackendUnavailable);
+
+      const c6 = TP.classifyStartupError(new Error('Unexpected pipe failure'), 'agy', tr);
+      assert.strictEqual(c6.code, 'generic');
+      assert.ok(c6.message.includes('Agy') && c6.message.includes('Unexpected pipe failure'));
+    }
+
+    passed++;
+    console.log('PASS: classifyStartupError maps all startup error categories cleanly in EN and JA');
+  }
+
+  // Test: launcher defers hideLauncher until startSession resolves, disables buttons during startup, shows role="alert" banner with Retry/Dismiss, and retries cleanly
+  {
+    const env = makeMockEnv();
+    const origCreate = env.doc.createElement;
+    env.doc.createElement = (tag) => {
+      const el = origCreate(tag);
+      el.focusCalls = 0;
+      el.focus = () => { el.focusCalls++; env.doc.activeElement = el; };
+      return el;
+    };
+
+    let releaseFirstAttempt = null;
+    let startAttempts = 0;
+    const backend = {
+      ptyAvailablePresets: async () => JSON.stringify(['shell', 'cmd']),
+      ptySuggestDirs: async () => JSON.stringify([{ path: '/repo/syki', label: 'syki', reason: 'active' }]),
+      ptyHistory: async () => JSON.stringify([
+        { id: 'cc-1', preset: 'cc', dir: '/repo/syki', label: 'fix', status: 'dormant' }
+      ]),
+      ptyStartWithOptions: async (explicitId, preset, dir, label) => {
+        startAttempts++;
+        if (startAttempts === 1) {
+          await new Promise((r) => { releaseFirstAttempt = r; });
+          throw new Error('PTY denied by policy (Ask): PTY creation requires explicit user approval');
+        }
+        return JSON.stringify({ id: explicitId || 's-ok', preset, dir, label });
+      },
+      approvePty: async () => true,
+      ptyWrite: async () => {},
+      ptyResize: async () => {}
+    };
+
+    const ctrl = TP.createController({
+      doc: env.doc,
+      win: env.win,
+      backend,
+      getLanguage: () => 'en',
+      confirm: async () => false
+    });
+    await ctrl.openPane(env.root);
+
+    const launcherEl = env.root.children.find((c) => c.className && c.className.includes('agent-launcher'));
+    const card = launcherEl.children[0];
+    const errorBanner = card.children.find((c) => c.className && c.className.includes('agent-launcher-error'));
+    const errorMsg = errorBanner.children[0];
+    const retryBtn = errorBanner.children[1].children[0];
+    const dismissBtn = errorBanner.children[1].children[1];
+    const actions = card.children.find((c) => c.className === 'agent-launcher-actions');
+    const startBtn = actions.children.find((c) => c.className && c.className.includes('primary'));
+    const histList = card.children.find((c) => c.className === 'agent-history-list');
+    const resumeBtn = histList.children[0].children[2];
+
+    assert.strictEqual(errorBanner._attrs.role, 'alert');
+    assert.strictEqual(errorBanner.classList.contains('hidden'), true);
+    assert.strictEqual(launcherEl.classList.contains('hidden'), false);
+
+    // Click Launch -> launcher remains visible, buttons disabled, duplicate click ignored
+    const pStart = startBtn.onclick();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.strictEqual(launcherEl.classList.contains('hidden'), false, 'launcher must stay visible while starting');
+    assert.strictEqual(startBtn.disabled, true, 'Launch button must be disabled during startup');
+    assert.strictEqual(resumeBtn.disabled, true, 'Resume button must be disabled during startup');
+    assert.strictEqual(startBtn.textContent, 'Starting...');
+
+    // Duplicate click while starting must be ignored
+    await startBtn.onclick();
+    assert.strictEqual(startAttempts, 1, 'duplicate click must not spawn concurrent session');
+
+    // Release first attempt -> user declines approval -> error banner shown, launcher stays visible, focus moves to Retry
+    releaseFirstAttempt();
+    await pStart;
+    assert.strictEqual(launcherEl.classList.contains('hidden'), false, 'launcher must stay open after failure');
+    assert.strictEqual(errorBanner.classList.contains('hidden'), false, 'error banner must be visible after failure');
+    assert.ok(errorMsg.textContent.includes('approval'), 'error banner should explain approval cancellation');
+    assert.strictEqual(startBtn.disabled, false, 'Launch button re-enabled after failure');
+    assert.strictEqual(resumeBtn.disabled, false, 'Resume button re-enabled after failure');
+    assert.strictEqual(startBtn.textContent, 'Launch');
+    assert.strictEqual(env.doc.activeElement, retryBtn, 'focus should move to Retry button after failure');
+
+    // Clicking Retry repeats the failed launch and hides launcher when it succeeds
+    await retryBtn.onclick();
+    assert.strictEqual(startAttempts, 2, 'Retry must repeat the failed launch');
+    assert.strictEqual(launcherEl.classList.contains('hidden'), true, 'launcher must hide after Retry succeeds');
+    assert.strictEqual(ctrl.hasRunningSession(), true);
+
+    // Re-open launcher and verify Dismiss hides error banner and restores focus
+    await ctrl.showLauncher(env.root, { error: new Error('CreateProcessW failed: not found'), presetId: 'cc' });
+    const card2 = launcherEl.children[0];
+    const banner2 = card2.children.find((c) => c.className && c.className.includes('agent-launcher-error'));
+    const dismissBtn2 = banner2.children[1].children[1];
+    const actions2 = card2.children.find((c) => c.className === 'agent-launcher-actions');
+    const startBtn2 = actions2.children.find((c) => c.className && c.className.includes('primary'));
+    assert.strictEqual(banner2.classList.contains('hidden'), false);
+    dismissBtn2.onclick();
+    assert.strictEqual(banner2.classList.contains('hidden'), true);
+    assert.strictEqual(env.doc.activeElement, startBtn2);
+
+    passed++;
+    console.log('PASS: launcher defers hideLauncher, guards concurrent starts, shows role="alert" error banner, and supports Retry/Dismiss');
+  }
+
+  // Test: Resume button defers hideLauncher, shows inline error on failure, and retries cleanly
+  {
+    const env = makeMockEnv();
+    let resumeCalls = 0;
+    const backend = {
+      ptyHistory: async () => JSON.stringify([
+        { id: 'cc-hist-1', preset: 'cc', dir: '/repo/syki', label: 'old', status: 'dormant' }
+      ]),
+      ptyStartWithOptions: async (explicitId, preset, dir, label) => {
+        resumeCalls++;
+        if (resumeCalls === 1) throw new Error('ENOENT: claude not found');
+        return JSON.stringify({ id: explicitId || 'cc-hist-1', preset, dir, label });
+      },
+      ptyWrite: async () => {},
+      ptyResize: async () => {}
+    };
+    const ctrl = TP.createController({ doc: env.doc, win: env.win, backend });
+    await ctrl.openPane(env.root);
+
+    const launcherEl = env.root.children.find((c) => c.className && c.className.includes('agent-launcher'));
+    const card = launcherEl.children[0];
+    const errorBanner = card.children.find((c) => c.className && c.className.includes('agent-launcher-error'));
+    const retryBtn = errorBanner.children[1].children[0];
+    const histList = card.children.find((c) => c.className === 'agent-history-list');
+    const resumeBtn = histList.children[0].children[2];
+
+    await resumeBtn.onclick();
+    assert.strictEqual(resumeCalls, 1);
+    assert.strictEqual(launcherEl.classList.contains('hidden'), false, 'launcher must remain visible when Resume fails');
+    assert.strictEqual(errorBanner.classList.contains('hidden'), false, 'error banner must be shown when Resume fails');
+    assert.ok(errorBanner.children[0].textContent.includes('Claude Code'));
+
+    await retryBtn.onclick();
+    assert.strictEqual(resumeCalls, 2);
+    assert.strictEqual(launcherEl.classList.contains('hidden'), true, 'launcher hides after Resume retry succeeds');
+    assert.strictEqual(ctrl.hasRunningSession(), true);
+
+    passed++;
+    console.log('PASS: launcher Resume button defers hideLauncher and supports inline Retry on failure');
+  }
+
+  // Test: preset availability badges render in EN and JA from ensureAvailablePresets()
+  {
+    const fs = require('fs');
+    const path = require('path');
+    const vm = require('vm');
+    const i18nSrc = fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8');
+    const I18N = vm.runInNewContext(`${i18nSrc}\n;I18N;`, {});
+
+    for (const [lang, expectedBadge] of [['en', 'Not installed'], ['ja', '未インストール']]) {
+      const env = makeMockEnv();
+      const backend = {
+        ptyAvailablePresets: async () => JSON.stringify(['agy', 'shell', 'cmd'])
+      };
+      const ctrl = TP.createController({
+        doc: env.doc,
+        win: env.win,
+        backend,
+        t: (k) => (I18N[lang] && I18N[lang][k]) || k
+      });
+      await ctrl.openPane(env.root);
+      const launcherEl = env.root.children.find((c) => c.className && c.className.includes('agent-launcher'));
+      const card = launcherEl.children[0];
+      const cliRow = card.children.find((c) => c.className === 'agent-preset-grid');
+      const btns = cliRow.children;
+
+      // cc and codex are unavailable; agy, shell, cmd are available
+      assert.strictEqual(btns[0]._attrs['data-available'], 'false');
+      assert.ok(btns[0].className.includes('unavailable'));
+      assert.strictEqual(btns[0].children.length, 2);
+      assert.strictEqual(btns[0].children[0].textContent, 'Claude Code');
+      assert.strictEqual(btns[0].children[1].textContent, expectedBadge);
+
+      assert.strictEqual(btns[1]._attrs['data-available'], 'false');
+      assert.strictEqual(btns[1].children[1].textContent, expectedBadge);
+
+      assert.strictEqual(btns[2]._attrs['data-available'], 'true');
+      assert.strictEqual(btns[2].children.length, 1);
+      assert.strictEqual(btns[2].children[0].textContent, 'Agy');
+    }
+
+    passed++;
+    console.log('PASS: preset availability badges render localized Not installed indicators in EN and JA');
+  }
+
+  // Test: openOrReviveById surfaces error in launcher when no session active, and via toast when another session is running
+  {
+    const env = makeMockEnv();
+    const messages = [];
+    let failRevive = true;
+    const backend = {
+      ptyHistory: async () => JSON.stringify([
+        { id: 'cc-dead', preset: 'cc', dir: '/repo', label: 'old', status: 'closed' }
+      ]),
+      ptyStartWithOptions: async (explicitId, preset, dir, label) => {
+        if (explicitId === 'cc-dead' && failRevive) {
+          throw new Error('CreateProcessW failed: file not found');
+        }
+        return JSON.stringify({ id: explicitId || 'shell-1', preset, dir, label });
+      },
+      ptyWrite: async () => {},
+      ptyResize: async () => {}
+    };
+    const ctrl = TP.createController({
+      doc: env.doc,
+      win: env.win,
+      backend,
+      showMessage: (msg) => messages.push(msg)
+    });
+    await ctrl.openPane(env.root);
+
+    // No running session: openOrReviveById failure keeps launcher visible with error banner
+    const ok1 = await ctrl.openOrReviveById('cc-dead', env.root);
+    assert.strictEqual(ok1, false);
+    const launcherEl = env.root.children.find((c) => c.className && c.className.includes('agent-launcher'));
+    assert.strictEqual(launcherEl.classList.contains('hidden'), false, 'launcher must remain visible on revive failure');
+    const banner = launcherEl.children[0].children.find((c) => c.className && c.className.includes('agent-launcher-error'));
+    assert.strictEqual(banner.classList.contains('hidden'), false);
+    assert.strictEqual(messages.length, 0);
+
+    // With another running session: openOrReviveById failure notifies via toast without opening launcher
+    await ctrl.startSession('shell', '/repo');
+    ctrl.hideLauncher();
+    const ok2 = await ctrl.openOrReviveById('cc-dead', env.root);
+    assert.strictEqual(ok2, false);
+    assert.strictEqual(launcherEl.classList.contains('hidden'), true, 'active session must not be covered by launcher');
+    assert.strictEqual(messages.length, 1);
+    assert.ok(messages[0].includes('Claude Code'));
+
+    passed++;
+    console.log('PASS: openOrReviveById shows inline error when idle and toast when another session is active');
+  }
+
+  // Test: context-menu agent-ctx-admin-shell and agent-ctx-review catch startup errors cleanly (toast when active, launcher banner when idle)
+  {
+    const env = makeMockEnv();
+    const byId = {};
+    const makeEl = (id) => {
+      const el = env.doc.createElement('button');
+      el.id = id;
+      byId[id] = el;
+      return el;
+    };
+    ['agent-ctx-admin-shell', 'agent-ctx-review'].forEach(makeEl);
+    env.doc.getElementById = (id) => byId[id] || null;
+
+    const toasts = [];
+    const backend = {
+      ptyStartWithOptions: async (explicitId, preset, dir, label) => {
+        if (preset === 'admin:shell') throw new Error('管理者権限での起動がキャンセルされました');
+        if (preset === 'codex') throw new Error('ENOENT: codex not found');
+        return JSON.stringify({ id: explicitId || 'cc-live', preset, dir, label });
+      },
+      ptyWrite: async () => {},
+      ptyResize: async () => {}
+    };
+    const ctrl = TP.createController({ doc: env.doc, win: env.win, backend });
+    await ctrl.openPane(env.root);
+
+    TP.createWorkspaceBridge({
+      doc: env.doc,
+      win: env.win,
+      secondaryAgentPane: env.root,
+      agentTabContextMenu: env.doc.createElement('div'),
+      getController: () => ctrl,
+      ensureController: () => ctrl,
+      showToast: (msg) => toasts.push(msg),
+      hideAllContextMenus: () => {}
+    });
+
+    // Case 1: no running session -> agent-ctx-admin-shell failure re-opens launcher with UAC error banner
+    await byId['agent-ctx-admin-shell'].onclick();
+    const launcherEl = env.root.children.find((c) => c.className && c.className.includes('agent-launcher'));
+    assert.strictEqual(launcherEl.classList.contains('hidden'), false);
+    const banner1 = launcherEl.children[0].children.find((c) => c.className && c.className.includes('agent-launcher-error'));
+    assert.strictEqual(banner1.classList.contains('hidden'), false);
+    assert.ok(banner1.children[0].textContent.includes('UAC'));
+    assert.strictEqual(toasts.length, 0);
+
+    // Case 2: active session running -> agent-ctx-admin-shell and agent-ctx-review failures show toast without collapsing pane
+    await ctrl.startSession('cc', '/repo');
+    ctrl.hideLauncher();
+
+    await byId['agent-ctx-admin-shell'].onclick();
+    assert.strictEqual(launcherEl.classList.contains('hidden'), true);
+    assert.strictEqual(toasts.length, 1);
+    assert.ok(toasts[0].includes('UAC'));
+
+    await byId['agent-ctx-review'].onclick();
+    assert.strictEqual(launcherEl.classList.contains('hidden'), true);
+    assert.strictEqual(toasts.length, 2);
+    assert.ok(toasts[1].includes('Codex'));
+
+    passed++;
+    console.log('PASS: agent-ctx-admin-shell and agent-ctx-review catch startup errors with toast or launcher banner');
+  }
+
   console.log('\n' + passed + ' passed, 0 failed');
 })().catch((e) => {
   console.error(e);
