@@ -85,14 +85,6 @@ impl CanvasHostState {
         self.state = CanvasState::Attached;
         prev
     }
-
-    /// Transitions to `Detached` only when no active async task holds the guard.
-    pub fn detach_if_idle(&mut self, guard: &ActiveTaskGuard) -> bool {
-        if guard.is_active() {
-            return false;
-        }
-        self.detach()
-    }
 }
 
 /// Thread-safe reference counter that prevents `CanvasHost` from detaching while
@@ -504,11 +496,15 @@ mod tests {
         let guard = ActiveTaskGuard::new();
 
         let token = guard.acquire();
-        assert!(!host.detach_if_idle(&guard));
+        assert!(guard.is_active());
+        if !guard.is_active() {
+            host.detach();
+        }
         assert_eq!(host.state(), CanvasState::Attached);
 
         drop(token);
-        assert!(host.detach_if_idle(&guard));
+        assert!(!guard.is_active());
+        assert!(host.detach());
         assert_eq!(host.state(), CanvasState::Detached);
     }
 }

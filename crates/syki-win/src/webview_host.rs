@@ -415,10 +415,8 @@ fn inject_resolved_dropped_paths(raw_json: &str, paths: &[String]) -> Option<Str
 }
 
 /// Parses an inbound JSON RPC request and serializes the [`RpcResponse`].
-pub fn dispatch_rpc_message(
-    raw_json: &str,
-    handler: &dyn Fn(&RpcRequest) -> RpcResponse,
-) -> String {
+#[cfg(test)]
+fn dispatch_rpc_message(raw_json: &str, handler: &dyn Fn(&RpcRequest) -> RpcResponse) -> String {
     match serde_json::from_str::<RpcRequest>(raw_json) {
         Ok(req) => serialize_rpc_response(&handler(&req)),
         Err(err) => invalid_rpc_request_json(&err),
@@ -537,7 +535,8 @@ impl RpcWorkerPool {
 }
 
 /// Baseline RPC dispatcher for tracer-bullet boot verification (#01).
-pub fn default_tracer_handler(req: &RpcRequest) -> RpcResponse {
+#[cfg(test)]
+fn default_tracer_handler(req: &RpcRequest) -> RpcResponse {
     match req.method.as_str() {
         "getAppVersion" => RpcResponse::ok(&req.id, serde_json::json!(syki_core::APP_VERSION)),
         "uiReady" => RpcResponse::ok(&req.id, serde_json::json!(true)),
@@ -556,7 +555,8 @@ pub fn default_tracer_handler(req: &RpcRequest) -> RpcResponse {
 
 /// Resolves a URI under [`VIRTUAL_ORIGIN`] against dynamic routes first, then bundled assets.
 /// Decompresses gzip-bundled assets so WebView2's `WebResourceRequested` receives plain bytes.
-pub fn resolve_virtual_request(
+#[cfg(test)]
+fn resolve_virtual_request(
     uri: &str,
     dynamic_handler: Option<&DynamicRouteHandler>,
 ) -> Option<(u16, &'static str, Vec<u8>)> {
@@ -1527,32 +1527,6 @@ extern "system" fn host_wnd_proc(
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, w_param, l_param) },
     }
-}
-
-/// Launches the single Win32 frame + WebView2 controller loop against `https://app.syki.local/`.
-pub fn run_webview_host(
-    config: WebViewHostConfig,
-    rpc_handler: Arc<dyn Fn(&RpcRequest) -> RpcResponse + Send + Sync>,
-    dynamic_handler: Option<Arc<DynamicRouteHandler>>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    run_webview_host_with_events(config, rpc_handler, dynamic_handler, None)
-}
-
-/// Launches the single Win32 frame + WebView2 controller loop with an [`EventSender`] callback
-/// for pushing host-to-JS [`RpcEvent`] notifications onto the UI STA thread.
-pub fn run_webview_host_with_events(
-    config: WebViewHostConfig,
-    rpc_handler: Arc<dyn Fn(&RpcRequest) -> RpcResponse + Send + Sync>,
-    dynamic_handler: Option<Arc<DynamicRouteHandler>>,
-    on_ready: Option<Box<dyn FnOnce(EventSender)>>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    run_webview_host_with_handle(
-        config,
-        rpc_handler,
-        None,
-        dynamic_handler,
-        on_ready.map(|cb| -> Box<dyn FnOnce(HostHandle)> { Box::new(move |h| cb(h.event_sender)) }),
-    )
 }
 
 /// Launches the single Win32 frame + WebView2 controller loop with a [`HostHandle`] callback.
