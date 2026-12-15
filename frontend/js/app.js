@@ -9832,6 +9832,122 @@
   // their own with a few names handed in, and a new name would be one more thing for each of them to supply.
   const NARROW_CHROME_BREAKPOINT = 900;
   let toastSeq = 0;
+  let interactiveToastActive = false;
+  let interactiveToastOpener = null;
+  let interactiveToastStatLiveBackup = null;
+  let interactiveToastText = '';
+  let floatingToastListenersBound = false;
+
+  function isInteractiveToastOpen() {
+    return !!(floatingToast && interactiveToastActive && !floatingToast.classList.contains('hidden'));
+  }
+
+  function isFocusInsideFloatingToast() {
+    const active = document && document.activeElement;
+    return !!(floatingToast && active && typeof floatingToast.contains === 'function' && floatingToast.contains(active));
+  }
+
+  function rememberToastOpener(candidate) {
+    const target = candidate !== undefined ? candidate : (document ? document.activeElement : null);
+    if (!target || target === document.body || target === document.documentElement) return;
+    if (floatingToast && typeof floatingToast.contains === 'function' && floatingToast.contains(target)) return;
+    interactiveToastOpener = target;
+  }
+
+  function pauseStatMessageLive() {
+    if (!statMessage) return;
+    if (interactiveToastStatLiveBackup === null) {
+      interactiveToastStatLiveBackup = statMessage.getAttribute('aria-live');
+    }
+    statMessage.setAttribute('aria-live', 'off');
+  }
+
+  function restoreStatMessageLive() {
+    if (!statMessage) return;
+    if (interactiveToastStatLiveBackup !== null) {
+      statMessage.setAttribute('aria-live', interactiveToastStatLiveBackup);
+    } else if (statMessage.getAttribute('aria-live') === 'off') {
+      statMessage.setAttribute('aria-live', 'polite');
+    }
+    interactiveToastStatLiveBackup = null;
+  }
+
+  function canRestoreFocusTo(el) {
+    if (!el || el.isConnected === false || typeof el.focus !== 'function') return false;
+    if (el === document.body || el === document.documentElement) return false;
+    if (floatingToast && typeof floatingToast.contains === 'function' && floatingToast.contains(el)) return false;
+    if (el.disabled) return false;
+    if (typeof el.checkVisibility === 'function' && !el.checkVisibility()) return false;
+    return true;
+  }
+
+  function restoreToastFocus(preferredEl) {
+    if (canRestoreFocusTo(preferredEl)) {
+      preferredEl.focus();
+      return preferredEl;
+    }
+    const fallback = (typeof getActiveEditor === 'function' && getActiveEditor())
+      || (document && typeof document.getElementById === 'function' ? document.getElementById('editor') : null);
+    if (fallback && typeof fallback.focus === 'function') {
+      fallback.focus();
+      return fallback;
+    }
+    return null;
+  }
+
+  function shouldRestoreFocusAfterAction() {
+    if (document && typeof document.querySelector === 'function' && document.querySelector('.modal-backdrop:not(.hidden)')) {
+      return false;
+    }
+    const active = document ? document.activeElement : null;
+    if (!active || active === document.body || active === document.documentElement) return true;
+    if (floatingToast && typeof floatingToast.contains === 'function' && floatingToast.contains(active)) return true;
+    return false;
+  }
+
+  function dismissFloatingToast(opts) {
+    const opener = interactiveToastOpener;
+    const hadFocus = isFocusInsideFloatingToast();
+    const prevText = interactiveToastText;
+    interactiveToastActive = false;
+    interactiveToastOpener = null;
+    interactiveToastText = '';
+
+    if (floatingToast) {
+      floatingToast.textContent = '';
+      floatingToast.classList.remove('floating-toast-important', 'floating-toast-interactive');
+      floatingToast.classList.add('hidden');
+      floatingToast.setAttribute('aria-hidden', 'true');
+      floatingToast.style.bottom = '';
+    }
+    if (statMessage && prevText && statMessage.textContent === prevText) {
+      statMessage.textContent = '';
+      statMessage.title = '';
+      statMessage.removeAttribute('data-quiet');
+      statMessage.removeAttribute('data-important');
+    }
+    restoreStatMessageLive();
+
+    if (opts && opts.restoreFocus && (hadFocus || !document.activeElement || document.activeElement === document.body || document.activeElement === document.documentElement)) {
+      restoreToastFocus(opener);
+    }
+  }
+
+  function ensureFloatingToastListeners() {
+    if (!floatingToast || floatingToastListenersBound || typeof floatingToast.addEventListener !== 'function') return;
+    floatingToastListenersBound = true;
+    floatingToast.addEventListener('focusin', (e) => {
+      if (e && e.relatedTarget) rememberToastOpener(e.relatedTarget);
+    });
+    floatingToast.addEventListener('keydown', (e) => {
+      if (!e || e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Escape' && isInteractiveToastOpen()) {
+        e.preventDefault();
+        if (typeof e.stopPropagation === 'function') e.stopPropagation();
+        dismissFloatingToast({ restoreFocus: true });
+      }
+    });
+  }
 
   function syncFloatingToastOffset() {
     if (!floatingToast) return;
@@ -9851,51 +9967,86 @@
     const trimmed = text.trim();
     const isImportant = !!(opts && opts.important);
     const isQuiet = !!(opts && opts.quiet);
+    const actions = [];
+    if (opts && Array.isArray(opts.actions)) {
+      opts.actions.forEach((a) => {
+        if (a && typeof a.onClick === 'function') actions.push(a);
+      });
+    } else if (opts && opts.action && typeof opts.action.onClick === 'function') {
+      actions.push(opts.action);
+    }
+    const hasActions = actions.length > 0;
+    const isInteractive = !!(floatingToast && hasActions && trimmed.length > 0);
+    const keepActiveInteractiveToast = !isInteractive && isInteractiveToastOpen() && (isFocusInsideFloatingToast() || isQuiet);
+
+    if (isInteractive) {
+      pauseStatMessageLive();
+    } else if (!keepActiveInteractiveToast && interactiveToastActive) {
+      interactiveToastActive = false;
+      interactiveToastOpener = null;
+      interactiveToastText = '';
+      restoreStatMessageLive();
+    }
+
     // The marks first, the text last: the status bar watches the text (css/chrome.css and js/chrome_overlay.js read both).
     if (isQuiet) statMessage.setAttribute('data-quiet', ''); else statMessage.removeAttribute('data-quiet');
     if (isImportant) statMessage.setAttribute('data-important', ''); else statMessage.removeAttribute('data-important');
     statMessage.textContent = text;
     statMessage.title = text;
 
-    if (floatingToast) {
+    if (floatingToast && !keepActiveInteractiveToast) {
       const isZen = document.body && document.body.classList.contains('zen-mode');
       const isNarrow = typeof window !== 'undefined' && window.innerWidth <= NARROW_CHROME_BREAKPOINT;
-      const actions = [];
-      if (opts && Array.isArray(opts.actions)) {
-        opts.actions.forEach((a) => {
-          if (a && typeof a.onClick === 'function') actions.push(a);
-        });
-      } else if (opts && opts.action && typeof opts.action.onClick === 'function') {
-        actions.push(opts.action);
-      }
-      const hasActions = actions.length > 0;
       const shouldFloat = trimmed.length > 0 && (isImportant || hasActions || (isNarrow && !isZen));
       if (shouldFloat) {
         floatingToast.textContent = '';
         floatingToast.classList.toggle('floating-toast-important', isImportant);
-        floatingToast.classList.toggle('floating-toast-interactive', hasActions);
-        if (hasActions) {
+        floatingToast.classList.toggle('floating-toast-interactive', isInteractive);
+        if (isInteractive) {
+          ensureFloatingToastListeners();
+          rememberToastOpener();
+          interactiveToastActive = true;
+          interactiveToastText = text;
           const span = document.createElement('span');
           span.className = 'floating-toast-text';
           span.textContent = text;
           floatingToast.appendChild(span);
-          const actionsWrap = actions.length > 1 ? document.createElement('span') : floatingToast;
-          if (actions.length > 1) actionsWrap.className = 'floating-toast-actions';
+          const actionsWrap = document.createElement('span');
+          actionsWrap.className = 'floating-toast-actions';
           actions.forEach((act) => {
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.className = act.secondary ? 'floating-toast-action floating-toast-action-secondary' : 'floating-toast-action';
             btn.textContent = act.label || '';
             btn.addEventListener('click', () => {
-              floatingToast.classList.add('hidden');
-              floatingToast.classList.remove('floating-toast-interactive', 'floating-toast-important');
-              floatingToast.setAttribute('aria-hidden', 'true');
+              const opener = interactiveToastOpener;
+              const hadFocus = isFocusInsideFloatingToast();
+              dismissFloatingToast({ restoreFocus: false });
               act.onClick();
+              if (hadFocus && shouldRestoreFocusAfterAction()) {
+                restoreToastFocus(opener);
+              }
             });
             actionsWrap.appendChild(btn);
           });
-          if (actions.length > 1) floatingToast.appendChild(actionsWrap);
+          floatingToast.appendChild(actionsWrap);
+          const closeLabel = typeof t === 'function' ? t('dialogClose') : 'Close';
+          const closeBtn = document.createElement('button');
+          closeBtn.type = 'button';
+          closeBtn.className = 'floating-toast-close';
+          closeBtn.setAttribute('aria-label', closeLabel);
+          closeBtn.setAttribute('title', closeLabel);
+          closeBtn.setAttribute('data-i18n-aria-label', 'dialogClose');
+          closeBtn.setAttribute('data-i18n-title', 'dialogClose');
+          closeBtn.textContent = '✕';
+          closeBtn.addEventListener('click', () => {
+            dismissFloatingToast({ restoreFocus: true });
+          });
+          floatingToast.appendChild(closeBtn);
           floatingToast.setAttribute('aria-hidden', 'false');
+          if (typeof window !== 'undefined' && window.A11y && typeof window.A11y.announce === 'function') {
+            window.A11y.announce(trimmed, isImportant ? 'assertive' : 'polite');
+          }
         } else {
           floatingToast.textContent = text;
           floatingToast.setAttribute('aria-hidden', 'true');
@@ -9911,13 +10062,17 @@
       }
     }
 
+    if (isInteractive) {
+      return;
+    }
+
     setTimeout(() => {
       if (seq === toastSeq && statMessage.textContent === text) {
         statMessage.textContent = '';
         statMessage.title = '';
         statMessage.removeAttribute('data-quiet');
         statMessage.removeAttribute('data-important');
-        if (floatingToast) {
+        if (floatingToast && !interactiveToastActive) {
           floatingToast.textContent = '';
           floatingToast.classList.remove('floating-toast-important', 'floating-toast-interactive');
           floatingToast.classList.add('hidden');
@@ -16973,6 +17128,11 @@ OUTPUT FORMAT:
       const _quickPickModal = getQuickPickModal();
       if (_quickPickModal && !_quickPickModal.classList.contains('hidden')) {
         closeQuickPick();
+        return;
+      }
+      if (!e.isComposing && e.keyCode !== 229 && isInteractiveToastOpen()) {
+        e.preventDefault();
+        dismissFloatingToast({ restoreFocus: true });
         return;
       }
       if (chromeOverlay && chromeOverlay.leaveBar()) {
