@@ -2313,6 +2313,36 @@ console.log('a11y_test: all assertions passed');
       console.log('PASS: Interactive toasts persist with accessible close/Escape dismissal, focus restoration, and live announcements.');
     }
 
+    // ---- Running Tasks Panel dialog semantics & .btn-task-cancel target size (WCAG 4.1.2 / 2.5.8) ----
+    const indexHtmlSrc = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+    const styleCssSrc = fs.readFileSync(path.join(__dirname, '..', 'css', 'style.css'), 'utf8');
+
+    const statTasksMatch = indexHtmlSrc.match(/<button\b[^>]*id="stat-tasks"[^>]*>/);
+    assert.ok(statTasksMatch, '#stat-tasks button must exist in frontend/index.html');
+    assert.ok(statTasksMatch[0].includes('aria-haspopup="dialog"'), '#stat-tasks must declare aria-haspopup="dialog"');
+    assert.ok(statTasksMatch[0].includes('aria-expanded="false"'), '#stat-tasks must declare aria-expanded="false"');
+    assert.ok(statTasksMatch[0].includes('aria-controls="running-tasks-panel"'), '#stat-tasks must declare aria-controls="running-tasks-panel"');
+
+    const tasksPanelMatch = indexHtmlSrc.match(/<div\b[^>]*id="running-tasks-panel"[^>]*>/);
+    assert.ok(tasksPanelMatch, '#running-tasks-panel must exist in frontend/index.html');
+    assert.ok(tasksPanelMatch[0].includes('role="dialog"'), '#running-tasks-panel must declare role="dialog"');
+    assert.ok(tasksPanelMatch[0].includes('aria-modal="false"'), '#running-tasks-panel must declare aria-modal="false"');
+    assert.ok(tasksPanelMatch[0].includes('aria-labelledby="tasks-panel-title-text"'), '#running-tasks-panel must declare aria-labelledby="tasks-panel-title-text"');
+    assert.ok(
+      /<span\b[^>]*id="tasks-panel-title-text"[^>]*class="tasks-title-text"[^>]*>/.test(indexHtmlSrc)
+        || /<span\b[^>]*class="tasks-title-text"[^>]*id="tasks-panel-title-text"[^>]*>/.test(indexHtmlSrc),
+      '.tasks-title-text must carry id="tasks-panel-title-text"'
+    );
+
+    const cancelRuleMatch = styleCssSrc.match(/\.btn-task-cancel\s*\{[^}]*\}/);
+    assert.ok(cancelRuleMatch, '.btn-task-cancel rule must exist in frontend/css/style.css');
+    assert.ok(/display:\s*inline-flex\s*;/.test(cancelRuleMatch[0]), '.btn-task-cancel must use display: inline-flex');
+    assert.ok(/align-items:\s*center\s*;/.test(cancelRuleMatch[0]), '.btn-task-cancel must use align-items: center');
+    assert.ok(/justify-content:\s*center\s*;/.test(cancelRuleMatch[0]), '.btn-task-cancel must use justify-content: center');
+    assert.ok(/min-width:\s*var\(--target-min\)\s*;/.test(cancelRuleMatch[0]), '.btn-task-cancel must set min-width: var(--target-min)');
+    assert.ok(/min-height:\s*var\(--target-min\)\s*;/.test(cancelRuleMatch[0]), '.btn-task-cancel must set min-height: var(--target-min)');
+    console.log('PASS: Running Tasks Panel dialog ARIA semantics and .btn-task-cancel minimum target size verified.');
+
     console.log('a11y_test: all assertions passed');
   })().catch((err) => {
     console.error(err);
