@@ -711,6 +711,21 @@ function makeFakeDom(lang) {
     assert.strictEqual(piiCard.getAttribute('aria-modal'), 'true', 'markDialogs sets aria-modal="true" on .modal-card');
     assert.strictEqual(piiCard.getAttribute('aria-labelledby'), 'pii-confirm-title', 'markDialogs preserves aria-labelledby on .modal-card');
 
+    // Alertdialog modal preserves role="alertdialog" and explicit aria-describedby while filling missing attributes
+    const alertBackdrop = env.makeNode('DIV', 'confirm-modal', ['modal-backdrop', 'hidden']);
+    const alertCard = env.makeNode('DIV', '', ['modal-card', 'modal-small']);
+    alertCard.setAttribute('role', 'alertdialog');
+    alertCard.setAttribute('aria-describedby', 'confirm-modal-message');
+    const alertTitle = env.makeNode('H2', 'confirm-modal-title', []);
+    alertCard.appendChild(alertTitle);
+    alertBackdrop.appendChild(alertCard);
+    env.body.appendChild(alertBackdrop);
+    A11y.init(env.doc);
+    assert.strictEqual(alertCard.getAttribute('role'), 'alertdialog', 'markDialogs preserves role="alertdialog" on .modal-card');
+    assert.strictEqual(alertCard.getAttribute('aria-modal'), 'true', 'markDialogs sets aria-modal="true" on alertdialog');
+    assert.strictEqual(alertCard.getAttribute('aria-labelledby'), 'confirm-modal-title', 'markDialogs sets aria-labelledby on alertdialog');
+    assert.strictEqual(alertCard.getAttribute('aria-describedby'), 'confirm-modal-message', 'markDialogs preserves explicit aria-describedby on alertdialog');
+
     // Dynamic modal inserted into document.body (like #ai-activity-log-modal)
     const triggerBtn = env.makeNode('BUTTON', 'btn-open-log', []);
     env.body.appendChild(triggerBtn);
@@ -985,6 +1000,13 @@ function makeFakeDom(lang) {
     assert.match(src, /<div class="modal-header">\s*<h2\b/, modalFile + ' modal title must be <h2>');
     assert.ok(!/<div class="modal-header">\s*<h3\b/.test(src), modalFile + ' must not use <h3> for modal title');
   }
+  const confirmHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'partials', 'confirm-modal.html'), 'utf8');
+  const confirmCardMatch = confirmHtml.match(/<div\b[^>]*class="modal-card modal-small"[^>]*>/);
+  assert.ok(confirmCardMatch, 'confirm-modal.html must contain .modal-card.modal-small');
+  assert.match(confirmCardMatch[0], /\brole="alertdialog"/, 'confirm-modal .modal-card must declare role="alertdialog"');
+  assert.match(confirmCardMatch[0], /\baria-modal="true"/, 'confirm-modal .modal-card must declare aria-modal="true"');
+  assert.match(confirmCardMatch[0], /\baria-labelledby="confirm-modal-title"/, 'confirm-modal .modal-card must declare aria-labelledby="confirm-modal-title"');
+  assert.match(confirmCardMatch[0], /\baria-describedby="confirm-modal-message"/, 'confirm-modal .modal-card must declare aria-describedby="confirm-modal-message"');
   assert.ok(!/<h4\b/.test(settingsHtml), 'settings-modal.html must not contain any <h4> headings');
   assert.ok((settingsHtml.match(/<h3\b/g) || []).length >= 17, 'settings-modal.html must promote all 17 section headings to <h3>');
 

@@ -310,18 +310,6 @@ body.dark-theme {
   width: 100%;
   white-space: normal;
 }
-#confirm-modal.confirm-stacked #confirm-modal-save {
-  order: 1;
-}
-#confirm-modal.confirm-stacked #confirm-modal-dontsave {
-  order: 2;
-}
-#confirm-modal.confirm-stacked #confirm-modal-ok {
-  order: 3;
-}
-#confirm-modal.confirm-stacked #confirm-modal-cancel {
-  order: 4;
-}
 
 .confirm-diff {
   margin-top: 10px;

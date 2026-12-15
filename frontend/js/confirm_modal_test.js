@@ -58,6 +58,7 @@ class FakeElement {
     this.textContent = '';
     this.onclick = null;
     this.children = [];
+    this.parentNode = null;
     this._className = classes.join(' ');
   }
   get className() {
@@ -68,6 +69,11 @@ class FakeElement {
     this.classList = new FakeClassList(this._className.split(/\s+/).filter(Boolean));
   }
   appendChild(child) {
+    if (child.parentNode && Array.isArray(child.parentNode.children)) {
+      const idx = child.parentNode.children.indexOf(child);
+      if (idx !== -1) child.parentNode.children.splice(idx, 1);
+    }
+    child.parentNode = this;
     this.children.push(child);
     return child;
   }
@@ -100,13 +106,27 @@ function createHarness(opts = {}) {
   };
 
   function populateDom() {
-    doc._els.set('confirm-modal', new FakeElement(doc, 'confirm-modal', ['modal-backdrop', 'hidden']));
+    const modal = new FakeElement(doc, 'confirm-modal', ['modal-backdrop', 'hidden']);
+    const footer = new FakeElement(doc, 'confirm-modal-footer', ['modal-footer']);
+    const cancel = new FakeElement(doc, 'confirm-modal-cancel', ['btn-secondary']);
+    const dontSave = new FakeElement(doc, 'confirm-modal-dontsave', ['btn-secondary']);
+    const save = new FakeElement(doc, 'confirm-modal-save', ['btn-primary']);
+    const ok = new FakeElement(doc, 'confirm-modal-ok', ['btn-primary', 'hidden']);
+    if (opts.includeFooter !== false) {
+      footer.appendChild(cancel);
+      footer.appendChild(dontSave);
+      footer.appendChild(save);
+      footer.appendChild(ok);
+      modal.appendChild(footer);
+    }
+    doc._els.set('confirm-modal', modal);
+    doc._els.set('confirm-modal-footer', footer);
     doc._els.set('confirm-modal-message', new FakeElement(doc, 'confirm-modal-message'));
     doc._els.set('confirm-modal-diff', new FakeElement(doc, 'confirm-modal-diff', ['confirm-diff', 'hidden']));
-    doc._els.set('confirm-modal-save', new FakeElement(doc, 'confirm-modal-save', ['btn-primary']));
-    doc._els.set('confirm-modal-dontsave', new FakeElement(doc, 'confirm-modal-dontsave', ['btn-secondary']));
-    doc._els.set('confirm-modal-ok', new FakeElement(doc, 'confirm-modal-ok', ['btn-primary', 'hidden']));
-    doc._els.set('confirm-modal-cancel', new FakeElement(doc, 'confirm-modal-cancel', ['btn-secondary']));
+    doc._els.set('confirm-modal-save', save);
+    doc._els.set('confirm-modal-dontsave', dontSave);
+    doc._els.set('confirm-modal-ok', ok);
+    doc._els.set('confirm-modal-cancel', cancel);
     doc._els.set('confirm-modal-close', new FakeElement(doc, 'confirm-modal-close', ['btn-icon']));
   }
 
@@ -290,16 +310,17 @@ test('IME composition guard blocks keys across customConfirm, confirmSaveDialog,
   const p2 = h.confirmSaveDialog('note.md');
   await h.flushMicrotasks();
   h.advanceTime(h.CONFIRM_KEY_GRACE_MS + 50);
-  h.pressKey({ key: 'd', isComposing: true });
-  h.pressKey({ key: 's', keyCode: 229 });
   h.pressKey({ key: 'Enter', isComposing: true });
+  h.pressKey({ key: 'Enter', keyCode: 229 });
   assert.equal(h.el('confirm-modal').classList.contains('hidden'), false, 'IME events must not close confirmSaveDialog');
-  h.pressKey({ key: 'd' });
+  h.el('confirm-modal-dontsave').focus();
+  h.pressKey({ key: 'Enter' });
   assert.equal(await p2, 'dontsave');
 
   // confirmDiskConflict
   const p3 = h.confirmDiskConflict('note.md');
   await h.flushMicrotasks();
+  h.flushTimers();
   h.pressKey({ key: 'Enter', isComposing: true });
   h.pressKey({ key: 'Escape', keyCode: 229 });
   assert.equal(h.el('confirm-modal').classList.contains('hidden'), false, 'IME events must not close confirmDiskConflict');
@@ -354,27 +375,127 @@ test('confirmDiskConflict toggles confirm-stacked and btn-secondary and restores
   }
 });
 
-test('confirmSaveDialog enforces grace period for letter/Enter keys while Escape works immediately', async () => {
+test('confirmSaveDialog ignores bare d/n/s keys and enforces grace period for Enter while Escape works immediately', async () => {
   const h = createHarness();
 
   const p1 = h.confirmSaveDialog('grace.md');
   await h.flushMicrotasks();
-  // Inside grace window: d/s/Enter are swallowed without resolving
-  const evD = h.pressKey({ key: 'd' });
-  assert.equal(evD.defaultPrevented, true);
+  // Inside grace window: Enter is swallowed without resolving
+  const evEnter = h.pressKey({ key: 'Enter' });
+  assert.equal(evEnter.defaultPrevented, true);
   assert.equal(h.el('confirm-modal').classList.contains('hidden'), false);
   // Escape works immediately
   h.pressKey({ key: 'Escape' });
   assert.equal(await p1, 'cancel');
 
-  // After grace window: Ctrl+D ignored, plain s resolves save
+  // After grace window: bare letter keys d/D/n/N/s/S and modified Enter are ignored
   const p2 = h.confirmSaveDialog('grace2.md');
   await h.flushMicrotasks();
   h.advanceTime(h.CONFIRM_KEY_GRACE_MS + 1);
-  h.pressKey({ key: 'd', ctrlKey: true });
+  for (const key of ['d', 'D', 'n', 'N', 's', 'S']) {
+    const ev = h.pressKey({ key });
+    assert.equal(ev.defaultPrevented, false, `bare ${key} must not be hijacked`);
+    assert.equal(h.el('confirm-modal').classList.contains('hidden'), false, `bare ${key} must not resolve confirmSaveDialog`);
+  }
+  h.pressKey({ key: 'Enter', ctrlKey: true });
+  h.pressKey({ key: 'Enter', altKey: true });
+  h.pressKey({ key: 'Enter', metaKey: true });
+  h.pressKey({ key: 'Enter', repeat: true });
   assert.equal(h.el('confirm-modal').classList.contains('hidden'), false);
-  h.pressKey({ key: 's' });
+
+  h.el('confirm-modal-save').focus();
+  h.pressKey({ key: 'Enter' });
   assert.equal(await p2, 'save');
+});
+
+test('customConfirm respects focused Cancel/Close on Enter and ignores modified or repeated Enter', async () => {
+  const h = createHarness();
+
+  // Enter while Cancel is focused resolves false
+  const p1 = h.customConfirm('Delete item?');
+  await h.flushMicrotasks();
+  h.flushTimers();
+  assert.equal(h.doc.activeElement, h.el('confirm-modal-ok'));
+
+  // Modified and repeated Enter are ignored
+  h.pressKey({ key: 'Enter', ctrlKey: true });
+  h.pressKey({ key: 'Enter', altKey: true });
+  h.pressKey({ key: 'Enter', metaKey: true });
+  h.pressKey({ key: 'Enter', repeat: true });
+  assert.equal(h.el('confirm-modal').classList.contains('hidden'), false);
+
+  h.el('confirm-modal-cancel').focus();
+  h.pressKey({ key: 'Enter' });
+  assert.equal(await p1, false);
+
+  // Enter while Close button is focused resolves false
+  const p2 = h.customConfirm('Delete item 2?');
+  await h.flushMicrotasks();
+  h.el('confirm-modal-close').focus();
+  h.pressKey({ key: 'Enter' });
+  assert.equal(await p2, false);
+
+  // Enter while OK is focused resolves true
+  const p3 = h.customConfirm('Delete item 3?');
+  await h.flushMicrotasks();
+  h.el('confirm-modal-ok').focus();
+  h.pressKey({ key: 'Enter' });
+  assert.equal(await p3, true);
+
+  // Enter when focus sits outside buttons resolves true (default action)
+  const p4 = h.customConfirm('Delete item 4?');
+  await h.flushMicrotasks();
+  h.doc.activeElement = null;
+  h.pressKey({ key: 'Enter' });
+  assert.equal(await p4, true);
+});
+
+test('confirmDiskConflict aligns footer DOM button order with stacked visual order and restores on close', async () => {
+  const h = createHarness();
+  const footerOrder = () => h.el('confirm-modal-footer').children.map((c) => c.id);
+
+  // Close via Escape
+  const p1 = h.confirmDiskConflict('conflict-esc.md');
+  await h.flushMicrotasks();
+  assert.deepEqual(footerOrder(), [
+    'confirm-modal-save',
+    'confirm-modal-dontsave',
+    'confirm-modal-ok',
+    'confirm-modal-cancel',
+  ]);
+  h.pressKey({ key: 'Escape' });
+  assert.equal(await p1, 'cancel');
+  assert.deepEqual(footerOrder(), [
+    'confirm-modal-cancel',
+    'confirm-modal-dontsave',
+    'confirm-modal-save',
+    'confirm-modal-ok',
+  ]);
+
+  // Close via confirmModalRelease
+  const p2 = h.confirmDiskConflict('conflict-release.md');
+  await h.flushMicrotasks();
+  assert.deepEqual(footerOrder(), [
+    'confirm-modal-save',
+    'confirm-modal-dontsave',
+    'confirm-modal-ok',
+    'confirm-modal-cancel',
+  ]);
+  h.triggerRelease();
+  assert.equal(await p2, 'cancel');
+  assert.deepEqual(footerOrder(), [
+    'confirm-modal-cancel',
+    'confirm-modal-dontsave',
+    'confirm-modal-save',
+    'confirm-modal-ok',
+  ]);
+
+  // Safe no-op when buttons have no .modal-footer parent in minimal stubs
+  const stub = createHarness({ includeFooter: false });
+  const p3 = stub.confirmDiskConflict('conflict-stub.md');
+  await stub.flushMicrotasks();
+  stub.pressKey({ key: 'Escape' });
+  assert.equal(await p3, 'cancel');
 });
 
 test('customConfirm safeDefault focuses cancel and guards Enter', async () => {
