@@ -5,6 +5,11 @@
 //! strict path-traversal protection, and safe-mode gating.
 
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use crate::assets_store::{
+    etag_from_metadata, if_none_match_matches, last_modified_from_metadata, ResourceResponse,
+};
 
 pub const EXT_ROUTE_PREFIX: &str = "/__ext/";
 
@@ -15,6 +20,8 @@ pub struct ExtRoots {
     pub portable_dir: Option<PathBuf>,
     pub data_dir: PathBuf,
     pub safe_mode: bool,
+    canon_portable_dir: Arc<Mutex<Option<PathBuf>>>,
+    canon_data_dir: Arc<Mutex<Option<PathBuf>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,11 +47,40 @@ pub fn safe_mode_from_args() -> bool {
 
 impl ExtRoots {
     pub fn new(portable_dir: Option<PathBuf>, data_dir: PathBuf, safe_mode: bool) -> Self {
+        let canon_portable = portable_dir
+            .as_deref()
+            .and_then(|p| std::fs::canonicalize(p).ok());
+        let canon_data = std::fs::canonicalize(&data_dir).ok();
         Self {
             portable_dir,
             data_dir,
             safe_mode,
+            canon_portable_dir: Arc::new(Mutex::new(canon_portable)),
+            canon_data_dir: Arc::new(Mutex::new(canon_data)),
         }
+    }
+
+    fn canonical_portable_dir(&self) -> Option<PathBuf> {
+        let raw = self.portable_dir.as_deref()?;
+        let mut guard = self
+            .canon_portable_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            *guard = std::fs::canonicalize(raw).ok();
+        }
+        guard.clone()
+    }
+
+    fn canonical_data_dir(&self) -> Option<PathBuf> {
+        let mut guard = self
+            .canon_data_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            *guard = std::fs::canonicalize(&self.data_dir).ok();
+        }
+        guard.clone()
     }
 
     pub fn has_user_css(&self) -> bool {
@@ -213,7 +249,13 @@ impl ExtRoots {
 
     /// Handles `/__ext/user.css`, `/__ext/r/<rev>/user.css`,
     /// `/__ext/plugins/<id>/<file>`, `/__ext/r/<rev>/plugins/<id>/<file>`.
-    pub fn resolve_ext_request(&self, rel_path: &str) -> Option<(u16, &'static str, Vec<u8>)> {
+    /// Supports `HEAD` requests and conditional `If-None-Match` (`304 Not Modified`).
+    pub fn resolve_ext_request(
+        &self,
+        rel_path: &str,
+        method: &str,
+        if_none_match: Option<&str>,
+    ) -> Option<ResourceResponse> {
         let stripped = rel_path.split(['?', '#']).next().unwrap_or(rel_path);
         let raw_rest = stripped.strip_prefix(EXT_ROUTE_PREFIX)?;
 
@@ -261,29 +303,38 @@ impl ExtRoots {
             None => return Some(forbidden()),
         };
 
-        let (base_dir, candidate) = match slice {
+        let (base_canonical, candidate) = match slice {
             ["user.css"] => {
-                if let Some(ref portable) = self.portable_dir {
-                    let p = portable.join("user.css");
-                    if std::fs::symlink_metadata(&p).is_ok() {
-                        (portable.clone(), p)
-                    } else {
-                        (self.data_dir.clone(), self.data_dir.join("user.css"))
-                    }
+                let use_portable = self.portable_dir.as_ref().is_some_and(|portable| {
+                    std::fs::symlink_metadata(portable.join("user.css")).is_ok()
+                });
+                if use_portable {
+                    let Some(canon_root) = self.canonical_portable_dir() else {
+                        return Some(not_found());
+                    };
+                    let portable = self.portable_dir.as_ref().expect("portable_dir checked");
+                    (canon_root, portable.join("user.css"))
                 } else {
-                    (self.data_dir.clone(), self.data_dir.join("user.css"))
+                    let Some(canon_root) = self.canonical_data_dir() else {
+                        return Some(not_found());
+                    };
+                    (canon_root, self.data_dir.join("user.css"))
                 }
             }
             ["plugins", plugin_id, rest @ ..] if !rest.is_empty() => {
                 if !is_safe_segment(plugin_id) || rest.iter().any(|s| !is_safe_segment(s)) {
                     return Some(forbidden());
                 }
-                let base = self.resolve_plugin_base_dir(plugin_id);
-                let mut candidate = base.clone();
+                let (base, canon_root_opt) = self.resolve_plugin_base_dir_and_root(plugin_id);
+                let Some(canon_root) = canon_root_opt else {
+                    return Some(not_found());
+                };
+                let base_canon = canon_root.join("plugins").join(plugin_id);
+                let mut candidate = base;
                 for seg in rest {
                     candidate.push(seg);
                 }
-                (base, candidate)
+                (base_canon, candidate)
             }
             _ => return Some(not_found()),
         };
@@ -292,9 +343,6 @@ impl ExtRoots {
             return Some(not_found());
         }
 
-        let Ok(base_canonical) = std::fs::canonicalize(&base_dir) else {
-            return Some(not_found());
-        };
         let Ok(canonical) = std::fs::canonicalize(&candidate) else {
             return Some(not_found());
         };
@@ -302,24 +350,63 @@ impl ExtRoots {
         if !canonical.starts_with(&base_canonical) {
             return Some(forbidden());
         }
-        if !canonical.is_file() {
+        let Ok(meta) = std::fs::metadata(&canonical) else {
+            return Some(not_found());
+        };
+        if !meta.is_file() {
             return Some(not_found());
         }
 
+        let etag = etag_from_metadata(&meta);
+        let last_modified = last_modified_from_metadata(&meta);
+        if if_none_match.is_some_and(|inm| if_none_match_matches(inm, &etag)) {
+            return Some(ResourceResponse {
+                status: 304,
+                mime,
+                body: Vec::new(),
+                etag: Some(etag),
+                last_modified,
+                content_length: None,
+            });
+        }
+        if method.eq_ignore_ascii_case("HEAD") {
+            return Some(ResourceResponse {
+                status: 200,
+                mime,
+                body: Vec::new(),
+                etag: Some(etag),
+                last_modified,
+                content_length: Some(meta.len()),
+            });
+        }
+
         match std::fs::read(&canonical) {
-            Ok(bytes) => Some((200, mime, bytes)),
+            Ok(bytes) => {
+                let len = bytes.len() as u64;
+                Some(ResourceResponse {
+                    status: 200,
+                    mime,
+                    body: bytes,
+                    etag: Some(etag),
+                    last_modified,
+                    content_length: Some(len),
+                })
+            }
             Err(_) => Some(not_found()),
         }
     }
 
-    fn resolve_plugin_base_dir(&self, plugin_id: &str) -> PathBuf {
+    fn resolve_plugin_base_dir_and_root(&self, plugin_id: &str) -> (PathBuf, Option<PathBuf>) {
         if let Some(ref portable) = self.portable_dir {
             let p = portable.join("plugins").join(plugin_id);
             if p.is_dir() {
-                return p;
+                return (p, self.canonical_portable_dir());
             }
         }
-        self.data_dir.join("plugins").join(plugin_id)
+        (
+            self.data_dir.join("plugins").join(plugin_id),
+            self.canonical_data_dir(),
+        )
     }
 }
 
@@ -350,12 +437,12 @@ pub fn is_immutable_virtual_asset(status: u16, rel_path: &str) -> bool {
             || route.ends_with(".ico"))
 }
 
-fn forbidden() -> (u16, &'static str, Vec<u8>) {
-    (403, MIME_PLAIN, b"Forbidden".to_vec())
+fn forbidden() -> ResourceResponse {
+    ResourceResponse::simple(403, MIME_PLAIN, b"Forbidden".to_vec())
 }
 
-fn not_found() -> (u16, &'static str, Vec<u8>) {
-    (404, MIME_PLAIN, b"Not Found".to_vec())
+fn not_found() -> ResourceResponse {
+    ResourceResponse::simple(404, MIME_PLAIN, b"Not Found".to_vec())
 }
 
 fn has_forbidden_chars(s: &str) -> bool {
@@ -475,22 +562,25 @@ mod tests {
         assert_eq!(flags["isPortableCss"], true);
         assert_eq!(flags["safeMode"], false);
 
-        let (status, mime, body) = roots
-            .resolve_ext_request("/__ext/user.css")
+        let resp = roots
+            .resolve_ext_request("/__ext/user.css", "GET", None)
             .expect("handled");
-        assert_eq!(status, 200);
-        assert_eq!(mime, "text/css; charset=utf-8");
-        assert_eq!(body, b"body { color: green; }");
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.mime, "text/css; charset=utf-8");
+        assert_eq!(resp.body, b"body { color: green; }");
+        assert!(resp.etag.is_some());
+        assert!(resp.last_modified.is_some());
+        assert_eq!(resp.content_length, Some(22));
 
         // Removing portable user.css falls back to data_dir.
         std::fs::remove_file(tmp.portable.join("user.css")).unwrap();
         let resolved2 = roots.resolve_user_css().expect("fallback user.css");
         assert!(!resolved2.is_portable);
-        let (status2, _, body2) = roots
-            .resolve_ext_request("/__ext/user.css?v=2")
+        let resp2 = roots
+            .resolve_ext_request("/__ext/user.css?v=2", "GET", None)
             .expect("handled");
-        assert_eq!(status2, 200);
-        assert_eq!(body2, b"body { color: red; }");
+        assert_eq!(resp2.status, 200);
+        assert_eq!(resp2.body, b"body { color: red; }");
     }
 
     #[test]
@@ -515,13 +605,19 @@ mod tests {
         assert_eq!(flags["safeMode"], true);
         assert_eq!(flags["isPortableCss"], false);
 
-        let (st1, _, _) = roots.resolve_ext_request("/__ext/user.css").unwrap();
+        let st1 = roots
+            .resolve_ext_request("/__ext/user.css", "GET", None)
+            .unwrap()
+            .status;
         assert_eq!(st1, 404);
-        let (st2, _, _) = roots
-            .resolve_ext_request("/__ext/plugins/demo/main.js")
-            .unwrap();
+        let st2 = roots
+            .resolve_ext_request("/__ext/plugins/demo/main.js", "GET", None)
+            .unwrap()
+            .status;
         assert_eq!(st2, 404);
-        assert!(roots.resolve_ext_request("/js/app.js").is_none());
+        assert!(roots
+            .resolve_ext_request("/js/app.js", "GET", None)
+            .is_none());
     }
 
     #[test]
@@ -543,53 +639,54 @@ mod tests {
         let roots = ExtRoots::new(Some(tmp.portable.clone()), tmp.data.clone(), false);
         assert!(roots.has_plugins_dir());
 
-        let (st, mime, body) = roots
-            .resolve_ext_request("/__ext/r/42/user.css#hash")
+        let resp = roots
+            .resolve_ext_request("/__ext/r/42/user.css#hash", "GET", None)
             .unwrap();
         assert_eq!(
-            (st, mime, body),
+            (resp.status, resp.mime, resp.body),
             (200, "text/css; charset=utf-8", b"/* rev */".to_vec())
         );
 
-        let (st, mime, body) = roots
-            .resolve_ext_request("/__ext/r/7/plugins/p1/main.js?t=1")
+        let resp = roots
+            .resolve_ext_request("/__ext/r/7/plugins/p1/main.js?t=1", "GET", None)
             .unwrap();
-        assert_eq!(st, 200);
-        assert_eq!(mime, "application/javascript; charset=utf-8");
-        assert_eq!(body, b"export const v = 'portable';");
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.mime, "application/javascript; charset=utf-8");
+        assert_eq!(resp.body, b"export const v = 'portable';");
 
         // Single-source precedence: portable/plugins/p1 exists, so data/plugins/p1/only_in_data.js is NOT served.
-        let (st_leak, _, _) = roots
-            .resolve_ext_request("/__ext/plugins/p1/only_in_data.js")
-            .unwrap();
+        let st_leak = roots
+            .resolve_ext_request("/__ext/plugins/p1/only_in_data.js", "GET", None)
+            .unwrap()
+            .status;
         assert_eq!(st_leak, 404);
 
         assert_eq!(
             roots
-                .resolve_ext_request("/__ext/plugins/p1/manifest.json")
+                .resolve_ext_request("/__ext/plugins/p1/manifest.json", "GET", None)
                 .unwrap()
-                .1,
+                .mime,
             "application/json; charset=utf-8"
         );
         assert_eq!(
             roots
-                .resolve_ext_request("/__ext/plugins/p1/assets/icon.svg")
+                .resolve_ext_request("/__ext/plugins/p1/assets/icon.svg", "GET", None)
                 .unwrap()
-                .1,
+                .mime,
             "image/svg+xml"
         );
         assert_eq!(
             roots
-                .resolve_ext_request("/__ext/plugins/p1/assets/pic.png")
+                .resolve_ext_request("/__ext/plugins/p1/assets/pic.png", "GET", None)
                 .unwrap()
-                .1,
+                .mime,
             "image/png"
         );
         assert_eq!(
             roots
-                .resolve_ext_request("/__ext/plugins/p1/assets/font.woff2")
+                .resolve_ext_request("/__ext/plugins/p1/assets/font.woff2", "GET", None)
                 .unwrap()
-                .1,
+                .mime,
             "font/woff2"
         );
     }
@@ -616,9 +713,69 @@ mod tests {
 
         for path in unsafe_paths {
             let resp = roots
-                .resolve_ext_request(path)
+                .resolve_ext_request(path, "GET", None)
                 .unwrap_or_else(|| panic!("expected Some for {path}"));
-            assert_eq!(resp.0, 403, "expected 403 for {path}, got {}", resp.0);
+            assert_eq!(
+                resp.status, 403,
+                "expected 403 for {path}, got {}",
+                resp.status
+            );
+        }
+    }
+
+    #[test]
+    fn ext_request_supports_head_conditional_etag_and_blocks_symlink_escape() {
+        let tmp = TempRoots::new("ext_cond_cache");
+        let css_path = tmp.data.join("user.css");
+        std::fs::write(&css_path, b"body { color: blue; }").unwrap();
+        let outside_css = tmp.root.join("outside.css");
+        std::fs::write(&outside_css, b"body { color: red; }").unwrap();
+
+        let roots = ExtRoots::new(Some(tmp.portable.clone()), tmp.data.clone(), false);
+
+        // HEAD returns metadata without reading body
+        let head = roots
+            .resolve_ext_request("/__ext/user.css", "HEAD", None)
+            .expect("HEAD handled");
+        assert_eq!(head.status, 200);
+        assert_eq!(head.mime, "text/css; charset=utf-8");
+        assert!(head.body.is_empty());
+        assert_eq!(head.content_length, Some(21));
+        let etag_v1 = head.etag.clone().expect("HEAD ETag");
+        assert!(head.last_modified.is_some());
+
+        // Matching If-None-Match returns 304 Not Modified
+        let not_mod = roots
+            .resolve_ext_request("/__ext/user.css", "GET", Some(&etag_v1))
+            .expect("304 handled");
+        assert_eq!(not_mod.status, 304);
+        assert!(not_mod.body.is_empty());
+        assert_eq!(not_mod.etag.as_deref(), Some(etag_v1.as_str()));
+
+        // Modified file produces a new ETag and returns 200 OK
+        std::fs::write(&css_path, b"body { color: green; font-size: 16px; }").unwrap();
+        let updated = roots
+            .resolve_ext_request("/__ext/user.css", "GET", Some(&etag_v1))
+            .expect("updated handled");
+        assert_eq!(updated.status, 200);
+        assert_eq!(updated.body, b"body { color: green; font-size: 16px; }");
+        let etag_v2 = updated.etag.clone().expect("updated ETag");
+        assert_ne!(etag_v1, etag_v2);
+
+        // Symlink inside plugin dir escaping outside root returns 403
+        let plugin_dir = tmp.data.join("plugins").join("sym");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        let link_path = plugin_dir.join("escape.css");
+        #[cfg(windows)]
+        let link_created = std::os::windows::fs::symlink_file(&outside_css, &link_path).is_ok()
+            && std::fs::canonicalize(&link_path).is_ok();
+        #[cfg(unix)]
+        let link_created = std::os::unix::fs::symlink(&outside_css, &link_path).is_ok();
+        if link_created {
+            let escaped = roots
+                .resolve_ext_request("/__ext/plugins/sym/escape.css", "GET", None)
+                .expect("symlink handled");
+            assert_eq!(escaped.status, 403);
         }
     }
 

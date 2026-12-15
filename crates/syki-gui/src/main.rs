@@ -672,19 +672,27 @@ fn main() {
         syki_win::ext_store::safe_mode_from_args(),
     );
     let core_for_routes = Arc::clone(&core);
-    let data_dir_for_routes = env.data_dir.clone();
-    let dyn_handler: Arc<DynamicRouteHandler> = Arc::new(Box::new(move |rel| {
+    let image_route = syki_win::assets_store::LocalImageRoute::new(env.data_dir.clone());
+    let dyn_handler: Arc<DynamicRouteHandler> = Arc::new(Box::new(move |req| {
         preview_store
-            .route_response(rel)
+            .route_response(&req.rel_path)
+            .map(syki_win::assets_store::ResourceResponse::from)
             .or_else(|| {
                 let note_dir = core_for_routes.active_note_dir();
-                syki_win::assets_store::serve_local_image_route(
-                    rel,
+                image_route.serve_request(
+                    &req.rel_path,
                     note_dir.as_deref(),
-                    &data_dir_for_routes,
+                    &req.method,
+                    req.if_none_match.as_deref(),
                 )
             })
-            .or_else(|| ext_roots.resolve_ext_request(rel))
+            .or_else(|| {
+                ext_roots.resolve_ext_request(
+                    &req.rel_path,
+                    &req.method,
+                    req.if_none_match.as_deref(),
+                )
+            })
     }));
     let ipc_server_slot: Arc<Mutex<Option<IpcPipeServer>>> = Arc::new(Mutex::new(None));
     let ipc_slot_ready = Arc::clone(&ipc_server_slot);

@@ -4,6 +4,8 @@ use std::collections::{HashMap, VecDeque};
 use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::UNIX_EPOCH;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -373,14 +375,149 @@ fn canonical_ancestor_in_roots(path: &Path, allowed_roots: &[PathBuf]) -> bool {
     false
 }
 
-/// Serves `/api/image?path=<url-encoded-local-path>` for Markdown preview & hover tooltips.
-/// Confines access to the canonicalized `active_note_dir` and `<app_data_dir>/assets` roots,
-/// and rejects UNC/device-namespace paths, `..` traversal, and non-image extensions with 403.
-pub fn serve_local_image_route(
+/// Structured HTTP response payload for dynamic virtual-origin routes (`/api/image`, `/__ext/`, etc.).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResourceResponse {
+    pub status: u16,
+    pub mime: &'static str,
+    pub body: Vec<u8>,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub content_length: Option<u64>,
+}
+
+impl ResourceResponse {
+    pub fn simple(status: u16, mime: &'static str, body: Vec<u8>) -> Self {
+        Self {
+            status,
+            mime,
+            body,
+            etag: None,
+            last_modified: None,
+            content_length: None,
+        }
+    }
+}
+
+impl From<(u16, &'static str, Vec<u8>)> for ResourceResponse {
+    fn from((status, mime, body): (u16, &'static str, Vec<u8>)) -> Self {
+        Self::simple(status, mime, body)
+    }
+}
+
+/// Computes a weak `ETag` token from file length and modification timestamp.
+pub fn etag_from_metadata(meta: &std::fs::Metadata) -> String {
+    let len = meta.len();
+    let (secs, nanos) = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| (d.as_secs(), d.subsec_nanos()))
+        .unwrap_or((0, 0));
+    format!("W/\"{len:x}-{secs:x}-{nanos:x}\"")
+}
+
+/// Formats a file's modification timestamp as an HTTP IMF-fixdate `Last-Modified` header value.
+pub fn last_modified_from_metadata(meta: &std::fs::Metadata) -> Option<String> {
+    let modified = meta.modified().ok()?;
+    let dt: chrono::DateTime<chrono::Utc> = modified.into();
+    Some(dt.format("%a, %d %b %Y %H:%M:%S GMT").to_string())
+}
+
+/// Returns `true` when an `If-None-Match` header value matches `current_etag` (RFC 9110 weak comparison).
+pub fn if_none_match_matches(header_value: &str, current_etag: &str) -> bool {
+    fn strip_weak(s: &str) -> &str {
+        let t = s.trim();
+        t.strip_prefix("W/")
+            .or_else(|| t.strip_prefix("w/"))
+            .unwrap_or(t)
+            .trim()
+    }
+    let target = strip_weak(current_etag);
+    if target.is_empty() {
+        return false;
+    }
+    header_value.split(',').any(|candidate| {
+        let c = candidate.trim();
+        c == "*" || strip_weak(c) == target
+    })
+}
+
+/// Stateful `/api/image` route handler that caches canonicalized `active_note_dir`
+/// and `<app_data_dir>/assets` roots to avoid redundant `canonicalize` syscalls
+/// while still canonicalizing every target file path on each request.
+pub struct LocalImageRoute {
+    app_data_dir: PathBuf,
+    canon_app_assets: Mutex<Option<PathBuf>>,
+    canon_note_dir: Mutex<Option<(PathBuf, PathBuf)>>,
+}
+
+impl LocalImageRoute {
+    pub fn new(app_data_dir: PathBuf) -> Self {
+        let canon_app_assets = std::fs::canonicalize(app_data_dir.join("assets")).ok();
+        Self {
+            app_data_dir,
+            canon_app_assets: Mutex::new(canon_app_assets),
+            canon_note_dir: Mutex::new(None),
+        }
+    }
+
+    fn resolve_allowed_roots(&self, active_note_dir: Option<&Path>) -> Vec<PathBuf> {
+        let mut allowed_roots = Vec::with_capacity(2);
+        if let Some(note_dir) = active_note_dir {
+            let mut guard = self
+                .canon_note_dir
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let cached = match guard.as_ref() {
+                Some((raw, canon)) if raw.as_path() == note_dir => Some(canon.clone()),
+                _ => {
+                    let resolved = std::fs::canonicalize(note_dir).ok();
+                    *guard = resolved
+                        .as_ref()
+                        .map(|canon| (note_dir.to_path_buf(), canon.clone()));
+                    resolved
+                }
+            };
+            if let Some(canon) = cached {
+                allowed_roots.push(canon);
+            }
+        }
+        {
+            let mut guard = self
+                .canon_app_assets
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if guard.is_none() {
+                *guard = std::fs::canonicalize(self.app_data_dir.join("assets")).ok();
+            }
+            if let Some(canon) = guard.as_ref() {
+                allowed_roots.push(canon.clone());
+            }
+        }
+        allowed_roots
+    }
+
+    pub fn serve_request(
+        &self,
+        rel_path: &str,
+        active_note_dir: Option<&Path>,
+        method: &str,
+        if_none_match: Option<&str>,
+    ) -> Option<ResourceResponse> {
+        serve_local_image_with_roots(rel_path, active_note_dir, method, if_none_match, || {
+            self.resolve_allowed_roots(active_note_dir)
+        })
+    }
+}
+
+fn serve_local_image_with_roots<F: FnOnce() -> Vec<PathBuf>>(
     rel_path: &str,
     active_note_dir: Option<&Path>,
-    app_data_dir: &Path,
-) -> Option<(u16, &'static str, Vec<u8>)> {
+    method: &str,
+    if_none_match: Option<&str>,
+    resolve_roots: F,
+) -> Option<ResourceResponse> {
     let (route, query) = match rel_path.split_once('?') {
         Some((r, q)) => (r, q),
         None => (rel_path, ""),
@@ -396,7 +533,11 @@ pub fn serve_local_image_route(
         .unwrap_or_default();
     let trimmed = raw_path.trim();
     if is_disallowed_image_path(trimmed) {
-        return Some((403, "text/plain; charset=utf-8", b"Forbidden".to_vec()));
+        return Some(ResourceResponse::simple(
+            403,
+            "text/plain; charset=utf-8",
+            b"Forbidden".to_vec(),
+        ));
     }
     let path = Path::new(trimmed);
     let ext = path
@@ -412,20 +553,22 @@ pub fn serve_local_image_route(
         "svg" => "image/svg+xml",
         "bmp" => "image/bmp",
         "ico" => "image/x-icon",
-        _ => return Some((403, "text/plain; charset=utf-8", b"Forbidden".to_vec())),
+        _ => {
+            return Some(ResourceResponse::simple(
+                403,
+                "text/plain; charset=utf-8",
+                b"Forbidden".to_vec(),
+            ))
+        }
     };
 
-    let mut allowed_roots = Vec::new();
-    if let Some(note_dir) = active_note_dir {
-        if let Ok(canon) = std::fs::canonicalize(note_dir) {
-            allowed_roots.push(canon);
-        }
-    }
-    if let Ok(canon) = std::fs::canonicalize(app_data_dir.join("assets")) {
-        allowed_roots.push(canon);
-    }
+    let allowed_roots = resolve_roots();
     if allowed_roots.is_empty() {
-        return Some((403, "text/plain; charset=utf-8", b"Forbidden".to_vec()));
+        return Some(ResourceResponse::simple(
+            403,
+            "text/plain; charset=utf-8",
+            b"Forbidden".to_vec(),
+        ));
     }
 
     let candidate = if path.is_absolute() || trimmed.starts_with('/') || trimmed.starts_with('\\') {
@@ -433,16 +576,28 @@ pub fn serve_local_image_route(
     } else if let Some(note_dir) = active_note_dir {
         note_dir.join(path)
     } else {
-        return Some((403, "text/plain; charset=utf-8", b"Forbidden".to_vec()));
+        return Some(ResourceResponse::simple(
+            403,
+            "text/plain; charset=utf-8",
+            b"Forbidden".to_vec(),
+        ));
     };
 
     let canonical_target = match std::fs::canonicalize(&candidate) {
         Ok(p) => p,
         Err(_) => {
             if canonical_ancestor_in_roots(&candidate, &allowed_roots) {
-                return Some((404, "text/plain; charset=utf-8", b"Not Found".to_vec()));
+                return Some(ResourceResponse::simple(
+                    404,
+                    "text/plain; charset=utf-8",
+                    b"Not Found".to_vec(),
+                ));
             }
-            return Some((403, "text/plain; charset=utf-8", b"Forbidden".to_vec()));
+            return Some(ResourceResponse::simple(
+                403,
+                "text/plain; charset=utf-8",
+                b"Forbidden".to_vec(),
+            ));
         }
     };
 
@@ -450,13 +605,108 @@ pub fn serve_local_image_route(
         .iter()
         .any(|root| canonical_target.starts_with(root))
     {
-        return Some((403, "text/plain; charset=utf-8", b"Forbidden".to_vec()));
+        return Some(ResourceResponse::simple(
+            403,
+            "text/plain; charset=utf-8",
+            b"Forbidden".to_vec(),
+        ));
+    }
+
+    let Ok(meta) = std::fs::metadata(&canonical_target) else {
+        return Some(ResourceResponse::simple(
+            404,
+            "text/plain; charset=utf-8",
+            b"Not Found".to_vec(),
+        ));
+    };
+    if !meta.is_file() {
+        return Some(ResourceResponse::simple(
+            404,
+            "text/plain; charset=utf-8",
+            b"Not Found".to_vec(),
+        ));
+    }
+    if meta.len() > MAX_ASSET_BYTES as u64 {
+        return Some(ResourceResponse::simple(
+            413,
+            "text/plain; charset=utf-8",
+            b"Payload Too Large".to_vec(),
+        ));
+    }
+
+    let etag = etag_from_metadata(&meta);
+    let last_modified = last_modified_from_metadata(&meta);
+    if if_none_match.is_some_and(|inm| if_none_match_matches(inm, &etag)) {
+        return Some(ResourceResponse {
+            status: 304,
+            mime,
+            body: Vec::new(),
+            etag: Some(etag),
+            last_modified,
+            content_length: None,
+        });
+    }
+    if method.eq_ignore_ascii_case("HEAD") {
+        return Some(ResourceResponse {
+            status: 200,
+            mime,
+            body: Vec::new(),
+            etag: Some(etag),
+            last_modified,
+            content_length: Some(meta.len()),
+        });
     }
 
     match std::fs::read(&canonical_target) {
-        Ok(bytes) => Some((200, mime, bytes)),
-        Err(_) => Some((404, "text/plain; charset=utf-8", b"Not Found".to_vec())),
+        Ok(bytes) => {
+            if bytes.len() > MAX_ASSET_BYTES {
+                return Some(ResourceResponse::simple(
+                    413,
+                    "text/plain; charset=utf-8",
+                    b"Payload Too Large".to_vec(),
+                ));
+            }
+            let len = bytes.len() as u64;
+            Some(ResourceResponse {
+                status: 200,
+                mime,
+                body: bytes,
+                etag: Some(etag),
+                last_modified,
+                content_length: Some(len),
+            })
+        }
+        Err(_) => Some(ResourceResponse::simple(
+            404,
+            "text/plain; charset=utf-8",
+            b"Not Found".to_vec(),
+        )),
     }
+}
+
+/// Serves `/api/image?path=<url-encoded-local-path>` for Markdown preview & hover tooltips.
+/// Confines access to the canonicalized `active_note_dir` and `<app_data_dir>/assets` roots,
+/// supports `HEAD` and conditional `If-None-Match` (`304 Not Modified`), and rejects
+/// UNC/device-namespace paths, `..` traversal, oversized files, and non-image extensions.
+pub fn serve_local_image_route(
+    rel_path: &str,
+    active_note_dir: Option<&Path>,
+    app_data_dir: &Path,
+    method: &str,
+    if_none_match: Option<&str>,
+) -> Option<ResourceResponse> {
+    serve_local_image_with_roots(rel_path, active_note_dir, method, if_none_match, || {
+        let mut allowed_roots = Vec::with_capacity(2);
+        if let Some(note_dir) = active_note_dir {
+            if let Ok(canon) = std::fs::canonicalize(note_dir) {
+                allowed_roots.push(canon);
+            }
+        }
+        if let Ok(canon) = std::fs::canonicalize(app_data_dir.join("assets")) {
+            allowed_roots.push(canon);
+        }
+        allowed_roots
+    })
 }
 
 const MAX_DRAW_JSON_BYTES: usize = 2 * 1024 * 1024;
@@ -1074,33 +1324,36 @@ mod tests {
             "/api/image?path={}",
             percent_encode_for_test(img.to_str().unwrap())
         );
-        let (status, mime, body) =
-            serve_local_image_route(&query, Some(&note_dir), &app_dir).expect("route matched");
-        assert_eq!(status, 200);
-        assert_eq!(mime, "image/png");
-        assert_eq!(body, b"PNGDATA");
+        let resp = serve_local_image_route(&query, Some(&note_dir), &app_dir, "GET", None)
+            .expect("route matched");
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.mime, "image/png");
+        assert_eq!(resp.body, b"PNGDATA");
+        assert!(resp.etag.is_some());
+        assert!(resp.last_modified.is_some());
+        assert_eq!(resp.content_length, Some(7));
 
         // Allowed: relative ./assets/... path inside active note directory
         let rel_query = format!(
             "/api/image?path={}",
             percent_encode_for_test("./assets/diagram.png")
         );
-        let (status, mime, body) =
-            serve_local_image_route(&rel_query, Some(&note_dir), &app_dir).expect("route matched");
-        assert_eq!(status, 200);
-        assert_eq!(mime, "image/png");
-        assert_eq!(body, b"REL_PNG");
+        let resp = serve_local_image_route(&rel_query, Some(&note_dir), &app_dir, "GET", None)
+            .expect("route matched");
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.mime, "image/png");
+        assert_eq!(resp.body, b"REL_PNG");
 
         // Allowed: pasted asset inside <app_data_dir>/assets (even with no active note dir)
         let app_query = format!(
             "/api/image?path={}",
             percent_encode_for_test(app_img.to_str().unwrap())
         );
-        let (status, mime, body) =
-            serve_local_image_route(&app_query, None, &app_dir).expect("route matched");
-        assert_eq!(status, 200);
-        assert_eq!(mime, "image/png");
-        assert_eq!(body, b"APP_PNG");
+        let resp = serve_local_image_route(&app_query, None, &app_dir, "GET", None)
+            .expect("route matched");
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.mime, "image/png");
+        assert_eq!(resp.body, b"APP_PNG");
 
         // Blocked: paths outside active note directory and app asset root
         let outside_query = format!(
@@ -1108,9 +1361,9 @@ mod tests {
             percent_encode_for_test(outside_img.to_str().unwrap())
         );
         assert_eq!(
-            serve_local_image_route(&outside_query, Some(&note_dir), &app_dir)
+            serve_local_image_route(&outside_query, Some(&note_dir), &app_dir, "GET", None)
                 .unwrap()
-                .0,
+                .status,
             403
         );
         let outside_missing = outside_dir.join("missing.png");
@@ -1119,9 +1372,15 @@ mod tests {
             percent_encode_for_test(outside_missing.to_str().unwrap())
         );
         assert_eq!(
-            serve_local_image_route(&outside_missing_query, Some(&note_dir), &app_dir)
-                .unwrap()
-                .0,
+            serve_local_image_route(
+                &outside_missing_query,
+                Some(&note_dir),
+                &app_dir,
+                "GET",
+                None
+            )
+            .unwrap()
+            .status,
             403
         );
 
@@ -1138,8 +1397,8 @@ mod tests {
             r"assets\..\..\secret.png",
         ] {
             let q = format!("/api/image?path={}", percent_encode_for_test(blocked));
-            let res = serve_local_image_route(&q, Some(&note_dir), &app_dir).unwrap();
-            assert_eq!(res.0, 403, "expected 403 for {blocked}");
+            let res = serve_local_image_route(&q, Some(&note_dir), &app_dir, "GET", None).unwrap();
+            assert_eq!(res.status, 403, "expected 403 for {blocked}");
         }
 
         // Blocked: non-image extension
@@ -1147,9 +1406,11 @@ mod tests {
             "/api/image?path=C%3A%5CWindows%5Cnotepad.exe",
             Some(&note_dir),
             &app_dir,
+            "GET",
+            None,
         )
         .unwrap();
-        assert_eq!(exe.0, 403);
+        assert_eq!(exe.status, 403);
 
         // Missing file inside allowed note directory returns 404
         let inside_missing = note_dir.join("missing.png");
@@ -1158,16 +1419,133 @@ mod tests {
             percent_encode_for_test(inside_missing.to_str().unwrap())
         );
         assert_eq!(
-            serve_local_image_route(&inside_missing_query, Some(&note_dir), &app_dir)
-                .unwrap()
-                .0,
+            serve_local_image_route(
+                &inside_missing_query,
+                Some(&note_dir),
+                &app_dir,
+                "GET",
+                None
+            )
+            .unwrap()
+            .status,
             404
         );
 
         // Non-matching route returns None
-        assert!(serve_local_image_route("/api/other", Some(&note_dir), &app_dir).is_none());
+        assert!(
+            serve_local_image_route("/api/other", Some(&note_dir), &app_dir, "GET", None).is_none()
+        );
 
         let _ = std::fs::remove_dir_all(note_dir);
+        let _ = std::fs::remove_dir_all(app_dir);
+        let _ = std::fs::remove_dir_all(outside_dir);
+    }
+
+    #[test]
+    fn serve_local_image_route_supports_head_conditional_etag_and_root_cache() {
+        let note_dir1 = temp_dir("img-cache-note1");
+        let note_dir2 = temp_dir("img-cache-note2");
+        let app_dir = temp_dir("img-cache-app");
+        let outside_dir = temp_dir("img-cache-outside");
+        std::fs::create_dir_all(&note_dir1).unwrap();
+        std::fs::create_dir_all(&note_dir2).unwrap();
+        std::fs::create_dir_all(app_dir.join("assets")).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let img1 = note_dir1.join("pic.png");
+        std::fs::write(&img1, b"PNG_V1").unwrap();
+        let img2 = note_dir2.join("other.png");
+        std::fs::write(&img2, b"PNG_NOTE2").unwrap();
+        let outside_img = outside_dir.join("secret.png");
+        std::fs::write(&outside_img, b"SECRET").unwrap();
+
+        let route = LocalImageRoute::new(app_dir.clone());
+        let q1 = format!(
+            "/api/image?path={}",
+            percent_encode_for_test(img1.to_str().unwrap())
+        );
+
+        // HEAD returns metadata with empty body
+        let head = route
+            .serve_request(&q1, Some(&note_dir1), "HEAD", None)
+            .expect("HEAD matched");
+        assert_eq!(head.status, 200);
+        assert_eq!(head.mime, "image/png");
+        assert!(head.body.is_empty(), "HEAD must not read or return body");
+        assert_eq!(head.content_length, Some(6));
+        let etag_v1 = head.etag.clone().expect("HEAD must include ETag");
+        assert!(head.last_modified.is_some());
+
+        // GET with matching If-None-Match returns 304 Not Modified with empty body
+        let not_mod = route
+            .serve_request(&q1, Some(&note_dir1), "GET", Some(&etag_v1))
+            .expect("304 matched");
+        assert_eq!(not_mod.status, 304);
+        assert!(not_mod.body.is_empty());
+        assert_eq!(not_mod.etag.as_deref(), Some(etag_v1.as_str()));
+
+        // Modify the file (different length guarantees a new ETag even on coarse mtime filesystems)
+        std::fs::write(&img1, b"PNG_V2_LONGER").unwrap();
+        let updated = route
+            .serve_request(&q1, Some(&note_dir1), "GET", Some(&etag_v1))
+            .expect("modified file matched");
+        assert_eq!(updated.status, 200);
+        assert_eq!(updated.body, b"PNG_V2_LONGER");
+        assert_eq!(updated.content_length, Some(13));
+        let etag_v2 = updated.etag.clone().expect("updated ETag");
+        assert_ne!(etag_v1, etag_v2);
+
+        // Switching active_note_dir refreshes cached canonical root
+        let q2 = format!(
+            "/api/image?path={}",
+            percent_encode_for_test(img2.to_str().unwrap())
+        );
+        let resp2 = route
+            .serve_request(&q2, Some(&note_dir2), "GET", None)
+            .expect("note_dir2 matched");
+        assert_eq!(resp2.status, 200);
+        assert_eq!(resp2.body, b"PNG_NOTE2");
+
+        // After switching to note_dir2, note_dir1 is no longer allowed
+        let resp1_blocked = route
+            .serve_request(&q1, Some(&note_dir2), "GET", None)
+            .expect("note_dir1 rejected after switch");
+        assert_eq!(resp1_blocked.status, 403);
+
+        // Oversized image (> MAX_ASSET_BYTES) returns 413 before reading full buffer
+        let huge_img = note_dir2.join("huge.png");
+        let huge_file = std::fs::File::create(&huge_img).unwrap();
+        huge_file.set_len((MAX_ASSET_BYTES + 1) as u64).unwrap();
+        drop(huge_file);
+        let q_huge = format!(
+            "/api/image?path={}",
+            percent_encode_for_test(huge_img.to_str().unwrap())
+        );
+        let huge_resp = route
+            .serve_request(&q_huge, Some(&note_dir2), "GET", None)
+            .expect("oversized image handled");
+        assert_eq!(huge_resp.status, 413);
+
+        // Symlink inside active_note_dir escaping outside root still returns 403
+        let link_path = note_dir2.join("escape.png");
+        #[cfg(windows)]
+        let link_created = std::os::windows::fs::symlink_file(&outside_img, &link_path).is_ok()
+            && std::fs::canonicalize(&link_path).is_ok();
+        #[cfg(unix)]
+        let link_created = std::os::unix::fs::symlink(&outside_img, &link_path).is_ok();
+        if link_created {
+            let q_link = format!(
+                "/api/image?path={}",
+                percent_encode_for_test(link_path.to_str().unwrap())
+            );
+            let link_resp = route
+                .serve_request(&q_link, Some(&note_dir2), "GET", None)
+                .expect("symlink handled");
+            assert_eq!(link_resp.status, 403);
+        }
+
+        let _ = std::fs::remove_dir_all(note_dir1);
+        let _ = std::fs::remove_dir_all(note_dir2);
         let _ = std::fs::remove_dir_all(app_dir);
         let _ = std::fs::remove_dir_all(outside_dir);
     }
