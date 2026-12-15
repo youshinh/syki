@@ -107,47 +107,126 @@ pub enum RpcLane {
     Blocking,
 }
 
-/// Deterministically classifies an RPC method name into [`RpcLane::Blocking`] or [`RpcLane::Fast`].
+/// Explicit allowlist of lightweight interactive, startup, status, cancellation,
+/// and async-spawning RPC methods routed to [`RpcLane::Fast`].
+///
+/// Any method not listed here (including heavy/blocking RPCs and future
+/// unclassified methods) defaults to [`RpcLane::Blocking`] so it cannot starve
+/// the 4-thread fast worker pool.
+const FAST_RPC_METHODS: &[&str] = &[
+    // App metadata, startup, config, session, and workspace state (19)
+    "getAppVersion",
+    "getAppInfo",
+    "getPlatformCapabilities",
+    "uiReady",
+    "getConfig",
+    "saveConfig",
+    "getSession",
+    "saveSessionDelta",
+    "saveSessionDeltaSync",
+    "getStartupFile",
+    "getScrapDir",
+    "appendEditLedger",
+    "getNerveState",
+    "saveNerveState",
+    "saveQcThemeCache",
+    "fileTypesStatus",
+    "getPolicyAuditLog",
+    "getAvailableSkillsJSON",
+    "getSkillInstruction",
+    // Interactive file, note, drawing read, media handoff, and IME operations (12)
+    "readFileByPath",
+    "saveFile",
+    "saveFileChecked",
+    "saveFileCheckedAsync",
+    "createNoteInFolder",
+    "resolveDroppedFile",
+    "resolveDroppedFilePaths",
+    "watchActiveFile",
+    "unwatchActiveFile",
+    "loadImageDrawing",
+    "setIMEMode",
+    "processDroppedMedia",
+    // Window, tray, shortcut, and print preview teardown operations (13)
+    "trimMemory",
+    "minimizeWindow",
+    "toggleMaximize",
+    "toggleFullscreen",
+    "closeWindow",
+    "forceQuit",
+    "openQuickCapture",
+    "updateGlobalShortcut",
+    "updateQuickCaptureShortcut",
+    "isSendToShortcutInstalled",
+    "installSendToShortcut",
+    "uninstallSendToShortcut",
+    "printPreviewClose",
+    // Interactive PTY operations (9)
+    "ptyAvailablePresets",
+    "ptyList",
+    "ptyWrite",
+    "ptyResize",
+    "ptyRename",
+    "ptyClose",
+    "ptyHistory",
+    "ptyDetectGate",
+    "ptySuggestDirs",
+    // Policy approvals and developer mode toggles (4)
+    "approvePlugin",
+    "setPluginDevMode",
+    "approveProgram",
+    "approvePty",
+    // Non-blocking async-spawning RPCs, status queries, and cancellations (38)
+    "retypeWithImeAsync",
+    "runCommandFilterAsync",
+    "cancelCommandFilter",
+    "getPiiModelStatus",
+    "installPiiFilterAsync",
+    "cancelPiiFilterInstall",
+    "cancelSemanticUpdate",
+    "queryLLMAsync",
+    "queryDecisionAsync",
+    "cancelLLMRequest",
+    "runProgramAsync",
+    "autocompleteAsync",
+    "getGhostStatus",
+    "installGhostAsync",
+    "cancelGhostInstall",
+    "getLiteStatus",
+    "installLiteAsync",
+    "cancelLiteInstall",
+    "getDecisionStatus",
+    "installDecisionAsync",
+    "cancelDecisionInstall",
+    "queryVisionAsync",
+    "generateImageAsync",
+    "generateCliCommandAsync",
+    "getSpeechStatus",
+    "prefetchSpeechModel",
+    "installSpeechPartAsync",
+    "cancelSpeechInstall",
+    "validateWhisperModelFile",
+    "transcribeAudioAsync",
+    "retryVoiceCacheAsync",
+    "listVoiceCaches",
+    "keepVoiceCache",
+    "discardVoiceCache",
+    "meetingRecordingSupported",
+    "checkMeetingAudioAsync",
+    "stopMeetingRecordingAsync",
+    "splitMeetingRecordingAsync",
+];
+
+/// Deterministically classifies an RPC method name into [`RpcLane::Fast`] or [`RpcLane::Blocking`].
+///
+/// Only methods explicitly present in [`FAST_RPC_METHODS`] route to [`RpcLane::Fast`];
+/// all other methods (including heavy RPCs and unknown future methods) default to
+/// [`RpcLane::Blocking`].
 pub fn classify_rpc_lane(method: &str) -> RpcLane {
-    match method {
-        // Unbounded modal dialogs (7)
-        "openFile"
-        | "openFolder"
-        | "saveFileAs"
-        | "exportPlainTextAs"
-        | "printPickPdfPath"
-        | "ptyPickFolder"
-        | "pickFilePath"
-        // Blocking network, subprocess, compute, and long CDP calls (11)
-        | "detectLLMProvider"
-        | "fetchModels"
-        | "checkAppUpdate"
-        | "runCommandFilter"
-        | "extractPiiSpans"
-        | "semanticUpdate"
-        | "searchScrapsSemantic"
-        | "transcribeVoiceCache"
-        | "printPreview"
-        | "printSavePdf"
-        | "printSystem"
-        // Blocking terminal startup, Git worktree, recursive folder scan, shell open/reveal, and asset writes (11)
-        | "ptyStart"
-        | "ptyStartWithOptions"
-        | "ptyLaunchElevated"
-        | "ptyPrepareWorktree"
-        | "scanFolderFiles"
-        | "saveAsset"
-        | "importAssetFile"
-        | "openPath"
-        | "openExternal"
-        | "revealPath"
-        | "showInFileExplorer"
-        // Disk-heavy scrap search, semantic index status fallback, and plugin directory hashing (4)
-        | "searchScraps"
-        | "scrapFilterOptions"
-        | "semanticStatus"
-        | "evaluatePluginLoad" => RpcLane::Blocking,
-        _ => RpcLane::Fast,
+    if FAST_RPC_METHODS.contains(&method) {
+        RpcLane::Fast
+    } else {
+        RpcLane::Blocking
     }
 }
 
@@ -5361,62 +5440,84 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    const KNOWN_BLOCKING_RPC_METHODS: &[&str] = &[
+        // Unbounded modal dialogs (7)
+        "openFile",
+        "openFolder",
+        "saveFileAs",
+        "exportPlainTextAs",
+        "printPickPdfPath",
+        "ptyPickFolder",
+        "pickFilePath",
+        // Blocking network, subprocess, compute, and long CDP calls (11)
+        "detectLLMProvider",
+        "fetchModels",
+        "checkAppUpdate",
+        "runCommandFilter",
+        "extractPiiSpans",
+        "semanticUpdate",
+        "searchScrapsSemantic",
+        "transcribeVoiceCache",
+        "printPreview",
+        "printSavePdf",
+        "printSystem",
+        // Blocking terminal startup, Git worktree, recursive folder scan, shell open/reveal, and asset writes (11)
+        "ptyStart",
+        "ptyStartWithOptions",
+        "ptyLaunchElevated",
+        "ptyPrepareWorktree",
+        "scanFolderFiles",
+        "saveAsset",
+        "importAssetFile",
+        "openPath",
+        "openExternal",
+        "revealPath",
+        "showInFileExplorer",
+        // Disk-heavy scrap search, semantic index status fallback, and plugin directory hashing (4)
+        "searchScraps",
+        "scrapFilterOptions",
+        "semanticStatus",
+        "evaluatePluginLoad",
+        // Newly reclassified heavy audio, disk-hashing, clipboard, drawing sync, and cleanup calls (11)
+        "startMeetingRecording",
+        "abortMeetingRecording",
+        "checkFilesDiskSig",
+        "copyPNGToClipboard",
+        "saveImageDrawing",
+        "removePiiFilter",
+        "removeGhost",
+        "removeDecision",
+        "removeDiagram",
+        "removeSpeechPart",
+        "discardAllVoiceCaches",
+    ];
+
     #[test]
     fn classify_rpc_lane_routes_blocking_and_fast_methods() {
-        let blocking_methods = [
-            // Unbounded modal dialogs (7)
-            "openFile",
-            "openFolder",
-            "saveFileAs",
-            "exportPlainTextAs",
-            "printPickPdfPath",
-            "ptyPickFolder",
-            "pickFilePath",
-            // Blocking network, subprocess, compute, and long CDP calls (11)
-            "detectLLMProvider",
-            "fetchModels",
-            "checkAppUpdate",
-            "runCommandFilter",
-            "extractPiiSpans",
-            "semanticUpdate",
-            "searchScrapsSemantic",
-            "transcribeVoiceCache",
-            "printPreview",
-            "printSavePdf",
-            "printSystem",
-            // Blocking terminal startup, Git worktree, recursive folder scan, shell open/reveal, and asset writes (11)
-            "ptyStart",
-            "ptyStartWithOptions",
-            "ptyLaunchElevated",
-            "ptyPrepareWorktree",
-            "scanFolderFiles",
-            "saveAsset",
-            "importAssetFile",
-            "openPath",
-            "openExternal",
-            "revealPath",
-            "showInFileExplorer",
-            // Disk-heavy scrap search, semantic index status fallback, and plugin directory hashing (4)
-            "searchScraps",
-            "scrapFilterOptions",
-            "semanticStatus",
-            "evaluatePluginLoad",
-        ];
-        assert_eq!(blocking_methods.len(), 33);
-        for method in blocking_methods {
+        assert_eq!(KNOWN_BLOCKING_RPC_METHODS.len(), 44);
+        for method in KNOWN_BLOCKING_RPC_METHODS {
             assert_eq!(
                 classify_rpc_lane(method),
                 RpcLane::Blocking,
                 "expected {method} to classify as RpcLane::Blocking"
             );
         }
+        assert_eq!(
+            classify_rpc_lane("unknownFutureMethod"),
+            RpcLane::Blocking,
+            "expected unknownFutureMethod to default to RpcLane::Blocking"
+        );
+        assert_eq!(
+            classify_rpc_lane(""),
+            RpcLane::Blocking,
+            "expected empty method name to default to RpcLane::Blocking"
+        );
 
         let fast_methods = [
             "saveFileChecked",
             "saveFileCheckedAsync",
             "saveFile",
             "readFileByPath",
-            "checkFilesDiskSig",
             "ptyWrite",
             "ptyResize",
             "ptyClose",
@@ -5431,13 +5532,36 @@ mod tests {
             "getScrapDir",
             "cancelCommandFilter",
             "cancelLLMRequest",
-            "unknownFutureMethod",
         ];
         for method in fast_methods {
             assert_eq!(
                 classify_rpc_lane(method),
                 RpcLane::Fast,
                 "expected {method} to classify as RpcLane::Fast"
+            );
+        }
+    }
+
+    #[test]
+    fn fast_rpc_allowlist_is_distinct_and_excludes_all_blocking_methods() {
+        let mut seen = std::collections::HashSet::with_capacity(FAST_RPC_METHODS.len());
+        for &method in FAST_RPC_METHODS {
+            assert!(
+                seen.insert(method),
+                "duplicate method in FAST_RPC_METHODS allowlist: {method}"
+            );
+            assert_eq!(
+                classify_rpc_lane(method),
+                RpcLane::Fast,
+                "expected allowlisted method {method} to classify as RpcLane::Fast"
+            );
+        }
+
+        assert_eq!(KNOWN_BLOCKING_RPC_METHODS.len(), 44);
+        for &blocking in KNOWN_BLOCKING_RPC_METHODS {
+            assert!(
+                !seen.contains(blocking),
+                "blocking method {blocking} must not appear in FAST_RPC_METHODS allowlist"
             );
         }
     }
