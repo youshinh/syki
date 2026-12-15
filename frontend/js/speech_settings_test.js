@@ -72,6 +72,48 @@ const LEGACY_WHISPER = {
   diarize: false, enhance: false, timestamps: false
 };
 
+// Guarded save: saving before init, after load with no doc, after init without load, or after reset must leave config.voice untouched.
+{
+  const initialVoice = {
+    model: 'gemini-3.5-transcribe',
+    realtime: { engine: 'whisper-local', model: 'rt', apiStyle: 'interactions', whisper: { model: 'small-q5_1', threads: 4 } },
+    batch: { engine: 'whisper-local', model: 'bt', apiStyle: 'auto', whisper: Object.assign({}, LEGACY_WHISPER) }
+  };
+
+  // 1. Before init (doc === null, loaded === false)
+  const beforeInit = { voice: JSON.parse(JSON.stringify(initialVoice)) };
+  S.save(beforeInit);
+  assert.deepStrictEqual(beforeInit.voice, initialVoice, 'save before init must preserve config.voice');
+
+  // Calling load before init (doc === null) must not mark loaded
+  S.load(beforeInit);
+  S.save(beforeInit);
+  assert.deepStrictEqual(beforeInit.voice, initialVoice, 'load without doc must not enable save');
+
+  // 2. After init without load
+  const doc = fakeDoc(FORM_IDS);
+  S.init({ t: (k) => k, backend: null, doc });
+  const afterInitOnly = { voice: JSON.parse(JSON.stringify(initialVoice)) };
+  S.save(afterInitOnly);
+  assert.deepStrictEqual(afterInitOnly.voice, initialVoice, 'save after init without load must preserve config.voice');
+
+  // Legacy voice.engine / voice.whisper also preserved when unloaded
+  const legacyBeforeLoad = { voice: { model: 'gemini-3.5-transcribe', engine: 'whisper-local', whisper: Object.assign({}, LEGACY_WHISPER) } };
+  const legacySnapshot = JSON.parse(JSON.stringify(legacyBeforeLoad.voice));
+  S.save(legacyBeforeLoad);
+  assert.deepStrictEqual(legacyBeforeLoad.voice, legacySnapshot, 'save before load must preserve legacy voice keys');
+
+  // 3. After load + DOM edits + reset (simulating canceled dialog reopened on another tab)
+  S.load({ voice: JSON.parse(JSON.stringify(initialVoice)) });
+  doc.els['cfg-speech-engine-rt'].value = 'gemini';
+  doc.els['cfg-speech-engine-bt'].value = 'gemini';
+  doc.els['cfg-speech-language'].value = 'fr';
+  S.reset();
+  const afterReset = { voice: JSON.parse(JSON.stringify(initialVoice)) };
+  S.save(afterReset);
+  assert.deepStrictEqual(afterReset.voice, initialVoice, 'save after reset must preserve config.voice despite stale form edits');
+}
+
 // A config saved before the profiles existed: its engine and Whisper block belong to the batch profile (the hot folder and Discord used
 // them); realtime is Gemini. Load shows that, and saving writes the two profiles and drops the old keys.
 {

@@ -341,6 +341,9 @@
       modelTabInitialized = false;
       mediaTabInitialized = false;
       toolsTabInitialized = false;
+      if (win.SpeechSettings && typeof win.SpeechSettings.reset === 'function') {
+        win.SpeechSettings.reset();
+      }
     }
 
     function switchTab(tabName) {
