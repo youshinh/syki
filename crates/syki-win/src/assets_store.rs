@@ -620,31 +620,6 @@ fn serve_local_image_with_roots<F: FnOnce() -> Vec<PathBuf>>(
     ))
 }
 
-/// Serves `/api/image?path=<url-encoded-local-path>` for Markdown preview & hover tooltips.
-/// Confines access to the canonicalized `active_note_dir` and `<app_data_dir>/assets` roots,
-/// supports `HEAD` and conditional `If-None-Match` (`304 Not Modified`), and rejects
-/// UNC/device-namespace paths, `..` traversal, oversized files, and non-image extensions.
-pub fn serve_local_image_route(
-    rel_path: &str,
-    active_note_dir: Option<&Path>,
-    app_data_dir: &Path,
-    method: &str,
-    if_none_match: Option<&str>,
-) -> Option<ResourceResponse> {
-    serve_local_image_with_roots(rel_path, active_note_dir, method, if_none_match, || {
-        let mut allowed_roots = Vec::with_capacity(2);
-        if let Some(note_dir) = active_note_dir {
-            if let Ok(canon) = std::fs::canonicalize(note_dir) {
-                allowed_roots.push(canon);
-            }
-        }
-        if let Ok(canon) = std::fs::canonicalize(app_data_dir.join("assets")) {
-            allowed_roots.push(canon);
-        }
-        allowed_roots
-    })
-}
-
 const MAX_DRAW_JSON_BYTES: usize = 2 * 1024 * 1024;
 
 static SIDECAR_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -1152,7 +1127,7 @@ mod tests {
     }
 
     #[test]
-    fn serve_local_image_route_serves_png_and_blocks_unc_or_exe() {
+    fn local_image_route_serves_png_and_blocks_unc_or_exe() {
         let note_dir = temp_dir("img-route-note");
         let app_dir = temp_dir("img-route-app");
         let outside_dir = temp_dir("img-route-outside");
@@ -1170,12 +1145,15 @@ mod tests {
         let outside_img = outside_dir.join("secret.png");
         std::fs::write(&outside_img, b"SECRET").unwrap();
 
+        let route = LocalImageRoute::new(app_dir.clone());
+
         // Allowed: absolute path inside active note directory
         let query = format!(
             "/api/image?path={}",
             percent_encode_for_test(img.to_str().unwrap())
         );
-        let resp = serve_local_image_route(&query, Some(&note_dir), &app_dir, "GET", None)
+        let resp = route
+            .serve_request(&query, Some(&note_dir), "GET", None)
             .expect("route matched");
         assert_eq!(resp.status, 200);
         assert_eq!(resp.mime, "image/png");
@@ -1189,7 +1167,8 @@ mod tests {
             "/api/image?path={}",
             percent_encode_for_test("./assets/diagram.png")
         );
-        let resp = serve_local_image_route(&rel_query, Some(&note_dir), &app_dir, "GET", None)
+        let resp = route
+            .serve_request(&rel_query, Some(&note_dir), "GET", None)
             .expect("route matched");
         assert_eq!(resp.status, 200);
         assert_eq!(resp.mime, "image/png");
@@ -1200,7 +1179,8 @@ mod tests {
             "/api/image?path={}",
             percent_encode_for_test(app_img.to_str().unwrap())
         );
-        let resp = serve_local_image_route(&app_query, None, &app_dir, "GET", None)
+        let resp = route
+            .serve_request(&app_query, None, "GET", None)
             .expect("route matched");
         assert_eq!(resp.status, 200);
         assert_eq!(resp.mime, "image/png");
@@ -1212,7 +1192,8 @@ mod tests {
             percent_encode_for_test(outside_img.to_str().unwrap())
         );
         assert_eq!(
-            serve_local_image_route(&outside_query, Some(&note_dir), &app_dir, "GET", None)
+            route
+                .serve_request(&outside_query, Some(&note_dir), "GET", None)
                 .unwrap()
                 .status,
             403
@@ -1223,15 +1204,10 @@ mod tests {
             percent_encode_for_test(outside_missing.to_str().unwrap())
         );
         assert_eq!(
-            serve_local_image_route(
-                &outside_missing_query,
-                Some(&note_dir),
-                &app_dir,
-                "GET",
-                None
-            )
-            .unwrap()
-            .status,
+            route
+                .serve_request(&outside_missing_query, Some(&note_dir), "GET", None)
+                .unwrap()
+                .status,
             403
         );
 
@@ -1253,19 +1229,21 @@ mod tests {
             "http://evil.example/a.png",
         ] {
             let q = format!("/api/image?path={}", percent_encode_for_test(blocked));
-            let res = serve_local_image_route(&q, Some(&note_dir), &app_dir, "GET", None).unwrap();
+            let res = route
+                .serve_request(&q, Some(&note_dir), "GET", None)
+                .unwrap();
             assert_eq!(res.status, 403, "expected 403 for {blocked}");
         }
 
         // Blocked: non-image extension
-        let exe = serve_local_image_route(
-            "/api/image?path=C%3A%5CWindows%5Cnotepad.exe",
-            Some(&note_dir),
-            &app_dir,
-            "GET",
-            None,
-        )
-        .unwrap();
+        let exe = route
+            .serve_request(
+                "/api/image?path=C%3A%5CWindows%5Cnotepad.exe",
+                Some(&note_dir),
+                "GET",
+                None,
+            )
+            .unwrap();
         assert_eq!(exe.status, 403);
 
         // Missing file inside allowed note directory returns 404
@@ -1275,22 +1253,17 @@ mod tests {
             percent_encode_for_test(inside_missing.to_str().unwrap())
         );
         assert_eq!(
-            serve_local_image_route(
-                &inside_missing_query,
-                Some(&note_dir),
-                &app_dir,
-                "GET",
-                None
-            )
-            .unwrap()
-            .status,
+            route
+                .serve_request(&inside_missing_query, Some(&note_dir), "GET", None)
+                .unwrap()
+                .status,
             404
         );
 
         // Non-matching route returns None
-        assert!(
-            serve_local_image_route("/api/other", Some(&note_dir), &app_dir, "GET", None).is_none()
-        );
+        assert!(route
+            .serve_request("/api/other", Some(&note_dir), "GET", None)
+            .is_none());
 
         let _ = std::fs::remove_dir_all(note_dir);
         let _ = std::fs::remove_dir_all(app_dir);
@@ -1298,7 +1271,7 @@ mod tests {
     }
 
     #[test]
-    fn serve_local_image_route_supports_head_conditional_etag_and_root_cache() {
+    fn local_image_route_supports_head_conditional_etag_and_root_cache() {
         let note_dir1 = temp_dir("img-cache-note1");
         let note_dir2 = temp_dir("img-cache-note2");
         let app_dir = temp_dir("img-cache-app");

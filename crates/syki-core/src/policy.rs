@@ -992,90 +992,6 @@ impl PolicyDecisionEngine {
         )
     }
 
-    /// Evaluates an RPC plugin command invocation while verifying runtime SHA-256
-    /// integrity and optional capability permission requirements.
-    pub fn evaluate_rpc_plugin_run_verified(
-        &mut self,
-        plugin_id: &str,
-        command_id: &str,
-        expose_rpc: bool,
-        actual_hash: &str,
-        required_permission: Option<&str>,
-    ) -> PolicyDecision {
-        let id = plugin_id.trim();
-        let cmd = command_id.trim();
-        let hash = actual_hash.trim();
-        let subject = format!("{id}:{cmd}");
-
-        if !expose_rpc {
-            return self.record(
-                PolicyVerdict::Deny,
-                "rpc.plugin_run.not_exposed",
-                "plugin command does not opt in to expose_rpc",
-                subject,
-            );
-        }
-
-        if id.is_empty() || cmd.is_empty() {
-            return self.record(
-                PolicyVerdict::Deny,
-                "rpc.plugin_run.invalid_target",
-                "plugin_id and command_id must not be empty",
-                subject,
-            );
-        }
-
-        if hash.is_empty() {
-            return self.record(
-                PolicyVerdict::Deny,
-                "rpc.plugin_run.invalid_hash",
-                "plugin SHA-256 digest must not be empty",
-                subject,
-            );
-        }
-
-        let Some(trusted_hash) = self.registry.plugins.get(id) else {
-            return self.record(
-                PolicyVerdict::Deny,
-                "rpc.plugin_run.untrusted_plugin",
-                "untrusted plugin cannot be invoked via RPC",
-                subject,
-            );
-        };
-
-        if !trusted_hash.eq_ignore_ascii_case(hash) {
-            return self.record(
-                PolicyVerdict::Deny,
-                "rpc.plugin_run.hash_mismatch",
-                "plugin SHA-256 does not match trusted registry entry",
-                subject,
-            );
-        }
-
-        if let Some(perm) = required_permission.map(str::trim).filter(|p| !p.is_empty()) {
-            let has_perm = self
-                .registry
-                .granted_permissions(id)
-                .iter()
-                .any(|granted| granted == perm);
-            if !has_perm {
-                return self.record(
-                    PolicyVerdict::Deny,
-                    "rpc.plugin_run.missing_permission",
-                    format!("plugin lacks required permission '{perm}'"),
-                    subject,
-                );
-            }
-        }
-
-        self.record(
-            PolicyVerdict::Allow,
-            "rpc.plugin_run.allowed",
-            "trusted plugin command verified hash, permission, and expose_rpc",
-            subject,
-        )
-    }
-
     fn strip_high_risk_permissions(&mut self, plugin_id: &str) {
         if let Some(perms) = self.registry.plugin_permissions.get_mut(plugin_id) {
             perms.retain(|p| !is_high_risk_permission(p));
@@ -1998,33 +1914,6 @@ export default {
             .registry()
             .granted_permissions_for_hash("demo", &h2)
             .is_empty());
-    }
-
-    #[test]
-    fn rpc_verified_checks_hash_and_required_permission() {
-        let mut engine = PolicyDecisionEngine::new(TrustRegistry::default());
-        let h1 = PolicyDecisionEngine::sha256_hex(b"v1");
-        let h2 = PolicyDecisionEngine::sha256_hex(b"v2");
-        engine.approve_plugin_with_permissions("p1", &h1, &["llm".into()]);
-
-        assert_eq!(
-            engine
-                .evaluate_rpc_plugin_run_verified("p1", "cmd", true, &h2, Some("llm"))
-                .verdict,
-            PolicyVerdict::Deny
-        );
-        assert_eq!(
-            engine
-                .evaluate_rpc_plugin_run_verified("p1", "cmd", true, &h1, Some("pty"))
-                .verdict,
-            PolicyVerdict::Deny
-        );
-        assert_eq!(
-            engine
-                .evaluate_rpc_plugin_run_verified("p1", "cmd", true, &h1, Some("llm"))
-                .verdict,
-            PolicyVerdict::Allow
-        );
     }
 
     #[test]
