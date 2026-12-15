@@ -1045,13 +1045,22 @@
   // The Save / Don't Save / Cancel dialog and customConfirm show the same modal, so only one of them can own it at a time.
   // confirmModalRelease closes the owner (as Cancel). A second request while the modal is up (a repeated Ctrl+W, key repeat, a
   // second close request) is refused instead of stacking another key listener and taking the buttons over: the first dialog would
-  // be orphaned, its window listener would stay, and it would answer a later plain d / n / s / Enter, discarding a tab.
+  // be orphaned, its window listener would stay, and it would answer a later Enter, discarding a tab.
   let confirmModalRelease = null;
   let confirmModalHydrating = false;
-  // A plain d / n / s / Enter does not answer the Save dialog in its first moments: when something other than the person's own
+  // A plain Enter does not answer the Save dialog in its first moments: when something other than the person's own
   // keystroke opened it (an agent's tab.close while they type), the keys they were already typing would answer it unseen.
   // Clicks and Esc work at once.
   const CONFIRM_KEY_GRACE_MS = 400;
+
+  function reorderConfirmFooterButtons(buttons) {
+    const first = buttons.find((el) => el && el.parentNode && typeof el.parentNode.appendChild === 'function');
+    if (!first) return;
+    const footer = first.parentNode;
+    buttons.forEach((el) => {
+      if (el && el.parentNode === footer) footer.appendChild(el);
+    });
+  }
 
   function confirmModalTaken() {
     if (confirmModalHydrating) return true;
@@ -1175,25 +1184,17 @@
         if (els.dontSave) els.dontSave.onclick = () => cleanup('dontsave');
       },
       onKeyDown(e, els, cleanup, openedAt) {
-        // Ctrl / Alt / Cmd combinations (Ctrl+D, Alt+S, Ctrl+W, Cmd+N ...) are ordinary shortcuts, never an answer.
-        if (e.ctrlKey || e.altKey || e.metaKey) return;
-        const isEnter = e.key === 'Enter';
-        const isDontSave = e.key === 'd' || e.key === 'D' || e.key === 'n' || e.key === 'N';
-        const isSave = e.key === 's' || e.key === 'S';
-        if (!isEnter && !isDontSave && !isSave) return;
+        // Ctrl / Alt / Cmd combinations (Ctrl+Enter, Alt+Enter, Cmd+Enter ...) are ordinary shortcuts, never an answer.
+        if (e.ctrlKey || e.altKey || e.metaKey || e.key !== 'Enter') return;
         e.preventDefault();
         e.stopPropagation();
         if (e.repeat) return; // a held key is not an answer
         if (Date.now() - openedAt < CONFIRM_KEY_GRACE_MS) return; // typed before the dialog could be read: swallowed, not an answer
-        if (isEnter) {
-          // Enter presses the button that has the focus (Save when the focus is somewhere else).
-          const focused = document.activeElement;
-          if (focused && focused === els.dontSave) cleanup('dontsave');
-          else if (focused && (focused === els.cancel || focused === els.close)) cleanup('cancel');
-          else cleanup('save');
-        } else {
-          cleanup(isDontSave ? 'dontsave' : 'save');
-        }
+        // Enter presses the button that has the focus (Save when the focus is somewhere else).
+        const focused = document.activeElement;
+        if (focused && focused === els.dontSave) cleanup('dontsave');
+        else if (focused && (focused === els.cancel || focused === els.close)) cleanup('cancel');
+        else cleanup('save');
       },
       getInitialFocus(els) {
         return els.save;
@@ -1229,11 +1230,17 @@
         if (els.ok) els.ok.onclick = () => cleanup(true);
       },
       onKeyDown(e, els, cleanup) {
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          e.stopPropagation();
-          if (!o.safeDefault) cleanup(true);
-          else if (!e.ctrlKey && !e.metaKey && !e.repeat) cleanup(document.activeElement === els.ok);
+        if (e.ctrlKey || e.altKey || e.metaKey || e.key !== 'Enter') return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.repeat) return;
+        const focused = document.activeElement;
+        if (o.safeDefault) {
+          cleanup(focused === els.ok);
+        } else if (focused && (focused === els.cancel || focused === els.close)) {
+          cleanup(false);
+        } else {
+          cleanup(true);
         }
       },
       getInitialFocus(els) {
@@ -8969,7 +8976,8 @@
           el.classList.remove('hidden');
           el.style.display = '';
         });
-        // four long choices: one under the other; the one that destroys the other change is not the highlighted button
+        // four long choices: one under the other; DOM order matches visual order so Tab follows top-to-bottom.
+        reorderConfirmFooterButtons([els.save, els.dontSave, els.ok, els.cancel]);
         els.modal.classList.add('confirm-stacked');
         if (els.ok) els.ok.classList.replace('btn-primary', 'btn-secondary');
       },
@@ -8990,6 +8998,7 @@
         else cleanup('saveas');
       },
       onCleanup(els) {
+        reorderConfirmFooterButtons([els.cancel, els.dontSave, els.save, els.ok]);
         els.modal.classList.remove('confirm-stacked');
         if (els.ok) els.ok.classList.replace('btn-secondary', 'btn-primary');
       },

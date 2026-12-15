@@ -119,8 +119,9 @@
     if (!backdrop || typeof backdrop.querySelector !== 'function') return null;
     const card = backdrop.querySelector('.modal-card') || backdrop.firstElementChild;
     if (!card) return null;
-    if (card !== backdrop && backdrop.getAttribute && backdrop.getAttribute('role') === 'dialog') {
-      ['role', 'aria-modal', 'aria-labelledby', 'aria-label'].forEach(function (attr) {
+    const backdropRole = backdrop.getAttribute && backdrop.getAttribute('role');
+    if (card !== backdrop && (backdropRole === 'dialog' || backdropRole === 'alertdialog')) {
+      ['role', 'aria-modal', 'aria-labelledby', 'aria-label', 'aria-describedby'].forEach(function (attr) {
         const val = backdrop.getAttribute(attr);
         if (val !== null && !card.getAttribute(attr)) card.setAttribute(attr, val);
         if (typeof backdrop.removeAttribute === 'function') backdrop.removeAttribute(attr);
@@ -129,7 +130,8 @@
     if (!card.getAttribute('role')) {
       card.setAttribute('role', 'dialog');
     }
-    if (card.getAttribute('role') === 'dialog') {
+    const cardRole = card.getAttribute('role');
+    if (cardRole === 'dialog' || cardRole === 'alertdialog') {
       if (!card.getAttribute('aria-modal')) card.setAttribute('aria-modal', 'true');
       if (!card.getAttribute('aria-labelledby') && !card.getAttribute('aria-label')) {
         const heading = card.querySelector('h1, h2, h3, h4, [id$="-title"]');
