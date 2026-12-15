@@ -255,7 +255,10 @@
           <label for="find-input" class="find-field-label" data-i18n="findLabel">Find</label>
           <div class="find-input-wrap">
             <input type="text" id="find-input" placeholder="Find..." data-i18n-placeholder="findPlaceholder" spellcheck="false">
-            <span id="find-count" class="find-count" role="status" aria-live="polite">0/0</span>
+            <span class="find-input-meta">
+              <span id="find-count" class="find-count" role="status" aria-live="polite">0/0</span>
+              <span id="find-scope-badge" class="find-scope-badge hidden" data-i18n="findScopePreview" data-i18n-title="findScopePreviewTitle" title="Searching rendered preview. Opening Replace switches to the editor.">Preview</span>
+            </span>
           </div>
           <button id="btn-find-case" data-i18n-title="tipMatchCase" class="btn-toggle" title="Match Case (Alt+C)" aria-pressed="false">Aa</button>
           <button id="btn-find-word" data-i18n-title="tipMatchWord" class="btn-toggle" title="Match Whole Word (Alt+W)" aria-pressed="false">\b</button>

@@ -963,6 +963,7 @@
   const findReplaceBar = document.getElementById('find-replace-bar');
   const findInput = document.getElementById('find-input');
   const findCount = document.getElementById('find-count');
+  const findScopeBadge = document.getElementById('find-scope-badge');
   const btnToggleReplace = document.getElementById('btn-toggle-replace');
   const btnFindCase = document.getElementById('btn-find-case');
   const btnFindWord = document.getElementById('btn-find-word');
@@ -4578,6 +4579,7 @@
   // 1-Screen Toggle: Editor ⇄ Preview
   async function togglePreview() {
     clearGhostText();
+    clearPreviewFindHighlights();
     if (isSplitMode) {
       closeSecondaryPane();
     }
@@ -4602,7 +4604,17 @@
       if (!isTableDocument(activeTab && (activeTab.path || activeTab.title))) {
         await ensureRendererLibraries();
       }
-      renderPreview();
+      await renderPreview();
+      if (findReplaceBar && !findReplaceBar.classList.contains('hidden')) {
+        if (replaceRow) replaceRow.classList.add('hidden');
+        if (btnToggleReplace) btnToggleReplace.textContent = '▶';
+        syncFindScopeIndicator();
+        if (isPreviewFindActive() && findInput && findInput.value) {
+          searchMatches();
+        }
+      } else {
+        syncFindScopeIndicator();
+      }
     } else {
       flushActiveImageDrawings(previewPane);
       if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(previewPane);
@@ -4615,6 +4627,10 @@
       }
       syncStripMode();
       applyViewMode();
+      syncFindScopeIndicator();
+      if (findReplaceBar && !findReplaceBar.classList.contains('hidden')) {
+        searchMatches();
+      }
       editorEl.focus();
       triggerCursorAuraDebounced();
       scheduleMemoryTrim(1000);
@@ -5763,6 +5779,7 @@
   }
 
   async function renderPreview() {
+    clearPreviewFindHighlights();
     flushActiveImageDrawings(previewPane);
     const activeTab = getActiveTab();
     const tabPath = (activeTab && (activeTab.path || activeTab.title)) || '';
@@ -10171,6 +10188,9 @@
   editorEl.addEventListener('focus', () => {
     activePane = 'primary';
     updatePaneFocusClasses();
+    if (findReplaceBar && !findReplaceBar.classList.contains('hidden') && !isPreviewMode) {
+      searchMatches();
+    }
     scheduleUpdateStatusBar();
     triggerCursorAuraDebounced();
     warmEditorToolsLazily();
@@ -10294,6 +10314,9 @@
     editorSecondary.addEventListener('focus', () => {
       activePane = 'secondary';
       updatePaneFocusClasses();
+      if (findReplaceBar && !findReplaceBar.classList.contains('hidden') && !isPreviewMode) {
+        searchMatches();
+      }
       scheduleUpdateStatusBar();
       triggerCursorAuraDebounced();
       warmEditorToolsLazily();
@@ -15283,6 +15306,61 @@ OUTPUT FORMAT:
   }
 
   let findBarEpoch = 0;
+  let previewFindMatches = [];
+  let hasPreviewFindHighlights = false;
+
+  function isPreviewFindActive() {
+    return !!(isPreviewMode && previewPane && !previewPane.classList.contains('hidden') && !previewPane.classList.contains('html-mode'));
+  }
+
+  function clearPreviewFindHighlights() {
+    previewFindMatches = [];
+    if (!hasPreviewFindHighlights) return;
+    hasPreviewFindHighlights = false;
+    if (window.FindReplaceEngine && typeof window.FindReplaceEngine.clearPreviewHighlights === 'function' && previewPane) {
+      window.FindReplaceEngine.clearPreviewHighlights(previewPane);
+    }
+  }
+
+  function syncFindScopeIndicator() {
+    const previewScope = isPreviewFindActive();
+    if (findScopeBadge) findScopeBadge.classList.toggle('hidden', !previewScope);
+    if (findReplaceBar) findReplaceBar.classList.toggle('is-preview-scope', previewScope);
+  }
+
+  function scrollPreviewMatchIntoView(matchEl) {
+    if (!matchEl || !previewPane) return;
+    if (typeof matchEl.getBoundingClientRect !== 'function' || typeof previewPane.getBoundingClientRect !== 'function') {
+      if (typeof matchEl.scrollIntoView === 'function') matchEl.scrollIntoView({ block: 'center' });
+      return;
+    }
+    const paneRect = previewPane.getBoundingClientRect();
+    const matchRect = matchEl.getBoundingClientRect();
+    const matchTop = matchRect.top - paneRect.top + (previewPane.scrollTop || 0);
+    const matchBottom = matchTop + (matchRect.height || 24);
+    const ov = overlayInsets(previewPane);
+    let topReserved = ov.top + 85;
+    if (findReplaceBar && !findReplaceBar.classList.contains('hidden') && typeof findReplaceBar.getBoundingClientRect === 'function') {
+      const barRect = findReplaceBar.getBoundingClientRect();
+      if (barRect.height > 0) {
+        topReserved = Math.max(topReserved, Math.ceil(barRect.bottom - paneRect.top) + 16);
+      }
+    }
+    const bottomReserved = ov.bottom + 20;
+    const currentScroll = previewPane.scrollTop || 0;
+    const viewHeight = previewPane.clientHeight || 0;
+    const isVisible = (matchTop >= currentScroll + topReserved) && (matchBottom <= currentScroll + viewHeight - bottomReserved);
+    if (isVisible) return;
+
+    const availableHeight = Math.max(100, viewHeight - topReserved - bottomReserved);
+    const targetScroll = Math.max(0, matchTop - topReserved - Math.floor(availableHeight / 3));
+    const reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    if (typeof previewPane.scrollTo === 'function') {
+      previewPane.scrollTo({ top: targetScroll, behavior: reduceMotion ? 'auto' : 'smooth' });
+    } else {
+      previewPane.scrollTop = targetScroll;
+    }
+  }
 
   async function openFindBar(showReplace = false) {
     const epoch = ++findBarEpoch;
@@ -15293,12 +15371,20 @@ OUTPUT FORMAT:
       if (epoch !== findBarEpoch) return;
     }
     const seed = window.ScrapQuote ? getSearchSeed(false) : '';
+    if (isPreviewMode && (showReplace || (previewPane && previewPane.classList.contains('html-mode')))) {
+      await togglePreview();
+      if (epoch !== findBarEpoch) return;
+    }
     const wasOpen = !findReplaceBar.classList.contains('hidden');
     findReplaceBar.classList.remove('hidden');
     if (showReplace) {
       replaceRow.classList.remove('hidden');
       btnToggleReplace.textContent = '▼';
+    } else if (isPreviewMode) {
+      replaceRow.classList.add('hidden');
+      btnToggleReplace.textContent = '▶';
     }
+    syncFindScopeIndicator();
     if (seed && !(wasOpen && findInput.value)) findInput.value = seed;
     searchMatches();
     if (showReplace && findInput.value) {
@@ -15314,15 +15400,29 @@ OUTPUT FORMAT:
     findBarEpoch++;
     cancelPendingSearch();
     hideFindMark();
+    clearPreviewFindHighlights();
     findReplaceBar.classList.add('hidden');
+    syncFindScopeIndicator();
     findMatches = [];
     findSearchedText = null;
     currentMatchIndex = -1;
-    const editor = getActiveEditor();
-    if (editor) editor.focus();
+    if (!isPreviewMode) {
+      const editor = getActiveEditor();
+      if (editor) editor.focus();
+    }
   }
 
-  function toggleReplaceRow() {
+  async function toggleReplaceRow() {
+    const openingReplace = replaceRow.classList.contains('hidden');
+    if (openingReplace && isPreviewMode) {
+      await togglePreview();
+      replaceRow.classList.remove('hidden');
+      btnToggleReplace.textContent = '▼';
+      syncFindScopeIndicator();
+      searchMatches();
+      replaceInput.focus();
+      return;
+    }
     const isHidden = replaceRow.classList.toggle('hidden');
     btnToggleReplace.textContent = isHidden ? '▶' : '▼';
     if (!isHidden) {
@@ -15364,16 +15464,31 @@ OUTPUT FORMAT:
   // the list first searches again when the text is no longer the one the list was made from (comparing two strings costs far less
   // than a search). A list that is still good is left alone, so the match the person navigated to stays current.
   function ensureFreshMatches() {
+    const hadPending = !!findSearchTimer;
     flushPendingSearch();
+    if (isPreviewFindActive()) {
+      const detached = previewFindMatches.length > 0 && previewPane && !previewPane.contains(previewFindMatches[0]);
+      if (previewFindMatches.length === 0 || detached) {
+        searchMatches();
+        return true;
+      }
+      return hadPending;
+    }
     const editor = getActiveEditor();
     const text = editor ? editor.value : '';
-    if (findMatches.length === 0 || text !== findSearchedText) searchMatches();
+    if (findMatches.length === 0 || text !== findSearchedText) {
+      searchMatches();
+      return true;
+    }
+    return hadPending;
   }
 
   // Search and replace regex/word-boundary/expansion helpers live in js/find_replace_engine.js.
   function searchMatches() {
     cancelPendingSearch();
     hideFindMark(); // a new search: the box drawn for the old current match no longer says anything
+    clearPreviewFindHighlights();
+    syncFindScopeIndicator();
     const query = findInput.value;
     if (!query) {
       findMatches = [];
@@ -15390,6 +15505,31 @@ OUTPUT FORMAT:
           searchMatches();
         }
       }).catch(() => {});
+      return;
+    }
+
+    if (isPreviewFindActive()) {
+      findMatches = [];
+      findSearchedText = null;
+      try {
+        previewFindMatches = engine.highlightPreviewMatches(previewPane, query, {
+          useRegex: isRegex,
+          caseSensitive: isCaseSensitive,
+          wholeWord: isWholeWord
+        });
+        hasPreviewFindHighlights = previewFindMatches.length > 0;
+      } catch (e) {
+        previewFindMatches = [];
+        currentMatchIndex = -1;
+        findCount.textContent = '!';
+        return;
+      }
+      if (previewFindMatches.length === 0) {
+        currentMatchIndex = -1;
+        findCount.textContent = '0/0';
+      } else {
+        goToMatch(0);
+      }
       return;
     }
 
@@ -15421,6 +15561,18 @@ OUTPUT FORMAT:
   }
 
   function goToMatch(index) {
+    if (isPreviewFindActive()) {
+      if (previewFindMatches.length === 0) return;
+      currentMatchIndex = (index + previewFindMatches.length) % previewFindMatches.length;
+      const engine = window.FindReplaceEngine;
+      const activeEl = (engine && typeof engine.setActivePreviewMatch === 'function')
+        ? engine.setActivePreviewMatch(previewFindMatches, currentMatchIndex)
+        : previewFindMatches[currentMatchIndex];
+      scrollPreviewMatchIntoView(activeEl);
+      findCount.textContent = `${currentMatchIndex + 1}/${previewFindMatches.length}`;
+      return;
+    }
+
     if (findMatches.length === 0) return;
     const editor = getActiveEditor();
     if (!editor) return;
@@ -15570,7 +15722,12 @@ OUTPUT FORMAT:
   }
 
   function findNext() {
-    ensureFreshMatches();
+    const refreshed = ensureFreshMatches();
+    if (isPreviewFindActive()) {
+      if (previewFindMatches.length === 0) return;
+      if (!refreshed) goToMatch(currentMatchIndex + 1);
+      return;
+    }
     if (findMatches.length === 0) return;
 
     const editor = getActiveEditor();
@@ -15583,7 +15740,13 @@ OUTPUT FORMAT:
   }
 
   function findPrev() {
-    ensureFreshMatches();
+    const refreshed = ensureFreshMatches();
+    if (isPreviewFindActive()) {
+      if (previewFindMatches.length === 0) return;
+      if (refreshed) goToMatch(previewFindMatches.length - 1);
+      else goToMatch(currentMatchIndex - 1);
+      return;
+    }
     if (findMatches.length === 0) return;
 
     const editor = getActiveEditor();
@@ -15595,7 +15758,7 @@ OUTPUT FORMAT:
     }
   }
 
-  function replaceOne() {
+  async function replaceOne() {
     if (!window.FindReplaceEngine) {
       ensureFeature('search').then(() => {
         if (window.FindReplaceEngine && findReplaceBar && !findReplaceBar.classList.contains('hidden')) {
@@ -15603,6 +15766,9 @@ OUTPUT FORMAT:
         }
       }).catch(() => {});
       return;
+    }
+    if (isPreviewMode) {
+      await togglePreview();
     }
     ensureFreshMatches(); // (offsets of an earlier search would replace whatever sits there now)
     if (findMatches.length === 0 || currentMatchIndex === -1) return;
@@ -15633,6 +15799,9 @@ OUTPUT FORMAT:
     }
     scheduleUpdateStatusBar();
     saveSessionDebounced();
+    if (isPreviewMode || (isSplitMode && secondaryViewMode === 'preview')) {
+      debouncedLivePreview();
+    }
 
     // Re-run search matches on new content
     searchMatches();
@@ -15646,7 +15815,7 @@ OUTPUT FORMAT:
     }
   }
 
-  function replaceAll() {
+  async function replaceAll() {
     if (!window.FindReplaceEngine) {
       ensureFeature('search').then(() => {
         if (window.FindReplaceEngine && findReplaceBar && !findReplaceBar.classList.contains('hidden')) {
@@ -15654,6 +15823,9 @@ OUTPUT FORMAT:
         }
       }).catch(() => {});
       return;
+    }
+    if (isPreviewMode) {
+      await togglePreview();
     }
     ensureFreshMatches();
     if (findMatches.length === 0) return;
@@ -15704,6 +15876,9 @@ OUTPUT FORMAT:
       }
       scheduleUpdateStatusBar();
       saveSessionDebounced();
+      if (isPreviewMode || (isSplitMode && secondaryViewMode === 'preview')) {
+        debouncedLivePreview();
+      }
       searchMatches();
     } catch (e) {
       console.warn('Replace all regex error:', e);
@@ -15879,6 +16054,9 @@ OUTPUT FORMAT:
   }
 
   async function openGotoLineModal() {
+    if (isPreviewMode) {
+      await togglePreview();
+    }
     const editor = getActiveEditor();
     if (!editor) return;
     await Promise.all([

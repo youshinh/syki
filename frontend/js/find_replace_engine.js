@@ -55,11 +55,156 @@
     });
   }
 
+  const SKIP_PREVIEW_TAGS = new Set([
+    'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'IFRAME', 'OBJECT', 'EMBED',
+    'TEXTAREA', 'SELECT', 'OPTION', 'AUDIO', 'VIDEO', 'CANVAS', 'SVG', 'MATH'
+  ]);
+
+  function isSkippedPreviewElement(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (SKIP_PREVIEW_TAGS.has(String(el.tagName || '').toUpperCase())) return true;
+    if (typeof el.hasAttribute === 'function' && el.hasAttribute('hidden')) return true;
+    if (el.classList && (
+      el.classList.contains('hidden') ||
+      el.classList.contains('visually-hidden') ||
+      el.classList.contains('sr-only') ||
+      el.classList.contains('katex-mathml')
+    )) {
+      return true;
+    }
+    if (typeof el.getAttribute === 'function' && el.getAttribute('aria-hidden') === 'true') {
+      return true;
+    }
+    if (el.style && (el.style.display === 'none' || el.style.visibility === 'hidden')) {
+      return true;
+    }
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      try {
+        const cs = window.getComputedStyle(el);
+        if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return true;
+      } catch (_) {}
+    }
+    return false;
+  }
+
+  function collectPreviewTextNodes(root) {
+    const out = [];
+    if (!root) return out;
+    function walk(node) {
+      if (!node) return;
+      if (node.nodeType === 3) {
+        if (node.nodeValue) out.push(node);
+        return;
+      }
+      if (node.nodeType === 1) {
+        if (node !== root && isSkippedPreviewElement(node)) return;
+        const children = node.childNodes;
+        if (!children) return;
+        for (let i = 0; i < children.length; i++) {
+          walk(children[i]);
+        }
+      }
+    }
+    walk(root);
+    return out;
+  }
+
+  function clearPreviewHighlights(root) {
+    if (!root || typeof root.querySelectorAll !== 'function') return 0;
+    const marks = root.querySelectorAll('mark.preview-find-match');
+    if (!marks || marks.length === 0) return 0;
+    const doc = root.ownerDocument || (typeof document !== 'undefined' ? document : null);
+    if (!doc) return 0;
+    const parents = new Set();
+    for (let i = 0; i < marks.length; i++) {
+      const mark = marks[i];
+      const parent = mark.parentNode;
+      if (!parent) continue;
+      parent.replaceChild(doc.createTextNode(mark.textContent || ''), mark);
+      parents.add(parent);
+    }
+    parents.forEach((parent) => {
+      if (typeof parent.normalize === 'function') parent.normalize();
+    });
+    return marks.length;
+  }
+
+  function highlightPreviewMatches(root, query, opts) {
+    clearPreviewHighlights(root);
+    if (!root || !query) return [];
+    const doc = root.ownerDocument || (typeof document !== 'undefined' ? document : null);
+    if (!doc) return [];
+    const options = opts || {};
+    const regex = buildFindRegex(query, !!options.useRegex, !!options.caseSensitive);
+    const wholeWord = !!options.wholeWord;
+    const textNodes = collectPreviewTextNodes(root);
+    const marks = [];
+
+    for (let i = 0; i < textNodes.length; i++) {
+      const textNode = textNodes[i];
+      const text = textNode.nodeValue || '';
+      if (!text) continue;
+      regex.lastIndex = 0;
+      const ranges = [];
+      scanFindMatches(text, regex, wholeWord, (m) => {
+        if (m[0].length > 0) {
+          ranges.push({ start: m.index, end: m.index + m[0].length });
+        }
+      });
+      if (ranges.length === 0) continue;
+
+      const parent = textNode.parentNode;
+      if (!parent) continue;
+      const frag = doc.createDocumentFragment();
+      let cursor = 0;
+      for (let j = 0; j < ranges.length; j++) {
+        const r = ranges[j];
+        if (r.start > cursor) {
+          frag.appendChild(doc.createTextNode(text.slice(cursor, r.start)));
+        }
+        const mark = doc.createElement('mark');
+        mark.className = 'preview-find-match';
+        mark.textContent = text.slice(r.start, r.end);
+        frag.appendChild(mark);
+        marks.push(mark);
+        cursor = r.end;
+      }
+      if (cursor < text.length) {
+        frag.appendChild(doc.createTextNode(text.slice(cursor)));
+      }
+      parent.replaceChild(frag, textNode);
+    }
+
+    return marks;
+  }
+
+  function setActivePreviewMatch(marks, activeIndex) {
+    if (!marks || !marks.length) return null;
+    let activeEl = null;
+    for (let i = 0; i < marks.length; i++) {
+      const mark = marks[i];
+      if (!mark || !mark.classList) continue;
+      const isCurrent = i === activeIndex;
+      mark.classList.toggle('active', isCurrent);
+      if (typeof mark.setAttribute === 'function' && typeof mark.removeAttribute === 'function') {
+        if (isCurrent) mark.setAttribute('aria-current', 'true');
+        else mark.removeAttribute('aria-current');
+      }
+      if (isCurrent) activeEl = mark;
+    }
+    return activeEl;
+  }
+
   const api = {
     buildFindRegex: buildFindRegex,
     isWholeWordMatch: isWholeWordMatch,
     scanFindMatches: scanFindMatches,
-    expandReplacement: expandReplacement
+    expandReplacement: expandReplacement,
+    isSkippedPreviewElement: isSkippedPreviewElement,
+    collectPreviewTextNodes: collectPreviewTextNodes,
+    clearPreviewHighlights: clearPreviewHighlights,
+    highlightPreviewMatches: highlightPreviewMatches,
+    setActivePreviewMatch: setActivePreviewMatch
   };
 
   global.FindReplaceEngine = api;
