@@ -11354,16 +11354,95 @@
   }
 
   const INLINE_REWRITE_PRESETS = [
-    { value: '/chat', labelKey: 'askPresetChat', instruction: 'SlackやTeamsなどのビジネスチャット向けに、結論ファースト・簡潔・自然な口語調で書き直してください。' },
-    { value: '/email', labelKey: 'askPresetEmail', instruction: '社外・社内向けの丁寧なビジネスメールの文体として、適切な敬語・挨拶・用件・締めの構成で書き直してください。' },
-    { value: '/summary', labelKey: 'askPresetSummary', instruction: '内容の最重要ポイントを3点以内の簡潔な箇条書きで要約してください。' },
-    { value: '/proofread', labelKey: 'askPresetProofread', instruction: '元の文意やニュアンスを完全に保ったまま、誤字脱字・不自然な表現・助詞の重複を整えて自然な日本語に校正してください。' },
-    { value: '/polite', labelKey: 'askPresetPolite', instruction: '相手に敬意と配慮が伝わる丁寧で柔らかな敬語表現に書き直してください。' },
-    { value: '/casual', labelKey: 'askPresetCasual', instruction: '親しみやすく自然でフランクな口語表現に書き直してください。' },
-    { value: '/markdown', labelKey: 'askPresetMarkdown', instruction: 'Markdownの見出し、箇条書き、必要に応じて表形式を用いて論理的で読みやすい構造に整理してください。' },
-    { value: '/translate-en', labelKey: 'askPresetTranslateEn', instruction: '自然でこなれた英語（ビジネスシーンでも通用する表現）に翻訳してください。解説は不要です。' },
-    { value: '/translate-ja', labelKey: 'askPresetTranslateJa', instruction: '自然で読みやすい日本語に翻訳してください。解説は不要です。' },
+    {
+      value: '/chat',
+      labelKey: 'askPresetChat',
+      instruction: {
+        en: 'Rewrite for business chat (such as Slack or Teams): lead with the main point, keep it concise, and use a natural conversational tone.',
+        ja: 'SlackやTeamsなどのビジネスチャット向けに、結論ファースト・簡潔・自然な口語調で書き直してください。'
+      }
+    },
+    {
+      value: '/email',
+      labelKey: 'askPresetEmail',
+      instruction: {
+        en: 'Rewrite as a polite, professional business email with an appropriate greeting, clear main point, and closing.',
+        ja: '社外・社内向けの丁寧なビジネスメールの文体として、適切な敬語・挨拶・用件・締めの構成で書き直してください。'
+      }
+    },
+    {
+      value: '/summary',
+      labelKey: 'askPresetSummary',
+      instruction: {
+        en: 'Summarize the key points concisely in at most 3 bullet points.',
+        ja: '内容の最重要ポイントを3点以内の簡潔な箇条書きで要約してください。'
+      }
+    },
+    {
+      value: '/proofread',
+      labelKey: 'askPresetProofread',
+      instruction: {
+        en: 'Proofread and fix typos, awkward phrasing, and grammatical errors into natural English while fully preserving the original meaning and nuance.',
+        ja: '元の文意やニュアンスを完全に保ったまま、誤字脱字・不自然な表現・助詞の重複を整えて自然な日本語に校正してください。'
+      }
+    },
+    {
+      value: '/polite',
+      labelKey: 'askPresetPolite',
+      instruction: {
+        en: 'Rewrite in a polite, respectful, and courteous tone.',
+        ja: '相手に敬意と配慮が伝わる丁寧で柔らかな敬語表現に書き直してください。'
+      }
+    },
+    {
+      value: '/casual',
+      labelKey: 'askPresetCasual',
+      instruction: {
+        en: 'Rewrite in a friendly, natural, and casual conversational tone.',
+        ja: '親しみやすく自然でフランクな口語表現に書き直してください。'
+      }
+    },
+    {
+      value: '/markdown',
+      labelKey: 'askPresetMarkdown',
+      instruction: {
+        en: 'Organize into a clear, logical Markdown structure using headings, bullet lists, and tables where helpful.',
+        ja: 'Markdownの見出し、箇条書き、必要に応じて表形式を用いて論理的で読みやすい構造に整理してください。'
+      }
+    },
+    {
+      value: '/translate-en',
+      labelKey: 'askPresetTranslateEn',
+      instruction: {
+        en: 'Translate into natural, idiomatic English suitable for business contexts. Output only the translation with no explanations.',
+        ja: '自然でこなれた英語（ビジネスシーンでも通用する表現）に翻訳してください。解説は不要です。'
+      }
+    },
+    {
+      value: '/translate-ja',
+      labelKey: 'askPresetTranslateJa',
+      instruction: {
+        en: 'Translate into natural, easy-to-read Japanese. Output only the translation with no explanations.',
+        ja: '自然で読みやすい日本語に翻訳してください。解説は不要です。'
+      }
+    },
   ];
+
+  function isJapanesePromptContext(text) {
+    const hasJapanese = /[一-龠ぁ-んァ-ヶ]/.test(text || '');
+    return hasJapanese || Boolean(config && config.general && config.general.language === 'ja');
+  }
+
+  function resolveInlineRewritePresetInstruction(preset, isJa) {
+    if (!preset) return '';
+    if (typeof preset.instruction === 'string') return preset.instruction;
+    if (preset.instruction && typeof preset.instruction === 'object') {
+      return isJa
+        ? (preset.instruction.ja || preset.instruction.en || '')
+        : (preset.instruction.en || preset.instruction.ja || '');
+    }
+    return '';
+  }
 
   async function refreshInlinePromptSuggestions(filePath) {
     const datalist = document.getElementById('inline-prompt-suggestions');
@@ -12059,11 +12138,19 @@
     // Resolve /command: built-in presets or /skill-name command
     const skillMatch = instruction.match(/^[/@]([a-zA-Z0-9_\-]+)(?:\s+([\s\S]*))?$/);
     if (skillMatch) {
+      const commandPrefix = skillMatch[0].charAt(0);
       const skillName = skillMatch[1];
       const userPrompt = (skillMatch[2] || '').trim();
+      const targetHint = (ctx.target && ctx.target.text) || '';
+      const isJaCommand = isJapanesePromptContext(`${targetHint}\n${userPrompt}`);
       const preset = INLINE_REWRITE_PRESETS.find(p => p.value === '/' + skillName);
       if (preset) {
-        instruction = userPrompt ? `${preset.instruction}\n\n【追加指示】: ${userPrompt}` : preset.instruction;
+        const presetInstruction = resolveInlineRewritePresetInstruction(preset, isJaCommand);
+        instruction = userPrompt
+          ? (isJaCommand
+            ? `${presetInstruction}\n\n【追加指示】: ${userPrompt}`
+            : `${presetInstruction}\n\n[Additional Instruction]: ${userPrompt}`)
+          : presetInstruction;
       } else {
         let skillInstruction = '';
         if (window.backend && typeof window.backend.getSkillInstruction === 'function') {
@@ -12075,12 +12162,18 @@
         }
         if (skillInstruction) {
           if (userPrompt) {
-            instruction = `【スキル: ${skillName}】\n${skillInstruction}\n\n【指示】:\n${userPrompt}`;
+            instruction = isJaCommand
+              ? `【スキル: ${skillName}】\n${skillInstruction}\n\n【指示】:\n${userPrompt}`
+              : `[Skill: ${skillName}]\n${skillInstruction}\n\n[Instruction]:\n${userPrompt}`;
           } else {
-            instruction = `【スキル: ${skillName}】\n${skillInstruction}`;
+            instruction = isJaCommand
+              ? `【スキル: ${skillName}】\n${skillInstruction}`
+              : `[Skill: ${skillName}]\n${skillInstruction}`;
           }
         } else {
-          showMessage(`Skill "${skillName}" not found (skills/${skillName}/SKILL.md)`, 4000);
+          showMessage(t('askUnknownCommand', { command: `${commandPrefix}${skillName}` }), 4000);
+          if (inlinePromptInput && typeof inlinePromptInput.focus === 'function') inlinePromptInput.focus();
+          return;
         }
       }
     }
@@ -12236,8 +12329,7 @@
         return;
       }
 
-      const hasJapanese = /[一-龠ぁ-んァ-ヶ]/.test(targetText);
-      const isJa = hasJapanese || (config.general && config.general.language === 'ja');
+      const isJa = isJapanesePromptContext(targetText);
       const effectiveInstruction = instruction || t('rewriteDefaultInstruction');
       const rawPromptPayload = isJa
         ? `以下のテキストを、次の指示に沿って自然に書き直し、書き直した後のテキストのみを出力してください。挨拶・解説・前置き・引用符などは一切含めず、書き直した本文のみを直接出力してください。\n\n【指示】:\n${effectiveInstruction}\n\n【対象テキスト】:\n${targetText}`
@@ -12339,7 +12431,10 @@
 
     let finalPrompt = targetText;
     if (instruction && targetText) {
-      finalPrompt = `【指示】:\n${instruction}\n\n【対象テキスト】:\n${targetText}`;
+      const isJaAsk = isJapanesePromptContext(`${targetText}\n${instruction}`);
+      finalPrompt = isJaAsk
+        ? `【指示】:\n${instruction}\n\n【対象テキスト】:\n${targetText}`
+        : `[Instruction]:\n${instruction}\n\n[Text]:\n${targetText}`;
     } else if (instruction) {
       finalPrompt = instruction;
     }
