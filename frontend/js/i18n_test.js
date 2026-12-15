@@ -228,12 +228,12 @@ for (const locale of ['en', 'ja']) {
 // 3. Verify active runtime strings for the previously shadowed keys
 assert.equal(I18N.en.tabShortcuts, 'Shortcuts');
 assert.equal(I18N.en.cliError, 'CLI error: {err}');
-assert.equal(I18N.en.cliModelHint, 'Blank = use the Text model from the AI Models tab.');
+assert.equal(I18N.en.cliModelHint, 'Blank = use the Text model from the AI tab.');
 assert.equal(I18N.en.autoMaxTokensLabel, 'Ghost Text Max Tokens (5–100, default 30):');
 
 assert.equal(I18N.ja.tabShortcuts, 'ショートカット');
 assert.equal(I18N.ja.cliError, 'CLIエラー: {err}');
-assert.equal(I18N.ja.cliModelHint, '空欄なら『AIモデル』タブのテキスト用モデルを使います');
+assert.equal(I18N.ja.cliModelHint, '空欄なら『AI』タブのテキスト用モデルを使います');
 assert.equal(I18N.ja.autoMaxTokensLabel, '入力予測 最大トークン数 (5–100, 既定30):');
 
 // 4. Verify backfilled keys exist in both en and ja with expected values
@@ -268,6 +268,16 @@ for (const key of ['statAiTitleNotSet', 'askLlmNotConfigured', 'cmdPaletteAiSetu
   assert.ok(I18N.ja[key].includes('設定 › AI'), `I18N.ja.${key} should reference 設定 › AI`);
   assert.ok(!I18N.ja[key].includes('設定 › AIモデル'), `I18N.ja.${key} should not reference 設定 › AIモデル`);
 }
+for (const key of ['llmErrConnCloud', 'llmErrAuth', 'llmErrModel', 'piiOpenAiModelsBtn', 'pasteImageSavedNoVision', 'cliModelHint']) {
+  assert.ok(I18N.en[key].includes('AI'), `I18N.en.${key} should reference the AI tab`);
+  assert.ok(!I18N.en[key].includes('AI Models'), `I18N.en.${key} should not reference AI Models`);
+  assert.ok(I18N.ja[key].includes('AI'), `I18N.ja.${key} should reference the AI tab`);
+  assert.ok(!/AI\s*モデル/.test(I18N.ja[key]), `I18N.ja.${key} should not reference AIモデル`);
+}
+assert.ok(I18N.en.askUnknownCommand.includes('{command}'), 'I18N.en.askUnknownCommand should include {command}');
+assert.ok(!I18N.en.askUnknownCommand.includes('SKILL.md'), 'I18N.en.askUnknownCommand must not expose SKILL.md');
+assert.ok(I18N.ja.askUnknownCommand.includes('{command}'), 'I18N.ja.askUnknownCommand should include {command}');
+assert.ok(!I18N.ja.askUnknownCommand.includes('SKILL.md'), 'I18N.ja.askUnknownCommand must not expose SKILL.md');
 
 // 5. Verify app.js t(key, params) respects string fallbacks without overriding caller fallback text
 {
