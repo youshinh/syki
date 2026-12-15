@@ -17,7 +17,7 @@ pub mod watch;
 pub use config::{ConfigStore, JsonConfigStore};
 pub use note::{normalize_fs_path, NoteFileStore};
 pub use scrap::ScrapStore;
-pub use session::SessionStore;
+pub use session::{SessionSaveDurability, SessionStore};
 pub use watch::ActiveFileWatcher;
 
 /// Content fingerprint of a byte blob: lowercase SHA-256 hex plus byte length.

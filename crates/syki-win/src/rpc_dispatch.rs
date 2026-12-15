@@ -824,7 +824,15 @@ impl CoreState {
                     Value::String(s) => s,
                     other => serde_json::to_string(&other).unwrap_or_else(|_| "{}".to_string()),
                 };
-                match self.session_store.save_delta_raw(&raw) {
+                let durability = if req.method == "saveSessionDeltaSync" {
+                    syki_core::storage::SessionSaveDurability::FullSync
+                } else {
+                    syki_core::storage::SessionSaveDurability::Autosave
+                };
+                match self
+                    .session_store
+                    .save_delta_raw_with_durability(&raw, durability)
+                {
                     Ok(()) => RpcResponse::ok(&req.id, json!(true)),
                     Err(e) => rpc_err_coded(
                         &req.id,
