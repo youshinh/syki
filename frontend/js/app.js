@@ -24390,11 +24390,19 @@ OUTPUT FORMAT:
   // Non-modal Inline Voice Setup / Warning Banner
   let voiceBannerKind = '';
   let voiceBannerWired = false;
+  let voiceBannerA11y = null;
+  let voiceRecoveryBarA11y = null;
   function ensureVoiceBannerWired() {
     if (voiceBannerWired) return;
     const banner = document.getElementById('voice-inline-banner');
     if (!banner) return;
     voiceBannerWired = true;
+    voiceBannerA11y = (window.A11y && typeof window.A11y.bindRecoverySurface === 'function')
+      ? window.A11y.bindRecoverySurface(banner, {
+          isOpen: () => !banner.classList.contains('hidden'),
+          onClose: () => hideVoiceBanner()
+        })
+      : null;
     const btnClose = document.getElementById('btn-voice-banner-close');
     const btnSettings = document.getElementById('btn-voice-banner-settings');
     const btnInstallLocal = document.getElementById('btn-voice-banner-install-local');
@@ -24430,13 +24438,14 @@ OUTPUT FORMAT:
     const btnCheckAudio = document.getElementById('btn-voice-banner-check-audio');
     const btnInstallLocal = document.getElementById('btn-voice-banner-install-local');
     const btnSettings = document.getElementById('btn-voice-banner-settings');
+    const btnClose = document.getElementById('btn-voice-banner-close');
     if (!banner || !textEl) return;
     ensureVoiceBannerWired();
     const o = opts || {};
     voiceBannerKind = o.kind || 'setup';
     const isErr = voiceBannerKind === 'meeting-error';
-    banner.setAttribute('role', isErr ? 'alert' : 'status');
-    banner.setAttribute('aria-live', isErr ? 'assertive' : 'polite');
+    const wasHidden = banner.classList.contains('hidden');
+    if (wasHidden && voiceBannerA11y) voiceBannerA11y.rememberOpener();
     banner.classList.toggle('is-error', isErr);
     textEl.textContent = o.text || '';
     if (metaEl) {
@@ -24447,13 +24456,22 @@ OUTPUT FORMAT:
     if (btnInstallLocal) btnInstallLocal.classList.toggle('hidden', !o.showInstallLocal);
     if (btnSettings) btnSettings.classList.toggle('hidden', o.showSettings === false);
     banner.classList.remove('hidden');
+    if (voiceBannerA11y) {
+      voiceBannerA11y.handoffFocus([btnInstallLocal, btnCheckAudio, btnSettings, btnClose]);
+    }
+    const announceText = [o.text, o.meta].filter(Boolean).join(' ').trim();
+    if (announceText && window.A11y && typeof window.A11y.announce === 'function') {
+      window.A11y.announce(announceText, isErr ? 'assertive' : 'polite');
+    }
   }
 
   function hideVoiceBanner(expectedKind) {
     if (expectedKind && voiceBannerKind && voiceBannerKind !== expectedKind) return;
     const banner = document.getElementById('voice-inline-banner');
+    const wasOpen = !!(banner && !banner.classList.contains('hidden'));
     if (banner) banner.classList.add('hidden');
     voiceBannerKind = '';
+    if (wasOpen && voiceBannerA11y) voiceBannerA11y.restoreFocus();
   }
 
   // Pending Voice Recovery Banner (AAA)
@@ -24479,6 +24497,23 @@ OUTPUT FORMAT:
       let running = false;
       let cancelRequested = false;
 
+      const hideBar = () => {
+        const wasOpen = !bar.classList.contains('hidden');
+        if (running) cancelRequested = true;
+        bar.classList.add('hidden');
+        if (wasOpen && voiceRecoveryBarA11y) voiceRecoveryBarA11y.restoreFocus();
+      };
+
+      if (voiceRecoveryBarA11y && typeof voiceRecoveryBarA11y.destroy === 'function') {
+        voiceRecoveryBarA11y.destroy();
+      }
+      voiceRecoveryBarA11y = (window.A11y && typeof window.A11y.bindRecoverySurface === 'function')
+        ? window.A11y.bindRecoverySurface(bar, {
+            isOpen: () => !bar.classList.contains('hidden'),
+            onClose: hideBar
+          })
+        : null;
+
       const setBarMode = (mode) => {
         if (progressWrap) progressWrap.classList.toggle('hidden', mode !== 'running' && mode !== 'failed');
         btnTranscribe.classList.toggle('hidden', mode !== 'idle');
@@ -24487,6 +24522,15 @@ OUTPUT FORMAT:
         if (btnCancel) btnCancel.classList.toggle('hidden', mode !== 'running');
         btnDiscard.classList.toggle('hidden', mode === 'running');
         if (btnClose) btnClose.classList.toggle('hidden', mode === 'running');
+        if (voiceRecoveryBarA11y) {
+          if (mode === 'running') {
+            voiceRecoveryBarA11y.handoffFocus([btnCancel]);
+          } else if (mode === 'failed') {
+            voiceRecoveryBarA11y.handoffFocus([btnRetry, btnSettings, btnDiscard, btnClose]);
+          } else {
+            voiceRecoveryBarA11y.handoffFocus([btnTranscribe, btnDiscard, btnClose]);
+          }
+        }
       };
 
       const renderIdle = () => {
@@ -24495,16 +24539,13 @@ OUTPUT FORMAT:
         textEl.textContent = count === 1
           ? t('voiceRecoverySingle', { timestamp: latest.timestamp, size: latest.sizeStr })
           : t('voiceRecoveryMultiple', { count: String(count), timestamp: latest.timestamp, size: latest.sizeStr });
+        const wasHidden = bar.classList.contains('hidden');
+        if (wasHidden && voiceRecoveryBarA11y) voiceRecoveryBarA11y.rememberOpener();
         setBarMode('idle');
         bar.classList.remove('hidden');
       };
 
       renderIdle();
-
-      const hideBar = () => {
-        if (running) cancelRequested = true;
-        bar.classList.add('hidden');
-      };
 
       if (btnClose) btnClose.onclick = hideBar;
       if (btnSettings) btnSettings.onclick = () => openSettings('media');
