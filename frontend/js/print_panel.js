@@ -404,7 +404,7 @@
     els.save.onclick = save;
     if (els.retry) els.retry.onclick = function () { refresh(); };
     els.system.onclick = function () {
-      if (typeof host.systemPrint !== 'function') return;
+      if (els.system.disabled || typeof host.systemPrint !== 'function') return;
       injectDynamicPrintStyle();
       try {
         host.systemPrint(normalize(state.settings));
@@ -416,6 +416,7 @@
     global.document.addEventListener('keydown', onKey, true);
 
     els.save.disabled = true;
+    els.system.disabled = true;
     modal.classList.remove('hidden');
     const initialTarget = (els.paper && !els.paper.disabled) ? els.paper : els.close;
     if (initialTarget && typeof initialTarget.focus === 'function') initialTarget.focus();
@@ -423,6 +424,7 @@
       state.restore = await host.prepare(); // the images are loaded and the diagrams are light, for as long as the panel is open
     } catch (e) { state.restore = null; }
     if (state.closed) { if (state.restore) state.restore(); return; }
+    els.system.disabled = false;
     refresh();
   }
 

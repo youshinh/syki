@@ -189,6 +189,56 @@ async function testPrintPreservesSelectedTextStyleOnLightSurface() {
   restoreMono();
 }
 
+async function testPrepareExitsAndFlushesImageDrawBeforeImagesAndMermaid() {
+  const order = [];
+  installMermaid(async (id, src) => {
+    order.push('mermaid:' + src);
+    return { svg: '<svg>light ' + src + '</svg>' };
+  });
+
+  const lateImg = new Node('img');
+  lateImg.complete = false;
+  const origAdd = lateImg.addEventListener.bind(lateImg);
+  lateImg.addEventListener = (type, fn, opts) => {
+    if (type === 'load') {
+      order.push('img-wait');
+      setTimeout(fn, 0);
+    }
+    return origAdd(type, fn, opts);
+  };
+  const dark = card('dark', 'graph TD; A-->B');
+  const p = pane(lateImg, dark.card);
+
+  let resolveFlush;
+  const flushPromise = new Promise((r) => { resolveFlush = r; });
+  const prevImageDraw = global.ImageDraw;
+  global.ImageDraw = {
+    exitActiveSession(targetPane) {
+      assert.strictEqual(targetPane, p, 'exitActiveSession receives the target pane');
+      order.push('exitActiveSession');
+      return true;
+    },
+    flushActiveDrawings(targetPane) {
+      assert.strictEqual(targetPane, p, 'flushActiveDrawings receives the target pane');
+      order.push('flushStart');
+      return flushPromise.then(() => { order.push('flushDone'); });
+    }
+  };
+
+  try {
+    const prepPromise = PP.prepare(p, {});
+    await new Promise((r) => setTimeout(r, 15));
+    assert.deepStrictEqual(order, ['exitActiveSession', 'flushStart'], 'must await flushActiveDrawings before waiting on images or Mermaid');
+    resolveFlush();
+    const restore = await prepPromise;
+    assert.deepStrictEqual(order, ['exitActiveSession', 'flushStart', 'flushDone', 'img-wait', 'mermaid:graph TD; A-->B']);
+    restore();
+  } finally {
+    if (prevImageDraw === undefined) delete global.ImageDraw;
+    else global.ImageDraw = prevImageDraw;
+  }
+}
+
 (async () => {
   await testDarkDiagramsAreDrawnAgainInTheLightToneAndPutBack();
   await testPrintPreservesSelectedTextStyleOnLightSurface();
@@ -196,5 +246,6 @@ async function testPrintPreservesSelectedTextStyleOnLightSurface() {
   await testNothingToDoWithoutDarkDiagramsOrWithoutMermaid();
   await testAPreviewDrawnAgainMeanwhileIsNotTouchedByRestore();
   await testImagesAreWaitedForButNotForever();
+  await testPrepareExitsAndFlushesImageDrawBeforeImagesAndMermaid();
   console.log('print_preview tests passed');
 })().catch((e) => { console.error(e); process.exit(1); });

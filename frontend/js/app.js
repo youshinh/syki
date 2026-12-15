@@ -5116,6 +5116,12 @@
     }
   }
 
+  function syncSecondaryPrintButton() {
+    if (!btnSecondaryPrint) return;
+    const isHtmlMode = !!(secondaryPreviewPane && secondaryPreviewPane.classList.contains('html-mode'));
+    btnSecondaryPrint.hidden = secondaryViewMode !== 'preview' || isHtmlMode;
+  }
+
   function updateSecondaryPane() {
     if (!isSplitMode) return;
 
@@ -5147,7 +5153,7 @@
 
     syncSecondaryTitle(secTab, true);
 
-    if (btnSecondaryPrint) btnSecondaryPrint.hidden = secondaryViewMode !== 'preview';
+    syncSecondaryPrintButton();
     if (secondaryViewMode === 'preview') {
       secondaryEditorPane.classList.add('hidden');
       secondaryPreviewPane.classList.remove('hidden');
@@ -5406,6 +5412,7 @@
   function renderHtmlPreviewTo(rawHtml, targetPane, tabObj) {
     targetPane.classList.remove('table-mode');
     targetPane.classList.add('html-mode');
+    if (targetPane === secondaryPreviewPane) syncSecondaryPrintButton();
     trackOwnInput(); // see openExternalFromHtmlPreview: a page that starts running now must not ride on the input that opened it
     let frame = targetPane.querySelector('#html-preview-frame');
 
@@ -5546,6 +5553,7 @@
 
     targetPane.classList.remove('html-mode');
     targetPane.classList.remove('table-mode');
+    if (targetPane === secondaryPreviewPane) syncSecondaryPrintButton();
 
     if (!mdInstance) {
       targetPane._mermaidRenderGen = (targetPane._mermaidRenderGen || 0) + 1;

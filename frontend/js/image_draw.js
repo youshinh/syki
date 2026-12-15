@@ -678,7 +678,8 @@
       '.img-draw-wbtn.active{border-color:var(--accent-color);background:var(--bg-btn-hover);color:var(--text-active);}',
       '.img-draw-btn:focus-visible,.img-draw-swatch:focus-visible,.img-draw-swatch.active:focus-visible,.img-draw-wbtn:focus-visible,.img-draw-color-input:focus-visible,.img-draw-svg:focus-visible{outline:2px solid var(--focus-ring);outline-offset:2px;}',
       '.img-draw-text-editor{position:absolute;z-index:6;min-width:90px;min-height:28px;padding:2px 4px;border:1.5px dashed var(--accent-color);border-radius:4px;background:rgb(var(--sheet-rgb) / 0.92);color:var(--text-main);font-family:"Segoe UI",system-ui,sans-serif;font-weight:600;line-height:1.25;resize:both;}',
-      '.img-draw-text-editor:focus-visible{outline:2px solid var(--focus-ring);outline-offset:1px;}'
+      '.img-draw-text-editor:focus-visible{outline:2px solid var(--focus-ring);outline-offset:1px;}',
+      '@media print{.img-draw-bar,.img-draw-hover,.img-draw-local-tooltip,.img-draw-text-editor,.img-draw-error,[data-selection-box],.img-draw-handle-hit,.img-draw-handle{display:none !important;}}'
     ].join('\n');
     document.head.appendChild(style);
   }
@@ -1223,6 +1224,7 @@
                   style: 'cursor:pointer'
                 });
                 const hEl = svgEl('circle', {
+                  class: 'img-draw-handle',
                   r: 5,
                   fill: 'var(--sheet)', stroke: 'var(--accent-color)', 'stroke-width': 2,
                   'pointer-events': 'none'
@@ -2490,6 +2492,26 @@
     return promises.length > 0 ? Promise.all(promises) : Promise.resolve([]);
   }
 
+  function isNodeWithinRoot(node, root) {
+    if (!node || !root) return false;
+    if (node === root) return true;
+    if (typeof root.contains === 'function') return root.contains(node);
+    let cur = node.parentNode;
+    while (cur) {
+      if (cur === root) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+
+  function exitActiveSession(root) {
+    if (!activeEditSession || typeof activeEditSession.exit !== 'function') return false;
+    if (root && !isNodeWithinRoot(activeEditSession.wrap, root)) return false;
+    const exit = activeEditSession.exit;
+    exit();
+    return true;
+  }
+
   const api = {
     isPersistableLocalImagePath: isPersistableLocalImagePath,
     computeBlockArrowPoints: computeBlockArrowPoints,
@@ -2509,6 +2531,7 @@
     renderShapesToCanvas: renderShapesToCanvas,
     shouldHandleEditKeyDown: shouldHandleEditKeyDown,
     enhancePreviewImages: enhancePreviewImages,
+    exitActiveSession: exitActiveSession,
     flushActiveDrawings: flushActiveDrawings,
     _getActiveControllerCount: function () { return activeControllers.size; }
   };
