@@ -330,6 +330,7 @@
                 <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
                   <button type="button" id="btn-lite-install" class="btn-secondary" style="padding: 4px 10px; font-size: 12px;" data-i18n="liteInstallBtn">モデルをダウンロード (約2.5 GB)</button>
                   <button type="button" id="btn-lite-cancel" class="btn-secondary hidden" style="padding: 4px 10px; font-size: 12px;" data-i18n="btnCancel">キャンセル</button>
+                  <button type="button" id="btn-lite-remove" class="btn-secondary hidden" style="padding: 4px 10px; font-size: 12px;" data-i18n="localRemoveBtn">Remove</button>
                   <span class="settings-immediate-note" data-i18n="settingsAppliesImmediately">Applies immediately</span>
                 </div>
                 <div id="lite-local-feedback" class="model-lifecycle-feedback hidden"></div>
@@ -518,13 +519,15 @@
                 <button type="button" id="btn-diagram-install" class="btn-secondary" style="padding: 4px 10px; font-size: 12px;" data-i18n="sykiDiagramInstallBtn">Download diagram model (~510 MB)</button>
                 <button type="button" id="btn-diagram-cancel" class="btn-secondary hidden" style="padding: 4px 10px; font-size: 12px;" data-i18n="btnCancel">Cancel</button>
                 <button type="button" id="btn-diagram-remove" class="btn-secondary hidden" style="padding: 4px 10px; font-size: 12px;" data-i18n="localRemoveBtn">Remove</button>
+                <span id="diagram-local-busy-note" class="settings-immediate-note hidden" role="status" aria-live="polite" data-i18n="sykiDiagramBusyWaitLite">Wait for syki-lite download to finish</span>
               </div>
               <div id="diagram-local-feedback" class="model-lifecycle-feedback hidden"></div>
               <div class="form-group inline-group" style="margin-top: 6px; margin-bottom: 4px;">
-                <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+                <label id="cfg-syki-diagram-enabled-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
                   <input type="checkbox" id="cfg-syki-diagram-enabled" style="flex-shrink: 0; margin: 0;">
                   <span data-i18n="sykiDiagramEnableLabel">Use local diagram model by default for diagram conversions</span>
                 </label>
+                <small id="diagram-enable-install-cue" class="diagram-install-cue hidden" data-i18n="sykiDiagramInstallFirstCue">Download the diagram model first to enable offline mode</small>
                 <small style="margin-top: 4px; opacity: 0.85;" data-i18n="sykiDiagramEnableHint">Creates a diagram offline on your device. Turn off to use your regular text model instead.</small>
               </div>
               <small data-keep style="display: block; margin-top: 4px; opacity: 0.8;" data-i18n="sykiDiagramInstallHint">Downloads automatically with no sign-in required. Sleeps automatically after 5 minutes idle.</small>

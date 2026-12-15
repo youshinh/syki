@@ -697,7 +697,22 @@
       }
       setVal('cfg-diagram-detail', (config.general && config.general.diagramDetail) || 'balanced');
       setVal('cfg-diagram-style', (config.general && config.general.diagramStyle) || 'material');
-      setChecked('cfg-syki-diagram-enabled', Boolean(config.general && config.general.sykiDiagramEnabled));
+      const diagramInstalled = typeof deps.isDiagramModelInstalled === 'function'
+        ? Boolean(deps.isDiagramModelInstalled())
+        : true;
+      const diagramEnabledCb = byId('cfg-syki-diagram-enabled');
+      if (diagramEnabledCb) {
+        diagramEnabledCb.disabled = !diagramInstalled;
+        diagramEnabledCb.checked = diagramInstalled && Boolean(config.general && config.general.sykiDiagramEnabled);
+      }
+      const diagramEnabledLabel = byId('cfg-syki-diagram-enabled-label');
+      if (diagramEnabledLabel && diagramEnabledLabel.classList) {
+        diagramEnabledLabel.classList.toggle('is-disabled', !diagramInstalled);
+      }
+      const diagramInstallCue = byId('diagram-enable-install-cue');
+      if (diagramInstallCue && diagramInstallCue.classList) {
+        diagramInstallCue.classList.toggle('hidden', diagramInstalled);
+      }
       setVal('cfg-language', (config.general && config.general.language) || 'en');
       setChecked('cfg-restore-session', !config.general || config.general.restoreSession !== false);
       setChecked('cfg-autosave', !!(config.general && config.general.autoSave));

@@ -232,10 +232,11 @@ const SD = require('./syki_diagram.js');
   const refreshEnd = appJs.indexOf("async function startDiagramInstallFromSettings()", clickEnd);
   const refreshFn = appJs.slice(clickEnd, refreshEnd);
   assert.ok(refreshFn.includes('diagramDownloading'), 'refreshDiagramLocalUi must track diagramDownloading');
-  assert.ok(!refreshFn.includes('liteDownloading'), 'refreshDiagramLocalUi must not depend on liteDownloading');
+  assert.ok(refreshFn.includes('liteDownloading'), 'refreshDiagramLocalUi must disable diagram install while liteDownloading is active');
 
   const proxy = require('./backend_proxy.js');
   assert.ok(proxy.KEPT_METHODS.includes('removeDiagram'), 'backend_proxy KEPT_METHODS must include removeDiagram');
+  assert.ok(proxy.KEPT_METHODS.includes('removeLite'), 'backend_proxy KEPT_METHODS must include removeLite');
 })();
 
 // 10. LlmError.isLocal recognizes syki-diagram://local
@@ -577,4 +578,269 @@ const SD = require('./syki_diagram.js');
   }
 })();
 
-console.log('syki_diagram tests passed');
+// 12. syki-lite removal, plain status copy, diagram install guards, and busy cues
+(async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const vm = require('node:vm');
+  const ModelLifecycle = require('./model_lifecycle.js');
+  const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const i18nSrc = fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8');
+  const settingsHtml = fs.readFileSync(path.join(__dirname, '..', 'partials', 'settings-modal.html'), 'utf8');
+
+  assert.ok(settingsHtml.includes('id="btn-lite-remove"'), 'settings-modal.html must include #btn-lite-remove');
+  assert.ok(settingsHtml.includes('id="diagram-local-busy-note"'), 'settings-modal.html must include #diagram-local-busy-note');
+  assert.ok(settingsHtml.includes('id="diagram-enable-install-cue"'), 'settings-modal.html must include #diagram-enable-install-cue');
+
+  const i18nBox = { window: {}, globalThis: {} };
+  i18nBox.self = i18nBox.window;
+  vm.runInNewContext(i18nSrc + '\n;window.I18N = typeof I18N !== "undefined" ? I18N : window.I18N;', i18nBox);
+  const enDict = i18nBox.window.I18N.en;
+  const t = (k, p) => {
+    let s = enDict[k] || k;
+    if (p) for (const key of Object.keys(p)) s = s.replace(new RegExp('\\{' + key + '\\}', 'g'), String(p[key]));
+    return s;
+  };
+
+  function makeNode(tag, id = '', initialClasses = []) {
+    const classes = new Set(initialClasses);
+    const attrs = {};
+    const listeners = {};
+    const node = {
+      tagName: String(tag).toUpperCase(),
+      id,
+      value: '',
+      checked: false,
+      disabled: false,
+      textContent: '',
+      onclick: null,
+      childNodes: [],
+      classList: {
+        add: (...cs) => cs.forEach((c) => classes.add(c)),
+        remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+        toggle: (c, force) => {
+          const on = force === undefined ? !classes.has(c) : !!force;
+          if (on) classes.add(c); else classes.delete(c);
+        },
+        contains: (c) => classes.has(c),
+      },
+      setAttribute: (k, v) => { attrs[k] = String(v); },
+      getAttribute: (k) => attrs[k],
+      addEventListener: (ev, fn) => { (listeners[ev] = listeners[ev] || []).push(fn); },
+      appendChild: (c) => { node.childNodes.push(c); return c; },
+      replaceChildren: (...cs) => { node.childNodes = cs; },
+      click() {
+        const res = [];
+        if (typeof node.onclick === 'function') res.push(node.onclick());
+        for (const fn of listeners.click || []) res.push(fn());
+        return res.length === 1 ? res[0] : Promise.all(res);
+      },
+    };
+    Object.defineProperty(node, 'className', {
+      get: () => Array.from(classes).join(' '),
+      set: (v) => { classes.clear(); String(v || '').split(/\s+/).filter(Boolean).forEach((c) => classes.add(c)); },
+    });
+    return node;
+  }
+
+  function findByClass(root, cls) {
+    if (!root) return null;
+    if (String(root.className || '').split(/\s+/).includes(cls)) return root;
+    for (const c of root.childNodes || []) {
+      const hit = findByClass(c, cls);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  const startIdx = appSrc.indexOf('  async function checkDiagramModelInstalled() {');
+  const endIdx = appSrc.indexOf('  async function openSettings(', startIdx);
+  assert.ok(startIdx !== -1 && endIdx > startIdx, 'Could not slice lite/diagram lifecycle functions from app.js');
+  const slice = appSrc.slice(startIdx, endIdx);
+
+  const elements = new Map();
+  const doc = {
+    getElementById: (id) => elements.get(id) || null,
+    createElement: (tag) => { const n = makeNode(tag); n.ownerDocument = doc; return n; },
+  };
+  const add = (id, tag = 'div', cls = []) => {
+    const n = makeNode(tag, id, cls);
+    n.ownerDocument = doc;
+    elements.set(id, n);
+    return n;
+  };
+
+  add('syki-lite-local-box', 'div');
+  const selProv = add('cfg-text-provider', 'select');
+  selProv.value = 'syki-lite';
+  add('cfg-base-url', 'input').value = 'syki-lite://local';
+  add('cfg-model', 'input').value = 'syki-lite-v5';
+  add('cfg-api-key', 'input');
+  const liteStatus = add('lite-local-status', 'div');
+  const liteInstallBtn = add('btn-lite-install', 'button');
+  add('btn-lite-cancel', 'button', ['hidden']);
+  const liteRemoveBtn = add('btn-lite-remove', 'button', ['hidden']);
+  const liteFeedback = add('lite-local-feedback', 'div', ['model-lifecycle-feedback', 'hidden']);
+
+  const diagStatus = add('diagram-local-status', 'span');
+  const diagInstallBtn = add('btn-diagram-install', 'button');
+  add('btn-diagram-cancel', 'button', ['hidden']);
+  const diagRemoveBtn = add('btn-diagram-remove', 'button', ['hidden']);
+  const diagBusyNote = add('diagram-local-busy-note', 'span', ['hidden']);
+  add('diagram-local-feedback', 'div', ['model-lifecycle-feedback', 'hidden']);
+  const diagLabel = add('cfg-syki-diagram-enabled-label', 'label');
+  const diagCb = add('cfg-syki-diagram-enabled', 'input');
+  const diagCue = add('diagram-enable-install-cue', 'small', ['hidden']);
+
+  let statusState = {
+    runtimeInstalled: true,
+    v5Installed: true,
+    v4Installed: false,
+    v3Installed: false,
+    diagramInstalled: false,
+  };
+  let removeLiteCalls = 0;
+  let removeDiagramCalls = 0;
+  let saveConfigCalls = 0;
+  let inlineDiagramStatusText = '';
+
+  const win = {
+    ModelLifecycle,
+    confirm: () => { throw new Error('window.confirm must not be called'); },
+    backend: {
+      getLiteStatus: async () => ({ ...statusState }),
+      installLiteAsync: async () => {},
+      cancelLiteInstall: async () => {},
+      removeLite: async () => {
+        removeLiteCalls++;
+        statusState.v5Installed = false;
+        statusState.v4Installed = false;
+        statusState.v3Installed = false;
+      },
+      removeDiagram: async () => {
+        removeDiagramCalls++;
+        statusState.diagramInstalled = false;
+      },
+    },
+  };
+
+  const sandbox = {
+    window: win,
+    document: doc,
+    Date,
+    t,
+    config: { general: { sykiDiagramEnabled: true } },
+    liteDownloading: false,
+    liteModelInstalled: false,
+    liteDownloadPct: 0,
+    liteInstallReqId: '',
+    liteInstallFromAskBar: false,
+    diagramDownloading: false,
+    diagramDownloadPct: 0,
+    diagramInstallReqId: '',
+    diagramInstallFromAskBar: false,
+    diagramModelInstalled: null,
+    currentInlinePromptContext: null,
+    btnAiChoiceLite: makeNode('button'),
+    btnInlinePromptSend: makeNode('button'),
+    inlinePromptInput: makeNode('input'),
+    btnInlineDiagramMode: null,
+    inlinePromptDiagramScope: null,
+    inlinePromptDiagramSetup: null,
+    inlinePromptDiagramActions: makeNode('div'),
+    inlinePromptDiagramProgress: makeNode('div', '', ['hidden']),
+    inlinePromptDiagramStatus: makeNode('span'),
+    inlinePromptDiagramBar: makeNode('progress', '', ['hidden']),
+    btnInlineDiagramInstall: null,
+    btnInlineDiagramDismiss: null,
+    btnInlineDiagramCancel: makeNode('button', '', ['hidden']),
+    isAskBarOpen: () => false,
+    isLlmConfigured: () => true,
+    aiChoiceNeeded: () => false,
+    setInlinePromptSetupState: () => {},
+    setInlinePromptChoiceState: () => {},
+    setInlineLiteInstallUi: () => {},
+    commitSykiLiteConfig: () => {},
+    updateAskDestination: () => {},
+    refreshStatusAI: () => {},
+    invalidateLocalAiCapabilitiesCache: () => {},
+    showMessage: () => {},
+    savePersistentConfig: async () => { saveConfigCalls++; return true; },
+    clearLocalModelFeedback: (id) => { ModelLifecycle.clearContainer(doc.getElementById(id)); },
+    renderLocalModelFeedbackError: () => ({ message: 'err', detail: '' }),
+    formatStructuredBackendError: (err) => ({ message: String(err), detail: '' }),
+  };
+
+  vm.createContext(sandbox);
+  vm.runInContext(
+    `${slice}\nthis.__api = { refreshLiteLocalUi, startLiteInstallFromSettings, executeRemoveLite, refreshDiagramLocalUi, startDiagramInstallFromAskBar, executeRemoveDiagram, bindLiteLocalButtons };`,
+    sandbox
+  );
+  const api = sandbox.__api;
+  api.bindLiteLocalButtons();
+
+  // 12a. Plain #lite-local-status (no v5/v4/v3) & #btn-lite-remove two-step confirmation
+  await api.refreshLiteLocalUi();
+  assert.equal(liteStatus.textContent, enDict.liteStatusInstalled);
+  assert.ok(!/\bv[345]\b/i.test(liteStatus.textContent), 'lite-local-status must not expose v5/v4/v3');
+  assert.equal(liteRemoveBtn.classList.contains('hidden'), false, '#btn-lite-remove must be visible when installed');
+
+  liteRemoveBtn.click();
+  assert.equal(removeLiteCalls, 0, 'first click opens confirmation strip without deleting');
+  assert.equal(liteFeedback.classList.contains('hidden'), false);
+  const confirmBtn = findByClass(liteFeedback, 'model-confirm-remove-btn');
+  assert.ok(confirmBtn, 'confirm button must exist in ModelLifecycle strip');
+  await confirmBtn.click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(removeLiteCalls, 1, 'confirming calls backend.removeLite');
+  assert.equal(liteStatus.textContent, enDict.liteStatusMissing);
+  assert.equal(liteRemoveBtn.classList.contains('hidden'), true, '#btn-lite-remove hides after removal');
+
+  // 12b. #cfg-syki-diagram-enabled disabled & unchecked when uninstalled, unlocks on install, resets on removal
+  await api.refreshDiagramLocalUi();
+  assert.equal(diagCb.disabled, true);
+  assert.equal(diagCb.checked, false);
+  assert.equal(diagLabel.classList.contains('is-disabled'), true);
+  assert.equal(diagCue.classList.contains('hidden'), false);
+
+  statusState.diagramInstalled = true;
+  sandbox.config.general.sykiDiagramEnabled = true;
+  await api.refreshDiagramLocalUi();
+  assert.equal(diagCb.disabled, false);
+  assert.equal(diagCb.checked, true);
+  assert.equal(diagCue.classList.contains('hidden'), true);
+
+  await api.executeRemoveDiagram();
+  assert.equal(removeDiagramCalls, 1);
+  assert.equal(sandbox.config.general.sykiDiagramEnabled, false, 'executeRemoveDiagram must reset sykiDiagramEnabled');
+  assert.ok(saveConfigCalls >= 1, 'executeRemoveDiagram persists reset config');
+  assert.equal(diagCb.disabled, true);
+  assert.equal(diagCb.checked, false);
+  assert.equal(diagCue.classList.contains('hidden'), false);
+
+  // 12c. #btn-diagram-install disabled with busy note while liteDownloading is true, and re-enables on cancel/finish
+  await api.startLiteInstallFromSettings();
+  assert.equal(sandbox.liteDownloading, true);
+  assert.equal(diagInstallBtn.disabled, true, '#btn-diagram-install must be disabled while liteDownloading');
+  assert.equal(diagBusyNote.classList.contains('hidden'), false, 'busy note must be visible while liteDownloading');
+
+  // Ask Bar diagram install also shows inline busy notice instead of returning silently
+  await api.startDiagramInstallFromAskBar();
+  assert.equal(sandbox.inlinePromptDiagramStatus.textContent, enDict.sykiDiagramBusyWaitLite);
+
+  // Cancel lite download -> re-enables #btn-diagram-install and hides busy note
+  win.__onLiteInstall(sandbox.liteInstallReqId, 'model', 'canceled', 0, 0, '');
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(sandbox.liteDownloading, false);
+  assert.equal(diagInstallBtn.disabled, false, '#btn-diagram-install must re-enable after lite download cancels');
+  assert.equal(diagBusyNote.classList.contains('hidden'), true, 'busy note must hide after lite download cancels');
+
+  // 12d. Defensive routing check exists in Ask bar and convertSelectionToMermaid
+  assert.match(appSrc, /wantsSykiDiagram\s*&&\s*diagramModelInstalled\s*===\s*true/);
+  assert.match(appSrc, /diagramModelInstalled\s*===\s*true\s*&&\s*saveSykiDiagramCb\.checked\s*&&\s*!saveSykiDiagramCb\.disabled/);
+
+  console.log('syki_diagram tests passed');
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

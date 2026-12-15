@@ -9487,6 +9487,7 @@
   }
 
   let liteDownloading = false;
+  let liteModelInstalled = false;
   let liteDownloadPct = 0;
   let liteInstallReqId = '';
   let liteInstallFromAskBar = false;
@@ -12698,7 +12699,11 @@
     const wrapResult = onOwnLine ? (answer) => `${answer}\n` : (answer) => `\n\n${answer}\n`;
     const wrapError = (message) => wrapResult(`[${t('llmError')}${message}]`);
 
-    const useSykiDiagram = forceSykiDiagram || (isDiagramRoute && Boolean(config && config.general && config.general.sykiDiagramEnabled === true));
+    const wantsSykiDiagram = forceSykiDiagram || (isDiagramRoute && Boolean(config && config.general && config.general.sykiDiagramEnabled === true));
+    if (wantsSykiDiagram && diagramModelInstalled === null && typeof checkDiagramModelInstalled === 'function') {
+      await checkDiagramModelInstalled();
+    }
+    const useSykiDiagram = wantsSykiDiagram && diagramModelInstalled === true;
     let askPromptToSend = finalPrompt;
     let askCfgToSend = null;
     let askPiiMappings = [];
@@ -13035,6 +13040,7 @@
         if (btnInlinePromptSend) btnInlinePromptSend.disabled = true;
         setInlineLiteInstallUi({ active: true, pct: 0, statusText: t('aiChoiceLitePreparing', { model }) });
         refreshStatusAI();
+        if (typeof refreshDiagramLocalUi === 'function') refreshDiagramLocalUi();
         try {
           await window.backend.installLiteAsync(liteInstallReqId, model, '');
         } catch (err) {
@@ -13050,6 +13056,7 @@
           setInlineLiteInstallUi({ active: false, statusText: t('aiChoiceLiteFailed', { err: formatted.message }) });
           if (btnInlinePromptSend) btnInlinePromptSend.disabled = !isLlmConfigured(false);
           refreshStatusAI();
+          if (typeof refreshDiagramLocalUi === 'function') refreshDiagramLocalUi();
         }
       } else {
         commitSykiLiteConfig();
@@ -14121,7 +14128,11 @@ OUTPUT FORMAT:
     const anchorId = `[${t('generatingMermaidAnchor')}]`;
 
     const insertPos = selEnd > selStart ? selEnd : editor.selectionEnd;
-    const useSykiDiagram = Boolean(config && config.general && config.general.sykiDiagramEnabled === true && window.SykiDiagram);
+    const wantsSykiDiagram = Boolean(config && config.general && config.general.sykiDiagramEnabled === true && window.SykiDiagram);
+    if (wantsSykiDiagram && diagramModelInstalled === null && typeof checkDiagramModelInstalled === 'function') {
+      await checkDiagramModelInstalled();
+    }
+    const useSykiDiagram = wantsSykiDiagram && diagramModelInstalled === true;
     const baseline = { content: editor.value, dirty: !!curTab.isDirty };
     const diagramPlan = useSykiDiagram
       ? window.SykiDiagram.buildExecutionPlan({
@@ -19343,6 +19354,7 @@ OUTPUT FORMAT:
       initMeetingAudioSettings: () => initMeetingAudioSettings(),
       cliResultPlacement: () => cliResultPlacement(),
       showAppearanceControls: (v) => showAppearanceControls(v),
+      isDiagramModelInstalled: () => diagramModelInstalled === true,
       updateImeGuardianCapabilityHint: () => updateImeGuardianCapabilityHint(),
       applyTrayCapabilityUI: () => applyTrayCapabilityUI(),
       renderCloudConsentRow: () => renderCloudConsentRow(),
@@ -20807,6 +20819,7 @@ OUTPUT FORMAT:
     const statusEl = document.getElementById('lite-local-status');
     const installBtn = document.getElementById('btn-lite-install');
     const cancelBtn = document.getElementById('btn-lite-cancel');
+    const removeBtn = document.getElementById('btn-lite-remove');
     if (!box) return;
     const isLite = (selEl && selEl.value === 'syki-lite') || (urlEl && urlEl.value.trim().toLowerCase().startsWith('syki-lite://'));
     box.classList.toggle('hidden', !isLite);
@@ -20814,15 +20827,20 @@ OUTPUT FORMAT:
     if (installBtn) installBtn.disabled = liteDownloading;
     if (btnAiChoiceLite) btnAiChoiceLite.disabled = liteDownloading;
     if (cancelBtn) cancelBtn.classList.toggle('hidden', !liteDownloading);
-    if (!window.backend || !window.backend.getLiteStatus) return;
+    if (liteDownloading && removeBtn) removeBtn.classList.add('hidden');
+    if (!window.backend || !window.backend.getLiteStatus) {
+      if (removeBtn) removeBtn.classList.add('hidden');
+      return;
+    }
     try {
       const st = await window.backend.getLiteStatus();
       if (!liteDownloading && statusEl && st) {
-        const rt = st.runtimeInstalled ? t('liteRuntimeInstalled') : t('liteRuntimeMissing');
-        const v3 = t(st.v3Installed ? 'liteVersionInstalled' : 'liteVersionMissing', { ver: 'v3' });
-        const v4 = t(st.v4Installed ? 'liteVersionInstalled' : 'liteVersionMissing', { ver: 'v4' });
-        const v5 = t(st.v5Installed ? 'liteVersionInstalled' : 'liteVersionMissing', { ver: 'v5' });
-        statusEl.textContent = `${rt} / ${v5} / ${v4} / ${v3}`;
+        const anyLiteModelInstalled = Boolean(st.v5Installed || st.v4Installed || st.v3Installed);
+        const readyOffline = Boolean(st.runtimeInstalled && anyLiteModelInstalled);
+        liteModelInstalled = anyLiteModelInstalled;
+        statusEl.classList.toggle('is-installed', readyOffline);
+        statusEl.textContent = t(readyOffline ? 'liteStatusInstalled' : 'liteStatusMissing');
+        if (removeBtn) removeBtn.classList.toggle('hidden', !anyLiteModelInstalled || liteDownloading);
       }
     } catch (err) {
       liteDownloading = false;
@@ -20830,6 +20848,8 @@ OUTPUT FORMAT:
       if (installBtn) installBtn.disabled = false;
       if (btnAiChoiceLite) btnAiChoiceLite.disabled = false;
       if (cancelBtn) cancelBtn.classList.add('hidden');
+      if (removeBtn) removeBtn.classList.add('hidden');
+      if (statusEl) statusEl.classList.remove('is-installed');
       refreshStatusAI();
       const formatted = renderLocalModelFeedbackError('lite-local-feedback', err, () => refreshLiteLocalUi());
       if (statusEl) statusEl.textContent = t('modelStatusFailed', { err: formatted.message });
@@ -20843,6 +20863,7 @@ OUTPUT FORMAT:
     const statusEl = document.getElementById('lite-local-status');
     const installBtn = document.getElementById('btn-lite-install');
     const cancelBtn = document.getElementById('btn-lite-cancel');
+    const removeBtn = document.getElementById('btn-lite-remove');
     const model = (modelEl && modelEl.value.trim()) || 'syki-lite-v5';
     const hfToken = (keyEl && keyEl.value.trim()) || '';
     clearLocalModelFeedback('lite-local-feedback');
@@ -20852,8 +20873,13 @@ OUTPUT FORMAT:
     if (installBtn) installBtn.disabled = true;
     if (btnAiChoiceLite) btnAiChoiceLite.disabled = true;
     if (cancelBtn) cancelBtn.classList.remove('hidden');
-    if (statusEl) statusEl.textContent = t('aiChoiceLitePreparing', { model });
+    if (removeBtn) removeBtn.classList.add('hidden');
+    if (statusEl) {
+      statusEl.classList.remove('is-installed');
+      statusEl.textContent = t('aiChoiceLitePreparing', { model });
+    }
     refreshStatusAI();
+    if (typeof refreshDiagramLocalUi === 'function') refreshDiagramLocalUi();
     try {
       await window.backend.installLiteAsync(liteInstallReqId, model, hfToken);
     } catch (err) {
@@ -20863,7 +20889,9 @@ OUTPUT FORMAT:
       if (installBtn) installBtn.disabled = false;
       if (btnAiChoiceLite) btnAiChoiceLite.disabled = false;
       if (cancelBtn) cancelBtn.classList.add('hidden');
+      if (removeBtn) removeBtn.classList.toggle('hidden', !liteModelInstalled);
       refreshStatusAI();
+      if (typeof refreshDiagramLocalUi === 'function') refreshDiagramLocalUi();
       const formatted = renderLocalModelFeedbackError(
         'lite-local-feedback',
         err,
@@ -21000,6 +21028,7 @@ OUTPUT FORMAT:
       }
     }
     refreshLiteLocalUi();
+    if (typeof refreshDiagramLocalUi === 'function') refreshDiagramLocalUi();
   };
 
   function syncInlineDiagramToggleUi() {
@@ -21101,7 +21130,11 @@ OUTPUT FORMAT:
   }
 
   async function startDiagramInstallFromAskBar() {
-    if (!window.backend || !window.backend.installLiteAsync || diagramDownloading || liteDownloading) return;
+    if (!window.backend || !window.backend.installLiteAsync || diagramDownloading) return;
+    if (liteDownloading) {
+      setInlineDiagramInstallUi({ active: false, statusText: t('sykiDiagramBusyWaitLite') });
+      return;
+    }
     clearLocalModelFeedback('diagram-local-feedback');
     diagramInstallReqId = 'diagram_' + Date.now();
     diagramDownloading = true;
@@ -21155,6 +21188,7 @@ OUTPUT FORMAT:
     const installBtn = document.getElementById('btn-diagram-install');
     const cancelBtn = document.getElementById('btn-diagram-cancel');
     const removeBtn = document.getElementById('btn-diagram-remove');
+    const busyNote = document.getElementById('diagram-local-busy-note');
     if (!statusEl) return;
     if (diagramDownloading) {
       statusEl.classList.remove('is-installed');
@@ -21164,47 +21198,84 @@ OUTPUT FORMAT:
       }
       if (cancelBtn) cancelBtn.classList.remove('hidden');
       if (removeBtn) removeBtn.classList.add('hidden');
+      if (busyNote) busyNote.classList.add('hidden');
+      syncDiagramEnabledToggleUi(false);
       return;
     }
     if (cancelBtn) cancelBtn.classList.add('hidden');
+    const busyWithLite = Boolean(liteDownloading);
     if (!window.backend || !window.backend.getLiteStatus) {
       const installed = diagramModelInstalled === true;
       statusEl.classList.toggle('is-installed', installed);
       statusEl.textContent = t(installed ? 'sykiDiagramStatusInstalled' : 'sykiDiagramStatusMissing');
       if (installBtn) {
-        installBtn.disabled = false;
+        installBtn.disabled = busyWithLite;
         installBtn.classList.toggle('hidden', installed);
       }
       if (removeBtn) removeBtn.classList.toggle('hidden', !installed);
+      if (busyNote) busyNote.classList.toggle('hidden', !busyWithLite || installed);
+      syncDiagramEnabledToggleUi(installed);
       return;
     }
     try {
       const st = await window.backend.getLiteStatus();
       if (!diagramDownloading && st) {
         const installed = Boolean(st.diagramInstalled && st.runtimeInstalled);
+        const busyNow = Boolean(liteDownloading);
         diagramModelInstalled = installed;
         statusEl.classList.toggle('is-installed', installed);
         statusEl.textContent = t(installed ? 'sykiDiagramStatusInstalled' : 'sykiDiagramStatusMissing');
         if (installBtn) {
-          installBtn.disabled = false;
+          installBtn.disabled = busyNow;
           installBtn.classList.toggle('hidden', installed);
         }
         if (removeBtn) removeBtn.classList.toggle('hidden', !installed);
+        if (busyNote) busyNote.classList.toggle('hidden', !busyNow || installed);
+        syncDiagramEnabledToggleUi(installed);
       }
     } catch (err) {
+      const busyNow = Boolean(liteDownloading);
       statusEl.classList.remove('is-installed');
       if (installBtn) {
-        installBtn.disabled = false;
+        installBtn.disabled = busyNow;
         installBtn.classList.remove('hidden');
       }
       if (removeBtn) removeBtn.classList.add('hidden');
+      if (busyNote) busyNote.classList.toggle('hidden', !busyNow);
+      syncDiagramEnabledToggleUi(diagramModelInstalled === true);
       const formatted = renderLocalModelFeedbackError('diagram-local-feedback', err, () => refreshDiagramLocalUi());
       statusEl.textContent = t('modelStatusFailed', { err: formatted.message });
     }
   }
 
+  function syncDiagramEnabledToggleUi(installed) {
+    const cb = document.getElementById('cfg-syki-diagram-enabled');
+    const label = document.getElementById('cfg-syki-diagram-enabled-label');
+    const cue = document.getElementById('diagram-enable-install-cue');
+    const ready = Boolean(installed);
+    if (cb) {
+      const wasDisabled = Boolean(cb.disabled);
+      cb.disabled = !ready;
+      if (!ready) {
+        cb.checked = false;
+      } else if (wasDisabled) {
+        cb.checked = Boolean(config && config.general && config.general.sykiDiagramEnabled);
+      }
+    }
+    if (label && label.classList) {
+      label.classList.toggle('is-disabled', !ready);
+    }
+    if (cue && cue.classList) {
+      cue.classList.toggle('hidden', ready);
+    }
+  }
+
   async function startDiagramInstallFromSettings() {
-    if (!window.backend || !window.backend.installLiteAsync || diagramDownloading || liteDownloading) return;
+    if (!window.backend || !window.backend.installLiteAsync || diagramDownloading) return;
+    if (liteDownloading) {
+      refreshDiagramLocalUi();
+      return;
+    }
     const statusEl = document.getElementById('diagram-local-status');
     const installBtn = document.getElementById('btn-diagram-install');
     const cancelBtn = document.getElementById('btn-diagram-cancel');
@@ -21256,9 +21327,16 @@ OUTPUT FORMAT:
     try {
       await window.backend.removeDiagram();
       diagramModelInstalled = false;
+      if (config && config.general) {
+        config.general.sykiDiagramEnabled = false;
+      }
+      if (typeof savePersistentConfig === 'function') {
+        await savePersistentConfig();
+      }
       invalidateLocalAiCapabilitiesCache();
       clearLocalModelFeedback('diagram-local-feedback');
       showMessage(t('sykiDiagramRemoved'), 2500);
+      syncInlineDiagramToggleUi();
       syncInlinePromptDiagramState();
       await refreshDiagramLocalUi();
     } catch (err) {
@@ -21274,9 +21352,40 @@ OUTPUT FORMAT:
     }
   }
 
+  async function executeRemoveLite() {
+    if (!window.backend || !window.backend.removeLite) return;
+    const statusEl = document.getElementById('lite-local-status');
+    const removeBtn = document.getElementById('btn-lite-remove');
+    if (removeBtn) removeBtn.disabled = true;
+    if (statusEl) {
+      statusEl.classList.remove('is-installed');
+      statusEl.textContent = t('modelRemovingStatus');
+    }
+    try {
+      await window.backend.removeLite();
+      liteModelInstalled = false;
+      invalidateLocalAiCapabilitiesCache();
+      clearLocalModelFeedback('lite-local-feedback');
+      showMessage(t('liteRemoved'), 2500);
+      refreshStatusAI();
+      await refreshLiteLocalUi();
+    } catch (err) {
+      const formatted = renderLocalModelFeedbackError(
+        'lite-local-feedback',
+        err,
+        () => executeRemoveLite(),
+        t('modelRetryBtn')
+      );
+      if (statusEl) statusEl.textContent = t('modelRemoveFailed', { err: formatted.message });
+    } finally {
+      if (removeBtn) removeBtn.disabled = false;
+    }
+  }
+
   function bindLiteLocalButtons() {
     const installBtn = document.getElementById('btn-lite-install');
     const cancelBtn = document.getElementById('btn-lite-cancel');
+    const removeBtn = document.getElementById('btn-lite-remove');
     const provSel = document.getElementById('cfg-text-provider');
     if (provSel) provSel.addEventListener('change', () => refreshLiteLocalUi());
     if (installBtn) {
@@ -21290,6 +21399,22 @@ OUTPUT FORMAT:
           }
         } catch (err) {
           renderLocalModelFeedbackError('lite-local-feedback', err);
+        }
+      };
+    }
+    if (removeBtn) {
+      removeBtn.onclick = () => {
+        if (!window.backend || !window.backend.removeLite) return;
+        const feedbackEl = document.getElementById('lite-local-feedback');
+        if (feedbackEl && window.ModelLifecycle && typeof window.ModelLifecycle.renderRemoveConfirm === 'function') {
+          window.ModelLifecycle.renderRemoveConfirm(feedbackEl, {
+            name: 'syki-lite',
+            sizeLabel: '~2.5 GB',
+            t: t,
+            onConfirm: () => executeRemoveLite()
+          });
+        } else {
+          executeRemoveLite();
         }
       };
     }
@@ -22617,7 +22742,9 @@ OUTPUT FORMAT:
     }
     const saveSykiDiagramCb = document.getElementById('cfg-syki-diagram-enabled');
     if (saveSykiDiagramCb) {
-      config.general.sykiDiagramEnabled = Boolean(saveSykiDiagramCb.checked);
+      config.general.sykiDiagramEnabled = Boolean(
+        diagramModelInstalled === true && saveSykiDiagramCb.checked && !saveSykiDiagramCb.disabled
+      );
       syncInlineDiagramToggleUi();
     }
     config.general.language = document.getElementById('cfg-language').value || 'en';
