@@ -2023,8 +2023,14 @@
     const hasBi = !!(bi && bi.active);
     if (hasBi) bi.active = false;
     const bulkAtomic = !!(editor.__sykiBulkInsertAtomic);
+    const bulkSelBefore = editor.__sykiBulkInsertSelBefore;
+    const selBefore = hasBi
+      ? { start: bi.start, end: bi.end }
+      : (bulkSelBefore && typeof bulkSelBefore.start === 'number' && typeof bulkSelBefore.end === 'number'
+        ? { start: bulkSelBefore.start, end: bulkSelBefore.end }
+        : undefined);
     tabUndoHistory.record(tab.id, editor.value, {
-      selBefore: hasBi ? { start: bi.start, end: bi.end } : undefined,
+      selBefore: selBefore,
       selAfter: { start: editor.selectionStart, end: editor.selectionEnd },
       scrollTop: getCachedScrollTop(editor),
       atomic: !!(bulkAtomic || (hasBi && bi.atomic)),
