@@ -5527,8 +5527,8 @@
     const baseDir = resolvePreviewBaseDir(tabObj);
 
     // Render Markdown incrementally by section (caching unchanged sections and linkifying VS Code
-    // paths on the HTML string before DOM insertion), falling back to full-document rendering
-    // whenever global constructs (footnotes / reference links) are present.
+    // paths on the HTML string before DOM insertion), keeping incremental patching active while
+    // global definitions (footnotes / reference links) stay unchanged.
     let dirtyRoots;
     let isFullRender = false;
     if (window.PreviewIncremental && typeof window.PreviewIncremental.renderPane === 'function') {
@@ -5539,8 +5539,15 @@
       });
       dirtyRoots = result.dirtyElements;
       isFullRender = !!result.fullFallback;
-      if (!isFullRender && window.PreviewMarkdown && typeof window.PreviewMarkdown.deduplicateHeadingIds === 'function') {
-        window.PreviewMarkdown.deduplicateHeadingIds(targetPane);
+      if (window.PreviewMarkdown && typeof window.PreviewMarkdown.deduplicateHeadingIds === 'function') {
+        const shouldDeduplicateHeadings = isFullRender
+          ? dirtyRoots.length > 0
+          : (typeof result.headingsChanged === 'boolean'
+            ? result.headingsChanged
+            : dirtyRoots.some((root) => root && typeof root.querySelector === 'function' && !!root.querySelector('h1, h2, h3, h4, h5, h6')));
+        if (shouldDeduplicateHeadings) {
+          window.PreviewMarkdown.deduplicateHeadingIds(targetPane);
+        }
       }
     } else {
       const html = mdInstance.render(rawText);

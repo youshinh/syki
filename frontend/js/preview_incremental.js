@@ -247,12 +247,19 @@
     return /^#{1,6}(?:[ \t]|$)/.test(line);
   }
 
+  const HEADING_TAG_REGEX = /<h[1-6][\s>]/i;
+  const EMPTY_IDS = Object.freeze([]);
+
+  function htmlHasHeading(html) {
+    return !!(html && HEADING_TAG_REGEX.test(html));
+  }
+
   // Splits preprocessed Markdown into stable top-level sections outside fenced code blocks
   // and block math ($$...$$) delimiters, while detecting global footnote and reference link definitions.
   function splitMarkdownSections(markdown) {
     const text = String(markdown || '');
     if (!text) {
-      return { sections: [], hasGlobalDefs: false, globalSignature: '' };
+      return { sections: [], hasGlobalDefs: false, globalSignature: '', refDefs: [], footnoteDefs: [] };
     }
 
     const rawLines = text.split('\n');
@@ -269,6 +276,8 @@
     let openFenceLen = 0;
     let inMathBlock = false;
     const globalDefs = [];
+    const refDefs = [];
+    const footnoteDefs = [];
 
     for (let i = 0; i < lineCount; i++) {
       const line = lines[i];
@@ -335,8 +344,10 @@
 
       // Detect footnote definitions (column 0, matching preview_markdown.js footnote_def)
       if (line.charCodeAt(0) === 0x5B /* [ */ && line.charCodeAt(1) === 0x5E /* ^ */) {
-        if (/^\[\^([^\s\]]+)\]:\s*(.*)$/.test(line)) {
+        const fnM = /^\[\^([^\s\]]+)\]:\s*(.*)$/.exec(line);
+        if (fnM) {
           globalDefs.push('fn:' + line);
+          footnoteDefs.push({ id: fnM[1], body: fnM[2] });
           continue;
         }
       }
@@ -347,7 +358,17 @@
         if (refM && refM[1].trim() !== '') {
           const rest = refM[2];
           if (rest !== '' || (i + 1 < lineCount && lines[i + 1].trim() !== '')) {
-            globalDefs.push('ref:' + line + (rest === '' && i + 1 < lineCount ? '\n' + lines[i + 1] : ''));
+            let rawRef = line;
+            let nextIdx = i + 1;
+            if (rest === '' && nextIdx < lineCount) {
+              rawRef += '\n' + lines[nextIdx];
+              nextIdx++;
+            }
+            if (nextIdx < lineCount && /^[ \t]*(?:"[^"]*"|'[^']*'|\([^)]*\))[ \t]*$/.test(lines[nextIdx])) {
+              rawRef += '\n' + lines[nextIdx];
+            }
+            globalDefs.push('ref:' + rawRef);
+            refDefs.push(rawRef);
           }
         }
       }
@@ -449,7 +470,9 @@
     return {
       sections: sections,
       hasGlobalDefs: hasGlobalDefs,
-      globalSignature: globalSignature
+      globalSignature: globalSignature,
+      refDefs: refDefs,
+      footnoteDefs: footnoteDefs
     };
   }
 
@@ -510,13 +533,30 @@
   function createEmptyState() {
     return {
       mode: 'none', // 'none' | 'incremental' | 'full'
-      entries: [],  // Array<{ key: string, el: Element }>
+      entries: [],  // Array<{ key: string, el: Element, hasHeading: boolean, footnoteIds: string[] }>
       htmlCache: new Map(),
       baseDir: '',
       noteDir: '',
+      globalSignature: '',
+      parsedReferences: null,
+      footnoteDefs: null,
+      footnoteOrder: [],
+      footnoteTailEl: null,
       lastFullText: null,
       lastFullFirstChild: null
     };
+  }
+
+  function clearPaneStateFields(st) {
+    st.mode = 'none';
+    st.entries = [];
+    st.globalSignature = '';
+    st.parsedReferences = null;
+    st.footnoteDefs = null;
+    st.footnoteOrder = [];
+    st.footnoteTailEl = null;
+    st.lastFullText = null;
+    st.lastFullFirstChild = null;
   }
 
   function resetPaneState(container) {
@@ -524,20 +564,13 @@
     if (paneStates) {
       const st = paneStates.get(container);
       if (st) {
-        st.mode = 'none';
-        st.entries = [];
-        st.lastFullText = null;
-        st.lastFullFirstChild = null;
+        clearPaneStateFields(st);
       }
       return;
     }
     for (let i = 0; i < fallbackStateList.length; i++) {
       if (fallbackStateList[i].container === container) {
-        const st = fallbackStateList[i].state;
-        st.mode = 'none';
-        st.entries = [];
-        st.lastFullText = null;
-        st.lastFullFirstChild = null;
+        clearPaneStateFields(fallbackStateList[i].state);
         return;
       }
     }
@@ -562,12 +595,16 @@
     cache.set(key, val);
   }
 
-  function isIncrementalDomIntact(container, entries) {
+  function isIncrementalDomIntact(container, entries, footnoteTailEl) {
+    if (footnoteTailEl && footnoteTailEl.parentNode !== container) {
+      return false;
+    }
     if (entries.length === 0) {
       // Container should only have 0 children or a single .preview-large-notice
       const kids = container.childNodes;
       for (let i = 0; i < kids.length; i++) {
         const child = kids[i];
+        if (child === footnoteTailEl) continue;
         if (child.nodeType === 1 && child.className && String(child.className).indexOf('preview-large-notice') !== -1) {
           continue;
         }
@@ -594,20 +631,189 @@
     return null;
   }
 
-  function renderSectionHtml(sectionText, mdInstance, baseDir, cache) {
-    const cacheKey = baseDir + '\0' + sectionText;
-    const cached = cacheGet(cache, cacheKey);
-    if (cached !== undefined) {
-      return { html: cached, hit: true };
+  function parseReferenceDefs(refDefs, mdInstance) {
+    if (!refDefs || refDefs.length === 0 || !mdInstance || typeof mdInstance.parse !== 'function') {
+      return null;
     }
-    const rawHtml = mdInstance.render(sectionText);
-    const linkedHtml = linkifyVsCodePathsHtml(rawHtml, baseDir);
-    cacheSet(cache, cacheKey, linkedHtml);
-    return { html: linkedHtml, hit: false };
+    const env = {};
+    mdInstance.parse(refDefs.join('\n\n'), env);
+    return env.references || null;
   }
 
-  // Renders rawText into container using incremental section patching when safe, or
-  // full-document rendering when global Markdown constructs (footnotes / ref links) are present.
+  function buildFootnoteDefsMap(footnoteDefs) {
+    if (!footnoteDefs || footnoteDefs.length === 0) return null;
+    const map = new Map();
+    for (let i = 0; i < footnoteDefs.length; i++) {
+      map.set(footnoteDefs[i].id, footnoteDefs[i].body);
+    }
+    return map;
+  }
+
+  function dedupeIds(ids) {
+    if (!ids || ids.length === 0) return EMPTY_IDS;
+    const seen = new Set();
+    const out = [];
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i];
+      if (!seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+    return out;
+  }
+
+  function computeDocumentFootnoteOrder(entries) {
+    const seen = new Set();
+    const order = [];
+    for (let i = 0; i < entries.length; i++) {
+      const ids = entries[i].footnoteIds;
+      if (!ids || ids.length === 0) continue;
+      for (let j = 0; j < ids.length; j++) {
+        const id = ids[j];
+        if (!seen.has(id)) {
+          seen.add(id);
+          order.push(id);
+        }
+      }
+    }
+    return order;
+  }
+
+  function arraysEqual(a, b) {
+    if (a === b) return true;
+    if (!a || !b || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+
+  function renderFootnoteTailHtml(footnoteOrder, footnoteDefs, mdInstance, baseDir) {
+    if (!footnoteOrder || footnoteOrder.length === 0 || !footnoteDefs || footnoteDefs.size === 0) {
+      return '';
+    }
+    const footnotes = [];
+    for (let i = 0; i < footnoteOrder.length; i++) {
+      const id = footnoteOrder[i];
+      if (footnoteDefs.has(id)) {
+        footnotes.push({ id: id, body: footnoteDefs.get(id) });
+      }
+    }
+    if (footnotes.length === 0) return '';
+    let rawTail = '';
+    if (
+      mdInstance &&
+      mdInstance.renderer &&
+      mdInstance.renderer.rules &&
+      typeof mdInstance.renderer.rules.footnote_section === 'function'
+    ) {
+      rawTail = mdInstance.renderer.rules.footnote_section([{ meta: { footnotes: footnotes } }], 0);
+    } else {
+      const items = footnotes.map(function (fn, i) {
+        const n = i + 1;
+        const bodyHtml = (mdInstance && typeof mdInstance.renderInline === 'function')
+          ? mdInstance.renderInline(fn.body, {})
+          : escapeHtml(fn.body);
+        return '<li id="fn-' + n + '">' + bodyHtml + ' <a href="#fnref-' + n + '" class="footnote-backref">\u21A9</a></li>';
+      }).join('');
+      rawTail = '<section class="footnotes"><hr class="footnotes-sep"><ol class="footnotes-list">' + items + '</ol></section>\n';
+    }
+    return linkifyVsCodePathsHtml(rawTail, baseDir);
+  }
+
+  function updateFootnoteTailElement(container, st, doc, nextOrder, mdInstance, baseDir) {
+    const tailHtml = renderFootnoteTailHtml(nextOrder, st.footnoteDefs, mdInstance, baseDir);
+    if (!tailHtml) {
+      if (st.footnoteTailEl && st.footnoteTailEl.parentNode === container) {
+        container.removeChild(st.footnoteTailEl);
+      }
+      st.footnoteTailEl = null;
+      return null;
+    }
+    if (st.footnoteTailEl && st.footnoteTailEl.parentNode === container) {
+      st.footnoteTailEl.innerHTML = tailHtml;
+      return st.footnoteTailEl;
+    }
+    const el = doc.createElement('div');
+    el.className = 'md-section md-footnotes-tail';
+    el.innerHTML = tailHtml;
+    const notice = findNoticeElement(container);
+    if (notice && notice.parentNode === container) {
+      container.insertBefore(el, notice);
+    } else {
+      container.appendChild(el);
+    }
+    st.footnoteTailEl = el;
+    return el;
+  }
+
+  function renderSectionHtml(sectionText, mdInstance, baseDir, cache, globalCtx) {
+    const ctx = globalCtx || null;
+    const globalSig = ctx ? (ctx.globalSignature || '') : '';
+    const hasFnDefs = !!(ctx && ctx.footnoteDefs && ctx.footnoteDefs.size > 0);
+    const hasFnSyntax = hasFnDefs && sectionText.indexOf('[^') !== -1;
+    const useSharedFn = !!(hasFnSyntax && ctx && ctx.sharedFnState);
+
+    let cacheKey = null;
+    if (!useSharedFn) {
+      const fnOrderKey = hasFnSyntax ? (ctx.footnoteOrderKey || '') : '';
+      cacheKey = baseDir + '\0' + globalSig + '\0' + (hasFnSyntax ? fnOrderKey + '\0' : '') + sectionText;
+      const cached = cacheGet(cache, cacheKey);
+      if (cached !== undefined) {
+        return { html: cached.html, footnoteIds: cached.footnoteIds, hit: true };
+      }
+    }
+
+    let rawHtml;
+    let footnoteIds = EMPTY_IDS;
+    if (ctx && (ctx.parsedReferences || hasFnDefs)) {
+      const env = {};
+      if (ctx.parsedReferences) {
+        env.references = Object.assign({}, ctx.parsedReferences);
+      }
+      if (hasFnDefs) {
+        if (useSharedFn) {
+          ctx.sharedFnState.usedIds = [];
+          env.__sykiFootnotes = ctx.sharedFnState;
+        } else {
+          const order = [];
+          const indexById = new Map();
+          const fnOrder = ctx.footnoteOrder || [];
+          for (let i = 0; i < fnOrder.length; i++) {
+            const id = fnOrder[i];
+            if (ctx.footnoteDefs.has(id)) {
+              order.push({ id: id, body: ctx.footnoteDefs.get(id) });
+              indexById.set(id, order.length);
+            }
+          }
+          env.__sykiFootnotes = {
+            defs: new Map(ctx.footnoteDefs),
+            order: order,
+            indexById: indexById,
+            usedIds: [],
+            suppressTail: true
+          };
+        }
+      }
+      rawHtml = mdInstance.render(sectionText, env);
+      if (env.__sykiFootnotes && env.__sykiFootnotes.usedIds && env.__sykiFootnotes.usedIds.length > 0) {
+        footnoteIds = dedupeIds(env.__sykiFootnotes.usedIds);
+      }
+    } else {
+      rawHtml = mdInstance.render(sectionText);
+    }
+
+    const linkedHtml = linkifyVsCodePathsHtml(rawHtml, baseDir);
+    if (cacheKey !== null) {
+      cacheSet(cache, cacheKey, { html: linkedHtml, footnoteIds: footnoteIds });
+    }
+    return { html: linkedHtml, footnoteIds: footnoteIds, hit: false };
+  }
+
+  // Renders rawText into container using incremental section patching. Keeps incremental
+  // patching active when global constructs (footnotes / reference links) are present and
+  // globalSignature is unchanged, rebuilding sections cleanly when globalSignature changes.
   function renderPane(container, rawText, options) {
     const opts = options || {};
     const mdInstance = opts.mdInstance;
@@ -617,71 +823,76 @@
     const st = getOrCreatePaneState(container);
 
     const split = splitMarkdownSections(rawText);
-
-    // Fallback to full-document render when global constructs (footnotes / reference links) exist
-    if (split.hasGlobalDefs) {
-      if (
-        st.mode === 'full' &&
-        st.lastFullText === rawText &&
-        st.baseDir === baseDir &&
-        st.noteDir === noteDir &&
-        container.firstChild &&
-        container.firstChild === st.lastFullFirstChild
-      ) {
-        return {
-          mode: 'full',
-          dirtyElements: [],
-          totalSections: 1,
-          renderedSections: 0,
-          reusedSections: 1,
-          fullFallback: true
-        };
-      }
-
-      const fullHtml = linkifyVsCodePathsHtml(mdInstance.render(rawText), baseDir);
-      container.innerHTML = fullHtml;
-      st.mode = 'full';
-      st.entries = [];
-      st.baseDir = baseDir;
-      st.noteDir = noteDir;
-      st.lastFullText = rawText;
-      st.lastFullFirstChild = container.firstChild || null;
-
-      return {
-        mode: 'full',
-        dirtyElements: [container],
-        totalSections: 1,
-        renderedSections: 1,
-        reusedSections: 0,
-        fullFallback: true
-      };
-    }
-
     const nextSections = split.sections;
-    const nextKeys = nextSections.map(function (s) { return baseDir + '\0' + s; });
+    const sectionKeyPrefix = baseDir + '\0' + split.globalSignature + '\0';
+    const nextKeys = nextSections.map(function (s) { return sectionKeyPrefix + s; });
 
-    // If baseDir or noteDir changed, or pane was not in incremental mode, or external code mutated DOM, rebuild sections cleanly
+    // If baseDir, noteDir, or globalSignature changed, or pane was not in incremental mode,
+    // or external code mutated DOM, rebuild sections cleanly.
     const canPatch =
       st.mode === 'incremental' &&
       st.baseDir === baseDir &&
       st.noteDir === noteDir &&
-      isIncrementalDomIntact(container, st.entries);
+      st.globalSignature === split.globalSignature &&
+      isIncrementalDomIntact(container, st.entries, st.footnoteTailEl);
 
     if (!canPatch) {
+      const prevHadHeading = st.entries.some(function (e) { return !!e.hasHeading; });
+      const parsedReferences = split.hasGlobalDefs ? parseReferenceDefs(split.refDefs, mdInstance) : null;
+      const footnoteDefs = split.hasGlobalDefs ? buildFootnoteDefsMap(split.footnoteDefs) : null;
+      const sharedFnState = (footnoteDefs && footnoteDefs.size > 0)
+        ? {
+          defs: new Map(footnoteDefs),
+          order: [],
+          indexById: new Map(),
+          usedIds: [],
+          suppressTail: true
+        }
+        : null;
+
+      const globalCtx = split.hasGlobalDefs
+        ? {
+          globalSignature: split.globalSignature,
+          parsedReferences: parsedReferences,
+          footnoteDefs: footnoteDefs,
+          footnoteOrder: [],
+          footnoteOrderKey: '',
+          sharedFnState: sharedFnState
+        }
+        : null;
+
       const frag = doc.createDocumentFragment();
       const newEntries = new Array(nextSections.length);
       const dirtyElements = [];
       let renderedSections = 0;
+      let headingsChanged = prevHadHeading;
 
       for (let i = 0; i < nextSections.length; i++) {
-        const res = renderSectionHtml(nextSections[i], mdInstance, baseDir, st.htmlCache);
+        const res = renderSectionHtml(nextSections[i], mdInstance, baseDir, st.htmlCache, globalCtx);
         if (!res.hit) renderedSections++;
+        const hasHeading = htmlHasHeading(res.html);
+        if (hasHeading) headingsChanged = true;
         const el = doc.createElement('div');
         el.className = 'md-section';
         el.innerHTML = res.html;
         frag.appendChild(el);
-        newEntries[i] = { key: nextKeys[i], el: el };
+        newEntries[i] = { key: nextKeys[i], el: el, hasHeading: hasHeading, footnoteIds: res.footnoteIds };
         dirtyElements.push(el);
+      }
+
+      const nextFootnoteOrder = sharedFnState
+        ? sharedFnState.order.map(function (fn) { return fn.id; })
+        : [];
+      let nextFootnoteTailEl = null;
+      if (nextFootnoteOrder.length > 0) {
+        const tailHtml = renderFootnoteTailHtml(nextFootnoteOrder, footnoteDefs, mdInstance, baseDir);
+        if (tailHtml) {
+          nextFootnoteTailEl = doc.createElement('div');
+          nextFootnoteTailEl.className = 'md-section md-footnotes-tail';
+          nextFootnoteTailEl.innerHTML = tailHtml;
+          frag.appendChild(nextFootnoteTailEl);
+          dirtyElements.push(nextFootnoteTailEl);
+        }
       }
 
       container.innerHTML = '';
@@ -690,6 +901,11 @@
       st.entries = newEntries;
       st.baseDir = baseDir;
       st.noteDir = noteDir;
+      st.globalSignature = split.globalSignature;
+      st.parsedReferences = parsedReferences;
+      st.footnoteDefs = footnoteDefs;
+      st.footnoteOrder = nextFootnoteOrder;
+      st.footnoteTailEl = nextFootnoteTailEl;
       st.lastFullText = null;
       st.lastFullFirstChild = null;
 
@@ -699,7 +915,8 @@
         totalSections: nextSections.length,
         renderedSections: renderedSections,
         reusedSections: nextSections.length - renderedSections,
-        fullFallback: false
+        fullFallback: false,
+        headingsChanged: headingsChanged
       };
     }
 
@@ -718,12 +935,26 @@
         totalSections: nextSections.length,
         renderedSections: 0,
         reusedSections: nextSections.length,
-        fullFallback: false
+        fullFallback: false,
+        headingsChanged: false
       };
     }
 
+    const globalCtx = split.hasGlobalDefs
+      ? {
+        globalSignature: split.globalSignature,
+        parsedReferences: st.parsedReferences,
+        footnoteDefs: st.footnoteDefs,
+        footnoteOrder: st.footnoteOrder,
+        footnoteOrderKey: st.footnoteOrder.length > 0 ? st.footnoteOrder.join('\x1f') : '',
+        sharedFnState: null
+      }
+      : null;
+
     const dirtyElements = [];
+    const dirtySet = new Set();
     let renderedSections = 0;
+    let headingsChanged = false;
     const updatedMidEntries = new Array(nextMidLen);
     const reuseCount = Math.min(prevMidLen, nextMidLen);
 
@@ -731,29 +962,37 @@
     for (let k = 0; k < reuseCount; k++) {
       const prevEntry = prevEntries[diff.prevMidStart + k];
       const nextIdx = diff.nextMidStart + k;
-      const res = renderSectionHtml(nextSections[nextIdx], mdInstance, baseDir, st.htmlCache);
+      const res = renderSectionHtml(nextSections[nextIdx], mdInstance, baseDir, st.htmlCache, globalCtx);
       if (!res.hit) renderedSections++;
+      const hasHeading = htmlHasHeading(res.html);
+      if (prevEntry.hasHeading || hasHeading) headingsChanged = true;
       prevEntry.el.innerHTML = res.html;
-      updatedMidEntries[k] = { key: nextKeys[nextIdx], el: prevEntry.el };
+      updatedMidEntries[k] = { key: nextKeys[nextIdx], el: prevEntry.el, hasHeading: hasHeading, footnoteIds: res.footnoteIds };
       dirtyElements.push(prevEntry.el);
+      dirtySet.add(prevEntry.el);
     }
 
-    // 2. Insert any additional new sections before the suffix anchor (or before .preview-large-notice)
+    // 2. Insert any additional new sections before the suffix anchor (or before footnote tail / .preview-large-notice)
     if (nextMidLen > prevMidLen) {
       const anchor = diff.prevMidEnd < prevEntries.length
         ? prevEntries[diff.prevMidEnd].el
-        : findNoticeElement(container);
+        : (st.footnoteTailEl && st.footnoteTailEl.parentNode === container
+          ? st.footnoteTailEl
+          : findNoticeElement(container));
       const frag = doc.createDocumentFragment();
       for (let k = reuseCount; k < nextMidLen; k++) {
         const nextIdx = diff.nextMidStart + k;
-        const res = renderSectionHtml(nextSections[nextIdx], mdInstance, baseDir, st.htmlCache);
+        const res = renderSectionHtml(nextSections[nextIdx], mdInstance, baseDir, st.htmlCache, globalCtx);
         if (!res.hit) renderedSections++;
+        const hasHeading = htmlHasHeading(res.html);
+        if (hasHeading) headingsChanged = true;
         const el = doc.createElement('div');
         el.className = 'md-section';
         el.innerHTML = res.html;
         frag.appendChild(el);
-        updatedMidEntries[k] = { key: nextKeys[nextIdx], el: el };
+        updatedMidEntries[k] = { key: nextKeys[nextIdx], el: el, hasHeading: hasHeading, footnoteIds: res.footnoteIds };
         dirtyElements.push(el);
+        dirtySet.add(el);
       }
       if (anchor && anchor.parentNode === container) {
         container.insertBefore(frag, anchor);
@@ -765,7 +1004,9 @@
     // 3. Remove any surplus old sections
     if (prevMidLen > nextMidLen) {
       for (let k = reuseCount; k < prevMidLen; k++) {
-        const oldEl = prevEntries[diff.prevMidStart + k].el;
+        const oldEntry = prevEntries[diff.prevMidStart + k];
+        if (oldEntry && oldEntry.hasHeading) headingsChanged = true;
+        const oldEl = oldEntry && oldEntry.el;
         if (oldEl && oldEl.parentNode === container) {
           container.removeChild(oldEl);
         }
@@ -776,6 +1017,46 @@
       .slice(0, diff.prefix)
       .concat(updatedMidEntries, prevEntries.slice(diff.prevMidEnd));
 
+    let dirtySectionCount = dirtyElements.length;
+
+    // 4. If footnote definitions exist, verify document-wide footnote reference order.
+    //    If references were added, removed, or reordered, re-render affected sections and update the tail.
+    if (st.footnoteDefs && st.footnoteDefs.size > 0) {
+      const nextFootnoteOrder = computeDocumentFootnoteOrder(nextEntries);
+      if (!arraysEqual(st.footnoteOrder, nextFootnoteOrder)) {
+        const renumberCtx = {
+          globalSignature: split.globalSignature,
+          parsedReferences: st.parsedReferences,
+          footnoteDefs: st.footnoteDefs,
+          footnoteOrder: nextFootnoteOrder,
+          footnoteOrderKey: nextFootnoteOrder.length > 0 ? nextFootnoteOrder.join('\x1f') : '',
+          sharedFnState: null
+        };
+        for (let i = 0; i < nextEntries.length; i++) {
+          const entry = nextEntries[i];
+          if (!entry.footnoteIds || entry.footnoteIds.length === 0) continue;
+          const res = renderSectionHtml(nextSections[i], mdInstance, baseDir, st.htmlCache, renumberCtx);
+          if (!res.hit) renderedSections++;
+          const hasHeading = htmlHasHeading(res.html);
+          if (entry.hasHeading || hasHeading) headingsChanged = true;
+          entry.el.innerHTML = res.html;
+          entry.hasHeading = hasHeading;
+          entry.footnoteIds = res.footnoteIds;
+          if (!dirtySet.has(entry.el)) {
+            dirtyElements.push(entry.el);
+            dirtySet.add(entry.el);
+            dirtySectionCount++;
+          }
+        }
+        const tailEl = updateFootnoteTailElement(container, st, doc, nextFootnoteOrder, mdInstance, baseDir);
+        if (tailEl && !dirtySet.has(tailEl)) {
+          dirtyElements.push(tailEl);
+          dirtySet.add(tailEl);
+        }
+        st.footnoteOrder = nextFootnoteOrder;
+      }
+    }
+
     st.entries = nextEntries;
 
     return {
@@ -783,8 +1064,9 @@
       dirtyElements: dirtyElements,
       totalSections: nextSections.length,
       renderedSections: renderedSections,
-      reusedSections: nextSections.length - dirtyElements.length,
-      fullFallback: false
+      reusedSections: Math.max(0, nextSections.length - dirtySectionCount),
+      fullFallback: false,
+      headingsChanged: headingsChanged
     };
   }
 

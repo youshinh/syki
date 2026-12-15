@@ -263,6 +263,9 @@
           num = fnState.order.length;
           fnState.indexById.set(id, num);
         }
+        if (Array.isArray(fnState.usedIds)) {
+          fnState.usedIds.push(id);
+        }
         const token = state.push('footnote_ref', '', 0);
         token.meta = { id: id, num: num };
         token.content = '[' + num + ']';
@@ -274,7 +277,7 @@
     // Core rule: append rendered footnotes section after inline parsing completes
     md.core.ruler.after('inline', 'footnote_tail', function (state) {
       const fnState = state.env && state.env.__sykiFootnotes;
-      if (!fnState || fnState.order.length === 0) return;
+      if (!fnState || fnState.order.length === 0 || fnState.suppressTail) return;
       const token = new state.Token('footnote_section', 'section', 0);
       token.block = true;
       token.meta = { footnotes: fnState.order };
