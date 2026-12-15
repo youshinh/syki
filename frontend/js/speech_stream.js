@@ -7,15 +7,8 @@
   const DEFAULT_STREAM_BUFFER_SIZE = VALID_STREAM_BUFFERS.includes(__perfVoice.streamBufferSize)
     ? __perfVoice.streamBufferSize
     : 1024;
-
-  function floatTo16BitPCM(input) {
-    const output = new Int16Array(input.length);
-    for (let i = 0; i < input.length; i++) {
-      const s = Math.max(-1, Math.min(1, input[i]));
-      output[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-    }
-    return output;
-  }
+  const WORKLET_MODULE_URL = 'js/speech_stream_worklet.js';
+  const WORKLET_PROCESSOR_NAME = 'speech-stream-processor';
 
   function base64EncodePCM(pcm16) {
     const bytes = new Uint8Array(pcm16.buffer, pcm16.byteOffset, pcm16.byteLength);
@@ -38,7 +31,7 @@
     let ws = null;
     let audioCtx = null;
     let sourceNode = null;
-    let processorNode = null;
+    let workletNode = null;
     let active = true;
     let capturing = true;
     let closeTimer = null;
@@ -46,10 +39,14 @@
 
     function cleanupAudio() {
       capturing = false;
-      if (processorNode) {
-        try { processorNode.onaudioprocess = null; } catch (e) {}
-        try { processorNode.disconnect(); } catch (e) {}
-        processorNode = null;
+      if (workletNode) {
+        try {
+          if (workletNode.port) {
+            workletNode.port.onmessage = null;
+          }
+        } catch (e) {}
+        try { workletNode.disconnect(); } catch (e) {}
+        workletNode = null;
       }
       if (sourceNode) {
         try { sourceNode.disconnect(); } catch (e) {}
@@ -80,33 +77,82 @@
         try { ws.close(); } catch (e) {}
         return;
       }
-      // Initialize audio context and processor
-      const AudioContextClass = global.AudioContext || global.webkitAudioContext;
+      // Initialize audio context and AudioWorkletNode
+      const AudioContextClass = global.AudioContext;
+      const AudioWorkletNodeClass = global.AudioWorkletNode;
       if (!AudioContextClass) {
         onError(new Error('AudioContext not supported'));
         return;
       }
+      if (!AudioWorkletNodeClass) {
+        onError(new Error('AudioWorkletNode not supported'));
+        return;
+      }
 
-      audioCtx = new AudioContextClass({ sampleRate: 16000 });
-      sourceNode = audioCtx.createMediaStreamSource(stream);
+      let localAudioCtx;
+      try {
+        localAudioCtx = new AudioContextClass({ sampleRate: 16000 });
+      } catch (err) {
+        cleanupAudio();
+        onError(err);
+        return;
+      }
+      audioCtx = localAudioCtx;
+
+      if (!localAudioCtx.audioWorklet || typeof localAudioCtx.audioWorklet.addModule !== 'function') {
+        cleanupAudio();
+        onError(new Error('AudioWorklet not supported'));
+        return;
+      }
+
       const bufSize = VALID_STREAM_BUFFERS.includes(opts.bufferSize)
         ? opts.bufferSize
         : DEFAULT_STREAM_BUFFER_SIZE;
-      processorNode = audioCtx.createScriptProcessor(bufSize, 1, 1);
 
-      processorNode.onaudioprocess = function (e) {
-        if (!capturing || !ws || ws.readyState !== WebSocket.OPEN) return;
-        const channelData = e.inputBuffer.getChannelData(0);
-        const pcm16 = floatTo16BitPCM(channelData);
-        const b64 = base64EncodePCM(pcm16);
-        ws.send(JSON.stringify({
-          type: 'input_audio_buffer.append',
-          audio: b64
-        }));
-      };
+      Promise.resolve()
+        .then(function () {
+          return localAudioCtx.audioWorklet.addModule(WORKLET_MODULE_URL);
+        })
+        .then(function () {
+          if (!active || !capturing || !ws || ws.readyState !== WebSocket.OPEN || audioCtx !== localAudioCtx) {
+            if (audioCtx === localAudioCtx) {
+              cleanupAudio();
+            } else {
+              try { localAudioCtx.close(); } catch (e) {}
+            }
+            return;
+          }
 
-      sourceNode.connect(processorNode);
-      processorNode.connect(audioCtx.destination);
+          sourceNode = localAudioCtx.createMediaStreamSource(stream);
+          workletNode = new AudioWorkletNodeClass(localAudioCtx, WORKLET_PROCESSOR_NAME, {
+            numberOfInputs: 1,
+            numberOfOutputs: 1,
+            channelCount: 1,
+            processorOptions: { bufferSize: bufSize }
+          });
+
+          workletNode.port.onmessage = function (e) {
+            if (!active || !capturing || !ws || ws.readyState !== WebSocket.OPEN) return;
+            if (!e || !e.data) return;
+            const pcm16 = e.data instanceof Int16Array ? e.data : new Int16Array(e.data);
+            if (pcm16.length === 0) return;
+            const b64 = base64EncodePCM(pcm16);
+            ws.send(JSON.stringify({
+              type: 'input_audio_buffer.append',
+              audio: b64
+            }));
+          };
+
+          sourceNode.connect(workletNode);
+          if (localAudioCtx.destination) {
+            workletNode.connect(localAudioCtx.destination);
+          }
+        })
+        .catch(function (err) {
+          const shouldReport = active && capturing;
+          cleanupAudio();
+          if (shouldReport) onError(err);
+        });
     };
 
     ws.onmessage = function (ev) {

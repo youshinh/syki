@@ -895,7 +895,7 @@
 
   function setupSilenceDetection(stream, cfg) {
     try {
-      const Ctx = global.AudioContext || global.webkitAudioContext;
+      const Ctx = global.AudioContext;
       if (!Ctx) return;
       audioCtx = new Ctx();
       const source = audioCtx.createMediaStreamSource(stream);
