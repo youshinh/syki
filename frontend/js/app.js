@@ -25961,9 +25961,43 @@ OUTPUT FORMAT:
     return ok;
   }
 
+  function formatPluginErrorDetail(err) {
+    if (!err) return '';
+    if (typeof err === 'string') return err.trim();
+    if (typeof err.message === 'string' && err.message.trim()) return err.message.trim();
+    try {
+      return String(err).trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function setPluginCardFeedback(feedbackEl, kind, message) {
+    if (!feedbackEl) return;
+    const text = message ? String(message) : '';
+    if (!text) {
+      feedbackEl.className = 'plugin-card-feedback hidden';
+      feedbackEl.removeAttribute('role');
+      feedbackEl.removeAttribute('aria-live');
+      feedbackEl.textContent = '';
+      return;
+    }
+    if (kind === 'error') {
+      feedbackEl.className = 'plugin-card-feedback is-error';
+      feedbackEl.setAttribute('role', 'alert');
+      feedbackEl.setAttribute('aria-live', 'assertive');
+    } else {
+      feedbackEl.className = 'plugin-card-feedback is-status';
+      feedbackEl.setAttribute('role', 'status');
+      feedbackEl.setAttribute('aria-live', 'polite');
+    }
+    feedbackEl.textContent = text;
+  }
+
   async function refreshPluginsHub() {
     const listEl = document.getElementById('plugins-list');
     const emptyEl = document.getElementById('plugins-empty-state');
+    const errorEl = document.getElementById('plugins-hub-error');
     const countEl = document.getElementById('plugins-count-badge');
     if (!listEl || !emptyEl) return;
 
@@ -25971,6 +26005,7 @@ OUTPUT FORMAT:
     const hasPreloadPlugins = preloadExt && !preloadExt.safeMode && Array.isArray(preloadExt.plugins) && preloadExt.plugins.length > 0;
     let statuses = [];
     let settingsByPlugin = new Map();
+    let loadError = null;
 
     if (pluginPlatformState || hasPreloadPlugins) {
       try {
@@ -25983,8 +26018,34 @@ OUTPUT FORMAT:
           }
         }
       } catch (err) {
+        loadError = err;
         console.warn('refreshPluginsHub failed:', err);
       }
+    }
+
+    if (loadError) {
+      if (countEl) countEl.textContent = '';
+      emptyEl.classList.add('hidden');
+      listEl.innerHTML = '';
+      const detail = formatPluginErrorDetail(loadError) || t('pluginActionErrorGenericDetail');
+      const errorMsg = t('pluginsHubLoadError', { detail });
+      if (errorEl) {
+        errorEl.setAttribute('role', 'alert');
+        errorEl.textContent = errorMsg;
+        errorEl.classList.remove('hidden');
+      } else {
+        const fallbackErr = document.createElement('div');
+        fallbackErr.className = 'plugins-hub-error';
+        fallbackErr.setAttribute('role', 'alert');
+        fallbackErr.textContent = errorMsg;
+        listEl.appendChild(fallbackErr);
+      }
+      return;
+    }
+
+    if (errorEl) {
+      errorEl.textContent = '';
+      errorEl.classList.add('hidden');
     }
 
     updatePluginStatusPill(statuses);
@@ -26011,6 +26072,10 @@ OUTPUT FORMAT:
       card.className = 'plugin-card ' + badge.cls;
       card.dataset.pluginId = rec.id;
       card.dataset.pluginStatus = rec.status;
+
+      const feedbackEl = document.createElement('div');
+      feedbackEl.className = 'plugin-card-feedback hidden';
+      feedbackEl.dataset.pluginFeedback = 'true';
 
       const header = document.createElement('div');
       header.className = 'plugin-card-header';
@@ -26077,9 +26142,23 @@ OUTPUT FORMAT:
         dismissBtn.className = 'btn-secondary';
         dismissBtn.dataset.pluginAction = 'dismiss';
         dismissBtn.textContent = t('pluginBtnDismiss');
+
+        const markCardDismissed = () => {
+          card.classList.add('is-dismissed');
+          card.dataset.pluginDismissed = 'true';
+          dismissBtn.disabled = true;
+          dismissBtn.textContent = t('pluginBtnDismissed');
+          setPluginCardFeedback(feedbackEl, 'status', t('pluginNoticeDismissed'));
+        };
+
+        if (dismissedPluginNotices.has(rec.id)) {
+          markCardDismissed();
+        }
+
         dismissBtn.addEventListener('click', () => {
           dismissedPluginNotices.add(rec.id);
           updatePluginStatusPill();
+          markCardDismissed();
         });
 
         const allowBtn = document.createElement('button');
@@ -26089,10 +26168,13 @@ OUTPUT FORMAT:
         allowBtn.textContent = t('pluginBtnAllow');
         allowBtn.addEventListener('click', async () => {
           allowBtn.disabled = true;
+          setPluginCardFeedback(feedbackEl, '', '');
           try {
             await approveAndReloadPlugin(rec.id, rec.sha256, rec.requestedPermissions);
           } catch (err) {
             allowBtn.disabled = false;
+            const detail = formatPluginErrorDetail(err) || t('pluginActionErrorGenericDetail');
+            setPluginCardFeedback(feedbackEl, 'error', t('pluginActionErrorApprove', { detail }));
             console.warn('approveAndReloadPlugin failed:', err);
           }
         });
@@ -26184,8 +26266,22 @@ OUTPUT FORMAT:
         devInput.dataset.pluginAction = 'dev-mode';
         devInput.addEventListener('change', async () => {
           const desired = Boolean(devInput.checked);
-          const ok = await setPluginDevModeFlag(rec.id, desired);
-          if (!ok) devInput.checked = !desired;
+          devInput.disabled = true;
+          setPluginCardFeedback(feedbackEl, '', '');
+          try {
+            const ok = await setPluginDevModeFlag(rec.id, desired);
+            if (!ok) {
+              devInput.checked = !desired;
+              setPluginCardFeedback(feedbackEl, 'error', t('pluginActionErrorDevMode', { detail: t('pluginActionErrorGenericDetail') }));
+            }
+          } catch (err) {
+            devInput.checked = !desired;
+            const detail = formatPluginErrorDetail(err) || t('pluginActionErrorGenericDetail');
+            setPluginCardFeedback(feedbackEl, 'error', t('pluginActionErrorDevMode', { detail }));
+            console.warn('setPluginDevModeFlag failed:', err);
+          } finally {
+            devInput.disabled = false;
+          }
         });
         const devText = document.createElement('span');
         devText.textContent = t('pluginDevMode');
@@ -26200,10 +26296,13 @@ OUTPUT FORMAT:
         revokeBtn.textContent = t('pluginBtnRevoke');
         revokeBtn.addEventListener('click', async () => {
           revokeBtn.disabled = true;
+          setPluginCardFeedback(feedbackEl, '', '');
           try {
             await revokeAndUnloadPlugin(rec.id);
           } catch (err) {
             revokeBtn.disabled = false;
+            const detail = formatPluginErrorDetail(err) || t('pluginActionErrorGenericDetail');
+            setPluginCardFeedback(feedbackEl, 'error', t('pluginActionErrorRevoke', { detail }));
             console.warn('revokeAndUnloadPlugin failed:', err);
           }
         });
@@ -26228,10 +26327,13 @@ OUTPUT FORMAT:
         resetBtn.textContent = t('pluginBtnResetReload');
         resetBtn.addEventListener('click', async () => {
           resetBtn.disabled = true;
+          setPluginCardFeedback(feedbackEl, '', '');
           try {
             await resetAndReloadPlugin(rec.id);
           } catch (err) {
             resetBtn.disabled = false;
+            const detail = formatPluginErrorDetail(err) || t('pluginActionErrorGenericDetail');
+            setPluginCardFeedback(feedbackEl, 'error', t('pluginActionErrorReset', { detail }));
             console.warn('resetAndReloadPlugin failed:', err);
           }
         });
@@ -26267,6 +26369,7 @@ OUTPUT FORMAT:
           reloadBtn.textContent = t('pluginBtnReload');
           reloadBtn.addEventListener('click', async () => {
             reloadBtn.disabled = true;
+            setPluginCardFeedback(feedbackEl, '', '');
             try {
               const { platform } = await ensurePluginPlatform();
               await platform.pluginManager.reload(rec.id, Date.now());
@@ -26274,6 +26377,8 @@ OUTPUT FORMAT:
               await refreshPluginsHub();
             } catch (err) {
               reloadBtn.disabled = false;
+              const detail = formatPluginErrorDetail(err) || t('pluginActionErrorGenericDetail');
+              setPluginCardFeedback(feedbackEl, 'error', t('pluginActionErrorReload', { detail }));
               console.warn('plugin reload failed:', err);
             }
           });
@@ -26282,6 +26387,7 @@ OUTPUT FORMAT:
         }
       }
 
+      card.appendChild(feedbackEl);
       listEl.appendChild(card);
     }
   }

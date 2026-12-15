@@ -300,10 +300,11 @@
       };
     }
 
-    function registerSettings(spec) {
+    function registerSettings(spec, maybeSchema) {
       if (disposed) return { dispose() {} };
+      const resolvedSpec = (typeof spec === 'string' && arguments.length >= 2) ? maybeSchema : spec;
       const handleId = nextId('settings');
-      send({ type: 'registerSettings', handleId, spec: sanitizeForClone(spec, 0) });
+      send({ type: 'registerSettings', handleId, spec: sanitizeForClone(resolvedSpec, 0) });
       return {
         dispose() {
           send({ type: 'disposeHandle', handleId });
