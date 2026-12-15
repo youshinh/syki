@@ -582,6 +582,138 @@ function createSplitHarness(opts = {}) {
     ]);
   }
 
+  // 10. SykiBridge.notifyEdited and SykiBridge.getNoteDirForEditor target the editor's tab/folder, not activePane
+  {
+    const bridgeStart = APP_SRC.indexOf('  window.SykiBridge = {');
+    const bridgeEnd = APP_SRC.indexOf('\n  // Expose test and screenshot automation helpers safely', bridgeStart);
+    assert.ok(bridgeStart !== -1 && bridgeEnd !== -1, 'failed to locate window.SykiBridge block in app.js');
+    const bridgeBlock = APP_SRC.slice(bridgeStart, bridgeEnd);
+
+    const bridgeSources = [
+      'function getTab(',
+      'function getActiveEditor(',
+      'function getActiveTab(',
+      'function dirOfPath(',
+      'function getTabIdForEditor(',
+      'async function getNoteDir(',
+      'function onEditorInput('
+    ].map((sig) => extractFunctionSource(APP_SRC, sig)).join('\n\n');
+
+    const tabA = {
+      id: 'tab-a',
+      title: 'Note A',
+      path: 'C:\\notes\\alpha\\note-a.md',
+      content: 'Primary Note A',
+      isDirty: false
+    };
+    const tabB = {
+      id: 'tab-b',
+      title: 'Note B',
+      path: 'C:\\notes\\beta\\note-b.md',
+      content: 'Secondary Note B',
+      isDirty: false
+    };
+    const editorEl = makeEditor(tabA.content);
+    const editorSecondary = makeEditor(tabB.content);
+    const autoSavedTabs = [];
+    const patchedTabs = [];
+    const lineNumUpdates = [];
+
+    const ctx = vm.createContext({
+      window: {},
+      tabs: [tabA, tabB],
+      isSplitMode: true,
+      activePane: 'primary',
+      secondaryViewMode: 'editor',
+      activeTabId: tabA.id,
+      secondaryTabId: tabB.id,
+      isPreviewMode: false,
+      workspaceRootPath: 'C:\\workspace',
+      editorEl,
+      editorSecondary,
+      config: {},
+      insertTextWithUndo() {},
+      applyAnchorReplacement() {},
+      t: (k) => k,
+      showMessage() {},
+      openInlinePromptBar() {},
+      startLlmTask() {},
+      cancelLlmTask() {},
+      isLlmConfigured: () => false,
+      getTabText: () => '',
+      editorForTab: () => null,
+      openSettings() {},
+      showVoiceBanner() {},
+      hideVoiceBanner() {},
+      recordAutoHistory() {},
+      patchTabItem(id) { patchedTabs.push(id); },
+      deriveTitleFromContent: () => '',
+      syncSecondaryTitle() {},
+      updateHeaderTitle() {},
+      mirrorEditorText(dst, src) { dst.value = src.value; },
+      scheduleUpdateLineNumbers() { lineNumUpdates.push('primary'); },
+      scheduleUpdateSecondaryLineNumbers() { lineNumUpdates.push('secondary'); },
+      scheduleUpdateStatusBar() {},
+      triggerAmbientContextDebounced() {},
+      armAutoSave(tab) { autoSavedTabs.push(tab ? tab.id : null); },
+      saveSessionDebounced() {},
+      debouncedLivePreview() {},
+      syncCodeBlockIMEMode() {},
+      scheduleMemoryTrim() {},
+      console
+    });
+    vm.runInContext(`${bridgeSources}\n\n${bridgeBlock}`, ctx);
+
+    const bridge = ctx.window.SykiBridge;
+    assert.equal(typeof bridge.getNoteDirForEditor, 'function', 'SykiBridge must expose getNoteDirForEditor');
+
+    // Primary pane is focused, but drop/edit lands in unfocused secondary pane
+    editorSecondary.value = 'Secondary Note B\n![pic](./assets/b.png)\n';
+    bridge.notifyEdited(editorSecondary);
+
+    assert.equal(tabA.content, 'Primary Note A', 'active primary tab content must not be overwritten');
+    assert.equal(tabA.isDirty, false, 'active primary tab must remain clean');
+    assert.equal(tabB.content, editorSecondary.value, 'unfocused secondary tab must receive dropped edit');
+    assert.equal(tabB.isDirty, true, 'unfocused secondary tab must be marked dirty');
+    assert.deepEqual(patchedTabs, ['tab-b']);
+    assert.deepEqual(autoSavedTabs, ['tab-b']);
+    assert.deepEqual(lineNumUpdates, ['secondary']);
+
+    // getNoteDirForEditor resolves secondary folder even while primary pane is active
+    assert.equal(await bridge.getNoteDir(), 'C:\\notes\\alpha');
+    assert.equal(await bridge.getNoteDirForEditor(editorSecondary), 'C:\\notes\\beta');
+    assert.equal(await bridge.getNoteDirForEditor(editorEl), 'C:\\notes\\alpha');
+
+    // Reverse direction: secondary pane is focused, edit lands in unfocused primary pane
+    ctx.activePane = 'secondary';
+    editorEl.value = 'Primary Note A\n[doc](./assets/a.pdf)\n';
+    bridge.notifyEdited(editorEl);
+
+    assert.equal(tabA.content, editorEl.value, 'unfocused primary tab must receive dropped edit');
+    assert.equal(tabA.isDirty, true);
+    assert.equal(tabB.content, editorSecondary.value, 'active secondary tab must remain unchanged');
+    assert.deepEqual(autoSavedTabs, ['tab-b', 'tab-a']);
+    assert.equal(await bridge.getNoteDir(), 'C:\\notes\\beta');
+    assert.equal(await bridge.getNoteDirForEditor(editorEl), 'C:\\notes\\alpha');
+
+    // Missing/closed tab edge cases: notifyEdited exits safely; getNoteDirForEditor falls back to getNoteDir()
+    ctx.activePane = 'primary';
+    ctx.secondaryTabId = 'closed-tab-id';
+    const prevPrimaryContent = tabA.content;
+    const prevAutoSaveCount = autoSavedTabs.length;
+    editorSecondary.value = 'Stale secondary text';
+    bridge.notifyEdited(editorSecondary);
+    bridge.notifyEdited(null);
+
+    assert.equal(tabA.content, prevPrimaryContent, 'missing secondary tab must not overwrite active primary tab');
+    assert.equal(autoSavedTabs.length, prevAutoSaveCount, 'missing tab must not arm auto-save');
+    assert.equal(
+      await bridge.getNoteDirForEditor(editorSecondary),
+      'C:\\notes\\alpha',
+      'missing tab in getNoteDirForEditor must fall back to getNoteDir()'
+    );
+  }
+
   console.log('All split-pane targeting regression tests passed.');
 })().catch((err) => {
   console.error(err);

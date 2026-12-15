@@ -694,8 +694,218 @@ const FA = require('./file_anchor.js');
       assert.ok(dropToasts[1].includes('script.ps1'), 'toast should mention rejected file name');
       assert.deepStrictEqual(insertedChunks, ['[report.pdf](./assets/report.pdf)\n']);
       assert.strictEqual(notifyCalls.length, 1);
+
+      // ---- handleDrop per-editor folder targeting & fallback ------------------------------------
+      const importDirs = [];
+      const insertedEditors = [];
+      const notifiedEditors = [];
+      const primaryEditor = { value: '', parentElement: null };
+      const secondaryEditor = { value: '', parentElement: null };
+      global.backend = {
+        importAssetFile: async (dir, name) => {
+          importDirs.push(dir);
+          return { relPath: './assets/' + name, fileUrl: 'file:///C:/notes/assets/' + name };
+        }
+      };
+      global.SykiBridge = {
+        getNoteDir: async () => 'C:\\notes\\primary',
+        getNoteDirForEditor: async (ed) => (ed === secondaryEditor ? 'C:\\notes\\secondary' : 'C:\\notes\\primary'),
+        showMessage: () => {},
+        insertTextWithUndo: (_text, ed) => { insertedEditors.push(ed); },
+        notifyEdited: (ed) => { notifiedEditors.push(ed); }
+      };
+
+      const splitDropOk = await global.FileAnchor.handleDrop({
+        preventDefault() {},
+        dataTransfer: { types: ['Files'], files: [{ name: 'chart.png', size: 16, content: 'PNG' }] }
+      }, secondaryEditor);
+      assert.strictEqual(splitDropOk, true);
+      assert.deepStrictEqual(importDirs, ['C:\\notes\\secondary'], 'handleDrop must import into target editor folder');
+      assert.strictEqual(insertedEditors[0], secondaryEditor, 'handleDrop must insert into target editor');
+      assert.strictEqual(notifiedEditors[0], secondaryEditor, 'handleDrop must notify target editor');
+
+      // Legacy bridge without getNoteDirForEditor falls back to getNoteDir()
+      global.SykiBridge = {
+        getNoteDir: async () => 'C:\\notes\\legacy-active',
+        showMessage: () => {},
+        insertTextWithUndo: () => {},
+        notifyEdited: () => {}
+      };
+      await global.FileAnchor.handleDrop({
+        preventDefault() {},
+        dataTransfer: { types: ['Files'], files: [{ name: 'doc.pdf', size: 16, content: 'PDF' }] }
+      }, primaryEditor);
+      assert.deepStrictEqual(
+        importDirs,
+        ['C:\\notes\\secondary', 'C:\\notes\\legacy-active'],
+        'handleDrop must fall back to bridge.getNoteDir() when getNoteDirForEditor is absent'
+      );
     } finally {
       global.FileReader = prevFileReader;
+    }
+
+    // ---- checkHover & checkHoverLegacy per-editor folder targeting & fallback -------------------
+    {
+      const prevCreateEl = global.document.createElement;
+      const prevCreateFrag = global.document.createDocumentFragment;
+      const prevCreateText = global.document.createTextNode;
+      const prevBodyAppend = global.document.body.appendChild;
+      const prevGetCS = global.getComputedStyle;
+      const prevGetCharCoords = global.getCharPixelCoords;
+      const prevLineGutter = global.LineGutter;
+
+      function makeHoverNode(tag) {
+        return {
+          tagName: String(tag || '').toUpperCase(),
+          className: '',
+          style: {},
+          children: [],
+          attributes: {},
+          offsetTop: 0,
+          offsetHeight: 20,
+          setAttribute(k, v) { this.attributes[k] = v; },
+          appendChild(child) {
+            if (child && child.isFragment) {
+              for (const c of child.children) this.children.push(c);
+            } else {
+              this.children.push(child);
+            }
+            return child;
+          },
+          insertBefore(node) { this.children.unshift(node); return node; },
+          querySelector(sel) {
+            if (sel === 'img') return this.children.find((c) => c.tagName === 'IMG') || null;
+            if (sel === '.fanchor-hint') return this.children.find((c) => c.className === 'fanchor-hint') || null;
+            return null;
+          },
+          getClientRects() { return this._rects || []; },
+          get textContent() { return this._text || ''; },
+          set textContent(v) { this._text = v; if (v === '') this.children = []; }
+        };
+      }
+
+      let capturedTooltip = null;
+      global.document.createElement = (tag) => makeHoverNode(tag);
+      global.document.createDocumentFragment = () => ({
+        isFragment: true,
+        children: [],
+        appendChild(c) { this.children.push(c); return c; }
+      });
+      global.document.createTextNode = (text) => ({ nodeType: 3, textContent: text });
+      global.document.body.appendChild = (el) => {
+        if (el && el.className === 'fanchor-tooltip') capturedTooltip = el;
+        return el;
+      };
+      global.getComputedStyle = () => ({
+        fontFamily: 'monospace',
+        fontSize: '14px',
+        fontWeight: '400',
+        lineHeight: '20px',
+        letterSpacing: '0px',
+        tabSize: '4',
+        paddingTop: '0px',
+        paddingRight: '0px',
+        paddingBottom: '0px',
+        paddingLeft: '0px',
+        borderTopWidth: '0px',
+        borderRightWidth: '0px',
+        borderBottomWidth: '0px',
+        borderLeftWidth: '0px',
+        whiteSpace: 'pre-wrap',
+        wordBreak: 'normal',
+        overflowWrap: 'break-word',
+        boxSizing: 'border-box',
+        position: 'relative'
+      });
+      global.LineGutter = { rowsFor: () => null };
+
+      try {
+        // 1. checkHover (mark-layer path) uses bridge.getNoteDirForEditor(editor)
+        const parent = makeHoverNode('div');
+        const hoverSecondaryEditor = {
+          value: '![pic](./assets/sec.png)',
+          scrollTop: 0,
+          scrollLeft: 0,
+          clientHeight: 200,
+          clientWidth: 400,
+          offsetWidth: 400,
+          scrollHeight: 200,
+          parentElement: parent,
+          getBoundingClientRect: () => ({ left: 0, top: 0, right: 400, bottom: 200 })
+        };
+        parent.appendChild(hoverSecondaryEditor);
+        FA.updateMarks(hoverSecondaryEditor, false);
+        const layerEl = parent.children[0];
+        const inner = layerEl && layerEl.children[0];
+        const spanNodes = inner ? inner.children.filter((c) => c.tagName === 'SPAN') : [];
+        assert.strictEqual(spanNodes.length, 1, 'mark layer must contain the local image span');
+        spanNodes[0]._rects = [{ left: 0, top: 0, right: 120, bottom: 20 }];
+
+        global.SykiBridge = {
+          getNoteDir: async () => 'C:\\notes\\primary',
+          getNoteDirForEditor: async (ed) => (ed === hoverSecondaryEditor ? 'C:\\notes\\secondary' : 'C:\\notes\\primary')
+        };
+        await FA.checkHover(hoverSecondaryEditor, 10, 10);
+        assert.ok(capturedTooltip, 'checkHover must create and show tooltip');
+        const imgEl = capturedTooltip.querySelector('img');
+        assert.strictEqual(
+          imgEl.src,
+          FA.resolveLocalImageSrc('./assets/sec.png', 'C:\\notes\\secondary'),
+          'checkHover must resolve local image against target editor folder'
+        );
+
+        // Fallback when getNoteDirForEditor is absent
+        global.SykiBridge = {
+          getNoteDir: async () => 'C:\\notes\\fallback-dir'
+        };
+        await FA.checkHover(hoverSecondaryEditor, 10, 10);
+        assert.strictEqual(
+          imgEl.src,
+          FA.resolveLocalImageSrc('./assets/sec.png', 'C:\\notes\\fallback-dir'),
+          'checkHover must fall back to bridge.getNoteDir() when getNoteDirForEditor is absent'
+        );
+
+        // 2. checkHoverLegacy (coordinate fallback path) uses bridge.getNoteDirForEditor(editor)
+        const legacySecondaryEditor = {
+          value: '![legacy](./assets/old.png)',
+          scrollTop: 0,
+          scrollLeft: 0,
+          clientHeight: 200,
+          getBoundingClientRect: () => ({ left: 0, top: 0, right: 400, bottom: 200 })
+        };
+        global.getCharPixelCoords = () => ({ left: 0, top: 0 });
+        global.SykiBridge = {
+          getNoteDir: async () => 'C:\\notes\\primary',
+          getNoteDirForEditor: async (ed) => (ed === legacySecondaryEditor ? 'C:\\notes\\secondary-legacy' : 'C:\\notes\\primary')
+        };
+        await FA.checkHoverLegacy(legacySecondaryEditor, 10, 10);
+        assert.strictEqual(
+          imgEl.src,
+          FA.resolveLocalImageSrc('./assets/old.png', 'C:\\notes\\secondary-legacy'),
+          'checkHoverLegacy must resolve local image against target editor folder'
+        );
+
+        // Fallback when getNoteDirForEditor is absent
+        global.SykiBridge = {
+          getNoteDir: async () => 'C:\\notes\\legacy-fallback'
+        };
+        await FA.checkHoverLegacy(legacySecondaryEditor, 10, 10);
+        assert.strictEqual(
+          imgEl.src,
+          FA.resolveLocalImageSrc('./assets/old.png', 'C:\\notes\\legacy-fallback'),
+          'checkHoverLegacy must fall back to bridge.getNoteDir() when getNoteDirForEditor is absent'
+        );
+      } finally {
+        global.document.createElement = prevCreateEl;
+        global.document.createDocumentFragment = prevCreateFrag;
+        global.document.createTextNode = prevCreateText;
+        global.document.body.appendChild = prevBodyAppend;
+        global.getComputedStyle = prevGetCS;
+        if (prevGetCharCoords === undefined) delete global.getCharPixelCoords;
+        else global.getCharPixelCoords = prevGetCharCoords;
+        if (prevLineGutter === undefined) delete global.LineGutter;
+        else global.LineGutter = prevLineGutter;
+      }
     }
 
     assert.strictEqual(typeof global.FileAnchor.isUnsafeLocalPath, 'function', 'global.FileAnchor.isUnsafeLocalPath must be exposed');

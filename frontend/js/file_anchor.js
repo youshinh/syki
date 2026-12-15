@@ -688,7 +688,7 @@
       const withinY = localY >= coords.top && localY <= coords.top + lineHeight;
       const withinX = localX >= coords.left && localX <= coords.left + approxWidth;
       if (withinY && withinX) {
-        const noteDir = bridge.getNoteDir ? await bridge.getNoteDir() : '';
+        const noteDir = await noteDirOf(bridge, editor);
         const src = resolveLocalImageSrc(link.target, noteDir);
         if (src) showTooltip(clientX, clientY, src);
         else hideTooltip();
@@ -1123,7 +1123,7 @@
     const hint = tr(bridge, link.remote ? 'fanchorHintRemote' : 'fanchorHintLocal', { mod: modKey() });
     let src = '';
     if (link.isImage && !link.remote && bridge) {
-      const noteDir = bridge.getNoteDir ? await bridge.getNoteDir() : '';
+      const noteDir = await noteDirOf(bridge, editor);
       src = resolveLocalImageSrc(link.target, noteDir);
     }
     showTooltip(clientX, clientY, src, hint);
@@ -1294,7 +1294,7 @@
     const files = Array.from((event.dataTransfer && event.dataTransfer.files) || []);
     if (files.length === 0) return false;
 
-    const noteDir = bridge.getNoteDir ? await bridge.getNoteDir() : '';
+    const noteDir = await noteDirOf(bridge, editor);
     const lines = [];
     for (const file of files) {
       const line = await insertOneFile(file, noteDir, bridge);
@@ -1418,6 +1418,8 @@
       isUnsafeLocalPath: isUnsafeLocalPath,
       isBlockedExecutablePath: isBlockedExecutablePath,
       handleEditorClick: handleEditorClick,
+      checkHover: checkHover,
+      checkHoverLegacy: checkHoverLegacy,
       modKey: modKey
     };
   }
