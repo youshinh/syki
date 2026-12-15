@@ -276,6 +276,346 @@ console.log("Test 6: command and llm tasks list and cancel cleanly");
       TaskManager.clearHistory();
       console.log("PASS: Test 8");
 
+      // Test 9: Focus preservation across renderUI() polling ticks, fallback when a focused task
+      // finishes/cancels, and A11y.bindPopover lifecycle (focus entry, Escape/close restoration,
+      // and prior-opener restoration when #stat-tasks is hidden).
+      console.log("Test 9: Focus preservation across polling and A11y.bindPopover dialog lifecycle");
+      const fs = require('fs');
+      const path = require('path');
+      const vm = require('vm');
+      const a11ySrc = fs.readFileSync(path.join(__dirname, 'a11y.js'), 'utf8');
+      const tmSrc = fs.readFileSync(path.join(__dirname, 'task_manager.js'), 'utf8');
+
+      function createFocusHarness() {
+        const docListeners = new Map();
+        const byId = new Map();
+
+        function addMapListener(map, type, fn, capture) {
+          const key = `${type}:${capture ? 'c' : 'b'}`;
+          if (!map.has(key)) map.set(key, []);
+          map.get(key).push(fn);
+        }
+        function removeMapListener(map, type, fn, capture) {
+          const key = `${type}:${capture ? 'c' : 'b'}`;
+          if (!map.has(key)) return;
+          map.set(key, map.get(key).filter((f) => f !== fn));
+        }
+        function dispatchMap(map, type, event, capture) {
+          const key = `${type}:${capture ? 'c' : 'b'}`;
+          const list = (map.get(key) || []).slice();
+          for (const fn of list) {
+            fn(event);
+            if (event._stopped) break;
+          }
+        }
+
+        function makeEl(tag, id, classes, attrs) {
+          const listeners = new Map();
+          const attrMap = new Map(Object.entries(attrs || {}));
+          const classSet = new Set(classes || []);
+          const children = [];
+          let _disabled = false;
+          let _innerHTML = '';
+
+          const el = {
+            tagName: tag.toUpperCase(),
+            id: id || '',
+            parentNode: null,
+            children,
+            style: {},
+            textContent: '',
+            title: '',
+            isConnected: true,
+            get disabled() { return _disabled; },
+            set disabled(v) {
+              _disabled = !!v;
+              if (_disabled && doc.activeElement === el) {
+                doc.activeElement = doc.body;
+              }
+            },
+            classList: {
+              add: (c) => classSet.add(c),
+              remove: (c) => classSet.delete(c),
+              contains: (c) => classSet.has(c)
+            },
+            getAttribute: (k) => (attrMap.has(k) ? attrMap.get(k) : null),
+            setAttribute: (k, v) => { attrMap.set(k, String(v)); },
+            removeAttribute: (k) => { attrMap.delete(k); },
+            hasAttribute: (k) => attrMap.has(k),
+            getBoundingClientRect: () => (classSet.has('hidden') ? { width: 0, height: 0 } : { width: 60, height: 24 }),
+            checkVisibility: () => {
+              let cur = el;
+              while (cur) {
+                if (cur.classList && cur.classList.contains('hidden')) return false;
+                cur = cur.parentNode;
+              }
+              return true;
+            },
+            appendChild: (child) => {
+              child.parentNode = el;
+              children.push(child);
+              if (child.id) byId.set(child.id, child);
+              return child;
+            },
+            contains: (node) => {
+              let cur = node;
+              while (cur) {
+                if (cur === el) return true;
+                cur = cur.parentNode;
+              }
+              return false;
+            },
+            focus: () => {
+              if (_disabled || !el.checkVisibility()) return;
+              doc.activeElement = el;
+            },
+            addEventListener: (type, fn, capture) => addMapListener(listeners, type, fn, !!capture),
+            removeEventListener: (type, fn, capture) => removeMapListener(listeners, type, fn, !!capture),
+            dispatchEvent: (type, ev) => {
+              const e = Object.assign({
+                target: el,
+                preventDefault() { this.defaultPrevented = true; },
+                stopPropagation() { this._stopped = true; }
+              }, ev || {});
+              dispatchMap(listeners, type, e, true);
+              dispatchMap(listeners, type, e, false);
+              return e;
+            },
+            querySelectorAll: (sel) => {
+              const out = [];
+              const parts = sel.split(',').map((s) => s.trim()).filter(Boolean);
+              const matchesOne = (node, p) => {
+                if (p.includes(':not([disabled])') && node.disabled) return false;
+                const base = p.replace(/:not\(\[disabled\]\)/g, '').replace(/:not\(\[tabindex="-1"\]\)/g, '').trim();
+                if (base === 'button') return node.tagName === 'BUTTON';
+                if (base.startsWith('.')) return node.classList.contains(base.slice(1));
+                if (base === '[tabindex]') return node.hasAttribute('tabindex') && node.getAttribute('tabindex') !== '-1';
+                return false;
+              };
+              const walk = (n) => {
+                for (const c of n.children) {
+                  if (parts.some((p) => matchesOne(c, p))) out.push(c);
+                  walk(c);
+                }
+              };
+              walk(el);
+              return out;
+            },
+            querySelector: (sel) => el.querySelectorAll(sel)[0] || null,
+            get innerHTML() { return _innerHTML; },
+            set innerHTML(val) {
+              _innerHTML = String(val || '');
+              if (el.contains(doc.activeElement) && doc.activeElement !== el) {
+                doc.activeElement = doc.body;
+              }
+              children.forEach((c) => { c.isConnected = false; c.parentNode = null; });
+              children.length = 0;
+              // Parse rendered <button ...> elements so focus and click listeners work like a real DOM
+              const btnRe = /<button\b([^>]*)>([^<]*)<\/button>/g;
+              let m;
+              while ((m = btnRe.exec(_innerHTML)) !== null) {
+                const rawAttrs = m[1];
+                const attrsObj = {};
+                const attrRe = /([a-zA-Z0-9_-]+)="([^"]*)"/g;
+                let am;
+                while ((am = attrRe.exec(rawAttrs)) !== null) {
+                  attrsObj[am[1]] = am[2];
+                }
+                const cls = (attrsObj.class || '').split(/\s+/).filter(Boolean);
+                delete attrsObj.class;
+                const btn = makeEl('button', attrsObj.id || '', cls, attrsObj);
+                btn.textContent = m[2];
+                el.appendChild(btn);
+              }
+            }
+          };
+          if (id) byId.set(id, el);
+          return el;
+        }
+
+        const body = makeEl('body', 'body');
+        const doc = {
+          readyState: 'loading',
+          body,
+          documentElement: body,
+          activeElement: body,
+          hidden: false,
+          getElementById: (id) => byId.get(id) || null,
+          querySelectorAll: () => [],
+          addEventListener: (type, fn, capture) => addMapListener(docListeners, type, fn, !!capture),
+          removeEventListener: (type, fn, capture) => removeMapListener(docListeners, type, fn, !!capture),
+          dispatchDocEvent: (type, ev) => {
+            const e = Object.assign({
+              target: doc.activeElement,
+              preventDefault() { this.defaultPrevented = true; },
+              stopPropagation() { this._stopped = true; }
+            }, ev || {});
+            dispatchMap(docListeners, type, e, true);
+            if (!e._stopped) dispatchMap(docListeners, type, e, false);
+            return e;
+          }
+        };
+
+        const editorEl = makeEl('textarea', 'editor');
+        const statTasks = makeEl('button', 'stat-tasks', ['clickable-badge', 'hidden'], {
+          'aria-haspopup': 'dialog',
+          'aria-expanded': 'false',
+          'aria-controls': 'running-tasks-panel'
+        });
+        const statTasksCount = makeEl('span', 'stat-tasks-count');
+        statTasks.appendChild(statTasksCount);
+
+        const panel = makeEl('div', 'running-tasks-panel', ['running-tasks-panel', 'hidden'], {
+          role: 'dialog',
+          'aria-modal': 'false',
+          'aria-labelledby': 'tasks-panel-title-text'
+        });
+        const activeCountBadge = makeEl('span', 'tasks-active-count');
+        const btnClear = makeEl('button', 'btn-tasks-clear-history', ['btn-task-action']);
+        const btnClose = makeEl('button', 'btn-tasks-close', ['btn-task-action']);
+        const tasksList = makeEl('div', 'tasks-panel-list', ['tasks-panel-body']);
+        panel.appendChild(activeCountBadge);
+        panel.appendChild(btnClear);
+        panel.appendChild(btnClose);
+        panel.appendChild(tasksList);
+        body.appendChild(editorEl);
+        body.appendChild(statTasks);
+        body.appendChild(panel);
+
+        const win = {
+          document: doc,
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          setTimeout,
+          clearTimeout,
+          setInterval: () => 99,
+          clearInterval: () => {}
+        };
+        const sandbox = {
+          window: win,
+          document: doc,
+          console,
+          Date,
+          setTimeout,
+          clearTimeout,
+          setInterval: win.setInterval,
+          clearInterval: win.clearInterval
+        };
+        vm.runInNewContext(tmSrc, sandbox);
+        vm.runInNewContext(a11ySrc, sandbox);
+        doc.readyState = 'complete';
+        doc.dispatchDocEvent('DOMContentLoaded');
+
+        return {
+          doc,
+          win,
+          TM: win.TaskManager,
+          editorEl,
+          statTasks,
+          panel,
+          btnClear,
+          btnClose,
+          tasksList
+        };
+      }
+
+      {
+        const h = createFocusHarness();
+        assert(h.win.A11y && typeof h.win.A11y.bindPopover === 'function', 'A11y.bindPopover should be loaded');
+
+        // Add two running tasks so #stat-tasks is visible
+        h.TM.addTask({
+          id: 'poll-1',
+          type: 'loop',
+          agent: 'Loop 1',
+          instruction: 'First task',
+          onJumpNote: () => {},
+          onOpenPane: () => {},
+          onCancel: () => {}
+        });
+        h.TM.addTask({
+          id: 'poll-2',
+          type: 'llm',
+          agent: 'LLM',
+          instruction: 'Second task',
+          onCancel: () => {}
+        });
+        assert(!h.statTasks.classList.contains('hidden'), '#stat-tasks should be visible with active tasks');
+
+        // Opening moves focus inside panel and sets aria-expanded="true"
+        h.statTasks.focus();
+        h.TM.showPanel();
+        assert.strictEqual(h.statTasks.getAttribute('aria-expanded'), 'true', 'aria-expanded must be true when open');
+        assert(h.panel.contains(h.doc.activeElement), 'opening panel must move focus inside #running-tasks-panel');
+
+        // Focus Cancel button on poll-1 and run a 1s polling renderUI() rebuild
+        const cancel1 = h.tasksList.querySelectorAll('.btn-task-cancel').find((b) => b.getAttribute('data-cancel-id') === 'poll-1');
+        assert(cancel1, 'poll-1 cancel button should exist');
+        cancel1.focus();
+        assert.strictEqual(h.doc.activeElement, cancel1);
+        h.TM.renderUI();
+        assert.notStrictEqual(h.doc.activeElement, h.doc.body, 'polling renderUI() must not drop focus to document.body');
+        assert.strictEqual(h.doc.activeElement.getAttribute('data-cancel-id'), 'poll-1', 'polling renderUI() must keep focus on poll-1 cancel button');
+
+        // Focus Jump and Open buttons on poll-1 and verify polling preserves them too
+        const jump1 = h.tasksList.querySelectorAll('.btn-task-jump').find((b) => b.getAttribute('data-jump-id') === 'poll-1');
+        jump1.focus();
+        h.TM.renderUI();
+        assert.strictEqual(h.doc.activeElement.getAttribute('data-jump-id'), 'poll-1', 'polling must preserve focus on jump button');
+
+        const open1 = h.tasksList.querySelectorAll('.btn-task-open').find((b) => b.getAttribute('data-open-id') === 'poll-1');
+        open1.focus();
+        h.TM.renderUI();
+        assert.strictEqual(h.doc.activeElement.getAttribute('data-open-id'), 'poll-1', 'polling must preserve focus on open button');
+
+        // When focused task completes during a poll, focus moves to another task button instead of document.body
+        const cancel1BeforeComplete = h.tasksList.querySelectorAll('.btn-task-cancel').find((b) => b.getAttribute('data-cancel-id') === 'poll-1');
+        cancel1BeforeComplete.focus();
+        h.TM.updateTask('poll-1', { status: 'completed' });
+        assert.notStrictEqual(h.doc.activeElement, h.doc.body, 'completing focused task must not drop focus to document.body');
+        assert(h.tasksList.contains(h.doc.activeElement), 'focus should move to remaining task button when one exists');
+
+        // Clear history so poll-2 is the only task with buttons, then click poll-2 Cancel via keyboard
+        h.TM.clearHistory();
+        const cancel2 = h.tasksList.querySelectorAll('.btn-task-cancel').find((b) => b.getAttribute('data-cancel-id') === 'poll-2');
+        assert(cancel2, 'poll-2 cancel button should exist');
+        cancel2.focus();
+        cancel2.dispatchEvent('click');
+        assert.notStrictEqual(h.doc.activeElement, h.doc.body, 'canceling last task must not drop focus to document.body');
+        assert(
+          h.doc.activeElement === h.btnClear || h.doc.activeElement === h.btnClose,
+          'focus should fall back to #btn-tasks-clear-history or #btn-tasks-close when no task buttons remain'
+        );
+
+        // Escape restores focus to #stat-tasks while #stat-tasks is visible (completion badge active)
+        assert(!h.statTasks.classList.contains('hidden'), '#stat-tasks is visible during completion badge');
+        h.doc.dispatchDocEvent('keydown', { key: 'Escape' });
+        assert(h.panel.classList.contains('hidden'), 'Escape must hide #running-tasks-panel');
+        assert.strictEqual(h.statTasks.getAttribute('aria-expanded'), 'false', 'aria-expanded must be false after Escape');
+        assert.strictEqual(h.doc.activeElement, h.statTasks, 'Escape must restore focus to visible #stat-tasks');
+
+        // When #stat-tasks is hidden and Alt+T opens the panel from #editor, Escape restores focus to #editor
+        h.TM.clearHistory();
+        h.statTasks.classList.add('hidden');
+        h.editorEl.focus();
+        assert.strictEqual(h.doc.activeElement, h.editorEl);
+        h.doc.dispatchDocEvent('keydown', { key: 't', code: 'KeyT', altKey: true });
+        assert(!h.panel.classList.contains('hidden'), 'Alt+T must open panel when #stat-tasks is hidden');
+        assert(h.panel.contains(h.doc.activeElement), 'Alt+T open must move focus inside panel');
+
+        h.doc.dispatchDocEvent('keydown', { key: 'Escape' });
+        assert(h.panel.classList.contains('hidden'), 'Escape must close panel');
+        assert.strictEqual(h.doc.activeElement, h.editorEl, 'Escape must restore focus to prior opener (#editor) when #stat-tasks is hidden');
+
+        // Clicking #btn-tasks-close also restores focus to prior opener when #stat-tasks is hidden
+        h.doc.dispatchDocEvent('keydown', { key: 't', code: 'KeyT', altKey: true });
+        assert(h.panel.contains(h.doc.activeElement));
+        h.btnClose.dispatchEvent('click');
+        assert(h.panel.classList.contains('hidden'), '#btn-tasks-close must close panel');
+        assert.strictEqual(h.doc.activeElement, h.editorEl, '#btn-tasks-close must restore focus to prior opener when #stat-tasks is hidden');
+      }
+      console.log("PASS: Test 9");
+
       console.log("All TaskManager tests PASS!");
     }, 5);
   }).catch((err) => {

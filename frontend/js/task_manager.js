@@ -86,6 +86,132 @@
   let tasksPanelEl = null;
   let tasksListEl = null;
   let activeCountBadgeEl = null;
+  let panelController = null;
+  let priorOpenerEl = null;
+  let closingByOutsidePointer = false;
+  let suppressAutoRestore = false;
+  let pendingListFocus = null;
+
+  function isElementVisible(el) {
+    if (!el) return false;
+    if (el.isConnected === false) return false;
+    if (el.classList && typeof el.classList.contains === 'function' && el.classList.contains('hidden')) return false;
+    if (el.style && el.style.display === 'none') return false;
+    if (typeof el.checkVisibility === 'function' && !el.checkVisibility()) return false;
+    return true;
+  }
+
+  function capturePriorOpener() {
+    if (typeof document === 'undefined') return;
+    const active = document.activeElement;
+    if (!active || active === document.body || active === document.documentElement) return;
+    if (tasksPanelEl && typeof tasksPanelEl.contains === 'function' && tasksPanelEl.contains(active)) return;
+    if (typeof active.focus === 'function') {
+      priorOpenerEl = active;
+    }
+  }
+
+  function restoreFallbackCloseFocus() {
+    if (isElementVisible(statTasksEl) && typeof statTasksEl.focus === 'function') {
+      statTasksEl.focus();
+      return;
+    }
+    if (priorOpenerEl && priorOpenerEl !== statTasksEl && isElementVisible(priorOpenerEl) && typeof priorOpenerEl.focus === 'function') {
+      priorOpenerEl.focus();
+    }
+  }
+
+  function focusFirstPanelControl() {
+    if (!tasksPanelEl) return;
+    let target = null;
+    if (typeof tasksPanelEl.querySelector === 'function') {
+      target = tasksPanelEl.querySelector('button:not([disabled]), [tabindex]:not([tabindex="-1"])');
+    }
+    if (!target && typeof document !== 'undefined' && typeof document.getElementById === 'function') {
+      target = document.getElementById('btn-tasks-close');
+    }
+    if (target && typeof target.focus === 'function') {
+      target.focus();
+    } else if (typeof tasksPanelEl.focus === 'function') {
+      if (typeof tasksPanelEl.setAttribute === 'function' && (!tasksPanelEl.hasAttribute || !tasksPanelEl.hasAttribute('tabindex'))) {
+        tasksPanelEl.setAttribute('tabindex', '-1');
+      }
+      tasksPanelEl.focus();
+    }
+  }
+
+  function captureListFocus() {
+    if (!tasksListEl || typeof tasksListEl.contains !== 'function') return null;
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    if (!activeEl || !tasksListEl.contains(activeEl)) return null;
+
+    const getAttr = typeof activeEl.getAttribute === 'function'
+      ? (name) => activeEl.getAttribute(name)
+      : () => null;
+    const cancelId = getAttr('data-cancel-id');
+    const jumpId = getAttr('data-jump-id');
+    const openId = getAttr('data-open-id');
+
+    let controlClass = null;
+    let attrName = null;
+    let taskId = null;
+    if (cancelId) {
+      controlClass = 'btn-task-cancel';
+      attrName = 'data-cancel-id';
+      taskId = cancelId;
+    } else if (jumpId) {
+      controlClass = 'btn-task-jump';
+      attrName = 'data-jump-id';
+      taskId = jumpId;
+    } else if (openId) {
+      controlClass = 'btn-task-open';
+      attrName = 'data-open-id';
+      taskId = openId;
+    }
+
+    let buttonIndex = -1;
+    if (typeof tasksListEl.querySelectorAll === 'function') {
+      const buttons = Array.from(tasksListEl.querySelectorAll('button'));
+      buttonIndex = buttons.indexOf(activeEl);
+    }
+
+    return { controlClass, attrName, taskId, buttonIndex };
+  }
+
+  function restoreListFocus(saved) {
+    if (!saved || !tasksListEl) return;
+
+    let target = null;
+    if (saved.attrName && saved.taskId && typeof tasksListEl.querySelectorAll === 'function') {
+      const selector = saved.controlClass ? `.${saved.controlClass}` : 'button';
+      const candidates = Array.from(tasksListEl.querySelectorAll(selector));
+      target = candidates.find(
+        (el) => typeof el.getAttribute === 'function' && el.getAttribute(saved.attrName) === saved.taskId && !el.disabled
+      ) || null;
+    }
+
+    if (!target && typeof tasksListEl.querySelectorAll === 'function') {
+      const buttons = Array.from(tasksListEl.querySelectorAll('button')).filter((el) => !el.disabled);
+      if (buttons.length > 0) {
+        const idx = saved.buttonIndex >= 0 ? Math.min(saved.buttonIndex, buttons.length - 1) : 0;
+        target = buttons[idx];
+      }
+    }
+
+    if (!target && typeof document !== 'undefined' && typeof document.getElementById === 'function') {
+      const clearBtn = document.getElementById('btn-tasks-clear-history');
+      const closeBtn = document.getElementById('btn-tasks-close');
+      if (clearBtn && !clearBtn.disabled && typeof clearBtn.focus === 'function') {
+        target = clearBtn;
+      } else if (closeBtn && !closeBtn.disabled && typeof closeBtn.focus === 'function') {
+        target = closeBtn;
+      }
+    }
+
+    if (target && typeof target.focus === 'function') {
+      target.focus();
+    }
+  }
 
   function init() {
     statTasksEl = document.getElementById('stat-tasks');
@@ -94,10 +220,54 @@
     tasksListEl = document.getElementById('tasks-panel-list');
     activeCountBadgeEl = document.getElementById('tasks-active-count');
 
-    if (statTasksEl) {
+    if (panelController && typeof panelController.destroy === 'function') {
+      panelController.destroy();
+      panelController = null;
+    }
+
+    if (statTasksEl && tasksPanelEl && global.A11y && typeof global.A11y.bindPopover === 'function') {
+      panelController = global.A11y.bindPopover({
+        trigger: statTasksEl,
+        popover: tasksPanelEl,
+        onOpen: () => {
+          if (!priorOpenerEl) capturePriorOpener();
+          isPanelVisible = true;
+          renderUI();
+        },
+        onClose: () => {
+          const wasOutsidePointer = closingByOutsidePointer;
+          closingByOutsidePointer = false;
+          isPanelVisible = false;
+          if (!suppressAutoRestore && !wasOutsidePointer && !isElementVisible(statTasksEl)) {
+            const active = typeof document !== 'undefined' ? document.activeElement : null;
+            const needsRestore = !active
+              || active === document.body
+              || active === document.documentElement
+              || (tasksPanelEl && typeof tasksPanelEl.contains === 'function' && tasksPanelEl.contains(active));
+            if (needsRestore && priorOpenerEl && priorOpenerEl !== statTasksEl && isElementVisible(priorOpenerEl) && typeof priorOpenerEl.focus === 'function') {
+              priorOpenerEl.focus();
+            }
+          }
+          priorOpenerEl = null;
+        }
+      });
+    } else if (statTasksEl) {
       statTasksEl.addEventListener('click', () => {
         togglePanel();
       });
+    }
+
+    if (typeof document.addEventListener === 'function') {
+      document.addEventListener('pointerdown', (e) => {
+        if (!isPanelVisible || !panelController) return;
+        const target = e && e.target;
+        if (!target) return;
+        const inPanel = tasksPanelEl && typeof tasksPanelEl.contains === 'function' && tasksPanelEl.contains(target);
+        const inTrigger = statTasksEl && (target === statTasksEl || (typeof statTasksEl.contains === 'function' && statTasksEl.contains(target)));
+        if (!inPanel && !inTrigger) {
+          closingByOutsidePointer = true;
+        }
+      }, true);
     }
 
     if (tasksListEl) {
@@ -133,7 +303,7 @@
         togglePanel();
         return;
       }
-      if (e.key === 'Escape' && isPanelVisible) {
+      if (e.key === 'Escape' && isPanelVisible && !panelController) {
         hidePanel();
       }
     });
@@ -305,7 +475,8 @@
   }
 
   function togglePanel() {
-    if (isPanelVisible) {
+    const currentlyOpen = panelController ? panelController.isOpen() : isPanelVisible;
+    if (currentlyOpen) {
       hidePanel();
     } else {
       showPanel();
@@ -314,15 +485,54 @@
 
   function showPanel() {
     if (!tasksPanelEl) return;
+    if (panelController) {
+      if (panelController.isOpen()) {
+        isPanelVisible = true;
+        renderUI();
+        return;
+      }
+      capturePriorOpener();
+      panelController.open();
+      return;
+    }
+    capturePriorOpener();
     tasksPanelEl.classList.remove('hidden');
     isPanelVisible = true;
+    if (statTasksEl && typeof statTasksEl.setAttribute === 'function') {
+      statTasksEl.setAttribute('aria-expanded', 'true');
+    }
     renderUI();
+    focusFirstPanelControl();
   }
 
-  function hidePanel() {
+  function hidePanel(opts) {
     if (!tasksPanelEl) return;
+    const shouldRestoreFocus = !opts || opts.focus !== false;
+    if (panelController) {
+      if (panelController.isOpen()) {
+        const restoreToTrigger = shouldRestoreFocus && isElementVisible(statTasksEl);
+        if (!shouldRestoreFocus) suppressAutoRestore = true;
+        try {
+          panelController.close({ focus: restoreToTrigger });
+        } finally {
+          suppressAutoRestore = false;
+        }
+      } else {
+        tasksPanelEl.classList.add('hidden');
+        isPanelVisible = false;
+      }
+      return;
+    }
+    const wasVisible = isPanelVisible;
     tasksPanelEl.classList.add('hidden');
     isPanelVisible = false;
+    if (statTasksEl && typeof statTasksEl.setAttribute === 'function') {
+      statTasksEl.setAttribute('aria-expanded', 'false');
+    }
+    if (wasVisible && shouldRestoreFocus) {
+      restoreFallbackCloseFocus();
+    }
+    priorOpenerEl = null;
   }
 
   function formatElapsed(ms) {
@@ -390,6 +600,9 @@
     if (!isListObservable()) return;
     if (isListPressed()) return;
 
+    const savedFocus = captureListFocus() || pendingListFocus;
+    pendingListFocus = null;
+
     if (activeCount === 0 && completedHistory.length === 0) {
       tasksListEl.innerHTML = `
         <div class="tasks-empty-state">
@@ -399,6 +612,7 @@
           <span class="tasks-empty-text">${escapeHTML(tt('taskEmptyState'))}</span>
         </div>
       `;
+      restoreListFocus(savedFocus);
       return;
     }
 
@@ -482,9 +696,16 @@
         e.stopPropagation();
         const tid = btn.getAttribute('data-cancel-id');
         if (tid) {
+          if (typeof document !== 'undefined' && document.activeElement === btn) {
+            pendingListFocus = captureListFocus();
+          }
           btn.disabled = true;
           btn.textContent = tt('taskCancelingLabel');
-          cancelTask(tid);
+          try {
+            cancelTask(tid);
+          } finally {
+            pendingListFocus = null;
+          }
         }
       });
     });
@@ -504,6 +725,8 @@
         if (t && typeof t.onOpenPane === 'function') t.onOpenPane();
       });
     });
+
+    restoreListFocus(savedFocus);
   }
 
   function escapeHTML(str) {

@@ -5924,6 +5924,11 @@ mark.preview-find-match.active {
 }
 
 .btn-task-cancel {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--target-min);
+  min-height: var(--target-min);
   background: var(--rose-10);
   border: 1px solid var(--rose-25);
   color: var(--text-error);
