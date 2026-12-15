@@ -140,34 +140,8 @@ fn resolve_asset_root(
             .map_err(|e| format!("failed to resolve app_data_dir: {e}"))?;
         return Ok((app_data_dir.to_path_buf(), canon_app, false));
     }
-    if trimmed.contains('\0') {
-        return Err("base_dir contains NUL byte".to_string());
-    }
-    let bytes = trimmed.as_bytes();
-    if bytes.len() >= 2
-        && (bytes[0] == b'\\' || bytes[0] == b'/')
-        && (bytes[1] == b'\\' || bytes[1] == b'/')
-    {
-        return Err(format!("UNC or network base_dir is not allowed: {trimmed}"));
-    }
-    if bytes.len() >= 4
-        && (bytes[0] == b'\\' || bytes[0] == b'/')
-        && bytes[1] == b'?'
-        && bytes[2] == b'?'
-        && (bytes[3] == b'\\' || bytes[3] == b'/')
-    {
-        return Err(format!("device base_dir is not allowed: {trimmed}"));
-    }
-    let rest_after_drive = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
-    {
-        &trimmed[2..]
-    } else {
-        trimmed
-    };
-    if rest_after_drive.contains(':') {
-        return Err(format!("invalid base_dir: {trimmed}"));
-    }
     let p = Path::new(trimmed);
+    crate::dialogs::validate_local_path(p)?;
     if p.components().any(|c| matches!(c, Component::ParentDir))
         || trimmed.split(['/', '\\']).any(|seg| seg == "..")
     {
@@ -337,30 +311,11 @@ pub fn import_asset_file(
 }
 
 fn is_disallowed_image_path(path: &str) -> bool {
-    let trimmed = path.trim();
-    if trimmed.is_empty() || trimmed.contains('\0') {
-        return true;
-    }
-    let bytes = trimmed.as_bytes();
-    // Reject UNC, mixed-slash, and Win32 device-namespace prefixes:
-    // \\, //, /\, \/, \\?\, \\.\ (and slash variants).
-    if bytes.len() >= 2
-        && (bytes[0] == b'\\' || bytes[0] == b'/')
-        && (bytes[1] == b'\\' || bytes[1] == b'/')
-    {
-        return true;
-    }
-    // Reject NT object manager device-namespace prefix: \??\ (and slash variants).
-    if bytes.len() >= 4
-        && (bytes[0] == b'\\' || bytes[0] == b'/')
-        && bytes[1] == b'?'
-        && bytes[2] == b'?'
-        && (bytes[3] == b'\\' || bytes[3] == b'/')
-    {
+    if crate::dialogs::validate_local_path(Path::new(path)).is_err() {
         return true;
     }
     // Reject any parent-directory traversal component across both POSIX and Windows separators.
-    trimmed.split(['/', '\\']).any(|seg| seg == "..")
+    path.trim().split(['/', '\\']).any(|seg| seg == "..")
 }
 
 fn canonical_ancestor_in_roots(path: &Path, allowed_roots: &[PathBuf]) -> bool {
@@ -1295,7 +1250,7 @@ mod tests {
             403
         );
 
-        // Blocked: UNC, mixed-slash, device-namespace, and parent-traversal paths
+        // Blocked: UNC, mixed-slash, device-namespace, parent-traversal, ADS, and URI paths
         for blocked in [
             r"\\evil\share\a.png",
             "//evil/share/a.png",
@@ -1306,6 +1261,11 @@ mod tests {
             r"\\.\pipe\a.png",
             "../img-route-outside/secret.png",
             r"assets\..\..\secret.png",
+            "assets/diagram.png:Zone.Identifier",
+            "assets/diagram.png:stream.png",
+            r"C:\notes\pic.png:stream.png",
+            "file:///C:/notes/pic.png",
+            "http://evil.example/a.png",
         ] {
             let q = format!("/api/image?path={}", percent_encode_for_test(blocked));
             let res = serve_local_image_route(&q, Some(&note_dir), &app_dir, "GET", None).unwrap();
@@ -1549,7 +1509,7 @@ mod tests {
         )
         .is_err());
 
-        // Rejects traversal, UNC, non-image ext, outside roots
+        // Rejects traversal, UNC, ADS, URI, non-image ext, outside roots
         assert!(
             load_image_drawing("../shot.png", Some(&note_dir), &app_dir, &extra_roots).is_err()
         );
@@ -1560,6 +1520,19 @@ mod tests {
             &extra_roots
         )
         .is_err());
+        for blocked_colon_path in [
+            "assets/shot.png:Zone.Identifier",
+            "assets/shot.png:stream.png",
+            r"C:\notes\shot.png:stream.png",
+            "file:///C:/notes/shot.png",
+            "https://evil.example/shot.png",
+        ] {
+            assert!(
+                load_image_drawing(blocked_colon_path, Some(&note_dir), &app_dir, &extra_roots)
+                    .is_err(),
+                "expected load_image_drawing to reject {blocked_colon_path}"
+            );
+        }
         assert!(
             load_image_drawing("assets/shot.exe", Some(&note_dir), &app_dir, &extra_roots).is_err()
         );
