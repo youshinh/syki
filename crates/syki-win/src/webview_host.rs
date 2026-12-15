@@ -4,8 +4,8 @@
 //! `https://app.syki.local/` and routes dynamic endpoints such as
 //! `/api/print/preview.pdf` through an optional `DynamicRouteHandler`.
 
-use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,9 +14,10 @@ use std::sync::{mpsc, Arc, Mutex};
 use syki_core::rpc::{RpcEvent, RpcRequest, RpcResponse};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2Controller,
-    ICoreWebView2Controller2, ICoreWebView2Environment, ICoreWebView2EnvironmentOptions,
-    ICoreWebView2File, ICoreWebView2Settings3, ICoreWebView2WebMessageReceivedEventArgs,
-    ICoreWebView2WebMessageReceivedEventArgs2, ICoreWebView2_19, ICoreWebView2_3,
+    ICoreWebView2Controller2, ICoreWebView2Deferral, ICoreWebView2Environment,
+    ICoreWebView2EnvironmentOptions, ICoreWebView2File, ICoreWebView2Settings3,
+    ICoreWebView2WebMessageReceivedEventArgs, ICoreWebView2WebMessageReceivedEventArgs2,
+    ICoreWebView2WebResourceRequestedEventArgs, ICoreWebView2_19, ICoreWebView2_3,
     COREWEBVIEW2_COLOR, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
     COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
@@ -50,6 +51,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_RBUTTONUP, WM_SETFOCUS, WM_SIZE, WM_TIMER, WNDCLASSW, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
 };
 
+use crate::assets_store::ResourceResponse;
 use crate::host_lifecycle::{
     add_tray_icon, apply_hotkey, remove_tray_icon, show_tray_menu, trim_working_set_async,
     ActiveTaskGuard, CanvasHostState, HOTKEY_ID_MAIN, HOTKEY_ID_QUICKCAPTURE, TRAY_CMD_EXIT,
@@ -62,8 +64,10 @@ const WM_APP_ACTIVATE: u32 = WM_APP + 2;
 const WM_APP_WINDOW_CMD: u32 = WM_APP + 3;
 const WM_APP_DEVTOOLS_CALL: u32 = WM_APP + 4;
 const WM_APP_ENSURE_ATTACHED: u32 = WM_APP + 5;
+const WM_APP_RESOURCE_DONE: u32 = WM_APP + 6;
 
 const MAX_EVENTS_PER_PUMP_TICK: usize = 32;
+const MAX_RESOURCES_PER_PUMP_TICK: usize = 32;
 
 fn schedule_event_pump<F: FnOnce()>(event_pump_scheduled: &AtomicBool, post_wake: F) {
     if event_pump_scheduled
@@ -350,8 +354,32 @@ pub fn is_allowed_virtual_uri(uri: &str) -> bool {
     uri.starts_with(VIRTUAL_ORIGIN)
 }
 
+/// Returns `true` for dynamic disk-backed routes that must run on the resource worker pool
+/// via WebView2 `GetDeferral()` instead of blocking the Win32 UI thread.
+pub fn is_deferred_resource_route(rel: &str) -> bool {
+    let route = rel.split(['?', '#']).next().unwrap_or(rel);
+    route == "/api/image" || route.starts_with("/__ext/")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DynamicRouteRequest {
+    pub rel_path: String,
+    pub method: String,
+    pub if_none_match: Option<String>,
+}
+
+impl DynamicRouteRequest {
+    pub fn get(rel_path: impl Into<String>) -> Self {
+        Self {
+            rel_path: rel_path.into(),
+            method: "GET".to_string(),
+            if_none_match: None,
+        }
+    }
+}
+
 pub type DynamicRouteHandler =
-    Box<dyn Fn(&str) -> Option<(u16, &'static str, Vec<u8>)> + Send + Sync>;
+    Box<dyn Fn(&DynamicRouteRequest) -> Option<ResourceResponse> + Send + Sync>;
 
 #[derive(Debug, Clone)]
 pub struct WebViewHostConfig {
@@ -365,6 +393,160 @@ pub type RpcLaneClassifier = Arc<dyn Fn(&str) -> RpcLane + Send + Sync>;
 
 const FAST_RPC_WORKERS: usize = 4;
 const BLOCKING_RPC_WORKERS: usize = 4;
+const RESOURCE_WORKERS: usize = 4;
+
+struct ResourceJob {
+    id: u64,
+    request: DynamicRouteRequest,
+}
+
+struct CompletedResource {
+    id: u64,
+    response: Option<ResourceResponse>,
+}
+
+struct PendingResource {
+    args: ICoreWebView2WebResourceRequestedEventArgs,
+    deferral: ICoreWebView2Deferral,
+    rel_path: String,
+}
+
+fn enqueue_completed_resource_and_schedule<F: FnOnce()>(
+    completed_queue: &Mutex<VecDeque<CompletedResource>>,
+    pump_scheduled: &AtomicBool,
+    item: CompletedResource,
+    post_wake: F,
+) {
+    {
+        let mut q = completed_queue.lock().unwrap_or_else(|e| e.into_inner());
+        q.push_back(item);
+    }
+    schedule_event_pump(pump_scheduled, post_wake);
+}
+
+fn drain_completed_resources_batch(
+    completed_queue: &Mutex<VecDeque<CompletedResource>>,
+    pump_scheduled: &AtomicBool,
+    max_batch: usize,
+) -> (Vec<CompletedResource>, bool) {
+    let mut q = completed_queue.lock().unwrap_or_else(|e| e.into_inner());
+    let take = q.len().min(max_batch);
+    let batch: Vec<CompletedResource> = q.drain(..take).collect();
+    if q.is_empty() {
+        pump_scheduled.store(false, Ordering::Release);
+        (batch, false)
+    } else {
+        (batch, true)
+    }
+}
+
+fn complete_and_clear_pending_resources(
+    pending_resources: &RefCell<HashMap<u64, PendingResource>>,
+    completed_resources: &Mutex<VecDeque<CompletedResource>>,
+    pump_scheduled: &AtomicBool,
+) {
+    let drained: Vec<PendingResource> = pending_resources
+        .borrow_mut()
+        .drain()
+        .map(|(_, v)| v)
+        .collect();
+    for entry in drained {
+        let _ = unsafe { entry.deferral.Complete() };
+    }
+    let mut q = completed_resources
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    q.clear();
+    pump_scheduled.store(false, Ordering::Release);
+}
+
+fn spawn_resource_workers(
+    count: usize,
+    handler: Arc<DynamicRouteHandler>,
+    completed_queue: Arc<Mutex<VecDeque<CompletedResource>>>,
+    pump_scheduled: Arc<AtomicBool>,
+    post_wake: Arc<dyn Fn() + Send + Sync>,
+) -> mpsc::Sender<ResourceJob> {
+    let (tx, rx) = mpsc::channel::<ResourceJob>();
+    let shared_rx = Arc::new(Mutex::new(rx));
+    for _ in 0..count {
+        let rx = Arc::clone(&shared_rx);
+        let handler = Arc::clone(&handler);
+        let q = Arc::clone(&completed_queue);
+        let sched = Arc::clone(&pump_scheduled);
+        let wake = Arc::clone(&post_wake);
+        std::thread::spawn(move || loop {
+            let job = {
+                let guard = rx.lock().unwrap_or_else(|e| e.into_inner());
+                match guard.recv() {
+                    Ok(msg) => msg,
+                    Err(_) => break,
+                }
+            };
+            let response = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                handler(&job.request)
+            })) {
+                Ok(resp) => resp,
+                Err(_) => Some(ResourceResponse::simple(
+                    500,
+                    "text/plain; charset=utf-8",
+                    b"Internal Server Error".to_vec(),
+                )),
+            };
+            enqueue_completed_resource_and_schedule(
+                &q,
+                &sched,
+                CompletedResource {
+                    id: job.id,
+                    response,
+                },
+                || wake(),
+            );
+        });
+    }
+    tx
+}
+
+/// Bounded worker pool for deferred WebView2 disk-backed resource I/O (`/api/image`, `/__ext/`).
+/// Lazily spawns up to `RESOURCE_WORKERS` persistent threads on first deferred request.
+struct ResourceWorkerPool {
+    tx: Mutex<Option<mpsc::Sender<ResourceJob>>>,
+    handler: Arc<DynamicRouteHandler>,
+    completed_queue: Arc<Mutex<VecDeque<CompletedResource>>>,
+    pump_scheduled: Arc<AtomicBool>,
+    post_wake: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl ResourceWorkerPool {
+    fn new(
+        handler: Arc<DynamicRouteHandler>,
+        completed_queue: Arc<Mutex<VecDeque<CompletedResource>>>,
+        pump_scheduled: Arc<AtomicBool>,
+        post_wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        Self {
+            tx: Mutex::new(None),
+            handler,
+            completed_queue,
+            pump_scheduled,
+            post_wake,
+        }
+    }
+
+    fn submit(&self, job: ResourceJob) {
+        let mut slot = self.tx.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = slot.get_or_insert_with(|| {
+            spawn_resource_workers(
+                RESOURCE_WORKERS,
+                Arc::clone(&self.handler),
+                Arc::clone(&self.completed_queue),
+                Arc::clone(&self.pump_scheduled),
+                Arc::clone(&self.post_wake),
+            )
+        });
+        let _ = tx.send(job);
+    }
+}
 
 fn serialize_rpc_response(resp: &RpcResponse) -> String {
     serde_json::to_string(resp)
@@ -565,8 +747,9 @@ fn resolve_virtual_request(
     }
     let rel = &uri[VIRTUAL_ORIGIN.len() - 1..];
     if let Some(handler) = dynamic_handler {
-        if let Some(resp) = handler(rel) {
-            return Some(resp);
+        let req = DynamicRouteRequest::get(rel);
+        if let Some(resp) = handler(&req) {
+            return Some((resp.status, resp.mime, resp.body));
         }
     }
     crate::assets::resolve_static_asset(rel)
@@ -603,6 +786,11 @@ struct WindowState {
     detach_guard: Option<DetachGuard>,
     _task_guard: ActiveTaskGuard,
     rpc_pool: Arc<Mutex<Option<Arc<RpcWorkerPool>>>>,
+    resource_pool: Arc<Mutex<Option<Arc<ResourceWorkerPool>>>>,
+    pending_resources: Rc<RefCell<HashMap<u64, PendingResource>>>,
+    completed_resources: Arc<Mutex<VecDeque<CompletedResource>>>,
+    resource_pump_scheduled: Arc<AtomicBool>,
+    next_resource_id: Rc<Cell<u64>>,
     com_tokens: Rc<RefCell<Option<ComEventTokens>>>,
     nav_ready: Arc<AtomicBool>,
     event_sender: Rc<RefCell<Option<EventSender>>>,
@@ -680,8 +868,10 @@ fn client_rect_of(hwnd: HWND) -> RECT {
 fn reason_phrase_for(status: u16) -> &'static str {
     match status {
         200 => "OK",
+        304 => "Not Modified",
         403 => "Forbidden",
         404 => "Not Found",
+        413 => "Payload Too Large",
         500 => "Internal Server Error",
         _ => "Status",
     }
@@ -742,42 +932,79 @@ fn is_worker_csp_script(route: &str, mime: &str) -> bool {
     false
 }
 
+#[cfg(test)]
 fn build_response_headers(status: u16, mime: &str, rel_path: &str) -> String {
+    build_response_headers_with_meta(status, mime, rel_path, None, None, None)
+}
+
+fn build_response_headers_with_meta(
+    status: u16,
+    mime: &str,
+    rel_path: &str,
+    etag: Option<&str>,
+    last_modified: Option<&str>,
+    content_length: Option<u64>,
+) -> String {
     let route = rel_path
         .split('?')
         .next()
         .unwrap_or("")
         .trim_start_matches('/');
-    if route == "api/image" {
-        return format!(
-            "Content-Type: {mime}\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'none'; sandbox\r\nX-Content-Type-Options: nosniff"
-        );
-    }
-    let is_immutable_asset = crate::ext_store::is_immutable_virtual_asset(status, route);
-    let cache_hdr = if is_immutable_asset {
-        "public, max-age=31536000, immutable"
-    } else {
-        "no-store"
-    };
-    if status == 200 && (route.is_empty() || route == "index.html") {
-        format!(
-            "Content-Type: {mime}\r\nCache-Control: {cache_hdr}\r\nContent-Security-Policy: {}\r\nX-Content-Type-Options: nosniff",
-            crate::ext_store::content_security_policy()
-        )
-    } else if route.starts_with("__ext/") && mime == "image/svg+xml" {
+    let is_revalidatable =
+        (status == 200 || status == 304) && (route == "api/image" || route.starts_with("__ext/"));
+    let mut headers = if route == "api/image" {
+        let cache_hdr = if is_revalidatable {
+            "private, max-age=0, must-revalidate"
+        } else {
+            "no-store"
+        };
         format!(
             "Content-Type: {mime}\r\nCache-Control: {cache_hdr}\r\nContent-Security-Policy: default-src 'none'; sandbox\r\nX-Content-Type-Options: nosniff"
         )
-    } else if is_worker_csp_script(route, mime) {
-        format!(
-            "Content-Type: {mime}\r\nCache-Control: {cache_hdr}\r\nContent-Security-Policy: {}\r\nX-Content-Type-Options: nosniff",
-            crate::ext_store::worker_content_security_policy()
-        )
     } else {
-        format!(
-            "Content-Type: {mime}\r\nCache-Control: {cache_hdr}\r\nX-Content-Type-Options: nosniff"
-        )
+        let is_immutable_asset = crate::ext_store::is_immutable_virtual_asset(status, route);
+        let cache_hdr = if is_immutable_asset {
+            "public, max-age=31536000, immutable"
+        } else if is_revalidatable {
+            "private, max-age=0, must-revalidate"
+        } else {
+            "no-store"
+        };
+        if status == 200 && (route.is_empty() || route == "index.html") {
+            format!(
+                "Content-Type: {mime}\r\nCache-Control: {cache_hdr}\r\nContent-Security-Policy: {}\r\nX-Content-Type-Options: nosniff",
+                crate::ext_store::content_security_policy()
+            )
+        } else if route.starts_with("__ext/") && mime == "image/svg+xml" {
+            format!(
+                "Content-Type: {mime}\r\nCache-Control: {cache_hdr}\r\nContent-Security-Policy: default-src 'none'; sandbox\r\nX-Content-Type-Options: nosniff"
+            )
+        } else if is_worker_csp_script(route, mime) {
+            format!(
+                "Content-Type: {mime}\r\nCache-Control: {cache_hdr}\r\nContent-Security-Policy: {}\r\nX-Content-Type-Options: nosniff",
+                crate::ext_store::worker_content_security_policy()
+            )
+        } else {
+            format!(
+                "Content-Type: {mime}\r\nCache-Control: {cache_hdr}\r\nX-Content-Type-Options: nosniff"
+            )
+        }
+    };
+    if let Some(tag) = etag {
+        headers.push_str("\r\nETag: ");
+        headers.push_str(tag);
     }
+    if let Some(lm) = last_modified {
+        headers.push_str("\r\nLast-Modified: ");
+        headers.push_str(lm);
+    }
+    if status != 304 {
+        if let Some(len) = content_length {
+            headers.push_str("\r\nContent-Length: ");
+            headers.push_str(&len.to_string());
+        }
+    }
+    headers
 }
 
 /// Returns `true` when closing the window should hide to the tray rather than exit (`general.trayResident`, default `true`).
@@ -963,8 +1190,40 @@ fn attach_webview_controller(
         }
     }
 
+    let resource_pool: Option<Arc<ResourceWorkerPool>> =
+        state.dynamic_handler.as_ref().map(|dyn_handler| {
+            let mut slot = state
+                .resource_pool
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(existing) = slot.as_ref() {
+                Arc::clone(existing)
+            } else {
+                let hwnd_for_res = hwnd.0 as isize;
+                let post_wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || unsafe {
+                    let _ = PostMessageW(
+                        Some(HWND(hwnd_for_res as *mut _)),
+                        WM_APP_RESOURCE_DONE,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                });
+                let pool = Arc::new(ResourceWorkerPool::new(
+                    Arc::clone(dyn_handler),
+                    Arc::clone(&state.completed_resources),
+                    Arc::clone(&state.resource_pump_scheduled),
+                    post_wake,
+                ));
+                *slot = Some(Arc::clone(&pool));
+                pool
+            }
+        });
+
     let env_for_res = environment.clone();
     let dyn_for_res = state.dynamic_handler.clone();
+    let res_pool_for_res = resource_pool;
+    let pending_for_res = Rc::clone(&state.pending_resources);
+    let next_res_id_for_res = Rc::clone(&state.next_resource_id);
     let startup_t0_for_res = state.startup_t0;
     let mut res_token: i64 = 0;
     unsafe {
@@ -978,50 +1237,99 @@ fn attach_webview_controller(
                 req.Uri(&mut uri_raw)?;
                 let uri = CoTaskMemPWSTR::from(uri_raw).to_string();
 
-                let (status, mime, dyn_body, arc_body): (
-                    u16,
-                    &'static str,
-                    Vec<u8>,
-                    Option<std::sync::Arc<Vec<u8>>>,
-                ) = if !is_allowed_virtual_uri(&uri) {
-                    (
-                        403,
-                        "text/plain; charset=utf-8",
-                        b"Forbidden".to_vec(),
-                        None,
-                    )
-                } else {
-                    let rel = &uri[VIRTUAL_ORIGIN.len() - 1..];
-                    if let Some(hit) = dyn_for_res.as_deref().and_then(|h| h(rel)) {
-                        (hit.0, hit.1, hit.2, None)
-                    } else if let Some(a) = crate::assets::resolve_static_asset(rel) {
-                        (
-                            200,
-                            a.mime,
-                            Vec::new(),
-                            Some(crate::assets::decode_asset_arc(a)),
-                        )
-                    } else {
-                        (
-                            404,
-                            "text/plain; charset=utf-8",
-                            b"Not Found".to_vec(),
-                            None,
-                        )
-                    }
-                };
-
-                let stream: Option<IStream> = if let Some(ref arc) = arc_body {
-                    SHCreateMemStream(Some(arc.as_slice()))
-                } else {
-                    SHCreateMemStream(Some(&dyn_body))
-                };
                 let rel_path = uri
                     .strip_prefix(VIRTUAL_ORIGIN)
                     .unwrap_or("")
                     .split('?')
                     .next()
                     .unwrap_or("");
+
+                if is_allowed_virtual_uri(&uri) {
+                    let rel = &uri[VIRTUAL_ORIGIN.len() - 1..];
+                    if is_deferred_resource_route(rel) {
+                        if let Some(ref pool) = res_pool_for_res {
+                            let mut method_raw = PWSTR::null();
+                            let method = if req.Method(&mut method_raw).is_ok() {
+                                CoTaskMemPWSTR::from(method_raw).to_string()
+                            } else {
+                                "GET".to_string()
+                            };
+                            let if_none_match = req.Headers().ok().and_then(|hdrs| {
+                                let name = CoTaskMemPWSTR::from("If-None-Match");
+                                let mut val_raw = PWSTR::null();
+                                hdrs.GetHeader(*name.as_ref().as_pcwstr(), &mut val_raw)
+                                    .ok()?;
+                                let s = CoTaskMemPWSTR::from(val_raw).to_string();
+                                let trimmed = s.trim();
+                                if trimmed.is_empty() {
+                                    None
+                                } else {
+                                    Some(trimmed.to_string())
+                                }
+                            });
+                            let deferral = args.GetDeferral()?;
+                            let id = next_res_id_for_res.get();
+                            next_res_id_for_res.set(id.wrapping_add(1));
+                            pending_for_res.borrow_mut().insert(
+                                id,
+                                PendingResource {
+                                    args,
+                                    deferral,
+                                    rel_path: rel_path.to_string(),
+                                },
+                            );
+                            pool.submit(ResourceJob {
+                                id,
+                                request: DynamicRouteRequest {
+                                    rel_path: rel.to_string(),
+                                    method,
+                                    if_none_match,
+                                },
+                            });
+                            return Ok(());
+                        }
+                    }
+                }
+
+                let (resp, arc_body): (ResourceResponse, Option<Arc<Vec<u8>>>) =
+                    if !is_allowed_virtual_uri(&uri) {
+                        (
+                            ResourceResponse::simple(
+                                403,
+                                "text/plain; charset=utf-8",
+                                b"Forbidden".to_vec(),
+                            ),
+                            None,
+                        )
+                    } else {
+                        let rel = &uri[VIRTUAL_ORIGIN.len() - 1..];
+                        let dyn_req = DynamicRouteRequest::get(rel);
+                        if let Some(hit) = dyn_for_res.as_deref().and_then(|h| h(&dyn_req)) {
+                            (hit, None)
+                        } else if let Some(a) = crate::assets::resolve_static_asset(rel) {
+                            (
+                                ResourceResponse::simple(200, a.mime, Vec::new()),
+                                Some(crate::assets::decode_asset_arc(a)),
+                            )
+                        } else {
+                            (
+                                ResourceResponse::simple(
+                                    404,
+                                    "text/plain; charset=utf-8",
+                                    b"Not Found".to_vec(),
+                                ),
+                                None,
+                            )
+                        }
+                    };
+
+                let stream: Option<IStream> = if let Some(ref arc) = arc_body {
+                    SHCreateMemStream(Some(arc.as_slice()))
+                } else if resp.body.is_empty() {
+                    None
+                } else {
+                    SHCreateMemStream(Some(&resp.body))
+                };
                 if rel_path.is_empty() || rel_path == "index.html" {
                     write_perf_trace_event(
                         "html_req",
@@ -1033,12 +1341,19 @@ fn attach_webview_controller(
                         startup_t0_for_res.elapsed().as_secs_f64() * 1000.0,
                     );
                 }
-                let headers = build_response_headers(status, mime, rel_path);
-                let reason_w = CoTaskMemPWSTR::from(reason_phrase_for(status));
+                let headers = build_response_headers_with_meta(
+                    resp.status,
+                    resp.mime,
+                    rel_path,
+                    resp.etag.as_deref(),
+                    resp.last_modified.as_deref(),
+                    resp.content_length,
+                );
+                let reason_w = CoTaskMemPWSTR::from(reason_phrase_for(resp.status));
                 let headers_w = CoTaskMemPWSTR::from(headers.as_str());
                 let response = env_for_res.CreateWebResourceResponse(
                     stream.as_ref(),
-                    status as i32,
+                    resp.status as i32,
                     *reason_w.as_ref().as_pcwstr(),
                     *headers_w.as_ref().as_pcwstr(),
                 )?;
@@ -1216,6 +1531,79 @@ extern "system" fn host_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_APP_RESOURCE_DONE => {
+            let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
+            if !ptr.is_null() {
+                let state = unsafe { &*ptr };
+                let has_webview = state.webview.borrow().is_some();
+                let env_opt = state.environment.borrow().clone();
+                if has_webview {
+                    let (batch, has_more) = drain_completed_resources_batch(
+                        &state.completed_resources,
+                        &state.resource_pump_scheduled,
+                        MAX_RESOURCES_PER_PUMP_TICK,
+                    );
+                    for completed in batch {
+                        let pending_opt =
+                            state.pending_resources.borrow_mut().remove(&completed.id);
+                        if let Some(pending) = pending_opt {
+                            if let Some(ref env) = env_opt {
+                                let resp = completed.response.unwrap_or_else(|| {
+                                    ResourceResponse::simple(
+                                        404,
+                                        "text/plain; charset=utf-8",
+                                        b"Not Found".to_vec(),
+                                    )
+                                });
+                                let stream: Option<IStream> = if resp.body.is_empty() {
+                                    None
+                                } else {
+                                    unsafe { SHCreateMemStream(Some(&resp.body)) }
+                                };
+                                let headers = build_response_headers_with_meta(
+                                    resp.status,
+                                    resp.mime,
+                                    &pending.rel_path,
+                                    resp.etag.as_deref(),
+                                    resp.last_modified.as_deref(),
+                                    resp.content_length,
+                                );
+                                let reason_w = CoTaskMemPWSTR::from(reason_phrase_for(resp.status));
+                                let headers_w = CoTaskMemPWSTR::from(headers.as_str());
+                                if let Ok(web_resp) = unsafe {
+                                    env.CreateWebResourceResponse(
+                                        stream.as_ref(),
+                                        resp.status as i32,
+                                        *reason_w.as_ref().as_pcwstr(),
+                                        *headers_w.as_ref().as_pcwstr(),
+                                    )
+                                } {
+                                    let _ = unsafe { pending.args.SetResponse(&web_resp) };
+                                }
+                            }
+                            let _ = unsafe { pending.deferral.Complete() };
+                        }
+                    }
+                    if has_more {
+                        unsafe {
+                            let _ = PostMessageW(
+                                Some(hwnd),
+                                WM_APP_RESOURCE_DONE,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                        }
+                    }
+                } else {
+                    complete_and_clear_pending_resources(
+                        &state.pending_resources,
+                        &state.completed_resources,
+                        &state.resource_pump_scheduled,
+                    );
+                }
+            }
+            LRESULT(0)
+        }
         WM_APP_ACTIVATE => {
             let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
             if !ptr.is_null() {
@@ -1330,6 +1718,11 @@ extern "system" fn host_wnd_proc(
                                 }
                             }
                         }
+                        complete_and_clear_pending_resources(
+                            &state.pending_resources,
+                            &state.completed_resources,
+                            &state.resource_pump_scheduled,
+                        );
                         *state.webview.borrow_mut() = None;
                         let ctrl_opt = state.controller.borrow_mut().take();
                         if let Some(ctrl) = ctrl_opt {
@@ -1511,6 +1904,12 @@ extern "system" fn host_wnd_proc(
             let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut WindowState;
             if !ptr.is_null() {
                 unsafe {
+                    let state = &*ptr;
+                    complete_and_clear_pending_resources(
+                        &state.pending_resources,
+                        &state.completed_resources,
+                        &state.resource_pump_scheduled,
+                    );
                     SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                     let _ = Box::from_raw(ptr);
                 }
@@ -1638,6 +2037,11 @@ pub fn run_webview_host_with_handle(
         detach_guard: Some(detach_guard_fn),
         _task_guard: task_guard,
         rpc_pool: Arc::new(Mutex::new(None)),
+        resource_pool: Arc::new(Mutex::new(None)),
+        pending_resources: Rc::new(RefCell::new(HashMap::new())),
+        completed_resources: Arc::new(Mutex::new(VecDeque::new())),
+        resource_pump_scheduled: Arc::new(AtomicBool::new(false)),
+        next_resource_id: Rc::new(Cell::new(1)),
         com_tokens: Rc::new(RefCell::new(None)),
         nav_ready: Arc::clone(&nav_ready),
         event_sender: Rc::clone(&event_sender_slot),
@@ -1809,9 +2213,13 @@ mod tests {
 
     #[test]
     fn resolve_virtual_request_enforces_origin_and_routes_dynamic_paths() {
-        let dynamic: DynamicRouteHandler = Box::new(|path| {
-            if path == "/api/print/preview.pdf" {
-                Some((200, "application/pdf", b"%PDF-1.4".to_vec()))
+        let dynamic: DynamicRouteHandler = Box::new(|req| {
+            if req.rel_path == "/api/print/preview.pdf" {
+                Some(ResourceResponse::simple(
+                    200,
+                    "application/pdf",
+                    b"%PDF-1.4".to_vec(),
+                ))
             } else {
                 None
             }
@@ -1933,14 +2341,42 @@ mod tests {
         assert!(idx_hdr.contains("Content-Security-Policy:"));
         assert!(idx_hdr.contains("X-Content-Type-Options: nosniff"));
 
-        let ext_hdr = build_response_headers(200, "text/css; charset=utf-8", "__ext/r/1/user.css");
-        assert!(ext_hdr.contains("Cache-Control: no-store"));
+        let ext_hdr = build_response_headers_with_meta(
+            200,
+            "text/css; charset=utf-8",
+            "__ext/r/1/user.css",
+            Some("W/\"10-1-0\""),
+            Some("Tue, 15 Dec 2026 03:37:04 GMT"),
+            Some(16),
+        );
+        assert!(ext_hdr.contains("Cache-Control: private, max-age=0, must-revalidate"));
+        assert!(ext_hdr.contains("ETag: W/\"10-1-0\""));
+        assert!(ext_hdr.contains("Last-Modified: Tue, 15 Dec 2026 03:37:04 GMT"));
+        assert!(ext_hdr.contains("Content-Length: 16"));
         assert!(!ext_hdr.contains("Content-Security-Policy:"));
         assert!(ext_hdr.contains("X-Content-Type-Options: nosniff"));
 
+        let ext_304_hdr = build_response_headers_with_meta(
+            304,
+            "text/css; charset=utf-8",
+            "__ext/r/1/user.css",
+            Some("W/\"10-1-0\""),
+            Some("Tue, 15 Dec 2026 03:37:04 GMT"),
+            Some(16),
+        );
+        assert!(ext_304_hdr.contains("Cache-Control: private, max-age=0, must-revalidate"));
+        assert!(ext_304_hdr.contains("ETag: W/\"10-1-0\""));
+        assert!(!ext_304_hdr.contains("Content-Length:"));
+        assert_eq!(reason_phrase_for(304), "Not Modified");
+        assert_eq!(reason_phrase_for(413), "Payload Too Large");
+
+        let ext_403_hdr =
+            build_response_headers(403, "text/plain; charset=utf-8", "__ext/r/1/user.css");
+        assert!(ext_403_hdr.contains("Cache-Control: no-store"));
+
         let ext_svg_hdr =
             build_response_headers(200, "image/svg+xml", "__ext/plugins/p1/assets/icon.svg");
-        assert!(ext_svg_hdr.contains("Cache-Control: no-store"));
+        assert!(ext_svg_hdr.contains("Cache-Control: private, max-age=0, must-revalidate"));
         assert!(ext_svg_hdr.contains("Content-Security-Policy: default-src 'none'; sandbox"));
         assert!(ext_svg_hdr.contains("X-Content-Type-Options: nosniff"));
 
@@ -1951,10 +2387,23 @@ mod tests {
         assert!(js_hdr.contains("X-Content-Type-Options: nosniff"));
 
         for img_path in ["api/image", "/api/image", "/api/image?path=x.svg"] {
-            let svg_hdr = build_response_headers(200, "image/svg+xml", img_path);
-            assert!(svg_hdr.contains("Cache-Control: no-store"));
+            let svg_hdr = build_response_headers_with_meta(
+                200,
+                "image/svg+xml",
+                img_path,
+                Some("W/\"2a-5-0\""),
+                None,
+                Some(42),
+            );
+            assert!(svg_hdr.contains("Cache-Control: private, max-age=0, must-revalidate"));
+            assert!(svg_hdr.contains("ETag: W/\"2a-5-0\""));
+            assert!(svg_hdr.contains("Content-Length: 42"));
             assert!(svg_hdr.contains("Content-Security-Policy: default-src 'none'; sandbox"));
             assert!(svg_hdr.contains("X-Content-Type-Options: nosniff"));
+
+            let err_hdr = build_response_headers(403, "text/plain; charset=utf-8", img_path);
+            assert!(err_hdr.contains("Cache-Control: no-store"));
+            assert!(err_hdr.contains("Content-Security-Policy: default-src 'none'; sandbox"));
         }
 
         let worker_csp = crate::ext_store::worker_content_security_policy();
@@ -1986,7 +2435,7 @@ mod tests {
         ] {
             let hdr =
                 build_response_headers(200, "application/javascript; charset=utf-8", ext_js_path);
-            assert!(hdr.contains("Cache-Control: no-store"));
+            assert!(hdr.contains("Cache-Control: private, max-age=0, must-revalidate"));
             assert!(hdr.contains(&format!("Content-Security-Policy: {worker_csp}")));
             assert!(hdr.contains("X-Content-Type-Options: nosniff"));
         }
@@ -2897,5 +3346,238 @@ mod tests {
             &paths,
         )
         .is_none());
+    }
+
+    #[test]
+    fn resource_worker_pool_offloads_slow_dynamic_routes_and_ignores_stale_detach_completions() {
+        assert!(is_deferred_resource_route("/api/image?path=pic.png"));
+        assert!(is_deferred_resource_route("/__ext/user.css"));
+        assert!(is_deferred_resource_route(
+            "/__ext/r/1/plugins/p1/plugin.js"
+        ));
+        assert!(!is_deferred_resource_route("/api/print/preview.pdf"));
+        assert!(!is_deferred_resource_route("/js/app.js"));
+        assert!(!is_deferred_resource_route("/index.html"));
+
+        let completed_queue: Arc<Mutex<VecDeque<CompletedResource>>> =
+            Arc::new(Mutex::new(VecDeque::new()));
+        let pump_scheduled = Arc::new(AtomicBool::new(false));
+        let (wake_tx, wake_rx) = mpsc::channel::<()>();
+        let wake_tx = Mutex::new(wake_tx);
+        let post_wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            let _ = wake_tx.lock().unwrap_or_else(|e| e.into_inner()).send(());
+        });
+
+        let enter_barrier = Arc::new(std::sync::Barrier::new(2));
+        let release_barrier = Arc::new(std::sync::Barrier::new(2));
+        let enter_cb = Arc::clone(&enter_barrier);
+        let release_cb = Arc::clone(&release_barrier);
+
+        let handler: Arc<DynamicRouteHandler> = Arc::new(Box::new(move |req| {
+            if req.rel_path.contains("slow.png") {
+                enter_cb.wait();
+                release_cb.wait();
+                return Some(ResourceResponse::simple(200, "image/png", b"SLOW".to_vec()));
+            }
+            Some(ResourceResponse::simple(
+                200,
+                "text/css; charset=utf-8",
+                b"body{}".to_vec(),
+            ))
+        }));
+
+        let pool = ResourceWorkerPool::new(
+            handler,
+            Arc::clone(&completed_queue),
+            Arc::clone(&pump_scheduled),
+            post_wake,
+        );
+
+        let mut active_pending_ids = HashMap::<u64, &str>::new();
+        active_pending_ids.insert(1, "api/image");
+        pool.submit(ResourceJob {
+            id: 1,
+            request: DynamicRouteRequest::get("/api/image?path=slow.png"),
+        });
+
+        // Wait until the worker is blocked inside the slow image read.
+        enter_barrier.wait();
+
+        // While the slow image read is in flight, static assets and WM_APP_PUSH_EVENT draining
+        // complete immediately on the UI thread without stalling.
+        let ui_start = std::time::Instant::now();
+        let static_hit = resolve_virtual_request("https://app.syki.local/index.html", None)
+            .expect("static asset serves immediately");
+        assert_eq!(static_hit.0, 200);
+
+        let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let event_sched = Arc::new(AtomicBool::new(false));
+        enqueue_event_and_schedule(&event_queue, &event_sched, "{\"ok\":true}".into(), || {});
+        let (events, _) =
+            drain_event_queue_batch(&event_queue, &event_sched, MAX_EVENTS_PER_PUMP_TICK);
+        assert_eq!(events.len(), 1);
+        assert!(
+            ui_start.elapsed() < std::time::Duration::from_millis(50),
+            "static asset and event pump must not be blocked by slow deferred resource I/O"
+        );
+
+        // Simulate detach clearing the pending map before the slow worker completes.
+        active_pending_ids.clear();
+        release_barrier.wait();
+
+        wake_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("worker completion should notify pump");
+        let (batch, has_more) = drain_completed_resources_batch(
+            &completed_queue,
+            &pump_scheduled,
+            MAX_RESOURCES_PER_PUMP_TICK,
+        );
+        assert!(!has_more);
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].id, 1);
+        assert!(
+            active_pending_ids.remove(&batch[0].id).is_none(),
+            "stale completion after detach must be ignored safely"
+        );
+    }
+
+    #[test]
+    fn deferred_image_route_benchmark_20mb_reduces_ui_dispatch_and_revalidates_304() {
+        let dir =
+            std::env::temp_dir().join(format!("syki_deferred_img_bench_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let note_dir = dir.join("note");
+        let app_dir = dir.join("app");
+        std::fs::create_dir_all(&note_dir).unwrap();
+        std::fs::create_dir_all(app_dir.join("assets")).unwrap();
+
+        const IMG_COUNT: usize = 10;
+        const IMG_BYTES: usize = 2 * 1024 * 1024; // 2 MB each = 20 MB total
+        let payload = vec![0x5Au8; IMG_BYTES];
+        let mut queries = Vec::with_capacity(IMG_COUNT);
+        for i in 0..IMG_COUNT {
+            let p = note_dir.join(format!("img_{i}.png"));
+            std::fs::write(&p, &payload).unwrap();
+            let encoded: String = p
+                .to_str()
+                .unwrap()
+                .bytes()
+                .map(|b| format!("%{b:02X}"))
+                .collect();
+            queries.push(format!("/api/image?path={encoded}"));
+        }
+
+        let image_route = Arc::new(crate::assets_store::LocalImageRoute::new(app_dir.clone()));
+
+        // Before: synchronous UI-thread disk reads for 10 x 2 MB images.
+        let sync_start = std::time::Instant::now();
+        let mut etags = Vec::with_capacity(IMG_COUNT);
+        for q in &queries {
+            let resp = image_route
+                .serve_request(q, Some(&note_dir), "GET", None)
+                .expect("image served");
+            assert_eq!(resp.status, 200);
+            assert_eq!(resp.body.len(), IMG_BYTES);
+            etags.push(resp.etag.expect("etag"));
+        }
+        let sync_total = sync_start.elapsed();
+
+        // After: deferred dispatch on ResourceWorkerPool (UI thread only enqueues jobs).
+        let completed_queue: Arc<Mutex<VecDeque<CompletedResource>>> =
+            Arc::new(Mutex::new(VecDeque::new()));
+        let pump_scheduled = Arc::new(AtomicBool::new(false));
+        let (wake_tx, wake_rx) = mpsc::channel::<()>();
+        let wake_tx = Mutex::new(wake_tx);
+        let post_wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            let _ = wake_tx.lock().unwrap_or_else(|e| e.into_inner()).send(());
+        });
+
+        let route_for_pool = Arc::clone(&image_route);
+        let note_for_pool = note_dir.clone();
+        let handler: Arc<DynamicRouteHandler> = Arc::new(Box::new(move |req| {
+            route_for_pool.serve_request(
+                &req.rel_path,
+                Some(&note_for_pool),
+                &req.method,
+                req.if_none_match.as_deref(),
+            )
+        }));
+        let pool = ResourceWorkerPool::new(
+            handler,
+            Arc::clone(&completed_queue),
+            Arc::clone(&pump_scheduled),
+            post_wake,
+        );
+
+        // Warm up the lazy worker pool with one HEAD request before timing dispatch.
+        pool.submit(ResourceJob {
+            id: 0,
+            request: DynamicRouteRequest {
+                rel_path: queries[0].clone(),
+                method: "HEAD".to_string(),
+                if_none_match: None,
+            },
+        });
+        wake_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("warmup HEAD completes");
+        let (warm_batch, _) = drain_completed_resources_batch(
+            &completed_queue,
+            &pump_scheduled,
+            MAX_RESOURCES_PER_PUMP_TICK,
+        );
+        assert_eq!(warm_batch[0].response.as_ref().unwrap().status, 200);
+        assert!(warm_batch[0].response.as_ref().unwrap().body.is_empty());
+
+        let dispatch_start = std::time::Instant::now();
+        for (idx, q) in queries.iter().enumerate() {
+            pool.submit(ResourceJob {
+                id: (idx + 1) as u64,
+                request: DynamicRouteRequest::get(q.clone()),
+            });
+        }
+        let dispatch_total = dispatch_start.elapsed();
+
+        let mut received = 0usize;
+        while received < IMG_COUNT {
+            wake_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("deferred image read completes");
+            let (batch, _) = drain_completed_resources_batch(
+                &completed_queue,
+                &pump_scheduled,
+                MAX_RESOURCES_PER_PUMP_TICK,
+            );
+            for item in batch {
+                let resp = item.response.expect("response");
+                assert_eq!(resp.status, 200);
+                assert_eq!(resp.body.len(), IMG_BYTES);
+                received += 1;
+            }
+        }
+
+        // Conditional revalidation (304 Not Modified) reads zero file bytes.
+        let reval_start = std::time::Instant::now();
+        for (q, etag) in queries.iter().zip(etags.iter()) {
+            let resp = image_route
+                .serve_request(q, Some(&note_dir), "GET", Some(etag))
+                .expect("304 response");
+            assert_eq!(resp.status, 304);
+            assert!(resp.body.is_empty());
+        }
+        let reval_total = reval_start.elapsed();
+
+        eprintln!(
+            "[20MB image benchmark] sync GET 10x2MB: {:?} | deferred UI dispatch 10x2MB: {:?} | 304 revalidation 10x2MB: {:?}",
+            sync_total, dispatch_total, reval_total
+        );
+        assert!(
+            dispatch_total < std::time::Duration::from_millis(10),
+            "deferred UI-thread dispatch for 10 images should stay well under 10 ms, took {:?}",
+            dispatch_total
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
