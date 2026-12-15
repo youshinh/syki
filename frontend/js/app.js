@@ -3005,7 +3005,21 @@
     }
 
     if (isPreviewMode) {
-      renderPreview();
+      const previewPromise = renderPreview();
+      if (findReplaceBar && !findReplaceBar.classList.contains('hidden')) {
+        Promise.resolve(previewPromise).then(() => {
+          if (activeTabId !== tabId || !isPreviewFindActive()) return;
+          if (!findReplaceBar || findReplaceBar.classList.contains('hidden')) return;
+          if (findInput && findInput.value) {
+            searchMatches();
+          } else {
+            clearPreviewFindHighlights();
+            clearFindCountError();
+            currentMatchIndex = -1;
+            if (findCount) findCount.textContent = '0/0';
+          }
+        }).catch(() => {});
+      }
     }
     if (isSplitMode && secondaryViewMode === 'preview') {
       secondaryTabId = tabId;
@@ -15762,17 +15776,38 @@ OUTPUT FORMAT:
     }
   }
 
+  function clearFindCountError() {
+    if (!findCount) return;
+    findCount.removeAttribute('title');
+    findCount.removeAttribute('aria-label');
+  }
+
+  function setFindCountRegexError(err) {
+    if (!findCount) return;
+    const prefix = t('findInvalidRegex');
+    const detail = err && err.message ? String(err.message) : '';
+    const msg = detail
+      ? (detail.toLowerCase().startsWith(prefix.toLowerCase()) ? detail : `${prefix}: ${detail}`)
+      : prefix;
+    findCount.textContent = '!';
+    findCount.setAttribute('title', msg);
+    findCount.setAttribute('aria-label', msg);
+  }
+
   function closeFindBar() {
     findBarEpoch++;
     cancelPendingSearch();
     hideFindMark();
     clearPreviewFindHighlights();
+    clearFindCountError();
     findReplaceBar.classList.add('hidden');
     syncFindScopeIndicator();
     findMatches = [];
     findSearchedText = null;
     currentMatchIndex = -1;
-    if (!isPreviewMode) {
+    if (isPreviewMode) {
+      if (previewPane && typeof previewPane.focus === 'function') previewPane.focus();
+    } else {
       const editor = getActiveEditor();
       if (editor) editor.focus();
     }
@@ -15854,6 +15889,7 @@ OUTPUT FORMAT:
     cancelPendingSearch();
     hideFindMark(); // a new search: the box drawn for the old current match no longer says anything
     clearPreviewFindHighlights();
+    clearFindCountError();
     syncFindScopeIndicator();
     const query = findInput.value;
     if (!query) {
@@ -15887,7 +15923,7 @@ OUTPUT FORMAT:
       } catch (e) {
         previewFindMatches = [];
         currentMatchIndex = -1;
-        findCount.textContent = '!';
+        setFindCountRegexError(e);
         return;
       }
       if (previewFindMatches.length === 0) {
@@ -15910,7 +15946,7 @@ OUTPUT FORMAT:
         findMatches.push({ start: match.index, end: match.index + match[0].length });
       });
     } catch (e) {
-      findCount.textContent = '!';
+      setFindCountRegexError(e);
       return;
     }
 
@@ -16139,20 +16175,38 @@ OUTPUT FORMAT:
     ensureFreshMatches(); // (offsets of an earlier search would replace whatever sits there now)
     if (findMatches.length === 0 || currentMatchIndex === -1) return;
 
-    const editor = getActiveEditor();
+    const target = getActivePaneTarget();
+    const editor = target.editor;
     if (!editor) return;
 
     const m = findMatches[currentMatchIndex];
-    const repVal = replaceInput.value || '';
+    const rawRepVal = replaceInput.value || '';
+    let repVal = rawRepVal;
+    if (isRegex) {
+      const engine = window.FindReplaceEngine;
+      const query = findInput.value;
+      const text = editor.value;
+      try {
+        const regex = engine.buildFindRegex(query, true, isCaseSensitive);
+        regex.lastIndex = m.start;
+        const execMatch = regex.exec(text);
+        if (execMatch && execMatch.index === m.start && execMatch[0].length === m.end - m.start) {
+          repVal = engine.expandReplacement(rawRepVal, execMatch, text);
+        }
+      } catch (e) {
+        console.warn('Replace regex error:', e);
+        return;
+      }
+    }
 
-    const nextSearchPos = m.start + repVal.length;
+    const nextSearchPos = m.start + repVal.length + (m.end === m.start ? 1 : 0);
     // One undo step (a `.value =` would empty the undo history). The edit needs the note focused for a moment; the focus goes
     // back to where it was so that Enter in the replace box can go on to the next match.
     const prevFocus = document.activeElement;
     replaceRangeWithUndo(editor, m.start, m.end, repVal);
     clearTimeout(autocompleteTimer); // the edit's input event asked for a ghost suggestion; a replacement is not typing
     if (prevFocus && prevFocus !== editor && typeof prevFocus.focus === 'function') prevFocus.focus();
-    const tab = getActiveTab();
+    const tab = target.tab;
     if (tab) {
       tab.content = editor.value;
       tab.isDirty = true;
@@ -16196,7 +16250,8 @@ OUTPUT FORMAT:
     ensureFreshMatches();
     if (findMatches.length === 0) return;
 
-    const editor = getActiveEditor();
+    const target = getActivePaneTarget();
+    const editor = target.editor;
     if (!editor) return;
 
     const query = findInput.value;
@@ -16229,7 +16284,7 @@ OUTPUT FORMAT:
         clearTimeout(autocompleteTimer);
         if (prevFocus && prevFocus !== editor && typeof prevFocus.focus === 'function') prevFocus.focus();
       }
-      const tab = getActiveTab();
+      const tab = target.tab;
       if (tab) {
         tab.content = editor.value;
         tab.isDirty = true;
