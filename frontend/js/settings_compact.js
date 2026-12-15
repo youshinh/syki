@@ -65,8 +65,13 @@
     return terms.every(function (term) { return lower.indexOf(term) !== -1; });
   }
 
+  function resolveI18n() {
+    if (global.SykiI18n) return global.SykiI18n;
+    try { return typeof require === 'function' ? require('./i18n.js') : null; } catch (e) { return null; }
+  }
+
   function tLabel(doc, key, fallback, params) {
-    const i18n = global.SykiI18n;
+    const i18n = resolveI18n();
     if (i18n && typeof i18n.translate === 'function') {
       return i18n.translate(key, {
         doc: doc || global.document,
@@ -75,19 +80,7 @@
         params: params
       });
     }
-    try {
-      const lang = (doc && doc.documentElement && doc.documentElement.lang) || 'en';
-      const i18nObj = typeof I18N !== 'undefined' ? I18N : global.I18N;
-      const dict = i18nObj && (i18nObj[lang] || i18nObj.en);
-      let text = (dict && dict[key]) ? dict[key] : fallback;
-      if (params) {
-        Object.keys(params).forEach(function (k) {
-          text = String(text).split('{' + k + '}').join(String(params[k]));
-        });
-      }
-      return text;
-    } catch (e) { /* ignore */ }
-    return fallback;
+    return fallback !== undefined ? fallback : key;
   }
 
   function formatSearchAnnouncement(totalMatches, switchedTabName, switchedTierName, doc) {
@@ -108,10 +101,11 @@
       parts.push(tLabel(doc, 'settingsSearchSwitchedTier', 'Switched to {tier} tier', { tier: tierLabel }));
     }
 
-    const lang = global.SykiI18n
-      ? global.SykiI18n.getUILang({ doc: doc, defaultLang: 'en' })
-      : ((doc && doc.documentElement && doc.documentElement.lang) || 'en');
-    const sep = String(lang).toLowerCase().indexOf('ja') === 0 ? '。' : '. ';
+    const i18n = resolveI18n();
+    const lang = i18n && typeof i18n.getUILang === 'function'
+      ? i18n.getUILang({ doc: doc, defaultLang: 'en' })
+      : 'en';
+    const sep = lang === 'ja' ? '。' : '. ';
     return parts.join(sep);
   }
 
