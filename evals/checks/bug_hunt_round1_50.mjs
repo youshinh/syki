@@ -298,11 +298,11 @@ scenario('R1-33', 'D:Mermaid', 'extractMermaidAtCursor supports mindmap / erDiag
   );
 });
 
-scenario('R1-34', 'D:Mermaid', 'MermaidTone resolveTone and flipTone work for ink/paper/auto', () => {
+scenario('R1-34', 'D:Mermaid', 'MermaidTone resolveTone works for ink/paper/auto', () => {
   assert.equal(MT.resolveTone('auto', 'ink'), 'dark');
   assert.equal(MT.resolveTone('auto', 'paper'), 'light');
-  assert.equal(MT.flipTone('auto', 'ink'), 'light');
-  assert.equal(MT.flipTone('auto', 'paper'), 'dark');
+  assert.equal(MT.resolveTone('dark', 'paper'), 'dark');
+  assert.equal(MT.resolveTone('light', 'ink'), 'light');
 });
 
 scenario('R1-35', 'D:Mermaid', 'sanitizeSource does NOT double-wrap valid root((...)) in mindmap', () => {

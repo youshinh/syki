@@ -220,25 +220,6 @@
     return headings;
   }
 
-  // Binary search for the last heading whose 1-based line <= lineNumber. Returns -1 if none.
-  function findActiveHeadingIndex(headings, lineNumber) {
-    if (!Array.isArray(headings) || headings.length === 0) return -1;
-    const ln = Number(lineNumber) || 1;
-    let lo = 0;
-    let hi = headings.length - 1;
-    let ans = -1;
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1;
-      if (headings[mid].line <= ln) {
-        ans = mid;
-        lo = mid + 1;
-      } else {
-        hi = mid - 1;
-      }
-    }
-    return ans;
-  }
-
   // Filter headings by case-insensitive substring match against heading text or slug.
   function filterHeadings(headings, query) {
     if (!Array.isArray(headings)) return [];
@@ -257,7 +238,6 @@
     slugifyHeading: slugifyHeading,
     createSlugger: createSlugger,
     parseHeadings: parseHeadings,
-    findActiveHeadingIndex: findActiveHeadingIndex,
     filterHeadings: filterHeadings
   };
 

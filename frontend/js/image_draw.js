@@ -139,15 +139,6 @@
     return copy;
   }
 
-  function cloneShapes(shapes) {
-    if (!Array.isArray(shapes)) return [];
-    const out = new Array(shapes.length);
-    for (let i = 0; i < shapes.length; i++) {
-      out[i] = cloneShape(shapes[i]);
-    }
-    return out;
-  }
-
   function normalizeShape(s) {
     if (!s || typeof s !== 'object') return null;
     const type = s.type;
@@ -819,10 +810,6 @@
         } catch (_) {
           el.focus();
         }
-      }
-
-      function focusWrap() {
-        focusEl(wrap);
       }
 
       function focusSvg() {

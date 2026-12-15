@@ -46,16 +46,6 @@
     return null;
   }
 
-  function isFlowchartSource(src) {
-    return detectFlowDirection(src) !== null;
-  }
-
-  function flipFlowDirection(currentSetting, sourceDirection) {
-    const norm = normalizeFlowDirection(currentSetting);
-    const active = norm === 'auto' ? (sourceDirection || 'TD') : norm;
-    return active === 'LR' ? 'TD' : 'LR';
-  }
-
   function applyFlowDirection(src, direction) {
     const dir = normalizeFlowDirection(direction);
     if (dir === 'auto') return String(src || '');
@@ -84,18 +74,8 @@
     return TEXT_STYLES.indexOf(value) >= 0 ? value : 'default';
   }
 
-  function cycleTextStyle(value) {
-    const cur = normalizeTextStyle(value);
-    return TEXT_STYLES[(TEXT_STYLES.indexOf(cur) + 1) % TEXT_STYLES.length];
-  }
-
   function normalizeBgStyle(value) {
     return BG_STYLES.indexOf(value) >= 0 ? value : 'auto';
-  }
-
-  function cycleBgStyle(value) {
-    const cur = normalizeBgStyle(value);
-    return BG_STYLES[(BG_STYLES.indexOf(cur) + 1) % BG_STYLES.length];
   }
 
   function normalizeTone(value) {
@@ -107,11 +87,6 @@
     const t = normalizeTone(value);
     if (t !== 'auto') return t;
     return look === 'paper' ? 'light' : 'dark';
-  }
-
-  // The one-click switch: dark <-> light (of the tone that is drawn now). The other two tones are picked in Settings.
-  function flipTone(value, look) {
-    return resolveTone(value, look) === 'dark' ? 'light' : 'dark';
   }
 
   // The tone to save when the Settings dialog is saved. Every config saved before 'auto' existed holds 'dark' (it was the default that
@@ -1000,16 +975,11 @@
     resolveToneForSettingsSelect: resolveToneForSettingsSelect,
     resolveEffectiveTone: resolveEffectiveTone,
     toneToSave: toneToSave,
-    flipTone: flipTone,
     normalizeFlowDirection: normalizeFlowDirection,
     detectFlowDirection: detectFlowDirection,
-    isFlowchartSource: isFlowchartSource,
-    flipFlowDirection: flipFlowDirection,
     applyFlowDirection: applyFlowDirection,
     normalizeTextStyle: normalizeTextStyle,
-    cycleTextStyle: cycleTextStyle,
     normalizeBgStyle: normalizeBgStyle,
-    cycleBgStyle: cycleBgStyle,
     mermaidConfig: mermaidConfig,
     cardClasses: cardClasses,
     decorate: decorate,

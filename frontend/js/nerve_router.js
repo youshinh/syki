@@ -9,7 +9,6 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const M_MAX = 64;
   const MAX_INJECT_TOKENS = 30;
   const SCORE_CAP = 3000;
   const INIT_SCORE_LEARNED = 500;
@@ -403,7 +402,6 @@
   }
 
   const api = {
-    M_MAX,
     MAX_INJECT_TOKENS,
     SCORE_CAP,
     INIT_SCORE_LEARNED,

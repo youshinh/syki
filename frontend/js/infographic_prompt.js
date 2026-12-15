@@ -125,13 +125,6 @@
     ].join(' ');
   }
 
-  function isDedicatedImageModel(model) {
-    if (!model || typeof model !== 'string') return false;
-    const m = model.toLowerCase().trim();
-    if (m.startsWith('imagen-') || m.endsWith('-image') || m.includes('banana')) return true;
-    return false;
-  }
-
   const MERMAID_START_RE = /^(?:flowchart|graph|sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|gantt|pie|journey|gitGraph|mindmap|timeline|quadrantChart|requirementDiagram|C4Context|sankey-beta|xychart-beta|block-beta)\b/i;
   const STRUCTURED_LINE_RE = /^\s*(?:[-*+]|\d+\.|#|\|)\s+/m;
   const FLOW_ARROW_RE = /(?:-->|->|=>|→|⇒)/;
@@ -233,8 +226,7 @@
     buildInfographicFromTextPrompt: buildInfographicFromTextPrompt,
     buildFreeImagePrompt: buildFreeImagePrompt,
     classifyImageInput: classifyImageInput,
-    buildImagePrompt: buildImagePrompt,
-    isDedicatedImageModel: isDedicatedImageModel
+    buildImagePrompt: buildImagePrompt
   };
 
   global.InfographicPrompt = api;
