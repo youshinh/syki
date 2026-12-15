@@ -27,13 +27,6 @@ use windows::Win32::Graphics::Gdi::{
     DEFAULT_PITCH, DT_CENTER, DT_SINGLELINE, DT_VCENTER, FF_SWISS, HGDIOBJ, NULL_BRUSH,
     OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
 };
-use windows::Win32::Media::Audio::{
-    eCapture, eConsole, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator,
-    AUDCLNT_SHAREMODE_SHARED, WAVEFORMATEX,
-};
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED,
-};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetKeyState, SetFocus, VK_CONTROL, VK_ESCAPE, VK_RETURN,
 };
@@ -1132,73 +1125,8 @@ fn start_mic_capture() -> MicCaptureState {
     let rate_bg = Arc::clone(&rate);
     let ch_bg = Arc::clone(&channels);
 
-    let join = std::thread::spawn(move || unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let Ok(enumerator): Result<IMMDeviceEnumerator, _> =
-            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
-        else {
-            return;
-        };
-        let Ok(device) = enumerator.GetDefaultAudioEndpoint(eCapture, eConsole) else {
-            return;
-        };
-        let Ok(client): Result<IAudioClient, _> = device.Activate(CLSCTX_ALL, None) else {
-            return;
-        };
-        let Ok(fmt_ptr) = client.GetMixFormat() else {
-            return;
-        };
-        let fmt: WAVEFORMATEX = *fmt_ptr;
-        *rate_bg.lock().expect("rate") = fmt.nSamplesPerSec;
-        *ch_bg.lock().expect("channels") = fmt.nChannels;
-        let bits = fmt.wBitsPerSample;
-
-        let init_ok = client
-            .Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 10_000_000, 0, fmt_ptr, None)
-            .is_ok();
-        CoTaskMemFree(Some(fmt_ptr as *const _));
-        if !init_ok {
-            return;
-        }
-        let Ok(capture): Result<IAudioCaptureClient, _> = client.GetService() else {
-            return;
-        };
-        if client.Start().is_err() {
-            return;
-        }
-        while !s_bg.load(Ordering::Acquire) {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            while let Ok(pkt) = capture.GetNextPacketSize() {
-                if pkt == 0 {
-                    break;
-                }
-                let mut data_ptr: *mut u8 = std::ptr::null_mut();
-                let mut frames = 0u32;
-                let mut flags = 0u32;
-                if capture
-                    .GetBuffer(&mut data_ptr, &mut frames, &mut flags, None, None)
-                    .is_err()
-                {
-                    break;
-                }
-                let total = (frames as usize) * (fmt.nChannels as usize);
-                if !data_ptr.is_null() && total > 0 {
-                    let mut g = buf_bg.lock().expect("mic samples");
-                    if bits == 32 {
-                        g.extend_from_slice(std::slice::from_raw_parts(
-                            data_ptr as *const f32,
-                            total,
-                        ));
-                    } else if bits == 16 {
-                        for &v in std::slice::from_raw_parts(data_ptr as *const i16, total) {
-                            g.push((v as f32) / 32768.0);
-                        }
-                    }
-                }
-                let _ = capture.ReleaseBuffer(frames);
-            }
-        }
-        let _ = client.Stop();
+    let join = std::thread::spawn(move || {
+        crate::meeting_audio::capture_wasapi_stream(false, s_bg, buf_bg, rate_bg, ch_bg, None);
     });
 
     MicCaptureState {

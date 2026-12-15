@@ -97,13 +97,13 @@ impl MeetingStartInfo {
 
 const STREAM_INIT_TIMEOUT: Duration = Duration::from_secs(5);
 
-fn capture_wasapi_stream(
+pub(crate) fn capture_wasapi_stream(
     is_loopback: bool,
     stop: Arc<AtomicBool>,
     out_samples: Arc<Mutex<Vec<f32>>>,
     out_rate: Arc<Mutex<u32>>,
     out_channels: Arc<Mutex<u16>>,
-    ready_tx: mpsc::SyncSender<Result<(), String>>,
+    ready_tx: Option<mpsc::SyncSender<Result<(), String>>>,
 ) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -111,7 +111,9 @@ fn capture_wasapi_stream(
             match CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) {
                 Ok(e) => e,
                 Err(e) => {
-                    let _ = ready_tx.send(Err(format!("MMDeviceEnumerator unavailable: {e}")));
+                    if let Some(tx) = ready_tx {
+                        let _ = tx.send(Err(format!("MMDeviceEnumerator unavailable: {e}")));
+                    }
                     return;
                 }
             };
@@ -119,21 +121,27 @@ fn capture_wasapi_stream(
         let device = match enumerator.GetDefaultAudioEndpoint(flow, eConsole) {
             Ok(d) => d,
             Err(e) => {
-                let _ = ready_tx.send(Err(format!("GetDefaultAudioEndpoint failed: {e}")));
+                if let Some(tx) = ready_tx {
+                    let _ = tx.send(Err(format!("GetDefaultAudioEndpoint failed: {e}")));
+                }
                 return;
             }
         };
         let client: IAudioClient = match device.Activate(CLSCTX_ALL, None) {
             Ok(c) => c,
             Err(e) => {
-                let _ = ready_tx.send(Err(format!("IAudioClient activate failed: {e}")));
+                if let Some(tx) = ready_tx {
+                    let _ = tx.send(Err(format!("IAudioClient activate failed: {e}")));
+                }
                 return;
             }
         };
         let fmt_ptr = match client.GetMixFormat() {
             Ok(p) => p,
             Err(e) => {
-                let _ = ready_tx.send(Err(format!("GetMixFormat failed: {e}")));
+                if let Some(tx) = ready_tx {
+                    let _ = tx.send(Err(format!("GetMixFormat failed: {e}")));
+                }
                 return;
             }
         };
@@ -159,22 +167,30 @@ fn capture_wasapi_stream(
         );
         CoTaskMemFree(Some(fmt_ptr as *const _));
         if let Err(e) = init_res {
-            let _ = ready_tx.send(Err(format!("IAudioClient initialize failed: {e}")));
+            if let Some(tx) = ready_tx {
+                let _ = tx.send(Err(format!("IAudioClient initialize failed: {e}")));
+            }
             return;
         }
         let capture: IAudioCaptureClient = match client.GetService() {
             Ok(c) => c,
             Err(e) => {
-                let _ = ready_tx.send(Err(format!("IAudioCaptureClient unavailable: {e}")));
+                if let Some(tx) = ready_tx {
+                    let _ = tx.send(Err(format!("IAudioCaptureClient unavailable: {e}")));
+                }
                 return;
             }
         };
         if let Err(e) = client.Start() {
-            let _ = ready_tx.send(Err(format!("IAudioClient start failed: {e}")));
+            if let Some(tx) = ready_tx {
+                let _ = tx.send(Err(format!("IAudioClient start failed: {e}")));
+            }
             return;
         }
 
-        let _ = ready_tx.send(Ok(()));
+        if let Some(tx) = ready_tx {
+            let _ = tx.send(Ok(()));
+        }
 
         while !stop.load(Ordering::Acquire) {
             std::thread::sleep(Duration::from_millis(20));
@@ -331,7 +347,7 @@ impl MeetingRecorder {
     pub fn start(&self) -> Result<MeetingStartInfo, String> {
         self.start_with_spawner(|is_loopback, stop, samples, rate, channels, ready_tx| {
             std::thread::spawn(move || {
-                capture_wasapi_stream(is_loopback, stop, samples, rate, channels, ready_tx);
+                capture_wasapi_stream(is_loopback, stop, samples, rate, channels, Some(ready_tx));
             })
         })
     }
