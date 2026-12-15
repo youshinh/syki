@@ -73,6 +73,7 @@
   const lastStatus = { realtime: null, batch: null };
   let refreshTimer = null;
   let bound = false;
+  let loaded = false;
   // The saved model id of each profile, used until its <select> has been filled from the backend's catalog (and kept when there is no
   // backend at all, so saving never wipes it).
   const savedModel = { realtime: '', batch: '' };
@@ -125,6 +126,7 @@
   }
 
   function load(config) {
+    if (!doc) return;
     const voice = (config && config.voice) || {};
     const set = (id, v) => { const el = $(id); if (el) el.value = v; };
     PROFILES.forEach((p) => {
@@ -157,13 +159,18 @@
     if (ts) ts.checked = !!shared.timestamps;
     const stEl = $('cfg-speech-streaming-rt');
     if (stEl) stEl.checked = !!profileOfConfig(voice, 'realtime').whisper.streaming;
+    loaded = true;
     refresh();
+  }
+
+  function reset() {
+    loaded = false;
   }
 
   // Puts each profile's engine and Whisper block into config.voice.realtime / .batch (keeping the model and API style that
   // app.js has already put there), then writes the profiles the one way (VoiceProfiles.writeProfiles).
   function save(config) {
-    if (!config) return;
+    if (!loaded || !config || !doc) return;
     if (!config.voice) config.voice = {};
     const next = {};
     PROFILES.forEach((p) => {
@@ -716,7 +723,7 @@
     updatePanelVisibility();
   }
 
-  const api = { init, load, save, refresh, onInstallEvent, removePart, executeRemovePart, formatSize, percent, normalizeWhisper, normalizeEngine, PROFILES, SHARED_ADVANCED };
+  const api = { init, load, save, reset, refresh, onInstallEvent, removePart, executeRemovePart, formatSize, percent, normalizeWhisper, normalizeEngine, PROFILES, SHARED_ADVANCED };
   global.SpeechSettings = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

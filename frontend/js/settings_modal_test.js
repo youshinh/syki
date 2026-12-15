@@ -300,6 +300,7 @@ function makeEl(initialClasses = []) {
         SpeechSettings: {
           init: () => events.push('speech:init'),
           load: () => events.push('speech:load'),
+          reset: () => events.push('speech:reset'),
         },
         SemanticSettings: {
           init: () => events.push('semantic:init'),
@@ -337,6 +338,20 @@ function makeEl(initialClasses = []) {
     modal.switchTab('tools');
     await waitTick();
     assert.strictEqual(events.length, 5, 'Revisiting tabs does not re-run deferred init');
+
+    // Reopening the modal resets SpeechSettings before any subsequent save and re-arms media tab init
+    modal.open();
+    assert.strictEqual(events[events.length - 1], 'speech:reset', 'open() calls SpeechSettings.reset() via resetTabInit()');
+    await waitTick();
+    assert.strictEqual(events.length, 6, 'open() stays on general tab without loading SpeechSettings');
+
+    modal.switchTab('media');
+    await waitTick();
+    assert.deepStrictEqual(
+      events.slice(5),
+      ['speech:reset', 'speech:init', 'speech:load'],
+      'revisiting media tab after reopen re-runs SpeechSettings init and load'
+    );
   }
 
   // 9. open() populates cfg-scrap-dir from config.scraps.scrapDir and ignores legacy flat config.scrap_dir
