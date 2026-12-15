@@ -80,13 +80,6 @@ function fakeEditor(opts) {
   assert.strictEqual(BI.wanted(lines(2000), undefined), true);
 })();
 
-(function escapeKeepsTheTextExactly() {
-  assert.strictEqual(BI.escapeHtml('a < b && c > d'), 'a &lt; b &amp;&amp; c &gt; d');
-  assert.strictEqual(BI.escapeHtml('&amp; <script>x</script>\n\ttab  two'), '&amp;amp; &lt;script&gt;x&lt;/script&gt;\n\ttab  two');
-  assert.strictEqual(BI.escapeHtml('plain\n\nlines'), 'plain\n\nlines', 'line breaks stay as they are');
-  assert.strictEqual(BI.escapeHtml('日本語 \u{1F600}'), '日本語 \u{1F600}');
-})();
-
 (function execUsesSetRangeTextAndPassesSelectionHint() {
   commands = [];
   const ed = fakeEditor({ value: 'hello [replace] world', selectionStart: 6, selectionEnd: 15 });

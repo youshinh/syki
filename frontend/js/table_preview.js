@@ -418,8 +418,7 @@
     parseDelimited,
     computeInitialWidths,
     buildRowsHtml,
-    renderTablePreview,
-    _sessionWidthStore: sessionWidthStore
+    renderTablePreview
   };
 
   global.TablePreview = api;

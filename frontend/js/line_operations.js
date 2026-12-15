@@ -105,38 +105,13 @@
     };
   }
 
-  function computeInsertLineBelow(val, start, end) {
-    let lineEnd = val.indexOf('\n', end);
-    if (lineEnd === -1) lineEnd = val.length;
-    const newVal = val.substring(0, lineEnd) + '\n' + val.substring(lineEnd);
-    return {
-      value: newVal,
-      selectionStart: lineEnd + 1,
-      selectionEnd: lineEnd + 1,
-      insertPos: lineEnd
-    };
-  }
-
-  function computeInsertLineAbove(val, start, end) {
-    const lineStart = val.lastIndexOf('\n', start - 1) + 1;
-    const newVal = val.substring(0, lineStart) + '\n' + val.substring(lineStart);
-    return {
-      value: newVal,
-      selectionStart: lineStart,
-      selectionEnd: lineStart,
-      insertPos: lineStart
-    };
-  }
-
   const api = {
     getLineBoundaries: getLineBoundaries,
     computeMoveLineUp: computeMoveLineUp,
     computeMoveLineDown: computeMoveLineDown,
     computeDuplicateLineUp: computeDuplicateLineUp,
     computeDuplicateLineDown: computeDuplicateLineDown,
-    computeDeleteLine: computeDeleteLine,
-    computeInsertLineAbove: computeInsertLineAbove,
-    computeInsertLineBelow: computeInsertLineBelow
+    computeDeleteLine: computeDeleteLine
   };
 
   global.LineOperations = api;

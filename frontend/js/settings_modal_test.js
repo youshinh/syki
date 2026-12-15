@@ -300,6 +300,7 @@ function makeEl(initialClasses = []) {
         SpeechSettings: {
           init: () => events.push('speech:init'),
           load: () => events.push('speech:load'),
+          reset: () => events.push('speech:reset'),
         },
         SemanticSettings: {
           init: () => events.push('semantic:init'),
@@ -337,6 +338,20 @@ function makeEl(initialClasses = []) {
     modal.switchTab('tools');
     await waitTick();
     assert.strictEqual(events.length, 5, 'Revisiting tabs does not re-run deferred init');
+
+    // Reopening the modal resets SpeechSettings before any subsequent save and re-arms media tab init
+    modal.open();
+    assert.strictEqual(events[events.length - 1], 'speech:reset', 'open() calls SpeechSettings.reset() via resetTabInit()');
+    await waitTick();
+    assert.strictEqual(events.length, 6, 'open() stays on general tab without loading SpeechSettings');
+
+    modal.switchTab('media');
+    await waitTick();
+    assert.deepStrictEqual(
+      events.slice(5),
+      ['speech:reset', 'speech:init', 'speech:load'],
+      'revisiting media tab after reopen re-runs SpeechSettings init and load'
+    );
   }
 
   // 9. open() populates cfg-scrap-dir from config.scraps.scrapDir and ignores legacy flat config.scrap_dir
@@ -656,5 +671,221 @@ function makeEl(initialClasses = []) {
     assert.strictEqual(modal.validateForm().valid, true, 're-validation succeeds after correction');
   }
 
-  console.log('settings_modal_test: 13 passed');
+  // 14. open() hydrates PII controls via deps.syncPiiMaskSettingsUi before capturing baseline
+  {
+    const docEls = {};
+    const makeControl = (id, opts = {}) => {
+      const el = {
+        id,
+        tagName: (opts.tagName || 'INPUT').toUpperCase(),
+        type: opts.type || 'text',
+        value: opts.value || '',
+        checked: !!opts.checked,
+        disabled: false,
+        dataset: {},
+        focused: false,
+        classList: makeClassList(opts.classes || []),
+        addEventListener: () => {},
+        focus() { this.focused = true; },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        contains: () => false,
+        closest: () => null,
+      };
+      docEls[id] = el;
+      return el;
+    };
+
+    const settingsModal = makeControl('settings-modal', { tagName: 'DIV', type: '', classes: ['hidden'] });
+    const dirtyIndicator = makeControl('settings-dirty-indicator', { tagName: 'SPAN', type: '', classes: ['hidden'] });
+    const discardBar = makeControl('settings-discard-bar', { tagName: 'DIV', type: '', classes: ['hidden'] });
+    const piiEnabled = makeControl('cfg-pii-enabled', { type: 'checkbox', checked: true });
+    const piiPreset = makeControl('cfg-pii-preset', { tagName: 'SELECT', type: '', value: 'balanced' });
+    const piiConfirm = makeControl('cfg-pii-confirm-mode', { tagName: 'SELECT', type: '', value: 'ask' });
+    const piiKey = makeControl('cfg-pii-key', { type: 'checkbox', checked: true });
+    settingsModal.querySelectorAll = (sel) => (sel.includes('input') ? [piiEnabled, piiPreset, piiConfirm, piiKey] : []);
+
+    let syncCalls = 0;
+    const modal = SykiSettingsModal.create({
+      document: {
+        getElementById: (id) => docEls[id] || null,
+        activeElement: null,
+      },
+      window: {},
+      getConfig: () => ({ general: {}, text: {}, vision: {} }),
+      getElements: () => ({ settingsModal }),
+      syncPiiMaskSettingsUi: () => {
+        syncCalls++;
+        // Simulate loading custom PII settings from localStorage
+        piiEnabled.checked = false;
+        piiPreset.value = 'strict';
+        piiConfirm.value = 'auto';
+        piiKey.checked = false;
+      },
+    });
+
+    modal.open();
+    assert.strictEqual(syncCalls, 1, 'syncPiiMaskSettingsUi called during open()');
+    assert.strictEqual(modal.isDirty(), false, 'custom hydrated PII settings do not trigger dirty state');
+    assert.strictEqual(dirtyIndicator.classList.contains('hidden'), true, 'dirty indicator stays hidden');
+    assert.strictEqual(modal.requestCancel(), true, 'requestCancel closes immediately without discard warning');
+    assert.strictEqual(discardBar.classList.contains('hidden'), true, 'discard bar stays hidden');
+    assert.strictEqual(settingsModal.classList.contains('hidden'), true, 'modal closed cleanly');
+  }
+
+  // 15. syncBaselineControls updates only specified non-ignored controls and preserves unrelated dirty edits
+  {
+    const docEls = {};
+    const makeControl = (id, opts = {}) => {
+      const el = {
+        id,
+        tagName: (opts.tagName || 'INPUT').toUpperCase(),
+        type: opts.type || 'text',
+        value: opts.value || '',
+        checked: !!opts.checked,
+        disabled: false,
+        dataset: {},
+        focused: false,
+        classList: makeClassList(opts.classes || []),
+        addEventListener: () => {},
+        focus() { this.focused = true; },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        contains: () => false,
+        closest: () => null,
+      };
+      docEls[id] = el;
+      return el;
+    };
+
+    const settingsModal = makeControl('settings-modal', { tagName: 'DIV', type: '', classes: ['hidden'] });
+    const dirtyIndicator = makeControl('settings-dirty-indicator', { tagName: 'SPAN', type: '', classes: ['hidden'] });
+    const discardBar = makeControl('settings-discard-bar', { tagName: 'DIV', type: '', classes: ['hidden'] });
+    const footerDefault = makeControl('settings-footer-default', { tagName: 'DIV', type: '' });
+    const baseUrlInput = makeControl('cfg-base-url', { type: 'text' });
+    const autoEnabled = makeControl('cfg-auto-enabled', { type: 'checkbox' });
+    const autoBaseUrl = makeControl('cfg-auto-base-url', { type: 'text' });
+    const autoModel = makeControl('cfg-auto-model', { type: 'text' });
+    const autoApiKey = makeControl('cfg-auto-api-key', { type: 'text' });
+    const searchInput = makeControl('cfg-settings-search', { type: 'text' });
+    settingsModal.querySelectorAll = (sel) => (
+      sel.includes('input')
+        ? [baseUrlInput, autoEnabled, autoBaseUrl, autoModel, autoApiKey, searchInput]
+        : []
+    );
+
+    const modal = SykiSettingsModal.create({
+      document: {
+        getElementById: (id) => docEls[id] || null,
+        activeElement: null,
+      },
+      window: {},
+      getConfig: () => ({
+        general: {},
+        text: { baseUrl: 'https://api.openai.com/v1' },
+        autocomplete: { enabled: false, baseUrl: 'http://localhost:11434', model: 'qwen2.5:latest', apiKey: 'old' },
+        vision: {},
+      }),
+      getElements: () => ({ settingsModal }),
+    });
+
+    modal.open();
+    assert.strictEqual(modal.isDirty(), false);
+
+    // Mutate both preset controls and an unrelated control
+    baseUrlInput.value = 'https://unsaved.example.com/v1';
+    autoEnabled.checked = true;
+    autoBaseUrl.value = 'syki-ghost://local';
+    autoModel.value = 'syki-ghost';
+    autoApiKey.value = '';
+    searchInput.value = 'ghost';
+    assert.strictEqual(modal.isDirty(), true);
+
+    // Syncing only preset controls preserves dirty state for unrelated #cfg-base-url
+    modal.syncBaselineControls([
+      'cfg-auto-enabled',
+      'cfg-auto-base-url',
+      'cfg-auto-model',
+      'cfg-auto-api-key',
+      'cfg-settings-search',
+      'non-existent-control',
+    ]);
+    assert.strictEqual(modal.isDirty(), true, 'unrelated unsaved edit keeps modal dirty');
+    assert.strictEqual(dirtyIndicator.classList.contains('hidden'), false, 'dirty indicator stays visible');
+
+    // Show discard bar, then revert unrelated edit and sync -> clean state hides discard bar
+    modal.requestCancel();
+    assert.strictEqual(discardBar.classList.contains('hidden'), false, 'discard bar shown while unrelated edit dirty');
+    baseUrlInput.value = 'https://api.openai.com/v1';
+    modal.syncBaselineControls(['cfg-base-url']);
+    assert.strictEqual(modal.isDirty(), false, 'modal becomes clean once all edits match baseline');
+    assert.strictEqual(dirtyIndicator.classList.contains('hidden'), true, 'dirty indicator hidden');
+    assert.strictEqual(discardBar.classList.contains('hidden'), true, 'discard bar hidden automatically when clean');
+    assert.strictEqual(footerDefault.classList.contains('hidden'), false, 'default footer restored');
+  }
+
+  // 16. Already-open open() re-focuses without re-running syncPiiMaskSettingsUi or wiping unsaved PII edits
+  {
+    const docEls = {};
+    const makeControl = (id, opts = {}) => {
+      const el = {
+        id,
+        tagName: (opts.tagName || 'INPUT').toUpperCase(),
+        type: opts.type || 'text',
+        value: opts.value || '',
+        checked: !!opts.checked,
+        disabled: false,
+        dataset: {},
+        focused: false,
+        classList: makeClassList(opts.classes || []),
+        addEventListener: () => {},
+        focus() { this.focused = true; },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        contains: () => false,
+        closest: () => null,
+      };
+      docEls[id] = el;
+      return el;
+    };
+
+    const settingsModal = makeControl('settings-modal', { tagName: 'DIV', type: '', classes: ['hidden'] });
+    const tabBtnGeneral = makeControl('tab-btn-general', { tagName: 'BUTTON', type: '' });
+    const piiPreset = makeControl('cfg-pii-preset', { tagName: 'SELECT', type: '', value: 'balanced' });
+    settingsModal.querySelectorAll = (sel) => (sel.includes('input') ? [piiPreset] : []);
+
+    let syncCalls = 0;
+    const modal = SykiSettingsModal.create({
+      document: {
+        getElementById: (id) => docEls[id] || null,
+        activeElement: null,
+      },
+      window: {},
+      getConfig: () => ({ general: {}, text: {}, vision: {} }),
+      getElements: () => ({ settingsModal, tabBtnGeneral }),
+      syncPiiMaskSettingsUi: () => {
+        syncCalls++;
+        piiPreset.value = 'strict';
+      },
+    });
+
+    modal.open();
+    assert.strictEqual(syncCalls, 1);
+    assert.strictEqual(piiPreset.value, 'strict');
+    assert.strictEqual(modal.isDirty(), false);
+
+    // User edits PII preset while modal is open
+    piiPreset.value = 'minimal';
+    assert.strictEqual(modal.isDirty(), true);
+
+    // Re-invoking open() while already visible must not overwrite unsaved PII edit
+    tabBtnGeneral.focused = false;
+    modal.open();
+    assert.strictEqual(syncCalls, 1, 'syncPiiMaskSettingsUi not re-run when modal is already open');
+    assert.strictEqual(piiPreset.value, 'minimal', 'unsaved PII edit preserved');
+    assert.strictEqual(modal.isDirty(), true, 'dirty state preserved after re-focus');
+    assert.strictEqual(tabBtnGeneral.focused, true, 'already-open modal re-focuses tabBtnGeneral');
+  }
+
+  console.log('settings_modal_test: 16 passed');
 })();

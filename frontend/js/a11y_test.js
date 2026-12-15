@@ -1958,35 +1958,392 @@ console.log('a11y_test: all assertions passed');
 
     console.log('PASS: Ask Bar progress bar ARIA labels and Diagram mode missing-model announcements verified.');
 
-    // ---- Running Tasks Panel dialog semantics & .btn-task-cancel target size (WCAG 4.1.2 / 2.5.8) ----
-    const indexHtmlSrc = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
-    const styleCssSrc = fs.readFileSync(path.join(__dirname, '..', 'css', 'style.css'), 'utf8');
+    // 21. Interactive toasts: region semantics, persistent dismissal, focus restoration, and live announcements
+    {
+      const toastMatch = indexHtml.match(/<div\b[^>]*\bid="floating-toast"[^>]*>/);
+      assert.ok(toastMatch, 'Missing #floating-toast in frontend/index.html');
+      assert.match(toastMatch[0], /\brole="region"/, '#floating-toast must declare role="region"');
+      assert.match(toastMatch[0], /\baria-label="Notification"/, '#floating-toast must declare static aria-label');
+      assert.match(toastMatch[0], /\bdata-i18n-aria-label="floatingToastRegion"/, '#floating-toast must declare data-i18n-aria-label="floatingToastRegion"');
+      assert.ok(typeof I18N.en.floatingToastRegion === 'string' && I18N.en.floatingToastRegion.length > 0, 'Missing EN key floatingToastRegion');
+      assert.ok(typeof I18N.ja.floatingToastRegion === 'string' && I18N.ja.floatingToastRegion.length > 0, 'Missing JA key floatingToastRegion');
 
-    const statTasksMatch = indexHtmlSrc.match(/<button\b[^>]*id="stat-tasks"[^>]*>/);
-    assert.ok(statTasksMatch, '#stat-tasks button must exist in frontend/index.html');
-    assert.ok(statTasksMatch[0].includes('aria-haspopup="dialog"'), '#stat-tasks must declare aria-haspopup="dialog"');
-    assert.ok(statTasksMatch[0].includes('aria-expanded="false"'), '#stat-tasks must declare aria-expanded="false"');
-    assert.ok(statTasksMatch[0].includes('aria-controls="running-tasks-panel"'), '#stat-tasks must declare aria-controls="running-tasks-panel"');
+      // A11y.refresh updates #floating-toast region label across EN/JA switches without un-pausing #stat-message
+      const makeAttrEl = (id, initialAttrs) => {
+        const attrs = Object.assign({}, initialAttrs || {});
+        return {
+          id,
+          getAttribute: (k) => (Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null),
+          setAttribute: (k, v) => { attrs[k] = String(v); },
+          removeAttribute: (k) => { delete attrs[k]; },
+          hasAttribute: (k) => Object.prototype.hasOwnProperty.call(attrs, k),
+        };
+      };
+      const fakeToastEl = makeAttrEl('floating-toast', {});
+      const fakeStatEl = makeAttrEl('stat-message', { 'aria-live': 'off' });
+      const fakeDoc = {
+        documentElement: { lang: 'en' },
+        getElementById: (id) => (id === 'floating-toast' ? fakeToastEl : (id === 'stat-message' ? fakeStatEl : null)),
+        querySelectorAll: () => [],
+      };
+      A11y.refresh(fakeDoc);
+      assert.strictEqual(fakeToastEl.getAttribute('role'), 'region');
+      assert.strictEqual(fakeToastEl.getAttribute('aria-label'), I18N.en.floatingToastRegion);
+      assert.strictEqual(fakeStatEl.getAttribute('aria-live'), 'off', 'A11y.refresh must not override paused aria-live="off" on #stat-message');
 
-    const tasksPanelMatch = indexHtmlSrc.match(/<div\b[^>]*id="running-tasks-panel"[^>]*>/);
-    assert.ok(tasksPanelMatch, '#running-tasks-panel must exist in frontend/index.html');
-    assert.ok(tasksPanelMatch[0].includes('role="dialog"'), '#running-tasks-panel must declare role="dialog"');
-    assert.ok(tasksPanelMatch[0].includes('aria-modal="false"'), '#running-tasks-panel must declare aria-modal="false"');
-    assert.ok(tasksPanelMatch[0].includes('aria-labelledby="tasks-panel-title-text"'), '#running-tasks-panel must declare aria-labelledby="tasks-panel-title-text"');
-    assert.ok(
-      /<span\b[^>]*id="tasks-panel-title-text"[^>]*class="tasks-title-text"[^>]*>/.test(indexHtmlSrc)
-        || /<span\b[^>]*class="tasks-title-text"[^>]*id="tasks-panel-title-text"[^>]*>/.test(indexHtmlSrc),
-      '.tasks-title-text must carry id="tasks-panel-title-text"'
-    );
+      fakeDoc.documentElement.lang = 'ja';
+      A11y.refresh(fakeDoc);
+      assert.strictEqual(fakeToastEl.getAttribute('aria-label'), I18N.ja.floatingToastRegion);
 
-    const cancelRuleMatch = styleCssSrc.match(/\.btn-task-cancel\s*\{[^}]*\}/);
-    assert.ok(cancelRuleMatch, '.btn-task-cancel rule must exist in frontend/css/style.css');
-    assert.ok(/display:\s*inline-flex\s*;/.test(cancelRuleMatch[0]), '.btn-task-cancel must use display: inline-flex');
-    assert.ok(/align-items:\s*center\s*;/.test(cancelRuleMatch[0]), '.btn-task-cancel must use align-items: center');
-    assert.ok(/justify-content:\s*center\s*;/.test(cancelRuleMatch[0]), '.btn-task-cancel must use justify-content: center');
-    assert.ok(/min-width:\s*var\(--target-min\)\s*;/.test(cancelRuleMatch[0]), '.btn-task-cancel must set min-width: var(--target-min)');
-    assert.ok(/min-height:\s*var\(--target-min\)\s*;/.test(cancelRuleMatch[0]), '.btn-task-cancel must set min-height: var(--target-min)');
-    console.log('PASS: Running Tasks Panel dialog ARIA semantics and .btn-task-cancel minimum target size verified.');
+      // CSS styles for .floating-toast-close and :focus-visible outlines
+      const styleCss = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'style.css'), 'utf8');
+      assert.match(styleCss, /\.floating-toast-close\s*\{[^}]*min-width:\s*var\(--target-min/s, 'style.css must style .floating-toast-close with --target-min');
+      assert.match(styleCss, /\.floating-toast-action:focus-visible[\s\S]*\.floating-toast-close:focus-visible\s*\{[^}]*outline:/s, 'style.css must define :focus-visible outlines for toast buttons');
+
+      // Extract showMessage and its interactive toast helpers from app.js
+      const toastBlockStart = appSrc.indexOf('  const NARROW_CHROME_BREAKPOINT = 900;');
+      const toastBlockEnd = appSrc.indexOf('\n  window.showMessage = showMessage;', toastBlockStart);
+      assert.ok(toastBlockStart > 0 && toastBlockEnd > toastBlockStart, 'should locate showMessage block in app.js');
+      const toastBlockSrc = appSrc.slice(toastBlockStart, toastBlockEnd);
+
+      function createToastHarness(initialLang) {
+        let curLang = initialLang || 'en';
+        const timers = [];
+        const announcements = [];
+        const focusLog = [];
+        let openModalEl = null;
+
+        function makeClassList(initial) {
+          const set = new Set(initial || []);
+          return {
+            add: (...cls) => cls.forEach((c) => set.add(c)),
+            remove: (...cls) => cls.forEach((c) => set.delete(c)),
+            contains: (c) => set.has(c),
+            toggle: (c, force) => {
+              if (force === undefined) {
+                if (set.has(c)) { set.delete(c); return false; }
+                set.add(c); return true;
+              }
+              if (force) { set.add(c); return true; }
+              set.delete(c); return false;
+            },
+          };
+        }
+
+        function makeEl(tagName, id) {
+          const attrs = {};
+          const listeners = {};
+          const children = [];
+          let _textContent = '';
+          const el = {
+            tagName: String(tagName || 'DIV').toUpperCase(),
+            id: id || '',
+            type: '',
+            title: '',
+            style: {},
+            isConnected: true,
+            disabled: false,
+            classList: makeClassList(),
+            children,
+            parentNode: null,
+            get className() { return attrs.class || ''; },
+            set className(v) {
+              attrs.class = String(v);
+              el.classList = makeClassList(String(v).split(/\s+/).filter(Boolean));
+            },
+            get textContent() { return _textContent; },
+            set textContent(v) {
+              _textContent = String(v == null ? '' : v);
+              children.length = 0;
+              if (el._onTextSet) el._onTextSet(_textContent);
+            },
+            getAttribute: (k) => (Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null),
+            setAttribute: (k, v) => { attrs[k] = String(v); },
+            removeAttribute: (k) => { delete attrs[k]; },
+            hasAttribute: (k) => Object.prototype.hasOwnProperty.call(attrs, k),
+            appendChild(child) {
+              child.parentNode = el;
+              children.push(child);
+              return child;
+            },
+            contains(target) {
+              if (!target) return false;
+              if (target === el) return true;
+              return children.some((c) => c === target || (typeof c.contains === 'function' && c.contains(target)));
+            },
+            addEventListener(type, fn) {
+              if (!listeners[type]) listeners[type] = [];
+              listeners[type].push(fn);
+            },
+            dispatchEvent(type, ev) {
+              (listeners[type] || []).forEach((fn) => fn(ev));
+            },
+            click() {
+              doc.activeElement = el;
+              el.dispatchEvent('click', { target: el, preventDefault() {}, stopPropagation() {} });
+            },
+            focus() {
+              doc.activeElement = el;
+              focusLog.push(el.id || el.className || el.tagName);
+            },
+            querySelectorAll(sel) {
+              const out = [];
+              const match = (node) => {
+                if (sel.startsWith('.')) return node.classList && node.classList.contains(sel.slice(1));
+                return false;
+              };
+              const walk = (node) => {
+                for (const c of node.children) {
+                  if (match(c)) out.push(c);
+                  walk(c);
+                }
+              };
+              walk(el);
+              return out;
+            },
+            querySelector(sel) {
+              return el.querySelectorAll(sel)[0] || null;
+            },
+          };
+          return el;
+        }
+
+        const body = makeEl('body');
+        const documentElement = makeEl('html');
+        const editorEl = makeEl('textarea', 'editor');
+        const triggerBtn = makeEl('button', 'trigger-btn');
+        const statMessage = makeEl('span', 'stat-message');
+        statMessage.setAttribute('role', 'status');
+        statMessage.setAttribute('aria-live', 'polite');
+        const floatingToast = makeEl('div', 'floating-toast');
+        floatingToast.classList.add('hidden');
+        floatingToast.setAttribute('aria-hidden', 'true');
+
+        let statLiveWhenTextSet = null;
+        statMessage._onTextSet = (val) => {
+          if (val) statLiveWhenTextSet = statMessage.getAttribute('aria-live');
+        };
+
+        const doc = {
+          body,
+          documentElement,
+          activeElement: triggerBtn,
+          createElement: (tag) => makeEl(tag),
+          getElementById: (id) => (id === 'editor' ? editorEl : (id === 'floating-toast' ? floatingToast : (id === 'stat-message' ? statMessage : null))),
+          querySelector: (sel) => (sel === '.modal-backdrop:not(.hidden)' ? openModalEl : null),
+        };
+
+        const sandbox = {
+          document: doc,
+          window: {
+            innerWidth: 1280,
+            innerHeight: 800,
+            A11y: {
+              announce(msg, politeness) { announcements.push({ msg, politeness }); }
+            }
+          },
+          floatingToast,
+          statMessage,
+          statusOverflowMenu: null,
+          getActiveEditor: () => editorEl,
+          t: (k) => (I18N[curLang] && I18N[curLang][k]) || k,
+          setTimeout: (fn, ms) => {
+            const entry = { fn, ms, ran: false };
+            timers.push(entry);
+            return timers.length;
+          },
+        };
+
+        vm.runInNewContext(
+          toastBlockSrc + '\nthis.showMessage = showMessage;\nthis.dismissFloatingToast = dismissFloatingToast;\nthis.isInteractiveToastOpen = isInteractiveToastOpen;',
+          sandbox
+        );
+
+        return {
+          sandbox,
+          doc,
+          editorEl,
+          triggerBtn,
+          statMessage,
+          floatingToast,
+          timers,
+          announcements,
+          focusLog,
+          setLang: (l) => { curLang = l; },
+          setOpenModal: (m) => { openModalEl = m; },
+          getStatLiveWhenTextSet: () => statLiveWhenTextSet,
+        };
+      }
+
+      // 21a. Important interactive toast persists (no timer), pauses #stat-message, announces assertive, and dismisses via close button with focus restoration
+      {
+        const h = createToastHarness('en');
+        h.doc.activeElement = h.triggerBtn;
+        h.sandbox.showMessage('Cloud send blocked', 9000, {
+          important: true,
+          action: { label: 'Open AI Models', onClick: () => {} }
+        });
+
+        assert.strictEqual(h.timers.length, 0, 'interactive toast must not schedule auto-dismiss setTimeout');
+        assert.strictEqual(h.floatingToast.classList.contains('hidden'), false, 'interactive toast must be visible');
+        assert.strictEqual(h.floatingToast.classList.contains('floating-toast-interactive'), true);
+        assert.strictEqual(h.floatingToast.getAttribute('aria-hidden'), 'false');
+        assert.strictEqual(h.getStatLiveWhenTextSet(), 'off', '#stat-message aria-live must be paused before updating text');
+        assert.strictEqual(h.statMessage.getAttribute('aria-live'), 'off');
+        assert.deepStrictEqual(h.announcements, [{ msg: 'Cloud send blocked', politeness: 'assertive' }]);
+
+        const closeBtn = h.floatingToast.querySelector('.floating-toast-close');
+        assert.ok(closeBtn, 'interactive toast must render .floating-toast-close');
+        assert.strictEqual(closeBtn.getAttribute('aria-label'), I18N.en.dialogClose);
+        assert.strictEqual(closeBtn.getAttribute('title'), I18N.en.dialogClose);
+
+        // Dismiss via close button -> restores #stat-message aria-live and focus to triggerBtn
+        closeBtn.click();
+        assert.strictEqual(h.floatingToast.classList.contains('hidden'), true);
+        assert.strictEqual(h.floatingToast.getAttribute('aria-hidden'), 'true');
+        assert.strictEqual(h.statMessage.getAttribute('aria-live'), 'polite');
+        assert.strictEqual(h.statMessage.textContent, '');
+        assert.strictEqual(h.doc.activeElement, h.triggerBtn, 'closing interactive toast must restore focus to opener');
+      }
+
+      // 21b. Non-important interactive toast announces polite, ignores Escape during IME composition, dismisses on Escape, and falls back to #editor when opener is disconnected
+      {
+        const h = createToastHarness('ja');
+        h.doc.activeElement = h.triggerBtn;
+        h.sandbox.showMessage('送信前にマスクしました', 7000, {
+          actions: [
+            { label: '確認に切替', onClick: () => {} },
+            { label: 'ログを見る', secondary: true, onClick: () => {} }
+          ]
+        });
+
+        assert.strictEqual(h.timers.length, 0);
+        assert.deepStrictEqual(h.announcements, [{ msg: '送信前にマスクしました', politeness: 'polite' }]);
+        const closeBtn = h.floatingToast.querySelector('.floating-toast-close');
+        assert.strictEqual(closeBtn.getAttribute('aria-label'), I18N.ja.dialogClose);
+
+        // Focus moves into toast
+        const actionBtn = h.floatingToast.querySelector('.floating-toast-action');
+        h.doc.activeElement = actionBtn;
+        h.floatingToast.dispatchEvent('focusin', { relatedTarget: h.triggerBtn });
+
+        // Escape during IME composition must be ignored
+        h.floatingToast.dispatchEvent('keydown', { key: 'Escape', isComposing: true, keyCode: 27, preventDefault() {}, stopPropagation() {} });
+        assert.strictEqual(h.floatingToast.classList.contains('hidden'), false, 'IME composing Escape must not dismiss toast');
+        h.floatingToast.dispatchEvent('keydown', { key: 'Escape', isComposing: false, keyCode: 229, preventDefault() {}, stopPropagation() {} });
+        assert.strictEqual(h.floatingToast.classList.contains('hidden'), false, 'keyCode 229 Escape must not dismiss toast');
+
+        // Plain or quiet showMessage while focus is inside #floating-toast must not clear it
+        h.sandbox.showMessage('Saved', 1500, { quiet: true });
+        h.sandbox.showMessage('Plain status', 2500);
+        assert.strictEqual(h.floatingToast.classList.contains('hidden'), false, 'plain/quiet showMessage must not hide focused interactive toast');
+        assert.strictEqual(h.sandbox.isInteractiveToastOpen(), true);
+        // Running plain message timers must also leave interactive toast open
+        h.timers.forEach((tEntry) => tEntry.fn());
+        assert.strictEqual(h.floatingToast.classList.contains('hidden'), false, 'plain timer expiry must not hide interactive toast');
+
+        // Disconnect opener -> Escape falls back to #editor
+        h.triggerBtn.isConnected = false;
+        let prevented = false;
+        h.floatingToast.dispatchEvent('keydown', { key: 'Escape', isComposing: false, keyCode: 27, preventDefault() { prevented = true; }, stopPropagation() {} });
+        assert.strictEqual(prevented, true);
+        assert.strictEqual(h.floatingToast.classList.contains('hidden'), true);
+        assert.strictEqual(h.statMessage.getAttribute('aria-live'), 'polite');
+        assert.strictEqual(h.doc.activeElement, h.editorEl, 'disconnected opener must fall back to #editor');
+      }
+
+      // 21c. Action callback opening a modal skips focus restoration; non-modal action restores focus
+      {
+        const h = createToastHarness('en');
+        h.doc.activeElement = h.triggerBtn;
+        const modalEl = { id: 'settings-modal', focus() { h.doc.activeElement = modalEl; } };
+        h.sandbox.showMessage('Blocked', 9000, {
+          important: true,
+          action: {
+            label: 'Open Settings',
+            onClick: () => {
+              h.setOpenModal(modalEl);
+              modalEl.focus();
+            }
+          }
+        });
+        const btn = h.floatingToast.querySelector('.floating-toast-action');
+        btn.click();
+        assert.strictEqual(h.floatingToast.classList.contains('hidden'), true);
+        assert.strictEqual(h.doc.activeElement, modalEl, 'modal opened by toast action must keep focus');
+
+        // Non-modal action restores focus to opener
+        h.setOpenModal(null);
+        h.doc.activeElement = h.triggerBtn;
+        let actionRan = false;
+        h.sandbox.showMessage('Masked', 7000, {
+          action: {
+            label: 'Switch to Ask',
+            onClick: () => {
+              actionRan = true;
+              h.doc.activeElement = h.doc.body;
+            }
+          }
+        });
+        const btn2 = h.floatingToast.querySelector('.floating-toast-action');
+        btn2.click();
+        assert.strictEqual(actionRan, true);
+        assert.strictEqual(h.doc.activeElement, h.triggerBtn, 'non-modal toast action must restore focus to opener');
+      }
+
+      // 21d. Plain non-interactive status messages keep existing duration || 2500 auto-dismiss and #stat-message semantics
+      {
+        const h = createToastHarness('en');
+        h.sandbox.showMessage('Saved', 1800, { quiet: true });
+        assert.strictEqual(h.statMessage.textContent, 'Saved');
+        assert.strictEqual(h.statMessage.hasAttribute('data-quiet'), true);
+        assert.strictEqual(h.statMessage.getAttribute('aria-live'), 'polite');
+        assert.strictEqual(h.timers.length, 1);
+        assert.strictEqual(h.timers[0].ms, 1800);
+        assert.deepStrictEqual(h.announcements, []);
+        h.timers[0].fn();
+        assert.strictEqual(h.statMessage.textContent, '');
+        assert.strictEqual(h.statMessage.hasAttribute('data-quiet'), false);
+
+        h.sandbox.showMessage('Default duration notice');
+        assert.strictEqual(h.timers.length, 2);
+        assert.strictEqual(h.timers[1].ms, 2500);
+      }
+
+      console.log('PASS: Interactive toasts persist with accessible close/Escape dismissal, focus restoration, and live announcements.');
+    }
+
+    // 22. Running Tasks Panel dialog semantics & .btn-task-cancel target size (WCAG 4.1.2 / 2.5.8)
+    {
+      const indexHtmlSrc = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+      const styleCssSrc = fs.readFileSync(path.join(__dirname, '..', 'css', 'style.css'), 'utf8');
+
+      const statTasksMatch = indexHtmlSrc.match(/<button\b[^>]*id="stat-tasks"[^>]*>/);
+      assert.ok(statTasksMatch, '#stat-tasks button must exist in frontend/index.html');
+      assert.ok(statTasksMatch[0].includes('aria-haspopup="dialog"'), '#stat-tasks must declare aria-haspopup="dialog"');
+      assert.ok(statTasksMatch[0].includes('aria-expanded="false"'), '#stat-tasks must declare aria-expanded="false"');
+      assert.ok(statTasksMatch[0].includes('aria-controls="running-tasks-panel"'), '#stat-tasks must declare aria-controls="running-tasks-panel"');
+
+      const tasksPanelMatch = indexHtmlSrc.match(/<div\b[^>]*id="running-tasks-panel"[^>]*>/);
+      assert.ok(tasksPanelMatch, '#running-tasks-panel must exist in frontend/index.html');
+      assert.ok(tasksPanelMatch[0].includes('role="dialog"'), '#running-tasks-panel must declare role="dialog"');
+      assert.ok(tasksPanelMatch[0].includes('aria-modal="false"'), '#running-tasks-panel must declare aria-modal="false"');
+      assert.ok(tasksPanelMatch[0].includes('aria-labelledby="tasks-panel-title-text"'), '#running-tasks-panel must declare aria-labelledby="tasks-panel-title-text"');
+      assert.ok(
+        /<span\b[^>]*id="tasks-panel-title-text"[^>]*class="tasks-title-text"[^>]*>/.test(indexHtmlSrc)
+          || /<span\b[^>]*class="tasks-title-text"[^>]*id="tasks-panel-title-text"[^>]*>/.test(indexHtmlSrc),
+        '.tasks-title-text must carry id="tasks-panel-title-text"'
+      );
+
+      const cancelRuleMatch = styleCssSrc.match(/\.btn-task-cancel\s*\{[^}]*\}/);
+      assert.ok(cancelRuleMatch, '.btn-task-cancel rule must exist in frontend/css/style.css');
+      assert.ok(/display:\s*inline-flex\s*;/.test(cancelRuleMatch[0]), '.btn-task-cancel must use display: inline-flex');
+      assert.ok(/align-items:\s*center\s*;/.test(cancelRuleMatch[0]), '.btn-task-cancel must use align-items: center');
+      assert.ok(/justify-content:\s*center\s*;/.test(cancelRuleMatch[0]), '.btn-task-cancel must use justify-content: center');
+      assert.ok(/min-width:\s*var\(--target-min\)\s*;/.test(cancelRuleMatch[0]), '.btn-task-cancel must set min-width: var(--target-min)');
+      assert.ok(/min-height:\s*var\(--target-min\)\s*;/.test(cancelRuleMatch[0]), '.btn-task-cancel must set min-height: var(--target-min)');
+      console.log('PASS: Running Tasks Panel dialog ARIA semantics and .btn-task-cancel minimum target size verified.');
+    }
 
     console.log('a11y_test: all assertions passed');
   })().catch((err) => {

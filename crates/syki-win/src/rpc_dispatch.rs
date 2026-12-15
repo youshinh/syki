@@ -1,6 +1,7 @@
 //! Core RPC dispatcher for `#04` (config, session, note I/O, folder scan,
 //! conflict-checked saves, active file watcher push events, and shell/dialogs).
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -471,6 +472,7 @@ pub struct CoreState {
     session_store: SessionStore,
     watcher: Mutex<Option<ActiveFileWatcher>>,
     active_note_dir: Mutex<Option<PathBuf>>,
+    authorized_note_dirs: Mutex<HashSet<PathBuf>>,
     startup_file: Mutex<Option<PathBuf>>,
     event_sender: Mutex<Option<EventSender>>,
     host_handle: Mutex<Option<HostHandle>>,
@@ -502,12 +504,13 @@ impl CoreState {
             .and_then(|p| p.parent())
             .filter(|p| !p.as_os_str().is_empty())
             .map(Path::to_path_buf);
-        Self {
+        let state = Self {
             env,
             config_store,
             session_store,
             watcher: Mutex::new(None),
             active_note_dir: Mutex::new(initial_note_dir),
+            authorized_note_dirs: Mutex::new(HashSet::new()),
             startup_file: Mutex::new(startup_file),
             event_sender: Mutex::new(None),
             host_handle: Mutex::new(None),
@@ -523,7 +526,14 @@ impl CoreState {
             semantic_index_loads: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             disk_sig_reads: std::sync::atomic::AtomicUsize::new(0),
+        };
+        if let Some(dir) = state.active_note_dir() {
+            state.authorize_note_dir(&dir);
         }
+        if let Ok(raw_session) = std::fs::read_to_string(state.session_store.path()) {
+            state.record_authorized_note_dirs_from_session_json(&raw_session);
+        }
+        state
     }
 
     fn check_file_disk_sig(&self, raw_path: &str) -> Value {
@@ -659,11 +669,60 @@ impl CoreState {
             .clone()
     }
 
+    fn authorize_note_dir(&self, dir: &Path) {
+        if dir.as_os_str().is_empty() {
+            return;
+        }
+        if let Ok(canon) = std::fs::canonicalize(dir) {
+            if canon.is_dir() {
+                self.authorized_note_dirs
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(canon);
+            }
+        }
+    }
+
+    fn authorize_note_dir_from_file(&self, path: &Path) {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            self.authorize_note_dir(parent);
+        }
+    }
+
+    fn record_authorized_note_dirs_from_session_json(&self, raw: &str) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let Ok(parsed) = serde_json::from_str::<Value>(trimmed) else {
+            return;
+        };
+        let Some(tabs) = parsed.get("tabs").and_then(Value::as_array) else {
+            return;
+        };
+        for tab in tabs {
+            let Some(raw_path) = tab.get("path").and_then(Value::as_str) else {
+                continue;
+            };
+            let path_str = raw_path.trim();
+            if path_str.is_empty() {
+                continue;
+            }
+            let path = Path::new(path_str);
+            if dialogs::validate_local_path(path).is_ok() {
+                self.authorize_note_dir_from_file(path);
+            }
+        }
+    }
+
     fn set_active_note_dir_from_file(&self, path: &Path) {
         let dir = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .map(Path::to_path_buf);
+        if let Some(ref d) = dir {
+            self.authorize_note_dir(d);
+        }
         *self
             .active_note_dir
             .lock()
@@ -688,6 +747,27 @@ impl CoreState {
         roots
     }
 
+    fn authorized_drawing_roots(&self) -> Vec<PathBuf> {
+        let mut roots = Vec::new();
+        for root in self.allowed_asset_roots() {
+            if let Ok(canon) = std::fs::canonicalize(&root) {
+                if !roots.contains(&canon) {
+                    roots.push(canon);
+                }
+            }
+        }
+        let guard = self
+            .authorized_note_dirs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for dir in guard.iter() {
+            if !roots.contains(dir) {
+                roots.push(dir.clone());
+            }
+        }
+        roots
+    }
+
     fn resolve_drawing_note_dir(
         &self,
         note_dir_param: Option<String>,
@@ -704,7 +784,19 @@ impl CoreState {
             {
                 return Err("parent directory traversal is not allowed in noteDir".to_string());
             }
-            return Ok(Some(dir_path.to_path_buf()));
+            let canonical_dir =
+                std::fs::canonicalize(dir_path).map_err(|_| "noteDir not found".to_string())?;
+            if !canonical_dir.is_dir() {
+                return Err("noteDir is not a directory".to_string());
+            }
+            let authorized_roots = self.authorized_drawing_roots();
+            if !authorized_roots
+                .iter()
+                .any(|root| canonical_dir.starts_with(root))
+            {
+                return Err("noteDir outside allowed roots".to_string());
+            }
+            return Ok(Some(canonical_dir));
         }
         Ok(self.active_note_dir())
     }
@@ -980,7 +1072,10 @@ impl CoreState {
             }
 
             "getSession" => match self.session_store.load_raw() {
-                Ok(raw) => RpcResponse::ok(&req.id, Value::String(raw)),
+                Ok(raw) => {
+                    self.record_authorized_note_dirs_from_session_json(&raw);
+                    RpcResponse::ok(&req.id, Value::String(raw))
+                }
                 Err(e) => rpc_err_coded(
                     &req.id,
                     "SESSION_LOAD_FAILED",
@@ -1582,7 +1677,7 @@ impl CoreState {
                         Ok(dir) => dir,
                         Err(e) => return RpcResponse::err(&req.id, e),
                     };
-                let extra_roots = self.allowed_asset_roots();
+                let extra_roots = self.authorized_drawing_roots();
                 match assets_store::load_image_drawing(
                     &image_path,
                     note_dir.as_deref(),
@@ -1604,7 +1699,7 @@ impl CoreState {
                         Ok(dir) => dir,
                         Err(e) => return RpcResponse::err(&req.id, e),
                     };
-                let extra_roots = self.allowed_asset_roots();
+                let extra_roots = self.authorized_drawing_roots();
                 match assets_store::save_image_drawing(
                     &image_path,
                     &data_json,
@@ -5900,7 +5995,20 @@ mod tests {
 
     #[test]
     fn save_image_drawing_uses_originating_note_dir_after_active_note_switch() {
-        let (root, state) = temp_env("image-draw-origin-note-dir");
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("syki-rpc-image-draw-origin-{nanos}"));
+        let data_dir = root.join("app_data");
+        std::fs::create_dir_all(&data_dir).expect("mkdir app_data");
+        let state = CoreState::new(
+            RuntimeEnv {
+                data_dir,
+                instance_id: "test".to_string(),
+            },
+            None,
+        );
         let note_a_dir = root.join("note_a");
         let note_b_dir = root.join("note_b");
         std::fs::create_dir_all(note_a_dir.join("assets")).expect("mkdir note_a/assets");
@@ -5913,7 +6021,8 @@ mod tests {
         let img_a = note_a_dir.join("assets").join("diagram.png");
         std::fs::write(&img_a, b"PNGDATA").expect("write diagram.png");
 
-        // Switch active_note_dir to note_b before delayed save for note_a arrives.
+        // Open note_a first, then switch active_note_dir to note_b before delayed save arrives.
+        state.set_active_note_dir_from_file(&note_a_file);
         state.set_active_note_dir_from_file(&note_b_file);
         assert_eq!(
             state.active_note_dir().as_deref(),
@@ -5951,6 +6060,20 @@ mod tests {
         );
         assert_eq!(load_resp.result, Some(json!(payload)));
 
+        // Clearing active_note_dir (e.g. switching to an untitled tab) still allows delayed flushes
+        // for previously opened tabs in the current session.
+        state.clear_active_note_dir();
+        assert_eq!(state.active_note_dir(), None);
+        let delayed_resp = state.dispatch(&req(
+            "saveImageDrawing",
+            json!(["assets/diagram.png", payload, note_a_dir.to_string_lossy()]),
+        ));
+        assert!(
+            delayed_resp.ok,
+            "expected saveImageDrawing to succeed after clear_active_note_dir: {:?}",
+            delayed_resp.error
+        );
+
         // Unsafe noteDir values (UNC, device path, parent traversal) are rejected.
         for bad_dir in [r"\\127.0.0.1\share", r"\\?\C:\temp", "../outside"] {
             let bad_resp = state.dispatch(&req(
@@ -5962,6 +6085,172 @@ mod tests {
                 "expected unsafe noteDir {bad_dir:?} to be rejected"
             );
         }
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn image_drawing_rejects_unopened_outside_note_dir_and_symlinks() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("syki-rpc-image-draw-confine-{nanos}"));
+        let data_dir = root.join("app_data");
+        std::fs::create_dir_all(&data_dir).expect("mkdir app_data");
+        let state = CoreState::new(
+            RuntimeEnv {
+                data_dir,
+                instance_id: "test".to_string(),
+            },
+            None,
+        );
+        let active_dir = root.join("active_note");
+        let outside_dir = root.join("outside_dir");
+        std::fs::create_dir_all(&active_dir).expect("mkdir active_note");
+        std::fs::create_dir_all(&outside_dir).expect("mkdir outside_dir");
+
+        let active_note = active_dir.join("note.md");
+        std::fs::write(&active_note, "# Active").expect("write active note");
+        state.set_active_note_dir_from_file(&active_note);
+
+        let canary_img = outside_dir.join("canary.png");
+        std::fs::write(&canary_img, b"PNGDATA").expect("write canary.png");
+        let canary_sidecar = outside_dir.join("canary.png.draw.json");
+        let payload = r#"{"version":1,"shapes":[]}"#;
+
+        // Unopened outside_dir must be rejected for saveImageDrawing (write).
+        let write_resp = state.dispatch(&req(
+            "saveImageDrawing",
+            json!(["canary.png", payload, outside_dir.to_string_lossy()]),
+        ));
+        assert!(
+            !write_resp.ok,
+            "untrusted noteDir must be rejected for saveImageDrawing"
+        );
+        assert!(
+            !canary_sidecar.exists(),
+            "sidecar must not be created in untrusted noteDir"
+        );
+
+        // Pre-existing sidecar in outside_dir must not be readable or deletable.
+        let existing_payload = r#"{"version":1,"shapes":[{"id":"secret"}]}"#;
+        std::fs::write(&canary_sidecar, existing_payload).expect("write existing sidecar");
+
+        let load_resp = state.dispatch(&req(
+            "loadImageDrawing",
+            json!(["canary.png", outside_dir.to_string_lossy()]),
+        ));
+        assert!(
+            !load_resp.ok,
+            "untrusted noteDir must be rejected for loadImageDrawing"
+        );
+
+        let delete_resp = state.dispatch(&req(
+            "saveImageDrawing",
+            json!(["canary.png", "", outside_dir.to_string_lossy()]),
+        ));
+        assert!(
+            !delete_resp.ok,
+            "untrusted noteDir must be rejected for delete via saveImageDrawing"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&canary_sidecar).expect("read canary sidecar"),
+            existing_payload,
+            "sidecar in untrusted noteDir must remain untouched"
+        );
+
+        // Symlink inside authorized active_dir pointing to outside_dir must also be rejected.
+        fn create_dir_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(target, link)
+            }
+            #[cfg(windows)]
+            {
+                std::os::windows::fs::symlink_dir(target, link)
+            }
+        }
+
+        let escape_link = active_dir.join("escape_link");
+        match create_dir_symlink(&outside_dir, &escape_link) {
+            Ok(()) => {
+                let sym_write = state.dispatch(&req(
+                    "saveImageDrawing",
+                    json!(["canary.png", payload, escape_link.to_string_lossy()]),
+                ));
+                assert!(
+                    !sym_write.ok,
+                    "symlinked noteDir pointing outside allowed roots must be rejected"
+                );
+                let sym_load = state.dispatch(&req(
+                    "loadImageDrawing",
+                    json!(["canary.png", escape_link.to_string_lossy()]),
+                ));
+                assert!(
+                    !sym_load.ok,
+                    "symlinked noteDir pointing outside allowed roots must be rejected for load"
+                );
+                assert_eq!(
+                    std::fs::read_to_string(&canary_sidecar).expect("read canary sidecar"),
+                    existing_payload
+                );
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                // Skip on unprivileged Windows environments without Developer Mode.
+            }
+            Err(e) => panic!("failed to create dir symlink for test: {e}"),
+        }
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn restored_session_tabs_authorize_drawing_note_dirs() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("syki-rpc-image-draw-session-{nanos}"));
+        let data_dir = root.join("app_data");
+        std::fs::create_dir_all(&data_dir).expect("mkdir app_data");
+        let env = RuntimeEnv {
+            data_dir: data_dir.clone(),
+            instance_id: "test".to_string(),
+        };
+        let tab_a_dir = root.join("tab_a");
+        std::fs::create_dir_all(&tab_a_dir).expect("mkdir tab_a");
+        let tab_a_file = tab_a_dir.join("restored.md");
+        std::fs::write(&tab_a_file, "![img](pic.png)").expect("write restored.md");
+        let tab_a_img = tab_a_dir.join("pic.png");
+        std::fs::write(&tab_a_img, b"PNGDATA").expect("write pic.png");
+
+        let session_path = data_dir.join("session.json");
+        std::fs::write(
+            &session_path,
+            json!({
+                "version": 2,
+                "tabs": [
+                    { "id": "t1", "path": tab_a_file.to_string_lossy() }
+                ]
+            })
+            .to_string(),
+        )
+        .expect("write session.json");
+
+        // Create a fresh CoreState as if restarting the app with session.json on disk.
+        let restarted = CoreState::new(env, None);
+        let payload = r#"{"version":1,"shapes":[]}"#;
+        let save_resp = restarted.dispatch(&req(
+            "saveImageDrawing",
+            json!(["pic.png", payload, tab_a_dir.to_string_lossy()]),
+        ));
+        assert!(
+            save_resp.ok,
+            "expected restored session tab noteDir to be authorized: {:?}",
+            save_resp.error
+        );
+        assert!(tab_a_dir.join("pic.png.draw.json").exists());
 
         let _ = std::fs::remove_dir_all(root);
     }

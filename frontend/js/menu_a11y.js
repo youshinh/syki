@@ -564,8 +564,7 @@
     closeAllMenus: closeAllMenus,
     hasOpenMenu: hasOpenMenu,
     handleMenuKeydown: handleMenuKeydown,
-    registerSubmenuHandlers: registerSubmenuHandlers,
-    getRecordedOpener: function () { return recordedOpener; }
+    registerSubmenuHandlers: registerSubmenuHandlers
   };
 
   global.MenuA11y = api;

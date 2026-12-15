@@ -129,6 +129,55 @@
     return marks.length;
   }
 
+  const BLOCK_PREVIEW_TAGS = new Set([
+    'ADDRESS', 'ARTICLE', 'ASIDE', 'BLOCKQUOTE', 'DD', 'DETAILS', 'DIALOG',
+    'DIV', 'DL', 'DT', 'FIELDSET', 'FIGCAPTION', 'FIGURE', 'FOOTER', 'FORM',
+    'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'HEADER', 'HGROUP', 'HR', 'LI',
+    'MAIN', 'NAV', 'OL', 'P', 'PRE', 'SECTION', 'SUMMARY', 'TABLE', 'TBODY',
+    'TD', 'TFOOT', 'TH', 'THEAD', 'TR', 'UL'
+  ]);
+
+  const previewMatchSegments = new WeakMap();
+
+  function collectPreviewTextRuns(root) {
+    const runs = [];
+    if (!root) return runs;
+    let currentRun = [];
+    function flush() {
+      if (currentRun.length > 0) {
+        runs.push(currentRun);
+        currentRun = [];
+      }
+    }
+    function walk(node) {
+      if (!node) return;
+      if (node.nodeType === 3) {
+        if (node.nodeValue) currentRun.push(node);
+        return;
+      }
+      if (node.nodeType === 1) {
+        if (node !== root && isSkippedPreviewElement(node)) return;
+        const tag = String(node.tagName || '').toUpperCase();
+        if (tag === 'BR') {
+          flush();
+          return;
+        }
+        const isBlock = node !== root && BLOCK_PREVIEW_TAGS.has(tag);
+        if (isBlock) flush();
+        const children = node.childNodes;
+        if (children) {
+          for (let i = 0; i < children.length; i++) {
+            walk(children[i]);
+          }
+        }
+        if (isBlock) flush();
+      }
+    }
+    walk(root);
+    flush();
+    return runs;
+  }
+
   function highlightPreviewMatches(root, query, opts) {
     clearPreviewHighlights(root);
     if (!root || !query) return [];
@@ -137,42 +186,90 @@
     const options = opts || {};
     const regex = buildFindRegex(query, !!options.useRegex, !!options.caseSensitive);
     const wholeWord = !!options.wholeWord;
-    const textNodes = collectPreviewTextNodes(root);
+    const textRuns = collectPreviewTextRuns(root);
     const marks = [];
+    let nextMatchIndex = 0;
 
-    for (let i = 0; i < textNodes.length; i++) {
-      const textNode = textNodes[i];
-      const text = textNode.nodeValue || '';
-      if (!text) continue;
+    for (let rIdx = 0; rIdx < textRuns.length; rIdx++) {
+      const run = textRuns[rIdx];
+      let offset = 0;
+      const segments = [];
+      let runText = '';
+      for (let i = 0; i < run.length; i++) {
+        const textNode = run[i];
+        const val = textNode.nodeValue || '';
+        if (!val) continue;
+        segments.push({ node: textNode, text: val, start: offset, end: offset + val.length });
+        runText += val;
+        offset += val.length;
+      }
+      if (!runText) continue;
+
       regex.lastIndex = 0;
-      const ranges = [];
-      scanFindMatches(text, regex, wholeWord, (m) => {
+      const matches = [];
+      scanFindMatches(runText, regex, wholeWord, (m) => {
         if (m[0].length > 0) {
-          ranges.push({ start: m.index, end: m.index + m[0].length });
+          matches.push({
+            start: m.index,
+            end: m.index + m[0].length,
+            matchIndex: nextMatchIndex++,
+            marks: []
+          });
         }
       });
-      if (ranges.length === 0) continue;
+      if (matches.length === 0) continue;
 
-      const parent = textNode.parentNode;
-      if (!parent) continue;
-      const frag = doc.createDocumentFragment();
-      let cursor = 0;
-      for (let j = 0; j < ranges.length; j++) {
-        const r = ranges[j];
-        if (r.start > cursor) {
-          frag.appendChild(doc.createTextNode(text.slice(cursor, r.start)));
+      let mIdx = 0;
+      for (let sIdx = 0; sIdx < segments.length; sIdx++) {
+        const seg = segments[sIdx];
+        const parent = seg.node.parentNode;
+        if (!parent) continue;
+
+        while (mIdx < matches.length && matches[mIdx].end <= seg.start) {
+          mIdx++;
         }
-        const mark = doc.createElement('mark');
-        mark.className = 'preview-find-match';
-        mark.textContent = text.slice(r.start, r.end);
-        frag.appendChild(mark);
-        marks.push(mark);
-        cursor = r.end;
+        if (mIdx >= matches.length || matches[mIdx].start >= seg.end) continue;
+
+        const frag = doc.createDocumentFragment();
+        let cursor = 0;
+        let touched = false;
+        for (let k = mIdx; k < matches.length && matches[k].start < seg.end; k++) {
+          const match = matches[k];
+          const localStart = Math.max(match.start, seg.start) - seg.start;
+          const localEnd = Math.min(match.end, seg.end) - seg.start;
+          if (localEnd > localStart) {
+            if (localStart > cursor) {
+              frag.appendChild(doc.createTextNode(seg.text.slice(cursor, localStart)));
+            }
+            const mark = doc.createElement('mark');
+            mark.className = 'preview-find-match';
+            if (typeof mark.setAttribute === 'function') {
+              mark.setAttribute('data-match-index', String(match.matchIndex));
+            }
+            mark.textContent = seg.text.slice(localStart, localEnd);
+            frag.appendChild(mark);
+            if (match.marks.length === 0) {
+              marks.push(mark);
+              previewMatchSegments.set(mark, match.marks);
+            }
+            match.marks.push(mark);
+            cursor = localEnd;
+            touched = true;
+          }
+          if (match.end <= seg.end) {
+            mIdx = k + 1;
+          } else {
+            mIdx = k;
+            break;
+          }
+        }
+        if (touched) {
+          if (cursor < seg.text.length) {
+            frag.appendChild(doc.createTextNode(seg.text.slice(cursor)));
+          }
+          parent.replaceChild(frag, seg.node);
+        }
       }
-      if (cursor < text.length) {
-        frag.appendChild(doc.createTextNode(text.slice(cursor)));
-      }
-      parent.replaceChild(frag, textNode);
     }
 
     return marks;
@@ -185,10 +282,15 @@
       const mark = marks[i];
       if (!mark || !mark.classList) continue;
       const isCurrent = i === activeIndex;
-      mark.classList.toggle('active', isCurrent);
-      if (typeof mark.setAttribute === 'function' && typeof mark.removeAttribute === 'function') {
-        if (isCurrent) mark.setAttribute('aria-current', 'true');
-        else mark.removeAttribute('aria-current');
+      const segments = previewMatchSegments.get(mark) || [mark];
+      for (let j = 0; j < segments.length; j++) {
+        const seg = segments[j];
+        if (!seg || !seg.classList) continue;
+        seg.classList.toggle('active', isCurrent);
+        if (typeof seg.setAttribute === 'function' && typeof seg.removeAttribute === 'function') {
+          if (isCurrent) seg.setAttribute('aria-current', 'true');
+          else seg.removeAttribute('aria-current');
+        }
       }
       if (isCurrent) activeEl = mark;
     }

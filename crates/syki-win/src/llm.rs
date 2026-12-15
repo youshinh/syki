@@ -15,6 +15,121 @@ use syki_core::rpc::RpcEvent;
 use crate::rpc_dispatch::EventSender;
 use crate::shell_pipe::{parse_cli_command, validate_cli_command};
 
+pub const OFFICIAL_OPENAI_HOST: &str = "api.openai.com";
+pub const OFFICIAL_ANTHROPIC_HOST: &str = "api.anthropic.com";
+pub const OFFICIAL_GEMINI_HOST: &str = "generativelanguage.googleapis.com";
+
+/// Extracts a canonical lowercase host (preserving non-default ports) from a `base_url`,
+/// strictly parsing the URL authority and returning `None` for empty or malformed inputs.
+pub fn normalize_api_host(base_url: &str) -> Option<String> {
+    let trimmed = base_url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let first_delim = trimmed.find(['/', '?', '#']).unwrap_or(trimmed.len());
+    let (scheme_lower, after_scheme) = match trimmed.find("://") {
+        Some(idx) if idx < first_delim => {
+            let scheme = &trimmed[..idx];
+            let mut chars = scheme.chars();
+            let first = chars.next()?;
+            if !first.is_ascii_alphabetic()
+                || !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+            {
+                return None;
+            }
+            (Some(scheme.to_ascii_lowercase()), &trimmed[idx + 3..])
+        }
+        _ => (None, trimmed),
+    };
+
+    let authority_end = after_scheme
+        .find(['/', '?', '#'])
+        .unwrap_or(after_scheme.len());
+    let authority = &after_scheme[..authority_end];
+    if authority.is_empty()
+        || authority
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+    {
+        return None;
+    }
+
+    let host_port = match authority.rsplit_once('@') {
+        Some((_, hp)) => {
+            scheme_lower.as_ref()?;
+            hp
+        }
+        None => authority,
+    };
+    if host_port.is_empty() {
+        return None;
+    }
+
+    let (host, port) = if host_port.starts_with('[') {
+        let close = host_port.find(']')?;
+        let bracketed = &host_port[..=close];
+        let inner = &host_port[1..close];
+        if inner.is_empty()
+            || !inner.contains(':')
+            || !inner
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.')
+        {
+            return None;
+        }
+        let after = &host_port[close + 1..];
+        let port = if after.is_empty() {
+            None
+        } else {
+            let port_str = after.strip_prefix(':')?;
+            if port_str.is_empty() {
+                None
+            } else if !port_str.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            } else {
+                Some(port_str.parse::<u16>().ok().filter(|&p| p > 0)?)
+            }
+        };
+        (bracketed, port)
+    } else if let Some((h, port_str)) = host_port.split_once(':') {
+        if port_str.contains(':') {
+            return None;
+        }
+        let port = if port_str.is_empty() {
+            None
+        } else if !port_str.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        } else {
+            Some(port_str.parse::<u16>().ok().filter(|&p| p > 0)?)
+        };
+        (h, port)
+    } else {
+        (host_port, None)
+    };
+
+    if !host.starts_with('[')
+        && (host.is_empty()
+            || host.starts_with('.')
+            || host.contains("..")
+            || host.contains(['[', ']', ':', '\\', '@']))
+    {
+        return None;
+    }
+
+    let host_lower = host.to_ascii_lowercase();
+    let effective_port = match (scheme_lower.as_deref(), port) {
+        (Some("https"), Some(443)) => None,
+        (Some("http"), Some(80)) => None,
+        (_, p) => p,
+    };
+
+    match effective_port {
+        Some(p) => Some(format!("{host_lower}:{p}")),
+        None => Some(host_lower),
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LlmConfig {
@@ -123,17 +238,38 @@ impl LlmConfig {
         }
     }
 
-    pub fn resolved_api_key(&self) -> String {
+    pub(crate) fn resolved_api_key_with_env<F>(&self, mut env_lookup: F) -> String
+    where
+        F: FnMut(&str) -> Option<String>,
+    {
         let k = self.api_key.trim();
         if !k.is_empty() {
             return k.to_string();
         }
-        match self.resolved_provider().as_str() {
-            "gemini" => std::env::var("GEMINI_API_KEY").unwrap_or_default(),
-            "anthropic" => std::env::var("ANTHROPIC_API_KEY").unwrap_or_default(),
-            "openai" => std::env::var("OPENAI_API_KEY").unwrap_or_default(),
-            _ => String::new(),
+        let provider = self.resolved_provider();
+        let base_url = self.resolved_base_url();
+        if crate::lite_sidecar::is_syki_lite_target(&provider, &base_url)
+            || crate::decision::is_syki_decision_target(&provider, &base_url, &self.model)
+        {
+            return String::new();
         }
+        let Some(host) = normalize_api_host(&base_url) else {
+            return String::new();
+        };
+        let env_var = match host.as_str() {
+            OFFICIAL_GEMINI_HOST => "GEMINI_API_KEY",
+            OFFICIAL_ANTHROPIC_HOST => "ANTHROPIC_API_KEY",
+            OFFICIAL_OPENAI_HOST => "OPENAI_API_KEY",
+            _ => return String::new(),
+        };
+        env_lookup(env_var)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_default()
+    }
+
+    pub fn resolved_api_key(&self) -> String {
+        self.resolved_api_key_with_env(|name| std::env::var(name).ok())
     }
 }
 
@@ -1260,6 +1396,8 @@ pub const DEFAULT_DECISION_TIMEOUT_MS: u64 = 8_000;
 #[serde(rename_all = "camelCase")]
 pub struct DecisionConfig {
     #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
     pub provider: String,
     #[serde(default)]
     pub base_url: String,
@@ -1297,6 +1435,9 @@ impl DecisionConfig {
     }
 
     pub fn to_llm_config(&self) -> LlmConfig {
+        if self.enabled == Some(false) {
+            return LlmConfig::default();
+        }
         LlmConfig {
             provider: self.provider.clone(),
             base_url: self.base_url.clone(),
@@ -1557,9 +1698,13 @@ fn normalize_decision_llm_config(raw: &LlmConfig, fallback_cfg: Option<&LlmConfi
 
     if cfg.api_key.trim().is_empty() {
         if let Some(fb) = fallback_cfg {
-            let same_provider = fb.resolved_provider().eq_ignore_ascii_case(&cfg.provider);
-            if !fb.api_key.trim().is_empty() && (same_provider || model_lower.starts_with("jev-")) {
-                cfg.api_key = fb.api_key.trim().to_string();
+            let fb_key = fb.api_key.trim();
+            if !fb_key.is_empty() {
+                let target_host = normalize_api_host(&cfg.resolved_base_url());
+                let fallback_host = normalize_api_host(&fb.resolved_base_url());
+                if target_host.is_some() && target_host == fallback_host {
+                    cfg.api_key = fb_key.to_string();
+                }
             }
         }
     }
@@ -1997,15 +2142,17 @@ pub fn query_decision_async_with_data_dir(
             req_id: req_id.clone(),
         };
         let mut decision_cfg = DecisionConfig::from_json_str(&config_json);
-        let had_legacy_model_path = decision_cfg
-            .model_path
-            .as_deref()
-            .map(|s| !s.trim().is_empty())
-            .unwrap_or(false);
+        let action_disabled = decision_cfg.enabled == Some(false);
+        let had_legacy_model_path = !action_disabled
+            && decision_cfg
+                .model_path
+                .as_deref()
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false);
         decision_cfg.strip_untrusted_overrides();
         let timeout = decision_cfg.resolved_timeout();
         let mut action_llm_cfg = decision_cfg.to_llm_config();
-        if action_llm_cfg.model.trim().is_empty() && had_legacy_model_path {
+        if !action_disabled && action_llm_cfg.model.trim().is_empty() && had_legacy_model_path {
             action_llm_cfg.provider = "syki-decision".to_string();
         }
         let default_llm_cfg = LlmConfig::from_json_str(&default_config_json);
@@ -2501,6 +2648,28 @@ mod tests {
             ..Default::default()
         };
         let resolved = resolve_decision_config(&empty, &gemini_key_only).expect("gemini fallback");
+        assert_eq!(resolved.model, "gemini-decision-1");
+
+        // Disabled cloud DecisionConfig (enabled: false) is treated as unconfigured
+        let disabled_cloud = DecisionConfig::from_json_str(
+            r#"{"enabled":false,"baseUrl":"https://openrouter.ai/api/v1","model":"gemini-decision-1","apiKey":"sk-test"}"#,
+        );
+        assert_eq!(disabled_cloud.enabled, Some(false));
+        let disabled_action = disabled_cloud.to_llm_config();
+        assert!(resolve_decision_config(&disabled_action, &empty).is_none());
+        let resolved = resolve_decision_config(&disabled_action, &ollama_action)
+            .expect("disabled action falls back to local default");
+        assert_eq!(resolved.provider, "ollama");
+        assert_eq!(resolved.base_url, "http://127.0.0.1:11434");
+
+        // Explicitly enabled DecisionConfig continues to resolve normally
+        let enabled_cloud = DecisionConfig::from_json_str(
+            r#"{"enabled":true,"baseUrl":"https://openrouter.ai/api/v1","model":"gemini-decision-1","apiKey":"sk-test"}"#,
+        );
+        assert_eq!(enabled_cloud.enabled, Some(true));
+        let enabled_action = enabled_cloud.to_llm_config();
+        let resolved = resolve_decision_config(&enabled_action, &empty).expect("enabled action");
+        assert_eq!(resolved.base_url, "https://openrouter.ai/api/v1");
         assert_eq!(resolved.model, "gemini-decision-1");
     }
 
@@ -3235,5 +3404,185 @@ mod tests {
             elapsed < Duration::from_secs(2),
             "per-request timeout took too long: {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn resolved_api_key_scopes_env_keys_to_official_hosts() {
+        let env_lookup = |name: &str| match name {
+            "OPENAI_API_KEY" => Some("sk-env-openai".to_string()),
+            "ANTHROPIC_API_KEY" => Some("sk-env-anthropic".to_string()),
+            "GEMINI_API_KEY" => Some("AIza-env-gemini".to_string()),
+            _ => None,
+        };
+
+        // Non-official, local, spoofed, and malformed URLs must never borrow env keys.
+        for bad_url in [
+            "http://127.0.0.1:1234/v1",
+            "http://localhost:11434",
+            "https://openrouter.ai/api/v1",
+            "https://evil.example/?api.openai.com",
+            "https://evil.example/api.openai.com/v1",
+            "https://api.openai.com@evil.example/v1",
+            "https://api.openai.com.evil.example/v1",
+            "https://api.openai.com:8443/v1",
+            "https://generativelanguage.googleapis.com@evil.example/v1beta",
+            "https://evil.example/?generativelanguage.googleapis.com",
+            "https://api.anthropic.com@evil.example/v1",
+            "://malformed",
+            "http://bad host/v1",
+            "http://example.com:notaport/v1",
+            "mailto:user@api.openai.com",
+            "syki-lite://local",
+        ] {
+            for provider in ["", "openai", "anthropic", "gemini"] {
+                let cfg = LlmConfig {
+                    provider: provider.to_string(),
+                    base_url: bad_url.to_string(),
+                    model: "test-model".to_string(),
+                    api_key: String::new(),
+                    ..Default::default()
+                };
+                assert_eq!(
+                    cfg.resolved_api_key_with_env(env_lookup),
+                    "",
+                    "env key leaked for provider={provider:?}, base_url={bad_url:?}"
+                );
+            }
+        }
+
+        // Local sidecar and Ollama providers with blank base_url must never borrow env keys.
+        for provider in ["ollama", "syki-lite", "syki-diagram", "syki-decision"] {
+            let cfg = LlmConfig {
+                provider: provider.to_string(),
+                ..Default::default()
+            };
+            assert_eq!(
+                cfg.resolved_api_key_with_env(env_lookup),
+                "",
+                "env key leaked for local provider={provider:?}"
+            );
+        }
+
+        // Official provider defaults (blank base_url) and explicit official URLs continue to work.
+        let cases = [
+            ("", "", "sk-env-openai"),
+            ("openai", "", "sk-env-openai"),
+            ("openai", "https://api.openai.com/v1", "sk-env-openai"),
+            ("openai", "HTTPS://API.OPENAI.COM:443/v1/", "sk-env-openai"),
+            ("anthropic", "", "sk-env-anthropic"),
+            (
+                "anthropic",
+                "https://api.anthropic.com/v1",
+                "sk-env-anthropic",
+            ),
+            ("gemini", "", "AIza-env-gemini"),
+            (
+                "gemini",
+                "https://generativelanguage.googleapis.com/v1beta/openai",
+                "AIza-env-gemini",
+            ),
+            (
+                "openai",
+                "https://generativelanguage.googleapis.com/v1beta/openai",
+                "AIza-env-gemini",
+            ),
+        ];
+        for (provider, base_url, expected) in cases {
+            let cfg = LlmConfig {
+                provider: provider.to_string(),
+                base_url: base_url.to_string(),
+                ..Default::default()
+            };
+            assert_eq!(
+                cfg.resolved_api_key_with_env(env_lookup),
+                expected,
+                "expected {expected} for provider={provider:?}, base_url={base_url:?}"
+            );
+        }
+
+        // Explicit api_key on any host is always honored.
+        let custom_explicit = LlmConfig {
+            provider: "openai".to_string(),
+            base_url: "http://127.0.0.1:1234/v1".to_string(),
+            api_key: "  sk-local-explicit  ".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            custom_explicit.resolved_api_key_with_env(env_lookup),
+            "sk-local-explicit"
+        );
+    }
+
+    #[test]
+    fn resolve_decision_config_blocks_cross_host_api_key_borrowing() {
+        let google_gemini_default = LlmConfig {
+            provider: "gemini".to_string(),
+            base_url: "https://generativelanguage.googleapis.com".to_string(),
+            model: "gemini-2.5-flash".to_string(),
+            api_key: "AIza-google-secret".to_string(),
+            ..Default::default()
+        };
+
+        // Cross-host OpenRouter action with gemini-* model must not borrow Google Gemini key.
+        let openrouter_gemini_action = LlmConfig {
+            base_url: "https://openrouter.ai/api/v1".to_string(),
+            model: "gemini-decision-1".to_string(),
+            api_key: String::new(),
+            ..Default::default()
+        };
+        let resolved = resolve_decision_config(&openrouter_gemini_action, &google_gemini_default)
+            .expect("resolved openrouter config");
+        assert!(
+            resolved.api_key.is_empty(),
+            "cross-host decision config must not borrow fallback api_key, got: {}",
+            resolved.api_key
+        );
+
+        // Cross-host jev-* action with explicit different base_url must not borrow fallback key.
+        let default_compat = LlmConfig {
+            provider: "openai".to_string(),
+            base_url: "https://jev.example.com/v1".to_string(),
+            model: "gpt-4o-mini".to_string(),
+            api_key: "sk-jev-secret".to_string(),
+            ..Default::default()
+        };
+        let cross_host_jev = LlmConfig {
+            base_url: "https://evil.example/v1".to_string(),
+            model: "jev-latest".to_string(),
+            api_key: String::new(),
+            ..Default::default()
+        };
+        let resolved_jev = resolve_decision_config(&cross_host_jev, &default_compat)
+            .expect("resolved cross-host jev");
+        assert!(resolved_jev.api_key.is_empty());
+
+        // Malformed URLs on both slots must fail closed and never match.
+        let malformed_action = LlmConfig {
+            base_url: "://bad".to_string(),
+            model: "gemini-decision-1".to_string(),
+            api_key: String::new(),
+            ..Default::default()
+        };
+        let malformed_default = LlmConfig {
+            base_url: "://bad".to_string(),
+            model: "gemini-2.5-flash".to_string(),
+            api_key: "AIza-secret".to_string(),
+            ..Default::default()
+        };
+        let resolved_malformed =
+            resolve_decision_config(&malformed_action, &malformed_default).expect("malformed");
+        assert!(resolved_malformed.api_key.is_empty());
+
+        // Same normalized host still borrows fallback api_key.
+        let same_host_gemini_action = LlmConfig {
+            base_url: "https://GENERATIVELANGUAGE.GOOGLEAPIS.COM:443/v1beta/openai".to_string(),
+            model: "gemini-decision-1".to_string(),
+            api_key: String::new(),
+            ..Default::default()
+        };
+        let resolved_same =
+            resolve_decision_config(&same_host_gemini_action, &google_gemini_default)
+                .expect("same-host gemini");
+        assert_eq!(resolved_same.api_key, "AIza-google-secret");
     }
 }

@@ -24,5 +24,19 @@ assert.deepStrictEqual(matches, [12], 'only matches whole word');
 const m = /(\w+)@(\w+)/.exec('mail bob@host now');
 assert.strictEqual(Engine.expandReplacement('$2:$1', m, 'mail bob@host now'), 'host:bob');
 assert.strictEqual(Engine.expandReplacement('[$&]', m, 'mail bob@host now'), '[bob@host]');
+assert.strictEqual(Engine.expandReplacement('$$1 $2 $$', m, 'mail bob@host now'), '$1 host $');
+assert.strictEqual(Engine.expandReplacement('$10|$3', m, 'mail bob@host now'), 'bob0|$3');
+
+const namedMatch = /(?<user>\w+)@(?<host>\w+)/.exec('mail alice@example now');
+assert.strictEqual(
+  Engine.expandReplacement('$<host>/$<user> ($&) $$', namedMatch, 'mail alice@example now'),
+  'example/alice (alice@example) $',
+  'expands named groups, $&, and escaped $$'
+);
+assert.strictEqual(
+  Engine.expandReplacement('$<missing>', namedMatch, 'mail alice@example now'),
+  '',
+  'missing named group expands to empty string when groups object exists'
+);
 
 console.log('All FindReplaceEngine tests passed.');

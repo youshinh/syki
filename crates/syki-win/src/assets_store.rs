@@ -140,34 +140,8 @@ fn resolve_asset_root(
             .map_err(|e| format!("failed to resolve app_data_dir: {e}"))?;
         return Ok((app_data_dir.to_path_buf(), canon_app, false));
     }
-    if trimmed.contains('\0') {
-        return Err("base_dir contains NUL byte".to_string());
-    }
-    let bytes = trimmed.as_bytes();
-    if bytes.len() >= 2
-        && (bytes[0] == b'\\' || bytes[0] == b'/')
-        && (bytes[1] == b'\\' || bytes[1] == b'/')
-    {
-        return Err(format!("UNC or network base_dir is not allowed: {trimmed}"));
-    }
-    if bytes.len() >= 4
-        && (bytes[0] == b'\\' || bytes[0] == b'/')
-        && bytes[1] == b'?'
-        && bytes[2] == b'?'
-        && (bytes[3] == b'\\' || bytes[3] == b'/')
-    {
-        return Err(format!("device base_dir is not allowed: {trimmed}"));
-    }
-    let rest_after_drive = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
-    {
-        &trimmed[2..]
-    } else {
-        trimmed
-    };
-    if rest_after_drive.contains(':') {
-        return Err(format!("invalid base_dir: {trimmed}"));
-    }
     let p = Path::new(trimmed);
+    crate::dialogs::validate_local_path(p)?;
     if p.components().any(|c| matches!(c, Component::ParentDir))
         || trimmed.split(['/', '\\']).any(|seg| seg == "..")
     {
@@ -337,30 +311,11 @@ pub fn import_asset_file(
 }
 
 fn is_disallowed_image_path(path: &str) -> bool {
-    let trimmed = path.trim();
-    if trimmed.is_empty() || trimmed.contains('\0') {
-        return true;
-    }
-    let bytes = trimmed.as_bytes();
-    // Reject UNC, mixed-slash, and Win32 device-namespace prefixes:
-    // \\, //, /\, \/, \\?\, \\.\ (and slash variants).
-    if bytes.len() >= 2
-        && (bytes[0] == b'\\' || bytes[0] == b'/')
-        && (bytes[1] == b'\\' || bytes[1] == b'/')
-    {
-        return true;
-    }
-    // Reject NT object manager device-namespace prefix: \??\ (and slash variants).
-    if bytes.len() >= 4
-        && (bytes[0] == b'\\' || bytes[0] == b'/')
-        && bytes[1] == b'?'
-        && bytes[2] == b'?'
-        && (bytes[3] == b'\\' || bytes[3] == b'/')
-    {
+    if crate::dialogs::validate_local_path(Path::new(path)).is_err() {
         return true;
     }
     // Reject any parent-directory traversal component across both POSIX and Windows separators.
-    trimmed.split(['/', '\\']).any(|seg| seg == "..")
+    path.trim().split(['/', '\\']).any(|seg| seg == "..")
 }
 
 fn canonical_ancestor_in_roots(path: &Path, allowed_roots: &[PathBuf]) -> bool {
@@ -373,6 +328,8 @@ fn canonical_ancestor_in_roots(path: &Path, allowed_roots: &[PathBuf]) -> bool {
     }
     false
 }
+
+const MIME_PLAIN: &str = "text/plain; charset=utf-8";
 
 /// Structured HTTP response payload for dynamic virtual-origin routes (`/api/image`, `/__ext/`, etc.).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -395,6 +352,18 @@ impl ResourceResponse {
             last_modified: None,
             content_length: None,
         }
+    }
+
+    pub(crate) fn forbidden() -> Self {
+        Self::simple(403, MIME_PLAIN, b"Forbidden".to_vec())
+    }
+
+    pub(crate) fn not_found() -> Self {
+        Self::simple(404, MIME_PLAIN, b"Not Found".to_vec())
+    }
+
+    pub(crate) fn payload_too_large() -> Self {
+        Self::simple(413, MIME_PLAIN, b"Payload Too Large".to_vec())
     }
 }
 
@@ -440,6 +409,67 @@ pub fn if_none_match_matches(header_value: &str, current_etag: &str) -> bool {
         let c = candidate.trim();
         c == "*" || strip_weak(c) == target
     })
+}
+
+/// Serves a canonicalized regular file with optional size cap, `ETag`/`Last-Modified` headers,
+/// conditional `If-None-Match` (`304 Not Modified`), and `HEAD` support.
+pub(crate) fn serve_canonical_file(
+    canonical_path: &Path,
+    mime: &'static str,
+    method: &str,
+    if_none_match: Option<&str>,
+    max_bytes: Option<usize>,
+) -> ResourceResponse {
+    let Ok(meta) = std::fs::metadata(canonical_path) else {
+        return ResourceResponse::not_found();
+    };
+    if !meta.is_file() {
+        return ResourceResponse::not_found();
+    }
+    if max_bytes.is_some_and(|limit| meta.len() > limit as u64) {
+        return ResourceResponse::payload_too_large();
+    }
+
+    let etag = etag_from_metadata(&meta);
+    let last_modified = last_modified_from_metadata(&meta);
+    if if_none_match.is_some_and(|inm| if_none_match_matches(inm, &etag)) {
+        return ResourceResponse {
+            status: 304,
+            mime,
+            body: Vec::new(),
+            etag: Some(etag),
+            last_modified,
+            content_length: None,
+        };
+    }
+    if method.eq_ignore_ascii_case("HEAD") {
+        return ResourceResponse {
+            status: 200,
+            mime,
+            body: Vec::new(),
+            etag: Some(etag),
+            last_modified,
+            content_length: Some(meta.len()),
+        };
+    }
+
+    match std::fs::read(canonical_path) {
+        Ok(bytes) => {
+            if max_bytes.is_some_and(|limit| bytes.len() > limit) {
+                return ResourceResponse::payload_too_large();
+            }
+            let len = bytes.len() as u64;
+            ResourceResponse {
+                status: 200,
+                mime,
+                body: bytes,
+                etag: Some(etag),
+                last_modified,
+                content_length: Some(len),
+            }
+        }
+        Err(_) => ResourceResponse::not_found(),
+    }
 }
 
 /// Stateful `/api/image` route handler that caches canonicalized `active_note_dir`
@@ -532,11 +562,7 @@ fn serve_local_image_with_roots<F: FnOnce() -> Vec<PathBuf>>(
         .unwrap_or_default();
     let trimmed = raw_path.trim();
     if is_disallowed_image_path(trimmed) {
-        return Some(ResourceResponse::simple(
-            403,
-            "text/plain; charset=utf-8",
-            b"Forbidden".to_vec(),
-        ));
+        return Some(ResourceResponse::forbidden());
     }
     let path = Path::new(trimmed);
     let ext = path
@@ -552,22 +578,12 @@ fn serve_local_image_with_roots<F: FnOnce() -> Vec<PathBuf>>(
         "svg" => "image/svg+xml",
         "bmp" => "image/bmp",
         "ico" => "image/x-icon",
-        _ => {
-            return Some(ResourceResponse::simple(
-                403,
-                "text/plain; charset=utf-8",
-                b"Forbidden".to_vec(),
-            ))
-        }
+        _ => return Some(ResourceResponse::forbidden()),
     };
 
     let allowed_roots = resolve_roots();
     if allowed_roots.is_empty() {
-        return Some(ResourceResponse::simple(
-            403,
-            "text/plain; charset=utf-8",
-            b"Forbidden".to_vec(),
-        ));
+        return Some(ResourceResponse::forbidden());
     }
 
     let candidate = if path.is_absolute() || trimmed.starts_with('/') || trimmed.starts_with('\\') {
@@ -575,28 +591,16 @@ fn serve_local_image_with_roots<F: FnOnce() -> Vec<PathBuf>>(
     } else if let Some(note_dir) = active_note_dir {
         note_dir.join(path)
     } else {
-        return Some(ResourceResponse::simple(
-            403,
-            "text/plain; charset=utf-8",
-            b"Forbidden".to_vec(),
-        ));
+        return Some(ResourceResponse::forbidden());
     };
 
     let canonical_target = match std::fs::canonicalize(&candidate) {
         Ok(p) => p,
         Err(_) => {
             if canonical_ancestor_in_roots(&candidate, &allowed_roots) {
-                return Some(ResourceResponse::simple(
-                    404,
-                    "text/plain; charset=utf-8",
-                    b"Not Found".to_vec(),
-                ));
+                return Some(ResourceResponse::not_found());
             }
-            return Some(ResourceResponse::simple(
-                403,
-                "text/plain; charset=utf-8",
-                b"Forbidden".to_vec(),
-            ));
+            return Some(ResourceResponse::forbidden());
         }
     };
 
@@ -604,83 +608,16 @@ fn serve_local_image_with_roots<F: FnOnce() -> Vec<PathBuf>>(
         .iter()
         .any(|root| canonical_target.starts_with(root))
     {
-        return Some(ResourceResponse::simple(
-            403,
-            "text/plain; charset=utf-8",
-            b"Forbidden".to_vec(),
-        ));
+        return Some(ResourceResponse::forbidden());
     }
 
-    let Ok(meta) = std::fs::metadata(&canonical_target) else {
-        return Some(ResourceResponse::simple(
-            404,
-            "text/plain; charset=utf-8",
-            b"Not Found".to_vec(),
-        ));
-    };
-    if !meta.is_file() {
-        return Some(ResourceResponse::simple(
-            404,
-            "text/plain; charset=utf-8",
-            b"Not Found".to_vec(),
-        ));
-    }
-    if meta.len() > MAX_ASSET_BYTES as u64 {
-        return Some(ResourceResponse::simple(
-            413,
-            "text/plain; charset=utf-8",
-            b"Payload Too Large".to_vec(),
-        ));
-    }
-
-    let etag = etag_from_metadata(&meta);
-    let last_modified = last_modified_from_metadata(&meta);
-    if if_none_match.is_some_and(|inm| if_none_match_matches(inm, &etag)) {
-        return Some(ResourceResponse {
-            status: 304,
-            mime,
-            body: Vec::new(),
-            etag: Some(etag),
-            last_modified,
-            content_length: None,
-        });
-    }
-    if method.eq_ignore_ascii_case("HEAD") {
-        return Some(ResourceResponse {
-            status: 200,
-            mime,
-            body: Vec::new(),
-            etag: Some(etag),
-            last_modified,
-            content_length: Some(meta.len()),
-        });
-    }
-
-    match std::fs::read(&canonical_target) {
-        Ok(bytes) => {
-            if bytes.len() > MAX_ASSET_BYTES {
-                return Some(ResourceResponse::simple(
-                    413,
-                    "text/plain; charset=utf-8",
-                    b"Payload Too Large".to_vec(),
-                ));
-            }
-            let len = bytes.len() as u64;
-            Some(ResourceResponse {
-                status: 200,
-                mime,
-                body: bytes,
-                etag: Some(etag),
-                last_modified,
-                content_length: Some(len),
-            })
-        }
-        Err(_) => Some(ResourceResponse::simple(
-            404,
-            "text/plain; charset=utf-8",
-            b"Not Found".to_vec(),
-        )),
-    }
+    Some(serve_canonical_file(
+        &canonical_target,
+        mime,
+        method,
+        if_none_match,
+        Some(MAX_ASSET_BYTES),
+    ))
 }
 
 /// Serves `/api/image?path=<url-encoded-local-path>` for Markdown preview & hover tooltips.
@@ -809,11 +746,6 @@ fn resolve_confined_image_sidecar(
     }
 
     let mut allowed_roots = Vec::new();
-    if let Some(note_dir) = active_note_dir {
-        if let Ok(canon) = std::fs::canonicalize(note_dir) {
-            allowed_roots.push(canon);
-        }
-    }
     if let Ok(canon) = std::fs::canonicalize(app_data_dir.join("assets")) {
         allowed_roots.push(canon);
     }
@@ -831,7 +763,15 @@ fn resolve_confined_image_sidecar(
     let candidate = if path.is_absolute() || trimmed.starts_with('/') || trimmed.starts_with('\\') {
         path.to_path_buf()
     } else if let Some(note_dir) = active_note_dir {
-        note_dir.join(path)
+        let mut joined = note_dir.to_path_buf();
+        for comp in path.components() {
+            match comp {
+                std::path::Component::CurDir => {}
+                std::path::Component::Normal(part) => joined.push(part),
+                _ => return Err("invalid image path".to_string()),
+            }
+        }
+        joined
     } else {
         return Err("relative image path requires active note directory".to_string());
     };
@@ -924,7 +864,7 @@ fn percent_decode_utf8(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn hex_val(b: u8) -> Option<u8> {
+pub(crate) fn hex_val(b: u8) -> Option<u8> {
     match b {
         b'0'..=b'9' => Some(b - b'0'),
         b'a'..=b'f' => Some(b - b'a' + 10),
@@ -1295,7 +1235,7 @@ mod tests {
             403
         );
 
-        // Blocked: UNC, mixed-slash, device-namespace, and parent-traversal paths
+        // Blocked: UNC, mixed-slash, device-namespace, parent-traversal, ADS, and URI paths
         for blocked in [
             r"\\evil\share\a.png",
             "//evil/share/a.png",
@@ -1306,6 +1246,11 @@ mod tests {
             r"\\.\pipe\a.png",
             "../img-route-outside/secret.png",
             r"assets\..\..\secret.png",
+            "assets/diagram.png:Zone.Identifier",
+            "assets/diagram.png:stream.png",
+            r"C:\notes\pic.png:stream.png",
+            "file:///C:/notes/pic.png",
+            "http://evil.example/a.png",
         ] {
             let q = format!("/api/image?path={}", percent_encode_for_test(blocked));
             let res = serve_local_image_route(&q, Some(&note_dir), &app_dir, "GET", None).unwrap();
@@ -1482,7 +1427,7 @@ mod tests {
         let outside_img = outside_dir.join("evil.png");
         std::fs::write(&outside_img, b"PNGDATA").unwrap();
 
-        let extra_roots: Vec<PathBuf> = Vec::new();
+        let extra_roots: Vec<PathBuf> = vec![note_dir.clone()];
         // Missing sidecar -> Ok(None)
         assert_eq!(
             load_image_drawing("assets/shot.png", Some(&note_dir), &app_dir, &extra_roots).unwrap(),
@@ -1549,7 +1494,7 @@ mod tests {
         )
         .is_err());
 
-        // Rejects traversal, UNC, non-image ext, outside roots
+        // Rejects traversal, UNC, ADS, URI, non-image ext, outside roots
         assert!(
             load_image_drawing("../shot.png", Some(&note_dir), &app_dir, &extra_roots).is_err()
         );
@@ -1560,6 +1505,19 @@ mod tests {
             &extra_roots
         )
         .is_err());
+        for blocked_colon_path in [
+            "assets/shot.png:Zone.Identifier",
+            "assets/shot.png:stream.png",
+            r"C:\notes\shot.png:stream.png",
+            "file:///C:/notes/shot.png",
+            "https://evil.example/shot.png",
+        ] {
+            assert!(
+                load_image_drawing(blocked_colon_path, Some(&note_dir), &app_dir, &extra_roots)
+                    .is_err(),
+                "expected load_image_drawing to reject {blocked_colon_path}"
+            );
+        }
         assert!(
             load_image_drawing("assets/shot.exe", Some(&note_dir), &app_dir, &extra_roots).is_err()
         );
@@ -1570,6 +1528,19 @@ mod tests {
             &extra_roots
         )
         .is_err());
+        // Unvalidated active_note_dir outside extra_roots must not expand allowed_roots.
+        assert!(
+            load_image_drawing("evil.png", Some(&outside_dir), &app_dir, &extra_roots).is_err()
+        );
+        assert!(save_image_drawing(
+            "evil.png",
+            payload,
+            Some(&outside_dir),
+            &app_dir,
+            &extra_roots
+        )
+        .is_err());
+        assert!(!outside_dir.join("evil.png.draw.json").exists());
 
         // Rejects non-regular-file (directory) sidecar
         let dir_sidecar_img = note_dir.join("dir_case.png");
@@ -1717,5 +1688,67 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn serve_canonical_file_handles_limits_conditional_head_and_missing_paths() {
+        let dir = temp_dir("serve-canonical");
+        let file = dir.join("sample.txt");
+        let payload = b"0123456789";
+        std::fs::write(&file, payload).unwrap();
+
+        // max_bytes: Some returns 413 when file exceeds limit, and 200 when within limit
+        let too_large = serve_canonical_file(&file, "text/plain", "GET", None, Some(5));
+        assert_eq!(too_large.status, 413);
+        assert_eq!(too_large.mime, "text/plain; charset=utf-8");
+        assert_eq!(too_large.body, b"Payload Too Large");
+
+        let within_cap = serve_canonical_file(&file, "text/plain", "GET", None, Some(10));
+        assert_eq!(within_cap.status, 200);
+        assert_eq!(within_cap.mime, "text/plain");
+        assert_eq!(within_cap.body, payload);
+        assert_eq!(within_cap.content_length, Some(10));
+        assert!(within_cap.etag.is_some());
+        assert!(within_cap.last_modified.is_some());
+
+        // max_bytes: None serves uncapped files
+        let uncapped = serve_canonical_file(&file, "application/octet-stream", "GET", None, None);
+        assert_eq!(uncapped.status, 200);
+        assert_eq!(uncapped.mime, "application/octet-stream");
+        assert_eq!(uncapped.body, payload);
+        assert_eq!(uncapped.content_length, Some(10));
+        let etag = uncapped.etag.clone().expect("ETag present");
+
+        // Matching If-None-Match returns 304 with empty body and no content_length
+        let not_mod = serve_canonical_file(&file, "text/plain", "GET", Some(&etag), None);
+        assert_eq!(not_mod.status, 304);
+        assert_eq!(not_mod.mime, "text/plain");
+        assert!(not_mod.body.is_empty());
+        assert_eq!(not_mod.etag.as_deref(), Some(etag.as_str()));
+        assert!(not_mod.last_modified.is_some());
+        assert_eq!(not_mod.content_length, None);
+
+        // HEAD returns 200 with empty body and content_length
+        let head = serve_canonical_file(&file, "text/plain", "HEAD", None, None);
+        assert_eq!(head.status, 200);
+        assert_eq!(head.mime, "text/plain");
+        assert!(head.body.is_empty());
+        assert_eq!(head.content_length, Some(10));
+        assert_eq!(head.etag.as_deref(), Some(etag.as_str()));
+        assert!(head.last_modified.is_some());
+
+        // Missing path and directory path both return 404
+        let missing =
+            serve_canonical_file(&dir.join("missing.txt"), "text/plain", "GET", None, None);
+        assert_eq!(missing.status, 404);
+        assert_eq!(missing.mime, "text/plain; charset=utf-8");
+        assert_eq!(missing.body, b"Not Found");
+
+        let directory = serve_canonical_file(&dir, "text/plain", "GET", None, None);
+        assert_eq!(directory.status, 404);
+        assert_eq!(directory.mime, "text/plain; charset=utf-8");
+        assert_eq!(directory.body, b"Not Found");
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

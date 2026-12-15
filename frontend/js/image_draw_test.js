@@ -613,6 +613,15 @@ function createFakeDom() {
     removeEventListener(type, fn) {
       if (!docListeners[type]) return;
       docListeners[type] = docListeners[type].filter(f => f !== fn);
+    },
+    dispatchEvent(type, evt) {
+      const list = (docListeners[type] || []).slice();
+      const e = Object.assign({
+        preventDefault() {},
+        stopPropagation() {}
+      }, evt || {});
+      for (const fn of list) fn(e);
+      return e;
     }
   };
   return { document: fakeDoc, FakeEl };
@@ -626,6 +635,7 @@ const LABELS = {
   imgDrawCopyFailed: 'Failed to copy image',
   imgDrawCopyCrossOrigin: 'Cannot copy cross-origin web image',
   imgDrawSaveFailed: 'Save failed',
+  imgDrawLoadFailed: 'Load failed',
   imgDrawRetry: 'Retry',
   imgDrawDone: 'Done',
   imgDrawSelect: 'Select',
@@ -823,6 +833,313 @@ async function runDomTests() {
       btnCopy.click();
       await new Promise(r => setTimeout(r, 0));
       assert.strictEqual(toasts[1], 'Failed to copy image', 'generic errors keep generic copy-failed toast');
+    }
+
+    // 12. Rejected loadImageDrawing surfaces toast & inline error and blocks saves on draw/flush/exit
+    {
+      const root = new FakeEl('div');
+      const localImg = new FakeEl('img');
+      localImg.dataset.localImagePath = 'C:\\notes\\a\\assets\\failed_load.png';
+      localImg.dataset.noteDir = 'C:\\notes\\a';
+      root.appendChild(localImg);
+
+      const toasts = [];
+      const saveCalls = [];
+      ImageDraw.enhancePreviewImages(root, {
+        t,
+        noteDir: 'C:\\notes\\a',
+        loadImageDrawing: () => Promise.reject(new Error('permission denied')),
+        saveImageDrawing: (p, json, noteDir) => {
+          saveCalls.push({ p, json, noteDir });
+          return Promise.resolve(true);
+        },
+        showToast: (msg) => toasts.push(msg)
+      });
+
+      await new Promise(r => setTimeout(r, 0));
+      assert.strictEqual(toasts.length, 1, 'rejected load must notify via toast');
+      assert.strictEqual(toasts[0], 'Load failed: permission denied');
+
+      const wrap = root.querySelector('.img-draw-wrap');
+      const btnDraw = wrap.querySelector('.img-draw-hover').querySelectorAll('button')[0];
+      btnDraw.click();
+      assert.strictEqual(wrap.classList.contains('is-editing'), true);
+
+      const errorEl = wrap.querySelector('.img-draw-error');
+      assert.ok(errorEl && errorEl.hidden === false, 'inline error strip must be visible on rejected load');
+      assert.strictEqual(wrap.querySelector('.img-draw-error-text').textContent, 'Load failed');
+      assert.strictEqual(wrap.querySelector('.img-draw-error-reason').textContent, 'permission denied');
+
+      // Draw a stroke, flush, and exit edit mode -> saveImageDrawing must remain blocked
+      const svg = wrap.querySelector('.img-draw-svg');
+      svg.dispatchEvent('pointerdown', { clientX: 10, clientY: 10, button: 0 });
+      svg.dispatchEvent('pointermove', { clientX: 80, clientY: 60 });
+      svg.dispatchEvent('pointerup', { clientX: 80, clientY: 60 });
+
+      await ImageDraw.flushActiveDrawings(root);
+      const actBtns = wrap.querySelector('.img-draw-bar').querySelectorAll('.img-draw-group')[5].querySelectorAll('button');
+      const btnDone = actBtns[actBtns.length - 1];
+      btnDone.click();
+      assert.strictEqual(wrap.classList.contains('is-editing'), false);
+      assert.strictEqual(saveCalls.length, 0, 'saveImageDrawing must never be called while loadStatus is failed');
+    }
+
+    // 13. Delayed load with concurrent strokes defers save, merges loaded shapes ahead of local strokes, preserves undo, and saves merged result
+    {
+      const root = new FakeEl('div');
+      const localImg = new FakeEl('img');
+      localImg.dataset.localImagePath = 'C:\\notes\\a\\assets\\delayed_load.png';
+      localImg.dataset.noteDir = 'C:\\notes\\a';
+      root.appendChild(localImg);
+
+      let resolveLoad;
+      const saveCalls = [];
+      ImageDraw.enhancePreviewImages(root, {
+        t,
+        noteDir: 'C:\\notes\\a',
+        loadImageDrawing: () => new Promise(res => { resolveLoad = res; }),
+        saveImageDrawing: (p, json, noteDir) => {
+          saveCalls.push({ p, json, noteDir });
+          return Promise.resolve(true);
+        }
+      });
+
+      const wrap = root.querySelector('.img-draw-wrap');
+      const btnDraw = wrap.querySelector('.img-draw-hover').querySelectorAll('button')[0];
+      btnDraw.click();
+
+      // Draw a local rectangle while loadImageDrawing is still pending
+      const svg = wrap.querySelector('.img-draw-svg');
+      svg.dispatchEvent('pointerdown', { clientX: 20, clientY: 20, button: 0 });
+      svg.dispatchEvent('pointermove', { clientX: 120, clientY: 90 });
+      svg.dispatchEvent('pointerup', { clientX: 120, clientY: 90 });
+
+      assert.strictEqual(saveCalls.length, 0, 'debounced save must be deferred while loadStatus is loading');
+
+      // Resolve delayed load with an existing ellipse shape
+      const existingJson = JSON.stringify({
+        version: 1,
+        width: 800,
+        height: 600,
+        shapes: [{ id: 'loaded_1', type: 'ellipse', x: 200, y: 150, w: 60, h: 40, stroke: '#3b82f6', fill: 'transparent', strokeWidth: 4 }]
+      });
+      resolveLoad(existingJson);
+      await new Promise(r => setTimeout(r, 0));
+
+      assert.strictEqual(saveCalls.length, 1, 'late load resolution must trigger save for merged dirty shapes');
+      const savedParsed = ImageDraw.parseDrawing(saveCalls[0].json);
+      assert.strictEqual(savedParsed.shapes.length, 2, 'merged save must include both loaded and local shapes');
+      assert.strictEqual(savedParsed.shapes[0].id, 'loaded_1', 'loaded shape must be merged ahead of local shapes');
+      assert.strictEqual(savedParsed.shapes[1].type, 'rect', 'local stroke must be preserved after loaded shape');
+
+      // Undo must remove only the local stroke while retaining the loaded shape
+      const actBtns = wrap.querySelector('.img-draw-bar').querySelectorAll('.img-draw-group')[5].querySelectorAll('button');
+      const btnUndo = actBtns[0];
+      assert.strictEqual(btnUndo.disabled, false, 'undo must remain enabled after merging late load');
+      btnUndo.click();
+      await ImageDraw.flushActiveDrawings(root);
+      assert.strictEqual(saveCalls.length, 2);
+      const afterUndo = ImageDraw.parseDrawing(saveCalls[1].json);
+      assert.strictEqual(afterUndo.shapes.length, 1, 'undo must keep the loaded shape');
+      assert.strictEqual(afterUndo.shapes[0].id, 'loaded_1');
+
+      // Cleanup edit mode
+      actBtns[actBtns.length - 1].click();
+    }
+
+    // 14. Unmodified edit mode exit does not call saveImageDrawing (neither while loading nor after load)
+    {
+      const root = new FakeEl('div');
+      const localImg = new FakeEl('img');
+      localImg.dataset.localImagePath = 'C:\\notes\\a\\assets\\unmodified.png';
+      root.appendChild(localImg);
+
+      let resolveLoad;
+      const saveCalls = [];
+      ImageDraw.enhancePreviewImages(root, {
+        t,
+        loadImageDrawing: () => new Promise(res => { resolveLoad = res; }),
+        saveImageDrawing: (p, json) => {
+          saveCalls.push({ p, json });
+          return Promise.resolve(true);
+        }
+      });
+
+      const wrap = root.querySelector('.img-draw-wrap');
+      const btnDraw = wrap.querySelector('.img-draw-hover').querySelectorAll('button')[0];
+
+      // Enter & exit while load is still pending -> no save
+      btnDraw.click();
+      let actBtns = wrap.querySelector('.img-draw-bar').querySelectorAll('.img-draw-group')[5].querySelectorAll('button');
+      actBtns[actBtns.length - 1].click();
+      assert.strictEqual(wrap.classList.contains('is-editing'), false);
+      assert.strictEqual(saveCalls.length, 0, 'exiting unmodified edit mode while loading must not save');
+
+      // Resolve load with existing shape, enter & exit without edits -> still no save
+      resolveLoad(JSON.stringify({
+        version: 1,
+        width: 800,
+        height: 600,
+        shapes: [{ id: 'keep_1', type: 'rect', x: 10, y: 10, w: 50, h: 40, stroke: '#ef4444', fill: 'transparent', strokeWidth: 4 }]
+      }));
+      await new Promise(r => setTimeout(r, 0));
+
+      btnDraw.click();
+      actBtns = wrap.querySelector('.img-draw-bar').querySelectorAll('.img-draw-group')[5].querySelectorAll('button');
+      actBtns[actBtns.length - 1].click();
+      assert.strictEqual(saveCalls.length, 0, 'exiting unmodified edit mode after load must not save');
+    }
+
+    // 15. Detached wrap onEditKeyDown exits edit mode without wiping sidecar and ignores late load resolution
+    {
+      const root = new FakeEl('div');
+      const localImg = new FakeEl('img');
+      localImg.dataset.localImagePath = 'C:\\notes\\a\\assets\\detached.png';
+      root.appendChild(localImg);
+
+      let resolveLoad;
+      const saveCalls = [];
+      const toasts = [];
+      ImageDraw.enhancePreviewImages(root, {
+        t,
+        loadImageDrawing: () => new Promise(res => { resolveLoad = res; }),
+        saveImageDrawing: (p, json) => {
+          saveCalls.push({ p, json });
+          return Promise.resolve(true);
+        },
+        showToast: (msg) => toasts.push(msg)
+      });
+
+      const wrap = root.querySelector('.img-draw-wrap');
+      const btnDraw = wrap.querySelector('.img-draw-hover').querySelectorAll('button')[0];
+      btnDraw.click();
+      assert.strictEqual(wrap.classList.contains('is-editing'), true);
+
+      // Simulate split-mode live preview detaching .img-draw-wrap mid-session
+      wrap.isConnected = false;
+      fakeDoc.dispatchEvent('keydown', { key: 'Escape' });
+      assert.strictEqual(wrap.classList.contains('is-editing'), false, 'detached keydown must exit edit mode');
+      assert.strictEqual(saveCalls.length, 0, 'detached keydown exit without edits must not call saveImageDrawing');
+
+      // Resolving load after detach must be ignored
+      resolveLoad(JSON.stringify({
+        version: 1,
+        width: 800,
+        height: 600,
+        shapes: [{ id: 'late_detached', type: 'rect', x: 5, y: 5, w: 30, h: 30, stroke: '#ef4444', fill: 'transparent', strokeWidth: 4 }]
+      }));
+      await new Promise(r => setTimeout(r, 0));
+      assert.strictEqual(saveCalls.length, 0, 'late load on detached wrap must not trigger save');
+      assert.strictEqual(toasts.length, 0, 'late load on detached wrap must not emit toast');
+    }
+
+    // 16. Load retry recovery reloads shapes, merges local edits, hides error strip, and saves
+    {
+      const root = new FakeEl('div');
+      const localImg = new FakeEl('img');
+      localImg.dataset.localImagePath = 'C:\\notes\\a\\assets\\retry_load.png';
+      root.appendChild(localImg);
+
+      let loadAttempts = 0;
+      let shouldFailLoad = true;
+      const saveCalls = [];
+      ImageDraw.enhancePreviewImages(root, {
+        t,
+        loadImageDrawing: () => {
+          loadAttempts++;
+          if (shouldFailLoad) return Promise.reject(new Error('disk busy'));
+          return Promise.resolve(JSON.stringify({
+            version: 1,
+            width: 800,
+            height: 600,
+            shapes: [{ id: 'recovered_1', type: 'line', x1: 10, y1: 10, x2: 100, y2: 100, stroke: '#22c55e', fill: 'transparent', strokeWidth: 4 }]
+          }));
+        },
+        saveImageDrawing: (p, json) => {
+          saveCalls.push({ p, json });
+          return Promise.resolve(true);
+        }
+      });
+
+      await new Promise(r => setTimeout(r, 0));
+      assert.strictEqual(loadAttempts, 1);
+
+      const wrap = root.querySelector('.img-draw-wrap');
+      const btnDraw = wrap.querySelector('.img-draw-hover').querySelectorAll('button')[0];
+      btnDraw.click();
+
+      const errorEl = wrap.querySelector('.img-draw-error');
+      const retryBtn = wrap.querySelector('.img-draw-retry-btn');
+      assert.strictEqual(errorEl.hidden, false, 'load error strip must be visible before retry');
+
+      // Draw a local shape while load is failed (must not save yet)
+      const svg = wrap.querySelector('.img-draw-svg');
+      svg.dispatchEvent('pointerdown', { clientX: 30, clientY: 30, button: 0 });
+      svg.dispatchEvent('pointermove', { clientX: 110, clientY: 80 });
+      svg.dispatchEvent('pointerup', { clientX: 110, clientY: 80 });
+      assert.strictEqual(saveCalls.length, 0, 'local edit while load failed must not save before recovery');
+
+      // Recover backend and click Retry -> reloads, merges, hides error, and saves
+      shouldFailLoad = false;
+      retryBtn.click();
+      await new Promise(r => setTimeout(r, 0));
+
+      assert.strictEqual(loadAttempts, 2, 'Retry button on load error must re-invoke loadImageDrawing');
+      assert.strictEqual(errorEl.hidden, true, 'error strip must hide after successful load retry');
+      assert.strictEqual(saveCalls.length, 1, 'recovered load with local edits must trigger save');
+      const savedParsed = ImageDraw.parseDrawing(saveCalls[0].json);
+      assert.strictEqual(savedParsed.shapes.length, 2, 'saved payload after retry must contain both recovered and local shapes');
+      assert.strictEqual(savedParsed.shapes[0].id, 'recovered_1', 'recovered shape must precede local shape');
+      assert.strictEqual(savedParsed.shapes[1].type, 'rect');
+
+      // Cleanup edit mode
+      const actBtns = wrap.querySelector('.img-draw-bar').querySelectorAll('.img-draw-group')[5].querySelectorAll('button');
+      actBtns[actBtns.length - 1].click();
+    }
+
+    // 17. Intentional deletion of all shapes after a successful load still saves empty payload to delete sidecar
+    {
+      const root = new FakeEl('div');
+      const localImg = new FakeEl('img');
+      localImg.dataset.localImagePath = 'C:\\notes\\a\\assets\\delete_all.png';
+      root.appendChild(localImg);
+
+      const saveCalls = [];
+      ImageDraw.enhancePreviewImages(root, {
+        t,
+        loadImageDrawing: () => Promise.resolve(JSON.stringify({
+          version: 1,
+          width: 800,
+          height: 600,
+          shapes: [{ id: 'del_me', type: 'rect', x: 20, y: 20, w: 80, h: 60, stroke: '#ef4444', fill: 'transparent', strokeWidth: 4 }]
+        })),
+        saveImageDrawing: (p, json) => {
+          saveCalls.push({ p, json });
+          return Promise.resolve(true);
+        }
+      });
+
+      await new Promise(r => setTimeout(r, 0));
+      const wrap = root.querySelector('.img-draw-wrap');
+      const btnDraw = wrap.querySelector('.img-draw-hover').querySelectorAll('button')[0];
+      btnDraw.click();
+
+      // Switch to select tool (index 0), click the rect border to select it, and click Delete
+      const toolBtns = wrap.querySelector('.img-draw-bar').querySelector('.img-draw-group').querySelectorAll('button');
+      toolBtns[0].click();
+      const svg = wrap.querySelector('.img-draw-svg');
+      svg.dispatchEvent('pointerdown', { clientX: 20, clientY: 40, button: 0 });
+      svg.dispatchEvent('pointerup', { clientX: 20, clientY: 40 });
+      assert.strictEqual(saveCalls.length, 0, 'selecting a shape without moving must not trigger save');
+
+      const actBtns = wrap.querySelector('.img-draw-bar').querySelectorAll('.img-draw-group')[5].querySelectorAll('button');
+      const btnDel = actBtns[2];
+      assert.strictEqual(btnDel.disabled, false, 'Delete button must be enabled once shape is selected');
+      btnDel.click();
+      actBtns[actBtns.length - 1].click();
+
+      assert.strictEqual(saveCalls.length, 1, 'deleting all shapes after successful load must save');
+      assert.strictEqual(saveCalls[0].json, '', 'empty drawing after intentional delete must serialize to empty string');
     }
   } finally {
     global.document = prevDoc;
@@ -2443,6 +2760,79 @@ async function runDomPointermoveTests() {
     wrapFb.isConnected = false;
     await ImageDraw.flushActiveDrawings(root);
     assert.ok(lastSaved !== undefined);
+
+    // 14. exitActiveSession scopes to target root, commits text editor, clears chrome, and injects @media print hide rules
+    {
+      // Ensure clean state before test
+      ImageDraw.exitActiveSession();
+      assert.strictEqual(ImageDraw.exitActiveSession(), false, 'returns false cleanly when no session is active');
+
+      const paneA = new FakeEl('div');
+      const paneB = new FakeEl('div');
+      const imgA = new FakeEl('img');
+      imgA.dataset.localImagePath = 'assets/print_check.png';
+      paneA.appendChild(imgA);
+
+      const savedPayloads = [];
+      ImageDraw.enhancePreviewImages(paneA, {
+        t,
+        loadImageDrawing: () => Promise.resolve(ImageDraw.serializeDrawing({
+          width: 400, height: 300,
+          shapes: [ImageDraw.normalizeShape({ id: 'rect_keep', type: 'rect', x: 10, y: 10, w: 60, h: 40 })]
+        })),
+        saveImageDrawing: (_p, json) => {
+          savedPayloads.push(json);
+          return Promise.resolve(true);
+        }
+      });
+      await new Promise(r => setTimeout(r, 0));
+
+      const styleEl = fakeDoc.getElementById('syki-img-draw-style');
+      assert.ok(styleEl, 'injectStyles must create #syki-img-draw-style');
+      assert.ok(styleEl.textContent.includes('@media print{'), 'injected styles must include @media print rule');
+      for (const sel of ['.img-draw-bar', '.img-draw-hover', '.img-draw-local-tooltip', '.img-draw-text-editor', '.img-draw-error', '[data-selection-box]', '.img-draw-handle-hit', '.img-draw-handle']) {
+        assert.ok(styleEl.textContent.includes(sel), 'injected @media print rule must include ' + sel);
+      }
+
+      const wrapA = paneA.querySelector('.img-draw-wrap');
+      const svgA = wrapA.querySelector('.img-draw-svg');
+      // Enter edit mode and select existing rect to verify .img-draw-handle class
+      wrapA.querySelector('.img-draw-hover').querySelectorAll('button')[0].click();
+      svgA.focus();
+      fakeDoc.dispatchKeyDown({ key: ']', target: svgA });
+      assert.strictEqual(svgA.querySelectorAll('.img-draw-handle').length, 4, 'visible handle circles must have class img-draw-handle');
+      assert.ok(svgA.childNodes.some(c => c.getAttribute('data-selection-box') === '1'), 'selection box must exist while editing');
+
+      // Open text editor without blurring
+      const toolBtnsA = wrapA.querySelector('.img-draw-bar').querySelector('.img-draw-group').querySelectorAll('button');
+      toolBtnsA[6].click();
+      svgA.dispatchEvent('pointerdown', { clientX: 80, clientY: 90, button: 0 });
+      const taA = wrapA.querySelector('.img-draw-text-editor');
+      assert.ok(taA, 'text editor must be open before print');
+      taA.value = 'Print label';
+
+      // Exiting with another pane must NOT affect paneA's active session
+      assert.strictEqual(ImageDraw.exitActiveSession(paneB), false, 'exitActiveSession(otherPane) must not exit session in paneA');
+      assert.strictEqual(wrapA.classList.contains('is-editing'), true, 'paneA must remain in edit mode');
+      assert.ok(wrapA.querySelector('.img-draw-bar'), 'toolbar must remain when another pane is targeted');
+      assert.ok(wrapA.querySelector('.img-draw-text-editor'), 'text editor must remain when another pane is targeted');
+
+      // Exiting with paneA commits text, closes toolbar and selection chrome, keeps SVG shapes
+      assert.strictEqual(ImageDraw.exitActiveSession(paneA), true, 'exitActiveSession(paneA) must exit active session');
+      assert.strictEqual(wrapA.classList.contains('is-editing'), false, 'is-editing class must be removed');
+      assert.strictEqual(wrapA.querySelector('.img-draw-bar'), null, 'toolbar must be removed');
+      assert.strictEqual(wrapA.querySelector('.img-draw-text-editor'), null, 'text editor must be committed and removed');
+      assert.strictEqual(svgA.querySelectorAll('.img-draw-handle').length, 0, 'selection handles must be removed');
+      assert.strictEqual(svgA.childNodes.some(c => c.getAttribute('data-selection-box') === '1'), false, 'selection box must be removed');
+      assert.ok(svgA.childNodes.some(c => c.getAttribute('data-shape-id') === 'rect_keep'), 'existing SVG shape must remain visible');
+      assert.ok(savedPayloads.some(j => j.includes('Print label')), 'committed text must be saved');
+
+      // Second call returns false cleanly
+      assert.strictEqual(ImageDraw.exitActiveSession(paneA), false, 'subsequent exitActiveSession returns false cleanly');
+
+      wrapA.isConnected = false;
+      await ImageDraw.flushActiveDrawings(paneA);
+    }
   } finally {
     global.document = prevDoc;
     global.window = prevWin;

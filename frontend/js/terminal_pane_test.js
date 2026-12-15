@@ -38,7 +38,7 @@ check('isTerminalElement detects elements inside #secondary-agent-pane', () => {
   assert.strictEqual(TP.isTerminalElement(null), false);
 });
 
-check('extractLastMermaidBlock returns the last mermaid fenced block', () => {
+check('extractMermaidBlocks returns mermaid fenced blocks in order', () => {
   const sample = [
     'some text',
     '```mermaid',
@@ -51,11 +51,14 @@ check('extractLastMermaidBlock returns the last mermaid fenced block', () => {
     '  User->>Agent: Go',
     '```'
   ].join('\n');
-  assert.strictEqual(TP.extractLastMermaidBlock(sample), 'sequenceDiagram\n  User->>Agent: Go');
-  assert.strictEqual(TP.extractLastMermaidBlock('no diagram here'), '');
+  assert.deepStrictEqual(TP.extractMermaidBlocks(sample), [
+    'graph TD\n  A --> B',
+    'sequenceDiagram\n  User->>Agent: Go'
+  ]);
+  assert.deepStrictEqual(TP.extractMermaidBlocks('no diagram here'), []);
 });
 
-check('extractLastMermaidBlock extracts unfenced TUI mermaid blocks and normalizes unicode arrows', () => {
+check('extractMermaidBlocks extracts unfenced TUI mermaid blocks and normalizes unicode arrows', () => {
   const tuiOutput = [
     '  Diagram exceeds terminal width (186 > 95 cols)',
     '  Displayed as code block. Widen terminal to view inline.',
@@ -67,8 +70,9 @@ check('extractLastMermaidBlock extracts unfenced TUI mermaid blocks and normaliz
     '',
     '  特定の業務やシステムのフロー図を作成したい場合は、対象を教えていただければ書き直します。'
   ].join('\n');
-  const got = TP.extractLastMermaidBlock(tuiOutput);
-  assert.strictEqual(got, [
+  const blocks = TP.extractMermaidBlocks(tuiOutput);
+  assert.strictEqual(blocks.length, 1);
+  assert.strictEqual(blocks[0], [
     'flowchart TD',
     '    A["メモ・アイデアの発生"] --> B{"すぐ対応できる？<br>(2分以内)"}',
     '    B -- "はい" --> C["その場で実行して完了"]',
@@ -451,7 +455,7 @@ function makeMockEnv() {
         dir,
         label
       }),
-      ptyWrite: async (id, b64) => { writes.push({ id, text: TP.decodeUtf8Base64ToString(b64) }); },
+      ptyWrite: async (id, b64) => { writes.push({ id, text: Buffer.from(b64, 'base64').toString('utf8') }); },
       ptyResize: async () => {}
     };
     const ctrl = TP.createController({

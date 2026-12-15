@@ -591,18 +591,6 @@
     return prefix + Date.now() + '_' + Math.random().toString(36).substring(2, 8);
   }
 
-  // Wires a number input so that on blur its value is clamped/reflected back,
-  // giving the user immediate feedback about what will actually be saved.
-  function wireNumberInputClamp(id, min, max, fallback, isFloat) {
-    const el = document.getElementById(id);
-    if (!el) return;
-    el.addEventListener('blur', () => {
-      if (el.value === '') return; // let placeholder/fallback logic handle empty on save
-      const clamped = clampNumber(el.value, min, max, fallback, isFloat);
-      el.value = clamped;
-    });
-  }
-
   // The look (ink / paper), the accent and the editor font (js/appearance.js): config.appearance, with config.general.theme as the
   // accent of a config that has none. Applying writes only what differs, so the default look writes nothing at start-up.
   // True while the Settings dialog shows a look, accent or font that is not saved (Cancel puts the saved one back).
@@ -3017,7 +3005,21 @@
     }
 
     if (isPreviewMode) {
-      renderPreview();
+      const previewPromise = renderPreview();
+      if (findReplaceBar && !findReplaceBar.classList.contains('hidden')) {
+        Promise.resolve(previewPromise).then(() => {
+          if (activeTabId !== tabId || !isPreviewFindActive()) return;
+          if (!findReplaceBar || findReplaceBar.classList.contains('hidden')) return;
+          if (findInput && findInput.value) {
+            searchMatches();
+          } else {
+            clearPreviewFindHighlights();
+            clearFindCountError();
+            currentMatchIndex = -1;
+            if (findCount) findCount.textContent = '0/0';
+          }
+        }).catch(() => {});
+      }
     }
     if (isSplitMode && secondaryViewMode === 'preview') {
       secondaryTabId = tabId;
@@ -5116,6 +5118,12 @@
     }
   }
 
+  function syncSecondaryPrintButton() {
+    if (!btnSecondaryPrint) return;
+    const isHtmlMode = !!(secondaryPreviewPane && secondaryPreviewPane.classList.contains('html-mode'));
+    btnSecondaryPrint.hidden = secondaryViewMode !== 'preview' || isHtmlMode;
+  }
+
   function updateSecondaryPane() {
     if (!isSplitMode) return;
 
@@ -5147,7 +5155,7 @@
 
     syncSecondaryTitle(secTab, true);
 
-    if (btnSecondaryPrint) btnSecondaryPrint.hidden = secondaryViewMode !== 'preview';
+    syncSecondaryPrintButton();
     if (secondaryViewMode === 'preview') {
       secondaryEditorPane.classList.add('hidden');
       secondaryPreviewPane.classList.remove('hidden');
@@ -5406,6 +5414,7 @@
   function renderHtmlPreviewTo(rawHtml, targetPane, tabObj) {
     targetPane.classList.remove('table-mode');
     targetPane.classList.add('html-mode');
+    if (targetPane === secondaryPreviewPane) syncSecondaryPrintButton();
     trackOwnInput(); // see openExternalFromHtmlPreview: a page that starts running now must not ride on the input that opened it
     let frame = targetPane.querySelector('#html-preview-frame');
 
@@ -5546,6 +5555,7 @@
 
     targetPane.classList.remove('html-mode');
     targetPane.classList.remove('table-mode');
+    if (targetPane === secondaryPreviewPane) syncSecondaryPrintButton();
 
     if (!mdInstance) {
       targetPane._mermaidRenderGen = (targetPane._mermaidRenderGen || 0) + 1;
@@ -7374,7 +7384,7 @@
       secretPlaceholder
     });
     if (!res || !res.hitCount) {
-      if (l2 && l2.ran && typeof showMessage === 'function') {
+      if (l2 && l2.ran && !(opts && opts.nonInteractive) && typeof showMessage === 'function') {
         showMessage(t('piiCheckZeroHits'), 2200);
       }
       return { prompt: raw, mappings: null, cancelled: false, piiSummary: null };
@@ -7383,14 +7393,14 @@
     if (settings && settings.confirmMode === 'auto') {
       const verifiedAutoHash = computePayloadFnv1a64(res.maskedText);
       if (!previewHash || verifiedAutoHash !== previewHash) {
-        if (typeof showMessage === 'function') {
+        if (!(opts && opts.nonInteractive) && typeof showMessage === 'function') {
           showMessage(t('piiHashMismatch'), 5000);
         }
         return { prompt: raw, mappings: null, cancelled: true, error: 'PII payload hash mismatch' };
       }
       const mappings = Array.isArray(res.mappings) ? res.mappings : [];
       const piiSummary = buildPiiCategorySummary(mappings, res.hitCount, 'auto');
-      if (typeof showMessage === 'function') {
+      if (!(opts && opts.nonInteractive) && typeof showMessage === 'function') {
         const details = formatPiiCategoryBreakdown(piiSummary.categories);
         const toastMsg = details
           ? t(piiSummary.total === 1 ? 'piiAutoMaskedSummaryOne' : 'piiAutoMaskedSummaryMany', { count: String(piiSummary.total), details })
@@ -7416,6 +7426,15 @@
         mappings,
         cancelled: false,
         piiSummary
+      };
+    }
+    if (opts && opts.nonInteractive) {
+      return {
+        prompt: raw,
+        mappings: null,
+        cancelled: true,
+        requiresInteractiveConfirm: true,
+        piiSummary: null
       };
     }
     const modalResult = await showPiiConfirmModalAsync(res, llmCfg);
@@ -7511,12 +7530,22 @@
               req && req.instruction ? `instruction=${String(req.instruction).slice(0, 300)}` : '',
               req && req.inputText ? `input(${req.inputLen || 0} chars)=${String(req.inputText).slice(0, 300)}` : ''
             ].filter(Boolean).join('\n');
+            const localDecisionCfg = (capabilities && capabilities.decisionInstalled)
+              ? {
+                  enabled: true,
+                  provider: 'syki-decision',
+                  baseUrl: 'syki-decision://local',
+                  model: 'syki-decision-v2',
+                  apiKey: ''
+                }
+              : null;
             return await queryDecisionModel({
               input: summary,
               choices: req.choices,
               fallback: req.fallback || 'standard',
               prompt: 'Choose the best execution target and PII protection level for the request.',
-              timeoutMs: 6000
+              timeoutMs: 6000,
+              actionConfig: localDecisionCfg
             });
           }
         })
@@ -9732,27 +9761,6 @@
     refreshStatusAI();
   }
 
-  function actionMode() {
-    const isEn = ensureActionConfig().enabled !== false;
-    return !isEn ? 'off' : (config.action.manualOnly ? 'manual' : 'auto');
-  }
-
-  function setActionMode(mode) {
-    ensureActionConfig();
-    config.action.enabled = mode !== 'off';
-    config.action.manualOnly = mode === 'manual';
-
-    updateActionStatus();
-
-    const toastKey = mode === 'off' ? 'toastSuggestionsOff' : (mode === 'manual' ? 'toastSuggestionsManual' : 'toastSuggestionsOn');
-    showMessage(t(toastKey, { key: suggestionsKeyLabel() }), 2500);
-    savePersistentConfig();
-  }
-
-  function suggestionsKeyLabel() {
-    return isMac ? 'Cmd+J' : 'Ctrl+J';
-  }
-
   // The AI item of the status bar (status_ai.js): the popover holds Text prediction, Suggestions and Voice tidy-up as switches,
   // and the item says which model answers. Every toggle is the function the rest of the app already uses.
   function reopenAskBarForDownload(kind) {
@@ -9865,6 +9873,122 @@
   // their own with a few names handed in, and a new name would be one more thing for each of them to supply.
   const NARROW_CHROME_BREAKPOINT = 900;
   let toastSeq = 0;
+  let interactiveToastActive = false;
+  let interactiveToastOpener = null;
+  let interactiveToastStatLiveBackup = null;
+  let interactiveToastText = '';
+  let floatingToastListenersBound = false;
+
+  function isInteractiveToastOpen() {
+    return !!(floatingToast && interactiveToastActive && !floatingToast.classList.contains('hidden'));
+  }
+
+  function isFocusInsideFloatingToast() {
+    const active = document && document.activeElement;
+    return !!(floatingToast && active && typeof floatingToast.contains === 'function' && floatingToast.contains(active));
+  }
+
+  function rememberToastOpener(candidate) {
+    const target = candidate !== undefined ? candidate : (document ? document.activeElement : null);
+    if (!target || target === document.body || target === document.documentElement) return;
+    if (floatingToast && typeof floatingToast.contains === 'function' && floatingToast.contains(target)) return;
+    interactiveToastOpener = target;
+  }
+
+  function pauseStatMessageLive() {
+    if (!statMessage) return;
+    if (interactiveToastStatLiveBackup === null) {
+      interactiveToastStatLiveBackup = statMessage.getAttribute('aria-live');
+    }
+    statMessage.setAttribute('aria-live', 'off');
+  }
+
+  function restoreStatMessageLive() {
+    if (!statMessage) return;
+    if (interactiveToastStatLiveBackup !== null) {
+      statMessage.setAttribute('aria-live', interactiveToastStatLiveBackup);
+    } else if (statMessage.getAttribute('aria-live') === 'off') {
+      statMessage.setAttribute('aria-live', 'polite');
+    }
+    interactiveToastStatLiveBackup = null;
+  }
+
+  function canRestoreFocusTo(el) {
+    if (!el || el.isConnected === false || typeof el.focus !== 'function') return false;
+    if (el === document.body || el === document.documentElement) return false;
+    if (floatingToast && typeof floatingToast.contains === 'function' && floatingToast.contains(el)) return false;
+    if (el.disabled) return false;
+    if (typeof el.checkVisibility === 'function' && !el.checkVisibility()) return false;
+    return true;
+  }
+
+  function restoreToastFocus(preferredEl) {
+    if (canRestoreFocusTo(preferredEl)) {
+      preferredEl.focus();
+      return preferredEl;
+    }
+    const fallback = (typeof getActiveEditor === 'function' && getActiveEditor())
+      || (document && typeof document.getElementById === 'function' ? document.getElementById('editor') : null);
+    if (fallback && typeof fallback.focus === 'function') {
+      fallback.focus();
+      return fallback;
+    }
+    return null;
+  }
+
+  function shouldRestoreFocusAfterAction() {
+    if (document && typeof document.querySelector === 'function' && document.querySelector('.modal-backdrop:not(.hidden)')) {
+      return false;
+    }
+    const active = document ? document.activeElement : null;
+    if (!active || active === document.body || active === document.documentElement) return true;
+    if (floatingToast && typeof floatingToast.contains === 'function' && floatingToast.contains(active)) return true;
+    return false;
+  }
+
+  function dismissFloatingToast(opts) {
+    const opener = interactiveToastOpener;
+    const hadFocus = isFocusInsideFloatingToast();
+    const prevText = interactiveToastText;
+    interactiveToastActive = false;
+    interactiveToastOpener = null;
+    interactiveToastText = '';
+
+    if (floatingToast) {
+      floatingToast.textContent = '';
+      floatingToast.classList.remove('floating-toast-important', 'floating-toast-interactive');
+      floatingToast.classList.add('hidden');
+      floatingToast.setAttribute('aria-hidden', 'true');
+      floatingToast.style.bottom = '';
+    }
+    if (statMessage && prevText && statMessage.textContent === prevText) {
+      statMessage.textContent = '';
+      statMessage.title = '';
+      statMessage.removeAttribute('data-quiet');
+      statMessage.removeAttribute('data-important');
+    }
+    restoreStatMessageLive();
+
+    if (opts && opts.restoreFocus && (hadFocus || !document.activeElement || document.activeElement === document.body || document.activeElement === document.documentElement)) {
+      restoreToastFocus(opener);
+    }
+  }
+
+  function ensureFloatingToastListeners() {
+    if (!floatingToast || floatingToastListenersBound || typeof floatingToast.addEventListener !== 'function') return;
+    floatingToastListenersBound = true;
+    floatingToast.addEventListener('focusin', (e) => {
+      if (e && e.relatedTarget) rememberToastOpener(e.relatedTarget);
+    });
+    floatingToast.addEventListener('keydown', (e) => {
+      if (!e || e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Escape' && isInteractiveToastOpen()) {
+        e.preventDefault();
+        if (typeof e.stopPropagation === 'function') e.stopPropagation();
+        dismissFloatingToast({ restoreFocus: true });
+      }
+    });
+  }
 
   function syncFloatingToastOffset() {
     if (!floatingToast) return;
@@ -9884,51 +10008,86 @@
     const trimmed = text.trim();
     const isImportant = !!(opts && opts.important);
     const isQuiet = !!(opts && opts.quiet);
+    const actions = [];
+    if (opts && Array.isArray(opts.actions)) {
+      opts.actions.forEach((a) => {
+        if (a && typeof a.onClick === 'function') actions.push(a);
+      });
+    } else if (opts && opts.action && typeof opts.action.onClick === 'function') {
+      actions.push(opts.action);
+    }
+    const hasActions = actions.length > 0;
+    const isInteractive = !!(floatingToast && hasActions && trimmed.length > 0);
+    const keepActiveInteractiveToast = !isInteractive && isInteractiveToastOpen() && (isFocusInsideFloatingToast() || isQuiet);
+
+    if (isInteractive) {
+      pauseStatMessageLive();
+    } else if (!keepActiveInteractiveToast && interactiveToastActive) {
+      interactiveToastActive = false;
+      interactiveToastOpener = null;
+      interactiveToastText = '';
+      restoreStatMessageLive();
+    }
+
     // The marks first, the text last: the status bar watches the text (css/chrome.css and js/chrome_overlay.js read both).
     if (isQuiet) statMessage.setAttribute('data-quiet', ''); else statMessage.removeAttribute('data-quiet');
     if (isImportant) statMessage.setAttribute('data-important', ''); else statMessage.removeAttribute('data-important');
     statMessage.textContent = text;
     statMessage.title = text;
 
-    if (floatingToast) {
+    if (floatingToast && !keepActiveInteractiveToast) {
       const isZen = document.body && document.body.classList.contains('zen-mode');
       const isNarrow = typeof window !== 'undefined' && window.innerWidth <= NARROW_CHROME_BREAKPOINT;
-      const actions = [];
-      if (opts && Array.isArray(opts.actions)) {
-        opts.actions.forEach((a) => {
-          if (a && typeof a.onClick === 'function') actions.push(a);
-        });
-      } else if (opts && opts.action && typeof opts.action.onClick === 'function') {
-        actions.push(opts.action);
-      }
-      const hasActions = actions.length > 0;
       const shouldFloat = trimmed.length > 0 && (isImportant || hasActions || (isNarrow && !isZen));
       if (shouldFloat) {
         floatingToast.textContent = '';
         floatingToast.classList.toggle('floating-toast-important', isImportant);
-        floatingToast.classList.toggle('floating-toast-interactive', hasActions);
-        if (hasActions) {
+        floatingToast.classList.toggle('floating-toast-interactive', isInteractive);
+        if (isInteractive) {
+          ensureFloatingToastListeners();
+          rememberToastOpener();
+          interactiveToastActive = true;
+          interactiveToastText = text;
           const span = document.createElement('span');
           span.className = 'floating-toast-text';
           span.textContent = text;
           floatingToast.appendChild(span);
-          const actionsWrap = actions.length > 1 ? document.createElement('span') : floatingToast;
-          if (actions.length > 1) actionsWrap.className = 'floating-toast-actions';
+          const actionsWrap = document.createElement('span');
+          actionsWrap.className = 'floating-toast-actions';
           actions.forEach((act) => {
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.className = act.secondary ? 'floating-toast-action floating-toast-action-secondary' : 'floating-toast-action';
             btn.textContent = act.label || '';
             btn.addEventListener('click', () => {
-              floatingToast.classList.add('hidden');
-              floatingToast.classList.remove('floating-toast-interactive', 'floating-toast-important');
-              floatingToast.setAttribute('aria-hidden', 'true');
+              const opener = interactiveToastOpener;
+              const hadFocus = isFocusInsideFloatingToast();
+              dismissFloatingToast({ restoreFocus: false });
               act.onClick();
+              if (hadFocus && shouldRestoreFocusAfterAction()) {
+                restoreToastFocus(opener);
+              }
             });
             actionsWrap.appendChild(btn);
           });
-          if (actions.length > 1) floatingToast.appendChild(actionsWrap);
+          floatingToast.appendChild(actionsWrap);
+          const closeLabel = typeof t === 'function' ? t('dialogClose') : 'Close';
+          const closeBtn = document.createElement('button');
+          closeBtn.type = 'button';
+          closeBtn.className = 'floating-toast-close';
+          closeBtn.setAttribute('aria-label', closeLabel);
+          closeBtn.setAttribute('title', closeLabel);
+          closeBtn.setAttribute('data-i18n-aria-label', 'dialogClose');
+          closeBtn.setAttribute('data-i18n-title', 'dialogClose');
+          closeBtn.textContent = '✕';
+          closeBtn.addEventListener('click', () => {
+            dismissFloatingToast({ restoreFocus: true });
+          });
+          floatingToast.appendChild(closeBtn);
           floatingToast.setAttribute('aria-hidden', 'false');
+          if (typeof window !== 'undefined' && window.A11y && typeof window.A11y.announce === 'function') {
+            window.A11y.announce(trimmed, isImportant ? 'assertive' : 'polite');
+          }
         } else {
           floatingToast.textContent = text;
           floatingToast.setAttribute('aria-hidden', 'true');
@@ -9944,13 +10103,17 @@
       }
     }
 
+    if (isInteractive) {
+      return;
+    }
+
     setTimeout(() => {
       if (seq === toastSeq && statMessage.textContent === text) {
         statMessage.textContent = '';
         statMessage.title = '';
         statMessage.removeAttribute('data-quiet');
         statMessage.removeAttribute('data-important');
-        if (floatingToast) {
+        if (floatingToast && !interactiveToastActive) {
           floatingToast.textContent = '';
           floatingToast.classList.remove('floating-toast-important', 'floating-toast-interactive');
           floatingToast.classList.add('hidden');
@@ -15632,17 +15795,38 @@ OUTPUT FORMAT:
     }
   }
 
+  function clearFindCountError() {
+    if (!findCount) return;
+    findCount.removeAttribute('title');
+    findCount.removeAttribute('aria-label');
+  }
+
+  function setFindCountRegexError(err) {
+    if (!findCount) return;
+    const prefix = t('findInvalidRegex');
+    const detail = err && err.message ? String(err.message) : '';
+    const msg = detail
+      ? (detail.toLowerCase().startsWith(prefix.toLowerCase()) ? detail : `${prefix}: ${detail}`)
+      : prefix;
+    findCount.textContent = '!';
+    findCount.setAttribute('title', msg);
+    findCount.setAttribute('aria-label', msg);
+  }
+
   function closeFindBar() {
     findBarEpoch++;
     cancelPendingSearch();
     hideFindMark();
     clearPreviewFindHighlights();
+    clearFindCountError();
     findReplaceBar.classList.add('hidden');
     syncFindScopeIndicator();
     findMatches = [];
     findSearchedText = null;
     currentMatchIndex = -1;
-    if (!isPreviewMode) {
+    if (isPreviewMode) {
+      if (previewPane && typeof previewPane.focus === 'function') previewPane.focus();
+    } else {
       const editor = getActiveEditor();
       if (editor) editor.focus();
     }
@@ -15724,6 +15908,7 @@ OUTPUT FORMAT:
     cancelPendingSearch();
     hideFindMark(); // a new search: the box drawn for the old current match no longer says anything
     clearPreviewFindHighlights();
+    clearFindCountError();
     syncFindScopeIndicator();
     const query = findInput.value;
     if (!query) {
@@ -15757,7 +15942,7 @@ OUTPUT FORMAT:
       } catch (e) {
         previewFindMatches = [];
         currentMatchIndex = -1;
-        findCount.textContent = '!';
+        setFindCountRegexError(e);
         return;
       }
       if (previewFindMatches.length === 0) {
@@ -15780,7 +15965,7 @@ OUTPUT FORMAT:
         findMatches.push({ start: match.index, end: match.index + match[0].length });
       });
     } catch (e) {
-      findCount.textContent = '!';
+      setFindCountRegexError(e);
       return;
     }
 
@@ -16009,20 +16194,38 @@ OUTPUT FORMAT:
     ensureFreshMatches(); // (offsets of an earlier search would replace whatever sits there now)
     if (findMatches.length === 0 || currentMatchIndex === -1) return;
 
-    const editor = getActiveEditor();
+    const target = getActivePaneTarget();
+    const editor = target.editor;
     if (!editor) return;
 
     const m = findMatches[currentMatchIndex];
-    const repVal = replaceInput.value || '';
+    const rawRepVal = replaceInput.value || '';
+    let repVal = rawRepVal;
+    if (isRegex) {
+      const engine = window.FindReplaceEngine;
+      const query = findInput.value;
+      const text = editor.value;
+      try {
+        const regex = engine.buildFindRegex(query, true, isCaseSensitive);
+        regex.lastIndex = m.start;
+        const execMatch = regex.exec(text);
+        if (execMatch && execMatch.index === m.start && execMatch[0].length === m.end - m.start) {
+          repVal = engine.expandReplacement(rawRepVal, execMatch, text);
+        }
+      } catch (e) {
+        console.warn('Replace regex error:', e);
+        return;
+      }
+    }
 
-    const nextSearchPos = m.start + repVal.length;
+    const nextSearchPos = m.start + repVal.length + (m.end === m.start ? 1 : 0);
     // One undo step (a `.value =` would empty the undo history). The edit needs the note focused for a moment; the focus goes
     // back to where it was so that Enter in the replace box can go on to the next match.
     const prevFocus = document.activeElement;
     replaceRangeWithUndo(editor, m.start, m.end, repVal);
     clearTimeout(autocompleteTimer); // the edit's input event asked for a ghost suggestion; a replacement is not typing
     if (prevFocus && prevFocus !== editor && typeof prevFocus.focus === 'function') prevFocus.focus();
-    const tab = getActiveTab();
+    const tab = target.tab;
     if (tab) {
       tab.content = editor.value;
       tab.isDirty = true;
@@ -16066,7 +16269,8 @@ OUTPUT FORMAT:
     ensureFreshMatches();
     if (findMatches.length === 0) return;
 
-    const editor = getActiveEditor();
+    const target = getActivePaneTarget();
+    const editor = target.editor;
     if (!editor) return;
 
     const query = findInput.value;
@@ -16099,7 +16303,7 @@ OUTPUT FORMAT:
         clearTimeout(autocompleteTimer);
         if (prevFocus && prevFocus !== editor && typeof prevFocus.focus === 'function') prevFocus.focus();
       }
-      const tab = getActiveTab();
+      const tab = target.tab;
       if (tab) {
         tab.content = editor.value;
         tab.isDirty = true;
@@ -17006,6 +17210,11 @@ OUTPUT FORMAT:
       const _quickPickModal = getQuickPickModal();
       if (_quickPickModal && !_quickPickModal.classList.contains('hidden')) {
         closeQuickPick();
+        return;
+      }
+      if (!e.isComposing && e.keyCode !== 229 && isInteractiveToastOpen()) {
+        e.preventDefault();
+        dismissFloatingToast({ restoreFocus: true });
         return;
       }
       if (chromeOverlay && chromeOverlay.leaveBar()) {
@@ -19090,6 +19299,7 @@ OUTPUT FORMAT:
       refreshFileTypesStatus: () => refreshFileTypesStatus(),
       refreshPluginsHub: () => refreshPluginsHub(),
       refreshPiiFilterLocalUi: () => refreshPiiFilterLocalUi(),
+      syncPiiMaskSettingsUi: () => syncPiiMaskSettingsUi(),
       applyLanguage: () => applyLanguage(),
       applyTheme: () => applyTheme(),
       applyChromeLayout: () => applyChromeLayout(),
@@ -20064,6 +20274,17 @@ OUTPUT FORMAT:
     config.autocomplete.maxTokens = 24;
     if (persistNow) {
       const saved = await savePersistentConfig();
+      if (saved && typeof ensureSettingsModal === 'function') {
+        const ctrl = ensureSettingsModal();
+        if (ctrl && typeof ctrl.syncBaselineControls === 'function') {
+          ctrl.syncBaselineControls([
+            'cfg-auto-enabled',
+            'cfg-auto-base-url',
+            'cfg-auto-model',
+            'cfg-auto-api-key',
+          ]);
+        }
+      }
       if (typeof refreshStatusAI === 'function') refreshStatusAI();
       return saved;
     }
@@ -20277,6 +20498,17 @@ OUTPUT FORMAT:
     config.action.apiKey = '';
     if (persistNow) {
       const saved = await savePersistentConfig();
+      if (saved && typeof ensureSettingsModal === 'function') {
+        const ctrl = ensureSettingsModal();
+        if (ctrl && typeof ctrl.syncBaselineControls === 'function') {
+          ctrl.syncBaselineControls([
+            'cfg-action-intent-router',
+            'cfg-action-base-url',
+            'cfg-action-model',
+            'cfg-action-api-key',
+          ]);
+        }
+      }
       if (typeof refreshStatusAI === 'function') refreshStatusAI();
       return saved;
     }
@@ -21058,7 +21290,6 @@ OUTPUT FORMAT:
     refreshDecisionLocalUi();
     if (typeof refreshLiteLocalUi === 'function') refreshLiteLocalUi();
     if (typeof refreshDiagramLocalUi === 'function') refreshDiagramLocalUi();
-    syncPiiMaskSettingsUi();
     if (window.SettingsCompact && window.SettingsCompact.refreshBadges) {
       window.SettingsCompact.refreshBadges(document);
     }
@@ -25528,13 +25759,101 @@ OUTPUT FORMAT:
     settle({ choiceId: String(choiceId || ''), reason: String(reason || ''), by: String(by || ''), ok: !!ok });
   };
 
-  async function queryDecisionModel({ input, choices, fallback, prompt, timeoutMs }) {
+  function resolveEffectiveDecisionConfig(actionCfg, textCfg) {
+    const isConfigured = (cfg) => {
+      if (!cfg || typeof cfg !== 'object') return false;
+      if (cfg.enabled === false) return false;
+      return Boolean(
+        String(cfg.model || '').trim() ||
+        String(cfg.baseUrl || '').trim() ||
+        String(cfg.provider || '').trim() ||
+        String(cfg.apiKey || '').trim()
+      );
+    };
+    const normalize = (raw, fallbackCfg) => {
+      let provider = String(raw.provider || '').trim();
+      let baseUrl = String(raw.baseUrl || '').trim();
+      const model = String(raw.model || '').trim();
+      const apiKey = String(raw.apiKey || '').trim();
+      const modelLower = model.toLowerCase();
+      const baseLower = baseUrl.toLowerCase();
+
+      if (!provider) {
+        if (
+          baseLower === 'syki-decision://local' ||
+          baseLower.startsWith('syki-decision://') ||
+          modelLower.startsWith('syki-decision')
+        ) {
+          provider = 'syki-decision';
+        } else if (baseLower.includes('11434') || baseLower.includes('ollama')) {
+          provider = 'ollama';
+        } else if (modelLower.startsWith('gemini-') || baseLower.includes('generativelanguage.googleapis.com')) {
+          provider = 'gemini';
+        } else if (modelLower.startsWith('claude-') || baseLower.includes('anthropic')) {
+          provider = 'anthropic';
+        } else if (modelLower.startsWith('gpt-') || modelLower.startsWith('jev-')) {
+          provider = 'openai';
+        } else if (baseLower.includes('anthropic')) {
+          provider = 'anthropic';
+        } else if (baseLower.includes('generativelanguage.googleapis.com')) {
+          provider = 'gemini';
+        } else {
+          provider = 'openai';
+        }
+      }
+
+      if (!baseUrl) {
+        if (provider.toLowerCase() === 'syki-decision') {
+          baseUrl = 'syki-decision://local';
+        } else if (modelLower.startsWith('jev-') && fallbackCfg && String(fallbackCfg.baseUrl || '').trim()) {
+          baseUrl = String(fallbackCfg.baseUrl).trim().replace(/\/+$/, '');
+        }
+      }
+
+      return { provider, baseUrl, model, apiKey };
+    };
+
+    if (isConfigured(actionCfg)) {
+      return normalize(actionCfg, textCfg);
+    }
+    if (isConfigured(textCfg)) {
+      return normalize(textCfg, null);
+    }
+    return null;
+  }
+
+  async function queryDecisionModel({ input, choices, fallback, prompt, timeoutMs, actionConfig }) {
     if (!window.backend || typeof window.backend.queryDecisionAsync !== 'function') {
       return { choiceId: String(fallback || ''), reason: 'backend unavailable', by: 'fallback', ok: false };
     }
+    const rawActionCfg = (actionConfig && typeof actionConfig === 'object')
+      ? actionConfig
+      : ((config && config.action) || {});
+    const rawTextCfg = (config && config.text) || {};
+    const effectiveCfg = resolveEffectiveDecisionConfig(rawActionCfg, rawTextCfg);
+    if (!effectiveCfg) {
+      return { choiceId: String(fallback || ''), reason: 'decision model not configured', by: 'fallback', ok: false };
+    }
+
+    let effectiveInput = String(input || '');
+    if (isCloudEndpoint(effectiveCfg)) {
+      try {
+        const piiRes = await preparePromptWithPiiMaskAsync(effectiveInput, effectiveCfg, {
+          suppressFailClosedToast: true,
+          nonInteractive: true
+        });
+        if (!piiRes || piiRes.cancelled || piiRes.failClosed) {
+          return { choiceId: String(fallback || ''), reason: 'pii_blocked', by: 'fallback', ok: false };
+        }
+        effectiveInput = String(piiRes.prompt == null ? '' : piiRes.prompt);
+      } catch (_) {
+        return { choiceId: String(fallback || ''), reason: 'pii_blocked', by: 'fallback', ok: false };
+      }
+    }
+
     const reqId = genReqId('dec_');
-    const actionCfg = JSON.stringify((config && config.action) || {});
-    const defaultCfg = JSON.stringify((config && config.text) || {});
+    const actionCfg = JSON.stringify(rawActionCfg);
+    const defaultCfg = JSON.stringify(rawTextCfg);
     return new Promise((resolve) => {
       const ms = Number(timeoutMs) > 0 ? Number(timeoutMs) : 15000;
       const timer = setTimeout(() => {
@@ -25557,7 +25876,7 @@ OUTPUT FORMAT:
           reqId,
           actionCfg,
           defaultCfg,
-          String(input || ''),
+          effectiveInput,
           Array.isArray(choices) ? choices : [],
           String(fallback || ''),
           String(prompt || ''),
