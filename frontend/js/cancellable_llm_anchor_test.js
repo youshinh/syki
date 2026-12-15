@@ -41,30 +41,56 @@ function extractFunctionSource(src, signature) {
 
 const HELPER_SRC = extractFunctionSource(APP_SRC, 'function insertCancellableLLMAnchor(');
 
-function createHarness(initialValue = 'Hello world') {
+function createHarness(initialValue = 'Hello world', opts = {}) {
   const events = [];
   const registered = [];
   const listed = [];
   let insertArgs = null;
 
-  const editorEl = {
-    value: initialValue,
-    selectionStart: 0,
-    selectionEnd: 0,
-    setSelectionRange(start, end) {
-      this.selectionStart = start;
-      this.selectionEnd = end;
-      events.push(['setSelectionRange', start, end]);
-    }
+  function makeEditor(val, name) {
+    return {
+      _name: name,
+      value: val,
+      selectionStart: 0,
+      selectionEnd: 0,
+      setSelectionRange(start, end) {
+        this.selectionStart = start;
+        this.selectionEnd = end;
+        events.push([name === 'secondary' ? 'secondarySetSelectionRange' : 'setSelectionRange', start, end]);
+      }
+    };
+  }
+
+  const editorEl = makeEditor(initialValue, 'primary');
+  const editorSecondary = makeEditor(
+    opts.secondaryValue !== undefined ? opts.secondaryValue : 'Secondary note',
+    'secondary'
+  );
+  let activeEditor = opts.activeEditor === 'secondary' ? editorSecondary : editorEl;
+
+  const tabState = {
+    id: opts.tabId || 'tab-1',
+    content: opts.tabContent !== undefined ? opts.tabContent : initialValue,
+    isDirty: false
   };
 
   const sandbox = {
     Object,
     editorEl,
+    editorSecondary,
+    isSplitMode: Boolean(opts.isSplitMode),
+    secondaryViewMode: opts.secondaryViewMode || 'editor',
+    activeTabId: opts.activeTabId !== undefined ? opts.activeTabId : 'tab-1',
+    secondaryTabId: opts.secondaryTabId !== undefined ? opts.secondaryTabId : null,
+    isPreviewMode: Boolean(opts.isPreviewMode),
+    cachedLineCount: 42,
+    getActiveEditor() {
+      return activeEditor;
+    },
     insertTextWithUndo(text, targetEditor) {
       insertArgs = { text, targetEditor };
       events.push(['insertTextWithUndo', text, targetEditor]);
-      const target = targetEditor || editorEl;
+      const target = targetEditor || activeEditor;
       const before = target.value.slice(0, target.selectionStart);
       const after = target.value.slice(target.selectionEnd);
       target.value = before + text + after;
@@ -72,11 +98,24 @@ function createHarness(initialValue = 'Hello world') {
       target.selectionStart = caret;
       target.selectionEnd = caret;
     },
+    mirrorEditorText(dst, src) {
+      dst.value = src.value;
+      events.push(['mirrorEditorText', dst._name, src._name]);
+    },
     renderTabs() {
       events.push(['renderTabs', tabState.content, tabState.isDirty]);
     },
     updateLineNumbers() {
       events.push(['updateLineNumbers']);
+    },
+    updateSecondaryLineNumbers() {
+      events.push(['updateSecondaryLineNumbers']);
+    },
+    renderPreview() {
+      events.push(['renderPreview']);
+    },
+    renderSecondaryPreview() {
+      events.push(['renderSecondaryPreview']);
     },
     updateStatusBar() {
       events.push(['updateStatusBar']);
@@ -95,29 +134,25 @@ function createHarness(initialValue = 'Hello world') {
     }
   };
 
-  const tabState = {
-    id: 'tab-1',
-    content: initialValue,
-    isDirty: false
-  };
-
   vm.createContext(sandbox);
   vm.runInContext(`${HELPER_SRC}\nthis.insertCancellableLLMAnchor = insertCancellableLLMAnchor;`, sandbox);
 
   return {
     insertCancellableLLMAnchor: sandbox.insertCancellableLLMAnchor,
     editorEl,
+    editorSecondary,
     tab: tabState,
     events,
     registered,
     listed,
+    sandbox,
     getInsertArgs: () => insertArgs
   };
 }
 
 console.log('=== Cancellable LLM Anchor Helper Tests ===');
 
-// 1. Default prefix, collapsed range, undefined targetEditor, exact step ordering
+// 1. Default prefix, collapsed range, undefined targetEditor resolves via getActiveEditor(), exact step ordering
 {
   const h = createHarness('alpha beta');
   h.insertCancellableLLMAnchor({
@@ -132,7 +167,7 @@ console.log('=== Cancellable LLM Anchor Helper Tests ===');
   assert.equal(h.editorEl.value, `alpha${expectedInsertion} beta`);
   assert.equal(h.tab.content, h.editorEl.value);
   assert.equal(h.tab.isDirty, true);
-  assert.equal(h.getInsertArgs().targetEditor, undefined, 'targetEditor should forward as undefined when omitted');
+  assert.strictEqual(h.getInsertArgs().targetEditor, h.editorEl, 'omitted targetEditor should resolve via getActiveEditor()');
 
   assert.deepEqual(
     h.events.map((e) => e[0]),
@@ -237,9 +272,13 @@ for (const sig of EXPECTED_DELEGATORS) {
   );
 }
 
-// 5. summarizeTerminalOutputToLeftNote explicitly forwards targetEditor: editorEl and prefix
+// 5. summarizeTerminalOutputToLeftNote explicitly forwards targetEditor: editorEl, getTab(activeTabId), and prefix
 {
   const summarizeSrc = extractFunctionSource(APP_SRC, 'function summarizeTerminalOutputToLeftNote(');
+  assert.ok(
+    /getTab\(\s*activeTabId\s*\)/.test(summarizeSrc),
+    'summarizeTerminalOutputToLeftNote must resolve getTab(activeTabId) to match targetEditor: editorEl'
+  );
   assert.ok(
     /targetEditor\s*:\s*editorEl/.test(summarizeSrc),
     'summarizeTerminalOutputToLeftNote must pass targetEditor: editorEl'
@@ -248,6 +287,104 @@ for (const sig of EXPECTED_DELEGATORS) {
     /selectionStart\s*:\s*start/.test(summarizeSrc) && /selectionEnd\s*:\s*end/.test(summarizeSrc),
     'summarizeTerminalOutputToLeftNote must preserve non-collapsed [start, end] selection range'
   );
+}
+
+// 6. Explicit targetEditor: editorSecondary updates tab.content from editorSecondary, refreshes secondary gutter, leaves editorEl untouched
+{
+  const h = createHarness('Primary note A', {
+    secondaryValue: 'Secondary note B',
+    tabId: 'tab-b',
+    tabContent: 'Secondary note B',
+    activeTabId: 'tab-a',
+    secondaryTabId: 'tab-b',
+    isSplitMode: true,
+    activeEditor: 'secondary'
+  });
+
+  h.insertCancellableLLMAnchor({
+    reqId: 'mermaid_sec_1',
+    anchorId: '[Generating Mermaid...]',
+    tab: h.tab,
+    selectionStart: 16,
+    selectionEnd: 16,
+    targetEditor: h.editorSecondary
+  });
+
+  const expectedInsertion = '\n\n[Generating Mermaid...]\n\n';
+  assert.equal(h.editorEl.value, 'Primary note A', 'primary editor must remain untouched');
+  assert.equal(h.editorSecondary.value, `Secondary note B${expectedInsertion}`);
+  assert.equal(h.tab.content, h.editorSecondary.value, 'tab.content must sync from editorSecondary.value');
+  assert.equal(h.tab.isDirty, true);
+  assert.strictEqual(h.getInsertArgs().targetEditor, h.editorSecondary);
+  assert.deepEqual(
+    h.events.map((e) => e[0]),
+    [
+      'secondarySetSelectionRange',
+      'insertTextWithUndo',
+      'renderTabs',
+      'updateSecondaryLineNumbers',
+      'updateStatusBar',
+      'registerPendingLLMRequest',
+      'listCancellableRequest',
+      'updateLLMIndicator'
+    ]
+  );
+}
+
+// 7. Same tab open in both panes mirrors content from editorSecondary to editorEl and refreshes primary gutter/preview
+{
+  const h = createHarness('Shared note', {
+    secondaryValue: 'Shared note',
+    tabId: 'tab-1',
+    tabContent: 'Shared note',
+    activeTabId: 'tab-1',
+    secondaryTabId: 'tab-1',
+    isSplitMode: true,
+    isPreviewMode: true,
+    activeEditor: 'secondary'
+  });
+
+  h.insertCancellableLLMAnchor({
+    reqId: 'img_mirror_1',
+    anchorId: '[Generating image...]',
+    tab: h.tab,
+    selectionStart: 11,
+    selectionEnd: 11,
+    targetEditor: h.editorSecondary
+  });
+
+  assert.equal(h.editorEl.value, h.editorSecondary.value, 'primary editor must mirror secondary editor when same tab is open in both panes');
+  assert.equal(h.tab.content, h.editorSecondary.value);
+  assert.ok(h.events.some((e) => e[0] === 'mirrorEditorText' && e[1] === 'primary' && e[2] === 'secondary'));
+  assert.ok(h.events.some((e) => e[0] === 'updateLineNumbers'));
+  assert.ok(h.events.some((e) => e[0] === 'renderPreview'));
+}
+
+// 8. Primary edit mirrors to secondary editor when same tab is open in both panes
+{
+  const h = createHarness('Shared note', {
+    secondaryValue: 'Shared note',
+    tabId: 'tab-1',
+    tabContent: 'Shared note',
+    activeTabId: 'tab-1',
+    secondaryTabId: 'tab-1',
+    isSplitMode: true,
+    secondaryViewMode: 'editor',
+    activeEditor: 'primary'
+  });
+
+  h.insertCancellableLLMAnchor({
+    reqId: 'img_mirror_2',
+    anchorId: '[Generating image...]',
+    tab: h.tab,
+    selectionStart: 11,
+    selectionEnd: 11,
+    targetEditor: h.editorEl
+  });
+
+  assert.equal(h.editorSecondary.value, h.editorEl.value, 'secondary editor must mirror primary editor when same tab is open in both panes');
+  assert.ok(h.events.some((e) => e[0] === 'mirrorEditorText' && e[1] === 'secondary' && e[2] === 'primary'));
+  assert.ok(h.events.some((e) => e[0] === 'updateSecondaryLineNumbers'));
 }
 
 console.log('All cancellable LLM anchor helper tests passed.');

@@ -1041,73 +1041,7 @@ function compileSykiDsl(dslText, options) {
   return { blocks, markdown, warnings, truncatedBlocks, options: opts };
 }
 
-/**
- * Streaming line-by-line parser for real-time UI rendering during CPU generation.
- */
-class SykiDslStreamParser {
-  constructor(onBlock, options) {
-    this.onBlock = onBlock;
-    this.opts = normalizeOptions(options);
-    this.buffer = "";
-    this.current = null;
-    this.emittedCount = 0;
-    this.warnings = [];
-  }
-
-  pushChunk(chunk) {
-    this.buffer += String(chunk || "").replace(/\r\n?/g, "\n");
-    let nl;
-    while ((nl = this.buffer.indexOf("\n")) !== -1) {
-      const line = this.buffer.slice(0, nl);
-      this.buffer = this.buffer.slice(nl + 1);
-      this._processLine(line);
-    }
-  }
-
-  flush() {
-    if (this.buffer.length > 0) {
-      this._processLine(this.buffer);
-      this.buffer = "";
-    }
-    this._emitCurrent();
-  }
-
-  _emitCurrent() {
-    if (!this.current) return;
-    const compiled = compileBlock(this.current, this.opts, this.warnings);
-    this.current = null;
-    if (compiled && typeof this.onBlock === "function") {
-      this.onBlock(compiled);
-    }
-  }
-
-  _processLine(rawLine) {
-    const trimmed = rawLine.trim();
-    if (FENCE_RE.test(trimmed)) return;
-
-    const headerMatch = trimmed.match(HEADER_RE);
-    if (headerMatch) {
-      this._emitCurrent();
-      if (this.emittedCount >= LIMITS.MAX_BLOCKS) {
-        this.current = null;
-        return;
-      }
-      this.emittedCount++;
-      this.current = {
-        kind: headerMatch[1],
-        title: cleanText(headerMatch[2] || ""),
-        lines: [],
-      };
-      return;
-    }
-
-    if (this.current) {
-      this.current.lines.push(rawLine);
-    }
-  }
-}
-
-const SykiDslApi = { LIMITS, THEME_PRESETS, compileSykiDsl, SykiDslStreamParser };
+const SykiDslApi = { LIMITS, THEME_PRESETS, compileSykiDsl };
 if (typeof module !== "undefined" && module.exports) {
   module.exports = SykiDslApi;
 }

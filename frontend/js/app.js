@@ -2023,8 +2023,14 @@
     const hasBi = !!(bi && bi.active);
     if (hasBi) bi.active = false;
     const bulkAtomic = !!(editor.__sykiBulkInsertAtomic);
+    const bulkSelBefore = editor.__sykiBulkInsertSelBefore;
+    const selBefore = hasBi
+      ? { start: bi.start, end: bi.end }
+      : (bulkSelBefore && typeof bulkSelBefore.start === 'number' && typeof bulkSelBefore.end === 'number'
+        ? { start: bulkSelBefore.start, end: bulkSelBefore.end }
+        : undefined);
     tabUndoHistory.record(tab.id, editor.value, {
-      selBefore: hasBi ? { start: bi.start, end: bi.end } : undefined,
+      selBefore: selBefore,
       selAfter: { start: editor.selectionStart, end: editor.selectionEnd },
       scrollTop: getCachedScrollTop(editor),
       atomic: !!(bulkAtomic || (hasBi && bi.atomic)),
@@ -3536,6 +3542,28 @@
       return getTab(secondaryTabId) || getTab(activeTabId);
     }
     return getTab(activeTabId);
+  }
+
+  // Resolve the active pane's paired { pane, editor, tab, previewPane } from a single
+  // condition so editor reads/writes and tab state updates always target the same pane.
+  function getActivePaneTarget() {
+    if (isSplitMode && activePane === 'secondary' && secondaryViewMode === 'editor' && editorSecondary) {
+      const secondaryTab = secondaryTabId ? getTab(secondaryTabId) : null;
+      if (secondaryTab) {
+        return {
+          pane: 'secondary',
+          editor: editorSecondary,
+          tab: secondaryTab,
+          previewPane: typeof secondaryPreviewPane !== 'undefined' ? secondaryPreviewPane : null
+        };
+      }
+    }
+    return {
+      pane: 'primary',
+      editor: editorEl,
+      tab: getTab(activeTabId),
+      previewPane: typeof previewPane !== 'undefined' ? previewPane : null
+    };
   }
 
   let contextMenuTargetTabId = null; // the note a right-click on a tab named, for "Open to the Side"; any other right-click clears it
@@ -5527,8 +5555,8 @@
     const baseDir = resolvePreviewBaseDir(tabObj);
 
     // Render Markdown incrementally by section (caching unchanged sections and linkifying VS Code
-    // paths on the HTML string before DOM insertion), falling back to full-document rendering
-    // whenever global constructs (footnotes / reference links) are present.
+    // paths on the HTML string before DOM insertion), keeping incremental patching active while
+    // global definitions (footnotes / reference links) stay unchanged.
     let dirtyRoots;
     let isFullRender = false;
     if (window.PreviewIncremental && typeof window.PreviewIncremental.renderPane === 'function') {
@@ -5539,8 +5567,15 @@
       });
       dirtyRoots = result.dirtyElements;
       isFullRender = !!result.fullFallback;
-      if (!isFullRender && window.PreviewMarkdown && typeof window.PreviewMarkdown.deduplicateHeadingIds === 'function') {
-        window.PreviewMarkdown.deduplicateHeadingIds(targetPane);
+      if (window.PreviewMarkdown && typeof window.PreviewMarkdown.deduplicateHeadingIds === 'function') {
+        const shouldDeduplicateHeadings = isFullRender
+          ? dirtyRoots.length > 0
+          : (typeof result.headingsChanged === 'boolean'
+            ? result.headingsChanged
+            : dirtyRoots.some((root) => root && typeof root.querySelector === 'function' && !!root.querySelector('h1, h2, h3, h4, h5, h6')));
+        if (shouldDeduplicateHeadings) {
+          window.PreviewMarkdown.deduplicateHeadingIds(targetPane);
+        }
       }
     } else {
       const html = mdInstance.render(rawText);
@@ -5855,8 +5890,12 @@
         if (isUnsafePreviewLocalPath(targetPath)) {
           return;
         }
-        // If relative path and current tab has a file path, resolve against current tab's folder
-        const curTab = getActiveTab();
+        // If relative path and clicked pane's tab has a file path, resolve against that tab's folder
+        const curTab = typeof getTab === 'function'
+          ? (pane === secondaryPreviewPane
+            ? (getTab(secondaryTabId) || getActiveTab())
+            : getTab(activeTabId))
+          : getActiveTab();
         if (curTab && curTab.path && !targetPath.includes(':') && !targetPath.startsWith('/') && !targetPath.startsWith('\\')) {
           const sep = curTab.path.includes('\\') ? '\\' : '/';
           const dir = curTab.path.substring(0, curTab.path.lastIndexOf(sep));
@@ -7873,15 +7912,42 @@
     targetEditor,
     extraRequestInfo
   }) {
+    const editor = targetEditor || (typeof getActiveEditor === 'function' ? getActiveEditor() : editorEl);
+    if (!editor) return;
+    const isSecondary = typeof editorSecondary !== 'undefined' && editorSecondary && editor === editorSecondary;
     const insertion = `${prefix}${anchorId}\n\n`;
-    editorEl.setSelectionRange(selectionStart, selectionEnd);
-    insertTextWithUndo(insertion, targetEditor);
+    editor.setSelectionRange(selectionStart, selectionEnd);
+    insertTextWithUndo(insertion, editor);
 
-    tab.content = editorEl.value;
+    tab.content = editor.value;
     tab.isDirty = true;
     renderTabs();
-    updateLineNumbers();
+    if (isSecondary) {
+      updateSecondaryLineNumbers();
+    } else {
+      if (typeof cachedLineCount !== 'undefined') cachedLineCount = 0;
+      updateLineNumbers();
+    }
     updateStatusBar();
+
+    if (isSecondary) {
+      if (typeof activeTabId !== 'undefined' && tab.id === activeTabId && editorEl && editorEl.value !== editor.value) {
+        mirrorEditorText(editorEl, editor);
+        if (typeof cachedLineCount !== 'undefined') cachedLineCount = 0;
+        updateLineNumbers();
+        if (typeof isPreviewMode !== 'undefined' && isPreviewMode) renderPreview();
+      }
+    } else {
+      if (typeof isPreviewMode !== 'undefined' && isPreviewMode) renderPreview();
+      if (typeof isSplitMode !== 'undefined' && isSplitMode && typeof secondaryTabId !== 'undefined' && secondaryTabId === tab.id) {
+        if (typeof secondaryViewMode !== 'undefined' && secondaryViewMode === 'preview') {
+          renderSecondaryPreview();
+        } else if (typeof editorSecondary !== 'undefined' && editorSecondary && editorSecondary.value !== editor.value) {
+          mirrorEditorText(editorSecondary, editor);
+          updateSecondaryLineNumbers();
+        }
+      }
+    }
 
     registerPendingLLMRequest(reqId, Object.assign({
       tabId: tab.id,
@@ -13679,20 +13745,20 @@ OUTPUT FORMAT:
 - SEVERAL diagrams: for each one, a Markdown heading line "### Title" (a short title in the language of the text), then its fenced code block (\`\`\`mermaid ... \`\`\`). Blank line between the diagrams. No other text.`;
 
   async function convertSelectionToMermaid() {
+    const { editor, tab: curTab } = getActivePaneTarget();
+    if (!curTab || !editor) return;
     await ensureFeature('ai');
     clearGhostText();
-    const curTab = getActiveTab();
-    if (!curTab) return;
 
     let targetText = '';
-    const selStart = editorEl.selectionStart;
-    const selEnd = editorEl.selectionEnd;
+    const selStart = editor.selectionStart;
+    const selEnd = editor.selectionEnd;
 
     if (selEnd > selStart) {
-      targetText = editorEl.value.substring(selStart, selEnd);
+      targetText = editor.value.substring(selStart, selEnd);
     } else {
       // If nothing selected, use current paragraph or full content
-      const val = editorEl.value;
+      const val = editor.value;
       const prevBreak = val.lastIndexOf('\n\n', selStart - 1);
       const nextBreak = val.indexOf('\n\n', selStart);
       const pStart = prevBreak === -1 ? 0 : prevBreak + 2;
@@ -13711,9 +13777,9 @@ OUTPUT FORMAT:
     const reqId = genReqId('mermaid_');
     const anchorId = `[${t('generatingMermaidAnchor')}]`;
 
-    const insertPos = selEnd > selStart ? selEnd : editorEl.selectionEnd;
+    const insertPos = selEnd > selStart ? selEnd : editor.selectionEnd;
     const useSykiDiagram = Boolean(config && config.general && config.general.sykiDiagramEnabled === true && window.SykiDiagram);
-    const baseline = { content: editorEl.value, dirty: !!curTab.isDirty };
+    const baseline = { content: editor.value, dirty: !!curTab.isDirty };
     const diagramPlan = useSykiDiagram
       ? window.SykiDiagram.buildExecutionPlan({
         enabled: true,
@@ -13727,6 +13793,7 @@ OUTPUT FORMAT:
       tab: curTab,
       selectionStart: insertPos,
       selectionEnd: insertPos,
+      targetEditor: editor,
       extraRequestInfo: {
         isSykiDiagram: useSykiDiagram,
         openPreviewOnComplete: useSykiDiagram,
@@ -13774,13 +13841,15 @@ OUTPUT FORMAT:
     }
   }
 
-  function extractMermaidAtCursor() {
-    const val = editorEl.value;
-    const curPos = editorEl.selectionStart;
+  function extractMermaidAtCursor(targetEditor) {
+    const editor = targetEditor || getActiveEditor();
+    if (!editor) return null;
+    const val = editor.value;
+    const curPos = editor.selectionStart;
 
     // Check if selection itself is a mermaid block
-    const selStart = editorEl.selectionStart;
-    const selEnd = editorEl.selectionEnd;
+    const selStart = editor.selectionStart;
+    const selEnd = editor.selectionEnd;
     if (selEnd > selStart) {
       const selected = val.substring(selStart, selEnd).trim();
       if (
@@ -13813,22 +13882,24 @@ OUTPUT FORMAT:
   // --- Feature 6: Mermaid Diagram to Infographic Image via Gemini / nano-banana (delegated to js/infographic_prompt.js) ---
   async function generateImageFromMermaid() {
     clearGhostText();
-    const curTab = getActiveTab();
-    if (!curTab) return;
+    const { editor, tab: curTab, previewPane: targetPreviewPane } = getActivePaneTarget();
+    if (!curTab || !editor) return;
 
-    const selStart = editorEl ? editorEl.selectionStart : 0;
-    const selEnd = editorEl ? editorEl.selectionEnd : 0;
-    const selectedText = (editorEl && selStart !== selEnd)
-      ? editorEl.value.slice(selStart, selEnd).trim()
+    const selStart = editor.selectionStart;
+    const selEnd = editor.selectionEnd;
+    const selectedText = (selStart !== selEnd)
+      ? editor.value.slice(selStart, selEnd).trim()
       : '';
 
     let sourceText = selectedText;
     let isFromSelection = Boolean(selectedText);
     let isMarkdownSource = false;
     if (!sourceText) {
-      let mermaidCode = extractMermaidAtCursor();
+      let mermaidCode = extractMermaidAtCursor(editor);
       if (!mermaidCode) {
-        const previewEl = document.querySelector("[data-mermaid-src]");
+        const previewEl = (targetPreviewPane && typeof targetPreviewPane.querySelector === 'function'
+          ? targetPreviewPane.querySelector("[data-mermaid-src]")
+          : null) || document.querySelector("[data-mermaid-src]");
         if (previewEl && previewEl.dataset && previewEl.dataset.mermaidSrc) {
           mermaidCode = previewEl.dataset.mermaidSrc;
         }
@@ -13879,7 +13950,7 @@ OUTPUT FORMAT:
     const anchorId = `[${t('generatingImageAnchor')}]`;
 
     // Insert directly below the selection or the mermaid block
-    const val = editorEl.value;
+    const val = editor.value;
     let insertPos = Math.min(selEnd, val.length);
     if (!isFromSelection && !isMarkdownSource) {
       const mermaidBlockIdx = val.indexOf(sourceText);
@@ -13898,7 +13969,8 @@ OUTPUT FORMAT:
       anchorId,
       tab: curTab,
       selectionStart: insertPos,
-      selectionEnd: insertPos
+      selectionEnd: insertPos,
+      targetEditor: editor
     });
 
     const defaultStyle = (config.general && config.general.diagramStyle) || 'material';
@@ -13952,16 +14024,16 @@ OUTPUT FORMAT:
 
   async function generateImagePromptFromMermaid() {
     clearGhostText();
-    const curTab = getActiveTab();
-    if (!curTab) return;
+    const { editor, tab: curTab } = getActivePaneTarget();
+    if (!curTab || !editor) return;
 
-    const mermaidCode = extractMermaidAtCursor();
+    const mermaidCode = extractMermaidAtCursor(editor);
     if (!mermaidCode) {
       showMessage(t('noMermaidFound'), 4000);
       return;
     }
 
-    const capturedInsertPos = editorEl.selectionEnd;
+    const capturedInsertPos = editor.selectionEnd;
 
     if (!window.InfographicPrompt) {
       try {
@@ -13976,13 +14048,14 @@ OUTPUT FORMAT:
     const reqId = genReqId('imgprompt_');
     const anchorId = `[${t('extractingPromptAnchor')}]`;
 
-    const insertPos = Math.min(capturedInsertPos, editorEl.value.length);
+    const insertPos = Math.min(capturedInsertPos, editor.value.length);
     insertCancellableLLMAnchor({
       reqId,
       anchorId,
       tab: curTab,
       selectionStart: insertPos,
-      selectionEnd: insertPos
+      selectionEnd: insertPos,
+      targetEditor: editor
     });
 
     const defaultStyle = (config.general && config.general.diagramStyle) || 'material';
@@ -14010,12 +14083,14 @@ OUTPUT FORMAT:
   // --- Local Fallback / Offline PNG Renderer ---
   async function renderMermaidToImage() {
     clearGhostText();
-    const curTab = getActiveTab();
-    if (!curTab) return;
+    const { editor, tab: curTab, previewPane: targetPreviewPane } = getActivePaneTarget();
+    if (!curTab || !editor) return;
 
-    let mermaidCode = extractMermaidAtCursor();
+    let mermaidCode = extractMermaidAtCursor(editor);
     if (!mermaidCode) {
-      const previewEl = document.querySelector("[data-mermaid-src]");
+      const previewEl = (targetPreviewPane && typeof targetPreviewPane.querySelector === 'function'
+        ? targetPreviewPane.querySelector("[data-mermaid-src]")
+        : null) || document.querySelector("[data-mermaid-src]");
       if (previewEl && previewEl.dataset && previewEl.dataset.mermaidSrc) {
         mermaidCode = previewEl.dataset.mermaidSrc;
       }
@@ -14082,22 +14157,46 @@ OUTPUT FORMAT:
               : relSlash.replace(/%/g, "%25").replace(/ /g, "%20").replace(/\(/g, "%28").replace(/\)/g, "%29");
             const imgMarkdown = `\n\n![Diagram](${safePath})\n`;
 
-            const val = editorEl.value;
+            const val = editor.value;
             const mermaidBlockIdx = val.indexOf(mermaidCode);
-            let insertPos = editorEl.selectionEnd;
+            let insertPos = editor.selectionEnd;
             if (mermaidBlockIdx !== -1) {
               const fenceEnd = val.indexOf("```", mermaidBlockIdx + mermaidCode.length);
               if (fenceEnd !== -1) {
                 insertPos = fenceEnd + 3;
               }
             }
-            editorEl.setSelectionRange(insertPos, insertPos);
-            insertTextWithUndo(imgMarkdown);
-            curTab.content = editorEl.value;
+            editor.setSelectionRange(insertPos, insertPos);
+            insertTextWithUndo(imgMarkdown, editor);
+            curTab.content = editor.value;
             curTab.isDirty = true;
             renderTabs();
-            updateLineNumbers();
+            const isSecondary = typeof editorSecondary !== 'undefined' && editorSecondary && editor === editorSecondary;
+            if (isSecondary) {
+              updateSecondaryLineNumbers();
+            } else {
+              if (typeof cachedLineCount !== 'undefined') cachedLineCount = 0;
+              updateLineNumbers();
+            }
             updateStatusBar();
+            if (isSecondary) {
+              if (typeof activeTabId !== 'undefined' && curTab.id === activeTabId && editorEl && editorEl.value !== editor.value) {
+                mirrorEditorText(editorEl, editor);
+                if (typeof cachedLineCount !== 'undefined') cachedLineCount = 0;
+                updateLineNumbers();
+                if (typeof isPreviewMode !== 'undefined' && isPreviewMode) renderPreview();
+              }
+            } else {
+              if (typeof isPreviewMode !== 'undefined' && isPreviewMode) renderPreview();
+              if (typeof isSplitMode !== 'undefined' && isSplitMode && typeof secondaryTabId !== 'undefined' && secondaryTabId === curTab.id) {
+                if (typeof secondaryViewMode !== 'undefined' && secondaryViewMode === 'preview') {
+                  renderSecondaryPreview();
+                } else if (typeof editorSecondary !== 'undefined' && editorSecondary && editorSecondary.value !== editor.value) {
+                  mirrorEditorText(editorSecondary, editor);
+                  updateSecondaryLineNumbers();
+                }
+              }
+            }
             insertedInNote = true;
           }
         } catch (assetErr) {
@@ -14149,8 +14248,11 @@ OUTPUT FORMAT:
       return;
     }
 
-    const val = editorEl.value;
-    const curPos = editorEl.selectionStart;
+    const { editor, tab: curTab } = getActivePaneTarget();
+    if (!editor) return;
+
+    const val = editor.value;
+    const curPos = editor.selectionStart;
     // Extract context: current line and recent 250 characters before cursor
     const lineStart = Math.max(0, val.lastIndexOf('\n', curPos - 1) + 1);
     const lineEnd = val.indexOf('\n', curPos);
@@ -14169,7 +14271,6 @@ OUTPUT FORMAT:
       return;
     }
 
-    const curTab = getActiveTab();
     const currentPath = (curTab && curTab.path) || '';
 
     const lowerKeywords = uniqueKeywords.map(k => k.toLowerCase());
@@ -14230,6 +14331,7 @@ OUTPUT FORMAT:
   // --- Quick Pick Palette & Fast Fuzzy Search (Ctrl+Shift+P / Ctrl+P) ---
   let quickPickItems = [];
   let quickPickRenderedItems = [];
+  let quickPickRenderedEls = [];
   let quickPickSelectedIndex = 0;
   let quickPickMode = 'all'; // 'all' | 'headings'
   let quickPickHeadingsLoading = false;
@@ -14237,6 +14339,7 @@ OUTPUT FORMAT:
 
   function resetQuickPickSessionCache() {
     quickPickRenderedItems = [];
+    quickPickRenderedEls = [];
     quickPickHeadingCache.source = null;
     quickPickHeadingCache.headings = null;
   }
@@ -14396,19 +14499,18 @@ OUTPUT FORMAT:
       renderQuickPickList({ announce: true });
     });
     quickPickInput.addEventListener('keydown', (e) => {
-      const listEl = getQuickPickList();
-      const items = listEl ? listEl.querySelectorAll('.quick-pick-item') : [];
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || ((e.key === 'Home' || e.key === 'End') && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey)) {
         if (isImeComposingKey(e)) return;
-        if (items.length > 0) {
+        const itemCount = quickPickRenderedItems.length;
+        if (itemCount > 0) {
           e.preventDefault();
           const nextIdx = (window.ComboboxA11y && typeof window.ComboboxA11y.nextActiveIndex === 'function')
-            ? window.ComboboxA11y.nextActiveIndex(items.length, quickPickSelectedIndex, e.key)
+            ? window.ComboboxA11y.nextActiveIndex(itemCount, quickPickSelectedIndex, e.key)
             : (e.key === 'ArrowDown'
-              ? (quickPickSelectedIndex + 1) % items.length
+              ? (quickPickSelectedIndex + 1) % itemCount
               : e.key === 'ArrowUp'
-                ? (quickPickSelectedIndex - 1 + items.length) % items.length
-                : e.key === 'Home' ? 0 : items.length - 1);
+                ? (quickPickSelectedIndex - 1 + itemCount) % itemCount
+                : e.key === 'Home' ? 0 : itemCount - 1);
           if (nextIdx !== null && nextIdx >= 0) {
             updateQuickPickSelection(nextIdx);
           }
@@ -14734,26 +14836,56 @@ OUTPUT FORMAT:
   function updateQuickPickSelection(nextIndex) {
     const quickPickList = getQuickPickList();
     if (!quickPickList) return;
-    const items = quickPickList.querySelectorAll('.quick-pick-item');
+    let items = quickPickRenderedEls;
+    let cacheStale = items.length === 0;
+    if (!cacheStale) {
+      const candidateIdx = (typeof nextIndex === 'number' && nextIndex >= 0 && nextIndex < items.length)
+        ? nextIndex
+        : Math.max(0, Math.min(quickPickSelectedIndex, items.length - 1));
+      const checkPrev = (quickPickSelectedIndex >= 0 && quickPickSelectedIndex < items.length)
+        ? items[quickPickSelectedIndex]
+        : null;
+      const checkNext = items[candidateIdx] || null;
+      if ((checkPrev && checkPrev.isConnected === false) || (checkNext && checkNext.isConnected === false)) {
+        cacheStale = true;
+      }
+    }
+    if (cacheStale) {
+      items = Array.prototype.slice.call(quickPickList.querySelectorAll('.quick-pick-item'));
+      quickPickRenderedEls = items;
+    }
     if (items.length === 0) {
       quickPickSelectedIndex = 0;
       if (quickPickCombobox) quickPickCombobox.syncOptions(-1, { expanded: false, announce: false });
       return;
     }
+    const prevIndex = quickPickSelectedIndex;
     if (typeof nextIndex === 'number' && nextIndex >= 0 && nextIndex < items.length) {
       quickPickSelectedIndex = nextIndex;
     } else {
       quickPickSelectedIndex = Math.max(0, Math.min(quickPickSelectedIndex, items.length - 1));
     }
-    let activeItemEl = null;
-    items.forEach((el, idx) => {
-      const isActive = idx === quickPickSelectedIndex;
-      el.classList.toggle('active', isActive);
-      if (isActive) {
-        activeItemEl = el;
+    const prevEl = (prevIndex >= 0 && prevIndex < items.length) ? items[prevIndex] : null;
+    const activeItemEl = items[quickPickSelectedIndex] || null;
+    if (cacheStale) {
+      items.forEach((el, idx) => {
+        el.classList.toggle('active', idx === quickPickSelectedIndex);
+      });
+    } else {
+      if (prevEl && prevEl !== activeItemEl) {
+        prevEl.classList.remove('active');
       }
-    });
-    if (quickPickCombobox) quickPickCombobox.syncOptions(quickPickSelectedIndex, { expanded: true, announce: false });
+      if (activeItemEl) {
+        activeItemEl.classList.add('active');
+      }
+    }
+    if (quickPickCombobox) {
+      if (typeof quickPickCombobox.setActiveIndex === 'function') {
+        quickPickCombobox.setActiveIndex(quickPickSelectedIndex, { expanded: true });
+      } else {
+        quickPickCombobox.syncOptions(quickPickSelectedIndex, { expanded: true, announce: false });
+      }
+    }
     if (activeItemEl) {
       activeItemEl.scrollIntoView({ block: 'nearest' });
     }
@@ -14773,6 +14905,7 @@ OUTPUT FORMAT:
 
     if (headingMode && !window.DocOutline) {
       quickPickRenderedItems = [];
+      quickPickRenderedEls = [];
       if (!quickPickHeadingsLoading) {
         quickPickHeadingsLoading = true;
         ensureFeature('outline').then(() => {
@@ -14794,12 +14927,14 @@ OUTPUT FORMAT:
     quickPickList.innerHTML = '';
     if (matched.length === 0) {
       quickPickRenderedItems = [];
+      quickPickRenderedEls = [];
       quickPickList.innerHTML = `<div role="presentation" style="padding: 12px 16px; color: var(--text-muted); font-size: 13px;">${t('noMatches')}</div>`;
       if (quickPickCombobox) quickPickCombobox.syncOptions(-1, { expanded: false, announce: shouldAnnounce });
       return;
     }
 
     quickPickRenderedItems = matched;
+    quickPickRenderedEls = [];
     if (quickPickSelectedIndex >= matched.length) {
       quickPickSelectedIndex = Math.max(0, matched.length - 1);
     }
@@ -14829,13 +14964,14 @@ OUTPUT FORMAT:
         item.action();
       };
       frag.appendChild(el);
+      quickPickRenderedEls.push(el);
     });
     quickPickList.appendChild(frag);
 
     if (quickPickCombobox) quickPickCombobox.syncOptions(quickPickSelectedIndex, { expanded: true, announce: shouldAnnounce });
 
     // Auto-scroll selected item into view
-    const activeItemEl = quickPickList.children[quickPickSelectedIndex];
+    const activeItemEl = quickPickRenderedEls[quickPickSelectedIndex];
     if (activeItemEl) {
       activeItemEl.scrollIntoView({ block: 'nearest' });
     }
@@ -17103,7 +17239,7 @@ OUTPUT FORMAT:
   function summarizeTerminalOutputToLeftNote(rawOutput) {
     const cleaned = String(rawOutput || '').trim();
     if (!cleaned) return;
-    const curTab = getActiveTab();
+    const curTab = getTab(activeTabId);
     if (!curTab || !editorEl) return;
 
     const reqId = genReqId('pty_sum_');

@@ -2048,6 +2048,407 @@ async function runDomPointermoveTests() {
   }
 }
 
+// 18. Regression: pane-scoped flushActiveDrawings prunes detached controllers, avoids duplicate flushes, and detaches edit listeners
+{
+  const prevDoc = global.document;
+  const prevWin = global.window;
+  const { document: fakeDoc, FakeEl } = createFakeDom();
+  const docListenerCounts = Object.create(null);
+  const origDocAdd = fakeDoc.addEventListener.bind(fakeDoc);
+  const origDocRemove = fakeDoc.removeEventListener.bind(fakeDoc);
+  fakeDoc.addEventListener = (type, fn, cap) => {
+    docListenerCounts[type] = (docListenerCounts[type] || 0) + 1;
+    return origDocAdd(type, fn, cap);
+  };
+  fakeDoc.removeEventListener = (type, fn, cap) => {
+    docListenerCounts[type] = Math.max(0, (docListenerCounts[type] || 0) - 1);
+    return origDocRemove(type, fn, cap);
+  };
+  const winListenerCounts = Object.create(null);
+  const fakeWin = {
+    addEventListener: (type) => { winListenerCounts[type] = (winListenerCounts[type] || 0) + 1; },
+    removeEventListener: (type) => { winListenerCounts[type] = Math.max(0, (winListenerCounts[type] || 0) - 1); }
+  };
+  global.document = fakeDoc;
+  global.window = fakeWin;
+
+  try {
+    const baselineCount = ImageDraw._getActiveControllerCount();
+    const pane = new FakeEl('div');
+
+    // Simulate 50 preview renders of 5 images each, flushing pane on every render
+    for (let renderIdx = 0; renderIdx < 50; renderIdx++) {
+      // Detach previous wraps as preview innerHTML replacement does
+      for (const oldWrap of pane.querySelectorAll('.img-draw-wrap')) {
+        oldWrap.isConnected = false;
+      }
+      pane.childNodes.length = 0;
+      await ImageDraw.flushActiveDrawings(pane);
+
+      for (let i = 0; i < 5; i++) {
+        const img = new FakeEl('img');
+        img.dataset.localImagePath = `assets/r${renderIdx}_img${i}.png`;
+        pane.appendChild(img);
+      }
+      ImageDraw.enhancePreviewImages(pane, {
+        t,
+        loadImageDrawing: () => Promise.resolve(null),
+        saveImageDrawing: () => Promise.resolve(true)
+      });
+    }
+    await ImageDraw.flushActiveDrawings(pane);
+    assert.strictEqual(
+      ImageDraw._getActiveControllerCount() - baselineCount,
+      5,
+      'pane-scoped flushActiveDrawings must prune detached controllers across repeated renders'
+    );
+
+    // Detach an editing wrap with a pending save -> flushActiveDrawings(pane) flushes once & detaches listeners
+    const pendingSaves = [];
+    for (const oldWrap of pane.querySelectorAll('.img-draw-wrap')) oldWrap.isConnected = false;
+    pane.childNodes.length = 0;
+    await ImageDraw.flushActiveDrawings(pane);
+
+    const editImg = new FakeEl('img');
+    editImg.dataset.localImagePath = 'assets/detached_edit.png';
+    pane.appendChild(editImg);
+    ImageDraw.enhancePreviewImages(pane, {
+      t,
+      loadImageDrawing: () => Promise.resolve(null),
+      saveImageDrawing: (p, json) => {
+        pendingSaves.push({ p, json });
+        return Promise.resolve(true);
+      }
+    });
+    const editWrap = pane.querySelector('.img-draw-wrap');
+    editWrap.querySelector('.img-draw-hover').querySelectorAll('button')[0].click();
+    assert.strictEqual(docListenerCounts.keydown, 1, 'keydown listener attached in edit mode');
+    assert.strictEqual(winListenerCounts.resize, 1, 'resize listener attached in edit mode');
+    const editSvg = editWrap.querySelector('.img-draw-svg');
+    editSvg.dispatchEvent('pointerdown', { clientX: 10, clientY: 10, button: 0 });
+    editSvg.dispatchEvent('pointermove', { clientX: 80, clientY: 60 });
+    editSvg.dispatchEvent('pointerup', { clientX: 80, clientY: 60 });
+
+    // Simulate wrap detaching from DOM before pane-scoped flush
+    editWrap.isConnected = false;
+    pane.removeChild(editWrap);
+    await ImageDraw.flushActiveDrawings(pane);
+    assert.strictEqual(pendingSaves.length, 1, 'detached wrap pending save must be flushed once');
+    assert.strictEqual(docListenerCounts.keydown, 0, 'detached wrap keydown listener must be removed');
+    assert.strictEqual(docListenerCounts.paste, 0, 'detached wrap paste listener must be removed');
+    assert.strictEqual(winListenerCounts.resize, 0, 'detached wrap resize listener must be removed');
+    assert.strictEqual(winListenerCounts.scroll, 0, 'detached wrap scroll listener must be removed');
+    assert.strictEqual(ImageDraw._getActiveControllerCount() - baselineCount, 0, 'detached wrap controller must be pruned');
+
+    // No duplicate flush when detached wrap is still inside root passed to flushActiveDrawings(root)
+    const detachedRoot = new FakeEl('div');
+    const dupImg = new FakeEl('img');
+    dupImg.dataset.localImagePath = 'assets/no_dup_flush.png';
+    detachedRoot.appendChild(dupImg);
+    let dupSaveCount = 0;
+    ImageDraw.enhancePreviewImages(detachedRoot, {
+      t,
+      loadImageDrawing: () => Promise.resolve(null),
+      saveImageDrawing: () => { dupSaveCount++; return Promise.resolve(true); }
+    });
+    const dupWrap = detachedRoot.querySelector('.img-draw-wrap');
+    dupWrap.querySelector('.img-draw-hover').querySelectorAll('button')[0].click();
+    const dupSvg = dupWrap.querySelector('.img-draw-svg');
+    dupSvg.dispatchEvent('pointerdown', { clientX: 15, clientY: 15, button: 0 });
+    dupSvg.dispatchEvent('pointermove', { clientX: 65, clientY: 55 });
+    dupSvg.dispatchEvent('pointerup', { clientX: 65, clientY: 55 });
+    dupWrap.isConnected = false;
+    await ImageDraw.flushActiveDrawings(detachedRoot);
+    assert.strictEqual(dupSaveCount, 1, 'detached wrap inside root must not be flushed twice');
+    assert.strictEqual(ImageDraw._getActiveControllerCount() - baselineCount, 0, 'detached wrap inside root must be pruned');
+  } finally {
+    global.document = prevDoc;
+    global.window = prevWin;
+  }
+}
+
+// 19. Regression: incremental SVG updates, zero post-mutation getBoundingClientRect, text fill toggle, z-order, fallback, and 80-step undo/redo parity
+{
+  const prevDoc = global.document;
+  const prevWin = global.window;
+  const { document: fakeDoc, FakeEl } = createFakeDom();
+  const captureKeyDown = [];
+  const origDocAdd = fakeDoc.addEventListener.bind(fakeDoc);
+  const origDocRemove = fakeDoc.removeEventListener.bind(fakeDoc);
+  fakeDoc.addEventListener = (type, fn, cap) => {
+    if (type === 'keydown' && cap) captureKeyDown.push(fn);
+    return origDocAdd(type, fn, cap);
+  };
+  fakeDoc.removeEventListener = (type, fn, cap) => {
+    if (type === 'keydown' && cap) {
+      const idx = captureKeyDown.indexOf(fn);
+      if (idx !== -1) captureKeyDown.splice(idx, 1);
+    }
+    return origDocRemove(type, fn, cap);
+  };
+  fakeDoc.dispatchKeyDown = (opts) => {
+    const evt = Object.assign({
+      key: '',
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      altKey: false,
+      defaultPrevented: false,
+      propagationStopped: false,
+      preventDefault() { this.defaultPrevented = true; },
+      stopPropagation() { this.propagationStopped = true; }
+    }, opts);
+    for (const fn of captureKeyDown.slice()) fn(evt);
+    return evt;
+  };
+  // Provide contains on FakeEl so shouldHandleEditKeyDown works
+  FakeEl.prototype.contains = function (other) {
+    let cur = other;
+    while (cur) {
+      if (cur === this) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  };
+  let createNsCount = 0;
+  const origCreateNs = fakeDoc.createElementNS.bind(fakeDoc);
+  fakeDoc.createElementNS = (ns, tag) => {
+    createNsCount++;
+    return origCreateNs(ns, tag);
+  };
+
+  global.document = fakeDoc;
+  global.window = { addEventListener() {}, removeEventListener() {} };
+
+  try {
+    const seedShapes = [];
+    for (let i = 0; i < 25; i++) {
+      seedShapes.push(ImageDraw.normalizeShape({
+        id: 'rect_' + i,
+        type: 'rect',
+        x: 10 + (i % 5) * 20,
+        y: 10 + Math.floor(i / 5) * 20,
+        w: 30,
+        h: 20,
+        stroke: '#ef4444',
+        fill: 'transparent',
+        strokeWidth: 4
+      }));
+    }
+    seedShapes.push(ImageDraw.normalizeShape({ id: 'ell_1', type: 'ellipse', x: 200, y: 20, w: 40, h: 30, stroke: '#3b82f6', strokeWidth: 4 }));
+    seedShapes.push(ImageDraw.normalizeShape({ id: 'line_1', type: 'line', x1: 20, y1: 200, x2: 120, y2: 200, stroke: '#22c55e', strokeWidth: 4 }));
+    seedShapes.push(ImageDraw.normalizeShape({ id: 'arr_1', type: 'arrow', x1: 20, y1: 230, x2: 120, y2: 230, stroke: '#eab308', strokeWidth: 4 }));
+    seedShapes.push(ImageDraw.normalizeShape({ id: 'pen_1', type: 'pen', points: [[150, 200], [170, 210], [190, 205]], stroke: '#111827', strokeWidth: 4 }));
+    seedShapes.push(ImageDraw.normalizeShape({ id: 'txt_1', type: 'text', x: 220, y: 120, text: 'Hello\nWorld', stroke: '#ef4444', fill: 'transparent', fontSize: 18 }));
+
+    const initialJson = ImageDraw.serializeDrawing({ width: 400, height: 300, shapes: seedShapes });
+    const root = new FakeEl('div');
+    const img = new FakeEl('img');
+    img.dataset.localImagePath = 'assets/incremental.png';
+    root.appendChild(img);
+
+    let lastSaved = '';
+    ImageDraw.enhancePreviewImages(root, {
+      t,
+      loadImageDrawing: () => Promise.resolve(initialJson),
+      saveImageDrawing: (_p, json) => { lastSaved = json; return Promise.resolve(true); }
+    });
+    await new Promise(r => setTimeout(r, 0));
+
+    const wrap = root.querySelector('.img-draw-wrap');
+    const svg = wrap.querySelector('.img-draw-svg');
+
+    // Instrument SVG DOM mutation and layout read counters
+    let removeChildCount = 0;
+    let appendChildCount = 0;
+    let insertBeforeCount = 0;
+    let bcrCount = 0;
+    let postMutationBcrCount = 0;
+    let mutatedThisCycle = false;
+
+    const origRemoveChild = svg.removeChild.bind(svg);
+    const origAppendChild = svg.appendChild.bind(svg);
+    const origInsertBefore = svg.insertBefore.bind(svg);
+    const origSetAttr = svg.setAttribute.bind(svg);
+    const origBcr = svg.getBoundingClientRect.bind(svg);
+
+    svg.removeChild = (c) => { mutatedThisCycle = true; removeChildCount++; return origRemoveChild(c); };
+    svg.appendChild = (c) => { mutatedThisCycle = true; appendChildCount++; return origAppendChild(c); };
+    svg.insertBefore = (c, r) => { mutatedThisCycle = true; insertBeforeCount++; return origInsertBefore(c, r); };
+    svg.setAttribute = (k, v) => { mutatedThisCycle = true; return origSetAttr(k, v); };
+    svg.getBoundingClientRect = () => {
+      bcrCount++;
+      if (mutatedThisCycle) postMutationBcrCount++;
+      return origBcr();
+    };
+
+    // Enter edit mode and select rect_0
+    wrap.querySelector('.img-draw-hover').querySelectorAll('button')[0].click();
+    svg.focus();
+    fakeDoc.dispatchKeyDown({ key: ']', target: svg });
+
+    const untouchedRefs = new Map();
+    for (const ch of svg.childNodes) {
+      const sid = ch.getAttribute('data-shape-id');
+      if (sid && sid !== 'rect_0') untouchedRefs.set(sid, ch);
+    }
+    const selRectNodeBefore = svg.childNodes.find(c => c.getAttribute('data-shape-id') === 'rect_0');
+    assert.ok(selRectNodeBefore, 'rect_0 SVG node must exist');
+
+    // Reset counters and run 50 arrow-key nudges + Alt+Arrow resize nudges
+    createNsCount = 0;
+    removeChildCount = 0;
+    appendChildCount = 0;
+    insertBeforeCount = 0;
+    bcrCount = 0;
+    postMutationBcrCount = 0;
+
+    for (let i = 0; i < 50; i++) {
+      mutatedThisCycle = false;
+      fakeDoc.dispatchKeyDown({ key: 'ArrowRight', target: svg });
+    }
+    assert.strictEqual(createNsCount, 0, 'arrow nudges must perform zero createElementNS calls');
+    assert.strictEqual(removeChildCount, 0, 'arrow nudges must perform zero removeChild calls');
+    assert.strictEqual(appendChildCount, 0, 'arrow nudges must perform zero appendChild calls');
+    assert.strictEqual(insertBeforeCount, 0, 'arrow nudges must perform zero insertBefore calls');
+    assert.strictEqual(postMutationBcrCount, 0, 'arrow nudges must perform zero post-mutation getBoundingClientRect calls');
+    assert.strictEqual(bcrCount, 0, 'arrow nudges must reuse cachedMetrics with zero getBoundingClientRect calls');
+    assert.strictEqual(
+      svg.childNodes.find(c => c.getAttribute('data-shape-id') === 'rect_0'),
+      selRectNodeBefore,
+      'nudged shape SVG node must be reused in place'
+    );
+    assert.strictEqual(selRectNodeBefore.getAttribute('x'), '60', 'rect_0 x must be updated to 10 + 50 = 60');
+    for (const [sid, prevNode] of untouchedRefs.entries()) {
+      assert.strictEqual(
+        svg.childNodes.find(c => c.getAttribute('data-shape-id') === sid),
+        prevNode,
+        `untouched shape ${sid} must retain exact SVG node reference`
+      );
+    }
+
+    // 80-step undo/redo parity: push 35 more nudges (total 85 pushes > 80-entry cap -> 79 undo steps)
+    for (let i = 0; i < 35; i++) {
+      fakeDoc.dispatchKeyDown({ key: 'ArrowRight', target: svg });
+    }
+    assert.strictEqual(selRectNodeBefore.getAttribute('x'), '95', 'rect_0 x must be 10 + 85 = 95');
+
+    let undoSteps = 0;
+    for (let i = 0; i < 90; i++) {
+      const beforeX = Number(selRectNodeBefore.getAttribute('x'));
+      fakeDoc.dispatchKeyDown({ key: 'z', ctrlKey: true, target: svg });
+      const afterX = Number(selRectNodeBefore.getAttribute('x'));
+      if (afterX !== beforeX) {
+        assert.strictEqual(afterX, beforeX - 1, 'each undo step must decrement x by 1');
+        undoSteps++;
+      }
+    }
+    assert.strictEqual(undoSteps, 79, '80-entry history stack must support exactly 79 undo steps');
+    assert.strictEqual(selRectNodeBefore.getAttribute('x'), '16', 'after 79 undos from 95, x must be 16');
+
+    let redoSteps = 0;
+    for (let i = 0; i < 90; i++) {
+      const beforeX = Number(selRectNodeBefore.getAttribute('x'));
+      fakeDoc.dispatchKeyDown({ key: 'y', ctrlKey: true, target: svg });
+      const afterX = Number(selRectNodeBefore.getAttribute('x'));
+      if (afterX !== beforeX) {
+        assert.strictEqual(afterX, beforeX + 1, 'each redo step must increment x by 1');
+        redoSteps++;
+      }
+    }
+    assert.strictEqual(redoSteps, 79, '80-entry history stack must support exactly 79 redo steps');
+    assert.strictEqual(selRectNodeBefore.getAttribute('x'), '95', 'after 79 redos, x must return to 95');
+
+    // Text shape fill toggle: transparent -> color inserts bg <rect> before <text>, color -> transparent removes bg <rect>
+    fakeDoc.dispatchKeyDown({ key: '[', target: svg }); // wraps to last shape: txt_1
+    const txtNodeBefore = svg.childNodes.find(c => c.getAttribute('data-shape-id') === 'txt_1' && c.tagName === 'TEXT');
+    assert.ok(txtNodeBefore, 'txt_1 text element must exist');
+    assert.strictEqual(
+      svg.childNodes.filter(c => c.getAttribute('data-shape-id') === 'txt_1').length,
+      1,
+      'transparent text has only <text> node'
+    );
+    // Click a non-transparent fill swatch in toolbar
+    const fillSwatches = wrap.querySelector('.img-draw-bar').querySelectorAll('.img-draw-swatch');
+    const coloredFillSwatch = fillSwatches[fillSwatches.length - 1];
+    coloredFillSwatch.click();
+    const txtNodesFilled = svg.childNodes.filter(c => c.getAttribute('data-shape-id') === 'txt_1');
+    assert.strictEqual(txtNodesFilled.length, 2, 'colored text fill must render bg <rect> and <text>');
+    assert.strictEqual(txtNodesFilled[0].tagName, 'RECT', 'bg <rect> must precede <text>');
+    assert.strictEqual(txtNodesFilled[1], txtNodeBefore, '<text> node must be reused in place');
+
+    // Undo text fill change -> verifies applyStyle cloned shape and bg <rect> is removed cleanly
+    fakeDoc.dispatchKeyDown({ key: 'z', ctrlKey: true, target: svg });
+    const txtNodesAfterUndo = svg.childNodes.filter(c => c.getAttribute('data-shape-id') === 'txt_1');
+    assert.strictEqual(txtNodesAfterUndo.length, 1, 'undoing text fill must remove bg <rect>');
+    assert.strictEqual(txtNodesAfterUndo[0], txtNodeBefore, '<text> node remains reused after undo');
+
+    // Z-order preservation on duplicate + undo + redo
+    fakeDoc.dispatchKeyDown({ key: ']', target: svg }); // select rect_0
+    fakeDoc.dispatchKeyDown({ key: 'd', ctrlKey: true, target: svg }); // duplicate rect_0 -> appended at end
+    const shapeIdsAfterDup = svg.childNodes
+      .filter(c => c.getAttribute('data-shape-id'))
+      .map(c => c.getAttribute('data-shape-id'));
+    assert.strictEqual(shapeIdsAfterDup[0], 'rect_0', 'first shape remains rect_0');
+    const dupId = shapeIdsAfterDup[shapeIdsAfterDup.length - 1];
+    assert.ok(dupId !== 'txt_1' && dupId !== 'rect_0', 'duplicated shape appears last in SVG order');
+    fakeDoc.dispatchKeyDown({ key: 'z', ctrlKey: true, target: svg });
+    assert.strictEqual(
+      svg.childNodes.some(c => c.getAttribute('data-shape-id') === dupId),
+      false,
+      'undo removes duplicated shape node'
+    );
+    fakeDoc.dispatchKeyDown({ key: 'y', ctrlKey: true, target: svg });
+    const shapeIdsAfterRedo = svg.childNodes
+      .filter(c => c.getAttribute('data-shape-id'))
+      .map(c => c.getAttribute('data-shape-id'));
+    assert.strictEqual(shapeIdsAfterRedo[shapeIdsAfterRedo.length - 1], dupId, 'redo restores duplicated shape at exact z-order');
+
+    // Fallback when getBoundingClientRect is missing or returns zero dimensions
+    const rootFallback = new FakeEl('div');
+    const imgFallback = new FakeEl('img');
+    imgFallback.dataset.localImagePath = 'assets/zero_bcr.png';
+    rootFallback.appendChild(imgFallback);
+    ImageDraw.enhancePreviewImages(rootFallback, {
+      t,
+      loadImageDrawing: () => Promise.resolve(ImageDraw.serializeDrawing({
+        width: 400, height: 300,
+        shapes: [ImageDraw.normalizeShape({ id: 'r_fb', type: 'rect', x: 10, y: 10, w: 50, h: 40 })]
+      })),
+      saveImageDrawing: () => Promise.resolve(true)
+    });
+    await new Promise(r => setTimeout(r, 0));
+    const wrapFb = rootFallback.querySelector('.img-draw-wrap');
+    const svgFb = wrapFb.querySelector('.img-draw-svg');
+    svgFb.getBoundingClientRect = () => ({ left: 0, top: 0, width: 0, height: 0 });
+    wrapFb.querySelector('.img-draw-hover').querySelectorAll('button')[0].click();
+    svgFb.focus();
+    fakeDoc.dispatchKeyDown({ key: ']', target: svgFb });
+    const hitCirclesZero = svgFb.querySelectorAll('.img-draw-handle-hit');
+    assert.strictEqual(hitCirclesZero.length, 4, 'zero-dimension rect still renders 4 handle hit circles');
+    assert.strictEqual(hitCirclesZero[0].getAttribute('r'), '12', 'zero-dimension getBoundingClientRect falls back to scale 1 (hitR=12)');
+
+    // Also test missing getBoundingClientRect
+    svgFb.getBoundingClientRect = undefined;
+    wrapFb.querySelector('.img-draw-bar').querySelectorAll('button').find(b => b.title === 'Done').click();
+    wrapFb.querySelector('.img-draw-hover').querySelectorAll('button')[0].click();
+    svgFb.focus();
+    fakeDoc.dispatchKeyDown({ key: ']', target: svgFb });
+    const hitCirclesMissing = svgFb.querySelectorAll('.img-draw-handle-hit');
+    assert.strictEqual(hitCirclesMissing.length, 4, 'missing getBoundingClientRect still renders 4 handle hit circles');
+    assert.strictEqual(hitCirclesMissing[0].getAttribute('r'), '12', 'missing getBoundingClientRect falls back to scale 1 (hitR=12)');
+
+    // Clean up wraps from this test
+    wrap.isConnected = false;
+    wrapFb.isConnected = false;
+    await ImageDraw.flushActiveDrawings(root);
+    assert.ok(lastSaved !== undefined);
+  } finally {
+    global.document = prevDoc;
+    global.window = prevWin;
+  }
+}
+
   console.log('PASS: image_draw_test.js');
 })().catch((err) => {
   console.error(err);

@@ -415,10 +415,8 @@ fn inject_resolved_dropped_paths(raw_json: &str, paths: &[String]) -> Option<Str
 }
 
 /// Parses an inbound JSON RPC request and serializes the [`RpcResponse`].
-pub fn dispatch_rpc_message(
-    raw_json: &str,
-    handler: &dyn Fn(&RpcRequest) -> RpcResponse,
-) -> String {
+#[cfg(test)]
+fn dispatch_rpc_message(raw_json: &str, handler: &dyn Fn(&RpcRequest) -> RpcResponse) -> String {
     match serde_json::from_str::<RpcRequest>(raw_json) {
         Ok(req) => serialize_rpc_response(&handler(&req)),
         Err(err) => invalid_rpc_request_json(&err),
@@ -537,7 +535,8 @@ impl RpcWorkerPool {
 }
 
 /// Baseline RPC dispatcher for tracer-bullet boot verification (#01).
-pub fn default_tracer_handler(req: &RpcRequest) -> RpcResponse {
+#[cfg(test)]
+fn default_tracer_handler(req: &RpcRequest) -> RpcResponse {
     match req.method.as_str() {
         "getAppVersion" => RpcResponse::ok(&req.id, serde_json::json!(syki_core::APP_VERSION)),
         "uiReady" => RpcResponse::ok(&req.id, serde_json::json!(true)),
@@ -556,7 +555,8 @@ pub fn default_tracer_handler(req: &RpcRequest) -> RpcResponse {
 
 /// Resolves a URI under [`VIRTUAL_ORIGIN`] against dynamic routes first, then bundled assets.
 /// Decompresses gzip-bundled assets so WebView2's `WebResourceRequested` receives plain bytes.
-pub fn resolve_virtual_request(
+#[cfg(test)]
+fn resolve_virtual_request(
     uri: &str,
     dynamic_handler: Option<&DynamicRouteHandler>,
 ) -> Option<(u16, &'static str, Vec<u8>)> {
@@ -699,16 +699,9 @@ fn build_preload_script(data_dir: &std::path::Path) -> String {
     };
     let config_val = read_valid_json_str("config.json");
     let session_val = syki_core::storage::SessionStore::new(data_dir.join("session.json"))
-        .load_raw()
+        .load_valid_raw()
         .ok()
-        .and_then(|raw| {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                return None;
-            }
-            serde_json::from_str::<serde_json::Value>(trimmed).ok()?;
-            Some(raw)
-        });
+        .flatten();
     let ext_flags = crate::ext_store::ExtRoots::new(
         crate::ext_store::portable_dir_from_exe(),
         data_dir.to_path_buf(),
@@ -1527,32 +1520,6 @@ extern "system" fn host_wnd_proc(
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, w_param, l_param) },
     }
-}
-
-/// Launches the single Win32 frame + WebView2 controller loop against `https://app.syki.local/`.
-pub fn run_webview_host(
-    config: WebViewHostConfig,
-    rpc_handler: Arc<dyn Fn(&RpcRequest) -> RpcResponse + Send + Sync>,
-    dynamic_handler: Option<Arc<DynamicRouteHandler>>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    run_webview_host_with_events(config, rpc_handler, dynamic_handler, None)
-}
-
-/// Launches the single Win32 frame + WebView2 controller loop with an [`EventSender`] callback
-/// for pushing host-to-JS [`RpcEvent`] notifications onto the UI STA thread.
-pub fn run_webview_host_with_events(
-    config: WebViewHostConfig,
-    rpc_handler: Arc<dyn Fn(&RpcRequest) -> RpcResponse + Send + Sync>,
-    dynamic_handler: Option<Arc<DynamicRouteHandler>>,
-    on_ready: Option<Box<dyn FnOnce(EventSender)>>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    run_webview_host_with_handle(
-        config,
-        rpc_handler,
-        None,
-        dynamic_handler,
-        on_ready.map(|cb| -> Box<dyn FnOnce(HostHandle)> { Box::new(move |h| cb(h.event_sender)) }),
-    )
 }
 
 /// Launches the single Win32 frame + WebView2 controller loop with a [`HostHandle`] callback.
@@ -2537,6 +2504,125 @@ mod tests {
                 serde_json::from_str(&raw).expect("valid blocking RpcResponse envelope");
             assert!(resp.ok);
             assert!(resp.id.starts_with("disk-"));
+        }
+    }
+
+    #[test]
+    fn newly_reclassified_heavy_rpcs_do_not_stall_fast_interactive_rpcs() {
+        let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let (notify_tx, notify_rx) = mpsc::channel::<()>();
+        let notify_tx = Mutex::new(notify_tx);
+        let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            let _ = notify_tx.lock().unwrap_or_else(|e| e.into_inner()).send(());
+        });
+
+        let enter_barrier = Arc::new(std::sync::Barrier::new(BLOCKING_RPC_WORKERS + 1));
+        let release_barrier = Arc::new(std::sync::Barrier::new(BLOCKING_RPC_WORKERS + 1));
+        let enter_for_handler = Arc::clone(&enter_barrier);
+        let release_for_handler = Arc::clone(&release_barrier);
+
+        let handler: Arc<dyn Fn(&RpcRequest) -> RpcResponse + Send + Sync> =
+            Arc::new(move |req: &RpcRequest| {
+                if matches!(
+                    req.method.as_str(),
+                    "startMeetingRecording"
+                        | "removePiiFilter"
+                        | "checkFilesDiskSig"
+                        | "copyPNGToClipboard"
+                ) {
+                    enter_for_handler.wait();
+                    release_for_handler.wait();
+                    RpcResponse::ok(
+                        &req.id,
+                        serde_json::json!({ "method": req.method, "lane": "blocking" }),
+                    )
+                } else {
+                    RpcResponse::ok(
+                        &req.id,
+                        serde_json::json!({ "method": req.method, "lane": "fast" }),
+                    )
+                }
+            });
+
+        let pool = RpcWorkerPool::new(
+            handler,
+            Arc::new(classify_rpc_lane),
+            Arc::clone(&event_queue),
+            notify,
+        );
+
+        let heavy_methods = [
+            "startMeetingRecording",
+            "removePiiFilter",
+            "checkFilesDiskSig",
+            "copyPNGToClipboard",
+        ];
+        for (idx, method) in heavy_methods.iter().enumerate() {
+            pool.submit_raw(&format!(
+                r#"{{"id":"reclass-{idx}","method":"{method}","params":{{}}}}"#
+            ));
+        }
+
+        // Wait until all 4 newly reclassified heavy RPCs occupy the blocking pool.
+        enter_barrier.wait();
+        assert!(
+            pool.has_blocking_pool(),
+            "newly reclassified heavy RPCs must initialize and run on the blocking worker pool"
+        );
+
+        for (id, method) in [
+            ("fast-save", "saveFile"),
+            ("fast-read", "readFileByPath"),
+            ("fast-pty", "ptyWrite"),
+            ("fast-ime", "setIMEMode"),
+        ] {
+            let start = std::time::Instant::now();
+            pool.submit_raw(&format!(
+                r#"{{"id":"{id}","method":"{method}","params":{{}}}}"#
+            ));
+            notify_rx
+                .recv_timeout(std::time::Duration::from_millis(50))
+                .unwrap_or_else(|_| {
+                    panic!(
+                        "{method} must complete within 50 ms while all 4 newly reclassified heavy RPCs hold blocking workers"
+                    )
+                });
+            let elapsed = start.elapsed();
+            assert!(
+                elapsed < std::time::Duration::from_millis(50),
+                "expected {method} to complete in < 50 ms, took {elapsed:?}"
+            );
+
+            let raw_reply = event_queue
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("fast interactive response queued");
+            let resp: RpcResponse =
+                serde_json::from_str(&raw_reply).expect("valid RpcResponse envelope");
+            assert!(resp.ok, "expected ok=true for {method}");
+            assert_eq!(resp.id, id);
+            assert!(resp.error.is_none());
+            assert_eq!(
+                resp.result,
+                Some(serde_json::json!({ "method": method, "lane": "fast" }))
+            );
+        }
+
+        // Release the 4 blocking workers and verify all 4 complete cleanly.
+        release_barrier.wait();
+        for _ in 0..BLOCKING_RPC_WORKERS {
+            notify_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("newly reclassified heavy RPC should finish after barrier release");
+        }
+        let drained: Vec<String> = event_queue.lock().unwrap().drain(..).collect();
+        assert_eq!(drained.len(), BLOCKING_RPC_WORKERS);
+        for raw in drained {
+            let resp: RpcResponse =
+                serde_json::from_str(&raw).expect("valid blocking RpcResponse envelope");
+            assert!(resp.ok);
+            assert!(resp.id.starts_with("reclass-"));
         }
     }
 

@@ -52,6 +52,7 @@
     // --- Feature 4: Ultra-fast Scraps In-Memory Search Modal (Ctrl+Shift+F) ---
     let scrapsSearchDebounceTimer = null;
     let scrapsSearchFlattened = [];
+    let scrapsSearchResultEls = [];
     let scrapsSearchSelectedIndex = 0;
     // The editor that had the caret when the search opened: Tab quotes the chosen line into it.
     let scrapsSearchTarget = null;
@@ -166,6 +167,7 @@
         return;
       }
       scrapsSearchFlattened = [];
+      scrapsSearchResultEls = [];
       scrapsSearchSelectedIndex = 0;
       scrapsSearchStale = true;
       runScrapsSearch(q);
@@ -222,6 +224,7 @@
       const seq = ++scrapsSearchSeq;
       if (!(window.backend && window.backend.searchScraps)) return;
       if (scrapsSearchResults && scrapsSearchFlattened.length === 0) {
+        scrapsSearchResultEls = [];
         clearScrapsExtras();
         scrapsSearchResults.innerHTML = `<div class="scraps-search-empty">${escapeHtml(t('scrapsSearchSearching') || 'Searching...')}</div>`;
         if (scrapsCombobox) scrapsCombobox.syncOptions(-1, { expanded: false, announce: false });
@@ -230,6 +233,7 @@
         console.error('searchScraps failed:', err);
         if (seq !== scrapsSearchSeq) return;
         scrapsSearchFlattened = [];
+        scrapsSearchResultEls = [];
         scrapsSearchSelectedIndex = 0;
         scrapsSearchStale = false;
         if (scrapsSearchResults) {
@@ -296,6 +300,7 @@
       if (scrapsCombobox) scrapsCombobox.setExpanded(true);
       scrapsSearchSelectedIndex = 0;
       scrapsSearchFlattened = [];
+      scrapsSearchResultEls = [];
       clearTimeout(scrapsSearchDebounceTimer);
       scrapsSearchSeq++;
       openScrapsSearchExtras();
@@ -335,6 +340,7 @@
       scrapsSearchSeq++;
       scrapsFilterLoadSeq++;
       scrapsSearchStale = false;
+      scrapsSearchResultEls = [];
       if (scrapsSemanticWired) closeScrapsSearchExtras();
       clearScrapsExtras();
       if (scrapsCombobox) scrapsCombobox.setExpanded(false);
@@ -369,6 +375,7 @@
         clearTimeout(scrapsSearchDebounceTimer);
         if (!q) {
           scrapsSearchFlattened = [];
+          scrapsSearchResultEls = [];
           scrapsSearchSeq++; // invalidate any in-flight exact or meaning search so late results cannot resurrect
           scrapsSearchStale = false;
           if (scrapsSemanticWired) scrapsSearchTyped();
@@ -397,8 +404,9 @@
                   ? (scrapsSearchSelectedIndex - 1 + scrapsSearchFlattened.length) % scrapsSearchFlattened.length
                   : e.key === 'Home' ? 0 : scrapsSearchFlattened.length - 1);
             if (nextIdx !== null && nextIdx >= 0) {
+              const prevIdx = scrapsSearchSelectedIndex;
               scrapsSearchSelectedIndex = nextIdx;
-              updateScrapsSearchSelection();
+              updateScrapsSearchSelection(prevIdx);
             }
           }
         } else if (e.key === 'Enter' && !e.shiftKey) {
@@ -425,6 +433,7 @@
     // quiet lines, a match shows the lines it spans, and "Show more" ends it when the backend had more. A score is never shown.
     function renderScrapsSearchResults(results, view) {
       scrapsSearchFlattened = [];
+      scrapsSearchResultEls = [];
       scrapsSearchSelectedIndex = 0;
       scrapsSearchStale = false;
 
@@ -504,7 +513,8 @@
         }
       }
 
-      scrapsSearchResults.querySelectorAll('.scraps-match-item').forEach(el => {
+      scrapsSearchResultEls = Array.prototype.slice.call(scrapsSearchResults.querySelectorAll('.scraps-match-item'));
+      scrapsSearchResultEls.forEach(el => {
         el.onclick = () => {
           const idx = parseInt(el.getAttribute('data-idx'), 10);
           if (!isNaN(idx) && scrapsSearchFlattened[idx]) {
@@ -517,17 +527,45 @@
       if (scrapsCombobox) scrapsCombobox.syncOptions(scrapsSearchSelectedIndex, { expanded: true, announce: true });
     }
 
-    function updateScrapsSearchSelection() {
+    function updateScrapsSearchSelection(prevIndex) {
       if (!scrapsSearchResults) return;
-      const items = scrapsSearchResults.querySelectorAll('.scraps-match-item');
-      items.forEach((el, idx) => {
-        const isActive = idx === scrapsSearchSelectedIndex;
-        el.classList.toggle('active', isActive);
-        if (isActive) {
-          el.scrollIntoView({ block: 'nearest' });
+      let items = scrapsSearchResultEls;
+      const prevEl = (typeof prevIndex === 'number' && prevIndex >= 0 && prevIndex < items.length)
+        ? items[prevIndex]
+        : null;
+      const nextEl = (scrapsSearchSelectedIndex >= 0 && scrapsSearchSelectedIndex < items.length)
+        ? items[scrapsSearchSelectedIndex]
+        : null;
+      const cacheStale = items.length === 0
+        || typeof prevIndex !== 'number'
+        || (nextEl && nextEl.isConnected === false)
+        || (prevEl && prevEl.isConnected === false);
+      if (cacheStale) {
+        items = Array.prototype.slice.call(scrapsSearchResults.querySelectorAll('.scraps-match-item'));
+        scrapsSearchResultEls = items;
+        items.forEach((el, idx) => {
+          const isActive = idx === scrapsSearchSelectedIndex;
+          el.classList.toggle('active', isActive);
+          if (isActive) {
+            el.scrollIntoView({ block: 'nearest' });
+          }
+        });
+      } else {
+        if (prevEl && prevEl !== nextEl) {
+          prevEl.classList.remove('active');
         }
-      });
-      if (scrapsCombobox) scrapsCombobox.syncOptions(scrapsSearchSelectedIndex, { expanded: true, announce: false });
+        if (nextEl) {
+          nextEl.classList.add('active');
+          nextEl.scrollIntoView({ block: 'nearest' });
+        }
+      }
+      if (scrapsCombobox) {
+        if (typeof scrapsCombobox.setActiveIndex === 'function') {
+          scrapsCombobox.setActiveIndex(scrapsSearchSelectedIndex, { expanded: true });
+        } else {
+          scrapsCombobox.syncOptions(scrapsSearchSelectedIndex, { expanded: true, announce: false });
+        }
+      }
     }
 
     // ---- The filter row (docs/design/tag-filter-2026-10.md section 5) ----------------------------------------------------------------
@@ -767,6 +805,7 @@
       setScrapsSearchStatus('');
       paintScrapsSearchMode();
       scrapsSearchFlattened = [];
+      scrapsSearchResultEls = [];
       scrapsSearchSelectedIndex = 0;
       const q = scrapsSearchInput ? scrapsSearchInput.value.trim() : '';
       if (!q) {
@@ -809,6 +848,7 @@
       }
       // Embedding the text takes a moment: with no list on screen yet, say what is going on (an older list stays, flagged stale)
       if (scrapsSearchResults && scrapsSearchFlattened.length === 0) {
+        scrapsSearchResultEls = [];
         clearScrapsExtras();
         scrapsSearchResults.innerHTML = `<div class="scraps-search-empty">${escapeHtml(t('scrapsSearchBusy'))}</div>`;
         if (scrapsCombobox) scrapsCombobox.syncOptions(-1, { expanded: false, announce: false });
@@ -850,6 +890,7 @@
     // place of the list. The switch stays, so the person can go back to Exact.
     function showScrapsMeaningFailure(text) {
       scrapsSearchFlattened = [];
+      scrapsSearchResultEls = [];
       scrapsSearchSelectedIndex = 0;
       scrapsSearchStale = false;
       clearScrapsExtras();

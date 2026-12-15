@@ -17,9 +17,7 @@ use syki_core::storage::atomic::write_atomic_bytes;
 use syki_core::storage::note::cyrb53_utf16_sig;
 use syki_core::storage::{ConfigStore, JsonConfigStore, NoteFileStore, ScrapStore};
 use windows::core::{w, HSTRING, PWSTR};
-use windows::Win32::Foundation::{
-    COLORREF, HWND, LPARAM, LRESULT, RECT, RPC_E_CHANGED_MODE, WPARAM,
-};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE,
 };
@@ -29,14 +27,6 @@ use windows::Win32::Graphics::Gdi::{
     SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_GUI_FONT,
     DEFAULT_PITCH, DT_CENTER, DT_SINGLELINE, DT_VCENTER, FF_SWISS, HGDIOBJ, NULL_BRUSH,
     OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
-};
-use windows::Win32::Media::Audio::{
-    eCapture, eConsole, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator,
-    AUDCLNT_SHAREMODE_SHARED, WAVEFORMATEX,
-};
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
-    COINIT_MULTITHREADED,
 };
 use windows::Win32::UI::Controls::{
     InitCommonControlsEx, ICC_WIN95_CLASSES, INITCOMMONCONTROLSEX, TOOLTIPS_CLASSW, TTF_IDISHWND,
@@ -624,17 +614,6 @@ fn apply_qc_theme_cache(theme: &mut QcTheme, cache: &serde_json::Value) {
     {
         theme.hint = hint;
     }
-}
-
-pub fn save_qc_theme_cache(data_dir: &Path, val: &serde_json::Value) -> Result<(), String> {
-    if !val.is_object() {
-        return Err("qc theme cache must be a JSON object".to_string());
-    }
-    std::fs::create_dir_all(data_dir).map_err(|e| format!("create data dir: {e}"))?;
-    let serialized =
-        serde_json::to_string(val).map_err(|e| format!("serialize qc theme cache: {e}"))?;
-    std::fs::write(data_dir.join(QC_THEME_CACHE_FILE), serialized)
-        .map_err(|e| format!("write qc theme cache: {e}"))
 }
 
 fn load_qc_theme(data_dir: &Path) -> QcTheme {
@@ -1390,146 +1369,25 @@ pub fn submit_quick_capture_with_snapshots(
     Ok(Some(scrap_path))
 }
 
-/// Backward-compatible text-only Quick Capture submit helper.
-pub fn submit_quick_capture_text(
-    data_dir: &Path,
-    raw_text: &str,
-    event_sender: Option<&EventSender>,
-) -> Result<Option<PathBuf>, String> {
-    submit_quick_capture_with_snapshots(data_dir, raw_text, &[], event_sender)
-}
-
 const MIC_INIT_TIMEOUT: Duration = Duration::from_secs(3);
 
-fn capture_mic_wasapi_worker(
-    stop: Arc<AtomicBool>,
-    samples: Arc<Mutex<Vec<f32>>>,
-    rate: Arc<Mutex<u32>>,
-    channels: Arc<Mutex<u16>>,
-    ready_tx: mpsc::SyncSender<Result<(), MicCaptureError>>,
-) {
-    unsafe {
-        let com_hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let should_uninit = com_hr.is_ok();
-        if com_hr.is_err() && com_hr != RPC_E_CHANGED_MODE {
-            let _ = ready_tx.send(Err(MicCaptureError::ComInit(format!(
-                "CoInitializeEx failed: {com_hr:?}"
-            ))));
-            return;
-        }
-        struct ComGuard(bool);
-        impl Drop for ComGuard {
-            fn drop(&mut self) {
-                if self.0 {
-                    unsafe {
-                        CoUninitialize();
-                    }
-                }
-            }
-        }
-        let _com_guard = ComGuard(should_uninit);
-
-        let enumerator: IMMDeviceEnumerator =
-            match CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) {
-                Ok(e) => e,
-                Err(e) => {
-                    let _ = ready_tx.send(Err(MicCaptureError::EnumeratorUnavailable(format!(
-                        "MMDeviceEnumerator unavailable: {e}"
-                    ))));
-                    return;
-                }
-            };
-        let device = match enumerator.GetDefaultAudioEndpoint(eCapture, eConsole) {
-            Ok(d) => d,
-            Err(e) => {
-                let _ = ready_tx.send(Err(MicCaptureError::NoDefaultDevice(format!(
-                    "GetDefaultAudioEndpoint failed: {e}"
-                ))));
-                return;
-            }
-        };
-        let client: IAudioClient = match device.Activate(CLSCTX_ALL, None) {
-            Ok(c) => c,
-            Err(e) => {
-                let _ = ready_tx.send(Err(MicCaptureError::ActivateFailed(format!(
-                    "IAudioClient activate failed: {e}"
-                ))));
-                return;
-            }
-        };
-        let fmt_ptr = match client.GetMixFormat() {
-            Ok(p) => p,
-            Err(e) => {
-                let _ = ready_tx.send(Err(MicCaptureError::FormatFailed(format!(
-                    "GetMixFormat failed: {e}"
-                ))));
-                return;
-            }
-        };
-        let fmt: WAVEFORMATEX = *fmt_ptr;
-        *rate.lock().expect("rate") = fmt.nSamplesPerSec;
-        *channels.lock().expect("channels") = fmt.nChannels;
-        let bits = fmt.wBitsPerSample;
-
-        let init_res = client.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 10_000_000, 0, fmt_ptr, None);
-        CoTaskMemFree(Some(fmt_ptr as *const _));
-        if let Err(e) = init_res {
-            let _ = ready_tx.send(Err(MicCaptureError::InitializeFailed(format!(
-                "IAudioClient initialize failed: {e}"
-            ))));
-            return;
-        }
-        let capture: IAudioCaptureClient = match client.GetService() {
-            Ok(c) => c,
-            Err(e) => {
-                let _ = ready_tx.send(Err(MicCaptureError::CaptureServiceUnavailable(format!(
-                    "IAudioCaptureClient unavailable: {e}"
-                ))));
-                return;
-            }
-        };
-        if let Err(e) = client.Start() {
-            let _ = ready_tx.send(Err(MicCaptureError::StartFailed(format!(
-                "IAudioClient start failed: {e}"
-            ))));
-            return;
-        }
-
-        let _ = ready_tx.send(Ok(()));
-
-        while !stop.load(Ordering::Acquire) {
-            std::thread::sleep(Duration::from_millis(20));
-            while let Ok(pkt) = capture.GetNextPacketSize() {
-                if pkt == 0 {
-                    break;
-                }
-                let mut data_ptr: *mut u8 = std::ptr::null_mut();
-                let mut frames = 0u32;
-                let mut flags = 0u32;
-                if capture
-                    .GetBuffer(&mut data_ptr, &mut frames, &mut flags, None, None)
-                    .is_err()
-                {
-                    break;
-                }
-                let total = (frames as usize) * (fmt.nChannels as usize);
-                if !data_ptr.is_null() && total > 0 {
-                    let mut g = samples.lock().expect("mic samples");
-                    if bits == 32 {
-                        g.extend_from_slice(std::slice::from_raw_parts(
-                            data_ptr as *const f32,
-                            total,
-                        ));
-                    } else if bits == 16 {
-                        for &v in std::slice::from_raw_parts(data_ptr as *const i16, total) {
-                            g.push((v as f32) / 32768.0);
-                        }
-                    }
-                }
-                let _ = capture.ReleaseBuffer(frames);
-            }
-        }
-        let _ = client.Stop();
+fn classify_wasapi_init_error(msg: String) -> MicCaptureError {
+    if msg.starts_with("MMDeviceEnumerator unavailable") {
+        MicCaptureError::EnumeratorUnavailable(msg)
+    } else if msg.starts_with("GetDefaultAudioEndpoint failed") {
+        MicCaptureError::NoDefaultDevice(msg)
+    } else if msg.starts_with("IAudioClient activate failed") {
+        MicCaptureError::ActivateFailed(msg)
+    } else if msg.starts_with("GetMixFormat failed") {
+        MicCaptureError::FormatFailed(msg)
+    } else if msg.starts_with("IAudioClient initialize failed") {
+        MicCaptureError::InitializeFailed(msg)
+    } else if msg.starts_with("IAudioCaptureClient unavailable") {
+        MicCaptureError::CaptureServiceUnavailable(msg)
+    } else if msg.starts_with("IAudioClient start failed") {
+        MicCaptureError::StartFailed(msg)
+    } else {
+        MicCaptureError::ComInit(msg)
     }
 }
 
@@ -1543,14 +1401,14 @@ where
         Arc<Mutex<Vec<f32>>>,
         Arc<Mutex<u32>>,
         Arc<Mutex<u16>>,
-        mpsc::SyncSender<Result<(), MicCaptureError>>,
+        mpsc::SyncSender<Result<(), String>>,
     ) -> std::thread::JoinHandle<()>,
 {
     let stop = Arc::new(AtomicBool::new(false));
     let samples = Arc::new(Mutex::new(Vec::new()));
     let rate = Arc::new(Mutex::new(48_000u32));
     let channels = Arc::new(Mutex::new(1u16));
-    let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), MicCaptureError>>(1);
+    let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
 
     let join = spawn_worker(
         Arc::clone(&stop),
@@ -1571,7 +1429,7 @@ where
         Ok(Err(err)) => {
             stop.store(true, Ordering::Release);
             let _ = join.join();
-            Err(err)
+            Err(classify_wasapi_init_error(err))
         }
         Err(mpsc::RecvTimeoutError::Timeout) => {
             stop.store(true, Ordering::Release);
@@ -1590,7 +1448,14 @@ fn start_mic_capture() -> Result<MicCaptureState, MicCaptureError> {
         MIC_INIT_TIMEOUT,
         |stop, samples, rate, channels, ready_tx| {
             std::thread::spawn(move || {
-                capture_mic_wasapi_worker(stop, samples, rate, channels, ready_tx);
+                crate::meeting_audio::capture_wasapi_stream(
+                    false,
+                    stop,
+                    samples,
+                    rate,
+                    channels,
+                    Some(ready_tx),
+                );
             })
         },
     )
@@ -2931,7 +2796,10 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(submit_quick_capture_text(&dir, "   ", None).unwrap(), None);
+        assert_eq!(
+            submit_quick_capture_with_snapshots(&dir, "   ", &[], None).unwrap(),
+            None
+        );
 
         let (tx, rx) = std::sync::mpsc::channel::<RpcEvent>();
         let sender: EventSender = Arc::new(move |ev| {
@@ -2983,7 +2851,12 @@ mod tests {
             "textOnSave": "#ffffff",
             "hint": "#8899aa"
         });
-        save_qc_theme_cache(&dir, &snapshot).unwrap();
+        let cache_path = dir.join(QC_THEME_CACHE_FILE);
+        syki_core::storage::atomic::write_atomic_bytes(
+            &cache_path,
+            &serde_json::to_vec(&snapshot).unwrap(),
+        )
+        .unwrap();
 
         let loaded = load_qc_theme(&dir);
         assert!(!loaded.is_dark);
@@ -3001,13 +2874,24 @@ mod tests {
             "bg": "not-a-hex",
             "text": "#123456"
         });
-        save_qc_theme_cache(&dir, &partial_invalid).unwrap();
+        syki_core::storage::atomic::write_atomic_bytes(
+            &cache_path,
+            &serde_json::to_vec(&partial_invalid).unwrap(),
+        )
+        .unwrap();
         let partial = load_qc_theme(&dir);
         assert_eq!(partial.bg, 0x0019_1A18);
         assert_eq!(partial.text, parse_hex_bgr("#123456").unwrap());
 
-        // Non-object payload is rejected
-        assert!(save_qc_theme_cache(&dir, &serde_json::json!("bad")).is_err());
+        // Non-object payload falls back cleanly to default theme without panicking
+        syki_core::storage::atomic::write_atomic_bytes(
+            &cache_path,
+            &serde_json::to_vec(&serde_json::json!("bad")).unwrap(),
+        )
+        .unwrap();
+        let fallback = load_qc_theme(&dir);
+        assert!(fallback.is_dark);
+        assert_eq!(fallback.bg, 0x0019_1A18);
 
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -3736,14 +3620,13 @@ mod tests {
         ok_state.stop.store(true, Ordering::Release);
         ok_state.join.unwrap().join().unwrap();
 
-        // 2. Worker reports typed WASAPI error -> returns Err without active state
+        // 2. Worker reports WASAPI error -> classified as typed Err without active state
         let err = start_mic_capture_with_spawner(
             Duration::from_millis(200),
             |_stop, _samples, _rate, _ch, ready_tx| {
                 std::thread::spawn(move || {
-                    let _ = ready_tx.send(Err(MicCaptureError::NoDefaultDevice(
-                        "E_NOTFOUND".to_string(),
-                    )));
+                    let _ = ready_tx
+                        .send(Err("GetDefaultAudioEndpoint failed: E_NOTFOUND".to_string()));
                 })
             },
         )
@@ -3751,7 +3634,9 @@ mod tests {
         .expect("expected device error");
         assert_eq!(
             err,
-            MicCaptureError::NoDefaultDevice("E_NOTFOUND".to_string())
+            MicCaptureError::NoDefaultDevice(
+                "GetDefaultAudioEndpoint failed: E_NOTFOUND".to_string()
+            )
         );
 
         // 3. Worker drops sender without signalling -> WorkerExitedEarly

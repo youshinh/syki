@@ -107,47 +107,126 @@ pub enum RpcLane {
     Blocking,
 }
 
-/// Deterministically classifies an RPC method name into [`RpcLane::Blocking`] or [`RpcLane::Fast`].
+/// Explicit allowlist of lightweight interactive, startup, status, cancellation,
+/// and async-spawning RPC methods routed to [`RpcLane::Fast`].
+///
+/// Any method not listed here (including heavy/blocking RPCs and future
+/// unclassified methods) defaults to [`RpcLane::Blocking`] so it cannot starve
+/// the 4-thread fast worker pool.
+const FAST_RPC_METHODS: &[&str] = &[
+    // App metadata, startup, config, session, and workspace state (19)
+    "getAppVersion",
+    "getAppInfo",
+    "getPlatformCapabilities",
+    "uiReady",
+    "getConfig",
+    "saveConfig",
+    "getSession",
+    "saveSessionDelta",
+    "saveSessionDeltaSync",
+    "getStartupFile",
+    "getScrapDir",
+    "appendEditLedger",
+    "getNerveState",
+    "saveNerveState",
+    "saveQcThemeCache",
+    "fileTypesStatus",
+    "getPolicyAuditLog",
+    "getAvailableSkillsJSON",
+    "getSkillInstruction",
+    // Interactive file, note, drawing read, media handoff, and IME operations (12)
+    "readFileByPath",
+    "saveFile",
+    "saveFileChecked",
+    "saveFileCheckedAsync",
+    "createNoteInFolder",
+    "resolveDroppedFile",
+    "resolveDroppedFilePaths",
+    "watchActiveFile",
+    "unwatchActiveFile",
+    "loadImageDrawing",
+    "setIMEMode",
+    "processDroppedMedia",
+    // Window, tray, shortcut, and print preview teardown operations (13)
+    "trimMemory",
+    "minimizeWindow",
+    "toggleMaximize",
+    "toggleFullscreen",
+    "closeWindow",
+    "forceQuit",
+    "openQuickCapture",
+    "updateGlobalShortcut",
+    "updateQuickCaptureShortcut",
+    "isSendToShortcutInstalled",
+    "installSendToShortcut",
+    "uninstallSendToShortcut",
+    "printPreviewClose",
+    // Interactive PTY operations (9)
+    "ptyAvailablePresets",
+    "ptyList",
+    "ptyWrite",
+    "ptyResize",
+    "ptyRename",
+    "ptyClose",
+    "ptyHistory",
+    "ptyDetectGate",
+    "ptySuggestDirs",
+    // Policy approvals and developer mode toggles (4)
+    "approvePlugin",
+    "setPluginDevMode",
+    "approveProgram",
+    "approvePty",
+    // Non-blocking async-spawning RPCs, status queries, and cancellations (38)
+    "retypeWithImeAsync",
+    "runCommandFilterAsync",
+    "cancelCommandFilter",
+    "getPiiModelStatus",
+    "installPiiFilterAsync",
+    "cancelPiiFilterInstall",
+    "cancelSemanticUpdate",
+    "queryLLMAsync",
+    "queryDecisionAsync",
+    "cancelLLMRequest",
+    "runProgramAsync",
+    "autocompleteAsync",
+    "getGhostStatus",
+    "installGhostAsync",
+    "cancelGhostInstall",
+    "getLiteStatus",
+    "installLiteAsync",
+    "cancelLiteInstall",
+    "getDecisionStatus",
+    "installDecisionAsync",
+    "cancelDecisionInstall",
+    "queryVisionAsync",
+    "generateImageAsync",
+    "generateCliCommandAsync",
+    "getSpeechStatus",
+    "prefetchSpeechModel",
+    "installSpeechPartAsync",
+    "cancelSpeechInstall",
+    "validateWhisperModelFile",
+    "transcribeAudioAsync",
+    "retryVoiceCacheAsync",
+    "listVoiceCaches",
+    "keepVoiceCache",
+    "discardVoiceCache",
+    "meetingRecordingSupported",
+    "checkMeetingAudioAsync",
+    "stopMeetingRecordingAsync",
+    "splitMeetingRecordingAsync",
+];
+
+/// Deterministically classifies an RPC method name into [`RpcLane::Fast`] or [`RpcLane::Blocking`].
+///
+/// Only methods explicitly present in [`FAST_RPC_METHODS`] route to [`RpcLane::Fast`];
+/// all other methods (including heavy RPCs and unknown future methods) default to
+/// [`RpcLane::Blocking`].
 pub fn classify_rpc_lane(method: &str) -> RpcLane {
-    match method {
-        // Unbounded modal dialogs (7)
-        "openFile"
-        | "openFolder"
-        | "saveFileAs"
-        | "exportPlainTextAs"
-        | "printPickPdfPath"
-        | "ptyPickFolder"
-        | "pickFilePath"
-        // Blocking network, subprocess, compute, and long CDP calls (11)
-        | "detectLLMProvider"
-        | "fetchModels"
-        | "checkAppUpdate"
-        | "runCommandFilter"
-        | "extractPiiSpans"
-        | "semanticUpdate"
-        | "searchScrapsSemantic"
-        | "transcribeVoiceCache"
-        | "printPreview"
-        | "printSavePdf"
-        | "printSystem"
-        // Blocking terminal startup, Git worktree, recursive folder scan, shell open/reveal, and asset writes (11)
-        | "ptyStart"
-        | "ptyStartWithOptions"
-        | "ptyLaunchElevated"
-        | "ptyPrepareWorktree"
-        | "scanFolderFiles"
-        | "saveAsset"
-        | "importAssetFile"
-        | "openPath"
-        | "openExternal"
-        | "revealPath"
-        | "showInFileExplorer"
-        // Disk-heavy scrap search, semantic index status fallback, and plugin directory hashing (4)
-        | "searchScraps"
-        | "scrapFilterOptions"
-        | "semanticStatus"
-        | "evaluatePluginLoad" => RpcLane::Blocking,
-        _ => RpcLane::Fast,
+    if FAST_RPC_METHODS.contains(&method) {
+        RpcLane::Fast
+    } else {
+        RpcLane::Blocking
     }
 }
 
@@ -734,6 +813,102 @@ impl CoreState {
             .evaluate_rpc_plugin_run(plugin_id, command_id, expose_rpc)
     }
 
+    fn write_note_and_invalidate(
+        &self,
+        req_id: &str,
+        path: &Path,
+        content: &str,
+        encoding: &str,
+        err_prefix: &str,
+        coded_err: bool,
+    ) -> RpcResponse {
+        match NoteFileStore::write_atomic(path, content, encoding) {
+            Ok(_) => {
+                self.set_active_note_dir_from_file(path);
+                syki_core::search::invalidate_search_cache(&self.config_store.scrap_dir());
+                invalidate_search_cache_for_path(path);
+                invalidate_semantic_freshness_cache(&self.config_store.scrap_dir());
+                invalidate_semantic_freshness_cache_for_path(path);
+                RpcResponse::ok(req_id, save_result_json(path, content, false))
+            }
+            Err(e) => {
+                let msg = format_save_error_for_path(err_prefix, &e, path);
+                if coded_err {
+                    let raw_msg = format!("{err_prefix}: {e}");
+                    rpc_err_coded(
+                        req_id,
+                        classify_file_io_error(&raw_msg, "FILE_SAVE_FAILED"),
+                        msg,
+                    )
+                } else {
+                    RpcResponse::err(req_id, msg)
+                }
+            }
+        }
+    }
+
+    fn render_pdf_via_cdp(&self, opts_val: Value, method_name: &str) -> Result<Vec<u8>, String> {
+        let settings: printing::PrintSettings = match opts_val {
+            Value::String(s) => serde_json::from_str(&s).unwrap_or_default(),
+            other => serde_json::from_value(other).unwrap_or_default(),
+        };
+        let cdp_params = settings.cdp_params()?;
+        let handle = self.host_handle.lock().expect("host_handle mutex").clone();
+        let Some(h) = handle else {
+            return Err(format!("{method_name} requires active WebView2 host"));
+        };
+        h.call_devtools_protocol("Page.printToPDF", &cdp_params.to_string())
+            .and_then(|raw| printing::decode_pdf_result(&raw))
+    }
+
+    fn check_pty_open_policy(&self) -> Result<(), String> {
+        let decision = self
+            .policy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .evaluate_pty_open();
+        if decision.verdict != PolicyVerdict::Allow {
+            return Err(format!(
+                "PTY denied by policy ({:?}): {}",
+                decision.verdict, decision.reason
+            ));
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_pty_session(
+        &self,
+        req_id: &str,
+        explicit_id: &str,
+        preset: &str,
+        dir: &str,
+        label: &str,
+        cols: u16,
+        rows: u16,
+    ) -> RpcResponse {
+        if let Err(e) = self.check_pty_open_policy() {
+            return RpcResponse::err(req_id, e);
+        }
+        let sender = self
+            .event_sender
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        match self.pty_mgr.start_session_with_size(
+            explicit_id,
+            preset,
+            dir,
+            label,
+            cols,
+            rows,
+            sender,
+        ) {
+            Ok(info) => RpcResponse::ok(req_id, json!(info.to_string())),
+            Err(e) => RpcResponse::err(req_id, e),
+        }
+    }
+
     pub fn ui_locale(&self) -> crate::ui_locale::UiLocale {
         crate::ui_locale::UiLocale::load_from_data_dir(&self.env.data_dir)
     }
@@ -824,7 +999,15 @@ impl CoreState {
                     Value::String(s) => s,
                     other => serde_json::to_string(&other).unwrap_or_else(|_| "{}".to_string()),
                 };
-                match self.session_store.save_delta_raw(&raw) {
+                let durability = if req.method == "saveSessionDeltaSync" {
+                    syki_core::storage::SessionSaveDurability::FullSync
+                } else {
+                    syki_core::storage::SessionSaveDurability::Autosave
+                };
+                match self
+                    .session_store
+                    .save_delta_raw_with_durability(&raw, durability)
+                {
                     Ok(()) => RpcResponse::ok(&req.id, json!(true)),
                     Err(e) => rpc_err_coded(
                         &req.id,
@@ -952,25 +1135,14 @@ impl CoreState {
                 if let Err(e) = dialogs::validate_local_path(p) {
                     return RpcResponse::err(&req.id, e);
                 }
-                match NoteFileStore::write_atomic(p, &content, &encoding) {
-                    Ok(_) => {
-                        self.set_active_note_dir_from_file(p);
-                        syki_core::search::invalidate_search_cache(&self.config_store.scrap_dir());
-                        invalidate_search_cache_for_path(p);
-                        invalidate_semantic_freshness_cache(&self.config_store.scrap_dir());
-                        invalidate_semantic_freshness_cache_for_path(p);
-                        RpcResponse::ok(&req.id, save_result_json(p, &content, false))
-                    }
-                    Err(e) => {
-                        let raw_msg = format!("saveFile failed: {e}");
-                        let msg = format_save_error_for_path("saveFile failed", &e, p);
-                        rpc_err_coded(
-                            &req.id,
-                            classify_file_io_error(&raw_msg, "FILE_SAVE_FAILED"),
-                            msg,
-                        )
-                    }
-                }
+                self.write_note_and_invalidate(
+                    &req.id,
+                    p,
+                    &content,
+                    &encoding,
+                    "saveFile failed",
+                    true,
+                )
             }
 
             "appendEditLedger" => {
@@ -1170,25 +1342,14 @@ impl CoreState {
                         }
                     }
                 }
-                match NoteFileStore::write_atomic(p, &content, &encoding) {
-                    Ok(_) => {
-                        self.set_active_note_dir_from_file(p);
-                        syki_core::search::invalidate_search_cache(&self.config_store.scrap_dir());
-                        invalidate_search_cache_for_path(p);
-                        invalidate_semantic_freshness_cache(&self.config_store.scrap_dir());
-                        invalidate_semantic_freshness_cache_for_path(p);
-                        RpcResponse::ok(&req.id, save_result_json(p, &content, false))
-                    }
-                    Err(e) => {
-                        let raw_msg = format!("saveFileChecked write failed: {e}");
-                        let msg = format_save_error_for_path("saveFileChecked write failed", &e, p);
-                        rpc_err_coded(
-                            &req.id,
-                            classify_file_io_error(&raw_msg, "FILE_SAVE_FAILED"),
-                            msg,
-                        )
-                    }
-                }
+                self.write_note_and_invalidate(
+                    &req.id,
+                    p,
+                    &content,
+                    &encoding,
+                    "saveFileChecked write failed",
+                    true,
+                )
             }
 
             "saveFileAs" => {
@@ -1202,29 +1363,14 @@ impl CoreState {
                     dialogs::SaveFileKind::Markdown,
                     self.ui_locale(),
                 ) {
-                    Ok(Some(path)) => match NoteFileStore::write_atomic(&path, &content, &encoding)
-                    {
-                        Ok(_) => {
-                            self.set_active_note_dir_from_file(&path);
-                            syki_core::search::invalidate_search_cache(
-                                &self.config_store.scrap_dir(),
-                            );
-                            invalidate_search_cache_for_path(&path);
-                            invalidate_semantic_freshness_cache(&self.config_store.scrap_dir());
-                            invalidate_semantic_freshness_cache_for_path(&path);
-                            RpcResponse::ok(&req.id, save_result_json(&path, &content, false))
-                        }
-                        Err(e) => {
-                            let raw_msg = format!("saveFileAs write failed: {e}");
-                            let msg =
-                                format_save_error_for_path("saveFileAs write failed", &e, &path);
-                            rpc_err_coded(
-                                &req.id,
-                                classify_file_io_error(&raw_msg, "FILE_SAVE_FAILED"),
-                                msg,
-                            )
-                        }
-                    },
+                    Ok(Some(path)) => self.write_note_and_invalidate(
+                        &req.id,
+                        &path,
+                        &content,
+                        &encoding,
+                        "saveFileAs write failed",
+                        true,
+                    ),
                     Ok(None) => RpcResponse::ok(&req.id, Value::Null),
                     Err(e) => rpc_err_coded(&req.id, "FILE_DIALOG_FAILED", e),
                 }
@@ -1252,24 +1398,14 @@ impl CoreState {
                     );
                 }
                 let target_path = unique_note_path(&target_dir, &suggested_name);
-                match NoteFileStore::write_atomic(&target_path, &content, &encoding) {
-                    Ok(_) => {
-                        self.set_active_note_dir_from_file(&target_path);
-                        syki_core::search::invalidate_search_cache(&self.config_store.scrap_dir());
-                        invalidate_search_cache_for_path(&target_path);
-                        invalidate_semantic_freshness_cache(&self.config_store.scrap_dir());
-                        invalidate_semantic_freshness_cache_for_path(&target_path);
-                        RpcResponse::ok(&req.id, save_result_json(&target_path, &content, false))
-                    }
-                    Err(e) => RpcResponse::err(
-                        &req.id,
-                        format_save_error_for_path(
-                            "createNoteInFolder write failed",
-                            &e,
-                            &target_path,
-                        ),
-                    ),
-                }
+                self.write_note_and_invalidate(
+                    &req.id,
+                    &target_path,
+                    &content,
+                    &encoding,
+                    "createNoteInFolder write failed",
+                    false,
+                )
             }
 
             "exportPlainTextAs" => {
@@ -2027,22 +2163,7 @@ impl CoreState {
 
             "printPreview" => {
                 let opts_val = param_value(&req.params, 0, "options").unwrap_or_else(|| json!({}));
-                let settings: printing::PrintSettings = match opts_val {
-                    Value::String(s) => serde_json::from_str(&s).unwrap_or_default(),
-                    other => serde_json::from_value(other).unwrap_or_default(),
-                };
-                let cdp_params = match settings.cdp_params() {
-                    Ok(p) => p,
-                    Err(e) => return RpcResponse::err(&req.id, e),
-                };
-                let handle = self.host_handle.lock().expect("host_handle mutex").clone();
-                let Some(h) = handle else {
-                    return RpcResponse::err(&req.id, "printPreview requires active WebView2 host");
-                };
-                match h
-                    .call_devtools_protocol("Page.printToPDF", &cdp_params.to_string())
-                    .and_then(|raw| printing::decode_pdf_result(&raw))
-                {
+                match self.render_pdf_via_cdp(opts_val, "printPreview") {
                     Ok(pdf) => {
                         let (url, pages) = self.print_preview.set_pdf(pdf);
                         RpcResponse::ok(&req.id, json!({ "url": url, "pages": pages }))
@@ -2069,22 +2190,7 @@ impl CoreState {
                 if let Err(e) = dialogs::validate_local_path(Path::new(out_path.trim())) {
                     return RpcResponse::err(&req.id, e);
                 }
-                let settings: printing::PrintSettings = match opts_val {
-                    Value::String(s) => serde_json::from_str(&s).unwrap_or_default(),
-                    other => serde_json::from_value(other).unwrap_or_default(),
-                };
-                let cdp_params = match settings.cdp_params() {
-                    Ok(p) => p,
-                    Err(e) => return RpcResponse::err(&req.id, e),
-                };
-                let handle = self.host_handle.lock().expect("host_handle mutex").clone();
-                let Some(h) = handle else {
-                    return RpcResponse::err(&req.id, "printSavePdf requires active WebView2 host");
-                };
-                match h
-                    .call_devtools_protocol("Page.printToPDF", &cdp_params.to_string())
-                    .and_then(|raw| printing::decode_pdf_result(&raw))
-                {
+                match self.render_pdf_via_cdp(opts_val, "printSavePdf") {
                     Ok(pdf) => {
                         match syki_core::storage::atomic::write_atomic_bytes(
                             Path::new(out_path.trim()),
@@ -2671,75 +2777,20 @@ impl CoreState {
             }
             "ptyList" => RpcResponse::ok(&req.id, self.pty_mgr.list_sessions()),
             "ptyStart" => {
-                let decision = self
-                    .policy
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .evaluate_pty_open();
-                if decision.verdict != PolicyVerdict::Allow {
-                    return RpcResponse::err(
-                        &req.id,
-                        format!(
-                            "PTY denied by policy ({:?}): {}",
-                            decision.verdict, decision.reason
-                        ),
-                    );
-                }
                 let preset = param_str(&req.params, 0, "preset").unwrap_or_else(|| "cmd".into());
                 let dir = param_str(&req.params, 1, "dir").unwrap_or_default();
                 let cols = param_u64(&req.params, 2, "cols").unwrap_or(100) as u16;
                 let rows = param_u64(&req.params, 3, "rows").unwrap_or(30) as u16;
-                let sender = self
-                    .event_sender
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                match self
-                    .pty_mgr
-                    .start_session_with_size("", &preset, &dir, "", cols, rows, sender)
-                {
-                    Ok(info) => RpcResponse::ok(&req.id, json!(info.to_string())),
-                    Err(e) => RpcResponse::err(&req.id, e),
-                }
+                self.start_pty_session(&req.id, "", &preset, &dir, "", cols, rows)
             }
             "ptyStartWithOptions" => {
-                let decision = self
-                    .policy
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .evaluate_pty_open();
-                if decision.verdict != PolicyVerdict::Allow {
-                    return RpcResponse::err(
-                        &req.id,
-                        format!(
-                            "PTY denied by policy ({:?}): {}",
-                            decision.verdict, decision.reason
-                        ),
-                    );
-                }
                 let explicit_id = param_str(&req.params, 0, "explicitId").unwrap_or_default();
                 let preset = param_str(&req.params, 1, "preset").unwrap_or_else(|| "cmd".into());
                 let dir = param_str(&req.params, 2, "dir").unwrap_or_default();
                 let label = param_str(&req.params, 3, "label").unwrap_or_default();
                 let cols = param_u64(&req.params, 6, "cols").unwrap_or(100) as u16;
                 let rows = param_u64(&req.params, 7, "rows").unwrap_or(30) as u16;
-                let sender = self
-                    .event_sender
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                match self.pty_mgr.start_session_with_size(
-                    &explicit_id,
-                    &preset,
-                    &dir,
-                    &label,
-                    cols,
-                    rows,
-                    sender,
-                ) {
-                    Ok(info) => RpcResponse::ok(&req.id, json!(info.to_string())),
-                    Err(e) => RpcResponse::err(&req.id, e),
-                }
+                self.start_pty_session(&req.id, &explicit_id, &preset, &dir, &label, cols, rows)
             }
             "ptyWrite" => {
                 use base64::engine::general_purpose::STANDARD;
@@ -2796,19 +2847,8 @@ impl CoreState {
                 Err(e) => RpcResponse::err(&req.id, e),
             },
             "ptyPrepareWorktree" => {
-                let pty_decision = self
-                    .policy
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .evaluate_pty_open();
-                if pty_decision.verdict != PolicyVerdict::Allow {
-                    return RpcResponse::err(
-                        &req.id,
-                        format!(
-                            "PTY denied by policy ({:?}): {}",
-                            pty_decision.verdict, pty_decision.reason
-                        ),
-                    );
+                if let Err(e) = self.check_pty_open_policy() {
+                    return RpcResponse::err(&req.id, e);
                 }
                 let git_decision = self
                     .policy
@@ -5408,62 +5448,84 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    const KNOWN_BLOCKING_RPC_METHODS: &[&str] = &[
+        // Unbounded modal dialogs (7)
+        "openFile",
+        "openFolder",
+        "saveFileAs",
+        "exportPlainTextAs",
+        "printPickPdfPath",
+        "ptyPickFolder",
+        "pickFilePath",
+        // Blocking network, subprocess, compute, and long CDP calls (11)
+        "detectLLMProvider",
+        "fetchModels",
+        "checkAppUpdate",
+        "runCommandFilter",
+        "extractPiiSpans",
+        "semanticUpdate",
+        "searchScrapsSemantic",
+        "transcribeVoiceCache",
+        "printPreview",
+        "printSavePdf",
+        "printSystem",
+        // Blocking terminal startup, Git worktree, recursive folder scan, shell open/reveal, and asset writes (11)
+        "ptyStart",
+        "ptyStartWithOptions",
+        "ptyLaunchElevated",
+        "ptyPrepareWorktree",
+        "scanFolderFiles",
+        "saveAsset",
+        "importAssetFile",
+        "openPath",
+        "openExternal",
+        "revealPath",
+        "showInFileExplorer",
+        // Disk-heavy scrap search, semantic index status fallback, and plugin directory hashing (4)
+        "searchScraps",
+        "scrapFilterOptions",
+        "semanticStatus",
+        "evaluatePluginLoad",
+        // Newly reclassified heavy audio, disk-hashing, clipboard, drawing sync, and cleanup calls (11)
+        "startMeetingRecording",
+        "abortMeetingRecording",
+        "checkFilesDiskSig",
+        "copyPNGToClipboard",
+        "saveImageDrawing",
+        "removePiiFilter",
+        "removeGhost",
+        "removeDecision",
+        "removeDiagram",
+        "removeSpeechPart",
+        "discardAllVoiceCaches",
+    ];
+
     #[test]
     fn classify_rpc_lane_routes_blocking_and_fast_methods() {
-        let blocking_methods = [
-            // Unbounded modal dialogs (7)
-            "openFile",
-            "openFolder",
-            "saveFileAs",
-            "exportPlainTextAs",
-            "printPickPdfPath",
-            "ptyPickFolder",
-            "pickFilePath",
-            // Blocking network, subprocess, compute, and long CDP calls (11)
-            "detectLLMProvider",
-            "fetchModels",
-            "checkAppUpdate",
-            "runCommandFilter",
-            "extractPiiSpans",
-            "semanticUpdate",
-            "searchScrapsSemantic",
-            "transcribeVoiceCache",
-            "printPreview",
-            "printSavePdf",
-            "printSystem",
-            // Blocking terminal startup, Git worktree, recursive folder scan, shell open/reveal, and asset writes (11)
-            "ptyStart",
-            "ptyStartWithOptions",
-            "ptyLaunchElevated",
-            "ptyPrepareWorktree",
-            "scanFolderFiles",
-            "saveAsset",
-            "importAssetFile",
-            "openPath",
-            "openExternal",
-            "revealPath",
-            "showInFileExplorer",
-            // Disk-heavy scrap search, semantic index status fallback, and plugin directory hashing (4)
-            "searchScraps",
-            "scrapFilterOptions",
-            "semanticStatus",
-            "evaluatePluginLoad",
-        ];
-        assert_eq!(blocking_methods.len(), 33);
-        for method in blocking_methods {
+        assert_eq!(KNOWN_BLOCKING_RPC_METHODS.len(), 44);
+        for method in KNOWN_BLOCKING_RPC_METHODS {
             assert_eq!(
                 classify_rpc_lane(method),
                 RpcLane::Blocking,
                 "expected {method} to classify as RpcLane::Blocking"
             );
         }
+        assert_eq!(
+            classify_rpc_lane("unknownFutureMethod"),
+            RpcLane::Blocking,
+            "expected unknownFutureMethod to default to RpcLane::Blocking"
+        );
+        assert_eq!(
+            classify_rpc_lane(""),
+            RpcLane::Blocking,
+            "expected empty method name to default to RpcLane::Blocking"
+        );
 
         let fast_methods = [
             "saveFileChecked",
             "saveFileCheckedAsync",
             "saveFile",
             "readFileByPath",
-            "checkFilesDiskSig",
             "ptyWrite",
             "ptyResize",
             "ptyClose",
@@ -5478,13 +5540,36 @@ mod tests {
             "getScrapDir",
             "cancelCommandFilter",
             "cancelLLMRequest",
-            "unknownFutureMethod",
         ];
         for method in fast_methods {
             assert_eq!(
                 classify_rpc_lane(method),
                 RpcLane::Fast,
                 "expected {method} to classify as RpcLane::Fast"
+            );
+        }
+    }
+
+    #[test]
+    fn fast_rpc_allowlist_is_distinct_and_excludes_all_blocking_methods() {
+        let mut seen = std::collections::HashSet::with_capacity(FAST_RPC_METHODS.len());
+        for &method in FAST_RPC_METHODS {
+            assert!(
+                seen.insert(method),
+                "duplicate method in FAST_RPC_METHODS allowlist: {method}"
+            );
+            assert_eq!(
+                classify_rpc_lane(method),
+                RpcLane::Fast,
+                "expected allowlisted method {method} to classify as RpcLane::Fast"
+            );
+        }
+
+        assert_eq!(KNOWN_BLOCKING_RPC_METHODS.len(), 44);
+        for &blocking in KNOWN_BLOCKING_RPC_METHODS {
+            assert!(
+                !seen.contains(blocking),
+                "blocking method {blocking} must not appear in FAST_RPC_METHODS allowlist"
             );
         }
     }

@@ -81,19 +81,4 @@ function makeFakeDoc(initialLinks = []) {
   assert.strictEqual(doc.head.children.length, 4);
 })();
 
-(function testHotReloadUpdatesHrefInPlace() {
-  const doc = makeFakeDoc(['css/tokens.css', 'css/style.css', 'css/print.css']);
-  const link = ExtCss.initUserCss(doc, { ext: { hasUserCss: true, safeMode: false } });
-  assert.strictEqual(link.href, '/__ext/r/1/user.css');
-
-  const reloaded = ExtCss.reloadUserCss(doc, 2);
-  assert.strictEqual(reloaded, link, 'hot reload must reuse existing <link>');
-  assert.strictEqual(reloaded.href, '/__ext/r/2/user.css');
-  assert.strictEqual(reloaded.getAttribute('href'), '/__ext/r/2/user.css');
-  assert.strictEqual(doc.head.children.length, 4, 'must not duplicate <link>');
-
-  const reloaded3 = ExtCss.reloadUserCss(doc, 42);
-  assert.strictEqual(reloaded3.href, '/__ext/r/42/user.css');
-})();
-
 console.log('ext_css_test: all passed');

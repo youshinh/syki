@@ -10,13 +10,11 @@
   'use strict';
 
   const M_MAX = 64;
-  const K_MAX = 3;
   const MAX_INJECT_TOKENS = 30;
   const SCORE_CAP = 3000;
   const INIT_SCORE_LEARNED = 500;
   const INIT_SCORE_PRESET = 2000;
   const EPSILON_SHADOW_DROP = 0.10;
-  const PRUNE_UNUSED_DAYS = 30;
   const MAX_HINT_CHARS = 30;
 
   const VALID_KINDS = new Set(['N', '!']);
@@ -404,55 +402,8 @@
     return parts.join('\n\n');
   }
 
-  function pruneAndDecay(nerves, metaInput, options) {
-    const o = options || {};
-    const nowMs = (o.now ? new Date(o.now) : new Date()).getTime();
-    const applyDecay = !!o.weeklyDecay;
-    const maxNerves = typeof o.mMax === 'number' ? o.mMax : M_MAX;
-    const unusedCutoffMs = PRUNE_UNUSED_DAYS * 24 * 60 * 60 * 1000;
-    const meta = parseMeta(metaInput);
-
-    let surviving = [];
-    const prunedIds = [];
-
-    for (let i = 0; i < nerves.length; i++) {
-      const n = Object.assign({}, nerves[i]);
-      if (!n.isPreset && applyDecay) {
-        n.score_internal = Math.floor(n.score_internal * 0.9);
-        n.score = Math.floor(n.score_internal / 100);
-      }
-      const lastFiredMs = n.last_fired_at ? Date.parse(n.last_fired_at) : NaN;
-      const isStale = !n.isPreset && Number.isFinite(lastFiredMs) && nowMs - lastFiredMs > unusedCutoffMs;
-      if (!n.isPreset && (n.score_internal <= 0 || isStale)) {
-        prunedIds.push(n.id);
-        delete meta.nerves[n.id];
-      } else {
-        if (meta.nerves[n.id]) {
-          meta.nerves[n.id].score_internal = n.score_internal;
-        }
-        surviving.push(n);
-      }
-    }
-
-    if (surviving.length > maxNerves) {
-      const presets = surviving.filter((n) => n.isPreset);
-      const learned = surviving.filter((n) => !n.isPreset).sort(compareNerves);
-      const keepCount = Math.max(0, maxNerves - presets.length);
-      const keptLearned = learned.slice(0, keepCount);
-      const evicted = learned.slice(keepCount);
-      for (let i = 0; i < evicted.length; i++) {
-        prunedIds.push(evicted[i].id);
-        delete meta.nerves[evicted[i].id];
-      }
-      surviving = presets.concat(keptLearned);
-    }
-
-    return { nerves: surviving, meta, prunedIds };
-  }
-
   const api = {
     M_MAX,
-    K_MAX,
     MAX_INJECT_TOKENS,
     SCORE_CAP,
     INIT_SCORE_LEARNED,
@@ -471,7 +422,6 @@
     buildInjectionBlock,
     routeAndSelect,
     injectBeforeUserQuery,
-    pruneAndDecay,
   };
 
   if (typeof module !== 'undefined' && module.exports) {

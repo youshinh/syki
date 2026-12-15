@@ -190,36 +190,6 @@
     return null;
   }
 
-  function rewriteFlowDirection(mermaidSrc, direction) {
-    const dir = normalizeFlowDirection(direction);
-    if (dir === 'auto') return String(mermaidSrc || '');
-    const text = String(mermaidSrc || '').replace(/\r\n?/g, '\n');
-    const lines = text.split('\n');
-    let inFrontmatter = false;
-    for (let i = 0; i < lines.length; i++) {
-      const tr = lines[i].trim();
-      if (!tr) continue;
-      if (i === 0 && tr === '---') {
-        inFrontmatter = true;
-        continue;
-      }
-      if (inFrontmatter) {
-        if (tr === '---') inFrontmatter = false;
-        continue;
-      }
-      if (tr.startsWith('%%')) continue;
-      if (/^(flowchart|graph)(\s+(?:TB|TD|BT|RL|LR))?\b/i.test(tr)) {
-        lines[i] = lines[i].replace(
-          /^([ \t]*)(flowchart|graph)(?:[ \t]+(?:TB|TD|BT|RL|LR))?/i,
-          '$1$2 ' + dir
-        );
-        return lines.join('\n');
-      }
-      break;
-    }
-    return text;
-  }
-
   const api = {
     SYKI_DIAGRAM_PROVIDER,
     SYKI_DIAGRAM_BASE_URL,
@@ -235,8 +205,7 @@
     buildExecutionPlan,
     stripDslFences,
     compileOutput,
-    detectFlowDirection,
-    rewriteFlowDirection
+    detectFlowDirection
   };
 
   global.SykiDiagram = api;
