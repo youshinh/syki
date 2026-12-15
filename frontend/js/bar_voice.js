@@ -246,7 +246,7 @@
       recorder.start();
 
       // the pause detector
-      const Ctx = deps.AudioContext || win.AudioContext || win.webkitAudioContext;
+      const Ctx = deps.AudioContext || win.AudioContext;
       const silenceSec = Number(config().voice && config().voice.barSilenceSec);
       a.listen = createListenState({ silenceSec: silenceSec > 0 ? silenceSec : SILENCE_SEC, rmsThreshold: h.RMS_THRESHOLD });
       if (Ctx) {
