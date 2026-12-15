@@ -17,8 +17,10 @@ vm.runInContext(i18nSrc + '; this.I18N = I18N;', i18nCtx);
 const I18N = i18nCtx.I18N;
 
 const GoText = require('./go_text.js');
+const IntentRouter = require('./intent_router.js');
 const ModelRouter = require('./model_router.js');
 const PiiMasker = require('./pii_masker.js');
+const SecretStrip = require('./secret_strip.js');
 
 // Verify app.js contains the fail-closed structured error plumbing and does not drop error objects
 assert.ok(appSrc.includes('function showPiiFailClosedNotice('), 'app.js defines showPiiFailClosedNotice');
@@ -69,6 +71,8 @@ const fnShowNotice = extractFunctionSource(appSrc, 'function showPiiFailClosedNo
 const fnPrepare = extractFunctionSource(appSrc, 'async function preparePromptWithPiiMaskAsync(');
 const fnGetLocalCaps = extractFunctionSource(appSrc, 'async function getLocalAiCapabilitiesAsync(');
 const fnResolveRouted = extractFunctionSource(appSrc, 'async function resolveRoutedTextModelAsync(');
+const fnResolveEffectiveDecision = extractFunctionSource(appSrc, 'function resolveEffectiveDecisionConfig(');
+const fnQueryDecisionModel = extractFunctionSource(appSrc, 'async function queryDecisionModel(');
 const fnDispatch = extractFunctionSource(appSrc, 'function dispatchProtectedQueryLLM(');
 const fnTriggerAutocomplete = extractFunctionSource(appSrc, 'function triggerAutocompleteDebounced(');
 const fnOnAutocompleteResult = extractFunctionSource(appSrc, 'window.__onAutocompleteResult = function (');
@@ -826,6 +830,380 @@ async function runRoutedScenario(opts) {
     assert.strictEqual(res.queryLLMCalls.length, 1, 'local endpoint must dispatch directly');
     console.log('PASS: Routed local endpoint receives skip_local and bypasses PII masking');
   }
+
+  // --- Cloud decision model PII masking, fail-closed, confirmMode=ask, and local syki-decision routing ---
+  function createDecisionSandbox(opts) {
+    const o = opts || {};
+    const decisionCalls = [];
+    const extractCalls = [];
+    let maskTextCalls = 0;
+    let confirmModalCalls = 0;
+    let reqSeq = 0;
+
+    const storageMap = new Map();
+    const localStorage = {
+      getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+      setItem: (k, v) => { storageMap.set(k, String(v)); }
+    };
+    if (o.maskSettings) {
+      PiiMasker.saveMaskSettings(localStorage, o.maskSettings);
+    }
+
+    const wrappedPiiMasker = Object.assign({}, PiiMasker, {
+      maskText: (...args) => {
+        maskTextCalls += 1;
+        return PiiMasker.maskText(...args);
+      }
+    });
+
+    const t = (key, params) => {
+      let s = I18N.en[key] !== undefined ? I18N.en[key] : key;
+      if (params && typeof params === 'object') {
+        for (const k of Object.keys(params)) {
+          s = s.replace(new RegExp('\\{' + k + '\\}', 'g'), String(params[k]));
+        }
+      }
+      return s;
+    };
+
+    const pendingDecisionRequests = new Map();
+    const sandbox = {
+      URL,
+      Date,
+      Object,
+      RegExp,
+      Promise,
+      JSON,
+      String,
+      Boolean,
+      Array,
+      Math,
+      Number,
+      Error,
+      setTimeout,
+      clearTimeout,
+      console,
+      config: {
+        general: { language: 'en' },
+        action: o.actionCfg !== undefined ? o.actionCfg : {
+          enabled: true,
+          intentRouter: true,
+          baseUrl: 'https://openrouter.ai/api/v1',
+          model: 'gemini-decision-1',
+          apiKey: 'sk-or-test'
+        },
+        text: o.textCfg !== undefined ? o.textCfg : {
+          provider: 'openai',
+          baseUrl: 'https://api.openai.com/v1',
+          model: 'gpt-4o',
+          apiKey: 'sk-openai-test'
+        }
+      },
+      localAiCapsCache: null,
+      localAiCapsFetchedAt: 0,
+      LOCAL_AI_CAPS_TTL_MS: 30000,
+      pendingDecisionRequests,
+      genReqId: (p) => `${p}${++reqSeq}`,
+      t,
+      goErr: (e) => GoText.localizeError(e, 'en', t),
+      showMessage: () => {},
+      openSettings: () => {},
+      computePayloadFnv1a64: (txt) => 'hash:' + String(txt || '').length,
+      showPiiConfirmModalAsync: async () => {
+        confirmModalCalls += 1;
+        return { accepted: true };
+      }
+    };
+
+    sandbox.window = {
+      GoText,
+      ModelRouter,
+      PiiMasker: wrappedPiiMasker,
+      localStorage,
+      backend: {
+        getDecisionStatus: async () => ({ installed: Boolean(o.decisionInstalled), available: Boolean(o.decisionInstalled) }),
+        getLiteStatus: async () => ({ installed: Boolean(o.liteInstalled), available: Boolean(o.liteInstalled) }),
+        getPiiModelStatus: async () => ({ installed: Boolean(o.filterInstalled), available: Boolean(o.filterInstalled) }),
+        extractPiiSpans: (raw) => {
+          extractCalls.push(raw);
+          if (o.extractError) return Promise.reject(o.extractError);
+          return Promise.resolve([]);
+        },
+        queryDecisionAsync: (reqId, actionCfg, defaultCfg, input, choices, fallback, prompt, timeoutMs) => {
+          decisionCalls.push({ reqId, actionCfg, defaultCfg, input, choices, fallback, prompt, timeoutMs });
+          const settle = pendingDecisionRequests.get(reqId);
+          if (settle) {
+            pendingDecisionRequests.delete(reqId);
+            settle({
+              choiceId: o.mockChoiceId || String(fallback || ''),
+              reason: 'mock',
+              by: 'decision',
+              ok: true
+            });
+          }
+          return Promise.resolve();
+        }
+      }
+    };
+
+    vm.createContext(sandbox);
+    vm.runInContext(
+      [
+        fnIsCloudEndpoint,
+        fnFormatDestination,
+        fnBuildCategorySummary,
+        fnFormatCategoryCount,
+        fnFormatCategoryBreakdown,
+        fnGetActivePiiMaskConfig,
+        fnFormatStructured,
+        fnExtractL2,
+        fnShowNotice,
+        fnPrepare,
+        fnGetLocalCaps,
+        fnResolveEffectiveDecision,
+        fnQueryDecisionModel,
+        fnResolveRouted
+      ].join('\n\n') +
+      '\nthis.isCloudEndpoint = isCloudEndpoint;' +
+      '\nthis.resolveEffectiveDecisionConfig = resolveEffectiveDecisionConfig;' +
+      '\nthis.queryDecisionModel = queryDecisionModel;' +
+      '\nthis.resolveRoutedTextModelAsync = resolveRoutedTextModelAsync;',
+      sandbox
+    );
+
+    return {
+      sandbox,
+      decisionCalls,
+      extractCalls,
+      getMaskTextCalls: () => maskTextCalls,
+      getConfirmModalCalls: () => confirmModalCalls
+    };
+  }
+
+  const EMAIL_MARKER = 'alice.example@example.test';
+  const KEY_MARKER = 'sk-inerttest1234567890abcdef';
+  const INPUT_TEXT = `Contact ${EMAIL_MARKER} with key ${KEY_MARKER}`;
+  const INSTRUCTION = `Check account notes for ${EMAIL_MARKER} using ${KEY_MARKER}`;
+
+  // 6. resolveEffectiveDecisionConfig mirrors backend resolution & respects enabled: false
+  {
+    const ctx = createDecisionSandbox();
+    const { resolveEffectiveDecisionConfig, isCloudEndpoint } = ctx.sandbox;
+
+    // Cloud action config
+    const cloudAction = resolveEffectiveDecisionConfig(
+      { enabled: true, baseUrl: 'https://openrouter.ai/api/v1', model: 'gemini-decision-1' },
+      { provider: 'ollama', baseUrl: 'http://127.0.0.1:11434/v1', model: 'llama3' }
+    );
+    assert.strictEqual(isCloudEndpoint(cloudAction), true, 'enabled cloud action must classify as cloud');
+
+    // Disabled cloud action falls back to cloud text
+    const disabledFallbackCloud = resolveEffectiveDecisionConfig(
+      { enabled: false, baseUrl: 'https://openrouter.ai/api/v1', model: 'gemini-decision-1' },
+      { provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o' }
+    );
+    assert.strictEqual(disabledFallbackCloud.baseUrl, 'https://api.openai.com/v1');
+    assert.strictEqual(isCloudEndpoint(disabledFallbackCloud), true, 'disabled cloud action falling back to cloud text must classify as cloud');
+
+    // Disabled cloud action falls back to local text
+    const disabledFallbackLocal = resolveEffectiveDecisionConfig(
+      { enabled: false, baseUrl: 'https://openrouter.ai/api/v1', model: 'gemini-decision-1' },
+      { provider: 'ollama', baseUrl: 'http://127.0.0.1:11434/v1', model: 'llama3' }
+    );
+    assert.strictEqual(disabledFallbackLocal.provider, 'ollama');
+    assert.strictEqual(isCloudEndpoint(disabledFallbackLocal), false, 'disabled cloud action falling back to local ollama must classify as local');
+
+    // Empty action falls back to cloud text
+    const emptyFallbackCloud = resolveEffectiveDecisionConfig(
+      {},
+      { provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o' }
+    );
+    assert.strictEqual(isCloudEndpoint(emptyFallbackCloud), true, 'empty action falling back to cloud text must classify as cloud');
+
+    // Both empty -> null
+    assert.strictEqual(resolveEffectiveDecisionConfig({}, {}), null, 'unconfigured action and text must resolve to null');
+    assert.strictEqual(
+      resolveEffectiveDecisionConfig({ enabled: false, baseUrl: 'https://openrouter.ai/api/v1', model: 'gemini-decision-1' }, {}),
+      null,
+      'disabled action with empty text must resolve to null'
+    );
+    console.log('PASS: resolveEffectiveDecisionConfig handles cloud, fallback, disabled, and local configs');
+  }
+
+  // 7. IntentRouter.routeIntent masks email and API key markers before cloud queryDecisionAsync (auto mode)
+  {
+    const ctx = createDecisionSandbox({
+      actionCfg: { enabled: true, baseUrl: 'https://openrouter.ai/api/v1', model: 'gemini-decision-1', apiKey: 'sk-or-test' },
+      maskSettings: {
+        enabled: true,
+        confirmMode: 'auto',
+        groups: { key: true, contact: true, entities: false, id: true, fin: true, tech: true }
+      }
+    });
+    await IntentRouter.routeIntent({
+      input: INSTRUCTION,
+      uiState: { hasSelection: true, selectionPreview: INPUT_TEXT.slice(0, 60) },
+      enabled: true,
+      queryDecision: ctx.sandbox.queryDecisionModel,
+      stripSecrets: SecretStrip.stripURLSecrets
+    });
+    assert.strictEqual(ctx.decisionCalls.length, 1, 'auto mode should dispatch masked cloud decision request');
+    assert.ok(!ctx.decisionCalls[0].input.includes(EMAIL_MARKER), 'cloud decision input must mask email marker');
+    assert.ok(!ctx.decisionCalls[0].input.includes(KEY_MARKER), 'cloud decision input must mask API key marker');
+    console.log('PASS: Cloud config.action masks email & API key before queryDecisionAsync (auto mode)');
+  }
+
+  // 8. Empty/disabled config.action falling back to cloud config.text masks PII and fails closed on Layer 2 error
+  {
+    for (const actionCfg of [
+      {},
+      { enabled: false, baseUrl: 'https://openrouter.ai/api/v1', model: 'gemini-decision-1' }
+    ]) {
+      // Auto mode masks before fallback cloud config.text
+      const autoCtx = createDecisionSandbox({
+        actionCfg,
+        textCfg: { provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o', apiKey: 'sk-test' },
+        maskSettings: {
+          enabled: true,
+          confirmMode: 'auto',
+          groups: { key: true, contact: true, entities: false, id: true, fin: true, tech: true }
+        }
+      });
+      await IntentRouter.routeIntent({
+        input: INSTRUCTION,
+        uiState: { hasSelection: true, selectionPreview: INPUT_TEXT.slice(0, 60) },
+        enabled: true,
+        queryDecision: autoCtx.sandbox.queryDecisionModel,
+        stripSecrets: SecretStrip.stripURLSecrets
+      });
+      assert.strictEqual(autoCtx.decisionCalls.length, 1, 'fallback cloud config.text should dispatch masked request in auto mode');
+      assert.ok(!autoCtx.decisionCalls[0].input.includes(EMAIL_MARKER), 'fallback cloud text must mask email marker');
+      assert.ok(!autoCtx.decisionCalls[0].input.includes(KEY_MARKER), 'fallback cloud text must mask API key marker');
+
+      // Layer 2 extractPiiSpans error fails closed without calling queryDecisionAsync
+      const failCtx = createDecisionSandbox({
+        actionCfg,
+        textCfg: { provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o', apiKey: 'sk-test' },
+        maskSettings: {
+          enabled: true,
+          confirmMode: 'auto',
+          groups: { key: true, contact: true, entities: true, id: true, fin: true, tech: true }
+        },
+        extractError: new Error('Layer 2 PII model missing')
+      });
+      const res = await failCtx.sandbox.queryDecisionModel({
+        input: INSTRUCTION,
+        choices: [{ id: 'ask_ai', description: 'ask' }],
+        fallback: 'ask_ai',
+        prompt: 'route',
+        timeoutMs: 2500
+      });
+      assert.strictEqual(failCtx.decisionCalls.length, 0, 'fail-closed: fallback cloud text must NOT call queryDecisionAsync when Layer 2 rejects');
+      assert.deepStrictEqual(Object.assign({}, res), { choiceId: 'ask_ai', reason: 'pii_blocked', by: 'fallback', ok: false });
+    }
+    console.log('PASS: Empty/disabled config.action falling back to cloud config.text masks PII and fails closed');
+  }
+
+  // 9. confirmMode === 'ask' aborts cloud decision cleanly without showing modal or calling queryDecisionAsync
+  {
+    const ctx = createDecisionSandbox({
+      actionCfg: { enabled: true, baseUrl: 'https://openrouter.ai/api/v1', model: 'gemini-decision-1' },
+      maskSettings: {
+        enabled: true,
+        confirmMode: 'ask',
+        groups: { key: true, contact: true, entities: false, id: true, fin: true, tech: true }
+      }
+    });
+    const res = await ctx.sandbox.queryDecisionModel({
+      input: INSTRUCTION,
+      choices: [{ id: 'ask_ai', description: 'ask' }],
+      fallback: 'ask_ai',
+      prompt: 'route',
+      timeoutMs: 2500
+    });
+    assert.strictEqual(ctx.decisionCalls.length, 0, 'confirmMode=ask must not call queryDecisionAsync when PII is present');
+    assert.strictEqual(ctx.getConfirmModalCalls(), 0, 'background decision routing must not interrupt with confirm modal');
+    assert.deepStrictEqual(Object.assign({}, res), { choiceId: 'ask_ai', reason: 'pii_blocked', by: 'fallback', ok: false });
+    console.log('PASS: Cloud decision aborts cleanly when confirmMode=ask requires interactive confirmation');
+  }
+
+  // 10. Verification harness: resolveRoutedTextModelAsync stays on local syki-decision and IntentRouter fails closed on Layer 2 error
+  {
+    const ctx = createDecisionSandbox({
+      actionCfg: { enabled: true, baseUrl: 'https://openrouter.ai/api/v1', model: 'gemini-decision-1', apiKey: '' },
+      textCfg: { provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o', apiKey: 'sk-test' },
+      decisionInstalled: true,
+      liteInstalled: true,
+      filterInstalled: true,
+      maskSettings: {
+        enabled: true,
+        confirmMode: 'auto',
+        groups: { key: true, contact: true, entities: true, id: true, fin: true, tech: true }
+      },
+      extractError: new Error('Layer 2 PII extractor failed')
+    });
+
+    await ctx.sandbox.resolveRoutedTextModelAsync({
+      inputText: INPUT_TEXT,
+      instruction: INSTRUCTION,
+      opKind: 'ask',
+      promptPayload: INPUT_TEXT
+    });
+    // When decisionInstalled is true, resolveRoutedTextModelAsync must target local syki-decision://local, never OpenRouter cloud
+    assert.strictEqual(ctx.decisionCalls.length, 1, 'resolveRoutedTextModelAsync should invoke local syki-decision');
+    const routedActionCfg = JSON.parse(ctx.decisionCalls[0].actionCfg);
+    assert.strictEqual(routedActionCfg.provider, 'syki-decision', 'resolveRoutedTextModelAsync must pass explicit local syki-decision provider');
+    assert.strictEqual(routedActionCfg.baseUrl, 'syki-decision://local', 'resolveRoutedTextModelAsync must pass explicit syki-decision://local baseUrl');
+    assert.strictEqual(ctx.extractCalls.length, 0, 'local syki-decision routing must bypass Layer 2 PII extraction');
+
+    // Now run IntentRouter.routeIntent against cloud config.action with Layer 2 rejecting
+    await IntentRouter.routeIntent({
+      input: INSTRUCTION,
+      uiState: { hasSelection: true, selectionPreview: INPUT_TEXT.slice(0, 60) },
+      enabled: true,
+      queryDecision: ctx.sandbox.queryDecisionModel,
+      stripSecrets: SecretStrip.stripURLSecrets
+    });
+
+    // Zero cloud queryDecisionAsync calls may contain EMAIL_MARKER or KEY_MARKER
+    const cloudLeakCalls = ctx.decisionCalls.filter((c) => {
+      const eff = ctx.sandbox.resolveEffectiveDecisionConfig(JSON.parse(c.actionCfg), JSON.parse(c.defaultCfg));
+      return eff && ctx.sandbox.isCloudEndpoint(eff) &&
+        (c.input.includes(EMAIL_MARKER) || c.input.includes(KEY_MARKER));
+    });
+    assert.strictEqual(cloudLeakCalls.length, 0, 'zero cloud queryDecisionAsync calls may contain raw EMAIL_MARKER or KEY_MARKER');
+    assert.strictEqual(ctx.decisionCalls.length, 1, 'IntentRouter cloud decision must fail closed without dispatching queryDecisionAsync');
+    console.log('PASS: resolveRoutedTextModelAsync stays local on syki-decision and IntentRouter fails closed on Layer 2 error');
+  }
+
+  // 11. Local syki-decision and localhost Ollama decision configs bypass PII masking with zero overhead
+  for (const localActionCfg of [
+    { enabled: true, provider: 'syki-decision', baseUrl: 'syki-decision://local', model: 'syki-decision-v2' },
+    { enabled: true, baseUrl: 'http://127.0.0.1:11434', model: 'qwen2.5:1.5b' }
+  ]) {
+    const ctx = createDecisionSandbox({
+      actionCfg: localActionCfg,
+      maskSettings: {
+        enabled: true,
+        confirmMode: 'ask',
+        groups: { key: true, contact: true, entities: true, id: true, fin: true, tech: true }
+      },
+      extractError: new Error('should not be called for local decision endpoint')
+    });
+    const res = await ctx.sandbox.queryDecisionModel({
+      input: INSTRUCTION,
+      choices: [{ id: 'ask_ai', description: 'ask' }],
+      fallback: 'ask_ai',
+      prompt: 'route',
+      timeoutMs: 2500
+    });
+    assert.strictEqual(res.ok, true, 'local decision endpoint should succeed without PII blocking');
+    assert.strictEqual(ctx.decisionCalls.length, 1, 'local decision endpoint should dispatch directly');
+    assert.strictEqual(ctx.extractCalls.length, 0, 'local decision endpoint must not invoke extractPiiSpans');
+    assert.strictEqual(ctx.getMaskTextCalls(), 0, 'local decision endpoint must not invoke PiiMasker.maskText');
+    assert.strictEqual(ctx.decisionCalls[0].input, INSTRUCTION, 'local decision input must remain unmasked');
+  }
+  console.log('PASS: Local syki-decision and localhost Ollama decision endpoints bypass PII masking');
 
   console.log('All pii_fail_closed tests passed.');
 })().catch((err) => {
