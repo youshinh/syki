@@ -18,10 +18,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Digest;
 
-use crate::ghost::{GHOST_RUNTIME_SHA256, GHOST_RUNTIME_SIZE, GHOST_RUNTIME_URL};
 use crate::llama_sidecar::{LlamaSidecar, SidecarConfig, CREATE_NO_WINDOW};
 use crate::llm::{is_cancelled, DecisionChoice, DecisionConfig, DecisionResult, LlmConfig};
-use crate::model_installer::{self, InstallState, VerifiedFileStep, VerifiedZipStep};
+use crate::model_installer::{
+    self, InstallState, LlamaRuntimeStep, VerifiedFileStep, LLAMA_RUNTIME_FILE,
+    LLAMA_RUNTIME_SHA256, LLAMA_RUNTIME_SIZE, LLAMA_RUNTIME_URL,
+};
 use crate::rpc_dispatch::EventSender;
 
 pub const DECISION_MODEL_ID: &str = "syki-decision-v2";
@@ -33,10 +35,10 @@ pub const DECISION_MODEL_SHA256: &str =
     "0c845aa47a43c0b50f471c1c1d6d132a755cacb73931e1a42b1c74a26647ba11";
 pub const DECISION_MODEL_SIZE: u64 = 171_840_224;
 
-pub const DECISION_RUNTIME_FILE: &str = "llama-server.exe";
-pub const DECISION_RUNTIME_URL: &str = GHOST_RUNTIME_URL;
-pub const DECISION_RUNTIME_SHA256: &str = GHOST_RUNTIME_SHA256;
-pub const DECISION_RUNTIME_SIZE: u64 = GHOST_RUNTIME_SIZE;
+pub const DECISION_RUNTIME_FILE: &str = LLAMA_RUNTIME_FILE;
+pub const DECISION_RUNTIME_URL: &str = LLAMA_RUNTIME_URL;
+pub const DECISION_RUNTIME_SHA256: &str = LLAMA_RUNTIME_SHA256;
+pub const DECISION_RUNTIME_SIZE: u64 = LLAMA_RUNTIME_SIZE;
 
 pub const DECISION_PRESET_BASE_URL: &str = "syki-decision://local";
 
@@ -910,38 +912,15 @@ pub fn install_decision_async(data_dir: PathBuf, req_id: String, sender: Option<
             let mut base_done = 0u64;
 
             if need_runtime {
-                if !ctx.run_verified_zip_step(
-                    "runtime",
-                    base_done,
-                    grand_total,
-                    "llama-server",
-                    &VerifiedZipStep {
-                        url: DECISION_RUNTIME_URL,
-                        expected_sha256: DECISION_RUNTIME_SHA256,
-                        expected_size: DECISION_RUNTIME_SIZE,
-                        user_agent: "syki-decision-installer/0.1",
-                        patterns: &["llama-server.exe", "*.dll", "LICENSE*"],
-                    },
-                    |d, _| {
-                        ctx.emit(
-                            "runtime",
-                            "progress",
-                            base_done + d,
-                            grand_total,
-                            "llama-server",
-                        )
-                    },
-                ) {
-                    return;
-                }
-                if !dir.join(DECISION_RUNTIME_FILE).is_file() {
-                    ctx.emit(
-                        "runtime",
-                        "error",
-                        base_done,
-                        grand_total,
-                        "llama-server.exe not found in runtime archive",
-                    );
+                if !ctx.run_llama_runtime_step(&LlamaRuntimeStep {
+                    done: base_done,
+                    total: grand_total,
+                    error_total: grand_total,
+                    use_stream_total: false,
+                    label: "llama-server",
+                    user_agent: "syki-decision-installer/0.1",
+                    error_prefix: "",
+                }) {
                     return;
                 }
                 base_done += DECISION_RUNTIME_SIZE;

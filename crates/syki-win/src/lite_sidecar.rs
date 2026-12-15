@@ -9,9 +9,8 @@ use std::sync::atomic::AtomicBool;
 
 use serde_json::{json, Value};
 
-use crate::ghost::{GHOST_RUNTIME_SHA256, GHOST_RUNTIME_SIZE, GHOST_RUNTIME_URL};
 use crate::llama_sidecar::{LlamaSidecar, SidecarConfig, CREATE_NO_WINDOW};
-use crate::model_installer::{self, InstallState, StepError, VerifiedZipStep};
+use crate::model_installer::{self, InstallState, LlamaRuntimeStep, LLAMA_RUNTIME_SIZE};
 use crate::rpc_dispatch::EventSender;
 
 pub const LITE_PRESET_BASE_URL: &str = "syki-lite://local";
@@ -446,44 +445,19 @@ pub fn install_lite_async(
         sender,
         models_dir,
         move |ctx| {
-            // 1. Ensure llama-server.exe exists (verified against pinned GHOST_RUNTIME_SHA256)
-            if resolve_lite_runtime_path(Some(&data_dir)).is_none() {
-                ctx.emit(
-                    "runtime",
-                    "progress",
-                    0,
-                    GHOST_RUNTIME_SIZE,
-                    "llama-server.exe",
-                );
-                match ctx.download_verified_zip(
-                    &VerifiedZipStep {
-                        url: GHOST_RUNTIME_URL,
-                        expected_sha256: GHOST_RUNTIME_SHA256,
-                        expected_size: GHOST_RUNTIME_SIZE,
-                        user_agent: "syki-lite-installer/1.0",
-                        patterns: &["llama-server.exe", "*.dll", "LICENSE*"],
-                    },
-                    |done, total| {
-                        let tot = if total > 0 { total } else { GHOST_RUNTIME_SIZE };
-                        ctx.emit("runtime", "progress", done, tot, "llama-server.exe");
-                    },
-                ) {
-                    Ok(()) => {}
-                    Err(StepError::Canceled) => {
-                        ctx.emit("runtime", "canceled", 0, GHOST_RUNTIME_SIZE, "");
-                        return;
-                    }
-                    Err(StepError::Failed(e)) => {
-                        ctx.emit(
-                            "runtime",
-                            "error",
-                            0,
-                            0,
-                            &format!("llama-server 取得失敗: {e}"),
-                        );
-                        return;
-                    }
-                }
+            // 1. Ensure llama-server.exe exists (verified against pinned LLAMA_RUNTIME_SHA256)
+            if resolve_lite_runtime_path(Some(&data_dir)).is_none()
+                && !ctx.run_llama_runtime_step(&LlamaRuntimeStep {
+                    done: 0,
+                    total: LLAMA_RUNTIME_SIZE,
+                    error_total: 0,
+                    use_stream_total: true,
+                    label: "llama-server.exe",
+                    user_agent: "syki-lite-installer/1.0",
+                    error_prefix: "llama-server 取得失敗: ",
+                })
+            {
+                return;
             }
 
             // 2. Download target GGUF if missing (verified against pinned SHA-256)
@@ -644,11 +618,11 @@ mod tests {
         let mut cursor = Cursor::new(corrupted_bytes.as_slice());
         let err = crate::verified_download::verify_and_extract_zip_from_reader(
             &mut cursor,
-            GHOST_RUNTIME_SHA256,
+            model_installer::LLAMA_RUNTIME_SHA256,
             corrupted_bytes.len() as u64,
             &cancel,
             &dir,
-            &["llama-server.exe", "*.dll", "LICENSE*"],
+            model_installer::LLAMA_RUNTIME_PATTERNS,
             |_, _| {},
         )
         .unwrap_err();
