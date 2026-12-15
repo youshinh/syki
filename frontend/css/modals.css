@@ -746,14 +746,35 @@ details.ai-override-box > summary > span:first-child {
   flex-shrink: 0;
 }
 
+.settings-section-header .settings-immediate-note {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .plugins-hub {
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
+.plugins-hub-error {
+  font-size: 12px;
+  line-height: 1.45;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--fail-line);
+  background: var(--fail-bg);
+  color: var(--fail-text);
+  word-break: break-word;
+}
+
+.plugins-hub-error.hidden {
+  display: none;
+}
+
 .plugins-empty-state {
   font-size: 12px;
+  line-height: 1.45;
   color: var(--text-muted);
   padding: 10px 12px;
   border: 1px dashed var(--border-color);
@@ -785,8 +806,40 @@ details.ai-override-box > summary > span:first-child {
   border-left: 3px solid var(--accent-label);
 }
 
+.plugin-card.is-dismissed {
+  border-left-color: var(--border-color);
+  opacity: 0.88;
+}
+
 .plugin-card.is-isolated {
   border-left: 3px solid var(--fail-line);
+}
+
+.plugin-card-feedback {
+  font-size: 11.5px;
+  line-height: 1.45;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background: var(--veil-05);
+  color: var(--text-soft);
+  word-break: break-word;
+}
+
+.plugin-card-feedback.hidden {
+  display: none;
+}
+
+.plugin-card-feedback.is-error {
+  background: var(--fail-bg);
+  border-color: var(--fail-line);
+  color: var(--fail-text);
+}
+
+.plugin-card-feedback.is-status {
+  background: var(--veil-06);
+  border-color: var(--border-color);
+  color: var(--text-muted);
 }
 
 .plugin-card-header {
