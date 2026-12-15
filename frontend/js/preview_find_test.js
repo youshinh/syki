@@ -268,29 +268,130 @@ function createMockDocument() {
   assert.strictEqual(code.childNodes[0].nodeType, 3);
 }
 
+// 1b. Cross-node inline formatting, block-boundary isolation, multi-segment activation, and cleanup.
+{
+  const doc = createMockDocument();
+  const root = doc.createElement('div');
+
+  const p1 = doc.createElement('p');
+  p1.appendChild(doc.createTextNode('Hello '));
+  const strong = doc.createElement('strong');
+  strong.appendChild(doc.createTextNode('bold'));
+  p1.appendChild(strong);
+  p1.appendChild(doc.createTextNode(' and '));
+  const em = doc.createElement('em');
+  em.appendChild(doc.createTextNode('italic'));
+  p1.appendChild(em);
+  p1.appendChild(doc.createTextNode(' world. Again: '));
+  const code = doc.createElement('code');
+  code.appendChild(doc.createTextNode('bold and'));
+  p1.appendChild(code);
+  p1.appendChild(doc.createTextNode(' italic!'));
+  root.appendChild(p1);
+
+  const p2 = doc.createElement('p');
+  p2.appendChild(doc.createTextNode('Second block'));
+  root.appendChild(p2);
+
+  const pBr = doc.createElement('p');
+  pBr.appendChild(doc.createTextNode('line1'));
+  pBr.appendChild(doc.createElement('br'));
+  pBr.appendChild(doc.createTextNode('line2'));
+  root.appendChild(pBr);
+
+  const mixed = doc.createElement('div');
+  mixed.appendChild(doc.createTextNode('alpha'));
+  const innerP = doc.createElement('p');
+  innerP.appendChild(doc.createTextNode('beta'));
+  mixed.appendChild(innerP);
+  mixed.appendChild(doc.createTextNode('gamma'));
+  root.appendChild(mixed);
+
+  const p1Original = p1.textContent;
+
+  // Cross-node query spanning <strong>, plain text, and <em> (plus a second match spanning <code> and plain text)
+  const crossMarks = Engine.highlightPreviewMatches(root, 'bold and italic', {
+    useRegex: false,
+    caseSensitive: false,
+    wholeWord: false,
+  });
+  assert.strictEqual(crossMarks.length, 2, 'returns 1 first-mark per logical cross-node match');
+  const allDomMarks = root.querySelectorAll('mark.preview-find-match');
+  assert.strictEqual(allDomMarks.length, 5, 'creates 3 segments for first match and 2 segments for second match');
+  const match0Segs = allDomMarks.filter((m) => m.getAttribute('data-match-index') === '0');
+  const match1Segs = allDomMarks.filter((m) => m.getAttribute('data-match-index') === '1');
+  assert.deepStrictEqual(match0Segs.map((m) => m.textContent), ['bold', ' and ', 'italic']);
+  assert.deepStrictEqual(match1Segs.map((m) => m.textContent), ['bold and', ' italic']);
+  assert.strictEqual(crossMarks[0], match0Segs[0], 'first returned mark is the leading segment of match 0');
+  assert.strictEqual(crossMarks[1], match1Segs[0], 'second returned mark is the leading segment of match 1');
+  assert.strictEqual(p1.textContent, p1Original, 'cross-node highlighting preserves paragraph text');
+
+  // Multi-segment activation toggles every segment of the active match
+  const active0 = Engine.setActivePreviewMatch(crossMarks, 0);
+  assert.strictEqual(active0, match0Segs[0]);
+  assert.ok(match0Segs.every((m) => m.classList.contains('active') && m.getAttribute('aria-current') === 'true'));
+  assert.ok(match1Segs.every((m) => !m.classList.contains('active') && m.getAttribute('aria-current') === null));
+
+  const active1 = Engine.setActivePreviewMatch(crossMarks, 1);
+  assert.strictEqual(active1, match1Segs[0]);
+  assert.ok(match0Segs.every((m) => !m.classList.contains('active') && m.getAttribute('aria-current') === null));
+  assert.ok(match1Segs.every((m) => m.classList.contains('active') && m.getAttribute('aria-current') === 'true'));
+
+  // Cleanup removes all segment marks and normalizes split text nodes
+  const removedCross = Engine.clearPreviewHighlights(root);
+  assert.strictEqual(removedCross, 5, 'clearPreviewHighlights removes all 5 cross-node mark segments');
+  assert.strictEqual(root.querySelectorAll('mark.preview-find-match').length, 0);
+  assert.strictEqual(p1.textContent, p1Original);
+  assert.strictEqual(strong.childNodes.length, 1);
+  assert.strictEqual(em.childNodes.length, 1);
+  assert.strictEqual(code.childNodes.length, 1);
+
+  // Block-boundary isolation: must NOT match across <p>/<p>, <br>, or nested block elements
+  assert.strictEqual(Engine.highlightPreviewMatches(root, 'italic!Second', {}).length, 0, 'does not match across <p> boundary');
+  assert.strictEqual(Engine.highlightPreviewMatches(root, 'line1line2', {}).length, 0, 'does not match across <br> boundary');
+  assert.strictEqual(Engine.highlightPreviewMatches(root, 'alphagamma', {}).length, 0, 'does not concatenate text split by a nested block element');
+}
+
 // 2. Static integration contracts across app.js, index.html, i18n.js, tokens.css, style.css, chrome.css
 {
   const repoRoot = path.resolve(__dirname, '..', '..');
   const appJs = fs.readFileSync(path.join(repoRoot, 'frontend', 'js', 'app.js'), 'utf8');
   const indexHtml = fs.readFileSync(path.join(repoRoot, 'frontend', 'index.html'), 'utf8');
+  const i18nJs = fs.readFileSync(path.join(repoRoot, 'frontend', 'js', 'i18n.js'), 'utf8');
   const chromeCss = fs.readFileSync(path.join(repoRoot, 'frontend', 'css', 'chrome.css'), 'utf8');
   const styleCss = fs.readFileSync(path.join(repoRoot, 'frontend', 'css', 'style.css'), 'utf8');
   const tokensCss = fs.readFileSync(path.join(repoRoot, 'frontend', 'css', 'tokens.css'), 'utf8');
 
   assert.ok(indexHtml.includes('id="find-scope-badge"'), 'index.html contains #find-scope-badge');
+  assert.ok(/id="preview-pane"[^>]*tabindex="-1"/.test(indexHtml), 'index.html adds tabindex="-1" to #preview-pane');
+  assert.ok(i18nJs.includes('findInvalidRegex:'), 'i18n.js defines findInvalidRegex');
   assert.ok(tokensCss.includes('--preview-find-match-bg:'), 'tokens.css defines --preview-find-match-bg');
   assert.ok(styleCss.includes('mark.preview-find-match.active'), 'style.css styles active preview find matches');
   assert.ok(chromeCss.includes('mark.preview-find-match.active'), 'chrome.css adds forced-colors support for preview find matches');
 
-  // Verify replaceOne and replaceAll trigger debouncedLivePreview when preview or side preview is active
+  // Verify replaceOne and replaceAll use getActivePaneTarget, expandReplacement, and refresh live preview
   const replaceOneMatch = appJs.match(/async function replaceOne\(\)[\s\S]*?\n  \}/);
   const replaceAllMatch = appJs.match(/async function replaceAll\(\)[\s\S]*?\n  \}/);
   assert.ok(replaceOneMatch, 'replaceOne is async');
   assert.ok(replaceAllMatch, 'replaceAll is async');
   assert.ok(replaceOneMatch[0].includes('await togglePreview()'), 'replaceOne exits preview mode');
   assert.ok(replaceAllMatch[0].includes('await togglePreview()'), 'replaceAll exits preview mode');
+  assert.ok(replaceOneMatch[0].includes('getActivePaneTarget()'), 'replaceOne uses getActivePaneTarget');
+  assert.ok(replaceAllMatch[0].includes('getActivePaneTarget()'), 'replaceAll uses getActivePaneTarget');
+  assert.ok(replaceOneMatch[0].includes('expandReplacement('), 'replaceOne expands regex replacement groups');
   assert.ok(replaceOneMatch[0].includes('debouncedLivePreview()'), 'replaceOne refreshes live preview');
   assert.ok(replaceAllMatch[0].includes('debouncedLivePreview()'), 'replaceAll refreshes live preview');
+
+  // Verify invalid regex tooltip helpers and closeFindBar preview focus restoration
+  const setErrMatch = appJs.match(/function setFindCountRegexError\([\s\S]*?\n  \}/);
+  assert.ok(setErrMatch && setErrMatch[0].includes("t('findInvalidRegex')") && setErrMatch[0].includes("setAttribute('title'") && setErrMatch[0].includes("setAttribute('aria-label'"), 'setFindCountRegexError sets localized title and aria-label');
+  const closeFindMatch = appJs.match(/function closeFindBar\(\)[\s\S]*?\n  \}/);
+  assert.ok(closeFindMatch && closeFindMatch[0].includes('clearFindCountError()'), 'closeFindBar clears error tooltip');
+  assert.ok(closeFindMatch && closeFindMatch[0].includes('previewPane.focus()'), 'closeFindBar restores focus to previewPane in preview mode');
+
+  // Verify selectTab refreshes preview find when Find bar is open
+  const selectTabMatch = appJs.match(/function selectTab\(tabId\)[\s\S]*?\n  \}/);
+  assert.ok(selectTabMatch && selectTabMatch[0].includes('activeTabId !== tabId || !isPreviewFindActive()'), 'selectTab guards async preview find refresh');
 
   // Verify openGotoLineModal exits preview mode
   const gotoMatch = appJs.match(/async function openGotoLineModal\(\)[\s\S]*?\n  \}/);
@@ -305,4 +406,237 @@ function createMockDocument() {
   assert.ok(renderPreviewMatch && renderPreviewMatch[0].includes('clearPreviewFindHighlights()'), 'renderPreview clears preview highlights');
 }
 
-console.log('All Preview Find tests passed.');
+// 3. Runtime behavior tests for replaceOne, replaceAll, searchMatches, and closeFindBar from app.js
+(async () => {
+  const vm = require('vm');
+  const repoRoot = path.resolve(__dirname, '..', '..');
+  const appJs = fs.readFileSync(path.join(repoRoot, 'frontend', 'js', 'app.js'), 'utf8');
+
+  function extractFn(src, sig) {
+    const start = src.indexOf(sig);
+    assert.ok(start !== -1, `Expected function not found: ${sig}`);
+    let p = 0, seen = false, b = 0, inFn = false;
+    for (let i = start; i < src.length; i++) {
+      const ch = src[i];
+      if (!inFn) {
+        if (ch === '(') { p++; seen = true; }
+        else if (ch === ')') p--;
+        else if (ch === '{' && seen && p === 0) { b = 1; inFn = true; }
+        continue;
+      }
+      if (ch === '{') b++;
+      else if (ch === '}') {
+        b--;
+        if (b === 0) return src.slice(start, i + 1);
+      }
+    }
+    throw new Error(`Closing brace not found for ${sig}`);
+  }
+
+  const fnCode = [
+    'function getTab(',
+    'function getActiveEditor(',
+    'function getActiveTab(',
+    'function getActivePaneTarget(',
+    'function clearFindCountError(',
+    'function setFindCountRegexError(',
+    'function closeFindBar(',
+    'function searchMatches(',
+    'async function replaceOne(',
+    'async function replaceAll(',
+  ].map((s) => extractFn(appJs, s)).join('\n\n');
+
+  function makeHarness(opts = {}) {
+    const tabA = { id: 'tab-a', content: opts.primaryText || 'mail bob@host and alice@home', isDirty: false };
+    const tabB = { id: 'tab-b', content: opts.secondaryText || 'secondary untouched', isDirty: false };
+    const attrs = {};
+    const findCount = {
+      textContent: '0/0',
+      setAttribute(k, v) { attrs[k] = String(v); },
+      getAttribute(k) { return k in attrs ? attrs[k] : null; },
+      removeAttribute(k) { delete attrs[k]; },
+    };
+    const previewFocusCalls = [];
+    const editorFocusCalls = [];
+    const editorEl = {
+      value: tabA.content,
+      selectionStart: 0,
+      selectionEnd: 0,
+      focus() { editorFocusCalls.push('primary'); },
+    };
+    const editorSecondary = {
+      value: tabB.content,
+      selectionStart: 0,
+      selectionEnd: 0,
+      focus() { editorFocusCalls.push('secondary'); },
+    };
+    const previewPane = {
+      classList: { contains: () => false },
+      focus() { previewFocusCalls.push('preview'); },
+    };
+    const findReplaceBar = {
+      hidden: false,
+      classList: {
+        add(c) { if (c === 'hidden') findReplaceBar.hidden = true; },
+        remove(c) { if (c === 'hidden') findReplaceBar.hidden = false; },
+        contains(c) { return c === 'hidden' ? findReplaceBar.hidden : false; },
+      },
+    };
+    const sandbox = {
+      Object, String, Boolean, Math, RegExp, console,
+      clearTimeout() {},
+      window: { FindReplaceEngine: Engine },
+      document: { activeElement: null },
+      tabs: [tabA, tabB],
+      activeTabId: 'tab-a',
+      secondaryTabId: 'tab-b',
+      isSplitMode: !!opts.isSplitMode,
+      activePane: opts.activePane || 'primary',
+      secondaryViewMode: opts.secondaryViewMode || 'editor',
+      isPreviewMode: !!opts.isPreviewMode,
+      editorEl,
+      editorSecondary,
+      previewPane,
+      secondaryPreviewPane: null,
+      findReplaceBar,
+      findInput: { value: opts.query || '' },
+      replaceInput: { value: opts.replace || '' },
+      findCount,
+      isRegex: !!opts.isRegex,
+      isCaseSensitive: !!opts.isCaseSensitive,
+      isWholeWord: !!opts.isWholeWord,
+      findBarEpoch: 0,
+      findMatches: [],
+      findSearchedText: null,
+      currentMatchIndex: -1,
+      previewFindMatches: [],
+      hasPreviewFindHighlights: false,
+      autocompleteTimer: null,
+      t: (k) => (k === 'findInvalidRegex' ? 'Invalid regular expression' : k),
+      cancelPendingSearch() {},
+      hideFindMark() {},
+      clearPreviewFindHighlights() { sandbox.previewFindMatches = []; },
+      syncFindScopeIndicator() {},
+      isPreviewFindActive() { return sandbox.isPreviewMode; },
+      ensureFreshMatches() { sandbox.searchMatches(); },
+      async togglePreview() { sandbox.isPreviewMode = false; },
+      goToMatch(idx) {
+        sandbox.currentMatchIndex = idx;
+        sandbox.findCount.textContent = `${idx + 1}/${sandbox.findMatches.length}`;
+      },
+      replaceRangeWithUndo(ed, start, end, text) {
+        ed.value = ed.value.slice(0, start) + text + ed.value.slice(end);
+      },
+      changedSpan(a, b) {
+        let from = 0;
+        while (from < a.length && from < b.length && a[from] === b[from]) from++;
+        let oldEnd = a.length, newEnd = b.length;
+        while (oldEnd > from && newEnd > from && a[oldEnd - 1] === b[newEnd - 1]) { oldEnd--; newEnd--; }
+        return { from, oldEnd, newEnd };
+      },
+      renderTabs() {},
+      updateLineNumbers() {},
+      updateSecondaryLineNumbers() {},
+      scheduleUpdateStatusBar() {},
+      saveSessionDebounced() {},
+      debouncedLivePreview() {},
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(
+      `${fnCode}\nObject.assign(this, { searchMatches, replaceOne, replaceAll, closeFindBar });`,
+      sandbox
+    );
+    return { sandbox, tabA, tabB, editorEl, editorSecondary, findCount, previewFocusCalls, editorFocusCalls };
+  }
+
+  // 3a. replaceOne expands regex capture groups and advances nextSearchPos past expanded text
+  {
+    const h = makeHarness({
+      primaryText: 'mail bob@host and alice@home',
+      query: '(\\w+)@(\\w+)',
+      replace: '$2:$1',
+      isRegex: true,
+    });
+    h.sandbox.searchMatches();
+    assert.strictEqual(h.sandbox.findMatches.length, 2);
+    await h.sandbox.replaceOne();
+    assert.strictEqual(h.editorEl.value, 'mail host:bob and alice@home', 'replaceOne expands $2:$1');
+    assert.strictEqual(h.tabA.content, 'mail host:bob and alice@home');
+    assert.strictEqual(h.sandbox.currentMatchIndex, 0, 'advances to remaining match (alice@home)');
+  }
+
+  // 3b. replaceOne handles zero-length regex matches without stalling
+  {
+    const h = makeHarness({
+      primaryText: 'a\nb',
+      query: '^',
+      replace: '',
+      isRegex: true,
+    });
+    h.sandbox.searchMatches();
+    assert.strictEqual(h.sandbox.findMatches.length, 2);
+    assert.strictEqual(h.sandbox.currentMatchIndex, 0);
+    await h.sandbox.replaceOne();
+    assert.strictEqual(h.sandbox.currentMatchIndex, 1, 'advances past zero-length match even with empty replacement');
+  }
+
+  // 3c. replaceOne & replaceAll target primary tab (not secondaryTabId) when secondaryViewMode === 'preview'
+  {
+    const h = makeHarness({
+      primaryText: 'foo bar foo',
+      secondaryText: 'secondary untouched',
+      query: 'foo',
+      replace: 'baz',
+      isSplitMode: true,
+      activePane: 'secondary',
+      secondaryViewMode: 'preview',
+    });
+    await h.sandbox.replaceOne();
+    assert.strictEqual(h.editorEl.value, 'baz bar foo');
+    assert.strictEqual(h.tabA.content, 'baz bar foo', 'primary tab updated');
+    assert.strictEqual(h.tabB.content, 'secondary untouched', 'secondary tab not corrupted');
+    assert.strictEqual(h.tabB.isDirty, false);
+
+    await h.sandbox.replaceAll();
+    assert.strictEqual(h.editorEl.value, 'baz bar baz');
+    assert.strictEqual(h.tabA.content, 'baz bar baz');
+    assert.strictEqual(h.tabB.content, 'secondary untouched');
+    assert.strictEqual(h.tabB.isDirty, false);
+  }
+
+  // 3d. searchMatches sets localized title/aria-label on invalid regex and clears on valid search / empty / close
+  {
+    const h = makeHarness({ primaryText: 'hello', query: '[unclosed', isRegex: true });
+    h.sandbox.searchMatches();
+    assert.strictEqual(h.findCount.textContent, '!');
+    assert.ok(h.findCount.getAttribute('title').startsWith('Invalid regular expression:'), 'sets title on invalid regex');
+    assert.strictEqual(h.findCount.getAttribute('aria-label'), h.findCount.getAttribute('title'), 'sets matching aria-label');
+
+    h.sandbox.findInput.value = 'hello';
+    h.sandbox.searchMatches();
+    assert.strictEqual(h.findCount.textContent, '1/1');
+    assert.strictEqual(h.findCount.getAttribute('title'), null, 'clears title on valid search');
+    assert.strictEqual(h.findCount.getAttribute('aria-label'), null, 'clears aria-label on valid search');
+
+    h.sandbox.findInput.value = '[bad';
+    h.sandbox.searchMatches();
+    assert.ok(h.findCount.getAttribute('title'));
+    h.sandbox.findInput.value = '';
+    h.sandbox.searchMatches();
+    assert.strictEqual(h.findCount.getAttribute('title'), null, 'clears title on empty query');
+
+    h.sandbox.findInput.value = '[bad';
+    h.sandbox.searchMatches();
+    assert.ok(h.findCount.getAttribute('title'));
+    h.sandbox.isPreviewMode = true;
+    h.sandbox.closeFindBar();
+    assert.strictEqual(h.findCount.getAttribute('title'), null, 'clears title on closeFindBar');
+    assert.strictEqual(h.findCount.getAttribute('aria-label'), null, 'clears aria-label on closeFindBar');
+    assert.deepStrictEqual(h.previewFocusCalls, ['preview'], 'closeFindBar focuses previewPane in preview mode');
+  }
+
+  console.log('All Preview Find tests passed.');
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
