@@ -19989,6 +19989,7 @@ OUTPUT FORMAT:
 
   let ghostInstallReqId = '';
   let ghostDownloading = false;
+  let ghostLastStatus = null;
 
   function formatGhostBytes(bytes) {
     const n = Number(bytes || 0);
@@ -19997,7 +19998,7 @@ OUTPUT FORMAT:
     return n + ' B';
   }
 
-  function applySykiGhostPreset(persistNow) {
+  async function applySykiGhostPreset(persistNow) {
     const enEl = document.getElementById('cfg-auto-enabled');
     const urlEl = document.getElementById('cfg-auto-base-url');
     const modEl = document.getElementById('cfg-auto-model');
@@ -20014,12 +20015,15 @@ OUTPUT FORMAT:
     config.autocomplete.delayMs = 350;
     config.autocomplete.maxTokens = 24;
     if (persistNow) {
-      saveConfig();
-      if (typeof refreshStatusAi === 'function') refreshStatusAi();
+      const saved = await savePersistentConfig();
+      if (typeof refreshStatusAI === 'function') refreshStatusAI();
+      return saved;
     }
+    return true;
   }
 
-  async function refreshGhostLocalUi() {
+  async function refreshGhostLocalUi(opts) {
+    const preserveStatus = !!(opts && opts.preserveStatus);
     const statusEl = document.getElementById('ghost-local-status');
     const installBtn = document.getElementById('btn-ghost-install');
     const useBtn = document.getElementById('btn-ghost-use');
@@ -20029,16 +20033,23 @@ OUTPUT FORMAT:
     if (!statusEl || !window.backend || !window.backend.getGhostStatus) return;
     try {
       const st = await window.backend.getGhostStatus();
+      ghostLastStatus = st || null;
       const installed = !!(st && st.installed);
       const installing = ghostDownloading || !!(st && st.installing);
       const isActivePreset = !!(config.autocomplete && config.autocomplete.enabled &&
         String(config.autocomplete.baseUrl || '').toLowerCase().startsWith('syki-ghost://'));
-      if (installBtn) installBtn.hidden = installed || installing;
+      if (installBtn) {
+        installBtn.hidden = installed || installing;
+        installBtn.disabled = false;
+      }
       if (useBtn) useBtn.hidden = !installed || installing || isActivePreset;
       if (cancelBtn) cancelBtn.hidden = !installing;
-      if (removeBtn) removeBtn.hidden = !installed || installing;
+      if (removeBtn) {
+        removeBtn.hidden = !installed || installing;
+        removeBtn.disabled = false;
+      }
       if (progEl) progEl.hidden = !installing;
-      if (!installing) {
+      if (!installing && !preserveStatus) {
         if (installed) {
           const runText = st.running ? t('localRunningPort', { port: st.port }) : t('ghostStandby');
           statusEl.textContent = isActivePreset
@@ -20049,11 +20060,76 @@ OUTPUT FORMAT:
         }
       }
     } catch (e) {
-      statusEl.textContent = t('localStatusError', { err: e && e.message ? e.message : e });
+      ghostDownloading = false;
+      if (installBtn) { installBtn.hidden = false; installBtn.disabled = false; }
+      if (cancelBtn) cancelBtn.hidden = true;
+      if (progEl) progEl.hidden = true;
+      const formatted = renderLocalModelFeedbackError('ghost-local-feedback', e, () => refreshGhostLocalUi());
+      statusEl.textContent = t('localStatusError', { err: formatted.message });
     }
   }
 
-  window.__onGhostInstall = function (reqId, stage, state, done, total, message) {
+  async function startGhostInstall() {
+    if (!window.backend || !window.backend.installGhostAsync || ghostDownloading) return;
+    const statusEl = document.getElementById('ghost-local-status');
+    const installBtn = document.getElementById('btn-ghost-install');
+    const useBtn = document.getElementById('btn-ghost-use');
+    const cancelBtn = document.getElementById('btn-ghost-cancel');
+    const removeBtn = document.getElementById('btn-ghost-remove');
+    const progEl = document.getElementById('ghost-local-progress');
+    clearLocalModelFeedback('ghost-local-feedback');
+    ghostInstallReqId = 'ghost_' + Date.now();
+    ghostDownloading = true;
+    if (installBtn) { installBtn.hidden = true; installBtn.disabled = true; }
+    if (useBtn) useBtn.hidden = true;
+    if (removeBtn) removeBtn.hidden = true;
+    if (cancelBtn) cancelBtn.hidden = false;
+    if (progEl) { progEl.hidden = false; progEl.value = 0; }
+    if (statusEl) statusEl.textContent = t('localDownloadPreparing');
+    try {
+      await window.backend.installGhostAsync(ghostInstallReqId);
+    } catch (err) {
+      ghostDownloading = false;
+      ghostInstallReqId = '';
+      if (progEl) { progEl.hidden = true; progEl.value = 0; }
+      if (cancelBtn) cancelBtn.hidden = true;
+      if (installBtn) { installBtn.hidden = false; installBtn.disabled = false; }
+      const formatted = renderLocalModelFeedbackError(
+        'ghost-local-feedback',
+        err,
+        () => startGhostInstall(),
+        t('modelRetryInstallBtn')
+      );
+      if (statusEl) statusEl.textContent = t('localInstallFailed', { err: formatted.message });
+    }
+  }
+
+  async function executeRemoveGhost() {
+    if (!window.backend || !window.backend.removeGhost) return;
+    const statusEl = document.getElementById('ghost-local-status');
+    const removeBtn = document.getElementById('btn-ghost-remove');
+    if (removeBtn) removeBtn.disabled = true;
+    if (statusEl) statusEl.textContent = t('modelRemovingStatus');
+    try {
+      await window.backend.removeGhost();
+      invalidateLocalAiCapabilitiesCache();
+      clearLocalModelFeedback('ghost-local-feedback');
+      showMessage(t('ghostRemoved'), 2500);
+      await refreshGhostLocalUi();
+    } catch (err) {
+      const formatted = renderLocalModelFeedbackError(
+        'ghost-local-feedback',
+        err,
+        () => executeRemoveGhost(),
+        t('modelRetryBtn')
+      );
+      if (statusEl) statusEl.textContent = t('modelRemoveFailed', { err: formatted.message });
+    } finally {
+      if (removeBtn) removeBtn.disabled = false;
+    }
+  }
+
+  window.__onGhostInstall = async function (reqId, stage, state, done, total, message) {
     if (ghostInstallReqId && reqId && reqId !== ghostInstallReqId) return;
     const statusEl = document.getElementById('ghost-local-status');
     const progEl = document.getElementById('ghost-local-progress');
@@ -20069,17 +20145,25 @@ OUTPUT FORMAT:
     }
     ghostDownloading = false;
     ghostInstallReqId = '';
-    if (progEl) progEl.hidden = true;
+    if (progEl) { progEl.hidden = true; progEl.value = 0; }
     if (state === 'done') {
-      applySykiGhostPreset(true);
-      showMessage(t('ghostInstallDone'), 3500);
-      refreshGhostLocalUi();
+      clearLocalModelFeedback('ghost-local-feedback');
+      const saved = await applySykiGhostPreset(true);
+      if (saved) showMessage(t('ghostInstallDone'), 3500);
+      await refreshGhostLocalUi();
     } else if (state === 'canceled') {
+      clearLocalModelFeedback('ghost-local-feedback');
       if (statusEl) statusEl.textContent = t('localDownloadCanceled');
-      refreshGhostLocalUi();
+      await refreshGhostLocalUi({ preserveStatus: true });
     } else {
-      if (statusEl) statusEl.textContent = t('localInstallFailed', { err: message || 'unknown error' });
-      refreshGhostLocalUi();
+      const formatted = renderLocalModelFeedbackError(
+        'ghost-local-feedback',
+        message || 'unknown error',
+        () => startGhostInstall(),
+        t('modelRetryInstallBtn')
+      );
+      if (statusEl) statusEl.textContent = t('localInstallFailed', { err: formatted.message });
+      await refreshGhostLocalUi({ preserveStatus: true });
     }
   };
 
@@ -20089,36 +20173,39 @@ OUTPUT FORMAT:
     const cancelBtn = document.getElementById('btn-ghost-cancel');
     const removeBtn = document.getElementById('btn-ghost-remove');
     if (installBtn) {
-      installBtn.onclick = async () => {
-        if (!window.backend || !window.backend.installGhostAsync) return;
-        ghostInstallReqId = 'ghost_' + Date.now();
-        ghostDownloading = true;
-        refreshGhostLocalUi();
-        const statusEl = document.getElementById('ghost-local-status');
-        if (statusEl) statusEl.textContent = t('localDownloadPreparing');
-        await window.backend.installGhostAsync(ghostInstallReqId);
-      };
+      installBtn.onclick = () => { startGhostInstall(); };
     }
     if (useBtn) {
-      useBtn.onclick = () => {
-        applySykiGhostPreset(true);
-        showMessage(t('ghostSwitched'), 2500);
-        refreshGhostLocalUi();
+      useBtn.onclick = async () => {
+        const saved = await applySykiGhostPreset(true);
+        if (saved) showMessage(t('ghostSwitched'), 2500);
+        await refreshGhostLocalUi();
       };
     }
     if (cancelBtn) {
       cancelBtn.onclick = async () => {
-        if (window.backend && window.backend.cancelGhostInstall) {
-          await window.backend.cancelGhostInstall();
+        try {
+          if (window.backend && window.backend.cancelGhostInstall) {
+            await window.backend.cancelGhostInstall();
+          }
+        } catch (err) {
+          renderLocalModelFeedbackError('ghost-local-feedback', err);
         }
       };
     }
     if (removeBtn) {
-      removeBtn.onclick = async () => {
+      removeBtn.onclick = () => {
         if (!window.backend || !window.backend.removeGhost) return;
-        await window.backend.removeGhost();
-        showMessage(t('ghostRemoved'), 2500);
-        refreshGhostLocalUi();
+        const sizeLabel = formatGhostBytes((ghostLastStatus && ghostLastStatus.totalSize) || 212239997);
+        const feedbackEl = document.getElementById('ghost-local-feedback');
+        if (feedbackEl && window.ModelLifecycle && typeof window.ModelLifecycle.renderRemoveConfirm === 'function') {
+          window.ModelLifecycle.renderRemoveConfirm(feedbackEl, {
+            name: 'syki-ghost v4.7',
+            sizeLabel: sizeLabel,
+            t: t,
+            onConfirm: () => executeRemoveGhost()
+          });
+        }
       };
     }
   }
@@ -20126,7 +20213,7 @@ OUTPUT FORMAT:
   let decisionInstallReqId = '';
   let decisionDownloading = false;
 
-  function applySykiDecisionPreset(persistNow) {
+  async function applySykiDecisionPreset(persistNow) {
     const routerEl = document.getElementById('cfg-action-intent-router');
     const urlEl = document.getElementById('cfg-action-base-url');
     const modEl = document.getElementById('cfg-action-model');
@@ -20141,9 +20228,11 @@ OUTPUT FORMAT:
     config.action.model = 'syki-decision-v2';
     config.action.apiKey = '';
     if (persistNow) {
-      saveConfig();
-      if (typeof refreshStatusAi === 'function') refreshStatusAi();
+      const saved = await savePersistentConfig();
+      if (typeof refreshStatusAI === 'function') refreshStatusAI();
+      return saved;
     }
+    return true;
   }
 
   let decisionLastStatus = null;
@@ -20279,7 +20368,7 @@ OUTPUT FORMAT:
     }
   }
 
-  window.__onDecisionInstall = function (reqId, stage, state, done, total, message) {
+  window.__onDecisionInstall = async function (reqId, stage, state, done, total, message) {
     if (decisionInstallReqId && reqId && reqId !== decisionInstallReqId) return;
     const statusEl = document.getElementById('decision-local-status');
     const progEl = document.getElementById('decision-local-progress');
@@ -20298,9 +20387,9 @@ OUTPUT FORMAT:
     if (progEl) progEl.hidden = true;
     if (state === 'done') {
       clearLocalModelFeedback('decision-local-feedback');
-      applySykiDecisionPreset(true);
-      showMessage(t('decisionInstallDone'), 3500);
-      refreshDecisionLocalUi();
+      const saved = await applySykiDecisionPreset(true);
+      if (saved) showMessage(t('decisionInstallDone'), 3500);
+      await refreshDecisionLocalUi();
     } else if (state === 'canceled') {
       clearLocalModelFeedback('decision-local-feedback');
       if (statusEl) statusEl.textContent = t('localDownloadCanceled');
@@ -20326,10 +20415,10 @@ OUTPUT FORMAT:
       installBtn.onclick = () => { startDecisionInstall(); };
     }
     if (useBtn) {
-      useBtn.onclick = () => {
-        applySykiDecisionPreset(true);
-        showMessage(t('decisionSwitched'), 2500);
-        refreshDecisionLocalUi();
+      useBtn.onclick = async () => {
+        const saved = await applySykiDecisionPreset(true);
+        if (saved) showMessage(t('decisionSwitched'), 2500);
+        await refreshDecisionLocalUi();
       };
     }
     if (cancelBtn) {
@@ -20426,7 +20515,7 @@ OUTPUT FORMAT:
     if (installBtn) installBtn.disabled = true;
     if (btnAiChoiceLite) btnAiChoiceLite.disabled = true;
     if (cancelBtn) cancelBtn.classList.remove('hidden');
-    if (statusEl) statusEl.textContent = `ダウンロード準備中 (${model})...`;
+    if (statusEl) statusEl.textContent = t('aiChoiceLitePreparing', { model });
     refreshStatusAI();
     try {
       await window.backend.installLiteAsync(liteInstallReqId, model, hfToken);
