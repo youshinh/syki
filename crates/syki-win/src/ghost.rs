@@ -16,7 +16,10 @@ use serde_json::{json, Value};
 use crate::llama_sidecar::{
     LlamaSidecar, SidecarConfig, BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW,
 };
-use crate::model_installer::{self, InstallState, VerifiedFileStep, VerifiedZipStep};
+use crate::model_installer::{
+    self, InstallState, LlamaRuntimeStep, VerifiedFileStep, LLAMA_RUNTIME_FILE,
+    LLAMA_RUNTIME_SHA256, LLAMA_RUNTIME_SIZE, LLAMA_RUNTIME_URL,
+};
 use crate::rpc_dispatch::EventSender;
 
 pub const GHOST_MODEL_ID: &str = "syki-ghost";
@@ -28,12 +31,10 @@ pub const GHOST_MODEL_SHA256: &str =
     "1cb9670390d97d14639b2c184c4061b06d6252c10a86ea99178dcd407ffec4dd";
 pub const GHOST_MODEL_SIZE: u64 = 186_622_784;
 
-pub const GHOST_RUNTIME_FILE: &str = "llama-server.exe";
-pub const GHOST_RUNTIME_URL: &str =
-    "https://github.com/ggml-org/llama.cpp/releases/download/b12818/llama-b12818-bin-win-cpu-x64.zip";
-pub const GHOST_RUNTIME_SHA256: &str =
-    "cc1e850be7b46be0e1e425c7c6df7eb2608970748862fd120611a1cd263e9d94";
-pub const GHOST_RUNTIME_SIZE: u64 = 25_368_893;
+pub const GHOST_RUNTIME_FILE: &str = LLAMA_RUNTIME_FILE;
+pub const GHOST_RUNTIME_URL: &str = LLAMA_RUNTIME_URL;
+pub const GHOST_RUNTIME_SHA256: &str = LLAMA_RUNTIME_SHA256;
+pub const GHOST_RUNTIME_SIZE: u64 = LLAMA_RUNTIME_SIZE;
 
 pub const GHOST_PRESET_BASE_URL: &str = "syki-ghost://local";
 const IDLE_SLEEP_SECS: u64 = 180;
@@ -135,38 +136,15 @@ pub fn install_ghost_async(data_dir: PathBuf, req_id: String, sender: Option<Eve
 
             // 1. Download and extract llama-server CPU runtime (MIT)
             if need_runtime {
-                if !ctx.run_verified_zip_step(
-                    "runtime",
-                    base_done,
-                    grand_total,
-                    "llama-server",
-                    &VerifiedZipStep {
-                        url: GHOST_RUNTIME_URL,
-                        expected_sha256: GHOST_RUNTIME_SHA256,
-                        expected_size: GHOST_RUNTIME_SIZE,
-                        user_agent: "syki-ghost-installer/0.1",
-                        patterns: &["llama-server.exe", "*.dll", "LICENSE*"],
-                    },
-                    |d, _| {
-                        ctx.emit(
-                            "runtime",
-                            "progress",
-                            base_done + d,
-                            grand_total,
-                            "llama-server",
-                        )
-                    },
-                ) {
-                    return;
-                }
-                if !dir.join(GHOST_RUNTIME_FILE).is_file() {
-                    ctx.emit(
-                        "runtime",
-                        "error",
-                        base_done,
-                        grand_total,
-                        "llama-server.exe not found in runtime archive",
-                    );
+                if !ctx.run_llama_runtime_step(&LlamaRuntimeStep {
+                    done: base_done,
+                    total: grand_total,
+                    error_total: grand_total,
+                    use_stream_total: false,
+                    label: "llama-server",
+                    user_agent: "syki-ghost-installer/0.1",
+                    error_prefix: "",
+                }) {
                     return;
                 }
                 base_done += GHOST_RUNTIME_SIZE;
