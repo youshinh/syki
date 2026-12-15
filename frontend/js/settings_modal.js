@@ -73,6 +73,18 @@
       });
     }
 
+    function syncBaselineControls(ids) {
+      if (!Array.isArray(ids)) return;
+      ids.forEach((rawId) => {
+        const id = typeof rawId === 'string' ? rawId.replace(/^#/, '') : '';
+        if (!id || IGNORED_DIRTY_IDS.has(id)) return;
+        const el = doc.getElementById(id);
+        if (!el) return;
+        baselineFormState.set(id, readControlValue(el));
+      });
+      updateDirtyUi();
+    }
+
     function isLiveConfigDirty() {
       const snap = deps.getSnapshot ? deps.getSnapshot() : null;
       const config = deps.getConfig ? deps.getConfig() : null;
@@ -731,6 +743,8 @@
         mainKeyInput.addEventListener('input', deps.updateApiKeyPlaceholders);
       }
 
+      if (deps.syncPiiMaskSettingsUi) deps.syncPiiMaskSettingsUi();
+
       if (settingsModal) {
         settingsModal.classList.remove('hidden');
         wireModalDirtyListeners(settingsModal);
@@ -843,6 +857,7 @@
       cancel,
       requestCancel,
       isDirty,
+      syncBaselineControls,
       updateDirtyUi,
       showDiscardBar,
       hideDiscardBar,

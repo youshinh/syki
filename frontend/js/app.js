@@ -19057,6 +19057,7 @@ OUTPUT FORMAT:
       refreshFileTypesStatus: () => refreshFileTypesStatus(),
       refreshPluginsHub: () => refreshPluginsHub(),
       refreshPiiFilterLocalUi: () => refreshPiiFilterLocalUi(),
+      syncPiiMaskSettingsUi: () => syncPiiMaskSettingsUi(),
       applyLanguage: () => applyLanguage(),
       applyTheme: () => applyTheme(),
       applyChromeLayout: () => applyChromeLayout(),
@@ -20031,6 +20032,17 @@ OUTPUT FORMAT:
     config.autocomplete.maxTokens = 24;
     if (persistNow) {
       const saved = await savePersistentConfig();
+      if (saved && typeof ensureSettingsModal === 'function') {
+        const ctrl = ensureSettingsModal();
+        if (ctrl && typeof ctrl.syncBaselineControls === 'function') {
+          ctrl.syncBaselineControls([
+            'cfg-auto-enabled',
+            'cfg-auto-base-url',
+            'cfg-auto-model',
+            'cfg-auto-api-key',
+          ]);
+        }
+      }
       if (typeof refreshStatusAI === 'function') refreshStatusAI();
       return saved;
     }
@@ -20244,6 +20256,17 @@ OUTPUT FORMAT:
     config.action.apiKey = '';
     if (persistNow) {
       const saved = await savePersistentConfig();
+      if (saved && typeof ensureSettingsModal === 'function') {
+        const ctrl = ensureSettingsModal();
+        if (ctrl && typeof ctrl.syncBaselineControls === 'function') {
+          ctrl.syncBaselineControls([
+            'cfg-action-intent-router',
+            'cfg-action-base-url',
+            'cfg-action-model',
+            'cfg-action-api-key',
+          ]);
+        }
+      }
       if (typeof refreshStatusAI === 'function') refreshStatusAI();
       return saved;
     }
@@ -21025,7 +21048,6 @@ OUTPUT FORMAT:
     refreshDecisionLocalUi();
     if (typeof refreshLiteLocalUi === 'function') refreshLiteLocalUi();
     if (typeof refreshDiagramLocalUi === 'function') refreshDiagramLocalUi();
-    syncPiiMaskSettingsUi();
     if (window.SettingsCompact && window.SettingsCompact.refreshBadges) {
       window.SettingsCompact.refreshBadges(document);
     }
