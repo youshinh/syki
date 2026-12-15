@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use windows::core::w;
+use windows::core::{w, HSTRING};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
@@ -24,6 +24,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
+use crate::ui_locale::UiLocale;
+
 static OVERLAY_CLASS_REG: AtomicBool = AtomicBool::new(false);
 
 struct OverlayDragState {
@@ -36,11 +38,26 @@ struct OverlayDragState {
     cursor_y: i32,
     has_cursor: bool,
     accent_bgr: u32,
+    locale: UiLocale,
     confirmed: bool,
     cancelled: bool,
 }
 
 static OVERLAY_STATE: Mutex<Option<OverlayDragState>> = Mutex::new(None);
+
+pub(crate) fn overlay_instruction_text(locale: UiLocale) -> &'static str {
+    match locale {
+        UiLocale::Ja => "ドラッグして範囲を選択   ·   Esc / 右クリックでキャンセル",
+        UiLocale::En => "Drag to select region · Esc / Right-click to cancel",
+    }
+}
+
+pub(crate) fn overlay_window_title(locale: UiLocale) -> &'static str {
+    match locale {
+        UiLocale::Ja => "画面範囲を選択",
+        UiLocale::En => "Select Screen Region",
+    }
+}
 
 /// Normalizes drag endpoints `(x0, y0) -> (x1, y1)` into `(x, y, width, height)`.
 /// Returns `None` if the selection is smaller than `4x4` pixels.
@@ -227,7 +244,7 @@ unsafe extern "system" fn overlay_wnd_proc(
             let _ = FillRect(mem_dc, &rc, bg_brush);
             let _ = DeleteObject(HGDIOBJ(bg_brush.0));
 
-            let (dragging, has_cursor, cx, cy, sel, accent_bgr) = OVERLAY_STATE
+            let (dragging, has_cursor, cx, cy, sel, accent_bgr, locale) = OVERLAY_STATE
                 .lock()
                 .ok()
                 .and_then(|g| {
@@ -243,10 +260,11 @@ unsafe extern "system" fn overlay_wnd_proc(
                                 None
                             },
                             st.accent_bgr,
+                            st.locale,
                         )
                     })
                 })
-                .unwrap_or((false, false, 0, 0, None, 0x00C2_7400));
+                .unwrap_or((false, false, 0, 0, None, 0x00C2_7400, UiLocale::Ja));
 
             if !dragging && has_cursor {
                 let guide_pen = CreatePen(PS_SOLID, 1, COLORREF(0x0058_5E5A));
@@ -313,9 +331,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                 right: pill_x + pill_w,
                 bottom: pill_y + pill_h,
             };
-            let mut hint_w: Vec<u16> = "ドラッグして範囲を選択   ·   Esc / 右クリックでキャンセル"
-                .encode_utf16()
-                .collect();
+            let mut hint_w: Vec<u16> = overlay_instruction_text(locale).encode_utf16().collect();
             let _ = DrawTextW(
                 mem_dc,
                 &mut hint_w,
@@ -446,8 +462,18 @@ unsafe extern "system" fn overlay_wnd_proc(
     }
 }
 
-/// Launches the screen-region capture overlay tinted with the given Win32 BGR accent color.
+/// Launches the screen-region capture overlay tinted with the given Win32 BGR accent color
+/// using Japanese instructions by default.
 pub fn capture_region_interactive_with_accent(accent_bgr: u32) -> Result<Option<Vec<u8>>, String> {
+    capture_region_interactive_with_accent_and_locale(accent_bgr, UiLocale::Ja)
+}
+
+/// Launches the screen-region capture overlay tinted with the given Win32 BGR accent color
+/// and localized instruction banner / window title.
+pub fn capture_region_interactive_with_accent_and_locale(
+    accent_bgr: u32,
+    locale: UiLocale,
+) -> Result<Option<Vec<u8>>, String> {
     unsafe {
         if !OVERLAY_CLASS_REG.swap(true, Ordering::AcqRel) {
             let wc = WNDCLASSW {
@@ -474,14 +500,16 @@ pub fn capture_region_interactive_with_accent(accent_bgr: u32) -> Result<Option<
             cursor_y: 0,
             has_cursor: false,
             accent_bgr,
+            locale,
             confirmed: false,
             cancelled: false,
         });
 
+        let title = HSTRING::from(overlay_window_title(locale));
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
             w!("SykiImgCapOverlayClass"),
-            w!("Select Screen Region"),
+            &title,
             WS_POPUP,
             vx,
             vy,
@@ -540,5 +568,19 @@ mod tests {
         let bgra = [0u8, 0, 255, 255, 255, 0, 0, 255];
         let png_bytes = bgra_top_down_to_png(&bgra, 2, 1).expect("png");
         assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    #[test]
+    fn overlay_copy_localizes_for_en_and_ja() {
+        assert_eq!(
+            overlay_instruction_text(UiLocale::Ja),
+            "ドラッグして範囲を選択   ·   Esc / 右クリックでキャンセル"
+        );
+        assert_eq!(
+            overlay_instruction_text(UiLocale::En),
+            "Drag to select region · Esc / Right-click to cancel"
+        );
+        assert_eq!(overlay_window_title(UiLocale::Ja), "画面範囲を選択");
+        assert_eq!(overlay_window_title(UiLocale::En), "Select Screen Region");
     }
 }

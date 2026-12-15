@@ -5,7 +5,8 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -15,8 +16,10 @@ use syki_core::rpc::RpcEvent;
 use syki_core::storage::atomic::write_atomic_bytes;
 use syki_core::storage::note::cyrb53_utf16_sig;
 use syki_core::storage::{ConfigStore, JsonConfigStore, NoteFileStore, ScrapStore};
-use windows::core::{w, HSTRING};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::core::{w, HSTRING, PWSTR};
+use windows::Win32::Foundation::{
+    COLORREF, HWND, LPARAM, LRESULT, RECT, RPC_E_CHANGED_MODE, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE,
 };
@@ -32,21 +35,26 @@ use windows::Win32::Media::Audio::{
     AUDCLNT_SHAREMODE_SHARED, WAVEFORMATEX,
 };
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED,
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
+    COINIT_MULTITHREADED,
+};
+use windows::Win32::UI::Controls::{
+    InitCommonControlsEx, ICC_WIN95_CLASSES, INITCOMMONCONTROLSEX, TOOLTIPS_CLASSW, TTF_IDISHWND,
+    TTF_SUBCLASS, TTM_ADDTOOLW, TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetKeyState, SetFocus, VK_CONTROL, VK_ESCAPE, VK_RETURN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, CreateWindowExW, DefWindowProcW, GetClientRect, GetDlgItem, GetParent,
-    GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsWindow,
+    CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetDlgItem,
+    GetParent, GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsWindow,
     LoadCursorW, PostMessageW, RegisterClassW, SendMessageW, SetForegroundWindow,
-    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowTextW, ShowWindow, GWLP_USERDATA,
-    GWLP_WNDPROC, HMENU, IDC_ARROW, LWA_ALPHA, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY,
-    WM_DRAWITEM, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_NCHITTEST, WM_PAINT, WM_SETFONT,
-    WNDCLASSW, WNDPROC, WS_CHILD, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP, WS_TABSTOP, WS_VISIBLE,
+    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowTextW, ShowWindow, CW_USEDEFAULT,
+    GWLP_USERDATA, GWLP_WNDPROC, HMENU, IDC_ARROW, LWA_ALPHA, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE,
+    SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
+    WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_NCHITTEST, WM_PAINT,
+    WM_SETFONT, WNDCLASSW, WNDPROC, WS_CHILD, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 
 use crate::assets_store;
@@ -128,6 +136,191 @@ fn format_vision_ocr_fallback(locale: UiLocale) -> &'static str {
     match locale {
         UiLocale::Ja => "> (画像からテキストを抽出できませんでした)",
         UiLocale::En => "> (Could not extract text from image)",
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VisionOcrErrorKind {
+    Auth,
+    RateLimit,
+    Network,
+    Provider,
+}
+
+fn classify_vision_ocr_error(raw: &str) -> VisionOcrErrorKind {
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("401")
+        || lower.contains("403")
+        || lower.contains("unauthorized")
+        || lower.contains("forbidden")
+        || lower.contains("invalid api key")
+        || lower.contains("invalid_api_key")
+        || lower.contains("api key")
+        || lower.contains("authentication")
+        || lower.contains("permission_denied")
+        || lower.contains("permission denied")
+    {
+        return VisionOcrErrorKind::Auth;
+    }
+    if lower.contains("429")
+        || lower.contains("rate limit")
+        || lower.contains("rate_limit")
+        || lower.contains("too many requests")
+        || lower.contains("quota")
+        || lower.contains("resource_exhausted")
+    {
+        return VisionOcrErrorKind::RateLimit;
+    }
+    if lower.contains("timed out")
+        || lower.contains("timeout")
+        || lower.contains("connectionrefused")
+        || lower.contains("connection refused")
+        || lower.contains("connectionreset")
+        || lower.contains("connection reset")
+        || lower.contains("dns")
+        || lower.contains("failed to lookup")
+        || lower.contains("network")
+        || lower.contains("transport")
+        || lower.contains("unreachable")
+        || lower.contains("broken pipe")
+        || lower.contains("tls")
+        || lower.contains("ssl")
+        || lower.contains("os error 10060")
+        || lower.contains("os error 10061")
+    {
+        return VisionOcrErrorKind::Network;
+    }
+    VisionOcrErrorKind::Provider
+}
+
+fn format_vision_ocr_error(
+    locale: UiLocale,
+    kind: VisionOcrErrorKind,
+    asset_path: Option<&str>,
+) -> String {
+    let summary = match (locale, kind) {
+        (UiLocale::Ja, VisionOcrErrorKind::Auth) => {
+            "> ⚠️ OCR失敗（認証エラー）: APIキーを確認してください"
+        }
+        (UiLocale::En, VisionOcrErrorKind::Auth) => {
+            "> ⚠️ OCR failed (Auth): Check your Vision API key."
+        }
+        (UiLocale::Ja, VisionOcrErrorKind::RateLimit) => {
+            "> ⚠️ OCR失敗（レート制限）: しばらく待ってから再試行してください"
+        }
+        (UiLocale::En, VisionOcrErrorKind::RateLimit) => {
+            "> ⚠️ OCR failed (Rate limit): Wait a moment and retry."
+        }
+        (UiLocale::Ja, VisionOcrErrorKind::Network) => {
+            "> ⚠️ OCR失敗（ネットワークエラー）: 接続先と通信状態を確認してください"
+        }
+        (UiLocale::En, VisionOcrErrorKind::Network) => {
+            "> ⚠️ OCR failed (Network): Check your connection and endpoint."
+        }
+        (UiLocale::Ja, VisionOcrErrorKind::Provider) => {
+            "> ⚠️ OCR失敗（プロバイダエラー）: Visionモデルの応答を確認してください"
+        }
+        (UiLocale::En, VisionOcrErrorKind::Provider) => {
+            "> ⚠️ OCR failed (Provider): Check your Vision model and provider."
+        }
+    };
+
+    if let Some(path) = asset_path.map(str::trim).filter(|p| !p.is_empty()) {
+        let escaped = path.replace('"', "\\\"").replace('`', "");
+        match locale {
+            UiLocale::Ja => format!("{summary}\n> 再試行: `syki-cli ocr run \"{escaped}\"`"),
+            UiLocale::En => format!("{summary}\n> Retry: `syki-cli ocr run \"{escaped}\"`"),
+        }
+    } else {
+        summary.to_string()
+    }
+}
+
+fn quick_capture_button_label(id: usize, locale: UiLocale) -> &'static str {
+    match (id, locale) {
+        (ID_BTN_CAPTURE, UiLocale::Ja) => "画面キャプチャ",
+        (ID_BTN_CAPTURE, UiLocale::En) => "Capture screenshot",
+        (ID_BTN_MIC, UiLocale::Ja) => "音声入力",
+        (ID_BTN_MIC, UiLocale::En) => "Voice input",
+        (ID_BTN_CANCEL, UiLocale::Ja) => "閉じる",
+        (ID_BTN_CANCEL, UiLocale::En) => "Cancel",
+        (ID_BTN_SAVE, UiLocale::Ja) => "保存",
+        (ID_BTN_SAVE, UiLocale::En) => "Save",
+        _ => "",
+    }
+}
+
+fn quick_capture_button_tooltip(id: usize, locale: UiLocale) -> &'static str {
+    match (id, locale) {
+        (ID_BTN_CAPTURE, UiLocale::Ja) => "画面キャプチャ",
+        (ID_BTN_CAPTURE, UiLocale::En) => "Capture screenshot",
+        (ID_BTN_MIC, UiLocale::Ja) => "音声入力",
+        (ID_BTN_MIC, UiLocale::En) => "Voice input",
+        (ID_BTN_CANCEL, UiLocale::Ja) => "閉じる (Esc)",
+        (ID_BTN_CANCEL, UiLocale::En) => "Cancel (Esc)",
+        (ID_BTN_SAVE, UiLocale::Ja) => "保存 (Ctrl+Enter)",
+        (ID_BTN_SAVE, UiLocale::En) => "Save (Ctrl+Enter)",
+        _ => "",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MicCaptureError {
+    ComInit(String),
+    EnumeratorUnavailable(String),
+    NoDefaultDevice(String),
+    ActivateFailed(String),
+    FormatFailed(String),
+    InitializeFailed(String),
+    CaptureServiceUnavailable(String),
+    StartFailed(String),
+    InitTimedOut,
+    WorkerExitedEarly,
+    NoAudioCaptured,
+}
+
+fn format_mic_error(locale: UiLocale, err: &MicCaptureError) -> String {
+    match locale {
+        UiLocale::En => match err {
+            MicCaptureError::NoDefaultDevice(_) => {
+                "Microphone unavailable. Check audio input.".to_string()
+            }
+            MicCaptureError::InitTimedOut => {
+                "Microphone initialization timed out. Try again.".to_string()
+            }
+            MicCaptureError::WorkerExitedEarly => {
+                "Microphone stream stopped unexpectedly.".to_string()
+            }
+            MicCaptureError::NoAudioCaptured => "No microphone audio captured.".to_string(),
+            MicCaptureError::ComInit(_)
+            | MicCaptureError::EnumeratorUnavailable(_)
+            | MicCaptureError::ActivateFailed(_)
+            | MicCaptureError::FormatFailed(_)
+            | MicCaptureError::InitializeFailed(_)
+            | MicCaptureError::CaptureServiceUnavailable(_)
+            | MicCaptureError::StartFailed(_) => {
+                "Could not start microphone. Check audio permissions and device.".to_string()
+            }
+        },
+        UiLocale::Ja => match err {
+            MicCaptureError::NoDefaultDevice(_) => {
+                "マイクが利用できません。入力デバイスを確認してください".to_string()
+            }
+            MicCaptureError::InitTimedOut => {
+                "マイクの初期化がタイムアウトしました。再試行してください".to_string()
+            }
+            MicCaptureError::WorkerExitedEarly => "マイク入力が予期せず終了しました".to_string(),
+            MicCaptureError::NoAudioCaptured => "マイク音声が録音されませんでした".to_string(),
+            MicCaptureError::ComInit(_)
+            | MicCaptureError::EnumeratorUnavailable(_)
+            | MicCaptureError::ActivateFailed(_)
+            | MicCaptureError::FormatFailed(_)
+            | MicCaptureError::InitializeFailed(_)
+            | MicCaptureError::CaptureServiceUnavailable(_)
+            | MicCaptureError::StartFailed(_) => {
+                "マイクを開始できませんでした。権限とデバイスを確認してください".to_string()
+            }
+        },
     }
 }
 
@@ -570,6 +763,7 @@ unsafe fn hide_quick_capture_popup(hwnd: HWND) {
             ctx.pending_wav_path = None;
             ctx.snapshots.clear();
             ctx.status_hint.clear();
+            ctx.status_hint_is_error = false;
             dir_to_clear = Some(ctx.data_dir.clone());
             let _ = SetWindowTextW(HWND(ctx.edit_hwnd as *mut _), w!(""));
         }
@@ -594,6 +788,7 @@ struct QuickCaptureContext {
     data_dir: PathBuf,
     event_sender: Option<EventSender>,
     edit_hwnd: isize,
+    tooltip_hwnd: isize,
     orig_edit_proc: isize,
     bg_brush: isize,
     field_brush: isize,
@@ -604,6 +799,7 @@ struct QuickCaptureContext {
     snapshots: Vec<Vec<u8>>,
     mic: Option<MicCaptureState>,
     status_hint: String,
+    status_hint_is_error: bool,
     transcribing: bool,
     transcription_gen: u64,
     pending_mic_result: Option<(u64, Result<String, String>)>,
@@ -969,9 +1165,16 @@ fn emit_open_scrap(
     }
 }
 
+struct VisionOcrJob {
+    marker: String,
+    b64: String,
+    asset_path: String,
+}
+
 fn apply_vision_ocr_outcome(
     target_path: &Path,
     marker: &str,
+    asset_path: Option<&str>,
     ocr_result: Result<String, String>,
     locale: UiLocale,
     sender: Option<&EventSender>,
@@ -982,7 +1185,11 @@ fn apply_vision_ocr_outcome(
             .map(|l| format!("> {l}"))
             .collect::<Vec<_>>()
             .join("\n"),
-        Ok(_) | Err(_) => format_vision_ocr_fallback(locale).to_string(),
+        Ok(_) => format_vision_ocr_fallback(locale).to_string(),
+        Err(err) => {
+            let kind = classify_vision_ocr_error(&err);
+            format_vision_ocr_error(locale, kind, asset_path)
+        }
     };
     let replaced = ScrapStore::replace_marker_in_file(target_path, marker, &replacement)
         .map_err(|e| format!("vision ocr scrap update failed: {e}"))?;
@@ -994,10 +1201,58 @@ fn apply_vision_ocr_outcome(
     Ok(replaced)
 }
 
+/// Retries Vision OCR on a previously saved Quick Capture PNG asset and replaces the
+/// existing placeholder or error blockquote in the target scrap note.
+pub fn retry_vision_ocr_for_asset(
+    data_dir: &Path,
+    scrap_path: &Path,
+    marker_or_error_block: &str,
+    asset_path: &Path,
+    event_sender: Option<&EventSender>,
+) -> Result<bool, String> {
+    let locale = load_qc_locale(data_dir);
+    let (llm_cfg, prompt) =
+        load_vision_ocr_config(data_dir).ok_or_else(|| "vision OCR not configured".to_string())?;
+    retry_vision_ocr_for_asset_with_fn(
+        scrap_path,
+        marker_or_error_block,
+        asset_path,
+        locale,
+        event_sender,
+        |b64| crate::llm::query_vision_sync(&prompt, b64, "image/png", &llm_cfg),
+    )
+}
+
+fn retry_vision_ocr_for_asset_with_fn<F>(
+    scrap_path: &Path,
+    marker_or_error_block: &str,
+    asset_path: &Path,
+    locale: UiLocale,
+    sender: Option<&EventSender>,
+    ocr_fn: F,
+) -> Result<bool, String>
+where
+    F: FnOnce(&str) -> Result<String, String>,
+{
+    let png_bytes = std::fs::read(asset_path)
+        .map_err(|e| format!("failed to read saved PNG for OCR retry: {e}"))?;
+    let b64 = STANDARD.encode(&png_bytes);
+    let ocr_result = ocr_fn(&b64);
+    let asset_path_str = asset_path.to_string_lossy();
+    apply_vision_ocr_outcome(
+        scrap_path,
+        marker_or_error_block,
+        Some(asset_path_str.as_ref()),
+        ocr_result,
+        locale,
+        sender,
+    )
+}
+
 const OCR_MAX_CONCURRENCY: usize = 4;
 
 fn run_vision_ocr_jobs_parallel<F>(
-    ocr_jobs: &[(String, String)],
+    ocr_jobs: &[VisionOcrJob],
     target_path: &Path,
     locale: UiLocale,
     sender: Option<&EventSender>,
@@ -1009,9 +1264,16 @@ fn run_vision_ocr_jobs_parallel<F>(
         return;
     }
     if ocr_jobs.len() == 1 {
-        let (marker, b64) = &ocr_jobs[0];
-        let ocr_result = ocr_fn(b64);
-        let _ = apply_vision_ocr_outcome(target_path, marker, ocr_result, locale, sender);
+        let job = &ocr_jobs[0];
+        let ocr_result = ocr_fn(&job.b64);
+        let _ = apply_vision_ocr_outcome(
+            target_path,
+            &job.marker,
+            Some(&job.asset_path),
+            ocr_result,
+            locale,
+            sender,
+        );
         return;
     }
 
@@ -1022,11 +1284,18 @@ fn run_vision_ocr_jobs_parallel<F>(
         for _ in 0..workers {
             scope.spawn(|| loop {
                 let idx = next_idx.fetch_add(1, Ordering::Relaxed);
-                let Some((marker, b64)) = ocr_jobs.get(idx) else {
+                let Some(job) = ocr_jobs.get(idx) else {
                     break;
                 };
-                let ocr_result = ocr_fn(b64);
-                let _ = apply_vision_ocr_outcome(target_path, marker, ocr_result, locale, sender);
+                let ocr_result = ocr_fn(&job.b64);
+                let _ = apply_vision_ocr_outcome(
+                    target_path,
+                    &job.marker,
+                    Some(&job.asset_path),
+                    ocr_result,
+                    locale,
+                    sender,
+                );
             });
         }
     });
@@ -1059,7 +1328,7 @@ pub fn submit_quick_capture_with_snapshots(
     let now = chrono::Local::now();
     let stamp = now.format("%Y%m%d%H%M%S%3f").to_string();
     let mut body = String::from(trimmed);
-    let mut ocr_jobs: Vec<(String, String)> = Vec::new();
+    let mut ocr_jobs: Vec<VisionOcrJob> = Vec::new();
 
     let allowed_roots = [data_dir.to_path_buf(), scrap_dir.clone()];
     for (idx, png_bytes) in snapshots.iter().enumerate() {
@@ -1074,12 +1343,21 @@ pub fn submit_quick_capture_with_snapshots(
         } else {
             saved.rel_path
         };
+        let retry_asset_path = if saved.abs_path.is_empty() {
+            link.clone()
+        } else {
+            saved.abs_path
+        };
         body.push_str(&format!("![capture]({link})"));
         if vision_cfg.is_some() {
             let marker = vision_ocr_pending_marker(locale, &stamp, idx);
             body.push('\n');
             body.push_str(&marker);
-            ocr_jobs.push((marker, b64));
+            ocr_jobs.push(VisionOcrJob {
+                marker,
+                b64,
+                asset_path: retry_asset_path,
+            });
         }
     }
 
@@ -1121,53 +1399,106 @@ pub fn submit_quick_capture_text(
     submit_quick_capture_with_snapshots(data_dir, raw_text, &[], event_sender)
 }
 
-fn start_mic_capture() -> MicCaptureState {
-    let stop = Arc::new(AtomicBool::new(false));
-    let samples = Arc::new(Mutex::new(Vec::new()));
-    let rate = Arc::new(Mutex::new(48_000u32));
-    let channels = Arc::new(Mutex::new(1u16));
+const MIC_INIT_TIMEOUT: Duration = Duration::from_secs(3);
 
-    let s_bg = Arc::clone(&stop);
-    let buf_bg = Arc::clone(&samples);
-    let rate_bg = Arc::clone(&rate);
-    let ch_bg = Arc::clone(&channels);
+fn capture_mic_wasapi_worker(
+    stop: Arc<AtomicBool>,
+    samples: Arc<Mutex<Vec<f32>>>,
+    rate: Arc<Mutex<u32>>,
+    channels: Arc<Mutex<u16>>,
+    ready_tx: mpsc::SyncSender<Result<(), MicCaptureError>>,
+) {
+    unsafe {
+        let com_hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let should_uninit = com_hr.is_ok();
+        if com_hr.is_err() && com_hr != RPC_E_CHANGED_MODE {
+            let _ = ready_tx.send(Err(MicCaptureError::ComInit(format!(
+                "CoInitializeEx failed: {com_hr:?}"
+            ))));
+            return;
+        }
+        struct ComGuard(bool);
+        impl Drop for ComGuard {
+            fn drop(&mut self) {
+                if self.0 {
+                    unsafe {
+                        CoUninitialize();
+                    }
+                }
+            }
+        }
+        let _com_guard = ComGuard(should_uninit);
 
-    let join = std::thread::spawn(move || unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let Ok(enumerator): Result<IMMDeviceEnumerator, _> =
-            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
-        else {
-            return;
+        let enumerator: IMMDeviceEnumerator =
+            match CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) {
+                Ok(e) => e,
+                Err(e) => {
+                    let _ = ready_tx.send(Err(MicCaptureError::EnumeratorUnavailable(format!(
+                        "MMDeviceEnumerator unavailable: {e}"
+                    ))));
+                    return;
+                }
+            };
+        let device = match enumerator.GetDefaultAudioEndpoint(eCapture, eConsole) {
+            Ok(d) => d,
+            Err(e) => {
+                let _ = ready_tx.send(Err(MicCaptureError::NoDefaultDevice(format!(
+                    "GetDefaultAudioEndpoint failed: {e}"
+                ))));
+                return;
+            }
         };
-        let Ok(device) = enumerator.GetDefaultAudioEndpoint(eCapture, eConsole) else {
-            return;
+        let client: IAudioClient = match device.Activate(CLSCTX_ALL, None) {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = ready_tx.send(Err(MicCaptureError::ActivateFailed(format!(
+                    "IAudioClient activate failed: {e}"
+                ))));
+                return;
+            }
         };
-        let Ok(client): Result<IAudioClient, _> = device.Activate(CLSCTX_ALL, None) else {
-            return;
-        };
-        let Ok(fmt_ptr) = client.GetMixFormat() else {
-            return;
+        let fmt_ptr = match client.GetMixFormat() {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = ready_tx.send(Err(MicCaptureError::FormatFailed(format!(
+                    "GetMixFormat failed: {e}"
+                ))));
+                return;
+            }
         };
         let fmt: WAVEFORMATEX = *fmt_ptr;
-        *rate_bg.lock().expect("rate") = fmt.nSamplesPerSec;
-        *ch_bg.lock().expect("channels") = fmt.nChannels;
+        *rate.lock().expect("rate") = fmt.nSamplesPerSec;
+        *channels.lock().expect("channels") = fmt.nChannels;
         let bits = fmt.wBitsPerSample;
 
-        let init_ok = client
-            .Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 10_000_000, 0, fmt_ptr, None)
-            .is_ok();
+        let init_res = client.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 10_000_000, 0, fmt_ptr, None);
         CoTaskMemFree(Some(fmt_ptr as *const _));
-        if !init_ok {
+        if let Err(e) = init_res {
+            let _ = ready_tx.send(Err(MicCaptureError::InitializeFailed(format!(
+                "IAudioClient initialize failed: {e}"
+            ))));
             return;
         }
-        let Ok(capture): Result<IAudioCaptureClient, _> = client.GetService() else {
-            return;
+        let capture: IAudioCaptureClient = match client.GetService() {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = ready_tx.send(Err(MicCaptureError::CaptureServiceUnavailable(format!(
+                    "IAudioCaptureClient unavailable: {e}"
+                ))));
+                return;
+            }
         };
-        if client.Start().is_err() {
+        if let Err(e) = client.Start() {
+            let _ = ready_tx.send(Err(MicCaptureError::StartFailed(format!(
+                "IAudioClient start failed: {e}"
+            ))));
             return;
         }
-        while !s_bg.load(Ordering::Acquire) {
-            std::thread::sleep(std::time::Duration::from_millis(20));
+
+        let _ = ready_tx.send(Ok(()));
+
+        while !stop.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(20));
             while let Ok(pkt) = capture.GetNextPacketSize() {
                 if pkt == 0 {
                     break;
@@ -1183,7 +1514,7 @@ fn start_mic_capture() -> MicCaptureState {
                 }
                 let total = (frames as usize) * (fmt.nChannels as usize);
                 if !data_ptr.is_null() && total > 0 {
-                    let mut g = buf_bg.lock().expect("mic samples");
+                    let mut g = samples.lock().expect("mic samples");
                     if bits == 32 {
                         g.extend_from_slice(std::slice::from_raw_parts(
                             data_ptr as *const f32,
@@ -1199,15 +1530,70 @@ fn start_mic_capture() -> MicCaptureState {
             }
         }
         let _ = client.Stop();
-    });
-
-    MicCaptureState {
-        stop,
-        samples,
-        rate,
-        channels,
-        join: Some(join),
     }
+}
+
+fn start_mic_capture_with_spawner<F>(
+    timeout: Duration,
+    spawn_worker: F,
+) -> Result<MicCaptureState, MicCaptureError>
+where
+    F: FnOnce(
+        Arc<AtomicBool>,
+        Arc<Mutex<Vec<f32>>>,
+        Arc<Mutex<u32>>,
+        Arc<Mutex<u16>>,
+        mpsc::SyncSender<Result<(), MicCaptureError>>,
+    ) -> std::thread::JoinHandle<()>,
+{
+    let stop = Arc::new(AtomicBool::new(false));
+    let samples = Arc::new(Mutex::new(Vec::new()));
+    let rate = Arc::new(Mutex::new(48_000u32));
+    let channels = Arc::new(Mutex::new(1u16));
+    let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), MicCaptureError>>(1);
+
+    let join = spawn_worker(
+        Arc::clone(&stop),
+        Arc::clone(&samples),
+        Arc::clone(&rate),
+        Arc::clone(&channels),
+        ready_tx,
+    );
+
+    match ready_rx.recv_timeout(timeout) {
+        Ok(Ok(())) => Ok(MicCaptureState {
+            stop,
+            samples,
+            rate,
+            channels,
+            join: Some(join),
+        }),
+        Ok(Err(err)) => {
+            stop.store(true, Ordering::Release);
+            let _ = join.join();
+            Err(err)
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            stop.store(true, Ordering::Release);
+            Err(MicCaptureError::InitTimedOut)
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            stop.store(true, Ordering::Release);
+            let _ = join.join();
+            Err(MicCaptureError::WorkerExitedEarly)
+        }
+    }
+}
+
+fn start_mic_capture() -> Result<MicCaptureState, MicCaptureError> {
+    start_mic_capture_with_spawner(
+        MIC_INIT_TIMEOUT,
+        |stop, samples, rate, channels, ready_tx| {
+            std::thread::spawn(move || {
+                capture_mic_wasapi_worker(stop, samples, rate, channels, ready_tx);
+            })
+        },
+    )
 }
 
 fn stop_mic_to_wav(data_dir: &Path, mut mic: MicCaptureState) -> Result<PathBuf, String> {
@@ -1217,7 +1603,8 @@ fn stop_mic_to_wav(data_dir: &Path, mut mic: MicCaptureState) -> Result<PathBuf,
     }
     let samples = mic.samples.lock().expect("mic samples").clone();
     if samples.is_empty() {
-        return Err("no microphone audio captured".to_string());
+        let locale = load_qc_locale(data_dir);
+        return Err(format_mic_error(locale, &MicCaptureError::NoAudioCaptured));
     }
     let rate = *mic.rate.lock().expect("rate");
     let ch = *mic.channels.lock().expect("channels");
@@ -1461,9 +1848,14 @@ unsafe extern "system" fn quick_capture_wnd_proc(
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
 
-            let (theme, hint, hint_font) = if let Ok(guard) = ACTIVE_CTX.lock() {
+            let (theme, hint, hint_is_error, hint_font) = if let Ok(guard) = ACTIVE_CTX.lock() {
                 if let Some(ctx) = guard.as_ref() {
-                    (ctx.theme, ctx.status_hint.clone(), ctx.hint_font)
+                    (
+                        ctx.theme,
+                        ctx.status_hint.clone(),
+                        ctx.status_hint_is_error,
+                        ctx.hint_font,
+                    )
                 } else {
                     return LRESULT(0);
                 }
@@ -1485,7 +1877,16 @@ unsafe extern "system" fn quick_capture_wnd_proc(
 
             if !hint.is_empty() {
                 SetBkMode(hdc, TRANSPARENT);
-                SetTextColor(hdc, COLORREF(theme.hint));
+                let hint_color = if hint_is_error {
+                    if theme.is_dark {
+                        0x0073_8FE5 // #e58f73 muted warm coral-amber
+                    } else {
+                        0x002C_47B8 // #b8472c high-contrast warm red-amber on light
+                    }
+                } else {
+                    theme.hint
+                };
+                SetTextColor(hdc, COLORREF(hint_color));
                 if hint_font != 0 {
                     SelectObject(hdc, HGDIOBJ(hint_font as *mut _));
                 }
@@ -1525,23 +1926,29 @@ unsafe extern "system" fn quick_capture_wnd_proc(
             let cmd_id = w_param.0 & 0xFFFF;
             let notify = (w_param.0 >> 16) as u32;
             if cmd_id == ID_BTN_CAPTURE && (notify == BN_CLICKED || l_param.0 == 0) {
-                let (is_saving, accent_bgr) = ACTIVE_CTX
+                let (is_saving, accent_bgr, locale) = ACTIVE_CTX
                     .lock()
                     .ok()
-                    .and_then(|g| g.as_ref().map(|c| (c.saving, c.theme.btn_save)))
-                    .unwrap_or((false, 0x00C2_7400));
+                    .and_then(|g| {
+                        g.as_ref()
+                            .map(|c| (c.saving, c.theme.btn_save, load_qc_locale(&c.data_dir)))
+                    })
+                    .unwrap_or((false, 0x00C2_7400, UiLocale::Ja));
                 if is_saving {
                     return LRESULT(0);
                 }
                 let _ = ShowWindow(hwnd, SW_HIDE);
                 std::thread::sleep(std::time::Duration::from_millis(80));
-                if let Ok(Some(png)) = imgcap::capture_region_interactive_with_accent(accent_bgr) {
+                if let Ok(Some(png)) =
+                    imgcap::capture_region_interactive_with_accent_and_locale(accent_bgr, locale)
+                {
                     if let Ok(mut guard) = ACTIVE_CTX.lock() {
                         if let Some(ctx) = guard.as_mut() {
                             ctx.snapshots.push(png);
                             let locale = load_qc_locale(&ctx.data_dir);
                             ctx.status_hint =
                                 captured_images_status_hint(locale, ctx.snapshots.len());
+                            ctx.status_hint_is_error = false;
                         }
                     }
                 }
@@ -1553,6 +1960,7 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                 let _ = InvalidateRect(Some(hwnd), None, false);
                 return LRESULT(0);
             } else if cmd_id == ID_BTN_MIC && (notify == BN_CLICKED || l_param.0 == 0) {
+                let mut should_start_mic: Option<(PathBuf, UiLocale)> = None;
                 let stop_job = if let Ok(mut guard) = ACTIVE_CTX.lock() {
                     if let Some(ctx) = guard.as_mut() {
                         if ctx.saving {
@@ -1570,15 +1978,12 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                                 ctx.pending_mic_result = None;
                                 let locale = load_qc_locale(&ctx.data_dir);
                                 ctx.status_hint = transcribing_status_hint(locale);
+                                ctx.status_hint_is_error = false;
                                 mic.map(|m| (m, ctx.data_dir.clone(), gen, hwnd.0 as isize))
                             }
                             MicButtonAction::StartRecording => {
-                                if speech::is_local_profile_configured(&ctx.data_dir, "realtime") {
-                                    speech::prefetch_model_async(ctx.data_dir.clone());
-                                }
-                                ctx.mic = Some(start_mic_capture());
                                 let locale = load_qc_locale(&ctx.data_dir);
-                                ctx.status_hint = recording_status_hint(locale);
+                                should_start_mic = Some((ctx.data_dir.clone(), locale));
                                 None
                             }
                         }
@@ -1588,6 +1993,40 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                 } else {
                     None
                 };
+
+                if let Some((data_dir, locale)) = should_start_mic {
+                    if speech::is_local_profile_configured(&data_dir, "realtime") {
+                        speech::prefetch_model_async(data_dir);
+                    }
+                    match start_mic_capture() {
+                        Ok(mic) => {
+                            if POPUP_OPEN.load(Ordering::Acquire) {
+                                if let Ok(mut guard) = ACTIVE_CTX.lock() {
+                                    if let Some(ctx) = guard.as_mut() {
+                                        ctx.mic = Some(mic);
+                                        ctx.status_hint = recording_status_hint(locale);
+                                        ctx.status_hint_is_error = false;
+                                    } else {
+                                        mic.stop.store(true, Ordering::Release);
+                                    }
+                                } else {
+                                    mic.stop.store(true, Ordering::Release);
+                                }
+                            } else {
+                                mic.stop.store(true, Ordering::Release);
+                            }
+                        }
+                        Err(err) => {
+                            if let Ok(mut guard) = ACTIVE_CTX.lock() {
+                                if let Some(ctx) = guard.as_mut() {
+                                    ctx.mic = None;
+                                    ctx.status_hint = format_mic_error(locale, &err);
+                                    ctx.status_hint_is_error = true;
+                                }
+                            }
+                        }
+                    }
+                }
 
                 if let Ok(btn) = GetDlgItem(Some(hwnd), ID_BTN_MIC as i32) {
                     let _ = InvalidateRect(Some(btn), None, true);
@@ -1650,6 +2089,7 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                             ctx.pending_save_result = None;
                             let locale = load_qc_locale(&ctx.data_dir);
                             ctx.status_hint = saving_status_hint(locale, active_mic.is_some());
+                            ctx.status_hint_is_error = false;
                             let snaps = ctx.snapshots.clone();
                             let existing_wav = ctx.pending_wav_path.clone();
                             let _ = stage_pending_draft(
@@ -1799,6 +2239,7 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                                     ctx.pending_wav_path = wav_path;
                                     ctx.status_hint =
                                         transcription_failed_status_hint(locale, has_wav);
+                                    ctx.status_hint_is_error = true;
                                 }
                             }
                         }
@@ -1818,6 +2259,7 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                                 if ctx.save_gen == msg_gen {
                                     ctx.pending_wav_path = None;
                                     ctx.status_hint = save_failed_status_hint(locale);
+                                    ctx.status_hint_is_error = true;
                                 }
                             }
                         }
@@ -1854,6 +2296,7 @@ unsafe extern "system" fn quick_capture_wnd_proc(
             };
 
             if let Some((result, edit, locale)) = matched {
+                let is_err = result.is_err();
                 let existing = read_edit_text(edit);
                 let (updated_text, status_hint) =
                     apply_transcription_outcome(&existing, result, locale);
@@ -1865,6 +2308,7 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                     if let Some(ctx) = guard.as_mut() {
                         if ctx.transcription_gen == msg_gen {
                             ctx.status_hint = status_hint;
+                            ctx.status_hint_is_error = is_err;
                         }
                     }
                 }
@@ -1922,6 +2366,12 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                     if ctx.icon_font != 0 {
                         let _ = DeleteObject(HGDIOBJ(ctx.icon_font as *mut _));
                     }
+                    if ctx.tooltip_hwnd != 0 {
+                        let tt = HWND(ctx.tooltip_hwnd as *mut _);
+                        if IsWindow(Some(tt)).as_bool() {
+                            let _ = DestroyWindow(tt);
+                        }
+                    }
                 }
             }
             POPUP_HWND.store(0, Ordering::Release);
@@ -1929,6 +2379,54 @@ unsafe extern "system" fn quick_capture_wnd_proc(
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, w_param, l_param),
+    }
+}
+
+unsafe fn register_button_tooltip(
+    parent: HWND,
+    tooltip: HWND,
+    btn: HWND,
+    text: &str,
+    update_existing: bool,
+) {
+    if tooltip.is_invalid() || btn.is_invalid() || text.is_empty() {
+        return;
+    }
+    let mut wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let ti = TTTOOLINFOW {
+        cbSize: std::mem::size_of::<TTTOOLINFOW>() as u32,
+        uFlags: TTF_IDISHWND | TTF_SUBCLASS,
+        hwnd: parent,
+        uId: btn.0 as usize,
+        lpszText: PWSTR(wide.as_mut_ptr()),
+        ..Default::default()
+    };
+    let msg = if update_existing {
+        TTM_UPDATETIPTEXTW
+    } else {
+        TTM_ADDTOOLW
+    };
+    let _ = SendMessageW(
+        tooltip,
+        msg,
+        Some(WPARAM(0)),
+        Some(LPARAM(&ti as *const TTTOOLINFOW as isize)),
+    );
+}
+
+unsafe fn sync_button_labels_and_tooltips(hwnd: HWND, tooltip: HWND, locale: UiLocale) {
+    for id in [ID_BTN_CAPTURE, ID_BTN_MIC, ID_BTN_CANCEL, ID_BTN_SAVE] {
+        if let Ok(btn) = GetDlgItem(Some(hwnd), id as i32) {
+            let label = HSTRING::from(quick_capture_button_label(id, locale));
+            let _ = SetWindowTextW(btn, &label);
+            register_button_tooltip(
+                hwnd,
+                tooltip,
+                btn,
+                quick_capture_button_tooltip(id, locale),
+                true,
+            );
+        }
     }
 }
 
@@ -1963,7 +2461,7 @@ pub fn open_quick_capture_popup(data_dir: PathBuf, event_sender: Option<EventSen
         } else {
             None
         };
-        let edit_hwnd = if let Ok(mut guard) = ACTIVE_CTX.lock() {
+        let (edit_hwnd, tooltip_hwnd) = if let Ok(mut guard) = ACTIVE_CTX.lock() {
             if let Some(ctx) = guard.as_mut() {
                 ctx.data_dir = data_dir;
                 ctx.event_sender = event_sender;
@@ -1978,12 +2476,14 @@ pub fn open_quick_capture_popup(data_dir: PathBuf, event_sender: Option<EventSen
                     &mut ctx.pending_save_result,
                 );
                 let eh = HWND(ctx.edit_hwnd as *mut _);
+                let tt = HWND(ctx.tooltip_hwnd as *mut _);
                 if let Some(draft) = restored {
                     let snap_count = draft.snapshots.len();
                     let has_wav = draft.wav_path.is_some();
                     ctx.snapshots = draft.snapshots;
                     ctx.pending_wav_path = draft.wav_path;
                     ctx.status_hint = draft_restored_status_hint(locale, snap_count, has_wav);
+                    ctx.status_hint_is_error = false;
                     let h = HSTRING::from(normalize_edit_newlines(&draft.text));
                     unsafe {
                         let _ = SetWindowTextW(eh, &h);
@@ -1992,20 +2492,22 @@ pub fn open_quick_capture_popup(data_dir: PathBuf, event_sender: Option<EventSen
                     ctx.snapshots.clear();
                     ctx.pending_wav_path = None;
                     ctx.status_hint.clear();
+                    ctx.status_hint_is_error = false;
                     unsafe {
                         let _ = SetWindowTextW(eh, w!(""));
                     }
                 }
-                Some(eh)
+                (Some(eh), tt)
             } else {
-                None
+                (None, HWND::default())
             }
         } else {
-            None
+            (None, HWND::default())
         };
         unsafe {
             let title_h = HSTRING::from(quick_capture_window_title(locale));
             let _ = SetWindowTextW(hwnd, &title_h);
+            sync_button_labels_and_tooltips(hwnd, tooltip_hwnd, locale);
             set_saving_controls_enabled(hwnd, true);
             let _ = ShowWindow(hwnd, SW_SHOW);
             let _ = SetForegroundWindow(hwnd);
@@ -2111,10 +2613,11 @@ fn create_quick_capture_window(
         )
         .unwrap_or_default();
 
+        let capture_label = HSTRING::from(quick_capture_button_label(ID_BTN_CAPTURE, locale));
         let btn_capture = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             w!("BUTTON"),
-            w!(""),
+            &capture_label,
             WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0 | BS_OWNERDRAW),
             width - 192,
             height - 52,
@@ -2127,10 +2630,11 @@ fn create_quick_capture_window(
         )
         .unwrap_or_default();
 
+        let mic_label = HSTRING::from(quick_capture_button_label(ID_BTN_MIC, locale));
         let btn_mic = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             w!("BUTTON"),
-            w!(""),
+            &mic_label,
             WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0 | BS_OWNERDRAW),
             width - 146,
             height - 52,
@@ -2143,10 +2647,11 @@ fn create_quick_capture_window(
         )
         .unwrap_or_default();
 
+        let cancel_label = HSTRING::from(quick_capture_button_label(ID_BTN_CANCEL, locale));
         let btn_cancel = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             w!("BUTTON"),
-            w!(""),
+            &cancel_label,
             WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0 | BS_OWNERDRAW),
             width - 100,
             height - 52,
@@ -2159,10 +2664,11 @@ fn create_quick_capture_window(
         )
         .unwrap_or_default();
 
+        let save_label = HSTRING::from(quick_capture_button_label(ID_BTN_SAVE, locale));
         let btn_save = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             w!("BUTTON"),
-            w!(""),
+            &save_label,
             WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0 | BS_OWNERDRAW),
             width - 54,
             height - 52,
@@ -2174,6 +2680,41 @@ fn create_quick_capture_window(
             None,
         )
         .unwrap_or_default();
+
+        let icc = INITCOMMONCONTROLSEX {
+            dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dwICC: ICC_WIN95_CLASSES,
+        };
+        let _ = InitCommonControlsEx(&icc);
+        let tooltip_hwnd = CreateWindowExW(
+            WS_EX_TOPMOST,
+            TOOLTIPS_CLASSW,
+            None,
+            WINDOW_STYLE(WS_POPUP.0 | TTS_NOPREFIX | TTS_ALWAYSTIP),
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            Some(hwnd),
+            None,
+            None,
+            None,
+        )
+        .unwrap_or_default();
+        for (id, btn) in [
+            (ID_BTN_CAPTURE, btn_capture),
+            (ID_BTN_MIC, btn_mic),
+            (ID_BTN_CANCEL, btn_cancel),
+            (ID_BTN_SAVE, btn_save),
+        ] {
+            register_button_tooltip(
+                hwnd,
+                tooltip_hwnd,
+                btn,
+                quick_capture_button_tooltip(id, locale),
+                false,
+            );
+        }
 
         let hfont = CreateFontW(
             -16,
@@ -2272,6 +2813,7 @@ fn create_quick_capture_window(
                 data_dir,
                 event_sender,
                 edit_hwnd: edit_hwnd.0 as isize,
+                tooltip_hwnd: tooltip_hwnd.0 as isize,
                 orig_edit_proc,
                 bg_brush: bg_brush.0 as isize,
                 field_brush: field_brush.0 as isize,
@@ -2294,6 +2836,7 @@ fn create_quick_capture_window(
                 snapshots: init_snapshots,
                 mic: None,
                 status_hint: init_status_hint,
+                status_hint_is_error: false,
                 transcribing: false,
                 transcription_gen: 0,
                 pending_mic_result: None,
@@ -2915,7 +3458,8 @@ mod tests {
     }
 
     #[test]
-    fn vision_ocr_failure_replaces_marker_with_localized_fallback_without_raw_error() {
+    fn vision_ocr_failure_replaces_marker_with_classified_localized_error_and_retry_without_raw_error(
+    ) {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock")
@@ -2923,8 +3467,13 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("syki-qc-ocr-{nanos}"));
         std::fs::create_dir_all(&dir).unwrap();
         let scrap_path = dir.join("2026-12-11.md");
+        let asset_a = dir.join("assets").join("a.png");
+        let asset_b = dir.join("assets").join("b.png");
+        write_atomic_bytes(&asset_a, b"fake-png-a").unwrap();
+        write_atomic_bytes(&asset_b, b"fake-png-b").unwrap();
+
         let marker_ja = "> ⏳ 画像を文字起こし中... (1)";
-        let marker_en = "> ⏳ 画像を文字起こし中... (2)";
+        let marker_en = "> ⏳ Transcribing image... (2)";
         std::fs::write(
             &scrap_path,
             format!("---\n![capture](./assets/a.png)\n{marker_ja}\n\n![capture](./assets/b.png)\n{marker_en}\n"),
@@ -2934,6 +3483,7 @@ mod tests {
         let replaced_ja = apply_vision_ocr_outcome(
             &scrap_path,
             marker_ja,
+            Some(&asset_a.to_string_lossy()),
             Err("ureq::Error::Transport(ConnectionRefused: 127.0.0.1:11434)".to_string()),
             UiLocale::Ja,
             None,
@@ -2944,7 +3494,8 @@ mod tests {
         let replaced_en = apply_vision_ocr_outcome(
             &scrap_path,
             marker_en,
-            Err("HTTP 500 internal_server_error stacktrace".to_string()),
+            Some(&asset_b.to_string_lossy()),
+            Err("HTTP 401 Unauthorized: invalid_api_key".to_string()),
             UiLocale::En,
             None,
         )
@@ -2955,9 +3506,39 @@ mod tests {
         assert!(!body.contains("⏳"));
         assert!(!body.contains("ureq"));
         assert!(!body.contains("ConnectionRefused"));
-        assert!(!body.contains("HTTP 500"));
-        assert!(body.contains(format_vision_ocr_fallback(UiLocale::Ja)));
-        assert!(body.contains(format_vision_ocr_fallback(UiLocale::En)));
+        assert!(!body.contains("invalid_api_key"));
+
+        let expected_ja = format_vision_ocr_error(
+            UiLocale::Ja,
+            VisionOcrErrorKind::Network,
+            Some(&asset_a.to_string_lossy()),
+        );
+        let expected_en = format_vision_ocr_error(
+            UiLocale::En,
+            VisionOcrErrorKind::Auth,
+            Some(&asset_b.to_string_lossy()),
+        );
+        assert!(body.contains(&expected_ja));
+        assert!(body.contains(&expected_en));
+        assert!(body.contains("syki-cli ocr run"));
+
+        // Retry OCR directly on the saved PNG without re-capturing replaces the error blockquote.
+        let retried = retry_vision_ocr_for_asset_with_fn(
+            &scrap_path,
+            &expected_en,
+            &asset_b,
+            UiLocale::En,
+            None,
+            |b64| {
+                assert_eq!(b64, STANDARD.encode(b"fake-png-b"));
+                Ok("Recovered OCR text".to_string())
+            },
+        )
+        .unwrap();
+        assert!(retried);
+        let body_after_retry = std::fs::read_to_string(&scrap_path).unwrap();
+        assert!(!body_after_retry.contains(&expected_en));
+        assert!(body_after_retry.contains("> Recovered OCR text"));
 
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2992,7 +3573,11 @@ mod tests {
         for idx in 0..4 {
             let marker = vision_ocr_pending_marker(UiLocale::En, "20261214120000000", idx);
             scrap_initial.push_str(&format!("![capture](./assets/img-{idx}.png)\n{marker}\n\n"));
-            ocr_jobs.push((marker, STANDARD.encode(format!("png-payload-{idx}"))));
+            ocr_jobs.push(VisionOcrJob {
+                marker,
+                b64: STANDARD.encode(format!("png-payload-{idx}")),
+                asset_path: format!("./assets/img-{idx}.png"),
+            });
         }
         std::fs::write(&scrap_path, &scrap_initial).unwrap();
 
@@ -3048,7 +3633,11 @@ mod tests {
         for idx in 0..6 {
             let marker = vision_ocr_pending_marker(UiLocale::En, "20261214120001000", idx);
             scrap_initial.push_str(&format!("![capture](./assets/s-{idx}.png)\n{marker}\n\n"));
-            ocr_jobs.push((marker, format!("img-{idx}")));
+            ocr_jobs.push(VisionOcrJob {
+                marker,
+                b64: format!("img-{idx}"),
+                asset_path: format!("./assets/s-{idx}.png"),
+            });
         }
         std::fs::write(&scrap_path, &scrap_initial).unwrap();
 
@@ -3094,8 +3683,13 @@ mod tests {
         assert_eq!(
             body.matches(format_vision_ocr_fallback(UiLocale::En))
                 .count(),
-            2
+            1
         );
+        assert!(body.contains(&format_vision_ocr_error(
+            UiLocale::En,
+            VisionOcrErrorKind::Provider,
+            Some("./assets/s-1.png"),
+        )));
         assert_eq!(events.lock().unwrap().len(), 6);
 
         // Single-job fast path executes inline on the caller thread without spawning extra workers.
@@ -3108,7 +3702,11 @@ mod tests {
         .unwrap();
         let caller_tid = std::thread::current().id();
         let worker_tid = Mutex::new(None);
-        let single_jobs = vec![(single_marker, "img-single".to_string())];
+        let single_jobs = vec![VisionOcrJob {
+            marker: single_marker,
+            b64: "img-single".to_string(),
+            asset_path: "./assets/one.png".to_string(),
+        }];
         run_vision_ocr_jobs_parallel(&single_jobs, &single_path, UiLocale::Ja, None, |_| {
             *worker_tid.lock().unwrap() = Some(std::thread::current().id());
             Ok("単一画像".to_string())
@@ -3118,5 +3716,162 @@ mod tests {
         assert!(single_body.contains("> 単一画像"));
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn start_mic_capture_readiness_channel_handles_ok_error_timeout_and_disconnect() {
+        // 1. Worker reports Ok(()) -> returns MicCaptureState
+        let ok_state = start_mic_capture_with_spawner(
+            Duration::from_millis(200),
+            |stop, _samples, _rate, _ch, ready_tx| {
+                std::thread::spawn(move || {
+                    let _ = ready_tx.send(Ok(()));
+                    while !stop.load(Ordering::Acquire) {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                })
+            },
+        )
+        .expect("ready mic");
+        ok_state.stop.store(true, Ordering::Release);
+        ok_state.join.unwrap().join().unwrap();
+
+        // 2. Worker reports typed WASAPI error -> returns Err without active state
+        let err = start_mic_capture_with_spawner(
+            Duration::from_millis(200),
+            |_stop, _samples, _rate, _ch, ready_tx| {
+                std::thread::spawn(move || {
+                    let _ = ready_tx.send(Err(MicCaptureError::NoDefaultDevice(
+                        "E_NOTFOUND".to_string(),
+                    )));
+                })
+            },
+        )
+        .err()
+        .expect("expected device error");
+        assert_eq!(
+            err,
+            MicCaptureError::NoDefaultDevice("E_NOTFOUND".to_string())
+        );
+
+        // 3. Worker drops sender without signalling -> WorkerExitedEarly
+        let disconnected = start_mic_capture_with_spawner(
+            Duration::from_millis(200),
+            |_stop, _samples, _rate, _ch, _ready_tx| std::thread::spawn(|| {}),
+        )
+        .err()
+        .expect("expected disconnect error");
+        assert_eq!(disconnected, MicCaptureError::WorkerExitedEarly);
+
+        // 4. Worker hangs past timeout -> InitTimedOut and stop flag is raised
+        let timed_out_stop = Arc::new(AtomicBool::new(false));
+        let timed_out_stop_clone = Arc::clone(&timed_out_stop);
+        let timed_out = start_mic_capture_with_spawner(
+            Duration::from_millis(40),
+            |stop, _samples, _rate, _ch, ready_tx| {
+                std::thread::spawn(move || {
+                    let _keep_alive = ready_tx;
+                    while !stop.load(Ordering::Acquire) {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    timed_out_stop_clone.store(true, Ordering::Release);
+                })
+            },
+        )
+        .err()
+        .expect("expected timeout error");
+        assert_eq!(timed_out, MicCaptureError::InitTimedOut);
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(timed_out_stop.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn stop_mic_to_wav_localizes_empty_audio_error_for_en_and_ja() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("syki-qc-mic-empty-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let make_empty_mic = || MicCaptureState {
+            stop: Arc::new(AtomicBool::new(false)),
+            samples: Arc::new(Mutex::new(Vec::new())),
+            rate: Arc::new(Mutex::new(48_000)),
+            channels: Arc::new(Mutex::new(1)),
+            join: None,
+        };
+
+        std::fs::write(dir.join("config.json"), r#"{"general":{"language":"en"}}"#).unwrap();
+        let err_en = stop_mic_to_wav(&dir, make_empty_mic()).unwrap_err();
+        assert_eq!(err_en, "No microphone audio captured.");
+        assert_ne!(err_en, "no microphone audio captured");
+
+        std::fs::write(dir.join("config.json"), r#"{"general":{"language":"ja"}}"#).unwrap();
+        let err_ja = stop_mic_to_wav(&dir, make_empty_mic()).unwrap_err();
+        assert_eq!(err_ja, "マイク音声が録音されませんでした");
+
+        assert_eq!(
+            format_mic_error(
+                UiLocale::En,
+                &MicCaptureError::NoDefaultDevice("none".to_string())
+            ),
+            "Microphone unavailable. Check audio input."
+        );
+        assert_eq!(
+            format_mic_error(
+                UiLocale::Ja,
+                &MicCaptureError::NoDefaultDevice("none".to_string())
+            ),
+            "マイクが利用できません。入力デバイスを確認してください"
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn classify_vision_ocr_error_maps_all_four_categories() {
+        assert_eq!(
+            classify_vision_ocr_error("HTTP request failed: status 401 Unauthorized"),
+            VisionOcrErrorKind::Auth
+        );
+        assert_eq!(
+            classify_vision_ocr_error("HTTP 403 Forbidden: invalid api key"),
+            VisionOcrErrorKind::Auth
+        );
+        assert_eq!(
+            classify_vision_ocr_error("HTTP 429 Too Many Requests: rate limit exceeded"),
+            VisionOcrErrorKind::RateLimit
+        );
+        assert_eq!(
+            classify_vision_ocr_error("HTTP request timed out: os error 10060"),
+            VisionOcrErrorKind::Network
+        );
+        assert_eq!(
+            classify_vision_ocr_error("ConnectionRefused: 127.0.0.1:11434"),
+            VisionOcrErrorKind::Network
+        );
+        assert_eq!(
+            classify_vision_ocr_error("HTTP 500 internal server error"),
+            VisionOcrErrorKind::Provider
+        );
+    }
+
+    #[test]
+    fn quick_capture_button_labels_and_tooltips_are_non_empty_and_localized() {
+        for id in [ID_BTN_CAPTURE, ID_BTN_MIC, ID_BTN_CANCEL, ID_BTN_SAVE] {
+            for locale in [UiLocale::Ja, UiLocale::En] {
+                assert!(!quick_capture_button_label(id, locale).is_empty());
+                assert!(!quick_capture_button_tooltip(id, locale).is_empty());
+            }
+        }
+        assert_eq!(
+            quick_capture_button_tooltip(ID_BTN_MIC, UiLocale::En),
+            "Voice input"
+        );
+        assert!(quick_capture_button_tooltip(ID_BTN_SAVE, UiLocale::En).contains("Ctrl+Enter"));
+        assert!(quick_capture_button_tooltip(ID_BTN_SAVE, UiLocale::Ja).contains("Ctrl+Enter"));
+        assert!(quick_capture_button_tooltip(ID_BTN_CANCEL, UiLocale::En).contains("Esc"));
+        assert!(quick_capture_button_tooltip(ID_BTN_CANCEL, UiLocale::Ja).contains("Esc"));
     }
 }
