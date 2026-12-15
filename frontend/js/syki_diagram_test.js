@@ -148,17 +148,16 @@ const SD = require('./syki_diagram.js');
   assert.equal(res.markdown, existing);
 })();
 
-// 6. Instant flow direction detection and rewriting (preserves frontmatter & init directives)
+// 6. Instant flow direction detection (preserves frontmatter & init directives)
 (() => {
   const srcWithInit = '%%{init: {"theme": "default"}}%%\nflowchart TD\n  A[Start] --> B[End]';
   assert.equal(SD.detectFlowDirection(srcWithInit), 'TD');
-  const lr = SD.rewriteFlowDirection(srcWithInit, 'LR');
-  assert.ok(lr.startsWith('%%{init: {"theme": "default"}}%%\nflowchart LR\n'));
-  assert.equal(SD.detectFlowDirection(lr), 'LR');
+
+  const srcLr = '%%{init: {"theme": "default"}}%%\nflowchart LR\n  A[Start] --> B[End]';
+  assert.equal(SD.detectFlowDirection(srcLr), 'LR');
 
   const seq = 'sequenceDiagram\n  Alice->>Bob: Hello';
   assert.equal(SD.detectFlowDirection(seq), null);
-  assert.equal(SD.rewriteFlowDirection(seq, 'LR'), seq);
 })();
 
 // 7. Plain-language i18n: zero internal protocol jargon in EN and JA sykiDiagram* keys

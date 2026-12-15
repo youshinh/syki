@@ -148,24 +148,6 @@ test('NerveRouter: sanitizes RAG leading [N]/[!] tags and injects nerves immedia
   assert.ok(ragPos < injPos && injPos < userPos);
 });
 
-test('NerveRouter: pruneAndDecay applies floor(score*0.9), removes <=0/30d stale, and keeps presets within M_max', () => {
-  const nerves = [
-    { id: 'p_1', kind: 'N', isPreset: true, score_internal: 100, act: 'a', hint: '-', trig: '*' },
-    { id: 'n_zero', kind: 'N', isPreset: false, score_internal: 1, act: 'a', hint: '-', trig: '*' },
-    { id: 'n_stale', kind: 'N', isPreset: false, score_internal: 900, last_fired_at: '2026-01-01T00:00:00Z', act: 'a', hint: '-', trig: '*' },
-    { id: 'n_keep', kind: 'N', isPreset: false, score_internal: 1000, last_fired_at: '2026-12-01T00:00:00Z', act: 'a', hint: '-', trig: '*' },
-  ];
-  const res = NerveRouter.pruneAndDecay(nerves, { version: 1, nerves: {} }, {
-    weeklyDecay: true,
-    now: '2026-12-03T00:00:00Z',
-  });
-
-  assert.deepEqual(res.prunedIds.sort(), ['n_stale', 'n_zero']);
-  assert.equal(res.nerves.length, 2);
-  assert.equal(res.nerves.find((x) => x.id === 'p_1').score_internal, 100);
-  assert.equal(res.nerves.find((x) => x.id === 'n_keep').score_internal, 900);
-});
-
 test('NerveRouter: pre-resolves [N] vs [!] conflict before injection (ManyIH mitigation)', () => {
   const n = { id: 'n_tbl', kind: 'N', act: 'diff:report', hint: 'Markdown表形式で整理' };
   const b = { id: 'b_no_tbl', kind: '!', act: 'avoid', hint: '表禁止→箇条書きのみ' };

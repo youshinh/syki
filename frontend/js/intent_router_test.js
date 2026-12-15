@@ -58,18 +58,18 @@ test('extractSearchQuery strips Japanese and English search wrappers', () => {
   assert.equal(IntentRouter.extractSearchQuery('検索して'), '検索して');
 });
 
-test('IntentHistory: lazy load, cap at 16, and recordCorrection', () => {
+test('IntentHistory: lazy load, cap at 16, and formatHistoryHint', () => {
   const storage = makeMemoryStorage();
   for (let i = 0; i < 20; i++) {
-    IntentRouter.recordIntent({ id: `id_${i}`, text: `item ${i}`, route: 'ask_ai', by: 'decision' }, storage);
+    const entry = { id: `id_${i}`, text: `item ${i}`, route: 'ask_ai', by: 'decision' };
+    if (i === 19) entry.correctedTo = 'diagram';
+    IntentRouter.recordIntent(entry, storage);
   }
   const list = IntentRouter.loadHistory(storage);
   assert.equal(list.length, 16);
   assert.equal(list[0].id, 'id_4');
 
-  const ok = IntentRouter.recordCorrection('id_19', 'diagram', storage);
-  assert.equal(ok, true);
-  const hint = IntentRouter.formatHistoryHint(IntentRouter.loadHistory(storage), 5);
+  const hint = IntentRouter.formatHistoryHint(list, 5);
   assert.match(hint, /diagram \(corrected from ask_ai\)/);
 });
 

@@ -82,28 +82,9 @@
     return link;
   }
 
-  function reloadUserCss(doc, rev) {
-    if (!doc) {
-      return null;
-    }
-    const href = userCssHref(rev);
-    const existing = typeof doc.getElementById === 'function' ? doc.getElementById(LINK_ID) : null;
-    if (existing) {
-      setHref(existing, href);
-      return existing;
-    }
-    if (!doc.head) {
-      return null;
-    }
-    const link = createLink(doc, href);
-    doc.head.appendChild(link);
-    return link;
-  }
-
   global.ExtCss = {
     LINK_ID,
     initUserCss,
-    reloadUserCss,
   };
 
   if (typeof module !== 'undefined' && module.exports) {
