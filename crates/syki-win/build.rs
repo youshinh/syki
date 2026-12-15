@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::io::Write;
@@ -125,11 +126,17 @@ const SYNC_BODY_BOOT_JS: &[&str] = &["js/boot_look.js"];
 
 const DEFERRED_BOOT_CSS: &[&str] = &["css/panels.css", "css/modals.css"];
 
+// Preserved as standalone embedded assets even when bundled into /__boot_bundle.js
+// because unit tests (assets::tests::backend_proxy_with_query_resolves_and_tests_are_excluded)
+// assert direct resolution.
+const KEEP_STANDALONE_BUNDLED_URLS: &[&str] = &["/js/backend_proxy.js"];
+
 struct BundledAssets {
     index_html: Vec<u8>,
     boot_head_js: Vec<u8>,
     boot_bundle_js: Vec<u8>,
     deferred_css: Vec<u8>,
+    inlined_urls: HashSet<String>,
 }
 
 fn fnv1a_hex(bytes: &[u8]) -> String {
@@ -154,6 +161,7 @@ fn build_bundled_assets(frontend_root: &Path) -> Option<BundledAssets> {
     let mut head_js_slot_inserted = false;
     let mut js_slot_inserted = false;
     let mut in_head = true;
+    let mut inlined_urls = HashSet::new();
 
     for line in raw_html.lines() {
         let trimmed = line.trim();
@@ -164,6 +172,7 @@ fn build_bundled_assets(frontend_root: &Path) -> Option<BundledAssets> {
             if let Some(rel) = extract_attr_href_or_src(trimmed, "href") {
                 if rel.starts_with("css/") {
                     if let Ok(css) = fs::read_to_string(frontend_root.join(&rel)) {
+                        inlined_urls.insert(format!("/{rel}"));
                         if trimmed.contains("media=\"print\"") {
                             deferred_css.push_str("@media print {\n");
                             deferred_css.push_str(&minify_css(&css));
@@ -191,6 +200,7 @@ fn build_bundled_assets(frontend_root: &Path) -> Option<BundledAssets> {
                     if in_head {
                         // Bundle <head> scripts into an external synchronous /__boot_head.js asset
                         // so strict CSP (no 'unsafe-inline') allows them without extra round-trips.
+                        inlined_urls.insert(format!("/{rel}"));
                         boot_head_js.push_str(&minify_js_safe(&js));
                         boot_head_js.push_str(";\n");
                         if !head_js_slot_inserted {
@@ -204,6 +214,7 @@ fn build_bundled_assets(frontend_root: &Path) -> Option<BundledAssets> {
                         out_html.push_str(&format!("<script src=\"/{rel}?v={hash}\"></script>\n"));
                         continue;
                     }
+                    inlined_urls.insert(format!("/{rel}"));
                     bundled_js.push_str(&minify_js_safe(&js));
                     bundled_js.push_str(";\n");
                     if !js_slot_inserted {
@@ -260,6 +271,7 @@ fn build_bundled_assets(frontend_root: &Path) -> Option<BundledAssets> {
         boot_head_js: boot_head_js.into_bytes(),
         boot_bundle_js: boot_bundle_js.into_bytes(),
         deferred_css: deferred_css.into_bytes(),
+        inlined_urls,
     })
 }
 
@@ -399,6 +411,13 @@ fn main() {
             if let Some(ref b) = bundled {
                 emit_asset(next_idx, &url_path, mime, &b.deferred_css, None);
                 next_idx += 1;
+                continue;
+            }
+        }
+        if let Some(ref b) = bundled {
+            if b.inlined_urls.contains(&url_path)
+                && !KEEP_STANDALONE_BUNDLED_URLS.contains(&url_path.as_str())
+            {
                 continue;
             }
         }

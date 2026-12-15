@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use windows::core::{w, HSTRING};
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
@@ -52,10 +52,10 @@ pub(crate) fn overlay_instruction_text(locale: UiLocale) -> &'static str {
     }
 }
 
-pub(crate) fn overlay_window_title(locale: UiLocale) -> &'static str {
+pub(crate) fn overlay_window_title_w(locale: UiLocale) -> PCWSTR {
     match locale {
-        UiLocale::Ja => "画面範囲を選択",
-        UiLocale::En => "Select Screen Region",
+        UiLocale::Ja => w!("画面範囲を選択"),
+        UiLocale::En => w!("Select Screen Region"),
     }
 }
 
@@ -505,11 +505,11 @@ pub fn capture_region_interactive_with_accent_and_locale(
             cancelled: false,
         });
 
-        let title = HSTRING::from(overlay_window_title(locale));
+        let title = overlay_window_title_w(locale);
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
             w!("SykiImgCapOverlayClass"),
-            &title,
+            title,
             WS_POPUP,
             vx,
             vy,
@@ -580,7 +580,13 @@ mod tests {
             overlay_instruction_text(UiLocale::En),
             "Drag to select region · Esc / Right-click to cancel"
         );
-        assert_eq!(overlay_window_title(UiLocale::Ja), "画面範囲を選択");
-        assert_eq!(overlay_window_title(UiLocale::En), "Select Screen Region");
+        assert_eq!(
+            unsafe { overlay_window_title_w(UiLocale::Ja).to_string().unwrap() },
+            "画面範囲を選択"
+        );
+        assert_eq!(
+            unsafe { overlay_window_title_w(UiLocale::En).to_string().unwrap() },
+            "Select Screen Region"
+        );
     }
 }

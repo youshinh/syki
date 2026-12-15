@@ -16,7 +16,7 @@ use syki_core::rpc::RpcEvent;
 use syki_core::storage::atomic::write_atomic_bytes;
 use syki_core::storage::note::cyrb53_utf16_sig;
 use syki_core::storage::{ConfigStore, JsonConfigStore, NoteFileStore, ScrapStore};
-use windows::core::{w, HSTRING, PWSTR};
+use windows::core::{w, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE,
@@ -25,7 +25,7 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint,
     FillRect, GetStockObject, InvalidateRect, RoundRect, SelectObject, SetBkColor, SetBkMode,
     SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_GUI_FONT,
-    DEFAULT_PITCH, DT_CENTER, DT_SINGLELINE, DT_VCENTER, FF_SWISS, HGDIOBJ, NULL_BRUSH,
+    DEFAULT_PITCH, DT_CENTER, DT_SINGLELINE, DT_VCENTER, FF_SWISS, HDC, HFONT, HGDIOBJ, NULL_BRUSH,
     OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{
@@ -137,47 +137,62 @@ enum VisionOcrErrorKind {
     Provider,
 }
 
+fn contains_any(haystack: &str, needles: &[&str]) -> bool {
+    needles.iter().any(|n| haystack.contains(n))
+}
+
 fn classify_vision_ocr_error(raw: &str) -> VisionOcrErrorKind {
     let lower = raw.to_ascii_lowercase();
-    if lower.contains("401")
-        || lower.contains("403")
-        || lower.contains("unauthorized")
-        || lower.contains("forbidden")
-        || lower.contains("invalid api key")
-        || lower.contains("invalid_api_key")
-        || lower.contains("api key")
-        || lower.contains("authentication")
-        || lower.contains("permission_denied")
-        || lower.contains("permission denied")
-    {
+    if contains_any(
+        &lower,
+        &[
+            "401",
+            "403",
+            "unauthorized",
+            "forbidden",
+            "api key",
+            "invalid_api_key",
+            "authentication",
+            "permission_denied",
+            "permission denied",
+        ],
+    ) {
         return VisionOcrErrorKind::Auth;
     }
-    if lower.contains("429")
-        || lower.contains("rate limit")
-        || lower.contains("rate_limit")
-        || lower.contains("too many requests")
-        || lower.contains("quota")
-        || lower.contains("resource_exhausted")
-    {
+    if contains_any(
+        &lower,
+        &[
+            "429",
+            "rate limit",
+            "rate_limit",
+            "too many requests",
+            "quota",
+            "resource_exhausted",
+        ],
+    ) {
         return VisionOcrErrorKind::RateLimit;
     }
-    if lower.contains("timed out")
-        || lower.contains("timeout")
-        || lower.contains("connectionrefused")
-        || lower.contains("connection refused")
-        || lower.contains("connectionreset")
-        || lower.contains("connection reset")
-        || lower.contains("dns")
-        || lower.contains("failed to lookup")
-        || lower.contains("network")
-        || lower.contains("transport")
-        || lower.contains("unreachable")
-        || lower.contains("broken pipe")
-        || lower.contains("tls")
-        || lower.contains("ssl")
-        || lower.contains("os error 10060")
-        || lower.contains("os error 10061")
-    {
+    if contains_any(
+        &lower,
+        &[
+            "timed out",
+            "timeout",
+            "connectionrefused",
+            "connection refused",
+            "connectionreset",
+            "connection reset",
+            "dns",
+            "failed to lookup",
+            "network",
+            "transport",
+            "unreachable",
+            "broken pipe",
+            "tls",
+            "ssl",
+            "os error 10060",
+            "os error 10061",
+        ],
+    ) {
         return VisionOcrErrorKind::Network;
     }
     VisionOcrErrorKind::Provider
@@ -215,102 +230,90 @@ fn format_vision_ocr_error(
         }
     };
 
-    if let Some(path) = asset_path.map(str::trim).filter(|p| !p.is_empty()) {
-        let escaped = path.replace('"', "\\\"").replace('`', "");
-        match locale {
-            UiLocale::Ja => format!("{summary}\n> 再試行: `syki-cli ocr run \"{escaped}\"`"),
-            UiLocale::En => format!("{summary}\n> Retry: `syki-cli ocr run \"{escaped}\"`"),
+    let Some(path) = asset_path.map(str::trim).filter(|p| !p.is_empty()) else {
+        return summary.to_string();
+    };
+    let prefix = match locale {
+        UiLocale::Ja => "\n> 再試行: `syki-cli ocr run \"",
+        UiLocale::En => "\n> Retry: `syki-cli ocr run \"",
+    };
+    let mut out = String::with_capacity(summary.len() + prefix.len() + path.len() + 4);
+    out.push_str(summary);
+    out.push_str(prefix);
+    for ch in path.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '`' => {}
+            _ => out.push(ch),
         }
-    } else {
-        summary.to_string()
     }
+    out.push_str("\"`");
+    out
 }
 
-fn quick_capture_button_label(id: usize, locale: UiLocale) -> &'static str {
+fn quick_capture_button_label_w(id: usize, locale: UiLocale) -> PCWSTR {
     match (id, locale) {
-        (ID_BTN_CAPTURE, UiLocale::Ja) => "画面キャプチャ",
-        (ID_BTN_CAPTURE, UiLocale::En) => "Capture screenshot",
-        (ID_BTN_MIC, UiLocale::Ja) => "音声入力",
-        (ID_BTN_MIC, UiLocale::En) => "Voice input",
-        (ID_BTN_CANCEL, UiLocale::Ja) => "閉じる",
-        (ID_BTN_CANCEL, UiLocale::En) => "Cancel",
-        (ID_BTN_SAVE, UiLocale::Ja) => "保存",
-        (ID_BTN_SAVE, UiLocale::En) => "Save",
-        _ => "",
+        (ID_BTN_CAPTURE, UiLocale::Ja) => w!("画面キャプチャ"),
+        (ID_BTN_CAPTURE, UiLocale::En) => w!("Capture screenshot"),
+        (ID_BTN_MIC, UiLocale::Ja) => w!("音声入力"),
+        (ID_BTN_MIC, UiLocale::En) => w!("Voice input"),
+        (ID_BTN_CANCEL, UiLocale::Ja) => w!("閉じる"),
+        (ID_BTN_CANCEL, UiLocale::En) => w!("Cancel"),
+        (ID_BTN_SAVE, UiLocale::Ja) => w!("保存"),
+        (ID_BTN_SAVE, UiLocale::En) => w!("Save"),
+        _ => w!(""),
     }
 }
 
-fn quick_capture_button_tooltip(id: usize, locale: UiLocale) -> &'static str {
+fn quick_capture_button_tooltip_w(id: usize, locale: UiLocale) -> PCWSTR {
     match (id, locale) {
-        (ID_BTN_CAPTURE, UiLocale::Ja) => "画面キャプチャ",
-        (ID_BTN_CAPTURE, UiLocale::En) => "Capture screenshot",
-        (ID_BTN_MIC, UiLocale::Ja) => "音声入力",
-        (ID_BTN_MIC, UiLocale::En) => "Voice input",
-        (ID_BTN_CANCEL, UiLocale::Ja) => "閉じる (Esc)",
-        (ID_BTN_CANCEL, UiLocale::En) => "Cancel (Esc)",
-        (ID_BTN_SAVE, UiLocale::Ja) => "保存 (Ctrl+Enter)",
-        (ID_BTN_SAVE, UiLocale::En) => "Save (Ctrl+Enter)",
-        _ => "",
+        (ID_BTN_CAPTURE, UiLocale::Ja) => w!("画面キャプチャ"),
+        (ID_BTN_CAPTURE, UiLocale::En) => w!("Capture screenshot"),
+        (ID_BTN_MIC, UiLocale::Ja) => w!("音声入力"),
+        (ID_BTN_MIC, UiLocale::En) => w!("Voice input"),
+        (ID_BTN_CANCEL, UiLocale::Ja) => w!("閉じる (Esc)"),
+        (ID_BTN_CANCEL, UiLocale::En) => w!("Cancel (Esc)"),
+        (ID_BTN_SAVE, UiLocale::Ja) => w!("保存 (Ctrl+Enter)"),
+        (ID_BTN_SAVE, UiLocale::En) => w!("Save (Ctrl+Enter)"),
+        _ => w!(""),
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MicCaptureError {
-    ComInit(String),
-    EnumeratorUnavailable(String),
-    NoDefaultDevice(String),
-    ActivateFailed(String),
-    FormatFailed(String),
-    InitializeFailed(String),
-    CaptureServiceUnavailable(String),
-    StartFailed(String),
+    NoDefaultDevice,
+    StartFailed,
     InitTimedOut,
     WorkerExitedEarly,
     NoAudioCaptured,
 }
 
-fn format_mic_error(locale: UiLocale, err: &MicCaptureError) -> String {
-    match locale {
-        UiLocale::En => match err {
-            MicCaptureError::NoDefaultDevice(_) => {
-                "Microphone unavailable. Check audio input.".to_string()
-            }
-            MicCaptureError::InitTimedOut => {
-                "Microphone initialization timed out. Try again.".to_string()
-            }
-            MicCaptureError::WorkerExitedEarly => {
-                "Microphone stream stopped unexpectedly.".to_string()
-            }
-            MicCaptureError::NoAudioCaptured => "No microphone audio captured.".to_string(),
-            MicCaptureError::ComInit(_)
-            | MicCaptureError::EnumeratorUnavailable(_)
-            | MicCaptureError::ActivateFailed(_)
-            | MicCaptureError::FormatFailed(_)
-            | MicCaptureError::InitializeFailed(_)
-            | MicCaptureError::CaptureServiceUnavailable(_)
-            | MicCaptureError::StartFailed(_) => {
-                "Could not start microphone. Check audio permissions and device.".to_string()
-            }
-        },
-        UiLocale::Ja => match err {
-            MicCaptureError::NoDefaultDevice(_) => {
-                "マイクが利用できません。入力デバイスを確認してください".to_string()
-            }
-            MicCaptureError::InitTimedOut => {
-                "マイクの初期化がタイムアウトしました。再試行してください".to_string()
-            }
-            MicCaptureError::WorkerExitedEarly => "マイク入力が予期せず終了しました".to_string(),
-            MicCaptureError::NoAudioCaptured => "マイク音声が録音されませんでした".to_string(),
-            MicCaptureError::ComInit(_)
-            | MicCaptureError::EnumeratorUnavailable(_)
-            | MicCaptureError::ActivateFailed(_)
-            | MicCaptureError::FormatFailed(_)
-            | MicCaptureError::InitializeFailed(_)
-            | MicCaptureError::CaptureServiceUnavailable(_)
-            | MicCaptureError::StartFailed(_) => {
-                "マイクを開始できませんでした。権限とデバイスを確認してください".to_string()
-            }
-        },
+fn format_mic_error(locale: UiLocale, err: MicCaptureError) -> &'static str {
+    match (locale, err) {
+        (UiLocale::En, MicCaptureError::NoDefaultDevice) => {
+            "Microphone unavailable. Check audio input."
+        }
+        (UiLocale::En, MicCaptureError::InitTimedOut) => {
+            "Microphone initialization timed out. Try again."
+        }
+        (UiLocale::En, MicCaptureError::WorkerExitedEarly) => {
+            "Microphone stream stopped unexpectedly."
+        }
+        (UiLocale::En, MicCaptureError::NoAudioCaptured) => "No microphone audio captured.",
+        (UiLocale::En, MicCaptureError::StartFailed) => {
+            "Could not start microphone. Check audio permissions and device."
+        }
+        (UiLocale::Ja, MicCaptureError::NoDefaultDevice) => {
+            "マイクが利用できません。入力デバイスを確認してください"
+        }
+        (UiLocale::Ja, MicCaptureError::InitTimedOut) => {
+            "マイクの初期化がタイムアウトしました。再試行してください"
+        }
+        (UiLocale::Ja, MicCaptureError::WorkerExitedEarly) => "マイク入力が予期せず終了しました",
+        (UiLocale::Ja, MicCaptureError::NoAudioCaptured) => "マイク音声が録音されませんでした",
+        (UiLocale::Ja, MicCaptureError::StartFailed) => {
+            "マイクを開始できませんでした。権限とデバイスを確認してください"
+        }
     }
 }
 
@@ -526,51 +529,35 @@ fn darken_bgr(bgr: u32, pct: u32) -> u32 {
 
 const QC_THEME_CACHE_FILE: &str = "qc-theme-cache.json";
 
+#[inline(never)]
+fn get_theme_bgr(cache: &serde_json::Value, key: &str) -> Option<u32> {
+    cache
+        .get(key)
+        .and_then(|v| v.as_str())
+        .and_then(parse_hex_bgr)
+}
+
 fn apply_qc_theme_cache(theme: &mut QcTheme, cache: &serde_json::Value) {
     if let Some(is_dark) = cache.get("isDark").and_then(|v| v.as_bool()) {
         theme.is_dark = is_dark;
     }
-    if let Some(bg) = cache
-        .get("bg")
-        .and_then(|v| v.as_str())
-        .and_then(parse_hex_bgr)
-    {
+    if let Some(bg) = get_theme_bgr(cache, "bg") {
         theme.bg = bg;
     }
-    if let Some(field) = cache
-        .get("field")
-        .and_then(|v| v.as_str())
-        .and_then(parse_hex_bgr)
-    {
+    if let Some(field) = get_theme_bgr(cache, "field") {
         theme.field = field;
     }
-    if let Some(border) = cache
-        .get("border")
-        .and_then(|v| v.as_str())
-        .and_then(parse_hex_bgr)
-    {
+    if let Some(border) = get_theme_bgr(cache, "border") {
         theme.border = border;
     }
-    if let Some(btn) = cache
-        .get("btn")
-        .and_then(|v| v.as_str())
-        .and_then(parse_hex_bgr)
-    {
+    if let Some(btn) = get_theme_bgr(cache, "btn") {
         theme.btn = btn;
         theme.btn_pressed = darken_bgr(btn, 88);
     }
-    if let Some(btn_pressed) = cache
-        .get("btnPressed")
-        .and_then(|v| v.as_str())
-        .and_then(parse_hex_bgr)
-    {
+    if let Some(btn_pressed) = get_theme_bgr(cache, "btnPressed") {
         theme.btn_pressed = btn_pressed;
     }
-    if let Some(btn_save) = cache
-        .get("btnSave")
-        .and_then(|v| v.as_str())
-        .and_then(parse_hex_bgr)
-    {
+    if let Some(btn_save) = get_theme_bgr(cache, "btnSave") {
         theme.btn_save = btn_save;
         theme.btn_save_pressed = darken_bgr(btn_save, 82);
         let r = btn_save & 0xFF;
@@ -579,39 +566,19 @@ fn apply_qc_theme_cache(theme: &mut QcTheme, cache: &serde_json::Value) {
         let luma = (299 * r + 587 * g + 114 * b) / 1000;
         theme.text_on_save = if luma > 155 { 0x0016_1815 } else { 0x00FF_FFFF };
     }
-    if let Some(btn_save_pressed) = cache
-        .get("btnSavePressed")
-        .and_then(|v| v.as_str())
-        .and_then(parse_hex_bgr)
-    {
+    if let Some(btn_save_pressed) = get_theme_bgr(cache, "btnSavePressed") {
         theme.btn_save_pressed = btn_save_pressed;
     }
-    if let Some(btn_rec) = cache
-        .get("btnRec")
-        .and_then(|v| v.as_str())
-        .and_then(parse_hex_bgr)
-    {
+    if let Some(btn_rec) = get_theme_bgr(cache, "btnRec") {
         theme.btn_rec = btn_rec;
     }
-    if let Some(text) = cache
-        .get("text")
-        .and_then(|v| v.as_str())
-        .and_then(parse_hex_bgr)
-    {
+    if let Some(text) = get_theme_bgr(cache, "text") {
         theme.text = text;
     }
-    if let Some(text_on_save) = cache
-        .get("textOnSave")
-        .and_then(|v| v.as_str())
-        .and_then(parse_hex_bgr)
-    {
+    if let Some(text_on_save) = get_theme_bgr(cache, "textOnSave") {
         theme.text_on_save = text_on_save;
     }
-    if let Some(hint) = cache
-        .get("hint")
-        .and_then(|v| v.as_str())
-        .and_then(parse_hex_bgr)
-    {
+    if let Some(hint) = get_theme_bgr(cache, "hint") {
         theme.hint = hint;
     }
 }
@@ -1371,23 +1338,11 @@ pub fn submit_quick_capture_with_snapshots(
 
 const MIC_INIT_TIMEOUT: Duration = Duration::from_secs(3);
 
-fn classify_wasapi_init_error(msg: String) -> MicCaptureError {
-    if msg.starts_with("MMDeviceEnumerator unavailable") {
-        MicCaptureError::EnumeratorUnavailable(msg)
-    } else if msg.starts_with("GetDefaultAudioEndpoint failed") {
-        MicCaptureError::NoDefaultDevice(msg)
-    } else if msg.starts_with("IAudioClient activate failed") {
-        MicCaptureError::ActivateFailed(msg)
-    } else if msg.starts_with("GetMixFormat failed") {
-        MicCaptureError::FormatFailed(msg)
-    } else if msg.starts_with("IAudioClient initialize failed") {
-        MicCaptureError::InitializeFailed(msg)
-    } else if msg.starts_with("IAudioCaptureClient unavailable") {
-        MicCaptureError::CaptureServiceUnavailable(msg)
-    } else if msg.starts_with("IAudioClient start failed") {
-        MicCaptureError::StartFailed(msg)
+fn classify_wasapi_init_error(msg: &str) -> MicCaptureError {
+    if msg.starts_with("GetDefaultAudioEndpoint failed") {
+        MicCaptureError::NoDefaultDevice
     } else {
-        MicCaptureError::ComInit(msg)
+        MicCaptureError::StartFailed
     }
 }
 
@@ -1429,7 +1384,7 @@ where
         Ok(Err(err)) => {
             stop.store(true, Ordering::Release);
             let _ = join.join();
-            Err(classify_wasapi_init_error(err))
+            Err(classify_wasapi_init_error(&err))
         }
         Err(mpsc::RecvTimeoutError::Timeout) => {
             stop.store(true, Ordering::Release);
@@ -1469,7 +1424,7 @@ fn stop_mic_to_wav(data_dir: &Path, mut mic: MicCaptureState) -> Result<PathBuf,
     let samples = mic.samples.lock().expect("mic samples").clone();
     if samples.is_empty() {
         let locale = load_qc_locale(data_dir);
-        return Err(format_mic_error(locale, &MicCaptureError::NoAudioCaptured));
+        return Err(format_mic_error(locale, MicCaptureError::NoAudioCaptured).to_string());
     }
     let rate = *mic.rate.lock().expect("rate");
     let ch = *mic.channels.lock().expect("channels");
@@ -1652,36 +1607,24 @@ unsafe fn draw_round_button(dis: &DrawItemStruct) {
     if icon_font != 0 {
         SelectObject(dis.hdc, HGDIOBJ(icon_font as *mut _));
     }
-    let mut wide: Vec<u16> = glyph.encode_utf16().collect();
     let mut rc = dis.rc_item;
     if !badge.is_empty() {
         rc.right -= 12;
-        let _ = DrawTextW(
-            dis.hdc,
-            &mut wide,
-            &mut rc,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-        );
+        draw_centered_text(dis.hdc, glyph, &mut rc);
         if hint_font != 0 {
             SelectObject(dis.hdc, HGDIOBJ(hint_font as *mut _));
         }
-        let mut bwide: Vec<u16> = badge.encode_utf16().collect();
         let mut brc = dis.rc_item;
         brc.left = brc.right - 18;
-        let _ = DrawTextW(
-            dis.hdc,
-            &mut bwide,
-            &mut brc,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-        );
+        draw_centered_text(dis.hdc, &badge, &mut brc);
     } else {
-        let _ = DrawTextW(
-            dis.hdc,
-            &mut wide,
-            &mut rc,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-        );
+        draw_centered_text(dis.hdc, glyph, &mut rc);
     }
+}
+
+unsafe fn draw_centered_text(hdc: HDC, text: &str, rc: &mut RECT) {
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    let _ = DrawTextW(hdc, &mut wide, rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 }
 
 unsafe fn read_edit_text(edit: HWND) -> String {
@@ -1885,7 +1828,7 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                             if let Ok(mut guard) = ACTIVE_CTX.lock() {
                                 if let Some(ctx) = guard.as_mut() {
                                     ctx.mic = None;
-                                    ctx.status_hint = format_mic_error(locale, &err);
+                                    ctx.status_hint = format_mic_error(locale, err).to_string();
                                     ctx.status_hint_is_error = true;
                                 }
                             }
@@ -2247,23 +2190,41 @@ unsafe extern "system" fn quick_capture_wnd_proc(
     }
 }
 
+unsafe fn create_ui_font(height: i32, face: PCWSTR) -> HFONT {
+    CreateFontW(
+        height,
+        0,
+        0,
+        0,
+        400,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS,
+        CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY,
+        (DEFAULT_PITCH.0 | FF_SWISS.0) as u32,
+        face,
+    )
+}
+
 unsafe fn register_button_tooltip(
     parent: HWND,
     tooltip: HWND,
     btn: HWND,
-    text: &str,
+    text: PCWSTR,
     update_existing: bool,
 ) {
-    if tooltip.is_invalid() || btn.is_invalid() || text.is_empty() {
+    if tooltip.is_invalid() || btn.is_invalid() || text.is_null() {
         return;
     }
-    let mut wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     let ti = TTTOOLINFOW {
         cbSize: std::mem::size_of::<TTTOOLINFOW>() as u32,
         uFlags: TTF_IDISHWND | TTF_SUBCLASS,
         hwnd: parent,
         uId: btn.0 as usize,
-        lpszText: PWSTR(wide.as_mut_ptr()),
+        lpszText: PWSTR(text.as_ptr() as *mut u16),
         ..Default::default()
     };
     let msg = if update_existing {
@@ -2282,13 +2243,12 @@ unsafe fn register_button_tooltip(
 unsafe fn sync_button_labels_and_tooltips(hwnd: HWND, tooltip: HWND, locale: UiLocale) {
     for id in [ID_BTN_CAPTURE, ID_BTN_MIC, ID_BTN_CANCEL, ID_BTN_SAVE] {
         if let Ok(btn) = GetDlgItem(Some(hwnd), id as i32) {
-            let label = HSTRING::from(quick_capture_button_label(id, locale));
-            let _ = SetWindowTextW(btn, &label);
+            let _ = SetWindowTextW(btn, quick_capture_button_label_w(id, locale));
             register_button_tooltip(
                 hwnd,
                 tooltip,
                 btn,
-                quick_capture_button_tooltip(id, locale),
+                quick_capture_button_tooltip_w(id, locale),
                 true,
             );
         }
@@ -2478,74 +2438,6 @@ fn create_quick_capture_window(
         )
         .unwrap_or_default();
 
-        let capture_label = HSTRING::from(quick_capture_button_label(ID_BTN_CAPTURE, locale));
-        let btn_capture = CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
-            w!("BUTTON"),
-            &capture_label,
-            WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0 | BS_OWNERDRAW),
-            width - 192,
-            height - 52,
-            38,
-            38,
-            Some(hwnd),
-            Some(HMENU(ID_BTN_CAPTURE as *mut _)),
-            None,
-            None,
-        )
-        .unwrap_or_default();
-
-        let mic_label = HSTRING::from(quick_capture_button_label(ID_BTN_MIC, locale));
-        let btn_mic = CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
-            w!("BUTTON"),
-            &mic_label,
-            WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0 | BS_OWNERDRAW),
-            width - 146,
-            height - 52,
-            38,
-            38,
-            Some(hwnd),
-            Some(HMENU(ID_BTN_MIC as *mut _)),
-            None,
-            None,
-        )
-        .unwrap_or_default();
-
-        let cancel_label = HSTRING::from(quick_capture_button_label(ID_BTN_CANCEL, locale));
-        let btn_cancel = CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
-            w!("BUTTON"),
-            &cancel_label,
-            WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0 | BS_OWNERDRAW),
-            width - 100,
-            height - 52,
-            38,
-            38,
-            Some(hwnd),
-            Some(HMENU(ID_BTN_CANCEL as *mut _)),
-            None,
-            None,
-        )
-        .unwrap_or_default();
-
-        let save_label = HSTRING::from(quick_capture_button_label(ID_BTN_SAVE, locale));
-        let btn_save = CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
-            w!("BUTTON"),
-            &save_label,
-            WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0 | BS_OWNERDRAW),
-            width - 54,
-            height - 52,
-            38,
-            38,
-            Some(hwnd),
-            Some(HMENU(ID_BTN_SAVE as *mut _)),
-            None,
-            None,
-        )
-        .unwrap_or_default();
-
         let icc = INITCOMMONCONTROLSEX {
             dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
             dwICC: ICC_WIN95_CLASSES,
@@ -2566,59 +2458,49 @@ fn create_quick_capture_window(
             None,
         )
         .unwrap_or_default();
-        for (id, btn) in [
-            (ID_BTN_CAPTURE, btn_capture),
-            (ID_BTN_MIC, btn_mic),
-            (ID_BTN_CANCEL, btn_cancel),
-            (ID_BTN_SAVE, btn_save),
-        ] {
+        let mut ctrls = [edit_hwnd; 5];
+        for (idx, (id, x_off)) in [
+            (ID_BTN_CAPTURE, 192),
+            (ID_BTN_MIC, 146),
+            (ID_BTN_CANCEL, 100),
+            (ID_BTN_SAVE, 54),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let btn = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("BUTTON"),
+                quick_capture_button_label_w(id, locale),
+                WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0 | BS_OWNERDRAW),
+                width - x_off,
+                height - 52,
+                38,
+                38,
+                Some(hwnd),
+                Some(HMENU(id as *mut _)),
+                None,
+                None,
+            )
+            .unwrap_or_default();
+            ctrls[idx + 1] = btn;
             register_button_tooltip(
                 hwnd,
                 tooltip_hwnd,
                 btn,
-                quick_capture_button_tooltip(id, locale),
+                quick_capture_button_tooltip_w(id, locale),
                 false,
             );
         }
 
-        let hfont = CreateFontW(
-            -16,
-            0,
-            0,
-            0,
-            400,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS,
-            CLIP_DEFAULT_PRECIS,
-            CLEARTYPE_QUALITY,
-            (DEFAULT_PITCH.0 | FF_SWISS.0) as u32,
-            w!("Segoe UI"),
-        );
-        let hint_font = CreateFontW(
-            -13,
-            0,
-            0,
-            0,
-            400,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS,
-            CLIP_DEFAULT_PRECIS,
-            CLEARTYPE_QUALITY,
-            (DEFAULT_PITCH.0 | FF_SWISS.0) as u32,
-            w!("Segoe UI"),
-        );
+        let hfont = create_ui_font(-16, w!("Segoe UI"));
+        let hint_font = create_ui_font(-13, w!("Segoe UI"));
         let font_handle: HGDIOBJ = if hfont.is_invalid() {
             GetStockObject(DEFAULT_GUI_FONT)
         } else {
             HGDIOBJ(hfont.0)
         };
-        for ctrl in [edit_hwnd, btn_capture, btn_mic, btn_cancel, btn_save] {
+        for ctrl in ctrls {
             let _ = SendMessageW(
                 ctrl,
                 WM_SETFONT,
@@ -2634,22 +2516,7 @@ fn create_quick_capture_window(
         );
         SetWindowLongPtrW(edit_hwnd, GWLP_USERDATA, orig_edit_proc);
 
-        let icon_font = CreateFontW(
-            -16,
-            0,
-            0,
-            0,
-            400,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS,
-            CLIP_DEFAULT_PRECIS,
-            CLEARTYPE_QUALITY,
-            (DEFAULT_PITCH.0 | FF_SWISS.0) as u32,
-            w!("Segoe Fluent Icons"),
-        );
+        let icon_font = create_ui_font(-16, w!("Segoe Fluent Icons"));
         let bg_brush = CreateSolidBrush(COLORREF(theme.bg));
         let field_brush = CreateSolidBrush(COLORREF(theme.field));
 
@@ -3632,12 +3499,7 @@ mod tests {
         )
         .err()
         .expect("expected device error");
-        assert_eq!(
-            err,
-            MicCaptureError::NoDefaultDevice(
-                "GetDefaultAudioEndpoint failed: E_NOTFOUND".to_string()
-            )
-        );
+        assert_eq!(err, MicCaptureError::NoDefaultDevice);
 
         // 3. Worker drops sender without signalling -> WorkerExitedEarly
         let disconnected = start_mic_capture_with_spawner(
@@ -3697,17 +3559,11 @@ mod tests {
         assert_eq!(err_ja, "マイク音声が録音されませんでした");
 
         assert_eq!(
-            format_mic_error(
-                UiLocale::En,
-                &MicCaptureError::NoDefaultDevice("none".to_string())
-            ),
+            format_mic_error(UiLocale::En, MicCaptureError::NoDefaultDevice),
             "Microphone unavailable. Check audio input."
         );
         assert_eq!(
-            format_mic_error(
-                UiLocale::Ja,
-                &MicCaptureError::NoDefaultDevice("none".to_string())
-            ),
+            format_mic_error(UiLocale::Ja, MicCaptureError::NoDefaultDevice),
             "マイクが利用できません。入力デバイスを確認してください"
         );
 
@@ -3744,19 +3600,26 @@ mod tests {
 
     #[test]
     fn quick_capture_button_labels_and_tooltips_are_non_empty_and_localized() {
+        let label = |id, locale| unsafe {
+            quick_capture_button_label_w(id, locale)
+                .to_string()
+                .unwrap()
+        };
+        let tip = |id, locale| unsafe {
+            quick_capture_button_tooltip_w(id, locale)
+                .to_string()
+                .unwrap()
+        };
         for id in [ID_BTN_CAPTURE, ID_BTN_MIC, ID_BTN_CANCEL, ID_BTN_SAVE] {
             for locale in [UiLocale::Ja, UiLocale::En] {
-                assert!(!quick_capture_button_label(id, locale).is_empty());
-                assert!(!quick_capture_button_tooltip(id, locale).is_empty());
+                assert!(!label(id, locale).is_empty());
+                assert!(!tip(id, locale).is_empty());
             }
         }
-        assert_eq!(
-            quick_capture_button_tooltip(ID_BTN_MIC, UiLocale::En),
-            "Voice input"
-        );
-        assert!(quick_capture_button_tooltip(ID_BTN_SAVE, UiLocale::En).contains("Ctrl+Enter"));
-        assert!(quick_capture_button_tooltip(ID_BTN_SAVE, UiLocale::Ja).contains("Ctrl+Enter"));
-        assert!(quick_capture_button_tooltip(ID_BTN_CANCEL, UiLocale::En).contains("Esc"));
-        assert!(quick_capture_button_tooltip(ID_BTN_CANCEL, UiLocale::Ja).contains("Esc"));
+        assert_eq!(tip(ID_BTN_MIC, UiLocale::En), "Voice input");
+        assert!(tip(ID_BTN_SAVE, UiLocale::En).contains("Ctrl+Enter"));
+        assert!(tip(ID_BTN_SAVE, UiLocale::Ja).contains("Ctrl+Enter"));
+        assert!(tip(ID_BTN_CANCEL, UiLocale::En).contains("Esc"));
+        assert!(tip(ID_BTN_CANCEL, UiLocale::Ja).contains("Esc"));
     }
 }
