@@ -25658,13 +25658,16 @@ OUTPUT FORMAT:
     insertTextWithUndo: insertTextWithUndo,
     replaceAnchor: applyAnchorReplacement,
     notifyEdited: function (editor) {
-      const tab = getActiveTab();
+      const tab = editor ? getTab(getTabIdForEditor(editor)) : null;
       if (editor && tab) onEditorInput(editor, tab, true);
     },
     t: t,
     showMessage: showMessage,
     getConfig: function () { return config; },
     getNoteDir: getNoteDir,
+    getNoteDirForEditor: function (editor) {
+      return getNoteDir(getTab(getTabIdForEditor(editor)));
+    },
     // False while the rendered preview covers the editor (its textarea is then hidden).
     isEditorVisible: function () { return !isPreviewMode; },
     // Ask bar (Ctrl+L). opts: { tabId?, target?: { text, start, end }, recordInstruction?, onSubmit?(instruction, ctx) }.
