@@ -647,7 +647,7 @@ fn main() {
         return;
     }
     let env = RuntimeEnv::from_env();
-    let startup_file = std::env::args().nth(1).map(PathBuf::from);
+    let startup_file = parse_startup_file_arg(&raw_args).map(|p| normalize_fs_path(&p));
     if try_forward_to_running_instance(&env, startup_file.as_deref()) {
         return;
     }
@@ -729,5 +729,58 @@ fn main() {
     let srv_opt = ipc_server_slot.lock().expect("ipc slot mutex").take();
     if let Some(mut srv) = srv_opt {
         srv.stop();
+    }
+}
+
+fn parse_startup_file_arg(args: &[String]) -> Option<PathBuf> {
+    let mut after_double_dash = false;
+    for raw in args.iter().skip(1) {
+        let trimmed = raw.trim().trim_matches('"').trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !after_double_dash {
+            if trimmed == "--" {
+                after_double_dash = true;
+                continue;
+            }
+            if trimmed.starts_with('-') {
+                continue;
+            }
+        }
+        return Some(PathBuf::from(trimmed));
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_startup_file_arg;
+    use std::path::PathBuf;
+
+    #[test]
+    fn parse_startup_file_arg_skips_flags_and_handles_quotes() {
+        let args = vec![
+            "syki.exe".to_string(),
+            "--safe-mode".to_string(),
+            "\"C:\\notes\\hello world.txt\"".to_string(),
+        ];
+        assert_eq!(
+            parse_startup_file_arg(&args),
+            Some(PathBuf::from("C:\\notes\\hello world.txt"))
+        );
+    }
+
+    #[test]
+    fn parse_startup_file_arg_allows_dash_prefixed_file_after_double_dash() {
+        let args = vec![
+            "syki.exe".to_string(),
+            "--".to_string(),
+            "-note.txt".to_string(),
+        ];
+        assert_eq!(
+            parse_startup_file_arg(&args),
+            Some(PathBuf::from("-note.txt"))
+        );
     }
 }

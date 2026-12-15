@@ -793,6 +793,7 @@ struct WindowState {
     next_resource_id: Rc<Cell<u64>>,
     com_tokens: Rc<RefCell<Option<ComEventTokens>>>,
     nav_ready: Arc<AtomicBool>,
+    frontend_ready: Arc<AtomicBool>,
     event_sender: Rc<RefCell<Option<EventSender>>>,
     startup_t0: std::time::Instant,
 }
@@ -1401,6 +1402,10 @@ fn attach_webview_controller(
     }
 
     let startup_t0_for_msg = state.startup_t0;
+    let frontend_ready_for_msg = Arc::clone(&state.frontend_ready);
+    let event_queue_for_msg = Arc::clone(&state.event_queue);
+    let event_pump_for_msg = Arc::clone(&state.event_pump_scheduled);
+    let hwnd_raw_for_msg = hwnd.0 as isize;
     let mut msg_token: i64 = 0;
     unsafe {
         webview.add_WebMessageReceived(
@@ -1424,6 +1429,21 @@ fn attach_webview_controller(
                     if raw_json.contains("\"__perf_trace\"") {
                         for phase in ["js_exec_start", "init_app_start", "app_ready"] {
                             if raw_json.contains(phase) {
+                                if phase == "app_ready" {
+                                    frontend_ready_for_msg.store(true, Ordering::Release);
+                                    reschedule_pump_if_nonempty(
+                                        &event_queue_for_msg,
+                                        &event_pump_for_msg,
+                                        || {
+                                            let _ = PostMessageW(
+                                                Some(HWND(hwnd_raw_for_msg as *mut _)),
+                                                WM_APP_PUSH_EVENT,
+                                                WPARAM(0),
+                                                LPARAM(0),
+                                            );
+                                        },
+                                    );
+                                }
                                 write_perf_trace_event(
                                     phase,
                                     startup_t0_for_msg.elapsed().as_secs_f64() * 1000.0,
@@ -1431,6 +1451,21 @@ fn attach_webview_controller(
                                 return Ok(());
                             }
                         }
+                    }
+                    if raw_json.contains("\"uiReady\"") {
+                        frontend_ready_for_msg.store(true, Ordering::Release);
+                        reschedule_pump_if_nonempty(
+                            &event_queue_for_msg,
+                            &event_pump_for_msg,
+                            || {
+                                let _ = PostMessageW(
+                                    Some(HWND(hwnd_raw_for_msg as *mut _)),
+                                    WM_APP_PUSH_EVENT,
+                                    WPARAM(0),
+                                    LPARAM(0),
+                                );
+                            },
+                        );
                     }
                     if raw_json.contains("\"resolveDroppedFilePaths\"") {
                         let paths = extract_additional_file_paths(&args);
@@ -1454,6 +1489,7 @@ fn attach_webview_controller(
         web_message_received: msg_token,
     });
     state.nav_ready.store(false, Ordering::Release);
+    state.frontend_ready.store(false, Ordering::Release);
 
     let preload_script = preload_override.unwrap_or_else(|| build_preload_script(&state.data_dir));
     let preload_w = CoTaskMemPWSTR::from(preload_script.as_str());
@@ -1506,7 +1542,8 @@ extern "system" fn host_wnd_proc(
             if !ptr.is_null() {
                 let state = unsafe { &*ptr };
                 let wv_opt = state.webview.borrow().clone();
-                if let Some(wv) = wv_opt {
+                let frontend_ready = state.frontend_ready.load(Ordering::Acquire);
+                if let (Some(wv), true) = (wv_opt, frontend_ready) {
                     let (batch, has_more) = drain_event_queue_batch(
                         &state.event_queue,
                         &state.event_pump_scheduled,
@@ -1635,9 +1672,12 @@ extern "system" fn host_wnd_proc(
                 if let Some(ctrl) = state.controller.borrow().as_ref() {
                     let _ = unsafe { ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
                 }
-                if let Some(wv) = state.webview.borrow().as_ref() {
-                    let msg_w = CoTaskMemPWSTR::from(r#"{"topic":"window:restored","payload":{}}"#);
-                    let _ = unsafe { wv.PostWebMessageAsJson(*msg_w.as_ref().as_pcwstr()) };
+                if state.frontend_ready.load(Ordering::Acquire) {
+                    if let Some(wv) = state.webview.borrow().as_ref() {
+                        let msg_w =
+                            CoTaskMemPWSTR::from(r#"{"topic":"window:restored","payload":{}}"#);
+                        let _ = unsafe { wv.PostWebMessageAsJson(*msg_w.as_ref().as_pcwstr()) };
+                    }
                 }
             }
             LRESULT(0)
@@ -1704,6 +1744,7 @@ extern "system" fn host_wnd_proc(
                     let busy = state.detach_guard.as_ref().map(|g| g()).unwrap_or(false);
                     if !busy {
                         state.nav_ready.store(false, Ordering::Release);
+                        state.frontend_ready.store(false, Ordering::Release);
                         if let Some(tokens) = state.com_tokens.borrow_mut().take() {
                             if let Some(wv) = state.webview.borrow().as_ref() {
                                 unsafe {
@@ -2015,6 +2056,7 @@ pub fn run_webview_host_with_handle(
         Arc::new(move || g.is_active())
     };
     let nav_ready = Arc::new(AtomicBool::new(false));
+    let frontend_ready = Arc::new(AtomicBool::new(false));
     let event_pump_scheduled = Arc::new(AtomicBool::new(false));
     let lane_classifier = lane_classifier.unwrap_or_else(|| Arc::new(classify_rpc_lane));
     let boxed_state = Box::new(WindowState {
@@ -2044,6 +2086,7 @@ pub fn run_webview_host_with_handle(
         next_resource_id: Rc::new(Cell::new(1)),
         com_tokens: Rc::new(RefCell::new(None)),
         nav_ready: Arc::clone(&nav_ready),
+        frontend_ready: Arc::clone(&frontend_ready),
         event_sender: Rc::clone(&event_sender_slot),
         startup_t0,
     });

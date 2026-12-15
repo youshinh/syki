@@ -16615,6 +16615,48 @@ OUTPUT FORMAT:
     }
   };
 
+  async function openExternalNotePayload(data) {
+    if (!data) return null;
+    if (data.newTab && !data.path && !data.filePath) {
+      if (isPreviewMode) await togglePreview();
+      const tab = createTab('', '');
+      if (editorEl) editorEl.focus();
+      return tab;
+    }
+    const filePath = data.path || data.filePath;
+    if (!filePath) return null;
+    if (isPreviewMode) {
+      await togglePreview();
+    }
+    let content = typeof data.content === 'string' ? data.content : undefined;
+    let encoding = data.encoding;
+    let title = data.title || data.fileName;
+    if (content === undefined && window.backend && typeof window.backend.readFileByPath === 'function') {
+      try {
+        const res = await window.backend.readFileByPath(filePath);
+        if (res && res.content !== undefined) {
+          content = res.content;
+          if (!encoding) encoding = res.encoding;
+          if (!title) title = res.title;
+        }
+      } catch (e) {
+        console.warn('Failed to read external file:', e);
+      }
+    }
+    if (!title) title = String(filePath).split(/[\\/]/).pop() || 'untitled.md';
+    const first = tabs.length === 1 ? tabs[0] : null;
+    const FR = window.FirstRun;
+    const emptyFirstNote = !!first && !first.path && !first.isDirty &&
+      (FR ? FR.isUntouchedNewTab(first, first.id === activeTabId ? editorEl.value : undefined) : String(first.content == null ? '' : first.content).trim() === '');
+    const tab = createTab(title, content, filePath, encoding);
+    if (tab && typeof data.isScrap === 'boolean') tab.isScrap = data.isScrap;
+    if (emptyFirstNote && tabs.length > 1 && getTab(first.id)) removeTab(first.id);
+    if (editorEl) editorEl.focus();
+    return tab;
+  }
+
+  window.__onHostOpenFile = openExternalNotePayload;
+
   window.onScrapAppended = async function(data) {
     if (!data) return;
     if (data.cwd) lastPipedCwd = data.cwd;
@@ -23858,16 +23900,7 @@ OUTPUT FORMAT:
       // The file given on the command line / opened from Explorer or Finder. The restored tabs stay; only an untouched first note
       // (the empty note a start with no session begins with) gives way to it, so nothing anyone wrote is replaced.
       if (startupFile && startupFile.path) {
-        if (isPreviewMode) {
-          await togglePreview();
-        }
-        const first = tabs.length === 1 ? tabs[0] : null;
-        const FR = window.FirstRun;
-        const emptyFirstNote = !!first && !first.path && !first.isDirty &&
-          (FR ? FR.isUntouchedNewTab(first, first.id === activeTabId ? editorEl.value : undefined) : String(first.content == null ? '' : first.content).trim() === '');
-        createTab(startupFile.title, startupFile.content, startupFile.path, startupFile.encoding);
-        if (emptyFirstNote && tabs.length > 1 && getTab(first.id)) removeTab(first.id);
-        editorEl.focus();
+        await openExternalNotePayload(startupFile);
       } else if (startupError) {
         // Go's message names the file; say what was being done as well, so a failed start-up file is not a silent blank note.
         showMessage(t('startupFileFailed', { err: startupError }), 8000, { important: true });
