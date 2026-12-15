@@ -432,6 +432,221 @@ const LEGACY_WHISPER = {
     console.log('speech inline remove confirmation & structured code test passed');
   }
 
+  // English localization: reasonCode rendering, dynamic runtime size, catalog translation, fallbacks, and Batch-only runtime hints
+  {
+    const fs = require('fs');
+    const path = require('path');
+    const vm = require('vm');
+    const i18nCtx = {};
+    vm.createContext(i18nCtx);
+    vm.runInContext(fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8') + '; this.I18N = I18N;', i18nCtx);
+    const I18N = i18nCtx.I18N;
+    const tEn = (k, p) => {
+      let s = I18N.en[k] !== undefined ? I18N.en[k] : k;
+      if (p && typeof p === 'object') {
+        for (const key of Object.keys(p)) s = s.replace(new RegExp('\\{' + key + '\\}', 'g'), String(p[key]));
+      }
+      return s;
+    };
+
+    global.window.GoText = require('./go_text.js');
+    global.window.ModelLifecycle = require('./model_lifecycle.js');
+
+    function richEl(tag) {
+      const classes = new Set();
+      const attrs = {};
+      const listeners = {};
+      const el = {
+        tagName: String(tag || 'DIV').toUpperCase(),
+        value: '', checked: false, textContent: '', className: '', options: [], childNodes: [], style: {},
+        classList: {
+          add(c) { classes.add(c); },
+          remove(c) { classes.delete(c); },
+          toggle(c, on) { if (on === undefined ? !classes.has(c) : on) classes.add(c); else classes.delete(c); },
+          contains: (c) => classes.has(c)
+        },
+        setAttribute(k, v) { attrs[k] = String(v); },
+        getAttribute: (k) => attrs[k],
+        addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
+        click() { (listeners.click || []).forEach((fn) => fn()); },
+        appendChild(child) { el.childNodes.push(child); el.options.push(child); return child; },
+        replaceChildren(...children) { el.childNodes = children; },
+        remove(idx) { el.options.splice(idx, 1); }
+      };
+      return el;
+    }
+
+    function collectText(node) {
+      if (!node) return '';
+      return (node.textContent || '') + (node.childNodes || []).map(collectText).join(' ');
+    }
+
+    const extraIds = [
+      'speech-ready-hint-rt', 'speech-ready-hint-bt',
+      'btn-speech-quick-runtime-rt', 'btn-speech-quick-runtime-bt',
+      'speech-model-note-rt', 'speech-model-note-bt',
+      'speech-runtime-status', 'speech-runtime-feedback', 'speech-runtime-hint',
+      'btn-speech-runtime-install', 'btn-speech-runtime-remove', 'btn-speech-runtime-cancel',
+      'speech-runtime-progress', 'speech-model-feedback-bt'
+    ];
+    const els = {};
+    FORM_IDS.concat(extraIds).forEach((id) => { els[id] = richEl('div'); });
+    const doc = {
+      els,
+      getElementById: (id) => els[id] || null,
+      createElement: (tag) => richEl(tag)
+    };
+
+    delete require.cache[require.resolve('./speech_settings.js')];
+    const S4 = require('./speech_settings.js');
+
+    // Batch-only mode: Realtime = gemini, Batch = whisper-local
+    els['cfg-speech-engine-rt'].value = 'gemini';
+    els['cfg-speech-engine-bt'].value = 'whisper-local';
+
+    let statusPayload = {
+      supported: true,
+      defaultModel: 'haas-ja-v1.0-q8_0',
+      runtime: {
+        part: {
+          id: 'speech-runtime-v0.10.1-win-x64',
+          title: 'speech.cpp 実行ファイル (v0.10.1 / Windows x64 AVX2/Vulkan)',
+          note: '軽量・高速なローカル音声認識エンジン(約28MB)',
+          size: 29548632
+        },
+        status: { installed: false, size: 0 }
+      },
+      models: [
+        {
+          part: {
+            id: 'haas-ja-v1.0-q8_0',
+            title: 'Haas-ja v1.0 量子化版(q8_0・推奨)',
+            note: '日本語特化の超高速・高精度ストリーミング対応ASRモデル。約626MB',
+            size: 656381472
+          },
+          status: { installed: true, size: 656381472 }
+        },
+        {
+          part: {
+            id: 'unknown-future-model',
+            title: 'Future ASR Model',
+            note: 'Future model note',
+            size: 1048576
+          },
+          status: { installed: false, size: 0 }
+        }
+      ],
+      addons: [],
+      local: {
+        ready: false,
+        runtimeInstalled: false,
+        modelInstalled: true,
+        reason: '音声認識を実行するプログラム（実行ファイル）が未ダウンロードです。',
+        reasonCode: 'runtime_missing',
+        modelWarning: ''
+      }
+    };
+
+    let capturedReqId = null;
+    const fakeBackend = {
+      getSpeechStatus: () => JSON.stringify(statusPayload),
+      installSpeechPartAsync: (reqId) => {
+        capturedReqId = reqId;
+        return Promise.resolve();
+      },
+      removeSpeechPart: () => Promise.resolve(),
+      cancelSpeechInstall: () => Promise.resolve()
+    };
+
+    S4.init({ t: tEn, getLang: () => 'en', backend: fakeBackend, doc });
+    await S4.refresh();
+
+    // 1. Catalog translation & dynamic runtime size (29,548,632 bytes -> 28 MB, not hardcoded 15 MB)
+    const btSel = els['cfg-speech-model-bt'];
+    assert.ok(btSel.options[0].textContent.includes(I18N.en.speechCatalogModelHaasQ8Title), 'known catalog model title translated in EN');
+    assert.ok(!btSel.options[0].textContent.includes('量子化版'), 'no Japanese model title in EN');
+    assert.ok(btSel.options[1].textContent.includes('Future ASR Model'), 'unknown catalog part falls back to part.title');
+    assert.strictEqual(els['speech-model-note-bt'].textContent, I18N.en.speechCatalogModelHaasQ8Note, 'model note translated in EN');
+
+    const hintBt = els['speech-ready-hint-bt'].textContent;
+    assert.ok(hintBt.includes('28 MB'), 'missing runtime hint computes dynamic size 28 MB, got: ' + hintBt);
+    assert.ok(!hintBt.includes('15MB') && !hintBt.includes('15 MB'), 'no hardcoded 15MB in missing runtime hint');
+    assert.ok(!hintBt.includes('モデル'), 'no Japanese characters in EN missing runtime hint');
+    assert.ok(!els['btn-speech-quick-runtime-bt'].classList.contains('hidden'), 'quick runtime button shown via reasonCode');
+
+    // Unknown part.id note fallback
+    btSel.value = 'unknown-future-model';
+    await S4.refresh();
+    assert.strictEqual(els['speech-model-note-bt'].textContent, 'Future model note', 'unknown model note falls back to part.note');
+    btSel.value = 'haas-ja-v1.0-q8_0';
+
+    // 2. Other reasonCodes localize cleanly & omitted reasonCode falls back to local.reason
+    statusPayload.local = {
+      ready: false, runtimeInstalled: false, modelInstalled: false,
+      reason: 'カスタムモデルのダウンロードには 64 文字の 16 進数 SHA-256 ダイジェストが必要です。',
+      reasonCode: 'custom_sha256_invalid', modelWarning: ''
+    };
+    await S4.refresh();
+    assert.strictEqual(els['speech-ready-hint-bt'].textContent, I18N.en.speechReasonCustomSha256Invalid);
+    assert.ok(els['btn-speech-quick-runtime-bt'].classList.contains('hidden'), 'quick runtime button hidden for SHA error');
+
+    statusPayload.local = {
+      ready: false, runtimeInstalled: false, modelInstalled: false,
+      reason: 'Fallback backend reason',
+      modelWarning: ''
+    };
+    await S4.refresh();
+    assert.strictEqual(els['speech-ready-hint-bt'].textContent, 'Fallback backend reason', 'omitted reasonCode falls back to local.reason');
+
+    // 3. describeSlotTarget translates runtime title and falls back to '?' when size is 0
+    statusPayload.runtime = {
+      part: { id: 'speech-runtime-v0.10.1-win-x64', title: 'speech.cpp 実行ファイル', size: 0 },
+      status: { installed: true, size: 0 }
+    };
+    await S4.refresh();
+    els['btn-speech-runtime-remove'].click();
+    const confirmText = collectText(els['speech-runtime-feedback']);
+    assert.ok(confirmText.includes(I18N.en.speechCatalogRuntimeSpeechTitle), 'runtime remove confirm uses translated catalog title');
+    assert.ok(confirmText.includes('?'), 'zero-size runtime falls back to ? instead of ~15 MB');
+    assert.ok(!confirmText.includes('15 MB'), 'runtime remove confirm never shows ~15 MB fallback');
+
+    // 4. Batch-only mode: runtime cancellation and error hints surface in #speech-runtime-hint (not hidden #speech-ready-hint-rt)
+    assert.ok(els['speech-whisper-rt'].classList.contains('hidden'), 'realtime whisper panel hidden in Batch-only mode');
+    assert.ok(!els['speech-engine-block'].classList.contains('hidden'), 'shared engine block visible in Batch-only mode');
+
+    els['btn-speech-runtime-install'].click();
+    assert.ok(capturedReqId, 'runtime install started');
+    S4.onInstallEvent(capturedReqId, 'canceled', 0, 0, '');
+    await new Promise((r) => setTimeout(r, 15));
+    assert.strictEqual(els['speech-runtime-hint'].textContent, I18N.en.speechCanceled, 'runtime cancel hint surfaces in #speech-runtime-hint');
+    assert.strictEqual(els['speech-ready-hint-rt'].textContent, '', 'hidden realtime hint stays untouched');
+
+    capturedReqId = null;
+    els['btn-speech-runtime-install'].click();
+    assert.ok(capturedReqId, 'runtime install retried');
+    S4.onInstallEvent(capturedReqId, 'error', 0, 0, 'network failed', 'SPEECH_DOWNLOAD_FAILED');
+    await new Promise((r) => setTimeout(r, 15));
+    assert.ok(
+      els['speech-runtime-hint'].textContent.includes(I18N.en.errCodeSpeechDownloadFailed),
+      'runtime error hint surfaces in #speech-runtime-hint'
+    );
+    assert.strictEqual(els['speech-ready-hint-rt'].textContent, '', 'hidden realtime hint stays untouched on runtime error');
+
+    // 5. Minimal DOM fixture without #speech-runtime-hint falls back to active local profile hint (#speech-ready-hint-bt)
+    delete els['speech-runtime-hint'];
+    capturedReqId = null;
+    els['btn-speech-runtime-install'].click();
+    S4.onInstallEvent(capturedReqId, 'canceled', 0, 0, '');
+    await new Promise((r) => setTimeout(r, 15));
+    assert.strictEqual(
+      els['speech-ready-hint-bt'].textContent,
+      I18N.en.speechCanceled,
+      'missing #speech-runtime-hint falls back to active local profile hint (-bt)'
+    );
+
+    console.log('speech EN localization, dynamic size, catalog & batch-only runtime hint tests passed');
+  }
+
   console.log('speech_settings tests passed');
 })().catch((err) => {
   console.error(err);

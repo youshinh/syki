@@ -19,6 +19,82 @@
     { key: 'vad', id: 'silero-vad', controlIds: ['cfg-speech-diarize', 'cfg-speech-timestamps'] }
   ];
 
+  const REASON_CODE_KEYS = {
+    model_missing: 'speechReasonModelMissing',
+    runtime_missing: 'speechReasonRuntimeMissing',
+    custom_sha256_invalid: 'speechReasonCustomSha256Invalid',
+    custom_url_empty: 'speechReasonCustomUrlEmpty',
+    custom_url_invalid_chars: 'speechReasonCustomUrlInvalidChars',
+    custom_url_https_only: 'speechReasonCustomUrlHttpsOnly',
+    custom_url_missing_filename: 'speechReasonCustomUrlMissingFilename',
+    custom_url_invalid_host: 'speechReasonCustomUrlInvalidHost',
+    custom_url_unsafe_path: 'speechReasonCustomUrlUnsafePath',
+    custom_url_unsafe_filename: 'speechReasonCustomUrlUnsafeFilename',
+    custom_url_unsupported_archive: 'speechReasonCustomUrlUnsupportedArchive'
+  };
+
+  const CATALOG_I18N_KEYS = {
+    'speech-runtime-v0.10.1-win-x64': {
+      title: 'speechCatalogRuntimeSpeechTitle',
+      note: 'speechCatalogRuntimeSpeechNote'
+    },
+    'whisper-runtime-b5130-win-x64': {
+      title: 'speechCatalogRuntimeWhisperTitle',
+      note: 'speechCatalogRuntimeWhisperNote'
+    },
+    'sherpa-onnx-v2.0.3-win-x64': {
+      title: 'speechCatalogRuntimeSherpaTitle',
+      note: 'speechCatalogRuntimeSherpaNote'
+    },
+    'nemotron-3.5-asr-ja-dialogue': {
+      title: 'speechCatalogModelNemotronDialogueTitle',
+      note: 'speechCatalogModelNemotronDialogueNote'
+    },
+    'haas-ja-v1.0-q8_0': {
+      title: 'speechCatalogModelHaasQ8Title',
+      note: 'speechCatalogModelHaasQ8Note'
+    },
+    'haas-ja-v1.0-q4_k': {
+      title: 'speechCatalogModelHaasQ4Title',
+      note: 'speechCatalogModelHaasQ4Note'
+    },
+    'kotoba-v2.0-q5_0': {
+      title: 'speechCatalogModelKotobaQ5Title',
+      note: 'speechCatalogModelKotobaQ5Note'
+    },
+    'kotoba-v2.0': {
+      title: 'speechCatalogModelKotobaFullTitle',
+      note: 'speechCatalogModelKotobaFullNote'
+    },
+    'large-v3-turbo-q5_0': {
+      title: 'speechCatalogModelLargeV3TurboTitle',
+      note: 'speechCatalogModelLargeV3TurboNote'
+    },
+    'small-q5_1': {
+      title: 'speechCatalogModelSmallQ5Title',
+      note: 'speechCatalogModelSmallQ5Note'
+    },
+    'base': {
+      title: 'speechCatalogModelBaseTitle',
+      note: 'speechCatalogModelBaseNote'
+    },
+    'silero-vad': {
+      title: 'speechCatalogAddonSileroVadTitle',
+      note: 'speechCatalogAddonSileroVadNote'
+    },
+    'nemotron-3-diarization': {
+      title: 'speechCatalogAddonNemotronDiarizationTitle',
+      note: 'speechCatalogAddonNemotronDiarizationNote'
+    },
+    're-use': {
+      title: 'speechCatalogAddonReUseTitle',
+      note: 'speechCatalogAddonReUseNote'
+    },
+    'custom-url': {
+      title: 'speechCatalogCustomUrlTitle'
+    }
+  };
+
   // 1024-based, like Explorer, so a size matches what the file shows on disk.
   function formatSize(bytes) {
     const n = Number(bytes) || 0;
@@ -292,6 +368,51 @@
     return all.find((m) => m.part && m.part.id === id) || null;
   }
 
+  function translateOrFallback(key, params, fallback) {
+    if (!key) return fallback || '';
+    const res = params ? t(key, params) : t(key);
+    if (res && res !== key) return res;
+    return fallback || '';
+  }
+
+  function catalogTitle(part) {
+    if (!part) return '';
+    const entry = part.id ? CATALOG_I18N_KEYS[part.id] : null;
+    if (entry && entry.title) {
+      return translateOrFallback(entry.title, null, part.title || '');
+    }
+    return part.title || '';
+  }
+
+  function catalogNote(part) {
+    if (!part) return '';
+    const entry = part.id ? CATALOG_I18N_KEYS[part.id] : null;
+    if (entry && entry.note) {
+      return translateOrFallback(entry.note, null, part.note || '');
+    }
+    return part.note || '';
+  }
+
+  function formatLocalReason(local, status, any) {
+    const code = local && typeof local.reasonCode === 'string' ? local.reasonCode : '';
+    const runtimeBytes = (status && status.runtime && status.runtime.part && status.runtime.part.size)
+      || (any && any.runtime && any.runtime.part && any.runtime.part.size)
+      || 0;
+    if (code === 'runtime_missing') {
+      if (local.modelInstalled && runtimeBytes > 0) {
+        return translateOrFallback('speechReasonRuntimeMissingWithSize', { size: formatSize(runtimeBytes) }, local.reason || '');
+      }
+      return translateOrFallback('speechReasonRuntimeMissing', null, local.reason || '');
+    }
+    if (code && REASON_CODE_KEYS[code]) {
+      return translateOrFallback(REASON_CODE_KEYS[code], null, local.reason || '');
+    }
+    if (!code && !local.runtimeInstalled && local.modelInstalled && runtimeBytes > 0) {
+      return translateOrFallback('speechReasonRuntimeMissingWithSize', { size: formatSize(runtimeBytes) }, local.reason || '');
+    }
+    return local.reason || '';
+  }
+
   function fillModelSelect(key, status) {
     const sel = $('cfg-speech-model' + sfxOf(key));
     if (!sel || !doc) return;
@@ -306,7 +427,7 @@
     (status.models || []).forEach((m) => {
       const isInst = !!(m.status && m.status.installed);
       const badge = isInst ? (' ' + (t('speechInstalledBadge') || '[ダウンロード済]')) : '';
-      add(m.part.id, m.part.title + ' (' + formatSize(m.part.size) + ')' + badge);
+      add(m.part.id, catalogTitle(m.part) + ' (' + formatSize(m.part.size) + ')' + badge);
     });
     add(MODEL_CUSTOM_PATH, t('speechModelCustomPath'));
     add(MODEL_CUSTOM_URL, t('speechModelCustomUrl'));
@@ -360,7 +481,7 @@
       setHidden($('speech-model-actions' + p.sfx), isPath);
       const entry = isPath ? null : (isUrl ? status.custom : findPart(status, modelId));
       renderRow('model', p.sfx, entry, !!installs['model' + p.sfx], supported);
-      setText('speech-model-note' + p.sfx, entry && entry.part.note ? entry.part.note : '');
+      setText('speech-model-note' + p.sfx, entry && entry.part ? catalogNote(entry.part) : '');
       if (isUrl && !status.custom) setText('speech-model-status' + p.sfx, '');
 
       // what this profile needs is said for this profile only, and only when it uses Whisper
@@ -377,12 +498,11 @@
           }
           setHidden(quickBtn, true);
         } else {
-          const isMissingRuntime = !local.runtimeInstalled && ((local.reason || '').includes('実行ファイル') || (local.reason || '').includes('エンジン'));
-          if (isMissingRuntime && local.modelInstalled) {
-            hint = 'モデルはインストール済みです。実行用の音声認識エンジン(約15MB)をダウンロードしてください:';
-          } else {
-            hint = local.reason || '';
-          }
+          const isMissingRuntime = !local.runtimeInstalled && (
+            local.reasonCode === 'runtime_missing'
+            || (!local.reasonCode && !!local.modelInstalled)
+          );
+          hint = formatLocalReason(local, status, any);
           if (local.modelWarning) hint += (hint ? ' ' : '') + local.modelWarning;
           if (hintEl) {
             hintEl.style.color = 'var(--text-warn-orange)';
@@ -443,7 +563,7 @@
       }
       return;
     }
-    setText('speech-ready-hint' + (isModel ? sfxOf(key) : sfxOf('realtime')), '');
+    setText(hintIdFor(slot), '');
     setText('speech-' + (isModel ? 'model-status' + sfxOf(key) : 'runtime-status'), t('speechDownloading', { done: formatSize(0), total: '…' }));
     render();
     try {
@@ -458,10 +578,19 @@
     return Object.keys(installs).find((k) => installs[k] === reqId) || null;
   }
 
-  // Where a message about a slot goes: a model's own hint, or the realtime hint for the shared program.
+  function activeLocalProfileSfx() {
+    const active = PROFILES.find((p) => engineOf(p.key) === LOCAL_ENGINE);
+    return active ? active.sfx : sfxOf('realtime');
+  }
+
+  // Where a message about a slot goes: a model's own hint, or the shared runtime hint (with active local profile fallback).
   function hintIdFor(slot) {
     if (slot.startsWith('addon-')) return 'speech-addon-status-' + slot.slice('addon-'.length);
-    return 'speech-ready-hint' + (slot === 'runtime' ? sfxOf('realtime') : slot.slice('model'.length));
+    if (slot === 'runtime') {
+      if ($('speech-runtime-hint')) return 'speech-runtime-hint';
+      return 'speech-ready-hint' + activeLocalProfileSfx();
+    }
+    return 'speech-ready-hint' + slot.slice('model'.length);
   }
 
   function finishInstall(reqId, state, message, code) {
@@ -543,7 +672,7 @@
       const entry = ad ? findAddon(any, ad.id) : null;
       const bytes = (entry && entry.status && entry.status.size) || (entry && entry.part && entry.part.size) || 0;
       return {
-        name: (entry && entry.part && entry.part.title) || (ad ? ad.id : slot),
+        name: (entry && entry.part && catalogTitle(entry.part)) || (ad ? ad.id : slot),
         sizeLabel: bytes ? formatSize(bytes) : '?'
       };
     }
@@ -551,8 +680,8 @@
       const entry = any && any.runtime;
       const bytes = (entry && entry.status && entry.status.size) || (entry && entry.part && entry.part.size) || 0;
       return {
-        name: (entry && entry.part && entry.part.title) || t('speechRuntimeLabel') || 'Speech runtime',
-        sizeLabel: bytes ? formatSize(bytes) : '~15 MB'
+        name: (entry && entry.part && catalogTitle(entry.part)) || t('speechRuntimeLabel') || 'Speech runtime',
+        sizeLabel: bytes ? formatSize(bytes) : '?'
       };
     }
     const key = keyOfSfx(slot.slice('model'.length));
@@ -561,7 +690,7 @@
     const entry = status ? (modelId === MODEL_CUSTOM_URL ? status.custom : findPart(status, modelId)) : null;
     const bytes = (entry && entry.status && entry.status.size) || (entry && entry.part && entry.part.size) || 0;
     return {
-      name: (entry && entry.part && entry.part.title) || modelId || 'Speech model',
+      name: (entry && entry.part && catalogTitle(entry.part)) || modelId || 'Speech model',
       sizeLabel: bytes ? formatSize(bytes) : '?'
     };
   }
@@ -598,6 +727,7 @@
         setText(hintIdFor(slot), t('modelRemoveFailed', { err: formatted.message }));
       } else {
         clearSlotFeedback(slot);
+        if (slot === 'runtime') setText(hintIdFor('runtime'), '');
       }
     }
   }
