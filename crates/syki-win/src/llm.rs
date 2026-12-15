@@ -848,27 +848,6 @@ pub fn query_vision_sync(
         .ok_or_else(|| "Vision LLM response missing choices[0].message.content".to_string())
 }
 
-pub fn query_llm_async(
-    req_id: String,
-    prompt: String,
-    config_json: String,
-    sender: Option<EventSender>,
-) {
-    std::thread::spawn(move || {
-        let cfg = LlmConfig::from_json_str(&config_json);
-        let (result, error) = match query_llm_sync(&prompt, &cfg) {
-            Ok(text) => (text, String::new()),
-            Err(err) => (String::new(), err),
-        };
-        if let Some(tx) = sender {
-            tx(RpcEvent {
-                topic: "llm:result".to_string(),
-                payload: json!({ "reqId": req_id, "result": result, "error": error }),
-            });
-        }
-    });
-}
-
 pub fn autocomplete_async(
     req_id: String,
     prefix: String,
@@ -1939,7 +1918,7 @@ pub fn query_decision_sync_with_options(
     }
 }
 
-/// Cancellable variant of `query_llm_async` with `data_dir` for `syki-lite://local`.
+/// Runs an asynchronous cancellable LLM query with `data_dir` for `syki-lite://local`.
 pub fn query_llm_async_cancellable_with_data_dir(
     req_id: String,
     prompt: String,

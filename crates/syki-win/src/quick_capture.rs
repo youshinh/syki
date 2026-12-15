@@ -426,17 +426,6 @@ fn apply_qc_theme_cache(theme: &mut QcTheme, cache: &serde_json::Value) {
     }
 }
 
-pub fn save_qc_theme_cache(data_dir: &Path, val: &serde_json::Value) -> Result<(), String> {
-    if !val.is_object() {
-        return Err("qc theme cache must be a JSON object".to_string());
-    }
-    std::fs::create_dir_all(data_dir).map_err(|e| format!("create data dir: {e}"))?;
-    let serialized =
-        serde_json::to_string(val).map_err(|e| format!("serialize qc theme cache: {e}"))?;
-    std::fs::write(data_dir.join(QC_THEME_CACHE_FILE), serialized)
-        .map_err(|e| format!("write qc theme cache: {e}"))
-}
-
 fn load_qc_theme(data_dir: &Path) -> QcTheme {
     let val = std::fs::read_to_string(data_dir.join("config.json"))
         .ok()
@@ -1103,15 +1092,6 @@ pub fn submit_quick_capture_with_snapshots(
     }
 
     Ok(Some(scrap_path))
-}
-
-/// Backward-compatible text-only Quick Capture submit helper.
-pub fn submit_quick_capture_text(
-    data_dir: &Path,
-    raw_text: &str,
-    event_sender: Option<&EventSender>,
-) -> Result<Option<PathBuf>, String> {
-    submit_quick_capture_with_snapshots(data_dir, raw_text, &[], event_sender)
 }
 
 fn start_mic_capture() -> MicCaptureState {
@@ -2316,7 +2296,10 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(submit_quick_capture_text(&dir, "   ", None).unwrap(), None);
+        assert_eq!(
+            submit_quick_capture_with_snapshots(&dir, "   ", &[], None).unwrap(),
+            None
+        );
 
         let (tx, rx) = std::sync::mpsc::channel::<RpcEvent>();
         let sender: EventSender = Arc::new(move |ev| {
@@ -2368,7 +2351,12 @@ mod tests {
             "textOnSave": "#ffffff",
             "hint": "#8899aa"
         });
-        save_qc_theme_cache(&dir, &snapshot).unwrap();
+        let cache_path = dir.join(QC_THEME_CACHE_FILE);
+        syki_core::storage::atomic::write_atomic_bytes(
+            &cache_path,
+            &serde_json::to_vec(&snapshot).unwrap(),
+        )
+        .unwrap();
 
         let loaded = load_qc_theme(&dir);
         assert!(!loaded.is_dark);
@@ -2386,13 +2374,24 @@ mod tests {
             "bg": "not-a-hex",
             "text": "#123456"
         });
-        save_qc_theme_cache(&dir, &partial_invalid).unwrap();
+        syki_core::storage::atomic::write_atomic_bytes(
+            &cache_path,
+            &serde_json::to_vec(&partial_invalid).unwrap(),
+        )
+        .unwrap();
         let partial = load_qc_theme(&dir);
         assert_eq!(partial.bg, 0x0019_1A18);
         assert_eq!(partial.text, parse_hex_bgr("#123456").unwrap());
 
-        // Non-object payload is rejected
-        assert!(save_qc_theme_cache(&dir, &serde_json::json!("bad")).is_err());
+        // Non-object payload falls back cleanly to default theme without panicking
+        syki_core::storage::atomic::write_atomic_bytes(
+            &cache_path,
+            &serde_json::to_vec(&serde_json::json!("bad")).unwrap(),
+        )
+        .unwrap();
+        let fallback = load_qc_theme(&dir);
+        assert!(fallback.is_dark);
+        assert_eq!(fallback.bg, 0x0019_1A18);
 
         let _ = std::fs::remove_dir_all(dir);
     }
