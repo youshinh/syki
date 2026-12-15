@@ -249,9 +249,14 @@
     });
   }
 
+  function resolveI18n() {
+    if (global.SykiI18n) return global.SykiI18n;
+    try { return typeof require === 'function' ? require('./i18n.js') : null; } catch (e) { return null; }
+  }
+
   // A phrase of the UI language (the tables load before this file; the English default when they are not there).
   function phrase(key, fallback, doc) {
-    const i18n = global.SykiI18n;
+    const i18n = resolveI18n();
     if (i18n && typeof i18n.translate === 'function') {
       return i18n.translate(key, {
         doc: doc || global.document,
@@ -259,14 +264,7 @@
         fallback: fallback
       });
     }
-    let text = fallback;
-    try {
-      const targetDoc = doc || global.document;
-      const lang = targetDoc && targetDoc.documentElement && targetDoc.documentElement.lang === 'ja' ? 'ja' : 'en';
-      const dict = typeof I18N !== 'undefined' ? I18N : global.I18N;
-      if (dict && dict[lang] && dict[lang][key]) text = dict[lang][key];
-    } catch (e) { /* keep the English default */ }
-    return text;
+    return fallback !== undefined ? fallback : key;
   }
 
   function isEditorElement(el) {

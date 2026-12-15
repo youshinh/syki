@@ -3362,11 +3362,17 @@ const I18N = {
 
   function translate(key, options) {
     const opts = options || {};
+    if (opts.bridge && typeof opts.bridge.t === 'function') {
+      try {
+        const bridged = opts.bridge.t(key, opts.params);
+        if (bridged && bridged !== key) return bridged;
+      } catch (e) { /* ignore, fall back below */ }
+    }
     const defaultLang = normalizeDefaultLang(opts.defaultLang);
     const lang = opts.lang || getUILang({ doc: opts.doc, defaultLang: defaultLang });
     let text;
     try {
-      const dict = opts.dict || (typeof I18N !== 'undefined' ? I18N : (global && global.I18N));
+      const dict = opts.dict || (global && global.I18N) || (typeof globalThis !== 'undefined' && globalThis.I18N) || (typeof I18N !== 'undefined' ? I18N : null);
       if (dict && dict[lang] && dict[lang][key] !== undefined) {
         text = dict[lang][key];
       }
@@ -3386,5 +3392,6 @@ const I18N = {
     translate: translate
   };
   if (global) global.SykiI18n = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);
 

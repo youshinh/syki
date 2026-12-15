@@ -355,4 +355,46 @@ for (const key of ['statAiTitleNotSet', 'askLlmNotConfigured', 'cmdPaletteAiSetu
   );
 }
 
+// 7. Verify CommonJS require('./i18n.js') export, bridge.t precedence, and global.I18N override
+{
+  const cjsI18n = require('./i18n.js');
+  assert.ok(cjsI18n && typeof cjsI18n === 'object', 'Expected CommonJS export from i18n.js');
+  assert.equal(typeof cjsI18n.getUILang, 'function');
+  assert.equal(typeof cjsI18n.interpolate, 'function');
+  assert.equal(typeof cjsI18n.translate, 'function');
+  assert.equal(globalThis.SykiI18n, cjsI18n, 'Expected globalThis.SykiI18n to match CommonJS export');
+
+  // bridge.t precedence and fallback on identity/throw
+  const okBridge = { t: (k, p) => (k === 'tabShortcuts' ? `Bridged:${p && p.v}` : k) };
+  const throwingBridge = { t: () => { throw new Error('boom'); } };
+  const enDoc = { documentElement: { lang: 'en' } };
+  assert.equal(
+    cjsI18n.translate('tabShortcuts', { bridge: okBridge, doc: enDoc, params: { v: 42 } }),
+    'Bridged:42'
+  );
+  assert.equal(
+    cjsI18n.translate('cliError', { bridge: okBridge, doc: enDoc, params: { err: 'x' } }),
+    'CLI error: x'
+  );
+  assert.equal(
+    cjsI18n.translate('tabShortcuts', { bridge: throwingBridge, doc: enDoc }),
+    'Shortcuts'
+  );
+
+  // global.I18N override in Node is honored
+  const prevGlobalI18N = global.I18N;
+  try {
+    global.I18N = { en: { tabShortcuts: 'Overridden Shortcuts' }, ja: { tabShortcuts: '上書き' } };
+    assert.equal(cjsI18n.translate('tabShortcuts', { doc: enDoc }), 'Overridden Shortcuts');
+    assert.equal(
+      cjsI18n.translate('tabShortcuts', { doc: { documentElement: { lang: 'ja' } } }),
+      '上書き'
+    );
+  } finally {
+    if (prevGlobalI18N === undefined) delete global.I18N;
+    else global.I18N = prevGlobalI18N;
+  }
+  assert.equal(cjsI18n.translate('tabShortcuts', { doc: enDoc }), 'Shortcuts');
+}
+
 console.log(`PASS: i18n_test (0 duplicate keys, ${enKeys.length} en/ja keys in parity, active strings, SykiI18n & fallback verified)`);

@@ -26,6 +26,11 @@
     ? __perfKb.linkMarkDebounceMs
     : 250;
 
+  function resolveI18n() {
+    if (global.SykiI18n) return global.SykiI18n;
+    try { return typeof require === 'function' ? require('./i18n.js') : null; } catch (e) { return null; }
+  }
+
   const I18N_FALLBACK = {
     ja: {
       fanchorOpenFailed: 'ファイルを開けませんでした: {error}',
@@ -460,27 +465,8 @@
   // ---- i18n / toast ----------------------------------------------------------------------------
 
   function tr(bridge, key, params) {
-    try {
-      if (bridge && typeof bridge.t === 'function') {
-        const v = bridge.t(key, params);
-        if (v && v !== key) return v;
-      }
-    } catch (e) { /* ignore, fall back below */ }
-    const i18n = global.SykiI18n;
-    if (i18n && typeof i18n.translate === 'function') {
-      return i18n.translate(key, {
-        doc: global.document,
-        defaultLang: 'ja',
-        params: params,
-        fallbackTable: I18N_FALLBACK
-      });
-    }
-    const lang = (global.document && global.document.documentElement && global.document.documentElement.lang === 'en') ? 'en' : 'ja';
-    let text = (I18N_FALLBACK[lang] && I18N_FALLBACK[lang][key]) || I18N_FALLBACK.ja[key] || key;
-    if (params) {
-      Object.keys(params).forEach((k) => { text = text.split('{' + k + '}').join(String(params[k])); });
-    }
-    return text;
+    const i18n = resolveI18n();
+    return i18n ? i18n.translate(key, { bridge, defaultLang: 'ja', params, fallbackTable: I18N_FALLBACK }) : key;
   }
 
   // Every message of this file is a failure (a file that did not open, a picture that did not come in): in Zen mode, where an ordinary message
