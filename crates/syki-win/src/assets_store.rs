@@ -809,11 +809,6 @@ fn resolve_confined_image_sidecar(
     }
 
     let mut allowed_roots = Vec::new();
-    if let Some(note_dir) = active_note_dir {
-        if let Ok(canon) = std::fs::canonicalize(note_dir) {
-            allowed_roots.push(canon);
-        }
-    }
     if let Ok(canon) = std::fs::canonicalize(app_data_dir.join("assets")) {
         allowed_roots.push(canon);
     }
@@ -1482,7 +1477,7 @@ mod tests {
         let outside_img = outside_dir.join("evil.png");
         std::fs::write(&outside_img, b"PNGDATA").unwrap();
 
-        let extra_roots: Vec<PathBuf> = Vec::new();
+        let extra_roots: Vec<PathBuf> = vec![note_dir.clone()];
         // Missing sidecar -> Ok(None)
         assert_eq!(
             load_image_drawing("assets/shot.png", Some(&note_dir), &app_dir, &extra_roots).unwrap(),
@@ -1570,6 +1565,19 @@ mod tests {
             &extra_roots
         )
         .is_err());
+        // Unvalidated active_note_dir outside extra_roots must not expand allowed_roots.
+        assert!(
+            load_image_drawing("evil.png", Some(&outside_dir), &app_dir, &extra_roots).is_err()
+        );
+        assert!(save_image_drawing(
+            "evil.png",
+            payload,
+            Some(&outside_dir),
+            &app_dir,
+            &extra_roots
+        )
+        .is_err());
+        assert!(!outside_dir.join("evil.png.draw.json").exists());
 
         // Rejects non-regular-file (directory) sidecar
         let dir_sidecar_img = note_dir.join("dir_case.png");
