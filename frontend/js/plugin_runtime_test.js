@@ -1229,6 +1229,62 @@ export default {
     platform.dispose();
   }
 
+  // Pending approval status metadata & pluginManager.resetBreaker(pluginId)
+  {
+    const storage = makeFakeStorage();
+    const breaker = Runtime.createCircuitBreaker(storage);
+    breaker.markStarting('crashed-p');
+
+    const host = makeFakeHost();
+    let approved = false;
+    const manager = Runtime.createPluginManager({
+      policyCheck: (entry) => {
+        if (entry.id === 'pending-p' && !approved) {
+          return {
+            allowed: false,
+            status: 'pending_approval',
+            sha256: 'abc123def456',
+            requestedPermissions: ['semantic', 'llm', '*'],
+            reason: 'Plugin hash is not yet trusted',
+          };
+        }
+        return { allowed: true, permissions: ['semantic', 'llm'] };
+      },
+      breaker,
+      hostApi: host.hostApi,
+      importer: async () => ({ init() {} }),
+    });
+
+    const statuses = await manager.loadAll([
+      { id: 'pending-p', name: 'Local RAG Panel' },
+      { id: 'crashed-p', name: 'Daily Digest' },
+    ]);
+
+    const pendingRec = statuses.find((s) => s.id === 'pending-p');
+    assert.strictEqual(pendingRec.status, 'pending_approval');
+    assert.strictEqual(pendingRec.sha256, 'abc123def456');
+    assert.deepStrictEqual(pendingRec.requestedPermissions, ['semantic', 'llm']);
+    assert.strictEqual(pendingRec.policyReason, 'Plugin hash is not yet trusted');
+
+    const isolatedRec = statuses.find((s) => s.id === 'crashed-p');
+    assert.strictEqual(isolatedRec.status, 'isolated');
+
+    // Approve and reload pending plugin
+    approved = true;
+    const reloadedPending = await manager.reload('pending-p', 2);
+    assert.strictEqual(reloadedPending.status, 'active');
+    assert.deepStrictEqual(reloadedPending.grantedPermissions, ['semantic', 'llm']);
+
+    // Reset breaker via pluginManager.resetBreaker and reload isolated plugin
+    assert.strictEqual(typeof manager.resetBreaker, 'function');
+    manager.resetBreaker('crashed-p');
+    assert.strictEqual(breaker.isTripped('crashed-p'), false);
+    const reloadedCrashed = await manager.reload('crashed-p', 2);
+    assert.strictEqual(reloadedCrashed.status, 'active');
+
+    manager.disposeAll();
+  }
+
   console.log('plugin_runtime_test: all ' + tests.length + ' tests passed');
 })().catch((err) => {
   console.error('plugin_runtime_test FAILED:', err);

@@ -2798,6 +2798,66 @@ span.katex-error {
   gap: 6px;
 }
 
+/* Plugin review status pill (non-blocking startup & crash notice) */
+.plugin-status-pill {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  height: var(--target-min);
+  border-radius: var(--radius-pill);
+  background: rgb(var(--accent-rgb) / 0.22);
+  border: 1px solid rgb(var(--accent-rgb) / 0.5);
+  box-sizing: border-box;
+  overflow: hidden;
+}
+.plugin-status-pill.hidden {
+  display: none;
+}
+.plugin-status-review-btn.clickable-badge {
+  height: 100%;
+  min-width: auto;
+  padding: 0 8px;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-active);
+}
+.plugin-status-review-btn.clickable-badge::before {
+  display: none;
+}
+.plugin-status-review-btn.clickable-badge:hover {
+  background: rgb(var(--accent-rgb) / 0.32);
+}
+.plugin-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-label);
+  flex-shrink: 0;
+}
+.plugin-status-dismiss-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-left: 1px solid rgb(var(--accent-rgb) / 0.35);
+  background: transparent;
+  color: var(--text-on-statusbar);
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+}
+.plugin-status-dismiss-btn:hover {
+  background: rgb(var(--accent-rgb) / 0.32);
+  color: var(--text-active);
+}
+.plugin-status-dismiss-btn:focus-visible {
+  outline: 2px solid var(--text-on-statusbar);
+  outline-offset: -2px;
+}
+
 /* The AI item: amber while no model can answer (a click sets one up), red after a failed text prediction, and a small pulse
    in the corner of the pill while a prediction request is out (no change of width, so the bar does not shift). */
 .status-ai.status-ai-unset {

@@ -1099,6 +1099,29 @@ impl PolicyDecisionEngine {
             .insert(id.to_string(), sanitize_permissions(permissions));
     }
 
+    /// Revokes trust for a previously approved plugin, removing its trusted hash,
+    /// granted permissions, and dev mode flag.
+    /// Returns `true` if any trust entry was present and removed.
+    pub fn revoke_plugin(&mut self, plugin_id: &str) -> bool {
+        let id = plugin_id.trim();
+        if id.is_empty() {
+            return false;
+        }
+        let removed_hash = self.registry.plugins.remove(id).is_some();
+        let removed_perms = self.registry.plugin_permissions.remove(id).is_some();
+        let removed_dev = self.registry.dev_mode_plugins.remove(id);
+        let changed = removed_hash || removed_perms || removed_dev;
+        if changed {
+            self.record(
+                PolicyVerdict::Deny,
+                "plugin.trust.revoked",
+                "plugin trust revoked by user",
+                id,
+            );
+        }
+        changed
+    }
+
     pub fn granted_permissions(&self, plugin_id: &str) -> Vec<String> {
         self.registry.granted_permissions(plugin_id)
     }
@@ -2001,6 +2024,33 @@ export default {
                 .evaluate_rpc_plugin_run_verified("p1", "cmd", true, &h1, Some("llm"))
                 .verdict,
             PolicyVerdict::Allow
+        );
+    }
+
+    #[test]
+    fn revoke_plugin_clears_hash_permissions_and_dev_mode() {
+        let mut engine = PolicyDecisionEngine::new(TrustRegistry::default());
+        let h1 = PolicyDecisionEngine::sha256_hex(b"plugin-v1");
+        assert!(!engine.revoke_plugin(""));
+        assert!(!engine.revoke_plugin("unknown"));
+
+        engine.approve_plugin_with_permissions("p1", &h1, &["llm".into(), "semantic".into()]);
+        assert!(engine.set_dev_mode("p1", true));
+        assert_eq!(
+            engine.evaluate_plugin_load_digest("p1", &h1).verdict,
+            PolicyVerdict::Allow
+        );
+        assert_eq!(engine.granted_permissions("p1"), vec!["llm", "semantic"]);
+        assert!(engine.registry().dev_mode_plugins.contains("p1"));
+
+        assert!(engine.revoke_plugin("p1"));
+        assert!(!engine.revoke_plugin("p1"));
+        assert!(!engine.registry().plugins.contains_key("p1"));
+        assert!(engine.granted_permissions("p1").is_empty());
+        assert!(!engine.registry().dev_mode_plugins.contains("p1"));
+        assert_eq!(
+            engine.evaluate_plugin_load_digest("p1", &h1).verdict,
+            PolicyVerdict::Ask
         );
     }
 }
