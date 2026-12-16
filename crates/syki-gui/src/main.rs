@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
 use serde_json::json;
@@ -610,6 +610,89 @@ fn run_perf_probe() {
     );
 }
 
+struct AsyncCoreInner {
+    core: Option<Result<Arc<CoreState>, String>>,
+    pending_host_handle: Option<HostHandle>,
+}
+
+/// Lazily awaited handle to [`CoreState`] initialized on a background thread so
+/// native window and WebView2 creation can overlap with startup disk I/O.
+struct AsyncCoreState {
+    inner: Mutex<AsyncCoreInner>,
+    cvar: Condvar,
+}
+
+impl AsyncCoreState {
+    fn spawn(env: RuntimeEnv, startup_file: Option<PathBuf>) -> Arc<Self> {
+        let core_init_t0 = Instant::now();
+        Self::spawn_with(move || {
+            let core = CoreState::new(env, startup_file);
+            syki_win::webview_host::write_perf_trace_event(
+                "launcher_core_state_init_done",
+                core_init_t0.elapsed().as_secs_f64() * 1000.0,
+            );
+            core
+        })
+    }
+
+    fn spawn_with<F>(init: F) -> Arc<Self>
+    where
+        F: FnOnce() -> CoreState + Send + 'static,
+    {
+        let holder = Arc::new(Self {
+            inner: Mutex::new(AsyncCoreInner {
+                core: None,
+                pending_host_handle: None,
+            }),
+            cvar: Condvar::new(),
+        });
+        let holder_bg = Arc::clone(&holder);
+        std::thread::spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(init))
+                .map(Arc::new)
+                .map_err(|_| "failed to initialize syki core state".to_string());
+            let mut guard = holder_bg.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let (Ok(ref core), Some(handle)) = (&result, guard.pending_host_handle.take()) {
+                core.set_host_handle(handle);
+            }
+            guard.core = Some(result);
+            holder_bg.cvar.notify_all();
+        });
+        holder
+    }
+
+    fn get(&self) -> Arc<CoreState> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(ref res) = guard.core {
+                return match res {
+                    Ok(core) => Arc::clone(core),
+                    Err(msg) => {
+                        eprintln!("{msg}");
+                        std::process::exit(1);
+                    }
+                };
+            }
+            guard = self.cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    fn set_host_handle(&self, handle: HostHandle) {
+        let ready_core = {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(Ok(ref core)) = guard.core {
+                Some(Arc::clone(core))
+            } else {
+                guard.pending_host_handle = Some(handle.clone());
+                None
+            }
+        };
+        if let Some(core) = ready_core {
+            core.set_host_handle(handle);
+        }
+    }
+}
+
 fn main() {
     let raw_args: Vec<String> = std::env::args().collect();
     if raw_args.iter().any(|a| a == "--elevated-pty-helper") {
@@ -630,19 +713,10 @@ fn main() {
     syki_win::webview_host::write_perf_trace_event("launcher_start", 0.0);
 
     // CoreState initialization reads the trust/session registries and canonicalizes
-    // previously opened note directories. Run that disk work while the independent
-    // WebView2 directory and extension roots are being prepared below.
-    let core_init_env = env.clone();
-    let core_init_file = startup_file.clone();
-    let core_init_t0 = Instant::now();
-    let core_init = std::thread::spawn(move || {
-        let core = CoreState::new(core_init_env, core_init_file);
-        syki_win::webview_host::write_perf_trace_event(
-            "launcher_core_state_init_done",
-            core_init_t0.elapsed().as_secs_f64() * 1000.0,
-        );
-        core
-    });
+    // previously opened note directories. Run that disk work asynchronously in the
+    // background so window creation and WebView2 initialization start immediately;
+    // early RPCs, IPC requests, and dynamic routes transparently await completion.
+    let core = AsyncCoreState::spawn(env.clone(), startup_file.clone());
 
     let user_data_dir = env.webview_user_data_dir();
     if let Err(err) = fs::create_dir_all(&user_data_dir) {
@@ -660,12 +734,6 @@ fn main() {
     );
     let image_route = syki_win::assets_store::LocalImageRoute::new(env.data_dir.clone());
 
-    // Join only after independent startup preparation has had a chance to run in
-    // parallel with the registry/session I/O performed by CoreState::new.
-    let core = Arc::new(core_init.join().unwrap_or_else(|_| {
-        eprintln!("failed to initialize syki core state");
-        std::process::exit(1);
-    }));
     syki_win::webview_host::write_perf_trace_event(
         "launcher_ready_for_webview",
         launcher_t0.elapsed().as_secs_f64() * 1000.0,
@@ -673,28 +741,33 @@ fn main() {
     let core_for_rpc = Arc::clone(&core);
     let core_for_events = Arc::clone(&core);
     let core_for_ipc = Arc::clone(&core);
-    let preview_store = core.print_preview_store();
     let core_for_routes = Arc::clone(&core);
     let dyn_handler: Arc<DynamicRouteHandler> = Arc::new(Box::new(move |req| {
-        preview_store
-            .route_response(&req.rel_path)
-            .map(syki_win::assets_store::ResourceResponse::from)
-            .or_else(|| {
-                let note_dir = core_for_routes.active_note_dir();
-                image_route.serve_request(
-                    &req.rel_path,
-                    note_dir.as_deref(),
-                    &req.method,
-                    req.if_none_match.as_deref(),
-                )
-            })
-            .or_else(|| {
-                ext_roots.resolve_ext_request(
-                    &req.rel_path,
-                    &req.method,
-                    req.if_none_match.as_deref(),
-                )
-            })
+        if req.rel_path.starts_with("/__ext/") {
+            return ext_roots.resolve_ext_request(
+                &req.rel_path,
+                &req.method,
+                req.if_none_match.as_deref(),
+            );
+        }
+        if req.rel_path.starts_with("/api/print/") {
+            let core = core_for_routes.get();
+            return core
+                .print_preview_store()
+                .route_response(&req.rel_path)
+                .map(syki_win::assets_store::ResourceResponse::from);
+        }
+        if req.rel_path.starts_with("/api/image") {
+            let core = core_for_routes.get();
+            let note_dir = core.active_note_dir();
+            return image_route.serve_request(
+                &req.rel_path,
+                note_dir.as_deref(),
+                &req.method,
+                req.if_none_match.as_deref(),
+            );
+        }
+        None
     }));
     let ipc_server_slot: Arc<Mutex<Option<IpcPipeServer>>> = Arc::new(Mutex::new(None));
     let ipc_slot_ready = Arc::clone(&ipc_server_slot);
@@ -709,7 +782,7 @@ fn main() {
 
     if let Err(err) = run_webview_host_with_handle(
         config,
-        Arc::new(move |req| core_for_rpc.dispatch(req)),
+        Arc::new(move |req| core_for_rpc.get().dispatch(req)),
         Some(Arc::new(classify_rpc_lane)),
         Some(dyn_handler),
         Some(Box::new(move |handle| {
@@ -718,7 +791,8 @@ fn main() {
             let handle_cb = handle.clone();
             let core_cb = Arc::clone(&core_for_ipc);
             if let Ok(srv) = IpcPipeServer::start(&env_for_ipc, move |req| {
-                handle_ipc_envelope(&env_cb, &handle_cb, &core_cb, req)
+                let core_ready = core_cb.get();
+                handle_ipc_envelope(&env_cb, &handle_cb, &core_ready, req)
             }) {
                 *ipc_slot_ready.lock().expect("ipc slot mutex") = Some(srv);
             }
@@ -827,7 +901,7 @@ fn parse_startup_file_arg(args: &[String]) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_startup_file_arg, resolve_ocr_llm_config};
+    use super::*;
     use serde_json::json;
     use std::path::PathBuf;
 
@@ -951,5 +1025,48 @@ mod tests {
             resolve_ocr_llm_config(&explicit).api_key,
             "local-vision-key"
         );
+    }
+
+    #[test]
+    fn async_core_state_awaits_background_init_without_blocking_spawn() {
+        let dir = std::env::temp_dir().join(format!("syki_async_core_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let env = RuntimeEnv {
+            data_dir: dir.clone(),
+            instance_id: "async-core-test".to_string(),
+        };
+        let async_core = AsyncCoreState::spawn_with(move || {
+            let _ = release_rx.recv();
+            CoreState::new(env, None)
+        });
+
+        let waiter_core = Arc::clone(&async_core);
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<bool>();
+        let waiter = std::thread::spawn(move || {
+            let core = waiter_core.get();
+            let resp = core.dispatch(&syki_core::rpc::RpcRequest {
+                id: "async-1".to_string(),
+                method: "getAppVersion".to_string(),
+                params: json!({}),
+            });
+            let _ = done_tx.send(resp.ok);
+        });
+
+        // Waiter must stay blocked until CoreState initialization finishes.
+        assert!(done_rx
+            .recv_timeout(std::time::Duration::from_millis(30))
+            .is_err());
+
+        // Release CoreState initialization and verify early caller completes cleanly.
+        release_tx.send(()).expect("release init");
+        assert!(done_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("waiter should complete"));
+        waiter.join().expect("waiter join");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
