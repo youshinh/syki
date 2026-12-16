@@ -131,18 +131,48 @@ jobs:
           if-no-files-found: error
 
       - name: Package Release Artifact
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         run: |
-          $tag = $env:GITHUB_REF_NAME
-          $ver = $tag.TrimStart('v')
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           $outDir = Join-Path $PWD "dist-release"
-          powershell -NoProfile -ExecutionPolicy Bypass -File tools/ci/package_release.ps1 -Version $ver -OutDir $outDir -SkipBuild
+          if (Test-Path $outDir) { Remove-Item -Recurse -Force $outDir }
+          $isTagPush = ($env:GITHUB_EVENT_NAME -eq 'push') -and ($env:GITHUB_REF -like 'refs/tags/v*')
+          if ($isTagPush) {
+            $tag = $env:GITHUB_REF_NAME
+            $ver = $tag.TrimStart('v')
+            powershell -NoProfile -ExecutionPolicy Bypass -File tools/ci/package_release.ps1 -Version $ver -OutDir $outDir -SkipBuild
+          } else {
+            powershell -NoProfile -ExecutionPolicy Bypass -File tools/ci/package_release.ps1 -OutDir $outDir -SkipBuild
+          }
           if ($LASTEXITCODE -ne 0) { throw "package_release.ps1 exited with $LASTEXITCODE" }
-          $zip = Join-Path $outDir "syki-v$ver-windows-x64.zip"
-          if (-not (Test-Path $zip)) { throw "Expected release zip not found: $zip" }
+          if ($isTagPush) {
+            $zipName = "syki-v$ver-windows-x64.zip"
+            $zip = Join-Path $outDir $zipName
+          } else {
+            $zips = @(Get-ChildItem -Path $outDir -Filter "syki-v*-windows-x64.zip")
+            if ($zips.Count -ne 1) { throw "Expected 1 release zip in $outDir, got $($zips.Count)" }
+            $zipName = $zips[0].Name
+            $zip = $zips[0].FullName
+          }
           $sums = Join-Path $outDir "SHA256SUMS.txt"
+          if (-not (Test-Path $zip)) { throw "Expected release zip not found: $zip" }
           if (-not (Test-Path $sums)) { throw "Expected checksums file not found: $sums" }
+          $lines = @(Get-Content $sums | Where-Object { $_.Trim() -ne "" })
+          if ($lines.Count -ne 1) { throw "Expected 1 entry in SHA256SUMS.txt, got $($lines.Count)" }
+          if ($lines[0] -notmatch '^([0-9a-f]{64})  (.+)$') {
+            throw "Malformed SHA256SUMS.txt entry: $($lines[0])"
+          }
+          $expectedHash = $Matches[1]
+          $expectedFile = $Matches[2].Trim()
+          if ($expectedFile -ne $zipName) {
+            throw "SHA256SUMS.txt filename mismatch: expected '$zipName', got '$expectedFile'"
+          }
+          $actualHash = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualHash -ne $expectedHash) {
+            throw "SHA-256 mismatch for ${zipName}: expected $expectedHash, got $actualHash"
+          }
+          Write-Host "Verified SHA-256 for $zipName ($actualHash)"
 
       - name: Upload Release Artifact
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')

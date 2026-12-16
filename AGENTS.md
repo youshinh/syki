@@ -43,11 +43,12 @@ Get-ChildItem -Path evals, tools -Recurse -Filter *.ps1 -File | ForEach-Object {
   }
 }
 
-# 2. Rust フォーマット（.rs ステージ時は pre-commit フックでも自動実行）・Clippy・テスト & リリースビルド
+# 2. Rust フォーマット（.rs ステージ時は pre-commit フックでも自動実行）・Clippy・テスト・リリースビルド & パッケージ検証
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 cargo build --locked --release --workspace
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/ci/package_release.ps1 -SkipBuild
 
 # 3. 同梱プラグイン契約検証 & プラグイン E2E スイート (25件)
 Get-ChildItem examples/plugins/*/plugin.js | ForEach-Object {
@@ -75,7 +76,7 @@ node tests/smoke/run.mjs
 ### CI 4 ジョブ並列検証構成（`.github/workflows/ci.yml`）
 PR / push では以下の読み取り専用 4 ジョブが独立したチェックステータスを報告し、すべて成功した場合のみ後続の `commit-perf-history` / `publish-release` が実行される。通常のブランチ push ではコミットメッセージに `[skip ci]` が含まれるとルートジョブ（`node-checks` / `build-and-test` / `smoke-tests`）をスキップするが、`v*` リリースタグ push および手動実行（`workflow_dispatch`）は `[skip ci]` コミット上でも 4 つの検証ジョブすべてを必ず実行する。
 - `node-checks` (`ubuntu-latest`): `static_contract.mjs`（`frontend/js/*.js`、`examples/plugins/**/*.js`、および `tools/`・`tests/`・`evals/` 配下の全 `.js`/`.mjs` の `node --check` を含む）、`python3 -m py_compile` による `tools/pii/*.py` の構文チェック、`run_js_tests.mjs`、`plugin_scenarios_random20_test.mjs`、`bug_hunt_round3_converge.mjs`、`tools/pii/evaluate.py` を即時実行。
-- `build-and-test` (`windows-latest`): Rust ビルドより前に `evals/`・`tools/` 配下の全 `.ps1` を `[System.Management.Automation.Language.Parser]::ParseFile` で構文検証し、続いて `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace`（CI あたり 1 回のみ）、PII ゴールデン契約、`cargo build --locked --release --workspace`、およびリリースバイナリ（`syki.exe`, `syki-cli.exe`）のアーティファクト共有・タグパッケージングを実行。
+- `build-and-test` (`windows-latest`): Rust ビルドより前に `evals/`・`tools/` 配下の全 `.ps1` を `[System.Management.Automation.Language.Parser]::ParseFile` で構文検証し、続いて `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace`（CI あたり 1 回のみ）、PII ゴールデン契約、`cargo build --locked --release --workspace`、リリースバイナリ（`syki.exe`, `syki-cli.exe`）のアーティファクト共有、および全 CI 実行での `tools/ci/package_release.ps1 -SkipBuild` によるパッケージングと `SHA256SUMS.txt` 検証（`v*` タグ push 時のみ `-Version` 指定と `release-zip-*` アーティファクトのアップロードを実施）を実行。
 - `smoke-tests` (`windows-latest`): `build-and-test` の完了やリリースバイナリ取得を待たずに即時実行し、モックバックエンド上のヘッドレス Edge で `node tests/smoke/run.mjs` を検証。
 - `perf-and-cli-gates` (`windows-latest`, `needs: build-and-test`): ダウンロード済みの `target/release/syki-cli.exe` で全 `examples/plugins/*/plugin.js` に対する `syki-cli plugin check` と `plugin_scenarios_e2e_test.mjs` / `plugin_scenarios_gap10_test.mjs`（`SYKI_CLI_PATH=target/release/syki-cli.exe`）を実行した上で、`evals/rust_and_perf_eval.ps1 -Json -SkipCargoTest` で CLI 2 項目（`cli.kept_subcommands`, `cli.pruned_subcommands_rejected`）とプローブ 3 項目（`perf.hotkey_wake_ms`, `perf.detached_ram_mb`, `perf.zero_powershell_runtime`）の全 5 ゲートを強制（`cli.cold_start_ms` は OS プロセス生成オーバーヘッドのため情報出力のみ）し、`native_load_bench.ps1` / `autotune_bench.mjs` を検証。
 
