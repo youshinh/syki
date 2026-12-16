@@ -7,7 +7,7 @@ use ort::session::Session;
 use ort::value::Tensor;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -607,6 +607,40 @@ pub fn repair_bio_sequence(tags: &[String]) -> Vec<String> {
     repaired
 }
 
+fn promote_i_tag_to_b(tag: &'static str) -> &'static str {
+    match tag {
+        "I-ORG" => "B-ORG",
+        "I-PER" => "B-PER",
+        "I-LOC" => "B-LOC",
+        "I-ID" => "B-ID",
+        _ => tag,
+    }
+}
+
+fn repair_bio_tag_refs(tags: &[&'static str]) -> Vec<&'static str> {
+    let mut repaired = Vec::with_capacity(tags.len());
+    let mut prev_label: Option<&str> = None;
+    for &tag in tags {
+        if tag == "O" {
+            repaired.push("O");
+            prev_label = None;
+            continue;
+        }
+        if let Some((prefix, label)) = tag.split_once('-') {
+            if prefix == "I" && prev_label != Some(label) {
+                repaired.push(promote_i_tag_to_b(tag));
+            } else {
+                repaired.push(tag);
+            }
+            prev_label = Some(label);
+        } else {
+            repaired.push("O");
+            prev_label = None;
+        }
+    }
+    repaired
+}
+
 pub fn trim_span_edges_and_honorifics(
     text: &str,
     mut byte_start: usize,
@@ -800,10 +834,45 @@ fn run_batched_window_logits(
     Ok(out)
 }
 
+fn merge_sorted_intervals(spans: &[ByteSpan]) -> Vec<(usize, usize)> {
+    let mut intervals: Vec<(usize, usize)> = spans
+        .iter()
+        .filter_map(|&(rs, re, _, _)| (re > rs).then_some((rs, re)))
+        .collect();
+    if intervals.is_empty() {
+        return intervals;
+    }
+    intervals.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(intervals.len());
+    for (s, e) in intervals {
+        if let Some(last) = merged.last_mut() {
+            if s <= last.1 {
+                last.1 = last.1.max(e);
+                continue;
+            }
+        }
+        merged.push((s, e));
+    }
+    merged
+}
+
+fn intervals_overlap(merged: &[(usize, usize)], start: usize, end: usize) -> bool {
+    if end <= start || merged.is_empty() {
+        return false;
+    }
+    let idx = merged.partition_point(|&(_, re)| re <= start);
+    merged.get(idx).is_some_and(|&(rs, _)| rs < end)
+}
+
+fn build_disjoint_span_index(spans: &[ByteSpan]) -> BTreeMap<usize, usize> {
+    merge_sorted_intervals(spans).into_iter().collect()
+}
+
 fn collect_b17_candidates<'a>(
     norm_text: &'a str,
     existing_spans: &[ByteSpan],
 ) -> Vec<B17CandidateGroup<'a>> {
+    let merged_existing = merge_sorted_intervals(existing_spans);
     let mut groups: Vec<B17CandidateGroup<'a>> = Vec::new();
     let mut index_by_text: HashMap<&'a str, usize> = HashMap::new();
     let mut line_off = 0usize;
@@ -847,10 +916,7 @@ fn collect_b17_candidates<'a>(
                 }
                 let abs_s = line_off + rel_s + prefix_skip + lead;
                 let abs_e = abs_s + rtrim.len();
-                if existing_spans
-                    .iter()
-                    .any(|&(rs, re, _, _)| abs_s < re && rs < abs_e)
-                {
+                if intervals_overlap(&merged_existing, abs_s, abs_e) {
                     continue;
                 }
                 if let Some(&group_idx) = index_by_text.get(rtrim) {
@@ -871,6 +937,42 @@ fn collect_b17_candidates<'a>(
     groups
 }
 
+fn replay_b17_spans_indexed(
+    norm_text: &str,
+    seg_len: usize,
+    offsets: &[usize],
+    probe_spans: &[ByteSpan],
+    raw_byte_spans: &mut Vec<ByteSpan>,
+    active_spans: &mut BTreeMap<usize, usize>,
+) {
+    let ctx_len = B17_PROBE_CTX.len();
+    for (ss, se, lbl, sc) in probe_spans {
+        if *ss >= ctx_len && *se <= ctx_len + seg_len && (lbl == "PER" || lbl == "ORG") {
+            let rel_s = *ss - ctx_len;
+            let rel_e = *se - ctx_len;
+            if rel_e <= rel_s {
+                continue;
+            }
+            for &abs_s in offsets {
+                let ms = abs_s + rel_s;
+                let me = abs_s + rel_e;
+                if me > ms
+                    && norm_text.is_char_boundary(ms)
+                    && norm_text.is_char_boundary(me)
+                    && !active_spans
+                        .range(..me)
+                        .next_back()
+                        .is_some_and(|(_, &re)| ms < re)
+                {
+                    active_spans.insert(ms, me);
+                    raw_byte_spans.push((ms, me, lbl.clone(), *sc));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 fn replay_b17_spans(
     norm_text: &str,
     seg_len: usize,
@@ -878,25 +980,15 @@ fn replay_b17_spans(
     probe_spans: &[ByteSpan],
     raw_byte_spans: &mut Vec<ByteSpan>,
 ) {
-    let ctx_len = B17_PROBE_CTX.len();
-    for (ss, se, lbl, sc) in probe_spans {
-        if *ss >= ctx_len && *se <= ctx_len + seg_len && (lbl == "PER" || lbl == "ORG") {
-            let rel_s = *ss - ctx_len;
-            let rel_e = *se - ctx_len;
-            for &abs_s in offsets {
-                let ms = abs_s + rel_s;
-                let me = abs_s + rel_e;
-                if norm_text.is_char_boundary(ms)
-                    && norm_text.is_char_boundary(me)
-                    && !raw_byte_spans
-                        .iter()
-                        .any(|&(rs, re, _, _)| ms < re && rs < me)
-                {
-                    raw_byte_spans.push((ms, me, lbl.clone(), *sc));
-                }
-            }
-        }
-    }
+    let mut active_spans = build_disjoint_span_index(raw_byte_spans);
+    replay_b17_spans_indexed(
+        norm_text,
+        seg_len,
+        offsets,
+        probe_spans,
+        raw_byte_spans,
+        &mut active_spans,
+    );
 }
 
 fn run_b17_enumeration_fallback(
@@ -908,6 +1000,8 @@ fn run_b17_enumeration_fallback(
     if candidates.is_empty() {
         return;
     }
+
+    let mut active_spans = build_disjoint_span_index(raw_byte_spans);
 
     struct EncodedProbe<'a> {
         probe_text: String,
@@ -931,12 +1025,13 @@ fn run_b17_enumeration_fallback(
         }
         if ids.len() > MAX_SEQ_LEN {
             if let Ok(sub_spans) = run_ner_on_text(engine, &probe_text) {
-                replay_b17_spans(
+                replay_b17_spans_indexed(
                     norm_text,
                     group.text.len(),
                     &group.offsets,
                     &sub_spans,
                     raw_byte_spans,
+                    &mut active_spans,
                 );
             }
             continue;
@@ -977,15 +1072,83 @@ fn run_b17_enumeration_fallback(
             }
             let sub_spans =
                 decode_token_probs_to_spans(&probe.probe_text, &token_probs, engine.tau);
-            replay_b17_spans(
+            replay_b17_spans_indexed(
                 norm_text,
                 probe.seg_len,
                 probe.doc_offsets,
                 &sub_spans,
                 raw_byte_spans,
+                &mut active_spans,
             );
         }
     }
+}
+
+fn map_orig_byte_spans_to_pii_spans(
+    text: &str,
+    capacity: usize,
+    spans: impl IntoIterator<Item = ByteSpan>,
+) -> Result<Vec<PiiSpan>, String> {
+    let mut out = Vec::with_capacity(capacity);
+    let mut cursor_byte = 0usize;
+    let mut cursor_u16 = 0usize;
+
+    for (orig_start, orig_end, label, score) in spans {
+        if !text.is_char_boundary(orig_start) {
+            return Err(format!("Invalid UTF-8 boundary at start={}", orig_start));
+        }
+        if !text.is_char_boundary(orig_end) {
+            return Err(format!("Invalid UTF-8 boundary at end={}", orig_end));
+        }
+        // Advance cursor only to orig_start (never past orig_end) so overlapping/nested spans stay accurate.
+        if orig_start >= cursor_byte {
+            cursor_u16 += text[cursor_byte..orig_start]
+                .chars()
+                .map(char::len_utf16)
+                .sum::<usize>();
+        } else {
+            cursor_u16 = text[..orig_start].chars().map(char::len_utf16).sum();
+        }
+        cursor_byte = orig_start;
+
+        let span_slice = text
+            .get(orig_start..orig_end)
+            .ok_or_else(|| format!("Invalid UTF-8 slice {}..{}", orig_start, orig_end))?;
+        let u16_start = cursor_u16;
+        let u16_end = u16_start + span_slice.chars().map(char::len_utf16).sum::<usize>();
+        out.push(PiiSpan {
+            start: u16_start,
+            end: u16_end,
+            text: span_slice.to_string(),
+            label,
+            score,
+        });
+    }
+
+    Ok(out)
+}
+
+fn map_normalized_spans_to_pii_spans(
+    text: &str,
+    norm: &NormalizedTextLite,
+    mut raw_byte_spans: Vec<ByteSpan>,
+) -> Result<Vec<PiiSpan>, String> {
+    if raw_byte_spans.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    raw_byte_spans.sort_by_key(|(s, e, _, _)| (*s, *e));
+    let cap = raw_byte_spans.len();
+    map_orig_byte_spans_to_pii_spans(
+        text,
+        cap,
+        raw_byte_spans
+            .into_iter()
+            .filter_map(|(ns, ne, label, score)| {
+                norm.map_range(ns, ne)
+                    .map(|(orig_start, orig_end)| (orig_start, orig_end, label, score))
+            }),
+    )
 }
 
 pub fn extract_pii_spans(data_dir: &Path, text: &str) -> Result<Vec<PiiSpan>, String> {
@@ -999,7 +1162,7 @@ pub fn extract_pii_spans(data_dir: &Path, text: &str) -> Result<Vec<PiiSpan>, St
         return Ok(Vec::new());
     }
 
-    let mut raw_byte_spans = {
+    let raw_byte_spans = {
         let mutex = ENGINE_STATE.get_or_init(|| Mutex::new(None));
         let mut guard = mutex
             .lock()
@@ -1015,34 +1178,7 @@ pub fn extract_pii_spans(data_dir: &Path, text: &str) -> Result<Vec<PiiSpan>, St
         spans
     };
 
-    raw_byte_spans.sort_by_key(|(s, e, _, _)| (*s, *e));
-
-    let b2u16 = build_byte_to_utf16_map(text);
-    let mut out = Vec::with_capacity(raw_byte_spans.len());
-    for (ns, ne, label, score) in raw_byte_spans {
-        let Some((orig_start, orig_end)) = norm.map_range(ns, ne) else {
-            continue;
-        };
-        let u16_start = *b2u16
-            .get(&orig_start)
-            .ok_or_else(|| format!("Invalid UTF-8 boundary at start={}", orig_start))?;
-        let u16_end = *b2u16
-            .get(&orig_end)
-            .ok_or_else(|| format!("Invalid UTF-8 boundary at end={}", orig_end))?;
-        let span_text = text
-            .get(orig_start..orig_end)
-            .ok_or_else(|| format!("Invalid UTF-8 slice {}..{}", orig_start, orig_end))?
-            .to_string();
-        out.push(PiiSpan {
-            start: u16_start,
-            end: u16_end,
-            text: span_text,
-            label,
-            score,
-        });
-    }
-
-    Ok(out)
+    map_normalized_spans_to_pii_spans(text, &norm, raw_byte_spans)
 }
 
 type SlidingWindow = (Vec<u32>, Vec<u32>, Vec<(usize, usize)>);
@@ -1251,14 +1387,14 @@ fn decode_token_probs_to_spans(
     token_probs: &[(usize, usize, LabelScores)],
     tau: f32,
 ) -> Vec<ByteSpan> {
-    // Decode probabilities -> BIO tags
-    let mut raw_tags = Vec::with_capacity(token_probs.len());
+    // Decode probabilities -> static BIO tags (zero per-token String allocations)
+    let mut raw_tags: Vec<&'static str> = Vec::with_capacity(token_probs.len());
     let mut non_o_scores = Vec::with_capacity(token_probs.len());
     for (_, _, probs) in token_probs {
         let s_non_o = 1.0 - probs[0];
         non_o_scores.push(s_non_o);
         if s_non_o < tau {
-            raw_tags.push("O".to_string());
+            raw_tags.push("O");
         } else {
             let best_id = (1..ID2LABEL.len())
                 .max_by(|&a, &b| {
@@ -1267,23 +1403,23 @@ fn decode_token_probs_to_spans(
                         .unwrap_or(std::cmp::Ordering::Equal)
                 })
                 .unwrap_or(0);
-            raw_tags.push(ID2LABEL[best_id].to_string());
+            raw_tags.push(ID2LABEL[best_id]);
         }
     }
 
-    let tags = repair_bio_sequence(&raw_tags);
+    let tags = repair_bio_tag_refs(&raw_tags);
 
     struct RawSpan {
         b_start: usize,
         b_end: usize,
-        label: String,
+        label: &'static str,
         min_score: f32,
     }
 
     let mut raw_spans: Vec<RawSpan> = Vec::new();
     let mut cur: Option<RawSpan> = None;
 
-    for (idx, tag) in tags.iter().enumerate() {
+    for (idx, &tag) in tags.iter().enumerate() {
         let (s, e, _) = &token_probs[idx];
         let score = non_o_scores[idx];
         if tag == "O" {
@@ -1301,7 +1437,7 @@ fn decode_token_probs_to_spans(
                 cur = Some(RawSpan {
                     b_start: *s,
                     b_end: *e,
-                    label: label.to_string(),
+                    label,
                     min_score: score,
                 });
             } else if let Some(c) = cur.as_mut() {
@@ -1316,8 +1452,7 @@ fn decode_token_probs_to_spans(
 
     let mut out: Vec<ByteSpan> = Vec::with_capacity(raw_spans.len());
     for sp in raw_spans {
-        let (mut ts, mut te) =
-            trim_span_edges_and_honorifics(text, sp.b_start, sp.b_end, &sp.label);
+        let (mut ts, mut te) = trim_span_edges_and_honorifics(text, sp.b_start, sp.b_end, sp.label);
         if te <= ts {
             continue;
         }
@@ -1327,7 +1462,12 @@ fn decode_token_probs_to_spans(
         if !text.is_char_boundary(ts) || !text.is_char_boundary(te) {
             continue;
         }
-        out.push((ts, te, sp.label, (sp.min_score * 10000.0).round() / 10000.0));
+        out.push((
+            ts,
+            te,
+            sp.label.to_string(),
+            (sp.min_score * 10000.0).round() / 10000.0,
+        ));
     }
 
     // Coalesce adjacent same-label spans
@@ -2599,5 +2739,178 @@ mod tests {
         assert_eq!(error_code(&err), "PII_MANIFEST_INVALID");
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_linear_utf16_sweep_surrogate_pairs_overlapping_adjacent_and_empty() {
+        let text = "🚀株式会社テスト𠮟\r\n田中太郎・佐藤花子🎉Acme Corp";
+        let norm = NormalizedTextLite::new(text);
+        let b2u16 = build_byte_to_utf16_map(text);
+        let u16_units: Vec<u16> = text.encode_utf16().collect();
+
+        // 1. Empty raw_byte_spans returns empty Vec early
+        let empty = map_normalized_spans_to_pii_spans(text, &norm, Vec::new()).unwrap();
+        assert!(empty.is_empty());
+
+        // 2. Surrogate pairs, nested/overlapping spans of different labels, identical-start spans, and adjacent spans
+        let org_s = norm.text.find("株式会社テスト").unwrap();
+        let org_e = org_s + "株式会社テスト".len();
+        let nested_s = norm.text.find("テスト").unwrap();
+        let nested_e = nested_s + "テスト".len();
+        let p1_s = norm.text.find("田中太郎").unwrap();
+        let p1_e = p1_s + "田中太郎".len();
+        let p2_s = norm.text.find("佐藤花子").unwrap();
+        let p2_e = p2_s + "佐藤花子".len();
+        let acme_s = norm.text.find("Acme Corp").unwrap();
+        let acme_e = acme_s + "Acme Corp".len();
+        // Adjacent span touching p1_e ("・")
+        let sep_s = p1_e;
+        let sep_e = p2_s;
+
+        // Intentionally pass unsorted raw spans + an empty span (p1_s..p1_s) that norm.map_range skips
+        let raw_spans: Vec<ByteSpan> = vec![
+            (acme_s, acme_e, "ORG".to_string(), 0.91),
+            (nested_s, nested_e, "ID".to_string(), 0.85),
+            (p1_s, p1_s, "PER".to_string(), 0.50),
+            (org_s, org_e, "ORG".to_string(), 0.99),
+            (org_s, nested_s, "LOC".to_string(), 0.77),
+            (p2_s, p2_e, "PER".to_string(), 0.95),
+            (sep_s, sep_e, "ID".to_string(), 0.60),
+            (p1_s, p1_e, "PER".to_string(), 0.97),
+        ];
+
+        // Compute reference output via build_byte_to_utf16_map
+        let mut sorted_ref = raw_spans.clone();
+        sorted_ref.sort_by_key(|(s, e, _, _)| (*s, *e));
+        let mut expected = Vec::new();
+        for (ns, ne, label, score) in sorted_ref {
+            let Some((os, oe)) = norm.map_range(ns, ne) else {
+                continue;
+            };
+            expected.push(PiiSpan {
+                start: b2u16[&os],
+                end: b2u16[&oe],
+                text: text[os..oe].to_string(),
+                label,
+                score,
+            });
+        }
+
+        let actual = map_normalized_spans_to_pii_spans(text, &norm, raw_spans).unwrap();
+        assert_eq!(actual, expected);
+        for span in &actual {
+            assert_eq!(
+                String::from_utf16(&u16_units[span.start..span.end]).unwrap(),
+                span.text
+            );
+        }
+    }
+
+    #[test]
+    fn test_linear_utf16_sweep_rejects_invalid_utf8_boundaries() {
+        let text = "🚀田中太郎";
+        // Byte 1 is inside the 4-byte emoji '🚀'
+        let err_start = map_orig_byte_spans_to_pii_spans(
+            text,
+            1,
+            vec![(1, text.len(), "PER".to_string(), 0.9)],
+        )
+        .unwrap_err();
+        assert_eq!(err_start, "Invalid UTF-8 boundary at start=1");
+
+        // Byte 5 is inside the 3-byte kanji '田' (bytes 4..7)
+        let err_end =
+            map_orig_byte_spans_to_pii_spans(text, 1, vec![(4, 5, "PER".to_string(), 0.9)])
+                .unwrap_err();
+        assert_eq!(err_end, "Invalid UTF-8 boundary at end=5");
+
+        // Out-of-bounds offset past text.len()
+        let oob = text.len() + 1;
+        let err_oob =
+            map_orig_byte_spans_to_pii_spans(text, 1, vec![(4, oob, "PER".to_string(), 0.9)])
+                .unwrap_err();
+        assert_eq!(err_oob, format!("Invalid UTF-8 boundary at end={oob}"));
+
+        // Inverted valid boundaries (orig_end < orig_start)
+        let err_slice =
+            map_orig_byte_spans_to_pii_spans(text, 1, vec![(7, 4, "PER".to_string(), 0.9)])
+                .unwrap_err();
+        assert_eq!(err_slice, "Invalid UTF-8 slice 7..4");
+    }
+
+    #[test]
+    fn test_repair_bio_tag_refs_matches_repair_bio_sequence() {
+        let cases: &[&[&'static str]] = &[
+            &[],
+            &["O", "O"],
+            &["I-PER", "I-PER", "I-ORG", "I-ORG", "I-LOC", "I-ID"],
+            &[
+                "O", "I-ORG", "I-PER", "B-PER", "I-PER", "I-LOC", "O", "I-ID",
+            ],
+            &["B-ORG", "I-ORG", "I-ORG", "B-ORG", "I-ORG"],
+            &["INVALID", "I-PER", "O", "NO_DASH", "I-LOC"],
+            &ID2LABEL,
+        ];
+
+        for &case in cases {
+            let owned: Vec<String> = case.iter().map(|s| (*s).to_string()).collect();
+            let expected = repair_bio_sequence(&owned);
+            let actual: Vec<String> = repair_bio_tag_refs(case)
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+            assert_eq!(actual, expected, "mismatch for case={case:?}");
+        }
+    }
+
+    #[test]
+    fn test_b17_indexed_overlap_checks_with_overlapping_touching_and_empty_spans() {
+        let text = "山田太郎, 佐藤花子, 鈴木一郎, 高橋美咲, 伊藤健太\n";
+        let s1 = text.find("山田太郎").unwrap();
+        let e1 = s1 + "山田太郎".len();
+        let s2 = text.find("佐藤花子").unwrap();
+        let e2 = s2 + "佐藤花子".len();
+        let s3 = text.find("鈴木一郎").unwrap();
+        let e3 = s3 + "鈴木一郎".len();
+
+        // Unsorted, overlapping, nested, touching, and empty existing spans
+        let existing: Vec<ByteSpan> = vec![
+            (s2, e2, "PER".to_string(), 0.9),
+            (s1, e1 + 2, "ORG".to_string(), 0.8), // overlaps s1..e1 and touches s2
+            (s1 + 3, e1, "PER".to_string(), 0.95), // nested inside s1..e1+2
+            (e2, s3, "LOC".to_string(), 0.7),     // touches e2 and s3
+            (s3, s3, "ID".to_string(), 0.6),      // empty span (must be ignored)
+        ];
+
+        let groups = collect_b17_candidates(text, &existing);
+        let texts: Vec<&str> = groups.iter().map(|g| g.text).collect();
+        // 山田太郎 and 佐藤花子 are covered; 鈴木一郎 touches (e2, s3) at s3 so it is NOT overlapped
+        assert_eq!(texts, vec!["鈴木一郎", "高橋美咲", "伊藤健太"]);
+
+        // Test replay_b17_spans_indexed with pre-existing nested/touching spans and empty probe spans
+        let ctx_len = B17_PROBE_CTX.len();
+        let seg_len = "山田太郎".len();
+        let mut raw_spans = existing.clone();
+        let mut active = build_disjoint_span_index(&raw_spans);
+
+        let probe_spans = vec![
+            (ctx_len, ctx_len, "PER".to_string(), 0.99), // empty probe span -> ignored
+            (ctx_len, ctx_len + seg_len, "PER".to_string(), 0.95),
+        ];
+        // Replay at s1 (overlaps existing), s3 (non-overlapping), and s3 again (must be rejected after insert)
+        replay_b17_spans_indexed(
+            text,
+            seg_len,
+            &[s1, s3, s3],
+            &probe_spans,
+            &mut raw_spans,
+            &mut active,
+        );
+
+        let added: Vec<&ByteSpan> = raw_spans[existing.len()..].iter().collect();
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0].0, s3);
+        assert_eq!(added[0].1, e3);
+        assert_eq!(added[0].2, "PER");
     }
 }
