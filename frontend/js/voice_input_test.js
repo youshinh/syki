@@ -1575,6 +1575,158 @@ function rescueAnchor(id) {
     console.log('PASS: floating rescue pill restores focus on Retry/Keep/Discard/Close/Escape without stealing from Settings.');
   }
 
+  // 15. VoiceInput.start and BarVoice.start respect preflight.localReady for MIME selection while keeping backend fallback active.
+  {
+    const prevVoiceProfiles = global.VoiceProfiles;
+    global.VoiceProfiles = require('./voice_profiles.js');
+    try {
+    const BarVoice = require('./bar_voice.js');
+    const seenVoiceMimes = [];
+    const seenVoiceConfigs = [];
+
+    class TrackingRecorder {
+      constructor(_stream, opts) {
+        this.state = 'inactive';
+        this.mimeType = (opts && opts.mimeType) || '';
+        seenVoiceMimes.push(this.mimeType);
+      }
+      start() { this.state = 'recording'; }
+      stop() {
+        this.state = 'inactive';
+        if (this.ondataavailable) this.ondataavailable({ data: { size: 4 } });
+        if (this.onstop) this.onstop();
+      }
+      static isTypeSupported(t) {
+        return t === 'audio/mp4;codecs=mp4a.40.2' || t === 'audio/webm;codecs=opus';
+      }
+    }
+
+    global.MediaRecorder = TrackingRecorder;
+    global.Blob = function (parts, opts) { this.parts = parts; this.type = opts && opts.type; };
+    global.FileReader = function () {
+      this.readAsDataURL = () => { this.result = 'data:audio/webm;base64,AAAA'; if (this.onload) this.onload(); };
+    };
+    setNavigator({ mediaDevices: { getUserMedia: () => Promise.resolve({ getTracks: () => [{ stop() {} }] }) } });
+
+    const localFallbackCfg = {
+      voice: {
+        apiKey: 'AIza-cloud-fallback',
+        includeSystemAudio: false,
+        realtime: {
+          engine: 'whisper-local',
+          whisper: { cloudFallback: true }
+        }
+      }
+    };
+
+    // VoiceInput.start: localReady=false + cloudFallback=true -> chooses webm/opus, still sends engine='whisper-local'
+    let lastVoiceReqId = '';
+    makeBridge({ getConfig: () => localFallbackCfg });
+    global.backend = {
+      getSpeechStatus: () => Promise.resolve(JSON.stringify({ available: false, local: { ready: false, reason: 'model missing' } })),
+      transcribeAudioAsync: (reqId, _b64, _mime, cfgJson) => {
+        lastVoiceReqId = reqId;
+        seenVoiceConfigs.push(JSON.parse(cfgJson));
+        return Promise.resolve();
+      }
+    };
+    await VI.start();
+    assert.strictEqual(seenVoiceMimes.at(-1), 'audio/webm;codecs=opus', 'VoiceInput selects webm/opus when preflight falls back to cloud');
+    global.VoiceInput.toggle();
+    await tick();
+    assert.strictEqual(seenVoiceConfigs.at(-1).engine, 'whisper-local', 'VoiceInput keeps engine=whisper-local so backend fallback remains active');
+    assert.strictEqual(seenVoiceConfigs.at(-1).whisper.cloudFallback, true);
+    global.__onVoiceResult(lastVoiceReqId, 'fallback ok', '', '', '');
+
+    // VoiceInput.start: localReady=true -> chooses mp4/aac for on-device Whisper
+    global.backend.getSpeechStatus = () => Promise.resolve(JSON.stringify({ available: true, local: { ready: true } }));
+    await VI.start();
+    assert.strictEqual(seenVoiceMimes.at(-1), 'audio/mp4;codecs=mp4a.40.2', 'VoiceInput selects mp4/aac when local STT is ready');
+    global.VoiceInput.abort();
+
+    // BarVoice.start: localReady=false + cloudFallback=true -> chooses webm/opus, sends noCache=true & engine='whisper-local'
+    const barMimes = [];
+    const barConfigs = [];
+    class BarTrackingRecorder {
+      constructor(_stream, opts) {
+        this.state = 'inactive';
+        this.mimeType = (opts && opts.mimeType) || '';
+        barMimes.push(this.mimeType);
+      }
+      start() { this.state = 'recording'; }
+      stop() {
+        this.state = 'inactive';
+        if (this.ondataavailable) this.ondataavailable({ data: { size: 4 } });
+        if (this.onstop) this.onstop();
+      }
+      static isTypeSupported(t) {
+        return t === 'audio/mp4;codecs=mp4a.40.2' || t === 'audio/webm;codecs=opus';
+      }
+    }
+    const makeEl = () => {
+      const classes = new Set();
+      return {
+        className: '', textContent: '', innerHTML: '', title: '', disabled: false,
+        attrs: {}, classes,
+        setAttribute(k, v) { this.attrs[k] = v; },
+        addEventListener() {},
+        insertBefore() {},
+        classList: {
+          add(c) { classes.add(c); },
+          remove(c) { classes.delete(c); },
+          toggle(c, f) { if (f === undefined) { if (classes.has(c)) classes.delete(c); else classes.add(c); } else if (f) classes.add(c); else classes.delete(c); },
+          contains(c) { return classes.has(c); }
+        }
+      };
+    };
+    const fakeDoc = { createElement: () => makeEl() };
+    const barRow = makeEl();
+    barRow.parentNode = makeEl();
+    let barLocalReady = false;
+    const bv = BarVoice.create({
+      document: fakeDoc,
+      window: global,
+      navigator: { mediaDevices: { getUserMedia: () => Promise.resolve({ getTracks: () => [{ stop() {} }] }) } },
+      VoiceInput: global.VoiceInput,
+      MediaRecorder: BarTrackingRecorder,
+      Blob: global.Blob,
+      blobToBase64: () => Promise.resolve('AAAA'),
+      getConfig: () => localFallbackCfg,
+      getBackend: () => ({
+        getSpeechStatus: () => Promise.resolve(JSON.stringify({ available: barLocalReady, local: { ready: barLocalReady } })),
+        transcribeAudioAsync: (_reqId, _b64, _mime, cfgJson) => {
+          barConfigs.push(JSON.parse(cfgJson));
+          return Promise.resolve();
+        }
+      }),
+      t: (k) => 'T:' + k,
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+      setInterval: () => 1,
+      clearInterval: () => {}
+    });
+    bv.attach('ask', { input: makeEl(), row: barRow, send: makeEl() });
+    bv.toggle('ask');
+    await tick();
+    assert.strictEqual(barMimes.at(-1), 'audio/webm;codecs=opus', 'BarVoice selects webm/opus when preflight falls back to cloud');
+    bv.toggle('ask'); // stop and send
+    await tick();
+    assert.strictEqual(barConfigs.at(-1).engine, 'whisper-local', 'BarVoice keeps engine=whisper-local for backend fallback');
+    assert.strictEqual(barConfigs.at(-1).noCache, true, 'BarVoice sends noCache=true');
+    bv.cancel('ask');
+
+    barLocalReady = true;
+    bv.toggle('ask');
+    await tick();
+    assert.strictEqual(barMimes.at(-1), 'audio/mp4;codecs=mp4a.40.2', 'BarVoice selects mp4/aac when local STT is ready');
+    bv.cancel('ask');
+    console.log('PASS: VoiceInput.start and BarVoice.start respect preflight.localReady for MIME selection while keeping backend fallback active.');
+    } finally {
+      if (prevVoiceProfiles === undefined) delete global.VoiceProfiles;
+      else global.VoiceProfiles = prevVoiceProfiles;
+    }
+  }
+
   restore();
 })().then(() => {
   console.log('voice_input_test.js: all assertions passed');
