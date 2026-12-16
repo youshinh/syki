@@ -650,7 +650,7 @@
     const style = global.document.createElement('style');
     style.id = 'voice-input-styles';
     style.textContent =
-      '.voice-indicator{position:fixed;left:16px;bottom:16px;z-index:9999;display:flex;align-items:center;' +
+      '.voice-indicator{position:fixed;left:16px;bottom:16px;z-index:var(--z-toast);display:flex;align-items:center;' +
       'gap:8px;background:var(--bg-modal);color:var(--text-main);' +
       'border:1px solid var(--border-color);border-radius:999px;padding:6px 12px;' +
       'font-size:12px;box-shadow:var(--shadow-indicator);}' +
