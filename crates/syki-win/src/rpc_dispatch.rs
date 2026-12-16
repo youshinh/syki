@@ -3,6 +3,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use serde_json::{json, Value};
@@ -14,11 +15,11 @@ use syki_core::search::{
     search_roots_parallel, search_scraps_parallel, ScrapFilter, SearchResult,
 };
 use syki_core::semindex::{
-    embed_local_hash, invalidate_semantic_freshness_cache,
+    embed_local_hash, inspect_local_semantic_index_status, invalidate_semantic_freshness_cache,
     invalidate_semantic_freshness_cache_for_path, is_semantic_index_fresh_cached,
     prune_all_semantic_index_generations, resolve_active_index_info, root_index_dir,
-    semantic_status, sync_local_semantic_index_if_stale, update_local_semantic_index,
-    MmapVectorIndex,
+    semantic_status, sync_local_semantic_index_if_stale_with_progress,
+    update_local_semantic_index_with_progress, MmapVectorIndex, SEMANTIC_CANCELLED_ERR,
 };
 use syki_core::storage::note::cyrb53_utf16_sig;
 use syki_core::storage::{
@@ -286,10 +287,16 @@ struct SemanticRefreshCoordinator {
     inner: Arc<(Mutex<SemanticRefreshState>, Condvar)>,
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     semantic_index: Arc<Mutex<SemanticIndexCache>>,
+    event_sender: Arc<Mutex<Option<EventSender>>>,
+    cancel: Arc<AtomicBool>,
 }
 
 impl SemanticRefreshCoordinator {
-    fn new(semantic_index: Arc<Mutex<SemanticIndexCache>>) -> Self {
+    fn new(
+        semantic_index: Arc<Mutex<SemanticIndexCache>>,
+        event_sender: Arc<Mutex<Option<EventSender>>>,
+        cancel: Arc<AtomicBool>,
+    ) -> Self {
         Self {
             inner: Arc::new((
                 Mutex::new(SemanticRefreshState {
@@ -303,6 +310,31 @@ impl SemanticRefreshCoordinator {
             )),
             worker: Mutex::new(None),
             semantic_index,
+            event_sender,
+            cancel,
+        }
+    }
+
+    fn emit_event(event_sender: &Arc<Mutex<Option<EventSender>>>, topic: &str, payload: Value) {
+        if let Some(tx) = event_sender
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            tx(RpcEvent {
+                topic: topic.to_string(),
+                payload,
+            });
+        }
+    }
+
+    fn cancel_pending(&self) {
+        let (lock, cvar) = &*self.inner;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        state.pending.clear();
+        state.pending_keys.clear();
+        if state.active_jobs == 0 {
+            cvar.notify_all();
         }
     }
 
@@ -337,9 +369,11 @@ impl SemanticRefreshCoordinator {
         if need_spawn {
             let inner = Arc::clone(&self.inner);
             let cache = Arc::clone(&self.semantic_index);
+            let event_sender = Arc::clone(&self.event_sender);
+            let cancel = Arc::clone(&self.cancel);
             match std::thread::Builder::new()
                 .name("syki-semindex-sync".to_string())
-                .spawn(move || Self::worker_loop(inner, cache))
+                .spawn(move || Self::worker_loop(inner, cache, event_sender, cancel))
             {
                 Ok(handle) => {
                     *self.worker.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
@@ -356,7 +390,15 @@ impl SemanticRefreshCoordinator {
     fn worker_loop(
         inner: Arc<(Mutex<SemanticRefreshState>, Condvar)>,
         semantic_index: Arc<Mutex<SemanticIndexCache>>,
+        event_sender: Arc<Mutex<Option<EventSender>>>,
+        cancel: Arc<AtomicBool>,
     ) {
+        let mut batch_updated = false;
+        let mut batch_cancelled = false;
+        let mut batch_emitted_progress = false;
+        let mut last_files_done = 0usize;
+        let mut last_files_total = 0usize;
+
         loop {
             let (root_dir, index_dir) = {
                 let (lock, cvar) = &*inner;
@@ -377,26 +419,86 @@ impl SemanticRefreshCoordinator {
             if !is_semantic_index_fresh_cached(&root_dir, &index_dir) {
                 let cache_for_before = Arc::clone(&semantic_index);
                 let idx_for_before = index_dir.clone();
-                let updated =
-                    sync_local_semantic_index_if_stale(&root_dir, &index_dir, move || {
+                let sender_for_progress = Arc::clone(&event_sender);
+                let emitted_any = AtomicBool::new(false);
+                let updated = sync_local_semantic_index_if_stale_with_progress(
+                    &root_dir,
+                    &index_dir,
+                    Some(&cancel),
+                    move || {
                         cache_for_before
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .remove(&idx_for_before);
-                    });
-                if matches!(updated, Ok(Some(_))) {
-                    semantic_index
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .remove(&index_dir);
+                    },
+                    |files_done, files_total, _, _| {
+                        emitted_any.store(true, AtomicOrdering::Relaxed);
+                        Self::emit_event(
+                            &sender_for_progress,
+                            "semantic:idleProgress",
+                            json!({
+                                "running": true,
+                                "filesDone": files_done,
+                                "filesTotal": files_total
+                            }),
+                        );
+                    },
+                );
+                if emitted_any.load(AtomicOrdering::Relaxed) {
+                    batch_emitted_progress = true;
+                }
+                match updated {
+                    Ok(Some(stats)) => {
+                        semantic_index
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&index_dir);
+                        batch_updated = true;
+                        last_files_done = stats.files;
+                        last_files_total = stats.files;
+                    }
+                    Ok(None) => {}
+                    Err(ref e) if e == SEMANTIC_CANCELLED_ERR => {
+                        batch_cancelled = true;
+                    }
+                    Err(_) => {}
                 }
             }
 
-            let (lock, cvar) = &*inner;
-            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
-            state.active_jobs = state.active_jobs.saturating_sub(1);
-            if state.active_jobs == 0 && state.pending.is_empty() {
-                cvar.notify_all();
+            let batch_done = {
+                let (lock, _) = &*inner;
+                let state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                state.active_jobs <= 1 && state.pending.is_empty()
+            };
+
+            if batch_done {
+                if batch_updated || batch_cancelled || batch_emitted_progress {
+                    Self::emit_event(
+                        &event_sender,
+                        "semantic:idleComplete",
+                        json!({
+                            "running": false,
+                            "filesDone": last_files_done,
+                            "filesTotal": last_files_total,
+                            "updated": batch_updated,
+                            "cancelled": batch_cancelled
+                        }),
+                    );
+                }
+                batch_updated = false;
+                batch_cancelled = false;
+                batch_emitted_progress = false;
+                last_files_done = 0;
+                last_files_total = 0;
+            }
+
+            {
+                let (lock, cvar) = &*inner;
+                let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                state.active_jobs = state.active_jobs.saturating_sub(1);
+                if state.active_jobs == 0 && state.pending.is_empty() {
+                    cvar.notify_all();
+                }
             }
         }
     }
@@ -413,6 +515,7 @@ impl SemanticRefreshCoordinator {
 
 impl Drop for SemanticRefreshCoordinator {
     fn drop(&mut self) {
+        self.cancel.store(true, AtomicOrdering::SeqCst);
         {
             let (lock, cvar) = &*self.inner;
             let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -663,7 +766,7 @@ pub struct CoreState {
     active_note_dir: Mutex<Option<PathBuf>>,
     authorized_note_dirs: Mutex<HashSet<PathBuf>>,
     startup_file: Mutex<Option<PathBuf>>,
-    event_sender: Mutex<Option<EventSender>>,
+    event_sender: Arc<Mutex<Option<EventSender>>>,
     host_handle: Mutex<Option<HostHandle>>,
     task_guard: Mutex<Option<host_lifecycle::ActiveTaskGuard>>,
     shell_pipe: shell_pipe::ShellPipeManager,
@@ -673,6 +776,8 @@ pub struct CoreState {
     policy: Arc<Mutex<PolicyDecisionEngine>>,
     llm_cancel: Arc<llm::LlmCancelRegistry>,
     semantic_index: Arc<Mutex<SemanticIndexCache>>,
+    semantic_cancel: Arc<AtomicBool>,
+    semantic_update_running: Arc<AtomicBool>,
     semantic_refresh: SemanticRefreshCoordinator,
     disk_sig_cache: Arc<Mutex<DiskSigCache>>,
     #[cfg(test)]
@@ -695,8 +800,15 @@ impl CoreState {
             .and_then(|p| p.parent())
             .filter(|p| !p.as_os_str().is_empty())
             .map(Path::to_path_buf);
+        let event_sender = Arc::new(Mutex::new(None));
         let semantic_index = Arc::new(Mutex::new(SemanticIndexCache::new()));
-        let semantic_refresh = SemanticRefreshCoordinator::new(Arc::clone(&semantic_index));
+        let semantic_cancel = Arc::new(AtomicBool::new(false));
+        let semantic_update_running = Arc::new(AtomicBool::new(false));
+        let semantic_refresh = SemanticRefreshCoordinator::new(
+            Arc::clone(&semantic_index),
+            Arc::clone(&event_sender),
+            Arc::clone(&semantic_cancel),
+        );
         let state = Self {
             env,
             config_store,
@@ -705,7 +817,7 @@ impl CoreState {
             active_note_dir: Mutex::new(initial_note_dir),
             authorized_note_dirs: Mutex::new(HashSet::new()),
             startup_file: Mutex::new(startup_file),
-            event_sender: Mutex::new(None),
+            event_sender,
             host_handle: Mutex::new(None),
             task_guard: Mutex::new(None),
             shell_pipe: shell_pipe::ShellPipeManager::new(),
@@ -715,6 +827,8 @@ impl CoreState {
             policy: Arc::new(Mutex::new(PolicyDecisionEngine::new(trust_registry))),
             llm_cancel: Arc::new(llm::LlmCancelRegistry::new()),
             semantic_index,
+            semantic_cancel,
+            semantic_update_running,
             semantic_refresh,
             disk_sig_cache: Arc::new(Mutex::new(DiskSigCache::new())),
             #[cfg(test)]
@@ -2318,7 +2432,8 @@ impl CoreState {
                             .and_then(|m| m.modified().ok());
                         (semantic_status(&index_dir, enabled), updated_time)
                     };
-                let exists = report.state == "ready";
+                let diff = inspect_local_semantic_index_status(&scrap_dir, &index_dir);
+                let exists = !diff.corrupt && report.state == "ready";
                 let updated = updated_time
                     .map(|t| chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339())
                     .unwrap_or_default();
@@ -2333,15 +2448,15 @@ impl CoreState {
                         "folder_missing": folder_missing,
                         "scrap_dir": scrap_dir.to_string_lossy(),
                         "exists": exists,
-                        "corrupt": false,
+                        "corrupt": diff.corrupt,
                         "files": report.files_indexed,
                         "chunks": report.chunks_indexed,
                         "size_bytes": report.index_bytes,
                         "updated": updated,
-                        "rebuild_needed": false,
-                        "new_files": 0,
-                        "changed_files": 0,
-                        "removed_files": 0,
+                        "rebuild_needed": diff.rebuild_needed,
+                        "new_files": diff.new_files,
+                        "changed_files": diff.changed_files,
+                        "removed_files": diff.removed_files,
                         "state": report.state,
                         "filesIndexed": report.files_indexed,
                         "chunksIndexed": report.chunks_indexed,
@@ -2352,6 +2467,13 @@ impl CoreState {
             }
 
             "semanticUpdate" => {
+                struct FlagResetGuard<'a>(&'a AtomicBool);
+                impl Drop for FlagResetGuard<'_> {
+                    fn drop(&mut self) {
+                        self.0.store(false, AtomicOrdering::SeqCst);
+                    }
+                }
+
                 let sec = param_value(&req.params, 0, "section").unwrap_or_else(|| json!({}));
                 if sec.get("enabled").and_then(|b| b.as_bool()) == Some(false) {
                     return RpcResponse::err(&req.id, "not_enabled");
@@ -2359,30 +2481,46 @@ impl CoreState {
                 let rebuild = param_bool(&req.params, 1, "rebuild").unwrap_or(false);
                 let scrap_dir = ScrapStore::resolve_scrap_dir(&self.config_store.scrap_dir());
                 let index_dir = self.env.data_dir.join("semindex");
+                self.semantic_cancel.store(false, AtomicOrdering::SeqCst);
+                self.semantic_update_running
+                    .store(true, AtomicOrdering::SeqCst);
+                let _running_guard = FlagResetGuard(&self.semantic_update_running);
                 invalidate_semantic_freshness_cache(&scrap_dir);
+                let sender_for_progress = Arc::clone(&self.event_sender);
                 let t0 = std::time::Instant::now();
-                match update_local_semantic_index(&scrap_dir, &index_dir, rebuild) {
+                match update_local_semantic_index_with_progress(
+                    &scrap_dir,
+                    &index_dir,
+                    rebuild,
+                    Some(&self.semantic_cancel),
+                    move |files_done, files_total, chunks_done, chunks_total| {
+                        SemanticRefreshCoordinator::emit_event(
+                            &sender_for_progress,
+                            "semantic:progress",
+                            json!({
+                                "filesDone": files_done,
+                                "filesTotal": files_total,
+                                "chunksDone": chunks_done,
+                                "chunksTotal": chunks_total
+                            }),
+                        );
+                    },
+                ) {
                     Ok(stats) => {
                         // Drop cached entry after publishing the new generation so in-flight
                         // readers stay non-blocking during the rebuild and new reads switch cleanly.
                         self.clear_semantic_index_cache();
                         let secs = (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0;
-                        if let Some(tx) = self
-                            .event_sender
-                            .lock()
-                            .expect("event_sender mutex")
-                            .as_ref()
-                        {
-                            tx(RpcEvent {
-                                topic: "semantic:progress".to_string(),
-                                payload: json!({
-                                    "filesDone": stats.files,
-                                    "filesTotal": stats.files,
-                                    "chunksDone": stats.chunks,
-                                    "chunksTotal": stats.chunks
-                                }),
-                            });
-                        }
+                        SemanticRefreshCoordinator::emit_event(
+                            &self.event_sender,
+                            "semantic:progress",
+                            json!({
+                                "filesDone": stats.files,
+                                "filesTotal": stats.files,
+                                "chunksDone": stats.chunks,
+                                "chunksTotal": stats.chunks
+                            }),
+                        );
                         RpcResponse::ok(
                             &req.id,
                             json!({
@@ -2401,7 +2539,11 @@ impl CoreState {
                 }
             }
 
-            "cancelSemanticUpdate" => RpcResponse::ok(&req.id, json!(true)),
+            "cancelSemanticUpdate" => {
+                self.semantic_cancel.store(true, AtomicOrdering::SeqCst);
+                self.semantic_refresh.cancel_pending();
+                RpcResponse::ok(&req.id, json!(true))
+            }
 
             "searchScrapsSemantic" => {
                 let query = param_str(&req.params, 0, "query").unwrap_or_default();
@@ -2439,6 +2581,7 @@ impl CoreState {
                 let mut merged_hits: Vec<SearchResult> = Vec::new();
                 let mut query_vecs: std::collections::HashMap<usize, Vec<f32>> =
                     std::collections::HashMap::new();
+                let mut pending_roots: usize = 0;
 
                 for root in &roots {
                     let resolved_root = ScrapStore::resolve_scrap_dir(root);
@@ -2446,8 +2589,12 @@ impl CoreState {
                         root_index_dir(&self.env.data_dir, &default_dir, &resolved_root);
 
                     if !is_semantic_index_fresh_cached(&resolved_root, &index_dir) {
+                        if !self.semantic_update_running.load(AtomicOrdering::SeqCst) {
+                            self.semantic_cancel.store(false, AtomicOrdering::SeqCst);
+                        }
                         self.semantic_refresh
                             .schedule(resolved_root, index_dir.clone());
+                        pending_roots += 1;
                     }
                     let idx_opt = self.load_or_cache_semantic_index(&index_dir);
 
@@ -2508,7 +2655,7 @@ impl CoreState {
                             "notes": [],
                             "truncated": false,
                             "semantic": true,
-                            "pending": 0,
+                            "pending": pending_roots,
                             "leftOut": 0
                         }),
                     );
@@ -2522,7 +2669,7 @@ impl CoreState {
                         "notes": [],
                         "truncated": false,
                         "semantic": false,
-                        "pending": 0,
+                        "pending": pending_roots,
                         "leftOut": 0
                     }),
                 )
@@ -5411,7 +5558,7 @@ mod tests {
         std::fs::write(scrap_dir.join("note.md"), "Startup prune active note\n").unwrap();
 
         let idx_dir = data_dir.join("semindex");
-        update_local_semantic_index(&scrap_dir, &idx_dir, true).unwrap();
+        syki_core::semindex::update_local_semantic_index(&scrap_dir, &idx_dir, true).unwrap();
         let active = resolve_active_index_info(&idx_dir).expect("active generation");
         let orphan = idx_dir.join("gen-00000000000000000000000000000001-42-1");
         std::fs::create_dir_all(&orphan).unwrap();
@@ -8293,6 +8440,116 @@ mod tests {
             0,
             "getStartupFile, readFileByPath, and openFile helper must warm disk_sig_cache"
         );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn semantic_search_reports_pending_and_emits_idle_progress_and_complete() {
+        let (root, state) = temp_env("sem-idle-events");
+        let scrap_dir = root.join("scraps");
+        std::fs::create_dir_all(&scrap_dir).unwrap();
+        std::fs::write(
+            scrap_dir.join("2026-12-10.md"),
+            "## [09:00]\nDistributed consensus and semantic indexing\n",
+        )
+        .unwrap();
+        state.dispatch(&req(
+            "saveConfig",
+            json!([{ "general": { "scrapDir": scrap_dir.to_string_lossy() } }]),
+        ));
+
+        let events: Arc<Mutex<Vec<RpcEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let events_tx = Arc::clone(&events);
+        state.set_event_sender(Arc::new(move |ev| {
+            events_tx.lock().unwrap().push(ev);
+        }));
+
+        let cold = state.dispatch(&req(
+            "searchScrapsSemantic",
+            json!(["semantic indexing", 5]),
+        ));
+        assert!(cold.ok);
+        let cold_val = cold.result.unwrap();
+        assert!(
+            cold_val["pending"].as_u64().unwrap_or(0) >= 1,
+            "cold search must report non-zero pending count: {cold_val}"
+        );
+
+        state.semantic_refresh.wait_idle();
+
+        let captured = events.lock().unwrap().clone();
+        assert!(
+            captured
+                .iter()
+                .any(|e| e.topic == "semantic:idleProgress" && e.payload["running"] == true),
+            "worker_loop must emit semantic:idleProgress with running=true"
+        );
+        assert!(
+            captured.iter().any(|e| {
+                e.topic == "semantic:idleComplete"
+                    && e.payload["running"] == false
+                    && e.payload["updated"] == true
+            }),
+            "worker_loop must emit semantic:idleComplete after refresh completes"
+        );
+
+        let warm = state.dispatch(&req(
+            "searchScrapsSemantic",
+            json!(["semantic indexing", 5]),
+        ));
+        assert!(warm.ok);
+        let warm_val = warm.result.unwrap();
+        assert_eq!(warm_val["pending"], 0);
+        assert_eq!(warm_val["semantic"], true);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn semantic_status_reports_real_deltas_corruption_and_cancel_sets_flag() {
+        let (root, state) = temp_env("sem-status-cancel");
+        let scrap_dir = root.join("scraps");
+        std::fs::create_dir_all(&scrap_dir).unwrap();
+        let f1 = scrap_dir.join("2026-12-01.md");
+        let f2 = scrap_dir.join("2026-12-02.md");
+        std::fs::write(&f1, "Initial note alpha\n").unwrap();
+        std::fs::write(&f2, "Initial note beta\n").unwrap();
+        state.dispatch(&req(
+            "saveConfig",
+            json!([{ "general": { "scrapDir": scrap_dir.to_string_lossy() } }]),
+        ));
+
+        let upd = state.dispatch(&req("semanticUpdate", json!([{ "enabled": true }, true])));
+        assert!(upd.ok);
+
+        // Add one file, edit one file, remove one file.
+        std::fs::write(scrap_dir.join("2026-12-03.md"), "Added note gamma\n").unwrap();
+        std::fs::write(&f1, "Initial note alpha modified with more text\n").unwrap();
+        std::fs::remove_file(&f2).unwrap();
+
+        let st = state.dispatch(&req("semanticStatus", json!([{ "enabled": true }])));
+        assert!(st.ok);
+        let st_val = st.result.unwrap();
+        assert_eq!(st_val["corrupt"], false);
+        assert_eq!(st_val["new_files"], 1);
+        assert_eq!(st_val["changed_files"], 1);
+        assert_eq!(st_val["removed_files"], 1);
+
+        // Corrupt the active vectors.bin and verify corrupt: true.
+        let idx_dir = state.env.data_dir.join("semindex");
+        let active = resolve_active_index_info(&idx_dir).expect("active gen");
+        std::fs::write(&active.vectors_path, b"CORRUPT").unwrap();
+        let st_corrupt = state.dispatch(&req("semanticStatus", json!([{ "enabled": true }])));
+        assert!(st_corrupt.ok);
+        let corrupt_val = st_corrupt.result.unwrap();
+        assert_eq!(corrupt_val["corrupt"], true);
+        assert_eq!(corrupt_val["exists"], false);
+
+        // cancelSemanticUpdate sets the shared atomic cancellation flag.
+        let cancel_res = state.dispatch(&req("cancelSemanticUpdate", json!({})));
+        assert!(cancel_res.ok);
+        assert!(state.semantic_cancel.load(AtomicOrdering::SeqCst));
 
         let _ = std::fs::remove_dir_all(root);
     }

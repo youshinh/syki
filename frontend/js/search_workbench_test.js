@@ -1178,6 +1178,219 @@ test('Scraps Search arrow/Home/End navigation performs O(1) active-index updates
   }
 });
 
+test('meaning search displays pending note, shows idle progress, and auto-refreshes once on completion', async () => {
+  const { deps } = makeDeps();
+  deps.getConfig = () => ({ semantic: { enabled: true }, general: {} });
+  deps.t = (k, p) => {
+    if (!p) return k;
+    let out = k;
+    Object.keys(p).forEach((key) => { out += `:${key}=${p[key]}`; });
+    return out;
+  };
+  let modalHidden = true;
+  const modal = {
+    addEventListener() {},
+    classList: {
+      remove(c) { if (c === 'hidden') modalHidden = false; },
+      add(c) { if (c === 'hidden') modalHidden = true; },
+      contains(c) { return c === 'hidden' ? modalHidden : false; }
+    }
+  };
+  const input = { value: '', addEventListener() {}, focus() {}, select() {} };
+  const results = { innerHTML: '', querySelector() { return null; }, querySelectorAll() { return []; } };
+  const notesClasses = new Set(['hidden']);
+  const notesEl = {
+    innerHTML: '',
+    classList: {
+      add(c) { notesClasses.add(c); },
+      remove(c) { notesClasses.delete(c); },
+      contains(c) { return notesClasses.has(c); }
+    }
+  };
+  const statusClasses = new Set(['hidden']);
+  const statusBox = {
+    classList: {
+      toggle(c, on) { if (on) statusClasses.add(c); else statusClasses.delete(c); },
+      contains(c) { return statusClasses.has(c); }
+    }
+  };
+  const statusText = { textContent: '' };
+  deps.dom = {
+    scrapsSearchModal: modal,
+    scrapsSearchInput: input,
+    scrapsSearchResults: results,
+    scrapsSearchNotes: notesEl
+  };
+
+  let callCount = 0;
+  const prevWin = global.window;
+  const prevDoc = global.document;
+  global.document = {
+    getElementById(id) {
+      if (id === 'scraps-search-status') return statusBox;
+      if (id === 'scraps-search-status-text') return statusText;
+      return null;
+    }
+  };
+  global.window = Object.assign({}, prevWin || {}, {
+    backend: {
+      searchScrapsSemantic(q) {
+        callCount++;
+        if (callCount === 1) {
+          return Promise.resolve({
+            results: [{ filePath: '/scraps/old.md', fileName: 'old.md', matches: [{ line: 1, text: 'cached ' + q }] }],
+            notes: [],
+            truncated: false,
+            semantic: true,
+            pending: 2,
+            leftOut: 0
+          });
+        }
+        return Promise.resolve({
+          results: [{ filePath: '/scraps/fresh.md', fileName: 'fresh.md', matches: [{ line: 1, text: 'fresh ' + q }] }],
+          notes: [],
+          truncated: false,
+          semantic: true,
+          pending: 0,
+          leftOut: 0
+        });
+      }
+    }
+  });
+
+  try {
+    const wb = SykiSearchWorkbench.create(deps);
+    wb.openForRpc({ mode: 'meaning', query: 'architecture' });
+    await new Promise((r) => setTimeout(r, 0));
+
+    assert.strictEqual(callCount, 1);
+    assert.ok(notesEl.innerHTML.includes('scrapsSearchPending:n=2'), 'pending note must render when pending > 0');
+    assert.ok(results.innerHTML.includes('cached architecture'));
+
+    // Idle progress running:true updates status text.
+    global.__onSemanticIdleProgress({ running: true, filesDone: 2, filesTotal: 5 });
+    assert.strictEqual(statusBox.classList.contains('hidden'), false);
+    assert.ok(statusText.textContent.includes('files=2'));
+    assert.ok(statusText.textContent.includes('filesTotal=5'));
+
+    // Completion with updated:false clears status but does NOT re-query.
+    global.__onSemanticIdleProgress({ running: false, filesDone: 5, filesTotal: 5, updated: false });
+    assert.strictEqual(statusBox.classList.contains('hidden'), true);
+    assert.strictEqual(callCount, 1);
+
+    // Completion with updated:true clears status and refreshes open Meaning search once.
+    global.__onSemanticIdleProgress({ running: true, filesDone: 1, filesTotal: 2 });
+    global.__onSemanticIdleProgress({ running: false, filesDone: 2, filesTotal: 2, updated: true });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.strictEqual(callCount, 2);
+    assert.strictEqual(statusBox.classList.contains('hidden'), true);
+    assert.ok(results.innerHTML.includes('fresh architecture'));
+    assert.strictEqual(notesEl.innerHTML, '', 'pending note must clear after refreshed result has pending=0');
+
+    // Guard: closed modal must not trigger auto-refresh.
+    wb.close();
+    global.__onSemanticIdleProgress({ running: false, filesDone: 2, filesTotal: 2, updated: true });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.strictEqual(callCount, 2);
+  } finally {
+    if (prevWin === undefined) delete global.window;
+    else global.window = prevWin;
+    if (prevDoc === undefined) delete global.document;
+    else global.document = prevDoc;
+  }
+});
+
+test('meaning search failure renders Retry, Switch to Exact, and Open Settings recovery actions', async () => {
+  const { deps } = makeDeps();
+  deps.getConfig = () => ({ semantic: { enabled: true }, general: {} });
+  let settingsOpened = 0;
+  deps.openAiModelsSettings = () => { settingsOpened++; };
+
+  let modalHidden = true;
+  const modal = {
+    addEventListener() {},
+    classList: {
+      remove(c) { if (c === 'hidden') modalHidden = false; },
+      add(c) { if (c === 'hidden') modalHidden = true; },
+      contains(c) { return c === 'hidden' ? modalHidden : false; }
+    }
+  };
+  const input = { value: '', addEventListener() {}, focus() {}, select() {} };
+  const buttons = {
+    'btn-scraps-meaning-retry': { onclick: null },
+    'btn-scraps-meaning-exact': { onclick: null },
+    'btn-scraps-meaning-settings': { onclick: null }
+  };
+  const results = {
+    innerHTML: '',
+    querySelector(sel) {
+      const id = sel.startsWith('#') ? sel.slice(1) : sel;
+      return buttons[id] || null;
+    },
+    querySelectorAll() { return []; }
+  };
+  deps.dom = {
+    scrapsSearchModal: modal,
+    scrapsSearchInput: input,
+    scrapsSearchResults: results
+  };
+
+  let semanticCalls = 0;
+  let exactCalls = 0;
+  const prevWin = global.window;
+  const prevDoc = global.document;
+  global.document = { getElementById(id) { return buttons[id] || null; } };
+  global.window = Object.assign({}, prevWin || {}, {
+    backend: {
+      searchScrapsSemantic() {
+        semanticCalls++;
+        return Promise.reject(new Error('embedding backend offline'));
+      },
+      searchScraps() {
+        exactCalls++;
+        return Promise.resolve([]);
+      }
+    }
+  });
+
+  try {
+    const wb = SykiSearchWorkbench.create(deps);
+    wb.openForRpc({ mode: 'meaning', query: 'resilience' });
+    await new Promise((r) => setTimeout(r, 0));
+
+    assert.strictEqual(semanticCalls, 1);
+    assert.ok(results.innerHTML.includes('scraps-search-error'));
+    assert.ok(results.innerHTML.includes('btn-scraps-meaning-retry'));
+    assert.ok(results.innerHTML.includes('btn-scraps-meaning-exact'));
+    assert.ok(results.innerHTML.includes('btn-scraps-meaning-settings'));
+
+    // 1. Clicking Retry re-invokes searchScrapsSemantic.
+    assert.strictEqual(typeof buttons['btn-scraps-meaning-retry'].onclick, 'function');
+    buttons['btn-scraps-meaning-retry'].onclick();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.strictEqual(semanticCalls, 2);
+
+    // 2. Clicking Open Settings closes modal and opens AI Models settings.
+    assert.strictEqual(typeof buttons['btn-scraps-meaning-settings'].onclick, 'function');
+    buttons['btn-scraps-meaning-settings'].onclick();
+    assert.strictEqual(modalHidden, true);
+    assert.strictEqual(settingsOpened, 1);
+
+    // 3. Re-open in Meaning mode, fail again, then click Switch to Exact.
+    wb.openForRpc({ mode: 'meaning', query: 'resilience' });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.strictEqual(typeof buttons['btn-scraps-meaning-exact'].onclick, 'function');
+    buttons['btn-scraps-meaning-exact'].onclick();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.strictEqual(exactCalls, 1);
+  } finally {
+    if (prevWin === undefined) delete global.window;
+    else global.window = prevWin;
+    if (prevDoc === undefined) delete global.document;
+    else global.document = prevDoc;
+  }
+});
+
 (async () => {
   let passed = 0;
   for (const t of tests) {

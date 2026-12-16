@@ -7,7 +7,7 @@ use std::fs::File;
 use std::io::Read;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -35,6 +35,14 @@ const SEMINDEX_WALK_OPTIONS: WalkOptions<'static> = WalkOptions {
     allowed_extensions: &["md"],
     on_metadata_error: MetadataErrorPolicy::SkipEntry,
 };
+pub const SEMANTIC_CANCELLED_ERR: &str = "cancelled";
+const PROGRESS_BATCH_FILES: usize = 8;
+const PROGRESS_MIN_INTERVAL: Duration = Duration::from_millis(100);
+
+#[inline]
+fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(AtomicOrdering::SeqCst))
+}
 
 static GENERATION_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 static INDEX_WRITER_LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
@@ -1907,7 +1915,31 @@ pub fn sync_local_semantic_index_if_stale<F>(
 where
     F: FnOnce(),
 {
+    sync_local_semantic_index_if_stale_with_progress(
+        root_dir,
+        index_dir,
+        None,
+        before_write,
+        |_, _, _, _| {},
+    )
+}
+
+/// Cancellable, progress-reporting variant of [`sync_local_semantic_index_if_stale`].
+pub fn sync_local_semantic_index_if_stale_with_progress<F, P>(
+    root_dir: &Path,
+    index_dir: &Path,
+    cancel: Option<&AtomicBool>,
+    before_write: F,
+    on_progress: P,
+) -> Result<Option<SemanticUpdateStats>, String>
+where
+    F: FnOnce(),
+    P: Fn(usize, usize, usize, usize) + Sync,
+{
     const DIM: usize = 64;
+    if is_cancelled(cancel) {
+        return Err(SEMANTIC_CANCELLED_ERR.to_string());
+    }
     let resolved_root = ScrapStore::resolve_scrap_dir(root_dir);
     let cache_key = (
         normalize_path_key(&resolved_root),
@@ -1929,6 +1961,9 @@ where
 
     let writer_lock = index_writer_lock(index_dir);
     let _writer_guard = writer_lock.lock().unwrap_or_else(|e| e.into_inner());
+    if is_cancelled(cancel) {
+        return Err(SEMANTIC_CANCELLED_ERR.to_string());
+    }
 
     // Re-check freshness under the writer lock in case another writer just completed a sync.
     let rechecked_snapshot = semantic_freshness_cache().read().ok().and_then(|guard| {
@@ -1945,6 +1980,9 @@ where
     let mut scanned = Vec::new();
     let mut dir_mtimes = Vec::new();
     collect_semindex_md_meta_with_dirs(&resolved_root, &mut scanned, &mut dir_mtimes);
+    if is_cancelled(cancel) {
+        return Err(SEMANTIC_CANCELLED_ERR.to_string());
+    }
 
     let prev_manifest = try_load_incremental_manifest(index_dir, DIM);
     if !needs_update_for_scanned(&scanned, prev_manifest.as_ref(), index_dir) {
@@ -1952,9 +1990,19 @@ where
         return Ok(None);
     }
 
+    if is_cancelled(cancel) {
+        return Err(SEMANTIC_CANCELLED_ERR.to_string());
+    }
     before_write();
 
-    let stats = update_local_semantic_index_from_scanned(scanned, prev_manifest, index_dir, false)?;
+    let stats = update_local_semantic_index_from_scanned(
+        scanned,
+        prev_manifest,
+        index_dir,
+        false,
+        cancel,
+        &on_progress,
+    )?;
     record_semantic_freshness_scan(cache_key, dir_mtimes);
     Ok(Some(stats))
 }
@@ -2138,14 +2186,39 @@ pub fn update_local_semantic_index(
     index_dir: &Path,
     rebuild: bool,
 ) -> Result<SemanticUpdateStats, String> {
+    update_local_semantic_index_with_progress(scrap_dir, index_dir, rebuild, None, |_, _, _, _| {})
+}
+
+/// Cancellable, progress-reporting variant of [`update_local_semantic_index`].
+/// Checks `cancel` before and during file embedding and before generation publication so
+/// cancellation preserves the previous published index generation.
+pub fn update_local_semantic_index_with_progress<P>(
+    scrap_dir: &Path,
+    index_dir: &Path,
+    rebuild: bool,
+    cancel: Option<&AtomicBool>,
+    on_progress: P,
+) -> Result<SemanticUpdateStats, String>
+where
+    P: Fn(usize, usize, usize, usize) + Sync,
+{
     const DIM: usize = 64;
+    if is_cancelled(cancel) {
+        return Err(SEMANTIC_CANCELLED_ERR.to_string());
+    }
     let resolved_root = ScrapStore::resolve_scrap_dir(scrap_dir);
     let writer_lock = index_writer_lock(index_dir);
     let _writer_guard = writer_lock.lock().unwrap_or_else(|e| e.into_inner());
+    if is_cancelled(cancel) {
+        return Err(SEMANTIC_CANCELLED_ERR.to_string());
+    }
 
     let mut scanned = Vec::new();
     let mut dir_mtimes = Vec::new();
     collect_semindex_md_meta_with_dirs(&resolved_root, &mut scanned, &mut dir_mtimes);
+    if is_cancelled(cancel) {
+        return Err(SEMANTIC_CANCELLED_ERR.to_string());
+    }
 
     let prev_manifest = if rebuild {
         None
@@ -2153,8 +2226,14 @@ pub fn update_local_semantic_index(
         try_load_incremental_manifest(index_dir, DIM)
     };
 
-    let stats =
-        update_local_semantic_index_from_scanned(scanned, prev_manifest, index_dir, rebuild)?;
+    let stats = update_local_semantic_index_from_scanned(
+        scanned,
+        prev_manifest,
+        index_dir,
+        rebuild,
+        cancel,
+        &on_progress,
+    )?;
     let cache_key = (
         normalize_path_key(&resolved_root),
         normalize_path_key(index_dir),
@@ -2195,13 +2274,21 @@ fn embed_scanned_md_file(
     Some(EmbeddedFileChunks { chunks, vectors })
 }
 
-fn update_local_semantic_index_from_scanned(
+fn update_local_semantic_index_from_scanned<P>(
     mut scanned: Vec<ScannedMdFile>,
     prev_manifest: Option<ManifestIncremental>,
     index_dir: &Path,
     rebuild: bool,
-) -> Result<SemanticUpdateStats, String> {
+    cancel: Option<&AtomicBool>,
+    on_progress: &P,
+) -> Result<SemanticUpdateStats, String>
+where
+    P: Fn(usize, usize, usize, usize) + Sync,
+{
     const DIM: usize = 64;
+    if is_cancelled(cancel) {
+        return Err(SEMANTIC_CANCELLED_ERR.to_string());
+    }
 
     scanned.sort_by(|a, b| a.path.cmp(&b.path));
 
@@ -2298,12 +2385,48 @@ fn update_local_semantic_index_from_scanned(
     // Read and embed changed files; parallelize with std::thread::scope when >1 file changed.
     let mut embedded_slots: Vec<Option<EmbeddedFileChunks>> =
         (0..scanned.len()).map(|_| None).collect();
+    let files_total = to_embed.len();
+    let files_done = AtomicUsize::new(0);
+    let chunks_done = AtomicUsize::new(0);
+    let last_progress_emit = Mutex::new(Instant::now());
+    if files_total > 0 {
+        on_progress(0, files_total, 0, 0);
+    }
+    let maybe_emit_progress = |done: usize, chunks: usize| {
+        let force = done >= files_total || done.is_multiple_of(PROGRESS_BATCH_FILES);
+        let should_emit = if force {
+            if let Ok(mut guard) = last_progress_emit.lock() {
+                *guard = Instant::now();
+            }
+            true
+        } else if let Ok(mut guard) = last_progress_emit.lock() {
+            if guard.elapsed() >= PROGRESS_MIN_INTERVAL {
+                *guard = Instant::now();
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if should_emit {
+            on_progress(done, files_total, chunks, chunks);
+        }
+    };
+
     if to_embed.len() == 1 {
+        if is_cancelled(cancel) {
+            return Err(SEMANTIC_CANCELLED_ERR.to_string());
+        }
         let idx = to_embed[0];
         let mut embed_buf = [0.0f32; DIM];
         let mut chars_buf = Vec::new();
-        embedded_slots[idx] =
-            embed_scanned_md_file(&scanned[idx], DIM, &mut embed_buf, &mut chars_buf);
+        let emb = embed_scanned_md_file(&scanned[idx], DIM, &mut embed_buf, &mut chars_buf);
+        let added_chunks = emb.as_ref().map(|e| e.chunks.len()).unwrap_or(0);
+        embedded_slots[idx] = emb;
+        let done = files_done.fetch_add(1, AtomicOrdering::Relaxed) + 1;
+        let chunks = chunks_done.fetch_add(added_chunks, AtomicOrdering::Relaxed) + added_chunks;
+        maybe_emit_progress(done, chunks);
     } else if to_embed.len() > 1 {
         let workers = std::thread::available_parallelism()
             .map(|n| n.get().min(8))
@@ -2319,18 +2442,29 @@ fn update_local_semantic_index_from_scanned(
                     let mut embed_buf = [0.0f32; DIM];
                     let mut chars_buf = Vec::new();
                     loop {
+                        if is_cancelled(cancel) {
+                            break;
+                        }
                         let work_i = next_idx.fetch_add(1, AtomicOrdering::Relaxed);
                         if work_i >= to_embed.len() {
                             break;
                         }
                         let slot_idx = to_embed[work_i];
-                        if let Some(emb) = embed_scanned_md_file(
+                        let emb = embed_scanned_md_file(
                             &scanned[slot_idx],
                             DIM,
                             &mut embed_buf,
                             &mut chars_buf,
-                        ) {
+                        );
+                        let added_chunks = emb.as_ref().map(|e| e.chunks.len()).unwrap_or(0);
+                        if let Some(emb) = emb {
                             local.push((slot_idx, emb));
+                        }
+                        let done = files_done.fetch_add(1, AtomicOrdering::Relaxed) + 1;
+                        let chunks = chunks_done.fetch_add(added_chunks, AtomicOrdering::Relaxed)
+                            + added_chunks;
+                        if !is_cancelled(cancel) {
+                            maybe_emit_progress(done, chunks);
                         }
                     }
                     local
@@ -2342,9 +2476,16 @@ fn update_local_semantic_index_from_scanned(
                 }
             }
         });
+        if is_cancelled(cancel) {
+            return Err(SEMANTIC_CANCELLED_ERR.to_string());
+        }
         for (slot_idx, emb) in results {
             embedded_slots[slot_idx] = Some(emb);
         }
+    }
+
+    if is_cancelled(cancel) {
+        return Err(SEMANTIC_CANCELLED_ERR.to_string());
     }
 
     // Assemble output segments and manifest metadata in deterministic sorted file.path order.
@@ -2399,6 +2540,9 @@ fn update_local_semantic_index_from_scanned(
         );
     }
 
+    if is_cancelled(cancel) {
+        return Err(SEMANTIC_CANCELLED_ERR.to_string());
+    }
     if total_chunks == 0 {
         clear_index_files(index_dir)?;
     } else {
@@ -2489,6 +2633,145 @@ fn try_manifest_status(index_dir: &Path, enabled: bool) -> Option<SemanticStatus
         index_bytes,
         simd_backend: simd_backend_name(),
     })
+}
+
+/// Read-only status diff between the on-disk semantic index and `scrap_dir`.
+/// Computed purely from metadata and manifest checks without re-embedding any files.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SemanticIndexDiff {
+    pub exists: bool,
+    pub corrupt: bool,
+    pub rebuild_needed: bool,
+    pub new_files: usize,
+    pub changed_files: usize,
+    pub removed_files: usize,
+}
+
+/// Inspects `index_dir` and compares its manifest against `.md` file metadata in `scrap_dir`.
+pub fn inspect_local_semantic_index_status(
+    scrap_dir: &Path,
+    index_dir: &Path,
+) -> SemanticIndexDiff {
+    const EXPECTED_DIM: usize = 64;
+
+    let resolved_root = ScrapStore::resolve_scrap_dir(scrap_dir);
+    let mut scanned = Vec::new();
+    let mut dir_mtimes = Vec::new();
+    if resolved_root.is_dir() {
+        collect_semindex_md_meta_with_dirs(&resolved_root, &mut scanned, &mut dir_mtimes);
+    }
+
+    let active_dir = match resolve_active_index_location(index_dir) {
+        Err(_) => {
+            return SemanticIndexDiff {
+                exists: false,
+                corrupt: true,
+                rebuild_needed: true,
+                new_files: 0,
+                changed_files: 0,
+                removed_files: 0,
+            };
+        }
+        Ok(ActiveIndexLocation::Empty) => {
+            return SemanticIndexDiff {
+                exists: false,
+                corrupt: false,
+                rebuild_needed: false,
+                new_files: scanned.len(),
+                changed_files: 0,
+                removed_files: 0,
+            };
+        }
+        Ok(ActiveIndexLocation::Generation { dir, .. }) => dir,
+        Ok(ActiveIndexLocation::LegacyFlat(dir)) => {
+            let any_exists = LEGACY_FLAT_FILES.iter().any(|name| dir.join(name).exists());
+            if !any_exists {
+                return SemanticIndexDiff {
+                    exists: false,
+                    corrupt: false,
+                    rebuild_needed: false,
+                    new_files: scanned.len(),
+                    changed_files: 0,
+                    removed_files: 0,
+                };
+            }
+            dir
+        }
+    };
+
+    let (vec_path, meta_path) = MmapVectorIndex::index_paths(&active_dir);
+    let manifest_path = active_dir.join("manifest.json");
+    let corrupt_diff = SemanticIndexDiff {
+        exists: false,
+        corrupt: true,
+        rebuild_needed: true,
+        new_files: 0,
+        changed_files: 0,
+        removed_files: 0,
+    };
+
+    let Ok((vec_dim, vec_count, _)) = read_vectors_header(&vec_path) else {
+        return corrupt_diff;
+    };
+    let Ok(meta_len) = std::fs::metadata(&meta_path).map(|m| m.len()) else {
+        return corrupt_diff;
+    };
+    let Ok(manifest_raw) = std::fs::read(&manifest_path) else {
+        return corrupt_diff;
+    };
+    let Ok(manifest) = serde_json::from_slice::<ManifestIncremental>(&manifest_raw) else {
+        return corrupt_diff;
+    };
+    if manifest.vecs != vec_count || (manifest.dim != 0 && manifest.dim != vec_dim) {
+        return corrupt_diff;
+    }
+    if let Some(metas) = manifest.metas {
+        if metas != manifest.vecs {
+            return corrupt_diff;
+        }
+    }
+    if let Some(metas_bytes) = manifest.metas_bytes {
+        if metas_bytes != meta_len {
+            return corrupt_diff;
+        }
+    }
+
+    let rebuild_needed = manifest.version != 1
+        || manifest.embedder != "local-hash"
+        || manifest.dim != EXPECTED_DIM
+        || manifest
+            .files
+            .values()
+            .any(|entry| entry.size.is_none() || entry.mod_ns.is_none());
+
+    let mut scanned_keys: HashSet<&str> = HashSet::with_capacity(scanned.len());
+    let mut new_files = 0usize;
+    let mut changed_files = 0usize;
+    for file in &scanned {
+        scanned_keys.insert(file.path_key.as_str());
+        match manifest.files.get(&file.path_key) {
+            None => new_files += 1,
+            Some(entry) => {
+                if entry.size != Some(file.size) || entry.mod_ns != Some(file.mod_ns) {
+                    changed_files += 1;
+                }
+            }
+        }
+    }
+    let removed_files = manifest
+        .files
+        .keys()
+        .filter(|k| !scanned_keys.contains(k.as_str()))
+        .count();
+
+    SemanticIndexDiff {
+        exists: true,
+        corrupt: false,
+        rebuild_needed,
+        new_files,
+        changed_files,
+        removed_files,
+    }
 }
 
 pub fn semantic_status(index_dir: &Path, enabled: bool) -> SemanticStatusReport {
@@ -4478,6 +4761,112 @@ mod tests {
         assert!(
             (raw_hits[0].matches[0].score.unwrap() - 1.0).abs() < 1e-5,
             "explicit norms must normalize non-unit vectors to cosine 1.0"
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn inspect_local_semantic_index_status_reports_deltas_and_corruption() {
+        let dir = temp_dir("status-diff");
+        let scrap_dir = dir.join("scraps");
+        let idx_dir = dir.join("semindex");
+        std::fs::create_dir_all(&scrap_dir).unwrap();
+        let f1 = scrap_dir.join("2026-12-01.md");
+        let f2 = scrap_dir.join("2026-12-02.md");
+        std::fs::write(&f1, "First note about Rust indexing\n").unwrap();
+        std::fs::write(&f2, "Second note about vector search\n").unwrap();
+
+        // Unbuilt index: not corrupt, not existing, 2 new files.
+        let unbuilt = inspect_local_semantic_index_status(&scrap_dir, &idx_dir);
+        assert!(!unbuilt.exists);
+        assert!(!unbuilt.corrupt);
+        assert!(!unbuilt.rebuild_needed);
+        assert_eq!(unbuilt.new_files, 2);
+
+        // Built index: clean up-to-date state.
+        update_local_semantic_index(&scrap_dir, &idx_dir, true).unwrap();
+        let clean = inspect_local_semantic_index_status(&scrap_dir, &idx_dir);
+        assert_eq!(
+            clean,
+            SemanticIndexDiff {
+                exists: true,
+                corrupt: false,
+                rebuild_needed: false,
+                new_files: 0,
+                changed_files: 0,
+                removed_files: 0,
+            }
+        );
+
+        // Add f3, edit f1 (different byte length), remove f2.
+        std::fs::write(scrap_dir.join("2026-12-03.md"), "Third brand new note\n").unwrap();
+        std::fs::write(
+            &f1,
+            "First note about Rust indexing with additional modified content\n",
+        )
+        .unwrap();
+        std::fs::remove_file(&f2).unwrap();
+
+        let delta = inspect_local_semantic_index_status(&scrap_dir, &idx_dir);
+        assert!(delta.exists);
+        assert!(!delta.corrupt);
+        assert!(!delta.rebuild_needed);
+        assert_eq!(delta.new_files, 1);
+        assert_eq!(delta.changed_files, 1);
+        assert_eq!(delta.removed_files, 1);
+
+        // Corrupt vectors.bin in active generation.
+        let active = resolve_active_index_info(&idx_dir).expect("active generation");
+        std::fs::write(&active.vectors_path, b"BAD!").unwrap();
+        let corrupt = inspect_local_semantic_index_status(&scrap_dir, &idx_dir);
+        assert!(!corrupt.exists);
+        assert!(corrupt.corrupt);
+        assert!(corrupt.rebuild_needed);
+
+        // Corrupt current.json pointer.
+        std::fs::write(idx_dir.join(CURRENT_POINTER_FILE), b"{broken json").unwrap();
+        let corrupt_ptr = inspect_local_semantic_index_status(&scrap_dir, &idx_dir);
+        assert!(!corrupt_ptr.exists);
+        assert!(corrupt_ptr.corrupt);
+        assert!(corrupt_ptr.rebuild_needed);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn update_local_semantic_index_cancellation_preserves_previous_generation() {
+        let dir = temp_dir("cancel-gen");
+        let scrap_dir = dir.join("scraps");
+        let idx_dir = dir.join("semindex");
+        std::fs::create_dir_all(&scrap_dir).unwrap();
+        std::fs::write(scrap_dir.join("a.md"), "Initial indexed note\n").unwrap();
+
+        update_local_semantic_index(&scrap_dir, &idx_dir, true).unwrap();
+        let gen_before = resolve_active_index_info(&idx_dir)
+            .expect("gen before")
+            .generation
+            .expect("generation id");
+
+        std::fs::write(scrap_dir.join("b.md"), "Second note to cancel\n").unwrap();
+        let cancel = AtomicBool::new(true);
+        let err = update_local_semantic_index_with_progress(
+            &scrap_dir,
+            &idx_dir,
+            false,
+            Some(&cancel),
+            |_, _, _, _| {},
+        )
+        .unwrap_err();
+        assert_eq!(err, SEMANTIC_CANCELLED_ERR);
+
+        let gen_after = resolve_active_index_info(&idx_dir)
+            .expect("gen after")
+            .generation
+            .expect("generation id");
+        assert_eq!(
+            gen_before, gen_after,
+            "cancelled update must leave previous published generation intact"
         );
 
         let _ = std::fs::remove_dir_all(dir);
