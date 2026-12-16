@@ -91,6 +91,7 @@
     SPEECH_IO_FAILED: 'errCodeSpeechIoFailed',
     FILE_READ_FAILED: 'errCodeFileReadFailed',
     FILE_SAVE_FAILED: 'errCodeFileSaveFailed',
+    FILE_ENCODING_LOSSY: 'errCodeFileEncodingLossy',
     FILE_NOT_FOUND: 'errCodeFileNotFound',
     FILE_PERMISSION_DENIED: 'errCodeFilePermissionDenied',
     FILE_IS_DIRECTORY: 'errCodeFileIsDirectory',
