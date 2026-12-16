@@ -21,7 +21,7 @@ use syki_core::semindex::{
 use syki_core::storage::note::cyrb53_utf16_sig;
 use syki_core::storage::{
     ActiveFileWatcher, ConfigStore, JsonConfigStore, LoadedNote, NoteFileStore, ScrapStore,
-    SessionStore, StorageError,
+    SessionStore, StorageError, TextSignature,
 };
 
 use crate::webview_host::HostHandle;
@@ -288,6 +288,10 @@ impl DiskSigCache {
         while self.entries.len() > MAX_CACHED_DISK_SIGS {
             self.entries.remove(0);
         }
+    }
+
+    fn remove(&mut self, path_key: &str) {
+        self.entries.retain(|e| e.path_key != path_key);
     }
 
     #[cfg(test)]
@@ -720,6 +724,15 @@ impl CoreState {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .map(Path::to_path_buf);
+        {
+            let guard = self
+                .active_note_dir
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if *guard == dir {
+                return;
+            }
+        }
         if let Some(ref d) = dir {
             self.authorize_note_dir(d);
         }
@@ -914,14 +927,29 @@ impl CoreState {
         err_prefix: &str,
         coded_err: bool,
     ) -> RpcResponse {
-        match NoteFileStore::write_atomic(path, content, encoding) {
-            Ok(_) => {
+        match NoteFileStore::write_atomic_no_sig(path, content, encoding) {
+            Ok(lossless) => {
+                let sig = cyrb53_utf16_sig(content);
+                let path_key = normalize_path_key(path);
+                if lossless {
+                    if let Some(stamp) = read_file_stamp(path).filter(|s| s.modified.is_some()) {
+                        let mut guard = self.disk_sig_cache.lock().expect("disk_sig_cache mutex");
+                        guard.insert(path_key, stamp, sig.clone());
+                    } else {
+                        let mut guard = self.disk_sig_cache.lock().expect("disk_sig_cache mutex");
+                        guard.remove(&path_key);
+                    }
+                } else {
+                    let mut guard = self.disk_sig_cache.lock().expect("disk_sig_cache mutex");
+                    guard.remove(&path_key);
+                }
                 self.set_active_note_dir_from_file(path);
-                syki_core::search::invalidate_search_cache(&self.config_store.scrap_dir());
+                let scrap_dir = self.config_store.scrap_dir();
+                syki_core::search::invalidate_search_cache(&scrap_dir);
                 invalidate_search_cache_for_path(path);
-                invalidate_semantic_freshness_cache(&self.config_store.scrap_dir());
+                invalidate_semantic_freshness_cache(&scrap_dir);
                 invalidate_semantic_freshness_cache_for_path(path);
-                RpcResponse::ok(req_id, save_result_json(path, content, false))
+                RpcResponse::ok(req_id, save_result_json_with_sig(path, sig, false))
             }
             Err(e) => {
                 let msg = format_save_error_for_path(err_prefix, &e, path);
@@ -1405,13 +1433,89 @@ impl CoreState {
                     return RpcResponse::err(&req.id, e);
                 }
                 let expected = expect_sig.trim();
-                if !expected.is_empty() && p.exists() {
-                    match NoteFileStore::read_note(p) {
-                        Ok(existing) => {
-                            let existing_cyrb = cyrb53_utf16_sig(&existing.content);
+                if !expected.is_empty() {
+                    match std::fs::metadata(p) {
+                        Ok(meta) => {
+                            let stamp = FileStamp {
+                                len: meta.len(),
+                                modified: meta.modified().ok(),
+                            };
+                            let path_key = normalize_path_key(p);
+                            let cached_sig = if !meta.is_dir() && stamp.modified.is_some() {
+                                let mut guard =
+                                    self.disk_sig_cache.lock().expect("disk_sig_cache mutex");
+                                guard.get_and_touch(&path_key, &stamp)
+                            } else {
+                                None
+                            };
+                            let (existing_cyrb, raw_bytes) = match cached_sig {
+                                Some(sig) => (sig, None),
+                                None => match std::fs::read(p) {
+                                    Ok(raw) => {
+                                        #[cfg(test)]
+                                        self.disk_sig_reads
+                                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                        let (decoded, _) = NoteFileStore::decode_bytes(&raw);
+                                        let sig = cyrb53_utf16_sig(&decoded);
+                                        if stamp.modified.is_some() {
+                                            let mut guard = self
+                                                .disk_sig_cache
+                                                .lock()
+                                                .expect("disk_sig_cache mutex");
+                                            guard.insert(path_key, stamp, sig.clone());
+                                        }
+                                        (sig, Some(raw))
+                                    }
+                                    Err(e) => {
+                                        let storage_err = StorageError::from(e);
+                                        let raw_msg =
+                                            format!("saveFileChecked read failed: {storage_err}");
+                                        let msg = format_save_error_for_path(
+                                            "saveFileChecked read failed",
+                                            &storage_err,
+                                            p,
+                                        );
+                                        return rpc_err_coded(
+                                            &req.id,
+                                            classify_file_io_error(&raw_msg, "FILE_READ_FAILED"),
+                                            msg,
+                                        );
+                                    }
+                                },
+                            };
                             let matches_cyrb = existing_cyrb.eq_ignore_ascii_case(expected);
-                            let matches_sha =
-                                existing.sig.sha256_hex.eq_ignore_ascii_case(expected);
+                            let matches_sha = if !matches_cyrb && is_sha256_hex(expected) {
+                                let raw_for_sha = match raw_bytes {
+                                    Some(raw) => Ok(raw),
+                                    None => std::fs::read(p).inspect(|_| {
+                                        #[cfg(test)]
+                                        self.disk_sig_reads
+                                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                    }),
+                                };
+                                match raw_for_sha {
+                                    Ok(raw) => TextSignature::from_bytes(&raw)
+                                        .sha256_hex
+                                        .eq_ignore_ascii_case(expected),
+                                    Err(e) => {
+                                        let storage_err = StorageError::from(e);
+                                        let raw_msg =
+                                            format!("saveFileChecked read failed: {storage_err}");
+                                        let msg = format_save_error_for_path(
+                                            "saveFileChecked read failed",
+                                            &storage_err,
+                                            p,
+                                        );
+                                        return rpc_err_coded(
+                                            &req.id,
+                                            classify_file_io_error(&raw_msg, "FILE_READ_FAILED"),
+                                            msg,
+                                        );
+                                    }
+                                }
+                            } else {
+                                false
+                            };
                             if !matches_cyrb && !matches_sha {
                                 return RpcResponse::ok(
                                     &req.id,
@@ -1425,10 +1529,15 @@ impl CoreState {
                                 );
                             }
                         }
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                         Err(e) => {
-                            let raw_msg = format!("saveFileChecked read failed: {e}");
-                            let msg =
-                                format_save_error_for_path("saveFileChecked read failed", &e, p);
+                            let storage_err = StorageError::from(e);
+                            let raw_msg = format!("saveFileChecked read failed: {storage_err}");
+                            let msg = format_save_error_for_path(
+                                "saveFileChecked read failed",
+                                &storage_err,
+                                p,
+                            );
                             return rpc_err_coded(
                                 &req.id,
                                 classify_file_io_error(&raw_msg, "FILE_READ_FAILED"),
@@ -3497,14 +3606,22 @@ fn loaded_note_to_json(loaded: &LoadedNote) -> Value {
     })
 }
 
-fn save_result_json(path: &Path, content: &str, conflict: bool) -> Value {
+fn is_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn save_result_json_with_sig(path: &Path, sig: String, conflict: bool) -> Value {
     json!({
         "path": path.to_string_lossy(),
         "title": file_title(path),
         "success": !conflict,
         "conflict": conflict,
-        "sig": cyrb53_utf16_sig(content)
+        "sig": sig
     })
+}
+
+fn save_result_json(path: &Path, content: &str, conflict: bool) -> Value {
+    save_result_json_with_sig(path, cyrb53_utf16_sig(content), conflict)
 }
 
 fn resolve_note_folder(env: &RuntimeEnv, folder: &str) -> PathBuf {
@@ -6487,6 +6604,289 @@ mod tests {
             result.pointer("/local/modelInstalled"),
             Some(&json!(true)),
             "expected modelInstalled=true for existing local model file"
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn save_file_checked_reuses_and_refreshes_disk_sig_cache() {
+        let (root, state) = temp_env("save-file-checked-cache-reuse");
+        let note_path = root.join("cached_note.md");
+        let path_str = note_path.to_string_lossy().to_string();
+
+        // 1. Initial save of a new file refreshes disk_sig_cache with 0 disk_sig_reads.
+        let res1 = state.dispatch(&req(
+            "saveFileChecked",
+            json!([&path_str, "# Rev 1\nbody", "UTF-8", ""]),
+        ));
+        assert!(res1.ok, "initial save failed: {:?}", res1.error);
+        let r1 = res1.result.unwrap();
+        assert_eq!(r1["success"], json!(true));
+        let sig1 = r1["sig"].as_str().unwrap().to_string();
+        assert_eq!(
+            state
+                .disk_sig_reads
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+
+        // 2. Follow-up checkFilesDiskSig hits the cache populated by saveFileChecked.
+        let check1 = state.dispatch(&req("checkFilesDiskSig", json!([[&path_str]])));
+        assert!(check1.ok);
+        assert_eq!(check1.result.unwrap()[0]["sig"], json!(&sig1));
+        assert_eq!(
+            state
+                .disk_sig_reads
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "checkFilesDiskSig after saveFileChecked must hit disk_sig_cache"
+        );
+
+        // 3. Repeated checked saves (both sync and async) incur 0 disk_sig_reads.
+        let res2 = state.dispatch(&req(
+            "saveFileChecked",
+            json!([&path_str, "# Rev 2\nupdated body", "UTF-8", &sig1]),
+        ));
+        assert!(res2.ok, "rev2 save failed: {:?}", res2.error);
+        let r2 = res2.result.unwrap();
+        assert_eq!(r2["success"], json!(true));
+        assert_eq!(r2["conflict"], json!(false));
+        let sig2 = r2["sig"].as_str().unwrap().to_string();
+
+        let res3 = state.dispatch(&req(
+            "saveFileCheckedAsync",
+            json!([&path_str, "# Rev 3\nmore text here", "UTF-8", &sig2]),
+        ));
+        assert!(res3.ok, "rev3 save failed: {:?}", res3.error);
+        let r3 = res3.result.unwrap();
+        assert_eq!(r3["success"], json!(true));
+        assert_eq!(r3["conflict"], json!(false));
+        let sig3 = r3["sig"].as_str().unwrap().to_string();
+
+        assert_eq!(
+            state
+                .disk_sig_reads
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "repeated checked saves must hit disk_sig_cache with 0 disk reads"
+        );
+
+        // 4. External edit changes FileStamp -> conflict detected, 1 disk read, cache updated.
+        let external_text = "# External edit\nwritten outside syki with different length!\n";
+        std::fs::write(&note_path, external_text.as_bytes()).expect("external write");
+        let conflict_res = state.dispatch(&req(
+            "saveFileChecked",
+            json!([&path_str, "# Rev 4\nmy local edit", "UTF-8", &sig3]),
+        ));
+        assert!(conflict_res.ok);
+        let cr = conflict_res.result.unwrap();
+        assert_eq!(cr["success"], json!(false));
+        assert_eq!(cr["conflict"], json!(true));
+        let external_sig = cr["sig"].as_str().unwrap().to_string();
+        assert_eq!(external_sig, cyrb53_utf16_sig(external_text));
+        assert_eq!(
+            state
+                .disk_sig_reads
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+
+        // 5. Retrying with the new external_sig hits cache populated during conflict check (0 extra reads).
+        let res4 = state.dispatch(&req(
+            "saveFileChecked",
+            json!([&path_str, "# Rev 4\nresolved", "UTF-8", &external_sig]),
+        ));
+        assert!(res4.ok);
+        assert_eq!(res4.result.unwrap()["success"], json!(true));
+        assert_eq!(
+            state
+                .disk_sig_reads
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn save_file_checked_supports_legacy_sha256_expect_sig() {
+        let (root, state) = temp_env("save-file-checked-legacy-sha256");
+        let note_path = root.join("legacy.md");
+        let initial = "# Legacy note\ninitial content\n";
+        std::fs::write(&note_path, initial.as_bytes()).expect("write initial");
+        let path_str = note_path.to_string_lossy().to_string();
+        let sha1 = TextSignature::from_bytes(initial.as_bytes()).sha256_hex;
+        assert_eq!(sha1.len(), 64);
+
+        // 1. Cold cache + legacy 64-hex SHA-256 expectSig succeeds with 1 read.
+        let next1 = "# Legacy note\nupdated via sha256 on cold cache\n";
+        let res1 = state.dispatch(&req(
+            "saveFileChecked",
+            json!([&path_str, next1, "UTF-8", &sha1]),
+        ));
+        assert!(res1.ok, "cold legacy sha256 save failed: {:?}", res1.error);
+        let r1 = res1.result.unwrap();
+        assert_eq!(r1["success"], json!(true));
+        assert_eq!(r1["conflict"], json!(false));
+        assert_eq!(
+            state
+                .disk_sig_reads
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+
+        // 2. Warm cache (already populated by save above) + legacy 64-hex SHA-256 still matches.
+        let sha2 = TextSignature::from_bytes(next1.as_bytes()).sha256_hex;
+        let next2 = "# Legacy note\nupdated via sha256 on warm cache\n";
+        let res2 = state.dispatch(&req(
+            "saveFileChecked",
+            json!([&path_str, next2, "UTF-8", &sha2]),
+        ));
+        assert!(res2.ok, "warm legacy sha256 save failed: {:?}", res2.error);
+        let r2 = res2.result.unwrap();
+        assert_eq!(r2["success"], json!(true));
+        assert_eq!(r2["conflict"], json!(false));
+
+        // 3. Mismatched 64-hex SHA-256 reports conflict with cyrb53 sig.
+        let wrong_sha = "0".repeat(64);
+        let res3 = state.dispatch(&req(
+            "saveFileChecked",
+            json!([&path_str, "should conflict", "UTF-8", &wrong_sha]),
+        ));
+        assert!(res3.ok);
+        let r3 = res3.result.unwrap();
+        assert_eq!(r3["success"], json!(false));
+        assert_eq!(r3["conflict"], json!(true));
+        assert_eq!(r3["sig"], json!(cyrb53_utf16_sig(next2)));
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn save_file_checked_handles_shift_jis_lossless_and_lossy_writes() {
+        let (root, state) = temp_env("save-file-checked-shift-jis");
+        let note_path = root.join("sjis_note.md");
+        let path_str = note_path.to_string_lossy().to_string();
+
+        // 1. Lossless Shift_JIS write caches signature -> 0 reads on follow-up check & save.
+        let sjis_ok = "日本語のメモ\r\n2行目";
+        let res1 = state.dispatch(&req(
+            "saveFileChecked",
+            json!([&path_str, sjis_ok, "Shift_JIS", ""]),
+        ));
+        assert!(res1.ok, "lossless Shift_JIS save failed: {:?}", res1.error);
+        let sig1 = res1.result.unwrap()["sig"].as_str().unwrap().to_string();
+        assert_eq!(sig1, cyrb53_utf16_sig(sjis_ok));
+
+        let check1 = state.dispatch(&req("checkFilesDiskSig", json!([[&path_str]])));
+        assert!(check1.ok);
+        assert_eq!(check1.result.unwrap()[0]["sig"], json!(&sig1));
+        assert_eq!(
+            state
+                .disk_sig_reads
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "lossless Shift_JIS write must populate disk_sig_cache"
+        );
+
+        let sjis_ok2 = "日本語のメモ更新\r\n3行目";
+        let res2 = state.dispatch(&req(
+            "saveFileChecked",
+            json!([&path_str, sjis_ok2, "Shift_JIS", &sig1]),
+        ));
+        assert!(res2.ok);
+        let r2 = res2.result.unwrap();
+        assert_eq!(r2["success"], json!(true));
+        let sig2 = r2["sig"].as_str().unwrap().to_string();
+        assert_eq!(
+            state
+                .disk_sig_reads
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+
+        // 2. Lossy Shift_JIS write (emoji unmappable in Shift_JIS) must evict stale cache entry
+        // so checkFilesDiskSig reads the actual disk bytes rather than returning a stale/mismatched sig.
+        let sjis_lossy = "日本語 😀 テスト";
+        let res3 = state.dispatch(&req(
+            "saveFileChecked",
+            json!([&path_str, sjis_lossy, "Shift_JIS", &sig2]),
+        ));
+        assert!(res3.ok);
+        assert_eq!(res3.result.unwrap()["success"], json!(true));
+        assert_eq!(
+            state
+                .disk_sig_reads
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+
+        let check2 = state.dispatch(&req("checkFilesDiskSig", json!([[&path_str]])));
+        assert!(check2.ok);
+        let disk_sig_after_lossy = check2.result.unwrap()[0]["sig"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_ne!(
+            disk_sig_after_lossy,
+            cyrb53_utf16_sig(sjis_lossy),
+            "on-disk Shift_JIS bytes replaced unmappable emoji, so disk sig must differ from input"
+        );
+        assert_eq!(
+            state
+                .disk_sig_reads
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "lossy Shift_JIS write must evict cache so next check reads from disk"
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_save_file_checked_async_1mb_note() {
+        let (root, state) = temp_env("bench-save-1mb");
+        let note_path = root.join("large_note.md");
+        let base_body = "0123456789abcdef日本語テスト行\n".repeat(32_000); // ~1 MB
+        assert!(base_body.len() >= 1_000_000);
+        let path_str = note_path.to_string_lossy().to_string();
+
+        // Seed initial save
+        let seed = state.dispatch(&req(
+            "saveFileCheckedAsync",
+            json!([&path_str, &base_body, "UTF-8", ""]),
+        ));
+        assert!(seed.ok, "seed save failed: {:?}", seed.error);
+        let mut sig = seed.result.unwrap()["sig"].as_str().unwrap().to_string();
+
+        let reads_before = state
+            .disk_sig_reads
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let iters = 20usize;
+        let start = std::time::Instant::now();
+        for i in 0..iters {
+            let content = format!("{base_body}\n<!-- rev {i} -->\n");
+            let res = state.dispatch(&req(
+                "saveFileCheckedAsync",
+                json!([&path_str, &content, "UTF-8", &sig]),
+            ));
+            assert!(res.ok, "save {i} failed: {:?}", res.error);
+            let result = res.result.unwrap();
+            assert_eq!(result["success"], json!(true));
+            assert_eq!(result["conflict"], json!(false));
+            sig = result["sig"].as_str().unwrap().to_string();
+        }
+        let elapsed = start.elapsed();
+        let reads_after = state
+            .disk_sig_reads
+            .load(std::sync::atomic::Ordering::Relaxed);
+        eprintln!(
+            "BENCH saveFileCheckedAsync 1MB x{iters}: total={:.2}ms avg={:.2}ms disk_sig_reads={}",
+            elapsed.as_secs_f64() * 1000.0,
+            elapsed.as_secs_f64() * 1000.0 / iters as f64,
+            reads_after - reads_before,
         );
 
         let _ = std::fs::remove_dir_all(root);

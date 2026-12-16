@@ -119,16 +119,27 @@ impl NoteFileStore {
         }
     }
 
-    /// Encodes `content` into raw bytes for the requested encoding name.
-    pub fn encode_str(content: &str, encoding: &str) -> Vec<u8> {
+    fn encode_str_cow<'a>(content: &'a str, encoding: &str) -> (std::borrow::Cow<'a, [u8]>, bool) {
         let enc = encoding.trim().to_ascii_lowercase();
         match enc.as_str() {
             "shift_jis" | "shift-jis" | "sjis" | "cp932" => {
-                encoding_rs::SHIFT_JIS.encode(content).0.into_owned()
+                let (bytes, _, had_errors) = encoding_rs::SHIFT_JIS.encode(content);
+                (bytes, !had_errors)
             }
-            "euc-jp" | "eucjp" => encoding_rs::EUC_JP.encode(content).0.into_owned(),
-            _ => content.as_bytes().to_vec(),
+            "euc-jp" | "eucjp" => {
+                let (bytes, _, had_errors) = encoding_rs::EUC_JP.encode(content);
+                (bytes, !had_errors)
+            }
+            _ => (
+                std::borrow::Cow::Borrowed(content.as_bytes()),
+                !content.starts_with('\u{FEFF}'),
+            ),
         }
+    }
+
+    /// Encodes `content` into raw bytes for the requested encoding name.
+    pub fn encode_str(content: &str, encoding: &str) -> Vec<u8> {
+        Self::encode_str_cow(content, encoding).0.into_owned()
     }
 
     pub fn read_note(path: &Path) -> Result<LoadedNote, StorageError> {
@@ -251,6 +262,20 @@ impl NoteFileStore {
         let bytes = Self::encode_str(content, encoding);
         atomic::write_atomic_bytes(path, &bytes)?;
         Ok(TextSignature::from_bytes(&bytes))
+    }
+
+    /// Writes `content` atomically using `encoding` without computing a SHA-256 signature.
+    ///
+    /// Returns `Ok(true)` when the encoding is lossless and `Ok(false)` when a legacy
+    /// encoding replaced unmappable characters (or a leading UTF-8 BOM would be stripped on read).
+    pub fn write_atomic_no_sig(
+        path: &Path,
+        content: &str,
+        encoding: &str,
+    ) -> Result<bool, StorageError> {
+        let (bytes, lossless) = Self::encode_str_cow(content, encoding);
+        atomic::write_atomic_bytes(path, &bytes)?;
+        Ok(lossless)
     }
 }
 
@@ -791,5 +816,32 @@ mod tests {
 
         // Missing file returns Err
         assert!(NoteFileStore::read_note_content(&dir.path().join("missing.md")).is_err());
+    }
+
+    #[test]
+    fn write_atomic_no_sig_reports_lossless_and_lossy_encodings() {
+        let dir = tempdir().expect("tempdir");
+
+        let utf8_path = dir.path().join("utf8.md");
+        assert!(NoteFileStore::write_atomic_no_sig(&utf8_path, "Hello 日本語\n", "UTF-8").unwrap());
+        assert_eq!(
+            NoteFileStore::read_note_content(&utf8_path).unwrap(),
+            "Hello 日本語\n"
+        );
+
+        let bom_path = dir.path().join("bom.md");
+        assert!(!NoteFileStore::write_atomic_no_sig(&bom_path, "\u{FEFF}hello", "UTF-8").unwrap());
+
+        let sjis_ok = dir.path().join("sjis_ok.md");
+        assert!(NoteFileStore::write_atomic_no_sig(&sjis_ok, "日本語テスト", "Shift_JIS").unwrap());
+        assert_eq!(
+            NoteFileStore::read_note_content(&sjis_ok).unwrap(),
+            "日本語テスト"
+        );
+
+        let sjis_lossy = dir.path().join("sjis_lossy.md");
+        assert!(
+            !NoteFileStore::write_atomic_no_sig(&sjis_lossy, "日本語 😀", "Shift_JIS").unwrap()
+        );
     }
 }
