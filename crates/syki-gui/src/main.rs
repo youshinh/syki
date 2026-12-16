@@ -657,7 +657,7 @@ impl DeferredCoreState {
                 Some(Arc::clone(core))
             } else {
                 inner.pending_handle = Some(handle);
-                None
+                return;
             }
         };
         if let Some(core) = existing {
@@ -915,9 +915,13 @@ fn parse_startup_file_arg(args: &[String]) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_startup_file_arg, resolve_ocr_llm_config};
+    use super::{
+        parse_startup_file_arg, resolve_ocr_llm_config, CoreState, DeferredCoreInitGuard,
+        DeferredCoreState, RuntimeEnv, APP_VERSION,
+    };
     use serde_json::json;
     use std::path::PathBuf;
+    use std::sync::Arc;
 
     #[test]
     fn parse_startup_file_arg_skips_flags_and_handles_quotes() {
