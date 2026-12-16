@@ -298,6 +298,11 @@ impl DiskSigCache {
         self.entries.retain(|e| e.path_key != path_key);
     }
 
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.entries.shrink_to_fit();
+    }
+
     #[cfg(test)]
     fn len(&self) -> usize {
         self.entries.len()
@@ -361,6 +366,7 @@ impl SemanticIndexCache {
 
     fn clear(&mut self) {
         self.entries.clear();
+        self.entries.shrink_to_fit();
     }
 
     #[cfg(test)]
@@ -619,8 +625,39 @@ impl CoreState {
     }
 
     fn clear_semantic_index_cache(&self) {
-        let mut guard = self.semantic_index.lock().expect("semantic_index mutex");
+        let mut guard = self
+            .semantic_index
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         guard.clear();
+    }
+
+    fn clear_disk_sig_cache(&self) {
+        let mut guard = self
+            .disk_sig_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.clear();
+    }
+
+    /// Evicts all rebuildable in-process caches (`SEARCH_CACHE`, semantic index,
+    /// `disk_sig_cache`, `PrintPreviewStore`, idle `pii::ENGINE_STATE`, and any
+    /// remaining prewarmed boot assets) to reclaim heap memory on `trimMemory`
+    /// and `TIMER_DETACH_COMMIT`.
+    pub fn evict_caches(&self) {
+        syki_core::search::clear_search_cache();
+        self.clear_semantic_index_cache();
+        self.clear_disk_sig_cache();
+        self.print_preview.clear();
+        let _ = crate::pii::evict_engine_state();
+        crate::assets::clear_asset_cache();
+    }
+
+    /// Returns a [`crate::webview_host::DetachCallback`] bound to this `CoreState`
+    /// so `TIMER_DETACH_COMMIT` can invoke [`Self::evict_caches`].
+    pub fn cache_eviction_callback(self: &Arc<Self>) -> crate::webview_host::DetachCallback {
+        let state = Arc::clone(self);
+        Arc::new(move || state.evict_caches())
     }
 
     fn evict_semantic_index(&self, index_dir: &Path) {
@@ -1123,7 +1160,10 @@ impl CoreState {
                     "winrtOcr": false
                 }),
             ),
-            "uiReady" => RpcResponse::ok(&req.id, json!(true)),
+            "uiReady" => {
+                crate::assets::clear_asset_cache();
+                RpcResponse::ok(&req.id, json!(true))
+            }
 
             "getConfig" => match self.config_store.load_resolved_json() {
                 Ok(raw) => RpcResponse::ok(&req.id, Value::String(raw)),
@@ -2317,7 +2357,7 @@ impl CoreState {
             }
 
             "trimMemory" => {
-                self.clear_semantic_index_cache();
+                self.evict_caches();
                 host_lifecycle::trim_working_set_async();
                 RpcResponse::ok(&req.id, json!(true))
             }
@@ -7557,6 +7597,110 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert_eq!(task_guard.active_count(), 0);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn trim_memory_and_detach_callback_evict_all_caches_and_reload_cleanly() {
+        let _asset_guard = crate::assets::asset_cache_test_lock();
+        let (root, state) = temp_env("unified-evict");
+        let state = Arc::new(state);
+        let scrap_dir = root.join("scraps");
+        std::fs::create_dir_all(&scrap_dir).unwrap();
+        let note_path = scrap_dir.join("2026-12-02.md");
+        std::fs::write(
+            &note_path,
+            "## [10:00] #evict\nUnified cache eviction test\n",
+        )
+        .unwrap();
+
+        state.dispatch(&req(
+            "saveConfig",
+            json!([{ "general": { "scrapDir": scrap_dir.to_string_lossy() } }]),
+        ));
+        let upd = state.dispatch(&req(
+            "semanticUpdate",
+            json!([{ "enabled": true }, false, true]),
+        ));
+        assert!(upd.ok);
+
+        // Populate SEARCH_CACHE, semantic_index, disk_sig_cache, print_preview, and asset_cache.
+        let sr = state.dispatch(&req("searchScraps", json!(["Unified cache", 10])));
+        assert!(sr.ok);
+        assert!(syki_core::search::is_dir_cached_in_search_cache(&scrap_dir));
+
+        let sem = state.dispatch(&req("searchScrapsSemantic", json!(["Unified cache", 5])));
+        assert!(sem.ok);
+        assert!(state.semantic_index.lock().unwrap().is_some());
+
+        let sig = state.dispatch(&req(
+            "checkFilesDiskSig",
+            json!([[note_path.to_string_lossy()]]),
+        ));
+        assert!(sig.ok);
+        assert_eq!(state.disk_sig_cache.lock().unwrap().len(), 1);
+
+        state
+            .print_preview_store()
+            .set_pdf(b"%PDF-1.4\n/Type /Page\n%%EOF".to_vec());
+        assert!(state.print_preview_store().get_pdf().is_some());
+
+        crate::assets::prewarm_boot_assets_sync();
+        assert!(crate::assets::asset_cache_len() > 0);
+
+        // 1. trimMemory must evict all caches.
+        let trim = state.dispatch(&req("trimMemory", json!([])));
+        assert!(trim.ok);
+        assert!(!syki_core::search::is_dir_cached_in_search_cache(
+            &scrap_dir
+        ));
+        assert!(state.semantic_index.lock().unwrap().is_none());
+        assert_eq!(state.disk_sig_cache.lock().unwrap().len(), 0);
+        assert!(state.print_preview_store().get_pdf().is_none());
+        assert_eq!(crate::assets::asset_cache_len(), 0);
+
+        // 2. Re-populate all caches and verify cache_eviction_callback() (used by TIMER_DETACH_COMMIT)
+        //    evicts every cache and allows transparent lazy reload afterwards.
+        let sr2 = state.dispatch(&req("searchScraps", json!(["Unified cache", 10])));
+        assert!(sr2.ok);
+        assert!(syki_core::search::is_dir_cached_in_search_cache(&scrap_dir));
+        let sem2 = state.dispatch(&req("searchScrapsSemantic", json!(["Unified cache", 5])));
+        assert!(sem2.ok);
+        let sig2 = state.dispatch(&req(
+            "checkFilesDiskSig",
+            json!([[note_path.to_string_lossy()]]),
+        ));
+        assert!(sig2.ok);
+        state
+            .print_preview_store()
+            .set_pdf(b"%PDF-1.4\n/Type /Page\n%%EOF".to_vec());
+        crate::assets::prewarm_boot_assets_sync();
+
+        let detach_cb = state.cache_eviction_callback();
+        detach_cb();
+
+        assert!(!syki_core::search::is_dir_cached_in_search_cache(
+            &scrap_dir
+        ));
+        assert!(state.semantic_index.lock().unwrap().is_none());
+        assert_eq!(state.disk_sig_cache.lock().unwrap().len(), 0);
+        assert!(state.print_preview_store().get_pdf().is_none());
+        assert_eq!(crate::assets::asset_cache_len(), 0);
+
+        // 3. Reattach / post-eviction queries transparently reload with valid results.
+        let sr3 = state.dispatch(&req("searchScraps", json!(["Unified cache", 10])));
+        assert!(sr3.ok);
+        assert_eq!(sr3.result.unwrap().as_array().unwrap().len(), 1);
+        let sem3 = state.dispatch(&req("searchScrapsSemantic", json!(["Unified cache", 5])));
+        assert!(sem3.ok);
+        assert_eq!(sem3.result.unwrap()["semantic"], true);
+        let sig3 = state.dispatch(&req(
+            "checkFilesDiskSig",
+            json!([[note_path.to_string_lossy()]]),
+        ));
+        assert!(sig3.ok);
+        assert_eq!(sig3.result.unwrap()[0]["ok"], true);
 
         let _ = std::fs::remove_dir_all(root);
     }
