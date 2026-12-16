@@ -24599,10 +24599,12 @@ OUTPUT FORMAT:
       }
       })();
     };
-    if (document && document.readyState === 'loading') {
-      setTimeout(runBackgroundStartupSync, BOOT_POLICY.backgroundSyncDelayMs);
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        setTimeout(runBackgroundStartupSync, BOOT_POLICY.backgroundSyncDelayMs);
+      });
     } else {
-      runBackgroundStartupSync();
+      setTimeout(runBackgroundStartupSync, BOOT_POLICY.backgroundSyncDelayMs);
     }
 
     if (!isSecondaryWindow) {
@@ -26767,19 +26769,27 @@ OUTPUT FORMAT:
     if (!listEl || !emptyEl) return;
 
     const preloadExt = window.__sykiPreload && window.__sykiPreload.ext;
-    const hasPreloadPlugins = preloadExt && !preloadExt.safeMode && Array.isArray(preloadExt.plugins) && preloadExt.plugins.length > 0;
+    const hasPreloadPlugins = preloadExt && !preloadExt.safeMode && (
+      preloadExt.hasPlugins === true ||
+      (Array.isArray(preloadExt.plugins) && preloadExt.plugins.length > 0)
+    );
     let statuses = [];
     let settingsByPlugin = new Map();
     let loadError = null;
 
     if (pluginPlatformState || hasPreloadPlugins) {
       try {
-        const { platform } = await ensurePluginPlatform();
-        statuses = platform.pluginManager.getStatus();
-        if (platform.syki && platform.syki.ui && typeof platform.syki.ui.listRegisteredSettings === 'function') {
-          const allSettings = platform.syki.ui.listRegisteredSettings();
-          for (let i = 0; i < allSettings.length; i += 1) {
-            settingsByPlugin.set(allSettings[i].pluginId, allSettings[i]);
+        if (!pluginPlatformState && typeof bootInstalledPluginsOnce === 'function') {
+          await bootInstalledPluginsOnce();
+        }
+        if (pluginPlatformState || (preloadExt && Array.isArray(preloadExt.plugins) && preloadExt.plugins.length > 0)) {
+          const { platform } = await ensurePluginPlatform();
+          statuses = platform.pluginManager.getStatus();
+          if (platform.syki && platform.syki.ui && typeof platform.syki.ui.listRegisteredSettings === 'function') {
+            const allSettings = platform.syki.ui.listRegisteredSettings();
+            for (let i = 0; i < allSettings.length; i += 1) {
+              settingsByPlugin.set(allSettings[i].pluginId, allSettings[i]);
+            }
           }
         }
       } catch (err) {
@@ -27157,14 +27167,56 @@ OUTPUT FORMAT:
     }
   }
 
+  let pluginBootPromise = null;
+
+  async function discoverInstalledPlugins() {
+    const preloadExt = window.__sykiPreload && window.__sykiPreload.ext;
+    if (preloadExt && preloadExt.safeMode) return [];
+    if (preloadExt && Array.isArray(preloadExt.plugins) && preloadExt.plugins.length > 0) {
+      return preloadExt.plugins;
+    }
+    if (window.backend && typeof window.backend.listPlugins === 'function') {
+      const list = await window.backend.listPlugins();
+      return Array.isArray(list) ? list : [];
+    }
+    return [];
+  }
+
+  function bootInstalledPluginsOnce() {
+    if (pluginBootPromise) return pluginBootPromise;
+    pluginBootPromise = (async () => {
+      const entries = await discoverInstalledPlugins();
+      if (!entries.length) return [];
+      const { platform } = await ensurePluginPlatform();
+      const statuses = await platform.pluginManager.loadAll(entries);
+      updatePluginStatusPill(statuses);
+      if (document.getElementById('plugins-list')) {
+        refreshPluginsHub();
+      }
+      return statuses;
+    })().catch((err) => {
+      pluginBootPromise = null;
+      console.warn('Plugin loadAll failed:', err);
+      throw err;
+    });
+    return pluginBootPromise;
+  }
+
   function initPluginPlatform() {
     bindPluginStatusPillOnce();
     if (!window.__sykiPlugins) {
       window.__sykiPlugins = {
         async list() {
           const preloadExt = window.__sykiPreload && window.__sykiPreload.ext;
-          const hasAny = preloadExt && !preloadExt.safeMode && Array.isArray(preloadExt.plugins) && preloadExt.plugins.length > 0;
+          const hasAny = preloadExt && !preloadExt.safeMode && (
+            preloadExt.hasPlugins === true ||
+            (Array.isArray(preloadExt.plugins) && preloadExt.plugins.length > 0)
+          );
           if (!pluginPlatformState && !hasAny) return [];
+          if (!pluginPlatformState) {
+            await bootInstalledPluginsOnce();
+            if (!pluginPlatformState) return [];
+          }
           const { platform } = await ensurePluginPlatform();
           return platform.pluginManager.getStatus();
         },
@@ -27257,17 +27309,14 @@ OUTPUT FORMAT:
     }
 
     const preloadExt = window.__sykiPreload && window.__sykiPreload.ext;
-    if (preloadExt && !preloadExt.safeMode && Array.isArray(preloadExt.plugins) && preloadExt.plugins.length > 0) {
+    const shouldSchedulePluginBoot = Boolean(
+      preloadExt &&
+      !preloadExt.safeMode &&
+      (preloadExt.hasPlugins === true || (Array.isArray(preloadExt.plugins) && preloadExt.plugins.length > 0))
+    );
+    if (shouldSchedulePluginBoot) {
       setTimeout(() => {
-        ensurePluginPlatform()
-          .then(({ platform }) => platform.pluginManager.loadAll(preloadExt.plugins))
-          .then((statuses) => {
-            updatePluginStatusPill(statuses);
-            if (document.getElementById('plugins-list')) {
-              refreshPluginsHub();
-            }
-          })
-          .catch((err) => { console.warn('Plugin loadAll failed:', err); });
+        bootInstalledPluginsOnce().catch(() => {});
       }, BOOT_POLICY.pluginBootDelayMs);
     }
   }

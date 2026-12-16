@@ -2606,6 +2606,15 @@ impl CoreState {
                 RpcResponse::ok(&req.id, json!(log))
             }
 
+            "listPlugins" => {
+                let roots = crate::ext_store::ExtRoots::new(
+                    crate::ext_store::portable_dir_from_exe(),
+                    self.env.data_dir.clone(),
+                    crate::ext_store::safe_mode_from_args(),
+                );
+                RpcResponse::ok(&req.id, json!(roots.list_plugins()))
+            }
+
             "evaluatePluginLoad" => {
                 let plugin_id = param_str(&req.params, 0, "pluginId").unwrap_or_default();
                 let id = plugin_id.trim();
@@ -5358,6 +5367,22 @@ mod tests {
         std::fs::write(perm_dir.join("plugin.js"), v1_code).unwrap();
         let eval_ask = state.dispatch(&req("evaluatePluginLoad", json!(["perm-plugin"])));
         assert!(eval_ask.ok);
+
+        // listPlugins discovers installed plugins on the blocking lane with hash-verified permissions.
+        assert_eq!(classify_rpc_lane("listPlugins"), RpcLane::Blocking);
+        let listed_before = state.dispatch(&req("listPlugins", json!({})));
+        assert!(listed_before.ok);
+        let listed_arr = listed_before
+            .result
+            .as_ref()
+            .and_then(|v| v.as_array())
+            .expect("listPlugins array");
+        let perm_entry = listed_arr
+            .iter()
+            .find(|p| p["id"] == "perm-plugin")
+            .expect("perm-plugin discovered");
+        assert_eq!(perm_entry["grantedPermissions"], json!([]));
+        assert_eq!(perm_entry["requestedPermissions"], json!(["llm"]));
         let ask_val = eval_ask.result.unwrap();
         assert_eq!(ask_val["allowed"], false);
         assert_eq!(ask_val["verdict"], "ask");

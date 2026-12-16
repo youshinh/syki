@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
 use serde_json::json;
@@ -13,7 +13,7 @@ use syki_core::ipc::{
     session_file_path, IpcEnvelope, IpcPipeServer, IpcReply, METHOD_PLUGIN_LIST,
     METHOD_PLUGIN_RELOAD, METHOD_PLUGIN_RUN, METHOD_PLUGIN_STATUS,
 };
-use syki_core::rpc::{RpcEvent, RuntimeEnv};
+use syki_core::rpc::{RpcEvent, RpcResponse, RuntimeEnv};
 use syki_core::storage::config::{get_config_value, set_config_value};
 use syki_core::storage::note::cyrb53_utf16_sig;
 use syki_core::storage::{
@@ -610,6 +610,87 @@ fn run_perf_probe() {
     );
 }
 
+#[derive(Default)]
+struct DeferredCoreInner {
+    state: Option<Arc<CoreState>>,
+    pending_handle: Option<HostHandle>,
+    failed: bool,
+}
+
+/// Synchronizes background `CoreState::new` initialization with early RPC, IPC,
+/// and core-dependent dynamic route callers without blocking native window or
+/// WebView2 environment creation.
+struct DeferredCoreState {
+    inner: Mutex<DeferredCoreInner>,
+    ready: Condvar,
+}
+
+impl DeferredCoreState {
+    fn new() -> Self {
+        Self {
+            inner: Mutex::new(DeferredCoreInner::default()),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn finish(&self, core: Arc<CoreState>) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(handle) = inner.pending_handle.take() {
+            core.set_host_handle(handle);
+        }
+        inner.state = Some(core);
+        self.ready.notify_all();
+    }
+
+    fn fail(&self) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.state.is_none() {
+            inner.failed = true;
+            self.ready.notify_all();
+        }
+    }
+
+    fn set_host_handle(&self, handle: HostHandle) {
+        let existing = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(core) = inner.state.as_ref() {
+                Some(Arc::clone(core))
+            } else {
+                inner.pending_handle = Some(handle);
+                None
+            }
+        };
+        if let Some(core) = existing {
+            core.set_host_handle(handle);
+        }
+    }
+
+    fn wait(&self) -> Result<Arc<CoreState>, &'static str> {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        while inner.state.is_none() && !inner.failed {
+            inner = self.ready.wait(inner).unwrap_or_else(|e| e.into_inner());
+        }
+        inner
+            .state
+            .as_ref()
+            .map(Arc::clone)
+            .ok_or("core state initialization failed")
+    }
+}
+
+struct DeferredCoreInitGuard {
+    slot: Arc<DeferredCoreState>,
+    completed: bool,
+}
+
+impl Drop for DeferredCoreInitGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.slot.fail();
+        }
+    }
+}
+
 fn main() {
     let raw_args: Vec<String> = std::env::args().collect();
     if raw_args.iter().any(|a| a == "--elevated-pty-helper") {
@@ -630,18 +711,26 @@ fn main() {
     syki_win::webview_host::write_perf_trace_event("launcher_start", 0.0);
 
     // CoreState initialization reads the trust/session registries and canonicalizes
-    // previously opened note directories. Run that disk work while the independent
-    // WebView2 directory and extension roots are being prepared below.
+    // previously opened note directories. Run that disk work asynchronously in parallel
+    // with native window creation and WebView2 startup; early RPC/IPC/core-route callers
+    // transparently wait on `deferred_core` until initialization completes.
+    let deferred_core = Arc::new(DeferredCoreState::new());
+    let core_init_slot = Arc::clone(&deferred_core);
     let core_init_env = env.clone();
     let core_init_file = startup_file.clone();
     let core_init_t0 = Instant::now();
-    let core_init = std::thread::spawn(move || {
-        let core = CoreState::new(core_init_env, core_init_file);
+    std::thread::spawn(move || {
+        let mut guard = DeferredCoreInitGuard {
+            slot: Arc::clone(&core_init_slot),
+            completed: false,
+        };
+        let core = Arc::new(CoreState::new(core_init_env, core_init_file));
+        core_init_slot.finish(core);
+        guard.completed = true;
         syki_win::webview_host::write_perf_trace_event(
             "launcher_core_state_init_done",
             core_init_t0.elapsed().as_secs_f64() * 1000.0,
         );
-        core
     });
 
     let user_data_dir = env.webview_user_data_dir();
@@ -660,41 +749,36 @@ fn main() {
     );
     let image_route = syki_win::assets_store::LocalImageRoute::new(env.data_dir.clone());
 
-    // Join only after independent startup preparation has had a chance to run in
-    // parallel with the registry/session I/O performed by CoreState::new.
-    let core = Arc::new(core_init.join().unwrap_or_else(|_| {
-        eprintln!("failed to initialize syki core state");
-        std::process::exit(1);
-    }));
     syki_win::webview_host::write_perf_trace_event(
         "launcher_ready_for_webview",
         launcher_t0.elapsed().as_secs_f64() * 1000.0,
     );
-    let core_for_rpc = Arc::clone(&core);
-    let core_for_events = Arc::clone(&core);
-    let core_for_ipc = Arc::clone(&core);
-    let preview_store = core.print_preview_store();
-    let core_for_routes = Arc::clone(&core);
+    let core_for_rpc = Arc::clone(&deferred_core);
+    let core_for_events = Arc::clone(&deferred_core);
+    let core_for_ipc = Arc::clone(&deferred_core);
+    let core_for_routes = Arc::clone(&deferred_core);
     let dyn_handler: Arc<DynamicRouteHandler> = Arc::new(Box::new(move |req| {
-        preview_store
-            .route_response(&req.rel_path)
-            .map(syki_win::assets_store::ResourceResponse::from)
-            .or_else(|| {
-                let note_dir = core_for_routes.active_note_dir();
-                image_route.serve_request(
-                    &req.rel_path,
-                    note_dir.as_deref(),
-                    &req.method,
-                    req.if_none_match.as_deref(),
-                )
-            })
-            .or_else(|| {
-                ext_roots.resolve_ext_request(
-                    &req.rel_path,
-                    &req.method,
-                    req.if_none_match.as_deref(),
-                )
-            })
+        let clean = req.rel_path.split('?').next().unwrap_or(&req.rel_path);
+        if clean == "/api/print/preview.pdf" {
+            core_for_routes
+                .wait()
+                .ok()
+                .and_then(|core| core.print_preview_store().route_response(&req.rel_path))
+                .map(syki_win::assets_store::ResourceResponse::from)
+        } else if clean == "/api/image" {
+            let note_dir = core_for_routes
+                .wait()
+                .ok()
+                .and_then(|core| core.active_note_dir());
+            image_route.serve_request(
+                &req.rel_path,
+                note_dir.as_deref(),
+                &req.method,
+                req.if_none_match.as_deref(),
+            )
+        } else {
+            ext_roots.resolve_ext_request(&req.rel_path, &req.method, req.if_none_match.as_deref())
+        }
     }));
     let ipc_server_slot: Arc<Mutex<Option<IpcPipeServer>>> = Arc::new(Mutex::new(None));
     let ipc_slot_ready = Arc::clone(&ipc_server_slot);
@@ -709,7 +793,10 @@ fn main() {
 
     if let Err(err) = run_webview_host_with_handle(
         config,
-        Arc::new(move |req| core_for_rpc.dispatch(req)),
+        Arc::new(move |req| match core_for_rpc.wait() {
+            Ok(core) => core.dispatch(req),
+            Err(msg) => RpcResponse::err(&req.id, msg),
+        }),
         Some(Arc::new(classify_rpc_lane)),
         Some(dyn_handler),
         Some(Box::new(move |handle| {
@@ -717,8 +804,9 @@ fn main() {
             let env_cb = env_for_ipc.clone();
             let handle_cb = handle.clone();
             let core_cb = Arc::clone(&core_for_ipc);
-            if let Ok(srv) = IpcPipeServer::start(&env_for_ipc, move |req| {
-                handle_ipc_envelope(&env_cb, &handle_cb, &core_cb, req)
+            if let Ok(srv) = IpcPipeServer::start(&env_for_ipc, move |req| match core_cb.wait() {
+                Ok(core) => handle_ipc_envelope(&env_cb, &handle_cb, &core, req),
+                Err(msg) => IpcReply::err(req.id, msg),
             }) {
                 *ipc_slot_ready.lock().expect("ipc slot mutex") = Some(srv);
             }
@@ -951,5 +1039,46 @@ mod tests {
             resolve_ocr_llm_config(&explicit).api_key,
             "local-vision-key"
         );
+    }
+
+    #[test]
+    fn deferred_core_state_unblocks_early_waiters_and_handles_failure() {
+        let dir = std::env::temp_dir().join(format!("syki_deferred_core_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        let slot = Arc::new(DeferredCoreState::new());
+        let waiter_slot = Arc::clone(&slot);
+        let waiter = std::thread::spawn(move || {
+            let core = waiter_slot.wait().expect("core should become ready");
+            let resp = core.dispatch(&syki_core::rpc::RpcRequest {
+                id: "init-1".to_string(),
+                method: "getAppVersion".to_string(),
+                params: json!({}),
+            });
+            assert!(resp.ok);
+            assert_eq!(resp.result, Some(json!(APP_VERSION)));
+        });
+
+        let env = RuntimeEnv {
+            data_dir: dir.clone(),
+            instance_id: "deferred-core-test".to_string(),
+        };
+        slot.finish(Arc::new(CoreState::new(env, None)));
+        waiter.join().expect("waiter should complete cleanly");
+
+        // Init failure unblocks waiters with an error instead of deadlocking.
+        let failing_slot = Arc::new(DeferredCoreState::new());
+        let fail_waiter_slot = Arc::clone(&failing_slot);
+        let fail_waiter = std::thread::spawn(move || fail_waiter_slot.wait().is_err());
+        {
+            let _guard = DeferredCoreInitGuard {
+                slot: Arc::clone(&failing_slot),
+                completed: false,
+            };
+        }
+        assert!(fail_waiter.join().expect("fail waiter should join"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

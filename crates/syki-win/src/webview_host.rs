@@ -825,6 +825,11 @@ impl Drop for AttachGuard {
     }
 }
 
+struct AttachBegin {
+    generation: u64,
+    using_prefetch: bool,
+}
+
 impl PreloadCoordinator {
     fn new() -> Self {
         Self {
@@ -832,7 +837,19 @@ impl PreloadCoordinator {
         }
     }
 
-    fn try_begin_attach(&self, visible: bool) -> Option<u64> {
+    fn start_prefetch(&self) -> u64 {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.generation = st.generation.wrapping_add(1);
+        st.attach_ready_generation = 0;
+        st.pending.clear();
+        st.generation
+    }
+
+    fn try_begin_attach_with_prefetch(
+        &self,
+        visible: bool,
+        prefetch_gen: Option<u64>,
+    ) -> Option<AttachBegin> {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if st.attach_in_progress {
             if visible {
@@ -842,10 +859,25 @@ impl PreloadCoordinator {
         }
         st.attach_in_progress = true;
         st.attach_visible = visible;
-        st.generation = st.generation.wrapping_add(1);
         st.attach_ready_generation = 0;
+        if prefetch_gen == Some(st.generation) && st.generation != 0 {
+            return Some(AttachBegin {
+                generation: st.generation,
+                using_prefetch: true,
+            });
+        }
+        st.generation = st.generation.wrapping_add(1);
         st.pending.clear();
-        Some(st.generation)
+        Some(AttachBegin {
+            generation: st.generation,
+            using_prefetch: false,
+        })
+    }
+
+    #[cfg(test)]
+    fn try_begin_attach(&self, visible: bool) -> Option<u64> {
+        self.try_begin_attach_with_prefetch(visible, None)
+            .map(|a| a.generation)
     }
 
     fn finish_attach(&self, generation: u64, succeeded: bool) {
@@ -951,6 +983,7 @@ struct WindowState {
     hotkey_qc: Arc<Mutex<String>>,
     tray_resident: Arc<AtomicBool>,
     data_dir: PathBuf,
+    perf_params: Option<serde_json::Value>,
     idle_detach_ms: u32,
     detach_commit_ms: u32,
     detach_guard: Option<DetachGuard>,
@@ -1128,17 +1161,31 @@ fn reason_phrase_for(status: u16) -> &'static str {
     }
 }
 
-fn build_preload_script(data_dir: &std::path::Path) -> String {
-    let read_valid_json_str = |filename: &str| -> Option<String> {
-        let raw = std::fs::read_to_string(data_dir.join(filename)).ok()?;
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        serde_json::from_str::<serde_json::Value>(trimmed).ok()?;
-        Some(raw)
+fn read_valid_config_json(
+    data_dir: &std::path::Path,
+) -> (Option<String>, Option<serde_json::Value>) {
+    let Ok(raw) = std::fs::read_to_string(data_dir.join("config.json")) else {
+        return (None, None);
     };
-    let config_val = read_valid_json_str("config.json");
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return (None, None);
+    }
+    match serde_json::from_str::<serde_json::Value>(trimmed) {
+        Ok(val) => (Some(raw), Some(val)),
+        Err(_) => (None, None),
+    }
+}
+
+fn build_preload_script_with_inputs(
+    data_dir: &std::path::Path,
+    config_override: Option<Option<String>>,
+    perf_params_override: Option<Option<serde_json::Value>>,
+) -> String {
+    let config_val = match config_override {
+        Some(preloaded) => preloaded,
+        None => read_valid_config_json(data_dir).0,
+    };
     let session_val = syki_core::storage::SessionStore::new(data_dir.join("session.json"))
         .load_valid_raw()
         .ok()
@@ -1149,7 +1196,10 @@ fn build_preload_script(data_dir: &std::path::Path) -> String {
         crate::ext_store::safe_mode_from_args(),
     )
     .preload_ext_flags();
-    let perf_params = load_perf_params_value();
+    let perf_params = match perf_params_override {
+        Some(preloaded) => preloaded,
+        None => load_perf_params_value(),
+    };
     let payload = serde_json::json!({
         "config": config_val,
         "session": session_val,
@@ -1165,6 +1215,11 @@ fn build_preload_script(data_dir: &std::path::Path) -> String {
         "perf": perf_params
     });
     format!("window.__sykiPreload = {payload};")
+}
+
+#[cfg(test)]
+fn build_preload_script(data_dir: &std::path::Path) -> String {
+    build_preload_script_with_inputs(data_dir, None, None)
 }
 
 const WEB_RESOURCE_FILTER_PATTERNS: [&str; 4] = ["https://*", "http://*", "ws://*", "wss://*"];
@@ -1278,18 +1333,15 @@ pub(crate) fn is_tray_resident_enabled(data_dir: &std::path::Path) -> bool {
     parse_tray_resident_from_json(&raw)
 }
 
-fn read_startup_hotkeys_and_detach(data_dir: &std::path::Path) -> (String, String, u32, bool) {
-    let val = std::fs::read_to_string(data_dir.join("config.json"))
-        .ok()
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+fn parse_startup_hotkeys_and_detach(
+    val: Option<&serde_json::Value>,
+) -> (String, String, u32, bool) {
     let main_hk = val
-        .as_ref()
         .and_then(|v| v.pointer("/shortcuts/globalSummon"))
         .and_then(|v| v.as_str())
         .map(str::to_string)
         .unwrap_or_else(|| "Ctrl+Alt+M".to_string());
     let qc_hk = val
-        .as_ref()
         .and_then(|v| v.pointer("/shortcuts/quickCapture"))
         .and_then(|v| v.as_str())
         .map(str::to_string)
@@ -1298,18 +1350,22 @@ fn read_startup_hotkeys_and_detach(data_dir: &std::path::Path) -> (String, Strin
         .ok()
         .and_then(|s| s.parse::<u32>().ok())
         .or_else(|| {
-            val.as_ref()
-                .and_then(|v| v.pointer("/webView/idleDetachMs"))
+            val.and_then(|v| v.pointer("/webView/idleDetachMs"))
                 .and_then(|v| v.as_u64())
                 .map(|ms| ms.min(u32::MAX as u64) as u32)
         })
         .unwrap_or(300_000);
     let tray_resident = val
-        .as_ref()
         .and_then(|v| v.pointer("/general/trayResident"))
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
     (main_hk, qc_hk, idle_detach_ms, tray_resident)
+}
+
+#[cfg(test)]
+fn read_startup_hotkeys_and_detach(data_dir: &std::path::Path) -> (String, String, u32, bool) {
+    let (_, val) = read_valid_config_json(data_dir);
+    parse_startup_hotkeys_and_detach(val.as_ref())
 }
 
 fn set_webview_memory_low(wv: &ICoreWebView2, low: bool) {
@@ -1471,22 +1527,27 @@ fn attach_webview_controller(
     environment: &ICoreWebView2Environment,
     state: &WindowState,
     visible: bool,
-    preload_override: Option<String>,
+    prefetch_gen: Option<u64>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let Some(preload_gen) = state.preload.try_begin_attach(visible) else {
+    let Some(attach) = state
+        .preload
+        .try_begin_attach_with_prefetch(visible, prefetch_gen)
+    else {
         return Ok(());
     };
+    let preload_gen = attach.generation;
     let mut attach_guard = AttachGuard {
         coord: Arc::clone(&state.preload),
         generation: preload_gen,
         succeeded: false,
     };
-    if preload_override.is_none() {
+    if !attach.using_prefetch {
         let preload_dir = state.data_dir.clone();
+        let perf_params = state.perf_params.clone();
         let preload_coord = Arc::clone(&state.preload);
         let hwnd_raw = hwnd.0 as isize;
         std::thread::spawn(move || {
-            let script = build_preload_script(&preload_dir);
+            let script = build_preload_script_with_inputs(&preload_dir, None, Some(perf_params));
             if preload_coord.deliver(preload_gen, script) {
                 unsafe {
                     let _ = PostMessageW(
@@ -1905,17 +1966,7 @@ fn attach_webview_controller(
     state.nav_ready.store(false, Ordering::Release);
     state.frontend_ready.store(false, Ordering::Release);
 
-    if let Some(preload_script) = preload_override {
-        let effective_visible = state.preload.effective_visible(preload_gen);
-        apply_preload_and_navigate(
-            hwnd,
-            state,
-            &webview,
-            Some(&controller),
-            &preload_script,
-            effective_visible,
-        )?;
-    } else if let Some(ready) = state.preload.mark_attach_ready(preload_gen) {
+    if let Some(ready) = state.preload.mark_attach_ready(preload_gen) {
         apply_preload_and_navigate(
             hwnd,
             state,
@@ -2556,8 +2607,9 @@ pub fn run_webview_host_with_handle(
         .parent()
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| syki_core::rpc::RuntimeEnv::from_env().data_dir);
+    let (raw_config, parsed_config) = read_valid_config_json(&data_dir);
     let (init_main_hk, init_qc_hk, mut idle_detach_ms, init_tray_resident) =
-        read_startup_hotkeys_and_detach(&data_dir);
+        parse_startup_hotkeys_and_detach(parsed_config.as_ref());
     if std::env::var("SYKI_IDLE_DETACH_MS").is_err() && idle_detach_ms == 300_000 {
         if let Some(p_ms) = perf_params
             .as_ref()
@@ -2594,6 +2646,7 @@ pub fn run_webview_host_with_handle(
         hotkey_qc: Arc::clone(&hotkey_qc),
         tray_resident: Arc::clone(&tray_resident),
         data_dir,
+        perf_params: perf_params.clone(),
         idle_detach_ms,
         detach_commit_ms,
         detach_guard: Some(detach_guard_fn),
@@ -2629,19 +2682,32 @@ pub fn run_webview_host_with_handle(
 
     let user_data_str = config.user_data_dir.to_string_lossy().into_owned();
     let browser_args_for_env = browser_args;
-    let preload_rx = {
-        let preload_dir = unsafe { &*state_ptr }.data_dir.clone();
+    let prefetch_gen = {
+        let state_ref = unsafe { &*state_ptr };
+        let generation = state_ref.preload.start_prefetch();
+        let preload_dir = state_ref.data_dir.clone();
+        let preload_coord = Arc::clone(&state_ref.preload);
+        let hwnd_raw = hwnd.0 as isize;
         let preload_t0 = startup_t0;
-        let (ptx, prx) = mpsc::channel();
         std::thread::spawn(move || {
-            let script = build_preload_script(&preload_dir);
+            let script =
+                build_preload_script_with_inputs(&preload_dir, Some(raw_config), Some(perf_params));
             write_perf_trace_event(
                 "preload_build_done",
                 preload_t0.elapsed().as_secs_f64() * 1000.0,
             );
-            let _ = ptx.send(script);
+            if preload_coord.deliver(generation, script) {
+                unsafe {
+                    let _ = PostMessageW(
+                        Some(HWND(hwnd_raw as *mut _)),
+                        WM_APP_PRELOAD_READY,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            }
         });
-        prx
+        generation
     };
     write_perf_trace_event(
         "environment_create_started",
@@ -2676,13 +2742,8 @@ pub fn run_webview_host_with_handle(
 
     *env_slot.borrow_mut() = Some(environment.clone());
     let state_ref = unsafe { &*state_ptr };
-    let preload_wait_t0 = std::time::Instant::now();
-    let prebuilt_preload = preload_rx.recv().ok();
-    write_perf_trace_event(
-        "preload_join_wait_ms",
-        preload_wait_t0.elapsed().as_secs_f64() * 1000.0,
-    );
-    attach_webview_controller(hwnd, &environment, state_ref, false, prebuilt_preload)?;
+    write_perf_trace_event("preload_join_wait_ms", 0.0);
+    attach_webview_controller(hwnd, &environment, state_ref, false, Some(prefetch_gen))?;
     write_perf_trace_event(
         "controller_ready",
         startup_t0.elapsed().as_secs_f64() * 1000.0,
@@ -4233,6 +4294,64 @@ mod tests {
             .expect("latest generation ready");
         coord.finish_attach(g6, true);
         assert_eq!(ready6.script, "current");
+
+        // 6. Prefetch started before environment creation overlaps with controller attach:
+        // early delivery before attach_webview_controller is preserved and consumed at mark_attach_ready.
+        let p_early = coord.start_prefetch();
+        assert!(coord.deliver(p_early, "window.__sykiPreload = 'prefetched';".to_string()));
+        assert!(coord.take_ready().is_none());
+        let attach_early = coord
+            .try_begin_attach_with_prefetch(false, Some(p_early))
+            .expect("attach should adopt active prefetch");
+        assert!(attach_early.using_prefetch);
+        assert_eq!(attach_early.generation, p_early);
+        let ready_early = coord
+            .mark_attach_ready(p_early)
+            .expect("prefetched script should be ready immediately on attach");
+        coord.finish_attach(p_early, true);
+        assert_eq!(ready_early.script, "window.__sykiPreload = 'prefetched';");
+
+        // 7. Prefetch finishing after attach_webview_controller delivers via take_ready (WM_APP_PRELOAD_READY).
+        let p_late = coord.start_prefetch();
+        let attach_late = coord
+            .try_begin_attach_with_prefetch(true, Some(p_late))
+            .expect("attach should adopt late prefetch");
+        assert!(attach_late.using_prefetch);
+        assert!(coord.mark_attach_ready(p_late).is_none());
+        coord.finish_attach(p_late, true);
+        assert!(coord.deliver(
+            p_late,
+            "window.__sykiPreload = 'late-prefetch';".to_string()
+        ));
+        let ready_late = coord
+            .take_ready()
+            .expect("late prefetch should deliver via take_ready");
+        assert_eq!(ready_late.script, "window.__sykiPreload = 'late-prefetch';");
+        assert!(ready_late.visible);
+    }
+
+    #[test]
+    fn preload_script_with_inputs_reuses_shared_config_and_perf_params() {
+        let dir = std::env::temp_dir().join(format!("syki_preload_shared_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        // Deliberately write different config.json on disk than the preloaded snapshot
+        // to prove build_preload_script_with_inputs does not re-read config.json.
+        std::fs::write(dir.join("config.json"), r#"{"general":{"language":"ja"}}"#).unwrap();
+        let shared_cfg = Some(r#"{"general":{"language":"en"}}"#.to_string());
+        let shared_perf = Some(serde_json::json!({ "startup": { "backgroundSyncDelayMs": 75 } }));
+
+        let script = build_preload_script_with_inputs(&dir, Some(shared_cfg), Some(shared_perf));
+        let json_str = script
+            .strip_prefix("window.__sykiPreload = ")
+            .and_then(|s| s.strip_suffix(';'))
+            .expect("valid preload assignment");
+        let parsed: serde_json::Value = serde_json::from_str(json_str).expect("valid json");
+        assert_eq!(parsed["config"], r#"{"general":{"language":"en"}}"#);
+        assert_eq!(parsed["perf"]["startup"]["backgroundSyncDelayMs"], 75);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

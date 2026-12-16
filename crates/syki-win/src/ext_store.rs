@@ -219,6 +219,10 @@ impl ExtRoots {
     }
 
     /// Lightweight preload metadata for `window.__sykiPreload.ext`.
+    ///
+    /// Deliberately avoids scanning plugin directories or computing SHA-256 hashes
+    /// on the cold-start critical path; plugin discovery and trust verification
+    /// run asynchronously via the `listPlugins` RPC after first paint.
     pub fn preload_ext_flags(&self) -> serde_json::Value {
         if self.safe_mode {
             return serde_json::json!({
@@ -232,14 +236,13 @@ impl ExtRoots {
         let resolved_css = self.resolve_user_css();
         let has_user_css = resolved_css.is_some();
         let is_portable_css = resolved_css.is_some_and(|f| f.is_portable);
-        let plugins = self.list_plugins();
-        let has_plugins = self.has_plugins_dir() || !plugins.is_empty();
+        let has_plugins = self.has_plugins_dir();
         serde_json::json!({
             "hasUserCss": has_user_css,
             "hasPlugins": has_plugins,
             "safeMode": false,
             "isPortableCss": is_portable_css,
-            "plugins": plugins
+            "plugins": []
         })
     }
 
@@ -504,6 +507,19 @@ mod tests {
         assert_eq!(flags["hasUserCss"], true);
         assert_eq!(flags["isPortableCss"], true);
         assert_eq!(flags["safeMode"], false);
+        assert_eq!(flags["hasPlugins"], false);
+        assert_eq!(flags["plugins"], serde_json::json!([]));
+
+        // Creating a plugins directory sets hasPlugins=true while deferring plugin discovery/hashing.
+        std::fs::create_dir_all(tmp.data.join("plugins").join("demo")).unwrap();
+        std::fs::write(
+            tmp.data.join("plugins").join("demo").join("plugin.js"),
+            b"export default { id: 'demo', init() {} };",
+        )
+        .unwrap();
+        let flags_with_plugins = roots.preload_ext_flags();
+        assert_eq!(flags_with_plugins["hasPlugins"], true);
+        assert_eq!(flags_with_plugins["plugins"], serde_json::json!([]));
 
         let resp = roots
             .resolve_ext_request("/__ext/user.css", "GET", None)
