@@ -141,11 +141,6 @@
   }
 
   function buildRecordingAnchor(id, lang) { return `⦅${anchorWords(lang).recording} [id:${id}]⦆`; }
-  function buildStreamingAnchor(id, partial, lang) {
-    const w = anchorWords(lang);
-    const text = partial ? ` (${partial})` : '';
-    return `⦅${w.recording}${text} [id:${id}]⦆`;
-  }
   function buildTranscribingAnchor(id, lang) { return `⦅${anchorWords(lang).transcribing} [id:${id}]⦆`; }
   function buildRescueAnchor(id, lang) {
     const w = anchorWords(lang);
@@ -512,8 +507,6 @@
   let currentId = null;
   let currentTabId = null;
   let currentAnchor = null;
-  let activeStreamClient = null;
-  let lastStreamTranscript = '';
   let indicatorEl = null;
   let indicatorTimer = null;
   let indicatorStartMs = 0;
@@ -1204,46 +1197,6 @@
     logVoice(true);
 
     const cfg = resolveVoiceConfig(bridge.getConfig ? bridge.getConfig() : {});
-    lastStreamTranscript = '';
-    activeStreamClient = null;
-
-    const qpModal = global.document ? global.document.getElementById('quick-pick-modal') : null;
-    const isQPOpen = qpModal && !qpModal.classList.contains('hidden');
-    const isStreaming = isQPOpen || (cfg.whisper && !!cfg.whisper.streaming);
-
-    if (localEngine && isStreaming && global.SpeechStream && bridge && typeof bridge.ensureSpeechServer === 'function') {
-      try {
-        const srvResRaw = bridge.ensureSpeechServer(JSON.stringify(cfg));
-        const srvRes = JSON.parse(srvResRaw || '{}');
-        if (srvRes && srvRes.wsUrl) {
-          activeStreamClient = global.SpeechStream.create({
-            wsUrl: srvRes.wsUrl,
-            mediaStream: stream,
-            onDelta: (accum) => {
-              if (isQPOpen) {
-                const qpInput = global.document.getElementById('quick-pick-input');
-                if (qpInput) {
-                  qpInput.value = accum;
-                  qpInput.dispatchEvent(new Event('input', { bubbles: true }));
-                }
-                return;
-              }
-              if (currentTabId != null && bridge && typeof bridge.replaceAnchor === 'function' && currentAnchor) {
-                const nextAnchor = buildStreamingAnchor(id, accum);
-                if (bridge.replaceAnchor(currentTabId, currentAnchor, nextAnchor)) {
-                  currentAnchor = nextAnchor;
-                }
-              }
-            },
-            onComplete: (finalText) => {
-              lastStreamTranscript = finalText;
-            }
-          });
-        }
-      } catch (e) {
-        // stream startup fallback
-      }
-    }
 
     setupSilenceDetection(stream, cfg);
     showIndicator(bridge);
@@ -1308,12 +1261,6 @@
     if (!stream) return;
     const cfg = resolveVoiceConfig(bridge.getConfig ? bridge.getConfig() : {});
     const oldMime = usedMimeType;
-    if (activeStreamClient) {
-      const client = activeStreamClient;
-      activeStreamClient = null;
-      try { client.stop(); } catch (e) {}
-    }
-    lastStreamTranscript = '';
 
     const oldRec = mediaRecorder;
     const oldChunks = chunks;
@@ -1388,11 +1335,6 @@
 
   function stop() {
     if (!recording || stopping) return;
-    if (activeStreamClient) {
-      const client = activeStreamClient;
-      activeStreamClient = null;
-      try { client.stop(); } catch (e) {}
-    }
     if (meetingMode) { stopping = true; finishMeeting(); return; }
     stopping = true;
     stopTracks();
@@ -1407,11 +1349,6 @@
 
   function abort() {
     if (!recording) return;
-    if (activeStreamClient) {
-      const client = activeStreamClient;
-      activeStreamClient = null;
-      try { client.abort(); } catch (e) {}
-    }
     if (meetingMode) {
       const bridge = global.SykiBridge;
       const id = currentId;

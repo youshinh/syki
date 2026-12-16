@@ -121,7 +121,6 @@
       threads: Number.isFinite(threads) && threads > 0 ? threads : 0,
       prompt: typeof src.prompt === 'string' ? src.prompt : '',
       cloudFallback: !!src.cloudFallback,
-      streaming: !!src.streaming,
       diarize: !!src.diarize,
       enhance: !!src.enhance,
       timestamps: !!src.timestamps
@@ -189,7 +188,6 @@
         threads: savedThreads,
         prompt: get('cfg-speech-prompt').trim(),
         cloudFallback: checked('cfg-speech-cloud-fallback'),
-        streaming: key === 'realtime' ? checked('cfg-speech-streaming-rt') : false,
         diarize: checked('cfg-speech-diarize'),
         enhance: checked('cfg-speech-enhance'),
         timestamps: checked('cfg-speech-timestamps')
@@ -233,8 +231,6 @@
     if (enh) enh.checked = !!shared.enhance;
     const ts = $('cfg-speech-timestamps');
     if (ts) ts.checked = !!shared.timestamps;
-    const stEl = $('cfg-speech-streaming-rt');
-    if (stEl) stEl.checked = !!profileOfConfig(voice, 'realtime').whisper.streaming;
     loaded = true;
     refresh();
   }

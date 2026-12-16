@@ -1319,7 +1319,6 @@
     ],
     voice: [
       'js/voice_profiles.js?v=1.0.1',
-      'js/speech_stream.js?v=1.0.1',
       'js/blob_base64.js?v=1.0.0',
       'js/voice_input.js?v=1.0.1',
       'js/bar_voice.js?v=1.0.1',
