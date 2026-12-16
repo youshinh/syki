@@ -9510,11 +9510,27 @@
   }
 
   // Explicit Plain Text Export (.txt with stripped markdown formatting)
+  function buildPlainTextExportName(title, fallbackTitle) {
+    const stripExt = (s) => String(s == null ? '' : s).trim().replace(/\.(?:md|txt)$/i, '').trim();
+    const sanitize = (s) => {
+      if (window.NoteTitle && typeof window.NoteTitle.sanitizeFileName === 'function') {
+        return window.NoteTitle.sanitizeFileName(s);
+      }
+      return String(s == null ? '' : s)
+        .replace(/[\\/:*?"<>|\u0000-\u001F\u007F]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .replace(/[. ]+$/, '');
+    };
+    const base = sanitize(stripExt(title)) || sanitize(stripExt(fallbackTitle)) || 'untitled';
+    return `${base}.txt`;
+  }
+
   async function exportPlainText() {
     const tab = getActiveTab();
     if (!tab) return;
     const editor = getActiveEditor();
-    if (editor) tab.content = editor.value;
+    const content = editor ? editor.value : (tab.content || '');
 
     if (!window.backend) {
       showMessage('Exported plain text (Web Mock)', 2000);
@@ -9522,8 +9538,9 @@
     }
 
     try {
-      const defaultTxtName = (tab.title || t('untitled')).replace(/\.md$/i, '') + '.txt';
-      const res = await withNativeDialog(() => window.backend.exportPlainTextAs(tab.content, tab.encoding, defaultTxtName));
+      const defaultTxtName = buildPlainTextExportName(tab.title, t('untitled'));
+      const encoding = tab.encoding || 'UTF-8';
+      const res = await withNativeDialog(() => window.backend.exportPlainTextAs(content, encoding, defaultTxtName));
       if (res && res.path) {
         showMessage(`${t('exportPlainTextSuccess')}${res.title}`, 3000);
       }
