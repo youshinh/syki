@@ -35,6 +35,7 @@ pub type EventSender = Arc<dyn Fn(RpcEvent) + Send + Sync>;
 /// Maps a [`StorageError`] into a stable bracketed tag for frontend save-recovery UI.
 pub(crate) fn classify_storage_error(err: &StorageError) -> &'static str {
     match err {
+        StorageError::EncodingLossy { .. } => "encoding_lossy",
         StorageError::Io(io_err) => {
             // Check OS error codes first because Windows sharing/lock violations
             // (ERROR_SHARING_VIOLATION=32, ERROR_LOCK_VIOLATION=33) and disk-full
@@ -954,12 +955,14 @@ impl CoreState {
             Err(e) => {
                 let msg = format_save_error_for_path(err_prefix, &e, path);
                 if coded_err {
-                    let raw_msg = format!("{err_prefix}: {e}");
-                    rpc_err_coded(
-                        req_id,
-                        classify_file_io_error(&raw_msg, "FILE_SAVE_FAILED"),
-                        msg,
-                    )
+                    let code = match &e {
+                        StorageError::EncodingLossy { .. } => "FILE_ENCODING_LOSSY",
+                        _ => {
+                            let raw_msg = format!("{err_prefix}: {e}");
+                            classify_file_io_error(&raw_msg, "FILE_SAVE_FAILED")
+                        }
+                    };
+                    rpc_err_coded(req_id, code, msg)
                 } else {
                     RpcResponse::err(req_id, msg)
                 }
@@ -5927,6 +5930,12 @@ mod tests {
         assert_eq!(classify_storage_error(&generic), "io");
         let watch = StorageError::Watch("watcher failed".to_string());
         assert_eq!(classify_storage_error(&watch), "io");
+        let lossy = StorageError::EncodingLossy {
+            encoding: "Shift_JIS".to_string(),
+        };
+        assert_eq!(classify_storage_error(&lossy), "encoding_lossy");
+        assert!(format_save_error("saveFile failed", &lossy)
+            .starts_with("[encoding_lossy] saveFile failed:"));
     }
 
     #[test]
@@ -6818,15 +6827,27 @@ mod tests {
             0
         );
 
-        // 2. Lossy Shift_JIS write (emoji unmappable in Shift_JIS) must evict stale cache entry
-        // so checkFilesDiskSig reads the actual disk bytes rather than returning a stale/mismatched sig.
+        // 2. Lossy Shift_JIS write (emoji unmappable in Shift_JIS) must be refused with
+        // [encoding_lossy] and FILE_ENCODING_LOSSY without touching disk or disk_sig_cache.
+        let bytes_before_lossy = std::fs::read(&note_path).expect("read prior sjis bytes");
         let sjis_lossy = "日本語 😀 テスト";
         let res3 = state.dispatch(&req(
             "saveFileChecked",
             json!([&path_str, sjis_lossy, "Shift_JIS", &sig2]),
         ));
-        assert!(res3.ok);
-        assert_eq!(res3.result.unwrap()["success"], json!(true));
+        assert!(!res3.ok, "lossy Shift_JIS save must be rejected");
+        let err_msg = res3.error.as_deref().unwrap_or("");
+        assert!(
+            err_msg.starts_with("[encoding_lossy] saveFileChecked write failed:"),
+            "expected [encoding_lossy] tag, got: {err_msg}"
+        );
+        let detail = res3.result.expect("coded error detail must be present");
+        assert_eq!(detail["code"], json!("FILE_ENCODING_LOSSY"));
+        assert_eq!(
+            std::fs::read(&note_path).expect("read after rejected lossy save"),
+            bytes_before_lossy,
+            "rejected lossy Shift_JIS save must leave prior file bytes intact"
+        );
         assert_eq!(
             state
                 .disk_sig_reads
@@ -6836,22 +6857,57 @@ mod tests {
 
         let check2 = state.dispatch(&req("checkFilesDiskSig", json!([[&path_str]])));
         assert!(check2.ok);
-        let disk_sig_after_lossy = check2.result.unwrap()[0]["sig"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        assert_ne!(
-            disk_sig_after_lossy,
-            cyrb53_utf16_sig(sjis_lossy),
-            "on-disk Shift_JIS bytes replaced unmappable emoji, so disk sig must differ from input"
+        assert_eq!(
+            check2.result.unwrap()[0]["sig"],
+            json!(&sig2),
+            "checkFilesDiskSig must still match prior signature after refused lossy write"
         );
         assert_eq!(
             state
                 .disk_sig_reads
                 .load(std::sync::atomic::Ordering::Relaxed),
-            1,
-            "lossy Shift_JIS write must evict cache so next check reads from disk"
+            0,
+            "refused lossy write must leave valid disk_sig_cache entry intact"
         );
+
+        // 3. Upgrading to UTF-8 succeeds losslessly and keeps disk_sig_cache in sync.
+        let res4 = state.dispatch(&req(
+            "saveFileChecked",
+            json!([&path_str, sjis_lossy, "UTF-8", &sig2]),
+        ));
+        assert!(res4.ok, "UTF-8 upgrade save must succeed: {:?}", res4.error);
+        let sig4 = res4.result.unwrap()["sig"].as_str().unwrap().to_string();
+        assert_eq!(sig4, cyrb53_utf16_sig(sjis_lossy));
+
+        let check3 = state.dispatch(&req("checkFilesDiskSig", json!([[&path_str]])));
+        assert!(check3.ok);
+        assert_eq!(check3.result.unwrap()[0]["sig"], json!(&sig4));
+        assert_eq!(
+            state
+                .disk_sig_reads
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+
+        // 4. UTF-16LE and UTF-16BE saves preserve BOM/encoding and match checkFilesDiskSig.
+        for (enc, bom) in [
+            ("UTF-16LE", [0xFFu8, 0xFEu8]),
+            ("UTF-16BE", [0xFEu8, 0xFFu8]),
+        ] {
+            let u16_path = root.join(format!("{enc}.md"));
+            let u16_str = u16_path.to_string_lossy().to_string();
+            let body = "UTF-16 保存テスト 😀\r\n2行目";
+            let saved = state.dispatch(&req("saveFileChecked", json!([&u16_str, body, enc, ""])));
+            assert!(saved.ok, "{enc} save failed: {:?}", saved.error);
+            let saved_sig = saved.result.unwrap()["sig"].as_str().unwrap().to_string();
+            assert_eq!(saved_sig, cyrb53_utf16_sig(body));
+            let raw = std::fs::read(&u16_path).expect("read saved utf16");
+            assert!(raw.starts_with(&bom), "{enc} file must preserve BOM");
+
+            let chk = state.dispatch(&req("checkFilesDiskSig", json!([[&u16_str]])));
+            assert!(chk.ok);
+            assert_eq!(chk.result.unwrap()[0]["sig"], json!(&saved_sig));
+        }
 
         let _ = std::fs::remove_dir_all(root);
     }

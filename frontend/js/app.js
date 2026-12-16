@@ -9154,9 +9154,13 @@
   // Maps a tab's failed save error to a clear recovery message in the active UI language.
   function saveFailureMessage(tab) {
     const title = (tab && tab.title) || t('untitled');
+    const encoding = (tab && tab.encoding) || 'UTF-8';
     const info = window.DiskSync && typeof window.DiskSync.classifySaveError === 'function'
       ? window.DiskSync.classifySaveError(tab && tab.saveError)
       : { kind: 'io' };
+    if (info.kind === 'encoding_lossy') {
+      return t('saveFailureMessageEncodingLossy', { title, encoding });
+    }
     const keyByKind = {
       permission_denied: 'saveFailureMessagePermission',
       locked: 'saveFailureMessageLocked',
@@ -9167,8 +9171,14 @@
     return t(keyByKind[info.kind] || 'saveFailureMessageIo', { title });
   }
 
-  // Recovery dialog for a failed save: 'saveas', 'retry', 'cancel', or 'busy' (when #confirm-modal is already open).
+  // Recovery dialog for a failed save: 'save_utf8' (for encoding_lossy), 'saveas', 'retry', 'cancel', or 'busy' (when #confirm-modal is already open).
   async function confirmSaveFailure(tab) {
+    const info = window.DiskSync && typeof window.DiskSync.classifySaveError === 'function'
+      ? window.DiskSync.classifySaveError(tab && tab.saveError)
+      : { kind: 'io' };
+    const isEncodingLossy = info.kind === 'encoding_lossy';
+    const primaryAction = isEncodingLossy ? 'save_utf8' : 'saveas';
+    const secondaryAction = isEncodingLossy ? 'saveas' : 'retry';
     return openConfirmModal({
       busyResult: 'busy',
       missingDomResult: 'cancel',
@@ -9176,12 +9186,12 @@
       setup(els) {
         els.message.textContent = saveFailureMessage(tab);
         if (els.save) {
-          els.save.textContent = t('saveFailureSaveAs');
+          els.save.textContent = isEncodingLossy ? t('saveFailureSaveUtf8') : t('saveFailureSaveAs');
           els.save.classList.remove('hidden');
           els.save.style.display = '';
         }
         if (els.dontSave) {
-          els.dontSave.textContent = t('saveFailureRetry');
+          els.dontSave.textContent = isEncodingLossy ? t('saveFailureSaveAs') : t('saveFailureRetry');
           els.dontSave.classList.remove('hidden');
           els.dontSave.style.display = '';
         }
@@ -9197,8 +9207,8 @@
         els.modal.classList.add('confirm-save-failure');
       },
       buttons(els, cleanup) {
-        if (els.save) els.save.onclick = () => cleanup('saveas');
-        if (els.dontSave) els.dontSave.onclick = () => cleanup('retry');
+        if (els.save) els.save.onclick = () => cleanup(primaryAction);
+        if (els.dontSave) els.dontSave.onclick = () => cleanup(secondaryAction);
       },
       onKeyDown(e, els, cleanup) {
         if (e.ctrlKey || e.altKey || e.metaKey || e.key !== 'Enter') return;
@@ -9206,9 +9216,9 @@
         e.stopPropagation();
         if (e.repeat) return;
         const focused = document.activeElement;
-        if (focused === els.dontSave) cleanup('retry');
+        if (focused === els.dontSave) cleanup(secondaryAction);
         else if (focused === els.cancel || focused === els.close) cleanup('cancel');
-        else cleanup('saveas');
+        else cleanup(primaryAction);
       },
       onCleanup(els) {
         els.modal.classList.remove('confirm-save-failure');
@@ -9232,7 +9242,12 @@
         return;
       }
       const choice = await confirmSaveFailure(failedTab);
-      if (choice === 'saveas') {
+      if (choice === 'save_utf8') {
+        const prevEncoding = failedTab.encoding;
+        failedTab.encoding = 'UTF-8';
+        const ok = await saveTab(failedTab, false);
+        if (!ok) failedTab.encoding = prevEncoding;
+      } else if (choice === 'saveas') {
         await saveTab(failedTab, true);
       } else if (choice === 'retry') {
         await saveTab(failedTab, false);
@@ -9342,8 +9357,16 @@
         // note gets a bare name, and the app starts the dialog in its default folder (saveDialogTarget in app_files.go) instead of in
         // the folder of whatever was opened or saved last.
         const startAt = tab.path || joinDefaultNoteDir(suggestedName);
-        const res = await withNativeDialog(() => window.backend.saveFileAs(asBody, tab.encoding, startAt));
+        const upgradeSaveAsEncoding = Boolean(
+          tab.saveFailed &&
+          window.DiskSync &&
+          typeof window.DiskSync.classifySaveError === 'function' &&
+          window.DiskSync.classifySaveError(tab.saveError).kind === 'encoding_lossy'
+        );
+        const saveAsEncoding = upgradeSaveAsEncoding ? 'UTF-8' : tab.encoding;
+        const res = await withNativeDialog(() => window.backend.saveFileAs(asBody, saveAsEncoding, startAt));
         if (res && res.path) {
+          if (upgradeSaveAsEncoding) tab.encoding = 'UTF-8';
           // Another tab may show this very file (Save As over an open note): it is out of date now and must not own the path too.
           const displaced = releasePathFromOtherTabs(tab, res.path);
           tab.path = res.path;
@@ -9406,6 +9429,13 @@
         return false;
       }
       const choice = await confirmSaveFailure(tab);
+      if (choice === 'save_utf8') {
+        const prevEncoding = tab.encoding;
+        tab.encoding = 'UTF-8';
+        const ok = await saveTabNow(tab, false, opts);
+        if (!ok) tab.encoding = prevEncoding;
+        return ok;
+      }
       if (choice === 'saveas') return saveTabNow(tab, true, opts);
       if (choice === 'retry') return saveTabNow(tab, false, opts);
       if (choice === 'busy') {
