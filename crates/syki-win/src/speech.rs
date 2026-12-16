@@ -989,7 +989,15 @@ pub fn install_speech_part_async(
         let resp = match agent.get(&part.url).call() {
             Ok(r) => r,
             Err(e) => {
-                emit("error", 0, 0, &format!("ダウンロード失敗: {e}"));
+                emit(
+                    "error",
+                    0,
+                    0,
+                    &format!(
+                        "ダウンロード失敗: {}",
+                        crate::llm::redact_url_secrets(&e.to_string())
+                    ),
+                );
                 return;
             }
         };
@@ -1879,31 +1887,11 @@ fn read_fallback_gemini_key(data_dir: &Path, target_base: &str) -> String {
     read_fallback_gemini_key_with_env(data_dir, target_base, env_key.as_deref())
 }
 
-fn redact_url_secrets(msg: &str) -> String {
-    let mut out = msg.to_string();
-    for marker in ["?key=", "&key="] {
-        let mut search_from = 0usize;
-        while let Some(rel_pos) = out[search_from..].find(marker) {
-            let pos = search_from + rel_pos;
-            let val_start = pos + marker.len();
-            let val_end = out[val_start..]
-                .find(|c: char| {
-                    matches!(
-                        c,
-                        '&' | ':' | ' ' | '"' | '\'' | '\r' | '\n' | '\t' | '#' | ')' | ']' | '>'
-                    )
-                })
-                .map(|i| val_start + i)
-                .unwrap_or(out.len());
-            out.replace_range(val_start..val_end, "[REDACTED]");
-            search_from = val_start + "[REDACTED]".len();
-        }
-    }
-    out
-}
-
 fn format_gemini_transport_error(transport_msg: &str) -> String {
-    format!("Gemini接続エラー: {}", redact_url_secrets(transport_msg))
+    format!(
+        "Gemini接続エラー: {}",
+        crate::llm::redact_url_secrets(transport_msg)
+    )
 }
 
 fn build_generate_content_url(base: &str, model: &str) -> String {
@@ -1932,14 +1920,17 @@ fn post_gemini_json(
         }
         match req.send_string(&payload) {
             Ok(resp) => {
-                let text = resp
-                    .into_string()
-                    .map_err(|e| format!("Gemini応答読込エラー: {e}"))?;
+                let text = resp.into_string().map_err(|e| {
+                    format!(
+                        "Gemini応答読込エラー: {}",
+                        crate::llm::redact_url_secrets(&e.to_string())
+                    )
+                })?;
                 return serde_json::from_str(&text)
                     .map_err(|e| format!("Gemini応答解析エラー: {e}"));
             }
             Err(ureq::Error::Status(code, r)) => {
-                let msg = redact_url_secrets(&r.into_string().unwrap_or_default());
+                let msg = crate::llm::redact_url_secrets(&r.into_string().unwrap_or_default());
                 last_err = format!("Gemini APIエラー ({code}): {msg}");
                 if (code == 429 || code == 503 || code == 504) && attempt == 0 {
                     std::thread::sleep(std::time::Duration::from_secs(2));
@@ -3231,45 +3222,247 @@ mod tests {
     #[test]
     fn redact_url_secrets_and_transport_error_redact_all_query_keys() {
         assert_eq!(
-            redact_url_secrets("https://example.com/v1?key=secret123&mode=fast"),
+            crate::llm::redact_url_secrets("https://example.com/v1?key=secret123&mode=fast"),
             "https://example.com/v1?key=[REDACTED]&mode=fast"
         );
         assert_eq!(
-            redact_url_secrets("https://example.com/v1?mode=fast&key=secret456: failed"),
+            crate::llm::redact_url_secrets(
+                "https://example.com/v1?mode=fast&key=secret456: failed"
+            ),
             "https://example.com/v1?mode=fast&key=[REDACTED]: failed"
         );
         assert_eq!(
-            redact_url_secrets("https://a.test?key=first1&foo=1 https://b.test?key=second2"),
+            crate::llm::redact_url_secrets(
+                "https://a.test?key=first1&foo=1 https://b.test?key=second2"
+            ),
             "https://a.test?key=[REDACTED]&foo=1 https://b.test?key=[REDACTED]"
         );
         assert_eq!(
-            redact_url_secrets("https://a.test?x=1&key=first1&y=2&key=second2"),
+            crate::llm::redact_url_secrets("https://a.test?x=1&key=first1&y=2&key=second2"),
             "https://a.test?x=1&key=[REDACTED]&y=2&key=[REDACTED]"
         );
         assert_eq!(
-            redact_url_secrets("https://example.com/v1?mode=fast"),
+            crate::llm::redact_url_secrets("https://example.com/v1?mode=fast"),
             "https://example.com/v1?mode=fast"
+        );
+        // URL userinfo, case-insensitive secret query params, empty values, trailing punctuation,
+        // and multi-byte UTF-8 prefixes.
+        assert_eq!(
+            crate::llm::redact_url_secrets(
+                "ダウンロード失敗: (https://user:pass@proxy.example/v1?KEY=u1&api_key=k2&token=t3&secret=s4&auth=a5&password=p6&mode=fast)"
+            ),
+            "ダウンロード失敗: (https://[REDACTED]@proxy.example/v1?KEY=[REDACTED]&api_key=[REDACTED]&token=[REDACTED]&secret=[REDACTED]&auth=[REDACTED]&password=[REDACTED]&mode=fast)"
+        );
+        assert_eq!(
+            crate::llm::redact_url_secrets(
+                "[http://alice:pw@127.0.0.1:8080/m?token=&api_key=k9] <https://host/p?secret=s0>"
+            ),
+            "[http://[REDACTED]@127.0.0.1:8080/m?token=[REDACTED]&api_key=[REDACTED]] <https://host/p?secret=[REDACTED]>"
         );
 
         let formatted = format_gemini_transport_error(
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=AIzaSecret1&alt=json&key=AIzaSecret2: Connection Failed",
+            "https://user:pass@generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=AIzaSecret1&alt=json&KEY=AIzaSecret2&api_key=ApiSecret3&token=TokSecret4: Connection Failed",
         );
         assert!(
             formatted.starts_with("Gemini接続エラー: "),
             "got: {formatted}"
         );
+        for leaked in [
+            "user:pass",
+            "AIzaSecret1",
+            "AIzaSecret2",
+            "ApiSecret3",
+            "TokSecret4",
+        ] {
+            assert!(!formatted.contains(leaked), "leaked {leaked}: {formatted}");
+        }
         assert!(
-            !formatted.contains("AIzaSecret1"),
-            "leaked key 1: {formatted}"
-        );
-        assert!(
-            !formatted.contains("AIzaSecret2"),
-            "leaked key 2: {formatted}"
-        );
-        assert!(
-            formatted.contains("?key=[REDACTED]&alt=json&key=[REDACTED]: Connection Failed"),
+            formatted.contains(
+                "https://[REDACTED]@generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=[REDACTED]&alt=json&KEY=[REDACTED]&api_key=[REDACTED]&token=[REDACTED]: Connection Failed"
+            ),
             "unexpected format: {formatted}"
         );
+    }
+
+    #[test]
+    fn transcribe_audio_async_and_install_speech_part_async_redact_url_secrets() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let data_dir = std::env::temp_dir().join(format!("syki_speech_redact_e2e_{nanos}"));
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        // 1) HTTP 400 body from local loopback server echoing URL secrets -> transcribe_audio_async
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local_addr");
+        let server_handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                .ok();
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 1024];
+            while let Ok(n) = stream.read(&mut tmp) {
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                if crate::test_http::complete_http_request_len(&buf).is_some() {
+                    break;
+                }
+            }
+            let body = "upstream error for https://user:INERT_PASS_HTTP@proxy.example/v1?api_key=INERT_APIKEY_HTTP&KEY=INERT_UPPER_HTTP&token=INERT_TOKEN_HTTP&secret=INERT_SECRET_HTTP&auth=INERT_AUTH_HTTP&password=INERT_PASSWORD_HTTP";
+            let resp = format!(
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(200)));
+            let _ = stream.read(&mut tmp);
+        });
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sender: EventSender = std::sync::Arc::new(move |evt| {
+            let _ = tx.send(evt);
+        });
+        let cfg_http = json!({
+            "engine": "gemini-cloud",
+            "baseUrl": format!("http://{addr}"),
+            "model": "gemini-2.5-flash",
+            "apiStyle": "generateContent",
+            "noCache": true,
+            "timeout": 5
+        });
+        transcribe_audio_async(
+            data_dir.clone(),
+            "req-redact-http".to_string(),
+            STANDARD.encode(b"dummy-audio-bytes"),
+            "audio/webm".to_string(),
+            cfg_http.to_string(),
+            Some(sender),
+        );
+        let evt_http = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("receive voice:result for HTTP 400");
+        server_handle.join().expect("server thread");
+        assert_eq!(evt_http.topic, "voice:result");
+        let err_http = evt_http.payload["error"].as_str().unwrap_or("");
+        assert!(
+            err_http.contains("400"),
+            "expected HTTP 400 in error: {err_http}"
+        );
+        for marker in [
+            "INERT_PASS_HTTP",
+            "INERT_APIKEY_HTTP",
+            "INERT_UPPER_HTTP",
+            "INERT_TOKEN_HTTP",
+            "INERT_SECRET_HTTP",
+            "INERT_AUTH_HTTP",
+            "INERT_PASSWORD_HTTP",
+        ] {
+            assert!(
+                !err_http.contains(marker),
+                "HTTP 400 error leaked {marker}: {err_http}"
+            );
+        }
+
+        // 2) Transport error on closed local port -> transcribe_audio_async
+        let closed_listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let closed_port = closed_listener.local_addr().unwrap().port();
+        drop(closed_listener);
+
+        let (tx2, rx2) = std::sync::mpsc::channel();
+        let sender2: EventSender = std::sync::Arc::new(move |evt| {
+            let _ = tx2.send(evt);
+        });
+        let cfg_trans = json!({
+            "engine": "gemini-cloud",
+            "baseUrl": format!("http://user:INERT_PASS_TRANS@127.0.0.1:{closed_port}"),
+            "model": "gemini-2.5-flash",
+            "apiStyle": "generateContent",
+            "noCache": true,
+            "timeout": 5
+        });
+        transcribe_audio_async(
+            data_dir.clone(),
+            "req-redact-trans".to_string(),
+            STANDARD.encode(b"dummy-audio-bytes"),
+            "audio/webm".to_string(),
+            cfg_trans.to_string(),
+            Some(sender2),
+        );
+        let evt_trans = rx2
+            .recv_timeout(std::time::Duration::from_secs(15))
+            .expect("receive voice:result for transport error");
+        assert_eq!(evt_trans.topic, "voice:result");
+        let err_trans = evt_trans.payload["error"].as_str().unwrap_or("");
+        assert!(
+            !err_trans.is_empty(),
+            "expected non-empty transport error message"
+        );
+        assert!(
+            !err_trans.contains("INERT_PASS_TRANS"),
+            "transport error leaked INERT_PASS_TRANS: {err_trans}"
+        );
+
+        // 3) Transport error on closed local port -> install_speech_part_async
+        let closed_dl_listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let closed_dl_port = closed_dl_listener.local_addr().unwrap().port();
+        drop(closed_dl_listener);
+
+        let (tx3, rx3) = std::sync::mpsc::channel();
+        let sender3: EventSender = std::sync::Arc::new(move |evt| {
+            let _ = tx3.send(evt);
+        });
+        let cfg_dl = json!({
+            "whisper": {
+                "model": "custom-url",
+                "customUrl": format!(
+                    "https://user:INERT_PASS_DL@127.0.0.1:{closed_dl_port}/model.bin?key=INERT_KEY_DL&KEY=INERT_UPPER_DL&api_key=INERT_APIKEY_DL&token=INERT_TOKEN_DL&secret=INERT_SECRET_DL&auth=INERT_AUTH_DL&password=INERT_PASSWORD_DL"
+                ),
+                "customSha256": "a".repeat(64)
+            }
+        });
+        install_speech_part_async(
+            data_dir.clone(),
+            "req-redact-dl".to_string(),
+            "model".to_string(),
+            cfg_dl.to_string(),
+            Some(sender3),
+        );
+        let evt_dl = rx3
+            .recv_timeout(std::time::Duration::from_secs(15))
+            .expect("receive speech:install error event");
+        assert_eq!(evt_dl.topic, "speech:install");
+        assert_eq!(evt_dl.payload["state"], "error");
+        let msg_dl = evt_dl.payload["message"].as_str().unwrap_or("");
+        assert!(
+            msg_dl.contains("ダウンロード失敗:"),
+            "expected download failure prefix: {msg_dl}"
+        );
+        for marker in [
+            "INERT_PASS_DL",
+            "INERT_KEY_DL",
+            "INERT_UPPER_DL",
+            "INERT_APIKEY_DL",
+            "INERT_TOKEN_DL",
+            "INERT_SECRET_DL",
+            "INERT_AUTH_DL",
+            "INERT_PASSWORD_DL",
+        ] {
+            assert!(
+                !msg_dl.contains(marker),
+                "install_speech_part_async leaked {marker}: {msg_dl}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&data_dir);
     }
 
     #[test]
