@@ -66,12 +66,13 @@ const PRUNED_CSS_KEYFRAMES = [
   'slotFadeIn',
 ];
 
-function walkFiles(dir, extFilter) {
+function walkFiles(dir, extFilter, skipDirs = null) {
   const out = [];
   if (!fs.existsSync(dir)) return out;
   for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (ent.isDirectory() && skipDirs && skipDirs.has(ent.name)) continue;
     const p = path.join(dir, ent.name);
-    if (ent.isDirectory()) out.push(...walkFiles(p, extFilter));
+    if (ent.isDirectory()) out.push(...walkFiles(p, extFilter, skipDirs));
     else if (!extFilter || extFilter(ent.name)) out.push(p);
   }
   return out;
@@ -254,6 +255,50 @@ export function checkPluginJsSyntax(repoRoot) {
     status: bad.length === 0 ? 'pass' : 'fail',
     detail: bad.length === 0
       ? `${files.length} bundled plugin JS file(s) pass node --check`
+      : `syntax errors: ${bad.join('; ')}`,
+  };
+}
+
+const SCRIPT_SYNTAX_DIRS = ['tools', 'tests', 'evals'];
+const SCRIPT_SYNTAX_SKIP_DIRS = new Set(['node_modules', 'target', '.git']);
+
+export function checkScriptsJsSyntax(repoRoot) {
+  const missingDirs = SCRIPT_SYNTAX_DIRS.filter((dir) => !fs.existsSync(path.join(repoRoot, dir)));
+  if (missingDirs.length > 0) {
+    return {
+      ok: false,
+      status: 'fail',
+      detail: `missing script director${missingDirs.length === 1 ? 'y' : 'ies'}: ${missingDirs.join(', ')}`,
+    };
+  }
+  const files = SCRIPT_SYNTAX_DIRS
+    .flatMap((dir) => walkFiles(
+      path.join(repoRoot, dir),
+      (n) => n.endsWith('.js') || n.endsWith('.mjs'),
+      SCRIPT_SYNTAX_SKIP_DIRS,
+    ))
+    .sort();
+  if (files.length === 0) {
+    return {
+      ok: false,
+      status: 'fail',
+      detail: 'no .js/.mjs files found under tools/, tests/, evals/',
+    };
+  }
+  const bad = [];
+  for (const filePath of files) {
+    const res = spawnSync(process.execPath, ['--check', filePath], { encoding: 'utf8' });
+    if (res.status !== 0) {
+      const rel = path.relative(repoRoot, filePath).replace(/\\/g, '/');
+      const firstLine = (res.stderr || res.error?.message || '').trim().split(/\r?\n/)[0];
+      bad.push(`${rel}: ${firstLine}`);
+    }
+  }
+  return {
+    ok: bad.length === 0,
+    status: bad.length === 0 ? 'pass' : 'fail',
+    detail: bad.length === 0
+      ? `${files.length} script JS/MJS file(s) under tools/, tests/, evals/ pass node --check`
       : `syntax errors: ${bad.join('; ')}`,
   };
 }
@@ -648,6 +693,7 @@ export function runStaticChecks(repoRoot = DEFAULT_ROOT) {
     'frontend.html_div_balance': checkHtmlDivBalance(repoRoot),
     'frontend.js_syntax': checkJsSyntax(repoRoot),
     'plugins.js_syntax': checkPluginJsSyntax(repoRoot),
+    'scripts.js_syntax': checkScriptsJsSyntax(repoRoot),
     'frontend.i18n_contract': checkI18nContract(repoRoot),
     'seam.backend_proxy_present': checkBackendProxyPresent(repoRoot),
     'fixtures.v1_valid': checkFixturesValid(repoRoot),
