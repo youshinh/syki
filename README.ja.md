@@ -10,13 +10,12 @@
 Windows 向けの超軽量・即起動 Markdown スクラッチパッド。 &nbsp;[English](README.md)
 
 <p align="center">
-  <img src="img/poster_icon.gif?v=3" width="440" alt="syki">
-  <img src="img/poster_spec.svg" width="440" alt="syki primitives">
+  <img src="img/poster_icon.gif?v=3" width="525" alt="syki">&nbsp;<img src="img/poster_spec.svg" width="305" alt="syki primitives">
 </p>
 
 <p align="center">
   <a href="https://youtu.be/Oflt-sd5Lps">
-    <img src="img/video_thumb_ja.png" width="720" alt="syki 紹介動画を見る">
+    <img src="img/video_thumb_ja.png" width="836" alt="syki 紹介動画を見る">
   </a>
 </p>
 

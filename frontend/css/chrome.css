@@ -441,11 +441,13 @@ body.zen-mode #secondary-pane-header:not(:focus-within):not([data-pin]) {
 
   /* The status bar's buttons are pills (a fill); forced colours draw the pill's outline, and the highlight colour under the pointer. The
      red dot of a recording is a fill as well. */
-  .clickable-badge::before {
+  #status-bar .clickable-badge::before,
+  #status-bar .ambient-pill {
     border: 1px solid ButtonText;
   }
 
-  .clickable-badge:hover::before {
+  #status-bar .clickable-badge:hover::before,
+  #status-bar .ambient-pill:hover {
     border-color: Highlight;
   }
 
@@ -668,8 +670,12 @@ body[data-view="side"] #secondary-pane.pane-focused::before {
   font-weight: 400;
 }
 
-#status-bar .clickable-badge:not(#stat-high-contrast):not(.status-autosave-failed):not(.status-autosave-conflict)::before {
-  border-color: var(--border-statusbar-badge);
+#status-bar :where(.clickable-badge:not(#stat-high-contrast):not(.status-autosave-failed):not(.status-autosave-conflict))::before {
+  border-color: transparent;
+}
+
+#status-bar :where(.ambient-pill:not(:hover)) {
+  border-color: transparent;
 }
 
 #status-bar .clickable-badge:not(.status-ai-unset):not(.status-ai-error):not(.status-autosave-failed):not(.status-autosave-conflict):hover,
@@ -754,7 +760,8 @@ body.high-contrast #status-bar .clickable-badge:not(.status-ai-unset):not(.statu
   opacity: 1;
 }
 
-body.high-contrast #status-bar .clickable-badge::before {
+body.high-contrast #status-bar .clickable-badge::before,
+body.high-contrast #status-bar .ambient-pill {
   border: 1px solid var(--text-on-statusbar);
 }
 
@@ -824,7 +831,8 @@ body.high-contrast .btn-primary:hover {
     opacity: 1;
   }
 
-  #status-bar .clickable-badge::before {
+  #status-bar .clickable-badge::before,
+  #status-bar .ambient-pill {
     border: 1px solid var(--text-on-statusbar);
   }
 
