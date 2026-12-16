@@ -455,15 +455,17 @@ pub fn install_lite_async(
     hf_token: String,
     req_id: String,
     sender: Option<EventSender>,
+    task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
 ) {
     let models_dir = data_dir.join("models");
-    model_installer::spawn_install(
+    model_installer::spawn_install_with_guard(
         &INSTALL_STATE,
         "lite:install",
         "既にダウンロードが進行中です",
         req_id,
         sender,
         models_dir,
+        task_guard,
         move |ctx| {
             // 1. Ensure llama-server.exe exists (verified against pinned LLAMA_RUNTIME_SHA256)
             if resolve_lite_runtime_path(Some(&data_dir)).is_none()

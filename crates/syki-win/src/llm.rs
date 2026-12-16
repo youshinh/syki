@@ -991,8 +991,10 @@ pub fn autocomplete_async(
     config_json: String,
     data_dir: PathBuf,
     sender: Option<EventSender>,
+    task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
 ) {
     std::thread::spawn(move || {
+        let _task_guard = task_guard;
         let mut cfg = LlmConfig::from_json_str(&config_json);
         let tail: String = prefix
             .chars()
@@ -1047,8 +1049,10 @@ pub fn query_vision_async(
     mime_type: String,
     config_json: String,
     sender: Option<EventSender>,
+    task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
 ) {
     std::thread::spawn(move || {
+        let _task_guard = task_guard;
         let cfg = LlmConfig::from_json_str(&config_json);
         let (result, error) = match query_vision_sync(&prompt, &base64_data, &mime_type, &cfg) {
             Ok(text) => (text, String::new()),
@@ -1110,6 +1114,7 @@ fn save_generated_image_markdown(
     Ok(format!("![Generated Image]({safe})"))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn generate_image_async(
     req_id: String,
     prompt: String,
@@ -1118,8 +1123,10 @@ pub fn generate_image_async(
     data_dir: PathBuf,
     allowed_roots: Vec<PathBuf>,
     sender: Option<EventSender>,
+    task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
 ) {
     std::thread::spawn(move || {
+        let _task_guard = task_guard;
         let cfg = LlmConfig::from_json_str(&config_json);
         let raw_cfg: Value = serde_json::from_str(&config_json).unwrap_or_else(|_| json!({}));
         let base = cfg.resolved_base_url();
@@ -1258,8 +1265,10 @@ pub fn process_dropped_media_async(
     base64_data: String,
     vision_config_json: String,
     sender: Option<EventSender>,
+    task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
 ) {
     std::thread::spawn(move || {
+        let _task_guard = task_guard;
         let cfg = LlmConfig::from_json_str(&vision_config_json);
         let (text, error) = if mime_type.starts_with("image/") || mime_type.is_empty() {
             match query_vision_sync(
@@ -1355,8 +1364,10 @@ pub fn generate_cli_command_async(
     context_meta_json: String,
     policy: Arc<Mutex<PolicyDecisionEngine>>,
     sender: Option<EventSender>,
+    task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
 ) {
     std::thread::spawn(move || {
+        let _task_guard = task_guard;
         let cfg = LlmConfig::from_json_str(&config_json);
         let prompt = format!(
             "Return ONLY a single-line CLI filter command for Windows (prefer a direct executable without cmd.exe shell wrappers; no markdown, no explanation).\nContext: {context_meta_json}\nRequest: {prompt_text}"
@@ -2071,9 +2082,11 @@ pub fn query_llm_async_cancellable_with_data_dir(
     cancel_registry: Option<Arc<LlmCancelRegistry>>,
     data_dir: Option<std::path::PathBuf>,
     sender: Option<EventSender>,
+    task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
 ) {
     let cancel_flag = cancel_registry.as_ref().map(|r| r.register(&req_id));
     std::thread::spawn(move || {
+        let _task_guard = task_guard;
         let _guard = CancelGuard {
             registry: cancel_registry,
             req_id: req_id.clone(),
@@ -2135,8 +2148,38 @@ pub fn query_decision_async_with_data_dir(
     sender: Option<EventSender>,
     data_dir: Option<PathBuf>,
 ) {
+    query_decision_async_with_data_dir_and_guard(
+        req_id,
+        prompt,
+        choices,
+        fallback,
+        config_json,
+        default_config_json,
+        cancel_registry,
+        sender,
+        data_dir,
+        None,
+    );
+}
+
+/// Same as [`query_decision_async_with_data_dir`], moving an optional RAII [`TaskGuardToken`]
+/// into the worker thread to suppress idle detach while the query is in flight.
+#[allow(clippy::too_many_arguments)]
+pub fn query_decision_async_with_data_dir_and_guard(
+    req_id: String,
+    prompt: String,
+    choices: Vec<DecisionChoice>,
+    fallback: String,
+    config_json: String,
+    default_config_json: String,
+    cancel_registry: Option<Arc<LlmCancelRegistry>>,
+    sender: Option<EventSender>,
+    data_dir: Option<PathBuf>,
+    task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
+) {
     let cancel_flag = cancel_registry.as_ref().map(|r| r.register(&req_id));
     std::thread::spawn(move || {
+        let _task_guard = task_guard;
         let _guard = CancelGuard {
             registry: cancel_registry,
             req_id: req_id.clone(),

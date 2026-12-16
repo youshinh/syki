@@ -99,8 +99,14 @@ fn send_key(vk: u8) {
 }
 
 /// Spawns a background thread to retype `romaji` into the active IME composition and emits `ime:retype`.
-pub fn retype_with_ime_async(req_id: String, romaji: String, sender: Option<EventSender>) {
+pub fn retype_with_ime_async(
+    req_id: String,
+    romaji: String,
+    sender: Option<EventSender>,
+    task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
+) {
     std::thread::spawn(move || {
+        let _task_guard = task_guard;
         let err_msg = match ime_retype_keys(&romaji) {
             None => "only a-z can be retyped".to_string(),
             Some(keys) => {

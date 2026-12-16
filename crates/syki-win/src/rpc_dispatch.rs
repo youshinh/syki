@@ -480,6 +480,7 @@ pub struct CoreState {
     startup_file: Mutex<Option<PathBuf>>,
     event_sender: Mutex<Option<EventSender>>,
     host_handle: Mutex<Option<HostHandle>>,
+    task_guard: Mutex<Option<host_lifecycle::ActiveTaskGuard>>,
     shell_pipe: shell_pipe::ShellPipeManager,
     print_preview: printing::PrintPreviewStore,
     pty_mgr: pty::PtyManager,
@@ -518,6 +519,7 @@ impl CoreState {
             startup_file: Mutex::new(startup_file),
             event_sender: Mutex::new(None),
             host_handle: Mutex::new(None),
+            task_guard: Mutex::new(None),
             shell_pipe: shell_pipe::ShellPipeManager::new(),
             print_preview: printing::PrintPreviewStore::new(),
             pty_mgr: pty::PtyManager::new(),
@@ -1015,7 +1017,8 @@ impl CoreState {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        match self.pty_mgr.start_session_with_size(
+        let task_guard = self.acquire_task_guard();
+        match self.pty_mgr.start_session_with_size_and_guard(
             explicit_id,
             preset,
             dir,
@@ -1023,6 +1026,7 @@ impl CoreState {
             cols,
             rows,
             sender,
+            task_guard,
         ) {
             Ok(info) => RpcResponse::ok(req_id, json!(info.to_string())),
             Err(e) => RpcResponse::err(req_id, e),
@@ -1039,7 +1043,17 @@ impl CoreState {
 
     pub fn set_host_handle(&self, handle: HostHandle) {
         self.set_event_sender(handle.event_sender.clone());
+        *self.task_guard.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(handle.task_guard.clone());
         *self.host_handle.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+    }
+
+    fn acquire_task_guard(&self) -> Option<host_lifecycle::TaskGuardToken> {
+        self.task_guard
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(host_lifecycle::ActiveTaskGuard::acquire)
     }
 
     pub fn dispatch(&self, req: &RpcRequest) -> RpcResponse {
@@ -1847,7 +1861,7 @@ impl CoreState {
                     .lock()
                     .expect("event_sender mutex")
                     .clone();
-                ime::retype_with_ime_async(req_id, romaji, sender);
+                ime::retype_with_ime_async(req_id, romaji, sender, self.acquire_task_guard());
                 RpcResponse::ok(&req.id, json!(true))
             }
 
@@ -1885,8 +1899,13 @@ impl CoreState {
                             .lock()
                             .expect("event_sender mutex")
                             .clone();
-                        self.shell_pipe
-                            .run_parsed_async(req_id, parsed, input, sender);
+                        self.shell_pipe.run_parsed_async_with_guard(
+                            req_id,
+                            parsed,
+                            input,
+                            sender,
+                            self.acquire_task_guard(),
+                        );
                         RpcResponse::ok(&req.id, json!({ "allowed": true, "decision": decision }))
                     }
                     Err((decision, err_msg)) => {
@@ -1921,7 +1940,12 @@ impl CoreState {
                     .lock()
                     .expect("event_sender mutex")
                     .clone();
-                crate::pii::install_pii_filter_async(req_id, self.env.data_dir.clone(), sender);
+                crate::pii::install_pii_filter_async(
+                    req_id,
+                    self.env.data_dir.clone(),
+                    sender,
+                    self.acquire_task_guard(),
+                );
                 RpcResponse::ok(&req.id, json!(true))
             }
 
@@ -2464,6 +2488,7 @@ impl CoreState {
                     Some(Arc::clone(&self.llm_cancel)),
                     Some(self.env.data_dir.clone()),
                     sender,
+                    self.acquire_task_guard(),
                 );
                 RpcResponse::ok(&req.id, json!(true))
             }
@@ -2506,7 +2531,7 @@ impl CoreState {
                     .lock()
                     .expect("event_sender mutex")
                     .clone();
-                llm::query_decision_async_with_data_dir(
+                llm::query_decision_async_with_data_dir_and_guard(
                     req_id,
                     combined_prompt,
                     choices,
@@ -2516,6 +2541,7 @@ impl CoreState {
                     Some(Arc::clone(&self.llm_cancel)),
                     sender,
                     Some(self.env.data_dir.clone()),
+                    self.acquire_task_guard(),
                 );
                 RpcResponse::ok(&req.id, json!(true))
             }
@@ -2548,7 +2574,14 @@ impl CoreState {
                     .lock()
                     .expect("event_sender mutex")
                     .clone();
-                run_program_direct_async(req_id, program, args, stdin_data, sender);
+                run_program_direct_async(
+                    req_id,
+                    program,
+                    args,
+                    stdin_data,
+                    sender,
+                    self.acquire_task_guard(),
+                );
                 RpcResponse::ok(&req.id, json!({ "allowed": true, "decision": decision }))
             }
 
@@ -2796,7 +2829,15 @@ impl CoreState {
                     .lock()
                     .expect("event_sender mutex")
                     .clone();
-                llm::autocomplete_async(req_id, prefix, suffix, config_json, data_dir, sender);
+                llm::autocomplete_async(
+                    req_id,
+                    prefix,
+                    suffix,
+                    config_json,
+                    data_dir,
+                    sender,
+                    self.acquire_task_guard(),
+                );
                 RpcResponse::ok(&req.id, json!(true))
             }
 
@@ -2812,7 +2853,12 @@ impl CoreState {
                     .lock()
                     .expect("event_sender mutex")
                     .clone();
-                crate::ghost::install_ghost_async(data_dir, req_id, sender);
+                crate::ghost::install_ghost_async(
+                    data_dir,
+                    req_id,
+                    sender,
+                    self.acquire_task_guard(),
+                );
                 RpcResponse::ok(&req.id, json!(true))
             }
 
@@ -2837,7 +2883,14 @@ impl CoreState {
                     .lock()
                     .expect("event_sender mutex")
                     .clone();
-                crate::lite_sidecar::install_lite_async(data_dir, model, hf_token, req_id, sender);
+                crate::lite_sidecar::install_lite_async(
+                    data_dir,
+                    model,
+                    hf_token,
+                    req_id,
+                    sender,
+                    self.acquire_task_guard(),
+                );
                 RpcResponse::ok(&req.id, json!(true))
             }
 
@@ -2874,7 +2927,12 @@ impl CoreState {
                     .lock()
                     .expect("event_sender mutex")
                     .clone();
-                crate::decision::install_decision_async(data_dir, req_id, sender);
+                crate::decision::install_decision_async(
+                    data_dir,
+                    req_id,
+                    sender,
+                    self.acquire_task_guard(),
+                );
                 RpcResponse::ok(&req.id, json!(true))
             }
 
@@ -2900,7 +2958,15 @@ impl CoreState {
                     .lock()
                     .expect("event_sender mutex")
                     .clone();
-                llm::query_vision_async(req_id, prompt, b64, mime, config_json, sender);
+                llm::query_vision_async(
+                    req_id,
+                    prompt,
+                    b64,
+                    mime,
+                    config_json,
+                    sender,
+                    self.acquire_task_guard(),
+                );
                 RpcResponse::ok(&req.id, json!(true))
             }
 
@@ -2924,6 +2990,7 @@ impl CoreState {
                     data_dir,
                     allowed_roots,
                     sender,
+                    self.acquire_task_guard(),
                 );
                 RpcResponse::ok(&req.id, json!(true))
             }
@@ -2949,10 +3016,17 @@ impl CoreState {
                         mime,
                         voice_cfg,
                         sender,
+                        self.acquire_task_guard(),
                     );
                 } else {
                     llm::process_dropped_media_async(
-                        req_id, file_name, mime, b64, vision_cfg, sender,
+                        req_id,
+                        file_name,
+                        mime,
+                        b64,
+                        vision_cfg,
+                        sender,
+                        self.acquire_task_guard(),
                     );
                 }
                 RpcResponse::ok(&req.id, json!(true))
@@ -3005,6 +3079,7 @@ impl CoreState {
                     ctx_json,
                     Arc::clone(&self.policy),
                     sender,
+                    self.acquire_task_guard(),
                 );
                 RpcResponse::ok(&req.id, json!(true))
             }
@@ -3124,7 +3199,10 @@ impl CoreState {
                 )
             }
             "prefetchSpeechModel" => {
-                speech::prefetch_model_async(self.env.data_dir.clone());
+                speech::prefetch_model_async_with_guard(
+                    self.env.data_dir.clone(),
+                    self.acquire_task_guard(),
+                );
                 RpcResponse::ok(&req.id, json!(true))
             }
             "installSpeechPartAsync" => {
@@ -3137,12 +3215,13 @@ impl CoreState {
                     .lock()
                     .expect("event_sender mutex")
                     .clone();
-                speech::install_speech_part_async(
+                speech::install_speech_part_async_with_guard(
                     self.env.data_dir.clone(),
                     req_id,
                     part,
                     voice_cfg,
                     sender,
+                    self.acquire_task_guard(),
                 );
                 RpcResponse::ok(&req.id, json!(true))
             }
@@ -3196,13 +3275,14 @@ impl CoreState {
                     .lock()
                     .expect("event_sender mutex")
                     .clone();
-                speech::transcribe_audio_async(
+                speech::transcribe_audio_async_with_guard(
                     self.env.data_dir.clone(),
                     req_id,
                     audio_b64,
                     mime,
                     voice_cfg,
                     sender,
+                    self.acquire_task_guard(),
                 );
                 RpcResponse::ok(&req.id, json!(true))
             }
@@ -3245,7 +3325,9 @@ impl CoreState {
                     .lock()
                     .expect("event_sender mutex")
                     .clone();
+                let task_guard = self.acquire_task_guard();
                 std::thread::spawn(move || {
+                    let _task_guard = task_guard;
                     let (text, error) = match speech::transcribe_cached_file_with_config(
                         &data_dir,
                         Path::new(cache_path.trim()),
@@ -3309,7 +3391,9 @@ impl CoreState {
                     .lock()
                     .expect("event_sender mutex")
                     .clone();
+                let task_guard = self.acquire_task_guard();
                 std::thread::spawn(move || {
+                    let _task_guard = task_guard;
                     let probe = meeting_audio::probe_wasapi_endpoints();
                     if let Some(tx) = sender {
                         tx(RpcEvent {
@@ -3323,10 +3407,12 @@ impl CoreState {
                 });
                 RpcResponse::ok(&req.id, json!(true))
             }
-            "startMeetingRecording" => match self.meeting.start() {
-                Ok(info) => RpcResponse::ok(&req.id, info.to_json()),
-                Err(e) => RpcResponse::err(&req.id, e),
-            },
+            "startMeetingRecording" => {
+                match self.meeting.start_with_guard(self.acquire_task_guard()) {
+                    Ok(info) => RpcResponse::ok(&req.id, info.to_json()),
+                    Err(e) => RpcResponse::err(&req.id, e),
+                }
+            }
             "stopMeetingRecordingAsync" => {
                 let req_id = param_str(&req.params, 0, "reqId").unwrap_or_default();
                 let voice_cfg = param_str(&req.params, 1, "voiceConfigJson").unwrap_or_default();
@@ -3335,8 +3421,13 @@ impl CoreState {
                     .lock()
                     .expect("event_sender mutex")
                     .clone();
-                self.meeting
-                    .stop_async(self.env.data_dir.clone(), req_id, voice_cfg, sender);
+                self.meeting.stop_async_with_guard(
+                    self.env.data_dir.clone(),
+                    req_id,
+                    voice_cfg,
+                    sender,
+                    self.acquire_task_guard(),
+                );
                 RpcResponse::ok(&req.id, json!(true))
             }
             "splitMeetingRecordingAsync" => {
@@ -3347,8 +3438,13 @@ impl CoreState {
                     .lock()
                     .expect("event_sender mutex")
                     .clone();
-                self.meeting
-                    .split_async(self.env.data_dir.clone(), req_id, voice_cfg, sender);
+                self.meeting.split_async_with_guard(
+                    self.env.data_dir.clone(),
+                    req_id,
+                    voice_cfg,
+                    sender,
+                    self.acquire_task_guard(),
+                );
                 RpcResponse::ok(&req.id, json!(true))
             }
             "abortMeetingRecording" => RpcResponse::ok(&req.id, json!(self.meeting.abort())),
@@ -3511,8 +3607,10 @@ fn run_program_direct_async(
     args: Vec<String>,
     stdin_data: String,
     sender: Option<EventSender>,
+    task_guard: Option<host_lifecycle::TaskGuardToken>,
 ) {
     std::thread::spawn(move || {
+        let _task_guard = task_guard;
         use std::io::Write;
         use std::process::{Command, Stdio};
 
@@ -6900,6 +6998,113 @@ mod tests {
             elapsed.as_secs_f64() * 1000.0 / iters as f64,
             reads_after - reads_before,
         );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn core_state_set_host_handle_wires_task_guard_for_async_rpcs_and_policy_denials() {
+        let (root, state) = temp_env("task-guard-wire");
+        let task_guard = host_lifecycle::ActiveTaskGuard::new();
+        let (ev_tx, ev_rx) = std::sync::mpsc::channel::<RpcEvent>();
+        let sender: EventSender = Arc::new(move |ev| {
+            let _ = ev_tx.send(ev);
+        });
+        let handle = HostHandle::new_for_test(sender, task_guard.clone());
+        state.set_host_handle(handle);
+
+        assert!(!task_guard.is_active());
+        assert_eq!(task_guard.active_count(), 0);
+
+        // Policy-denied runProgramAsync and runCommandFilterAsync must not leak active_count.
+        let denied_prog = state.dispatch(&req(
+            "runProgramAsync",
+            json!(["prog-denied", "cmd.exe", ["/C", "echo hi"], ""]),
+        ));
+        assert!(denied_prog.ok);
+        assert_eq!(denied_prog.result.unwrap()["allowed"], json!(false));
+        assert_eq!(task_guard.active_count(), 0);
+
+        let denied_filter = state.dispatch(&req(
+            "runCommandFilterAsync",
+            json!(["filter-denied", "format C:", ""]),
+        ));
+        assert!(denied_filter.ok);
+        assert_eq!(denied_filter.result.unwrap()["allowed"], json!(false));
+        assert_eq!(task_guard.active_count(), 0);
+
+        // Policy-denied ptyStart must not leak active_count.
+        let denied_pty = state.dispatch(&req("ptyStart", json!(["cmd", "", 80, 24])));
+        assert!(!denied_pty.ok);
+        assert_eq!(task_guard.active_count(), 0);
+
+        // Guarded queryLLMAsync acquires a token and drops it to 0 when the worker finishes.
+        let llm_res = state.dispatch(&req(
+            "queryLLMAsync",
+            json!([
+                "llm-guard-1",
+                "hello",
+                r#"{"provider":"openai","baseUrl":"http://127.0.0.1:1","apiKey":"k"}"#
+            ]),
+        ));
+        assert!(llm_res.ok);
+        let ev = ev_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("llm:result event");
+        assert_eq!(ev.topic, "llm:result");
+        assert_eq!(ev.payload["reqId"], "llm-guard-1");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while task_guard.is_active() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(task_guard.active_count(), 0);
+        assert!(!task_guard.is_active());
+
+        // Guarded queryDecisionAsync acquires a token and drops it to 0 when finished.
+        let dec_res = state.dispatch(&req(
+            "queryDecisionAsync",
+            json!([
+                "dec-guard-1",
+                r#"{"enabled":false}"#,
+                "{}",
+                "input",
+                [{"id":"a","label":"A"}],
+                "a",
+                "",
+                1000
+            ]),
+        ));
+        assert!(dec_res.ok);
+        let dec_ev = ev_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("llm:decisionResult event");
+        assert_eq!(dec_ev.topic, "llm:decisionResult");
+        assert_eq!(dec_ev.payload["reqId"], "dec-guard-1");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while task_guard.is_active() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(task_guard.active_count(), 0);
+
+        // Guarded stopMeetingRecordingAsync (with no active recording) drops its token to 0.
+        let stop_res = state.dispatch(&req(
+            "stopMeetingRecordingAsync",
+            json!(["meet-stop-guard-1", "{}"]),
+        ));
+        assert!(stop_res.ok);
+        let stop_ev = ev_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("voice:result event");
+        assert_eq!(stop_ev.topic, "voice:result");
+        assert_eq!(stop_ev.payload["reqId"], "meet-stop-guard-1");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while task_guard.is_active() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(task_guard.active_count(), 0);
 
         let _ = std::fs::remove_dir_all(root);
     }

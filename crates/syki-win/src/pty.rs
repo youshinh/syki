@@ -616,6 +616,7 @@ struct PtySession {
     backend: PtyBackend,
     history: Arc<Mutex<VecDeque<u8>>>,
     closed: Arc<AtomicBool>,
+    _task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
 }
 
 /// Manages active Windows ConPTY sessions.
@@ -641,6 +642,30 @@ impl PtyManager {
         rows: u16,
         sender: Option<EventSender>,
     ) -> Result<Value, String> {
+        self.start_session_with_size_and_guard(
+            explicit_id,
+            preset,
+            dir,
+            label,
+            cols,
+            rows,
+            sender,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_session_with_size_and_guard(
+        &self,
+        explicit_id: &str,
+        preset: &str,
+        dir: &str,
+        label: &str,
+        cols: u16,
+        rows: u16,
+        sender: Option<EventSender>,
+        task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
+    ) -> Result<Value, String> {
         let id = if explicit_id.trim().is_empty() {
             let n = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
             format!("pty-{n}")
@@ -662,6 +687,7 @@ impl PtyManager {
                 cols,
                 rows,
                 sender,
+                task_guard,
             );
         }
 
@@ -685,6 +711,7 @@ impl PtyManager {
             },
             history: Arc::clone(&history),
             closed: Arc::clone(&closed),
+            _task_guard: task_guard,
         });
         self.sessions
             .lock()
@@ -864,6 +891,7 @@ impl PtyManager {
         cols: u16,
         rows: u16,
         sender: Option<EventSender>,
+        task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
     ) -> Result<Value, String> {
         use windows::Win32::UI::Shell::ShellExecuteW;
         use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
@@ -979,6 +1007,7 @@ impl PtyManager {
             },
             history: Arc::clone(&history),
             closed: Arc::clone(&closed),
+            _task_guard: task_guard,
         });
         self.sessions
             .lock()
@@ -2282,5 +2311,32 @@ mod tests {
             elapsed < Duration::from_secs(2),
             "16 MiB ring-buffer trimming regressed: took {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn pty_session_holds_task_guard_until_closed() {
+        let mgr = PtyManager::new();
+        let guard = crate::host_lifecycle::ActiveTaskGuard::new();
+        assert!(!guard.is_active());
+
+        let info = mgr
+            .start_session_with_size_and_guard(
+                "pty-guard-test",
+                "cmd",
+                "",
+                "guard-test",
+                80,
+                24,
+                None,
+                Some(guard.acquire()),
+            )
+            .expect("start cmd pty session");
+        assert_eq!(info["id"], "pty-guard-test");
+        assert!(guard.is_active());
+        assert_eq!(guard.active_count(), 1);
+
+        assert!(mgr.close("pty-guard-test"));
+        assert!(!guard.is_active());
+        assert_eq!(guard.active_count(), 0);
     }
 }
