@@ -1410,7 +1410,7 @@ fn transcribe_staged_wav_with<F>(
 where
     F: FnOnce(&Path, &Path, &str) -> Result<String, String>,
 {
-    let res = transcribe_fn(data_dir, wav_path, "ja");
+    let res = transcribe_fn(data_dir, wav_path, "");
     if res.is_ok() {
         let _ = std::fs::remove_file(wav_path);
     }
@@ -3244,7 +3244,10 @@ mod tests {
             existing_wav,
             Some(move |data_dir: &Path| {
                 retry_staged_wav_with(data_dir, retry_wav, |d, p| {
-                    transcribe_staged_wav_with(d, p, |_, _, _| Ok("recovered voice note".into()))
+                    transcribe_staged_wav_with(d, p, |_, _, lang| {
+                        assert_eq!(lang, "");
+                        Ok("recovered voice note".into())
+                    })
                 })
             }),
             |_, text, images| {
@@ -3294,7 +3297,10 @@ mod tests {
             existing_wav,
             Some(move |data_dir: &Path| {
                 retry_staged_wav_with(data_dir, retry_wav, |d, p| {
-                    transcribe_staged_wav_with(d, p, |_, _, _| Ok("spoken follow-up".into()))
+                    transcribe_staged_wav_with(d, p, |_, _, lang| {
+                        assert_eq!(lang, "");
+                        Ok("spoken follow-up".into())
+                    })
                 })
             }),
             |_, text, images| {
@@ -3334,7 +3340,10 @@ mod tests {
             existing_wav,
             Some(move |data_dir: &Path| {
                 retry_staged_wav_with(data_dir, retry_wav, |d, p| {
-                    transcribe_staged_wav_with(d, p, |_, _, _| Err("whisper timeout".into()))
+                    transcribe_staged_wav_with(d, p, |_, _, lang| {
+                        assert_eq!(lang, "");
+                        Err("whisper timeout".into())
+                    })
                 })
             }),
             |_, _, _| panic!("save_step must not run when retry transcription fails"),
@@ -3354,6 +3363,46 @@ mod tests {
         assert_eq!(recovered.text, "draft text");
         assert_eq!(recovered.snapshots, snaps);
         assert_eq!(recovered.wav_path, Some(wav_path));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn transcribe_staged_wav_with_passes_empty_language_and_removes_wav_only_on_success() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("syki-qc-transcribe-lang-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav_path = speech::voice_cache_dir(&dir).join("qc-transcribe-lang.wav");
+        write_atomic_bytes(&wav_path, b"RIFFWAVE").unwrap();
+
+        let err = transcribe_staged_wav_with(&dir, &wav_path, |d, p, lang| {
+            assert_eq!(d, dir.as_path());
+            assert_eq!(p, wav_path.as_path());
+            assert_eq!(lang, "");
+            Err("transient failure".to_string())
+        })
+        .unwrap_err();
+        assert_eq!(err, "transient failure");
+        assert!(
+            wav_path.is_file(),
+            "staged WAV must remain on disk when transcription fails"
+        );
+
+        let transcript = transcribe_staged_wav_with(&dir, &wav_path, |d, p, lang| {
+            assert_eq!(d, dir.as_path());
+            assert_eq!(p, wav_path.as_path());
+            assert_eq!(lang, "");
+            Ok("hello world".to_string())
+        })
+        .unwrap();
+        assert_eq!(transcript, "hello world");
+        assert!(
+            !wav_path.exists(),
+            "staged WAV must be removed after successful transcription"
+        );
 
         let _ = std::fs::remove_dir_all(dir);
     }
