@@ -625,4 +625,38 @@ function createHarness(opts) {
   assert.deepStrictEqual(matches, ['insertText', 'insertText', 'delete', 'undo', 'redo']);
 })();
 
+// 13. execInsertTextExact handles CRLF normalization in <textarea> without false fallback and rebuilds on mismatch
+(function execInsertTextExactCrlfAndMismatchFallback() {
+  const { sandbox } = createHarness({ attachInputListener: false });
+
+  // Simulate <textarea> normalizing \r\n -> \n during setRangeText
+  let valueSetterCalls = 0;
+  let backingVal = 'start end';
+  const crlfEd = fakeEditor({ value: backingVal, selectionStart: 6, selectionEnd: 6 });
+  Object.defineProperty(crlfEd, 'value', {
+    get() { return backingVal; },
+    set(v) { valueSetterCalls++; backingVal = String(v).replace(/\r\n?/g, '\n'); },
+    configurable: true,
+  });
+  crlfEd.setRangeText = function (replacement, start, end) {
+    const norm = String(replacement).replace(/\r\n?/g, '\n');
+    backingVal = backingVal.slice(0, start) + norm + backingVal.slice(end);
+    crlfEd.selectionStart = crlfEd.selectionEnd = start + norm.length;
+  };
+
+  assert.strictEqual(sandbox.execInsertTextExact(crlfEd, 'a\r\nb '), true);
+  assert.strictEqual(crlfEd.value, 'start a\nb end');
+  assert.strictEqual(valueSetterCalls, 0, 'CRLF-normalized textarea must not trigger full .value fallback rewrite');
+  assert.strictEqual(crlfEd.selectionStart, 10, 'caret matches normalized length');
+
+  // Mismatch fallback: if setRangeText corrupts text, execInsertTextExact repairs via full string rebuild
+  const brokenEd = fakeEditor({ value: 'hello world', selectionStart: 6, selectionEnd: 11 });
+  brokenEd.setRangeText = function () {
+    brokenEd.value = 'CORRUPTED';
+  };
+  assert.strictEqual(sandbox.execInsertTextExact(brokenEd, 'syki'), true);
+  assert.strictEqual(brokenEd.value, 'hello syki');
+  assert.strictEqual(brokenEd.selectionStart, 10);
+})();
+
 console.log('editor_range_mutation_test.js: all tests passed');

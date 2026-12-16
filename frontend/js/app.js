@@ -2034,6 +2034,7 @@
       selAfter: { start: editor.selectionStart, end: editor.selectionEnd },
       scrollTop: getCachedScrollTop(editor),
       atomic: !!(bulkAtomic || (hasBi && bi.atomic)),
+      trustedHint: !!(hasBi && !bulkAtomic),
     });
   }
 
@@ -2204,7 +2205,6 @@
       });
     }
 
-    const expected = hasVal ? before.slice(0, s) + text + before.slice(e) : null;
     const doc = editor.ownerDocument || (typeof document !== 'undefined' ? document : null);
     const isFocused = !!(doc && typeof doc.execCommand === 'function' && doc.activeElement === editor);
 
@@ -2239,8 +2239,24 @@
           } finally {
             if (canListen) editor.removeEventListener('input', mark, true);
           }
-          if (ok && (!hasVal || editor.value === expected)) {
-            usedExec = true;
+          if (ok) {
+            if (!hasVal) {
+              usedExec = true;
+            } else {
+              const after = editor.value;
+              const normText = text.indexOf('\r') === -1 ? text : text.replace(/\r\n?/g, '\n');
+              const baseLen = len - (e - s);
+              const matchedText = (after.length === baseLen + text.length && after.startsWith(text, s))
+                ? text
+                : (normText !== text && after.length === baseLen + normText.length && after.startsWith(normText, s) ? normText : null);
+              if (
+                matchedText !== null &&
+                (s === 0 || (after.charCodeAt(0) === before.charCodeAt(0) && after.charCodeAt(s - 1) === before.charCodeAt(s - 1))) &&
+                (e === len || (after.charCodeAt(after.length - 1) === before.charCodeAt(len - 1) && after.charCodeAt(s + matchedText.length) === before.charCodeAt(e)))
+              ) {
+                usedExec = true;
+              }
+            }
           }
         }
       }
@@ -2249,7 +2265,7 @@
         if (hasSetRangeText && (!hasVal || editor.value === before)) {
           editor.setRangeText(text, s, e, 'end');
         } else if (hasVal) {
-          editor.value = expected;
+          editor.value = before.slice(0, s) + text + before.slice(e);
         }
       }
 
@@ -2298,9 +2314,24 @@
     if (!(bulk ? window.BulkInsert.exec(editor, text) : mutateEditorRange(editor, start, end, text))) {
       return false;
     }
-    const expected = before.substring(0, start) + text + before.substring(end);
-    if (editor.value !== expected) editor.value = expected;
-    const caret = start + text.length;
+    const after = editor.value;
+    const normText = text.indexOf('\r') === -1 ? text : text.replace(/\r\n?/g, '\n');
+    const baseLen = before.length - (end - start);
+    const matchedText = (after.length === baseLen + text.length && after.startsWith(text, start))
+      ? text
+      : (normText !== text && after.length === baseLen + normText.length && after.startsWith(normText, start) ? normText : null);
+    let caret = start + text.length;
+    if (
+      matchedText !== null &&
+      (start === 0 || (after.charCodeAt(0) === before.charCodeAt(0) && after.charCodeAt(start - 1) === before.charCodeAt(start - 1))) &&
+      (end === before.length || (after.charCodeAt(after.length - 1) === before.charCodeAt(before.length - 1) && after.charCodeAt(start + matchedText.length) === before.charCodeAt(end)))
+    ) {
+      caret = start + matchedText.length;
+    } else {
+      const expected = before.substring(0, start) + text + before.substring(end);
+      if (after !== expected) editor.value = expected;
+      caret = start + (editor.value.length === baseLen + normText.length ? normText.length : text.length);
+    }
     editor.setSelectionRange(caret, caret);
     return true;
   }
@@ -2563,32 +2594,30 @@
       replaceAnchorWithUndo(anchorId, replacement, editorEl);
 
       targetTab.content = editorEl.value;
-      targetTab.isDirty = true;
-      renderTabs();
       cachedLineCount = 0;
-      updateLineNumbers();
-      updateStatusBar();
+      scheduleUpdateLineNumbers();
+      scheduleUpdateStatusBar();
       if (isPreviewMode) renderPreview();
       if (isSplitMode && secondaryTabId === targetTab.id) {
         if (secondaryViewMode === 'preview') {
           renderSecondaryPreview();
         } else if (editorSecondary && editorSecondary.value !== editorEl.value) {
           mirrorEditorText(editorSecondary, editorEl);
-          updateSecondaryLineNumbers();
+          scheduleUpdateSecondaryLineNumbers();
         }
       }
     } else if (inSecondaryEditor) {
       replaceAnchorWithUndo(anchorId, replacement, editorSecondary);
 
       targetTab.content = editorSecondary.value;
-      targetTab.isDirty = true;
-      renderTabs();
-      updateSecondaryLineNumbers();
-      updateStatusBar();
+      scheduleUpdateSecondaryLineNumbers();
+      scheduleUpdateStatusBar();
       if (targetTab.id === activeTabId) {
-        mirrorEditorText(editorEl, editorSecondary);
+        if (editorEl.value !== editorSecondary.value) {
+          mirrorEditorText(editorEl, editorSecondary);
+        }
         cachedLineCount = 0;
-        updateLineNumbers();
+        scheduleUpdateLineNumbers();
         if (isPreviewMode) renderPreview();
       }
     } else {
@@ -2600,13 +2629,14 @@
       } else {
         targetTab.content += endOfNoteInsertion(targetTab.content, replacement);
       }
-      targetTab.isDirty = true;
-      renderTabs();
       // The note is shown only as the right pane's preview: that preview still held the waiting text.
       if (isSplitMode && secondaryViewMode === 'preview' && tabId === secondaryTabId) renderSecondaryPreview();
     }
-    if (baseline && typeof baseline.content === 'string' && targetTab.content === baseline.content && targetTab.isDirty !== !!baseline.dirty) {
-      targetTab.isDirty = !!baseline.dirty;
+    const nextDirty = (baseline && typeof baseline.content === 'string' && targetTab.content === baseline.content)
+      ? !!baseline.dirty
+      : true;
+    if (targetTab.isDirty !== nextDirty) {
+      targetTab.isDirty = nextDirty;
       renderTabs();
     }
     return true;
@@ -10618,7 +10648,7 @@
     if (ghostSuggestion) syncGhostScroll();
     hideCursorAura(true);
     triggerCursorAuraDebounced();
-  });
+  }, { passive: true });
   editorEl.addEventListener('focus', () => {
     activePane = 'primary';
     updatePaneFocusClasses();
@@ -10743,7 +10773,7 @@
       }
       hideCursorAura(true);
       triggerCursorAuraDebounced();
-    });
+    }, { passive: true });
 
     editorSecondary.addEventListener('focus', () => {
       activePane = 'secondary';

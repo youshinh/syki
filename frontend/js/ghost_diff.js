@@ -76,6 +76,10 @@
   function release(editor, st) {
     if (st.timer) clearInterval(st.timer);
     st.timer = null;
+    if (st.rafId && typeof global.cancelAnimationFrame === 'function') {
+      global.cancelAnimationFrame(st.rafId);
+    }
+    st.rafId = 0;
     if (typeof editor.removeEventListener === 'function') {
       editor.removeEventListener('scroll', st.onScroll);
       editor.removeEventListener('input', st.onChange);
@@ -83,14 +87,31 @@
     st.listening = false;
   }
 
+  function canSkipEndMeasure(editor, value, pos, lastPos, text, c0, lh) {
+    if (lastPos <= pos) return true;
+    if (text.indexOf('\n') !== -1 || text.indexOf('\r') !== -1 || text.indexOf('\t') !== -1) return false;
+    const width = editor.clientWidth;
+    if (!(width > 0) || typeof c0.left !== 'number' || !isFinite(c0.left)) return false;
+    if (c0.left + text.length * lh >= width - 32) return false;
+    if (text.indexOf(' ') !== -1 && lastPos + 1 < value.length && !/\s/.test(value.charAt(lastPos + 1))) {
+      return false;
+    }
+    return true;
+  }
+
   // Puts the band over the rows of `pos`..`pos + text.length - 1`. False when the rows cannot be measured (a huge note
   // whose row positions are only estimated).
   function place(editor, band, pos) {
     const c0 = band.getCoords(pos, editor);
+    if (!c0 || c0.estimated) return false;
+    const lh = band.lineHeight || (band.lineHeight = lineHeightOf(editor));
     const lastPos = pos + band.text.length - 1;
-    const c1 = lastPos > pos ? band.getCoords(lastPos, editor) : c0;
-    if (!c0 || !c1 || c0.estimated || c1.estimated) return false;
-    const box = bandBox(c0.top, c1.top, band.lineHeight || lineHeightOf(editor));
+    const value = String(editor.value || '');
+    const c1 = canSkipEndMeasure(editor, value, pos, lastPos, band.text, c0, lh)
+      ? c0
+      : band.getCoords(lastPos, editor);
+    if (!c1 || c1.estimated) return false;
+    const box = bandBox(c0.top, c1.top, lh);
     band.top = box.top;
     band.from = pos;
     band.scrollHeight = editor.scrollHeight;
@@ -100,14 +121,28 @@
   }
 
   // Runs on every change of the note: keeps each band on its text, and drops the ones whose text is gone.
-  function refresh(editor, st) {
+  function refresh(editor, st, fromInput) {
+    if (st.bands.size === 0) return;
     const value = String(editor.value || '');
+    const selStart = fromInput && typeof editor.selectionStart === 'number' ? editor.selectionStart : -1;
+    let cachedScrollHeight = -1;
     Array.from(st.bands).forEach(function (b) {
       const pos = locate(value, b.text, b.from, b.noteLength);
       b.noteLength = value.length;
       if (pos < 0) { removeBand(editor, st, b); return; }
+      if (pos !== b.from) {
+        if (!place(editor, b, pos)) removeBand(editor, st, b);
+        return;
+      }
+      // If the input edit occurred strictly on a later logical line than the band, the band's rows
+      // cannot have shifted; skip the forced layout read of editor.scrollHeight.
+      if (selStart > b.from + b.text.length) {
+        const nl = value.indexOf('\n', b.from + b.text.length);
+        if (nl !== -1 && nl < selStart) return;
+      }
+      if (cachedScrollHeight < 0) cachedScrollHeight = editor.scrollHeight;
       // Measuring costs a layout of the text before the band: only when it moved or the rows above changed.
-      if (pos !== b.from || editor.scrollHeight !== b.scrollHeight) {
+      if (cachedScrollHeight !== b.scrollHeight) {
         if (!place(editor, b, pos)) removeBand(editor, st, b);
       }
     });
@@ -116,11 +151,22 @@
   function stateOf(editor) {
     let st = states.get(editor);
     if (st) return st;
-    st = { bands: new Set(), listening: false, timer: null, onScroll: null, onChange: null };
+    st = { bands: new Set(), listening: false, timer: null, rafId: 0, onScroll: null, onChange: null, onPoll: null };
     st.onScroll = function () {
       st.bands.forEach(function (b) { b.el.style.top = (b.top - (editor.scrollTop || 0)) + 'px'; });
     };
-    st.onChange = function () { refresh(editor, st); };
+    st.onChange = function () {
+      if (typeof global.requestAnimationFrame === 'function') {
+        if (st.rafId) return;
+        st.rafId = global.requestAnimationFrame(function () {
+          st.rafId = 0;
+          refresh(editor, st, true);
+        });
+      } else {
+        refresh(editor, st, true);
+      }
+    };
+    st.onPoll = function () { refresh(editor, st, false); };
     states.set(editor, st);
     return st;
   }
@@ -173,7 +219,7 @@
         editor.addEventListener('scroll', st.onScroll, { passive: true });
         editor.addEventListener('input', st.onChange);
         // Changes that send no input event (another note loaded into this textarea, a value set by code).
-        st.timer = setInterval(st.onChange, CHECK_MS);
+        st.timer = setInterval(st.onPoll, CHECK_MS);
       }
       return true;
     } catch (e) {

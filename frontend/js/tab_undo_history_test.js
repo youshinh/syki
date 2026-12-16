@@ -417,4 +417,97 @@ const TabUndoHistory = require('./tab_undo_history.js');
   assert.equal(rIns.text, 'hello syki! extra');
 }
 
+// 14. changedSpan hinted fast path (trusted & untrusted) handles insertions, deletions, surrogate pairs, and stale hints
+{
+  const prefix = 'line '.repeat(2000); // 10,000 chars
+  const suffix = ' tail'.repeat(2000); // 10,000 chars
+  const base = prefix + 'MIDDLE' + suffix;
+  const inserted = prefix + 'MIDDLE!' + suffix;
+  const deleted = prefix + 'MIDDL' + suffix;
+  const replaced = prefix + 'CENTER' + suffix;
+
+  // Valid hints with trustedHint=true and default (trustedHint=false)
+  for (const trusted of [false, true]) {
+    const insSpan = TabUndoHistory.changedSpan(
+      base,
+      inserted,
+      { start: prefix.length + 6, end: prefix.length + 6 },
+      { start: prefix.length + 7, end: prefix.length + 7 },
+      trusted
+    );
+    assert.deepEqual(insSpan, { from: prefix.length + 6, oldEnd: prefix.length + 6, newEnd: prefix.length + 7 });
+
+    const delSpan = TabUndoHistory.changedSpan(
+      base,
+      deleted,
+      { start: prefix.length + 6, end: prefix.length + 6 },
+      { start: prefix.length + 5, end: prefix.length + 5 },
+      trusted
+    );
+    assert.deepEqual(delSpan, { from: prefix.length + 5, oldEnd: prefix.length + 6, newEnd: prefix.length + 5 });
+
+    const repSpan = TabUndoHistory.changedSpan(
+      base,
+      replaced,
+      { start: prefix.length, end: prefix.length + 6 },
+      { start: prefix.length + 6, end: prefix.length + 6 },
+      trusted
+    );
+    assert.deepEqual(repSpan, { from: prefix.length, oldEnd: prefix.length + 6, newEnd: prefix.length + 6 });
+  }
+
+  // Surrogate pairs right at selection hint boundaries
+  const emojiA = 'abc\uD83D\uDE00def';
+  const emojiB = 'abc\uD83D\uDE01def';
+  for (const trusted of [false, true]) {
+    // Hint points right between high and low surrogate
+    const sp = TabUndoHistory.changedSpan(
+      emojiA,
+      emojiB,
+      { start: 4, end: 5 },
+      { start: 5, end: 5 },
+      trusted
+    );
+    assert.equal(emojiA.substring(sp.from, sp.oldEnd), '\uD83D\uDE00');
+    assert.equal(emojiB.substring(sp.from, sp.newEnd), '\uD83D\uDE01');
+  }
+
+  // Stale selection hints: mutation occurred inside prefix/suffix outside hinted window (untrusted must detect & fall back)
+  const mutatedPrefix = 'line '.repeat(500) + 'X' + 'line '.repeat(1499).slice(1) + 'MIDDLE' + suffix;
+  const stalePrefixSpan = TabUndoHistory.changedSpan(
+    base,
+    mutatedPrefix,
+    { start: prefix.length + 6, end: prefix.length + 6 },
+    { start: prefix.length + 6, end: prefix.length + 6 }
+  );
+  assert.equal(
+    base.slice(0, stalePrefixSpan.from) + mutatedPrefix.slice(stalePrefixSpan.from, stalePrefixSpan.newEnd) + base.slice(stalePrefixSpan.oldEnd),
+    mutatedPrefix,
+    'stale prefix hint must fall back to exact diff'
+  );
+
+  const mutatedSuffix = prefix + 'MIDDLE' + ' tail'.repeat(1000) + 'Z' + ' tail'.repeat(999).slice(1);
+  const staleSuffixSpan = TabUndoHistory.changedSpan(
+    base,
+    mutatedSuffix,
+    { start: prefix.length, end: prefix.length },
+    { start: prefix.length, end: prefix.length }
+  );
+  assert.equal(
+    base.slice(0, staleSuffixSpan.from) + mutatedSuffix.slice(staleSuffixSpan.from, staleSuffixSpan.newEnd) + base.slice(staleSuffixSpan.oldEnd),
+    mutatedSuffix,
+    'stale suffix hint must fall back to exact diff'
+  );
+
+  // Out-of-bounds / negative selection hints must clamp cleanly without throwing
+  const oobSpan = TabUndoHistory.changedSpan(
+    'hello world',
+    'hello syki!',
+    { start: -10, end: 9999 },
+    { start: -5, end: 9999 },
+    true
+  );
+  assert.deepEqual(oobSpan, { from: 6, oldEnd: 11, newEnd: 11 });
+}
+
 console.log('PASS: tab_undo_history_test (all assertions passed)');

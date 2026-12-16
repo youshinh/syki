@@ -387,4 +387,114 @@ for (const sig of EXPECTED_DELEGATORS) {
   assert.ok(h.events.some((e) => e[0] === 'updateSecondaryLineNumbers'));
 }
 
+// 9. applyAnchorReplacement schedules gutter/status bar updates and avoids redundant/double renderTabs calls
+{
+  const APPLY_SRC = extractFunctionSource(APP_SRC, 'function applyAnchorReplacement(');
+  const GAP_SRC = extractFunctionSource(APP_SRC, 'function anchorGap(');
+  const EON_SRC = extractFunctionSource(APP_SRC, 'function endOfNoteInsertion(');
+
+  function createApplyHarness(opts = {}) {
+    const calls = [];
+    const tab = {
+      id: opts.tabId || 'tab-1',
+      content: opts.initialContent !== undefined ? opts.initialContent : 'Hello [WAIT] world',
+      isDirty: Boolean(opts.initialDirty),
+    };
+    const editorEl = { value: tab.content };
+    const editorSecondary = { value: opts.secondaryValue !== undefined ? opts.secondaryValue : tab.content };
+    const sandbox = {
+      editorEl,
+      editorSecondary,
+      isSplitMode: Boolean(opts.isSplitMode),
+      secondaryViewMode: opts.secondaryViewMode || 'editor',
+      activeTabId: opts.activeTabId !== undefined ? opts.activeTabId : tab.id,
+      secondaryTabId: opts.secondaryTabId !== undefined ? opts.secondaryTabId : null,
+      isPreviewMode: Boolean(opts.isPreviewMode),
+      cachedLineCount: 10,
+      getTab: (id) => (id === tab.id ? tab : null),
+      getActiveEditor: () => (opts.activeEditor === 'secondary' ? editorSecondary : editorEl),
+      replaceAnchorWithUndo(anchorId, replacement, targetEd) {
+        calls.push(['replaceAnchorWithUndo', targetEd === editorSecondary ? 'secondary' : 'primary']);
+        const at = targetEd.value.indexOf(anchorId);
+        if (at !== -1) {
+          targetEd.value = targetEd.value.slice(0, at) + replacement + targetEd.value.slice(at + anchorId.length);
+        } else {
+          targetEd.value += replacement;
+        }
+        // Simulate onEditorInput marking tab dirty when input event fires
+        if (opts.simulateInputDirty !== false) tab.isDirty = true;
+      },
+      renderTabs() { calls.push(['renderTabs', tab.isDirty]); },
+      updateLineNumbers() { calls.push(['updateLineNumbers']); },
+      scheduleUpdateLineNumbers() { calls.push(['scheduleUpdateLineNumbers']); },
+      updateSecondaryLineNumbers() { calls.push(['updateSecondaryLineNumbers']); },
+      scheduleUpdateSecondaryLineNumbers() { calls.push(['scheduleUpdateSecondaryLineNumbers']); },
+      updateStatusBar() { calls.push(['updateStatusBar']); },
+      scheduleUpdateStatusBar() { calls.push(['scheduleUpdateStatusBar']); },
+      mirrorEditorText(dst, src) { dst.value = src.value; calls.push(['mirrorEditorText']); },
+      renderPreview() { calls.push(['renderPreview']); },
+      renderSecondaryPreview() { calls.push(['renderSecondaryPreview']); },
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(`${GAP_SRC}\n${EON_SRC}\n${APPLY_SRC}\nthis.applyAnchorReplacement = applyAnchorReplacement;`, sandbox);
+    return { applyAnchorReplacement: sandbox.applyAnchorReplacement, tab, editorEl, editorSecondary, calls };
+  }
+
+  // 9a. Primary pane: uses scheduled updates and skips redundant renderTabs when onEditorInput already marked dirty
+  {
+    const h = createApplyHarness({ initialContent: 'Hello [WAIT] world', initialDirty: false });
+    assert.strictEqual(h.applyAnchorReplacement('tab-1', '[WAIT]', 'DONE'), true);
+    assert.strictEqual(h.tab.content, 'Hello DONE world');
+    assert.strictEqual(h.tab.isDirty, true);
+    assert.ok(h.calls.some((c) => c[0] === 'scheduleUpdateLineNumbers'));
+    assert.ok(h.calls.some((c) => c[0] === 'scheduleUpdateStatusBar'));
+    assert.ok(!h.calls.some((c) => c[0] === 'updateLineNumbers'), 'must not call synchronous updateLineNumbers');
+    assert.ok(!h.calls.some((c) => c[0] === 'updateStatusBar'), 'must not call synchronous updateStatusBar');
+    assert.strictEqual(h.calls.filter((c) => c[0] === 'renderTabs').length, 0, 'no redundant renderTabs when already dirty');
+  }
+
+  // 9b. Primary pane baseline restoration: calls renderTabs at most once when reverting dirty -> clean
+  {
+    const h = createApplyHarness({ initialContent: 'Hello [WAIT] world', initialDirty: false });
+    assert.strictEqual(
+      h.applyAnchorReplacement('tab-1', '[WAIT]', '', { content: 'Hello  world', dirty: false }),
+      true
+    );
+    assert.strictEqual(h.tab.content, 'Hello  world');
+    assert.strictEqual(h.tab.isDirty, false);
+    const renderCalls = h.calls.filter((c) => c[0] === 'renderTabs');
+    assert.strictEqual(renderCalls.length, 1, 'baseline restoration must call renderTabs once, not twice');
+    assert.strictEqual(renderCalls[0][1], false);
+  }
+
+  // 9c. Background tab baseline restoration on clean tab: 0 renderTabs calls
+  {
+    const h = createApplyHarness({
+      initialContent: 'Hello [WAIT] world',
+      initialDirty: false,
+      activeTabId: 'other-tab',
+    });
+    assert.strictEqual(
+      h.applyAnchorReplacement('tab-1', '[WAIT]', '', { content: 'Hello  world', dirty: false }),
+      true
+    );
+    assert.strictEqual(h.tab.content, 'Hello  world');
+    assert.strictEqual(h.tab.isDirty, false);
+    assert.strictEqual(h.calls.filter((c) => c[0] === 'renderTabs').length, 0);
+  }
+
+  // 9d. Background tab normal replacement on clean tab: marks dirty and calls renderTabs once
+  {
+    const h = createApplyHarness({
+      initialContent: 'Hello [WAIT] world',
+      initialDirty: false,
+      activeTabId: 'other-tab',
+    });
+    assert.strictEqual(h.applyAnchorReplacement('tab-1', '[WAIT]', 'DONE'), true);
+    assert.strictEqual(h.tab.content, 'Hello DONE world');
+    assert.strictEqual(h.tab.isDirty, true);
+    assert.strictEqual(h.calls.filter((c) => c[0] === 'renderTabs').length, 1);
+  }
+}
+
 console.log('All cancellable LLM anchor helper tests passed.');
