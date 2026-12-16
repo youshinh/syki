@@ -19,17 +19,56 @@
     return code >= 0xDC00 && code <= 0xDFFF;
   }
 
+  function regionsSampleEqual(a, aStart, b, bStart, len) {
+    if (len <= 0) return true;
+    if (len <= 32) {
+      for (let i = 0; i < len; i++) {
+        if (a.charCodeAt(aStart + i) !== b.charCodeAt(bStart + i)) return false;
+      }
+      return true;
+    }
+    for (let i = 0; i < 8; i++) {
+      if (a.charCodeAt(aStart + i) !== b.charCodeAt(bStart + i)) return false;
+      if (a.charCodeAt(aStart + len - 1 - i) !== b.charCodeAt(bStart + len - 1 - i)) return false;
+    }
+    const step = len >> 3;
+    for (let i = step; i < len - 8; i += step) {
+      if (a.charCodeAt(aStart + i) !== b.charCodeAt(bStart + i)) return false;
+    }
+    return true;
+  }
+
+  function regionsEqualExact(a, aStart, b, bStart, len) {
+    if (len <= 0) return true;
+    if (a.charCodeAt(aStart) !== b.charCodeAt(bStart)) return false;
+    if (len > 1 && a.charCodeAt(aStart + len - 1) !== b.charCodeAt(bStart + len - 1)) return false;
+    if (len > 2 && a.charCodeAt(aStart + (len >> 1)) !== b.charCodeAt(bStart + (len >> 1))) return false;
+    if (len <= 256) {
+      for (let i = 1; i < len - 1; i++) {
+        if (a.charCodeAt(aStart + i) !== b.charCodeAt(bStart + i)) return false;
+      }
+      return true;
+    }
+    const CHUNK = 4096;
+    for (let off = 0; off < len; off += CHUNK) {
+      const end = off + CHUNK < len ? off + CHUNK : len;
+      if (a.slice(aStart + off, aStart + end) !== b.slice(bStart + off, bStart + end)) return false;
+    }
+    return true;
+  }
+
   // Surrogate-safe minimal changed span between two strings (matches app.js changedSpan):
   // text.substring(from, oldEnd) became next.substring(from, newEnd).
-  function changedSpan(text, next, selBefore, selAfter) {
+  function changedSpan(text, next, selBefore, selAfter, trustedHint) {
     const a = String(text == null ? '' : text);
     const b = String(next == null ? '' : next);
     const aLen = a.length;
     const bLen = b.length;
 
-    // Fast path using selection hints (avoids O(N) charCodeAt loop on large notes).
+    // Fast path using selection hints (zero-allocation O(1) verification for trusted single-edit
+    // beforeinput/input hints; exact bounded-chunk verification otherwise).
     if (selBefore && selAfter && typeof selBefore.start === 'number' && typeof selAfter.start === 'number') {
-      let from = Math.min(selBefore.start, selAfter.start, aLen, bLen);
+      let from = Math.max(0, Math.min(selBefore.start, selAfter.start, aLen, bLen));
       if (from > 0 && isHighSurrogate(a.charCodeAt(from - 1))) from--;
       const maxTail = Math.min(aLen - from, bLen - from);
       let tail = 0;
@@ -37,9 +76,10 @@
         tail = Math.max(0, Math.min(aLen - selBefore.end, bLen - selAfter.end, maxTail));
         if (tail > 0 && isLowSurrogate(a.charCodeAt(aLen - tail))) tail--;
       }
+      const checkRegion = trustedHint === true ? regionsSampleEqual : regionsEqualExact;
       if (
-        (from === 0 || (a.charCodeAt(0) === b.charCodeAt(0) && a.charCodeAt(from - 1) === b.charCodeAt(from - 1) && a.startsWith(b.slice(0, from)))) &&
-        (tail === 0 || (a.charCodeAt(aLen - 1) === b.charCodeAt(bLen - 1) && a.charCodeAt(aLen - tail) === b.charCodeAt(bLen - tail) && a.endsWith(b.slice(bLen - tail))))
+        checkRegion(a, 0, b, 0, from) &&
+        checkRegion(a, aLen - tail, b, bLen - tail, tail)
       ) {
         // Trim any extra common prefix/suffix inside the hinted window (usually <= a few chars).
         const innerMax = Math.min(aLen - tail, bLen - tail);
@@ -229,7 +269,7 @@
         return false;
       }
 
-      const span = changedSpan(prevText, nextText, o.selBefore, o.selAfter);
+      const span = changedSpan(prevText, nextText, o.selBefore, o.selAfter, !!o.trustedHint);
       const pos = span.from;
       const removed = prevText.substring(span.from, span.oldEnd);
       const inserted = nextText.substring(span.from, span.newEnd);
