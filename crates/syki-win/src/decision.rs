@@ -896,15 +896,21 @@ pub fn remove_decision(data_dir: &Path) -> Result<(), String> {
 }
 
 /// Downloads and verifies `syki-decision-v1-IQ3_XXS.gguf` (and `llama-server.exe` if absent).
-pub fn install_decision_async(data_dir: PathBuf, req_id: String, sender: Option<EventSender>) {
+pub fn install_decision_async(
+    data_dir: PathBuf,
+    req_id: String,
+    sender: Option<EventSender>,
+    task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
+) {
     let dir = data_dir.join("decision");
-    model_installer::spawn_install(
+    model_installer::spawn_install_with_guard(
         &INSTALL_STATE,
         "decision:install",
         "Already installing syki-decision",
         req_id,
         sender,
         dir,
+        task_guard,
         move |ctx| {
             let dir = ctx.dir();
             let need_runtime = resolve_runtime_path(Some(&data_dir), None).is_none();
@@ -976,7 +982,7 @@ pub fn ensure_running_completion_url(
     _runtime_path_opt: Option<&str>,
     threads_opt: Option<usize>,
     _verify_sha256: bool,
-) -> Result<String, String> {
+) -> Result<crate::llama_sidecar::SidecarLease, String> {
     let model = resolve_model_path(data_dir, None)
         .ok_or_else(|| format!("{DECISION_MODEL_FILE} not found"))?;
     let runtime = resolve_runtime_path(data_dir, None)
@@ -1027,15 +1033,17 @@ fn resolve_completion_endpoint(
     cfg: &LlmConfig,
     decision_cfg: &DecisionConfig,
     data_dir: Option<&Path>,
-) -> Result<String, String> {
+) -> Result<(String, Option<crate::llama_sidecar::SidecarLease>), String> {
     let base = cfg.base_url.trim().trim_end_matches('/');
     if base.starts_with("http://") || base.starts_with("https://") {
         if base.ends_with("/completion") {
-            return Ok(base.to_string());
+            return Ok((base.to_string(), None));
         }
-        return Ok(format!("{base}/completion"));
+        return Ok((format!("{base}/completion"), None));
     }
-    ensure_running_completion_url(data_dir, None, None, decision_cfg.threads, true)
+    let lease = ensure_running_completion_url(data_dir, None, None, decision_cfg.threads, true)?;
+    let url = lease.url().to_string();
+    Ok((url, Some(lease)))
 }
 
 fn shared_http_agent() -> &'static ureq::Agent {
@@ -1078,7 +1086,8 @@ pub fn query_syki_decision_sync(
         Err(e) => return DecisionResult::fallback(req_id, fallback, e),
     };
 
-    let endpoint = match resolve_completion_endpoint(cfg, decision_cfg, data_dir) {
+    let (endpoint, _decision_lease) = match resolve_completion_endpoint(cfg, decision_cfg, data_dir)
+    {
         Ok(u) => u,
         Err(e) => return DecisionResult::fallback(req_id, fallback, e),
     };

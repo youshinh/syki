@@ -119,9 +119,34 @@ impl NoteFileStore {
         }
     }
 
+    fn legacy_encoding_name(encoding: &str) -> Option<&'static str> {
+        let enc = encoding.trim().to_ascii_lowercase();
+        match enc.as_str() {
+            "shift_jis" | "shift-jis" | "sjis" | "cp932" => Some("Shift_JIS"),
+            "euc-jp" | "eucjp" => Some("EUC-JP"),
+            _ => None,
+        }
+    }
+
     fn encode_str_cow<'a>(content: &'a str, encoding: &str) -> (std::borrow::Cow<'a, [u8]>, bool) {
         let enc = encoding.trim().to_ascii_lowercase();
         match enc.as_str() {
+            "utf-16le" | "utf16le" => {
+                let mut bytes = Vec::with_capacity(2 + content.len().saturating_mul(2));
+                bytes.extend_from_slice(&[0xFF, 0xFE]);
+                for unit in content.encode_utf16() {
+                    bytes.extend_from_slice(&unit.to_le_bytes());
+                }
+                (std::borrow::Cow::Owned(bytes), true)
+            }
+            "utf-16be" | "utf16be" => {
+                let mut bytes = Vec::with_capacity(2 + content.len().saturating_mul(2));
+                bytes.extend_from_slice(&[0xFE, 0xFF]);
+                for unit in content.encode_utf16() {
+                    bytes.extend_from_slice(&unit.to_be_bytes());
+                }
+                (std::borrow::Cow::Owned(bytes), true)
+            }
             "shift_jis" | "shift-jis" | "sjis" | "cp932" => {
                 let (bytes, _, had_errors) = encoding_rs::SHIFT_JIS.encode(content);
                 (bytes, !had_errors)
@@ -135,6 +160,21 @@ impl NoteFileStore {
                 !content.starts_with('\u{FEFF}'),
             ),
         }
+    }
+
+    fn encode_str_for_write<'a>(
+        content: &'a str,
+        encoding: &str,
+    ) -> Result<(std::borrow::Cow<'a, [u8]>, bool), StorageError> {
+        let (bytes, lossless) = Self::encode_str_cow(content, encoding);
+        if !lossless {
+            if let Some(canonical) = Self::legacy_encoding_name(encoding) {
+                return Err(StorageError::EncodingLossy {
+                    encoding: canonical.to_string(),
+                });
+            }
+        }
+        Ok((bytes, lossless))
     }
 
     /// Encodes `content` into raw bytes for the requested encoding name.
@@ -259,21 +299,22 @@ impl NoteFileStore {
         content: &str,
         encoding: &str,
     ) -> Result<TextSignature, StorageError> {
-        let bytes = Self::encode_str(content, encoding);
+        let (bytes, _) = Self::encode_str_for_write(content, encoding)?;
         atomic::write_atomic_bytes(path, &bytes)?;
         Ok(TextSignature::from_bytes(&bytes))
     }
 
     /// Writes `content` atomically using `encoding` without computing a SHA-256 signature.
     ///
-    /// Returns `Ok(true)` when the encoding is lossless and `Ok(false)` when a legacy
-    /// encoding replaced unmappable characters (or a leading UTF-8 BOM would be stripped on read).
+    /// Rejects lossy legacy (`Shift_JIS`, `EUC-JP`) writes with [`StorageError::EncodingLossy`]
+    /// before touching disk. Returns `Ok(true)` when the encoding is lossless and `Ok(false)`
+    /// when a leading UTF-8 BOM would be stripped on read.
     pub fn write_atomic_no_sig(
         path: &Path,
         content: &str,
         encoding: &str,
     ) -> Result<bool, StorageError> {
-        let (bytes, lossless) = Self::encode_str_cow(content, encoding);
+        let (bytes, lossless) = Self::encode_str_for_write(content, encoding)?;
         atomic::write_atomic_bytes(path, &bytes)?;
         Ok(lossless)
     }
@@ -840,8 +881,60 @@ mod tests {
         );
 
         let sjis_lossy = dir.path().join("sjis_lossy.md");
+        let original_sjis = NoteFileStore::encode_str("元の日本語メモ", "Shift_JIS");
+        std::fs::write(&sjis_lossy, &original_sjis).unwrap();
+        let err = NoteFileStore::write_atomic_no_sig(&sjis_lossy, "日本語 😀", "Shift_JIS")
+            .expect_err("lossy Shift_JIS write must be rejected");
         assert!(
-            !NoteFileStore::write_atomic_no_sig(&sjis_lossy, "日本語 😀", "Shift_JIS").unwrap()
+            matches!(err, StorageError::EncodingLossy { ref encoding } if encoding == "Shift_JIS"),
+            "expected EncodingLossy for Shift_JIS, got {err:?}"
         );
+        assert_eq!(
+            std::fs::read(&sjis_lossy).unwrap(),
+            original_sjis,
+            "rejected lossy Shift_JIS write must leave existing file bytes intact"
+        );
+
+        let euc_lossy = dir.path().join("euc_lossy.md");
+        let original_euc = NoteFileStore::encode_str("元のEUC日本語メモ", "EUC-JP");
+        std::fs::write(&euc_lossy, &original_euc).unwrap();
+        let err = NoteFileStore::write_atomic_no_sig(&euc_lossy, "日本語 😀", "EUC-JP")
+            .expect_err("lossy EUC-JP write must be rejected");
+        assert!(
+            matches!(err, StorageError::EncodingLossy { ref encoding } if encoding == "EUC-JP"),
+            "expected EncodingLossy for EUC-JP, got {err:?}"
+        );
+        assert_eq!(
+            std::fs::read(&euc_lossy).unwrap(),
+            original_euc,
+            "rejected lossy EUC-JP write must leave existing file bytes intact"
+        );
+    }
+
+    #[test]
+    fn utf16le_and_utf16be_round_trip_losslessly_with_bom_and_surrogates() {
+        let dir = tempdir().expect("tempdir");
+        let sample = "UTF-16 日本語テスト\r\n絵文字 😀🚀 とサロゲートペア 𠮟\n最終行";
+
+        for (enc, bom) in [
+            ("UTF-16LE", [0xFFu8, 0xFEu8]),
+            ("UTF-16BE", [0xFEu8, 0xFFu8]),
+        ] {
+            let path = dir.path().join(format!("{enc}.md"));
+            let lossless = NoteFileStore::write_atomic_no_sig(&path, sample, enc)
+                .expect("UTF-16 write must succeed");
+            assert!(lossless, "{enc} write must be lossless");
+
+            let raw = std::fs::read(&path).expect("read written UTF-16 bytes");
+            assert!(
+                raw.starts_with(&bom),
+                "{enc} must start with BOM {bom:02X?}"
+            );
+
+            let loaded = NoteFileStore::read_note(&path).expect("read_note UTF-16");
+            assert_eq!(loaded.encoding_name, enc);
+            assert_eq!(loaded.content, sample);
+            assert_eq!(cyrb53_utf16_sig(&loaded.content), cyrb53_utf16_sig(sample));
+        }
     }
 }

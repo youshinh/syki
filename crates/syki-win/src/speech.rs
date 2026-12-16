@@ -3,8 +3,9 @@
 use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -18,9 +19,39 @@ use crate::llm::normalize_api_host;
 use crate::rpc_dispatch::EventSender;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const DEFAULT_LOCAL_STT_TIMEOUT_SECS: u64 = 300;
+const DEFAULT_FFMPEG_TIMEOUT_SECS: u64 = 30;
+const SUBPROCESS_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 static INSTALL_CANCELLED: AtomicBool = AtomicBool::new(false);
 static LOCAL_STT_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static TEMP_AUDIO_SEQ: AtomicU64 = AtomicU64::new(0);
+
+struct TempFileGuard {
+    path: Option<PathBuf>,
+}
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    fn path(&self) -> &Path {
+        self.path.as_deref().unwrap_or_else(|| Path::new(""))
+    }
+
+    fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.path.take() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
 
 fn local_stt_lock() -> &'static Mutex<()> {
     LOCAL_STT_LOCK.get_or_init(|| Mutex::new(()))
@@ -99,7 +130,15 @@ pub fn voice_cache_dir(data_dir: &Path) -> PathBuf {
 
 /// Hints the OS to page-cache the largest local ASR model file asynchronously while the user speaks.
 pub fn prefetch_model_async(data_dir: PathBuf) {
+    prefetch_model_async_with_guard(data_dir, None);
+}
+
+pub fn prefetch_model_async_with_guard(
+    data_dir: PathBuf,
+    task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
+) {
     std::thread::spawn(move || {
+        let _task_guard = task_guard;
         let base = speech_dir(&data_dir);
         let mut best: Option<(u64, PathBuf)> = None;
         for sub in [base.clone(), base.join("models")] {
@@ -932,8 +971,20 @@ pub fn install_speech_part_async(
     voice_config_json: String,
     sender: Option<EventSender>,
 ) {
+    install_speech_part_async_with_guard(data_dir, req_id, which, voice_config_json, sender, None);
+}
+
+pub fn install_speech_part_async_with_guard(
+    data_dir: PathBuf,
+    req_id: String,
+    which: String,
+    voice_config_json: String,
+    sender: Option<EventSender>,
+    task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
+) {
     INSTALL_CANCELLED.store(false, Ordering::Release);
     std::thread::spawn(move || {
+        let _task_guard = task_guard;
         let emit = |state: &str, done: u64, total: u64, msg: &str| {
             if let Some(ref tx) = sender {
                 let mut payload = json!({
@@ -1357,20 +1408,8 @@ pub fn discard_all_voice_caches(data_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn save_audio_to_cache(
-    data_dir: &Path,
-    audio_b64: &str,
-    mime_type: &str,
-) -> Result<PathBuf, String> {
-    let clean = audio_b64
-        .split(";base64,")
-        .last()
-        .unwrap_or(audio_b64)
-        .trim();
-    let bytes = STANDARD
-        .decode(clean.as_bytes())
-        .map_err(|e| format!("base64 decode audio failed: {e}"))?;
-    let ext = if mime_type.contains("wav") {
+fn audio_ext_for_mime(mime_type: &str) -> &'static str {
+    if mime_type.contains("wav") {
         "wav"
     } else if mime_type.contains("ogg") {
         "ogg"
@@ -1378,7 +1417,38 @@ pub fn save_audio_to_cache(
         "m4a"
     } else {
         "webm"
-    };
+    }
+}
+
+fn decode_audio_base64(audio_b64: &str) -> Result<Vec<u8>, String> {
+    let clean = audio_b64
+        .split(";base64,")
+        .last()
+        .unwrap_or(audio_b64)
+        .trim();
+    STANDARD
+        .decode(clean.as_bytes())
+        .map_err(|e| format!("base64 decode audio failed: {e}"))
+}
+
+fn save_audio_to_temp(audio_b64: &str, mime_type: &str) -> Result<TempFileGuard, String> {
+    let bytes = decode_audio_base64(audio_b64)?;
+    let ext = audio_ext_for_mime(mime_type);
+    let stamp = Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
+    let seq = TEMP_AUDIO_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let path = std::env::temp_dir().join(format!("syki-voice-tmp-{pid}-{stamp}-{seq}.{ext}"));
+    write_atomic_bytes(&path, &bytes).map_err(|e| e.to_string())?;
+    Ok(TempFileGuard::new(path))
+}
+
+pub fn save_audio_to_cache(
+    data_dir: &Path,
+    audio_b64: &str,
+    mime_type: &str,
+) -> Result<PathBuf, String> {
+    let bytes = decode_audio_base64(audio_b64)?;
+    let ext = audio_ext_for_mime(mime_type);
     let dir = voice_cache_dir(data_dir);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let stamp = Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
@@ -1441,7 +1511,107 @@ fn parse_sherpa_json_output(stdout: &str, stderr: &str) -> String {
     String::new()
 }
 
-fn ensure_wav_input_if_needed(audio_path: &Path) -> (PathBuf, Option<PathBuf>) {
+fn resolve_subprocess_timeout(cfg: &Value, default_cap_secs: u64) -> Duration {
+    let secs = cfg
+        .get("timeout")
+        .and_then(|v| v.as_u64())
+        .filter(|&n| n > 0)
+        .map(|n| n.min(default_cap_secs))
+        .unwrap_or(default_cap_secs);
+    Duration::from_secs(secs)
+}
+
+fn format_timeout_duration(timeout: Duration) -> String {
+    if timeout.as_secs() > 0 {
+        format!("{}s", timeout.as_secs())
+    } else {
+        format!("{}ms", timeout.as_millis())
+    }
+}
+
+fn run_command_with_timeout(
+    cmd: &mut Command,
+    timeout: Duration,
+    label: &str,
+) -> Result<std::process::Output, String> {
+    use std::io::Read;
+    use std::process::Stdio;
+
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW);
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("{label} spawn failed: {e}"))?;
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+
+    let stdout_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut out) = stdout_pipe {
+            let _ = out.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let stderr_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut err) = stderr_pipe {
+            let _ = err.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break Err(format!(
+                        "{label} timed out after {}",
+                        format_timeout_duration(timeout)
+                    ));
+                }
+                let remaining = deadline.saturating_duration_since(now);
+                std::thread::sleep(remaining.min(SUBPROCESS_POLL_INTERVAL));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err(format!("{label} wait failed: {e}"));
+            }
+        }
+    };
+
+    let status = status?;
+    let stdout = stdout_handle.join().unwrap_or_default();
+    let stderr = stderr_handle.join().unwrap_or_default();
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+fn execute_local_stt_locked(
+    cmd: &mut Command,
+    timeout: Duration,
+) -> Result<std::process::Output, String> {
+    let _stt_guard = local_stt_lock().lock().unwrap_or_else(|e| e.into_inner());
+    run_command_with_timeout(cmd, timeout, "local speech")
+}
+
+fn ensure_wav_input_if_needed_with_bin(
+    audio_path: &Path,
+    ffmpeg_bin: &Path,
+    timeout: Duration,
+) -> (PathBuf, Option<TempFileGuard>) {
     let is_wav = std::fs::File::open(audio_path)
         .ok()
         .and_then(|mut f| {
@@ -1455,32 +1625,39 @@ fn ensure_wav_input_if_needed(audio_path: &Path) -> (PathBuf, Option<PathBuf>) {
         return (audio_path.to_path_buf(), None);
     }
     let tmp_wav = audio_path.with_extension("tmp16k.wav");
-    let ok = Command::new("ffmpeg")
-        .args([
-            "-loglevel",
-            "error",
-            "-y",
-            "-i",
-            &audio_path.to_string_lossy(),
-            "-vn",
-            "-ar",
-            "16000",
-            "-ac",
-            "1",
-            "-c:a",
-            "pcm_s16le",
-            &tmp_wav.to_string_lossy(),
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .status()
-        .map(|s| s.success())
+    let tmp_guard = TempFileGuard::new(tmp_wav.clone());
+    let mut cmd = Command::new(ffmpeg_bin);
+    cmd.args([
+        "-loglevel",
+        "error",
+        "-y",
+        "-i",
+        &audio_path.to_string_lossy(),
+        "-vn",
+        "-ar",
+        "16000",
+        "-ac",
+        "1",
+        "-c:a",
+        "pcm_s16le",
+        &tmp_wav.to_string_lossy(),
+    ]);
+    let ok = run_command_with_timeout(&mut cmd, timeout, "ffmpeg")
+        .map(|out| out.status.success())
         .unwrap_or(false);
     if ok && tmp_wav.is_file() {
-        (tmp_wav.clone(), Some(tmp_wav))
+        (tmp_wav, Some(tmp_guard))
     } else {
-        let _ = std::fs::remove_file(&tmp_wav);
+        drop(tmp_guard);
         (audio_path.to_path_buf(), None)
     }
+}
+
+fn ensure_wav_input_if_needed(
+    audio_path: &Path,
+    timeout: Duration,
+) -> (PathBuf, Option<TempFileGuard>) {
+    ensure_wav_input_if_needed_with_bin(audio_path, Path::new("ffmpeg"), timeout)
 }
 
 pub fn transcribe_local_with_config(
@@ -1516,9 +1693,11 @@ pub fn transcribe_local_with_config(
     if !engine.is_file() || !model_path.is_file() {
         return Err("local speech engine/model not installed".to_string());
     }
-    let _stt_guard = local_stt_lock().lock().unwrap_or_else(|e| e.into_inner());
 
-    let (input_path, cleanup_wav) = ensure_wav_input_if_needed(audio_path);
+    let ffmpeg_timeout = resolve_subprocess_timeout(cfg, DEFAULT_FFMPEG_TIMEOUT_SECS);
+    let stt_timeout = resolve_subprocess_timeout(cfg, DEFAULT_LOCAL_STT_TIMEOUT_SECS);
+    let (input_path, _cleanup_wav) = ensure_wav_input_if_needed(audio_path, ffmpeg_timeout);
+
     let lang = cfg
         .pointer("/whisper/language")
         .and_then(|v| v.as_str())
@@ -1539,9 +1718,6 @@ pub fn transcribe_local_with_config(
         let joiner = model_dir.join("joiner.int8.onnx");
         let tokens = model_dir.join("tokens.txt");
         if !encoder.is_file() || !decoder.is_file() || !joiner.is_file() || !tokens.is_file() {
-            if let Some(tmp) = cleanup_wav {
-                let _ = std::fs::remove_file(tmp);
-            }
             return Err("local speech engine/model not installed".to_string());
         }
         let raw_lang = cfg
@@ -1612,14 +1788,7 @@ pub fn transcribe_local_with_config(
         }
     }
 
-    let out = cmd
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("local speech spawn failed: {e}"));
-    if let Some(tmp) = cleanup_wav {
-        let _ = std::fs::remove_file(tmp);
-    }
-    let out = out?;
+    let out = execute_local_stt_locked(&mut cmd, stt_timeout)?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         return Err(format!("local speech failed: {stderr}"));
@@ -2346,6 +2515,29 @@ fn is_no_speech_error(err: &str) -> bool {
     err.contains("話し声が検出されませんでした") || err.contains("文字起こし結果が空でした")
 }
 
+fn should_cloud_fallback(cfg: &Value, err: &str) -> bool {
+    cfg.pointer("/whisper/cloudFallback")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        && !is_no_speech_error(err)
+}
+
+fn transcribe_local_with_fallback<F>(
+    data_dir: &Path,
+    audio_path: &Path,
+    cfg: &Value,
+    cloud_fallback: F,
+) -> Result<String, String>
+where
+    F: FnOnce() -> Result<String, String>,
+{
+    match transcribe_local_with_config(data_dir, audio_path, cfg) {
+        Ok(text) => Ok(text),
+        Err(err) if should_cloud_fallback(cfg, &err) => cloud_fallback(),
+        Err(err) => Err(err),
+    }
+}
+
 pub fn transcribe_cached_file_with_config(
     data_dir: &Path,
     cache_path: &Path,
@@ -2364,19 +2556,11 @@ pub fn transcribe_cached_file_with_config(
         .trim();
 
     let res = if engine == "whisper-local" {
-        let local_res = transcribe_local_with_config(data_dir, &confined, &cfg);
-        if local_res.is_err()
-            && cfg
-                .pointer("/whisper/cloudFallback")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-        {
+        transcribe_local_with_fallback(data_dir, &confined, &cfg, || {
             let bytes = std::fs::read(&confined).map_err(|e| e.to_string())?;
             let mime = sniff_audio_mime(&bytes, Some(&confined));
             transcribe_cloud_bytes(data_dir, &bytes, mime, &cfg)
-        } else {
-            local_res
-        }
+        })
     } else {
         let bytes = std::fs::read(&confined).map_err(|e| e.to_string())?;
         let mime = sniff_audio_mime(&bytes, Some(&confined));
@@ -2403,7 +2587,28 @@ pub fn transcribe_audio_async(
     voice_config_json: String,
     sender: Option<EventSender>,
 ) {
+    transcribe_audio_async_with_guard(
+        data_dir,
+        req_id,
+        audio_b64,
+        mime_type,
+        voice_config_json,
+        sender,
+        None,
+    );
+}
+
+pub fn transcribe_audio_async_with_guard(
+    data_dir: PathBuf,
+    req_id: String,
+    audio_b64: String,
+    mime_type: String,
+    voice_config_json: String,
+    sender: Option<EventSender>,
+    task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
+) {
     std::thread::spawn(move || {
+        let _task_guard = task_guard;
         let cfg: Value = serde_json::from_str(&voice_config_json).unwrap_or_else(|_| json!({}));
         let engine = cfg
             .get("engine")
@@ -2416,24 +2621,37 @@ pub fn transcribe_audio_async(
             .unwrap_or(false);
 
         let res = if engine == "whisper-local" {
-            match save_audio_to_cache(&data_dir, &audio_b64, &mime_type) {
-                Ok(p) => {
-                    let r = transcribe_local_with_config(&data_dir, &p, &cfg);
-                    let drop_cache =
-                        r.is_ok() || r.as_ref().err().is_some_and(|e| is_no_speech_error(e));
-                    if drop_cache {
-                        let _ = std::fs::remove_file(&p);
+            if no_cache {
+                match save_audio_to_temp(&audio_b64, &mime_type) {
+                    Ok(guard) => {
+                        transcribe_local_with_fallback(&data_dir, guard.path(), &cfg, || {
+                            transcribe_cloud(&data_dir, &audio_b64, &mime_type, &cfg)
+                        })
+                        .map_err(|e| (e, String::new()))
                     }
-                    r.map_err(|e| {
-                        let cp = if is_no_speech_error(&e) {
-                            String::new()
-                        } else {
-                            p.to_string_lossy().into_owned()
-                        };
-                        (e, cp)
-                    })
+                    Err(e) => Err((e, String::new())),
                 }
-                Err(e) => Err((e, String::new())),
+            } else {
+                match save_audio_to_cache(&data_dir, &audio_b64, &mime_type) {
+                    Ok(p) => {
+                        let mut guard = TempFileGuard::new(p.clone());
+                        let r = transcribe_local_with_fallback(&data_dir, &p, &cfg, || {
+                            transcribe_cloud(&data_dir, &audio_b64, &mime_type, &cfg)
+                        });
+                        match r {
+                            Ok(text) => Ok(text),
+                            Err(e) => {
+                                if is_no_speech_error(&e) {
+                                    Err((e, String::new()))
+                                } else {
+                                    guard.disarm();
+                                    Err((e, p.to_string_lossy().into_owned()))
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => Err((e, String::new())),
+                }
             }
         } else {
             transcribe_cloud(&data_dir, &audio_b64, &mime_type, &cfg).map_err(|e| {
@@ -2504,6 +2722,7 @@ pub fn infer_audio_mime(file_name: &str, mime: &str) -> String {
     .to_string()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn transcribe_dropped_audio_async(
     data_dir: PathBuf,
     req_id: String,
@@ -2512,8 +2731,10 @@ pub fn transcribe_dropped_audio_async(
     mime_type: String,
     voice_config_json: String,
     sender: Option<EventSender>,
+    task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
 ) {
     std::thread::spawn(move || {
+        let _task_guard = task_guard;
         let cfg: Value = serde_json::from_str(&voice_config_json).unwrap_or_else(|_| json!({}));
         let engine = cfg
             .get("engine")
@@ -2531,12 +2752,10 @@ pub fn transcribe_dropped_audio_async(
         let use_local = engine == "whisper-local" || (engine.is_empty() && !has_cloud_key);
 
         let res = if use_local {
-            match save_audio_to_cache(&data_dir, &audio_b64, &effective_mime) {
-                Ok(p) => {
-                    let r = transcribe_local_with_config(&data_dir, &p, &cfg);
-                    let _ = std::fs::remove_file(&p);
-                    r
-                }
+            match save_audio_to_temp(&audio_b64, &effective_mime) {
+                Ok(guard) => transcribe_local_with_fallback(&data_dir, guard.path(), &cfg, || {
+                    transcribe_cloud(&data_dir, &audio_b64, &effective_mime, &cfg)
+                }),
                 Err(e) => Err(e),
             }
         } else {
@@ -4272,6 +4491,375 @@ mod tests {
             sha_st.pointer("/local/reasonCode"),
             Some(&json!("custom_sha256_invalid"))
         );
+
+        let _ = std::fs::remove_dir_all(work_dir);
+    }
+
+    #[test]
+    fn resolve_subprocess_timeout_respects_config_and_caps() {
+        assert_eq!(
+            resolve_subprocess_timeout(&json!({}), DEFAULT_LOCAL_STT_TIMEOUT_SECS),
+            Duration::from_secs(300)
+        );
+        assert_eq!(
+            resolve_subprocess_timeout(&json!({ "timeout": 0 }), DEFAULT_FFMPEG_TIMEOUT_SECS),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            resolve_subprocess_timeout(&json!({ "timeout": 12 }), DEFAULT_FFMPEG_TIMEOUT_SECS),
+            Duration::from_secs(12)
+        );
+        assert_eq!(
+            resolve_subprocess_timeout(&json!({ "timeout": 120 }), DEFAULT_FFMPEG_TIMEOUT_SECS),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            resolve_subprocess_timeout(&json!({ "timeout": 900 }), DEFAULT_LOCAL_STT_TIMEOUT_SECS),
+            Duration::from_secs(300)
+        );
+    }
+
+    #[test]
+    fn should_cloud_fallback_respects_flag_and_no_speech_errors() {
+        let on = json!({ "whisper": { "cloudFallback": true } });
+        let off = json!({ "whisper": { "cloudFallback": false } });
+        assert!(should_cloud_fallback(
+            &on,
+            "local speech engine/model not installed"
+        ));
+        assert!(!should_cloud_fallback(
+            &off,
+            "local speech engine/model not installed"
+        ));
+        assert!(!should_cloud_fallback(&on, "話し声が検出されませんでした"));
+        assert!(!should_cloud_fallback(&on, "文字起こし結果が空でした"));
+    }
+
+    #[test]
+    fn transcribe_audio_async_falls_back_to_cloud_when_local_missing_and_enabled() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let data_dir = std::env::temp_dir().join(format!("syki-speech-fallback-ok-{nanos}"));
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock cloud server");
+        let addr = listener.local_addr().unwrap();
+        let server_handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept cloud request");
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let body = r#"{"candidates":[{"content":{"parts":[{"text":"fallback transcript"}]}}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        });
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sender: EventSender = std::sync::Arc::new(move |evt| {
+            let _ = tx.send(evt);
+        });
+        let cfg = json!({
+            "engine": "whisper-local",
+            "baseUrl": format!("http://{addr}"),
+            "model": "gemini-2.5-flash",
+            "apiStyle": "generateContent",
+            "apiKey": "test-key",
+            "timeout": 5,
+            "whisper": {
+                "model": "haas-ja-v1.0-q8_0",
+                "cloudFallback": true
+            }
+        });
+        let audio_b64 = STANDARD.encode(encode_wav_pcm16(&[1, 2, 3, 4], 16_000, 1));
+        transcribe_audio_async(
+            data_dir.clone(),
+            "req-local-fallback-ok".to_string(),
+            audio_b64,
+            "audio/wav".to_string(),
+            cfg.to_string(),
+            Some(sender),
+        );
+
+        let evt = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("receive voice:result");
+        server_handle.join().expect("mock server thread");
+        assert_eq!(evt.topic, "voice:result");
+        assert_eq!(evt.payload["text"], json!("fallback transcript"));
+        assert_eq!(evt.payload["error"], json!(""));
+        assert_eq!(evt.payload["cachePath"], json!(""));
+        assert!(
+            list_voice_caches(&data_dir).is_empty(),
+            "cache file should be removed after successful cloud fallback"
+        );
+
+        let _ = std::fs::remove_dir_all(data_dir);
+    }
+
+    #[test]
+    fn transcribe_audio_async_local_no_cache_and_no_fallback_policies() {
+        use std::net::TcpListener;
+        use std::sync::atomic::AtomicUsize;
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let data_dir = std::env::temp_dir().join(format!("syki-speech-nocache-{nanos}"));
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind guard server");
+        let addr = listener.local_addr().unwrap();
+        listener
+            .set_nonblocking(true)
+            .expect("set nonblocking listener");
+        let hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let hits_clone = hits.clone();
+        let stop_clone = stop.clone();
+        let server_handle = std::thread::spawn(move || {
+            while !stop_clone.load(Ordering::Acquire) {
+                if let Ok((_stream, _)) = listener.accept() {
+                    hits_clone.fetch_add(1, Ordering::SeqCst);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+
+        let audio_b64 = STANDARD.encode(encode_wav_pcm16(&[1, 2, 3, 4], 16_000, 1));
+
+        // 1) noCache: true with cloudFallback: false leaves zero files in voice-cache and empty cachePath.
+        let (tx1, rx1) = std::sync::mpsc::channel();
+        let sender1: EventSender = std::sync::Arc::new(move |evt| {
+            let _ = tx1.send(evt);
+        });
+        let cfg_no_cache = json!({
+            "engine": "whisper-local",
+            "noCache": true,
+            "baseUrl": format!("http://{addr}"),
+            "model": "gemini-2.5-flash",
+            "apiKey": "test-key",
+            "timeout": 5,
+            "whisper": {
+                "model": "haas-ja-v1.0-q8_0",
+                "cloudFallback": false
+            }
+        });
+        transcribe_audio_async(
+            data_dir.clone(),
+            "req-local-nocache".to_string(),
+            audio_b64.clone(),
+            "audio/wav".to_string(),
+            cfg_no_cache.to_string(),
+            Some(sender1),
+        );
+        let evt1 = rx1
+            .recv_timeout(Duration::from_secs(10))
+            .expect("receive noCache voice:result");
+        assert_eq!(evt1.topic, "voice:result");
+        assert_eq!(evt1.payload["text"], json!(""));
+        assert_eq!(
+            evt1.payload["error"],
+            json!("local speech engine/model not installed")
+        );
+        assert_eq!(evt1.payload["cachePath"], json!(""));
+        assert!(
+            !voice_cache_dir(&data_dir).exists(),
+            "noCache: true must not create files in voice-cache"
+        );
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "cloudFallback: false must not contact cloud endpoint"
+        );
+
+        // 2) noCache: false with cloudFallback: false preserves rescue cache file.
+        let (tx2, rx2) = std::sync::mpsc::channel();
+        let sender2: EventSender = std::sync::Arc::new(move |evt| {
+            let _ = tx2.send(evt);
+        });
+        let cfg_rescue = json!({
+            "engine": "whisper-local",
+            "noCache": false,
+            "baseUrl": format!("http://{addr}"),
+            "model": "gemini-2.5-flash",
+            "apiKey": "test-key",
+            "timeout": 5,
+            "whisper": {
+                "model": "haas-ja-v1.0-q8_0",
+                "cloudFallback": false
+            }
+        });
+        transcribe_audio_async(
+            data_dir.clone(),
+            "req-local-rescue".to_string(),
+            audio_b64,
+            "audio/wav".to_string(),
+            cfg_rescue.to_string(),
+            Some(sender2),
+        );
+        let evt2 = rx2
+            .recv_timeout(Duration::from_secs(10))
+            .expect("receive rescue voice:result");
+        assert_eq!(evt2.topic, "voice:result");
+        assert_eq!(
+            evt2.payload["error"],
+            json!("local speech engine/model not installed")
+        );
+        let cache_path = evt2.payload["cachePath"].as_str().unwrap_or("");
+        assert!(!cache_path.is_empty(), "expected rescue cachePath");
+        assert!(
+            Path::new(cache_path).is_file(),
+            "expected rescue cache file to remain on disk"
+        );
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "cloudFallback: false must not contact cloud endpoint"
+        );
+
+        stop.store(true, Ordering::Release);
+        server_handle.join().expect("guard server thread");
+        let _ = std::fs::remove_dir_all(data_dir);
+    }
+
+    #[test]
+    fn transcribe_dropped_audio_async_falls_back_to_cloud_when_enabled() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let data_dir = std::env::temp_dir().join(format!("syki-speech-dropped-fb-{nanos}"));
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock cloud server");
+        let addr = listener.local_addr().unwrap();
+        let server_handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept dropped cloud request");
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let body = r#"{"candidates":[{"content":{"parts":[{"text":"dropped fallback"}]}}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        });
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sender: EventSender = std::sync::Arc::new(move |evt| {
+            let _ = tx.send(evt);
+        });
+        let cfg = json!({
+            "engine": "whisper-local",
+            "baseUrl": format!("http://{addr}"),
+            "model": "gemini-2.5-flash",
+            "apiStyle": "generateContent",
+            "apiKey": "test-key",
+            "timeout": 5,
+            "whisper": {
+                "model": "haas-ja-v1.0-q8_0",
+                "cloudFallback": true
+            }
+        });
+        let audio_b64 = STANDARD.encode(encode_wav_pcm16(&[1, 2, 3, 4], 16_000, 1));
+        transcribe_dropped_audio_async(
+            data_dir.clone(),
+            "req-dropped-fb".to_string(),
+            "note.wav".to_string(),
+            audio_b64,
+            "audio/wav".to_string(),
+            cfg.to_string(),
+            Some(sender),
+            None,
+        );
+
+        let evt = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("receive media:dropped");
+        server_handle.join().expect("mock server thread");
+        assert_eq!(evt.topic, "media:dropped");
+        assert_eq!(evt.payload["text"], json!("dropped fallback"));
+        assert_eq!(evt.payload["error"], json!(""));
+        assert!(
+            !voice_cache_dir(&data_dir).exists(),
+            "dropped audio must not leave files in voice-cache"
+        );
+
+        let _ = std::fs::remove_dir_all(data_dir);
+    }
+
+    #[test]
+    fn bounded_subprocess_timeout_cleans_up_tmp_wav_and_releases_local_stt_lock() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let work_dir = std::env::temp_dir().join(format!("syki-speech-timeout-{nanos}"));
+        std::fs::create_dir_all(&work_dir).unwrap();
+
+        // 1) Hanging ffmpeg script writes a partial .tmp16k.wav then stalls; timeout cleans it up.
+        let audio_path = work_dir.join("clip.webm");
+        std::fs::write(&audio_path, b"not-a-wav-file").unwrap();
+        let expected_tmp = audio_path.with_extension("tmp16k.wav");
+        let fake_ffmpeg = work_dir.join("fake-ffmpeg.cmd");
+        let script = format!(
+            "@echo off\r\necho partial > \"{}\"\r\nping -n 30 127.0.0.1 >nul 2>&1\r\n",
+            expected_tmp.to_string_lossy()
+        );
+        std::fs::write(&fake_ffmpeg, script).unwrap();
+
+        let started = Instant::now();
+        let (resolved, guard) = ensure_wav_input_if_needed_with_bin(
+            &audio_path,
+            &fake_ffmpeg,
+            Duration::from_millis(400),
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "hanging ffmpeg must terminate promptly at timeout"
+        );
+        assert_eq!(resolved, audio_path);
+        assert!(guard.is_none());
+        assert!(
+            !expected_tmp.exists(),
+            "timed-out ffmpeg must clean up partial .tmp16k.wav"
+        );
+
+        // 2) Hanging local STT subprocess terminates at timeout and releases LOCAL_STT_LOCK.
+        let mut hanging = Command::new("ping");
+        hanging.args(["-n", "30", "127.0.0.1"]);
+        let stt_started = Instant::now();
+        let err = execute_local_stt_locked(&mut hanging, Duration::from_millis(200))
+            .expect_err("hanging local STT must time out");
+        assert!(
+            stt_started.elapsed() < Duration::from_secs(5),
+            "hanging local STT must terminate promptly at timeout"
+        );
+        assert!(
+            err.contains("timed out"),
+            "expected timeout error message, got: {err}"
+        );
+
+        // Immediate follow-up call acquires LOCAL_STT_LOCK and completes cleanly.
+        let mut followup = Command::new("cmd");
+        followup.args(["/C", "echo recovered"]);
+        let out = execute_local_stt_locked(&mut followup, Duration::from_secs(5))
+            .expect("follow-up local STT call must run immediately after timeout");
+        assert!(out.status.success());
+        assert!(String::from_utf8_lossy(&out.stdout).contains("recovered"));
 
         let _ = std::fs::remove_dir_all(work_dir);
     }

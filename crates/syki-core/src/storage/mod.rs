@@ -84,6 +84,12 @@ pub enum StorageError {
     /// File-watcher registration or notification failure.
     #[error("watch error: {0}")]
     Watch(String),
+    /// The text contains characters that cannot be represented losslessly in the target encoding.
+    #[error("encoding error: content cannot be represented losslessly in {encoding}")]
+    EncodingLossy {
+        /// Canonical encoding name that could not represent the text.
+        encoding: String,
+    },
 }
 
 #[cfg(test)]
@@ -118,6 +124,13 @@ mod tests {
         assert_eq!(conflict.to_string(), "conflict: file changed on disk");
         let watch_err = StorageError::Watch("registration refused".to_string());
         assert_eq!(watch_err.to_string(), "watch error: registration refused");
+        let lossy_err = StorageError::EncodingLossy {
+            encoding: "Shift_JIS".to_string(),
+        };
+        assert_eq!(
+            lossy_err.to_string(),
+            "encoding error: content cannot be represented losslessly in Shift_JIS"
+        );
         let io_err = StorageError::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             "no such file",

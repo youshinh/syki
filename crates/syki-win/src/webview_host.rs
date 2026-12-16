@@ -283,6 +283,7 @@ fn bring_window_to_foreground(hwnd: HWND) {
 #[derive(Clone)]
 pub struct HostHandle {
     pub event_sender: EventSender,
+    pub task_guard: ActiveTaskGuard,
     hwnd_raw: isize,
     hotkey_main: Arc<Mutex<String>>,
     hotkey_qc: Arc<Mutex<String>>,
@@ -291,6 +292,19 @@ pub struct HostHandle {
 }
 
 impl HostHandle {
+    #[cfg(test)]
+    pub(crate) fn new_for_test(event_sender: EventSender, task_guard: ActiveTaskGuard) -> Self {
+        Self {
+            event_sender,
+            task_guard,
+            hwnd_raw: 0,
+            hotkey_main: Arc::new(Mutex::new(String::new())),
+            hotkey_qc: Arc::new(Mutex::new(String::new())),
+            nav_ready: Arc::new(AtomicBool::new(false)),
+            tray_resident: Arc::new(AtomicBool::new(true)),
+        }
+    }
+
     pub fn activate_window(&self) {
         unsafe {
             let _ = PostMessageW(
@@ -1383,11 +1397,98 @@ fn set_webview_memory_low(wv: &ICoreWebView2, low: bool) {
     }
 }
 
+fn resume_webview(wv: &ICoreWebView2) {
+    set_webview_memory_low(wv, false);
+    if let Ok(wv3) = windows::core::Interface::cast::<ICoreWebView2_3>(wv) {
+        let _ = unsafe { wv3.Resume() };
+    }
+}
+
+fn suspend_webview_low_memory(wv: &ICoreWebView2) {
+    set_webview_memory_low(wv, true);
+    if let Ok(wv3) = windows::core::Interface::cast::<ICoreWebView2_3>(wv) {
+        let handler = TrySuspendCompletedHandler::create(Box::new(|_hr, _is_suspended| {
+            trim_working_set_async();
+            Ok(())
+        }));
+        if unsafe { wv3.TrySuspend(&handler) }.is_err() {
+            trim_working_set_async();
+        }
+    } else {
+        trim_working_set_async();
+    }
+}
+
+fn create_detach_guard(task_guard: &ActiveTaskGuard) -> DetachGuard {
+    let g = task_guard.clone();
+    Arc::new(move || g.is_active())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IdleDetachDecision {
+    RescheduleIdle,
+    FlushAndArmCommit,
+    NoOp,
+}
+
+fn run_idle_detach_step(
+    busy: bool,
+    has_webview: bool,
+    idle_detach_ms: u32,
+    mut on_resume: impl FnMut(),
+    mut on_post_flush: impl FnMut(),
+    mut on_arm_commit: impl FnMut(),
+    mut on_reschedule_idle: impl FnMut(),
+) -> IdleDetachDecision {
+    if busy {
+        if idle_detach_ms > 0 {
+            on_reschedule_idle();
+        }
+        IdleDetachDecision::RescheduleIdle
+    } else if has_webview {
+        on_resume();
+        on_post_flush();
+        on_arm_commit();
+        IdleDetachDecision::FlushAndArmCommit
+    } else {
+        IdleDetachDecision::NoOp
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DetachCommitDecision {
+    AbortedBusy,
+    Committed,
+}
+
+fn run_detach_commit_step(
+    busy: bool,
+    has_webview: bool,
+    idle_detach_ms: u32,
+    mut on_resuspend: impl FnMut(),
+    mut on_reschedule_idle: impl FnMut(),
+    mut on_commit: impl FnMut(),
+) -> DetachCommitDecision {
+    if busy {
+        if has_webview {
+            on_resuspend();
+        }
+        if idle_detach_ms > 0 {
+            on_reschedule_idle();
+        }
+        DetachCommitDecision::AbortedBusy
+    } else {
+        on_commit();
+        DetachCommitDecision::Committed
+    }
+}
+
 fn hide_and_suspend_window(hwnd: HWND, state: Option<&WindowState>) {
     let t0 = std::time::Instant::now();
     let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
     crate::ghost::stop_ghost_server_async();
     crate::decision::stop_decision_server_async();
+    crate::lite_sidecar::stop_lite_server_async();
     if let Some(state) = state {
         state.preload.set_visible(false);
         state.canvas.borrow_mut().suspend();
@@ -1395,18 +1496,7 @@ fn hide_and_suspend_window(hwnd: HWND, state: Option<&WindowState>) {
             let _ = unsafe { ctrl.SetIsVisible(false) };
         }
         if let Some(wv) = state.webview.borrow().as_ref() {
-            set_webview_memory_low(wv, true);
-            if let Ok(wv3) = windows::core::Interface::cast::<ICoreWebView2_3>(wv) {
-                let handler = TrySuspendCompletedHandler::create(Box::new(|_hr, _is_suspended| {
-                    trim_working_set_async();
-                    Ok(())
-                }));
-                if unsafe { wv3.TrySuspend(&handler) }.is_err() {
-                    trim_working_set_async();
-                }
-            } else {
-                trim_working_set_async();
-            }
+            suspend_webview_low_memory(wv);
         } else {
             trim_working_set_async();
         }
@@ -2238,10 +2328,7 @@ extern "system" fn host_wnd_proc(
                         let _ = attach_webview_controller(hwnd, env, state, false, None);
                     }
                 } else if let Some(wv) = state.webview.borrow().as_ref() {
-                    set_webview_memory_low(wv, false);
-                    if let Ok(wv3) = windows::core::Interface::cast::<ICoreWebView2_3>(wv) {
-                        let _ = unsafe { wv3.Resume() };
-                    }
+                    resume_webview(wv);
                 }
             }
             write_perf_trace_event("wake_ensure_attached", t0.elapsed().as_secs_f64() * 1000.0);
@@ -2261,30 +2348,39 @@ extern "system" fn host_wnd_proc(
                         return LRESULT(0);
                     }
                     let busy = state.detach_guard.as_ref().map(|g| g()).unwrap_or(false);
-                    if busy {
-                        if state.idle_detach_ms > 0 {
-                            unsafe {
-                                let _ = SetTimer(
-                                    Some(hwnd),
-                                    TIMER_IDLE_DETACH,
-                                    state.idle_detach_ms,
-                                    None,
-                                );
+                    let wv_opt = state.webview.borrow().clone();
+                    run_idle_detach_step(
+                        busy,
+                        wv_opt.is_some(),
+                        state.idle_detach_ms,
+                        || {
+                            if let Some(wv) = wv_opt.as_ref() {
+                                resume_webview(wv);
                             }
-                        }
-                    } else if let Some(wv) = state.webview.borrow().as_ref() {
-                        let flush_w =
-                            CoTaskMemPWSTR::from(r#"{"topic":"host:flushSession","payload":{}}"#);
-                        let _ = unsafe { wv.PostWebMessageAsJson(*flush_w.as_ref().as_pcwstr()) };
-                        unsafe {
+                        },
+                        || {
+                            if let Some(wv) = wv_opt.as_ref() {
+                                let flush_w = CoTaskMemPWSTR::from(
+                                    r#"{"topic":"host:flushSession","payload":{}}"#,
+                                );
+                                let _ = unsafe {
+                                    wv.PostWebMessageAsJson(*flush_w.as_ref().as_pcwstr())
+                                };
+                            }
+                        },
+                        || unsafe {
                             let _ = SetTimer(
                                 Some(hwnd),
                                 TIMER_DETACH_COMMIT,
                                 state.detach_commit_ms,
                                 None,
                             );
-                        }
-                    }
+                        },
+                        || unsafe {
+                            let _ =
+                                SetTimer(Some(hwnd), TIMER_IDLE_DETACH, state.idle_detach_ms, None);
+                        },
+                    );
                 } else if w_param.0 == TIMER_DETACH_COMMIT {
                     unsafe {
                         let _ = KillTimer(Some(hwnd), TIMER_DETACH_COMMIT);
@@ -2293,38 +2389,54 @@ extern "system" fn host_wnd_proc(
                         return LRESULT(0);
                     }
                     let busy = state.detach_guard.as_ref().map(|g| g()).unwrap_or(false);
-                    if !busy {
-                        state.preload.invalidate();
-                        state.nav_ready.store(false, Ordering::Release);
-                        state.frontend_ready.store(false, Ordering::Release);
-                        if let Some(tokens) = state.com_tokens.borrow_mut().take() {
-                            if let Some(wv) = state.webview.borrow().as_ref() {
-                                unsafe {
-                                    let _ = wv
-                                        .remove_WebResourceRequested(tokens.web_resource_requested);
-                                    let _ =
-                                        wv.remove_NavigationStarting(tokens.navigation_starting);
-                                    let _ =
-                                        wv.remove_NewWindowRequested(tokens.new_window_requested);
-                                    let _ =
-                                        wv.remove_WebMessageReceived(tokens.web_message_received);
+                    let wv_opt = state.webview.borrow().clone();
+                    run_detach_commit_step(
+                        busy,
+                        wv_opt.is_some(),
+                        state.idle_detach_ms,
+                        || {
+                            if let Some(wv) = wv_opt.as_ref() {
+                                suspend_webview_low_memory(wv);
+                            }
+                        },
+                        || unsafe {
+                            let _ =
+                                SetTimer(Some(hwnd), TIMER_IDLE_DETACH, state.idle_detach_ms, None);
+                        },
+                        || {
+                            state.preload.invalidate();
+                            state.nav_ready.store(false, Ordering::Release);
+                            state.frontend_ready.store(false, Ordering::Release);
+                            if let Some(tokens) = state.com_tokens.borrow_mut().take() {
+                                if let Some(wv) = state.webview.borrow().as_ref() {
+                                    unsafe {
+                                        let _ = wv.remove_WebResourceRequested(
+                                            tokens.web_resource_requested,
+                                        );
+                                        let _ = wv
+                                            .remove_NavigationStarting(tokens.navigation_starting);
+                                        let _ = wv
+                                            .remove_NewWindowRequested(tokens.new_window_requested);
+                                        let _ = wv
+                                            .remove_WebMessageReceived(tokens.web_message_received);
+                                    }
                                 }
                             }
-                        }
-                        complete_and_clear_pending_resources(
-                            &state.pending_resources,
-                            &state.completed_resources,
-                            &state.resource_pump_scheduled,
-                        );
-                        *state.webview.borrow_mut() = None;
-                        let ctrl_opt = state.controller.borrow_mut().take();
-                        if let Some(ctrl) = ctrl_opt {
-                            let _ = unsafe { ctrl.Close() };
-                        }
-                        state.canvas.borrow_mut().detach();
-                        crate::assets::clear_asset_cache();
-                        crate::host_lifecycle::trim_working_set_sync();
-                    }
+                            complete_and_clear_pending_resources(
+                                &state.pending_resources,
+                                &state.completed_resources,
+                                &state.resource_pump_scheduled,
+                            );
+                            *state.webview.borrow_mut() = None;
+                            let ctrl_opt = state.controller.borrow_mut().take();
+                            if let Some(ctrl) = ctrl_opt {
+                                let _ = unsafe { ctrl.Close() };
+                            }
+                            state.canvas.borrow_mut().detach();
+                            crate::assets::clear_asset_cache();
+                            crate::host_lifecycle::trim_working_set_sync();
+                        },
+                    );
                 }
             }
             LRESULT(0)
@@ -2526,6 +2638,9 @@ extern "system" fn host_wnd_proc(
                     let _ = Box::from_raw(ptr);
                 }
             }
+            crate::ghost::stop_ghost_server();
+            crate::decision::stop_decision_server();
+            crate::lite_sidecar::stop_lite_server();
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
         }
@@ -2630,10 +2745,8 @@ pub fn run_webview_host_with_handle(
     let tray_resident = Arc::new(AtomicBool::new(init_tray_resident));
     let event_sender_slot: Rc<RefCell<Option<EventSender>>> = Rc::new(RefCell::new(None));
     let task_guard = ActiveTaskGuard::new();
-    let detach_guard_fn: DetachGuard = {
-        let g = task_guard.clone();
-        Arc::new(move || g.is_active())
-    };
+    let task_guard_for_handle = task_guard.clone();
+    let detach_guard_fn: DetachGuard = create_detach_guard(&task_guard);
     let nav_ready = Arc::new(AtomicBool::new(false));
     let frontend_ready = Arc::new(AtomicBool::new(false));
     let event_pump_scheduled = Arc::new(AtomicBool::new(false));
@@ -2785,6 +2898,7 @@ pub fn run_webview_host_with_handle(
         });
         cb(HostHandle {
             event_sender: sender,
+            task_guard: task_guard_for_handle,
             hwnd_raw,
             hotkey_main,
             hotkey_qc,
@@ -4371,6 +4485,7 @@ mod tests {
         let shared_tray = Arc::new(AtomicBool::new(tray_false));
         let handle = HostHandle {
             event_sender: Arc::new(|_| {}),
+            task_guard: ActiveTaskGuard::new(),
             hwnd_raw: 0,
             hotkey_main: Arc::new(Mutex::new("Ctrl+Alt+M".to_string())),
             hotkey_qc: Arc::new(Mutex::new("Ctrl+Shift+Q".to_string())),
@@ -4611,6 +4726,87 @@ mod tests {
             r#"{"id":"1","method":"saveSessionDeltaSync","params":[]}"#
         ));
         assert!(!is_close_ack_message("{not-json"));
+    }
+
+    #[test]
+    fn host_handle_exposes_same_active_task_guard_as_window_detach_guard() {
+        let task_guard = ActiveTaskGuard::new();
+        let detach_guard = create_detach_guard(&task_guard);
+        let handle = HostHandle::new_for_test(Arc::new(|_| {}), task_guard.clone());
+
+        assert!(!detach_guard());
+        let token = handle.task_guard.acquire();
+        assert!(detach_guard());
+        assert_eq!(handle.task_guard.active_count(), 1);
+        drop(token);
+        assert!(!detach_guard());
+        assert_eq!(handle.task_guard.active_count(), 0);
+    }
+
+    #[test]
+    fn idle_detach_resumes_before_flush_and_aborts_with_resuspend_when_busy() {
+        let task_guard = ActiveTaskGuard::new();
+        let detach_guard = create_detach_guard(&task_guard);
+
+        // 1) Busy during TIMER_IDLE_DETACH: skip resume/flush/commit and reschedule idle timer.
+        let active_token = task_guard.acquire();
+        let events = RefCell::new(Vec::new());
+        let d_busy = run_idle_detach_step(
+            detach_guard(),
+            true,
+            300_000,
+            || events.borrow_mut().push("resume"),
+            || events.borrow_mut().push("post_flush"),
+            || events.borrow_mut().push("arm_commit"),
+            || events.borrow_mut().push("reschedule_idle"),
+        );
+        assert_eq!(d_busy, IdleDetachDecision::RescheduleIdle);
+        assert_eq!(*events.borrow(), vec!["reschedule_idle"]);
+        drop(active_token);
+
+        // 2) Idle during TIMER_IDLE_DETACH: resume strictly before posting host:flushSession,
+        //    then arm TIMER_DETACH_COMMIT.
+        events.borrow_mut().clear();
+        let d_idle = run_idle_detach_step(
+            detach_guard(),
+            true,
+            300_000,
+            || events.borrow_mut().push("resume"),
+            || events.borrow_mut().push("post_flush"),
+            || events.borrow_mut().push("arm_commit"),
+            || events.borrow_mut().push("reschedule_idle"),
+        );
+        assert_eq!(d_idle, IdleDetachDecision::FlushAndArmCommit);
+        assert_eq!(*events.borrow(), vec!["resume", "post_flush", "arm_commit"]);
+
+        // 3) Task starts during the 200ms flush window before TIMER_DETACH_COMMIT fires:
+        //    abort detach, re-suspend WebView2, and rearm TIMER_IDLE_DETACH.
+        let late_token = task_guard.acquire();
+        events.borrow_mut().clear();
+        let c_busy = run_detach_commit_step(
+            detach_guard(),
+            true,
+            300_000,
+            || events.borrow_mut().push("resuspend"),
+            || events.borrow_mut().push("reschedule_idle"),
+            || events.borrow_mut().push("commit"),
+        );
+        assert_eq!(c_busy, DetachCommitDecision::AbortedBusy);
+        assert_eq!(*events.borrow(), vec!["resuspend", "reschedule_idle"]);
+        drop(late_token);
+
+        // 4) Once all tasks finish, TIMER_DETACH_COMMIT commits cleanly.
+        events.borrow_mut().clear();
+        let c_idle = run_detach_commit_step(
+            detach_guard(),
+            true,
+            300_000,
+            || events.borrow_mut().push("resuspend"),
+            || events.borrow_mut().push("reschedule_idle"),
+            || events.borrow_mut().push("commit"),
+        );
+        assert_eq!(c_idle, DetachCommitDecision::Committed);
+        assert_eq!(*events.borrow(), vec!["commit"]);
     }
 
     #[test]

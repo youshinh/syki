@@ -11,6 +11,7 @@ use std::thread::JoinHandle;
 use serde_json::json;
 use syki_core::rpc::RpcEvent;
 
+use crate::host_lifecycle::TaskGuardToken;
 use crate::rpc_dispatch::EventSender;
 
 /// Sentinel error string returned by verified and streaming downloaders when canceled.
@@ -292,6 +293,7 @@ pub fn replace_file_from_temp(tmp_path: &Path, dest_path: &Path) -> Result<(), S
 ///
 /// Emits an `"init"` / `"error"` event with `busy_message` and returns `None` if an install is
 /// already running for `state`.
+#[cfg(test)]
 pub fn spawn_install<F>(
     state: &'static InstallState,
     topic: &'static str,
@@ -299,6 +301,34 @@ pub fn spawn_install<F>(
     req_id: String,
     sender: Option<EventSender>,
     install_dir: PathBuf,
+    run: F,
+) -> Option<JoinHandle<()>>
+where
+    F: FnOnce(&InstallContext) + Send + 'static,
+{
+    spawn_install_with_guard(
+        state,
+        topic,
+        busy_message,
+        req_id,
+        sender,
+        install_dir,
+        None,
+        run,
+    )
+}
+
+/// Same as [`spawn_install`], moving an optional RAII [`TaskGuardToken`] into the
+/// worker thread so idle detach is suppressed until installation completes, cancels, or panics.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_install_with_guard<F>(
+    state: &'static InstallState,
+    topic: &'static str,
+    busy_message: &'static str,
+    req_id: String,
+    sender: Option<EventSender>,
+    install_dir: PathBuf,
+    task_guard: Option<TaskGuardToken>,
     run: F,
 ) -> Option<JoinHandle<()>>
 where
@@ -316,6 +346,7 @@ where
 
     state.cancelled.store(false, Ordering::Release);
     let handle = std::thread::spawn(move || {
+        let _task_guard = task_guard;
         struct ResetGuard(&'static InstallState);
         impl Drop for ResetGuard {
             fn drop(&mut self) {
@@ -989,6 +1020,75 @@ mod tests {
             last.payload["message"],
             "llama-server 取得失敗: llama-server.exe not found in runtime archive"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn spawn_install_with_guard_holds_token_until_completion_and_releases_on_busy_or_panic() {
+        static STATE: InstallState = InstallState::new();
+        let dir = temp_test_dir("task-guard");
+        let guard = crate::host_lifecycle::ActiveTaskGuard::new();
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        let entered_w = Arc::clone(&entered);
+        let release_w = Arc::clone(&release);
+
+        let handle = spawn_install_with_guard(
+            &STATE,
+            "test:install",
+            "busy",
+            "req-guard-1".to_string(),
+            None,
+            dir.clone(),
+            Some(guard.acquire()),
+            move |_ctx| {
+                entered_w.wait();
+                release_w.wait();
+            },
+        )
+        .expect("worker should spawn");
+
+        entered.wait();
+        assert!(guard.is_active());
+        assert_eq!(guard.active_count(), 1);
+
+        // Concurrent busy attempt must drop its token immediately without leaking count.
+        let busy_handle = spawn_install_with_guard(
+            &STATE,
+            "test:install",
+            "busy",
+            "req-guard-busy".to_string(),
+            None,
+            dir.clone(),
+            Some(guard.acquire()),
+            |_ctx| {},
+        );
+        assert!(busy_handle.is_none());
+        assert_eq!(guard.active_count(), 1);
+
+        release.wait();
+        handle.join().unwrap();
+        assert_eq!(guard.active_count(), 0);
+        assert!(!guard.is_active());
+
+        // Panic inside worker must still release TaskGuardToken via Drop.
+        let panic_handle = spawn_install_with_guard(
+            &STATE,
+            "test:install",
+            "busy",
+            "req-guard-panic".to_string(),
+            None,
+            dir.clone(),
+            Some(guard.acquire()),
+            |_ctx| {
+                panic!("simulated installer panic");
+            },
+        )
+        .expect("panic worker should spawn");
+        assert!(panic_handle.join().is_err());
+        assert_eq!(guard.active_count(), 0);
+        assert!(!guard.is_active());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
