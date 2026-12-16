@@ -995,7 +995,7 @@ fn load_perf_params_value() -> Option<serde_json::Value> {
     None
 }
 
-fn write_perf_trace_event(phase: &str, elapsed_ms: f64) {
+pub fn write_perf_trace_event(phase: &str, elapsed_ms: f64) {
     let Ok(trace_path) = std::env::var("SYKI_PERF_TRACE_FILE") else {
         return;
     };
@@ -1284,6 +1284,10 @@ fn apply_preload_and_navigate(
             }
         }
     }
+    write_perf_trace_event(
+        "navigation_started",
+        state.startup_t0.elapsed().as_secs_f64() * 1000.0,
+    );
     reschedule_pump_if_nonempty(&state.event_queue, &state.event_pump_scheduled, || unsafe {
         let _ = PostMessageW(Some(hwnd), WM_APP_PUSH_EVENT, WPARAM(0), LPARAM(0));
     });
@@ -1353,6 +1357,10 @@ fn attach_webview_controller(
         }
     };
 
+    write_perf_trace_event(
+        "controller_create_started",
+        state.startup_t0.elapsed().as_secs_f64() * 1000.0,
+    );
     let controller = {
         let (tx, rx) = mpsc::channel();
         let env_ref = environment.clone();
@@ -1370,6 +1378,10 @@ fn attach_webview_controller(
         )?;
         rx.recv().map_err(|_| webview2_com::Error::SendError)??
     };
+    write_perf_trace_event(
+        "controller_created",
+        state.startup_t0.elapsed().as_secs_f64() * 1000.0,
+    );
 
     unsafe {
         if let Ok(ctrl2) = windows::core::Interface::cast::<ICoreWebView2Controller2>(&controller) {
@@ -1676,6 +1688,10 @@ fn attach_webview_controller(
                     }
                     if raw_json.contains("\"uiReady\"") {
                         frontend_ready_for_msg.store(true, Ordering::Release);
+                        write_perf_trace_event(
+                            "frontend_ui_ready",
+                            startup_t0_for_msg.elapsed().as_secs_f64() * 1000.0,
+                        );
                         reschedule_pump_if_nonempty(
                             &event_queue_for_msg,
                             &event_pump_for_msg,
@@ -2377,12 +2393,22 @@ pub fn run_webview_host_with_handle(
     let browser_args_for_env = browser_args;
     let preload_rx = {
         let preload_dir = unsafe { &*state_ptr }.data_dir.clone();
+        let preload_t0 = startup_t0;
         let (ptx, prx) = mpsc::channel();
         std::thread::spawn(move || {
-            let _ = ptx.send(build_preload_script(&preload_dir));
+            let script = build_preload_script(&preload_dir);
+            write_perf_trace_event(
+                "preload_build_done",
+                preload_t0.elapsed().as_secs_f64() * 1000.0,
+            );
+            let _ = ptx.send(script);
         });
         prx
     };
+    write_perf_trace_event(
+        "environment_create_started",
+        startup_t0.elapsed().as_secs_f64() * 1000.0,
+    );
     let environment = {
         let (tx, rx) = mpsc::channel();
         let user_data_for_env = user_data_str;
@@ -2412,7 +2438,12 @@ pub fn run_webview_host_with_handle(
 
     *env_slot.borrow_mut() = Some(environment.clone());
     let state_ref = unsafe { &*state_ptr };
+    let preload_wait_t0 = std::time::Instant::now();
     let prebuilt_preload = preload_rx.recv().ok();
+    write_perf_trace_event(
+        "preload_join_wait_ms",
+        preload_wait_t0.elapsed().as_secs_f64() * 1000.0,
+    );
     attach_webview_controller(hwnd, &environment, state_ref, true, prebuilt_preload)?;
     write_perf_trace_event(
         "controller_ready",
