@@ -352,6 +352,8 @@ async function run() {
     assert.strictEqual(h.timers.size, 0);
     assert.strictEqual(h.deltaCalls.length, 1);
     assert.strictEqual(JSON.parse(h.deltaCalls[0]).buffers['t1'], 'v1');
+    // Let the single-flight visibility save settle before beforeunload.
+    await new Promise((r) => setImmediate(r));
 
     // Edit again, arm debounce, then fire beforeunload -> cancels timer and calls saveSessionDeltaSync
     h.ctx.editorEl.value = 'v2-before-close';
@@ -416,7 +418,105 @@ async function run() {
     assert.strictEqual(h.ctx.tabs[2].needsDiskHydration, false);
   }
 
-  console.log('PASS: session_delta_test (all delta IPC, localStorage, anchor stripping, flush, and hydration checks)');
+  // 6. Single-flight queue serializes overlapping savePersistentSession + flushSessionSaveSync
+  //    and triggers one follow-up flush with bufferRevs for edits made during an in-flight save.
+  {
+    const h = createHarness();
+    const order = [];
+    let releaseFirst;
+    let releaseSecond;
+    h.ctx.window.backend.saveSessionDelta = (json) => {
+      order.push(['async-start', JSON.parse(json)]);
+      return new Promise((resolve) => {
+        releaseFirst = () => {
+          order.push(['async-end']);
+          resolve(true);
+        };
+      });
+    };
+    h.ctx.window.backend.saveSessionDeltaSync = (json) => {
+      order.push(['sync-start', JSON.parse(json)]);
+      return new Promise((resolve) => {
+        releaseSecond = () => {
+          order.push(['sync-end']);
+          resolve(true);
+        };
+      });
+    };
+
+    h.ctx.tabs = [
+      { id: 't1', title: 'draft.md', path: '', content: 'edit-1', isDirty: true, encoding: 'UTF-8', cursorPos: 6 }
+    ];
+    h.ctx.activeTabId = 't1';
+    h.ctx.editorEl.value = 'edit-1';
+
+    // Start async autosave; while it is in flight, type more and request flushSessionSaveSync twice.
+    const p1 = h.api.savePersistentSession();
+    assert.strictEqual(order.length, 1);
+    assert.strictEqual(order[0][0], 'async-start');
+    assert.strictEqual(order[0][1].buffers['t1'], 'edit-1');
+    assert.strictEqual(order[0][1].bufferRevs['t1'], 1);
+
+    h.ctx.editorEl.value = 'edit-2-during-inflight';
+    const p2 = h.api.flushSessionSaveSync();
+    h.ctx.editorEl.value = 'edit-3-before-followup';
+    const p3 = h.api.flushSessionSaveSync();
+
+    // No second RPC may start while the first is still in flight.
+    assert.strictEqual(order.length, 1);
+
+    // Release first save -> triggers exactly one follow-up sync save with latest content & bumped rev.
+    releaseFirst();
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(order.length, 3);
+    assert.strictEqual(order[1][0], 'async-end');
+    assert.strictEqual(order[2][0], 'sync-start');
+    assert.strictEqual(order[2][1].buffers['t1'], 'edit-3-before-followup');
+    assert.strictEqual(order[2][1].bufferRevs['t1'], 3);
+
+    releaseSecond();
+    await Promise.all([p1, p2, p3]);
+    assert.strictEqual(order.length, 4);
+    assert.strictEqual(order[3][0], 'sync-end');
+  }
+
+  // 7. Rejected saveSessionDelta / saveSessionDeltaSync must NOT commit acknowledged revisions.
+  {
+    const h = createHarness();
+    let shouldFailSync = true;
+    const seenSync = [];
+    h.ctx.window.backend.saveSessionDeltaSync = async (json) => {
+      seenSync.push(JSON.parse(json));
+      if (shouldFailSync) {
+        shouldFailSync = false;
+        throw new Error('simulated sync rpc failure');
+      }
+      return true;
+    };
+
+    h.ctx.tabs = [
+      { id: 't1', title: 'draft.md', path: '', content: 'must-not-drop', isDirty: true, encoding: 'UTF-8', cursorPos: 4 }
+    ];
+    h.ctx.activeTabId = 't1';
+    h.ctx.editorEl.value = 'must-not-drop';
+
+    // First flush fails -> buffer must NOT be marked acknowledged.
+    await h.api.flushSessionSaveSync();
+    assert.strictEqual(seenSync.length, 1);
+    assert.strictEqual(seenSync[0].buffers['t1'], 'must-not-drop');
+
+    // Second flush without further edits MUST resend the unacknowledged buffer.
+    await h.api.flushSessionSaveSync();
+    assert.strictEqual(seenSync.length, 2);
+    assert.strictEqual(seenSync[1].buffers['t1'], 'must-not-drop');
+
+    // Third flush after success omits unchanged buffer because it was finally acknowledged.
+    await h.api.flushSessionSaveSync();
+    assert.strictEqual(seenSync.length, 3);
+    assert.strictEqual(seenSync[2].buffers['t1'], undefined);
+  }
+
+  console.log('PASS: session_delta_test (all delta IPC, localStorage, anchor stripping, flush, single-flight, and hydration checks)');
 }
 
 run().catch((err) => {

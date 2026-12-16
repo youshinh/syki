@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use windows::core::{HSTRING, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, LocalFree, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL,
-    INVALID_HANDLE_VALUE,
+    CloseHandle, GetLastError, LocalFree, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY,
+    ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, INVALID_HANDLE_VALUE,
 };
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -233,22 +233,35 @@ pub fn is_pipe_available(pipe_name: &str) -> bool {
 
 /// Sends a single [`IpcEnvelope`] over the Windows Named Pipe and waits for [`IpcReply`].
 pub fn send_ipc_request(pipe_name: &str, env: &IpcEnvelope) -> Result<IpcReply, String> {
+    const MAX_CONNECT_ATTEMPTS: usize = 5;
     let pipe_h = HSTRING::from(pipe_name);
     let mut file = None;
-    for attempt in 0..5 {
+    for attempt in 0..MAX_CONNECT_ATTEMPTS {
         match OpenOptions::new().read(true).write(true).open(pipe_name) {
             Ok(f) => {
                 file = Some(f);
                 break;
             }
             Err(e) => {
-                if attempt == 4 {
+                let raw_err = e.raw_os_error().map(|code| code as u32);
+                if raw_err != Some(ERROR_PIPE_BUSY.0) {
+                    // Fail fast on ERROR_FILE_NOT_FOUND (no server listening) and any other
+                    // non-transient Win32 error without calling WaitNamedPipeW or sleeping.
                     return Err(format!("failed to connect to pipe {pipe_name}: {e}"));
                 }
-                unsafe {
-                    let _ = WaitNamedPipeW(&pipe_h, 150);
+                if attempt == MAX_CONNECT_ATTEMPTS - 1 {
+                    return Err(format!("failed to connect to pipe {pipe_name}: {e}"));
                 }
-                std::thread::sleep(Duration::from_millis(25));
+                let ready = unsafe { WaitNamedPipeW(&pipe_h, 150).as_bool() };
+                if !ready {
+                    let wait_err = unsafe { GetLastError() };
+                    if wait_err == ERROR_FILE_NOT_FOUND {
+                        return Err(format!("failed to connect to pipe {pipe_name}: {e}"));
+                    }
+                    // Short bounded backoff only when WaitNamedPipeW timed out / failed transiently.
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                // When WaitNamedPipeW returns TRUE, retry OpenOptions::open immediately (zero sleep).
             }
         }
     }
@@ -269,6 +282,27 @@ pub fn send_ipc_request(pipe_name: &str, env: &IpcEnvelope) -> Result<IpcReply, 
         return Err("ipc server closed connection without reply".to_string());
     }
     serde_json::from_str::<IpcReply>(line.trim()).map_err(|e| format!("invalid ipc reply: {e}"))
+}
+
+fn create_pipe_instance(pipe_h: &HSTRING, pipe_sec: &CurrentUserPipeSecurity) -> Option<HANDLE> {
+    let sa = pipe_sec.as_security_attributes();
+    let h = unsafe {
+        CreateNamedPipeW(
+            pipe_h,
+            PIPE_ACCESS_DUPLEX,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+            32,
+            64 * 1024,
+            64 * 1024,
+            0,
+            Some(&sa),
+        )
+    };
+    if h == INVALID_HANDLE_VALUE || h.is_invalid() {
+        None
+    } else {
+        Some(h)
+    }
 }
 
 /// Background Windows Named Pipe listener for single-instance & CLI RPC.
@@ -334,33 +368,28 @@ impl IpcPipeServer {
         let join = std::thread::spawn(move || {
             let pipe_h = HSTRING::from(pipe_bg.as_str());
             let token_arc = Arc::new(token);
+            let mut next_handle: Option<HANDLE> =
+                pending_first_handle.take().map(|raw| HANDLE(raw as *mut _));
+
             while !stop_bg.load(Ordering::Acquire) {
-                let raw_handle: HANDLE = if let Some(first_raw) = pending_first_handle.take() {
-                    HANDLE(first_raw as *mut _)
-                } else {
-                    let sa = pipe_sec.as_security_attributes();
-                    unsafe {
-                        CreateNamedPipeW(
-                            &pipe_h,
-                            PIPE_ACCESS_DUPLEX,
-                            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                            32,
-                            64 * 1024,
-                            64 * 1024,
-                            0,
-                            Some(&sa),
-                        )
-                    }
-                };
-                if raw_handle == INVALID_HANDLE_VALUE || raw_handle.is_invalid() {
+                let Some(raw_handle) = next_handle
+                    .take()
+                    .or_else(|| create_pipe_instance(&pipe_h, &pipe_sec))
+                else {
                     std::thread::sleep(Duration::from_millis(20));
                     continue;
-                }
+                };
                 if stop_bg.load(Ordering::Acquire) {
                     unsafe {
                         let _ = CloseHandle(raw_handle);
                     }
                     break;
+                }
+
+                // Keep a spare listening pipe instance pre-created in the kernel so
+                // back-to-back and concurrent CLI calls do not hit an accept gap.
+                if next_handle.is_none() {
+                    next_handle = create_pipe_instance(&pipe_h, &pipe_sec);
                 }
 
                 let connected = unsafe {
@@ -372,11 +401,20 @@ impl IpcPipeServer {
                         let _ = DisconnectNamedPipe(raw_handle);
                         let _ = CloseHandle(raw_handle);
                     }
+                    if stop_bg.load(Ordering::Acquire) {
+                        break;
+                    }
                     continue;
                 }
 
+                // Ensure the next listening instance is ready before spawning the worker thread
+                // in case the earlier pre-creation failed transiently.
+                if next_handle.is_none() {
+                    next_handle = create_pipe_instance(&pipe_h, &pipe_sec);
+                }
+
                 // Offload request handling to a worker thread so the accept loop immediately
-                // creates the next pipe instance, eliminating ENOENT gaps under concurrent load.
+                // moves on to the pre-created listening pipe instance.
                 let raw_usize = raw_handle.0 as usize;
                 let handler_bg = Arc::clone(&handler);
                 let token_bg = Arc::clone(&token_arc);
@@ -414,6 +452,12 @@ impl IpcPipeServer {
                     }
                     // `file` owns `h` and closes it on drop.
                 });
+            }
+            if let Some(spare) = next_handle.take() {
+                unsafe {
+                    let _ = DisconnectNamedPipe(spare);
+                    let _ = CloseHandle(spare);
+                }
             }
             finished_bg.store(true, Ordering::Release);
         });
@@ -601,5 +645,236 @@ mod tests {
 
         let visible_env = build_plugin_rpc_envelope("tok", METHOD_PLUGIN_RUN, json!({}), false);
         assert!(!visible_env.headless);
+    }
+
+    #[test]
+    fn send_ipc_request_fails_fast_on_missing_pipe() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let missing_pipe = format!(r"\\.\pipe\syki-nonexistent-{nanos}");
+        let req = build_plugin_rpc_envelope("tok", METHOD_PLUGIN_LIST, json!({}), true);
+
+        let start = std::time::Instant::now();
+        let err = send_ipc_request(&missing_pipe, &req).expect_err("expected missing pipe error");
+        let elapsed = start.elapsed();
+
+        assert!(
+            err.contains("failed to connect to pipe"),
+            "unexpected error message: {err}"
+        );
+        assert!(
+            elapsed < Duration::from_millis(25),
+            "expected fail-fast on missing pipe without retry sleep, took {:?}",
+            elapsed
+        );
+    }
+
+    #[test]
+    fn named_pipe_server_handles_rapid_back_to_back_and_concurrent_requests() {
+        let (dir, env) = temp_env("rapid-concurrent");
+        let mut server = IpcPipeServer::start(&env, |req| {
+            IpcReply::ok(req.id, json!({ "seq": req.params["seq"] }))
+        })
+        .expect("start pipe server");
+
+        let session = load_ipc_session(&session_file_path(&env)).expect("load session");
+
+        // Rapid back-to-back sequential requests should succeed without hitting 25ms retry sleeps.
+        let seq_start = std::time::Instant::now();
+        for seq in 0..16u64 {
+            let req = make_auth_envelope(&session, "", "ping", json!({ "seq": seq }));
+            let reply = send_ipc_request(&session.pipe_name, &req)
+                .unwrap_or_else(|e| panic!("sequential request {seq} failed: {e}"));
+            assert!(reply.ok);
+            assert_eq!(reply.result.unwrap()["seq"], seq);
+        }
+        let seq_elapsed = seq_start.elapsed();
+        assert!(
+            seq_elapsed < Duration::from_millis(500),
+            "16 back-to-back requests took too long: {:?}",
+            seq_elapsed
+        );
+
+        // Concurrent requests across multiple threads should all succeed cleanly.
+        let mut handles = Vec::new();
+        for worker in 0..8u64 {
+            let pipe_name = session.pipe_name.clone();
+            let token = session.token.clone();
+            handles.push(std::thread::spawn(move || {
+                let req = IpcEnvelope {
+                    id: format!("w-{worker}"),
+                    auth: token,
+                    action: String::new(),
+                    method: "ping".to_string(),
+                    params: json!({ "seq": worker }),
+                    content: String::new(),
+                    path: String::new(),
+                    cwd: String::new(),
+                    headless: true,
+                };
+                let reply = send_ipc_request(&pipe_name, &req)
+                    .unwrap_or_else(|e| panic!("concurrent request {worker} failed: {e}"));
+                assert!(reply.ok);
+                assert_eq!(reply.result.unwrap()["seq"], worker);
+            }));
+        }
+        for h in handles {
+            h.join().expect("worker thread panicked");
+        }
+
+        server.stop();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn named_pipe_server_restart_after_stop_releases_all_handles() {
+        let (dir, env) = temp_env("restart");
+        let mut first = IpcPipeServer::start(&env, |req| IpcReply::ok(req.id, json!({ "gen": 1 })))
+            .expect("start first pipe server");
+        let session1 = load_ipc_session(&session_file_path(&env)).expect("load session 1");
+        let req1 = make_auth_envelope(&session1, "", "ping", json!({}));
+        let reply1 = send_ipc_request(&session1.pipe_name, &req1).expect("send gen 1");
+        assert_eq!(reply1.result.unwrap()["gen"], 1);
+        first.stop();
+
+        // Starting a second server on the exact same pipe name requires
+        // FILE_FLAG_FIRST_PIPE_INSTANCE, which fails if any spare pipe handle leaked.
+        let mut second =
+            IpcPipeServer::start(&env, |req| IpcReply::ok(req.id, json!({ "gen": 2 })))
+                .expect("start second pipe server after stop");
+        let session2 = load_ipc_session(&session_file_path(&env)).expect("load session 2");
+        let req2 = make_auth_envelope(&session2, "", "ping", json!({}));
+        let reply2 = send_ipc_request(&session2.pipe_name, &req2).expect("send gen 2");
+        assert_eq!(reply2.result.unwrap()["gen"], 2);
+        second.stop();
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn send_ipc_request_retries_busy_pipe_without_sleep_and_fails_fast_on_shutdown() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let pipe_name = format!(r"\\.\pipe\syki-busy-test-{nanos}");
+        let pipe_h = HSTRING::from(pipe_name.as_str());
+        let pipe_sec = CurrentUserPipeSecurity::new().expect("pipe security");
+        let sa = pipe_sec.as_security_attributes();
+
+        // Create a single-instance pipe so a second concurrent client receives ERROR_PIPE_BUSY.
+        let server_h = unsafe {
+            CreateNamedPipeW(
+                &pipe_h,
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                1,
+                4096,
+                4096,
+                0,
+                Some(&sa),
+            )
+        };
+        assert!(server_h != INVALID_HANDLE_VALUE && !server_h.is_invalid());
+
+        // Occupy the sole pipe instance with a holder client.
+        let holder = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&pipe_name)
+            .expect("holder connect");
+        let server_raw = server_h.0 as usize;
+
+        // Release the holder after 10ms, then serve the waiting client's request.
+        let server_thread = std::thread::spawn(move || {
+            let h = HANDLE(server_raw as *mut _);
+            std::thread::sleep(Duration::from_millis(10));
+            drop(holder);
+            unsafe {
+                let _ = DisconnectNamedPipe(h);
+                let res = ConnectNamedPipe(h, None);
+                assert!(res.is_ok() || GetLastError() == ERROR_PIPE_CONNECTED);
+            }
+            let mut file = unsafe { std::fs::File::from_raw_handle(h.0 as *mut _) };
+            let mut reader = BufReader::new(&mut file);
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("read req");
+            let reply = serde_json::to_string(&IpcReply::ok("1", json!({ "busy_ok": true })))
+                .expect("serialize reply")
+                + "\n";
+            file.write_all(reply.as_bytes()).expect("write reply");
+            file.flush().expect("flush reply");
+            unsafe {
+                let _ = FlushFileBuffers(h);
+                let _ = DisconnectNamedPipe(h);
+            }
+            // `file` closes `h` on drop.
+        });
+
+        let req = build_plugin_rpc_envelope("tok", METHOD_PLUGIN_LIST, json!({}), true);
+        let start = std::time::Instant::now();
+        let reply = send_ipc_request(&pipe_name, &req).expect("busy pipe retry should succeed");
+        let elapsed = start.elapsed();
+        server_thread.join().expect("server thread panicked");
+
+        assert!(reply.ok);
+        assert_eq!(reply.result.unwrap()["busy_ok"], true);
+        assert!(
+            elapsed < Duration::from_millis(100),
+            "busy pipe retry should wake via WaitNamedPipeW without 25ms sleeps, took {:?}",
+            elapsed
+        );
+
+        // Now verify mid-shutdown: pipe is busy, then server closes all handles while client waits.
+        let shutdown_pipe = format!(r"\\.\pipe\syki-shutdown-test-{nanos}");
+        let shutdown_h = HSTRING::from(shutdown_pipe.as_str());
+        let shutdown_sa = pipe_sec.as_security_attributes();
+        let srv2 = unsafe {
+            CreateNamedPipeW(
+                &shutdown_h,
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                1,
+                4096,
+                4096,
+                0,
+                Some(&shutdown_sa),
+            )
+        };
+        assert!(srv2 != INVALID_HANDLE_VALUE && !srv2.is_invalid());
+        let holder2 = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&shutdown_pipe)
+            .expect("holder2 connect");
+        let srv2_raw = srv2.0 as usize;
+
+        let closer = std::thread::spawn(move || {
+            let h = HANDLE(srv2_raw as *mut _);
+            std::thread::sleep(Duration::from_millis(10));
+            drop(holder2);
+            unsafe {
+                let _ = DisconnectNamedPipe(h);
+                let _ = CloseHandle(h);
+            }
+        });
+
+        let start2 = std::time::Instant::now();
+        let err = send_ipc_request(&shutdown_pipe, &req)
+            .expect_err("expected error when server closes during WaitNamedPipeW");
+        let elapsed2 = start2.elapsed();
+        closer.join().expect("closer thread panicked");
+
+        assert!(
+            err.contains("failed to connect to pipe"),
+            "unexpected error: {err}"
+        );
+        assert!(
+            elapsed2 < Duration::from_millis(100),
+            "expected fail-fast after server shutdown mid-wait, took {:?}",
+            elapsed2
+        );
     }
 }

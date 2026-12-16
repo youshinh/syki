@@ -66,6 +66,17 @@ pub struct LoadedNote {
     pub sig: TextSignature,
 }
 
+/// A note decoded from disk without computing a SHA-256 raw-byte signature.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecodedNote {
+    /// Path the bytes were read from.
+    pub path: std::path::PathBuf,
+    /// Text produced by the decoding pass.
+    pub content: String,
+    /// Canonical name of the encoding used (`"UTF-8"`, `"Shift_JIS"`, `"EUC-JP"`, `"UTF-16LE"`, or `"UTF-16BE"`).
+    pub encoding_name: String,
+}
+
 /// Everything that can go wrong while reading or writing Ring 0 state.
 #[derive(Debug, thiserror::Error)]
 pub enum StorageError {
