@@ -197,6 +197,10 @@ pub fn stop_ghost_server() {
     SIDECAR.stop();
 }
 
+pub fn stop_ghost_server_async() {
+    SIDECAR.stop_async();
+}
+
 pub fn remove_ghost(data_dir: &Path) -> Result<(), String> {
     stop_ghost_server();
     let dir = data_dir.join("ghost");
