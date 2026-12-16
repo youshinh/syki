@@ -5,7 +5,7 @@
 - **配置場所**: `%APPDATA%\syki-sok\config.json`（環境変数 `SYKI_DATA_DIR` 指定時はその配下）
 - CLI での確認・設定: `syki-cli config get [key]` / `syki-cli config set <key> <value>` / `syki-cli info`
 
-### 設定例（3-Tier テキスト LLM ＋ ローカル `syki-decision-v1.2` ＋ `syki-ghost` ＋ PII 保護 ＋ 意味検索）
+### 設定例（3-Tier テキスト LLM ＋ ローカル `syki-decision-v2` ＋ `syki-ghost` ＋ PII 保護 ＋ 意味検索）
 ```json
 {
   "text": {
@@ -29,7 +29,7 @@
     "enabled": true,
     "intentRouter": true,
     "baseUrl": "syki-decision://local",
-    "model": "syki-decision-v1.2",
+    "model": "syki-decision-v2",
     "apiKey": ""
   },
   "autocomplete": {
@@ -59,11 +59,12 @@
 > **セキュリティ推奨**: `apiKey` は `config.json` に平文で書かず、空欄のまま環境変数（`GEMINI_API_KEY` / `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`）で渡すことを推奨します。`GEMINI_API_KEY` 設定時は自動で `gemini-3.8-flash`、`OPENAI_API_KEY` 設定時は `gpt-6.1-sol` が既定補完されます。
 
 ### ローカルモデル（マネージド・オフライン・待機時 0 MB スリープ）とクラウド設定
-- **ローカルインライン補完 (`syki-ghost`)**:
+- **ローカルインライン補完 (`syki-ghost` / クラウド・他ローカル指定可)**:
   - `autocomplete.baseUrl`: `"syki-ghost://local"` / `autocomplete.model`: `"syki-ghost"`（v4.7, 178 MB GGUF, MIT, SHA-256 検証, confidence gate + boundary debounce, 180 秒アイドルで自動スリープ）。
-- **ローカルルーティング判定 (`syki-decision`)**:
-  - `action.baseUrl`: `"syki-decision://local"` / `action.model`: `"syki-decision-v1.2"`（82 MB GGUF, Gemma Terms of Use, 動的 GBNF UI マスク + 副作用セーフフォールバックガード, 300 秒アイドルで自動スリープ）。
-  - クラウド Decision モデルを使う場合は `action.model`: `"gemini-decision-1"`（Google Gemini Decisions API・出力トークン 0）、`jev-latest`、`gpt-6-luna`、またはローカル Ollama（`http://127.0.0.1:11434`）を指定可能。`action` 未設定時は `text` へフォールバックし、両方未設定でも `flow.decide` は `rule` → `fallback` で安全動作します。
+  - 別のローカルモデル（Ollama `http://localhost:11434` や raw `/completions`）やクラウド API（`https://generativelanguage.googleapis.com` 等・自動 PII マスク適用）へも `autocomplete.baseUrl` / `autocomplete.model` / `autocomplete.apiKey` で切り替え可能。
+- **ローカルルーティング判定 (`syki-decision` / クラウド・他ローカル指定可)**:
+  - `action.baseUrl`: `"syki-decision://local"` / `action.model`: `"syki-decision-v2"`（164 MB GGUF, Qwen3-0.6B 派生 Apache 2.0, 動的 GBNF UI マスク + 副作用セーフフォールバックガード, 300 秒アイドルで自動スリープ）。
+  - クラウド Decision モデル（例: `https://generativelanguage.googleapis.com` + `gemini-decisions` 系 / OpenAI 互換 API）や別のローカルモデル（Ollama `http://127.0.0.1:11434` 等）も `action.baseUrl` / `action.model` / `action.apiKey` で指定可能。`action` 未設定時は `text` へフォールバックし、両方未設定でも `flow.decide` は `rule` → `fallback` で安全動作します。
 - **ローカルテキスト実行 (`syki-lite`)**:
   - `text.baseUrl`（または `textFast.baseUrl`）: `"syki-lite://local"`（`syki-lite-v5-qwen3-Q4_K_M.gguf`, ~2.3 GB, Apache 2.0, ローカル完結・外部 PII 送信ゼロ, 300 秒アイドルで自動スリープ）。
 - **多層 PII 保護 (`secret_strip` + `piiMask` + `syki-filter`)**:
