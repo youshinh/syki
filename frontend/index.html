@@ -421,7 +421,7 @@
                 <path d="M6 14h12v7H6z"></path>
               </svg>
             </button>
-            <div id="secondary-preview-badge" class="secondary-preview-badge" hidden>
+            <div id="secondary-preview-badge" class="secondary-preview-badge" role="img" data-i18n-title="preview" data-i18n-aria-label="preview" title="Preview" aria-label="Preview" hidden>
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
                 <circle cx="12" cy="12" r="3"></circle>
@@ -490,6 +490,13 @@
             <button id="btn-pty-summarize-to-left" class="btn-pane-icon hidden" data-i18n-title="agentSummarizeToNoteTitle" title="Summarize Output to Left Note">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M12 2l2.4 7.4H22l-6.2 4.5 2.4 7.4L12 16.8l-6.2 4.5 2.4-7.4L2 9.4h7.6z"></path>
+              </svg>
+            </button>
+            <button type="button" id="btn-secondary-overflow" class="btn-pane-icon pane-overflow-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="secondary-pane-overflow-menu" data-i18n-title="headerMoreActionsTitle" data-i18n-aria-label="headerMoreActionsTitle" title="More actions" aria-label="More actions">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="5" r="1.5" fill="currentColor"></circle>
+                <circle cx="12" cy="12" r="1.5" fill="currentColor"></circle>
+                <circle cx="12" cy="19" r="1.5" fill="currentColor"></circle>
               </svg>
             </button>
             <button id="btn-secondary-close" class="btn-pane-icon" data-i18n-title="closePaneTitle" title="Close Pane">
@@ -568,6 +575,9 @@
 
     <!-- Responsive Header Overflow Menu -->
     <div id="header-overflow-menu" class="chrome-overflow-popover header-overflow-popover hidden" role="menu" data-i18n-aria-label="headerMoreActionsTitle" aria-label="More actions"></div>
+
+    <!-- Responsive Secondary Pane Overflow Menu -->
+    <div id="secondary-pane-overflow-menu" class="chrome-overflow-popover pane-overflow-popover hidden" role="menu" data-i18n-aria-label="headerMoreActionsTitle" aria-label="More actions"></div>
 
     <!-- Responsive Status Options Popover -->
     <div id="status-overflow-menu" class="chrome-overflow-popover status-overflow-popover hidden" role="dialog" aria-modal="false" data-i18n-aria-label="statOverflowTitle" aria-label="Status options"></div>

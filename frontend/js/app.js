@@ -883,6 +883,8 @@
   const btnSecondaryMode = document.getElementById('btn-secondary-mode');
   const btnSecondaryAgent = document.getElementById('btn-secondary-agent');
   const btnSecondaryPrint = document.getElementById('btn-secondary-print'); // printer button of the side preview (see startPrint)
+  const btnSecondaryOverflow = document.getElementById('btn-secondary-overflow');
+  const secondaryPaneOverflowMenu = document.getElementById('secondary-pane-overflow-menu');
   const btnSecondaryClose = document.getElementById('btn-secondary-close');
   const secondaryPreviewBadge = document.getElementById('secondary-preview-badge');
   const secondaryEditorPane = document.getElementById('secondary-editor-pane');
@@ -1319,7 +1321,6 @@
     ],
     voice: [
       'js/voice_profiles.js?v=1.0.1',
-      'js/speech_stream.js?v=1.0.1',
       'js/blob_base64.js?v=1.0.0',
       'js/voice_input.js?v=1.0.1',
       'js/bar_voice.js?v=1.0.1',
@@ -2015,6 +2016,21 @@
 
   function getCachedScrollTop(editor) {
     return editor === editorSecondary ? cachedSecondaryScrollTop : cachedPrimaryScrollTop;
+  }
+
+  function captureBeforeInputHint(editor, e) {
+    if (!editor || isComposing || isApplyingUndoRedo || suppressAutoHistoryDepth > 0) return;
+    const t = e && e.inputType;
+    const atomic = t === 'insertFromPaste' || t === 'deleteByCut' || t === 'insertFromDrop';
+    let hint = pendingBeforeInput.get(editor);
+    if (!hint) {
+      hint = { start: 0, end: 0, atomic: false, active: false };
+      pendingBeforeInput.set(editor, hint);
+    }
+    hint.start = editor.selectionStart;
+    hint.end = editor.selectionEnd;
+    hint.atomic = atomic;
+    hint.active = true;
   }
 
   function recordAutoHistory(editor, tab) {
@@ -3297,11 +3313,17 @@
     let outcome = 'cancel';
     try {
       if (tab.diskConflict && tab.path) {
-        if (await saveTab(tab, false)) outcome = 'saved';
+        const res = await saveTab(tab, false, { closing: true });
+        if (res === 'discard') outcome = 'discard';
+        else if (res) outcome = 'saved';
       } else {
         const action = await confirmSaveDialog(tab.title);
         if (action === 'dontsave') outcome = 'discard';
-        else if (action === 'save' && (await saveTab(tab, false))) outcome = 'saved';
+        else if (action === 'save') {
+          const res = await saveTab(tab, false, { closing: true });
+          if (res === 'discard') outcome = 'discard';
+          else if (res) outcome = 'saved';
+        }
       }
     } finally {
       if (owner) {
@@ -4846,6 +4868,7 @@
     secondaryPane.style.flex = `1 1 0`;
     if (VL && paneResizer && typeof paneResizer.setAttribute === 'function') paneResizer.setAttribute('aria-valuenow', String(VL.percentOf(splitRatio)));
     invalidateCharPixelMirrors();
+    if (typeof syncSecondaryPaneCompact === 'function') syncSecondaryPaneCompact();
   }
 
   // The divider is a separator the keyboard can move: F6 reaches it (the editors keep Tab for indenting; the round of chromeOverlay stops
@@ -8416,7 +8439,7 @@
     const overlay = document.createElement('div');
     overlay.id = 'ai-activity-log-modal';
     overlay.className = 'modal-backdrop';
-    overlay.style.zIndex = '10020';
+    overlay.style.zIndex = 'var(--z-modal)';
     const box = document.createElement('div');
     box.className = 'modal-card';
     box.style.maxWidth = '680px';
@@ -9055,17 +9078,20 @@
     showMessage(t('diskChangedUnsaved', { title: tab.title || '' }), 7000, { important: true });
   }
 
-  // What to do with a file that changed on disk when the person saves: 'saveas', 'reload', 'overwrite' or 'cancel'. The same modal as
-  // the close prompt, so it is never stacked on another question; no letter shortcuts, Esc cancels, and Enter presses the focused
-  // button (Save as first: it destroys nothing).
+  // What to do with a file that changed on disk when the person saves: 'saveas', 'reload' (or 'discard' when closing), 'overwrite'
+  // or 'cancel'. The same modal as the close prompt, so it is never stacked on another question; no letter shortcuts, Esc cancels,
+  // and Enter presses the focused button (Save as first: it destroys nothing).
   async function confirmDiskConflict(title) {
     const diffSummary = arguments.length > 1 ? arguments[1] : null;
+    const opts = arguments.length > 2 && arguments[2] ? arguments[2] : null;
+    const closing = Boolean(opts && opts.closing);
+    const secondaryAction = closing ? 'discard' : 'reload';
     return openConfirmModal({
       busyResult: 'cancel',
       missingDomResult: 'cancel',
       cancelResult: 'cancel',
       setup(els) {
-        els.message.textContent = t('diskConflictMessage', { title: title || t('untitled') });
+        els.message.textContent = t(closing ? 'diskConflictCloseMessage' : 'diskConflictMessage', { title: title || t('untitled') });
         els.message.style.whiteSpace = 'pre-line';
         if (els.diff) {
           els.diff.textContent = '';
@@ -9108,7 +9134,7 @@
         }
         const labelled = [
           [els.save, 'diskConflictSaveAs'],
-          [els.dontSave, 'diskConflictReload'],
+          [els.dontSave, closing ? 'diskConflictDiscardClose' : 'diskConflictReload'],
           [els.ok, 'diskConflictOverwrite'],
           [els.cancel, 'btnCancel'],
         ];
@@ -9125,7 +9151,7 @@
       },
       buttons(els, cleanup) {
         if (els.save) els.save.onclick = () => cleanup('saveas');
-        if (els.dontSave) els.dontSave.onclick = () => cleanup('reload');
+        if (els.dontSave) els.dontSave.onclick = () => cleanup(secondaryAction);
         if (els.ok) els.ok.onclick = () => cleanup('overwrite');
       },
       onKeyDown(e, els, cleanup) {
@@ -9134,7 +9160,7 @@
         e.stopPropagation();
         if (e.repeat) return;
         const focused = document.activeElement;
-        if (focused === els.dontSave) cleanup('reload');
+        if (focused === els.dontSave) cleanup(secondaryAction);
         else if (focused === els.ok) cleanup('overwrite');
         else if (focused === els.cancel || focused === els.close) cleanup('cancel');
         else cleanup('saveas');
@@ -9429,8 +9455,10 @@
               diffSummary = null;
             }
           }
-          const choice = await confirmDiskConflict(tab.title, diffSummary);
+          const closing = Boolean(opts && opts.closing);
+          const choice = await confirmDiskConflict(tab.title, diffSummary, { closing });
           if (choice === 'saveas') return saveTabNow(tab, true, opts);
+          if (choice === 'discard' && closing) return 'discard';
           if (choice === 'reload') {
             await reloadTabFromDisk(tab, sent);
             return false;
@@ -9510,11 +9538,27 @@
   }
 
   // Explicit Plain Text Export (.txt with stripped markdown formatting)
+  function buildPlainTextExportName(title, fallbackTitle) {
+    const stripExt = (s) => String(s == null ? '' : s).trim().replace(/\.(?:md|txt)$/i, '').trim();
+    const sanitize = (s) => {
+      if (window.NoteTitle && typeof window.NoteTitle.sanitizeFileName === 'function') {
+        return window.NoteTitle.sanitizeFileName(s);
+      }
+      return String(s == null ? '' : s)
+        .replace(/[\\/:*?"<>|\u0000-\u001F\u007F]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .replace(/[. ]+$/, '');
+    };
+    const base = sanitize(stripExt(title)) || sanitize(stripExt(fallbackTitle)) || 'untitled';
+    return `${base}.txt`;
+  }
+
   async function exportPlainText() {
     const tab = getActiveTab();
     if (!tab) return;
     const editor = getActiveEditor();
-    if (editor) tab.content = editor.value;
+    const content = editor ? editor.value : (tab.content || '');
 
     if (!window.backend) {
       showMessage('Exported plain text (Web Mock)', 2000);
@@ -9522,8 +9566,9 @@
     }
 
     try {
-      const defaultTxtName = (tab.title || t('untitled')).replace(/\.md$/i, '') + '.txt';
-      const res = await withNativeDialog(() => window.backend.exportPlainTextAs(tab.content, tab.encoding, defaultTxtName));
+      const defaultTxtName = buildPlainTextExportName(tab.title, t('untitled'));
+      const encoding = tab.encoding || 'UTF-8';
+      const res = await withNativeDialog(() => window.backend.exportPlainTextAs(content, encoding, defaultTxtName));
       if (res && res.path) {
         showMessage(`${t('exportPlainTextSuccess')}${res.title}`, 3000);
       }
@@ -10363,8 +10408,7 @@
     if (window.GoText && typeof window.GoText.localizeError === 'function') {
       return window.GoText.localizeError(err, lang, t);
     }
-    const s = err && typeof err === 'object' ? String(err.message || err) : String(err == null ? '' : err);
-    return window.GoText ? window.GoText.localize(s, lang, t) : s;
+    return err && typeof err === 'object' ? String(err.message || err) : String(err == null ? '' : err);
   }
 
   // The notices that are said once, a few seconds after start-up (a newer version, agent definitions that need a look), share the one
@@ -10456,18 +10500,7 @@
   }
 
   editorEl.addEventListener('beforeinput', (e) => {
-    if (isComposing || isApplyingUndoRedo || suppressAutoHistoryDepth > 0) return;
-    const t = e && e.inputType;
-    const atomic = t === 'insertFromPaste' || t === 'deleteByCut' || t === 'insertFromDrop';
-    let hint = pendingBeforeInput.get(editorEl);
-    if (!hint) {
-      hint = { start: 0, end: 0, atomic: false, active: false };
-      pendingBeforeInput.set(editorEl, hint);
-    }
-    hint.start = editorEl.selectionStart;
-    hint.end = editorEl.selectionEnd;
-    hint.atomic = atomic;
-    hint.active = true;
+    captureBeforeInputHint(editorEl, e);
   });
 
   editorEl.addEventListener('compositionstart', () => {
@@ -10669,14 +10702,7 @@
   // Secondary Editor Event Listeners (Zero overhead when not in split mode)
   if (editorSecondary) {
     editorSecondary.addEventListener('beforeinput', (e) => {
-      if (isComposing || isApplyingUndoRedo || suppressAutoHistoryDepth > 0) return;
-      const t = e && e.inputType;
-      const atomic = t === 'insertFromPaste' || t === 'deleteByCut' || t === 'insertFromDrop';
-      pendingBeforeInput.set(editorSecondary, {
-        start: editorSecondary.selectionStart,
-        end: editorSecondary.selectionEnd,
-        atomic: atomic,
-      });
+      captureBeforeInputHint(editorSecondary, e);
     });
     editorSecondary.addEventListener('compositionstart', () => {
       isComposing = true;
@@ -14509,11 +14535,12 @@ OUTPUT FORMAT:
     });
 
     const defaultStyle = (config.general && config.general.diagramStyle) || 'material';
+    const activeLang = (config.general && config.general.language) || 'en';
     const imageGenPrompt = (isMarkdownSource && typeof infoPromptMod.buildMarkdownInfographicPrompt === 'function')
       ? infoPromptMod.buildMarkdownInfographicPrompt(sourceText, { title: curTab.title || '', aspect: (config.image && config.image.aspectRatio) || '16:9' })
       : (typeof infoPromptMod.buildImagePrompt === 'function'
-        ? infoPromptMod.buildImagePrompt(sourceText, curTab.content, undefined, defaultStyle).prompt
-        : infoPromptMod.buildInfographicImagePrompt(sourceText, curTab.content, undefined, defaultStyle));
+        ? infoPromptMod.buildImagePrompt(sourceText, curTab.content, undefined, defaultStyle, activeLang).prompt
+        : infoPromptMod.buildInfographicImagePrompt(sourceText, curTab.content, undefined, defaultStyle, activeLang));
     let imageModel = (config.image && config.image.model) ? config.image.model.trim() : '';
     if (!imageModel) {
       imageModel = 'gemini-3.1-flash-lite-image';
@@ -14594,8 +14621,11 @@ OUTPUT FORMAT:
     });
 
     const defaultStyle = (config.general && config.general.diagramStyle) || 'material';
-    const basePrompt = infoPromptMod.buildInfographicImagePrompt(mermaidCode, curTab.content, undefined, defaultStyle);
-    const promptPayload = `以下のMermaid図の構造と意味を理解し、GeminiやMidjourney等でMaterial Design 3（Action Blue, フラット単色, 白カード28px角丸, ドロップシャドウ・グラデーション禁止, Noto Sans JP）に完全準拠した美麗なインフォグラフィック図解を生成するための「英語プロンプト」を出力してください。\n\n【推奨ベースプロンプト】:\n${basePrompt}\n\n【Mermaid図】:\n${mermaidCode}\n\n回答はプロンプト（英語）のみを引用形式で出力してください。`;
+    const activeLang = (config.general && config.general.language) || 'en';
+    const basePrompt = infoPromptMod.buildInfographicImagePrompt(mermaidCode, curTab.content, undefined, defaultStyle, activeLang);
+    const promptPayload = activeLang === 'ja'
+      ? `以下のMermaid図の構造と意味を理解し、選択されたスタイル（${defaultStyle}）および推奨ベースプロンプトの設計方針・制約に忠実な美麗なインフォグラフィック図解を生成するための「英語プロンプト」を出力してください。\n\n【推奨ベースプロンプト】:\n${basePrompt}\n\n【Mermaid図】:\n${mermaidCode}\n\n回答はプロンプト（英語）のみを引用形式で出力してください。`
+      : `Understand the structure and meaning of the Mermaid diagram below, and output an English image-generation prompt for a clean infographic diagram that strictly follows the selected "${defaultStyle}" style and the layout and negative constraints in the recommended base prompt.\n\n[Recommended Base Prompt]:\n${basePrompt}\n\n[Mermaid Diagram]:\n${mermaidCode}\n\nRespond with only the English prompt formatted as a blockquote.`;
 
     if (window.backend && window.backend.queryLLMAsync) {
       resolveRoutedTextModelAsync({
@@ -18295,8 +18325,10 @@ OUTPUT FORMAT:
     const inSub = subEl && subEl.contains(e.target);
     const inHeaderOverflow = (headerOverflowMenu && headerOverflowMenu.contains(e.target))
       || (btnHeaderOverflow && btnHeaderOverflow.contains(e.target));
+    const inSecondaryOverflow = (secondaryPaneOverflowMenu && secondaryPaneOverflowMenu.contains(e.target))
+      || (btnSecondaryOverflow && btnSecondaryOverflow.contains(e.target));
     const inFmtSub = fmtSubEl && fmtSubEl.contains(e.target);
-    if (!inCtx && !inTabCtx && !inAgentTabCtx && !inStatCtx && !inSub && !inFmtSub && !inHeaderOverflow) {
+    if (!inCtx && !inTabCtx && !inAgentTabCtx && !inStatCtx && !inSub && !inFmtSub && !inHeaderOverflow && !inSecondaryOverflow) {
       hideAllContextMenus();
     }
   });
@@ -19290,6 +19322,179 @@ OUTPUT FORMAT:
   if (window.ChromeLayout && typeof window.ChromeLayout.onToolbarLayoutChange === 'function') {
     window.ChromeLayout.onToolbarLayoutChange(scheduleHeaderOverflowRecompute);
   }
+
+  // --- Compact Secondary Pane Header & Overflow Menu (ResizeObserver + MenuA11y) ---
+  const SECONDARY_PANE_COMPACT_WIDTH = 340;
+  const SECONDARY_PANE_OVERFLOW_IDS = [
+    'btn-secondary-sync',
+    'btn-secondary-print',
+    'btn-secondary-agent',
+    'btn-pty-loop-stop',
+    'btn-pty-link-to-left',
+    'btn-pty-done-next',
+    'btn-pty-sleep',
+    'btn-pty-relay',
+    'btn-pty-mermaid-preview',
+    'btn-pty-copy-to-left',
+    'btn-pty-summarize-to-left'
+  ];
+
+  function isSecondaryOverflowOpen() {
+    return !!secondaryPaneOverflowMenu && !secondaryPaneOverflowMenu.classList.contains('hidden');
+  }
+
+  function closeSecondaryOverflowMenu(refocus) {
+    if (!isSecondaryOverflowOpen()) return;
+    if (window.MenuA11y && typeof window.MenuA11y.closeAllMenus === 'function') {
+      window.MenuA11y.closeAllMenus({ restoreFocus: !!refocus });
+    } else {
+      secondaryPaneOverflowMenu.classList.add('hidden');
+      if (btnSecondaryOverflow) btnSecondaryOverflow.setAttribute('aria-expanded', 'false');
+      if (refocus && btnSecondaryOverflow && typeof btnSecondaryOverflow.focus === 'function') btnSecondaryOverflow.focus();
+    }
+  }
+
+  function isSecondaryOverflowSourceActive(srcBtn) {
+    if (!srcBtn || srcBtn.hidden) return false;
+    if (srcBtn.classList.contains('hidden') || srcBtn.classList.contains('layout-hidden')) return false;
+    if (srcBtn.style && srcBtn.style.display === 'none') return false;
+    if (srcBtn.id === 'btn-secondary-sync' && secondaryViewMode !== 'preview') return false;
+    return true;
+  }
+
+  function createSecondaryOverflowToolItem(srcBtn) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'menu-item overflow-menu-item';
+    const isToggle = srcBtn.hasAttribute('aria-pressed')
+      || srcBtn.id === 'btn-secondary-sync'
+      || srcBtn.id === 'btn-secondary-agent';
+    const isActive = srcBtn.classList.contains('active') || srcBtn.getAttribute('aria-pressed') === 'true';
+    item.setAttribute('role', isToggle ? 'menuitemcheckbox' : 'menuitem');
+    item.setAttribute('data-source-id', srcBtn.id);
+    if (isActive) item.classList.add('active');
+    if (isToggle) item.setAttribute('aria-checked', isActive ? 'true' : 'false');
+    if (srcBtn.disabled) item.disabled = true;
+
+    const svg = srcBtn.querySelector('svg');
+    if (svg) {
+      const iconClone = svg.cloneNode(true);
+      iconClone.classList.add('menu-icon');
+      iconClone.setAttribute('aria-hidden', 'true');
+      item.appendChild(iconClone);
+    }
+
+    const rawTitle = srcBtn.getAttribute('title') || srcBtn.getAttribute('aria-label') || srcBtn.id;
+    const cleanLabel = (window.ChromeLayout && typeof window.ChromeLayout.stripShortcut === 'function')
+      ? window.ChromeLayout.stripShortcut(rawTitle)
+      : rawTitle;
+    const labelSpan = document.createElement('span');
+    labelSpan.className = 'menu-label overflow-menu-label';
+    labelSpan.textContent = cleanLabel || srcBtn.id;
+    item.appendChild(labelSpan);
+
+    item.onclick = (e) => {
+      e.stopPropagation();
+      closeSecondaryOverflowMenu(false);
+      if (!srcBtn.disabled && typeof srcBtn.click === 'function') srcBtn.click();
+    };
+    return item;
+  }
+
+  function populateSecondaryOverflowMenu() {
+    if (!secondaryPaneOverflowMenu) return [];
+    secondaryPaneOverflowMenu.innerHTML = '';
+    const created = [];
+    for (let i = 0; i < SECONDARY_PANE_OVERFLOW_IDS.length; i++) {
+      const srcBtn = document.getElementById(SECONDARY_PANE_OVERFLOW_IDS[i]);
+      if (!isSecondaryOverflowSourceActive(srcBtn)) continue;
+      const item = createSecondaryOverflowToolItem(srcBtn);
+      secondaryPaneOverflowMenu.appendChild(item);
+      created.push(item);
+    }
+    return created;
+  }
+
+  function positionSecondaryOverflowMenu() {
+    if (!secondaryPaneOverflowMenu || !btnSecondaryOverflow) return;
+    const r = btnSecondaryOverflow.getBoundingClientRect();
+    const vw = window.innerWidth || document.documentElement.clientWidth || 320;
+    const pad = 8;
+    secondaryPaneOverflowMenu.style.top = `${Math.round(r.bottom + 4)}px`;
+    secondaryPaneOverflowMenu.style.left = 'auto';
+    secondaryPaneOverflowMenu.style.right = `${Math.max(pad, Math.round(vw - r.right))}px`;
+    secondaryPaneOverflowMenu.style.maxWidth = `${Math.max(160, vw - pad * 2)}px`;
+  }
+
+  function syncSecondaryPaneCompact(explicitWidth) {
+    if (!secondaryPane) return false;
+    const w = (typeof explicitWidth === 'number' && Number.isFinite(explicitWidth))
+      ? explicitWidth
+      : (secondaryPane.clientWidth || (typeof secondaryPane.getBoundingClientRect === 'function' ? secondaryPane.getBoundingClientRect().width : 0));
+    const isCompact = !!(isSplitMode && w > 0 && w <= SECONDARY_PANE_COMPACT_WIDTH);
+    secondaryPane.classList.toggle('pane-compact', isCompact);
+    if (!isCompact && isSecondaryOverflowOpen()) {
+      closeSecondaryOverflowMenu(false);
+    } else if (isCompact && isSecondaryOverflowOpen()) {
+      const items = populateSecondaryOverflowMenu();
+      if (!items.length) {
+        closeSecondaryOverflowMenu(false);
+      } else {
+        positionSecondaryOverflowMenu();
+        if (window.MenuA11y && typeof window.MenuA11y.syncMenu === 'function') {
+          window.MenuA11y.syncMenu(secondaryPaneOverflowMenu, document);
+        }
+      }
+    }
+    return isCompact;
+  }
+
+  function openSecondaryOverflowMenu() {
+    if (!btnSecondaryOverflow || !secondaryPaneOverflowMenu) return;
+    if (isSecondaryOverflowOpen()) {
+      closeSecondaryOverflowMenu(true);
+      return;
+    }
+    hideAllContextMenus({ clearOpener: false });
+    const items = populateSecondaryOverflowMenu();
+    if (!items.length) return;
+    positionSecondaryOverflowMenu();
+    if (window.MenuA11y && typeof window.MenuA11y.openMenu === 'function') {
+      window.MenuA11y.openMenu(secondaryPaneOverflowMenu, {
+        doc: document,
+        opener: btnSecondaryOverflow,
+        focus: true
+      });
+    } else {
+      secondaryPaneOverflowMenu.classList.remove('hidden');
+      btnSecondaryOverflow.setAttribute('aria-expanded', 'true');
+      items[0].focus();
+    }
+  }
+
+  if (btnSecondaryOverflow) {
+    btnSecondaryOverflow.onclick = (e) => {
+      e.stopPropagation();
+      openSecondaryOverflowMenu();
+    };
+    btnSecondaryOverflow.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!isSecondaryOverflowOpen()) openSecondaryOverflowMenu();
+      }
+    });
+  }
+
+  if (secondaryPane && typeof ResizeObserver === 'function') {
+    const secondaryPaneResizeObserver = new ResizeObserver((entries) => {
+      const entry = entries && entries[0];
+      const w = entry && entry.contentRect ? entry.contentRect.width : undefined;
+      syncSecondaryPaneCompact(w);
+    });
+    secondaryPaneResizeObserver.observe(secondaryPane);
+  }
+  window.addEventListener('resize', () => syncSecondaryPaneCompact(), { passive: true });
 
   function renderStatusOverflowMenu() {
     if (!statusOverflowMenu) return;
