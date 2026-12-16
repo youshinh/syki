@@ -16051,7 +16051,8 @@ OUTPUT FORMAT:
         previewFindMatches = engine.highlightPreviewMatches(previewPane, query, {
           useRegex: isRegex,
           caseSensitive: isCaseSensitive,
-          wholeWord: isWholeWord
+          wholeWord: isWholeWord,
+          skipClear: true
         });
         hasPreviewFindHighlights = previewFindMatches.length > 0;
       } catch (e) {

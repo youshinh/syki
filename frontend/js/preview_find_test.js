@@ -352,6 +352,119 @@ function createMockDocument() {
   assert.strictEqual(Engine.highlightPreviewMatches(root, 'alphagamma', {}).length, 0, 'does not concatenate text split by a nested block element');
 }
 
+// 1c. Regression tests: no getComputedStyle calls, skipClear flag, and O(1) setActivePreviewMatch
+{
+  const doc = createMockDocument();
+  const root = doc.createElement('div');
+  const p = doc.createElement('p');
+  p.appendChild(doc.createTextNode('alpha beta alpha '));
+  const strong = doc.createElement('strong');
+  strong.appendChild(doc.createTextNode('alp'));
+  p.appendChild(strong);
+  p.appendChild(doc.createTextNode('ha gamma alpha'));
+  root.appendChild(p);
+
+  const inlineHidden = doc.createElement('span');
+  inlineHidden.style.display = 'none';
+  inlineHidden.appendChild(doc.createTextNode('alpha hidden'));
+  root.appendChild(inlineHidden);
+
+  // Verify highlightPreviewMatches never calls window.getComputedStyle
+  const hadWindow = Object.prototype.hasOwnProperty.call(global, 'window');
+  const prevWindow = global.window;
+  let computedStyleCalls = 0;
+  global.window = {
+    getComputedStyle() {
+      computedStyleCalls++;
+      return { display: 'block', visibility: 'visible' };
+    },
+  };
+  try {
+    const marks = Engine.highlightPreviewMatches(root, 'alpha', {});
+    assert.strictEqual(marks.length, 4, 'finds all 4 visible alpha matches (including cross-node match)');
+    assert.strictEqual(computedStyleCalls, 0, 'highlightPreviewMatches does not call window.getComputedStyle');
+  } finally {
+    if (hadWindow) global.window = prevWindow;
+    else delete global.window;
+  }
+
+  // Verify skipClear: true skips clearPreviewHighlights (querySelectorAll), while default clears
+  const origQuerySelectorAll = root.querySelectorAll.bind(root);
+  let qsaCalls = 0;
+  root.querySelectorAll = (sel) => {
+    qsaCalls++;
+    return origQuerySelectorAll(sel);
+  };
+  Engine.clearPreviewHighlights(root);
+  qsaCalls = 0;
+  const skippedMarks = Engine.highlightPreviewMatches(root, 'alpha', { skipClear: true });
+  assert.strictEqual(skippedMarks.length, 4, 'skipClear: true highlights all matches on a clean root');
+  assert.strictEqual(qsaCalls, 0, 'skipClear: true does not call clearPreviewHighlights/querySelectorAll');
+
+  const clearedMarks = Engine.highlightPreviewMatches(root, 'alpha', {});
+  assert.strictEqual(clearedMarks.length, 4, 'omitting skipClear still clears and re-highlights cleanly');
+  assert.strictEqual(qsaCalls, 1, 'omitting skipClear calls clearPreviewHighlights once');
+  root.querySelectorAll = origQuerySelectorAll;
+
+  // Verify setActivePreviewMatch only touches previously active and newly active marks/segments
+  const allDomMarks = root.querySelectorAll('mark.preview-find-match');
+  assert.strictEqual(allDomMarks.length, 5, '4 matches total, with match 2 split across 2 segments');
+  const touchCounts = new Map();
+  for (const m of allDomMarks) {
+    touchCounts.set(m, 0);
+    const origToggle = m.classList.toggle;
+    m.classList.toggle = (...args) => {
+      touchCounts.set(m, touchCounts.get(m) + 1);
+      return origToggle(...args);
+    };
+  }
+  const resetTouches = () => {
+    for (const m of allDomMarks) touchCounts.set(m, 0);
+  };
+
+  // Activate single-segment match 0
+  resetTouches();
+  assert.strictEqual(Engine.setActivePreviewMatch(clearedMarks, 0), clearedMarks[0]);
+  assert.strictEqual(touchCounts.get(clearedMarks[0]), 1, 'touches newly active match 0');
+  assert.strictEqual(touchCounts.get(clearedMarks[1]), 0, 'does not touch untouched match 1');
+  assert.strictEqual(touchCounts.get(clearedMarks[2]), 0, 'does not touch untouched multi-segment match 2');
+  assert.strictEqual(touchCounts.get(clearedMarks[3]), 0, 'does not touch untouched match 3');
+
+  // Move from single-segment match 0 to multi-segment match 2
+  const match2Segs = allDomMarks.filter((m) => m.getAttribute('data-match-index') === '2');
+  assert.strictEqual(match2Segs.length, 2, 'match 2 has 2 DOM segments');
+  resetTouches();
+  assert.strictEqual(Engine.setActivePreviewMatch(clearedMarks, 2), clearedMarks[2]);
+  assert.strictEqual(touchCounts.get(clearedMarks[0]), 1, 'deactivates previous match 0');
+  assert.strictEqual(touchCounts.get(clearedMarks[1]), 0, 'does not touch untouched match 1');
+  assert.strictEqual(touchCounts.get(match2Segs[0]), 1, 'activates first segment of match 2');
+  assert.strictEqual(touchCounts.get(match2Segs[1]), 1, 'activates second segment of match 2');
+  assert.strictEqual(touchCounts.get(clearedMarks[3]), 0, 'does not touch untouched match 3');
+  assert.ok(!clearedMarks[0].classList.contains('active') && clearedMarks[0].getAttribute('aria-current') === null);
+  assert.ok(match2Segs.every((m) => m.classList.contains('active') && m.getAttribute('aria-current') === 'true'));
+
+  // Move from multi-segment match 2 to single-segment match 3
+  resetTouches();
+  assert.strictEqual(Engine.setActivePreviewMatch(clearedMarks, 3), clearedMarks[3]);
+  assert.strictEqual(touchCounts.get(clearedMarks[0]), 0, 'does not touch untouched match 0');
+  assert.strictEqual(touchCounts.get(clearedMarks[1]), 0, 'does not touch untouched match 1');
+  assert.strictEqual(touchCounts.get(match2Segs[0]), 1, 'deactivates first segment of previous match 2');
+  assert.strictEqual(touchCounts.get(match2Segs[1]), 1, 'deactivates second segment of previous match 2');
+  assert.strictEqual(touchCounts.get(clearedMarks[3]), 1, 'activates newly active match 3');
+  assert.ok(match2Segs.every((m) => !m.classList.contains('active') && m.getAttribute('aria-current') === null));
+  assert.ok(clearedMarks[3].classList.contains('active') && clearedMarks[3].getAttribute('aria-current') === 'true');
+
+  // Out-of-bounds activeIndex clears previous active match and returns null
+  resetTouches();
+  assert.strictEqual(Engine.setActivePreviewMatch(clearedMarks, -1), null);
+  assert.strictEqual(touchCounts.get(clearedMarks[3]), 1, 'deactivates previous match 3 on out-of-bounds index');
+  assert.strictEqual(touchCounts.get(clearedMarks[0]), 0, 'does not touch other marks on out-of-bounds index');
+  assert.ok(!clearedMarks[3].classList.contains('active') && clearedMarks[3].getAttribute('aria-current') === null);
+
+  assert.strictEqual(Engine.setActivePreviewMatch(clearedMarks, 99), null);
+  assert.strictEqual(Engine.setActivePreviewMatch(clearedMarks, NaN), null);
+}
+
 // 2. Static integration contracts across app.js, index.html, i18n.js, tokens.css, style.css, chrome.css
 {
   const repoRoot = path.resolve(__dirname, '..', '..');
@@ -633,6 +746,20 @@ function createMockDocument() {
     assert.strictEqual(h.findCount.getAttribute('title'), null, 'clears title on closeFindBar');
     assert.strictEqual(h.findCount.getAttribute('aria-label'), null, 'clears aria-label on closeFindBar');
     assert.deepStrictEqual(h.previewFocusCalls, ['preview'], 'closeFindBar focuses previewPane in preview mode');
+  }
+
+  // 3e. searchMatches passes skipClear: true to highlightPreviewMatches in preview mode
+  {
+    const h = makeHarness({ query: 'hello', isPreviewMode: true });
+    let capturedOpts = null;
+    h.sandbox.window.FindReplaceEngine = Object.assign({}, Engine, {
+      highlightPreviewMatches(root, query, opts) {
+        capturedOpts = opts;
+        return [];
+      },
+    });
+    h.sandbox.searchMatches();
+    assert.ok(capturedOpts && capturedOpts.skipClear === true, 'searchMatches passes skipClear: true after clearPreviewFindHighlights');
   }
 
   console.log('All Preview Find tests passed.');
