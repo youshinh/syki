@@ -632,4 +632,37 @@ const dividerStates = (container, cls) => container.children.filter((c) => c.cla
   console.log('PASS: layout editor accessibility (labels, aria-hidden SVGs, move names, focus restore, announce, ARIA groups)');
 }
 
+// 18. 640px header title budget reserves >= 140px and overflows excess buttons into #btn-header-overflow.
+{
+  fresh();
+  const doc = makeDoc();
+  const header = doc.register(doc.makeEl('header', 'header'));
+  const title = doc.register(doc.makeEl('div', 'header-title'));
+  const toolbar = doc.register(doc.makeEl('div', 'header-actions'));
+  header.appendChild(title);
+  header.appendChild(toolbar);
+
+  for (let i = 1; i <= 17; i++) {
+    const btn = doc.makeEl('button', `btn-tool-${i}`, { title: `Tool ${i}` });
+    toolbar.appendChild(btn);
+    doc.register(btn);
+  }
+  const overflowBtn = doc.makeEl('button', 'btn-header-overflow', { title: 'More actions' });
+  overflowBtn.setAttribute = (k, v) => { overflowBtn.attrs[k] = String(v); };
+  toolbar.appendChild(overflowBtn);
+  doc.register(overflowBtn);
+
+  // At 640px: headerPad=8, titleReserve = 20 + 8 + 140 = 168 -> available = 464px.
+  // 17 buttons * 28 + 16 * 2 = 508px > 464px -> must overflow right-side buttons and activate #btn-header-overflow.
+  const overflowed640 = CL.recomputeToolbarOverflow(doc, { headerWidth: 640 });
+  assert(overflowed640.length >= 2, `expected excess buttons to overflow at 640px (got ${overflowed640.length})`);
+  assert(overflowBtn.classList.contains(CL.OVERFLOW_ACTIVE_CLASS), '#btn-header-overflow must activate at 640px');
+
+  // At 1280px: all 17 buttons fit inline and #btn-header-overflow hides.
+  const overflowed1280 = CL.recomputeToolbarOverflow(doc, { headerWidth: 1280 });
+  assert.deepStrictEqual(overflowed1280, [], 'all 17 buttons fit inline at 1280px');
+  assert(!overflowBtn.classList.contains(CL.OVERFLOW_ACTIVE_CLASS), '#btn-header-overflow hides at 1280px');
+  console.log('PASS: 640px header title budget reserves >= 140px and overflows excess toolbar buttons');
+}
+
 console.log('\nAll chrome layout tests PASSED!');

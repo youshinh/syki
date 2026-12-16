@@ -12,7 +12,8 @@
     'status-context-menu',
     'ctx-tabs-submenu',
     'ctx-format-submenu',
-    'header-overflow-menu'
+    'header-overflow-menu',
+    'secondary-pane-overflow-menu'
   ];
 
   const MENU_LABELS = {
@@ -22,7 +23,8 @@
     'status-context-menu': { en: 'Status bar actions', ja: 'ステータスバー操作' },
     'ctx-tabs-submenu': { en: 'Open notes', ja: '開いているノート' },
     'ctx-format-submenu': { en: 'Format', ja: '書式' },
-    'header-overflow-menu': { en: 'More actions', ja: 'その他の操作' }
+    'header-overflow-menu': { en: 'More actions', ja: 'その他の操作' },
+    'secondary-pane-overflow-menu': { en: 'More actions', ja: 'その他の操作' }
   };
 
   const SUBMENU_LINKS = {
@@ -38,6 +40,11 @@
   function getOverflowTrigger(doc) {
     if (!doc || typeof doc.getElementById !== 'function') return null;
     return doc.getElementById('btn-header-overflow') || doc.getElementById('btn-header-more');
+  }
+
+  function getSecondaryOverflowTrigger(doc) {
+    if (!doc || typeof doc.getElementById !== 'function') return null;
+    return doc.getElementById('btn-secondary-overflow');
   }
 
   // ---- pure helpers (exported for Node tests) -----------------------------------------------
@@ -256,6 +263,11 @@
       if (overflowTrigger) {
         overflowTrigger.setAttribute('aria-expanded', hasClass(menuEl, 'hidden') ? 'false' : 'true');
       }
+    } else if (menuEl.id === 'secondary-pane-overflow-menu') {
+      const secondaryTrigger = getSecondaryOverflowTrigger(d);
+      if (secondaryTrigger) {
+        secondaryTrigger.setAttribute('aria-expanded', hasClass(menuEl, 'hidden') ? 'false' : 'true');
+      }
     }
   }
 
@@ -323,6 +335,8 @@
     }
     const overflowTrigger = getOverflowTrigger(d);
     if (overflowTrigger) overflowTrigger.setAttribute('aria-expanded', 'false');
+    const secondaryTrigger = getSecondaryOverflowTrigger(d);
+    if (secondaryTrigger) secondaryTrigger.setAttribute('aria-expanded', 'false');
     if (opts && opts.restoreFocus) {
       restoreOpenerFocus(d);
     } else if (opts && opts.clearOpener !== false) {
@@ -378,6 +392,9 @@
     } else if (menuEl.id === 'header-overflow-menu' && d) {
       const overflowTrigger = getOverflowTrigger(d);
       if (overflowTrigger) overflowTrigger.setAttribute('aria-expanded', 'true');
+    } else if (menuEl.id === 'secondary-pane-overflow-menu' && d) {
+      const secondaryTrigger = getSecondaryOverflowTrigger(d);
+      if (secondaryTrigger) secondaryTrigger.setAttribute('aria-expanded', 'true');
     }
     if (target) {
       setRovingFocus(menuEl, target, { focus: o.focus !== false });

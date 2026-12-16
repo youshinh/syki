@@ -2566,6 +2566,19 @@
       }
     }
 
+    function readActiveBufferLines(session) {
+      const buf = session && session.term && session.term.buffer && session.term.buffer.active;
+      if (!buf || typeof buf.getLine !== 'function') return null;
+      const lines = [];
+      for (let i = 0; i < buf.length; i++) {
+        const line = buf.getLine(i);
+        if (line && typeof line.translateToString === 'function') {
+          lines.push(line.translateToString(true));
+        }
+      }
+      return lines;
+    }
+
     function readActiveOutput(maxLines) {
       const s = getActiveSession();
       if (!s || !s.term) return '';
@@ -2573,30 +2586,14 @@
         const sel = s.term.getSelection();
         if (sel && sel.trim()) return sel.trim();
       }
-      const buf = s.term.buffer && s.term.buffer.active;
-      if (!buf || typeof buf.getLine !== 'function') return '';
-      const lines = [];
-      for (let i = 0; i < buf.length; i++) {
-        const line = buf.getLine(i);
-        if (line && typeof line.translateToString === 'function') {
-          lines.push(line.translateToString(true));
-        }
-      }
+      const lines = readActiveBufferLines(s);
+      if (!lines) return '';
       return extractRecentOutput(lines, maxLines || 60);
     }
 
     function getLatestMermaids() {
-      const s = getActiveSession();
-      if (!s || !s.term) return [];
-      const buf = s.term.buffer && s.term.buffer.active;
-      if (!buf || typeof buf.getLine !== 'function') return [];
-      const lines = [];
-      for (let i = 0; i < buf.length; i++) {
-        const line = buf.getLine(i);
-        if (line && typeof line.translateToString === 'function') {
-          lines.push(line.translateToString(true));
-        }
-      }
+      const lines = readActiveBufferLines(getActiveSession());
+      if (!lines) return [];
       return extractMermaidBlocks(lines.join('\n'));
     }
 
@@ -2605,8 +2602,7 @@
       return blocks.length > 0 ? blocks[blocks.length - 1] : '';
     }
 
-    async function dispatchMakerRound(loop) {
-      if (!loop) return;
+    async function transitionLoopPhase(loop, config) {
       const isEn = resolveAgentLang(loop, getControllerLang(), doc) === 'en';
       if (loop.stopRequested) {
         loop.phase = 'stopped';
@@ -2619,37 +2615,34 @@
         notifyChange();
         return;
       }
-      const backend = d.backend || (win && win.backend);
       loop.transitioning = true;
-      let makerSess = sessions.find((s) => s.id === loop.makerSessionId && s.running);
+      let targetSess = sessions.find(config.findSession);
       try {
-        loop.phase = 'maker';
-        loop.statusText = isEn
-          ? `${loop.round}/${loop.maxRounds} Maker running (${loop.makerPreset})`
-          : `${loop.round}/${loop.maxRounds} Maker実行中 (${loop.makerPreset})`;
+        loop.phase = config.phase;
+        loop.statusText = config.statusText;
         notifyLoopChange(loop);
         notifyChange();
 
         let newlyStarted = false;
-        if (!makerSess) {
-          makerSess = await startSession(loop.makerPreset, loop.workDir, {
-            label: `Loop ${loop.round}/${loop.maxRounds}`,
+        if (!targetSess) {
+          targetSess = await startSession(config.preset, loop.workDir, {
+            label: config.sessionLabel,
             preserveFocus: true
           });
-          if (!makerSess) throw new Error('Failed to start Maker session');
-          loop.makerSessionId = makerSess.id;
+          if (!targetSess) throw new Error(`Failed to start ${config.roleLabel} session`);
+          loop[config.sessionIdKey] = targetSess.id;
           newlyStarted = true;
           notifyLoopChange(loop);
           notifyChange();
         }
         if (newlyStarted) {
-          await waitForSessionReady(makerSess.id);
+          await waitForSessionReady(targetSess.id);
         }
       } catch (err) {
         loop.phase = 'failed';
         loop.statusText = isEn
-          ? `Maker start failed: ${err && err.message ? err.message : 'unknown'}`
-          : `Maker起動失敗: ${err && err.message ? err.message : 'unknown'}`;
+          ? `${config.roleLabel} start failed: ${err && err.message ? err.message : 'unknown'}`
+          : `${config.roleLabel}起動失敗: ${err && err.message ? err.message : 'unknown'}`;
         clearLoopTimers(loop);
         loop.transitioning = false;
         notifyLoopChange(loop);
@@ -2662,11 +2655,12 @@
         clearTimeout(loop.idleTimer);
         loop.idleTimer = null;
       }
-      resetSessionStepState(makerSess);
-      loop.pendingInstructionUpdate = false;
-      const prompt = buildMakerPrompt(loop, loop.gateCmd, loop.round, loop.maxRounds);
-      if (!backend || typeof backend.ptyWrite !== 'function') return;
-      sendToSession(makerSess.id, prompt, {
+      resetSessionStepState(targetSess);
+      if (typeof config.onBeforeSend === 'function') {
+        config.onBeforeSend(loop, targetSess);
+      }
+      const prompt = config.buildPrompt();
+      sendToSession(targetSess.id, prompt, {
         submit: true,
         preserveFocus: true,
         submitDelayMs: loop.submitDelayMs,
@@ -2674,69 +2668,40 @@
       });
     }
 
+    async function dispatchMakerRound(loop) {
+      if (!loop) return;
+      const isEn = resolveAgentLang(loop, getControllerLang(), doc) === 'en';
+      await transitionLoopPhase(loop, {
+        phase: 'maker',
+        roleLabel: 'Maker',
+        statusText: isEn
+          ? `${loop.round}/${loop.maxRounds} Maker running (${loop.makerPreset})`
+          : `${loop.round}/${loop.maxRounds} Maker実行中 (${loop.makerPreset})`,
+        preset: loop.makerPreset,
+        sessionLabel: `Loop ${loop.round}/${loop.maxRounds}`,
+        sessionIdKey: 'makerSessionId',
+        findSession: (s) => s.id === loop.makerSessionId && s.running,
+        onBeforeSend: () => {
+          loop.pendingInstructionUpdate = false;
+        },
+        buildPrompt: () => buildMakerPrompt(loop, loop.gateCmd, loop.round, loop.maxRounds)
+      });
+    }
+
     async function onMakerCompleted(loop, via) {
       if (!loop || loop.phase !== 'maker' || loop.transitioning) return;
       const isEn = resolveAgentLang(loop, getControllerLang(), doc) === 'en';
-      if (loop.stopRequested) {
-        loop.phase = 'stopped';
-        loop.statusText = isEn
-          ? `Stopped safely by user (${loop.round}/${loop.maxRounds})`
-          : `ユーザーにより安全中断 (${loop.round}/${loop.maxRounds})`;
-        clearLoopTimers(loop);
-        releaseLoopBuffers(loop);
-        notifyLoopChange(loop);
-        notifyChange();
-        return;
-      }
-      loop.transitioning = true;
-      let checkerSess = sessions.find((s) => s.id === loop.checkerSessionId && s.running && s.id !== loop.makerSessionId);
-      try {
-        loop.phase = 'checker';
-        loop.statusText = isEn
+      await transitionLoopPhase(loop, {
+        phase: 'checker',
+        roleLabel: 'Checker',
+        statusText: isEn
           ? `${loop.round}/${loop.maxRounds} Checker verifying (${loop.checkerPreset})`
-          : `${loop.round}/${loop.maxRounds} Checker検証中 (${loop.checkerPreset})`;
-        notifyLoopChange(loop);
-        notifyChange();
-
-        let newlyStarted = false;
-        if (!checkerSess) {
-          checkerSess = await startSession(loop.checkerPreset, loop.workDir, {
-            label: 'Checker',
-            preserveFocus: true
-          });
-          if (!checkerSess) throw new Error('Failed to start Checker session');
-          loop.checkerSessionId = checkerSess.id;
-          newlyStarted = true;
-          notifyLoopChange(loop);
-          notifyChange();
-        }
-        if (newlyStarted) {
-          await waitForSessionReady(checkerSess.id);
-        }
-      } catch (err) {
-        loop.phase = 'failed';
-        loop.statusText = isEn
-          ? `Checker start failed: ${err && err.message ? err.message : 'unknown'}`
-          : `Checker起動失敗: ${err && err.message ? err.message : 'unknown'}`;
-        clearLoopTimers(loop);
-        loop.transitioning = false;
-        notifyLoopChange(loop);
-        notifyChange();
-        return;
-      }
-      loop.transitioning = false;
-      loop.idleNudged = false;
-      if (loop.idleTimer) {
-        clearTimeout(loop.idleTimer);
-        loop.idleTimer = null;
-      }
-      resetSessionStepState(checkerSess);
-      const prompt = buildCheckerPrompt(loop, loop.gateCmd, loop.lastMakerOutput || '', loop.round, loop.maxRounds);
-      sendToSession(checkerSess.id, prompt, {
-        submit: true,
-        preserveFocus: true,
-        submitDelayMs: loop.submitDelayMs,
-        loopRef: loop
+          : `${loop.round}/${loop.maxRounds} Checker検証中 (${loop.checkerPreset})`,
+        preset: loop.checkerPreset,
+        sessionLabel: 'Checker',
+        sessionIdKey: 'checkerSessionId',
+        findSession: (s) => s.id === loop.checkerSessionId && s.running && s.id !== loop.makerSessionId,
+        buildPrompt: () => buildCheckerPrompt(loop, loop.gateCmd, loop.lastMakerOutput || '', loop.round, loop.maxRounds)
       });
     }
 

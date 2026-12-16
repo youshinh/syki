@@ -192,67 +192,24 @@
     return { body: line, cr: '' };
   }
 
-  function toggleHeading(rawText, rawStart, rawEnd, level) {
-    const lvl = Math.max(1, Math.min(6, Math.floor(Number(level) || 1)));
+  function applyBlockLineEdit(rawText, rawStart, rawEnd, transformLines) {
     const { text, start, end } = normalizeRange(rawText, rawStart, rawEnd);
     const { blockStart, blockEnd, lines } = getTouchedBlock(text, start, end);
-    const targetHashes = '#'.repeat(lvl);
-    const headingRe = /^([ \t]*)(#{1,6})(?:([ \t]+)(.*)|([ \t]*))$/;
-
-    const parsed = lines.map((rawLine) => {
-      const { body, cr } = splitLineEnding(rawLine);
-      const m = headingRe.exec(body);
-      if (m) {
-        return {
-          indent: m[1],
-          hashes: m[2],
-          rest: m[4] !== undefined ? m[4] : '',
-          cr: cr,
-          isTarget: m[2].length === lvl
-        };
-      }
-      const lead = /^([ \t]*)(.*)$/.exec(body);
-      return {
-        indent: lead[1],
-        hashes: '',
-        rest: lead[2],
-        cr: cr,
-        isTarget: false
-      };
-    });
-
-    const nonEmpty = parsed.filter((p) => p.rest.length > 0 || p.hashes.length > 0);
-    const allTarget = (nonEmpty.length > 0 ? nonEmpty : parsed).every((p) => p.isTarget);
+    const outLines = transformLines(lines);
 
     let firstDelta = 0;
     let totalDelta = 0;
-    const outLines = parsed.map((p, idx) => {
-      const oldLen = lines[idx].length;
-      let newBody;
-      if (allTarget) {
-        newBody = p.indent + p.rest;
-      } else if (lines.length > 1 && p.rest.length === 0 && p.hashes.length === 0) {
-        newBody = p.indent;
-      } else {
-        newBody = p.indent + targetHashes + ' ' + p.rest;
-      }
-      const newLine = newBody + p.cr;
-      const delta = newLine.length - oldLen;
+    for (let idx = 0; idx < outLines.length; idx++) {
+      const delta = outLines[idx].length - lines[idx].length;
       if (idx === 0) firstDelta = delta;
       totalDelta += delta;
-      return newLine;
-    });
+    }
 
     const replacement = outLines.join('\n');
-    let newSelStart;
-    let newSelEnd;
-    if (start === end) {
-      newSelStart = Math.max(blockStart, start + firstDelta);
-      newSelEnd = newSelStart;
-    } else {
-      newSelStart = Math.max(blockStart, start + firstDelta);
-      newSelEnd = Math.max(newSelStart, end + totalDelta);
-    }
+    const newSelStart = Math.max(blockStart, start + firstDelta);
+    const newSelEnd = start === end
+      ? newSelStart
+      : Math.max(newSelStart, end + totalDelta);
 
     return {
       start: blockStart,
@@ -261,6 +218,51 @@
       selStart: newSelStart,
       selEnd: newSelEnd
     };
+  }
+
+  function toggleHeading(rawText, rawStart, rawEnd, level) {
+    const lvl = Math.max(1, Math.min(6, Math.floor(Number(level) || 1)));
+    const targetHashes = '#'.repeat(lvl);
+    const headingRe = /^([ \t]*)(#{1,6})(?:([ \t]+)(.*)|([ \t]*))$/;
+
+    return applyBlockLineEdit(rawText, rawStart, rawEnd, (lines) => {
+      const parsed = lines.map((rawLine) => {
+        const { body, cr } = splitLineEnding(rawLine);
+        const m = headingRe.exec(body);
+        if (m) {
+          return {
+            indent: m[1],
+            hashes: m[2],
+            rest: m[4] !== undefined ? m[4] : '',
+            cr: cr,
+            isTarget: m[2].length === lvl
+          };
+        }
+        const lead = /^([ \t]*)(.*)$/.exec(body);
+        return {
+          indent: lead[1],
+          hashes: '',
+          rest: lead[2],
+          cr: cr,
+          isTarget: false
+        };
+      });
+
+      const nonEmpty = parsed.filter((p) => p.rest.length > 0 || p.hashes.length > 0);
+      const allTarget = (nonEmpty.length > 0 ? nonEmpty : parsed).every((p) => p.isTarget);
+
+      return parsed.map((p) => {
+        let newBody;
+        if (allTarget) {
+          newBody = p.indent + p.rest;
+        } else if (lines.length > 1 && p.rest.length === 0 && p.hashes.length === 0) {
+          newBody = p.indent;
+        } else {
+          newBody = p.indent + targetHashes + ' ' + p.rest;
+        }
+        return newBody + p.cr;
+      });
+    });
   }
 
   const TASK_PREFIX_RE = /^([ \t]*)([-*+])[ \t]+\[([ xX])\]([ \t]+)(.*)$/;
@@ -283,67 +285,60 @@
 
   function toggleList(rawText, rawStart, rawEnd, listType) {
     if (listType !== 'bullet' && listType !== 'ordered' && listType !== 'task') return null;
-    const { text, start, end } = normalizeRange(rawText, rawStart, rawEnd);
-    const { blockStart, blockEnd, lines } = getTouchedBlock(text, start, end);
 
-    const parsed = lines.map((rawLine) => {
-      const { body, cr } = splitLineEnding(rawLine);
-      const info = parseListLine(body);
-      return {
-        type: info.type,
-        indent: info.indent,
-        rest: info.rest,
-        cr: cr,
-        isBlank: info.type === 'none' && info.rest.length === 0
-      };
+    return applyBlockLineEdit(rawText, rawStart, rawEnd, (lines) => {
+      const parsed = lines.map((rawLine) => {
+        const { body, cr } = splitLineEnding(rawLine);
+        const info = parseListLine(body);
+        return {
+          type: info.type,
+          indent: info.indent,
+          rest: info.rest,
+          cr: cr,
+          isBlank: info.type === 'none' && info.rest.length === 0
+        };
+      });
+
+      const candidates = lines.length === 1 ? parsed : parsed.filter((p) => !p.isBlank);
+      const allMatch = candidates.length > 0 && candidates.every((p) => p.type === listType);
+      let orderNum = 1;
+
+      return parsed.map((p) => {
+        let newBody;
+        if (lines.length > 1 && p.isBlank) {
+          newBody = p.indent;
+        } else if (allMatch) {
+          newBody = p.indent + p.rest;
+        } else if (listType === 'bullet') {
+          newBody = p.indent + '- ' + p.rest;
+        } else if (listType === 'ordered') {
+          newBody = p.indent + orderNum + '. ' + p.rest;
+          orderNum++;
+        } else {
+          newBody = p.indent + '- [ ] ' + p.rest;
+        }
+        return newBody + p.cr;
+      });
     });
+  }
 
-    const candidates = lines.length === 1 ? parsed : parsed.filter((p) => !p.isBlank);
-    const allMatch = candidates.length > 0 && candidates.every((p) => p.type === listType);
-
-    let firstDelta = 0;
-    let totalDelta = 0;
-    let orderNum = 1;
-
-    const outLines = parsed.map((p, idx) => {
-      const oldLen = lines[idx].length;
-      let newBody;
-      if (lines.length > 1 && p.isBlank) {
-        newBody = p.indent;
-      } else if (allMatch) {
-        newBody = p.indent + p.rest;
-      } else if (listType === 'bullet') {
-        newBody = p.indent + '- ' + p.rest;
-      } else if (listType === 'ordered') {
-        newBody = p.indent + orderNum + '. ' + p.rest;
-        orderNum++;
-      } else {
-        newBody = p.indent + '- [ ] ' + p.rest;
-      }
-      const newLine = newBody + p.cr;
-      const delta = newLine.length - oldLen;
-      if (idx === 0) firstDelta = delta;
-      totalDelta += delta;
-      return newLine;
-    });
-
-    const replacement = outLines.join('\n');
-    let newSelStart;
-    let newSelEnd;
-    if (start === end) {
-      newSelStart = Math.max(blockStart, start + firstDelta);
-      newSelEnd = newSelStart;
-    } else {
-      newSelStart = Math.max(blockStart, start + firstDelta);
-      newSelEnd = Math.max(newSelStart, end + totalDelta);
-    }
-
+  function buildClearLineEdit(lineStart, lineEnd) {
     return {
-      start: blockStart,
-      end: blockEnd,
-      replacement: replacement,
-      selStart: newSelStart,
-      selEnd: newSelEnd
+      start: lineStart,
+      end: lineEnd,
+      replacement: '',
+      selStart: lineStart,
+      selEnd: lineStart
+    };
+  }
+
+  function buildInsertAtCaretEdit(pos, insertion) {
+    return {
+      start: pos,
+      end: pos,
+      replacement: insertion,
+      selStart: pos + insertion.length,
+      selEnd: pos + insertion.length
     };
   }
 
@@ -367,34 +362,15 @@
       const markerEndCol = body.length - content.length;
       if (caretCol < markerEndCol) return null;
       if (content.trim().length === 0) {
-        return {
-          start: lineStart,
-          end: lineEnd,
-          replacement: '',
-          selStart: lineStart,
-          selEnd: lineStart
-        };
+        return buildClearLineEdit(lineStart, lineEnd);
       }
-      const insertion = '\n' + indent + bullet + ' [ ]' + spaceAfter;
-      return {
-        start: start,
-        end: start,
-        replacement: insertion,
-        selStart: start + insertion.length,
-        selEnd: start + insertion.length
-      };
+      return buildInsertAtCaretEdit(start, '\n' + indent + bullet + ' [ ]' + spaceAfter);
     }
 
     m = TASK_EMPTY_RE.exec(body);
     if (m) {
       if (caretCol < body.length) return null;
-      return {
-        start: lineStart,
-        end: lineEnd,
-        replacement: '',
-        selStart: lineStart,
-        selEnd: lineStart
-      };
+      return buildClearLineEdit(lineStart, lineEnd);
     }
 
     // 2. Unordered bullet list: "- item", "* item", "+ item"
@@ -407,22 +383,9 @@
       const markerEndCol = indent.length + bullet.length + spaceAfter.length;
       if (caretCol < markerEndCol) return null;
       if (content.trim().length === 0) {
-        return {
-          start: lineStart,
-          end: lineEnd,
-          replacement: '',
-          selStart: lineStart,
-          selEnd: lineStart
-        };
+        return buildClearLineEdit(lineStart, lineEnd);
       }
-      const insertion = '\n' + indent + bullet + spaceAfter;
-      return {
-        start: start,
-        end: start,
-        replacement: insertion,
-        selStart: start + insertion.length,
-        selEnd: start + insertion.length
-      };
+      return buildInsertAtCaretEdit(start, '\n' + indent + bullet + spaceAfter);
     }
 
     // 3. Ordered list: "1. item", "12. item"
@@ -435,23 +398,10 @@
       const markerEndCol = indent.length + numStr.length + 1 + spaceAfter.length;
       if (caretCol < markerEndCol) return null;
       if (content.trim().length === 0) {
-        return {
-          start: lineStart,
-          end: lineEnd,
-          replacement: '',
-          selStart: lineStart,
-          selEnd: lineStart
-        };
+        return buildClearLineEdit(lineStart, lineEnd);
       }
       const nextNum = parseInt(numStr, 10) + 1;
-      const insertion = '\n' + indent + nextNum + '.' + spaceAfter;
-      return {
-        start: start,
-        end: start,
-        replacement: insertion,
-        selStart: start + insertion.length,
-        selEnd: start + insertion.length
-      };
+      return buildInsertAtCaretEdit(start, '\n' + indent + nextNum + '.' + spaceAfter);
     }
 
     return null;
