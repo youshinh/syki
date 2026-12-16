@@ -366,7 +366,13 @@ body.dark-theme {
   color: var(--fail-text);
 }
 
-/* Save-failure recovery dialog: Cancel | Retry | Save as... (primary on the right). */
+/* Save-failure recovery dialog: Cancel | Retry/Save as... | Save as.../Save as UTF-8 (primary on the right). */
+#confirm-modal.confirm-save-failure .modal-footer {
+  flex-wrap: wrap;
+}
+#confirm-modal.confirm-save-failure .modal-footer button {
+  white-space: nowrap;
+}
 #confirm-modal.confirm-save-failure #confirm-modal-cancel {
   order: 1;
 }

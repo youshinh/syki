@@ -317,9 +317,9 @@ assert.ok(
   'style.css #stat-zoom.is-default-zoom must use var(--text-on-statusbar-muted) at opacity: 1 without opacity < 1',
 );
 assert.ok(
-  /#status-bar\s+\.clickable-badge[^{]*::before\s*\{[^}]*border-color:\s*var\(--border-statusbar-badge\)/s.test(cleanChromeCss) &&
-    !/#status-bar\s+\.clickable-badge[^{]*::before\s*\{[^}]*border-color:\s*var\(--hair\)/s.test(cleanChromeCss),
-  'chrome.css #status-bar .clickable-badge::before must use var(--border-statusbar-badge) instead of var(--hair)',
+  /#status-bar\s+:where\([^;{]*\.clickable-badge[^;{]*\)::before\s*\{[^}]*border-color:\s*transparent/s.test(cleanChromeCss) &&
+    !/#status-bar\s+[^{]*\.clickable-badge[^{]*::before\s*\{[^}]*border-color:\s*var\(--hair\)/s.test(cleanChromeCss),
+  'chrome.css #status-bar .clickable-badge::before must default to transparent border when High Contrast is off',
 );
 
 const autosaveFailedRules = [...cleanStyleCss.matchAll(/#stat-autosave\.status-autosave-failed[^{]*\{([^}]*)\}/g)];

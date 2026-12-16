@@ -72,13 +72,16 @@
   }
 
   // Classifies a backend save error string into a structured kind for recovery UI:
-  // 'permission_denied' | 'locked' | 'not_found' | 'disk_full' | 'io'.
+  // 'encoding_lossy' | 'permission_denied' | 'locked' | 'not_found' | 'disk_full' | 'io'.
   // Prefers stable bracketed tags emitted by rpc_dispatch.rs, with message fallback.
   function classifySaveError(errorText) {
     const raw = String(errorText == null ? '' : errorText);
-    const tagged = raw.match(/\[(permission_denied|locked|not_found|disk_full|io)\]/i);
+    const tagged = raw.match(/\[(encoding_lossy|permission_denied|locked|not_found|disk_full|io)\]/i);
     if (tagged) {
       return { kind: tagged[1].toLowerCase(), raw: raw };
+    }
+    if (/cannot be represented losslessly|encoding_lossy|file_encoding_lossy|文字コードで表現できない|文字化け/i.test(raw)) {
+      return { kind: 'encoding_lossy', raw: raw };
     }
     if (/sharing violation|lock violation|used by another process|being used by another|file is locked|resource busy|would block|別のプロセスが使用中|ロック/i.test(raw)) {
       return { kind: 'locked', raw: raw };

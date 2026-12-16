@@ -470,6 +470,76 @@ test('ui & sys contracts: panel slots, CSS token prefix, chrome sync, locale, st
   assert.strictEqual((await api.sys.pickFile({ multiple: false })).path, '/tmp/a.md');
 });
 
+// 12. registerSettings persistence across restarts and async/thenable storage hydration
+test('ui.registerSettings: restores saved settings across restart and handles async storage adapters safely', async () => {
+  const backing = new Map();
+  const syncStorage = {
+    get: (k) => (backing.has(k) ? JSON.parse(backing.get(k)) : undefined),
+    set: (k, v) => { backing.set(k, JSON.stringify(v)); },
+  };
+  const schema = [
+    { key: 'lang', type: 'select', default: 'JA' },
+    { key: 'tone', type: 'select', default: 'formal' },
+  ];
+
+  // Session 1: update lang and persist
+  const api1 = createSykiCoreApi({ storage: syncStorage });
+  const s1 = api1.ui.registerSettings('demo-plugin', schema);
+  assert.deepStrictEqual(s1.getAll(), { lang: 'JA', tone: 'formal' });
+  s1.set('lang', 'EN');
+  assert.deepStrictEqual(s1.getAll(), { lang: 'EN', tone: 'formal' });
+
+  // Session 2 (restart): restore saved lang, edit tone, ensure lang is preserved
+  const api2 = createSykiCoreApi({ storage: syncStorage });
+  const s2 = api2.ui.registerSettings('demo-plugin', schema);
+  assert.deepStrictEqual(s2.getAll(), { lang: 'EN', tone: 'formal' });
+  s2.set('tone', 'casual');
+  assert.deepStrictEqual(s2.getAll(), { lang: 'EN', tone: 'casual' });
+
+  // Session 3 (restart again): both edits survived
+  const api3 = createSykiCoreApi({ storage: syncStorage });
+  const s3 = api3.ui.registerSettings('demo-plugin', schema);
+  assert.deepStrictEqual(s3.getAll(), { lang: 'EN', tone: 'casual' });
+
+  // Async/thenable storage adapter: must NOT merge Promise into defaults and must hydrate safely
+  let resolveHydrate;
+  const asyncBacking = new Map(backing);
+  const asyncStorage = {
+    get: (k) => {
+      const snapshot = asyncBacking.has(k) ? JSON.parse(asyncBacking.get(k)) : undefined;
+      return new Promise((resolve) => {
+        resolveHydrate = () => resolve(snapshot);
+      });
+    },
+    set: async (k, v) => { asyncBacking.set(k, JSON.stringify(v)); },
+  };
+
+  const apiAsync = createSykiCoreApi({ storage: asyncStorage });
+  const sAsync = apiAsync.ui.registerSettings('demo-plugin', schema);
+  // Before resolution, defaults are intact and no Promise properties leaked
+  assert.deepStrictEqual(sAsync.getAll(), { lang: 'JA', tone: 'formal' });
+  assert.strictEqual(typeof sAsync.get('then'), 'undefined');
+
+  // Edit tone before hydration finishes; hydration must preserve the local edit and hydrate lang
+  sAsync.set('tone', 'concise');
+  resolveHydrate();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.deepStrictEqual(sAsync.getAll(), { lang: 'EN', tone: 'concise' });
+  // Re-persisted snapshot in asyncBacking must contain both hydrated lang and edited tone
+  const savedSnapshot = JSON.parse(asyncBacking.get('syki:plugin:demo-plugin:settings'));
+  assert.deepStrictEqual(savedSnapshot, { lang: 'EN', tone: 'concise' });
+
+  // Rejected async storage adapter must not cause unhandled rejection
+  const failingStorage = {
+    get: () => Promise.reject(new Error('storage offline')),
+    set: () => {},
+  };
+  const apiFail = createSykiCoreApi({ storage: failingStorage });
+  const sFail = apiFail.ui.registerSettings('demo-plugin', schema);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.deepStrictEqual(sFail.getAll(), { lang: 'JA', tone: 'formal' });
+});
+
 // ---- Runner ----
 (async function run() {
   let passed = 0;

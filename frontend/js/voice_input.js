@@ -1133,6 +1133,7 @@
       return;
     }
     if (typeof bridge.hideVoiceBanner === 'function') bridge.hideVoiceBanner('setup');
+    const preferLocalMime = localEngine && preflight.localReady !== false;
 
     // Something must show on screen the moment the shortcut / button is used, so the user can tell
     // the press arrived even when the microphone takes a while (or a permission prompt is up).
@@ -1170,7 +1171,7 @@
       return;
     }
 
-    const mimeType = chooseMimeType(global.MediaRecorder.isTypeSupported ? global.MediaRecorder.isTypeSupported.bind(global.MediaRecorder) : null, localEngine);
+    const mimeType = chooseMimeType(global.MediaRecorder.isTypeSupported ? global.MediaRecorder.isTypeSupported.bind(global.MediaRecorder) : null, preferLocalMime);
     let recorder;
     try {
       recorder = mimeType ? new global.MediaRecorder(stream, { mimeType: mimeType }) : new global.MediaRecorder(stream);

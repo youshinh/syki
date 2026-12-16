@@ -39,6 +39,10 @@
     return v === null || v === undefined ? '' : String(v);
   }
 
+  function isThenable(value) {
+    return value !== null && (typeof value === 'object' || typeof value === 'function') && typeof value.then === 'function';
+  }
+
   function clampInt(n, min, max) {
     const num = Number(n);
     if (!Number.isFinite(num)) return min;
@@ -316,11 +320,16 @@
         const pid = pluginId.trim();
         const defaults = extractSchemaDefaults(schema);
         const persisted = storage.get('settings', { pluginId: pid });
+        const persistedIsThenable = isThenable(persisted);
         const initial = Object.assign(
           {},
           defaults,
-          persisted && typeof persisted === 'object' ? persisted : {}
+          !persistedIsThenable && persisted && typeof persisted === 'object' && !Array.isArray(persisted)
+            ? persisted
+            : {}
         );
+        const dirtyKeys = new Set();
+        let entryDisposed = false;
         const entry = { pluginId: pid, schema, values: initial, applyChange: null };
 
         function applyChange(key, value) {
@@ -328,6 +337,7 @@
           if (Object.is(prevValue, value)) {
             return { changed: false, values: Object.assign({}, entry.values) };
           }
+          dirtyKeys.add(key);
           entry.values[key] = value;
           const snapshot = Object.assign({}, entry.values);
           storage.set('settings', snapshot, { pluginId: pid });
@@ -346,6 +356,27 @@
 
         entry.applyChange = applyChange;
         registeredSettings.set(pid, entry);
+
+        if (persistedIsThenable) {
+          Promise.resolve(persisted)
+            .then((resolved) => {
+              if (entryDisposed || registeredSettings.get(pid) !== entry) return;
+              if (!resolved || typeof resolved !== 'object' || Array.isArray(resolved)) return;
+              const keys = Object.keys(resolved);
+              let hydratedAny = false;
+              for (let i = 0; i < keys.length; i++) {
+                const k = keys[i];
+                if (!dirtyKeys.has(k)) {
+                  entry.values[k] = resolved[k];
+                  hydratedAny = true;
+                }
+              }
+              if (hydratedAny && dirtyKeys.size > 0) {
+                storage.set('settings', Object.assign({}, entry.values), { pluginId: pid });
+              }
+            })
+            .catch(() => {});
+        }
 
         return {
           pluginId: pid,
@@ -368,7 +399,10 @@
             return Object.assign({}, entry.values);
           },
           dispose() {
-            registeredSettings.delete(pid);
+            entryDisposed = true;
+            if (registeredSettings.get(pid) === entry) {
+              registeredSettings.delete(pid);
+            }
           }
         };
       },

@@ -236,7 +236,7 @@ impl ScenarioMetrics {
     fn run_lite(&mut self, tag: &str, prompt: &str, cfg: &LlmConfig) -> Result<String, String> {
         self.lite_total += 1;
         let t0 = Instant::now();
-        let res = query_llm_sync_with_data_dir(prompt, cfg, Duration::from_secs(120), None);
+        let res = query_llm_sync_with_data_dir(prompt, cfg, Duration::from_secs(120), None, None);
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         self.lite_latencies_ms.push(ms);
         match &res {

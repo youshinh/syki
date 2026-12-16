@@ -9,6 +9,7 @@ use std::sync::atomic::AtomicBool;
 
 use serde_json::{json, Value};
 
+pub use crate::llama_sidecar::SidecarLease;
 use crate::llama_sidecar::{LlamaSidecar, SidecarConfig, CREATE_NO_WINDOW};
 use crate::model_installer::{self, InstallState, LlamaRuntimeStep, LLAMA_RUNTIME_SIZE};
 use crate::rpc_dispatch::EventSender;
@@ -248,8 +249,8 @@ pub fn build_server_args(model_path: &Path, port: u16) -> Vec<String> {
     ]
 }
 
-/// Ensures the `syki-lite` sidecar server is running for `model` and returns its OpenAI `/v1` base URL.
-pub fn ensure_lite_server(model: &str, data_dir: Option<&Path>) -> Result<String, String> {
+/// Ensures the `syki-lite` sidecar server is running for `model` and returns an active [`SidecarLease`] for its OpenAI `/v1` base URL.
+pub fn ensure_lite_server(model: &str, data_dir: Option<&Path>) -> Result<SidecarLease, String> {
     let model_path = resolve_lite_model_path(model, data_dir).ok_or_else(|| {
         format!(
             "syki-lite GGUF model not found for '{}'. Place syki-lite-v3-Q4_K_M.gguf or syki-lite-v4-Q4_K_M.gguf in <data_dir>/models or %USERPROFILE%/models.",
@@ -271,6 +272,11 @@ pub fn ensure_lite_server(model: &str, data_dir: Option<&Path>) -> Result<String
 /// Explicitly stops the running `syki-lite` sidecar if active.
 pub fn stop_lite_server() {
     SIDECAR.stop();
+}
+
+/// Non-blocking variant of [`stop_lite_server`] for UI-thread teardown paths (e.g., tray hide).
+pub fn stop_lite_server_async() {
+    SIDECAR.stop_async();
 }
 
 /// Returns installation & running status for `syki-lite` models and runtime.
@@ -730,14 +736,49 @@ mod tests {
         );
         assert_eq!(status.get("running").and_then(|v| v.as_bool()), Some(false));
 
-        let url = handle.join().expect("startup thread panicked").unwrap();
-        assert!(url.starts_with("http://127.0.0.1:") && url.ends_with("/v1"));
+        let lease = handle.join().expect("startup thread panicked").unwrap();
+        assert!(lease.url().starts_with("http://127.0.0.1:") && lease.url().ends_with("/v1"));
         assert_eq!(
             get_lite_status(None)
                 .get("running")
                 .and_then(|v| v.as_bool()),
             Some(true)
         );
+    }
+
+    #[test]
+    fn stop_lite_server_async_clears_running_status_within_50ms() {
+        let _serial = test_serial_lock();
+        stop_lite_server();
+        let _cleanup = StopOnDrop;
+
+        let lease = SIDECAR
+            .ensure_running_with(
+                PathBuf::from("test-stop-lite-async.gguf"),
+                |_, _| spawn_dummy_child(),
+                |_, _, _| Ok(()),
+            )
+            .expect("startup should succeed");
+        assert!(lease.url().ends_with("/v1"));
+        assert_eq!(
+            get_lite_status(None)
+                .get("running")
+                .and_then(|v| v.as_bool()),
+            Some(true)
+        );
+
+        let t0 = Instant::now();
+        stop_lite_server_async();
+        let status = get_lite_status(None);
+        let elapsed = t0.elapsed();
+
+        assert!(
+            elapsed < Duration::from_millis(50),
+            "stop_lite_server_async + get_lite_status took {:?} (expected < 50ms)",
+            elapsed
+        );
+        assert_eq!(status.get("running").and_then(|v| v.as_bool()), Some(false));
+        drop(lease);
     }
 
     #[test]
@@ -774,18 +815,19 @@ mod tests {
             }));
         }
 
-        let url1 = handles
+        let lease1 = handles
             .remove(0)
             .join()
             .expect("thread 1 panicked")
             .unwrap();
-        let url2 = handles
+        let lease2 = handles
             .remove(0)
             .join()
             .expect("thread 2 panicked")
             .unwrap();
         assert_eq!(
-            url1, url2,
+            lease1.url(),
+            lease2.url(),
             "both concurrent callers must receive the same URL"
         );
         assert_eq!(
