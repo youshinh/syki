@@ -2078,11 +2078,6 @@ fn collect_semindex_md_meta_with_dirs(
     }));
 }
 
-fn collect_semindex_md_meta(dir: &Path, out: &mut Vec<ScannedMdFile>) {
-    let mut dir_mtimes = Vec::new();
-    collect_semindex_md_meta_with_dirs(dir, out, &mut dir_mtimes);
-}
-
 fn try_load_incremental_manifest(
     index_dir: &Path,
     expected_dim: usize,
@@ -2141,11 +2136,13 @@ pub fn update_local_semantic_index(
     rebuild: bool,
 ) -> Result<SemanticUpdateStats, String> {
     const DIM: usize = 64;
+    let resolved_root = ScrapStore::resolve_scrap_dir(scrap_dir);
     let writer_lock = index_writer_lock(index_dir);
     let _writer_guard = writer_lock.lock().unwrap_or_else(|e| e.into_inner());
 
     let mut scanned = Vec::new();
-    collect_semindex_md_meta(scrap_dir, &mut scanned);
+    let mut dir_mtimes = Vec::new();
+    collect_semindex_md_meta_with_dirs(&resolved_root, &mut scanned, &mut dir_mtimes);
 
     let prev_manifest = if rebuild {
         None
@@ -2153,7 +2150,24 @@ pub fn update_local_semantic_index(
         try_load_incremental_manifest(index_dir, DIM)
     };
 
-    update_local_semantic_index_from_scanned(scanned, prev_manifest, index_dir, rebuild)
+    let stats =
+        update_local_semantic_index_from_scanned(scanned, prev_manifest, index_dir, rebuild)?;
+    let cache_key = (
+        normalize_path_key(&resolved_root),
+        normalize_path_key(index_dir),
+    );
+    if let Ok(mut map) = semantic_freshness_cache().write() {
+        let prev_count = map.get(&cache_key).map(|e| e.scan_count).unwrap_or(0);
+        map.insert(
+            cache_key,
+            SemanticFreshnessEntry {
+                last_scan: Instant::now(),
+                dir_mtimes,
+                scan_count: prev_count + 1,
+            },
+        );
+    }
+    Ok(stats)
 }
 
 fn embed_scanned_md_file(
