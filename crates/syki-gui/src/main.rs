@@ -625,6 +625,13 @@ fn main() {
         return;
     }
 
+    // CoreState initialization reads the trust/session registries and canonicalizes
+    // previously opened note directories. Run that disk work while the independent
+    // WebView2 directory and extension roots are being prepared below.
+    let core_init_env = env.clone();
+    let core_init_file = startup_file.clone();
+    let core_init = std::thread::spawn(move || CoreState::new(core_init_env, core_init_file));
+
     let user_data_dir = env.webview_user_data_dir();
     if let Err(err) = fs::create_dir_all(&user_data_dir) {
         eprintln!(
@@ -634,18 +641,24 @@ fn main() {
         std::process::exit(1);
     }
 
-    let core = Arc::new(CoreState::new(env.clone(), startup_file));
-    let core_for_rpc = Arc::clone(&core);
-    let core_for_events = Arc::clone(&core);
-    let core_for_ipc = Arc::clone(&core);
-    let preview_store = core.print_preview_store();
     let ext_roots = syki_win::ext_store::ExtRoots::new(
         syki_win::ext_store::portable_dir_from_exe(),
         env.data_dir.clone(),
         syki_win::ext_store::safe_mode_from_args(),
     );
-    let core_for_routes = Arc::clone(&core);
     let image_route = syki_win::assets_store::LocalImageRoute::new(env.data_dir.clone());
+
+    // Join only after independent startup preparation has had a chance to run in
+    // parallel with the registry/session I/O performed by CoreState::new.
+    let core = Arc::new(core_init.join().unwrap_or_else(|_| {
+        eprintln!("failed to initialize syki core state");
+        std::process::exit(1);
+    }));
+    let core_for_rpc = Arc::clone(&core);
+    let core_for_events = Arc::clone(&core);
+    let core_for_ipc = Arc::clone(&core);
+    let preview_store = core.print_preview_store();
+    let core_for_routes = Arc::clone(&core);
     let dyn_handler: Arc<DynamicRouteHandler> = Arc::new(Box::new(move |req| {
         preview_store
             .route_response(&req.rel_path)
