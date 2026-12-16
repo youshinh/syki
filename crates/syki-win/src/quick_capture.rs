@@ -960,6 +960,18 @@ fn take_matching_save_result(
     }
 }
 
+fn has_saveable_capture_content(
+    body: &str,
+    snapshots: &[Vec<u8>],
+    has_active_mic: bool,
+    pending_wav_path: Option<&Path>,
+) -> bool {
+    !body.trim().is_empty()
+        || !snapshots.is_empty()
+        || has_active_mic
+        || pending_wav_path.is_some_and(Path::is_file)
+}
+
 fn execute_transactional_save<T, S>(
     data_dir: &Path,
     mut body: String,
@@ -1390,12 +1402,39 @@ fn stop_mic_to_wav(data_dir: &Path, mut mic: MicCaptureState) -> Result<PathBuf,
     Ok(wav_path)
 }
 
-fn transcribe_staged_wav(data_dir: &Path, wav_path: &Path) -> Result<String, String> {
-    let res = speech::transcribe_wav_file(data_dir, wav_path, "ja");
+fn transcribe_staged_wav_with<F>(
+    data_dir: &Path,
+    wav_path: &Path,
+    transcribe_fn: F,
+) -> Result<String, String>
+where
+    F: FnOnce(&Path, &Path, &str) -> Result<String, String>,
+{
+    let res = transcribe_fn(data_dir, wav_path, "ja");
     if res.is_ok() {
         let _ = std::fs::remove_file(wav_path);
     }
     res
+}
+
+fn transcribe_staged_wav(data_dir: &Path, wav_path: &Path) -> Result<String, String> {
+    transcribe_staged_wav_with(data_dir, wav_path, speech::transcribe_wav_file)
+}
+
+fn retry_staged_wav_with<F>(
+    data_dir: &Path,
+    wav_path: PathBuf,
+    transcribe_wav: F,
+) -> Result<String, (String, Option<PathBuf>)>
+where
+    F: FnOnce(&Path, &Path) -> Result<String, String>,
+{
+    transcribe_wav(data_dir, &wav_path).map_err(|err| (err, Some(wav_path)))
+}
+
+enum PendingTranscribeSource {
+    ActiveMic(MicCaptureState),
+    ExistingWav(PathBuf),
 }
 
 fn stop_mic_and_transcribe_with_wav(
@@ -1878,7 +1917,13 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                             return LRESULT(0);
                         }
                         let body = read_edit_text(HWND(ctx.edit_hwnd as *mut _));
-                        if body.trim().is_empty() && ctx.snapshots.is_empty() && ctx.mic.is_none() {
+                        let existing_wav = ctx.pending_wav_path.clone().filter(|p| p.is_file());
+                        if !has_saveable_capture_content(
+                            &body,
+                            &ctx.snapshots,
+                            ctx.mic.is_some(),
+                            existing_wav.as_deref(),
+                        ) {
                             None
                         } else if let Some(job_gen) =
                             decide_save_action(ctx.saving, &mut ctx.save_gen)
@@ -1892,10 +1937,12 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                             ctx.saving = true;
                             ctx.pending_save_result = None;
                             let locale = load_qc_locale(&ctx.data_dir);
-                            ctx.status_hint = saving_status_hint(locale, active_mic.is_some());
+                            ctx.status_hint = saving_status_hint(
+                                locale,
+                                active_mic.is_some() || existing_wav.is_some(),
+                            );
                             ctx.status_hint_is_error = false;
                             let snaps = ctx.snapshots.clone();
-                            let existing_wav = ctx.pending_wav_path.clone();
                             let _ = stage_pending_draft(
                                 &ctx.data_dir,
                                 &body,
@@ -1940,20 +1987,31 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                 set_saving_controls_enabled(hwnd, false);
 
                 std::thread::spawn(move || {
-                    let transcribe_step = active_mic.map(|mic| {
+                    let transcribe_source = match active_mic {
+                        Some(mic) => Some(PendingTranscribeSource::ActiveMic(mic)),
+                        None => existing_wav
+                            .clone()
+                            .map(PendingTranscribeSource::ExistingWav),
+                    };
+                    let transcribe_step = transcribe_source.map(|source| {
                         let body_for_stage = body.clone();
                         let snaps_for_stage = snaps.clone();
-                        move |data_dir: &Path| {
-                            let wav_path =
-                                stop_mic_to_wav(data_dir, mic).map_err(|err| (err, None))?;
-                            let _ = stage_pending_draft(
-                                data_dir,
-                                &body_for_stage,
-                                &snaps_for_stage,
-                                Some(&wav_path),
-                            );
-                            transcribe_staged_wav(data_dir, &wav_path)
-                                .map_err(|err| (err, Some(wav_path)))
+                        move |data_dir: &Path| match source {
+                            PendingTranscribeSource::ActiveMic(mic) => {
+                                let wav_path =
+                                    stop_mic_to_wav(data_dir, mic).map_err(|err| (err, None))?;
+                                let _ = stage_pending_draft(
+                                    data_dir,
+                                    &body_for_stage,
+                                    &snaps_for_stage,
+                                    Some(&wav_path),
+                                );
+                                transcribe_staged_wav(data_dir, &wav_path)
+                                    .map_err(|err| (err, Some(wav_path)))
+                            }
+                            PendingTranscribeSource::ExistingWav(wav_path) => {
+                                retry_staged_wav_with(data_dir, wav_path, transcribe_staged_wav)
+                            }
                         }
                     });
                     let outcome = execute_transactional_save(
@@ -3148,6 +3206,209 @@ mod tests {
             !has_staged_draft(&dir),
             "staged draft must be removed on confirmed save"
         );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn voice_only_retry_transcribes_kept_wav_and_saves_transcript() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("syki-qc-voice-retry-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav_path = speech::voice_cache_dir(&dir).join("qc-voice-only-retry.wav");
+        write_atomic_bytes(&wav_path, b"RIFFWAVE").unwrap();
+
+        let existing_wav = Some(wav_path.clone()).filter(|p| p.is_file());
+        assert!(has_saveable_capture_content(
+            "   ",
+            &[],
+            false,
+            existing_wav.as_deref()
+        ));
+        assert_eq!(
+            saving_status_hint(UiLocale::En, existing_wav.is_some()),
+            "Transcribing & saving..."
+        );
+
+        let saved_target = dir.join("2026-12-16.md");
+        let target_clone = saved_target.clone();
+        let mut saved_body = String::new();
+        let retry_wav = existing_wav.clone().unwrap();
+        let outcome = execute_transactional_save(
+            &dir,
+            String::new(),
+            &[],
+            existing_wav,
+            Some(move |data_dir: &Path| {
+                retry_staged_wav_with(data_dir, retry_wav, |d, p| {
+                    transcribe_staged_wav_with(d, p, |_, _, _| Ok("recovered voice note".into()))
+                })
+            }),
+            |_, text, images| {
+                saved_body = text.to_string();
+                assert!(images.is_empty());
+                Ok(Some(target_clone))
+            },
+        );
+
+        assert_eq!(outcome, SaveWorkerOutcome::Saved(Some(saved_target)));
+        assert_eq!(saved_body, "recovered voice note");
+        assert!(!wav_path.exists(), "kept WAV must be removed after success");
+        assert!(!has_staged_draft(&dir));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn mixed_content_retry_merges_kept_wav_transcript_with_text_and_snapshots() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("syki-qc-mixed-retry-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav_path = speech::voice_cache_dir(&dir).join("qc-mixed-retry.wav");
+        write_atomic_bytes(&wav_path, b"RIFFWAVE").unwrap();
+        let snaps = vec![b"png-snap".to_vec()];
+
+        let existing_wav = Some(wav_path.clone()).filter(|p| p.is_file());
+        assert!(has_saveable_capture_content(
+            "typed context",
+            &snaps,
+            false,
+            existing_wav.as_deref()
+        ));
+
+        let saved_target = dir.join("2026-12-16.md");
+        let target_clone = saved_target.clone();
+        let mut saved_body = String::new();
+        let mut saved_snaps: Vec<Vec<u8>> = Vec::new();
+        let retry_wav = existing_wav.clone().unwrap();
+        let outcome = execute_transactional_save(
+            &dir,
+            "typed context".to_string(),
+            &snaps,
+            existing_wav,
+            Some(move |data_dir: &Path| {
+                retry_staged_wav_with(data_dir, retry_wav, |d, p| {
+                    transcribe_staged_wav_with(d, p, |_, _, _| Ok("spoken follow-up".into()))
+                })
+            }),
+            |_, text, images| {
+                saved_body = text.to_string();
+                saved_snaps = images.to_vec();
+                Ok(Some(target_clone))
+            },
+        );
+
+        assert_eq!(outcome, SaveWorkerOutcome::Saved(Some(saved_target)));
+        assert_eq!(saved_body, "typed context\r\nspoken follow-up");
+        assert_eq!(saved_snaps, snaps);
+        assert!(!wav_path.exists(), "kept WAV must be removed after success");
+        assert!(!has_staged_draft(&dir));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn repeated_transcription_failure_keeps_wav_and_staged_draft() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("syki-qc-repeat-fail-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav_path = speech::voice_cache_dir(&dir).join("qc-repeat-fail.wav");
+        write_atomic_bytes(&wav_path, b"RIFFWAVE").unwrap();
+        let snaps = vec![b"snap-1".to_vec()];
+
+        let existing_wav = Some(wav_path.clone()).filter(|p| p.is_file());
+        let retry_wav = existing_wav.clone().unwrap();
+        let outcome = execute_transactional_save(
+            &dir,
+            "draft text".to_string(),
+            &snaps,
+            existing_wav,
+            Some(move |data_dir: &Path| {
+                retry_staged_wav_with(data_dir, retry_wav, |d, p| {
+                    transcribe_staged_wav_with(d, p, |_, _, _| Err("whisper timeout".into()))
+                })
+            }),
+            |_, _, _| panic!("save_step must not run when retry transcription fails"),
+        );
+
+        assert_eq!(
+            outcome,
+            SaveWorkerOutcome::TranscriptionFailed {
+                error: "whisper timeout".to_string(),
+                wav_path: Some(wav_path.clone()),
+            }
+        );
+        assert!(wav_path.is_file(), "WAV must remain on disk after failure");
+        let recovered = load_staged_draft(&dir)
+            .unwrap()
+            .expect("staged draft must remain after repeated failure");
+        assert_eq!(recovered.text, "draft text");
+        assert_eq!(recovered.snapshots, snaps);
+        assert_eq!(recovered.wav_path, Some(wav_path));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn missing_pending_wav_is_ignored_for_readiness_hint_and_text_save() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("syki-qc-missing-wav-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let missing_wav = speech::voice_cache_dir(&dir).join("deleted-externally.wav");
+        assert!(!missing_wav.is_file());
+
+        // Externally deleted WAV does not keep an otherwise empty draft saveable.
+        assert!(!has_saveable_capture_content(
+            "  \r\n ",
+            &[],
+            false,
+            Some(missing_wav.as_path())
+        ));
+
+        let filtered_wav = Some(missing_wav).filter(|p| p.is_file());
+        assert!(filtered_wav.is_none());
+        assert_eq!(
+            saving_status_hint(UiLocale::En, filtered_wav.is_some()),
+            "Saving..."
+        );
+
+        // Text-only draft still saves cleanly without attempting transcription.
+        assert!(has_saveable_capture_content(
+            "text survives",
+            &[],
+            false,
+            filtered_wav.as_deref()
+        ));
+        let saved_target = dir.join("2026-12-16.md");
+        let target_clone = saved_target.clone();
+        let mut saved_body = String::new();
+        let outcome = execute_transactional_save(
+            &dir,
+            "text survives".to_string(),
+            &[],
+            filtered_wav,
+            None::<fn(&Path) -> Result<String, (String, Option<PathBuf>)>>,
+            |_, text, _| {
+                saved_body = text.to_string();
+                Ok(Some(target_clone))
+            },
+        );
+
+        assert_eq!(outcome, SaveWorkerOutcome::Saved(Some(saved_target)));
+        assert_eq!(saved_body, "text survives");
+        assert!(!has_staged_draft(&dir));
 
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -934,7 +934,6 @@
   const btnHelpMenuNotes = document.getElementById('help-menu-notes');
   const btnHelpMenuWelcome = document.getElementById('help-menu-welcome');
   const btnHelpMenuShortcuts = document.getElementById('help-menu-shortcuts');
-  const btnHelpMenuManual = document.getElementById('help-menu-manual');
   const btnHelpMenuAbout = document.getElementById('help-menu-about');
 
   const getPaneGeneral = () => document.getElementById('pane-general');
@@ -9154,9 +9153,13 @@
   // Maps a tab's failed save error to a clear recovery message in the active UI language.
   function saveFailureMessage(tab) {
     const title = (tab && tab.title) || t('untitled');
+    const encoding = (tab && tab.encoding) || 'UTF-8';
     const info = window.DiskSync && typeof window.DiskSync.classifySaveError === 'function'
       ? window.DiskSync.classifySaveError(tab && tab.saveError)
       : { kind: 'io' };
+    if (info.kind === 'encoding_lossy') {
+      return t('saveFailureMessageEncodingLossy', { title, encoding });
+    }
     const keyByKind = {
       permission_denied: 'saveFailureMessagePermission',
       locked: 'saveFailureMessageLocked',
@@ -9167,8 +9170,14 @@
     return t(keyByKind[info.kind] || 'saveFailureMessageIo', { title });
   }
 
-  // Recovery dialog for a failed save: 'saveas', 'retry', 'cancel', or 'busy' (when #confirm-modal is already open).
+  // Recovery dialog for a failed save: 'save_utf8' (for encoding_lossy), 'saveas', 'retry', 'cancel', or 'busy' (when #confirm-modal is already open).
   async function confirmSaveFailure(tab) {
+    const info = window.DiskSync && typeof window.DiskSync.classifySaveError === 'function'
+      ? window.DiskSync.classifySaveError(tab && tab.saveError)
+      : { kind: 'io' };
+    const isEncodingLossy = info.kind === 'encoding_lossy';
+    const primaryAction = isEncodingLossy ? 'save_utf8' : 'saveas';
+    const secondaryAction = isEncodingLossy ? 'saveas' : 'retry';
     return openConfirmModal({
       busyResult: 'busy',
       missingDomResult: 'cancel',
@@ -9176,12 +9185,12 @@
       setup(els) {
         els.message.textContent = saveFailureMessage(tab);
         if (els.save) {
-          els.save.textContent = t('saveFailureSaveAs');
+          els.save.textContent = isEncodingLossy ? t('saveFailureSaveUtf8') : t('saveFailureSaveAs');
           els.save.classList.remove('hidden');
           els.save.style.display = '';
         }
         if (els.dontSave) {
-          els.dontSave.textContent = t('saveFailureRetry');
+          els.dontSave.textContent = isEncodingLossy ? t('saveFailureSaveAs') : t('saveFailureRetry');
           els.dontSave.classList.remove('hidden');
           els.dontSave.style.display = '';
         }
@@ -9197,8 +9206,8 @@
         els.modal.classList.add('confirm-save-failure');
       },
       buttons(els, cleanup) {
-        if (els.save) els.save.onclick = () => cleanup('saveas');
-        if (els.dontSave) els.dontSave.onclick = () => cleanup('retry');
+        if (els.save) els.save.onclick = () => cleanup(primaryAction);
+        if (els.dontSave) els.dontSave.onclick = () => cleanup(secondaryAction);
       },
       onKeyDown(e, els, cleanup) {
         if (e.ctrlKey || e.altKey || e.metaKey || e.key !== 'Enter') return;
@@ -9206,9 +9215,9 @@
         e.stopPropagation();
         if (e.repeat) return;
         const focused = document.activeElement;
-        if (focused === els.dontSave) cleanup('retry');
+        if (focused === els.dontSave) cleanup(secondaryAction);
         else if (focused === els.cancel || focused === els.close) cleanup('cancel');
-        else cleanup('saveas');
+        else cleanup(primaryAction);
       },
       onCleanup(els) {
         els.modal.classList.remove('confirm-save-failure');
@@ -9232,7 +9241,12 @@
         return;
       }
       const choice = await confirmSaveFailure(failedTab);
-      if (choice === 'saveas') {
+      if (choice === 'save_utf8') {
+        const prevEncoding = failedTab.encoding;
+        failedTab.encoding = 'UTF-8';
+        const ok = await saveTab(failedTab, false);
+        if (!ok) failedTab.encoding = prevEncoding;
+      } else if (choice === 'saveas') {
         await saveTab(failedTab, true);
       } else if (choice === 'retry') {
         await saveTab(failedTab, false);
@@ -9342,8 +9356,16 @@
         // note gets a bare name, and the app starts the dialog in its default folder (saveDialogTarget in app_files.go) instead of in
         // the folder of whatever was opened or saved last.
         const startAt = tab.path || joinDefaultNoteDir(suggestedName);
-        const res = await withNativeDialog(() => window.backend.saveFileAs(asBody, tab.encoding, startAt));
+        const upgradeSaveAsEncoding = Boolean(
+          tab.saveFailed &&
+          window.DiskSync &&
+          typeof window.DiskSync.classifySaveError === 'function' &&
+          window.DiskSync.classifySaveError(tab.saveError).kind === 'encoding_lossy'
+        );
+        const saveAsEncoding = upgradeSaveAsEncoding ? 'UTF-8' : tab.encoding;
+        const res = await withNativeDialog(() => window.backend.saveFileAs(asBody, saveAsEncoding, startAt));
         if (res && res.path) {
+          if (upgradeSaveAsEncoding) tab.encoding = 'UTF-8';
           // Another tab may show this very file (Save As over an open note): it is out of date now and must not own the path too.
           const displaced = releasePathFromOtherTabs(tab, res.path);
           tab.path = res.path;
@@ -9406,6 +9428,13 @@
         return false;
       }
       const choice = await confirmSaveFailure(tab);
+      if (choice === 'save_utf8') {
+        const prevEncoding = tab.encoding;
+        tab.encoding = 'UTF-8';
+        const ok = await saveTabNow(tab, false, opts);
+        if (!ok) tab.encoding = prevEncoding;
+        return ok;
+      }
       if (choice === 'saveas') return saveTabNow(tab, true, opts);
       if (choice === 'retry') return saveTabNow(tab, false, opts);
       if (choice === 'busy') {
@@ -14866,13 +14895,6 @@ OUTPUT FORMAT:
         desc: t('cmdPaletteWelcomeNoteDesc'),
         iconSvg: icon('<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>'),
         action: () => openWelcomeNoteTab()
-      },
-      {
-        id: 'cmd_online_manual',
-        title: t('cmdPaletteOnlineManual'),
-        desc: t('cmdPaletteOnlineManualDesc'),
-        iconSvg: icon('<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/>'),
-        action: () => openOnlineManual()
       },
       {
         id: 'cmd_save',
@@ -24373,6 +24395,17 @@ OUTPUT FORMAT:
       window.__earlyKeys = [];
       insertTextWithUndo(earlyChars, editorEl);
     }
+    if (window.backend && typeof window.backend.onEvent === 'function') {
+      window.backend.onEvent('startup:early_input', (payload) => {
+        if (!payload) return;
+        if (payload.newTab) createTab();
+        if (payload.voice && !isVoiceRecordingNow()) {
+          triggerVoiceToggle();
+        } else if (typeof payload.chars === 'string' && payload.chars.length > 0 && editorEl) {
+          insertTextWithUndo(payload.chars, editorEl);
+        }
+      });
+    }
     bootInitializing = false;
     if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function') {
       try { window.chrome.webview.postMessage({ type: '__perf_trace', phase: 'app_ready' }); } catch (_) {}
@@ -25079,18 +25112,7 @@ OUTPUT FORMAT:
     });
   }
 
-  function onlineManualUrl() {
-    const lang = (config.general && config.general.language) || 'en';
-    return lang === 'ja'
-      ? 'https://github.com/youshinh/syki/blob/main/README.ja.md'
-      : 'https://github.com/youshinh/syki/blob/main/README.md';
-  }
-
-  function openOnlineManual() {
-    openExternalUrl(onlineManualUrl());
-  }
-
-  // The Help button opens a small menu under itself: Welcome note, keyboard shortcuts, online manual,
+  // The Help button opens a small menu under itself: Welcome note, keyboard shortcuts,
   // release notes when an update is known, and About syki::sok.
   let helpMenuHandlers = null;
 
@@ -25197,12 +25219,6 @@ OUTPUT FORMAT:
     btnHelpMenuShortcuts.onclick = () => {
       closeHelpMenu(false);
       openSettings('shortcuts');
-    };
-  }
-  if (btnHelpMenuManual) {
-    btnHelpMenuManual.onclick = () => {
-      closeHelpMenu(false);
-      openOnlineManual();
     };
   }
   if (btnHelpMenuAbout) btnHelpMenuAbout.onclick = () => { closeHelpMenu(false); openAboutDialog(); };
@@ -26436,7 +26452,7 @@ OUTPUT FORMAT:
           };
         },
         storage: {
-          get: async (key) => {
+          get: (key) => {
             try {
               const raw = localStorage.getItem('syki:plugin:storage:' + String(key));
               return raw === null ? undefined : JSON.parse(raw);
@@ -26444,7 +26460,7 @@ OUTPUT FORMAT:
               return undefined;
             }
           },
-          set: async (key, val) => {
+          set: (key, val) => {
             try {
               localStorage.setItem('syki:plugin:storage:' + String(key), JSON.stringify(val));
             } catch (_) {}

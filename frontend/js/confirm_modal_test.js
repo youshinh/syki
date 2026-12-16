@@ -580,6 +580,56 @@ test('confirmSaveFailure sets up Save as / Retry / Cancel, focuses Save as, and 
   assert.equal(await p3, 'cancel');
 });
 
+test('confirmSaveFailure offers Save as UTF-8 / Save as / Cancel for encoding_lossy errors', async () => {
+  const h = createHarness();
+
+  const p1 = h.confirmSaveFailure({
+    title: 'legacy.md',
+    encoding: 'Shift_JIS',
+    saveError: '[encoding_lossy] saveFileChecked write failed: encoding error',
+  });
+  await h.flushMicrotasks();
+  const modal = h.el('confirm-modal');
+  assert.equal(modal.classList.contains('hidden'), false);
+  assert.equal(modal.classList.contains('confirm-save-failure'), true);
+  assert.equal(
+    h.el('confirm-modal-message').textContent,
+    'saveFailureMessageEncodingLossy:{"title":"legacy.md","encoding":"Shift_JIS"}'
+  );
+  assert.equal(h.el('confirm-modal-save').textContent, 'saveFailureSaveUtf8');
+  assert.equal(h.el('confirm-modal-dontsave').textContent, 'saveFailureSaveAs');
+  assert.equal(h.el('confirm-modal-cancel').textContent, 'btnCancel');
+  assert.equal(h.el('confirm-modal-ok').classList.contains('hidden'), true);
+
+  h.flushTimers();
+  assert.equal(h.doc.activeElement, h.el('confirm-modal-save'));
+
+  // Enter on primary button resolves 'save_utf8'
+  h.pressKey({ key: 'Enter' });
+  assert.equal(await p1, 'save_utf8');
+  assert.equal(modal.classList.contains('hidden'), true);
+
+  // Clicking secondary button resolves 'saveas'
+  const p2 = h.confirmSaveFailure({
+    title: 'legacy.md',
+    encoding: 'EUC-JP',
+    saveError: '[encoding_lossy] saveFile failed: encoding error',
+  });
+  await h.flushMicrotasks();
+  h.el('confirm-modal-dontsave').click();
+  assert.equal(await p2, 'saveas');
+
+  // Escape resolves 'cancel'
+  const p3 = h.confirmSaveFailure({
+    title: 'legacy.md',
+    encoding: 'Shift_JIS',
+    saveError: '[encoding_lossy] saveFile failed: encoding error',
+  });
+  await h.flushMicrotasks();
+  h.pressKey({ key: 'Escape' });
+  assert.equal(await p3, 'cancel');
+});
+
 test('confirmDiskConflict renders compact diff summary and cleans it up on close', async () => {
   const h = createHarness();
   const diff = {

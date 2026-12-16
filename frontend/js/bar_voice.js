@@ -201,8 +201,9 @@
       if (!enabled() || !canRecord() || (bar.available && !bar.available())) return;
       const h = helpers();
       const cfg = h.resolveVoiceConfig(config());
+      let preflight = null;
       if (typeof h.checkSpeechPreflight === 'function') {
-        const preflight = await h.checkSpeechPreflight(cfg, backend());
+        preflight = await h.checkSpeechPreflight(cfg, backend());
         if (!preflight.ready) {
           setStatus(bar, t('barVoiceSetupNeeded'), 'error');
           if (typeof deps.onSetupNeeded === 'function') {
@@ -211,6 +212,7 @@
           return;
         }
       }
+      const preferLocalMime = cfg.engine === 'whisper-local' && (!preflight || preflight.localReady !== false);
       const a = { id: id, phase: 'starting', cfg: cfg, chunks: [], discard: false, reqId: '' };
       active = a;
       setStatus(bar, t('barVoiceStarting'));
@@ -230,7 +232,7 @@
       a.stream = stream;
 
       const MR = deps.MediaRecorder || win.MediaRecorder;
-      const mimeType = h.chooseMimeType(MR.isTypeSupported ? MR.isTypeSupported.bind(MR) : null, cfg.engine === 'whisper-local');
+      const mimeType = h.chooseMimeType(MR.isTypeSupported ? MR.isTypeSupported.bind(MR) : null, preferLocalMime);
       let recorder;
       try {
         recorder = mimeType ? new MR(stream, { mimeType: mimeType }) : new MR(stream);

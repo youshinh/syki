@@ -263,6 +263,89 @@ test('manual save failure opens confirmSaveFailure and supports Save as, Retry, 
   assert.equal(h.tabs[0].isDirty, false);
 });
 
+test('encoding_lossy pauses background autosave and Save as UTF-8 upgrades tab.encoding and clears saveFailed & diskConflict', async () => {
+  const seenEncodings = [];
+  const h = createSaveHarness({
+    tabs: [{
+      id: 1,
+      title: 'sjis.md',
+      path: 'C:\\notes\\sjis.md',
+      content: '日本語 😀 テスト',
+      encoding: 'Shift_JIS',
+      isDirty: true,
+      diskConflict: true,
+    }],
+    saveFile: async (p, content, encoding) => {
+      seenEncodings.push(encoding);
+      if (encoding === 'Shift_JIS') {
+        throw new Error('[encoding_lossy] saveFileChecked write failed: encoding error: content cannot be represented losslessly in Shift_JIS');
+      }
+      return { path: p, title: 'sjis.md', sig: DiskSync.sum(content) };
+    },
+    confirmDecisions: ['save_utf8'],
+  });
+
+  // 1. Background autosave pauses on encoding_lossy without opening a modal
+  h.tabs[0].diskConflict = false;
+  const autoOk = await h.saveTabNow(h.tabs[0], false, { auto: true });
+  assert.equal(autoOk, false);
+  assert.equal(h.tabs[0].encoding, 'Shift_JIS');
+  assert.equal(h.tabs[0].saveFailed, true);
+  assert.equal(h.confirmCalls.length, 0);
+  const autoSkipped = await h.saveTabNow(h.tabs[0], false, { auto: true });
+  assert.equal(autoSkipped, false);
+  assert.deepEqual(seenEncodings, ['Shift_JIS']);
+
+  // 2. Manual save choosing 'save_utf8' upgrades tab.encoding to 'UTF-8', writes losslessly, and clears saveFailed & diskConflict
+  h.tabs[0].diskConflict = true;
+  const manualOk = await h.saveTabNow(h.tabs[0], false);
+  assert.equal(manualOk, true);
+  assert.deepEqual(seenEncodings, ['Shift_JIS', 'Shift_JIS', 'UTF-8']);
+  assert.equal(h.tabs[0].encoding, 'UTF-8');
+  assert.equal(h.tabs[0].saveFailed, false);
+  assert.equal(h.tabs[0].saveError, '');
+  assert.equal(h.tabs[0].diskConflict, false);
+  assert.equal(h.tabs[0].isDirty, false);
+  assert.equal(h.tabs[0].diskSig, DiskSync.sum('日本語 😀 テスト'));
+});
+
+test('handleAutosaveStatusClick supports Save as UTF-8 upgrade and restores encoding if upgrade fails', async () => {
+  let failUtf8 = true;
+  const seenEncodings = [];
+  const h = createSaveHarness({
+    tabs: [{
+      id: 1,
+      title: 'euc.md',
+      path: 'C:\\notes\\euc.md',
+      content: '日本語 😀',
+      encoding: 'EUC-JP',
+      isDirty: true,
+      saveFailed: true,
+      saveError: '[encoding_lossy] saveFileChecked write failed: encoding error',
+    }],
+    activeTabId: 1,
+    saveFile: async (p, content, encoding) => {
+      seenEncodings.push(encoding);
+      if (failUtf8) throw new Error('[locked] file locked');
+      return { path: p, title: 'euc.md', sig: DiskSync.sum(content) };
+    },
+    confirmDecisions: ['save_utf8', 'cancel'],
+  });
+
+  await h.handleAutosaveStatusClick();
+  assert.deepEqual(seenEncodings, ['UTF-8']);
+  assert.equal(h.tabs[0].encoding, 'EUC-JP', 'encoding must revert when UTF-8 upgrade save fails');
+
+  failUtf8 = false;
+  h.tabs[0].saveError = '[encoding_lossy] saveFileChecked write failed: encoding error';
+  h.setConfirmDecisions(['save_utf8']);
+  await h.handleAutosaveStatusClick();
+  assert.equal(h.tabs[0].encoding, 'UTF-8');
+  assert.equal(h.tabs[0].saveFailed, false);
+  assert.equal(h.tabs[0].diskConflict, false);
+  assert.equal(h.tabs[0].isDirty, false);
+});
+
 test('manual save failure falls back to important toast when confirm modal is already taken', async () => {
   const h = createSaveHarness({
     tabs: [{ id: 1, title: 'doc.md', path: 'C:\\notes\\doc.md', content: 'draft', encoding: 'UTF-8', isDirty: true }],

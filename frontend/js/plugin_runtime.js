@@ -25,6 +25,7 @@
   } = rpcCodec;
 
   const BREAKER_PREFIX = 'syki:plugin:boot:';
+  const DEFAULT_CALLBACK_TIMEOUT_MS = 30000;
   const SHADOW_SLOTS = new Set(['side-panel', 'floating', 'modal']);
   const ALLOWED_EXACT_PERMISSIONS = new Set([
     'llm', 'decision', 'voice', 'meeting', 'vision', 'image', 'semantic', 'pty',
@@ -167,6 +168,20 @@
 
   function isAbortError(err) {
     return Boolean(err && (err.name === 'AbortError' || err.code === 'ABORT_ERR'));
+  }
+
+  function createTimeoutError(message) {
+    const err = new Error(message || 'Plugin callback timed out');
+    err.name = 'TimeoutError';
+    err.code = 'CALLBACK_TIMEOUT';
+    return err;
+  }
+
+  function resolveTimeoutMs(val, fallback) {
+    if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+      return val;
+    }
+    return fallback;
   }
 
   function formatError(err) {
@@ -372,6 +387,10 @@
   function createPluginScope(pluginId, hostApi, options) {
     const host = hostApi || {};
     const onErrorCallback = options && typeof options.onError === 'function' ? options.onError : null;
+    const scopeCallbackTimeoutMs = resolveTimeoutMs(
+      options && options.callbackTimeoutMs,
+      DEFAULT_CALLBACK_TIMEOUT_MS
+    );
     const controller = new AbortController();
     const cleanups = new Set();
     const errors = [];
@@ -571,10 +590,13 @@
       const noopHandle = { dispose() {}, update() {}, shadowRoot: null, host: null };
       if (disposed) return noopHandle;
 
-      const cfg = spec || {};
+      const isSlotArg = typeof spec === 'string';
+      const cfg = isSlotArg
+        ? Object.assign({ slot: spec }, panelBridgeOpts && typeof panelBridgeOpts === 'object' ? panelBridgeOpts : {})
+        : (spec && typeof spec === 'object' ? spec : {});
       const panelId = cfg.id || nextId('panel');
-      const slot = cfg.slot || 'side-panel';
-      const invokeCallback = panelBridgeOpts && typeof panelBridgeOpts.invokeCallback === 'function'
+      const slot = cfg.slot !== undefined ? cfg.slot : 'side-panel';
+      const invokeCallback = !isSlotArg && panelBridgeOpts && typeof panelBridgeOpts.invokeCallback === 'function'
         ? panelBridgeOpts.invokeCallback
         : null;
       const styleCss = typeof cfg.styleCss === 'string'
@@ -582,7 +604,7 @@
         : (typeof cfg.css === 'string' ? cfg.css : '');
 
       const mountResult = typeof host.mountPanel === 'function'
-        ? host.mountPanel({ id: panelId, pluginId, slot, title: cfg.title })
+        ? host.mountPanel(slot, { id: panelId, pluginId, title: cfg.title })
         : (cfg.host || cfg.container || null);
 
       let hostEl = null;
@@ -957,6 +979,7 @@
     function connectPort(port, bridgeOpts) {
       const bOpts = bridgeOpts || {};
       const onActivityChange = typeof bOpts.onActivityChange === 'function' ? bOpts.onActivityChange : null;
+      const bridgeCallbackTimeoutMs = resolveTimeoutMs(bOpts.callbackTimeoutMs, scopeCallbackTimeoutMs);
       const handles = new Map();
       const pendingCallbacks = new Map();
       let cbSeq = 0;
@@ -975,12 +998,65 @@
         } catch (_) {}
       }
 
-      function invokeWorkerCallback(callbackId, args, ctx) {
+      function invokeWorkerCallback(callbackId, args, ctx, callOpts) {
         if (!callbackId || portClosed || disposed) return Promise.resolve(undefined);
+        const opts = callOpts && typeof callOpts === 'object' ? callOpts : {};
+        const signal = opts.signal || (ctx && ctx.signal && typeof ctx.signal.aborted === 'boolean' ? ctx.signal : null);
+        if (signal && signal.aborted) {
+          return Promise.reject(createAbortError('Plugin "' + pluginId + '" callback aborted'));
+        }
+        const timeoutMs = resolveTimeoutMs(opts.timeoutMs, bridgeCallbackTimeoutMs);
         cbSeq += 1;
         const callId = 'wcb:' + cbSeq;
         return new Promise(function (resolve, reject) {
-          pendingCallbacks.set(callId, { resolve, reject });
+          let settled = false;
+          let timer = null;
+          let onAbort = null;
+
+          function cleanup() {
+            if (timer !== null) {
+              clearTimeout(timer);
+              timer = null;
+            }
+            if (signal && onAbort) {
+              try { signal.removeEventListener('abort', onAbort); } catch (_) {}
+              onAbort = null;
+            }
+          }
+
+          function finish(ok, val) {
+            if (settled) return;
+            settled = true;
+            pendingCallbacks.delete(callId);
+            cleanup();
+            notifyActivity();
+            if (ok) {
+              resolve(val);
+            } else {
+              reject(val);
+            }
+          }
+
+          if (signal && typeof signal.addEventListener === 'function') {
+            onAbort = function () {
+              finish(false, createAbortError('Plugin "' + pluginId + '" callback aborted'));
+            };
+            signal.addEventListener('abort', onAbort, { once: true });
+          }
+
+          if (timeoutMs > 0) {
+            timer = setTimeout(function () {
+              finish(false, createTimeoutError('Plugin "' + pluginId + '" callback timed out after ' + timeoutMs + 'ms'));
+            }, timeoutMs);
+            if (timer && typeof timer.unref === 'function') {
+              timer.unref();
+            }
+          }
+
+          pendingCallbacks.set(callId, {
+            resolve: function (v) { finish(true, v); },
+            reject: function (e) { finish(false, e); },
+          });
           notifyActivity();
           sendToWorker({
             type: 'invokeCallback',
@@ -995,144 +1071,183 @@
       listenPort(port, async function onWorkerMessage(msg) {
         if (!msg || typeof msg !== 'object' || disposed || portClosed) return;
 
-        if (msg.type === 'callbackResult') {
-          const pending = pendingCallbacks.get(msg.callId);
-          if (!pending) return;
-          pendingCallbacks.delete(msg.callId);
-          notifyActivity();
-          if (msg.ok) {
-            pending.resolve(msg.value);
-          } else {
-            pending.reject(deserializeError(msg.error, 'Plugin error'));
+        try {
+          if (msg.type === 'callbackResult') {
+            const pending = pendingCallbacks.get(msg.callId);
+            if (!pending) return;
+            if (msg.ok) {
+              pending.resolve(msg.value);
+            } else {
+              pending.reject(deserializeError(msg.error, 'Plugin error'));
+            }
+            return;
           }
-          return;
-        }
 
-        if (msg.type === 'call') {
-          try {
-            const result = await invokeHostPath(msg.path, msg.args);
-            sendToWorker({
-              type: 'callResult',
-              callId: msg.callId,
-              ok: true,
-              value: sanitizeForClone(result, 0),
+          if (msg.type === 'call') {
+            try {
+              const result = await invokeHostPath(msg.path, msg.args);
+              sendToWorker({
+                type: 'callResult',
+                callId: msg.callId,
+                ok: true,
+                value: sanitizeForClone(result, 0),
+              });
+            } catch (err) {
+              sendToWorker({
+                type: 'callResult',
+                callId: msg.callId,
+                ok: false,
+                error: serializeError(err),
+              });
+            }
+            return;
+          }
+
+          if (msg.type === 'registerAction') {
+            const spec = Object.assign({}, msg.spec || {}, {
+              run: msg.callbackId
+                ? function (ctx) {
+                    return invokeWorkerCallback(
+                      msg.callbackId,
+                      [],
+                      {
+                        pluginId: ctx && ctx.pluginId ? ctx.pluginId : pluginId,
+                        actionId: ctx && ctx.actionId ? ctx.actionId : (msg.spec && msg.spec.id),
+                      },
+                      { signal: ctx && ctx.signal ? ctx.signal : undefined }
+                    );
+                  }
+                : undefined,
             });
-          } catch (err) {
-            sendToWorker({
-              type: 'callResult',
-              callId: msg.callId,
-              ok: false,
-              error: serializeError(err),
+            try {
+              const handle = registerAction(spec);
+              if (msg.handleId) handles.set(msg.handleId, handle);
+            } catch (err) {
+              recordError('action:' + String((spec && spec.id) || ''), err);
+            }
+            return;
+          }
+
+          if (msg.type === 'actionUpdate') {
+            try {
+              const handle = msg.handleId ? handles.get(msg.handleId) : null;
+              if (handle && typeof handle.update === 'function') {
+                handle.update(msg.patch);
+              }
+            } catch (err) {
+              recordError('actionUpdate', err);
+            }
+            return;
+          }
+
+          if (msg.type === 'mountPanel') {
+            try {
+              const handle = mountPanel(msg.spec || {}, { invokeCallback: invokeWorkerCallback });
+              if (msg.handleId) handles.set(msg.handleId, handle);
+            } catch (err) {
+              recordError('mountPanel', err);
+            }
+            return;
+          }
+
+          if (msg.type === 'panelUpdate') {
+            try {
+              const handle = msg.handleId ? handles.get(msg.handleId) : null;
+              if (handle && typeof handle.update === 'function') {
+                handle.update(msg.descriptor);
+              }
+            } catch (err) {
+              recordError('panelUpdate', err);
+            }
+            return;
+          }
+
+          if (msg.type === 'registerSettings') {
+            try {
+              const handle = registerSettings(msg.spec);
+              if (msg.handleId) handles.set(msg.handleId, handle);
+            } catch (err) {
+              recordError('registerSettings', err);
+            }
+            return;
+          }
+
+          if (msg.type === 'on') {
+            try {
+              const handle = on(msg.eventName, function () {
+                if (!msg.callbackId || portClosed || disposed) return;
+                const args = Array.prototype.slice.call(arguments);
+                sendToWorker({
+                  type: 'event',
+                  callbackId: msg.callbackId,
+                  args: sanitizeForClone(args, 0),
+                });
+              });
+              if (msg.handleId) handles.set(msg.handleId, handle);
+            } catch (err) {
+              recordError('on:' + String(msg.eventName || ''), err);
+            }
+            return;
+          }
+
+          if (msg.type === 'registerCommand') {
+            const spec = Object.assign({}, msg.spec || {}, {
+              run: msg.callbackId
+                ? function () {
+                    const args = Array.prototype.slice.call(arguments);
+                    return invokeWorkerCallback(msg.callbackId, args);
+                  }
+                : undefined,
             });
+            try {
+              const handle = registerCommand(spec);
+              if (msg.handleId) handles.set(msg.handleId, handle);
+            } catch (err) {
+              recordError('command:' + String((spec && spec.id) || ''), err);
+            }
+            return;
           }
-          return;
-        }
 
-        if (msg.type === 'registerAction') {
-          const spec = Object.assign({}, msg.spec || {}, {
-            run: msg.callbackId
-              ? function (ctx) {
-                  return invokeWorkerCallback(msg.callbackId, [], {
-                    pluginId: ctx && ctx.pluginId ? ctx.pluginId : pluginId,
-                    actionId: ctx && ctx.actionId ? ctx.actionId : (msg.spec && msg.spec.id),
-                  });
-                }
-              : undefined,
-          });
-          const handle = registerAction(spec);
-          if (msg.handleId) handles.set(msg.handleId, handle);
-          return;
-        }
-
-        if (msg.type === 'actionUpdate') {
-          const handle = msg.handleId ? handles.get(msg.handleId) : null;
-          if (handle && typeof handle.update === 'function') {
-            handle.update(msg.patch);
+          if (msg.type === 'setToken') {
+            try {
+              const handle = setToken(msg.name, msg.value);
+              if (msg.handleId) handles.set(msg.handleId, handle);
+            } catch (err) {
+              recordError('setToken', err);
+            }
+            return;
           }
-          return;
-        }
 
-        if (msg.type === 'mountPanel') {
-          const handle = mountPanel(msg.spec || {}, { invokeCallback: invokeWorkerCallback });
-          if (msg.handleId) handles.set(msg.handleId, handle);
-          return;
-        }
-
-        if (msg.type === 'panelUpdate') {
-          const handle = msg.handleId ? handles.get(msg.handleId) : null;
-          if (handle && typeof handle.update === 'function') {
-            handle.update(msg.descriptor);
+          if (msg.type === 'setChrome') {
+            try {
+              const handle = setChrome(msg.keyOrPatch, msg.value);
+              if (msg.handleId) handles.set(msg.handleId, handle);
+            } catch (err) {
+              recordError('setChrome', err);
+            }
+            return;
           }
-          return;
-        }
 
-        if (msg.type === 'registerSettings') {
-          try {
-            const handle = registerSettings(msg.spec);
-            if (msg.handleId) handles.set(msg.handleId, handle);
-          } catch (err) {
-            recordError('registerSettings', err);
+          if (msg.type === 'toast') {
+            try {
+              toast(msg.message, msg.level);
+            } catch (err) {
+              recordError('toast', err);
+            }
+            return;
           }
-          return;
-        }
 
-        if (msg.type === 'on') {
-          const handle = on(msg.eventName, function () {
-            if (!msg.callbackId || portClosed || disposed) return;
-            const args = Array.prototype.slice.call(arguments);
-            sendToWorker({
-              type: 'event',
-              callbackId: msg.callbackId,
-              args: sanitizeForClone(args, 0),
-            });
-          });
-          if (msg.handleId) handles.set(msg.handleId, handle);
-          return;
-        }
-
-        if (msg.type === 'registerCommand') {
-          const spec = Object.assign({}, msg.spec || {}, {
-            run: msg.callbackId
-              ? function () {
-                  const args = Array.prototype.slice.call(arguments);
-                  return invokeWorkerCallback(msg.callbackId, args);
-                }
-              : undefined,
-          });
-          try {
-            const handle = registerCommand(spec);
-            if (msg.handleId) handles.set(msg.handleId, handle);
-          } catch (err) {
-            recordError('command:' + String((spec && spec.id) || ''), err);
-          }
-          return;
-        }
-
-        if (msg.type === 'setToken') {
-          const handle = setToken(msg.name, msg.value);
-          if (msg.handleId) handles.set(msg.handleId, handle);
-          return;
-        }
-
-        if (msg.type === 'setChrome') {
-          const handle = setChrome(msg.keyOrPatch, msg.value);
-          if (msg.handleId) handles.set(msg.handleId, handle);
-          return;
-        }
-
-        if (msg.type === 'toast') {
-          toast(msg.message, msg.level);
-          return;
-        }
-
-        if (msg.type === 'disposeHandle') {
-          const handle = msg.handleId ? handles.get(msg.handleId) : null;
-          if (handle) {
-            handles.delete(msg.handleId);
-            if (typeof handle.dispose === 'function') {
-              try { handle.dispose(); } catch (_) {}
+          if (msg.type === 'disposeHandle') {
+            const handle = msg.handleId ? handles.get(msg.handleId) : null;
+            if (handle) {
+              handles.delete(msg.handleId);
+              if (typeof handle.dispose === 'function') {
+                try { handle.dispose(); } catch (_) {}
+              }
             }
           }
+        } catch (err) {
+          recordError('worker:' + String(msg.type || 'message'), err);
         }
       });
 
@@ -1140,10 +1255,11 @@
         if (portClosed) return;
         portClosed = true;
         try { port.postMessage({ type: 'dispose' }); } catch (_) {}
-        for (const pending of pendingCallbacks.values()) {
-          pending.reject(createAbortError('Plugin "' + pluginId + '" disposed'));
-        }
+        const pendingList = Array.from(pendingCallbacks.values());
         pendingCallbacks.clear();
+        for (let i = 0; i < pendingList.length; i += 1) {
+          pendingList[i].reject(createAbortError('Plugin "' + pluginId + '" disposed'));
+        }
         handles.clear();
         notifyActivity();
         try {
@@ -1273,6 +1389,7 @@
     const opts = options || {};
     const customImporter = typeof opts.importer === 'function' ? opts.importer : null;
     const workerUrl = typeof opts.workerUrl === 'string' && opts.workerUrl.trim() ? opts.workerUrl.trim() : null;
+    const callbackTimeoutMs = resolveTimeoutMs(opts.callbackTimeoutMs, DEFAULT_CALLBACK_TIMEOUT_MS);
     const policyCheck = typeof opts.policyCheck === 'function'
       ? opts.policyCheck
       : function denyByDefault() { return false; };
@@ -1392,9 +1509,11 @@
       }
 
       let scope = null;
+      rec.lastError = null;
       try {
         scope = createPluginScope(id, hostApi, {
           permissions: grantedPermissions,
+          callbackTimeoutMs,
           onError(err) {
             rec.lastError = formatError(err);
           },
@@ -1430,6 +1549,7 @@
 
           let activeCallbacks = false;
           scope.connectPort(spawned.hostPort, {
+            callbackTimeoutMs,
             onActivityChange(busy) {
               activeCallbacks = Boolean(busy);
               if (initSettled) {
@@ -1452,13 +1572,26 @@
             }
           });
 
+          function handlePostInitFailure(err) {
+            if (!scope || scope.isDisposed()) return;
+            scope.dispose();
+            if (activeScopes.get(id) === scope) {
+              activeScopes.delete(id);
+            }
+            rec.status = 'error';
+            rec.lastError = formatError(err);
+            if (typeof hostApi.toast === 'function') {
+              try { hostApi.toast('[' + id + '] ' + rec.lastError, 'error'); } catch (_) {}
+            }
+          }
+
           const onWorkerError = function (ev) {
             const err = ev instanceof Error ? ev : new Error((ev && ev.message) || 'Plugin worker error');
             if (!initSettled) {
               initSettled = true;
               initReject(err);
             } else {
-              rec.lastError = formatError(err);
+              handlePostInitFailure(err);
             }
           };
 
@@ -1468,6 +1601,8 @@
               if (!initSettled) {
                 initSettled = true;
                 initReject(new Error('Plugin worker exited prematurely (code ' + code + ')'));
+              } else {
+                handlePostInitFailure(new Error('Plugin worker exited unexpectedly (code ' + code + ')'));
               }
             });
           } else if (typeof spawned.worker.addEventListener === 'function') {
@@ -1496,13 +1631,15 @@
           );
 
           await initPromise;
+          if (scope.isDisposed()) {
+            return Object.assign({}, rec);
+          }
           spawned.setIdle(!activeCallbacks);
         }
 
         activeScopes.set(id, scope);
         rec.status = 'active';
         rec.loadMs = Math.max(0, Math.round((now() - startedAt) * 1000) / 1000);
-        rec.lastError = null;
       } catch (err) {
         if (scope) scope.dispose();
         rec.status = 'error';
