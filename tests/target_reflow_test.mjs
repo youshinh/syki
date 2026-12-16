@@ -160,8 +160,8 @@ const modalsCss = readFileSync(path.join(repoRoot, 'frontend/css/modals.css'), '
 const cleanModals = stripComments(modalsCss);
 assert.match(
   cleanChrome,
-  /@media\s*\(max-width:\s*900px\)\s*\{[\s\S]*?#header-title\s*\{[^}]*min-width:\s*72px/s,
-  'chrome.css must reserve visible width for #header-title below 900px'
+  /@media\s*\(max-width:\s*900px\)\s*\{[\s\S]*?#header-title\s*\{[^}]*min-width:\s*140px/s,
+  'chrome.css must reserve at least 140px width for #header-title below 900px'
 );
 assert.match(
   cleanStyle,
@@ -237,5 +237,22 @@ for (const cls of ['.btn-recovery-primary', '.btn-recovery-secondary', '.btn-rec
     `panels.css ${cls} must declare display: inline-flex, center alignment, min-width: var(--target-min), and min-height: var(--target-min)`
   );
 }
+
+// 11. Compact split header inline-size container, 80px .pane-title budget, and split-mode floating panel offset
+assert.match(
+  cleanStyle,
+  /#workspace\.split-mode\s+#secondary-pane\s*\{[^}]*container-type:\s*inline-size/s,
+  'style.css must make #secondary-pane a CSS inline-size container in split mode'
+);
+assert.match(
+  cleanStyle,
+  /\.pane-title\s*\{[^}]*min-width:\s*80px/s,
+  'style.css must reserve at least 80px min-width on .pane-title'
+);
+assert.match(
+  cleanChrome,
+  /body\[data-view="side"\]\s+\.quick-pick-modal[\s\S]*?top:\s*calc\(var\(--ov-inset-top,\s*var\(--ov-top\)\)\s*\+\s*var\(--pane-band-h,\s*28px\)\s*\+\s*8px\)/s,
+  'chrome.css must offset floating panels below .pane-header in split mode'
+);
 
 console.log('PASS: shared target-size tokens, Safari 15.6 compatibility, and responsive overflow/reflow breakpoints verified.');

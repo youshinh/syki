@@ -883,6 +883,8 @@
   const btnSecondaryMode = document.getElementById('btn-secondary-mode');
   const btnSecondaryAgent = document.getElementById('btn-secondary-agent');
   const btnSecondaryPrint = document.getElementById('btn-secondary-print'); // printer button of the side preview (see startPrint)
+  const btnSecondaryOverflow = document.getElementById('btn-secondary-overflow');
+  const secondaryPaneOverflowMenu = document.getElementById('secondary-pane-overflow-menu');
   const btnSecondaryClose = document.getElementById('btn-secondary-close');
   const secondaryPreviewBadge = document.getElementById('secondary-preview-badge');
   const secondaryEditorPane = document.getElementById('secondary-editor-pane');
@@ -4846,6 +4848,7 @@
     secondaryPane.style.flex = `1 1 0`;
     if (VL && paneResizer && typeof paneResizer.setAttribute === 'function') paneResizer.setAttribute('aria-valuenow', String(VL.percentOf(splitRatio)));
     invalidateCharPixelMirrors();
+    if (typeof syncSecondaryPaneCompact === 'function') syncSecondaryPaneCompact();
   }
 
   // The divider is a separator the keyboard can move: F6 reaches it (the editors keep Tab for indenting; the round of chromeOverlay stops
@@ -18295,8 +18298,10 @@ OUTPUT FORMAT:
     const inSub = subEl && subEl.contains(e.target);
     const inHeaderOverflow = (headerOverflowMenu && headerOverflowMenu.contains(e.target))
       || (btnHeaderOverflow && btnHeaderOverflow.contains(e.target));
+    const inSecondaryOverflow = (secondaryPaneOverflowMenu && secondaryPaneOverflowMenu.contains(e.target))
+      || (btnSecondaryOverflow && btnSecondaryOverflow.contains(e.target));
     const inFmtSub = fmtSubEl && fmtSubEl.contains(e.target);
-    if (!inCtx && !inTabCtx && !inAgentTabCtx && !inStatCtx && !inSub && !inFmtSub && !inHeaderOverflow) {
+    if (!inCtx && !inTabCtx && !inAgentTabCtx && !inStatCtx && !inSub && !inFmtSub && !inHeaderOverflow && !inSecondaryOverflow) {
       hideAllContextMenus();
     }
   });
@@ -19290,6 +19295,179 @@ OUTPUT FORMAT:
   if (window.ChromeLayout && typeof window.ChromeLayout.onToolbarLayoutChange === 'function') {
     window.ChromeLayout.onToolbarLayoutChange(scheduleHeaderOverflowRecompute);
   }
+
+  // --- Compact Secondary Pane Header & Overflow Menu (ResizeObserver + MenuA11y) ---
+  const SECONDARY_PANE_COMPACT_WIDTH = 340;
+  const SECONDARY_PANE_OVERFLOW_IDS = [
+    'btn-secondary-sync',
+    'btn-secondary-print',
+    'btn-secondary-agent',
+    'btn-pty-loop-stop',
+    'btn-pty-link-to-left',
+    'btn-pty-done-next',
+    'btn-pty-sleep',
+    'btn-pty-relay',
+    'btn-pty-mermaid-preview',
+    'btn-pty-copy-to-left',
+    'btn-pty-summarize-to-left'
+  ];
+
+  function isSecondaryOverflowOpen() {
+    return !!secondaryPaneOverflowMenu && !secondaryPaneOverflowMenu.classList.contains('hidden');
+  }
+
+  function closeSecondaryOverflowMenu(refocus) {
+    if (!isSecondaryOverflowOpen()) return;
+    if (window.MenuA11y && typeof window.MenuA11y.closeAllMenus === 'function') {
+      window.MenuA11y.closeAllMenus({ restoreFocus: !!refocus });
+    } else {
+      secondaryPaneOverflowMenu.classList.add('hidden');
+      if (btnSecondaryOverflow) btnSecondaryOverflow.setAttribute('aria-expanded', 'false');
+      if (refocus && btnSecondaryOverflow && typeof btnSecondaryOverflow.focus === 'function') btnSecondaryOverflow.focus();
+    }
+  }
+
+  function isSecondaryOverflowSourceActive(srcBtn) {
+    if (!srcBtn || srcBtn.hidden) return false;
+    if (srcBtn.classList.contains('hidden') || srcBtn.classList.contains('layout-hidden')) return false;
+    if (srcBtn.style && srcBtn.style.display === 'none') return false;
+    if (srcBtn.id === 'btn-secondary-sync' && secondaryViewMode !== 'preview') return false;
+    return true;
+  }
+
+  function createSecondaryOverflowToolItem(srcBtn) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'menu-item overflow-menu-item';
+    const isToggle = srcBtn.hasAttribute('aria-pressed')
+      || srcBtn.id === 'btn-secondary-sync'
+      || srcBtn.id === 'btn-secondary-agent';
+    const isActive = srcBtn.classList.contains('active') || srcBtn.getAttribute('aria-pressed') === 'true';
+    item.setAttribute('role', isToggle ? 'menuitemcheckbox' : 'menuitem');
+    item.setAttribute('data-source-id', srcBtn.id);
+    if (isActive) item.classList.add('active');
+    if (isToggle) item.setAttribute('aria-checked', isActive ? 'true' : 'false');
+    if (srcBtn.disabled) item.disabled = true;
+
+    const svg = srcBtn.querySelector('svg');
+    if (svg) {
+      const iconClone = svg.cloneNode(true);
+      iconClone.classList.add('menu-icon');
+      iconClone.setAttribute('aria-hidden', 'true');
+      item.appendChild(iconClone);
+    }
+
+    const rawTitle = srcBtn.getAttribute('title') || srcBtn.getAttribute('aria-label') || srcBtn.id;
+    const cleanLabel = (window.ChromeLayout && typeof window.ChromeLayout.stripShortcut === 'function')
+      ? window.ChromeLayout.stripShortcut(rawTitle)
+      : rawTitle;
+    const labelSpan = document.createElement('span');
+    labelSpan.className = 'menu-label overflow-menu-label';
+    labelSpan.textContent = cleanLabel || srcBtn.id;
+    item.appendChild(labelSpan);
+
+    item.onclick = (e) => {
+      e.stopPropagation();
+      closeSecondaryOverflowMenu(false);
+      if (!srcBtn.disabled && typeof srcBtn.click === 'function') srcBtn.click();
+    };
+    return item;
+  }
+
+  function populateSecondaryOverflowMenu() {
+    if (!secondaryPaneOverflowMenu) return [];
+    secondaryPaneOverflowMenu.innerHTML = '';
+    const created = [];
+    for (let i = 0; i < SECONDARY_PANE_OVERFLOW_IDS.length; i++) {
+      const srcBtn = document.getElementById(SECONDARY_PANE_OVERFLOW_IDS[i]);
+      if (!isSecondaryOverflowSourceActive(srcBtn)) continue;
+      const item = createSecondaryOverflowToolItem(srcBtn);
+      secondaryPaneOverflowMenu.appendChild(item);
+      created.push(item);
+    }
+    return created;
+  }
+
+  function positionSecondaryOverflowMenu() {
+    if (!secondaryPaneOverflowMenu || !btnSecondaryOverflow) return;
+    const r = btnSecondaryOverflow.getBoundingClientRect();
+    const vw = window.innerWidth || document.documentElement.clientWidth || 320;
+    const pad = 8;
+    secondaryPaneOverflowMenu.style.top = `${Math.round(r.bottom + 4)}px`;
+    secondaryPaneOverflowMenu.style.left = 'auto';
+    secondaryPaneOverflowMenu.style.right = `${Math.max(pad, Math.round(vw - r.right))}px`;
+    secondaryPaneOverflowMenu.style.maxWidth = `${Math.max(160, vw - pad * 2)}px`;
+  }
+
+  function syncSecondaryPaneCompact(explicitWidth) {
+    if (!secondaryPane) return false;
+    const w = (typeof explicitWidth === 'number' && Number.isFinite(explicitWidth))
+      ? explicitWidth
+      : (secondaryPane.clientWidth || (typeof secondaryPane.getBoundingClientRect === 'function' ? secondaryPane.getBoundingClientRect().width : 0));
+    const isCompact = !!(isSplitMode && w > 0 && w <= SECONDARY_PANE_COMPACT_WIDTH);
+    secondaryPane.classList.toggle('pane-compact', isCompact);
+    if (!isCompact && isSecondaryOverflowOpen()) {
+      closeSecondaryOverflowMenu(false);
+    } else if (isCompact && isSecondaryOverflowOpen()) {
+      const items = populateSecondaryOverflowMenu();
+      if (!items.length) {
+        closeSecondaryOverflowMenu(false);
+      } else {
+        positionSecondaryOverflowMenu();
+        if (window.MenuA11y && typeof window.MenuA11y.syncMenu === 'function') {
+          window.MenuA11y.syncMenu(secondaryPaneOverflowMenu, document);
+        }
+      }
+    }
+    return isCompact;
+  }
+
+  function openSecondaryOverflowMenu() {
+    if (!btnSecondaryOverflow || !secondaryPaneOverflowMenu) return;
+    if (isSecondaryOverflowOpen()) {
+      closeSecondaryOverflowMenu(true);
+      return;
+    }
+    hideAllContextMenus({ clearOpener: false });
+    const items = populateSecondaryOverflowMenu();
+    if (!items.length) return;
+    positionSecondaryOverflowMenu();
+    if (window.MenuA11y && typeof window.MenuA11y.openMenu === 'function') {
+      window.MenuA11y.openMenu(secondaryPaneOverflowMenu, {
+        doc: document,
+        opener: btnSecondaryOverflow,
+        focus: true
+      });
+    } else {
+      secondaryPaneOverflowMenu.classList.remove('hidden');
+      btnSecondaryOverflow.setAttribute('aria-expanded', 'true');
+      items[0].focus();
+    }
+  }
+
+  if (btnSecondaryOverflow) {
+    btnSecondaryOverflow.onclick = (e) => {
+      e.stopPropagation();
+      openSecondaryOverflowMenu();
+    };
+    btnSecondaryOverflow.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!isSecondaryOverflowOpen()) openSecondaryOverflowMenu();
+      }
+    });
+  }
+
+  if (secondaryPane && typeof ResizeObserver === 'function') {
+    const secondaryPaneResizeObserver = new ResizeObserver((entries) => {
+      const entry = entries && entries[0];
+      const w = entry && entry.contentRect ? entry.contentRect.width : undefined;
+      syncSecondaryPaneCompact(w);
+    });
+    secondaryPaneResizeObserver.observe(secondaryPane);
+  }
+  window.addEventListener('resize', () => syncSecondaryPaneCompact(), { passive: true });
 
   function renderStatusOverflowMenu() {
     if (!statusOverflowMenu) return;
