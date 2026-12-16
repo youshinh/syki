@@ -179,6 +179,19 @@ steps:
       `${rootJob} must exempt refs/tags/v and workflow_dispatch from [skip ci] while preserving the [skip ci] guard`
     );
   }
+  const nodeChecksJobMatch = /^  node-checks:\r?\n([\s\S]*?)(?=\r?\n  [a-z0-9-]+:|(?![\s\S]))/m.exec(preWriteBlock);
+  assert.ok(nodeChecksJobMatch, 'ci.yml must define node-checks job');
+  const nodeChecksJobBlock = nodeChecksJobMatch[1];
+  assert.match(
+    nodeChecksJobBlock,
+    /run:\s*node evals\/checks\/bug_hunt_round3_converge\.mjs\b/,
+    'node-checks must run evals/checks/bug_hunt_round3_converge.mjs'
+  );
+  assert.match(
+    nodeChecksJobBlock,
+    /run:\s*python3 tools\/pii\/evaluate\.py\b/,
+    'node-checks must run tools/pii/evaluate.py'
+  );
   const smokeJobMatch = /^  smoke-tests:\r?\n([\s\S]*?)(?=\r?\n  [a-z0-9-]+:|$)/m.exec(preWriteBlock);
   assert.ok(smokeJobMatch, 'ci.yml must define smoke-tests job');
   const smokeJobBlock = smokeJobMatch[1];
