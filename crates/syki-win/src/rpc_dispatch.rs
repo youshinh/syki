@@ -830,13 +830,6 @@ impl CoreState {
         crate::assets::clear_asset_cache();
     }
 
-    /// Returns a [`crate::webview_host::DetachCallback`] bound to this `CoreState`
-    /// so `TIMER_DETACH_COMMIT` can invoke [`Self::evict_caches`].
-    pub fn cache_eviction_callback(self: &Arc<Self>) -> crate::webview_host::DetachCallback {
-        let state = Arc::clone(self);
-        Arc::new(move || state.evict_caches())
-    }
-
     fn evict_semantic_index(&self, index_dir: &Path) {
         let mut guard = self.semantic_index.lock().expect("semantic_index mutex");
         guard.remove(index_dir);
@@ -8011,7 +8004,7 @@ mod tests {
         assert!(state.print_preview_store().get_pdf().is_none());
         assert_eq!(crate::assets::asset_cache_len(), 0);
 
-        // 2. Re-populate all caches and verify cache_eviction_callback() (used by TIMER_DETACH_COMMIT)
+        // 2. Re-populate all caches and verify evict_caches() (used by TIMER_DETACH_COMMIT)
         //    evicts every cache and allows transparent lazy reload afterwards.
         let sr2 = state.dispatch(&req("searchScraps", json!(["Unified cache", 10])));
         assert!(sr2.ok);
@@ -8028,8 +8021,7 @@ mod tests {
             .set_pdf(b"%PDF-1.4\n/Type /Page\n%%EOF".to_vec());
         crate::assets::prewarm_boot_assets_sync();
 
-        let detach_cb = state.cache_eviction_callback();
-        detach_cb();
+        state.evict_caches();
 
         assert!(!syki_core::search::is_dir_cached_in_search_cache(
             &scrap_dir

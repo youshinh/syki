@@ -21,8 +21,7 @@ use sha2::Digest;
 use crate::llama_sidecar::{LlamaSidecar, SidecarConfig, CREATE_NO_WINDOW};
 use crate::llm::{is_cancelled, DecisionChoice, DecisionConfig, DecisionResult, LlmConfig};
 use crate::model_installer::{
-    self, InstallState, LlamaRuntimeStep, VerifiedFileStep, LLAMA_RUNTIME_FILE,
-    LLAMA_RUNTIME_SHA256, LLAMA_RUNTIME_SIZE, LLAMA_RUNTIME_URL,
+    self, InstallState, LlamaRuntimeStep, VerifiedFileStep, LLAMA_RUNTIME_FILE, LLAMA_RUNTIME_SIZE,
 };
 use crate::rpc_dispatch::EventSender;
 
@@ -36,8 +35,6 @@ pub const DECISION_MODEL_SHA256: &str =
 pub const DECISION_MODEL_SIZE: u64 = 171_840_224;
 
 pub const DECISION_RUNTIME_FILE: &str = LLAMA_RUNTIME_FILE;
-pub const DECISION_RUNTIME_URL: &str = LLAMA_RUNTIME_URL;
-pub const DECISION_RUNTIME_SHA256: &str = LLAMA_RUNTIME_SHA256;
 pub const DECISION_RUNTIME_SIZE: u64 = LLAMA_RUNTIME_SIZE;
 
 pub const DECISION_PRESET_BASE_URL: &str = "syki-decision://local";

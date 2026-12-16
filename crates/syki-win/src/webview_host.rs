@@ -1357,11 +1357,6 @@ fn build_preload_script_with_seed(
     format!("window.__sykiPreload = {payload};")
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
-fn build_preload_script(data_dir: &std::path::Path) -> String {
-    build_preload_script_with_seed(data_dir, None)
-}
-
 const WEB_RESOURCE_FILTER_PATTERNS: [&str; 4] = ["https://*", "http://*", "ws://*", "wss://*"];
 
 fn is_worker_csp_script(route: &str, mime: &str) -> bool {
@@ -1464,15 +1459,6 @@ pub(crate) fn parse_tray_resident_from_json(raw: &str) -> bool {
         .unwrap_or(true)
 }
 
-/// Returns `true` when closing the window should hide to the tray rather than exit (`general.trayResident`, default `true`).
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn is_tray_resident_enabled(data_dir: &std::path::Path) -> bool {
-    let Ok(raw) = std::fs::read_to_string(data_dir.join("config.json")) else {
-        return true;
-    };
-    parse_tray_resident_from_json(&raw)
-}
-
 struct StartupConfigSnapshot {
     raw_json: Option<String>,
     main_hk: String,
@@ -1529,17 +1515,6 @@ fn read_startup_config_snapshot(data_dir: &std::path::Path) -> StartupConfigSnap
         idle_detach_ms,
         tray_resident,
     }
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-fn read_startup_hotkeys_and_detach(data_dir: &std::path::Path) -> (String, String, u32, bool) {
-    let snap = read_startup_config_snapshot(data_dir);
-    (
-        snap.main_hk,
-        snap.qc_hk,
-        snap.idle_detach_ms,
-        snap.tray_resident,
-    )
 }
 
 fn set_webview_memory_low(wv: &ICoreWebView2, low: bool) {
@@ -3310,24 +3285,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create temp dir");
 
-        assert!(is_tray_resident_enabled(&dir));
+        assert!(read_startup_config_snapshot(&dir).tray_resident);
+        assert!(parse_tray_resident_from_json("invalid json"));
 
-        std::fs::write(dir.join("config.json"), r#"{"general":{"language":"ja"}}"#).unwrap();
-        assert!(is_tray_resident_enabled(&dir));
+        let lang_only = r#"{"general":{"language":"ja"}}"#;
+        std::fs::write(dir.join("config.json"), lang_only).unwrap();
+        assert!(read_startup_config_snapshot(&dir).tray_resident);
+        assert!(parse_tray_resident_from_json(lang_only));
 
-        std::fs::write(
-            dir.join("config.json"),
-            r#"{"general":{"trayResident":false}}"#,
-        )
-        .unwrap();
-        assert!(!is_tray_resident_enabled(&dir));
+        let tray_false = r#"{"general":{"trayResident":false}}"#;
+        std::fs::write(dir.join("config.json"), tray_false).unwrap();
+        assert!(!read_startup_config_snapshot(&dir).tray_resident);
+        assert!(!parse_tray_resident_from_json(tray_false));
 
-        std::fs::write(
-            dir.join("config.json"),
-            r#"{"general":{"trayResident":true}}"#,
-        )
-        .unwrap();
-        assert!(is_tray_resident_enabled(&dir));
+        let tray_true = r#"{"general":{"trayResident":true}}"#;
+        std::fs::write(dir.join("config.json"), tray_true).unwrap();
+        assert!(read_startup_config_snapshot(&dir).tray_resident);
+        assert!(parse_tray_resident_from_json(tray_true));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3500,7 +3474,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("create temp dir");
         std::fs::write(dir.join("user.css"), b"body {}").unwrap();
 
-        let script = build_preload_script(&dir);
+        let script = build_preload_script_with_seed(&dir, None);
         let json_str = script
             .strip_prefix("window.__sykiPreload = ")
             .and_then(|s| s.strip_suffix(';'))
@@ -3538,7 +3512,7 @@ mod tests {
             .save_delta_raw(&delta.to_string())
             .expect("save delta");
 
-        let script = build_preload_script(&dir);
+        let script = build_preload_script_with_seed(&dir, None);
         let json_str = script
             .strip_prefix("window.__sykiPreload = ")
             .and_then(|s| s.strip_suffix(';'))
@@ -4921,7 +4895,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("create temp dir");
 
         // Missing config defaults to true.
-        let (_, _, _, tray_default) = read_startup_hotkeys_and_detach(&dir);
+        let tray_default = read_startup_config_snapshot(&dir).tray_resident;
         assert!(tray_default);
 
         // Explicit false in config.json is loaded at startup.
@@ -4930,7 +4904,7 @@ mod tests {
             r#"{"general":{"trayResident":false}}"#,
         )
         .unwrap();
-        let (_, _, _, tray_false) = read_startup_hotkeys_and_detach(&dir);
+        let tray_false = read_startup_config_snapshot(&dir).tray_resident;
         assert!(!tray_false);
 
         let shared_tray = Arc::new(AtomicBool::new(tray_false));
@@ -5016,14 +4990,14 @@ mod tests {
         let prev_trace = std::env::var_os("SYKI_PERF_TRACE_FILE");
         std::env::set_var("SYKI_PERF_TRACE_FILE", &trace_file);
 
-        // Before: synchronous build_preload_script on the UI thread.
+        // Before: synchronous build_preload_script_with_seed on the UI thread.
         let wake_before_t0 = std::time::Instant::now();
-        let sync_script = build_preload_script(&dir);
+        let sync_script = build_preload_script_with_seed(&dir, None);
         let wake_before_ms = wake_before_t0.elapsed().as_secs_f64() * 1000.0;
         write_perf_trace_event("wake_before_sync_preload", wake_before_ms);
         assert!(sync_script.starts_with("window.__sykiPreload = "));
 
-        // After: offload build_preload_script to a worker thread and coordinate via PreloadCoordinator.
+        // After: offload build_preload_script_with_seed to a worker thread and coordinate via PreloadCoordinator.
         let coord = Arc::new(PreloadCoordinator::new());
         let (done_tx, done_rx) = mpsc::channel::<()>();
         let wake_after_t0 = std::time::Instant::now();
@@ -5032,7 +5006,7 @@ mod tests {
             let preload_dir = dir.clone();
             let preload_coord = Arc::clone(&coord);
             std::thread::spawn(move || {
-                let script = build_preload_script(&preload_dir);
+                let script = build_preload_script_with_seed(&preload_dir, None);
                 let _ = preload_coord.deliver(gen, script);
                 let _ = done_tx.send(());
             });
@@ -5086,7 +5060,7 @@ mod tests {
             )
             .expect("before sidecar started");
         let hide_before_t0 = std::time::Instant::now();
-        assert!(is_tray_resident_enabled(&dir));
+        assert!(read_startup_config_snapshot(&dir).tray_resident);
         sidecar_before.stop();
         let hide_before_ms = hide_before_t0.elapsed().as_secs_f64() * 1000.0;
         write_perf_trace_event("hide_before_sync_teardown", hide_before_ms);
