@@ -184,4 +184,50 @@ mod tests {
             "/__boot_deferred.css must remain bundled"
         );
     }
+
+    #[test]
+    fn app_png_is_compact_88x88_png() {
+        let asset = resolve_static_asset("/app.png").expect("/app.png must be bundled");
+        assert_eq!(asset.mime, "image/png");
+        let bytes = decode_asset_bytes(asset);
+        assert!(
+            bytes.len() < 10 * 1024,
+            "/app.png should be compact (< 10 KB), got {} bytes",
+            bytes.len()
+        );
+        assert!(
+            bytes.len() >= 24 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" && &bytes[12..16] == b"IHDR",
+            "/app.png must be a valid PNG with IHDR chunk"
+        );
+        let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        assert_eq!(
+            (width, height),
+            (88, 88),
+            "/app.png must be 88x88 (2x HiDPI)"
+        );
+    }
+
+    #[test]
+    fn standalone_js_assets_are_minified_and_vendor_bundles_preserved() {
+        let about = resolve_static_asset("/js/about_dialog.js")
+            .expect("/js/about_dialog.js must be bundled");
+        assert_eq!(about.mime, "application/javascript; charset=utf-8");
+        let about_src = decode_asset(about);
+        assert!(about_src.contains("about-hero"));
+        assert!(
+            !about_src.lines().any(|line| line.starts_with("//")),
+            "standalone JS assets should have comment lines stripped by minify_js_safe"
+        );
+
+        let katex = resolve_static_asset("/vendor/katex.min.js")
+            .expect("/vendor/katex.min.js must be bundled");
+        assert_eq!(katex.mime, "application/javascript; charset=utf-8");
+        assert!(!decode_asset(katex).is_empty());
+
+        let xterm = resolve_static_asset("/vendor/xterm/xterm.js")
+            .expect("/vendor/xterm/xterm.js must be bundled");
+        assert_eq!(xterm.mime, "application/javascript; charset=utf-8");
+        assert!(!decode_asset(xterm).is_empty());
+    }
 }
