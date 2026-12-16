@@ -14516,11 +14516,12 @@ OUTPUT FORMAT:
     });
 
     const defaultStyle = (config.general && config.general.diagramStyle) || 'material';
+    const activeLang = (config.general && config.general.language) || 'en';
     const imageGenPrompt = (isMarkdownSource && typeof infoPromptMod.buildMarkdownInfographicPrompt === 'function')
       ? infoPromptMod.buildMarkdownInfographicPrompt(sourceText, { title: curTab.title || '', aspect: (config.image && config.image.aspectRatio) || '16:9' })
       : (typeof infoPromptMod.buildImagePrompt === 'function'
-        ? infoPromptMod.buildImagePrompt(sourceText, curTab.content, undefined, defaultStyle).prompt
-        : infoPromptMod.buildInfographicImagePrompt(sourceText, curTab.content, undefined, defaultStyle));
+        ? infoPromptMod.buildImagePrompt(sourceText, curTab.content, undefined, defaultStyle, activeLang).prompt
+        : infoPromptMod.buildInfographicImagePrompt(sourceText, curTab.content, undefined, defaultStyle, activeLang));
     let imageModel = (config.image && config.image.model) ? config.image.model.trim() : '';
     if (!imageModel) {
       imageModel = 'gemini-3.1-flash-lite-image';
@@ -14601,8 +14602,11 @@ OUTPUT FORMAT:
     });
 
     const defaultStyle = (config.general && config.general.diagramStyle) || 'material';
-    const basePrompt = infoPromptMod.buildInfographicImagePrompt(mermaidCode, curTab.content, undefined, defaultStyle);
-    const promptPayload = `以下のMermaid図の構造と意味を理解し、GeminiやMidjourney等でMaterial Design 3（Action Blue, フラット単色, 白カード28px角丸, ドロップシャドウ・グラデーション禁止, Noto Sans JP）に完全準拠した美麗なインフォグラフィック図解を生成するための「英語プロンプト」を出力してください。\n\n【推奨ベースプロンプト】:\n${basePrompt}\n\n【Mermaid図】:\n${mermaidCode}\n\n回答はプロンプト（英語）のみを引用形式で出力してください。`;
+    const activeLang = (config.general && config.general.language) || 'en';
+    const basePrompt = infoPromptMod.buildInfographicImagePrompt(mermaidCode, curTab.content, undefined, defaultStyle, activeLang);
+    const promptPayload = activeLang === 'ja'
+      ? `以下のMermaid図の構造と意味を理解し、選択されたスタイル（${defaultStyle}）および推奨ベースプロンプトの設計方針・制約に忠実な美麗なインフォグラフィック図解を生成するための「英語プロンプト」を出力してください。\n\n【推奨ベースプロンプト】:\n${basePrompt}\n\n【Mermaid図】:\n${mermaidCode}\n\n回答はプロンプト（英語）のみを引用形式で出力してください。`
+      : `Understand the structure and meaning of the Mermaid diagram below, and output an English image-generation prompt for a clean infographic diagram that strictly follows the selected "${defaultStyle}" style and the layout and negative constraints in the recommended base prompt.\n\n[Recommended Base Prompt]:\n${basePrompt}\n\n[Mermaid Diagram]:\n${mermaidCode}\n\nRespond with only the English prompt formatted as a blockquote.`;
 
     if (window.backend && window.backend.queryLLMAsync) {
       resolveRoutedTextModelAsync({
