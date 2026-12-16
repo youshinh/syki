@@ -13,7 +13,7 @@
    header and footer stay. */
 .help-menu {
   position: fixed;
-  z-index: calc(var(--z-popover) - 500);
+  z-index: var(--z-popover);
   box-sizing: border-box;
   width: 264px;
   max-width: calc(100vw - 16px);

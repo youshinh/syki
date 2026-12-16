@@ -8416,7 +8416,7 @@
     const overlay = document.createElement('div');
     overlay.id = 'ai-activity-log-modal';
     overlay.className = 'modal-backdrop';
-    overlay.style.zIndex = '10020';
+    overlay.style.zIndex = 'var(--z-modal)';
     const box = document.createElement('div');
     box.className = 'modal-card';
     box.style.maxWidth = '680px';
