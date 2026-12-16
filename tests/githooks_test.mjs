@@ -41,6 +41,26 @@ const GITATTRIBUTES_PATH = path.join(REPO_ROOT, '.gitattributes');
     /^node tools\/run_js_tests\.mjs$/m,
     '.githooks/pre-commit must invoke node tools/run_js_tests.mjs directly'
   );
+  assert.match(
+    script,
+    /^node evals\/checks\/plugin_scenarios_random20_test\.mjs$/m,
+    '.githooks/pre-commit must invoke node evals/checks/plugin_scenarios_random20_test.mjs directly'
+  );
+  assert.match(
+    script,
+    /git diff --cached --name-only --diff-filter=ACMR -- '\*\.rs'/,
+    '.githooks/pre-commit must check staged Rust files with git diff --cached'
+  );
+  assert.match(
+    script,
+    /command -v cargo/,
+    '.githooks/pre-commit must check that cargo is on PATH when Rust files are staged'
+  );
+  assert.match(
+    script,
+    /^\s*cargo fmt --all -- --check$/m,
+    '.githooks/pre-commit must invoke cargo fmt --all -- --check directly'
+  );
 
   // Must not mask exit codes or disable strict mode.
   assert.doesNotMatch(script, /\|\|\s*(?:true|:|exit\s+0)\b/, '.githooks/pre-commit must not mask exit codes');
@@ -106,6 +126,114 @@ if (process.platform !== 'win32') {
     assert.match(runRes.stderr, /node/i, 'pre-commit error message must mention node');
   } finally {
     fs.rmSync(tmpBin, { recursive: true, force: true });
+  }
+}
+
+// 6. On POSIX, verify staged .rs handling (missing/failing/passing cargo) and JS-only commits without cargo.
+if (process.platform !== 'win32') {
+  const runPreCommitWithStubs = ({ stagedRs = '', cargoExitCode = null }) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'syki-hooks-cargo-'));
+    const tmpBin = path.join(tmpDir, 'bin');
+    const logFile = path.join(tmpDir, 'calls.log');
+    fs.mkdirSync(tmpBin, { recursive: true });
+    try {
+      const stubGit = path.join(tmpBin, 'git');
+      fs.writeFileSync(
+        stubGit,
+        [
+          '#!/bin/sh',
+          'case "$1" in',
+          `  rev-parse) printf '%s\\n' '${REPO_ROOT}' ;;`,
+          `  diff) ${stagedRs ? `printf '%s\\n' '${stagedRs}'` : ':'} ;;`,
+          '  *) exit 1 ;;',
+          'esac',
+          '',
+        ].join('\n'),
+        { mode: 0o755 }
+      );
+
+      const stubNode = path.join(tmpBin, 'node');
+      fs.writeFileSync(
+        stubNode,
+        `#!/bin/sh\nprintf 'node %s\\n' "$*" >> '${logFile}'\nexit 0\n`,
+        { mode: 0o755 }
+      );
+
+      if (cargoExitCode !== null) {
+        const stubCargo = path.join(tmpBin, 'cargo');
+        fs.writeFileSync(
+          stubCargo,
+          [
+            '#!/bin/sh',
+            `printf 'cargo %s\\n' "$*" >> '${logFile}'`,
+            cargoExitCode === 0
+              ? 'exit 0'
+              : `printf 'Diff in %s\\n' '${stagedRs || 'src/lib.rs'}' >&2\nexit ${cargoExitCode}`,
+            '',
+          ].join('\n'),
+          { mode: 0o755 }
+        );
+      }
+
+      const runRes = spawnSync('/bin/sh', [PRE_COMMIT_PATH], {
+        cwd: REPO_ROOT,
+        env: { PATH: tmpBin },
+        encoding: 'utf8',
+      });
+      const calls = fs.existsSync(logFile)
+        ? fs.readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean)
+        : [];
+      return { runRes, calls };
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  };
+
+  const expectedNodeCalls = [
+    'node evals/checks/static_contract.mjs',
+    'node tools/run_js_tests.mjs',
+    'node evals/checks/plugin_scenarios_random20_test.mjs',
+  ];
+
+  // 6a. Staged .rs commit with missing cargo must fail closed with a clear message.
+  {
+    const { runRes, calls } = runPreCommitWithStubs({
+      stagedRs: 'crates/syki-core/src/lib.rs',
+      cargoExitCode: null,
+    });
+    assert.notEqual(runRes.status, 0, 'pre-commit must exit non-zero when .rs files are staged and cargo is missing');
+    assert.match(runRes.stderr, /cargo/i, 'pre-commit error message must mention cargo');
+    assert.deepEqual(calls, expectedNodeCalls);
+  }
+
+  // 6b. Staged .rs commit with failing cargo fmt must abort the commit.
+  {
+    const { runRes, calls } = runPreCommitWithStubs({
+      stagedRs: 'crates/syki-core/src/lib.rs',
+      cargoExitCode: 1,
+    });
+    assert.notEqual(runRes.status, 0, 'pre-commit must exit non-zero when cargo fmt check fails');
+    assert.deepEqual(calls, [...expectedNodeCalls, 'cargo fmt --all -- --check']);
+  }
+
+  // 6c. Staged .rs commit with passing cargo fmt must succeed.
+  {
+    const { runRes, calls } = runPreCommitWithStubs({
+      stagedRs: 'crates/syki-core/src/lib.rs',
+      cargoExitCode: 0,
+    });
+    assert.equal(runRes.status, 0, `pre-commit must succeed when cargo fmt passes: ${runRes.stderr}`);
+    assert.deepEqual(calls, [...expectedNodeCalls, 'cargo fmt --all -- --check']);
+  }
+
+  // 6d. JS-only commit (no staged .rs files) without cargo must succeed.
+  {
+    const { runRes, calls } = runPreCommitWithStubs({
+      stagedRs: '',
+      cargoExitCode: null,
+    });
+    assert.equal(runRes.status, 0, `pre-commit must succeed for JS-only commits without cargo: ${runRes.stderr}`);
+    assert.deepEqual(calls, expectedNodeCalls);
   }
 }
 

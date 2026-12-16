@@ -18,15 +18,15 @@ Git はセキュリティ上クローン時にフックを自動有効化しな�
 node tools/install_hooks.mjs
 ```
 
-有効化後は `git commit` ごとに `.githooks/pre-commit` が `node evals/checks/static_contract.mjs` と `node tools/run_js_tests.mjs` を自動実行し、いずれかが失敗するとコミットを中止する（Windows 専用・低速な Rust ビルドやベンチマークは含まない）。`git commit --no-verify` 等でフックをバイパスする行為は「1. 絶対禁止事項（ゲート改変の禁止）」に違反するため禁止する。
+有効化後は `git commit` ごとに `.githooks/pre-commit` が `node evals/checks/static_contract.mjs`、`node tools/run_js_tests.mjs`、`node evals/checks/plugin_scenarios_random20_test.mjs`、および `.rs` ファイルがステージされている場合は `cargo fmt --all -- --check` を自動実行し、いずれかが失敗するとコミットを中止する（Windows 専用・低速な Rust ビルドやベンチマークは含まない）。`git commit --no-verify` 等でフックをバイパスする行為は「1. 絶対禁止事項（ゲート改変の禁止）」に違反するため禁止する。
 
 ```powershell
-# 1. 静的契約 & JS ユニットテスト（pre-commit フックでも自動実行）& プラグイン基本シナリオ (20件)
+# 1. 静的契約 & JS ユニットテスト & プラグイン基本シナリオ (20件)（pre-commit フックでも自動実行）
 node evals/checks/static_contract.mjs
 node tools/run_js_tests.mjs
 node evals/checks/plugin_scenarios_random20_test.mjs
 
-# 2. Rust フォーマット・Clippy・テスト & リリースビルド
+# 2. Rust フォーマット（.rs ステージ時は pre-commit フックでも自動実行）・Clippy・テスト & リリースビルド
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
