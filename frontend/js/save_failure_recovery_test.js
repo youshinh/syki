@@ -481,11 +481,12 @@ test('renderAutosaveStatus displays paused conflict label and class, with saveFa
 test('askToSaveBeforeClosing routes conflicted dirty tab directly to saveTab without chaining confirmSaveDialog', async () => {
   let confirmSaveCalls = 0;
   let saveCalls = 0;
+  let lastSaveOpts = null;
   let saveResult = true;
   const tab = { id: 1, title: 'c.md', path: 'C:\\notes\\c.md', isDirty: true, diskConflict: true };
   const ctx = {
     confirmSaveDialog: async () => { confirmSaveCalls++; return 'save'; },
-    saveTab: async () => { saveCalls++; return saveResult; },
+    saveTab: async (_t, _as, opts) => { saveCalls++; lastSaveOpts = opts; return saveResult; },
     getTab: (id) => (id === 1 ? tab : null),
     armAutoSave: () => {}
   };
@@ -495,11 +496,17 @@ test('askToSaveBeforeClosing routes conflicted dirty tab directly to saveTab wit
   assert.equal(await askToSaveBeforeClosing(tab), 'saved');
   assert.equal(confirmSaveCalls, 0, 'must not open confirmSaveDialog for conflicted tab');
   assert.equal(saveCalls, 1);
+  assert.equal(lastSaveOpts && lastSaveOpts.closing, true);
+
+  saveResult = 'discard';
+  assert.equal(await askToSaveBeforeClosing(tab), 'discard');
+  assert.equal(confirmSaveCalls, 0);
+  assert.equal(saveCalls, 2);
 
   saveResult = false;
   assert.equal(await askToSaveBeforeClosing(tab), 'cancel');
   assert.equal(confirmSaveCalls, 0);
-  assert.equal(saveCalls, 2);
+  assert.equal(saveCalls, 3);
 });
 
 test('Save As encoding_lossy recovery with save_utf8 preserves Save As mode, leaves original path untouched, and refreshes #stat-encoding', async () => {

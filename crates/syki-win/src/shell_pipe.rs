@@ -504,17 +504,6 @@ impl ShellPipeManager {
         });
     }
 
-    /// Runs an already policy-approved [`ParsedCommand`] asynchronously and emits `cli:result`.
-    pub fn run_parsed_async(
-        &self,
-        req_id: String,
-        parsed: ParsedCommand,
-        input: String,
-        sender: Option<EventSender>,
-    ) {
-        self.run_parsed_async_with_guard(req_id, parsed, input, sender, None);
-    }
-
     /// Runs an already policy-approved [`ParsedCommand`] asynchronously with an optional RAII
     /// [`crate::host_lifecycle::TaskGuardToken`] and emits `cli:result`.
     pub fn run_parsed_async_with_guard(
@@ -626,13 +615,14 @@ mod tests {
         let mgr = ShellPipeManager::new();
         let (tx, rx) = std::sync::mpsc::channel::<RpcEvent>();
         let parsed = parse_cli_command("echo ok").expect("parse cli command");
-        mgr.run_parsed_async(
+        mgr.run_parsed_async_with_guard(
             "cli-1".to_string(),
             parsed,
             String::new(),
             Some(Arc::new(move |ev| {
                 let _ = tx.send(ev);
             })),
+            None,
         );
         let ev = rx.recv_timeout(Duration::from_secs(3)).expect("cli:result");
         assert_eq!(ev.topic, "cli:result");
@@ -732,13 +722,14 @@ mod tests {
         let mgr = ShellPipeManager::new();
         let (tx, rx) = std::sync::mpsc::channel::<RpcEvent>();
         let parsed = parse_cli_command("echo parsed-ok").expect("parse echo");
-        mgr.run_parsed_async(
+        mgr.run_parsed_async_with_guard(
             "cli-parsed-1".to_string(),
             parsed,
             String::new(),
             Some(Arc::new(move |ev| {
                 let _ = tx.send(ev);
             })),
+            None,
         );
         let ev = rx.recv_timeout(Duration::from_secs(3)).expect("cli:result");
         assert_eq!(ev.topic, "cli:result");
