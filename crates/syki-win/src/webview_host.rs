@@ -38,7 +38,9 @@ use windows::Win32::System::Com::{CoInitializeEx, IStream, COINIT_APARTMENTTHREA
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwareness, PROCESS_PER_MONITOR_DPI_AWARE};
-use windows::Win32::UI::Input::KeyboardAndMouse::SetActiveWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, SetActiveWindow, VK_CONTROL, VK_MENU, VK_SHIFT,
+};
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, BringWindowToTop, CreateWindowExW, DefWindowProcW, DestroyWindow,
@@ -47,8 +49,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
     SetWindowPos, ShowWindow, TranslateMessage, ASFW_ANY, CW_USEDEFAULT, GWLP_USERDATA,
     HWND_NOTOPMOST, HWND_TOPMOST, MSG, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE,
-    SW_RESTORE, SW_SHOW, WM_APP, WM_CLOSE, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
-    WM_RBUTTONUP, WM_SETFOCUS, WM_SIZE, WM_TIMER, WNDCLASSW, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
+    SW_RESTORE, SW_SHOW, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_HOTKEY, WM_KEYDOWN,
+    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WM_SETFOCUS, WM_SIZE, WM_TIMER, WNDCLASSW,
+    WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
 };
 
 use crate::assets_store::ResourceResponse;
@@ -963,7 +966,86 @@ struct WindowState {
     nav_ready: Arc<AtomicBool>,
     frontend_ready: Arc<AtomicBool>,
     event_sender: Rc<RefCell<Option<EventSender>>>,
+    early_input: RefCell<EarlyStartupInput>,
     startup_t0: std::time::Instant,
+}
+
+#[derive(Default)]
+struct EarlyStartupInput {
+    chars: String,
+    high_surrogate: Option<u16>,
+    pending_voice: bool,
+    pending_new_tab: bool,
+}
+
+impl EarlyStartupInput {
+    fn push_utf16_unit(&mut self, unit: u16) {
+        if let Some(hi) = self.high_surrogate.take() {
+            if (0xDC00..=0xDFFF).contains(&unit) {
+                let code = 0x10000 + (((hi as u32 - 0xD800) << 10) | (unit as u32 - 0xDC00));
+                if let Some(ch) = char::from_u32(code) {
+                    self.chars.push(ch);
+                }
+                return;
+            }
+        }
+        if (0xD800..=0xDBFF).contains(&unit) {
+            self.high_surrogate = Some(unit);
+            return;
+        }
+        let Some(ch) = char::from_u32(unit as u32) else {
+            return;
+        };
+        match ch {
+            '\r' => self.chars.push('\n'),
+            '\x08' => {
+                self.chars.pop();
+            }
+            '\t' => self.chars.push('\t'),
+            _ if !ch.is_control() => self.chars.push(ch),
+            _ => {}
+        }
+    }
+
+    fn take_payload_json(&mut self) -> Option<String> {
+        self.high_surrogate = None;
+        if self.chars.is_empty() && !self.pending_voice && !self.pending_new_tab {
+            return None;
+        }
+        let chars = std::mem::take(&mut self.chars);
+        let voice = std::mem::replace(&mut self.pending_voice, false);
+        let new_tab = std::mem::replace(&mut self.pending_new_tab, false);
+        Some(
+            serde_json::json!({
+                "topic": "startup:early_input",
+                "payload": {
+                    "chars": chars,
+                    "voice": voice,
+                    "newTab": new_tab,
+                }
+            })
+            .to_string(),
+        )
+    }
+}
+
+unsafe fn flush_early_startup_and_reveal(hwnd: HWND) {
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WindowState;
+    if ptr.is_null() {
+        return;
+    }
+    let st = &*ptr;
+    if let Some(ref ctrl) = *st.controller.borrow() {
+        let _ = ctrl.SetIsVisible(true);
+        if IsWindowVisible(hwnd).as_bool() {
+            let _ = ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        }
+    }
+    if let Some(ev_json) = st.early_input.borrow_mut().take_payload_json() {
+        enqueue_event_and_schedule(&st.event_queue, &st.event_pump_scheduled, ev_json, || {
+            let _ = PostMessageW(Some(hwnd), WM_APP_PUSH_EVENT, WPARAM(0), LPARAM(0));
+        });
+    }
 }
 
 const DEFAULT_BROWSER_ARGS: &str =
@@ -1009,7 +1091,7 @@ fn load_perf_params_value() -> Option<serde_json::Value> {
     None
 }
 
-fn write_perf_trace_event(phase: &str, elapsed_ms: f64) {
+pub fn write_perf_trace_event(phase: &str, elapsed_ms: f64) {
     let Ok(trace_path) = std::env::var("SYKI_PERF_TRACE_FILE") else {
         return;
     };
@@ -1332,6 +1414,7 @@ fn hide_and_suspend_window(hwnd: HWND, state: Option<&WindowState>) {
     let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
     crate::ghost::stop_ghost_server_async();
     crate::decision::stop_decision_server_async();
+    crate::lite_sidecar::stop_lite_server_async();
     if let Some(state) = state {
         state.preload.set_visible(false);
         state.canvas.borrow_mut().suspend();
@@ -1373,6 +1456,10 @@ fn apply_preload_and_navigate(
             }
         }
     }
+    write_perf_trace_event(
+        "navigation_started",
+        state.startup_t0.elapsed().as_secs_f64() * 1000.0,
+    );
     reschedule_pump_if_nonempty(&state.event_queue, &state.event_pump_scheduled, || unsafe {
         let _ = PostMessageW(Some(hwnd), WM_APP_PUSH_EVENT, WPARAM(0), LPARAM(0));
     });
@@ -1442,6 +1529,10 @@ fn attach_webview_controller(
         }
     };
 
+    write_perf_trace_event(
+        "controller_create_started",
+        state.startup_t0.elapsed().as_secs_f64() * 1000.0,
+    );
     let controller = {
         let (tx, rx) = mpsc::channel();
         let env_ref = environment.clone();
@@ -1459,6 +1550,10 @@ fn attach_webview_controller(
         )?;
         rx.recv().map_err(|_| webview2_com::Error::SendError)??
     };
+    write_perf_trace_event(
+        "controller_created",
+        state.startup_t0.elapsed().as_secs_f64() * 1000.0,
+    );
 
     unsafe {
         if let Ok(ctrl2) = windows::core::Interface::cast::<ICoreWebView2Controller2>(&controller) {
@@ -1742,6 +1837,9 @@ fn attach_webview_controller(
                             if raw_json.contains(phase) {
                                 if phase == "app_ready" {
                                     frontend_ready_for_msg.store(true, Ordering::Release);
+                                    flush_early_startup_and_reveal(HWND(
+                                        hwnd_raw_for_msg as *mut _,
+                                    ));
                                     reschedule_pump_if_nonempty(
                                         &event_queue_for_msg,
                                         &event_pump_for_msg,
@@ -1765,6 +1863,11 @@ fn attach_webview_controller(
                     }
                     if raw_json.contains("\"uiReady\"") {
                         frontend_ready_for_msg.store(true, Ordering::Release);
+                        flush_early_startup_and_reveal(HWND(hwnd_raw_for_msg as *mut _));
+                        write_perf_trace_event(
+                            "frontend_ui_ready",
+                            startup_t0_for_msg.elapsed().as_secs_f64() * 1000.0,
+                        );
                         reschedule_pump_if_nonempty(
                             &event_queue_for_msg,
                             &event_pump_for_msg,
@@ -1837,11 +1940,49 @@ extern "system" fn host_wnd_proc(
             let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
             if !ptr.is_null() {
                 let state = unsafe { &*ptr };
-                if let Some(ctrl) = state.controller.borrow().as_ref() {
-                    let _ = unsafe { ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
+                if state.frontend_ready.load(Ordering::Acquire) {
+                    if let Some(ctrl) = state.controller.borrow().as_ref() {
+                        let _ =
+                            unsafe { ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
+                    }
                 }
             }
             LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
+            if !ptr.is_null() {
+                let state = unsafe { &*ptr };
+                if !state.frontend_ready.load(Ordering::Acquire) {
+                    let vk = w_param.0 as u32;
+                    let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+                    let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                    let alt = unsafe { GetKeyState(VK_MENU.0 as i32) } < 0;
+                    if ctrl && shift && !alt && vk == b'R' as u32 {
+                        state.early_input.borrow_mut().pending_voice = true;
+                        return LRESULT(0);
+                    }
+                    if ctrl && !shift && !alt && vk == b'N' as u32 {
+                        state.early_input.borrow_mut().pending_new_tab = true;
+                        return LRESULT(0);
+                    }
+                }
+            }
+            unsafe { DefWindowProcW(hwnd, msg, w_param, l_param) }
+        }
+        WM_CHAR => {
+            let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
+            if !ptr.is_null() {
+                let state = unsafe { &*ptr };
+                if !state.frontend_ready.load(Ordering::Acquire) {
+                    state
+                        .early_input
+                        .borrow_mut()
+                        .push_utf16_unit((w_param.0 & 0xFFFF) as u16);
+                    return LRESULT(0);
+                }
+            }
+            unsafe { DefWindowProcW(hwnd, msg, w_param, l_param) }
         }
         WM_SIZE => {
             let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
@@ -2330,6 +2471,9 @@ extern "system" fn host_wnd_proc(
                     let _ = Box::from_raw(ptr);
                 }
             }
+            crate::ghost::stop_ghost_server();
+            crate::decision::stop_decision_server();
+            crate::lite_sidecar::stop_lite_server();
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
         }
@@ -2465,6 +2609,7 @@ pub fn run_webview_host_with_handle(
         nav_ready: Arc::clone(&nav_ready),
         frontend_ready: Arc::clone(&frontend_ready),
         event_sender: Rc::clone(&event_sender_slot),
+        early_input: RefCell::new(EarlyStartupInput::default()),
         startup_t0,
     });
     let state_ptr = Box::into_raw(boxed_state);
@@ -2486,12 +2631,22 @@ pub fn run_webview_host_with_handle(
     let browser_args_for_env = browser_args;
     let preload_rx = {
         let preload_dir = unsafe { &*state_ptr }.data_dir.clone();
+        let preload_t0 = startup_t0;
         let (ptx, prx) = mpsc::channel();
         std::thread::spawn(move || {
-            let _ = ptx.send(build_preload_script(&preload_dir));
+            let script = build_preload_script(&preload_dir);
+            write_perf_trace_event(
+                "preload_build_done",
+                preload_t0.elapsed().as_secs_f64() * 1000.0,
+            );
+            let _ = ptx.send(script);
         });
         prx
     };
+    write_perf_trace_event(
+        "environment_create_started",
+        startup_t0.elapsed().as_secs_f64() * 1000.0,
+    );
     let environment = {
         let (tx, rx) = mpsc::channel();
         let user_data_for_env = user_data_str;
@@ -2521,8 +2676,13 @@ pub fn run_webview_host_with_handle(
 
     *env_slot.borrow_mut() = Some(environment.clone());
     let state_ref = unsafe { &*state_ptr };
+    let preload_wait_t0 = std::time::Instant::now();
     let prebuilt_preload = preload_rx.recv().ok();
-    attach_webview_controller(hwnd, &environment, state_ref, true, prebuilt_preload)?;
+    write_perf_trace_event(
+        "preload_join_wait_ms",
+        preload_wait_t0.elapsed().as_secs_f64() * 1000.0,
+    );
+    attach_webview_controller(hwnd, &environment, state_ref, false, prebuilt_preload)?;
     write_perf_trace_event(
         "controller_ready",
         startup_t0.elapsed().as_secs_f64() * 1000.0,
@@ -4433,5 +4593,30 @@ mod tests {
         );
         assert_eq!(c_idle, DetachCommitDecision::Committed);
         assert_eq!(*events.borrow(), vec!["commit"]);
+    }
+
+    #[test]
+    fn early_startup_input_buffers_text_surrogates_backspace_and_shortcuts() {
+        let mut buf = EarlyStartupInput::default();
+        assert!(buf.take_payload_json().is_none());
+
+        for unit in "ab".encode_utf16() {
+            buf.push_utf16_unit(unit);
+        }
+        buf.push_utf16_unit(0x0008); // Backspace deletes 'b'
+        buf.push_utf16_unit(b'\r' as u16); // CR becomes '\n'
+        for unit in "あ😀".encode_utf16() {
+            buf.push_utf16_unit(unit);
+        }
+        buf.pending_voice = true;
+        buf.pending_new_tab = true;
+
+        let raw = buf.take_payload_json().expect("payload should exist");
+        let parsed: serde_json::Value = serde_json::from_str(&raw).expect("valid json");
+        assert_eq!(parsed["topic"], "startup:early_input");
+        assert_eq!(parsed["payload"]["chars"], "a\nあ😀");
+        assert_eq!(parsed["payload"]["voice"], true);
+        assert_eq!(parsed["payload"]["newTab"], true);
+        assert!(buf.take_payload_json().is_none());
     }
 }

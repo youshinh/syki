@@ -9,8 +9,12 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+/// Default maximum time to wait for active [`SidecarLease`] holders to finish
+/// before terminating a running child on a `model_path` switch.
+const DEFAULT_LEASE_DRAIN_TIMEOUT: Duration = Duration::from_secs(65);
 
 /// Win32 process creation flag: suppress console window creation.
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -43,12 +47,113 @@ struct SidecarState {
     last_used: Instant,
     model_path: Option<PathBuf>,
     generation: u64,
+    in_flight: usize,
+    lease_epoch: u64,
+}
+
+struct SidecarShared {
+    state: Mutex<SidecarState>,
+    in_flight_cv: Condvar,
+}
+
+/// RAII lease guarding an active request against mid-inference model switches and idle reaping.
+///
+/// While at least one [`SidecarLease`] is alive for the current sidecar instance, model switches
+/// wait for `in_flight` to drain to zero (up to a bounded timeout) and the idle watcher skips
+/// reclamation. Explicit `stop()` / `stop_async()` calls still terminate immediately.
+pub struct SidecarLease {
+    shared: Arc<SidecarShared>,
+    url: String,
+    epoch: u64,
+}
+
+impl SidecarLease {
+    /// Returns the loopback endpoint URL for this leased sidecar.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+}
+
+impl std::fmt::Debug for SidecarLease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SidecarLease")
+            .field("url", &self.url)
+            .field("epoch", &self.epoch)
+            .finish()
+    }
+}
+
+impl Drop for SidecarLease {
+    fn drop(&mut self) {
+        let mut st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.lease_epoch == self.epoch && st.in_flight > 0 {
+            st.in_flight -= 1;
+            st.last_used = Instant::now();
+            if st.in_flight == 0 {
+                self.shared.in_flight_cv.notify_all();
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn sidecar_job_handle() -> Result<windows::Win32::Foundation::HANDLE, String> {
+    static JOB: OnceLock<Result<isize, String>> = OnceLock::new();
+    let raw = JOB
+        .get_or_init(|| {
+            use windows::Win32::Foundation::CloseHandle;
+            use windows::Win32::System::JobObjects::{
+                CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            };
+
+            unsafe {
+                let job = CreateJobObjectW(None, None)
+                    .map_err(|e| format!("CreateJobObjectW failed: {e}"))?;
+                let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                if let Err(e) = SetInformationJobObject(
+                    job,
+                    JobObjectExtendedLimitInformation,
+                    (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                ) {
+                    let _ = CloseHandle(job);
+                    return Err(format!("SetInformationJobObject failed: {e}"));
+                }
+                Ok(job.0 as isize)
+            }
+        })
+        .as_ref()
+        .map_err(Clone::clone)?;
+    Ok(windows::Win32::Foundation::HANDLE(
+        *raw as *mut std::ffi::c_void,
+    ))
+}
+
+#[cfg(windows)]
+fn assign_child_to_job(child: &Child) -> Result<(), String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::JobObjects::AssignProcessToJobObject;
+
+    let job = sidecar_job_handle()?;
+    let proc_handle = HANDLE(child.as_raw_handle());
+    unsafe {
+        AssignProcessToJobObject(job, proc_handle)
+            .map_err(|e| format!("AssignProcessToJobObject failed: {e}"))
+    }
+}
+
+#[cfg(not(windows))]
+fn assign_child_to_job(_child: &Child) -> Result<(), String> {
+    Ok(())
 }
 
 /// Managed `llama-server.exe` sidecar lifecycle controller, instantiated per feature.
 pub struct LlamaSidecar {
     config: SidecarConfig,
-    state: OnceLock<Mutex<SidecarState>>,
+    shared: OnceLock<Arc<SidecarShared>>,
     startup_lock: OnceLock<Mutex<()>>,
     idle_watcher_started: AtomicBool,
     stop_generation: AtomicU64,
@@ -99,23 +204,40 @@ impl LlamaSidecar {
     pub const fn new(config: SidecarConfig) -> Self {
         Self {
             config,
-            state: OnceLock::new(),
+            shared: OnceLock::new(),
             startup_lock: OnceLock::new(),
             idle_watcher_started: AtomicBool::new(false),
             stop_generation: AtomicU64::new(0),
         }
     }
 
-    fn state(&self) -> &Mutex<SidecarState> {
-        self.state.get_or_init(|| {
-            Mutex::new(SidecarState {
-                child: None,
-                port: 0,
-                last_used: Instant::now(),
-                model_path: None,
-                generation: 0,
+    fn shared(&self) -> &Arc<SidecarShared> {
+        self.shared.get_or_init(|| {
+            Arc::new(SidecarShared {
+                state: Mutex::new(SidecarState {
+                    child: None,
+                    port: 0,
+                    last_used: Instant::now(),
+                    model_path: None,
+                    generation: 0,
+                    in_flight: 0,
+                    lease_epoch: 0,
+                }),
+                in_flight_cv: Condvar::new(),
             })
         })
+    }
+
+    fn state(&self) -> &Mutex<SidecarState> {
+        &self.shared().state
+    }
+
+    fn make_lease(&self, port: u16, epoch: u64) -> SidecarLease {
+        SidecarLease {
+            shared: Arc::clone(self.shared()),
+            url: self.endpoint_url(port),
+            epoch,
+        }
     }
 
     fn startup_lock(&self) -> &Mutex<()> {
@@ -137,37 +259,50 @@ impl LlamaSidecar {
     #[cfg(not(windows))]
     fn apply_creation_flags(&self, _cmd: &mut Command) {}
 
+    fn take_idle_child(&self) -> Option<Child> {
+        let mut st = self.state().lock().ok()?;
+        if let Some(mut child) = st.child.take() {
+            if let Ok(Some(_)) = child.try_wait() {
+                st.port = 0;
+                st.model_path = None;
+                st.in_flight = 0;
+                st.lease_epoch = st.lease_epoch.wrapping_add(1);
+                self.shared().in_flight_cv.notify_all();
+                None
+            } else if st.in_flight == 0
+                && st.last_used.elapsed() >= Duration::from_secs(self.config.idle_sleep_secs)
+            {
+                st.port = 0;
+                st.model_path = None;
+                st.lease_epoch = st.lease_epoch.wrapping_add(1);
+                self.shared().in_flight_cv.notify_all();
+                Some(child)
+            } else {
+                st.child = Some(child);
+                None
+            }
+        } else {
+            None
+        }
+    }
+
+    #[cfg(test)]
+    fn reap_idle_once(&self) -> bool {
+        if let Some(child) = self.take_idle_child() {
+            terminate_child(child);
+            true
+        } else {
+            false
+        }
+    }
+
     fn spawn_idle_watcher(&'static self) {
         if self.idle_watcher_started.swap(true, Ordering::SeqCst) {
             return;
         }
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_secs(30));
-            let child_to_kill = {
-                let mut st = match self.state().lock() {
-                    Ok(g) => g,
-                    Err(_) => continue,
-                };
-                if let Some(mut child) = st.child.take() {
-                    if let Ok(Some(_)) = child.try_wait() {
-                        st.port = 0;
-                        st.model_path = None;
-                        None
-                    } else if st.last_used.elapsed()
-                        >= Duration::from_secs(self.config.idle_sleep_secs)
-                    {
-                        st.port = 0;
-                        st.model_path = None;
-                        Some(child)
-                    } else {
-                        st.child = Some(child);
-                        None
-                    }
-                } else {
-                    None
-                }
-            };
-            if let Some(child) = child_to_kill {
+            if let Some(child) = self.take_idle_child() {
                 terminate_child(child);
             }
         });
@@ -208,7 +343,7 @@ impl LlamaSidecar {
         ))
     }
 
-    fn try_reuse_running(&self, model_path: &Path) -> Result<Option<String>, String> {
+    fn try_reuse_running(&self, model_path: &Path) -> Result<Option<SidecarLease>, String> {
         let mut st = self
             .state()
             .lock()
@@ -218,7 +353,8 @@ impl LlamaSidecar {
             let same_model = st.model_path.as_deref() == Some(model_path);
             if alive && same_model && st.port > 0 {
                 st.last_used = Instant::now();
-                return Ok(Some(self.endpoint_url(st.port)));
+                st.in_flight += 1;
+                return Ok(Some(self.make_lease(st.port, st.lease_epoch)));
             }
         }
         Ok(None)
@@ -228,15 +364,34 @@ impl LlamaSidecar {
     pub fn ensure_running_with<S, W>(
         &self,
         model_path: PathBuf,
-        mut spawn_child: S,
-        mut wait_health: W,
-    ) -> Result<String, String>
+        spawn_child: S,
+        wait_health: W,
+    ) -> Result<SidecarLease, String>
     where
         S: FnMut(&Path, u16) -> Result<Child, String>,
         W: FnMut(&mut Child, u16, u64) -> Result<(), String>,
     {
-        if let Some(url) = self.try_reuse_running(&model_path)? {
-            return Ok(url);
+        self.ensure_running_with_drain_timeout(
+            model_path,
+            DEFAULT_LEASE_DRAIN_TIMEOUT,
+            spawn_child,
+            wait_health,
+        )
+    }
+
+    fn ensure_running_with_drain_timeout<S, W>(
+        &self,
+        model_path: PathBuf,
+        drain_timeout: Duration,
+        mut spawn_child: S,
+        mut wait_health: W,
+    ) -> Result<SidecarLease, String>
+    where
+        S: FnMut(&Path, u16) -> Result<Child, String>,
+        W: FnMut(&mut Child, u16, u64) -> Result<(), String>,
+    {
+        if let Some(lease) = self.try_reuse_running(&model_path)? {
+            return Ok(lease);
         }
 
         let _startup_guard = self
@@ -254,13 +409,42 @@ impl LlamaSidecar {
                 let same_model = st.model_path.as_deref() == Some(model_path.as_path());
                 if alive && same_model && st.port > 0 {
                     st.last_used = Instant::now();
-                    return Ok(self.endpoint_url(st.port));
+                    st.in_flight += 1;
+                    return Ok(self.make_lease(st.port, st.lease_epoch));
+                }
+            }
+            let wait_gen = st.generation;
+            if st.child.is_some() && st.in_flight > 0 {
+                let drain_deadline = Instant::now() + drain_timeout;
+                while st.in_flight > 0 && st.child.is_some() && st.generation == wait_gen {
+                    if let Some(ref mut c) = st.child {
+                        if !matches!(c.try_wait(), Ok(None)) {
+                            break;
+                        }
+                    }
+                    let Some(rem) = drain_deadline.checked_duration_since(Instant::now()) else {
+                        break;
+                    };
+                    if rem.is_zero() {
+                        break;
+                    }
+                    let (guard, timeout_res) = self
+                        .shared()
+                        .in_flight_cv
+                        .wait_timeout(st, rem)
+                        .unwrap_or_else(|e| e.into_inner());
+                    st = guard;
+                    if timeout_res.timed_out() {
+                        break;
+                    }
                 }
             }
             let old_child = st.child.take();
             st.port = 0;
             st.model_path = None;
-            (st.generation, old_child)
+            st.in_flight = 0;
+            st.lease_epoch = st.lease_epoch.wrapping_add(1);
+            (wait_gen, old_child)
         };
 
         if let Some(old) = old_child {
@@ -282,37 +466,39 @@ impl LlamaSidecar {
             wait_health(child_ref, port, start_gen)?;
         }
 
-        let cancelled = {
+        let lease_epoch = {
             let mut st = self
                 .state()
                 .lock()
                 .map_err(|_| format!("{} server state mutex poisoned", self.config.label))?;
             if st.generation != start_gen {
-                true
+                None
             } else {
                 st.child = child_guard.take();
                 st.port = port;
                 st.last_used = Instant::now();
                 st.model_path = Some(model_path);
-                false
+                st.lease_epoch = st.lease_epoch.wrapping_add(1);
+                st.in_flight = 1;
+                Some(st.lease_epoch)
             }
         };
 
-        if cancelled {
+        let Some(epoch) = lease_epoch else {
             drop(child_guard);
             return Err(format!("{} sidecar startup cancelled", self.config.label));
-        }
+        };
 
-        Ok(self.endpoint_url(port))
+        Ok(self.make_lease(port, epoch))
     }
 
     /// Ensures the sidecar is running for `model_path`, starting the idle watcher if needed,
-    /// and returns its configured loopback endpoint URL.
+    /// and returns an active [`SidecarLease`] for its configured loopback endpoint URL.
     pub fn ensure_running<F>(
         &'static self,
         model_path: PathBuf,
         mut build_command: F,
-    ) -> Result<String, String>
+    ) -> Result<SidecarLease, String>
     where
         F: FnMut(&Path, u16) -> Result<Command, String>,
     {
@@ -326,8 +512,17 @@ impl LlamaSidecar {
                     .stdout(Stdio::null())
                     .stderr(Stdio::null());
                 self.apply_creation_flags(&mut cmd);
-                cmd.spawn()
-                    .map_err(|e| format!("failed to launch {} runtime: {e}", self.config.label))
+                let child = cmd
+                    .spawn()
+                    .map_err(|e| format!("failed to launch {} runtime: {e}", self.config.label))?;
+                if let Err(e) = assign_child_to_job(&child) {
+                    terminate_child(child);
+                    return Err(format!(
+                        "failed to assign {} runtime to job object: {e}",
+                        self.config.label
+                    ));
+                }
+                Ok(child)
             },
             |child, port, start_gen| self.wait_for_health(child, port, start_gen),
         )
@@ -345,6 +540,9 @@ impl LlamaSidecar {
                     st.child = None;
                     st.port = 0;
                     st.model_path = None;
+                    st.in_flight = 0;
+                    st.lease_epoch = st.lease_epoch.wrapping_add(1);
+                    self.shared().in_flight_cv.notify_all();
                     (false, 0)
                 }
             }
@@ -359,6 +557,9 @@ impl LlamaSidecar {
         self.stop_generation.store(st.generation, Ordering::Release);
         st.port = 0;
         st.model_path = None;
+        st.in_flight = 0;
+        st.lease_epoch = st.lease_epoch.wrapping_add(1);
+        self.shared().in_flight_cv.notify_all();
         st.child.take()
     }
 
@@ -488,8 +689,10 @@ mod tests {
         assert!(!running);
         assert_eq!(port, 0);
 
-        let url = handle.join().expect("startup thread panicked").unwrap();
-        assert!(url.starts_with("http://127.0.0.1:") && url.ends_with("/completion"));
+        let lease = handle.join().expect("startup thread panicked").unwrap();
+        assert!(
+            lease.url().starts_with("http://127.0.0.1:") && lease.url().ends_with("/completion")
+        );
         let (running_after, port_after) = sidecar.status();
         assert!(running_after);
         assert!(port_after > 0);
@@ -526,18 +729,18 @@ mod tests {
             }));
         }
 
-        let url1 = handles
+        let lease1 = handles
             .remove(0)
             .join()
             .expect("thread 1 panicked")
             .unwrap();
-        let url2 = handles
+        let lease2 = handles
             .remove(0)
             .join()
             .expect("thread 2 panicked")
             .unwrap();
-        assert_eq!(url1, url2);
-        assert!(url1.ends_with("/v1/completions"));
+        assert_eq!(lease1.url(), lease2.url());
+        assert!(lease1.url().ends_with("/v1/completions"));
         assert_eq!(spawn_count.load(Ordering::SeqCst), 1);
     }
 
@@ -629,14 +832,14 @@ mod tests {
         let sidecar = test_sidecar("/v1");
         let _cleanup = StopSidecarOnDrop(Arc::clone(&sidecar));
 
-        let url = sidecar
+        let lease = sidecar
             .ensure_running_with(
                 PathBuf::from("test-exited-child.gguf"),
                 |_, _| spawn_exiting_child(),
                 |_, _, _| Ok(()),
             )
             .expect("startup with exiting child should commit");
-        assert!(url.starts_with("http://127.0.0.1:") && url.ends_with("/v1"));
+        assert!(lease.url().starts_with("http://127.0.0.1:") && lease.url().ends_with("/v1"));
 
         // Wait briefly for the short-lived child process to exit.
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -664,14 +867,14 @@ mod tests {
         let sidecar = test_sidecar("/completion");
         let _cleanup = StopSidecarOnDrop(Arc::clone(&sidecar));
 
-        let url1 = sidecar
+        let lease1 = sidecar
             .ensure_running_with(
                 PathBuf::from("test-stop-async-1.gguf"),
                 |_, _| spawn_dummy_child(),
                 |_, _, _| Ok(()),
             )
             .expect("initial startup should succeed");
-        assert!(url1.ends_with("/completion"));
+        assert!(lease1.url().ends_with("/completion"));
         assert!(sidecar.status().0);
         let gen_before = sidecar.stop_generation();
 
@@ -688,14 +891,187 @@ mod tests {
         assert_eq!(sidecar.status(), (false, 0));
 
         // Immediate subsequent startup must not race with the background termination.
-        let url2 = sidecar
+        let lease2 = sidecar
             .ensure_running_with(
                 PathBuf::from("test-stop-async-2.gguf"),
                 |_, _| spawn_dummy_child(),
                 |_, _, _| Ok(()),
             )
             .expect("immediate restart after stop_async should succeed");
-        assert!(url2.ends_with("/completion"));
+        assert!(lease2.url().ends_with("/completion"));
         assert!(sidecar.status().0);
+    }
+
+    #[test]
+    fn model_switch_waits_for_active_lease_to_drop() {
+        let sidecar = test_sidecar("/v1");
+        let _cleanup = StopSidecarOnDrop(Arc::clone(&sidecar));
+
+        let lease_a = sidecar
+            .ensure_running_with(
+                PathBuf::from("syki-lite-v5.gguf"),
+                |_, _| spawn_dummy_child(),
+                |_, _, _| Ok(()),
+            )
+            .expect("initial model A startup should succeed");
+        let port_a = sidecar.status().1;
+
+        let switch_spawned = Arc::new(AtomicBool::new(false));
+        let switch_spawned_bg = Arc::clone(&switch_spawned);
+        let sidecar_bg = Arc::clone(&sidecar);
+        let switch_handle = std::thread::spawn(move || {
+            sidecar_bg.ensure_running_with(
+                PathBuf::from("syki-diagram-v2.gguf"),
+                |_, _| {
+                    switch_spawned_bg.store(true, Ordering::SeqCst);
+                    spawn_dummy_child()
+                },
+                |_, _, _| Ok(()),
+            )
+        });
+
+        // Give the switching thread time to enter the drain wait.
+        std::thread::sleep(Duration::from_millis(120));
+        assert!(
+            !switch_spawned.load(Ordering::SeqCst),
+            "model switch must not spawn replacement while active lease is held"
+        );
+        assert_eq!(
+            sidecar.status(),
+            (true, port_a),
+            "model A child must remain running while its lease is held"
+        );
+
+        // Dropping the lease must unblock the model switch promptly.
+        let drop_time = Instant::now();
+        drop(lease_a);
+
+        let lease_b = switch_handle
+            .join()
+            .expect("switch thread panicked")
+            .expect("model B switch should succeed after lease drop");
+        assert!(
+            switch_spawned.load(Ordering::SeqCst),
+            "model switch should spawn replacement after lease drops"
+        );
+        assert!(
+            drop_time.elapsed() < Duration::from_secs(2),
+            "model switch took too long after lease drop: {:?}",
+            drop_time.elapsed()
+        );
+        assert!(lease_b.url().ends_with("/v1"));
+        assert!(sidecar.status().0);
+    }
+
+    #[test]
+    fn model_switch_proceeds_after_bounded_drain_timeout() {
+        let sidecar = test_sidecar("/v1");
+        let _cleanup = StopSidecarOnDrop(Arc::clone(&sidecar));
+
+        let _held_lease = sidecar
+            .ensure_running_with(
+                PathBuf::from("model-stuck.gguf"),
+                |_, _| spawn_dummy_child(),
+                |_, _, _| Ok(()),
+            )
+            .expect("initial startup should succeed");
+
+        let t0 = Instant::now();
+        let lease_b = sidecar
+            .ensure_running_with_drain_timeout(
+                PathBuf::from("model-next.gguf"),
+                Duration::from_millis(120),
+                |_, _| spawn_dummy_child(),
+                |_, _, _| Ok(()),
+            )
+            .expect("model switch should proceed once drain timeout elapses");
+        let elapsed = t0.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(100) && elapsed < Duration::from_secs(2),
+            "expected bounded wait around 120ms, got {:?}",
+            elapsed
+        );
+        assert!(lease_b.url().ends_with("/v1"));
+        assert!(sidecar.status().0);
+
+        // Dropping the stale lease from the old epoch must not corrupt the new epoch's in_flight.
+        drop(_held_lease);
+        let st = sidecar.state().lock().unwrap();
+        assert_eq!(st.in_flight, 1);
+    }
+
+    #[test]
+    fn idle_watcher_does_not_kill_leased_sidecar_and_reaps_after_drop() {
+        let sidecar = Arc::new(LlamaSidecar::new(SidecarConfig {
+            label: "test-idle-lease",
+            endpoint_suffix: "/v1",
+            idle_sleep_secs: 0,
+            health_poll_timeout_ms: 5_000,
+            health_request_timeout_ms: 500,
+            poll_interval_ms: 50,
+            creation_flags: CREATE_NO_WINDOW,
+        }));
+        let _cleanup = StopSidecarOnDrop(Arc::clone(&sidecar));
+
+        let lease = sidecar
+            .ensure_running_with(
+                PathBuf::from("test-idle.gguf"),
+                |_, _| spawn_dummy_child(),
+                |_, _, _| Ok(()),
+            )
+            .expect("startup should succeed");
+
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(
+            !sidecar.reap_idle_once(),
+            "idle watcher must not kill sidecar while a SidecarLease is held"
+        );
+        assert!(sidecar.status().0);
+
+        drop(lease);
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(
+            sidecar.reap_idle_once(),
+            "idle watcher must reap sidecar once all leases drop and idle_sleep_secs elapsed"
+        );
+        assert_eq!(sidecar.status(), (false, 0));
+    }
+
+    #[test]
+    fn stop_terminates_immediately_even_while_lease_is_held() {
+        let sidecar = test_sidecar("/v1");
+        let _cleanup = StopSidecarOnDrop(Arc::clone(&sidecar));
+
+        let lease = sidecar
+            .ensure_running_with(
+                PathBuf::from("test-stop-while-leased.gguf"),
+                |_, _| spawn_dummy_child(),
+                |_, _, _| Ok(()),
+            )
+            .expect("startup should succeed");
+        assert!(sidecar.status().0);
+
+        let t0 = Instant::now();
+        sidecar.stop_async();
+        assert!(
+            t0.elapsed() < Duration::from_millis(50),
+            "stop_async must not wait for active leases"
+        );
+        assert_eq!(sidecar.status(), (false, 0));
+        drop(lease);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn job_object_accepts_spawned_child_handle() {
+        let mut child = spawn_dummy_child().expect("spawn dummy child");
+        let res = assign_child_to_job(&child);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(
+            res.is_ok(),
+            "assign_child_to_job should succeed on Windows: {:?}",
+            res
+        );
     }
 }

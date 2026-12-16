@@ -934,7 +934,6 @@
   const btnHelpMenuNotes = document.getElementById('help-menu-notes');
   const btnHelpMenuWelcome = document.getElementById('help-menu-welcome');
   const btnHelpMenuShortcuts = document.getElementById('help-menu-shortcuts');
-  const btnHelpMenuManual = document.getElementById('help-menu-manual');
   const btnHelpMenuAbout = document.getElementById('help-menu-about');
 
   const getPaneGeneral = () => document.getElementById('pane-general');
@@ -14868,13 +14867,6 @@ OUTPUT FORMAT:
         action: () => openWelcomeNoteTab()
       },
       {
-        id: 'cmd_online_manual',
-        title: t('cmdPaletteOnlineManual'),
-        desc: t('cmdPaletteOnlineManualDesc'),
-        iconSvg: icon('<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/>'),
-        action: () => openOnlineManual()
-      },
-      {
         id: 'cmd_save',
         title: t('cmdPaletteSave'),
         desc: paletteDescWithShortcut('cmdPaletteSaveDesc', 'saveFile'),
@@ -24373,6 +24365,17 @@ OUTPUT FORMAT:
       window.__earlyKeys = [];
       insertTextWithUndo(earlyChars, editorEl);
     }
+    if (window.backend && typeof window.backend.onEvent === 'function') {
+      window.backend.onEvent('startup:early_input', (payload) => {
+        if (!payload) return;
+        if (payload.newTab) createTab();
+        if (payload.voice && !isVoiceRecordingNow()) {
+          triggerVoiceToggle();
+        } else if (typeof payload.chars === 'string' && payload.chars.length > 0 && editorEl) {
+          insertTextWithUndo(payload.chars, editorEl);
+        }
+      });
+    }
     bootInitializing = false;
     if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function') {
       try { window.chrome.webview.postMessage({ type: '__perf_trace', phase: 'app_ready' }); } catch (_) {}
@@ -25079,18 +25082,7 @@ OUTPUT FORMAT:
     });
   }
 
-  function onlineManualUrl() {
-    const lang = (config.general && config.general.language) || 'en';
-    return lang === 'ja'
-      ? 'https://github.com/youshinh/syki/blob/main/README.ja.md'
-      : 'https://github.com/youshinh/syki/blob/main/README.md';
-  }
-
-  function openOnlineManual() {
-    openExternalUrl(onlineManualUrl());
-  }
-
-  // The Help button opens a small menu under itself: Welcome note, keyboard shortcuts, online manual,
+  // The Help button opens a small menu under itself: Welcome note, keyboard shortcuts,
   // release notes when an update is known, and About syki::sok.
   let helpMenuHandlers = null;
 
@@ -25197,12 +25189,6 @@ OUTPUT FORMAT:
     btnHelpMenuShortcuts.onclick = () => {
       closeHelpMenu(false);
       openSettings('shortcuts');
-    };
-  }
-  if (btnHelpMenuManual) {
-    btnHelpMenuManual.onclick = () => {
-      closeHelpMenu(false);
-      openOnlineManual();
     };
   }
   if (btnHelpMenuAbout) btnHelpMenuAbout.onclick = () => { closeHelpMenu(false); openAboutDialog(); };
@@ -26436,7 +26422,7 @@ OUTPUT FORMAT:
           };
         },
         storage: {
-          get: async (key) => {
+          get: (key) => {
             try {
               const raw = localStorage.getItem('syki:plugin:storage:' + String(key));
               return raw === null ? undefined : JSON.parse(raw);
@@ -26444,7 +26430,7 @@ OUTPUT FORMAT:
               return undefined;
             }
           },
-          set: async (key, val) => {
+          set: (key, val) => {
             try {
               localStorage.setItem('syki:plugin:storage:' + String(key), JSON.stringify(val));
             } catch (_) {}

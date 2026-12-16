@@ -483,6 +483,97 @@ async function runTests() {
     }
   });
 
+  // 6. ui.mountPanel accepts both (slot, opts) and single-object spec, and rejects invalid slots
+  await test('ui.mountPanel accepts both (slot, opts) and single-object spec arguments', async () => {
+    const mounted = [];
+    const platform = createSykiPlatform({
+      pluginManager: { policyCheck: () => true },
+      editorAdapter: createFakeEditor(),
+      mountPanel(slot, opts) {
+        mounted.push({ slot, opts });
+        return { slot, unmount() {} };
+      },
+    });
+
+    const h1 = platform.syki.ui.mountPanel('side-panel', { id: 'p1', title: 'Side' });
+    const h2 = platform.syki.ui.mountPanel({ slot: 'floating', id: 'p2', title: 'Float' });
+    const h3 = platform.syki.ui.mountPanel({ slot: 'modal', id: 'p3', title: 'Modal' });
+    assert.strictEqual(typeof h1.dispose, 'function');
+    assert.strictEqual(typeof h2.dispose, 'function');
+    assert.strictEqual(typeof h3.dispose, 'function');
+    assert.deepStrictEqual(
+      mounted.map((m) => [m.slot, m.opts.id, m.opts.title]),
+      [
+        ['side-panel', 'p1', 'Side'],
+        ['floating', 'p2', 'Float'],
+        ['modal', 'p3', 'Modal'],
+      ]
+    );
+
+    assert.throws(
+      () => platform.syki.ui.mountPanel({ slot: 'statusbar', id: 'bad' }),
+      (e) => e && e.code === 'INVALID_PANEL_SLOT'
+    );
+    assert.throws(
+      () => platform.syki.ui.mountPanel('statusbar', { id: 'bad2' }),
+      (e) => e && e.code === 'INVALID_PANEL_SLOT'
+    );
+
+    platform.dispose();
+  });
+
+  // 7. Synchronous deps.storage restores settings across restarts while keeping sys.storage async
+  await test('synchronous deps.storage persists settings across platform restarts while sys.storage stays async', async () => {
+    const ls = new Map();
+    const makeSyncStorage = () => ({
+      get: (key) => {
+        const raw = ls.get('syki:plugin:storage:' + String(key));
+        return raw === undefined ? undefined : JSON.parse(raw);
+      },
+      set: (key, val) => {
+        ls.set('syki:plugin:storage:' + String(key), JSON.stringify(val));
+      },
+    });
+    const schema = [
+      { key: 'targetLang', type: 'select', default: 'JA' },
+      { key: 'model', type: 'text', default: 'fast' },
+    ];
+
+    const p1 = createSykiPlatform({
+      editorAdapter: createFakeEditor(),
+      storage: makeSyncStorage(),
+    });
+    const s1 = p1.syki.ui.registerSettings('persist-plugin', schema);
+    s1.set('targetLang', 'EN');
+    // sys.storage keeps its async Promise API for plugins
+    const setPromise = p1.syki.sys.storage.set('customKey', { ok: true }, { pluginId: 'persist-plugin' });
+    assert.strictEqual(typeof setPromise.then, 'function');
+    await setPromise;
+    const getPromise = p1.syki.sys.storage.get('customKey', null, { pluginId: 'persist-plugin' });
+    assert.strictEqual(typeof getPromise.then, 'function');
+    assert.deepStrictEqual(await getPromise, { ok: true });
+    p1.dispose();
+
+    // Restart platform: saved targetLang must be restored and editing model must preserve targetLang
+    const p2 = createSykiPlatform({
+      editorAdapter: createFakeEditor(),
+      storage: makeSyncStorage(),
+    });
+    const s2 = p2.syki.ui.registerSettings('persist-plugin', schema);
+    assert.deepStrictEqual(s2.getAll(), { targetLang: 'EN', model: 'fast' });
+    s2.set('model', 'pro');
+    assert.deepStrictEqual(s2.getAll(), { targetLang: 'EN', model: 'pro' });
+    p2.dispose();
+
+    const p3 = createSykiPlatform({
+      editorAdapter: createFakeEditor(),
+      storage: makeSyncStorage(),
+    });
+    const s3 = p3.syki.ui.registerSettings('persist-plugin', schema);
+    assert.deepStrictEqual(s3.getAll(), { targetLang: 'EN', model: 'pro' });
+    p3.dispose();
+  });
+
   const failed = results.filter((r) => !r.ok);
   console.log(`\nSummary: ${results.length - failed.length}/${results.length} passed`);
   if (failed.length > 0) {

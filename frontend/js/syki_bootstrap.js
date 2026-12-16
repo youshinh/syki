@@ -113,7 +113,13 @@
         return core.ui.registerSettings(defaultPluginId, schemaOrPluginId);
       },
 
-      mountPanel(slot, opts) {
+      mountPanel(slotOrSpec, maybeOpts) {
+        let slot = slotOrSpec;
+        let opts = maybeOpts;
+        if (slotOrSpec && typeof slotOrSpec === 'object') {
+          slot = slotOrSpec.slot;
+          opts = Object.assign({}, slotOrSpec, maybeOpts && typeof maybeOpts === 'object' ? maybeOpts : {});
+        }
         const handle = core.ui.mountPanel(slot, opts);
         if (handle && typeof handle.dispose === 'function') {
           return handle;
