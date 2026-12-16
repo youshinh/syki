@@ -10363,8 +10363,7 @@
     if (window.GoText && typeof window.GoText.localizeError === 'function') {
       return window.GoText.localizeError(err, lang, t);
     }
-    const s = err && typeof err === 'object' ? String(err.message || err) : String(err == null ? '' : err);
-    return window.GoText ? window.GoText.localize(s, lang, t) : s;
+    return err && typeof err === 'object' ? String(err.message || err) : String(err == null ? '' : err);
   }
 
   // The notices that are said once, a few seconds after start-up (a newer version, agent definitions that need a look), share the one
