@@ -1070,12 +1070,46 @@ function withCustomCanvasDom(opts, fn) {
     assert.strictEqual(env.getBcrCalls(), 0);
     assert.strictEqual(env.pendingCount(), 0, 'rows at 196px in 200px width do not schedule reconciliation');
 
-    // Invalidate resets canvas cache and re-probes once on next rowsFor call.
+    // Invalidate resets canvas cache; cached lines only re-probe ASCII until an uncached CJK line is measured.
     LG.invalidate(editor);
     env.measured.length = 0;
     const rowsAfter = LG.rowsFor(editor);
-    assert.deepStrictEqual(env.measured, [' ', 'i', 'm', 'あ', '漢', '。']);
+    assert.deepStrictEqual(env.measured, [' ', 'i', 'm']);
     assert.deepStrictEqual(Array.from(rowsAfter), [3, 3]);
+
+    // Changing width invalidates line cache and lazily re-probes CJK once on the first fullwidth CJK char.
+    editor.clientWidth = 220;
+    LG.invalidate(editor);
+    env.measured.length = 0;
+    const rowsResized = LG.rowsFor(editor);
+    assert.deepStrictEqual(env.measured, [' ', 'i', 'm', 'あ', '漢', '。']);
+    assert.strictEqual(rowsResized.length, 2);
+
+    // ASCII-only notes (short unwrapped startup text and long wrapped ASCII text) must NOT probe CJK glyphs.
+    const asciiOnlyEditor = {
+      value: '# 2026-12-16 07:48\n\n',
+      style: { fontSize: '14px' },
+      clientWidth: 600
+    };
+    env.measured.length = 0;
+    assert.strictEqual(LG.rowsFor(asciiOnlyEditor), null);
+    assert.deepStrictEqual(
+      env.measured,
+      [' ', 'i', 'm'],
+      'short ASCII startup note only probes ASCII monospace glyphs, never CJK fallback fonts'
+    );
+
+    asciiOnlyEditor.value = asciiLine;
+    asciiOnlyEditor.clientWidth = 200;
+    LG.invalidate(asciiOnlyEditor);
+    env.measured.length = 0;
+    const asciiOnlyRows = LG.rowsFor(asciiOnlyEditor);
+    assert.deepStrictEqual(Array.from(asciiOnlyRows), [3]);
+    assert.deepStrictEqual(
+      env.measured,
+      [' ', 'i', 'm'],
+      'wrapped ASCII-only note does not trigger CJK probe'
+    );
   });
 })();
 

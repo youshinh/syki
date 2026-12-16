@@ -346,6 +346,7 @@
     st.isMonospace = false;
     st.cjkFullwidthWidth = 0;
     st.hasUniformCjkWidth = false;
+    st.cjkProbed = false;
   }
 
   function ensureCanvasFont(ctx, st, style, sig) {
@@ -369,25 +370,33 @@
     st.isMonospace = sw > 0 && Math.abs(iw - mw) < 0.05 && Math.abs(mw - sw) < 0.05;
     st.cjkFullwidthWidth = 0;
     st.hasUniformCjkWidth = false;
+    st.cjkProbed = false;
     if (st.isMonospace) {
       for (let c = 0x20; c <= 0x7E; c++) {
         st.asciiWidths[c] = st.spaceWidth;
       }
-      const wHira = ctx.measureText('あ').width;
-      const wKanji = ctx.measureText('漢').width;
-      const wPunct = ctx.measureText('。').width;
-      st.glyphWidths.set('あ', wHira);
-      st.glyphWidths.set('漢', wKanji);
-      st.glyphWidths.set('。', wPunct);
-      if (
-        wHira > 0 &&
-        Math.abs(wHira - wKanji) < 0.05 &&
-        Math.abs(wKanji - wPunct) < 0.05 &&
-        Math.abs(wHira - wPunct) < 0.05
-      ) {
-        st.cjkFullwidthWidth = wHira;
-        st.hasUniformCjkWidth = true;
-      }
+    }
+  }
+
+  // Lazily probe uniform CJK fullwidth advance on the first fullwidth CJK glyph encountered
+  // so ASCII-only notes (including initial startup) never trigger CJK fallback font loading.
+  function ensureCjkProbe(ctx, st) {
+    if (st.cjkProbed || !st.isMonospace) return;
+    st.cjkProbed = true;
+    const wHira = ctx.measureText('あ').width;
+    const wKanji = ctx.measureText('漢').width;
+    const wPunct = ctx.measureText('。').width;
+    st.glyphWidths.set('あ', wHira);
+    st.glyphWidths.set('漢', wKanji);
+    st.glyphWidths.set('。', wPunct);
+    if (
+      wHira > 0 &&
+      Math.abs(wHira - wKanji) < 0.05 &&
+      Math.abs(wKanji - wPunct) < 0.05 &&
+      Math.abs(wHira - wPunct) < 0.05
+    ) {
+      st.cjkFullwidthWidth = wHira;
+      st.hasUniformCjkWidth = true;
     }
   }
 
@@ -400,8 +409,9 @@
       }
       return w;
     }
-    if (st.hasUniformCjkWidth && isFullwidthCjkCode(code)) {
-      return st.cjkFullwidthWidth;
+    if (st.isMonospace && isFullwidthCjkCode(code)) {
+      if (!st.cjkProbed) ensureCjkProbe(ctx, st);
+      if (st.hasUniformCjkWidth) return st.cjkFullwidthWidth;
     }
     let w = st.glyphWidths.get(ch);
     if (w === undefined) {
@@ -423,8 +433,9 @@
     const uniformEps = 1e-2;
     const limit = contentWidth + 1e-4;
     const asciiWidths = st.asciiWidths;
-    const hasUniformCjk = !!st.hasUniformCjkWidth;
-    const cjkW = st.cjkFullwidthWidth;
+    const isMono = !!st.isMonospace;
+    let hasUniformCjk = !!st.hasUniformCjkWidth;
+    let cjkW = st.cjkFullwidthWidth;
 
     let rows = 1;
     let x = 0;
@@ -499,8 +510,18 @@
           if (jc < 0x20 || jc === 0x7F) allUniform = false;
           const aw = asciiWidths[jc];
           segW += aw >= 0 ? aw : charWidth(ctx, st, line.charAt(j), jc);
-        } else if (hasUniformCjk && isFullwidthCjkCode(jc)) {
-          segW += cjkW;
+        } else if (isMono && isFullwidthCjkCode(jc)) {
+          if (!st.cjkProbed) {
+            ensureCjkProbe(ctx, st);
+            hasUniformCjk = !!st.hasUniformCjkWidth;
+            cjkW = st.cjkFullwidthWidth;
+          }
+          if (hasUniformCjk) {
+            segW += cjkW;
+          } else {
+            allUniform = false;
+            segW += charWidth(ctx, st, line.charAt(j), jc);
+          }
         } else {
           allUniform = false;
           segW += charWidth(ctx, st, line.charAt(j), jc);
@@ -577,6 +598,7 @@
         isMonospace: false,
         cjkFullwidthWidth: 0,
         hasUniformCjkWidth: false,
+        cjkProbed: false,
         reconcileGen: 0,
         reconcileRaf: 0,
         reconcileTimer: 0,
