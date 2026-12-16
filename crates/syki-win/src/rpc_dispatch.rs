@@ -21,7 +21,7 @@ use syki_core::semindex::{
 };
 use syki_core::storage::note::cyrb53_utf16_sig;
 use syki_core::storage::{
-    ActiveFileWatcher, ConfigStore, JsonConfigStore, LoadedNote, NoteFileStore, ScrapStore,
+    ActiveFileWatcher, ConfigStore, DecodedNote, JsonConfigStore, NoteFileStore, ScrapStore,
     SessionStore, StorageError, TextSignature,
 };
 
@@ -494,7 +494,7 @@ pub struct CoreState {
     policy: Arc<Mutex<PolicyDecisionEngine>>,
     llm_cancel: Arc<llm::LlmCancelRegistry>,
     semantic_index: Mutex<SemanticIndexCache>,
-    disk_sig_cache: Mutex<DiskSigCache>,
+    disk_sig_cache: Arc<Mutex<DiskSigCache>>,
     #[cfg(test)]
     semantic_index_loads: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
@@ -533,7 +533,7 @@ impl CoreState {
             policy: Arc::new(Mutex::new(PolicyDecisionEngine::new(trust_registry))),
             llm_cancel: Arc::new(llm::LlmCancelRegistry::new()),
             semantic_index: Mutex::new(SemanticIndexCache::new()),
-            disk_sig_cache: Mutex::new(DiskSigCache::new()),
+            disk_sig_cache: Arc::new(Mutex::new(DiskSigCache::new())),
             #[cfg(test)]
             semantic_index_loads: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
@@ -949,6 +949,17 @@ impl CoreState {
             .evaluate_rpc_plugin_run(plugin_id, command_id, expose_rpc)
     }
 
+    fn read_note_fast_and_cache_sig(&self, path: &Path) -> Result<Value, StorageError> {
+        let stamp = read_file_stamp(path).filter(|s| s.modified.is_some());
+        let loaded = NoteFileStore::read_note_fast(path)?;
+        let sig = cyrb53_utf16_sig(&loaded.content);
+        if let Some(stamp) = stamp {
+            let mut guard = self.disk_sig_cache.lock().expect("disk_sig_cache mutex");
+            guard.insert(normalize_path_key(path), stamp, sig.clone());
+        }
+        Ok(loaded_note_to_json_with_sig(&loaded, sig))
+    }
+
     fn write_note_and_invalidate(
         &self,
         req_id: &str,
@@ -1200,10 +1211,10 @@ impl CoreState {
             "getStartupFile" => {
                 let path_opt = self.startup_file.lock().expect("startup_file mutex").take();
                 match path_opt {
-                    Some(p) if p.is_file() => match NoteFileStore::read_note(&p) {
-                        Ok(loaded) => {
+                    Some(p) if p.is_file() => match self.read_note_fast_and_cache_sig(&p) {
+                        Ok(payload) => {
                             self.set_active_note_dir_from_file(&p);
-                            RpcResponse::ok(&req.id, loaded_note_to_json(&loaded))
+                            RpcResponse::ok(&req.id, payload)
                         }
                         Err(e) => {
                             let msg = format!("getStartupFile failed: {e}");
@@ -1219,10 +1230,10 @@ impl CoreState {
             }
 
             "openFile" => match dialogs::pick_open_file(None, None, self.ui_locale()) {
-                Ok(Some(path)) => match NoteFileStore::read_note(&path) {
-                    Ok(loaded) => {
+                Ok(Some(path)) => match self.read_note_fast_and_cache_sig(&path) {
+                    Ok(payload) => {
                         self.set_active_note_dir_from_file(&path);
-                        RpcResponse::ok(&req.id, loaded_note_to_json(&loaded))
+                        RpcResponse::ok(&req.id, payload)
                     }
                     Err(e) => {
                         let msg = format!("openFile read failed: {e}");
@@ -1277,10 +1288,10 @@ impl CoreState {
                 if let Err(e) = dialogs::validate_local_path(p) {
                     return RpcResponse::err(&req.id, e);
                 }
-                match NoteFileStore::read_note(p) {
-                    Ok(loaded) => {
+                match self.read_note_fast_and_cache_sig(p) {
+                    Ok(payload) => {
                         self.set_active_note_dir_from_file(p);
-                        RpcResponse::ok(&req.id, loaded_note_to_json(&loaded))
+                        RpcResponse::ok(&req.id, payload)
                     }
                     Err(e) => {
                         let msg = format!("readFileByPath failed: {e}");
@@ -3486,12 +3497,21 @@ impl CoreState {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
+            let disk_sig_cache = Arc::clone(&self.disk_sig_cache);
             let watcher = ActiveFileWatcher::start(Arc::new(move |changed_path| {
+                let path_key = normalize_path_key(&changed_path);
                 let mut loaded_opt = None;
                 for attempt in 0..4 {
-                    match NoteFileStore::read_note(&changed_path) {
+                    let stamp = read_file_stamp(&changed_path).filter(|s| s.modified.is_some());
+                    if let Some(ref s) = stamp {
+                        let mut cache = disk_sig_cache.lock().unwrap_or_else(|e| e.into_inner());
+                        if cache.get_and_touch(&path_key, s).is_some() {
+                            return;
+                        }
+                    }
+                    match NoteFileStore::read_note_fast(&changed_path) {
                         Ok(loaded) => {
-                            loaded_opt = Some(loaded);
+                            loaded_opt = Some((loaded, stamp));
                             break;
                         }
                         Err(_) if attempt < 3 => {
@@ -3500,11 +3520,16 @@ impl CoreState {
                         Err(_) => break,
                     }
                 }
-                if let Some(loaded) = loaded_opt {
+                if let Some((loaded, stamp)) = loaded_opt {
+                    let sig = cyrb53_utf16_sig(&loaded.content);
+                    if let Some(s) = stamp {
+                        let mut cache = disk_sig_cache.lock().unwrap_or_else(|e| e.into_inner());
+                        cache.insert(path_key, s, sig.clone());
+                    }
                     if let Some(sender) = sender_slot.as_ref() {
                         sender(RpcEvent {
                             topic: "file:changed".to_string(),
-                            payload: loaded_note_to_json(&loaded),
+                            payload: loaded_note_to_json_with_sig(&loaded, sig),
                         });
                     }
                 }
@@ -3731,13 +3756,13 @@ fn file_title(path: &Path) -> String {
         .to_string()
 }
 
-fn loaded_note_to_json(loaded: &LoadedNote) -> Value {
+fn loaded_note_to_json_with_sig(loaded: &DecodedNote, sig: String) -> Value {
     json!({
         "path": loaded.path.to_string_lossy(),
         "title": file_title(&loaded.path),
         "content": loaded.content,
         "encoding": loaded.encoding_name,
-        "sig": cyrb53_utf16_sig(&loaded.content)
+        "sig": sig
     })
 }
 
@@ -7358,6 +7383,78 @@ mod tests {
     }
 
     #[test]
+    fn fast_lane_concurrent_session_delta_saves_preserve_highest_rev() {
+        use std::sync::{Arc, Barrier};
+        use std::thread;
+
+        let (root, state) = temp_env("concurrent-session-delta");
+        let state = Arc::new(state);
+        assert_eq!(classify_rpc_lane("saveSessionDelta"), RpcLane::Fast);
+        assert_eq!(classify_rpc_lane("saveSessionDeltaSync"), RpcLane::Fast);
+
+        let threads = 4usize;
+        let max_rev = 30u64;
+        let barrier = Arc::new(Barrier::new(threads));
+        let mut handles = Vec::new();
+        for tid in 0..threads {
+            let state = Arc::clone(&state);
+            let barrier = Arc::clone(&barrier);
+            handles.push(thread::spawn(move || {
+                barrier.wait();
+                for step in 1..=max_rev {
+                    let rev = if tid == 0 {
+                        step
+                    } else {
+                        ((step + tid as u64 * 5) % max_rev) + 1
+                    };
+                    let method = if (step + tid as u64).is_multiple_of(2) {
+                        "saveSessionDeltaSync"
+                    } else {
+                        "saveSessionDelta"
+                    };
+                    let delta = json!({
+                        "manifest": {
+                            "version": 2,
+                            "activeTabId": "t-concurrent",
+                            "tabs": [
+                                {
+                                    "id": "t-concurrent",
+                                    "title": "concurrent.md",
+                                    "path": "",
+                                    "isDirty": true,
+                                    "hasBuffer": true,
+                                    "contentRev": rev
+                                }
+                            ]
+                        },
+                        "buffers": { "t-concurrent": format!("content-rev-{rev}") },
+                        "bufferRevs": { "t-concurrent": rev },
+                        "removeBuffers": []
+                    });
+                    let resp = state.dispatch(&req(method, json!([delta.to_string()])));
+                    assert!(resp.ok, "{method} failed: {:?}", resp.error);
+                }
+            }));
+        }
+
+        for h in handles {
+            h.join().expect("rpc worker thread panicked");
+        }
+
+        let got = state.dispatch(&req("getSession", json!({})));
+        assert!(got.ok, "getSession failed: {:?}", got.error);
+        let raw = got.result.unwrap();
+        let parsed: Value = serde_json::from_str(raw.as_str().unwrap()).expect("parse session");
+        assert_eq!(
+            parsed["tabs"][0]["content"],
+            format!("content-rev-{max_rev}")
+        );
+        assert_eq!(parsed["tabs"][0]["contentRev"], max_rev);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn core_state_set_host_handle_wires_task_guard_for_async_rpcs_and_policy_denials() {
         let (root, state) = temp_env("task-guard-wire");
         let task_guard = host_lifecycle::ActiveTaskGuard::new();
@@ -7527,6 +7624,161 @@ mod tests {
             .expect("array")
             .clone();
         assert_eq!(tampered_items[0]["grantedPermissions"], json!([]));
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn watch_active_file_suppresses_self_writes_and_emits_external_writes() {
+        let (root, state) = temp_env("watch-suppress-self-writes");
+        let note = root.join("watched_self.md");
+        std::fs::write(&note, "initial\n").unwrap();
+        let note_str = note.to_string_lossy().to_string();
+
+        let (tx, rx) = std::sync::mpsc::channel::<RpcEvent>();
+        state.set_event_sender(Arc::new(move |ev| {
+            let _ = tx.send(ev);
+        }));
+
+        let w = state.dispatch(&req("watchActiveFile", json!([&note_str])));
+        assert!(w.ok, "watchActiveFile failed: {:?}", w.error);
+        std::thread::sleep(Duration::from_millis(120));
+        while rx.try_recv().is_ok() {}
+
+        // 1. Self-write via saveFile updates disk_sig_cache and suppresses watcher file:changed.
+        let save1 = state.dispatch(&req(
+            "saveFile",
+            json!([&note_str, "self save 1\n", "UTF-8"]),
+        ));
+        assert!(save1.ok, "saveFile failed: {:?}", save1.error);
+        let sig1 = save1.result.unwrap()["sig"].as_str().unwrap().to_string();
+        assert!(
+            rx.recv_timeout(Duration::from_millis(250)).is_err(),
+            "self-write via saveFile must suppress file:changed event"
+        );
+
+        // 2. Self-write via saveFileChecked also suppresses watcher file:changed.
+        let save2 = state.dispatch(&req(
+            "saveFileChecked",
+            json!([&note_str, "self save 2 with more bytes\n", "UTF-8", &sig1]),
+        ));
+        assert!(save2.ok, "saveFileChecked failed: {:?}", save2.error);
+        assert!(
+            rx.recv_timeout(Duration::from_millis(250)).is_err(),
+            "self-write via saveFileChecked must suppress file:changed event"
+        );
+
+        // 3. External write changing size/mtime still emits file:changed and refreshes disk_sig_cache.
+        let external_body = "external edit with a distinct length and content!\n";
+        std::fs::write(&note, external_body.as_bytes()).unwrap();
+        let ev = rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("external write must emit file:changed");
+        assert_eq!(ev.topic, "file:changed");
+        assert_eq!(ev.payload["content"], external_body);
+        assert_eq!(ev.payload["sig"], cyrb53_utf16_sig(external_body));
+
+        let reads_before = state
+            .disk_sig_reads
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let check = state.dispatch(&req("checkFilesDiskSig", json!([[&note_str]])));
+        assert!(check.ok);
+        assert_eq!(
+            check.result.unwrap()[0]["sig"],
+            json!(cyrb53_utf16_sig(external_body))
+        );
+        assert_eq!(
+            state
+                .disk_sig_reads
+                .load(std::sync::atomic::Ordering::Relaxed),
+            reads_before,
+            "genuine external watcher reload must warm disk_sig_cache"
+        );
+
+        // 4. Lossy UTF-8 BOM self-write clears disk_sig_cache so watcher reconciles stripped content.
+        let bom_save = state.dispatch(&req(
+            "saveFile",
+            json!([&note_str, "\u{FEFF}bom stripped body\n", "UTF-8"]),
+        ));
+        assert!(
+            bom_save.ok,
+            "lossy BOM saveFile failed: {:?}",
+            bom_save.error
+        );
+        let bom_ev = rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("lossy UTF-8 BOM self-write must still emit file:changed");
+        assert_eq!(bom_ev.topic, "file:changed");
+        assert_eq!(bom_ev.payload["content"], "bom stripped body\n");
+
+        let uw = state.dispatch(&req("unwatchActiveFile", json!({})));
+        assert!(uw.ok);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn read_note_handlers_warm_disk_sig_cache() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("syki-rpc-warm-cache-{nanos}"));
+        std::fs::create_dir_all(&root).expect("mkdir temp");
+
+        let startup_note = root.join("startup.md");
+        std::fs::write(&startup_note, "# Startup\nbody\n").unwrap();
+        let read_note = root.join("opened_by_path.md");
+        std::fs::write(&read_note, "# Opened by path\n日本語\n").unwrap();
+        let open_file_note = root.join("opened_via_dialog_helper.md");
+        std::fs::write(&open_file_note, "# OpenFile helper\r\nline 2\r\n").unwrap();
+
+        let env = RuntimeEnv {
+            data_dir: root.clone(),
+            instance_id: "test".to_string(),
+        };
+        let state = CoreState::new(env, Some(startup_note.clone()));
+
+        // 1. getStartupFile warms disk_sig_cache.
+        let startup_res = state.dispatch(&req("getStartupFile", json!({})));
+        assert!(startup_res.ok);
+        let startup_sig = startup_res.result.unwrap()["sig"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // 2. readFileByPath warms disk_sig_cache.
+        let read_str = read_note.to_string_lossy().to_string();
+        let read_res = state.dispatch(&req("readFileByPath", json!([&read_str])));
+        assert!(read_res.ok);
+        let read_sig = read_res.result.unwrap()["sig"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // 3. Shared openFile helper warms disk_sig_cache.
+        let open_payload = state
+            .read_note_fast_and_cache_sig(&open_file_note)
+            .expect("read_note_fast_and_cache_sig");
+        let open_sig = open_payload["sig"].as_str().unwrap().to_string();
+
+        let startup_str = startup_note.to_string_lossy().to_string();
+        let open_str = open_file_note.to_string_lossy().to_string();
+        let check = state.dispatch(&req(
+            "checkFilesDiskSig",
+            json!([[&startup_str, &read_str, &open_str]]),
+        ));
+        assert!(check.ok);
+        let items = check.result.unwrap();
+        assert_eq!(items[0]["sig"], json!(startup_sig));
+        assert_eq!(items[1]["sig"], json!(read_sig));
+        assert_eq!(items[2]["sig"], json!(open_sig));
+        assert_eq!(
+            state
+                .disk_sig_reads
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "getStartupFile, readFileByPath, and openFile helper must warm disk_sig_cache"
+        );
 
         let _ = std::fs::remove_dir_all(root);
     }

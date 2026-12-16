@@ -319,6 +319,57 @@ async function run() {
     backendWithoutAdd.__dispose();
   }
 
+  // 11. host:flushSession with close:true awaits __sykiBeforeQuit and posts __host_close_ack
+  {
+    const wv = makeMockWebView();
+    let resolveFlush;
+    const events = [];
+    const targetWindow = {
+      __sykiBeforeQuit(payload) {
+        events.push(['beforeQuit', payload]);
+        return new Promise((resolve) => {
+          resolveFlush = resolve;
+        });
+      }
+    };
+    const backend = createPostMessageBackendProxy({ webview: wv, targetWindow });
+
+    // Non-close flush must NOT emit __host_close_ack.
+    wv.emit({ topic: 'host:flushSession', payload: {} });
+    resolveFlush();
+    await new Promise((r) => setImmediate(r));
+    assert.deepStrictEqual(wv.sent, []);
+
+    // Close flush waits for async __sykiBeforeQuit before posting __host_close_ack.
+    wv.emit({ topic: 'host:flushSession', payload: { close: true } });
+    assert.deepStrictEqual(wv.sent, [], 'close ack must not be sent before flush resolves');
+    resolveFlush();
+    await new Promise((r) => setImmediate(r));
+    assert.deepStrictEqual(wv.sent, [{ __host_close_ack: true }]);
+    backend.__dispose();
+
+    // Rejection or missing __sykiBeforeQuit still posts __host_close_ack so host never hangs.
+    const wvErr = makeMockWebView();
+    const backendErr = createPostMessageBackendProxy({
+      webview: wvErr,
+      targetWindow: {
+        __sykiBeforeQuit() {
+          return Promise.reject(new Error('flush failed'));
+        }
+      }
+    });
+    wvErr.emit({ topic: 'host:flushSession', payload: { close: true } });
+    await new Promise((r) => setImmediate(r));
+    assert.deepStrictEqual(wvErr.sent, [{ __host_close_ack: true }]);
+    backendErr.__dispose();
+
+    const wvNoHook = makeMockWebView();
+    const backendNoHook = createPostMessageBackendProxy({ webview: wvNoHook, targetWindow: {} });
+    wvNoHook.emit({ topic: 'host:flushSession', payload: { close: true } });
+    assert.deepStrictEqual(wvNoHook.sent, [{ __host_close_ack: true }]);
+    backendNoHook.__dispose();
+  }
+
 }
 
 run().catch((err) => {

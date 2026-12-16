@@ -901,7 +901,7 @@ fn parse_startup_file_arg(args: &[String]) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_startup_file_arg, resolve_ocr_llm_config};
+    use super::*;
     use serde_json::json;
     use std::path::PathBuf;
 
