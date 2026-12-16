@@ -19,7 +19,9 @@ use crate::fs_walk::{
     resolved_path_key, walk_files_recursive, MetadataErrorPolicy, WalkOptions,
 };
 use crate::search::{SearchMatch, SearchResult};
+#[cfg(test)]
 use crate::storage::atomic::write_atomic_bytes;
+use crate::storage::atomic::write_atomic_bytes_in_existing_dir;
 use crate::storage::{NoteFileStore, ScrapStore};
 
 const MAGIC_MDSV: &[u8; 4] = b"MDSV";
@@ -163,7 +165,8 @@ fn publish_current_pointer(index_dir: &Path, generation: Option<&str>) -> Result
         generation: generation.map(str::to_string),
     };
     let bytes = serde_json::to_vec(&pointer).map_err(|e| e.to_string())?;
-    write_atomic_bytes(&index_dir.join(CURRENT_POINTER_FILE), &bytes).map_err(|e| e.to_string())
+    write_atomic_bytes_in_existing_dir(&index_dir.join(CURRENT_POINTER_FILE), &bytes, false)
+        .map_err(|e| e.to_string())
 }
 
 fn remove_legacy_flat_files_best_effort(index_dir: &Path) {
@@ -875,6 +878,10 @@ impl RawRetentionIndex {
 #[derive(Deserialize)]
 struct ManifestSummary {
     #[serde(default)]
+    embedder: String,
+    #[serde(default)]
+    unit_norm: bool,
+    #[serde(default)]
     dim: usize,
     #[serde(default)]
     vecs: usize,
@@ -911,6 +918,8 @@ struct ManifestIncremental {
     #[serde(default)]
     embedder: String,
     #[serde(default)]
+    unit_norm: bool,
+    #[serde(default)]
     dim: usize,
     #[serde(default)]
     vecs: usize,
@@ -936,6 +945,8 @@ pub struct SemanticUpdateStats {
 struct ManifestDocument<'a> {
     version: u32,
     embedder: &'a str,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    unit_norm: bool,
     dim: usize,
     metas: usize,
     metas_bytes: usize,
@@ -952,7 +963,9 @@ pub struct MmapVectorIndex {
     unique_files: usize,
     chunks_raw: Vec<u8>,
     chunk_spans: Vec<Range<usize>>,
-    norms: Vec<f32>,
+    /// Precomputed L2 norms for non-unit-normalized or legacy indexes.
+    /// `None` indicates verified unit-normalized `local-hash` vectors (norm = 1.0).
+    norms: Option<Vec<f32>>,
     unique_file_keys: Vec<String>,
     chunk_file_ids: Vec<u32>,
 }
@@ -1006,7 +1019,8 @@ impl MmapVectorIndex {
             for v in vectors {
                 bin.extend_from_slice(&v.to_le_bytes());
             }
-            write_atomic_bytes(&vec_path, &bin).map_err(|e| e.to_string())?;
+            write_atomic_bytes_in_existing_dir(&vec_path, &bin, false)
+                .map_err(|e| e.to_string())?;
 
             let estimated_jsonl_bytes = chunks
                 .iter()
@@ -1040,7 +1054,8 @@ impl MmapVectorIndex {
                         .chunks += 1;
                 }
             }
-            write_atomic_bytes(&meta_path, &jsonl).map_err(|e| e.to_string())?;
+            write_atomic_bytes_in_existing_dir(&meta_path, &jsonl, false)
+                .map_err(|e| e.to_string())?;
 
             let files: BTreeMap<&str, ManifestFileEntry> = match file_meta {
                 Some(entries) => entries.iter().map(|(k, &v)| (k.as_str(), v)).collect(),
@@ -1050,6 +1065,7 @@ impl MmapVectorIndex {
             let manifest = ManifestDocument {
                 version: 1,
                 embedder: "local-hash",
+                unit_norm: false,
                 dim,
                 metas: chunks.len(),
                 metas_bytes: jsonl.len(),
@@ -1058,7 +1074,8 @@ impl MmapVectorIndex {
                 updated: chrono::Utc::now().to_rfc3339(),
             };
             let manifest_bytes = serde_json::to_vec(&manifest).map_err(|e| e.to_string())?;
-            write_atomic_bytes(&manifest_path, &manifest_bytes).map_err(|e| e.to_string())?;
+            write_atomic_bytes_in_existing_dir(&manifest_path, &manifest_bytes, false)
+                .map_err(|e| e.to_string())?;
 
             publish_current_pointer(index_dir, Some(&gen_id))?;
             Ok(())
@@ -1085,6 +1102,7 @@ impl MmapVectorIndex {
         retained_source: Option<&RawRetentionIndex>,
         segments: &[OutputFileChunks<'_>],
         file_meta: &BTreeMap<String, ManifestFileEntry>,
+        unit_norm: bool,
     ) -> Result<(), String> {
         if dim == 0 {
             return Err("vector matrix dimension mismatch".to_string());
@@ -1145,7 +1163,8 @@ impl MmapVectorIndex {
                 if bin.len() != expected_bin_len {
                     return Err("vector matrix dimension mismatch".to_string());
                 }
-                write_atomic_bytes(&vec_path, &bin).map_err(|e| e.to_string())?;
+                write_atomic_bytes_in_existing_dir(&vec_path, &bin, false)
+                    .map_err(|e| e.to_string())?;
             }
 
             // 2. Build and atomically write chunks.jsonl.
@@ -1194,7 +1213,8 @@ impl MmapVectorIndex {
                     }
                 }
             }
-            write_atomic_bytes(&meta_path, &jsonl).map_err(|e| e.to_string())?;
+            write_atomic_bytes_in_existing_dir(&meta_path, &jsonl, false)
+                .map_err(|e| e.to_string())?;
 
             // 3. Build and atomically write manifest.json.
             let files: BTreeMap<&str, ManifestFileEntry> =
@@ -1202,6 +1222,7 @@ impl MmapVectorIndex {
             let manifest = ManifestDocument {
                 version: 1,
                 embedder: "local-hash",
+                unit_norm,
                 dim,
                 metas: total_chunks,
                 metas_bytes: jsonl.len(),
@@ -1210,7 +1231,8 @@ impl MmapVectorIndex {
                 updated: chrono::Utc::now().to_rfc3339(),
             };
             let manifest_bytes = serde_json::to_vec(&manifest).map_err(|e| e.to_string())?;
-            write_atomic_bytes(&manifest_path, &manifest_bytes).map_err(|e| e.to_string())?;
+            write_atomic_bytes_in_existing_dir(&manifest_path, &manifest_bytes, false)
+                .map_err(|e| e.to_string())?;
 
             publish_current_pointer(index_dir, Some(&gen_id))?;
             Ok(())
@@ -1287,6 +1309,7 @@ impl MmapVectorIndex {
         let vec_count = payload_bytes / stride;
 
         let manifest_path = snapshot_dir.join("manifest.json");
+        let mut manifest_unit_norm = false;
         match std::fs::read(&manifest_path) {
             Ok(manifest_raw) => {
                 let manifest: ManifestSummary = serde_json::from_slice(&manifest_raw)
@@ -1310,6 +1333,7 @@ impl MmapVectorIndex {
                         ));
                     }
                 }
+                manifest_unit_norm = manifest.embedder == "local-hash" && manifest.unit_norm;
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound && !require_manifest => {}
             Err(err) => return Err(format!("read manifest.json: {err}")),
@@ -1433,12 +1457,19 @@ impl MmapVectorIndex {
             unique_files,
             chunks_raw,
             chunk_spans,
-            norms: Vec::new(),
+            norms: None,
             unique_file_keys,
             chunk_file_ids,
         };
-        index.norms = index.compute_norms();
+        if !manifest_unit_norm {
+            index.norms = Some(index.compute_norms());
+        }
         Ok(index)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn uses_unit_norm_fast_path(&self) -> bool {
+        self.norms.is_none()
     }
 
     fn compute_norms(&self) -> Vec<f32> {
@@ -1633,7 +1664,7 @@ impl MmapVectorIndex {
             dot_product_scalar(query_vec, query_vec).sqrt()
         };
 
-        if query_norm <= 0.0 || query_norm.is_nan() {
+        if query_norm <= 1e-12 || query_norm.is_nan() {
             return Vec::new();
         }
 
@@ -1693,47 +1724,67 @@ impl MmapVectorIndex {
         F: FnMut(&[f32], &[f32]) -> f32,
     {
         debug_assert_eq!(self.chunk_file_ids.len(), self.count);
-        debug_assert_eq!(self.norms.len(), self.count);
-        if let Some(all) = self.vectors_as_slice() {
-            for (i, (&chunk_norm, &file_id)) in self
-                .norms
-                .iter()
-                .zip(self.chunk_file_ids.iter())
-                .enumerate()
-            {
+        if let Some(norms) = self.norms.as_deref() {
+            debug_assert_eq!(norms.len(), self.count);
+            if let Some(all) = self.vectors_as_slice() {
+                for (i, (&chunk_norm, &file_id)) in
+                    norms.iter().zip(self.chunk_file_ids.iter()).enumerate()
+                {
+                    if let Some(mask) = allowed_mask {
+                        if !mask.get(file_id as usize).copied().unwrap_or(false) {
+                            continue;
+                        }
+                    }
+                    let denom = query_norm * chunk_norm;
+                    if denom <= 1e-12 || denom.is_nan() {
+                        continue;
+                    }
+                    let start = i * self.dim;
+                    let v = &all[start..start + self.dim];
+                    let score = dot_fn(query_vec, v) / denom;
+                    push_top_k(heap, k, i, score);
+                }
+            } else {
+                let mut scratch = vec![0.0f32; self.dim];
+                for (i, (&chunk_norm, &file_id)) in
+                    norms.iter().zip(self.chunk_file_ids.iter()).enumerate()
+                {
+                    if let Some(mask) = allowed_mask {
+                        if !mask.get(file_id as usize).copied().unwrap_or(false) {
+                            continue;
+                        }
+                    }
+                    let denom = query_norm * chunk_norm;
+                    if denom <= 1e-12 || denom.is_nan() {
+                        continue;
+                    }
+                    self.read_vector_into(i, &mut scratch);
+                    let score = dot_fn(query_vec, &scratch) / denom;
+                    push_top_k(heap, k, i, score);
+                }
+            }
+        } else if let Some(all) = self.vectors_as_slice() {
+            for (i, &file_id) in self.chunk_file_ids.iter().enumerate() {
                 if let Some(mask) = allowed_mask {
                     if !mask.get(file_id as usize).copied().unwrap_or(false) {
                         continue;
                     }
                 }
-                let denom = query_norm * chunk_norm;
-                if denom <= 1e-12 || denom.is_nan() {
-                    continue;
-                }
                 let start = i * self.dim;
                 let v = &all[start..start + self.dim];
-                let score = dot_fn(query_vec, v) / denom;
+                let score = dot_fn(query_vec, v) / query_norm;
                 push_top_k(heap, k, i, score);
             }
         } else {
             let mut scratch = vec![0.0f32; self.dim];
-            for (i, (&chunk_norm, &file_id)) in self
-                .norms
-                .iter()
-                .zip(self.chunk_file_ids.iter())
-                .enumerate()
-            {
+            for (i, &file_id) in self.chunk_file_ids.iter().enumerate() {
                 if let Some(mask) = allowed_mask {
                     if !mask.get(file_id as usize).copied().unwrap_or(false) {
                         continue;
                     }
                 }
-                let denom = query_norm * chunk_norm;
-                if denom <= 1e-12 || denom.is_nan() {
-                    continue;
-                }
                 self.read_vector_into(i, &mut scratch);
-                let score = dot_fn(query_vec, &scratch) / denom;
+                let score = dot_fn(query_vec, &scratch) / query_norm;
                 push_top_k(heap, k, i, score);
             }
         }
@@ -1796,6 +1847,25 @@ fn needs_update_for_scanned(
         }
     }
     false
+}
+
+/// Fast read-only check of the 3-second semantic freshness TTL cache for `(root_dir, index_dir)`.
+/// Returns `true` when the root was recently synced and all tracked directory mtimes are unchanged.
+pub fn is_semantic_index_fresh_cached(root_dir: &Path, index_dir: &Path) -> bool {
+    let resolved_root = ScrapStore::resolve_scrap_dir(root_dir);
+    let cache_key = (
+        normalize_path_key(&resolved_root),
+        normalize_path_key(index_dir),
+    );
+    let cached_snapshot = semantic_freshness_cache().read().ok().and_then(|guard| {
+        guard
+            .get(&cache_key)
+            .map(|entry| (entry.last_scan, entry.dir_mtimes.clone()))
+    });
+    matches!(
+        cached_snapshot,
+        Some((last_scan, ref dir_mtimes)) if is_dir_cache_fresh(last_scan, dir_mtimes)
+    )
 }
 
 /// Single-pass freshness check + incremental update with a 3-second TTL cache per `(root_dir, index_dir)`.
@@ -2325,6 +2395,10 @@ fn update_local_semantic_index_from_scanned(
     if total_chunks == 0 {
         clear_index_files(index_dir)?;
     } else {
+        let all_unit_norm = retained_index.is_none()
+            || prev_manifest
+                .as_ref()
+                .is_some_and(|m| m.embedder == "local-hash" && m.unit_norm);
         MmapVectorIndex::write_atomic_raw_and_embedded(
             index_dir,
             DIM,
@@ -2332,6 +2406,7 @@ fn update_local_semantic_index_from_scanned(
             retained_index.as_ref(),
             &segments,
             &manifest_files,
+            all_unit_norm,
         )?;
     }
 
@@ -4304,6 +4379,99 @@ mod tests {
             })
             .collect();
         assert_eq!(gen_dirs.len(), 1, "only active generation should remain");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn unit_norm_fast_path_skips_compute_norms_and_matches_explicit_cosine_scores() {
+        let dir = temp_dir("unit_norm_fast_path");
+        let ws = dir.join("ws");
+        let idx_dir = dir.join("idx");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(
+            ws.join("alpha.md"),
+            "# Rust\nZero-copy memory mapped vector search\nAsynchronous semantic refresh\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ws.join("beta.md"),
+            "# Notes\nMatcha espresso calibration guide\nDedicated interactive search lane\n",
+        )
+        .unwrap();
+
+        update_local_semantic_index(&ws, &idx_dir, true).unwrap();
+        let fast_idx = MmapVectorIndex::open_mmap(&idx_dir).unwrap();
+        assert!(
+            fast_idx.uses_unit_norm_fast_path(),
+            "local-hash index built by update_local_semantic_index must enable unit-norm fast path"
+        );
+
+        let query = embed_local_hash("memory mapped vector search", fast_idx.dim());
+        let fast_hits = fast_idx.search(&query, 10);
+        assert!(!fast_hits.is_empty());
+
+        // Compare against explicit compute_norms() on the exact same mmap index.
+        let mut explicit_idx = MmapVectorIndex::open_mmap(&idx_dir).unwrap();
+        explicit_idx.norms = Some(explicit_idx.compute_norms());
+        assert!(!explicit_idx.uses_unit_norm_fast_path());
+        let explicit_hits = explicit_idx.search(&query, 10);
+        assert_eq!(fast_hits.len(), explicit_hits.len());
+        for (a, b) in fast_hits.iter().zip(explicit_hits.iter()) {
+            assert_eq!(a.file_name, b.file_name);
+            assert_eq!(a.matches[0].line, b.matches[0].line);
+            let sa = a.matches[0].score.unwrap();
+            let sb = b.matches[0].score.unwrap();
+            assert!(
+                (sa - sb).abs() < 1e-5,
+                "unit-norm fast path score {sa} diverged from explicit norm score {sb}"
+            );
+        }
+
+        // Incremental update preserving unit_norm: true must keep the fast path enabled.
+        std::fs::write(
+            ws.join("gamma.md"),
+            "# Gamma\nIncremental update unit norm verification\n",
+        )
+        .unwrap();
+        update_local_semantic_index(&ws, &idx_dir, false).unwrap();
+        let inc_idx = MmapVectorIndex::open_mmap(&idx_dir).unwrap();
+        assert!(
+            inc_idx.uses_unit_norm_fast_path(),
+            "incremental local-hash update must preserve unit-norm fast path"
+        );
+
+        // Non-unit-normalized vectors via write_atomic must NOT use the unit-norm fast path.
+        let raw_idx_dir = dir.join("raw_idx");
+        let chunks = vec![
+            SemanticChunkMeta {
+                file_path: "a.md".into(),
+                file_name: "a.md".into(),
+                line: 1,
+                text: "scaled".into(),
+            },
+            SemanticChunkMeta {
+                file_path: "b.md".into(),
+                file_name: "b.md".into(),
+                line: 1,
+                text: "orthogonal".into(),
+            },
+        ];
+        // Scaled non-unit vector [3.0, 4.0] (norm 5.0) and [0.0, 2.0] (norm 2.0).
+        let vectors = vec![3.0f32, 4.0, 0.0, 2.0];
+        MmapVectorIndex::write_atomic(&raw_idx_dir, 2, &chunks, &vectors).unwrap();
+        let raw_idx = MmapVectorIndex::open_mmap(&raw_idx_dir).unwrap();
+        assert!(
+            !raw_idx.uses_unit_norm_fast_path(),
+            "unverified write_atomic index must fall back to explicit compute_norms"
+        );
+        let raw_hits = raw_idx.search(&[3.0f32, 4.0], 2);
+        assert_eq!(raw_hits.len(), 2);
+        assert_eq!(raw_hits[0].file_name, "a.md");
+        assert!(
+            (raw_hits[0].matches[0].score.unwrap() - 1.0).abs() < 1e-5,
+            "explicit norms must normalize non-unit vectors to cosine 1.0"
+        );
 
         let _ = std::fs::remove_dir_all(dir);
     }

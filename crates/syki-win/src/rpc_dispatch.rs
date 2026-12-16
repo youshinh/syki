@@ -1,9 +1,9 @@
 //! Core RPC dispatcher for `#04` (config, session, note I/O, folder scan,
 //! conflict-checked saves, active file watcher push events, and shell/dialogs).
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 use serde_json::{json, Value};
 use syki_core::policy::{PolicyDecisionEngine, PolicyVerdict, TrustRegistry};
@@ -15,9 +15,10 @@ use syki_core::search::{
 };
 use syki_core::semindex::{
     embed_local_hash, invalidate_semantic_freshness_cache,
-    invalidate_semantic_freshness_cache_for_path, prune_all_semantic_index_generations,
-    resolve_active_index_info, root_index_dir, semantic_status, sync_local_semantic_index_if_stale,
-    update_local_semantic_index, MmapVectorIndex,
+    invalidate_semantic_freshness_cache_for_path, is_semantic_index_fresh_cached,
+    prune_all_semantic_index_generations, resolve_active_index_info, root_index_dir,
+    semantic_status, sync_local_semantic_index_if_stale, update_local_semantic_index,
+    MmapVectorIndex,
 };
 use syki_core::storage::note::cyrb53_utf16_sig;
 use syki_core::storage::{
@@ -105,10 +106,22 @@ pub(crate) fn format_save_error_for_path(prefix: &str, err: &StorageError, path:
 pub enum RpcLane {
     /// Interactive editor RPCs that must stay responsive under blocking load.
     Fast,
+    /// Interactive search, filter-option, and disk-signature RPCs isolated from
+    /// both long-running blocking operations and ultra-fast UI control RPCs.
+    Search,
     /// Unbounded modal dialogs, blocking network/subprocess calls, ONNX inference,
     /// semantic index rebuilds, voice transcription, and long print CDP calls.
     Blocking,
 }
+
+/// Interactive query and disk-freshness RPC methods routed to [`RpcLane::Search`].
+const SEARCH_RPC_METHODS: &[&str] = &[
+    "searchScraps",
+    "searchScrapsSemantic",
+    "checkFilesDiskSig",
+    "semanticStatus",
+    "scrapFilterOptions",
+];
 
 /// Explicit allowlist of lightweight interactive, startup, status, cancellation,
 /// and async-spawning RPC methods routed to [`RpcLane::Fast`].
@@ -220,14 +233,18 @@ const FAST_RPC_METHODS: &[&str] = &[
     "splitMeetingRecordingAsync",
 ];
 
-/// Deterministically classifies an RPC method name into [`RpcLane::Fast`] or [`RpcLane::Blocking`].
+/// Deterministically classifies an RPC method name into [`RpcLane::Fast`],
+/// [`RpcLane::Search`], or [`RpcLane::Blocking`].
 ///
-/// Only methods explicitly present in [`FAST_RPC_METHODS`] route to [`RpcLane::Fast`];
-/// all other methods (including heavy RPCs and unknown future methods) default to
-/// [`RpcLane::Blocking`].
+/// Only methods explicitly present in [`FAST_RPC_METHODS`] route to [`RpcLane::Fast`],
+/// interactive search/disk-freshness methods in [`SEARCH_RPC_METHODS`] route to
+/// [`RpcLane::Search`], and all other methods (including heavy RPCs and unknown future
+/// methods) default to [`RpcLane::Blocking`].
 pub fn classify_rpc_lane(method: &str) -> RpcLane {
     if FAST_RPC_METHODS.contains(&method) {
         RpcLane::Fast
+    } else if SEARCH_RPC_METHODS.contains(&method) {
+        RpcLane::Search
     } else {
         RpcLane::Blocking
     }
@@ -251,8 +268,164 @@ struct SemanticIndexStamp {
 }
 
 const MAX_CACHED_SEMANTIC_INDEXES: usize = 8;
+const MAX_PENDING_SEMANTIC_REFRESHES: usize = 16;
 const MAX_CACHED_DISK_SIGS: usize = 128;
 const MAX_CHECK_FILES_DISK_SIG_BATCH: usize = 30;
+
+struct SemanticRefreshState {
+    pending: VecDeque<(PathBuf, PathBuf, (String, String))>,
+    pending_keys: HashSet<(String, String)>,
+    active_jobs: usize,
+    worker_spawned: bool,
+    shutdown: bool,
+}
+
+/// Bounded, lazily initialized single-worker coordinator that coalesces asynchronous
+/// semantic index refreshes off the interactive `searchScrapsSemantic` query path.
+struct SemanticRefreshCoordinator {
+    inner: Arc<(Mutex<SemanticRefreshState>, Condvar)>,
+    worker: Mutex<Option<std::thread::JoinHandle<()>>>,
+    semantic_index: Arc<Mutex<SemanticIndexCache>>,
+}
+
+impl SemanticRefreshCoordinator {
+    fn new(semantic_index: Arc<Mutex<SemanticIndexCache>>) -> Self {
+        Self {
+            inner: Arc::new((
+                Mutex::new(SemanticRefreshState {
+                    pending: VecDeque::new(),
+                    pending_keys: HashSet::new(),
+                    active_jobs: 0,
+                    worker_spawned: false,
+                    shutdown: false,
+                }),
+                Condvar::new(),
+            )),
+            worker: Mutex::new(None),
+            semantic_index,
+        }
+    }
+
+    fn schedule(&self, root_dir: PathBuf, index_dir: PathBuf) {
+        let key = (
+            normalize_path_key(&root_dir),
+            normalize_path_key(&index_dir),
+        );
+        let need_spawn = {
+            let (lock, cvar) = &*self.inner;
+            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if state.shutdown {
+                return;
+            }
+            if !state.pending_keys.insert(key.clone()) {
+                return;
+            }
+            while state.pending.len() >= MAX_PENDING_SEMANTIC_REFRESHES {
+                if let Some((_, _, evicted_key)) = state.pending.pop_front() {
+                    state.pending_keys.remove(&evicted_key);
+                }
+            }
+            state.pending.push_back((root_dir, index_dir, key));
+            let spawn = !state.worker_spawned;
+            if spawn {
+                state.worker_spawned = true;
+            }
+            cvar.notify_one();
+            spawn
+        };
+
+        if need_spawn {
+            let inner = Arc::clone(&self.inner);
+            let cache = Arc::clone(&self.semantic_index);
+            match std::thread::Builder::new()
+                .name("syki-semindex-sync".to_string())
+                .spawn(move || Self::worker_loop(inner, cache))
+            {
+                Ok(handle) => {
+                    *self.worker.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+                }
+                Err(_) => {
+                    let (lock, _) = &*self.inner;
+                    let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    state.worker_spawned = false;
+                }
+            }
+        }
+    }
+
+    fn worker_loop(
+        inner: Arc<(Mutex<SemanticRefreshState>, Condvar)>,
+        semantic_index: Arc<Mutex<SemanticIndexCache>>,
+    ) {
+        loop {
+            let (root_dir, index_dir) = {
+                let (lock, cvar) = &*inner;
+                let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    if state.shutdown {
+                        return;
+                    }
+                    if let Some((root_dir, index_dir, key)) = state.pending.pop_front() {
+                        state.pending_keys.remove(&key);
+                        state.active_jobs += 1;
+                        break (root_dir, index_dir);
+                    }
+                    state = cvar.wait(state).unwrap_or_else(|e| e.into_inner());
+                }
+            };
+
+            if !is_semantic_index_fresh_cached(&root_dir, &index_dir) {
+                let cache_for_before = Arc::clone(&semantic_index);
+                let idx_for_before = index_dir.clone();
+                let updated =
+                    sync_local_semantic_index_if_stale(&root_dir, &index_dir, move || {
+                        cache_for_before
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&idx_for_before);
+                    });
+                if matches!(updated, Ok(Some(_))) {
+                    semantic_index
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&index_dir);
+                }
+            }
+
+            let (lock, cvar) = &*inner;
+            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+            state.active_jobs = state.active_jobs.saturating_sub(1);
+            if state.active_jobs == 0 && state.pending.is_empty() {
+                cvar.notify_all();
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn wait_idle(&self) {
+        let (lock, cvar) = &*self.inner;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while state.active_jobs > 0 || !state.pending.is_empty() {
+            state = cvar.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+impl Drop for SemanticRefreshCoordinator {
+    fn drop(&mut self) {
+        {
+            let (lock, cvar) = &*self.inner;
+            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+            state.shutdown = true;
+            state.pending.clear();
+            state.pending_keys.clear();
+            cvar.notify_all();
+        }
+        if let Some(handle) = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = handle.join();
+        }
+    }
+}
 
 struct CachedDiskSig {
     path_key: String,
@@ -493,7 +666,8 @@ pub struct CoreState {
     meeting: meeting_audio::MeetingRecorder,
     policy: Arc<Mutex<PolicyDecisionEngine>>,
     llm_cancel: Arc<llm::LlmCancelRegistry>,
-    semantic_index: Mutex<SemanticIndexCache>,
+    semantic_index: Arc<Mutex<SemanticIndexCache>>,
+    semantic_refresh: SemanticRefreshCoordinator,
     disk_sig_cache: Mutex<DiskSigCache>,
     #[cfg(test)]
     semantic_index_loads: std::sync::atomic::AtomicUsize,
@@ -515,6 +689,8 @@ impl CoreState {
             .and_then(|p| p.parent())
             .filter(|p| !p.as_os_str().is_empty())
             .map(Path::to_path_buf);
+        let semantic_index = Arc::new(Mutex::new(SemanticIndexCache::new()));
+        let semantic_refresh = SemanticRefreshCoordinator::new(Arc::clone(&semantic_index));
         let state = Self {
             env,
             config_store,
@@ -532,7 +708,8 @@ impl CoreState {
             meeting: meeting_audio::MeetingRecorder::new(),
             policy: Arc::new(Mutex::new(PolicyDecisionEngine::new(trust_registry))),
             llm_cancel: Arc::new(llm::LlmCancelRegistry::new()),
-            semantic_index: Mutex::new(SemanticIndexCache::new()),
+            semantic_index,
+            semantic_refresh,
             disk_sig_cache: Mutex::new(DiskSigCache::new()),
             #[cfg(test)]
             semantic_index_loads: std::sync::atomic::AtomicUsize::new(0),
@@ -2225,7 +2402,10 @@ impl CoreState {
                     let index_dir =
                         root_index_dir(&self.env.data_dir, &default_dir, &resolved_root);
 
-                    let _ = sync_local_semantic_index_if_stale(&resolved_root, &index_dir, || {});
+                    if !is_semantic_index_fresh_cached(&resolved_root, &index_dir) {
+                        self.semantic_refresh
+                            .schedule(resolved_root, index_dir.clone());
+                    }
                     let idx_opt = self.load_or_cache_semantic_index(&index_dir);
 
                     if let Some(idx) = idx_opt {
@@ -4517,7 +4697,15 @@ mod tests {
             json!([{ "general": { "scrapDir": scrap_dir.to_string_lossy() } }]),
         ));
 
-        // 1. Folder scope returns only workspace files and stores index under semindex/roots/<hash>/.
+        // 1. Folder scope cold query falls back cleanly while triggering background index build;
+        // once background refresh completes, subsequent query uses semindex/roots/<hash>/.
+        let ws_cold = state.dispatch(&req(
+            "searchScrapsSemantic",
+            json!(["storage consensus", 10, null, [ws_dir.to_string_lossy()]]),
+        ));
+        assert!(ws_cold.ok);
+        state.semantic_refresh.wait_idle();
+
         let ws_only = state.dispatch(&req(
             "searchScrapsSemantic",
             json!(["storage consensus", 10, null, [ws_dir.to_string_lossy()]]),
@@ -4550,6 +4738,12 @@ mod tests {
         );
 
         // 2. Scraps scope (empty/omitted roots) returns only scrap_dir files.
+        let scraps_cold = state.dispatch(&req(
+            "searchScrapsSemantic",
+            json!(["storage consensus", 10, null]),
+        ));
+        assert!(scraps_cold.ok);
+        state.semantic_refresh.wait_idle();
         let scraps_only = state.dispatch(&req(
             "searchScrapsSemantic",
             json!(["storage consensus", 10, null]),
@@ -4646,8 +4840,8 @@ mod tests {
         assert_eq!(fallback_arr.len(), 1);
         assert_eq!(fallback_arr[0]["fileName"], "notes.txt");
 
-        // 7. Editing a workspace file via saveFile invalidates freshness cache, drops cached mmap,
-        // and updates incrementally without file-lock errors.
+        // 7. Editing a workspace file via saveFile invalidates freshness cache; query serves
+        // immediately from existing index while background refresh updates incrementally.
         let save_ws = state.dispatch(&req(
             "saveFile",
             json!([
@@ -4657,6 +4851,12 @@ mod tests {
             ]),
         ));
         assert!(save_ws.ok);
+        let trigger_ws = state.dispatch(&req(
+            "searchScrapsSemantic",
+            json!(["Quantum lattice", 5, null, [ws_dir.to_string_lossy()]]),
+        ));
+        assert!(trigger_ws.ok);
+        state.semantic_refresh.wait_idle();
         let updated_ws = state.dispatch(&req(
             "searchScrapsSemantic",
             json!(["Quantum lattice", 5, null, [ws_dir.to_string_lossy()]]),
@@ -4681,6 +4881,17 @@ mod tests {
                 format!("Workspace number {i} semantic note\n"),
             )
             .unwrap();
+            let trigger = state.dispatch(&req(
+                "searchScrapsSemantic",
+                json!([
+                    format!("Workspace number {i}"),
+                    5,
+                    null,
+                    [extra_root.to_string_lossy()]
+                ]),
+            ));
+            assert!(trigger.ok);
+            state.semantic_refresh.wait_idle();
             let resp = state.dispatch(&req(
                 "searchScrapsSemantic",
                 json!([
@@ -4737,7 +4948,14 @@ mod tests {
             0
         );
 
-        // 1. Cold/stale non-default root performs exactly ONE directory walk before updating & loading.
+        // 1. Cold/stale non-default root falls back cleanly and triggers ONE background walk.
+        let cold_trigger = state.dispatch(&req(
+            "searchScrapsSemantic",
+            json!(["single pass alpha", 10, null, [ws_dir.to_string_lossy()]]),
+        ));
+        assert!(cold_trigger.ok);
+        state.semantic_refresh.wait_idle();
+
         let cold = state.dispatch(&req(
             "searchScrapsSemantic",
             json!(["single pass alpha", 10, null, [ws_dir.to_string_lossy()]]),
@@ -4774,7 +4992,8 @@ mod tests {
             loads_after_cold
         );
 
-        // 3. In-app saveFile immediately invalidates the freshness cache; next query does 1 walk and sees the edit.
+        // 3. In-app saveFile immediately invalidates the freshness cache; next query triggers 1
+        // coalesced background walk while serving immediately, and subsequent query sees the edit.
         let save_resp = state.dispatch(&req(
             "saveFile",
             json!([
@@ -4784,6 +5003,13 @@ mod tests {
             ]),
         ));
         assert!(save_resp.ok);
+
+        let trigger_save = state.dispatch(&req(
+            "searchScrapsSemantic",
+            json!(["nebula photon", 5, null, [ws_dir.to_string_lossy()]]),
+        ));
+        assert!(trigger_save.ok);
+        state.semantic_refresh.wait_idle();
 
         let after_save = state.dispatch(&req(
             "searchScrapsSemantic",
@@ -4816,6 +5042,12 @@ mod tests {
             ]),
         ));
         assert!(save_checked.ok);
+        let trigger_checked = state.dispatch(&req(
+            "searchScrapsSemantic",
+            json!(["pulsar quasar", 5, null, [ws_dir.to_string_lossy()]]),
+        ));
+        assert!(trigger_checked.ok);
+        state.semantic_refresh.wait_idle();
         let after_checked = state.dispatch(&req(
             "searchScrapsSemantic",
             json!(["pulsar quasar", 5, null, [ws_dir.to_string_lossy()]]),
@@ -4843,6 +5075,12 @@ mod tests {
             ]),
         ));
         assert!(created.ok);
+        let trigger_create = state.dispatch(&req(
+            "searchScrapsSemantic",
+            json!(["orbital telescope", 5, null, [ws_dir.to_string_lossy()]]),
+        ));
+        assert!(trigger_create.ok);
+        state.semantic_refresh.wait_idle();
         let after_create = state.dispatch(&req(
             "searchScrapsSemantic",
             json!(["orbital telescope", 5, null, [ws_dir.to_string_lossy()]]),
@@ -4876,7 +5114,11 @@ mod tests {
         ));
         let idx_dir = state.env.data_dir.join("semindex");
 
-        // 1. Initial search on default root builds index with 1 walk.
+        // 1. Initial search on default root triggers background index build with 1 walk.
+        let cold_trigger =
+            state.dispatch(&req("searchScrapsSemantic", json!(["obsidian volcano", 5])));
+        assert!(cold_trigger.ok);
+        state.semantic_refresh.wait_idle();
         let initial = state.dispatch(&req("searchScrapsSemantic", json!(["obsidian volcano", 5])));
         assert!(initial.ok);
         let init_val = initial.result.unwrap();
@@ -4901,7 +5143,8 @@ mod tests {
             "repeated default-root queries within TTL must perform 0 extra directory walks"
         );
 
-        // 3. Editing default-folder note via saveFile immediately reflects on next searchScrapsSemantic.
+        // 3. Editing default-folder note via saveFile schedules coalesced background refresh
+        // and reflects on subsequent searchScrapsSemantic after refresh completes.
         let save = state.dispatch(&req(
             "saveFile",
             json!([
@@ -4911,6 +5154,10 @@ mod tests {
             ]),
         ));
         assert!(save.ok);
+        let trigger_edit =
+            state.dispatch(&req("searchScrapsSemantic", json!(["emerald aurora", 5])));
+        assert!(trigger_edit.ok);
+        state.semantic_refresh.wait_idle();
         let after_edit = state.dispatch(&req("searchScrapsSemantic", json!(["emerald aurora", 5])));
         assert!(after_edit.ok);
         let edit_val = after_edit.result.unwrap();
@@ -4937,6 +5184,10 @@ mod tests {
         ));
         assert!(created.ok);
         assert!(note_b.exists());
+        let trigger_add =
+            state.dispatch(&req("searchScrapsSemantic", json!(["sapphire glacier", 5])));
+        assert!(trigger_add.ok);
+        state.semantic_refresh.wait_idle();
         let after_add =
             state.dispatch(&req("searchScrapsSemantic", json!(["sapphire glacier", 5])));
         assert!(after_add.ok);
@@ -4950,6 +5201,10 @@ mod tests {
         // 5. Deleting a .md note from default folder removes it from search results.
         std::fs::remove_file(&note_b).unwrap();
         invalidate_semantic_freshness_cache(&scrap_dir);
+        let trigger_delete =
+            state.dispatch(&req("searchScrapsSemantic", json!(["sapphire glacier", 5])));
+        assert!(trigger_delete.ok);
+        state.semantic_refresh.wait_idle();
         let after_delete =
             state.dispatch(&req("searchScrapsSemantic", json!(["sapphire glacier", 5])));
         assert!(after_delete.ok);
@@ -4964,12 +5219,80 @@ mod tests {
         // 6. Deleting the last note clears current.json atomically and semanticStatus reports empty.
         std::fs::remove_file(&note_a).unwrap();
         invalidate_semantic_freshness_cache(&scrap_dir);
+        let trigger_empty =
+            state.dispatch(&req("searchScrapsSemantic", json!(["emerald aurora", 5])));
+        assert!(trigger_empty.ok);
+        state.semantic_refresh.wait_idle();
         let after_empty =
             state.dispatch(&req("searchScrapsSemantic", json!(["emerald aurora", 5])));
         assert!(after_empty.ok);
         let status = state.dispatch(&req("semanticStatus", json!([{ "enabled": true }])));
         assert!(status.ok);
         assert_eq!(status.result.unwrap()["state"], "empty");
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn stale_non_default_root_search_returns_immediately_and_coalesces_background_refresh() {
+        let (root, state) = temp_env("sem-async-coalesce");
+        let scrap_dir = root.join("scraps");
+        let ws_dir = root.join("workspace");
+        std::fs::create_dir_all(&scrap_dir).unwrap();
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let note_path = ws_dir.join("note.md");
+        std::fs::write(&note_path, "# Initial\nLegacy baseline comet\n").unwrap();
+
+        state.dispatch(&req(
+            "saveConfig",
+            json!([{ "general": { "scrapDir": scrap_dir.to_string_lossy() } }]),
+        ));
+        let idx_dir = root_index_dir(&state.env.data_dir, &scrap_dir, &ws_dir);
+
+        // Seed the non-default root index first.
+        syki_core::semindex::update_local_semantic_index(&ws_dir, &idx_dir, true).unwrap();
+
+        // Edit the note and invalidate freshness so the index is stale.
+        let save = state.dispatch(&req(
+            "saveFile",
+            json!([
+                note_path.to_string_lossy(),
+                "# Updated\nFresh supernova pulsar beacon\n",
+                "UTF-8"
+            ]),
+        ));
+        assert!(save.ok);
+
+        // Burst of 5 rapid queries on the stale root must return immediately from the existing
+        // index and coalesce background refreshes without redundant walks.
+        for _ in 0..5 {
+            let resp = state.dispatch(&req(
+                "searchScrapsSemantic",
+                json!(["baseline comet", 5, null, [ws_dir.to_string_lossy()]]),
+            ));
+            assert!(resp.ok);
+            assert_eq!(resp.result.unwrap()["semantic"], true);
+        }
+
+        state.semantic_refresh.wait_idle();
+        let scan_count = syki_core::semindex::semantic_freshness_scan_count(&ws_dir, &idx_dir);
+        assert!(
+            scan_count <= 2,
+            "5 rapid stale queries must coalesce into at most 1-2 background scans (got {scan_count})"
+        );
+
+        // Subsequent query sees the refreshed content from the new generation.
+        let fresh = state.dispatch(&req(
+            "searchScrapsSemantic",
+            json!(["supernova pulsar", 5, null, [ws_dir.to_string_lossy()]]),
+        ));
+        assert!(fresh.ok);
+        let fresh_val = fresh.result.unwrap();
+        assert_eq!(fresh_val["semantic"], true);
+        assert!(fresh_val["results"][0]["matches"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("supernova pulsar"));
 
         let _ = std::fs::remove_dir_all(root);
     }
@@ -6136,14 +6459,13 @@ mod tests {
         "printPickPdfPath",
         "ptyPickFolder",
         "pickFilePath",
-        // Blocking network, subprocess, compute, and long CDP calls (11)
+        // Blocking network, subprocess, compute, and long CDP calls (10)
         "detectLLMProvider",
         "fetchModels",
         "checkAppUpdate",
         "runCommandFilter",
         "extractPiiSpans",
         "semanticUpdate",
-        "searchScrapsSemantic",
         "transcribeVoiceCache",
         "printPreview",
         "printSavePdf",
@@ -6160,15 +6482,11 @@ mod tests {
         "openExternal",
         "revealPath",
         "showInFileExplorer",
-        // Disk-heavy scrap search, semantic index status fallback, and plugin directory hashing (4)
-        "searchScraps",
-        "scrapFilterOptions",
-        "semanticStatus",
+        // Plugin directory hashing (1)
         "evaluatePluginLoad",
-        // Newly reclassified heavy audio, disk-hashing, clipboard, drawing sync, and cleanup calls (11)
+        // Heavy audio, clipboard, drawing sync, and cleanup calls (10)
         "startMeetingRecording",
         "abortMeetingRecording",
-        "checkFilesDiskSig",
         "copyPNGToClipboard",
         "saveImageDrawing",
         "removePiiFilter",
@@ -6181,7 +6499,7 @@ mod tests {
 
     #[test]
     fn classify_rpc_lane_routes_blocking_and_fast_methods() {
-        assert_eq!(KNOWN_BLOCKING_RPC_METHODS.len(), 44);
+        assert_eq!(KNOWN_BLOCKING_RPC_METHODS.len(), 39);
         for method in KNOWN_BLOCKING_RPC_METHODS {
             assert_eq!(
                 classify_rpc_lane(method),
@@ -6199,6 +6517,14 @@ mod tests {
             RpcLane::Blocking,
             "expected empty method name to default to RpcLane::Blocking"
         );
+
+        for method in SEARCH_RPC_METHODS {
+            assert_eq!(
+                classify_rpc_lane(method),
+                RpcLane::Search,
+                "expected {method} to classify as RpcLane::Search"
+            );
+        }
 
         let fast_methods = [
             "saveFileChecked",
@@ -6244,11 +6570,32 @@ mod tests {
             );
         }
 
-        assert_eq!(KNOWN_BLOCKING_RPC_METHODS.len(), 44);
+        let mut search_seen = std::collections::HashSet::with_capacity(SEARCH_RPC_METHODS.len());
+        for &method in SEARCH_RPC_METHODS {
+            assert!(
+                search_seen.insert(method),
+                "duplicate method in SEARCH_RPC_METHODS allowlist: {method}"
+            );
+            assert!(
+                !seen.contains(method),
+                "search-lane method {method} must not appear in FAST_RPC_METHODS allowlist"
+            );
+            assert_eq!(
+                classify_rpc_lane(method),
+                RpcLane::Search,
+                "expected search-lane method {method} to classify as RpcLane::Search"
+            );
+        }
+
+        assert_eq!(KNOWN_BLOCKING_RPC_METHODS.len(), 39);
         for &blocking in KNOWN_BLOCKING_RPC_METHODS {
             assert!(
                 !seen.contains(blocking),
                 "blocking method {blocking} must not appear in FAST_RPC_METHODS allowlist"
+            );
+            assert!(
+                !search_seen.contains(blocking),
+                "blocking method {blocking} must not appear in SEARCH_RPC_METHODS allowlist"
             );
         }
     }
