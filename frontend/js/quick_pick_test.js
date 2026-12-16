@@ -227,7 +227,6 @@ function createHarness(opts = {}) {
     openAiModelsSettings: () => ranCommands.push('openAiModelsSettings'),
     openAboutDialog: () => ranCommands.push('openAboutDialog'),
     openWelcomeNoteTab: () => ranCommands.push('openWelcomeNoteTab'),
-    openOnlineManual: () => ranCommands.push('openOnlineManual'),
     saveActiveFile: () => ranCommands.push('saveActiveFile'),
     openFindBar: () => ranCommands.push('openFindBar'),
     togglePreview: () => ranCommands.push('togglePreview'),
