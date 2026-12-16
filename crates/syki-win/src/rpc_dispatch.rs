@@ -15,8 +15,9 @@ use syki_core::search::{
 };
 use syki_core::semindex::{
     embed_local_hash, invalidate_semantic_freshness_cache,
-    invalidate_semantic_freshness_cache_for_path, root_index_dir, semantic_status,
-    sync_local_semantic_index_if_stale, update_local_semantic_index, MmapVectorIndex,
+    invalidate_semantic_freshness_cache_for_path, prune_all_semantic_index_generations,
+    resolve_active_index_info, root_index_dir, semantic_status, sync_local_semantic_index_if_stale,
+    update_local_semantic_index, MmapVectorIndex,
 };
 use syki_core::storage::note::cyrb53_utf16_sig;
 use syki_core::storage::{
@@ -240,6 +241,8 @@ struct FileStamp {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SemanticIndexStamp {
     index_dir: PathBuf,
+    generation: Option<String>,
+    snapshot_dir: PathBuf,
     vec_path: PathBuf,
     meta_path: PathBuf,
     vec_file: FileStamp,
@@ -422,13 +425,15 @@ fn read_file_stamp(path: &Path) -> Option<FileStamp> {
 }
 
 fn read_semantic_index_stamp(index_dir: &Path) -> Option<SemanticIndexStamp> {
-    let (vec_path, meta_path) = MmapVectorIndex::index_paths(index_dir);
-    let vec_file = read_file_stamp(&vec_path)?;
-    let meta_file = read_file_stamp(&meta_path)?;
+    let info = resolve_active_index_info(index_dir)?;
+    let vec_file = read_file_stamp(&info.vectors_path)?;
+    let meta_file = read_file_stamp(&info.chunks_path)?;
     Some(SemanticIndexStamp {
         index_dir: index_dir.to_path_buf(),
-        vec_path,
-        meta_path,
+        generation: info.generation,
+        snapshot_dir: info.dir,
+        vec_path: info.vectors_path,
+        meta_path: info.chunks_path,
         vec_file,
         meta_file,
     })
@@ -537,6 +542,7 @@ impl CoreState {
         if let Ok(raw_session) = std::fs::read_to_string(state.session_store.path()) {
             state.record_authorized_note_dirs_from_session_json(&raw_session);
         }
+        prune_all_semantic_index_generations(&state.env.data_dir);
         state
     }
 
@@ -631,27 +637,49 @@ impl CoreState {
     }
 
     fn load_or_cache_semantic_index(&self, index_dir: &Path) -> Option<Arc<MmapVectorIndex>> {
-        let stamp = read_semantic_index_stamp(index_dir)?;
-        {
-            let mut guard = self.semantic_index.lock().expect("semantic_index mutex");
-            if let Some(idx) = guard.get_and_touch(index_dir, &stamp) {
-                return (!idx.is_empty()).then_some(idx);
+        for attempt in 0..3 {
+            let Some(stamp) = read_semantic_index_stamp(index_dir) else {
+                self.evict_semantic_index(index_dir);
+                return None;
+            };
+            {
+                let mut guard = self.semantic_index.lock().expect("semantic_index mutex");
+                if let Some(idx) = guard.get_and_touch(index_dir, &stamp) {
+                    return (!idx.is_empty()).then_some(idx);
+                }
+            }
+            let require_manifest = stamp.generation.is_some();
+            match MmapVectorIndex::open_mmap_snapshot(&stamp.snapshot_dir, require_manifest) {
+                Ok(idx) => {
+                    #[cfg(test)]
+                    self.semantic_index_loads
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if idx.is_empty() {
+                        return None;
+                    }
+                    let arc = Arc::new(idx);
+                    let mut guard = self.semantic_index.lock().expect("semantic_index mutex");
+                    guard.insert(CachedSemanticIndex {
+                        stamp,
+                        index: Arc::clone(&arc),
+                    });
+                    return Some(arc);
+                }
+                Err(_) => {
+                    // Retry if a concurrent writer swapped `current.json` and pruned the old
+                    // generation between stamp resolution and opening the snapshot.
+                    if attempt < 2 {
+                        if let Some(next_stamp) = read_semantic_index_stamp(index_dir) {
+                            if next_stamp != stamp {
+                                continue;
+                            }
+                        }
+                    }
+                    return None;
+                }
             }
         }
-        #[cfg(test)]
-        self.semantic_index_loads
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let idx = MmapVectorIndex::open_mmap(index_dir).ok()?;
-        if idx.is_empty() {
-            return None;
-        }
-        let arc = Arc::new(idx);
-        let mut guard = self.semantic_index.lock().expect("semantic_index mutex");
-        guard.insert(CachedSemanticIndex {
-            stamp,
-            index: Arc::clone(&arc),
-        });
-        Some(arc)
+        None
     }
 
     fn save_trust_registry(&self, registry: &TrustRegistry) -> Result<(), String> {
@@ -2038,9 +2066,9 @@ impl CoreState {
                             stamp.vec_file.modified,
                         )
                     } else {
-                        let updated_time = std::fs::metadata(index_dir.join("vectors.bin"))
-                            .and_then(|m| m.modified())
-                            .ok();
+                        let updated_time = resolve_active_index_info(&index_dir)
+                            .and_then(|info| std::fs::metadata(&info.vectors_path).ok())
+                            .and_then(|m| m.modified().ok());
                         (semantic_status(&index_dir, enabled), updated_time)
                     };
                 let exists = report.state == "ready";
@@ -2084,12 +2112,13 @@ impl CoreState {
                 let rebuild = param_bool(&req.params, 1, "rebuild").unwrap_or(false);
                 let scrap_dir = ScrapStore::resolve_scrap_dir(&self.config_store.scrap_dir());
                 let index_dir = self.env.data_dir.join("semindex");
-                // Drop any live cached mmap before rewriting vectors.bin on Windows.
-                self.clear_semantic_index_cache();
                 invalidate_semantic_freshness_cache(&scrap_dir);
                 let t0 = std::time::Instant::now();
                 match update_local_semantic_index(&scrap_dir, &index_dir, rebuild) {
                     Ok(stats) => {
+                        // Drop cached entry after publishing the new generation so in-flight
+                        // readers stay non-blocking during the rebuild and new reads switch cleanly.
+                        self.clear_semantic_index_cache();
                         let secs = (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0;
                         if let Some(tx) = self
                             .event_sender
@@ -2160,7 +2189,6 @@ impl CoreState {
                     None
                 };
 
-                let default_index_dir = self.env.data_dir.join("semindex");
                 let mut merged_hits: Vec<SearchResult> = Vec::new();
                 let mut query_vecs: std::collections::HashMap<usize, Vec<f32>> =
                     std::collections::HashMap::new();
@@ -2169,25 +2197,9 @@ impl CoreState {
                     let resolved_root = ScrapStore::resolve_scrap_dir(root);
                     let index_dir =
                         root_index_dir(&self.env.data_dir, &default_dir, &resolved_root);
-                    let is_default_root = index_dir == default_index_dir;
 
-                    let idx_opt = if is_default_root {
-                        match self.load_or_cache_semantic_index(&index_dir) {
-                            Some(idx) => Some(idx),
-                            None => {
-                                self.evict_semantic_index(&index_dir);
-                                let _ =
-                                    update_local_semantic_index(&resolved_root, &index_dir, false);
-                                self.load_or_cache_semantic_index(&index_dir)
-                            }
-                        }
-                    } else {
-                        let _ =
-                            sync_local_semantic_index_if_stale(&resolved_root, &index_dir, || {
-                                self.evict_semantic_index(&index_dir);
-                            });
-                        self.load_or_cache_semantic_index(&index_dir)
-                    };
+                    let _ = sync_local_semantic_index_if_stale(&resolved_root, &index_dir, || {});
+                    let idx_opt = self.load_or_cache_semantic_index(&index_dir);
 
                     if let Some(idx) = idx_opt {
                         let dim = idx.dim();
@@ -4230,7 +4242,8 @@ mod tests {
 
         // 4. External file change invalidates cache and triggers reload on next search.
         let index_dir = state.env.data_dir.join("semindex");
-        let chunks_path = index_dir.join("chunks.jsonl");
+        let active = resolve_active_index_info(&index_dir).expect("active generation");
+        let chunks_path = active.chunks_path;
         let mut raw_jsonl = std::fs::read_to_string(&chunks_path).unwrap();
         raw_jsonl = raw_jsonl.replace("Quantum espresso", "External refreshed espresso");
         std::fs::write(&chunks_path, raw_jsonl).unwrap();
@@ -4417,7 +4430,10 @@ mod tests {
             .all(|r| r["fileName"].as_str() == Some("2026-12-09.md")));
         let ws_idx_dir = root_index_dir(&state.env.data_dir, &scrap_dir, &ws_dir);
         assert!(ws_idx_dir.starts_with(state.env.data_dir.join("semindex").join("roots")));
-        assert!(ws_idx_dir.join("vectors.bin").exists());
+        assert!(ws_idx_dir.join("current.json").exists());
+        let ws_active = resolve_active_index_info(&ws_idx_dir).expect("active ws generation");
+        assert!(ws_active.generation.is_some());
+        assert!(ws_active.vectors_path.exists());
 
         // Repeat search on unchanged workspace folder reuses cached mmap (zero extra loads).
         let loads_after_first = state.semantic_index_loads.load(Ordering::SeqCst);
@@ -4739,6 +4755,279 @@ mod tests {
         assert_eq!(
             syki_core::semindex::semantic_freshness_scan_count(&ws_dir, &idx_dir),
             4
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn default_root_search_reflects_edits_adds_deletes_without_manual_rebuild_and_honors_ttl() {
+        let (root, state) = temp_env("sem-default-root-sync");
+        let scrap_dir = root.join("scraps");
+        std::fs::create_dir_all(&scrap_dir).unwrap();
+        let note_a = scrap_dir.join("2026-12-10.md");
+        std::fs::write(&note_a, "# Daily\nOriginal obsidian volcano note\n").unwrap();
+
+        state.dispatch(&req(
+            "saveConfig",
+            json!([{ "general": { "scrapDir": scrap_dir.to_string_lossy() } }]),
+        ));
+        let idx_dir = state.env.data_dir.join("semindex");
+
+        // 1. Initial search on default root builds index with 1 walk.
+        let initial = state.dispatch(&req("searchScrapsSemantic", json!(["obsidian volcano", 5])));
+        assert!(initial.ok);
+        let init_val = initial.result.unwrap();
+        assert_eq!(init_val["semantic"], true);
+        assert!(init_val["results"][0]["matches"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("obsidian volcano"));
+        assert_eq!(
+            syki_core::semindex::semantic_freshness_scan_count(&scrap_dir, &idx_dir),
+            1
+        );
+
+        // 2. Repeated searches within 3s TTL perform zero extra directory walks.
+        for _ in 0..3 {
+            let warm = state.dispatch(&req("searchScrapsSemantic", json!(["obsidian volcano", 5])));
+            assert!(warm.ok);
+        }
+        assert_eq!(
+            syki_core::semindex::semantic_freshness_scan_count(&scrap_dir, &idx_dir),
+            1,
+            "repeated default-root queries within TTL must perform 0 extra directory walks"
+        );
+
+        // 3. Editing default-folder note via saveFile immediately reflects on next searchScrapsSemantic.
+        let save = state.dispatch(&req(
+            "saveFile",
+            json!([
+                note_a.to_string_lossy(),
+                "# Daily\nUpdated emerald aurora telescope note\n",
+                "UTF-8"
+            ]),
+        ));
+        assert!(save.ok);
+        let after_edit = state.dispatch(&req("searchScrapsSemantic", json!(["emerald aurora", 5])));
+        assert!(after_edit.ok);
+        let edit_val = after_edit.result.unwrap();
+        assert_eq!(edit_val["semantic"], true);
+        assert!(edit_val["results"][0]["matches"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("emerald aurora"));
+        assert_eq!(
+            syki_core::semindex::semantic_freshness_scan_count(&scrap_dir, &idx_dir),
+            2
+        );
+
+        // 4. Adding a new .md note in default folder reflects without calling semanticUpdate.
+        let note_b = scrap_dir.join("2026-12-11.md");
+        let created = state.dispatch(&req(
+            "createNoteInFolder",
+            json!([
+                "# Second\nAdded sapphire glacier expedition\n",
+                "UTF-8",
+                "2026-12-11.md",
+                scrap_dir.to_string_lossy()
+            ]),
+        ));
+        assert!(created.ok);
+        assert!(note_b.exists());
+        let after_add =
+            state.dispatch(&req("searchScrapsSemantic", json!(["sapphire glacier", 5])));
+        assert!(after_add.ok);
+        assert!(
+            after_add.result.unwrap()["results"][0]["matches"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("sapphire glacier")
+        );
+
+        // 5. Deleting a .md note from default folder removes it from search results.
+        std::fs::remove_file(&note_b).unwrap();
+        invalidate_semantic_freshness_cache(&scrap_dir);
+        let after_delete =
+            state.dispatch(&req("searchScrapsSemantic", json!(["sapphire glacier", 5])));
+        assert!(after_delete.ok);
+        let del_results = after_delete.result.unwrap()["results"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert!(del_results
+            .iter()
+            .all(|r| r["fileName"].as_str() != Some("2026-12-11.md")));
+
+        // 6. Deleting the last note clears current.json atomically and semanticStatus reports empty.
+        std::fs::remove_file(&note_a).unwrap();
+        invalidate_semantic_freshness_cache(&scrap_dir);
+        let after_empty =
+            state.dispatch(&req("searchScrapsSemantic", json!(["emerald aurora", 5])));
+        assert!(after_empty.ok);
+        let status = state.dispatch(&req("semanticStatus", json!([{ "enabled": true }])));
+        assert!(status.ok);
+        assert_eq!(status.result.unwrap()["state"], "empty");
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn startup_sweeps_orphaned_semindex_generations() {
+        let root = std::env::temp_dir().join(format!(
+            "syki-win-startup-prune-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let data_dir = root.join("data");
+        let scrap_dir = root.join("scraps");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&scrap_dir).unwrap();
+        std::fs::write(scrap_dir.join("note.md"), "Startup prune active note\n").unwrap();
+
+        let idx_dir = data_dir.join("semindex");
+        update_local_semantic_index(&scrap_dir, &idx_dir, true).unwrap();
+        let active = resolve_active_index_info(&idx_dir).expect("active generation");
+        let orphan = idx_dir.join("gen-00000000000000000000000000000001-42-1");
+        std::fs::create_dir_all(&orphan).unwrap();
+        std::fs::write(orphan.join("vectors.bin"), b"stale").unwrap();
+
+        let env = RuntimeEnv {
+            data_dir: data_dir.clone(),
+            instance_id: "startup-prune-test".to_string(),
+        };
+        let _state = CoreState::new(env, None);
+
+        assert!(
+            !orphan.exists(),
+            "startup sweep must remove orphaned gen-* dir"
+        );
+        assert!(
+            active.dir.exists(),
+            "startup sweep must keep active gen-* dir"
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn concurrent_search_scraps_semantic_and_semantic_update_have_zero_errors() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let (root, state) = temp_env("sem-concurrent-rpc");
+        let state = Arc::new(state);
+        let scrap_dir = root.join("scraps");
+        std::fs::create_dir_all(&scrap_dir).unwrap();
+        let note_a = scrap_dir.join("2026-12-12.md");
+        let note_b = scrap_dir.join("2026-12-13.md");
+        std::fs::write(&note_a, "v0 cobalt turbine blueprint\n").unwrap();
+        std::fs::write(&note_b, "v0 amber solar observatory\n").unwrap();
+
+        state.dispatch(&req(
+            "saveConfig",
+            json!([{ "general": { "scrapDir": scrap_dir.to_string_lossy() } }]),
+        ));
+        let seed = state.dispatch(&req(
+            "semanticUpdate",
+            json!([{ "enabled": true }, true, true]),
+        ));
+        assert!(seed.ok);
+
+        let done = Arc::new(AtomicBool::new(false));
+        let errors = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        std::thread::scope(|s| {
+            // Writer thread running repeated semanticUpdate rebuilds while mutating notes.
+            {
+                let state = Arc::clone(&state);
+                let note_a = note_a.clone();
+                let errors = Arc::clone(&errors);
+                let done = Arc::clone(&done);
+                s.spawn(move || {
+                    for iter in 1..=12usize {
+                        let save = state.dispatch(&req(
+                            "saveFile",
+                            json!([
+                                note_a.to_string_lossy(),
+                                format!("v{iter} cobalt turbine blueprint\nv{iter} amber solar observatory\n"),
+                                "UTF-8"
+                            ]),
+                        ));
+                        if !save.ok {
+                            errors
+                                .lock()
+                                .unwrap()
+                                .push(format!("saveFile failed: {:?}", save.error));
+                            break;
+                        }
+                        let upd = state.dispatch(&req(
+                            "semanticUpdate",
+                            json!([{ "enabled": true }, iter % 3 == 0, true]),
+                        ));
+                        if !upd.ok {
+                            errors
+                                .lock()
+                                .unwrap()
+                                .push(format!("semanticUpdate failed: {:?}", upd.error));
+                            break;
+                        }
+                    }
+                    done.store(true, Ordering::Relaxed);
+                });
+            }
+
+            // 3 concurrent reader threads calling searchScrapsSemantic continuously.
+            for _ in 0..3usize {
+                let state = Arc::clone(&state);
+                let done = Arc::clone(&done);
+                let errors = Arc::clone(&errors);
+                s.spawn(move || {
+                    while !done.load(Ordering::Relaxed) {
+                        let res = state
+                            .dispatch(&req("searchScrapsSemantic", json!(["cobalt turbine", 5])));
+                        if !res.ok {
+                            errors
+                                .lock()
+                                .unwrap()
+                                .push(format!("searchScrapsSemantic failed: {:?}", res.error));
+                            break;
+                        }
+                        let val = res.result.unwrap();
+                        if val["semantic"] != true {
+                            errors
+                                .lock()
+                                .unwrap()
+                                .push(format!("unexpected non-semantic fallback: {val}"));
+                            break;
+                        }
+                        let results = val["results"].as_array().unwrap();
+                        if results.is_empty() {
+                            errors
+                                .lock()
+                                .unwrap()
+                                .push("empty semantic results during update".to_string());
+                            break;
+                        }
+                        let top_text = results[0]["matches"][0]["text"].as_str().unwrap_or("");
+                        if !top_text.contains("cobalt turbine") && !top_text.contains("amber solar")
+                        {
+                            errors
+                                .lock()
+                                .unwrap()
+                                .push(format!("mismatched chunk text: {top_text:?}"));
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+
+        let errs = errors.lock().unwrap();
+        assert!(
+            errs.is_empty(),
+            "concurrent searchScrapsSemantic and semanticUpdate must have zero errors: {errs:?}"
         );
 
         let _ = std::fs::remove_dir_all(root);
