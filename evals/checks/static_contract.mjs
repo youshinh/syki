@@ -168,6 +168,349 @@ export function checkCssPrunedSelectors(repoRoot) {
   };
 }
 
+const Z_INDEX_TIER_ORDER = [
+  '--z-chrome',
+  '--z-floating',
+  '--z-modal',
+  '--z-popover',
+  '--z-toast',
+  '--z-critical',
+];
+const Z_INDEX_LOCAL_MAX = 49;
+const Z_INDEX_MAX_CALC_OFFSET = 50;
+const Z_INDEX_KEYWORDS = new Set(['auto', 'inherit', 'initial', 'unset', 'revert']);
+
+const EXPECTED_OVERLAY_TIERS = [
+  { selector: '.find-replace-bar', tier: '--z-floating' },
+  { selector: '.inline-prompt-bar', tier: '--z-floating' },
+  { selector: '.modal-backdrop', tier: '--z-modal' },
+  { selector: '.quick-pick-modal', tier: '--z-modal' },
+  { selector: '#context-menu', tier: '--z-popover' },
+  { selector: '#tab-context-menu', tier: '--z-popover' },
+  { selector: '#status-context-menu', tier: '--z-popover' },
+  { selector: '#agent-tab-context-menu', tier: '--z-popover' },
+  { selector: '.status-ai-pop', tier: '--z-popover' },
+  { selector: '.running-tasks-panel', tier: '--z-popover' },
+  { selector: '.encoding-popover', tier: '--z-popover' },
+  { selector: '.help-menu', tier: '--z-popover' },
+  { selector: '#zoom-popover', tier: '--z-popover' },
+  { selector: '.tab-list-panel', tier: '--z-popover' },
+  { selector: '.chrome-overflow-popover', tier: '--z-popover' },
+  { selector: '.mermaid-style-popover', tier: '--z-popover' },
+  { selector: '.context-submenu', aboveTier: '--z-popover', belowTier: '--z-toast' },
+  { selector: '.drop-overlay', tier: '--z-critical' },
+];
+
+function stripCssCommentsPreserveLines(cssText) {
+  return cssText.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '));
+}
+
+function stripJsCommentsPreserveLines(jsText) {
+  let out = '';
+  let i = 0;
+  let quote = null;
+  while (i < jsText.length) {
+    const ch = jsText[i];
+    const next = jsText[i + 1];
+    if (quote) {
+      out += ch;
+      if (ch === '\\' && i + 1 < jsText.length) {
+        out += next;
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      i++;
+      continue;
+    }
+    if (ch === '\'' || ch === '"' || ch === '`') {
+      quote = ch;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      while (i < jsText.length && jsText[i] !== '\n') {
+        out += ' ';
+        i++;
+      }
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      out += '  ';
+      i += 2;
+      while (i < jsText.length && !(jsText[i] === '*' && jsText[i + 1] === '/')) {
+        out += jsText[i] === '\n' ? '\n' : ' ';
+        i++;
+      }
+      if (i < jsText.length) {
+        out += '  ';
+        i += 2;
+      }
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+export function parseZIndexTokens(tokensCssText) {
+  const stripped = stripCssCommentsPreserveLines(tokensCssText);
+  const tokens = new Map();
+  const errors = [];
+  const rootRe = /:root\s*\{([^}]*)\}/g;
+  let rm;
+  while ((rm = rootRe.exec(stripped))) {
+    const body = rm[1];
+    const declRe = /(--z-[a-z0-9-]+)\s*:\s*([^;]+);/gi;
+    let dm;
+    while ((dm = declRe.exec(body))) {
+      const name = dm[1].trim();
+      const rawVal = dm[2].trim();
+      if (!/^-?\d+$/.test(rawVal)) {
+        errors.push(`token ${name} has non-integer value "${rawVal}"`);
+        continue;
+      }
+      tokens.set(name, Number(rawVal));
+    }
+  }
+  for (const tier of Z_INDEX_TIER_ORDER) {
+    if (!tokens.has(tier)) {
+      errors.push(`missing required z-index token ${tier} in tokens.css :root`);
+    }
+  }
+  for (let i = 1; i < Z_INDEX_TIER_ORDER.length; i++) {
+    const prev = Z_INDEX_TIER_ORDER[i - 1];
+    const curr = Z_INDEX_TIER_ORDER[i];
+    if (tokens.has(prev) && tokens.has(curr) && tokens.get(prev) >= tokens.get(curr)) {
+      errors.push(`z-index tier inversion in tokens.css: ${prev} (${tokens.get(prev)}) >= ${curr} (${tokens.get(curr)})`);
+    }
+  }
+  return { tokens, errors };
+}
+
+export function evaluateZIndexValue(rawValue, tokens) {
+  const cleaned = String(rawValue || '').replace(/\s*!important\s*$/i, '').trim();
+  if (!cleaned) return { ok: false, reason: 'empty z-index value' };
+  if (Z_INDEX_KEYWORDS.has(cleaned.toLowerCase())) {
+    return { ok: true, resolved: null };
+  }
+  if (/^-?\d+$/.test(cleaned)) {
+    const num = Number(cleaned);
+    if (num > Z_INDEX_LOCAL_MAX) {
+      return { ok: false, reason: `hardcoded global z-index ${num} (>= ${Z_INDEX_LOCAL_MAX + 1}); use var(--z-*)` };
+    }
+    return { ok: true, resolved: num };
+  }
+  const varMatch = /^var\(\s*(--z-[a-z0-9-]+)\s*(?:,\s*(-?\d+)\s*)?\)$/i.exec(cleaned);
+  if (varMatch) {
+    const tokenName = varMatch[1];
+    if (!tokens.has(tokenName)) {
+      return { ok: false, reason: `unknown z-index token ${tokenName}` };
+    }
+    const base = tokens.get(tokenName);
+    if (varMatch[2] !== undefined && Number(varMatch[2]) !== base) {
+      return { ok: false, reason: `fallback ${varMatch[2]} does not match ${tokenName} (${base})` };
+    }
+    return { ok: true, resolved: base, token: tokenName };
+  }
+  const calcMatch = /^calc\(\s*var\(\s*(--z-[a-z0-9-]+)\s*\)\s*([+-])\s*(\d+)\s*\)$/i.exec(cleaned);
+  if (calcMatch) {
+    const tokenName = calcMatch[1];
+    const op = calcMatch[2];
+    const offset = Number(calcMatch[3]);
+    if (!tokens.has(tokenName)) {
+      return { ok: false, reason: `unknown z-index token ${tokenName} in calc()` };
+    }
+    if (op !== '+') {
+      return { ok: false, reason: `disallowed negative calc() offset "${cleaned}"` };
+    }
+    if (offset < 1 || offset > Z_INDEX_MAX_CALC_OFFSET) {
+      return { ok: false, reason: `disallowed calc() offset +${offset} (allowed: +1..+${Z_INDEX_MAX_CALC_OFFSET})` };
+    }
+    const base = tokens.get(tokenName);
+    const resolved = base + offset;
+    const tierIdx = Z_INDEX_TIER_ORDER.indexOf(tokenName);
+    if (tierIdx >= 0 && tierIdx + 1 < Z_INDEX_TIER_ORDER.length) {
+      const nextTier = Z_INDEX_TIER_ORDER[tierIdx + 1];
+      if (tokens.has(nextTier) && resolved >= tokens.get(nextTier)) {
+        return { ok: false, reason: `calc() offset crosses into ${nextTier} (${resolved} >= ${tokens.get(nextTier)})` };
+      }
+    }
+    return { ok: true, resolved, token: tokenName, offset };
+  }
+  if (/^calc\(/i.test(cleaned)) {
+    return { ok: false, reason: `disallowed calc() expression "${cleaned}"` };
+  }
+  return { ok: false, reason: `unsupported z-index value "${cleaned}"` };
+}
+
+function collectCssRuleZIndex(strippedCss, tokens, selectorMap) {
+  let i = 0;
+  const len = strippedCss.length;
+  const parseBlock = (endIdx) => {
+    while (i < endIdx) {
+      while (i < endIdx && /\s/.test(strippedCss[i])) i++;
+      if (i >= endIdx) break;
+      const start = i;
+      let braceIdx = -1;
+      let semiIdx = -1;
+      while (i < endIdx) {
+        if (strippedCss[i] === '{') {
+          braceIdx = i;
+          break;
+        }
+        if (strippedCss[i] === ';') {
+          semiIdx = i;
+          break;
+        }
+        i++;
+      }
+      if (semiIdx >= 0) {
+        i = semiIdx + 1;
+        continue;
+      }
+      if (braceIdx < 0) break;
+      const prelude = strippedCss.slice(start, braceIdx).trim();
+      let depth = 1;
+      let j = braceIdx + 1;
+      while (j < endIdx && depth > 0) {
+        if (strippedCss[j] === '{') depth++;
+        else if (strippedCss[j] === '}') depth--;
+        j++;
+      }
+      const blockEnd = j - 1;
+      if (prelude.startsWith('@')) {
+        if (/^@(?:media|supports|layer|document)\b/i.test(prelude)) {
+          i = braceIdx + 1;
+          parseBlock(blockEnd);
+        }
+        i = j;
+        continue;
+      }
+      const declBlock = strippedCss.slice(braceIdx + 1, blockEnd);
+      const declRe = /(?:^|[;\s])z-index\s*:\s*([^;{}]+)/gi;
+      let dm;
+      let lastResolved = null;
+      while ((dm = declRe.exec(declBlock))) {
+        const evalRes = evaluateZIndexValue(dm[1], tokens);
+        if (evalRes.ok && typeof evalRes.resolved === 'number') {
+          lastResolved = evalRes.resolved;
+        }
+      }
+      if (lastResolved !== null) {
+        for (const rawSel of prelude.split(',')) {
+          const sel = rawSel.replace(/\s+/g, ' ').trim();
+          if (sel) selectorMap.set(sel, lastResolved);
+        }
+      }
+      i = j;
+    }
+  };
+  parseBlock(len);
+}
+
+export function findZIndexViolationsInCss(cssText, tokens, relPath = '<css>') {
+  const stripped = stripCssCommentsPreserveLines(cssText);
+  const violations = [];
+  const declRe = /(?:^|[;{\s])z-index\s*:\s*([^;{}]+)/gi;
+  let m;
+  while ((m = declRe.exec(stripped))) {
+    const rawVal = m[1].trim();
+    const evalRes = evaluateZIndexValue(rawVal, tokens);
+    if (!evalRes.ok) {
+      const line = stripped.slice(0, m.index).split('\n').length;
+      violations.push(`${relPath}:L${line}: ${evalRes.reason}`);
+    }
+  }
+  return violations;
+}
+
+export function findZIndexViolationsInJs(jsText, tokens, relPath = '<js>') {
+  const stripped = stripJsCommentsPreserveLines(jsText);
+  const violations = [];
+  const cssInJsRe = /z-index\s*:\s*([^;}"'`\n]+)/gi;
+  let m;
+  while ((m = cssInJsRe.exec(stripped))) {
+    const rawVal = m[1].trim();
+    const evalRes = evaluateZIndexValue(rawVal, tokens);
+    if (!evalRes.ok) {
+      const line = stripped.slice(0, m.index).split('\n').length;
+      violations.push(`${relPath}:L${line}: ${evalRes.reason}`);
+    }
+  }
+  const propAssignRe = /\.zIndex\s*=\s*(?:(['"`])([^'"`]*)\1|(-?\d+))/g;
+  while ((m = propAssignRe.exec(stripped))) {
+    const rawVal = (m[2] !== undefined ? m[2] : m[3]).trim();
+    if (!rawVal) continue;
+    const evalRes = evaluateZIndexValue(rawVal, tokens);
+    if (!evalRes.ok) {
+      const line = stripped.slice(0, m.index).split('\n').length;
+      violations.push(`${relPath}:L${line}: ${evalRes.reason}`);
+    }
+  }
+  return violations;
+}
+
+export function checkZIndexTokenContract(repoRoot) {
+  const tokensPath = path.join(repoRoot, 'frontend', 'css', 'tokens.css');
+  if (!fs.existsSync(tokensPath)) {
+    return { ok: false, status: 'fail', detail: 'frontend/css/tokens.css missing' };
+  }
+  const { tokens, errors: tokenErrors } = parseZIndexTokens(fs.readFileSync(tokensPath, 'utf8'));
+  const violations = [...tokenErrors];
+
+  const cssDir = path.join(repoRoot, 'frontend', 'css');
+  const cssFiles = walkFiles(cssDir, (n) => n.endsWith('.css') && n !== 'tokens.css').sort();
+  const selectorMap = new Map();
+  for (const p of cssFiles) {
+    const rel = path.relative(repoRoot, p).replace(/\\/g, '/');
+    const src = fs.readFileSync(p, 'utf8');
+    violations.push(...findZIndexViolationsInCss(src, tokens, rel));
+    if (tokenErrors.length === 0) {
+      collectCssRuleZIndex(stripCssCommentsPreserveLines(src), tokens, selectorMap);
+    }
+  }
+
+  const jsDir = path.join(repoRoot, 'frontend', 'js');
+  const jsFiles = fs.existsSync(jsDir)
+    ? walkFiles(jsDir, (n) => n.endsWith('.js') && !n.endsWith('_test.js')).sort()
+    : [];
+  for (const p of jsFiles) {
+    const rel = path.relative(repoRoot, p).replace(/\\/g, '/');
+    const src = fs.readFileSync(p, 'utf8');
+    violations.push(...findZIndexViolationsInJs(src, tokens, rel));
+  }
+
+  if (tokenErrors.length === 0) {
+    for (const spec of EXPECTED_OVERLAY_TIERS) {
+      if (!selectorMap.has(spec.selector)) continue;
+      const actual = selectorMap.get(spec.selector);
+      if (spec.tier) {
+        const expected = tokens.get(spec.tier);
+        if (actual !== expected) {
+          violations.push(`tier mismatch for ${spec.selector}: resolved ${actual}, expected ${spec.tier} (${expected})`);
+        }
+      } else if (spec.aboveTier && spec.belowTier) {
+        const low = tokens.get(spec.aboveTier);
+        const high = tokens.get(spec.belowTier);
+        if (!(actual > low && actual < high)) {
+          violations.push(`tier mismatch for ${spec.selector}: resolved ${actual}, expected (${low} < z < ${high})`);
+        }
+      }
+    }
+  }
+
+  return {
+    ok: violations.length === 0,
+    status: violations.length === 0 ? 'pass' : 'fail',
+    detail: violations.length === 0
+      ? `6-tier z-index scale valid across ${cssFiles.length} CSS and ${jsFiles.length} JS file(s)`
+      : `z-index contract violations (${violations.length}): ${violations.slice(0, 8).join('; ')}`,
+  };
+}
+
 function checkHtmlAssetsResolve(repoRoot) {
   const htmlPath = path.join(repoRoot, 'frontend', 'index.html');
   if (!fs.existsSync(htmlPath)) return { ok: false, status: 'fail', detail: 'frontend/index.html missing' };
@@ -689,6 +1032,7 @@ export function runStaticChecks(repoRoot = DEFAULT_ROOT) {
     'prune.html_pruned_ids': checkHtmlPrunedIds(repoRoot),
     'prune.app_js_pruned_calls': checkAppJsPrunedCalls(repoRoot),
     'prune.css_pruned_selectors': checkCssPrunedSelectors(repoRoot),
+    'frontend.z_index_tokens': checkZIndexTokenContract(repoRoot),
     'frontend.html_assets_resolve': checkHtmlAssetsResolve(repoRoot),
     'frontend.html_div_balance': checkHtmlDivBalance(repoRoot),
     'frontend.js_syntax': checkJsSyntax(repoRoot),

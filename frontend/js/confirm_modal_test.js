@@ -660,6 +660,61 @@ test('confirmDiskConflict renders compact diff summary and cleans it up on close
   assert.equal(diffEl.textContent, '');
 });
 
+test('confirmDiskConflict in close context renders Discard and close, keeps Save as focused, and resolves discard', async () => {
+  const h = createHarness();
+  const footerOrder = () => h.el('confirm-modal-footer').children.map((c) => c.id);
+
+  // Clicking Discard and close resolves 'discard'
+  const p1 = h.confirmDiskConflict('conflict.md', null, { closing: true });
+  await h.flushMicrotasks();
+  assert.equal(h.el('confirm-modal-message').textContent, 'diskConflictCloseMessage:{"title":"conflict.md"}');
+  assert.equal(h.el('confirm-modal-save').textContent, 'diskConflictSaveAs');
+  assert.equal(h.el('confirm-modal-dontsave').textContent, 'diskConflictDiscardClose');
+  assert.equal(h.el('confirm-modal-ok').textContent, 'diskConflictOverwrite');
+  assert.equal(h.el('confirm-modal-cancel').textContent, 'btnCancel');
+  assert.deepEqual(footerOrder(), [
+    'confirm-modal-save',
+    'confirm-modal-dontsave',
+    'confirm-modal-ok',
+    'confirm-modal-cancel',
+  ]);
+
+  h.flushTimers();
+  assert.equal(h.doc.activeElement, h.el('confirm-modal-save'), 'Save as must stay initial focus');
+
+  h.el('confirm-modal-dontsave').click();
+  assert.equal(await p1, 'discard');
+  assert.deepEqual(footerOrder(), [
+    'confirm-modal-cancel',
+    'confirm-modal-dontsave',
+    'confirm-modal-save',
+    'confirm-modal-ok',
+  ]);
+
+  // Keyboard Enter while Discard and close is focused resolves 'discard'
+  const p2 = h.confirmDiskConflict('conflict.md', null, { closing: true });
+  await h.flushMicrotasks();
+  h.flushTimers();
+  h.el('confirm-modal-dontsave').focus();
+  h.pressKey({ key: 'Enter' });
+  assert.equal(await p2, 'discard');
+
+  // Default Enter while Save as is focused resolves 'saveas' (never destroys edits)
+  const p3 = h.confirmDiskConflict('conflict.md', null, { closing: true });
+  await h.flushMicrotasks();
+  h.flushTimers();
+  h.pressKey({ key: 'Enter' });
+  assert.equal(await p3, 'saveas');
+
+  // Explicit save context (closing: false) preserves Load the file and 'reload'
+  const p4 = h.confirmDiskConflict('conflict.md', null, { closing: false });
+  await h.flushMicrotasks();
+  assert.equal(h.el('confirm-modal-message').textContent, 'diskConflictMessage:{"title":"conflict.md"}');
+  assert.equal(h.el('confirm-modal-dontsave').textContent, 'diskConflictReload');
+  h.el('confirm-modal-dontsave').click();
+  assert.equal(await p4, 'reload');
+});
+
 queue.then(() => {
   console.log(`PASS: confirm_modal_test (${passed} tests)`);
 }).catch((err) => {

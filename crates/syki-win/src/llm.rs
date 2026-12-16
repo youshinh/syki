@@ -2380,35 +2380,9 @@ pub fn query_llm_async_cancellable_with_data_dir(
     });
 }
 
-/// Asynchronously invokes the Decision model with an explicit `data_dir` for managed local models.
-#[allow(clippy::too_many_arguments)]
-pub fn query_decision_async_with_data_dir(
-    req_id: String,
-    prompt: String,
-    choices: Vec<DecisionChoice>,
-    fallback: String,
-    config_json: String,
-    default_config_json: String,
-    cancel_registry: Option<Arc<LlmCancelRegistry>>,
-    sender: Option<EventSender>,
-    data_dir: Option<PathBuf>,
-) {
-    query_decision_async_with_data_dir_and_guard(
-        req_id,
-        prompt,
-        choices,
-        fallback,
-        config_json,
-        default_config_json,
-        cancel_registry,
-        sender,
-        data_dir,
-        None,
-    );
-}
-
-/// Same as [`query_decision_async_with_data_dir`], moving an optional RAII [`TaskGuardToken`]
-/// into the worker thread to suppress idle detach while the query is in flight.
+/// Asynchronously invokes the Decision model with an explicit `data_dir` for managed local models,
+/// moving an optional RAII [`crate::host_lifecycle::TaskGuardToken`] into the worker thread to
+/// suppress idle detach while the query is in flight.
 #[allow(clippy::too_many_arguments)]
 pub fn query_decision_async_with_data_dir_and_guard(
     req_id: String,
@@ -2915,7 +2889,7 @@ mod tests {
         })
         .to_string();
 
-        query_decision_async_with_data_dir(
+        query_decision_async_with_data_dir_and_guard(
             "dec-1".into(),
             "finish report by 5pm".into(),
             choices.clone(),
@@ -2924,6 +2898,7 @@ mod tests {
             "{}".into(),
             Some(Arc::clone(&reg)),
             Some(sender),
+            None,
             None,
         );
         let ev = rx
@@ -2943,7 +2918,7 @@ mod tests {
         let sender2: EventSender = Arc::new(move |ev| {
             let _ = tx2.send(ev);
         });
-        query_decision_async_with_data_dir(
+        query_decision_async_with_data_dir_and_guard(
             "dec-2".into(),
             "anything".into(),
             choices.clone(),
@@ -2952,6 +2927,7 @@ mod tests {
             "{}".into(),
             Some(Arc::clone(&reg)),
             Some(sender2),
+            None,
             None,
         );
         let ev2 = rx2
@@ -2981,7 +2957,7 @@ mod tests {
             "timeoutMs": 120
         })
         .to_string();
-        query_decision_async_with_data_dir(
+        query_decision_async_with_data_dir_and_guard(
             "dec-3".into(),
             "slow".into(),
             choices.clone(),
@@ -2990,6 +2966,7 @@ mod tests {
             "{}".into(),
             Some(Arc::clone(&reg)),
             Some(sender3),
+            None,
             None,
         );
         let ev3 = rx3

@@ -199,4 +199,62 @@ test('computeSelectionAutoPair wraps selected text with all 6 delimiters and kee
   assert.equal(ME.computeSelectionAutoPair('a word b', 2, 6, 'a'), null);
 });
 
+// 8. Edge cases: blockStart selection clamping, CRLF line endings, and empty task items without trailing spaces
+test('toggleHeading and toggleList clamp collapsed and range selections at blockStart', () => {
+  // Collapsed caret inside heading prefix on second line (blockStart = 6, delta = -4 -> 7 - 4 = 3 < 6)
+  const headingSrc = 'intro\n### Title';
+  const rHeading = applyEdit(headingSrc, 7, 7, ME.toggleHeading(headingSrc, 7, 7, 3));
+  assert.equal(rHeading.text, 'intro\nTitle');
+  assert.equal(rHeading.selStart, 6);
+  assert.equal(rHeading.selEnd, 6);
+
+  // Range selection inside task list prefix on second line (blockStart = 6, firstDelta = -6, totalDelta = -6)
+  const listSrc = 'intro\n- [ ] alpha';
+  const rList = applyEdit(listSrc, 7, 10, ME.toggleList(listSrc, 7, 10, 'task'));
+  assert.equal(rList.text, 'intro\nalpha');
+  assert.equal(rList.selStart, 6);
+  assert.equal(rList.selEnd, 6);
+
+  // Range selection spanning multiple task lines where start clamps to blockStart and end stays >= selStart
+  const multiListSrc = 'intro\n- [ ] alpha\n- [ ] beta';
+  const rMulti = applyEdit(multiListSrc, 7, 24, ME.toggleList(multiListSrc, 7, 24, 'task'));
+  assert.equal(rMulti.text, 'intro\nalpha\nbeta');
+  assert.equal(rMulti.selStart, 6);
+  assert.equal(rMulti.selEnd, 12);
+});
+
+test('toggleHeading and toggleList preserve CRLF line endings', () => {
+  const headingSrc = 'first\r\nsecond';
+  const rHeading = applyEdit(headingSrc, 0, headingSrc.length, ME.toggleHeading(headingSrc, 0, headingSrc.length, 2));
+  assert.equal(rHeading.text, '## first\r\n## second');
+  assert.equal(rHeading.selStart, 3);
+  assert.equal(rHeading.selEnd, rHeading.text.length);
+
+  const listSrc = 'alpha\r\nbeta';
+  const rList = applyEdit(listSrc, 0, listSrc.length, ME.toggleList(listSrc, 0, listSrc.length, 'bullet'));
+  assert.equal(rList.text, '- alpha\r\n- beta');
+  assert.equal(rList.selStart, 2);
+  assert.equal(rList.selEnd, rList.text.length);
+
+  const rUnlist = applyEdit(rList.text, rList.selStart, rList.selEnd, ME.toggleList(rList.text, rList.selStart, rList.selEnd, 'bullet'));
+  assert.equal(rUnlist.text, listSrc);
+  assert.equal(rUnlist.selStart, 0);
+  assert.equal(rUnlist.selEnd, listSrc.length);
+});
+
+test('computeEnterContinuation handles empty task items without trailing spaces', () => {
+  const rSingle = applyEdit('- [ ]', 5, 5, ME.computeEnterContinuation('- [ ]', 5, 5));
+  assert.equal(rSingle.text, '');
+  assert.equal(rSingle.selStart, 0);
+  assert.equal(rSingle.selEnd, 0);
+
+  const rMulti = applyEdit('- [x] done\n- [ ]', 16, 16, ME.computeEnterContinuation('- [x] done\n- [ ]', 16, 16));
+  assert.equal(rMulti.text, '- [x] done\n');
+  assert.equal(rMulti.selStart, 11);
+  assert.equal(rMulti.selEnd, 11);
+
+  // Caret before end of "- [ ]" must return null
+  assert.equal(ME.computeEnterContinuation('- [ ]', 3, 3), null);
+});
+
 console.log(`ALL ${passed} markdown_editing_test checks passed.`);

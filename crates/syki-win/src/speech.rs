@@ -964,16 +964,6 @@ pub fn error_detail(err: &str, part: Option<&str>) -> Value {
     }
 }
 
-pub fn install_speech_part_async(
-    data_dir: PathBuf,
-    req_id: String,
-    which: String,
-    voice_config_json: String,
-    sender: Option<EventSender>,
-) {
-    install_speech_part_async_with_guard(data_dir, req_id, which, voice_config_json, sender, None);
-}
-
 pub fn install_speech_part_async_with_guard(
     data_dir: PathBuf,
     req_id: String,
@@ -2579,25 +2569,6 @@ pub fn transcribe_cached_file_with_config(
     res
 }
 
-pub fn transcribe_audio_async(
-    data_dir: PathBuf,
-    req_id: String,
-    audio_b64: String,
-    mime_type: String,
-    voice_config_json: String,
-    sender: Option<EventSender>,
-) {
-    transcribe_audio_async_with_guard(
-        data_dir,
-        req_id,
-        audio_b64,
-        mime_type,
-        voice_config_json,
-        sender,
-        None,
-    );
-}
-
 pub fn transcribe_audio_async_with_guard(
     data_dir: PathBuf,
     req_id: String,
@@ -3258,12 +3229,13 @@ mod tests {
             let sender: EventSender = std::sync::Arc::new(move |evt| {
                 let _ = tx.send(evt);
             });
-            install_speech_part_async(
+            install_speech_part_async_with_guard(
                 data_dir.clone(),
                 format!("req-{idx}"),
                 "model".to_string(),
                 cfg.to_string(),
                 Some(sender),
+                None,
             );
             let evt = rx
                 .recv_timeout(std::time::Duration::from_secs(5))
@@ -3486,13 +3458,14 @@ mod tests {
             "noCache": true,
             "timeout": 5
         });
-        transcribe_audio_async(
+        transcribe_audio_async_with_guard(
             data_dir.clone(),
             "req-redact-http".to_string(),
             STANDARD.encode(b"dummy-audio-bytes"),
             "audio/webm".to_string(),
             cfg_http.to_string(),
             Some(sender),
+            None,
         );
         let evt_http = rx
             .recv_timeout(std::time::Duration::from_secs(10))
@@ -3536,13 +3509,14 @@ mod tests {
             "noCache": true,
             "timeout": 5
         });
-        transcribe_audio_async(
+        transcribe_audio_async_with_guard(
             data_dir.clone(),
             "req-redact-trans".to_string(),
             STANDARD.encode(b"dummy-audio-bytes"),
             "audio/webm".to_string(),
             cfg_trans.to_string(),
             Some(sender2),
+            None,
         );
         let evt_trans = rx2
             .recv_timeout(std::time::Duration::from_secs(15))
@@ -3576,12 +3550,13 @@ mod tests {
                 "customSha256": "a".repeat(64)
             }
         });
-        install_speech_part_async(
+        install_speech_part_async_with_guard(
             data_dir.clone(),
             "req-redact-dl".to_string(),
             "model".to_string(),
             cfg_dl.to_string(),
             Some(sender3),
+            None,
         );
         let evt_dl = rx3
             .recv_timeout(std::time::Duration::from_secs(15))
@@ -4499,13 +4474,14 @@ mod tests {
     #[test]
     fn transcribe_audio_async_falls_back_to_cloud_when_local_missing_and_enabled() {
         let mut fx = CloudFallbackFixture::new("syki-speech-fallback-ok", "fallback transcript");
-        transcribe_audio_async(
+        transcribe_audio_async_with_guard(
             fx.data_dir.clone(),
             "req-local-fallback-ok".to_string(),
             fx.audio_b64.clone(),
             "audio/wav".to_string(),
             fx.cfg_json.clone(),
             Some(fx.sender.clone()),
+            None,
         );
 
         let evt = fx
@@ -4572,13 +4548,14 @@ mod tests {
                 "cloudFallback": false
             }
         });
-        transcribe_audio_async(
+        transcribe_audio_async_with_guard(
             data_dir.clone(),
             "req-local-nocache".to_string(),
             audio_b64.clone(),
             "audio/wav".to_string(),
             cfg_no_cache.to_string(),
             Some(sender1),
+            None,
         );
         let evt1 = rx1
             .recv_timeout(Duration::from_secs(10))
@@ -4617,13 +4594,14 @@ mod tests {
                 "cloudFallback": false
             }
         });
-        transcribe_audio_async(
+        transcribe_audio_async_with_guard(
             data_dir.clone(),
             "req-local-rescue".to_string(),
             audio_b64,
             "audio/wav".to_string(),
             cfg_rescue.to_string(),
             Some(sender2),
+            None,
         );
         let evt2 = rx2
             .recv_timeout(Duration::from_secs(10))
