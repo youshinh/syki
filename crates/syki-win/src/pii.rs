@@ -569,19 +569,6 @@ pub fn install_pii_filter_async(
     );
 }
 
-pub fn build_byte_to_utf16_map(text: &str) -> HashMap<usize, usize> {
-    let mut map = HashMap::with_capacity(text.len() + 1);
-    map.insert(0, 0);
-    let mut b = 0usize;
-    let mut u16_pos = 0usize;
-    for ch in text.chars() {
-        b += ch.len_utf8();
-        u16_pos += ch.len_utf16();
-        map.insert(b, u16_pos);
-    }
-    map
-}
-
 fn softmax_slice(logits: &LabelScores) -> LabelScores {
     let max_v = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let mut exps = [0.0f32; ID2LABEL.len()];
@@ -597,30 +584,6 @@ fn softmax_slice(logits: &LabelScores) -> LabelScores {
         }
     }
     exps
-}
-
-pub fn repair_bio_sequence(tags: &[String]) -> Vec<String> {
-    let mut repaired = Vec::with_capacity(tags.len());
-    let mut prev_label: Option<&str> = None;
-    for tag in tags {
-        if tag == "O" {
-            repaired.push("O".to_string());
-            prev_label = None;
-            continue;
-        }
-        if let Some((prefix, label)) = tag.split_once('-') {
-            if prefix == "I" && prev_label != Some(label) {
-                repaired.push(format!("B-{label}"));
-            } else {
-                repaired.push(tag.clone());
-            }
-            prev_label = Some(label);
-        } else {
-            repaired.push("O".to_string());
-            prev_label = None;
-        }
-    }
-    repaired
 }
 
 fn promote_i_tag_to_b(tag: &'static str) -> &'static str {
@@ -1595,19 +1558,27 @@ mod tests {
     #[test]
     fn test_utf8_to_utf16_emoji_and_japanese() {
         let text = "🚀株式会社テスト\r\n田中様";
-        let map = build_byte_to_utf16_map(text);
-        let b_start = text.find("田中").unwrap();
+        let norm = NormalizedTextLite::new(text);
+        let b_start = norm.text.find("田中").unwrap();
         let b_end = b_start + "田中".len();
-        let u_s = map[&b_start];
-        let u_e = map[&b_end];
+        let spans = map_normalized_spans_to_pii_spans(
+            text,
+            &norm,
+            vec![(b_start, b_end, "PER".to_string(), 0.99)],
+        )
+        .unwrap();
+        assert_eq!(spans.len(), 1);
         let u16: Vec<u16> = text.encode_utf16().collect();
-        assert_eq!(String::from_utf16(&u16[u_s..u_e]).unwrap(), "田中");
+        assert_eq!(
+            String::from_utf16(&u16[spans[0].start..spans[0].end]).unwrap(),
+            "田中"
+        );
+        assert_eq!(spans[0].text, "田中");
     }
 
     #[test]
     fn test_repair_bio_and_trim_honorifics() {
-        let repaired =
-            repair_bio_sequence(&["O".into(), "I-PER".into(), "I-PER".into(), "I-ORG".into()]);
+        let repaired = repair_bio_tag_refs(&["O", "I-PER", "I-PER", "I-ORG"]);
         assert_eq!(repaired, vec!["O", "B-PER", "I-PER", "B-ORG"]);
 
         let text = "担当者:  山田太郎様 ";
@@ -2761,7 +2732,6 @@ mod tests {
     fn test_linear_utf16_sweep_surrogate_pairs_overlapping_adjacent_and_empty() {
         let text = "🚀株式会社テスト𠮟\r\n田中太郎・佐藤花子🎉Acme Corp";
         let norm = NormalizedTextLite::new(text);
-        let b2u16 = build_byte_to_utf16_map(text);
         let u16_units: Vec<u16> = text.encode_utf16().collect();
 
         // 1. Empty raw_byte_spans returns empty Vec early
@@ -2795,7 +2765,7 @@ mod tests {
             (p1_s, p1_e, "PER".to_string(), 0.97),
         ];
 
-        // Compute reference output via build_byte_to_utf16_map
+        // Compute reference output via inline UTF-16 offset calculation
         let mut sorted_ref = raw_spans.clone();
         sorted_ref.sort_by_key(|(s, e, _, _)| (*s, *e));
         let mut expected = Vec::new();
@@ -2804,8 +2774,8 @@ mod tests {
                 continue;
             };
             expected.push(PiiSpan {
-                start: b2u16[&os],
-                end: b2u16[&oe],
+                start: text[..os].encode_utf16().count(),
+                end: text[..oe].encode_utf16().count(),
                 text: text[os..oe].to_string(),
                 label,
                 score,
@@ -2855,27 +2825,36 @@ mod tests {
     }
 
     #[test]
-    fn test_repair_bio_tag_refs_matches_repair_bio_sequence() {
-        let cases: &[&[&'static str]] = &[
-            &[],
-            &["O", "O"],
-            &["I-PER", "I-PER", "I-ORG", "I-ORG", "I-LOC", "I-ID"],
-            &[
-                "O", "I-ORG", "I-PER", "B-PER", "I-PER", "I-LOC", "O", "I-ID",
-            ],
-            &["B-ORG", "I-ORG", "I-ORG", "B-ORG", "I-ORG"],
-            &["INVALID", "I-PER", "O", "NO_DASH", "I-LOC"],
-            &ID2LABEL,
+    fn test_repair_bio_tag_refs_repairs_sequences() {
+        let cases: &[(&[&'static str], &[&'static str])] = &[
+            (&[], &[]),
+            (&["O", "O"], &["O", "O"]),
+            (
+                &["I-PER", "I-PER", "I-ORG", "I-ORG", "I-LOC", "I-ID"],
+                &["B-PER", "I-PER", "B-ORG", "I-ORG", "B-LOC", "B-ID"],
+            ),
+            (
+                &[
+                    "O", "I-ORG", "I-PER", "B-PER", "I-PER", "I-LOC", "O", "I-ID",
+                ],
+                &[
+                    "O", "B-ORG", "B-PER", "B-PER", "I-PER", "B-LOC", "O", "B-ID",
+                ],
+            ),
+            (
+                &["B-ORG", "I-ORG", "I-ORG", "B-ORG", "I-ORG"],
+                &["B-ORG", "I-ORG", "I-ORG", "B-ORG", "I-ORG"],
+            ),
+            (
+                &["INVALID", "I-PER", "O", "NO_DASH", "I-LOC"],
+                &["O", "B-PER", "O", "O", "B-LOC"],
+            ),
+            (&ID2LABEL, &ID2LABEL),
         ];
 
-        for &case in cases {
-            let owned: Vec<String> = case.iter().map(|s| (*s).to_string()).collect();
-            let expected = repair_bio_sequence(&owned);
-            let actual: Vec<String> = repair_bio_tag_refs(case)
-                .into_iter()
-                .map(str::to_string)
-                .collect();
-            assert_eq!(actual, expected, "mismatch for case={case:?}");
+        for &(input, expected) in cases {
+            let actual = repair_bio_tag_refs(input);
+            assert_eq!(actual, expected, "mismatch for case={input:?}");
         }
     }
 

@@ -17,8 +17,7 @@ use crate::llama_sidecar::{
     LlamaSidecar, SidecarConfig, BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW,
 };
 use crate::model_installer::{
-    self, InstallState, LlamaRuntimeStep, VerifiedFileStep, LLAMA_RUNTIME_FILE,
-    LLAMA_RUNTIME_SHA256, LLAMA_RUNTIME_SIZE, LLAMA_RUNTIME_URL,
+    self, InstallState, LlamaRuntimeStep, VerifiedFileStep, LLAMA_RUNTIME_FILE, LLAMA_RUNTIME_SIZE,
 };
 use crate::rpc_dispatch::EventSender;
 
@@ -32,8 +31,6 @@ pub const GHOST_MODEL_SHA256: &str =
 pub const GHOST_MODEL_SIZE: u64 = 186_622_784;
 
 pub const GHOST_RUNTIME_FILE: &str = LLAMA_RUNTIME_FILE;
-pub const GHOST_RUNTIME_URL: &str = LLAMA_RUNTIME_URL;
-pub const GHOST_RUNTIME_SHA256: &str = LLAMA_RUNTIME_SHA256;
 pub const GHOST_RUNTIME_SIZE: u64 = LLAMA_RUNTIME_SIZE;
 
 pub const GHOST_PRESET_BASE_URL: &str = "syki-ghost://local";
@@ -277,10 +274,12 @@ mod tests {
 
     #[test]
     fn manifest_constants_are_valid() {
+        use crate::model_installer::{LLAMA_RUNTIME_SHA256, LLAMA_RUNTIME_URL};
+
         assert_eq!(GHOST_MODEL_SHA256.len(), 64);
-        assert_eq!(GHOST_RUNTIME_SHA256.len(), 64);
+        assert_eq!(LLAMA_RUNTIME_SHA256.len(), 64);
         assert!(GHOST_MODEL_URL.starts_with("https://huggingface.co/"));
-        assert!(GHOST_RUNTIME_URL.starts_with("https://github.com/ggml-org/llama.cpp/"));
+        assert!(LLAMA_RUNTIME_URL.starts_with("https://github.com/ggml-org/llama.cpp/"));
     }
 
     #[test]
