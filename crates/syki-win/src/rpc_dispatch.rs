@@ -2657,6 +2657,15 @@ impl CoreState {
                 RpcResponse::ok(&req.id, json!(log))
             }
 
+            "listPlugins" => {
+                let roots = crate::ext_store::ExtRoots::new(
+                    crate::ext_store::portable_dir_from_exe(),
+                    self.env.data_dir.clone(),
+                    crate::ext_store::safe_mode_from_args(),
+                );
+                RpcResponse::ok(&req.id, json!(roots.list_plugins()))
+            }
+
             "evaluatePluginLoad" => {
                 let plugin_id = param_str(&req.params, 0, "pluginId").unwrap_or_default();
                 let id = plugin_id.trim();
@@ -7692,6 +7701,73 @@ mod tests {
         ));
         assert!(sig3.ok);
         assert_eq!(sig3.result.unwrap()[0]["ok"], true);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn list_plugins_rpc_verifies_trust_and_uses_blocking_lane() {
+        assert_eq!(classify_rpc_lane("listPlugins"), RpcLane::Blocking);
+        let (root, state) = temp_env("list_plugins_rpc");
+
+        let empty_resp = state.dispatch(&req("listPlugins", json!({})));
+        assert!(empty_resp.ok);
+        assert_eq!(empty_resp.result, Some(json!([])));
+
+        let plugin_dir = root.join("plugins").join("post-paint-demo");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(
+            plugin_dir.join("plugin.js"),
+            b"export default { id: 'post-paint-demo', permissions: ['llm'], init() {} };",
+        )
+        .unwrap();
+
+        // Untrusted plugin has no granted permissions.
+        let resp_untrusted = state.dispatch(&req("listPlugins", json!({})));
+        assert!(resp_untrusted.ok);
+        let items = resp_untrusted
+            .result
+            .expect("listPlugins result")
+            .as_array()
+            .expect("array")
+            .clone();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["id"], "post-paint-demo");
+        assert_eq!(items[0]["grantedPermissions"], json!([]));
+
+        // Approve exact directory hash -> listPlugins reflects granted permissions.
+        let sha = PolicyDecisionEngine::sha256_plugin_dir(&plugin_dir).unwrap();
+        let approve = state.dispatch(&req(
+            "approvePlugin",
+            json!(["post-paint-demo", sha, ["llm"]]),
+        ));
+        assert!(approve.ok);
+
+        let resp_trusted = state.dispatch(&req("listPlugins", json!({})));
+        assert!(resp_trusted.ok);
+        let trusted_items = resp_trusted
+            .result
+            .expect("listPlugins trusted result")
+            .as_array()
+            .expect("array")
+            .clone();
+        assert_eq!(trusted_items[0]["grantedPermissions"], json!(["llm"]));
+
+        // Tampering plugin.js invalidates grantedPermissions on subsequent listPlugins.
+        std::fs::write(
+            plugin_dir.join("plugin.js"),
+            b"export default { id: 'post-paint-demo', permissions: ['llm'], init() { /* tampered */ } };",
+        )
+        .unwrap();
+        let resp_tampered = state.dispatch(&req("listPlugins", json!({})));
+        assert!(resp_tampered.ok);
+        let tampered_items = resp_tampered
+            .result
+            .expect("listPlugins tampered result")
+            .as_array()
+            .expect("array")
+            .clone();
+        assert_eq!(tampered_items[0]["grantedPermissions"], json!([]));
 
         let _ = std::fs::remove_dir_all(root);
     }

@@ -232,14 +232,15 @@ impl ExtRoots {
         let resolved_css = self.resolve_user_css();
         let has_user_css = resolved_css.is_some();
         let is_portable_css = resolved_css.is_some_and(|f| f.is_portable);
-        let plugins = self.list_plugins();
-        let has_plugins = self.has_plugins_dir() || !plugins.is_empty();
+        // Defer plugin directory traversal and SHA-256 trust hashing to the post-paint
+        // `listPlugins` RPC so preload generation never blocks startup on plugin disk I/O.
+        let has_plugins = self.has_plugins_dir();
         serde_json::json!({
             "hasUserCss": has_user_css,
             "hasPlugins": has_plugins,
             "safeMode": false,
             "isPortableCss": is_portable_css,
-            "plugins": plugins
+            "plugins": []
         })
     }
 
@@ -881,5 +882,28 @@ mod tests {
             list_tampered[0]["grantedPermissions"],
             serde_json::json!([])
         );
+    }
+
+    #[test]
+    fn preload_ext_flags_defers_plugin_discovery_and_hashing() {
+        let tmp = TempRoots::new("preload_defers_plugins");
+        let plugin_dir = tmp.data.join("plugins").join("deferred-demo");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(
+            plugin_dir.join("plugin.js"),
+            b"export default { id: 'deferred-demo', init() {} };",
+        )
+        .unwrap();
+
+        let roots = ExtRoots::new(None, tmp.data.clone(), false);
+        let flags = roots.preload_ext_flags();
+        assert_eq!(flags["safeMode"], false);
+        assert_eq!(flags["hasPlugins"], true);
+        assert_eq!(flags["plugins"], serde_json::json!([]));
+
+        // Full discovery and SHA-256 verification still happen via list_plugins().
+        let listed = roots.list_plugins();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0]["id"], "deferred-demo");
     }
 }
