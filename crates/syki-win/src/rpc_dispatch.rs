@@ -2309,6 +2309,7 @@ impl CoreState {
             }
 
             "forceQuit" => {
+                self.pty_mgr.close_all();
                 if let Some(h) = self.host_handle.lock().expect("host_handle mutex").as_ref() {
                     h.force_quit();
                 }
