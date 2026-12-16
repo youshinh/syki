@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::time::Instant;
 
@@ -17,6 +17,9 @@ pub use crate::fs_walk::{normalize_path_key, normalize_path_key_str};
 use crate::storage::{NoteFileStore, ScrapStore};
 
 const MAX_MATCHES_PER_FILE: usize = 20;
+
+/// Default maximum approximate heap footprint retained by `SEARCH_CACHE` (5 MiB).
+pub const DEFAULT_SEARCH_CACHE_MAX_BYTES: usize = 5 * 1024 * 1024;
 
 const SEARCH_WALK_OPTIONS: WalkOptions<'static> = WalkOptions {
     allowed_extensions: &["md", "markdown", "txt"],
@@ -36,24 +39,210 @@ struct CachedFile {
     tag_counts: Vec<(String, usize)>,
 }
 
-#[derive(Debug, Clone)]
+impl CachedFile {
+    fn approx_bytes(&self) -> usize {
+        let tags_lower_bytes: usize = self
+            .tags_lower
+            .iter()
+            .map(|t| t.len() + std::mem::size_of::<String>())
+            .sum();
+        let tag_counts_bytes: usize = self
+            .tag_counts
+            .iter()
+            .map(|(t, _)| t.len() + std::mem::size_of::<(String, usize)>())
+            .sum();
+        std::mem::size_of::<CachedFile>()
+            + self.path.as_os_str().len()
+            + self.file_name.len()
+            + self.stem.len()
+            + self.content.len()
+            + self.content_lower.len()
+            + tags_lower_bytes
+            + tag_counts_bytes
+    }
+}
+
+#[derive(Debug)]
 struct DirCache {
     last_scan: Instant,
     dir_mtimes: Vec<(PathBuf, u128)>,
     entries: Arc<Vec<Arc<CachedFile>>>,
+    approx_bytes: usize,
+    last_access_seq: AtomicU64,
 }
 
-static SEARCH_CACHE: OnceLock<RwLock<HashMap<PathBuf, DirCache>>> = OnceLock::new();
+impl DirCache {
+    fn estimate_bytes(
+        root: &Path,
+        dir_mtimes: &[(PathBuf, u128)],
+        entries: &[Arc<CachedFile>],
+    ) -> usize {
+        let root_bytes = root.as_os_str().len() + std::mem::size_of::<PathBuf>();
+        let mtimes_bytes: usize = dir_mtimes
+            .iter()
+            .map(|(p, _)| p.as_os_str().len() + std::mem::size_of::<(PathBuf, u128)>())
+            .sum();
+        let files_bytes: usize = entries.iter().map(|f| f.approx_bytes()).sum();
+        std::mem::size_of::<DirCache>() + root_bytes + mtimes_bytes + files_bytes
+    }
 
-fn search_cache() -> &'static RwLock<HashMap<PathBuf, DirCache>> {
-    SEARCH_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+    fn new(
+        root: &Path,
+        last_scan: Instant,
+        dir_mtimes: Vec<(PathBuf, u128)>,
+        entries: Arc<Vec<Arc<CachedFile>>>,
+        seq: u64,
+    ) -> Self {
+        let approx_bytes = Self::estimate_bytes(root, &dir_mtimes, &entries);
+        Self {
+            last_scan,
+            dir_mtimes,
+            entries,
+            approx_bytes,
+            last_access_seq: AtomicU64::new(seq),
+        }
+    }
+
+    fn touch(&self, seq: u64) {
+        self.last_access_seq.store(seq, Ordering::Relaxed);
+    }
+
+    fn access_seq(&self) -> u64 {
+        self.last_access_seq.load(Ordering::Relaxed)
+    }
+}
+
+type DirCacheSnapshot = (Instant, Vec<(PathBuf, u128)>, Arc<Vec<Arc<CachedFile>>>);
+
+struct SearchCacheStore {
+    entries: HashMap<PathBuf, DirCache>,
+    total_bytes: usize,
+    max_bytes: usize,
+    next_seq: AtomicU64,
+}
+
+impl SearchCacheStore {
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            total_bytes: 0,
+            max_bytes,
+            next_seq: AtomicU64::new(1),
+        }
+    }
+
+    fn next_seq(&self) -> u64 {
+        self.next_seq.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn get_snapshot(&self, resolved: &Path) -> Option<DirCacheSnapshot> {
+        let dc = self.entries.get(resolved)?;
+        dc.touch(self.next_seq());
+        Some((dc.last_scan, dc.dir_mtimes.clone(), Arc::clone(&dc.entries)))
+    }
+
+    #[cfg(test)]
+    fn remove(&mut self, resolved: &Path) -> Option<DirCache> {
+        let removed = self.entries.remove(resolved)?;
+        self.total_bytes = self.total_bytes.saturating_sub(removed.approx_bytes);
+        Some(removed)
+    }
+
+    fn insert(
+        &mut self,
+        resolved: PathBuf,
+        last_scan: Instant,
+        dir_mtimes: Vec<(PathBuf, u128)>,
+        entries: Arc<Vec<Arc<CachedFile>>>,
+    ) {
+        if let Some(prev) = self.entries.remove(&resolved) {
+            self.total_bytes = self.total_bytes.saturating_sub(prev.approx_bytes);
+        }
+        let seq = self.next_seq();
+        let dc = DirCache::new(&resolved, last_scan, dir_mtimes, entries, seq);
+        if dc.approx_bytes > self.max_bytes {
+            if self.entries.is_empty() {
+                self.entries.shrink_to_fit();
+            }
+            return;
+        }
+        self.total_bytes = self.total_bytes.saturating_add(dc.approx_bytes);
+        self.entries.insert(resolved, dc);
+        self.evict_to_budget();
+    }
+
+    fn evict_to_budget(&mut self) {
+        while self.total_bytes > self.max_bytes {
+            let Some(lru_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, dc)| dc.access_seq())
+                .map(|(k, _)| k.clone())
+            else {
+                self.total_bytes = 0;
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&lru_key) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.approx_bytes);
+            }
+        }
+        if self.entries.is_empty() {
+            self.entries.shrink_to_fit();
+        }
+    }
+
+    fn set_max_bytes(&mut self, max_bytes: usize) {
+        self.max_bytes = max_bytes;
+        self.evict_to_budget();
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.entries.shrink_to_fit();
+        self.total_bytes = 0;
+    }
+}
+
+static SEARCH_CACHE: OnceLock<RwLock<SearchCacheStore>> = OnceLock::new();
+
+fn search_cache() -> &'static RwLock<SearchCacheStore> {
+    SEARCH_CACHE.get_or_init(|| RwLock::new(SearchCacheStore::new(DEFAULT_SEARCH_CACHE_MAX_BYTES)))
+}
+
+/// Drops all cached directory/file snapshots from `SEARCH_CACHE` and shrinks backing storage.
+pub fn clear_search_cache() {
+    if let Ok(mut store) = search_cache().write() {
+        store.clear();
+    }
+}
+
+/// Configures the approximate maximum byte budget retained by `SEARCH_CACHE`, immediately
+/// evicting least-recently-used directory snapshots if the current footprint exceeds `max_bytes`.
+pub fn set_search_cache_max_bytes(max_bytes: usize) {
+    if let Ok(mut store) = search_cache().write() {
+        store.set_max_bytes(max_bytes);
+    }
+}
+
+/// Returns the current approximate heap byte footprint retained by `SEARCH_CACHE`.
+pub fn search_cache_bytes() -> usize {
+    search_cache().read().map(|s| s.total_bytes).unwrap_or(0)
+}
+
+/// Returns `true` if `scrap_dir` currently has a cached snapshot in `SEARCH_CACHE`.
+pub fn is_dir_cached_in_search_cache(scrap_dir: &Path) -> bool {
+    let resolved = ScrapStore::resolve_scrap_dir(scrap_dir);
+    search_cache()
+        .read()
+        .map(|s| s.entries.contains_key(&resolved))
+        .unwrap_or(false)
 }
 
 /// Invalidates the cached directory scan TTL for `scrap_dir` so the next search picks up writes immediately.
 pub fn invalidate_search_cache(scrap_dir: &Path) {
     let resolved = ScrapStore::resolve_scrap_dir(scrap_dir);
-    if let Ok(mut map) = search_cache().write() {
-        if let Some(dc) = map.get_mut(&resolved) {
+    if let Ok(mut store) = search_cache().write() {
+        if let Some(dc) = store.entries.get_mut(&resolved) {
             dc.dir_mtimes.clear();
         }
     }
@@ -65,8 +254,8 @@ pub fn invalidate_search_cache_for_path(path: &Path) {
     let Some(path_key) = resolved_path_key(path) else {
         return;
     };
-    if let Ok(mut map) = search_cache().write() {
-        for (root, dc) in map.iter_mut() {
+    if let Ok(mut store) = search_cache().write() {
+        for (root, dc) in store.entries.iter_mut() {
             let root_key = normalize_path_key(root);
             if is_path_under_root(&path_key, &root_key) {
                 dc.dir_mtimes.clear();
@@ -177,9 +366,7 @@ fn load_cached_entries(scrap_dir: &Path) -> Arc<Vec<Arc<CachedFile>>> {
     // Snapshot cache metadata under a brief read lock and drop the guard before touching the filesystem.
     let cached_snapshot = {
         if let Ok(guard) = search_cache().read() {
-            guard
-                .get(&resolved)
-                .map(|dc| (dc.last_scan, dc.dir_mtimes.clone(), Arc::clone(&dc.entries)))
+            guard.get_snapshot(&resolved)
         } else {
             None
         }
@@ -272,14 +459,7 @@ fn load_cached_entries(scrap_dir: &Path) -> Arc<Vec<Arc<CachedFile>>> {
 
     let entries = Arc::new(slots.into_iter().flatten().collect::<Vec<_>>());
     if let Ok(mut guard) = search_cache().write() {
-        guard.insert(
-            resolved,
-            DirCache {
-                last_scan: Instant::now(),
-                dir_mtimes,
-                entries: Arc::clone(&entries),
-            },
-        );
+        guard.insert(resolved, Instant::now(), dir_mtimes, Arc::clone(&entries));
     }
     entries
 }
@@ -1853,6 +2033,105 @@ mod tests {
         let got2: Vec<String> = res2.iter().map(|r| r.file_name.clone()).collect();
         assert_eq!(got1, expected);
         assert_eq!(got2, expected);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn make_synthetic_cached_file(dir: &Path, name: &str, payload_len: usize) -> Arc<CachedFile> {
+        let content = "A".repeat(payload_len);
+        let content_lower = content.to_ascii_lowercase();
+        Arc::new(CachedFile {
+            path: dir.join(name),
+            file_name: name.to_string(),
+            stem: name.trim_end_matches(".md").to_string(),
+            mtime_ns: 1,
+            len: payload_len as u64,
+            content,
+            content_lower,
+            tags_lower: BTreeSet::new(),
+            tag_counts: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn search_cache_store_enforces_lru_byte_budget_and_oversized_cap() {
+        let dir_a = PathBuf::from("/virtual/a");
+        let dir_b = PathBuf::from("/virtual/b");
+        let dir_c = PathBuf::from("/virtual/c");
+        let dir_huge = PathBuf::from("/virtual/huge");
+
+        let entries_a = Arc::new(vec![make_synthetic_cached_file(&dir_a, "a.md", 1024)]);
+        let entries_b = Arc::new(vec![make_synthetic_cached_file(&dir_b, "b.md", 1024)]);
+        let entries_c = Arc::new(vec![make_synthetic_cached_file(&dir_c, "c.md", 1024)]);
+        let entries_huge = Arc::new(vec![make_synthetic_cached_file(&dir_huge, "huge.md", 8192)]);
+
+        let single_size = DirCache::estimate_bytes(&dir_a, &[], &entries_a);
+        // Budget fits 2 directories, not 3.
+        let budget = single_size * 2 + 128;
+        let mut store = SearchCacheStore::new(budget);
+
+        store.insert(dir_a.clone(), Instant::now(), Vec::new(), entries_a);
+        store.insert(dir_b.clone(), Instant::now(), Vec::new(), entries_b);
+        assert_eq!(store.entries.len(), 2);
+        assert!(store.total_bytes <= store.max_bytes);
+
+        // Touch dir_a so dir_b becomes the least-recently-used snapshot.
+        assert!(store.get_snapshot(&dir_a).is_some());
+
+        // Inserting dir_c must evict dir_b while retaining dir_a and dir_c.
+        store.insert(dir_c.clone(), Instant::now(), Vec::new(), entries_c);
+        assert_eq!(store.entries.len(), 2);
+        assert!(store.entries.contains_key(&dir_a));
+        assert!(!store.entries.contains_key(&dir_b));
+        assert!(store.entries.contains_key(&dir_c));
+        assert!(store.total_bytes <= store.max_bytes);
+
+        // Oversized single directory must not be retained and must not exceed max_bytes.
+        store.insert(dir_huge.clone(), Instant::now(), Vec::new(), entries_huge);
+        assert!(!store.entries.contains_key(&dir_huge));
+        assert!(store.total_bytes <= store.max_bytes);
+
+        // Shrinking the budget evicts oldest remaining entry (dir_a) to fit.
+        store.set_max_bytes(single_size + 64);
+        assert_eq!(store.entries.len(), 1);
+        assert!(store.entries.contains_key(&dir_c));
+        assert!(store.total_bytes <= store.max_bytes);
+
+        // Clearing resets entries and total_bytes to 0.
+        store.clear();
+        assert!(store.entries.is_empty());
+        assert_eq!(store.total_bytes, 0);
+    }
+
+    #[test]
+    fn clear_search_cache_evicts_and_reloads_transparently() {
+        let dir = temp_dir("clear_cache");
+        std::fs::write(
+            dir.join("2026-12-01.md"),
+            "## [09:00] #mem\nBounded LRU search cache token\n",
+        )
+        .unwrap();
+
+        let first = search_scraps_parallel(&dir, "Bounded LRU", 10, &ScrapFilter::default());
+        assert_eq!(first.len(), 1);
+        assert!(
+            is_dir_cached_in_search_cache(&dir),
+            "search must populate SEARCH_CACHE for dir"
+        );
+        assert!(
+            search_cache_bytes() > 0,
+            "search must populate SEARCH_CACHE byte accounting"
+        );
+
+        clear_search_cache();
+        assert!(
+            !is_dir_cached_in_search_cache(&dir),
+            "clear_search_cache must evict cached dir snapshot"
+        );
+
+        let reloaded = search_scraps_parallel(&dir, "Bounded LRU", 10, &ScrapFilter::default());
+        assert_eq!(reloaded, first);
+        assert!(is_dir_cached_in_search_cache(&dir));
 
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -42,7 +42,7 @@ pub fn resolve_static_asset(path: &str) -> Option<EmbeddedAsset> {
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-const BOOT_PREWARM_PATHS: [&str; 4] = [
+const PREWARM_BOOT_PATHS: [&str; 4] = [
     "/index.html",
     "/__boot_head.js",
     "/js/boot_look.js",
@@ -60,7 +60,6 @@ impl Drop for PrewarmInFlightGuard {
         PREWARM_IN_FLIGHT.store(false, Ordering::Release);
     }
 }
-
 fn asset_cache(
 ) -> &'static std::sync::RwLock<std::collections::HashMap<usize, std::sync::Arc<Vec<u8>>>> {
     use std::collections::HashMap;
@@ -69,7 +68,23 @@ fn asset_cache(
     CACHE.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
-/// Clears cached decompressed boot assets when WebView2 detaches to reclaim working set.
+fn decompress_asset_arc(asset: EmbeddedAsset) -> std::sync::Arc<Vec<u8>> {
+    use std::io::Read;
+    use std::sync::Arc;
+    if !asset.is_gzip {
+        return Arc::new(asset.bytes.to_vec());
+    }
+    let mut dec = flate2::read::GzDecoder::new(asset.bytes);
+    let mut out = Vec::with_capacity(asset.bytes.len().saturating_mul(3));
+    if dec.read_to_end(&mut out).is_ok() {
+        Arc::new(out)
+    } else {
+        Arc::new(asset.bytes.to_vec())
+    }
+}
+
+/// Clears any remaining prewarmed boot assets from memory (called on `uiReady` / `app_ready`
+/// and when WebView2 detaches to reclaim working set).
 pub fn clear_asset_cache() {
     if let Ok(mut guard) = asset_cache().write() {
         CACHE_EPOCH.fetch_add(1, Ordering::AcqRel);
@@ -80,10 +95,13 @@ pub fn clear_asset_cache() {
     }
 }
 
-/// Returns the uncompressed bytes of an [`EmbeddedAsset`] (decompressing gzip on the fly
-/// and caching large boot assets in memory as `Arc<Vec<u8>>`).
+/// Returns the uncompressed bytes of an [`EmbeddedAsset`].
+///
+/// Prewarmed boot assets are served once from `asset_cache` and immediately removed
+/// (one-shot) so startup buffers are not pinned in heap. Lazy assets (such as
+/// `mermaid.min.js`) and reload/reattach cache misses are decompressed on demand
+/// without being inserted into `asset_cache`.
 pub fn decode_asset_arc(asset: EmbeddedAsset) -> std::sync::Arc<Vec<u8>> {
-    use std::io::Read;
     use std::sync::Arc;
     if !asset.is_gzip {
         return Arc::new(asset.bytes.to_vec());
@@ -91,33 +109,58 @@ pub fn decode_asset_arc(asset: EmbeddedAsset) -> std::sync::Arc<Vec<u8>> {
 
     let cache_key = asset.bytes.as_ptr() as usize;
     let cache = asset_cache();
-    if let Ok(guard) = cache.read() {
-        if let Some(hit) = guard.get(&cache_key) {
-            return Arc::clone(hit);
+    let maybe_present = cache
+        .read()
+        .map(|guard| guard.contains_key(&cache_key))
+        .unwrap_or(false);
+    if maybe_present {
+        if let Ok(mut guard) = cache.write() {
+            if let Some(hit) = guard.remove(&cache_key) {
+                if guard.is_empty() {
+                    guard.shrink_to_fit();
+                }
+                return hit;
+            }
         }
     }
 
-    let epoch = CACHE_EPOCH.load(Ordering::Acquire);
-    let mut dec = flate2::read::GzDecoder::new(asset.bytes);
-    let mut out = Vec::with_capacity(asset.bytes.len().saturating_mul(3));
-    if dec.read_to_end(&mut out).is_ok() {
-        let arc = Arc::new(out);
-        if asset.bytes.len() > 2 * 1024 {
-            if let Ok(mut guard) = cache.write() {
-                if CACHE_EPOCH.load(Ordering::Acquire) == epoch {
-                    guard.insert(cache_key, Arc::clone(&arc));
-                }
-            }
-        }
-        arc
-    } else {
-        Arc::new(asset.bytes.to_vec())
-    }
+    decompress_asset_arc(asset)
 }
 
 #[cfg(test)]
 pub(crate) fn decode_asset_bytes(asset: EmbeddedAsset) -> Vec<u8> {
     (*decode_asset_arc(asset)).clone()
+}
+
+#[cfg(test)]
+pub(crate) fn asset_cache_len() -> usize {
+    asset_cache().read().map(|g| g.len()).unwrap_or(0)
+}
+
+#[cfg(test)]
+pub(crate) fn asset_cache_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    use std::sync::{Mutex, OnceLock};
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
+pub(crate) fn prewarm_boot_assets_sync() {
+    let cache = asset_cache();
+    for path in PREWARM_BOOT_PATHS {
+        if let Some(asset) = resolve_static_asset(path) {
+            if !asset.is_gzip {
+                continue;
+            }
+            let cache_key = asset.bytes.as_ptr() as usize;
+            let decoded = decompress_asset_arc(asset);
+            if let Ok(mut guard) = cache.write() {
+                guard.insert(cache_key, decoded);
+            }
+        }
+    }
 }
 
 fn start_prewarm_boot_assets() -> Option<std::thread::JoinHandle<()>> {
@@ -138,12 +181,22 @@ fn start_prewarm_boot_assets() -> Option<std::thread::JoinHandle<()>> {
     }
     Some(std::thread::spawn(move || {
         let _guard = PrewarmInFlightGuard;
-        for path in BOOT_PREWARM_PATHS {
+        let cache = asset_cache();
+        for path in PREWARM_BOOT_PATHS {
             if CACHE_EPOCH.load(Ordering::Acquire) != epoch {
                 return;
             }
             if let Some(asset) = resolve_static_asset(path) {
-                let _ = decode_asset_arc(asset);
+                if !asset.is_gzip || asset.bytes.len() <= 2 * 1024 {
+                    continue;
+                }
+                let cache_key = asset.bytes.as_ptr() as usize;
+                let decoded = decompress_asset_arc(asset);
+                if let Ok(mut guard) = cache.write() {
+                    if CACHE_EPOCH.load(Ordering::Acquire) == epoch {
+                        guard.insert(cache_key, decoded);
+                    }
+                }
             }
         }
         if CACHE_EPOCH.load(Ordering::Acquire) == epoch {
@@ -234,6 +287,72 @@ mod tests {
     }
 
     #[test]
+    fn boot_assets_are_one_shot_and_lazy_assets_are_never_cached() {
+        let _guard = asset_cache_test_lock();
+        clear_asset_cache();
+        assert_eq!(asset_cache_len(), 0);
+
+        prewarm_boot_assets_sync();
+        let prewarmed_count = PREWARM_BOOT_PATHS
+            .iter()
+            .filter_map(|p| resolve_static_asset(p))
+            .filter(|a| a.is_gzip)
+            .count();
+        assert!(
+            prewarmed_count > 0,
+            "at least one prewarmed boot asset must be gzipped"
+        );
+        assert_eq!(asset_cache_len(), prewarmed_count);
+
+        // First read of each prewarmed boot asset consumes and evicts its cache entry (one-shot).
+        let mut remaining = prewarmed_count;
+        for path in PREWARM_BOOT_PATHS {
+            let asset = resolve_static_asset(path).expect("boot asset bundled");
+            let first = decode_asset_arc(asset);
+            assert!(!first.is_empty());
+            if asset.is_gzip {
+                remaining -= 1;
+                assert_eq!(asset_cache_len(), remaining);
+            }
+            // Subsequent read (reload/reattach) transparently decompresses without re-caching.
+            let second = decode_asset_arc(asset);
+            assert_eq!(*first, *second);
+            assert_eq!(asset_cache_len(), remaining);
+        }
+        assert_eq!(asset_cache_len(), 0);
+
+        // Lazy assets > 2 KB (including mermaid.min.js) must never be inserted into asset_cache.
+        let lazy_asset = resolve_static_asset("/js/vendor/mermaid.min.js")
+            .or_else(|| {
+                EMBEDDED_ASSETS
+                    .iter()
+                    .find(|(k, _, is_gzip, bytes)| {
+                        *is_gzip && bytes.len() > 2 * 1024 && !PREWARM_BOOT_PATHS.contains(k)
+                    })
+                    .map(|(_, mime, is_gzip, bytes)| EmbeddedAsset {
+                        mime,
+                        is_gzip: *is_gzip,
+                        bytes,
+                    })
+            })
+            .expect("at least one lazy gzipped asset > 2 KB must exist");
+        assert!(lazy_asset.is_gzip && lazy_asset.bytes.len() > 2 * 1024);
+        let decoded_lazy = decode_asset_arc(lazy_asset);
+        assert!(!decoded_lazy.is_empty());
+        assert_eq!(
+            asset_cache_len(),
+            0,
+            "lazy assets must never be inserted into asset_cache"
+        );
+
+        // clear_asset_cache() (e.g. on uiReady / app_ready) clears any unconsumed boot entries.
+        prewarm_boot_assets_sync();
+        assert_eq!(asset_cache_len(), prewarmed_count);
+        clear_asset_cache();
+        assert_eq!(asset_cache_len(), 0);
+    }
+
+    #[test]
     fn app_png_is_compact_88x88_png() {
         let asset = resolve_static_asset("/app.png").expect("/app.png must be bundled");
         assert_eq!(asset.mime, "image/png");
@@ -281,9 +400,7 @@ mod tests {
 
     #[test]
     fn prewarm_boot_assets_repopulates_cache_after_clear_and_deduplicates_workers() {
-        use std::sync::Mutex;
-        static TEST_LOCK: Mutex<()> = Mutex::new(());
-        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _lock = asset_cache_test_lock();
 
         clear_asset_cache();
         assert!(asset_cache().read().expect("cache read").is_empty());
@@ -309,7 +426,7 @@ mod tests {
         let mut cacheable_count = 0usize;
         {
             let guard = asset_cache().read().expect("cache read");
-            for path in BOOT_PREWARM_PATHS {
+            for path in PREWARM_BOOT_PATHS {
                 let asset = resolve_static_asset(path).expect("boot asset must exist");
                 if asset.is_gzip && asset.bytes.len() > 2 * 1024 {
                     cacheable_count += 1;

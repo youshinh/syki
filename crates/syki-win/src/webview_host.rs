@@ -139,6 +139,11 @@ const TIMER_DETACH_COMMIT: usize = 2;
 const TIMER_PREWARM_QUICK_CAPTURE: usize = 3;
 const PREWARM_QUICK_CAPTURE_DELAY_MS: u32 = 800;
 const TIMER_CLOSE_COMMIT: usize = 4;
+const TIMER_DETACH_TRIM: usize = 5;
+const DETACH_TRIM_DELAY_MS: u32 = 250;
+
+/// Callback invoked when `TIMER_DETACH_COMMIT` tears down WebView2 to evict in-process caches.
+pub type DetachCallback = Arc<dyn Fn() + Send + Sync>;
 
 const DEFAULT_CLOSE_COMMIT_MS: u32 = 1500;
 const MAX_CLOSE_COMMIT_MS: u32 = 1500;
@@ -318,6 +323,7 @@ pub struct HostHandle {
     hotkey_qc: Arc<Mutex<String>>,
     frontend_ready: Arc<AtomicBool>,
     tray_resident: Arc<AtomicBool>,
+    on_detach: Arc<Mutex<Option<DetachCallback>>>,
 }
 
 impl HostHandle {
@@ -331,7 +337,14 @@ impl HostHandle {
             hotkey_qc: Arc::new(Mutex::new(String::new())),
             frontend_ready: Arc::new(AtomicBool::new(false)),
             tray_resident: Arc::new(AtomicBool::new(true)),
+            on_detach: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// Registers a callback invoked on `TIMER_DETACH_COMMIT` after WebView2 tears down.
+    pub fn set_on_detach(&self, cb: DetachCallback) {
+        let mut slot = self.on_detach.lock().unwrap_or_else(|e| e.into_inner());
+        *slot = Some(cb);
     }
 
     pub fn activate_window(&self) {
@@ -1080,6 +1093,7 @@ struct WindowState {
     detach_commit_ms: u32,
     close_handshake: CloseHandshake,
     detach_guard: Option<DetachGuard>,
+    on_detach: Arc<Mutex<Option<DetachCallback>>>,
     task_guard: ActiveTaskGuard,
     rpc_pool: Arc<Mutex<Option<Arc<RpcWorkerPool>>>>,
     resource_pool: Arc<Mutex<Option<Arc<ResourceWorkerPool>>>>,
@@ -1622,6 +1636,22 @@ fn run_detach_commit_step(
     } else {
         on_commit();
         DetachCommitDecision::Committed
+    }
+}
+
+fn invoke_detach_callback(slot: &Mutex<Option<DetachCallback>>) {
+    let cb = slot.lock().ok().and_then(|guard| guard.clone());
+    if let Some(cb) = cb {
+        cb();
+    }
+}
+
+fn run_detach_trim_step(is_detached: bool, on_trim_async: impl FnOnce()) -> bool {
+    if is_detached {
+        on_trim_async();
+        true
+    } else {
+        false
     }
 }
 
@@ -2168,6 +2198,7 @@ fn attach_webview_controller(
                         for phase in ["js_exec_start", "init_app_start", "app_ready"] {
                             if raw_json.contains(phase) {
                                 if phase == "app_ready" {
+                                    crate::assets::clear_asset_cache();
                                     frontend_ready_for_msg.store(true, Ordering::Release);
                                     flush_early_startup_and_reveal(HWND(
                                         hwnd_raw_for_msg as *mut _,
@@ -2194,6 +2225,7 @@ fn attach_webview_controller(
                         }
                     }
                     if raw_json.contains("\"uiReady\"") {
+                        crate::assets::clear_asset_cache();
                         frontend_ready_for_msg.store(true, Ordering::Release);
                         flush_early_startup_and_reveal(HWND(hwnd_raw_for_msg as *mut _));
                         write_perf_trace_event(
@@ -2452,6 +2484,7 @@ extern "system" fn host_wnd_proc(
                 unsafe {
                     let _ = KillTimer(Some(hwnd), TIMER_IDLE_DETACH);
                     let _ = KillTimer(Some(hwnd), TIMER_DETACH_COMMIT);
+                    let _ = KillTimer(Some(hwnd), TIMER_DETACH_TRIM);
                 }
                 state.canvas.borrow_mut().wake();
                 let is_detached = state.webview.borrow().is_none();
@@ -2511,6 +2544,7 @@ extern "system" fn host_wnd_proc(
                 unsafe {
                     let _ = KillTimer(Some(hwnd), TIMER_IDLE_DETACH);
                     let _ = KillTimer(Some(hwnd), TIMER_DETACH_COMMIT);
+                    let _ = KillTimer(Some(hwnd), TIMER_DETACH_TRIM);
                 }
                 if state.webview.borrow().is_none() {
                     state.canvas.borrow_mut().wake();
@@ -2640,8 +2674,24 @@ extern "system" fn host_wnd_proc(
                             }
                             state.canvas.borrow_mut().detach();
                             crate::assets::clear_asset_cache();
-                            crate::host_lifecycle::trim_working_set_sync();
+                            invoke_detach_callback(&state.on_detach);
+                            unsafe {
+                                let _ = SetTimer(
+                                    Some(hwnd),
+                                    TIMER_DETACH_TRIM,
+                                    DETACH_TRIM_DELAY_MS,
+                                    None,
+                                );
+                            }
                         },
+                    );
+                } else if w_param.0 == TIMER_DETACH_TRIM {
+                    unsafe {
+                        let _ = KillTimer(Some(hwnd), TIMER_DETACH_TRIM);
+                    }
+                    run_detach_trim_step(
+                        state.webview.borrow().is_none(),
+                        crate::host_lifecycle::trim_working_set_async,
                     );
                 } else if w_param.0 == TIMER_PREWARM_QUICK_CAPTURE {
                     unsafe {
@@ -2977,6 +3027,7 @@ pub fn run_webview_host_with_handle(
     let task_guard = ActiveTaskGuard::new();
     let task_guard_for_handle = task_guard.clone();
     let detach_guard_fn: DetachGuard = create_detach_guard(&task_guard);
+    let on_detach: Arc<Mutex<Option<DetachCallback>>> = Arc::new(Mutex::new(None));
     let nav_ready = Arc::new(AtomicBool::new(false));
     let frontend_ready = Arc::new(AtomicBool::new(false));
     let event_pump_scheduled = Arc::new(AtomicBool::new(false));
@@ -3002,6 +3053,7 @@ pub fn run_webview_host_with_handle(
         detach_commit_ms,
         close_handshake: CloseHandshake::new(close_commit_ms),
         detach_guard: Some(detach_guard_fn),
+        on_detach: Arc::clone(&on_detach),
         task_guard,
         rpc_pool: Arc::new(Mutex::new(None)),
         resource_pool: Arc::new(Mutex::new(None)),
@@ -3144,6 +3196,7 @@ pub fn run_webview_host_with_handle(
             hotkey_qc,
             frontend_ready: Arc::clone(&frontend_ready),
             tray_resident: Arc::clone(&tray_resident),
+            on_detach: Arc::clone(&on_detach),
         });
     }
 
@@ -4889,6 +4942,7 @@ mod tests {
             hotkey_qc: Arc::new(Mutex::new("Ctrl+Shift+Q".to_string())),
             frontend_ready: Arc::new(AtomicBool::new(false)),
             tray_resident: Arc::clone(&shared_tray),
+            on_detach: Arc::new(Mutex::new(None)),
         };
         assert!(!handle.is_tray_resident());
 
@@ -5332,6 +5386,27 @@ mod tests {
         assert_eq!(parsed["payload"]["voice"], true);
         assert_eq!(parsed["payload"]["newTab"], true);
         assert!(buf.take_payload_json().is_none());
+    }
+
+    #[test]
+    fn detach_callback_and_delayed_trim_step_honor_detach_state() {
+        let task_guard = ActiveTaskGuard::new();
+        let handle = HostHandle::new_for_test(Arc::new(|_| {}), task_guard);
+        let evicted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let evicted_cb = Arc::clone(&evicted);
+
+        handle.set_on_detach(Arc::new(move || {
+            evicted_cb.fetch_add(1, Ordering::SeqCst);
+        }));
+        invoke_detach_callback(&handle.on_detach);
+        assert_eq!(evicted.load(Ordering::SeqCst), 1);
+
+        // Delayed trim runs async trim when still detached, and skips if reattached in the meantime.
+        let mut trims = 0usize;
+        assert!(run_detach_trim_step(true, || trims += 1));
+        assert_eq!(trims, 1);
+        assert!(!run_detach_trim_step(false, || trims += 1));
+        assert_eq!(trims, 1);
     }
 
     #[test]
