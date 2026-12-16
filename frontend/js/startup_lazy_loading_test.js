@@ -1,5 +1,5 @@
 // Regression tests for on-demand script loading and lazy modal hydration.
-// Fails if any of the 36 idle feature scripts or 8 hidden modal subtrees return
+// Fails if any of the 35 idle feature scripts or 8 hidden modal subtrees return
 // to the initial frontend/index.html payload or crates/syki-win/build.rs.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -55,11 +55,10 @@ const IDLE_FEATURE_SCRIPTS = [
   'js/ext_theme_sync.js',
   // Terminal (1)
   'js/terminal_pane.js',
-  // Voice (4)
+  // Voice (3)
   'js/voice_profiles.js',
   'js/voice_input.js',
   'js/bar_voice.js',
-  'js/speech_stream.js',
   // Search (4)
   'js/search_workbench.js',
   'js/scraps_filter.js',
@@ -130,8 +129,8 @@ assert.deepEqual(loadedScripts, CORE_SCRIPTS, 'Core script list or load order dr
 assert.ok(loadedScripts.indexOf('js/backend_proxy.js') < loadedScripts.indexOf('js/platform.js'), 'backend_proxy.js must precede platform.js');
 assert.ok(!/<script(?:\s[^>]*)?>[\s\S]*?<\/script>/i.test(indexHtml.replace(/<script\s+src="[^"]+"><\/script>/gi, '')), 'index.html must not contain inline <script> blocks');
 
-// 2. None of the 36 idle feature scripts are in index.html
-assert.equal(IDLE_FEATURE_SCRIPTS.length, 36, 'Expected 36 idle feature scripts');
+// 2. None of the 35 idle feature scripts are in index.html
+assert.equal(IDLE_FEATURE_SCRIPTS.length, 35, 'Expected 35 idle feature scripts');
 for (const s of IDLE_FEATURE_SCRIPTS) {
   assert.ok(!loadedScripts.includes(s), `Idle feature script returned to index.html: ${s}`);
 }
