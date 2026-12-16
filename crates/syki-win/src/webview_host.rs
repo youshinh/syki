@@ -1075,6 +1075,7 @@ struct WindowState {
     hotkey_qc: Arc<Mutex<String>>,
     tray_resident: Arc<AtomicBool>,
     data_dir: PathBuf,
+    perf_params: Option<serde_json::Value>,
     idle_detach_ms: u32,
     detach_commit_ms: u32,
     close_handshake: CloseHandshake,
@@ -1288,17 +1289,29 @@ fn reason_phrase_for(status: u16) -> &'static str {
     }
 }
 
-fn build_preload_script(data_dir: &std::path::Path) -> String {
-    let read_valid_json_str = |filename: &str| -> Option<String> {
-        let raw = std::fs::read_to_string(data_dir.join(filename)).ok()?;
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        serde_json::from_str::<serde_json::Value>(trimmed).ok()?;
-        Some(raw)
+#[derive(Clone, Default)]
+struct PreloadSeed {
+    config_json: Option<Option<String>>,
+    perf_params: Option<Option<serde_json::Value>>,
+}
+
+fn build_preload_script_with_seed(
+    data_dir: &std::path::Path,
+    seed: Option<&PreloadSeed>,
+) -> String {
+    let config_val = match seed.and_then(|s| s.config_json.as_ref()) {
+        Some(cached) => cached.clone(),
+        None => std::fs::read_to_string(data_dir.join("config.json"))
+            .ok()
+            .and_then(|raw| {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return None;
+                }
+                serde_json::from_str::<serde_json::Value>(trimmed).ok()?;
+                Some(raw)
+            }),
     };
-    let config_val = read_valid_json_str("config.json");
     let session_val = syki_core::storage::SessionStore::new(data_dir.join("session.json"))
         .load_valid_raw()
         .ok()
@@ -1309,7 +1322,10 @@ fn build_preload_script(data_dir: &std::path::Path) -> String {
         crate::ext_store::safe_mode_from_args(),
     )
     .preload_ext_flags();
-    let perf_params = load_perf_params_value();
+    let perf_params = match seed.and_then(|s| s.perf_params.as_ref()) {
+        Some(cached) => cached.clone(),
+        None => load_perf_params_value(),
+    };
     let payload = serde_json::json!({
         "config": config_val,
         "session": session_val,
@@ -1325,6 +1341,11 @@ fn build_preload_script(data_dir: &std::path::Path) -> String {
         "perf": perf_params
     });
     format!("window.__sykiPreload = {payload};")
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn build_preload_script(data_dir: &std::path::Path) -> String {
+    build_preload_script_with_seed(data_dir, None)
 }
 
 const WEB_RESOURCE_FILTER_PATTERNS: [&str; 4] = ["https://*", "http://*", "ws://*", "wss://*"];
@@ -1438,10 +1459,28 @@ pub(crate) fn is_tray_resident_enabled(data_dir: &std::path::Path) -> bool {
     parse_tray_resident_from_json(&raw)
 }
 
-fn read_startup_hotkeys_and_detach(data_dir: &std::path::Path) -> (String, String, u32, bool) {
-    let val = std::fs::read_to_string(data_dir.join("config.json"))
-        .ok()
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+struct StartupConfigSnapshot {
+    raw_json: Option<String>,
+    main_hk: String,
+    qc_hk: String,
+    idle_detach_ms: u32,
+    tray_resident: bool,
+}
+
+fn read_startup_config_snapshot(data_dir: &std::path::Path) -> StartupConfigSnapshot {
+    let (raw_json, val) = match std::fs::read_to_string(data_dir.join("config.json")) {
+        Ok(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                (None, None)
+            } else if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                (Some(raw), Some(parsed))
+            } else {
+                (None, None)
+            }
+        }
+        Err(_) => (None, None),
+    };
     let main_hk = val
         .as_ref()
         .and_then(|v| v.pointer("/shortcuts/globalSummon"))
@@ -1469,7 +1508,24 @@ fn read_startup_hotkeys_and_detach(data_dir: &std::path::Path) -> (String, Strin
         .and_then(|v| v.pointer("/general/trayResident"))
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
-    (main_hk, qc_hk, idle_detach_ms, tray_resident)
+    StartupConfigSnapshot {
+        raw_json,
+        main_hk,
+        qc_hk,
+        idle_detach_ms,
+        tray_resident,
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn read_startup_hotkeys_and_detach(data_dir: &std::path::Path) -> (String, String, u32, bool) {
+    let snap = read_startup_config_snapshot(data_dir);
+    (
+        snap.main_hk,
+        snap.qc_hk,
+        snap.idle_detach_ms,
+        snap.tray_resident,
+    )
 }
 
 fn set_webview_memory_low(wv: &ICoreWebView2, low: bool) {
@@ -1685,12 +1741,19 @@ fn apply_preload_and_navigate(
     Ok(())
 }
 
+enum PreloadSource {
+    /// Spawn a fresh worker thread to build the preload script (used on detached reattach).
+    BuildFresh,
+    /// Consume an already-spawned preload builder channel without blocking controller creation.
+    Pending(mpsc::Receiver<String>),
+}
+
 fn attach_webview_controller(
     hwnd: HWND,
     environment: &ICoreWebView2Environment,
     state: &WindowState,
     visible: bool,
-    preload_override: Option<String>,
+    preload_source: PreloadSource,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     let Some(preload_gen) = state.preload.try_begin_attach(visible) else {
         return Ok(false);
@@ -1700,12 +1763,16 @@ fn attach_webview_controller(
         generation: preload_gen,
         succeeded: false,
     };
-    if preload_override.is_none() {
+    let spawn_fresh_preload = || {
         let preload_dir = state.data_dir.clone();
+        let preload_seed = PreloadSeed {
+            config_json: None,
+            perf_params: Some(state.perf_params.clone()),
+        };
         let preload_coord = Arc::clone(&state.preload);
         let hwnd_raw = hwnd.0 as isize;
         std::thread::spawn(move || {
-            let script = build_preload_script(&preload_dir);
+            let script = build_preload_script_with_seed(&preload_dir, Some(&preload_seed));
             if preload_coord.deliver(preload_gen, script) {
                 unsafe {
                     let _ = PostMessageW(
@@ -1717,6 +1784,43 @@ fn attach_webview_controller(
                 }
             }
         });
+    };
+    match preload_source {
+        PreloadSource::Pending(rx) => match rx.try_recv() {
+            Ok(script) => {
+                let _ = state.preload.deliver(preload_gen, script);
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                let preload_coord = Arc::clone(&state.preload);
+                let hwnd_raw = hwnd.0 as isize;
+                let preload_dir = state.data_dir.clone();
+                let preload_seed = PreloadSeed {
+                    config_json: None,
+                    perf_params: Some(state.perf_params.clone()),
+                };
+                std::thread::spawn(move || {
+                    let script = rx.recv().unwrap_or_else(|_| {
+                        build_preload_script_with_seed(&preload_dir, Some(&preload_seed))
+                    });
+                    if preload_coord.deliver(preload_gen, script) {
+                        unsafe {
+                            let _ = PostMessageW(
+                                Some(HWND(hwnd_raw as *mut _)),
+                                WM_APP_PRELOAD_READY,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                        }
+                    }
+                });
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                spawn_fresh_preload();
+            }
+        },
+        PreloadSource::BuildFresh => {
+            spawn_fresh_preload();
+        }
     }
     // Spawn persistent two-lane RPC worker pool ONCE per window, reusing across reattaches.
     // Fast lane spawns 4 workers immediately; blocking lane spawns 4 workers lazily on first use.
@@ -2133,17 +2237,7 @@ fn attach_webview_controller(
     state.nav_ready.store(false, Ordering::Release);
     state.frontend_ready.store(false, Ordering::Release);
 
-    if let Some(preload_script) = preload_override {
-        let effective_visible = state.preload.effective_visible(preload_gen);
-        apply_preload_and_navigate(
-            hwnd,
-            state,
-            &webview,
-            Some(&controller),
-            &preload_script,
-            effective_visible,
-        )?;
-    } else if let Some(ready) = state.preload.mark_attach_ready(preload_gen) {
+    if let Some(ready) = state.preload.mark_attach_ready(preload_gen) {
         apply_preload_and_navigate(
             hwnd,
             state,
@@ -2367,7 +2461,13 @@ extern "system" fn host_wnd_proc(
                     if let Some(env) = env_opt.as_ref() {
                         crate::assets::prewarm_boot_assets();
                         if matches!(
-                            attach_webview_controller(hwnd, env, state, false, None),
+                            attach_webview_controller(
+                                hwnd,
+                                env,
+                                state,
+                                false,
+                                PreloadSource::BuildFresh,
+                            ),
                             Ok(false)
                         ) {
                             state.preload.upgrade_visible();
@@ -2417,7 +2517,13 @@ extern "system" fn host_wnd_proc(
                     let env_opt = state.environment.borrow().clone();
                     if let Some(env) = env_opt.as_ref() {
                         crate::assets::prewarm_boot_assets();
-                        let _ = attach_webview_controller(hwnd, env, state, false, None);
+                        let _ = attach_webview_controller(
+                            hwnd,
+                            env,
+                            state,
+                            false,
+                            PreloadSource::BuildFresh,
+                        );
                     }
                 } else if let Some(wv) = state.webview.borrow().as_ref() {
                     resume_webview(wv);
@@ -2849,8 +2955,12 @@ pub fn run_webview_host_with_handle(
         .parent()
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| syki_core::rpc::RuntimeEnv::from_env().data_dir);
-    let (init_main_hk, init_qc_hk, mut idle_detach_ms, init_tray_resident) =
-        read_startup_hotkeys_and_detach(&data_dir);
+    let startup_cfg = read_startup_config_snapshot(&data_dir);
+    let init_main_hk = startup_cfg.main_hk;
+    let init_qc_hk = startup_cfg.qc_hk;
+    let mut idle_detach_ms = startup_cfg.idle_detach_ms;
+    let init_tray_resident = startup_cfg.tray_resident;
+    let startup_config_raw = startup_cfg.raw_json;
     if std::env::var("SYKI_IDLE_DETACH_MS").is_err() && idle_detach_ms == 300_000 {
         if let Some(p_ms) = perf_params
             .as_ref()
@@ -2887,6 +2997,7 @@ pub fn run_webview_host_with_handle(
         hotkey_qc: Arc::clone(&hotkey_qc),
         tray_resident: Arc::clone(&tray_resident),
         data_dir,
+        perf_params: perf_params.clone(),
         idle_detach_ms,
         detach_commit_ms,
         close_handshake: CloseHandshake::new(close_commit_ms),
@@ -2925,10 +3036,14 @@ pub fn run_webview_host_with_handle(
     let browser_args_for_env = browser_args;
     let preload_rx = {
         let preload_dir = unsafe { &*state_ptr }.data_dir.clone();
+        let preload_seed = PreloadSeed {
+            config_json: Some(startup_config_raw),
+            perf_params: Some(perf_params),
+        };
         let preload_t0 = startup_t0;
         let (ptx, prx) = mpsc::channel();
         std::thread::spawn(move || {
-            let script = build_preload_script(&preload_dir);
+            let script = build_preload_script_with_seed(&preload_dir, Some(&preload_seed));
             write_perf_trace_event(
                 "preload_build_done",
                 preload_t0.elapsed().as_secs_f64() * 1000.0,
@@ -2970,13 +3085,16 @@ pub fn run_webview_host_with_handle(
 
     *env_slot.borrow_mut() = Some(environment.clone());
     let state_ref = unsafe { &*state_ptr };
-    let preload_wait_t0 = std::time::Instant::now();
-    let prebuilt_preload = preload_rx.recv().ok();
-    write_perf_trace_event(
-        "preload_join_wait_ms",
-        preload_wait_t0.elapsed().as_secs_f64() * 1000.0,
-    );
-    let _ = attach_webview_controller(hwnd, &environment, state_ref, false, prebuilt_preload)?;
+    // Never block controller creation on preload script generation; hand off the
+    // channel to PreloadCoordinator so controller creation overlaps with preload.
+    write_perf_trace_event("preload_join_wait_ms", 0.0);
+    let _ = attach_webview_controller(
+        hwnd,
+        &environment,
+        state_ref,
+        false,
+        PreloadSource::Pending(preload_rx),
+    )?;
     write_perf_trace_event(
         "controller_ready",
         startup_t0.elapsed().as_secs_f64() * 1000.0,
@@ -5217,6 +5335,42 @@ mod tests {
     }
 
     #[test]
+    fn startup_config_snapshot_and_preload_seed_reuse_single_read() {
+        let dir = std::env::temp_dir().join(format!("syki_single_read_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        let cfg_raw = r#"{"general":{"trayResident":false,"language":"ja"},"shortcuts":{"globalSummon":"Ctrl+Alt+K","quickCapture":"Ctrl+Shift+L"}}"#;
+        std::fs::write(dir.join("config.json"), cfg_raw).unwrap();
+
+        let snap = read_startup_config_snapshot(&dir);
+        assert_eq!(snap.main_hk, "Ctrl+Alt+K");
+        assert_eq!(snap.qc_hk, "Ctrl+Shift+L");
+        assert!(!snap.tray_resident);
+        assert_eq!(snap.raw_json.as_deref(), Some(cfg_raw));
+
+        // Remove config.json on disk to prove build_preload_script_with_seed reuses the seed
+        // instead of reading config.json or perf_params.json a second time.
+        std::fs::remove_file(dir.join("config.json")).unwrap();
+        let seed = PreloadSeed {
+            config_json: Some(snap.raw_json),
+            perf_params: Some(Some(serde_json::json!({
+                "startup": { "backgroundSyncDelayMs": 75 }
+            }))),
+        };
+        let script = build_preload_script_with_seed(&dir, Some(&seed));
+        let json_str = script
+            .strip_prefix("window.__sykiPreload = ")
+            .and_then(|s| s.strip_suffix(';'))
+            .expect("valid preload assignment");
+        let parsed: serde_json::Value = serde_json::from_str(json_str).expect("valid json");
+        assert_eq!(parsed["config"].as_str(), Some(cfg_raw));
+        assert_eq!(parsed["perf"]["startup"]["backgroundSyncDelayMs"], 75);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn detached_reattach_hidden_attach_reveals_and_flushes_early_input_on_app_ready() {
         let coord = PreloadCoordinator::new();
         let early_input = RefCell::new(EarlyStartupInput::default());
@@ -5281,7 +5435,7 @@ mod tests {
             .try_begin_attach(false)
             .expect("ensure_attached should start");
         assert!(coord.deliver(g_hidden, "window.__sykiPreload = {};".to_string()));
-        // Re-entrant attach_webview_controller(..., false, None) returns early (None),
+        // Re-entrant attach_webview_controller(..., false, PreloadSource::BuildFresh) returns early (None),
         // and WM_APP_ACTIVATE upgrades visibility so the window does not stall hidden.
         assert!(coord.try_begin_attach(false).is_none());
         coord.upgrade_visible();
