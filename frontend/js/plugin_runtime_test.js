@@ -81,7 +81,8 @@ function makeFakeHost() {
         },
       };
     },
-    mountPanel(desc) {
+    mountPanel(slot, opts) {
+      const desc = Object.assign({ slot }, opts && typeof opts === 'object' ? opts : {});
       const hostEl = makeFakeElement('div');
       panels.set(desc.id, { desc, hostEl });
       return {
@@ -1283,6 +1284,247 @@ export default {
     assert.strictEqual(reloadedCrashed.status, 'active');
 
     manager.disposeAll();
+  }
+
+  // Hardened host bridge & lifecycle teardown:
+  // 1) Worker mountPanel works for side-panel / floating / modal via createSykiPlatform (no INVALID_PANEL_SLOT)
+  // 2) Invalid slot records isolated error without unhandledRejection
+  // 3) Worker exit during active lock action rejects pending promise, clears lock, disposes actions/panels, sets error status & toasts
+  // 4) Hung worker callback times out cleanly and rejects callers awaiting registeredCommands within deadline
+  {
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+    const { pathToFileURL } = require('url');
+    const Bootstrap = require('./syki_bootstrap.js');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'syki-bridge-hardening-'));
+    const unhandled = [];
+    const onUnhandled = (reason) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      const panelPluginPath = path.join(tmpDir, 'panel_slots.mjs');
+      fs.writeFileSync(panelPluginPath, `
+export default {
+  id: 'panel-slots',
+  name: 'Panel Slots Plugin',
+  apiVersion: 1,
+  init(syki) {
+    syki.ui.mountPanel('side-panel', { id: 'p-side', title: 'Side Test', styleCss: '.s{color:blue}', nodes: [{ tag: 'div', textContent: 'side' }] });
+    syki.ui.mountPanel('floating', { id: 'p-float', title: 'Float Test', nodes: [{ tag: 'div', textContent: 'float' }] });
+    syki.ui.mountPanel('modal', { id: 'p-modal', title: 'Modal Test', nodes: [{ tag: 'div', textContent: 'modal' }] });
+  },
+};
+`, 'utf8');
+
+      const badSlotPluginPath = path.join(tmpDir, 'bad_slot.mjs');
+      fs.writeFileSync(badSlotPluginPath, `
+export default {
+  id: 'bad-slot',
+  name: 'Bad Slot Plugin',
+  apiVersion: 1,
+  init(syki) {
+    syki.ui.mountPanel('statusbar', { id: 'p-bad', title: 'Invalid Slot' });
+  },
+};
+`, 'utf8');
+
+      const crashDuringLockPath = path.join(tmpDir, 'crash_lock.mjs');
+      fs.writeFileSync(crashDuringLockPath, `
+export default {
+  id: 'crash-lock',
+  name: 'Crash Lock Plugin',
+  apiVersion: 1,
+  init(syki) {
+    syki.ui.mountPanel('side-panel', { id: 'crash-panel', title: 'Crash Panel' });
+    syki.ui.registerAction({
+      id: 'crash-act',
+      label: 'Crash Action',
+      concurrency: 'lock',
+      run() {
+        setTimeout(() => { process.exit(42); }, 25);
+        return new Promise(() => {});
+      },
+    });
+    syki.sys.registerCommand({
+      id: 'crash-lock:hang-then-die',
+      title: 'Hang Then Die',
+      exposeRpc: true,
+      run() {
+        setTimeout(() => { process.exit(43); }, 25);
+        return new Promise(() => {});
+      },
+    });
+  },
+};
+`, 'utf8');
+
+      const hungCallbackPath = path.join(tmpDir, 'hung_callback.mjs');
+      fs.writeFileSync(hungCallbackPath, `
+export default {
+  id: 'hung-cb',
+  name: 'Hung Callback Plugin',
+  apiVersion: 1,
+  init(syki) {
+    let calls = 0;
+    syki.ui.registerAction({
+      id: 'hung-act',
+      label: 'Hung Action',
+      concurrency: 'lock',
+      run() {
+        calls += 1;
+        if (calls === 1) {
+          return new Promise(() => {});
+        }
+        return 'recovered-' + calls;
+      },
+    });
+    syki.sys.registerCommand({
+      id: 'hung-cb:stuck',
+      title: 'Stuck Command',
+      exposeRpc: true,
+      run() {
+        return new Promise(() => {});
+      },
+    });
+  },
+};
+`, 'utf8');
+
+      const fakeHost = makeFakeHost();
+      const mountedPanels = new Map();
+      const mountedActions = new Map();
+      const toasts = [];
+      const registeredCommands = new Map();
+
+      const platform = Bootstrap.createSykiPlatform({
+        toast(msg, level) {
+          toasts.push({ msg, level });
+        },
+        mountPanel(slot, opts) {
+          const hostEl = fakeHost.hostApi.mountPanel(slot, opts).host;
+          hostEl.className = 'syki-plugin-panel-host';
+          hostEl.dataset = { sykiPluginPanel: opts.id || 'panel', sykiPluginSlot: slot };
+          mountedPanels.set(opts.id, { slot, opts, hostEl });
+          return {
+            host: hostEl,
+            unmount() {
+              hostEl.remove();
+              mountedPanels.delete(opts.id);
+            },
+            dispose() {
+              hostEl.remove();
+              mountedPanels.delete(opts.id);
+            },
+          };
+        },
+        registerAction(spec) {
+          mountedActions.set(spec.id, spec);
+          if (spec.id && typeof spec.run === 'function') {
+            registeredCommands.set(spec.id, spec.run);
+          }
+          return {
+            update() {},
+            dispose() {
+              mountedActions.delete(spec.id);
+              if (spec.id) registeredCommands.delete(spec.id);
+            },
+          };
+        },
+        pluginManager: {
+          policyCheck: () => ({ allowed: true, permissions: [] }),
+          callbackTimeoutMs: 80,
+        },
+      });
+
+      const statuses = await platform.pluginManager.loadAll([
+        { id: 'panel-slots', url: pathToFileURL(panelPluginPath).href },
+        { id: 'bad-slot', url: pathToFileURL(badSlotPluginPath).href },
+        { id: 'crash-lock', url: pathToFileURL(crashDuringLockPath).href },
+        { id: 'hung-cb', url: pathToFileURL(hungCallbackPath).href },
+      ]);
+      assert.strictEqual(statuses.every((s) => s.status === 'active'), true, 'all 4 test plugins must load active');
+
+      // Wait briefly for worker mountPanel/registerAction messages to be processed
+      await new Promise((r) => setTimeout(r, 60));
+
+      // 1) All 3 valid slots mounted with Shadow DOM and zero INVALID_PANEL_SLOT errors
+      assert.strictEqual(mountedPanels.has('p-side'), true, 'side-panel must mount');
+      assert.strictEqual(mountedPanels.has('p-float'), true, 'floating panel must mount');
+      assert.strictEqual(mountedPanels.has('p-modal'), true, 'modal panel must mount');
+      assert.ok(mountedPanels.get('p-side').hostEl.shadowRoot, 'side-panel must have ShadowRoot');
+      assert.ok(mountedPanels.get('p-float').hostEl.shadowRoot, 'floating panel must have ShadowRoot');
+      assert.ok(mountedPanels.get('p-modal').hostEl.shadowRoot, 'modal panel must have ShadowRoot');
+      const panelScope = platform.pluginManager.getScope('panel-slots');
+      assert.strictEqual(panelScope.getErrors().length, 0, 'valid panel slots must produce zero errors');
+
+      // 2) Invalid slot recorded on plugin scope/record with zero unhandled rejections
+      const badScope = platform.pluginManager.getScope('bad-slot');
+      assert.ok(
+        badScope.getErrors().some((e) => e.error && e.error.code === 'INVALID_PANEL_SLOT'),
+        'invalid panel slot must be recorded via recordError'
+      );
+      const badStatus = platform.pluginManager.getStatus().find((s) => s.id === 'bad-slot');
+      assert.ok(badStatus && /Invalid panel slot/.test(badStatus.lastError || ''), 'rec.lastError must record invalid slot');
+      assert.strictEqual(unhandled.length, 0, 'invalid panel slot must not cause unhandledRejection');
+
+      // 3) Hung worker callback times out within configured deadline for both commands and locked actions
+      const t0 = Date.now();
+      let cmdTimedOut = false;
+      try {
+        await platform.syki.sys.runCommand('hung-cb:stuck', {}, { viaRpc: true });
+      } catch (err) {
+        cmdTimedOut = Boolean(err && err.code === 'CALLBACK_TIMEOUT');
+      }
+      const elapsedCmd = Date.now() - t0;
+      assert.strictEqual(cmdTimedOut, true, 'hung command must reject with CALLBACK_TIMEOUT');
+      assert.ok(elapsedCmd < 1000, 'hung command must time out promptly (got ' + elapsedCmd + 'ms)');
+
+      // Locked action times out and releases lock so subsequent invocation succeeds
+      const hungActRun = registeredCommands.get('hung-act');
+      assert.strictEqual(typeof hungActRun, 'function');
+      const firstActRes = await hungActRun();
+      assert.strictEqual(firstActRes, undefined);
+      const hungScope = platform.pluginManager.getScope('hung-cb');
+      assert.ok(
+        hungScope.getErrors().some((e) => e.error && e.error.code === 'CALLBACK_TIMEOUT'),
+        'hung action timeout must be recorded on scope'
+      );
+      const secondActRes = await hungActRun();
+      assert.strictEqual(secondActRes, 'recovered-2', 'lock must be released after timeout');
+
+      // 4) Worker exit during active locked action + pending command rejects pending promise,
+      //    removes actions & panels, removes from activeScopes, sets rec.status = error, and toasts
+      assert.strictEqual(mountedPanels.has('crash-panel'), true, 'crash-panel must be mounted before exit');
+      assert.strictEqual(mountedActions.has('crash-act'), true, 'crash-act must be registered before exit');
+      const crashActRun = registeredCommands.get('crash-act');
+      const crashActPromise = crashActRun();
+      let crashCmdRejected = false;
+      const crashCmdPromise = platform.syki.sys.runCommand('crash-lock:hang-then-die', {}, { viaRpc: true })
+        .catch((err) => { crashCmdRejected = Boolean(err && err.code === 'ABORT_ERR'); });
+
+      await Promise.all([crashActPromise, crashCmdPromise]);
+      // Wait a tick for exit handler to finish
+      await new Promise((r) => setTimeout(r, 40));
+
+      assert.strictEqual(crashCmdRejected, true, 'pending command must reject with ABORT_ERR on worker exit');
+      assert.strictEqual(platform.pluginManager.getScope('crash-lock'), null, 'crashed plugin must be removed from activeScopes');
+      assert.strictEqual(mountedPanels.has('crash-panel'), false, 'crashed plugin panels must be disposed');
+      assert.strictEqual(mountedActions.has('crash-act'), false, 'crashed plugin actions must be disposed');
+      const crashRec = platform.pluginManager.getStatus().find((s) => s.id === 'crash-lock');
+      assert.strictEqual(crashRec.status, 'error', 'crashed plugin status must be set to error');
+      assert.ok(crashRec.lastError && /exited/i.test(crashRec.lastError), 'crashed plugin lastError must describe exit');
+      assert.ok(
+        toasts.some((t) => t.level === 'error' && t.msg.includes('[crash-lock]')),
+        'hostApi.toast must be notified on post-init worker crash/exit'
+      );
+      assert.strictEqual(unhandled.length, 0, 'no unhandled rejections during crash teardown');
+
+      platform.dispose();
+    } finally {
+      process.removeListener('unhandledRejection', onUnhandled);
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   }
 
   console.log('plugin_runtime_test: all ' + tests.length + ' tests passed');
