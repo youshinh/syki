@@ -40,6 +40,8 @@ pub fn resolve_static_asset(path: &str) -> Option<EmbeddedAsset> {
     })
 }
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
 const PREWARM_BOOT_PATHS: [&str; 4] = [
     "/index.html",
     "/__boot_head.js",
@@ -47,6 +49,17 @@ const PREWARM_BOOT_PATHS: [&str; 4] = [
     "/__boot_bundle.js",
 ];
 
+static CACHE_EPOCH: AtomicU64 = AtomicU64::new(1);
+static WARMED_EPOCH: AtomicU64 = AtomicU64::new(0);
+static PREWARM_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+struct PrewarmInFlightGuard;
+
+impl Drop for PrewarmInFlightGuard {
+    fn drop(&mut self) {
+        PREWARM_IN_FLIGHT.store(false, Ordering::Release);
+    }
+}
 fn asset_cache(
 ) -> &'static std::sync::RwLock<std::collections::HashMap<usize, std::sync::Arc<Vec<u8>>>> {
     use std::collections::HashMap;
@@ -74,8 +87,11 @@ fn decompress_asset_arc(asset: EmbeddedAsset) -> std::sync::Arc<Vec<u8>> {
 /// and when WebView2 detaches to reclaim working set).
 pub fn clear_asset_cache() {
     if let Ok(mut guard) = asset_cache().write() {
+        CACHE_EPOCH.fetch_add(1, Ordering::AcqRel);
         guard.clear();
         guard.shrink_to_fit();
+    } else {
+        CACHE_EPOCH.fetch_add(1, Ordering::AcqRel);
     }
 }
 
@@ -130,6 +146,7 @@ pub(crate) fn asset_cache_test_lock() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|e| e.into_inner())
 }
 
+#[cfg(test)]
 pub(crate) fn prewarm_boot_assets_sync() {
     let cache = asset_cache();
     for path in PREWARM_BOOT_PATHS {
@@ -146,11 +163,53 @@ pub(crate) fn prewarm_boot_assets_sync() {
     }
 }
 
+fn start_prewarm_boot_assets() -> Option<std::thread::JoinHandle<()>> {
+    let epoch = CACHE_EPOCH.load(Ordering::Acquire);
+    if WARMED_EPOCH.load(Ordering::Acquire) == epoch {
+        return None;
+    }
+    if PREWARM_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return None;
+    }
+    let epoch = CACHE_EPOCH.load(Ordering::Acquire);
+    if WARMED_EPOCH.load(Ordering::Acquire) == epoch {
+        PREWARM_IN_FLIGHT.store(false, Ordering::Release);
+        return None;
+    }
+    Some(std::thread::spawn(move || {
+        let _guard = PrewarmInFlightGuard;
+        let cache = asset_cache();
+        for path in PREWARM_BOOT_PATHS {
+            if CACHE_EPOCH.load(Ordering::Acquire) != epoch {
+                return;
+            }
+            if let Some(asset) = resolve_static_asset(path) {
+                if !asset.is_gzip || asset.bytes.len() <= 2 * 1024 {
+                    continue;
+                }
+                let cache_key = asset.bytes.as_ptr() as usize;
+                let decoded = decompress_asset_arc(asset);
+                if let Ok(mut guard) = cache.write() {
+                    if CACHE_EPOCH.load(Ordering::Acquire) == epoch {
+                        guard.insert(cache_key, decoded);
+                    }
+                }
+            }
+        }
+        if CACHE_EPOCH.load(Ordering::Acquire) == epoch {
+            WARMED_EPOCH.store(epoch, Ordering::Release);
+        }
+    }))
+}
+
 /// Pre-decompresses `/index.html`, `/__boot_head.js`, `/js/boot_look.js`,
 /// and `/__boot_bundle.js` on a background thread so they are already in memory when WebView2
 /// finishes initializing.
 pub fn prewarm_boot_assets() {
-    std::thread::spawn(prewarm_boot_assets_sync);
+    let _ = start_prewarm_boot_assets();
 }
 
 #[cfg(test)]
@@ -291,5 +350,114 @@ mod tests {
         assert_eq!(asset_cache_len(), prewarmed_count);
         clear_asset_cache();
         assert_eq!(asset_cache_len(), 0);
+    }
+
+    #[test]
+    fn app_png_is_compact_88x88_png() {
+        let asset = resolve_static_asset("/app.png").expect("/app.png must be bundled");
+        assert_eq!(asset.mime, "image/png");
+        let bytes = decode_asset_bytes(asset);
+        assert!(
+            bytes.len() < 10 * 1024,
+            "/app.png should be compact (< 10 KB), got {} bytes",
+            bytes.len()
+        );
+        assert!(
+            bytes.len() >= 24 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" && &bytes[12..16] == b"IHDR",
+            "/app.png must be a valid PNG with IHDR chunk"
+        );
+        let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        assert_eq!(
+            (width, height),
+            (88, 88),
+            "/app.png must be 88x88 (2x HiDPI)"
+        );
+    }
+
+    #[test]
+    fn standalone_js_assets_are_minified_and_vendor_bundles_preserved() {
+        let about = resolve_static_asset("/js/about_dialog.js")
+            .expect("/js/about_dialog.js must be bundled");
+        assert_eq!(about.mime, "application/javascript; charset=utf-8");
+        let about_src = decode_asset(about);
+        assert!(about_src.contains("about-hero"));
+        assert!(
+            !about_src.lines().any(|line| line.starts_with("//")),
+            "standalone JS assets should have comment lines stripped by minify_js_safe"
+        );
+
+        let katex = resolve_static_asset("/vendor/katex.min.js")
+            .expect("/vendor/katex.min.js must be bundled");
+        assert_eq!(katex.mime, "application/javascript; charset=utf-8");
+        assert!(!decode_asset(katex).is_empty());
+
+        let xterm = resolve_static_asset("/vendor/xterm/xterm.js")
+            .expect("/vendor/xterm/xterm.js must be bundled");
+        assert_eq!(xterm.mime, "application/javascript; charset=utf-8");
+        assert!(!decode_asset(xterm).is_empty());
+    }
+
+    #[test]
+    fn prewarm_boot_assets_repopulates_cache_after_clear_and_deduplicates_workers() {
+        let _lock = asset_cache_test_lock();
+
+        clear_asset_cache();
+        assert!(asset_cache().read().expect("cache read").is_empty());
+
+        // While a prewarm worker is already marked in-flight, a concurrent call must not spawn another.
+        {
+            assert!(!PREWARM_IN_FLIGHT.swap(true, Ordering::AcqRel));
+            let _in_flight = PrewarmInFlightGuard;
+            assert!(
+                start_prewarm_boot_assets().is_none(),
+                "in-flight guard must block duplicate concurrent prewarm workers"
+            );
+        }
+
+        // First prewarm after clear spawns a worker and repopulates cacheable boot assets.
+        let handle = start_prewarm_boot_assets().expect("prewarm should spawn after clear");
+        assert!(
+            start_prewarm_boot_assets().is_none(),
+            "back-to-back prewarm must not spawn a duplicate worker for the same epoch"
+        );
+        handle.join().expect("prewarm worker should finish cleanly");
+
+        let mut cacheable_count = 0usize;
+        {
+            let guard = asset_cache().read().expect("cache read");
+            for path in PREWARM_BOOT_PATHS {
+                let asset = resolve_static_asset(path).expect("boot asset must exist");
+                if asset.is_gzip && asset.bytes.len() > 2 * 1024 {
+                    cacheable_count += 1;
+                    let key = asset.bytes.as_ptr() as usize;
+                    assert!(
+                        guard.contains_key(&key),
+                        "expected {path} to be populated in asset_cache after prewarm"
+                    );
+                }
+            }
+        }
+        assert!(
+            cacheable_count > 0,
+            "at least one gzipped boot asset > 2 KiB should be cached"
+        );
+
+        // Already-warm epoch must not spawn redundant work.
+        assert!(
+            start_prewarm_boot_assets().is_none(),
+            "warm epoch must not spawn a redundant prewarm worker"
+        );
+
+        // Clearing the cache on detach bumps the epoch and allows the next reattach to prewarm again.
+        clear_asset_cache();
+        assert!(asset_cache().read().expect("cache read").is_empty());
+        let handle2 =
+            start_prewarm_boot_assets().expect("prewarm should run again after clear_asset_cache");
+        handle2.join().expect("second prewarm worker should finish");
+        assert!(
+            !asset_cache().read().expect("cache read").is_empty(),
+            "asset_cache should be repopulated after second prewarm"
+        );
     }
 }

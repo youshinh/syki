@@ -4,7 +4,7 @@
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
-use crate::storage::{atomic, LoadedNote, StorageError, TextSignature};
+use crate::storage::{atomic, DecodedNote, LoadedNote, StorageError, TextSignature};
 
 const SNIPPET_INITIAL_BYTES: usize = 4096;
 const SNIPPET_MAX_BYTES: usize = 16384;
@@ -191,6 +191,18 @@ impl NoteFileStore {
             content,
             encoding_name,
             sig,
+        })
+    }
+
+    /// Reads `path` and decodes its contents and canonical encoding name without
+    /// computing a SHA-256 signature.
+    pub fn read_note_fast(path: &Path) -> Result<DecodedNote, StorageError> {
+        let raw = std::fs::read(path)?;
+        let (content, encoding_name) = Self::decode_bytes(&raw);
+        Ok(DecodedNote {
+            path: path.to_path_buf(),
+            content,
+            encoding_name,
         })
     }
 
@@ -403,14 +415,32 @@ fn extract_snippet_line(text: &str, max_chars: usize) -> Option<(String, bool)> 
 
 /// Computes the `cyrb53` UTF-16 signature matching `DiskSync.sum(text)` in `frontend/js/disk_sync.js`.
 pub fn cyrb53_utf16_sig(text: &str) -> String {
-    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     let mut len: usize = 0;
     let mut h1: u32 = 0xdead_beef;
     let mut h2: u32 = 0x41c6_ce57;
-    for ch in normalized.encode_utf16() {
-        len += 1;
-        h1 = (h1 ^ (ch as u32)).wrapping_mul(2654435761);
-        h2 = (h2 ^ (ch as u32)).wrapping_mul(1597334677);
+    if !text.as_bytes().contains(&b'\r') {
+        for ch in text.encode_utf16() {
+            len += 1;
+            h1 = (h1 ^ (ch as u32)).wrapping_mul(2654435761);
+            h2 = (h2 ^ (ch as u32)).wrapping_mul(1597334677);
+        }
+    } else {
+        let mut prev_cr = false;
+        for ch in text.encode_utf16() {
+            let unit = if ch == b'\r' as u16 {
+                prev_cr = true;
+                b'\n' as u16
+            } else if ch == b'\n' as u16 && prev_cr {
+                prev_cr = false;
+                continue;
+            } else {
+                prev_cr = false;
+                ch
+            };
+            len += 1;
+            h1 = (h1 ^ (unit as u32)).wrapping_mul(2654435761);
+            h2 = (h2 ^ (unit as u32)).wrapping_mul(1597334677);
+        }
     }
     h1 = (h1 ^ (h1 >> 16)).wrapping_mul(2246822507) ^ (h2 ^ (h2 >> 13)).wrapping_mul(3266489909);
     h2 = (h2 ^ (h2 >> 16)).wrapping_mul(2246822507) ^ (h1 ^ (h1 >> 13)).wrapping_mul(3266489909);
@@ -935,6 +965,119 @@ mod tests {
             assert_eq!(loaded.encoding_name, enc);
             assert_eq!(loaded.content, sample);
             assert_eq!(cyrb53_utf16_sig(&loaded.content), cyrb53_utf16_sig(sample));
+        }
+    }
+
+    #[test]
+    fn read_note_fast_matches_read_note_across_encodings() {
+        let dir = tempdir().expect("tempdir");
+
+        let utf8_path = dir.path().join("utf8.md");
+        std::fs::write(&utf8_path, "UTF-8 日本語\n2行目\n").unwrap();
+
+        let utf8_bom_path = dir.path().join("utf8_bom.md");
+        let mut bom_bytes = vec![0xEF, 0xBB, 0xBF];
+        bom_bytes.extend_from_slice("BOM付きメモ\n".as_bytes());
+        std::fs::write(&utf8_bom_path, bom_bytes).unwrap();
+
+        let utf16le_path = dir.path().join("utf16le.md");
+        NoteFileStore::write_atomic_no_sig(&utf16le_path, "UTF-16LE メモ\r\n絵文字 😀", "UTF-16LE")
+            .unwrap();
+
+        let utf16be_path = dir.path().join("utf16be.md");
+        NoteFileStore::write_atomic_no_sig(&utf16be_path, "UTF-16BE メモ\n絵文字 🚀", "UTF-16BE")
+            .unwrap();
+
+        let sjis_path = dir.path().join("sjis.md");
+        NoteFileStore::write_atomic_no_sig(&sjis_path, "日本語Shift_JIS\r\n2行目", "Shift_JIS")
+            .unwrap();
+
+        let euc_path = dir.path().join("euc.md");
+        NoteFileStore::write_atomic_no_sig(&euc_path, "日本語EUC-JP\n2行目", "EUC-JP").unwrap();
+
+        for path in [
+            utf8_path,
+            utf8_bom_path,
+            utf16le_path,
+            utf16be_path,
+            sjis_path,
+            euc_path,
+        ] {
+            let expected = NoteFileStore::read_note(&path).expect("read_note");
+            let got = NoteFileStore::read_note_fast(&path).expect("read_note_fast");
+            assert_eq!(
+                got.path,
+                expected.path,
+                "path mismatch for {}",
+                path.display()
+            );
+            assert_eq!(
+                got.content,
+                expected.content,
+                "content mismatch for {}",
+                path.display()
+            );
+            assert_eq!(
+                got.encoding_name,
+                expected.encoding_name,
+                "encoding mismatch for {}",
+                path.display()
+            );
+        }
+
+        assert!(NoteFileStore::read_note_fast(&dir.path().join("missing.md")).is_err());
+    }
+
+    #[test]
+    fn cyrb53_utf16_sig_matches_across_lf_crlf_and_cr_inputs() {
+        fn reference_cyrb53(text: &str) -> String {
+            let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+            let mut len: usize = 0;
+            let mut h1: u32 = 0xdead_beef;
+            let mut h2: u32 = 0x41c6_ce57;
+            for ch in normalized.encode_utf16() {
+                len += 1;
+                h1 = (h1 ^ (ch as u32)).wrapping_mul(2654435761);
+                h2 = (h2 ^ (ch as u32)).wrapping_mul(1597334677);
+            }
+            h1 = (h1 ^ (h1 >> 16)).wrapping_mul(2246822507)
+                ^ (h2 ^ (h2 >> 13)).wrapping_mul(3266489909);
+            h2 = (h2 ^ (h2 >> 16)).wrapping_mul(2246822507)
+                ^ (h1 ^ (h1 >> 13)).wrapping_mul(3266489909);
+            let value: u64 = 4294967296u64 * ((2097151u32 & h2) as u64) + (h1 as u64);
+            format!("{len:x}-{value:x}")
+        }
+
+        let lf = "# タイトル 😀\nline 2 𠮟\n日本語3行目\n";
+        let crlf = "# タイトル 😀\r\nline 2 𠮟\r\n日本語3行目\r\n";
+        let cr = "# タイトル 😀\rline 2 𠮟\r日本語3行目\r";
+        let mixed = "# タイトル 😀\r\nline 2 𠮟\r日本語3行目\n";
+
+        let expected = reference_cyrb53(lf);
+        assert_eq!(cyrb53_utf16_sig(lf), expected);
+        assert_eq!(cyrb53_utf16_sig(crlf), expected);
+        assert_eq!(cyrb53_utf16_sig(cr), expected);
+        assert_eq!(cyrb53_utf16_sig(mixed), expected);
+
+        for edge in [
+            "",
+            "\n",
+            "\r",
+            "\r\n",
+            "\r\r\n",
+            "\n\r",
+            "\n\r\n",
+            "\r\n\n",
+            "trailing\r",
+            "\rleading",
+            "a\r\rb\r\nc\nd",
+            "😀\r\n🚀\r𠮟\n",
+        ] {
+            assert_eq!(
+                cyrb53_utf16_sig(edge),
+                reference_cyrb53(edge),
+                "mismatch for edge case {edge:?}"
+            );
         }
     }
 }

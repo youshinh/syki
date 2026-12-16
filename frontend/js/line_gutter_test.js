@@ -891,4 +891,322 @@ function withMockCanvasDom(opts, fn) {
   });
 })();
 
+// ---- Monospace ASCII & CJK fullwidth fast path -------------------------------------------------
+
+(function testIsFullwidthCjkCodeRangesAndHalfwidthExclusions() {
+  // Included fullwidth ranges
+  assert.strictEqual(LG.isFullwidthCjkCode(0x3000), true, 'ideographic space');
+  assert.strictEqual(LG.isFullwidthCjkCode('。'.charCodeAt(0)), true, 'CJK punctuation');
+  assert.strictEqual(LG.isFullwidthCjkCode('あ'.charCodeAt(0)), true, 'Hiragana');
+  assert.strictEqual(LG.isFullwidthCjkCode('ア'.charCodeAt(0)), true, 'Fullwidth Katakana');
+  assert.strictEqual(LG.isFullwidthCjkCode('漢'.charCodeAt(0)), true, 'CJK Unified Ideograph');
+  assert.strictEqual(LG.isFullwidthCjkCode(0x3400), true, 'CJK Ext A start');
+  assert.strictEqual(LG.isFullwidthCjkCode('한'.charCodeAt(0)), true, 'Hangul syllable');
+  assert.strictEqual(LG.isFullwidthCjkCode(0xF900), true, 'CJK Compatibility Ideograph');
+  assert.strictEqual(LG.isFullwidthCjkCode(0xFF01), true, 'Fullwidth exclamation (0xFF01)');
+  assert.strictEqual(LG.isFullwidthCjkCode('Ａ'.charCodeAt(0)), true, 'Fullwidth Latin A');
+  assert.strictEqual(LG.isFullwidthCjkCode(0xFF60), true, 'Fullwidth right white paren (0xFF60)');
+  assert.strictEqual(LG.isFullwidthCjkCode(0xFFE0), true, 'Fullwidth cent sign (0xFFE0)');
+  assert.strictEqual(LG.isFullwidthCjkCode(0xFFE6), true, 'Fullwidth won sign (0xFFE6)');
+
+  // Excluded halfwidth and unassigned forms in 0xFF00..0xFFEF
+  assert.strictEqual(LG.isFullwidthCjkCode(0xFF00), false, 'unassigned 0xFF00');
+  assert.strictEqual(LG.isFullwidthCjkCode(0xFF61), false, 'halfwidth ideographic full stop (0xFF61)');
+  assert.strictEqual(LG.isFullwidthCjkCode('ｱ'.charCodeAt(0)), false, 'halfwidth katakana A (0xFF71)');
+  assert.strictEqual(LG.isFullwidthCjkCode(0xFF9F), false, 'halfwidth katakana semi-voiced mark (0xFF9F)');
+  assert.strictEqual(LG.isFullwidthCjkCode(0xFFA0), false, 'halfwidth Hangul filler (0xFFA0)');
+  assert.strictEqual(LG.isFullwidthCjkCode(0xFFDC), false, 'halfwidth Hangul end (0xFFDC)');
+  assert.strictEqual(LG.isFullwidthCjkCode(0xFFDD), false, 'unassigned 0xFFDD');
+  assert.strictEqual(LG.isFullwidthCjkCode(0xFFE7), false, 'unassigned 0xFFE7');
+  assert.strictEqual(LG.isFullwidthCjkCode(0xFFE8), false, 'halfwidth forms light vertical (0xFFE8)');
+  assert.strictEqual(LG.isFullwidthCjkCode(0xFFEE), false, 'halfwidth white circle (0xFFEE)');
+  assert.strictEqual(LG.isFullwidthCjkCode(0xFFEF), false, 'unassigned 0xFFEF');
+
+  // Non-CJK characters
+  assert.strictEqual(LG.isFullwidthCjkCode('A'.charCodeAt(0)), false, 'ASCII A');
+  assert.strictEqual(LG.isFullwidthCjkCode('é'.charCodeAt(0)), false, 'Latin-1 accented');
+})();
+
+function withCustomCanvasDom(opts, fn) {
+  const prevDoc = global.document;
+  const prevGcs = global.getComputedStyle;
+  const prevRo = global.ResizeObserver;
+  const prevCanvas = global.HTMLCanvasElement;
+  const prevRaf = global.requestAnimationFrame;
+  const prevCancelRaf = global.cancelAnimationFrame;
+  const prevSetTimeout = global.setTimeout;
+  const prevClearTimeout = global.clearTimeout;
+
+  let bcrCalls = 0;
+  let rafId = 0;
+  let timerId = 0;
+  const rafQueue = new Map();
+  const timerQueue = new Map();
+  const measured = [];
+
+  const mockCtx = {
+    font: '',
+    measureText(s) {
+      measured.push(s);
+      return { width: opts.measureWidth(s) };
+    }
+  };
+
+  function makeEl() {
+    const el = {
+      style: {},
+      children: [],
+      _text: '',
+      setAttribute() {},
+      appendChild(node) {
+        if (node && node._isFragment) {
+          for (const c of node.children) el.children.push(c);
+          node.children = [];
+        } else {
+          el.children.push(node);
+        }
+      },
+      get textContent() { return el._text; },
+      set textContent(v) { el._text = String(v); if (v === '') el.children = []; },
+      getBoundingClientRect() {
+        bcrCalls++;
+        const rows = typeof opts.measureDomRows === 'function' ? opts.measureDomRows(el._text) : 1;
+        return { height: rows * 20 };
+      }
+    };
+    return el;
+  }
+
+  global.HTMLCanvasElement = function () {};
+  global.ResizeObserver = function () {};
+  global.requestAnimationFrame = (cb) => { const id = ++rafId; rafQueue.set(id, cb); return id; };
+  global.cancelAnimationFrame = (id) => { rafQueue.delete(id); };
+  global.setTimeout = (cb) => { const id = ++timerId; timerQueue.set(id, cb); return id; };
+  global.clearTimeout = (id) => { timerQueue.delete(id); };
+
+  global.document = {
+    body: { appendChild() {} },
+    createElement(tag) {
+      if (tag === 'canvas') return { getContext: (k) => (k === '2d' ? mockCtx : null) };
+      return makeEl();
+    },
+    createDocumentFragment() {
+      return { _isFragment: true, children: [], appendChild(c) { this.children.push(c); } };
+    }
+  };
+  global.getComputedStyle = () => ({
+    fontFamily: opts.fontFamily || 'Consolas, monospace',
+    fontSize: '14px',
+    fontWeight: '400',
+    fontStyle: 'normal',
+    lineHeight: '20px',
+    letterSpacing: '0px',
+    padding: '0px',
+    paddingLeft: '0px',
+    paddingRight: '0px',
+    tabSize: '4',
+    whiteSpace: 'pre-wrap',
+    wordBreak: 'normal',
+    overflowWrap: 'break-word'
+  });
+
+  function flushDeferred() {
+    while (rafQueue.size > 0 || timerQueue.size > 0) {
+      const rafs = Array.from(rafQueue.entries());
+      rafQueue.clear();
+      for (const [, cb] of rafs) cb();
+      const timers = Array.from(timerQueue.entries());
+      timerQueue.clear();
+      for (const [, cb] of timers) cb();
+    }
+  }
+
+  try {
+    fn({
+      measured: measured,
+      getBcrCalls: () => bcrCalls,
+      pendingCount: () => rafQueue.size + timerQueue.size,
+      flushDeferred: flushDeferred
+    });
+  } finally {
+    global.document = prevDoc;
+    global.getComputedStyle = prevGcs;
+    global.ResizeObserver = prevRo;
+    global.HTMLCanvasElement = prevCanvas;
+    global.requestAnimationFrame = prevRaf;
+    global.cancelAnimationFrame = prevCancelRaf;
+    global.setTimeout = prevSetTimeout;
+    global.clearTimeout = prevClearTimeout;
+  }
+}
+
+(function testMonospaceAsciiAndCjkUniformFastPathSkipsPerGlyphMeasureText() {
+  withCustomCanvasDom({
+    measureWidth(s) {
+      let w = 0;
+      for (let i = 0; i < s.length; i++) {
+        w += s.charCodeAt(i) > 0x2E7F ? 14 : 7;
+      }
+      return w;
+    }
+  }, (env) => {
+    const asciiLine = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()_+-=';
+    const cjkLine = '日本語の文章を高速に計測するためのテスト文字列です漢字仮名交じりカタカナ한글ＡＢＣ￥';
+    const editor = {
+      value: asciiLine + '\n' + cjkLine,
+      style: { fontSize: '14px' },
+      clientWidth: 200
+    };
+
+    const rows = LG.rowsFor(editor);
+    assert.deepStrictEqual(
+      env.measured,
+      [' ', 'i', 'm', 'あ', '漢', '。'],
+      'only the 3 ASCII and 3 CJK probe glyphs are passed to ctx.measureText'
+    );
+    // asciiLine: 76 chars * 7px = 532px in 200px (28 chars/row = 196px) -> 3 rows
+    // cjkLine: 41 fullwidth chars * 14px = 574px in 200px (14 chars/row = 196px) -> 3 rows
+    assert.deepStrictEqual(Array.from(rows), [3, 3]);
+    assert.strictEqual(env.getBcrCalls(), 0);
+    assert.strictEqual(env.pendingCount(), 0, 'rows at 196px in 200px width do not schedule reconciliation');
+
+    // Invalidate resets canvas cache and re-probes once on next rowsFor call.
+    LG.invalidate(editor);
+    env.measured.length = 0;
+    const rowsAfter = LG.rowsFor(editor);
+    assert.deepStrictEqual(env.measured, [' ', 'i', 'm', 'あ', '漢', '。']);
+    assert.deepStrictEqual(Array.from(rowsAfter), [3, 3]);
+  });
+})();
+
+(function testHalfwidthKatakanaExcludedFromFullwidthFastPath() {
+  withCustomCanvasDom({
+    measureWidth(s) {
+      let w = 0;
+      for (let i = 0; i < s.length; i++) {
+        const c = s.charCodeAt(i);
+        // Halfwidth katakana (0xFF61..0xFF9F) is 7px (half-em), fullwidth CJK is 14px.
+        if (c >= 0xFF61 && c <= 0xFF9F) w += 7;
+        else if (c > 0x2E7F) w += 14;
+        else w += 7;
+      }
+      return w;
+    },
+    measureDomRows() { return 2; }
+  }, (env) => {
+    // 28 halfwidth katakana chars * 7px = 196px -> fits in 1 row at 200px!
+    // If mistakenly treated as 14px fullwidth, it would be 392px -> 2 rows.
+    const hwLine = 'ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌ';
+    // 29 halfwidth katakana chars * 7px = 203px -> wraps to 2 rows, and row 1 ends at 196px;
+    // with width = 196.25px, row 1 ends at 196px (0.25px from contentWidth -> triggers stdEps 0.5px!).
+    const hwEdgeLine = 'ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍ';
+    const editor = {
+      value: hwLine + '\n' + hwEdgeLine,
+      style: { fontSize: '14px' },
+      clientWidth: 196.25
+    };
+
+    const rows = LG.rowsFor(editor);
+    assert.strictEqual(rows[0], 1, '28 halfwidth katakana chars (196px) fit on 1 row in 196.25px');
+    assert.strictEqual(rows[1], 2, '29 halfwidth katakana chars (203px) wrap to 2 rows');
+    assert.ok(env.measured.includes('ｱ'), 'halfwidth katakana bypasses fullwidth fast path and calls measureText');
+    assert.ok(env.pendingCount() > 0, 'halfwidth katakana near 0.25px edge retains standard 0.5px reconciliation');
+  });
+})();
+
+(function testNonUniformCjkFallbackAndProportionalFontFallback() {
+  // 1) Monospace ASCII, but mixed CJK fallback fonts where Hiragana (14px) != Kanji (15px)
+  withCustomCanvasDom({
+    measureWidth(s) {
+      let w = 0;
+      for (let i = 0; i < s.length; i++) {
+        const c = s.charCodeAt(i);
+        if (c < 128) w += 7;
+        else if (c >= 0x4E00 && c <= 0x9FFF) w += 15; // Kanji wider by 1px (>= 0.05px)
+        else w += 14;
+      }
+      return w;
+    },
+    measureDomRows() { return 2; }
+  }, (env) => {
+    // 13 Kanji * 15px = 195px; in 195.25px width, 14 Kanji wraps and row 1 is 0.25px from edge.
+    const kanjiLine = '漢字表記確認検証計測結果一覧';
+    const editor = {
+      value: kanjiLine,
+      style: { fontSize: '14px' },
+      clientWidth: 195.25
+    };
+    const rows = LG.rowsFor(editor);
+    assert.strictEqual(rows[0], 2, 'non-uniform Kanji width (15px) wraps accurately');
+    assert.ok(env.measured.includes('字'), 'non-uniform CJK falls back to per-glyph ctx.measureText');
+    assert.ok(env.pendingCount() > 0, 'non-uniform CJK near 0.25px edge still schedules DOM reconciliation');
+  });
+
+  // 2) Proportional font (isMonospace === false) falls back to per-glyph ctx.measureText
+  withCustomCanvasDom({
+    fontFamily: 'Segoe UI, sans-serif',
+    measureWidth(s) {
+      let w = 0;
+      for (let i = 0; i < s.length; i++) {
+        const ch = s.charAt(i);
+        if (ch === 'i') w += 4;
+        else if (ch === ' ') w += 5;
+        else if (s.charCodeAt(i) > 0x2E7F) w += 14;
+        else w += 10;
+      }
+      return w;
+    },
+    measureDomRows() { return 2; }
+  }, (env) => {
+    const editor = {
+      value: 'proportional text ' + '日本語文章確認テスト文字列一覧',
+      style: { fontSize: '14px' },
+      clientWidth: 200
+    };
+    const rows = LG.rowsFor(editor);
+    assert.ok(rows[0] >= 2);
+    assert.ok(env.measured.includes('p'), 'proportional font measures ASCII glyphs via ctx.measureText');
+    assert.ok(env.measured.includes('日'), 'proportional font measures CJK glyphs via ctx.measureText');
+  });
+})();
+
+(function testUniformMonospaceTightensUncertainReconciliation() {
+  withCustomCanvasDom({
+    measureWidth(s) {
+      let w = 0;
+      for (let i = 0; i < s.length; i++) {
+        w += s.charCodeAt(i) > 0x2E7F ? 14 : 7;
+      }
+      return w;
+    },
+    measureDomRows() { return 2; }
+  }, (env) => {
+    // 14 CJK chars * 14px = 196px. At clientWidth = 196.25px, row 1 is 0.25px from contentWidth:
+    // previously flagged uncertain (<= 0.5px), now skipped on verified uniform monospace lines (> 0.01px).
+    const cjkNearEdge = '日本語のテキスト折り返し確認用文章'; // 17 chars -> row 1 = 196px (dist 0.25px)
+    const edNear = {
+      value: cjkNearEdge,
+      style: { fontSize: '14px' },
+      clientWidth: 196.25
+    };
+    const rNear = LG.rowsFor(edNear);
+    assert.deepStrictEqual(Array.from(rNear), [2]);
+    assert.strictEqual(env.pendingCount(), 0, 'verified uniform monospace CJK line 0.25px from edge skips DOM reconciliation');
+    env.flushDeferred();
+    assert.strictEqual(env.getBcrCalls(), 0, 'zero getBoundingClientRect calls for verified uniform monospace CJK line');
+
+    // Exact boundary (dist === 0px <= 0.01px): still schedules deferred reconciliation.
+    const edExact = {
+      value: cjkNearEdge,
+      style: { fontSize: '14px' },
+      clientWidth: 196
+    };
+    const rExact = LG.rowsFor(edExact);
+    assert.deepStrictEqual(Array.from(rExact), [2]);
+    assert.ok(env.pendingCount() > 0, 'exact floating-point boundary (0px) still schedules deferred reconciliation');
+    env.flushDeferred();
+    assert.strictEqual(env.getBcrCalls(), 1);
+  });
+})();
+
 console.log('line_gutter_test.js: all assertions passed');

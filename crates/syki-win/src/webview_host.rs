@@ -69,6 +69,7 @@ const WM_APP_DEVTOOLS_CALL: u32 = WM_APP + 4;
 const WM_APP_ENSURE_ATTACHED: u32 = WM_APP + 5;
 const WM_APP_RESOURCE_DONE: u32 = WM_APP + 6;
 const WM_APP_PRELOAD_READY: u32 = WM_APP + 7;
+const WM_APP_CLOSE_ACK: u32 = WM_APP + 8;
 
 const MAX_EVENTS_PER_PUMP_TICK: usize = 32;
 const MAX_RESOURCES_PER_PUMP_TICK: usize = 32;
@@ -135,11 +136,85 @@ fn reschedule_pump_if_nonempty<F: FnOnce()>(
 
 const TIMER_IDLE_DETACH: usize = 1;
 const TIMER_DETACH_COMMIT: usize = 2;
-const TIMER_DETACH_TRIM: usize = 3;
+const TIMER_PREWARM_QUICK_CAPTURE: usize = 3;
+const PREWARM_QUICK_CAPTURE_DELAY_MS: u32 = 800;
+const TIMER_CLOSE_COMMIT: usize = 4;
+const TIMER_DETACH_TRIM: usize = 5;
 const DETACH_TRIM_DELAY_MS: u32 = 250;
 
 /// Callback invoked when `TIMER_DETACH_COMMIT` tears down WebView2 to evict in-process caches.
 pub type DetachCallback = Arc<dyn Fn() + Send + Sync>;
+
+const DEFAULT_CLOSE_COMMIT_MS: u32 = 1500;
+const MAX_CLOSE_COMMIT_MS: u32 = 1500;
+
+/// Outcome of requesting a graceful two-phase window close.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CloseDecision {
+    /// First close request with an attached WebView2: post `host:flushSession`
+    /// with `{"close":true}` and arm `TIMER_CLOSE_COMMIT`.
+    StartFlush,
+    /// A close handshake is already in flight; ignore duplicate requests
+    /// without restarting the fallback timer.
+    AlreadyClosing,
+    /// No WebView2 is attached; destroy the window immediately.
+    DestroyNow,
+}
+
+/// Bounded, idempotent state machine for the two-phase close handshake.
+struct CloseHandshake {
+    closing: AtomicBool,
+    completed: AtomicBool,
+    timeout_ms: u32,
+}
+
+impl CloseHandshake {
+    fn new(timeout_ms: u32) -> Self {
+        Self {
+            closing: AtomicBool::new(false),
+            completed: AtomicBool::new(false),
+            timeout_ms: timeout_ms.clamp(100, MAX_CLOSE_COMMIT_MS),
+        }
+    }
+
+    fn begin(&self, has_webview: bool) -> CloseDecision {
+        if self.closing.swap(true, Ordering::AcqRel) {
+            return CloseDecision::AlreadyClosing;
+        }
+        if !has_webview {
+            self.completed.store(true, Ordering::Release);
+            return CloseDecision::DestroyNow;
+        }
+        CloseDecision::StartFlush
+    }
+
+    /// Marks the handshake complete and returns `true` only for the first
+    /// completion (either frontend ack or fallback timer expiration).
+    fn complete(&self) -> bool {
+        if !self.closing.load(Ordering::Acquire) {
+            return false;
+        }
+        !self.completed.swap(true, Ordering::AcqRel)
+    }
+
+    fn is_closing(&self) -> bool {
+        self.closing.load(Ordering::Acquire)
+    }
+
+    fn timeout_ms(&self) -> u32 {
+        self.timeout_ms
+    }
+}
+
+fn is_close_ack_message(raw_json: &str) -> bool {
+    if !raw_json.contains("__host_close_ack") {
+        return false;
+    }
+    serde_json::from_str::<serde_json::Value>(raw_json)
+        .ok()
+        .and_then(|v| v.get("__host_close_ack").and_then(|flag| flag.as_bool()))
+        .unwrap_or(false)
+}
 
 struct DevToolsRequest {
     method: String,
@@ -211,6 +286,33 @@ fn bring_window_to_foreground(hwnd: HWND) {
     }
 }
 
+const EVAL_JS_RPC_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const EVAL_JS_RPC_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(15);
+
+fn wait_for_frontend_ready(
+    frontend_ready: &AtomicBool,
+    timeout: std::time::Duration,
+    poll_interval: std::time::Duration,
+) -> Result<(), String> {
+    if frontend_ready.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    let deadline = std::time::Instant::now() + timeout;
+    while !frontend_ready.load(Ordering::Acquire) {
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return Err("WebView2 frontend not ready for eval_js_rpc".to_string());
+        }
+        let remaining = deadline.saturating_duration_since(now);
+        std::thread::sleep(poll_interval.min(remaining));
+    }
+    Ok(())
+}
+
+fn should_rearm_idle_detach_on_ensure_attached(window_visible: bool, idle_detach_ms: u32) -> bool {
+    !window_visible && idle_detach_ms > 0
+}
+
 /// Thread-safe handle to push `RpcEvent`s or control the Win32 host window.
 #[derive(Clone)]
 pub struct HostHandle {
@@ -219,7 +321,7 @@ pub struct HostHandle {
     hwnd_raw: isize,
     hotkey_main: Arc<Mutex<String>>,
     hotkey_qc: Arc<Mutex<String>>,
-    nav_ready: Arc<AtomicBool>,
+    frontend_ready: Arc<AtomicBool>,
     tray_resident: Arc<AtomicBool>,
     on_detach: Arc<Mutex<Option<DetachCallback>>>,
 }
@@ -233,7 +335,7 @@ impl HostHandle {
             hwnd_raw: 0,
             hotkey_main: Arc::new(Mutex::new(String::new())),
             hotkey_qc: Arc::new(Mutex::new(String::new())),
-            nav_ready: Arc::new(AtomicBool::new(false)),
+            frontend_ready: Arc::new(AtomicBool::new(false)),
             tray_resident: Arc::new(AtomicBool::new(true)),
             on_detach: Arc::new(Mutex::new(None)),
         }
@@ -289,13 +391,11 @@ impl HostHandle {
 
     pub fn eval_js_rpc(&self, expr: &str) -> Result<serde_json::Value, String> {
         self.ensure_attached();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !self.nav_ready.load(Ordering::Acquire) {
-            if std::time::Instant::now() >= deadline {
-                return Err("WebView2 navigation not ready for eval_js_rpc".to_string());
-            }
-            std::thread::sleep(std::time::Duration::from_millis(15));
-        }
+        wait_for_frontend_ready(
+            &self.frontend_ready,
+            EVAL_JS_RPC_READY_TIMEOUT,
+            EVAL_JS_RPC_POLL_INTERVAL,
+        )?;
         let params = serde_json::json!({
             "expression": expr,
             "awaitPromise": true,
@@ -966,9 +1066,10 @@ struct WindowState {
     data_dir: PathBuf,
     idle_detach_ms: u32,
     detach_commit_ms: u32,
+    close_handshake: CloseHandshake,
     detach_guard: Option<DetachGuard>,
     on_detach: Arc<Mutex<Option<DetachCallback>>>,
-    _task_guard: ActiveTaskGuard,
+    task_guard: ActiveTaskGuard,
     rpc_pool: Arc<Mutex<Option<Arc<RpcWorkerPool>>>>,
     resource_pool: Arc<Mutex<Option<Arc<ResourceWorkerPool>>>>,
     pending_resources: Rc<RefCell<HashMap<u64, PendingResource>>>,
@@ -1021,6 +1122,13 @@ impl EarlyStartupInput {
         }
     }
 
+    fn clear(&mut self) {
+        self.chars.clear();
+        self.high_surrogate = None;
+        self.pending_voice = false;
+        self.pending_new_tab = false;
+    }
+
     fn take_payload_json(&mut self) -> Option<String> {
         self.high_surrogate = None;
         if self.chars.is_empty() && !self.pending_voice && !self.pending_new_tab {
@@ -1043,23 +1151,51 @@ impl EarlyStartupInput {
     }
 }
 
+fn run_app_ready_reveal_and_flush(
+    should_reveal: bool,
+    early_input: &RefCell<EarlyStartupInput>,
+    event_queue: &Mutex<VecDeque<String>>,
+    event_pump_scheduled: &AtomicBool,
+    on_reveal_and_focus: impl FnOnce(),
+    on_post_event_pump: impl FnOnce(),
+) -> bool {
+    if should_reveal {
+        on_reveal_and_focus();
+    }
+    if let Some(ev_json) = early_input.borrow_mut().take_payload_json() {
+        enqueue_event_and_schedule(
+            event_queue,
+            event_pump_scheduled,
+            ev_json,
+            on_post_event_pump,
+        );
+    }
+    should_reveal
+}
+
 unsafe fn flush_early_startup_and_reveal(hwnd: HWND) {
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WindowState;
     if ptr.is_null() {
         return;
     }
     let st = &*ptr;
-    if let Some(ref ctrl) = *st.controller.borrow() {
-        let _ = ctrl.SetIsVisible(true);
-        if IsWindowVisible(hwnd).as_bool() {
-            let _ = ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
-        }
-    }
-    if let Some(ev_json) = st.early_input.borrow_mut().take_payload_json() {
-        enqueue_event_and_schedule(&st.event_queue, &st.event_pump_scheduled, ev_json, || {
+    let ctrl_opt = st.controller.borrow().clone();
+    let should_reveal = ctrl_opt.is_some() && IsWindowVisible(hwnd).as_bool();
+    run_app_ready_reveal_and_flush(
+        should_reveal,
+        &st.early_input,
+        &st.event_queue,
+        &st.event_pump_scheduled,
+        || {
+            if let Some(ref ctrl) = ctrl_opt {
+                let _ = ctrl.SetIsVisible(true);
+                let _ = ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+            }
+        },
+        || {
             let _ = PostMessageW(Some(hwnd), WM_APP_PUSH_EVENT, WPARAM(0), LPARAM(0));
-        });
-    }
+        },
+    );
 }
 
 const DEFAULT_BROWSER_ARGS: &str =
@@ -1447,6 +1583,7 @@ fn hide_and_suspend_window(hwnd: HWND, state: Option<&WindowState>) {
     crate::lite_sidecar::stop_lite_server_async();
     if let Some(state) = state {
         state.preload.set_visible(false);
+        state.early_input.borrow_mut().clear();
         state.canvas.borrow_mut().suspend();
         if let Some(ctrl) = state.controller.borrow().as_ref() {
             let _ = unsafe { ctrl.SetIsVisible(false) };
@@ -1463,6 +1600,64 @@ fn hide_and_suspend_window(hwnd: HWND, state: Option<&WindowState>) {
         }
     }
     write_perf_trace_event("hide_and_suspend", t0.elapsed().as_secs_f64() * 1000.0);
+}
+
+fn complete_graceful_close(hwnd: HWND, state: Option<&WindowState>) {
+    if let Some(st) = state {
+        if !st.close_handshake.complete() {
+            return;
+        }
+    }
+    unsafe {
+        let _ = KillTimer(Some(hwnd), TIMER_CLOSE_COMMIT);
+        let _ = KillTimer(Some(hwnd), TIMER_IDLE_DETACH);
+        let _ = KillTimer(Some(hwnd), TIMER_DETACH_COMMIT);
+        let _ = DestroyWindow(hwnd);
+    }
+}
+
+fn begin_graceful_close(hwnd: HWND, state: Option<&WindowState>) {
+    let Some(st) = state else {
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+        return;
+    };
+
+    let wv_opt = st.webview.borrow().clone();
+    match st.close_handshake.begin(wv_opt.is_some()) {
+        CloseDecision::AlreadyClosing => {}
+        CloseDecision::DestroyNow => unsafe {
+            let _ = KillTimer(Some(hwnd), TIMER_IDLE_DETACH);
+            let _ = KillTimer(Some(hwnd), TIMER_DETACH_COMMIT);
+            let _ = KillTimer(Some(hwnd), TIMER_CLOSE_COMMIT);
+            let _ = DestroyWindow(hwnd);
+        },
+        CloseDecision::StartFlush => {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_IDLE_DETACH);
+                let _ = KillTimer(Some(hwnd), TIMER_DETACH_COMMIT);
+            }
+            let Some(wv) = wv_opt else {
+                complete_graceful_close(hwnd, Some(st));
+                return;
+            };
+            let flush_w =
+                CoTaskMemPWSTR::from(r#"{"topic":"host:flushSession","payload":{"close":true}}"#);
+            if unsafe { wv.PostWebMessageAsJson(*flush_w.as_ref().as_pcwstr()) }.is_err() {
+                complete_graceful_close(hwnd, Some(st));
+                return;
+            }
+            unsafe {
+                let _ = SetTimer(
+                    Some(hwnd),
+                    TIMER_CLOSE_COMMIT,
+                    st.close_handshake.timeout_ms(),
+                    None,
+                );
+            }
+        }
+    }
 }
 
 fn apply_preload_and_navigate(
@@ -1502,9 +1697,9 @@ fn attach_webview_controller(
     state: &WindowState,
     visible: bool,
     preload_override: Option<String>,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error>> {
     let Some(preload_gen) = state.preload.try_begin_attach(visible) else {
-        return Ok(());
+        return Ok(false);
     };
     let mut attach_guard = AttachGuard {
         coord: Arc::clone(&state.preload),
@@ -1862,6 +2057,15 @@ fn attach_webview_controller(
                 let mut raw_pwstr = PWSTR::null();
                 if args.WebMessageAsJson(&mut raw_pwstr).is_ok() {
                     let raw_json = CoTaskMemPWSTR::from(raw_pwstr).to_string();
+                    if is_close_ack_message(&raw_json) {
+                        let _ = PostMessageW(
+                            Some(HWND(hwnd_raw_for_msg as *mut _)),
+                            WM_APP_CLOSE_ACK,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                        return Ok(());
+                    }
                     if raw_json.contains("\"__perf_trace\"") {
                         for phase in ["js_exec_start", "init_app_start", "app_ready"] {
                             if raw_json.contains(phase) {
@@ -1958,7 +2162,7 @@ fn attach_webview_controller(
         )?;
     }
     attach_guard.succeeded = true;
-    Ok(())
+    Ok(true)
 }
 
 extern "system" fn host_wnd_proc(
@@ -2157,7 +2361,6 @@ extern "system" fn host_wnd_proc(
         WM_APP_ACTIVATE => {
             let t0 = std::time::Instant::now();
             let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
-            let mut reattached_now = false;
             if !ptr.is_null() {
                 let state = unsafe { &*ptr };
                 unsafe {
@@ -2166,11 +2369,19 @@ extern "system" fn host_wnd_proc(
                     let _ = KillTimer(Some(hwnd), TIMER_DETACH_TRIM);
                 }
                 state.canvas.borrow_mut().wake();
-                reattached_now = if state.webview.borrow().is_none() {
-                    if let Some(env) = state.environment.borrow().as_ref() {
-                        let _ = attach_webview_controller(hwnd, env, state, true, None);
+                let is_detached = state.webview.borrow().is_none();
+                if is_detached {
+                    bring_window_to_foreground(hwnd);
+                    let env_opt = state.environment.borrow().clone();
+                    if let Some(env) = env_opt.as_ref() {
+                        crate::assets::prewarm_boot_assets();
+                        if matches!(
+                            attach_webview_controller(hwnd, env, state, false, None),
+                            Ok(false)
+                        ) {
+                            state.preload.upgrade_visible();
+                        }
                     }
-                    true
                 } else {
                     state.preload.upgrade_visible();
                     if let Some(wv) = state.webview.borrow().as_ref() {
@@ -2182,13 +2393,7 @@ extern "system" fn host_wnd_proc(
                     if let Some(ctrl) = state.controller.borrow().as_ref() {
                         let _ = unsafe { ctrl.SetIsVisible(true) };
                     }
-                    false
-                };
-            }
-            bring_window_to_foreground(hwnd);
-            if !ptr.is_null() {
-                let state = unsafe { &*ptr };
-                if !reattached_now {
+                    bring_window_to_foreground(hwnd);
                     if let Some(ctrl) = state.controller.borrow().as_ref() {
                         let _ =
                             unsafe { ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
@@ -2201,6 +2406,8 @@ extern "system" fn host_wnd_proc(
                         let _ = unsafe { wv.PostWebMessageAsJson(*msg_w.as_ref().as_pcwstr()) };
                     }
                 }
+            } else {
+                bring_window_to_foreground(hwnd);
             }
             write_perf_trace_event("wake_activate", t0.elapsed().as_secs_f64() * 1000.0);
             LRESULT(0)
@@ -2217,11 +2424,20 @@ extern "system" fn host_wnd_proc(
                 }
                 if state.webview.borrow().is_none() {
                     state.canvas.borrow_mut().wake();
-                    if let Some(env) = state.environment.borrow().as_ref() {
+                    let env_opt = state.environment.borrow().clone();
+                    if let Some(env) = env_opt.as_ref() {
+                        crate::assets::prewarm_boot_assets();
                         let _ = attach_webview_controller(hwnd, env, state, false, None);
                     }
                 } else if let Some(wv) = state.webview.borrow().as_ref() {
                     resume_webview(wv);
+                }
+                let window_visible = unsafe { IsWindowVisible(hwnd).as_bool() };
+                if should_rearm_idle_detach_on_ensure_attached(window_visible, state.idle_detach_ms)
+                {
+                    unsafe {
+                        let _ = SetTimer(Some(hwnd), TIMER_IDLE_DETACH, state.idle_detach_ms, None);
+                    }
                 }
             }
             write_perf_trace_event("wake_ensure_attached", t0.elapsed().as_secs_f64() * 1000.0);
@@ -2231,9 +2447,14 @@ extern "system" fn host_wnd_proc(
             let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
             if !ptr.is_null() {
                 let state = unsafe { &*ptr };
-                if w_param.0 == TIMER_IDLE_DETACH {
+                if w_param.0 == TIMER_CLOSE_COMMIT {
+                    complete_graceful_close(hwnd, Some(state));
+                } else if w_param.0 == TIMER_IDLE_DETACH {
                     unsafe {
                         let _ = KillTimer(Some(hwnd), TIMER_IDLE_DETACH);
+                    }
+                    if state.close_handshake.is_closing() {
+                        return LRESULT(0);
                     }
                     let busy = state.detach_guard.as_ref().map(|g| g()).unwrap_or(false);
                     let wv_opt = state.webview.borrow().clone();
@@ -2273,6 +2494,9 @@ extern "system" fn host_wnd_proc(
                     unsafe {
                         let _ = KillTimer(Some(hwnd), TIMER_DETACH_COMMIT);
                     }
+                    if state.close_handshake.is_closing() {
+                        return LRESULT(0);
+                    }
                     let busy = state.detach_guard.as_ref().map(|g| g()).unwrap_or(false);
                     let wv_opt = state.webview.borrow().clone();
                     run_detach_commit_step(
@@ -2292,6 +2516,7 @@ extern "system" fn host_wnd_proc(
                             state.preload.invalidate();
                             state.nav_ready.store(false, Ordering::Release);
                             state.frontend_ready.store(false, Ordering::Release);
+                            state.early_input.borrow_mut().clear();
                             if let Some(tokens) = state.com_tokens.borrow_mut().take() {
                                 if let Some(wv) = state.webview.borrow().as_ref() {
                                     unsafe {
@@ -2338,6 +2563,15 @@ extern "system" fn host_wnd_proc(
                         state.webview.borrow().is_none(),
                         crate::host_lifecycle::trim_working_set_async,
                     );
+                } else if w_param.0 == TIMER_PREWARM_QUICK_CAPTURE {
+                    unsafe {
+                        let _ = KillTimer(Some(hwnd), TIMER_PREWARM_QUICK_CAPTURE);
+                    }
+                    let sender = state.event_sender.borrow().clone();
+                    crate::quick_capture::prewarm_quick_capture_popup(
+                        state.data_dir.clone(),
+                        sender,
+                    );
                 }
             }
             LRESULT(0)
@@ -2364,7 +2598,12 @@ extern "system" fn host_wnd_proc(
                     hide_and_suspend_window(hwnd, state);
                 }
                 WIN_CMD_FORCE_QUIT => {
-                    let _ = unsafe { DestroyWindow(hwnd) };
+                    let state = if !ptr.is_null() {
+                        Some(unsafe { &*ptr })
+                    } else {
+                        None
+                    };
+                    begin_graceful_close(hwnd, state);
                 }
                 WIN_CMD_QUICK_CAPTURE => {
                     if !ptr.is_null() {
@@ -2395,10 +2634,14 @@ extern "system" fn host_wnd_proc(
         WM_APP_DEVTOOLS_CALL => {
             let req = unsafe { Box::from_raw(l_param.0 as *mut DevToolsRequest) };
             let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
-            let wv_opt = if !ptr.is_null() {
-                unsafe { &*ptr }.webview.borrow().clone()
+            let (wv_opt, task_guard_opt) = if !ptr.is_null() {
+                let state = unsafe { &*ptr };
+                (
+                    state.webview.borrow().clone(),
+                    Some(state.task_guard.clone()),
+                )
             } else {
-                None
+                (None, None)
             };
             let Some(wv) = wv_opt else {
                 let _ = req
@@ -2406,13 +2649,16 @@ extern "system" fn host_wnd_proc(
                     .send(Err("webview not initialized".to_string()));
                 return LRESULT(0);
             };
+            let guard_token = task_guard_opt.map(|g| g.acquire());
             let method_w = CoTaskMemPWSTR::from(req.method.as_str());
             let params_w = CoTaskMemPWSTR::from(req.params_json.as_str());
-            let tx_slot = Arc::new(Mutex::new(Some(req.reply_tx)));
+            let tx_slot = Arc::new(Mutex::new(Some((req.reply_tx, guard_token))));
             let tx_cb = Arc::clone(&tx_slot);
             let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
                 move |hr, json_pwstr| {
-                    if let Some(tx) = tx_cb.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    if let Some((tx, _token)) =
+                        tx_cb.lock().unwrap_or_else(|e| e.into_inner()).take()
+                    {
                         if hr.is_err() {
                             let _ = tx.send(Err(format!("CDP error: {hr:?}")));
                         } else {
@@ -2430,7 +2676,8 @@ extern "system" fn host_wnd_proc(
                     &handler,
                 )
             } {
-                if let Some(tx) = tx_slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                if let Some((tx, _token)) = tx_slot.lock().unwrap_or_else(|e| e.into_inner()).take()
+                {
                     let _ = tx.send(Err(format!("CallDevToolsProtocolMethod error: {e}")));
                 }
                 eprintln!("CallDevToolsProtocolMethod error: {e}");
@@ -2475,10 +2722,25 @@ extern "system" fn host_wnd_proc(
                         };
                     }
                     Some(TRAY_CMD_EXIT) => {
-                        let _ = unsafe { DestroyWindow(hwnd) };
+                        let ptr =
+                            unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
+                        let state = if !ptr.is_null() {
+                            Some(unsafe { &*ptr })
+                        } else {
+                            None
+                        };
+                        begin_graceful_close(hwnd, state);
                     }
                     _ => {}
                 }
+            }
+            LRESULT(0)
+        }
+        WM_APP_CLOSE_ACK => {
+            let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
+            if !ptr.is_null() {
+                let state = unsafe { &*ptr };
+                complete_graceful_close(hwnd, Some(state));
             }
             LRESULT(0)
         }
@@ -2490,22 +2752,23 @@ extern "system" fn host_wnd_proc(
                 None
             };
             if let Some(state) = state_opt {
-                if let Some(wv) = state.webview.borrow().as_ref() {
-                    let flush_w =
-                        CoTaskMemPWSTR::from(r#"{"topic":"host:flushSession","payload":{}}"#);
-                    let _ = unsafe { wv.PostWebMessageAsJson(*flush_w.as_ref().as_pcwstr()) };
-                }
                 if state.tray_resident.load(Ordering::Acquire) {
+                    if let Some(wv) = state.webview.borrow().as_ref() {
+                        let flush_w =
+                            CoTaskMemPWSTR::from(r#"{"topic":"host:flushSession","payload":{}}"#);
+                        let _ = unsafe { wv.PostWebMessageAsJson(*flush_w.as_ref().as_pcwstr()) };
+                    }
                     hide_and_suspend_window(hwnd, Some(state));
                     return LRESULT(0);
                 }
             }
-            unsafe {
-                let _ = DestroyWindow(hwnd);
-            }
+            begin_graceful_close(hwnd, state_opt);
             LRESULT(0)
         }
         WM_DESTROY => {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_PREWARM_QUICK_CAPTURE);
+            }
             remove_tray_icon(hwnd);
             let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut WindowState;
             if !ptr.is_null() {
@@ -2601,6 +2864,12 @@ pub fn run_webview_host_with_handle(
         .and_then(|v| v.as_u64())
         .map(|ms| ms.clamp(80, 1000) as u32)
         .unwrap_or(200);
+    let close_commit_ms = perf_params
+        .as_ref()
+        .and_then(|v| v.pointer("/webview/closeCommitMs"))
+        .and_then(|v| v.as_u64())
+        .map(|ms| ms.clamp(100, MAX_CLOSE_COMMIT_MS as u64) as u32)
+        .unwrap_or(DEFAULT_CLOSE_COMMIT_MS);
     let data_dir = config
         .user_data_dir
         .parent()
@@ -2647,9 +2916,10 @@ pub fn run_webview_host_with_handle(
         data_dir,
         idle_detach_ms,
         detach_commit_ms,
+        close_handshake: CloseHandshake::new(close_commit_ms),
         detach_guard: Some(detach_guard_fn),
         on_detach: Arc::clone(&on_detach),
-        _task_guard: task_guard,
+        task_guard,
         rpc_pool: Arc::new(Mutex::new(None)),
         resource_pool: Arc::new(Mutex::new(None)),
         pending_resources: Rc::new(RefCell::new(HashMap::new())),
@@ -2734,7 +3004,7 @@ pub fn run_webview_host_with_handle(
         "preload_join_wait_ms",
         preload_wait_t0.elapsed().as_secs_f64() * 1000.0,
     );
-    attach_webview_controller(hwnd, &environment, state_ref, false, prebuilt_preload)?;
+    let _ = attach_webview_controller(hwnd, &environment, state_ref, false, prebuilt_preload)?;
     write_perf_trace_event(
         "controller_ready",
         startup_t0.elapsed().as_secs_f64() * 1000.0,
@@ -2768,19 +3038,21 @@ pub fn run_webview_host_with_handle(
             }
         });
         *event_sender_slot.borrow_mut() = Some(sender.clone());
-        let qc_data_dir = state_ref.data_dir.clone();
-        let qc_sender = sender.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(800));
-            crate::quick_capture::prewarm_quick_capture_popup(qc_data_dir, Some(qc_sender));
-        });
+        unsafe {
+            let _ = SetTimer(
+                Some(hwnd),
+                TIMER_PREWARM_QUICK_CAPTURE,
+                PREWARM_QUICK_CAPTURE_DELAY_MS,
+                None,
+            );
+        }
         cb(HostHandle {
             event_sender: sender,
             task_guard: task_guard_for_handle,
             hwnd_raw,
             hotkey_main,
             hotkey_qc,
-            nav_ready: Arc::clone(&nav_ready),
+            frontend_ready: Arc::clone(&frontend_ready),
             tray_resident: Arc::clone(&tray_resident),
             on_detach: Arc::clone(&on_detach),
         });
@@ -4368,7 +4640,7 @@ mod tests {
             hwnd_raw: 0,
             hotkey_main: Arc::new(Mutex::new("Ctrl+Alt+M".to_string())),
             hotkey_qc: Arc::new(Mutex::new("Ctrl+Shift+Q".to_string())),
-            nav_ready: Arc::new(AtomicBool::new(false)),
+            frontend_ready: Arc::new(AtomicBool::new(false)),
             tray_resident: Arc::clone(&shared_tray),
             on_detach: Arc::new(Mutex::new(None)),
         };
@@ -4569,6 +4841,148 @@ mod tests {
     }
 
     #[test]
+    fn wait_for_frontend_ready_returns_immediately_when_already_ready() {
+        let frontend_ready = AtomicBool::new(true);
+        let t0 = std::time::Instant::now();
+        let res = wait_for_frontend_ready(
+            &frontend_ready,
+            std::time::Duration::from_millis(200),
+            std::time::Duration::from_millis(15),
+        );
+        assert!(res.is_ok());
+        assert!(
+            t0.elapsed() < std::time::Duration::from_millis(20),
+            "warm path should not sleep when frontend_ready is already true"
+        );
+    }
+
+    #[test]
+    fn wait_for_frontend_ready_waits_until_signal_arrives() {
+        let frontend_ready = Arc::new(AtomicBool::new(false));
+        let setter_flag = Arc::clone(&frontend_ready);
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            setter_flag.store(true, Ordering::Release);
+        });
+        let res = wait_for_frontend_ready(
+            &frontend_ready,
+            std::time::Duration::from_millis(500),
+            std::time::Duration::from_millis(5),
+        );
+        handle.join().expect("setter thread");
+        assert!(res.is_ok(), "expected frontend_ready to succeed: {res:?}");
+    }
+
+    #[test]
+    fn wait_for_frontend_ready_times_out_when_never_signaled() {
+        let frontend_ready = AtomicBool::new(false);
+        let res = wait_for_frontend_ready(
+            &frontend_ready,
+            std::time::Duration::from_millis(35),
+            std::time::Duration::from_millis(5),
+        );
+        let err = res.expect_err("expected timeout error when frontend_ready stays false");
+        assert!(
+            err.contains("frontend not ready"),
+            "unexpected timeout error message: {err}"
+        );
+    }
+
+    #[test]
+    fn headless_ensure_attached_rearms_idle_detach_only_when_hidden_and_enabled() {
+        assert!(should_rearm_idle_detach_on_ensure_attached(false, 180_000));
+        assert!(should_rearm_idle_detach_on_ensure_attached(false, 1));
+        assert!(!should_rearm_idle_detach_on_ensure_attached(false, 0));
+        assert!(!should_rearm_idle_detach_on_ensure_attached(true, 180_000));
+        assert!(!should_rearm_idle_detach_on_ensure_attached(true, 0));
+    }
+
+    #[test]
+    fn devtools_call_task_guard_defers_detach_until_completion_or_drop() {
+        let guard = ActiveTaskGuard::new();
+        assert!(!guard.is_active());
+
+        let (tx, _rx) = mpsc::channel::<Result<String, String>>();
+        let slot = Arc::new(Mutex::new(Some((tx, Some(guard.acquire())))));
+        assert!(
+            guard.is_active(),
+            "detach guard must be active while CDP call is in flight"
+        );
+
+        let taken = slot.lock().unwrap().take();
+        assert!(taken.is_some());
+        assert!(
+            guard.is_active(),
+            "token stays active until completion block drops it"
+        );
+        drop(taken);
+        assert!(
+            !guard.is_active(),
+            "detach guard must clear once CDP call completes"
+        );
+    }
+
+    #[test]
+    fn close_handshake_is_idempotent_bounded_and_handles_detached_webview() {
+        // Attached WebView2 starts flush once; repeated close requests are idempotent.
+        let hs = CloseHandshake::new(DEFAULT_CLOSE_COMMIT_MS);
+        assert!(!hs.is_closing());
+        assert_eq!(hs.timeout_ms(), 1500);
+        assert_eq!(hs.begin(true), CloseDecision::StartFlush);
+        assert!(hs.is_closing());
+        assert_eq!(hs.begin(true), CloseDecision::AlreadyClosing);
+        assert_eq!(hs.begin(false), CloseDecision::AlreadyClosing);
+
+        // First completion (ack or TIMER_CLOSE_COMMIT) succeeds; second is a no-op.
+        assert!(hs.complete());
+        assert!(!hs.complete());
+
+        // Detached WebView2 destroys immediately without waiting for a renderer reply.
+        let detached = CloseHandshake::new(9999);
+        assert_eq!(
+            detached.timeout_ms(),
+            MAX_CLOSE_COMMIT_MS,
+            "close timeout must be clamped to <= 1500 ms"
+        );
+        assert_eq!(detached.begin(false), CloseDecision::DestroyNow);
+        assert!(!detached.complete());
+
+        // Ack before close began must be ignored.
+        let idle = CloseHandshake::new(500);
+        assert!(!idle.complete());
+    }
+
+    #[test]
+    fn close_ack_message_parser_recognizes_valid_ack_only() {
+        assert!(is_close_ack_message(r#"{"__host_close_ack":true}"#));
+        assert!(!is_close_ack_message(r#"{"__host_close_ack":false}"#));
+        assert!(!is_close_ack_message(
+            r#"{"id":"1","method":"saveSessionDeltaSync","params":[]}"#
+        ));
+        assert!(!is_close_ack_message("{not-json"));
+    }
+
+    #[test]
+    fn host_timer_ids_are_distinct_and_nonzero() {
+        let ids = [
+            TIMER_IDLE_DETACH,
+            TIMER_DETACH_COMMIT,
+            TIMER_PREWARM_QUICK_CAPTURE,
+            TIMER_CLOSE_COMMIT,
+        ];
+        for (i, &id) in ids.iter().enumerate() {
+            assert_ne!(id, 0, "Win32 timer ID at index {i} must be non-zero");
+            for (j, &other) in ids.iter().enumerate().skip(i + 1) {
+                assert_ne!(
+                    id, other,
+                    "Win32 timer IDs at indices {i} and {j} must be distinct"
+                );
+            }
+        }
+        assert_eq!(PREWARM_QUICK_CAPTURE_DELAY_MS, 800);
+    }
+
+    #[test]
     fn host_handle_exposes_same_active_task_guard_as_window_detach_guard() {
         let task_guard = ActiveTaskGuard::new();
         let detach_guard = create_detach_guard(&task_guard);
@@ -4693,5 +5107,107 @@ mod tests {
         assert_eq!(trims, 1);
         assert!(!run_detach_trim_step(false, || trims += 1));
         assert_eq!(trims, 1);
+    }
+
+    #[test]
+    fn detached_reattach_hidden_attach_reveals_and_flushes_early_input_on_app_ready() {
+        let coord = PreloadCoordinator::new();
+        let early_input = RefCell::new(EarlyStartupInput::default());
+        let event_queue: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+        let event_pump_scheduled = AtomicBool::new(false);
+
+        // WM_APP_ACTIVATE reveals Win32 frame immediately and attaches WebView2 with visible = false.
+        let gen = coord
+            .try_begin_attach(false)
+            .expect("detached activate attach should start");
+        assert!(!coord.effective_visible(gen));
+
+        // User types while WebView2 initializes (frontend_ready == false).
+        for unit in "hi".encode_utf16() {
+            early_input.borrow_mut().push_utf16_unit(unit);
+        }
+        early_input.borrow_mut().pending_new_tab = true;
+
+        assert!(coord.deliver(gen, "window.__sykiPreload = {};".to_string()));
+        let ready = coord
+            .mark_attach_ready(gen)
+            .expect("preload should be ready");
+        coord.finish_attach(gen, true);
+        assert!(
+            !ready.visible,
+            "controller stays hidden until app_ready so EarlyStartupInput keeps focus"
+        );
+
+        // app_ready fires: reveals controller, hands off focus, and flushes startup:early_input.
+        let mut reveal_and_focus_calls = 0usize;
+        let mut pump_posts = 0usize;
+        let revealed = run_app_ready_reveal_and_flush(
+            true,
+            &early_input,
+            &event_queue,
+            &event_pump_scheduled,
+            || reveal_and_focus_calls += 1,
+            || pump_posts += 1,
+        );
+        assert!(revealed);
+        assert_eq!(reveal_and_focus_calls, 1);
+        assert_eq!(pump_posts, 1);
+        assert!(early_input.borrow_mut().take_payload_json().is_none());
+
+        let queued = event_queue
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("startup:early_input must be enqueued");
+        let parsed: serde_json::Value = serde_json::from_str(&queued).expect("valid json");
+        assert_eq!(parsed["topic"], "startup:early_input");
+        assert_eq!(parsed["payload"]["chars"], "hi");
+        assert_eq!(parsed["payload"]["newTab"], true);
+    }
+
+    #[test]
+    fn reentrant_activate_upgrades_hidden_attach_and_detach_clears_stale_early_input() {
+        let coord = PreloadCoordinator::new();
+
+        // 1. WM_APP_ENSURE_ATTACHED begins hidden attach; WM_APP_ACTIVATE arrives re-entrantly.
+        let g_hidden = coord
+            .try_begin_attach(false)
+            .expect("ensure_attached should start");
+        assert!(coord.deliver(g_hidden, "window.__sykiPreload = {};".to_string()));
+        // Re-entrant attach_webview_controller(..., false, None) returns early (None),
+        // and WM_APP_ACTIVATE upgrades visibility so the window does not stall hidden.
+        assert!(coord.try_begin_attach(false).is_none());
+        coord.upgrade_visible();
+        assert!(coord.effective_visible(g_hidden));
+        let ready = coord
+            .mark_attach_ready(g_hidden)
+            .expect("upgraded preload should complete");
+        coord.finish_attach(g_hidden, true);
+        assert!(ready.visible);
+
+        // 2. Keystrokes buffered before app_ready are discarded on hide/detach and never replayed.
+        let early_input = RefCell::new(EarlyStartupInput::default());
+        let event_queue: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+        let event_pump_scheduled = AtomicBool::new(false);
+        for unit in "stale".encode_utf16() {
+            early_input.borrow_mut().push_utf16_unit(unit);
+        }
+        early_input.borrow_mut().pending_voice = true;
+        early_input.borrow_mut().clear();
+
+        let mut reveal_calls = 0usize;
+        let mut pump_posts = 0usize;
+        let revealed = run_app_ready_reveal_and_flush(
+            false,
+            &early_input,
+            &event_queue,
+            &event_pump_scheduled,
+            || reveal_calls += 1,
+            || pump_posts += 1,
+        );
+        assert!(!revealed);
+        assert_eq!(reveal_calls, 0);
+        assert_eq!(pump_posts, 0);
+        assert!(event_queue.lock().unwrap().is_empty());
     }
 }
