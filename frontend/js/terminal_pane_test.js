@@ -2226,6 +2226,304 @@ function makeMockEnv() {
     console.log('PASS: closeOtherSessions closes concurrently, splices safely out-of-order, and emits one refresh');
   }
 
+  // Test: resolveAgentLang, bilingual formatDoneNextBlock, bilingual prompts, and parseLoopSignal fallback
+  check('bilingual helpers resolve language cleanly, format Done/Next blocks, build echo-safe EN/JA prompts, and localize fallback reasons', () => {
+    const jpCharRe = /[\u3040-\u30ff\u4e00-\u9faf]/;
+    const enNote = TP.formatHarnessTemplate('en');
+    const jaNote = TP.formatHarnessTemplate('ja');
+    const enBlock = TP.parseHarnessBlock(enNote, 0);
+    const jaBlock = TP.parseHarnessBlock(jaNote, 0);
+    const plainBlock = TP.parseHarnessBlock('- [ ] Plain task without metadata\n', 0);
+
+    assert.strictEqual(enBlock.isEnglish, true);
+    assert.strictEqual(enBlock.hasExplicitLang, true);
+    assert.strictEqual(jaBlock.isEnglish, false);
+    assert.strictEqual(jaBlock.hasExplicitLang, true);
+    assert.strictEqual(plainBlock.hasExplicitLang, false);
+
+    assert.strictEqual(TP.resolveAgentLang(enBlock, 'ja'), 'en', 'explicit EN block overrides JA fallback');
+    assert.strictEqual(TP.resolveAgentLang(jaBlock, 'en'), 'ja', 'explicit JA block overrides EN fallback');
+    assert.strictEqual(TP.resolveAgentLang(plainBlock, 'en'), 'en', 'plain block falls back to EN UI locale');
+    assert.strictEqual(TP.resolveAgentLang(plainBlock, 'ja'), 'ja', 'plain block falls back to JA UI locale');
+
+    // Fallback via SykiI18n.getUILang when no explicit fallbackLang is passed
+    const prevI18n = globalThis.SykiI18n;
+    const prevDoc = globalThis.document;
+    try {
+      const i18nMod = require('./i18n.js');
+      globalThis.SykiI18n = i18nMod;
+      globalThis.document = { documentElement: { lang: 'en-US' } };
+      assert.strictEqual(TP.resolveAgentLang(plainBlock), 'en', 'plain block uses SykiI18n.getUILang() when EN');
+      globalThis.document = { documentElement: { lang: 'ja-JP' } };
+      assert.strictEqual(TP.resolveAgentLang(plainBlock), 'ja', 'plain block uses SykiI18n.getUILang() when JA');
+    } finally {
+      globalThis.SykiI18n = prevI18n;
+      globalThis.document = prevDoc;
+    }
+
+    // formatDoneNextBlock EN vs JA + round-trip parseHarnessBlock
+    const sess = { id: 'cc-9', label: 'bilingual', dir: '/repo/syki' };
+    const enDone = TP.formatDoneNextBlock(sess, 'all green', {
+      isEnglish: true,
+      failedMemory: ['[Round 1 FAIL] missing guard'],
+      statusText: 'PASS (approved on round 2/3)'
+    });
+    assert.ok(enDone.includes('- Failed Memory:'), 'EN Done/Next must use - Failed Memory:');
+    assert.ok(enDone.includes('- Status: PASS (approved on round 2/3)'), 'EN Done/Next must use - Status:');
+    assert.strictEqual(jpCharRe.test(enDone), false, 'EN Done/Next must contain zero Japanese characters');
+    const enParsedDone = TP.parseHarnessBlock(enDone, 0);
+    assert.ok(enParsedDone && enParsedDone.isEnglish === true);
+    assert.deepStrictEqual(enParsedDone.failedMemory, ['[Round 1 FAIL] missing guard']);
+    assert.strictEqual(enParsedDone.statusText, 'PASS (approved on round 2/3)');
+
+    const jaDone = TP.formatDoneNextBlock(sess, 'all green', {
+      isEnglish: false,
+      failedMemory: ['[1回目NG] ガード漏れ'],
+      statusText: 'PASS (2/3回目で承認済み)'
+    });
+    assert.ok(jaDone.includes('- 失敗記憶:'), 'JA Done/Next must preserve - 失敗記憶:');
+    assert.ok(jaDone.includes('- 進捗: PASS (2/3回目で承認済み)'), 'JA Done/Next must preserve - 進捗:');
+    const jaParsedDone = TP.parseHarnessBlock(jaDone, 0);
+    assert.ok(jaParsedDone && jaParsedDone.isEnglish === false);
+    assert.deepStrictEqual(jaParsedDone.failedMemory, ['[1回目NG] ガード漏れ']);
+    assert.strictEqual(jaParsedDone.statusText, 'PASS (2/3回目で承認済み)');
+
+    // Bilingual prompts (Maker, Checker, Continuation) with default criteria & echo-safety
+    const enEmptyBlock = { title: 'Fix Auth', criteria: [], failedMemory: ['[Round 1 FAIL] timeout'], statusText: '1/3 Maker running', isEnglish: true };
+    const enMaker = TP.buildMakerPrompt(enEmptyBlock, 'npm test', 2, 3);
+    assert.ok(enMaker.includes('[Autonomous Loop Round 2/3 - Maker]'));
+    assert.ok(enMaker.includes('Meet the requirements without breaking existing behavior'));
+    assert.strictEqual(jpCharRe.test(enMaker), false, 'EN Maker prompt must contain zero Japanese characters');
+    assert.strictEqual(TP.parseLoopSignal(enMaker, 'en'), null, 'EN Maker prompt must be echo-safe');
+    assert.strictEqual(/STAGE_DONE:\s*READY/i.test(enMaker), false, 'EN Maker prompt must not contain literal STAGE_DONE: READY');
+
+    const enChecker = TP.buildCheckerPrompt(enEmptyBlock, 'npm test', 'line\n'.repeat(400), 2, 3);
+    assert.ok(enChecker.includes('[Autonomous Loop Round 2/3 - Independent Checker]'));
+    assert.ok(enChecker.includes('Meet the requirements without breaking existing behavior'));
+    assert.strictEqual(jpCharRe.test(enChecker), false, 'EN Checker prompt must contain zero Japanese characters');
+    assert.strictEqual(TP.parseLoopSignal(enChecker, 'en'), null, 'EN Checker prompt must be echo-safe');
+    assert.ok(enChecker.length <= 920, 'EN Checker prompt must stay compact (got ' + enChecker.length + ')');
+
+    const enContExisting = TP.buildContinuationPrompt(enEmptyBlock, false);
+    const enContNew = TP.buildContinuationPrompt(enEmptyBlock, true);
+    assert.ok(enContExisting.includes('[Continue in Existing Session]'));
+    assert.ok(enContNew.includes('[Handoff Continuation in New Session]'));
+    assert.ok(enContNew.includes('Previous status: 1/3 Maker running'));
+    assert.strictEqual(jpCharRe.test(enContExisting), false);
+    assert.strictEqual(jpCharRe.test(enContNew), false);
+
+    // parseLoopSignal fallback failure reason in EN vs JA
+    const failEn = TP.parseLoopSignal('VERDICT: FAIL\n', 'en');
+    assert.deepStrictEqual(failEn, { type: 'verdict', verdict: 'FAIL', reason: 'Verification test or criteria not met' });
+    const failJa = TP.parseLoopSignal('VERDICT: FAIL\n', 'ja');
+    assert.deepStrictEqual(failJa, { type: 'verdict', verdict: 'FAIL', reason: '検収テストまたは評価軸が未達成' });
+  });
+
+  // Test: full English loop lifecycle (EN prompts, EN idle nudges, EN Checker timeout, EN missing REASON, EN/JA stop-resume, EN no-AI error)
+  {
+    const jpCharRe = /[\u3040-\u30ff\u4e00-\u9faf]/;
+    const envEn = makeMockEnv();
+    const writesEn = [];
+    let seqEn = 0;
+    const ctrlEn = TP.createController({
+      doc: envEn.doc,
+      win: envEn.win,
+      startupReadyDelayMs: 0,
+      submitDelayMs: 0,
+      verdictDebounceMs: 0,
+      idleTurnMs: 20,
+      getLanguage: () => 'en',
+      backend: {
+        ptyAvailablePresets: async () => JSON.stringify(['cc', 'codex']),
+        ptyPrepareWorktree: async (dir) => JSON.stringify({ dir, isolated: false }),
+        ptyDetectGate: async () => 'npm test',
+        ptyStartWithOptions: async (_e, preset, dir) => JSON.stringify({ id: `${preset}-en-${++seqEn}`, preset, dir }),
+        ptyWrite: async (id, b64) => { writesEn.push({ id, text: Buffer.from(b64, 'base64').toString('utf8') }); },
+        ptyResize: async () => {}
+      }
+    });
+    await ctrlEn.openPane(envEn.root, { skipLauncher: true });
+
+    const enBlock = TP.parseHarnessBlock([
+      '## [ ] Harden Login Flow',
+      '- Criteria:',
+      '  - Reject empty password',
+      '- Gate: auto',
+      '- Status: pending',
+      '---'
+    ].join('\n'), 0);
+
+    const loopEn = await ctrlEn.startLoop(enBlock, { workDir: '/repo', container: envEn.root, maxRounds: 3 });
+    assert.strictEqual(loopEn.isEnglish, true);
+    assert.strictEqual(loopEn.statusText, '1/3 Maker running (cc)');
+    assert.strictEqual(jpCharRe.test(writesEn[0].text), false, 'EN Maker prompt write must have zero Japanese chars');
+
+    // Maker 1st idle -> EN nudge, 2nd idle -> Checker
+    const idleFiller = 'x'.repeat(90) + '\n? for shortcuts\n';
+    const wBeforeMakerNudge = writesEn.length;
+    envEn.win.__onPtyData(loopEn.makerSessionId, TP.encodeUtf8Base64(idleFiller));
+    await new Promise((r) => setTimeout(r, 50));
+    const makerNudges = writesEn.slice(wBeforeMakerNudge).filter((w) => w.id === loopEn.makerSessionId);
+    assert.ok(makerNudges.some((w) => w.text.includes('No completion marker detected yet.')), 'expected EN Maker idle nudge');
+    assert.strictEqual(makerNudges.some((w) => jpCharRe.test(w.text)), false);
+
+    envEn.win.__onPtyData(loopEn.makerSessionId, TP.encodeUtf8Base64(idleFiller));
+    await new Promise((r) => setTimeout(r, 50));
+    let snap = ctrlEn.getLoopsMeta()[0];
+    assert.strictEqual(snap.phase, 'checker');
+    assert.strictEqual(snap.statusText, '1/3 Checker verifying (codex)');
+
+    // Checker 1st idle -> EN nudge, 2nd idle -> EN timeout failure reason -> Round 2 Maker
+    const wBeforeCheckerNudge = writesEn.length;
+    envEn.win.__onPtyData(snap.checkerSessionId, TP.encodeUtf8Base64(idleFiller));
+    await new Promise((r) => setTimeout(r, 50));
+    const checkerNudges = writesEn.slice(wBeforeCheckerNudge).filter((w) => w.id === snap.checkerSessionId);
+    assert.ok(checkerNudges.some((w) => w.text.includes('No verdict marker detected yet.')), 'expected EN Checker idle nudge');
+    assert.strictEqual(checkerNudges.some((w) => jpCharRe.test(w.text)), false);
+
+    envEn.win.__onPtyData(snap.checkerSessionId, TP.encodeUtf8Base64(idleFiller));
+    await new Promise((r) => setTimeout(r, 50));
+    snap = ctrlEn.getLoopsMeta()[0];
+    assert.strictEqual(snap.phase, 'maker');
+    assert.strictEqual(snap.round, 2);
+    assert.deepStrictEqual(snap.failedMemory, ['[Round 1 FAIL] Checker returned to idle without outputting a VERDICT']);
+
+    // Round 2: Maker completes -> Checker outputs VERDICT: FAIL without REASON -> EN fallback reason
+    envEn.win.__onPtyData(snap.makerSessionId, TP.encodeUtf8Base64('\nSTAGE_DONE: READY\n'));
+    await new Promise((r) => setTimeout(r, 20));
+    snap = ctrlEn.getLoopsMeta()[0];
+    envEn.win.__onPtyData(snap.checkerSessionId, TP.encodeUtf8Base64('\nVERDICT: FAIL\n'));
+    await new Promise((r) => setTimeout(r, 20));
+    snap = ctrlEn.getLoopsMeta()[0];
+    assert.strictEqual(snap.round, 3);
+    assert.strictEqual(snap.failedMemory[1], '[Round 2 FAIL] Verification test or criteria not met');
+
+    // Round 3: PASS -> EN statusText
+    envEn.win.__onPtyData(snap.makerSessionId, TP.encodeUtf8Base64('\nSTAGE_DONE: READY\n'));
+    await new Promise((r) => setTimeout(r, 20));
+    envEn.win.__onPtyData(ctrlEn.getLoopsMeta()[0].checkerSessionId, TP.encodeUtf8Base64('\nVERDICT: PASS\n'));
+    await new Promise((r) => setTimeout(r, 20));
+    snap = ctrlEn.getLoopsMeta()[0];
+    assert.strictEqual(snap.phase, 'done');
+    assert.strictEqual(snap.statusText, 'PASS (approved on round 3/3)');
+
+    // Resume-round detection for both EN and JA stopped statusText
+    const resumedEn = await ctrlEn.startLoop({
+      title: 'Resume EN Task',
+      criteria: [],
+      isEnglish: true,
+      round: 2,
+      maxRounds: 3,
+      statusText: 'Stopped safely by user (2/3)'
+    }, { workDir: '/repo', container: envEn.root });
+    assert.strictEqual(resumedEn.round, 2, 'EN stopped loop must resume at round 2');
+    ctrlEn.stopLoop(resumedEn.id, true);
+    assert.strictEqual(ctrlEn.getLoopsMeta().find((l) => l.id === resumedEn.id).statusText, 'Stopped immediately (2/3)');
+
+    const resumedJa = await ctrlEn.startLoop({
+      title: 'Resume JA Task',
+      criteria: [],
+      isEnglish: false,
+      round: 2,
+      maxRounds: 3,
+      statusText: 'ユーザーにより安全中断 (2/3)'
+    }, { workDir: '/repo', container: envEn.root });
+    assert.strictEqual(resumedJa.round, 2, 'JA stopped loop must resume at round 2');
+    ctrlEn.stopLoop(resumedJa.id, true);
+
+    // No-AI-preset error in EN
+    const envNoAiEn = makeMockEnv();
+    const ctrlNoAiEn = TP.createController({
+      doc: envNoAiEn.doc,
+      win: envNoAiEn.win,
+      getLanguage: () => 'en',
+      backend: { ptyAvailablePresets: async () => JSON.stringify(['shell']) }
+    });
+    const noAiEnRes = await ctrlNoAiEn.startLoop({ title: 'EN No AI', criteria: [], isEnglish: true }, { workDir: '/repo' });
+    assert.strictEqual(noAiEnRes.phase, 'failed');
+    assert.strictEqual(noAiEnRes.statusText, 'No available AI agent (agy / codex / claude) found');
+
+    passed++;
+    console.log('PASS: English loop lifecycle, idle nudges, timeout/missing REASON, stop-resume, and no-AI error localize cleanly');
+  }
+
+  // Test: all five PTY context-menu error toasts localize in both EN and JA via t() while preserving err.message
+  {
+    const fs = require('fs');
+    const path = require('path');
+    const vm = require('vm');
+    const i18nSrc = fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8');
+    const i18nBox = { globalThis: {} };
+    vm.runInNewContext(i18nSrc + '\nglobalThis.__I18N__ = I18N;', i18nBox);
+    const dict = i18nBox.globalThis.__I18N__;
+    const SykiI18n = i18nBox.globalThis.SykiI18n;
+
+    for (const lang of ['en', 'ja']) {
+      const toasts = [];
+      const btns = {};
+      const ids = [
+        'ctx-harness-start',
+        'ctx-session-dispatch',
+        'ctx-session-continue-existing',
+        'ctx-session-continue-new',
+        'ctx-session-review'
+      ];
+      for (const id of ids) {
+        btns[id] = { id, onclick: null, classList: { toggle() {}, add() {}, remove() {} } };
+      }
+      const fakeDoc = {
+        documentElement: { lang },
+        getElementById: (id) => btns[id] || null,
+        addEventListener() {}
+      };
+      const fakeEd = { value: '## [ ] Fix bug\n- Criteria:\n  - pass\n---', selectionStart: 0, selectionEnd: 14, scrollTop: 0 };
+      const failingCtrl = {
+        startLoop: async () => { throw new Error('boom-loop'); },
+        getActiveSession: () => null,
+        getSessionsMeta: () => [],
+        resolvePreferredAgentPreset: async () => 'cc',
+        ensureAvailablePresets: async () => ['cc', 'codex'],
+        startSession: async () => { throw new Error('boom-session'); }
+      };
+      TP.createWorkspaceBridge({
+        doc: fakeDoc,
+        win: { backend: {} },
+        editorEl: fakeEd,
+        getController: () => failingCtrl,
+        ensureController: () => failingCtrl,
+        getActiveTab: () => ({ id: 'tab-1', path: '', content: fakeEd.value }),
+        getLanguage: () => lang,
+        t: (key, params) => SykiI18n.translate(key, { dict, lang, params: typeof params === 'object' ? params : undefined }),
+        showToast: (msg) => toasts.push(msg),
+        hideAllContextMenus: () => {}
+      });
+
+      await btns['ctx-harness-start'].onclick();
+      await btns['ctx-session-dispatch'].onclick();
+      await btns['ctx-session-continue-existing'].onclick();
+      await btns['ctx-session-continue-new'].onclick();
+      await btns['ctx-session-review'].onclick();
+
+      assert.strictEqual(toasts.length, 5, `expected 5 error toasts for ${lang}`);
+      if (lang === 'en') {
+        assert.strictEqual(toasts[0], 'Loop start failed: boom-loop');
+        assert.strictEqual(toasts[1], 'Session dispatch failed: boom-session');
+        assert.strictEqual(toasts[2], 'Session continue failed: boom-session');
+        assert.strictEqual(toasts[3], 'New session failed: boom-session');
+        assert.strictEqual(toasts[4], 'Review session failed: boom-session');
+      } else {
+        assert.strictEqual(toasts[0], 'ループの開始に失敗しました: boom-loop');
+        assert.strictEqual(toasts[1], 'セッションへの送信に失敗しました: boom-session');
+        assert.strictEqual(toasts[2], 'セッションの継続に失敗しました: boom-session');
+        assert.strictEqual(toasts[3], '新規セッションの起動に失敗しました: boom-session');
+        assert.strictEqual(toasts[4], 'レビューセッションの起動に失敗しました: boom-session');
+      }
+    }
+
+    passed++;
+    console.log('PASS: all five PTY context-menu error toasts localize in EN and JA via t() with err.message preserved');
+  }
+
   // Test: readActiveOutput and getLatestMermaids share active buffer reading while preserving selection-first behavior
   {
     const env = makeMockEnv();

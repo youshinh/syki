@@ -135,21 +135,57 @@
     return `- [ ] [${badge}${suffix}](syki-pty://${s.id}) `;
   }
 
-  function formatDoneNextBlock(s, output, loopMeta) {
+  function normalizeAgentLang(lang) {
+    if (typeof lang !== 'string') return '';
+    const norm = lang.trim().toLowerCase();
+    if (norm === 'en' || norm.indexOf('en-') === 0) return 'en';
+    if (norm === 'ja' || norm.indexOf('ja-') === 0) return 'ja';
+    return '';
+  }
+
+  function getActiveUILang(fallbackLang, docOpt) {
+    const explicit = normalizeAgentLang(fallbackLang);
+    if (explicit) return explicit;
+    const i18n = (global && global.SykiI18n) || (typeof globalThis !== 'undefined' && globalThis.SykiI18n) || null;
+    const targetDoc = docOpt || (typeof document !== 'undefined' ? document : (global && global.document)) || null;
+    if (i18n && typeof i18n.getUILang === 'function') {
+      return i18n.getUILang({ doc: targetDoc, defaultLang: 'ja' });
+    }
+    try {
+      const raw = targetDoc && targetDoc.documentElement && targetDoc.documentElement.lang;
+      const norm = normalizeAgentLang(raw);
+      if (norm) return norm;
+    } catch (_) {}
+    return 'ja';
+  }
+
+  function resolveAgentLang(target, fallbackLang, docOpt) {
+    if (typeof target === 'string') {
+      const direct = normalizeAgentLang(target);
+      if (direct) return direct;
+    } else if (target && typeof target === 'object') {
+      if (target.isEnglish === true) return 'en';
+      if (target.isEnglish === false && target.hasExplicitLang !== false) return 'ja';
+    }
+    return getActiveUILang(fallbackLang, docOpt);
+  }
+
+  function formatDoneNextBlock(s, output, loopMeta, lang) {
     if (!s || !s.id) return '';
+    const isEn = resolveAgentLang(loopMeta, lang) === 'en';
     const badge = formatSessionBadge(s);
     const lines = [
       `### [x] [${badge}](syki-pty://${s.id})`,
       s.dir ? `- dir: \`${s.dir}\`` : ''
     ];
     if (loopMeta && Array.isArray(loopMeta.failedMemory) && loopMeta.failedMemory.length > 0) {
-      lines.push('- 失敗記憶:');
+      lines.push(isEn ? '- Failed Memory:' : '- 失敗記憶:');
       for (let i = 0; i < loopMeta.failedMemory.length; i++) {
         lines.push(`  - ${loopMeta.failedMemory[i]}`);
       }
     }
     if (loopMeta && loopMeta.statusText) {
-      lines.push(`- 進捗: ${loopMeta.statusText}`);
+      lines.push(isEn ? `- Status: ${loopMeta.statusText}` : `- 進捗: ${loopMeta.statusText}`);
     }
     lines.push('- [ ] Next: ');
     const filtered = lines.filter(Boolean);
@@ -358,6 +394,7 @@
       let metaStart = -1;
       let activeListSection = '';
       let isEnglish = false;
+      let hasExplicitLang = false;
 
       const firstLinkM = /syki-pty:\/\/([a-zA-Z0-9_-]+)/i.exec(first.text);
       if (firstLinkM) makerId = firstLinkM[1];
@@ -368,6 +405,7 @@
         const sm = statusLineRe.exec(lt);
         if (sm) {
           if (metaStart < 0) metaStart = line.start;
+          hasExplicitLang = true;
           if (/^-*\s*Status/i.test(lt)) isEnglish = true;
           activeListSection = '';
           statusText = sm[1].trim();
@@ -376,6 +414,7 @@
         const gm = gateLineRe.exec(lt);
         if (gm) {
           if (metaStart < 0) metaStart = line.start;
+          hasExplicitLang = true;
           if (/^[-*]\s*Gate/i.test(lt)) isEnglish = true;
           activeListSection = '';
           const gRaw = gm[1].trim();
@@ -392,6 +431,7 @@
         const tm = setupLineRe.exec(lt);
         if (tm) {
           if (metaStart < 0) metaStart = line.start;
+          hasExplicitLang = true;
           if (/^[-*]\s*Setup/i.test(lt)) isEnglish = true;
           activeListSection = '';
           const sRaw = tm[1].trim();
@@ -418,6 +458,7 @@
         const fm = failedLineRe.exec(lt);
         if (fm) {
           if (metaStart < 0) metaStart = line.start;
+          hasExplicitLang = true;
           if (/^[-*]\s*Failed/i.test(lt)) isEnglish = true;
           activeListSection = 'failed';
           const fv = fm[1].trim();
@@ -428,6 +469,7 @@
         }
         const cm = criteriaLineRe.exec(lt);
         if (cm) {
+          hasExplicitLang = true;
           if (/^[-*]\s*Criteria/i.test(lt)) isEnglish = true;
           activeListSection = 'criteria';
           const cv = cm[1].trim();
@@ -465,6 +507,7 @@
         failedMemory,
         statusText,
         isEnglish,
+        hasExplicitLang,
         blockStart,
         blockEnd,
         headingCheckOffset,
@@ -515,7 +558,9 @@
     const nl = orig.indexOf('\r\n') >= 0 ? '\r\n' : '\n';
     const foundBlock = parseHarnessBlock(orig, -1, hint);
 
-    const isEn = foundBlock ? foundBlock.isEnglish : !!u.isEnglish;
+    const isEn = foundBlock
+      ? (foundBlock.hasExplicitLang === false && typeof u.isEnglish === 'boolean' ? u.isEnglish : foundBlock.isEnglish)
+      : (resolveAgentLang(u) === 'en');
     const gateVal = u.gateCmd || (foundBlock && foundBlock.gate !== 'auto' ? foundBlock.gate : '');
     const gateLine = isEn
       ? `- Gate: ${gateVal ? 'auto (`' + gateVal + '`)' : 'auto'}`
@@ -587,46 +632,76 @@
     };
   }
 
-  function buildMakerPrompt(block, gateCmd, round, maxRounds) {
+  function buildMakerPrompt(block, gateCmd, round, maxRounds, lang) {
+    const isEn = resolveAgentLang(block, lang) === 'en';
     const title = (block && block.title) || 'Task';
     const criteria = (block && Array.isArray(block.criteria) && block.criteria.length > 0)
       ? block.criteria
-      : ['既存の動作を壊さず要件を満たすこと'];
+      : [isEn ? 'Meet the requirements without breaking existing behavior' : '既存の動作を壊さず要件を満たすこと'];
     const failures = (block && Array.isArray(block.failedMemory)) ? block.failedMemory.filter(Boolean) : [];
-    const lines = [
-      `[自律ループ ${round || 1}/${maxRounds || 3}周目 - 実装担当]`,
-      `目標: ${title}`,
-      '条件・評価軸:'
-    ];
+    const cmd = gateCmd || 'git status --short';
+    const r = round || 1;
+    const mr = maxRounds || 3;
+    const lines = isEn
+      ? [
+        `[Autonomous Loop Round ${r}/${mr} - Maker]`,
+        `Goal: ${title}`,
+        'Criteria:'
+      ]
+      : [
+        `[自律ループ ${r}/${mr}周目 - 実装担当]`,
+        `目標: ${title}`,
+        '条件・評価軸:'
+      ];
     for (let i = 0; i < criteria.length; i++) lines.push(`- ${criteria[i]}`);
     if (failures.length > 0) {
-      lines.push('過去の失敗記憶（同じ原因を繰り返さないこと）:');
+      lines.push(isEn ? 'Past failed memory (do not repeat the same causes):' : '過去の失敗記憶（同じ原因を繰り返さないこと）:');
       for (let i = 0; i < failures.length; i++) lines.push(`- ${failures[i]}`);
     }
-    lines.push(
-      `検証コマンド: ${gateCmd || 'git status --short'}`,
-      '手順:',
-      '1. 上記条件を満たす最小かつ正確な変更を実装し、必要に応じて自動テストを追加する。',
-      `2. 検証コマンド \`${gateCmd || 'git status --short'}\` を自分で実行し、Exit Code 0 を確認する（-run 等で通るテストだけに絞って成功扱いにしないこと）。`,
-      '3. 環境制約等で検証を通せない場合は終了マーカーを出さず、失敗したテスト名と原因をそのまま報告する。作業と検証の成功を確認したら、最後の1行として単独で「STAGE_DONE」の直後に「: READY」を繋げた文字列のみを出力して報告する。'
-    );
+    if (isEn) {
+      lines.push(
+        `Verification command: ${cmd}`,
+        'Steps:',
+        '1. Implement the minimal, accurate changes to satisfy the criteria above and add automated tests as needed.',
+        `2. Run the verification command \`${cmd}\` yourself and confirm Exit Code 0 (do not filter to only passing tests with flags like -run).`,
+        '3. If environment constraints prevent verification from passing, do not emit the completion marker—report the failing test names and causes directly. Once implementation and verification succeed, output a single final line containing only "STAGE_DONE" followed immediately by ": READY".'
+      );
+    } else {
+      lines.push(
+        `検証コマンド: ${cmd}`,
+        '手順:',
+        '1. 上記条件を満たす最小かつ正確な変更を実装し、必要に応じて自動テストを追加する。',
+        `2. 検証コマンド \`${cmd}\` を自分で実行し、Exit Code 0 を確認する（-run 等で通るテストだけに絞って成功扱いにしないこと）。`,
+        '3. 環境制約等で検証を通せない場合は終了マーカーを出さず、失敗したテスト名と原因をそのまま報告する。作業と検証の成功を確認したら、最後の1行として単独で「STAGE_DONE」の直後に「: READY」を繋げた文字列のみを出力して報告する。'
+      );
+    }
     return lines.join('\n');
   }
 
-  function buildCheckerPrompt(block, gateCmd, makerOutput, round, maxRounds) {
+  function buildCheckerPrompt(block, gateCmd, makerOutput, round, maxRounds, lang) {
+    const isEn = resolveAgentLang(block, lang) === 'en';
     const title = (block && block.title) || 'Task';
     const criteria = (block && Array.isArray(block.criteria) && block.criteria.length > 0)
       ? block.criteria
-      : ['既存の動作を壊さず要件を満たすこと'];
+      : [isEn ? 'Meet the requirements without breaking existing behavior' : '既存の動作を壊さず要件を満たすこと'];
     const failures = (block && Array.isArray(block.failedMemory)) ? block.failedMemory.filter(Boolean) : [];
-    const lines = [
-      `[自律ループ ${round || 1}/${maxRounds || 3}周目 - 独立検収担当]`,
-      `目標: ${title}`,
-      '厳守する評価軸:'
-    ];
+    const cmd = gateCmd || 'git status --short';
+    const r = round || 1;
+    const mr = maxRounds || 3;
+    const lines = isEn
+      ? [
+        `[Autonomous Loop Round ${r}/${mr} - Independent Checker]`,
+        `Goal: ${title}`,
+        'Strict criteria:'
+      ]
+      : [
+        `[自律ループ ${r}/${mr}周目 - 独立検収担当]`,
+        `目標: ${title}`,
+        '厳守する評価軸:'
+      ];
     for (let i = 0; i < criteria.length; i++) lines.push(`- ${criteria[i]}`);
     if (failures.length > 0) {
-      lines.push('過去の失敗記憶（再発していないか重点確認）:');
+      lines.push(isEn ? 'Past failed memory (verify no recurrence):' : '過去の失敗記憶（再発していないか重点確認）:');
       for (let i = 0; i < failures.length; i++) lines.push(`- ${failures[i]}`);
     }
     const cleanExcerpt = String(makerOutput || '')
@@ -639,45 +714,58 @@
       })
       .join('\n')
       .trim();
-    const tailLines = [
-      '検収手順（実装者の主張を鵜呑みにせず自ら確認すること）:',
-      '1. git diff を確認し、仕様・評価軸の漏れや副作用がないか点検する。',
-      `2. 必ずあなた自身で検証コマンド \`${gateCmd || 'git status --short'}\` を実行し、Exit Code 0 になるか確認する。`,
-      '3. 判定結果として、最終行に「VERDICT」に続けて「: PASS」（合格時）または「VERDICT」に続けて「: FAIL」（不合格時）を単独行で出力する。',
-      '4. FAIL の場合は、その次の行に「REASON」に続けて「: <失敗したテスト名/ファイル名と原因の1行要約>」を省略せず出力する（例: REASON: TestFoo (app_slot.go) が exitCode=130 で不一致）。'
-    ];
+    const tailLines = isEn
+      ? [
+        'Verification steps (verify independently; do not rely solely on Maker claims):',
+        '1. Inspect git diff for missing requirements, edge cases, or unintended side effects.',
+        `2. Run the verification command \`${cmd}\` yourself and confirm Exit Code 0.`,
+        '3. Output a single final line with "VERDICT" followed immediately by ": PASS" or ": FAIL".',
+        '4. If FAIL, output the next line with "REASON" followed immediately by ": <one-line summary of failed test/file and cause>" (e.g., REASON: TestFoo (app_slot.go) failed with exitCode=130).'
+      ]
+      : [
+        '検収手順（実装者の主張を鵜呑みにせず自ら確認すること）:',
+        '1. git diff を確認し、仕様・評価軸の漏れや副作用がないか点検する。',
+        `2. 必ずあなた自身で検証コマンド \`${cmd}\` を実行し、Exit Code 0 になるか確認する。`,
+        '3. 判定結果として、最終行に「VERDICT」に続けて「: PASS」（合格時）または「VERDICT」に続けて「: FAIL」（不合格時）を単独行で出力する。',
+        '4. FAIL の場合は、その次の行に「REASON」に続けて「: <失敗したテスト名/ファイル名と原因の1行要約>」を省略せず出力する（例: REASON: TestFoo (app_slot.go) が exitCode=130 で不一致）。'
+      ];
     const baseLen = lines.join('\n').length + tailLines.join('\n').length + 40;
     const maxExcerptLen = Math.max(0, Math.min(320, 880 - baseLen));
     const excerpt = maxExcerptLen > 0 ? cleanExcerpt.slice(-maxExcerptLen) : '';
     if (excerpt) {
-      lines.push('実装側の直近出力(抜粋):', '```', excerpt, '```');
+      lines.push(isEn ? 'Recent Maker output (excerpt):' : '実装側の直近出力(抜粋):', '```', excerpt, '```');
     }
     lines.push.apply(lines, tailLines);
     return lines.join('\n');
   }
 
-  function buildContinuationPrompt(block, isNewSession) {
+  function buildContinuationPrompt(block, isNewSession, lang) {
+    const isEn = resolveAgentLang(block, lang) === 'en';
     const title = (block && block.title) || 'Task';
     const criteria = (block && Array.isArray(block.criteria)) ? block.criteria.filter(Boolean) : [];
     const failures = (block && Array.isArray(block.failedMemory)) ? block.failedMemory.filter(Boolean) : [];
-    const header = isNewSession ? '[新規セッションへの引き継ぎ継続]' : '[既存セッションでの継続]';
-    const lines = [header, `タスク: ${title}`];
+    const header = isEn
+      ? (isNewSession ? '[Handoff Continuation in New Session]' : '[Continue in Existing Session]')
+      : (isNewSession ? '[新規セッションへの引き継ぎ継続]' : '[既存セッションでの継続]');
+    const lines = [header, isEn ? `Task: ${title}` : `タスク: ${title}`];
     if (criteria.length > 0) {
-      lines.push('条件・評価軸:');
+      lines.push(isEn ? 'Criteria:' : '条件・評価軸:');
       for (let i = 0; i < criteria.length; i++) lines.push(`- ${criteria[i]}`);
     }
     if (failures.length > 0) {
-      lines.push('これまでの失敗記憶（再試行禁止事項）:');
+      lines.push(isEn ? 'Past failed memory (do not repeat):' : 'これまでの失敗記憶（再試行禁止事項）:');
       for (let i = 0; i < failures.length; i++) lines.push(`- ${failures[i]}`);
     }
     if (block && block.statusText) {
-      lines.push(`直前の進捗: ${block.statusText}`);
+      lines.push(isEn ? `Previous status: ${block.statusText}` : `直前の進捗: ${block.statusText}`);
     }
-    lines.push('上記を踏まえて続きを実装し、テストが通る状態にしてください。');
+    lines.push(isEn
+      ? 'Continue implementing based on the above and ensure tests pass.'
+      : '上記を踏まえて続きを実装し、テストが通る状態にしてください。');
     return lines.join('\n');
   }
 
-  function parseLoopSignal(cleanText) {
+  function parseLoopSignal(cleanText, lang) {
     const s = String(cleanText || '');
     if (!s) return null;
     const verdictRe = /(?:^|\r?\n)\s*(?:[-*>#`]+\s*)?VERDICT:\s*(PASS|FAIL)\b[^\r\n]*/gi;
@@ -694,8 +782,11 @@
         if (rm && rm[1]) {
           reason = rm[1].trim();
         } else {
+          const isEn = resolveAgentLang(lang) === 'en';
           const firstLine = tail.split(/\r?\n/).map((l) => l.trim()).find((l) => l && !/^```/.test(l));
-          reason = firstLine ? firstLine.slice(0, 160) : '検収テストまたは評価軸が未達成';
+          reason = firstLine
+            ? firstLine.slice(0, 160)
+            : (isEn ? 'Verification test or criteria not met' : '検収テストまたは評価軸が未達成');
         }
       }
       return { type: 'verdict', verdict: lastVerdict.verdict, reason };
@@ -947,6 +1038,11 @@
       } catch (_) {}
     }
 
+    function getControllerLang() {
+      const explicit = typeof d.getLanguage === 'function' ? d.getLanguage() : '';
+      return getActiveUILang(explicit, doc);
+    }
+
     function t(key, fallback, params) {
       let text = '';
       if (typeof d.t === 'function') {
@@ -1091,13 +1187,18 @@
       loop.idleTimer = setTimeout(() => {
         loop.idleTimer = null;
         if (loop.transitioning || loop.phase !== role) return;
-        const latest = parseLoopSignal(s.stepBuffer);
+        const latest = parseLoopSignal(s.stepBuffer, loop);
         if (latest) return;
+        const isEn = resolveAgentLang(loop, getControllerLang(), doc) === 'en';
         if (!loop.idleNudged) {
           loop.idleNudged = true;
-          const nudge = role === 'maker'
-            ? 'まだ終了マーカーがありません。タスクを完了して最後に「STAGE_DONE」の直後に「: READY」を繋げた文字列のみを1行で出力してください。仕様不足等で続行不能な場合も理由を述べた上で同じ終了マーカーを出力して報告してください。'
-            : 'まだ判定マーカーがありません。検証を完了し「VERDICT」の直後に「: PASS」または「: FAIL」と「REASON: ...」を出力してください。';
+          const nudge = isEn
+            ? (role === 'maker'
+              ? 'No completion marker detected yet. Finish the task and output a single final line containing only "STAGE_DONE" followed immediately by ": READY". If blocked by missing requirements, explain the reason and still output that completion marker.'
+              : 'No verdict marker detected yet. Complete verification and output "VERDICT" followed immediately by ": PASS" or ": FAIL" along with "REASON: ...".')
+            : (role === 'maker'
+              ? 'まだ終了マーカーがありません。タスクを完了して最後に「STAGE_DONE」の直後に「: READY」を繋げた文字列のみを1行で出力してください。仕様不足等で続行不能な場合も理由を述べた上で同じ終了マーカーを出力して報告してください。'
+              : 'まだ判定マーカーがありません。検証を完了し「VERDICT」の直後に「: PASS」または「: FAIL」と「REASON: ...」を出力してください。');
           sendToSession(s.id, nudge, {
             submit: true,
             preserveFocus: true,
@@ -1113,7 +1214,13 @@
           return;
         }
         resetSessionStepState(s);
-        onCheckerVerdict(loop, 'FAIL', 'CheckerがVERDICTを出力せず待機状態に戻りました');
+        onCheckerVerdict(
+          loop,
+          'FAIL',
+          isEn
+            ? 'Checker returned to idle without outputting a VERDICT'
+            : 'CheckerがVERDICTを出力せず待機状態に戻りました'
+        );
       }, idleMs);
     }
 
@@ -1124,8 +1231,8 @@
         : (role ? null : findActiveLoopBySession(s.id, 'maker'));
       if (makerLoop && !makerLoop.transitioning) {
         const windowText = typeof scanWindow === 'string' ? scanWindow : (s.stepBuffer || '');
-        const windowSig = parseLoopSignal(windowText);
-        const sig = windowSig ? parseLoopSignal(s.stepBuffer) : null;
+        const windowSig = parseLoopSignal(windowText, makerLoop);
+        const sig = windowSig ? parseLoopSignal(s.stepBuffer, makerLoop) : null;
         if (sig && sig.type === 'maker_done') {
           if (makerLoop.idleTimer) {
             clearTimeout(makerLoop.idleTimer);
@@ -1145,8 +1252,8 @@
         : (role ? null : findActiveLoopBySession(s.id, 'checker'));
       if (checkerLoop && !checkerLoop.transitioning) {
         const windowText = typeof scanWindow === 'string' ? scanWindow : (s.stepBuffer || '');
-        const shouldRescanFull = !!checkerLoop.verdictTimer || !!parseLoopSignal(windowText);
-        const sig = shouldRescanFull ? parseLoopSignal(s.stepBuffer) : null;
+        const shouldRescanFull = !!checkerLoop.verdictTimer || !!parseLoopSignal(windowText, checkerLoop);
+        const sig = shouldRescanFull ? parseLoopSignal(s.stepBuffer, checkerLoop) : null;
         if (!sig || sig.type !== 'verdict') {
           scheduleLoopIdleCheck(checkerLoop, s, 'checker');
           return;
@@ -1182,7 +1289,7 @@
           checkerLoop.verdictTimer = setTimeout(() => {
             checkerLoop.verdictTimer = null;
             if (checkerLoop.phase !== 'checker' || checkerLoop.transitioning) return;
-            const latest = parseLoopSignal(s.stepBuffer);
+            const latest = parseLoopSignal(s.stepBuffer, checkerLoop);
             resetSessionStepState(s);
             onCheckerVerdict(checkerLoop, 'FAIL', (latest && latest.reason) || sig.reason);
           }, delay);
@@ -1317,8 +1424,11 @@
             makerLoop.lastMakerOutput = s.stepBuffer || '';
             onMakerCompleted(makerLoop, 'exit');
           } else {
+            const isEn = resolveAgentLang(makerLoop, getControllerLang(), doc) === 'en';
             makerLoop.phase = 'failed';
-            makerLoop.statusText = `Maker異常終了 (exit ${code})`;
+            makerLoop.statusText = isEn
+              ? `Maker exited unexpectedly (exit ${code})`
+              : `Maker異常終了 (exit ${code})`;
             clearLoopTimers(makerLoop);
             releaseLoopBuffers(makerLoop);
             notifyLoopChange(makerLoop);
@@ -1326,12 +1436,17 @@
         } else {
           const checkerLoop = findActiveLoopBySession(s.id, 'checker');
           if (checkerLoop && !checkerLoop.transitioning) {
+            const isEn = resolveAgentLang(checkerLoop, getControllerLang(), doc) === 'en';
             if (checkerLoop.stopRequested) {
               checkerLoop.phase = 'stopped';
-              checkerLoop.statusText = `ユーザーにより安全中断 (${checkerLoop.round}/${checkerLoop.maxRounds})`;
+              checkerLoop.statusText = isEn
+                ? `Stopped safely by user (${checkerLoop.round}/${checkerLoop.maxRounds})`
+                : `ユーザーにより安全中断 (${checkerLoop.round}/${checkerLoop.maxRounds})`;
             } else {
               checkerLoop.phase = 'failed';
-              checkerLoop.statusText = `Checker判定前に終了 (exit ${code})`;
+              checkerLoop.statusText = isEn
+                ? `Checker exited before verdict (exit ${code})`
+                : `Checker判定前に終了 (exit ${code})`;
             }
             clearLoopTimers(checkerLoop);
             releaseLoopBuffers(checkerLoop);
@@ -2156,9 +2271,12 @@
       for (const loop of loops.values()) {
         if ((loop.phase === 'maker' || loop.phase === 'checker') &&
             (loop.makerSessionId === id || loop.checkerSessionId === id)) {
+          const isEn = resolveAgentLang(loop, getControllerLang(), doc) === 'en';
           loop.stopRequested = true;
           loop.phase = 'stopped';
-          loop.statusText = `セッション終了により中断 (${loop.round}/${loop.maxRounds})`;
+          loop.statusText = isEn
+            ? `Stopped: session closed (${loop.round}/${loop.maxRounds})`
+            : `セッション終了により中断 (${loop.round}/${loop.maxRounds})`;
           clearLoopTimers(loop);
           releaseLoopBuffers(loop);
           notifyLoopChange(loop);
@@ -2485,9 +2603,12 @@
     }
 
     async function transitionLoopPhase(loop, config) {
+      const isEn = resolveAgentLang(loop, getControllerLang(), doc) === 'en';
       if (loop.stopRequested) {
         loop.phase = 'stopped';
-        loop.statusText = `ユーザーにより安全中断 (${loop.round}/${loop.maxRounds})`;
+        loop.statusText = isEn
+          ? `Stopped safely by user (${loop.round}/${loop.maxRounds})`
+          : `ユーザーにより安全中断 (${loop.round}/${loop.maxRounds})`;
         clearLoopTimers(loop);
         releaseLoopBuffers(loop);
         notifyLoopChange(loop);
@@ -2519,7 +2640,9 @@
         }
       } catch (err) {
         loop.phase = 'failed';
-        loop.statusText = `${config.roleLabel}起動失敗: ${err && err.message ? err.message : 'unknown'}`;
+        loop.statusText = isEn
+          ? `${config.roleLabel} start failed: ${err && err.message ? err.message : 'unknown'}`
+          : `${config.roleLabel}起動失敗: ${err && err.message ? err.message : 'unknown'}`;
         clearLoopTimers(loop);
         loop.transitioning = false;
         notifyLoopChange(loop);
@@ -2547,10 +2670,13 @@
 
     async function dispatchMakerRound(loop) {
       if (!loop) return;
+      const isEn = resolveAgentLang(loop, getControllerLang(), doc) === 'en';
       await transitionLoopPhase(loop, {
         phase: 'maker',
         roleLabel: 'Maker',
-        statusText: `${loop.round}/${loop.maxRounds} Maker実行中 (${loop.makerPreset})`,
+        statusText: isEn
+          ? `${loop.round}/${loop.maxRounds} Maker running (${loop.makerPreset})`
+          : `${loop.round}/${loop.maxRounds} Maker実行中 (${loop.makerPreset})`,
         preset: loop.makerPreset,
         sessionLabel: `Loop ${loop.round}/${loop.maxRounds}`,
         sessionIdKey: 'makerSessionId',
@@ -2564,10 +2690,13 @@
 
     async function onMakerCompleted(loop, via) {
       if (!loop || loop.phase !== 'maker' || loop.transitioning) return;
+      const isEn = resolveAgentLang(loop, getControllerLang(), doc) === 'en';
       await transitionLoopPhase(loop, {
         phase: 'checker',
         roleLabel: 'Checker',
-        statusText: `${loop.round}/${loop.maxRounds} Checker検証中 (${loop.checkerPreset})`,
+        statusText: isEn
+          ? `${loop.round}/${loop.maxRounds} Checker verifying (${loop.checkerPreset})`
+          : `${loop.round}/${loop.maxRounds} Checker検証中 (${loop.checkerPreset})`,
         preset: loop.checkerPreset,
         sessionLabel: 'Checker',
         sessionIdKey: 'checkerSessionId',
@@ -2619,19 +2748,25 @@
     async function onCheckerVerdict(loop, verdict, reason) {
       if (!loop || loop.phase !== 'checker' || loop.transitioning) return;
       clearLoopTimers(loop);
+      const isEn = resolveAgentLang(loop, getControllerLang(), doc) === 'en';
       if (verdict === 'PASS') {
         loop.phase = 'done';
-        loop.statusText = `PASS (${loop.round}/${loop.maxRounds}回目で承認済み)`;
+        loop.statusText = isEn
+          ? `PASS (approved on round ${loop.round}/${loop.maxRounds})`
+          : `PASS (${loop.round}/${loop.maxRounds}回目で承認済み)`;
         releaseLoopBuffers(loop);
         notifyLoopChange(loop);
         notifyChange();
         return;
       }
-      const cleanReason = String(reason || '').trim() || '検収テストまたは評価軸が未達成';
-      loop.failedMemory.push(`[${loop.round}回目NG] ${cleanReason}`);
+      const cleanReason = String(reason || '').trim()
+        || (isEn ? 'Verification test or criteria not met' : '検収テストまたは評価軸が未達成');
+      loop.failedMemory.push(isEn ? `[Round ${loop.round} FAIL] ${cleanReason}` : `[${loop.round}回目NG] ${cleanReason}`);
       if (loop.stopRequested) {
         loop.phase = 'stopped';
-        loop.statusText = `ユーザーにより安全中断 (${loop.round}/${loop.maxRounds})`;
+        loop.statusText = isEn
+          ? `Stopped safely by user (${loop.round}/${loop.maxRounds})`
+          : `ユーザーにより安全中断 (${loop.round}/${loop.maxRounds})`;
         releaseLoopBuffers(loop);
         notifyLoopChange(loop);
         notifyChange();
@@ -2639,7 +2774,9 @@
       }
       if (loop.round >= loop.maxRounds) {
         loop.phase = 'failed';
-        loop.statusText = `上限到達 (${loop.round}/${loop.maxRounds} FAIL)`;
+        loop.statusText = isEn
+          ? `Max rounds reached (${loop.round}/${loop.maxRounds} FAIL)`
+          : `上限到達 (${loop.round}/${loop.maxRounds} FAIL)`;
         releaseLoopBuffers(loop);
         notifyLoopChange(loop);
         notifyChange();
@@ -2694,6 +2831,7 @@
         || (explicitMakerSess && explicitMakerSess.preset)
         || o.preferredPreset
         || await resolvePreferredAgentPreset();
+      const isEnLoop = resolveAgentLang(b, getControllerLang(), doc) === 'en';
       if ((Array.isArray(availPresets) && !availPresets.some((p) => p !== 'shell')) || makerPreset === 'shell') {
         const failedLoop = {
           id: loopId,
@@ -2703,7 +2841,7 @@
           title: cleanTitle,
           criteria: Array.isArray(b.criteria) ? b.criteria.filter(Boolean) : [],
           failedMemory: Array.isArray(b.failedMemory) ? b.failedMemory.filter(Boolean) : [],
-          isEnglish: !!b.isEnglish,
+          isEnglish: isEnLoop,
           phase: 'failed',
           round: 1,
           maxRounds: Math.max(1, Number(b.maxRounds || o.maxRounds || 3)),
@@ -2711,7 +2849,9 @@
           checkerSessionId: '',
           makerPreset: makerPreset || 'shell',
           checkerPreset: 'shell',
-          statusText: '利用可能な AI エージェント (agy / codex / claude) が見つかりません'
+          statusText: isEnLoop
+            ? 'No available AI agent (agy / codex / claude) found'
+            : '利用可能な AI エージェント (agy / codex / claude) が見つかりません'
         };
         loops.set(loopId, failedLoop);
         notifyLoopChange(failedLoop);
@@ -2745,7 +2885,7 @@
         (!workDir || !explicitMakerSess.dir || workDir === explicitMakerSess.dir));
 
       const maxRounds = Math.max(1, Number(b.maxRounds || o.maxRounds || 3));
-      const startRound = (b.round > 0 && b.round <= maxRounds && /中断/.test(b.statusText || '')) ? b.round : 1;
+      const startRound = (b.round > 0 && b.round <= maxRounds && /中断|\bstopped\b/i.test(b.statusText || '')) ? b.round : 1;
 
       const loop = {
         id: loopId,
@@ -2755,7 +2895,7 @@
         title: cleanTitle,
         criteria: Array.isArray(b.criteria) ? b.criteria.filter(Boolean) : [],
         failedMemory: Array.isArray(b.failedMemory) ? b.failedMemory.filter(Boolean) : [],
-        isEnglish: !!b.isEnglish,
+        isEnglish: isEnLoop,
         lastMakerOutput: '',
         phase: 'maker',
         round: startRound,
@@ -2768,7 +2908,7 @@
         workDir,
         worktreePath,
         gateCmd,
-        statusText: `${startRound}/${maxRounds} 準備中`,
+        statusText: isEnLoop ? `${startRound}/${maxRounds} preparing` : `${startRound}/${maxRounds} 準備中`,
         stopRequested: false,
         pendingInstructionUpdate: false,
         transitioning: false,
@@ -2786,9 +2926,12 @@
       const loop = loops.get(loopId);
       if (!loop) return false;
       if (loop.phase === 'done' || loop.phase === 'stopped' || loop.phase === 'failed') return true;
+      const isEn = resolveAgentLang(loop, getControllerLang(), doc) === 'en';
       loop.stopRequested = true;
       if (!immediateInterrupt) {
-        loop.statusText = `停止予約中 (${loop.round}/${loop.maxRounds} 完了後停止)`;
+        loop.statusText = isEn
+          ? `Stopping after round ${loop.round}/${loop.maxRounds}`
+          : `停止予約中 (${loop.round}/${loop.maxRounds} 完了後停止)`;
         notifyLoopChange(loop);
         notifyChange();
         return true;
@@ -2803,7 +2946,9 @@
         }
       }
       loop.phase = 'stopped';
-      loop.statusText = `即時中断 (${loop.round}/${loop.maxRounds})`;
+      loop.statusText = isEn
+        ? `Stopped immediately (${loop.round}/${loop.maxRounds})`
+        : `即時中断 (${loop.round}/${loop.maxRounds})`;
       releaseLoopBuffers(loop);
       notifyLoopChange(loop);
       notifyChange();
@@ -2954,6 +3099,10 @@
     const cfg = deps || {};
     const doc = cfg.doc || (typeof document !== 'undefined' ? document : null);
     const win = cfg.win || global;
+    function getBridgeLang() {
+      const explicit = typeof cfg.getLanguage === 'function' ? cfg.getLanguage() : '';
+      return getActiveUILang(explicit, doc);
+    }
     function t(key, fallback, params) {
       let text = '';
       if (typeof cfg.t === 'function') {
@@ -3175,8 +3324,7 @@
       if (!tab || !ed) return block;
       const src = ed.value || '';
       const nl = src.indexOf('\r\n') >= 0 ? '\r\n' : '\n';
-      const lang = typeof cfg.getLanguage === 'function' ? cfg.getLanguage() : 'ja';
-      const isEn = !!block.isEnglish || lang === 'en';
+      const isEn = resolveAgentLang(block, getBridgeLang(), doc) === 'en';
       const title = stripPtyBadgeFromTitle(block.title || 'Task') || 'Task';
       const criteria = Array.isArray(block.criteria) ? block.criteria.filter(Boolean) : [];
       const lines = [`## [ ] ${title}`];
@@ -3877,7 +4025,7 @@
               }
             }
             if (!revSess) return;
-            const prompt = buildCheckerPrompt(block, gateCmd, '', 1, 1);
+            const prompt = buildCheckerPrompt(block, gateCmd, '', 1, 1, getBridgeLang());
             ctrl.sendToSession(revSess.id, prompt, { submit: true, select: true, preserveFocus: true });
           };
           await runReviewStart();
@@ -3963,7 +4111,7 @@
             toast(res.statusText, 5000);
           }
         } catch (err) {
-          toast(`Loop start failed: ${err && err.message ? err.message : err}`, 5000);
+          toast(t('agentLoopStartFailed', 'Loop start failed: {err}', { err: err && err.message ? err.message : String(err) }), 5000);
         }
       });
       bindCtx('ctx-harness-stop', () => {
@@ -4000,14 +4148,14 @@
           }
           ctrl.sendToSession(target.id, text, { submit: true, select: true, preserveFocus: true });
         } catch (err) {
-          toast(`Session dispatch failed: ${err && err.message ? err.message : err}`, 5000);
+          toast(t('agentSessionDispatchFailed', 'Session dispatch failed: {err}', { err: err && err.message ? err.message : String(err) }), 5000);
         }
       });
       bindCtx('ctx-session-continue-existing', async () => {
         hideMenus();
         try {
           const block = parseSelectedHarnessBlock() || { title: getLeftNoteSelectionOrLine() || 'Task', criteria: [] };
-          const prompt = buildContinuationPrompt(block, false);
+          const prompt = buildContinuationPrompt(block, false, getBridgeLang());
           if (typeof cfg.openAgentPane === 'function') await cfg.openAgentPane({ preserveFocus: true, skipLauncher: true });
           const ctrl = ensureCtrl();
           if (!ctrl) return;
@@ -4034,7 +4182,7 @@
             ctrl.sendToSession(targetId, prompt, { submit: true, select: true, preserveFocus: true });
           }
         } catch (err) {
-          toast(`Session continue failed: ${err && err.message ? err.message : err}`, 5000);
+          toast(t('agentSessionContinueFailed', 'Session continue failed: {err}', { err: err && err.message ? err.message : String(err) }), 5000);
         }
       });
       bindCtx('ctx-session-continue-new', async () => {
@@ -4042,7 +4190,7 @@
         try {
           const tab = typeof cfg.getActiveTab === 'function' ? cfg.getActiveTab() : null;
           const block = parseSelectedHarnessBlock() || { title: getLeftNoteSelectionOrLine() || 'Task', criteria: [] };
-          const prompt = buildContinuationPrompt(block, true);
+          const prompt = buildContinuationPrompt(block, true, getBridgeLang());
           if (typeof cfg.openAgentPane === 'function') await cfg.openAgentPane({ preserveFocus: true, skipLauncher: true });
           const ctrl = ensureCtrl();
           if (!ctrl) return;
@@ -4060,7 +4208,7 @@
           }
           ctrl.sendToSession(fresh.id, prompt, { submit: true, select: true, preserveFocus: true });
         } catch (err) {
-          toast(`New session failed: ${err && err.message ? err.message : err}`, 5000);
+          toast(t('agentNewSessionFailed', 'New session failed: {err}', { err: err && err.message ? err.message : String(err) }), 5000);
         }
       });
       bindCtx('ctx-session-review', async () => {
@@ -4101,10 +4249,10 @@
           if (isNew && typeof ctrl.waitForSessionReady === 'function') {
             await ctrl.waitForSessionReady(revSess.id);
           }
-          const prompt = buildCheckerPrompt(block, gateCmd, '', 1, 1);
+          const prompt = buildCheckerPrompt(block, gateCmd, '', 1, 1, getBridgeLang());
           ctrl.sendToSession(revSess.id, prompt, { submit: true, select: true, preserveFocus: true });
         } catch (err) {
-          toast(`Review session failed: ${err && err.message ? err.message : err}`, 5000);
+          toast(t('agentReviewSessionFailed', 'Review session failed: {err}', { err: err && err.message ? err.message : String(err) }), 5000);
         }
       });
     }
@@ -4178,7 +4326,7 @@
         if (act) {
           const out = ctrl.readActiveOutput(40);
           const loopMeta = ctrl.getLoopForSession ? ctrl.getLoopForSession(act.id) : null;
-          insertTextIntoLeftNote(formatDoneNextBlock(act, out, loopMeta));
+          insertTextIntoLeftNote(formatDoneNextBlock(act, out, loopMeta, getBridgeLang()));
         }
       });
       wireHeaderBtn('btn-pty-sleep', false, () => {
@@ -4331,6 +4479,7 @@
     parsePtyLink,
     formatSessionBadge,
     formatNoteAnchor,
+    resolveAgentLang,
     formatDoneNextBlock,
     pickCrossModelPreset,
     formatHarnessTemplate,
