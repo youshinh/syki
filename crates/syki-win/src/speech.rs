@@ -4535,9 +4535,39 @@ mod tests {
         assert!(!should_cloud_fallback(&on, "文字起こし結果が空でした"));
     }
 
+    fn serve_single_http_json_once(
+        listener: std::net::TcpListener,
+        body: &'static str,
+    ) -> std::thread::JoinHandle<()> {
+        use std::io::{Read, Write};
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept cloud request");
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            while let Ok(n) = stream.read(&mut tmp) {
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                if crate::test_http::complete_http_request_len(&buf).is_some() {
+                    break;
+                }
+            }
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+            let _ = stream.read(&mut tmp);
+        })
+    }
+
     #[test]
     fn transcribe_audio_async_falls_back_to_cloud_when_local_missing_and_enabled() {
-        use std::io::{Read, Write};
         use std::net::TcpListener;
 
         let nanos = SystemTime::now()
@@ -4549,18 +4579,10 @@ mod tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock cloud server");
         let addr = listener.local_addr().unwrap();
-        let server_handle = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("accept cloud request");
-            let mut buf = [0u8; 4096];
-            let _ = stream.read(&mut buf);
-            let body = r#"{"candidates":[{"content":{"parts":[{"text":"fallback transcript"}]}}]}"#;
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = stream.write_all(resp.as_bytes());
-            let _ = stream.flush();
-        });
+        let server_handle = serve_single_http_json_once(
+            listener,
+            r#"{"candidates":[{"content":{"parts":[{"text":"fallback transcript"}]}}]}"#,
+        );
 
         let (tx, rx) = std::sync::mpsc::channel();
         let sender: EventSender = std::sync::Arc::new(move |evt| {
@@ -4733,7 +4755,6 @@ mod tests {
 
     #[test]
     fn transcribe_dropped_audio_async_falls_back_to_cloud_when_enabled() {
-        use std::io::{Read, Write};
         use std::net::TcpListener;
 
         let nanos = SystemTime::now()
@@ -4745,18 +4766,10 @@ mod tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock cloud server");
         let addr = listener.local_addr().unwrap();
-        let server_handle = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("accept dropped cloud request");
-            let mut buf = [0u8; 4096];
-            let _ = stream.read(&mut buf);
-            let body = r#"{"candidates":[{"content":{"parts":[{"text":"dropped fallback"}]}}]}"#;
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = stream.write_all(resp.as_bytes());
-            let _ = stream.flush();
-        });
+        let server_handle = serve_single_http_json_once(
+            listener,
+            r#"{"candidates":[{"content":{"parts":[{"text":"dropped fallback"}]}}]}"#,
+        );
 
         let (tx, rx) = std::sync::mpsc::channel();
         let sender: EventSender = std::sync::Arc::new(move |evt| {
