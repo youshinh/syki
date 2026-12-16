@@ -721,29 +721,6 @@ impl PtyManager {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn start_session_with_size(
-        &self,
-        explicit_id: &str,
-        preset: &str,
-        dir: &str,
-        label: &str,
-        cols: u16,
-        rows: u16,
-        sender: Option<EventSender>,
-    ) -> Result<Value, String> {
-        self.start_session_with_size_and_guard(
-            explicit_id,
-            preset,
-            dir,
-            label,
-            cols,
-            rows,
-            sender,
-            None,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
     pub fn start_session_with_size_and_guard(
         &self,
         explicit_id: &str,
@@ -1670,7 +1647,7 @@ mod tests {
         let mgr = PtyManager::new();
         let (tx, rx) = std::sync::mpsc::channel::<RpcEvent>();
         let started = mgr
-            .start_session_with_size(
+            .start_session_with_size_and_guard(
                 "test-pty",
                 "cmd",
                 ".",
@@ -1680,6 +1657,7 @@ mod tests {
                 Some(Arc::new(move |ev| {
                     let _ = tx.send(ev);
                 })),
+                None,
             )
             .expect("start ConPTY");
         assert_eq!(started["id"], "test-pty");
@@ -1746,7 +1724,7 @@ mod tests {
     fn conpty_natural_exit_clears_handles_and_removes_session() {
         let mgr = PtyManager::new();
         let (tx, rx) = mpsc::channel::<RpcEvent>();
-        mgr.start_session_with_size(
+        mgr.start_session_with_size_and_guard(
             "exit-pty",
             "cmd",
             ".",
@@ -1756,6 +1734,7 @@ mod tests {
             Some(Arc::new(move |ev| {
                 let _ = tx.send(ev);
             })),
+            None,
         )
         .expect("start ConPTY");
 
@@ -1785,7 +1764,7 @@ mod tests {
     fn conpty_concurrent_resize_and_close_is_race_free() {
         let mgr = Arc::new(PtyManager::new());
         let (tx, rx) = mpsc::channel::<RpcEvent>();
-        mgr.start_session_with_size(
+        mgr.start_session_with_size_and_guard(
             "race-pty",
             "cmd",
             ".",
@@ -1795,6 +1774,7 @@ mod tests {
             Some(Arc::new(move |ev| {
                 let _ = tx.send(ev);
             })),
+            None,
         )
         .expect("start ConPTY");
 
@@ -1848,7 +1828,7 @@ mod tests {
     fn conpty_explicit_id_reuse_closes_previous_and_preserves_new_session() {
         let mgr = PtyManager::new();
         let (tx1, rx1) = mpsc::channel::<RpcEvent>();
-        mgr.start_session_with_size(
+        mgr.start_session_with_size_and_guard(
             "reuse-pty",
             "cmd",
             ".",
@@ -1858,6 +1838,7 @@ mod tests {
             Some(Arc::new(move |ev| {
                 let _ = tx1.send(ev);
             })),
+            None,
         )
         .expect("start first ConPTY");
 
@@ -1870,7 +1851,7 @@ mod tests {
             .expect("first session present");
 
         let (tx2, rx2) = mpsc::channel::<RpcEvent>();
-        mgr.start_session_with_size(
+        mgr.start_session_with_size_and_guard(
             "reuse-pty",
             "cmd",
             ".",
@@ -1880,6 +1861,7 @@ mod tests {
             Some(Arc::new(move |ev| {
                 let _ = tx2.send(ev);
             })),
+            None,
         )
         .expect("start second ConPTY");
 
@@ -1942,7 +1924,7 @@ mod tests {
         let (tx, rx) = mpsc::channel::<RpcEvent>();
         let session = {
             let mgr = PtyManager::new();
-            mgr.start_session_with_size(
+            mgr.start_session_with_size_and_guard(
                 "drop-pty",
                 "cmd",
                 ".",
@@ -1952,6 +1934,7 @@ mod tests {
                 Some(Arc::new(move |ev| {
                     let _ = tx.send(ev);
                 })),
+                None,
             )
             .expect("start ConPTY");
 

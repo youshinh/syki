@@ -8,7 +8,6 @@
  *   - frontend/js/syki_api_media.js
  *   - frontend/js/ext_css.js
  *   - frontend/js/ext_theme_sync.js
- *   - frontend/js/backend_proxy.js
  */
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -25,7 +24,6 @@ const ApiExt = require('../../frontend/js/syki_api_ext.js');
 const ApiMedia = require('../../frontend/js/syki_api_media.js');
 const ExtCss = require('../../frontend/js/ext_css.js');
 const ExtThemeSync = require('../../frontend/js/ext_theme_sync.js');
-const BackendProxy = require('../../frontend/js/backend_proxy.js');
 
 // --- Shared lightweight test harness wiring all real modules together ---
 function createIntegratedHost(overrides = {}) {
@@ -487,7 +485,7 @@ await scenario('13 (Combo#17)', 'Detached直前のポモドーロ状態退避 + 
   assert.equal(await core.sys.storage.get('pomodoro.remaining'), 720);
 });
 
-await scenario('14 (Combo#41/JSON-RPC)', '日本語IME変換中ショートカット抑止 + exposeRpc外部実行ガード + reqId並列デマルチプレクサ', async () => {
+await scenario('14 (Combo#41/JSON-RPC)', '日本語IME変換中ショートカット抑止 + exposeRpc外部実行ガード', async () => {
   const { core } = createIntegratedHost();
   let ran = 0;
   core.sys.registerCommand({ id: 'internal-only', title: 'Internal', shortcut: 'Ctrl+Shift+T', exposeRpc: false, run: () => ++ran });
@@ -503,16 +501,6 @@ await scenario('14 (Combo#41/JSON-RPC)', '日本語IME変換中ショートカ�
   await assert.rejects(async () => core.sys.runCommand('internal-only', {}, { viaRpc: true }), /RPC_FORBIDDEN/);
   const rpcRes = await core.sys.runCommand('public-rpc', { q: 'hello' }, { viaRpc: true });
   assert.deepEqual(rpcRes, { echoed: { q: 'hello' } });
-
-  // reqId parallel demux (out-of-order resolution)
-  const demux = BackendProxy.createReqIdDemux();
-  const p1 = demux.wait('r1', 'llm:decisionResult');
-  const p2 = demux.wait('r2', 'llm:decisionResult');
-  demux.dispatch('llm:decisionResult', { reqId: 'r2', choiceId: 'B' });
-  demux.dispatch('llm:decisionResult', { reqId: 'r1', choiceId: 'A' });
-  const [res1, res2] = await Promise.all([p1, p2]);
-  assert.equal(res1.choiceId, 'A');
-  assert.equal(res2.choiceId, 'B');
 });
 
 function resolveSykiCliBin() {

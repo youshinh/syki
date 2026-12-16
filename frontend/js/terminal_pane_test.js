@@ -2226,6 +2226,303 @@ function makeMockEnv() {
     console.log('PASS: closeOtherSessions closes concurrently, splices safely out-of-order, and emits one refresh');
   }
 
+  // Test: readActiveOutput and getLatestMermaids share active buffer reading while preserving selection-first behavior
+  {
+    const env = makeMockEnv();
+    let mockSelection = '';
+    let mockLines = null;
+    env.win.Terminal = function MockBufTerm() {
+      this.cols = 80;
+      this.rows = 24;
+      this.loadAddon = () => {};
+      this.open = () => {};
+      this.onData = () => {};
+      this.focus = () => {};
+      this.write = () => {};
+      this.dispose = () => env.disposed.push(this);
+      this.hasSelection = () => mockSelection.length > 0;
+      this.getSelection = () => mockSelection;
+      Object.defineProperty(this, 'buffer', {
+        get: () => {
+          if (!mockLines) return null;
+          return {
+            active: {
+              length: mockLines.length,
+              getLine: (i) => mockLines[i]
+            }
+          };
+        }
+      });
+    };
+    const backend = {
+      ptyStartWithOptions: async (explicitId, preset, dir, label) => JSON.stringify({
+        id: explicitId || 'buf-sess-1',
+        preset,
+        dir,
+        label
+      }),
+      ptyWrite: async () => {},
+      ptyResize: async () => {}
+    };
+    const ctrl = TP.createController({ doc: env.doc, win: env.win, backend });
+    await ctrl.openPane(env.root, { skipLauncher: true });
+
+    // No active session
+    assert.strictEqual(ctrl.readActiveOutput(), '');
+    assert.deepStrictEqual(ctrl.getLatestMermaids(), []);
+    assert.strictEqual(ctrl.getLatestMermaid(), '');
+
+    await ctrl.startSession('shell', '/repo', { explicitId: 'buf-sess-1' });
+
+    // Missing buffer.active returns safe empty values
+    mockLines = null;
+    assert.strictEqual(ctrl.readActiveOutput(), '');
+    assert.deepStrictEqual(ctrl.getLatestMermaids(), []);
+    assert.strictEqual(ctrl.getLatestMermaid(), '');
+
+    // Buffer with lines (including null and non-translatable entries) and two mermaid blocks
+    const mkLine = (txt) => ({ translateToString: (trimRight) => (trimRight ? txt.replace(/\s+$/, '') : txt) });
+    mockLines = [
+      mkLine('line-1   '),
+      null,
+      {},
+      mkLine('```mermaid'),
+      mkLine('graph TD'),
+      mkLine('  A --> B'),
+      mkLine('```'),
+      mkLine('middle output'),
+      mkLine('```mermaid'),
+      mkLine('sequenceDiagram'),
+      mkLine('  Alice->>Bob: Hi'),
+      mkLine('```'),
+      mkLine('tail-1'),
+      mkLine('tail-2'),
+      mkLine('   ')
+    ];
+
+    // Selection-first behavior in readActiveOutput
+    mockSelection = '  selected snippet  ';
+    assert.strictEqual(ctrl.readActiveOutput(2), 'selected snippet', 'non-empty selection must take precedence over buffer');
+
+    // Whitespace-only selection falls back to active buffer lines
+    mockSelection = '   \n\t  ';
+    assert.strictEqual(ctrl.readActiveOutput(2), 'tail-1\ntail-2', 'whitespace-only selection must fall back to active buffer');
+
+    // getLatestMermaids / getLatestMermaid scan active buffer lines cleanly
+    mockSelection = '';
+    const diagrams = ctrl.getLatestMermaids();
+    assert.strictEqual(diagrams.length, 2);
+    assert.ok(diagrams[0].includes('A --> B'));
+    assert.ok(diagrams[1].includes('Alice->>Bob: Hi'));
+    assert.strictEqual(ctrl.getLatestMermaid(), diagrams[1]);
+
+    passed++;
+    console.log('PASS: readActiveOutput and getLatestMermaids handle selection-first, missing buffers, and active buffer scans');
+  }
+
+  // Test: stopRequested safe-stop transitions cleanly stop during Maker->Checker and Checker->Maker handoffs
+  {
+    const env = makeMockEnv();
+    let seq = 0;
+    const started = [];
+    const writes = [];
+    const backend = {
+      ptyAvailablePresets: async () => JSON.stringify(['cc', 'codex']),
+      ptyPrepareWorktree: async (dir) => JSON.stringify({ dir, isolated: false }),
+      ptyDetectGate: async () => 'npm test',
+      ptyStartWithOptions: async (_e, preset, dir, label) => {
+        const id = `${preset}-stop-${++seq}`;
+        started.push({ id, preset, label });
+        return JSON.stringify({ id, preset, dir, label });
+      },
+      ptyWrite: async (id, b64) => { writes.push([id, Buffer.from(b64, 'base64').toString('utf8')]); },
+      ptyResize: async () => {},
+      ptyKill: async () => {}
+    };
+    const ctrl = TP.createController({
+      doc: env.doc,
+      win: env.win,
+      backend,
+      startupReadyDelayMs: 0,
+      submitDelayMs: 0,
+      verdictDebounceMs: 10,
+      idleTurnMs: 0
+    });
+    await ctrl.openPane(env.root, { skipLauncher: true });
+
+    const loop = await ctrl.startLoop(
+      { title: 'SafeStopMakerToChecker', criteria: ['works'] },
+      { workDir: '/repo', skipWorktree: true, maxRounds: 3, container: env.root }
+    );
+    assert.strictEqual(started.length, 1);
+    const makerId = loop.makerSessionId;
+    const writesBeforeStop = writes.length;
+
+    // Request soft stop while Maker is running, then complete Maker
+    ctrl.stopLoop(loop.id, false);
+    env.win.__onPtyData(makerId, TP.encodeUtf8Base64('STAGE_DONE: READY\n'));
+    await new Promise((r) => setTimeout(r, 20));
+
+    const snap = ctrl.getLoopsMeta().find((m) => m.id === loop.id);
+    assert.strictEqual(snap.phase, 'stopped', 'soft-stopped loop must enter stopped phase instead of Checker');
+    assert.strictEqual(snap.statusText, 'ユーザーにより安全中断 (1/3)');
+    assert.strictEqual(started.length, 1, 'Checker session must not be started after stopRequested');
+    assert.strictEqual(writes.length, writesBeforeStop, 'no Checker prompt may be written after stopRequested');
+
+    passed++;
+    console.log('PASS: stopRequested safe-stop cleanly halts Maker->Checker transition without starting Checker');
+  }
+
+  // Test: Maker and Checker startup failure recovery sets failed phase, clears transitioning, and notifies listeners
+  {
+    // Case 1: Maker startup failure
+    {
+      const env = makeMockEnv();
+      const loopEvents = [];
+      const backend = {
+        ptyAvailablePresets: async () => JSON.stringify(['cc', 'codex']),
+        ptyPrepareWorktree: async (dir) => JSON.stringify({ dir, isolated: false }),
+        ptyDetectGate: async () => 'npm test',
+        ptyStartWithOptions: async () => { throw new Error('maker spawn boom'); },
+        ptyWrite: async () => {},
+        ptyResize: async () => {}
+      };
+      const ctrl = TP.createController({
+        doc: env.doc,
+        win: env.win,
+        backend,
+        startupReadyDelayMs: 0,
+        submitDelayMs: 0,
+        onLoopStateChanged: (meta) => loopEvents.push({ phase: meta.phase, statusText: meta.statusText })
+      });
+      await ctrl.openPane(env.root, { skipLauncher: true });
+
+      const loop = await ctrl.startLoop(
+        { title: 'MakerFailRecovery', criteria: [] },
+        { workDir: '/repo', skipWorktree: true, container: env.root }
+      );
+      assert.strictEqual(loop.phase, 'failed');
+      assert.strictEqual(loop.statusText, 'Maker起動失敗: maker spawn boom');
+      const lastEvent = loopEvents[loopEvents.length - 1];
+      assert.ok(lastEvent && lastEvent.phase === 'failed');
+    }
+
+    // Case 2: Checker startup failure
+    {
+      const env = makeMockEnv();
+      const loopEvents = [];
+      let starts = 0;
+      const backend = {
+        ptyAvailablePresets: async () => JSON.stringify(['cc', 'codex']),
+        ptyPrepareWorktree: async (dir) => JSON.stringify({ dir, isolated: false }),
+        ptyDetectGate: async () => 'npm test',
+        ptyStartWithOptions: async (_e, preset, dir, label) => {
+          starts++;
+          if (starts === 2) throw new Error('checker spawn boom');
+          return JSON.stringify({ id: `${preset}-ok-${starts}`, preset, dir, label });
+        },
+        ptyWrite: async () => {},
+        ptyResize: async () => {}
+      };
+      const ctrl = TP.createController({
+        doc: env.doc,
+        win: env.win,
+        backend,
+        startupReadyDelayMs: 0,
+        submitDelayMs: 0,
+        verdictDebounceMs: 10,
+        idleTurnMs: 0,
+        onLoopStateChanged: (meta) => loopEvents.push({ phase: meta.phase, statusText: meta.statusText })
+      });
+      await ctrl.openPane(env.root, { skipLauncher: true });
+
+      const loop = await ctrl.startLoop(
+        { title: 'CheckerFailRecovery', criteria: [] },
+        { workDir: '/repo', skipWorktree: true, container: env.root }
+      );
+      env.win.__onPtyData(loop.makerSessionId, TP.encodeUtf8Base64('STAGE_DONE: READY\n'));
+      await new Promise((r) => setTimeout(r, 20));
+
+      const snap = ctrl.getLoopsMeta().find((m) => m.id === loop.id);
+      assert.strictEqual(snap.phase, 'failed');
+      assert.strictEqual(snap.statusText, 'Checker起動失敗: checker spawn boom');
+      const lastEvent = loopEvents[loopEvents.length - 1];
+      assert.ok(lastEvent && lastEvent.phase === 'failed');
+    }
+
+    passed++;
+    console.log('PASS: Maker and Checker startup failures transition to failed with localized status and notifications');
+  }
+
+  // Test: Checker never reuses Maker PTY session and pendingInstructionUpdate survives Checker until next Maker round
+  {
+    const env = makeMockEnv();
+    let seq = 0;
+    const writes = [];
+    const backend = {
+      ptyAvailablePresets: async () => JSON.stringify(['cc']),
+      ptyPrepareWorktree: async (dir) => JSON.stringify({ dir, isolated: false }),
+      ptyDetectGate: async () => 'npm test',
+      ptyStartWithOptions: async (_e, preset, dir, label) => JSON.stringify({
+        id: `${preset}-sep-${++seq}`,
+        preset,
+        dir,
+        label
+      }),
+      ptyWrite: async (id, b64) => { writes.push([id, Buffer.from(b64, 'base64').toString('utf8')]); },
+      ptyResize: async () => {},
+      ptyKill: async () => {}
+    };
+    const ctrl = TP.createController({
+      doc: env.doc,
+      win: env.win,
+      backend,
+      startupReadyDelayMs: 0,
+      submitDelayMs: 0,
+      verdictDebounceMs: 10,
+      idleTurnMs: 0
+    });
+    await ctrl.openPane(env.root, { skipLauncher: true });
+
+    // Single preset forces makerPreset === checkerPreset ('cc') to verify session separation
+    const loop = await ctrl.startLoop(
+      { title: 'SessionSeparation', criteria: ['initial criterion'] },
+      { workDir: '/repo', skipWorktree: true, maxRounds: 3, container: env.root }
+    );
+    const makerId = loop.makerSessionId;
+    assert.ok(makerId);
+
+    // Update instructions during Maker phase
+    assert.strictEqual(ctrl.updateLoopInstructions(loop.id, { criteria: ['updated criterion'] }), true);
+    let snap = ctrl.getLoopsMeta().find((m) => m.id === loop.id);
+    assert.strictEqual(snap.pendingInstructionUpdate, true);
+
+    // Transition Maker -> Checker
+    env.win.__onPtyData(makerId, TP.encodeUtf8Base64('STAGE_DONE: READY\n'));
+    await new Promise((r) => setTimeout(r, 20));
+
+    snap = ctrl.getLoopsMeta().find((m) => m.id === loop.id);
+    assert.strictEqual(snap.phase, 'checker');
+    assert.ok(snap.checkerSessionId, 'Checker must start its own session');
+    assert.notStrictEqual(snap.checkerSessionId, makerId, 'Checker must never reuse the Maker PTY session');
+    assert.strictEqual(snap.pendingInstructionUpdate, true, 'pendingInstructionUpdate must be preserved during Checker phase');
+
+    // Checker fails -> Round 2 Maker consumes and clears pendingInstructionUpdate
+    env.win.__onPtyData(snap.checkerSessionId, TP.encodeUtf8Base64('VERDICT: FAIL\nREASON: needs retry\n'));
+    await new Promise((r) => setTimeout(r, 30));
+
+    snap = ctrl.getLoopsMeta().find((m) => m.id === loop.id);
+    assert.strictEqual(snap.phase, 'maker');
+    assert.strictEqual(snap.round, 2);
+    assert.strictEqual(snap.pendingInstructionUpdate, false, 'Maker transition must clear pendingInstructionUpdate');
+    const makerPromptWrites = writes.filter(([id]) => id === makerId).map(([, text]) => text);
+    assert.ok(makerPromptWrites.some((t) => t.includes('updated criterion')), 'round 2 Maker prompt must include updated instructions');
+
+    ctrl.stopLoop(loop.id, true);
+    passed++;
+    console.log('PASS: Maker/Checker keep distinct PTY sessions and pendingInstructionUpdate clears only on Maker transitions');
+  }
+
   console.log('\n' + passed + ' passed, 0 failed');
 })().catch((e) => {
   console.error(e);

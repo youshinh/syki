@@ -274,6 +274,20 @@ fn freshness_cache_key(root_dir: &Path, index_dir: &Path) -> (String, String) {
     )
 }
 
+fn record_semantic_freshness_scan(cache_key: (String, String), dir_mtimes: Vec<(PathBuf, u128)>) {
+    if let Ok(mut map) = semantic_freshness_cache().write() {
+        let prev_count = map.get(&cache_key).map(|e| e.scan_count).unwrap_or(0);
+        map.insert(
+            cache_key,
+            SemanticFreshnessEntry {
+                last_scan: Instant::now(),
+                dir_mtimes,
+                scan_count: prev_count + 1,
+            },
+        );
+    }
+}
+
 /// Invalidates the cached semantic freshness state for `root_dir` so the next query rescans immediately.
 pub fn invalidate_semantic_freshness_cache(root_dir: &Path) {
     let Some(root_key) = resolved_path_key(root_dir) else {
@@ -593,6 +607,49 @@ fn trim_ascii_whitespace(bytes: &[u8]) -> (usize, usize) {
     (start, end)
 }
 
+/// Zero-allocation iterator over non-empty, ASCII-whitespace-trimmed byte lines in `bytes`,
+/// yielding absolute `Range<usize>` spans while preserving no-trailing-newline lines.
+struct TrimmedByteLineSpans<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> TrimmedByteLineSpans<'a> {
+    #[inline]
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, pos: 0 }
+    }
+}
+
+impl Iterator for TrimmedByteLineSpans<'_> {
+    type Item = Range<usize>;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        let total_len = self.bytes.len();
+        while self.pos < total_len {
+            let line_start = self.pos;
+            let line_end = match self.bytes[self.pos..].iter().position(|&b| b == b'\n') {
+                Some(rel_nl) => {
+                    self.pos = line_start + rel_nl + 1;
+                    line_start + rel_nl
+                }
+                None => {
+                    self.pos = total_len;
+                    total_len
+                }
+            };
+            let raw_line = &self.bytes[line_start..line_end];
+            let (t_start, t_end) = trim_ascii_whitespace(raw_line);
+            if t_start == t_end {
+                continue;
+            }
+            return Some((line_start + t_start)..(line_start + t_end));
+        }
+        None
+    }
+}
+
 #[inline]
 fn trim_ascii_end(mut bytes: &[u8]) -> &[u8] {
     while let Some(&last) = bytes.last() {
@@ -744,8 +801,6 @@ impl RawRetentionIndex {
         let mut retained_by_file: HashMap<String, Vec<RawRetainedChunk>> =
             HashMap::with_capacity(unchanged_keys.len());
         let mut line_count = 0usize;
-        let mut pos = 0usize;
-        let total_len = chunks_raw.len();
 
         // Cache the previous line's raw quoted path span so contiguous chunks from the same file
         // skip JSON unescaping and HashMap/HashSet lookups.
@@ -763,24 +818,8 @@ impl RawRetentionIndex {
             }
         };
 
-        while pos < total_len {
-            let line_start = pos;
-            let line_end = match chunks_raw[pos..].iter().position(|&b| b == b'\n') {
-                Some(rel_nl) => {
-                    pos = line_start + rel_nl + 1;
-                    line_start + rel_nl
-                }
-                None => {
-                    pos = total_len;
-                    total_len
-                }
-            };
-            let raw_line = &chunks_raw[line_start..line_end];
-            let (t_start, t_end) = trim_ascii_whitespace(raw_line);
-            if t_start == t_end {
-                continue;
-            }
-            let trimmed = &raw_line[t_start..t_end];
+        for span in TrimmedByteLineSpans::new(&chunks_raw) {
+            let trimmed = &chunks_raw[span.clone()];
             let (prefix_len, had_trailing_v) = strip_trailing_v_prefix(trimmed)
                 .ok_or_else(|| "invalid chunks.jsonl row".to_string())?;
 
@@ -790,7 +829,7 @@ impl RawRetentionIndex {
                 return Err("chunks.jsonl row count exceeds vectors.bin".to_string());
             }
 
-            let abs_start = line_start + t_start;
+            let abs_start = span.start;
             let abs_prefix_end = abs_start + prefix_len;
 
             if let Some((path_start, path_end, has_escape)) = fast_locate_jsonl_path(trimmed) {
@@ -978,6 +1017,87 @@ pub struct MmapVectorIndex {
     chunk_file_ids: Vec<u32>,
 }
 
+struct GenerationPublishOutput<'a> {
+    unit_norm: bool,
+    dim: usize,
+    chunk_count: usize,
+    metas_bytes: usize,
+    files: BTreeMap<&'a str, ManifestFileEntry>,
+}
+
+#[inline]
+fn push_mdsv_header(buf: &mut Vec<u8>, dim: usize) {
+    buf.extend_from_slice(MAGIC_MDSV);
+    buf.extend_from_slice(&1u32.to_le_bytes()); // storeVersion = 1
+    buf.extend_from_slice(&(dim as u32).to_le_bytes());
+    buf.extend_from_slice(&0u32.to_le_bytes()); // reserved
+}
+
+fn write_jsonl_chunk_row(
+    out: &mut Vec<u8>,
+    chunk: &SemanticChunkMeta,
+    vec_idx: usize,
+) -> Result<(), String> {
+    let row = JsonlChunkWriteRow {
+        rel: &chunk.file_name,
+        path: &chunk.file_path,
+        line: chunk.line,
+        text: &chunk.text,
+        v: vec_idx,
+    };
+    serde_json::to_writer(&mut *out, &row).map_err(|e| e.to_string())?;
+    out.push(b'\n');
+    Ok(())
+}
+
+/// Publishes a new immutable `gen-<id>` directory, writes `manifest.json`, atomically swaps
+/// `current.json`, rolls back `gen-<id>` on any error, prunes older generations, and removes
+/// legacy flat files. Callers must already hold `index_writer_lock(index_dir)`.
+fn publish_generation<'a, F>(index_dir: &Path, write_payload: F) -> Result<(), String>
+where
+    F: FnOnce(&Path, &Path) -> Result<GenerationPublishOutput<'a>, String>,
+{
+    std::fs::create_dir_all(index_dir).map_err(|e| e.to_string())?;
+    let gen_id = next_generation_id();
+    let gen_dir = index_dir.join(&gen_id);
+    std::fs::create_dir_all(&gen_dir).map_err(|e| e.to_string())?;
+
+    let write_result = (|| -> Result<(), String> {
+        let vec_path = gen_dir.join("vectors.bin");
+        let meta_path = gen_dir.join("chunks.jsonl");
+        let manifest_path = gen_dir.join("manifest.json");
+
+        let output = write_payload(&vec_path, &meta_path)?;
+
+        let manifest = ManifestDocument {
+            version: 1,
+            embedder: "local-hash",
+            unit_norm: output.unit_norm,
+            dim: output.dim,
+            metas: output.chunk_count,
+            metas_bytes: output.metas_bytes,
+            vecs: output.chunk_count,
+            files: output.files,
+            updated: chrono::Utc::now().to_rfc3339(),
+        };
+        let manifest_bytes = serde_json::to_vec(&manifest).map_err(|e| e.to_string())?;
+        write_atomic_bytes_in_existing_dir(&manifest_path, &manifest_bytes, false)
+            .map_err(|e| e.to_string())?;
+
+        publish_current_pointer(index_dir, Some(&gen_id))?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_result {
+        let _ = std::fs::remove_dir_all(&gen_dir);
+        return Err(err);
+    }
+
+    prune_generations_keeping(index_dir, Some(&gen_id));
+    remove_legacy_flat_files_best_effort(index_dir);
+    Ok(())
+}
+
 impl MmapVectorIndex {
     pub fn index_paths(index_dir: &Path) -> (PathBuf, PathBuf) {
         (
@@ -1009,26 +1129,13 @@ impl MmapVectorIndex {
         let writer_lock = index_writer_lock(index_dir);
         let _writer_guard = writer_lock.lock().unwrap_or_else(|e| e.into_inner());
 
-        std::fs::create_dir_all(index_dir).map_err(|e| e.to_string())?;
-        let gen_id = next_generation_id();
-        let gen_dir = index_dir.join(&gen_id);
-        std::fs::create_dir_all(&gen_dir).map_err(|e| e.to_string())?;
-
-        let write_result = (|| -> Result<(), String> {
-            let vec_path = gen_dir.join("vectors.bin");
-            let meta_path = gen_dir.join("chunks.jsonl");
-            let manifest_path = gen_dir.join("manifest.json");
-
+        publish_generation(index_dir, |vec_path, meta_path| {
             let mut bin = Vec::with_capacity(HEADER_LEN + vectors.len() * 4);
-            bin.extend_from_slice(MAGIC_MDSV);
-            bin.extend_from_slice(&1u32.to_le_bytes()); // storeVersion = 1
-            bin.extend_from_slice(&(dim as u32).to_le_bytes());
-            bin.extend_from_slice(&0u32.to_le_bytes()); // reserved
+            push_mdsv_header(&mut bin, dim);
             for v in vectors {
                 bin.extend_from_slice(&v.to_le_bytes());
             }
-            write_atomic_bytes_in_existing_dir(&vec_path, &bin, false)
-                .map_err(|e| e.to_string())?;
+            write_atomic_bytes_in_existing_dir(vec_path, &bin, false).map_err(|e| e.to_string())?;
 
             let estimated_jsonl_bytes = chunks
                 .iter()
@@ -1037,15 +1144,7 @@ impl MmapVectorIndex {
             let mut jsonl = Vec::with_capacity(estimated_jsonl_bytes);
             let mut fallback_files: BTreeMap<&str, ManifestFileEntry> = BTreeMap::new();
             for (i, c) in chunks.iter().enumerate() {
-                let row = JsonlChunkWriteRow {
-                    rel: &c.file_name,
-                    path: &c.file_path,
-                    line: c.line,
-                    text: &c.text,
-                    v: i,
-                };
-                serde_json::to_writer(&mut jsonl, &row).map_err(|e| e.to_string())?;
-                jsonl.push(b'\n');
+                write_jsonl_chunk_row(&mut jsonl, c, i)?;
                 if file_meta.is_none() {
                     let file_key = if !c.file_path.is_empty() {
                         c.file_path.as_str()
@@ -1062,7 +1161,7 @@ impl MmapVectorIndex {
                         .chunks += 1;
                 }
             }
-            write_atomic_bytes_in_existing_dir(&meta_path, &jsonl, false)
+            write_atomic_bytes_in_existing_dir(meta_path, &jsonl, false)
                 .map_err(|e| e.to_string())?;
 
             let files: BTreeMap<&str, ManifestFileEntry> = match file_meta {
@@ -1070,33 +1169,14 @@ impl MmapVectorIndex {
                 None => fallback_files,
             };
 
-            let manifest = ManifestDocument {
-                version: 1,
-                embedder: "local-hash",
+            Ok(GenerationPublishOutput {
                 unit_norm: false,
                 dim,
-                metas: chunks.len(),
+                chunk_count: chunks.len(),
                 metas_bytes: jsonl.len(),
-                vecs: chunks.len(),
                 files,
-                updated: chrono::Utc::now().to_rfc3339(),
-            };
-            let manifest_bytes = serde_json::to_vec(&manifest).map_err(|e| e.to_string())?;
-            write_atomic_bytes_in_existing_dir(&manifest_path, &manifest_bytes, false)
-                .map_err(|e| e.to_string())?;
-
-            publish_current_pointer(index_dir, Some(&gen_id))?;
-            Ok(())
-        })();
-
-        if let Err(err) = write_result {
-            let _ = std::fs::remove_dir_all(&gen_dir);
-            return Err(err);
-        }
-
-        prune_generations_keeping(index_dir, Some(&gen_id));
-        remove_legacy_flat_files_best_effort(index_dir);
-        Ok(())
+            })
+        })
     }
 
     /// Raw-capable atomic writer that copies retained raw vector bytes directly into the `MDSV`
@@ -1116,24 +1196,13 @@ impl MmapVectorIndex {
             return Err("vector matrix dimension mismatch".to_string());
         }
         let stride = dim.checked_mul(4).ok_or("MDSV dim overflow")?;
-        std::fs::create_dir_all(index_dir).map_err(|e| e.to_string())?;
-        let gen_id = next_generation_id();
-        let gen_dir = index_dir.join(&gen_id);
-        std::fs::create_dir_all(&gen_dir).map_err(|e| e.to_string())?;
 
-        let write_result = (|| -> Result<(), String> {
-            let vec_path = gen_dir.join("vectors.bin");
-            let meta_path = gen_dir.join("chunks.jsonl");
-            let manifest_path = gen_dir.join("manifest.json");
-
+        publish_generation(index_dir, |vec_path, meta_path| {
             // 1. Build and atomically write vectors.bin, then drop the buffer before allocating JSONL.
             {
                 let expected_bin_len = HEADER_LEN + total_chunks * stride;
                 let mut bin = Vec::with_capacity(expected_bin_len);
-                bin.extend_from_slice(MAGIC_MDSV);
-                bin.extend_from_slice(&1u32.to_le_bytes()); // storeVersion = 1
-                bin.extend_from_slice(&(dim as u32).to_le_bytes());
-                bin.extend_from_slice(&0u32.to_le_bytes()); // reserved
+                push_mdsv_header(&mut bin, dim);
 
                 for seg in segments {
                     match seg {
@@ -1171,7 +1240,7 @@ impl MmapVectorIndex {
                 if bin.len() != expected_bin_len {
                     return Err("vector matrix dimension mismatch".to_string());
                 }
-                write_atomic_bytes_in_existing_dir(&vec_path, &bin, false)
+                write_atomic_bytes_in_existing_dir(vec_path, &bin, false)
                     .map_err(|e| e.to_string())?;
             }
 
@@ -1207,53 +1276,26 @@ impl MmapVectorIndex {
                     }
                     OutputFileChunks::Embedded(emb) => {
                         for c in &emb.chunks {
-                            let row = JsonlChunkWriteRow {
-                                rel: &c.file_name,
-                                path: &c.file_path,
-                                line: c.line,
-                                text: &c.text,
-                                v: v_idx,
-                            };
-                            serde_json::to_writer(&mut jsonl, &row).map_err(|e| e.to_string())?;
-                            jsonl.push(b'\n');
+                            write_jsonl_chunk_row(&mut jsonl, c, v_idx)?;
                             v_idx += 1;
                         }
                     }
                 }
             }
-            write_atomic_bytes_in_existing_dir(&meta_path, &jsonl, false)
+            write_atomic_bytes_in_existing_dir(meta_path, &jsonl, false)
                 .map_err(|e| e.to_string())?;
 
-            // 3. Build and atomically write manifest.json.
+            // 3. Return metadata for manifest.json publishing.
             let files: BTreeMap<&str, ManifestFileEntry> =
                 file_meta.iter().map(|(k, &v)| (k.as_str(), v)).collect();
-            let manifest = ManifestDocument {
-                version: 1,
-                embedder: "local-hash",
+            Ok(GenerationPublishOutput {
                 unit_norm,
                 dim,
-                metas: total_chunks,
+                chunk_count: total_chunks,
                 metas_bytes: jsonl.len(),
-                vecs: total_chunks,
                 files,
-                updated: chrono::Utc::now().to_rfc3339(),
-            };
-            let manifest_bytes = serde_json::to_vec(&manifest).map_err(|e| e.to_string())?;
-            write_atomic_bytes_in_existing_dir(&manifest_path, &manifest_bytes, false)
-                .map_err(|e| e.to_string())?;
-
-            publish_current_pointer(index_dir, Some(&gen_id))?;
-            Ok(())
-        })();
-
-        if let Err(err) = write_result {
-            let _ = std::fs::remove_dir_all(&gen_dir);
-            return Err(err);
-        }
-
-        prune_generations_keeping(index_dir, Some(&gen_id));
-        remove_legacy_flat_files_best_effort(index_dir);
-        Ok(())
+            })
+        })
     }
 
     /// Opens an existing index (`MDSV` + `chunks.jsonl`) using OS `mmap`, resolving the active
@@ -1379,38 +1421,19 @@ impl MmapVectorIndex {
             let mut last_raw_path: Option<Range<usize>> = None;
             let mut last_file_id: u32 = 0;
 
-            let mut pos = 0usize;
-            let total_len = chunks_raw.len();
-            while pos < total_len {
-                let line_start = pos;
-                let line_end = match chunks_raw[pos..].iter().position(|&b| b == b'\n') {
-                    Some(rel_nl) => {
-                        pos = line_start + rel_nl + 1;
-                        line_start + rel_nl
-                    }
-                    None => {
-                        pos = total_len;
-                        total_len
-                    }
-                };
-                let raw_line = &chunks_raw[line_start..line_end];
-                let (t_start, t_end) = trim_ascii_whitespace(raw_line);
-                if t_start == t_end {
-                    continue;
-                }
+            for span in TrimmedByteLineSpans::new(&chunks_raw) {
                 if chunk_spans.len() >= vec_count {
                     return Err(format!(
                         "chunks.jsonl row count exceeds vectors.bin count ({vec_count})"
                     ));
                 }
-                let trimmed = &raw_line[t_start..t_end];
+                let trimmed = &chunks_raw[span.clone()];
                 if trimmed.len() < 2 || trimmed[0] != b'{' || trimmed[trimmed.len() - 1] != b'}' {
                     return Err("parse chunks.jsonl: expected JSON object".to_string());
                 }
 
-                let abs_start = line_start + t_start;
-                let abs_end = line_start + t_end;
-                chunk_spans.push(abs_start..abs_end);
+                let abs_start = span.start;
+                chunk_spans.push(span);
 
                 if let Some((path_start, path_end, has_escape)) = fast_locate_jsonl_path(trimmed) {
                     let abs_path_range = (abs_start + path_start)..(abs_start + path_end);
@@ -1963,17 +1986,7 @@ where
 
     let prev_manifest = try_load_incremental_manifest(index_dir, DIM);
     if !needs_update_for_scanned(&scanned, prev_manifest.as_ref(), index_dir) {
-        if let Ok(mut map) = semantic_freshness_cache().write() {
-            let prev_count = map.get(&cache_key).map(|e| e.scan_count).unwrap_or(0);
-            map.insert(
-                cache_key,
-                SemanticFreshnessEntry {
-                    last_scan: Instant::now(),
-                    dir_mtimes,
-                    scan_count: prev_count + 1,
-                },
-            );
-        }
+        record_semantic_freshness_scan(cache_key, dir_mtimes);
         return Ok(None);
     }
 
@@ -1990,17 +2003,7 @@ where
         cancel,
         &on_progress,
     )?;
-    if let Ok(mut map) = semantic_freshness_cache().write() {
-        let prev_count = map.get(&cache_key).map(|e| e.scan_count).unwrap_or(0);
-        map.insert(
-            cache_key,
-            SemanticFreshnessEntry {
-                last_scan: Instant::now(),
-                dir_mtimes,
-                scan_count: prev_count + 1,
-            },
-        );
-    }
+    record_semantic_freshness_scan(cache_key, dir_mtimes);
     Ok(Some(stats))
 }
 
@@ -2235,17 +2238,7 @@ where
         normalize_path_key(&resolved_root),
         normalize_path_key(index_dir),
     );
-    if let Ok(mut map) = semantic_freshness_cache().write() {
-        let prev_count = map.get(&cache_key).map(|e| e.scan_count).unwrap_or(0);
-        map.insert(
-            cache_key,
-            SemanticFreshnessEntry {
-                last_scan: Instant::now(),
-                dir_mtimes,
-                scan_count: prev_count + 1,
-            },
-        );
-    }
+    record_semantic_freshness_scan(cache_key, dir_mtimes);
     Ok(stats)
 }
 

@@ -1727,6 +1727,51 @@ function rescueAnchor(id) {
     }
   }
 
+  // Legacy whisper.streaming: true config works cleanly in batch dictation without SpeechStream or ensureSpeechServer.
+  {
+    const prevVoiceProfiles = global.VoiceProfiles;
+    const prevSpeechStream = global.SpeechStream;
+    try {
+      delete global.SpeechStream;
+      global.VoiceProfiles = require('./voice_profiles.js');
+      let sentReqId = '';
+      let sentCfg = null;
+      const legacyStreamingCfg = {
+        voice: {
+          includeSystemAudio: false,
+          realtime: {
+            engine: 'whisper-local',
+            whisper: { model: 'small-q5_1', streaming: true }
+          }
+        }
+      };
+      const { bridge, log } = makeBridge({ getConfig: () => legacyStreamingCfg });
+      assert.strictEqual(bridge.ensureSpeechServer, undefined);
+      global.backend = {
+        getSpeechStatus: () => Promise.resolve(JSON.stringify({ available: true, local: { ready: true } })),
+        transcribeAudioAsync: (reqId, _b64, _mime, cfgJson) => {
+          sentReqId = reqId;
+          sentCfg = JSON.parse(cfgJson);
+          return Promise.resolve();
+        }
+      };
+      await VI.start();
+      assert.strictEqual(global.VoiceInput.isRecording(), true, 'batch recording starts cleanly without SpeechStream');
+      global.VoiceInput.toggle();
+      await tick();
+      assert.ok(sentReqId, 'batch transcription request was dispatched');
+      assert.strictEqual(sentCfg.engine, 'whisper-local');
+      global.__onVoiceResult(sentReqId, 'batch dictation ok', '', '', '');
+      assert.strictEqual(log.replaced.at(-1)[2], 'batch dictation ok', 'transcribed text replaces recording anchor');
+      console.log('PASS: batch dictation works with legacy whisper.streaming config and without speech_stream.js');
+    } finally {
+      if (prevVoiceProfiles === undefined) delete global.VoiceProfiles;
+      else global.VoiceProfiles = prevVoiceProfiles;
+      if (prevSpeechStream === undefined) delete global.SpeechStream;
+      else global.SpeechStream = prevSpeechStream;
+    }
+  }
+
   restore();
 })().then(() => {
   console.log('voice_input_test.js: all assertions passed');

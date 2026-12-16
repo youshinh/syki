@@ -567,6 +567,262 @@ async function runTests() {
     assert.deepStrictEqual(h.counts.scheduleMemoryTrim, [1000]);
   });
 
+  // --- Disk conflict close-context discard flows (single-tab, batch, last-tab, unflagged dirty, explicit save) ---
+  const ASK_TO_SAVE_SRC = extractSlice(
+    APP_SRC,
+    '  async function askToSaveBeforeClosing(tab) {',
+    '  function isEmptyDefaultScratchTab('
+  );
+  const SAVE_TAB_SRC = extractSlice(
+    APP_SRC,
+    '  const saveInFlight = new WeakMap();',
+    '  // Marks a tab saved up to `sent`'
+  );
+  const SAVE_TAB_NOW_SRC = extractSlice(
+    APP_SRC,
+    '  async function saveTabNow(tab, forceSaveAs, opts) {',
+    '  async function saveActiveFile('
+  );
+  const LAST_TAB_CLOSE_SRC = extractSlice(
+    APP_SRC,
+    '      if (tabs.length === 1) {',
+    '      } else if (activeTabId) {'
+  );
+
+  function createConflictCloseHarness(opts = {}) {
+    const tabs = (opts.tabs || []).map((t) => ({ ...t }));
+    let activeTabId = opts.activeTabId !== undefined ? opts.activeTabId : (tabs[0] ? tabs[0].id : null);
+    let closedTabs = [];
+    const events = {
+      confirmSaveCalls: [],
+      confirmConflictCalls: [],
+      reloadCalls: [],
+      saveFileCalls: [],
+      saveFileCheckedCalls: [],
+      savePersistentSessionCalls: 0,
+      closeWindowCalls: 0,
+      armAutoSaveCalls: [],
+      autosaveBlockedDuringPrompt: false,
+    };
+
+    const backend = {
+      async saveFile(p, body) {
+        events.saveFileCalls.push({ p, body });
+        return { path: p, title: path.basename(p), sig: 'written-sig' };
+      },
+      async saveFileChecked(p, body, enc, sig) {
+        events.saveFileCheckedCalls.push({ p, body, enc, sig });
+        return { conflict: true };
+      },
+      async readFileByPath(p) {
+        return { content: `disk content for ${p}`, encoding: 'UTF-8' };
+      },
+      closeWindow() {
+        events.closeWindowCalls++;
+      },
+    };
+
+    const sandbox = {
+      tabs,
+      get activeTabId() { return activeTabId; },
+      set activeTabId(v) { activeTabId = v; },
+      secondaryTabId: null,
+      isSplitMode: false,
+      secondaryViewMode: 'editor',
+      get closedTabs() { return closedTabs; },
+      set closedTabs(v) { closedTabs = v; },
+      editorEl: null,
+      editorSecondary: null,
+      previewPane: null,
+      secondaryPreviewPane: null,
+      flushActiveImageDrawings() {},
+      pendingLLMRequests: new Map(),
+      rpcAutoSaveTimers: new Map(),
+      tabUndoHistory: { deleteTab() {} },
+      config: { general: { autoSave: true, defaultNoteDir: '' } },
+      window: { TabStrip, backend, DiskSync: require('./disk_sync.js') },
+      Date,
+      Math,
+      Array,
+      Set,
+      Map,
+      WeakMap,
+      clearTimeout() {},
+      getTab(id) { return tabs.find((t) => t.id === id) || null; },
+      getTabText(id) {
+        const tb = tabs.find((t) => t.id === id);
+        return tb ? tb.content : null;
+      },
+      isEmptyDefaultScratchTab(tab) {
+        if (!tab || tab.path) return false;
+        const text = String(tab.content || '').trim();
+        return !text || /^#\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}$/.test(text);
+      },
+      persistedContent(tab) { return tab.content; },
+      trackRecentFile() {},
+      clearPendingLLMTimer() {},
+      finishLlmTask() {},
+      updateLLMIndicator() {},
+      updateSecondaryPane() {},
+      closeSecondaryPane() {},
+      createTab() {
+        const nt = { id: `fresh_${tabs.length + 1}`, title: 'untitled.md', path: '', content: '', isDirty: false, encoding: 'UTF-8', cursorPos: 0 };
+        tabs.push(nt);
+        activeTabId = nt.id;
+        return nt;
+      },
+      selectTab(id) { activeTabId = id; },
+      renderTabs() {},
+      saveSessionDebounced() {},
+      async savePersistentSession() { events.savePersistentSessionCalls++; },
+      scheduleMemoryTrim() {},
+      showMessage() {},
+      t(k) { return k; },
+      goErr(e) { return String(e || ''); },
+      armAutoSave(tab) { events.armAutoSaveCalls.push(tab.id); },
+      flagDiskConflict(tab) { tab.diskConflict = true; },
+      rememberWritten(tab, res) { tab.diskSig = (res && res.sig) || 'sig'; tab.diskConflict = false; },
+      markSavedUpTo(tab) { tab.isDirty = false; },
+      confirmModalTaken() { return false; },
+      async confirmSaveFailure() { return 'cancel'; },
+      writeTabToItsFile(tab, force) {
+        if (!force && tab.diskSig) return backend.saveFileChecked(tab.path, tab.content, tab.encoding, tab.diskSig);
+        return backend.saveFile(tab.path, tab.content);
+      },
+      async reloadTabFromDisk(tab, mine) {
+        events.reloadCalls.push({ id: tab.id, mine });
+        return true;
+      },
+      async confirmSaveDialog(title) {
+        events.confirmSaveCalls.push(title);
+        return typeof opts.onConfirmSave === 'function' ? opts.onConfirmSave(title) : 'save';
+      },
+      async confirmDiskConflict(title, diffSummary, conflictOpts) {
+        const targetTab = tabs.find((tb) => tb.title === title);
+        if (targetTab && targetTab.closePrompt) {
+          const autoRes = await sandbox.__exports.saveTabNow(targetTab, false, { auto: true });
+          if (autoRes === false) events.autosaveBlockedDuringPrompt = true;
+        }
+        events.confirmConflictCalls.push({ title, diffSummary, opts: conflictOpts });
+        return typeof opts.onConfirmConflict === 'function' ? opts.onConfirmConflict(title, conflictOpts) : 'discard';
+      },
+    };
+
+    vm.createContext(sandbox);
+    vm.runInContext(
+      `${ASK_TO_SAVE_SRC}\n${CLOSE_LIFECYCLE_SRC}\n${SAVE_TAB_SRC}\n${SAVE_TAB_NOW_SRC}\n` +
+      `function triggerLastTabClose() {\n${LAST_TAB_CLOSE_SRC}\n      }\n}\n` +
+      `this.__exports = { askToSaveBeforeClosing, closeTab, removeTab, closeTabsBatch, saveTab, saveTabNow, triggerLastTabClose };`,
+      sandbox
+    );
+
+    return { ...sandbox.__exports, tabs, events };
+  }
+
+  await test('closeTab on conflicted tab with Discard and close removes tab, skips reload/write, and guards closePrompt', async () => {
+    const h = createConflictCloseHarness({
+      tabs: [
+        { id: 'c1', title: 'conflict.md', path: '/notes/conflict.md', content: 'local edit', isDirty: true, diskConflict: true, diskSig: 'old-sig', encoding: 'UTF-8', cursorPos: 0 },
+        { id: 'keep', title: 'keep.md', path: '/notes/keep.md', content: 'ok', isDirty: false, encoding: 'UTF-8', cursorPos: 0 },
+      ],
+      activeTabId: 'c1',
+      onConfirmConflict: () => 'discard',
+    });
+
+    await h.closeTab('c1');
+
+    assert.deepStrictEqual(h.tabs.map((t) => t.id), ['keep']);
+    assert.strictEqual(h.events.confirmSaveCalls.length, 0, 'should bypass confirmSaveDialog for flagged conflict');
+    assert.strictEqual(h.events.confirmConflictCalls.length, 1);
+    assert.strictEqual(h.events.confirmConflictCalls[0].opts.closing, true);
+    assert.strictEqual(h.events.autosaveBlockedDuringPrompt, true, 'closePrompt must block background autosave while modal is open');
+    assert.strictEqual(h.events.reloadCalls.length, 0, 'must not call reloadTabFromDisk');
+    assert.strictEqual(h.events.saveFileCalls.length, 0, 'must not overwrite disk file');
+  });
+
+  await test('closeTabsBatch over conflicted tabs closes discarded tabs and keeps canceled tabs', async () => {
+    const h = createConflictCloseHarness({
+      tabs: [
+        { id: 'c1', title: 'one.md', path: '/notes/one.md', content: 'edit 1', isDirty: true, diskConflict: true, diskSig: 's1', encoding: 'UTF-8', cursorPos: 0 },
+        { id: 'c2', title: 'two.md', path: '/notes/two.md', content: 'edit 2', isDirty: true, diskConflict: true, diskSig: 's2', encoding: 'UTF-8', cursorPos: 0 },
+        { id: 'c3', title: 'three.md', path: '/notes/three.md', content: 'edit 3', isDirty: true, diskConflict: true, diskSig: 's3', encoding: 'UTF-8', cursorPos: 0 },
+      ],
+      activeTabId: 'c1',
+      onConfirmConflict: (title) => (title === 'two.md' ? 'cancel' : 'discard'),
+    });
+
+    const closedCount = await h.closeTabsBatch(['c1', 'c2', 'c3']);
+
+    assert.strictEqual(closedCount, 2);
+    assert.deepStrictEqual(h.tabs.map((t) => t.id), ['c2']);
+    assert.strictEqual(h.tabs[0].closePrompt, false);
+    assert.deepStrictEqual(h.events.armAutoSaveCalls, ['c2']);
+    assert.strictEqual(h.events.reloadCalls.length, 0);
+    assert.strictEqual(h.events.saveFileCalls.length, 0);
+    assert.deepStrictEqual(
+      h.events.confirmConflictCalls.map((c) => [c.title, c.opts.closing]),
+      [['one.md', true], ['two.md', true], ['three.md', true]]
+    );
+  });
+
+  await test('last-tab close on sole conflicted tab with Discard and close removes tab, saves session, and closes window', async () => {
+    const h = createConflictCloseHarness({
+      tabs: [
+        { id: 'sole', title: 'sole.md', path: '/notes/sole.md', content: 'local edit', isDirty: true, diskConflict: true, diskSig: 's0', encoding: 'UTF-8', cursorPos: 0 },
+      ],
+      activeTabId: 'sole',
+      onConfirmConflict: () => 'discard',
+    });
+
+    h.triggerLastTabClose();
+    await new Promise((r) => setImmediate(r));
+
+    assert.strictEqual(h.tabs.some((t) => t.id === 'sole'), false, 'sole conflicted tab must be removed');
+    assert.strictEqual(h.events.savePersistentSessionCalls, 1, 'must persist session before closing window');
+    assert.strictEqual(h.events.closeWindowCalls, 1, 'must close window after discarding sole tab');
+    assert.strictEqual(h.events.reloadCalls.length, 0);
+    assert.strictEqual(h.events.saveFileCalls.length, 0);
+  });
+
+  await test('unflagged dirty tab hitting disk conflict on close offers Discard and close and closes cleanly', async () => {
+    const h = createConflictCloseHarness({
+      tabs: [
+        { id: 'u1', title: 'unflagged.md', path: '/notes/unflagged.md', content: 'edit', isDirty: true, diskConflict: false, diskSig: 's1', encoding: 'UTF-8', cursorPos: 0 },
+        { id: 'keep', title: 'keep.md', path: '/notes/keep.md', content: 'ok', isDirty: false, encoding: 'UTF-8', cursorPos: 0 },
+      ],
+      activeTabId: 'u1',
+      onConfirmSave: () => 'save',
+      onConfirmConflict: () => 'discard',
+    });
+
+    await h.closeTab('u1');
+
+    assert.deepStrictEqual(h.events.confirmSaveCalls, ['unflagged.md']);
+    assert.strictEqual(h.events.confirmConflictCalls.length, 1);
+    assert.strictEqual(h.events.confirmConflictCalls[0].opts.closing, true);
+    assert.deepStrictEqual(h.tabs.map((t) => t.id), ['keep']);
+    assert.strictEqual(h.events.reloadCalls.length, 0);
+    assert.strictEqual(h.events.saveFileCalls.length, 0);
+  });
+
+  await test('explicit save (Ctrl+S) on conflicted tab preserves closing=false and reloadTabFromDisk behavior', async () => {
+    const h = createConflictCloseHarness({
+      tabs: [
+        { id: 'c1', title: 'conflict.md', path: '/notes/conflict.md', content: 'local edit', isDirty: true, diskConflict: true, diskSig: 'old-sig', encoding: 'UTF-8', cursorPos: 0 },
+      ],
+      activeTabId: 'c1',
+      onConfirmConflict: () => 'reload',
+    });
+
+    const ok = await h.saveTab(h.tabs[0], false);
+
+    assert.strictEqual(ok, false);
+    assert.strictEqual(h.events.confirmConflictCalls.length, 1);
+    assert.strictEqual(h.events.confirmConflictCalls[0].opts.closing, false);
+    assert.strictEqual(h.events.reloadCalls.length, 1);
+    assert.strictEqual(h.events.reloadCalls[0].id, 'c1');
+  });
+
   console.log(`\n${passed} bulk tab close test(s) passed.`);
 }
 

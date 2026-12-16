@@ -1319,7 +1319,6 @@
     ],
     voice: [
       'js/voice_profiles.js?v=1.0.1',
-      'js/speech_stream.js?v=1.0.1',
       'js/blob_base64.js?v=1.0.0',
       'js/voice_input.js?v=1.0.1',
       'js/bar_voice.js?v=1.0.1',
@@ -2015,6 +2014,21 @@
 
   function getCachedScrollTop(editor) {
     return editor === editorSecondary ? cachedSecondaryScrollTop : cachedPrimaryScrollTop;
+  }
+
+  function captureBeforeInputHint(editor, e) {
+    if (!editor || isComposing || isApplyingUndoRedo || suppressAutoHistoryDepth > 0) return;
+    const t = e && e.inputType;
+    const atomic = t === 'insertFromPaste' || t === 'deleteByCut' || t === 'insertFromDrop';
+    let hint = pendingBeforeInput.get(editor);
+    if (!hint) {
+      hint = { start: 0, end: 0, atomic: false, active: false };
+      pendingBeforeInput.set(editor, hint);
+    }
+    hint.start = editor.selectionStart;
+    hint.end = editor.selectionEnd;
+    hint.atomic = atomic;
+    hint.active = true;
   }
 
   function recordAutoHistory(editor, tab) {
@@ -3297,11 +3311,17 @@
     let outcome = 'cancel';
     try {
       if (tab.diskConflict && tab.path) {
-        if (await saveTab(tab, false)) outcome = 'saved';
+        const res = await saveTab(tab, false, { closing: true });
+        if (res === 'discard') outcome = 'discard';
+        else if (res) outcome = 'saved';
       } else {
         const action = await confirmSaveDialog(tab.title);
         if (action === 'dontsave') outcome = 'discard';
-        else if (action === 'save' && (await saveTab(tab, false))) outcome = 'saved';
+        else if (action === 'save') {
+          const res = await saveTab(tab, false, { closing: true });
+          if (res === 'discard') outcome = 'discard';
+          else if (res) outcome = 'saved';
+        }
       }
     } finally {
       if (owner) {
@@ -8416,7 +8436,7 @@
     const overlay = document.createElement('div');
     overlay.id = 'ai-activity-log-modal';
     overlay.className = 'modal-backdrop';
-    overlay.style.zIndex = '10020';
+    overlay.style.zIndex = 'var(--z-modal)';
     const box = document.createElement('div');
     box.className = 'modal-card';
     box.style.maxWidth = '680px';
@@ -9055,17 +9075,20 @@
     showMessage(t('diskChangedUnsaved', { title: tab.title || '' }), 7000, { important: true });
   }
 
-  // What to do with a file that changed on disk when the person saves: 'saveas', 'reload', 'overwrite' or 'cancel'. The same modal as
-  // the close prompt, so it is never stacked on another question; no letter shortcuts, Esc cancels, and Enter presses the focused
-  // button (Save as first: it destroys nothing).
+  // What to do with a file that changed on disk when the person saves: 'saveas', 'reload' (or 'discard' when closing), 'overwrite'
+  // or 'cancel'. The same modal as the close prompt, so it is never stacked on another question; no letter shortcuts, Esc cancels,
+  // and Enter presses the focused button (Save as first: it destroys nothing).
   async function confirmDiskConflict(title) {
     const diffSummary = arguments.length > 1 ? arguments[1] : null;
+    const opts = arguments.length > 2 && arguments[2] ? arguments[2] : null;
+    const closing = Boolean(opts && opts.closing);
+    const secondaryAction = closing ? 'discard' : 'reload';
     return openConfirmModal({
       busyResult: 'cancel',
       missingDomResult: 'cancel',
       cancelResult: 'cancel',
       setup(els) {
-        els.message.textContent = t('diskConflictMessage', { title: title || t('untitled') });
+        els.message.textContent = t(closing ? 'diskConflictCloseMessage' : 'diskConflictMessage', { title: title || t('untitled') });
         els.message.style.whiteSpace = 'pre-line';
         if (els.diff) {
           els.diff.textContent = '';
@@ -9108,7 +9131,7 @@
         }
         const labelled = [
           [els.save, 'diskConflictSaveAs'],
-          [els.dontSave, 'diskConflictReload'],
+          [els.dontSave, closing ? 'diskConflictDiscardClose' : 'diskConflictReload'],
           [els.ok, 'diskConflictOverwrite'],
           [els.cancel, 'btnCancel'],
         ];
@@ -9125,7 +9148,7 @@
       },
       buttons(els, cleanup) {
         if (els.save) els.save.onclick = () => cleanup('saveas');
-        if (els.dontSave) els.dontSave.onclick = () => cleanup('reload');
+        if (els.dontSave) els.dontSave.onclick = () => cleanup(secondaryAction);
         if (els.ok) els.ok.onclick = () => cleanup('overwrite');
       },
       onKeyDown(e, els, cleanup) {
@@ -9134,7 +9157,7 @@
         e.stopPropagation();
         if (e.repeat) return;
         const focused = document.activeElement;
-        if (focused === els.dontSave) cleanup('reload');
+        if (focused === els.dontSave) cleanup(secondaryAction);
         else if (focused === els.ok) cleanup('overwrite');
         else if (focused === els.cancel || focused === els.close) cleanup('cancel');
         else cleanup('saveas');
@@ -9429,8 +9452,10 @@
               diffSummary = null;
             }
           }
-          const choice = await confirmDiskConflict(tab.title, diffSummary);
+          const closing = Boolean(opts && opts.closing);
+          const choice = await confirmDiskConflict(tab.title, diffSummary, { closing });
           if (choice === 'saveas') return saveTabNow(tab, true, opts);
+          if (choice === 'discard' && closing) return 'discard';
           if (choice === 'reload') {
             await reloadTabFromDisk(tab, sent);
             return false;
@@ -10363,8 +10388,7 @@
     if (window.GoText && typeof window.GoText.localizeError === 'function') {
       return window.GoText.localizeError(err, lang, t);
     }
-    const s = err && typeof err === 'object' ? String(err.message || err) : String(err == null ? '' : err);
-    return window.GoText ? window.GoText.localize(s, lang, t) : s;
+    return err && typeof err === 'object' ? String(err.message || err) : String(err == null ? '' : err);
   }
 
   // The notices that are said once, a few seconds after start-up (a newer version, agent definitions that need a look), share the one
@@ -10456,18 +10480,7 @@
   }
 
   editorEl.addEventListener('beforeinput', (e) => {
-    if (isComposing || isApplyingUndoRedo || suppressAutoHistoryDepth > 0) return;
-    const t = e && e.inputType;
-    const atomic = t === 'insertFromPaste' || t === 'deleteByCut' || t === 'insertFromDrop';
-    let hint = pendingBeforeInput.get(editorEl);
-    if (!hint) {
-      hint = { start: 0, end: 0, atomic: false, active: false };
-      pendingBeforeInput.set(editorEl, hint);
-    }
-    hint.start = editorEl.selectionStart;
-    hint.end = editorEl.selectionEnd;
-    hint.atomic = atomic;
-    hint.active = true;
+    captureBeforeInputHint(editorEl, e);
   });
 
   editorEl.addEventListener('compositionstart', () => {
@@ -10669,14 +10682,7 @@
   // Secondary Editor Event Listeners (Zero overhead when not in split mode)
   if (editorSecondary) {
     editorSecondary.addEventListener('beforeinput', (e) => {
-      if (isComposing || isApplyingUndoRedo || suppressAutoHistoryDepth > 0) return;
-      const t = e && e.inputType;
-      const atomic = t === 'insertFromPaste' || t === 'deleteByCut' || t === 'insertFromDrop';
-      pendingBeforeInput.set(editorSecondary, {
-        start: editorSecondary.selectionStart,
-        end: editorSecondary.selectionEnd,
-        atomic: atomic,
-      });
+      captureBeforeInputHint(editorSecondary, e);
     });
     editorSecondary.addEventListener('compositionstart', () => {
       isComposing = true;
@@ -14509,11 +14515,12 @@ OUTPUT FORMAT:
     });
 
     const defaultStyle = (config.general && config.general.diagramStyle) || 'material';
+    const activeLang = (config.general && config.general.language) || 'en';
     const imageGenPrompt = (isMarkdownSource && typeof infoPromptMod.buildMarkdownInfographicPrompt === 'function')
       ? infoPromptMod.buildMarkdownInfographicPrompt(sourceText, { title: curTab.title || '', aspect: (config.image && config.image.aspectRatio) || '16:9' })
       : (typeof infoPromptMod.buildImagePrompt === 'function'
-        ? infoPromptMod.buildImagePrompt(sourceText, curTab.content, undefined, defaultStyle).prompt
-        : infoPromptMod.buildInfographicImagePrompt(sourceText, curTab.content, undefined, defaultStyle));
+        ? infoPromptMod.buildImagePrompt(sourceText, curTab.content, undefined, defaultStyle, activeLang).prompt
+        : infoPromptMod.buildInfographicImagePrompt(sourceText, curTab.content, undefined, defaultStyle, activeLang));
     let imageModel = (config.image && config.image.model) ? config.image.model.trim() : '';
     if (!imageModel) {
       imageModel = 'gemini-3.1-flash-lite-image';
@@ -14594,8 +14601,11 @@ OUTPUT FORMAT:
     });
 
     const defaultStyle = (config.general && config.general.diagramStyle) || 'material';
-    const basePrompt = infoPromptMod.buildInfographicImagePrompt(mermaidCode, curTab.content, undefined, defaultStyle);
-    const promptPayload = `以下のMermaid図の構造と意味を理解し、GeminiやMidjourney等でMaterial Design 3（Action Blue, フラット単色, 白カード28px角丸, ドロップシャドウ・グラデーション禁止, Noto Sans JP）に完全準拠した美麗なインフォグラフィック図解を生成するための「英語プロンプト」を出力してください。\n\n【推奨ベースプロンプト】:\n${basePrompt}\n\n【Mermaid図】:\n${mermaidCode}\n\n回答はプロンプト（英語）のみを引用形式で出力してください。`;
+    const activeLang = (config.general && config.general.language) || 'en';
+    const basePrompt = infoPromptMod.buildInfographicImagePrompt(mermaidCode, curTab.content, undefined, defaultStyle, activeLang);
+    const promptPayload = activeLang === 'ja'
+      ? `以下のMermaid図の構造と意味を理解し、選択されたスタイル（${defaultStyle}）および推奨ベースプロンプトの設計方針・制約に忠実な美麗なインフォグラフィック図解を生成するための「英語プロンプト」を出力してください。\n\n【推奨ベースプロンプト】:\n${basePrompt}\n\n【Mermaid図】:\n${mermaidCode}\n\n回答はプロンプト（英語）のみを引用形式で出力してください。`
+      : `Understand the structure and meaning of the Mermaid diagram below, and output an English image-generation prompt for a clean infographic diagram that strictly follows the selected "${defaultStyle}" style and the layout and negative constraints in the recommended base prompt.\n\n[Recommended Base Prompt]:\n${basePrompt}\n\n[Mermaid Diagram]:\n${mermaidCode}\n\nRespond with only the English prompt formatted as a blockquote.`;
 
     if (window.backend && window.backend.queryLLMAsync) {
       resolveRoutedTextModelAsync({

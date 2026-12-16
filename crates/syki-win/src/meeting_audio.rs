@@ -624,10 +624,6 @@ impl MeetingRecorder {
         )
     }
 
-    pub fn start(&self) -> Result<MeetingStartInfo, String> {
-        self.start_with_guard(None)
-    }
-
     pub fn start_with_guard(
         &self,
         task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
@@ -863,16 +859,6 @@ impl MeetingRecorder {
         true
     }
 
-    pub fn stop_async(
-        &self,
-        data_dir: PathBuf,
-        req_id: String,
-        voice_config_json: String,
-        sender: Option<EventSender>,
-    ) {
-        self.stop_async_with_guard(data_dir, req_id, voice_config_json, sender, None);
-    }
-
     pub fn stop_async_with_guard(
         &self,
         data_dir: PathBuf,
@@ -916,16 +902,6 @@ impl MeetingRecorder {
 
     /// Snapshots and clears the accumulated audio buffers without stopping the active recording,
     /// transcribing the completed segment asynchronously via `voice:result`.
-    pub fn split_async(
-        &self,
-        data_dir: PathBuf,
-        req_id: String,
-        voice_config_json: String,
-        sender: Option<EventSender>,
-    ) {
-        self.split_async_with_guard(data_dir, req_id, voice_config_json, sender, None);
-    }
-
     pub fn split_async_with_guard(
         &self,
         data_dir: PathBuf,
@@ -1029,11 +1005,12 @@ mod tests {
             let _ = tx.send(ev);
         });
 
-        recorder.stop_async(
+        recorder.stop_async_with_guard(
             PathBuf::from("."),
             "req-stop".to_string(),
             String::new(),
             Some(sender),
+            None,
         );
 
         let ev = rx.recv_timeout(Duration::from_secs(5)).expect("event");
@@ -1058,11 +1035,12 @@ mod tests {
             let _ = tx.send(ev);
         });
 
-        recorder.split_async(
+        recorder.split_async_with_guard(
             PathBuf::from("."),
             "req-split".to_string(),
             String::new(),
             Some(sender),
+            None,
         );
 
         let ev = rx.recv_timeout(Duration::from_secs(5)).expect("event");
@@ -1167,11 +1145,12 @@ mod tests {
             let _ = tx.send(ev);
         });
 
-        recorder.stop_async(
+        recorder.stop_async_with_guard(
             temp_dir.clone(),
             "req-stop-move".to_string(),
             r#"{"engine":"whisper-local","whisper":{"cloudFallback":false}}"#.to_string(),
             Some(sender),
+            None,
         );
 
         let ev = rx.recv_timeout(Duration::from_secs(10)).expect("event");
