@@ -50,6 +50,21 @@
     );
   }
 
+  // Fullwidth CJK / Kana / Hangul / fullwidth-punctuation ranges that share a uniform fullwidth
+  // advance in monospace fonts. Explicitly excludes halfwidth katakana/Hangul (0xFF61..0xFFDC)
+  // and halfwidth symbol variants (0xFFE8..0xFFEE) which have half-em advances.
+  function isFullwidthCjkCode(code) {
+    return (
+      (code >= 0x3000 && code <= 0x30FF) || // CJK Symbols & Punctuation, Hiragana, Katakana
+      (code >= 0x3400 && code <= 0x4DBF) || // CJK Unified Ideographs Ext A
+      (code >= 0x4E00 && code <= 0x9FFF) || // CJK Unified Ideographs
+      (code >= 0xAC00 && code <= 0xD7AF) || // Hangul Syllables
+      (code >= 0xF900 && code <= 0xFAFF) || // CJK Compatibility Ideographs
+      (code >= 0xFF01 && code <= 0xFF60) || // Fullwidth ASCII & brackets
+      (code >= 0xFFE0 && code <= 0xFFE6)    // Fullwidth symbol variants
+    );
+  }
+
   // Kinsoku: characters that should not start a wrapped line (no break before).
   const NO_BREAK_BEFORE = new Set(Array.from(
     '、。，．・：；？！゛゜ゝゞヽヾ々ー）〕］｝〉》」』】ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ.,;:!?)]}'
@@ -329,6 +344,8 @@
     if (st.glyphWidths) st.glyphWidths.clear();
     st.spaceWidth = 0;
     st.isMonospace = false;
+    st.cjkFullwidthWidth = 0;
+    st.hasUniformCjkWidth = false;
   }
 
   function ensureCanvasFont(ctx, st, style, sig) {
@@ -349,7 +366,29 @@
     st.asciiWidths[105] = iw;
     st.asciiWidths[109] = mw;
     st.spaceWidth = sw > 0 ? sw : (style.fontSizeNum * 0.6);
-    st.isMonospace = Math.abs(iw - mw) < 0.05 && Math.abs(mw - sw) < 0.05;
+    st.isMonospace = sw > 0 && Math.abs(iw - mw) < 0.05 && Math.abs(mw - sw) < 0.05;
+    st.cjkFullwidthWidth = 0;
+    st.hasUniformCjkWidth = false;
+    if (st.isMonospace) {
+      for (let c = 0x20; c <= 0x7E; c++) {
+        st.asciiWidths[c] = st.spaceWidth;
+      }
+      const wHira = ctx.measureText('あ').width;
+      const wKanji = ctx.measureText('漢').width;
+      const wPunct = ctx.measureText('。').width;
+      st.glyphWidths.set('あ', wHira);
+      st.glyphWidths.set('漢', wKanji);
+      st.glyphWidths.set('。', wPunct);
+      if (
+        wHira > 0 &&
+        Math.abs(wHira - wKanji) < 0.05 &&
+        Math.abs(wKanji - wPunct) < 0.05 &&
+        Math.abs(wHira - wPunct) < 0.05
+      ) {
+        st.cjkFullwidthWidth = wHira;
+        st.hasUniformCjkWidth = true;
+      }
+    }
   }
 
   function charWidth(ctx, st, ch, code) {
@@ -360,6 +399,9 @@
         st.asciiWidths[code] = w;
       }
       return w;
+    }
+    if (st.hasUniformCjkWidth && isFullwidthCjkCode(code)) {
+      return st.cjkFullwidthWidth;
     }
     let w = st.glyphWidths.get(ch);
     if (w === undefined) {
@@ -377,17 +419,27 @@
     const tabSize = style.tabSizeNum > 0 ? style.tabSizeNum : 4;
     const spaceW = st.spaceWidth > 0 ? st.spaceWidth : (style.fontSizeNum * 0.6);
     const tabStopPx = tabSize * spaceW;
-    const eps = st.isMonospace ? 0.5 : Math.max(1.2, contentWidth * 0.004);
+    const stdEps = st.isMonospace ? 0.5 : Math.max(1.2, contentWidth * 0.004);
+    const uniformEps = 1e-2;
     const limit = contentWidth + 1e-4;
+    const asciiWidths = st.asciiWidths;
+    const hasUniformCjk = !!st.hasUniformCjkWidth;
+    const cjkW = st.cjkFullwidthWidth;
 
     let rows = 1;
     let x = 0;
-    let uncertain = false;
+    let nearStdEdge = false;
+    let nearUniformEdge = false;
+    let allUniform = !!st.isMonospace;
     const len = line.length;
     let i = 0;
 
     function checkEdge(val) {
-      if (Math.abs(val - contentWidth) <= eps) uncertain = true;
+      const dist = Math.abs(val - contentWidth);
+      if (dist <= stdEps) {
+        nearStdEdge = true;
+        if (dist <= uniformEps) nearUniformEdge = true;
+      }
     }
 
     while (i < len) {
@@ -440,12 +492,19 @@
       }
 
       // Measure the segment width.
-      const asciiWidths = st.asciiWidths;
       let segW = 0;
       for (let j = i; j < segEnd; j++) {
         const jc = line.charCodeAt(j);
-        const aw = jc < 128 ? asciiWidths[jc] : -1;
-        segW += aw >= 0 ? aw : charWidth(ctx, st, line.charAt(j), jc);
+        if (jc < 128) {
+          if (jc < 0x20 || jc === 0x7F) allUniform = false;
+          const aw = asciiWidths[jc];
+          segW += aw >= 0 ? aw : charWidth(ctx, st, line.charAt(j), jc);
+        } else if (hasUniformCjk && isFullwidthCjkCode(jc)) {
+          segW += cjkW;
+        } else {
+          allUniform = false;
+          segW += charWidth(ctx, st, line.charAt(j), jc);
+        }
       }
 
       if (x > 0 && x + segW > limit) {
@@ -461,8 +520,15 @@
         // Segment itself is wider than contentWidth -> break character-by-character (overflow-wrap: break-word).
         for (let j = i; j < segEnd; j++) {
           const jc = line.charCodeAt(j);
-          const aw = jc < 128 ? asciiWidths[jc] : -1;
-          const cw = aw >= 0 ? aw : charWidth(ctx, st, line.charAt(j), jc);
+          let cw;
+          if (jc < 128) {
+            const aw = asciiWidths[jc];
+            cw = aw >= 0 ? aw : charWidth(ctx, st, line.charAt(j), jc);
+          } else if (hasUniformCjk && isFullwidthCjkCode(jc)) {
+            cw = cjkW;
+          } else {
+            cw = charWidth(ctx, st, line.charAt(j), jc);
+          }
           if (x > 0 && x + cw > limit) {
             checkEdge(x + cw);
             rows++;
@@ -477,7 +543,7 @@
       i = segEnd;
     }
 
-    return { rows: rows, uncertain: uncertain };
+    return { rows: rows, uncertain: allUniform ? nearUniformEdge : nearStdEdge };
   }
 
   // ---- measuring -------------------------------------------------------------------------------
@@ -509,6 +575,8 @@
         glyphWidths: new Map(),
         spaceWidth: 0,
         isMonospace: false,
+        cjkFullwidthWidth: 0,
+        hasUniformCjkWidth: false,
         reconcileGen: 0,
         reconcileRaf: 0,
         reconcileTimer: 0,
@@ -1099,6 +1167,7 @@
       findLongLines: findLongLines,
       diffChangedRange: diffChangedRange,
       isComplexLine: isComplexLine,
+      isFullwidthCjkCode: isFullwidthCjkCode,
       measureLineCanvas: measureLineCanvas,
       gutterBlockText: gutterBlockText,
       rowsFor: rowsFor,
