@@ -122,7 +122,7 @@
   }
 
   // Returns true when the DOM was (re)arranged.
-  function apply(name, layoutInput, doc) {
+  function apply(name, layoutInput, doc, opts) {
     const surface = SURFACES[name];
     const st = state[name];
     const layout = normalize(layoutInput);
@@ -165,7 +165,9 @@
     st.dirty = !isDefault;
     st.visible = visible;
     if (name === 'toolbar') {
-      recomputeToolbarOverflow(doc || global.document);
+      if (!(opts && opts.deferOverflow)) {
+        recomputeToolbarOverflow(doc || global.document);
+      }
       for (let i = 0; i < toolbarChangeListeners.length; i++) {
         try { toolbarChangeListeners[i](); } catch (_) {}
       }
@@ -443,10 +445,12 @@
     }
   }
 
-  function applyAll(config, doc) {
+  function applyAll(config, doc, opts) {
     const general = (config && config.general) || {};
-    apply('toolbar', general.toolbarLayout, doc);
-    apply('context', general.contextMenuLayout, doc);
+    apply('toolbar', general.toolbarLayout, doc, opts);
+    if (!(opts && opts.deferContext)) {
+      apply('context', general.contextMenuLayout, doc, opts);
+    }
   }
 
   // O(1): lets the right-click handler skip an empty menu without looking at the DOM.

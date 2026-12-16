@@ -1132,6 +1132,17 @@ fn attach_webview_controller(
         }
     };
 
+    let preload_rx = if preload_override.is_none() {
+        let preload_dir = state.data_dir.clone();
+        let (ptx, prx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = ptx.send(build_preload_script(&preload_dir));
+        });
+        Some(prx)
+    } else {
+        None
+    };
+
     let controller = {
         let (tx, rx) = mpsc::channel();
         let env_ref = environment.clone();
@@ -1491,7 +1502,9 @@ fn attach_webview_controller(
     state.nav_ready.store(false, Ordering::Release);
     state.frontend_ready.store(false, Ordering::Release);
 
-    let preload_script = preload_override.unwrap_or_else(|| build_preload_script(&state.data_dir));
+    let preload_script = preload_override
+        .or_else(|| preload_rx.and_then(|rx| rx.recv().ok()))
+        .unwrap_or_else(|| build_preload_script(&state.data_dir));
     let preload_w = CoTaskMemPWSTR::from(preload_script.as_str());
     let origin_w = CoTaskMemPWSTR::from(state.virtual_origin);
     unsafe {
@@ -1643,6 +1656,7 @@ extern "system" fn host_wnd_proc(
         }
         WM_APP_ACTIVATE => {
             let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
+            let mut reattached_now = false;
             if !ptr.is_null() {
                 let state = unsafe { &*ptr };
                 unsafe {
@@ -1650,10 +1664,11 @@ extern "system" fn host_wnd_proc(
                     let _ = KillTimer(Some(hwnd), TIMER_DETACH_COMMIT);
                 }
                 state.canvas.borrow_mut().wake();
-                if state.webview.borrow().is_none() {
+                reattached_now = if state.webview.borrow().is_none() {
                     if let Some(env) = state.environment.borrow().as_ref() {
                         let _ = attach_webview_controller(hwnd, env, state, true, None);
                     }
+                    true
                 } else {
                     if let Some(wv) = state.webview.borrow().as_ref() {
                         set_webview_memory_low(wv, false);
@@ -1664,13 +1679,17 @@ extern "system" fn host_wnd_proc(
                     if let Some(ctrl) = state.controller.borrow().as_ref() {
                         let _ = unsafe { ctrl.SetIsVisible(true) };
                     }
-                }
+                    false
+                };
             }
             bring_window_to_foreground(hwnd);
             if !ptr.is_null() {
                 let state = unsafe { &*ptr };
-                if let Some(ctrl) = state.controller.borrow().as_ref() {
-                    let _ = unsafe { ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
+                if !reattached_now {
+                    if let Some(ctrl) = state.controller.borrow().as_ref() {
+                        let _ =
+                            unsafe { ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
+                    }
                 }
                 if state.frontend_ready.load(Ordering::Acquire) {
                     if let Some(wv) = state.webview.borrow().as_ref() {
