@@ -496,6 +496,7 @@
         lastWidth: -1,
         lastFontSize: '',
         lastRows: null,
+        unwrappedLines: 0,
         lineCheckpoints: null,
         lastMaxChars: MAX_CHARS,
         wrappedCount: 0,
@@ -756,6 +757,7 @@
       st.lastWidth = -1;
       st.lastFontSize = fontSizeInline;
       st.lastRows = null;
+      st.unwrappedLines = 0;
       st.lineCheckpoints = null;
       st.wrappedCount = 0;
       return null;
@@ -773,6 +775,7 @@
       st.lastWidth = -1;
       st.lastFontSize = fontSizeInline;
       st.lastRows = null;
+      st.unwrappedLines = 0;
       st.lineCheckpoints = null;
       st.wrappedCount = 0;
       return null;
@@ -821,14 +824,27 @@
     }
 
     // Incremental path: reuse unchanged prefix/suffix rows when signature and previous state match.
-    if (!sigChanged && st.lastRows !== null && st.lastText !== null) {
+    if (!sigChanged && st.lastText !== null && (st.lastRows !== null || st.unwrappedLines > 0)) {
       const prevTextLen = st.lastText.length;
-      const diff = diffChangedRangeInternal(st.lastText, text, st.lastRows.length, st.lineCheckpoints);
+      const prevTotalLines = st.lastRows !== null ? st.lastRows.length : st.unwrappedLines;
+      const diff = diffChangedRangeInternal(st.lastText, text, prevTotalLines, st.lineCheckpoints);
       const changedSlice = text.slice(diff.editStart, diff.nextEditEnd);
       const scan = findLongLines(changedSlice, units, style.tabSizeNum, asciiUnits);
       const newChangedLines = scan.lines;
       const totalLines = diff.startLine + newChangedLines + diff.suffixLineCount;
       const lineDelta = newChangedLines - diff.prevChangedLines;
+
+      if (st.lastRows === null && scan.long.length === 0) {
+        cancelPendingReconcile(st);
+        st.pendingDeferred = null;
+        updateLineCheckpoints(st, text, diff, newChangedLines, text.length - prevTextLen);
+        st.lastText = text;
+        st.lastWidth = width;
+        st.lastFontSize = fontSizeInline;
+        st.unwrappedLines = totalLines;
+        st.wrappedCount = 0;
+        return null;
+      }
 
       // Build changed-range row counts (defaults to 1).
       const changedRows = new Uint32Array(newChangedLines).fill(1);
@@ -865,9 +881,11 @@
 
       // Compute updated wrappedCount in O(changed lines).
       let prevChangedWrapped = 0;
-      const prevEndLine = Math.min(st.lastRows.length, diff.suffixStartPrev);
-      for (let i = diff.startLine; i < prevEndLine; i++) {
-        if (st.lastRows[i] > 1) prevChangedWrapped++;
+      if (st.lastRows !== null) {
+        const prevEndLine = Math.min(st.lastRows.length, diff.suffixStartPrev);
+        for (let i = diff.startLine; i < prevEndLine; i++) {
+          if (st.lastRows[i] > 1) prevChangedWrapped++;
+        }
       }
       let newChangedWrapped = 0;
       for (let i = 0; i < newChangedLines; i++) {
@@ -878,17 +896,18 @@
       if (wrappedCount === 0 && mergedDeferred.length === 0 && scan.long.length === 0) {
         cancelPendingReconcile(st);
         st.pendingDeferred = null;
+        updateLineCheckpoints(st, text, diff, newChangedLines, text.length - prevTextLen);
         st.lastText = text;
         st.lastWidth = width;
         st.lastFontSize = fontSizeInline;
         st.lastRows = null;
-        st.lineCheckpoints = null;
+        st.unwrappedLines = totalLines;
         st.wrappedCount = 0;
         return null;
       }
 
       let result;
-      if (totalLines === st.lastRows.length) {
+      if (st.lastRows !== null && totalLines === st.lastRows.length) {
         let same = true;
         for (let i = 0; i < newChangedLines; i++) {
           if (st.lastRows[diff.startLine + i] !== changedRows[i]) { same = false; break; }
@@ -899,10 +918,15 @@
       }
       if (!result) {
         result = new Uint32Array(totalLines);
-        if (diff.startLine > 0) result.set(st.lastRows.subarray(0, diff.startLine), 0);
-        result.set(changedRows, diff.startLine);
-        if (diff.suffixLineCount > 0) {
-          result.set(st.lastRows.subarray(diff.suffixStartPrev, diff.suffixStartPrev + diff.suffixLineCount), diff.startLine + newChangedLines);
+        if (st.lastRows !== null) {
+          if (diff.startLine > 0) result.set(st.lastRows.subarray(0, diff.startLine), 0);
+          result.set(changedRows, diff.startLine);
+          if (diff.suffixLineCount > 0) {
+            result.set(st.lastRows.subarray(diff.suffixStartPrev, diff.suffixStartPrev + diff.suffixLineCount), diff.startLine + newChangedLines);
+          }
+        } else {
+          result.fill(1);
+          result.set(changedRows, diff.startLine);
         }
       }
 
@@ -911,6 +935,7 @@
       st.lastWidth = width;
       st.lastFontSize = fontSizeInline;
       st.lastRows = result;
+      st.unwrappedLines = 0;
       st.wrappedCount = wrappedCount;
 
       if (mergedDeferred.length > 0) {
@@ -931,7 +956,8 @@
       st.lastWidth = width;
       st.lastFontSize = fontSizeInline;
       st.lastRows = null;
-      st.lineCheckpoints = null;
+      st.unwrappedLines = scan.lines;
+      st.lineCheckpoints = buildLineCheckpoints(text, 0, 0, null);
       st.wrappedCount = 0;
       return null;
     }
@@ -1051,9 +1077,17 @@
     return st.lastRows;
   }
 
+  function unwrappedLineCount(editor) {
+    if (!editor) return 0;
+    const st = states.get(editor);
+    if (!st || st.lastRows !== null || !(st.unwrappedLines > 0)) return 0;
+    return st.lastText === editor.value ? st.unwrappedLines : 0;
+  }
+
   global.LineGutter = {
     rowsFor: rowsFor,
     exactRowsFor: exactRowsFor,
+    unwrappedLineCount: unwrappedLineCount,
     gutterBlockText: gutterBlockText,
     invalidate: invalidate,
     onReconcile: onReconcile
@@ -1069,6 +1103,7 @@
       gutterBlockText: gutterBlockText,
       rowsFor: rowsFor,
       exactRowsFor: exactRowsFor,
+      unwrappedLineCount: unwrappedLineCount,
       invalidate: invalidate,
       onReconcile: onReconcile
     };
