@@ -3095,17 +3095,60 @@
       if (!ed || !text) return;
       const start = ed.selectionStart || 0;
       const end = ed.selectionEnd || 0;
-      const prefix = start > 0 && ed.value[start - 1] !== '\n' ? '\n' : '';
+      const val = ed.value || '';
+      const prefix = start > 0 && val[start - 1] !== '\n' ? '\n' : '';
       const payload = prefix + text + '\n';
       if (typeof ed.focus === 'function') ed.focus();
-      if (typeof ed.setRangeText === 'function') {
-        ed.setRangeText(payload, start, end, 'end');
+      if (typeof cfg.mutateEditorRange === 'function') {
+        cfg.mutateEditorRange(ed, start, end, payload);
       } else {
-        const v = ed.value || '';
-        ed.value = v.slice(0, start) + payload + v.slice(end);
-      }
-      if (typeof ed.dispatchEvent === 'function' && typeof win.Event === 'function') {
-        ed.dispatchEvent(new win.Event('input', { bubbles: true }));
+        const expected = val.slice(0, start) + payload + val.slice(end);
+        const bi = win && win.BulkInsert;
+        let done = false;
+        if (bi && typeof bi.wanted === 'function' && typeof bi.exec === 'function' && bi.wanted(payload, val)) {
+          if (typeof ed.setSelectionRange === 'function') ed.setSelectionRange(start, end);
+          done = !!bi.exec(ed, payload) && ed.value === expected;
+        }
+        if (!done) {
+          let seen = false;
+          let usedExec = false;
+          const activeDoc = ed.ownerDocument || doc;
+          if (activeDoc && typeof activeDoc.execCommand === 'function' && activeDoc.activeElement === ed) {
+            if (typeof ed.setSelectionRange === 'function') ed.setSelectionRange(start, end);
+            const mark = () => { seen = true; };
+            const canListen = typeof ed.addEventListener === 'function' && typeof ed.removeEventListener === 'function';
+            if (canListen) ed.addEventListener('input', mark, true);
+            let ok = false;
+            try {
+              ok = !!activeDoc.execCommand('insertText', false, payload);
+            } catch (_) {
+              ok = false;
+            } finally {
+              if (canListen) ed.removeEventListener('input', mark, true);
+            }
+            if (ok && ed.value === expected) usedExec = true;
+          }
+          if (!usedExec) {
+            if (typeof ed.setRangeText === 'function' && ed.value === val) {
+              ed.setRangeText(payload, start, end, 'end');
+            } else {
+              ed.value = expected;
+              const caret = start + payload.length;
+              if (typeof ed.setSelectionRange === 'function') {
+                ed.setSelectionRange(caret, caret);
+              } else {
+                ed.selectionStart = caret;
+                ed.selectionEnd = caret;
+              }
+            }
+          }
+          if (!seen && typeof ed.dispatchEvent === 'function') {
+            const Ev = typeof win.InputEvent === 'function' ? win.InputEvent : win.Event;
+            if (typeof Ev === 'function') {
+              ed.dispatchEvent(new Ev('input', { bubbles: true, inputType: 'insertText' }));
+            }
+          }
+        }
       }
       if (typeof cfg.focusPrimaryEditor === 'function') cfg.focusPrimaryEditor();
     }

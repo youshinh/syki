@@ -2004,6 +2004,7 @@
     : null;
   let suppressAutoHistoryDepth = 0;
   let isApplyingUndoRedo = false;
+  let isMirroringEditor = false;
   let cachedPrimaryScrollTop = 0;
   let cachedSecondaryScrollTop = 0;
   let lastSyncedPrimaryGutterScrollTop = 0;
@@ -2064,12 +2065,24 @@
     suppressAutoHistoryDepth++;
     try {
       clearGhostText();
-      editor.value = res.text;
-      try {
-        editor.setSelectionRange(res.selStart, res.selEnd);
-      } catch (_) {
-        editor.selectionStart = res.selStart;
-        editor.selectionEnd = res.selEnd;
+      let patched = false;
+      if (typeof res.pos === 'number' && typeof res.oldEnd === 'number' && typeof res.replacement === 'string') {
+        try {
+          patched = mutateEditorRange(editor, res.pos, res.oldEnd, res.replacement, {
+            selAfter: { start: res.selStart, end: res.selEnd },
+          });
+        } catch (_) {
+          patched = false;
+        }
+      }
+      if (!patched || editor.value !== res.text) {
+        editor.value = res.text;
+        try {
+          editor.setSelectionRange(res.selStart, res.selEnd);
+        } catch (_) {
+          editor.selectionStart = res.selStart;
+          editor.selectionEnd = res.selEnd;
+        }
       }
       if (typeof res.scrollTop === 'number' && !isNaN(res.scrollTop)) {
         editor.scrollTop = res.scrollTop;
@@ -2148,9 +2161,11 @@
     return true;
   }
 
-  // Replaces [start, end) of `editor` via setRangeText (or .value slicing fallback), dispatching one
-  // bubbling InputEvent while marking the edit atomic and passing the pre-edit selection hint for
-  // TabUndoHistory (matching BulkInsert.exec).
+  // Replaces [start, end) of `editor`. On a focused editable textarea, routes large multi-line edits
+  // through BulkInsert.exec (execCommand('insertHTML')) and small edits through
+  // document.execCommand('insertText' / 'delete') so Chromium patches the shadow DOM incrementally.
+  // Deduplicates native `input` events, verifies exact value fidelity, falls back to setRangeText or
+  // .value slicing on failure, and preserves TabUndoHistory atomic/selBefore hints in a finally block.
   function mutateEditorRange(editor, start, end, text, opts) {
     if (typeof text !== 'string' || !editor || editor.disabled || editor.readOnly) {
       return false;
@@ -2160,7 +2175,8 @@
     if (!hasSetRangeText && !hasVal) {
       return false;
     }
-    const len = hasVal ? editor.value.length : 0;
+    const before = hasVal ? editor.value : '';
+    const len = before.length;
     let s = typeof start === 'number' && !isNaN(start) ? start : len;
     let e = typeof end === 'number' && !isNaN(end) ? end : s;
     if (s < 0) s = 0;
@@ -2173,13 +2189,69 @@
       ? { start: o.selBefore.start, end: o.selBefore.end }
       : { start: s, end: e };
 
+    if (window.BulkInsert && typeof window.BulkInsert.wanted === 'function' && typeof window.BulkInsert.exec === 'function' && window.BulkInsert.wanted(text, before)) {
+      if (editor.selectionStart !== s || editor.selectionEnd !== e) {
+        if (typeof editor.setSelectionRange === 'function') {
+          editor.setSelectionRange(s, e);
+        } else {
+          editor.selectionStart = s;
+          editor.selectionEnd = e;
+        }
+      }
+      return window.BulkInsert.exec(editor, text, {
+        selBefore: selBefore,
+        selAfter: o.selAfter,
+        dispatchInput: o.dispatchInput,
+      });
+    }
+
+    const expected = hasVal ? before.slice(0, s) + text + before.slice(e) : null;
+    const doc = editor.ownerDocument || (typeof document !== 'undefined' ? document : null);
+    const isFocused = !!(doc && typeof doc.execCommand === 'function' && doc.activeElement === editor);
+
     editor.__sykiBulkInsertAtomic = true;
     editor.__sykiBulkInsertSelBefore = selBefore;
     try {
-      if (hasSetRangeText) {
-        editor.setRangeText(text, s, e, 'end');
-      } else {
-        editor.value = editor.value.slice(0, s) + text + editor.value.slice(e);
+      let seen = false;
+      let usedExec = false;
+
+      if (isFocused) {
+        if (editor.selectionStart !== s || editor.selectionEnd !== e) {
+          if (typeof editor.setSelectionRange === 'function') {
+            editor.setSelectionRange(s, e);
+          } else {
+            editor.selectionStart = s;
+            editor.selectionEnd = e;
+          }
+        }
+        if (text.length === 0 && s === e) {
+          usedExec = true;
+        } else {
+          const mark = function () { seen = true; };
+          const canListen = typeof editor.addEventListener === 'function' && typeof editor.removeEventListener === 'function';
+          if (canListen) editor.addEventListener('input', mark, true);
+          let ok = false;
+          try {
+            ok = text.length > 0
+              ? !!doc.execCommand('insertText', false, text)
+              : !!doc.execCommand('delete', false, null);
+          } catch (_) {
+            ok = false;
+          } finally {
+            if (canListen) editor.removeEventListener('input', mark, true);
+          }
+          if (ok && (!hasVal || editor.value === expected)) {
+            usedExec = true;
+          }
+        }
+      }
+
+      if (!usedExec) {
+        if (hasSetRangeText && (!hasVal || editor.value === before)) {
+          editor.setRangeText(text, s, e, 'end');
+        } else if (hasVal) {
+          editor.value = expected;
+        }
       }
 
       const nextLen = typeof editor.value === 'string' ? editor.value.length : (s + text.length);
@@ -2193,7 +2265,7 @@
         afterEnd = afterStart;
       }
 
-      if (!hasSetRangeText || o.selAfter) {
+      if (!hasSetRangeText || o.selAfter || editor.selectionStart !== afterStart || editor.selectionEnd !== afterEnd) {
         if (typeof editor.setSelectionRange === 'function') {
           editor.setSelectionRange(afterStart, afterEnd);
         } else {
@@ -2202,7 +2274,7 @@
         }
       }
 
-      if (typeof editor.dispatchEvent === 'function') {
+      if (!seen && o.dispatchInput !== false && typeof editor.dispatchEvent === 'function') {
         const inputType = text.length > 0 ? 'insertText' : 'deleteContentBackward';
         const Ev = typeof InputEvent === 'function' ? InputEvent : (typeof Event === 'function' ? Event : null);
         if (Ev) {
@@ -10399,7 +10471,7 @@
   }
 
   editorEl.addEventListener('input', (e) => {
-    if (isComposing) return; // Native IME composition runs at full speed without JS interference
+    if (isComposing || isApplyingUndoRedo || isMirroringEditor) return; // Native IME composition runs at full speed without JS interference
     updateImeGuardianFenceCacheOnInput(editorEl, e);
     if (activePane !== 'primary') {
       activePane = 'primary';
@@ -10576,7 +10648,7 @@
       triggerCursorAuraDebounced();
     });
     editorSecondary.addEventListener('input', () => {
-      if (isComposing) return;
+      if (isComposing || isApplyingUndoRedo || isMirroringEditor) return;
       const secTab = getTab(secondaryTabId);
       if (secTab) {
         secTab.content = editorSecondary.value;
@@ -16448,12 +16520,64 @@ OUTPUT FORMAT:
     const from = dst.value;
     const to = src.value;
     if (from === to) return;
+    const span = changedSpan(from, to);
+    const replacement = to.substring(span.from, span.newEnd);
+    const doc = dst.ownerDocument || (typeof document !== 'undefined' ? document : null);
+    if (doc && doc.activeElement === dst && typeof doc.execCommand === 'function') {
+      const prevStart = typeof dst.selectionStart === 'number' ? dst.selectionStart : 0;
+      const prevEnd = typeof dst.selectionEnd === 'number' ? dst.selectionEnd : prevStart;
+      const prevDir = dst.selectionDirection || 'none';
+      const prevScrollTop = dst.scrollTop || 0;
+      const delta = replacement.length - (span.oldEnd - span.from);
+      const mapPreserve = (pos) => {
+        if (pos <= span.from) return pos;
+        if (pos >= span.oldEnd) return pos + delta;
+        return span.from + replacement.length;
+      };
+      const nextStart = Math.max(0, Math.min(to.length, mapPreserve(prevStart)));
+      const nextEnd = Math.max(nextStart, Math.min(to.length, mapPreserve(prevEnd)));
+      isMirroringEditor = true;
+      suppressAutoHistoryDepth++;
+      let patched = false;
+      try {
+        patched = mutateEditorRange(dst, span.from, span.oldEnd, replacement, {
+          selAfter: { start: nextStart, end: nextEnd },
+          dispatchInput: false,
+        });
+      } catch (_) {
+        patched = false;
+      } finally {
+        suppressAutoHistoryDepth--;
+        isMirroringEditor = false;
+      }
+      if (patched && dst.value === to) {
+        if (prevDir !== 'none' && typeof dst.setSelectionRange === 'function') {
+          try { dst.setSelectionRange(nextStart, nextEnd, prevDir); } catch (_) {}
+        }
+        dst.scrollTop = prevScrollTop;
+        return;
+      }
+      if (dst.value !== to) {
+        if (typeof dst.setRangeText === 'function' && dst.value === from) {
+          dst.setRangeText(replacement, span.from, span.oldEnd, 'preserve');
+        } else {
+          dst.value = to;
+          if (typeof dst.setSelectionRange === 'function') {
+            try { dst.setSelectionRange(nextStart, nextEnd, prevDir); } catch (_) {}
+          } else {
+            dst.selectionStart = nextStart;
+            dst.selectionEnd = nextEnd;
+          }
+        }
+        dst.scrollTop = prevScrollTop;
+      }
+      return;
+    }
     if (typeof dst.setRangeText !== 'function') {
       dst.value = to;
       return;
     }
-    const span = changedSpan(from, to);
-    dst.setRangeText(to.substring(span.from, span.newEnd), span.from, span.oldEnd, 'preserve');
+    dst.setRangeText(replacement, span.from, span.oldEnd, 'preserve');
   }
 
   // The stretch that differs between two texts: text.substring(from, oldEnd) became next.substring(from, newEnd). Never cuts a
@@ -17977,6 +18101,7 @@ OUTPUT FORMAT:
           activePane = 'primary';
           updatePaneFocusClasses();
         },
+        mutateEditorRange,
         onTabTextReplaced: (tab, res, isPrimary, isSecondary) => {
           tab.content = res.text;
           if (!tab.isDirty) tab.isDirty = true;

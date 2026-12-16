@@ -453,11 +453,176 @@ function createHarness(opts) {
   assert.strictEqual(tabUndoHistory.getStats(tab.id).undoCount, 1);
 })();
 
-// 10. Static contract: only ctxUndo and ctxRedo retain document.execCommand in app.js
-(function staticCheckOnlyCtxUndoRedoKeepExecCommand() {
+// 10. Focused mutateEditorRange uses execCommand('insertText'/'delete') and BulkInsert.exec, deduplicating input events and falling back on failure
+(function mutateUsesIncrementalExecCommandFastPathWhenFocused() {
+  const { sandbox, commands } = createHarness({ attachInputListener: false });
+  const ed = fakeEditor({ value: 'hello world', selectionStart: 6, selectionEnd: 11 });
+  sandbox.document.activeElement = ed;
+  sandbox.document.execCommand = function (name, showUi, value) {
+    commands.push({ name, showUi, value });
+    if (name === 'insertText') {
+      ed.value = ed.value.slice(0, ed.selectionStart) + value + ed.value.slice(ed.selectionEnd);
+      ed.selectionStart = ed.selectionEnd = ed.selectionStart + value.length;
+      ed.dispatchEvent(new FakeInputEvent('input', { bubbles: true, inputType: 'insertText' }));
+      return true;
+    }
+    if (name === 'delete') {
+      ed.value = ed.value.slice(0, ed.selectionStart) + ed.value.slice(ed.selectionEnd);
+      ed.selectionEnd = ed.selectionStart;
+      ed.dispatchEvent(new FakeInputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }));
+      return true;
+    }
+    if (name === 'insertHTML') {
+      const unescaped = String(value).replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&amp;/g, '&');
+      ed.value = ed.value.slice(0, ed.selectionStart) + unescaped + ed.value.slice(ed.selectionEnd);
+      ed.selectionStart = ed.selectionEnd = ed.selectionStart + unescaped.length;
+      ed.dispatchEvent(new FakeInputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }));
+      return true;
+    }
+    return false;
+  };
+  ed.ownerDocument = sandbox.document;
+
+  // Small insert uses insertText and skips setRangeText
+  assert.strictEqual(sandbox.mutateEditorRange(ed, 6, 11, 'syki'), true);
+  assert.strictEqual(commands.length, 1);
+  assert.strictEqual(commands[0].name, 'insertText');
+  assert.strictEqual(commands[0].value, 'syki');
+  assert.strictEqual(ed.rangeCalls.length, 0);
+  assert.strictEqual(ed.value, 'hello syki');
+  assert.strictEqual(ed.seen.length, 1, 'native input event is deduplicated');
+
+  // Small deletion uses delete and skips setRangeText
+  assert.strictEqual(sandbox.mutateEditorRange(ed, 5, 10, ''), true);
+  assert.strictEqual(commands.length, 2);
+  assert.strictEqual(commands[1].name, 'delete');
+  assert.strictEqual(ed.rangeCalls.length, 0);
+  assert.strictEqual(ed.value, 'hello');
+  assert.strictEqual(ed.seen.length, 2);
+
+  // Empty no-op range (start === end) does NOT call execCommand('delete')
+  assert.strictEqual(sandbox.mutateEditorRange(ed, 2, 2, ''), true);
+  assert.strictEqual(commands.length, 2, 'must not call delete on collapsed selection');
+  assert.strictEqual(ed.value, 'hello');
+
+  // Large multi-line edit routes through BulkInsert.exec ('insertHTML')
+  const bigPayload = Array.from({ length: 160 }, (_, i) => `L${i} < & >`).join('\n');
+  assert.strictEqual(sandbox.mutateEditorRange(ed, 5, 5, bigPayload), true);
+  assert.strictEqual(commands.length, 3);
+  assert.strictEqual(commands[2].name, 'insertHTML');
+  assert.strictEqual(ed.rangeCalls.length, 0);
+  assert.strictEqual(ed.value, 'hello' + bigPayload);
+
+  // Fallback when execCommand returns false or throws
+  sandbox.document.execCommand = () => false;
+  assert.strictEqual(sandbox.mutateEditorRange(ed, 0, 5, 'HI'), true);
+  assert.strictEqual(ed.rangeCalls.length, 1, 'falls back to setRangeText when execCommand returns false');
+  assert.strictEqual(ed.value, 'HI' + bigPayload);
+
+  sandbox.document.execCommand = () => { throw new Error('boom'); };
+  assert.strictEqual(sandbox.mutateEditorRange(ed, 0, 2, 'OK'), true);
+  assert.strictEqual(ed.rangeCalls.length, 2, 'falls back to setRangeText when execCommand throws');
+  assert.strictEqual(ed.value, 'OK' + bigPayload);
+})();
+
+// 11. applyTabUndoRedo patches only the changed span incrementally and mirrorEditorText never steals focus
+(function applyTabUndoRedoAndMirrorEditorTextRespectFastPathAndFocus() {
+  const extraSrc = [
+    'function applyTabUndoRedo(',
+    'function changedSpan(',
+    'function mirrorEditorText(',
+  ].map((sig) => extractFunctionSource(APP_SRC, sig)).join('\n\n');
+
+  const { sandbox, editorEl, tab, tabUndoHistory, commands } = createHarness({
+    value: 'hello world',
+    selectionStart: 6,
+    selectionEnd: 11,
+  });
+  sandbox.getTab = (id) => (id === tab.id ? tab : null);
+  sandbox.clearGhostText = () => {};
+  sandbox.imeGuardianInstance = null;
+  sandbox.patchTabItem = () => {};
+  sandbox.deriveTitleFromContent = () => '';
+  sandbox.syncSecondaryTitle = () => {};
+  sandbox.updateHeaderTitle = () => {};
+  sandbox.isSplitMode = false;
+  sandbox.secondaryViewMode = 'preview';
+  sandbox.secondaryTabId = null;
+  sandbox.activeTabId = tab.id;
+  sandbox.scheduleUpdateSecondaryLineNumbers = () => {};
+  sandbox.scheduleUpdateLineNumbers = () => {};
+  sandbox.scheduleUpdateStatusBar = () => {};
+  sandbox.armAutoSave = () => {};
+  sandbox.saveSessionDebounced = () => {};
+  sandbox.isPreviewMode = false;
+  sandbox.debouncedLivePreview = () => {};
+  sandbox.syncCodeBlockIMEMode = () => {};
+  sandbox.cachedPrimaryScrollTop = 0;
+  sandbox.cachedSecondaryScrollTop = 0;
+  sandbox.isMirroringEditor = false;
+  vm.runInContext(extraSrc, sandbox);
+
+  // Record an edit with scrollTop=120
+  tabUndoHistory.record(tab.id, 'hello syki', {
+    atomic: true,
+    selBefore: { start: 6, end: 11 },
+    selAfter: { start: 10, end: 10 },
+    scrollTop: 120,
+  });
+  editorEl.value = 'hello syki';
+  editorEl.selectionStart = editorEl.selectionEnd = 10;
+  editorEl.ownerDocument = sandbox.document;
+  sandbox.document.activeElement = editorEl;
+
+  let valueSetterCalls = 0;
+  let internalVal = editorEl.value;
+  Object.defineProperty(editorEl, 'value', {
+    get() { return internalVal; },
+    set(v) { valueSetterCalls++; internalVal = v; },
+    configurable: true,
+  });
+  sandbox.document.execCommand = function (name, showUi, value) {
+    commands.push({ name, showUi, value });
+    if (name === 'insertText') {
+      internalVal = internalVal.slice(0, editorEl.selectionStart) + value + internalVal.slice(editorEl.selectionEnd);
+      editorEl.selectionStart = editorEl.selectionEnd = editorEl.selectionStart + value.length;
+      editorEl.dispatchEvent(new FakeInputEvent('input', { bubbles: true, inputType: 'insertText' }));
+      return true;
+    }
+    return false;
+  };
+
+  assert.strictEqual(sandbox.applyTabUndoRedo(editorEl, 'undo'), true);
+  assert.strictEqual(valueSetterCalls, 0, 'applyTabUndoRedo must not assign editor.value on fast path');
+  assert.strictEqual(commands.length, 1);
+  assert.strictEqual(commands[0].name, 'insertText');
+  assert.strictEqual(commands[0].value, 'world');
+  assert.strictEqual(editorEl.value, 'hello world');
+  assert.strictEqual(editorEl.selectionStart, 6);
+  assert.strictEqual(editorEl.selectionEnd, 11);
+  assert.strictEqual(editorEl.scrollTop, 120);
+
+  // mirrorEditorText on unfocused dst must NEVER steal focus
+  let dstFocused = false;
+  const dst = fakeEditor({ value: 'hello world', selectionStart: 2, selectionEnd: 2 });
+  dst.focus = () => { dstFocused = true; };
+  dst.ownerDocument = sandbox.document;
+  const src = fakeEditor({ value: 'hello syki world' });
+  sandbox.document.activeElement = src;
+
+  sandbox.mirrorEditorText(dst, src);
+  assert.strictEqual(dstFocused, false, 'mirrorEditorText must never steal focus from active editor');
+  assert.strictEqual(sandbox.document.activeElement, src);
+  assert.strictEqual(dst.value, 'hello syki world');
+  assert.strictEqual(dst.rangeCalls.length, 1);
+  assert.strictEqual(dst.rangeCalls[0].selectMode, 'preserve');
+})();
+
+// 12. Static contract: app.js uses execCommand only in mutateEditorRange and ctxUndo/ctxRedo
+(function staticCheckExecCommandSitesInAppJs() {
   assert.ok(!/\bfunction\s+takesInsertCommand\b/.test(APP_SRC), 'takesInsertCommand should be removed');
-  const matches = [...APP_SRC.matchAll(/document\.execCommand\s*\(\s*['"]([^'"]+)['"]/g)].map((m) => m[1]);
-  assert.deepStrictEqual(matches, ['undo', 'redo'], 'only ctxUndo and ctxRedo may call document.execCommand');
+  const matches = [...APP_SRC.matchAll(/\b(?:document|doc)\.execCommand\s*\(\s*['"]([^'"]+)['"]/g)].map((m) => m[1]);
+  assert.deepStrictEqual(matches, ['insertText', 'insertText', 'delete', 'undo', 'redo']);
 })();
 
 console.log('editor_range_mutation_test.js: all tests passed');

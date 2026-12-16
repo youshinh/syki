@@ -202,4 +202,126 @@ function fakeEditor(opts) {
   assert.strictEqual(rangeBoom.seen.length, 0, 'no input event dispatched when setRangeText throws');
 })();
 
+(function escapeHtmlPreservesNewlinesAndEscapesSpecialChars() {
+  assert.strictEqual(BI.escapeHtml('plain text\nline 2'), 'plain text\nline 2');
+  assert.strictEqual(BI.escapeHtml('a & b < c > d\n<tag>'), 'a &amp; b &lt; c &gt; d\n&lt;tag&gt;');
+  assert.strictEqual(BI.escapeHtml(''), '');
+  assert.strictEqual(BI.escapeHtml(null), '');
+})();
+
+(function execUsesInsertHtmlFastPathWhenFocusedAndDeduplicatesInput() {
+  commands = [];
+  const ed = fakeEditor({ value: 'hello [replace] world', selectionStart: 6, selectionEnd: 15 });
+  let observedAtomic = null;
+  let observedSelBefore = null;
+  ed.addEventListener('input', () => {
+    observedAtomic = ed.__sykiBulkInsertAtomic;
+    observedSelBefore = ed.__sykiBulkInsertSelBefore;
+  });
+  global.document.activeElement = ed;
+  execImpl = (name, html) => {
+    assert.strictEqual(name, 'insertHTML');
+    assert.strictEqual(html, 'a &lt; b\n&amp;\nc &gt; d');
+    ed.value = ed.value.slice(0, ed.selectionStart) + 'a < b\n&\nc > d' + ed.value.slice(ed.selectionEnd);
+    ed.selectionStart = ed.selectionEnd = 6 + 'a < b\n&\nc > d'.length;
+    // Simulate Chromium firing native input event synchronously inside execCommand
+    ed.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertFromPaste' }));
+    return true;
+  };
+  try {
+    assert.strictEqual(BI.exec(ed, 'a < b\n&\nc > d'), true);
+    assert.strictEqual(commands.length, 1);
+    assert.strictEqual(commands[0].name, 'insertHTML');
+    assert.strictEqual(commands[0].value, 'a &lt; b\n&amp;\nc &gt; d');
+    assert.strictEqual(ed.rangeCalls.length, 0, 'skips setRangeText on fast path');
+    assert.strictEqual(ed.value, 'hello a < b\n&\nc > d world');
+    assert.strictEqual(ed.selectionStart, 19);
+    assert.strictEqual(ed.selectionEnd, 19);
+    assert.strictEqual(ed.seen.length, 1, 'deduplicates native input event');
+    assert.strictEqual(observedAtomic, true, 'atomic flag is set during native input event');
+    assert.deepStrictEqual(observedSelBefore, { start: 6, end: 15 }, 'selBefore hint is set during native input event');
+    assert.strictEqual(ed.__sykiBulkInsertAtomic, false);
+    assert.strictEqual(ed.__sykiBulkInsertSelBefore, null);
+  } finally {
+    global.document.activeElement = null;
+    execImpl = () => true;
+  }
+})();
+
+(function execDispatchesOneInputWhenExecCommandSucceedsSilently() {
+  commands = [];
+  const ed = fakeEditor({ value: 'ab', selectionStart: 1, selectionEnd: 1 });
+  global.document.activeElement = ed;
+  execImpl = () => {
+    ed.value = 'aXYZb';
+    ed.selectionStart = ed.selectionEnd = 4;
+    return true;
+  };
+  try {
+    assert.strictEqual(BI.exec(ed, 'XYZ'), true);
+    assert.strictEqual(commands.length, 1);
+    assert.strictEqual(ed.rangeCalls.length, 0);
+    assert.strictEqual(ed.value, 'aXYZb');
+    assert.strictEqual(ed.seen.length, 1, 'dispatches synthetic input when browser sends none');
+  } finally {
+    global.document.activeElement = null;
+    execImpl = () => true;
+  }
+})();
+
+(function execFallsBackWhenExecCommandReturnsFalseThrowsOrMismatches() {
+  // 1. Returns false -> falls back to setRangeText
+  commands = [];
+  const edFalse = fakeEditor({ value: 'hello world', selectionStart: 5, selectionEnd: 5 });
+  global.document.activeElement = edFalse;
+  execImpl = () => false;
+  try {
+    assert.strictEqual(BI.exec(edFalse, ' syki'), true);
+    assert.strictEqual(commands.length, 1);
+    assert.strictEqual(edFalse.rangeCalls.length, 1);
+    assert.strictEqual(edFalse.value, 'hello syki world');
+    assert.strictEqual(edFalse.seen.length, 1);
+    assert.strictEqual(edFalse.__sykiBulkInsertAtomic, false);
+    assert.strictEqual(edFalse.__sykiBulkInsertSelBefore, null);
+  } finally {
+    global.document.activeElement = null;
+    execImpl = () => true;
+  }
+
+  // 2. Throws -> falls back to setRangeText
+  commands = [];
+  const edThrow = fakeEditor({ value: 'hello world', selectionStart: 5, selectionEnd: 5 });
+  global.document.activeElement = edThrow;
+  execImpl = () => { throw new Error('execCommand boom'); };
+  try {
+    assert.strictEqual(BI.exec(edThrow, ' syki'), true);
+    assert.strictEqual(edThrow.rangeCalls.length, 1);
+    assert.strictEqual(edThrow.value, 'hello syki world');
+    assert.strictEqual(edThrow.seen.length, 1);
+    assert.strictEqual(edThrow.__sykiBulkInsertAtomic, false);
+  } finally {
+    global.document.activeElement = null;
+    execImpl = () => true;
+  }
+
+  // 3. Alters characters -> verifies and corrects value
+  commands = [];
+  const edCorrupt = fakeEditor({ value: 'a b', selectionStart: 1, selectionEnd: 2 });
+  global.document.activeElement = edCorrupt;
+  execImpl = () => {
+    edCorrupt.value = 'aCORRUPTb';
+    return true;
+  };
+  try {
+    assert.strictEqual(BI.exec(edCorrupt, '&<>'), true);
+    assert.strictEqual(edCorrupt.value, 'a&<>b', 'restores exact expected value on mismatch');
+    assert.strictEqual(edCorrupt.selectionStart, 4);
+    assert.strictEqual(edCorrupt.selectionEnd, 4);
+    assert.strictEqual(edCorrupt.seen.length, 1);
+  } finally {
+    global.document.activeElement = null;
+    execImpl = () => true;
+  }
+})();
+
 console.log('bulk_insert_test.js: all tests passed');

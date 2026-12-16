@@ -41,10 +41,19 @@
     return added * (countNewlines(String(noteText || '')) + added) >= WORK_LIMIT;
   }
 
-  // Replaces the selection of `editor` with `text` directly via setRangeText (or value slicing fallback), avoiding
-  // execCommand('insertHTML') synchronous HTML parsing and layout. Dispatches one bubbling `input` event while
-  // marking the edit atomic and passing the pre-insertion selection hint for TabUndoHistory.
-  function exec(editor, text) {
+  // Text -> the HTML that reads back as exactly that text. Line breaks stay as they are: the editor keeps them (white-space: pre-wrap),
+  // and this way the command needs no <br> elements to unwrap.
+  function escapeHtml(text) {
+    if (typeof text !== 'string') text = String(text == null ? '' : text);
+    if (text.indexOf('&') === -1 && text.indexOf('<') === -1 && text.indexOf('>') === -1) return text;
+    return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  // Replaces the selection of `editor` with `text`. On a focused editable textarea, attempts
+  // document.execCommand('insertHTML', false, escapeHtml(text)) so Chromium patches the shadow DOM
+  // incrementally in one step instead of rebuilding every line node. Verifies exact text fidelity,
+  // deduplicates native `input` events, and falls back cleanly to setRangeText or .value slicing.
+  function exec(editor, text, opts) {
     if (typeof text !== 'string' || !editor || editor.disabled || editor.readOnly) {
       return false;
     }
@@ -53,7 +62,8 @@
     if (!hasSetRangeText && !hasVal) {
       return false;
     }
-    const len = hasVal ? editor.value.length : 0;
+    const before = hasVal ? editor.value : '';
+    const len = before.length;
     let start = typeof editor.selectionStart === 'number' && !isNaN(editor.selectionStart) ? editor.selectionStart : len;
     let end = typeof editor.selectionEnd === 'number' && !isNaN(editor.selectionEnd) ? editor.selectionEnd : start;
     if (start < 0) start = 0;
@@ -61,22 +71,66 @@
     if (end < start) end = start;
     if (hasVal && end > len) end = len;
 
+    const o = opts || {};
+    const selBefore = (o.selBefore && typeof o.selBefore.start === 'number' && typeof o.selBefore.end === 'number')
+      ? { start: o.selBefore.start, end: o.selBefore.end }
+      : { start: start, end: end };
+    const expected = hasVal ? before.slice(0, start) + text + before.slice(end) : null;
+    const doc = editor.ownerDocument || global.document;
+    const canExec = !!(doc && typeof doc.execCommand === 'function' && doc.activeElement === editor);
+
     editor.__sykiBulkInsertAtomic = true;
-    editor.__sykiBulkInsertSelBefore = { start: start, end: end };
+    editor.__sykiBulkInsertSelBefore = selBefore;
     try {
-      if (hasSetRangeText) {
-        editor.setRangeText(text, start, end, 'end');
-      } else {
-        editor.value = editor.value.slice(0, start) + text + editor.value.slice(end);
-        const caret = start + text.length;
-        if (typeof editor.setSelectionRange === 'function') {
-          editor.setSelectionRange(caret, caret);
-        } else {
-          editor.selectionStart = caret;
-          editor.selectionEnd = caret;
+      let seen = false;
+      let usedExec = false;
+
+      if (canExec) {
+        const mark = function () { seen = true; };
+        const canListen = typeof editor.addEventListener === 'function' && typeof editor.removeEventListener === 'function';
+        if (canListen) editor.addEventListener('input', mark, true);
+        let ok = false;
+        try {
+          ok = !!doc.execCommand('insertHTML', false, escapeHtml(text));
+        } catch (_) {
+          ok = false;
+        } finally {
+          if (canListen) editor.removeEventListener('input', mark, true);
+        }
+        if (ok && (!hasVal || editor.value === expected)) {
+          usedExec = true;
         }
       }
-      if (typeof editor.dispatchEvent === 'function') {
+
+      if (!usedExec) {
+        if (hasSetRangeText && (!hasVal || editor.value === before)) {
+          editor.setRangeText(text, start, end, 'end');
+        } else if (hasVal) {
+          editor.value = expected;
+        }
+      }
+
+      const nextLen = typeof editor.value === 'string' ? editor.value.length : (start + text.length);
+      let afterStart = start + text.length;
+      let afterEnd = afterStart;
+      if (o.selAfter && typeof o.selAfter.start === 'number' && typeof o.selAfter.end === 'number') {
+        afterStart = Math.max(0, Math.min(nextLen, o.selAfter.start));
+        afterEnd = Math.max(afterStart, Math.min(nextLen, o.selAfter.end));
+      } else {
+        afterStart = Math.max(0, Math.min(nextLen, afterStart));
+        afterEnd = afterStart;
+      }
+
+      if (o.selAfter || !hasSetRangeText || editor.selectionStart !== afterStart || editor.selectionEnd !== afterEnd) {
+        if (typeof editor.setSelectionRange === 'function') {
+          editor.setSelectionRange(afterStart, afterEnd);
+        } else {
+          editor.selectionStart = afterStart;
+          editor.selectionEnd = afterEnd;
+        }
+      }
+
+      if (!seen && o.dispatchInput !== false && typeof editor.dispatchEvent === 'function') {
         const Ev = typeof global.InputEvent === 'function' ? global.InputEvent : global.Event;
         if (typeof Ev === 'function') {
           editor.dispatchEvent(new Ev('input', { bubbles: true, inputType: 'insertText' }));
@@ -89,7 +143,7 @@
     return true;
   }
 
-  const api = { wanted: wanted, exec: exec, MIN_NEWLINES: MIN_NEWLINES, WORK_LIMIT: WORK_LIMIT };
+  const api = { wanted: wanted, exec: exec, escapeHtml: escapeHtml, MIN_NEWLINES: MIN_NEWLINES, WORK_LIMIT: WORK_LIMIT };
   global.BulkInsert = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);
