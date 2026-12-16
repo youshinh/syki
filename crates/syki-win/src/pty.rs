@@ -34,7 +34,7 @@ use windows::Win32::System::Pipes::{
 use windows::Win32::System::Threading::{
     CreateEventW, CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
     InitializeProcThreadAttributeList, TerminateProcess, UpdateProcThreadAttribute,
-    WaitForSingleObject, EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST,
+    WaitForSingleObject, EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST,
     PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
@@ -783,6 +783,42 @@ impl PtyManager {
         let id_bg = id.clone();
         let sessions_bg = Arc::clone(&self.sessions);
         let session_bg = Arc::clone(&session);
+        let session_waiter = Arc::clone(&session);
+        let proc_raw = proc_handle.0 as isize;
+
+        // Wait on the child process in a dedicated thread so that when the shell
+        // exits naturally, we close HPCON (which flushes and closes ConPTY's
+        // output pipe so `forward_pty_output` receives EOF instead of blocking
+        // indefinitely) and close the process handle once waiting is complete.
+        let waiter = std::thread::spawn(move || {
+            let hproc = HANDLE(proc_raw as *mut _);
+            let mut exit_code = 0u32;
+            unsafe {
+                let _ = WaitForSingleObject(hproc, INFINITE);
+                let _ = GetExitCodeProcess(hproc, &mut exit_code);
+                if exit_code == STILL_ACTIVE_CODE {
+                    exit_code = 0;
+                }
+            }
+
+            session_waiter.closed.store(true, Ordering::Release);
+            if let PtyBackend::Local { handles, .. } = &session_waiter.backend {
+                let mut guard = handles
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some(hpcon) = guard.hpcon.take() {
+                    unsafe {
+                        ClosePseudoConsole(HPCON(hpcon));
+                    }
+                }
+                if let Some(hproc_raw) = guard.process_handle.take() {
+                    unsafe {
+                        let _ = CloseHandle(HANDLE(hproc_raw as *mut _));
+                    }
+                }
+            }
+            exit_code
+        });
 
         std::thread::spawn(move || {
             forward_pty_output(
@@ -792,44 +828,10 @@ impl PtyManager {
                 sender.clone(),
             );
 
-            let proc_raw = match &session_bg.backend {
-                PtyBackend::Local { handles, .. } => {
-                    handles
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .process_handle
-                }
-                PtyBackend::ElevatedBridge { .. } => None,
-            };
-
-            let mut exit_code = 0u32;
-            if let Some(raw) = proc_raw {
-                let hproc = HANDLE(raw as *mut _);
-                unsafe {
-                    let _ = WaitForSingleObject(hproc, 1000);
-                    let _ = GetExitCodeProcess(hproc, &mut exit_code);
-                    if exit_code == STILL_ACTIVE_CODE {
-                        exit_code = 0;
-                    }
-                }
-            }
-
-            session_bg.closed.store(true, Ordering::Release);
-            if let PtyBackend::Local { handles, .. } = &session_bg.backend {
-                let mut guard = handles
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if let Some(hpcon) = guard.hpcon.take() {
-                    unsafe {
-                        ClosePseudoConsole(HPCON(hpcon));
-                    }
-                }
-                if let Some(hproc) = guard.process_handle.take() {
-                    unsafe {
-                        let _ = CloseHandle(HANDLE(hproc as *mut _));
-                    }
-                }
-            }
+            // If output hit EOF before the child exited, ensure handles are
+            // closed and the child is terminated so joining `waiter` cannot hang.
+            session_bg.close_handles();
+            let exit_code = waiter.join().unwrap_or(0);
 
             remove_session_if_current(&sessions_bg, &id_bg, &session_bg);
 
@@ -1731,7 +1733,12 @@ mod tests {
             .expect("session present");
 
         std::thread::sleep(Duration::from_millis(300));
-        mgr.write("exit-pty", "exit\r\n").expect("write exit");
+        if let Err(err) = mgr.write("exit-pty", "exit\r\n") {
+            assert!(
+                session.closed.load(Ordering::Acquire),
+                "write exit failed while session still open: {err}"
+            );
+        }
 
         wait_for_pty_exit(&rx, "exit-pty", Duration::from_secs(10));
         assert_local_handles_cleared(&session);
