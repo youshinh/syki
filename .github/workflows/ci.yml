@@ -29,6 +29,16 @@ jobs:
       - name: Static Contract Check
         run: node evals/checks/static_contract.mjs
 
+      - name: Python Script Syntax Check
+        run: |
+          shopt -s globstar nullglob
+          py_files=(tools/pii/**/*.py)
+          if [ ${#py_files[@]} -eq 0 ]; then
+            echo "No .py files found under tools/pii/" >&2
+            exit 1
+          fi
+          python3 -m py_compile "${py_files[@]}"
+
       - name: JS Unit Tests
         run: node tools/run_js_tests.mjs
 
@@ -45,6 +55,34 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+
+      - name: PowerShell Script Syntax Check
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $psFiles = @(Get-ChildItem -Path evals, tools -Recurse -Filter *.ps1 -File | Sort-Object FullName)
+          if ($psFiles.Count -eq 0) {
+            throw "No .ps1 files found under evals/ or tools/"
+          }
+          $failures = @()
+          foreach ($file in $psFiles) {
+            $tokens = $null
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$errors)
+            if ($errors -and $errors.Count -gt 0) {
+              $rel = [System.IO.Path]::GetRelativePath($PWD.Path, $file.FullName)
+              foreach ($parseErr in $errors) {
+                $failures += "${rel}:$($parseErr.Extent.StartLineNumber): $($parseErr.Message)"
+              }
+            }
+          }
+          if ($failures.Count -gt 0) {
+            foreach ($msg in $failures) {
+              [Console]::Error.WriteLine($msg)
+            }
+            throw "PowerShell syntax check failed ($($failures.Count) error(s))"
+          }
+          Write-Host "Parsed $($psFiles.Count) PowerShell script(s) cleanly."
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
