@@ -1586,6 +1586,58 @@ unsafe fn read_edit_text(edit: HWND) -> String {
     String::from_utf16_lossy(&buf[..copied as usize])
 }
 
+struct PaintGuard<F: FnOnce()> {
+    on_drop: Option<F>,
+}
+
+impl<F: FnOnce()> PaintGuard<F> {
+    fn new(on_drop: F) -> Self {
+        Self {
+            on_drop: Some(on_drop),
+        }
+    }
+}
+
+impl<F: FnOnce()> Drop for PaintGuard<F> {
+    fn drop(&mut self) {
+        if let Some(f) = self.on_drop.take() {
+            f();
+        }
+    }
+}
+
+fn snapshot_paint_state(
+    active_ctx: &Mutex<Option<Box<QuickCaptureContext>>>,
+) -> Option<(QcTheme, String, bool, isize)> {
+    let guard = active_ctx.lock().ok()?;
+    let ctx = guard.as_ref()?;
+    Some((
+        ctx.theme,
+        ctx.status_hint.clone(),
+        ctx.status_hint_is_error,
+        ctx.hint_font,
+    ))
+}
+
+fn claim_popup_destroy_ownership(popup_hwnd: &AtomicIsize, hwnd_raw: isize) -> bool {
+    hwnd_raw != 0
+        && popup_hwnd
+            .compare_exchange(hwnd_raw, 0, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+}
+
+fn should_skip_prewarm<F: FnOnce(isize) -> bool>(
+    popup_open: &AtomicBool,
+    popup_hwnd: &AtomicIsize,
+    is_valid_window: F,
+) -> bool {
+    if popup_open.load(Ordering::Acquire) {
+        return true;
+    }
+    let existing = popup_hwnd.load(Ordering::Acquire);
+    existing != 0 && is_valid_window(existing)
+}
+
 unsafe extern "system" fn quick_capture_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -1605,21 +1657,14 @@ unsafe extern "system" fn quick_capture_wnd_proc(
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
+            let _end_paint = PaintGuard::new(|| {
+                let _ = EndPaint(hwnd, &ps);
+            });
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
 
-            let (theme, hint, hint_is_error, hint_font) = if let Ok(guard) = ACTIVE_CTX.lock() {
-                if let Some(ctx) = guard.as_ref() {
-                    (
-                        ctx.theme,
-                        ctx.status_hint.clone(),
-                        ctx.status_hint_is_error,
-                        ctx.hint_font,
-                    )
-                } else {
-                    return LRESULT(0);
-                }
-            } else {
+            let Some((theme, hint, hint_is_error, hint_font)) = snapshot_paint_state(&ACTIVE_CTX)
+            else {
                 return LRESULT(0);
             };
 
@@ -1660,7 +1705,6 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                 let _ = DrawTextW(hdc, &mut hint_w, &mut hint_rc, DT_VCENTER | DT_SINGLELINE);
             }
 
-            let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
         }
         WM_CTLCOLOREDIT => {
@@ -2088,6 +2132,9 @@ unsafe extern "system" fn quick_capture_wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
+            if !claim_popup_destroy_ownership(&POPUP_HWND, hwnd.0 as isize) {
+                return LRESULT(0);
+            }
             if let Ok(mut guard) = ACTIVE_CTX.lock() {
                 if let Some(mut ctx) = guard.take() {
                     if let Some(mic) = ctx.mic.take() {
@@ -2134,7 +2181,6 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                     }
                 }
             }
-            POPUP_HWND.store(0, Ordering::Release);
             POPUP_OPEN.store(false, Ordering::Release);
             LRESULT(0)
         }
@@ -2209,8 +2255,9 @@ unsafe fn sync_button_labels_and_tooltips(hwnd: HWND, tooltip: HWND, locale: UiL
 
 /// Pre-creates the Win32 Quick Capture popup in hidden state so the first hotkey wake takes 1-3 ms.
 pub fn prewarm_quick_capture_popup(data_dir: PathBuf, event_sender: Option<EventSender>) {
-    let existing = POPUP_HWND.load(Ordering::Acquire);
-    if existing != 0 && unsafe { IsWindow(Some(HWND(existing as *mut _))).as_bool() } {
+    if should_skip_prewarm(&POPUP_OPEN, &POPUP_HWND, |existing| unsafe {
+        IsWindow(Some(HWND(existing as *mut _))).as_bool()
+    }) {
         return;
     }
     create_quick_capture_window(data_dir, event_sender, false);
@@ -3555,5 +3602,159 @@ mod tests {
         assert!(tip(ID_BTN_SAVE, UiLocale::Ja).contains("Ctrl+Enter"));
         assert!(tip(ID_BTN_CANCEL, UiLocale::En).contains("Esc"));
         assert!(tip(ID_BTN_CANCEL, UiLocale::Ja).contains("Esc"));
+    }
+
+    static TEST_POPUP_STATE_LOCK: Mutex<()> = Mutex::new(());
+
+    fn dummy_quick_capture_context() -> Box<QuickCaptureContext> {
+        Box::new(QuickCaptureContext {
+            data_dir: PathBuf::new(),
+            event_sender: None,
+            edit_hwnd: 0,
+            tooltip_hwnd: 0,
+            orig_edit_proc: 0,
+            bg_brush: 0,
+            field_brush: 0,
+            font: 0,
+            hint_font: 0,
+            icon_font: 0,
+            theme: load_qc_theme(Path::new("")),
+            snapshots: Vec::new(),
+            mic: None,
+            status_hint: String::new(),
+            status_hint_is_error: false,
+            transcribing: false,
+            transcription_gen: 0,
+            pending_mic_result: None,
+            saving: false,
+            save_gen: 0,
+            pending_save_result: None,
+            pending_wav_path: None,
+        })
+    }
+
+    #[test]
+    fn wm_destroy_preserves_state_for_non_matching_hwnd_and_clears_for_owner() {
+        let _lock = TEST_POPUP_STATE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let owner_raw: isize = 0x1234;
+        let stale_raw: isize = 0x5678;
+
+        POPUP_HWND.store(owner_raw, Ordering::Release);
+        POPUP_OPEN.store(true, Ordering::Release);
+        *ACTIVE_CTX.lock().unwrap_or_else(|e| e.into_inner()) = Some(dummy_quick_capture_context());
+
+        // Non-matching HWND teardown must not clear active popup state.
+        let res = unsafe {
+            quick_capture_wnd_proc(HWND(stale_raw as *mut _), WM_DESTROY, WPARAM(0), LPARAM(0))
+        };
+        assert_eq!(res, LRESULT(0));
+        assert_eq!(POPUP_HWND.load(Ordering::Acquire), owner_raw);
+        assert!(POPUP_OPEN.load(Ordering::Acquire));
+        assert!(ACTIVE_CTX
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some());
+
+        // Null HWND must also not claim ownership.
+        assert!(!claim_popup_destroy_ownership(&POPUP_HWND, 0));
+        assert_eq!(POPUP_HWND.load(Ordering::Acquire), owner_raw);
+
+        // Matching owner HWND teardown clears POPUP_HWND, POPUP_OPEN, and ACTIVE_CTX.
+        let res = unsafe {
+            quick_capture_wnd_proc(HWND(owner_raw as *mut _), WM_DESTROY, WPARAM(0), LPARAM(0))
+        };
+        assert_eq!(res, LRESULT(0));
+        assert_eq!(POPUP_HWND.load(Ordering::Acquire), 0);
+        assert!(!POPUP_OPEN.load(Ordering::Acquire));
+        assert!(ACTIVE_CTX
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_none());
+    }
+
+    #[test]
+    fn prewarm_skips_when_popup_open_or_valid_hwnd_exists() {
+        let _lock = TEST_POPUP_STATE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        // Helper checks: POPUP_OPEN = true skips without checking window validity.
+        let open = AtomicBool::new(true);
+        let hwnd = AtomicIsize::new(0);
+        assert!(should_skip_prewarm(&open, &hwnd, |_| false));
+
+        // POPUP_OPEN = false with valid existing HWND skips.
+        open.store(false, Ordering::Release);
+        hwnd.store(0x2000, Ordering::Release);
+        assert!(should_skip_prewarm(&open, &hwnd, |raw| raw == 0x2000));
+
+        // POPUP_OPEN = false with invalid/stale HWND allows creation.
+        assert!(!should_skip_prewarm(&open, &hwnd, |_| false));
+
+        // Direct call to prewarm_quick_capture_popup with POPUP_OPEN = true is a no-op.
+        POPUP_HWND.store(0, Ordering::Release);
+        POPUP_OPEN.store(true, Ordering::Release);
+        *ACTIVE_CTX.lock().unwrap_or_else(|e| e.into_inner()) = None;
+
+        prewarm_quick_capture_popup(std::env::temp_dir(), None);
+
+        assert_eq!(POPUP_HWND.load(Ordering::Acquire), 0);
+        assert!(POPUP_OPEN.load(Ordering::Acquire));
+        assert!(ACTIVE_CTX
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_none());
+
+        POPUP_OPEN.store(false, Ordering::Release);
+    }
+
+    #[test]
+    fn paint_guard_runs_cleanup_on_missing_or_poisoned_context() {
+        // Missing (None) context: snapshot returns None and PaintGuard still runs EndPaint cleanup.
+        let empty_ctx: Mutex<Option<Box<QuickCaptureContext>>> = Mutex::new(None);
+        let end_paint_called = AtomicBool::new(false);
+        let painted = (|| {
+            let _guard = PaintGuard::new(|| {
+                end_paint_called.store(true, Ordering::Release);
+            });
+            let Some(_state) = snapshot_paint_state(&empty_ctx) else {
+                return false;
+            };
+            true
+        })();
+        assert!(!painted);
+        assert!(
+            end_paint_called.load(Ordering::Acquire),
+            "PaintGuard must run EndPaint cleanup when ACTIVE_CTX is None"
+        );
+
+        // Poisoned context mutex: snapshot returns None and PaintGuard still runs EndPaint cleanup.
+        let poisoned_ctx: Arc<Mutex<Option<Box<QuickCaptureContext>>>> =
+            Arc::new(Mutex::new(Some(dummy_quick_capture_context())));
+        let poisoned_clone = Arc::clone(&poisoned_ctx);
+        let _ = std::thread::spawn(move || {
+            let _g = poisoned_clone.lock().unwrap();
+            panic!("intentional poison for test");
+        })
+        .join();
+        assert!(poisoned_ctx.is_poisoned());
+
+        let end_paint_called_poisoned = AtomicBool::new(false);
+        let painted_poisoned = (|| {
+            let _guard = PaintGuard::new(|| {
+                end_paint_called_poisoned.store(true, Ordering::Release);
+            });
+            let Some(_state) = snapshot_paint_state(&poisoned_ctx) else {
+                return false;
+            };
+            true
+        })();
+        assert!(!painted_poisoned);
+        assert!(
+            end_paint_called_poisoned.load(Ordering::Acquire),
+            "PaintGuard must run EndPaint cleanup when ACTIVE_CTX mutex is poisoned"
+        );
     }
 }
