@@ -281,6 +281,33 @@ fn bring_window_to_foreground(hwnd: HWND) {
     }
 }
 
+const EVAL_JS_RPC_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const EVAL_JS_RPC_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(15);
+
+fn wait_for_frontend_ready(
+    frontend_ready: &AtomicBool,
+    timeout: std::time::Duration,
+    poll_interval: std::time::Duration,
+) -> Result<(), String> {
+    if frontend_ready.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    let deadline = std::time::Instant::now() + timeout;
+    while !frontend_ready.load(Ordering::Acquire) {
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return Err("WebView2 frontend not ready for eval_js_rpc".to_string());
+        }
+        let remaining = deadline.saturating_duration_since(now);
+        std::thread::sleep(poll_interval.min(remaining));
+    }
+    Ok(())
+}
+
+fn should_rearm_idle_detach_on_ensure_attached(window_visible: bool, idle_detach_ms: u32) -> bool {
+    !window_visible && idle_detach_ms > 0
+}
+
 /// Thread-safe handle to push `RpcEvent`s or control the Win32 host window.
 #[derive(Clone)]
 pub struct HostHandle {
@@ -289,7 +316,7 @@ pub struct HostHandle {
     hwnd_raw: isize,
     hotkey_main: Arc<Mutex<String>>,
     hotkey_qc: Arc<Mutex<String>>,
-    nav_ready: Arc<AtomicBool>,
+    frontend_ready: Arc<AtomicBool>,
     tray_resident: Arc<AtomicBool>,
 }
 
@@ -302,7 +329,7 @@ impl HostHandle {
             hwnd_raw: 0,
             hotkey_main: Arc::new(Mutex::new(String::new())),
             hotkey_qc: Arc::new(Mutex::new(String::new())),
-            nav_ready: Arc::new(AtomicBool::new(false)),
+            frontend_ready: Arc::new(AtomicBool::new(false)),
             tray_resident: Arc::new(AtomicBool::new(true)),
         }
     }
@@ -351,13 +378,11 @@ impl HostHandle {
 
     pub fn eval_js_rpc(&self, expr: &str) -> Result<serde_json::Value, String> {
         self.ensure_attached();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !self.nav_ready.load(Ordering::Acquire) {
-            if std::time::Instant::now() >= deadline {
-                return Err("WebView2 navigation not ready for eval_js_rpc".to_string());
-            }
-            std::thread::sleep(std::time::Duration::from_millis(15));
-        }
+        wait_for_frontend_ready(
+            &self.frontend_ready,
+            EVAL_JS_RPC_READY_TIMEOUT,
+            EVAL_JS_RPC_POLL_INTERVAL,
+        )?;
         let params = serde_json::json!({
             "expression": expr,
             "awaitPromise": true,
@@ -1054,7 +1079,7 @@ struct WindowState {
     detach_commit_ms: u32,
     close_handshake: CloseHandshake,
     detach_guard: Option<DetachGuard>,
-    _task_guard: ActiveTaskGuard,
+    task_guard: ActiveTaskGuard,
     rpc_pool: Arc<Mutex<Option<Arc<RpcWorkerPool>>>>,
     resource_pool: Arc<Mutex<Option<Arc<ResourceWorkerPool>>>>,
     pending_resources: Rc<RefCell<HashMap<u64, PendingResource>>>,
@@ -2397,6 +2422,13 @@ extern "system" fn host_wnd_proc(
                 } else if let Some(wv) = state.webview.borrow().as_ref() {
                     resume_webview(wv);
                 }
+                let window_visible = unsafe { IsWindowVisible(hwnd).as_bool() };
+                if should_rearm_idle_detach_on_ensure_attached(window_visible, state.idle_detach_ms)
+                {
+                    unsafe {
+                        let _ = SetTimer(Some(hwnd), TIMER_IDLE_DETACH, state.idle_detach_ms, None);
+                    }
+                }
             }
             write_perf_trace_event("wake_ensure_attached", t0.elapsed().as_secs_f64() * 1000.0);
             LRESULT(0)
@@ -2576,10 +2608,14 @@ extern "system" fn host_wnd_proc(
         WM_APP_DEVTOOLS_CALL => {
             let req = unsafe { Box::from_raw(l_param.0 as *mut DevToolsRequest) };
             let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
-            let wv_opt = if !ptr.is_null() {
-                unsafe { &*ptr }.webview.borrow().clone()
+            let (wv_opt, task_guard_opt) = if !ptr.is_null() {
+                let state = unsafe { &*ptr };
+                (
+                    state.webview.borrow().clone(),
+                    Some(state.task_guard.clone()),
+                )
             } else {
-                None
+                (None, None)
             };
             let Some(wv) = wv_opt else {
                 let _ = req
@@ -2587,13 +2623,16 @@ extern "system" fn host_wnd_proc(
                     .send(Err("webview not initialized".to_string()));
                 return LRESULT(0);
             };
+            let guard_token = task_guard_opt.map(|g| g.acquire());
             let method_w = CoTaskMemPWSTR::from(req.method.as_str());
             let params_w = CoTaskMemPWSTR::from(req.params_json.as_str());
-            let tx_slot = Arc::new(Mutex::new(Some(req.reply_tx)));
+            let tx_slot = Arc::new(Mutex::new(Some((req.reply_tx, guard_token))));
             let tx_cb = Arc::clone(&tx_slot);
             let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
                 move |hr, json_pwstr| {
-                    if let Some(tx) = tx_cb.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    if let Some((tx, _token)) =
+                        tx_cb.lock().unwrap_or_else(|e| e.into_inner()).take()
+                    {
                         if hr.is_err() {
                             let _ = tx.send(Err(format!("CDP error: {hr:?}")));
                         } else {
@@ -2611,7 +2650,8 @@ extern "system" fn host_wnd_proc(
                     &handler,
                 )
             } {
-                if let Some(tx) = tx_slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                if let Some((tx, _token)) = tx_slot.lock().unwrap_or_else(|e| e.into_inner()).take()
+                {
                     let _ = tx.send(Err(format!("CallDevToolsProtocolMethod error: {e}")));
                 }
                 eprintln!("CallDevToolsProtocolMethod error: {e}");
@@ -2851,7 +2891,7 @@ pub fn run_webview_host_with_handle(
         detach_commit_ms,
         close_handshake: CloseHandshake::new(close_commit_ms),
         detach_guard: Some(detach_guard_fn),
-        _task_guard: task_guard,
+        task_guard,
         rpc_pool: Arc::new(Mutex::new(None)),
         resource_pool: Arc::new(Mutex::new(None)),
         pending_resources: Rc::new(RefCell::new(HashMap::new())),
@@ -2984,7 +3024,7 @@ pub fn run_webview_host_with_handle(
             hwnd_raw,
             hotkey_main,
             hotkey_qc,
-            nav_ready: Arc::clone(&nav_ready),
+            frontend_ready: Arc::clone(&frontend_ready),
             tray_resident: Arc::clone(&tray_resident),
         });
     }
@@ -4729,7 +4769,7 @@ mod tests {
             hwnd_raw: 0,
             hotkey_main: Arc::new(Mutex::new("Ctrl+Alt+M".to_string())),
             hotkey_qc: Arc::new(Mutex::new("Ctrl+Shift+Q".to_string())),
-            nav_ready: Arc::new(AtomicBool::new(false)),
+            frontend_ready: Arc::new(AtomicBool::new(false)),
             tray_resident: Arc::clone(&shared_tray),
         };
         assert!(!handle.is_tray_resident());
@@ -4926,6 +4966,88 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wait_for_frontend_ready_returns_immediately_when_already_ready() {
+        let frontend_ready = AtomicBool::new(true);
+        let t0 = std::time::Instant::now();
+        let res = wait_for_frontend_ready(
+            &frontend_ready,
+            std::time::Duration::from_millis(200),
+            std::time::Duration::from_millis(15),
+        );
+        assert!(res.is_ok());
+        assert!(
+            t0.elapsed() < std::time::Duration::from_millis(20),
+            "warm path should not sleep when frontend_ready is already true"
+        );
+    }
+
+    #[test]
+    fn wait_for_frontend_ready_waits_until_signal_arrives() {
+        let frontend_ready = Arc::new(AtomicBool::new(false));
+        let setter_flag = Arc::clone(&frontend_ready);
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            setter_flag.store(true, Ordering::Release);
+        });
+        let res = wait_for_frontend_ready(
+            &frontend_ready,
+            std::time::Duration::from_millis(500),
+            std::time::Duration::from_millis(5),
+        );
+        handle.join().expect("setter thread");
+        assert!(res.is_ok(), "expected frontend_ready to succeed: {res:?}");
+    }
+
+    #[test]
+    fn wait_for_frontend_ready_times_out_when_never_signaled() {
+        let frontend_ready = AtomicBool::new(false);
+        let res = wait_for_frontend_ready(
+            &frontend_ready,
+            std::time::Duration::from_millis(35),
+            std::time::Duration::from_millis(5),
+        );
+        let err = res.expect_err("expected timeout error when frontend_ready stays false");
+        assert!(
+            err.contains("frontend not ready"),
+            "unexpected timeout error message: {err}"
+        );
+    }
+
+    #[test]
+    fn headless_ensure_attached_rearms_idle_detach_only_when_hidden_and_enabled() {
+        assert!(should_rearm_idle_detach_on_ensure_attached(false, 180_000));
+        assert!(should_rearm_idle_detach_on_ensure_attached(false, 1));
+        assert!(!should_rearm_idle_detach_on_ensure_attached(false, 0));
+        assert!(!should_rearm_idle_detach_on_ensure_attached(true, 180_000));
+        assert!(!should_rearm_idle_detach_on_ensure_attached(true, 0));
+    }
+
+    #[test]
+    fn devtools_call_task_guard_defers_detach_until_completion_or_drop() {
+        let guard = ActiveTaskGuard::new();
+        assert!(!guard.is_active());
+
+        let (tx, _rx) = mpsc::channel::<Result<String, String>>();
+        let slot = Arc::new(Mutex::new(Some((tx, Some(guard.acquire())))));
+        assert!(
+            guard.is_active(),
+            "detach guard must be active while CDP call is in flight"
+        );
+
+        let taken = slot.lock().unwrap().take();
+        assert!(taken.is_some());
+        assert!(
+            guard.is_active(),
+            "token stays active until completion block drops it"
+        );
+        drop(taken);
+        assert!(
+            !guard.is_active(),
+            "detach guard must clear once CDP call completes"
+        );
     }
 
     #[test]
