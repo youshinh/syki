@@ -896,15 +896,21 @@ pub fn remove_decision(data_dir: &Path) -> Result<(), String> {
 }
 
 /// Downloads and verifies `syki-decision-v1-IQ3_XXS.gguf` (and `llama-server.exe` if absent).
-pub fn install_decision_async(data_dir: PathBuf, req_id: String, sender: Option<EventSender>) {
+pub fn install_decision_async(
+    data_dir: PathBuf,
+    req_id: String,
+    sender: Option<EventSender>,
+    task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
+) {
     let dir = data_dir.join("decision");
-    model_installer::spawn_install(
+    model_installer::spawn_install_with_guard(
         &INSTALL_STATE,
         "decision:install",
         "Already installing syki-decision",
         req_id,
         sender,
         dir,
+        task_guard,
         move |ctx| {
             let dir = ctx.dir();
             let need_runtime = resolve_runtime_path(Some(&data_dir), None).is_none();

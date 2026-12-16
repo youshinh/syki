@@ -130,7 +130,15 @@ pub fn voice_cache_dir(data_dir: &Path) -> PathBuf {
 
 /// Hints the OS to page-cache the largest local ASR model file asynchronously while the user speaks.
 pub fn prefetch_model_async(data_dir: PathBuf) {
+    prefetch_model_async_with_guard(data_dir, None);
+}
+
+pub fn prefetch_model_async_with_guard(
+    data_dir: PathBuf,
+    task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
+) {
     std::thread::spawn(move || {
+        let _task_guard = task_guard;
         let base = speech_dir(&data_dir);
         let mut best: Option<(u64, PathBuf)> = None;
         for sub in [base.clone(), base.join("models")] {
@@ -963,8 +971,20 @@ pub fn install_speech_part_async(
     voice_config_json: String,
     sender: Option<EventSender>,
 ) {
+    install_speech_part_async_with_guard(data_dir, req_id, which, voice_config_json, sender, None);
+}
+
+pub fn install_speech_part_async_with_guard(
+    data_dir: PathBuf,
+    req_id: String,
+    which: String,
+    voice_config_json: String,
+    sender: Option<EventSender>,
+    task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
+) {
     INSTALL_CANCELLED.store(false, Ordering::Release);
     std::thread::spawn(move || {
+        let _task_guard = task_guard;
         let emit = |state: &str, done: u64, total: u64, msg: &str| {
             if let Some(ref tx) = sender {
                 let mut payload = json!({
@@ -2567,7 +2587,28 @@ pub fn transcribe_audio_async(
     voice_config_json: String,
     sender: Option<EventSender>,
 ) {
+    transcribe_audio_async_with_guard(
+        data_dir,
+        req_id,
+        audio_b64,
+        mime_type,
+        voice_config_json,
+        sender,
+        None,
+    );
+}
+
+pub fn transcribe_audio_async_with_guard(
+    data_dir: PathBuf,
+    req_id: String,
+    audio_b64: String,
+    mime_type: String,
+    voice_config_json: String,
+    sender: Option<EventSender>,
+    task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
+) {
     std::thread::spawn(move || {
+        let _task_guard = task_guard;
         let cfg: Value = serde_json::from_str(&voice_config_json).unwrap_or_else(|_| json!({}));
         let engine = cfg
             .get("engine")
@@ -2681,6 +2722,7 @@ pub fn infer_audio_mime(file_name: &str, mime: &str) -> String {
     .to_string()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn transcribe_dropped_audio_async(
     data_dir: PathBuf,
     req_id: String,
@@ -2689,8 +2731,10 @@ pub fn transcribe_dropped_audio_async(
     mime_type: String,
     voice_config_json: String,
     sender: Option<EventSender>,
+    task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
 ) {
     std::thread::spawn(move || {
+        let _task_guard = task_guard;
         let cfg: Value = serde_json::from_str(&voice_config_json).unwrap_or_else(|_| json!({}));
         let engine = cfg
             .get("engine")
@@ -4491,9 +4535,39 @@ mod tests {
         assert!(!should_cloud_fallback(&on, "文字起こし結果が空でした"));
     }
 
+    fn serve_single_http_json_once(
+        listener: std::net::TcpListener,
+        body: &'static str,
+    ) -> std::thread::JoinHandle<()> {
+        use std::io::{Read, Write};
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept cloud request");
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            while let Ok(n) = stream.read(&mut tmp) {
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                if crate::test_http::complete_http_request_len(&buf).is_some() {
+                    break;
+                }
+            }
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+            let _ = stream.read(&mut tmp);
+        })
+    }
+
     #[test]
     fn transcribe_audio_async_falls_back_to_cloud_when_local_missing_and_enabled() {
-        use std::io::{Read, Write};
         use std::net::TcpListener;
 
         let nanos = SystemTime::now()
@@ -4505,18 +4579,10 @@ mod tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock cloud server");
         let addr = listener.local_addr().unwrap();
-        let server_handle = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("accept cloud request");
-            let mut buf = [0u8; 4096];
-            let _ = stream.read(&mut buf);
-            let body = r#"{"candidates":[{"content":{"parts":[{"text":"fallback transcript"}]}}]}"#;
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = stream.write_all(resp.as_bytes());
-            let _ = stream.flush();
-        });
+        let server_handle = serve_single_http_json_once(
+            listener,
+            r#"{"candidates":[{"content":{"parts":[{"text":"fallback transcript"}]}}]}"#,
+        );
 
         let (tx, rx) = std::sync::mpsc::channel();
         let sender: EventSender = std::sync::Arc::new(move |evt| {
@@ -4689,7 +4755,6 @@ mod tests {
 
     #[test]
     fn transcribe_dropped_audio_async_falls_back_to_cloud_when_enabled() {
-        use std::io::{Read, Write};
         use std::net::TcpListener;
 
         let nanos = SystemTime::now()
@@ -4701,18 +4766,10 @@ mod tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock cloud server");
         let addr = listener.local_addr().unwrap();
-        let server_handle = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("accept dropped cloud request");
-            let mut buf = [0u8; 4096];
-            let _ = stream.read(&mut buf);
-            let body = r#"{"candidates":[{"content":{"parts":[{"text":"dropped fallback"}]}}]}"#;
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = stream.write_all(resp.as_bytes());
-            let _ = stream.flush();
-        });
+        let server_handle = serve_single_http_json_once(
+            listener,
+            r#"{"candidates":[{"content":{"parts":[{"text":"dropped fallback"}]}}]}"#,
+        );
 
         let (tx, rx) = std::sync::mpsc::channel();
         let sender: EventSender = std::sync::Arc::new(move |evt| {
@@ -4739,6 +4796,7 @@ mod tests {
             "audio/wav".to_string(),
             cfg.to_string(),
             Some(sender),
+            None,
         );
 
         let evt = rx

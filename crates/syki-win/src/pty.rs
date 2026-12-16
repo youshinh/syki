@@ -34,7 +34,7 @@ use windows::Win32::System::Pipes::{
 use windows::Win32::System::Threading::{
     CreateEventW, CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
     InitializeProcThreadAttributeList, TerminateProcess, UpdateProcThreadAttribute,
-    WaitForSingleObject, EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST,
+    WaitForSingleObject, EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST,
     PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
@@ -599,10 +599,29 @@ fn read_ctrl_frame(reader: &mut File) -> std::io::Result<Option<(u8, Vec<u8>)>> 
     Ok(Some((tag, payload)))
 }
 
+struct LocalConPtyHandles {
+    hpcon: Option<isize>,
+    process_handle: Option<isize>,
+}
+
+impl Drop for LocalConPtyHandles {
+    fn drop(&mut self) {
+        if let Some(hpcon) = self.hpcon.take() {
+            unsafe {
+                ClosePseudoConsole(HPCON(hpcon));
+            }
+        }
+        if let Some(hproc) = self.process_handle.take() {
+            unsafe {
+                let _ = CloseHandle(HANDLE(hproc as *mut _));
+            }
+        }
+    }
+}
+
 enum PtyBackend {
     Local {
-        hpcon: isize,
-        process_handle: isize,
+        handles: Mutex<LocalConPtyHandles>,
         writer: Mutex<File>,
     },
     ElevatedBridge {
@@ -616,6 +635,58 @@ struct PtySession {
     backend: PtyBackend,
     history: Arc<Mutex<VecDeque<u8>>>,
     closed: Arc<AtomicBool>,
+    task_guard: Mutex<Option<crate::host_lifecycle::TaskGuardToken>>,
+}
+
+impl PtySession {
+    fn close_handles(&self) {
+        if !self.closed.swap(true, Ordering::AcqRel) {
+            match &self.backend {
+                PtyBackend::Local { handles, .. } => {
+                    let mut guard = handles
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if let Some(hproc) = guard.process_handle {
+                        unsafe {
+                            let _ = TerminateProcess(HANDLE(hproc as *mut _), 1);
+                        }
+                    }
+                    if let Some(hpcon) = guard.hpcon.take() {
+                        unsafe {
+                            ClosePseudoConsole(HPCON(hpcon));
+                        }
+                    }
+                }
+                PtyBackend::ElevatedBridge { ctrl_writer } => {
+                    if let Ok(mut w) = ctrl_writer.lock() {
+                        let _ = write_ctrl_frame(&mut *w, CTRL_TAG_CLOSE, &[]);
+                    }
+                }
+            }
+        }
+        drop(
+            self.task_guard
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take(),
+        );
+    }
+}
+
+fn remove_session_if_current(
+    sessions: &Mutex<HashMap<String, Arc<PtySession>>>,
+    id: &str,
+    session: &Arc<PtySession>,
+) {
+    let mut guard = sessions
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if guard
+        .get(id)
+        .is_some_and(|current| Arc::ptr_eq(current, session))
+    {
+        guard.remove(id);
+    }
 }
 
 /// Manages active Windows ConPTY sessions.
@@ -625,9 +696,28 @@ pub struct PtyManager {
     seq: AtomicU64,
 }
 
+impl Drop for PtyManager {
+    fn drop(&mut self) {
+        self.close_all();
+    }
+}
+
 impl PtyManager {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn close_all(&self) {
+        let sessions: Vec<Arc<PtySession>> = {
+            let mut guard = self
+                .sessions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.drain().map(|(_, session)| session).collect()
+        };
+        for session in sessions {
+            session.close_handles();
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -640,6 +730,30 @@ impl PtyManager {
         cols: u16,
         rows: u16,
         sender: Option<EventSender>,
+    ) -> Result<Value, String> {
+        self.start_session_with_size_and_guard(
+            explicit_id,
+            preset,
+            dir,
+            label,
+            cols,
+            rows,
+            sender,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_session_with_size_and_guard(
+        &self,
+        explicit_id: &str,
+        preset: &str,
+        dir: &str,
+        label: &str,
+        cols: u16,
+        rows: u16,
+        sender: Option<EventSender>,
+        task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
     ) -> Result<Value, String> {
         let id = if explicit_id.trim().is_empty() {
             let n = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
@@ -662,6 +776,7 @@ impl PtyManager {
                 cols,
                 rows,
                 sender,
+                task_guard,
             );
         }
 
@@ -679,42 +794,79 @@ impl PtyManager {
             _id: id.clone(),
             _label: lbl.clone(),
             backend: PtyBackend::Local {
-                hpcon: hpcon.0,
-                process_handle: proc_handle.0 as isize,
+                handles: Mutex::new(LocalConPtyHandles {
+                    hpcon: Some(hpcon.0),
+                    process_handle: Some(proc_handle.0 as isize),
+                }),
                 writer: Mutex::new(writer),
             },
             history: Arc::clone(&history),
             closed: Arc::clone(&closed),
+            task_guard: Mutex::new(task_guard),
         });
-        self.sessions
+        let replaced = self
+            .sessions
             .lock()
             .expect("pty sessions mutex")
-            .insert(id.clone(), session);
+            .insert(id.clone(), Arc::clone(&session));
+        if let Some(old_session) = replaced {
+            old_session.close_handles();
+        }
 
         let id_bg = id.clone();
         let sessions_bg = Arc::clone(&self.sessions);
+        let session_bg = Arc::clone(&session);
+        let session_waiter = Arc::clone(&session);
         let proc_raw = proc_handle.0 as isize;
-        let hist_bg = Arc::clone(&history);
-        let closed_bg = Arc::clone(&closed);
 
-        std::thread::spawn(move || {
-            forward_pty_output(reader, id_bg.clone(), hist_bg, sender.clone());
-
+        // Wait on the child process in a dedicated thread so that when the shell
+        // exits naturally, we close HPCON (which flushes and closes ConPTY's
+        // output pipe so `forward_pty_output` receives EOF instead of blocking
+        // indefinitely) and close the process handle once waiting is complete.
+        let waiter = std::thread::spawn(move || {
             let hproc = HANDLE(proc_raw as *mut _);
             let mut exit_code = 0u32;
             unsafe {
-                let _ = WaitForSingleObject(hproc, 1000);
+                let _ = WaitForSingleObject(hproc, INFINITE);
                 let _ = GetExitCodeProcess(hproc, &mut exit_code);
                 if exit_code == STILL_ACTIVE_CODE {
                     exit_code = 0;
                 }
-                let _ = CloseHandle(hproc);
             }
-            closed_bg.store(true, Ordering::Release);
-            sessions_bg
-                .lock()
-                .expect("pty sessions mutex")
-                .remove(&id_bg);
+
+            session_waiter.closed.store(true, Ordering::Release);
+            if let PtyBackend::Local { handles, .. } = &session_waiter.backend {
+                let mut guard = handles
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some(hpcon) = guard.hpcon.take() {
+                    unsafe {
+                        ClosePseudoConsole(HPCON(hpcon));
+                    }
+                }
+                if let Some(hproc_raw) = guard.process_handle.take() {
+                    unsafe {
+                        let _ = CloseHandle(HANDLE(hproc_raw as *mut _));
+                    }
+                }
+            }
+            exit_code
+        });
+
+        std::thread::spawn(move || {
+            forward_pty_output(
+                reader,
+                id_bg.clone(),
+                Arc::clone(&session_bg.history),
+                sender.clone(),
+            );
+
+            // If output hit EOF before the child exited, ensure handles are
+            // closed and the child is terminated so joining `waiter` cannot hang.
+            session_bg.close_handles();
+            let exit_code = waiter.join().unwrap_or(0);
+
+            remove_session_if_current(&sessions_bg, &id_bg, &session_bg);
 
             if let Some(tx) = sender {
                 tx(RpcEvent {
@@ -770,13 +922,17 @@ impl PtyManager {
         let c = cols.max(10);
         let r = rows.max(4);
         match &session.backend {
-            PtyBackend::Local { hpcon, .. } => {
+            PtyBackend::Local { handles, .. } => {
+                let guard = handles.lock().expect("pty handles mutex");
+                let Some(hpcon) = guard.hpcon else {
+                    return Err(format!("pty session is closed: {id}"));
+                };
                 let coord = COORD {
                     X: c as i16,
                     Y: r as i16,
                 };
                 unsafe {
-                    ResizePseudoConsole(HPCON(*hpcon), coord)
+                    ResizePseudoConsole(HPCON(hpcon), coord)
                         .map_err(|e| format!("ResizePseudoConsole failed: {e}"))
                 }
             }
@@ -834,23 +990,7 @@ impl PtyManager {
         let Some(s) = session else {
             return false;
         };
-        if !s.closed.swap(true, Ordering::AcqRel) {
-            match &s.backend {
-                PtyBackend::Local {
-                    hpcon,
-                    process_handle,
-                    ..
-                } => unsafe {
-                    let _ = TerminateProcess(HANDLE(*process_handle as *mut _), 1);
-                    ClosePseudoConsole(HPCON(*hpcon));
-                },
-                PtyBackend::ElevatedBridge { ctrl_writer } => {
-                    if let Ok(mut w) = ctrl_writer.lock() {
-                        let _ = write_ctrl_frame(&mut *w, CTRL_TAG_CLOSE, &[]);
-                    }
-                }
-            }
-        }
+        s.close_handles();
         true
     }
 
@@ -864,6 +1004,7 @@ impl PtyManager {
         cols: u16,
         rows: u16,
         sender: Option<EventSender>,
+        task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
     ) -> Result<Value, String> {
         use windows::Win32::UI::Shell::ShellExecuteW;
         use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
@@ -979,24 +1120,30 @@ impl PtyManager {
             },
             history: Arc::clone(&history),
             closed: Arc::clone(&closed),
+            task_guard: Mutex::new(task_guard),
         });
-        self.sessions
+        let replaced = self
+            .sessions
             .lock()
             .expect("pty sessions mutex")
-            .insert(id.to_string(), session);
+            .insert(id.to_string(), Arc::clone(&session));
+        if let Some(old_session) = replaced {
+            old_session.close_handles();
+        }
 
         let id_bg = id.to_string();
         let sessions_bg = Arc::clone(&self.sessions);
-        let hist_bg = Arc::clone(&history);
-        let closed_bg = Arc::clone(&closed);
+        let session_bg = Arc::clone(&session);
 
         std::thread::spawn(move || {
-            forward_pty_output(reader, id_bg.clone(), hist_bg, sender.clone());
-            closed_bg.store(true, Ordering::Release);
-            sessions_bg
-                .lock()
-                .expect("pty sessions mutex")
-                .remove(&id_bg);
+            forward_pty_output(
+                reader,
+                id_bg.clone(),
+                Arc::clone(&session_bg.history),
+                sender.clone(),
+            );
+            session_bg.closed.store(true, Ordering::Release);
+            remove_session_if_current(&sessions_bg, &id_bg, &session_bg);
             if let Some(tx) = sender {
                 tx(RpcEvent {
                     topic: "pty:exit".to_string(),
@@ -1560,6 +1707,342 @@ mod tests {
         }
         assert!(combined.contains("SYKI_PTY_OK"), "got output: {combined}");
         assert!(mgr.close("test-pty"));
+    }
+
+    fn wait_for_pty_exit(rx: &mpsc::Receiver<RpcEvent>, expected_id: &str, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if let Ok(ev) = rx.recv_timeout(Duration::from_millis(100)) {
+                if ev.topic == "pty:exit" && ev.payload["id"].as_str() == Some(expected_id) {
+                    return;
+                }
+            }
+        }
+        panic!("timed out waiting for pty:exit for session {expected_id}");
+    }
+
+    fn assert_local_handles_cleared(session: &PtySession) {
+        assert!(
+            session.closed.load(Ordering::Acquire),
+            "expected session to be marked closed"
+        );
+        match &session.backend {
+            PtyBackend::Local { handles, .. } => {
+                let guard = handles.lock().expect("pty handles mutex");
+                assert!(
+                    guard.hpcon.is_none(),
+                    "expected hpcon to be cleared after teardown"
+                );
+                assert!(
+                    guard.process_handle.is_none(),
+                    "expected process_handle to be cleared after teardown"
+                );
+            }
+            PtyBackend::ElevatedBridge { .. } => panic!("expected Local backend"),
+        }
+    }
+
+    #[test]
+    fn conpty_natural_exit_clears_handles_and_removes_session() {
+        let mgr = PtyManager::new();
+        let (tx, rx) = mpsc::channel::<RpcEvent>();
+        mgr.start_session_with_size(
+            "exit-pty",
+            "cmd",
+            ".",
+            "Exit Test",
+            80,
+            24,
+            Some(Arc::new(move |ev| {
+                let _ = tx.send(ev);
+            })),
+        )
+        .expect("start ConPTY");
+
+        let session = mgr
+            .sessions
+            .lock()
+            .expect("pty sessions mutex")
+            .get("exit-pty")
+            .cloned()
+            .expect("session present");
+
+        std::thread::sleep(Duration::from_millis(300));
+        if let Err(err) = mgr.write("exit-pty", "exit\r\n") {
+            assert!(
+                session.closed.load(Ordering::Acquire),
+                "write exit failed while session still open: {err}"
+            );
+        }
+
+        wait_for_pty_exit(&rx, "exit-pty", Duration::from_secs(10));
+        assert_local_handles_cleared(&session);
+        assert!(!mgr.close("exit-pty"));
+        assert!(mgr.list_sessions().as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn conpty_concurrent_resize_and_close_is_race_free() {
+        let mgr = Arc::new(PtyManager::new());
+        let (tx, rx) = mpsc::channel::<RpcEvent>();
+        mgr.start_session_with_size(
+            "race-pty",
+            "cmd",
+            ".",
+            "Race Test",
+            80,
+            24,
+            Some(Arc::new(move |ev| {
+                let _ = tx.send(ev);
+            })),
+        )
+        .expect("start ConPTY");
+
+        let session = mgr
+            .sessions
+            .lock()
+            .expect("pty sessions mutex")
+            .get("race-pty")
+            .cloned()
+            .expect("session present");
+
+        let barrier = Arc::new(std::sync::Barrier::new(5));
+        let mut resize_threads = Vec::new();
+        for t in 0..3u16 {
+            let mgr_c = Arc::clone(&mgr);
+            let bar_c = Arc::clone(&barrier);
+            resize_threads.push(std::thread::spawn(move || {
+                bar_c.wait();
+                for i in 0..40u16 {
+                    let _ = mgr_c.resize("race-pty", 80 + ((i + t) % 20), 24 + (i % 8));
+                }
+            }));
+        }
+
+        let mut close_threads = Vec::new();
+        for _ in 0..2 {
+            let mgr_c = Arc::clone(&mgr);
+            let bar_c = Arc::clone(&barrier);
+            close_threads.push(std::thread::spawn(move || {
+                bar_c.wait();
+                mgr_c.close("race-pty")
+            }));
+        }
+
+        for h in resize_threads {
+            h.join().expect("resize thread panicked");
+        }
+        let closed_count: usize = close_threads
+            .into_iter()
+            .map(|h| h.join().expect("close thread panicked"))
+            .filter(|&closed| closed)
+            .count();
+        assert_eq!(closed_count, 1, "exactly one close call should succeed");
+
+        wait_for_pty_exit(&rx, "race-pty", Duration::from_secs(10));
+        assert_local_handles_cleared(&session);
+        assert!(mgr.resize("race-pty", 80, 24).is_err());
+    }
+
+    #[test]
+    fn conpty_explicit_id_reuse_closes_previous_and_preserves_new_session() {
+        let mgr = PtyManager::new();
+        let (tx1, rx1) = mpsc::channel::<RpcEvent>();
+        mgr.start_session_with_size(
+            "reuse-pty",
+            "cmd",
+            ".",
+            "First",
+            80,
+            24,
+            Some(Arc::new(move |ev| {
+                let _ = tx1.send(ev);
+            })),
+        )
+        .expect("start first ConPTY");
+
+        let first = mgr
+            .sessions
+            .lock()
+            .expect("pty sessions mutex")
+            .get("reuse-pty")
+            .cloned()
+            .expect("first session present");
+
+        let (tx2, rx2) = mpsc::channel::<RpcEvent>();
+        mgr.start_session_with_size(
+            "reuse-pty",
+            "cmd",
+            ".",
+            "Second",
+            80,
+            24,
+            Some(Arc::new(move |ev| {
+                let _ = tx2.send(ev);
+            })),
+        )
+        .expect("start second ConPTY");
+
+        let second = mgr
+            .sessions
+            .lock()
+            .expect("pty sessions mutex")
+            .get("reuse-pty")
+            .cloned()
+            .expect("second session present");
+        assert!(!Arc::ptr_eq(&first, &second));
+
+        // First session's reader thread exits and must NOT remove the second session.
+        wait_for_pty_exit(&rx1, "reuse-pty", Duration::from_secs(10));
+        assert_local_handles_cleared(&first);
+
+        let current = mgr
+            .sessions
+            .lock()
+            .expect("pty sessions mutex")
+            .get("reuse-pty")
+            .cloned()
+            .expect("second session must remain registered");
+        assert!(Arc::ptr_eq(&current, &second));
+
+        std::thread::sleep(Duration::from_millis(300));
+        mgr.resize("reuse-pty", 90, 26)
+            .expect("second session should still resize");
+        mgr.write("reuse-pty", "echo SYKI_REUSE_ALIVE\r\n")
+            .expect("second session should still accept writes");
+
+        let deadline = Instant::now() + Duration::from_secs(6);
+        let mut combined = String::new();
+        while Instant::now() < deadline {
+            if let Ok(ev) = rx2.recv_timeout(Duration::from_millis(200)) {
+                if ev.topic == "pty:data" {
+                    if let Some(b64) = ev.payload["b64"].as_str() {
+                        if let Ok(bytes) = STANDARD.decode(b64.as_bytes()) {
+                            combined.push_str(&String::from_utf8_lossy(&bytes));
+                            if combined.contains("SYKI_REUSE_ALIVE") {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            combined.contains("SYKI_REUSE_ALIVE"),
+            "second session output missing marker: {combined}"
+        );
+
+        assert!(mgr.close("reuse-pty"));
+        wait_for_pty_exit(&rx2, "reuse-pty", Duration::from_secs(10));
+        assert_local_handles_cleared(&second);
+    }
+
+    #[test]
+    fn conpty_manager_drop_closes_active_sessions() {
+        let (tx, rx) = mpsc::channel::<RpcEvent>();
+        let session = {
+            let mgr = PtyManager::new();
+            mgr.start_session_with_size(
+                "drop-pty",
+                "cmd",
+                ".",
+                "Drop Test",
+                80,
+                24,
+                Some(Arc::new(move |ev| {
+                    let _ = tx.send(ev);
+                })),
+            )
+            .expect("start ConPTY");
+
+            let session = mgr
+                .sessions
+                .lock()
+                .expect("pty sessions mutex")
+                .get("drop-pty")
+                .cloned()
+                .expect("session present");
+            session
+        };
+
+        wait_for_pty_exit(&rx, "drop-pty", Duration::from_secs(10));
+        assert_local_handles_cleared(&session);
+    }
+
+    fn make_mock_closed_local_session(id: &str) -> Arc<PtySession> {
+        let file = OpenOptions::new()
+            .write(true)
+            .open("NUL")
+            .expect("open NUL mock writer");
+        Arc::new(PtySession {
+            _id: id.to_string(),
+            _label: id.to_string(),
+            backend: PtyBackend::Local {
+                handles: Mutex::new(LocalConPtyHandles {
+                    hpcon: None,
+                    process_handle: None,
+                }),
+                writer: Mutex::new(file),
+            },
+            history: Arc::new(Mutex::new(VecDeque::new())),
+            closed: Arc::new(AtomicBool::new(false)),
+            task_guard: Mutex::new(None),
+        })
+    }
+
+    #[test]
+    fn local_handles_resize_returns_closed_session_error_when_hpcon_missing() {
+        let mgr = PtyManager::new();
+        let session = make_mock_closed_local_session("closed-resize");
+        mgr.sessions
+            .lock()
+            .expect("pty sessions mutex")
+            .insert("closed-resize".to_string(), session);
+
+        let err = mgr
+            .resize("closed-resize", 80, 24)
+            .expect_err("resize must fail when hpcon is None");
+        assert!(
+            err.contains("closed"),
+            "expected closed-session error message, got: {err}"
+        );
+    }
+
+    #[test]
+    fn session_map_remove_if_current_preserves_replaced_session() {
+        let sessions: Mutex<HashMap<String, Arc<PtySession>>> = Mutex::new(HashMap::new());
+        let first = make_mock_closed_local_session("shared");
+        let second = make_mock_closed_local_session("shared");
+        sessions
+            .lock()
+            .unwrap()
+            .insert("shared".to_string(), Arc::clone(&second));
+
+        remove_session_if_current(&sessions, "shared", &first);
+        let kept = sessions
+            .lock()
+            .unwrap()
+            .get("shared")
+            .cloned()
+            .expect("newer session must not be removed by stale Arc");
+        assert!(Arc::ptr_eq(&kept, &second));
+
+        remove_session_if_current(&sessions, "shared", &second);
+        assert!(sessions.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn session_manager_drop_closes_and_drains_all_sessions() {
+        let s1 = make_mock_closed_local_session("s1");
+        let s2 = make_mock_closed_local_session("s2");
+        {
+            let mgr = PtyManager::new();
+            let mut guard = mgr.sessions.lock().unwrap();
+            guard.insert("s1".to_string(), Arc::clone(&s1));
+            guard.insert("s2".to_string(), Arc::clone(&s2));
+        }
+        assert!(s1.closed.load(Ordering::Acquire));
+        assert!(s2.closed.load(Ordering::Acquire));
     }
 
     #[test]
@@ -2282,5 +2765,32 @@ mod tests {
             elapsed < Duration::from_secs(2),
             "16 MiB ring-buffer trimming regressed: took {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn pty_session_holds_task_guard_until_closed() {
+        let mgr = PtyManager::new();
+        let guard = crate::host_lifecycle::ActiveTaskGuard::new();
+        assert!(!guard.is_active());
+
+        let info = mgr
+            .start_session_with_size_and_guard(
+                "pty-guard-test",
+                "cmd",
+                "",
+                "guard-test",
+                80,
+                24,
+                None,
+                Some(guard.acquire()),
+            )
+            .expect("start cmd pty session");
+        assert_eq!(info["id"], "pty-guard-test");
+        assert!(guard.is_active());
+        assert_eq!(guard.active_count(), 1);
+
+        assert!(mgr.close("pty-guard-test"));
+        assert!(!guard.is_active());
+        assert_eq!(guard.active_count(), 0);
     }
 }
