@@ -24373,6 +24373,17 @@ OUTPUT FORMAT:
       window.__earlyKeys = [];
       insertTextWithUndo(earlyChars, editorEl);
     }
+    if (window.backend && typeof window.backend.onEvent === 'function') {
+      window.backend.onEvent('startup:early_input', (payload) => {
+        if (!payload) return;
+        if (payload.newTab) createTab();
+        if (payload.voice && !isVoiceRecordingNow()) {
+          triggerVoiceToggle();
+        } else if (typeof payload.chars === 'string' && payload.chars.length > 0 && editorEl) {
+          insertTextWithUndo(payload.chars, editorEl);
+        }
+      });
+    }
     bootInitializing = false;
     if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function') {
       try { window.chrome.webview.postMessage({ type: '__perf_trace', phase: 'app_ready' }); } catch (_) {}
