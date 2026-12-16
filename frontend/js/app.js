@@ -4692,6 +4692,7 @@
       if (findReplaceBar && !findReplaceBar.classList.contains('hidden')) {
         if (replaceRow) replaceRow.classList.add('hidden');
         if (btnToggleReplace) btnToggleReplace.textContent = '▶';
+        syncReplaceRowExpanded();
         syncFindScopeIndicator();
         if (isPreviewFindActive() && findInput && findInput.value) {
           searchMatches();
@@ -13319,6 +13320,11 @@
     }
   }
 
+  function syncCliFilterPreviewExpanded() {
+    if (!btnCliFilterExpand || !cliFilterPreview) return;
+    btnCliFilterExpand.setAttribute('aria-expanded', cliFilterPreview.classList.contains('hidden') ? 'false' : 'true');
+  }
+
   function toggleCliFilterPreview() {
     if (!cliFilterPreview) return;
     const isHidden = cliFilterPreview.classList.contains('hidden');
@@ -13328,6 +13334,7 @@
     } else {
       cliFilterPreview.classList.add('hidden');
     }
+    syncCliFilterPreviewExpanded();
     const ed = getActiveEditor();
     if (ed) positionCliBar(ed);
   }
@@ -13375,6 +13382,7 @@
       cliFilterPreview.classList.add('hidden');
       cliFilterPreview.textContent = '';
     }
+    syncCliFilterPreviewExpanded();
     if (cliBarFade) cliBarFade.reset();
     if (cliFilterBarA11y) cliFilterBarA11y.rememberOpener();
     cliFilterBar.classList.remove('hidden');
@@ -13533,6 +13541,7 @@
       cliFilterPreview.classList.add('hidden');
       cliFilterPreview.textContent = '';
     }
+    syncCliFilterPreviewExpanded();
     if (cliFilterBarA11y) {
       cliFilterBarA11y.restoreFocus(() => getActiveEditor());
     } else {
@@ -13680,6 +13689,7 @@
       // Auto-show preview if command has multiple lines or is long
       if (cliFilterPreview && (cleanCmd.includes('\n') || cleanCmd.length > 70)) {
         cliFilterPreview.classList.remove('hidden');
+        syncCliFilterPreviewExpanded();
       }
 
       const activeEd = getActiveEditor();
@@ -15858,6 +15868,11 @@ OUTPUT FORMAT:
     }
   }
 
+  function syncReplaceRowExpanded() {
+    if (!btnToggleReplace || !replaceRow) return;
+    btnToggleReplace.setAttribute('aria-expanded', replaceRow.classList.contains('hidden') ? 'false' : 'true');
+  }
+
   async function openFindBar(showReplace = false) {
     const epoch = ++findBarEpoch;
     if (!window.FindReplaceEngine || !window.ScrapQuote) {
@@ -15880,6 +15895,7 @@ OUTPUT FORMAT:
       replaceRow.classList.add('hidden');
       btnToggleReplace.textContent = '▶';
     }
+    syncReplaceRowExpanded();
     syncFindScopeIndicator();
     if (seed && !(wasOpen && findInput.value)) findInput.value = seed;
     searchMatches();
@@ -15935,6 +15951,7 @@ OUTPUT FORMAT:
       await togglePreview();
       replaceRow.classList.remove('hidden');
       btnToggleReplace.textContent = '▼';
+      syncReplaceRowExpanded();
       syncFindScopeIndicator();
       searchMatches();
       replaceInput.focus();
@@ -15942,6 +15959,7 @@ OUTPUT FORMAT:
     }
     const isHidden = replaceRow.classList.toggle('hidden');
     btnToggleReplace.textContent = isHidden ? '▶' : '▼';
+    syncReplaceRowExpanded();
     if (!isHidden) {
       replaceInput.focus();
     }
