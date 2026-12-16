@@ -23508,6 +23508,7 @@ OUTPUT FORMAT:
   function buildSessionDeltaPayload() {
     syncActiveEditorsIntoTabs();
     const buffers = Object.create(null);
+    const bufferRevs = Object.create(null);
     const sentBufferRevs = [];
     const liveBufferIds = new Set();
 
@@ -23518,6 +23519,7 @@ OUTPUT FORMAT:
       const { content, contentRev } = syncTabContentRev(tab);
       if (acknowledgedBufferRevs.get(tab.id) !== contentRev) {
         buffers[tab.id] = typeof content === 'string' ? content : '';
+        bufferRevs[tab.id] = contentRev;
         sentBufferRevs.push([tab.id, contentRev]);
       }
     }
@@ -23534,6 +23536,7 @@ OUTPUT FORMAT:
       deltaJson: JSON.stringify({
         manifest: manifest,
         buffers: buffers,
+        bufferRevs: bufferRevs,
         removeBuffers: removeBuffers
       }),
       sentBufferRevs: sentBufferRevs,
@@ -23615,36 +23618,72 @@ OUTPUT FORMAT:
     scheduleSessionSaveFlush(delay);
   }
 
-  async function savePersistentSession() {
+  let sessionSaveInFlight = null;
+  let sessionSavePending = false;
+  let sessionSavePendingSync = false;
+
+  async function performSessionSavePass(useSync) {
     if (isSecondaryWindow || config.general.restoreSession === false) return;
     cancelPendingSessionSaveTimer();
     writeLocalSessionCache();
 
-    if (window.backend && typeof window.backend.saveSessionDelta === 'function') {
-      const { deltaJson, sentBufferRevs, removeBuffers } = buildSessionDeltaPayload();
-      try {
+    const hasSync = !!(window.backend && typeof window.backend.saveSessionDeltaSync === 'function');
+    const hasAsync = !!(window.backend && typeof window.backend.saveSessionDelta === 'function');
+    if (!hasSync && !hasAsync) return;
+
+    const { deltaJson, sentBufferRevs, removeBuffers } = buildSessionDeltaPayload();
+    try {
+      if (useSync && hasSync) {
+        await window.backend.saveSessionDeltaSync(deltaJson);
+      } else if (hasAsync) {
         await window.backend.saveSessionDelta(deltaJson);
-        commitAcknowledgedDelta(sentBufferRevs, removeBuffers);
-      } catch (e) {
-        console.warn('Failed to save session delta to backend:', e);
+      } else {
+        await window.backend.saveSessionDeltaSync(deltaJson);
       }
+      commitAcknowledgedDelta(sentBufferRevs, removeBuffers);
+    } catch (e) {
+      console.warn('Failed to save session delta to backend:', e);
     }
   }
 
-  function flushSessionSaveSync() {
-    if (isSecondaryWindow || config.general.restoreSession === false) return;
+  function enqueueSessionSave(useSync) {
+    if (isSecondaryWindow || config.general.restoreSession === false) {
+      return Promise.resolve();
+    }
     cancelPendingSessionSaveTimer();
     writeLocalSessionCache();
 
-    if (window.backend && (typeof window.backend.saveSessionDeltaSync === 'function' || typeof window.backend.saveSessionDelta === 'function')) {
-      const { deltaJson, sentBufferRevs, removeBuffers } = buildSessionDeltaPayload();
-      if (typeof window.backend.saveSessionDeltaSync === 'function') {
-        window.backend.saveSessionDeltaSync(deltaJson);
-      } else {
-        window.backend.saveSessionDelta(deltaJson);
-      }
-      commitAcknowledgedDelta(sentBufferRevs, removeBuffers);
+    if (sessionSaveInFlight) {
+      sessionSavePending = true;
+      if (useSync) sessionSavePendingSync = true;
+      return sessionSaveInFlight;
     }
+
+    const runLoop = (async () => {
+      let nextSync = !!useSync;
+      try {
+        while (true) {
+          sessionSavePending = false;
+          sessionSavePendingSync = false;
+          await performSessionSavePass(nextSync);
+          if (!sessionSavePending) break;
+          nextSync = sessionSavePendingSync;
+        }
+      } finally {
+        sessionSaveInFlight = null;
+      }
+    })();
+
+    sessionSaveInFlight = runLoop;
+    return runLoop;
+  }
+
+  function savePersistentSession() {
+    return enqueueSessionSave(false);
+  }
+
+  function flushSessionSaveSync() {
+    return enqueueSessionSave(true);
   }
 
   window.__sykiBeforeQuit = flushSessionSaveSync;

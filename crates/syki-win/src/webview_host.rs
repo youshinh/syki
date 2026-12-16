@@ -66,6 +66,7 @@ const WM_APP_DEVTOOLS_CALL: u32 = WM_APP + 4;
 const WM_APP_ENSURE_ATTACHED: u32 = WM_APP + 5;
 const WM_APP_RESOURCE_DONE: u32 = WM_APP + 6;
 const WM_APP_PRELOAD_READY: u32 = WM_APP + 7;
+const WM_APP_CLOSE_ACK: u32 = WM_APP + 8;
 
 const MAX_EVENTS_PER_PUMP_TICK: usize = 32;
 const MAX_RESOURCES_PER_PUMP_TICK: usize = 32;
@@ -132,6 +133,78 @@ fn reschedule_pump_if_nonempty<F: FnOnce()>(
 
 const TIMER_IDLE_DETACH: usize = 1;
 const TIMER_DETACH_COMMIT: usize = 2;
+const TIMER_CLOSE_COMMIT: usize = 3;
+
+const DEFAULT_CLOSE_COMMIT_MS: u32 = 1500;
+const MAX_CLOSE_COMMIT_MS: u32 = 1500;
+
+/// Outcome of requesting a graceful two-phase window close.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CloseDecision {
+    /// First close request with an attached WebView2: post `host:flushSession`
+    /// with `{"close":true}` and arm `TIMER_CLOSE_COMMIT`.
+    StartFlush,
+    /// A close handshake is already in flight; ignore duplicate requests
+    /// without restarting the fallback timer.
+    AlreadyClosing,
+    /// No WebView2 is attached; destroy the window immediately.
+    DestroyNow,
+}
+
+/// Bounded, idempotent state machine for the two-phase close handshake.
+struct CloseHandshake {
+    closing: AtomicBool,
+    completed: AtomicBool,
+    timeout_ms: u32,
+}
+
+impl CloseHandshake {
+    fn new(timeout_ms: u32) -> Self {
+        Self {
+            closing: AtomicBool::new(false),
+            completed: AtomicBool::new(false),
+            timeout_ms: timeout_ms.clamp(100, MAX_CLOSE_COMMIT_MS),
+        }
+    }
+
+    fn begin(&self, has_webview: bool) -> CloseDecision {
+        if self.closing.swap(true, Ordering::AcqRel) {
+            return CloseDecision::AlreadyClosing;
+        }
+        if !has_webview {
+            self.completed.store(true, Ordering::Release);
+            return CloseDecision::DestroyNow;
+        }
+        CloseDecision::StartFlush
+    }
+
+    /// Marks the handshake complete and returns `true` only for the first
+    /// completion (either frontend ack or fallback timer expiration).
+    fn complete(&self) -> bool {
+        if !self.closing.load(Ordering::Acquire) {
+            return false;
+        }
+        !self.completed.swap(true, Ordering::AcqRel)
+    }
+
+    fn is_closing(&self) -> bool {
+        self.closing.load(Ordering::Acquire)
+    }
+
+    fn timeout_ms(&self) -> u32 {
+        self.timeout_ms
+    }
+}
+
+fn is_close_ack_message(raw_json: &str) -> bool {
+    if !raw_json.contains("__host_close_ack") {
+        return false;
+    }
+    serde_json::from_str::<serde_json::Value>(raw_json)
+        .ok()
+        .and_then(|v| v.get("__host_close_ack").and_then(|flag| flag.as_bool()))
+        .unwrap_or(false)
+}
 
 struct DevToolsRequest {
     method: String,
@@ -936,6 +1009,7 @@ struct WindowState {
     data_dir: PathBuf,
     idle_detach_ms: u32,
     detach_commit_ms: u32,
+    close_handshake: CloseHandshake,
     detach_guard: Option<DetachGuard>,
     _task_guard: ActiveTaskGuard,
     rpc_pool: Arc<Mutex<Option<Arc<RpcWorkerPool>>>>,
@@ -1261,6 +1335,64 @@ fn hide_and_suspend_window(hwnd: HWND, state: Option<&WindowState>) {
         }
     }
     write_perf_trace_event("hide_and_suspend", t0.elapsed().as_secs_f64() * 1000.0);
+}
+
+fn complete_graceful_close(hwnd: HWND, state: Option<&WindowState>) {
+    if let Some(st) = state {
+        if !st.close_handshake.complete() {
+            return;
+        }
+    }
+    unsafe {
+        let _ = KillTimer(Some(hwnd), TIMER_CLOSE_COMMIT);
+        let _ = KillTimer(Some(hwnd), TIMER_IDLE_DETACH);
+        let _ = KillTimer(Some(hwnd), TIMER_DETACH_COMMIT);
+        let _ = DestroyWindow(hwnd);
+    }
+}
+
+fn begin_graceful_close(hwnd: HWND, state: Option<&WindowState>) {
+    let Some(st) = state else {
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+        return;
+    };
+
+    let wv_opt = st.webview.borrow().clone();
+    match st.close_handshake.begin(wv_opt.is_some()) {
+        CloseDecision::AlreadyClosing => {}
+        CloseDecision::DestroyNow => unsafe {
+            let _ = KillTimer(Some(hwnd), TIMER_IDLE_DETACH);
+            let _ = KillTimer(Some(hwnd), TIMER_DETACH_COMMIT);
+            let _ = KillTimer(Some(hwnd), TIMER_CLOSE_COMMIT);
+            let _ = DestroyWindow(hwnd);
+        },
+        CloseDecision::StartFlush => {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_IDLE_DETACH);
+                let _ = KillTimer(Some(hwnd), TIMER_DETACH_COMMIT);
+            }
+            let Some(wv) = wv_opt else {
+                complete_graceful_close(hwnd, Some(st));
+                return;
+            };
+            let flush_w =
+                CoTaskMemPWSTR::from(r#"{"topic":"host:flushSession","payload":{"close":true}}"#);
+            if unsafe { wv.PostWebMessageAsJson(*flush_w.as_ref().as_pcwstr()) }.is_err() {
+                complete_graceful_close(hwnd, Some(st));
+                return;
+            }
+            unsafe {
+                let _ = SetTimer(
+                    Some(hwnd),
+                    TIMER_CLOSE_COMMIT,
+                    st.close_handshake.timeout_ms(),
+                    None,
+                );
+            }
+        }
+    }
 }
 
 fn apply_preload_and_navigate(
@@ -1648,6 +1780,15 @@ fn attach_webview_controller(
                 let mut raw_pwstr = PWSTR::null();
                 if args.WebMessageAsJson(&mut raw_pwstr).is_ok() {
                     let raw_json = CoTaskMemPWSTR::from(raw_pwstr).to_string();
+                    if is_close_ack_message(&raw_json) {
+                        let _ = PostMessageW(
+                            Some(HWND(hwnd_raw_for_msg as *mut _)),
+                            WM_APP_CLOSE_ACK,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                        return Ok(());
+                    }
                     if raw_json.contains("\"__perf_trace\"") {
                         for phase in ["js_exec_start", "init_app_start", "app_ready"] {
                             if raw_json.contains(phase) {
@@ -1970,9 +2111,14 @@ extern "system" fn host_wnd_proc(
             let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
             if !ptr.is_null() {
                 let state = unsafe { &*ptr };
-                if w_param.0 == TIMER_IDLE_DETACH {
+                if w_param.0 == TIMER_CLOSE_COMMIT {
+                    complete_graceful_close(hwnd, Some(state));
+                } else if w_param.0 == TIMER_IDLE_DETACH {
                     unsafe {
                         let _ = KillTimer(Some(hwnd), TIMER_IDLE_DETACH);
+                    }
+                    if state.close_handshake.is_closing() {
+                        return LRESULT(0);
                     }
                     let busy = state.detach_guard.as_ref().map(|g| g()).unwrap_or(false);
                     if busy {
@@ -2002,6 +2148,9 @@ extern "system" fn host_wnd_proc(
                 } else if w_param.0 == TIMER_DETACH_COMMIT {
                     unsafe {
                         let _ = KillTimer(Some(hwnd), TIMER_DETACH_COMMIT);
+                    }
+                    if state.close_handshake.is_closing() {
+                        return LRESULT(0);
                     }
                     let busy = state.detach_guard.as_ref().map(|g| g()).unwrap_or(false);
                     if !busy {
@@ -2062,7 +2211,12 @@ extern "system" fn host_wnd_proc(
                     hide_and_suspend_window(hwnd, state);
                 }
                 WIN_CMD_FORCE_QUIT => {
-                    let _ = unsafe { DestroyWindow(hwnd) };
+                    let state = if !ptr.is_null() {
+                        Some(unsafe { &*ptr })
+                    } else {
+                        None
+                    };
+                    begin_graceful_close(hwnd, state);
                 }
                 WIN_CMD_QUICK_CAPTURE => {
                     if !ptr.is_null() {
@@ -2173,10 +2327,25 @@ extern "system" fn host_wnd_proc(
                         };
                     }
                     Some(TRAY_CMD_EXIT) => {
-                        let _ = unsafe { DestroyWindow(hwnd) };
+                        let ptr =
+                            unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
+                        let state = if !ptr.is_null() {
+                            Some(unsafe { &*ptr })
+                        } else {
+                            None
+                        };
+                        begin_graceful_close(hwnd, state);
                     }
                     _ => {}
                 }
+            }
+            LRESULT(0)
+        }
+        WM_APP_CLOSE_ACK => {
+            let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
+            if !ptr.is_null() {
+                let state = unsafe { &*ptr };
+                complete_graceful_close(hwnd, Some(state));
             }
             LRESULT(0)
         }
@@ -2188,19 +2357,17 @@ extern "system" fn host_wnd_proc(
                 None
             };
             if let Some(state) = state_opt {
-                if let Some(wv) = state.webview.borrow().as_ref() {
-                    let flush_w =
-                        CoTaskMemPWSTR::from(r#"{"topic":"host:flushSession","payload":{}}"#);
-                    let _ = unsafe { wv.PostWebMessageAsJson(*flush_w.as_ref().as_pcwstr()) };
-                }
                 if state.tray_resident.load(Ordering::Acquire) {
+                    if let Some(wv) = state.webview.borrow().as_ref() {
+                        let flush_w =
+                            CoTaskMemPWSTR::from(r#"{"topic":"host:flushSession","payload":{}}"#);
+                        let _ = unsafe { wv.PostWebMessageAsJson(*flush_w.as_ref().as_pcwstr()) };
+                    }
                     hide_and_suspend_window(hwnd, Some(state));
                     return LRESULT(0);
                 }
             }
-            unsafe {
-                let _ = DestroyWindow(hwnd);
-            }
+            begin_graceful_close(hwnd, state_opt);
             LRESULT(0)
         }
         WM_DESTROY => {
@@ -2296,6 +2463,12 @@ pub fn run_webview_host_with_handle(
         .and_then(|v| v.as_u64())
         .map(|ms| ms.clamp(80, 1000) as u32)
         .unwrap_or(200);
+    let close_commit_ms = perf_params
+        .as_ref()
+        .and_then(|v| v.pointer("/webview/closeCommitMs"))
+        .and_then(|v| v.as_u64())
+        .map(|ms| ms.clamp(100, MAX_CLOSE_COMMIT_MS as u64) as u32)
+        .unwrap_or(DEFAULT_CLOSE_COMMIT_MS);
     let data_dir = config
         .user_data_dir
         .parent()
@@ -2343,6 +2516,7 @@ pub fn run_webview_host_with_handle(
         data_dir,
         idle_detach_ms,
         detach_commit_ms,
+        close_handshake: CloseHandshake::new(close_commit_ms),
         detach_guard: Some(detach_guard_fn),
         _task_guard: task_guard,
         rpc_pool: Arc::new(Mutex::new(None)),
@@ -4241,5 +4415,45 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn close_handshake_is_idempotent_bounded_and_handles_detached_webview() {
+        // Attached WebView2 starts flush once; repeated close requests are idempotent.
+        let hs = CloseHandshake::new(DEFAULT_CLOSE_COMMIT_MS);
+        assert!(!hs.is_closing());
+        assert_eq!(hs.timeout_ms(), 1500);
+        assert_eq!(hs.begin(true), CloseDecision::StartFlush);
+        assert!(hs.is_closing());
+        assert_eq!(hs.begin(true), CloseDecision::AlreadyClosing);
+        assert_eq!(hs.begin(false), CloseDecision::AlreadyClosing);
+
+        // First completion (ack or TIMER_CLOSE_COMMIT) succeeds; second is a no-op.
+        assert!(hs.complete());
+        assert!(!hs.complete());
+
+        // Detached WebView2 destroys immediately without waiting for a renderer reply.
+        let detached = CloseHandshake::new(9999);
+        assert_eq!(
+            detached.timeout_ms(),
+            MAX_CLOSE_COMMIT_MS,
+            "close timeout must be clamped to <= 1500 ms"
+        );
+        assert_eq!(detached.begin(false), CloseDecision::DestroyNow);
+        assert!(!detached.complete());
+
+        // Ack before close began must be ignored.
+        let idle = CloseHandshake::new(500);
+        assert!(!idle.complete());
+    }
+
+    #[test]
+    fn close_ack_message_parser_recognizes_valid_ack_only() {
+        assert!(is_close_ack_message(r#"{"__host_close_ack":true}"#));
+        assert!(!is_close_ack_message(r#"{"__host_close_ack":false}"#));
+        assert!(!is_close_ack_message(
+            r#"{"id":"1","method":"saveSessionDeltaSync","params":[]}"#
+        ));
+        assert!(!is_close_ack_message("{not-json"));
     }
 }

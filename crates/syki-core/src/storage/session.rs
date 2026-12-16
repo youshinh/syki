@@ -1,8 +1,9 @@
 //! Editor session persistence (`session.json` + per-tab `session-buffers/`)
 //! backed by atomic writes.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -110,14 +111,24 @@ pub enum SessionSaveDurability {
     FullSync,
 }
 
+#[derive(Default)]
+struct SessionStoreState {
+    /// Highest committed `contentRev` per tab ID for monotonic buffer guards.
+    committed_revs: HashMap<String, u64>,
+}
+
 /// Reads and atomically persists editor tab/pane session JSON and per-tab buffers.
 pub struct SessionStore {
     path: PathBuf,
+    lock: Mutex<SessionStoreState>,
 }
 
 impl SessionStore {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self {
+            path: path.into(),
+            lock: Mutex::new(SessionStoreState::default()),
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -186,6 +197,7 @@ impl SessionStore {
     /// and unreadable/corrupt files are returned verbatim so the frontend's
     /// existing migration and `sessionUnreadable` handling remain intact.
     pub fn load_raw(&self) -> Result<String, StorageError> {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let text = match std::fs::read_to_string(&self.path) {
             Ok(text) => text,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
@@ -213,6 +225,7 @@ impl SessionStore {
     /// or contains malformed JSON. Valid legacy v1 and reassembled v2 payloads
     /// are returned as a JSON string identical to [`Self::load_raw`].
     pub fn load_valid_raw(&self) -> Result<Option<String>, StorageError> {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let text = match std::fs::read_to_string(&self.path) {
             Ok(text) => text,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -278,27 +291,53 @@ impl SessionStore {
             .and_then(Value::as_array)
             .ok_or_else(|| invalid_input("session delta manifest.tabs must be an array"))?;
 
-        // Validate manifest tab IDs and collect the live set of expected buffer filenames.
+        // Validate manifest tab IDs, collect live buffer filenames, and record per-tab contentRev.
         let mut live_buffer_files: HashSet<String> = HashSet::new();
+        let mut manifest_revs: HashMap<&str, u64> = HashMap::new();
+        let mut live_buffer_tab_ids: HashSet<&str> = HashSet::new();
         for tab in manifest_tabs {
             let tab_obj = tab
                 .as_object()
                 .ok_or_else(|| invalid_input("session delta manifest tab must be an object"))?;
+            let tab_id_opt = tab_obj.get("id").and_then(Value::as_str);
+            if let (Some(tab_id), Some(rev)) = (
+                tab_id_opt,
+                tab_obj.get("contentRev").and_then(Value::as_u64),
+            ) {
+                manifest_revs.insert(tab_id, rev);
+            }
             let has_buffer = tab_obj
                 .get("hasBuffer")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             if has_buffer {
-                let tab_id = tab_obj.get("id").and_then(Value::as_str).ok_or_else(|| {
+                let tab_id = tab_id_opt.ok_or_else(|| {
                     invalid_input("manifest tab with hasBuffer must have string id")
                 })?;
                 let file_name = buffer_filename_for_tab_id(tab_id)?;
                 live_buffer_files.insert(file_name);
+                live_buffer_tab_ids.insert(tab_id);
+            }
+        }
+
+        // Parse optional per-tab bufferRevs map (takes precedence over manifest tab contentRev).
+        let mut incoming_buffer_revs: HashMap<&str, u64> = manifest_revs.clone();
+        if let Some(revs_val) = root_obj.get("bufferRevs") {
+            let revs_obj = revs_val
+                .as_object()
+                .ok_or_else(|| invalid_input("session delta bufferRevs must be an object"))?;
+            for (tab_id, rev_val) in revs_obj {
+                let rev = rev_val.as_u64().ok_or_else(|| {
+                    invalid_input(format!(
+                        "bufferRevs entry for tab {tab_id:?} must be a non-negative integer"
+                    ))
+                })?;
+                incoming_buffer_revs.insert(tab_id.as_str(), rev);
             }
         }
 
         // Validate all incoming buffer writes before touching disk.
-        let mut pending_writes: Vec<(PathBuf, &str)> = Vec::new();
+        let mut pending_writes: Vec<(&str, PathBuf, &str)> = Vec::new();
         if let Some(buffers_val) = root_obj.get("buffers") {
             let buffers_obj: &Map<String, Value> = buffers_val
                 .as_object()
@@ -310,12 +349,12 @@ impl SessionStore {
                     ))
                 })?;
                 let buf_path = self.buffer_path_for_tab(tab_id)?;
-                pending_writes.push((buf_path, content));
+                pending_writes.push((tab_id.as_str(), buf_path, content));
             }
         }
 
         // Validate all explicit removals before touching disk.
-        let mut pending_removals: Vec<PathBuf> = Vec::new();
+        let mut pending_removals: Vec<(&str, PathBuf)> = Vec::new();
         if let Some(remove_val) = root_obj.get("removeBuffers") {
             let remove_arr = remove_val
                 .as_array()
@@ -325,22 +364,69 @@ impl SessionStore {
                     .as_str()
                     .ok_or_else(|| invalid_input("removeBuffers entries must be strings"))?;
                 let buf_path = self.buffer_path_for_tab(tab_id)?;
-                pending_removals.push(buf_path);
+                pending_removals.push((tab_id, buf_path));
             }
         }
 
+        let mut state = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let session_missing_before_save = !self.path.exists();
+        if session_missing_before_save {
+            state.committed_revs.clear();
+        }
 
-        // Step 1: Write every changed tab buffer atomically before updating manifest.
-        if !pending_writes.is_empty() {
+        // Filter out stale buffer writes whose incoming contentRev is lower than
+        // the last committed revision for that tab.
+        let mut skipped_stale_buffer = false;
+        let mut fresh_writes: Vec<(&str, PathBuf, &str, Option<u64>)> =
+            Vec::with_capacity(pending_writes.len());
+        for (tab_id, buf_path, content) in pending_writes {
+            let incoming_rev = incoming_buffer_revs.get(tab_id).copied();
+            let committed_rev = state.committed_revs.get(tab_id).copied();
+            if let (Some(inc), Some(cur)) = (incoming_rev, committed_rev) {
+                if inc < cur {
+                    skipped_stale_buffer = true;
+                    continue;
+                }
+            }
+            fresh_writes.push((tab_id, buf_path, content, incoming_rev));
+        }
+
+        let manifest_has_stale_tab = manifest_revs.iter().any(|(tab_id, inc)| {
+            state
+                .committed_revs
+                .get(*tab_id)
+                .map(|cur| *inc < *cur)
+                .unwrap_or(false)
+        });
+
+        // If the entire payload is stale (no fresh buffer writes and no removals),
+        // avoid regressing session.json with an older manifest snapshot.
+        if (skipped_stale_buffer || manifest_has_stale_tab)
+            && fresh_writes.is_empty()
+            && pending_removals.is_empty()
+        {
+            return Ok(());
+        }
+
+        // Step 1: Write every non-stale changed tab buffer atomically before updating manifest.
+        if !fresh_writes.is_empty() {
             std::fs::create_dir_all(self.buffers_dir())?;
             let sync_buffers = durability == SessionSaveDurability::FullSync;
-            for (buf_path, content) in pending_writes {
+            for (tab_id, buf_path, content, incoming_rev) in &fresh_writes {
                 atomic::write_atomic_bytes_in_existing_dir(
-                    &buf_path,
+                    buf_path,
                     content.as_bytes(),
                     sync_buffers,
                 )?;
+                if let Some(rev) = incoming_rev {
+                    let entry = state
+                        .committed_revs
+                        .entry((*tab_id).to_string())
+                        .or_insert(0);
+                    if *rev > *entry {
+                        *entry = *rev;
+                    }
+                }
             }
         }
 
@@ -348,11 +434,34 @@ impl SessionStore {
         let manifest_bytes = serde_json::to_vec(manifest)?;
         atomic::write_atomic_bytes(&self.path, &manifest_bytes)?;
 
+        for tab_id in &live_buffer_tab_ids {
+            if let Some(rev) = manifest_revs.get(tab_id) {
+                let entry = state
+                    .committed_revs
+                    .entry((*tab_id).to_string())
+                    .or_insert(0);
+                if *rev > *entry {
+                    *entry = *rev;
+                }
+            }
+        }
+
         // Step 3: Delete stale buffers and sweep orphans only when removals occurred
         // or session.json was missing before this save (e.g. manual session reset).
         let has_removals = !pending_removals.is_empty();
-        for buf_path in pending_removals {
+        for (tab_id, buf_path) in pending_removals {
+            let is_stale_removal = manifest_revs
+                .get(tab_id)
+                .zip(state.committed_revs.get(tab_id))
+                .map(|(inc, cur)| inc < cur)
+                .unwrap_or(false);
+            if is_stale_removal {
+                continue;
+            }
             let _ = std::fs::remove_file(&buf_path);
+            if !live_buffer_tab_ids.contains(tab_id) {
+                state.committed_revs.remove(tab_id);
+            }
         }
         if has_removals || session_missing_before_save {
             self.sweep_orphaned_buffers(&live_buffer_files);
@@ -780,5 +889,143 @@ mod tests {
         assert_eq!(valid_v2, Some(raw_v2));
         let parsed: Value = serde_json::from_str(&valid_v2.unwrap()).expect("parse v2");
         assert_eq!(parsed["tabs"][0]["content"], "v2 buffer body");
+    }
+
+    #[test]
+    fn stale_content_rev_buffer_write_is_skipped_while_legacy_without_rev_still_works() {
+        let dir = tempdir().expect("tempdir");
+        let store = SessionStore::new(dir.path().join("session.json"));
+
+        // Commit rev 5 first.
+        let newer = json!({
+            "manifest": {
+                "version": 2,
+                "activeTabId": "tab-1",
+                "tabs": [
+                    { "id": "tab-1", "title": "note.md", "path": "", "isDirty": true, "hasBuffer": true, "contentRev": 5 }
+                ]
+            },
+            "buffers": { "tab-1": "rev-5-body" },
+            "bufferRevs": { "tab-1": 5 },
+            "removeBuffers": []
+        });
+        store
+            .save_delta_raw_sync(&newer.to_string())
+            .expect("save rev 5");
+
+        // Stale rev 3 arrives later and must NOT overwrite rev 5 on disk or in session.json.
+        let stale = json!({
+            "manifest": {
+                "version": 2,
+                "activeTabId": "tab-1",
+                "tabs": [
+                    { "id": "tab-1", "title": "note.md", "path": "", "isDirty": true, "hasBuffer": true, "contentRev": 3 }
+                ]
+            },
+            "buffers": { "tab-1": "stale-rev-3-body" },
+            "bufferRevs": { "tab-1": 3 },
+            "removeBuffers": []
+        });
+        store
+            .save_delta_raw(&stale.to_string())
+            .expect("stale save ok");
+
+        let loaded: Value =
+            serde_json::from_str(&store.load_raw().expect("load_raw")).expect("parse");
+        assert_eq!(loaded["tabs"][0]["content"], "rev-5-body");
+        assert_eq!(loaded["tabs"][0]["contentRev"], 5);
+
+        // Backward compatibility: payload omitting contentRev / bufferRevs still succeeds.
+        let no_rev = json!({
+            "manifest": {
+                "version": 2,
+                "activeTabId": "tab-2",
+                "tabs": [
+                    { "id": "tab-2", "title": "legacy-v2.md", "path": "", "isDirty": true, "hasBuffer": true }
+                ]
+            },
+            "buffers": { "tab-2": "no-rev-body" }
+        });
+        store
+            .save_delta_raw(&no_rev.to_string())
+            .expect("save without rev");
+        let loaded2: Value =
+            serde_json::from_str(&store.load_raw().expect("load_raw 2")).expect("parse 2");
+        assert_eq!(loaded2["tabs"][0]["content"], "no-rev-body");
+    }
+
+    #[test]
+    fn concurrent_delta_saves_never_interleave_or_regress_content_rev() {
+        use std::sync::{Arc, Barrier};
+        use std::thread;
+
+        let dir = tempdir().expect("tempdir");
+        let store = Arc::new(SessionStore::new(dir.path().join("session.json")));
+        let threads = 4usize;
+        let barrier = Arc::new(Barrier::new(threads));
+
+        // Pre-commit rev 100 on tab-high, then race 4 threads writing lower and higher revs
+        // across Autosave and FullSync durability modes alongside concurrent loads.
+        let max_rev = 40u64;
+        let mut handles = Vec::new();
+        for tid in 0..threads {
+            let store = Arc::clone(&store);
+            let barrier = Arc::clone(&barrier);
+            handles.push(thread::spawn(move || {
+                barrier.wait();
+                for step in 1..=max_rev {
+                    // Thread 0 writes ascending up to max_rev, others write interleaved/lower revs
+                    // so older payloads race with newer ones.
+                    let rev = if tid == 0 {
+                        step
+                    } else {
+                        ((step + tid as u64 * 7) % max_rev) + 1
+                    };
+                    let durability = if (step + tid as u64).is_multiple_of(2) {
+                        SessionSaveDurability::FullSync
+                    } else {
+                        SessionSaveDurability::Autosave
+                    };
+                    let delta = json!({
+                        "manifest": {
+                            "version": 2,
+                            "activeTabId": "tab-race",
+                            "tabs": [
+                                {
+                                    "id": "tab-race",
+                                    "title": "race.md",
+                                    "path": "",
+                                    "isDirty": true,
+                                    "hasBuffer": true,
+                                    "contentRev": rev
+                                }
+                            ]
+                        },
+                        "buffers": { "tab-race": format!("body-rev-{rev}") },
+                        "bufferRevs": { "tab-race": rev },
+                        "removeBuffers": []
+                    });
+                    store
+                        .save_delta_raw_with_durability(&delta.to_string(), durability)
+                        .expect("concurrent save");
+                    if let Some(raw) = store.load_valid_raw().expect("concurrent load") {
+                        let parsed: Value = serde_json::from_str(&raw).expect("valid json");
+                        assert_eq!(parsed["tabs"][0]["id"], "tab-race");
+                        assert!(parsed["tabs"][0]["content"].is_string());
+                    }
+                }
+            }));
+        }
+
+        for h in handles {
+            h.join().expect("worker thread panicked");
+        }
+
+        // The final persisted content MUST correspond to max_rev and never have been
+        // overwritten by any lower revision.
+        let final_raw = store.load_raw().expect("final load_raw");
+        let parsed: Value = serde_json::from_str(&final_raw).expect("parse final");
+        assert_eq!(parsed["tabs"][0]["content"], format!("body-rev-{max_rev}"));
+        assert_eq!(parsed["tabs"][0]["contentRev"], max_rev);
     }
 }
