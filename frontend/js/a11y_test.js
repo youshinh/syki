@@ -469,7 +469,45 @@ function makeFakeDom(lang) {
     /<div\b[^>]*class="modal-card"[^>]*role="dialog"[^>]*aria-modal="true"[^>]*aria-labelledby="pii-confirm-title"/,
     '#pii-confirm-modal .modal-card should declare role="dialog", aria-modal="true", and aria-labelledby="pii-confirm-title"'
   );
-  console.log('PASS: markup attributes verified for #stat-zoom, #zoom-popover, and #pii-confirm-modal.');
+
+  // Disclosure ARIA on #btn-toggle-replace and #btn-cli-filter-expand
+  const toggleReplaceTag = indexHtml.match(/<button\b[^>]*id="btn-toggle-replace"[^>]*>/);
+  assert.ok(toggleReplaceTag, 'should find #btn-toggle-replace opening tag in frontend/index.html');
+  assert.match(toggleReplaceTag[0], /\baria-expanded="false"/, '#btn-toggle-replace should start with aria-expanded="false"');
+  assert.match(toggleReplaceTag[0], /\baria-controls="replace-row"/, '#btn-toggle-replace should declare aria-controls="replace-row"');
+
+  const cliExpandTag = indexHtml.match(/<button\b[^>]*id="btn-cli-filter-expand"[^>]*>/);
+  assert.ok(cliExpandTag, 'should find #btn-cli-filter-expand opening tag in frontend/index.html');
+  assert.match(cliExpandTag[0], /\baria-expanded="false"/, '#btn-cli-filter-expand should start with aria-expanded="false"');
+  assert.match(cliExpandTag[0], /\baria-controls="cli-filter-preview"/, '#btn-cli-filter-expand should declare aria-controls="cli-filter-preview"');
+
+  // Focusable labeled scrollable previews: #cli-filter-preview and #pii-confirm-preview
+  const cliPreviewTag = indexHtml.match(/<div\b[^>]*id="cli-filter-preview"[^>]*>/);
+  assert.ok(cliPreviewTag, 'should find #cli-filter-preview opening tag in frontend/index.html');
+  assert.match(cliPreviewTag[0], /\btabindex="0"/, '#cli-filter-preview should be keyboard focusable with tabindex="0"');
+  assert.match(cliPreviewTag[0], /\brole="region"/, '#cli-filter-preview should declare role="region"');
+  assert.match(cliPreviewTag[0], /\baria-label="Command preview"/, '#cli-filter-preview should declare aria-label="Command preview"');
+  assert.match(cliPreviewTag[0], /\bdata-i18n-aria-label="cliPreviewLabel"/, '#cli-filter-preview should declare data-i18n-aria-label="cliPreviewLabel"');
+
+  assert.match(
+    piiHtml,
+    /<div\b[^>]*id="pii-confirm-preview-label"[^>]*data-i18n="piiConfirmPreviewLabel"/,
+    'partials/pii-confirm-modal.html should define #pii-confirm-preview-label'
+  );
+  const piiPreviewTag = piiHtml.match(/<pre\b[^>]*id="pii-confirm-preview"[^>]*>/);
+  assert.ok(piiPreviewTag, 'should find #pii-confirm-preview opening tag in partials/pii-confirm-modal.html');
+  assert.match(piiPreviewTag[0], /\btabindex="0"/, '#pii-confirm-preview should be keyboard focusable with tabindex="0"');
+  assert.match(piiPreviewTag[0], /\brole="region"/, '#pii-confirm-preview should declare role="region"');
+  assert.match(piiPreviewTag[0], /\baria-labelledby="pii-confirm-preview-label"/, '#pii-confirm-preview should declare aria-labelledby="pii-confirm-preview-label"');
+
+  const styleCss = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'style.css'), 'utf8');
+  assert.match(
+    styleCss,
+    /\.cli-filter-preview:focus-visible[\s\S]*?#pii-confirm-preview:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--focus-ring\)/,
+    'style.css should define :focus-visible outline styles for .cli-filter-preview and #pii-confirm-preview'
+  );
+
+  console.log('PASS: markup attributes verified for #stat-zoom, #zoom-popover, #pii-confirm-modal, disclosure toggles, and focusable previews.');
 }
 
 // 9. Single dialog role normalization, dynamic modal observation, registerDialog, and bindPopover
@@ -2731,6 +2769,256 @@ console.log('a11y_test: all assertions passed');
       }
 
       console.log('PASS: bindRecoverySurface, #voice-inline-banner announcements, and #voice-recovery-bar focus handoff verified.');
+    }
+
+    // 25. Disclosure aria-expanded behavior for #btn-toggle-replace and #btn-cli-filter-expand
+    {
+      const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+
+      function makeSimpleEl(id, initialClasses = [], initialAttrs = {}) {
+        const classes = new Set(initialClasses);
+        const attrs = new Map(Object.entries(initialAttrs));
+        return {
+          id,
+          value: '',
+          textContent: '',
+          title: '',
+          disabled: false,
+          scrollLeft: 0,
+          selectionStart: 0,
+          selectionEnd: 0,
+          focused: false,
+          selected: false,
+          classList: {
+            contains: (c) => classes.has(c),
+            add: (c) => classes.add(c),
+            remove: (c) => classes.delete(c),
+            toggle: (c, force) => {
+              if (force === undefined) {
+                if (classes.has(c)) { classes.delete(c); return false; }
+                classes.add(c);
+                return true;
+              }
+              if (force) { classes.add(c); return true; }
+              classes.delete(c);
+              return false;
+            }
+          },
+          setAttribute: (k, v) => attrs.set(k, String(v)),
+          getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+          removeAttribute: (k) => attrs.delete(k),
+          focus() { this.focused = true; },
+          select() { this.selected = true; },
+          setSelectionRange() {}
+        };
+      }
+
+      // 25a. Find & Replace bar: openFindBar() and toggleReplaceRow()
+      {
+        const syncFindStart = appSrc.indexOf('  function syncReplaceRowExpanded() {');
+        const syncFindEnd = appSrc.indexOf('  function clearFindCountError() {', syncFindStart);
+        assert.ok(syncFindStart !== -1 && syncFindEnd !== -1, 'should locate syncReplaceRowExpanded and openFindBar in app.js');
+
+        const toggleReplaceStart = appSrc.indexOf('  async function toggleReplaceRow() {');
+        const toggleReplaceEnd = appSrc.indexOf('  // searchMatches() scans', toggleReplaceStart);
+        assert.ok(toggleReplaceStart !== -1 && toggleReplaceEnd !== -1, 'should locate toggleReplaceRow in app.js');
+
+        const findReplaceBar = makeSimpleEl('find-replace-bar', ['hidden']);
+        const replaceRow = makeSimpleEl('replace-row', ['hidden']);
+        const btnToggleReplace = makeSimpleEl('btn-toggle-replace', [], { 'aria-expanded': 'false', 'aria-controls': 'replace-row' });
+        btnToggleReplace.textContent = '▶';
+        const findInput = makeSimpleEl('find-input');
+        const replaceInput = makeSimpleEl('replace-input');
+        const previewPane = makeSimpleEl('preview-pane', ['hidden']);
+
+        let isPreviewModeState = false;
+        let togglePreviewCalls = 0;
+
+        const findSandbox = {
+          window: { FindReplaceEngine: {}, ScrapQuote: {} },
+          findBarEpoch: 0,
+          findReplaceBar,
+          replaceRow,
+          btnToggleReplace,
+          findInput,
+          replaceInput,
+          previewPane,
+          get isPreviewMode() { return isPreviewModeState; },
+          set isPreviewMode(v) { isPreviewModeState = v; },
+          ensureFeature: async () => {},
+          getSearchSeed: () => '',
+          togglePreview: async () => { togglePreviewCalls++; isPreviewModeState = !isPreviewModeState; },
+          syncFindScopeIndicator: () => {},
+          searchMatches: () => {}
+        };
+        vm.runInNewContext(
+          appSrc.slice(syncFindStart, syncFindEnd) + '\n' +
+          appSrc.slice(toggleReplaceStart, toggleReplaceEnd) + '\n' +
+          'this.openFindBar = openFindBar;\nthis.toggleReplaceRow = toggleReplaceRow;\nthis.syncReplaceRowExpanded = syncReplaceRowExpanded;',
+          findSandbox
+        );
+
+        await findSandbox.openFindBar(false);
+        assert.strictEqual(btnToggleReplace.getAttribute('aria-expanded'), 'false', 'openFindBar(false) keeps aria-expanded="false" when replace row is hidden');
+        assert.strictEqual(btnToggleReplace.textContent, '▶');
+
+        await findSandbox.openFindBar(true);
+        assert.strictEqual(replaceRow.classList.contains('hidden'), false, 'openFindBar(true) reveals #replace-row');
+        assert.strictEqual(btnToggleReplace.textContent, '▼');
+        assert.strictEqual(btnToggleReplace.getAttribute('aria-expanded'), 'true', 'openFindBar(true) sets aria-expanded="true"');
+
+        // Edge case: calling openFindBar(false) while #replace-row is already visible must keep aria-expanded="true"
+        await findSandbox.openFindBar(false);
+        assert.strictEqual(replaceRow.classList.contains('hidden'), false, 'openFindBar(false) leaves already-visible #replace-row open');
+        assert.strictEqual(btnToggleReplace.getAttribute('aria-expanded'), 'true', 'openFindBar(false) keeps aria-expanded aligned with visible #replace-row');
+
+        // toggleReplaceRow() hides then shows
+        await findSandbox.toggleReplaceRow();
+        assert.strictEqual(replaceRow.classList.contains('hidden'), true);
+        assert.strictEqual(btnToggleReplace.textContent, '▶');
+        assert.strictEqual(btnToggleReplace.getAttribute('aria-expanded'), 'false', 'toggleReplaceRow() sets aria-expanded="false" when hiding');
+
+        await findSandbox.toggleReplaceRow();
+        assert.strictEqual(replaceRow.classList.contains('hidden'), false);
+        assert.strictEqual(btnToggleReplace.textContent, '▼');
+        assert.strictEqual(btnToggleReplace.getAttribute('aria-expanded'), 'true', 'toggleReplaceRow() sets aria-expanded="true" when showing');
+
+        // Preview mode: openFindBar(false) hides replace row and resets aria-expanded="false"
+        isPreviewModeState = true;
+        await findSandbox.openFindBar(false);
+        assert.strictEqual(replaceRow.classList.contains('hidden'), true, 'openFindBar(false) in preview mode hides #replace-row');
+        assert.strictEqual(btnToggleReplace.textContent, '▶');
+        assert.strictEqual(btnToggleReplace.getAttribute('aria-expanded'), 'false', 'openFindBar(false) in preview mode sets aria-expanded="false"');
+
+        // Preview mode: toggleReplaceRow() exits preview, shows replace row, and sets aria-expanded="true"
+        await findSandbox.toggleReplaceRow();
+        assert.strictEqual(togglePreviewCalls, 1, 'toggleReplaceRow() exits preview mode when opening replace');
+        assert.strictEqual(replaceRow.classList.contains('hidden'), false);
+        assert.strictEqual(btnToggleReplace.textContent, '▼');
+        assert.strictEqual(btnToggleReplace.getAttribute('aria-expanded'), 'true', 'toggleReplaceRow() from preview mode sets aria-expanded="true"');
+      }
+
+      // 25b. CLI Command Bar: toggleCliFilterPreview(), openCommandBar(), closeCliFilterBar(), and AI auto-expand
+      {
+        const cliSyncStart = appSrc.indexOf('  function syncCliFilterPreviewExpanded() {');
+        const cliSyncEnd = appSrc.indexOf('  function positionCliBar(editor) {', cliSyncStart);
+        assert.ok(cliSyncStart !== -1 && cliSyncEnd !== -1, 'should locate syncCliFilterPreviewExpanded and toggleCliFilterPreview in app.js');
+
+        const openCmdStart = appSrc.indexOf('  function openCommandBar(mode) {');
+        const openCmdEnd = appSrc.indexOf('  let activeCliReqId = null;', openCmdStart);
+        assert.ok(openCmdStart !== -1 && openCmdEnd !== -1, 'should locate openCommandBar in app.js');
+
+        const closeCliStart = appSrc.indexOf('  function closeCliFilterBar() {');
+        const closeCliEnd = appSrc.indexOf('  // An API key belongs to the provider', closeCliStart);
+        assert.ok(closeCliStart !== -1 && closeCliEnd !== -1, 'should locate closeCliFilterBar in app.js');
+
+        const genAiStart = appSrc.indexOf('  async function generateAiCliCommand() {');
+        const genAiEnd = appSrc.indexOf('  async function executeCliFilter(', genAiStart);
+        assert.ok(genAiStart !== -1 && genAiEnd !== -1, 'should locate generateAiCliCommand in app.js');
+
+        const cliFilterBar = makeSimpleEl('cli-filter-bar', ['hidden']);
+        const cliFilterPreview = makeSimpleEl('cli-filter-preview', ['hidden']);
+        const btnCliFilterExpand = makeSimpleEl('btn-cli-filter-expand', [], { 'aria-expanded': 'false', 'aria-controls': 'cli-filter-preview' });
+        const cliFilterInput = makeSimpleEl('cli-filter-input');
+        const findReplaceBar = makeSimpleEl('find-replace-bar', ['hidden']);
+        const editor = makeSimpleEl('editor');
+
+        const aiCliCallbacks = new Map();
+        const fakeWin = {
+          __aiCliGenCallbacks: aiCliCallbacks,
+          backend: {
+            generateCliCommandAsync: (reqId) => {
+              const cb = aiCliCallbacks.get(reqId);
+              if (cb) {
+                cb('awk "{print $1}" | sort | uniq -c | sort -rn | head -n 20 | sed "s/^ *//" | tr "a-z" "A-Z"', '', { isSafe: true });
+              }
+            }
+          }
+        };
+
+        const cliSandbox = {
+          window: fakeWin,
+          config: { text: { baseUrl: 'http://localhost:11434', model: 'qwen2.5:latest', apiKey: '' }, cli: {} },
+          cliFilterBar,
+          cliFilterPreview,
+          btnCliFilterExpand,
+          cliFilterInput,
+          findReplaceBar,
+          cliBadgeVerdict: '',
+          isAiCliMode: false,
+          isCliFilterRunning: false,
+          isAiCliGenerating: false,
+          activeAiCliGenReqId: null,
+          cliBarFade: { reset: () => {}, cancel: () => {} },
+          cliFilterBarA11y: { rememberOpener: () => {}, restoreFocus: () => {} },
+          barVoice: { refresh: () => {}, cancel: () => {} },
+          clearGhostText: () => {},
+          getActiveEditor: () => editor,
+          getActiveTab: () => ({ path: 'notes/demo.md' }),
+          readCommandBarMode: () => 'cli',
+          setCliMode: (wantAi) => { cliSandbox.isAiCliMode = !!wantAi; },
+          refreshCommandPresets: () => {},
+          isAskBarOpen: () => false,
+          askBarHoldsText: () => false,
+          closeInlinePromptBar: () => {},
+          closeFindBar: () => {},
+          positionCliBar: () => {},
+          updateCliFilterPreview: (overrideText) => {
+            cliFilterPreview.textContent = overrideText !== undefined ? overrideText : cliFilterInput.value;
+          },
+          updateCliFilterBarModeUI: () => {},
+          cancelActiveCliFilter: () => {},
+          resetCliFilterUI: () => { cliSandbox.isAiCliGenerating = false; },
+          genReqId: () => 'aicli_test_1',
+          borrowedApiKey: () => '',
+          preparePromptWithPiiMaskAsync: async (p) => ({ prompt: p, mappings: [], cancelled: false }),
+          showMessage: () => {},
+          t: (k) => k,
+          goErr: (e) => String(e || '')
+        };
+
+        vm.runInNewContext(
+          appSrc.slice(cliSyncStart, cliSyncEnd) + '\n' +
+          appSrc.slice(openCmdStart, openCmdEnd) + '\n' +
+          appSrc.slice(closeCliStart, closeCliEnd) + '\n' +
+          appSrc.slice(genAiStart, genAiEnd) + '\n' +
+          'this.toggleCliFilterPreview = toggleCliFilterPreview;\n' +
+          'this.openCommandBar = openCommandBar;\n' +
+          'this.closeCliFilterBar = closeCliFilterBar;\n' +
+          'this.generateAiCliCommand = generateAiCliCommand;',
+          cliSandbox
+        );
+
+        // openCommandBar() resets preview hidden & aria-expanded="false"
+        cliFilterPreview.classList.remove('hidden');
+        btnCliFilterExpand.setAttribute('aria-expanded', 'true');
+        cliSandbox.openCommandBar('cli');
+        assert.strictEqual(cliFilterPreview.classList.contains('hidden'), true, 'openCommandBar() hides #cli-filter-preview');
+        assert.strictEqual(btnCliFilterExpand.getAttribute('aria-expanded'), 'false', 'openCommandBar() sets aria-expanded="false"');
+
+        // toggleCliFilterPreview() expands and collapses
+        cliFilterInput.value = 'sort -u';
+        cliSandbox.toggleCliFilterPreview();
+        assert.strictEqual(cliFilterPreview.classList.contains('hidden'), false, 'toggleCliFilterPreview() expands #cli-filter-preview');
+        assert.strictEqual(btnCliFilterExpand.getAttribute('aria-expanded'), 'true', 'toggleCliFilterPreview() sets aria-expanded="true" on expand');
+
+        cliSandbox.toggleCliFilterPreview();
+        assert.strictEqual(cliFilterPreview.classList.contains('hidden'), true, 'toggleCliFilterPreview() collapses #cli-filter-preview');
+        assert.strictEqual(btnCliFilterExpand.getAttribute('aria-expanded'), 'false', 'toggleCliFilterPreview() sets aria-expanded="false" on collapse');
+
+        // AI command auto-expand for long command sets aria-expanded="true"
+        cliFilterInput.value = 'count unique words';
+        await cliSandbox.generateAiCliCommand();
+        assert.strictEqual(cliFilterPreview.classList.contains('hidden'), false, 'AI long command auto-expands #cli-filter-preview');
+        assert.strictEqual(btnCliFilterExpand.getAttribute('aria-expanded'), 'true', 'AI auto-expand sets aria-expanded="true"');
+
+        // closeCliFilterBar() collapses preview and resets aria-expanded="false"
+        cliSandbox.closeCliFilterBar();
+        assert.strictEqual(cliFilterPreview.classList.contains('hidden'), true, 'closeCliFilterBar() hides #cli-filter-preview');
+        assert.strictEqual(btnCliFilterExpand.getAttribute('aria-expanded'), 'false', 'closeCliFilterBar() sets aria-expanded="false"');
+      }
+
+      console.log('PASS: disclosure aria-expanded behavior verified for #btn-toggle-replace and #btn-cli-filter-expand.');
     }
     console.log('a11y_test: all assertions passed');
   })().catch((err) => {

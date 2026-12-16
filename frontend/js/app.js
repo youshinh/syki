@@ -4692,6 +4692,7 @@
       if (findReplaceBar && !findReplaceBar.classList.contains('hidden')) {
         if (replaceRow) replaceRow.classList.add('hidden');
         if (btnToggleReplace) btnToggleReplace.textContent = '▶';
+        syncReplaceRowExpanded();
         syncFindScopeIndicator();
         if (isPreviewFindActive() && findInput && findInput.value) {
           searchMatches();
@@ -7403,8 +7404,37 @@
 
   async function preparePromptWithPiiMaskAsync(promptPayload, llmCfg, opts) {
     const raw = String(promptPayload == null ? '' : promptPayload);
-    if (!raw || !window.PiiMasker || !isCloudEndpoint(llmCfg)) {
+    if (!raw || !isCloudEndpoint(llmCfg)) {
       return { prompt: raw, mappings: null, cancelled: false, piiSummary: null };
+    }
+    if (!window.PiiMasker) {
+      let loadErr = null;
+      if (typeof loadScript === 'function') {
+        try {
+          await loadScript('js/pii_masker.js?v=1.0.0');
+        } catch (err) {
+          loadErr = err;
+        }
+      }
+      if (loadErr || !window.PiiMasker) {
+        const suppressToast = Boolean(opts && opts.suppressFailClosedToast);
+        const failErr = {
+          code: 'PII_INFERENCE_FAILED',
+          message: loadErr ? 'Failed to load PII masker module' : 'PII masker module unavailable'
+        };
+        const notice = showPiiFailClosedNotice(failErr, { suppressToast });
+        return {
+          prompt: raw,
+          mappings: null,
+          cancelled: true,
+          failClosed: true,
+          alreadyNotified: !suppressToast,
+          error: notice.reason,
+          errorCode: notice.code,
+          detail: notice.detail,
+          noticeMsg: notice.noticeMsg
+        };
+      }
     }
     const { settings, enabledCategories } = getActivePiiMaskConfig();
     if (settings && settings.enabled === false) {
@@ -13290,6 +13320,11 @@
     }
   }
 
+  function syncCliFilterPreviewExpanded() {
+    if (!btnCliFilterExpand || !cliFilterPreview) return;
+    btnCliFilterExpand.setAttribute('aria-expanded', cliFilterPreview.classList.contains('hidden') ? 'false' : 'true');
+  }
+
   function toggleCliFilterPreview() {
     if (!cliFilterPreview) return;
     const isHidden = cliFilterPreview.classList.contains('hidden');
@@ -13299,6 +13334,7 @@
     } else {
       cliFilterPreview.classList.add('hidden');
     }
+    syncCliFilterPreviewExpanded();
     const ed = getActiveEditor();
     if (ed) positionCliBar(ed);
   }
@@ -13346,6 +13382,7 @@
       cliFilterPreview.classList.add('hidden');
       cliFilterPreview.textContent = '';
     }
+    syncCliFilterPreviewExpanded();
     if (cliBarFade) cliBarFade.reset();
     if (cliFilterBarA11y) cliFilterBarA11y.rememberOpener();
     cliFilterBar.classList.remove('hidden');
@@ -13504,6 +13541,7 @@
       cliFilterPreview.classList.add('hidden');
       cliFilterPreview.textContent = '';
     }
+    syncCliFilterPreviewExpanded();
     if (cliFilterBarA11y) {
       cliFilterBarA11y.restoreFocus(() => getActiveEditor());
     } else {
@@ -13651,6 +13689,7 @@
       // Auto-show preview if command has multiple lines or is long
       if (cliFilterPreview && (cleanCmd.includes('\n') || cleanCmd.length > 70)) {
         cliFilterPreview.classList.remove('hidden');
+        syncCliFilterPreviewExpanded();
       }
 
       const activeEd = getActiveEditor();
@@ -15829,6 +15868,11 @@ OUTPUT FORMAT:
     }
   }
 
+  function syncReplaceRowExpanded() {
+    if (!btnToggleReplace || !replaceRow) return;
+    btnToggleReplace.setAttribute('aria-expanded', replaceRow.classList.contains('hidden') ? 'false' : 'true');
+  }
+
   async function openFindBar(showReplace = false) {
     const epoch = ++findBarEpoch;
     if (!window.FindReplaceEngine || !window.ScrapQuote) {
@@ -15851,6 +15895,7 @@ OUTPUT FORMAT:
       replaceRow.classList.add('hidden');
       btnToggleReplace.textContent = '▶';
     }
+    syncReplaceRowExpanded();
     syncFindScopeIndicator();
     if (seed && !(wasOpen && findInput.value)) findInput.value = seed;
     searchMatches();
@@ -15906,6 +15951,7 @@ OUTPUT FORMAT:
       await togglePreview();
       replaceRow.classList.remove('hidden');
       btnToggleReplace.textContent = '▼';
+      syncReplaceRowExpanded();
       syncFindScopeIndicator();
       searchMatches();
       replaceInput.focus();
@@ -15913,6 +15959,7 @@ OUTPUT FORMAT:
     }
     const isHidden = replaceRow.classList.toggle('hidden');
     btnToggleReplace.textContent = isHidden ? '▶' : '▼';
+    syncReplaceRowExpanded();
     if (!isHidden) {
       replaceInput.focus();
     }
@@ -26064,16 +26111,26 @@ OUTPUT FORMAT:
     }
 
     let effectiveInput = String(input || '');
+    let effectivePrompt = String(prompt || '');
     if (isCloudEndpoint(effectiveCfg)) {
       try {
-        const piiRes = await preparePromptWithPiiMaskAsync(effectiveInput, effectiveCfg, {
+        const piiInputRes = await preparePromptWithPiiMaskAsync(effectiveInput, effectiveCfg, {
           suppressFailClosedToast: true,
           nonInteractive: true
         });
-        if (!piiRes || piiRes.cancelled || piiRes.failClosed) {
+        if (!piiInputRes || piiInputRes.cancelled || piiInputRes.failClosed) {
           return { choiceId: String(fallback || ''), reason: 'pii_blocked', by: 'fallback', ok: false };
         }
-        effectiveInput = String(piiRes.prompt == null ? '' : piiRes.prompt);
+        effectiveInput = String(piiInputRes.prompt == null ? '' : piiInputRes.prompt);
+
+        const piiPromptRes = await preparePromptWithPiiMaskAsync(effectivePrompt, effectiveCfg, {
+          suppressFailClosedToast: true,
+          nonInteractive: true
+        });
+        if (!piiPromptRes || piiPromptRes.cancelled || piiPromptRes.failClosed) {
+          return { choiceId: String(fallback || ''), reason: 'pii_blocked', by: 'fallback', ok: false };
+        }
+        effectivePrompt = String(piiPromptRes.prompt == null ? '' : piiPromptRes.prompt);
       } catch (_) {
         return { choiceId: String(fallback || ''), reason: 'pii_blocked', by: 'fallback', ok: false };
       }
@@ -26107,7 +26164,7 @@ OUTPUT FORMAT:
           effectiveInput,
           Array.isArray(choices) ? choices : [],
           String(fallback || ''),
-          String(prompt || ''),
+          effectivePrompt,
           ms
         )).catch(failDecision);
       } catch (err) {
