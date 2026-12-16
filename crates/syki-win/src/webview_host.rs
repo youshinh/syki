@@ -2405,7 +2405,10 @@ pub fn run_webview_host_with_handle(
         });
         prx
     };
-    write_perf_trace_event("environment_create_started", startup_t0.elapsed().as_secs_f64() * 1000.0);
+    write_perf_trace_event(
+        "environment_create_started",
+        startup_t0.elapsed().as_secs_f64() * 1000.0,
+    );
     let environment = {
         let (tx, rx) = mpsc::channel();
         let user_data_for_env = user_data_str;
