@@ -1895,6 +1895,7 @@ extern "system" fn host_wnd_proc(
         WM_APP_ACTIVATE => {
             let t0 = std::time::Instant::now();
             let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
+            let mut reattached_now = false;
             if !ptr.is_null() {
                 let state = unsafe { &*ptr };
                 unsafe {
@@ -1902,10 +1903,11 @@ extern "system" fn host_wnd_proc(
                     let _ = KillTimer(Some(hwnd), TIMER_DETACH_COMMIT);
                 }
                 state.canvas.borrow_mut().wake();
-                if state.webview.borrow().is_none() {
+                reattached_now = if state.webview.borrow().is_none() {
                     if let Some(env) = state.environment.borrow().as_ref() {
                         let _ = attach_webview_controller(hwnd, env, state, true, None);
                     }
+                    true
                 } else {
                     state.preload.upgrade_visible();
                     if let Some(wv) = state.webview.borrow().as_ref() {
@@ -1917,13 +1919,17 @@ extern "system" fn host_wnd_proc(
                     if let Some(ctrl) = state.controller.borrow().as_ref() {
                         let _ = unsafe { ctrl.SetIsVisible(true) };
                     }
-                }
+                    false
+                };
             }
             bring_window_to_foreground(hwnd);
             if !ptr.is_null() {
                 let state = unsafe { &*ptr };
-                if let Some(ctrl) = state.controller.borrow().as_ref() {
-                    let _ = unsafe { ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
+                if !reattached_now {
+                    if let Some(ctrl) = state.controller.borrow().as_ref() {
+                        let _ =
+                            unsafe { ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
+                    }
                 }
                 if state.frontend_ready.load(Ordering::Acquire) {
                     if let Some(wv) = state.webview.borrow().as_ref() {
