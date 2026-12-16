@@ -512,6 +512,7 @@ struct ActiveRecording {
     mic_rate: Arc<Mutex<u32>>,
     mic_channels: Arc<Mutex<u16>>,
     joins: Vec<std::thread::JoinHandle<()>>,
+    _task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
 }
 
 impl ActiveRecording {
@@ -624,8 +625,16 @@ impl MeetingRecorder {
     }
 
     pub fn start(&self) -> Result<MeetingStartInfo, String> {
-        self.start_with_spawner(
+        self.start_with_guard(None)
+    }
+
+    pub fn start_with_guard(
+        &self,
+        task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
+    ) -> Result<MeetingStartInfo, String> {
+        self.start_with_spawner_timeout_and_guard(
             STREAM_INIT_TIMEOUT,
+            task_guard,
             |is_loopback, stop, samples, rate, channels, ready_tx| {
                 std::thread::spawn(move || {
                     capture_wasapi_stream(
@@ -641,9 +650,48 @@ impl MeetingRecorder {
         )
     }
 
+    #[cfg(test)]
     fn start_with_spawner<F>(
         &self,
         timeout: Duration,
+        spawn_stream: F,
+    ) -> Result<MeetingStartInfo, String>
+    where
+        F: FnMut(
+            bool,
+            Arc<AtomicBool>,
+            Arc<Mutex<Vec<f32>>>,
+            Arc<Mutex<u32>>,
+            Arc<Mutex<u16>>,
+            mpsc::SyncSender<Result<(), String>>,
+        ) -> std::thread::JoinHandle<()>,
+    {
+        self.start_with_spawner_timeout_and_guard(timeout, None, spawn_stream)
+    }
+
+    #[cfg(test)]
+    fn start_with_spawner_and_guard<F>(
+        &self,
+        task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
+        spawn_stream: F,
+    ) -> Result<MeetingStartInfo, String>
+    where
+        F: FnMut(
+            bool,
+            Arc<AtomicBool>,
+            Arc<Mutex<Vec<f32>>>,
+            Arc<Mutex<u32>>,
+            Arc<Mutex<u16>>,
+            mpsc::SyncSender<Result<(), String>>,
+        ) -> std::thread::JoinHandle<()>,
+    {
+        self.start_with_spawner_timeout_and_guard(STREAM_INIT_TIMEOUT, task_guard, spawn_stream)
+    }
+
+    fn start_with_spawner_timeout_and_guard<F>(
+        &self,
+        timeout: Duration,
+        task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
         mut spawn_stream: F,
     ) -> Result<MeetingStartInfo, String>
     where
@@ -779,6 +827,7 @@ impl MeetingRecorder {
                 mic_rate,
                 mic_channels,
                 joins,
+                _task_guard: task_guard,
             });
         }
         reset_guard.armed = false;
@@ -821,6 +870,17 @@ impl MeetingRecorder {
         voice_config_json: String,
         sender: Option<EventSender>,
     ) {
+        self.stop_async_with_guard(data_dir, req_id, voice_config_json, sender, None);
+    }
+
+    pub fn stop_async_with_guard(
+        &self,
+        data_dir: PathBuf,
+        req_id: String,
+        voice_config_json: String,
+        sender: Option<EventSender>,
+        task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
+    ) {
         let rec = {
             let mut guard = self.active.lock().expect("recorder mutex");
             match &*guard {
@@ -834,6 +894,7 @@ impl MeetingRecorder {
             }
         };
         std::thread::spawn(move || {
+            let _task_guard = task_guard;
             let Some(r) = rec else {
                 emit_voice_result(sender, &req_id, "", "no active meeting recording", "");
                 return;
@@ -862,6 +923,17 @@ impl MeetingRecorder {
         voice_config_json: String,
         sender: Option<EventSender>,
     ) {
+        self.split_async_with_guard(data_dir, req_id, voice_config_json, sender, None);
+    }
+
+    pub fn split_async_with_guard(
+        &self,
+        data_dir: PathBuf,
+        req_id: String,
+        voice_config_json: String,
+        sender: Option<EventSender>,
+        task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
+    ) {
         let snapshot = {
             let guard = self.active.lock().expect("recorder mutex");
             match &*guard {
@@ -877,6 +949,7 @@ impl MeetingRecorder {
             }
         };
         std::thread::spawn(move || {
+            let _task_guard = task_guard;
             let Some(snapshot) = snapshot else {
                 emit_voice_result(sender, &req_id, "", "no active meeting recording", "");
                 return;
@@ -1028,6 +1101,7 @@ mod tests {
             mic_rate: Arc::new(Mutex::new(48_000)),
             mic_channels: Arc::new(Mutex::new(1)),
             joins: Vec::new(),
+            _task_guard: None,
         };
 
         let snapshot = recording.stop_and_take_snapshot();
@@ -1080,6 +1154,7 @@ mod tests {
             mic_rate: Arc::new(Mutex::new(48_000)),
             mic_channels: Arc::new(Mutex::new(1)),
             joins: vec![worker],
+            _task_guard: None,
         });
 
         let temp_dir =
@@ -1210,6 +1285,86 @@ mod tests {
         assert!(!recorder.is_recording());
         assert!(err.contains("no render device"), "err={err}");
         assert!(err.contains("no capture device"), "err={err}");
+    }
+
+    #[test]
+    fn meeting_recorder_holds_task_guard_while_active_and_releases_on_abort_or_stop() {
+        let guard = crate::host_lifecycle::ActiveTaskGuard::new();
+        let recorder = MeetingRecorder::new();
+
+        // Failed start must drop token immediately without leaking active_count.
+        let fail_res = recorder.start_with_spawner_and_guard(
+            Some(guard.acquire()),
+            |_is_lb, _stop, _samples, _rate, _ch, ready_tx| {
+                std::thread::spawn(move || {
+                    let _ = ready_tx.send(Err("no audio device".to_string()));
+                })
+            },
+        );
+        assert!(fail_res.is_err());
+        assert_eq!(guard.active_count(), 0);
+        assert!(!guard.is_active());
+
+        // Successful start keeps guard active until abort().
+        let ok_res = recorder.start_with_spawner_and_guard(
+            Some(guard.acquire()),
+            |_is_lb, stop, _samples, _rate, _ch, ready_tx| {
+                std::thread::spawn(move || {
+                    let _ = ready_tx.send(Ok(()));
+                    while !stop.load(Ordering::Acquire) {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                })
+            },
+        );
+        assert!(ok_res.is_ok());
+        assert!(guard.is_active());
+        assert_eq!(guard.active_count(), 1);
+
+        assert!(recorder.abort());
+        assert!(!guard.is_active());
+        assert_eq!(guard.active_count(), 0);
+
+        // stop_async_with_guard and split_async_with_guard release their guard upon completion.
+        let temp_dir =
+            std::env::temp_dir().join(format!("syki-meeting-guard-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).expect("create temp dir");
+        let (tx, rx) = mpsc::channel();
+        let sender: EventSender = Arc::new(move |ev| {
+            let _ = tx.send(ev);
+        });
+        recorder.stop_async_with_guard(
+            temp_dir.clone(),
+            "req-stop-guard".to_string(),
+            "{}".to_string(),
+            Some(Arc::clone(&sender)),
+            Some(guard.acquire()),
+        );
+        let _ = rx.recv_timeout(Duration::from_secs(5)).expect("stop event");
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while guard.is_active() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(guard.active_count(), 0);
+
+        recorder.split_async_with_guard(
+            temp_dir.clone(),
+            "req-split-guard".to_string(),
+            "{}".to_string(),
+            Some(sender),
+            Some(guard.acquire()),
+        );
+        let _ = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("split event");
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while guard.is_active() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(guard.active_count(), 0);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     #[test]

@@ -431,15 +431,17 @@ pub fn install_pii_filter_async(
     req_id: String,
     data_dir: PathBuf,
     sender: Option<crate::rpc_dispatch::EventSender>,
+    task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
 ) {
     let dir = data_dir.join("pii");
-    model_installer::spawn_install(
+    model_installer::spawn_install_with_guard(
         &INSTALL_STATE,
         "pii:install",
         "Already installing syki-filter",
         req_id,
         sender,
         dir,
+        task_guard,
         move |ctx| {
             let dir = ctx.dir();
 
