@@ -7403,8 +7403,37 @@
 
   async function preparePromptWithPiiMaskAsync(promptPayload, llmCfg, opts) {
     const raw = String(promptPayload == null ? '' : promptPayload);
-    if (!raw || !window.PiiMasker || !isCloudEndpoint(llmCfg)) {
+    if (!raw || !isCloudEndpoint(llmCfg)) {
       return { prompt: raw, mappings: null, cancelled: false, piiSummary: null };
+    }
+    if (!window.PiiMasker) {
+      let loadErr = null;
+      if (typeof loadScript === 'function') {
+        try {
+          await loadScript('js/pii_masker.js?v=1.0.0');
+        } catch (err) {
+          loadErr = err;
+        }
+      }
+      if (loadErr || !window.PiiMasker) {
+        const suppressToast = Boolean(opts && opts.suppressFailClosedToast);
+        const failErr = {
+          code: 'PII_INFERENCE_FAILED',
+          message: loadErr ? 'Failed to load PII masker module' : 'PII masker module unavailable'
+        };
+        const notice = showPiiFailClosedNotice(failErr, { suppressToast });
+        return {
+          prompt: raw,
+          mappings: null,
+          cancelled: true,
+          failClosed: true,
+          alreadyNotified: !suppressToast,
+          error: notice.reason,
+          errorCode: notice.code,
+          detail: notice.detail,
+          noticeMsg: notice.noticeMsg
+        };
+      }
     }
     const { settings, enabledCategories } = getActivePiiMaskConfig();
     if (settings && settings.enabled === false) {
@@ -26064,16 +26093,26 @@ OUTPUT FORMAT:
     }
 
     let effectiveInput = String(input || '');
+    let effectivePrompt = String(prompt || '');
     if (isCloudEndpoint(effectiveCfg)) {
       try {
-        const piiRes = await preparePromptWithPiiMaskAsync(effectiveInput, effectiveCfg, {
+        const piiInputRes = await preparePromptWithPiiMaskAsync(effectiveInput, effectiveCfg, {
           suppressFailClosedToast: true,
           nonInteractive: true
         });
-        if (!piiRes || piiRes.cancelled || piiRes.failClosed) {
+        if (!piiInputRes || piiInputRes.cancelled || piiInputRes.failClosed) {
           return { choiceId: String(fallback || ''), reason: 'pii_blocked', by: 'fallback', ok: false };
         }
-        effectiveInput = String(piiRes.prompt == null ? '' : piiRes.prompt);
+        effectiveInput = String(piiInputRes.prompt == null ? '' : piiInputRes.prompt);
+
+        const piiPromptRes = await preparePromptWithPiiMaskAsync(effectivePrompt, effectiveCfg, {
+          suppressFailClosedToast: true,
+          nonInteractive: true
+        });
+        if (!piiPromptRes || piiPromptRes.cancelled || piiPromptRes.failClosed) {
+          return { choiceId: String(fallback || ''), reason: 'pii_blocked', by: 'fallback', ok: false };
+        }
+        effectivePrompt = String(piiPromptRes.prompt == null ? '' : piiPromptRes.prompt);
       } catch (_) {
         return { choiceId: String(fallback || ''), reason: 'pii_blocked', by: 'fallback', ok: false };
       }
@@ -26107,7 +26146,7 @@ OUTPUT FORMAT:
           effectiveInput,
           Array.isArray(choices) ? choices : [],
           String(fallback || ''),
-          String(prompt || ''),
+          effectivePrompt,
           ms
         )).catch(failDecision);
       } catch (err) {
