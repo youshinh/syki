@@ -819,6 +819,10 @@ impl CoreState {
     fn load_or_cache_semantic_index(&self, index_dir: &Path) -> Option<Arc<MmapVectorIndex>> {
         for attempt in 0..3 {
             let Some(stamp) = read_semantic_index_stamp(index_dir) else {
+                if attempt < 2 {
+                    std::thread::yield_now();
+                    continue;
+                }
                 self.evict_semantic_index(index_dir);
                 return None;
             };
