@@ -65,6 +65,7 @@ const WM_APP_WINDOW_CMD: u32 = WM_APP + 3;
 const WM_APP_DEVTOOLS_CALL: u32 = WM_APP + 4;
 const WM_APP_ENSURE_ATTACHED: u32 = WM_APP + 5;
 const WM_APP_RESOURCE_DONE: u32 = WM_APP + 6;
+const WM_APP_PRELOAD_READY: u32 = WM_APP + 7;
 
 const MAX_EVENTS_PER_PUMP_TICK: usize = 32;
 const MAX_RESOURCES_PER_PUMP_TICK: usize = 32;
@@ -210,6 +211,7 @@ pub struct HostHandle {
     hotkey_main: Arc<Mutex<String>>,
     hotkey_qc: Arc<Mutex<String>>,
     nav_ready: Arc<AtomicBool>,
+    tray_resident: Arc<AtomicBool>,
 }
 
 impl HostHandle {
@@ -333,6 +335,15 @@ impl HostHandle {
         *self.hotkey_qc.lock().expect("hotkey_qc mutex") = spec.to_string();
         self.post_win_cmd(11);
         Ok(true)
+    }
+
+    pub fn set_tray_resident(&self, enabled: bool) {
+        self.tray_resident.store(enabled, Ordering::Release);
+    }
+
+    #[cfg(test)]
+    pub fn is_tray_resident(&self) -> bool {
+        self.tray_resident.load(Ordering::Acquire)
     }
 
     fn post_win_cmd(&self, cmd: usize) {
@@ -766,6 +777,147 @@ struct ComEventTokens {
     web_message_received: i64,
 }
 
+struct PreloadReady {
+    generation: u64,
+    script: String,
+    visible: bool,
+}
+
+#[derive(Default)]
+struct PreloadState {
+    generation: u64,
+    attach_in_progress: bool,
+    attach_visible: bool,
+    attach_ready_generation: u64,
+    pending: VecDeque<PreloadReady>,
+}
+
+struct PreloadCoordinator {
+    state: Mutex<PreloadState>,
+}
+
+struct AttachGuard {
+    coord: Arc<PreloadCoordinator>,
+    generation: u64,
+    succeeded: bool,
+}
+
+impl Drop for AttachGuard {
+    fn drop(&mut self) {
+        self.coord.finish_attach(self.generation, self.succeeded);
+    }
+}
+
+impl PreloadCoordinator {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(PreloadState::default()),
+        }
+    }
+
+    fn try_begin_attach(&self, visible: bool) -> Option<u64> {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.attach_in_progress {
+            if visible {
+                st.attach_visible = true;
+            }
+            return None;
+        }
+        st.attach_in_progress = true;
+        st.attach_visible = visible;
+        st.generation = st.generation.wrapping_add(1);
+        st.attach_ready_generation = 0;
+        st.pending.clear();
+        Some(st.generation)
+    }
+
+    fn finish_attach(&self, generation: u64, succeeded: bool) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.attach_in_progress = false;
+        if !succeeded && st.generation == generation {
+            st.generation = st.generation.wrapping_add(1);
+            st.attach_ready_generation = 0;
+            st.pending.clear();
+        }
+    }
+
+    fn set_visible(&self, visible: bool) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.attach_visible = visible;
+    }
+
+    fn upgrade_visible(&self) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.attach_visible = true;
+    }
+
+    fn effective_visible(&self, generation: u64) -> bool {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.generation == generation {
+            st.attach_visible
+        } else {
+            false
+        }
+    }
+
+    fn invalidate(&self) -> u64 {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.generation = st.generation.wrapping_add(1);
+        st.attach_ready_generation = 0;
+        st.pending.clear();
+        st.generation
+    }
+
+    fn deliver(&self, generation: u64, script: String) -> bool {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.generation != generation {
+            return false;
+        }
+        let visible = st.attach_visible;
+        st.pending.push_back(PreloadReady {
+            generation,
+            script,
+            visible,
+        });
+        true
+    }
+
+    fn mark_attach_ready(&self, generation: u64) -> Option<PreloadReady> {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.generation != generation {
+            return None;
+        }
+        st.attach_ready_generation = generation;
+        let visible = st.attach_visible;
+        while let Some(mut item) = st.pending.pop_front() {
+            if item.generation == generation {
+                item.visible = visible;
+                return Some(item);
+            }
+        }
+        None
+    }
+
+    fn take_ready(&self) -> Option<PreloadReady> {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let active_gen = st.generation;
+        let ready_gen = st.attach_ready_generation;
+        let visible = st.attach_visible;
+        while let Some(front) = st.pending.front() {
+            if front.generation != active_gen {
+                st.pending.pop_front();
+            } else if ready_gen == active_gen {
+                let mut item = st.pending.pop_front()?;
+                item.visible = visible;
+                return Some(item);
+            } else {
+                return None;
+            }
+        }
+        None
+    }
+}
+
 struct WindowState {
     controller: Rc<RefCell<Option<ICoreWebView2Controller>>>,
     webview: Rc<RefCell<Option<ICoreWebView2>>>,
@@ -780,6 +932,7 @@ struct WindowState {
     canvas: RefCell<CanvasHostState>,
     hotkey_main: Arc<Mutex<String>>,
     hotkey_qc: Arc<Mutex<String>>,
+    tray_resident: Arc<AtomicBool>,
     data_dir: PathBuf,
     idle_detach_ms: u32,
     detach_commit_ms: u32,
@@ -792,6 +945,7 @@ struct WindowState {
     resource_pump_scheduled: Arc<AtomicBool>,
     next_resource_id: Rc<Cell<u64>>,
     com_tokens: Rc<RefCell<Option<ComEventTokens>>>,
+    preload: Arc<PreloadCoordinator>,
     nav_ready: Arc<AtomicBool>,
     frontend_ready: Arc<AtomicBool>,
     event_sender: Rc<RefCell<Option<EventSender>>>,
@@ -1008,12 +1162,9 @@ fn build_response_headers_with_meta(
     headers
 }
 
-/// Returns `true` when closing the window should hide to the tray rather than exit (`general.trayResident`, default `true`).
-pub(crate) fn is_tray_resident_enabled(data_dir: &std::path::Path) -> bool {
-    let Ok(raw) = std::fs::read_to_string(data_dir.join("config.json")) else {
-        return true;
-    };
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+/// Parses `general.trayResident` from a JSON config payload (default `true`).
+pub(crate) fn parse_tray_resident_from_json(raw: &str) -> bool {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
         return true;
     };
     val.get("general")
@@ -1022,7 +1173,16 @@ pub(crate) fn is_tray_resident_enabled(data_dir: &std::path::Path) -> bool {
         .unwrap_or(true)
 }
 
-fn read_startup_hotkeys_and_detach(data_dir: &std::path::Path) -> (String, String, u32) {
+/// Returns `true` when closing the window should hide to the tray rather than exit (`general.trayResident`, default `true`).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn is_tray_resident_enabled(data_dir: &std::path::Path) -> bool {
+    let Ok(raw) = std::fs::read_to_string(data_dir.join("config.json")) else {
+        return true;
+    };
+    parse_tray_resident_from_json(&raw)
+}
+
+fn read_startup_hotkeys_and_detach(data_dir: &std::path::Path) -> (String, String, u32, bool) {
     let val = std::fs::read_to_string(data_dir.join("config.json"))
         .ok()
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
@@ -1048,7 +1208,12 @@ fn read_startup_hotkeys_and_detach(data_dir: &std::path::Path) -> (String, Strin
                 .map(|ms| ms.min(u32::MAX as u64) as u32)
         })
         .unwrap_or(300_000);
-    (main_hk, qc_hk, idle_detach_ms)
+    let tray_resident = val
+        .as_ref()
+        .and_then(|v| v.pointer("/general/trayResident"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    (main_hk, qc_hk, idle_detach_ms, tray_resident)
 }
 
 fn set_webview_memory_low(wv: &ICoreWebView2, low: bool) {
@@ -1063,9 +1228,12 @@ fn set_webview_memory_low(wv: &ICoreWebView2, low: bool) {
 }
 
 fn hide_and_suspend_window(hwnd: HWND, state: Option<&WindowState>) {
-    crate::ghost::stop_ghost_server();
-    crate::decision::stop_decision_server();
+    let t0 = std::time::Instant::now();
+    let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+    crate::ghost::stop_ghost_server_async();
+    crate::decision::stop_decision_server_async();
     if let Some(state) = state {
+        state.preload.set_visible(false);
         state.canvas.borrow_mut().suspend();
         if let Some(ctrl) = state.controller.borrow().as_ref() {
             let _ = unsafe { ctrl.SetIsVisible(false) };
@@ -1092,7 +1260,34 @@ fn hide_and_suspend_window(hwnd: HWND, state: Option<&WindowState>) {
             }
         }
     }
-    let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+    write_perf_trace_event("hide_and_suspend", t0.elapsed().as_secs_f64() * 1000.0);
+}
+
+fn apply_preload_and_navigate(
+    hwnd: HWND,
+    state: &WindowState,
+    webview: &ICoreWebView2,
+    controller: Option<&ICoreWebView2Controller>,
+    preload_script: &str,
+    visible: bool,
+) -> Result<(), windows::core::Error> {
+    let preload_w = CoTaskMemPWSTR::from(preload_script);
+    let origin_w = CoTaskMemPWSTR::from(state.virtual_origin);
+    unsafe {
+        let _ = webview.AddScriptToExecuteOnDocumentCreated(*preload_w.as_ref().as_pcwstr(), None);
+        webview.Navigate(*origin_w.as_ref().as_pcwstr())?;
+        state.nav_ready.store(true, Ordering::Release);
+        if visible {
+            let _ = SetForegroundWindow(hwnd);
+            if let Some(ctrl) = controller {
+                let _ = ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+            }
+        }
+    }
+    reschedule_pump_if_nonempty(&state.event_queue, &state.event_pump_scheduled, || unsafe {
+        let _ = PostMessageW(Some(hwnd), WM_APP_PUSH_EVENT, WPARAM(0), LPARAM(0));
+    });
+    Ok(())
 }
 
 fn attach_webview_controller(
@@ -1102,6 +1297,32 @@ fn attach_webview_controller(
     visible: bool,
     preload_override: Option<String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let Some(preload_gen) = state.preload.try_begin_attach(visible) else {
+        return Ok(());
+    };
+    let mut attach_guard = AttachGuard {
+        coord: Arc::clone(&state.preload),
+        generation: preload_gen,
+        succeeded: false,
+    };
+    if preload_override.is_none() {
+        let preload_dir = state.data_dir.clone();
+        let preload_coord = Arc::clone(&state.preload);
+        let hwnd_raw = hwnd.0 as isize;
+        std::thread::spawn(move || {
+            let script = build_preload_script(&preload_dir);
+            if preload_coord.deliver(preload_gen, script) {
+                unsafe {
+                    let _ = PostMessageW(
+                        Some(HWND(hwnd_raw as *mut _)),
+                        WM_APP_PRELOAD_READY,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            }
+        });
+    }
     // Spawn persistent two-lane RPC worker pool ONCE per window, reusing across reattaches.
     // Fast lane spawns 4 workers immediately; blocking lane spawns 4 workers lazily on first use.
     let rpc_pool = {
@@ -1159,8 +1380,9 @@ fn attach_webview_controller(
                 B: 30,
             });
         }
+        let effective_visible = state.preload.effective_visible(preload_gen);
         controller.SetBounds(client_rect_of(hwnd))?;
-        controller.SetIsVisible(visible)?;
+        controller.SetIsVisible(effective_visible)?;
     }
     *state.controller.borrow_mut() = Some(controller.clone());
 
@@ -1491,21 +1713,27 @@ fn attach_webview_controller(
     state.nav_ready.store(false, Ordering::Release);
     state.frontend_ready.store(false, Ordering::Release);
 
-    let preload_script = preload_override.unwrap_or_else(|| build_preload_script(&state.data_dir));
-    let preload_w = CoTaskMemPWSTR::from(preload_script.as_str());
-    let origin_w = CoTaskMemPWSTR::from(state.virtual_origin);
-    unsafe {
-        let _ = webview.AddScriptToExecuteOnDocumentCreated(*preload_w.as_ref().as_pcwstr(), None);
-        webview.Navigate(*origin_w.as_ref().as_pcwstr())?;
-        state.nav_ready.store(true, Ordering::Release);
-        if visible {
-            let _ = SetForegroundWindow(hwnd);
-            let _ = controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
-        }
+    if let Some(preload_script) = preload_override {
+        let effective_visible = state.preload.effective_visible(preload_gen);
+        apply_preload_and_navigate(
+            hwnd,
+            state,
+            &webview,
+            Some(&controller),
+            &preload_script,
+            effective_visible,
+        )?;
+    } else if let Some(ready) = state.preload.mark_attach_ready(preload_gen) {
+        apply_preload_and_navigate(
+            hwnd,
+            state,
+            &webview,
+            Some(&controller),
+            &ready.script,
+            ready.visible,
+        )?;
     }
-    reschedule_pump_if_nonempty(&state.event_queue, &state.event_pump_scheduled, || unsafe {
-        let _ = PostMessageW(Some(hwnd), WM_APP_PUSH_EVENT, WPARAM(0), LPARAM(0));
-    });
+    attach_guard.succeeded = true;
     Ok(())
 }
 
@@ -1641,8 +1869,33 @@ extern "system" fn host_wnd_proc(
             }
             LRESULT(0)
         }
-        WM_APP_ACTIVATE => {
+        WM_APP_PRELOAD_READY => {
+            let t0 = std::time::Instant::now();
             let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
+            if !ptr.is_null() {
+                let state = unsafe { &*ptr };
+                if let Some(ready) = state.preload.take_ready() {
+                    let wv_opt = state.webview.borrow().clone();
+                    let ctrl_opt = state.controller.borrow().clone();
+                    if let Some(wv) = wv_opt {
+                        let _ = apply_preload_and_navigate(
+                            hwnd,
+                            state,
+                            &wv,
+                            ctrl_opt.as_ref(),
+                            &ready.script,
+                            ready.visible,
+                        );
+                    }
+                }
+            }
+            write_perf_trace_event("preload_ready", t0.elapsed().as_secs_f64() * 1000.0);
+            LRESULT(0)
+        }
+        WM_APP_ACTIVATE => {
+            let t0 = std::time::Instant::now();
+            let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
+            let mut reattached_now = false;
             if !ptr.is_null() {
                 let state = unsafe { &*ptr };
                 unsafe {
@@ -1650,11 +1903,13 @@ extern "system" fn host_wnd_proc(
                     let _ = KillTimer(Some(hwnd), TIMER_DETACH_COMMIT);
                 }
                 state.canvas.borrow_mut().wake();
-                if state.webview.borrow().is_none() {
+                reattached_now = if state.webview.borrow().is_none() {
                     if let Some(env) = state.environment.borrow().as_ref() {
                         let _ = attach_webview_controller(hwnd, env, state, true, None);
                     }
+                    true
                 } else {
+                    state.preload.upgrade_visible();
                     if let Some(wv) = state.webview.borrow().as_ref() {
                         set_webview_memory_low(wv, false);
                         if let Ok(wv3) = windows::core::Interface::cast::<ICoreWebView2_3>(wv) {
@@ -1664,13 +1919,17 @@ extern "system" fn host_wnd_proc(
                     if let Some(ctrl) = state.controller.borrow().as_ref() {
                         let _ = unsafe { ctrl.SetIsVisible(true) };
                     }
-                }
+                    false
+                };
             }
             bring_window_to_foreground(hwnd);
             if !ptr.is_null() {
                 let state = unsafe { &*ptr };
-                if let Some(ctrl) = state.controller.borrow().as_ref() {
-                    let _ = unsafe { ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
+                if !reattached_now {
+                    if let Some(ctrl) = state.controller.borrow().as_ref() {
+                        let _ =
+                            unsafe { ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
+                    }
                 }
                 if state.frontend_ready.load(Ordering::Acquire) {
                     if let Some(wv) = state.webview.borrow().as_ref() {
@@ -1680,9 +1939,11 @@ extern "system" fn host_wnd_proc(
                     }
                 }
             }
+            write_perf_trace_event("wake_activate", t0.elapsed().as_secs_f64() * 1000.0);
             LRESULT(0)
         }
         WM_APP_ENSURE_ATTACHED => {
+            let t0 = std::time::Instant::now();
             let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
             if !ptr.is_null() {
                 let state = unsafe { &*ptr };
@@ -1702,6 +1963,7 @@ extern "system" fn host_wnd_proc(
                     }
                 }
             }
+            write_perf_trace_event("wake_ensure_attached", t0.elapsed().as_secs_f64() * 1000.0);
             LRESULT(0)
         }
         WM_TIMER => {
@@ -1743,6 +2005,7 @@ extern "system" fn host_wnd_proc(
                     }
                     let busy = state.detach_guard.as_ref().map(|g| g()).unwrap_or(false);
                     if !busy {
+                        state.preload.invalidate();
                         state.nav_ready.store(false, Ordering::Release);
                         state.frontend_ready.store(false, Ordering::Release);
                         if let Some(tokens) = state.com_tokens.borrow_mut().take() {
@@ -1930,7 +2193,7 @@ extern "system" fn host_wnd_proc(
                         CoTaskMemPWSTR::from(r#"{"topic":"host:flushSession","payload":{}}"#);
                     let _ = unsafe { wv.PostWebMessageAsJson(*flush_w.as_ref().as_pcwstr()) };
                 }
-                if is_tray_resident_enabled(&state.data_dir) {
+                if state.tray_resident.load(Ordering::Acquire) {
                     hide_and_suspend_window(hwnd, Some(state));
                     return LRESULT(0);
                 }
@@ -1946,6 +2209,7 @@ extern "system" fn host_wnd_proc(
             if !ptr.is_null() {
                 unsafe {
                     let state = &*ptr;
+                    state.preload.invalidate();
                     complete_and_clear_pending_resources(
                         &state.pending_resources,
                         &state.completed_resources,
@@ -2037,7 +2301,8 @@ pub fn run_webview_host_with_handle(
         .parent()
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| syki_core::rpc::RuntimeEnv::from_env().data_dir);
-    let (init_main_hk, init_qc_hk, mut idle_detach_ms) = read_startup_hotkeys_and_detach(&data_dir);
+    let (init_main_hk, init_qc_hk, mut idle_detach_ms, init_tray_resident) =
+        read_startup_hotkeys_and_detach(&data_dir);
     if std::env::var("SYKI_IDLE_DETACH_MS").is_err() && idle_detach_ms == 300_000 {
         if let Some(p_ms) = perf_params
             .as_ref()
@@ -2049,6 +2314,7 @@ pub fn run_webview_host_with_handle(
     }
     let hotkey_main = Arc::new(Mutex::new(init_main_hk.clone()));
     let hotkey_qc = Arc::new(Mutex::new(init_qc_hk.clone()));
+    let tray_resident = Arc::new(AtomicBool::new(init_tray_resident));
     let event_sender_slot: Rc<RefCell<Option<EventSender>>> = Rc::new(RefCell::new(None));
     let task_guard = ActiveTaskGuard::new();
     let detach_guard_fn: DetachGuard = {
@@ -2073,6 +2339,7 @@ pub fn run_webview_host_with_handle(
         canvas: RefCell::new(CanvasHostState::new()),
         hotkey_main: Arc::clone(&hotkey_main),
         hotkey_qc: Arc::clone(&hotkey_qc),
+        tray_resident: Arc::clone(&tray_resident),
         data_dir,
         idle_detach_ms,
         detach_commit_ms,
@@ -2085,6 +2352,7 @@ pub fn run_webview_host_with_handle(
         resource_pump_scheduled: Arc::new(AtomicBool::new(false)),
         next_resource_id: Rc::new(Cell::new(1)),
         com_tokens: Rc::new(RefCell::new(None)),
+        preload: Arc::new(PreloadCoordinator::new()),
         nav_ready: Arc::clone(&nav_ready),
         frontend_ready: Arc::clone(&frontend_ready),
         event_sender: Rc::clone(&event_sender_slot),
@@ -2191,6 +2459,7 @@ pub fn run_webview_host_with_handle(
             hotkey_main,
             hotkey_qc,
             nav_ready: Arc::clone(&nav_ready),
+            tray_resident: Arc::clone(&tray_resident),
         });
     }
 
@@ -3619,6 +3888,356 @@ mod tests {
             dispatch_total < std::time::Duration::from_millis(10),
             "deferred UI-thread dispatch for 10 images should stay well under 10 ms, took {:?}",
             dispatch_total
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preload_coordinator_handles_async_early_and_stale_generations() {
+        let coord = PreloadCoordinator::new();
+
+        // 1. Normal async delivery: attach finishes before preload worker completes.
+        let g1 = coord.try_begin_attach(true).expect("attach g1");
+        assert!(coord.mark_attach_ready(g1).is_none());
+        coord.finish_attach(g1, true);
+        assert!(coord.deliver(g1, "window.__sykiPreload = 1;".to_string()));
+        let ready = coord
+            .take_ready()
+            .expect("active generation should be ready");
+        assert_eq!(ready.generation, g1);
+        assert_eq!(ready.script, "window.__sykiPreload = 1;");
+        assert!(ready.visible);
+        assert!(coord.take_ready().is_none());
+
+        // 2. Early worker completion during CreateCoreWebView2Controller:
+        // WM_APP_PRELOAD_READY arriving before mark_attach_ready must NOT consume or drop it.
+        let g2 = coord.try_begin_attach(false).expect("attach g2");
+        assert!(coord.deliver(g2, "window.__sykiPreload = 2;".to_string()));
+        assert!(
+            coord.take_ready().is_none(),
+            "take_ready must wait until COM handlers are registered"
+        );
+        let ready2 = coord
+            .mark_attach_ready(g2)
+            .expect("mark_attach_ready should return already-delivered preload");
+        coord.finish_attach(g2, true);
+        assert_eq!(ready2.generation, g2);
+        assert_eq!(ready2.script, "window.__sykiPreload = 2;");
+        assert!(!ready2.visible);
+
+        // 3. Stale generation discarded after detach (TIMER_DETACH_COMMIT) or WM_DESTROY.
+        let g3 = coord.try_begin_attach(true).expect("attach g3");
+        assert!(coord.mark_attach_ready(g3).is_none());
+        coord.finish_attach(g3, true);
+        let _invalidated = coord.invalidate();
+        assert!(
+            !coord.deliver(g3, "stale".to_string()),
+            "late worker completion after detach/destroy must be rejected"
+        );
+        assert!(coord.take_ready().is_none());
+
+        // 4. Queued preload cleared when detach/destroy invalidates before WM_APP_PRELOAD_READY runs.
+        let g4 = coord.try_begin_attach(true).expect("attach g4");
+        assert!(coord.deliver(g4, "queued-before-detach".to_string()));
+        coord.invalidate();
+        coord.finish_attach(g4, true);
+        assert!(
+            coord.take_ready().is_none(),
+            "queued preload from invalidated generation must be discarded"
+        );
+
+        // 5. Failed attach releases attach_in_progress and invalidates pending preload.
+        let g5 = coord.try_begin_attach(true).expect("attach g5");
+        assert!(coord.deliver(g5, "failed-attach".to_string()));
+        coord.finish_attach(g5, false);
+        assert!(coord.take_ready().is_none());
+        let g6 = coord
+            .try_begin_attach(true)
+            .expect("attach g6 after failure");
+        assert_ne!(g5, g6);
+        assert!(!coord.deliver(g5, "late-from-failed".to_string()));
+        assert!(coord.deliver(g6, "current".to_string()));
+        let ready6 = coord
+            .mark_attach_ready(g6)
+            .expect("latest generation ready");
+        coord.finish_attach(g6, true);
+        assert_eq!(ready6.script, "current");
+    }
+
+    #[test]
+    fn reentrant_ensure_attached_during_activate_must_not_strand_nav_ready() {
+        let coord = PreloadCoordinator::new();
+        let nav_ready = AtomicBool::new(false);
+
+        // Outer WM_APP_ACTIVATE begins attach (visible = true) and spawns preload worker.
+        let g_outer = coord
+            .try_begin_attach(true)
+            .expect("outer attach should start");
+        assert!(coord.deliver(g_outer, "window.__sykiPreload = 'outer';".to_string()));
+
+        // While outer CreateCoreWebView2Controller pumps Win32 messages, `syki-cli ui state`
+        // triggers WM_APP_ENSURE_ATTACHED (visible = false) while state.webview is still None.
+        assert!(
+            coord.try_begin_attach(false).is_none(),
+            "re-entrant WM_APP_ENSURE_ATTACHED must be ignored while attach is in progress"
+        );
+
+        // Outer CreateCoreWebView2Controller finishes: resets nav_ready = false, then applies
+        // preload and navigates with visible = true preserved.
+        nav_ready.store(false, Ordering::Release);
+        let ready = coord
+            .mark_attach_ready(g_outer)
+            .expect("outer preload must still be valid");
+        coord.finish_attach(g_outer, true);
+        assert!(ready.visible);
+        nav_ready.store(true, Ordering::Release);
+
+        assert!(
+            nav_ready.load(Ordering::Acquire),
+            "nav_ready must be true after outer attach completes (reproduces native_load_bench reattachWakeMs = null)"
+        );
+
+        // Reverse order: hidden WM_APP_ENSURE_ATTACHED starts attach, then WM_APP_ACTIVATE
+        // arrives re-entrantly and upgrades visibility to true without starting a second attach.
+        let g_hidden = coord
+            .try_begin_attach(false)
+            .expect("hidden attach should start");
+        assert!(coord.deliver(g_hidden, "window.__sykiPreload = 'upgraded';".to_string()));
+        assert!(
+            coord.try_begin_attach(true).is_none(),
+            "re-entrant WM_APP_ACTIVATE must not start a duplicate attach"
+        );
+        assert!(coord.effective_visible(g_hidden));
+        let upgraded = coord
+            .mark_attach_ready(g_hidden)
+            .expect("upgraded preload should be ready");
+        coord.finish_attach(g_hidden, true);
+        assert!(
+            upgraded.visible,
+            "re-entrant WM_APP_ACTIVATE must upgrade visibility to true"
+        );
+    }
+
+    #[test]
+    fn cached_tray_resident_loads_at_startup_and_updates_via_host_handle() {
+        let dir = std::env::temp_dir().join(format!("syki_tray_cache_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        // Missing config defaults to true.
+        let (_, _, _, tray_default) = read_startup_hotkeys_and_detach(&dir);
+        assert!(tray_default);
+
+        // Explicit false in config.json is loaded at startup.
+        std::fs::write(
+            dir.join("config.json"),
+            r#"{"general":{"trayResident":false}}"#,
+        )
+        .unwrap();
+        let (_, _, _, tray_false) = read_startup_hotkeys_and_detach(&dir);
+        assert!(!tray_false);
+
+        let shared_tray = Arc::new(AtomicBool::new(tray_false));
+        let handle = HostHandle {
+            event_sender: Arc::new(|_| {}),
+            hwnd_raw: 0,
+            hotkey_main: Arc::new(Mutex::new("Ctrl+Alt+M".to_string())),
+            hotkey_qc: Arc::new(Mutex::new("Ctrl+Shift+Q".to_string())),
+            nav_ready: Arc::new(AtomicBool::new(false)),
+            tray_resident: Arc::clone(&shared_tray),
+        };
+        assert!(!handle.is_tray_resident());
+
+        // HostHandle::set_tray_resident updates the shared cache without touching disk.
+        handle.set_tray_resident(true);
+        assert!(shared_tray.load(Ordering::Acquire));
+        assert!(handle.is_tray_resident());
+
+        // saveConfig via CoreState updates HostHandle's cached trayResident flag.
+        let dispatcher = crate::rpc_dispatch::CoreState::new(
+            syki_core::rpc::RuntimeEnv {
+                data_dir: dir.clone(),
+                instance_id: "tray-test".to_string(),
+            },
+            None,
+        );
+        dispatcher.set_host_handle(handle.clone());
+        let req = RpcRequest {
+            id: "tray-1".to_string(),
+            method: "saveConfig".to_string(),
+            params: serde_json::json!([r#"{"general":{"trayResident":false}}"#]),
+        };
+        let resp = dispatcher.dispatch(&req);
+        assert!(resp.ok, "saveConfig should succeed: {:?}", resp.error);
+        assert!(
+            !shared_tray.load(Ordering::Acquire),
+            "saveConfig must update cached trayResident to false"
+        );
+
+        let req_omitted = RpcRequest {
+            id: "tray-2".to_string(),
+            method: "saveConfig".to_string(),
+            params: serde_json::json!([r#"{"general":{"language":"ja"}}"#]),
+        };
+        let resp2 = dispatcher.dispatch(&req_omitted);
+        assert!(resp2.ok);
+        assert!(
+            shared_tray.load(Ordering::Acquire),
+            "omitted trayResident defaults to true"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wake_preload_and_hide_teardown_offload_latency_and_perf_trace() {
+        let dir = std::env::temp_dir().join(format!("syki_offload_bench_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("plugins")).expect("create plugins dir");
+        std::fs::write(
+            dir.join("config.json"),
+            r#"{"general":{"trayResident":true,"language":"en"}}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("session.json"), r#"{"tabs":[]}"#).unwrap();
+
+        // Populate multiple installed plugins so SHA-256 hashing does realistic disk work.
+        let payload = vec![b'A'; 64 * 1024];
+        for i in 0..8 {
+            let pdir = dir.join("plugins").join(format!("bench-plugin-{i}"));
+            std::fs::create_dir_all(&pdir).unwrap();
+            std::fs::write(
+                pdir.join("manifest.json"),
+                format!(r#"{{"id":"bench-plugin-{i}","name":"Bench {i}","version":"1.0.0","main":"plugin.js"}}"#),
+            )
+            .unwrap();
+            std::fs::write(pdir.join("plugin.js"), &payload).unwrap();
+        }
+
+        let trace_file = dir.join("perf_trace.ndjson");
+        let prev_trace = std::env::var_os("SYKI_PERF_TRACE_FILE");
+        std::env::set_var("SYKI_PERF_TRACE_FILE", &trace_file);
+
+        // Before: synchronous build_preload_script on the UI thread.
+        let wake_before_t0 = std::time::Instant::now();
+        let sync_script = build_preload_script(&dir);
+        let wake_before_ms = wake_before_t0.elapsed().as_secs_f64() * 1000.0;
+        write_perf_trace_event("wake_before_sync_preload", wake_before_ms);
+        assert!(sync_script.starts_with("window.__sykiPreload = "));
+
+        // After: offload build_preload_script to a worker thread and coordinate via PreloadCoordinator.
+        let coord = Arc::new(PreloadCoordinator::new());
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let wake_after_t0 = std::time::Instant::now();
+        let gen = coord.try_begin_attach(true).expect("bench attach");
+        {
+            let preload_dir = dir.clone();
+            let preload_coord = Arc::clone(&coord);
+            std::thread::spawn(move || {
+                let script = build_preload_script(&preload_dir);
+                let _ = preload_coord.deliver(gen, script);
+                let _ = done_tx.send(());
+            });
+        }
+        let early = coord.mark_attach_ready(gen);
+        coord.finish_attach(gen, true);
+        let wake_after_ms = wake_after_t0.elapsed().as_secs_f64() * 1000.0;
+        write_perf_trace_event("wake_after_async_preload", wake_after_ms);
+
+        let async_ready = match early {
+            Some(r) => r,
+            None => {
+                done_rx
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .expect("preload worker should complete");
+                coord
+                    .take_ready()
+                    .expect("completed preload should be available")
+            }
+        };
+        assert_eq!(async_ready.generation, gen);
+        assert!(async_ready.script.starts_with("window.__sykiPreload = "));
+
+        // Before vs After hide teardown: synchronous config read + sidecar stop vs cached flag + stop_async.
+        let sidecar_before =
+            crate::llama_sidecar::LlamaSidecar::new(crate::llama_sidecar::SidecarConfig {
+                label: "bench-before",
+                endpoint_suffix: "/completion",
+                idle_sleep_secs: 300,
+                health_poll_timeout_ms: 5_000,
+                health_request_timeout_ms: 500,
+                poll_interval_ms: 50,
+                creation_flags: crate::llama_sidecar::CREATE_NO_WINDOW,
+            });
+        let spawn_sleep_child = || {
+            use std::os::windows::process::CommandExt;
+            let mut cmd = std::process::Command::new("ping");
+            cmd.args(["-n", "30", "127.0.0.1"])
+                .creation_flags(crate::llama_sidecar::CREATE_NO_WINDOW)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .map_err(|e| e.to_string())
+        };
+        sidecar_before
+            .ensure_running_with(
+                PathBuf::from("bench.gguf"),
+                |_, _| spawn_sleep_child(),
+                |_, _, _| Ok(()),
+            )
+            .expect("before sidecar started");
+        let hide_before_t0 = std::time::Instant::now();
+        assert!(is_tray_resident_enabled(&dir));
+        sidecar_before.stop();
+        let hide_before_ms = hide_before_t0.elapsed().as_secs_f64() * 1000.0;
+        write_perf_trace_event("hide_before_sync_teardown", hide_before_ms);
+
+        let sidecar_after =
+            crate::llama_sidecar::LlamaSidecar::new(crate::llama_sidecar::SidecarConfig {
+                label: "bench-after",
+                endpoint_suffix: "/completion",
+                idle_sleep_secs: 300,
+                health_poll_timeout_ms: 5_000,
+                health_request_timeout_ms: 500,
+                poll_interval_ms: 50,
+                creation_flags: crate::llama_sidecar::CREATE_NO_WINDOW,
+            });
+        sidecar_after
+            .ensure_running_with(
+                PathBuf::from("bench.gguf"),
+                |_, _| spawn_sleep_child(),
+                |_, _, _| Ok(()),
+            )
+            .expect("after sidecar started");
+        let cached_tray = AtomicBool::new(true);
+        let hide_after_t0 = std::time::Instant::now();
+        assert!(cached_tray.load(Ordering::Acquire));
+        sidecar_after.stop_async();
+        let hide_after_ms = hide_after_t0.elapsed().as_secs_f64() * 1000.0;
+        write_perf_trace_event("hide_after_async_teardown", hide_after_ms);
+
+        match prev_trace {
+            Some(v) => std::env::set_var("SYKI_PERF_TRACE_FILE", v),
+            None => std::env::remove_var("SYKI_PERF_TRACE_FILE"),
+        }
+
+        let trace_contents = std::fs::read_to_string(&trace_file).expect("trace file written");
+        eprintln!(
+            "[offload bench] wake_before={wake_before_ms:.2}ms wake_after={wake_after_ms:.2}ms | hide_before={hide_before_ms:.2}ms hide_after={hide_after_ms:.2}ms"
+        );
+        assert!(trace_contents.contains("wake_before_sync_preload"));
+        assert!(trace_contents.contains("wake_after_async_preload"));
+        assert!(trace_contents.contains("hide_before_sync_teardown"));
+        assert!(trace_contents.contains("hide_after_async_teardown"));
+        assert!(
+            wake_after_ms < 50.0,
+            "offloaded wake UI dispatch should stay < 50ms, took {wake_after_ms:.2}ms"
+        );
+        assert!(
+            hide_after_ms < 50.0,
+            "offloaded hide UI teardown should stay < 50ms, took {hide_after_ms:.2}ms"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

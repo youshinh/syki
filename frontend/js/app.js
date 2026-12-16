@@ -16123,7 +16123,8 @@ OUTPUT FORMAT:
         previewFindMatches = engine.highlightPreviewMatches(previewPane, query, {
           useRegex: isRegex,
           caseSensitive: isCaseSensitive,
-          wholeWord: isWholeWord
+          wholeWord: isWholeWord,
+          skipClear: true
         });
         hasPreviewFindHighlights = previewFindMatches.length > 0;
       } catch (e) {
@@ -16664,7 +16665,12 @@ OUTPUT FORMAT:
   // Which items are shown and in what order. A layout nobody customised costs nothing: applyAll
   // returns before touching the DOM.
   function applyChromeLayout() {
-    if (window.ChromeLayout) window.ChromeLayout.applyAll(config);
+    if (window.ChromeLayout) {
+      window.ChromeLayout.applyAll(config, document, {
+        deferOverflow: bootInitializing,
+        deferContext: bootInitializing
+      });
+    }
     if (!bootInitializing && typeof recomputeHeaderOverflow === 'function') recomputeHeaderOverflow();
   }
 
@@ -17918,6 +17924,9 @@ OUTPUT FORMAT:
       tpl.remove();
     }
     deferredMenusHydrated = true;
+    if (window.ChromeLayout) {
+      window.ChromeLayout.applyAll(config, document);
+    }
     contextMenu = document.getElementById('context-menu');
     tabContextMenu = document.getElementById('tab-context-menu');
     agentTabContextMenu = document.getElementById('agent-tab-context-menu');

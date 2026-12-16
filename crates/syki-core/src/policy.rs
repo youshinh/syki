@@ -480,6 +480,12 @@ const DANGEROUS_SHELL_INTERPRETERS: &[&str] = &[
     "dash.exe",
     "fish",
     "fish.exe",
+    "wsl",
+    "wsl.exe",
+    "conhost",
+    "conhost.exe",
+    "wt",
+    "wt.exe",
 ];
 
 fn is_high_risk_permission(perm: &str) -> bool {
@@ -488,13 +494,52 @@ fn is_high_risk_permission(perm: &str) -> bool {
 }
 
 fn has_dangerous_exec_arg(args: &[String]) -> bool {
-    args.iter().any(|arg| {
-        let lower = arg.trim().to_ascii_lowercase();
-        matches!(
-            lower.as_str(),
-            "-c" | "/c" | "-enc" | "-encodedcommand" | "--eval" | "-e"
-        )
-    })
+    args.iter().any(|arg| is_dangerous_exec_flag(arg))
+}
+
+fn is_dangerous_exec_flag(arg: &str) -> bool {
+    let lower = arg.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+
+    // cmd.exe /c, /k and attached /c<cmd>, /k<cmd>
+    if lower.starts_with("/c") || lower.starts_with("/k") {
+        return true;
+    }
+
+    // Single-dash inline eval flags: -c, -c<code>, -e, -e<code>.
+    // Excludes `--` long flags such as `--color=always` or `--config=path`.
+    if !lower.starts_with("--") && (lower.starts_with("-c") || lower.starts_with("-e")) {
+        return true;
+    }
+
+    // Prefixed script-host and eval flags with `-`, `--`, or `/`,
+    // matching exact flag or `=` / `:` attached value forms.
+    let flag_body = lower
+        .strip_prefix("--")
+        .or_else(|| lower.strip_prefix('-'))
+        .or_else(|| lower.strip_prefix('/'));
+
+    if let Some(body) = flag_body {
+        const DANGEROUS_FLAGS: &[&str] = &[
+            "command",
+            "enc",
+            "encodedcommand",
+            "ec",
+            "en",
+            "file",
+            "eval",
+        ];
+        return DANGEROUS_FLAGS.iter().any(|flag| {
+            body == *flag
+                || body
+                    .strip_prefix(flag)
+                    .is_some_and(|rest| rest.starts_with('=') || rest.starts_with(':'))
+        });
+    }
+
+    false
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -826,7 +871,7 @@ impl PolicyDecisionEngine {
         }
 
         let has_path_sep = trimmed.contains('/') || trimmed.contains('\\');
-        let normalized_full = trimmed.to_ascii_lowercase();
+        let normalized_full = normalize_program_entry(trimmed);
         let basename_lower = extract_basename(trimmed).to_ascii_lowercase();
 
         if basename_lower.is_empty() {
@@ -1072,9 +1117,14 @@ impl PolicyDecisionEngine {
         if trimmed.is_empty() || trimmed.contains('\0') {
             return;
         }
-        self.registry
-            .allowed_programs
-            .insert(trimmed.to_ascii_lowercase());
+        if extract_basename(trimmed).is_empty() {
+            return;
+        }
+        let normalized = normalize_program_entry(trimmed);
+        if normalized.is_empty() {
+            return;
+        }
+        self.registry.allowed_programs.insert(normalized);
     }
 
     pub fn audit_log(&self) -> Vec<PolicyDecision> {
@@ -1086,11 +1136,15 @@ impl PolicyDecisionEngine {
     }
 
     fn is_bare_program_allowed(&self, basename_lower: &str) -> bool {
-        if self.registry.allowed_programs.contains(basename_lower) {
+        let normalized = normalize_program_entry(basename_lower);
+        if normalized.is_empty() {
+            return false;
+        }
+        if self.registry.allowed_programs.contains(&normalized) {
             return true;
         }
-        if let Some(stem) = basename_lower.strip_suffix(".exe") {
-            if self.registry.allowed_programs.contains(stem) {
+        if let Some(stem) = normalized.strip_suffix(".exe") {
+            if !stem.is_empty() && self.registry.allowed_programs.contains(stem) {
                 return true;
             }
         }
@@ -1218,8 +1272,17 @@ fn collect_plugin_dir_files(
     Ok(())
 }
 
+fn trim_win32_trailing_dots_and_spaces(value: &str) -> &str {
+    value.trim().trim_end_matches(['.', ' '])
+}
+
+fn normalize_program_entry(program: &str) -> String {
+    trim_win32_trailing_dots_and_spaces(program).to_ascii_lowercase()
+}
+
 fn extract_basename(program: &str) -> &str {
-    program.rsplit(['/', '\\']).next().unwrap_or(program)
+    let raw = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    trim_win32_trailing_dots_and_spaces(raw)
 }
 
 fn now_epoch_ms() -> u64 {
@@ -1853,6 +1916,98 @@ export default {
         let approved_git =
             engine.evaluate_program_exec("git", &["-c".into(), "core.autocrlf=false".into()]);
         assert_eq!(approved_git.verdict, PolicyVerdict::Allow);
+    }
+
+    #[test]
+    fn trailing_dots_omitted_hosts_and_expanded_exec_flags_are_denied() {
+        let mut engine = PolicyDecisionEngine::new(TrustRegistry::default());
+
+        let ps_dot = concat!("power", "shell.exe.");
+        let cases: &[(&str, &[&str])] = &[
+            ("cmd.exe.", &["/k", "echo inert"]),
+            ("cmd.exe.", &["/cecho inert"]),
+            ("cmd.exe . ", &["/kecho inert"]),
+            (r"C:\Windows\System32\cmd.exe.", &["/k", "echo inert"]),
+            (ps_dot, &["-Command", "Write-Output inert"]),
+            ("wsl", &["--exec", "echo", "inert"]),
+            ("wsl.exe", &["--exec", "echo", "inert"]),
+            ("wsl.exe.", &["echo", "inert"]),
+            ("conhost", &["--headless", "echo", "inert"]),
+            ("conhost.exe", &["--headless", "echo", "inert"]),
+            ("wt", &["new-tab"]),
+            ("wt.exe", &["new-tab"]),
+            ("node", &["--eval=1+1"]),
+            ("node", &["-e1+1"]),
+            ("python", &["-cprint(1)"]),
+            ("custom-tool", &["/k", "echo inert"]),
+            ("custom-tool", &["/cecho inert"]),
+            ("custom-tool", &["/kecho inert"]),
+            ("custom-tool", &["-Command", "Write-Output 1"]),
+            ("custom-tool", &["--command", "Write-Output 1"]),
+            ("custom-tool", &["/command", "Write-Output 1"]),
+            ("custom-tool", &["-ec", "QQ=="]),
+            ("custom-tool", &["--ec", "QQ=="]),
+            ("custom-tool", &["/ec", "QQ=="]),
+            ("custom-tool", &["-en", "QQ=="]),
+            ("custom-tool", &["--en", "QQ=="]),
+            ("custom-tool", &["/en", "QQ=="]),
+            ("custom-tool", &["-file", "script.ps1"]),
+            ("custom-tool", &["--file=script.ps1"]),
+            ("custom-tool", &["/file:script.ps1"]),
+        ];
+
+        for (program, raw_args) in cases {
+            let args: Vec<String> = raw_args.iter().map(|s| s.to_string()).collect();
+            let decision = engine.evaluate_program_exec(program, &args);
+            assert_eq!(
+                decision.verdict,
+                PolicyVerdict::Deny,
+                "expected Deny for program={program:?} args={raw_args:?}, got {decision:?}"
+            );
+        }
+
+        // Dot/space-only names must be rejected as invalid programs.
+        for invalid in ["...", " . . ", r"C:\Windows\System32\..."] {
+            let decision = engine.evaluate_program_exec(invalid, &[]);
+            assert_eq!(decision.verdict, PolicyVerdict::Deny);
+            assert_eq!(decision.rule_id, "exec.invalid_program");
+        }
+
+        // Unrelated long flags must not trigger false-positive Deny on benign unapproved programs.
+        for (program, raw_args) in [
+            ("rg", &["--color=always", "pattern"][..]),
+            ("mytool", &["--config=path/to/cfg"][..]),
+            ("mytool", &["--encoding=utf-8"][..]),
+            ("mytool", &["--filename=report.txt"][..]),
+            ("git", &["status"][..]),
+        ] {
+            let args: Vec<String> = raw_args.iter().map(|s| s.to_string()).collect();
+            let decision = engine.evaluate_program_exec(program, &args);
+            assert_eq!(
+                decision.verdict,
+                PolicyVerdict::Ask,
+                "expected Ask for benign unapproved program={program:?} args={raw_args:?}"
+            );
+        }
+
+        // Trailing-dot normalization in approve_program prevents duplicate allowlist entries
+        // and matches trailing-dot invocations cleanly while rejecting dot-only approvals.
+        engine.approve_program("...");
+        engine.approve_program(r"C:\tmp\...");
+        engine.approve_program("git.");
+        engine.approve_program("git");
+        assert_eq!(engine.registry().allowed_programs.len(), 1);
+        assert!(engine.registry().allowed_programs.contains("git"));
+        assert_eq!(
+            engine
+                .evaluate_program_exec("git", &["-c".into(), "core.autocrlf=false".into()])
+                .verdict,
+            PolicyVerdict::Allow
+        );
+        assert_eq!(
+            engine.evaluate_program_exec("git.exe.", &[]).verdict,
+            PolicyVerdict::Allow
+        );
     }
 
     #[test]

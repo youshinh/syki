@@ -301,6 +301,27 @@ for (const m of cleanChromeCss.matchAll(/([^{}@]+)\{([^{}]+)\}/g)) {
   }
 }
 
+// 2d-ii. Guardrail: opacity-free status bar muted states, dashed off-state cue, and --border-statusbar-badge pill borders.
+assert.ok(
+  /\.clickable-badge\.status-disabled\s*\{[^}]*color:\s*var\(--text-on-statusbar-muted\)[^}]*opacity:\s*1\b/s.test(cleanStyleCss) &&
+    !/\.clickable-badge\.status-disabled(?::hover)?\s*\{[^}]*opacity:\s*0\.\d+/s.test(cleanStyleCss),
+  'style.css .clickable-badge.status-disabled must use var(--text-on-statusbar-muted) at opacity: 1 without opacity < 1',
+);
+assert.ok(
+  /\.clickable-badge\.status-disabled::before\s*\{[^}]*background:\s*transparent[^}]*border-style:\s*dashed/s.test(cleanStyleCss),
+  'style.css .clickable-badge.status-disabled::before must use flat transparent fill and dashed border cue',
+);
+assert.ok(
+  /#stat-zoom\.is-default-zoom\s*\{[^}]*color:\s*var\(--text-on-statusbar-muted\)[^}]*opacity:\s*1\b/s.test(cleanStyleCss) &&
+    !/#stat-zoom\.is-default-zoom\s*\{[^}]*opacity:\s*0\.\d+/s.test(cleanStyleCss),
+  'style.css #stat-zoom.is-default-zoom must use var(--text-on-statusbar-muted) at opacity: 1 without opacity < 1',
+);
+assert.ok(
+  /#status-bar\s+\.clickable-badge[^{]*::before\s*\{[^}]*border-color:\s*var\(--border-statusbar-badge\)/s.test(cleanChromeCss) &&
+    !/#status-bar\s+\.clickable-badge[^{]*::before\s*\{[^}]*border-color:\s*var\(--hair\)/s.test(cleanChromeCss),
+  'chrome.css #status-bar .clickable-badge::before must use var(--border-statusbar-badge) instead of var(--hair)',
+);
+
 const autosaveFailedRules = [...cleanStyleCss.matchAll(/#stat-autosave\.status-autosave-failed[^{]*\{([^}]*)\}/g)];
 assert.ok(autosaveFailedRules.length >= 3, 'style.css must define #stat-autosave.status-autosave-failed base, ::before, and :hover::before rules');
 const autosaveFailedCombined = autosaveFailedRules.map((m) => m[1]).join('\n');
@@ -568,12 +589,44 @@ for (const look of LOOKS) {
     const linenumColor = `rgb(${t['--text-muted-rgb']} / ${t['--linenum-a']})`;
     check(`${id} line-numbers on --bg-line-num`, contrastOver(linenumColor, t['--bg-line-num']), 4.5);
 
-    // Req 2: Status bar text >= 4.5:1 against --bg-statusbar and pill background (--shade-25 over --bg-statusbar)
-    check(`${id} status-bar text on --bg-statusbar`, contrastOver(t['--text-on-statusbar'], t['--bg-statusbar']), 4.5);
+    // Req 2: Status bar text, muted text, and pill borders in both data-bars="solid" (--bar-a: 1)
+    // and data-bars="light" (--bar-a: 0.86 composited over --bg-main).
+    assert.notStrictEqual(
+      t['--text-on-statusbar'],
+      t['--text-on-statusbar-muted'],
+      `${id} must preserve a two-tier hierarchy between --text-on-statusbar and --text-on-statusbar-muted`,
+    );
+    const mainBgRgb = parseColor(t['--bg-main']).rgb;
     const barRgb = parseColor(t['--bg-statusbar']).rgb;
-    const pillBgRgb = composite(barRgb, parseColor(t['--shade-25']));
-    const pillHoverBgRgb = composite(barRgb, parseColor(t['--shade-45']));
-    check(`${id} status-bar pill text`, Appearance.contrast(parseColor(t['--text-on-statusbar']).rgb, pillBgRgb), 4.5);
+    const barBottomRgb = t['--bar-bottom-rgb'].trim().split(/\s+/).map(Number);
+    const lightBarRgb = composite(mainBgRgb, { rgb: barBottomRgb, a: 0.86 });
+    const statusTextRgb = parseColor(t['--text-on-statusbar']).rgb;
+    const statusMutedRgb = parseColor(t['--text-on-statusbar-muted']).rgb;
+    const badgeBorderColor = parseColor(t['--border-statusbar-badge']);
+    const shade25 = parseColor(t['--shade-25']);
+    const shade35 = parseColor(t['--shade-35']);
+    const shade45 = parseColor(t['--shade-45']);
+    for (const [barMode, effBarRgb] of [
+      ['solid', barRgb],
+      ['light', lightBarRgb],
+    ]) {
+      const effPillRgb = composite(effBarRgb, shade25);
+      const effHover35Rgb = composite(effBarRgb, shade35);
+      const effHover45Rgb = composite(effBarRgb, shade45);
+      check(`${id} status-bar (${barMode}) --text-on-statusbar on bar`, Appearance.contrast(statusTextRgb, effBarRgb), 4.5);
+      check(`${id} status-bar (${barMode}) --text-on-statusbar on pill`, Appearance.contrast(statusTextRgb, effPillRgb), 4.5);
+      check(`${id} status-bar (${barMode}) --text-on-statusbar on hover pill`, Appearance.contrast(statusTextRgb, effHover45Rgb), 4.5);
+      check(`${id} status-bar (${barMode}) --text-on-statusbar-muted on bar`, Appearance.contrast(statusMutedRgb, effBarRgb), 4.5);
+      check(`${id} status-bar (${barMode}) --text-on-statusbar-muted on pill`, Appearance.contrast(statusMutedRgb, effPillRgb), 4.5);
+      check(`${id} status-bar (${barMode}) --text-on-statusbar-muted on disabled hover pill`, Appearance.contrast(statusMutedRgb, effHover35Rgb), 4.5);
+      check(
+        `${id} status-bar (${barMode}) --border-statusbar-badge on bar`,
+        Appearance.contrast(composite(effBarRgb, badgeBorderColor), effBarRgb),
+        3.0,
+      );
+    }
+    const pillBgRgb = composite(barRgb, shade25);
+    const pillHoverBgRgb = composite(barRgb, shade45);
 
     // Req 2b: Status bar alert badges (--status-warn, --status-error) >= 4.5:1 on pill & hover pill
     check(`${id} status-bar --status-warn on pill`, Appearance.contrast(parseColor(t['--status-warn']).rgb, pillBgRgb), 4.5);
@@ -618,6 +671,29 @@ for (const look of LOOKS) {
     check(`${id}/hc #zoom-popover (--text-main on --sheet)`, contrastOver(hc['--text-main'], hc['--sheet']), 4.5);
     check(`${id}/hc #zoom-popover (--border-color on --sheet)`, contrastOver(hc['--border-color'], hc['--sheet']), 3.0);
     check(`${id}/hc --switch-thumb on --switch-track`, contrastOver(hc['--switch-thumb'], hc['--switch-track']), 3.0);
+    {
+      const defTextRatio = contrastOver(t['--text-on-statusbar'], t['--bg-statusbar']);
+      const hcTextRatio = contrastOver(hc['--text-on-statusbar'], hc['--bg-statusbar']);
+      const defMutedRatio = contrastOver(t['--text-on-statusbar-muted'], t['--bg-statusbar']);
+      const hcMutedRatio = contrastOver(hc['--text-on-statusbar-muted'], hc['--bg-statusbar']);
+      const defBorderRatio = contrastOver(t['--border-statusbar-badge'], t['--bg-statusbar']);
+      const hcBorderRatio = contrastOver(hc['--border-statusbar-badge'], hc['--bg-statusbar']);
+      check(`${id}/hc --text-on-statusbar on --bg-statusbar`, hcTextRatio, 4.5);
+      check(`${id}/hc --text-on-statusbar-muted on --bg-statusbar`, hcMutedRatio, 4.5);
+      check(`${id}/hc --border-statusbar-badge on --bg-statusbar`, hcBorderRatio, 3.0);
+      assert.ok(
+        hcTextRatio >= defTextRatio,
+        `${id}/hc --text-on-statusbar (${hcTextRatio.toFixed(2)}:1) must maintain or exceed default AA (${defTextRatio.toFixed(2)}:1)`,
+      );
+      assert.ok(
+        hcMutedRatio > defMutedRatio,
+        `${id}/hc --text-on-statusbar-muted (${hcMutedRatio.toFixed(2)}:1) must strictly exceed default AA (${defMutedRatio.toFixed(2)}:1)`,
+      );
+      assert.ok(
+        hcBorderRatio > defBorderRatio,
+        `${id}/hc --border-statusbar-badge (${hcBorderRatio.toFixed(2)}:1) must strictly exceed default AA (${defBorderRatio.toFixed(2)}:1)`,
+      );
+    }
     for (const tok of ['--border-btn-action', '--switch-track-border']) {
       const defRatio = contrastOver(t[tok], t['--bg-modal']);
       const hcRatio = contrastOver(hc[tok], hc['--bg-modal']);
@@ -740,6 +816,28 @@ for (const look of LOOKS) {
     for (const surfaceTok of ['--bg-editor', '--bg-modal', '--bg-input', '--bg-field']) {
       check(`custom ${look}/${hex} --focus-ring on ${surfaceTok}`, contrastOver(focusColor, baseTokens[surfaceTok]), 3.0);
     }
+    const customMainBg = parseColor(baseTokens['--bg-main']).rgb;
+    const customSolidBar = look === 'paper' ? parseColor(baseTokens['--bg-statusbar']).rgb : parseColor(ct['--bg-statusbar']).rgb;
+    const customLightBar = composite(customMainBg, { rgb: customSolidBar, a: 0.86 });
+    const customMutedRgb = parseColor(baseTokens['--text-on-statusbar-muted']).rgb;
+    const customBorder = parseColor(baseTokens['--border-statusbar-badge']);
+    const customShade25 = parseColor(baseTokens['--shade-25']);
+    for (const [barMode, effBarRgb] of [
+      ['solid', customSolidBar],
+      ['light', customLightBar],
+    ]) {
+      check(`custom ${look}/${hex} status-bar (${barMode}) --text-on-statusbar-muted on bar`, Appearance.contrast(customMutedRgb, effBarRgb), 4.5);
+      check(
+        `custom ${look}/${hex} status-bar (${barMode}) --text-on-statusbar-muted on pill`,
+        Appearance.contrast(customMutedRgb, composite(effBarRgb, customShade25)),
+        4.5,
+      );
+      check(
+        `custom ${look}/${hex} status-bar (${barMode}) --border-statusbar-badge on bar`,
+        Appearance.contrast(composite(effBarRgb, customBorder), effBarRgb),
+        3.0,
+      );
+    }
   }
 }
 
@@ -749,6 +847,8 @@ assert.ok(pcMatch, 'chrome.css must preserve @media (prefers-contrast: more)');
 const pcBody = pcMatch[1];
 assert.ok(/--text-muted-rgb:\s*var\(--ink-rgb\)/.test(pcBody), 'prefers-contrast: more must boost --text-muted-rgb to --ink-rgb');
 assert.ok(/--text-key-empty:\s*var\(--text-soft\)/.test(pcBody), 'prefers-contrast: more must boost --text-key-empty to --text-soft');
+assert.ok(/--text-on-statusbar-muted:\s*var\(--text-active\)/.test(pcBody), 'prefers-contrast: more must boost --text-on-statusbar-muted');
+assert.ok(/--border-statusbar-badge:\s*var\(--text-active\)/.test(pcBody), 'prefers-contrast: more must boost --border-statusbar-badge');
 for (const borderTok of ['--border-input', '--border-btn-action', '--switch-track-border']) {
   const pcBorderRe = new RegExp(`${borderTok}:\\s*rgb\\(var\\(--ink-rgb\\)\\s*\\/\\s*([\\d.]+)\\)`);
   const pcBorderMatch = pcBorderRe.exec(pcBody);

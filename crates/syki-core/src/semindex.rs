@@ -734,7 +734,8 @@ pub struct MmapVectorIndex {
     dim: usize,
     count: usize,
     unique_files: usize,
-    chunks: Vec<SemanticChunkMeta>,
+    chunks_raw: Vec<u8>,
+    chunk_spans: Vec<Range<usize>>,
     norms: Vec<f32>,
     unique_file_keys: Vec<String>,
     chunk_file_ids: Vec<u32>,
@@ -990,54 +991,114 @@ impl MmapVectorIndex {
         let payload_bytes = mmap.len() - HEADER_LEN;
         let vec_count = payload_bytes / (dim * 4);
 
-        let raw =
-            std::fs::read_to_string(&meta_path).map_err(|e| format!("read chunks.jsonl: {e}"))?;
-        let mut chunks = Vec::with_capacity(vec_count);
-        for line in raw.lines() {
-            let t = line.trim();
-            if t.is_empty() {
-                continue;
-            }
-            let row: JsonlChunkRow =
-                serde_json::from_str(t).map_err(|e| format!("parse chunks.jsonl: {e}"))?;
-            let rel = row.rel.unwrap_or_default();
-            let file_path = row.path.unwrap_or_else(|| rel.clone());
-            let line_num = row.line.unwrap_or(1);
-            let text = row.text.unwrap_or_default();
-            chunks.push(SemanticChunkMeta {
-                file_path,
-                file_name: rel,
-                line: line_num,
-                text,
-            });
-        }
-
-        let count = vec_count.min(chunks.len());
-        let mut seen_raw: HashSet<&str> = HashSet::new();
+        let chunks_raw =
+            std::fs::read(&meta_path).map_err(|e| format!("read chunks.jsonl: {e}"))?;
+        let mut chunk_spans: Vec<Range<usize>> = Vec::with_capacity(vec_count);
         let mut key_to_id: HashMap<String, u32> = HashMap::new();
         let mut unique_file_keys: Vec<String> = Vec::new();
-        let mut chunk_file_ids: Vec<u32> = Vec::with_capacity(count);
-        for c in &chunks[..count] {
-            seen_raw.insert(c.file_path.as_str());
-            let norm_key = normalize_path_key_str(&c.file_path);
-            let file_id = if let Some(&id) = key_to_id.get(&norm_key) {
-                id
-            } else {
-                let id = u32::try_from(unique_file_keys.len())
-                    .map_err(|_| "too many unique files in semantic index".to_string())?;
-                unique_file_keys.push(norm_key.clone());
-                key_to_id.insert(norm_key, id);
-                id
-            };
-            chunk_file_ids.push(file_id);
-        }
-        let unique_files = seen_raw.len();
+        let mut chunk_file_ids: Vec<u32> = Vec::with_capacity(vec_count);
+
+        let unique_files = {
+            fn register_path<'a>(
+                file_path: Cow<'a, str>,
+                seen_raw: &mut HashSet<Cow<'a, str>>,
+                key_to_id: &mut HashMap<String, u32>,
+                unique_file_keys: &mut Vec<String>,
+            ) -> Result<u32, String> {
+                let norm_key = normalize_path_key_str(file_path.as_ref());
+                seen_raw.insert(file_path);
+                let file_id = if let Some(&id) = key_to_id.get(&norm_key) {
+                    id
+                } else {
+                    let id = u32::try_from(unique_file_keys.len())
+                        .map_err(|_| "too many unique files in semantic index".to_string())?;
+                    unique_file_keys.push(norm_key.clone());
+                    key_to_id.insert(norm_key, id);
+                    id
+                };
+                Ok(file_id)
+            }
+
+            let mut seen_raw: HashSet<Cow<'_, str>> = HashSet::new();
+            let mut last_raw_path: Option<Range<usize>> = None;
+            let mut last_file_id: u32 = 0;
+
+            let mut pos = 0usize;
+            let total_len = chunks_raw.len();
+            while pos < total_len && chunk_spans.len() < vec_count {
+                let line_start = pos;
+                let line_end = match chunks_raw[pos..].iter().position(|&b| b == b'\n') {
+                    Some(rel_nl) => {
+                        pos = line_start + rel_nl + 1;
+                        line_start + rel_nl
+                    }
+                    None => {
+                        pos = total_len;
+                        total_len
+                    }
+                };
+                let raw_line = &chunks_raw[line_start..line_end];
+                let (t_start, t_end) = trim_ascii_whitespace(raw_line);
+                if t_start == t_end {
+                    continue;
+                }
+                let trimmed = &raw_line[t_start..t_end];
+                if trimmed.len() < 2 || trimmed[0] != b'{' || trimmed[trimmed.len() - 1] != b'}' {
+                    return Err("parse chunks.jsonl: expected JSON object".to_string());
+                }
+
+                let abs_start = line_start + t_start;
+                let abs_end = line_start + t_end;
+                chunk_spans.push(abs_start..abs_end);
+
+                if let Some((path_start, path_end, has_escape)) = fast_locate_jsonl_path(trimmed) {
+                    let abs_path_range = (abs_start + path_start)..(abs_start + path_end);
+                    let same_as_last = last_raw_path.as_ref().is_some_and(|prev| {
+                        chunks_raw[prev.clone()] == chunks_raw[abs_path_range.clone()]
+                    });
+                    if same_as_last {
+                        chunk_file_ids.push(last_file_id);
+                        continue;
+                    }
+
+                    let file_path =
+                        decode_json_string_slice(&trimmed[path_start..path_end], has_escape)
+                            .ok_or_else(|| "invalid path string in chunks.jsonl".to_string())?;
+                    let file_id = register_path(
+                        file_path,
+                        &mut seen_raw,
+                        &mut key_to_id,
+                        &mut unique_file_keys,
+                    )?;
+                    last_raw_path = Some(abs_path_range);
+                    last_file_id = file_id;
+                    chunk_file_ids.push(file_id);
+                } else {
+                    last_raw_path = None;
+                    let row: JsonlChunkPathRow<'_> = serde_json::from_slice(trimmed)
+                        .map_err(|e| format!("parse chunks.jsonl: {e}"))?;
+                    let file_path = row.path.or(row.rel).unwrap_or(Cow::Borrowed(""));
+                    let file_id = register_path(
+                        file_path,
+                        &mut seen_raw,
+                        &mut key_to_id,
+                        &mut unique_file_keys,
+                    )?;
+                    chunk_file_ids.push(file_id);
+                }
+            }
+
+            seen_raw.len()
+        };
+
+        let count = chunk_spans.len();
         let mut index = Self {
             mmap,
             dim,
             count,
             unique_files,
-            chunks,
+            chunks_raw,
+            chunk_spans,
             norms: Vec::new(),
             unique_file_keys,
             chunk_file_ids,
@@ -1157,6 +1218,21 @@ impl MmapVectorIndex {
             .collect()
     }
 
+    fn parse_chunk_meta(&self, idx: usize) -> Option<SemanticChunkMeta> {
+        let span = self.chunk_spans.get(idx)?;
+        let row: JsonlChunkRow = serde_json::from_slice(&self.chunks_raw[span.clone()]).ok()?;
+        let rel = row.rel.unwrap_or_default();
+        let file_path = row.path.unwrap_or_else(|| rel.clone());
+        let line = row.line.unwrap_or(1);
+        let text = row.text.unwrap_or_default();
+        Some(SemanticChunkMeta {
+            file_path,
+            file_name: rel,
+            line,
+            text,
+        })
+    }
+
     /// Ranks all chunks against `query_vec` via zero-copy SIMD cosine similarity and returns top `limit`.
     pub fn search(&self, query_vec: &[f32], limit: usize) -> Vec<SearchResult> {
         self.search_inner(query_vec, limit, None)
@@ -1250,19 +1326,19 @@ impl MmapVectorIndex {
         let mut top = heap.into_vec();
         top.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.idx.cmp(&b.idx)));
         top.into_iter()
-            .map(|entry| {
-                let meta = &self.chunks[entry.idx];
-                SearchResult {
-                    file_path: meta.file_path.clone(),
-                    file_name: meta.file_name.clone(),
+            .filter_map(|entry| {
+                let meta = self.parse_chunk_meta(entry.idx)?;
+                Some(SearchResult {
+                    file_path: meta.file_path,
+                    file_name: meta.file_name,
                     matches: vec![SearchMatch {
                         line: meta.line,
                         col: 1,
-                        text: meta.text.clone(),
+                        text: meta.text,
                         context: Vec::new(),
                         score: Some(entry.score as f64),
                     }],
-                }
+                })
             })
             .collect()
     }
@@ -3199,10 +3275,9 @@ mod tests {
                 let q = embed_local_hash(query_text, 64);
                 assert_eq!(idx_i.search(&q, 5), idx_c.search(&q, 5));
             }
-            assert!(idx_i
-                .chunks
-                .iter()
-                .any(|c| c.text.contains("Tricky suffix text ,\"v\":999}")));
+            assert!((0..idx_i.len()).any(|i| idx_i
+                .parse_chunk_meta(i)
+                .is_some_and(|c| c.text.contains("Tricky suffix text ,\"v\":999}"))));
         }
 
         // 3. Repeated multi-file parallel rebuilds produce deterministic chunk order and vectors.
@@ -3300,7 +3375,7 @@ mod tests {
             let mut chunks = Vec::with_capacity(prev_idx.len());
             let mut vectors = Vec::with_capacity(prev_idx.len() * 64);
             for i in 0..prev_idx.len() {
-                chunks.push(prev_idx.chunks[i].clone());
+                chunks.push(prev_idx.parse_chunk_meta(i).unwrap());
                 vectors.extend_from_slice(prev_idx.vector_slice(i).unwrap());
             }
             drop(prev_idx);
@@ -3343,6 +3418,221 @@ mod tests {
 
         println!(
             "bench_incremental_update_50k_64d: baseline_open_mmap_median={baseline_median_ms:.3}ms raw_retention_median={raw_median_ms:.3}ms speedup={speedup:.2}x"
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn lazy_span_open_handles_go_v1_missing_path_and_default_line() {
+        let dir = temp_dir("lazy-go-v1");
+        let vectors = vec![
+            1.0f32, 0.0, 0.0, 0.0, // row 0: Go v1 without path and without line
+            0.8, 0.6, 0.0, 0.0, // row 1: same rel, explicit line
+            0.0, 1.0, 0.0, 0.0, // row 2: different rel, no path
+        ];
+        // Write valid MDSV header + vectors via write_atomic, then overwrite chunks.jsonl with Go v1 rows.
+        let placeholder: Vec<SemanticChunkMeta> = (0..3)
+            .map(|i| SemanticChunkMeta {
+                file_path: format!("p{i}.md"),
+                file_name: format!("p{i}.md"),
+                line: 1,
+                text: "x".to_string(),
+            })
+            .collect();
+        MmapVectorIndex::write_atomic(&dir, 4, &placeholder, &vectors).unwrap();
+
+        let go_v1_jsonl = concat!(
+            "{\"rel\":\"2026-09-17.md\",\"text\":\"missing path and line\",\"v\":0}\n",
+            "{\"rel\":\"2026-09-17.md\",\"line\":12,\"text\":\"second chunk same rel\",\"v\":1}\n",
+            "{\"rel\":\"2026-09-15.md\",\"line\":4,\"text\":\"other file\",\"v\":2}\n",
+        );
+        std::fs::write(dir.join("chunks.jsonl"), go_v1_jsonl).unwrap();
+
+        let idx = MmapVectorIndex::open_mmap(&dir).unwrap();
+        assert_eq!(idx.len(), 3);
+        assert_eq!(idx.unique_files(), 2);
+        assert_eq!(idx.unique_file_keys.len(), 2);
+        assert_eq!(idx.chunk_file_ids, vec![0, 0, 1]);
+
+        let hits = idx.search(&[1.0, 0.0, 0.0, 0.0], 2);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].file_path, "2026-09-17.md");
+        assert_eq!(hits[0].file_name, "2026-09-17.md");
+        assert_eq!(hits[0].matches[0].line, 1);
+        assert_eq!(hits[0].matches[0].text, "missing path and line");
+        assert_eq!(hits[1].matches[0].line, 12);
+
+        let allowed: HashSet<String> = [normalize_path_key_str("2026-09-15.md")]
+            .into_iter()
+            .collect();
+        let filtered = idx.search_filtered_normalized(&[0.5, 0.866, 0.0, 0.0], 5, &allowed);
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].file_path, "2026-09-15.md");
+        assert_eq!(filtered[0].matches[0].text, "other file");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn lazy_span_open_handles_escaped_paths_slash_variants_and_non_contiguous_files() {
+        let dir = temp_dir("lazy-escaped-noncontig");
+        let chunks = vec![
+            SemanticChunkMeta {
+                file_path: r#"C:\Notes\dir "quoted"\alpha.md"#.to_string(),
+                file_name: "alpha.md".to_string(),
+                line: 1,
+                text: "alpha first".to_string(),
+            },
+            SemanticChunkMeta {
+                file_path: r#"C:\Notes\dir "quoted"\alpha.md"#.to_string(),
+                file_name: "alpha.md".to_string(),
+                line: 2,
+                text: "alpha second contiguous".to_string(),
+            },
+            SemanticChunkMeta {
+                file_path: r"C:\Notes\日本語\beta.md".to_string(),
+                file_name: "beta.md".to_string(),
+                line: 5,
+                text: "beta middle".to_string(),
+            },
+            // Same normalized file as chunks 0-1, but using forward slashes (distinct raw path).
+            SemanticChunkMeta {
+                file_path: r#"C:/Notes/dir "quoted"/alpha.md"#.to_string(),
+                file_name: "alpha.md".to_string(),
+                line: 9,
+                text: "alpha slash variant non-contiguous".to_string(),
+            },
+            // Non-contiguous repeat of exact raw path from chunk 2.
+            SemanticChunkMeta {
+                file_path: r"C:\Notes\日本語\beta.md".to_string(),
+                file_name: "beta.md".to_string(),
+                line: 11,
+                text: "beta non-contiguous repeat".to_string(),
+            },
+        ];
+        let vectors = vec![
+            0.95, 0.31, 0.0, 0.0, // 0: alpha backslash
+            0.85, 0.52, 0.0, 0.0, // 1: alpha backslash contiguous
+            1.00, 0.00, 0.0, 0.0, // 2: beta
+            0.75, 0.66, 0.0, 0.0, // 3: alpha forward slash
+            0.60, 0.80, 0.0, 0.0, // 4: beta non-contiguous
+        ];
+        MmapVectorIndex::write_atomic(&dir, 4, &chunks, &vectors).unwrap();
+
+        let idx = MmapVectorIndex::open_mmap(&dir).unwrap();
+        assert_eq!(idx.len(), 5);
+        // 3 distinct raw paths (alpha backslash, beta, alpha forward slash)
+        // but only 2 normalized unique_file_keys.
+        assert_eq!(idx.unique_files(), 3);
+        assert_eq!(idx.unique_file_keys.len(), 2);
+        assert_eq!(idx.chunk_file_ids, vec![0, 0, 1, 0, 1]);
+
+        let query = [1.0, 0.0, 0.0, 0.0];
+        let allowed_alpha: HashSet<String> =
+            [normalize_path_key_str(r#"C:/Notes/dir "quoted"/alpha.md"#)]
+                .into_iter()
+                .collect();
+        let alpha_hits = idx.search_filtered_normalized(&query, 10, &allowed_alpha);
+        assert_eq!(alpha_hits.len(), 3);
+        assert_eq!(alpha_hits[0].matches[0].text, "alpha first");
+        assert_eq!(alpha_hits[1].matches[0].text, "alpha second contiguous");
+        assert_eq!(
+            alpha_hits[2].matches[0].text,
+            "alpha slash variant non-contiguous"
+        );
+
+        let allowed_beta: HashSet<String> = [normalize_path_key_str("C:/Notes/日本語/beta.md")]
+            .into_iter()
+            .collect();
+        let beta_hits = idx.search_filtered_normalized(&query, 10, &allowed_beta);
+        assert_eq!(beta_hits.len(), 2);
+        assert_eq!(beta_hits[0].matches[0].text, "beta middle");
+        assert_eq!(beta_hits[1].matches[0].text, "beta non-contiguous repeat");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn lazy_span_open_rejects_corrupt_jsonl_lines() {
+        let dir = temp_dir("lazy-corrupt");
+        let chunks = vec![SemanticChunkMeta {
+            file_path: "/notes/a.md".to_string(),
+            file_name: "a.md".to_string(),
+            line: 1,
+            text: "valid".to_string(),
+        }];
+        let vectors = vec![1.0, 0.0, 0.0, 0.0];
+        MmapVectorIndex::write_atomic(&dir, 4, &chunks, &vectors).unwrap();
+
+        for bad in [
+            "not-a-json-object\n",
+            "{\"rel\":\"a.md\",\"path\":\"/notes/a.md\"\n",
+            "{corrupt_fallback}\n",
+            "[\"array\",\"not\",\"object\"]\n",
+        ] {
+            std::fs::write(dir.join("chunks.jsonl"), bad).unwrap();
+            let err = MmapVectorIndex::open_mmap(&dir)
+                .err()
+                .expect("corrupt chunks.jsonl must fail open_mmap");
+            assert!(
+                err.contains("chunks.jsonl"),
+                "unexpected error for {bad:?}: {err}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[ignore = "manual release benchmark: cargo test -p syki-core --release bench_open_mmap_and_search_50k_64d -- --ignored --nocapture"]
+    fn bench_open_mmap_and_search_50k_64d() {
+        let dir = temp_dir("bench-open-search-50k");
+        let scrap_dir = dir.join("scraps");
+        let idx_dir = dir.join("semindex");
+        std::fs::create_dir_all(&scrap_dir).unwrap();
+
+        let num_files = 200usize;
+        let lines_per_file = 250usize;
+        for f in 0..num_files {
+            let mut body = String::with_capacity(lines_per_file * 80);
+            for l in 0..lines_per_file {
+                body.push_str(&format!(
+                    "note file {f} line {l} rust memory mapped semantic search vector index topic {}\n",
+                    (f * lines_per_file + l) % 97
+                ));
+            }
+            std::fs::write(scrap_dir.join(format!("note_{f:03}.md")), body).unwrap();
+        }
+
+        let cold = update_local_semantic_index(&scrap_dir, &idx_dir, true).unwrap();
+        assert_eq!(cold.chunks, num_files * lines_per_file);
+
+        let query = embed_local_hash("rust memory mapped semantic search vector index", 64);
+        let mut open_samples_ms = Vec::with_capacity(5);
+        let mut search_samples_ms = Vec::with_capacity(5);
+        for _ in 0..5usize {
+            let t0 = std::time::Instant::now();
+            let idx = MmapVectorIndex::open_mmap(&idx_dir).unwrap();
+            let open_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            assert_eq!(idx.len(), num_files * lines_per_file);
+            assert_eq!(idx.unique_files(), num_files);
+
+            let t1 = std::time::Instant::now();
+            let hits = idx.search(&query, 20);
+            let search_ms = t1.elapsed().as_secs_f64() * 1000.0;
+            assert_eq!(hits.len(), 20);
+
+            open_samples_ms.push(open_ms);
+            search_samples_ms.push(search_ms);
+        }
+        open_samples_ms.sort_by(|a, b| a.total_cmp(b));
+        search_samples_ms.sort_by(|a, b| a.total_cmp(b));
+        let open_median_ms = open_samples_ms[open_samples_ms.len() / 2];
+        let search_median_ms = search_samples_ms[search_samples_ms.len() / 2];
+
+        println!(
+            "bench_open_mmap_and_search_50k_64d: open_mmap_median={open_median_ms:.3}ms search_top20_median={search_median_ms:.3}ms"
         );
 
         let _ = std::fs::remove_dir_all(dir);

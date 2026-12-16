@@ -353,20 +353,31 @@ impl LlamaSidecar {
         }
     }
 
+    fn take_child_for_stop(&self) -> Option<Child> {
+        let mut st = self.state().lock().unwrap_or_else(|e| e.into_inner());
+        st.generation = st.generation.wrapping_add(1);
+        self.stop_generation.store(st.generation, Ordering::Release);
+        st.port = 0;
+        st.model_path = None;
+        st.child.take()
+    }
+
     /// Stops the running sidecar (if any) and cancels any in-flight startup.
     ///
     /// Never holds the state mutex while terminating the child process.
     pub fn stop(&self) {
-        let child_to_stop = {
-            let mut st = self.state().lock().unwrap_or_else(|e| e.into_inner());
-            st.generation = st.generation.wrapping_add(1);
-            self.stop_generation.store(st.generation, Ordering::Release);
-            st.port = 0;
-            st.model_path = None;
-            st.child.take()
-        };
-        if let Some(child) = child_to_stop {
+        if let Some(child) = self.take_child_for_stop() {
             terminate_child(child);
+        }
+    }
+
+    /// Non-blocking variant of [`Self::stop`] for UI-thread teardown paths.
+    ///
+    /// Advances `stop_generation` and clears sidecar state immediately under the mutex,
+    /// then spawns a background thread to kill and reap any running child process.
+    pub fn stop_async(&self) {
+        if let Some(child) = self.take_child_for_stop() {
+            std::thread::spawn(move || terminate_child(child));
         }
     }
 
@@ -646,5 +657,45 @@ mod tests {
         assert!(st.child.is_none());
         assert_eq!(st.port, 0);
         assert!(st.model_path.is_none());
+    }
+
+    #[test]
+    fn stop_async_returns_immediately_and_allows_immediate_restart() {
+        let sidecar = test_sidecar("/completion");
+        let _cleanup = StopSidecarOnDrop(Arc::clone(&sidecar));
+
+        let url1 = sidecar
+            .ensure_running_with(
+                PathBuf::from("test-stop-async-1.gguf"),
+                |_, _| spawn_dummy_child(),
+                |_, _, _| Ok(()),
+            )
+            .expect("initial startup should succeed");
+        assert!(url1.ends_with("/completion"));
+        assert!(sidecar.status().0);
+        let gen_before = sidecar.stop_generation();
+
+        let t0 = Instant::now();
+        sidecar.stop_async();
+        let elapsed = t0.elapsed();
+
+        assert!(
+            elapsed < Duration::from_millis(50),
+            "stop_async() blocked for {:?} (expected < 50ms)",
+            elapsed
+        );
+        assert_eq!(sidecar.stop_generation(), gen_before + 1);
+        assert_eq!(sidecar.status(), (false, 0));
+
+        // Immediate subsequent startup must not race with the background termination.
+        let url2 = sidecar
+            .ensure_running_with(
+                PathBuf::from("test-stop-async-2.gguf"),
+                |_, _| spawn_dummy_child(),
+                |_, _, _| Ok(()),
+            )
+            .expect("immediate restart after stop_async should succeed");
+        assert!(url2.ends_with("/completion"));
+        assert!(sidecar.status().0);
     }
 }
