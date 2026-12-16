@@ -431,7 +431,7 @@ fn redact_url_userinfo(msg: &str) -> String {
     out
 }
 
-fn redact_url_secrets(msg: &str) -> String {
+pub(crate) fn redact_url_secrets(msg: &str) -> String {
     let mut out = redact_url_userinfo(msg);
     let mut search_from = 0usize;
     while let Some(rel_sep) = out[search_from..].find(['?', '&']) {
