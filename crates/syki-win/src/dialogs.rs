@@ -113,12 +113,17 @@ const BLOCKED_OPEN_EXTENSIONS: &[&str] = &[
     "cmd",
     "com",
     "ps1",
+    "ps2",
+    "psc1",
+    "psc2",
     "psm1",
     "psd1",
     "vbs",
     "vbe",
     "js",
     "jse",
+    "ws",
+    "wsc",
     "wsf",
     "wsh",
     "hta",
@@ -127,16 +132,36 @@ const BLOCKED_OPEN_EXTENSIONS: &[&str] = &[
     "scr",
     "msi",
     "msp",
+    "msix",
+    "msixbundle",
+    "appx",
+    "appxbundle",
     "pif",
     "cpl",
     "msc",
     "jar",
+    "jnlp",
     "reg",
     "scf",
+    "sct",
     "inf",
+    "chm",
+    "diagcab",
+    "settingcontent-ms",
+    "search-ms",
+    "library-ms",
+    "searchconnector-ms",
     "appref-ms",
     "application",
+    "xbap",
+    "gadget",
     "msu",
+    "iso",
+    "img",
+    "vhd",
+    "vhdx",
+    "py",
+    "pyw",
 ];
 
 /// Validates that a path is a safe local filesystem path before any filesystem I/O.
@@ -203,8 +228,48 @@ pub fn is_blocked_executable_extension(path: &Path) -> bool {
     BLOCKED_OPEN_EXTENSIONS.contains(&lower.as_str())
 }
 
-/// Opens an existing local file or folder in the default Windows shell handler.
-pub fn open_path_in_shell(path: &Path) -> Result<(), String> {
+fn strip_local_verbatim_prefix(canon: &Path) -> PathBuf {
+    if let Some(rest) = canon.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 2
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes.len() == 2 || bytes[2] == b'\\' || bytes[2] == b'/')
+        {
+            return PathBuf::from(rest);
+        }
+    }
+    canon.to_path_buf()
+}
+
+fn validate_canonical_local_path(canon: &Path, original: &Path) -> Result<PathBuf, String> {
+    let canon_str = canon.to_string_lossy().replace('/', "\\");
+    if is_unc_canonical_path(&canon_str) {
+        return Err(format!(
+            "refused to open network path target: {}",
+            original.display()
+        ));
+    }
+    Ok(strip_local_verbatim_prefix(canon))
+}
+
+fn canonicalize_local_path_with<F>(
+    target: &Path,
+    original: &Path,
+    canonicalize: F,
+) -> Result<PathBuf, String>
+where
+    F: FnOnce(&Path) -> std::io::Result<PathBuf>,
+{
+    let canon = canonicalize(target)
+        .map_err(|e| format!("failed to canonicalize path {}: {e}", original.display()))?;
+    validate_canonical_local_path(&canon, original)
+}
+
+fn resolve_shell_open_target_with<F>(path: &Path, canonicalize: F) -> Result<PathBuf, String>
+where
+    F: FnOnce(&Path) -> std::io::Result<PathBuf>,
+{
     validate_local_path(path)?;
     if !path.is_dir() && is_blocked_executable_extension(path) {
         return Err(format!(
@@ -215,24 +280,52 @@ pub fn open_path_in_shell(path: &Path) -> Result<(), String> {
     if !path.exists() {
         return Err(format!("path does not exist: {}", path.display()));
     }
-    if !path.is_dir() {
-        if let Ok(canon) = std::fs::canonicalize(path) {
-            let canon_str = canon.to_string_lossy().replace('/', "\\");
-            if is_unc_canonical_path(&canon_str) {
-                return Err(format!(
-                    "refused to open network path target: {}",
-                    path.display()
-                ));
-            }
-            if !canon.is_dir() && is_blocked_executable_extension(&canon) {
-                return Err(format!(
-                    "refused to open executable or script target: {}",
-                    path.display()
-                ));
-            }
-        }
+    let canon = canonicalize_local_path_with(path, path, canonicalize)?;
+    if !canon.is_dir() && is_blocked_executable_extension(&canon) {
+        return Err(format!(
+            "refused to open executable or script target: {}",
+            path.display()
+        ));
     }
-    let path_owned = path.to_path_buf();
+    Ok(canon)
+}
+
+fn resolve_shell_open_target(path: &Path) -> Result<PathBuf, String> {
+    resolve_shell_open_target_with(path, |p| std::fs::canonicalize(p))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum RevealTarget {
+    Select(PathBuf),
+    OpenDir(PathBuf),
+}
+
+fn resolve_reveal_target_with<F>(path: &Path, canonicalize: F) -> Result<RevealTarget, String>
+where
+    F: FnOnce(&Path) -> std::io::Result<PathBuf>,
+{
+    validate_local_path(path)?;
+    if path.exists() {
+        let canon = canonicalize_local_path_with(path, path, canonicalize)?;
+        return Ok(RevealTarget::Select(canon));
+    }
+    if let Some(parent) = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty() && p.exists())
+    {
+        let canon_parent = canonicalize_local_path_with(parent, path, canonicalize)?;
+        return Ok(RevealTarget::OpenDir(canon_parent));
+    }
+    Err(format!("path does not exist: {}", path.display()))
+}
+
+fn resolve_reveal_target(path: &Path) -> Result<RevealTarget, String> {
+    resolve_reveal_target_with(path, |p| std::fs::canonicalize(p))
+}
+
+/// Opens an existing local file or folder in the default Windows shell handler.
+pub fn open_path_in_shell(path: &Path) -> Result<(), String> {
+    let path_owned = resolve_shell_open_target(path)?;
     run_with_sta_com(move || {
         let path_h = HSTRING::from(path_owned.as_os_str());
         let res = unsafe {
@@ -254,23 +347,22 @@ pub fn open_path_in_shell(path: &Path) -> Result<(), String> {
 
 /// Reveals a file in Windows Explorer (`/select,<path>`), or opens its parent folder if missing.
 pub fn reveal_in_explorer(path: &Path) -> Result<(), String> {
-    validate_local_path(path)?;
-    if path.exists() {
-        let arg = format!("/select,{}", path.display());
-        Command::new("explorer.exe")
-            .arg(arg)
-            .spawn()
-            .map_err(|e| format!("failed to launch explorer.exe: {e}"))?;
-        return Ok(());
+    match resolve_reveal_target(path)? {
+        RevealTarget::Select(canon) => {
+            let arg = format!("/select,{}", canon.display());
+            Command::new("explorer.exe")
+                .arg(arg)
+                .spawn()
+                .map_err(|e| format!("failed to launch explorer.exe: {e}"))?;
+        }
+        RevealTarget::OpenDir(canon_parent) => {
+            Command::new("explorer.exe")
+                .arg(canon_parent)
+                .spawn()
+                .map_err(|e| format!("failed to launch explorer.exe: {e}"))?;
+        }
     }
-    if let Some(parent) = path.parent().filter(|p| p.exists()) {
-        Command::new("explorer.exe")
-            .arg(parent)
-            .spawn()
-            .map_err(|e| format!("failed to launch explorer.exe: {e}"))?;
-        return Ok(());
-    }
-    Err(format!("path does not exist: {}", path.display()))
+    Ok(())
 }
 
 /// Strips path separators and Windows-invalid filename characters, falling back to `untitled.md`.
@@ -644,6 +736,33 @@ mod tests {
             "host.wsh",
             "old.com",
             "enc.vbe",
+            "./inert-marker.chm",
+            "./inert-marker.msix",
+            "./inert-marker.appx",
+            "./inert-marker.appxbundle",
+            "./inert-marker.msixbundle",
+            "./inert-marker.diagcab",
+            "./inert-marker.settingcontent-ms",
+            "./inert-marker.search-ms",
+            "./inert-marker.library-ms",
+            "./inert-marker.searchconnector-ms",
+            "./inert-marker.sct",
+            "./inert-marker.wsc",
+            "./inert-marker.ws",
+            "./inert-marker.xbap",
+            "./inert-marker.jnlp",
+            "./inert-marker.ps2",
+            "./inert-marker.psc1",
+            "./inert-marker.psc2",
+            "./inert-marker.gadget",
+            "./inert-marker.iso",
+            "./inert-marker.img",
+            "./inert-marker.vhd",
+            "./inert-marker.vhdx",
+            "./inert-marker.py",
+            "./inert-marker.pyw",
+            "CAPS.DIAGCAB.",
+            "script.CHM..  ",
         ] {
             assert!(
                 is_blocked_executable_extension(Path::new(blocked)),
@@ -657,6 +776,7 @@ mod tests {
             "C:/docs/spec.pdf",
             "assets/screenshot.png",
             "docs/proposal.docx",
+            "data/export.csv",
             "notes/Makefile",
             "notes/folder.with.dots/readme.md",
         ] {
@@ -685,6 +805,169 @@ mod tests {
         assert!(!is_unc_canonical_path(r"\\?\D:\あ"));
         assert!(is_unc_canonical_path(r"\\?\UNC\server\share\note.md"));
         assert!(is_unc_canonical_path(r"\\?\unc\server\share\note.md"));
+    }
+
+    #[test]
+    fn strip_local_verbatim_prefix_only_strips_local_drive_prefix() {
+        assert_eq!(
+            strip_local_verbatim_prefix(Path::new(r"\\?\C:\Users\alice\notes\readme.md")),
+            PathBuf::from(r"C:\Users\alice\notes\readme.md")
+        );
+        assert_eq!(
+            strip_local_verbatim_prefix(Path::new(r"\\?\C:\履歴\history\test.md")),
+            PathBuf::from(r"C:\履歴\history\test.md")
+        );
+        assert_eq!(
+            strip_local_verbatim_prefix(Path::new(r"\\?\D:\")),
+            PathBuf::from(r"D:\")
+        );
+        assert_eq!(
+            strip_local_verbatim_prefix(Path::new(r"\\?\UNC\server\share\note.md")),
+            PathBuf::from(r"\\?\UNC\server\share\note.md")
+        );
+        assert_eq!(
+            strip_local_verbatim_prefix(Path::new(r"\\?\Volume{1234}\notes")),
+            PathBuf::from(r"\\?\Volume{1234}\notes")
+        );
+    }
+
+    #[test]
+    fn resolve_shell_open_target_enforces_fail_closed_canonicalization_and_unc_checks() {
+        let tmp =
+            std::env::temp_dir().join(format!("syki-dialogs-open-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let dir_with_ext = tmp.join("archive.msix");
+        std::fs::create_dir_all(&dir_with_ext).expect("create temp test dir");
+        let doc_file = tmp.join("readme.md");
+        std::fs::write(&doc_file, "# hello").expect("write temp doc");
+
+        // Directory resolving to a UNC target must be rejected
+        let dir_unc = resolve_shell_open_target_with(&dir_with_ext, |_| {
+            Ok(PathBuf::from(r"\\?\UNC\attacker\share\dir"))
+        });
+        assert!(
+            dir_unc
+                .as_ref()
+                .is_err_and(|e| e.contains("network path target")),
+            "expected UNC directory canonicalization to be rejected, got: {dir_unc:?}"
+        );
+
+        // Fail closed when canonicalization returns an error (directory and file)
+        let dir_err = resolve_shell_open_target_with(&dir_with_ext, |_| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "access denied",
+            ))
+        });
+        assert!(
+            dir_err
+                .as_ref()
+                .is_err_and(|e| e.contains("failed to canonicalize")),
+            "expected fail-closed canonicalization error for dir, got: {dir_err:?}"
+        );
+        let file_err = resolve_shell_open_target_with(&doc_file, |_| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "access denied",
+            ))
+        });
+        assert!(
+            file_err
+                .as_ref()
+                .is_err_and(|e| e.contains("failed to canonicalize")),
+            "expected fail-closed canonicalization error for file, got: {file_err:?}"
+        );
+
+        // Benign file resolving to a blocked executable extension must be rejected
+        let symlink_exec = resolve_shell_open_target_with(&doc_file, |_| {
+            Ok(PathBuf::from(r"\\?\C:\notes\inert-marker.diagcab"))
+        });
+        assert!(
+            symlink_exec
+                .as_ref()
+                .is_err_and(|e| e.contains("refused to open executable or script target")),
+            "expected canonical executable target to be rejected, got: {symlink_exec:?}"
+        );
+
+        // Local directory ending in a blocked extension remains allowed when canonicalized locally
+        let dir_ok = resolve_shell_open_target(&dir_with_ext);
+        assert!(
+            dir_ok.is_ok(),
+            "expected local directory named archive.msix to open, got: {dir_ok:?}"
+        );
+
+        // Local document resolves and strips local \\?\ drive prefix
+        let doc_ok = resolve_shell_open_target_with(&doc_file, |_| {
+            Ok(PathBuf::from(r"\\?\C:\notes\readme.md"))
+        });
+        assert_eq!(doc_ok.unwrap(), PathBuf::from(r"C:\notes\readme.md"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn resolve_reveal_target_canonicalizes_and_rejects_unc_and_errors() {
+        let tmp =
+            std::env::temp_dir().join(format!("syki-dialogs-reveal-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).expect("create temp test dir");
+        let existing = tmp.join("note.md");
+        std::fs::write(&existing, "hello").expect("write temp file");
+        let missing = tmp.join("missing.md");
+
+        // Existing file resolving to UNC must be rejected
+        let unc_file = resolve_reveal_target_with(&existing, |_| {
+            Ok(PathBuf::from(r"\\?\UNC\attacker\share\note.md"))
+        });
+        assert!(
+            unc_file
+                .as_ref()
+                .is_err_and(|e| e.contains("network path target")),
+            "expected reveal to reject UNC file target, got: {unc_file:?}"
+        );
+
+        // Missing file whose parent resolves to UNC must be rejected
+        let unc_parent = resolve_reveal_target_with(&missing, |_| {
+            Ok(PathBuf::from(r"\\?\UNC\attacker\share\notes"))
+        });
+        assert!(
+            unc_parent
+                .as_ref()
+                .is_err_and(|e| e.contains("network path target")),
+            "expected reveal to reject UNC parent target, got: {unc_parent:?}"
+        );
+
+        // Fail closed on canonicalization error
+        let canon_err = resolve_reveal_target_with(&existing, |_| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "access denied",
+            ))
+        });
+        assert!(
+            canon_err
+                .as_ref()
+                .is_err_and(|e| e.contains("failed to canonicalize")),
+            "expected reveal to fail closed on canonicalize error, got: {canon_err:?}"
+        );
+
+        // Valid local file returns Select with stripped verbatim prefix
+        let select_ok =
+            resolve_reveal_target_with(&existing, |_| Ok(PathBuf::from(r"\\?\C:\notes\note.md")));
+        assert_eq!(
+            select_ok.unwrap(),
+            RevealTarget::Select(PathBuf::from(r"C:\notes\note.md"))
+        );
+
+        // Missing file with valid local parent returns OpenDir with stripped verbatim prefix
+        let parent_ok =
+            resolve_reveal_target_with(&missing, |_| Ok(PathBuf::from(r"\\?\C:\notes")));
+        assert_eq!(
+            parent_ok.unwrap(),
+            RevealTarget::OpenDir(PathBuf::from(r"C:\notes"))
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

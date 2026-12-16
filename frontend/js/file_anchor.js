@@ -81,11 +81,13 @@
   }
 
   const BLOCKED_EXECUTABLE_EXTENSIONS = new Set([
-    'exe', 'bat', 'cmd', 'com', 'ps1', 'psm1', 'psd1',
-    'vbs', 'vbe', 'js', 'jse', 'wsf', 'wsh', 'hta',
-    'lnk', 'url', 'scr', 'msi', 'msp', 'pif', 'cpl',
-    'msc', 'jar', 'reg', 'scf', 'inf', 'appref-ms',
-    'application', 'msu'
+    'exe', 'bat', 'cmd', 'com', 'ps1', 'ps2', 'psc1', 'psc2', 'psm1', 'psd1',
+    'vbs', 'vbe', 'js', 'jse', 'ws', 'wsc', 'wsf', 'wsh', 'hta',
+    'lnk', 'url', 'scr', 'msi', 'msp', 'msix', 'msixbundle', 'appx', 'appxbundle',
+    'pif', 'cpl', 'msc', 'jar', 'jnlp', 'reg', 'scf', 'sct', 'inf',
+    'chm', 'diagcab', 'settingcontent-ms', 'search-ms', 'library-ms', 'searchconnector-ms',
+    'appref-ms', 'application', 'xbap', 'gadget', 'msu',
+    'iso', 'img', 'vhd', 'vhdx', 'py', 'pyw'
   ]);
 
   function isUnsafeLocalPath(p) {

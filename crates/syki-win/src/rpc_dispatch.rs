@@ -5309,6 +5309,26 @@ mod tests {
         }
 
         for target in [
+            "./inert-marker.chm",
+            "./inert-marker.msix",
+            "./inert-marker.diagcab",
+            "./inert-marker.settingcontent-ms",
+            "./inert-marker.search-ms",
+            "./inert-marker.library-ms",
+            "./inert-marker.sct",
+        ] {
+            let res = state.dispatch(&req("openPath", json!([target, root.to_string_lossy()])));
+            assert!(!res.ok, "openPath must reject {target}");
+            assert!(
+                res.error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("refused to open executable or script")),
+                "openPath must reject {target} with executable/script error, got: {:?}",
+                res.error
+            );
+        }
+
+        for target in [
             r"\\127.0.0.1\share\marker.txt",
             "//127.0.0.1/share/marker.txt",
             r"\\.\pipe\test",

@@ -1715,6 +1715,7 @@ const I18N = {
     taskCloseTitle: "Close (Esc)",
     taskListTitle: "Task list (Alt+T)",
     cliExpandTitle: "Toggle command preview",
+    cliPreviewLabel: "Command preview",
     btnDelete: "Delete",
     // Plugins review pill & Settings > Tools & Search Plugins hub
     sectionPlugins: "Plugins",
@@ -3473,6 +3474,7 @@ const I18N = {
     taskCloseTitle: "閉じる (Esc)",
     taskListTitle: "タスク一覧 (Alt+T)",
     cliExpandTitle: "コマンド全文プレビュー切替",
+    cliPreviewLabel: "コマンドプレビュー",
     btnDelete: "削除",
     // Plugins review pill & Settings > Tools & Search Plugins hub
     sectionPlugins: "プラグイン",

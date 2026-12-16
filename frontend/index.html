@@ -251,7 +251,7 @@
       <!-- Floating Find & Replace Bar -->
       <div id="find-replace-bar" class="find-replace-bar hidden" data-syki-part="find-bar">
         <div class="find-row">
-          <button id="btn-toggle-replace" data-i18n-title="tipToggleReplace" class="btn-icon" title="Toggle Replace (Ctrl+H)">▶</button>
+          <button id="btn-toggle-replace" data-i18n-title="tipToggleReplace" class="btn-icon" title="Toggle Replace (Ctrl+H)" aria-expanded="false" aria-controls="replace-row">▶</button>
           <label for="find-input" class="find-field-label" data-i18n="findLabel">Find</label>
           <div class="find-input-wrap">
             <input type="text" id="find-input" placeholder="Find..." data-i18n-placeholder="findPlaceholder" spellcheck="false">
@@ -381,11 +381,11 @@
             <option value="psql -f -" label="SQL実行: PostgreSQL (psql execute stdin)"></option>
             <option value="mysql -t" label="SQL実行: MySQL 表形式 (MySQL execute stdin)"></option>
           </datalist>
-          <button id="btn-cli-filter-expand" class="btn-icon" data-i18n-title="cliExpandTitle" title="Toggle command preview">⤢</button>
+          <button id="btn-cli-filter-expand" class="btn-icon" data-i18n-title="cliExpandTitle" title="Toggle command preview" aria-expanded="false" aria-controls="cli-filter-preview">⤢</button>
           <button id="btn-cli-filter-send" data-i18n-title="tipRunEnter" class="btn-action" data-i18n="btnRunCli" title="Run (Enter)">Run</button>
           <button id="btn-cli-filter-close" data-i18n-title="tipCloseEsc" class="btn-icon" title="Close (Esc)">✕</button>
         </div>
-        <div id="cli-filter-preview" class="cli-filter-preview hidden"></div>
+        <div id="cli-filter-preview" class="cli-filter-preview hidden" tabindex="0" role="region" aria-label="Command preview" data-i18n-aria-label="cliPreviewLabel"></div>
       </div>
 
       <!-- Primary Pane (Left) -->
