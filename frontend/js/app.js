@@ -9018,10 +9018,20 @@
   function markSavedUpTo(tab, sent) {
     const now = getTabText(tab.id);
     tab.saveFailed = false; // this write worked (see the catch of saveTabNow)
+    tab.saveFailedAsSaveAs = false;
     tab.saveError = '';
     tab.isDirty = now !== null && now !== sent;
     if (tab.isDirty) armAutoSave(tab);
     else tab.autoSaveSince = 0; // nothing unsaved is waiting any more (see scheduleAutoSave)
+  }
+
+  // Refreshes the status-bar encoding label immediately after a save (e.g. UTF-8 upgrade during recovery).
+  function syncEncodingStatus(tab) {
+    if (!tab || tab.id !== activeTabId) return;
+    if (typeof statEncoding === 'undefined' || !statEncoding) return;
+    const enc = tab.encoding || 'UTF-8';
+    if (typeof lastStatEncStr !== 'undefined') lastStatEncStr = enc;
+    statEncoding.textContent = enc;
   }
 
   // The tab's text written to its file with the file's own line ending. A file the tab already knows is written through
@@ -9274,12 +9284,12 @@
       if (choice === 'save_utf8') {
         const prevEncoding = failedTab.encoding;
         failedTab.encoding = 'UTF-8';
-        const ok = await saveTab(failedTab, false);
+        const ok = await saveTab(failedTab, Boolean(failedTab.saveFailedAsSaveAs));
         if (!ok) failedTab.encoding = prevEncoding;
       } else if (choice === 'saveas') {
         await saveTab(failedTab, true);
       } else if (choice === 'retry') {
-        await saveTab(failedTab, false);
+        await saveTab(failedTab, Boolean(failedTab.saveFailedAsSaveAs));
       } else if (choice === 'busy') {
         showMessage(`${t('saveError')}${goErr(failedTab.saveError || '')}`, 4000, { important: true });
       }
@@ -9403,6 +9413,7 @@
           tab.isAutoTitle = false;
           rememberWritten(tab, res);
           markSavedUpTo(tab, sent);
+          syncEncodingStatus(tab);
           trackRecentFile(tab);
           saveSessionDebounced();
           renderTabs();
@@ -9440,6 +9451,7 @@
         }
         rememberWritten(tab, res);
         markSavedUpTo(tab, sent);
+        syncEncodingStatus(tab);
         trackRecentFile(tab);
         saveSessionDebounced();
         renderTabs();
@@ -9451,6 +9463,7 @@
       const rawErr = String((e && e.message) || e || '');
       // Keep the failure visible on the tab and status bar; background autosaves pause until the user resolves it.
       tab.saveFailed = true;
+      tab.saveFailedAsSaveAs = Boolean(forceSaveAs);
       tab.saveError = rawErr;
       renderTabs();
       if ((opts && opts.auto) || confirmModalTaken()) {
@@ -9461,12 +9474,12 @@
       if (choice === 'save_utf8') {
         const prevEncoding = tab.encoding;
         tab.encoding = 'UTF-8';
-        const ok = await saveTabNow(tab, false, opts);
+        const ok = await saveTabNow(tab, Boolean(forceSaveAs), opts);
         if (!ok) tab.encoding = prevEncoding;
         return ok;
       }
       if (choice === 'saveas') return saveTabNow(tab, true, opts);
-      if (choice === 'retry') return saveTabNow(tab, false, opts);
+      if (choice === 'retry') return saveTabNow(tab, Boolean(forceSaveAs), opts);
       if (choice === 'busy') {
         showMessage(`${t('saveError')}${goErr(rawErr)}`, 4000, { important: true });
       }
