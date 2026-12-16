@@ -149,7 +149,7 @@ body[data-bars="glass"] #status-bar {
 
 @media (max-width: 900px) {
   #header-title {
-    min-width: 72px;
+    min-width: 140px;
     margin-left: calc(var(--tab-strip-w) + 8px);
     margin-right: 8px;
   }
@@ -226,6 +226,15 @@ body[data-bars="glass"] #status-bar {
 .inline-prompt-bar.panel-dock-bottom {
   top: auto;
   bottom: calc(var(--ov-bottom) + var(--panel-top, 16px));
+}
+
+body[data-view="side"] .quick-pick-modal,
+body[data-view="pair"] .quick-pick-modal,
+body[data-view="agent"] .quick-pick-modal,
+body[data-view="side"] .inline-prompt-bar:not(.panel-dock-bottom),
+body[data-view="pair"] .inline-prompt-bar:not(.panel-dock-bottom),
+body[data-view="agent"] .inline-prompt-bar:not(.panel-dock-bottom) {
+  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--pane-band-h, 28px) + 8px);
 }
 
 body.dark-theme {
@@ -427,6 +436,7 @@ body.zen-mode #secondary-pane-header:not(:focus-within):not([data-pin]) {
      gives them is then the colour of that fill.) */
   .btn-header-icon.active,
   #btn-header-overflow[aria-expanded="true"],
+  #btn-secondary-overflow[aria-expanded="true"],
   .overflow-menu-item.active,
   .btn-pane-icon.active,
   .find-replace-bar .btn-toggle.active,
@@ -732,14 +742,19 @@ body.high-contrast #header-actions .btn-header-icon {
 }
 
 body.high-contrast #btn-header-overflow[aria-expanded="true"],
-body.high-contrast #header-overflow-menu {
+body.high-contrast #btn-secondary-overflow[aria-expanded="true"],
+body.high-contrast #header-overflow-menu,
+body.high-contrast #secondary-pane-overflow-menu {
   border-color: var(--border-color);
   color: var(--text-main);
 }
 
 body.high-contrast #header-overflow-menu .overflow-menu-item,
 body.high-contrast #header-overflow-menu .overflow-menu-section-label,
-body.high-contrast #header-overflow-menu .overflow-menu-shortcut {
+body.high-contrast #header-overflow-menu .overflow-menu-shortcut,
+body.high-contrast #secondary-pane-overflow-menu .overflow-menu-item,
+body.high-contrast #secondary-pane-overflow-menu .overflow-menu-section-label,
+body.high-contrast #secondary-pane-overflow-menu .overflow-menu-shortcut {
   color: var(--text-main);
 }
 
@@ -803,14 +818,19 @@ body.high-contrast .btn-primary:hover {
   }
 
   #btn-header-overflow[aria-expanded="true"],
-  #header-overflow-menu {
+  #btn-secondary-overflow[aria-expanded="true"],
+  #header-overflow-menu,
+  #secondary-pane-overflow-menu {
     border-color: var(--border-color);
     color: var(--text-main);
   }
 
   #header-overflow-menu .overflow-menu-item,
   #header-overflow-menu .overflow-menu-section-label,
-  #header-overflow-menu .overflow-menu-shortcut {
+  #header-overflow-menu .overflow-menu-shortcut,
+  #secondary-pane-overflow-menu .overflow-menu-item,
+  #secondary-pane-overflow-menu .overflow-menu-section-label,
+  #secondary-pane-overflow-menu .overflow-menu-shortcut {
     color: var(--text-main);
   }
 

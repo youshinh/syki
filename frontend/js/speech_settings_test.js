@@ -32,7 +32,7 @@ function fakeDoc(ids) {
 
 const PER_PROFILE = [
   'speech-engine-choice', 'voice-gemini', 'speech-whisper', 'cfg-speech-engine', 'cfg-speech-model', 'cfg-speech-model-path',
-  'cfg-speech-model-url', 'cfg-speech-model-sha', 'cfg-speech-streaming'
+  'cfg-speech-model-url', 'cfg-speech-model-sha'
 ];
 const SHARED = ['speech-engine-block', 'cfg-speech-language', 'cfg-speech-prompt', 'cfg-speech-cloud-fallback', 'cfg-speech-diarize', 'cfg-speech-enhance', 'cfg-speech-timestamps'];
 const FORM_IDS = SHARED.concat(...['-rt', '-bt'].map((sfx) => PER_PROFILE.map((id) => id + sfx)));
@@ -53,14 +53,19 @@ assert.strictEqual(S.normalizeEngine('whisper-local'), 'whisper-local');
 assert.strictEqual(S.normalizeEngine('anything else'), 'gemini');
 assert.strictEqual(S.normalizeEngine(undefined), 'gemini');
 assert.deepStrictEqual(S.normalizeWhisper(undefined), {
-  model: '', modelPath: '', customUrl: '', customSha256: '', language: '', threads: 0, prompt: '', cloudFallback: false, streaming: false,
+  model: '', modelPath: '', customUrl: '', customSha256: '', language: '', threads: 0, prompt: '', cloudFallback: false,
   diarize: false, enhance: false, timestamps: false
 });
 assert.strictEqual(S.normalizeWhisper({ threads: '6' }).threads, 6);
 assert.strictEqual(S.normalizeWhisper({ threads: -3 }).threads, 0);
 assert.strictEqual(S.normalizeWhisper({ threads: 'abc' }).threads, 0);
 assert.strictEqual(S.normalizeWhisper({ cloudFallback: 1 }).cloudFallback, true);
-assert.strictEqual(S.normalizeWhisper({ streaming: 1 }).streaming, true);
+{
+  const legacyNormalized = S.normalizeWhisper({ streaming: true, model: 'small-q5_1', language: 'ja' });
+  assert.strictEqual('streaming' in legacyNormalized, false, 'normalizeWhisper ignores legacy whisper.streaming');
+  assert.strictEqual(legacyNormalized.model, 'small-q5_1');
+  assert.strictEqual(legacyNormalized.language, 'ja');
+}
 assert.strictEqual(S.normalizeWhisper({ diarize: 1 }).diarize, true);
 assert.strictEqual(S.normalizeWhisper({ enhance: 1 }).enhance, true);
 assert.strictEqual(S.normalizeWhisper({ timestamps: 1 }).timestamps, true);
@@ -68,7 +73,7 @@ assert.strictEqual(S.normalizeWhisper({ model: 5 }).model, '');
 
 const LEGACY_WHISPER = {
   model: 'kotoba-v2.0-q5_0', modelPath: 'C:\\m\\x.bin', customUrl: 'https://h/x.bin', customSha256: 'ab12',
-  language: 'ja', threads: 6, prompt: '田中, syki::sok', cloudFallback: true, streaming: false,
+  language: 'ja', threads: 6, prompt: '田中, syki::sok', cloudFallback: true,
   diarize: false, enhance: false, timestamps: false
 };
 
@@ -137,6 +142,42 @@ const LEGACY_WHISPER = {
   assert.deepStrictEqual(out.voice.batch.whisper, LEGACY_WHISPER);
   // the options are shared: both profiles carry them (the realtime profile starts from the same Whisper model)
   assert.strictEqual(out.voice.realtime.whisper.threads, 6);
+}
+
+// Legacy config files that still contain whisper.streaming: true must load cleanly and save without corrupting other settings.
+{
+  const doc = fakeDoc(FORM_IDS);
+  S.init({ t: (k) => k, backend: null, doc });
+  const legacyStreamingConfig = {
+    voice: {
+      model: 'gemini-3.5-transcribe',
+      apiKey: 'keep-key',
+      realtime: {
+        engine: 'whisper-local',
+        model: 'rt',
+        apiStyle: 'interactions',
+        whisper: { model: 'small-q5_1', language: 'ja', threads: 4, streaming: true }
+      },
+      batch: {
+        engine: 'whisper-local',
+        model: 'bt',
+        apiStyle: 'auto',
+        whisper: { model: 'large-v3-turbo-q5_0', language: 'ja', threads: 4, streaming: true }
+      }
+    }
+  };
+  S.load(legacyStreamingConfig);
+  assert.strictEqual(doc.els['cfg-speech-engine-rt'].value, 'whisper-local');
+  assert.strictEqual(doc.els['cfg-speech-language'].value, 'ja');
+
+  const saved = JSON.parse(JSON.stringify(legacyStreamingConfig));
+  S.save(saved);
+  assert.strictEqual(saved.voice.apiKey, 'keep-key');
+  assert.strictEqual(saved.voice.realtime.engine, 'whisper-local');
+  assert.strictEqual(saved.voice.realtime.whisper.model, 'small-q5_1');
+  assert.strictEqual(saved.voice.realtime.whisper.threads, 4);
+  assert.strictEqual('streaming' in saved.voice.realtime.whisper, false);
+  assert.strictEqual('streaming' in saved.voice.batch.whisper, false);
 }
 
 // Round-trip with both profiles already written: changes in the form reach the saved voice config.

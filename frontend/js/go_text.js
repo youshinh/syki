@@ -1,72 +1,8 @@
-// Words that the Go side builds itself. Go does not know the UI language, so it words its messages in Japanese (or in both
-// languages at once), and the page used to show them as they came: an English UI showed "ファイルの保存に失敗しました: ..." after
-// "Save error:", and "フォーク爆弾パターンを検知しました (Fork bomb detected)" when the command guard refused something. Two
-// things say them in the UI language without touching the Go sources:
-//   * pickLang(text, lang): a message of the form "日本語 (English)" (the command guard) or "日本語 / English: detail" (settings
-//     packages) is cut into its two halves and the half for the UI language is kept;
-//   * localize(text, lang, tr): in an English UI a known Japanese opening ("ファイルの保存に失敗しました", "Ollamaのインストールに
-//     失敗しました", ...) is replaced by its i18n phrase; what follows it (the operating system's own words, a path) stays as it is.
-// A text this does not know comes back unchanged, so nothing is ever lost.
+// Structured Rust RPC error formatting: maps stable error codes emitted via RpcResponse::err_with_detail
+// (or inferred from known runtime messages) to localized i18n.js phrases, while keeping raw technical
+// details sanitized and separate from the primary user-facing message.
 (function (global) {
   'use strict';
-
-  // Hiragana, katakana (also the prolonged-sound mark), kanji and half-width katakana: what an English half never holds.
-  const CJK = /[぀-ヿ㐀-䶿一-鿿ｦ-ﾟ]/;
-  const SLASH_FORM = /^([\s\S]+?) \/ ([^:\n]+?)(?:: ([\s\S]*))?$/; // "日本語 / English" or "日本語 / English: detail" (packErr in app_pack.go)
-  const PAREN_FORM = /^([\s\S]*?)\s*\(([^()]+)\)$/; // "日本語 (English)" (the reasons of pkg/jev)
-
-  // The Japanese openings of backend messages that reach the screen, and the i18n key of the phrase
-  // that replaces each in an English UI.
-  const PREFIXES = [
-    ['ファイルの保存に失敗しました', 'goFileSaveFailed'],
-    ['ファイルが見つかりません', 'goFileNotFound'],
-    ['ファイルの読み込みに失敗しました', 'goFileReadFailed'],
-    ['ディレクトリは開けません', 'goFileIsFolder'],
-    ['文字コードのデコードに失敗しました', 'goDecodeFailed'],
-    ['エンコードエラー', 'goEncodeFailed'],
-    ['ファイルダイアログエラー', 'goDialogFailed'],
-    ['保存ダイアログエラー', 'goSaveDialogFailed'],
-    ['エクスポートダイアログエラー', 'goExportDialogFailed'],
-    ['テキストエクスポートに失敗しました', 'goExportTextFailed'],
-    ['開くファイルのパスが空です', 'goPathEmpty'],
-    ['パスが空です', 'goPathEmpty'],
-    ['指定されたフォルダにアクセスできません', 'goFolderDenied']
-  ].sort((a, b) => b[0].length - a[0].length);
-
-  function pickLang(text, lang) {
-    const s = String(text == null ? '' : text);
-    if (!CJK.test(s)) return s;
-    let m = SLASH_FORM.exec(s);
-    if (m && CJK.test(m[1]) && !CJK.test(m[2])) return (lang === 'ja' ? m[1] : m[2]) + (m[3] ? ': ' + m[3] : '');
-    m = PAREN_FORM.exec(s.trim());
-    // the English half is a phrase ("Fork bomb detected"), not a number with a unit or a code: "... タイムアウトしました (25s)" is whole
-    if (m && CJK.test(m[1]) && !CJK.test(m[2]) && /^[A-Z][a-z]/.test(m[2].trim())) return lang === 'ja' ? m[1] : m[2];
-    return s;
-  }
-
-  function localize(text, lang, tr) {
-    let s = pickLang(text, lang);
-    if (lang === 'ja' || !CJK.test(s) || typeof tr !== 'function') return s;
-    let out = '';
-    // "ファイルダイアログエラー: ファイルの読み込みに失敗しました: ..." has two openings: say both, then the rest as it is
-    for (let i = 0; i < 3; i++) {
-      const hit = PREFIXES.find((p) => s.startsWith(p[0]));
-      if (!hit) break;
-      const phrase = tr(hit[1]);
-      if (!phrase || phrase === hit[1]) break; // no phrase for it: leave the text alone
-      out += phrase;
-      s = s.slice(hit[0].length);
-      const sep = /^:\s*/.exec(s);
-      const rest = sep ? s.slice(sep[0].length) : '';
-      if (sep && PREFIXES.some((p) => rest.startsWith(p[0]))) {
-        out += ': ';
-        s = rest;
-        continue;
-      }
-      break;
-    }
-    return out + s;
-  }
 
   // Stable RPC error codes emitted via RpcResponse::err_with_detail mapped to i18n.js keys.
   const CODE_KEYS = {
@@ -156,9 +92,9 @@
       }
     }
 
-    const localized = localize(rawMsg, lang, tr);
+    const unknownFallback = typeof tr === 'function' ? tr('errCodeUnknown') : '';
     return {
-      message: localized || (typeof tr === 'function' && tr('errCodeUnknown') !== 'errCodeUnknown' ? tr('errCodeUnknown') : 'Error'),
+      message: rawMsg || (unknownFallback && unknownFallback !== 'errCodeUnknown' ? unknownFallback : 'Error'),
       code: code || '',
       detail: ''
     };
@@ -169,12 +105,9 @@
   }
 
   const api = {
-    pickLang: pickLang,
-    localize: localize,
     formatError: formatError,
     localizeError: localizeError,
     sanitizeDetail: sanitizeDetail,
-    PREFIXES: PREFIXES,
     CODE_KEYS: CODE_KEYS
   };
   global.GoText = api;

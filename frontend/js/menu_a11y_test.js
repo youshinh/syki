@@ -376,4 +376,36 @@ test('syncMenu and openMenu preserve menuitemcheckbox, menuitemradio, aria-check
   assert.strictEqual(doc.activeElement, trigger);
 });
 
+test('secondary-pane-overflow-menu syncs aria-expanded on #btn-secondary-overflow and supports keyboard navigation', () => {
+  const doc = makeFakeDoc('en');
+  const trigger = doc.makeEl('button', 'btn-secondary-overflow', { attrs: { 'aria-expanded': 'false' } });
+  const paneMenu = doc.makeEl('div', 'secondary-pane-overflow-menu', { classes: ['hidden'] });
+  const mkItem = (label, attrs = {}) => {
+    const item = doc.makeEl('button', '', { classes: ['menu-item', 'overflow-menu-item'], attrs });
+    item.appendChild(doc.makeEl('span', '', { classes: ['menu-label', 'overflow-menu-label'], text: label }));
+    return item;
+  };
+  const iSync = mkItem('Toggle Scroll Synchronization', { role: 'menuitemcheckbox', 'aria-checked': 'true' });
+  const iPrint = mkItem('Print or save as PDF');
+  const iAgent = mkItem('Switch to Agent Terminal', { role: 'menuitemcheckbox', 'aria-checked': 'false' });
+  [iSync, iPrint, iAgent].forEach((el) => paneMenu.appendChild(el));
+
+  MenuA11y.init(doc);
+  trigger.focus();
+  MenuA11y.openMenu(paneMenu, { doc, opener: trigger });
+  assert.strictEqual(paneMenu.classList.contains('hidden'), false);
+  assert.strictEqual(trigger.getAttribute('aria-expanded'), 'true');
+  assert.strictEqual(doc.activeElement, iSync);
+
+  paneMenu.dispatchKey('ArrowDown');
+  assert.strictEqual(doc.activeElement, iPrint);
+  paneMenu.dispatchKey('Enter');
+  assert.strictEqual(iPrint.clicked, 1);
+
+  paneMenu.dispatchKey('Escape');
+  assert.strictEqual(paneMenu.classList.contains('hidden'), true);
+  assert.strictEqual(trigger.getAttribute('aria-expanded'), 'false');
+  assert.strictEqual(doc.activeElement, trigger);
+});
+
 console.log(`\nmenu_a11y_test: ${passed} passed`);

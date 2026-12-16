@@ -1895,23 +1895,18 @@ impl CoreState {
             }
 
             "exportPlainTextAs" => {
-                let content = param_str(&req.params, 0, "content").unwrap_or_default();
-                let suggested = param_str(&req.params, 1, "suggestedName");
+                let (content, encoding, suggested) = parse_export_plain_text_params(&req.params);
                 match dialogs::pick_save_file_with_kind(
                     None,
                     suggested.as_deref(),
                     dialogs::SaveFileKind::PlainText,
                     self.ui_locale(),
                 ) {
-                    Ok(Some(path)) => match NoteFileStore::write_atomic(&path, &content, "UTF-8") {
-                        Ok(_) => RpcResponse::ok(&req.id, save_result_json(&path, &content, false)),
-                        Err(e) => RpcResponse::err(
-                            &req.id,
-                            format!("exportPlainTextAs write failed: {e}"),
-                        ),
-                    },
+                    Ok(Some(path)) => {
+                        write_exported_plain_text(&req.id, &path, &content, &encoding)
+                    }
                     Ok(None) => RpcResponse::ok(&req.id, Value::Null),
-                    Err(e) => RpcResponse::err(&req.id, e),
+                    Err(e) => rpc_err_coded(&req.id, "FILE_DIALOG_FAILED", e),
                 }
             }
 
@@ -3999,6 +3994,38 @@ fn save_result_json_with_sig(path: &Path, sig: String, conflict: bool) -> Value 
 
 fn save_result_json(path: &Path, content: &str, conflict: bool) -> Value {
     save_result_json_with_sig(path, cyrb53_utf16_sig(content), conflict)
+}
+
+fn parse_export_plain_text_params(params: &Value) -> (String, String, Option<String>) {
+    let content = param_str(params, 0, "content").unwrap_or_default();
+    let encoding = param_str(params, 1, "encoding")
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "UTF-8".into());
+    let suggested = param_str(params, 2, "suggestedName").filter(|s| !s.trim().is_empty());
+    (content, encoding, suggested)
+}
+
+fn write_exported_plain_text(
+    req_id: &str,
+    path: &Path,
+    content: &str,
+    encoding: &str,
+) -> RpcResponse {
+    let plain_text = syki_core::plain_text::strip_markdown(content);
+    match NoteFileStore::write_atomic(path, &plain_text, encoding) {
+        Ok(_) => RpcResponse::ok(req_id, save_result_json(path, &plain_text, false)),
+        Err(e) => {
+            let msg = format_save_error_for_path("exportPlainTextAs write failed", &e, path);
+            let code = match &e {
+                StorageError::EncodingLossy { .. } => "FILE_ENCODING_LOSSY",
+                _ => {
+                    let raw_msg = format!("exportPlainTextAs write failed: {e}");
+                    classify_file_io_error(&raw_msg, "FILE_SAVE_FAILED")
+                }
+            };
+            rpc_err_coded(req_id, code, msg)
+        }
+    }
 }
 
 fn resolve_note_folder(env: &RuntimeEnv, folder: &str) -> PathBuf {
@@ -8265,6 +8292,90 @@ mod tests {
                 .load(std::sync::atomic::Ordering::Relaxed),
             0,
             "getStartupFile, readFileByPath, and openFile helper must warm disk_sig_cache"
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn export_plain_text_params_support_positional_and_named_shapes() {
+        let (content, encoding, suggested) =
+            parse_export_plain_text_params(&json!(["# Title\n**Body**", "Shift_JIS", "note.txt"]));
+        assert_eq!(content, "# Title\n**Body**");
+        assert_eq!(encoding, "Shift_JIS");
+        assert_eq!(suggested.as_deref(), Some("note.txt"));
+
+        let (content_named, encoding_named, suggested_named) =
+            parse_export_plain_text_params(&json!({
+                "content": "hello",
+                "encoding": "UTF-16LE",
+                "suggestedName": "summary.txt"
+            }));
+        assert_eq!(content_named, "hello");
+        assert_eq!(encoding_named, "UTF-16LE");
+        assert_eq!(suggested_named.as_deref(), Some("summary.txt"));
+
+        let (content_def, encoding_def, suggested_def) =
+            parse_export_plain_text_params(&json!(["only content"]));
+        assert_eq!(content_def, "only content");
+        assert_eq!(encoding_def, "UTF-8");
+        assert_eq!(suggested_def, None);
+
+        let (_, encoding_blank, suggested_blank) =
+            parse_export_plain_text_params(&json!(["body", "   ", "  "]));
+        assert_eq!(encoding_blank, "UTF-8");
+        assert_eq!(suggested_blank, None);
+    }
+
+    #[test]
+    fn write_exported_plain_text_strips_markdown_and_preserves_encoding() {
+        let (root, _) = temp_env("export-plain-text");
+
+        let md = "# 議事録\n\n- **重要**: [資料](https://example.com)を確認\n<!-- hidden -->\n[old](note_history_20260401_120000.md)\n";
+        let expected = "議事録\n\n- 重要: 資料を確認";
+
+        // 1. Shift_JIS export writes valid Shift_JIS bytes with stripped Markdown.
+        let sjis_path = root.join("sjis_export.txt");
+        let sjis_resp = write_exported_plain_text("req-1", &sjis_path, md, "Shift_JIS");
+        assert!(
+            sjis_resp.ok,
+            "Shift_JIS export failed: {:?}",
+            sjis_resp.error
+        );
+        let sjis_loaded = NoteFileStore::read_note(&sjis_path).expect("read Shift_JIS export");
+        assert_eq!(sjis_loaded.encoding_name, "Shift_JIS");
+        assert_eq!(sjis_loaded.content, expected);
+
+        // 2. UTF-16LE export writes BOM + UTF-16LE bytes with stripped Markdown.
+        let utf16_path = root.join("utf16_export.txt");
+        let utf16_resp = write_exported_plain_text("req-2", &utf16_path, md, "UTF-16LE");
+        assert!(
+            utf16_resp.ok,
+            "UTF-16LE export failed: {:?}",
+            utf16_resp.error
+        );
+        let raw_utf16 = std::fs::read(&utf16_path).expect("read raw UTF-16LE bytes");
+        assert!(raw_utf16.starts_with(&[0xFF, 0xFE]));
+        let utf16_loaded = NoteFileStore::read_note(&utf16_path).expect("read UTF-16LE export");
+        assert_eq!(utf16_loaded.encoding_name, "UTF-16LE");
+        assert_eq!(utf16_loaded.content, expected);
+
+        // 3. Lossy Shift_JIS export fails with FILE_ENCODING_LOSSY without creating a corrupt file.
+        let lossy_path = root.join("lossy_export.txt");
+        let lossy_resp =
+            write_exported_plain_text("req-3", &lossy_path, "# Title\nEmoji 🎉", "Shift_JIS");
+        assert!(!lossy_resp.ok);
+        assert_eq!(
+            lossy_resp
+                .result
+                .as_ref()
+                .and_then(|v| v.get("code"))
+                .and_then(Value::as_str),
+            Some("FILE_ENCODING_LOSSY")
+        );
+        assert!(
+            !lossy_path.exists(),
+            "lossy Shift_JIS export must not create a corrupt file on disk"
         );
 
         let _ = std::fs::remove_dir_all(root);
