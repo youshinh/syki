@@ -2017,6 +2017,21 @@
     return editor === editorSecondary ? cachedSecondaryScrollTop : cachedPrimaryScrollTop;
   }
 
+  function captureBeforeInputHint(editor, e) {
+    if (!editor || isComposing || isApplyingUndoRedo || suppressAutoHistoryDepth > 0) return;
+    const t = e && e.inputType;
+    const atomic = t === 'insertFromPaste' || t === 'deleteByCut' || t === 'insertFromDrop';
+    let hint = pendingBeforeInput.get(editor);
+    if (!hint) {
+      hint = { start: 0, end: 0, atomic: false, active: false };
+      pendingBeforeInput.set(editor, hint);
+    }
+    hint.start = editor.selectionStart;
+    hint.end = editor.selectionEnd;
+    hint.atomic = atomic;
+    hint.active = true;
+  }
+
   function recordAutoHistory(editor, tab) {
     if (!tabUndoHistory || !editor || !tab || isComposing || isApplyingUndoRedo || suppressAutoHistoryDepth > 0) return;
     const bi = pendingBeforeInput.get(editor);
@@ -10455,18 +10470,7 @@
   }
 
   editorEl.addEventListener('beforeinput', (e) => {
-    if (isComposing || isApplyingUndoRedo || suppressAutoHistoryDepth > 0) return;
-    const t = e && e.inputType;
-    const atomic = t === 'insertFromPaste' || t === 'deleteByCut' || t === 'insertFromDrop';
-    let hint = pendingBeforeInput.get(editorEl);
-    if (!hint) {
-      hint = { start: 0, end: 0, atomic: false, active: false };
-      pendingBeforeInput.set(editorEl, hint);
-    }
-    hint.start = editorEl.selectionStart;
-    hint.end = editorEl.selectionEnd;
-    hint.atomic = atomic;
-    hint.active = true;
+    captureBeforeInputHint(editorEl, e);
   });
 
   editorEl.addEventListener('compositionstart', () => {
@@ -10668,14 +10672,7 @@
   // Secondary Editor Event Listeners (Zero overhead when not in split mode)
   if (editorSecondary) {
     editorSecondary.addEventListener('beforeinput', (e) => {
-      if (isComposing || isApplyingUndoRedo || suppressAutoHistoryDepth > 0) return;
-      const t = e && e.inputType;
-      const atomic = t === 'insertFromPaste' || t === 'deleteByCut' || t === 'insertFromDrop';
-      pendingBeforeInput.set(editorSecondary, {
-        start: editorSecondary.selectionStart,
-        end: editorSecondary.selectionEnd,
-        atomic: atomic,
-      });
+      captureBeforeInputHint(editorSecondary, e);
     });
     editorSecondary.addEventListener('compositionstart', () => {
       isComposing = true;
