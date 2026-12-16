@@ -714,6 +714,7 @@ fn main() {
         Some(dyn_handler),
         Some(Box::new(move |handle| {
             core_for_events.set_host_handle(handle.clone());
+            handle.set_on_detach(core_for_events.cache_eviction_callback());
             let env_cb = env_for_ipc.clone();
             let handle_cb = handle.clone();
             let core_cb = Arc::clone(&core_for_ipc);

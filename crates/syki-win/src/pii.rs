@@ -411,6 +411,20 @@ pub fn cancel_install() -> bool {
     INSTALL_STATE.cancel_if_running()
 }
 
+/// Drops the cached ONNX session and tokenizer if initialized and not actively in use.
+///
+/// Uses `try_lock()` so an in-flight PII inference is never interrupted or blocked;
+/// on the next PII request the engine transparently reloads on demand.
+pub fn evict_engine_state() -> bool {
+    let Some(mutex) = ENGINE_STATE.get() else {
+        return false;
+    };
+    match mutex.try_lock() {
+        Ok(mut guard) => guard.take().is_some(),
+        Err(_) => false,
+    }
+}
+
 pub fn remove_pii_filter(data_dir: &Path) -> Result<(), String> {
     if let Some(mutex) = ENGINE_STATE.get() {
         if let Ok(mut guard) = mutex.lock() {
@@ -2914,5 +2928,20 @@ mod tests {
         assert_eq!(added[0].0, s3);
         assert_eq!(added[0].1, e3);
         assert_eq!(added[0].2, "PER");
+    }
+
+    #[test]
+    fn evict_engine_state_is_noop_when_empty_and_nonblocking_when_locked() {
+        // When uninitialized or empty, eviction returns false cleanly.
+        assert!(!evict_engine_state());
+
+        // Simulate an in-flight PII inference holding ENGINE_STATE's mutex:
+        // evict_engine_state() must return false immediately without blocking.
+        let mutex = ENGINE_STATE.get_or_init(|| Mutex::new(None));
+        let _active_guard = mutex.lock().expect("lock ENGINE_STATE");
+        assert!(
+            !evict_engine_state(),
+            "evict_engine_state must skip without blocking while inference holds the lock"
+        );
     }
 }
