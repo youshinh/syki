@@ -52,7 +52,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     const result = installHooks();
     const permNote = result.chmodApplied ? ' (executable mode 0755 ensured on .githooks/pre-commit)' : '';
     console.log(`Git hooks installed: core.hooksPath=${result.hooksPath}${permNote}`);
-    console.log('Pre-commit hook is now active and will run static_contract.mjs and run_js_tests.mjs on every commit.');
+    console.log(
+      'Pre-commit hook is now active and will run static_contract.mjs, run_js_tests.mjs, plugin_scenarios_random20_test.mjs, and (when Rust files are staged) cargo fmt --all -- --check on every commit.'
+    );
     process.exit(0);
   } catch (err) {
     console.error(`install_hooks: error: ${err.message}`);
