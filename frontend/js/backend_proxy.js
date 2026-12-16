@@ -177,7 +177,7 @@
     return raw && typeof raw === 'object' ? raw : null;
   }
 
-  function dispatchBuiltinTopic(win, topic, payload) {
+  function dispatchBuiltinTopic(win, topic, payload, webview) {
     if (!win) return;
     const p = payload && typeof payload === 'object' ? payload : {};
     switch (topic) {
@@ -198,9 +198,33 @@
         }
         break;
       case 'host:flushSession':
-      case 'host:flush':
-        if (typeof win.__sykiBeforeQuit === 'function') win.__sykiBeforeQuit();
+      case 'host:flush': {
+        const isClose = !!(p && p.close === true);
+        const sendCloseAck = () => {
+          if (!isClose) return;
+          const wv = webview || (win && win.chrome && win.chrome.webview);
+          if (wv && typeof wv.postMessage === 'function') {
+            try {
+              wv.postMessage({ __host_close_ack: true });
+            } catch (_) {}
+          }
+        };
+        if (typeof win.__sykiBeforeQuit === 'function') {
+          let res;
+          try {
+            res = win.__sykiBeforeQuit(p);
+          } catch (_) {
+            sendCloseAck();
+            break;
+          }
+          if (isClose) {
+            Promise.resolve(res).then(sendCloseAck, sendCloseAck);
+          }
+        } else {
+          sendCloseAck();
+        }
         break;
+      }
       case 'llm:result':
         if (typeof win.__onLLMResult === 'function') win.__onLLMResult(p.reqId, p.result, p.error);
         break;
@@ -458,7 +482,7 @@
     }
 
     function handleEvent(topic, payload) {
-      dispatchBuiltinTopic(targetWindow, topic, payload);
+      dispatchBuiltinTopic(targetWindow, topic, payload, webview);
       reqDemux.dispatch(topic, payload);
       const set = listeners.get(topic);
       if (!set || set.size === 0) return;

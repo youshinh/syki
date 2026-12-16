@@ -7374,6 +7374,78 @@ mod tests {
     }
 
     #[test]
+    fn fast_lane_concurrent_session_delta_saves_preserve_highest_rev() {
+        use std::sync::{Arc, Barrier};
+        use std::thread;
+
+        let (root, state) = temp_env("concurrent-session-delta");
+        let state = Arc::new(state);
+        assert_eq!(classify_rpc_lane("saveSessionDelta"), RpcLane::Fast);
+        assert_eq!(classify_rpc_lane("saveSessionDeltaSync"), RpcLane::Fast);
+
+        let threads = 4usize;
+        let max_rev = 30u64;
+        let barrier = Arc::new(Barrier::new(threads));
+        let mut handles = Vec::new();
+        for tid in 0..threads {
+            let state = Arc::clone(&state);
+            let barrier = Arc::clone(&barrier);
+            handles.push(thread::spawn(move || {
+                barrier.wait();
+                for step in 1..=max_rev {
+                    let rev = if tid == 0 {
+                        step
+                    } else {
+                        ((step + tid as u64 * 5) % max_rev) + 1
+                    };
+                    let method = if (step + tid as u64).is_multiple_of(2) {
+                        "saveSessionDeltaSync"
+                    } else {
+                        "saveSessionDelta"
+                    };
+                    let delta = json!({
+                        "manifest": {
+                            "version": 2,
+                            "activeTabId": "t-concurrent",
+                            "tabs": [
+                                {
+                                    "id": "t-concurrent",
+                                    "title": "concurrent.md",
+                                    "path": "",
+                                    "isDirty": true,
+                                    "hasBuffer": true,
+                                    "contentRev": rev
+                                }
+                            ]
+                        },
+                        "buffers": { "t-concurrent": format!("content-rev-{rev}") },
+                        "bufferRevs": { "t-concurrent": rev },
+                        "removeBuffers": []
+                    });
+                    let resp = state.dispatch(&req(method, json!([delta.to_string()])));
+                    assert!(resp.ok, "{method} failed: {:?}", resp.error);
+                }
+            }));
+        }
+
+        for h in handles {
+            h.join().expect("rpc worker thread panicked");
+        }
+
+        let got = state.dispatch(&req("getSession", json!({})));
+        assert!(got.ok, "getSession failed: {:?}", got.error);
+        let raw = got.result.unwrap();
+        let parsed: Value = serde_json::from_str(raw.as_str().unwrap()).expect("parse session");
+        assert_eq!(
+            parsed["tabs"][0]["content"],
+            format!("content-rev-{max_rev}")
+        );
+        assert_eq!(parsed["tabs"][0]["contentRev"], max_rev);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn core_state_set_host_handle_wires_task_guard_for_async_rpcs_and_policy_denials() {
         let (root, state) = temp_env("task-guard-wire");
         let task_guard = host_lifecycle::ActiveTaskGuard::new();
