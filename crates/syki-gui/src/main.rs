@@ -725,6 +725,9 @@ fn main() {
         })),
     ) {
         eprintln!("syki-gui fatal error: {err}");
+        syki_win::ghost::stop_ghost_server();
+        syki_win::decision::stop_decision_server();
+        syki_win::lite_sidecar::stop_lite_server();
         std::process::exit(1);
     }
 
@@ -732,6 +735,9 @@ fn main() {
     if let Some(mut srv) = srv_opt {
         srv.stop();
     }
+    syki_win::ghost::stop_ghost_server();
+    syki_win::decision::stop_decision_server();
+    syki_win::lite_sidecar::stop_lite_server();
 }
 
 fn json_str_field(obj: Option<&serde_json::Map<String, serde_json::Value>>, key: &str) -> String {

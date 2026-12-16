@@ -976,7 +976,7 @@ pub fn ensure_running_completion_url(
     _runtime_path_opt: Option<&str>,
     threads_opt: Option<usize>,
     _verify_sha256: bool,
-) -> Result<String, String> {
+) -> Result<crate::llama_sidecar::SidecarLease, String> {
     let model = resolve_model_path(data_dir, None)
         .ok_or_else(|| format!("{DECISION_MODEL_FILE} not found"))?;
     let runtime = resolve_runtime_path(data_dir, None)
@@ -1027,15 +1027,17 @@ fn resolve_completion_endpoint(
     cfg: &LlmConfig,
     decision_cfg: &DecisionConfig,
     data_dir: Option<&Path>,
-) -> Result<String, String> {
+) -> Result<(String, Option<crate::llama_sidecar::SidecarLease>), String> {
     let base = cfg.base_url.trim().trim_end_matches('/');
     if base.starts_with("http://") || base.starts_with("https://") {
         if base.ends_with("/completion") {
-            return Ok(base.to_string());
+            return Ok((base.to_string(), None));
         }
-        return Ok(format!("{base}/completion"));
+        return Ok((format!("{base}/completion"), None));
     }
-    ensure_running_completion_url(data_dir, None, None, decision_cfg.threads, true)
+    let lease = ensure_running_completion_url(data_dir, None, None, decision_cfg.threads, true)?;
+    let url = lease.url().to_string();
+    Ok((url, Some(lease)))
 }
 
 fn shared_http_agent() -> &'static ureq::Agent {
@@ -1078,7 +1080,8 @@ pub fn query_syki_decision_sync(
         Err(e) => return DecisionResult::fallback(req_id, fallback, e),
     };
 
-    let endpoint = match resolve_completion_endpoint(cfg, decision_cfg, data_dir) {
+    let (endpoint, _decision_lease) = match resolve_completion_endpoint(cfg, decision_cfg, data_dir)
+    {
         Ok(u) => u,
         Err(e) => return DecisionResult::fallback(req_id, fallback, e),
     };

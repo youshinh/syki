@@ -1314,6 +1314,7 @@ fn hide_and_suspend_window(hwnd: HWND, state: Option<&WindowState>) {
     let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
     crate::ghost::stop_ghost_server_async();
     crate::decision::stop_decision_server_async();
+    crate::lite_sidecar::stop_lite_server_async();
     if let Some(state) = state {
         state.preload.set_visible(false);
         state.canvas.borrow_mut().suspend();
@@ -2359,6 +2360,9 @@ extern "system" fn host_wnd_proc(
                     let _ = Box::from_raw(ptr);
                 }
             }
+            crate::ghost::stop_ghost_server();
+            crate::decision::stop_decision_server();
+            crate::lite_sidecar::stop_lite_server();
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
         }

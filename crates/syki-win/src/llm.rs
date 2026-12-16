@@ -2,10 +2,11 @@
 //! and Vision AI OCR (`F23`, AI-only — zero WinRT) (#12).
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -500,6 +501,200 @@ fn send_json_post(req: ureq::Request, body: &Value) -> Result<Value, String> {
     serde_json::from_str::<Value>(&raw).map_err(|e| format!("invalid JSON response: {e}"))
 }
 
+const LOCAL_STREAM_READ_TIMEOUT: Duration = Duration::from_millis(200);
+
+fn local_stream_http_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(5))
+            .timeout_read(LOCAL_STREAM_READ_TIMEOUT)
+            .timeout_write(Duration::from_secs(5))
+            .max_idle_connections_per_host(8)
+            .build()
+    })
+}
+
+fn is_socket_read_timeout(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+    ) || err.raw_os_error() == Some(10060)
+}
+
+fn parse_sse_data_line(line: &str, assembled: &mut String, saw_choice: &mut bool) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with(':') {
+        return false;
+    }
+    let Some(payload) = trimmed.strip_prefix("data:").map(str::trim) else {
+        return false;
+    };
+    if payload == "[DONE]" {
+        return true;
+    }
+    if let Ok(val) = serde_json::from_str::<Value>(payload) {
+        if let Some(choice) = val.pointer("/choices/0") {
+            *saw_choice = true;
+            if let Some(delta) = choice.pointer("/delta/content").and_then(|v| v.as_str()) {
+                assembled.push_str(delta);
+            } else if let Some(msg) = choice.pointer("/message/content").and_then(|v| v.as_str()) {
+                assembled.push_str(msg);
+            }
+        }
+    }
+    false
+}
+
+fn send_local_openai_streaming_post(
+    url: &str,
+    api_key: &str,
+    body: &Value,
+    timeout: Duration,
+    cancel_flag: Option<&AtomicBool>,
+    allow_empty: bool,
+) -> Result<String, String> {
+    if is_cancelled(cancel_flag) {
+        return Err("cancelled".to_string());
+    }
+
+    let deadline = Instant::now() + timeout;
+    let mut req = local_stream_http_agent()
+        .post(url)
+        .timeout(timeout)
+        .set("Content-Type", "application/json");
+    if !api_key.is_empty() {
+        req = req.set("Authorization", &format!("Bearer {api_key}"));
+    }
+
+    let resp = req.send_string(&body.to_string()).map_err(|e| {
+        if is_cancelled(cancel_flag) {
+            return "cancelled".to_string();
+        }
+        let raw = redact_url_secrets(&e.to_string());
+        if is_timeout_error(&e) {
+            format!("HTTP request timed out: {raw}")
+        } else {
+            format!("HTTP request failed: {raw}")
+        }
+    })?;
+
+    if is_cancelled(cancel_flag) {
+        drop(resp);
+        return Err("cancelled".to_string());
+    }
+
+    let is_sse = resp
+        .content_type()
+        .eq_ignore_ascii_case("text/event-stream");
+    let mut reader = resp.into_reader();
+    let mut chunk = [0u8; 4096];
+
+    if is_sse {
+        let mut line_buf = Vec::new();
+        let mut assembled = String::new();
+        let mut saw_choice = false;
+        let mut done = false;
+
+        loop {
+            if is_cancelled(cancel_flag) {
+                drop(reader);
+                return Err("cancelled".to_string());
+            }
+            match reader.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    line_buf.extend_from_slice(&chunk[..n]);
+                    while let Some(nl_pos) = line_buf.iter().position(|&b| b == b'\n') {
+                        let raw_line: Vec<u8> = line_buf.drain(..=nl_pos).collect();
+                        let line_str = String::from_utf8_lossy(&raw_line);
+                        if parse_sse_data_line(&line_str, &mut assembled, &mut saw_choice) {
+                            done = true;
+                            break;
+                        }
+                    }
+                    if done {
+                        break;
+                    }
+                }
+                Err(e) if is_socket_read_timeout(&e) => {
+                    if is_cancelled(cancel_flag) {
+                        drop(reader);
+                        return Err("cancelled".to_string());
+                    }
+                    if Instant::now() >= deadline {
+                        drop(reader);
+                        return Err(format!("HTTP read timed out: {e}"));
+                    }
+                }
+                Err(e) => {
+                    if is_cancelled(cancel_flag) {
+                        return Err("cancelled".to_string());
+                    }
+                    return Err(format!("HTTP read failed: {e}"));
+                }
+            }
+        }
+
+        if !done && !line_buf.is_empty() {
+            let line_str = String::from_utf8_lossy(&line_buf);
+            let _ = parse_sse_data_line(&line_str, &mut assembled, &mut saw_choice);
+        }
+
+        if is_cancelled(cancel_flag) {
+            return Err("cancelled".to_string());
+        }
+
+        if saw_choice || allow_empty || !assembled.is_empty() {
+            Ok(strip_think_tags(&assembled))
+        } else {
+            Err("LLM response missing choices[0].message.content".to_string())
+        }
+    } else {
+        let mut raw_bytes = Vec::new();
+        loop {
+            if is_cancelled(cancel_flag) {
+                drop(reader);
+                return Err("cancelled".to_string());
+            }
+            match reader.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => raw_bytes.extend_from_slice(&chunk[..n]),
+                Err(e) if is_socket_read_timeout(&e) => {
+                    if is_cancelled(cancel_flag) {
+                        drop(reader);
+                        return Err("cancelled".to_string());
+                    }
+                    if Instant::now() >= deadline {
+                        drop(reader);
+                        return Err(format!("HTTP read timed out: {e}"));
+                    }
+                }
+                Err(e) => {
+                    if is_cancelled(cancel_flag) {
+                        return Err("cancelled".to_string());
+                    }
+                    return Err(format!("HTTP read failed: {e}"));
+                }
+            }
+        }
+        if is_cancelled(cancel_flag) {
+            return Err("cancelled".to_string());
+        }
+        let val = serde_json::from_slice::<Value>(&raw_bytes)
+            .map_err(|e| format!("invalid JSON response: {e}"))?;
+        match val
+            .pointer("/choices/0/message/content")
+            .and_then(|v| v.as_str())
+            .map(strip_think_tags)
+        {
+            Some(text) => Ok(text),
+            None if allow_empty => Ok(String::new()),
+            None => Err("LLM response missing choices[0].message.content".to_string()),
+        }
+    }
+}
+
 fn is_local_openai_compat(base: &str) -> bool {
     let lower = base.trim().to_ascii_lowercase();
     lower.contains("://localhost") || lower.contains("://127.0.0.1") || lower.contains("://[::1]")
@@ -669,23 +864,36 @@ pub fn query_llm_sync_with_timeout(
     cfg: &LlmConfig,
     timeout: Duration,
 ) -> Result<String, String> {
-    query_llm_sync_with_data_dir(prompt, cfg, timeout, None)
+    query_llm_sync_with_data_dir(prompt, cfg, timeout, None, None)
 }
 
 /// Sends a text prompt to the configured LLM endpoint with an optional `data_dir`
-/// for resolving managed `syki-lite://local` sidecar models.
+/// for resolving managed `syki-lite://local` sidecar models and an optional `cancel_flag`.
 pub fn query_llm_sync_with_data_dir(
     prompt: &str,
     cfg: &LlmConfig,
     timeout: Duration,
     data_dir: Option<&std::path::Path>,
+    cancel_flag: Option<&AtomicBool>,
 ) -> Result<String, String> {
+    if is_cancelled(cancel_flag) {
+        return Err("cancelled".to_string());
+    }
+
     let provider = cfg.resolved_provider();
     let mut base = cfg.resolved_base_url();
     let model = cfg.resolved_model();
     let api_key = cfg.resolved_api_key();
-    if crate::lite_sidecar::is_syki_lite_target(&provider, &base) {
-        base = crate::lite_sidecar::ensure_lite_server(&model, data_dir)?;
+    let _lite_lease = if crate::lite_sidecar::is_syki_lite_target(&provider, &base) {
+        let lease = crate::lite_sidecar::ensure_lite_server(&model, data_dir)?;
+        base = lease.url().to_string();
+        Some(lease)
+    } else {
+        None
+    };
+
+    if is_cancelled(cancel_flag) {
+        return Err("cancelled".to_string());
     }
 
     let sys_prompt = cfg.system_prompt.trim();
@@ -772,10 +980,15 @@ pub fn query_llm_sync_with_data_dir(
 
     // OpenAI-compatible (`/chat/completions`, works for OpenAI, Gemini OpenAI-compat, LM Studio, Strata)
     let url = resolve_openai_chat_url(&base);
+    let local_compat = is_local_openai_compat(&base);
 
     // 2-stage JSON decoding (arXiv:2610.35328 Hollow Rescue mitigation):
     // Stage A: <=24 tokens brief API selection -> Stage B: strict JSON Schema locked decoding.
     if cfg.two_stage_json == Some(true) {
+        if is_cancelled(cancel_flag) {
+            return Err("cancelled".to_string());
+        }
+
         let mut stage_a_msgs = Vec::new();
         if !sys_prompt.is_empty() {
             stage_a_msgs.push(json!({ "role": "system", "content": sys_prompt }));
@@ -792,19 +1005,26 @@ pub fn query_llm_sync_with_data_dir(
             "temperature": 0.0,
             "max_tokens": 24
         });
-        if is_local_openai_compat(&base) {
+        let hint = if local_compat {
             body_a["chat_template_kwargs"] = json!({ "enable_thinking": false });
+            body_a["stream"] = json!(true);
+            send_local_openai_streaming_post(&url, &api_key, &body_a, timeout, cancel_flag, true)?
+        } else {
+            let mut req_a = http_post_with_timeout(&url, timeout);
+            if !api_key.is_empty() {
+                req_a = req_a.set("Authorization", &format!("Bearer {api_key}"));
+            }
+            let val_a = send_json_post(req_a, &body_a)?;
+            val_a
+                .pointer("/choices/0/message/content")
+                .and_then(|v| v.as_str())
+                .map(strip_think_tags)
+                .unwrap_or_default()
+        };
+
+        if is_cancelled(cancel_flag) {
+            return Err("cancelled".to_string());
         }
-        let mut req_a = http_post_with_timeout(&url, timeout);
-        if !api_key.is_empty() {
-            req_a = req_a.set("Authorization", &format!("Bearer {api_key}"));
-        }
-        let val_a = send_json_post(req_a, &body_a)?;
-        let hint = val_a
-            .pointer("/choices/0/message/content")
-            .and_then(|v| v.as_str())
-            .map(strip_think_tags)
-            .unwrap_or_default();
 
         let schema = cfg
             .json_schema
@@ -833,8 +1053,17 @@ pub fn query_llm_sync_with_data_dir(
                 }
             }
         });
-        if is_local_openai_compat(&base) {
+        if local_compat {
             body_b["chat_template_kwargs"] = json!({ "enable_thinking": false });
+            body_b["stream"] = json!(true);
+            return send_local_openai_streaming_post(
+                &url,
+                &api_key,
+                &body_b,
+                timeout,
+                cancel_flag,
+                false,
+            );
         }
         let mut req_b = http_post_with_timeout(&url, timeout);
         if !api_key.is_empty() {
@@ -848,6 +1077,10 @@ pub fn query_llm_sync_with_data_dir(
             .ok_or_else(|| "LLM response missing choices[0].message.content".to_string());
     }
 
+    if is_cancelled(cancel_flag) {
+        return Err("cancelled".to_string());
+    }
+
     let mut messages = Vec::new();
     if !sys_prompt.is_empty() {
         messages.push(json!({ "role": "system", "content": sys_prompt }));
@@ -857,7 +1090,7 @@ pub fn query_llm_sync_with_data_dir(
         "model": model,
         "messages": messages
     });
-    if is_local_openai_compat(&base) {
+    if local_compat {
         body["chat_template_kwargs"] = json!({ "enable_thinking": false });
     }
     if let Some(t) = cfg.temperature {
@@ -875,6 +1108,17 @@ pub fn query_llm_sync_with_data_dir(
                 "schema": schema
             }
         });
+    }
+    if local_compat {
+        body["stream"] = json!(true);
+        return send_local_openai_streaming_post(
+            &url,
+            &api_key,
+            &body,
+            timeout,
+            cancel_flag,
+            false,
+        );
     }
     let mut req = http_post_with_timeout(&url, timeout);
     if !api_key.is_empty() {
@@ -1007,8 +1251,8 @@ pub fn autocomplete_async(
             &cfg.model,
         ) {
             match crate::ghost::ensure_running_url(&data_dir) {
-                Ok(url) => {
-                    cfg.base_url = url;
+                Ok(lease) => {
+                    cfg.base_url = lease.url().to_string();
                     match query_raw_completion_sync(&tail, &cfg) {
                         Ok(text) => (text, String::new()),
                         Err(err) => (String::new(), err),
@@ -2098,6 +2342,7 @@ pub fn query_llm_async_cancellable_with_data_dir(
             &cfg,
             Duration::from_secs(60),
             data_dir.as_deref(),
+            cancel_flag.as_deref(),
         ) {
             Ok(text) => {
                 if cancel_flag
@@ -3584,5 +3829,245 @@ mod tests {
             resolve_decision_config(&same_host_gemini_action, &google_gemini_default)
                 .expect("same-host gemini");
         assert_eq!(resolved_same.api_key, "AIza-google-secret");
+    }
+
+    fn read_full_http_request(stream: &mut std::net::TcpStream) -> Option<String> {
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 2048];
+        loop {
+            if let Some(len) = crate::test_http::complete_http_request_len(&buf) {
+                return Some(String::from_utf8_lossy(&buf[..len]).to_string());
+            }
+            match stream.read(&mut tmp) {
+                Ok(0) => return None,
+                Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                Err(_) => return None,
+            }
+        }
+    }
+
+    #[test]
+    fn local_openai_streaming_assembles_sse_chunks_and_strips_think_tags() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().unwrap();
+
+        let srv = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let req = read_full_http_request(&mut stream).expect("read request");
+            assert!(
+                req.contains("\"stream\":true"),
+                "local OpenAI-compat request must enable stream:true, got: {req}"
+            );
+            let sse_body = concat!(
+                "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"<think>plan\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"</think>こんにちは\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"世界\"}}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse_body.len(),
+                sse_body
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+            stream.flush().unwrap();
+        });
+
+        let cfg = LlmConfig {
+            provider: "openai".into(),
+            base_url: format!("http://{addr}/v1"),
+            model: "syki-lite-v5".into(),
+            ..Default::default()
+        };
+        let out = query_llm_sync_with_data_dir("hello", &cfg, Duration::from_secs(5), None, None)
+            .expect("streaming reply should succeed");
+        assert_eq!(out, "こんにちは世界");
+        srv.join().unwrap();
+    }
+
+    #[test]
+    fn cancelling_streaming_local_request_aborts_within_1s_and_frees_slot() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().unwrap();
+
+        let first_started = Arc::new(std::sync::Barrier::new(2));
+        let first_started_bg = Arc::clone(&first_started);
+        let first_closed = Arc::new(AtomicBool::new(false));
+        let first_closed_bg = Arc::clone(&first_closed);
+
+        // Simulate a single-slot (-np 1) local server: it serves request 1 until the client
+        // disconnects, then immediately serves request 2 on the next accepted connection.
+        let srv = std::thread::spawn(move || {
+            // Request 1: send SSE headers + 1 token, then wait until client drops the socket.
+            let (mut s1, _) = listener.accept().unwrap();
+            let req1 = read_full_http_request(&mut s1).expect("read req1");
+            assert!(req1.contains("\"stream\":true"));
+            let hdrs = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n";
+            let chunk1 = "data: {\"choices\":[{\"delta\":{\"content\":\"slow\"}}]}\n\n";
+            let frame1 = format!("{:x}\r\n{}\r\n", chunk1.len(), chunk1);
+            s1.write_all(hdrs.as_bytes()).unwrap();
+            s1.write_all(frame1.as_bytes()).unwrap();
+            s1.flush().unwrap();
+            first_started_bg.wait();
+
+            // Wait for client disconnect (reading EOF or error on s1).
+            let _ = s1.set_read_timeout(Some(Duration::from_secs(3)));
+            let mut probe = [0u8; 16];
+            let _ = s1.read(&mut probe);
+            first_closed_bg.store(true, Ordering::SeqCst);
+            drop(s1);
+
+            // Request 2: must succeed immediately once slot is freed.
+            let (mut s2, _) = listener.accept().unwrap();
+            let _req2 = read_full_http_request(&mut s2).expect("read req2");
+            let sse2 = "data: {\"choices\":[{\"delta\":{\"content\":\"follow-up-ok\"}}]}\n\ndata: [DONE]\n\n";
+            let resp2 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse2.len(),
+                sse2
+            );
+            s2.write_all(resp2.as_bytes()).unwrap();
+            s2.flush().unwrap();
+        });
+
+        let cfg = LlmConfig {
+            provider: "openai".into(),
+            base_url: format!("http://{addr}/v1"),
+            model: "syki-lite-v5".into(),
+            ..Default::default()
+        };
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let cancel_bg = Arc::clone(&cancel_flag);
+        let cfg_bg = cfg.clone();
+
+        let req1_handle = std::thread::spawn(move || {
+            query_llm_sync_with_data_dir(
+                "slow prompt",
+                &cfg_bg,
+                Duration::from_secs(30),
+                None,
+                Some(&cancel_bg),
+            )
+        });
+
+        first_started.wait();
+        let cancel_t0 = Instant::now();
+        cancel_flag.store(true, Ordering::SeqCst);
+
+        let err = req1_handle
+            .join()
+            .expect("req1 thread panicked")
+            .expect_err("cancelled streaming request must return Err");
+        let cancel_elapsed = cancel_t0.elapsed();
+        assert_eq!(err, "cancelled");
+        assert!(
+            cancel_elapsed < Duration::from_secs(1),
+            "streaming cancel took {:?} (expected < 1s)",
+            cancel_elapsed
+        );
+
+        // Follow-up request must succeed immediately because the cancelled socket was closed.
+        let followup_t0 = Instant::now();
+        let reply =
+            query_llm_sync_with_data_dir("next prompt", &cfg, Duration::from_secs(5), None, None)
+                .expect("follow-up request should succeed immediately");
+        assert_eq!(reply, "follow-up-ok");
+        assert!(
+            followup_t0.elapsed() < Duration::from_secs(1),
+            "follow-up request took {:?}",
+            followup_t0.elapsed()
+        );
+        assert!(first_closed.load(Ordering::SeqCst));
+        srv.join().unwrap();
+    }
+
+    #[test]
+    fn cancelling_two_stage_json_between_stages_skips_stage_b_and_allows_followup() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().unwrap();
+
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let cancel_srv = Arc::clone(&cancel_flag);
+        let stage_requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stage_requests_srv = Arc::clone(&stage_requests);
+
+        let srv = std::thread::spawn(move || {
+            // Request 1 (Stage A of cancelled two_stage_json): return SSE hint and flip cancel_flag
+            // right before finishing Stage A so Stage B must never be sent.
+            let (mut s1, _) = listener.accept().unwrap();
+            let req1 = read_full_http_request(&mut s1).expect("read stage A");
+            assert!(req1.contains("\"stream\":true"));
+            stage_requests_srv.fetch_add(1, Ordering::SeqCst);
+            cancel_srv.store(true, Ordering::SeqCst);
+            let sse_a = "data: {\"choices\":[{\"delta\":{\"content\":\"knowledge.searchSemantic\"}}]}\n\ndata: [DONE]\n\n";
+            let resp_a = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse_a.len(),
+                sse_a
+            );
+            s1.write_all(resp_a.as_bytes()).unwrap();
+            s1.flush().unwrap();
+            drop(s1);
+
+            // Request 2 (Follow-up non-cancelled request): must be the very next request received.
+            let (mut s2, _) = listener.accept().unwrap();
+            let req2 = read_full_http_request(&mut s2).expect("read follow-up");
+            assert!(
+                req2.contains("follow-up-prompt"),
+                "Stage B must not have been sent after cancel; got: {req2}"
+            );
+            let sse2 =
+                "data: {\"choices\":[{\"delta\":{\"content\":\"recovered\"}}]}\n\ndata: [DONE]\n\n";
+            let resp2 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse2.len(),
+                sse2
+            );
+            s2.write_all(resp2.as_bytes()).unwrap();
+            s2.flush().unwrap();
+        });
+
+        let cfg_two_stage = LlmConfig {
+            provider: "openai".into(),
+            base_url: format!("http://{addr}/v1"),
+            model: "syki-lite-v5".into(),
+            two_stage_json: Some(true),
+            ..Default::default()
+        };
+
+        let t0 = Instant::now();
+        let err = query_llm_sync_with_data_dir(
+            "two-stage prompt",
+            &cfg_two_stage,
+            Duration::from_secs(10),
+            None,
+            Some(&cancel_flag),
+        )
+        .expect_err("two_stage_json cancelled between Stage A and B must return Err");
+        assert_eq!(err, "cancelled");
+        assert!(
+            t0.elapsed() < Duration::from_secs(1),
+            "two_stage_json cancel took {:?}",
+            t0.elapsed()
+        );
+        assert_eq!(stage_requests.load(Ordering::SeqCst), 1);
+
+        let cfg_next = LlmConfig {
+            provider: "openai".into(),
+            base_url: format!("http://{addr}/v1"),
+            model: "syki-lite-v5".into(),
+            ..Default::default()
+        };
+        let reply = query_llm_sync_with_data_dir(
+            "follow-up-prompt",
+            &cfg_next,
+            Duration::from_secs(5),
+            None,
+            None,
+        )
+        .expect("follow-up request should succeed");
+        assert_eq!(reply, "recovered");
+        srv.join().unwrap();
     }
 }
