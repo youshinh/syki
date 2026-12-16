@@ -158,6 +158,7 @@
     // Extension platform: PolicyDecisionEngine, Program Allowlist, QcTheme cache
     'runProgramAsync',
     'getPolicyAuditLog',
+    'listPlugins',
     'evaluatePluginLoad',
     'approvePlugin',
     'revokePlugin',

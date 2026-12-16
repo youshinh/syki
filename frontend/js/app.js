@@ -24599,11 +24599,16 @@ OUTPUT FORMAT:
       }
       })();
     };
-    if (document && document.readyState === 'loading') {
-      setTimeout(runBackgroundStartupSync, BOOT_POLICY.backgroundSyncDelayMs);
-    } else {
-      runBackgroundStartupSync();
-    }
+    const scheduleBackgroundStartupSync = () => {
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+          setTimeout(runBackgroundStartupSync, BOOT_POLICY.backgroundSyncDelayMs);
+        });
+      } else {
+        setTimeout(runBackgroundStartupSync, BOOT_POLICY.backgroundSyncDelayMs);
+      }
+    };
+    scheduleBackgroundStartupSync();
 
     if (!isSecondaryWindow) {
       setTimeout(checkPendingVoiceCaches, BOOT_POLICY.voiceRecoveryDelayMs);
@@ -26767,19 +26772,27 @@ OUTPUT FORMAT:
     if (!listEl || !emptyEl) return;
 
     const preloadExt = window.__sykiPreload && window.__sykiPreload.ext;
-    const hasPreloadPlugins = preloadExt && !preloadExt.safeMode && Array.isArray(preloadExt.plugins) && preloadExt.plugins.length > 0;
+    const hasPreloadPlugins = !!(preloadExt && !preloadExt.safeMode && (
+      (Array.isArray(preloadExt.plugins) && preloadExt.plugins.length > 0) ||
+      preloadExt.hasPlugins
+    ));
     let statuses = [];
     let settingsByPlugin = new Map();
     let loadError = null;
 
     if (pluginPlatformState || hasPreloadPlugins) {
       try {
-        const { platform } = await ensurePluginPlatform();
-        statuses = platform.pluginManager.getStatus();
-        if (platform.syki && platform.syki.ui && typeof platform.syki.ui.listRegisteredSettings === 'function') {
-          const allSettings = platform.syki.ui.listRegisteredSettings();
-          for (let i = 0; i < allSettings.length; i += 1) {
-            settingsByPlugin.set(allSettings[i].pluginId, allSettings[i]);
+        if (!pluginPlatformState && typeof bootPluginsOnce === 'function') {
+          await bootPluginsOnce();
+        }
+        if (pluginPlatformState || typeof bootPluginsOnce !== 'function') {
+          const { platform } = await ensurePluginPlatform();
+          statuses = platform.pluginManager.getStatus();
+          if (platform.syki && platform.syki.ui && typeof platform.syki.ui.listRegisteredSettings === 'function') {
+            const allSettings = platform.syki.ui.listRegisteredSettings();
+            for (let i = 0; i < allSettings.length; i += 1) {
+              settingsByPlugin.set(allSettings[i].pluginId, allSettings[i]);
+            }
           }
         }
       } catch (err) {
@@ -27157,14 +27170,58 @@ OUTPUT FORMAT:
     }
   }
 
+  let pluginBootPromise = null;
+  function hasPotentialPlugins() {
+    const preloadExt = window.__sykiPreload && window.__sykiPreload.ext;
+    if (!preloadExt || preloadExt.safeMode) return false;
+    if (Array.isArray(preloadExt.plugins) && preloadExt.plugins.length > 0) return true;
+    return !!preloadExt.hasPlugins;
+  }
+
+  function bootPluginsOnce() {
+    if (pluginBootPromise) return pluginBootPromise;
+    const preloadExt = window.__sykiPreload && window.__sykiPreload.ext;
+    if (!preloadExt || preloadExt.safeMode) {
+      return Promise.resolve([]);
+    }
+    pluginBootPromise = (async () => {
+      let entries = (Array.isArray(preloadExt.plugins) && preloadExt.plugins.length > 0)
+        ? preloadExt.plugins
+        : null;
+      if (!entries) {
+        if (!preloadExt.hasPlugins || !window.backend || typeof window.backend.listPlugins !== 'function') {
+          return [];
+        }
+        const discovered = await window.backend.listPlugins();
+        entries = Array.isArray(discovered) ? discovered : [];
+      }
+      if (entries.length === 0) {
+        return [];
+      }
+      const { platform } = await ensurePluginPlatform();
+      const statuses = await platform.pluginManager.loadAll(entries);
+      updatePluginStatusPill(statuses);
+      if (document.getElementById('plugins-list')) {
+        refreshPluginsHub();
+      }
+      return statuses;
+    })().catch((err) => {
+      pluginBootPromise = null;
+      throw err;
+    });
+    return pluginBootPromise;
+  }
+
   function initPluginPlatform() {
     bindPluginStatusPillOnce();
     if (!window.__sykiPlugins) {
       window.__sykiPlugins = {
         async list() {
-          const preloadExt = window.__sykiPreload && window.__sykiPreload.ext;
-          const hasAny = preloadExt && !preloadExt.safeMode && Array.isArray(preloadExt.plugins) && preloadExt.plugins.length > 0;
-          if (!pluginPlatformState && !hasAny) return [];
+          if (!pluginPlatformState && !hasPotentialPlugins()) return [];
+          if (!pluginPlatformState) {
+            await bootPluginsOnce();
+          }
+          if (!pluginPlatformState) return [];
           const { platform } = await ensurePluginPlatform();
           return platform.pluginManager.getStatus();
         },
@@ -27231,6 +27288,9 @@ OUTPUT FORMAT:
           updatePluginStatusPill();
         },
         async getCommandMeta(commandId) {
+          if (!pluginPlatformState && hasPotentialPlugins()) {
+            await bootPluginsOnce();
+          }
           const { platform } = await ensurePluginPlatform();
           if (platform && platform.syki && platform.syki.sys && typeof platform.syki.sys.getCommandMeta === 'function') {
             return platform.syki.sys.getCommandMeta(String(commandId));
@@ -27238,6 +27298,9 @@ OUTPUT FORMAT:
           return null;
         },
         async run(commandId, args) {
+          if (!pluginPlatformState && hasPotentialPlugins()) {
+            await bootPluginsOnce();
+          }
           const { platform, registeredCommands } = await ensurePluginPlatform();
           const id = String(commandId);
           if (platform && platform.syki && platform.syki.sys && typeof platform.syki.sys.runCommand === 'function') {
@@ -27256,18 +27319,11 @@ OUTPUT FORMAT:
       };
     }
 
-    const preloadExt = window.__sykiPreload && window.__sykiPreload.ext;
-    if (preloadExt && !preloadExt.safeMode && Array.isArray(preloadExt.plugins) && preloadExt.plugins.length > 0) {
+    if (hasPotentialPlugins()) {
       setTimeout(() => {
-        ensurePluginPlatform()
-          .then(({ platform }) => platform.pluginManager.loadAll(preloadExt.plugins))
-          .then((statuses) => {
-            updatePluginStatusPill(statuses);
-            if (document.getElementById('plugins-list')) {
-              refreshPluginsHub();
-            }
-          })
-          .catch((err) => { console.warn('Plugin loadAll failed:', err); });
+        bootPluginsOnce().catch((err) => {
+          console.warn('Plugin loadAll failed:', err);
+        });
       }, BOOT_POLICY.pluginBootDelayMs);
     }
   }
