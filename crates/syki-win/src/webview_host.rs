@@ -1162,6 +1162,34 @@ fn build_response_headers_with_meta(
     headers
 }
 
+fn hidden_nav_startup_enabled() -> bool {
+    std::env::var("SYKI_STARTUP_HIDDEN_NAV")
+        .ok()
+        .map(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes" | "YES"))
+        .unwrap_or(false)
+}
+
+unsafe fn reveal_hidden_startup_window(hwnd: HWND, startup_t0: std::time::Instant) {
+    if !hidden_nav_startup_enabled() {
+        return;
+    }
+    if windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd).as_bool() {
+        return;
+    }
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WindowState;
+    if !ptr.is_null() {
+        let st = &*ptr;
+        if let Some(ref ctrl) = *st.controller.borrow() {
+            let _ = ctrl.SetIsVisible(true);
+            let _ = ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        }
+    }
+    let _ = ShowWindow(hwnd, SW_SHOW);
+    let _ = UpdateWindow(hwnd);
+    let _ = SetForegroundWindow(hwnd);
+    write_perf_trace_event("window_shown", startup_t0.elapsed().as_secs_f64() * 1000.0);
+}
+
 /// Parses `general.trayResident` from a JSON config payload (default `true`).
 pub(crate) fn parse_tray_resident_from_json(raw: &str) -> bool {
     let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
@@ -1364,6 +1392,7 @@ fn attach_webview_controller(
     let controller = {
         let (tx, rx) = mpsc::channel();
         let env_ref = environment.clone();
+        let startup_t0_for_ctrl = state.startup_t0;
         CreateCoreWebView2ControllerCompletedHandler::wait_for_async_operation(
             Box::new(move |handler| unsafe {
                 env_ref
@@ -1371,6 +1400,10 @@ fn attach_webview_controller(
                     .map_err(webview2_com::Error::WindowsError)
             }),
             Box::new(move |error_code, ctrl| {
+                write_perf_trace_event(
+                    "controller_create_async_callback",
+                    startup_t0_for_ctrl.elapsed().as_secs_f64() * 1000.0,
+                );
                 error_code?;
                 let _ = tx.send(ctrl.ok_or_else(|| windows::core::Error::from(E_POINTER)));
                 Ok(())
@@ -1665,6 +1698,12 @@ fn attach_webview_controller(
                             if raw_json.contains(phase) {
                                 if phase == "app_ready" {
                                     frontend_ready_for_msg.store(true, Ordering::Release);
+                                    unsafe {
+                                        reveal_hidden_startup_window(
+                                            HWND(hwnd_raw_for_msg as *mut _),
+                                            startup_t0_for_msg,
+                                        );
+                                    }
                                     reschedule_pump_if_nonempty(
                                         &event_queue_for_msg,
                                         &event_pump_for_msg,
@@ -1688,6 +1727,12 @@ fn attach_webview_controller(
                     }
                     if raw_json.contains("\"uiReady\"") {
                         frontend_ready_for_msg.store(true, Ordering::Release);
+                        unsafe {
+                            reveal_hidden_startup_window(
+                                HWND(hwnd_raw_for_msg as *mut _),
+                                startup_t0_for_msg,
+                            );
+                        }
                         write_perf_trace_event(
                             "frontend_ui_ready",
                             startup_t0_for_msg.elapsed().as_secs_f64() * 1000.0,
@@ -2375,6 +2420,7 @@ pub fn run_webview_host_with_handle(
         startup_t0,
     });
     let state_ptr = Box::into_raw(boxed_state);
+    let hidden_nav = hidden_nav_startup_enabled();
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
         let dark_mode: i32 = 1;
@@ -2384,10 +2430,14 @@ pub fn run_webview_host_with_handle(
             &dark_mode as *const _ as *const _,
             std::mem::size_of::<i32>() as u32,
         );
-        let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = UpdateWindow(hwnd);
+        if !hidden_nav {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = UpdateWindow(hwnd);
+        }
     }
-    write_perf_trace_event("window_shown", startup_t0.elapsed().as_secs_f64() * 1000.0);
+    if !hidden_nav {
+        write_perf_trace_event("window_shown", startup_t0.elapsed().as_secs_f64() * 1000.0);
+    }
 
     let user_data_str = config.user_data_dir.to_string_lossy().into_owned();
     let browser_args_for_env = browser_args;
@@ -2444,7 +2494,7 @@ pub fn run_webview_host_with_handle(
         "preload_join_wait_ms",
         preload_wait_t0.elapsed().as_secs_f64() * 1000.0,
     );
-    attach_webview_controller(hwnd, &environment, state_ref, true, prebuilt_preload)?;
+    attach_webview_controller(hwnd, &environment, state_ref, !hidden_nav, prebuilt_preload)?;
     write_perf_trace_event(
         "controller_ready",
         startup_t0.elapsed().as_secs_f64() * 1000.0,
