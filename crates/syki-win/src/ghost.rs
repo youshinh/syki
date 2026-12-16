@@ -117,15 +117,21 @@ pub fn cancel_ghost_install() {
     INSTALL_STATE.cancel();
 }
 
-pub fn install_ghost_async(data_dir: PathBuf, req_id: String, sender: Option<EventSender>) {
+pub fn install_ghost_async(
+    data_dir: PathBuf,
+    req_id: String,
+    sender: Option<EventSender>,
+    task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
+) {
     let dir = data_dir.join("ghost");
-    model_installer::spawn_install(
+    model_installer::spawn_install_with_guard(
         &INSTALL_STATE,
         "ghost:install",
         "Already installing syki-ghost",
         req_id,
         sender,
         dir,
+        task_guard,
         move |ctx| {
             let dir = ctx.dir();
             let need_runtime = !dir.join(GHOST_RUNTIME_FILE).is_file();

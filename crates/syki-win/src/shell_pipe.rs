@@ -480,8 +480,13 @@ impl ShellPipeManager {
         Self::default()
     }
 
-    fn spawn_with_cancel<F>(&self, req_id: String, sender: Option<EventSender>, run: F)
-    where
+    fn spawn_with_cancel_and_guard<F>(
+        &self,
+        req_id: String,
+        sender: Option<EventSender>,
+        task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
+        run: F,
+    ) where
         F: FnOnce(Arc<AtomicBool>) -> CommandResult + Send + 'static,
     {
         let flag = Arc::new(AtomicBool::new(false));
@@ -492,6 +497,7 @@ impl ShellPipeManager {
         let cancels = Arc::clone(&self.cancels);
 
         std::thread::spawn(move || {
+            let _task_guard = task_guard;
             let res = run(flag);
             cancels.lock().expect("cancels mutex").remove(&req_id);
             emit_cli_result(sender, req_id, res);
@@ -506,7 +512,20 @@ impl ShellPipeManager {
         input: String,
         sender: Option<EventSender>,
     ) {
-        self.spawn_with_cancel(req_id, sender, move |flag| {
+        self.run_parsed_async_with_guard(req_id, parsed, input, sender, None);
+    }
+
+    /// Runs an already policy-approved [`ParsedCommand`] asynchronously with an optional RAII
+    /// [`crate::host_lifecycle::TaskGuardToken`] and emits `cli:result`.
+    pub fn run_parsed_async_with_guard(
+        &self,
+        req_id: String,
+        parsed: ParsedCommand,
+        input: String,
+        sender: Option<EventSender>,
+        task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
+    ) {
+        self.spawn_with_cancel_and_guard(req_id, sender, task_guard, move |flag| {
             run_parsed_command(&parsed, &input, Some(flag))
         });
     }

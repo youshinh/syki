@@ -130,7 +130,15 @@ pub fn voice_cache_dir(data_dir: &Path) -> PathBuf {
 
 /// Hints the OS to page-cache the largest local ASR model file asynchronously while the user speaks.
 pub fn prefetch_model_async(data_dir: PathBuf) {
+    prefetch_model_async_with_guard(data_dir, None);
+}
+
+pub fn prefetch_model_async_with_guard(
+    data_dir: PathBuf,
+    task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
+) {
     std::thread::spawn(move || {
+        let _task_guard = task_guard;
         let base = speech_dir(&data_dir);
         let mut best: Option<(u64, PathBuf)> = None;
         for sub in [base.clone(), base.join("models")] {
@@ -963,8 +971,20 @@ pub fn install_speech_part_async(
     voice_config_json: String,
     sender: Option<EventSender>,
 ) {
+    install_speech_part_async_with_guard(data_dir, req_id, which, voice_config_json, sender, None);
+}
+
+pub fn install_speech_part_async_with_guard(
+    data_dir: PathBuf,
+    req_id: String,
+    which: String,
+    voice_config_json: String,
+    sender: Option<EventSender>,
+    task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
+) {
     INSTALL_CANCELLED.store(false, Ordering::Release);
     std::thread::spawn(move || {
+        let _task_guard = task_guard;
         let emit = |state: &str, done: u64, total: u64, msg: &str| {
             if let Some(ref tx) = sender {
                 let mut payload = json!({
@@ -2567,7 +2587,28 @@ pub fn transcribe_audio_async(
     voice_config_json: String,
     sender: Option<EventSender>,
 ) {
+    transcribe_audio_async_with_guard(
+        data_dir,
+        req_id,
+        audio_b64,
+        mime_type,
+        voice_config_json,
+        sender,
+        None,
+    );
+}
+
+pub fn transcribe_audio_async_with_guard(
+    data_dir: PathBuf,
+    req_id: String,
+    audio_b64: String,
+    mime_type: String,
+    voice_config_json: String,
+    sender: Option<EventSender>,
+    task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
+) {
     std::thread::spawn(move || {
+        let _task_guard = task_guard;
         let cfg: Value = serde_json::from_str(&voice_config_json).unwrap_or_else(|_| json!({}));
         let engine = cfg
             .get("engine")
@@ -2681,6 +2722,7 @@ pub fn infer_audio_mime(file_name: &str, mime: &str) -> String {
     .to_string()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn transcribe_dropped_audio_async(
     data_dir: PathBuf,
     req_id: String,
@@ -2689,8 +2731,10 @@ pub fn transcribe_dropped_audio_async(
     mime_type: String,
     voice_config_json: String,
     sender: Option<EventSender>,
+    task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
 ) {
     std::thread::spawn(move || {
+        let _task_guard = task_guard;
         let cfg: Value = serde_json::from_str(&voice_config_json).unwrap_or_else(|_| json!({}));
         let engine = cfg
             .get("engine")
@@ -4739,6 +4783,7 @@ mod tests {
             "audio/wav".to_string(),
             cfg.to_string(),
             Some(sender),
+            None,
         );
 
         let evt = rx
