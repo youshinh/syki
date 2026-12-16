@@ -202,9 +202,66 @@ steps:
     /  publish-release:\r?\n    needs: \[node-checks, build-and-test, smoke-tests, perf-and-cli-gates\]/
   );
 
-  // Release artifact packaging uploads both the ZIP and SHA256SUMS.txt.
+  // build-and-test packages and verifies SHA256SUMS.txt on every CI run, while keeping release ZIP upload tag-only.
+  const buildAndTestMatch = /^  build-and-test:\r?\n([\s\S]*?)(?=\r?\n  [a-z0-9-]+:|(?![\s\S]))/m.exec(
+    preWriteBlock
+  );
+  assert.ok(buildAndTestMatch, 'ci.yml must define build-and-test job');
+  const buildAndTestBlock = buildAndTestMatch[1];
+
+  const packageStepMatch = /^      - name: Package Release Artifact\r?\n([\s\S]*?)(?=\r?\n      - name:|(?![\s\S]))/m.exec(
+    buildAndTestBlock
+  );
+  assert.ok(packageStepMatch, 'build-and-test must define Package Release Artifact step');
+  const packageStepBlock = packageStepMatch[1];
+  assert.doesNotMatch(
+    packageStepBlock,
+    /^        if:/m,
+    'Package Release Artifact must run unconditionally in build-and-test (no tag-only if: gate)'
+  );
   assert.match(
-    preWriteBlock,
+    packageStepBlock,
+    /tools\/ci\/package_release\.ps1\s+-OutDir\s+\$outDir\s+-SkipBuild\b/,
+    'Package Release Artifact must invoke package_release.ps1 without -Version on non-tag runs'
+  );
+  assert.match(
+    packageStepBlock,
+    /GITHUB_REF_NAME/,
+    'Package Release Artifact must read GITHUB_REF_NAME for v* tag pushes'
+  );
+  assert.match(
+    packageStepBlock,
+    /tools\/ci\/package_release\.ps1\s+-Version\s+\$ver\s+-OutDir\s+\$outDir\s+-SkipBuild\b/,
+    'Package Release Artifact must pass -Version on v* tag pushes'
+  );
+  assert.match(
+    packageStepBlock,
+    /SHA256SUMS\.txt/,
+    'Package Release Artifact must verify SHA256SUMS.txt'
+  );
+  assert.match(
+    packageStepBlock,
+    /\^\(\[0-9a-f\]\{64\}\)  \(\.\+\)\$/,
+    'Package Release Artifact must validate SHA256SUMS.txt line format'
+  );
+  assert.match(
+    packageStepBlock,
+    /Get-FileHash\s+-Path\s+\$zip\s+-Algorithm\s+SHA256/,
+    'Package Release Artifact must verify the release zip SHA-256 digest with Get-FileHash'
+  );
+
+  const uploadReleaseStepMatch = /^      - name: Upload Release Artifact\r?\n([\s\S]*?)(?=\r?\n      - name:|(?![\s\S]))/m.exec(
+    buildAndTestBlock
+  );
+  assert.ok(uploadReleaseStepMatch, 'build-and-test must define Upload Release Artifact step');
+  const uploadReleaseStepBlock = uploadReleaseStepMatch[1];
+  assert.match(
+    uploadReleaseStepBlock,
+    /^        if:\s*github\.event_name == 'push' && startsWith\(github\.ref, 'refs\/tags\/v'\)$/m,
+    'Upload Release Artifact must remain gated to v* tag pushes'
+  );
+  assert.match(
+    uploadReleaseStepBlock,
     /dist-release\/syki-v\*\.zip\r?\n\s+dist-release\/SHA256SUMS\.txt/,
     'build-and-test must upload both release zip and SHA256SUMS.txt'
   );
@@ -223,6 +280,11 @@ steps:
   const publishReleaseMatch = /^  publish-release:\r?\n([\s\S]*)$/m.exec(ci);
   assert.ok(publishReleaseMatch, 'ci.yml must define publish-release');
   const publishBlock = publishReleaseMatch[1];
+  assert.match(
+    publishBlock,
+    /^    if:\s*github\.event_name == 'push' && startsWith\(github\.ref, 'refs\/tags\/v'\)$/m,
+    'publish-release must remain gated to v* tag pushes'
+  );
   assert.match(publishBlock, /permissions:\r?\n(?:\s+\S+:.*\r?\n)*?\s+contents:\s*write/);
   assert.match(publishBlock, /permissions:\r?\n(?:\s+\S+:.*\r?\n)*?\s+id-token:\s*write/);
   assert.match(publishBlock, /permissions:\r?\n(?:\s+\S+:.*\r?\n)*?\s+attestations:\s*write/);
