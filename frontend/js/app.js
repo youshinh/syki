@@ -3297,11 +3297,17 @@
     let outcome = 'cancel';
     try {
       if (tab.diskConflict && tab.path) {
-        if (await saveTab(tab, false)) outcome = 'saved';
+        const res = await saveTab(tab, false, { closing: true });
+        if (res === 'discard') outcome = 'discard';
+        else if (res) outcome = 'saved';
       } else {
         const action = await confirmSaveDialog(tab.title);
         if (action === 'dontsave') outcome = 'discard';
-        else if (action === 'save' && (await saveTab(tab, false))) outcome = 'saved';
+        else if (action === 'save') {
+          const res = await saveTab(tab, false, { closing: true });
+          if (res === 'discard') outcome = 'discard';
+          else if (res) outcome = 'saved';
+        }
       }
     } finally {
       if (owner) {
@@ -9055,17 +9061,20 @@
     showMessage(t('diskChangedUnsaved', { title: tab.title || '' }), 7000, { important: true });
   }
 
-  // What to do with a file that changed on disk when the person saves: 'saveas', 'reload', 'overwrite' or 'cancel'. The same modal as
-  // the close prompt, so it is never stacked on another question; no letter shortcuts, Esc cancels, and Enter presses the focused
-  // button (Save as first: it destroys nothing).
+  // What to do with a file that changed on disk when the person saves: 'saveas', 'reload' (or 'discard' when closing), 'overwrite'
+  // or 'cancel'. The same modal as the close prompt, so it is never stacked on another question; no letter shortcuts, Esc cancels,
+  // and Enter presses the focused button (Save as first: it destroys nothing).
   async function confirmDiskConflict(title) {
     const diffSummary = arguments.length > 1 ? arguments[1] : null;
+    const opts = arguments.length > 2 && arguments[2] ? arguments[2] : null;
+    const closing = Boolean(opts && opts.closing);
+    const secondaryAction = closing ? 'discard' : 'reload';
     return openConfirmModal({
       busyResult: 'cancel',
       missingDomResult: 'cancel',
       cancelResult: 'cancel',
       setup(els) {
-        els.message.textContent = t('diskConflictMessage', { title: title || t('untitled') });
+        els.message.textContent = t(closing ? 'diskConflictCloseMessage' : 'diskConflictMessage', { title: title || t('untitled') });
         els.message.style.whiteSpace = 'pre-line';
         if (els.diff) {
           els.diff.textContent = '';
@@ -9108,7 +9117,7 @@
         }
         const labelled = [
           [els.save, 'diskConflictSaveAs'],
-          [els.dontSave, 'diskConflictReload'],
+          [els.dontSave, closing ? 'diskConflictDiscardClose' : 'diskConflictReload'],
           [els.ok, 'diskConflictOverwrite'],
           [els.cancel, 'btnCancel'],
         ];
@@ -9125,7 +9134,7 @@
       },
       buttons(els, cleanup) {
         if (els.save) els.save.onclick = () => cleanup('saveas');
-        if (els.dontSave) els.dontSave.onclick = () => cleanup('reload');
+        if (els.dontSave) els.dontSave.onclick = () => cleanup(secondaryAction);
         if (els.ok) els.ok.onclick = () => cleanup('overwrite');
       },
       onKeyDown(e, els, cleanup) {
@@ -9134,7 +9143,7 @@
         e.stopPropagation();
         if (e.repeat) return;
         const focused = document.activeElement;
-        if (focused === els.dontSave) cleanup('reload');
+        if (focused === els.dontSave) cleanup(secondaryAction);
         else if (focused === els.ok) cleanup('overwrite');
         else if (focused === els.cancel || focused === els.close) cleanup('cancel');
         else cleanup('saveas');
@@ -9429,8 +9438,10 @@
               diffSummary = null;
             }
           }
-          const choice = await confirmDiskConflict(tab.title, diffSummary);
+          const closing = Boolean(opts && opts.closing);
+          const choice = await confirmDiskConflict(tab.title, diffSummary, { closing });
           if (choice === 'saveas') return saveTabNow(tab, true, opts);
+          if (choice === 'discard' && closing) return 'discard';
           if (choice === 'reload') {
             await reloadTabFromDisk(tab, sent);
             return false;
