@@ -1474,8 +1474,13 @@ mod tests {
         let _ = unblock_tx.send(());
     }
 
-    #[test]
-    fn start_while_starting_returns_already_active_without_blocking() {
+    struct GatedStartupHarness {
+        recorder: Arc<MeetingRecorder>,
+        release_tx: mpsc::Sender<()>,
+        bg: std::thread::JoinHandle<Result<MeetingStartInfo, String>>,
+    }
+
+    fn spawn_gated_startup() -> GatedStartupHarness {
         let recorder = Arc::new(MeetingRecorder::new());
         let (entered_tx, entered_rx) = mpsc::channel::<()>();
         let (release_tx, release_rx) = mpsc::channel::<()>();
@@ -1513,8 +1518,20 @@ mod tests {
             .recv_timeout(Duration::from_secs(2))
             .expect("first start entered Starting");
 
+        GatedStartupHarness {
+            recorder,
+            release_tx,
+            bg,
+        }
+    }
+
+    #[test]
+    fn start_while_starting_returns_already_active_without_blocking() {
+        let h = spawn_gated_startup();
+
         let t0 = Instant::now();
-        let err = recorder
+        let err = h
+            .recorder
             .start_with_spawner(
                 Duration::from_millis(50),
                 |_is_lb, _stop, _samples, _rate, _ch, _tx| std::thread::spawn(|| {}),
@@ -1526,64 +1543,29 @@ mod tests {
             "concurrent start must not block on startup mutex"
         );
 
-        let _ = release_tx.send(());
-        let info = bg
-            .join()
-            .expect("bg thread")
-            .expect("first start should succeed");
+        let _ = h.release_tx.send(());
+        let info =
+            h.bg.join()
+                .expect("bg thread")
+                .expect("first start should succeed");
         assert!(info.loopback && info.microphone);
-        assert!(recorder.abort());
+        assert!(h.recorder.abort());
     }
 
     #[test]
     fn abort_while_starting_cancels_startup_without_deadlock() {
-        let recorder = Arc::new(MeetingRecorder::new());
-        let (entered_tx, entered_rx) = mpsc::channel::<()>();
-        let (release_tx, release_rx) = mpsc::channel::<()>();
-        let release_slot = Arc::new(Mutex::new(Some(release_rx)));
+        let h = spawn_gated_startup();
 
-        let rec_bg = Arc::clone(&recorder);
-        let release_bg = Arc::clone(&release_slot);
-        let bg = std::thread::spawn(move || {
-            rec_bg.start_with_spawner(
-                Duration::from_secs(2),
-                |is_lb, stop, _samples, _rate, _ch, tx| {
-                    if is_lb {
-                        let _ = entered_tx.send(());
-                        let gate = release_bg.lock().expect("gate").take().expect("rx");
-                        std::thread::spawn(move || {
-                            let _ = gate.recv();
-                            let _ = tx.send(Ok(()));
-                            while !stop.load(Ordering::Acquire) {
-                                std::thread::sleep(Duration::from_millis(5));
-                            }
-                        })
-                    } else {
-                        std::thread::spawn(move || {
-                            let _ = tx.send(Ok(()));
-                            while !stop.load(Ordering::Acquire) {
-                                std::thread::sleep(Duration::from_millis(5));
-                            }
-                        })
-                    }
-                },
-            )
-        });
+        assert!(h.recorder.abort());
+        assert!(!h.recorder.is_recording());
 
-        entered_rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("first start entered Starting");
-
-        assert!(recorder.abort());
-        assert!(!recorder.is_recording());
-
-        let _ = release_tx.send(());
-        let err = bg
-            .join()
-            .expect("bg thread")
-            .expect_err("aborted start must return Err");
+        let _ = h.release_tx.send(());
+        let err =
+            h.bg.join()
+                .expect("bg thread")
+                .expect_err("aborted start must return Err");
         assert!(err.contains("aborted during startup"), "err={err}");
-        assert!(!recorder.is_recording());
+        assert!(!h.recorder.is_recording());
     }
 
     #[test]

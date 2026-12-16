@@ -1,10 +1,141 @@
 //! Shared crate-internal HTTP test server helpers.
 
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug)]
+pub(crate) struct MockHttpResponse {
+    pub(crate) status_line: String,
+    pub(crate) content_type: Option<String>,
+    pub(crate) body: Vec<u8>,
+    pub(crate) delay: Duration,
+}
+
+impl MockHttpResponse {
+    pub(crate) fn json(status_line: impl Into<String>, body: impl Into<Vec<u8>>) -> Self {
+        Self {
+            status_line: status_line.into(),
+            content_type: Some("application/json".to_string()),
+            body: body.into(),
+            delay: Duration::ZERO,
+        }
+    }
+
+    pub(crate) fn text(status_line: impl Into<String>, body: impl Into<Vec<u8>>) -> Self {
+        Self {
+            status_line: status_line.into(),
+            content_type: Some("text/plain".to_string()),
+            body: body.into(),
+            delay: Duration::ZERO,
+        }
+    }
+
+    pub(crate) fn binary(body: impl Into<Vec<u8>>) -> Self {
+        Self {
+            status_line: "200 OK".to_string(),
+            content_type: None,
+            body: body.into(),
+            delay: Duration::ZERO,
+        }
+    }
+
+    pub(crate) fn with_status(status_line: impl Into<String>, body: impl Into<Vec<u8>>) -> Self {
+        Self {
+            status_line: status_line.into(),
+            content_type: None,
+            body: body.into(),
+            delay: Duration::ZERO,
+        }
+    }
+
+    pub(crate) fn with_delay(mut self, delay: Duration) -> Self {
+        self.delay = delay;
+        self
+    }
+}
+
+fn handle_http_connection(mut stream: TcpStream, resp: &MockHttpResponse) -> String {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 2048];
+    while let Ok(n) = stream.read(&mut tmp) {
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if complete_http_request_len(&buf).is_some() {
+            break;
+        }
+    }
+    if !resp.delay.is_zero() {
+        std::thread::sleep(resp.delay);
+    }
+    let mut header = format!("HTTP/1.1 {}\r\n", resp.status_line);
+    if let Some(ct) = &resp.content_type {
+        header.push_str(&format!("Content-Type: {ct}\r\n"));
+    }
+    header.push_str(&format!(
+        "Content-Length: {}\r\nConnection: close\r\n\r\n",
+        resp.body.len()
+    ));
+    let _ = stream.write_all(header.as_bytes());
+    let _ = stream.write_all(&resp.body);
+    let _ = stream.flush();
+    let _ = stream.shutdown(Shutdown::Write);
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+    let _ = stream.read(&mut tmp);
+    String::from_utf8_lossy(&buf).to_string()
+}
+
+/// Spawns a one-shot loopback HTTP/1.1 server that serves `response` and returns `(base_url, join_handle)`
+/// where joining yields the captured raw HTTP request string.
+pub(crate) fn spawn_one_shot_http_server(
+    response: MockHttpResponse,
+) -> (String, std::thread::JoinHandle<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("local_addr");
+    let handle = std::thread::spawn(move || {
+        if let Ok((stream, _)) = listener.accept() {
+            handle_http_connection(stream, &response)
+        } else {
+            String::new()
+        }
+    });
+    (format!("http://{addr}"), handle)
+}
+
+/// Convenience wrapper for a one-shot JSON HTTP/1.1 mock server.
+pub(crate) fn spawn_one_shot_json_server(
+    status_line: impl Into<String>,
+    body: impl Into<String>,
+) -> (String, std::thread::JoinHandle<String>) {
+    spawn_one_shot_http_server(MockHttpResponse::json(
+        status_line,
+        body.into().into_bytes(),
+    ))
+}
+
+/// Spawns a scripted multi-shot loopback HTTP/1.1 server that serves each response in order
+/// and returns `(base_url, join_handle)` where joining yields all captured raw HTTP request strings.
+pub(crate) fn spawn_scripted_http_server(
+    responses: Vec<MockHttpResponse>,
+) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("local_addr");
+    let handle = std::thread::spawn(move || {
+        let mut captured = Vec::with_capacity(responses.len());
+        for resp in &responses {
+            if let Ok((stream, _)) = listener.accept() {
+                captured.push(handle_http_connection(stream, resp));
+            }
+        }
+        captured
+    });
+    (format!("http://{addr}"), handle)
+}
 
 /// Returns the total byte length (headers + body) of the first complete HTTP/1.1
 /// request buffered in `buf`, or `None` if headers or `Content-Length` body bytes
@@ -204,5 +335,37 @@ mod tests {
             "server shutdown took too long: {:?}",
             started.elapsed()
         );
+    }
+
+    #[test]
+    fn one_shot_and_scripted_servers_capture_requests_and_serve_custom_responses() {
+        let (base_url, handle) = spawn_scripted_http_server(vec![
+            MockHttpResponse::json("200 OK", r#"{"step":1}"#),
+            MockHttpResponse::binary(b"raw-bytes".to_vec()),
+            MockHttpResponse::with_status("401 Unauthorized", Vec::new()),
+        ]);
+        let addr = base_url.strip_prefix("http://").expect("http prefix");
+
+        let mut bodies = Vec::new();
+        for path in ["/one", "/two", "/three"] {
+            let mut stream = TcpStream::connect(addr).expect("connect");
+            let req = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+            stream.write_all(req.as_bytes()).expect("write request");
+            stream.flush().expect("flush");
+            let mut resp = Vec::new();
+            stream.read_to_end(&mut resp).expect("read response");
+            bodies.push(String::from_utf8_lossy(&resp).to_string());
+        }
+
+        let captured = handle.join().expect("scripted server thread");
+        assert_eq!(captured.len(), 3);
+        assert!(captured[0].starts_with("GET /one "));
+        assert!(captured[1].starts_with("GET /two "));
+        assert!(captured[2].starts_with("GET /three "));
+        assert!(bodies[0].contains("Content-Type: application/json\r\n"));
+        assert!(bodies[0].ends_with(r#"{"step":1}"#));
+        assert!(!bodies[1].contains("Content-Type:"));
+        assert!(bodies[1].ends_with("raw-bytes"));
+        assert!(bodies[2].starts_with("HTTP/1.1 401 Unauthorized\r\n"));
     }
 }

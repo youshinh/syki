@@ -3527,150 +3527,222 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn blocking_lane_saturation_does_not_stall_fast_rpc() {
-        let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+    fn new_notify_channel() -> (Arc<dyn Fn() + Send + Sync>, mpsc::Receiver<()>) {
         let (notify_tx, notify_rx) = mpsc::channel::<()>();
         let notify_tx = Mutex::new(notify_tx);
         let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
             let _ = notify_tx.lock().unwrap_or_else(|e| e.into_inner()).send(());
         });
+        (notify, notify_rx)
+    }
 
-        let enter_barrier = Arc::new(std::sync::Barrier::new(BLOCKING_RPC_WORKERS + 1));
-        let release_barrier = Arc::new(std::sync::Barrier::new(BLOCKING_RPC_WORKERS + 1));
-        let enter_for_handler = Arc::clone(&enter_barrier);
-        let release_for_handler = Arc::clone(&release_barrier);
+    struct RpcLaneHarness {
+        pool: RpcWorkerPool,
+        event_queue: Arc<Mutex<VecDeque<String>>>,
+        notify_rx: mpsc::Receiver<()>,
+        enter_barrier: Arc<std::sync::Barrier>,
+        release_barrier: Arc<std::sync::Barrier>,
+    }
 
-        let handler: Arc<dyn Fn(&RpcRequest) -> RpcResponse + Send + Sync> =
-            Arc::new(move |req: &RpcRequest| {
-                if classify_rpc_lane(&req.method) == RpcLane::Blocking {
-                    enter_for_handler.wait();
-                    release_for_handler.wait();
-                    RpcResponse::ok(&req.id, serde_json::json!({ "lane": "blocking" }))
-                } else {
-                    RpcResponse::ok(&req.id, serde_json::json!({ "lane": "fast" }))
-                }
-            });
+    impl RpcLaneHarness {
+        fn new_gated(
+            barrier_workers: usize,
+            is_gated: impl Fn(&RpcRequest) -> bool + Send + Sync + 'static,
+            gated_result: impl Fn(&RpcRequest) -> serde_json::Value + Send + Sync + 'static,
+            ungated_result: impl Fn(&RpcRequest) -> serde_json::Value + Send + Sync + 'static,
+            classifier: impl Fn(&str) -> RpcLane + Send + Sync + 'static,
+        ) -> Self {
+            let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+            let (notify, notify_rx) = new_notify_channel();
 
-        let pool = RpcWorkerPool::new(
-            handler,
-            Arc::new(classify_rpc_lane),
-            Arc::clone(&event_queue),
-            notify,
-        );
-        assert!(
-            !pool.has_blocking_pool(),
-            "blocking pool must be spawned lazily on first blocking RPC"
-        );
+            let enter_barrier = Arc::new(std::sync::Barrier::new(barrier_workers + 1));
+            let release_barrier = Arc::new(std::sync::Barrier::new(barrier_workers + 1));
+            let enter_for_handler = Arc::clone(&enter_barrier);
+            let release_for_handler = Arc::clone(&release_barrier);
 
-        let blocking_methods = [
-            "openFile",
-            "fetchModels",
-            "extractPiiSpans",
-            "runCommandFilter",
-        ];
-        for (idx, method) in blocking_methods.iter().enumerate() {
-            pool.submit_raw(&format!(
-                r#"{{"id":"blk-{idx}","method":"{method}","params":{{}}}}"#
+            let handler: Arc<dyn Fn(&RpcRequest) -> RpcResponse + Send + Sync> =
+                Arc::new(move |req: &RpcRequest| {
+                    if is_gated(req) {
+                        enter_for_handler.wait();
+                        release_for_handler.wait();
+                        RpcResponse::ok(&req.id, gated_result(req))
+                    } else {
+                        RpcResponse::ok(&req.id, ungated_result(req))
+                    }
+                });
+
+            let pool = RpcWorkerPool::new(
+                handler,
+                Arc::new(classifier),
+                Arc::clone(&event_queue),
+                notify,
+            );
+            Self {
+                pool,
+                event_queue,
+                notify_rx,
+                enter_barrier,
+                release_barrier,
+            }
+        }
+
+        fn submit(&self, id: &str, method: &str) {
+            self.pool.submit_raw(&format!(
+                r#"{{"id":"{id}","method":"{method}","params":{{}}}}"#
             ));
         }
 
-        // Wait until all 4 blocking workers are actively held inside the handler.
-        enter_barrier.wait();
-        assert!(
-            pool.has_blocking_pool(),
-            "blocking pool should be initialized once blocking RPCs arrive"
-        );
-
-        let start = std::time::Instant::now();
-        pool.submit_raw(r#"{"id":"fast-1","method":"saveFileChecked","params":{}}"#);
-        notify_rx
-            .recv_timeout(std::time::Duration::from_millis(50))
-            .expect(
-                "fast RPC must complete within 50 ms while all 4 blocking workers are occupied",
-            );
-        let elapsed = start.elapsed();
-        assert!(
-            elapsed < std::time::Duration::from_millis(50),
-            "expected fast RPC to complete in < 50 ms, took {elapsed:?}"
-        );
-
-        let fast_reply = event_queue
-            .lock()
-            .unwrap()
-            .pop_front()
-            .expect("fast response queued");
-        let fast_resp: RpcResponse = serde_json::from_str(&fast_reply).expect("valid response");
-        assert!(fast_resp.ok);
-        assert_eq!(fast_resp.id, "fast-1");
-
-        // Release the 4 blocking workers and confirm all 4 blocking responses complete.
-        release_barrier.wait();
-        for _ in 0..BLOCKING_RPC_WORKERS {
-            notify_rx
-                .recv_timeout(std::time::Duration::from_secs(2))
-                .expect("blocking RPC should finish after barrier release");
+        fn submit_batch(&self, id_prefix: &str, methods: &[&str]) {
+            for (idx, method) in methods.iter().enumerate() {
+                self.submit(&format!("{id_prefix}-{idx}"), method);
+            }
         }
-        let drained: Vec<String> = event_queue.lock().unwrap().drain(..).collect();
-        assert_eq!(drained.len(), BLOCKING_RPC_WORKERS);
-        for raw in drained {
-            let resp: RpcResponse = serde_json::from_str(&raw).expect("valid blocking response");
-            assert!(resp.ok);
-            assert!(resp.id.starts_with("blk-"));
+
+        fn submit_and_expect_within(
+            &self,
+            id: &str,
+            method: &str,
+            limit: std::time::Duration,
+            timeout_msg: &str,
+        ) -> RpcResponse {
+            let start = std::time::Instant::now();
+            self.submit(id, method);
+            self.notify_rx
+                .recv_timeout(limit)
+                .unwrap_or_else(|_| panic!("{timeout_msg}"));
+            let elapsed = start.elapsed();
+            assert!(
+                elapsed < limit,
+                "expected {method} to complete in < {limit:?}, took {elapsed:?}"
+            );
+            let raw = self
+                .event_queue
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("response queued");
+            let resp: RpcResponse = serde_json::from_str(&raw).expect("valid RpcResponse envelope");
+            assert!(resp.ok, "expected ok=true for {method}");
+            assert_eq!(resp.id, id);
+            resp
+        }
+
+        fn assert_fast_probes(
+            &self,
+            probes: &[(&str, &str)],
+            limit: std::time::Duration,
+            stall_context: &str,
+        ) {
+            for &(id, method) in probes {
+                let resp = self.submit_and_expect_within(
+                    id,
+                    method,
+                    limit,
+                    &format!("{method} must complete within {limit:?} {stall_context}"),
+                );
+                assert!(resp.error.is_none());
+                assert_eq!(
+                    resp.result,
+                    Some(serde_json::json!({ "method": method, "lane": "fast" }))
+                );
+            }
+        }
+
+        fn release_and_drain(&self, count: usize, expect_msg: &str) -> Vec<RpcResponse> {
+            self.release_barrier.wait();
+            for _ in 0..count {
+                self.notify_rx
+                    .recv_timeout(std::time::Duration::from_secs(2))
+                    .expect(expect_msg);
+            }
+            self.event_queue
+                .lock()
+                .unwrap()
+                .drain(..)
+                .map(|raw| serde_json::from_str(&raw).expect("valid RpcResponse envelope"))
+                .collect()
+        }
+
+        fn assert_drained_ok_prefix(drained: &[RpcResponse], expected_len: usize, prefix: &str) {
+            assert_eq!(drained.len(), expected_len);
+            for resp in drained {
+                assert!(resp.ok);
+                assert!(resp.id.starts_with(prefix));
+            }
         }
     }
 
     #[test]
-    fn blocking_lane_saturation_does_not_stall_search_rpc() {
-        let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
-        let (notify_tx, notify_rx) = mpsc::channel::<()>();
-        let notify_tx = Mutex::new(notify_tx);
-        let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            let _ = notify_tx.lock().unwrap_or_else(|e| e.into_inner()).send(());
-        });
-
-        let enter_barrier = Arc::new(std::sync::Barrier::new(BLOCKING_RPC_WORKERS + 1));
-        let release_barrier = Arc::new(std::sync::Barrier::new(BLOCKING_RPC_WORKERS + 1));
-        let enter_for_handler = Arc::clone(&enter_barrier);
-        let release_for_handler = Arc::clone(&release_barrier);
-
-        let handler: Arc<dyn Fn(&RpcRequest) -> RpcResponse + Send + Sync> =
-            Arc::new(move |req: &RpcRequest| {
-                if classify_rpc_lane(&req.method) == RpcLane::Blocking {
-                    enter_for_handler.wait();
-                    release_for_handler.wait();
-                    RpcResponse::ok(&req.id, serde_json::json!({ "lane": "blocking" }))
-                } else {
-                    RpcResponse::ok(&req.id, serde_json::json!({ "lane": "search" }))
-                }
-            });
-
-        let pool = RpcWorkerPool::new(
-            handler,
-            Arc::new(classify_rpc_lane),
-            Arc::clone(&event_queue),
-            notify,
+    fn blocking_lane_saturation_does_not_stall_fast_rpc() {
+        let h = RpcLaneHarness::new_gated(
+            BLOCKING_RPC_WORKERS,
+            |req| classify_rpc_lane(&req.method) == RpcLane::Blocking,
+            |_| serde_json::json!({ "lane": "blocking" }),
+            |_| serde_json::json!({ "lane": "fast" }),
+            classify_rpc_lane,
         );
         assert!(
-            !pool.has_search_pool(),
-            "search pool must be spawned lazily on first search RPC"
-        );
-        assert!(
-            !pool.has_blocking_pool(),
+            !h.pool.has_blocking_pool(),
             "blocking pool must be spawned lazily on first blocking RPC"
         );
 
-        for (idx, method) in ["printSavePdf", "openFile", "fetchModels", "extractPiiSpans"]
-            .iter()
-            .enumerate()
-        {
-            pool.submit_raw(&format!(
-                r#"{{"id":"blk-{idx}","method":"{method}","params":{{}}}}"#
-            ));
-        }
+        h.submit_batch(
+            "blk",
+            &[
+                "openFile",
+                "fetchModels",
+                "extractPiiSpans",
+                "runCommandFilter",
+            ],
+        );
+
+        // Wait until all 4 blocking workers are actively held inside the handler.
+        h.enter_barrier.wait();
+        assert!(
+            h.pool.has_blocking_pool(),
+            "blocking pool should be initialized once blocking RPCs arrive"
+        );
+
+        h.submit_and_expect_within(
+            "fast-1",
+            "saveFileChecked",
+            std::time::Duration::from_millis(50),
+            "fast RPC must complete within 50 ms while all 4 blocking workers are occupied",
+        );
+
+        // Release the 4 blocking workers and confirm all 4 blocking responses complete.
+        let drained = h.release_and_drain(
+            BLOCKING_RPC_WORKERS,
+            "blocking RPC should finish after barrier release",
+        );
+        RpcLaneHarness::assert_drained_ok_prefix(&drained, BLOCKING_RPC_WORKERS, "blk-");
+    }
+
+    #[test]
+    fn blocking_lane_saturation_does_not_stall_search_rpc() {
+        let h = RpcLaneHarness::new_gated(
+            BLOCKING_RPC_WORKERS,
+            |req| classify_rpc_lane(&req.method) == RpcLane::Blocking,
+            |_| serde_json::json!({ "lane": "blocking" }),
+            |_| serde_json::json!({ "lane": "search" }),
+            classify_rpc_lane,
+        );
+        assert!(
+            !h.pool.has_search_pool(),
+            "search pool must be spawned lazily on first search RPC"
+        );
+        assert!(
+            !h.pool.has_blocking_pool(),
+            "blocking pool must be spawned lazily on first blocking RPC"
+        );
+
+        h.submit_batch(
+            "blk",
+            &["printSavePdf", "openFile", "fetchModels", "extractPiiSpans"],
+        );
 
         // Hold all 4 blocking workers inside slow jobs.
-        enter_barrier.wait();
+        h.enter_barrier.wait();
 
         let search_methods = [
             "searchScraps",
@@ -3680,165 +3752,91 @@ mod tests {
             "scrapFilterOptions",
         ];
         for (idx, method) in search_methods.iter().enumerate() {
-            let start = std::time::Instant::now();
-            pool.submit_raw(&format!(
-                r#"{{"id":"search-{idx}","method":"{method}","params":{{}}}}"#
-            ));
-            notify_rx
-                .recv_timeout(std::time::Duration::from_millis(100))
-                .unwrap_or_else(|_| {
-                    panic!(
-                        "search-lane RPC {method} must complete without waiting on saturated blocking lane"
-                    )
-                });
-            let elapsed = start.elapsed();
-            assert!(
-                elapsed < std::time::Duration::from_millis(100),
-                "expected {method} to complete promptly, took {elapsed:?}"
+            h.submit_and_expect_within(
+                &format!("search-{idx}"),
+                method,
+                std::time::Duration::from_millis(100),
+                &format!(
+                    "search-lane RPC {method} must complete without waiting on saturated blocking lane"
+                ),
             );
-            let raw = event_queue
-                .lock()
-                .unwrap()
-                .pop_front()
-                .expect("search response queued");
-            let resp: RpcResponse = serde_json::from_str(&raw).expect("valid response");
-            assert!(resp.ok);
-            assert_eq!(resp.id, format!("search-{idx}"));
         }
         assert!(
-            pool.has_search_pool(),
+            h.pool.has_search_pool(),
             "search pool should be initialized once search RPCs arrive"
         );
 
         // Release all 4 blocking workers.
-        release_barrier.wait();
-        for _ in 0..BLOCKING_RPC_WORKERS {
-            notify_rx
-                .recv_timeout(std::time::Duration::from_secs(2))
-                .expect("blocking RPC should finish after barrier release");
-        }
+        h.release_and_drain(
+            BLOCKING_RPC_WORKERS,
+            "blocking RPC should finish after barrier release",
+        );
     }
 
     #[test]
     fn search_lane_saturation_does_not_stall_fast_rpc() {
-        let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
-        let (notify_tx, notify_rx) = mpsc::channel::<()>();
-        let notify_tx = Mutex::new(notify_tx);
-        let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            let _ = notify_tx.lock().unwrap_or_else(|e| e.into_inner()).send(());
-        });
-
-        let enter_barrier = Arc::new(std::sync::Barrier::new(SEARCH_RPC_WORKERS + 1));
-        let release_barrier = Arc::new(std::sync::Barrier::new(SEARCH_RPC_WORKERS + 1));
-        let enter_for_handler = Arc::clone(&enter_barrier);
-        let release_for_handler = Arc::clone(&release_barrier);
-
-        let handler: Arc<dyn Fn(&RpcRequest) -> RpcResponse + Send + Sync> =
-            Arc::new(move |req: &RpcRequest| {
-                if classify_rpc_lane(&req.method) == RpcLane::Search {
-                    enter_for_handler.wait();
-                    release_for_handler.wait();
-                    RpcResponse::ok(&req.id, serde_json::json!({ "lane": "search" }))
-                } else {
-                    RpcResponse::ok(&req.id, serde_json::json!({ "lane": "fast" }))
-                }
-            });
-
-        let pool = RpcWorkerPool::new(
-            handler,
-            Arc::new(classify_rpc_lane),
-            Arc::clone(&event_queue),
-            notify,
+        let h = RpcLaneHarness::new_gated(
+            SEARCH_RPC_WORKERS,
+            |req| classify_rpc_lane(&req.method) == RpcLane::Search,
+            |_| serde_json::json!({ "lane": "search" }),
+            |_| serde_json::json!({ "lane": "fast" }),
+            classify_rpc_lane,
         );
 
         for idx in 0..SEARCH_RPC_WORKERS {
-            pool.submit_raw(&format!(
-                r#"{{"id":"srch-{idx}","method":"searchScraps","params":{{}}}}"#
-            ));
+            h.submit(&format!("srch-{idx}"), "searchScraps");
         }
-        enter_barrier.wait();
+        h.enter_barrier.wait();
 
-        pool.submit_raw(r#"{"id":"fast-1","method":"saveFileChecked","params":{}}"#);
-        notify_rx
-            .recv_timeout(std::time::Duration::from_millis(100))
-            .expect("fast RPC must not stall behind saturated search lane");
-        let raw = event_queue
-            .lock()
-            .unwrap()
-            .pop_front()
-            .expect("fast response queued");
-        let resp: RpcResponse = serde_json::from_str(&raw).expect("valid response");
-        assert!(resp.ok);
-        assert_eq!(resp.id, "fast-1");
+        h.submit_and_expect_within(
+            "fast-1",
+            "saveFileChecked",
+            std::time::Duration::from_millis(100),
+            "fast RPC must not stall behind saturated search lane",
+        );
 
-        release_barrier.wait();
-        for _ in 0..SEARCH_RPC_WORKERS {
-            notify_rx
-                .recv_timeout(std::time::Duration::from_secs(2))
-                .expect("search RPC should finish after barrier release");
-        }
+        h.release_and_drain(
+            SEARCH_RPC_WORKERS,
+            "search RPC should finish after barrier release",
+        );
     }
 
     #[test]
     fn single_shared_pool_stalls_fast_rpc_under_four_blocking_calls() {
-        let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
-        let (notify_tx, notify_rx) = mpsc::channel::<()>();
-        let notify_tx = Mutex::new(notify_tx);
-        let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            let _ = notify_tx.lock().unwrap_or_else(|e| e.into_inner()).send(());
-        });
-
-        let enter_barrier = Arc::new(std::sync::Barrier::new(FAST_RPC_WORKERS + 1));
-        let release_barrier = Arc::new(std::sync::Barrier::new(FAST_RPC_WORKERS + 1));
-        let enter_for_handler = Arc::clone(&enter_barrier);
-        let release_for_handler = Arc::clone(&release_barrier);
-
-        let handler: Arc<dyn Fn(&RpcRequest) -> RpcResponse + Send + Sync> =
-            Arc::new(move |req: &RpcRequest| {
-                if classify_rpc_lane(&req.method) == RpcLane::Blocking {
-                    enter_for_handler.wait();
-                    release_for_handler.wait();
-                }
-                RpcResponse::ok(&req.id, serde_json::json!(true))
-            });
-
         // Force all requests onto one shared 4-thread pool to simulate the pre-split architecture.
-        let shared_pool = RpcWorkerPool::new(
-            handler,
-            Arc::new(|_| RpcLane::Fast),
-            Arc::clone(&event_queue),
-            notify,
+        let h = RpcLaneHarness::new_gated(
+            FAST_RPC_WORKERS,
+            |req| classify_rpc_lane(&req.method) == RpcLane::Blocking,
+            |_| serde_json::json!(true),
+            |_| serde_json::json!(true),
+            |_| RpcLane::Fast,
         );
 
-        for (idx, method) in [
-            "openFile",
-            "fetchModels",
-            "extractPiiSpans",
-            "runCommandFilter",
-        ]
-        .iter()
-        .enumerate()
-        {
-            shared_pool.submit_raw(&format!(
-                r#"{{"id":"blk-{idx}","method":"{method}","params":{{}}}}"#
-            ));
-        }
+        h.submit_batch(
+            "blk",
+            &[
+                "openFile",
+                "fetchModels",
+                "extractPiiSpans",
+                "runCommandFilter",
+            ],
+        );
 
-        enter_barrier.wait();
+        h.enter_barrier.wait();
 
-        shared_pool.submit_raw(r#"{"id":"fast-1","method":"saveFileChecked","params":{}}"#);
-        let fast_result = notify_rx.recv_timeout(std::time::Duration::from_millis(60));
+        h.submit("fast-1", "saveFileChecked");
+        let fast_result = h
+            .notify_rx
+            .recv_timeout(std::time::Duration::from_millis(60));
         assert!(
             fast_result.is_err(),
             "a single 4-thread shared pool must stall fast RPCs when 4 blocking calls hold all workers"
         );
 
-        release_barrier.wait();
-        for _ in 0..(FAST_RPC_WORKERS + 1) {
-            notify_rx
-                .recv_timeout(std::time::Duration::from_secs(2))
-                .expect("queued RPCs should drain once blocking calls finish");
-        }
+        h.release_and_drain(
+            FAST_RPC_WORKERS + 1,
+            "queued RPCs should drain once blocking calls finish",
+        );
     }
 
     #[test]
@@ -3886,11 +3884,7 @@ mod tests {
     #[test]
     fn lazy_blocking_pool_not_spawned_for_fast_rpcs() {
         let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
-        let (notify_tx, notify_rx) = mpsc::channel::<()>();
-        let notify_tx = Mutex::new(notify_tx);
-        let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            let _ = notify_tx.lock().unwrap_or_else(|e| e.into_inner()).send(());
-        });
+        let (notify, notify_rx) = new_notify_channel();
 
         let pool = RpcWorkerPool::new(
             Arc::new(default_tracer_handler),
@@ -3914,346 +3908,145 @@ mod tests {
 
     #[test]
     fn reclassified_blocking_rpcs_do_not_stall_fast_interactive_rpcs() {
-        let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
-        let (notify_tx, notify_rx) = mpsc::channel::<()>();
-        let notify_tx = Mutex::new(notify_tx);
-        let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            let _ = notify_tx.lock().unwrap_or_else(|e| e.into_inner()).send(());
-        });
-
-        let enter_barrier = Arc::new(std::sync::Barrier::new(BLOCKING_RPC_WORKERS + 1));
-        let release_barrier = Arc::new(std::sync::Barrier::new(BLOCKING_RPC_WORKERS + 1));
-        let enter_for_handler = Arc::clone(&enter_barrier);
-        let release_for_handler = Arc::clone(&release_barrier);
-
-        let handler: Arc<dyn Fn(&RpcRequest) -> RpcResponse + Send + Sync> =
-            Arc::new(move |req: &RpcRequest| {
-                if matches!(
-                    req.method.as_str(),
-                    "ptyStartWithOptions" | "ptyPrepareWorktree" | "scanFolderFiles" | "saveAsset"
-                ) {
-                    enter_for_handler.wait();
-                    release_for_handler.wait();
-                    RpcResponse::ok(
-                        &req.id,
-                        serde_json::json!({ "method": req.method, "lane": "blocking" }),
-                    )
-                } else {
-                    RpcResponse::ok(
-                        &req.id,
-                        serde_json::json!({ "method": req.method, "lane": "fast" }),
-                    )
-                }
-            });
-
-        let pool = RpcWorkerPool::new(
-            handler,
-            Arc::new(classify_rpc_lane),
-            Arc::clone(&event_queue),
-            notify,
-        );
-
         let heavy_methods = [
             "ptyStartWithOptions",
             "ptyPrepareWorktree",
             "scanFolderFiles",
             "saveAsset",
         ];
-        for (idx, method) in heavy_methods.iter().enumerate() {
-            pool.submit_raw(&format!(
-                r#"{{"id":"heavy-{idx}","method":"{method}","params":{{}}}}"#
-            ));
-        }
+        let h = RpcLaneHarness::new_gated(
+            BLOCKING_RPC_WORKERS,
+            |req| {
+                matches!(
+                    req.method.as_str(),
+                    "ptyStartWithOptions" | "ptyPrepareWorktree" | "scanFolderFiles" | "saveAsset"
+                )
+            },
+            |req| serde_json::json!({ "method": req.method, "lane": "blocking" }),
+            |req| serde_json::json!({ "method": req.method, "lane": "fast" }),
+            classify_rpc_lane,
+        );
+
+        h.submit_batch("heavy", &heavy_methods);
 
         // Wait until all 4 heavy RPCs are actively held inside the handler.
-        enter_barrier.wait();
+        h.enter_barrier.wait();
         assert!(
-            pool.has_blocking_pool(),
+            h.pool.has_blocking_pool(),
             "reclassified heavy RPCs must initialize and run on the blocking worker pool"
         );
 
-        for (id, method) in [("fast-save", "saveFileChecked"), ("fast-pty", "ptyWrite")] {
-            let start = std::time::Instant::now();
-            pool.submit_raw(&format!(
-                r#"{{"id":"{id}","method":"{method}","params":{{}}}}"#
-            ));
-            notify_rx
-                .recv_timeout(std::time::Duration::from_millis(50))
-                .unwrap_or_else(|_| {
-                    panic!(
-                        "{method} must complete within 50 ms while all 4 heavy RPCs hold blocking workers"
-                    )
-                });
-            let elapsed = start.elapsed();
-            assert!(
-                elapsed < std::time::Duration::from_millis(50),
-                "expected {method} to complete in < 50 ms, took {elapsed:?}"
-            );
-
-            let raw_reply = event_queue
-                .lock()
-                .unwrap()
-                .pop_front()
-                .expect("fast interactive response queued");
-            let resp: RpcResponse =
-                serde_json::from_str(&raw_reply).expect("valid RpcResponse envelope");
-            assert!(resp.ok, "expected ok=true for {method}");
-            assert_eq!(resp.id, id);
-            assert!(resp.error.is_none());
-            assert_eq!(
-                resp.result,
-                Some(serde_json::json!({ "method": method, "lane": "fast" }))
-            );
-        }
+        h.assert_fast_probes(
+            &[("fast-save", "saveFileChecked"), ("fast-pty", "ptyWrite")],
+            std::time::Duration::from_millis(50),
+            "while all 4 heavy RPCs hold blocking workers",
+        );
 
         // Release the 4 heavy RPCs and verify all 4 complete cleanly.
-        release_barrier.wait();
-        for _ in 0..BLOCKING_RPC_WORKERS {
-            notify_rx
-                .recv_timeout(std::time::Duration::from_secs(2))
-                .expect("heavy blocking RPC should finish after barrier release");
-        }
-        let drained: Vec<String> = event_queue.lock().unwrap().drain(..).collect();
-        assert_eq!(drained.len(), BLOCKING_RPC_WORKERS);
-        for raw in drained {
-            let resp: RpcResponse =
-                serde_json::from_str(&raw).expect("valid blocking RpcResponse envelope");
-            assert!(resp.ok);
-            assert!(resp.id.starts_with("heavy-"));
-        }
+        let drained = h.release_and_drain(
+            BLOCKING_RPC_WORKERS,
+            "heavy blocking RPC should finish after barrier release",
+        );
+        RpcLaneHarness::assert_drained_ok_prefix(&drained, BLOCKING_RPC_WORKERS, "heavy-");
     }
 
     #[test]
     fn search_and_plugin_blocking_rpcs_do_not_stall_fast_interactive_rpcs() {
-        let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
-        let (notify_tx, notify_rx) = mpsc::channel::<()>();
-        let notify_tx = Mutex::new(notify_tx);
-        let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            let _ = notify_tx.lock().unwrap_or_else(|e| e.into_inner()).send(());
-        });
-
         let active_methods = ["searchScraps", "scrapFilterOptions", "evaluatePluginLoad"];
-        let enter_barrier = Arc::new(std::sync::Barrier::new(active_methods.len() + 1));
-        let release_barrier = Arc::new(std::sync::Barrier::new(active_methods.len() + 1));
-        let enter_for_handler = Arc::clone(&enter_barrier);
-        let release_for_handler = Arc::clone(&release_barrier);
-
-        let handler: Arc<dyn Fn(&RpcRequest) -> RpcResponse + Send + Sync> =
-            Arc::new(move |req: &RpcRequest| {
-                if matches!(
+        let h = RpcLaneHarness::new_gated(
+            active_methods.len(),
+            |req| {
+                matches!(
                     req.method.as_str(),
                     "searchScraps" | "scrapFilterOptions" | "evaluatePluginLoad"
-                ) {
-                    enter_for_handler.wait();
-                    release_for_handler.wait();
-                    RpcResponse::ok(
-                        &req.id,
-                        serde_json::json!({ "method": req.method, "lane": "off_fast" }),
-                    )
-                } else {
-                    RpcResponse::ok(
-                        &req.id,
-                        serde_json::json!({ "method": req.method, "lane": "fast" }),
-                    )
-                }
-            });
-
-        let pool = RpcWorkerPool::new(
-            handler,
-            Arc::new(classify_rpc_lane),
-            Arc::clone(&event_queue),
-            notify,
+                )
+            },
+            |req| serde_json::json!({ "method": req.method, "lane": "off_fast" }),
+            |req| serde_json::json!({ "method": req.method, "lane": "fast" }),
+            classify_rpc_lane,
         );
 
-        for (idx, method) in active_methods.iter().enumerate() {
-            pool.submit_raw(&format!(
-                r#"{{"id":"disk-{idx}","method":"{method}","params":{{}}}}"#
-            ));
-        }
+        h.submit_batch("disk", &active_methods);
 
         // Wait until the search-lane and blocking-lane RPCs are actively held inside the handler.
-        enter_barrier.wait();
+        h.enter_barrier.wait();
         assert!(
-            pool.has_search_pool(),
+            h.pool.has_search_pool(),
             "search RPCs must initialize and run on the dedicated search worker pool"
         );
         assert!(
-            pool.has_blocking_pool(),
+            h.pool.has_blocking_pool(),
             "plugin blocking RPCs must initialize and run on the blocking worker pool"
         );
 
-        for (id, method) in [
-            ("fast-pty", "ptyWrite"),
-            ("fast-read", "readFileByPath"),
-            ("fast-ver", "getAppVersion"),
-        ] {
-            let start = std::time::Instant::now();
-            pool.submit_raw(&format!(
-                r#"{{"id":"{id}","method":"{method}","params":{{}}}}"#
-            ));
-            notify_rx
-                .recv_timeout(std::time::Duration::from_millis(50))
-                .unwrap_or_else(|_| {
-                    panic!(
-                        "{method} must complete within 50 ms while search and plugin RPCs occupy their lanes"
-                    )
-                });
-            let elapsed = start.elapsed();
-            assert!(
-                elapsed < std::time::Duration::from_millis(50),
-                "expected {method} to complete in < 50 ms, took {elapsed:?}"
-            );
-
-            let raw_reply = event_queue
-                .lock()
-                .unwrap()
-                .pop_front()
-                .expect("fast interactive response queued");
-            let resp: RpcResponse =
-                serde_json::from_str(&raw_reply).expect("valid RpcResponse envelope");
-            assert!(resp.ok, "expected ok=true for {method}");
-            assert_eq!(resp.id, id);
-            assert!(resp.error.is_none());
-            assert_eq!(
-                resp.result,
-                Some(serde_json::json!({ "method": method, "lane": "fast" }))
-            );
-        }
+        h.assert_fast_probes(
+            &[
+                ("fast-pty", "ptyWrite"),
+                ("fast-read", "readFileByPath"),
+                ("fast-ver", "getAppVersion"),
+            ],
+            std::time::Duration::from_millis(50),
+            "while search and plugin RPCs occupy their lanes",
+        );
 
         // Release the search and blocking RPCs and verify all complete cleanly.
-        release_barrier.wait();
-        for _ in 0..active_methods.len() {
-            notify_rx
-                .recv_timeout(std::time::Duration::from_secs(2))
-                .expect("off-fast RPC should finish after barrier release");
-        }
-        let drained: Vec<String> = event_queue.lock().unwrap().drain(..).collect();
-        assert_eq!(drained.len(), active_methods.len());
-        for raw in drained {
-            let resp: RpcResponse =
-                serde_json::from_str(&raw).expect("valid off-fast RpcResponse envelope");
-            assert!(resp.ok);
-            assert!(resp.id.starts_with("disk-"));
-        }
+        let drained = h.release_and_drain(
+            active_methods.len(),
+            "off-fast RPC should finish after barrier release",
+        );
+        RpcLaneHarness::assert_drained_ok_prefix(&drained, active_methods.len(), "disk-");
     }
 
     #[test]
     fn newly_reclassified_heavy_rpcs_do_not_stall_fast_interactive_rpcs() {
-        let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
-        let (notify_tx, notify_rx) = mpsc::channel::<()>();
-        let notify_tx = Mutex::new(notify_tx);
-        let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            let _ = notify_tx.lock().unwrap_or_else(|e| e.into_inner()).send(());
-        });
-
-        let enter_barrier = Arc::new(std::sync::Barrier::new(BLOCKING_RPC_WORKERS + 1));
-        let release_barrier = Arc::new(std::sync::Barrier::new(BLOCKING_RPC_WORKERS + 1));
-        let enter_for_handler = Arc::clone(&enter_barrier);
-        let release_for_handler = Arc::clone(&release_barrier);
-
-        let handler: Arc<dyn Fn(&RpcRequest) -> RpcResponse + Send + Sync> =
-            Arc::new(move |req: &RpcRequest| {
-                if matches!(
-                    req.method.as_str(),
-                    "startMeetingRecording"
-                        | "removePiiFilter"
-                        | "checkFilesDiskSig"
-                        | "copyPNGToClipboard"
-                ) {
-                    enter_for_handler.wait();
-                    release_for_handler.wait();
-                    RpcResponse::ok(
-                        &req.id,
-                        serde_json::json!({ "method": req.method, "lane": "blocking" }),
-                    )
-                } else {
-                    RpcResponse::ok(
-                        &req.id,
-                        serde_json::json!({ "method": req.method, "lane": "fast" }),
-                    )
-                }
-            });
-
-        let pool = RpcWorkerPool::new(
-            handler,
-            Arc::new(classify_rpc_lane),
-            Arc::clone(&event_queue),
-            notify,
-        );
-
         let heavy_methods = [
             "startMeetingRecording",
             "removePiiFilter",
             "checkFilesDiskSig",
             "copyPNGToClipboard",
         ];
-        for (idx, method) in heavy_methods.iter().enumerate() {
-            pool.submit_raw(&format!(
-                r#"{{"id":"reclass-{idx}","method":"{method}","params":{{}}}}"#
-            ));
-        }
+        let h = RpcLaneHarness::new_gated(
+            BLOCKING_RPC_WORKERS,
+            |req| {
+                matches!(
+                    req.method.as_str(),
+                    "startMeetingRecording"
+                        | "removePiiFilter"
+                        | "checkFilesDiskSig"
+                        | "copyPNGToClipboard"
+                )
+            },
+            |req| serde_json::json!({ "method": req.method, "lane": "blocking" }),
+            |req| serde_json::json!({ "method": req.method, "lane": "fast" }),
+            classify_rpc_lane,
+        );
+
+        h.submit_batch("reclass", &heavy_methods);
 
         // Wait until all 4 newly reclassified heavy RPCs occupy the blocking pool.
-        enter_barrier.wait();
+        h.enter_barrier.wait();
         assert!(
-            pool.has_blocking_pool(),
+            h.pool.has_blocking_pool(),
             "newly reclassified heavy RPCs must initialize and run on the blocking worker pool"
         );
 
-        for (id, method) in [
-            ("fast-save", "saveFile"),
-            ("fast-read", "readFileByPath"),
-            ("fast-pty", "ptyWrite"),
-            ("fast-ime", "setIMEMode"),
-        ] {
-            let start = std::time::Instant::now();
-            pool.submit_raw(&format!(
-                r#"{{"id":"{id}","method":"{method}","params":{{}}}}"#
-            ));
-            notify_rx
-                .recv_timeout(std::time::Duration::from_millis(50))
-                .unwrap_or_else(|_| {
-                    panic!(
-                        "{method} must complete within 50 ms while all 4 newly reclassified heavy RPCs hold blocking workers"
-                    )
-                });
-            let elapsed = start.elapsed();
-            assert!(
-                elapsed < std::time::Duration::from_millis(50),
-                "expected {method} to complete in < 50 ms, took {elapsed:?}"
-            );
-
-            let raw_reply = event_queue
-                .lock()
-                .unwrap()
-                .pop_front()
-                .expect("fast interactive response queued");
-            let resp: RpcResponse =
-                serde_json::from_str(&raw_reply).expect("valid RpcResponse envelope");
-            assert!(resp.ok, "expected ok=true for {method}");
-            assert_eq!(resp.id, id);
-            assert!(resp.error.is_none());
-            assert_eq!(
-                resp.result,
-                Some(serde_json::json!({ "method": method, "lane": "fast" }))
-            );
-        }
+        h.assert_fast_probes(
+            &[
+                ("fast-save", "saveFile"),
+                ("fast-read", "readFileByPath"),
+                ("fast-pty", "ptyWrite"),
+                ("fast-ime", "setIMEMode"),
+            ],
+            std::time::Duration::from_millis(50),
+            "while all 4 newly reclassified heavy RPCs hold blocking workers",
+        );
 
         // Release the 4 blocking workers and verify all 4 complete cleanly.
-        release_barrier.wait();
-        for _ in 0..BLOCKING_RPC_WORKERS {
-            notify_rx
-                .recv_timeout(std::time::Duration::from_secs(2))
-                .expect("newly reclassified heavy RPC should finish after barrier release");
-        }
-        let drained: Vec<String> = event_queue.lock().unwrap().drain(..).collect();
-        assert_eq!(drained.len(), BLOCKING_RPC_WORKERS);
-        for raw in drained {
-            let resp: RpcResponse =
-                serde_json::from_str(&raw).expect("valid blocking RpcResponse envelope");
-            assert!(resp.ok);
-            assert!(resp.id.starts_with("reclass-"));
-        }
+        let drained = h.release_and_drain(
+            BLOCKING_RPC_WORKERS,
+            "newly reclassified heavy RPC should finish after barrier release",
+        );
+        RpcLaneHarness::assert_drained_ok_prefix(&drained, BLOCKING_RPC_WORKERS, "reclass-");
     }
 
     #[test]

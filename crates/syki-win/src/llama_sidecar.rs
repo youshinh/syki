@@ -592,8 +592,10 @@ impl LlamaSidecar {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU32, AtomicUsize};
+    use std::sync::atomic::AtomicU32;
     use std::sync::{Arc, Barrier};
+
+    use crate::test_support::{assert_concurrent_sidecar_startup, spawn_dummy_child};
 
     #[cfg(windows)]
     use std::os::windows::process::CommandExt;
@@ -615,27 +617,6 @@ mod tests {
         fn drop(&mut self) {
             self.0.stop();
         }
-    }
-
-    fn spawn_dummy_child() -> Result<Child, String> {
-        #[cfg(windows)]
-        let mut cmd = {
-            let mut c = Command::new("ping");
-            c.args(["-n", "30", "127.0.0.1"]);
-            c.creation_flags(CREATE_NO_WINDOW);
-            c
-        };
-        #[cfg(not(windows))]
-        let mut cmd = {
-            let mut c = Command::new("sleep");
-            c.arg("30");
-            c
-        };
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("failed to spawn dummy child: {e}"))
     }
 
     fn spawn_exiting_child() -> Result<Child, String> {
@@ -703,45 +684,8 @@ mod tests {
         let sidecar = test_sidecar("/v1/completions");
         let _cleanup = StopSidecarOnDrop(Arc::clone(&sidecar));
 
-        let spawn_count = Arc::new(AtomicUsize::new(0));
-        let start_barrier = Arc::new(Barrier::new(2));
-        let model_path = PathBuf::from("test-concurrent.gguf");
-
-        let mut handles = Vec::new();
-        for _ in 0..2 {
-            let sidecar_bg = Arc::clone(&sidecar);
-            let spawn_count_bg = Arc::clone(&spawn_count);
-            let barrier = Arc::clone(&start_barrier);
-            let mp = model_path.clone();
-            handles.push(std::thread::spawn(move || {
-                barrier.wait();
-                sidecar_bg.ensure_running_with(
-                    mp,
-                    |_, _| {
-                        spawn_count_bg.fetch_add(1, Ordering::SeqCst);
-                        spawn_dummy_child()
-                    },
-                    |_, _, _| {
-                        std::thread::sleep(Duration::from_millis(150));
-                        Ok(())
-                    },
-                )
-            }));
-        }
-
-        let lease1 = handles
-            .remove(0)
-            .join()
-            .expect("thread 1 panicked")
-            .unwrap();
-        let lease2 = handles
-            .remove(0)
-            .join()
-            .expect("thread 2 panicked")
-            .unwrap();
-        assert_eq!(lease1.url(), lease2.url());
-        assert!(lease1.url().ends_with("/v1/completions"));
-        assert_eq!(spawn_count.load(Ordering::SeqCst), 1);
+        let url = assert_concurrent_sidecar_startup(&sidecar, "test-concurrent.gguf");
+        assert!(url.ends_with("/v1/completions"));
     }
 
     #[test]

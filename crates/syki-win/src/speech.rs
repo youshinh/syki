@@ -2755,6 +2755,11 @@ mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    use crate::test_http::{
+        spawn_one_shot_http_server, spawn_one_shot_json_server, MockHttpResponse,
+    };
+    use crate::test_support::make_stored_zip;
+
     #[test]
     fn pure_rust_wav_encoder_writes_valid_riff_header_and_pcm16_samples() {
         let wav = encode_wav_pcm16(&[0, 16384, -16384, 32767], 16_000, 1);
@@ -3023,57 +3028,6 @@ mod tests {
             err.contains("Gemini APIエラー (500)"),
             "unexpected err: {err}"
         );
-    }
-
-    fn make_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
-        let mut body = Vec::new();
-        let mut cd = Vec::new();
-        for (name, data) in entries {
-            let off = body.len() as u32;
-            let nb = name.as_bytes();
-            body.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
-            body.extend_from_slice(&20u16.to_le_bytes());
-            body.extend_from_slice(&0u16.to_le_bytes());
-            body.extend_from_slice(&0u16.to_le_bytes());
-            body.extend_from_slice(&0u32.to_le_bytes());
-            body.extend_from_slice(&0u32.to_le_bytes());
-            body.extend_from_slice(&(data.len() as u32).to_le_bytes());
-            body.extend_from_slice(&(data.len() as u32).to_le_bytes());
-            body.extend_from_slice(&(nb.len() as u16).to_le_bytes());
-            body.extend_from_slice(&0u16.to_le_bytes());
-            body.extend_from_slice(nb);
-            body.extend_from_slice(data);
-
-            cd.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
-            cd.extend_from_slice(&20u16.to_le_bytes());
-            cd.extend_from_slice(&20u16.to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&0u32.to_le_bytes());
-            cd.extend_from_slice(&0u32.to_le_bytes());
-            cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
-            cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
-            cd.extend_from_slice(&(nb.len() as u16).to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&0u32.to_le_bytes());
-            cd.extend_from_slice(&off.to_le_bytes());
-            cd.extend_from_slice(nb);
-        }
-        let cd_off = body.len() as u32;
-        let cd_size = cd.len() as u32;
-        body.extend_from_slice(&cd);
-        body.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
-        body.extend_from_slice(&0u16.to_le_bytes());
-        body.extend_from_slice(&0u16.to_le_bytes());
-        body.extend_from_slice(&(entries.len() as u16).to_le_bytes());
-        body.extend_from_slice(&(entries.len() as u16).to_le_bytes());
-        body.extend_from_slice(&cd_size.to_le_bytes());
-        body.extend_from_slice(&cd_off.to_le_bytes());
-        body.extend_from_slice(&0u16.to_le_bytes());
-        body
     }
 
     #[test]
@@ -3477,7 +3431,6 @@ mod tests {
 
     #[test]
     fn transcribe_audio_async_and_install_speech_part_async_redact_url_secrets() {
-        use std::io::{Read, Write};
         use std::net::TcpListener;
 
         let nanos = SystemTime::now()
@@ -3488,35 +3441,10 @@ mod tests {
         std::fs::create_dir_all(&data_dir).unwrap();
 
         // 1) HTTP 400 body from local loopback server echoing URL secrets -> transcribe_audio_async
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-        let addr = listener.local_addr().expect("local_addr");
-        let server_handle = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("accept");
-            stream
-                .set_read_timeout(Some(std::time::Duration::from_secs(2)))
-                .ok();
-            let mut buf = Vec::new();
-            let mut tmp = [0u8; 1024];
-            while let Ok(n) = stream.read(&mut tmp) {
-                if n == 0 {
-                    break;
-                }
-                buf.extend_from_slice(&tmp[..n]);
-                if crate::test_http::complete_http_request_len(&buf).is_some() {
-                    break;
-                }
-            }
-            let body = "upstream error for https://user:INERT_PASS_HTTP@proxy.example/v1?api_key=INERT_APIKEY_HTTP&KEY=INERT_UPPER_HTTP&token=INERT_TOKEN_HTTP&secret=INERT_SECRET_HTTP&auth=INERT_AUTH_HTTP&password=INERT_PASSWORD_HTTP";
-            let resp = format!(
-                "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = stream.write_all(resp.as_bytes());
-            let _ = stream.flush();
-            let _ = stream.shutdown(std::net::Shutdown::Write);
-            let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(200)));
-            let _ = stream.read(&mut tmp);
-        });
+        let (base_url, server_handle) = spawn_one_shot_http_server(MockHttpResponse::text(
+            "400 Bad Request",
+            "upstream error for https://user:INERT_PASS_HTTP@proxy.example/v1?api_key=INERT_APIKEY_HTTP&KEY=INERT_UPPER_HTTP&token=INERT_TOKEN_HTTP&secret=INERT_SECRET_HTTP&auth=INERT_AUTH_HTTP&password=INERT_PASSWORD_HTTP",
+        ));
 
         let (tx, rx) = std::sync::mpsc::channel();
         let sender: EventSender = std::sync::Arc::new(move |evt| {
@@ -3524,7 +3452,7 @@ mod tests {
         });
         let cfg_http = json!({
             "engine": "gemini-cloud",
-            "baseUrl": format!("http://{addr}"),
+            "baseUrl": base_url,
             "model": "gemini-2.5-flash",
             "apiStyle": "generateContent",
             "noCache": true,
@@ -3661,44 +3589,13 @@ mod tests {
 
     #[test]
     fn post_gemini_json_sends_header_conditionally_and_redacts_error_secrets() {
-        use std::io::{Read, Write};
-        use std::net::TcpListener;
-
-        fn spawn_one_shot_server(
+        fn spawn_gemini_mock(
             status_line: &'static str,
             resp_body: &'static str,
         ) -> (String, std::thread::JoinHandle<String>) {
-            let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-            let addr = listener.local_addr().expect("local_addr");
-            let handle = std::thread::spawn(move || {
-                let (mut stream, _) = listener.accept().expect("accept");
-                stream
-                    .set_read_timeout(Some(std::time::Duration::from_secs(2)))
-                    .ok();
-                let mut buf = Vec::new();
-                let mut tmp = [0u8; 1024];
-                while let Ok(n) = stream.read(&mut tmp) {
-                    if n == 0 {
-                        break;
-                    }
-                    buf.extend_from_slice(&tmp[..n]);
-                    if crate::test_http::complete_http_request_len(&buf).is_some() {
-                        break;
-                    }
-                }
-                let resp = format!(
-                    "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
-                    resp_body.len()
-                );
-                let _ = stream.write_all(resp.as_bytes());
-                let _ = stream.flush();
-                let _ = stream.shutdown(std::net::Shutdown::Write);
-                let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(200)));
-                let _ = stream.read(&mut tmp);
-                String::from_utf8_lossy(&buf).to_string()
-            });
+            let (base_url, handle) = spawn_one_shot_json_server(status_line, resp_body);
             (
-                format!("http://{addr}/v1beta/models/gemini-2.5-flash:generateContent"),
+                format!("{base_url}/v1beta/models/gemini-2.5-flash:generateContent"),
                 handle,
             )
         }
@@ -3712,7 +3609,7 @@ mod tests {
         let body = json!({"contents": []});
 
         // 1. With API key: sent in x-goog-api-key header, absent from request target.
-        let (url, handle) = spawn_one_shot_server("200 OK", r#"{"ok":true}"#);
+        let (url, handle) = spawn_gemini_mock("200 OK", r#"{"ok":true}"#);
         let val = post_gemini_json(&agent, &url, Some("AIzaHeaderSecret"), &body, timeout)
             .expect("200 ok with key");
         assert_eq!(val["ok"], true);
@@ -3728,7 +3625,7 @@ mod tests {
         );
 
         // 2. Without API key (custom local proxy): x-goog-api-key header omitted.
-        let (url, handle) = spawn_one_shot_server("200 OK", r#"{"ok":true}"#);
+        let (url, handle) = spawn_gemini_mock("200 OK", r#"{"ok":true}"#);
         let val = post_gemini_json(&agent, &url, None, &body, timeout).expect("200 ok without key");
         assert_eq!(val["ok"], true);
         let raw_req = handle.join().expect("server thread");
@@ -3738,7 +3635,7 @@ mod tests {
         );
 
         // 3. Error response echoing query secrets is redacted.
-        let (url, handle) = spawn_one_shot_server(
+        let (url, handle) = spawn_gemini_mock(
             "400 Bad Request",
             r#"{"error":"bad url https://proxy.test?key=LeakOne&foo=1&key=LeakTwo"}"#,
         );
@@ -4510,96 +4407,96 @@ mod tests {
         assert!(!should_cloud_fallback(&on, "文字起こし結果が空でした"));
     }
 
-    fn serve_single_http_json_once(
-        listener: std::net::TcpListener,
-        body: &'static str,
-    ) -> std::thread::JoinHandle<()> {
-        use std::io::{Read, Write};
-        std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("accept cloud request");
-            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-            let mut buf = Vec::new();
-            let mut tmp = [0u8; 4096];
-            while let Ok(n) = stream.read(&mut tmp) {
-                if n == 0 {
-                    break;
+    struct CloudFallbackFixture {
+        data_dir: PathBuf,
+        cfg_json: String,
+        audio_b64: String,
+        sender: EventSender,
+        rx: std::sync::mpsc::Receiver<RpcEvent>,
+        server_handle: Option<std::thread::JoinHandle<String>>,
+    }
+
+    impl CloudFallbackFixture {
+        fn new(dir_prefix: &str, transcript: &str) -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let data_dir = std::env::temp_dir().join(format!("{dir_prefix}-{nanos}"));
+            std::fs::create_dir_all(&data_dir).unwrap();
+
+            let resp_body =
+                json!({"candidates":[{"content":{"parts":[{"text": transcript}]}}]}).to_string();
+            let (base_url, server_handle) = spawn_one_shot_json_server("200 OK", resp_body);
+
+            let (tx, rx) = std::sync::mpsc::channel();
+            let sender: EventSender = std::sync::Arc::new(move |evt| {
+                let _ = tx.send(evt);
+            });
+            let cfg_json = json!({
+                "engine": "whisper-local",
+                "baseUrl": base_url,
+                "model": "gemini-2.5-flash",
+                "apiStyle": "generateContent",
+                "apiKey": "test-key",
+                "timeout": 5,
+                "whisper": {
+                    "model": "haas-ja-v1.0-q8_0",
+                    "cloudFallback": true
                 }
-                buf.extend_from_slice(&tmp[..n]);
-                if crate::test_http::complete_http_request_len(&buf).is_some() {
-                    break;
-                }
+            })
+            .to_string();
+            let audio_b64 = STANDARD.encode(encode_wav_pcm16(&[1, 2, 3, 4], 16_000, 1));
+
+            Self {
+                data_dir,
+                cfg_json,
+                audio_b64,
+                sender,
+                rx,
+                server_handle: Some(server_handle),
             }
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = stream.write_all(resp.as_bytes());
-            let _ = stream.flush();
-            let _ = stream.shutdown(std::net::Shutdown::Write);
-            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
-            let _ = stream.read(&mut tmp);
-        })
+        }
+
+        fn join_server(&mut self) {
+            if let Some(handle) = self.server_handle.take() {
+                handle.join().expect("mock server thread");
+            }
+        }
+    }
+
+    impl Drop for CloudFallbackFixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.data_dir);
+        }
     }
 
     #[test]
     fn transcribe_audio_async_falls_back_to_cloud_when_local_missing_and_enabled() {
-        use std::net::TcpListener;
-
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let data_dir = std::env::temp_dir().join(format!("syki-speech-fallback-ok-{nanos}"));
-        std::fs::create_dir_all(&data_dir).unwrap();
-
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock cloud server");
-        let addr = listener.local_addr().unwrap();
-        let server_handle = serve_single_http_json_once(
-            listener,
-            r#"{"candidates":[{"content":{"parts":[{"text":"fallback transcript"}]}}]}"#,
-        );
-
-        let (tx, rx) = std::sync::mpsc::channel();
-        let sender: EventSender = std::sync::Arc::new(move |evt| {
-            let _ = tx.send(evt);
-        });
-        let cfg = json!({
-            "engine": "whisper-local",
-            "baseUrl": format!("http://{addr}"),
-            "model": "gemini-2.5-flash",
-            "apiStyle": "generateContent",
-            "apiKey": "test-key",
-            "timeout": 5,
-            "whisper": {
-                "model": "haas-ja-v1.0-q8_0",
-                "cloudFallback": true
-            }
-        });
-        let audio_b64 = STANDARD.encode(encode_wav_pcm16(&[1, 2, 3, 4], 16_000, 1));
+        let mut fx = CloudFallbackFixture::new("syki-speech-fallback-ok", "fallback transcript");
         transcribe_audio_async_with_guard(
-            data_dir.clone(),
+            fx.data_dir.clone(),
             "req-local-fallback-ok".to_string(),
-            audio_b64,
+            fx.audio_b64.clone(),
             "audio/wav".to_string(),
-            cfg.to_string(),
-            Some(sender),
+            fx.cfg_json.clone(),
+            Some(fx.sender.clone()),
             None,
         );
 
-        let evt = rx
+        let evt = fx
+            .rx
             .recv_timeout(Duration::from_secs(10))
             .expect("receive voice:result");
-        server_handle.join().expect("mock server thread");
+        fx.join_server();
         assert_eq!(evt.topic, "voice:result");
         assert_eq!(evt.payload["text"], json!("fallback transcript"));
         assert_eq!(evt.payload["error"], json!(""));
         assert_eq!(evt.payload["cachePath"], json!(""));
         assert!(
-            list_voice_caches(&data_dir).is_empty(),
+            list_voice_caches(&fx.data_dir).is_empty(),
             "cache file should be removed after successful cloud fallback"
         );
-
-        let _ = std::fs::remove_dir_all(data_dir);
     }
 
     #[test]
@@ -4733,63 +4630,30 @@ mod tests {
 
     #[test]
     fn transcribe_dropped_audio_async_falls_back_to_cloud_when_enabled() {
-        use std::net::TcpListener;
-
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let data_dir = std::env::temp_dir().join(format!("syki-speech-dropped-fb-{nanos}"));
-        std::fs::create_dir_all(&data_dir).unwrap();
-
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock cloud server");
-        let addr = listener.local_addr().unwrap();
-        let server_handle = serve_single_http_json_once(
-            listener,
-            r#"{"candidates":[{"content":{"parts":[{"text":"dropped fallback"}]}}]}"#,
-        );
-
-        let (tx, rx) = std::sync::mpsc::channel();
-        let sender: EventSender = std::sync::Arc::new(move |evt| {
-            let _ = tx.send(evt);
-        });
-        let cfg = json!({
-            "engine": "whisper-local",
-            "baseUrl": format!("http://{addr}"),
-            "model": "gemini-2.5-flash",
-            "apiStyle": "generateContent",
-            "apiKey": "test-key",
-            "timeout": 5,
-            "whisper": {
-                "model": "haas-ja-v1.0-q8_0",
-                "cloudFallback": true
-            }
-        });
-        let audio_b64 = STANDARD.encode(encode_wav_pcm16(&[1, 2, 3, 4], 16_000, 1));
+        let mut fx = CloudFallbackFixture::new("syki-speech-dropped-fb", "dropped fallback");
         transcribe_dropped_audio_async(
-            data_dir.clone(),
+            fx.data_dir.clone(),
             "req-dropped-fb".to_string(),
             "note.wav".to_string(),
-            audio_b64,
+            fx.audio_b64.clone(),
             "audio/wav".to_string(),
-            cfg.to_string(),
-            Some(sender),
+            fx.cfg_json.clone(),
+            Some(fx.sender.clone()),
             None,
         );
 
-        let evt = rx
+        let evt = fx
+            .rx
             .recv_timeout(Duration::from_secs(10))
             .expect("receive media:dropped");
-        server_handle.join().expect("mock server thread");
+        fx.join_server();
         assert_eq!(evt.topic, "media:dropped");
         assert_eq!(evt.payload["text"], json!("dropped fallback"));
         assert_eq!(evt.payload["error"], json!(""));
         assert!(
-            !voice_cache_dir(&data_dir).exists(),
+            !voice_cache_dir(&fx.data_dir).exists(),
             "dropped audio must not leave files in voice-cache"
         );
-
-        let _ = std::fs::remove_dir_all(data_dir);
     }
 
     #[test]
