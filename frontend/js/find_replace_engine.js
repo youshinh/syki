@@ -78,12 +78,6 @@
     if (el.style && (el.style.display === 'none' || el.style.visibility === 'hidden')) {
       return true;
     }
-    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
-      try {
-        const cs = window.getComputedStyle(el);
-        if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return true;
-      } catch (_) {}
-    }
     return false;
   }
 
@@ -138,6 +132,7 @@
   ]);
 
   const previewMatchSegments = new WeakMap();
+  const activePreviewMatchByList = new WeakMap();
 
   function collectPreviewTextRuns(root) {
     const runs = [];
@@ -179,11 +174,13 @@
   }
 
   function highlightPreviewMatches(root, query, opts) {
-    clearPreviewHighlights(root);
+    const options = opts || {};
+    if (!options.skipClear) {
+      clearPreviewHighlights(root);
+    }
     if (!root || !query) return [];
     const doc = root.ownerDocument || (typeof document !== 'undefined' ? document : null);
     if (!doc) return [];
-    const options = opts || {};
     const regex = buildFindRegex(query, !!options.useRegex, !!options.caseSensitive);
     const wholeWord = !!options.wholeWord;
     const textRuns = collectPreviewTextRuns(root);
@@ -275,26 +272,36 @@
     return marks;
   }
 
+  function setPreviewMatchSegmentActive(mark, isActive) {
+    if (!mark || !mark.classList) return;
+    const segments = previewMatchSegments.get(mark) || [mark];
+    for (let j = 0; j < segments.length; j++) {
+      const seg = segments[j];
+      if (!seg || !seg.classList) continue;
+      seg.classList.toggle('active', isActive);
+      if (typeof seg.setAttribute === 'function' && typeof seg.removeAttribute === 'function') {
+        if (isActive) seg.setAttribute('aria-current', 'true');
+        else seg.removeAttribute('aria-current');
+      }
+    }
+  }
+
   function setActivePreviewMatch(marks, activeIndex) {
     if (!marks || !marks.length) return null;
-    let activeEl = null;
-    for (let i = 0; i < marks.length; i++) {
-      const mark = marks[i];
-      if (!mark || !mark.classList) continue;
-      const isCurrent = i === activeIndex;
-      const segments = previewMatchSegments.get(mark) || [mark];
-      for (let j = 0; j < segments.length; j++) {
-        const seg = segments[j];
-        if (!seg || !seg.classList) continue;
-        seg.classList.toggle('active', isCurrent);
-        if (typeof seg.setAttribute === 'function' && typeof seg.removeAttribute === 'function') {
-          if (isCurrent) seg.setAttribute('aria-current', 'true');
-          else seg.removeAttribute('aria-current');
-        }
-      }
-      if (isCurrent) activeEl = mark;
+    const prevMark = activePreviewMatchByList.get(marks) || null;
+    const nextMark = (Number.isInteger(activeIndex) && activeIndex >= 0 && activeIndex < marks.length)
+      ? marks[activeIndex]
+      : null;
+    if (prevMark && prevMark !== nextMark) {
+      setPreviewMatchSegmentActive(prevMark, false);
     }
-    return activeEl;
+    if (!nextMark || !nextMark.classList) {
+      activePreviewMatchByList.delete(marks);
+      return null;
+    }
+    setPreviewMatchSegmentActive(nextMark, true);
+    activePreviewMatchByList.set(marks, nextMark);
+    return nextMark;
   }
 
   const api = {
