@@ -40,6 +40,27 @@ pub fn resolve_static_asset(path: &str) -> Option<EmbeddedAsset> {
     })
 }
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+const BOOT_PREWARM_PATHS: [&str; 4] = [
+    "/index.html",
+    "/__boot_head.js",
+    "/js/boot_look.js",
+    "/__boot_bundle.js",
+];
+
+static CACHE_EPOCH: AtomicU64 = AtomicU64::new(1);
+static WARMED_EPOCH: AtomicU64 = AtomicU64::new(0);
+static PREWARM_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+struct PrewarmInFlightGuard;
+
+impl Drop for PrewarmInFlightGuard {
+    fn drop(&mut self) {
+        PREWARM_IN_FLIGHT.store(false, Ordering::Release);
+    }
+}
+
 fn asset_cache(
 ) -> &'static std::sync::RwLock<std::collections::HashMap<usize, std::sync::Arc<Vec<u8>>>> {
     use std::collections::HashMap;
@@ -51,8 +72,11 @@ fn asset_cache(
 /// Clears cached decompressed boot assets when WebView2 detaches to reclaim working set.
 pub fn clear_asset_cache() {
     if let Ok(mut guard) = asset_cache().write() {
+        CACHE_EPOCH.fetch_add(1, Ordering::AcqRel);
         guard.clear();
         guard.shrink_to_fit();
+    } else {
+        CACHE_EPOCH.fetch_add(1, Ordering::AcqRel);
     }
 }
 
@@ -73,13 +97,16 @@ pub fn decode_asset_arc(asset: EmbeddedAsset) -> std::sync::Arc<Vec<u8>> {
         }
     }
 
+    let epoch = CACHE_EPOCH.load(Ordering::Acquire);
     let mut dec = flate2::read::GzDecoder::new(asset.bytes);
     let mut out = Vec::with_capacity(asset.bytes.len().saturating_mul(3));
     if dec.read_to_end(&mut out).is_ok() {
         let arc = Arc::new(out);
         if asset.bytes.len() > 2 * 1024 {
             if let Ok(mut guard) = cache.write() {
-                guard.insert(cache_key, Arc::clone(&arc));
+                if CACHE_EPOCH.load(Ordering::Acquire) == epoch {
+                    guard.insert(cache_key, Arc::clone(&arc));
+                }
             }
         }
         arc
@@ -93,22 +120,43 @@ pub(crate) fn decode_asset_bytes(asset: EmbeddedAsset) -> Vec<u8> {
     (*decode_asset_arc(asset)).clone()
 }
 
-/// Pre-decompresses `/index.html`, `/__boot_head.js`, `/js/boot_look.js`,
-/// and `/__boot_bundle.js` on a background thread so they are already in memory when WebView2
-/// finishes initializing.
-pub fn prewarm_boot_assets() {
-    std::thread::spawn(|| {
-        for path in [
-            "/index.html",
-            "/__boot_head.js",
-            "/js/boot_look.js",
-            "/__boot_bundle.js",
-        ] {
+fn start_prewarm_boot_assets() -> Option<std::thread::JoinHandle<()>> {
+    let epoch = CACHE_EPOCH.load(Ordering::Acquire);
+    if WARMED_EPOCH.load(Ordering::Acquire) == epoch {
+        return None;
+    }
+    if PREWARM_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return None;
+    }
+    let epoch = CACHE_EPOCH.load(Ordering::Acquire);
+    if WARMED_EPOCH.load(Ordering::Acquire) == epoch {
+        PREWARM_IN_FLIGHT.store(false, Ordering::Release);
+        return None;
+    }
+    Some(std::thread::spawn(move || {
+        let _guard = PrewarmInFlightGuard;
+        for path in BOOT_PREWARM_PATHS {
+            if CACHE_EPOCH.load(Ordering::Acquire) != epoch {
+                return;
+            }
             if let Some(asset) = resolve_static_asset(path) {
                 let _ = decode_asset_arc(asset);
             }
         }
-    });
+        if CACHE_EPOCH.load(Ordering::Acquire) == epoch {
+            WARMED_EPOCH.store(epoch, Ordering::Release);
+        }
+    }))
+}
+
+/// Pre-decompresses `/index.html`, `/__boot_head.js`, `/js/boot_look.js`,
+/// and `/__boot_bundle.js` on a background thread so they are already in memory when WebView2
+/// finishes initializing.
+pub fn prewarm_boot_assets() {
+    let _ = start_prewarm_boot_assets();
 }
 
 #[cfg(test)]
@@ -182,6 +230,71 @@ mod tests {
         assert!(
             resolve_static_asset("/__boot_deferred.css").is_some(),
             "/__boot_deferred.css must remain bundled"
+        );
+    }
+
+    #[test]
+    fn prewarm_boot_assets_repopulates_cache_after_clear_and_deduplicates_workers() {
+        use std::sync::Mutex;
+        static TEST_LOCK: Mutex<()> = Mutex::new(());
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        clear_asset_cache();
+        assert!(asset_cache().read().expect("cache read").is_empty());
+
+        // While a prewarm worker is already marked in-flight, a concurrent call must not spawn another.
+        {
+            assert!(!PREWARM_IN_FLIGHT.swap(true, Ordering::AcqRel));
+            let _in_flight = PrewarmInFlightGuard;
+            assert!(
+                start_prewarm_boot_assets().is_none(),
+                "in-flight guard must block duplicate concurrent prewarm workers"
+            );
+        }
+
+        // First prewarm after clear spawns a worker and repopulates cacheable boot assets.
+        let handle = start_prewarm_boot_assets().expect("prewarm should spawn after clear");
+        assert!(
+            start_prewarm_boot_assets().is_none(),
+            "back-to-back prewarm must not spawn a duplicate worker for the same epoch"
+        );
+        handle.join().expect("prewarm worker should finish cleanly");
+
+        let mut cacheable_count = 0usize;
+        {
+            let guard = asset_cache().read().expect("cache read");
+            for path in BOOT_PREWARM_PATHS {
+                let asset = resolve_static_asset(path).expect("boot asset must exist");
+                if asset.is_gzip && asset.bytes.len() > 2 * 1024 {
+                    cacheable_count += 1;
+                    let key = asset.bytes.as_ptr() as usize;
+                    assert!(
+                        guard.contains_key(&key),
+                        "expected {path} to be populated in asset_cache after prewarm"
+                    );
+                }
+            }
+        }
+        assert!(
+            cacheable_count > 0,
+            "at least one gzipped boot asset > 2 KiB should be cached"
+        );
+
+        // Already-warm epoch must not spawn redundant work.
+        assert!(
+            start_prewarm_boot_assets().is_none(),
+            "warm epoch must not spawn a redundant prewarm worker"
+        );
+
+        // Clearing the cache on detach bumps the epoch and allows the next reattach to prewarm again.
+        clear_asset_cache();
+        assert!(asset_cache().read().expect("cache read").is_empty());
+        let handle2 =
+            start_prewarm_boot_assets().expect("prewarm should run again after clear_asset_cache");
+        handle2.join().expect("second prewarm worker should finish");
+        assert!(
+            !asset_cache().read().expect("cache read").is_empty(),
+            "asset_cache should be repopulated after second prewarm"
         );
     }
 }
