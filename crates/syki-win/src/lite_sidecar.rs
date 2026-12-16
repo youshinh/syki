@@ -521,13 +521,11 @@ pub fn install_lite_async(
 mod tests {
     use super::*;
     use std::net::TcpListener;
-    use std::process::{Child, Stdio};
     use std::sync::atomic::Ordering;
     use std::sync::{Mutex, OnceLock};
     use std::time::{Duration, Instant};
 
-    #[cfg(windows)]
-    use std::os::windows::process::CommandExt;
+    use crate::test_support::{assert_concurrent_sidecar_startup, spawn_dummy_child};
 
     #[test]
     fn target_detection_matches_provider_and_scheme() {
@@ -680,28 +678,6 @@ mod tests {
         }
     }
 
-    fn spawn_dummy_child() -> Result<Child, String> {
-        #[cfg(windows)]
-        let mut cmd = {
-            let mut c = Command::new("ping");
-            c.args(["-n", "30", "127.0.0.1"]);
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            c.creation_flags(CREATE_NO_WINDOW);
-            c
-        };
-        #[cfg(not(windows))]
-        let mut cmd = {
-            let mut c = Command::new("sleep");
-            c.arg("30");
-            c
-        };
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("failed to spawn dummy child: {e}"))
-    }
-
     #[test]
     fn get_lite_status_does_not_block_during_slow_startup() {
         use std::sync::{Arc, Barrier};
@@ -785,58 +761,11 @@ mod tests {
 
     #[test]
     fn concurrent_ensure_lite_server_spawns_only_once_and_shares_url() {
-        use std::sync::atomic::AtomicUsize;
-        use std::sync::{Arc, Barrier};
-
         let _serial = test_serial_lock();
         stop_lite_server();
         let _cleanup = StopOnDrop;
 
-        let spawn_count = Arc::new(AtomicUsize::new(0));
-        let start_barrier = Arc::new(Barrier::new(2));
-        let model_path = PathBuf::from("test-concurrent-spawn.gguf");
-
-        let mut handles = Vec::new();
-        for _ in 0..2 {
-            let spawn_count = Arc::clone(&spawn_count);
-            let barrier = Arc::clone(&start_barrier);
-            let mp = model_path.clone();
-            handles.push(std::thread::spawn(move || {
-                barrier.wait();
-                SIDECAR.ensure_running_with(
-                    mp,
-                    |_, _| {
-                        spawn_count.fetch_add(1, Ordering::SeqCst);
-                        spawn_dummy_child()
-                    },
-                    |_, _, _| {
-                        std::thread::sleep(Duration::from_millis(150));
-                        Ok(())
-                    },
-                )
-            }));
-        }
-
-        let lease1 = handles
-            .remove(0)
-            .join()
-            .expect("thread 1 panicked")
-            .unwrap();
-        let lease2 = handles
-            .remove(0)
-            .join()
-            .expect("thread 2 panicked")
-            .unwrap();
-        assert_eq!(
-            lease1.url(),
-            lease2.url(),
-            "both concurrent callers must receive the same URL"
-        );
-        assert_eq!(
-            spawn_count.load(Ordering::SeqCst),
-            1,
-            "concurrent cold starts must spawn only one child process"
-        );
+        assert_concurrent_sidecar_startup(&SIDECAR, "test-concurrent-spawn.gguf");
     }
 
     #[test]

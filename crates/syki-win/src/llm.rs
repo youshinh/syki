@@ -2592,7 +2592,10 @@ pub fn fetch_models_sync(base_url: &str, api_key: &str) -> Result<Value, String>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_http::spawn_keep_alive_json_server;
+    use crate::test_http::{
+        spawn_keep_alive_json_server, spawn_one_shot_http_server, spawn_one_shot_json_server,
+        MockHttpResponse,
+    };
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
@@ -2653,96 +2656,31 @@ mod tests {
 
     #[test]
     fn query_raw_completion_sync_works_against_local_mock() {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-        let addr = listener.local_addr().unwrap();
-
-        let srv = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-            let mut req_buf = Vec::new();
-            let mut tmp = [0u8; 1024];
-            while let Ok(n) = stream.read(&mut tmp) {
-                if n == 0 {
-                    break;
-                }
-                req_buf.extend_from_slice(&tmp[..n]);
-                if let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                    let hdr = String::from_utf8_lossy(&req_buf[..pos]);
-                    let content_len = hdr
-                        .lines()
-                        .find_map(|l| {
-                            let (k, v) = l.split_once(':')?;
-                            if k.trim().eq_ignore_ascii_case("content-length") {
-                                v.trim().parse::<usize>().ok()
-                            } else {
-                                None
-                            }
-                        })
-                        .unwrap_or(0);
-                    if req_buf.len() >= pos + 4 + content_len {
-                        break;
-                    }
-                }
-            }
-            let req_text = String::from_utf8_lossy(&req_buf).to_string();
-            assert!(req_text.starts_with("POST /v1/completions "));
-            assert!(req_text.contains(r#""stop":["\n\n"]"#));
-            assert!(req_text.contains(r#""temperature":0.0"#));
-            assert!(req_text.contains(r#""max_tokens":24"#));
-
-            let body = r#"{"choices":[{"text":"合意を形成する。\n"}]}"#;
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            stream.write_all(resp.as_bytes()).unwrap();
-            stream.flush().unwrap();
-        });
+        let (base_url, srv) =
+            spawn_one_shot_json_server("200 OK", r#"{"choices":[{"text":"合意を形成する。\n"}]}"#);
 
         let cfg = LlmConfig::from_json_str(&format!(
-            r#"{{"baseUrl":"http://{addr}/v1/completions","model":"syki-ghost-sarashina2.2-1b-q4_k_m.gguf","maxTokens":24}}"#
+            r#"{{"baseUrl":"{base_url}/v1/completions","model":"syki-ghost-sarashina2.2-1b-q4_k_m.gguf","maxTokens":24}}"#
         ));
         let out =
             query_raw_completion_sync("明日の打ち合わせでは、", &cfg).expect("raw completion");
         assert_eq!(out, "合意を形成する。");
-        srv.join().unwrap();
+        let req_text = srv.join().unwrap();
+        assert!(req_text.starts_with("POST /v1/completions "));
+        assert!(req_text.contains(r#""stop":["\n\n"]"#));
+        assert!(req_text.contains(r#""temperature":0.0"#));
+        assert!(req_text.contains(r#""max_tokens":24"#));
     }
 
     #[test]
     fn query_raw_completion_sync_suppresses_low_confidence_output() {
-        use std::io::{Read, Write};
-        use std::net::TcpListener;
-
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let srv = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut req_buf = Vec::new();
-            let mut chunk = [0u8; 1024];
-            loop {
-                let n = stream.read(&mut chunk).unwrap_or(0);
-                if n == 0 {
-                    break;
-                }
-                req_buf.extend_from_slice(&chunk[..n]);
-                if req_buf.windows(4).any(|w| w == b"\r\n\r\n") {
-                    break;
-                }
-            }
-            let body = r#"{"choices":[{"text":"無関係な出力。","logprobs":{"content":[{"logprob":-1.5},{"logprob":-1.2}]}}]}"#;
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            stream.write_all(resp.as_bytes()).unwrap();
-            stream.flush().unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        });
+        let (base_url, srv) = spawn_one_shot_json_server(
+            "200 OK",
+            r#"{"choices":[{"text":"無関係な出力。","logprobs":{"content":[{"logprob":-1.5},{"logprob":-1.2}]}}]}"#,
+        );
 
         let cfg = LlmConfig::from_json_str(&format!(
-            r#"{{"baseUrl":"http://{addr}/v1/completions","model":"syki-ghost","maxTokens":24}}"#
+            r#"{{"baseUrl":"{base_url}/v1/completions","model":"syki-ghost","maxTokens":24}}"#
         ));
         let out = query_raw_completion_sync("テスト入力", &cfg).expect("raw completion");
         assert_eq!(out, "");
@@ -2751,50 +2689,14 @@ mod tests {
 
     #[test]
     fn query_llm_sync_works_against_local_mock_openai_endpoint() {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-        let addr = listener.local_addr().unwrap();
-
-        let srv = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-            let mut req_buf = Vec::new();
-            let mut tmp = [0u8; 1024];
-            while let Ok(n) = stream.read(&mut tmp) {
-                if n == 0 {
-                    break;
-                }
-                req_buf.extend_from_slice(&tmp[..n]);
-                if let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                    let hdr = String::from_utf8_lossy(&req_buf[..pos]);
-                    let content_len = hdr
-                        .lines()
-                        .find_map(|l| {
-                            let (k, v) = l.split_once(':')?;
-                            if k.trim().eq_ignore_ascii_case("content-length") {
-                                v.trim().parse::<usize>().ok()
-                            } else {
-                                None
-                            }
-                        })
-                        .unwrap_or(0);
-                    if req_buf.len() >= pos + 4 + content_len {
-                        break;
-                    }
-                }
-            }
-            let body = r#"{"choices":[{"message":{"content":"mock-reply"}}]}"#;
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            stream.write_all(resp.as_bytes()).unwrap();
-            stream.flush().unwrap();
-        });
+        let (base_url, srv) = spawn_one_shot_json_server(
+            "200 OK",
+            r#"{"choices":[{"message":{"content":"mock-reply"}}]}"#,
+        );
 
         let cfg = LlmConfig {
             provider: "openai".into(),
-            base_url: format!("http://{addr}/v1"),
+            base_url: format!("{base_url}/v1"),
             model: "test-model".into(),
             api_key: "sk-test".into(),
             ..Default::default()
@@ -2981,55 +2883,6 @@ mod tests {
         assert!(!reg.cancel("req-1"));
     }
 
-    fn spawn_single_mock_http(
-        response_body: String,
-        delay: Option<Duration>,
-    ) -> std::net::SocketAddr {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-        let addr = listener.local_addr().unwrap();
-        std::thread::spawn(move || {
-            if let Ok((mut stream, _)) = listener.accept() {
-                let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-                let mut req_buf = Vec::new();
-                let mut tmp = [0u8; 1024];
-                while let Ok(n) = stream.read(&mut tmp) {
-                    if n == 0 {
-                        break;
-                    }
-                    req_buf.extend_from_slice(&tmp[..n]);
-                    if let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                        let hdr = String::from_utf8_lossy(&req_buf[..pos]);
-                        let content_len = hdr
-                            .lines()
-                            .find_map(|l| {
-                                let (k, v) = l.split_once(':')?;
-                                if k.trim().eq_ignore_ascii_case("content-length") {
-                                    v.trim().parse::<usize>().ok()
-                                } else {
-                                    None
-                                }
-                            })
-                            .unwrap_or(0);
-                        if req_buf.len() >= pos + 4 + content_len {
-                            break;
-                        }
-                    }
-                }
-                if let Some(d) = delay {
-                    std::thread::sleep(d);
-                }
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    response_body.len(),
-                    response_body
-                );
-                let _ = stream.write_all(resp.as_bytes());
-                let _ = stream.flush();
-            }
-        });
-        addr
-    }
-
     #[test]
     fn query_decision_async_emits_model_fallback_cancel_and_timeout_events() {
         let choices = vec![
@@ -3044,9 +2897,9 @@ mod tests {
         ];
 
         // 1. Valid JSON model response
-        let addr = spawn_single_mock_http(
-            r#"{"choices":[{"message":{"content":"{\"choiceId\":\"task\",\"reason\":\"has deadline\"}"}}]}"#.into(),
-            None,
+        let (base_url, srv1) = spawn_one_shot_json_server(
+            "200 OK",
+            r#"{"choices":[{"message":{"content":"{\"choiceId\":\"task\",\"reason\":\"has deadline\"}"}}]}"#,
         );
         let reg = Arc::new(LlmCancelRegistry::new());
         let (tx, rx) = std::sync::mpsc::channel();
@@ -3055,7 +2908,7 @@ mod tests {
         });
         let cfg_json = json!({
             "provider": "openai",
-            "baseUrl": format!("http://{addr}/v1"),
+            "baseUrl": format!("{base_url}/v1"),
             "model": "gpt-6-luna",
             "apiKey": "sk-test",
             "timeoutMs": 3000
@@ -3076,6 +2929,7 @@ mod tests {
         let ev = rx
             .recv_timeout(Duration::from_secs(3))
             .expect("decision event");
+        let _ = srv1.join();
         assert_eq!(ev.topic, "llm:decisionResult");
         assert_eq!(ev.payload["reqId"], "dec-1");
         assert_eq!(ev.payload["choiceId"], "task");
@@ -3109,9 +2963,12 @@ mod tests {
         assert_eq!(reg.active_count(), 0);
 
         // 3. Timeout fallback
-        let slow_addr = spawn_single_mock_http(
-            r#"{"choices":[{"message":{"content":"{\"choiceId\":\"task\"}"}}]}"#.into(),
-            Some(Duration::from_millis(600)),
+        let (slow_base_url, _slow_srv) = spawn_one_shot_http_server(
+            MockHttpResponse::json(
+                "200 OK",
+                r#"{"choices":[{"message":{"content":"{\"choiceId\":\"task\"}"}}]}"#,
+            )
+            .with_delay(Duration::from_millis(600)),
         );
         let (tx3, rx3) = std::sync::mpsc::channel();
         let sender3: EventSender = Arc::new(move |ev| {
@@ -3119,7 +2976,7 @@ mod tests {
         });
         let slow_cfg = json!({
             "provider": "openai",
-            "baseUrl": format!("http://{slow_addr}/v1"),
+            "baseUrl": format!("{slow_base_url}/v1"),
             "model": "gpt-6-luna",
             "timeoutMs": 120
         })

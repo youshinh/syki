@@ -286,8 +286,9 @@ where
 mod tests {
     use super::*;
     use std::io::Cursor;
-    use std::net::TcpListener;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    use crate::test_http::{spawn_scripted_http_server, MockHttpResponse};
 
     fn sha256_hex(data: &[u8]) -> String {
         let mut h = Sha256::new();
@@ -374,26 +375,10 @@ mod tests {
         let good_sha = sha256_hex(&payload);
         let bad_sha = sha256_hex(b"different-bytes");
 
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server_payload = payload.clone();
-        let handle = std::thread::spawn(move || {
-            for _ in 0..2 {
-                if let Ok((mut stream, _)) = listener.accept() {
-                    let mut req_buf = [0u8; 1024];
-                    let _ = stream.read(&mut req_buf);
-                    let header = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        server_payload.len()
-                    );
-                    let _ = stream.write_all(header.as_bytes());
-                    let _ = stream.write_all(&server_payload);
-                    let _ = stream.flush();
-                }
-            }
-        });
+        let (base_url, handle) =
+            spawn_scripted_http_server(vec![MockHttpResponse::binary(payload.clone()); 2]);
 
-        let url = format!("http://127.0.0.1:{port}/runtime.zip");
+        let url = format!("{base_url}/runtime.zip");
         let cancel = AtomicBool::new(false);
         let dir = temp_test_dir("http-verify");
         let tmp = dir.join("download.tmp");
@@ -437,41 +422,13 @@ mod tests {
         let good_sha = sha256_hex(&payload);
         let bad_sha = sha256_hex(b"other-bytes");
 
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server_payload = payload.clone();
-        let handle = std::thread::spawn(move || {
-            let mut captured_auths = Vec::new();
-            for i in 0..3 {
-                if let Ok((mut stream, _)) = listener.accept() {
-                    let mut req_buf = [0u8; 2048];
-                    let n = stream.read(&mut req_buf).unwrap_or(0);
-                    let req_str = String::from_utf8_lossy(&req_buf[..n]).to_string();
-                    let auth_line = req_str
-                        .lines()
-                        .find(|l| l.to_ascii_lowercase().starts_with("authorization:"))
-                        .map(|l| l.trim().to_string());
-                    captured_auths.push(auth_line);
+        let (base_url, handle) = spawn_scripted_http_server(vec![
+            MockHttpResponse::binary(payload.clone()),
+            MockHttpResponse::binary(payload.clone()),
+            MockHttpResponse::with_status("401 Unauthorized", Vec::new()),
+        ]);
 
-                    if i == 2 {
-                        let resp =
-                            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                        let _ = stream.write_all(resp.as_bytes());
-                    } else {
-                        let header = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                            server_payload.len()
-                        );
-                        let _ = stream.write_all(header.as_bytes());
-                        let _ = stream.write_all(&server_payload);
-                    }
-                    let _ = stream.flush();
-                }
-            }
-            captured_auths
-        });
-
-        let url = format!("http://127.0.0.1:{port}/model.gguf");
+        let url = format!("{base_url}/model.gguf");
         let cancel = AtomicBool::new(false);
         let dir = temp_test_dir("bearer-verify");
         let ok_tmp = dir.join("ok.part");
@@ -527,7 +484,17 @@ mod tests {
         );
         assert!(!bad_tmp.exists());
 
-        let auths = handle.join().unwrap();
+        let auths: Vec<Option<String>> = handle
+            .join()
+            .unwrap()
+            .into_iter()
+            .map(|req_str| {
+                req_str
+                    .lines()
+                    .find(|l| l.to_ascii_lowercase().starts_with("authorization:"))
+                    .map(|l| l.trim().to_string())
+            })
+            .collect();
         assert_eq!(
             auths[0].as_deref().map(|s| s.to_ascii_lowercase()),
             Some("authorization: bearer hf_secret_test_token".to_string())

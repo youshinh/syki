@@ -373,12 +373,13 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
     use std::sync::{Arc, Barrier, Mutex};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use sha2::{Digest, Sha256};
+
+    use crate::test_http::{spawn_one_shot_http_server, MockHttpResponse};
+    use crate::test_support::make_stored_zip;
 
     fn temp_test_dir(prefix: &str) -> PathBuf {
         let nanos = SystemTime::now()
@@ -604,25 +605,11 @@ mod tests {
         let payload = b"verified-model-payload".to_vec();
         let expected_sha = sha256_hex(&payload);
 
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server_payload = payload.clone();
-        let server = std::thread::spawn(move || {
-            if let Ok((mut stream, _)) = listener.accept() {
-                let mut req_buf = [0u8; 1024];
-                let _ = stream.read(&mut req_buf);
-                let header = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    server_payload.len()
-                );
-                let _ = stream.write_all(header.as_bytes());
-                let _ = stream.write_all(&server_payload);
-                let _ = stream.flush();
-            }
-        });
+        let (base_url, server) =
+            spawn_one_shot_http_server(MockHttpResponse::binary(payload.clone()));
 
         let (events, sender) = capture_sender();
-        let url = format!("http://127.0.0.1:{port}/model.bin");
+        let url = format!("{base_url}/model.bin");
         let expected_size = payload.len() as u64;
 
         let handle = spawn_install(
@@ -694,74 +681,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    fn make_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
-        let mut body = Vec::new();
-        let mut cd = Vec::new();
-        for (name, data) in entries {
-            let off = body.len() as u32;
-            let nb = name.as_bytes();
-            body.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
-            body.extend_from_slice(&20u16.to_le_bytes());
-            body.extend_from_slice(&0u16.to_le_bytes());
-            body.extend_from_slice(&0u16.to_le_bytes());
-            body.extend_from_slice(&0u32.to_le_bytes());
-            body.extend_from_slice(&0u32.to_le_bytes());
-            body.extend_from_slice(&(data.len() as u32).to_le_bytes());
-            body.extend_from_slice(&(data.len() as u32).to_le_bytes());
-            body.extend_from_slice(&(nb.len() as u16).to_le_bytes());
-            body.extend_from_slice(&0u16.to_le_bytes());
-            body.extend_from_slice(nb);
-            body.extend_from_slice(data);
-
-            cd.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
-            cd.extend_from_slice(&20u16.to_le_bytes());
-            cd.extend_from_slice(&20u16.to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&0u32.to_le_bytes());
-            cd.extend_from_slice(&0u32.to_le_bytes());
-            cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
-            cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
-            cd.extend_from_slice(&(nb.len() as u16).to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&0u32.to_le_bytes());
-            cd.extend_from_slice(&off.to_le_bytes());
-            cd.extend_from_slice(nb);
-        }
-        let cd_off = body.len() as u32;
-        let cd_size = cd.len() as u32;
-        body.extend_from_slice(&cd);
-        body.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
-        body.extend_from_slice(&0u16.to_le_bytes());
-        body.extend_from_slice(&0u16.to_le_bytes());
-        body.extend_from_slice(&(entries.len() as u16).to_le_bytes());
-        body.extend_from_slice(&(entries.len() as u16).to_le_bytes());
-        body.extend_from_slice(&cd_size.to_le_bytes());
-        body.extend_from_slice(&cd_off.to_le_bytes());
-        body.extend_from_slice(&0u16.to_le_bytes());
-        body
-    }
-
-    fn serve_once(payload: Vec<u8>) -> (String, JoinHandle<()>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let handle = std::thread::spawn(move || {
-            if let Ok((mut stream, _)) = listener.accept() {
-                let mut req_buf = [0u8; 1024];
-                let _ = stream.read(&mut req_buf);
-                let header = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    payload.len()
-                );
-                let _ = stream.write_all(header.as_bytes());
-                let _ = stream.write_all(&payload);
-                let _ = stream.flush();
-            }
-        });
-        (format!("http://127.0.0.1:{port}/runtime.zip"), handle)
+    fn serve_runtime_zip(payload: Vec<u8>) -> (String, JoinHandle<String>) {
+        let (base_url, handle) = spawn_one_shot_http_server(MockHttpResponse::binary(payload));
+        (format!("{base_url}/runtime.zip"), handle)
     }
 
     #[test]
@@ -777,7 +699,7 @@ mod tests {
         let zip_sha = sha256_hex(&zip_bytes);
         let zip_size = zip_bytes.len() as u64;
         let grand_total = zip_size + 1000;
-        let (url, server) = serve_once(zip_bytes);
+        let (url, server) = serve_runtime_zip(zip_bytes);
 
         let (events, sender) = capture_sender();
         let handle = spawn_install(
@@ -905,7 +827,7 @@ mod tests {
         let payload = b"corrupted-runtime-zip".to_vec();
         let wrong_sha = sha256_hex(b"expected-something-else");
         let payload_size = payload.len() as u64;
-        let (url, server) = serve_once(payload);
+        let (url, server) = serve_runtime_zip(payload);
 
         let (events, sender) = capture_sender();
         let handle = spawn_install(
@@ -969,7 +891,7 @@ mod tests {
         let zip_bytes = make_stored_zip(&[("ggml.dll", b"dll-only"), ("LICENSE", b"MIT")]);
         let zip_sha = sha256_hex(&zip_bytes);
         let zip_size = zip_bytes.len() as u64;
-        let (url, server) = serve_once(zip_bytes);
+        let (url, server) = serve_runtime_zip(zip_bytes);
 
         let (events, sender) = capture_sender();
         let handle = spawn_install(
