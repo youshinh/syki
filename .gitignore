@@ -14,3 +14,7 @@ tools/pii/hf_release/
 tools/pii/rust_smoke/target/
 __pycache__/
 *.pyc
+.stitch-context-state.json
+.stitch.json
+spec/
+tools/stitch/
