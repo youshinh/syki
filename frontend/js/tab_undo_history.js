@@ -38,8 +38,8 @@
         if (tail > 0 && isLowSurrogate(a.charCodeAt(aLen - tail))) tail--;
       }
       if (
-        (from === 0 || a.slice(0, from) === b.slice(0, from)) &&
-        (tail === 0 || a.slice(aLen - tail) === b.slice(bLen - tail))
+        (from === 0 || (a.charCodeAt(0) === b.charCodeAt(0) && a.charCodeAt(from - 1) === b.charCodeAt(from - 1) && a.startsWith(b.slice(0, from)))) &&
+        (tail === 0 || (a.charCodeAt(aLen - 1) === b.charCodeAt(bLen - 1) && a.charCodeAt(aLen - tail) === b.charCodeAt(bLen - tail) && a.endsWith(b.slice(bLen - tail))))
       ) {
         // Trim any extra common prefix/suffix inside the hinted window (usually <= a few chars).
         const innerMax = Math.min(aLen - tail, bLen - tail);

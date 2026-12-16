@@ -1945,12 +1945,12 @@
     return !!(window.VoiceInput && typeof window.VoiceInput.isRecording === 'function' && window.VoiceInput.isRecording());
   }
   function scheduleMemoryTrim(delayMs = 60000) {
+    const now = Date.now();
+    if (memoryTrimTimer && delayMs >= 60000 && (now - lastMemoryTrimScheduledAt) < 5000) return;
     if (isVoiceRecordingNow()) {
       if (memoryTrimTimer) { clearTimeout(memoryTrimTimer); memoryTrimTimer = null; }
       return;
     }
-    const now = Date.now();
-    if (memoryTrimTimer && delayMs >= 60000 && (now - lastMemoryTrimScheduledAt) < 5000) return;
     if (memoryTrimTimer) clearTimeout(memoryTrimTimer);
     lastMemoryTrimScheduledAt = now;
     memoryTrimTimer = setTimeout(() => {
@@ -4317,7 +4317,10 @@
     const wasReset = cachedLineCount === 0;
     const val = editorEl.value;
     const rows = lineRowsOf(editorEl);
-    const lines = rows ? rows.length : (val ? countNewlines(val) + 1 : 1);
+    const unwrappedLines = (!rows && window.LineGutter && window.LineGutter.unwrappedLineCount)
+      ? window.LineGutter.unwrappedLineCount(editorEl)
+      : 0;
+    const lines = rows ? rows.length : (unwrappedLines > 0 ? unwrappedLines : (val ? countNewlines(val) + 1 : 1));
     // Plain numbering only changes with the line count; a wrapped layout also changes when a line
     // wraps differently (typing, a resize, a zoom), so it is re-checked every time.
     let gutterChanged = false;
@@ -4375,6 +4378,7 @@
     const RB = window.ResultBlocks;
     if (!RB || !el || !editor) return;
     let st = resultAccents.get(el);
+    if (st && !st.overlay && st.lastEmptyText === editor.value) return;
     const blocks = RB.findResultBlocks(editor.value);
     if (blocks.length === 0) {
       if (st && st.overlay) {
@@ -4382,8 +4386,15 @@
         st.overlay = null;
         st.sig = '';
       }
+      if (!st) {
+        st = { overlay: null, sig: '', lastEmptyText: editor.value };
+        resultAccents.set(el, st);
+      } else {
+        st.lastEmptyText = editor.value;
+      }
       return;
     }
+    if (st) st.lastEmptyText = null;
     // A gutter that is not on screen cannot be measured; it is drawn when it comes back (every path that shows it
     // refreshes the numbers).
     if (!(el.clientWidth > 0)) return;
