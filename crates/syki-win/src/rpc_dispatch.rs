@@ -385,10 +385,11 @@ impl SemanticRefreshCoordinator {
                             .remove(&idx_for_before);
                     });
                 if matches!(updated, Ok(Some(_))) {
+                    let latest_stamp = read_semantic_index_stamp(&index_dir);
                     semantic_index
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .remove(&index_dir);
+                        .remove_if_stale(&index_dir, latest_stamp.as_ref());
                 }
             }
 
@@ -535,6 +536,16 @@ impl SemanticIndexCache {
 
     fn remove(&mut self, index_dir: &Path) {
         self.entries.retain(|e| e.stamp.index_dir != index_dir);
+    }
+
+    fn remove_if_stale(&mut self, index_dir: &Path, latest_stamp: Option<&SemanticIndexStamp>) {
+        match latest_stamp {
+            Some(stamp) => {
+                self.entries
+                    .retain(|e| e.stamp.index_dir != index_dir || e.stamp == *stamp);
+            }
+            None => self.remove(index_dir),
+        }
     }
 
     fn clear(&mut self) {

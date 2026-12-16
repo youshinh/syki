@@ -38,12 +38,28 @@ const SEMINDEX_WALK_OPTIONS: WalkOptions<'static> = WalkOptions {
 
 static GENERATION_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 static INDEX_WRITER_LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+static INDEX_POINTER_LOCKS: OnceLock<Mutex<HashMap<String, Arc<RwLock<()>>>>> = OnceLock::new();
 
 fn index_writer_lock(index_dir: &Path) -> Arc<Mutex<()>> {
     let key = normalize_path_key(index_dir);
     let locks = INDEX_WRITER_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut guard = locks.lock().unwrap_or_else(|e| e.into_inner());
     Arc::clone(guard.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
+}
+
+/// Short-lived per-`index_dir` reader/writer lock guarding only `current.json`
+/// reads and atomic pointer swaps so concurrent in-process readers do not starve
+/// Windows `MoveFileExW` renames with `ERROR_ACCESS_DENIED (os error 5)`.
+/// Always acquired strictly *inside* `index_writer_lock` (never vice versa).
+fn index_pointer_lock(index_dir: &Path) -> Arc<RwLock<()>> {
+    let key = normalize_path_key(index_dir);
+    let locks = INDEX_POINTER_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = locks.lock().unwrap_or_else(|e| e.into_inner());
+    Arc::clone(
+        guard
+            .entry(key)
+            .or_insert_with(|| Arc::new(RwLock::new(()))),
+    )
 }
 
 fn next_generation_id() -> String {
@@ -110,9 +126,13 @@ fn read_pointer_bytes(path: &Path) -> Result<Option<Vec<u8>>, std::io::Error> {
 
 fn resolve_active_index_location(index_dir: &Path) -> Result<ActiveIndexLocation, String> {
     let pointer_path = index_dir.join(CURRENT_POINTER_FILE);
-    let Some(raw) = read_pointer_bytes(&pointer_path)
-        .map_err(|e| format!("read {CURRENT_POINTER_FILE}: {e}"))?
-    else {
+    let raw = {
+        let pointer_lock = index_pointer_lock(index_dir);
+        let _pointer_guard = pointer_lock.read().unwrap_or_else(|e| e.into_inner());
+        read_pointer_bytes(&pointer_path)
+            .map_err(|e| format!("read {CURRENT_POINTER_FILE}: {e}"))?
+    };
+    let Some(raw) = raw else {
         return Ok(ActiveIndexLocation::LegacyFlat(index_dir.to_path_buf()));
     };
     let pointer: CurrentPointer =
@@ -165,6 +185,8 @@ fn publish_current_pointer(index_dir: &Path, generation: Option<&str>) -> Result
         generation: generation.map(str::to_string),
     };
     let bytes = serde_json::to_vec(&pointer).map_err(|e| e.to_string())?;
+    let pointer_lock = index_pointer_lock(index_dir);
+    let _pointer_guard = pointer_lock.write().unwrap_or_else(|e| e.into_inner());
     write_atomic_bytes_in_existing_dir(&index_dir.join(CURRENT_POINTER_FILE), &bytes, false)
         .map_err(|e| e.to_string())
 }
