@@ -7,6 +7,7 @@
 
 pub(crate) mod fs_walk;
 pub mod ipc;
+pub mod plain_text;
 pub mod policy;
 pub mod rpc;
 pub mod search;
