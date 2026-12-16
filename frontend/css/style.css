@@ -1482,6 +1482,7 @@ body[data-view="side"] #secondary-pane {
   display: flex !important;
   flex: 1 1 0;
   box-sizing: border-box;
+  container-type: inline-size;
 }
 
 /* The right page's name and buttons: a small band at the top of the page, over the first of the 28px (--pad-top-extra) that both pages keep
@@ -1513,7 +1514,7 @@ body[data-view="side"] .pane-header {
 
 .pane-title {
   flex: 0 1 auto;
-  min-width: 0;
+  min-width: 80px;
   font-size: 12px;
   color: var(--ink-2);
   white-space: nowrap;
@@ -1528,6 +1529,51 @@ body[data-view="side"] .pane-header {
   display: flex;
   align-items: center;
   gap: 4px;
+}
+
+.btn-pane-icon.pane-overflow-btn {
+  display: none;
+}
+
+/* Compact secondary pane header (<= 340px pane width, toggled by ResizeObserver on #secondary-pane) */
+.secondary-pane-container.pane-compact .pane-header {
+  right: 12px;
+  max-width: calc(100% - 20px);
+  padding: 0 2px 0 6px;
+  gap: 4px;
+}
+
+.secondary-pane-container.pane-compact .pane-actions {
+  gap: 2px;
+}
+
+.secondary-pane-container.pane-compact .btn-pane-icon {
+  padding: 2px 4px;
+}
+
+.secondary-pane-container.pane-compact #btn-secondary-sync,
+.secondary-pane-container.pane-compact #btn-secondary-print,
+.secondary-pane-container.pane-compact #btn-secondary-agent,
+.secondary-pane-container.pane-compact #btn-pty-loop-stop,
+.secondary-pane-container.pane-compact #btn-pty-link-to-left,
+.secondary-pane-container.pane-compact #btn-pty-done-next,
+.secondary-pane-container.pane-compact #btn-pty-sleep,
+.secondary-pane-container.pane-compact #btn-pty-relay,
+.secondary-pane-container.pane-compact #btn-pty-mermaid-preview,
+.secondary-pane-container.pane-compact #btn-pty-copy-to-left,
+.secondary-pane-container.pane-compact #btn-pty-summarize-to-left {
+  display: none !important;
+}
+
+.secondary-pane-container.pane-compact .pane-overflow-btn {
+  display: flex;
+}
+
+.secondary-pane-container.pane-compact .pty-loop-badge {
+  max-width: 72px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .btn-pane-icon {
@@ -1938,6 +1984,16 @@ body[data-view="side"] .secondary-preview-badge:not([hidden]) {
 
 .secondary-preview-badge svg {
   flex-shrink: 0;
+}
+
+body[data-view="side"] .secondary-pane-container.pane-compact .secondary-preview-badge:not([hidden]) {
+  padding: 3px 5px;
+  gap: 0;
+  pointer-events: auto;
+}
+
+.secondary-pane-container.pane-compact .secondary-preview-badge > span {
+  display: none;
 }
 
 body:not([data-view="side"]) #btn-secondary-sync {
