@@ -370,6 +370,28 @@ async function run() {
     backendNoHook.__dispose();
   }
 
+  // 10. semantic:idleProgress and semantic:idleComplete route to targetWindow.__onSemanticIdleProgress
+  {
+    const wv = makeMockWebView();
+    const idleEvents = [];
+    const backend = createPostMessageBackendProxy({
+      webview: wv,
+      targetWindow: {
+        __onSemanticIdleProgress(p) {
+          idleEvents.push(p);
+        }
+      }
+    });
+
+    wv.emit({ topic: 'semantic:idleProgress', payload: { running: true, filesDone: 3, filesTotal: 10 } });
+    wv.emit({ topic: 'semantic:idleComplete', payload: { running: false, filesDone: 10, filesTotal: 10, updated: true, cancelled: false } });
+    assert.deepStrictEqual(idleEvents, [
+      { running: true, filesDone: 3, filesTotal: 10, updated: false, cancelled: false, completed: false },
+      { running: false, filesDone: 10, filesTotal: 10, updated: true, cancelled: false, completed: true }
+    ]);
+    backend.__dispose();
+  }
+
 }
 
 run().catch((err) => {

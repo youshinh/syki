@@ -261,6 +261,30 @@
       case 'semantic:progress':
         if (typeof win.__semanticProgress === 'function') win.__semanticProgress(p.filesDone, p.filesTotal, p.chunksDone, p.chunksTotal);
         break;
+      case 'semantic:idleProgress':
+        if (typeof win.__onSemanticIdleProgress === 'function') {
+          win.__onSemanticIdleProgress({
+            running: !!p.running,
+            filesDone: p.filesDone || 0,
+            filesTotal: p.filesTotal || 0,
+            updated: p.updated === true,
+            cancelled: !!p.cancelled,
+            completed: p.completed === true || p.running === false
+          });
+        }
+        break;
+      case 'semantic:idleComplete':
+        if (typeof win.__onSemanticIdleProgress === 'function') {
+          win.__onSemanticIdleProgress({
+            running: false,
+            filesDone: p.filesDone || p.files || 0,
+            filesTotal: p.filesTotal || p.files || 0,
+            updated: p.updated !== false,
+            cancelled: !!p.cancelled,
+            completed: true
+          });
+        }
+        break;
       case 'ime:retype':
         if (typeof win.__onImeRetypeResult === 'function') win.__onImeRetypeResult(p.reqId, p.error);
         break;

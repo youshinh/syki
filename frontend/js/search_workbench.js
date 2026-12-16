@@ -20,6 +20,9 @@
     const selectTab = deps.selectTab;
     const gotoLineNumber = deps.gotoLineNumber;
     const flashEditorLine = deps.flashEditorLine;
+    const openAiModelsSettings = typeof deps.openAiModelsSettings === 'function'
+      ? deps.openAiModelsSettings
+      : null;
     const getWorkspaceRootPath = typeof deps.getWorkspaceRootPath === 'function'
       ? deps.getWorkspaceRootPath
       : () => '';
@@ -865,6 +868,7 @@
       }
       call.then((raw) => {
         if (seq !== scrapsSearchSeq) return;
+        if (!scrapsSearchModal || scrapsSearchModal.classList.contains('hidden') || !scrapsMeaningMode()) return;
         let answer = raw;
         if (typeof answer === 'string') {
           try { answer = JSON.parse(answer); } catch (e) { answer = null; }
@@ -880,6 +884,7 @@
         });
       }).catch((err) => {
         if (seq !== scrapsSearchSeq) return;
+        if (!scrapsSearchModal || scrapsSearchModal.classList.contains('hidden') || !scrapsMeaningMode()) return;
         // "superseded": the backend dropped this search for a newer one, whose answer is the one to show. No sentence for that.
         if (backendErrorCode(err) === 'superseded') return;
         showScrapsMeaningFailure(t('scrapsSearchMeaningFailed', { message: oneLineFailure(err, false) }));
@@ -887,7 +892,7 @@
     }
 
     // The meaning search could not answer (the feature is off, a cloud host is not allowed, no model ...): the message on one line in
-    // place of the list. The switch stays, so the person can go back to Exact.
+    // place of the list, followed by inline recovery actions (Retry, Switch to Exact, Open Settings).
     function showScrapsMeaningFailure(text) {
       scrapsSearchFlattened = [];
       scrapsSearchResultEls = [];
@@ -895,7 +900,42 @@
       scrapsSearchStale = false;
       clearScrapsExtras();
       if (scrapsSearchResults) {
-        scrapsSearchResults.innerHTML = `<div class="scraps-search-empty scraps-search-error" role="alert">${escapeHtml(text)}</div>`;
+        scrapsSearchResults.innerHTML =
+          `<div class="scraps-search-empty scraps-search-error" role="alert">${escapeHtml(text)}</div>` +
+          `<div class="scraps-search-more scraps-search-error-actions">` +
+            `<button type="button" id="btn-scraps-meaning-retry" class="btn-secondary">${escapeHtml(t('btnRetry') || 'Retry')}</button>` +
+            `<button type="button" id="btn-scraps-meaning-exact" class="btn-secondary">${escapeHtml(t('scrapsSearchSwitchExact') || 'Switch to Exact')}</button>` +
+            `<button type="button" id="btn-scraps-meaning-settings" class="btn-secondary">${escapeHtml(t('scrapsSearchOpenSettings') || 'Open Settings')}</button>` +
+          `</div>`;
+        const findBtn = (id) =>
+          (typeof scrapsSearchResults.querySelector === 'function' && scrapsSearchResults.querySelector('#' + id))
+          || (typeof document !== 'undefined' && document.getElementById(id));
+        const retryBtn = findBtn('btn-scraps-meaning-retry');
+        if (retryBtn) {
+          retryBtn.onclick = () => {
+            const nextQ = scrapsSearchInput ? scrapsSearchInput.value.trim() : '';
+            if (scrapsSearchInput && typeof scrapsSearchInput.focus === 'function') scrapsSearchInput.focus();
+            if (!nextQ) {
+              renderScrapsSearchResults([]);
+              return;
+            }
+            scrapsSearchStale = true;
+            runScrapsSemanticSearch(nextQ);
+          };
+        }
+        const exactBtn = findBtn('btn-scraps-meaning-exact');
+        if (exactBtn) {
+          exactBtn.onclick = () => {
+            setScrapsSearchMode('exact');
+          };
+        }
+        const settingsBtn = findBtn('btn-scraps-meaning-settings');
+        if (settingsBtn) {
+          settingsBtn.onclick = () => {
+            closeScrapsSearchModal();
+            if (openAiModelsSettings) openAiModelsSettings();
+          };
+        }
       }
       if (scrapsCombobox) scrapsCombobox.syncOptions(-1, { expanded: false, announce: false });
     }
@@ -912,11 +952,19 @@
     global.__onSemanticIdleProgress = function (p) {
       if (!p || !scrapsSearchModal || scrapsSearchModal.classList.contains('hidden')) return;
       if (!scrapsMeaningMode()) return;
-      const statusTextEl = document.getElementById('scraps-search-status-text');
+      const statusTextEl = typeof document !== 'undefined' ? document.getElementById('scraps-search-status-text') : null;
       if (p.running) {
         setScrapsSearchStatus(t('semanticIdleProgress', { files: String(p.filesDone || 0), filesTotal: String(p.filesTotal || 0) }));
-      } else if (statusTextEl && statusTextEl.textContent && statusTextEl.textContent.indexOf('/') !== -1) {
-        setScrapsSearchStatus('');
+      } else {
+        if (scrapsStatusShown || (statusTextEl && statusTextEl.textContent && statusTextEl.textContent.indexOf('/') !== -1)) {
+          setScrapsSearchStatus('');
+        }
+        if (p.updated !== false && !p.cancelled && !scrapsSearchStale) {
+          const q = scrapsSearchInput ? scrapsSearchInput.value.trim() : '';
+          if (q) {
+            runScrapsSemanticSearch(q);
+          }
+        }
       }
     };
 

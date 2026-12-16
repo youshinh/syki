@@ -163,4 +163,46 @@ function fakeDoc() {
   assert.ok(asked.some((sec) => sec.model.baseUrl === 'http://h:1' && sec.enabled === false), 'the look at the index was for the section as saved');
 })();
 
-console.log('semantic_settings tests passed');
+(async function testCancelSurfacesSemanticCancelled() {
+  const listeners = {};
+  const doc = fakeDoc();
+  Object.keys(doc.els).forEach((id) => {
+    doc.els[id].addEventListener = (type, fn) => {
+      (listeners[id + ':' + type] = listeners[id + ':' + type] || []).push(fn);
+    };
+  });
+  let rejectUpdate;
+  let cancelCalled = 0;
+  const backend = {
+    semanticStatus: () => Promise.resolve({
+      enabled: true, model: 'bge-m3', local: true, consent_given: true,
+      destination: '127.0.0.1:11434', exists: true, corrupt: false,
+      new_files: 1, changed_files: 0, removed_files: 0
+    }),
+    semanticUpdate: () => new Promise((_, reject) => { rejectUpdate = reject; }),
+    cancelSemanticUpdate: () => {
+      cancelCalled++;
+      rejectUpdate(new Error('cancelled'));
+      return Promise.resolve(true);
+    }
+  };
+  // Fresh module load so `bound` is false and listeners attach to this fake doc.
+  delete require.cache[require.resolve('./semantic_settings.js')];
+  const S2 = require('./semantic_settings.js');
+  S2.init({ t, backend, doc });
+  S2.load({ semantic: { enabled: true, model: { baseUrl: 'http://localhost:11434', model: 'bge-m3' } } });
+  await new Promise((r) => setTimeout(r, 0));
+
+  (listeners['btn-semantic-update:click'] || []).forEach((fn) => fn());
+  assert.strictEqual(doc.els['btn-semantic-cancel'].classList.contains('hidden'), false, 'cancel button visible while updating');
+  (listeners['btn-semantic-cancel:click'] || []).forEach((fn) => fn());
+  await new Promise((r) => setTimeout(r, 0));
+
+  assert.strictEqual(cancelCalled, 1);
+  assert.strictEqual(doc.els['semantic-index-result'].textContent, 'semanticCancelled');
+  assert.strictEqual(doc.els['btn-semantic-cancel'].classList.contains('hidden'), true, 'cancel button hidden after cancellation');
+  console.log('semantic_settings tests passed');
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
