@@ -15,3 +15,17 @@ node evals/checks/static_contract.mjs
 
 echo "pre-commit: running JS unit tests..."
 node tools/run_js_tests.mjs
+
+echo "pre-commit: running plugin scenario tests..."
+node evals/checks/plugin_scenarios_random20_test.mjs
+
+STAGED_RS="$(git diff --cached --name-only --diff-filter=ACMR -- '*.rs')"
+if [ -n "$STAGED_RS" ]; then
+  if ! command -v cargo >/dev/null 2>&1; then
+    echo "pre-commit: error: 'cargo' was not found on PATH while Rust (.rs) files are staged." >&2
+    echo "pre-commit: install Rust with rustfmt (https://rustup.rs/) and ensure 'cargo' is on PATH before committing." >&2
+    exit 1
+  fi
+  echo "pre-commit: running Rust formatting check..."
+  cargo fmt --all -- --check
+fi

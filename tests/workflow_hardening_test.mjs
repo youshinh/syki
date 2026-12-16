@@ -308,6 +308,65 @@ steps:
   assert.match(autotune, /ITERATIONS:\s*\$\{\{\s*github\.event\.inputs\.iterations\s*\}\}/);
   assert.match(autotune, /\$env:ROUNDS/);
   assert.match(autotune, /\$env:ITERATIONS/);
+
+  const commitAutotuneMatch = /^  commit-autotune:\r?\n([\s\S]*)$/m.exec(autotune);
+  assert.ok(commitAutotuneMatch, 'weekly-autotune.yml must define commit-autotune');
+  const commitAutotuneBlock = commitAutotuneMatch[1];
+  assert.match(
+    commitAutotuneBlock,
+    /permissions:\r?\n(?:\s+\S+:.*\r?\n)*?\s+contents:\s*write/,
+    'commit-autotune must grant contents: write'
+  );
+  assert.match(
+    commitAutotuneBlock,
+    /permissions:\r?\n(?:\s+\S+:.*\r?\n)*?\s+pull-requests:\s*write/,
+    'commit-autotune must grant pull-requests: write'
+  );
+  assert.match(
+    commitAutotuneBlock,
+    /GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}/,
+    'commit-autotune must pass GH_TOKEN from github.token'
+  );
+  assert.match(
+    commitAutotuneBlock,
+    /git checkout -B chore\/weekly-autotune origin\/main\b/,
+    'commit-autotune must reset chore/weekly-autotune onto origin/main'
+  );
+  assert.match(
+    commitAutotuneBlock,
+    /git push --force origin chore\/weekly-autotune\b/,
+    'commit-autotune must force-push to origin chore/weekly-autotune'
+  );
+  assert.match(
+    commitAutotuneBlock,
+    /gh pr list --head chore\/weekly-autotune --base main --state open\b/,
+    'commit-autotune must check for an open PR from chore/weekly-autotune to main'
+  );
+  assert.match(
+    commitAutotuneBlock,
+    /gh pr create --base main --head chore\/weekly-autotune\b/,
+    'commit-autotune must open a PR from chore/weekly-autotune to main when none exists'
+  );
+  assert.match(
+    commitAutotuneBlock,
+    /gh pr merge chore\/weekly-autotune --auto --squash\b/,
+    'commit-autotune must request squash auto-merge for chore/weekly-autotune'
+  );
+  assert.doesNotMatch(
+    commitAutotuneBlock,
+    /^\s*git push\s*(?:#.*)?$/m,
+    'commit-autotune must not run bare git push'
+  );
+  assert.doesNotMatch(
+    commitAutotuneBlock,
+    /\bgit push\b[^\r\n]*\bmain\b/,
+    'commit-autotune must not push directly to main'
+  );
+  assert.doesNotMatch(
+    commitAutotuneBlock,
+    /\[skip ci\]/,
+    'commit-autotune must not include [skip ci] in its commit message'
+  );
 }
 
 // 6. pwsh native command error handling lint catches piped & chained violations and allows safe/intentional patterns.

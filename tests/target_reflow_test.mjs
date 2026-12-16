@@ -118,6 +118,11 @@ assert.match(
   '.preview-print-btn must size to 28px x var(--target-min) with min-width and min-height set to var(--target-min)'
 );
 assert.match(
+  cleanStyle,
+  /\.btn-pane-icon\s*\{[^}]*min-width:\s*var\(--target-min\)[^}]*min-height:\s*var\(--target-min\)/s,
+  '.btn-pane-icon must set min-width and min-height to var(--target-min)'
+);
+assert.match(
   cleanChrome,
   /\.find-replace-bar\s*\{[^}]*top:\s*calc\(var\(--ov-top\)\s*\+\s*var\(--target-min\)\s*\+\s*12px\)/s,
   'chrome.css must offset .find-replace-bar below .preview-print-btn and .preview-badge'
