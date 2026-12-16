@@ -831,6 +831,11 @@ pub fn stop_decision_server() {
     SIDECAR.stop();
 }
 
+/// Stops the managed `syki-decision` sidecar process asynchronously without blocking the caller.
+pub fn stop_decision_server_async() {
+    SIDECAR.stop_async();
+}
+
 pub fn decision_dir(data_dir: &Path) -> PathBuf {
     if let Some(ed) = exe_dir() {
         let portable = ed.join("decision");

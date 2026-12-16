@@ -1090,7 +1090,19 @@ impl CoreState {
                     other => serde_json::to_string(&other).unwrap_or_else(|_| "{}".to_string()),
                 };
                 match self.config_store.save_raw(&raw) {
-                    Ok(()) => RpcResponse::ok(&req.id, json!(true)),
+                    Ok(()) => {
+                        let tray_resident =
+                            crate::webview_host::parse_tray_resident_from_json(&raw);
+                        if let Some(h) = self
+                            .host_handle
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .as_ref()
+                        {
+                            h.set_tray_resident(tray_resident);
+                        }
+                        RpcResponse::ok(&req.id, json!(true))
+                    }
                     Err(e) => rpc_err_coded(
                         &req.id,
                         "CONFIG_SAVE_FAILED",
