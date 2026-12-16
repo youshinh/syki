@@ -374,4 +374,47 @@ const TabUndoHistory = require('./tab_undo_history.js');
   assert.equal(r3.text, afterOcr);
 }
 
+// 13. undo() and redo() return exact changed span (pos, oldEnd, replacement) for ranged incremental patching
+{
+  const mgr = TabUndoHistory.createManager();
+  mgr.syncBaseline('spanTab', 'hello world');
+
+  // Replacement edit: 'world' -> 'syki!'
+  mgr.record('spanTab', 'hello syki!', {
+    atomic: true,
+    selBefore: { start: 6, end: 11 },
+    selAfter: { start: 11, end: 11 },
+    scrollTop: 42,
+  });
+
+  const u = mgr.undo('spanTab', 'hello syki!');
+  assert.equal(u.text, 'hello world');
+  assert.equal(u.pos, 6);
+  assert.equal(u.oldEnd, 11);
+  assert.equal(u.replacement, 'world');
+  assert.equal(u.scrollTop, 42);
+  assert.equal('hello syki!'.slice(0, u.pos) + u.replacement + 'hello syki!'.slice(u.oldEnd), u.text);
+
+  const r = mgr.redo('spanTab', 'hello world');
+  assert.equal(r.text, 'hello syki!');
+  assert.equal(r.pos, 6);
+  assert.equal(r.oldEnd, 11);
+  assert.equal(r.replacement, 'syki!');
+  assert.equal('hello world'.slice(0, r.pos) + r.replacement + 'hello world'.slice(r.oldEnd), r.text);
+
+  // Pure insertion -> undo is pure deletion (replacement === '')
+  mgr.record('spanTab', 'hello syki! extra', { atomic: true });
+  const uIns = mgr.undo('spanTab', 'hello syki! extra');
+  assert.equal(uIns.pos, 11);
+  assert.equal(uIns.oldEnd, 17);
+  assert.equal(uIns.replacement, '');
+  assert.equal(uIns.text, 'hello syki!');
+
+  const rIns = mgr.redo('spanTab', 'hello syki!');
+  assert.equal(rIns.pos, 11);
+  assert.equal(rIns.oldEnd, 11);
+  assert.equal(rIns.replacement, ' extra');
+  assert.equal(rIns.text, 'hello syki! extra');
+}
+
 console.log('PASS: tab_undo_history_test (all assertions passed)');

@@ -343,6 +343,9 @@
 
       return {
         text: restoredText,
+        pos: entry.pos,
+        oldEnd: entry.pos + entry.inserted.length,
+        replacement: entry.removed,
         selStart: clamp(entry.selBefore.start, 0, restoredText.length),
         selEnd: clamp(entry.selBefore.end, 0, restoredText.length),
         scrollTop: entry.scrollTop,
@@ -377,6 +380,9 @@
 
       return {
         text: restoredText,
+        pos: entry.pos,
+        oldEnd: entry.pos + entry.removed.length,
+        replacement: entry.inserted,
         selStart: clamp(entry.selAfter.start, 0, restoredText.length),
         selEnd: clamp(entry.selAfter.end, 0, restoredText.length),
         scrollTop: entry.scrollTop,

@@ -1904,6 +1904,85 @@ function makeMockEnv() {
     console.log('PASS: agent-ctx-admin-shell and agent-ctx-review catch startup errors with toast or launcher banner');
   }
 
+  {
+    // insertTextIntoLeftNote delegates to cfg.mutateEditorRange when provided, and uses incremental execCommand / fallback otherwise
+    const mutateCalls = [];
+    let focusedCount = 0;
+    let primaryFocused = 0;
+    const editor = {
+      value: 'hello',
+      selectionStart: 5,
+      selectionEnd: 5,
+      focus() { focusedCount++; },
+      setRangeText() { throw new Error('must not call setRangeText when mutateEditorRange is provided'); },
+      dispatchEvent() { throw new Error('must not dispatch duplicate input event when mutateEditorRange is provided'); }
+    };
+    const bridgeWithHelper = TP.createWorkspaceBridge({
+      doc: { getElementById: () => null },
+      win: { Event: function (t, o) { this.type = t; Object.assign(this, o || {}); } },
+      editorEl: editor,
+      mutateEditorRange(ed, start, end, text) {
+        mutateCalls.push({ ed, start, end, text });
+        ed.value = ed.value.slice(0, start) + text + ed.value.slice(end);
+        ed.selectionStart = ed.selectionEnd = start + text.length;
+        return true;
+      },
+      focusPrimaryEditor() { primaryFocused++; }
+    });
+    bridgeWithHelper.insertTextIntoLeftNote('from terminal');
+    assert.strictEqual(focusedCount, 1);
+    assert.strictEqual(primaryFocused, 1);
+    assert.strictEqual(mutateCalls.length, 1);
+    assert.strictEqual(mutateCalls[0].ed, editor);
+    assert.strictEqual(mutateCalls[0].start, 5);
+    assert.strictEqual(mutateCalls[0].end, 5);
+    assert.strictEqual(mutateCalls[0].text, '\nfrom terminal\n');
+    assert.strictEqual(editor.value, 'hello\nfrom terminal\n');
+
+    // Fallback when cfg.mutateEditorRange is absent: uses execCommand('insertText') when focused and deduplicates input
+    const fallbackEvents = [];
+    const execCmds = [];
+    const handlers = [];
+    const fallbackDoc = {
+      activeElement: null,
+      getElementById: () => null,
+      execCommand(cmd, ui, val) {
+        execCmds.push({ cmd, ui, val });
+        if (cmd === 'insertText') {
+          fallbackEd.value = fallbackEd.value.slice(0, fallbackEd.selectionStart) + val + fallbackEd.value.slice(fallbackEd.selectionEnd);
+          fallbackEd.selectionStart = fallbackEd.selectionEnd = fallbackEd.selectionStart + val.length;
+          fallbackEd.dispatchEvent({ type: 'input', bubbles: true });
+          return true;
+        }
+        return false;
+      }
+    };
+    const fallbackEd = {
+      value: 'line1\n',
+      selectionStart: 6,
+      selectionEnd: 6,
+      ownerDocument: fallbackDoc,
+      focus() { fallbackDoc.activeElement = fallbackEd; },
+      setSelectionRange(s, e) { fallbackEd.selectionStart = s; fallbackEd.selectionEnd = e; },
+      addEventListener(type, fn) { if (type === 'input') handlers.push(fn); },
+      removeEventListener(type, fn) { const i = handlers.indexOf(fn); if (i >= 0) handlers.splice(i, 1); },
+      dispatchEvent(ev) { fallbackEvents.push(ev); handlers.slice().forEach((fn) => fn(ev)); return true; }
+    };
+    const bridgeFallback = TP.createWorkspaceBridge({
+      doc: fallbackDoc,
+      win: { Event: function (t, o) { this.type = t; Object.assign(this, o || {}); } },
+      editorEl: fallbackEd
+    });
+    bridgeFallback.insertTextIntoLeftNote('line2');
+    assert.strictEqual(execCmds.length, 1);
+    assert.strictEqual(execCmds[0].cmd, 'insertText');
+    assert.strictEqual(fallbackEd.value, 'line1\nline2\n');
+    assert.strictEqual(fallbackEvents.length, 1, 'deduplicates native input event on fallback path');
+
+    passed++;
+    console.log('PASS: insertTextIntoLeftNote delegates to mutateEditorRange and falls back incrementally');
+  }
+
   console.log('\n' + passed + ' passed, 0 failed');
 })().catch((e) => {
   console.error(e);
