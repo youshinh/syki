@@ -32,6 +32,14 @@ fn should_skip(name: &str) -> bool {
     name.ends_with("_test.js") || name == ".DS_Store" || name == "Thumbs.db"
 }
 
+fn should_minify_standalone_js(url_path: &str) -> bool {
+    let lower = url_path.to_ascii_lowercase();
+    (lower.ends_with(".js") || lower.ends_with(".mjs"))
+        && !lower.ends_with(".min.js")
+        && !lower.ends_with(".min.mjs")
+        && !lower.starts_with("/vendor/")
+}
+
 fn extract_attr_href_or_src(line: &str, attr: &str) -> Option<String> {
     let needle = format!("{attr}=\"");
     let start = line.find(&needle)? + needle.len();
@@ -422,6 +430,14 @@ fn main() {
             }
         }
         let raw_bytes = fs::read(&abs_path).expect("read asset bytes");
+        if should_minify_standalone_js(&url_path) {
+            if let Ok(src) = std::str::from_utf8(&raw_bytes) {
+                let minified = minify_js_safe(src);
+                emit_asset(next_idx, &url_path, mime, minified.as_bytes(), None);
+                next_idx += 1;
+                continue;
+            }
+        }
         emit_asset(next_idx, &url_path, mime, &raw_bytes, Some(&abs_path));
         next_idx += 1;
     }
