@@ -41,7 +41,11 @@ const zoomFnMatch = appJs.match(/function renderZoomStatus\(\)\s*\{[\s\S]*?\n\s*
 assert.ok(zoomFnMatch, 'renderZoomStatus function must exist in app.js');
 assert.ok(!/statZoom\.style\.opacity/.test(zoomFnMatch[0]), 'renderZoomStatus must not set inline opacity on #stat-zoom');
 assert.ok(/classList\.toggle\('is-default-zoom'/.test(zoomFnMatch[0]), 'renderZoomStatus must toggle is-default-zoom class');
-assert.match(styleCss, /#stat-zoom\.is-default-zoom\s*\{\s*opacity:\s*0\.6;/, 'style.css must define #stat-zoom.is-default-zoom opacity');
+assert.match(
+  styleCss,
+  /#stat-zoom\.is-default-zoom\s*\{[^}]*color:\s*var\(--text-on-statusbar-muted\)[^}]*opacity:\s*1;/s,
+  'style.css must style #stat-zoom.is-default-zoom with --text-on-statusbar-muted at opacity: 1'
+);
 
 // 4. CSS compatibility (no color-mix) and cascade ordering in chrome.css
 const chromeCssNoComments = chromeCss.replace(/\/\*[\s\S]*?\*\//g, '');
