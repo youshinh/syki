@@ -1529,6 +1529,8 @@ body[data-view="side"] .pane-header {
   border: none;
   color: var(--ink-2);
   cursor: pointer;
+  min-width: var(--target-min);
+  min-height: var(--target-min);
   padding: 4px 6px;
   border-radius: 4px;
   display: flex;
