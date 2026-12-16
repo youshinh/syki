@@ -35,10 +35,19 @@ jobs:
       - name: Plugin Scenarios (Random 20)
         run: node evals/checks/plugin_scenarios_random20_test.mjs
 
+      - name: Frontend Eval Suite (Round 3 Convergence)
+        run: node evals/checks/bug_hunt_round3_converge.mjs
+
+      - name: PII Evaluate Self-Test
+        run: python3 tools/pii/evaluate.py
+
   build-and-test:
     runs-on: windows-latest
     timeout-minutes: 20
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip ci]')
+    outputs:
+      release_bins_artifact: release-bins-${{ github.sha }}-${{ github.run_attempt }}
+      release_zip_artifact: release-zip-${{ github.sha }}-${{ github.run_attempt }}
 
     steps:
       - name: Checkout
@@ -76,7 +85,7 @@ jobs:
       - name: Upload Release Binaries
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: release-bins-${{ github.sha }}
+          name: release-bins-${{ github.sha }}-${{ github.run_attempt }}
           path: |
             target/release/syki.exe
             target/release/syki-cli.exe
@@ -131,7 +140,7 @@ jobs:
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: release-zip-${{ github.sha }}
+          name: release-zip-${{ github.sha }}-${{ github.run_attempt }}
           path: |
             dist-release/syki-v*.zip
             dist-release/SHA256SUMS.txt
@@ -169,7 +178,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: smoke-failures-${{ github.sha }}
+          name: smoke-failures-${{ github.sha }}-${{ github.run_attempt }}
           path: |
             smoke-result.json
             smoke-shots/
@@ -179,6 +188,8 @@ jobs:
     needs: build-and-test
     runs-on: windows-latest
     timeout-minutes: 15
+    outputs:
+      perf_history_artifact: perf-history-${{ github.sha }}-${{ github.run_attempt }}
 
     steps:
       - name: Checkout
@@ -192,7 +203,7 @@ jobs:
       - name: Download Release Binaries
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: release-bins-${{ github.sha }}
+          name: ${{ needs.build-and-test.outputs.release_bins_artifact }}
           path: target/release
 
       - name: Bundled Plugin Contract Check
@@ -273,7 +284,7 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: perf-history-${{ github.sha }}
+          name: perf-history-${{ github.sha }}-${{ github.run_attempt }}
           path: |
             perf-latest.json
             autotune-latest.json
@@ -305,7 +316,7 @@ jobs:
       - name: Download Perf Artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: perf-history-${{ github.sha }}
+          name: ${{ needs.perf-and-cli-gates.outputs.perf_history_artifact }}
           path: perf-artifacts
 
       - name: Record Perf History via PR
@@ -349,7 +360,7 @@ jobs:
       - name: Download Release Artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: release-zip-${{ github.sha }}
+          name: ${{ needs.build-and-test.outputs.release_zip_artifact }}
           path: dist-release
 
       - name: Verify Release Checksums
