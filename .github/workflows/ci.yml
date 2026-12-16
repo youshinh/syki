@@ -35,6 +35,12 @@ jobs:
       - name: Plugin Scenarios (Random 20)
         run: node evals/checks/plugin_scenarios_random20_test.mjs
 
+      - name: Frontend Eval Suite (Round 3 Convergence)
+        run: node evals/checks/bug_hunt_round3_converge.mjs
+
+      - name: PII Evaluate Self-Test
+        run: python3 tools/pii/evaluate.py
+
   build-and-test:
     runs-on: windows-latest
     timeout-minutes: 20
