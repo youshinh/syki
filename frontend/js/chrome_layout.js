@@ -294,8 +294,8 @@
     } else if (headerTitle && !hasClass(headerTitle, 'hidden')) {
       const marginL = cssNum(titleCS, 'marginLeft', headerW <= 900 ? 20 : 70);
       const marginR = cssNum(titleCS, 'marginRight', headerW <= 420 ? 6 : 8);
-      const minW = cssNum(titleCS, 'minWidth', headerW <= 420 ? 60 : (headerW <= 900 ? 72 : 60));
-      titleReserve = marginL + marginR + Math.max(minW, 60);
+      const minW = cssNum(titleCS, 'minWidth', headerW <= 420 ? 60 : (headerW <= 900 ? 140 : 60));
+      titleReserve = marginL + marginR + Math.max(minW, headerW > 420 && headerW <= 900 ? 140 : 60);
     }
 
     const available = Math.max(0, headerW - headerPad - titleReserve);

@@ -583,7 +583,7 @@
     const style = global.document.createElement('style');
     style.id = 'fanchor-styles';
     style.textContent =
-      '.fanchor-tooltip{position:fixed;z-index:9999;display:none;padding:4px;border-radius:6px;' +
+      '.fanchor-tooltip{position:fixed;z-index:var(--z-popover);display:none;padding:4px;border-radius:6px;' +
       'background:var(--bg-modal);border:1px solid var(--border-color);' +
       'box-shadow:var(--shadow-tooltip);pointer-events:none;}' +
       '.fanchor-tooltip img{display:block;max-width:240px;max-height:180px;object-fit:contain;}' +
@@ -610,7 +610,7 @@
       '@keyframes fanchor-pulse{0%,100%{outline-color:var(--accent-color);}' +
       '50%{outline-color:var(--accent-hover);}}' +
       '@media (prefers-reduced-motion:reduce){.fanchor-drop-target{animation:none;}}' +
-      '.fanchor-drop-badge{position:fixed;z-index:9999;display:flex;align-items:center;gap:6px;' +
+      '.fanchor-drop-badge{position:fixed;z-index:var(--z-popover);display:flex;align-items:center;gap:6px;' +
       'padding:4px 10px;border-radius:999px;font-size:12px;pointer-events:none;' +
       'background:var(--bg-modal);color:var(--text-main);' +
       'border:1px solid var(--border-color);}';
