@@ -2782,18 +2782,24 @@ span.katex-error {
   outline-offset: -2px;
 }
 .clickable-badge.status-disabled {
-  opacity: 0.55;
-  filter: grayscale(1);
+  color: var(--text-on-statusbar-muted);
+  opacity: 1;
   cursor: pointer;
 }
+.clickable-badge.status-disabled::before {
+  background: transparent;
+  border-style: dashed;
+}
 .clickable-badge.status-disabled:hover {
-  opacity: 0.8;
+  color: var(--text-on-statusbar);
+  opacity: 1;
 }
 .clickable-badge.status-disabled:hover::before {
   background: var(--shade-35);
 }
 #stat-zoom.is-default-zoom {
-  opacity: 0.6;
+  color: var(--text-on-statusbar-muted);
+  opacity: 1;
 }
 .status-pii {
   justify-content: center;
