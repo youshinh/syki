@@ -19,12 +19,15 @@ struct ConfigCacheEntry {
     modified: Option<SystemTime>,
     len: u64,
     content: String,
+    configured_scrap_dir: Option<PathBuf>,
 }
 
 /// Thread-safe JSON configuration store with metadata cache.
 pub struct JsonConfigStore {
     path: PathBuf,
     cache: Mutex<Option<ConfigCacheEntry>>,
+    #[cfg(test)]
+    scrap_dir_parses: std::sync::atomic::AtomicUsize,
 }
 
 impl JsonConfigStore {
@@ -32,6 +35,8 @@ impl JsonConfigStore {
         Self {
             path: path.into(),
             cache: Mutex::new(None),
+            #[cfg(test)]
+            scrap_dir_parses: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -45,6 +50,21 @@ impl JsonConfigStore {
             _ => (false, None, 0),
         }
     }
+
+    fn parse_configured_scrap_dir_from_str(&self, raw: &str) -> Option<PathBuf> {
+        #[cfg(test)]
+        self.scrap_dir_parses
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let parsed: serde_json::Value = serde_json::from_str(raw).ok()?;
+        parse_configured_scrap_dir_value(&parsed)
+    }
+}
+
+fn parse_configured_scrap_dir_value(parsed: &serde_json::Value) -> Option<PathBuf> {
+    non_empty_str(parsed.pointer("/scraps/scrapDir"))
+        .or_else(|| non_empty_str(parsed.get("scrap_dir")))
+        .or_else(|| non_empty_str(parsed.pointer("/general/scrapDir")))
+        .map(|configured| ScrapStore::resolve_scrap_dir(Path::new(configured)))
 }
 
 impl ConfigStore for JsonConfigStore {
@@ -59,10 +79,12 @@ impl ConfigStore for JsonConfigStore {
             }
         }
 
-        let content = if !exists {
-            "{}".to_string()
+        let (content, configured_scrap_dir) = if !exists {
+            ("{}".to_string(), None)
         } else {
-            std::fs::read_to_string(&self.path)?
+            let content = std::fs::read_to_string(&self.path)?;
+            let configured_scrap_dir = self.parse_configured_scrap_dir_from_str(&content);
+            (content, configured_scrap_dir)
         };
 
         let mut guard = self.cache.lock().expect("config cache mutex");
@@ -71,12 +93,14 @@ impl ConfigStore for JsonConfigStore {
             modified,
             len,
             content: content.clone(),
+            configured_scrap_dir,
         });
         Ok(content)
     }
 
     fn save_raw(&self, json: &str) -> Result<(), StorageError> {
-        let _: serde_json::Value = serde_json::from_str(json)?;
+        let parsed: serde_json::Value = serde_json::from_str(json)?;
+        let configured_scrap_dir = parse_configured_scrap_dir_value(&parsed);
         atomic::write_atomic_bytes(&self.path, json.as_bytes())?;
 
         let (exists, modified, len) = self.stat_meta();
@@ -86,21 +110,49 @@ impl ConfigStore for JsonConfigStore {
             modified,
             len,
             content: json.to_string(),
+            configured_scrap_dir,
         });
         Ok(())
     }
 
     fn scrap_dir(&self) -> PathBuf {
-        let raw = self.load_raw().ok().unwrap_or_else(|| "{}".to_string());
-        let parsed: serde_json::Value =
-            serde_json::from_str(&raw).unwrap_or(serde_json::Value::Null);
-        if let Some(configured) = non_empty_str(parsed.pointer("/scraps/scrapDir"))
-            .or_else(|| non_empty_str(parsed.get("scrap_dir")))
-            .or_else(|| non_empty_str(parsed.pointer("/general/scrapDir")))
+        let (exists, modified, len) = self.stat_meta();
         {
-            return ScrapStore::resolve_scrap_dir(Path::new(configured));
+            let guard = self.cache.lock().expect("config cache mutex");
+            if let Some(cached) = guard.as_ref() {
+                if cached.exists == exists && cached.modified == modified && cached.len == len {
+                    return cached.configured_scrap_dir.clone().unwrap_or_else(|| {
+                        resolve_default_scrap_dir(std::env::var_os("SYKI_DATA_DIR").as_deref())
+                    });
+                }
+            }
         }
-        resolve_default_scrap_dir(std::env::var_os("SYKI_DATA_DIR").as_deref())
+
+        let (content, configured_scrap_dir) = if !exists {
+            ("{}".to_string(), None)
+        } else {
+            match std::fs::read_to_string(&self.path) {
+                Ok(content) => {
+                    let configured_scrap_dir = self.parse_configured_scrap_dir_from_str(&content);
+                    (content, configured_scrap_dir)
+                }
+                Err(_) => {
+                    return resolve_default_scrap_dir(std::env::var_os("SYKI_DATA_DIR").as_deref());
+                }
+            }
+        };
+
+        let mut guard = self.cache.lock().expect("config cache mutex");
+        *guard = Some(ConfigCacheEntry {
+            exists,
+            modified,
+            len,
+            content,
+            configured_scrap_dir: configured_scrap_dir.clone(),
+        });
+        configured_scrap_dir.unwrap_or_else(|| {
+            resolve_default_scrap_dir(std::env::var_os("SYKI_DATA_DIR").as_deref())
+        })
     }
 }
 
@@ -589,6 +641,86 @@ mod tests {
             .save_raw(r#"{"scraps":{"scrapDir":"D:\\other"}}"#)
             .expect("overwrite valid");
         assert_eq!(store.scrap_dir(), PathBuf::from(r"D:\other"));
+    }
+
+    #[test]
+    fn scrap_dir_uses_cached_parsed_value_and_updates_on_save_and_external_edit() {
+        let dir = tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("config.json");
+        let store = JsonConfigStore::new(&cfg_path);
+
+        // Saving via save_raw populates the cached configured scrap_dir without reparsing on scrap_dir().
+        store
+            .save_raw(r#"{"scraps":{"scrapDir":"C:\\cached\\scraps"}}"#)
+            .expect("save initial");
+        assert_eq!(
+            store
+                .scrap_dir_parses
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+        for _ in 0..5 {
+            assert_eq!(store.scrap_dir(), PathBuf::from(r"C:\cached\scraps"));
+        }
+        assert_eq!(
+            store
+                .scrap_dir_parses
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "repeated scrap_dir() calls after save_raw must not re-parse JSON"
+        );
+
+        // External edit on disk (different byte length) invalidates metadata cache and re-parses once.
+        std::fs::write(
+            &cfg_path,
+            r#"{"scrap_dir":"D:\\external\\scraps\\updated"}"#,
+        )
+        .expect("external write");
+        assert_eq!(
+            store.scrap_dir(),
+            PathBuf::from(r"D:\external\scraps\updated")
+        );
+        assert_eq!(
+            store
+                .scrap_dir_parses
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+        // Subsequent calls hit cache with zero additional parses.
+        for _ in 0..5 {
+            assert_eq!(
+                store.scrap_dir(),
+                PathBuf::from(r"D:\external\scraps\updated")
+            );
+        }
+        assert_eq!(
+            store
+                .scrap_dir_parses
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+
+        // Saving config without custom scrapDir clears cached configured path and falls back to default.
+        store
+            .save_raw(r#"{"general":{"language":"ja"}}"#)
+            .expect("save without scrapDir");
+        assert_eq!(
+            store
+                .scrap_dir_parses
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+        let fallback = store.scrap_dir();
+        assert_eq!(
+            fallback,
+            resolve_default_scrap_dir(std::env::var_os("SYKI_DATA_DIR").as_deref())
+        );
+        assert_eq!(
+            store
+                .scrap_dir_parses
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
     }
 
     #[test]
