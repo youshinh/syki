@@ -1,10 +1,10 @@
 //! Parallel daily-scrap full-text search and tag/date filter extraction (#07).
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
@@ -675,6 +675,145 @@ fn search_cached_file(
     })
 }
 
+struct SearchWorkerJob {
+    /// Safety: valid until `done`'s counter reaches 0; caller's `ScopeWaitGuard`
+    /// blocks until all submitted jobs finish before returning or unwinding.
+    run: *const (dyn Fn() + Sync),
+    done: Arc<(Mutex<usize>, Condvar)>,
+}
+
+// Safety: `run` points to a `Sync` closure kept alive by the caller's `ScopeWaitGuard`
+// until `done`'s counter reaches 0.
+unsafe impl Send for SearchWorkerJob {}
+
+struct SearchWorkerPool {
+    queue: Arc<(Mutex<VecDeque<SearchWorkerJob>>, Condvar)>,
+    worker_count: usize,
+}
+
+impl SearchWorkerPool {
+    fn new() -> Self {
+        let max_workers = std::thread::available_parallelism()
+            .map(|n| n.get().min(8))
+            .unwrap_or(4);
+        // Caller thread also participates as 1 worker, so spawn up to (max_workers - 1)
+        // persistent background threads (minimum 1 so parallel dispatch always has a helper).
+        let bg_workers = max_workers.saturating_sub(1).max(1);
+        let queue: Arc<(Mutex<VecDeque<SearchWorkerJob>>, Condvar)> =
+            Arc::new((Mutex::new(VecDeque::new()), Condvar::new()));
+        let mut spawned = 0usize;
+        for idx in 0..bg_workers {
+            let q = Arc::clone(&queue);
+            let res = std::thread::Builder::new()
+                .name(format!("syki-search-{idx}"))
+                .spawn(move || Self::worker_loop(q));
+            if res.is_ok() {
+                spawned += 1;
+            }
+        }
+        Self {
+            queue,
+            worker_count: spawned,
+        }
+    }
+
+    fn worker_loop(queue: Arc<(Mutex<VecDeque<SearchWorkerJob>>, Condvar)>) {
+        struct JobFinishGuard {
+            done: Arc<(Mutex<usize>, Condvar)>,
+        }
+        impl Drop for JobFinishGuard {
+            fn drop(&mut self) {
+                let (lock, cvar) = &*self.done;
+                let mut rem = lock.lock().unwrap_or_else(|e| e.into_inner());
+                *rem = rem.saturating_sub(1);
+                if *rem == 0 {
+                    cvar.notify_one();
+                }
+            }
+        }
+
+        loop {
+            let job = {
+                let (lock, cvar) = &*queue;
+                let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    if let Some(job) = q.pop_front() {
+                        break job;
+                    }
+                    q = cvar.wait(q).unwrap_or_else(|e| e.into_inner());
+                }
+            };
+            let _finish = JobFinishGuard { done: job.done };
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // Safety: caller's `ScopeWaitGuard` keeps `job.run` alive until
+                // `_finish` decrements the remaining count to 0.
+                unsafe { (*job.run)() };
+            }));
+        }
+    }
+
+    /// Runs `task` concurrently on up to `total_workers` threads (the caller thread plus
+    /// up to `total_workers - 1` persistent pool workers), blocking until all invocations
+    /// finish (even if the caller panics).
+    fn execute_scoped<F: Fn() + Sync>(&self, total_workers: usize, task: &F) {
+        let helper_tasks = total_workers.saturating_sub(1).min(self.worker_count);
+        if helper_tasks == 0 {
+            task();
+            return;
+        }
+
+        struct ScopeWaitGuard {
+            done: Arc<(Mutex<usize>, Condvar)>,
+        }
+        impl Drop for ScopeWaitGuard {
+            fn drop(&mut self) {
+                let (lock, cvar) = &*self.done;
+                let mut rem = lock.lock().unwrap_or_else(|e| e.into_inner());
+                while *rem > 0 {
+                    rem = cvar.wait(rem).unwrap_or_else(|e| e.into_inner());
+                }
+            }
+        }
+
+        let done = Arc::new((Mutex::new(helper_tasks), Condvar::new()));
+        let _wait_guard = ScopeWaitGuard {
+            done: Arc::clone(&done),
+        };
+
+        let task_dyn: &(dyn Fn() + Sync) = task;
+        let run_ptr: *const (dyn Fn() + Sync) = task_dyn as *const (dyn Fn() + Sync);
+        // Erase the stack lifetime on the trait object pointer; `ScopeWaitGuard`
+        // guarantees all workers finish before `task` can be dropped.
+        let run_static: *const (dyn Fn() + Sync + 'static) =
+            unsafe { std::mem::transmute(run_ptr) };
+
+        {
+            let (lock, cvar) = &*self.queue;
+            let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+            for _ in 0..helper_tasks {
+                q.push_back(SearchWorkerJob {
+                    run: run_static,
+                    done: Arc::clone(&done),
+                });
+            }
+            if helper_tasks == 1 {
+                cvar.notify_one();
+            } else {
+                cvar.notify_all();
+            }
+        }
+
+        // Caller thread participates as a worker so concurrent queries never deadlock.
+        task();
+    }
+}
+
+static SEARCH_WORKER_POOL: OnceLock<SearchWorkerPool> = OnceLock::new();
+
+fn search_worker_pool() -> &'static SearchWorkerPool {
+    SEARCH_WORKER_POOL.get_or_init(SearchWorkerPool::new)
+}
+
 fn search_files_parallel_bounded<F>(
     files: &[Arc<CachedFile>],
     cap: usize,
@@ -691,42 +830,54 @@ where
         .map(|n| n.get().min(8))
         .unwrap_or(4)
         .min(files.len());
-    let next_idx = AtomicUsize::new(0);
-    let found_count = AtomicUsize::new(0);
-    let search_one_ref = &search_one;
-    let mut indexed_results: Vec<(usize, SearchResult)> = Vec::with_capacity(cap.min(files.len()));
-
-    std::thread::scope(|s| {
-        let mut handles = Vec::with_capacity(workers);
-        for _ in 0..workers {
-            handles.push(s.spawn(|| {
-                let mut local = Vec::new();
-                loop {
-                    if found_count.load(Ordering::Relaxed) >= cap {
-                        break;
-                    }
-                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
-                    if idx >= files.len() {
-                        break;
-                    }
-                    if let Some(res) = search_one_ref(&files[idx]) {
-                        local.push((idx, res));
-                        found_count.fetch_add(1, Ordering::Relaxed);
-                    }
+    if workers <= 1 {
+        let mut results = Vec::with_capacity(cap.min(files.len()));
+        for file in files {
+            if let Some(res) = search_one(file) {
+                results.push(res);
+                if results.len() >= cap {
+                    break;
                 }
-                local
-            }));
-        }
-        for h in handles {
-            if let Ok(part) = h.join() {
-                indexed_results.extend(part);
             }
         }
-    });
+        return results;
+    }
 
-    indexed_results.sort_unstable_by_key(|(idx, _)| *idx);
-    indexed_results.truncate(cap);
-    indexed_results.into_iter().map(|(_, res)| res).collect()
+    let pool = search_worker_pool();
+    let next_idx = AtomicUsize::new(0);
+    let found_count = AtomicUsize::new(0);
+    let indexed_results: Mutex<Vec<(usize, SearchResult)>> =
+        Mutex::new(Vec::with_capacity(cap.min(files.len())));
+
+    let work = || {
+        let mut local = Vec::new();
+        loop {
+            if found_count.load(Ordering::Relaxed) >= cap {
+                break;
+            }
+            let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+            if idx >= files.len() {
+                break;
+            }
+            if let Some(res) = search_one(&files[idx]) {
+                local.push((idx, res));
+                found_count.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        if !local.is_empty() {
+            let mut guard = indexed_results.lock().unwrap_or_else(|e| e.into_inner());
+            guard.extend(local);
+        }
+    };
+
+    pool.execute_scoped(workers, &work);
+
+    let mut collected = indexed_results
+        .into_inner()
+        .unwrap_or_else(|e| e.into_inner());
+    collected.sort_unstable_by_key(|(idx, _)| *idx);
+    collected.truncate(cap);
+    collected.into_iter().map(|(_, res)| res).collect()
 }
 
 fn load_cached_entries_for_roots(roots: &[PathBuf]) -> Vec<Arc<CachedFile>> {
@@ -1777,6 +1928,111 @@ mod tests {
             "BENCH filtered_file_paths_for_roots ({file_count} files x {rounds} rounds): avg={:.2}ms paths={path_count}",
             paths_elapsed.as_secs_f64() * 1000.0 / (rounds as f64)
         );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn reusable_search_worker_pool_reuses_threads_and_preserves_determinism() {
+        let dir = temp_dir("reusable_pool");
+        let file_count = 160usize;
+        for i in 0..file_count {
+            let body = if i % 3 == 0 {
+                format!("# Note {i:03}\nReusable pool target token alpha_{i:03}\n")
+            } else {
+                format!("# Note {i:03}\nOrdinary markdown body {i:03}\n")
+            };
+            std::fs::write(dir.join(format!("2026-03-{i:03}.md")), body).unwrap();
+        }
+
+        let entries = load_cached_entries(&dir);
+        assert_eq!(entries.len(), file_count);
+
+        // Warm the lazily initialized worker pool once, then verify subsequent parallel
+        // searches reuse the exact same OS thread IDs (zero new thread spawns).
+        let _ = search_files_parallel_bounded(&entries, 200, |f| {
+            search_cached_file(
+                f,
+                "reusable pool target",
+                &["reusable".into()],
+                &[],
+                5,
+                false,
+            )
+        });
+
+        let pool_ids_run1: Mutex<HashSet<std::thread::ThreadId>> = Mutex::new(HashSet::new());
+        let res1 = search_files_parallel_bounded(&entries, 40, |f| {
+            pool_ids_run1
+                .lock()
+                .unwrap()
+                .insert(std::thread::current().id());
+            search_cached_file(
+                f,
+                "reusable pool target",
+                &["reusable".into()],
+                &[],
+                5,
+                false,
+            )
+        });
+
+        let pool_ids_run2: Mutex<HashSet<std::thread::ThreadId>> = Mutex::new(HashSet::new());
+        let res2 = search_files_parallel_bounded(&entries, 40, |f| {
+            pool_ids_run2
+                .lock()
+                .unwrap()
+                .insert(std::thread::current().id());
+            search_cached_file(
+                f,
+                "reusable pool target",
+                &["reusable".into()],
+                &[],
+                5,
+                false,
+            )
+        });
+
+        let caller_id = std::thread::current().id();
+        let ids1 = pool_ids_run1.into_inner().unwrap();
+        let ids2 = pool_ids_run2.into_inner().unwrap();
+        let max_expected_threads = search_worker_pool().worker_count + 1;
+        assert!(
+            ids1.len() <= max_expected_threads && ids2.len() <= max_expected_threads,
+            "worker thread count must stay bounded ({} / {} <= {max_expected_threads})",
+            ids1.len(),
+            ids2.len()
+        );
+        // Any worker thread participating in run2 must be either the caller or a previously
+        // created pool worker (bounded set across repeated runs).
+        let mut union_ids: HashSet<std::thread::ThreadId> = ids1.union(&ids2).copied().collect();
+        union_ids.insert(caller_id);
+        assert!(
+            union_ids.len() <= max_expected_threads,
+            "repeated parallel queries must reuse persistent worker threads without spawning new OS threads (saw {} unique threads, max {max_expected_threads})",
+            union_ids.len()
+        );
+
+        // Results must be identical and deterministically ordered across runs and vs sequential.
+        let expected: Vec<String> = entries
+            .iter()
+            .filter_map(|f| {
+                search_cached_file(
+                    f,
+                    "reusable pool target",
+                    &["reusable".into()],
+                    &[],
+                    5,
+                    false,
+                )
+            })
+            .take(40)
+            .map(|r| r.file_name)
+            .collect();
+        let got1: Vec<String> = res1.iter().map(|r| r.file_name.clone()).collect();
+        let got2: Vec<String> = res2.iter().map(|r| r.file_name.clone()).collect();
+        assert_eq!(got1, expected);
+        assert_eq!(got2, expected);
 
         let _ = std::fs::remove_dir_all(dir);
     }
