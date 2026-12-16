@@ -26422,7 +26422,7 @@ OUTPUT FORMAT:
           };
         },
         storage: {
-          get: async (key) => {
+          get: (key) => {
             try {
               const raw = localStorage.getItem('syki:plugin:storage:' + String(key));
               return raw === null ? undefined : JSON.parse(raw);
@@ -26430,7 +26430,7 @@ OUTPUT FORMAT:
               return undefined;
             }
           },
-          set: async (key, val) => {
+          set: (key, val) => {
             try {
               localStorage.setItem('syki:plugin:storage:' + String(key), JSON.stringify(val));
             } catch (_) {}
