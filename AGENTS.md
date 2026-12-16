@@ -21,12 +21,27 @@ node tools/install_hooks.mjs
 有効化後は `git commit` ごとに `.githooks/pre-commit` が `node evals/checks/static_contract.mjs`、`node tools/run_js_tests.mjs`、`node evals/checks/plugin_scenarios_random20_test.mjs`、および `.rs` ファイルがステージされている場合は `cargo fmt --all -- --check` を自動実行し、いずれかが失敗するとコミットを中止する（Windows 専用・低速な Rust ビルドやベンチマークは含まない）。`git commit --no-verify` 等でフックをバイパスする行為は「1. 絶対禁止事項（ゲート改変の禁止）」に違反するため禁止する。
 
 ```powershell
-# 1. 静的契約 & JS ユニットテスト & プラグイン基本シナリオ (20件)（pre-commit フックでも自動実行）& フロントエンド評価 (160件) & PII 自己テスト
+# 1. 静的契約（frontend/js/*.js, examples/plugins/**/*.js, tools/tests/evals 配下の全 .js/.mjs の node --check を含む）& JS ユニットテスト & プラグイン基本シナリオ (20件)（pre-commit フックでも自動実行）& フロントエンド評価 (160件) & PII 自己テスト
 node evals/checks/static_contract.mjs
 node tools/run_js_tests.mjs
 node evals/checks/plugin_scenarios_random20_test.mjs
 node evals/checks/bug_hunt_round3_converge.mjs
 python3 tools/pii/evaluate.py  # Windows で python3 未設定の場合は py -3 tools/pii/evaluate.py
+
+# 1b. Python / PowerShell スクリプト構文チェック（外部依存なし・各ランタイム標準パーサ）
+#     Linux / macOS (bash): python3 -m py_compile tools/pii/*.py
+Get-ChildItem -Path tools/pii -Recurse -Filter *.py -File | ForEach-Object {
+  python -m py_compile $_.FullName
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+Get-ChildItem -Path evals, tools -Recurse -Filter *.ps1 -File | ForEach-Object {
+  $tokens = $null; $errors = $null
+  [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errors)
+  if ($errors.Count -gt 0) {
+    $errors | ForEach-Object { Write-Error "$($_.Extent.File):$($_.Extent.StartLineNumber): $($_.Message)" }
+    exit 1
+  }
+}
 
 # 2. Rust フォーマット（.rs ステージ時は pre-commit フックでも自動実行）・Clippy・テスト & リリースビルド
 cargo fmt --all -- --check
@@ -59,8 +74,8 @@ node tests/smoke/run.mjs
 
 ### CI 4 ジョブ並列検証構成（`.github/workflows/ci.yml`）
 PR / push では以下の読み取り専用 4 ジョブが独立したチェックステータスを報告し、すべて成功した場合のみ後続の `commit-perf-history` / `publish-release` が実行される。通常のブランチ push ではコミットメッセージに `[skip ci]` が含まれるとルートジョブ（`node-checks` / `build-and-test` / `smoke-tests`）をスキップするが、`v*` リリースタグ push および手動実行（`workflow_dispatch`）は `[skip ci]` コミット上でも 4 つの検証ジョブすべてを必ず実行する。
-- `node-checks` (`ubuntu-latest`): `static_contract.mjs`（`examples/plugins/` 配下の全 `.js` の `node --check` を含む）、`run_js_tests.mjs`、`plugin_scenarios_random20_test.mjs`、`bug_hunt_round3_converge.mjs`、`tools/pii/evaluate.py` を即時実行。
-- `build-and-test` (`windows-latest`): `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace`（CI あたり 1 回のみ）、PII ゴールデン契約、`cargo build --locked --release --workspace`、およびリリースバイナリ（`syki.exe`, `syki-cli.exe`）のアーティファクト共有・タグパッケージングを実行。
+- `node-checks` (`ubuntu-latest`): `static_contract.mjs`（`frontend/js/*.js`、`examples/plugins/**/*.js`、および `tools/`・`tests/`・`evals/` 配下の全 `.js`/`.mjs` の `node --check` を含む）、`python3 -m py_compile` による `tools/pii/*.py` の構文チェック、`run_js_tests.mjs`、`plugin_scenarios_random20_test.mjs`、`bug_hunt_round3_converge.mjs`、`tools/pii/evaluate.py` を即時実行。
+- `build-and-test` (`windows-latest`): Rust ビルドより前に `evals/`・`tools/` 配下の全 `.ps1` を `[System.Management.Automation.Language.Parser]::ParseFile` で構文検証し、続いて `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace`（CI あたり 1 回のみ）、PII ゴールデン契約、`cargo build --locked --release --workspace`、およびリリースバイナリ（`syki.exe`, `syki-cli.exe`）のアーティファクト共有・タグパッケージングを実行。
 - `smoke-tests` (`windows-latest`): `build-and-test` の完了やリリースバイナリ取得を待たずに即時実行し、モックバックエンド上のヘッドレス Edge で `node tests/smoke/run.mjs` を検証。
 - `perf-and-cli-gates` (`windows-latest`, `needs: build-and-test`): ダウンロード済みの `target/release/syki-cli.exe` で全 `examples/plugins/*/plugin.js` に対する `syki-cli plugin check` と `plugin_scenarios_e2e_test.mjs` / `plugin_scenarios_gap10_test.mjs`（`SYKI_CLI_PATH=target/release/syki-cli.exe`）を実行した上で、`evals/rust_and_perf_eval.ps1 -Json -SkipCargoTest` で CLI 2 項目（`cli.kept_subcommands`, `cli.pruned_subcommands_rejected`）とプローブ 3 項目（`perf.hotkey_wake_ms`, `perf.detached_ram_mb`, `perf.zero_powershell_runtime`）の全 5 ゲートを強制（`cli.cold_start_ms` は OS プロセス生成オーバーヘッドのため情報出力のみ）し、`native_load_bench.ps1` / `autotune_bench.mjs` を検証。
 
