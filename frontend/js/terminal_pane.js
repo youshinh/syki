@@ -1375,24 +1375,61 @@
       } catch (_) {}
     }
 
+    let launcherRenderSeq = 0;
+
     async function showLauncher(container, opts) {
       const o = opts || {};
       if (container) ensureDOM(container);
       if (!launcherEl) return;
-      const avail = await ensureAvailablePresets();
+      const renderGen = ++launcherRenderSeq;
+      const backend = d.backend || (win && win.backend);
+      const activePath = typeof d.getActiveFilePath === 'function' ? d.getActiveFilePath() : '';
+
+      const fetchAvail = () => {
+        try {
+          return Promise.resolve(ensureAvailablePresets()).catch(() => null);
+        } catch (_) {
+          return Promise.resolve(null);
+        }
+      };
+      const fetchSuggested = () => {
+        if (!backend || typeof backend.ptySuggestDirs !== 'function') return Promise.resolve([]);
+        try {
+          return Promise.resolve(backend.ptySuggestDirs(activePath || ''))
+            .then((raw) => {
+              const parsed = JSON.parse(raw || '[]');
+              return Array.isArray(parsed) ? parsed : [];
+            })
+            .catch(() => []);
+        } catch (_) {
+          return Promise.resolve([]);
+        }
+      };
+      const fetchHistory = () => {
+        if (!backend || typeof backend.ptyHistory !== 'function') return Promise.resolve([]);
+        try {
+          return Promise.resolve(backend.ptyHistory())
+            .then((rawHist) => {
+              const parsed = JSON.parse(rawHist || '[]');
+              return Array.isArray(parsed) ? parsed : [];
+            })
+            .catch(() => []);
+        } catch (_) {
+          return Promise.resolve([]);
+        }
+      };
+
+      const [avail, suggested, history] = await Promise.all([
+        fetchAvail(),
+        fetchSuggested(),
+        fetchHistory()
+      ]);
+      if (renderGen !== launcherRenderSeq || !launcherEl) return;
+
       if (!userPickedPreset) {
         const cfgPreset = normalizeAgentPreset(typeof d.getDefaultAgent === 'function' ? d.getDefaultAgent() : '');
         if (cfgPreset && (!avail || avail.indexOf(cfgPreset) >= 0)) selectedPreset = cfgPreset;
       }
-      const backend = d.backend || (win && win.backend);
-      const activePath = typeof d.getActiveFilePath === 'function' ? d.getActiveFilePath() : '';
-      let suggested = [];
-      try {
-        if (backend && typeof backend.ptySuggestDirs === 'function') {
-          const raw = await backend.ptySuggestDirs(activePath || '');
-          suggested = JSON.parse(raw || '[]');
-        }
-      } catch (_) {}
 
       const recent = loadRecentDirs();
       const merged = [];
@@ -1636,14 +1673,6 @@
       renderDirs();
       card.appendChild(dirList);
 
-      let history = [];
-      try {
-        if (backend && typeof backend.ptyHistory === 'function') {
-          const rawHist = await backend.ptyHistory();
-          history = JSON.parse(rawHist || '[]');
-        }
-      } catch (_) {}
-
       if (Array.isArray(history) && history.length > 0) {
         const histLabel = doc.createElement('div');
         histLabel.className = 'agent-launcher-label';
@@ -1766,6 +1795,7 @@
     }
 
     function hideLauncher() {
+      launcherRenderSeq++;
       if (launcherEl) launcherEl.classList.add('hidden');
     }
 
@@ -2115,10 +2145,11 @@
       fitActive();
       const act = getActiveSession();
       if (!o.preserveFocus && act && act.term && typeof act.term.focus === 'function') act.term.focus();
-      notifyChange();
+      if (!o.silent) notifyChange();
     }
 
-    async function teardownSessionView(id, method) {
+    async function teardownSessionView(id, method, opts) {
+      const o = opts || {};
       const idx = sessions.findIndex((s) => s.id === id);
       if (idx < 0) return;
       const s = sessions[idx];
@@ -2139,15 +2170,17 @@
       } else if (method !== 'ptyClose' && backend && typeof backend.ptyClose === 'function') {
         try { await backend.ptyClose(s.id); } catch (_) {}
       }
+      const curIdx = sessions.indexOf(s);
+      if (curIdx < 0) return;
       disposeSessionView(s);
-      sessions.splice(idx, 1);
+      sessions.splice(curIdx, 1);
       if (activeId === id) {
-        const next = sessions[Math.min(idx, sessions.length - 1)] || null;
+        const next = sessions[Math.min(curIdx, sessions.length - 1)] || null;
         activeId = next ? next.id : null;
-        if (next) selectSession(next.id);
+        if (next) selectSession(next.id, o.silent ? { silent: true } : undefined);
         else if (rootEl && !rootEl.classList.contains('hidden')) await showLauncher(rootEl);
       }
-      notifyChange();
+      if (!o.silent) notifyChange();
     }
 
     async function sleepSession(id) {
@@ -2175,9 +2208,9 @@
     async function closeOtherSessions(keepId) {
       const targetId = keepId || activeId;
       const toClose = sessions.filter((s) => s.id !== targetId).map((s) => s.id);
-      for (let i = 0; i < toClose.length; i++) {
-        await closeSession(toClose[i]);
-      }
+      if (toClose.length === 0) return;
+      await Promise.allSettled(toClose.map((id) => teardownSessionView(id, 'ptyClose', { silent: true })));
+      notifyChange();
     }
 
     function beginRenameSession(id) {
@@ -2367,8 +2400,8 @@
       return true;
     }
 
-    async function closeSession(id) {
-      return teardownSessionView(id, 'ptyClose');
+    async function closeSession(id, opts) {
+      return teardownSessionView(id, 'ptyClose', opts);
     }
 
     async function openPane(container, opts) {
@@ -2670,7 +2703,25 @@
       const explicitMakerSess = explicitMakerId
         ? sessions.find((s) => s.id === explicitMakerId && s.running)
         : null;
-      const availPresets = await ensureAvailablePresets();
+      let baseDir = o.workDir || selectedDir || (explicitMakerSess && explicitMakerSess.dir) || '';
+      const fetchSuggestedDir = () => {
+        if (baseDir || !backend || typeof backend.ptySuggestDirs !== 'function') return Promise.resolve('');
+        try {
+          return Promise.resolve(backend.ptySuggestDirs(o.notePath || ''))
+            .then((raw) => {
+              const suggested = JSON.parse(raw || '[]');
+              return (Array.isArray(suggested) && suggested[0] && suggested[0].path) ? suggested[0].path : '';
+            })
+            .catch(() => '');
+        } catch (_) {
+          return Promise.resolve('');
+        }
+      };
+      const [availPresets, suggestedDir] = await Promise.all([
+        ensureAvailablePresets(),
+        fetchSuggestedDir()
+      ]);
+      if (!baseDir && suggestedDir) baseDir = suggestedDir;
       const makerPreset = o.makerPreset
         || (explicitMakerSess && explicitMakerSess.preset)
         || o.preferredPreset
@@ -2699,17 +2750,6 @@
         return serializeLoop(failedLoop);
       }
       const checkerPreset = o.checkerPreset || pickCrossModelPreset(makerPreset, availPresets);
-
-      let baseDir = o.workDir || selectedDir || (explicitMakerSess && explicitMakerSess.dir) || '';
-      if (!baseDir && backend && typeof backend.ptySuggestDirs === 'function') {
-        try {
-          const raw = await backend.ptySuggestDirs(o.notePath || '');
-          const suggested = JSON.parse(raw || '[]');
-          if (Array.isArray(suggested) && suggested[0] && suggested[0].path) {
-            baseDir = suggested[0].path;
-          }
-        } catch (_) {}
-      }
 
       const wantWorktree = !o.skipWorktree && b.worktree !== false;
       let workDir = baseDir;
@@ -3550,10 +3590,12 @@
       const meta = ctrl.getSessionsMeta ? ctrl.getSessionsMeta() : [];
       const live = meta.find((s) => s.running);
       if (live) return { session: live, isNew: false };
-      const dir = await resolvePreferredSessionDir(typeof cfg.getActiveTab === 'function' ? cfg.getActiveTab() : null);
-      const preset = typeof ctrl.resolvePreferredAgentPreset === 'function'
-        ? await ctrl.resolvePreferredAgentPreset()
-        : 'cc';
+      const [dir, preset] = await Promise.all([
+        resolvePreferredSessionDir(typeof cfg.getActiveTab === 'function' ? cfg.getActiveTab() : null),
+        typeof ctrl.resolvePreferredAgentPreset === 'function'
+          ? ctrl.resolvePreferredAgentPreset()
+          : Promise.resolve('cc')
+      ]);
       const created = await ctrl.startSession(preset, dir, { preserveFocus: !!(opts && opts.preserveFocus) });
       return created ? { session: created, isNew: true } : null;
     }

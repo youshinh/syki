@@ -1904,6 +1904,249 @@ function makeMockEnv() {
     console.log('PASS: agent-ctx-admin-shell and agent-ctx-review catch startup errors with toast or launcher banner');
   }
 
+  function makeDeferred() {
+    let resolve;
+    let reject;
+    const promise = new Promise((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  function collectText(node) {
+    if (!node) return '';
+    let out = node.textContent || '';
+    if (Array.isArray(node.children)) {
+      for (let i = 0; i < node.children.length; i++) {
+        out += ' ' + collectText(node.children[i]);
+      }
+    }
+    return out;
+  }
+
+  // Test: showLauncher dispatches presets, suggestDirs, and history concurrently, keeps DOM populated until ready, and isolates per-fetch errors
+  {
+    const env = makeMockEnv();
+    const presetsDef = makeDeferred();
+    const suggestDef = makeDeferred();
+    const historyDef = makeDeferred();
+    const calls = [];
+    const backend = {
+      ptyAvailablePresets: () => { calls.push('presets'); return presetsDef.promise; },
+      ptySuggestDirs: () => { calls.push('suggest'); return suggestDef.promise; },
+      ptyHistory: () => { calls.push('history'); return historyDef.promise; }
+    };
+    const ctrl = TP.createController({ doc: env.doc, win: env.win, backend });
+    await ctrl.openPane(env.root, { skipLauncher: true });
+    const launcherEl = env.root.children.find((c) => c.className && c.className.includes('agent-launcher'));
+    const sentinel = env.doc.createElement('div');
+    sentinel.textContent = 'existing-launcher-content';
+    launcherEl.appendChild(sentinel);
+
+    const showPromise = ctrl.showLauncher(env.root);
+    assert.deepStrictEqual(calls, ['presets', 'suggest', 'history'], 'all three launcher IPCs must be dispatched concurrently');
+    assert.strictEqual(launcherEl.children.length, 1, 'launcherEl must stay populated while IPC calls are in flight');
+    assert.strictEqual(launcherEl.children[0].textContent, 'existing-launcher-content');
+
+    // Isolate a failure in ptySuggestDirs while presets and history succeed
+    suggestDef.reject(new Error('suggestDirs boom'));
+    presetsDef.resolve(JSON.stringify(['cc', 'codex', 'shell']));
+    historyDef.resolve(JSON.stringify([{ id: 'cc-hist-1', preset: 'cc', dir: '/repo/hist', status: 'closed' }]));
+    await showPromise;
+
+    assert.strictEqual(launcherEl.classList.contains('hidden'), false);
+    const renderedText = collectText(launcherEl);
+    assert.ok(renderedText.includes('hist'), 'history entry must render even when ptySuggestDirs rejects');
+    passed++;
+    console.log('PASS: showLauncher dispatches IPC concurrently, preserves DOM until ready, and isolates fetch failures');
+  }
+
+  // Test: showLauncher aborts stale renders when hideLauncher is called or a newer showLauncher supersedes it
+  {
+    const env = makeMockEnv();
+    const historyDefs = [];
+    const backend = {
+      ptyAvailablePresets: async () => JSON.stringify(['cc', 'shell']),
+      ptySuggestDirs: async () => JSON.stringify([]),
+      ptyHistory: () => {
+        const def = makeDeferred();
+        historyDefs.push(def);
+        return def.promise;
+      }
+    };
+    const ctrl = TP.createController({ doc: env.doc, win: env.win, backend });
+    await ctrl.openPane(env.root, { skipLauncher: true });
+    const launcherEl = env.root.children.find((c) => c.className && c.className.includes('agent-launcher'));
+
+    // Case A: hideLauncher cancels in-flight showLauncher
+    const pHidden = ctrl.showLauncher(env.root);
+    assert.strictEqual(historyDefs.length, 1);
+    ctrl.hideLauncher();
+    historyDefs[0].resolve(JSON.stringify([{ id: 'cc-cancel', preset: 'cc', dir: '/cancelled-repo', status: 'closed' }]));
+    await pHidden;
+    assert.strictEqual(launcherEl.classList.contains('hidden'), true, 'stale showLauncher must not unhide launcher after hideLauncher');
+    assert.strictEqual(launcherEl.children.length, 0, 'stale showLauncher must not write DOM after hideLauncher');
+
+    // Case B: newer showLauncher supersedes older in-flight showLauncher
+    const pOld = ctrl.showLauncher(env.root);
+    const pNew = ctrl.showLauncher(env.root);
+    assert.strictEqual(historyDefs.length, 3);
+    historyDefs[2].resolve(JSON.stringify([{ id: 'cc-new', preset: 'cc', dir: '/fresh-repo', status: 'closed' }]));
+    await pNew;
+    assert.ok(collectText(launcherEl).includes('fresh-repo'));
+
+    historyDefs[1].resolve(JSON.stringify([{ id: 'cc-old', preset: 'cc', dir: '/stale-repo', status: 'closed' }]));
+    await pOld;
+    const finalText = collectText(launcherEl);
+    assert.ok(finalText.includes('fresh-repo'), 'latest launcher render must be preserved');
+    assert.ok(!finalText.includes('stale-repo'), 'superseded showLauncher must not overwrite newer DOM');
+    passed++;
+    console.log('PASS: showLauncher generation guard cancels stale renders on hideLauncher and overlapping calls');
+  }
+
+  // Test: ensureDefaultLiveSession dispatches ptySuggestDirs and ptyAvailablePresets concurrently
+  {
+    const env = makeMockEnv();
+    const byId = {};
+    const dispatchBtn = env.doc.createElement('button');
+    dispatchBtn.id = 'ctx-session-dispatch';
+    byId[dispatchBtn.id] = dispatchBtn;
+    env.doc.getElementById = (id) => byId[id] || null;
+
+    const suggestDef = makeDeferred();
+    const presetsDef = makeDeferred();
+    const calls = [];
+    const started = [];
+    const backend = {
+      ptySuggestDirs: () => { calls.push('suggest'); return suggestDef.promise; },
+      ptyAvailablePresets: () => { calls.push('presets'); return presetsDef.promise; },
+      ptyStartWithOptions: async (explicitId, preset, dir) => {
+        started.push({ preset, dir });
+        return JSON.stringify({ id: explicitId || 'codex-live-1', preset, dir });
+      },
+      ptyWrite: async () => {},
+      ptyResize: async () => {}
+    };
+    env.win.backend = backend;
+    const ctrl = TP.createController({ doc: env.doc, win: env.win, backend });
+    await ctrl.openPane(env.root, { skipLauncher: true });
+
+    TP.createWorkspaceBridge({
+      doc: env.doc,
+      win: env.win,
+      secondaryAgentPane: env.root,
+      agentTabContextMenu: env.doc.createElement('div'),
+      getController: () => ctrl,
+      ensureController: () => ctrl,
+      getActiveTab: () => ({ id: 'tab-1', path: '/workspace/note.md' }),
+      editorEl: { value: 'run tests', selectionStart: 0, selectionEnd: 9 },
+      hideAllContextMenus: () => {}
+    });
+
+    const clickPromise = dispatchBtn.onclick();
+    assert.deepStrictEqual(calls, ['suggest', 'presets'], 'ensureDefaultLiveSession must dispatch dir and preset lookups concurrently');
+
+    presetsDef.resolve(JSON.stringify(['codex', 'shell']));
+    suggestDef.resolve(JSON.stringify([{ path: '/workspace', label: 'workspace', reason: 'note' }]));
+    await clickPromise;
+    assert.deepStrictEqual(started, [{ preset: 'codex', dir: '/workspace' }]);
+    passed++;
+    console.log('PASS: ensureDefaultLiveSession runs directory and preset lookups in parallel');
+  }
+
+  // Test: startLoop dispatches ptyAvailablePresets and ptySuggestDirs concurrently when baseDir is empty
+  {
+    const env = makeMockEnv();
+    const presetsDef = makeDeferred();
+    const suggestDef = makeDeferred();
+    const calls = [];
+    let seq = 0;
+    const backend = {
+      ptyAvailablePresets: () => { calls.push('presets'); return presetsDef.promise; },
+      ptySuggestDirs: () => { calls.push('suggest'); return suggestDef.promise; },
+      ptyStartWithOptions: async (explicitId, preset, dir, label) => JSON.stringify({
+        id: explicitId || (preset + '-' + (++seq)),
+        preset,
+        dir,
+        label
+      }),
+      ptyWrite: async () => {},
+      ptyResize: async () => {}
+    };
+    const ctrl = TP.createController({ doc: env.doc, win: env.win, backend });
+    await ctrl.openPane(env.root, { skipLauncher: true });
+
+    const loopPromise = ctrl.startLoop(
+      { title: 'Concurrent loop', criteria: ['passes'] },
+      { notePath: '/repo/task.md', skipWorktree: true, gateCmd: 'npm test', container: env.root }
+    );
+    assert.deepStrictEqual(calls, ['presets', 'suggest'], 'startLoop must dispatch presets and suggestDirs concurrently when baseDir is empty');
+
+    suggestDef.resolve(JSON.stringify([{ path: '/repo', label: 'repo', reason: 'note' }]));
+    presetsDef.resolve(JSON.stringify(['cc', 'codex', 'shell']));
+    const loop = await loopPromise;
+    assert.strictEqual(loop.phase, 'maker');
+    assert.strictEqual(loop.workDir, '/repo');
+    ctrl.stopLoop(loop.id, true);
+    passed++;
+    console.log('PASS: startLoop runs preset and directory lookups in parallel when baseDir is empty');
+  }
+
+  // Test: closeOtherSessions dispatches ptyClose concurrently, handles out-of-order/rejected resolutions safely, and notifies once
+  {
+    const env = makeMockEnv();
+    const closeDeferreds = {};
+    const closeCalls = [];
+    const changeEvents = [];
+    const backend = {
+      ptyStartWithOptions: async (explicitId, preset, dir, label) => JSON.stringify({
+        id: explicitId,
+        preset,
+        dir,
+        label
+      }),
+      ptyClose: (id) => {
+        closeCalls.push(id);
+        const def = makeDeferred();
+        closeDeferreds[id] = def;
+        return def.promise;
+      },
+      ptyWrite: async () => {},
+      ptyResize: async () => {}
+    };
+    const ctrl = TP.createController({
+      doc: env.doc,
+      win: env.win,
+      backend,
+      onSessionsChanged: (meta) => changeEvents.push(meta.map((m) => m.id))
+    });
+    await ctrl.openPane(env.root, { skipLauncher: true });
+    await ctrl.startSession('cc', '/repo-1', { explicitId: 'cc-1' });
+    await ctrl.startSession('codex', '/repo-2', { explicitId: 'codex-2' });
+    await ctrl.startSession('agy', '/repo-3', { explicitId: 'agy-3' });
+    await ctrl.startSession('shell', '/repo-4', { explicitId: 'shell-4' });
+    // Active session is currently shell-4; keep codex-2 so active session is also closed.
+    changeEvents.length = 0;
+
+    const closePromise = ctrl.closeOtherSessions('codex-2');
+    assert.deepStrictEqual(closeCalls, ['cc-1', 'agy-3', 'shell-4'], 'closeOtherSessions must dispatch all ptyClose IPCs concurrently');
+
+    // Settle out of order with one rejection to verify post-await index re-lookup and Promise.allSettled
+    closeDeferreds['shell-4'].resolve();
+    closeDeferreds['cc-1'].reject(new Error('ptyClose transient error'));
+    closeDeferreds['agy-3'].resolve();
+    await closePromise;
+
+    assert.deepStrictEqual(ctrl.getSessionsMeta().map((m) => m.id), ['codex-2']);
+    assert.strictEqual(ctrl.getActiveSession().id, 'codex-2');
+    assert.strictEqual(env.disposed.length, 3, 'all closed sessions must be disposed cleanly');
+    assert.strictEqual(changeEvents.length, 1, 'onSessionsChanged must fire exactly once after bulk close');
+    assert.deepStrictEqual(changeEvents[0], ['codex-2']);
+    passed++;
+    console.log('PASS: closeOtherSessions closes concurrently, splices safely out-of-order, and emits one refresh');
+  }
+
   console.log('\n' + passed + ' passed, 0 failed');
 })().catch((e) => {
   console.error(e);
