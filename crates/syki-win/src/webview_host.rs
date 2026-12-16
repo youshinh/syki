@@ -135,6 +135,8 @@ fn reschedule_pump_if_nonempty<F: FnOnce()>(
 
 const TIMER_IDLE_DETACH: usize = 1;
 const TIMER_DETACH_COMMIT: usize = 2;
+const TIMER_PREWARM_QUICK_CAPTURE: usize = 3;
+const PREWARM_QUICK_CAPTURE_DELAY_MS: u32 = 800;
 
 struct DevToolsRequest {
     method: String,
@@ -2288,6 +2290,15 @@ extern "system" fn host_wnd_proc(
                             crate::host_lifecycle::trim_working_set_sync();
                         },
                     );
+                } else if w_param.0 == TIMER_PREWARM_QUICK_CAPTURE {
+                    unsafe {
+                        let _ = KillTimer(Some(hwnd), TIMER_PREWARM_QUICK_CAPTURE);
+                    }
+                    let sender = state.event_sender.borrow().clone();
+                    crate::quick_capture::prewarm_quick_capture_popup(
+                        state.data_dir.clone(),
+                        sender,
+                    );
                 }
             }
             LRESULT(0)
@@ -2456,6 +2467,9 @@ extern "system" fn host_wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_PREWARM_QUICK_CAPTURE);
+            }
             remove_tray_icon(hwnd);
             let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut WindowState;
             if !ptr.is_null() {
@@ -2716,12 +2730,14 @@ pub fn run_webview_host_with_handle(
             }
         });
         *event_sender_slot.borrow_mut() = Some(sender.clone());
-        let qc_data_dir = state_ref.data_dir.clone();
-        let qc_sender = sender.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(800));
-            crate::quick_capture::prewarm_quick_capture_popup(qc_data_dir, Some(qc_sender));
-        });
+        unsafe {
+            let _ = SetTimer(
+                Some(hwnd),
+                TIMER_PREWARM_QUICK_CAPTURE,
+                PREWARM_QUICK_CAPTURE_DELAY_MS,
+                None,
+            );
+        }
         cb(HostHandle {
             event_sender: sender,
             task_guard: task_guard_for_handle,
@@ -4512,6 +4528,25 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn host_timer_ids_are_distinct_and_nonzero() {
+        let ids = [
+            TIMER_IDLE_DETACH,
+            TIMER_DETACH_COMMIT,
+            TIMER_PREWARM_QUICK_CAPTURE,
+        ];
+        for (i, &id) in ids.iter().enumerate() {
+            assert_ne!(id, 0, "Win32 timer ID at index {i} must be non-zero");
+            for (j, &other) in ids.iter().enumerate().skip(i + 1) {
+                assert_ne!(
+                    id, other,
+                    "Win32 timer IDs at indices {i} and {j} must be distinct"
+                );
+            }
+        }
+        assert_eq!(PREWARM_QUICK_CAPTURE_DELAY_MS, 800);
     }
 
     #[test]
