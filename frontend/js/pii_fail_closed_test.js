@@ -867,6 +867,8 @@ async function runRoutedScenario(opts) {
     };
 
     const pendingDecisionRequests = new Map();
+    const loadScriptCalls = [];
+    const shownMessages = [];
     const sandbox = {
       URL,
       Date,
@@ -906,7 +908,7 @@ async function runRoutedScenario(opts) {
       genReqId: (p) => `${p}${++reqSeq}`,
       t,
       goErr: (e) => GoText.localizeError(e, 'en', t),
-      showMessage: () => {},
+      showMessage: (msg, duration, opts) => { shownMessages.push({ msg, duration, opts }); },
       openSettings: () => {},
       computePayloadFnv1a64: (txt) => 'hash:' + String(txt || '').length,
       showPiiConfirmModalAsync: async () => {
@@ -914,11 +916,17 @@ async function runRoutedScenario(opts) {
         return { accepted: true };
       }
     };
+    if (typeof o.loadScript === 'function') {
+      sandbox.loadScript = (src) => {
+        loadScriptCalls.push(src);
+        return o.loadScript(src, sandbox, wrappedPiiMasker);
+      };
+    }
 
     sandbox.window = {
       GoText,
       ModelRouter,
-      PiiMasker: wrappedPiiMasker,
+      PiiMasker: o.piiMaskerUnloaded ? undefined : wrappedPiiMasker,
       localStorage,
       backend: {
         getDecisionStatus: async () => ({ installed: Boolean(o.decisionInstalled), available: Boolean(o.decisionInstalled) }),
@@ -965,6 +973,7 @@ async function runRoutedScenario(opts) {
         fnResolveRouted
       ].join('\n\n') +
       '\nthis.isCloudEndpoint = isCloudEndpoint;' +
+      '\nthis.preparePromptWithPiiMaskAsync = preparePromptWithPiiMaskAsync;' +
       '\nthis.resolveEffectiveDecisionConfig = resolveEffectiveDecisionConfig;' +
       '\nthis.queryDecisionModel = queryDecisionModel;' +
       '\nthis.resolveRoutedTextModelAsync = resolveRoutedTextModelAsync;',
@@ -975,6 +984,8 @@ async function runRoutedScenario(opts) {
       sandbox,
       decisionCalls,
       extractCalls,
+      loadScriptCalls,
+      shownMessages,
       getMaskTextCalls: () => maskTextCalls,
       getConfirmModalCalls: () => confirmModalCalls
     };
@@ -1204,6 +1215,210 @@ async function runRoutedScenario(opts) {
     assert.strictEqual(ctx.decisionCalls[0].input, INSTRUCTION, 'local decision input must remain unmasked');
   }
   console.log('PASS: Local syki-decision and localhost Ollama decision endpoints bypass PII masking');
+
+  // 12. preparePromptWithPiiMaskAsync lazy-loads PiiMasker on demand and fails closed when unavailable
+  {
+    const cloudCfg = { provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o', apiKey: 'sk-test' };
+
+    // 12a. Unloaded PiiMasker + working loadScript loads js/pii_masker.js?v=1.0.0 and masks PII
+    const loadOkCtx = createDecisionSandbox({
+      piiMaskerUnloaded: true,
+      maskSettings: {
+        enabled: true,
+        confirmMode: 'auto',
+        groups: { key: true, contact: true, entities: false, id: true, fin: true, tech: true }
+      },
+      loadScript: async (_src, sb, masker) => {
+        sb.window.PiiMasker = masker;
+      }
+    });
+    const okRes = await loadOkCtx.sandbox.preparePromptWithPiiMaskAsync(INPUT_TEXT, cloudCfg);
+    assert.deepStrictEqual(loadOkCtx.loadScriptCalls, ['js/pii_masker.js?v=1.0.0'], 'must lazy-load js/pii_masker.js?v=1.0.0');
+    assert.strictEqual(okRes.cancelled, false, 'should proceed after PiiMasker loads');
+    assert.ok(!okRes.prompt.includes(EMAIL_MARKER), 'email marker must be masked after lazy load');
+    assert.ok(!okRes.prompt.includes(KEY_MARKER), 'key marker must be masked after lazy load');
+
+    // 12b. loadScript throws -> fail closed with notice toast, no raw PII in notice/error
+    const loadErrCtx = createDecisionSandbox({
+      piiMaskerUnloaded: true,
+      loadScript: async () => {
+        throw new Error('script network error');
+      }
+    });
+    const errRes = await loadErrCtx.sandbox.preparePromptWithPiiMaskAsync(INPUT_TEXT, cloudCfg);
+    assert.deepStrictEqual(loadErrCtx.loadScriptCalls, ['js/pii_masker.js?v=1.0.0']);
+    assert.strictEqual(errRes.cancelled, true, 'must cancel when loadScript throws');
+    assert.strictEqual(errRes.failClosed, true, 'must set failClosed=true when loadScript throws');
+    assert.strictEqual(errRes.alreadyNotified, true, 'must notify when suppressFailClosedToast is not set');
+    assert.strictEqual(loadErrCtx.shownMessages.length, 1, 'must show fail-closed toast');
+    assert.ok(!loadErrCtx.shownMessages[0].msg.includes(EMAIL_MARKER), 'fail-closed toast must not leak email');
+    assert.ok(!loadErrCtx.shownMessages[0].msg.includes(KEY_MARKER), 'fail-closed toast must not leak key');
+    assert.ok(!String(errRes.error || '').includes(EMAIL_MARKER), 'error must not leak email');
+    assert.ok(!String(errRes.detail || '').includes(KEY_MARKER), 'detail must not leak key');
+
+    // 12c. loadScript resolves without defining window.PiiMasker + suppressFailClosedToast -> fail closed silently
+    const missingCtx = createDecisionSandbox({
+      piiMaskerUnloaded: true,
+      loadScript: async () => {}
+    });
+    const missingRes = await missingCtx.sandbox.preparePromptWithPiiMaskAsync(INPUT_TEXT, cloudCfg, { suppressFailClosedToast: true });
+    assert.strictEqual(missingRes.cancelled, true, 'must cancel when window.PiiMasker remains undefined');
+    assert.strictEqual(missingRes.failClosed, true, 'must set failClosed=true when window.PiiMasker remains undefined');
+    assert.strictEqual(missingRes.alreadyNotified, false, 'must respect suppressFailClosedToast');
+    assert.strictEqual(missingCtx.shownMessages.length, 0, 'must not show toast when suppressFailClosedToast is set');
+
+    // 12d. loadScript unavailable -> fail closed
+    const noLoaderCtx = createDecisionSandbox({
+      piiMaskerUnloaded: true
+    });
+    const noLoaderRes = await noLoaderCtx.sandbox.preparePromptWithPiiMaskAsync(INPUT_TEXT, cloudCfg);
+    assert.strictEqual(noLoaderRes.cancelled, true, 'must cancel when loadScript is unavailable and PiiMasker is unloaded');
+    assert.strictEqual(noLoaderRes.failClosed, true, 'must set failClosed=true when loadScript is unavailable');
+    assert.strictEqual(noLoaderCtx.shownMessages.length, 1, 'must show fail-closed toast when loadScript is unavailable');
+
+    // 12e. Local endpoints and empty payloads do not trigger loadScript or fail closed when PiiMasker is unloaded
+    for (const localCfg of [
+      { provider: 'ollama', baseUrl: 'http://127.0.0.1:11434', model: 'llama3' },
+      { provider: 'syki-lite', baseUrl: 'syki-lite://local', model: 'syki-lite' },
+      { provider: 'syki-decision', baseUrl: 'syki-decision://local', model: 'syki-decision-v2' }
+    ]) {
+      const localCtx = createDecisionSandbox({
+        piiMaskerUnloaded: true,
+        loadScript: async () => {
+          throw new Error('should not load PiiMasker for local endpoint');
+        }
+      });
+      const localRes = await localCtx.sandbox.preparePromptWithPiiMaskAsync(INPUT_TEXT, localCfg);
+      assert.strictEqual(localRes.cancelled, false, 'local endpoint must not fail closed');
+      assert.strictEqual(localRes.prompt, INPUT_TEXT, 'local endpoint prompt must pass through unchanged');
+      assert.strictEqual(localCtx.loadScriptCalls.length, 0, 'local endpoint must not call loadScript');
+    }
+    const emptyCtx = createDecisionSandbox({
+      piiMaskerUnloaded: true,
+      loadScript: async () => {
+        throw new Error('should not load PiiMasker for empty prompt');
+      }
+    });
+    const emptyRes = await emptyCtx.sandbox.preparePromptWithPiiMaskAsync('', cloudCfg);
+    assert.strictEqual(emptyRes.cancelled, false, 'empty prompt must not fail closed');
+    assert.strictEqual(emptyCtx.loadScriptCalls.length, 0, 'empty prompt must not call loadScript');
+    console.log('PASS: preparePromptWithPiiMaskAsync lazy-loads PiiMasker and fails closed when unavailable');
+  }
+
+  // 13. queryDecisionModel fails closed when PiiMasker is unloaded and masks both input and prompt
+  {
+    const cloudActionCfg = { enabled: true, baseUrl: 'https://openrouter.ai/api/v1', model: 'gemini-decision-1', apiKey: 'sk-or-test' };
+
+    // 13a. Unloaded PiiMasker + failing loadScript -> blocks cloud decision with reason='pii_blocked'
+    const failLoadCtx = createDecisionSandbox({
+      actionCfg: cloudActionCfg,
+      piiMaskerUnloaded: true,
+      loadScript: async () => {
+        throw new Error('offline');
+      }
+    });
+    const failRes = await failLoadCtx.sandbox.queryDecisionModel({
+      input: `Contact ${EMAIL_MARKER}`,
+      prompt: 'Classify',
+      choices: [{ id: 'a' }],
+      fallback: 'a',
+      timeoutMs: 2500
+    });
+    assert.strictEqual(failLoadCtx.decisionCalls.length, 0, 'must NOT call queryDecisionAsync when PiiMasker fails to load');
+    assert.deepStrictEqual(Object.assign({}, failRes), { choiceId: 'a', reason: 'pii_blocked', by: 'fallback', ok: false });
+    assert.strictEqual(failLoadCtx.shownMessages.length, 0, 'decision fail-closed must suppress toast');
+
+    // 13b. Unloaded PiiMasker + working loadScript -> lazy-loads PiiMasker and masks both input and prompt
+    const lazyOkCtx = createDecisionSandbox({
+      actionCfg: cloudActionCfg,
+      piiMaskerUnloaded: true,
+      maskSettings: {
+        enabled: true,
+        confirmMode: 'auto',
+        groups: { key: true, contact: true, entities: false, id: true, fin: true, tech: true }
+      },
+      loadScript: async (_src, sb, masker) => {
+        sb.window.PiiMasker = masker;
+      }
+    });
+    const lazyRes = await lazyOkCtx.sandbox.queryDecisionModel({
+      input: `Contact ${EMAIL_MARKER}`,
+      prompt: `Route request for ${EMAIL_MARKER} with ${KEY_MARKER}`,
+      choices: [{ id: 'a' }],
+      fallback: 'a',
+      timeoutMs: 2500
+    });
+    assert.strictEqual(lazyRes.ok, true, 'cloud decision should succeed after lazy-loading PiiMasker in auto mode');
+    assert.deepStrictEqual(lazyOkCtx.loadScriptCalls, ['js/pii_masker.js?v=1.0.0']);
+    assert.strictEqual(lazyOkCtx.decisionCalls.length, 1);
+    assert.ok(!lazyOkCtx.decisionCalls[0].input.includes(EMAIL_MARKER), 'decision input must mask email marker');
+    assert.ok(!lazyOkCtx.decisionCalls[0].prompt.includes(EMAIL_MARKER), 'decision prompt must mask email marker');
+    assert.ok(!lazyOkCtx.decisionCalls[0].prompt.includes(KEY_MARKER), 'decision prompt must mask API key marker');
+
+    // 13c. Loaded PiiMasker with PII ONLY in prompt (clean input) -> masks prompt in auto mode
+    const promptOnlyAutoCtx = createDecisionSandbox({
+      actionCfg: cloudActionCfg,
+      maskSettings: {
+        enabled: true,
+        confirmMode: 'auto',
+        groups: { key: true, contact: true, entities: false, id: true, fin: true, tech: true }
+      }
+    });
+    const promptAutoRes = await promptOnlyAutoCtx.sandbox.queryDecisionModel({
+      input: 'Routine ticket',
+      prompt: `Route request for ${EMAIL_MARKER} using ${KEY_MARKER}`,
+      choices: [{ id: 'a' }],
+      fallback: 'a',
+      timeoutMs: 2500
+    });
+    assert.strictEqual(promptAutoRes.ok, true, 'auto mode should dispatch with masked prompt');
+    assert.strictEqual(promptOnlyAutoCtx.decisionCalls.length, 1);
+    assert.strictEqual(promptOnlyAutoCtx.decisionCalls[0].input, 'Routine ticket');
+    assert.ok(!promptOnlyAutoCtx.decisionCalls[0].prompt.includes(EMAIL_MARKER), 'decision prompt must not leak raw email marker');
+    assert.ok(!promptOnlyAutoCtx.decisionCalls[0].prompt.includes(KEY_MARKER), 'decision prompt must not leak raw key marker');
+
+    // 13d. Loaded PiiMasker with PII ONLY in prompt in confirmMode='ask' -> blocks with reason='pii_blocked'
+    const promptOnlyAskCtx = createDecisionSandbox({
+      actionCfg: cloudActionCfg,
+      maskSettings: {
+        enabled: true,
+        confirmMode: 'ask',
+        groups: { key: true, contact: true, entities: false, id: true, fin: true, tech: true }
+      }
+    });
+    const promptAskRes = await promptOnlyAskCtx.sandbox.queryDecisionModel({
+      input: 'Routine ticket',
+      prompt: `Route request for ${EMAIL_MARKER}`,
+      choices: [{ id: 'a' }],
+      fallback: 'a',
+      timeoutMs: 2500
+    });
+    assert.strictEqual(promptOnlyAskCtx.decisionCalls.length, 0, 'confirmMode=ask must block when PII is in decision prompt');
+    assert.strictEqual(promptOnlyAskCtx.getConfirmModalCalls(), 0, 'decision routing must not show confirm modal');
+    assert.deepStrictEqual(Object.assign({}, promptAskRes), { choiceId: 'a', reason: 'pii_blocked', by: 'fallback', ok: false });
+
+    // 13e. Loaded PiiMasker with PII ONLY in prompt when Layer 2 rejects -> fails closed
+    const promptL2ErrCtx = createDecisionSandbox({
+      actionCfg: cloudActionCfg,
+      maskSettings: {
+        enabled: true,
+        confirmMode: 'auto',
+        groups: { key: true, contact: true, entities: true, id: true, fin: true, tech: true }
+      },
+      extractError: new Error('Layer 2 PII extractor failed')
+    });
+    const promptL2Res = await promptL2ErrCtx.sandbox.queryDecisionModel({
+      input: '',
+      prompt: `Route request for ${EMAIL_MARKER}`,
+      choices: [{ id: 'a' }],
+      fallback: 'a',
+      timeoutMs: 2500
+    });
+    assert.strictEqual(promptL2ErrCtx.decisionCalls.length, 0, 'Layer 2 error on decision prompt must fail closed');
+    assert.deepStrictEqual(Object.assign({}, promptL2Res), { choiceId: 'a', reason: 'pii_blocked', by: 'fallback', ok: false });
+
+    console.log('PASS: queryDecisionModel fails closed when PiiMasker is unloaded and masks decision prompt');
+  }
 
   console.log('All pii_fail_closed tests passed.');
 })().catch((err) => {

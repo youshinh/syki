@@ -4968,6 +4968,12 @@ button.inline-prompt-badge:disabled {
   user-select: text;
 }
 
+.cli-filter-preview:focus-visible,
+#pii-confirm-preview:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
 .inline-prompt-bar .btn-action {
   background: var(--accent-color);
   border: none;

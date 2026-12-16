@@ -587,8 +587,66 @@ const FA = require('./file_anchor.js');
       'See [Spaces](<C:\\notes\\run.BAT. >) for notes',
       'See [Shortcut](./launch.lnk) for notes',
       'See [Script](./payload.ps1) for notes',
-      'See [ADS](C:\\notes\\note.txt:stream) for notes'
+      'See [ADS](C:\\notes\\note.txt:stream) for notes',
+      'See [CHM](./inert-marker.chm) for notes',
+      'See [MSIX](./inert-marker.msix) for notes',
+      'See [DiagCab](./inert-marker.diagcab) for notes',
+      'See [SettingContent](./inert-marker.settingcontent-ms) for notes',
+      'See [SearchMs](./inert-marker.search-ms) for notes',
+      'See [LibraryMs](./inert-marker.library-ms) for notes',
+      'See [SCT](./inert-marker.sct) for notes'
     ];
+
+    for (const dangerousPath of [
+      './inert-marker.chm',
+      './inert-marker.msix',
+      './inert-marker.appx',
+      './inert-marker.appxbundle',
+      './inert-marker.msixbundle',
+      './inert-marker.diagcab',
+      './inert-marker.settingcontent-ms',
+      './inert-marker.search-ms',
+      './inert-marker.library-ms',
+      './inert-marker.searchconnector-ms',
+      './inert-marker.sct',
+      './inert-marker.wsc',
+      './inert-marker.ws',
+      './inert-marker.xbap',
+      './inert-marker.jnlp',
+      './inert-marker.ps2',
+      './inert-marker.psc1',
+      './inert-marker.psc2',
+      './inert-marker.gadget',
+      './inert-marker.iso',
+      './inert-marker.img',
+      './inert-marker.vhd',
+      './inert-marker.vhdx',
+      './inert-marker.py',
+      './inert-marker.pyw',
+      'C:\\notes\\INERT.DIAGCAB.',
+      'C:\\notes\\help.CHM..  '
+    ]) {
+      assert.strictEqual(
+        FA.isBlockedExecutablePath(dangerousPath),
+        true,
+        'isBlockedExecutablePath must block: ' + dangerousPath
+      );
+    }
+    for (const safePath of [
+      './readme.md',
+      './notes.txt',
+      './spec.pdf',
+      './photo.png',
+      './proposal.docx',
+      './data.csv',
+      'notes/archive.msix/'
+    ]) {
+      assert.strictEqual(
+        FA.isBlockedExecutablePath(safePath),
+        false,
+        'isBlockedExecutablePath must allow: ' + safePath
+      );
+    }
 
     for (const md of blockedOpenCases) {
       const caret = md.indexOf('[') + 2;
