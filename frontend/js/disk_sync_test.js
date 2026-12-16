@@ -74,6 +74,9 @@ check('planExternalChange: ignore the app\'s own save, reload a clean note, flag
 
 check('classifySaveError: parses bracketed tags and falls back to OS error messages', () => {
   // Stable bracketed tags from rpc_dispatch.rs
+  assert.strictEqual(DS.classifySaveError('[encoding_lossy] saveFileChecked write failed: encoding error').kind, 'encoding_lossy');
+  assert.strictEqual(DS.classifySaveError('[ENCODING_LOSSY] uppercase tag').kind, 'encoding_lossy');
+  assert.strictEqual(DS.classifySaveError('encoding error: content cannot be represented losslessly in Shift_JIS').kind, 'encoding_lossy');
   assert.strictEqual(DS.classifySaveError('[permission_denied] saveFileChecked write failed: access denied').kind, 'permission_denied');
   assert.strictEqual(DS.classifySaveError('[locked] saveFileChecked write failed: sharing violation').kind, 'locked');
   assert.strictEqual(DS.classifySaveError('[not_found] saveFile failed: no such file').kind, 'not_found');

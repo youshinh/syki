@@ -7,9 +7,9 @@ use std::fs::File;
 use std::io::Read;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
-use std::sync::{OnceLock, RwLock};
-use std::time::Instant;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering as AtomicOrdering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use memmap2::Mmap;
 use serde::{Deserialize, Serialize};
@@ -24,10 +24,220 @@ use crate::storage::{NoteFileStore, ScrapStore};
 
 const MAGIC_MDSV: &[u8; 4] = b"MDSV";
 const HEADER_LEN: usize = 16; // 16-byte MDSV header
+const CURRENT_POINTER_FILE: &str = "current.json";
+const GENERATION_DIR_PREFIX: &str = "gen-";
+const LEGACY_FLAT_FILES: [&str; 3] = ["vectors.bin", "chunks.jsonl", "manifest.json"];
+const POINTER_READ_RETRY_BACKOFF_MS: [u64; 3] = [1, 2, 5];
+const OPEN_RETRY_ATTEMPTS: usize = 3;
 const SEMINDEX_WALK_OPTIONS: WalkOptions<'static> = WalkOptions {
     allowed_extensions: &["md"],
     on_metadata_error: MetadataErrorPolicy::SkipEntry,
 };
+
+static GENERATION_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+static INDEX_WRITER_LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+
+fn index_writer_lock(index_dir: &Path) -> Arc<Mutex<()>> {
+    let key = normalize_path_key(index_dir);
+    let locks = INDEX_WRITER_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = locks.lock().unwrap_or_else(|e| e.into_inner());
+    Arc::clone(guard.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
+}
+
+fn next_generation_id() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    let seq = GENERATION_SEQUENCE.fetch_add(1, AtomicOrdering::Relaxed);
+    format!("{GENERATION_DIR_PREFIX}{nanos:032x}-{pid}-{seq}")
+}
+
+fn is_valid_generation_id(id: &str) -> bool {
+    id.starts_with(GENERATION_DIR_PREFIX)
+        && id.len() > GENERATION_DIR_PREFIX.len()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct CurrentPointer {
+    version: u32,
+    generation: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ActiveIndexLocation {
+    Generation { id: String, dir: PathBuf },
+    Empty,
+    LegacyFlat(PathBuf),
+}
+
+/// Active on-disk semantic index snapshot location resolved from `current.json`
+/// (or legacy flat files in `index_dir` when `current.json` is absent).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveIndexInfo {
+    pub generation: Option<String>,
+    pub dir: PathBuf,
+    pub vectors_path: PathBuf,
+    pub chunks_path: PathBuf,
+    pub manifest_path: PathBuf,
+}
+
+fn read_pointer_bytes(path: &Path) -> Result<Option<Vec<u8>>, std::io::Error> {
+    let mut attempt = 0usize;
+    loop {
+        match std::fs::read(path) {
+            Ok(bytes) => return Ok(Some(bytes)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err)
+                if err.kind() == std::io::ErrorKind::PermissionDenied
+                    && attempt < POINTER_READ_RETRY_BACKOFF_MS.len() =>
+            {
+                std::thread::sleep(Duration::from_millis(
+                    POINTER_READ_RETRY_BACKOFF_MS[attempt],
+                ));
+                attempt += 1;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+fn resolve_active_index_location(index_dir: &Path) -> Result<ActiveIndexLocation, String> {
+    let pointer_path = index_dir.join(CURRENT_POINTER_FILE);
+    let Some(raw) = read_pointer_bytes(&pointer_path)
+        .map_err(|e| format!("read {CURRENT_POINTER_FILE}: {e}"))?
+    else {
+        return Ok(ActiveIndexLocation::LegacyFlat(index_dir.to_path_buf()));
+    };
+    let pointer: CurrentPointer =
+        serde_json::from_slice(&raw).map_err(|e| format!("parse {CURRENT_POINTER_FILE}: {e}"))?;
+    if pointer.version != 1 {
+        return Err(format!(
+            "unsupported {CURRENT_POINTER_FILE} version={}",
+            pointer.version
+        ));
+    }
+    match pointer.generation {
+        None => Ok(ActiveIndexLocation::Empty),
+        Some(id) => {
+            if !is_valid_generation_id(&id) {
+                return Err(format!("invalid generation id in {CURRENT_POINTER_FILE}"));
+            }
+            let dir = index_dir.join(&id);
+            Ok(ActiveIndexLocation::Generation { id, dir })
+        }
+    }
+}
+
+/// Resolves the active semantic index snapshot for `index_dir`.
+///
+/// Returns `None` when `current.json` explicitly marks the root empty or is unreadable/corrupt.
+/// Falls back to legacy flat files directly in `index_dir` when `current.json` is absent.
+pub fn resolve_active_index_info(index_dir: &Path) -> Option<ActiveIndexInfo> {
+    match resolve_active_index_location(index_dir).ok()? {
+        ActiveIndexLocation::Generation { id, dir } => Some(ActiveIndexInfo {
+            generation: Some(id),
+            vectors_path: dir.join("vectors.bin"),
+            chunks_path: dir.join("chunks.jsonl"),
+            manifest_path: dir.join("manifest.json"),
+            dir,
+        }),
+        ActiveIndexLocation::LegacyFlat(dir) => Some(ActiveIndexInfo {
+            generation: None,
+            vectors_path: dir.join("vectors.bin"),
+            chunks_path: dir.join("chunks.jsonl"),
+            manifest_path: dir.join("manifest.json"),
+            dir,
+        }),
+        ActiveIndexLocation::Empty => None,
+    }
+}
+
+fn publish_current_pointer(index_dir: &Path, generation: Option<&str>) -> Result<(), String> {
+    let pointer = CurrentPointer {
+        version: 1,
+        generation: generation.map(str::to_string),
+    };
+    let bytes = serde_json::to_vec(&pointer).map_err(|e| e.to_string())?;
+    write_atomic_bytes(&index_dir.join(CURRENT_POINTER_FILE), &bytes).map_err(|e| e.to_string())
+}
+
+fn remove_legacy_flat_files_best_effort(index_dir: &Path) {
+    for name in LEGACY_FLAT_FILES {
+        let _ = std::fs::remove_file(index_dir.join(name));
+    }
+}
+
+fn prune_generations_keeping(index_dir: &Path, keep_generation: Option<&str>) {
+    let Ok(entries) = std::fs::read_dir(index_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        if !name.starts_with(GENERATION_DIR_PREFIX) {
+            continue;
+        }
+        if keep_generation == Some(name) {
+            continue;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            // Ignore Windows sharing/access errors when an active reader still maps this generation.
+            let _ = std::fs::remove_dir_all(&path);
+        }
+    }
+}
+
+/// Prunes unreferenced `gen-*` subdirectories in `index_dir` (and leftover legacy flat files
+/// once `current.json` is active), silently ignoring deletion errors for mapped directories.
+pub fn prune_unreferenced_generations(index_dir: &Path) {
+    if !index_dir.is_dir() {
+        return;
+    }
+    match resolve_active_index_location(index_dir) {
+        Ok(ActiveIndexLocation::Generation { id, .. }) => {
+            prune_generations_keeping(index_dir, Some(id.as_str()));
+            remove_legacy_flat_files_best_effort(index_dir);
+        }
+        Ok(ActiveIndexLocation::Empty) => {
+            prune_generations_keeping(index_dir, None);
+            remove_legacy_flat_files_best_effort(index_dir);
+        }
+        Ok(ActiveIndexLocation::LegacyFlat(_)) => {
+            // Remove orphaned gen-* dirs from interrupted writes without touching legacy flat files.
+            prune_generations_keeping(index_dir, None);
+        }
+        Err(_) => {
+            // Corrupt current.json: fail-safe and skip pruning until the next rebuild replaces it.
+        }
+    }
+}
+
+/// Sweeps unreferenced `gen-*` subdirectories across the default semantic index and all
+/// per-workspace root index directories under `data_dir/semindex`.
+pub fn prune_all_semantic_index_generations(data_dir: &Path) {
+    let default_index_dir = data_dir.join("semindex");
+    if !default_index_dir.is_dir() {
+        return;
+    }
+    prune_unreferenced_generations(&default_index_dir);
+    let roots_dir = default_index_dir.join("roots");
+    if let Ok(entries) = std::fs::read_dir(&roots_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                prune_unreferenced_generations(&path);
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 struct SemanticFreshnessEntry {
@@ -492,7 +702,13 @@ impl RawRetentionIndex {
         expected_dim: usize,
         unchanged_keys: &HashSet<&str>,
     ) -> Result<Self, String> {
-        let (vec_path, meta_path) = MmapVectorIndex::index_paths(index_dir);
+        let active_dir = match resolve_active_index_location(index_dir)? {
+            ActiveIndexLocation::Generation { dir, .. } | ActiveIndexLocation::LegacyFlat(dir) => {
+                dir
+            }
+            ActiveIndexLocation::Empty => return Err("semantic index is empty".to_string()),
+        };
+        let (vec_path, meta_path) = MmapVectorIndex::index_paths(&active_dir);
         let vectors_raw = std::fs::read(&vec_path).map_err(|e| format!("read vectors.bin: {e}"))?;
         if vectors_raw.len() < HEADER_LEN {
             return Err("truncated vectors.bin header".to_string());
@@ -769,78 +985,99 @@ impl MmapVectorIndex {
         if dim == 0 || vectors.len() != chunks.len() * dim {
             return Err("vector matrix dimension mismatch".to_string());
         }
+        let writer_lock = index_writer_lock(index_dir);
+        let _writer_guard = writer_lock.lock().unwrap_or_else(|e| e.into_inner());
+
         std::fs::create_dir_all(index_dir).map_err(|e| e.to_string())?;
-        let vec_path = index_dir.join("vectors.bin");
-        let meta_path = index_dir.join("chunks.jsonl");
-        let manifest_path = index_dir.join("manifest.json");
+        let gen_id = next_generation_id();
+        let gen_dir = index_dir.join(&gen_id);
+        std::fs::create_dir_all(&gen_dir).map_err(|e| e.to_string())?;
 
-        let mut bin = Vec::with_capacity(HEADER_LEN + vectors.len() * 4);
-        bin.extend_from_slice(MAGIC_MDSV);
-        bin.extend_from_slice(&1u32.to_le_bytes()); // storeVersion = 1
-        bin.extend_from_slice(&(dim as u32).to_le_bytes());
-        bin.extend_from_slice(&0u32.to_le_bytes()); // reserved
-        for v in vectors {
-            bin.extend_from_slice(&v.to_le_bytes());
-        }
-        write_atomic_bytes(&vec_path, &bin).map_err(|e| e.to_string())?;
+        let write_result = (|| -> Result<(), String> {
+            let vec_path = gen_dir.join("vectors.bin");
+            let meta_path = gen_dir.join("chunks.jsonl");
+            let manifest_path = gen_dir.join("manifest.json");
 
-        let estimated_jsonl_bytes = chunks
-            .iter()
-            .map(|c| c.file_name.len() + c.file_path.len() + c.text.len() + 64)
-            .sum();
-        let mut jsonl = Vec::with_capacity(estimated_jsonl_bytes);
-        let mut fallback_files: BTreeMap<&str, ManifestFileEntry> = BTreeMap::new();
-        for (i, c) in chunks.iter().enumerate() {
-            let row = JsonlChunkWriteRow {
-                rel: &c.file_name,
-                path: &c.file_path,
-                line: c.line,
-                text: &c.text,
-                v: i,
-            };
-            serde_json::to_writer(&mut jsonl, &row).map_err(|e| e.to_string())?;
-            jsonl.push(b'\n');
-            if file_meta.is_none() {
-                let file_key = if !c.file_path.is_empty() {
-                    c.file_path.as_str()
-                } else {
-                    c.file_name.as_str()
-                };
-                fallback_files
-                    .entry(file_key)
-                    .or_insert(ManifestFileEntry {
-                        size: 0,
-                        mod_ns: 0,
-                        chunks: 0,
-                    })
-                    .chunks += 1;
+            let mut bin = Vec::with_capacity(HEADER_LEN + vectors.len() * 4);
+            bin.extend_from_slice(MAGIC_MDSV);
+            bin.extend_from_slice(&1u32.to_le_bytes()); // storeVersion = 1
+            bin.extend_from_slice(&(dim as u32).to_le_bytes());
+            bin.extend_from_slice(&0u32.to_le_bytes()); // reserved
+            for v in vectors {
+                bin.extend_from_slice(&v.to_le_bytes());
             }
+            write_atomic_bytes(&vec_path, &bin).map_err(|e| e.to_string())?;
+
+            let estimated_jsonl_bytes = chunks
+                .iter()
+                .map(|c| c.file_name.len() + c.file_path.len() + c.text.len() + 64)
+                .sum();
+            let mut jsonl = Vec::with_capacity(estimated_jsonl_bytes);
+            let mut fallback_files: BTreeMap<&str, ManifestFileEntry> = BTreeMap::new();
+            for (i, c) in chunks.iter().enumerate() {
+                let row = JsonlChunkWriteRow {
+                    rel: &c.file_name,
+                    path: &c.file_path,
+                    line: c.line,
+                    text: &c.text,
+                    v: i,
+                };
+                serde_json::to_writer(&mut jsonl, &row).map_err(|e| e.to_string())?;
+                jsonl.push(b'\n');
+                if file_meta.is_none() {
+                    let file_key = if !c.file_path.is_empty() {
+                        c.file_path.as_str()
+                    } else {
+                        c.file_name.as_str()
+                    };
+                    fallback_files
+                        .entry(file_key)
+                        .or_insert(ManifestFileEntry {
+                            size: 0,
+                            mod_ns: 0,
+                            chunks: 0,
+                        })
+                        .chunks += 1;
+                }
+            }
+            write_atomic_bytes(&meta_path, &jsonl).map_err(|e| e.to_string())?;
+
+            let files: BTreeMap<&str, ManifestFileEntry> = match file_meta {
+                Some(entries) => entries.iter().map(|(k, &v)| (k.as_str(), v)).collect(),
+                None => fallback_files,
+            };
+
+            let manifest = ManifestDocument {
+                version: 1,
+                embedder: "local-hash",
+                dim,
+                metas: chunks.len(),
+                metas_bytes: jsonl.len(),
+                vecs: chunks.len(),
+                files,
+                updated: chrono::Utc::now().to_rfc3339(),
+            };
+            let manifest_bytes = serde_json::to_vec(&manifest).map_err(|e| e.to_string())?;
+            write_atomic_bytes(&manifest_path, &manifest_bytes).map_err(|e| e.to_string())?;
+
+            publish_current_pointer(index_dir, Some(&gen_id))?;
+            Ok(())
+        })();
+
+        if let Err(err) = write_result {
+            let _ = std::fs::remove_dir_all(&gen_dir);
+            return Err(err);
         }
-        write_atomic_bytes(&meta_path, &jsonl).map_err(|e| e.to_string())?;
 
-        let files: BTreeMap<&str, ManifestFileEntry> = match file_meta {
-            Some(entries) => entries.iter().map(|(k, &v)| (k.as_str(), v)).collect(),
-            None => fallback_files,
-        };
-
-        let manifest = ManifestDocument {
-            version: 1,
-            embedder: "local-hash",
-            dim,
-            metas: chunks.len(),
-            metas_bytes: jsonl.len(),
-            vecs: chunks.len(),
-            files,
-            updated: chrono::Utc::now().to_rfc3339(),
-        };
-        let manifest_bytes = serde_json::to_vec(&manifest).map_err(|e| e.to_string())?;
-        write_atomic_bytes(&manifest_path, &manifest_bytes).map_err(|e| e.to_string())?;
+        prune_generations_keeping(index_dir, Some(&gen_id));
+        remove_legacy_flat_files_best_effort(index_dir);
         Ok(())
     }
 
     /// Raw-capable atomic writer that copies retained raw vector bytes directly into the `MDSV`
     /// buffer, emits retained JSONL rows with updated sequential `"v"` indices without
-    /// re-serializing `text`, and serializes only newly embedded chunks.
+    /// re-serializing `text`, and serializes only newly embedded chunks into a new immutable
+    /// `gen-<id>` directory before atomically swapping `current.json`.
     fn write_atomic_raw_and_embedded(
         index_dir: &Path,
         dim: usize,
@@ -854,127 +1091,181 @@ impl MmapVectorIndex {
         }
         let stride = dim.checked_mul(4).ok_or("MDSV dim overflow")?;
         std::fs::create_dir_all(index_dir).map_err(|e| e.to_string())?;
-        let vec_path = index_dir.join("vectors.bin");
-        let meta_path = index_dir.join("chunks.jsonl");
-        let manifest_path = index_dir.join("manifest.json");
+        let gen_id = next_generation_id();
+        let gen_dir = index_dir.join(&gen_id);
+        std::fs::create_dir_all(&gen_dir).map_err(|e| e.to_string())?;
 
-        // 1. Build and atomically write vectors.bin, then drop the buffer before allocating JSONL.
-        {
-            let expected_bin_len = HEADER_LEN + total_chunks * stride;
-            let mut bin = Vec::with_capacity(expected_bin_len);
-            bin.extend_from_slice(MAGIC_MDSV);
-            bin.extend_from_slice(&1u32.to_le_bytes()); // storeVersion = 1
-            bin.extend_from_slice(&(dim as u32).to_le_bytes());
-            bin.extend_from_slice(&0u32.to_le_bytes()); // reserved
+        let write_result = (|| -> Result<(), String> {
+            let vec_path = gen_dir.join("vectors.bin");
+            let meta_path = gen_dir.join("chunks.jsonl");
+            let manifest_path = gen_dir.join("manifest.json");
 
+            // 1. Build and atomically write vectors.bin, then drop the buffer before allocating JSONL.
+            {
+                let expected_bin_len = HEADER_LEN + total_chunks * stride;
+                let mut bin = Vec::with_capacity(expected_bin_len);
+                bin.extend_from_slice(MAGIC_MDSV);
+                bin.extend_from_slice(&1u32.to_le_bytes()); // storeVersion = 1
+                bin.extend_from_slice(&(dim as u32).to_le_bytes());
+                bin.extend_from_slice(&0u32.to_le_bytes()); // reserved
+
+                for seg in segments {
+                    match seg {
+                        OutputFileChunks::Retained(rows) => {
+                            let src = retained_source
+                                .ok_or_else(|| "missing retained source".to_string())?;
+                            if src.dim != dim {
+                                return Err("retained vector dimension mismatch".to_string());
+                            }
+                            // Coalesce contiguous vector indices into bulk slice copies.
+                            let mut i = 0usize;
+                            while i < rows.len() {
+                                let run_start = rows[i].vec_idx;
+                                let mut run_end = run_start + 1;
+                                i += 1;
+                                while i < rows.len() && rows[i].vec_idx == run_end {
+                                    run_end += 1;
+                                    i += 1;
+                                }
+                                let byte_start = HEADER_LEN + run_start * stride;
+                                let byte_end = HEADER_LEN + run_end * stride;
+                                bin.extend_from_slice(&src.vectors_raw[byte_start..byte_end]);
+                            }
+                        }
+                        OutputFileChunks::Embedded(emb) => {
+                            if emb.vectors.len() != emb.chunks.len() * dim {
+                                return Err("vector matrix dimension mismatch".to_string());
+                            }
+                            for v in &emb.vectors {
+                                bin.extend_from_slice(&v.to_le_bytes());
+                            }
+                        }
+                    }
+                }
+                if bin.len() != expected_bin_len {
+                    return Err("vector matrix dimension mismatch".to_string());
+                }
+                write_atomic_bytes(&vec_path, &bin).map_err(|e| e.to_string())?;
+            }
+
+            // 2. Build and atomically write chunks.jsonl.
+            let estimated_jsonl_bytes: usize = segments
+                .iter()
+                .map(|seg| match seg {
+                    OutputFileChunks::Retained(rows) => rows
+                        .iter()
+                        .map(|r| (r.jsonl_prefix.end - r.jsonl_prefix.start) + 16)
+                        .sum::<usize>(),
+                    OutputFileChunks::Embedded(emb) => emb
+                        .chunks
+                        .iter()
+                        .map(|c| c.file_name.len() + c.file_path.len() + c.text.len() + 64)
+                        .sum::<usize>(),
+                })
+                .sum();
+            let mut jsonl = Vec::with_capacity(estimated_jsonl_bytes);
+            let mut v_idx = 0usize;
             for seg in segments {
                 match seg {
                     OutputFileChunks::Retained(rows) => {
                         let src =
                             retained_source.ok_or_else(|| "missing retained source".to_string())?;
-                        if src.dim != dim {
-                            return Err("retained vector dimension mismatch".to_string());
-                        }
-                        // Coalesce contiguous vector indices into bulk slice copies.
-                        let mut i = 0usize;
-                        while i < rows.len() {
-                            let run_start = rows[i].vec_idx;
-                            let mut run_end = run_start + 1;
-                            i += 1;
-                            while i < rows.len() && rows[i].vec_idx == run_end {
-                                run_end += 1;
-                                i += 1;
-                            }
-                            let byte_start = HEADER_LEN + run_start * stride;
-                            let byte_end = HEADER_LEN + run_end * stride;
-                            bin.extend_from_slice(&src.vectors_raw[byte_start..byte_end]);
+                        for row in *rows {
+                            jsonl.extend_from_slice(&src.chunks_raw[row.jsonl_prefix.clone()]);
+                            jsonl.extend_from_slice(b",\"v\":");
+                            push_usize_ascii(&mut jsonl, v_idx);
+                            jsonl.extend_from_slice(b"}\n");
+                            v_idx += 1;
                         }
                     }
                     OutputFileChunks::Embedded(emb) => {
-                        if emb.vectors.len() != emb.chunks.len() * dim {
-                            return Err("vector matrix dimension mismatch".to_string());
-                        }
-                        for v in &emb.vectors {
-                            bin.extend_from_slice(&v.to_le_bytes());
+                        for c in &emb.chunks {
+                            let row = JsonlChunkWriteRow {
+                                rel: &c.file_name,
+                                path: &c.file_path,
+                                line: c.line,
+                                text: &c.text,
+                                v: v_idx,
+                            };
+                            serde_json::to_writer(&mut jsonl, &row).map_err(|e| e.to_string())?;
+                            jsonl.push(b'\n');
+                            v_idx += 1;
                         }
                     }
                 }
             }
-            if bin.len() != expected_bin_len {
-                return Err("vector matrix dimension mismatch".to_string());
-            }
-            write_atomic_bytes(&vec_path, &bin).map_err(|e| e.to_string())?;
+            write_atomic_bytes(&meta_path, &jsonl).map_err(|e| e.to_string())?;
+
+            // 3. Build and atomically write manifest.json.
+            let files: BTreeMap<&str, ManifestFileEntry> =
+                file_meta.iter().map(|(k, &v)| (k.as_str(), v)).collect();
+            let manifest = ManifestDocument {
+                version: 1,
+                embedder: "local-hash",
+                dim,
+                metas: total_chunks,
+                metas_bytes: jsonl.len(),
+                vecs: total_chunks,
+                files,
+                updated: chrono::Utc::now().to_rfc3339(),
+            };
+            let manifest_bytes = serde_json::to_vec(&manifest).map_err(|e| e.to_string())?;
+            write_atomic_bytes(&manifest_path, &manifest_bytes).map_err(|e| e.to_string())?;
+
+            publish_current_pointer(index_dir, Some(&gen_id))?;
+            Ok(())
+        })();
+
+        if let Err(err) = write_result {
+            let _ = std::fs::remove_dir_all(&gen_dir);
+            return Err(err);
         }
 
-        // 2. Build and atomically write chunks.jsonl.
-        let estimated_jsonl_bytes: usize = segments
-            .iter()
-            .map(|seg| match seg {
-                OutputFileChunks::Retained(rows) => rows
-                    .iter()
-                    .map(|r| (r.jsonl_prefix.end - r.jsonl_prefix.start) + 16)
-                    .sum::<usize>(),
-                OutputFileChunks::Embedded(emb) => emb
-                    .chunks
-                    .iter()
-                    .map(|c| c.file_name.len() + c.file_path.len() + c.text.len() + 64)
-                    .sum::<usize>(),
-            })
-            .sum();
-        let mut jsonl = Vec::with_capacity(estimated_jsonl_bytes);
-        let mut v_idx = 0usize;
-        for seg in segments {
-            match seg {
-                OutputFileChunks::Retained(rows) => {
-                    let src =
-                        retained_source.ok_or_else(|| "missing retained source".to_string())?;
-                    for row in *rows {
-                        jsonl.extend_from_slice(&src.chunks_raw[row.jsonl_prefix.clone()]);
-                        jsonl.extend_from_slice(b",\"v\":");
-                        push_usize_ascii(&mut jsonl, v_idx);
-                        jsonl.extend_from_slice(b"}\n");
-                        v_idx += 1;
-                    }
-                }
-                OutputFileChunks::Embedded(emb) => {
-                    for c in &emb.chunks {
-                        let row = JsonlChunkWriteRow {
-                            rel: &c.file_name,
-                            path: &c.file_path,
-                            line: c.line,
-                            text: &c.text,
-                            v: v_idx,
-                        };
-                        serde_json::to_writer(&mut jsonl, &row).map_err(|e| e.to_string())?;
-                        jsonl.push(b'\n');
-                        v_idx += 1;
-                    }
-                }
-            }
-        }
-        write_atomic_bytes(&meta_path, &jsonl).map_err(|e| e.to_string())?;
-
-        // 3. Build and atomically write manifest.json.
-        let files: BTreeMap<&str, ManifestFileEntry> =
-            file_meta.iter().map(|(k, &v)| (k.as_str(), v)).collect();
-        let manifest = ManifestDocument {
-            version: 1,
-            embedder: "local-hash",
-            dim,
-            metas: total_chunks,
-            metas_bytes: jsonl.len(),
-            vecs: total_chunks,
-            files,
-            updated: chrono::Utc::now().to_rfc3339(),
-        };
-        let manifest_bytes = serde_json::to_vec(&manifest).map_err(|e| e.to_string())?;
-        write_atomic_bytes(&manifest_path, &manifest_bytes).map_err(|e| e.to_string())?;
+        prune_generations_keeping(index_dir, Some(&gen_id));
+        remove_legacy_flat_files_best_effort(index_dir);
         Ok(())
     }
 
-    /// Opens an existing index (`MDSV` + `chunks.jsonl`) using OS `mmap`.
+    /// Opens an existing index (`MDSV` + `chunks.jsonl`) using OS `mmap`, resolving the active
+    /// generation from `current.json` (or falling back to legacy flat files when absent).
     pub fn open_mmap(index_dir: &Path) -> Result<Self, String> {
-        let (vec_path, meta_path) = Self::index_paths(index_dir);
+        let mut last_err = String::new();
+        for attempt in 0..OPEN_RETRY_ATTEMPTS {
+            let loc = resolve_active_index_location(index_dir)?;
+            let (active_dir, active_gen, require_manifest) = match loc {
+                ActiveIndexLocation::Generation { id, dir } => (dir, Some(id), true),
+                ActiveIndexLocation::LegacyFlat(dir) => (dir, None, false),
+                ActiveIndexLocation::Empty => {
+                    return Err("semantic index is empty".to_string());
+                }
+            };
+            match Self::open_mmap_snapshot(&active_dir, require_manifest) {
+                Ok(idx) => return Ok(idx),
+                Err(err) => {
+                    last_err = err;
+                    // If a concurrent writer swapped `current.json` and pruned the old generation
+                    // between pointer resolution and file open, retry against the new pointer.
+                    if attempt + 1 < OPEN_RETRY_ATTEMPTS {
+                        if let Ok(ActiveIndexLocation::Generation { id, .. }) =
+                            resolve_active_index_location(index_dir)
+                        {
+                            if active_gen.as_deref() != Some(id.as_str()) {
+                                continue;
+                            }
+                        }
+                    }
+                    return Err(last_err);
+                }
+            }
+        }
+        Err(last_err)
+    }
+
+    /// Opens a specific resolved snapshot directory (`gen-<id>` or legacy flat `index_dir`)
+    /// using OS `mmap` and validates `MDSV` alignment, exact `chunks.jsonl` row parity, and
+    /// `manifest.json` counts.
+    pub fn open_mmap_snapshot(snapshot_dir: &Path, require_manifest: bool) -> Result<Self, String> {
+        let (vec_path, meta_path) = Self::index_paths(snapshot_dir);
         let file = File::open(&vec_path).map_err(|e| format!("open vectors.bin: {e}"))?;
         let mmap = unsafe { Mmap::map(&file).map_err(|e| format!("mmap vectors.bin: {e}"))? };
         if mmap.len() < HEADER_LEN {
@@ -988,8 +1279,41 @@ impl MmapVectorIndex {
         if dim == 0 {
             return Err("invalid MDSV dim=0".to_string());
         }
+        let stride = dim.checked_mul(4).ok_or("MDSV dim overflow")?;
         let payload_bytes = mmap.len() - HEADER_LEN;
-        let vec_count = payload_bytes / (dim * 4);
+        if !payload_bytes.is_multiple_of(stride) {
+            return Err("unaligned MDSV payload size".to_string());
+        }
+        let vec_count = payload_bytes / stride;
+
+        let manifest_path = snapshot_dir.join("manifest.json");
+        match std::fs::read(&manifest_path) {
+            Ok(manifest_raw) => {
+                let manifest: ManifestSummary = serde_json::from_slice(&manifest_raw)
+                    .map_err(|e| format!("parse manifest.json: {e}"))?;
+                if manifest.dim != 0 && manifest.dim != dim {
+                    return Err(format!(
+                        "manifest.json dim ({}) != vectors.bin dim ({dim})",
+                        manifest.dim
+                    ));
+                }
+                if manifest.vecs != vec_count {
+                    return Err(format!(
+                        "manifest.json vecs ({}) != vectors.bin count ({vec_count})",
+                        manifest.vecs
+                    ));
+                }
+                if let Some(metas) = manifest.metas {
+                    if metas != vec_count {
+                        return Err(format!(
+                            "manifest.json metas ({metas}) != vectors.bin count ({vec_count})"
+                        ));
+                    }
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound && !require_manifest => {}
+            Err(err) => return Err(format!("read manifest.json: {err}")),
+        }
 
         let chunks_raw =
             std::fs::read(&meta_path).map_err(|e| format!("read chunks.jsonl: {e}"))?;
@@ -1025,7 +1349,7 @@ impl MmapVectorIndex {
 
             let mut pos = 0usize;
             let total_len = chunks_raw.len();
-            while pos < total_len && chunk_spans.len() < vec_count {
+            while pos < total_len {
                 let line_start = pos;
                 let line_end = match chunks_raw[pos..].iter().position(|&b| b == b'\n') {
                     Some(rel_nl) => {
@@ -1041,6 +1365,11 @@ impl MmapVectorIndex {
                 let (t_start, t_end) = trim_ascii_whitespace(raw_line);
                 if t_start == t_end {
                     continue;
+                }
+                if chunk_spans.len() >= vec_count {
+                    return Err(format!(
+                        "chunks.jsonl row count exceeds vectors.bin count ({vec_count})"
+                    ));
                 }
                 let trimmed = &raw_line[t_start..t_end];
                 if trimmed.len() < 2 || trimmed[0] != b'{' || trimmed[trimmed.len() - 1] != b'}' {
@@ -1092,6 +1421,11 @@ impl MmapVectorIndex {
         };
 
         let count = chunk_spans.len();
+        if count != vec_count {
+            return Err(format!(
+                "chunks.jsonl row count ({count}) != vectors.bin count ({vec_count})"
+            ));
+        }
         let mut index = Self {
             mmap,
             dim,
@@ -1155,6 +1489,10 @@ impl MmapVectorIndex {
 
     pub fn is_empty(&self) -> bool {
         self.count == 0
+    }
+
+    pub fn index_bytes(&self) -> u64 {
+        self.mmap.len() as u64
     }
 
     /// Builds a `SemanticStatusReport` from precomputed in-memory counts without disk I/O.
@@ -1436,7 +1774,12 @@ fn needs_update_for_scanned(
     index_dir: &Path,
 ) -> bool {
     if scanned.is_empty() {
+        let has_active_or_corrupt_pointer = match resolve_active_index_location(index_dir) {
+            Ok(ActiveIndexLocation::Generation { .. }) | Err(_) => true,
+            Ok(ActiveIndexLocation::Empty) | Ok(ActiveIndexLocation::LegacyFlat(_)) => false,
+        };
         return prev.is_some()
+            || has_active_or_corrupt_pointer
             || index_dir.join("vectors.bin").exists()
             || index_dir.join("manifest.json").exists();
     }
@@ -1459,10 +1802,10 @@ fn needs_update_for_scanned(
 ///
 /// - Within `DIR_CACHE_TTL`, if all tracked non-pruned directory modification timestamps are
 ///   unchanged, returns `Ok(None)` with zero recursive directory walks.
-/// - Otherwise performs at most one pruned directory walk (`collect_semindex_md_meta_with_dirs`),
+/// - Otherwise serializes writers for `index_dir` via a per-root `Mutex`, re-checks freshness,
+///   performs at most one pruned directory walk (`collect_semindex_md_meta_with_dirs`),
 ///   reuses the scanned file list and loaded manifest, invokes `before_write` ONLY when an on-disk
-///   update is actually required (so callers can drop cached `MmapVectorIndex` handles before atomic
-///   replacement on Windows), and updates the index in place.
+///   update is actually required, and publishes a new immutable generation via atomic `current.json` swap.
 pub fn sync_local_semantic_index_if_stale<F>(
     root_dir: &Path,
     index_dir: &Path,
@@ -1491,6 +1834,21 @@ where
         }
     }
 
+    let writer_lock = index_writer_lock(index_dir);
+    let _writer_guard = writer_lock.lock().unwrap_or_else(|e| e.into_inner());
+
+    // Re-check freshness under the writer lock in case another writer just completed a sync.
+    let rechecked_snapshot = semantic_freshness_cache().read().ok().and_then(|guard| {
+        guard
+            .get(&cache_key)
+            .map(|entry| (entry.last_scan, entry.dir_mtimes.clone()))
+    });
+    if let Some((last_scan, ref dir_mtimes)) = rechecked_snapshot {
+        if is_dir_cache_fresh(last_scan, dir_mtimes) {
+            return Ok(None);
+        }
+    }
+
     let mut scanned = Vec::new();
     let mut dir_mtimes = Vec::new();
     collect_semindex_md_meta_with_dirs(&resolved_root, &mut scanned, &mut dir_mtimes);
@@ -1511,7 +1869,6 @@ where
         return Ok(None);
     }
 
-    // Evict any caller-cached mmap handles before rewriting or clearing index files on Windows.
     before_write();
 
     let stats = update_local_semantic_index_from_scanned(scanned, prev_manifest, index_dir, false)?;
@@ -1660,7 +2017,11 @@ fn try_load_incremental_manifest(
     index_dir: &Path,
     expected_dim: usize,
 ) -> Option<ManifestIncremental> {
-    let manifest_raw = std::fs::read(index_dir.join("manifest.json")).ok()?;
+    let active_dir = match resolve_active_index_location(index_dir).ok()? {
+        ActiveIndexLocation::Generation { dir, .. } | ActiveIndexLocation::LegacyFlat(dir) => dir,
+        ActiveIndexLocation::Empty => return None,
+    };
+    let manifest_raw = std::fs::read(active_dir.join("manifest.json")).ok()?;
     let manifest: ManifestIncremental = serde_json::from_slice(&manifest_raw).ok()?;
     if manifest.version != 1 || manifest.embedder != "local-hash" || manifest.dim != expected_dim {
         return None;
@@ -1672,8 +2033,8 @@ fn try_load_incremental_manifest(
     {
         return None;
     }
-    let vec_path = index_dir.join("vectors.bin");
-    let meta_path = index_dir.join("chunks.jsonl");
+    let vec_path = active_dir.join("vectors.bin");
+    let meta_path = active_dir.join("chunks.jsonl");
     let (dim, vec_count, _) = read_vectors_header(&vec_path).ok()?;
     if dim != expected_dim || vec_count != manifest.vecs {
         return None;
@@ -1692,10 +2053,13 @@ fn try_load_incremental_manifest(
     Some(manifest)
 }
 
-fn clear_index_files(index_dir: &Path) {
-    for name in ["vectors.bin", "chunks.jsonl", "manifest.json"] {
-        let _ = std::fs::remove_file(index_dir.join(name));
+fn clear_index_files(index_dir: &Path) -> Result<(), String> {
+    if index_dir.exists() {
+        publish_current_pointer(index_dir, None)?;
+        remove_legacy_flat_files_best_effort(index_dir);
+        prune_generations_keeping(index_dir, None);
     }
+    Ok(())
 }
 
 /// Incrementally updates (or rebuilds when `rebuild == true`) the local semantic index for all `.md`
@@ -1707,6 +2071,8 @@ pub fn update_local_semantic_index(
     rebuild: bool,
 ) -> Result<SemanticUpdateStats, String> {
     const DIM: usize = 64;
+    let writer_lock = index_writer_lock(index_dir);
+    let _writer_guard = writer_lock.lock().unwrap_or_else(|e| e.into_inner());
 
     let mut scanned = Vec::new();
     collect_semindex_md_meta(scrap_dir, &mut scanned);
@@ -1802,7 +2168,7 @@ fn update_local_semantic_index_from_scanned(
         }
 
         if scanned.is_empty() {
-            clear_index_files(index_dir);
+            clear_index_files(index_dir)?;
             return Ok(SemanticUpdateStats {
                 files: 0,
                 files_changed: 0,
@@ -1957,7 +2323,7 @@ fn update_local_semantic_index_from_scanned(
     }
 
     if total_chunks == 0 {
-        clear_index_files(index_dir);
+        clear_index_files(index_dir)?;
     } else {
         MmapVectorIndex::write_atomic_raw_and_embedded(
             index_dir,
@@ -2008,10 +2374,14 @@ fn read_vectors_header(vec_path: &Path) -> Result<(usize, usize, u64), String> {
 }
 
 fn try_manifest_status(index_dir: &Path, enabled: bool) -> Option<SemanticStatusReport> {
-    let (vec_path, meta_path) = MmapVectorIndex::index_paths(index_dir);
+    let active_dir = match resolve_active_index_location(index_dir).ok()? {
+        ActiveIndexLocation::Generation { dir, .. } | ActiveIndexLocation::LegacyFlat(dir) => dir,
+        ActiveIndexLocation::Empty => return None,
+    };
+    let (vec_path, meta_path) = MmapVectorIndex::index_paths(&active_dir);
     let (dim, vec_count, index_bytes) = read_vectors_header(&vec_path).ok()?;
     let meta_len = std::fs::metadata(&meta_path).ok()?.len();
-    let manifest_raw = std::fs::read(index_dir.join("manifest.json")).ok()?;
+    let manifest_raw = std::fs::read(active_dir.join("manifest.json")).ok()?;
     let manifest: ManifestSummary = serde_json::from_slice(&manifest_raw).ok()?;
     if manifest.vecs != vec_count {
         return None;
@@ -2040,21 +2410,35 @@ fn try_manifest_status(index_dir: &Path, enabled: bool) -> Option<SemanticStatus
 }
 
 pub fn semantic_status(index_dir: &Path, enabled: bool) -> SemanticStatusReport {
-    if let Some(report) = try_manifest_status(index_dir, enabled) {
-        return report;
-    }
-    let (vec_path, _) = MmapVectorIndex::index_paths(index_dir);
-    let index_bytes = std::fs::metadata(&vec_path).map(|m| m.len()).unwrap_or(0);
-    match MmapVectorIndex::open_mmap(index_dir) {
-        Ok(idx) => idx.status_report(enabled, index_bytes),
-        Err(_) => SemanticStatusReport {
+    if let Ok(ActiveIndexLocation::Empty) = resolve_active_index_location(index_dir) {
+        return SemanticStatusReport {
             enabled,
             state: if enabled { "empty" } else { "disabled" }.to_string(),
             files_indexed: 0,
             chunks_indexed: 0,
-            index_bytes,
+            index_bytes: 0,
             simd_backend: simd_backend_name(),
-        },
+        };
+    }
+    if let Some(report) = try_manifest_status(index_dir, enabled) {
+        return report;
+    }
+    match MmapVectorIndex::open_mmap(index_dir) {
+        Ok(idx) => idx.status_report(enabled, idx.index_bytes()),
+        Err(_) => {
+            let index_bytes = resolve_active_index_info(index_dir)
+                .and_then(|info| std::fs::metadata(&info.vectors_path).ok())
+                .map(|m| m.len())
+                .unwrap_or(0);
+            SemanticStatusReport {
+                enabled,
+                state: if enabled { "empty" } else { "disabled" }.to_string(),
+                files_indexed: 0,
+                chunks_indexed: 0,
+                index_bytes,
+                simd_backend: simd_backend_name(),
+            }
+        }
     }
 }
 
@@ -2204,31 +2588,34 @@ mod tests {
         let vectors = vec![1.0, 0.0, 0.0, 1.0];
         MmapVectorIndex::write_atomic(&dir, 2, &chunks, &vectors).unwrap();
 
-        // Fast path: manifest.json matches vectors.bin + chunks.jsonl.
+        // Fast path: manifest.json matches vectors.bin + chunks.jsonl in active generation.
+        let active = resolve_active_index_info(&dir).expect("active generation");
+        assert!(active.generation.is_some());
         let fast = semantic_status(&dir, true);
         assert_eq!(fast.state, "ready");
         assert_eq!(fast.files_indexed, 2);
         assert_eq!(fast.chunks_indexed, 2);
         assert_eq!(fast.index_bytes, (HEADER_LEN + vectors.len() * 4) as u64);
 
-        // Inconsistent manifest (wrong vecs count): falls back to open_mmap and still returns exact counts.
+        // Inconsistent manifest (wrong vecs count) in active generation: rejected by open_mmap.
         std::fs::write(
-            dir.join("manifest.json"),
+            &active.manifest_path,
             r#"{"version":1,"dim":2,"vecs":999,"files":{}}"#,
         )
         .unwrap();
-        let fallback = semantic_status(&dir, true);
-        assert_eq!(fallback.state, "ready");
-        assert_eq!(fallback.files_indexed, 2);
-        assert_eq!(fallback.chunks_indexed, 2);
+        let bad_manifest = semantic_status(&dir, true);
+        assert_eq!(bad_manifest.state, "empty");
 
-        // Missing manifest: falls back to open_mmap cleanly.
-        std::fs::remove_file(dir.join("manifest.json")).unwrap();
-        let no_manifest = semantic_status(&dir, true);
+        // Legacy flat layout without manifest.json: falls back to open_mmap cleanly.
+        let legacy_dir = temp_dir("status-legacy-no-manifest");
+        std::fs::copy(&active.vectors_path, legacy_dir.join("vectors.bin")).unwrap();
+        std::fs::copy(&active.chunks_path, legacy_dir.join("chunks.jsonl")).unwrap();
+        let no_manifest = semantic_status(&legacy_dir, true);
         assert_eq!(no_manifest.state, "ready");
         assert_eq!(no_manifest.files_indexed, 2);
         assert_eq!(no_manifest.chunks_indexed, 2);
 
+        let _ = std::fs::remove_dir_all(legacy_dir);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2313,9 +2700,11 @@ mod tests {
         assert_eq!(cold.embedded, 4);
         assert!(cold.rebuilt);
 
-        // Verify manifest records size and mod_ns for each file.
+        // Verify manifest records size and mod_ns for each file inside active generation.
+        let active_cold = resolve_active_index_info(&idx_dir).expect("active generation");
+        assert!(active_cold.generation.is_some());
         let manifest_val: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(idx_dir.join("manifest.json")).unwrap()).unwrap();
+            serde_json::from_slice(&std::fs::read(&active_cold.manifest_path).unwrap()).unwrap();
         let files_obj = manifest_val["files"].as_object().unwrap();
         assert_eq!(files_obj.len(), 2);
         for entry in files_obj.values() {
@@ -2324,12 +2713,13 @@ mod tests {
             assert_eq!(entry["chunks"].as_u64().unwrap(), 2);
         }
 
-        // 1. No-op update skips disk rewrite completely.
-        let vec_mtime_before = std::fs::metadata(idx_dir.join("vectors.bin"))
+        // 1. No-op update skips disk rewrite completely (same generation, same files).
+        let vec_mtime_before = std::fs::metadata(&active_cold.vectors_path)
             .unwrap()
             .modified()
             .unwrap();
-        let manifest_raw_before = std::fs::read(idx_dir.join("manifest.json")).unwrap();
+        let manifest_raw_before = std::fs::read(&active_cold.manifest_path).unwrap();
+        let pointer_raw_before = std::fs::read(idx_dir.join(CURRENT_POINTER_FILE)).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));
 
         let noop = update_local_semantic_index(&scrap_dir, &idx_dir, false).unwrap();
@@ -2340,15 +2730,23 @@ mod tests {
         assert_eq!(noop.embedded, 0);
         assert!(!noop.rebuilt);
         assert_eq!(
-            std::fs::metadata(idx_dir.join("vectors.bin"))
+            resolve_active_index_info(&idx_dir).unwrap().generation,
+            active_cold.generation
+        );
+        assert_eq!(
+            std::fs::metadata(&active_cold.vectors_path)
                 .unwrap()
                 .modified()
                 .unwrap(),
             vec_mtime_before
         );
         assert_eq!(
-            std::fs::read(idx_dir.join("manifest.json")).unwrap(),
+            std::fs::read(&active_cold.manifest_path).unwrap(),
             manifest_raw_before
+        );
+        assert_eq!(
+            std::fs::read(idx_dir.join(CURRENT_POINTER_FILE)).unwrap(),
+            pointer_raw_before
         );
 
         // 2. Single-file edit updates only that file.
@@ -2404,6 +2802,7 @@ mod tests {
         assert!(forced.rebuilt);
 
         // 5. Manifest lacking (size, mod_ns) triggers automatic full rebuild fallback.
+        let active_forced = resolve_active_index_info(&idx_dir).expect("active generation");
         let legacy_manifest = serde_json::json!({
             "version": 1,
             "embedder": "local-hash",
@@ -2416,7 +2815,7 @@ mod tests {
             "updated": "2026-11-21T00:00:00Z"
         });
         std::fs::write(
-            idx_dir.join("manifest.json"),
+            &active_forced.manifest_path,
             serde_json::to_vec(&legacy_manifest).unwrap(),
         )
         .unwrap();
@@ -2425,7 +2824,7 @@ mod tests {
         assert_eq!(fallback.files_changed, 1);
         assert_eq!(fallback.embedded, 2);
 
-        // 6. Empty-corpus transition removes stale index files cleanly.
+        // 6. Empty-corpus transition clears current.json atomically and prunes generation dirs.
         std::fs::remove_file(&file_a).unwrap();
         let empty = update_local_semantic_index(&scrap_dir, &idx_dir, false).unwrap();
         assert_eq!(empty.files, 0);
@@ -2433,6 +2832,7 @@ mod tests {
         assert_eq!(empty.files_removed, 1);
         assert_eq!(empty.chunks, 0);
         assert_eq!(empty.embedded, 0);
+        assert!(resolve_active_index_info(&idx_dir).is_none());
         assert!(!idx_dir.join("vectors.bin").exists());
         assert!(!idx_dir.join("chunks.jsonl").exists());
         assert!(!idx_dir.join("manifest.json").exists());
@@ -2855,10 +3255,12 @@ mod tests {
         assert_eq!(stats.files, 1);
         assert_eq!(stats.chunks, 2);
 
-        let rebuilt_vec = std::fs::read(&vec_path).unwrap();
+        let active_rebuilt = resolve_active_index_info(&index_dir).expect("active rebuilt gen");
+        assert!(active_rebuilt.generation.is_some());
+        let rebuilt_vec = std::fs::read(&active_rebuilt.vectors_path).unwrap();
         assert_eq!(&rebuilt_vec[..4], MAGIC_MDSV);
-        assert!(index_dir.join("chunks.jsonl").exists());
-        assert!(index_dir.join("manifest.json").exists());
+        assert!(active_rebuilt.chunks_path.exists());
+        assert!(active_rebuilt.manifest_path.exists());
 
         let idx = MmapVectorIndex::open_mmap(&index_dir).expect("open rebuilt MDSV index");
         assert_eq!(idx.len(), 2);
@@ -3251,14 +3653,16 @@ mod tests {
         assert!(clean_stats.rebuilt);
         assert_eq!(clean_stats.chunks, inc_stats.chunks);
 
+        let inc_active = resolve_active_index_info(&inc_idx).expect("inc active");
+        let clean_active = resolve_active_index_info(&clean_idx).expect("clean active");
         assert_eq!(
-            std::fs::read(inc_idx.join("vectors.bin")).unwrap(),
-            std::fs::read(clean_idx.join("vectors.bin")).unwrap(),
+            std::fs::read(&inc_active.vectors_path).unwrap(),
+            std::fs::read(&clean_active.vectors_path).unwrap(),
             "vectors.bin from raw-retention incremental update must match clean rebuild byte-for-byte"
         );
         assert_eq!(
-            std::fs::read(inc_idx.join("chunks.jsonl")).unwrap(),
-            std::fs::read(clean_idx.join("chunks.jsonl")).unwrap(),
+            std::fs::read(&inc_active.chunks_path).unwrap(),
+            std::fs::read(&clean_active.chunks_path).unwrap(),
             "chunks.jsonl from raw-retention incremental update must match clean rebuild byte-for-byte"
         );
 
@@ -3283,20 +3687,21 @@ mod tests {
         // 3. Repeated multi-file parallel rebuilds produce deterministic chunk order and vectors.
         let parallel_idx_2 = dir.join("semindex-parallel-2");
         update_local_semantic_index(&scrap_dir, &parallel_idx_2, true).unwrap();
+        let parallel_active = resolve_active_index_info(&parallel_idx_2).expect("parallel active");
         assert_eq!(
-            std::fs::read(clean_idx.join("vectors.bin")).unwrap(),
-            std::fs::read(parallel_idx_2.join("vectors.bin")).unwrap()
+            std::fs::read(&clean_active.vectors_path).unwrap(),
+            std::fs::read(&parallel_active.vectors_path).unwrap()
         );
         assert_eq!(
-            std::fs::read(clean_idx.join("chunks.jsonl")).unwrap(),
-            std::fs::read(parallel_idx_2.join("chunks.jsonl")).unwrap()
+            std::fs::read(&clean_active.chunks_path).unwrap(),
+            std::fs::read(&parallel_active.chunks_path).unwrap()
         );
 
         // 4. Corrupted chunks.jsonl (same byte length so manifest metas_bytes still matches)
         // triggers automatic fallback to full rebuild.
-        let orig_jsonl = std::fs::read(inc_idx.join("chunks.jsonl")).unwrap();
+        let orig_jsonl = std::fs::read(&inc_active.chunks_path).unwrap();
         let corrupt_jsonl = vec![b'X'; orig_jsonl.len()];
-        std::fs::write(inc_idx.join("chunks.jsonl"), &corrupt_jsonl).unwrap();
+        std::fs::write(&inc_active.chunks_path, &corrupt_jsonl).unwrap();
         // Edit one file so incremental path attempts to retain the unchanged files.
         std::fs::write(&note_edit_b, "Beta after corruption recovery\n").unwrap();
         let recovered = update_local_semantic_index(&scrap_dir, &inc_idx, false).unwrap();
@@ -3317,18 +3722,20 @@ mod tests {
 
         // 5. Row count mismatch between chunks.jsonl and vectors.bin (with metas_bytes removed
         // from manifest) also falls back to full rebuild.
+        let recovered_active = resolve_active_index_info(&inc_idx).expect("recovered active");
         let mut manifest_val: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(inc_idx.join("manifest.json")).unwrap()).unwrap();
+            serde_json::from_slice(&std::fs::read(&recovered_active.manifest_path).unwrap())
+                .unwrap();
         manifest_val.as_object_mut().unwrap().remove("metas_bytes");
         std::fs::write(
-            inc_idx.join("manifest.json"),
+            &recovered_active.manifest_path,
             serde_json::to_vec(&manifest_val).unwrap(),
         )
         .unwrap();
         // Truncate chunks.jsonl to 1 line while vectors.bin still has 7 vectors.
-        let valid_jsonl = std::fs::read_to_string(inc_idx.join("chunks.jsonl")).unwrap();
+        let valid_jsonl = std::fs::read_to_string(&recovered_active.chunks_path).unwrap();
         let first_line = valid_jsonl.lines().next().unwrap();
-        std::fs::write(inc_idx.join("chunks.jsonl"), format!("{first_line}\n")).unwrap();
+        std::fs::write(&recovered_active.chunks_path, format!("{first_line}\n")).unwrap();
         std::fs::write(&note_edit_b, "Beta after row-count mismatch recovery\n").unwrap();
 
         let mismatch_recovered = update_local_semantic_index(&scrap_dir, &inc_idx, false).unwrap();
@@ -3442,12 +3849,13 @@ mod tests {
             .collect();
         MmapVectorIndex::write_atomic(&dir, 4, &placeholder, &vectors).unwrap();
 
+        let active = resolve_active_index_info(&dir).expect("active generation");
         let go_v1_jsonl = concat!(
             "{\"rel\":\"2026-09-17.md\",\"text\":\"missing path and line\",\"v\":0}\n",
             "{\"rel\":\"2026-09-17.md\",\"line\":12,\"text\":\"second chunk same rel\",\"v\":1}\n",
             "{\"rel\":\"2026-09-15.md\",\"line\":4,\"text\":\"other file\",\"v\":2}\n",
         );
-        std::fs::write(dir.join("chunks.jsonl"), go_v1_jsonl).unwrap();
+        std::fs::write(&active.chunks_path, go_v1_jsonl).unwrap();
 
         let idx = MmapVectorIndex::open_mmap(&dir).unwrap();
         assert_eq!(idx.len(), 3);
@@ -3565,13 +3973,14 @@ mod tests {
         let vectors = vec![1.0, 0.0, 0.0, 0.0];
         MmapVectorIndex::write_atomic(&dir, 4, &chunks, &vectors).unwrap();
 
+        let active = resolve_active_index_info(&dir).expect("active generation");
         for bad in [
             "not-a-json-object\n",
             "{\"rel\":\"a.md\",\"path\":\"/notes/a.md\"\n",
             "{corrupt_fallback}\n",
             "[\"array\",\"not\",\"object\"]\n",
         ] {
-            std::fs::write(dir.join("chunks.jsonl"), bad).unwrap();
+            std::fs::write(&active.chunks_path, bad).unwrap();
             let err = MmapVectorIndex::open_mmap(&dir)
                 .err()
                 .expect("corrupt chunks.jsonl must fail open_mmap");
@@ -3634,6 +4043,267 @@ mod tests {
         println!(
             "bench_open_mmap_and_search_50k_64d: open_mmap_median={open_median_ms:.3}ms search_top20_median={search_median_ms:.3}ms"
         );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn open_mmap_validates_alignment_row_parity_trailing_lines_and_manifest_counts() {
+        let dir = temp_dir("open-mmap-strict");
+        let chunks = vec![
+            SemanticChunkMeta {
+                file_path: "/notes/a.md".to_string(),
+                file_name: "a.md".to_string(),
+                line: 1,
+                text: "alpha".to_string(),
+            },
+            SemanticChunkMeta {
+                file_path: "/notes/b.md".to_string(),
+                file_name: "b.md".to_string(),
+                line: 2,
+                text: "beta".to_string(),
+            },
+        ];
+        let vectors = vec![1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        MmapVectorIndex::write_atomic(&dir, 4, &chunks, &vectors).unwrap();
+        let active = resolve_active_index_info(&dir).expect("active generation");
+        let orig_vec = std::fs::read(&active.vectors_path).unwrap();
+        let orig_chunks = std::fs::read(&active.chunks_path).unwrap();
+        let orig_manifest = std::fs::read(&active.manifest_path).unwrap();
+
+        // 1. Unaligned MDSV payload bytes -> error.
+        let mut unaligned = orig_vec.clone();
+        unaligned.push(0xAA);
+        std::fs::write(&active.vectors_path, &unaligned).unwrap();
+        let err = MmapVectorIndex::open_mmap(&dir)
+            .err()
+            .expect("unaligned payload must fail");
+        assert!(err.contains("unaligned"), "unexpected err: {err}");
+        std::fs::write(&active.vectors_path, &orig_vec).unwrap();
+
+        // 2. Fewer chunks.jsonl rows than vec_count -> error.
+        let first_line = std::str::from_utf8(&orig_chunks)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap();
+        std::fs::write(&active.chunks_path, format!("{first_line}\n")).unwrap();
+        let err = MmapVectorIndex::open_mmap(&dir)
+            .err()
+            .expect("fewer chunks rows must fail");
+        assert!(err.contains("row count"), "unexpected err: {err}");
+
+        // 3. Trailing non-blank line beyond vec_count -> error.
+        let mut with_extra = orig_chunks.clone();
+        with_extra.extend_from_slice(
+            b"{\"rel\":\"c.md\",\"path\":\"/notes/c.md\",\"line\":3,\"text\":\"extra\",\"v\":2}\n",
+        );
+        std::fs::write(&active.chunks_path, &with_extra).unwrap();
+        let err = MmapVectorIndex::open_mmap(&dir)
+            .err()
+            .expect("trailing non-blank line must fail");
+        assert!(err.contains("exceeds"), "unexpected err: {err}");
+        std::fs::write(&active.chunks_path, &orig_chunks).unwrap();
+
+        // 4. manifest.json vecs mismatch -> error.
+        std::fs::write(
+            &active.manifest_path,
+            r#"{"version":1,"dim":4,"vecs":1,"metas":2,"files":{}}"#,
+        )
+        .unwrap();
+        let err = MmapVectorIndex::open_mmap(&dir)
+            .err()
+            .expect("manifest vecs mismatch must fail");
+        assert!(err.contains("manifest.json vecs"), "unexpected err: {err}");
+
+        // 5. manifest.json metas mismatch -> error.
+        std::fs::write(
+            &active.manifest_path,
+            r#"{"version":1,"dim":4,"vecs":2,"metas":3,"files":{}}"#,
+        )
+        .unwrap();
+        let err = MmapVectorIndex::open_mmap(&dir)
+            .err()
+            .expect("manifest metas mismatch must fail");
+        assert!(err.contains("manifest.json metas"), "unexpected err: {err}");
+
+        // 6. Restore valid manifest -> opens cleanly.
+        std::fs::write(&active.manifest_path, &orig_manifest).unwrap();
+        let ok = MmapVectorIndex::open_mmap(&dir).expect("valid index must open");
+        assert_eq!(ok.len(), 2);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn legacy_flat_index_migrates_to_versioned_generation_and_prunes_orphans() {
+        let dir = temp_dir("legacy-migrate-prune");
+        let scrap_dir = dir.join("scraps");
+        let data_dir = dir.join("data");
+        let idx_dir = data_dir.join("semindex");
+        std::fs::create_dir_all(&scrap_dir).unwrap();
+        std::fs::create_dir_all(&idx_dir).unwrap();
+
+        let note_a = scrap_dir.join("a.md");
+        std::fs::write(&note_a, "Legacy flat alpha note\n").unwrap();
+
+        // Build a valid index in a temp staging dir, then copy its files directly into idx_dir
+        // without current.json to simulate a pre-upgrade legacy flat semindex directory.
+        let staging = dir.join("staging");
+        update_local_semantic_index(&scrap_dir, &staging, true).unwrap();
+        let staged = resolve_active_index_info(&staging).unwrap();
+        std::fs::copy(&staged.vectors_path, idx_dir.join("vectors.bin")).unwrap();
+        std::fs::copy(&staged.chunks_path, idx_dir.join("chunks.jsonl")).unwrap();
+        std::fs::copy(&staged.manifest_path, idx_dir.join("manifest.json")).unwrap();
+        assert!(!idx_dir.join(CURRENT_POINTER_FILE).exists());
+
+        // Legacy flat index opens and reports ready status without errors.
+        let flat_info = resolve_active_index_info(&idx_dir).unwrap();
+        assert!(flat_info.generation.is_none());
+        let flat_idx = MmapVectorIndex::open_mmap(&idx_dir).expect("open legacy flat");
+        assert_eq!(flat_idx.len(), 1);
+        assert_eq!(semantic_status(&idx_dir, true).state, "ready");
+        drop(flat_idx);
+
+        // Simulate an interrupted write leaving an orphaned gen-* directory.
+        let orphan_crash = idx_dir.join("gen-00000000000000000000000000000001-999-1");
+        std::fs::create_dir_all(&orphan_crash).unwrap();
+        std::fs::write(orphan_crash.join("vectors.bin"), b"partial").unwrap();
+
+        // First incremental update migrates to current.json + gen-<id> and prunes orphan + flat files.
+        let note_b = scrap_dir.join("b.md");
+        std::fs::write(&note_b, "Migrated beta note\n").unwrap();
+        let stats = update_local_semantic_index(&scrap_dir, &idx_dir, false).unwrap();
+        assert!(!stats.rebuilt);
+        assert_eq!(stats.files, 2);
+        assert!(idx_dir.join(CURRENT_POINTER_FILE).exists());
+        assert!(!orphan_crash.exists(), "orphaned gen dir must be pruned");
+        assert!(!idx_dir.join("vectors.bin").exists());
+        assert!(!idx_dir.join("chunks.jsonl").exists());
+        assert!(!idx_dir.join("manifest.json").exists());
+
+        let migrated_info = resolve_active_index_info(&idx_dir).unwrap();
+        assert!(migrated_info.generation.is_some());
+
+        // Startup sweep removes orphaned gen-* dirs under both default and workspace roots.
+        let default_orphan = idx_dir.join("gen-orphan-default");
+        let ws_root_dir = idx_dir.join("roots").join("deadbeef");
+        let ws_orphan = ws_root_dir.join("gen-orphan-ws");
+        std::fs::create_dir_all(&default_orphan).unwrap();
+        std::fs::create_dir_all(&ws_orphan).unwrap();
+
+        prune_all_semantic_index_generations(&data_dir);
+        assert!(!default_orphan.exists());
+        assert!(!ws_orphan.exists());
+        assert!(migrated_info.dir.exists(), "active generation must remain");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn concurrent_readers_and_writers_have_zero_errors_and_zero_torn_reads() {
+        use std::sync::atomic::AtomicBool;
+
+        let dir = temp_dir("concurrent-rw");
+        let scrap_dir = dir.join("scraps");
+        let idx_dir = dir.join("semindex");
+        std::fs::create_dir_all(&scrap_dir).unwrap();
+
+        let note_a = scrap_dir.join("a.md");
+        let note_b = scrap_dir.join("b.md");
+        std::fs::write(&note_a, "ver0 alpha quantum lattice\n").unwrap();
+        std::fs::write(&note_b, "ver0 beta neural compass\n").unwrap();
+        update_local_semantic_index(&scrap_dir, &idx_dir, true).unwrap();
+
+        let done = Arc::new(AtomicBool::new(false));
+        let errors = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        std::thread::scope(|s| {
+            // 2 writer threads repeatedly mutating notes and updating the same index_dir.
+            for writer_id in 0..2usize {
+                let scrap_dir = scrap_dir.clone();
+                let idx_dir = idx_dir.clone();
+                let errors = Arc::clone(&errors);
+                let note_path = if writer_id == 0 {
+                    note_a.clone()
+                } else {
+                    note_b.clone()
+                };
+                s.spawn(move || {
+                    for iter in 1..=15usize {
+                        let body = format!(
+                            "w{writer_id} iter{iter} quantum lattice line one\nw{writer_id} iter{iter} neural compass line two\n"
+                        );
+                        if let Err(e) = write_atomic_bytes(&note_path, body.as_bytes()) {
+                            errors.lock().unwrap().push(format!("write note: {e}"));
+                            break;
+                        }
+                        if let Err(e) =
+                            update_local_semantic_index(&scrap_dir, &idx_dir, iter % 5 == 0)
+                        {
+                            errors.lock().unwrap().push(format!("update index: {e}"));
+                            break;
+                        }
+                    }
+                });
+            }
+
+            // 3 reader threads continuously opening mmap, searching, and holding handles across swaps.
+            for _ in 0..3usize {
+                let idx_dir = idx_dir.clone();
+                let done = Arc::clone(&done);
+                let errors = Arc::clone(&errors);
+                s.spawn(move || {
+                    let q = embed_local_hash("quantum lattice", 64);
+                    while !done.load(AtomicOrdering::Relaxed) {
+                        match MmapVectorIndex::open_mmap(&idx_dir) {
+                            Ok(idx) => {
+                                let hits = idx.search(&q, 4);
+                                if hits.is_empty() {
+                                    errors
+                                        .lock()
+                                        .unwrap()
+                                        .push("empty hits from non-empty index".to_string());
+                                    break;
+                                }
+                                // Keep mmap handle briefly to overlap with writer swaps.
+                                std::thread::yield_now();
+                            }
+                            Err(e) => {
+                                errors
+                                    .lock()
+                                    .unwrap()
+                                    .push(format!("open_mmap failed: {e}"));
+                                break;
+                            }
+                        }
+                    }
+                });
+            }
+
+            // Let writers finish, then signal readers to stop.
+            std::thread::sleep(Duration::from_millis(50));
+            done.store(true, AtomicOrdering::Relaxed);
+        });
+
+        let errs = errors.lock().unwrap();
+        assert!(
+            errs.is_empty(),
+            "concurrent readers/writers must produce zero errors: {errs:?}"
+        );
+
+        // Final prune cleans up any generation whose deletion was deferred while mapped.
+        prune_unreferenced_generations(&idx_dir);
+        let gen_dirs: Vec<_> = std::fs::read_dir(&idx_dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_some_and(|n| n.starts_with(GENERATION_DIR_PREFIX))
+            })
+            .collect();
+        assert_eq!(gen_dirs.len(), 1, "only active generation should remain");
 
         let _ = std::fs::remove_dir_all(dir);
     }
