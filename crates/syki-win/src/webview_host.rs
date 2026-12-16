@@ -786,12 +786,26 @@ struct PreloadReady {
 #[derive(Default)]
 struct PreloadState {
     generation: u64,
+    attach_in_progress: bool,
+    attach_visible: bool,
     attach_ready_generation: u64,
     pending: VecDeque<PreloadReady>,
 }
 
 struct PreloadCoordinator {
     state: Mutex<PreloadState>,
+}
+
+struct AttachGuard {
+    coord: Arc<PreloadCoordinator>,
+    generation: u64,
+    succeeded: bool,
+}
+
+impl Drop for AttachGuard {
+    fn drop(&mut self) {
+        self.coord.finish_attach(self.generation, self.succeeded);
+    }
 }
 
 impl PreloadCoordinator {
@@ -801,12 +815,49 @@ impl PreloadCoordinator {
         }
     }
 
-    fn begin_attach(&self) -> u64 {
+    fn try_begin_attach(&self, visible: bool) -> Option<u64> {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.attach_in_progress {
+            if visible {
+                st.attach_visible = true;
+            }
+            return None;
+        }
+        st.attach_in_progress = true;
+        st.attach_visible = visible;
         st.generation = st.generation.wrapping_add(1);
         st.attach_ready_generation = 0;
         st.pending.clear();
-        st.generation
+        Some(st.generation)
+    }
+
+    fn finish_attach(&self, generation: u64, succeeded: bool) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.attach_in_progress = false;
+        if !succeeded && st.generation == generation {
+            st.generation = st.generation.wrapping_add(1);
+            st.attach_ready_generation = 0;
+            st.pending.clear();
+        }
+    }
+
+    fn set_visible(&self, visible: bool) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.attach_visible = visible;
+    }
+
+    fn upgrade_visible(&self) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.attach_visible = true;
+    }
+
+    fn effective_visible(&self, generation: u64) -> bool {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.generation == generation {
+            st.attach_visible
+        } else {
+            false
+        }
     }
 
     fn invalidate(&self) -> u64 {
@@ -817,11 +868,12 @@ impl PreloadCoordinator {
         st.generation
     }
 
-    fn deliver(&self, generation: u64, script: String, visible: bool) -> bool {
+    fn deliver(&self, generation: u64, script: String) -> bool {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if st.generation != generation {
             return false;
         }
+        let visible = st.attach_visible;
         st.pending.push_back(PreloadReady {
             generation,
             script,
@@ -836,8 +888,10 @@ impl PreloadCoordinator {
             return None;
         }
         st.attach_ready_generation = generation;
-        while let Some(item) = st.pending.pop_front() {
+        let visible = st.attach_visible;
+        while let Some(mut item) = st.pending.pop_front() {
             if item.generation == generation {
+                item.visible = visible;
                 return Some(item);
             }
         }
@@ -848,11 +902,14 @@ impl PreloadCoordinator {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let active_gen = st.generation;
         let ready_gen = st.attach_ready_generation;
+        let visible = st.attach_visible;
         while let Some(front) = st.pending.front() {
             if front.generation != active_gen {
                 st.pending.pop_front();
             } else if ready_gen == active_gen {
-                return st.pending.pop_front();
+                let mut item = st.pending.pop_front()?;
+                item.visible = visible;
+                return Some(item);
             } else {
                 return None;
             }
@@ -1176,6 +1233,7 @@ fn hide_and_suspend_window(hwnd: HWND, state: Option<&WindowState>) {
     crate::ghost::stop_ghost_server_async();
     crate::decision::stop_decision_server_async();
     if let Some(state) = state {
+        state.preload.set_visible(false);
         state.canvas.borrow_mut().suspend();
         if let Some(ctrl) = state.controller.borrow().as_ref() {
             let _ = unsafe { ctrl.SetIsVisible(false) };
@@ -1239,14 +1297,21 @@ fn attach_webview_controller(
     visible: bool,
     preload_override: Option<String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let preload_gen = state.preload.begin_attach();
+    let Some(preload_gen) = state.preload.try_begin_attach(visible) else {
+        return Ok(());
+    };
+    let mut attach_guard = AttachGuard {
+        coord: Arc::clone(&state.preload),
+        generation: preload_gen,
+        succeeded: false,
+    };
     if preload_override.is_none() {
         let preload_dir = state.data_dir.clone();
         let preload_coord = Arc::clone(&state.preload);
         let hwnd_raw = hwnd.0 as isize;
         std::thread::spawn(move || {
             let script = build_preload_script(&preload_dir);
-            if preload_coord.deliver(preload_gen, script, visible) {
+            if preload_coord.deliver(preload_gen, script) {
                 unsafe {
                     let _ = PostMessageW(
                         Some(HWND(hwnd_raw as *mut _)),
@@ -1315,8 +1380,9 @@ fn attach_webview_controller(
                 B: 30,
             });
         }
+        let effective_visible = state.preload.effective_visible(preload_gen);
         controller.SetBounds(client_rect_of(hwnd))?;
-        controller.SetIsVisible(visible)?;
+        controller.SetIsVisible(effective_visible)?;
     }
     *state.controller.borrow_mut() = Some(controller.clone());
 
@@ -1648,13 +1714,14 @@ fn attach_webview_controller(
     state.frontend_ready.store(false, Ordering::Release);
 
     if let Some(preload_script) = preload_override {
+        let effective_visible = state.preload.effective_visible(preload_gen);
         apply_preload_and_navigate(
             hwnd,
             state,
             &webview,
             Some(&controller),
             &preload_script,
-            visible,
+            effective_visible,
         )?;
     } else if let Some(ready) = state.preload.mark_attach_ready(preload_gen) {
         apply_preload_and_navigate(
@@ -1666,6 +1733,7 @@ fn attach_webview_controller(
             ready.visible,
         )?;
     }
+    attach_guard.succeeded = true;
     Ok(())
 }
 
@@ -1839,6 +1907,7 @@ extern "system" fn host_wnd_proc(
                         let _ = attach_webview_controller(hwnd, env, state, true, None);
                     }
                 } else {
+                    state.preload.upgrade_visible();
                     if let Some(wv) = state.webview.borrow().as_ref() {
                         set_webview_memory_low(wv, false);
                         if let Ok(wv3) = windows::core::Interface::cast::<ICoreWebView2_3>(wv) {
@@ -3823,9 +3892,10 @@ mod tests {
         let coord = PreloadCoordinator::new();
 
         // 1. Normal async delivery: attach finishes before preload worker completes.
-        let g1 = coord.begin_attach();
+        let g1 = coord.try_begin_attach(true).expect("attach g1");
         assert!(coord.mark_attach_ready(g1).is_none());
-        assert!(coord.deliver(g1, "window.__sykiPreload = 1;".to_string(), true));
+        coord.finish_attach(g1, true);
+        assert!(coord.deliver(g1, "window.__sykiPreload = 1;".to_string()));
         let ready = coord
             .take_ready()
             .expect("active generation should be ready");
@@ -3836,8 +3906,8 @@ mod tests {
 
         // 2. Early worker completion during CreateCoreWebView2Controller:
         // WM_APP_PRELOAD_READY arriving before mark_attach_ready must NOT consume or drop it.
-        let g2 = coord.begin_attach();
-        assert!(coord.deliver(g2, "window.__sykiPreload = 2;".to_string(), false));
+        let g2 = coord.try_begin_attach(false).expect("attach g2");
+        assert!(coord.deliver(g2, "window.__sykiPreload = 2;".to_string()));
         assert!(
             coord.take_ready().is_none(),
             "take_ready must wait until COM handlers are registered"
@@ -3845,39 +3915,102 @@ mod tests {
         let ready2 = coord
             .mark_attach_ready(g2)
             .expect("mark_attach_ready should return already-delivered preload");
+        coord.finish_attach(g2, true);
         assert_eq!(ready2.generation, g2);
         assert_eq!(ready2.script, "window.__sykiPreload = 2;");
         assert!(!ready2.visible);
 
         // 3. Stale generation discarded after detach (TIMER_DETACH_COMMIT) or WM_DESTROY.
-        let g3 = coord.begin_attach();
+        let g3 = coord.try_begin_attach(true).expect("attach g3");
         assert!(coord.mark_attach_ready(g3).is_none());
+        coord.finish_attach(g3, true);
         let _invalidated = coord.invalidate();
         assert!(
-            !coord.deliver(g3, "stale".to_string(), true),
+            !coord.deliver(g3, "stale".to_string()),
             "late worker completion after detach/destroy must be rejected"
         );
         assert!(coord.take_ready().is_none());
 
         // 4. Queued preload cleared when detach/destroy invalidates before WM_APP_PRELOAD_READY runs.
-        let g4 = coord.begin_attach();
-        assert!(coord.deliver(g4, "queued-before-detach".to_string(), true));
+        let g4 = coord.try_begin_attach(true).expect("attach g4");
+        assert!(coord.deliver(g4, "queued-before-detach".to_string()));
         coord.invalidate();
+        coord.finish_attach(g4, true);
         assert!(
             coord.take_ready().is_none(),
             "queued preload from invalidated generation must be discarded"
         );
 
-        // 5. Superseding attach invalidates prior generation.
-        let g5 = coord.begin_attach();
-        let g6 = coord.begin_attach();
+        // 5. Failed attach releases attach_in_progress and invalidates pending preload.
+        let g5 = coord.try_begin_attach(true).expect("attach g5");
+        assert!(coord.deliver(g5, "failed-attach".to_string()));
+        coord.finish_attach(g5, false);
+        assert!(coord.take_ready().is_none());
+        let g6 = coord
+            .try_begin_attach(true)
+            .expect("attach g6 after failure");
         assert_ne!(g5, g6);
-        assert!(!coord.deliver(g5, "superseded".to_string(), true));
-        assert!(coord.deliver(g6, "current".to_string(), true));
+        assert!(!coord.deliver(g5, "late-from-failed".to_string()));
+        assert!(coord.deliver(g6, "current".to_string()));
         let ready6 = coord
             .mark_attach_ready(g6)
             .expect("latest generation ready");
+        coord.finish_attach(g6, true);
         assert_eq!(ready6.script, "current");
+    }
+
+    #[test]
+    fn reentrant_ensure_attached_during_activate_must_not_strand_nav_ready() {
+        let coord = PreloadCoordinator::new();
+        let nav_ready = AtomicBool::new(false);
+
+        // Outer WM_APP_ACTIVATE begins attach (visible = true) and spawns preload worker.
+        let g_outer = coord
+            .try_begin_attach(true)
+            .expect("outer attach should start");
+        assert!(coord.deliver(g_outer, "window.__sykiPreload = 'outer';".to_string()));
+
+        // While outer CreateCoreWebView2Controller pumps Win32 messages, `syki-cli ui state`
+        // triggers WM_APP_ENSURE_ATTACHED (visible = false) while state.webview is still None.
+        assert!(
+            coord.try_begin_attach(false).is_none(),
+            "re-entrant WM_APP_ENSURE_ATTACHED must be ignored while attach is in progress"
+        );
+
+        // Outer CreateCoreWebView2Controller finishes: resets nav_ready = false, then applies
+        // preload and navigates with visible = true preserved.
+        nav_ready.store(false, Ordering::Release);
+        let ready = coord
+            .mark_attach_ready(g_outer)
+            .expect("outer preload must still be valid");
+        coord.finish_attach(g_outer, true);
+        assert!(ready.visible);
+        nav_ready.store(true, Ordering::Release);
+
+        assert!(
+            nav_ready.load(Ordering::Acquire),
+            "nav_ready must be true after outer attach completes (reproduces native_load_bench reattachWakeMs = null)"
+        );
+
+        // Reverse order: hidden WM_APP_ENSURE_ATTACHED starts attach, then WM_APP_ACTIVATE
+        // arrives re-entrantly and upgrades visibility to true without starting a second attach.
+        let g_hidden = coord
+            .try_begin_attach(false)
+            .expect("hidden attach should start");
+        assert!(coord.deliver(g_hidden, "window.__sykiPreload = 'upgraded';".to_string()));
+        assert!(
+            coord.try_begin_attach(true).is_none(),
+            "re-entrant WM_APP_ACTIVATE must not start a duplicate attach"
+        );
+        assert!(coord.effective_visible(g_hidden));
+        let upgraded = coord
+            .mark_attach_ready(g_hidden)
+            .expect("upgraded preload should be ready");
+        coord.finish_attach(g_hidden, true);
+        assert!(
+            upgraded.visible,
+            "re-entrant WM_APP_ACTIVATE must upgrade visibility to true"
+        );
     }
 
     #[test]
@@ -3991,17 +4124,18 @@ mod tests {
         let coord = Arc::new(PreloadCoordinator::new());
         let (done_tx, done_rx) = mpsc::channel::<()>();
         let wake_after_t0 = std::time::Instant::now();
-        let gen = coord.begin_attach();
+        let gen = coord.try_begin_attach(true).expect("bench attach");
         {
             let preload_dir = dir.clone();
             let preload_coord = Arc::clone(&coord);
             std::thread::spawn(move || {
                 let script = build_preload_script(&preload_dir);
-                let _ = preload_coord.deliver(gen, script, true);
+                let _ = preload_coord.deliver(gen, script);
                 let _ = done_tx.send(());
             });
         }
         let early = coord.mark_attach_ready(gen);
+        coord.finish_attach(gen, true);
         let wake_after_ms = wake_after_t0.elapsed().as_secs_f64() * 1000.0;
         write_perf_trace_event("wake_after_async_preload", wake_after_ms);
 
