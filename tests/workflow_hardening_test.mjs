@@ -4,12 +4,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  checkWorkflowArtifactRerunSafe,
   checkWorkflowCargoLocked,
   checkWorkflowNoInputInjection,
   checkWorkflowPwshNativeErrorHandling,
   checkWorkflowShaPinnedActions,
   checkWorkflowTopLevelReadOnly,
   findInputInterpolationsInRun,
+  findRerunUnsafeArtifactUploads,
   findUnguardedPwshNativeCommands,
   findUnlockedCargoCommands,
   findUnpinnedUses,
@@ -32,6 +34,10 @@ const REPO_ROOT = path.resolve(HERE, '..');
     'runWorkflowHardeningChecks must include ci.workflows_pwsh_native_error_handling'
   );
   assert.ok('ci.workflows_cargo_locked' in results, 'expected ci.workflows_cargo_locked check');
+  assert.ok(
+    'ci.workflows_artifact_rerun_safe' in results,
+    'expected ci.workflows_artifact_rerun_safe check'
+  );
   for (const [id, res] of Object.entries(results)) {
     assert.equal(res.ok, true, `${id} failed: ${res.detail}`);
   }
@@ -222,6 +228,32 @@ steps:
     'build-and-test must upload both release zip and SHA256SUMS.txt'
   );
 
+  // Artifact uploads are attempt-scoped and downstream downloads resolve via producer job outputs.
+  assert.match(
+    ci,
+    /release_bins_artifact:\s*release-bins-\$\{\{\s*github\.sha\s*\}\}-\$\{\{\s*github\.run_attempt\s*\}\}/
+  );
+  assert.match(
+    ci,
+    /release_zip_artifact:\s*release-zip-\$\{\{\s*github\.sha\s*\}\}-\$\{\{\s*github\.run_attempt\s*\}\}/
+  );
+  assert.match(
+    ci,
+    /perf_history_artifact:\s*perf-history-\$\{\{\s*github\.sha\s*\}\}-\$\{\{\s*github\.run_attempt\s*\}\}/
+  );
+  assert.match(
+    ci,
+    /name:\s*\$\{\{\s*needs\.build-and-test\.outputs\.release_bins_artifact\s*\}\}/
+  );
+  assert.match(
+    ci,
+    /name:\s*\$\{\{\s*needs\.perf-and-cli-gates\.outputs\.perf_history_artifact\s*\}\}/
+  );
+  assert.match(
+    ci,
+    /name:\s*\$\{\{\s*needs\.build-and-test\.outputs\.release_zip_artifact\s*\}\}/
+  );
+
   // commit-perf-history must not request attestation or OIDC write permissions.
   const commitPerfMatch = /^  commit-perf-history:\r?\n([\s\S]*?)(?=\r?\n  publish-release:)/m.exec(ci);
   assert.ok(commitPerfMatch, 'ci.yml must define commit-perf-history before publish-release');
@@ -308,6 +340,14 @@ steps:
   assert.match(autotune, /ITERATIONS:\s*\$\{\{\s*github\.event\.inputs\.iterations\s*\}\}/);
   assert.match(autotune, /\$env:ROUNDS/);
   assert.match(autotune, /\$env:ITERATIONS/);
+  assert.match(
+    autotune,
+    /adopted_artifact:\s*weekly-autotune-adopted-\$\{\{\s*github\.run_id\s*\}\}-\$\{\{\s*github\.run_attempt\s*\}\}/
+  );
+  assert.match(
+    autotune,
+    /name:\s*\$\{\{\s*needs\.autotune\.outputs\.adopted_artifact\s*\}\}/
+  );
 
   const commitAutotuneMatch = /^  commit-autotune:\r?\n([\s\S]*)$/m.exec(autotune);
   assert.ok(commitAutotuneMatch, 'weekly-autotune.yml must define commit-autotune');
@@ -581,6 +621,82 @@ jobs:
   assert.equal(checkRes.ok, false);
   assert.match(checkRes.detail, /\.github\/workflows\/bad\.yml:L6/);
   assert.match(checkRes.detail, /\.github\/workflows\/bad\.yml:L10/);
+}
+
+// 8. actions/upload-artifact rerun collision protection (github.run_attempt in name: or overwrite: true).
+{
+  const compliantWorkflow = `
+jobs:
+  build:
+    steps:
+      - name: Upload attempt-scoped artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-bins-\${{ github.sha }}-\${{ github.run_attempt }}
+          path: |
+            target/release/syki.exe
+            target/release/syki-cli.exe
+      - name: Upload with overwrite true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: static-report-\${{ github.sha }}
+          overwrite: true
+          path: report.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          overwrite: 'true' # quoted true is accepted
+          path: logs/
+      - name: Download artifact is ignored
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: \${{ needs.build.outputs.release_bins_artifact }}
+          path: target/release
+`;
+  assert.deepEqual(findRerunUnsafeArtifactUploads(compliantWorkflow), []);
+  assert.equal(
+    checkWorkflowArtifactRerunSafe([{ name: '.github/workflows/good.yml', content: compliantWorkflow }]).ok,
+    true
+  );
+
+  const nonCompliantWorkflow = `
+jobs:
+  build:
+    steps:
+      - name: Static sha name without overwrite
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-bins-\${{ github.sha }}
+          path: |
+            target/release/syki.exe
+      - name: Static name with overwrite false
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: perf-history-\${{ github.sha }}
+          overwrite: false
+          path: perf.json
+      - name: Missing name and overwrite
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          path: out.txt
+`;
+  const badHits = findRerunUnsafeArtifactUploads(nonCompliantWorkflow);
+  assert.equal(badHits.length, 3);
+  assert.deepEqual(
+    badHits.map((h) => [h.line, h.artifactName]),
+    [
+      [6, 'release-bins-${{ github.sha }}'],
+      [12, 'perf-history-${{ github.sha }}'],
+      [18, '(default)'],
+    ]
+  );
+
+  const badCheck = checkWorkflowArtifactRerunSafe([
+    { name: '.github/workflows/bad.yml', content: nonCompliantWorkflow },
+  ]);
+  assert.equal(badCheck.ok, false);
+  assert.match(badCheck.detail, /\.github\/workflows\/bad\.yml:L6/);
+  assert.match(badCheck.detail, /\.github\/workflows\/bad\.yml:L12/);
+  assert.match(badCheck.detail, /\.github\/workflows\/bad\.yml:L18/);
 }
 
 console.log('workflow_hardening_test.mjs: all assertions passed');

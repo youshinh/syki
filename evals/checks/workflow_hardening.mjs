@@ -5,6 +5,8 @@ import path from 'node:path';
 
 const INPUT_INTERPOLATION_RE = /\$\{\{\s*(?:github\.event\.inputs|inputs)\b[^}]*\}\}/;
 const FULL_SHA_PIN_RE = /^[^@\s]+@[0-9a-f]{40}$/i;
+const UPLOAD_ARTIFACT_USES_RE = /^actions\/upload-artifact(?:@|$)/i;
+const RUN_ATTEMPT_EXPR_RE = /\$\{\{[^}]*\bgithub\.run_attempt\b[^}]*\}\}/;
 const NATIVE_COMMAND_NAMES = new Set([
   'node',
   'npm',
@@ -872,6 +874,154 @@ export function checkWorkflowCargoLocked(workflows) {
   };
 }
 
+export function findRerunUnsafeArtifactUploads(content) {
+  const lines = content.split(/\r?\n/);
+  const violations = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const itemMatch = /^(\s*)-\s+(.*)$/.exec(line);
+    if (!itemMatch) continue;
+
+    const itemIndent = itemMatch[1].length;
+    const firstKeyStart = line.indexOf(itemMatch[2], itemIndent + 1);
+    const propIndent = firstKeyStart >= 0 ? firstKeyStart : itemIndent + 2;
+
+    const step = {
+      name: '',
+      uses: '',
+      usesLine: i + 1,
+      artifactName: null,
+      overwrite: false,
+    };
+    let cursor = i;
+
+    const parseWithBlock = (startIdx) => {
+      let withChildIndent = null;
+      let lastIdx = startIdx;
+      for (let j = startIdx + 1; j < lines.length; j++) {
+        const sub = lines[j];
+        const trimmed = sub.trim();
+        if (!trimmed || trimmed.startsWith('#')) {
+          lastIdx = j;
+          continue;
+        }
+        const indent = leadingSpaces(sub);
+        if (indent <= propIndent) break;
+        if (withChildIndent === null) {
+          withChildIndent = indent;
+        }
+        if (indent === withChildIndent) {
+          const kv = /^\s*([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(sub);
+          if (kv) {
+            const wKey = kv[1];
+            const wRest = stripYamlComment(kv[2]);
+            if (/^[|>][+-]?\d*$/.test(wRest)) {
+              let scalarIndent = null;
+              for (let k = j + 1; k < lines.length; k++) {
+                const sLine = lines[k];
+                if (!sLine.trim()) {
+                  j = k;
+                  continue;
+                }
+                const sIndent = leadingSpaces(sLine);
+                if (scalarIndent === null) {
+                  if (sIndent <= withChildIndent) break;
+                  scalarIndent = sIndent;
+                } else if (sIndent < scalarIndent) {
+                  break;
+                }
+                j = k;
+              }
+            } else if (wKey === 'name') {
+              step.artifactName = unquoteYamlScalar(wRest);
+            } else if (wKey === 'overwrite') {
+              step.overwrite = unquoteYamlScalar(wRest).toLowerCase() === 'true';
+            }
+          }
+        }
+        lastIdx = j;
+      }
+      return lastIdx;
+    };
+
+    const parseStepKey = (key, rawVal, lineIdx) => {
+      if (key === 'name') {
+        step.name = unquoteYamlScalar(stripYamlComment(rawVal));
+        return lineIdx;
+      }
+      if (key === 'uses') {
+        step.uses = unquoteYamlScalar(stripYamlComment(rawVal));
+        step.usesLine = lineIdx + 1;
+        return lineIdx;
+      }
+      if (key === 'with') {
+        return parseWithBlock(lineIdx);
+      }
+      return lineIdx;
+    };
+
+    const firstKv = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(itemMatch[2]);
+    if (firstKv) {
+      cursor = parseStepKey(firstKv[1], firstKv[2], i);
+    }
+
+    for (let j = cursor + 1; j < lines.length; j++) {
+      const sub = lines[j];
+      const trimmed = sub.trim();
+      if (!trimmed || trimmed.startsWith('#')) {
+        cursor = j;
+        continue;
+      }
+      const indent = leadingSpaces(sub);
+      if (indent <= itemIndent) break;
+      if (indent === propIndent) {
+        const kv = /^\s*([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(sub);
+        if (kv) {
+          j = parseStepKey(kv[1], kv[2], j);
+        }
+      }
+      cursor = j;
+    }
+
+    if (UPLOAD_ARTIFACT_USES_RE.test(step.uses)) {
+      const hasRunAttempt = Boolean(step.artifactName && RUN_ATTEMPT_EXPR_RE.test(step.artifactName));
+      if (!hasRunAttempt && !step.overwrite) {
+        const artifactLabel = step.artifactName ?? '(default)';
+        violations.push({
+          line: step.usesLine,
+          stepName: step.name,
+          artifactName: artifactLabel,
+          reason: `artifact '${artifactLabel}' omits github.run_attempt in name: and does not set overwrite: true`,
+        });
+      }
+    }
+    i = cursor;
+  }
+
+  return violations;
+}
+
+export function checkWorkflowArtifactRerunSafe(workflows) {
+  if (workflows.length === 0) {
+    return { ok: false, status: 'fail', detail: 'no workflow files found under .github/workflows' };
+  }
+  const hits = [];
+  for (const wf of workflows) {
+    for (const v of findRerunUnsafeArtifactUploads(wf.content)) {
+      hits.push(`${wf.name}:L${v.line} (${v.reason})`);
+    }
+  }
+  return {
+    ok: hits.length === 0,
+    status: hits.length === 0 ? 'pass' : 'fail',
+    detail:
+      hits.length === 0
+        ? `all actions/upload-artifact steps use github.run_attempt or overwrite: true across ${workflows.length} workflow(s)`
+        : `rerun-unsafe actions/upload-artifact step(s): ${hits.join('; ')}`,
+  };
+}
+
 export function runWorkflowHardeningChecks(repoRoot) {
   const workflows = listWorkflowFiles(repoRoot);
   return {
@@ -880,5 +1030,6 @@ export function runWorkflowHardeningChecks(repoRoot) {
     'ci.workflows_sha_pinned_actions': checkWorkflowShaPinnedActions(workflows),
     'ci.workflows_pwsh_native_error_handling': checkWorkflowPwshNativeErrorHandling(workflows),
     'ci.workflows_cargo_locked': checkWorkflowCargoLocked(workflows),
+    'ci.workflows_artifact_rerun_safe': checkWorkflowArtifactRerunSafe(workflows),
   };
 }
