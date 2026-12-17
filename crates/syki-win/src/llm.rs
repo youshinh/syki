@@ -2567,8 +2567,8 @@ pub fn fetch_models_sync(base_url: &str, api_key: &str) -> Result<Value, String>
 mod tests {
     use super::*;
     use crate::test_http::{
-        spawn_keep_alive_json_server, spawn_one_shot_http_server, spawn_one_shot_json_server,
-        MockHttpResponse,
+        read_http_request, spawn_keep_alive_json_server, spawn_one_shot_http_server,
+        spawn_one_shot_json_server, MockHttpResponse, MockHttpServer,
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -3068,68 +3068,14 @@ mod tests {
 
     #[test]
     fn gemini_decisions_api_sends_v1beta_decisions_payload_and_parses_choice() {
-        use std::io::{Read, Write};
-        use std::net::TcpListener;
-
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-        let addr = listener.local_addr().expect("addr");
-        let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("accept");
-            let mut req_bytes = Vec::new();
-            let mut buf = [0u8; 4096];
-            loop {
-                let n = stream.read(&mut buf).expect("read");
-                if n == 0 {
-                    break;
-                }
-                req_bytes.extend_from_slice(&buf[..n]);
-                if let Some(pos) = req_bytes.windows(4).position(|w| w == b"\r\n\r\n") {
-                    let hdr = String::from_utf8_lossy(&req_bytes[..pos]);
-                    let cl: usize = hdr
-                        .lines()
-                        .find_map(|l| {
-                            let (k, v) = l.split_once(':')?;
-                            if k.eq_ignore_ascii_case("content-length") {
-                                v.trim().parse().ok()
-                            } else {
-                                None
-                            }
-                        })
-                        .unwrap_or(0);
-                    if req_bytes.len() >= pos + 4 + cl {
-                        break;
-                    }
-                }
-            }
-            let req_text = String::from_utf8_lossy(&req_bytes).to_string();
-            assert!(
-                req_text.starts_with("POST /v1beta/decisions "),
-                "req={req_text}"
-            );
-            assert!(
-                req_text
-                    .to_ascii_lowercase()
-                    .contains("x-goog-api-key: test-goog-key"),
-                "missing x-goog-api-key header"
-            );
-            assert!(
-                req_text.contains("\"type\":\"choice\""),
-                "missing choice type"
-            );
-            assert!(req_text.contains("\"gemini-decision-1\""), "missing model");
-
-            let body = r#"{"answers":{"decision":{"choice":"task","confidence":0.94}}}"#;
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            stream.write_all(resp.as_bytes()).expect("write");
-        });
+        let server = MockHttpServer::one_shot(MockHttpResponse::json(
+            "200 OK",
+            r#"{"answers":{"decision":{"choice":"task","confidence":0.94}}}"#,
+        ));
 
         let cfg = LlmConfig {
             provider: "gemini".into(),
-            base_url: format!("http://{addr}"),
+            base_url: server.base_url().to_string(),
             model: "gemini-decision-1".into(),
             api_key: "test-goog-key".into(),
             ..Default::default()
@@ -3155,7 +3101,27 @@ mod tests {
             None,
             None,
         );
-        server.join().expect("server");
+        let captured = server.finish();
+        assert_eq!(captured.len(), 1);
+        let req = &captured[0];
+        assert!(
+            req.request_line().starts_with("POST /v1beta/decisions "),
+            "req={}",
+            req.raw()
+        );
+        assert_eq!(
+            req.header("x-goog-api-key"),
+            Some("test-goog-key"),
+            "missing x-goog-api-key header"
+        );
+        assert!(
+            req.body().contains("\"type\":\"choice\""),
+            "missing choice type"
+        );
+        assert!(
+            req.body().contains("\"gemini-decision-1\""),
+            "missing model"
+        );
         assert!(res.ok);
         assert_eq!(res.choice_id, "task");
         assert_eq!(res.by, "model");
@@ -3708,59 +3674,32 @@ mod tests {
         assert_eq!(resolved_same.api_key, "AIza-google-secret");
     }
 
-    fn read_full_http_request(stream: &mut std::net::TcpStream) -> Option<String> {
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-        let mut buf = Vec::new();
-        let mut tmp = [0u8; 2048];
-        loop {
-            if let Some(len) = crate::test_http::complete_http_request_len(&buf) {
-                return Some(String::from_utf8_lossy(&buf[..len]).to_string());
-            }
-            match stream.read(&mut tmp) {
-                Ok(0) => return None,
-                Ok(n) => buf.extend_from_slice(&tmp[..n]),
-                Err(_) => return None,
-            }
-        }
-    }
-
     #[test]
     fn local_openai_streaming_assembles_sse_chunks_and_strips_think_tags() {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-        let addr = listener.local_addr().unwrap();
-
-        let srv = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let req = read_full_http_request(&mut stream).expect("read request");
-            assert!(
-                req.contains("\"stream\":true"),
-                "local OpenAI-compat request must enable stream:true, got: {req}"
-            );
-            let sse_body = concat!(
-                "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"<think>plan\"}}]}\n\n",
-                "data: {\"choices\":[{\"delta\":{\"content\":\"</think>こんにちは\"}}]}\n\n",
-                "data: {\"choices\":[{\"delta\":{\"content\":\"世界\"}}]}\n\n",
-                "data: [DONE]\n\n"
-            );
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                sse_body.len(),
-                sse_body
-            );
-            stream.write_all(resp.as_bytes()).unwrap();
-            stream.flush().unwrap();
-        });
+        let sse_body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"<think>plan\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"</think>こんにちは\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"世界\"}}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let server = MockHttpServer::one_shot(MockHttpResponse::sse(sse_body));
 
         let cfg = LlmConfig {
             provider: "openai".into(),
-            base_url: format!("http://{addr}/v1"),
+            base_url: format!("{}/v1", server.base_url()),
             model: "syki-lite-v5".into(),
             ..Default::default()
         };
         let out = query_llm_sync_with_data_dir("hello", &cfg, Duration::from_secs(5), None, None)
             .expect("streaming reply should succeed");
         assert_eq!(out, "こんにちは世界");
-        srv.join().unwrap();
+        let captured = server.finish();
+        assert_eq!(captured.len(), 1);
+        assert!(
+            captured[0].body().contains("\"stream\":true"),
+            "local OpenAI-compat request must enable stream:true, got: {}",
+            captured[0].raw()
+        );
     }
 
     #[test]
@@ -3778,7 +3717,7 @@ mod tests {
         let srv = std::thread::spawn(move || {
             // Request 1: send SSE headers + 1 token, then wait until client drops the socket.
             let (mut s1, _) = listener.accept().unwrap();
-            let req1 = read_full_http_request(&mut s1).expect("read req1");
+            let req1 = read_http_request(&mut s1).expect("read req1");
             assert!(req1.contains("\"stream\":true"));
             let hdrs = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n";
             let chunk1 = "data: {\"choices\":[{\"delta\":{\"content\":\"slow\"}}]}\n\n";
@@ -3797,7 +3736,7 @@ mod tests {
 
             // Request 2: must succeed immediately once slot is freed.
             let (mut s2, _) = listener.accept().unwrap();
-            let _req2 = read_full_http_request(&mut s2).expect("read req2");
+            let _req2 = read_http_request(&mut s2).expect("read req2");
             let sse2 = "data: {\"choices\":[{\"delta\":{\"content\":\"follow-up-ok\"}}]}\n\ndata: [DONE]\n\n";
             let resp2 = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -3861,53 +3800,37 @@ mod tests {
 
     #[test]
     fn cancelling_two_stage_json_between_stages_skips_stage_b_and_allows_followup() {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-        let addr = listener.local_addr().unwrap();
-
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let cancel_srv = Arc::clone(&cancel_flag);
         let stage_requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let stage_requests_srv = Arc::clone(&stage_requests);
 
-        let srv = std::thread::spawn(move || {
-            // Request 1 (Stage A of cancelled two_stage_json): return SSE hint and flip cancel_flag
-            // right before finishing Stage A so Stage B must never be sent.
-            let (mut s1, _) = listener.accept().unwrap();
-            let req1 = read_full_http_request(&mut s1).expect("read stage A");
-            assert!(req1.contains("\"stream\":true"));
-            stage_requests_srv.fetch_add(1, Ordering::SeqCst);
-            cancel_srv.store(true, Ordering::SeqCst);
-            let sse_a = "data: {\"choices\":[{\"delta\":{\"content\":\"knowledge.searchSemantic\"}}]}\n\ndata: [DONE]\n\n";
-            let resp_a = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                sse_a.len(),
-                sse_a
-            );
-            s1.write_all(resp_a.as_bytes()).unwrap();
-            s1.flush().unwrap();
-            drop(s1);
-
-            // Request 2 (Follow-up non-cancelled request): must be the very next request received.
-            let (mut s2, _) = listener.accept().unwrap();
-            let req2 = read_full_http_request(&mut s2).expect("read follow-up");
-            assert!(
-                req2.contains("follow-up-prompt"),
-                "Stage B must not have been sent after cancel; got: {req2}"
-            );
-            let sse2 =
-                "data: {\"choices\":[{\"delta\":{\"content\":\"recovered\"}}]}\n\ndata: [DONE]\n\n";
-            let resp2 = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                sse2.len(),
-                sse2
-            );
-            s2.write_all(resp2.as_bytes()).unwrap();
-            s2.flush().unwrap();
+        let server = MockHttpServer::with_handler(2, move |idx, req| {
+            if idx == 0 {
+                // Request 1 (Stage A of cancelled two_stage_json): return SSE hint and flip cancel_flag
+                // right before finishing Stage A so Stage B must never be sent.
+                assert!(req.body().contains("\"stream\":true"));
+                stage_requests_srv.fetch_add(1, Ordering::SeqCst);
+                cancel_srv.store(true, Ordering::SeqCst);
+                MockHttpResponse::sse(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"knowledge.searchSemantic\"}}]}\n\ndata: [DONE]\n\n",
+                )
+            } else {
+                // Request 2 (Follow-up non-cancelled request): must be the very next request received.
+                assert!(
+                    req.body().contains("follow-up-prompt"),
+                    "Stage B must not have been sent after cancel; got: {}",
+                    req.raw()
+                );
+                MockHttpResponse::sse(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"recovered\"}}]}\n\ndata: [DONE]\n\n",
+                )
+            }
         });
 
         let cfg_two_stage = LlmConfig {
             provider: "openai".into(),
-            base_url: format!("http://{addr}/v1"),
+            base_url: format!("{}/v1", server.base_url()),
             model: "syki-lite-v5".into(),
             two_stage_json: Some(true),
             ..Default::default()
@@ -3932,7 +3855,7 @@ mod tests {
 
         let cfg_next = LlmConfig {
             provider: "openai".into(),
-            base_url: format!("http://{addr}/v1"),
+            base_url: format!("{}/v1", server.base_url()),
             model: "syki-lite-v5".into(),
             ..Default::default()
         };
@@ -3945,6 +3868,7 @@ mod tests {
         )
         .expect("follow-up request should succeed");
         assert_eq!(reply, "recovered");
-        srv.join().unwrap();
+        let captured = server.finish();
+        assert_eq!(captured.len(), 2);
     }
 }

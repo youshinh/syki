@@ -520,11 +520,11 @@ pub fn install_lite_async(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::TcpListener;
     use std::sync::atomic::Ordering;
     use std::sync::{Mutex, OnceLock};
     use std::time::{Duration, Instant};
 
+    use crate::test_http::{MockHttpResponse, MockHttpServer};
     use crate::test_support::{assert_concurrent_sidecar_startup, spawn_dummy_child};
 
     #[test]
@@ -906,25 +906,10 @@ mod tests {
 
     #[test]
     fn lite_model_download_rejects_unverified_marker_and_cleans_up_part_file() {
-        use std::io::{Read, Write};
         use std::time::{SystemTime, UNIX_EPOCH};
 
         let marker: &[u8] = b"SYKI_UNVERIFIED_GGUF_MARKER";
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = std::thread::spawn(move || {
-            if let Ok((mut stream, _)) = listener.accept() {
-                let mut req_buf = [0u8; 1024];
-                let _ = stream.read(&mut req_buf);
-                let header = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    marker.len()
-                );
-                let _ = stream.write_all(header.as_bytes());
-                let _ = stream.write_all(marker);
-                let _ = stream.flush();
-            }
-        });
+        let server = MockHttpServer::one_shot(MockHttpResponse::binary(marker));
 
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -936,7 +921,7 @@ mod tests {
         let spec = resolve_download_spec("syki-lite-v5");
         let dest = run_dir.join(spec.filename);
         let part = dest.with_extension("gguf.part");
-        let url = format!("http://127.0.0.1:{port}/{}", spec.filename);
+        let url = format!("{}/{}", server.base_url(), spec.filename);
         let cancel = AtomicBool::new(false);
 
         let err = download_verified_lite_model(
@@ -962,14 +947,14 @@ mod tests {
             ".gguf.part must be cleaned up on digest mismatch"
         );
 
-        let _ = server.join();
+        let captured = server.finish();
+        assert_eq!(captured.len(), 1);
         let _ = std::fs::remove_dir_all(&run_dir);
     }
 
     #[test]
     fn lite_model_download_accepts_verified_bytes_forwards_bearer_and_maps_401_and_cancel() {
         use sha2::{Digest, Sha256};
-        use std::io::{Read, Write};
         use std::time::{SystemTime, UNIX_EPOCH};
 
         let payload = b"verified-syki-lite-gguf-payload".to_vec();
@@ -977,37 +962,10 @@ mod tests {
         hasher.update(&payload);
         let expected_sha = format!("{:x}", hasher.finalize());
 
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server_payload = payload.clone();
-        let server = std::thread::spawn(move || {
-            let mut auth_header = None;
-            for i in 0..2 {
-                if let Ok((mut stream, _)) = listener.accept() {
-                    let mut req_buf = [0u8; 2048];
-                    let n = stream.read(&mut req_buf).unwrap_or(0);
-                    let req = String::from_utf8_lossy(&req_buf[..n]).to_string();
-                    if i == 0 {
-                        auth_header = req
-                            .lines()
-                            .find(|l| l.to_ascii_lowercase().starts_with("authorization:"))
-                            .map(|l| l.trim().to_string());
-                        let header = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                            server_payload.len()
-                        );
-                        let _ = stream.write_all(header.as_bytes());
-                        let _ = stream.write_all(&server_payload);
-                    } else {
-                        let resp =
-                            "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                        let _ = stream.write_all(resp.as_bytes());
-                    }
-                    let _ = stream.flush();
-                }
-            }
-            auth_header
-        });
+        let server = MockHttpServer::scripted(vec![
+            MockHttpResponse::binary(payload.clone()),
+            MockHttpResponse::with_status("403 Forbidden", Vec::new()),
+        ]);
 
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1016,7 +974,7 @@ mod tests {
         let run_dir = std::env::temp_dir().join(format!("syki-lite-verified-{nanos}"));
         std::fs::create_dir_all(&run_dir).unwrap();
 
-        let url = format!("http://127.0.0.1:{port}/{LITE_V5_MODEL_FILE}");
+        let url = format!("{}/{LITE_V5_MODEL_FILE}", server.base_url());
         let cancel = AtomicBool::new(false);
 
         // 1. Matching digest + bearer token -> renamed into dest, .part removed
@@ -1073,10 +1031,13 @@ mod tests {
         assert!(!dest_cancel.exists());
         assert!(!part_cancel.exists());
 
-        let auth = server.join().unwrap();
+        let captured = server.finish();
+        assert_eq!(captured.len(), 2);
         assert_eq!(
-            auth.as_deref().map(|s| s.to_ascii_lowercase()),
-            Some("authorization: bearer hf_test_bearer_123".to_string())
+            captured[0]
+                .header("authorization")
+                .map(|s| s.to_ascii_lowercase()),
+            Some("bearer hf_test_bearer_123".to_string())
         );
 
         let _ = std::fs::remove_dir_all(&run_dir);
