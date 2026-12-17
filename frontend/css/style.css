@@ -4904,17 +4904,20 @@ button.inline-prompt-badge:disabled {
 }
 
 .quick-pick-input-wrap {
-  height: 44px;
-  padding: 0 10px 0 12px;
-  gap: 8px;
+  min-height: 44px;
+  padding: 6px 10px 6px 12px;
+  row-gap: 6px;
+  column-gap: 8px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   background: transparent;
 }
 
 .quick-pick-input {
-  flex: 1;
+  flex: 1 1 140px;
   min-width: 0;
+  min-height: var(--target-min);
   background: transparent;
   border: none;
   color: var(--text-main);
@@ -5213,7 +5216,8 @@ body.high-contrast .quick-pick-item.active .quick-pick-item-desc {
 .scraps-mode {
   display: inline-flex;
   flex-shrink: 0;
-  height: 24px;
+  min-height: var(--target-min);
+  max-width: 100%;
   border: 1px solid var(--border-color);
   border-radius: 6px;
   overflow: hidden;
@@ -5224,6 +5228,7 @@ body.high-contrast .quick-pick-item.active .quick-pick-item-desc {
   color: var(--text-muted);
   font: inherit;
   font-size: 12px;
+  min-height: var(--target-min);
   padding: 0 10px;
   cursor: pointer;
   white-space: nowrap;
@@ -5238,6 +5243,15 @@ body.high-contrast .quick-pick-item.active .quick-pick-item-desc {
   background: var(--accent-active-bg);
   color: var(--text-active);
   font-weight: 600;
+}
+
+@media (max-width: 520px) {
+  .scraps-mode {
+    flex-wrap: wrap;
+  }
+  .scraps-mode-btn {
+    padding: 0 8px;
+  }
 }
 
 .scraps-search-status {
