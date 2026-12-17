@@ -5088,6 +5088,14 @@
       t,
       showMessage,
       copyTextToClipboard,
+      shouldPassKeyToHost: (e) => {
+        if (!e) return false;
+        const isCtrl = !!(e.ctrlKey || e.metaKey);
+        const keyLower = String(e.key || '').toLowerCase();
+        if (isCtrl && e.altKey && !e.shiftKey && (e.code === 'KeyT' || keyLower === 't')) return true;
+        if (isCtrl && !e.altKey && !e.shiftKey && (e.key === '1' || e.code === 'Digit1')) return true;
+        return Boolean(matchFocusChromeShortcut(e));
+      },
       onSessionsChanged: () => {
         syncAgentRunningBadge();
         if (isSplitMode && secondaryViewMode === 'agent') {
@@ -17368,15 +17376,25 @@ OUTPUT FORMAT:
         return;
       }
     }
-    // Focus isolation: when the embedded terminal has keyboard focus, let Ctrl+C/Ctrl+N/Ctrl+//Tab go directly to the PTY.
+    // Focus isolation: when the embedded terminal has keyboard focus, let Ctrl+C/Ctrl+N/Ctrl+//Tab go directly to the PTY,
+    // while still honoring host exit shortcuts (Ctrl/Cmd+1 and focusChrome / Shift+focusChrome).
     if (window.TerminalPane && window.TerminalPane.isTerminalElement(document.activeElement)) {
-      if (isCtrl && (e.key === '1' || e.key === '2')) {
+      if (isCtrl && !e.altKey && !e.shiftKey && (e.key === '1' || e.key === '2')) {
         e.preventDefault();
         if (e.key === '1' && editorEl) {
           editorEl.focus();
           activePane = 'primary';
           updatePaneFocusClasses();
           renderTabs();
+        }
+        return;
+      }
+      if (chromeOverlay) {
+        const focusChromeMatch = matchFocusChromeShortcut(e);
+        if (focusChromeMatch && !isDialogOpen()) {
+          e.preventDefault();
+          chromeOverlay.focusBar(focusChromeMatch.backwards ? -1 : 1);
+          return;
         }
       }
       return;
@@ -17590,13 +17608,10 @@ OUTPUT FORMAT:
     // the focus goes round the note -> the header -> the status bar -> the note, and the bars come back for it.
     // The same key backwards is the shortcut with Shift added (unless it already has Shift in it).
     if (chromeOverlay) {
-      const focusChromeChord = (config.shortcuts && config.shortcuts.focusChrome) || 'F6';
-      const chordHasShift = /(^|\+)shift(\+|$)/i.test(focusChromeChord);
-      const backwards = e.shiftKey && !chordHasShift;
-      const asPressed = backwards ? { key: e.key, code: e.code, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, shiftKey: false } : e;
-      if (matchShortcut(asPressed, focusChromeChord) && !isDialogOpen()) {
+      const focusChromeMatch = matchFocusChromeShortcut(e);
+      if (focusChromeMatch && !isDialogOpen()) {
         e.preventDefault();
-        chromeOverlay.focusBar(backwards ? -1 : 1);
+        chromeOverlay.focusBar(focusChromeMatch.backwards ? -1 : 1);
         return;
       }
     }
@@ -20018,6 +20033,18 @@ OUTPUT FORMAT:
       return e.key === target || e.code === punctCode;
     }
     return (e.key && e.key.toUpperCase() === target) || (e.code && e.code.toUpperCase() === 'KEY' + target);
+  }
+
+  function matchFocusChromeShortcut(e) {
+    if (!e) return null;
+    const focusChromeChord = (config.shortcuts && config.shortcuts.focusChrome) || 'F6';
+    const chordHasShift = /(^|\+)shift(\+|$)/i.test(focusChromeChord);
+    const backwards = Boolean(e.shiftKey) && !chordHasShift;
+    const asPressed = backwards
+      ? { key: e.key, code: e.code, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, shiftKey: false }
+      : e;
+    if (!matchShortcut(asPressed, focusChromeChord)) return null;
+    return { backwards };
   }
 
   function updateShortcutLabels() {
