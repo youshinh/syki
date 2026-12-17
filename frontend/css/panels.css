@@ -1,12 +1,3 @@
-/* Shared floating overlay shell (Candidate C: consistent surface, radius, shadow, and elevation tokens) */
-.syki-floating-shell {
-  background: var(--bg-modal);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--panel-shadow);
-  z-index: var(--z-floating);
-}
-
 /* ---- Help menu (the ? button) and About syki (js/about_dialog.js) ----
    The same measures and parts as the other dialogs (docs/design/settings-dialog.md): 560px wide, a 48px header, 36px rows, 28px buttons,
    section names in the bright accent over a rule, a filled main button and outlined or pale secondary ones. The body scrolls; the
