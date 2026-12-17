@@ -4,28 +4,14 @@
 //! 3. Live ONNX inference via `extractPiiSpans` with emoji/Japanese UTF-16 offset verification
 //! 4. `removePiiFilter` cleanup and status reset
 
-use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+mod common;
+
+use common::rpc::{repo_root, rpc_req};
+use serde_json::json;
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
-use syki_core::rpc::{RpcRequest, RuntimeEnv};
+use syki_core::rpc::RuntimeEnv;
 use syki_win::rpc_dispatch::CoreState;
-
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf()
-}
-
-fn rpc_req(id: &str, method: &str, params: Value) -> RpcRequest {
-    RpcRequest {
-        id: id.to_string(),
-        method: method.to_string(),
-        params,
-    }
-}
 
 #[test]
 fn pii_filter_e2e_fail_closed_and_live_rpc() {
