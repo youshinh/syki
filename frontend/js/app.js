@@ -4431,12 +4431,13 @@
     if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks(editorEl);
     if (window.LineGutter && window.LineGutter.onReconcile) window.LineGutter.onReconcile(editorEl, onPrimaryGutterReconcile);
     const wasReset = cachedLineCount === 0;
-    const val = editorEl.value;
     const rows = lineRowsOf(editorEl);
     const unwrappedLines = (!rows && window.LineGutter && window.LineGutter.unwrappedLineCount)
       ? window.LineGutter.unwrappedLineCount(editorEl)
       : 0;
-    const lines = rows ? rows.length : (unwrappedLines > 0 ? unwrappedLines : (val ? countNewlines(val) + 1 : 1));
+    const lines = rows
+      ? rows.length
+      : (unwrappedLines > 0 ? unwrappedLines : (editorEl.value ? countNewlines(editorEl.value) + 1 : 1));
     // Plain numbering only changes with the line count; a wrapped layout also changes when a line
     // wraps differently (typing, a resize, a zoom), so it is re-checked every time.
     let gutterChanged = false;
