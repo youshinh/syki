@@ -399,58 +399,74 @@ pub fn lex_and_strip_js_comments(source: &str) -> (String, Vec<String>) {
     (out, errors)
 }
 
-/// Extracts string literal entries from static `permissions: [...]` declarations
-/// in comment-stripped JavaScript source.
-pub fn extract_permissions_literal(source: &str) -> Vec<String> {
+/// Finds every identifier-bounded occurrence of `ident` in `source` and returns
+/// the byte index immediately after any trailing ASCII whitespace following the match.
+pub fn find_js_identifier_positions(source: &str, ident: &str) -> Vec<usize> {
+    if ident.is_empty() {
+        return Vec::new();
+    }
     let bytes = source.as_bytes();
-    let needle = b"permissions";
-    let mut results = Vec::new();
+    let needle_len = ident.len();
+    let mut positions = Vec::new();
     let mut start = 0;
 
-    while let Some(rel) = source[start..].find("permissions") {
+    while let Some(rel) = source[start..].find(ident) {
         let idx = start + rel;
         let prev_ok = idx == 0 || !is_ident_byte(bytes[idx - 1]);
-        let mut cursor = idx + needle.len();
+        let mut cursor = idx + needle_len;
         let next_ok = cursor >= bytes.len() || !is_ident_byte(bytes[cursor]);
 
         if prev_ok && next_ok {
             while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
                 cursor += 1;
             }
-            if cursor < bytes.len() && bytes[cursor] == b':' {
+            positions.push(cursor);
+        }
+        start = idx + needle_len;
+    }
+
+    positions
+}
+
+/// Extracts string literal entries from static `permissions: [...]` declarations
+/// in comment-stripped JavaScript source.
+pub fn extract_permissions_literal(source: &str) -> Vec<String> {
+    let bytes = source.as_bytes();
+    let mut results = Vec::new();
+
+    for mut cursor in find_js_identifier_positions(source, "permissions") {
+        if cursor < bytes.len() && bytes[cursor] == b':' {
+            cursor += 1;
+            while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
                 cursor += 1;
-                while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
-                    cursor += 1;
-                }
-                if cursor < bytes.len() && bytes[cursor] == b'[' {
-                    cursor += 1;
-                    while cursor < bytes.len() && bytes[cursor] != b']' {
-                        let b = bytes[cursor];
-                        if b == b'\'' || b == b'"' {
-                            let quote = b;
-                            cursor += 1;
-                            let str_start = cursor;
-                            while cursor < bytes.len() && bytes[cursor] != quote {
-                                if bytes[cursor] == b'\\' && cursor + 1 < bytes.len() {
-                                    cursor += 2;
-                                } else {
-                                    cursor += 1;
-                                }
-                            }
-                            if cursor < bytes.len() {
-                                if let Ok(s) = std::str::from_utf8(&bytes[str_start..cursor]) {
-                                    results.push(s.to_string());
-                                }
+            }
+            if cursor < bytes.len() && bytes[cursor] == b'[' {
+                cursor += 1;
+                while cursor < bytes.len() && bytes[cursor] != b']' {
+                    let b = bytes[cursor];
+                    if b == b'\'' || b == b'"' {
+                        let quote = b;
+                        cursor += 1;
+                        let str_start = cursor;
+                        while cursor < bytes.len() && bytes[cursor] != quote {
+                            if bytes[cursor] == b'\\' && cursor + 1 < bytes.len() {
+                                cursor += 2;
+                            } else {
                                 cursor += 1;
                             }
-                        } else {
+                        }
+                        if cursor < bytes.len() {
+                            if let Ok(s) = std::str::from_utf8(&bytes[str_start..cursor]) {
+                                results.push(s.to_string());
+                            }
                             cursor += 1;
                         }
+                    } else {
+                        cursor += 1;
                     }
                 }
             }
         }
-        start = idx + needle.len();
     }
 
     results
@@ -2216,5 +2232,16 @@ export default {
             engine.evaluate_plugin_load_digest("p1", &h1).verdict,
             PolicyVerdict::Ask
         );
+    }
+
+    #[test]
+    fn find_js_identifier_positions_respects_boundaries_and_whitespace() {
+        let src = "my_init: 1, init2: 2, init  \t: () => {}, init (a) {}, $init: 3, init";
+        let positions = find_js_identifier_positions(src, "init");
+        let bytes = src.as_bytes();
+        let next_bytes: Vec<Option<u8>> =
+            positions.iter().map(|&p| bytes.get(p).copied()).collect();
+        assert_eq!(next_bytes, vec![Some(b':'), Some(b'('), None]);
+        assert!(find_js_identifier_positions(src, "").is_empty());
     }
 }

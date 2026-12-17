@@ -692,20 +692,7 @@ unsafe fn hide_quick_capture_popup(hwnd: HWND) {
     let mut dir_to_clear: Option<PathBuf> = None;
     if let Ok(mut guard) = ACTIVE_CTX.lock() {
         if let Some(ctx) = guard.as_mut() {
-            if let Some(mic) = ctx.mic.take() {
-                mic.stop.store(true, Ordering::Release);
-            }
-            reset_transcription_fields(
-                &mut ctx.transcribing,
-                &mut ctx.transcription_gen,
-                &mut ctx.pending_mic_result,
-            );
-            reset_save_fields(
-                &mut ctx.saving,
-                &mut ctx.save_gen,
-                &mut ctx.pending_save_result,
-            );
-            ctx.pending_wav_path = None;
+            ctx.reset_active_operations();
             ctx.snapshots.clear();
             ctx.status_hint.clear();
             ctx.status_hint_is_error = false;
@@ -752,6 +739,25 @@ struct QuickCaptureContext {
     save_gen: u64,
     pending_save_result: Option<(u64, SaveWorkerOutcome)>,
     pending_wav_path: Option<PathBuf>,
+}
+
+impl QuickCaptureContext {
+    fn reset_active_operations(&mut self) {
+        if let Some(mic) = self.mic.take() {
+            mic.stop.store(true, Ordering::Release);
+        }
+        reset_transcription_fields(
+            &mut self.transcribing,
+            &mut self.transcription_gen,
+            &mut self.pending_mic_result,
+        );
+        reset_save_fields(
+            &mut self.saving,
+            &mut self.save_gen,
+            &mut self.pending_save_result,
+        );
+        self.pending_wav_path = None;
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2194,20 +2200,7 @@ unsafe extern "system" fn quick_capture_wnd_proc(
             }
             if let Ok(mut guard) = ACTIVE_CTX.lock() {
                 if let Some(mut ctx) = guard.take() {
-                    if let Some(mic) = ctx.mic.take() {
-                        mic.stop.store(true, Ordering::Release);
-                    }
-                    reset_transcription_fields(
-                        &mut ctx.transcribing,
-                        &mut ctx.transcription_gen,
-                        &mut ctx.pending_mic_result,
-                    );
-                    reset_save_fields(
-                        &mut ctx.saving,
-                        &mut ctx.save_gen,
-                        &mut ctx.pending_save_result,
-                    );
-                    ctx.pending_wav_path = None;
+                    ctx.reset_active_operations();
                     if ctx.orig_edit_proc != 0 {
                         let _ = SetWindowLongPtrW(
                             HWND(ctx.edit_hwnd as *mut _),
