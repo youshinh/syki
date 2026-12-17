@@ -72,6 +72,8 @@
     let scrapsSearchModeLoaded = false;
     let scrapsSearchLimit = 10;         // how many notes the meaning search asks for: 10, then SCRAPS_MORE_LIMIT
     let scrapsStatusShown = false;
+    let lastScrapsStatusText = '';
+    let semanticIdleRunning = false;
     // The filter row (a period and tags that narrow every search; frontend/js/scraps_filter.js). Nothing of it is built until it is opened.
     const scrapsFilterBox = typeof document !== 'undefined' ? document.getElementById('scraps-filter') : null;
     let scrapsFilterState = null;       // { period, tags }: made when the row first shows, kept while the app is open (not saved)
@@ -123,6 +125,14 @@
       } catch (_) {}
     }
 
+    function announceStatus(text, politeness) {
+      if (!text) return;
+      const a11y = (global && global.A11y) || (typeof window !== 'undefined' && window.A11y);
+      if (a11y && typeof a11y.announce === 'function') {
+        a11y.announce(text, politeness || 'polite', typeof document !== 'undefined' ? document : undefined);
+      }
+    }
+
     function wireScrapsScopeUi() {
       if (scrapsScopeWired || typeof document === 'undefined') return;
       const bar = document.getElementById('scraps-search-scope');
@@ -130,7 +140,7 @@
       scrapsScopeWired = true;
       [['scraps-scope-folder', 'folder'], ['scraps-scope-scraps', 'scraps'], ['scraps-scope-all', 'all']].forEach(([id, scope]) => {
         const btn = document.getElementById(id);
-        if (btn) btn.addEventListener('click', () => setScrapsSearchScope(scope));
+        if (btn) btn.addEventListener('click', (e) => setScrapsSearchScope(scope, { focusInput: !!(e && e.detail > 0) }));
       });
     }
 
@@ -150,9 +160,10 @@
       });
     }
 
-    function setScrapsSearchScope(scope) {
+    function setScrapsSearchScope(scope, opts) {
       const next = (scope === 'folder' || scope === 'scraps' || scope === 'all') ? scope : 'scraps';
-      if (scrapsSearchInput && typeof scrapsSearchInput.focus === 'function') scrapsSearchInput.focus();
+      const shouldFocusInput = !opts || opts.focusInput !== false;
+      if (shouldFocusInput && scrapsSearchInput && typeof scrapsSearchInput.focus === 'function') scrapsSearchInput.focus();
       if (next === scrapsSearchScope) return;
       scrapsSearchScope = next;
       scrapsSearchLimit = 10;
@@ -746,11 +757,13 @@
           if (sessionStorage.getItem(SCRAPS_MODE_KEY) === 'meaning') scrapsSearchMode = 'meaning';
         } catch (e) { /* no storage: the panel starts in Exact, as it always does */ }
       }
+      semanticIdleRunning = false;
       setScrapsSearchStatus('');
       paintScrapsSearchMode();
     }
 
     function closeScrapsSearchExtras() {
+      semanticIdleRunning = false;
       setScrapsSearchStatus('');
     }
 
@@ -761,8 +774,8 @@
         const el = document.getElementById(id);
         if (el) el.addEventListener('click', fn);
       };
-      on('scraps-mode-exact', () => setScrapsSearchMode('exact'));
-      on('scraps-mode-meaning', () => setScrapsSearchMode('meaning'));
+      on('scraps-mode-exact', (e) => setScrapsSearchMode('exact', { focusInput: !!(e && e.detail > 0) }));
+      on('scraps-mode-meaning', (e) => setScrapsSearchMode('meaning', { focusInput: !!(e && e.detail > 0) }));
       // Esc on one of the panel's buttons closes the panel, as it does in the box
       if (scrapsSearchModal) {
         scrapsSearchModal.addEventListener('keydown', (e) => {
@@ -794,9 +807,10 @@
       if (hint) hint.textContent = meaning ? t('scrapsSearchHintMeaning', { mod: mod }) : t('scrapsSearchHint');
     }
 
-    function setScrapsSearchMode(mode) {
+    function setScrapsSearchMode(mode, opts) {
       const next = mode === 'meaning' ? 'meaning' : 'exact';
-      if (scrapsSearchInput) scrapsSearchInput.focus();
+      const shouldFocusInput = !opts || opts.focusInput !== false;
+      if (shouldFocusInput && scrapsSearchInput && typeof scrapsSearchInput.focus === 'function') scrapsSearchInput.focus();
       if (next === scrapsSearchMode) return;
       scrapsSearchMode = next;
       try {
@@ -826,19 +840,28 @@
     }
 
     // The quiet line under the header: a failure of Deep search, or the way to set the AI model up (action: { label, run }). '' clears it.
-    function setScrapsSearchStatus(text, action) {
-      if (!text && !scrapsStatusShown) return;
+    function setScrapsSearchStatus(text, action, opts) {
+      if (!text && !scrapsStatusShown) {
+        lastScrapsStatusText = '';
+        return;
+      }
       const box = document.getElementById('scraps-search-status');
       if (!box) return;
       const label = document.getElementById('scraps-search-status-text');
       const btn = document.getElementById('btn-scraps-status-action');
-      scrapsStatusShown = !!text;
-      if (label) label.textContent = text || '';
-      box.classList.toggle('hidden', !text);
+      const nextText = text || '';
+      const changed = nextText !== lastScrapsStatusText;
+      lastScrapsStatusText = nextText;
+      scrapsStatusShown = !!nextText;
+      if (label) label.textContent = nextText;
+      box.classList.toggle('hidden', !nextText);
       if (btn) {
-        btn.classList.toggle('hidden', !(text && action));
-        btn.textContent = text && action ? action.label : '';
-        btn.onclick = text && action ? action.run : null;
+        btn.classList.toggle('hidden', !(nextText && action));
+        btn.textContent = nextText && action ? action.label : '';
+        btn.onclick = nextText && action ? action.run : null;
+      }
+      if (nextText && changed && (!opts || opts.announce !== false)) {
+        announceStatus(nextText, 'polite');
       }
     }
 
@@ -954,8 +977,15 @@
       if (!scrapsMeaningMode()) return;
       const statusTextEl = typeof document !== 'undefined' ? document.getElementById('scraps-search-status-text') : null;
       if (p.running) {
-        setScrapsSearchStatus(t('semanticIdleProgress', { files: String(p.filesDone || 0), filesTotal: String(p.filesTotal || 0) }));
+        const wasRunning = semanticIdleRunning;
+        semanticIdleRunning = true;
+        setScrapsSearchStatus(
+          t('semanticIdleProgress', { files: String(p.filesDone || 0), filesTotal: String(p.filesTotal || 0) }),
+          null,
+          { announce: !wasRunning }
+        );
       } else {
+        semanticIdleRunning = false;
         if (scrapsStatusShown || (statusTextEl && statusTextEl.textContent && statusTextEl.textContent.indexOf('/') !== -1)) {
           setScrapsSearchStatus('');
         }
