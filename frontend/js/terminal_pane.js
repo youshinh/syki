@@ -2848,8 +2848,9 @@
         || (explicitMakerSess && explicitMakerSess.preset)
         || o.preferredPreset
         || await resolvePreferredAgentPreset();
+      const willReuseExplicit = !!(explicitMakerSess && o.reuseExistingSession !== false);
       const isEnLoop = resolveAgentLang(b, getControllerLang(), doc) === 'en';
-      if ((Array.isArray(availPresets) && !availPresets.some((p) => p !== 'shell')) || makerPreset === 'shell') {
+      if (!willReuseExplicit && ((Array.isArray(availPresets) && !availPresets.some((p) => p !== 'shell')) || makerPreset === 'shell')) {
         const failedLoop = {
           id: loopId,
           notePath: o.notePath || '',
@@ -2876,7 +2877,7 @@
       }
       const checkerPreset = o.checkerPreset || pickCrossModelPreset(makerPreset, availPresets);
 
-      const wantWorktree = !o.skipWorktree && b.worktree !== false;
+      const wantWorktree = !willReuseExplicit && !o.skipWorktree && b.worktree !== false;
       let workDir = baseDir;
       let worktreePath = '';
       if (baseDir && wantWorktree && backend && typeof backend.ptyPrepareWorktree === 'function') {
@@ -4172,7 +4173,10 @@
           if (typeof cfg.openAgentPane === 'function') await cfg.openAgentPane({ preserveFocus: true, skipLauncher: true });
           const ctrl = ensureCtrl();
           if (!ctrl || !ctrl.startLoop) return;
+          const act = ctrl.getActiveSession ? ctrl.getActiveSession() : null;
+          const activeMakerId = (act && act.running) ? act.id : '';
           const res = await ctrl.startLoop(block, {
+            makerSessionId: block.makerId || block.makerSessionId || activeMakerId,
             notePath: tab ? tab.path : '',
             noteTabId: tab ? tab.id : '',
             container: cfg.secondaryAgentPane,
@@ -4488,7 +4492,10 @@
       if (!ctrl || typeof ctrl.startLoop !== 'function') {
         throw new Error('terminal controller unavailable');
       }
+      const act = (!o.makerSessionId && !o.newSession && ctrl.getActiveSession) ? ctrl.getActiveSession() : null;
+      const activeMakerId = (act && act.running) ? act.id : '';
       return await ctrl.startLoop(block, {
+        makerSessionId: o.makerSessionId || block.makerId || block.makerSessionId || activeMakerId,
         notePath: targetTab.path || '',
         noteTabId: targetTab.id,
         container: cfg.secondaryAgentPane,

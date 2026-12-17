@@ -3064,6 +3064,67 @@ function makeMockEnv() {
     console.log('PASS: updateHeaderUI deduplicates A11y.announce across loop transitions and syncs #btn-pty-loop-stop ARIA labels');
   }
 
+  // Test: left-note loop execution reuses active running agy/shell session without spawning a new terminal or worktree
+  {
+    const env = makeMockEnv();
+    const spawned = [];
+    const writes = [];
+    let worktreeCalled = 0;
+    const ctrl = TP.createController({
+      doc: env.doc,
+      win: env.win,
+      startupReadyDelayMs: 0,
+      submitDelayMs: 0,
+      backend: {
+        ptyAvailablePresets: async () => JSON.stringify(['agy', 'codex', 'shell']),
+        ptyPrepareWorktree: async (dir) => {
+          worktreeCalled += 1;
+          return JSON.stringify({ dir: dir + '/.worktrees/loop-1', isolated: true });
+        },
+        ptyDetectGate: async () => 'cargo test',
+        ptyStartWithOptions: async (_e, preset, dir) => {
+          const id = `${preset}-${spawned.length + 1}`;
+          spawned.push({ id, preset, dir });
+          return JSON.stringify({ id, preset, dir });
+        },
+        ptyWrite: async (id, b64) => {
+          writes.push({ id, text: Buffer.from(b64, 'base64').toString('utf8') });
+        },
+        ptyResize: async () => {}
+      }
+    });
+    await ctrl.openPane(env.root, { skipLauncher: true });
+    const activeSess = await ctrl.startSession('shell', '/repo');
+    assert.strictEqual(spawned.length, 1);
+    const tab = {
+      id: 'tab-reuse-1',
+      path: '/repo/note.md',
+      content: '## [ ] Reuse Active Session\n- 条件・評価軸:\n  - keep running in existing pane\n---'
+    };
+    const bridge = TP.createWorkspaceBridge({
+      doc: env.doc,
+      win: env.win,
+      editorEl: { value: tab.content, selectionStart: 0, selectionEnd: 0 },
+      secondaryAgentPane: env.root,
+      getController: () => ctrl,
+      ensureController: () => ctrl,
+      getActiveTab: () => tab,
+      getTab: (id) => (id === tab.id ? tab : null),
+      getTabs: () => [tab],
+      getActiveTabId: () => tab.id,
+      onTabTextReplaced: (t, res) => { t.content = res.text; }
+    });
+    const started = await bridge.startHarnessLoop({ tabId: tab.id, line: 1 });
+    assert.strictEqual(started.phase, 'maker');
+    assert.strictEqual(started.makerSessionId, activeSess.id, 'must reuse active running session');
+    assert.strictEqual(spawned.length, 1, 'must not spawn a new terminal session when active session is running');
+    assert.strictEqual(worktreeCalled, 0, 'must not create a separate worktree when reusing active session');
+    assert.ok(writes.some((w) => w.id === activeSess.id && w.text.includes('Reuse Active Session')));
+    ctrl.stopLoop(started.id, true);
+    passed++;
+    console.log('PASS: left-note loop execution reuses active running session without spawning a new terminal');
+  }
+
   console.log('\n' + passed + ' passed, 0 failed');
 })().catch((e) => {
   console.error(e);
