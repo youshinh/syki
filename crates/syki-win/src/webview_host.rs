@@ -3732,7 +3732,16 @@ pub fn run_webview_host_with_handle(
     let state_ptr = Box::into_raw(boxed_state);
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &init_dark_title as *const _ as *const _,
+            std::mem::size_of::<i32>() as u32,
+        );
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = UpdateWindow(hwnd);
     }
+    write_perf_trace_event("window_shown", startup_t0.elapsed().as_secs_f64() * 1000.0);
 
     let user_data_str = config.user_data_dir.to_string_lossy().into_owned();
     let browser_args_for_env = browser_args;
@@ -3787,8 +3796,8 @@ pub fn run_webview_host_with_handle(
 
     *env_slot.borrow_mut() = Some(environment.clone());
     let state_ref = unsafe { &*state_ptr };
-    // Kick off async CreateCoreWebView2Controller BEFORE ShowWindow/UpdateWindow so DWM
-    // composition and Boot Membrane painting run 100% overlapped with Chromium process startup.
+    // Never block controller creation on preload script generation; hand off the
+    // channel to PreloadCoordinator so controller creation overlaps with preload.
     write_perf_trace_event("preload_join_wait_ms", 0.0);
     let _ = attach_webview_controller(
         hwnd,
@@ -3797,18 +3806,17 @@ pub fn run_webview_host_with_handle(
         false,
         PreloadSource::Pending(preload_rx),
     )?;
-
-    unsafe {
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            &init_dark_title as *const _ as *const _,
-            std::mem::size_of::<i32>() as u32,
-        );
-        let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = UpdateWindow(hwnd);
+    let _ = apply_hotkey(hwnd, HOTKEY_ID_MAIN, &init_main_hk);
+    let _ = apply_hotkey(hwnd, HOTKEY_ID_QUICKCAPTURE, &init_qc_hk);
+    // Offload Shell_NotifyIconW to a background thread so Explorer IPC never blocks
+    // WebView2 WebResourceRequested callbacks on the UI thread during boot.
+    {
+        let tray_hwnd = hwnd.0 as isize;
+        let tray_title = config.title.clone();
+        std::thread::spawn(move || {
+            let _ = add_tray_icon(HWND(tray_hwnd as *mut _), &tray_title);
+        });
     }
-    write_perf_trace_event("window_shown", startup_t0.elapsed().as_secs_f64() * 1000.0);
 
     if let Some(cb) = on_ready {
         let hwnd_raw = hwnd.0 as isize;
@@ -3844,18 +3852,6 @@ pub fn run_webview_host_with_handle(
             frontend_ready: Arc::clone(&frontend_ready),
             tray_resident: Arc::clone(&tray_resident),
             on_detach: Arc::clone(&on_detach),
-        });
-    }
-
-    let _ = apply_hotkey(hwnd, HOTKEY_ID_MAIN, &init_main_hk);
-    let _ = apply_hotkey(hwnd, HOTKEY_ID_QUICKCAPTURE, &init_qc_hk);
-    // Offload Shell_NotifyIconW to a background thread so Explorer IPC never blocks
-    // WebView2 WebResourceRequested callbacks on the UI thread during boot.
-    {
-        let tray_hwnd = hwnd.0 as isize;
-        let tray_title = config.title.clone();
-        std::thread::spawn(move || {
-            let _ = add_tray_icon(HWND(tray_hwnd as *mut _), &tray_title);
         });
     }
 

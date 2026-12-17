@@ -795,14 +795,12 @@ fn main() {
             let env_cb = env_for_ipc.clone();
             let handle_cb = handle.clone();
             let core_cb = Arc::clone(&core_for_ipc);
-            std::thread::spawn(move || {
-                if let Ok(srv) = IpcPipeServer::start(&env_for_ipc, move |req| {
-                    let core_ready = core_cb.get();
-                    handle_ipc_envelope(&env_cb, &handle_cb, &core_ready, req)
-                }) {
-                    *ipc_slot_ready.lock().expect("ipc slot mutex") = Some(srv);
-                }
-            });
+            if let Ok(srv) = IpcPipeServer::start(&env_for_ipc, move |req| {
+                let core_ready = core_cb.get();
+                handle_ipc_envelope(&env_cb, &handle_cb, &core_ready, req)
+            }) {
+                *ipc_slot_ready.lock().expect("ipc slot mutex") = Some(srv);
+            }
         })),
     ) {
         eprintln!("syki-gui fatal error: {err}");
