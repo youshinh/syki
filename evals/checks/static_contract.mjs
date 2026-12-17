@@ -19,6 +19,7 @@ const DELETED_PRUNED_JS_FILES = [
   'frontend/js/mermaid_repair.js',
   'frontend/js/slot_agent.js', 'frontend/js/slot_agent_test.js',
   'frontend/js/slot_snippets.js', 'frontend/js/slot_snippets_test.js',
+  'frontend/js/speech_stream.js', 'frontend/js/speech_stream_worklet.js', 'frontend/js/speech_stream_test.js',
   'frontend/js/tag_edit.js', 'frontend/js/tag_edit_test.js',
 ];
 
@@ -83,7 +84,7 @@ function checkDeletedJsFiles(repoRoot) {
   return {
     ok: remaining.length === 0,
     status: remaining.length === 0 ? 'pass' : 'fail',
-    detail: remaining.length === 0 ? '0/17 pruned JS files present' : `remaining: ${remaining.join(', ')}`,
+    detail: remaining.length === 0 ? `0/${DELETED_PRUNED_JS_FILES.length} pruned JS files present` : `remaining: ${remaining.join(', ')}`,
   };
 }
 
@@ -560,6 +561,78 @@ function checkHtmlDivBalance(repoRoot) {
   };
 }
 
+const IGNORED_FRONTEND_JS_FILES = new Set(['.DS_Store', 'Thumbs.db']);
+
+function escapeRegExp(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function checkFrontendJsReferences(repoRoot) {
+  const jsDir = path.join(repoRoot, 'frontend', 'js');
+  if (!fs.existsSync(jsDir)) {
+    return { ok: false, status: 'fail', detail: 'frontend/js missing' };
+  }
+  const prodFiles = fs.readdirSync(jsDir, { withFileTypes: true })
+    .filter((ent) => ent.isFile() && !ent.name.endsWith('_test.js') && !IGNORED_FRONTEND_JS_FILES.has(ent.name))
+    .map((ent) => ent.name)
+    .sort();
+  if (prodFiles.length === 0) {
+    return { ok: true, status: 'pass', detail: '0 non-test files in frontend/js' };
+  }
+
+  const filePatterns = new Map(
+    prodFiles.map((name) => [name, new RegExp(`(?:^|[^A-Za-z0-9_.-])${escapeRegExp(name)}(?![A-Za-z0-9_.-])`)])
+  );
+
+  const rootFiles = [];
+  const indexHtml = path.join(repoRoot, 'frontend', 'index.html');
+  if (fs.existsSync(indexHtml)) rootFiles.push(indexHtml);
+  const partialsDir = path.join(repoRoot, 'frontend', 'partials');
+  if (fs.existsSync(partialsDir)) {
+    for (const f of fs.readdirSync(partialsDir).filter((n) => n.endsWith('.html')).sort()) {
+      rootFiles.push(path.join(partialsDir, f));
+    }
+  }
+  const cratesDir = path.join(repoRoot, 'crates');
+  if (fs.existsSync(cratesDir)) {
+    rootFiles.push(...walkFiles(cratesDir, (n) => n.endsWith('.rs'), new Set(['target', 'tests'])));
+  }
+
+  const reachable = new Set();
+  const queue = [];
+
+  const scanText = (text, selfName = null) => {
+    for (const name of prodFiles) {
+      if (name === selfName || reachable.has(name)) continue;
+      if (filePatterns.get(name).test(text)) {
+        reachable.add(name);
+        queue.push(name);
+      }
+    }
+  };
+
+  for (const rf of rootFiles) {
+    scanText(fs.readFileSync(rf, 'utf8'));
+  }
+
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    const curPath = path.join(jsDir, cur);
+    const buf = fs.readFileSync(curPath);
+    if (buf.includes(0)) continue;
+    scanText(buf.toString('utf8'), cur);
+  }
+
+  const unreferenced = prodFiles.filter((name) => !reachable.has(name));
+  return {
+    ok: unreferenced.length === 0,
+    status: unreferenced.length === 0 ? 'pass' : 'fail',
+    detail: unreferenced.length === 0
+      ? `all ${prodFiles.length} non-test frontend/js file(s) referenced in production`
+      : `unreferenced frontend/js file(s) (${unreferenced.length}): ${unreferenced.join(', ')}`,
+  };
+}
+
 function checkJsSyntax(repoRoot) {
   const jsDir = path.join(repoRoot, 'frontend', 'js');
   if (!fs.existsSync(jsDir)) return { ok: false, status: 'fail', detail: 'frontend/js missing' };
@@ -751,7 +824,7 @@ const DYNAMIC_I18N_KEY_ALLOWLIST = new Set([
   'voiceMeetingSysFail',
 ]);
 
-const I18N_SCAN_DIRS = ['frontend', 'crates', 'tests', 'evals', 'examples', 'tools'];
+const I18N_SCAN_DIRS = ['frontend', 'crates', 'examples', 'tools'];
 
 const BINARY_FILE_EXTS = new Set([
   '.png', '.jpg', '.jpeg', '.gif', '.ico', '.webp', '.bmp',
@@ -761,16 +834,19 @@ const BINARY_FILE_EXTS = new Set([
   '.woff', '.woff2', '.ttf', '.otf', '.eot',
 ]);
 
-function walkNonBinaryFiles(dir, excludePaths) {
+function walkNonBinaryFiles(dir, excludePaths, options = {}) {
+  const { skipDirs = null, skipFile = null } = options;
   const out = [];
   if (!fs.existsSync(dir)) return out;
   for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
     if (ent.name === 'node_modules' || ent.name === 'target' || ent.name === '.git') continue;
+    if (ent.isDirectory() && skipDirs && skipDirs.has(ent.name)) continue;
     const p = path.join(dir, ent.name);
     if (ent.isDirectory()) {
-      out.push(...walkNonBinaryFiles(p, excludePaths));
+      out.push(...walkNonBinaryFiles(p, excludePaths, options));
     } else {
       if (excludePaths.has(path.resolve(p))) continue;
+      if (skipFile && skipFile(ent.name, p)) continue;
       const ext = path.extname(ent.name).toLowerCase();
       if (BINARY_FILE_EXTS.has(ext)) continue;
       out.push(p);
@@ -990,15 +1066,19 @@ export function checkI18nContract(repoRoot) {
     issues.push(`unlocalized quick_capture.rs strings (${unlocalizedQc.length}): ${unlocalizedQc.slice(0, 8).join(', ')}`);
   }
 
-  // 4. Reject unreferenced I18N keys across repository sources
+  // 4. Reject unreferenced I18N keys across production sources (exclude *_test.js, tests/, evals/)
   const excludePaths = new Set([
     path.resolve(i18nPath),
     path.resolve(repoRoot, 'evals', 'checks', 'static_contract.mjs'),
   ]);
+  const i18nWalkOptions = {
+    skipDirs: new Set(['tests', 'evals']),
+    skipFile: (name) => name.endsWith('_test.js'),
+  };
   const referencedTokens = new Set();
   const identRe = /[A-Za-z0-9_]+/g;
   for (const dirName of I18N_SCAN_DIRS) {
-    const files = walkNonBinaryFiles(path.join(repoRoot, dirName), excludePaths);
+    const files = walkNonBinaryFiles(path.join(repoRoot, dirName), excludePaths, i18nWalkOptions);
     for (const f of files) {
       const buf = fs.readFileSync(f);
       if (buf.includes(0)) continue;
@@ -1034,6 +1114,7 @@ export function runStaticChecks(repoRoot = DEFAULT_ROOT) {
     'prune.css_pruned_selectors': checkCssPrunedSelectors(repoRoot),
     'frontend.z_index_tokens': checkZIndexTokenContract(repoRoot),
     'frontend.html_assets_resolve': checkHtmlAssetsResolve(repoRoot),
+    'frontend.js_referenced': checkFrontendJsReferences(repoRoot),
     'frontend.html_div_balance': checkHtmlDivBalance(repoRoot),
     'frontend.js_syntax': checkJsSyntax(repoRoot),
     'plugins.js_syntax': checkPluginJsSyntax(repoRoot),

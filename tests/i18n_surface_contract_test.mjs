@@ -302,5 +302,38 @@ function extractFunction(src, headerRe) {
     }
   }
 
-  console.log('PASS: checkI18nContract rejects unlocalized strings in index.html, app.js, and quick_capture.rs');
+  // I18N keys referenced only in *_test.js, tests/, or evals/ must fail as unreferenced
+  {
+    const dir = makeTempRepo();
+    try {
+      fs.writeFileSync(
+        path.join(dir, 'frontend', 'js', 'i18n.js'),
+        `const I18N = { en: { hello: "Hello", testOnlyKey: "Only in test", testsDirKey: "Only in tests", evalsDirKey: "Only in evals" }, ja: { hello: "こんにちは", testOnlyKey: "テスト専用", testsDirKey: "tests専用", evalsDirKey: "evals専用" } };`
+      );
+      fs.writeFileSync(
+        path.join(dir, 'frontend', 'js', 'i18n_test.js'),
+        `assert.equal(I18N.en.testOnlyKey, 'Only in test');`
+      );
+      fs.mkdirSync(path.join(dir, 'tests'), { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, 'tests', 'sample_test.mjs'),
+        `const k = 'testsDirKey';`
+      );
+      fs.mkdirSync(path.join(dir, 'evals'), { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, 'evals', 'sample_eval.mjs'),
+        `const k = 'evalsDirKey';`
+      );
+      const res = checkI18nContract(dir);
+      assert.equal(res.ok, false, 'test-only i18n keys must fail checkI18nContract');
+      assert.match(res.detail, /unreferenced I18N keys \(3\)/);
+      assert.match(res.detail, /testOnlyKey/);
+      assert.match(res.detail, /testsDirKey/);
+      assert.match(res.detail, /evalsDirKey/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  console.log('PASS: checkI18nContract rejects unlocalized strings and test-only i18n keys');
 }
